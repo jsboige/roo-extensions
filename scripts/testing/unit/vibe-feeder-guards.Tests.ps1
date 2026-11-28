@@ -545,4 +545,38 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
             ($offBlock -match 'Invoke-RsmAppend') | Should -Be $false
         }
     }
+
+    Context "C8 : la consommation apres spawn survit a un autre ecrivain de la file (#4946)" {
+
+        # Write-Queue refuse de publier (QUEUE_CHANGED) si la file a change
+        # depuis la lecture. Apres un spawn reussi, le grain doit quand meme
+        # quitter la file : le point de consommation relit la nouvelle file
+        # et y retire $g.id, au lieu d'ecraser l'autre ecrivain ou de laisser
+        # le grain en file pour un second dispatch.
+
+        BeforeAll {
+            $iSpawn = $content.IndexOf('Start-Process @spawnArgs')
+            $consumeBlock = [regex]::Match($content.Substring($iSpawn), "(?s)try \{\s*Write-Queue -Queue \`$outObj.*?\n        \}\r?\n").Value
+        }
+
+        It "le Write-Queue de consommation est enveloppe d'un catch QUEUE_CHANGED" {
+            $consumeBlock | Should -Not -BeNullOrEmpty
+            $consumeBlock | Should -Match "-notlike 'QUEUE_CHANGED\*'\) \{ throw \}"
+        }
+
+        It "le catch relit la file et y retire le grain lance" {
+            $consumeBlock | Should -Match '\$fresh = Read-Queue'
+            $consumeBlock | Should -Match '@\(\$fresh\.grains\) \| Where-Object \{ \$_\.id -ne \$g\.id \}'
+            $consumeBlock | Should -Match '\$queueReread = \$true'
+        }
+
+        It "une relecture illisible arrete le tick au lieu de continuer sur la vue perimee" {
+            $consumeBlock | Should -Match '(?s)if \(-not \$fresh\) \{.*?exit 1'
+        }
+
+        It "apres relecture, le tick s'arrete au dispatch courant" {
+            ($content -match 'if \(\$dispatched -ge \$Budget -or \$queueReread\) \{ exit 0 \}') | Should -Be $true
+            ($content -match '\$queueReread = \$false\r?\nfor \(\$pass = 1') | Should -Be $true
+        }
+    }
 }
