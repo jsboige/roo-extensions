@@ -135,6 +135,36 @@ Describe 'ensure-build-fresh failure report: the npm frame must not bury the cau
             $lines[1] | Should -BeExactly $script:refused
         }
 
+        It 'Never cites a SUCCESS line that counts zero failures as the first error (review on PR #4989)' {
+            # Success counts printed above the real cause, with a tail long enough to push it out.
+            $output = @('Tests: 0 failed, 42 passed', 'Compiled successfully, 0 failed', 'Compiled with 0 errors', $script:refused) +
+                @(1..19 | ForEach-Object { "src/f$_.ts(1,1): error TS$_.ts" }) + $script:frame
+            $report = Get-BuildFailureReport -Output $output -Label 'server-build' -RepoRoot $TestDrive
+
+            $lines = @($report -split "`n")
+            $lines[0] | Should -Match 'first error cited above'
+            $lines[1] | Should -BeExactly $script:refused
+            ($lines -join "`n") | Should -Not -Match '0 failed, 42 passed'
+        }
+
+        It 'A zero count is not an error; a non-zero count and a real error still are' {
+            Test-ErrorLine 'Tests: 0 failed, 42 passed' | Should -BeFalse
+            Test-ErrorLine 'Compiled successfully, 0 failed' | Should -BeFalse
+            Test-ErrorLine 'Found 0 errors. Watching for file changes.' | Should -BeFalse
+            Test-ErrorLine 'Tests: 1 failed, 41 passed' | Should -BeTrue
+            Test-ErrorLine 'src/a.ts(3,7): error TS2322: Type string is not assignable' | Should -BeTrue
+            Test-ErrorLine 'Tests: 0 failed, 1 error' | Should -BeTrue
+            Test-ErrorLine $script:refused | Should -BeTrue
+        }
+
+        It 'Says no npm frame when the output carries none' {
+            $report = Get-BuildFailureReport -Output @($script:refused) -Label 'server-build' -RepoRoot $TestDrive
+
+            $lines = @($report -split "`n")
+            $lines[0] | Should -Match 'Tail \(last 1 of 1 lines, no npm frame\):'
+            $lines[1] | Should -BeExactly $script:refused
+        }
+
         It 'Does not repeat the first error when the cited tail already carries it' {
             $report = Get-BuildFailureReport -Output @($script:refused, 'npm error errno 1') -Label 'server-build' -RepoRoot $TestDrive
 

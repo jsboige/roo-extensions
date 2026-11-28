@@ -369,7 +369,11 @@ function Test-NpmFrameLine {
 # (web1, #4987).
 function Test-ErrorLine {
     param([string]$Line)
-    return ($Line -match '(?i)(npm (error|ERR!)|\berror\b|REFUSED|EXCEPTION|EBUSY|EPERM|ENOENT|EACCES|\bfailed\b)')
+    # A count of zero says the opposite: "Tests: 0 failed, 42 passed" and "Compiled successfully,
+    # 0 failed" are SUCCESS lines. The zero count is struck out before the match, so a success
+    # line printed above the real cause is never the one cited (review on PR #4989).
+    $probe = $Line -replace '(?i)\b0\s+(failed|failures?|errors?)\b', ''
+    return ($probe -match '(?i)(npm (error|ERR!)|\berror\b|REFUSED|EXCEPTION|EBUSY|EPERM|ENOENT|EACCES|\bfailed\b)')
 }
 
 # Writes the COMPLETE output of a failed step and returns the path, or '' when neither location
