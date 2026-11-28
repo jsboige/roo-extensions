@@ -412,3 +412,101 @@ Describe 'Request-StaleReview (lot 8 : reviewRequests + headRefOid en UN appel m
         finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
     }
 }
+
+Describe 'Test-GitHubDecision (#4980 : motifs ancres sur une frontiere de mot)' {
+    # Le defaut mesure sur `main` : `$Comment.body -match $Pattern` sans
+    # frontiere de mot. "ok" matchait "token"/"hook", "done" matchait le
+    # [DONE] de n'importe quelle lane, "tested" matchait "untested" -- donc
+    # presque tout commentaire postérieur au wait-state rendait le wait-state
+    # pret (reprise sur du bruit).
+
+    It 'un commentaire qui CONTIENT "ok" dans un mot (token) ne rend PAS pret' {
+        $detail = '{"number": 502, "title": "T", "body": "", "state": "open", "url": "https://github.com/jsboige/roo-extensions/issues/502", "updatedAt": "2026-11-28T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $noise = New-CommentJson @('the token was rotated') @([timespan]::FromHours(-1))
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson $noise
+        try {
+            $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-502' -WaitState $wait } | Should -BeFalse
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
+    It 'un commentaire qui CONTIENT "ok" dans un mot (hook) ne rend PAS pret' {
+        $detail = '{"number": 503, "title": "T", "body": "", "state": "open", "url": "https://github.com/jsboige/roo-extensions/issues/503", "updatedAt": "2026-11-28T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $noise = New-CommentJson @('hook fixed') @([timespan]::FromHours(-1))
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson $noise
+        try {
+            $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-503' -WaitState $wait } | Should -BeFalse
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
+    It 'LGTM, ok to proceed rend pret (le signal vrai reste la reprise)' {
+        $detail = '{"number": 504, "title": "T", "body": "", "state": "open", "url": "https://github.com/jsboige/roo-extensions/issues/504", "updatedAt": "2026-11-28T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $signal = New-CommentJson @('LGTM, ok to proceed') @([timespan]::FromHours(-1))
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson $signal
+        try {
+            $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-504' -WaitState $wait } | Should -BeTrue
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
+    It 'le [DONE] de la lane du worker ne rend PAS pret (le worker ne se reprend pas lui-meme)' {
+        # La lane du worker vient de COMPUTERNAME (identite machine du worker,
+        # cf. $MachineId = $env:COMPUTERNAME.ToLower() dans le script). On
+        # l'injecte pour que le temoin soit deterministe sur CI (ou
+        # COMPUTERNAME n'existe pas) comme sur un siege Windows.
+        $detail = '{"number": 505, "title": "T", "body": "", "state": "open", "url": "https://github.com/jsboige/roo-extensions/issues/505", "updatedAt": "2026-11-28T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $own = New-CommentJson @('[DONE] myia-web1:roo-extensions') @([timespan]::FromHours(-1))
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson $own
+        $savedComputerName = $env:COMPUTERNAME
+        try {
+            $env:COMPUTERNAME = 'myia-web1'
+            $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-505' -WaitState $wait } | Should -BeFalse
+        }
+        finally {
+            if ($null -eq $savedComputerName) { Remove-Item Env:COMPUTERNAME -ErrorAction SilentlyContinue }
+            else { $env:COMPUTERNAME = $savedComputerName }
+            Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe 'Test-GitHubDecision (#4980 : la forme francaise de "continue")' {
+    # Le meme defaut de famille, dans l'autre langue de la flotte : #3442 avait
+    # reproduit "continueront" (futur) qui rendait le wait-state pret via
+    # `-match 'continue'`. L'ancrage sur une frontiere de mot ne suffit pas si
+    # le motif accepte la suite des lettres : `\bcontinue\w*` matcherait encore
+    # "continueront". Le motif retenu est donc le MOT ENTIER, pas sa famille.
+
+    It 'un commentaire qui contient "continueront" (forme francaise) ne rend PAS pret' {
+        $detail = '{"number": 506, "title": "T", "body": "", "state": "open", "url": "https://github.com/jsboige/roo-extensions/issues/506", "updatedAt": "2026-11-28T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $noise = New-CommentJson @('les tests continueront demain') @([timespan]::FromHours(-1))
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson $noise
+        try {
+            $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-506' -WaitState $wait } | Should -BeFalse
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
+    It 'le mot "continue" seul (signal francais "je continue") rend toujours pret' {
+        $detail = '{"number": 507, "title": "T", "body": "", "state": "open", "url": "https://github.com/jsboige/roo-extensions/issues/507", "updatedAt": "2026-11-28T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $signal = New-CommentJson @('je continue sur ce dossier') @([timespan]::FromHours(-1))
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson $signal
+        try {
+            $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-507' -WaitState $wait } | Should -BeTrue
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+}
