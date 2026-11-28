@@ -219,6 +219,15 @@ on:
       # touching ONLY the organ re-ran nothing, and that organ is what decides
       # whether the exact-count fix is declared effective.
       - 'scripts/diagnostic/qdrant-count-window.py'
+      # Thirteenth instance, closed in the PR that creates the guard (incident
+      # po-2023, 28/11): check-node-tree-integrity.py names the cause of an opaque
+      # « Vitest failed to find the runner » (vitest and @vitest/runner must ship
+      # in lockstep). Its wrapper is
+      # scripts/testing/python/test_check_node_tree_integrity.py -- re-run only by a
+      # change to scripts/testing/python/**. A push touching ONLY the probe re-ran
+      # nothing, so a regression in the tree-pair verdict would land silently on
+      # every seat that consumes it.
+      - 'scripts/diagnostic/check-node-tree-integrity.py'
       - '.claude/configs/scripts/**'
       - 'scripts/maintenance/cleanup-orphan-worktrees.ps1'
       - 'scripts/maintenance/cleanup-agent-orphan-worktrees.ps1'

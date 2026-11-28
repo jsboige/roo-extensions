@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""
+check-node-tree-integrity.py — nommer la cause de « Vitest failed to find the runner ».
+
+Incident fondateur (po-2023, 28/11) : `npx vitest run` casse sur un siege avec
+« Vitest failed to find the runner », alors que la forme `node node_modules/vitest/vitest.mjs run`
+passe. Releve cote po-2023 : **2 installations de `@vitest/runner` en 3.2.4** (serveur 16/11,
+racine 27/11). Le message ne dit rien de la cause ; la deduction « tree du debut » n'a pas ete
+faite, et un cycle a ete perdu.
+
+Ce que cet instrument verifie, par arbre npm du depot (lecture seule, aucun appel npm) :
+
+  1. l'arbre INSTALLE est-il reproductible depuis son LOCKFILE ? (`node_modules/vitest` vs
+     l'entree `node_modules/vitest` du lockfile qui governe l'arbre)
+  2. la version INSTALLEE satisfait-elle la plage DECLAREE du `package.json` ?
+     (`4.1.4` installe sous une plage `^3.2.4` = arbre non reproductible)
+  3. la PAIRE est-elle coherente ? `vitest` et `@vitest/runner` sortent en version lockstep
+     (3.2.4 / 3.2.4, 3.2.7 / 3.2.7) ; un runner resolu dans une autre version que le vitest
+     installe est la PRECONDITION de l'erreur « Vitest failed to find the runner ».
+
+PERIMETRE : la racine du depot et les arbres sous `mcps/internal` (le serveur RSM, qui est la
+racine npm workspaces `packages/*` + `servers/roo-state-manager`). Les autres arbres
+(`mcps/external/*`, `mcps/forked/*`, `zoo-code`, `roo-code`) sont des DEPOTS ETRANGERS : leurs
+versions sont les leurs, et les comparer au lockfile de roo-extensions n'aurait aucun sens.
+
+Un arbre sans `node_modules` n'est PAS un finding : le garde racine (`vitest.config.ts`, #3009)
+attend explicitement l'absence de `node_modules` a la racine.
+
+Sorties par arbre :
+    OK                     paires coherentes, arbre reproductible depuis son lockfile
+    DRIFT                  installe != verrouille (l'arbre n'est pas reproductible)
+    UNSATISFIED            installe hors de la plage declaree dans package.json
+    PAIR-MISMATCH          vitest installe != @vitest/runner resolu -> « failed to find the runner »
+    NO-INSTALL             vitest declare mais absent de node_modules (aucun verdict possible)
+    OUT-OF-SCOPE           l'arbre ne declare pas vitest
+
+Usage:
+    python check-node-tree-integrity.py                 # le checkout courant
+    python check-node-tree-integrity.py --repo <chemin>  # autre checkout
+    python check-node-tree-integrity.py --json           # machine-readable
+    python check-node-tree-integrity.py --selftest       # fixture synthetique
+
+Exit codes: 0 = rien a signaler, 1 = >=1 finding, 2 = instrument incapable de mesurer.
+
+Le remede d'un DRIFT / PAIR-MISMATCH est le MEME pour tous les arbres : reinstaller l'arbre
+depuis son lockfile (`npm ci` dans ce repertoire). L'instrument ne lance jamais npm : un
+diagnostic qui reecrit l'arbre qu'il diagnostique n'est plus un diagnostic.
+"""
+
+import argparse
+import io
+import json
+import os
+import re
+import sys
+
+# Arbres couverts par l'instrument : la racine, et le serveur RSM (racine npm workspaces).
+SCOPE_DIRS = ("mcps", "internal")  # relatif : mcps/internal
+SKIP_DIRS = {
+    ".git", ".tmp", ".claude", "node_modules", "out", "dist", "build",
+    "coverage", ".next", ".cache", "__pycache__",
+}
+
+
+def read_json(path):
+    with io.open(path, "r", encoding="utf-8-sig") as fh:
+        return json.load(fh)
+
+
+def read_version(path):
+    """Version d'un package.json, ou None si le fichier est absent/illisible."""
+    try:
+        return read_json(path).get("version")
+    except (IOError, OSError, ValueError):
+        return None
+
+
+def find_up(start, rel):
+    """Premier `rel` trouve en remontant depuis `start` (comme la resolution Node)."""
+    cur = os.path.abspath(start)
+    while True:
+        cand = os.path.join(cur, rel)
+        if os.path.isfile(cand):
+            return cand
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
+def parse_range(spec):
+    """Plage simple -> (bas, haut_inclusif) ; None si la plage n'est pas triviale (on ne juge pas)."""
+    if not isinstance(spec, str):
+        return None
+    spec = spec.strip()
+    m = re.match(r"^\^(\d+)\.(\d+)\.(\d+)$", spec)
+    if m:
+        major, minor, patch = (int(x) for x in m.groups())
+        return (major, minor, patch), (major + 1, 0, 0), False
+    m = re.match(r"^~(\d+)\.(\d+)\.(\d+)$", spec)
+    if m:
+        major, minor, patch = (int(x) for x in m.groups())
+        return (major, minor, patch), (major, minor + 1, 0), False
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)$", spec)
+    if m:
+        t = tuple(int(x) for x in m.groups())
+        return t, t, True
+    return None
+
+
+def vtuple(v):
+    if not v:
+        return None
+    m = re.match(r"^(\d+)\.(\d+)\.(\d+)", v.strip())
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def satisfies(version, spec):
+    """None = plage non triviale (pas de verdict) ; True/False sinon."""
+    rng = parse_range(spec)
+    v = vtuple(version)
+    if rng is None or v is None:
+        return None
+    low, high, inclusive = rng
+    return low <= v <= high if inclusive else low <= v < high
+
+
+def in_scope(tree, root):
+    """Vrai pour la racine et les arbres sous mcps/internal ; les autres sont des depots etrangers."""
+    rel = os.path.relpath(tree, root).replace("\\", "/")
+    if rel == ".":
+        return True
+    return rel.startswith("mcps/internal")
+
+
+def discover_trees(root):
+    """Repertoires portant un package.json, dans le perimetre (racine + mcps/internal)."""
+    trees = []
+    candidates = [root]
+    internal = os.path.join(root, "mcps", "internal")
+    if os.path.isdir(internal):
+        for dirpath, dirnames, filenames in os.walk(internal):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            if "package.json" in filenames:
+                candidates.append(dirpath)
+    for tree in candidates:
+        if os.path.isfile(os.path.join(tree, "package.json")):
+            trees.append(tree)
+    return sorted(set(trees))
+
+
+def governing_lockfile(tree):
+    """Lockfile qui governe l'arbre : le sien, ou celui de la racine workspaces qui l'englobe.
+
+    Un lockfile d'un depot ETRANGER (monte par l'arbre sans lien de workspaces) n'est jamais
+    retenu : comparer l'arbre a un lockfile qui ne le governe pas produirait un faux verdict.
+    """
+    cur = os.path.abspath(tree)
+    while True:
+        lock = os.path.join(cur, "package-lock.json")
+        if os.path.isfile(lock):
+            if os.path.abspath(cur) == os.path.abspath(tree):
+                return lock, "propre"
+            pkg_path = os.path.join(cur, "package.json")
+            if os.path.isfile(pkg_path):
+                try:
+                    pkg = read_json(pkg_path)
+                except (IOError, OSError, ValueError):
+                    return None, "illisible"
+                if pkg.get("workspaces"):
+                    return lock, "racine workspaces"
+                return None, "lockfile etranger ecarte"
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None, "absent"
+        cur = parent
+
+
+def locked_version(tree, pkg):
+    """Version verrouillee de `pkg`, ou None quand aucun lockfile ne governe l'arbre."""
+    lock, origin = governing_lockfile(tree)
+    if not lock:
+        return None, None, origin
+    try:
+        data = read_json(lock)
+    except (IOError, OSError, ValueError):
+        return None, lock, "illisible"
+    packages = data.get("packages") or {}
+    entry = packages.get("node_modules/%s" % pkg)
+    if isinstance(entry, dict):
+        return entry.get("version"), lock, origin
+    return None, lock, origin
+
+
+def check_tree(tree):
+    """Verdict d'un arbre npm. Toujours renvoie un etat (jamais d'exception)."""
+    pkg_path = os.path.join(tree, "package.json")
+    try:
+        pkg = read_json(pkg_path)
+    except (IOError, OSError, ValueError) as exc:
+        return {"tree": tree, "state": "OUT-OF-SCOPE", "detail": "package.json illisible : %s" % exc, "finding": False}
+
+    deps = {}
+    for key in ("dependencies", "devDependencies", "optionalDependencies"):
+        deps.update(pkg.get(key) or {})
+    spec = deps.get("vitest")
+    if not spec:
+        return {"tree": tree, "state": "OUT-OF-SCOPE", "detail": "vitest non declare -> arbre hors sujet", "finding": False}
+
+    vitest_path = find_up(tree, os.path.join("node_modules", "vitest", "package.json"))
+    installed = read_version(vitest_path) if vitest_path else None
+    if installed is None:
+        return {"tree": tree, "state": "NO-INSTALL",
+                "detail": "vitest declare (%s) mais absent de node_modules" % spec, "finding": False}
+
+    runner_path = find_up(tree, os.path.join("node_modules", "@vitest", "runner", "package.json"))
+    runner = read_version(runner_path) if runner_path else None
+
+    locked, lock_path, lock_origin = locked_version(tree, "vitest")
+
+    detail = []
+    state = "OK"
+    finding = False
+
+    if runner and runner != installed:
+        state = "PAIR-MISMATCH"
+        finding = True
+        detail.append("vitest installe %s mais @vitest/runner resolu %s -> « Vitest failed to find the runner »"
+                      % (installed, runner))
+    if locked and locked != installed:
+        if state == "OK":
+            state = "DRIFT"
+        finding = True
+        detail.append("installe %s != verrouille %s (arbre non reproductible)" % (installed, locked))
+    ok = satisfies(installed, spec)
+    if ok is False:
+        if state == "OK":
+            state = "UNSATISFIED"
+        finding = True
+        detail.append("installe %s hors de la plage declaree %s" % (installed, spec))
+    if not detail:
+        detail.append("vitest %s / runner %s / verrouille %s" % (installed, runner or "n/a", locked or "n/a"))
+
+    return {
+        "tree": tree,
+        "state": state,
+        "detail": " ; ".join(detail),
+        "installed": installed,
+        "runner": runner,
+        "locked": locked,
+        "declared": spec,
+        "lockfile": lock_path,
+        "lockfile_origin": lock_origin,
+        "finding": finding,
+    }
+
+
+def render(results, root):
+    lines = ["%-46s %-14s %s" % ("ARBRE", "ETAT", "DETAIL")]
+    for r in results:
+        tree = os.path.relpath(r["tree"], root)
+        lines.append("%-46s %-14s %s" % (tree, r["state"], r["detail"]))
+    return "\n".join(lines)
+
+
+def selftest():
+    """Fixture synthetique : les etats attendus doivent etre detectes."""
+    import shutil
+    import tempfile
+    tmp = tempfile.mkdtemp(prefix="nti-selftest-")
+    failures = []
+
+    def make_tree(name, installed, runner, locked, declared, workspaces=False):
+        t = os.path.join(tmp, name)
+        os.makedirs(t)
+        manifest = {"name": name, "devDependencies": {"vitest": declared}}
+        if workspaces:
+            manifest["workspaces"] = ["packages/*"]
+        with io.open(os.path.join(t, "package.json"), "w", encoding="utf-8") as fh:
+            json.dump(manifest, fh)
+        if installed:
+            d = os.path.join(t, "node_modules", "vitest")
+            os.makedirs(d)
+            with io.open(os.path.join(d, "package.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "vitest", "version": installed}, fh)
+        if runner:
+            d = os.path.join(t, "node_modules", "@vitest", "runner")
+            os.makedirs(d)
+            with io.open(os.path.join(d, "package.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": "@vitest/runner", "version": runner}, fh)
+        if locked:
+            with io.open(os.path.join(t, "package-lock.json"), "w", encoding="utf-8") as fh:
+                json.dump({"name": name, "lockfileVersion": 3,
+                           "packages": {"": {"name": name},
+                                        "node_modules/vitest": {"version": locked}}},
+                          fh)
+        return t
+
+    # exact-pin exact : la plage exacte est INCLUSIVE (3.2.4 sous "3.2.4" est conforme)
+    exact_tree = make_tree("exact-tree", "3.2.4", "3.2.4", "3.2.4", "3.2.4")
+    ok_tree = make_tree("ok-tree", "3.2.4", "3.2.4", "3.2.4", "^3.2.4")
+    drift_tree = make_tree("drift-tree", "4.1.4", "4.1.4", "3.2.7", "^3.2.4")
+    pair_tree = make_tree("pair-tree", "3.2.7", "3.2.4", "3.2.7", "3.2.7")
+    empty_tree = make_tree("empty-tree", None, None, "3.2.4", "^3.2.4")
+    scopeless_tree = make_tree("scopeless-tree", "1.0.0", "1.0.0", None, "1.0.0")
+    # lockfile etranger : un enfant sans lockfile propre ne DOIT pas heriter celui d'un parent
+    # sans lien de workspaces.
+    foreign_tree = make_tree("foreign-tree", "3.2.4", "3.2.4", "9.9.9", "3.2.4")
+
+    cases = [
+        (exact_tree, "OK"),
+        (ok_tree, "OK"),
+        (drift_tree, "DRIFT"),
+        (pair_tree, "PAIR-MISMATCH"),
+        (empty_tree, "NO-INSTALL"),
+        (scopeless_tree, "OK"),
+    ]
+    for tree, expected in cases:
+        got = check_tree(tree)
+        if got["state"] != expected:
+            failures.append("%s : attendu %s, obtenu %s (%s)"
+                            % (os.path.basename(tree), expected, got["state"], got["detail"]))
+
+    # arbre enfant d'un parent SANS workspaces : le lockfile du parent ne le governe pas
+    child = os.path.join(foreign_tree, "child")
+    os.makedirs(child)
+    with io.open(os.path.join(child, "package.json"), "w", encoding="utf-8") as fh:
+        json.dump({"name": "child", "devDependencies": {"vitest": "3.2.4"}}, fh)
+    got = check_tree(child)
+    if got["locked"] is not None:
+        failures.append("child : lockfile etranger herite (%s) au lieu d'etre ecarte" % got["locked"])
+
+    shutil.rmtree(tmp, ignore_errors=True)
+    if failures:
+        for f in failures:
+            print("ECHEC selftest : %s" % f)
+        return 1
+    print("[SELFTEST] PASS — OK (exact + caret) / DRIFT / PAIR-MISMATCH / NO-INSTALL detectes ; "
+          "lockfile etranger ecarte")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="Verifie l'integrite des arbres npm (vitest / @vitest/runner / lockfile).")
+    ap.add_argument("--repo", default=None, help="racine du checkout (defaut : la racine du script)")
+    ap.add_argument("--json", action="store_true", help="sortie machine-readable")
+    ap.add_argument("--selftest", action="store_true", help="fixture synthetique")
+    args = ap.parse_args()
+
+    if args.selftest:
+        return selftest()
+
+    root = os.path.abspath(args.repo or os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    if not os.path.isdir(root):
+        print("ERREUR : racine introuvable : %s" % root)
+        return 2
+
+    trees = [t for t in discover_trees(root) if in_scope(t, root)]
+    if not trees:
+        print("ERREUR : aucun arbre npm dans le perimetre sous %s" % root)
+        return 2
+
+    results = [check_tree(t) for t in trees]
+    findings = [r for r in results if r["finding"]]
+
+    if args.json:
+        print(json.dumps({
+            "root": root,
+            "trees": results,
+            "findings": len(findings),
+            "states": sorted({r["state"] for r in findings}),
+        }, indent=2, ensure_ascii=False))
+    else:
+        print(render(results, root))
+        print("")
+        if findings:
+            print("%d finding(s) — remede : reinstaller l'arbre depuis son lockfile (npm ci dans ce repertoire)."
+                  % len(findings))
+            for r in findings:
+                print("  %s : %s" % (os.path.relpath(r["tree"], root), r["detail"]))
+        else:
+            print("Aucun finding : les arbres vitest du perimetre sont reproductibles depuis leur lockfile.")
+
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

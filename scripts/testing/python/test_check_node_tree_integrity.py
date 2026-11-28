@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""CI wrapper for check-node-tree-integrity.py (incident po-2023, 28/11).
+
+The probe carries its own fixture selftest (`--selftest`, argparse style — not
+discoverable); this wrapper pins it to the unittest discovery the static CI job
+runs (`python3 -m unittest discover -s scripts/testing/python`), plus the
+EXIT-CODE contract on synthetic trees.
+
+No bare CLI run on the real checkout on purpose: the probe reports the REAL
+state of whoever runs it, and a seat whose root tree has drifted (installed
+vitest outside the locked range) would make CI red for an environment reason,
+not a code reason — the same trap the deny-fallback wrapper avoids. Every CLI
+case below therefore points `--repo` at a synthetic tree built in a temp dir.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+
+_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "..", "..", "diagnostic", "check-node-tree-integrity.py")
+
+
+def _write(path, payload):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh)
+
+
+def _make_tree(root, rel, declared, installed, runner, locked):
+    """Arbre npm synthetique : package.json + node_modules + package-lock.json."""
+    base = os.path.join(root, rel) if rel else root
+    _write(os.path.join(base, "package.json"), {"name": rel or "root", "devDependencies": {"vitest": declared}})
+    if installed:
+        _write(os.path.join(base, "node_modules", "vitest", "package.json"), {"name": "vitest", "version": installed})
+    if runner:
+        _write(os.path.join(base, "node_modules", "@vitest", "runner", "package.json"),
+               {"name": "@vitest/runner", "version": runner})
+    if locked:
+        _write(os.path.join(base, "package-lock.json"),
+               {"name": rel or "root", "lockfileVersion": 3,
+                "packages": {"": {"name": rel or "root"},
+                             "node_modules/vitest": {"version": locked}}})
+
+
+class CheckNodeTreeIntegritySelftest(unittest.TestCase):
+
+    def test_selftest_passes(self):
+        proc = subprocess.run([sys.executable, _SCRIPT, "--selftest"],
+                              capture_output=True, text=True, timeout=120)
+        self.assertEqual(proc.returncode, 0,
+                         f"selftest failed:\n{proc.stdout}\n{proc.stderr}")
+        self.assertIn("[SELFTEST] PASS", proc.stdout)
+
+    def test_cli_help_smoke(self):
+        proc = subprocess.run([sys.executable, _SCRIPT, "--help"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 0)
+        for flag in ("--repo", "--json", "--selftest"):
+            self.assertIn(flag, proc.stdout)
+
+    def test_clean_tree_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", "3.2.4", "3.2.4", "3.2.4")
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0,
+                             f"expected no finding:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("OK", proc.stdout)
+
+    def test_drift_exits_one_and_names_the_cause(self):
+        # installe 4.1.4 sous une plage ^3.2.4, verrouille 3.2.7 : arbre non reproductible.
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", "4.1.4", "4.1.4", "3.2.7")
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 1,
+                             f"expected a finding:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("DRIFT", proc.stdout)
+
+    def test_pair_mismatch_exits_one(self):
+        # runner resolu dans une autre version que le vitest installe : la cause du
+        # « Vitest failed to find the runner ».
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "3.2.7", "3.2.7", "3.2.4", "3.2.7")
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 1,
+                             f"expected a finding:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("PAIR-MISMATCH", proc.stdout)
+
+    def test_foreign_repo_is_out_of_scope(self):
+        # `zoo-code` est un depot etranger : sa version ne se compare pas au lockfile
+        # de roo-extensions. Un arbre etranger en derive ne doit produire aucun finding.
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", "3.2.4", "3.2.4", "3.2.4")
+            _make_tree(tmp, os.path.join("zoo-code", "apps", "cli"), "4.1.9", "4.1.4", "4.1.4", None)
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0,
+                             f"a foreign tree must not be judged:\n{proc.stdout}\n{proc.stderr}")
+            self.assertNotIn("zoo-code", proc.stdout)
+
+    def test_workspace_child_uses_workspace_root_lockfile(self):
+        # mcps/internal est la racine npm workspaces : ses enfants n'ont pas de lockfile
+        # propre, la racine workspaces les gouverne.
+        with tempfile.TemporaryDirectory() as tmp:
+            internal = os.path.join(tmp, "mcps", "internal")
+            _write(os.path.join(internal, "package.json"),
+                   {"name": "internal", "workspaces": ["packages/*", "servers/roo-state-manager"]})
+            _write(os.path.join(internal, "package-lock.json"),
+                   {"name": "internal", "lockfileVersion": 3,
+                    "packages": {"": {"name": "internal"},
+                                 "node_modules/vitest": {"version": "3.2.4"}}})
+            server = os.path.join(internal, "servers", "roo-state-manager")
+            _write(os.path.join(server, "package.json"), {"name": "rsm", "devDependencies": {"vitest": "3.2.4"}})
+            _write(os.path.join(internal, "node_modules", "vitest", "package.json"),
+                   {"name": "vitest", "version": "3.2.4"})
+            _write(os.path.join(internal, "node_modules", "@vitest", "runner", "package.json"),
+                   {"name": "@vitest/runner", "version": "3.2.4"})
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0,
+                             f"workspace child must inherit the workspace lockfile:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("roo-state-manager", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
