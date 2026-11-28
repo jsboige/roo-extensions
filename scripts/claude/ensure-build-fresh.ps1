@@ -349,6 +349,86 @@ function Exit-WorkspaceStepFailed {
     exit 0
 }
 
+# --- Failure report: the npm frame must not bury the cause (#4987) ---
+# A failed npm step ends with npm's OWN frame -- `npm error path|workspace|location|command|code`
+# -- which says nothing about what failed. Cited by its last 5 raw lines, a failed server build
+# showed exactly and only that frame (ai-01, 2026-11-28, after #4986): the step that failed
+# (clean-build.mjs, tsc, publish-build.mjs -- e.g. its REFUSED line) sat above it and was lost,
+# and a failure that did not reproduce left nothing to diagnose afterwards. The four failure
+# sites share the ONE report below. Exit codes and the "proceeding on existing build" path are
+# not its business.
+function Test-NpmFrameLine {
+    param([string]$Line)
+    return ($Line -match '^npm (error|ERR!) (path|workspace|location|command|code)(\s|$)')
+}
+
+# Writes the COMPLETE output of a failed step and returns the path, or '' when neither location
+# took it (the reason comes back through -Reason). outputs/ under the repo first (gitignored, next
+# to the build it diagnoses), the temp dir second. It never decides the step it describes: a write
+# that does not happen is said, with the reason.
+function Save-BuildFailureLog {
+    param([string[]]$Lines, [string]$Label, [string]$RepoRoot, [ref]$Reason)
+    $fileName = 'ensure-build-fresh-{0}-{1}.log' -f [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ'), ($Label -replace '[^A-Za-z0-9._-]', '-')
+    $encoding = New-Object System.Text.UTF8Encoding($false)
+    $candidates = @()
+    if ($RepoRoot) { $candidates += (Join-Path (Join-Path $RepoRoot 'outputs') 'ensure-build-fresh') }
+    $candidates += (Join-Path ([System.IO.Path]::GetTempPath()) 'ensure-build-fresh')
+    $why = ''
+    foreach ($candidate in $candidates) {
+        try {
+            # Absolute the way THIS engine resolves paths: .NET writes a relative path against
+            # the process working directory, which PowerShell does not keep in step with $PWD.
+            $dir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($candidate)
+            if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+                [void](New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop)
+            }
+            $path = Join-Path $dir $fileName
+            [System.IO.File]::WriteAllLines($path, [string[]]@($Lines), $encoding)
+            return $path
+        } catch {
+            $why = $_.Exception.Message
+        }
+    }
+    if ($Reason) { $Reason.Value = $why }
+    return ''
+}
+
+# The report the four failure sites cite: the cause, not the frame, plus where the whole output
+# is kept. The path rides on the FIRST line -- the one executor-preflight.ps1 captures and
+# quotes -- so a reader of that line alone can go and read the cause.
+function Get-BuildFailureReport {
+    param($Output, [string]$Label, [string]$RepoRoot, [int]$Keep = 15)
+    $lines = @(@($Output) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+    $frameCount = @($lines | Where-Object { Test-NpmFrameLine $_ }).Count
+    $useful = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and -not (Test-NpmFrameLine $_) })
+    if ($useful.Count -gt 0) {
+        $cited = $useful
+        $how = if ($frameCount -gt 0) { 'npm frame dropped' } else { 'no npm frame' }
+    } else {
+        # Nothing but the frame: cite that rather than nothing.
+        $cited = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $how = 'npm frame only'
+    }
+    $tailLabel = 'Tail'
+    $tail = '(no output)'
+    if ($cited.Count -gt 0) {
+        $total = $cited.Count
+        if ($total -gt $Keep) { $cited = @($cited[($total - $Keep)..($total - 1)]) }
+        $tail = $cited -join "`n"
+        $tailLabel = "Tail (last $($cited.Count) of $total lines, $how)"
+    }
+    $logWhy = ''
+    $path = Save-BuildFailureLog -Lines $lines -Label $Label -RepoRoot $RepoRoot -Reason ([ref]$logWhy)
+    if ($path) {
+        $full = "Full output: $path"
+    } elseif ($logWhy) {
+        $full = "Full output: NOT WRITTEN ($logWhy)"
+    } else {
+        $full = 'Full output: NOT WRITTEN (neither outputs/ nor the temp dir took it)'
+    }
+    return "$full. ${tailLabel}:`n$tail"
+}
+
 # Engine-portable JSON -> IDictionary, both Windows PowerShell 5.1 and PowerShell 7+ (#2368):
 # the two available mechanisms are MUTUALLY EXCLUSIVE (-AsHashtable does not exist on 5.1;
 # JavaScriptSerializer lives in System.Web.Extensions, .NET Framework only). Same name and
@@ -1089,8 +1169,8 @@ if (-not $wsApplies) {
                 Pop-Location
             }
             if ($installExit -ne 0) {
-                $tail = ($installOutput | Select-Object -Last 5 | Out-String).Trim()
-                Exit-WorkspaceStepFailed "'npm install' failed (exit $installExit) in $WorkspaceRoot - NOT continuing to a build that would compile against a half-installed tree. Tail:`n$tail"
+                $installReport = Get-BuildFailureReport -Output $installOutput -Label 'npm-install' -RepoRoot $RepoRoot
+                Exit-WorkspaceStepFailed "'npm install' failed (exit $installExit) in $WorkspaceRoot - NOT continuing to a build that would compile against a half-installed tree. $installReport"
             }
             # npm's exit code is not enough: the lockfile must still be the one this run
             # planned against (npm rewrote nothing), and the install must now read current.
@@ -1111,8 +1191,8 @@ if (-not $wsApplies) {
                 Pop-Location
             }
             if ($installExit -ne 0) {
-                $tail = ($installOutput | Select-Object -Last 5 | Out-String).Trim()
-                Exit-WorkspaceStepFailed "'npm ci' failed (exit $installExit) in $WorkspaceRoot - NOT continuing to a build that would compile against a half-installed tree. Tail:`n$tail"
+                $installReport = Get-BuildFailureReport -Output $installOutput -Label 'npm-ci' -RepoRoot $RepoRoot
+                Exit-WorkspaceStepFailed "'npm ci' failed (exit $installExit) in $WorkspaceRoot - NOT continuing to a build that would compile against a half-installed tree. $installReport"
             }
             Write-Result 'OK' "Workspace install completed."
         }
@@ -1131,8 +1211,8 @@ if (-not $wsApplies) {
     if ($coreExit -eq 0) {
         Write-Result 'OK' "Built @vibesync/core (workspace dependency of the RSM build)."
     } else {
-        $tail = ($coreOutput | Select-Object -Last 5 | Out-String).Trim()
-        Exit-WorkspaceStepFailed "Core build FAILED (exit $coreExit) - refusing to publish a server build against the previous @vibesync/core/dist (the seat would read STALE again on the next run and republish forever). Same exit path as a failed server build. Tail:`n$tail"
+        $coreReport = Get-BuildFailureReport -Output $coreOutput -Label 'core-build' -RepoRoot $RepoRoot
+        Exit-WorkspaceStepFailed "Core build FAILED (exit $coreExit) - refusing to publish a server build against the previous @vibesync/core/dist (the seat would read STALE again on the next run and republish forever). Same exit path as a failed server build. $coreReport"
     }
 }
 # --- Pre-op guard (#3712) : backup pre-destruction de build/ avant npm run build.
@@ -1175,8 +1255,8 @@ try {
         }
         if ($RequireFresh -and $restartRequired) { $exitCode = 10 }
     } else {
-        $tail = ($buildOutput | Select-Object -Last 5 | Out-String).Trim()
-        Write-Result 'WARN' "Build FAILED (exit $buildExit) — proceeding on existing build. Tail:`n$tail"
+        $buildReport = Get-BuildFailureReport -Output $buildOutput -Label 'server-build' -RepoRoot $RepoRoot
+        Write-Result 'WARN' "Build FAILED (exit $buildExit) — proceeding on existing build. $buildReport"
         $exitCode = if ($RequireFresh) { 1 } else { 0 }
     }
 } catch {
