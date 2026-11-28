@@ -903,6 +903,35 @@ class TestQueueBootstrap(unittest.TestCase):
                     self.assertEqual(fh.read(), torn)
                 self._write(self.RESERVED.decode('utf-8'))
 
+    OTHER = b'{"grains":[{"id":"other","branch":"wt/other"}]}'
+
+    def _another_writer_publishes(self):
+        with open(self.path, 'wb') as fh:
+            fh.write(self.OTHER)
+
+    def test_main_refuses_queue_rewritten_during_scan_keeping_its_bytes(self):
+        """The feeder consumes a grain mid-scan: republishing the loaded view
+        would bring the grain back. Nothing is written, .bak included."""
+        with open(self.path, 'wb') as fh:
+            fh.write(self.RESERVED)
+        with open(self.path + '.bak', 'wb') as fh:
+            fh.write(self.RESERVED)
+        with self.assertRaisesRegex(ValueError, 'changed during the scan'):
+            self._main_with_scan_hook(self._another_writer_publishes)
+        with open(self.path, 'rb') as fh:
+            self.assertEqual(fh.read(), self.OTHER)
+        with open(self.path + '.bak', 'rb') as fh:
+            self.assertEqual(fh.read(), self.RESERVED)
+        self.assertEqual(sorted(os.listdir(self.dir)),
+                         ['feeder-queue.json', 'feeder-queue.json.bak'])
+
+    def test_main_refuses_queue_created_during_scan_on_fresh_seat(self):
+        with self.assertRaisesRegex(ValueError, 'changed during the scan'):
+            self._main_with_scan_hook(self._another_writer_publishes)
+        with open(self.path, 'rb') as fh:
+            self.assertEqual(fh.read(), self.OTHER)
+        self.assertEqual(os.listdir(self.dir), ['feeder-queue.json'])
+
     def test_publication_message_names_the_backup_only_when_rotated(self):
         fresh = self._main_with_scan_hook(lambda: None)
         self.assertNotIn('precedent conserve en .bak', fresh)

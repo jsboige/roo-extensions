@@ -88,6 +88,39 @@ class TestBaseshaPublication(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.dir)),
                          ["feeder-queue.json", "feeder-queue.json.bak"])
 
+    def _main_with_git_hook(self, during_git):
+        """Run main(); `during_git` fires at the first `git show` of the loop."""
+        def git_with_hook(*args, text=True):
+            if args[0] == "show":
+                during_git()
+            return fake_git(*args, text=text)
+
+        with mock.patch.object(basesha, "QUEUE_PATH", self.path), \
+             mock.patch.object(basesha, "git", side_effect=git_with_hook), \
+             redirect_stdout(io.StringIO()) as out:
+            return basesha.main(), out.getvalue()
+
+    def test_queue_rewritten_during_the_loop_is_not_overwritten(self):
+        """The feeder consumes g1 during the git loop: g1 must not come back."""
+        consumed = b'{"grains": []}'
+
+        def feeder_consumes():
+            with open(self.path, "wb") as fh:
+                fh.write(consumed)
+
+        rc, out = self._main_with_git_hook(feeder_consumes)
+        self.assertEqual(rc, 1)
+        self.assertIn("reecrite par un autre ecrivain", out)
+        with open(self.path, "rb") as fh:
+            self.assertEqual(fh.read(), consumed)
+        self.assertEqual(os.listdir(self.dir), ["feeder-queue.json"])
+
+    def test_queue_vanished_during_the_loop_is_not_recreated(self):
+        rc, out = self._main_with_git_hook(lambda: os.remove(self.path))
+        self.assertEqual(rc, 1)
+        self.assertIn("disparue", out)
+        self.assertEqual(os.listdir(self.dir), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -110,6 +110,18 @@ def main() -> int:
             dropped.append(grain["id"])
 
     queue["grains"] = keep
+    # Compare before publishing (#4946): the feeder may have consumed a grain
+    # during the git loop; republishing the view loaded above would bring it
+    # back. Refuse with nothing written -- a rerun loads the new queue.
+    try:
+        with io.open(QUEUE_PATH, encoding="utf-8-sig", newline="") as handle:
+            current = handle.read()
+    except FileNotFoundError:
+        current = None
+    if current != previous:
+        print("ERREUR: file %s depuis la lecture, publication refusee (rien ecrit)"
+              % ("disparue" if current is None else "reecrite par un autre ecrivain"))
+        return 1
     # Second writer of the queue (#4946): same publication as the refresher.
     # The loaded queue rotates into .bak, then the file is replaced only once
     # the new content is complete -- a torn write here would lock the
