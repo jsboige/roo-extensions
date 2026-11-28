@@ -2732,8 +2732,9 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertIn(notices[0], out.getvalue())
 
     def test_orphan_notice_names_the_readable_escalations_of_the_lane(self):
-        # Mesure po-2028 28/11 : 39 lignes « portee sans cible » sur une
-        # passe, et la lane ne pouvait pas repondre a « laquelle poster ? ».
+        # Mesure po-2028 28/11 : 130 lignes « portee sans cible » sur une
+        # passe (comptees sur le log entier), et la lane ne pouvait pas
+        # repondre a « laquelle poster ? ».
         # Le WARN nomme les escalades LUES de la lane, avec leur etat.
         path = self.two_escalations(
             "scoped-readable.md",

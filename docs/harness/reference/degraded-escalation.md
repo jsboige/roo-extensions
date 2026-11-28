@@ -173,7 +173,8 @@ L'heure à recopier est la ligne `postee` de l'escalade dans la sortie de
 l'organe ; le `messageId` évite la question.
 
 **Ce que le WARN prouve — et ce qu'il ne prouve pas** (mesure po-2028
-28/11, une passe de 1 123 lectures a imprimé 39 lignes de ce type). Un WARN
+28/11, deux passes de 1 123 et 1 130 lectures en ont imprimé 130 chacune,
+comptées sur le log entier). Un WARN
 signifie « cette portée ne nomme plus **aucune escalade lue** de la lane »,
 et rien de plus : la cible visée a pu être **close** antérieurement — une
 escalade close reste dans l'ensemble lu, donc une portée qui la nomme ne

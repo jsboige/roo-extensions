@@ -748,7 +748,8 @@ def readable_lane_escalations(ordered, declarations, identity):
     deviner si sa portee etait vide ou si la cible a disparu de la fenetre.
     On nomme donc les cibles disponibles, avec leur etat de fermeture — le
     WARN devient actionnable au lieu d'etre un cul-de-sac. Mesure po-2028
-    28/11 : 39 lignes « portee sans cible » sur une passe, et la question que
+    28/11 : 130 lignes « portee sans cible » par passe (comptees sur le log
+    entier, deux passes), et la question que
     la lane posait (« laquelle poster ? ») n'y repondait pas.
     """
     found = []
