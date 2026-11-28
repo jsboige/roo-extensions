@@ -2703,6 +2703,79 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertEqual(cde.repair_notices(
             cde.collect_escalations(entries, cde.parse_ts(NOW))), [])
 
+    # --- #4990 : une portee qui ne nomme rien le DIT (et ne ferme rien) -----
+
+    def test_scope_at_event_time_warns_and_still_closes_nothing(self):
+        # Cas mesure po-2028 26-28/11 : la portee porte l'heure de
+        # l'EVENEMENT (00:11Z) alors que l'escalade B est POSEE a 00:13Z.
+        # Rien n'est ferme (#4746 inchange) ; l'organe imprime une ligne
+        # « portee sans cible ». Tueur : sur la base, aucune ligne — la lane
+        # croit avoir ferme et decouvre la SONNERIE deux jours plus tard.
+        path = self.two_escalations(
+            "scoped-event-time.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:11Z\n")
+        self.assertEqual(self.statuses(path), {
+            "2026-11-02T23:25:00Z": "overdue",
+            "2026-11-03T00:13:00Z": "overdue"})
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("portee sans cible", notices[0])
+        self.assertIn("scope=00:11Z", notices[0])
+        self.assertIn("2026-11-03T01:45:00Z", notices[0])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cde.main(["--dashboard-file", str(path), "--now", NOW,
+                             "--env-file", ""])
+        self.assertEqual(code, 2)
+        self.assertIn(notices[0], out.getvalue())
+
+    def test_scope_naming_its_escalation_prints_no_orphan_notice(self):
+        # La bonne heure (celle de POSE de B) nomme B : rien a signaler.
+        path = self.two_escalations(
+            "scoped-pose-time.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:13Z\n")
+        entries, _ = cde.load_entries([path])
+        self.assertEqual(cde.orphan_scope_notices(entries), [])
+
+    def test_unscoped_repair_prints_no_orphan_notice(self):
+        # Sans marqueur, un [REPAIRED] est une declaration de lane : il ne
+        # peut pas etre « sans cible ».
+        path = self.two_escalations(
+            "unscoped-no-orphan.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] tout est revenu\n")
+        entries, _ = cde.load_entries([path])
+        self.assertEqual(cde.orphan_scope_notices(entries), [])
+
+    def test_scope_naming_another_lanes_escalation_is_an_orphan(self):
+        # La portee ne se lit que dans la LANE du [REPAIRED] : nommer
+        # l'escalade d'une autre lane ne ferme rien, et l'organe le dit.
+        path = self.two_escalations(
+            "scoped-other-lane.md",
+            "### [2026-11-03T01:45:00.000Z] b|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: #4742\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("b|ws", notices[0])
+
+    def test_json_payload_carries_scope_notices(self):
+        path = self.two_escalations(
+            "scoped-json.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] autre chose\nscope: #9999\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cde.main(["--dashboard-file", str(path), "--now", NOW,
+                             "--env-file", "", "--json"])
+        self.assertEqual(code, 2)
+        notices = json.loads(out.getvalue())["scope_notices"]
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("scope=#9999", notices[0])
+
 
 class ReaderDefectSetAside(unittest.TestCase):
     """#4729 (GO c.7032224803) : la panne du LECTEUR de l'organe (exit 1 --

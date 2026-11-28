@@ -739,6 +739,43 @@ def repair_notices(escalations):
     return notices
 
 
+def orphan_scope_notices(entries):
+    """#4990 : lignes « portee sans cible » — un `[REPAIRED]` PORTE un
+    marqueur de portee qui ne nomme aucune escalade anterieure lue de sa lane.
+
+    Le comportement ne change pas : une portee qui ne nomme rien ne ferme
+    RIEN (#4746). L'organe le DIT au passage suivant, au lieu que la lane le
+    decouvre a la sonnerie. Cas mesure po-2028 26-28/11 : `scope: 15:24Z`
+    (heure de l'evenement) pour une escalade POSEE a 15:26Z — deux jours de
+    SONNERIE apres la reparation, sans un mot de l'organe.
+    """
+    ordered = sorted(entries, key=lambda e: e["ts"])
+    declarations = degraded_declarations(ordered)
+    notices = []
+    seen = set()
+    for index, entry in enumerate(ordered):
+        if not is_repaired(entry):
+            continue
+        refs, times, scoped = repair_scope(entry)
+        # #4643 : un [REPAIRED] crossPoste n'est signale qu'une fois.
+        if not scoped or (entry["lane"], entry["ts"]) in seen:
+            continue
+        seen.add((entry["lane"], entry["ts"]))
+        identity = lane_identity(entry["lane"])
+        if any(decl_index < index and lane_identity(decl["lane"]) == identity
+               and repair_names(entry, refs, times, decl)
+               for decl_index, decl in declarations):
+            continue
+        value = " ".join(scope_marker_text(entry["body"]).split())
+        posted = entry["ts"].isoformat().replace("+00:00", "Z")
+        notices.append(
+            f"WARN portee sans cible : [REPAIRED] {entry['lane']} {posted} "
+            f"scope={value} — aucune escalade lue de la lane ne correspond, "
+            f"rien n'est ferme (HH:MMZ = heure de POSE de l'escalade ; "
+            f"forme la plus sure : son messageId)")
+    return notices
+
+
 def load_entries(paths):
     """(entries, errors). Un fichier illisible ne masque pas les autres."""
     entries = []
@@ -2453,7 +2490,7 @@ def verdict(escalations):
 
 
 def report(escalations, code, reason, as_json, stream=None,
-           read_telemetry=None):
+           read_telemetry=None, scope_notices=None):
     # stream resolu a l'APPEL, pas au def : un defaut `stream=sys.stdout` est
     # evalue au chargement du module — un test (ou un appelant) qui redirige
     # sys.stdout ecrirait quand meme dans le vrai stdout (#4729, trouve en
@@ -2477,7 +2514,9 @@ def report(escalations, code, reason, as_json, stream=None,
         payload = {"exit": code, "reason": reason, "totals": totals,
                    "escalations": escalations,
                    # #4746 : ce qu'un [REPAIRED] sans portee a ferme.
-                   "repair_notices": repair_notices(escalations)}
+                   "repair_notices": repair_notices(escalations),
+                   # #4990 : les portees qui ne nomment aucune escalade.
+                   "scope_notices": list(scope_notices or [])}
         if read_telemetry is not None:
             # #4729 (piste 2) : les chiffres de lecture dans le verdict
             # machine — « store lent » vs « store mort » se distingue en
@@ -2509,6 +2548,9 @@ def report(escalations, code, reason, as_json, stream=None,
     # #4746 : la lane voit ce qu'un [REPAIRED] SANS portee vient de fermer
     # (N >= 2 seulement — une fermeture unique est le cas nominal).
     for notice in repair_notices(escalations):
+        print(notice)
+    # #4990 : une portee qui ne nomme rien ne ferme rien — et le dit.
+    for notice in scope_notices or []:
         print(notice)
     print(f"\n{reason} — overdue={counts['overdue']} waiting={counts['waiting']} "
           f"repaired={counts['repaired']}")
@@ -3554,7 +3596,8 @@ def main(argv=None):
         # un exit 1 sous charge devra etre diagnostique apres coup.
         print(read_tel.render(), file=sys.stderr)
     report(escalations, code, reason, args.json,
-           read_telemetry=read_tel if source == "store" else None)
+           read_telemetry=read_tel if source == "store" else None,
+           scope_notices=orphan_scope_notices(entries))
 
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
