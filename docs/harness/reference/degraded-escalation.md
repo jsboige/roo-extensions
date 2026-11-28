@@ -172,6 +172,20 @@ aucune escalade antérieure de **sa** lane : `WARN portee sans cible :
 L'heure à recopier est la ligne `postee` de l'escalade dans la sortie de
 l'organe ; le `messageId` évite la question.
 
+**Ce que le WARN prouve — et ce qu'il ne prouve pas** (mesure po-2028
+28/11, une passe de 1 123 lectures a imprimé 39 lignes de ce type). Un WARN
+signifie « cette portée ne nomme plus **aucune escalade lue** de la lane »,
+et rien de plus : la cible visée a pu être **close** antérieurement — une
+escalade close reste dans l'ensemble lu, donc une portée qui la nomme ne
+produit **pas** de WARN — ou avoir **sorti de la fenêtre de lecture** (le
+vif, les archives de 48 h, et les archives plus anciennes du workspace de la
+lane). La ligne dit donc explicitement *« Portee vide OU cible sortie de la
+fenetre de lecture »* et **nomme les escalades lues de la lane** avec leur
+état (`(ouverte)` / `(closee)`) : la lane peut enfin re-cibler une cible
+réelle au lieu de deviner. Une portée qui nomme une escalade **déjà close**
+est un no-op silencieux — c'est la raison d'être du `messageId` : le nommer
+plutôt qu'une heure, et le nommer **pendant que la cible est encore lisible**.
+
 **Sources, dans l'ordre** (review #4519) : `--dashboard-file` = rejeu forensic
 (sans plafond) → sinon le **store PG**, via le même transport que la sonnerie
 (fenêtre des 200 dernières entrées par dashboard) → sinon repli **miroir G:**,
