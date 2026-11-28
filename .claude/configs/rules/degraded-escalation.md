@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.2.2 · **Issue :** #4517 · #4746 · #4729 · #4901 · **MAJ :** 2026-11-25
+**Version :** 1.2.3 · **Issue :** #4517 · #4746 · #4729 · #4901 · #4990 · **MAJ :** 2026-11-28
 **Règle globale** — déployée dans `~/.claude/rules/` par
 `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
@@ -47,6 +47,10 @@ dans les temps entre 2 cycles. Pas de workaround consacré. »
    prose ne compte jamais** (review ai-01 15/11 : y lire heure/issue
    re-scopait 27 réparations déjà fermées). L'organe imprime ce qu'un
    `[REPAIRED]` sans portée a fermé dès qu'il en ferme plus d'une.
+   **`HH:MMZ` = l'heure de POSE de l'escalade** (sa ligne `postee` dans la
+   sortie de l'organe), jamais l'heure de l'incident — la forme la plus sûre
+   reste son `messageId`. Une portée qui ne nomme rien ne ferme rien, et
+   l'organe imprime `WARN portee sans cible` (#4990).
 
 `[DEGRADED]` ≠ `[BLOCKED]` : bloqué = j'attends quelqu'un d'autre ; dégradé =
 **mon** environnement est cassé et je ne produis plus de résultat normal.

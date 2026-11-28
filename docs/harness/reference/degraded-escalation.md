@@ -161,6 +161,17 @@ par défaut — c'est exactement le défaut que #4746 ferme. La seconde passe
 d'archives applique la même règle : une fermeture scopée ne tient pas un
 poste pour clos.
 
+**#4990 — une portée sans cible le dit.** Fail-visible voulait dire « due au
+cycle suivant » : la lane ne l'apprenait qu'à la sonnerie. Mesuré po-2028
+26-28/11 : un `[REPAIRED]` portait `scope: 15:24Z`, l'heure de l'**incident**,
+alors que l'escalade avait été **posée** à 15:26Z ; rien n'a été fermé, et
+rien ne l'a dit pendant deux jours. L'organe imprime désormais, sans changer
+aucun verdict ni code de sortie, une ligne par `[REPAIRED]` scopé qui ne nomme
+aucune escalade antérieure de **sa** lane : `WARN portee sans cible :
+[REPAIRED] <lane> <ts> scope=<valeur> — …` (`scope_notices` en JSON).
+L'heure à recopier est la ligne `postee` de l'escalade dans la sortie de
+l'organe ; le `messageId` évite la question.
+
 **Sources, dans l'ordre** (review #4519) : `--dashboard-file` = rejeu forensic
 (sans plafond) → sinon le **store PG**, via le même transport que la sonnerie
 (fenêtre des 200 dernières entrées par dashboard) → sinon repli **miroir G:**,
