@@ -262,8 +262,14 @@ targetPath (mesurable par `python scripts/notebook_tools/pedagogy_density.py
 - Le seuil 1200 chars est un REPERE de mesure, PAS une cible : ne jamais
   ajouter de prose de remplissage pour l'atteindre.
 - Une LECTURE ANCREE explique le resultat d'une cellule de code DEMONSTRATION
-  deja executee (output commite, cite tel quel), 1-2 phrases, en francais :
-  ce que la sortie MONTRE, pas ce qu'elle est censee montrer.
+  deja executee (output commite), 1-2 phrases, en francais : ce que la sortie
+  SIGNIFIE, pas ce qu'elle est censee montrer. Elle ne recopie pas la sortie,
+  qui est juste au-dessus.
+- Chiffres (tete de #13410, regle C.5) : un nombre se cite seulement s'il ne
+  changera pas a la prochaine re-execution ET si le propos en a besoin
+  (structurel, deterministe ou seede). Jamais en prose : version (« .NET
+  10.0.14 »), empreinte, chemin, temps (« 21 s »), tirage non seede ; dire
+  plutot ce que la valeur montre.
 - Supprimer le remplissage inutile rencontre dans le perimetre (paraphrase
   de la sortie, doublons, valeurs fabriquees, narration d'exercice).
 
@@ -277,15 +283,16 @@ detruits) :
 - Ne JAMAIS narrer la sortie d'une cellule d'EXERCICE (detect_solution_leaks
   doit rester a 0) : lire les cellules de demonstration, pas celles ou
   l'eleve doit travailler.
-- Ne JAMAIS fabriquer un chiffre : une lecture cite la sortie commitee ou
-  elle n'existe pas.
+- Ne JAMAIS fabriquer un chiffre : une lecture s'appuie sur la sortie
+  commitee ou elle n'existe pas.
 - Auto-controle avant commit : `python scripts/notebook_tools/check_split_reading_cells.py <fichier>`
-  doit rendre 0 finding (aucune lecture scindee).
+  doit rendre 0 finding, et `python scripts/notebook_tools/scan_quant_classify.py --notebook <fichier>`
+  avant/apres : comptes MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
 
 INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, toute commande GPU, tout fichier hors targetPath, toute ecriture dans D:/dev/CoursIA (le seul lieu d'ecriture est le worktree ci-dessus).
 N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule le budget) : Python io.open uniquement.
 
-CHECKPOINT-COMMIT obligatoire, puis rapport : densite avant/apres par fichier (repere 1200, pas une cible), lectures ajoutees (nombre + cellule ancre), git status, liste des fichiers touches."""
+CHECKPOINT-COMMIT obligatoire, puis rapport : densite et comptes quant avant/apres par fichier (repere 1200, pas une cible), lectures ajoutees (nombre + cellule ancre), git status, liste des fichiers touches."""
 
 
 PAYLOAD_TELLC = """[WAKE-VIBE] {gid} (citations #17712, fournee dimensionnee sur re-scan frais)
