@@ -56,6 +56,7 @@ Describe 'ensure-build-fresh failure report: the npm frame must not bury the cau
         }
         . ([scriptblock]::Create((Get-ScriptFunctionText 'Write-Result')))
         . ([scriptblock]::Create((Get-ScriptFunctionText 'Test-NpmFrameLine')))
+        . ([scriptblock]::Create((Get-ScriptFunctionText 'Test-ErrorLine')))
         . ([scriptblock]::Create((Get-ScriptFunctionText 'Save-BuildFailureLog')))
         . ([scriptblock]::Create((Get-ScriptFunctionText 'Get-BuildFailureReport')))
 
@@ -116,10 +117,30 @@ Describe 'ensure-build-fresh failure report: the npm frame must not bury the cau
             $report = Get-BuildFailureReport -Output ($many + $script:frame) -Label 'core-build' -RepoRoot $TestDrive
 
             $lines = @($report -split "`n")
-            $lines[0] | Should -Match 'Tail \(last 15 of 40 lines, npm frame dropped\):'
-            $lines | Should -HaveCount 16
-            $lines[1] | Should -BeExactly 'src/f26.ts(1,1): error TS26.ts'
-            $lines[15] | Should -BeExactly 'src/f40.ts(1,1): error TS40.ts'
+            $lines[0] | Should -Match 'Tail \(last 15 of 40 lines, npm frame dropped; first error cited above\):'
+            $lines | Should -HaveCount 17
+            # The first error of the chain is cited ABOVE the tail: on `clean:build && tsc &&
+            # publish` the step that failed is the one that speaks first (web1, #4987).
+            $lines[1] | Should -BeExactly 'src/f1.ts(1,1): error TS1.ts'
+            $lines[2] | Should -BeExactly 'src/f26.ts(1,1): error TS26.ts'
+            $lines[16] | Should -BeExactly 'src/f40.ts(1,1): error TS40.ts'
+        }
+
+        It 'Cites the first error of the chain even when the tail is full of later lines' {
+            $output = @($script:refused) + @(1..40 | ForEach-Object { "src/f$_.ts(1,1): error TS$_.ts" }) + $script:frame
+            $report = Get-BuildFailureReport -Output $output -Label 'server-build' -RepoRoot $TestDrive
+
+            $lines = @($report -split "`n")
+            $lines[0] | Should -Match 'first error cited above'
+            $lines[1] | Should -BeExactly $script:refused
+        }
+
+        It 'Does not repeat the first error when the cited tail already carries it' {
+            $report = Get-BuildFailureReport -Output @($script:refused, 'npm error errno 1') -Label 'server-build' -RepoRoot $TestDrive
+
+            $lines = @($report -split "`n")
+            $lines[0] | Should -Not -Match 'first error cited above'
+            (@($lines | Where-Object { $_ -eq $script:refused })).Count | Should -Be 1
         }
 
         It 'Cites the frame rather than nothing when the output is nothing else' {

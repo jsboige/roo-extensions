@@ -362,6 +362,16 @@ function Test-NpmFrameLine {
     return ($Line -match '^npm (error|ERR!) (path|workspace|location|command|code)(\s|$)')
 }
 
+# A line that says something FAILED. Grounded in what this chain actually prints: npm's own
+# error lines, tsc's `error TSxxxx`, the publish refusal, an uncaught node exception, the errno
+# codes that name a filesystem failure. The FIRST of them is the step that failed -- on a
+# `clean:build && tsc && publish` chain, the step that speaks first is the one to look at
+# (web1, #4987).
+function Test-ErrorLine {
+    param([string]$Line)
+    return ($Line -match '(?i)(npm (error|ERR!)|\berror\b|REFUSED|EXCEPTION|EBUSY|EPERM|ENOENT|EACCES|\bfailed\b)')
+}
+
 # Writes the COMPLETE output of a failed step and returns the path, or '' when neither location
 # took it (the reason comes back through -Reason). outputs/ under the repo first (gitignored, next
 # to the build it diagnoses), the temp dir second. It never decides the step it describes: a write
@@ -413,9 +423,20 @@ function Get-BuildFailureReport {
     $tail = '(no output)'
     if ($cited.Count -gt 0) {
         $total = $cited.Count
-        if ($total -gt $Keep) { $cited = @($cited[($total - $Keep)..($total - 1)]) }
+        $tailCount = $total
+        if ($total -gt $Keep) {
+            $cited = @($cited[($total - $Keep)..($total - 1)])
+            $tailCount = $Keep
+            # The tail is full of LATER lines: the step that failed spoke first, so its line is
+            # cited above the tail rather than lost with the lines it pushed out (web1, #4987).
+            $firstError = $useful | Where-Object { Test-ErrorLine $_ } | Select-Object -First 1
+            if ($firstError -and ($cited -notcontains $firstError)) {
+                $cited = @($firstError) + $cited
+                $how = "$how; first error cited above"
+            }
+        }
         $tail = $cited -join "`n"
-        $tailLabel = "Tail (last $($cited.Count) of $total lines, $how)"
+        $tailLabel = "Tail (last $tailCount of $total lines, $how)"
     }
     $logWhy = ''
     $path = Save-BuildFailureLog -Lines $lines -Label $Label -RepoRoot $RepoRoot -Reason ([ref]$logWhy)
