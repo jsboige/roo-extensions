@@ -1996,13 +1996,45 @@ function Test-GitHubDecision {
         }
 
         # Vérifier commentaires récents avec approval
-        $ApprovalPatterns = @('approve', 'go ahead', 'proceed', 'continue', 'done', 'confirmed', 'validated', 'tested', 'ok', 'lgtm')
+        # #4980 : motifs ANCRÉS sur une frontière de mot. Sans `\b`, "ok"
+        # matchait "token"/"hook"/"book", "done" matchait le [DONE] de
+        # N'IMPORTE quelle lane, "tested" matchait "untested" — donc presque
+        # tout commentaire postérieur au wait-state rendait le wait-state
+        # prêt (reprise sur du bruit). Les formes fléchies sont conservées
+        # (`approve\w*` matche "approved") pour ne perdre aucun signal vrai.
+        $ApprovalPatterns = @(
+            '\bapprove\w*',      # approve, approved, approves
+            '\bgo ahead\b',
+            '\bproceed\w*',      # proceed, proceeded, proceeds
+            '\bcontinue\b',       # MOT ENTIER : "continueront" (incident #3442)
+                                  # ne matche plus ; "je continue" matche
+            '\bdone\b',
+            '\bconfirmed\b',
+            '\bvalidated\b',
+            '\btested\b',        # "untested" ne matche plus
+            '\bok\b',            # "token"/"hook" ne matchent plus
+            '\blgtm\b'
+        )
+        # #4980 : un marqueur de lane du WORKER lui-même n'est pas un signal de
+        # reprise — le worker poste ses propres [DONE]/[CLAIMED]/[RESULT], et
+        # sa propre trace le réveillait.
+        $OwnLane = ''
+        if ($env:COMPUTERNAME) { $OwnLane = $env:COMPUTERNAME.ToLower() }
+        $OwnLaneRegex = $null
+        if ($OwnLane) {
+            $OwnLaneRegex = '(?i)\[(?:DONE|CLAIMED|RESULT)\]\s+' + [regex]::Escape($OwnLane) + '(?::[A-Za-z0-9._-]+)?(?![A-Za-z0-9])'
+        }
         foreach ($Comment in $IssueComments) {
             $CommentTimestamp = ConvertTo-UtcDateTime $Comment.createdAt
             if ($null -ne $CommentTimestamp -and $CommentTimestamp -gt $SavedTimestamp) {
+                $Body = [string]$Comment.body
+                if ($OwnLaneRegex -and ($Body -match $OwnLaneRegex)) {
+                    Write-Log "  Commentaire au marqueur de lane du worker ($OwnLane) — pas un signal de reprise"
+                    continue
+                }
                 foreach ($Pattern in $ApprovalPatterns) {
-                    if ($Comment.body -match $Pattern) {
-                        Write-Log "  Commentaire correspondant à un motif d'approbation (heuristique): $($Comment.body.Substring(0, [Math]::Min(50, $Comment.body.Length)))"
+                    if ($Body -match $Pattern) {
+                        Write-Log "  Commentaire correspondant à un motif d'approbation (heuristique): $($Body.Substring(0, [Math]::Min(50, $Body.Length)))"
                         return $true
                     }
                 }
