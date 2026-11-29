@@ -1712,6 +1712,259 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertNotIn("ILLISIBLE", errors[0])
         self.assertNotIn("inexploitable", errors[0])
 
+    # --- #4981 (web1, 29/11) : « introuvable » portant une fenetre PG partielle
+    #
+    # `read_archive` sert depuis PG un lot qui manque au miroir ; il ne dit
+    # « introuvable » que si PG ne tient pas le lot -- ou n'a pas repondu sur
+    # CETTE lecture (archiveGapNote, dashboard.ts). Mesure web1 29/11 : exit 1
+    # vers 01:18Z sur cette reponse, la meme archive servie par PG a 01:39Z,
+    # passe complete au cycle suivant. L'organe ne relancait que sur un
+    # transport MUET : reponse valide, classee « ABSENTE du miroir » sans
+    # relance -- une lecture sur ~1 150 annulait la sonnerie.
+
+    PG_NAME = "workspace-y-2026-11-03T04-00-00.md"
+    PG_GAP_TIMEOUT_NOTE = (" [FENÊTRE PARTIELLE : le store PG n'a pas répondu "
+                           "à temps — seuls les fichiers locaux sont listés]")
+    PG_GAP_ERROR_NOTE = (" [FENÊTRE PARTIELLE : lecture PG en échec — seuls "
+                         "les fichiers locaux sont listés]")
+    PG_NOCAP_NOTE = (" [FENÊTRE LOCALE : ce siège n'a pas de capacité PG — "
+                     "seuls ses fichiers locaux sont listés]")
+    # ARCHIVE_UNREADABLE_NOTE (jsboige-mcp-servers#1983) — le serveur l'EMPILE
+    # avec la note de fenetre, derriere la tete « introuvable ».
+    PG_UNREADABLE_NOTE = (" [fichier listé mais illisible sur ce siège : stat "
+                          "ok, lecture ENOENT — contenu non servi par le client "
+                          "de synchronisation, pas une absence]")
+
+    def archive_failure_reply(self, name, note="", key="workspace-y"):
+        """Enveloppe d'echec EXACTE de handleReadArchive (branche ENOENT) :
+        `success:false`, le motif dans `message`, jamais `isError`."""
+        return json.dumps({
+            "success": False, "action": "read_archive", "key": key,
+            "type": "workspace",
+            "message": f"Archive '{name}' introuvable{note}"})
+
+    def archive_served_reply(self, key, messages):
+        """Enveloppe servie depuis PG (readArchiveFromPg)."""
+        return json.dumps({
+            "success": True, "action": "read_archive", "key": key,
+            "type": "workspace", "pgArchiveWindow": "complete",
+            "archiveData": {"key": key, "archivedAt": "2026-11-03T04:00:00.001Z",
+                            "messageCount": len(messages),
+                            "messages": messages},
+            "message": f"Archive lue depuis PG ({len(messages)} messages)"})
+
+    def _archive_reply_sequence(self, name, replies):
+        """Par-dessus un `fake_store` pose : les lectures DU fichier `name`
+        rendent `replies` dans l'ordre (texte brut), la derniere ensuite.
+        Rend le journal des lectures."""
+        inner = cde._load_transport()
+        reads = []
+
+        def call(arguments, url, bearer, timeout=10.0, client="x",
+                 return_rejected_text=False, telemetry=None):
+            if (arguments.get("action") == "read_archive"
+                    and arguments.get("archiveFile") == name):
+                reads.append(arguments["archiveFile"])
+                index = min(len(reads), len(replies)) - 1
+                return {"content": [{"type": "text", "text": replies[index]}]}
+            return inner(arguments, url, bearer, timeout=timeout, client=client,
+                         return_rejected_text=return_rejected_text,
+                         telemetry=telemetry)
+
+        original = cde._load_transport
+        cde._load_transport = lambda: call
+        self.addCleanup(setattr, cde, "_load_transport", original)
+        return reads
+
+    def _pg_gap_window(self, replies):
+        """Fenetre avec UN dashboard vivant portant une escalade non fermee,
+        dont l'archive se lit selon `replies`."""
+        self.fake_store(
+            {}, keys=["workspace-y"],
+            structured={"y": [self.message("2026-11-03T00:30:00.000Z",
+                                           tags=["DEGRADED"])]},
+            archives={"y": [self.PG_NAME]})
+        return self._archive_reply_sequence(self.PG_NAME, replies)
+
+    def _window_errors(self):
+        _entries, errors, _keys = cde.load_entries_from_store(
+            "http://x", "b", now=cde.parse_ts(NOW))
+        return errors
+
+    def test_window_pg_gap_is_retried_and_the_repaired_is_read(self):
+        # La relance sert le lot depuis PG : le [REPAIRED] qu'il porte ferme
+        # l'escalade vivante, la passe n'a plus d'erreur. Sans la relance
+        # (organe d'avant), meme scenario -> exit 1.
+        reads = self._pg_gap_window([
+            self.archive_failure_reply(self.PG_NAME, self.PG_GAP_TIMEOUT_NOTE),
+            self.archive_served_reply("workspace-y", [self.message(
+                "2026-11-03T01:00:00.000Z", content="[REPAIRED] revenu")])])
+        self.assertEqual(self.run_store_main(), 0)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_window_persistent_pg_gap_is_named_unproven_never_absent(self):
+        reply = self.archive_failure_reply(self.PG_NAME, self.PG_GAP_ERROR_NOTE)
+        reads = self._pg_gap_window([reply])
+        # Verdict inchange : une fenetre non lue reste une lecture partielle.
+        self.assertEqual(self.run_store_main(), 1)
+        self.assertEqual(len(reads), 2, reads)  # bornee : UNE relance
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("archive NON LUE", errors[0])
+        self.assertIn("fenetre PG partielle", errors[0])
+        self.assertIn("relance bornee : sans succes", errors[0])
+        self.assertIn(self.PG_NAME, errors[0])
+        self.assertIn("mesure partielle", errors[0])
+        # Jamais la classe c.458 : l'absence n'a pas ete etablie.
+        self.assertNotIn("ABSENTE", errors[0])
+        self.assertNotIn("transport non en cause", errors[0])
+
+    def test_window_retry_verdict_wins_once_pg_answers(self):
+        # La relance dit « introuvable » SANS la note : PG a repondu et ne
+        # tient pas le lot -- le second essai a etabli l'absence (c.458).
+        reads = self._pg_gap_window([
+            self.archive_failure_reply(self.PG_NAME, self.PG_GAP_TIMEOUT_NOTE),
+            self.archive_failure_reply(self.PG_NAME)])
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("ABSENTE du miroir du serveur", errors[0])
+        self.assertNotIn("NON LUE", errors[0])
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_window_plain_absence_is_not_retried(self):
+        # Deterministe (PG a repondu : pas de lot) — aucune relance, le
+        # classement c.458 et son unique lecture sont conserves.
+        reads = self._pg_gap_window(
+            [self.archive_failure_reply(self.PG_NAME)])
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("ABSENTE du miroir du serveur", errors[0])
+        self.assertEqual(len(reads), 1, reads)
+
+    def test_window_pg_gap_without_pg_capacity_is_not_retried(self):
+        # « FENÊTRE LOCALE » : le siege n'a pas de capacite PG, relancer ne
+        # peut rien changer — pas une cause transitoire.
+        reads = self._pg_gap_window(
+            [self.archive_failure_reply(self.PG_NAME, self.PG_NOCAP_NOTE)])
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("ABSENTE du miroir du serveur", errors[0])
+        self.assertNotIn("NON LUE", errors[0])
+        self.assertEqual(len(reads), 1, reads)
+
+    def test_window_plain_unreadable_is_not_retried(self):
+        # Classe ILLISIBLE sans silence de PG (verdict ai-01 28/11 : le client de
+        # synchronisation du serveur ne sert pas le contenu, deterministe) — une
+        # seule lecture, libelle d'ai-01 conserve.
+        reads = self._pg_gap_window([
+            self.archive_failure_reply(self.PG_NAME, self.PG_UNREADABLE_NOTE)])
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("ILLISIBLE sur le miroir du serveur", errors[0])
+        self.assertNotIn("ABSENTE", errors[0])
+        self.assertEqual(len(reads), 1, reads)
+
+    def test_window_unreadable_with_pg_gap_is_retried(self):
+        # Le serveur garde la tete « introuvable » et EMPILE les notes : la
+        # classe ILLISIBLE portant une fenetre PG partielle est donc relancee
+        # elle aussi (PG a pu se taire sur CETTE lecture) ; servie -> lue.
+        reads = self._pg_gap_window([
+            self.archive_failure_reply(
+                self.PG_NAME,
+                self.PG_UNREADABLE_NOTE + self.PG_GAP_TIMEOUT_NOTE),
+            self.archive_served_reply("workspace-y", [self.message(
+                "2026-11-03T01:00:00.000Z", content="[REPAIRED] revenu")])])
+        self.assertEqual(self.run_store_main(), 0)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_window_unreadable_with_pg_gap_stays_unreadable(self):
+        # Encore en echec : classe ILLISIBLE conservee (le fichier present prime
+        # sur le silence de PG), verdict inchange.
+        reply = self.archive_failure_reply(
+            self.PG_NAME, self.PG_UNREADABLE_NOTE + self.PG_GAP_ERROR_NOTE)
+        reads = self._pg_gap_window([reply])
+        self.assertEqual(self.run_store_main(), 1)
+        self.assertEqual(len(reads), 2, reads)
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("ILLISIBLE sur le miroir du serveur", errors[0])
+        self.assertNotIn("ABSENTE", errors[0])
+        self.assertNotIn("NON LUE", errors[0])
+
+    def test_pg_gap_retry_is_not_attempted_once_the_budget_is_spent(self):
+        calls = []
+
+        def call(*args, **kwargs):
+            calls.append(args)
+            return None
+
+        text = self.archive_failure_reply(
+            "a.md", self.PG_GAP_TIMEOUT_NOTE)
+        served, note = cde.archive_text_after_pg_gap_retry(
+            call, "workspace-y", "a.md", text, "u", "b", 1.0,
+            budget=self.exhausted_budget())
+        self.assertEqual((served, calls), (text, []))
+        self.assertEqual(note, "non tentee : budget d'archives epuise")
+
+    def test_pg_gap_signature_survives_a_console_without_accents(self):
+        # La note du serveur porte un E circonflexe ; une sortie console cp1252
+        # le perd (mesure web1 29/11 : « FENETRE PARTIELLE » dans le journal).
+        transient = cde.archive_pg_gap_is_transient
+        self.assertTrue(transient(
+            "Archive 'a.md' introuvable" + self.PG_GAP_TIMEOUT_NOTE))
+        self.assertTrue(transient(
+            "Archive 'a.md' introuvable [FENETRE PARTIELLE : le store PG n'a "
+            "pas repondu a temps]"))
+        self.assertFalse(transient("Archive 'a.md' introuvable"))
+        self.assertFalse(transient(
+            "Archive 'a.md' introuvable" + self.PG_NOCAP_NOTE))
+        self.assertFalse(transient(
+            "Archive 'a.md' introuvable [FENETRE LOCALE : pas de capacite PG]"))
+
+    def _second_pass_pg_gap(self, replies):
+        """Seconde passe sur UNE archive anterieure a la fenetre, dont les
+        lectures rendent `replies` dans l'ordre."""
+        entries = cde.parse_entries(self.entry(
+            "2026-10-30T00:30:00.000Z", "a|ws", "[DEGRADED] store injoignable"))
+        name = "workspace-ws-2026-10-31T04-00-00.md"
+        reads = []
+
+        def call(arguments, url, bearer, timeout=10.0, **kwargs):
+            if "archiveFile" not in arguments:
+                return {"content": [{"type": "text", "text": json.dumps(
+                    {"success": True, "archives": [name]})}]}
+            reads.append(arguments["archiveFile"])
+            index = min(len(reads), len(replies)) - 1
+            return {"content": [{"type": "text", "text": replies[index]}]}
+
+        closures, errors = cde.second_pass_old_closures(
+            entries, ["workspace-ws"], cde.parse_ts("2026-11-01T09:00:00Z"),
+            call, "u", "b", 1.0, archive_budget=cde.ArchivePassBudget(0, 0))
+        return closures, errors, reads
+
+    def test_second_pass_pg_gap_is_retried_and_the_closure_read(self):
+        name = "workspace-ws-2026-10-31T04-00-00.md"
+        closures, errors, reads = self._second_pass_pg_gap([
+            self.archive_failure_reply(name, self.PG_GAP_TIMEOUT_NOTE,
+                                       key="workspace-ws"),
+            self.archive_served_reply("workspace-ws", [self.message(
+                "2026-10-30T02:00:00.000Z", content="[REPAIRED] revenu")])])
+        self.assertEqual(errors, [], errors)
+        self.assertEqual(len(closures), 1, closures)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_second_pass_persistent_pg_gap_is_named_unproven_never_absent(self):
+        name = "workspace-ws-2026-10-31T04-00-00.md"
+        closures, errors, reads = self._second_pass_pg_gap([
+            self.archive_failure_reply(name, self.PG_GAP_ERROR_NOTE,
+                                       key="workspace-ws")])
+        self.assertEqual(closures, [])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("archive NON LUE (seconde passe)", errors[0])
+        self.assertIn("relance bornee : sans succes", errors[0])
+        self.assertNotIn("ABSENTE", errors[0])
+        self.assertEqual(len(reads), 2, reads)
+
     def test_lane_workspace_path_resolves_to_its_leaf(self):
         # Le champ workspace d'une lane est tantot un nom, tantot un chemin.
         self.assertEqual(
@@ -2730,6 +2983,40 @@ environnement degrade : jupyter-papermill muet depuis le preflight
                              "--env-file", ""])
         self.assertEqual(code, 2)
         self.assertIn(notices[0], out.getvalue())
+
+    def test_orphan_notice_names_the_readable_escalations_of_the_lane(self):
+        # Mesure po-2028 28/11 : 130 lignes « portee sans cible » sur une
+        # passe (comptees sur le log entier), et la lane ne pouvait pas
+        # repondre a « laquelle poster ? ».
+        # Le WARN nomme les escalades LUES de la lane, avec leur etat.
+        path = self.two_escalations(
+            "scoped-readable.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:11Z\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("Portee vide OU cible sortie de la fenetre de lecture",
+                      notices[0])
+        self.assertIn(
+            "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte), "
+            "2026-11-02T23:25:00Z (ouverte)", notices[0])
+
+    def test_orphan_notice_marks_the_closed_escalations_of_the_lane(self):
+        # Une escalade deja close par un AUTRE [REPAIRED] de la lane reste
+        # lisible : le WARN la marque « closee », pour que la lane ne la
+        # re-cible pas.
+        path = self.two_escalations(
+            "scoped-closed-listed.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] B est revenue\nscope: #4742\n\n"
+            "### [2026-11-03T02:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] une autre panne\nscope: 07:07Z\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("2026-11-03T00:13:00Z (closee)", notices[0])
+        self.assertIn("2026-11-02T23:25:00Z (ouverte)", notices[0])
 
     def test_scope_naming_its_escalation_prints_no_orphan_notice(self):
         # La bonne heure (celle de POSE de B) nomme B : rien a signaler.

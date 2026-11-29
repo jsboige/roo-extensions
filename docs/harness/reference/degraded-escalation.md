@@ -172,6 +172,21 @@ aucune escalade antérieure de **sa** lane : `WARN portee sans cible :
 L'heure à recopier est la ligne `postee` de l'escalade dans la sortie de
 l'organe ; le `messageId` évite la question.
 
+**Ce que le WARN prouve — et ce qu'il ne prouve pas** (mesure po-2028
+28/11, deux passes de 1 123 et 1 130 lectures en ont imprimé 130 chacune,
+comptées sur le log entier). Un WARN
+signifie « cette portée ne nomme plus **aucune escalade lue** de la lane »,
+et rien de plus : la cible visée a pu être **close** antérieurement — une
+escalade close reste dans l'ensemble lu, donc une portée qui la nomme ne
+produit **pas** de WARN — ou avoir **sorti de la fenêtre de lecture** (le
+vif, les archives de 48 h, et les archives plus anciennes du workspace de la
+lane). La ligne dit donc explicitement *« Portee vide OU cible sortie de la
+fenetre de lecture »* et **nomme les escalades lues de la lane** avec leur
+état (`(ouverte)` / `(closee)`) : la lane peut enfin re-cibler une cible
+réelle au lieu de deviner. Une portée qui nomme une escalade **déjà close**
+est un no-op silencieux — c'est la raison d'être du `messageId` : le nommer
+plutôt qu'une heure, et le nommer **pendant que la cible est encore lisible**.
+
 **Sources, dans l'ordre** (review #4519) : `--dashboard-file` = rejeu forensic
 (sans plafond) → sinon le **store PG**, via le même transport que la sonnerie
 (fenêtre des 200 dernières entrées par dashboard) → sinon repli **miroir G:**,
@@ -273,6 +288,42 @@ le miroir fichier, **la fenêtre d'archives d'un siège n'est pas celle de la
 flotte** ; le correctif de fond est un repli PG côté serveur (listing fusionné +
 lecture ENOENT servie depuis `roosync_dashboard_messages`), proposé au
 coordinateur sous #4131 — non implémenté ici.
+
+**#4981 — « introuvable » portant une fenêtre PG partielle (web1, 29/11).** La
+lecture ENOENT servie depuis PG existe désormais côté serveur
+(`handleReadArchive` → `readArchiveFromPg` dans `dashboard.ts`) : un lot que PG
+porte est servi (`pgArchiveWindow: complete`). Quand PG ne répond pas sur une
+lecture, la réponse reste `success:false` « `Archive '<nom>' introuvable` »,
+**accompagnée** d'une note (`archiveGapNote`) : `[FENÊTRE PARTIELLE : le store
+PG n'a pas répondu à temps …]` ou `[FENÊTRE PARTIELLE : lecture PG en échec …]`.
+Une seule note de fenêtre par message : un siège sans capacité PG porte
+`[FENÊTRE LOCALE : …]` à la place, qui n'est pas transitoire. L'organe, lui, ne
+relançait que sur un **transport muet** : cette réponse est une réponse
+**valide**, classée « ABSENTE du miroir … transport non en cause » **sans
+relance** — un silence de PG sur une seule lecture annulait la sonnerie, et le
+libellé envoyait chercher une absence que le serveur n'avait pas établie. Mesure
+web1 29/11 : `--ring` sorti **1** (mesure partielle) sur une lecture —
+`global-2026-11-27T12-59-14.md`, absent des 291 archives `global-` du miroir —
+à 01:39Z la même archive est **lue en entier depuis PG** (15 messages), au
+cycle suivant la passe est **complète** (sortie 2, aucune erreur de lecture).
+Depuis, « introuvable » **et** « fenêtre partielle » = PG muet **sur cette
+lecture** → l'organe relance **une** fois (fenêtre et seconde passe), budget
+d'archives interrogé **avant** (épuisé → « non tentée » dans le libellé).
+Servie à la relance → lue, et une ligne `WARNING` sur stderr classe la cause
+transitoire (aucun geste requis). Encore en échec → verdict **inchangé**
+(mesure partielle, sortie 1, sonnerie annulée), libellé exact : « archive NON
+LUE — 'introuvable' sur le miroir du serveur qui a répondu ET fenetre PG
+partielle sur cette lecture ». Une relance qui répond « introuvable » **sans**
+note établit l'absence (PG a répondu, il ne porte pas le lot) : classement
+c.458. Ni l'absence simple ni `FENÊTRE LOCALE` ne se relancent. La classe
+ILLISIBLE porte la même tête « introuvable » et **empile** les notes : elle
+n'est pas relancée sans silence de PG (verdict ai-01 du 28/11 conservé) et le
+reste avec — puis reste classée ILLISIBLE, son libellé étant muet sur le
+silence de PG. Deux limites hors de ce correctif, **constatées par lecture du
+code, non mesurées** : le **listing** (`archive_names_from_listing`) ignore
+`pgArchiveWindow` — un listing partiel rend une liste de noms partielle sans
+erreur ; dans la **seconde passe**, une coque (`isError`) portant une note de
+fenêtre reste un WARN non bloquant.
 
 **Sans bearer, l'organe dit qu'il ne sait pas (#4650).** Une lecture **par
 défaut** (ni `--dashboard-dir` ni `--dashboard-file`) sans **aucun** bearer
