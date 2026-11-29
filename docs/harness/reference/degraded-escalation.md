@@ -512,6 +512,21 @@ compte. Trois protections :
   périmètre de #4517.
 - **« 2 cycles » est une convention**, pas une mesure de la difficulté de
   réparation : elle borne le silence, elle ne juge pas le travail.
+- **Une escalade ouverte sort de la lecture avec son archive (#5002).** L'organe
+  est sans état : il lit l'intercom vivant et les archives de condensation
+  créées dans les 48 dernières heures. Un `[DEGRADED]` dont la dernière copie
+  vit dans une archive plus vieille n'est plus lu — plus compté, plus sonné,
+  et jusqu'ici sans un mot. L'organe **date désormais cette sortie** : pendant
+  le dernier délai de sonnerie, il imprime sur stderr
+  `WARNING: escalade qui sort de la fenetre de lecture — <lane> … archive <nom> …
+  sortie à <instant>` et, dans le rapport, une ligne `[fenetre de lecture]` ;
+  le verdict ne change pas (l'escalade reste due). Mesuré le 29/11 : 12 363
+  archives sur 95 dashboards, 12 079 hors fenêtre (`workspace-CoursIA` : 2 815)
+  — tout relire à chaque cycle est hors de portée, et la sortie reste
+  **annoncée, pas comblée** : une escalade déjà sortie n'apparaît que si sa lane
+  la re-poste. La fermeture du trou passe par un recensement des déclarations
+  servi par le store (lecture filtrée du journal PG), ouvert. Témoin :
+  `scripts/testing/python/test_degraded_escalations_window_exit.py`.
 
 ---
 

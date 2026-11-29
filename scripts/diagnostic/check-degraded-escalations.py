@@ -620,8 +620,68 @@ def repair_closes(repair, escalation):
     return not scoped or repair_names(repair, refs, times, escalation)
 
 
+def declaration_window_exits(ordered, window_hours):
+    """#5002 : (sortie de fenetre, archive) par declaration, ou None.
+
+    Une declaration dont TOUTES les copies lues vivent dans des archives datees
+    sort de la lecture quand la plus jeune de ces archives atteint
+    `window_hours` — l'organe est sans etat, il ne la lira plus ensuite. Une
+    copie vivante, ou une archive sans horodatage (lue a chaque passe,
+    `select_recent_archives`), n'expire pas a date connue : None.
+    """
+    if not window_hours:
+        return {}
+    newest = {}
+    for entry in ordered:
+        if not is_degraded(entry):
+            continue
+        marker = (entry["lane"], entry["ts"])
+        stamp = entry.get("archive_at")
+        current = newest.get(marker)
+        if stamp is None or current is False:
+            newest[marker] = False
+        elif not isinstance(current, tuple) or stamp > current[0]:
+            newest[marker] = (stamp, entry.get("archive"))
+    exits = {}
+    for marker, newest_copy in newest.items():
+        if isinstance(newest_copy, tuple):
+            exits[marker] = (newest_copy[0] + timedelta(hours=window_hours),
+                             newest_copy[1])
+    return exits
+
+
+def window_exit_notices(escalations, now, horizon_hours):
+    """Lignes d'avis #5002 : une escalade OUVERTE qui sort de la fenetre.
+
+    « disparait sans avertissement » etait le defaut : rien, dans la sortie de
+    l'organe, ne distinguait une escalade lue dans une archive qui expire de
+    celle qui reste lisible. L'avis est emis pendant les derniers
+    `horizon_hours` (un delai de sonnerie) : la lane qui lance l'organe voit
+    laquelle re-poster ou reparer AVANT que l'organe ne la perde. Il ne change
+    ni le verdict ni le code de sortie — une escalade qui sort reste due, elle
+    cesse seulement d'etre MESUREE.
+    """
+    horizon = timedelta(hours=horizon_hours) if horizon_hours else timedelta(0)
+    notices = []
+    for item in escalations:
+        if item["status"] == "repaired" or not item.get("window_exit"):
+            continue
+        exit_at = parse_ts(item["window_exit"])
+        if exit_at > now + horizon:
+            continue
+        remaining = (exit_at - now).total_seconds() / 3600.0
+        notices.append(
+            f"{item['lane']} postee {item['posted']} ({item['status']}) : "
+            f"derniere copie lisible = archive {item.get('archive')} — "
+            f"sort de la fenetre de lecture a {item['window_exit']} "
+            f"(dans {remaining:.1f} h) ; sans [REPAIRED] ni re-post, l'organe "
+            f"ne la lira plus ni ne la sonnera plus (#5002)")
+    return notices
+
+
 def collect_escalations(entries, now, cycles=DEFAULT_CYCLES,
-                        cycle_hours=DEFAULT_CYCLE_HOURS, excerpt_chars=160):
+                        cycle_hours=DEFAULT_CYCLE_HOURS, excerpt_chars=160,
+                        archive_window_hours=DEFAULT_ARCHIVE_WINDOW_HOURS):
     """Liste les escalades et leur etat a `now`.
 
     Resolution : la PREMIERE entree de la meme lane, posterieure a l'escalade,
@@ -646,9 +706,14 @@ def collect_escalations(entries, now, cycles=DEFAULT_CYCLES,
     #4746 : chaque item ferme porte `repaired_by` ({lane, posted, scoped}) —
     `repair_notices` s'en sert pour dire a la lane ce qu'un `[REPAIRED]` SANS
     portee vient de fermer.
+
+    #5002 : chaque item porte `window_exit` (ISO) et `archive` — l'instant ou
+    sa derniere copie lisible sort de la fenetre des archives, tant qu'elle
+    n'a pas de copie vivante. Null : pas de sortie a date connue.
     """
     ordered = sorted(entries, key=lambda e: e["ts"])
     declarations = degraded_declarations(ordered)
+    window_exits = declaration_window_exits(ordered, archive_window_hours)
     window = timedelta(hours=cycles * cycle_hours)
     found = []
     for index, entry in declarations:
@@ -689,6 +754,7 @@ def collect_escalations(entries, now, cycles=DEFAULT_CYCLES,
             status = "waiting"
         body = DEGRADED_RE.sub(" ", entry["body"], count=1).strip().replace("\n", " ")
         prose = " ".join(body.split())
+        exit_info = window_exits.get((entry["lane"], entry["ts"]))
         found.append({
             "lane": entry["lane"],
             "posted": entry["ts"].isoformat().replace("+00:00", "Z"),
@@ -710,6 +776,10 @@ def collect_escalations(entries, now, cycles=DEFAULT_CYCLES,
             # #4857 : formes slugifiees NON rapprochees vues pour cette
             # machine — la lane sait POURQUOI sa fermeture ne prend pas.
             "unreconciled_repairs": sorted(set(unreconciled)) or None,
+            # #5002 : sortie de la fenetre de lecture, quand elle est datable.
+            "window_exit": (exit_info[0].isoformat().replace("+00:00", "Z")
+                            if exit_info else None),
+            "archive": exit_info[1] if exit_info else None,
         })
     return found
 
@@ -2091,6 +2161,15 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                         errors.append(f"{key}/{name}: enveloppe archive "
                                       f"inexploitable ({exc})")
                     continue
+                # #5002 : provenance de chaque entree lue — de quelle archive
+                # elle vient, et quand cette archive a ete creee. L'organe est
+                # sans etat : le jour ou cette archive sort de la fenetre, la
+                # declaration qu'elle porte cesse d'etre lue sans qu'aucune
+                # sortie ne le dise. Datee ici, la sortie se CALCULE.
+                stamp = archive_name_stamp(name)
+                for entry in structured:
+                    entry["archive"] = name
+                    entry["archive_at"] = stamp
                 entries.extend(structured)
     # #4643 (rouverte 14/11) : la fenetre d'archives est SYMETRIQUE, et c'est
     # le defaut — une escalade crossPostee survit plus longtemps que sa
@@ -2534,7 +2613,7 @@ def verdict(escalations):
 
 
 def report(escalations, code, reason, as_json, stream=None,
-           read_telemetry=None, scope_notices=None):
+           read_telemetry=None, scope_notices=None, window_notices=None):
     # stream resolu a l'APPEL, pas au def : un defaut `stream=sys.stdout` est
     # evalue au chargement du module — un test (ou un appelant) qui redirige
     # sys.stdout ecrirait quand meme dans le vrai stdout (#4729, trouve en
@@ -2560,7 +2639,9 @@ def report(escalations, code, reason, as_json, stream=None,
                    # #4746 : ce qu'un [REPAIRED] sans portee a ferme.
                    "repair_notices": repair_notices(escalations),
                    # #4990 : les portees qui ne nomment aucune escalade.
-                   "scope_notices": list(scope_notices or [])}
+                   "scope_notices": list(scope_notices or []),
+                   # #5002 : les escalades ouvertes qui sortent de la fenetre.
+                   "window_exit_notices": list(window_notices or [])}
         if read_telemetry is not None:
             # #4729 (piste 2) : les chiffres de lecture dans le verdict
             # machine — « store lent » vs « store mort » se distingue en
@@ -2589,6 +2670,11 @@ def report(escalations, code, reason, as_json, stream=None,
             print(f"         [lane non rapprochee] [REPAIRED] vu(s) sous {forms} — "
                   f"forme slugifiee, non rapprochable ; re-poster avec workspace "
                   f"explicite")
+        # #5002 : ouverte, et sa derniere copie lisible a une date de sortie.
+        if item["status"] != "repaired" and item.get("window_exit"):
+            print(f"         [fenetre de lecture] derniere copie : archive "
+                  f"{item['archive']} ; sortie a {item['window_exit']} — "
+                  f"sans [REPAIRED] ni re-post, plus lue ni sonnee ensuite (#5002)")
     # #4746 : la lane voit ce qu'un [REPAIRED] SANS portee vient de fermer
     # (N >= 2 seulement — une fermeture unique est le cas nominal).
     for notice in repair_notices(escalations):
@@ -3632,8 +3718,17 @@ def main(argv=None):
         print(f"WARNING: dashboard illisible — {err}", file=sys.stderr)
 
     escalations = collect_escalations(entries, now, cycles=args.cycles,
-                                      cycle_hours=args.cycle_hours)
+                                      cycle_hours=args.cycle_hours,
+                                      archive_window_hours=args.archive_window_hours)
     code, reason = verdict(escalations)
+    # #5002 : une escalade ouverte dont la derniere copie lisible sort de la
+    # fenetre cesse d'etre mesuree — sans etat, l'organe ne la retrouve pas.
+    # L'avis part pendant le dernier delai de sonnerie : re-poster ou reparer.
+    window_notices = window_exit_notices(escalations, now,
+                                         args.cycles * args.cycle_hours)
+    for notice in window_notices:
+        print(f"WARNING: escalade qui sort de la fenetre de lecture — {notice}",
+              file=sys.stderr)
     if source == "store":
         # #4729 : la ligne de telemetrie accompagne TOUT verdict store —
         # c'est elle qui distingue « store lent » de « store mort » quand
@@ -3641,7 +3736,8 @@ def main(argv=None):
         print(read_tel.render(), file=sys.stderr)
     report(escalations, code, reason, args.json,
            read_telemetry=read_tel if source == "store" else None,
-           scope_notices=orphan_scope_notices(entries))
+           scope_notices=orphan_scope_notices(entries),
+           window_notices=window_notices)
 
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
