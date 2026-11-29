@@ -1,6 +1,6 @@
 # Cycle de vie des worktrees — pas d'orphelin
 
-**Version:** 1.2.0 (slim — narratif déporté vers `docs/harness/reference/worktree-lifecycle-detailed.md`, claudish#445)
+**Version:** 1.3.0 (recette jonction ; incident po-2023 29/11 — narratif déporté, lien en pied de fichier)
 **Origine :** [PROPOSAL] po-2026 (20/08), approuvée par l'utilisateur — ancrages (a) + (b)
 
 ---
@@ -34,10 +34,7 @@ Seul le cas **detached HEAD** perd réellement du travail au retrait : vérifier
 ## Garde-fous permanents
 
 - **Jamais de `rm -rf` sur un worktree.** Passer par `git worktree remove`.
-- **Jonction = frontière : délier AVANT tout remove.** `git worktree remove` **suit les jonctions** (`mklink /J`) et supprime tout ce qui y est atteignable — y compris dans le checkout principal (incident fondateur po-203 c.525 du 05/10, 144 fichiers trackés ; récit : doc détaillé). Recette, **avant tout `worktree remove`/`rm`** :
-  1. énumérer les reparse points **par niveau** : `Get-ChildItem -Force | Where-Object LinkType` ;
-  2. délier chaque jonction **sans la traverser** : `[IO.Directory]::Delete($j, $false)` (équivalent `rmdir` nu — jamais `Remove-Item -Recurse`, jamais `rm -rf`, jamais `/S`) ;
-  3. seulement ensuite remove/rm.
+- **Jonction = frontière : délier AVANT tout remove.** `git worktree remove` **suit les jonctions** (`mklink /J`) et supprime tout ce qui y est atteignable — y compris dans le checkout principal (incident po-203 c.525 du 05/10, 144 fichiers trackés). Avant tout remove : `. ./scripts/common/path-guards.ps1` + `Remove-ReparsePointsUnder -Path <worktree>` (exiger `AllUnlinked`), **recompter sur tout l'arbre** (`Get-ChildItem -LiteralPath <worktree> -Recurse -Force -Attributes ReparsePoint` = **0** ; une jonction peut être **sous un membre**, invisible au 1er niveau), puis remove/rm. `Invalid argument` = jonction suivie, cible amputée : mesurer la cible.
 - **Sale ≠ orphelin.** `worktree remove` refuse un worktree avec modifications non commitées sans `--force`. Ce refus est une protection : des modifications non commitées peuvent être du travail jamais livré ailleurs. Examiner le contenu (`git status` + `git diff` dans le worktree) **avant** d'utiliser `--force` — pas l'inverse.
 - **Jonctions `.mathlib-cache` et projet SEED : intouchables.**
 - **Preuves avant suppression de branche** — état de PR lu, ou absence de contenu constatée.
