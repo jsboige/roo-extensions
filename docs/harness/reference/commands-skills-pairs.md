@@ -1,8 +1,8 @@
 # Commands ↔ Skills — allowlist explicite de parité
 
-**Version:** 1.2.0
-**Issue :** #3381 (mission D9 — prescription ai-01 03/09, dispatch 05/10) · #4962 (command « configs-only »)
-**MAJ :** 2026-11-28
+**Version:** 1.3.0
+**Issue :** #3381 (mission D9 — prescription ai-01 03/09, dispatch 05/10) · #4962 (command « configs-only », renommée `/continue` → `/reprise`)
+**MAJ :** 2026-11-29
 
 ---
 
@@ -45,14 +45,18 @@ la présence des deux noms.
 | `/switch-provider` | Bascule explicite de provider — geste utilisateur deliberé, aucun contexte à matcher |
 | `/team` | Pipeline team-… explicite — l'auto-invocation d'un orchestrateur multi-étapes n'est pas voulue |
 
-**Cas particulier — `/continue` : première command « configs-only » (#4962, mesuré 28/11).** Sa
-source vit dans `.claude/configs/commands/continue.md`, déployée au niveau user par
+**Cas particulier — `/reprise` : première command « configs-only » (#4962, mesuré 28/11,
+renommée le 29/11).** Sa
+source vit dans `.claude/configs/commands/reprise.md`, déployée au niveau user par
 `Deploy-GlobalConfig.ps1 -Target commands` (donc présente sur tout siège, y compris sans checkout
 du dépôt) : **aucun jumeau dans `.claude/commands/`**. C'est la première command dans ce cas —
 `debrief` et `switch-provider`, aussi présents dans `configs/commands/`, ont chacun leur jumeau.
 Elle ne compte ni dans les « 5 commands » ci-dessus ni dans la recette, qui ne lisent que
 `.claude/commands/`. Sans skill, comme les trois command de la table : reprise explicite après
 redémarrage, rien à auto-invoquer.
+**Renommage `/continue` → `/reprise`** : `continue` est l'alias de la commande **intégrée**
+`resume` (relevé binaire du 29/11, 2.1.330 et 2.1.332) ; `reprise` : 0 occurrence. La commande
+avait été proposée sous le nom `continue` ; le nom est celui de la lane d'auteurs.
 
 ### Skills sans command (7) — INTENTIONNEL
 

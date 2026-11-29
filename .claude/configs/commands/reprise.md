@@ -2,10 +2,15 @@
 description: Reprise après redémarrage — finaliser le cycle interrompu, balayer les canaux, relever l'évolution de l'état du système
 ---
 
-# /continue — Reprise après un redémarrage
+# /reprise — Reprise après un redémarrage
 
 **Cette commande remplace la phrase « Reprends et vérifie ton cron stp »** (verbatim user,
 2026-11-27) et ses variantes (« après un reboot », « après un crash », « après un pb d'auth »).
+
+**Nom retenu : `/reprise`.** `continue` est l'**alias** de la commande intégrée `resume`
+(relevé dans le binaire de ce siège, 2.1.330 et 2.1.332 du 29/11 : `aliases:["continue"]` sur
+`name:"resume"`) ; `reprise` : **0 occurrence** dans ces deux binaires (nom ou alias). La commande
+a d'abord été proposée sous le nom `continue` (#4962) ; le nom est celui de la lane d'auteurs.
 
 *Corpus, pour que le motif se reproduise* : le journal des paroles user est **par workspace**
 (`memory/user-words-journal.jsonl` sous `~/.claude/projects/<hash>/`). Mesuré sur po-2027 le
@@ -16,7 +21,7 @@ description: Reprise après redémarrage — finaliser le cycle interrompu, bala
 Un redémarrage de machine, de VS Code ou de la session Claude peut emporter **tous** les crons de
 session (récurrents *et* one-shots) et laisse le cycle précédent à moitié fait. Mesuré le 27/11 sur
 le même siège : disparus après un redémarrage ; encore listés après un autre, mais le créneau n'a
-pas tiré. D'où le double contrôle de l'étape 1 (le job **et** le créneau). `/continue` ne démarre
+pas tiré. D'où le double contrôle de l'étape 1 (le job **et** le créneau). `/reprise` ne démarre
 **pas** un cycle neuf : il **termine** le précédent, balaie les canaux, et rend le **delta** de
 l'état du système depuis le dernier post de la lane.
 
