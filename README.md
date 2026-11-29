@@ -170,6 +170,11 @@ Quand un serveur MCP ne se charge pas, la procédure est dans
 - **Tester avant de pousser.** Depuis la racine : `npm run test:mcp`. Avant un push dans le
   sous-module : `scripts\mcp\validate-before-push.ps1`. Ne pas lancer `npx vitest run` à la
   racine ni `npm test` (mode watch). Détail : [`.claude/rules/ci-guardrails.md`](.claude/rules/ci-guardrails.md).
+- **Lancer vitest depuis le dossier du paquet, en chemins relatifs** (Windows) : un chemin
+  absolu dont la casse de la lettre du lecteur diffère du dossier courant fait échouer la
+  suite sur « Vitest failed to find the runner », un message qui ne dit rien de sa cause
+  (incident po-2023, 24 → 28/11). `npx vitest run` dans
+  `mcps/internal/servers/roo-state-manager`, ou `npm --prefix <paquet> run test:run`.
 - **Sous-module d'abord.** Un changement dans `mcps/internal` se commite et se pousse dans le
   sous-module, sa PR se merge, puis le pointeur du dépôt parent avance :
   [`.claude/rules/submod-pointer-safety.md`](.claude/rules/submod-pointer-safety.md).
