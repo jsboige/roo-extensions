@@ -60,14 +60,33 @@ import sys
 import tempfile
 
 
-def load_queue(queue_path):
-    """Require a readable queue: reservations cannot be safely reconstructed empty."""
-    with io.open(queue_path, encoding="utf-8") as fh:
-        loaded = json.load(fh)
+def parse_queue(text):
+    """Parse queue text, refusing anything but an object holding a list of grain objects."""
+    loaded = json.loads(text)
     if (not isinstance(loaded, dict) or not isinstance(loaded.get("grains"), list)
             or any(not isinstance(g, dict) for g in loaded["grains"])):
         raise ValueError("Invalid queue: expected an object containing a list of grain objects")
     return loaded
+
+
+def load_queue(queue_path):
+    """Require a readable queue: reservations cannot be safely reconstructed empty."""
+    with io.open(queue_path, encoding="utf-8") as fh:
+        return parse_queue(fh.read())
+
+
+def load_queue_snapshot(queue_path):
+    """Load the queue and keep the exact text parsed, None on a fresh seat.
+
+    Publication compares the queue to this text (#4946): a writer that
+    published during the scan -- the feeder consuming a grain -- changed it,
+    and republishing the view loaded here would bring its grain back.
+    """
+    if not os.path.exists(queue_path):
+        return load_or_bootstrap_queue(queue_path), None
+    with io.open(queue_path, encoding="utf-8", newline="") as fh:
+        seen = fh.read()
+    return parse_queue(seen), seen
 
 
 def load_or_bootstrap_queue(queue_path):
@@ -1113,13 +1132,14 @@ def main():
     # Remembered for publication (#4946): a queue loaded at start and gone
     # after the scan is a lost queue, even with no .bak beside it.
     queue_existed = os.path.exists(queue_path)
+    seen = None  # text parsed at load; simulate-backup is dry-run, never publishes
     if args.simulate_backup:
         old = load_queue(queue_path + ".bak")
         manifest = recovery_reservations(old)
     else:
         manifest = (read_recovery_manifest(args.recovery_manifest) if args.recovery_manifest
                     else {"version": 1, "grains": [], "paths": []})
-        old = load_or_bootstrap_queue(queue_path)
+        old, seen = load_queue_snapshot(queue_path)
     base = fresh_base(args.repo, args.base)
     print("base: %s | contrats: %s" % (base, ", ".join("#%d" % i for i in issues)))
 
@@ -1241,6 +1261,16 @@ def main():
     if os.path.exists(queue_path):
         with io.open(queue_path, encoding="utf-8", newline="") as fh:
             previous = fh.read()
+        if previous != seen:
+            # Another writer published since the load (#4946), or created the
+            # queue on a fresh seat. Nothing is written: not the .bak, not the
+            # queue -- the next run loads its content.
+            try:
+                parse_queue(previous)
+            except ValueError:
+                raise ValueError("Queue became invalid; refusing publication") from None
+            raise ValueError("Queue changed during the scan (another writer published); "
+                             "refusing publication")
         if not preserve_previous(queue_path, previous):
             raise ValueError("Queue became invalid; refusing publication")
         rotated = True
