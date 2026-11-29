@@ -183,6 +183,15 @@ class WindowExitContract(unittest.TestCase):
         items = cde.collect_escalations(self.load(), _iso(NOW))
         self.assertEqual([i["status"] for i in items], ["repaired"], items)
         self.assertEqual(cde.window_exit_notices(items, _iso(NOW), 8.0), [])
+        # Le RAPPORT a un DEUXIEME site a garder : la ligne `[fenetre de
+        # lecture]` (review po-2023 29/11 — le mutant qui retire ce garde
+        # laissait la suite verte). Une escalade fermee ne s'annonce pas comme
+        # une perte, ni dans l'avis ni dans le rapport.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cde.report(items, *cde.verdict(items), False,
+                       window_notices=cde.window_exit_notices(items, _iso(NOW), 8.0))
+        self.assertNotIn("[fenetre de lecture]", out.getvalue())
 
     def test_a_live_copy_removes_the_exit_date(self):
         # Une copie vivante (meme lane, meme poste) ne sort pas a date connue :
@@ -249,6 +258,27 @@ class WindowExitContract(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("escalade qui sort de la fenetre de lecture", err.getvalue())
         self.assertIn("[fenetre de lecture]", out.getvalue())
+
+    def test_the_notice_travels_with_the_ring_to_the_global_dashboard(self):
+        # L'avis ne doit pas rester au stderr de la lane qui lance l'organe :
+        # il voyage avec la sonnerie, sur le dashboard global que toutes les
+        # lanes lisent a chaque cycle (review po-2023 29/11, point 4).
+        name = "workspace-ws-2026-11-01T10-00-00.md"
+        self.fake_store({KEY: []}, {KEY: [name]},
+                        {name: [self.message("2026-11-01T09:30:00.000Z",
+                                             tags=["DEGRADED"])]})
+        items = cde.collect_escalations(self.load(), _iso(NOW))
+        notices = cde.window_exit_notices(items, _iso(NOW), 8.0)
+        self.assertEqual(len(notices), 1, notices)
+        content = cde.build_ring_content(
+            [i for i in items if i["status"] == "overdue"],
+            window_notices=notices)
+        self.assertIn(name, content)
+        self.assertIn("#5002", content)
+        # Aucun token de declaration ni de reparation dans la sonnerie : le
+        # prochain run la lirait comme la reparation de l'escalade qu'elle
+        # sonne (la sonnerie fermerait sa propre alarme).
+        self.assertIsNone(cde.DECLARATION_TOKEN_RE.search(content))
 
     def test_json_report_carries_the_exit_fields(self):
         name = "workspace-ws-2026-11-01T10-00-00.md"

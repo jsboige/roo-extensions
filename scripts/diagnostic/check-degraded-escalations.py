@@ -2293,7 +2293,7 @@ def strip_declaration_tokens(text):
     return DECLARATION_TOKEN_RE.sub(lambda m: f"`{m.group(1)}`", text)
 
 
-def build_ring_content(overdue):
+def build_ring_content(overdue, window_notices=None):
     # #4730 : un defaut connu de l'hote reste une escalade due, mais aucune
     # lane ne peut le reparer : il est range A PART, apres les pannes
     # reparables, pour ne pas noyer celles-ci.
@@ -2353,6 +2353,17 @@ def build_ring_content(overdue):
     lines.append("Le mecanisme porte l'echeance, pas la memoire de la lane : "
                  "un `REPAIRED` de la lane ferme l'escalade ; un bilan de "
                  "cycle ne ferme rien.")
+    # #5002 : l'avis de sortie de fenetre voyage AVEC la sonnerie — le
+    # stderr de la lane qui lance l'organe ne touche que cette lane ; le
+    # dashboard global est lu par toutes les lanes a chaque cycle. Le texte
+    # passe par `strip_declaration_tokens` : un `[REPAIRED]` litteral dans la
+    # sonnerie serait lu comme la reparation de l'escalade qu'elle sonne.
+    if window_notices:
+        lines.append("Escalades qui sortent de la fenetre de lecture de "
+                     "l'organe (annonce #5002) — sans re-post ni `REPAIRED` de "
+                     "la lane, l'organe ne les lira plus ni ne les sonnera plus :")
+        for notice in window_notices:
+            lines.append(strip_declaration_tokens(f"- {notice}"))
     return "\n".join(lines)
 
 
@@ -2634,7 +2645,7 @@ def resolve_proxy_config(cli_url, cli_bearer, file_values):
 
 
 def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
-                 seen_ring_entries=None):
+                 seen_ring_entries=None, window_notices=None):
     """Poste la sonnerie. Rend `"posted"`, `"deduplicated"`, `"muted"` ou None.
 
     `"muted"` (#4896, decision (b)) : `build_ring_id` a rendu None — toutes
@@ -2643,6 +2654,10 @@ def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
     `"deduplicated"` : le serveur a reconnu l'id (un autre passage, ou un
     autre siege, a deja sonne ce lot aujourd'hui) et n'a rien ecrit — la
     sonnerie EXISTE, c'est un succes. None : la sonnerie n'est pas partie.
+
+    `window_notices` (#5002) : l'avis de sortie de fenetre de lecture, qui
+    voyage avec la sonnerie pour atteindre le dashboard global — le stderr
+    seul ne touche que la lane qui lance l'organe.
     """
     ring_id = build_ring_id(overdue, now=now,
                             seen_ring_entries=seen_ring_entries)
@@ -2652,7 +2667,7 @@ def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
         "action": "append",
         "type": "global",
         "tags": ["ASK-USER", "DEGRADED-ESCALATION"],
-        "content": build_ring_content(overdue),
+        "content": build_ring_content(overdue, window_notices=window_notices),
         "messageId": ring_id,
     }
     result = _load_transport()(arguments, url, bearer, timeout=timeout,
@@ -3904,7 +3919,8 @@ def main(argv=None):
         # supplementaire ; la decision reste inter-sieges (aucun hote).
         outcome = publish_ring(overdue, args.ring_url, args.ring_bearer,
                                timeout=args.ring_timeout, now=now.timestamp(),
-                               seen_ring_entries=entries)
+                               seen_ring_entries=entries,
+                               window_notices=window_notices)
         if outcome == "muted":
             # Decision (b) : toutes les lanes du lot ont deja ete sonnees
             # dans la tranche (ou le lot a retreci) — pas de nouvelle
