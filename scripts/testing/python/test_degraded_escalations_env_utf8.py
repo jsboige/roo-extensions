@@ -280,12 +280,23 @@ class RealTransportReceivesFileCredential(unittest.TestCase):
                             "success": True,
                             "dashboards": [{"key": "workspace-test-4672"}],
                         })
+                        result = {"content": [{"type": "text", "text": text}]}
+                    elif arguments.get("action") == "census":
+                        # #5002 : ce siege tourne un build ANTERIEUR au
+                        # census — l'action est inconnue, le serveur la refuse
+                        # en isError. L'organe doit le dire et garder son
+                        # verdict (une fenetre de 48 h, moins large, mais un
+                        # verdict qui n'est pas un exit 1 de rollout).
+                        result = {"content": [{"type": "text",
+                                               "text": "Error: Invalid arguments: "
+                                                       "action census"}],
+                                  "isError": True}
                     else:
                         text = json.dumps({
                             "success": True,
                             "data": {"intercom": {"messages": []}},
                         })
-                    result = {"content": [{"type": "text", "text": text}]}
+                        result = {"content": [{"type": "text", "text": text}]}
                 body = json.dumps({"jsonrpc": "2.0",
                                    "id": payload.get("id"),
                                    "result": result}).encode()
@@ -336,6 +347,12 @@ class RealTransportReceivesFileCredential(unittest.TestCase):
                 actions.append(arguments["action"])
         self.assertIn("list", actions)
         self.assertIn("read", actions)
+        # #5002 : le census a bien ete demande, son refus par ce siege est
+        # DIT, et le verdict reste 0 — un rollout ne doit pas rougir l'organe
+        # sur les sieges dont le build ne connait pas encore l'action.
+        self.assertIn("census", actions)
+        self.assertIn("census", combined)
+        self.assertIn("NON servi", combined)
         self.assertNotIn("file-bearer-4672", combined,
                          "le bearer du fichier a fuite dans la sortie de l'organe")
 

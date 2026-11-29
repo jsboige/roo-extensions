@@ -548,6 +548,46 @@ compte. Trois protections :
   périmètre de #4517.
 - **« 2 cycles » est une convention**, pas une mesure de la difficulté de
   réparation : elle borne le silence, elle ne juge pas le travail.
+- **Une escalade ouverte sort de la lecture avec son archive (#5002).** L'organe
+  est sans état : il lit l'intercom vivant et les archives de condensation
+  créées dans les 48 dernières heures. Un `[DEGRADED]` dont la dernière copie
+  vit dans une archive plus vieille n'est plus lu — plus compté, plus sonné,
+  et jusqu'ici sans un mot. L'organe **date désormais cette sortie** : pendant
+  le dernier délai de sonnerie, il imprime sur stderr
+  `WARNING: escalade qui sort de la fenetre de lecture — <lane> … archive <nom> …
+  sortie à <instant>` et, dans le rapport, une ligne `[fenetre de lecture]` ;
+  le verdict ne change pas (l'escalade reste due). **L'asymétrie est
+  volontaire** : le rapport décrit l'état (une ligne par escalade ouverte
+  datable), l'avertissement est une alarme (limité à l'horizon de sonnerie) ;
+  le JSON porte la liste complète. **L'avis voyage avec la sonnerie** : il est
+  écrit dans le post du dashboard **global**, que toutes les lanes lisent à
+  chaque cycle — le stderr seul ne toucherait que la lane qui lance l'organe.
+  Réserve honnête : la sonnerie est **mutée** une fois par tranche de 24 h
+  par lot (#4896) ; l'avis atteint donc la lane **au plus tard à la sonnerie
+  suivante**, pas à l'instant de l'annonce. Relevé du 29/11 : le *listing du
+  store* lu au hub donne 12 363 archives sur 95 dashboards, 12 079 hors
+  fenêtre (`workspace-CoursIA` : 2 815) ; un miroir de siège, non purgé,
+  énumère 2 750 entrées (37 groupes) — l'écart est l'écart listing/miroir de
+  #4981 lui-même. La conclusion (tout relire à chaque cycle est hors de
+  portée) tient à l'une ou l'autre échelle.
+- **Le census du journal referme le trou (#5002).** L'action `census` du store
+  (RSM) rend les lignes archivées **portant un tag**, de n'importe quel âge :
+  le journal est l'enregistrement permanent derrière la fenêtre glissante.
+  Mesuré le 29/11 sur le journal réel (136 307 lignes, 308 Mo) : **193–373 ms**
+  pour les 700 lignes marquées — une requête là où la passe d'archives payait
+  ~1 100 lectures pour 48 h. L'organe l'appelle une fois par passe ; le store
+  ne décide de rien (les fermetures restent résolues par la logique unique de
+  l'organe). **Non servi n'est jamais « aucune escalade »** : un siège dont le
+  build ne connaît pas l'action, un PG muet, un kill-switch → un `WARNING`
+  qui nomme la cause, et le verdict de la lecture habituelle. Kill-switch :
+  `ORGAN_CENSUS=0`. Le store **ne sert jamais une liste partielle** : un census
+  muet est `success:false` avec la raison (`pgCensusWindow`).
+  Résiduel assumé : une déclaration **sans tag** et hors fenêtre n'est pas
+  retrouvée par le census (le corps n'est jamais scanné) — mais l'annonce de
+  sortie (#5002, ci-dessus) la rattrape avant qu'elle ne sorte.
+  Témoins : `scripts/testing/python/test_degraded_escalations_window_exit.py`
+  (sortie de fenêtre), `scripts/testing/python/test_degraded_escalations_census.py`
+  (census).
 
 ---
 
