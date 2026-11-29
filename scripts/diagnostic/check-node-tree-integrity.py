@@ -48,6 +48,7 @@ Sorties par arbre :
     PAIR-MISMATCH          vitest installe != @vitest/runner resolu (paire non interchangeable)
     NO-INSTALL             vitest declare mais absent de node_modules (aucun verdict possible)
     OUT-OF-SCOPE           l'arbre ne declare pas vitest
+    UNREADABLE             un fichier requis (lockfile, package.json) est illisible : aucun verdict
 
 Usage:
     python check-node-tree-integrity.py                 # le checkout courant
@@ -55,7 +56,9 @@ Usage:
     python check-node-tree-integrity.py --json           # machine-readable
     python check-node-tree-integrity.py --selftest       # fixture synthetique
 
-Exit codes: 0 = rien a signaler, 1 = >=1 finding, 2 = instrument incapable de mesurer.
+Exit codes: 0 = rien a signaler, 1 = >=1 finding, 2 = instrument incapable de mesurer
+            (racine introuvable, aucun arbre, ou >=1 fichier requis illisible — son chemin est
+            nomme et le verdict « reproductible » n'est jamais imprime).
 
 Remede : reinstaller l'arbre depuis son lockfile (`npm ci` dans CE repertoire) — pour un arbre
 que vitest utilise reellement. L'arbre RACINE du depot n'est pas de ce cas : la regle #3009
@@ -81,17 +84,40 @@ SKIP_DIRS = {
 }
 
 
+class Unreadable(Exception):
+    """Fichier requis illisible ou inexploitable : l'instrument ne peut pas mesurer."""
+
+    def __init__(self, path, reason):
+        Exception.__init__(self, "%s : %s" % (path, reason))
+        self.path = path
+        self.reason = reason
+
+
 def read_json(path):
-    with io.open(path, "r", encoding="utf-8-sig") as fh:
-        return json.load(fh)
+    """Charge un objet JSON ; tout fichier non interpretable leve Unreadable avec son chemin.
+
+    « Illisible » couvre les formes mesurees le 29/11 sur la tete 3baeee0d : ouverture refusee,
+    JSON invalide, et JSON valide qui n'est pas un objet (un tableau levait AttributeError sur
+    `.get`, rendu en traceback + exit 1 — donc lu comme un finding).
+    """
+    try:
+        with io.open(path, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except (IOError, OSError, ValueError) as exc:
+        raise Unreadable(path, "illisible (%s)" % exc)
+    if not isinstance(data, dict):
+        raise Unreadable(path, "n'est pas un objet JSON (%s)" % type(data).__name__)
+    return data
 
 
 def read_version(path):
-    """Version d'un package.json, ou None si le fichier est absent/illisible."""
-    try:
-        return read_json(path).get("version")
-    except (IOError, OSError, ValueError):
+    """Version d'un package.json ; None quand le fichier n'existe pas (chemin None)."""
+    if path is None:
         return None
+    version = read_json(path).get("version")
+    if not isinstance(version, str):
+        raise Unreadable(path, "aucune version exploitable (%s)" % type(version).__name__)
+    return version
 
 
 def find_up(start, rel):
@@ -182,10 +208,9 @@ def governing_lockfile(tree):
                 return lock, "propre"
             pkg_path = os.path.join(cur, "package.json")
             if os.path.isfile(pkg_path):
-                try:
-                    pkg = read_json(pkg_path)
-                except (IOError, OSError, ValueError):
-                    return None, "illisible"
+                # Un package.json de racine workspaces illisible leve Unreadable avec son chemin :
+                # sans lui, impossible de dire si le lockfile gouverne l'arbre (mesure F, 29/11).
+                pkg = read_json(pkg_path)
                 if pkg.get("workspaces"):
                     return lock, "racine workspaces"
                 return None, "lockfile etranger ecarte"
@@ -200,11 +225,10 @@ def locked_version(tree, pkg):
     lock, origin = governing_lockfile(tree)
     if not lock:
         return None, None, origin
-    try:
-        data = read_json(lock)
-    except (IOError, OSError, ValueError):
-        return None, lock, "illisible"
+    data = read_json(lock)  # illisible -> Unreadable(lock) : chemin nomme (mesure A, 29/11)
     packages = data.get("packages") or {}
+    if not isinstance(packages, dict):
+        raise Unreadable(lock, "champ packages inexploitable (%s)" % type(packages).__name__)
     entry = packages.get("node_modules/%s" % pkg)
     if isinstance(entry, dict):
         return entry.get("version"), lock, origin
@@ -212,16 +236,24 @@ def locked_version(tree, pkg):
 
 
 def check_tree(tree):
-    """Verdict d'un arbre npm. Toujours renvoie un etat (jamais d'exception)."""
-    pkg_path = os.path.join(tree, "package.json")
+    """Verdict d'un arbre npm. Toujours renvoie un etat ; un fichier illisible est UNREADABLE."""
     try:
-        pkg = read_json(pkg_path)
-    except (IOError, OSError, ValueError) as exc:
-        return {"tree": tree, "state": "OUT-OF-SCOPE", "detail": "package.json illisible : %s" % exc, "finding": False}
+        return _check_tree(tree)
+    except Unreadable as exc:
+        return {"tree": tree, "state": "UNREADABLE", "detail": "fichier illisible : %s" % exc,
+                "path": exc.path, "finding": False}
+
+
+def _check_tree(tree):
+    pkg_path = os.path.join(tree, "package.json")
+    pkg = read_json(pkg_path)  # illisible -> Unreadable, plus jamais OUT-OF-SCOPE (mesure B, 29/11)
 
     deps = {}
     for key in ("dependencies", "devDependencies", "optionalDependencies"):
-        deps.update(pkg.get(key) or {})
+        block = pkg.get(key) or {}
+        if not isinstance(block, dict):
+            raise Unreadable(pkg_path, "champ %s inexploitable (%s)" % (key, type(block).__name__))
+        deps.update(block)
     spec = deps.get("vitest")
     if not spec:
         return {"tree": tree, "state": "OUT-OF-SCOPE", "detail": "vitest non declare -> arbre hors sujet", "finding": False}
@@ -325,6 +357,14 @@ def selftest():
     # lockfile etranger : un enfant sans lockfile propre ne DOIT pas heriter celui d'un parent
     # sans lien de workspaces.
     foreign_tree = make_tree("foreign-tree", "3.2.4", "3.2.4", "9.9.9", "3.2.4")
+    # fichiers requis illisibles : UNREADABLE avec le chemin nomme, jamais un nominal (mesure
+    # 29/11 : un lockfile invalide rendait « OK / verrouille n/a », exit 0).
+    bad_lock_tree = make_tree("bad-lock-tree", "3.2.4", "3.2.4", None, "^3.2.4")
+    with io.open(os.path.join(bad_lock_tree, "package-lock.json"), "w", encoding="utf-8") as fh:
+        fh.write("{ this is not json")
+    bad_pkg_tree = make_tree("bad-pkg-tree", None, None, None, "^3.2.4")
+    with io.open(os.path.join(bad_pkg_tree, "package.json"), "w", encoding="utf-8") as fh:
+        fh.write("{ nope")
 
     cases = [
         (exact_tree, "OK"),
@@ -340,6 +380,15 @@ def selftest():
             failures.append("%s : attendu %s, obtenu %s (%s)"
                             % (os.path.basename(tree), expected, got["state"], got["detail"]))
 
+    for bad in (bad_lock_tree, bad_pkg_tree):
+        got = check_tree(bad)
+        if got["state"] != "UNREADABLE":
+            failures.append("%s : attendu UNREADABLE, obtenu %s (%s)"
+                            % (os.path.basename(bad), got["state"], got["detail"]))
+        elif bad not in got["detail"]:
+            failures.append("%s : chemin du fichier illisible non nomme (%s)"
+                            % (os.path.basename(bad), got["detail"]))
+
     # arbre enfant d'un parent SANS workspaces : le lockfile du parent ne le governe pas
     child = os.path.join(foreign_tree, "child")
     os.makedirs(child)
@@ -354,8 +403,8 @@ def selftest():
         for f in failures:
             print("ECHEC selftest : %s" % f)
         return 1
-    print("[SELFTEST] PASS — OK (exact + caret) / DRIFT / PAIR-MISMATCH / NO-INSTALL detectes ; "
-          "lockfile etranger ecarte")
+    print("[SELFTEST] PASS — OK (exact + caret) / DRIFT / PAIR-MISMATCH / NO-INSTALL / "
+          "UNREADABLE detectes ; lockfile etranger ecarte")
     return 0
 
 
@@ -392,12 +441,14 @@ def main():
 
     results = [check_tree(t) for t in trees]
     findings = [r for r in results if r["finding"]]
+    unreadable = [r for r in results if r["state"] == "UNREADABLE"]
 
     if args.json:
         print(json.dumps({
             "root": root,
             "trees": results,
             "findings": len(findings),
+            "unreadable": len(unreadable),
             "states": sorted({r["state"] for r in findings}),
         }, indent=2, ensure_ascii=False))
     else:
@@ -408,9 +459,17 @@ def main():
             for r in findings:
                 print("  %s : %s" % (os.path.relpath(r["tree"], root), r["detail"]))
                 print("      remede : %s" % remedy_for(r["tree"], root))
-        else:
+        if unreadable:
+            # Le verdict « reproductible depuis leur lockfile » ne se prononce pas sur une mesure
+            # incomplete : c'etait le faux nominal de la revue ai-01 (29/11).
+            print("%d fichier(s) illisible(s) — mesure INCOMPLETE, exit 2 :" % len(unreadable))
+            for r in unreadable:
+                print("  %s : %s" % (os.path.relpath(r["tree"], root), r["detail"]))
+        elif not findings:
             print("Aucun finding : les arbres vitest du perimetre sont reproductibles depuis leur lockfile.")
 
+    if unreadable:
+        return 2
     return 1 if findings else 0
 
 

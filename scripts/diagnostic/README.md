@@ -473,12 +473,15 @@ powershell -ExecutionPolicy Bypass -File scan-dashboards-known-names.ps1 -KeysFi
 
 ### `check-node-tree-integrity.py`
 
-Nomme la cause d'un **« Vitest failed to find the runner »** — erreur opaque qui a
-coûté un cycle à la lane po-2023 (28/11) alors que la forme `node
-node_modules/vitest/vitest.mjs run` passait. Le message ne dit rien de la cause ;
-`vitest` et `@vitest/runner` sortent en version **lockstep** (3.2.4/3.2.4,
-3.2.7/3.2.7), donc un runner résolu dans une autre version que le `vitest`
-installé en est la **précondition**.
+Mesure l'**écart d'un arbre npm** — pas la cause d'un échec de lancement. Le
+« Vitest failed to find the runner » qui a coûté un cycle à la lane po-2023 (28/11)
+n'est **pas** un écart d'installation : l'arbre où il a été observé rend `OK` ici.
+Sa cause mesurée est la **casse de la lettre du lecteur** au lancement
+(`process.cwd()` en `d:`, lanceur en `D:`), documentée dans `scripts/README.md` et
+dans le README racine. Ce que la sonde mesure : `vitest` et `@vitest/runner`
+sortent en version **lockstep** (3.2.4/3.2.4, 3.2.7/3.2.7) ; un runner résolu dans
+une autre version que le `vitest` installé est un **écart de l'arbre** — il ne
+nomme pas ce message.
 
 *   **Lecture seule, aucun appel npm** : compare, par arbre, la version
     **installée** de `vitest`, la version **résolue** de `@vitest/runner`, la
@@ -494,10 +497,12 @@ installé en est la **précondition**.
     qui l'englobe. Un lockfile hérité d'un parent **sans** lien de workspaces est
     **écarté** (jamais de faux verdict).
 *   **États** : `OK` · `DRIFT` (installé ≠ verrouillé) · `UNSATISFIED` (installé
-    hors plage déclarée) · `PAIR-MISMATCH` (la cause du « failed to find the
-    runner ») · `NO-INSTALL` (vitest déclaré mais absent — le garde racine
+    hors plage déclarée) · `PAIR-MISMATCH` (vitest installé ≠ `@vitest/runner`
+    résolu) · `NO-INSTALL` (vitest déclaré mais absent — le garde racine
     `vitest.config.ts` #3009 attend explicitement l'absence de `node_modules` à la
-    racine) · `OUT-OF-SCOPE` (l'arbre ne déclare pas vitest).
+    racine) · `OUT-OF-SCOPE` (l'arbre ne déclare pas vitest) · `UNREADABLE` (un
+    fichier requis — lockfile, `package.json` — est illisible ou inexploitable :
+    aucun verdict).
 *   **Remède** : reinstaller l'arbre depuis son lockfile (`npm ci` dans ce
     répertoire). L'instrument ne lance jamais npm — un diagnostic qui réécrit
     l'arbre qu'il diagnostique n'est plus un diagnostic.
@@ -507,10 +512,12 @@ installé en est la **précondition**.
 python scripts/diagnostic/check-node-tree-integrity.py
 # Autre checkout / sortie machine-readable
 python scripts/diagnostic/check-node-tree-integrity.py --repo D:\Dev\roo-extensions --json
-# Fixture synthetique (etats OK / DRIFT / PAIR-MISMATCH / NO-INSTALL)
+# Fixture synthetique (etats OK / DRIFT / PAIR-MISMATCH / NO-INSTALL / UNREADABLE)
 python scripts/diagnostic/check-node-tree-integrity.py --selftest
 ```
 
 Exit codes : `0` = rien à signaler · `1` = ≥1 finding · `2` = instrument
-incapable de mesurer.
+incapable de mesurer — racine introuvable, aucun arbre, ou ≥1 fichier requis
+illisible (son chemin est nommé dans la ligne `UNREADABLE`, et le verdict
+« reproductible depuis leur lockfile » n'est pas imprimé).
 

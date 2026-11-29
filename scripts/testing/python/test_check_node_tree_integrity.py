@@ -30,6 +30,13 @@ def _write(path, payload):
         json.dump(payload, fh)
 
 
+def _corrupt(path, text="{ this is not json"):
+    """Rend un fichier requis illisible (JSON invalide par defaut)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
 def _make_tree(root, rel, declared, installed, runner, locked):
     """Arbre npm synthetique : package.json + node_modules + package-lock.json."""
     base = os.path.join(root, rel) if rel else root
@@ -127,6 +134,121 @@ class CheckNodeTreeIntegritySelftest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0,
                              f"workspace child must inherit the workspace lockfile:\n{proc.stdout}\n{proc.stderr}")
             self.assertIn("roo-state-manager", proc.stdout)
+
+
+class CheckNodeTreeIntegrityUnreadable(unittest.TestCase):
+    """Exit 2 = instrument incapable de mesurer (revue ai-01 sur #4997, 29/11).
+
+    Mesure sur la tete 3baeee0d : un fichier requis illisible rendait un NOMINAL
+    (exit 0, « Aucun finding : ... reproductibles depuis leur lockfile ») ou, pour
+    un JSON sans la forme attendue, un traceback en exit 1 — lu comme un finding.
+    Contrat : exit 2, chemin du fichier nomme, aucune trace, et le verdict
+    « reproductible » jamais imprime sur une mesure incomplete.
+    """
+
+    def _probe(self, root):
+        return subprocess.run([sys.executable, _SCRIPT, "--repo", root],
+                              capture_output=True, text=True, timeout=120)
+
+    def _assert_unreadable(self, root, culprit):
+        proc = self._probe(root)
+        self.assertEqual(proc.returncode, 2,
+                         f"expected exit 2 (instrument incapable de mesurer):\n{proc.stdout}\n{proc.stderr}")
+        self.assertNotIn("Traceback", proc.stderr)
+        self.assertIn("UNREADABLE", proc.stdout)
+        self.assertIn(culprit, proc.stdout)
+        self.assertNotIn("reproductibles depuis leur lockfile", proc.stdout)
+        return proc
+
+    def test_unreadable_lockfile_exits_two_and_names_the_path(self):
+        # le cas mesure par ai-01 : « OK ... verrouille n/a », exit 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", "3.2.4", "3.2.4", "3.2.4")
+            _corrupt(os.path.join(tmp, "package-lock.json"))
+            self._assert_unreadable(tmp, os.path.join(tmp, "package-lock.json"))
+
+    def test_unreadable_tree_manifest_exits_two_and_names_the_path(self):
+        # avant : OUT-OF-SCOPE, exit 0, chemin non nomme.
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", "3.2.4", "3.2.4", "3.2.4")
+            _corrupt(os.path.join(tmp, "package.json"))
+            self._assert_unreadable(tmp, os.path.join(tmp, "package.json"))
+
+    def test_unreadable_workspaces_root_manifest_exits_two(self):
+        # avant : « OK / verrouille n/a », exit 0 — or sans le package.json de la racine
+        # workspaces, l'instrument ne peut pas dire si le lockfile parent gouverne l'arbre.
+        with tempfile.TemporaryDirectory() as tmp:
+            internal = os.path.join(tmp, "mcps", "internal")
+            _write(os.path.join(internal, "package.json"),
+                   {"name": "internal", "workspaces": ["servers/*"]})
+            _write(os.path.join(internal, "package-lock.json"),
+                   {"name": "internal", "lockfileVersion": 3,
+                    "packages": {"": {"name": "internal"},
+                                 "node_modules/vitest": {"version": "3.2.4"}}})
+            _write(os.path.join(internal, "node_modules", "vitest", "package.json"),
+                   {"name": "vitest", "version": "3.2.4"})
+            _write(os.path.join(internal, "node_modules", "@vitest", "runner", "package.json"),
+                   {"name": "@vitest/runner", "version": "3.2.4"})
+            server = os.path.join(internal, "servers", "roo-state-manager")
+            _write(os.path.join(server, "package.json"),
+                   {"name": "rsm", "devDependencies": {"vitest": "3.2.4"}})
+            _corrupt(os.path.join(internal, "package.json"))
+            self._assert_unreadable(server, os.path.join(internal, "package.json"))
+
+    def test_unreadable_installed_manifests_exit_two(self):
+        # avant : vitest illisible -> NO-INSTALL « absent de node_modules » (faux : le fichier
+        # est la) ; @vitest/runner illisible -> « runner n/a » et etat OK (faux nominal).
+        for rel in (os.path.join("node_modules", "vitest", "package.json"),
+                    os.path.join("node_modules", "@vitest", "runner", "package.json")):
+            with self.subTest(rel), tempfile.TemporaryDirectory() as tmp:
+                _make_tree(tmp, "", "^3.2.4", "3.2.4", "3.2.4", "3.2.4")
+                _corrupt(os.path.join(tmp, rel))
+                proc = self._assert_unreadable(tmp, os.path.join(tmp, rel))
+                self.assertNotIn("NO-INSTALL", proc.stdout)
+
+    def test_malformed_shapes_exit_two_without_a_traceback(self):
+        # avant : exception non rattrapee, traceback, exit 1 — lu comme un finding.
+        shapes = [
+            ("lockfile tableau", "package-lock.json", "[]"),
+            ("champ packages tableau", "package-lock.json",
+             json.dumps({"packages": ["node_modules/vitest"]})),
+            ("version numerique", os.path.join("node_modules", "vitest", "package.json"),
+             json.dumps({"name": "vitest", "version": 3})),
+            ("devDependencies tableau", "package.json",
+             json.dumps({"name": "root", "devDependencies": ["vitest"]})),
+        ]
+        for label, rel, text in shapes:
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                _make_tree(tmp, "", "^3.2.4", "3.2.4", "3.2.4", "3.2.4")
+                _corrupt(os.path.join(tmp, rel), text)
+                self._assert_unreadable(tmp, os.path.join(tmp, rel))
+
+    def test_unreadable_wins_over_a_finding_but_keeps_it(self):
+        # un finding reel reste mesure et imprime ; la sortie reste 2 tant qu'un fichier requis
+        # est illisible (la mesure est incomplete).
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", "4.1.4", "4.1.4", "3.2.7")
+            _make_tree(tmp, os.path.join("mcps", "internal", "servers", "rsm"),
+                       "^3.2.4", "3.2.4", "3.2.4", None)
+            _corrupt(os.path.join(tmp, "mcps", "internal", "servers", "rsm", "package-lock.json"))
+            proc = self._probe(tmp)
+            self.assertEqual(proc.returncode, 2,
+                             f"expected exit 2:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("DRIFT", proc.stdout)
+            self.assertIn("1 finding(s).", proc.stdout)
+            self.assertIn("UNREADABLE", proc.stdout)
+            self.assertNotIn("reproductibles depuis leur lockfile", proc.stdout)
+
+    def test_no_install_tree_is_not_unreadable(self):
+        # garde de portee du correctif : un arbre SANS node_modules (worktree frais) n'est pas
+        # un fichier illisible — il reste NO-INSTALL, exit 0.
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^3.2.4", None, None, "3.2.4")
+            proc = self._probe(tmp)
+            self.assertEqual(proc.returncode, 0,
+                             f"a fresh worktree must not exit 2:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("NO-INSTALL", proc.stdout)
+            self.assertNotIn("UNREADABLE", proc.stdout)
 
 
 if __name__ == "__main__":
