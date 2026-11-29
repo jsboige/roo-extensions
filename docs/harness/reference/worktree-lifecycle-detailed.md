@@ -1,6 +1,7 @@
 # Cycle de vie des worktrees — narratif déporté
 
-**Déporté de** `.claude/rules/worktree-lifecycle.md` v1.1.0 (claudish#445, 2026-10-12).
+**Déporté de** `.claude/rules/worktree-lifecycle.md` v1.1.0 (claudish#445, 2026-10-12) ; suit la règle
+jusqu'à la **v1.3.0** (29/11).
 **Issues :** #2638 (branches accumulées) · #2123 (worktrees imbriqués) · incident jonction po-203 c.525 ·
 incident jonction imbriquée po-2023 (29/11).
 
@@ -18,6 +19,8 @@ on se demande pourquoi la règle est écrite ainsi — pas à chaque conversatio
 - **1.1.0** — garde jonction : délier les reparse points **avant** tout `worktree remove` (incident
   po-203 c.525 du 05/10 : remove à travers une jonction `node_modules` → contenu du checkout
   principal supprimé, récupéré ; constat jumeau po-2027 `mcps-2639-*` dirs vides le même jour).
+- **1.2.0** (12/10) — forme *slim* : le narratif de la règle descend dans ce document, la règle garde
+  les impératifs (#4193, claudish#445).
 - **1.3.0** (29/11) — recette jonction : le helper `Remove-ReparsePointsUnder` remplace le relevé à
   la main, et le recomptage couvre **tout** l'arbre. Le relevé « par niveau » de la v1.1.0, pris au
   premier niveau, a rendu 0 sur un worktree de sous-dépôt qui portait encore sa jonction **imbriquée**
@@ -81,6 +84,12 @@ Le même jour, po-2027 constatait la même famille sur `mcps-2639-*` (dirs vidé
 `[IO.Directory]::Delete($j, $false)` (équivalent `rmdir` nu — la primitive qu'utilise le helper ;
 jamais `rm -rf`, jamais `/S`).
 
+**Le dot-source est relatif.** `. ./scripts/common/path-guards.ps1` ne se résout que depuis la
+**racine du dépôt**. Depuis un autre répertoire, il échoue et le helper n'est pas chargé : préfixer
+par le chemin du checkout (`. <checkout>/scripts/common/path-guards.ps1`), ou délier à la main avec
+la primitive ci-dessus. La règle auto-chargée garde la forme courte : son budget d'octets ne paie pas
+le rappel (voir *Forme de la règle*).
+
 **Forme de la règle.** La règle auto-chargée tient dans un budget d'octets
 (`scripts/testing/unit/rules-footprint-budget.Tests.ps1`, plafond du dossier `.claude/rules/`) : elle
 porte les impératifs, ce document porte le récit. La v1.3.0 ne grandit pas la règle.
@@ -124,6 +133,16 @@ documentait avec un relevé de premier niveau.
 **Mesures du recomptage** (29/11, arbre jetable, PS 7.6.10 et PS 5.1.26100, même rendu) :
 `Get-ChildItem -LiteralPath <worktree> -Recurse -Force -Attributes ReparsePoint` rend la jonction
 imbriquée et seulement elle — jamais celle que contient sa propre cible.
+
+**Un compte non nul peut venir d'un fichier** (remarque de revue #5008, mesuré le 29/11 sous
+PS 7.6.10). Le filtre `-Attributes ReparsePoint` vaut aussi pour un point d'analyse de niveau
+**fichier** : un lien symbolique de fichier y est rendu (`PSIsContainer = False`). Et le helper ne
+parcourt que les répertoires (`GetDirectories()`) : il rend `AllUnlinked = True` sans l'avoir touché,
+alors que le recomptage vaut encore 1. Sur un compte non nul **après** le helper, regarder l'entrée :
+un répertoire est une jonction que le helper n'a pas pu délier (`Failed` la nomme), un fichier est un
+lien à délier à la main par `[IO.File]::Delete($chemin)` — le lien seul, la cible intacte (mesuré).
+Dans les deux cas on ne supprime pas avant d'avoir compris. Sous PS 5.1.26100 la mesure n'est pas
+concluante : créer un lien symbolique de fichier y exige l'élévation.
 
 ## Balayage (ancrage b)
 
