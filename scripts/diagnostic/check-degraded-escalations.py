@@ -1611,10 +1611,45 @@ def archive_rejected_text(result):
 # vit dans une archive plus vieille SORTAIT de la lecture - plus comptee, plus
 # sonnee, sans un mot. Le journal PG est l'enregistrement permanent derriere
 # cette fenetre glissante ; l'action `census` (RSM) en rend les lignes marquees,
-# de n'importe quel age, en UNE requete (mesure 29/11 : 136 307 lignes,
-# 193-373 ms, 700 lignes marquees). Le store ne decide de rien : les closures
-# restent resolues par la logique unique de l'organe.
+# de n'importe quel age (mesure 29/11 : 136 307 lignes, 193-373 ms, 700 lignes
+# marquees). Le store ne decide de rien : les closures restent resolues par la
+# logique unique de l'organe.
+#
+# Cle par cle, jamais en un appel global (mesure 29/11, store reel) : la
+# reponse globale faisait 300 075 caracteres, le serveur tronque toute sortie
+# d'outil a 300 000 et y colle un marqueur - JSON casse, l'organe comptait un
+# dashboard illisible, sortait 1 et la sonnerie ne partait plus sur aucun
+# siege. Cle par cle sur les 95 cles listees : 2,5 s, 843 lignes, aucune
+# troncature (la plus lourde : 246 890 caracteres).
 CENSUS_TAGS = ("degraded", "repaired")
+
+# Ce que le serveur colle a la fin d'une sortie qui depasse son plafond
+# (server-helpers.ts) : la reponse n'est plus du JSON, mais ce n'est pas un
+# instrument casse - c'est une cle trop lourde pour un appel.
+_CENSUS_TRUNCATED = re.compile(r"--- OUTPUT TRUNCATED AT \d+ CHARACTERS ---\s*$")
+
+# Le census ne vaut que s'il voit les DEUX formes de declaration que
+# l'organe accepte (is_declaration) : le tag ET le jeton de tete du corps.
+# Mesure 29/11 sur la fenetre lue (95 cles, 5 851 entrees) : 97 reparations
+# sur 215 et 32 declarations sur 75 n'ont PAS de tag, seulement le jeton.
+# Un census qui ne lit que la colonne `tags` rendait la declaration taguee
+# d'il y a dix jours sans la reparation non taguee qui la fermait : 107
+# echeances depassees (18 sur la fenetre seule), sans pouvoir dire lesquelles
+# etaient fausses, auraient sonne le user. Le
+# serveur annonce qu'il lit aussi le jeton de tete par `leadingTokens: true` ;
+# sans cette annonce, le census n'est pas servi et la fenetre reste la seule
+# lecture - le verdict d'avant, sans fausse sonnerie.
+CENSUS_CAPABILITY = "leadingTokens"
+
+
+class CensusIncomplete(Exception):
+    """Census servi par un serveur qui ne lit pas le jeton de tete."""
+
+
+# Cle par cle multiplie l'exposition au timeout par le nombre de cles (95 ×
+# 10 s sur un store qui ne repond plus) : passe ce budget, les cles restantes
+# sont NOMMEES non servies au lieu d'immobiliser le cycle.
+CENSUS_TIME_BUDGET_S = 60.0
 
 
 def census_enabled():
@@ -1623,16 +1658,27 @@ def census_enabled():
         "0", "false", "no", "off")
 
 
-def census_arguments(tags=CENSUS_TAGS):
-    """Arguments de l'appel census (tags vus par le store en minuscules)."""
-    return {"action": "census", "tags": list(tags)}
+def census_arguments(tags=CENSUS_TAGS, key=None):
+    """Arguments de l'appel census (tags vus par le store en minuscules).
+
+    Avec `key`, l'identite de la cle - la MEME que celle du `read` : un census
+    type=workspace sans `workspace` lirait le dashboard DU SIEGE, pas celui de
+    la cle (meme piege que #4517 pour `machineId`)."""
+    arguments = {"action": "census", "tags": list(tags)}
+    if key is not None:
+        identity = read_arguments_for_key(key, 0)
+        for field in ("type", "machineId", "workspace"):
+            if field in identity:
+                arguments[field] = identity[field]
+    return arguments
 
 
 def entries_from_census_json(text):
     """(#5002) (entrees, None) depuis l'enveloppe d'un census SERVI, ou
     (None, motif) quand le store dit ne pas l'avoir servi. Une enveloppe
     servie mais inexploitable leve ValueError : c'est une erreur d'instrument,
-    jamais « aucune declaration »."""
+    jamais « aucune declaration ». Une enveloppe servie sans `leadingTokens`
+    leve CensusIncomplete : le census est alors non servi, sans exit 1."""
     try:
         payload = leading_json(text)
     except (TypeError, ValueError):
@@ -1646,6 +1692,11 @@ def entries_from_census_json(text):
     messages = payload.get("messages")
     if not isinstance(messages, list):
         raise ValueError("enveloppe census sans messages[]")
+    if payload.get(CENSUS_CAPABILITY) is not True:
+        raise CensusIncomplete(
+            "le serveur ne lit que la colonne tags, pas le jeton de tete du "
+            "corps : une reparation non taguee resterait invisible et sa "
+            "declaration sonnerait a tort")
     entries = entries_from_messages(messages)
     for entry in entries:
         # Le journal n'a pas de fenetre : cette copie ne sortira jamais de la
@@ -1654,36 +1705,73 @@ def entries_from_census_json(text):
     return entries, None
 
 
-def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS):
-    """(#5002) (entrees, rapport) du census. `rapport` = {served, reason?}.
+def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
+                        keys=(), time_budget=None, clock=time.monotonic):
+    """(#5002) (entrees, rapport) du census, lu cle par cle sur `keys` (les
+    cles listees par le store). `rapport` = {served, keys, unserved, ...}.
 
-    UN essai, hors relance : un siege au build anterieur refuse l'action
-    (rejet deterministe), et la relance a timeout etendu immobiliserait ~95 s a
-    chaque cycle pour une reponse qui ne changera pas. Non servi n'est JAMAIS
-    « aucune declaration » : l'appelant en avertit et garde son verdict.
+    UN essai par cle, hors relance : un siege au build anterieur refuse
+    l'action (rejet deterministe) - le premier refus arrete la passe, la
+    relance a timeout etendu immobiliserait ~95 s a chaque cycle pour une
+    reponse qui ne changera pas. Une cle muette, non servie par PG ou trop
+    lourde pour un appel est NOMMEE dans `unserved` et les autres cles restent
+    lues. Non servi n'est JAMAIS « aucune declaration » : l'appelant en
+    avertit et garde son verdict. Seule une enveloppe servie mais
+    inexploitable est une erreur d'instrument.
     """
-    arguments = census_arguments(tags)
-    started = time.monotonic()
-    result = call(arguments, url, bearer, timeout=timeout,
-                  return_rejected_text=True)
-    elapsed = round(time.monotonic() - started, 3)
-    if isinstance(result, str):
-        excerpt = " ".join(result.split())[:160]
-        return [], {"served": False, "elapsed_s": elapsed,
-                    "reason": f"action refusee par le serveur ({excerpt})"}
-    text = tool_result_text(result)
-    if text is None:
-        return [], {"served": False, "elapsed_s": elapsed,
-                    "reason": "transport muet"}
-    try:
-        entries, motif = entries_from_census_json(text)
-    except ValueError as exc:
-        return [], {"served": False, "elapsed_s": elapsed,
-                    "instrument_error": str(exc)}
-    if entries is None:
-        return [], {"served": False, "elapsed_s": elapsed,
-                    "reason": f"journal PG non servi ({motif})"}
-    return entries, {"served": True, "elapsed_s": elapsed, "count": len(entries)}
+    keys = list(keys)
+    budget = CENSUS_TIME_BUDGET_S if time_budget is None else time_budget
+    entries = []
+    unserved = []
+    started = clock()
+
+    def elapsed():
+        return round(clock() - started, 3)
+
+    for index, key in enumerate(keys):
+        if clock() - started > budget:
+            rest = keys[index:]
+            unserved.append(f"{len(rest)} cle(s) non lue(s), budget de "
+                            f"{budget:.0f} s epuise ({', '.join(rest[:5])}"
+                            f"{', ...' if len(rest) > 5 else ''})")
+            break
+        result = call(census_arguments(tags, key), url, bearer,
+                      timeout=timeout, return_rejected_text=True)
+        if isinstance(result, str):
+            excerpt = " ".join(result.split())[:160]
+            return [], {"served": False, "elapsed_s": elapsed(),
+                        "keys": len(keys),
+                        "reason": f"action refusee par le serveur ({excerpt})"}
+        text = tool_result_text(result)
+        if text is None:
+            unserved.append(f"{key} (transport muet)")
+            continue
+        try:
+            key_entries, motif = entries_from_census_json(text)
+        except CensusIncomplete as exc:
+            # Propriete du build serveur, pas de la cle : la passe s'arrete.
+            return [], {"served": False, "elapsed_s": elapsed(),
+                        "keys": len(keys), "reason": str(exc)}
+        except ValueError as exc:
+            if _CENSUS_TRUNCATED.search(text[-200:]):
+                unserved.append(f"{key} (census tronque au plafond de sortie "
+                                f"du serveur, {len(text)} car.)")
+                continue
+            return [], {"served": False, "elapsed_s": elapsed(),
+                        "keys": len(keys),
+                        "instrument_error": f"{key} : {exc}"}
+        if key_entries is None:
+            unserved.append(f"{key} (journal PG non servi : {motif})")
+            continue
+        entries.extend(key_entries)
+    report = {"served": not unserved and bool(keys), "elapsed_s": elapsed(),
+              "keys": len(keys), "count": len(entries), "unserved": unserved}
+    if not keys:
+        report["reason"] = "aucune cle listee par le store"
+    elif unserved:
+        report["reason"] = (f"{len(unserved)} cle(s) sur {len(keys)} non "
+                            f"servie(s) : " + " ; ".join(unserved))
+    return entries, report
 
 
 def archive_window_husk_error(key, name, detail):
@@ -2879,9 +2967,13 @@ def report(escalations, code, reason, as_json, stream=None,
     if census is not None:
         # #5002 : dire si les declarations de plus de 48 h ont ete lues.
         if census.get("served"):
-            print(f"[census] journal PG lu en une requete : {census['count']} "
+            print(f"[census] journal PG lu cle par cle : {census['count']} "
                   f"ligne(s) marquee(s), de n'importe quel age "
-                  f"({census['elapsed_s']} s)")
+                  f"({census['keys']} cle(s), {census['elapsed_s']} s)")
+        elif census.get("unserved"):
+            print(f"[census] PARTIEL — {census['count']} ligne(s) marquee(s) lue(s) ; "
+                  f"{census['reason']} ; une escalade archivee hors de la fenetre "
+                  f"dans ces cles reste invisible")
         else:
             print(f"[census] NON servi — {census.get('reason') or census.get('instrument_error')}"
                   f" ; une escalade archivee hors de la fenetre reste invisible")
@@ -4021,7 +4113,7 @@ def main(argv=None):
             if census_enabled():
                 census_entries, census_report = read_journal_census(
                     _load_transport(), args.ring_url, args.ring_bearer,
-                    timeout=args.ring_timeout)
+                    timeout=args.ring_timeout, keys=store_keys)
                 entries.extend(census_entries)
                 if census_report.get("instrument_error"):
                     errors.append("census: enveloppe inexploitable "

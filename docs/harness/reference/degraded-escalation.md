@@ -575,16 +575,30 @@ compte. Trois protections :
   le journal est l'enregistrement permanent derrière la fenêtre glissante.
   Mesuré le 29/11 sur le journal réel (136 307 lignes, 308 Mo) : **193–373 ms**
   pour les 700 lignes marquées — une requête là où la passe d'archives payait
-  ~1 100 lectures pour 48 h. L'organe l'appelle une fois par passe ; le store
-  ne décide de rien (les fermetures restent résolues par la logique unique de
-  l'organe). **Non servi n'est jamais « aucune escalade »** : un siège dont le
-  build ne connaît pas l'action, un PG muet, un kill-switch → un `WARNING`
-  qui nomme la cause, et le verdict de la lecture habituelle. Kill-switch :
-  `ORGAN_CENSUS=0`. Le store **ne sert jamais une liste partielle** : un census
-  muet est `success:false` avec la raison (`pgCensusWindow`).
-  Résiduel assumé : une déclaration **sans tag** et hors fenêtre n'est pas
-  retrouvée par le census (le corps n'est jamais scanné) — mais l'annonce de
-  sortie (#5002, ci-dessus) la rattrape avant qu'elle ne sorte.
+  ~1 100 lectures pour 48 h. L'organe l'appelle **clé par clé**, avec
+  l'identité de chaque dashboard listé : l'appel global rendait 300 075
+  caractères, le serveur tronque toute sortie d'outil à 300 000 — JSON cassé,
+  exit 1 sur tous les sièges, sonnerie annulée (mesuré 29/11 ; clé par clé :
+  95 clés, 2,8 s, aucune troncature). Une clé muette, non servie ou tronquée
+  est **nommée** et les autres restent lues ; passé 60 s, les clés restantes
+  sont nommées non lues. Le store ne décide de rien (les fermetures restent
+  résolues par la logique unique de l'organe). **Non servi n'est jamais
+  « aucune escalade »** : un siège dont le build ne connaît pas l'action, un
+  PG muet, un kill-switch → un `WARNING` qui nomme la cause, et le verdict de
+  la lecture habituelle. Kill-switch : `ORGAN_CENSUS=0`. Le store **ne sert
+  jamais une liste partielle** : un census muet est `success:false` avec la
+  raison (`pgCensusWindow`).
+  **Le census doit voir les deux formes.** L'organe accepte une déclaration
+  ou une réparation par son tag **ou** par le jeton en tête du corps. Mesuré
+  le 29/11 sur la fenêtre lue (95 clés, 5 851 entrées) : **97 réparations sur
+  215** et 32 déclarations sur 75 n'ont **que** le jeton. Un census qui ne lit
+  que la colonne `tags` rend la déclaration taguée d'il y a dix jours sans la
+  réparation non taguée qui la ferme : la passe réelle comptait 107 échéances
+  dépassées contre 18 sur la fenêtre seule, sans pouvoir dire lesquelles
+  étaient fausses. Le serveur
+  annonce donc `leadingTokens: true` quand il lit aussi le jeton de tête ;
+  sans cette annonce, le census n'est **pas servi** et la fenêtre reste la
+  seule lecture.
   Témoins : `scripts/testing/python/test_degraded_escalations_window_exit.py`
   (sortie de fenêtre), `scripts/testing/python/test_degraded_escalations_census.py`
   (census).
