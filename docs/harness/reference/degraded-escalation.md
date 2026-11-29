@@ -522,11 +522,25 @@ compte. Trois protections :
   sortie à <instant>` et, dans le rapport, une ligne `[fenetre de lecture]` ;
   le verdict ne change pas (l'escalade reste due). Mesuré le 29/11 : 12 363
   archives sur 95 dashboards, 12 079 hors fenêtre (`workspace-CoursIA` : 2 815)
-  — tout relire à chaque cycle est hors de portée, et la sortie reste
-  **annoncée, pas comblée** : une escalade déjà sortie n'apparaît que si sa lane
-  la re-poste. La fermeture du trou passe par un recensement des déclarations
-  servi par le store (lecture filtrée du journal PG), ouvert. Témoin :
-  `scripts/testing/python/test_degraded_escalations_window_exit.py`.
+  — tout relire à chaque cycle est hors de portée.
+- **Le census du journal referme le trou (#5002).** L'action `census` du store
+  (RSM) rend les lignes archivées **portant un tag**, de n'importe quel âge :
+  le journal est l'enregistrement permanent derrière la fenêtre glissante.
+  Mesuré le 29/11 sur le journal réel (136 307 lignes, 308 Mo) : **193–373 ms**
+  pour les 700 lignes marquées — une requête là où la passe d'archives payait
+  ~1 100 lectures pour 48 h. L'organe l'appelle une fois par passe ; le store
+  ne décide de rien (les fermetures restent résolues par la logique unique de
+  l'organe). **Non servi n'est jamais « aucune escalade »** : un siège dont le
+  build ne connaît pas l'action, un PG muet, un kill-switch → un `WARNING`
+  qui nomme la cause, et le verdict de la lecture habituelle. Kill-switch :
+  `ORGAN_CENSUS=0`. Le store **ne sert jamais une liste partielle** : un census
+  muet est `success:false` avec la raison (`pgCensusWindow`).
+  Résiduel assumé : une déclaration **sans tag** et hors fenêtre n'est pas
+  retrouvée par le census (le corps n'est jamais scanné) — mais l'annonce de
+  sortie (#5002, ci-dessus) la rattrape avant qu'elle ne sorte.
+  Témoins : `scripts/testing/python/test_degraded_escalations_window_exit.py`
+  (sortie de fenêtre), `scripts/testing/python/test_degraded_escalations_census.py`
+  (census).
 
 ---
 

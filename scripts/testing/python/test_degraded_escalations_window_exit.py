@@ -267,14 +267,18 @@ class WindowExitContract(unittest.TestCase):
 
     # --- temoin ROUGE du volet 2 -----------------------------------------
 
-    def test_known_hole_declaration_only_in_an_archive_older_than_the_window(self):
-        """Caracterise le trou que le volet 2 doit fermer (#5002).
+    def test_without_a_census_the_declaration_outside_the_window_stays_invisible(self):
+        """Caracterise le PERIPHERIE du trou ferme par le census (#5002).
 
         La declaration existe, elle n'est pas reparee, et le store la sert —
         mais son archive est plus vieille que la fenetre : l'organe ne lit pas
         ce fichier, ne compte pas l'escalade, et rend « aucune escalade ».
-        C'est le temoin ROUGE du volet 2 (census servi par le store) : quand il
-        existera, ce test devra asserter `overdue`, pas documenter le defaut.
+
+        Ce test est le temoin du RESIDUEL : sans census (siege au build
+        anterieur, ou kill-switch `ORGAN_CENSUS=0`), le trou reste ouvert — et
+        l'organe le DIT au lieu de se taire. Sa fermeture par le census est
+        temoignee dans `test_degraded_escalations_census.py` :
+        `test_a_declaration_older_than_the_window_is_listed_overdue`.
         """
         old = "workspace-ws-2026-11-01T08-00-00.md"     # now - 49 h : hors fenetre
         declaration = self.message("2026-11-01T07:30:00.000Z", tags=["DEGRADED"])

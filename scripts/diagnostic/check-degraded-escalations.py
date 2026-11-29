@@ -1579,6 +1579,86 @@ def archive_rejected_text(result):
     return result if isinstance(result, str) else None
 
 
+# #5002 : le census du journal. L'organe est sans etat et lit le vif plus les
+# archives des 48 dernieres heures : une declaration dont la derniere copie
+# vit dans une archive plus vieille SORTAIT de la lecture - plus comptee, plus
+# sonnee, sans un mot. Le journal PG est l'enregistrement permanent derriere
+# cette fenetre glissante ; l'action `census` (RSM) en rend les lignes marquees,
+# de n'importe quel age, en UNE requete (mesure 29/11 : 136 307 lignes,
+# 193-373 ms, 700 lignes marquees). Le store ne decide de rien : les closures
+# restent resolues par la logique unique de l'organe.
+CENSUS_TAGS = ("degraded", "repaired")
+
+
+def census_enabled():
+    """Kill-switch `ORGAN_CENSUS=0` - le correctif est le DEFAUT."""
+    return os.environ.get("ORGAN_CENSUS", "1").strip().lower() not in (
+        "0", "false", "no", "off")
+
+
+def census_arguments(tags=CENSUS_TAGS):
+    """Arguments de l'appel census (tags vus par le store en minuscules)."""
+    return {"action": "census", "tags": list(tags)}
+
+
+def entries_from_census_json(text):
+    """(#5002) (entrees, None) depuis l'enveloppe d'un census SERVI, ou
+    (None, motif) quand le store dit ne pas l'avoir servi. Une enveloppe
+    servie mais inexploitable leve ValueError : c'est une erreur d'instrument,
+    jamais « aucune declaration »."""
+    try:
+        payload = leading_json(text)
+    except (TypeError, ValueError):
+        raise ValueError("reponse census non-JSON (pas de repli)")
+    if not isinstance(payload, dict):
+        raise ValueError("enveloppe census sans objet racine")
+    if payload.get("success") is not True:
+        motif = (payload.get("pgCensusWindow") or payload.get("message")
+                 or "sans motif")
+        return None, str(motif)
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        raise ValueError("enveloppe census sans messages[]")
+    entries = entries_from_messages(messages)
+    for entry in entries:
+        # Le journal n'a pas de fenetre : cette copie ne sortira jamais de la
+        # lecture, donc la declaration n'a pas de date de sortie a annoncer.
+        entry["census"] = True
+    return entries, None
+
+
+def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS):
+    """(#5002) (entrees, rapport) du census. `rapport` = {served, reason?}.
+
+    UN essai, hors relance : un siege au build anterieur refuse l'action
+    (rejet deterministe), et la relance a timeout etendu immobiliserait ~95 s a
+    chaque cycle pour une reponse qui ne changera pas. Non servi n'est JAMAIS
+    « aucune declaration » : l'appelant en avertit et garde son verdict.
+    """
+    arguments = census_arguments(tags)
+    started = time.monotonic()
+    result = call(arguments, url, bearer, timeout=timeout,
+                  return_rejected_text=True)
+    elapsed = round(time.monotonic() - started, 3)
+    if isinstance(result, str):
+        excerpt = " ".join(result.split())[:160]
+        return [], {"served": False, "elapsed_s": elapsed,
+                    "reason": f"action refusee par le serveur ({excerpt})"}
+    text = tool_result_text(result)
+    if text is None:
+        return [], {"served": False, "elapsed_s": elapsed,
+                    "reason": "transport muet"}
+    try:
+        entries, motif = entries_from_census_json(text)
+    except ValueError as exc:
+        return [], {"served": False, "elapsed_s": elapsed,
+                    "instrument_error": str(exc)}
+    if entries is None:
+        return [], {"served": False, "elapsed_s": elapsed,
+                    "reason": f"journal PG non servi ({motif})"}
+    return entries, {"served": True, "elapsed_s": elapsed, "count": len(entries)}
+
+
 def archive_window_husk_error(key, name, detail):
     """#4796 : erreur de mesure partielle pour une archive de la FENETRE
     rejetee « frontmatter manquant ».
@@ -2613,7 +2693,8 @@ def verdict(escalations):
 
 
 def report(escalations, code, reason, as_json, stream=None,
-           read_telemetry=None, scope_notices=None, window_notices=None):
+           read_telemetry=None, scope_notices=None, window_notices=None,
+           census=None):
     # stream resolu a l'APPEL, pas au def : un defaut `stream=sys.stdout` est
     # evalue au chargement du module — un test (ou un appelant) qui redirige
     # sys.stdout ecrirait quand meme dans le vrai stdout (#4729, trouve en
@@ -2642,6 +2723,9 @@ def report(escalations, code, reason, as_json, stream=None,
                    "scope_notices": list(scope_notices or []),
                    # #5002 : les escalades ouvertes qui sortent de la fenetre.
                    "window_exit_notices": list(window_notices or [])}
+        if census is not None:
+            # #5002 : le census du journal - servi, ou pourquoi il ne l'est pas.
+            payload["census"] = census
         if read_telemetry is not None:
             # #4729 (piste 2) : les chiffres de lecture dans le verdict
             # machine — « store lent » vs « store mort » se distingue en
@@ -2649,6 +2733,15 @@ def report(escalations, code, reason, as_json, stream=None,
             payload["read_telemetry"] = read_telemetry.snapshot()
         print(json.dumps(payload, ensure_ascii=False, indent=2), file=stream)
         return
+    if census is not None:
+        # #5002 : dire si les declarations de plus de 48 h ont ete lues.
+        if census.get("served"):
+            print(f"[census] journal PG lu en une requete : {census['count']} "
+                  f"ligne(s) marquee(s), de n'importe quel age "
+                  f"({census['elapsed_s']} s)")
+        else:
+            print(f"[census] NON servi — {census.get('reason') or census.get('instrument_error')}"
+                  f" ; une escalade archivee hors de la fenetre reste invisible")
     for item in escalations:
         mark = {"overdue": "SONNERIE", "waiting": "ouverte", "repaired": "close "}[item["status"]]
         suffix = ""
@@ -3656,6 +3749,7 @@ def main(argv=None):
     source = "replay"
     degraded_source = False
     degraded_reason = None
+    census_report = None
     if args.dashboard_file:
         paths = [Path(p) for p in args.dashboard_file]
         entries, errors = load_entries(paths)
@@ -3677,6 +3771,21 @@ def main(argv=None):
             # source store et le message disait « sur 0 ».
             entries, errors, store_keys = store
             paths = [f"store:{k}" for k in store_keys]
+            # #5002 : le census du journal — les declarations ET reparations
+            # de n'importe quel age, la ou la fenetre de 48 h s'arrete. Non
+            # servi n'est JAMAIS « aucune escalade » : c'est un avertissement,
+            # le verdict reste celui de la lecture.
+            if census_enabled():
+                census_entries, census_report = read_journal_census(
+                    _load_transport(), args.ring_url, args.ring_bearer,
+                    timeout=args.ring_timeout)
+                entries.extend(census_entries)
+                if census_report.get("instrument_error"):
+                    errors.append("census: enveloppe inexploitable "
+                                  f"({census_report['instrument_error']})")
+            else:
+                census_report = {"served": False, "disabled": True,
+                                 "reason": "desactive (ORGAN_CENSUS=0)"}
         else:
             source = "mirror"
             if args.ring_bearer:
@@ -3729,6 +3838,15 @@ def main(argv=None):
     for notice in window_notices:
         print(f"WARNING: escalade qui sort de la fenetre de lecture — {notice}",
               file=sys.stderr)
+    # #5002 : le census dit lui-meme pourquoi il n'a pas repondu — un siège au
+    # build anterieur, un PG muet, un kill-switch : la fenetre de 48 h est
+    # alors la SEULE lecture, et les declarations plus vieges restent aveugles.
+    if (source == "store" and census_report and not census_report.get("served")
+            and not census_report.get("disabled")):
+        print(f"WARNING: census du journal non servi (#5002) — "
+              f"{census_report.get('reason') or census_report.get('instrument_error')}"
+              f" ; une escalade dont l'archive a plus de "
+              f"{args.archive_window_hours:.0f} h reste invisible", file=sys.stderr)
     if source == "store":
         # #4729 : la ligne de telemetrie accompagne TOUT verdict store —
         # c'est elle qui distingue « store lent » de « store mort » quand
@@ -3737,7 +3855,8 @@ def main(argv=None):
     report(escalations, code, reason, args.json,
            read_telemetry=read_tel if source == "store" else None,
            scope_notices=orphan_scope_notices(entries),
-           window_notices=window_notices)
+           window_notices=window_notices,
+           census=census_report)
 
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
