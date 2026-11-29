@@ -77,7 +77,13 @@ Le même jour, po-2027 constatait la même famille sur `mcps-2639-*` (dirs vidé
 
 **Recette (dans la règle auto-chargée, v1.3.0) :** délier avec le helper
 `Remove-ReparsePointsUnder` (`scripts/common/path-guards.ps1`), recompter les reparse points sur
-**tout** l'arbre, et seulement ensuite remove/rm.
+**tout** l'arbre, et seulement ensuite remove/rm. À la main, un lien se délie **sans le traverser** :
+`[IO.Directory]::Delete($j, $false)` (équivalent `rmdir` nu — la primitive qu'utilise le helper ;
+jamais `rm -rf`, jamais `/S`).
+
+**Forme de la règle.** La règle auto-chargée tient dans un budget d'octets
+(`scripts/testing/unit/rules-footprint-budget.Tests.ps1`, plafond du dossier `.claude/rules/`) : elle
+porte les impératifs, ce document porte le récit. La v1.3.0 ne grandit pas la règle.
 
 ## Second incident : la jonction **imbriquée** (po-2023, c.810, 29/11/2026)
 
