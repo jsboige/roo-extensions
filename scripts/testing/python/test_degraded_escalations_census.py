@@ -9,10 +9,12 @@ dans le JOURNAL PG (`tags=['DEGRADED','WARN']`, archivee le 26/11). La fenetre
 de lecture de l'organe s'arretait a 48 h : la declaration en sortait, sans un
 mot, et la lane la re-posait a la main.
 
-Le census est la lecture du journal par tags : une requete (mesure : 136 307
-lignes, 193-373 ms, 700 lignes marquees) ou l'organe voit les declarations ET
-les reparations de n'importe quel age. Le store ne decide de rien : les
-closures restent resolues par la logique unique de l'organe.
+Le census est la lecture du journal par tags ou l'organe voit les
+declarations ET les reparations de n'importe quel age, lu cle par cle (un
+appel global depassait le plafond de sortie de 300 000 caracteres du serveur)
+et seulement quand le serveur annonce qu'il lit aussi le jeton de tete du
+corps (`leadingTokens`). Le store ne decide de rien : les closures restent
+resolues par la logique unique de l'organe.
 
 Stdlib `unittest` seulement, sans G: ni reseau.
 """
@@ -46,6 +48,11 @@ OLD = "2026-11-01T07:30:00.000Z"     # 4 jours avant now : hors fenetre depuis l
 
 MUTE = object()                      # le store ne repond pas
 _DEFAULT = object()                  # census servi, vide
+TRUNCATION = "\n\n[...]\n\n--- OUTPUT TRUNCATED AT 300000 CHARACTERS ---"
+
+
+class Raw(str):
+    """Texte brut rendu tel quel par le faux store (sortie tronquee)."""
 
 
 def _iso(text):
@@ -67,28 +74,22 @@ class CensusContract(unittest.TestCase):
 
     # --- store hors-ligne ------------------------------------------------
 
-    def fake_store(self, live=None, archives=None, files=None, census=_DEFAULT):
+    def fake_store(self, live=None, archives=None, files=None, census=_DEFAULT,
+                   census_by_key=None):
         """`census` : l'enveloppe servie (dict) ; une chaine = un rejet
-        serveur ; `MUTE` = le store ne repond pas ; `_DEFAULT` = census servi
-        mais vide."""
+        serveur ; `Raw` = un texte rendu tel quel ; `MUTE` = le store ne
+        repond pas ; `_DEFAULT` = census servi mais vide. `census_by_key`
+        surcharge la reponse pour une cle precise."""
         live = live or {}
         archives = archives or {}
         files = files or {}
+        census_by_key = census_by_key or {}
         state = {"census": (self.census_envelope([]) if census is _DEFAULT
                             else census)}
 
         def call(arguments, url, bearer, timeout=10.0, client="x",
                  return_rejected_text=False, telemetry=None):
             action = arguments.get("action")
-            if action == "census":
-                self.census_calls.append(arguments)
-                payload = state["census"]
-                if payload is MUTE:
-                    return None
-                if isinstance(payload, str):
-                    return payload
-                body = json.dumps(payload)
-                return {"content": [{"type": "text", "text": body}]}
             kind = arguments.get("type")
             if kind == "machine":
                 key = "machine-" + str(arguments.get("machineId"))
@@ -96,6 +97,17 @@ class CensusContract(unittest.TestCase):
                 key = "workspace-" + str(arguments.get("workspace"))
             else:
                 key = "global"
+            if action == "census":
+                self.census_calls.append(arguments)
+                payload = census_by_key.get(key, state["census"])
+                if payload is MUTE:
+                    return None
+                if isinstance(payload, Raw):
+                    return {"content": [{"type": "text", "text": str(payload)}]}
+                if isinstance(payload, str):
+                    return payload
+                body = json.dumps(payload)
+                return {"content": [{"type": "text", "text": body}]}
             if action == "list":
                 body = json.dumps({"success": True,
                                    "dashboards": [{"key": k} for k in live]})
@@ -132,9 +144,12 @@ class CensusContract(unittest.TestCase):
                 "author": {"machineId": machine, "workspace": workspace},
                 "content": content, "tags": list(tags or [])}
 
-    def census_envelope(self, messages):
-        return {"success": True, "action": "census", "messages": messages,
-                "pgCensusWindow": "complete"}
+    def census_envelope(self, messages, leading_tokens=True):
+        envelope = {"success": True, "action": "census", "messages": messages,
+                    "pgCensusWindow": "complete"}
+        if leading_tokens:
+            envelope["leadingTokens"] = True
+        return envelope
 
     def run_main(self, extra_args=()):
         out, err = io.StringIO(), io.StringIO()
@@ -260,7 +275,111 @@ class CensusContract(unittest.TestCase):
         payload = json.loads(out.getvalue())
         self.assertTrue(payload["census"]["served"], payload["census"])
         self.assertEqual(payload["census"]["count"], 1)
+        self.assertEqual(payload["census"]["keys"], 1)
+        self.assertEqual(payload["census"]["unserved"], [])
         self.assertEqual(payload["totals"]["overdue"], 1)
+
+    # --- cle par cle : jamais un appel global (mesure 29/11) ---------------
+
+    def test_the_census_is_read_once_per_listed_key_with_its_identity(self):
+        # Un appel global faisait 300 075 caracteres et le serveur le tronquait
+        # a 300 000 : chaque cle listee est lue avec SON identite, la meme que
+        # le `read`, et aucun appel ne part sans cle.
+        self.fake_store({"global": [], "machine-m1": [], KEY: []})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        identities = sorted(
+            (c.get("type"), c.get("machineId") or "", c.get("workspace") or "")
+            for c in self.census_calls)
+        self.assertEqual(identities, [("global", "", ""),
+                                      ("machine", "m1", ""),
+                                      ("workspace", "", "ws")])
+        self.assertIn("cle par cle", out)
+
+    def test_a_truncated_census_is_unserved_and_keeps_the_verdict(self):
+        # La reponse coupee au plafond n'est plus du JSON, mais l'instrument
+        # n'est pas casse : la cle est NOMMEE non servie, pas de exit 1, et la
+        # sonnerie reste possible sur tous les sieges.
+        truncated = Raw(json.dumps(self.census_envelope(
+            [self.message(OLD, tags=["DEGRADED"])]))[:80] + TRUNCATION)
+        self.fake_store({KEY: []}, {}, {}, census=truncated)
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("census du journal non servi", err)
+        self.assertIn(KEY, err)
+        self.assertIn("tronque au plafond", err)
+        self.assertNotIn("enveloppe inexploitable", err)
+
+    def test_the_marker_inside_a_served_message_is_not_a_truncation(self):
+        # Temoin NEGATIF : un message qui CITE le marqueur (ce ticket en
+        # parle) dans une enveloppe complete reste servi.
+        declaration = self.message(OLD, tags=["DEGRADED"],
+                                   content="mcp muet" + TRUNCATION)
+        self.fake_store({KEY: []}, {}, {},
+                        census=self.census_envelope([declaration]))
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2, out + err)
+        self.assertNotIn("non servi", err)
+
+    def test_one_mute_key_keeps_the_other_keys_declarations(self):
+        # Une cle muette sur deux : la declaration de l'autre cle sonne, et
+        # la cle muette est nommee - jamais « aucune declaration ».
+        other = "workspace-other"
+        declaration = self.message(OLD, tags=["DEGRADED"], lane="b|other")
+        self.fake_store({KEY: [], other: []}, {}, {},
+                        census_by_key={KEY: MUTE,
+                                       other: self.census_envelope([declaration])})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("b|other", out)
+        self.assertIn(f"{KEY} (transport muet)", err)
+        self.assertIn("PARTIEL", out)
+
+    def test_a_census_blind_to_leading_tokens_is_not_served(self):
+        # Mesure 29/11 : 97 reparations sur 215 n'ont que le jeton de tete.
+        # Un serveur qui ne lit que la colonne tags rendrait la declaration
+        # taguee sans la reparation non taguee qui la ferme : la sonnerie
+        # serait fausse. Sans l'annonce `leadingTokens`, la passe s'arrete,
+        # le census est NON servi et le verdict reste celui de la fenetre.
+        declaration = self.message(OLD, tags=["DEGRADED"])
+        self.fake_store({"global": [], KEY: []}, {}, {},
+                        census=self.census_envelope([declaration],
+                                                    leading_tokens=False))
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.census_calls), 1, self.census_calls)
+        self.assertIn("census du journal non servi", err)
+        self.assertIn("jeton de tete", err)
+        self.assertNotIn("SONNERIE", out)
+
+    def test_a_malformed_key_names_itself_in_the_instrument_error(self):
+        self.fake_store({KEY: []}, {}, {}, census=Raw("pas du json"))
+        code, out, err = self.run_main()
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(f"census: enveloppe inexploitable ({KEY} :", err)
+
+    def test_the_time_budget_names_the_keys_left_unread(self):
+        # Un store qui ralentit ne doit pas immobiliser le cycle : passe le
+        # budget, les cles restantes sont NOMMEES, rien n'est appele pour elles.
+        # depart, garde de la 1re cle, puis le budget est passe.
+        ticks = iter([0.0, 0.0] + [61.0] * 10)
+        calls = []
+
+        def call(arguments, url, bearer, timeout=10.0, return_rejected_text=False):
+            calls.append(arguments)
+            return {"content": [{"type": "text",
+                                 "text": json.dumps(self.census_envelope([]))}]}
+
+        entries, report = cde.read_journal_census(
+            call, "u", "b", keys=["global", "workspace-a", "workspace-b"],
+            time_budget=60.0, clock=lambda: next(ticks))
+        self.assertEqual(entries, [])
+        self.assertEqual(len(calls), 1, calls)
+        self.assertFalse(report["served"], report)
+        self.assertEqual(len(report["unserved"]), 1, report)
+        self.assertIn("2 cle(s) non lue(s)", report["unserved"][0])
+        self.assertIn("workspace-a", report["unserved"][0])
+        self.assertIn("workspace-b", report["unserved"][0])
 
 
 if __name__ == "__main__":
