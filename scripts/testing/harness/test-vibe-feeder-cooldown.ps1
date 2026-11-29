@@ -164,7 +164,10 @@ try {
         $childPs = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
         if (-not $childPs) { $childPs = 'powershell' }
         $stagedFeeder = Join-Path $stage 'scripts/scheduling/vibe-feeder.ps1'
-        $null = & $childPs -NoProfile -ExecutionPolicy Bypass -File $stagedFeeder -QueuePath $queuePath -RuntimeDir $rt 2>&1
+        # -MinFreeGiB 0: this stage creates a grain worktree and tests the
+        # cooldown, not the disk guard (covered in vibe-feeder-guards.Tests.ps1).
+        # The production default (400 GiB) refuses every creation on a CI runner.
+        $null = & $childPs -NoProfile -ExecutionPolicy Bypass -File $stagedFeeder -QueuePath $queuePath -RuntimeDir $rt -MinFreeGiB 0 2>&1
         return $LASTEXITCODE
     }
     function Get-DispatchCount {

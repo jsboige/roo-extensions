@@ -58,7 +58,11 @@ param(
     # sort de la rotation $CooldownHours, puis revient au pool. N<1 ou
     # heures<1 = mecanisme eteint.
     [int]$CooldownAfterN = 2,
-    [int]$CooldownHours = 24
+    [int]$CooldownHours = 24,
+    # Garde d'espace (pression disque D:, demande Maintenance 29/11) : aucune
+    # creation d'arbre de grain quand le volume qui le porte a moins de
+    # $MinFreeGiB Gio libres. Libre illisible = garde aveugle = tick arrete.
+    [double]$MinFreeGiB = 400
 )
 $ErrorActionPreference = 'Continue'   # Continue : git ecrit du progres sur stderr (fin de pipe), Stop le transformerait en throw
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -69,6 +73,8 @@ $logDir = Join-Path $repoRoot 'outputs\scheduling\logs'
 $logFile = Join-Path $logDir ("vibe-feeder-{0}.log" -f (Get-Date -Format yyyyMMdd))
 $RsmServerDir = Join-Path $repoRoot 'mcps\internal\servers\roo-state-manager'
 $wrapperPath = Join-Path $RsmServerDir 'mcp-wrapper.cjs'
+# Verdict de la garde d'espace sur ce tick : $null (rien refuse), 'low', 'blind'.
+$script:DiskGuard = $null
 
 # ---------- logging ----------
 function Write-FeederLog {
@@ -306,6 +312,109 @@ function Write-CooldownState {
     [System.IO.File]::WriteAllText((Join-Path $dir 'feeder-cooldown.json'), ($obj | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding $false))
 }
 
+# ---------- arbre clairseme (pression disque D:, 29/11) ----------
+# Un arbre de grain complet pese ~1,6 Gio (somme ls-tree, 29/11) ; le worker
+# n'en lit qu'une fraction : ses cibles, leurs jumeaux (meme dossier) et les
+# outils de scripts/. Apres le `worktree add`, le cone est restreint aux
+# dossiers parents des cibles + scripts, .vibe, .claude, .github (le mode cone
+# garde toujours les fichiers de la racine et des dossiers ancetres). Les
+# commits gardent l'arbre ENTIER (bits skip-worktree) : relais et diff ne
+# voient aucune difference. Tout echec laisse l'arbre complet, soit le
+# comportement d'avant : le clairsemage est une economie, pas une garde.
+# Effet de bord connu : le premier `sparse-checkout set` d'un worktree lie
+# pose extensions.worktreeConfig=true dans la config commune du runtime.
+function Get-GrainTargetPaths {
+    param([object]$Grain)
+    $paths = @()
+    $inside = $false
+    foreach ($ln in ("$($Grain.payload)" -split "`n")) {
+        $s = $ln.Trim()
+        if ($s -like 'targetPath*') { $inside = $true; continue }
+        if ($inside -and ($s -like 'worktree:*' -or $s -like 'branch:*')) { break }
+        if ($inside -and $s.StartsWith('- ')) { $paths += ($s.Substring(2).Trim() -replace '\\', '/') }
+    }
+    return $paths
+}
+
+# ---------- garde d'espace (demande Maintenance 29/11) ----------
+# Mesure le libre du volume qui porte $Path. $null = illisible (racine UNC,
+# lecteur absent, erreur) : l'appelant traite $null comme une garde aveugle.
+function Get-FreeGiB {
+    param([string]$Path)
+    try {
+        $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path))
+        if ([string]::IsNullOrWhiteSpace($root)) { return $null }
+        # Lecteur absent : .NET rend 0 au lieu de lever (mesure 29/11) — IsReady tranche.
+        $drive = [IO.DriveInfo]::new($root)
+        if (-not $drive.IsReady) { return $null }
+        return [math]::Round($drive.AvailableFreeSpace / 1GB, 2)
+    } catch { return $null }
+}
+
+# 'ok' | 'low' | 'blind'. Appelee AVANT chaque ecriture qui fait grossir le
+# disque : le `worktree add` (qui ecrit l'arbre ENTIER avant le clairsemage,
+# donc aucun credit pour l'economie) et le repli `sparse-checkout disable`.
+function Test-DiskRoom {
+    param([string]$Path, [string]$GrainId)
+    $free = Get-FreeGiB -Path $Path
+    if ($null -eq $free) {
+        Write-FeederLog -Level 'ERROR' -Text ("{0}: garde d'espace aveugle — libre illisible pour {1}" -f $GrainId, $Path)
+        return 'blind'
+    }
+    if ($free -lt $MinFreeGiB) {
+        Write-FeederLog -Level 'WARN' -Text ("{0}: garde d'espace — {1} Gio libres < {2} Gio, aucune creation" -f $GrainId, $free, $MinFreeGiB)
+        return 'low'
+    }
+    Write-FeederLog -Level 'INFO' -Text ("{0}: garde d'espace — {1} Gio libres >= {2} Gio" -f $GrainId, $free, $MinFreeGiB)
+    return 'ok'
+}
+
+# Retourne $true si l'arbre est utilisable par le worker (clairseme ou complet),
+# $false si le repli sur l'arbre complet a ete refuse par la garde d'espace.
+function Set-GrainSparse {
+    param([object]$Grain, [string]$Worktree)
+    $targets = @(Get-GrainTargetPaths -Grain $Grain)
+    if ($targets.Count -eq 0) {
+        Write-FeederLog -Level 'INFO' -Text ("{0}: aucune cible lisible — arbre complet conserve" -f $Grain.id)
+        return $true
+    }
+    # Une cible a la racine n'ajoute aucun dossier : le cone garde la racine.
+    $dirs = @($targets | ForEach-Object { $i = $_.LastIndexOf('/'); if ($i -gt 0) { $_.Substring(0, $i) } } | Sort-Object -Unique)
+    $cone = @('scripts', '.vibe', '.claude', '.github') + $dirs
+    # Out-Null : la valeur de retour de la fonction est son pipeline.
+    git -C $Worktree sparse-checkout set --cone @cone 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-FeederLog -Level 'WARN' -Text ("{0}: sparse-checkout refuse (exit {1}) — arbre complet conserve" -f $Grain.id, $LASTEXITCODE)
+        return $true
+    }
+    if (-not (Confirm-GrainTargets -Grain $Grain -Worktree $Worktree)) { return $false }
+    if ((git -C $Worktree config --get core.sparseCheckout 2>$null) -eq 'true') {
+        Write-FeederLog -Level 'INFO' -Text ("{0}: arbre clairseme sur {1} dossier(s) cible(s)" -f $Grain.id, $dirs.Count)
+    }
+    return $true
+}
+
+# Seule garantie qui compte : chaque cible est dans l'arbre. Un cone faux
+# (chemin hors depot, cible absente, casse differente) retombe sur l'arbre
+# complet — mais ce repli fait grossir le disque, il passe donc par la garde
+# d'espace. Refuse : l'arbre clairseme est garde, le grain n'est pas dispatche,
+# et le chemin "deja present" refait ce controle au tick suivant.
+function Confirm-GrainTargets {
+    param([object]$Grain, [string]$Worktree)
+    $targets = @(Get-GrainTargetPaths -Grain $Grain)
+    $missing = @($targets | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Worktree $_)) })
+    if ($missing.Count -eq 0) { return $true }
+    $room = Test-DiskRoom -Path $Worktree -GrainId $Grain.id
+    if ($room -ne 'ok') {
+        $script:DiskGuard = $room
+        Write-FeederLog -Level 'WARN' -Text ("{0}: cible absente de l'arbre clairseme ({1}) — repli sur l'arbre complet refuse par la garde d'espace, grain non dispatche" -f $Grain.id, $missing[0])
+        return $false
+    }
+    git -C $Worktree sparse-checkout disable 2>$null | Out-Null
+    Write-FeederLog -Level 'WARN' -Text ("{0}: cible absente de l'arbre clairseme ({1}) — clairsemage retire (exit {2})" -f $Grain.id, $missing[0], $LASTEXITCODE)
+    return $true
+}
+
 # ---------- worktree prep (git -C runtime, jamais reset) ----------
 # Retourne $true si le worktree est pret (cree ou deja present), false sinon.
 function Prepare-Worktree {
@@ -333,7 +442,20 @@ function Prepare-Worktree {
     $wtNorm = [regex]::Escape(($wt -replace '\\', '/'))
     $exists = (git -C $runtimeDir worktree list) 2>$null |
               Where-Object { ("$_" -replace '\\', '/') -match "^$wtNorm(\s|$)" }
-    if ($exists) { Write-FeederLog -Level 'INFO' -Text "worktree deja present: $wt"; return $true }
+    if ($exists) {
+        Write-FeederLog -Level 'INFO' -Text "worktree deja present: $wt"
+        # Un arbre clairseme laisse par un repli refuse (garde d'espace) n'a
+        # pas forcement sa cible : le controle est refait, sous la meme garde.
+        # Un arbre complet (tous ceux d'avant le clairsemage) ne change pas.
+        if ((git -C $wt config --get core.sparseCheckout 2>$null) -eq 'true') {
+            return (Confirm-GrainTargets -Grain $Grain -Worktree $wt)
+        }
+        return $true
+    }
+    # Garde d'espace AVANT toute creation : `worktree add` ecrit l'arbre entier
+    # avant le clairsemage, aucun credit n'est donc pris pour l'economie.
+    $room = Test-DiskRoom -Path $wt -GrainId $Grain.id
+    if ($room -ne 'ok') { $script:DiskGuard = $room; return $false }
     $parent = Split-Path $wt -Parent
     if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     # La branche survit souvent au `worktree remove` (il ne la supprime pas, et -d
@@ -352,13 +474,17 @@ function Prepare-Worktree {
         git -C $runtimeDir worktree add $wt $branch 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-FeederLog -Level 'INFO' -Text "worktree rattache (branche existante): $wt -> $branch"
-            return $true
+            $ready = Set-GrainSparse -Grain $Grain -Worktree $wt
+            Write-FeederLog -Level 'INFO' -Text ("{0}: libre apres creation {1} Gio" -f $Grain.id, (Get-FreeGiB -Path $wt))
+            return $ready
         }
     } else {
         git -C $runtimeDir worktree add $wt -b $branch $base 2>$null
         if ($LASTEXITCODE -eq 0) {
             Write-FeederLog -Level 'INFO' -Text "worktree cree: $wt -> $branch @ $base"
-            return $true
+            $ready = Set-GrainSparse -Grain $Grain -Worktree $wt
+            Write-FeederLog -Level 'INFO' -Text ("{0}: libre apres creation {1} Gio" -f $Grain.id, (Get-FreeGiB -Path $wt))
+            return $ready
         }
     }
     Write-FeederLog -Level 'ERROR' -Text "worktree add echoue (exit $LASTEXITCODE)"
@@ -919,6 +1045,10 @@ for ($pass = 1; $pass -le 3; $pass++) {
             }
         }
         if (-not (Prepare-Worktree -Grain $g)) {
+            if ($script:DiskGuard -eq 'blind') {
+                Write-FeederLog -Level 'ERROR' -Text ("{0}: garde d'espace aveugle — tick arrete, aucune creation tant que le libre n'est pas lisible" -f $g.id)
+                exit 1
+            }
             Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: worktree non preparable (voir log)" -f $g.id)
             continue
         }
@@ -1057,6 +1187,12 @@ for ($pass = 1; $pass -le 3; $pass++) {
         continue
     }
 
+    # Garde d'espace basse : les passes suivantes (re-mesure, balayage) ecrivent
+    # la file sans rien pouvoir creer — le tick s'arrete ici.
+    if ($script:DiskGuard -eq 'low') {
+        Write-FeederLog -Level 'INFO' -Text ("NOOP: creation refusee par la garde d'espace (< {0} Gio libres) — pas de re-mesure sur ce tick" -f $MinFreeGiB)
+        exit 0
+    }
     # Passe epuisee sans grain passable : la passe suivante (s'il y en a une)
     # re-mesure ; sortir de la boucle = NOOP definitif du tick.
 }
