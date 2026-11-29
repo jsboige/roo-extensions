@@ -473,7 +473,7 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
             }
         }
 
-        It "garde d'espace ok, basse sous le seuil, aveugle sur un libre illisible" {
+        It "garde d'espace ok au-dessus du seuil, basse en dessous" {
             function Write-FeederLog { param($Level, $Text) }
             foreach ($fn in @('function Get-FreeGiB', 'function Test-DiskRoom')) {
                 $start = $content.IndexOf($fn)
@@ -486,6 +486,18 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
             Test-DiskRoom -Path $tmp -GrainId 't' | Should -Be 'ok'
             $MinFreeGiB = 1e9
             Test-DiskRoom -Path $tmp -GrainId 't' | Should -Be 'low'
+        }
+
+        # Chemins Windows (lettre de lecteur, UNC) : hors Windows, ce sont des noms
+        # relatifs resolus sous le repertoire courant, donc un libre lisible. Le
+        # feeder ne tourne que sous Windows (tache planifiee, PS 5.1).
+        It "garde d'espace aveugle sur un lecteur absent et une racine UNC" -Skip:($env:OS -ne 'Windows_NT') {
+            function Write-FeederLog { param($Level, $Text) }
+            foreach ($fn in @('function Get-FreeGiB', 'function Test-DiskRoom')) {
+                $start = $content.IndexOf($fn)
+                $start | Should -BeGreaterThan 0
+                Invoke-Expression $content.Substring($start, $content.IndexOf("`n}", $start) - $start + 2)
+            }
             # Lecteur absent et racine UNC : libre illisible, jamais ok ni basse.
             $used = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1).ToUpper() })
             $letters = @('Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z' | Where-Object { $used -notcontains $_ })
