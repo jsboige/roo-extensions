@@ -1,6 +1,6 @@
 # Cycle de vie des worktrees — pas d'orphelin
 
-**Version:** 1.2.0 (slim — narratif déporté vers `docs/harness/reference/worktree-lifecycle-detailed.md`, claudish#445)
+**Version:** 1.3.0 (recette jonction : helper + recomptage sur tout l'arbre, incident po-2023 du 29/11 ; slim — narratif déporté vers `docs/harness/reference/worktree-lifecycle-detailed.md`, claudish#445)
 **Origine :** [PROPOSAL] po-2026 (20/08), approuvée par l'utilisateur — ancrages (a) + (b)
 
 ---
@@ -35,9 +35,11 @@ Seul le cas **detached HEAD** perd réellement du travail au retrait : vérifier
 
 - **Jamais de `rm -rf` sur un worktree.** Passer par `git worktree remove`.
 - **Jonction = frontière : délier AVANT tout remove.** `git worktree remove` **suit les jonctions** (`mklink /J`) et supprime tout ce qui y est atteignable — y compris dans le checkout principal (incident fondateur po-203 c.525 du 05/10, 144 fichiers trackés ; récit : doc détaillé). Recette, **avant tout `worktree remove`/`rm`** :
-  1. énumérer les reparse points **par niveau** : `Get-ChildItem -Force | Where-Object LinkType` ;
-  2. délier chaque jonction **sans la traverser** : `[IO.Directory]::Delete($j, $false)` (équivalent `rmdir` nu — jamais `Remove-Item -Recurse`, jamais `rm -rf`, jamais `/S`) ;
+  1. **délier avec le helper** : `. ./scripts/common/path-guards.ps1`, puis `Remove-ReparsePointsUnder -Path <worktree>` — il parcourt **tout** l'arbre sans descendre dans les reparse points ; `AllUnlinked` à `$false` : ne rien supprimer. À la main, un lien se délie **sans le traverser** : `[IO.Directory]::Delete($j, $false)` (équivalent `rmdir` nu — jamais `Remove-Item -Recurse`, jamais `rm -rf`, jamais `/S`) ;
+  2. **recompter sur tout l'arbre** : `Get-ChildItem -LiteralPath <worktree> -Recurse -Force -Attributes ReparsePoint` doit rendre **0**. Un relevé **au premier niveau** (`Get-ChildItem -Force | Where-Object LinkType`) ne mesure pas l'arbre : un worktree de sous-dépôt peut porter sa jonction `node_modules` **sous un membre** (`servers/<membre>/node_modules`), invisible de ce relevé (29/11 : « 0 reparse point » rendu sur un worktree qui en portait une — 720 paquets de premier niveau du checkout principal supprimés) ;
   3. seulement ensuite remove/rm.
+
+  **`error: failed to delete '<worktree>': Invalid argument`** se lit d'abord comme un remove qui a suivi une jonction, pas comme un défaut de chemin long (mesuré le 29/11) : il s'est arrêté à la première entrée qu'il ne pouvait pas supprimer, le worktree est **désenregistré quand même**, et la cible est amputée de tout ce qui précédait cette entrée. Ne pas réessayer — mesurer la cible tout de suite.
 - **Sale ≠ orphelin.** `worktree remove` refuse un worktree avec modifications non commitées sans `--force`. Ce refus est une protection : des modifications non commitées peuvent être du travail jamais livré ailleurs. Examiner le contenu (`git status` + `git diff` dans le worktree) **avant** d'utiliser `--force` — pas l'inverse.
 - **Jonctions `.mathlib-cache` et projet SEED : intouchables.**
 - **Preuves avant suppression de branche** — état de PR lu, ou absence de contenu constatée.

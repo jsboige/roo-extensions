@@ -1,7 +1,8 @@
 # Cycle de vie des worktrees — narratif déporté
 
 **Déporté de** `.claude/rules/worktree-lifecycle.md` v1.1.0 (claudish#445, 2026-10-12).
-**Issues :** #2638 (branches accumulées) · #2123 (worktrees imbriqués) · incident jonction po-203 c.525.
+**Issues :** #2638 (branches accumulées) · #2123 (worktrees imbriqués) · incident jonction po-203 c.525 ·
+incident jonction imbriquée po-2023 (29/11).
 
 La règle auto-chargée garde les impératifs (les 3 issues, la recette jonction, les garde-fous). Ce
 document porte le **pourquoi** : coût mesuré, mécanique git, incidents fondateurs. On le lit quand
@@ -17,6 +18,10 @@ on se demande pourquoi la règle est écrite ainsi — pas à chaque conversatio
 - **1.1.0** — garde jonction : délier les reparse points **avant** tout `worktree remove` (incident
   po-203 c.525 du 05/10 : remove à travers une jonction `node_modules` → contenu du checkout
   principal supprimé, récupéré ; constat jumeau po-2027 `mcps-2639-*` dirs vides le même jour).
+- **1.3.0** (29/11) — recette jonction : le helper `Remove-ReparsePointsUnder` remplace le relevé à
+  la main, et le recomptage couvre **tout** l'arbre. Le relevé « par niveau » de la v1.1.0, pris au
+  premier niveau, a rendu 0 sur un worktree de sous-dépôt qui portait encore sa jonction **imbriquée**
+  (incident po-2023 du 29/11 : 720 paquets de premier niveau du checkout principal supprimés).
 
 ## Le coût qui motive la règle
 
@@ -70,9 +75,49 @@ checkout principal pour économiser le disque.
 
 Le même jour, po-2027 constatait la même famille sur `mcps-2639-*` (dirs vidées).
 
-**Recette (dans la règle auto-chargée) :** énumérer les reparse points **par niveau**, délier chaque
-jonction **sans la traverser** (`[IO.Directory]::Delete($j, $false)` — jamais `Remove-Item
--Recurse`, jamais `rm -rf`, jamais `/S`), et seulement ensuite remove/rm.
+**Recette (dans la règle auto-chargée, v1.3.0) :** délier avec le helper
+`Remove-ReparsePointsUnder` (`scripts/common/path-guards.ps1`), recompter les reparse points sur
+**tout** l'arbre, et seulement ensuite remove/rm.
+
+## Second incident : la jonction **imbriquée** (po-2023, c.810, 29/11/2026)
+
+La recette de la v1.1.0 disait « énumérer les reparse points par niveau » avec
+`Get-ChildItem -Force | Where-Object LinkType`. Prise au premier niveau d'un worktree de sous-dépôt,
+elle rend **0** alors que le worktree porte encore une jonction : celle-ci est **sous un membre**
+(`servers/<membre>/node_modules`), pas à la racine. Seule la jonction racine avait été déliée. Le
+« 0 reparse point restant » de la preuve de préservation était une mesure de premier niveau,
+présentée comme une mesure de l'arbre.
+
+**Ce que fait alors `git worktree remove --force`** (mesuré le 29/11, git 2.48.1.windows.1, reproduit
+dans un dossier jetable) : il **suit** la jonction, supprime les entrées de la cible dans l'ordre du
+répertoire, et **s'arrête à la première entrée qu'il ne peut pas supprimer** (un dossier tenant un
+fichier ouvert sans partage). Les entrées d'avant sont supprimées ; celle-ci et toutes les suivantes
+restent intactes. Il imprime `error: failed to delete '<worktree>': Invalid argument` et
+**désenregistre le worktree quand même**.
+
+**Coût mesuré.** 720 des 823 paquets de premier niveau du `node_modules` du serveur RSM, dans le
+checkout principal (881 des 1017 entrées du lockfile, toutes profondeurs). 719 forment un préfixe
+alphabétique exact, sans trou ; le paquet bloquant et les 102 suivants sont intacts. Un paquet
+manquant au-delà du préfixe (`tslib`) n'est pas expliqué par la reproduction, et le titulaire du
+verrou à cet instant n'est pas mesuré. L'arbre racine du workspace est intact. npm n'a rien réifié
+(cachet caché et lockfile inchangés). **Le pré-vol n'a rien vu** : son contrôle de fraîcheur compare
+le cachet de npm au lockfile, deux fichiers intacts, et rend `READY` sur l'arbre amputé. Remède :
+`npm ci` dans `mcps/internal`, VS Code complètement fermé.
+
+**Deux instruments à ne pas confondre.** `Remove-Item -Recurse -Force` (PS 7.6.10, mesuré) **ne suit
+pas** une jonction : il retire le lien et laisse la cible intacte. `git worktree remove` la suit.
+Une attribution d'acteur se publie **après reproduction** : ici, la première hypothèse (un
+`Remove-Item -Recurse`) a été infirmée par le laboratoire avant toute publication.
+
+**Ce qui était déjà sûr.** Les quatre scripts de cleanup (`scripts/claude/worktree-cleanup.ps1` et,
+dans `scripts/maintenance/`, `cleanup-orphan-worktrees.ps1`, `cleanup-agent-orphan-worktrees.ps1`,
+`audit-worktrees-fleet.ps1`) délient par `Remove-ReparsePointsUnder` avant toute suppression, y
+comme avant `git worktree remove`. Le trou était dans le geste **à la main**, que la règle
+documentait avec un relevé de premier niveau.
+
+**Mesures du recomptage** (29/11, arbre jetable, PS 7.6.10 et PS 5.1.26100, même rendu) :
+`Get-ChildItem -LiteralPath <worktree> -Recurse -Force -Attributes ReparsePoint` rend la jonction
+imbriquée et seulement elle — jamais celle que contient sa propre cible.
 
 ## Balayage (ancrage b)
 

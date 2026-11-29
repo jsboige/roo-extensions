@@ -2,7 +2,7 @@
 
 **Version:** 2.0.0
 **Created:** 2026-03-26
-**Updated:** 2026-03-30
+**Updated:** 2026-11-29
 **Issues:** #856, #895
 
 ---
@@ -285,7 +285,7 @@ rule as `.claude/rules/worktree-lifecycle.md` (« Jonction = frontière ») and 
 
 ### Permissions edge case (preserved from v1.0)
 
-If generated files have restrictive permissions that block even robocopy, take ownership then grant before removal — by hand, and only after unlinking every junction under `$wtPath` (`Get-ChildItem -Force | Where-Object LinkType`, level by level, then `[IO.Directory]::Delete($j, $false)`):
+If generated files have restrictive permissions that block even robocopy, take ownership then grant before removal — by hand, and only after unlinking every junction under `$wtPath` (`Remove-ReparsePointsUnder -Path $wtPath` from `scripts/common/path-guards.ps1`, then a recount over the whole tree — `Get-ChildItem -LiteralPath $wtPath -Recurse -Force -Attributes ReparsePoint` must return 0; a first-level listing does not see a junction nested under a workspace member):
 
 ```powershell
 takeown /f $wtPath /r /d y
