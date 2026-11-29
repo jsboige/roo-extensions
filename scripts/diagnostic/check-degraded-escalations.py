@@ -739,6 +739,37 @@ def repair_notices(escalations):
     return notices
 
 
+def readable_lane_escalations(ordered, declarations, identity):
+    """(pose, closee) des escalades LUES de la lane — pour le WARN #4990.
+
+    L'ensemble lu est BORNE (fenetre du vif + archives recentes + archives
+    plus anciennes du workspace de la lane) : une portee qui nomme une
+    escalade sortie de cet ensemble ne trouve RIEN, et la lane ne peut pas
+    deviner si sa portee etait vide ou si la cible a disparu de la fenetre.
+    On nomme donc les cibles disponibles, avec leur etat de fermeture — le
+    WARN devient actionnable au lieu d'etre un cul-de-sac. Mesure po-2028
+    28/11 : 130 lignes « portee sans cible » par passe (comptees sur le log
+    entier, deux passes), et la question que
+    la lane posait (« laquelle poster ? ») n'y repondait pas.
+    """
+    found = []
+    for index, decl in declarations:
+        if lane_identity(decl["lane"]) != identity:
+            continue
+        closed = False
+        for later in ordered[index + 1:]:
+            if (lane_identity(later["lane"]) != identity
+                    or not is_repaired(later)):
+                continue
+            refs, times, scoped = repair_scope(later)
+            if scoped and not repair_names(later, refs, times, decl):
+                continue
+            closed = True
+            break
+        found.append((decl["ts"].isoformat().replace("+00:00", "Z"), closed))
+    return found
+
+
 def orphan_scope_notices(entries):
     """#4990 : lignes « portee sans cible » — un `[REPAIRED]` PORTE un
     marqueur de portee qui ne nomme aucune escalade anterieure lue de sa lane.
@@ -748,6 +779,11 @@ def orphan_scope_notices(entries):
     decouvre a la sonnerie. Cas mesure po-2028 26-28/11 : `scope: 15:24Z`
     (heure de l'evenement) pour une escalade POSEE a 15:26Z — deux jours de
     SONNERIE apres la reparation, sans un mot de l'organe.
+
+    La ligne nomme aussi les escalades LUES de la lane (`readable_lane_escalations`)
+    et dit que la cible peut avoir sorti de la fenetre de lecture : un WARN
+    ne prouve donc pas que la portee est mal ecrite, il prouve qu'elle ne
+    nomme plus rien de lisible.
     """
     ordered = sorted(entries, key=lambda e: e["ts"])
     declarations = degraded_declarations(ordered)
@@ -768,11 +804,19 @@ def orphan_scope_notices(entries):
             continue
         value = " ".join(scope_marker_text(entry["body"]).split())
         posted = entry["ts"].isoformat().replace("+00:00", "Z")
+        targets = readable_lane_escalations(ordered, declarations, identity)
+        listed = ", ".join(
+            f"{pose} ({'closee' if closed else 'ouverte'})"
+            for pose, closed in reversed(targets[-5:]))
+        if len(targets) > 5:
+            listed += f" (+{len(targets) - 5} autre(s))"
         notices.append(
             f"WARN portee sans cible : [REPAIRED] {entry['lane']} {posted} "
             f"scope={value} — aucune escalade lue de la lane ne correspond, "
             f"rien n'est ferme (HH:MMZ = heure de POSE de l'escalade ; "
-            f"forme la plus sure : son messageId)")
+            f"forme la plus sure : son messageId). "
+            f"Portee vide OU cible sortie de la fenetre de lecture ; "
+            f"escalades lues de la lane : {listed or 'aucune'}")
     return notices
 
 

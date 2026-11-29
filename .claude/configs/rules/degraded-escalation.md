@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.2.3 · **Issue :** #4517 · #4746 · #4729 · #4901 · #4990 · **MAJ :** 2026-11-28
+**Version :** 1.3.0 · **Issue :** #4517 · #4746 · #4729 · #4901 · #4990 · **MAJ :** 2026-11-28
 **Règle globale** — déployée dans `~/.claude/rules/` par
 `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
@@ -50,7 +50,12 @@ dans les temps entre 2 cycles. Pas de workaround consacré. »
    **`HH:MMZ` = l'heure de POSE de l'escalade** (sa ligne `postee` dans la
    sortie de l'organe), jamais l'heure de l'incident — la forme la plus sûre
    reste son `messageId`. Une portée qui ne nomme rien ne ferme rien, et
-   l'organe imprime `WARN portee sans cible` (#4990).
+   l'organe imprime `WARN portee sans cible` (#4990). Ce WARN signifie
+   « la portée ne nomme plus aucune escalade **lue** » : cible **sortie de la
+   fenêtre de lecture** ou portée vide — la ligne nomme les escalades lues
+   de la lane et leur état (`(ouverte)` / `(closee)`) pour re-cibler une
+   cible réelle ; une portée qui nomme une escalade **déjà close** est un
+   no-op silencieux.
 
 `[DEGRADED]` ≠ `[BLOCKED]` : bloqué = j'attends quelqu'un d'autre ; dégradé =
 **mon** environnement est cassé et je ne produis plus de résultat normal.

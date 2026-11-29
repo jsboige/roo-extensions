@@ -2731,6 +2731,40 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertEqual(code, 2)
         self.assertIn(notices[0], out.getvalue())
 
+    def test_orphan_notice_names_the_readable_escalations_of_the_lane(self):
+        # Mesure po-2028 28/11 : 130 lignes « portee sans cible » sur une
+        # passe (comptees sur le log entier), et la lane ne pouvait pas
+        # repondre a « laquelle poster ? ».
+        # Le WARN nomme les escalades LUES de la lane, avec leur etat.
+        path = self.two_escalations(
+            "scoped-readable.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:11Z\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("Portee vide OU cible sortie de la fenetre de lecture",
+                      notices[0])
+        self.assertIn(
+            "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte), "
+            "2026-11-02T23:25:00Z (ouverte)", notices[0])
+
+    def test_orphan_notice_marks_the_closed_escalations_of_the_lane(self):
+        # Une escalade deja close par un AUTRE [REPAIRED] de la lane reste
+        # lisible : le WARN la marque « closee », pour que la lane ne la
+        # re-cible pas.
+        path = self.two_escalations(
+            "scoped-closed-listed.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] B est revenue\nscope: #4742\n\n"
+            "### [2026-11-03T02:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] une autre panne\nscope: 07:07Z\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("2026-11-03T00:13:00Z (closee)", notices[0])
+        self.assertIn("2026-11-02T23:25:00Z (ouverte)", notices[0])
+
     def test_scope_naming_its_escalation_prints_no_orphan_notice(self):
         # La bonne heure (celle de POSE de B) nomme B : rien a signaler.
         path = self.two_escalations(
