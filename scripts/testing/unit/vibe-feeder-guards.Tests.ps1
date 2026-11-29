@@ -401,18 +401,22 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
                 & git -C $repo commit -qm init
 
                 function Write-FeederLog { param($Level, $Text) }
-                foreach ($fn in @('function Get-GrainTargetPaths', 'function Set-GrainSparse')) {
+                foreach ($fn in @('function Get-GrainTargetPaths', 'function Get-FreeGiB', 'function Test-DiskRoom', 'function Set-GrainSparse', 'function Confirm-GrainTargets')) {
                     $start = $content.IndexOf($fn)
                     $start | Should -BeGreaterThan 0
                     $end = $content.IndexOf("`n}", $start)
                     Invoke-Expression $content.Substring($start, $end - $start + 2)
                 }
 
+                # Garde d'espace ouverte pour (1)-(4) ; (5) la ferme.
+                $MinFreeGiB = 0
+                $script:DiskGuard = $null
+
                 # (1) cible lue dans le bloc targetPath, rien apres `worktree:`.
                 $wt = Join-Path $root 'g1'
                 & git -C $repo worktree add -q $wt -b wt/g1 main
                 $payload = "x`ntargetPath:`n- Nb/A/x.ipynb`nworktree: $wt`nbranch: wt/g1`n- Nb/B/y.ipynb"
-                Set-GrainSparse -Grain ([pscustomobject]@{ id = 'g1'; payload = $payload }) -Worktree $wt
+                Set-GrainSparse -Grain ([pscustomobject]@{ id = 'g1'; payload = $payload }) -Worktree $wt | Should -Be $true
                 Test-Path (Join-Path $wt 'Nb/A/x.ipynb') | Should -Be $true
                 Test-Path (Join-Path $wt 'Nb/A/x-Python.ipynb') | Should -Be $true
                 Test-Path (Join-Path $wt 'scripts/notebook_tools/a.py') | Should -Be $true
@@ -435,21 +439,79 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
                     $i++
                     $wt2 = Join-Path $root "bad$i"
                     & git -C $repo worktree add -q $wt2 -b "wt/bad$i" main
-                    Set-GrainSparse -Grain ([pscustomobject]@{ id = "bad$i"; payload = $bad }) -Worktree $wt2
+                    Set-GrainSparse -Grain ([pscustomobject]@{ id = "bad$i"; payload = $bad }) -Worktree $wt2 | Should -Be $true
                     Test-Path (Join-Path $wt2 'slides/s.md') | Should -Be $true
                 }
 
                 # (4) cible absente de l'arbre clairseme : clairsemage retire.
                 $wt3 = Join-Path $root 'g3'
                 & git -C $repo worktree add -q $wt3 -b wt/g3 main
-                Set-GrainSparse -Grain ([pscustomobject]@{ id = 'g3'; payload = "targetPath:`n- Nb/C/z.ipynb`nworktree: $wt3" }) -Worktree $wt3
+                Set-GrainSparse -Grain ([pscustomobject]@{ id = 'g3'; payload = "targetPath:`n- Nb/C/z.ipynb`nworktree: $wt3" }) -Worktree $wt3 | Should -Be $true
                 Test-Path (Join-Path $wt3 'slides/s.md') | Should -Be $true
                 (& git -C $wt3 status --porcelain) | Should -BeNullOrEmpty
+                $script:DiskGuard | Should -BeNullOrEmpty
+
+                # (5) meme cas sous la garde : le repli sur l'arbre complet est refuse,
+                # l'arbre reste clairseme, le grain n'est pas pret ; garde rouverte,
+                # le controle du chemin "deja present" retombe sur l'arbre complet.
+                $MinFreeGiB = 1e9
+                $wt4 = Join-Path $root 'g4'
+                & git -C $repo worktree add -q $wt4 -b wt/g4 main
+                $g4 = [pscustomobject]@{ id = 'g4'; payload = "targetPath:`n- Nb/C/z.ipynb`nworktree: $wt4" }
+                Set-GrainSparse -Grain $g4 -Worktree $wt4 | Should -Be $false
+                $script:DiskGuard | Should -Be 'low'
+                Test-Path (Join-Path $wt4 'slides/s.md') | Should -Be $false
+                (& git -C $wt4 config --get core.sparseCheckout) | Should -Be 'true'
+                (& git -C $wt4 status --porcelain) | Should -BeNullOrEmpty
+                $MinFreeGiB = 0
+                Confirm-GrainTargets -Grain $g4 -Worktree $wt4 | Should -Be $true
+                Test-Path (Join-Path $wt4 'slides/s.md') | Should -Be $true
             }
             finally {
                 $ErrorActionPreference = $savedEap
                 if (Test-Path $root) { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
             }
+        }
+
+        It "garde d'espace ok, basse sous le seuil, aveugle sur un libre illisible" {
+            function Write-FeederLog { param($Level, $Text) }
+            foreach ($fn in @('function Get-FreeGiB', 'function Test-DiskRoom')) {
+                $start = $content.IndexOf($fn)
+                $start | Should -BeGreaterThan 0
+                Invoke-Expression $content.Substring($start, $content.IndexOf("`n}", $start) - $start + 2)
+            }
+            $tmp = [System.IO.Path]::GetTempPath()
+            Get-FreeGiB -Path $tmp | Should -BeGreaterThan 0
+            $MinFreeGiB = 0
+            Test-DiskRoom -Path $tmp -GrainId 't' | Should -Be 'ok'
+            $MinFreeGiB = 1e9
+            Test-DiskRoom -Path $tmp -GrainId 't' | Should -Be 'low'
+            # Lecteur absent et racine UNC : libre illisible, jamais ok ni basse.
+            $used = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1).ToUpper() })
+            $letters = @('Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z' | Where-Object { $used -notcontains $_ })
+            $letters.Count | Should -BeGreaterThan 0
+            $absent = '{0}:\x\g1' -f $letters[0]
+            Get-FreeGiB -Path $absent | Should -BeNullOrEmpty
+            Test-DiskRoom -Path $absent -GrainId 't' | Should -Be 'blind'
+            Test-DiskRoom -Path '\\no-such-host-w4\share\g1' -GrainId 't' | Should -Be 'blind'
+        }
+
+        It "la garde precede la creation, couvre le chemin deja present, et arrete le tick" {
+            $start = $content.IndexOf('function Prepare-Worktree')
+            $body = $content.Substring($start, $content.IndexOf("`n}", $start) - $start)
+            $guard = $body.IndexOf('Test-DiskRoom -Path $wt')
+            $guard | Should -BeGreaterThan $body.IndexOf('worktree deja present')
+            $guard | Should -BeLessThan $body.IndexOf('git -C $runtimeDir worktree add')
+            $body | Should -Match '\$room -ne ''ok''\) \{ \$script:DiskGuard = \$room; return \$false \}'
+            $body | Should -Match '(?s)worktree deja present.{0,400}Confirm-GrainTargets -Grain \$Grain -Worktree \$wt'
+            # Le repli `sparse-checkout disable` n'est atteint qu'apres la garde.
+            $start = $content.IndexOf('function Confirm-GrainTargets')
+            $confirm = $content.Substring($start, $content.IndexOf("`n}", $start) - $start)
+            $confirm.IndexOf('Test-DiskRoom') | Should -BeGreaterThan 0
+            $confirm.IndexOf('Test-DiskRoom') | Should -BeLessThan $confirm.IndexOf('sparse-checkout disable')
+            # Boucle principale : aveugle = exit 1, basse = NOOP sans re-mesure.
+            $content | Should -Match '(?s)if \(\$script:DiskGuard -eq ''blind''\) \{.{0,300}?exit 1'
+            $content | Should -Match '(?s)if \(\$script:DiskGuard -eq ''low''\) \{.{0,300}?exit 0'
         }
     }
 
