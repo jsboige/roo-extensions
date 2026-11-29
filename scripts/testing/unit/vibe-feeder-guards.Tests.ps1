@@ -369,6 +369,90 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
         }
     }
 
+    Context "W4 - arbre clairseme sur les dossiers cibles (pression disque D:, 29/11)" {
+
+        # Un arbre complet pese ~1,6 Gio ; le worker ne lit que ses cibles, leurs
+        # jumeaux et scripts/. Ce contexte EXECUTE Get-GrainTargetPaths et
+        # Set-GrainSparse, extraites du drainer, contre un depot jetable.
+
+        It "Prepare-Worktree clairseme apres chacun des deux worktree add" {
+            $start = $content.IndexOf('function Prepare-Worktree')
+            $start | Should -BeGreaterThan 0
+            $body = $content.Substring($start, $content.IndexOf("`n}", $start) - $start)
+            ([regex]::Matches($body, 'Set-GrainSparse -Grain \$Grain -Worktree \$wt')).Count | Should -Be 2
+        }
+
+        It "garde cibles, jumeaux et scripts, committe l'arbre entier, retombe sur l'arbre complet" {
+            $savedEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            $root = Join-Path ([System.IO.Path]::GetTempPath()) ("vibe-sparse-" + [guid]::NewGuid().ToString('N').Substring(0,8))
+            try {
+                New-Item -ItemType Directory -Path $root -Force | Out-Null
+                $repo = Join-Path $root 'runtime'
+                & git init -q --initial-branch=main $repo
+                & git -C $repo config user.email 't@t'
+                & git -C $repo config user.name 't'
+                foreach ($f in @('README.md', 'scripts/notebook_tools/a.py', 'Nb/A/x.ipynb', 'Nb/A/x-Python.ipynb', 'Nb/B/y.ipynb', 'slides/s.md')) {
+                    $p = Join-Path $repo $f
+                    New-Item -ItemType Directory -Path (Split-Path $p -Parent) -Force | Out-Null
+                    Set-Content -Path $p -Value $f
+                }
+                & git -C $repo add -A
+                & git -C $repo commit -qm init
+
+                function Write-FeederLog { param($Level, $Text) }
+                foreach ($fn in @('function Get-GrainTargetPaths', 'function Set-GrainSparse')) {
+                    $start = $content.IndexOf($fn)
+                    $start | Should -BeGreaterThan 0
+                    $end = $content.IndexOf("`n}", $start)
+                    Invoke-Expression $content.Substring($start, $end - $start + 2)
+                }
+
+                # (1) cible lue dans le bloc targetPath, rien apres `worktree:`.
+                $wt = Join-Path $root 'g1'
+                & git -C $repo worktree add -q $wt -b wt/g1 main
+                $payload = "x`ntargetPath:`n- Nb/A/x.ipynb`nworktree: $wt`nbranch: wt/g1`n- Nb/B/y.ipynb"
+                Set-GrainSparse -Grain ([pscustomobject]@{ id = 'g1'; payload = $payload }) -Worktree $wt
+                Test-Path (Join-Path $wt 'Nb/A/x.ipynb') | Should -Be $true
+                Test-Path (Join-Path $wt 'Nb/A/x-Python.ipynb') | Should -Be $true
+                Test-Path (Join-Path $wt 'scripts/notebook_tools/a.py') | Should -Be $true
+                Test-Path (Join-Path $wt 'README.md') | Should -Be $true
+                Test-Path (Join-Path $wt 'Nb/B/y.ipynb') | Should -Be $false
+                Test-Path (Join-Path $wt 'slides') | Should -Be $false
+                (& git -C $wt status --porcelain) | Should -BeNullOrEmpty
+                Test-Path (Join-Path $repo 'slides/s.md') | Should -Be $true
+
+                # (2) le commit ne porte que l'edition, l'arbre committe reste entier.
+                Set-Content -Path (Join-Path $wt 'Nb/A/x.ipynb') -Value 'edited'
+                & git -C $wt add -A
+                & git -C $wt commit -qm edit
+                (& git -C $wt diff --name-only HEAD~1 HEAD) | Should -Be 'Nb/A/x.ipynb'
+                @(& git -C $wt ls-tree -r --name-only HEAD).Count | Should -Be 6
+
+                # (3) sans cible lisible, chemin hors depot ou cible racine absente : arbre complet.
+                $i = 0
+                foreach ($bad in @("x`nrien", "targetPath:`n- ../A/x.ipynb`nworktree: w", "targetPath:`n- C:/A/x.ipynb`nworktree: w", "targetPath:`n- top.ipynb`nworktree: w")) {
+                    $i++
+                    $wt2 = Join-Path $root "bad$i"
+                    & git -C $repo worktree add -q $wt2 -b "wt/bad$i" main
+                    Set-GrainSparse -Grain ([pscustomobject]@{ id = "bad$i"; payload = $bad }) -Worktree $wt2
+                    Test-Path (Join-Path $wt2 'slides/s.md') | Should -Be $true
+                }
+
+                # (4) cible absente de l'arbre clairseme : clairsemage retire.
+                $wt3 = Join-Path $root 'g3'
+                & git -C $repo worktree add -q $wt3 -b wt/g3 main
+                Set-GrainSparse -Grain ([pscustomobject]@{ id = 'g3'; payload = "targetPath:`n- Nb/C/z.ipynb`nworktree: $wt3" }) -Worktree $wt3
+                Test-Path (Join-Path $wt3 'slides/s.md') | Should -Be $true
+                (& git -C $wt3 status --porcelain) | Should -BeNullOrEmpty
+            }
+            finally {
+                $ErrorActionPreference = $savedEap
+                if (Test-Path $root) { Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue }
+            }
+        }
+    }
+
     Context "Verdict de post a 3 jambes (durci apres le faux succes 08/09 01:02Z)" {
 
         It "exige success:true dans le texte de la reponse" {
