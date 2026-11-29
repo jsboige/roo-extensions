@@ -162,13 +162,31 @@ function Test-RunInFlight {
 }
 
 # ---------- queue load ----------
+# Digest of the queue bytes this process last read or wrote (#4946). The queue
+# has other writers (refresh-vibe-queue.py, vibe-refresh-basesha.py, a second
+# feeder tick): Write-Queue publishes only when the file still holds those
+# bytes, so a stale view can no longer overwrite another writer's queue.
+$script:QueueSeenDigest = $null
+
+function Get-QueueDigest {
+    param([byte[]]$Bytes)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash($Bytes)) } finally { $sha.Dispose() }
+}
+
 function Read-Queue {
+    $script:QueueSeenDigest = $null
     if (-not (Test-Path $QueuePath)) {
         Write-FeederLog -Level 'WARN' -Text "queue absente: $QueuePath"
         return $null
     }
     try {
-        $q = Get-Content -Path $QueuePath -Raw -Encoding utf8 | ConvertFrom-Json
+        # One read: the digest and the parsed queue come from the same bytes.
+        $bytes = [IO.File]::ReadAllBytes([IO.Path]::GetFullPath($QueuePath))
+        $text = [Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+        $q = $text | ConvertFrom-Json
+        $script:QueueSeenDigest = Get-QueueDigest -Bytes $bytes
         return $q
     } catch {
         Write-FeederLog -Level 'ERROR' -Text "queue illisible: $($_.Exception.Message)"
@@ -179,16 +197,30 @@ function Read-Queue {
 function Write-Queue {
     param([object]$Queue)
     # Write alongside the queue so a reader never observes a truncated file.
-    # This does not serialize competing read-modify-write operations.
+    # Compare before publishing (#4946): if the queue on disk is no longer the
+    # one this process read or last wrote, refuse with a QUEUE_CHANGED throw
+    # instead of overwriting the other writer. The window left is only the gap
+    # between the compare and Replace; closing it needs a lock, not taken here.
     $target = [IO.Path]::GetFullPath($QueuePath)
     $temp = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.queue-' + [guid]::NewGuid().ToString('N') + '.tmp')
     try {
         $json = $Queue | ConvertTo-Json -Depth 8 -ErrorAction Stop
-        [IO.File]::WriteAllText($temp, $json, (New-Object System.Text.UTF8Encoding $false))
-        # Replace throws when $target is missing. Every caller writes after a
-        # successful Read-Queue, so the queue exists here; a new caller that
-        # can run on a missing queue must create it another way.
+        $newBytes = (New-Object System.Text.UTF8Encoding $false).GetBytes($json)
+        [IO.File]::WriteAllBytes($temp, $newBytes)
+        $why = $null
+        if (-not $script:QueueSeenDigest) {
+            $why = 'aucune lecture de la file dans ce tick'
+        } elseif (-not [IO.File]::Exists($target)) {
+            $why = 'file disparue depuis la lecture'
+        } elseif ((Get-QueueDigest -Bytes ([IO.File]::ReadAllBytes($target))) -ne $script:QueueSeenDigest) {
+            $why = 'file reecrite par un autre ecrivain depuis la lecture'
+        }
+        if ($why) {
+            Write-FeederLog -Level 'WARN' -Text "QUEUE_CHANGED: publication refusee ($why)"
+            throw "QUEUE_CHANGED: $why"
+        }
         [IO.File]::Replace($temp, $target, [NullString]::Value)
+        $script:QueueSeenDigest = Get-QueueDigest -Bytes $newBytes
     } finally {
         if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
     }
@@ -763,6 +795,7 @@ $staleRefused = @()
 $cooldownEnabled = ($CooldownAfterN -ge 1 -and $CooldownHours -ge 1)
 $cooldownState = $null
 if ($cooldownEnabled) { $cooldownState = Read-CooldownState }
+$queueReread = $false
 for ($pass = 1; $pass -le 3; $pass++) {
     if ($pass -eq 2) {
         if ($DryRun) { break }
@@ -960,7 +993,26 @@ for ($pass = 1; $pass -le 3; $pass++) {
         # 3, deux consumes successifs affichent 205 -> 205.
         $remaining = @($grains | Where-Object { $_.id -ne $g.id })
         $outObj = [ordered]@{ _comment = $q._comment; grains = $remaining }
-        Write-Queue -Queue $outObj
+        try {
+            Write-Queue -Queue $outObj
+        } catch {
+            if ("$($_.Exception.Message)" -notlike 'QUEUE_CHANGED*') { throw }
+            # Another writer published since our read (#4946). The worker is
+            # already running, so the grain must still leave the queue: re-read
+            # the new queue and consume from it rather than overwrite it. A
+            # second concurrent change throws and ends the tick.
+            $fresh = Read-Queue
+            if (-not $fresh) {
+                Write-FeederLog -Level 'ERROR' -Text ("grain {0} lance mais la file relue est illisible — consommation non ecrite, tick arrete" -f $g.id)
+                exit 1
+            }
+            $remaining = @(@($fresh.grains) | Where-Object { $_.id -ne $g.id })
+            $q = $fresh
+            $outObj = [ordered]@{ _comment = $q._comment; grains = $remaining }
+            Write-Queue -Queue $outObj
+            $queueReread = $true
+            Write-FeederLog -Level 'INFO' -Text ("file relue apres QUEUE_CHANGED : grain {0} consomme sur la nouvelle file, fin du tick apres ce dispatch" -f $g.id)
+        }
         $grains = $remaining
         $q.grains = $remaining
         Write-FeederLog -Level 'INFO' -Text ("file mise a jour: {0} grain(s) restant(s)" -f $remaining.Count)
@@ -999,7 +1051,9 @@ for ($pass = 1; $pass -le 3; $pass++) {
             Write-FeederLog -Level 'INFO' -Text ("post visibilite DESACTIVE (-PostVisibility absent, garde #3953 review 08:57Z) — grain {0} en execution, worktree relayable" -f $g.id)
         }
         $dispatched++
-        if ($dispatched -ge $Budget) { exit 0 }
+        # After a QUEUE_CHANGED re-read, the grains left in this pass come from
+        # the stale view: stop here and let the next tick read the new queue.
+        if ($dispatched -ge $Budget -or $queueReread) { exit 0 }
         continue
     }
 
