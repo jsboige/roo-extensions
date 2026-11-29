@@ -49,6 +49,11 @@ OLD = "2026-11-01T07:30:00.000Z"     # 4 jours avant now : hors fenetre depuis l
 MUTE = object()                      # le store ne repond pas
 _DEFAULT = object()                  # census servi, vide
 TRUNCATION = "\n\n[...]\n\n--- OUTPUT TRUNCATED AT 300000 CHARACTERS ---"
+# Ce que l'hote RSM colle APRES le marqueur (mesure 29/11, store reel).
+FOOTERS = ('\n\n[NOTIF] 1 message(s) non lu(s) en inbox. a:ws. Use '
+           'roosync_messages action:"inbox".\n\n[\u23f1 roosync_dashboard 33ms]')
+T2 = "2026-11-01T08:00:00.000Z"
+T3 = "2026-11-02T10:00:00.000Z"
 
 
 class Raw(str):
@@ -69,6 +74,7 @@ class CensusContract(unittest.TestCase):
             self.addCleanup(patcher.stop)
         os.environ.pop(cde.ORGAN_ENV_POINTER, None)
         os.environ.pop("ORGAN_CENSUS", None)
+        os.environ.pop("ORGAN_CENSUS_PAGING", None)
         self.census_calls = []
         self.archive_reads = []
 
@@ -100,6 +106,8 @@ class CensusContract(unittest.TestCase):
             if action == "census":
                 self.census_calls.append(arguments)
                 payload = census_by_key.get(key, state["census"])
+                if callable(payload):
+                    payload = payload(arguments)
                 if payload is MUTE:
                     return None
                 if isinstance(payload, Raw):
@@ -380,6 +388,100 @@ class CensusContract(unittest.TestCase):
         self.assertIn("2 cle(s) non lue(s)", report["unserved"][0])
         self.assertIn("workspace-a", report["unserved"][0])
         self.assertIn("workspace-b", report["unserved"][0])
+
+
+    # --- une cle plus lourde que le plafond se lit en pages ----------------
+
+    def truncated_page(self, messages, cut_inside):
+        """Page telle que le serveur la rend : JSON indente, coupe DANS la
+        ligne `cut_inside`, marqueur, puis les pieds de page de l'hote."""
+        body = json.dumps(self.census_envelope(messages), indent=2)
+        cut = body.index(f'"id": "{cut_inside}"') + 12
+        return Raw(body[:cut] + TRUNCATION + FOOTERS)
+
+    def test_the_host_footers_after_the_marker_are_still_a_truncation(self):
+        # Mesure 29/11 : `[NOTIF] ...` et `[⏱ roosync_dashboard NNms]` suivent
+        # le marqueur ; ancre en fin de texte sans eux, la troncature n'etait
+        # plus reconnue -> erreur d'instrument, exit 1 sur chaque siege.
+        truncated = Raw(json.dumps(self.census_envelope(
+            [self.message(OLD, tags=["DEGRADED"])]))[:80] + TRUNCATION + FOOTERS)
+        self.fake_store({KEY: []}, {}, {}, census=truncated)
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("tronque au plafond", err)
+        self.assertIn("aucune ligne complete nouvelle en page 1", err)
+        self.assertNotIn("enveloppe inexploitable", err)
+        self.assertEqual(len(self.census_calls), 1, self.census_calls)
+
+    def test_the_marker_followed_by_prose_is_not_a_truncation(self):
+        # Temoin NEGATIF du motif : seuls des pieds de page `[...]` peuvent
+        # suivre le marqueur ; de la prose apres lui n'est pas une coupure.
+        self.assertIsNotNone(cde._CENSUS_TRUNCATED.search("x" + TRUNCATION + FOOTERS))
+        self.assertIsNone(cde._CENSUS_TRUNCATED.search(
+            "x" + TRUNCATION + "\n\nla suite du corps du message"))
+
+    def test_a_heavy_key_is_read_in_pages_and_closes_across_them(self):
+        # La declaration de a|ws est en page 1, sa reparation en page 2 : elle
+        # est fermee. Celle de b|x, ligne frontiere des deux pages, n'est
+        # comptee qu'une fois et sonne.
+        first = self.message(OLD, tags=["DEGRADED"], identifier="m-1")
+        boundary = self.message(T2, tags=["DEGRADED"], lane="b|x",
+                                identifier="m-2")
+        repair = self.message(T3, tags=["REPAIRED"],
+                              content="[REPAIRED] mcp muet revenu",
+                              identifier="m-3")
+        page1 = self.truncated_page([first, boundary, repair], "m-3")
+        page2 = self.census_envelope([boundary, repair])
+        self.fake_store({KEY: []}, {}, {},
+                        census_by_key={KEY: lambda a: page2 if a.get("since") else page1})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(len(self.census_calls), 2, self.census_calls)
+        self.assertNotIn("since", self.census_calls[0])
+        self.assertEqual(self.census_calls[1]["since"], T2)
+        rings = [line for line in out.splitlines() if line.startswith("SONNERIE")]
+        self.assertEqual(len([r for r in rings if "b|x" in r]), 1, out)
+        self.assertFalse([r for r in rings if LANE in r], out)
+        self.assertIn(f"lue(s) en pages : {KEY} (2)", out)
+        self.assertNotIn("non servi", err)
+
+    def test_a_page_that_brings_nothing_new_names_the_key(self):
+        # Le serveur rend la meme page a chaque `since` : la cle est NOMMEE
+        # non servie a la 2e page, ses lignes ne comptent pas, pas de boucle.
+        first = self.message(OLD, tags=["DEGRADED"], identifier="m-1")
+        other = self.message(T2, tags=["DEGRADED"], identifier="m-2")
+        page1 = self.truncated_page([first, other], "m-2")
+        self.fake_store({KEY: []}, {}, {}, census_by_key={KEY: page1})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.census_calls), 2, self.census_calls)
+        self.assertIn("aucune ligne complete nouvelle en page 2", err)
+        self.assertNotIn("SONNERIE", out)
+
+    def test_a_missing_last_page_leaves_the_key_unserved(self):
+        # Jamais une liste plus courte : sans sa derniere page, la cle est non
+        # servie et la declaration de la page 1 ne sonne pas sur le census.
+        first = self.message(OLD, tags=["DEGRADED"], identifier="m-1")
+        other = self.message(T2, tags=["DEGRADED"], identifier="m-2")
+        page1 = self.truncated_page([first, other], "m-2")
+        self.fake_store({KEY: []}, {}, {},
+                        census_by_key={KEY: lambda a: MUTE if a.get("since") else page1})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"{KEY} (transport muet, page 2)", err)
+        self.assertNotIn("SONNERIE", out)
+
+    def test_the_paging_kill_switch_keeps_one_call(self):
+        os.environ["ORGAN_CENSUS_PAGING"] = "0"
+        first = self.message(OLD, tags=["DEGRADED"], identifier="m-1")
+        other = self.message(T2, tags=["DEGRADED"], identifier="m-2")
+        self.fake_store({KEY: []}, {}, {},
+                        census_by_key={KEY: self.truncated_page([first, other], "m-2")})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.census_calls), 1, self.census_calls)
+        self.assertIn("tronque au plafond", err)
+        self.assertNotIn("SONNERIE", out)
 
 
 if __name__ == "__main__":

@@ -1621,12 +1621,28 @@ def archive_rejected_text(result):
 # dashboard illisible, sortait 1 et la sonnerie ne partait plus sur aucun
 # siege. Cle par cle sur les 95 cles listees : 2,5 s, 843 lignes, aucune
 # troncature (la plus lourde : 246 890 caracteres).
+#
+# Une cle seule peut depasser le plafond (mesure 29/11 15:2xZ, build
+# `8848e0eb` qui lit aussi le jeton de tete : `workspace-roo-extensions` =
+# 300 080 caracteres). Elle se lit alors en PAGES : les lignes completes de la
+# page tronquee (263 sur la premiere), puis `since` = l'horodatage de la
+# derniere - le serveur filtre `created_at >= since` (inclusif) et trie
+# `created_at ASC, id ASC`, donc la ligne frontiere revient et se dedoublonne
+# par id, rien ne tombe entre deux pages.
 CENSUS_TAGS = ("degraded", "repaired")
 
 # Ce que le serveur colle a la fin d'une sortie qui depasse son plafond
 # (server-helpers.ts) : la reponse n'est plus du JSON, mais ce n'est pas un
-# instrument casse - c'est une cle trop lourde pour un appel.
-_CENSUS_TRUNCATED = re.compile(r"--- OUTPUT TRUNCATED AT \d+ CHARACTERS ---\s*$")
+# instrument casse - c'est une cle trop lourde pour un appel. L'hote ajoute
+# ENSUITE ses pieds de page, une ligne chacun commencant par `[` (`[NOTIF] ...`,
+# `[⏱ roosync_dashboard 33ms]`) : ancre en fin de texte sans eux, le marqueur
+# n'etait plus reconnu (mesure 29/11) - la cle tombait en erreur d'instrument
+# et l'organe sortait 1 sur chaque siege.
+_CENSUS_TRUNCATED = re.compile(
+    r"--- OUTPUT TRUNCATED AT \d+ CHARACTERS ---(?:[ \t]*\r?\n\s*\[[^\n]*)*\s*$")
+
+# Borne de pagination par cle (le budget de temps reste la borne de la passe).
+CENSUS_MAX_PAGES = 20
 
 # Le census ne vaut que s'il voit les DEUX formes de declaration que
 # l'organe accepte (is_declaration) : le tag ET le jeton de tete du corps.
@@ -1658,19 +1674,71 @@ def census_enabled():
         "0", "false", "no", "off")
 
 
-def census_arguments(tags=CENSUS_TAGS, key=None):
+def census_paging_enabled():
+    """Kill-switch `ORGAN_CENSUS_PAGING=0` : une cle tronquee redevient une
+    cle NOMMEE non servie, sans pages - la pagination est le DEFAUT."""
+    return os.environ.get("ORGAN_CENSUS_PAGING", "1").strip().lower() not in (
+        "0", "false", "no", "off")
+
+
+def census_arguments(tags=CENSUS_TAGS, key=None, since=None):
     """Arguments de l'appel census (tags vus par le store en minuscules).
 
     Avec `key`, l'identite de la cle - la MEME que celle du `read` : un census
     type=workspace sans `workspace` lirait le dashboard DU SIEGE, pas celui de
-    la cle (meme piege que #4517 pour `machineId`)."""
+    la cle (meme piege que #4517 pour `machineId`). `since` : borne basse
+    inclusive d'une page."""
     arguments = {"action": "census", "tags": list(tags)}
     if key is not None:
         identity = read_arguments_for_key(key, 0)
         for field in ("type", "machineId", "workspace"):
             if field in identity:
                 arguments[field] = identity[field]
+    if since is not None:
+        arguments["since"] = since
     return arguments
+
+
+_CENSUS_SERVED_HEAD = re.compile(r'\s*\{\s*"success"\s*:\s*true\b')
+_CENSUS_MESSAGES_OPEN = re.compile(r'"messages"\s*:\s*\[')
+
+
+def census_page_rows(text):
+    """(#5002) Les lignes COMPLETES d'une page census tronquee, dans l'ordre
+    du serveur, ou None si la page ne se lit pas comme un census servi.
+
+    Chaque ligne est un objet JSON decode en entier : la ligne coupee par le
+    plafond ne se decode pas et arrete la lecture, elle n'est jamais rendue a
+    moitie. Rien n'est infere de ce que la page ne porte plus (`leadingTokens`
+    est apres `messages` et tombe avec la coupure) : la capacite se verifie
+    sur la derniere page, complete."""
+    if not isinstance(text, str) or not _CENSUS_SERVED_HEAD.match(text):
+        return None
+    opening = _CENSUS_MESSAGES_OPEN.search(text)
+    if opening is None:
+        return None
+    rows = []
+    position = opening.end()
+    while True:
+        while position < len(text) and text[position] in " \t\r\n,":
+            position += 1
+        if position >= len(text) or text[position] == "]":
+            break
+        try:
+            row, position = _JSON_DECODER.raw_decode(text, position)
+        except ValueError:
+            break
+        if not isinstance(row, dict):
+            return None
+        rows.append(row)
+    return rows
+
+
+def _census_row_identity(row):
+    identifier = row.get("id")
+    if identifier:
+        return str(identifier)
+    return json.dumps(row, sort_keys=True, ensure_ascii=False)
 
 
 def entries_from_census_json(text):
@@ -1679,6 +1747,24 @@ def entries_from_census_json(text):
     servie mais inexploitable leve ValueError : c'est une erreur d'instrument,
     jamais « aucune declaration ». Une enveloppe servie sans `leadingTokens`
     leve CensusIncomplete : le census est alors non servi, sans exit 1."""
+    messages, motif = census_messages_from_json(text)
+    if messages is None:
+        return None, motif
+    return census_entries(messages), None
+
+
+def census_entries(messages):
+    entries = entries_from_messages(messages)
+    for entry in entries:
+        # Le journal n'a pas de fenetre : cette copie ne sortira jamais de la
+        # lecture, donc la declaration n'a pas de date de sortie a annoncer.
+        entry["census"] = True
+    return entries
+
+
+def census_messages_from_json(text):
+    """(#5002) (messages, None) d'une enveloppe census servie, ou
+    (None, motif) - memes refus que `entries_from_census_json`."""
     try:
         payload = leading_json(text)
     except (TypeError, ValueError):
@@ -1697,12 +1783,7 @@ def entries_from_census_json(text):
             "le serveur ne lit que la colonne tags, pas le jeton de tete du "
             "corps : une reparation non taguee resterait invisible et sa "
             "declaration sonnerait a tort")
-    entries = entries_from_messages(messages)
-    for entry in entries:
-        # Le journal n'a pas de fenetre : cette copie ne sortira jamais de la
-        # lecture, donc la declaration n'a pas de date de sortie a annoncer.
-        entry["census"] = True
-    return entries, None
+    return messages, None
 
 
 def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
@@ -1718,11 +1799,17 @@ def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
     lues. Non servi n'est JAMAIS « aucune declaration » : l'appelant en
     avertit et garde son verdict. Seule une enveloppe servie mais
     inexploitable est une erreur d'instrument.
+
+    Une cle trop lourde pour un appel se lit en pages (`since`), et ne compte
+    que si sa DERNIERE page est complete et annonce `leadingTokens` : une page
+    manquante rend la cle non servie, jamais une liste plus courte.
     """
     keys = list(keys)
     budget = CENSUS_TIME_BUDGET_S if time_budget is None else time_budget
+    paging = census_paging_enabled()
     entries = []
     unserved = []
+    paged = {}
     started = clock()
 
     def elapsed():
@@ -1735,37 +1822,74 @@ def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
                             f"{budget:.0f} s epuise ({', '.join(rest[:5])}"
                             f"{', ...' if len(rest) > 5 else ''})")
             break
-        result = call(census_arguments(tags, key), url, bearer,
-                      timeout=timeout, return_rejected_text=True)
-        if isinstance(result, str):
-            excerpt = " ".join(result.split())[:160]
-            return [], {"served": False, "elapsed_s": elapsed(),
-                        "keys": len(keys),
-                        "reason": f"action refusee par le serveur ({excerpt})"}
-        text = tool_result_text(result)
-        if text is None:
-            unserved.append(f"{key} (transport muet)")
-            continue
-        try:
-            key_entries, motif = entries_from_census_json(text)
-        except CensusIncomplete as exc:
-            # Propriete du build serveur, pas de la cle : la passe s'arrete.
-            return [], {"served": False, "elapsed_s": elapsed(),
-                        "keys": len(keys), "reason": str(exc)}
-        except ValueError as exc:
-            if _CENSUS_TRUNCATED.search(text[-200:]):
-                unserved.append(f"{key} (census tronque au plafond de sortie "
-                                f"du serveur, {len(text)} car.)")
+        since = None
+        seen = set()
+        rows_read = []
+        pages = 0
+        outcome = None
+        while True:
+            pages += 1
+            result = call(census_arguments(tags, key, since), url, bearer,
+                          timeout=timeout, return_rejected_text=True)
+            if isinstance(result, str):
+                excerpt = " ".join(result.split())[:160]
+                return [], {"served": False, "elapsed_s": elapsed(),
+                            "keys": len(keys),
+                            "reason": f"action refusee par le serveur ({excerpt})"}
+            page_note = f", page {pages}" if pages > 1 else ""
+            text = tool_result_text(result)
+            if text is None:
+                outcome = f"{key} (transport muet{page_note})"
+                break
+            try:
+                messages, motif = census_messages_from_json(text)
+            except CensusIncomplete as exc:
+                # Propriete du build serveur, pas de la cle : la passe s'arrete.
+                return [], {"served": False, "elapsed_s": elapsed(),
+                            "keys": len(keys), "reason": str(exc)}
+            except ValueError as exc:
+                if not _CENSUS_TRUNCATED.search(text[-2000:]):
+                    return [], {"served": False, "elapsed_s": elapsed(),
+                                "keys": len(keys),
+                                "instrument_error": f"{key} : {exc}"}
+                rows = census_page_rows(text) if paging else None
+                fresh = [row for row in (rows or [])
+                         if _census_row_identity(row) not in seen]
+                since = fresh[-1].get("timestamp") if fresh else None
+                stop = ""
+                if paging and not fresh:
+                    stop = f", aucune ligne complete nouvelle en page {pages}"
+                elif paging and not (isinstance(since, str) and since):
+                    stop = f", ligne sans horodatage en page {pages}"
+                elif paging and pages >= CENSUS_MAX_PAGES:
+                    stop = f", {pages} pages sans fin"
+                elif paging and clock() - started > budget:
+                    stop = f", budget de {budget:.0f} s epuise en page {pages}"
+                if not paging or stop:
+                    outcome = (f"{key} (census tronque au plafond de sortie "
+                               f"du serveur, {len(text)} car.{stop})")
+                    break
+                for row in fresh:
+                    seen.add(_census_row_identity(row))
+                rows_read.extend(fresh)
                 continue
-            return [], {"served": False, "elapsed_s": elapsed(),
-                        "keys": len(keys),
-                        "instrument_error": f"{key} : {exc}"}
-        if key_entries is None:
-            unserved.append(f"{key} (journal PG non servi : {motif})")
+            if messages is None:
+                outcome = f"{key} (journal PG non servi{page_note} : {motif})"
+                break
+            rows_read.extend(row for row in messages
+                             if not isinstance(row, dict)
+                             or _census_row_identity(row) not in seen)
+            break
+        if outcome is not None:
+            unserved.append(outcome)
             continue
-        entries.extend(key_entries)
+        entries.extend(census_entries(rows_read))
+        if pages > 1:
+            paged[key] = pages
     report = {"served": not unserved and bool(keys), "elapsed_s": elapsed(),
               "keys": len(keys), "count": len(entries), "unserved": unserved}
+    if paged:
+        report["paged"] = paged
     if not keys:
         report["reason"] = "aucune cle listee par le store"
     elif unserved:
@@ -2966,14 +3090,19 @@ def report(escalations, code, reason, as_json, stream=None,
         return
     if census is not None:
         # #5002 : dire si les declarations de plus de 48 h ont ete lues.
+        paged = census.get("paged") or {}
+        paged_note = (" ; lue(s) en pages : " + ", ".join(
+            f"{key} ({count})" for key, count in sorted(paged.items()))
+            if paged else "")
         if census.get("served"):
             print(f"[census] journal PG lu cle par cle : {census['count']} "
                   f"ligne(s) marquee(s), de n'importe quel age "
-                  f"({census['keys']} cle(s), {census['elapsed_s']} s)")
+                  f"({census['keys']} cle(s), {census['elapsed_s']} s)"
+                  f"{paged_note}")
         elif census.get("unserved"):
             print(f"[census] PARTIEL — {census['count']} ligne(s) marquee(s) lue(s) ; "
-                  f"{census['reason']} ; une escalade archivee hors de la fenetre "
-                  f"dans ces cles reste invisible")
+                  f"{census['reason']}{paged_note} ; une escalade archivee hors "
+                  f"de la fenetre dans ces cles reste invisible")
         else:
             print(f"[census] NON servi — {census.get('reason') or census.get('instrument_error')}"
                   f" ; une escalade archivee hors de la fenetre reste invisible")
