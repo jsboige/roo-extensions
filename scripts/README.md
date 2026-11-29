@@ -115,7 +115,7 @@ Descriptions dérivées de l'en-tête `.SYNOPSIS` de chaque script (source de v�
 
 | Répertoire | Scripts | Description |
 |------------|---------|-------------|
-| `diagnostic/` | 33 | Diagnostic environnement (MCP, GDrive, Qdrant, submodules, tool_use dupliqués #3276, commit charge #2992, sonde réponse-connue sémantique #4352, dashboards par noms connus #4434, **Phase D : familles G: toujours écrites ?** #4131) |
+| `diagnostic/` | 33 | Diagnostic environnement (MCP, GDrive, Qdrant, submodules, tool_use dupliqués #3276, commit charge #2992, sonde réponse-connue sémantique #4352, dashboards par noms connus #4434, **Phase D : familles G: toujours écrites ?** #4131, **écart d'un arbre npm** — installé ≠ verrouillé ≠ plage déclarée, `vitest` / `@vitest/runner` / lockfile) |
 | `monitoring/` | 13 | Monitoring continu (health checks, metrics, alerts) |
 | `inventory/` | 6 | Inventaire machines et configurations |
 
@@ -126,6 +126,19 @@ Descriptions dérivées de l'en-tête `.SYNOPSIS` de chaque script (source de v�
 | `testing/` | 27 | Tests unitaires et E2E (Pester, Vitest, Playwright) |
 | `validation/` | 13 | Validation fonctionnelle (build, CI, configs, MCP drift, commit citations) |
 | `audit/` | 4 | Audit de qualité (rules footprint) |
+
+#### Lancer vitest : la casse de la lettre du lecteur
+
+Sur Windows, `node D:/.../vitest.mjs run --root D:/...` lancé depuis un dossier courant en `d:`
+mélange deux casses : Node charge le même fichier deux fois, sous deux URL différentes, et la
+suite échoue sur **« Vitest failed to find the runner »** — un message qui ne dit rien de sa
+cause (incident po-2023, 24 → 28/11 ; reproduit sur po-204 le 29/11). L'arbre des dépendances
+peut être parfaitement sain : l'incident a été observé sur un arbre que la sonde
+`diagnostic/check-node-tree-integrity.py` juge `OK`.
+
+**Lancer depuis le dossier du paquet, en chemins relatifs** — `npx vitest run` dans
+`mcps/internal/servers/roo-state-manager`, ou `npm --prefix <paquet> run test:run`.
+Jamais un chemin absolu dont la casse de lecteur diffère du dossier courant.
 
 ### Maintenance & Cleanup
 

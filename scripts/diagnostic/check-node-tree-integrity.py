@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """
-check-node-tree-integrity.py — nommer la cause de « Vitest failed to find the runner ».
+check-node-tree-integrity.py — nommer l'ECART d'un arbre npm (vitest / @vitest/runner / lockfile).
 
-Incident fondateur (po-2023, 28/11) : `npx vitest run` casse sur un siege avec
-« Vitest failed to find the runner », alors que la forme `node node_modules/vitest/vitest.mjs run`
-passe. Releve cote po-2023 : **2 installations de `@vitest/runner` en 3.2.4** (serveur 16/11,
-racine 27/11). Le message ne dit rien de la cause ; la deduction « tree du debut » n'a pas ete
-faite, et un cycle a ete perdu.
+Ce que la sonde mesure : ce que l'arbre INSTALLE a sur le disque, ce que son LOCKFILE en dit, ce
+que le `package.json` DECLARE. Elle ne dit rien du LANCEMENT de vitest — voir
+« Ce que cette sonde ne mesure pas » plus bas.
 
 Ce que cet instrument verifie, par arbre npm du depot (lecture seule, aucun appel npm) :
 
@@ -16,7 +14,24 @@ Ce que cet instrument verifie, par arbre npm du depot (lecture seule, aucun appe
      (`4.1.4` installe sous une plage `^3.2.4` = arbre non reproductible)
   3. la PAIRE est-elle coherente ? `vitest` et `@vitest/runner` sortent en version lockstep
      (3.2.4 / 3.2.4, 3.2.7 / 3.2.7) ; un runner resolu dans une autre version que le vitest
-     installe est la PRECONDITION de l'erreur « Vitest failed to find the runner ».
+     installe est un ECART de l'arbre (les deux copies ne sont alors pas interchangeables).
+
+CE QUE CETTE SONDE NE MESURE PAS — LE LANCEMENT.
+
+« Vitest failed to find the runner » (incident po-2023, 24 -> 28/11 ; reproduit sur po-204 le
+29/11) n'est PAS un ecart d'installation : l'arbre sur lequel l'incident a ete observe rend `OK`
+a cette sonde (vitest 3.2.4 / runner 3.2.4 / verrouille 3.2.4). La cause mesuree par la lane
+po-2023 (28/11) est un melange de CASSE de la lettre du lecteur entre `process.cwd()` (le siege
+ouvre le workspace en `d:`) et le chemin du lanceur (la `D:`) : Node charge alors le meme
+fichier deux fois, sous deux URL differentes, et le `beforeAll` du fichier de setup vient de
+l'instance qui n'a jamais recu le runner.
+
+Cote appelant, depuis le dossier du paquet :
+  - VERT  : `npm --prefix <paquet> run test:run` ; lanceur et `--root` en chemins RELATIFS au
+            dossier courant ; `npx vitest run` lance depuis le dossier du paquet.
+  - ROUGE : `node D:/.../vitest.mjs run --root D:/...` depuis un dossier courant en `d:`
+            (et l'inverse).
+Un dossier courant disparu n'est pas observable a posteriori : la parade est cote appelant.
 
 PERIMETRE : la racine du depot et les arbres sous `mcps/internal` (le serveur RSM, qui est la
 racine npm workspaces `packages/*` + `servers/roo-state-manager`). Les autres arbres
@@ -30,7 +45,7 @@ Sorties par arbre :
     OK                     paires coherentes, arbre reproductible depuis son lockfile
     DRIFT                  installe != verrouille (l'arbre n'est pas reproductible)
     UNSATISFIED            installe hors de la plage declaree dans package.json
-    PAIR-MISMATCH          vitest installe != @vitest/runner resolu -> « failed to find the runner »
+    PAIR-MISMATCH          vitest installe != @vitest/runner resolu (paire non interchangeable)
     NO-INSTALL             vitest declare mais absent de node_modules (aucun verdict possible)
     OUT-OF-SCOPE           l'arbre ne declare pas vitest
 
@@ -42,9 +57,13 @@ Usage:
 
 Exit codes: 0 = rien a signaler, 1 = >=1 finding, 2 = instrument incapable de mesurer.
 
-Le remede d'un DRIFT / PAIR-MISMATCH est le MEME pour tous les arbres : reinstaller l'arbre
-depuis son lockfile (`npm ci` dans ce repertoire). L'instrument ne lance jamais npm : un
-diagnostic qui reecrit l'arbre qu'il diagnostique n'est plus un diagnostic.
+Remede : reinstaller l'arbre depuis son lockfile (`npm ci` dans CE repertoire) — pour un arbre
+que vitest utilise reellement. L'arbre RACINE du depot n'est pas de ce cas : la regle #3009
+interdit d'y faire tourner vitest (aucun script du depot ne l'invoque a la racine ; `test:mcp`
+descend dans le paquet serveur). Pour lui, le finding est INFORMATIF : l'arbre sur disque n'est
+pas celui que le lockfile decrit ; c'est au proprietaire du depot de decider s'il faut le
+reinstaller ou mettre le lockfile a jour. L'instrument ne lance jamais npm : un diagnostic qui
+reecrit l'arbre qu'il diagnostique n'est plus un diagnostic.
 """
 
 import argparse
@@ -225,7 +244,7 @@ def check_tree(tree):
     if runner and runner != installed:
         state = "PAIR-MISMATCH"
         finding = True
-        detail.append("vitest installe %s mais @vitest/runner resolu %s -> « Vitest failed to find the runner »"
+        detail.append("vitest installe %s mais @vitest/runner resolu %s (paire non interchangeable)"
                       % (installed, runner))
     if locked and locked != installed:
         if state == "OK":
@@ -340,6 +359,16 @@ def selftest():
     return 0
 
 
+def remedy_for(tree, root):
+    """Remede d'un finding. `npm ci` dans l'arbre — sauf l'arbre RACINE : aucun script du depot
+    n'y fait tourner vitest (regle #3009), le finding y est informatif et la decision
+    (reinstaller l'arbre, ou mettre le lockfile a jour) appartient au proprietaire du depot."""
+    if os.path.normcase(os.path.abspath(tree)) == os.path.normcase(os.path.abspath(root)):
+        return ("arbre RACINE — informatif (regle #3009 : vitest n'y tourne pas) ; reinstaller "
+                "l'arbre ou mettre le lockfile a jour est une decision du proprietaire du depot")
+    return "reinstaller l'arbre depuis son lockfile (npm ci dans ce repertoire)"
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Verifie l'integrite des arbres npm (vitest / @vitest/runner / lockfile).")
@@ -375,10 +404,10 @@ def main():
         print(render(results, root))
         print("")
         if findings:
-            print("%d finding(s) — remede : reinstaller l'arbre depuis son lockfile (npm ci dans ce repertoire)."
-                  % len(findings))
+            print("%d finding(s)." % len(findings))
             for r in findings:
                 print("  %s : %s" % (os.path.relpath(r["tree"], root), r["detail"]))
+                print("      remede : %s" % remedy_for(r["tree"], root))
         else:
             print("Aucun finding : les arbres vitest du perimetre sont reproductibles depuis leur lockfile.")
 

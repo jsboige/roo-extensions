@@ -71,7 +71,7 @@ class CheckNodeTreeIntegritySelftest(unittest.TestCase):
                              f"expected no finding:\n{proc.stdout}\n{proc.stderr}")
             self.assertIn("OK", proc.stdout)
 
-    def test_drift_exits_one_and_names_the_cause(self):
+    def test_drift_exits_one_and_names_the_gap(self):
         # installe 4.1.4 sous une plage ^3.2.4, verrouille 3.2.7 : arbre non reproductible.
         with tempfile.TemporaryDirectory() as tmp:
             _make_tree(tmp, "", "^3.2.4", "4.1.4", "4.1.4", "3.2.7")
@@ -82,8 +82,9 @@ class CheckNodeTreeIntegritySelftest(unittest.TestCase):
             self.assertIn("DRIFT", proc.stdout)
 
     def test_pair_mismatch_exits_one(self):
-        # runner resolu dans une autre version que le vitest installe : la cause du
-        # « Vitest failed to find the runner ».
+        # runner resolu dans une autre version que le vitest installe : un ecart de paire.
+        # Ce n'est PAS la cause de « Vitest failed to find the runner » (melange de casse de
+        # la lettre du lecteur au lancement, po-2023 28/11) : l'arbre de l'incident rend OK.
         with tempfile.TemporaryDirectory() as tmp:
             _make_tree(tmp, "", "3.2.7", "3.2.7", "3.2.4", "3.2.7")
             proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
