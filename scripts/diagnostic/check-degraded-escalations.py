@@ -227,6 +227,25 @@ ARCHIVE_ABSENT_SIGNATURE = "introuvable"
 # dashboard.ts) : a tester AVANT la signature d'absence, qu'elle contient.
 ARCHIVE_UNREADABLE_SIGNATURE = "illisible sur ce siège"
 
+# #4981 (web1, 29/11) : un « introuvable » peut reposer sur une FENETRE PG
+# PARTIELLE. `read_archive` sert deja depuis PG quand le fichier manque au
+# miroir (dashboard.ts, readArchiveFromPg) ; il ne rend « introuvable » que si
+# PG ne tient pas le lot — ou n'a pas repondu sur CETTE lecture. Le serveur le
+# dit (archiveGapNote) : « FENÊTRE PARTIELLE » (`pgArchiveWindow: timeout |
+# error`) quand PG s'est tu, « FENÊTRE LOCALE » quand le siege n'a pas de
+# capacite PG. La classe a ete mesuree TRANSITOIRE sur web1 (29/11) : exit 1
+# vers 01:18Z, la meme archive servie par PG a 01:39Z, passe complete au
+# cycle suivant.
+# Or l'organe ne relancait que sur un transport MUET (`result is None`) : cette
+# reponse est une reponse VALIDE, classee « ABSENTE du miroir, transport non
+# en cause » sans relance — une lecture sur ~1 150 annulait la sonnerie, et le
+# libelle envoyait chercher une absence que le serveur n'avait pas etablie.
+# La note porte un E circonflexe (U+00CA) ; une sortie console cp1252 le perd
+# (« FENETRE »). La signature evite donc la lettre : elle tient sous les deux.
+# `FENETRE LOCALE` (siege sans capacite PG) ne porte PAS cette note et n'est
+# pas transitoire : relancer ne change rien, classement d'aujourd'hui conserve.
+ARCHIVE_PG_GAP_SIGNATURE = "tre partielle"
+
 # Entete d'un message intercom : `### [2026-11-03T12:51:09.673Z] myia-web1|roo-extensions`.
 # Trois dieses + un horodatage ISO : la section Status utilise deux dieses et ne
 # peut pas matcher.
@@ -1213,6 +1232,11 @@ def second_pass_old_closures(entries, keys, archive_cutoff, call, url, bearer,
                 errors.append(f"{key}/{name}: lecture archive sans contenu "
                               f"(seconde passe, relance incluse)")
                 continue
+            # #4981 : meme relance bornee que la fenetre (PG muet sur cette
+            # lecture = absence non etablie).
+            archive_text, pg_gap_retry = archive_text_after_pg_gap_retry(
+                call, key, name, archive_text, url, bearer, timeout=timeout,
+                budget=archive_budget, second_pass=True)
             try:
                 archived = entries_from_archive_json(archive_text)
             except ValueError as exc:
@@ -1227,6 +1251,9 @@ def second_pass_old_closures(entries, keys, archive_cutoff, call, url, bearer,
                 if ARCHIVE_UNREADABLE_SIGNATURE in lowered:
                     errors.append(archive_window_unreadable_error(
                         key, name, str(exc), second_pass=True))
+                elif archive_pg_gap_is_transient(exc):
+                    errors.append(archive_window_pg_gap_error(
+                        key, name, str(exc), pg_gap_retry, second_pass=True))
                 elif ARCHIVE_ABSENT_SIGNATURE in lowered:
                     errors.append(archive_window_absent_error(
                         key, name, str(exc), second_pass=True))
@@ -1569,6 +1596,95 @@ def archive_window_absent_error(key, name, detail, second_pass=False):
             f"fait, read_archive ne lit que le miroir de son serveur ; un "
             f"[REPAIRED] ou une escalade archivee serait invisible ; mesure "
             f"partielle, transport non en cause")
+
+
+def archive_pg_gap_is_transient(detail):
+    """#4981 (web1, 29/11) : ce « introuvable » repose-t-il sur une fenetre PG
+    partielle ? Vrai seulement si le serveur a dit « FENÊTRE PARTIELLE » (PG
+    muet sur cette lecture). « FENÊTRE LOCALE » (siege sans capacite PG : la
+    relance ne peut rien changer) ne porte pas cette note — le serveur n'en
+    emet qu'une — et reste hors de la relance.
+
+    A tester AVANT la signature d'absence, que la note accompagne toujours.
+    """
+    lowered = str(detail).lower()
+    return (ARCHIVE_ABSENT_SIGNATURE in lowered
+            and ARCHIVE_PG_GAP_SIGNATURE in lowered)
+
+
+def archive_text_after_pg_gap_retry(call, key, name, archive_text, url=None,
+                                    bearer=None, timeout=None, budget=None,
+                                    second_pass=False):
+    """#4981 (web1, 29/11) : relance UNE lecture d'archive dont l'echec n'est
+    pas etabli — « introuvable » portant une fenetre PG partielle, c'est-a-dire
+    PG muet sur CETTE lecture. Rend `(texte_a_classer, note_de_relance)`.
+
+    `texte_a_classer` : celui de la relance des qu'elle etablit quelque chose —
+    archive servie (la chaine l'accepte), ou echec SANS la note (introuvable
+    franc, illisible, coque : le second essai a tranche, la cause n'est plus
+    transitoire). Sinon celui d'origine : la chaine le classe « presence non
+    prouvee » (`archive_window_pg_gap_error`), jamais « absente ».
+
+    `note_de_relance` dit ce que la relance a fait — « servie », « sans
+    succes », « non tentee : budget d'archives epuise » — pour que le libelle
+    ne pretende jamais plus que le geste. Le budget est demande AVANT la
+    relance : une passe a bout de budget s'arrete de toute facon, une lecture
+    de plus n'achete rien (#4951).
+
+    Aucune relance sur un rejet isError (deterministe, cf.
+    `archive_rejected_text`) ni sur une lecture servie du premier coup : seul
+    le silence PG est transitoire, et il se mesure.
+    """
+    if archive_text is None:
+        return None, None
+    try:
+        entries_from_archive_json(archive_text)
+    except ValueError as exc:
+        if not archive_pg_gap_is_transient(exc):
+            return archive_text, None
+    else:
+        return archive_text, None
+    if budget is not None and budget.check() is not None:
+        return archive_text, "non tentee : budget d'archives epuise"
+    result = call(read_archive_arguments_for_key(key, archive_file=name),
+                  url, bearer, timeout=timeout, return_rejected_text=True)
+    retry_text = (None if archive_rejected_text(result) is not None
+                  else tool_result_text(result))
+    if retry_text is None:
+        return archive_text, "sans succes"
+    try:
+        entries_from_archive_json(retry_text)
+    except ValueError:
+        return retry_text, "sans succes"
+    print(f"WARNING: {key}/{name}: 'introuvable' portant une fenetre PG "
+          f"partielle, puis archive lue a la relance"
+          f"{' (seconde passe)' if second_pass else ''} — classe transitoire "
+          f"(#4981) : aucun geste requis", file=sys.stderr)
+    return retry_text, "servie"
+
+
+def archive_window_pg_gap_error(key, name, detail, retry_note=None,
+                                second_pass=False):
+    """#4981 (web1, 29/11) : la lecture a echoue avec « introuvable » ET
+    « fenetre PG partielle » — PG n'a pas repondu sur CETTE lecture, l'absence
+    n'est donc pas etablie.
+
+    Ce n'est pas la classe c.458 : la-bas le serveur avait regarde son miroir
+    ET PG, et nomme un lot que ni l'un ni l'autre ne tient. Ici il n'a pas pu
+    lire PG jusqu'au bout (delai depasse ou echec) : le lot peut exister et
+    rester invisible. La relance bornee de l'organe est deja passee —
+    `retry_note` dit ce qu'elle a fait. Verdict inchange — une fenetre non lue
+    reste une lecture partielle (exit 1, sonnerie annulee) ; seul le libelle
+    devient exact, pour ne plus envoyer chercher une absence que personne n'a
+    mesuree. `second_pass` : voir `archive_window_absent_error`.
+    """
+    where = " (seconde passe)" if second_pass else ""
+    return (f"{key}/{name}: archive NON LUE{where} — 'introuvable' sur le "
+            f"miroir du serveur qui a repondu ET fenetre PG partielle sur cette "
+            f"lecture ({detail[:120]}) : PG n'a pas repondu a temps ou a echoue, "
+            f"le lot peut exister hors de portee du miroir ; relance bornee : "
+            f"{retry_note or 'sans succes'} ; un [REPAIRED] ou une escalade "
+            f"archivee serait invisible ; mesure partielle")
 
 
 def archive_window_unreadable_error(key, name, detail, second_pass=False):
@@ -2064,6 +2180,12 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                     errors.append(f"{key}/{name}: lecture archive sans "
                                   f"contenu (relance incluse)")
                     continue
+                # #4981 : « introuvable » + fenetre PG partielle = PG muet sur
+                # cette lecture, pas un lot absent — une relance bornee avant
+                # de classer (note rentree dans le libelle).
+                archive_text, pg_gap_retry = archive_text_after_pg_gap_retry(
+                    read_store, key, name, archive_text, url, bearer,
+                    timeout=timeout, budget=archive_budget)
                 try:
                     structured = entries_from_archive_json(archive_text)
                 except ValueError as exc:
@@ -2074,6 +2196,12 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                         # absence. Meme verdict (lecture partielle).
                         errors.append(archive_window_unreadable_error(
                             key, name, str(exc)))
+                    elif archive_pg_gap_is_transient(exc):
+                        # #4981 (web1) : PG s'est tu sur cette lecture —
+                        # l'absence n'est PAS etablie. Relance bornee deja
+                        # tentee ; meme verdict, libelle exact.
+                        errors.append(archive_window_pg_gap_error(
+                            key, name, str(exc), pg_gap_retry))
                     elif ARCHIVE_ABSENT_SIGNATURE in lowered:
                         # c.458 : nom listé, fichier absent du miroir de ce
                         # siege — le transport a repondu et a nomme le motif.
@@ -3310,6 +3438,103 @@ le harnais au motif que Git resoudrait hors isolation
         assert unreadable_reads == ["workspace-x-2026-11-03T04-00-00.md"], \
             unreadable_reads
 
+        # #4981 (web1, 29/11) — « introuvable » portant une FENÊTRE PARTIELLE :
+        # le fichier manque au miroir ET PG s'est tu sur cette lecture. Le
+        # serveur sert deja depuis PG un lot qui manque au miroir
+        # (readArchiveFromPg) ; cette reponse dit qu'il n'a pas pu finir de le
+        # regarder — l'absence n'est pas etablie. Mesure web1 29/11 : exit 1
+        # vers 01:18Z sur cette reponse, la meme archive servie par PG a
+        # 01:39Z, passe complete au cycle suivant.
+        # Attendu : UNE relance bornee — servie a la relance -> aucune erreur ;
+        # muet encore -> erreur « NON LUE », jamais « ABSENTE » ; verdict
+        # inchange (lecture partielle).
+        def pg_gap_fake_call(served_on_retry, note):
+            reads = []
+
+            def call(arguments, url, bearer, timeout=10.0, client="x",
+                     return_rejected_text=False, telemetry=None):
+                action = arguments.get("action")
+                if action == "list":
+                    return {"content": [{"type": "text", "text": json.dumps(
+                        {"success": True,
+                         "dashboards": [{"key": "workspace-x"}]})}]}
+                if action == "read":
+                    return {"content": [{"type": "text", "text": live_envelope}]}
+                if "archiveFile" not in arguments:
+                    return {"content": [{"type": "text", "text": json.dumps(
+                        {"success": True,
+                         "archives": ["workspace-x-2026-11-03T04-00-00.md"]})}]}
+                reads.append(arguments["archiveFile"])
+                if served_on_retry and len(reads) == 2:
+                    # Forme EXACTE de dashboard.ts : le lot servi depuis PG.
+                    return {"content": [{"type": "text", "text": json.dumps({
+                        "success": True, "action": "read_archive",
+                        "key": "workspace-x", "type": "workspace",
+                        "pgArchiveWindow": "complete",
+                        "archiveData": {"messages": [{
+                            "id": "g-1", "timestamp": "2026-11-03T03:00:00Z",
+                            "author": {"machineId": "myia-a", "workspace": "ws"},
+                            "content": "[REPAIRED] servi par PG", "tags": []}]},
+                        "message": "Archive lue depuis PG (1 messages)"})}]}
+                # Forme EXACTE de dashboard.ts (handleReadArchive, ENOENT, PG muet).
+                return {"content": [{"type": "text", "text": json.dumps({
+                    "success": False, "action": "read_archive",
+                    "key": "workspace-x", "type": "workspace",
+                    "message": (f"Archive '{arguments['archiveFile']}' "
+                                f"introuvable" + note)})}]}
+
+            return call, reads
+
+        def pg_gap_pass(served_on_retry, note):
+            call, reads = pg_gap_fake_call(served_on_retry, note)
+            try:
+                globals()["_load_transport"] = lambda: call
+                return (*load_entries_from_store(
+                    None, "bearer", timeout=1.0, now=now, window_hours=8.0),
+                    reads)
+            finally:
+                globals()["_load_transport"] = saved_transport
+
+        PG_GAP_NOTE = (" [FENÊTRE PARTIELLE : le store PG n'a pas répondu "
+                       "à temps — seuls les fichiers locaux sont listés]")
+        pg_name = "workspace-x-2026-11-03T04-00-00.md"
+
+        pg_entries, pg_errors, pg_keys, pg_reads = pg_gap_pass(
+            served_on_retry=True, note=PG_GAP_NOTE)
+        assert pg_keys == ["workspace-x"], pg_keys
+        assert pg_errors == [], pg_errors
+        assert [e["body"] for e in pg_entries] == [
+            "[DONE] cycle normal", "[REPAIRED] servi par PG"], pg_entries
+        # Bornee : UNE relance, pas plus.
+        assert pg_reads == [pg_name, pg_name], pg_reads
+
+        pg_entries, pg_errors, pg_keys, pg_reads = pg_gap_pass(
+            served_on_retry=False, note=PG_GAP_NOTE)
+        assert pg_keys == ["workspace-x"], pg_keys
+        assert len(pg_errors) == 1, pg_errors
+        assert ("archive NON LUE" in pg_errors[0]
+                and "fenetre PG partielle" in pg_errors[0]
+                and "relance bornee : sans succes" in pg_errors[0]
+                and "mesure partielle" in pg_errors[0]
+                and pg_name in pg_errors[0]
+                # Jamais la classe c.458 : l'absence n'a pas ete etablie.
+                and "ABSENTE" not in pg_errors[0]
+                and "transport non en cause" not in pg_errors[0]), pg_errors
+        assert pg_reads == [pg_name, pg_name], pg_reads
+        assert [e["body"] for e in pg_entries] == ["[DONE] cycle normal"], \
+            pg_entries
+
+        # « FENÊTRE LOCALE » : le siege n'a pas de capacite PG — relancer ne
+        # peut rien changer. Classement c.458 conserve, AUCUNE relance.
+        pg_entries, pg_errors, pg_keys, pg_reads = pg_gap_pass(
+            served_on_retry=False,
+            note=(" [FENÊTRE LOCALE : ce siège n'a pas de capacité PG — "
+                  "seuls ses fichiers locaux sont listés]"))
+        assert len(pg_errors) == 1, pg_errors
+        assert ("ABSENTE du miroir" in pg_errors[0]
+                and "NON LUE" not in pg_errors[0]), pg_errors
+        assert pg_reads == [pg_name], pg_reads
+
         # #4954 (ai-01, 27/11) — le jumeau ACTIF du cas precedent. `handleRead`
         # porte le motif de ses enveloppes d'echec dans `message` et ne remplit
         # jamais `error` : la branche vivante ne lisait que `error`, donc tout
@@ -3454,7 +3679,10 @@ le harnais au motif que Git resoudrait hors isolation
           "nomme dans la sonnerie, mutant sans classification rouge ; "
           "c.458 : nom liste / fichier absent du miroir classe A-PART "
           "(motif du serveur conserve, 'transport non en cause', aucune "
-          "relance, lecture partielle inchangee).")
+          "relance, lecture partielle inchangee) ; #4981 (web1) : « introuvable » "
+          "portant une fenetre PG partielle (PG muet sur cette lecture) "
+          "relance UNE fois — servie -> lue ; muet encore -> NON LUE, jamais "
+          "ABSENTE ; siege sans capacite PG : classement c.458, sans relance.")
 
 
 def main(argv=None):
