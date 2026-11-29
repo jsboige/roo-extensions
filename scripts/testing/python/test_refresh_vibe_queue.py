@@ -267,6 +267,16 @@ class TestContracts(unittest.TestCase):
             self.assertIn(marker, p, "payload 13410 sans %r" % marker)
         self.assertLessEqual(len(p.encode("utf-8")), 3 * 1024)
 
+    def test_payload_density_forbids_copying_fragile_numbers(self):
+        """Concern du mainteneur (CoursIA #29116, tete de #13410, 28/11) : une
+        lecture ne recopie ni version, ni empreinte, ni temps, ni tirage non
+        seede. « cite tel quel » poussait le worker a recopier la sortie."""
+        p = rvq.CONTRACTS[13410]["payload"]
+        self.assertNotIn("cite tel quel", p)
+        for marker in ("regle C.5", "prochaine re-execution",
+                       "scan_quant_classify.py", "MACHINE-DEP"):
+            self.assertIn(marker, p, "payload 13410 sans %r" % marker)
+
     def test_payload_density_never_asks_for_the_threshold(self):
         """#4847 (RX164 a) : le seuil 1200 est classe « PAS une cible » ; le
         payload ne doit plus exiger « ok attendu » (injonction contradictoire
