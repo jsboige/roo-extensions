@@ -63,6 +63,15 @@
             "command": "node \"<<repo>>/scripts/hooks/guard-bash-composite.js\""
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<<repo>>/scripts/hooks/guard-agent-isolation.js\""
+          }
+        ]
       }
     ],
     "Stop": [
