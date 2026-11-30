@@ -683,7 +683,7 @@ Sur tous les workspaces, le même symptôme : une issue dormante reste dormante,
 
 ## Amincissement #5039 — éléments retirés de la couche globale
 
-La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/rules/`) est passée de 46 340 à 33584 caractères (`wc -m`, deux passes). Les règles dures y restent ; ce qui suit en a été retiré parce que c'est du récit, une mesure datée ou une provenance. Chaque puce dit où vivait le passage et, quand il n'existait nulle part ailleurs, le reproduit.
+La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/rules/`) est passée de 46 235 à 34 461 caractères (47 217 à 35 142 octets ; contenu `git show` des six fichiers, fins de ligne LF, `bff31b04` contre la tête de #5040). Les règles dures y restent ; ce qui suit en a été retiré parce que c'est du récit, une mesure datée ou une provenance. Chaque puce dit où vivait le passage et, quand il n'existait nulle part ailleurs, le reproduit.
 
 ### Depuis `user-global-claude.md`
 
