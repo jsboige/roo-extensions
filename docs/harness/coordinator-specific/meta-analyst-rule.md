@@ -55,6 +55,7 @@ Dashboards archivés (`dashboards/archive/workspace-*-YYYY-MM-DDTHH-MM-SS.md`, p
 - Metriques runtime : Qdrant, MCP availability, scheduler success rates
 - Interventions utilisateur observees dans les traces (BLOCAGE/CORRECTION/STOP)
 - Archives RooSync (dashboards + messages, fenêtre 7 jours — cf. catégorie 8)
+- Sources longue durée, sur 30 jours (demande user 30/11/2026, étape 0bis du prompt) : journal permanent des dashboards (`roosync_dashboard(action: "census")`, `type` toujours passé), `roosync_indexing(action: "tool_usage_stats")` (erreurs classées par l'instrument), tier PG de `conversation_browser`, journaux `user-words` de la machine (jamais de verbatim publié), `claudish_traffic` (lecture lourde des captures claudish réservée au creux 05-07Z)
 
 **Matiere premiere INTERDITE comme entree principale :**
 - `.claude/rules/*.md`, `.roo/rules/*.md`, `.roo/scheduler-workflow-*.md`
