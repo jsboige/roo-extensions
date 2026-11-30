@@ -4279,9 +4279,14 @@ le harnais au motif que Git resoudrait hors isolation
 #     passe d'archives, 3600 s, et sous la cadence cron de 4 h) : un porteur
 #     qui meurt en cours de passe ne rend pas l'echeance muette au-dela d'un
 #     cycle, et une passe lente mais vivante n'est pas volee en vol.
-#   - le vol d'un verrou perime est atomique (os.replace) : deux voleurs ne
-#     peuvent pas gagner ensemble ;
-#   - la liberation ne supprime que SON verrou (jeton), jamais celui d'un vol.
+#   - le vol d'un verrou perime passe par os.replace, puis le jeton deplace
+#     est relu : s'il differe du jeton observe, c'est le verrou FRAIS d'un
+#     autre voleur, remis en place sans ecraser (os.link) et la passe sort
+#     busy (suivi #5021). Fenetre residuelle : une troisieme passe qui pose son
+#     verrou pendant les quelques microsecondes de la remise ; elle est
+#     signalee (`steal_race: lost`), jamais silencieuse ;
+#   - la liberation ne supprime que SON verrou (jeton), jamais celui d'un vol ;
+#     un refus de suppression (Windows) se retente puis se dit sur stderr.
 #
 # Le rejeu (--dashboard-file) et --selftest ne prennent pas le verrou : ils ne
 # lisent pas le magasin partage. $ORGAN_LOCK=0 ou --no-lock le desactivent.
@@ -4396,11 +4401,26 @@ def acquire_seat_lock(path, *, ring, lease_s, wait_s=0.0,
                     return None, {"state": "busy", "holder": holder,
                                   "age_s": age, "path": str(path),
                                   "stale_unremovable": str(exc)}
-                else:
-                    try:
-                        tomb.unlink()
-                    except OSError:
-                        pass
+                # Suivi #5021 (reserve 1) : entre la lecture du verrou perime
+                # et os.replace, un autre voleur a pu chasser ce meme verrou et
+                # en poser un FRAIS — c'est alors celui-la qu'on vient de
+                # deplacer. Le jeton deplace tranche : s'il differe du jeton
+                # observe, on remet le verrou frais en place sans rien ecraser
+                # et on sort busy, au lieu de devenir un second porteur.
+                moved = read_seat_lock(tomb)
+                observed_token = holder.get("token") if holder else None
+                moved_token = moved.get("token") if moved else None
+                if moved_token != observed_token:
+                    restored = _restore_moved_lock(tomb, path)
+                    return None, {"state": "busy", "holder": moved,
+                                  "age_s": _lock_age_s(path, moved, ref),
+                                  "path": str(path),
+                                  "steal_race": ("restored" if restored
+                                                 else "lost")}
+                try:
+                    tomb.unlink()
+                except OSError:
+                    pass
                 continue
             if wait_s > 0.0 and clock() < deadline:
                 sleep(min(0.5, max(0.0, deadline - clock())))
@@ -4427,13 +4447,93 @@ def acquire_seat_lock(path, *, ring, lease_s, wait_s=0.0,
         return token, dict(payload, state="acquired", path=str(path))
 
 
-def release_seat_lock(path, token):
-    holder = read_seat_lock(path)
-    if holder is not None and holder.get("token") == token:
+def _restore_moved_lock(tomb, path):
+    """Remet en place un verrou frais deplace par erreur ; rend True si remis.
+
+    `os.link` echoue si `path` existe : la remise n'ecrase jamais un verrou
+    pose entre-temps par une troisieme passe. Sans lien dur, la copie est
+    recreee par creation exclusive (O_CREAT | O_EXCL), qui echoue de meme si
+    la place est prise : aucune branche ne remplace un verrou existant
+    (revues po-2023 et web1 de #5036). Si la remise echoue, le verrou
+    deplace est retire (son porteur ne le retrouvera pas, sa liberation par
+    jeton n'effacera rien d'autre) et l'appelant le signale.
+    """
+    restored = False
+    try:
+        os.link(str(tomb), str(path))
+        restored = True
+    except FileExistsError:
+        restored = False
+    except (OSError, AttributeError, NotImplementedError):
+        restored = _recreate_lock_exclusively(tomb, path)
+    try:
+        tomb.unlink()
+    except OSError:
+        pass
+    return restored
+
+
+def _recreate_lock_exclusively(tomb, path):
+    """Recopie `tomb` vers `path` seulement si `path` n'existe pas ; rend True si fait."""
+    try:
+        data = tomb.read_bytes()
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except OSError:
+        return False
+    written = False
+    try:
+        os.write(fd, data)
+        written = True
+    except OSError:
+        pass
+    finally:
         try:
-            Path(path).unlink()
+            os.close(fd)
         except OSError:
             pass
+    if not written:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return written
+
+
+def release_seat_lock(path, token, *, attempts=5, delay_s=0.2,
+                      sleep=time.sleep):
+    """Libere SON verrou (jeton) ; rend True si plus rien n'est a liberer.
+
+    Suivi #5021 (reserve 2) : sous Windows, un fichier tenu ouvert par une
+    lecture concurrente refuse sa suppression. Un `except OSError: pass`
+    laissait alors en place un verrou d'apparence fraiche, et chaque passe du
+    siege rendait 4 jusqu'a la fin du bail, sans aucune trace. Le refus se
+    retente brievement, puis se DIT sur stderr.
+    """
+    path = Path(path)
+    last = None
+    attempts = max(1, int(attempts))
+    for attempt in range(attempts):
+        holder = read_seat_lock(path)
+        if holder is None:
+            if not path.exists():
+                return True
+            last = "verrou present mais illisible"
+        elif holder.get("token") != token:
+            return True  # vole ou remplace : ce n'est plus le notre
+        else:
+            try:
+                path.unlink()
+                return True
+            except FileNotFoundError:
+                return True
+            except OSError as exc:
+                last = exc
+        if attempt + 1 < attempts:
+            sleep(delay_s)
+    print(f"WARNING: verrou de siege peut-etre NON libere (#5019) — {last} ; "
+          f"les passes de ce siege sortiront {LOCK_EXIT_BUSY} jusqu'a "
+          f"l'expiration du bail ({path})", file=sys.stderr)
+    return False
 
 
 def _format_lock_holder(holder, age_s):
@@ -4486,6 +4586,11 @@ def run_cli(argv=None):
               f"(#5019) — {holder} ; cette passe n'a RIEN mesure "
               f"(sortie {LOCK_EXIT_BUSY} = busy, jamais une mesure saine)",
               file=sys.stderr)
+        if status.get("steal_race") == "lost":
+            print("WARNING: course entre deux voleurs du verrou perime "
+                  "(#5021) — le verrou frais deplace n'a pas pu etre remis "
+                  "(une troisieme passe a pose le sien) ; deux passes peuvent "
+                  "mesurer en meme temps sur ce cycle", file=sys.stderr)
         if peek.json:
             print(json.dumps({"lock": "busy", "exit": LOCK_EXIT_BUSY,
                               "holder": status.get("holder"),
@@ -4790,15 +4895,17 @@ def main(argv=None):
             # Decision (b) : toutes les lanes du lot ont deja ete sonnees
             # dans la tranche (ou le lot a retreci) — pas de nouvelle
             # sonnerie, l'echeance reste due et le lendemain re-sonne.
+            # Suivi #5021 : pas de `return 2` ici — sur une source degradee
+            # (miroir G: alors que PG est configure), le 2 consacrerait une
+            # mesure faite hors de la source de verite ; la suite le ramene a 1.
             print(f"ring: echeance(s) due(s) mais lane(s) deja sonnee(s) dans "
                   f"la tranche de 24 h (#4896) — aucune nouvelle sonnerie "
                   f"({len(overdue)} escalade(s))", file=sys.stderr)
-            return 2
-        if not outcome:
+        elif not outcome:
             print("ERROR: la sonnerie N'EST PAS partie (transport) — l'echeance "
                   "reste depassee, relancer au cycle suivant", file=sys.stderr)
             return 1
-        if outcome == "deduplicated":
+        elif outcome == "deduplicated":
             print(f"ring: sonnerie deja presente sur le dashboard global pour "
                   f"ce lot aujourd'hui ({len(overdue)} escalade(s)) — aucune "
                   f"nouvelle entree", file=sys.stderr)
