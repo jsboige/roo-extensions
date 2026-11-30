@@ -259,6 +259,42 @@ ARCHIVE_PG_GAP_SIGNATURE = "tre partielle"
 # pas : siege sans capacite PG, deterministe — relancer ne change rien.
 ARCHIVE_PG_WINDOW_TRANSIENT = ("timeout", "error")
 
+# #4981 (web1, constat 3 du 29/11) : le serveur EMPILE ses notes en queue du
+# message (« ... introuvable [fichier liste mais illisible ...] [FENÊTRE
+# PARTIELLE ...] », dashboard.ts). Un extrait `detail[:120]` les coupait et le
+# libelle taisait un silence de PG. Debut de note : « [FEN » (FENÊTRE, ou
+# FENETRE apres une console cp1252), « [fichier list », « [<n> lots PG ».
+ARCHIVE_NOTE_START = re.compile(r" \[(?:FEN|fichier list|\d+ lots PG)")
+
+
+def archive_detail_excerpt(detail, head=120, notes_max=400):
+    """Extrait d'un motif serveur pour un libelle : la tete (`head`
+    caracteres au plus), puis les notes du serveur, jamais coupees par la
+    tete (#4981, constat 3). Sans note : la tete seule, comme avant."""
+    text = str(detail)
+    match = ARCHIVE_NOTE_START.search(text)
+    if match is None:
+        return text[:head]
+    start = match.start()
+    lead = text[:start] if start <= head else text[:head] + " [...]"
+    return lead + text[start:start + notes_max]
+
+
+def archive_husk_pg_gap_is_transient(detail):
+    """#4981 (web1, constat 2 du 29/11) : une coque (« frontmatter manquant »)
+    qui porte la note « FENÊTRE PARTIELLE » n'est pas une coque etablie.
+
+    Le serveur ne colle la note a la coque que s'il a cherche le lot dans PG
+    et que PG s'est tu sur CETTE lecture (ArchiveHuskError + archiveGapNote,
+    dashboard.ts) : le fichier local est vide ou non hydrate, le lot peut
+    exister dans PG. Hors fenetre, la coque etablie reste un WARN ; celle-ci
+    se relance une fois, puis compte comme mesure partielle — meme contrat
+    que l'« introuvable » a fenetre partielle (#5004).
+    """
+    lowered = str(detail).lower()
+    return (ARCHIVE_HUSK_SIGNATURE in lowered
+            and ARCHIVE_PG_GAP_SIGNATURE in lowered)
+
 # Entete d'un message intercom : `### [2026-11-03T12:51:09.673Z] myia-web1|roo-extensions`.
 # Trois dieses + un horodatage ISO : la section Status utilise deux dieses et ne
 # peut pas matcher.
@@ -1312,15 +1348,34 @@ def second_pass_old_closures(entries, keys, archive_cutoff, call, url, bearer,
                 read_archive_arguments_for_key(key, archive_file=name),
                 url, bearer, timeout=timeout, return_rejected_text=True)
             rejected = archive_rejected_text(archive_result)
+            husk_gap_retry = None
+            if (rejected is not None
+                    and archive_husk_pg_gap_is_transient(rejected)):
+                # #4981 constat 2 : PG muet sur cette lecture — relance UNE
+                # fois, budget demande avant (meme contrat que #5004).
+                if archive_budget.check() is not None:
+                    husk_gap_retry = "non tentee : budget d'archives epuise"
+                else:
+                    archive_result = call(
+                        read_archive_arguments_for_key(key, archive_file=name),
+                        url, bearer, timeout=timeout,
+                        return_rejected_text=True)
+                    rejected = archive_rejected_text(archive_result)
+                    husk_gap_retry = ("sans succes" if rejected is not None
+                                      else "servie")
             if rejected is not None:
-                if ARCHIVE_HUSK_SIGNATURE in rejected.lower():
+                if archive_husk_pg_gap_is_transient(rejected):
+                    errors.append(archive_husk_pg_gap_error(
+                        key, name, rejected, husk_gap_retry, second_pass=True))
+                elif ARCHIVE_HUSK_SIGNATURE in rejected.lower():
                     print(f"WARNING: {key}/{name}: coque d'archive vide "
-                          f"ignoree (seconde passe) ({rejected[:120]}) — sans "
+                          f"ignoree (seconde passe) "
+                          f"({archive_detail_excerpt(rejected)}) — sans "
                           f"contenu, rien a lire : non bloquant",
                           file=sys.stderr)
                 else:
                     errors.append(f"{key}/{name}: rejet serveur (seconde "
-                                  f"passe) ({rejected[:120]})")
+                                  f"passe) ({archive_detail_excerpt(rejected)})")
                 continue
             archive_text = tool_result_text(archive_result)
             if archive_text is None:
@@ -1336,6 +1391,10 @@ def second_pass_old_closures(entries, keys, archive_cutoff, call, url, bearer,
                 archived = entries_from_archive_json(archive_text)
             except ValueError as exc:
                 lowered = str(exc).lower()
+                if archive_husk_pg_gap_is_transient(lowered):
+                    errors.append(archive_husk_pg_gap_error(
+                        key, name, str(exc), pg_gap_retry, second_pass=True))
+                    continue
                 if ARCHIVE_HUSK_SIGNATURE in lowered:
                     print(f"WARNING: {key}/{name}: coque d'archive vide "
                           f"ignoree (seconde passe) ({exc}) — sans contenu, "
@@ -2004,7 +2063,7 @@ def archive_window_husk_error(key, name, detail):
                     "archive non datable (nom sans horodatage, conservee "
                     "faute de preuve d'anciennete, #4804)")
     return (f"{key}/{name}: {window_label} rejetee (frontmatter "
-            f"manquant) ({detail[:120]}) — coque vide OU archive fraiche "
+            f"manquant) ({archive_detail_excerpt(detail)}) — coque vide OU archive fraiche "
             f"mal hydratee (placeholder DriveFS, #4796) : un [REPAIRED] ou "
             f"une escalade archivee serait invisible ; mesure partielle")
 
@@ -2038,7 +2097,7 @@ def archive_window_absent_error(key, name, detail, second_pass=False):
     """
     where = " (seconde passe)" if second_pass else ""
     return (f"{key}/{name}: archive declaree par le listing{where} mais "
-            f"ABSENTE du miroir du serveur qui a repondu ({detail[:120]}) — nom liste "
+            f"ABSENTE du miroir du serveur qui a repondu ({archive_detail_excerpt(detail)}) — nom liste "
             f"sans fichier : la condensation ecrit le .md sur le siege qui la "
             f"fait, read_archive ne lit que le miroir de son serveur ; un "
             f"[REPAIRED] ou une escalade archivee serait invisible ; mesure "
@@ -2133,7 +2192,11 @@ def archive_text_after_pg_gap_retry(call, key, name, archive_text, url=None,
     try:
         entries_from_archive_json(archive_text)
     except ValueError as exc:
-        if not archive_pg_gap_is_transient(exc):
+        # #4981 constat 2 : en seconde passe, une coque portant la note de
+        # fenetre partielle se relance aussi (dans la fenetre, toute coque
+        # est deja une mesure partielle, sans relance).
+        if not (archive_pg_gap_is_transient(exc)
+                or (second_pass and archive_husk_pg_gap_is_transient(exc))):
             return archive_text, None
     else:
         return archive_text, None
@@ -2174,7 +2237,7 @@ def archive_window_pg_gap_error(key, name, detail, retry_note=None,
     where = " (seconde passe)" if second_pass else ""
     return (f"{key}/{name}: archive NON LUE{where} — 'introuvable' sur le "
             f"miroir du serveur qui a repondu ET fenetre PG partielle sur cette "
-            f"lecture ({detail[:120]}) : PG n'a pas repondu a temps ou a echoue, "
+            f"lecture ({archive_detail_excerpt(detail)}) : PG n'a pas repondu a temps ou a echoue, "
             f"le lot peut exister hors de portee du miroir ; relance bornee : "
             f"{retry_note or 'sans succes'} ; un [REPAIRED] ou une escalade "
             f"archivee serait invisible ; mesure partielle")
@@ -2197,12 +2260,36 @@ def archive_window_unreadable_error(key, name, detail, second_pass=False):
     `archive_window_absent_error`.
     """
     where = " (seconde passe)" if second_pass else ""
+    # #4981 constat 3 : la note de fenetre PG s'empile derriere celle-ci ;
+    # le libelle la nomme au lieu de la taire.
+    pg_silent = (" ; PG s'est tu aussi sur cette lecture (fenetre PG "
+                 "partielle) : le lot n'a pas pu etre servi depuis PG non plus"
+                 if ARCHIVE_PG_GAP_SIGNATURE in str(detail).lower() else "")
     return (f"{key}/{name}: archive listee{where} mais ILLISIBLE sur le "
-            f"miroir du serveur qui a repondu ({detail[:120]}) — fichier present, "
+            f"miroir du serveur qui a repondu ({archive_detail_excerpt(detail)}) — fichier present, "
             f"contenu non servi par son client de synchronisation (stat ok, "
-            f"lecture ENOENT), pas une absence ; un [REPAIRED] ou une escalade "
+            f"lecture ENOENT), pas une absence{pg_silent} ; un [REPAIRED] ou une escalade "
             f"archivee serait invisible ; mesure partielle, transport non en "
             f"cause")
+
+
+def archive_husk_pg_gap_error(key, name, detail, retry_note=None,
+                              second_pass=False):
+    """#4981 (web1, constat 2 du 29/11) : « frontmatter manquant » ET fenetre
+    PG partielle, apres la relance bornee — la coque n'est pas etablie.
+
+    Le fichier local est vide ou non hydrate, et PG s'est tu : le lot peut
+    exister et rester invisible. Verdict : mesure partielle (exit 1, sonnerie
+    annulee), jamais le WARN « coque vide, rien a lire ». `retry_note` dit ce
+    que la relance a fait.
+    """
+    where = " (seconde passe)" if second_pass else ""
+    return (f"{key}/{name}: coque NON ETABLIE{where} — 'frontmatter "
+            f"manquant' ET fenetre PG partielle sur cette lecture "
+            f"({archive_detail_excerpt(detail)}) : PG n'a pas repondu, le lot "
+            f"peut exister hors du fichier local ; relance bornee : "
+            f"{retry_note or 'sans succes'} ; un [REPAIRED] ou une escalade "
+            f"archivee serait invisible ; mesure partielle")
 
 
 def store_keys_from_listing(result):

@@ -339,12 +339,18 @@ note établit l'absence (PG a répondu, il ne porte pas le lot) : classement
 c.458. Ni l'absence simple ni `FENÊTRE LOCALE` ne se relancent. La classe
 ILLISIBLE porte la même tête « introuvable » et **empile** les notes : elle
 n'est pas relancée sans silence de PG (verdict ai-01 du 28/11 conservé) et le
-reste avec — puis reste classée ILLISIBLE, son libellé étant muet sur le
-silence de PG. Deux limites hors de ce correctif, **constatées par lecture du
-code, non mesurées** : le **listing** (`archive_names_from_listing`) ignore
-`pgArchiveWindow` — un listing partiel rend une liste de noms partielle sans
-erreur ; dans la **seconde passe**, une coque (`isError`) portant une note de
-fenêtre reste un WARN non bloquant.
+reste avec — puis reste classée ILLISIBLE. Depuis le constat 3 de web1
+(29/11), ce libellé nomme le silence de PG (« PG s'est tu aussi sur cette
+lecture »), et les extraits de motif gardent les notes du serveur au lieu de
+les couper à 120 caractères. Le **listing** à fenêtre partielle se relance
+aussi depuis #5028. Dans la **seconde passe**, une coque (`isError` ou
+enveloppe `success:false`) qui porte la note « fenêtre partielle » n'est pas
+une coque établie (constat 2 de web1) : PG s'est tu, le lot peut exister.
+Elle se relance **une** fois. Servie, elle est lue. Si la relance rend une
+coque **sans** note, PG a répondu et ne tient pas le lot : coque établie,
+WARN non bloquant comme avant. Encore portée par la note : « coque NON
+ETABLIE », mesure partielle (sortie 1). Une coque sans note ne se relance
+pas.
 
 **Sans bearer, l'organe dit qu'il ne sait pas (#4650).** Une lecture **par
 défaut** (ni `--dashboard-dir` ni `--dashboard-file`) sans **aucun** bearer
@@ -497,8 +503,9 @@ compte. Trois protections :
    client sporadique) — listing initial, lectures vivantes, listings
    d'archives, fichiers d'archives, seconde passe — se relance UNE fois à
    timeout étendu (`STORE_READ_RETRY_TIMEOUT_S`, 45 s). Un rejet serveur
-   `isError` ne se relance jamais (déterministe, contrat #4643) : une coque
-   vide **hors fenêtre** reste un WARN non bloquant, une coque **dans la
+   `isError` ne se relance pas (déterministe, contrat #4643), sauf une coque
+   hors fenêtre portant la note de fenêtre PG partielle (#4981, ci-dessus) :
+   une coque vide **hors fenêtre** reste un WARN non bloquant, une coque **dans la
    fenêtre** vaut lecture partielle (#4796), tout autre rejet une erreur
    d'instrument.
 2. **Télémétrie de lecture.** Chaque lecture est mesurée ; le verdict porte
