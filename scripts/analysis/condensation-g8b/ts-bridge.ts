@@ -34,9 +34,12 @@ if (process.env.CONDENSE_BLOCKERS_MAX_SHARE_PCT !== undefined) {
   process.exit(2);
 }
 
-const src = readFileSync(dashPath, 'utf8');
+// Normalise CRLF: a checkout with core.autocrlf=true would otherwise never match
+// the column-0 `}` that ends a function body (web1 review on rx#5013).
+const raw = readFileSync(dashPath, 'utf8');
+const src = raw.replace(/\r\n/g, '\n');
 const srcLines = src.split('\n');
-const sha256 = createHash('sha256').update(src, 'utf8').digest('hex');
+const sha256 = createHash('sha256').update(src, 'utf8').digest('hex'); // of the normalised text: checkout-independent
 
 function findDecl(name: string): number {
   const re = new RegExp(`^(?:export )?(?:async )?(?:function|const) ${name}\\b`);
