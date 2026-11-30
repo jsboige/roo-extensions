@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.3.1 · **Issue :** #4517 · #4746 · #4729 · #4901 · #4990 · #4896 · **MAJ :** 2026-11-30
+**Version :** 1.3.2 · **Issue :** #4517 · #4746 · #4729 · #4901 · #4990 · #4896 · #5019 · **MAJ :** 2026-11-30
 **Règle globale** — déployée dans `~/.claude/rules/` par
 `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
@@ -67,7 +67,7 @@ dans les temps entre 2 cycles. Pas de workaround consacré. »
 **`<roo-extensions>/scripts/diagnostic/check-degraded-escalations.py`**
 
 ```bash
-python scripts/diagnostic/check-degraded-escalations.py            # exit 0/3/2/1
+python scripts/diagnostic/check-degraded-escalations.py            # exit 0/3/2/1/4
 python scripts/diagnostic/check-degraded-escalations.py --ring     # sonnerie ASK-USER sur le global
 python scripts/diagnostic/check-degraded-escalations.py --env-file <fichier>  # remede exit 1 : bearer du siege (#4729)
 ```
@@ -76,7 +76,7 @@ python scripts/diagnostic/check-degraded-escalations.py --env-file <fichier>  # 
 |---|---|---|
 | `0` | aucune escalade `[DEGRADED]` | rien |
 | `3` | escalade(s) ouverte(s), dans les délais | rien — ce n'est **pas** « tout va bien » |
-| `2` | échéance dépassée sans `[REPAIRED]` — aussi quand `--ring` ne poste rien de neuf (lot déjà sonné ce jour UTC, ou lanes déjà sonnées dans la tranche de 24 h, #4896) : la ligne `ring:` sur stderr le dit, ce n'est pas un `1` | **sonner le user** (`--ring`) |
+| `2` | échéance dépassée sans `[REPAIRED]` — aussi quand `--ring` ne poste rien de neuf (lot déjà sonné ce jour UTC, ou lanes déjà sonnées dans la tranche de 24 h, #4896) : la ligne `ring:` sur stderr le dit, ce n'est pas un `1` — sauf sur source dégradée, où la sortie reste `1` | **sonner le user** (`--ring`) |
 | `1` | instrument incomplet, ou sonnerie non partie | réparer l'instrument, ne pas conclure |
 | `4` | une autre passe du **même siège** tient le verrou mono-observateur (#5019) | relire la trace ; **rien n'a été mesuré** ce cycle — jamais un `0` sain |
 
