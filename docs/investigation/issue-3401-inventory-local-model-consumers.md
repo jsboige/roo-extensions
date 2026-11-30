@@ -55,14 +55,14 @@
 
 ### Étape 1 — Alias stable côté routeur (hub, ~30 min)
 
-**Rév. 13/09 (po-203, exécution + sondes firsthand) : la topologie a changé APRÈS la correction du 08/09.** Le port fleet-facing `192.168.0.46:3000` (conteneur `claudish-proxy` po-2023) tourne en **mode relais** : `POST` chat → `http://host.docker.internal:18182` (relais TCP node, `D:\Production\claudish-relay-po2025\relay.js`, créé 05/09) → **hub autoritaire `192.168.0.50:3000` sur po-2025**. Seul `GET /v1/models` est servi par l'instance locale po-2023 (route fork `model-discovery.ts` relit `~/.claudish/config.json` à chaque requête ; le chemin chat snapshot la config au boot ET résout désormais chez po-2025). Conséquence : **l'annonce catalogue et la résolution chat peuvent diverger sur le même port** — la vérification de gate doit être **end-to-end** (complétion 200 via `192.168.0.46:3000`), jamais catalog-only.
+**Rév. 13/09 (po-203, exécution + sondes firsthand) : la topologie a changé APRÈS la correction du 08/09.** Le port fleet-facing `<lan-ip:claudish-relay-po-2023>:3000` (conteneur `claudish-proxy` po-2023) tourne en **mode relais** : `POST` chat → `http://host.docker.internal:18182` (relais TCP node, `D:\Production\claudish-relay-po2025\relay.js`, créé 05/09) → **hub autoritaire `<lan-ip:claudish-hub-po-2025>:3000` sur po-2025**. Seul `GET /v1/models` est servi par l'instance locale po-2023 (route fork `model-discovery.ts` relit `~/.claudish/config.json` à chaque requête ; le chemin chat snapshot la config au boot ET résout désormais chez po-2025). Conséquence : **l'annonce catalogue et la résolution chat peuvent diverger sur le même port** — la vérification de gate doit être **end-to-end** (complétion 200 via `<lan-ip:claudish-relay-po-2023>:3000`), jamais catalog-only.
 
 1. **Fait 13/09 sur l'instance locale po-2023** (sert le catalogue + le fallback local quand le forward relais échoue) : ajout `local-coding` → `vllm-myia@qwen3.6-35b-a3b` et `local-fast` → `vllm-myia@qwen3.6-35b-a3b` dans `routing` (backup `config.json.bak-alias-local-20260913-085642`), `docker restart claudish-proxy` (opération routinière — le watchdog la pratique chaque nuit). Catalogue local : 23 modèles, 2 alias annoncés.
 2. **Divergences vs plan initial :**
    - `local-fast` → `qwen3-32b` **impossible** : `qwen3-32b` n'existe plus dans aucun catalogue (hub 21 modèles, sondé 13/09). Aliased vers le seul modèle local ; retarget = 1 ligne quand un modèle local « rapide » existera.
    - `claude-haiku-local` **REJETÉ** : tout nom `claude-*` est capturé par le mappage de rôle du hub (empirique : requête `claude-haiku-local` → rôle haiku → `MiniMax-M3` cloud, jamais le vLLM local — le glob défaut `"claude-*"` + ComposedHandler précèdent la résolution d'alias). Un alias annoncé mais routé vers le cloud est exactement la panne silencieuse que cette Epic combat : ne pas créer. Le besoin « haiku Claude Code → local » est une décision de **profil hub** (rôle haiku), pas un alias.
-3. **Reste à faire — même runbook sur le hub autoritaire po-2025** (lane po-2025) : backup `~/.claudish/config.json` → ajouter `local-coding`/`local-fast` dans `routing` vers l'endpoint vLLM local **tel que nommé dans SA config** (vérifier le nom du customEndpoint, pas recopier `vllm-myia` aveuglément) → `docker restart` de son conteneur claudish → vérifier end-to-end : `/v1/models` sur `192.168.0.46:3000` annonce les 2 alias **ET** complétion 200 à travers `192.168.0.46:3000` (pas seulement en direct sur `.50`).
-4. **Critère de gate (vague 1) :** `local-coding` + `local-fast` — annoncés dans `/v1/models` **et** complétion 200 end-to-end via `192.168.0.46:3000`. `local-embed` reste gelé (étape 2 point 3). `claude-haiku-local` retiré (cf. point 2).
+3. **Reste à faire — même runbook sur le hub autoritaire po-2025** (lane po-2025) : backup `~/.claudish/config.json` → ajouter `local-coding`/`local-fast` dans `routing` vers l'endpoint vLLM local **tel que nommé dans SA config** (vérifier le nom du customEndpoint, pas recopier `vllm-myia` aveuglément) → `docker restart` de son conteneur claudish → vérifier end-to-end : `/v1/models` sur `<lan-ip:claudish-relay-po-2023>:3000` annonce les 2 alias **ET** complétion 200 à travers `<lan-ip:claudish-relay-po-2023>:3000` (pas seulement en direct sur `.50`).
+4. **Critère de gate (vague 1) :** `local-coding` + `local-fast` — annoncés dans `/v1/models` **et** complétion 200 end-to-end via `<lan-ip:claudish-relay-po-2023>:3000`. `local-embed` reste gelé (étape 2 point 3). `claude-haiku-local` retiré (cf. point 2).
 
 ### Étape 2 — Bascule SDK OpenAI roo-state-manager (1 PR submod, ~1h)
 
@@ -161,9 +161,9 @@ Pour chaque étape 2-7 : `npx vitest run` côté submod + `npm run test:mcp` cô
 
 | # | Système §1 | Système (siège) | Mode d'accès | Emplacement config | Nom de modèle | Provenance de la clé | Sonde | Verdict |
 |---|------------|-----------------|--------------|--------------------|---------------|----------------------|-------|---------|
-| 20 | #1 | **Claude Code po-2024** | `ANTHROPIC_BASE_URL=http://192.168.0.50:3000` (hub po-2025, LAN direct) | `~/.claude/settings.json` clé `env` | rôles `claude-*[1m]` — **aucun nom qwen en dur** | `x-proxy-key` dans `ANTHROPIC_CUSTOM_HEADERS` (len 64) | `grep ANTHROPIC_BASE_URL settings.json` | **DEJA-VERS-CLAUDISH** ✅ |
-| 21 | #3 | **RSM po-2024 — condensation LLM** | SDK OpenAI → `http://192.168.0.47:5002/v1` (`OPENAI_BASE_URL`) | `.env` RSM déployé (`mcps/internal/servers/roo-state-manager/.env`) | pas de `OPENAI_CHAT_MODEL_ID` → défaut code **`qwen3.6-35b-a3b`** (`index.ts:97`, `openai.ts:102`) | **`VLLM_API_KEY_MEDIUM`** — le build lit ce nom **en premier** (`chat-key.ts:37`) | `POST /v1/chat/completions` @ `.47:5002` | **RESTE-DIRECT** tant que le gate est fermé — cible `local-coding` (étape 2) |
-| 22 | #4 | **RSM po-2024 — embeddings Qdrant** | SDK OpenAI → `http://192.168.0.51:8004/v1` (`EMBEDDING_API_BASE_URL`) | idem | `qwen3-4b-awq-embedding` (`EMBEDDING_MODEL`) | `EMBEDDING_API_KEY` (len 64) | `POST /v1/embeddings` → **200**, `qwen3-4b-awq-embedding` | **RESTE-DIRECT** (gel 06/09 : pas d'ingress `/v1/embeddings` côté claudish) |
+| 20 | #1 | **Claude Code po-2024** | `ANTHROPIC_BASE_URL=http://<lan-ip:claudish-hub-po-2025>:3000` (hub po-2025, LAN direct) | `~/.claude/settings.json` clé `env` | rôles `claude-*[1m]` — **aucun nom qwen en dur** | `x-proxy-key` dans `ANTHROPIC_CUSTOM_HEADERS` (len 64) | `grep ANTHROPIC_BASE_URL settings.json` | **DEJA-VERS-CLAUDISH** ✅ |
+| 21 | #3 | **RSM po-2024 — condensation LLM** | SDK OpenAI → `http://<lan-ip:ai-01>:5002/v1` (`OPENAI_BASE_URL`) | `.env` RSM déployé (`mcps/internal/servers/roo-state-manager/.env`) | pas de `OPENAI_CHAT_MODEL_ID` → défaut code **`qwen3.6-35b-a3b`** (`index.ts:97`, `openai.ts:102`) | **`VLLM_API_KEY_MEDIUM`** — le build lit ce nom **en premier** (`chat-key.ts:37`) | `POST /v1/chat/completions` @ `.47:5002` | **RESTE-DIRECT** tant que le gate est fermé — cible `local-coding` (étape 2) |
+| 22 | #4 | **RSM po-2024 — embeddings Qdrant** | SDK OpenAI → `http://<lan-ip:embeddings-host>:8004/v1` (`EMBEDDING_API_BASE_URL`) | idem | `qwen3-4b-awq-embedding` (`EMBEDDING_MODEL`) | `EMBEDDING_API_KEY` (len 64) | `POST /v1/embeddings` → **200**, `qwen3-4b-awq-embedding` | **RESTE-DIRECT** (gel 06/09 : pas d'ingress `/v1/embeddings` côté claudish) |
 | 23 | #3 · canal mini | **RSM po-2024 — vLLM mini** | SDK OpenAI → `https://api.mini.text-generation-webui.myia.io/v1` | idem | `zwz-8b` (`VLLM_MINI_MODEL_ID`) | `VLLM_API_KEY_MINI` | `grep VLLM_MINI` dans `.env` | hors surface prod |
 | 24 | #3 · canal fallback cloud | **RSM po-2024 — fallback cloud** | z.ai | idem | `glm-4.7` (`FALLBACK_LLM_MODEL_ID`) | `ZAI_API_KEY` | idem | **RESTE-DIRECT** (cloud) |
 | 25 | #6 | **sk-agent po-2024** | config JSON + appel OpenAI-compat, 3 endpoints | `mcps/internal/servers/sk-agent/sk_agent_config.json` **déployé** (hors repo, 49 KB) | 17 entrées dont **10 locales** : `qwen3.6-35b-a3b`, `qwen3.6-35b-no-thinking`, `omnicoder-9b`, 6 `owui-*` | clés inline **par entrée** — **3 provenances distinctes** (voir 7.3) | `json.load(…)['models']` | **VERS-CLAUDISH** (étape 5) — **2 entrées actuellement cassées**, cf. 7.3 |
@@ -176,8 +176,8 @@ Le **catalogue** annonce désormais les alias (changement depuis le 13/09), mais
 
 | Vantage | `GET /v1/models` | `POST /v1/chat/completions` `model=local-coding` |
 |---|---|---|
-| hub po-2025 `192.168.0.50:3000` | **200**, 23 modèles, `local-coding` + `local-fast` présents | **401** `{"error":{"message":"x-api-key header is required","type":"authentication_error"}}` |
-| relais po-203 `192.168.0.46:3000` | idem | **401** idem |
+| hub po-2025 `<lan-ip:claudish-hub-po-2025>:3000` | **200**, 23 modèles, `local-coding` + `local-fast` présents | **401** `{"error":{"message":"x-api-key header is required","type":"authentication_error"}}` |
+| relais po-203 `<lan-ip:claudish-relay-po-2023>:3000` | idem | **401** idem |
 | edge public `https://models.myia.io` | idem (23 modèles) | **401** idem |
 
 **Contrôles appariés (requêtes identiques, mêmes en-têtes) :**
@@ -187,7 +187,7 @@ Le **catalogue** annonce désormais les alias (changement depuis le 13/09), mais
 - en-tête `x-api-key` (forme Anthropic) sur `/v1/chat/completions` → **401** identique ;
 - route Anthropic `/v1/messages` (`x-api-key` + `anthropic-version`) : `claude-sonnet-4-6` → **200** (rôle servi `deepseek-flash`), `local-coding` → **401** identique.
 
-**Conclusion :** le critère de gate (annoncé **ET** complétion 200 end-to-end via `192.168.0.46:3000`) **n'est pas satisfait**. Une lecture **catalog-only** conclurait « gate ouvert » **à tort** : c'est précisément le piège documenté §3 étape 1, ici mesuré sur les **3 vantages**. Les étapes 2-5 restent **gated**.
+**Conclusion :** le critère de gate (annoncé **ET** complétion 200 end-to-end via `<lan-ip:claudish-relay-po-2023>:3000`) **n'est pas satisfait**. Une lecture **catalog-only** conclurait « gate ouvert » **à tort** : c'est précisément le piège documenté §3 étape 1, ici mesuré sur les **3 vantages**. Les étapes 2-5 restent **gated**.
 
 ### 7.3 Provenance des clés — une clé morte dupliquée que le build ne lit pas
 
@@ -221,8 +221,8 @@ Troisième re-mesure end-to-end du gate (après po-2023 08/09, web1 09/09 et 11/
 
 | # | Sonde | Périmètre | Résultat |
 |---|---|---|---|
-| 1 | `GET http://192.168.0.46:3000/v1/models` | catalogue **local** po-203 (relais) | `local-coding` + `local-fast` **présents** (23 modèles) |
-| 2 | `GET http://192.168.0.50:3000/v1/models` | catalogue **hub** po-2025 (autoritaire) | `local-coding` + `local-fast` **présents** (24 modèles ; `zai-glm-5-3` absent du local → les deux catalogues sont bien des snapshots distincts, les sondes 1 et 2 ne mesurent pas la même chose) |
+| 1 | `GET http://<lan-ip:claudish-relay-po-2023>:3000/v1/models` | catalogue **local** po-203 (relais) | `local-coding` + `local-fast` **présents** (23 modèles) |
+| 2 | `GET http://<lan-ip:claudish-hub-po-2025>:3000/v1/models` | catalogue **hub** po-2025 (autoritaire) | `local-coding` + `local-fast` **présents** (24 modèles ; `zai-glm-5-3` absent du local → les deux catalogues sont bien des snapshots distincts, les sondes 1 et 2 ne mesurent pas la même chose) |
 | 3 | `POST :46:3000/v1/chat/completions` model `qwen3.6-35b-a3b`, header `x-proxy-key` | **contrôle positif** — chaîne complète relais → hub → vLLM + clé cluster | **200**, complétion réelle (0,7 s) |
 | 4 | `POST :46:3000` model `local-coding` — 3 schémas d'auth : `x-proxy-key` / `x-api-key` / `Authorization: Bearer` | résolution end-to-end via le relais (gate vague 1) | **401** `{"error":{"message":"x-api-key header is required","type":"authentication_error"}}` — **identique pour les 3 schémas** |
 | 5 | `POST :50:3000` (hub direct) model `local-coding`, `x-proxy-key` puis `x-api-key` | résolution hub seule, relais exclu | **401** identique |
@@ -230,7 +230,7 @@ Troisième re-mesure end-to-end du gate (après po-2023 08/09, web1 09/09 et 11/
 
 ### 8.2 Lecture
 
-- **Le gate vague 1 reste FERMÉ** : le critère « annoncé **ET** complétion 200 end-to-end via `192.168.0.46:3000` » (§3 étape 1 point 4) échoue sur la seconde moitié.
+- **Le gate vague 1 reste FERMÉ** : le critère « annoncé **ET** complétion 200 end-to-end via `<lan-ip:claudish-relay-po-2023>:3000` » (§3 étape 1 point 4) échoue sur la seconde moitié.
 - **Le blocage a changé de nature.** Au 14/09 (§7.2) : alias absents des catalogues — « pas déployés ». Au 17/09 : alias **annoncés des deux côtés**, mais toute demande sur un alias échoue **avant la résolution** avec une erreur d'auth. Le contrôle positif (sonde 3) prouve que la sonde, le relais, le hub et la clé cluster sont fonctionnels : l'échec est **spécifique aux entrées `local-*`**.
 - **L'erreur est mensongère en première lecture** : « x-api-key header is required » est renvoyé **même quand `x-api-key` est présent** (sondes 4-5). C'est une erreur de forme Anthropic émise par la chaîne de routage, pas un simple header manquant.
 - **Hypothèse de cause (SUPPOSÉ — non vérifiable depuis po-203)** : les entrées de routing `local-*` du hub référencent un fournisseur absent/mal défini dans la config po-2025 (p. ex. `vllm-myia` déployé sur po-203 en étape 1 mais pas défini côté hub), et la résolution retombe sur une chaîne par défaut exigeant une auth Anthropic que la clé cluster ne satisfait pas. À qualifier sur le siège po-2025 (`~/.claudish/config.json` at-rest + logs du conteneur au moment d'une demande `local-coding`).

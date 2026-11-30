@@ -702,6 +702,15 @@ jobs:
         shell: bash
         run: pwsh -File scripts/testing/harness/test-metaaudit-rsm-mount.ps1
 
+      # User request 30/11/2026: the meta-analyst must read the long-duration sources
+      # (PG dashboard journal via census, RSM tool_usage_stats, PG conversation tier,
+      # user-words journals, claudish_traffic with the 05-07Z guard), not only 72 h of live
+      # dashboards. Evaluates the $Prompt here-string extracted from the production AST, so
+      # it also catches a single backtick rendering a TAB inside @"..."@.
+      - name: Run meta-audit long-duration sources harness
+        shell: bash
+        run: pwsh -File scripts/testing/harness/test-metaaudit-long-sources.ps1
+
       # The idle-picker (start-vibe-worker.ps1) fed its payload from the issue
       # title + body alone, so the payload carried no `worktree:` line -- and
       # that line is the ONLY source the driver's resolve_session_cwd() will
@@ -763,6 +772,14 @@ jobs:
       - name: Run guard-bash-composite hook suite (#4243)
         shell: bash
         run: node scripts/hooks/tests/guard-bash-composite.test.js
+
+      # #4934: the guard-agent-isolation suite (14 assertions: the measured
+      # form -- Agent + isolation worktree under a lowercase drive -- denies,
+      # the uppercase positive control, no-isolation and remote pass, fail-open,
+      # env rollback) is pure node spawnSync of the REAL hook, zero npm deps.
+      - name: Run guard-agent-isolation hook suite (#4934)
+        shell: bash
+        run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
       # User mandate 20/10 (systemic amnesia): the user-words-journal suite
       # (capture of typed AND mid-turn human messages, noise forms rejected,

@@ -12,7 +12,6 @@
   - [Installation](#installation)
   - [Configuration](#configuration)
   - [Utilisation](#utilisation)
-    - [QuickFiles](#quickfiles)
     - [JinaNavigator](#jinanavigator)
     - [Jupyter](#jupyter)
     - [SearXNG](#searxng)
@@ -34,7 +33,7 @@ Les serveurs MCP sont organisés en deux catégories principales :
 
 Développés spécifiquement pour ce projet :
 
-- **QuickFiles** (`internal/servers/quickfiles-server/`) - Serveur MCP pour manipuler rapidement plusieurs fichiers
+- **QuickFiles** : retiré (code supprimé, #3423).
 - **Jupyter** (`internal/servers/jupyter-mcp-server/`) - Serveur MCP pour interagir avec les notebooks Jupyter
 - **JinaNavigator** (`internal/servers/jinavigator-server/`) - Serveur MCP pour convertir des pages web en Markdown
 - **GitHub Projects** (`internal/servers/github-projects-mcp/`) - Serveur MCP pour interagir avec GitHub Projects
@@ -96,10 +95,6 @@ Voici un exemple de configuration :
 ```json
 {
   "mcpServers": {
-    "quickfiles": {
-      "command": "node",
-      "args": ["d:/roo-extensions/mcps/internal/servers/quickfiles-server/build/index.js"]
-    },
     "jinavigator": {
       "command": "cmd",
       "args": ["/c", "node D:\\roo-extensions\\mcps\\internal\\servers\\jinavigator-server\\dist\\index.js"]
@@ -111,35 +106,6 @@ Voici un exemple de configuration :
 ## Utilisation
 
 Voici quelques exemples d'utilisation des principaux serveurs MCP :
-
-### QuickFiles
-
-```javascript
-// Lire plusieurs fichiers en une seule requête
-<use_mcp_tool>
-<server_name>quickfiles</server_name>
-<tool_name>read_multiple_files</tool_name>
-<arguments>
-{
-  "paths": ["src/app.js", "src/utils.js"],
-  "show_line_numbers": true
-}
-</arguments>
-</use_mcp_tool>
-
-// Rechercher dans des fichiers
-<use_mcp_tool>
-<server_name>quickfiles</server_name>
-<tool_name>search_in_files</tool_name>
-<arguments>
-{
-  "paths": ["src/"],
-  "pattern": "function\\s+main\\(\\)",
-  "use_regex": true
-}
-</arguments>
-</use_mcp_tool>
-```
 
 ### JinaNavigator
 
@@ -222,7 +188,6 @@ Voici quelques exemples d'utilisation des principaux serveurs MCP :
 mcps/
 ├── internal/                   # MCPs développés en interne
 │   └── servers/
-│       ├── quickfiles-server/  # Serveur MCP pour fichiers multiples
 │       ├── jinavigator-server/ # Serveur MCP pour conversion web
 │       ├── jupyter-mcp-server/ # Serveur MCP pour Jupyter
 │       └── github-projects-mcp/ # Serveur MCP pour GitHub Projects
@@ -244,7 +209,7 @@ mcps/
 
 Les serveurs MCP s'intègrent avec les autres composants du projet Roo Extensions de plusieurs façons :
 
-1. **Avec les modes Roo** : Les modes personnalisés peuvent utiliser les capacités des serveurs MCP pour effectuer des tâches spécifiques. Par exemple, le mode Architect peut utiliser JinaNavigator pour rechercher des informations techniques, tandis que le mode Code peut utiliser QuickFiles pour manipuler efficacement plusieurs fichiers de code.
+1. **Avec les modes Roo** : Les modes personnalisés peuvent utiliser les capacités des serveurs MCP pour effectuer des tâches spécifiques. Par exemple, le mode Architect peut utiliser JinaNavigator pour rechercher des informations techniques.
 
 2. **Avec le système de profils** : Les profils peuvent être configurés pour activer ou désactiver certains serveurs MCP en fonction des besoins spécifiques de l'utilisateur ou du projet.
 

@@ -482,7 +482,7 @@ if ($LASTEXITCODE -eq 0) { $gitCommonDir = $out }
 
             # L'entree cablee n'est PAS re-ajouee ; seule l'autre entree canon manque.
             @($actions | Where-Object { $_ -like 'HOOK-ADDED*' }).Count | Should -Be ($script:ExpectedAdds - 1)
-            @($actions | Where-Object { $_ -like '*guard-bash-composite*' -or $_ -like '*echo-loop-counter*' } | Where-Object { $_ -like 'HOOK-ADDED*' }).Count | Should -Be ($script:ExpectedPreToolUse - 1)
+            @($actions | Where-Object { $_ -like '*guard-bash-composite*' -or $_ -like '*echo-loop-counter*' -or $_ -like '*guard-agent-isolation*' } | Where-Object { $_ -like 'HOOK-ADDED*' }).Count | Should -Be ($script:ExpectedPreToolUse - 1)
             @($live['hooks']['PreToolUse']).Count | Should -Be $script:ExpectedPreToolUse
         }
     }

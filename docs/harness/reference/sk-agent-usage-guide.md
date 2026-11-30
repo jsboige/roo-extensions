@@ -42,7 +42,7 @@ Trois familles, deux réalités réseau :
 |---|---|---|---|---|
 | Medium local | `swift-1.5-27b` (+ no-thinking ; alias dépréciés `qwen3.6-35b-*` jusqu'à ~2026-11-10) | public `api.medium.…myia.io` | OK | **OK** |
 | OWUI proxied | `owui-qwen3.6-35b`, `owui-expert-analyste`, `owui-redacteur-technique` | public `open-webui.myia.io` | OK | **OK** |
-| Hub (claudish) | `glm-5.3`, `glm-5.3-flash`, `frognano-4b` (tout le tier mini) | **LAN** `192.168.0.50:3000` | OK | **MORT par construction** — connect blackhole |
+| Hub (claudish) | `glm-5.3`, `glm-5.3-flash`, `frognano-4b` (tout le tier mini) | **LAN** `<lan-ip:claudish-hub-po-2025>:3000` | OK | **MORT par construction** — connect blackhole |
 
 **23/42 agents du template (55 %) sont câblés au hub LAN** (14 glm-5.3 + 5 glm-5.3-flash + 4 frognano) : morts depuis web1 et po-2027, mesuré 13-14/10 (#4085, web1 + po-2027). Le gel est pire qu'un échec propre : l'appel **ne rend jamais la main**, `wait_for` ne tire pas, et **le spawn entier meurt pour les appels suivants**. Le fix (borne de connect + test du second appel, propriétaire web1, décision ai-01 14/10) rendra l'échec propre en < 10 s — il ne rendra pas le hub joignable. Le routage des sièges hors LAN vers le front public est une question de config séparée, non tranchée.
 

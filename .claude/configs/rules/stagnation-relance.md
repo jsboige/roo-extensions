@@ -1,21 +1,10 @@
 # Stagnation — une situation qui n'avance plus se relance, elle ne s'accepte pas
 
-**Version :** 1.1.0 (règle 6 — un critère « attend le user » vit au registre, jamais dans le corps d'une issue) · **Demandes :** user 2026-11-16 (« ne pas accepter par indécision une situation dégradée ou une issue qui n'avance plus… tâcher à chaque session de cycle d'identifier les points de relâchement qui mériteraient au contraire une relance ») ; user 2026-11-30, ~00:03Z (« C'est ton rôle de faire vivre toutes les issues, escalade au global (tous les workspaces doivent en faire autant) et note le en mémoire. On est en face d'une dérive par inaction là »)
+**Version :** 1.2.0 (amincissement #5039 — demandes user verbatim, mesure fondatrice et articulation déportées) · **Demandes :** user 2026-11-16 et 2026-11-30 (« faire vivre toutes les issues »)
 **Règle globale** — déployée dans `~/.claude/rules/` par
 `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ---
-
-## Pourquoi
-
-Sur tous les workspaces, le même symptôme : une issue dormante reste dormante,
-un arbitrage attendu reste attendu, une situation dégradée dure par habitude.
-Chaque cycle la constate, aucun ne la relance. Le silence n'est jamais une
-décision : c'est la dérive elle-même. Les organes existants couvrent des
-fragments — environnement dégradé, questions user, silence inter-agent,
-mandats à métrique — mais aucun ne charge la lane de **reprendre
-l'initiative** sur ce qui stagne. C'est le trou que cette règle ferme,
-coordinateurs en premier.
 
 ## Les six règles
 
@@ -59,31 +48,13 @@ coordinateurs en premier.
 
 ## Ce qui n'est PAS une relance
 
-- Recopier le message précédent à l'identique (règle 3).
 - Attendre le prochain cycle « pour voir » — c'est le relâchement même.
 - Clore ou marquer `[DONE]` un dossier non résolu pour arrêter de le voir.
-- Re-scanner en surface au lieu de planifier la session deep (règle 4).
-- Laisser dans le corps d'une issue un critère « attend le user » sans entrée
-  au registre (règle 6).
+- Recopier à l'identique, re-scanner en surface, laisser un critère « attend le
+  user » hors registre : ce sont les règles 3, 4 et 6.
 
-**Mesure fondatrice (règle 6, escalade `ai-01:claudish` du 30/11) :** l'Epic
-claudish #641 (synchronisation avec le dépôt amont) demandé par le user le
-21/10, le 24/10, le 27/10 et le 29/11 ; son critère « verdict explicite du
-user », posé le 27/10, n'a **jamais été inscrit au registre** — 34 jours sans
-représentation, pendant que le travail continuait à côté et que l'amont
-prenait 1 376 commits d'avance.
+**Le silence n'est jamais une décision : c'est la dérive elle-même.** Une lane
+qui ne balaye pas reste invisible de l'extérieur.
 
-## Articulation avec les organes existants
-
-| Situation | Organe existant | Ce que cette règle ajoute |
-|---|---|---|
-| Mon environnement est cassé | `degraded-escalation.md` (`[DEGRADED]`/`[REPAIRED]`) | la relance des escalades **d'autres lanes** que je peux débloquer |
-| Question user ouverte | registre per-machine + entrée `ASK-USER` globale | la **relance au-delà de la représentation** (représenter ≠ relancer) |
-| Critère d'issue « attend le user » | registre per-machine, forme fermée | l'**inscription au registre** : hors registre, le critère n'existe pas pour la coordination (règle 6) |
-| Lane voisine silencieuse | anti-silence 2×`[IDLE]` (intercom) | la relance des **dossiers** de la voisine, pas seulement son signal de vie |
-| Métrique dégradée | mandats-résultat (`outcome-mandates.md`) | couvre ce qui n'a **pas** de métrique (issue, arbitrage, dossier) |
-
-**Plafond :** le sweep est l'acte de la lane elle-même — une lane qui ne
-balaye pas reste invisible de l'extérieur. La règle 2 rend le sweep
-obligatoire précisément pour que ce qui stagne ait au moins une trace par
-cycle : relancé, planifié, ou mis en pause.
+**Détail (verbatims, mesure fondatrice Epic claudish #641, articulation avec les organes) :**
+[`global-rules-detail.md`](../../../docs/harness/global-rules-detail.md#stagnation--relance--récit-et-articulation).

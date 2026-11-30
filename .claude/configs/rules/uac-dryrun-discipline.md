@@ -1,7 +1,8 @@
 # UAC & Dry-Run Discipline (Global)
 
+**Version :** 1.1.0 (amincissement #5039)
 **Scope :** toutes les sessions, tous les workspaces, toutes les machines (Claude Code + workers schedulés).
-**Statut :** arbitrage USER direct du 2026-08-27 (incident CoursIA po-2024) — règle ferme. Interprétation floue -> `[ASK]` AVANT de livrer.
+**Statut :** arbitrage USER direct du 2026-08-27 — règle ferme. Interprétation floue -> `[ASK]` AVANT de livrer.
 
 **Pourquoi :** la disponibilité user est limitée (6 machines x 4-8 workspaces). Une fenêtre UAC consommée par un script buggé coûte une demi-journée d'attente. Un script UAC-touching sans dry-run = `[BLOCKED]` avec motif.
 
@@ -17,9 +18,9 @@ PowerShell : `-WhatIf` natif ou équivalent de construction (`New-ScheduledTask`
 
 ### 2a — L'ENVELOPPE fait partie du geste
 
-Ce qui s'exécute en élevé n'est pas le script du dépôt mais **le lanceur que l'agent vient d'écrire** — c'est lui qui porte les erreurs de syntaxe (plus de la moitié des UAC flotte, constat user 2026-10-07).
+Ce qui s'exécute en élevé n'est pas le script du dépôt mais **le lanceur que l'agent vient d'écrire** — c'est lui qui porte les erreurs de syntaxe.
 
-- **Écrire le lanceur pour l'interpréteur qui l'exécutera** — `powershell.exe` 5.1 chez nous (`pwsh` absent de certaines machines) ; un paramètre 7.x tue le script au parse (cas mesuré : `Out-File -Encoding utf8NoBOM` est PS7 seulement ; UTF-8 sans BOM en 5.1 = `[System.IO.File]::WriteAllText($p,$c,(New-Object System.Text.UTF8Encoding($false)))`).
+- **Écrire le lanceur pour l'interpréteur qui l'exécutera** — `powershell.exe` 5.1 chez nous (`pwsh` absent de certaines machines) ; un paramètre 7.x tue le script au parse (p. ex. `Out-File -Encoding utf8NoBOM`).
 - **Lancer la chaîne ENTIÈRE en non-élevé** (lanceur inclus) : le run doit échouer sur **la seule privilège** (`Accès refusé`/`0x80070005`). Échec sur autre chose = bug du geste : corriger et refaire, la fenêtre user n'est pas ouverte. Un `-WhatIf` sur la cible ne dispense pas de ce run.
 
 ## Règle 3 — Verifier avec un instrument qui VOIT le resultat
