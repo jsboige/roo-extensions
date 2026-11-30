@@ -1,7 +1,7 @@
 # user-words-journal — what the user said survives the session
 
 **Script:** [`scripts/hooks/user-words-journal.js`](../../../scripts/hooks/user-words-journal.js)
-**Tests:** [`scripts/hooks/tests/user-words-journal.test.js`](../../../scripts/hooks/tests/user-words-journal.test.js) (22 assertions, run in CI, static job)
+**Tests:** [`scripts/hooks/tests/user-words-journal.test.js`](../../../scripts/hooks/tests/user-words-journal.test.js) (28 assertions, run in CI, static job)
 **Origin:** user, 20/10/2026.
 - « si tu n'as pris aucune note de tout ce que je t'ai dit entre hier et aujourd'hui, c'est comme si je pissais dans un violon car tu auras tout oublié demain »
 - « un resserrage de harnais pour lutter non pas seulement contre l'entropie, mais aussi sur l'amnésie systémique »
@@ -39,6 +39,22 @@ A typed slash command is kept as `/cmd args` only when it has arguments.
 - `user-words-journal.state.json`: byte offset per transcript, plus the last 2000 seen keys used for dedup.
 
 **Cost** (measured on a 33 MB transcript): first scan 0.2 s, incremental scans about 0.1 s. Every hook path exits 0, so it never blocks a turn or a session.
+
+## Compaction counter (#1997 step 2)
+
+`PreCompact` fires once per compaction, so the same hook also appends one line per `PreCompact` to `compactions.jsonl`, next to the journal:
+
+- fields: `{ts, session_id, machine, trigger}` (`trigger` = `auto` or `manual`, as the payload reports it). No transcript content is written.
+- before it, nothing in the repo counted compactions, and reading transcripts by hand is excluded (#1785).
+- the count is written before the capture, in its own `try`: a failed capture does not lose the count, and the reverse.
+- kill-switch: `USER_WORDS_COMPACTION_COUNTER=0`. Test override: `USER_WORDS_COMPACTIONS`.
+- coverage: a seat counts only where the hook is wired on `PreCompact`, and only from its deployment on. A seat without the hook reads as zero, not as "no compaction".
+
+Figure per day and machine, from the memory directory:
+
+```bash
+python -c "import json,collections,sys; c=collections.Counter((d['ts'][:10],d['machine']) for d in map(json.loads,open(sys.argv[1],encoding='utf-8'))); [print(k[0],k[1],v) for k,v in sorted(c.items())]" compactions.jsonl
+```
 
 ## Installation
 
