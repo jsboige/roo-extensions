@@ -181,5 +181,75 @@ try {
 } catch (e) {}
 check("recall is chronological across sessions", ctx3.indexOf("avant-hier") >= 0 && ctx3.indexOf("avant-hier") < ctx3.indexOf("] hier"), ctx3);
 
-console.log(failures ?"\n" + failures + " FAIL" : "\nall green");
+// --- Lecture bornee (defaut mesure le 30/11) -------------------------------
+// Deux transcripts de 289 Mo mesures sur ce siege : un offset en retard
+// (installation neuve, backfill, reecriture) faisait allouer TOUT le delta d'un
+// Buffer.alloc a chaque fin de tour. Le contrat : une passe ne depasse jamais
+// son plafond, et le retard se rattrape sur les passes suivantes, sans perte.
+const d4 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj4-"));
+const t4 = path.join(d4, "big.jsonl");
+const J4 = path.join(d4, "memory", "j.jsonl");
+const S4 = path.join(d4, "memory", "j.state.json");
+const FILL = (i) => L({ type: "assistant", uuid: "f" + i, message: { content: "x".repeat(1000) } });
+let big = L({ type: "user", uuid: "h1", timestamp: now, origin: { kind: "human" }, message: { content: "premier bloc" } });
+for (let i = 0; Buffer.byteLength(big) < 100 * 1024; i++) big += FILL(i);
+big += L({ type: "user", uuid: "h2", timestamp: now, origin: { kind: "human" }, message: { content: "deuxieme bloc" } });
+for (let i = 0; Buffer.byteLength(big) < 200 * 1024; i++) big += FILL(i);
+big += L({ type: "user", uuid: "h3", timestamp: now, origin: { kind: "human" }, message: { content: "troisieme bloc" } });
+fs.writeFileSync(t4, big);
+
+const ENV4 = { USER_WORDS_JOURNAL: J4, USER_WORDS_STATE: S4, USER_WORDS_CAPTURE_MAX_BYTES: "65536", USER_WORDS_MAX_LINE_BYTES: "4096" };
+const run4 = () => run("Stop", { transcript_path: t4 }, ENV4);
+const lines4 = () => {
+  try {
+    return fs
+      .readFileSync(J4, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+  } catch (e) {
+    return [];
+  }
+};
+
+const size4 = fs.statSync(t4).size;
+run4();
+check("plafond d'une passe : seule la 1re ligne humaine est lue", lines4().length === 1 && lines4()[0].text === "premier bloc", JSON.stringify(lines4().map((e) => e.text)));
+const off1 = JSON.parse(fs.readFileSync(S4, "utf8")).offsets[t4];
+check("l'offset avance sans sauter au bout du transcript", off1 > 0 && off1 < size4, "offset=" + off1 + " size=" + size4);
+check("le plafond est respecte a une ligne pres", off1 > 60 * 1024 && off1 <= 65536 + 4096, "offset=" + off1);
+for (let i = 0; i < 6; i++) run4();
+const texts4 = lines4().map((e) => e.text);
+check("les passes suivantes rattrapent le retard, sans perte ni doublon", texts4.join("|") === "premier bloc|deuxieme bloc|troisieme bloc", texts4.join("|"));
+
+// Une seule ligne plus longue que la fenetre de lecture doit etre sautee (jamais
+// tamponnee) sans casser l'alignement : la ligne suivante reste capturee, et
+// l'offset progresse a chaque passe au lieu de rester bloque sur la geante.
+const d5 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj5-"));
+const t5 = path.join(d5, "long.jsonl");
+const J5 = path.join(d5, "memory", "j.jsonl");
+const S5 = path.join(d5, "memory", "j.state.json");
+fs.writeFileSync(
+  t5,
+  L({ type: "user", uuid: "L1", timestamp: now, origin: { kind: "human" }, message: { content: "A".repeat(4096) } }) +
+    L({ type: "user", uuid: "L2", timestamp: now, origin: { kind: "human" }, message: { content: "apres la ligne geante" } })
+);
+const ENV5 = { USER_WORDS_JOURNAL: J5, USER_WORDS_STATE: S5, USER_WORDS_CAPTURE_MAX_BYTES: "512", USER_WORDS_MAX_LINE_BYTES: "256" };
+for (let i = 0; i < 15; i++) run("Stop", { transcript_path: t5 }, ENV5);
+const texts5 = (() => {
+  try {
+    return fs
+      .readFileSync(J5, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l).text);
+  } catch (e) {
+    return [];
+  }
+})();
+check("ligne au-dela du plafond de ligne : ignoree, jamais tamponnee", !texts5.some((t) => /^AAAA/.test(t)), texts5.join("|"));
+check("l'alignement revient apres la ligne geante : la suivante est capturee", texts5.indexOf("apres la ligne geante") >= 0, texts5.join("|"));
+check("progression garantie : l'offset atteint la fin", JSON.parse(fs.readFileSync(S5, "utf8")).offsets[t5] === fs.statSync(t5).size, JSON.stringify(JSON.parse(fs.readFileSync(S5, "utf8")).offsets));
+
+console.log(failures ? "\n" + failures + " FAIL" : "\nall green");
 process.exit(failures ? 1 : 0);

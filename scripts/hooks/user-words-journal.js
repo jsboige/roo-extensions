@@ -22,6 +22,11 @@
 //   - stdin : the hook JSON payload (session_id, transcript_path, cwd, hook_event_name)
 //   - stdout: only on SessionStart, the hookSpecificOutput JSON
 //   - exit 0: ALWAYS — a memory hook must never block a turn or a session.
+//   - bounded: the delta is read in 1 MiB blocks up to CAPTURE_MAX_BYTES per
+//       pass (8 MiB), never in one Buffer the size of the delta. An unfinished
+//       tail is re-read by the next pass — a lagging offset costs progress, not
+//       memory. Override for tests/tuning: USER_WORDS_CAPTURE_MAX_BYTES,
+//       USER_WORDS_MAX_LINE_BYTES.
 //
 // Journal: <dir of transcript_path>/memory/user-words-journal.jsonl — the
 // workspace's own memory directory, one JSON line per human message:
@@ -44,6 +49,24 @@ const RECALL_DAYS = parseFloat(process.env.USER_WORDS_RECALL_DAYS || "7");
 const RECALL_MAX_CHARS = parseInt(process.env.USER_WORDS_RECALL_MAX_CHARS || "8000", 10);
 const ENTRY_MAX_CHARS = 4000;
 const SEEN_KEEP = 2000;
+
+// Bounds one capture pass. A transcript can be hundreds of MB (measured on
+// po-2028, 30/11: two of them at 289 MB) and the state offset can lag a long
+// way behind — fresh install, backfill, or a rewrite that resets the offset to
+// 0. Sizing a single Buffer to that whole delta turned every turn end into a
+// ~289 MB allocation, i.e. the hook could be OOM-killed exactly when it is the
+// only thing preserving the user's words. Now the delta is read in 1 MiB
+// blocks, a pass stops at CAPTURE_MAX_BYTES, and an unfinished tail is simply
+// re-read by the next pass: the cost of a lag is offset progress, not memory.
+const READ_CHUNK_BYTES = 1024 * 1024;
+const CAPTURE_MAX_BYTES = parseInt(process.env.USER_WORDS_CAPTURE_MAX_BYTES || String(8 * 1024 * 1024), 10);
+// A single JSONL line above this is skipped, never buffered (and never retried:
+// the offset moves past it). 4 MiB is orders of magnitude above any typed
+// prompt, and ENTRY_MAX_CHARS truncates an entry to 4000 chars anyway.
+const MAX_LINE_BYTES = parseInt(process.env.USER_WORDS_MAX_LINE_BYTES || String(4 * 1024 * 1024), 10);
+// One pass emits at most this many entries, so a pathological window cannot
+// grow the journal unboundedly; the rest is picked up by the next pass.
+const MAX_ENTRIES_PER_PASS = 500;
 
 function readStdin() {
   try {
@@ -124,58 +147,126 @@ function loadState(file) {
   }
 }
 
-function capture(payload, p) {
+function capture(payload, p, maxBytes) {
   const tp = payload.transcript_path;
-  if (!tp || !p.journal) return;
+  if (!tp || !p.journal) return { more: false, advanced: false };
   let size;
   try {
     size = fs.statSync(tp).size;
   } catch (e) {
-    return;
+    return { more: false, advanced: false };
   }
   const state = loadState(p.state);
   let start = state.offsets[tp] || 0;
   if (start > size) start = 0; // transcript rewritten: rescan, the seen keys dedup
-  if (start === size) return;
+  if (start === size) return { more: false, advanced: false };
 
-  const fd = fs.openSync(tp, "r");
-  const buf = Buffer.alloc(size - start);
-  fs.readSync(fd, buf, 0, buf.length, start);
-  fs.closeSync(fd);
-  // Stop at the last complete line; a half-written line is read next time.
-  const lastNl = buf.lastIndexOf(0x0a);
-  if (lastNl < 0) return;
-  const lines = buf.slice(0, lastNl).toString("utf8").split("\n");
-
+  const budget = Math.max(1, maxBytes || CAPTURE_MAX_BYTES);
+  // A pass never reads more than its budget of *landed* work, plus one
+  // over-long line's worth while looking for the newline that ends it.
+  const windowLimit = budget + MAX_LINE_BYTES;
   const seen = new Set(state.seen);
   const out = [];
-  for (const line of lines) {
-    if (line.indexOf('"human"') < 0) continue; // cheap prefilter
-    let d;
-    try {
-      d = JSON.parse(line);
-    } catch (e) {
-      continue;
+  const consume = (block) => {
+    for (const line of block.split("\n")) {
+      if (line.indexOf('"human"') < 0) continue; // cheap prefilter
+      let d;
+      try {
+        d = JSON.parse(line);
+      } catch (e) {
+        continue;
+      }
+      const h = humanEntry(d);
+      if (!h || !h.key || seen.has(h.key)) continue;
+      const text = normalize(h.text);
+      seen.add(h.key);
+      if (!text) continue;
+      out.push(
+        JSON.stringify({
+          ts: h.ts || new Date().toISOString(),
+          session_id: payload.session_id || d.sessionId || "",
+          key: h.key,
+          text: text.length > ENTRY_MAX_CHARS ? text.slice(0, ENTRY_MAX_CHARS) + " […]" : text,
+        })
+      );
     }
-    const h = humanEntry(d);
-    if (!h || !h.key || seen.has(h.key)) continue;
-    const text = normalize(h.text);
-    seen.add(h.key);
-    if (!text) continue;
-    out.push(
-      JSON.stringify({
-        ts: h.ts || new Date().toISOString(),
-        session_id: payload.session_id || d.sessionId || "",
-        key: h.key,
-        text: text.length > ENTRY_MAX_CHARS ? text.slice(0, ENTRY_MAX_CHARS) + " […]" : text,
-      })
-    );
+  };
+
+  let pos = start;
+  let landed = start; // absolute offset just after the last complete line seen
+  let pending = []; // bytes of the line being assembled (< MAX_LINE_BYTES)
+  let pendingBytes = 0;
+  let discarding = false; // inside an over-long line: skip to its newline, never buffer it
+  let fd;
+  try {
+    fd = fs.openSync(tp, "r");
+  } catch (e) {
+    return { more: false, advanced: false };
   }
-  fs.mkdirSync(path.dirname(p.journal), { recursive: true });
-  if (out.length) fs.appendFileSync(p.journal, out.join("\n") + "\n", "utf8");
-  state.offsets[tp] = start + lastNl + 1;
-  const keep = Array.from(seen).slice(-SEEN_KEEP);
-  fs.writeFileSync(p.state, JSON.stringify({ offsets: state.offsets, seen: keep }), "utf8");
+  try {
+    while (pos < size && landed - start < budget && pos - start < windowLimit && out.length < MAX_ENTRIES_PER_PASS) {
+      const want = Math.min(READ_CHUNK_BYTES, size - pos, windowLimit - (pos - start));
+      if (want <= 0) break;
+      const buf = Buffer.allocUnsafe(want);
+      const got = fs.readSync(fd, buf, 0, want, pos);
+      if (got <= 0) break;
+      pos += got;
+      const data = buf.subarray(0, got);
+      const nl = data.lastIndexOf(0x0a);
+      if (nl < 0) {
+        // No complete line yet: keep the bytes, unless the line is over-long.
+        if (!discarding) {
+          pending.push(Buffer.from(data));
+          pendingBytes += got;
+          if (pendingBytes > MAX_LINE_BYTES) {
+            pending = [];
+            pendingBytes = 0;
+            discarding = true;
+          }
+        }
+        continue;
+      }
+      if (discarding) {
+        // Leave the over-long line behind us; the tail after its newline is the
+        // start of the next one.
+        pending = [Buffer.from(data.subarray(nl + 1))];
+        pendingBytes = pending[0].length;
+        discarding = false;
+      } else {
+        // Stop at the last complete line; a half-written line is read next time.
+        const head = Buffer.concat(pending.concat([data.subarray(0, nl)]));
+        pending = [Buffer.from(data.subarray(nl + 1))];
+        pendingBytes = pending[0].length;
+        consume(head.toString("utf8"));
+      }
+      landed = pos - pendingBytes;
+    }
+  } catch (e) {
+    /* a read error leaves the offset at the last line we know is complete */
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch (e) {
+      /* nothing to do */
+    }
+  }
+
+  // No complete line inside the whole read window means one line is longer than
+  // the window: skip the bytes we read so the next pass starts further in. The
+  // fragment is not parseable JSON, and line alignment returns at its newline.
+  // A short partial line at EOF is NOT this case — it is left untouched for the
+  // next pass, exactly like the half-written line the journal always tolerated.
+  if (landed === start && pos - start >= windowLimit) landed = pos;
+
+  if (landed > start) {
+    fs.mkdirSync(path.dirname(p.journal), { recursive: true });
+    if (out.length) fs.appendFileSync(p.journal, out.join("\n") + "\n", "utf8");
+    state.offsets[tp] = landed;
+    const keep = Array.from(seen).slice(-SEEN_KEEP);
+    fs.writeFileSync(p.state, JSON.stringify({ offsets: state.offsets, seen: keep }), "utf8");
+  }
+  // `more` means bytes remain after this pass: the caller may loop (backfill).
+  return { more: landed < size, advanced: landed > start };
 }
 
 function recall(payload, p) {
@@ -227,6 +318,14 @@ function recall(payload, p) {
 // One-shot at install time: `node user-words-journal.js --backfill <projectDir> [days]`
 // captures every transcript of that project directory touched in the last
 // `days` (default RECALL_DAYS), so the first recall is not empty.
+//
+// Backfill walks the same bounded capture() as the hooks, only with a larger
+// per-pass budget: the first install faces transcripts whose offset is 0, and
+// a single 289 MB allocation per transcript is exactly the defect this bounds.
+// It loops until a transcript stops making progress, so coverage stays complete.
+const BACKFILL_MAX_BYTES = 64 * 1024 * 1024;
+const BACKFILL_MAX_PASSES = 200; // hard stop: ~12,8 Go d'entree par transcript
+
 function backfill(projectDir, days) {
   const cutoff = Date.now() - days * 86400000;
   let n = 0;
@@ -234,7 +333,12 @@ function backfill(projectDir, days) {
     if (!f.endsWith(".jsonl")) continue;
     const tp = path.join(projectDir, f);
     if (fs.statSync(tp).mtimeMs < cutoff) continue;
-    capture({ transcript_path: tp, session_id: f.replace(/\.jsonl$/, "") }, paths({ transcript_path: tp }));
+    const payload = { transcript_path: tp, session_id: f.replace(/\.jsonl$/, "") };
+    const p = paths({ transcript_path: tp });
+    for (let pass = 0; pass < BACKFILL_MAX_PASSES; pass++) {
+      const r = capture(payload, p, BACKFILL_MAX_BYTES);
+      if (!r.more || !r.advanced) break;
+    }
     n += 1;
   }
   process.stdout.write("backfilled " + n + " transcript(s) into " + paths({ transcript_path: path.join(projectDir, "x") }).journal + "\n");
