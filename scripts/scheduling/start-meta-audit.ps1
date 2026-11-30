@@ -214,6 +214,21 @@ AVANT d'ouvrir la moindre conversation de tache, lis ce que la flotte s'est dit 
 
 Releve : [ERROR]/[BLOCKED]/[ASK] sans reponse, [TASK] sans [CLAIMED]/[DONE], incidents cites sans issue, interventions du user. Ces pistes decident quelles conversations tu ouvres aux etapes 1-2.
 
+### 0bis. Sources longue duree : les tendances que 72 h ne montrent pas (demande user 30/11)
+
+Les etapes 0 et 1 voient 72 h. Les sources ci-dessous gardent l'historique : lis-les sur 30 jours ($((Get-Date).AddDays(-30).ToString('yyyy-MM-dd')) -> $Today) pour les recurrences, les delais de reponse et les taux d'erreur qui montent.
+
+1. **Journal permanent des dashboards (PostgreSQL)** : roosync_dashboard(action: "census", type: "global", tags: ["ERROR","BLOCKED","DEGRADED","ASK","ASK-USER","FRICTION"], since: "$((Get-Date).AddDays(-30).ToString('yyyy-MM-dd'))T00:00:00Z", leadingTokens: true, format: "json"), puis les dashboards machine et 10 dashboards workspace au plus (cles via roosync_dashboard(action: "list")).
+   - Passe TOUJOURS ``type`` : sans lui, le census balaie les ~95 dashboards et peut expirer.
+   - La sortie est volumineuse (300 Ko pour 7 jours de 3 tags sur global). Le harnais l'ecrit dans un fichier : agrege-la avec python, jamais par une lecture entiere. Deux pieges : le texte porte des caracteres de controle bruts (``json.loads(..., strict=False)``) et une ligne de chrono suit le JSON (``json.JSONDecoder(strict=False).raw_decode(texte)``).
+   - ``success: true`` et ``pgCensusWindow: "complete"`` : ce journal remplace la lecture des fichiers d'archive bruts de la categorie 8. ``success: false`` : PG n'a pas repondu, retombe sur la categorie 8.
+2. **Usage des outils RSM** : roosync_indexing(action: "tool_usage_stats", start_date: "$((Get-Date).AddDays(-30).ToString('yyyy-MM-dd'))"). Les erreurs y sont classees par l'instrument : contrat d'appel, panne de l'outil, transport ou hote (#4985). Le premier appel peut durer ~10 min (rescan) : au timeout client, le serveur continue et ecrit son cache. Attends 5 min et relance UNE fois.
+3. **Conversations de la flotte (tier PG)** : conversation_browser(action: "list", includeArchives: true, limit: 100, sortBy: "lastActivity", sortOrder: "desc"). Releve les volumes par machine et workspace et les plus grosses sessions (categorie 3, explosions de contexte).
+4. **Paroles du user** (journal ``user-words``) : sur cette machine, ``~/.claude/projects/*/memory/user-words-journal.jsonl``, une ligne par message humain et un fichier par workspace. C'est la categorie 1 : les corrections, et surtout une meme consigne donnee 2 fois ou plus, qui signe un oubli du harnais. PRIVE : aucun verbatim dans une issue ni sur un dashboard. Paraphrase, date, nomme le workspace.
+5. **Trafic claudish** : claudish_traffic(bucket_minutes: 60, since: "24h") ne lit que le journal docker du conteneur local. Ce journal tourne souvent : lis la ligne "Observed log span" avant de conclure. L'historique long (captures et archives 7z) vit sur l'hote du hub : AUCUNE lecture lourde hors du creux 05-07Z. Appuie-toi sur les etudes datees de la lane claudish, ou demande-lui la serie sur son dashboard.
+
+Chaque constat tire de ces sources cite sa fenetre, son instrument et son compte, jamais une estimation.
+
 ### 1. Conversations de la flotte, guidees par l'etape 0
 
 - conversation_browser(action: "list", includeArchives: true, waitForArchives: true, limit: 30, sortBy: "lastActivity", sortOrder: "desc") : taches de TOUTES les machines (archives partagees), Claude et Zoo/Roo ; filtrer par machineId si une piste de l'etape 0 designe une machine.
