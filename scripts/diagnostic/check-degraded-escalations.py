@@ -4320,7 +4320,10 @@ def _restore_moved_lock(tomb, path):
     """Remet en place un verrou frais deplace par erreur ; rend True si remis.
 
     `os.link` echoue si `path` existe : la remise n'ecrase jamais un verrou
-    pose entre-temps par une troisieme passe. Si elle echoue, le verrou
+    pose entre-temps par une troisieme passe. Sans lien dur, la copie est
+    recreee par creation exclusive (O_CREAT | O_EXCL), qui echoue de meme si
+    la place est prise : aucune branche ne remplace un verrou existant
+    (revues po-2023 et web1 de #5036). Si la remise echoue, le verrou
     deplace est retire (son porteur ne le retrouvera pas, sa liberation par
     jeton n'effacera rien d'autre) et l'appelant le signale.
     """
@@ -4331,19 +4334,38 @@ def _restore_moved_lock(tomb, path):
     except FileExistsError:
         restored = False
     except (OSError, AttributeError, NotImplementedError):
-        # Systeme de fichiers sans lien dur : remise par os.replace, seulement
-        # si la place est encore libre (fenetre residuelle de quelques us).
-        if not path.exists():
-            try:
-                os.replace(str(tomb), str(path))
-                return True
-            except OSError:
-                restored = False
+        restored = _recreate_lock_exclusively(tomb, path)
     try:
         tomb.unlink()
     except OSError:
         pass
     return restored
+
+
+def _recreate_lock_exclusively(tomb, path):
+    """Recopie `tomb` vers `path` seulement si `path` n'existe pas ; rend True si fait."""
+    try:
+        data = tomb.read_bytes()
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except OSError:
+        return False
+    written = False
+    try:
+        os.write(fd, data)
+        written = True
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if not written:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    return written
 
 
 def release_seat_lock(path, token, *, attempts=5, delay_s=0.2,

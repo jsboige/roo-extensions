@@ -221,6 +221,65 @@ class SeatLockHelpers(unittest.TestCase):
         self.assertEqual(data["token"], "third-C")
         self.assertEqual(self.leftovers(), [])
 
+    # Revues po-2023 et web1 de #5036 : la branche SANS lien dur remplacait
+    # par os.replace un verrou pose entre le test d'existence et le deplacement.
+
+    def test_steal_race_without_hard_links_restores_by_exclusive_create(self):
+        self.write_stale()
+
+        def link(src, dst):
+            raise OSError("hard links not supported")
+        with mock.patch.object(cde.os, "replace", self.racing_replace()), \
+                mock.patch.object(cde.os, "link", link):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=10, now_epoch=10000.0)
+        self.assertIsNone(token)
+        self.assertEqual(status["steal_race"], "restored")
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "fresh-A")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_steal_race_without_hard_links_never_overwrites_a_third_pass(self):
+        # C arrive apres l'echec du lien dur, juste avant l'ecriture de la
+        # remise (os.replace dans l'ancien code, os.open exclusif dans le
+        # nouveau) : la remise ne doit pas ecraser son verrou (lost).
+        self.write_stale()
+        lock = str(self.path())
+        state = {"link_failed": False, "c_written": False}
+        racing = self.racing_replace()
+        real_open = os.open
+
+        def third_pass_arrives():
+            if state["link_failed"] and not state["c_written"]:
+                state["c_written"] = True
+                Path(lock).write_text(self.fresh_payload("third-C"),
+                                      encoding="utf-8")
+
+        def link(src, dst):
+            state["link_failed"] = True
+            raise OSError("hard links not supported")
+
+        def replace(src, dst):
+            if str(dst) == lock:
+                third_pass_arrives()
+            return racing(src, dst)
+
+        def open_(file, flags, *args, **kwargs):
+            if str(file) == lock:
+                third_pass_arrives()
+            return real_open(file, flags, *args, **kwargs)
+        with mock.patch.object(cde.os, "replace", replace), \
+                mock.patch.object(cde.os, "link", link), \
+                mock.patch.object(cde.os, "open", open_):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=10, now_epoch=10000.0)
+        self.assertIsNone(token)
+        self.assertEqual(status["steal_race"], "lost")
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "third-C",
+                         "la branche sans lien dur a ecrase le verrou de C")
+        self.assertEqual(self.leftovers(), [])
+
     # --- Suivi #5021, reserve 2 : la liberation ne se tait plus -----------
 
     def flaky_unlink(self, failures):
