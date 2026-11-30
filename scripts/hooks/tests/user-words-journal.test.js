@@ -93,6 +93,34 @@ j = journal();
 check("PreCompact captures the completed line", j.some((e) => e.text === "plus tard"));
 check("an already seen uuid is not duplicated", j.filter((e) => e.text === "Go pour tes recos").length === 1);
 
+// --- Compteur de compactions (#1997 etape 2) ------------------------------
+const COMPACTIONS = path.join(DIR, "memory", "compactions.jsonl");
+function compactions(file) {
+  try {
+    return fs.readFileSync(file || COMPACTIONS, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch (e) {
+    return [];
+  }
+}
+let c = compactions();
+check("PreCompact counts one compaction next to the journal, Stop counts none", c.length === 1, "got " + c.length);
+check(
+  "the count line carries session, machine and trigger, never transcript text",
+  c.length === 1 && c[0].session_id === "s1" && c[0].machine === os.hostname().toLowerCase() &&
+    c[0].trigger === "" && !Number.isNaN(Date.parse(c[0].ts)) && Object.keys(c[0]).sort().join() === "machine,session_id,trigger,ts",
+  JSON.stringify(c[0])
+);
+run("PreCompact", { trigger: "auto" }, { USER_WORDS_JOURNAL: JOURNAL, USER_WORDS_STATE: STATE });
+c = compactions();
+check("each PreCompact adds one line, with its trigger", c.length === 2 && c[1].trigger === "auto", JSON.stringify(c));
+fs.appendFileSync(TRANSCRIPT, L({ type: "user", uuid: "u10", timestamp: now, origin: { kind: "human" }, message: { content: "apres le compteur coupe" } }));
+r = run("PreCompact", null, { USER_WORDS_JOURNAL: JOURNAL, USER_WORDS_STATE: STATE, USER_WORDS_COMPACTION_COUNTER: "0" });
+check("kill-switch USER_WORDS_COMPACTION_COUNTER=0 writes no count", compactions().length === 2, "got " + compactions().length);
+check("kill-switch leaves the capture running", journal().some((e) => e.text === "apres le compteur coupe"));
+const C2 = path.join(DIR, "c2", "compactions.jsonl");
+r = run("PreCompact", { transcript_path: path.join(DIR, "absent.jsonl") }, { USER_WORDS_JOURNAL: JOURNAL, USER_WORDS_STATE: STATE, USER_WORDS_COMPACTIONS: C2 });
+check("a capture that cannot read its transcript still counts, exit 0", r.code === 0 && compactions(C2).length === 1, "exit=" + r.code + " got " + compactions(C2).length);
+
 // --- Recall ---------------------------------------------------------------
 fs.appendFileSync(JOURNAL, JSON.stringify({ ts: old, session_id: "s0", key: "old", text: "vieille consigne" }) + "\n");
 r = run("SessionStart", { source: "compact" }, { USER_WORDS_JOURNAL: JOURNAL, USER_WORDS_STATE: STATE });

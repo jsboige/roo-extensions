@@ -29,8 +29,15 @@
 // State (byte offset per transcript, seen keys): user-words-journal.state.json
 // next to it. Overrides for tests: USER_WORDS_JOURNAL, USER_WORDS_STATE.
 // The journal stays in the user profile, like the transcripts it copies.
+//
+// Compaction counter (#1997 step 2): PreCompact fires once per compaction, so
+// each PreCompact also appends one line to compactions.jsonl next to the
+// journal: {"ts","session_id","machine","trigger"} — no transcript content.
+// Before it, no instrument in the repo counted compactions. Kill-switch:
+// USER_WORDS_COMPACTION_COUNTER=0. Override for tests: USER_WORDS_COMPACTIONS.
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const RECALL_DAYS = parseFloat(process.env.USER_WORDS_RECALL_DAYS || "7");
@@ -50,7 +57,25 @@ function paths(payload) {
   const base = payload.transcript_path ? path.join(path.dirname(payload.transcript_path), "memory") : null;
   const journal = process.env.USER_WORDS_JOURNAL || (base && path.join(base, "user-words-journal.jsonl"));
   const state = process.env.USER_WORDS_STATE || (journal && journal.replace(/\.jsonl$/, "") + ".state.json");
-  return { journal, state };
+  const compactions = process.env.USER_WORDS_COMPACTIONS || (journal && path.join(path.dirname(journal), "compactions.jsonl"));
+  return { journal, state, compactions };
+}
+
+// One line per PreCompact. Written before the capture, in its own try: a
+// failed capture must not lose the count, and the reverse.
+function countCompaction(payload, p) {
+  if (process.env.USER_WORDS_COMPACTION_COUNTER === "0" || !p.compactions) return;
+  fs.mkdirSync(path.dirname(p.compactions), { recursive: true });
+  fs.appendFileSync(
+    p.compactions,
+    JSON.stringify({
+      ts: new Date().toISOString(),
+      session_id: payload.session_id || "",
+      machine: os.hostname().toLowerCase(),
+      trigger: payload.trigger || "",
+    }) + "\n",
+    "utf8"
+  );
 }
 
 function textOf(content) {
@@ -232,6 +257,13 @@ function main() {
   }
   const p = paths(payload);
   const ev = payload.hook_event_name;
+  if (ev === "PreCompact") {
+    try {
+      countCompaction(payload, p);
+    } catch (e) {
+      /* exit 0 whatever happens */
+    }
+  }
   try {
     if (ev === "SessionStart") recall(payload, p);
     else if (ev === "Stop" || ev === "PreCompact" || ev === "SessionEnd") capture(payload, p);
