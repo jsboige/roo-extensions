@@ -1223,6 +1223,11 @@ function Get-TargetSkipMessage {
     if ($Reason -eq 'pool-query-failed') {
         return "No actionable target issue (pool-query-failed: copilot-target pool query did not succeed); skipping Copilot call to avoid idle premium burn"
     }
+    # #4847 : the pinned path (-IssueNumber N) fails closed the same way when
+    # the issue read does not prove the target — a distinct, greppable reason.
+    if ($Reason -eq 'pinned-issue-unreadable') {
+        return "No actionable target issue (pinned-issue-unreadable: the configured issue could not be read or proved actionable); skipping Copilot call to avoid idle premium burn"
+    }
     # #4806 fix 1: a delivered grain is never paid twice — distinct, greppable reasons.
     if ($Reason -like 'already-delivered:*') {
         $detail = $Reason.Substring('already-delivered:'.Length)
@@ -1273,20 +1278,22 @@ function Get-TargetIssue {
                 }
             }
 
-            return @{
-                number = [int]$PreferredIssueNumber
-                title = 'Configured scheduler seed issue'
-                url = ''
-                updatedAt = ''
-            }
+            # #4847 : the read did NOT prove the target. Get-IssueDetail returns
+            # Ok=$false for EVERY failure mode of the read — 404, 403, a
+            # network error, an empty output, and even a number that
+            # designates a PULL REQUEST — and the actionability gate of
+            # 59c91bb9 cannot be applied to an issue nobody read. The
+            # fabricated target that used to stand here drove a PREMIUM
+            # Copilot call (and re-checked the same grain number) on an
+            # unverified issue. The POOL path is already fail-closed on the
+            # very same failure (pool-query-failed); the pinned path must be
+            # too, with a reason of its own so the log says why.
+            $script:TargetSkipReason = 'pinned-issue-unreadable'
+            return $null
         } catch {
-            # Fall back to the configured issue number when GitHub query is unavailable.
-            return @{
-                number = [int]$PreferredIssueNumber
-                title = 'Configured scheduler seed issue'
-                url = ''
-                updatedAt = ''
-            }
+            # Same verdict as an unreadable read: no proven target, no paid call.
+            $script:TargetSkipReason = 'pinned-issue-unreadable'
+            return $null
         }
     }
 

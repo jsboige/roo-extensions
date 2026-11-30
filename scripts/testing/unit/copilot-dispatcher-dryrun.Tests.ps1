@@ -175,12 +175,31 @@ exit 0
 '@
             [System.IO.File]::WriteAllText((Join-Path $bin 'copilot.ps1'), $copilotFake, $script:utf8Bom)
 
+            # The fake answers the REST DETAIL leg the pinned path reads
+            # (lot 7a, #4150): `gh api repos/<owner>/<repo>/issues/<n>`. The
+            # shape is the one the module's --jq projects -- number/title/body/
+            # state/url/updatedAt/labels/assignees/is_pr -- because the module
+            # parses the PROJECTED object, not the raw REST payload. The
+            # optional quote in the pattern covers both engines: the module
+            # embeds explicit quotes in the URL argument on PowerShell
+            # Desktop and leaves it bare on Core. The LIST leg
+            # (`repos/<owner>/<repo>/issues?state=...`), the comments leg and
+            # every other endpoint keep answering '[]' -- only a DETAIL URL
+            # (digits right after /issues/) is an issue read.
             $ghFake = @'
 if ($env:COPILOT_FAKE_INVOCATION_LOG) {
     Add-Content -Path $env:COPILOT_FAKE_INVOCATION_LOG -Value ('gh :: ' + (@($args) -join ' '))
 }
 if (@($args) -contains 'view') {
     '{"number":4242,"title":"Fix export widget parsing in build module","state":"OPEN","url":"https://example.invalid/issue/4242","labels":[]}'
+    exit 0
+}
+$detail = $false
+foreach ($a in @($args)) {
+    if ("$a" -match '^"?repos/[\w.-]+/[\w.-]+/issues/\d+"?$') { $detail = $true; break }
+}
+if ($detail) {
+    '{"number":4242,"title":"Fix export widget parsing in build module","body":"Harness fixture body.","state":"OPEN","url":"https://example.invalid/issue/4242","updatedAt":"2026-01-01T00:00:00Z","labels":[{"name":"copilot-target"}],"assignees":[],"is_pr":false}'
     exit 0
 }
 '[]'

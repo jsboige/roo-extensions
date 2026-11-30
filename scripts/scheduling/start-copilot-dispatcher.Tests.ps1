@@ -522,3 +522,97 @@ Describe 'start-copilot-dispatcher.ps1 — 28/11 billed-link park (wiring: parke
         $mutant | Should -Not -Match '\$linkVerdict = Get-LinkGuardVerdict'
     }
 }
+
+
+Describe 'start-copilot-dispatcher.ps1 — #4847 : the pinned -IssueNumber path fails closed when the read does not prove the target' {
+    # The pinned path used to FABRICATE a target ('Configured scheduler seed
+    # issue') whenever the issue read failed: Get-IssueDetail returns Ok=$false
+    # for a 404, a 403, a network failure, an empty output — and for a number
+    # that designates a PULL REQUEST. The actionability gate of 59c91bb9 (the
+    # commit whose stated purpose is "skip gh copilot -p when no actionable
+    # issue, avoiding premium burn") could not be applied to an issue nobody
+    # read, and the fabricated target still drove a PREMIUM Copilot call (and
+    # re-checked the very same grain number). The POOL path is fail-closed on
+    # the same failure (pool-query-failed); the pinned path must be too.
+    BeforeAll {
+        foreach ($fn in 'Test-IsActionableIssue', 'Get-TargetSkipMessage', 'Get-TargetIssue') {
+            $m = [regex]::Match($script:src, "(?s)(function $fn \{.*?\r?\n\})")
+            if (-not $m.Success) { throw "$fn not found in start-copilot-dispatcher.ps1" }
+            Invoke-Expression $m.Groups[1].Value
+        }
+        # The REST leg is stubbed at the module boundary: the pinned path makes
+        # exactly one call, and the verdict turns on that call's Ok flag.
+        function Get-IssueDetail {
+            param([string]$Repo, [int]$Number)
+            if ($global:PinnedDetailThrow) { throw 'stub: gh api threw' }
+            $global:PinnedDetail
+        }
+    }
+
+    BeforeEach {
+        $script:TargetSkipReason = $null
+        $global:PinnedDetail = $null
+        $global:PinnedDetailThrow = $false
+    }
+
+    It 'an unreadable pinned issue yields NO target (fail-closed, zero premium)' {
+        $global:PinnedDetail = @{ Ok = $false; Item = $null; Error = 'issue #42: sortie vide' }
+        Get-TargetIssue -RepositoryRoot 'x' -PreferredIssueNumber 42 -RepoSlug 'o/r' | Should -BeNullOrEmpty
+    }
+
+    It 'the skip reason is distinct and greppable (the log says why)' {
+        $global:PinnedDetail = @{ Ok = $false; Item = $null; Error = 'issue #42: sortie vide' }
+        $null = Get-TargetIssue -RepositoryRoot 'x' -PreferredIssueNumber 42 -RepoSlug 'o/r'
+        $script:TargetSkipReason | Should -Be 'pinned-issue-unreadable'
+        $msg = Get-TargetSkipMessage -Reason $script:TargetSkipReason
+        $msg | Should -Match 'pinned-issue-unreadable'
+        $msg | Should -Match 'avoid idle premium burn'
+        # distinct from every pool reason
+        $msg | Should -Not -Match 'pool-empty|pool-query-failed|none-actionable'
+    }
+
+    It 'a read that THROWS fails closed as well (no fabricated target either)' {
+        $global:PinnedDetailThrow = $true
+        Get-TargetIssue -RepositoryRoot 'x' -PreferredIssueNumber 42 -RepoSlug 'o/r' | Should -BeNullOrEmpty
+        $script:TargetSkipReason | Should -Be 'pinned-issue-unreadable'
+    }
+
+    It 'a pinned issue that reads AND is actionable still yields its target (no over-blocking)' {
+        $global:PinnedDetail = @{ Ok = $true; Item = @{ number = 42; title = 'T fix wording'; state = 'OPEN'; url = 'https://example.invalid/42'; labels = @() }; Error = $null }
+        $t = Get-TargetIssue -RepositoryRoot 'x' -PreferredIssueNumber 42 -RepoSlug 'o/r'
+        $t | Should -Not -BeNullOrEmpty
+        $t.number | Should -Be 42
+        $t.title | Should -Match 'T fix wording'
+    }
+
+    It 'a pinned issue that reads but is NOT actionable yields no target (the pre-existing gate stays on)' {
+        $global:PinnedDetail = @{ Ok = $true; Item = @{ number = 42; title = 'heartbeat listener'; state = 'OPEN'; url = 'https://example.invalid/42'; labels = @() }; Error = $null }
+        Get-TargetIssue -RepositoryRoot 'x' -PreferredIssueNumber 42 -RepoSlug 'o/r' | Should -BeNullOrEmpty
+    }
+
+    It 'the skip is wired to zero premium (the call site treats a null target as idle, no paid call)' {
+        $script:src | Should -Match 'Write-Log \(Get-TargetSkipMessage -Reason \$script:TargetSkipReason\)'
+        $script:src | Should -Match '(?s)Get-TargetSkipMessage -Reason.*?\$status = ''idle''.*?premiumRequests = 0\.0'
+    }
+
+    It 'no fabricated seed target survives in the shipped source' {
+        $script:src | Should -Not -Match 'Configured scheduler seed issue'
+    }
+
+    It 'negative control: with the pre-fix fabrication put back, the pinned path returns a target — the test discriminates' {
+        # The mutant: the OLD fabrication is re-inserted into a COPY of the
+        # shipped source and the function is re-extracted from that copy. If
+        # the mutant returns a target where the shipped source returns none,
+        # the behavioural test above measures the fix and not a tautology.
+        $mutant = $script:src -replace '(?s)# #4847 : the read did NOT prove the target.*?return \$null', 'return @{ number = [int]$$PreferredIssueNumber; title = ''Configured scheduler seed issue''; url = ''''; updatedAt = '''' }'
+        if ($mutant -eq $script:src) { throw 'negative control is vacuous: the mutation did not apply (the fail-closed block is absent)' }
+        $m = [regex]::Match($mutant, '(?s)(function Get-TargetIssue \{.*?\r?\n\})')
+        if (-not $m.Success) { throw 'mutant: Get-TargetIssue not found' }
+        $mutantFn = $m.Groups[1].Value -replace 'function Get-TargetIssue \{', 'function Get-TargetIssueMutant {'
+        Invoke-Expression $mutantFn
+        $global:PinnedDetail = @{ Ok = $false; Item = $null; Error = 'issue #42: sortie vide' }
+        $t = Get-TargetIssueMutant -RepositoryRoot 'x' -PreferredIssueNumber 42 -RepoSlug 'o/r'
+        $t | Should -Not -BeNullOrEmpty
+        $t.title | Should -Be 'Configured scheduler seed issue'
+    }
+}
