@@ -182,6 +182,33 @@ function New-SearxngTakeoverConfig {
     return $Config
 }
 
+# --- New-RooStateManagerTakeoverConfig ----------------------------------------
+#
+# roo-state-manager has been managed since the first deploy, but only its
+# launcher triple (command/args/cwd) belongs to the repo. A seat can carry its
+# own fields on the live entry — env (measured myia-ai-01 30/11: 8 keys),
+# alwaysAllow, type, timeout — and the blind assignment dropped them on every
+# deploy (#4149). Same takeover rule as searxng: every live field except the
+# launcher triple is copied verbatim. No default env: a seat without a live
+# entry gets the launcher alone, as before.
+
+function New-RooStateManagerTakeoverConfig {
+    param(
+        [string]$EntryPath,
+        [string]$Cwd,
+        $ExistingEntry    # live entry (dictionary or PSCustomObject), or $null
+    )
+    $Config = @{ command = 'node'; args = @($EntryPath); cwd = $Cwd }
+    if ($null -ne $ExistingEntry) {
+        foreach ($Entry in Get-JsonMapEntries -Map $ExistingEntry) {
+            if ($Entry.Name -notin 'command', 'args', 'cwd') {
+                $Config[$Entry.Name] = $Entry.Value
+            }
+        }
+    }
+    return $Config
+}
+
 # --- Resolve-DeployRepoRoot ---------------------------------------------------
 #
 # A linked worktree is a place of work, not a deployment target. The deploy

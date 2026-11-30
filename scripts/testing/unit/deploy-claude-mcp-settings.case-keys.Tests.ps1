@@ -84,6 +84,13 @@ BeforeAll {
             '    "D:/plain": { "allowedTools": [] }'
             '  },'
             '  "mcpServers": {'
+            '    "roo-state-manager": {'
+            '      "command": "node",'
+            '      "args": ["C:/stale/mcp-wrapper.cjs"],'
+            '      "cwd": "C:/stale/",'
+            '      "env": { "ROO_FLEET_ROSTER": "seat-a,seat-b", "QDRANT_URL": "http://seat-only" },'
+            '      "alwaysAllow": ["conversation_browser"]'
+            '    },'
             '    "sk-agent": { "command": "node", "args": ["sk.js"] },'
             '    "jupyter-papermill": { "command": "python", "args": ["-m", "papermill_mcp.main"], "env": { "PAPERMILL_HOME": "D:/pm" } },'
             '    "searxng": {'
@@ -257,6 +264,17 @@ Describe 'deploy-claude-mcp-settings: project keys casse-variantes (#4149)' {
         $servers['searxng']['args'][0] | Should -Be $bins['searxng']
         $servers['searxng']['env']['SEARXNG_URL'] | Should -Be 'https://seat.local/'
         (@($servers['searxng']['alwaysAllow']) -join ',') | Should -Be 'searxng_web_search'
+
+        # roo-state-manager : meme regle — le triplet launcher est remplace,
+        # l'env et l'alwaysAllow du siege survivent (#4149, 8 cles sur ai-01).
+        $rsm = $servers['roo-state-manager']
+        $rsm['command'] | Should -Be 'node'
+        $rsm['args'][0] | Should -Not -Be 'C:/stale/mcp-wrapper.cjs'
+        $rsm['args'][0] | Should -Match 'mcp-wrapper\.cjs$'
+        $rsm['cwd'] | Should -Not -Be 'C:/stale/'
+        $rsm['env']['ROO_FLEET_ROSTER'] | Should -Be 'seat-a,seat-b'
+        $rsm['env']['QDRANT_URL'] | Should -Be 'http://seat-only'
+        (@($rsm['alwaysAllow']) -join ',') | Should -Be 'conversation_browser'
 
         # settings.json : les quatre corrections env de la meme execution.
         $settings = Get-Content (Join-Path $seat '.claude/settings.json') -Raw | ConvertFrom-Json
