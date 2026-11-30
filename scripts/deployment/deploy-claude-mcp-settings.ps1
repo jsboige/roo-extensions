@@ -67,7 +67,14 @@ Write-Host "Target:  $ClaudeJsonPath (user scope)" -ForegroundColor Cyan
 
 if (Test-Path $ClaudeJsonPath) {
     $ClaudeJsonRaw = [System.IO.File]::ReadAllText($ClaudeJsonPath, [System.Text.UTF8Encoding]::new($false))
-    $ClaudeJson = $ClaudeJsonRaw | ConvertFrom-Json
+    # Case-sensitive read (#4149): `| ConvertFrom-Json` builds a PSObject, whose
+    # member table cannot hold two keys differing only by case — and this file
+    # routinely has them (`projects` keys are recorder paths, and Claude Code
+    # stores G:/… and g:/… for the same folder when VS Code reports the drive
+    # letter in the other case; measured myia-ai-01 30/11, one such pair). The
+    # parse threw before anything was written. The document now lives in a
+    # dictionary (see mcp-runtime.lib.ps1), so key access below is $Doc['key'].
+    $ClaudeJson = ConvertFrom-JsonToDictionary -Json $ClaudeJsonRaw
 } else {
     Write-Error "~/.claude.json not found. Claude Code must be initialized first (run 'claude' once)."
     exit 1
@@ -99,9 +106,15 @@ foreach ($Spec in $RuntimeSpecs) {
 # --- Build MCP servers config (no credentials — MCPs load their own .env) ---
 
 $ExistingSearxng = $null
-if ($ClaudeJson.mcpServers -and $ClaudeJson.mcpServers.PSObject.Properties['searxng']) {
-    $ExistingSearxng = $ClaudeJson.mcpServers.searxng
-    Write-Host "[TAKEOVER] searxng joins the managed set; per-seat env/alwaysAllow preserved from the live entry (#4149 F1)" -ForegroundColor DarkGray
+if ($ClaudeJson.ContainsKey('mcpServers')) {
+    foreach ($Entry in Get-JsonMapEntries -Map $ClaudeJson['mcpServers']) {
+        # -eq is case-insensitive in PowerShell, same match the old
+        # PSObject-property lookup gave.
+        if ($Entry.Name -eq 'searxng') {
+            $ExistingSearxng = $Entry.Value
+            Write-Host "[TAKEOVER] searxng joins the managed set; per-seat env/alwaysAllow preserved from the live entry (#4149 F1)" -ForegroundColor DarkGray
+        }
+    }
 }
 $SearxngConfig = New-SearxngTakeoverConfig -EntryPath $Entries['searxng'] -ExistingEntry $ExistingSearxng
 
@@ -129,15 +142,15 @@ $McpServers = @{
 # ai-01 arbitration of 2026-10-29T01:16Z); the unmanaged survivors this merge
 # protects remain sk-agent and jupyter-papermill.
 $MergedServers = @{}
-if ($ClaudeJson.mcpServers) {
-    foreach ($prop in $ClaudeJson.mcpServers.PSObject.Properties) {
-        $MergedServers[$prop.Name] = $prop.Value
+if ($ClaudeJson.ContainsKey('mcpServers')) {
+    foreach ($Entry in Get-JsonMapEntries -Map $ClaudeJson['mcpServers']) {
+        $MergedServers[$Entry.Name] = $Entry.Value
     }
 }
 foreach ($name in $McpServers.Keys) {
     $MergedServers[$name] = $McpServers[$name]
 }
-$ClaudeJson.mcpServers = $MergedServers
+$ClaudeJson['mcpServers'] = $MergedServers
 
 # Use -Depth 10 to preserve array structure for args (PowerShell 5.1+)
 $OutputJson = $ClaudeJson | ConvertTo-Json -Depth 10
@@ -165,6 +178,16 @@ Write-Host "[MCPs] $($McpServers.Keys -join ', ')" -ForegroundColor Green
 
 if (Test-Path $SettingsPath) {
     $SettingsRaw = [System.IO.File]::ReadAllText($SettingsPath, [System.Text.UTF8Encoding]::new($false))
+    # Deliberately NOT ConvertFrom-JsonToDictionary (#4149 decision): the
+    # throw needs two keys differing only by case, and settings.json has no
+    # path-derived key map — measured myia-ai-01 30/11: zero such pair, while
+    # ~/.claude.json had one. Its keys are a fixed vocabulary, plus `env` whose
+    # four guards below RELY on the PSObject's case-insensitive member lookup
+    # to recognise a hand-tuned value (`mcp_timeout` = a `MCP_TIMEOUT`) and
+    # preserve it instead of shadowing it; a dictionary read would make each of
+    # those look absent and overwrite the machine's choice. Same-API failure,
+    # different input shape — and the blast radius here is bounded: .claude.json
+    # is already written and backed up when this block runs.
     $Settings = $SettingsRaw | ConvertFrom-Json
 
     $Changed = $false

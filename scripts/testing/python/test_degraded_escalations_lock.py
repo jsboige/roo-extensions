@@ -15,9 +15,13 @@ Stdlib `unittest` seulement, sans G: ni reseau : `unittest discover -s
 scripts/testing/python` tourne en CI.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -216,6 +220,177 @@ class SeatLockHelpers(unittest.TestCase):
         self.assertEqual(status["state"], "busy")
         self.assertIn("stale_unremovable", status)
 
+    # --- Suivi #5021, reserve 1 : course entre deux voleurs ---------------
+
+    def write_stale(self):
+        self.path().write_text(json.dumps({
+            "token": "dead", "pid": 424242, "seat": "test-seat",
+            "started_at": cde._utc_iso(1.0), "started_epoch": 1.0,
+            "ring": False, "interpreter": "x", "script": "x"}), encoding="utf-8")
+
+    def fresh_payload(self, token):
+        return json.dumps({
+            "token": token, "pid": 515151, "seat": "test-seat",
+            "started_at": cde._utc_iso(9990.0), "started_epoch": 9990.0,
+            "ring": True, "interpreter": "x", "script": "x"})
+
+    def racing_replace(self):
+        """os.replace qui laisse un AUTRE voleur passer juste avant : il a
+        chasse le verrou perime et pose le sien, frais (jeton fresh-A)."""
+        real_replace = os.replace
+        state = {"raced": False}
+
+        def replace(src, dst):
+            if not state["raced"] and str(src) == str(self.path()):
+                state["raced"] = True
+                os.unlink(src)
+                Path(src).write_text(self.fresh_payload("fresh-A"),
+                                     encoding="utf-8")
+            return real_replace(src, dst)
+        return replace
+
+    def leftovers(self):
+        return sorted(p.name for p in self.root.iterdir()
+                      if ".stale." in p.name)
+
+    def test_steal_race_restores_the_fresh_lock_and_stays_busy(self):
+        # B lit le verrou perime « dead » ; A le chasse et pose « fresh-A » ;
+        # le os.replace de B deplace alors le verrou FRAIS de A. Avant le
+        # suivi, B supprimait ce verrou et acquerait : deux porteurs.
+        self.write_stale()
+        with mock.patch.object(cde.os, "replace", self.racing_replace()):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=10, now_epoch=10000.0)
+        self.assertIsNone(token, "B est devenu un second porteur")
+        self.assertEqual(status["state"], "busy")
+        self.assertEqual(status["steal_race"], "restored")
+        self.assertEqual(status["holder"]["token"], "fresh-A")
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "fresh-A",
+                         "le verrou frais de A n'a pas ete remis en place")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_steal_race_never_overwrites_a_third_pass(self):
+        # Pendant la remise, une troisieme passe C a pris la place libre : la
+        # remise ne doit PAS ecraser son verrou ; elle le signale (lost).
+        self.write_stale()
+        real_link = os.link
+
+        def link(src, dst):
+            Path(dst).write_text(self.fresh_payload("third-C"),
+                                 encoding="utf-8")
+            return real_link(src, dst)
+        with mock.patch.object(cde.os, "replace", self.racing_replace()), \
+                mock.patch.object(cde.os, "link", link):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=10, now_epoch=10000.0)
+        self.assertIsNone(token)
+        self.assertEqual(status["state"], "busy")
+        self.assertEqual(status["steal_race"], "lost")
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "third-C")
+        self.assertEqual(self.leftovers(), [])
+
+    # Revues po-2023 et web1 de #5036 : la branche SANS lien dur remplacait
+    # par os.replace un verrou pose entre le test d'existence et le deplacement.
+
+    def test_steal_race_without_hard_links_restores_by_exclusive_create(self):
+        self.write_stale()
+
+        def link(src, dst):
+            raise OSError("hard links not supported")
+        with mock.patch.object(cde.os, "replace", self.racing_replace()), \
+                mock.patch.object(cde.os, "link", link):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=10, now_epoch=10000.0)
+        self.assertIsNone(token)
+        self.assertEqual(status["steal_race"], "restored")
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "fresh-A")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_steal_race_without_hard_links_never_overwrites_a_third_pass(self):
+        # C arrive apres l'echec du lien dur, juste avant l'ecriture de la
+        # remise (os.replace dans l'ancien code, os.open exclusif dans le
+        # nouveau) : la remise ne doit pas ecraser son verrou (lost).
+        self.write_stale()
+        lock = str(self.path())
+        state = {"link_failed": False, "c_written": False}
+        racing = self.racing_replace()
+        real_open = os.open
+
+        def third_pass_arrives():
+            if state["link_failed"] and not state["c_written"]:
+                state["c_written"] = True
+                Path(lock).write_text(self.fresh_payload("third-C"),
+                                      encoding="utf-8")
+
+        def link(src, dst):
+            state["link_failed"] = True
+            raise OSError("hard links not supported")
+
+        def replace(src, dst):
+            if str(dst) == lock:
+                third_pass_arrives()
+            return racing(src, dst)
+
+        def open_(file, flags, *args, **kwargs):
+            if str(file) == lock:
+                third_pass_arrives()
+            return real_open(file, flags, *args, **kwargs)
+        with mock.patch.object(cde.os, "replace", replace), \
+                mock.patch.object(cde.os, "link", link), \
+                mock.patch.object(cde.os, "open", open_):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=10, now_epoch=10000.0)
+        self.assertIsNone(token)
+        self.assertEqual(status["steal_race"], "lost")
+        data = json.loads(self.path().read_text(encoding="utf-8"))
+        self.assertEqual(data["token"], "third-C",
+                         "la branche sans lien dur a ecrase le verrou de C")
+        self.assertEqual(self.leftovers(), [])
+
+    # --- Suivi #5021, reserve 2 : la liberation ne se tait plus -----------
+
+    def flaky_unlink(self, failures):
+        real_unlink = Path.unlink
+        state = {"left": failures}
+
+        def unlink(path_self, *args, **kwargs):
+            if path_self == self.path() and state["left"] > 0:
+                state["left"] -= 1
+                raise PermissionError("sharing violation (fichier tenu ouvert)")
+            return real_unlink(path_self, *args, **kwargs)
+        return unlink
+
+    def test_release_retries_a_refused_unlink(self):
+        token, _ = cde.acquire_seat_lock(self.path(), ring=True, lease_s=3600)
+        sleeps = []
+        with mock.patch.object(Path, "unlink", self.flaky_unlink(2)), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            released = cde.release_seat_lock(self.path(), token,
+                                             sleep=sleeps.append)
+        self.assertTrue(released)
+        self.assertFalse(self.path().exists())
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_release_that_keeps_failing_says_so(self):
+        # Avant le suivi : `except OSError: pass`, verrou laisse en place et
+        # aucune trace — toutes les passes du siege rendaient 4 sans le dire.
+        token, _ = cde.acquire_seat_lock(self.path(), ring=True, lease_s=3600)
+        try:
+            with mock.patch.object(Path, "unlink", self.flaky_unlink(99)), \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                released = cde.release_seat_lock(
+                    self.path(), token, attempts=3, sleep=lambda _s: None)
+            self.assertFalse(released)
+            self.assertTrue(self.path().exists())
+            self.assertIn("NON libere", err.getvalue())
+            self.assertIn(str(cde.LOCK_EXIT_BUSY), err.getvalue())
+        finally:
+            cde.release_seat_lock(self.path(), token)
+
     def test_unwritable_lock_dir_is_fail_open(self):
         blocker = self.root / "blocker"
         blocker.write_text("not a directory", encoding="utf-8")
@@ -294,6 +469,62 @@ class RunCliGuard(unittest.TestCase):
     def test_busy_code_is_four_and_unambiguous(self):
         self.assertEqual(cde.LOCK_EXIT_BUSY, 4)
         self.assertNotIn(cde.LOCK_EXIT_BUSY, (0, 1, 2, 3))
+
+
+class CrossProcessLock(unittest.TestCase):
+    """Suivi #5021, reserve 4 : deux VRAIS processus. Les tests ci-dessus
+    tiennent le verrou depuis le processus de test lui-meme
+    (`holder.pid == os.getpid()`) ; celui-ci fait tenir le verrou par un
+    processus enfant et lance l'organe reel dans un troisieme."""
+
+    CHILD = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('cde_child', sys.argv[1])\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "p = m.seat_lock_path()\n"
+        "token, st = m.acquire_seat_lock(p, ring=False, lease_s=3600)\n"
+        "print('HELD' if token else 'FAIL ' + str(st.get('state')), flush=True)\n"
+        "sys.stdin.readline()\n"
+        "print('RELEASED' if m.release_seat_lock(p, token) else 'KEPT', flush=True)\n"
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.locks = Path(self.tmp.name) / "locks"
+        # Si le verrou ne mordait pas, l'organe reel tournerait : repertoire
+        # partage vide, aucun bearer, `--env-file ""` — jamais la config du
+        # siege ni le reseau.
+        self.env = dict(os.environ, ORGAN_LOCK_DIR=str(self.locks),
+                        ROOSYNC_SHARED_PATH=str(Path(self.tmp.name) / "shared"),
+                        MCP_PROXY_BEARER="", COMPUTERNAME="xproc-seat",
+                        PYTHONIOENCODING="utf-8")
+        self.env.pop("ORGAN_LOCK", None)
+
+    def test_second_process_exits_busy_with_the_holder_trace(self):
+        child = subprocess.Popen(
+            [sys.executable, "-c", self.CHILD, str(SCRIPT)], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            encoding="utf-8")
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "HELD")
+            busy = subprocess.run(
+                [sys.executable, str(SCRIPT), "--env-file", ""], env=self.env,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60)
+            self.assertEqual(busy.returncode, cde.LOCK_EXIT_BUSY, busy.stderr)
+            self.assertIn(f"pid {child.pid}", busy.stderr)
+            child.stdin.write("\n")
+            child.stdin.flush()
+            self.assertEqual(child.stdout.readline().strip(), "RELEASED")
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=30)
+            child.stdin.close()
+            child.stdout.close()
+        self.assertEqual(list(self.locks.iterdir()), [],
+                         "verrou ou tombe laisse apres liberation")
 
 
 if __name__ == "__main__":

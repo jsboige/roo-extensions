@@ -80,7 +80,7 @@ python scripts/diagnostic/check-degraded-escalations.py --selftest
 |---|---|---|
 | `0` | aucune escalade `[DEGRADED]` dans la fenêtre lue | rien |
 | `3` | escalade(s) ouverte(s), échéance non dépassée | rien — mais ce n'est **pas** « tout va bien » |
-| `2` | au moins une échéance dépassée sans `[REPAIRED]` — y compris sonnerie dédoublonnée (même lot, même jour UTC) ou mutée (lanes déjà sonnées dans la tranche, #4896) : la ligne `ring:` sur stderr nomme le cas | **sonner le user** |
+| `2` | au moins une échéance dépassée sans `[REPAIRED]` — y compris sonnerie dédoublonnée (même lot, même jour UTC) ou mutée (lanes déjà sonnées dans la tranche, #4896) : la ligne `ring:` sur stderr nomme le cas ; sur source dégradée, la sortie reste `1` (suivi #5021) | **sonner le user** |
 | `1` | erreur d'instrument (illisible, miroir gelé, **mesure dégradée**), ou `--ring` demandé et non parti | réparer l'instrument, ne pas conclure |
 | `4` | une autre passe du **même siège** tient le verrou mono-observateur (#5019) | relire la trace du porteur ; **rien n'a été mesuré** ce cycle — jamais un `0` sain |
 

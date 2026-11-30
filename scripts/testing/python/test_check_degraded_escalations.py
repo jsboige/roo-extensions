@@ -1112,6 +1112,53 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertIn("deja sonnee", err)
         self.assertNotIn("postee sur le dashboard global", err)
 
+    def muted_ring_on_degraded_mirror(self):
+        """`main() --ring` sur le MIROIR alors que PG est configure (bearer
+        pose, store injoignable : source degradee) : escalade echue de a|ws +
+        sonnerie deja vue pour a|ws dans la tranche (donc mutee).
+        Rend (code, appels transport, stderr)."""
+        self.root.joinpath("dashboards").mkdir()
+        self.dashboard("dashboards/workspace-a.md", """### [2026-11-03T00:00:00.000Z] a|ws
+
+[DEGRADED] mcp muet
+""")
+        self.dashboard("dashboards/global.md", """### [2026-11-03T08:00:00.000Z] a|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement degrade non reparee(s) dans les delais
+- a|ws — degrade depuis 2026-11-03T00:00:00Z, echeance 2026-11-03T08:00:00Z depassee : mcp muet
+""")
+        calls = []
+
+        def call(arguments, url, bearer, timeout=10.0, client=None, **_kw):
+            calls.append(arguments)
+            return {"content": [{"type": "text", "text": json.dumps(
+                {"success": True, "action": "append"})}]}
+
+        for name, value in (("_load_transport", lambda: call),
+                            ("_store_loader", lambda *a, **k: None)):
+            original = getattr(cde, name)
+            setattr(cde, name, value)
+            self.addCleanup(setattr, cde, name, original)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cde.main(["--dashboard-dir", str(self.root / "dashboards"),
+                             "--now", NOW, "--env-file", "", "--ring",
+                             "--ring-bearer", "test-bearer"])
+        return code, calls, err.getvalue()
+
+    def test_muted_ring_on_degraded_source_exits_one(self):
+        # Suivi #5021 : la branche « mutee » rendait 2 AVANT le controle de
+        # source degradee — un 2 consacre sur le miroir G: alors que PG est
+        # configure. Tueur : sur 545c5a4c ce chemin rend 2. Le contre-temoin
+        # non degrade (meme mutisme, exit 2) est
+        # test_main_ring_is_muted_when_lane_already_ringed_in_slice.
+        code, calls, err = self.muted_ring_on_degraded_mirror()
+        self.assertEqual(code, 1, err)
+        self.assertEqual(calls, [], "une sonnerie mutee ne poste rien")
+        self.assertIn("deja sonnee", err)
+        self.assertIn("mesure incomplete", err)
+
     def test_main_ring_fires_for_a_new_lane(self):
         # E2E contre-temoin : la sonnerie vue couvre b|ws (pas a|ws) — a|ws
         # est NEUVE dans la tranche, elle sonne.
