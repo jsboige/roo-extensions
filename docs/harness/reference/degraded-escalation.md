@@ -580,8 +580,12 @@ compte. Trois protections :
   caractères, le serveur tronque toute sortie d'outil à 300 000 — JSON cassé,
   exit 1 sur tous les sièges, sonnerie annulée (mesuré 29/11 ; clé par clé :
   95 clés, 2,8 s, aucune troncature). Une clé muette, non servie ou tronquée
-  est **nommée** et les autres restent lues ; passé 60 s, les clés restantes
-  sont nommées non lues. Le store ne décide de rien (les fermetures restent
+  est **nommée** et les autres restent lues ; passé le budget de la passe,
+  les clés restantes sont nommées non lues. Ce budget vaut **2,5 s par clé,
+  plancher 60 s** : 60 s fixes laissaient 14 à 19 clés sur 95 non lues à
+  chaque passe sur les sièges hors LAN (web1, web2, mesuré le 29/11).
+  Kill-switch : `ORGAN_CENSUS_SCALED_BUDGET=0` rétablit les 60 s fixes.
+  Le store ne décide de rien (les fermetures restent
   résolues par la logique unique de l'organe). **Non servi n'est jamais
   « aucune escalade »** : un siège dont le build ne connaît pas l'action, un
   PG muet, un kill-switch → un `WARNING` qui nomme la cause, et le verdict de

@@ -1667,6 +1667,29 @@ class CensusIncomplete(Exception):
 # sont NOMMEES non servies au lieu d'immobiliser le cycle.
 CENSUS_TIME_BUDGET_S = 60.0
 
+# Le budget fixe ne suffit pas hors LAN (mesures 29/11 sur 95 cles) : 19 cles
+# non lues a chaque passe sur web2 (~0,78 s par appel), 14 sur web1 - pour
+# elles, le trou de #5002 restait ouvert. Le budget se DERIVE du nombre de
+# cles, plancher 60 s : po-2027, le siege mesure le plus lent (1 171 appels en
+# 30 min 23 s, ~1,56 s par appel, p95 2,9 s), lit 95 cles en ~150 s ; 2,5 s
+# par cle en laissent ~85 pour les pages et la queue lente. Store mort (un
+# timeout de 10 s par cle) : la passe s'arrete a ~2,5 s × cles + un timeout.
+CENSUS_PER_KEY_BUDGET_S = 2.5
+
+
+def census_scaled_budget_enabled():
+    """Kill-switch `ORGAN_CENSUS_SCALED_BUDGET=0` : budget fixe de
+    CENSUS_TIME_BUDGET_S - le budget derive du nombre de cles est le DEFAUT."""
+    return os.environ.get("ORGAN_CENSUS_SCALED_BUDGET", "1").strip().lower() not in (
+        "0", "false", "no", "off")
+
+
+def census_time_budget(key_count):
+    """Budget de la passe du census pour `key_count` cles."""
+    if not census_scaled_budget_enabled():
+        return CENSUS_TIME_BUDGET_S
+    return max(CENSUS_TIME_BUDGET_S, CENSUS_PER_KEY_BUDGET_S * key_count)
+
 
 def census_enabled():
     """Kill-switch `ORGAN_CENSUS=0` - le correctif est le DEFAUT."""
@@ -1805,7 +1828,7 @@ def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
     manquante rend la cle non servie, jamais une liste plus courte.
     """
     keys = list(keys)
-    budget = CENSUS_TIME_BUDGET_S if time_budget is None else time_budget
+    budget = census_time_budget(len(keys)) if time_budget is None else time_budget
     paging = census_paging_enabled()
     entries = []
     unserved = []

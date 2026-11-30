@@ -75,6 +75,7 @@ class CensusContract(unittest.TestCase):
         os.environ.pop(cde.ORGAN_ENV_POINTER, None)
         os.environ.pop("ORGAN_CENSUS", None)
         os.environ.pop("ORGAN_CENSUS_PAGING", None)
+        os.environ.pop("ORGAN_CENSUS_SCALED_BUDGET", None)
         self.census_calls = []
         self.archive_reads = []
 
@@ -389,6 +390,65 @@ class CensusContract(unittest.TestCase):
         self.assertIn("workspace-a", report["unserved"][0])
         self.assertIn("workspace-b", report["unserved"][0])
 
+    # --- le budget se derive du nombre de cles -----------------------------
+
+    def timed_reader(self, seconds_per_call, response=None):
+        """Faux store dont chaque appel du census avance l'horloge de
+        `seconds_per_call`. `response(arguments)` rend la reponse brute
+        (None = transport muet) ; par defaut, un census servi et vide."""
+        now = [0.0]
+        calls = []
+
+        def call(arguments, url, bearer, timeout=10.0, return_rejected_text=False):
+            calls.append(arguments)
+            now[0] += seconds_per_call
+            if response is not None:
+                return response(arguments)
+            return {"content": [{"type": "text",
+                                 "text": json.dumps(self.census_envelope([]))}]}
+
+        return call, calls, (lambda: now[0])
+
+    def test_the_budget_is_2_5_s_per_key_with_a_60_s_floor(self):
+        self.assertEqual(cde.census_time_budget(3), 60.0)
+        self.assertEqual(cde.census_time_budget(24), 60.0)
+        self.assertEqual(cde.census_time_budget(95), 237.5)
+
+    def test_a_slow_seat_reads_every_key_within_the_derived_budget(self):
+        # Mesure 29/11 hors LAN : 60 s fixes laissaient 14 a 19 cles sur 95
+        # non lues. 40 cles a 1,6 s = 64 s : au-dela des 60 s, dans les 100 s
+        # du budget derive - toutes les cles sont lues.
+        keys = [f"workspace-{i}" for i in range(40)]
+        call, calls, clock = self.timed_reader(1.6)
+        _, report = cde.read_journal_census(call, "u", "b", keys=keys,
+                                            clock=clock)
+        self.assertEqual(len(calls), 40, report)
+        self.assertTrue(report["served"], report)
+
+    def test_the_budget_kill_switch_restores_the_fixed_60_s(self):
+        os.environ["ORGAN_CENSUS_SCALED_BUDGET"] = "0"
+        self.assertEqual(cde.census_time_budget(95), 60.0)
+        keys = [f"workspace-{i}" for i in range(40)]
+        call, calls, clock = self.timed_reader(1.6)
+        _, report = cde.read_journal_census(call, "u", "b", keys=keys,
+                                            clock=clock)
+        # 38 cles lues (60,8 s apres la 38e), les 2 suivantes nommees.
+        self.assertEqual(len(calls), 38, report)
+        self.assertFalse(report["served"], report)
+        self.assertIn("2 cle(s) non lue(s), budget de 60 s epuise",
+                      report["unserved"][0])
+
+    def test_a_dead_store_is_still_bounded_by_the_derived_budget(self):
+        # Un timeout de 10 s par cle muette : la passe s'arrete apres 24
+        # appels (240 s > 237,5 s), jamais 95 × 10 s.
+        keys = [f"workspace-{i}" for i in range(95)]
+        call, calls, clock = self.timed_reader(10.0, response=lambda a: None)
+        _, report = cde.read_journal_census(call, "u", "b", keys=keys,
+                                            clock=clock)
+        self.assertEqual(len(calls), 24, len(calls))
+        self.assertFalse(report["served"], report)
+        self.assertIn("71 cle(s) non lue(s)", report["unserved"][-1])
+
 
     # --- une cle plus lourde que le plafond se lit en pages ----------------
 
@@ -482,6 +542,50 @@ class CensusContract(unittest.TestCase):
         self.assertEqual(len(self.census_calls), 1, self.census_calls)
         self.assertIn("tronque au plafond", err)
         self.assertNotIn("SONNERIE", out)
+
+    def endless_pages(self):
+        """Une cle dont chaque page est tronquee et apporte une ligne neuve :
+        la pagination ne finit jamais d'elle-meme."""
+        served = []
+
+        def page(arguments):
+            served.append(arguments.get("since"))
+            n = len(served)
+            row = self.message(f"2026-11-01T08:{n:02d}:00.000Z",
+                               tags=["DEGRADED"], identifier=f"m-{n}")
+            cut = self.message(f"2026-11-01T09:{n:02d}:00.000Z",
+                               tags=["DEGRADED"], identifier=f"c-{n}")
+            return self.truncated_page([row, cut], f"c-{n}")
+
+        return page
+
+    def test_a_key_that_never_ends_stops_at_the_page_cap(self):
+        # Temoin de la borne CENSUS_MAX_PAGES (remarque web1 sur #5014) : la
+        # cle est NOMMEE non servie, ses lignes ne comptent pas.
+        self.fake_store({KEY: []}, {}, {},
+                        census_by_key={KEY: self.endless_pages()})
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(self.census_calls), cde.CENSUS_MAX_PAGES,
+                         len(self.census_calls))
+        self.assertIn(f"{cde.CENSUS_MAX_PAGES} pages sans fin", err)
+        self.assertNotIn("SONNERIE", out)
+
+    def test_the_budget_stops_a_key_between_two_pages(self):
+        # 4 s par page sur une cle sans fin : passe 60 s apres la 16e page,
+        # avant la borne de 20 pages - la cle est nommee, la passe s'arrete.
+        page = self.endless_pages()
+
+        def response(arguments):
+            return {"content": [{"type": "text", "text": str(page(arguments))}]}
+
+        call, calls, clock = self.timed_reader(4.0, response=response)
+        entries, report = cde.read_journal_census(call, "u", "b", keys=[KEY],
+                                                  clock=clock)
+        self.assertEqual(entries, [])
+        self.assertEqual(len(calls), 16, len(calls))
+        self.assertFalse(report["served"], report)
+        self.assertIn("budget de 60 s epuise en page 16", report["unserved"][0])
 
 
 if __name__ == "__main__":
