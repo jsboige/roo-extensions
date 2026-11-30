@@ -5,6 +5,57 @@
 # fixtures — the deploy script itself is Windows-seat-facing and not runnable
 # in CI.
 
+# --- ConvertFrom-JsonToDictionary / Get-JsonMapEntries -----------------------
+#
+# `ConvertFrom-Json` without -AsHashtable builds a PSObject, and a PSObject
+# member table is CASE-INSENSITIVE: it cannot hold two names that differ only by
+# case, so both engines REJECT such a document (PS 5.1 throws
+# "DuplicateKeysInJsonString" naming the two keys; PS 7 asks for -AsHashtable).
+# ~/.claude.json carries one `projects` entry per workspace PATH and Claude Code
+# routinely records the same path twice with a different drive-letter case
+# (measured myia-ai-01, 30/11: G:/… and g:/… for the same folder) — the deploy
+# died on the parse, before writing anything (#4149).
+#
+# This parser keeps the document in dictionary-land, where case-variant keys
+# coexist: -AsHashtable on PS 6+ (verified: accepts them, case-sensitive
+# OrderedHashtable) and JavaScriptSerializer on PS 5.1 (verified: same
+# acceptance, case-sensitive Dictionary<string,object>). The defaults of
+# JavaScriptSerializer are too small for a real profile (MaxJsonLength 2 MB vs
+# 193 KB measured today — this will grow) and too shallow (RecursionLimit 100
+# vs a hand-tuned 1000 below), hence the two setters: both measured effective.
+#
+# A PSObject CANNOT represent this document, so every consumer goes through
+# Get-JsonMapEntries, which yields {Name, Value} for EITHER shape: a
+# PSCustomObject still works (callers that build fixtures by hand), an
+# IDictionary now works too. Never reach for `.PSObject.Properties` on a
+# dictionary — that yields .NET members (Comparer, Count, Keys, …), not JSON
+# keys.
+
+function ConvertFrom-JsonToDictionary {
+    param([Parameter(Mandatory = $true)][string]$Json)
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        return ($Json | ConvertFrom-Json -AsHashtable)
+    }
+    Add-Type -AssemblyName System.Web.Extensions -ErrorAction Stop
+    $Serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+    $Serializer.MaxJsonLength = [int]::MaxValue
+    $Serializer.RecursionLimit = 1000
+    return $Serializer.DeserializeObject($Json)
+}
+
+function Get-JsonMapEntries {
+    param($Map)
+    if ($null -eq $Map) { return @() }
+    if ($Map -is [System.Collections.IDictionary]) {
+        $Entries = New-Object System.Collections.ArrayList
+        foreach ($Key in $Map.Keys) {
+            [void]$Entries.Add([pscustomobject]@{ Name = [string]$Key; Value = $Map[$Key] })
+        }
+        return $Entries.ToArray()
+    }
+    return @($Map.PSObject.Properties)
+}
+
 # --- Resolve-McpRuntimeEntry -------------------------------------------------
 #
 # `npx -y <pkg>` costs FOUR processes per session (cmd -> npx-node -> cmd .bin
@@ -110,14 +161,19 @@ function New-SearxngTakeoverConfig {
         [string]$DefaultSearxngUrl = 'https://search.myia.io/'
     )
     $Config = @{ command = 'node'; args = @($EntryPath) }
-    if ($ExistingEntry) {
+    # $null test, not truthiness: an empty JSON object parses to an EMPTY
+    # dictionary, which PowerShell evaluates as $false — the seat would then get
+    # the default env instead of the (empty) live entry (#4149).
+    if ($null -ne $ExistingEntry) {
         # Copy EVERY live field except the launcher pair (command/args) — not a
         # fixed whitelist: this takeover pattern is the template for RSM (F2),
         # where per-seat fields the list didn't name (type, timeout, ...) must
-        # survive too (#4411 review, non-blocking note).
-        foreach ($Prop in $ExistingEntry.PSObject.Properties) {
-            if ($Prop.Name -notin 'command', 'args') {
-                $Config[$Prop.Name] = $Prop.Value
+        # survive too (#4411 review, non-blocking note). Get-JsonMapEntries
+        # accepts both the hand-built PSCustomObject fixtures AND the live entry
+        # parsed by ConvertFrom-JsonToDictionary (#4149).
+        foreach ($Entry in Get-JsonMapEntries -Map $ExistingEntry) {
+            if ($Entry.Name -notin 'command', 'args') {
+                $Config[$Entry.Name] = $Entry.Value
             }
         }
     } else {
