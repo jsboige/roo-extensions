@@ -336,8 +336,8 @@ venv/Scripts/pip install -r requirements.txt
 | Service | URL | Port |
 |---------|-----|------|
 | HTTP endpoint (HTTPS) | `https://skagents.myia.io/mcp` | 443 (IIS) → 8100 (Docker) |
-| LAN HTTP (no TLS) | `http://192.168.0.47:8100/mcp` | 8100 (Docker, fleet access) |
-| myia-mcp-proxy | `http://192.168.0.47:9092` | 9092 (auth-bearing gateway) |
+| LAN HTTP (no TLS) | `http://<lan-ip:ai-01>:8100/mcp` | 8100 (Docker, fleet access) |
+| myia-mcp-proxy | `http://<lan-ip:ai-01>:9092` | 9092 (auth-bearing gateway) |
 | vLLM mini (OmniCoder) | `https://api.mini.text-generation-webui.myia.io/v1` | 5001 |
 | vLLM medium (Qwen3.6 35B) | `https://api.medium.text-generation-webui.myia.io/v1` | 5002 |
 | OWUI API | `https://open-webui.myia.io/openai` | 2090 |
