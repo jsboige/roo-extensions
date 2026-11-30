@@ -164,7 +164,7 @@ déclencherait **jamais** avant le rejet backend — dérive chronique pour tout
 
 **Méthode (reproductible) :** bisect authentifié depuis **po-2024** (siège porteur d'une clé
 Claudish valide — `x-proxy-key` du `~/.claude/settings.json` local, jamais loggée) contre le hub
-`http://192.168.0.50:3000` : requêtes `POST /v1/messages` à padding gradué (`"a "` répété,
+`http://<lan-ip:claudish-hub-po-2025>:3000` : requêtes `POST /v1/messages` à padding gradué (`"a "` répété,
 calibré 1,14 tok/paire sur la sonde 100 tok, overhead constant +14), `max_tokens=16`, lecture du
 `usage.input_tokens` **renvoyé par la route** sur chaque succès. Script jetable hors repo.
 19 requêtes au total. (po-2025/ai-01 aussi éligibles ; po-2026 exclu — 401, Hermes 11/09.)
