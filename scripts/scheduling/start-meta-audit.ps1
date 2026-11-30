@@ -132,7 +132,7 @@ function Test-ClaudeCLI {
     # exists, and the launch block below already knows how to find it. Same resolution order.
     $ProbeCandidates = @(
         (Get-ChildItem -Path "$env:USERPROFILE/.vscode/extensions/anthropic.claude-code-*-win32-x64/resources/native-binary/claude.exe" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName,
-        (Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+        (Get-Command claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source
     )
     foreach ($Probe in $ProbeCandidates) {
         if (-not $Probe) { continue }
