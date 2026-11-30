@@ -127,14 +127,25 @@ function Write-Log {
 }
 
 function Test-ClaudeCLI {
-    try {
-        $Version = & claude --version 2>&1
-        Write-Log "Claude CLI: $Version"
-        return $true
-    } catch {
-        Write-Log "Claude CLI non disponible: $_" "ERROR"
-        return $false
+    # Probe a LAUNCHABLE image, not the bare word `claude`: on a seat where the CLI is not on PATH
+    # (po-2027, 30/11: "claude n'est pas reconnu", exit 1 in 4 s) the VS Code native binary still
+    # exists, and the launch block below already knows how to find it. Same resolution order.
+    $ProbeCandidates = @(
+        (Get-ChildItem -Path "$env:USERPROFILE/.vscode/extensions/anthropic.claude-code-*-win32-x64/resources/native-binary/claude.exe" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName,
+        (Get-Command claude -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    )
+    foreach ($Probe in $ProbeCandidates) {
+        if (-not $Probe) { continue }
+        try {
+            $Version = & $Probe --version 2>&1
+            Write-Log "Claude CLI: $Version"
+            return $true
+        } catch {
+            Write-Log "Claude CLI sans reponse via ${Probe}: $_" "WARN"
+        }
     }
+    Write-Log "Claude CLI non disponible: ni binaire natif de l'extension VS Code, ni sur le PATH" "ERROR"
+    return $false
 }
 
 # =============================================================================
