@@ -110,5 +110,7 @@
   "disableRemoteControl": true,
   "enableArtifact": false,
   "disableWorkflows": true,
+  "syncClaudeAiSkills": false,
+  "syncClaudeAiPlugins": false,
   "outputStyle": "Proactive"
 }

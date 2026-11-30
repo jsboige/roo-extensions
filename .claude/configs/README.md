@@ -58,6 +58,14 @@ Semantique du deploiement (`Deploy-GlobalConfig.ps1 -Target settings`) :
   385 requetes d'ai-01 (04-05/11). Les deux cles sont documentees comme
   interrupteurs a sens unique (aucun fichier ne les rallume). Effet a mesurer
   par claudish apres redemarrage des sessions.
+- **Skills et plugins du compte claude.ai coupes (30/11)** : `syncClaudeAiSkills:
+  false` et `syncClaudeAiPlugins: false`. Decision user du 30/11 21:34Z,
+  « Q87 OK pour couper » (Q-87 de po-2025:claudish, rapportee par cette lane),
+  sur la mesure de claudish : environ 14 000 caracteres par requete principale
+  pour les 15 `anthropic-skills:*` et les plugins synchronises (05/11,
+  claudish#874). La doc honore un `false` depuis `~/.claude/settings.json`, meme
+  si une source geree dit `true` ; elle l'ignore depuis un `.claude/settings.json`
+  de projet. Effet a mesurer par claudish sur les sessions redemarrees.
 - **`CLAUDE_CODE_SUBAGENT_MODEL` = `sonnet` (05/11)** : decision user du 05/11
   de ne plus utiliser Swift comme sous-agent, preco claudish (tenancier des
   modeles) = `sonnet`.
