@@ -112,26 +112,32 @@ repo. Budget state lives beside the dispatcher state, not in git.
 
 ## 8. Gaps (named, not hidden)
 
-1. **Copilot interactive has no lane identity** — no `machine:workspace` identity, no claim
-   capability; it can read/write through the MCP but cannot yet hold a lock. Until closed, the
-   `copilot-target` label + single-dispatcher execution is the duplicate guard.
-2. **Handoff payload is conventional, not schema'd** — structured JSON transfer is in the issue
-   body's target model; today it is tagged markdown + mentions.
-3. **Roo has no per-request identity on the HTTP transport** — the identity gate (ms#1578) is
-   exercised by Claude lanes; Roo remains stdio.
-4. **Project #67 field consistency is measured for Claude lanes only** — the AC5 check over all
-   three lanes starts with the pilot window.
-5. **Claim peremption vs Copilot long cycles** — 24 h peremption is tuned for 4 h executor
-   cadences; a PT12H dispatcher holding a target across two tirs has no claim to expire. No
-   incident measured; revisit if the dispatcher starts claiming.
-6. **Off-fleet cloud sessions sit outside the control plane** — an agent session hosted outside
-   the `myia-*` machines reads neither the MCP nor the dashboards and writes under the
-   maintainer's gh account. The claim guard cannot represent it: a `[CLAIMED]` line naming no
-   fleet machine reduces to the unowned sentinel, which blocks every lane and never goes stale
-   (probe 2026-11-13, pinned by `test_off_fleet_lane_token_is_unowned` and
-   `test_unowned_claim_never_goes_stale`). Until a lane token
-   exists for it, the contract is conventional: frame issue, sponsor-posed locks, fleet-side
-   review and merge — [`off-fleet-cloud-sessions.md`](../harness/reference/off-fleet-cloud-sessions.md).
+Gaps 1–5 are **decided**: the decision says what holds until the reopen event, and only that event
+puts the gap back on the table (coordinator `myia-ai-01:roo-extensions`, 2026-11-30 — roo-extensions
+#622 comment `7268530588`). Re-raising a gap without its reopen event is a re-litigation, not a
+measurement. Gap 6 was not in that decision table: it is **recorded unchanged**, and its reopen
+events are the lane's proposal for the coordinator to confirm or replace.
+
+| # | Gap | Decision in force | Reopens if |
+|---|---|---|---|
+| 1 | **Copilot interactive has no lane identity** — no `machine:workspace`, no claim capability | **No claim capability is added.** The `copilot-target` label plus **one dispatcher per pool** is the whole duplicate guard. | A second seat schedules a dispatcher on the same pool. |
+| 2 | **Handoff payload is a convention, not a schema** — tagged markdown + mentions | **Kept as a convention.** No JSON schema: every consumer today reads the tagged markdown, and the mentions carry routing. | A consumer that cannot read the markdown exists (machine parser, external service). |
+| 3 | **Roo has no per-request identity on the HTTP transport** — the identity gate (ms#1578) is exercised by Claude lanes; Roo remains stdio | **Parked with Zoo** in roo-extensions #4737. No work is scheduled while the extension is disabled fleet-wide. | Zoo is re-enabled on a seat. |
+| 4 | **Project #67 field consistency is measured for Claude lanes only** | **The label selects a Copilot grain, not the Project fields.** No `Copilot` option is added to `Agent`, because no selector reads it. Measured 2026-11-30 04:08Z from ai-01 (read-only, GraphQL on Project #67): `Agent` offers only `Roo \| Claude Code \| Both`; the 8 issues that carried `copilot-target` (#3292, #3488, #4306, #4482, #4649, #4696, #4937, #4961) are all in the project with `Status=Done` and `Agent`/`Machine`/`Model`/`Execution` empty — and the bridge delivered #4956 and #4966 without them. | A selector starts reading `Agent` or `Machine` to choose a Copilot grain. |
+| 5 | **Claim peremption (24 h) vs Copilot long cycles** — a PT12H dispatcher holding a target across two tirs holds no claim | **Unchanged.** The 24 h value is not retuned: nothing expires while no claim is held. The value is decided together with gap 1 the day a claim exists. | The dispatcher takes a claim. |
+| 6 | **Off-fleet cloud sessions sit outside the control plane** — no lane identity; a `[CLAIMED]` naming no fleet machine reduces to the unowned sentinel | **Recorded unchanged — conventional contract**: frame issue, sponsor-posed locks, fleet-side review and merge. Not in the 30/11 decision table. | *(lane proposal)* A lane token exists for off-fleet sessions, or an off-fleet session takes a fleet claim. |
+
+**Measurements that made these decisions reachable, and their limits:**
+
+- **Gap 4** was unmeasurable from an executor seat: `gh project item-list 67` is refused without the
+  `read:project` scope (measured on myia-po-2027, 2026-11-30). Every Project #67 field measurement in
+  this document is therefore a **coordinator-seat** reading.
+- **Gap 4** side finding, outside the gap itself: the `Machine` field proposes neither `myia-po-2028`
+  nor `myia-web2`, so a grain destined to those two seats cannot be designated by that field.
+- **Gap 6** is pinned by probe: an off-fleet `[CLAIMED]` line reduces to the unowned sentinel, which
+  blocks every lane and never goes stale — `test_off_fleet_lane_token_is_unowned`,
+  `test_unowned_claim_never_goes_stale` (probe 2026-11-13). Contract of record:
+  [`off-fleet-cloud-sessions.md`](../harness/reference/off-fleet-cloud-sessions.md).
 
 ## 9. References
 
