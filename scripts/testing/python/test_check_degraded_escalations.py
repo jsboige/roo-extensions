@@ -1965,6 +1965,171 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertNotIn("ABSENTE", errors[0])
         self.assertEqual(len(reads), 2, reads)
 
+    # --- #4981 (po-2024, 30/11) : le LISTING a fenetre PG partielle
+    #
+    # La lecture relancait sa fenetre (#5004) ; le listing non. Un listing
+    # rendu `pgArchiveWindow: timeout|error` ne nomme que les fichiers locaux
+    # (archiveGapNote, dashboard.ts) : les lots servis par PG manquent a la
+    # fenetre, et la passe se disait COMPLETE (web1, constat 1 du 29/11) --
+    # un [REPAIRED] dans un lot non liste etait perdu, l'escalade fermee
+    # restait « overdue ».
+
+    PG_NAME_B = "workspace-y-2026-11-03T05-00-00.md"
+
+    def archive_listing_reply(self, names, window=None, key="workspace-y"):
+        """Enveloppe EXACTE du listing de handleReadArchive : `success:true`,
+        `archives`, et `pgArchiveWindow` quand PG a repondu."""
+        payload = {"success": True, "action": "read_archive", "key": key,
+                   "type": "workspace", "archives": list(names),
+                   "message": f"{len(names)} archive(s) trouvee(s)"}
+        if window is not None:
+            payload["pgArchiveWindow"] = window
+        return json.dumps(payload)
+
+    def _archive_listing_sequence(self, replies):
+        """Par-dessus un `fake_store` pose : chaque LISTING d'archives rend
+        `replies` dans l'ordre (texte brut), la derniere ensuite. Rend le
+        journal des listings."""
+        inner = cde._load_transport()
+        listings = []
+
+        def call(arguments, url, bearer, timeout=10.0, client="x",
+                 return_rejected_text=False, telemetry=None):
+            if (arguments.get("action") == "read_archive"
+                    and "archiveFile" not in arguments):
+                listings.append(arguments)
+                index = min(len(listings), len(replies)) - 1
+                return {"content": [{"type": "text", "text": replies[index]}]}
+            return inner(arguments, url, bearer, timeout=timeout, client=client,
+                         return_rejected_text=return_rejected_text,
+                         telemetry=telemetry)
+
+        original = cde._load_transport
+        cde._load_transport = lambda: call
+        self.addCleanup(setattr, cde, "_load_transport", original)
+        return listings
+
+    def _listing_gap_window(self, replies):
+        """Fenetre avec UN dashboard vivant portant une escalade non fermee.
+        Le lot PG-only (sans fichier local) porte son [REPAIRED] ; le listing
+        rend `replies`."""
+        self.fake_store(
+            {}, keys=["workspace-y"],
+            structured={"y": [self.message("2026-11-03T00:30:00.000Z",
+                                           tags=["DEGRADED"])]},
+            archives={"y": [self.PG_NAME, self.PG_NAME_B]},
+            archive_files={self.PG_NAME_B: [self.message(
+                "2026-11-03T01:00:00.000Z", content="[REPAIRED] revenu")]})
+        return self._archive_listing_sequence(replies)
+
+    def test_window_listing_pg_gap_is_retried_and_the_pg_only_lot_read(self):
+        # Premier listing : PG muet, fichier local seul. Relance : fenetre
+        # complete, le lot servi par PG est nomme — son [REPAIRED] ferme
+        # l'escalade vivante, la passe n'a plus d'erreur.
+        listings = self._listing_gap_window([
+            self.archive_listing_reply([self.PG_NAME], "timeout"),
+            self.archive_listing_reply([self.PG_NAME, self.PG_NAME_B],
+                                       "complete")])
+        self.assertEqual(self.run_store_main(), 0)
+        self.assertEqual(len(listings), 2, listings)
+        self.assertEqual(self._window_errors(), [])
+
+    def test_window_persistent_listing_pg_gap_is_a_partial_measure(self):
+        # PG muet aux deux listings : le lot servi par PG n'est jamais nomme.
+        # La passe lit ce qui est liste mais se declare PARTIELLE (exit 1).
+        # Sans la garde, meme scenario -> exit 2 « overdue » : une escalade
+        # fermee sonnee sur une fenetre aveugle, dite complete.
+        listings = self._listing_gap_window(
+            [self.archive_listing_reply([self.PG_NAME], "error")])
+        self.assertEqual(self.run_store_main(), 1)
+        self.assertEqual(len(listings), 2, listings)  # bornee : UNE relance
+        errors = self._window_errors()
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("listing des archives a fenetre PG partielle", errors[0])
+        self.assertIn("toujours partielle apres relance bornee", errors[0])
+        self.assertIn("mesure partielle", errors[0])
+        self.assertNotIn("(seconde passe)", errors[0])
+
+    def test_window_listing_without_pg_capacity_is_not_retried(self):
+        # « FENÊTRE LOCALE » : siege sans capacite PG, deterministe — ni
+        # relance ni erreur : le classement d'avant la garde est conserve.
+        listings = self._listing_gap_window(
+            [self.archive_listing_reply([self.PG_NAME], "no-url")])
+        self.assertEqual(self.run_store_main(), 2)
+        self.assertEqual(len(listings), 1, listings)
+
+    def test_window_listing_without_window_declaration_is_not_retried(self):
+        # Serveur qui ne declare pas `pgArchiveWindow` : indistinguable d'une
+        # fenetre complete — une seule lecture, aucun geste.
+        listings = self._listing_gap_window(
+            [self.archive_listing_reply([self.PG_NAME])])
+        self.assertEqual(self.run_store_main(), 2)
+        self.assertEqual(len(listings), 1, listings)
+
+    def test_listing_gap_retry_is_not_attempted_once_the_budget_is_spent(self):
+        # #4951 : le budget est demande AVANT la relance — une passe a bout de
+        # budget s'arrete de toute facon, un listing de plus n'achete rien.
+        calls = []
+
+        def call(arguments, url, bearer, timeout=10.0, **kwargs):
+            calls.append(arguments)
+            return {"content": [{"type": "text", "text": self.archive_listing_reply(
+                [self.PG_NAME], "timeout")}]}
+
+        listing = call(cde.read_archive_arguments_for_key("workspace-y"), "u", "b", 1.0)
+        names, note = cde.archive_listing_after_pg_gap_retry(
+            call, "workspace-y", listing, "u", "b", 1.0,
+            budget=self.exhausted_budget())
+        self.assertEqual((names, calls[1:]), ([self.PG_NAME], []))
+        self.assertEqual(note, "relance non tentee : budget d'archives epuise")
+
+    def _second_pass_listing_pg_gap(self, listings):
+        """Seconde passe sur UNE escalade anterieure a la fenetre, dont les
+        LISTINGS rendent `listings` dans l'ordre ; l'archive nommee porte la
+        fermeture."""
+        entries = cde.parse_entries(self.entry(
+            "2026-10-30T00:30:00.000Z", "a|ws", "[DEGRADED] store injoignable"))
+        name = "workspace-ws-2026-10-31T04-00-00.md"
+        served = []
+
+        def call(arguments, url, bearer, timeout=10.0, **kwargs):
+            if "archiveFile" not in arguments:
+                served.append("listing")
+                index = min(sum(1 for s in served if s == "listing"),
+                            len(listings)) - 1
+                return {"content": [{"type": "text", "text": listings[index]}]}
+            return {"content": [{"type": "text", "text": json.dumps({
+                "success": True, "action": "read_archive", "key": "workspace-ws",
+                "archiveData": {"key": "workspace-ws",
+                                "archivedAt": "2026-10-31T04:00:00.001Z",
+                                "messageCount": 1, "messages": [self.message(
+                                    "2026-10-30T02:00:00.000Z", lane=("a", "ws"),
+                                    content="[REPAIRED] revenu")]}})}]}
+
+        closures, errors = cde.second_pass_old_closures(
+            entries, ["workspace-ws"], cde.parse_ts("2026-11-01T09:00:00Z"),
+            call, "u", "b", 1.0, archive_budget=cde.ArchivePassBudget(0, 0))
+        return closures, errors, served
+
+    def test_second_pass_listing_pg_gap_is_retried_and_the_closure_read(self):
+        name = "workspace-ws-2026-10-31T04-00-00.md"
+        closures, errors, served = self._second_pass_listing_pg_gap([
+            self.archive_listing_reply([], "timeout", key="workspace-ws"),
+            self.archive_listing_reply([name], "complete", key="workspace-ws")])
+        self.assertEqual(errors, [], errors)
+        self.assertEqual(len(closures), 1, closures)
+        self.assertEqual(served.count("listing"), 2, served)
+
+    def test_second_pass_persistent_listing_pg_gap_is_a_partial_measure(self):
+        closures, errors, served = self._second_pass_listing_pg_gap(
+            [self.archive_listing_reply([], "error", key="workspace-ws")])
+        self.assertEqual(closures, [])
+        self.assertEqual(served.count("listing"), 2, served)  # UNE relance
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("listing des archives a fenetre PG partielle", errors[0])
+        self.assertIn("(seconde passe)", errors[0])
+        self.assertIn("mesure partielle", errors[0])
+
     def test_lane_workspace_path_resolves_to_its_leaf(self):
         # Le champ workspace d'une lane est tantot un nom, tantot un chemin.
         self.assertEqual(

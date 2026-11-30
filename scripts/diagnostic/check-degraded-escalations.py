@@ -250,6 +250,15 @@ ARCHIVE_UNREADABLE_SIGNATURE = "illisible sur ce siège"
 # pas transitoire : relancer ne change rien, classement d'aujourd'hui conserve.
 ARCHIVE_PG_GAP_SIGNATURE = "tre partielle"
 
+# #4981 : fenetres PG declarees par un LISTING d'archives
+# (`pgArchiveWindow`, dashboard.ts:12954) dont l'echec est TRANSITOIRE — PG
+# muet sur CE listing, les lots servis par PG ne sont pas listes. Symetrie
+# exacte de ARCHIVE_PG_GAP_SIGNATURE, cote listing : la lecture relancait sa
+# fenetre (#5004), le listing non, et une liste de noms partielle se lisait
+# « fenetre complete » (fail-open, web1 constat 1 du 29/11). 'no-url' n'y est
+# pas : siege sans capacite PG, deterministe — relancer ne change rien.
+ARCHIVE_PG_WINDOW_TRANSIENT = ("timeout", "error")
+
 # Entete d'un message intercom : `### [2026-11-03T12:51:09.673Z] myia-web1|roo-extensions`.
 # Trois dieses + un horodatage ISO : la section Status utilise deux dieses et ne
 # peut pas matcher.
@@ -1258,12 +1267,24 @@ def second_pass_old_closures(entries, keys, archive_cutoff, call, url, bearer,
             continue
         listing = call(read_archive_arguments_for_key(key), url, bearer,
                        timeout=timeout)
-        names = archive_names_from_listing(listing)
+        names, listing_gap_note = archive_listing_after_pg_gap_retry(
+            call, key, listing, url=url, bearer=bearer, timeout=timeout,
+            budget=archive_budget)
         if names is None:
             errors.append(f"{key}: listing des archives illisible (seconde "
                           f"passe) — une fermeture archivee au-dela de la "
                           f"fenetre serait invisible")
             continue
+        if listing_gap_note is not None:
+            # #4981 : une liste de noms partielle n'est pas une fenetre —
+            # une fermeture archivee dans un lot PG non liste serait
+            # invisible, la passe continue sur ce qu'elle voit mais se
+            # declare partielle (fail-closed, symetrie de la lecture #5004).
+            errors.append(
+                f"{key}: listing des archives a fenetre PG partielle "
+                f"({listing_gap_note}) (seconde passe) — des lots servis par "
+                f"PG ne sont pas listes ; une fermeture archivee au-dela de "
+                f"la fenetre serait invisible ; mesure partielle")
         oldest_post = min(entry["ts"] for entry in posts)
         older = []
         for name in names:
@@ -1371,6 +1392,43 @@ def archive_names_from_listing(result):
     if not isinstance(archives, list):
         return None
     return [a for a in archives if isinstance(a, str) and a]
+
+
+def archive_listing_pg_window(result):
+    """Fenetre PG declaree par un LISTING d'archives (`pgArchiveWindow`,
+    dashboard.ts:12954), ou None quand le listing ne la declare pas.
+
+    #4981 : le listing peut etre rendu AVEC `pgArchiveWindow: timeout|error`
+    — PG muet sur CE listing, seuls les fichiers locaux sont listes, les
+    lots servis par PG ne le sont pas. Une liste de noms ainsi obtenue est
+    PARTIELLE et ne peut pas servir de « fenetre complete » (fail-open
+    mesure par web1 le 29/11 : la passe rendait un verdict 0/2/3 complet
+    alors que des archives lui echappaient). 'no-url' n'est PAS transitoire
+    (siege sans capacite PG) : il est rendu tel quel, la relance ne peut rien
+    changer.
+    """
+    text = tool_result_text(result)
+    if text is None:
+        return None
+    try:
+        payload = leading_json(text)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    window = payload.get("pgArchiveWindow")
+    if not isinstance(window, str) or not window:
+        return None
+    return window
+
+
+def archive_listing_pg_window_is_transient(window):
+    """La fenetre PG du listing est-elle TRANSITOIRE (relance utile) ?
+
+    `timeout`/`error` : PG muet sur ce listing, il peut repondre a la
+    relance. `no-url` : ce siege n'a pas de capacite PG — deterministe.
+    """
+    return window in ARCHIVE_PG_WINDOW_TRANSIENT
 
 
 def unrecognized_headers(text):
@@ -2001,6 +2059,52 @@ def archive_pg_gap_is_transient(detail):
             and ARCHIVE_PG_GAP_SIGNATURE in lowered)
 
 
+def archive_listing_after_pg_gap_retry(call, key, listing, url=None,
+                                       bearer=None, timeout=None, budget=None):
+    """#4981 : relance UNE fois un LISTING d'archives dont la fenetre PG est
+    partielle ('timeout' | 'error') — le serveur qui a repondu n'a pas pu
+    lire PG jusqu'au bout, il ne liste que ses fichiers locaux (archiveGapNote,
+    dashboard.ts). Rend (names, gap_note).
+
+    `names` : ceux de la relance des qu'elle etablit quelque chose — listing
+    complet (fenetre 'complete', non declaree, ou 'no-url' : deterministe),
+    ou partial SANS fenetre transitoire. Sinon ceux d'origine : l'appelant
+    declarera la mesure partielle et continuera sur ce qu'il voit.
+
+    `gap_note` : None quand la fenetre est etablie ; sinon ce que la relance
+    a fait — « relance non tentee : budget d'archives epuise », « relance
+    illisible », « fenetre toujours partielle apres relance bornee » — pour
+    que le libelle ne pretend jamais plus que le geste.
+
+    Fail-open avant cette garde (web1, constat 1 du 29/11) : la lecture
+    relancait deja sa fenetre (#5004), le listing non — les lots servis par
+    PG restaient invisibles et la passe rendait un verdict COMPLET sur une
+    liste partielle. Un [REPAIRED] dans un lot non liste etait perdu, et une
+    escalade fermee restait « overdue » : le silence en direction opposee de
+    la classe corrigee par #5004.
+    """
+    names = archive_names_from_listing(listing)
+    if names is None:
+        return None, None
+    window = archive_listing_pg_window(listing)
+    if not archive_listing_pg_window_is_transient(window):
+        return names, None
+    if budget is not None and budget.check() is not None:
+        return names, "relance non tentee : budget d'archives epuise"
+    retry = call(read_archive_arguments_for_key(key), url, bearer,
+                 timeout=timeout)
+    retry_names = archive_names_from_listing(retry)
+    if retry_names is None:
+        return names, "relance illisible"
+    if not archive_listing_pg_window_is_transient(
+            archive_listing_pg_window(retry)):
+        print(f"WARNING: {key}: listing d'archives a fenetre PG partielle, "
+              f"complet a la relance — classe transitoire (#4981) : "
+              f"aucun geste requis", file=sys.stderr)
+        return retry_names, None
+    return retry_names, "fenetre toujours partielle apres relance bornee"
+
+
 def archive_text_after_pg_gap_retry(call, key, name, archive_text, url=None,
                                     bearer=None, timeout=None, budget=None,
                                     second_pass=False):
@@ -2522,12 +2626,25 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                     f"invisible")
                 continue
             listing = read_store(read_archive_arguments_for_key(key))
-            names = archive_names_from_listing(listing)
+            names, listing_gap_note = archive_listing_after_pg_gap_retry(
+                read_store, key, listing, url=url, bearer=bearer,
+                timeout=timeout, budget=archive_budget)
             if names is None:
                 errors.append(f"{key}: listing des archives illisible — la "
                               f"fenetre d'archives est AVEUGLE, un [REPAIRED] "
                               f"ou une escalade archivee serait invisible")
                 continue
+            if listing_gap_note is not None:
+                # #4981 : symetrie listing de la lecture #5004 — les lots
+                # servis par PG ne sont pas listes, la fenetre d'archives
+                # est PARTIELLEMENT AVEUGLE : on lit ce qui est liste, mais
+                # la passe se declare partielle.
+                errors.append(
+                    f"{key}: listing des archives a fenetre PG partielle "
+                    f"({listing_gap_note}) — des lots servis par PG ne sont "
+                    f"pas listes ; la fenetre d'archives est PARTIELLEMENT "
+                    f"AVEUGLE, un [REPAIRED] ou une escalade archivee serait "
+                    f"invisible ; mesure partielle")
             recent_archives = select_recent_archives(names, now,
                                                      archive_window_hours)
             for index, name in enumerate(recent_archives):
@@ -3567,6 +3684,20 @@ le harnais au motif que Git resoudrait hors isolation
             {"content": [{"type": "text", "text": json.dumps(
                 {"success": True, "archives": []})}]}) == []
         assert archive_names_from_listing(None) is None
+
+        # #4981 — le listing DIT sa fenetre PG ; une liste partielle ne se
+        # lit jamais « fenetre complete » (fail-open, web1 29/11).
+        gap_listing = {"content": [{"type": "text", "text": json.dumps({
+            "success": True, "archives": ["workspace-x-2026-11-03T04-00-00.md"],
+            "pgArchiveWindow": "timeout"})}]}
+        assert archive_listing_pg_window(gap_listing) == "timeout"
+        assert archive_listing_pg_window(
+            {"content": [{"type": "text", "text": listing}]}) is None
+        assert archive_listing_pg_window_is_transient("timeout")
+        assert archive_listing_pg_window_is_transient("error")
+        assert not archive_listing_pg_window_is_transient("no-url")
+        assert not archive_listing_pg_window_is_transient("complete")
+        assert not archive_listing_pg_window_is_transient(None)
 
         # #4643 — fenetre d'archives : le nom horodate hors fenetre est
         # ecarte, le nom sans horodatage parsable reste lu (couverture
