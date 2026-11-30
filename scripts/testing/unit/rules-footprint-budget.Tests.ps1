@@ -32,8 +32,9 @@
 #     livraison (citation de la directive deportee dans l'issue #4821, rationale des clauses retire).
 #     La coupe de #2368 n'est pas remise en cause : le fichier sous ce commit reste plus petit que
 #     sous le lot 1 (27174).
-#   2026-11-30, #5039 : plafond global ABAISSE 26554 -> 18404 (récits, mesures datées et
-#     provenances déportés vers docs/harness/global-rules-detail.md ; règles dures intactes).
+#   2026-11-30, #5039 : plafond global ABAISSE 26554 -> 19962 (récits, mesures datées et
+#     provenances déportés vers docs/harness/global-rules-detail.md ; règles dures intactes ;
+#     relecture coordinateur : section Windows/PowerShell et puce de ré-armement du cron rétablies).
 #     Nouvelle garde : les 5 règles de .claude/configs/rules/ (deployees dans ~/.claude/rules/)
 #     <= 15180 octets normalises (19786 -> 15180).
 #
@@ -60,9 +61,9 @@ BeforeAll {
 
 Describe "Rules footprint budget (#2368)" {
 
-    It "user-global-claude.md <= 18404 octets normalises #5039 (abaisse de 26554, #5039)" {
+    It "user-global-claude.md <= 19962 octets normalises #5039 (abaisse de 26554)" {
         $bytes = Get-NormalizedByteCount -Path (Join-Path $projectRoot ".claude/configs/user-global-claude.md")
-        $bytes | Should -BeLessOrEqual 18404
+        $bytes | Should -BeLessOrEqual 19962
     }
 
     It "configs/rules (5 regles globales) <= 15180 octets normalises #5039 (19786 au depart, #5039)" {

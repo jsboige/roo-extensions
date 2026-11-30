@@ -79,7 +79,15 @@ Mandat user 2026-09-15 (#3656) : **aucune question a l'arbitrage user n'est pose
 
 ### Quand le user engage la conversation — réponses intermédiaires (mandat user 26/09)
 
-Le registre porte les questions **agent -> user**. Quand **le user** ouvre un echange, lui donner de quoi réagir ; la **conclusion vérifiée** reste pour le **message final**. **Tôt, une poignée de messages** : tendance + **niveau de croyance initial** (mesuré / supposé / à vérifier), en **texte visible** avant l'appel d'outil suivant, dans la langue du user, **sans clore le tour**. **Sans insister** : jamais relancer un user silencieux. Conclusion non vue : **réitérée** au cycle suivant, sortie dès que le user a réagi.
+Le registre porte les questions **agent -> user**. Quand **le user** ouvre un echange, lui donner de quoi réagir ; la **conclusion vérifiée** reste pour le **message final**. **Tôt, une poignée de messages** : tendance + **niveau de croyance initial** (mesuré / supposé / à vérifier), en **texte visible** avant l'appel d'outil suivant, dans la langue du user, **sans clore le tour**. **Sans insister** : jamais relancer un user silencieux ; un résultat intermédiaire significatif (mesure qui renverse l'hypothèse, décision prise) mérite un court message. Conclusion non vue : **réitérée** au cycle suivant, sortie dès que le user a réagi.
+
+## Windows / PowerShell Gotchas
+
+- **UTF-8 sans BOM** : `Set-Content`/`Out-File` (PS 5.1) ajoutent un BOM → `[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))`, ou PS7 `-Encoding utf8NoBOM`.
+- **PS 5.1** : `Join-Path` = 2 args (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` absent → `$null` silencieux — durée : `[Diagnostics.Stopwatch]::StartNew()`, boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`, jamais `[Environment]::TickCount` (Int32).
+- **`Get-Date -Format u`** = heure LOCALE suffixée « Z », pas de l'UTC → `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
+- **Fins de ligne** : `core.autocrlf = true` ou `.gitattributes` ; Bash et Docker sont sensibles au CRLF.
+- **Build lourd en VM WSL (`lake build`, `lean`) = scope borné, toujours** (mandat user 29/10) : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
 
 ## MCP Tools
 
@@ -115,9 +123,9 @@ Croiser **Technique** (code = verite : Read/Grep/Glob/Git), **Conversationnel** 
 
 **Avant de déléguer** : **critère littéral + corpus local → `grep`, toujours**. Mini seulement pour **critère non littéral**, **source distante** (dashboards MCP, `gh` sous quota, web, PDF), **volume qui coûterait la fenêtre du parent**, ou **latence parallèle**.
 
-**Réflexe entropie** : un balayage >100 items utile mais jamais fait (docs, issues/PRs, dashboard, nettoyage, veille) **et** qu'aucun outil déterministe ne fait seul → lancer EN ARRIÈRE-PLAN `mini-sweeper` / `mini-fanout-extractor`, continuer SA tâche, valider la liste en fin de session.
+**Réflexe entropie** (début de session ou tâche longue) : un balayage >100 items utile mais jamais fait (docs, issues/PRs, dashboard, nettoyage, veille) **et** qu'aucun outil déterministe ne fait seul → lancer EN ARRIÈRE-PLAN `mini-sweeper` / `mini-fanout-extractor`, continuer SA tâche, valider la liste en fin de session.
 
-**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement. `comm`+grep prouve la **précision**, **pas la complétude** : clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse** dans le prompt. **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt. **Directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique ⇒ oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used`. `gh` (quota partagé) : appels bulk uniquement. Recette : jsboige/vllm `myia_vllm/docs/frognano-fanout-delegation.md` (issue jsboige/vllm#205).
+**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement. `comm`+grep prouve la **précision**, **pas la complétude** : clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt (« fp8 ou FP8 »). **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt. **Directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique ⇒ oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used`. `gh` (quota partagé) : appels bulk uniquement. Recette : jsboige/vllm `myia_vllm/docs/frognano-fanout-delegation.md` (issue jsboige/vllm#205).
 
 ## Knowledge Preservation
 
@@ -133,6 +141,7 @@ Références : `docs/harness/reference/user-words-journal.md`.
 
 - **Crons/wakeups : armés et vérifiés par l'agent PRINCIPAL, jamais delegues** — un sub-agent n'a pas les tools de scheduling, et un timer cree dans sa session mourrait avec lui. Un sub-agent a qui il manque un tool s'arrete apres une ou deux tentatives et **rapporte**, il ne cherche pas de substituts.
 - **Cadence** : `ScheduleWakeup` est clampe a `[60, 3600]s` — une cadence > 1 h est portee par `CronCreate`, **sans** `ScheduleWakeup` par-dessus ; session interactive NON-cron : `ScheduleWakeup(delaySeconds: 3540)` en repli. Jitter : minute off-`:00`. Auto-regulation par cap 3-IDLE + override `[WAKE-CLAUDE]`, pas par timer adaptatif.
+- **Le cron d'une session interactive se ré-arme DANS la session** (`CronCreate`), jamais par une tâche planifiée qui relance `claude` sur la même lane (les deux tirent au même cycle) ; un worker planifié garde sa tâche, sans cron de session par-dessus.
 
 ## Split-Brain — un cron double dans la meme instance
 
