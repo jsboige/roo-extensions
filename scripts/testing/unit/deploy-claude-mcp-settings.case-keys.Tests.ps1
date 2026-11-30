@@ -40,8 +40,11 @@ BeforeAll {
     New-Item -ItemType Directory -Path $tmpRoot -Force | Out-Null
 
     # Parseur LOCAL du test — meme couple d'API que le produit, mais ecrit ici
-    # pour que les assertions ne dependent pas du helper sous test.
-    function ConvertFrom-TestCaseSensitiveJson {
+    # pour que les assertions ne dependent pas du helper sous test. Il porte le
+    # nom de helper portable que reconnait pwsh-engine-portability.Tests.ps1 ;
+    # le Describe de la lib le masque en dot-sourcant la lib (portee enfant) et
+    # verifie la provenance de la fonction resolue avant de la tester.
+    function ConvertFrom-JsonToDictionary {
         param([Parameter(Mandatory = $true)][string]$Json)
         if ($PSVersionTable.PSVersion.Major -ge 6) {
             return ($Json | ConvertFrom-Json -AsHashtable)
@@ -55,7 +58,7 @@ BeforeAll {
 
     function ConvertFrom-TestJsonText {
         param([string]$Path)
-        return ConvertFrom-TestCaseSensitiveJson -Json ([System.IO.File]::ReadAllText($Path, [System.Text.UTF8Encoding]::new($false)))
+        return ConvertFrom-JsonToDictionary -Json ([System.IO.File]::ReadAllText($Path, [System.Text.UTF8Encoding]::new($false)))
     }
 
     function New-CaseVariantSeat {
@@ -147,10 +150,17 @@ Describe 'mcp-runtime.lib: parseur JSON sensible a la casse (#4149)' {
         . (Join-Path $repoRoot "scripts/deployment/mcp-runtime.lib.ps1")
     }
 
-    It 'ConvertFrom-CaseSensitiveJson accepte deux cles qui ne different que par la casse' {
+    It 'la fonction testee est celle de la lib, pas le parseur local du test' {
+        # Meme nom des deux cotes : sans ce controle, une lib qui ne definirait
+        # plus le helper laisserait les tests suivants passer sur l'oracle.
+        $resolved = Get-Command ConvertFrom-JsonToDictionary -CommandType Function
+        (Split-Path -Leaf $resolved.ScriptBlock.File) | Should -Be 'mcp-runtime.lib.ps1'
+    }
+
+    It 'ConvertFrom-JsonToDictionary accepte deux cles qui ne different que par la casse' {
         # Le seul fait que le document PARSE est deja la moitie du correctif ;
         # l'autre moitie est que les deux valeurs restent distinctes.
-        $doc = ConvertFrom-CaseSensitiveJson -Json '{"a":1,"A":2,"nested":{"b":3}}'
+        $doc = ConvertFrom-JsonToDictionary -Json '{"a":1,"A":2,"nested":{"b":3}}'
         ($doc -is [System.Collections.IDictionary]) | Should -BeTrue
         $doc['a'] | Should -Be 1
         $doc['A'] | Should -Be 2
@@ -162,7 +172,7 @@ Describe 'mcp-runtime.lib: parseur JSON sensible a la casse (#4149)' {
         # Sans ce helper, une boucle sur .PSObject.Properties d'un dictionnaire
         # rendrait Comparer/Count/Keys/... et le takeover searxng copierait ces
         # membres dans ~/.claude.json — panne silencieuse, pas d'exception.
-        $doc = ConvertFrom-CaseSensitiveJson -Json '{"a":1,"A":2}'
+        $doc = ConvertFrom-JsonToDictionary -Json '{"a":1,"A":2}'
         $names = @(Get-JsonMapEntries -Map $doc | ForEach-Object { $_.Name })
         $names.Count | Should -Be 2
         $names | Should -Contain 'a'
@@ -180,7 +190,7 @@ Describe 'mcp-runtime.lib: parseur JSON sensible a la casse (#4149)' {
 
 Describe 'deploy-claude-mcp-settings: project keys casse-variantes (#4149)' {
     It 'le script lit ~/.claude.json avec le parseur sensible a la casse' {
-        $source | Should -Match 'ConvertFrom-CaseSensitiveJson -Json \$ClaudeJsonRaw'
+        $source | Should -Match 'ConvertFrom-JsonToDictionary -Json \$ClaudeJsonRaw'
         # Garde de non-regression : la lecture de .claude.json ne doit plus
         # passer par le pipeline PSObject. (settings.json a sa propre lecture,
         # decision documentee dans le script : cles non derivees de chemins.)

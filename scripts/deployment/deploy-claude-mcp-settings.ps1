@@ -74,7 +74,7 @@ if (Test-Path $ClaudeJsonPath) {
     # letter in the other case; measured myia-ai-01 30/11, one such pair). The
     # parse threw before anything was written. The document now lives in a
     # dictionary (see mcp-runtime.lib.ps1), so key access below is $Doc['key'].
-    $ClaudeJson = ConvertFrom-CaseSensitiveJson -Json $ClaudeJsonRaw
+    $ClaudeJson = ConvertFrom-JsonToDictionary -Json $ClaudeJsonRaw
 } else {
     Write-Error "~/.claude.json not found. Claude Code must be initialized first (run 'claude' once)."
     exit 1
@@ -178,7 +178,7 @@ Write-Host "[MCPs] $($McpServers.Keys -join ', ')" -ForegroundColor Green
 
 if (Test-Path $SettingsPath) {
     $SettingsRaw = [System.IO.File]::ReadAllText($SettingsPath, [System.Text.UTF8Encoding]::new($false))
-    # Deliberately NOT ConvertFrom-CaseSensitiveJson (#4149 decision): the
+    # Deliberately NOT ConvertFrom-JsonToDictionary (#4149 decision): the
     # throw needs two keys differing only by case, and settings.json has no
     # path-derived key map — measured myia-ai-01 30/11: zero such pair, while
     # ~/.claude.json had one. Its keys are a fixed vocabulary, plus `env` whose

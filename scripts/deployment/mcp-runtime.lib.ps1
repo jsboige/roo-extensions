@@ -5,7 +5,7 @@
 # fixtures — the deploy script itself is Windows-seat-facing and not runnable
 # in CI.
 
-# --- ConvertFrom-CaseSensitiveJson / Get-JsonMapEntries ----------------------
+# --- ConvertFrom-JsonToDictionary / Get-JsonMapEntries -----------------------
 #
 # `ConvertFrom-Json` without -AsHashtable builds a PSObject, and a PSObject
 # member table is CASE-INSENSITIVE: it cannot hold two names that differ only by
@@ -31,7 +31,7 @@
 # dictionary — that yields .NET members (Comparer, Count, Keys, …), not JSON
 # keys.
 
-function ConvertFrom-CaseSensitiveJson {
+function ConvertFrom-JsonToDictionary {
     param([Parameter(Mandatory = $true)][string]$Json)
     if ($PSVersionTable.PSVersion.Major -ge 6) {
         return ($Json | ConvertFrom-Json -AsHashtable)
@@ -170,7 +170,7 @@ function New-SearxngTakeoverConfig {
         # where per-seat fields the list didn't name (type, timeout, ...) must
         # survive too (#4411 review, non-blocking note). Get-JsonMapEntries
         # accepts both the hand-built PSCustomObject fixtures AND the live entry
-        # parsed by ConvertFrom-CaseSensitiveJson (#4149).
+        # parsed by ConvertFrom-JsonToDictionary (#4149).
         foreach ($Entry in Get-JsonMapEntries -Map $ExistingEntry) {
             if ($Entry.Name -notin 'command', 'args') {
                 $Config[$Entry.Name] = $Entry.Value
