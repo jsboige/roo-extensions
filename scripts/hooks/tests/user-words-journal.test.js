@@ -185,7 +185,20 @@ check("recall is chronological across sessions", ctx3.indexOf("avant-hier") >= 0
 // Deux transcripts de 289 Mo mesures sur ce siege : un offset en retard
 // (installation neuve, backfill, reecriture) faisait allouer TOUT le delta d'un
 // Buffer.alloc a chaque fin de tour. Le contrat : une passe ne depasse jamais
-// son plafond, et le retard se rattrape sur les passes suivantes, sans perte.
+// son plafond, un evenement enchaine les passes, et le retard se rattrape sans perte.
+const HUM = (id, text) => L({ type: "user", uuid: id, origin: { kind: "human" }, message: { content: text } });
+const GIANT = (i, n) => L({ type: "assistant", uuid: "g" + i, message: { content: "x".repeat(n) } });
+const texts = (file) => {
+  try {
+    return fs
+      .readFileSync(file, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((l) => JSON.parse(l).text);
+  } catch (e) {
+    return [];
+  }
+};
 const d4 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj4-"));
 const t4 = path.join(d4, "big.jsonl");
 const J4 = path.join(d4, "memory", "j.jsonl");
@@ -214,13 +227,29 @@ const lines4 = () => {
 
 const size4 = fs.statSync(t4).size;
 run4();
-check("plafond d'une passe : seule la 1re ligne humaine est lue", lines4().length === 1 && lines4()[0].text === "premier bloc", JSON.stringify(lines4().map((e) => e.text)));
-const off1 = JSON.parse(fs.readFileSync(S4, "utf8")).offsets[t4];
-check("l'offset avance sans sauter au bout du transcript", off1 > 0 && off1 < size4, "offset=" + off1 + " size=" + size4);
-check("le plafond est respecte a une ligne pres", off1 > 60 * 1024 && off1 <= 65536 + 4096, "offset=" + off1);
-for (let i = 0; i < 6; i++) run4();
-const texts4 = lines4().map((e) => e.text);
-check("les passes suivantes rattrapent le retard, sans perte ni doublon", texts4.join("|") === "premier bloc|deuxieme bloc|troisieme bloc", texts4.join("|"));
+const first4 = lines4().map((e) => e.text);
+check("un evenement rattrape un retard de plusieurs passes, sans perte ni doublon", first4.join("|") === "premier bloc|deuxieme bloc|troisieme bloc", first4.join("|"));
+check("l'offset atteint la fin du transcript", JSON.parse(fs.readFileSync(S4, "utf8")).offsets[t4] === size4);
+run4();
+check("un evenement sans nouvelle ligne n'ajoute rien", lines4().length === 3, "got " + lines4().length);
+
+// La boucle d'evenement est bornee (HOOK_MAX_PASSES = 64 passes) : un retard
+// plus long que 64 plafonds n'est pas rattrape en un seul evenement, et le suivant
+// finit le travail sans perte ni doublon.
+const t4b = path.join(d4, "huge.jsonl");
+const J4b = path.join(d4, "memory", "huge.jsonl");
+const S4b = path.join(d4, "memory", "huge.state.json");
+let huge = L({ type: "user", uuid: "H1", timestamp: now, origin: { kind: "human" }, message: { content: "debut" } });
+for (let i = 0; Buffer.byteLength(huge) < 4.7 * 1024 * 1024; i++) huge += FILL(10000 + i);
+huge += L({ type: "user", uuid: "H2", timestamp: now, origin: { kind: "human" }, message: { content: "fin" } });
+fs.writeFileSync(t4b, huge);
+const ENV4b = { USER_WORDS_JOURNAL: J4b, USER_WORDS_STATE: S4b, USER_WORDS_CAPTURE_MAX_BYTES: "65536", USER_WORDS_MAX_LINE_BYTES: "4096" };
+run("Stop", { transcript_path: t4b }, ENV4b);
+const sizeB = fs.statSync(t4b).size;
+const offB = JSON.parse(fs.readFileSync(S4b, "utf8")).offsets[t4b];
+check("borne d'evenement : un tres long retard n'est pas rattrape en un seul evenement", offB < sizeB && offB >= 64 * 65536 && offB <= 64 * (65536 + 4096), "offset=" + offB + " size=" + sizeB);
+run("Stop", { transcript_path: t4b }, ENV4b);
+check("l'evenement suivant finit le travail, sans perte ni doublon", JSON.parse(fs.readFileSync(S4b, "utf8")).offsets[t4b] === sizeB && texts(J4b).join("|") === "debut|fin", texts(J4b).join("|"));
 
 // Une seule ligne plus longue que la fenetre de lecture doit etre sautee (jamais
 // tamponnee) sans casser l'alignement : la ligne suivante reste capturee, et
@@ -250,6 +279,65 @@ const texts5 = (() => {
 check("ligne au-dela du plafond de ligne : ignoree, jamais tamponnee", !texts5.some((t) => /^AAAA/.test(t)), texts5.join("|"));
 check("l'alignement revient apres la ligne geante : la suivante est capturee", texts5.indexOf("apres la ligne geante") >= 0, texts5.join("|"));
 check("progression garantie : l'offset atteint la fin", JSON.parse(fs.readFileSync(S5, "utf8")).offsets[t5] === fs.statSync(t5).size, JSON.stringify(JSON.parse(fs.readFileSync(S5, "utf8")).offsets));
+
+// Chemin multi-bloc (revue rx#5035, ai-01) : READ_CHUNK_BYTES surchargeable, pour
+// exercer les blocs sans transcripts de plusieurs Mio.
+
+// (1) Temoin rouge sur d9e08a8a : les lignes completes qui suivent une ligne trop
+// longue, DANS LE MEME BLOC, doivent etre capturees. Blocs par defaut (1 Mio),
+// plafond de ligne 4096. Reproduction de la revue rx#5035 : la 1re geante (1,5 Mio)
+// ouvre le transcript, donc le 1er bloc n'a pas de retour a la ligne et la passe
+// entre en `discarding` ; sa fin partage le 2e bloc avec deux lignes humaines.
+// La 2e (2,5 Mio) tient sur trois blocs, et sa fin partage le dernier bloc avec
+// deux autres. Sur la tête d9e08a8a : 0 sur 4.
+const d6 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj6-"));
+const t6 = path.join(d6, "after.jsonl");
+const J6 = path.join(d6, "memory", "j.jsonl");
+const S6 = path.join(d6, "memory", "j.state.json");
+const MI = 1024 * 1024;
+const want6 = ["apres1", "apres2", "apres3", "apres4"];
+const BODY6 = HUM("c0", "avant") + GIANT(1, 660) + HUM("c1", "apres1") + HUM("c2", "apres2") + GIANT(2, 860) + HUM("c3", "apres3") + HUM("c4", "apres4");
+fs.writeFileSync(t6, GIANT(1, 1.5 * MI) + HUM("c1", "apres1") + HUM("c2", "apres2") + GIANT(2, 2.5 * MI) + HUM("c3", "apres3") + HUM("c4", "apres4"));
+run("Stop", { transcript_path: t6 }, { USER_WORDS_JOURNAL: J6, USER_WORDS_STATE: S6, USER_WORDS_MAX_LINE_BYTES: "4096" });
+const got6 = texts(J6);
+check("apres une ligne geante : les lignes completes du meme bloc sont capturees", got6.join("|") === want6.join("|"), got6.join("|"));
+check("apres une ligne geante : l'offset est en fin de transcript", JSON.parse(fs.readFileSync(S6, "utf8")).offsets[t6] === fs.statSync(t6).size);
+
+// (1b) Memes geantes en tete, blocs de 256 o et plafond de ligne 256 o : le
+// chemin multi-bloc, sans fichiers de plusieurs Mio.
+const d6b = fs.mkdtempSync(path.join(os.tmpdir(), "uwj6b-"));
+const t6b = path.join(d6b, "after.jsonl");
+const J6b = path.join(d6b, "memory", "j.jsonl");
+const S6b = path.join(d6b, "memory", "j.state.json");
+fs.writeFileSync(t6b, GIANT(1, 660) + HUM("c1", "apres1") + HUM("c2", "apres2") + GIANT(2, 860) + HUM("c3", "apres3") + HUM("c4", "apres4"));
+run("Stop", { transcript_path: t6b }, { USER_WORDS_JOURNAL: J6b, USER_WORDS_STATE: S6b, USER_WORDS_READ_CHUNK_BYTES: "256", USER_WORDS_MAX_LINE_BYTES: "256" });
+const got6b = texts(J6b);
+check("petits blocs : memes lignes capturees, offset en fin de transcript", got6b.join("|") === want6.join("|") && JSON.parse(fs.readFileSync(S6b, "utf8")).offsets[t6b] === fs.statSync(t6b).size, got6b.join("|"));
+
+// (2) Temoin rouge sur d9e08a8a : SessionEnd est le dernier evenement d'un
+// transcript — un retard de plusieurs passes doit etre rattrape sur cet evenement.
+const d7 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj7-"));
+const t7 = path.join(d7, "end.jsonl");
+const J7 = path.join(d7, "memory", "j.jsonl");
+const S7 = path.join(d7, "memory", "j.state.json");
+fs.copyFileSync(t4, t7);
+run("SessionEnd", { transcript_path: t7 }, { USER_WORDS_JOURNAL: J7, USER_WORDS_STATE: S7, USER_WORDS_CAPTURE_MAX_BYTES: "65536", USER_WORDS_MAX_LINE_BYTES: "4096" });
+const got7 = texts(J7);
+check("SessionEnd rattrape un retard de plusieurs passes", got7.join("|") === "premier bloc|deuxieme bloc|troisieme bloc", got7.join("|"));
+
+// (3) Couverture : une ligne a cheval sur des blocs de 64 o, avec un caractere
+// UTF-8 coupe exactement a la frontiere, est capturee intacte.
+const d8 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj8-"));
+const t8 = path.join(d8, "split.jsonl");
+const J8 = path.join(d8, "memory", "j.jsonl");
+const S8 = path.join(d8, "memory", "j.state.json");
+const PRE8 = '{"type":"user","uuid":"u8","origin":{"kind":"human"},"message":{"content":"x';
+const K8 = (63 - (Buffer.byteLength(PRE8) % 64) + 64) % 64;
+const want8 = "x".repeat(K8 + 1) + "é€";
+fs.writeFileSync(t8, HUM("v1", "ligne d avant") + PRE8 + "x".repeat(K8) + 'é€"}}\n' + HUM("v2", "ligne d apres"));
+run("Stop", { transcript_path: t8 }, { USER_WORDS_JOURNAL: J8, USER_WORDS_STATE: S8, USER_WORDS_READ_CHUNK_BYTES: "64" });
+const got8 = texts(J8);
+check("ligne a cheval sur des blocs, caractere UTF-8 coupe en frontiere : captureee intacte", got8.join("|") === "ligne d avant|" + want8 + "|ligne d apres", got8.join("|"));
 
 console.log(failures ? "\n" + failures + " FAIL" : "\nall green");
 process.exit(failures ? 1 : 0);

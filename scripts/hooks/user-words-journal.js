@@ -58,7 +58,10 @@ const SEEN_KEEP = 2000;
 // only thing preserving the user's words. Now the delta is read in 1 MiB
 // blocks, a pass stops at CAPTURE_MAX_BYTES, and an unfinished tail is simply
 // re-read by the next pass: the cost of a lag is offset progress, not memory.
-const READ_CHUNK_BYTES = 1024 * 1024;
+// A hook event loops over passes (HOOK_MAX_PASSES), so a lag is caught up at the
+// event: SessionEnd is the last one of a transcript, nothing would read the rest.
+// Override for tests: USER_WORDS_READ_CHUNK_BYTES (multi-block path on small files).
+const READ_CHUNK_BYTES = Math.max(1, parseInt(process.env.USER_WORDS_READ_CHUNK_BYTES, 10) || 1024 * 1024);
 const CAPTURE_MAX_BYTES = parseInt(process.env.USER_WORDS_CAPTURE_MAX_BYTES || String(8 * 1024 * 1024), 10);
 // A single JSONL line above this is skipped, never buffered (and never retried:
 // the offset moves past it). 4 MiB is orders of magnitude above any typed
@@ -67,6 +70,9 @@ const MAX_LINE_BYTES = parseInt(process.env.USER_WORDS_MAX_LINE_BYTES || String(
 // One pass emits at most this many entries, so a pathological window cannot
 // grow the journal unboundedly; the rest is picked up by the next pass.
 const MAX_ENTRIES_PER_PASS = 500;
+// Passes per hook event: 64 x 8 MiB bounds the time a Stop can spend on a very
+// long lag; whatever is left is caught up by the next event, like before.
+const HOOK_MAX_PASSES = 64;
 
 function readStdin() {
   try {
@@ -227,8 +233,12 @@ function capture(payload, p, maxBytes) {
         continue;
       }
       if (discarding) {
-        // Leave the over-long line behind us; the tail after its newline is the
-        // start of the next one.
+        // The over-long line ends at the FIRST newline of this block. Between
+        // that newline and the last one lie ordinary complete lines: they must
+        // go through consume(), or they are neither captured nor ever re-read.
+        // Only the tail after the last newline is the start of the next line.
+        const firstNl = data.indexOf(0x0a);
+        consume(data.subarray(firstNl + 1, nl).toString("utf8"));
         pending = [Buffer.from(data.subarray(nl + 1))];
         pendingBytes = pending[0].length;
         discarding = false;
@@ -370,7 +380,15 @@ function main() {
   }
   try {
     if (ev === "SessionStart") recall(payload, p);
-    else if (ev === "Stop" || ev === "PreCompact" || ev === "SessionEnd") capture(payload, p);
+    else if (ev === "Stop" || ev === "PreCompact" || ev === "SessionEnd") {
+      // A pass is capped; loop while the offset moved and bytes remain, so the
+      // lag is caught up at the event. SessionEnd is the last event of a
+      // transcript: what is left unread here would wait for a --backfill.
+      for (let pass = 0; pass < HOOK_MAX_PASSES; pass++) {
+        const r = capture(payload, p);
+        if (!r.more || !r.advanced) break;
+      }
+    }
   } catch (e) {
     /* exit 0 whatever happens */
   }
