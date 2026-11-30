@@ -1368,6 +1368,101 @@ class TestQueueBootstrap(unittest.TestCase):
             self.assertEqual(fh.read(), "NEW")
 
 
+class TestDispatchedPaths(unittest.TestCase):
+    """A dispatched grain has left the queue but has no PR yet (#4946, 30/11).
+
+    Its files were in no conflict set, so a refresh re-planned them while Vibe
+    was still working them. The payload the feeder writes at dispatch is the
+    reservation.
+    """
+
+    NOW = 1_800_000_000.0
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        for name in os.listdir(self.dir):
+            os.unlink(os.path.join(self.dir, name))
+        os.rmdir(self.dir)
+
+    def _payload(self, gid, targets, age_hours=1.0, raw=None):
+        path = os.path.join(self.dir, "vibe-feeder-payload-%s.json" % gid)
+        content = ("Grain %s\ntargetPath:\n%s\nworktree: D:/vibe/%s\nbranch: wt/vibe-%s\n"
+                   "- recipe bullet, not a target\n"
+                   % (gid, "\n".join("- %s" % t for t in targets), gid, gid))
+        with io.open(path, "w", encoding="utf-8") as fh:
+            fh.write(raw if raw is not None else
+                     json.dumps({"timestamp": "t", "author": "a", "content": content}))
+        stamp = self.NOW - age_hours * 3600
+        os.utime(path, (stamp, stamp))
+
+    def test_recent_dispatch_reserves_its_targets(self):
+        self._payload("g41-ml-8", ["a.ipynb", "b.ipynb"])
+        paths, ids = rvq.dispatched_paths({"grains": []}, self.dir, now=self.NOW)
+        self.assertEqual(paths, {"a.ipynb", "b.ipynb"})
+        self.assertEqual(ids, ["g41-ml-8"])
+
+    def test_dispatch_older_than_the_window_is_released(self):
+        self._payload("g1-old", ["old.ipynb"], age_hours=rvq.DISPATCH_WINDOW_HOURS + 1)
+        self.assertEqual(rvq.dispatched_paths({"grains": []}, self.dir, now=self.NOW),
+                         (set(), []))
+
+    def test_grain_back_in_the_queue_does_not_reserve_its_own_files(self):
+        self._payload("g37-ml-4", ["requeued.ipynb"])
+        queue = {"grains": [{"id": "g37-ml-4"}]}
+        self.assertEqual(rvq.dispatched_paths(queue, self.dir, now=self.NOW), (set(), []))
+
+    def test_unreadable_payload_and_foreign_files_are_skipped(self):
+        self._payload("g9-broken", [], raw="{not json")
+        with io.open(os.path.join(self.dir, "other.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"content": "targetPath:\\n- foreign.ipynb\\n"}')
+        self._payload("g2-ok", ["ok.ipynb"])
+        self.assertEqual(rvq.dispatched_paths({"grains": []}, self.dir, now=self.NOW),
+                         ({"ok.ipynb"}, ["g2-ok"]))
+
+    def test_absent_payload_dir_reserves_nothing(self):
+        missing = os.path.join(self.dir, "absent")
+        self.assertEqual(rvq.dispatched_paths({"grains": []}, missing, now=self.NOW),
+                         (set(), []))
+
+    def test_main_does_not_replan_a_dispatched_notebook(self):
+        queue_dir = tempfile.mkdtemp()
+        queue = os.path.join(queue_dir, "feeder-queue.json")
+        with io.open(queue, "w", encoding="utf-8") as fh:
+            fh.write('{"grains": []}')
+        self._payload("g42-ml-9", ["sent.ipynb"], age_hours=0.1)
+        os.utime(os.path.join(self.dir, "vibe-feeder-payload-g42-ml-9.json"), None)
+        contract = {'scan': lambda _: {'sent.ipynb': ['x'], 'free.ipynb': ['x']},
+                    'branch_prefix': 'wt/',
+                    'payload': 'targetPath:\n{targets}\nworktree: {worktree}\nbranch: {branch}\n'}
+        planned = []
+
+        def planning(free, *_args, **_kwargs):
+            planned.append(set(free))
+            return []
+
+        try:
+            with mock.patch.object(sys, 'argv', ['refresh-vibe-queue', '--queue', queue,
+                                                '--issue', '1', '--dry-run',
+                                                '--wt-root', os.path.join(queue_dir, 'wt')]), \
+                 mock.patch.object(rvq, 'CONTRACTS', {1: contract}), \
+                 mock.patch.object(rvq.tempfile, 'gettempdir', return_value=self.dir), \
+                 mock.patch.object(rvq, 'fresh_base', return_value='base'), \
+                 mock.patch.object(rvq, 'ensure_scan_wt', return_value='scan'), \
+                 mock.patch.object(rvq, 'open_prs', return_value=({}, set())), \
+                 mock.patch.object(rvq, 'issue_claims', return_value=set()), \
+                 mock.patch.object(rvq, 'merged_branches', return_value=set()), \
+                 mock.patch.object(rvq, 'plan', side_effect=planning), \
+                 redirect_stdout(io.StringIO()) as out:
+                rvq.main()
+        finally:
+            os.unlink(queue)
+            os.rmdir(queue_dir)
+        self.assertEqual(planned, [{'free.ipynb'}])
+        self.assertIn('g42-ml-9', out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
 
