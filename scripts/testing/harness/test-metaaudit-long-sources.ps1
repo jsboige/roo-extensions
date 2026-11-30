@@ -69,6 +69,7 @@ Assert-That "tool_usage_stats nomme avec start_date" ($Block -match 'action: "to
 Assert-That "relance unique apres timeout du rescan" ($Block -match 'relance UNE fois')
 Assert-That "tier PG des conversations nomme" ($Block -match 'conversation_browser\(action: "list"')
 Assert-That "conversations bornees par startDate en stats compactes" ($Block -match 'startDate: "\d{4}-\d{2}-\d{2}", compactStats: true')
+Assert-That "timeout de list rapporte non mesure, jamais aucune conversation" ($Block -match 'non mesure \(timeout list\)' -and $Block -match 'jamais .{1,3}aucune conversation')
 Assert-That "statistiques des messages nommees, borne du pool dite" ($Block -match 'roosync_messages\(action: "stats"\)' -and $Block -match 'serie messages est bornee')
 Assert-That "journal user-words nomme" ($Block -match 'user-words-journal\.jsonl')
 Assert-That "garde de confidentialite des paroles du user" ($Block -match 'aucun verbatim')
