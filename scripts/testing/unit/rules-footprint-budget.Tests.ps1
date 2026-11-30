@@ -32,6 +32,10 @@
 #     livraison (citation de la directive deportee dans l'issue #4821, rationale des clauses retire).
 #     La coupe de #2368 n'est pas remise en cause : le fichier sous ce commit reste plus petit que
 #     sous le lot 1 (27174).
+#   2026-11-30, #5039 : plafond global ABAISSE 26554 -> 18404 (récits, mesures datées et
+#     provenances déportés vers docs/harness/global-rules-detail.md ; règles dures intactes).
+#     Nouvelle garde : les 5 règles de .claude/configs/rules/ (deployees dans ~/.claude/rules/)
+#     <= 15180 octets normalises (19786 -> 15180).
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -56,9 +60,19 @@ BeforeAll {
 
 Describe "Rules footprint budget (#2368)" {
 
-    It "user-global-claude.md <= 26554 octets normalises #4821" {
+    It "user-global-claude.md <= 18404 octets normalises #5039 (abaisse de 26554, #5039)" {
         $bytes = Get-NormalizedByteCount -Path (Join-Path $projectRoot ".claude/configs/user-global-claude.md")
-        $bytes | Should -BeLessOrEqual 26554
+        $bytes | Should -BeLessOrEqual 18404
+    }
+
+    It "configs/rules (5 regles globales) <= 15180 octets normalises #5039 (19786 au depart, #5039)" {
+        # Les règles globales deployees dans ~/.claude/rules/ se chargent dans TOUS les
+        # workspaces du siege : meme surface payee que le harnais global, meme garde.
+        $rulesDir = Join-Path $projectRoot ".claude/configs/rules"
+        $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
+        $rules.Count | Should -Be 5
+        $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
+        $total | Should -BeLessOrEqual 15180
     }
 
     It "rules dir <= 57734 octets normalises (volet 2 : deux sommaires projet de 3590 o supprimes)" {

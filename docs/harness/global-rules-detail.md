@@ -600,6 +600,14 @@ Ne JAMAIS propager une affirmation non vérifiée. Toute affirmation sortant d'u
 
 **(Déporté depuis le §« Délégation tier mini » du harnais global, lot 1 de l'amincissement #2368, 04/11/2026 — la règle vit dans le global, chaque garde-fou dur y est conservé ; cette section porte les récits et chiffres qui la fondent. Rien n'est perdu : chaque mesure retirée du prompt est reproduite ci-dessous.)**
 
+### Prérequis machine (geste d'installation, une fois par machine)
+
+Déporté du harnais global (passe 2 de l'amincissement #5039) : ce paragraphe est un geste d'installation, pas un réflexe de session.
+
+**Un merge ne déploie RIEN.** Déployer avec le script du dépôt : `powershell -ExecutionPolicy Bypass -File <roo-extensions>/.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target claude-md` (ou `-Target all`), puis **redémarrer la session** (le fichier est lu au démarrage). Le script **ne suffit pas pour les agents** : `-Target agents` ne déploie que `<roo-extensions>/.claude/configs/agents/`, sans aucun `mini-*` (vérifié 31/10, 0 fichier) — copier donc **explicitement** les **4** définitions `mini-{delegator,fanout-extractor,sweeper,verifier}.md` de `jsboige/vllm:.claude/agents/` vers `~/.claude/agents/` — les deux invoqués (sweeper, fanout-extractor), plus `mini-verifier` et `mini-delegator`.
+
+Vérification (ancrée sur le titre, un motif en clair se compte lui-même — mesuré 2 au lieu de 1) : `ls ~/.claude/agents/mini-*` → 4 ; `grep -c '^## Délégation tier mini' ~/.claude/CLAUDE.md` → 1. Sans les agents le réflexe est **inerte** (`subagent_type` inexistant) ; sans la copie la machine ne voit jamais la section — les deux mesurés po-2025 27/10.
+
 ### Provenance du protocole
 
 - 20 mesures, 25-29/10 ; protocole et mesures : `jsboige/vllm` PR #230 → `myia_vllm/docs/frognano-fanout-delegation.md`, mergée le 29/10 22:10:38Z — `main` porte le doc complet, 51 482 o vérifiés le 31/10.
@@ -675,22 +683,23 @@ Sur tous les workspaces, le même symptôme : une issue dormante reste dormante,
 
 ## Amincissement #5039 — éléments retirés de la couche globale
 
-La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/rules/`) est passée de 46 340 à 36 262 caractères (`wc -m`). Les règles dures y restent ; ce qui suit en a été retiré parce que c'est du récit, une mesure datée ou une provenance. Chaque puce dit où vivait le passage et, quand il n'existait nulle part ailleurs, le reproduit.
+La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/rules/`) est passée de 46 340 à 33584 caractères (`wc -m`, deux passes). Les règles dures y restent ; ce qui suit en a été retiré parce que c'est du récit, une mesure datée ou une provenance. Chaque puce dit où vivait le passage et, quand il n'existait nulle part ailleurs, le reproduit.
 
 ### Depuis `user-global-claude.md`
 
 - **Consolider ≠ Archiver** — provenance retirée : « Session 101 : 8+ scripts perdus ».
 - **Signature de lane** — date retirée : « (17/11) ».
 - **Tool Discipline** — pointeur vers la « matrice de sélection » retiré (elle vit plus haut dans ce fichier : [File Writing — matrice de sélection](#file-writing--matrice-de-sélection)) ; provenances retirées : « #1340 » (large persisted outputs), « #4243 » (attente d'approbation silencieuse en bypass), « 11/10 » (scratch v3) ; le fichier de règle `rules/shell-composite-discipline.md` porte la même règle que le bullet « Bash composé ».
-- **Harnais serré** — le développement des trois conséquences vit dans la règle déployée `rules/harnais-tightening.md` et plus haut : [Harnais serré (15/09, #3657)](#harnais-serré-1509-3657--compléments-relocalisés-2368-round-2).
+- **Harnais serré** — passe 2 : `rules/harnais-tightening.md` §1 est réduit à un renvoi vers « User Arbitration », §3 tient en une ligne ; le développement des trois conséquences vit dans la règle déployée et plus haut : [Harnais serré (15/09, #3657)](#harnais-serré-1509-3657--compléments-relocalisés-2368-round-2).
 - **Harness Amplification Control** — provenances retirées : « 15/09, #3657 », « #3647 » ; développements dans [la section du même nom](#harness-amplification-control).
 - **User Arbitration** — provenance retirée : « directive 17/11, #4821 » (item 7, consolidation au global). Les éléments #4196 (vue mutualisée) et 09/10 sont plus haut : [Vue mutualisée fin de session](#vue-mutualisée-fin-de-session-4196-forme-a--arbitrage-user-1410).
 - **Réponses intermédiaires** — anti-patterns retirés : « tout garder pour le message final » ; « présenter une croyance initiale comme une conclusion vérifiée ». Détail retiré : la conclusion réitérée est « portée par la mémoire de reprise ».
-- **MCP Tools** — provenance retirée : « #2306 » (jamais `section:"status"` seul) ; pointeur retiré : « Mentions v3, crossPost, worktrees auto-detection : `reference/intercom-v3-mentions.md` » (le document existe toujours).
-- **Session Pattern** — mesure retirée : `verify-fleet-manifest.py` « lecture seule, ~0,15 s, #4336 ».
+- **MCP Tools** — section [MCP Tools](#mcp-tools) créée : #2306 et les quatre références (`roosync-tools-guide`, `conversation-browser-detailed`, `user-channel-doctrine`, `intercom-v3-mentions`) y vivent en liens.
+- **Session Pattern** — mesure retirée : `verify-fleet-manifest.py` « lecture seule, ~0,15 s, #4336 » ; section [Session Pattern](#session-pattern-tout-workspace) créée.
 - **SDDD** — phrase retirée : « `Grep` trouve des chaînes exactes ; `codebase_search` trouve des **concepts** et de la documentation dont on ignore les mots. Les deux, pas l'un ou l'autre. »
 - **Délégation tier mini** — mesures retirées (les autres sont dans [les mesures](#delegation-tier-mini--les-mesures)) : « fan-out FrogNano-4B, sortie = citations verbatim » ; « 30 shards = 57 369 tokens de prompt là où `grep WARN` est gratuit » ; « coût parent : ~0 contexte + la validation » ; « classe validée = extraction verbatim (sortie = sous-ensemble exact de l'entrée) » ; « rappel mesuré sur logs réguliers uniquement, non garanti sur corpus hétérogène » ; garde-fous « (25-29/10 et 03/11 — récits, chiffres et protocole) » ; « `(fp8 ou FP8)` » ; « grep de rappel, 1 commande » ; « vérificateur compare à la SOURCE (03/11, vllm#348) » ; « grep y est *structurellement* incapable » ; « étiquetage d'un champ structurel (préfixer chaque ligne par son `machine=`, seau « absent » compris) » ; « comptage/agrégation : échecs dès 6 lignes » ; « `agent:"frognano-4b"` : fallback silencieux, mesuré 26/10 » ; « passage de fichiers (canal fichier HS) » ; prérequis « vérifié 31/10, 0 fichier » et « ancrée sur le titre, un motif en clair se compte lui-même — mesuré 2 au lieu de 1 » ; « le fichier est lu au démarrage » ; « sans la copie la machine ne voit jamais cette section — les deux mesurés po-2025 27/10 » ; « la délégation préserve la fenêtre de l'appelant ».
-- **Knowledge Preservation** — « amnesie systemique » (intitulé du mandat 20/10) ; « chaque message humain (tape ou envoye en cours de tour) ».
+- **Knowledge Preservation** — « amnesie systemique » (intitulé du mandat 20/10) ; « chaque message humain (tape ou envoye en cours de tour) » ; section [Knowledge Preservation](#knowledge-preservation) créée.
+- **Passe 2 (liens vers le détail réduits à un seul pointeur en tête)** — chaque `##` du harnais a désormais ici une section de même titre ou de même mot-clé : sections [Terminology](#terminology--consolider--archiver), [Fixing Prompts and Rules — No Pendulum](#fixing-prompts-and-rules--no-pendulum), [MCP Tools](#mcp-tools), [Session Pattern](#session-pattern-tout-workspace) et [Knowledge Preservation](#knowledge-preservation) créées ; « Harnais serré », « User Arbitration », « Réponses intermédiaires », « Stagnation », « SDDD », « Delegation tier mini », « Ping-Pong », « Split-Brain » se retrouvent par mot-clé ; « Conventions » → [Infra d'un autre workspace](#infra-dun-autre-workspace--demander-pas-appliquer) ; « Read Body Before Any Action » → section de même début de titre ; « Délégation tier mini » → [Delegation tier mini — les mesures](#delegation-tier-mini--les-mesures) ; « Tool Discipline » → section [Tool Discipline](#tool-discipline) créée. Mini, justifications retirées en passe 2 : « un merge ne déploie RIEN » (avec les prérequis, [Prérequis machine](#prérequis-machine-geste-dinstallation-une-fois-par-machine)) ; « (nom de modèle, pas d'agent : fallback silencieux) » ; « (seau « absent » compris) ».
 - **Ping-Pong Re-arm** — provenances retirées : « #3722 », « #2185 » ; pointeur retiré vers `reference/wake-claude-listener.md` (durabilité #2431, liveness).
 - **Split-Brain** — date retirée du titre : « (correction owner 20/10) » ; récit dans [la section du même nom](#split-brain--un-cron-double-dans-la-meme-instance).
 
@@ -713,6 +722,39 @@ La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/r
 
 - Shell : mesure retirée « 2-3 agents gelés/jour en flotte (claudish#474 : 49 attentes ≥ 2 min/jour, médiane 121 s) » ; le taux journalier est dans [`reference/bash-composite-guard.md`](reference/bash-composite-guard.md).
 - Harnais serré : « #99 : ~105 k tokens/requête dont ~64 % de définitions MCP inline » (détail plus haut, même section) ; incident po-2027 24/10 « repli jamais provisionné, rien détecté pendant des semaines, fallback interdit normalisé (bytesplice JSON) » — dans [`reference/deny-fallback-probe.md`](reference/deny-fallback-probe.md).
+
+---
+
+## Terminology — "Consolider" != "Archiver"
+
+La règle (3 étapes : analyser, fusionner en citant les numéros de ligne, archiver après vérification) vit dans le harnais global. Provenance : « Session 101 : 8+ scripts perdus » par un déplacement vers `_archives/` sans preuve de préservation.
+
+## Fixing Prompts and Rules — No Pendulum
+
+La règle vit dans le harnais global (supprimer d'abord, remplacer seulement si le retrait laisse un trou réel, ne pas ré-encoder dans le prompt ce qu'un mécanisme automatique traite déjà). Ce fichier illustre la passe #5039 : rien n'y a été remplacé par son opposé, seuls des récits et des redondances ont été retirés.
+
+## Tool Discipline
+
+La règle vit dans le harnais global (Read avant Edit, tests, build + test, large persisted outputs, scratch d'agent). Détails dans ce fichier : [File Writing — matrice de sélection](#file-writing--matrice-de-sélection) et [Scratch d'agent — emplacement et nettoyage](#scratch-dagent--emplacement-et-nettoyage). Les sorties du harnais (`…\tasks\*.output`) se lisent normalement, une archive de préservation n'est pas du scratch : détails dans la section Scratch.
+
+## MCP Tools
+
+Le harnais global porte la règle (dashboard = canal principal, `conversation_browser`, recherche, RooSync, stale host). Références, autrefois liées section par section :
+
+- [`reference/roosync-tools-guide.md`](reference/roosync-tools-guide.md) — inventaire des outils `roo-state-manager`, paramètres du dashboard, scénarios.
+- [`reference/conversation-browser-detailed.md`](reference/conversation-browser-detailed.md).
+- [`reference/user-channel-doctrine.md`](reference/user-channel-doctrine.md) — échelle Q20 des canaux (6 niveaux).
+- [`reference/intercom-v3-mentions.md`](reference/intercom-v3-mentions.md) — mentions v3, crossPost, worktrees auto-detection.
+- Dashboard : ne jamais lire `section:"status"` seul (#2306) — c'est un snapshot qui peut être périmé.
+- Stale host : [MCP — Stale host memory](#mcp--stale-host-memory).
+
+### Session Pattern (tout workspace)
+
+Règle dans le harnais global. Mesure retirée : `verify-fleet-manifest.py` est une lecture seule (~0,15 s, #4336). Récit de la durabilité du listener et de sa liveness : [`reference/wake-claude-listener.md`](reference/wake-claude-listener.md) (#2431).
+
+## Knowledge Preservation
+
+Règle dans le harnais global (hiérarchie des fichiers, paroles du user). Références : [`reference/user-words-journal.md`](reference/user-words-journal.md) — hook `user-words-journal`, mandat user 20/10 (« amnésie systémique »), journal des messages humains tapés ou envoyés en cours de tour.
 
 ---
 

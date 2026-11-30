@@ -1,19 +1,10 @@
 # Harnais — règles du 15/09 (settings.json serré)
 
-**Version :** 1.1.0 (amincissement #5039) · **Issue :** #3657 (mandat user 15/09) — appliqué à `settings.json` sur ai-01, propagé
-flotte. Les trois conséquences opérationnelles ci-dessous sont auto-chargées dans
-chaque workspace ; tableau de drapeaux, mesures de référence et incidents fondateurs :
-[`docs/harness/global-rules-detail.md`](../../../docs/harness/global-rules-detail.md) §« Harnais serré ».
+**Version :** 1.2.0 (amincissement #5039, passe 2) · **Issue :** #3657 (mandat user 15/09) — appliqué à `settings.json` sur ai-01, propagé flotte. Trois conséquences opérationnelles, auto-chargées dans chaque workspace ; drapeaux, mesures et incidents : `docs/harness/global-rules-detail.md` § « Harnais serré ».
 
 ## 1. Zéro question bloquante — registre persistant
 
-Toute question **non bloquante** vit dans un **registre persistant** (`memory/open-questions-ledger.md` par workspace, cf. § User Arbitration du `~/.claude/CLAUDE.md` global) : une entrée
-n'en sort **que sur réponse user** — jamais auto-expirée, jamais silencieusement
-retirée. Une question non bloquante n'arrête jamais l'exécution : on continue, on
-tient la question ouverte, on attend la réponse quand l'user peut. Le registre est
-**représenté à chaque fin de session** (cron, interactive coord/worker).
-**Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision
-qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
+Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre persistant (`memory/open-questions-ledger.md` par workspace), représenté à chaque fin de session (cron, interactive coord/worker) ; une entrée n'en sort **que sur réponse user**. Règle, format et câblage : section « User Arbitration » du `~/.claude/CLAUDE.md` global. **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
 
 ## 2. Notebooks — `jupyter-papermill` MCP maison uniquement
 
@@ -31,11 +22,8 @@ Claude Code). Échec = capacité notebook **BLOQUÉE** (jamais de workaround) + 
 registre ; le provisioning est une décision par workspace. Câblage canonique UNIQUE :
 `.mcp.json` local du workspace (gitignoré) + install editable dans le venv + entrée
 `{"type":"stdio","command":"<venv-python>","args":["-m","papermill_mcp.main"]}` sans
-drapeau. Détail (incident po-2027 24/10) : [`deny-fallback-probe.md`](../../../docs/harness/reference/deny-fallback-probe.md).
+drapeau. Procédure : [`deny-fallback-probe.md`](../../../docs/harness/reference/deny-fallback-probe.md).
 
-## 3. Harnais maigre — `ENABLE_TOOL_SEARCH` + drapeaux de réduction
+## 3. Harnais maigre
 
-Les drapeaux (`ENABLE_TOOL_SEARCH`, `disableBundledSkills`,
-`disableClaudeAiConnectors`, `disableRemoteControl`) réduisent le contexte payé par
-requête ; tableau d'effets et mesure de référence (#99) dans le détail déporté. **À mesurer par lane** —
-pas de chiffre canon flotte, le gain dépend des MCPs effectivement chargés.
+Les drapeaux (`ENABLE_TOOL_SEARCH`, `disableBundledSkills`, `disableClaudeAiConnectors`, `disableRemoteControl`) réduisent le contexte payé par requête ; **à mesurer par lane**, pas de chiffre canon flotte.
