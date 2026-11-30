@@ -26,8 +26,14 @@
                         (les deux moities du canal divergent)
       empty-both        canonique et jumeaux sont vides
 
-    La convergence (archiver une reference + empreintes, puis retirer les
-    jumeaux, UNE SEULE FOIS) appartient au proprietaire du montage DriveFS.
+    La sonde est un INVENTAIRE : elle ne prescrit ni archivage ni retrait. Un
+    retrait se decide groupe par groupe, apres preuve de preservation, et un
+    nom retire peut se reformer (un siege qui ne voit plus le nom nu le
+    recree). La consigne qu'elle donnait avant (archiver puis retirer les
+    jumeaux, une seule fois, par le proprietaire du montage) ne tient pas,
+    mesure #4596 : chaque siege a sa propre vue du store, un content-split est
+    ecrit des deux cotes, et dans un canonical-absent le jumeau porte le seul
+    contenu visible dans cette vue.
 
 .PARAMETER SharedStatePath
     racine du magasin partage (.shared-state). Par defaut : detection G: puis D:.
@@ -63,6 +69,16 @@ $ErrorActionPreference = 'Stop'
 # DriveFS numerote les copies de conflit : "nom (1).ext", "nom (2)".
 # Seul un index EN CHIFFRES compte comme marqueur de conflit.
 $ForkPattern = '^(?<base>.*?)(?:\s\((\d+)\))+$'
+
+# Ce que dit chaque etat sur le contenu, et rien de plus. La sonde ne compare
+# pas les contenus (poids seulement) et ne lit pas PG : elle ne sait pas si le
+# contenu d'un jumeau vit ailleurs.
+$StateReading = [ordered]@{
+    'canonical-absent' = 'le jumeau porte le seul contenu visible dans cette vue : le retirer le ferait perdre'
+    'canonical-empty'  = 'le contenu vit cote jumeau : etablir ou il vit ailleurs avant tout retrait'
+    'content-split'    = 'les deux cotes portent du contenu : ce peut etre un partage entre sieges, pas une copie figee'
+    'empty-both'       = 'aucun contenu d''aucun cote'
+}
 
 function Resolve-SharedStatePath {
     param([string]$Override)
@@ -289,7 +305,13 @@ else {
         }
         Write-Output ""
         Write-Output ("[STORE-FORKS] {0} groupe(s) de copies de conflit." -f $ordered.Count)
-        Write-Output "[STORE-FORKS] Convergence = archiver (reference + empreintes) puis retirer les jumeaux, UNE SEULE FOIS, par le proprietaire du montage DriveFS."
+        foreach ($reading in $StateReading.GetEnumerator()) {
+            $count = @($ordered | Where-Object { $_.state -eq $reading.Key }).Count
+            if ($count -gt 0) {
+                Write-Output ("[STORE-FORKS] {0} ({1} groupe(s)) : {2}." -f $reading.Key.ToUpperInvariant(), $count, $reading.Value)
+            }
+        }
+        Write-Output "[STORE-FORKS] Inventaire seul : cette sonde ne prescrit ni archivage ni retrait."
     }
 }
 

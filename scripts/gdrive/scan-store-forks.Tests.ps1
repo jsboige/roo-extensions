@@ -24,6 +24,7 @@
 #   5. le fixture est BIT POUR BIT identique après le passage (contrat lecture seule)
 #   6. -Hash calcule l'empreinte SHA-256 d'un jumeau FICHIER
 #   7. -Json rend un JSON exploitable ; code de sortie 1 (fork) / 0 (aucun) / 2 (chemin absent)
+#   8. la sortie ne prescrit pas de retirer les jumeaux : une ligne de lecture par etat present (#4596)
 #
 # Exécution : pwsh -NoProfile -File scripts/testing/run-pester-tests.ps1 -Path scripts/gdrive/scan-store-forks.Tests.ps1
 #             (ou, sur un siege sans pwsh : powershell -NoProfile -Command "Invoke-Pester -Path scripts\gdrive\scan-store-forks.Tests.ps1")
@@ -148,6 +149,21 @@ Describe 'scan-store-forks (G2)' {
         Assert-That ($payload.byState.'canonical-empty' -eq 1) "1 groupe canonical-empty attendu"
         Assert-That ($payload.byState.'content-split' -eq 1) "1 groupe content-split attendu"
         Assert-That (-not [string]::IsNullOrEmpty($payload.groups[0].canonicalRel)) "canonicalRel vide"
+    }
+
+    It 'ne prescrit pas de retirer les jumeaux : une ligne de lecture par etat PRESENT' {
+        $ss = New-ForkFixture
+        $r = Invoke-Scan -SharedState $ss
+        # La consigne "archiver puis retirer les jumeaux, UNE SEULE FOIS" a ete
+        # refutee sur #4596 : elle ne doit plus etre dans la sortie.
+        Assert-That (-not ($r.Output -match 'UNE SEULE FOIS')) "la consigne de retrait unique est encore dans la sortie"
+        Assert-That (-not ($r.Output -match 'puis retirer les jumeaux')) "la sortie prescrit encore de retirer les jumeaux"
+        Assert-That ($r.Output -match 'Inventaire seul') "la sortie n'annonce pas qu'elle ne prescrit aucun geste"
+        Assert-That ($r.Output -match 'CANONICAL-ABSENT \(1 groupe\(s\)\) : .*le seul contenu visible') "pas de ligne de lecture pour canonical-absent"
+        Assert-That ($r.Output -match 'CANONICAL-EMPTY \(1 groupe\(s\)\) : ') "pas de ligne de lecture pour canonical-empty"
+        Assert-That ($r.Output -match 'CONTENT-SPLIT \(1 groupe\(s\)\) : .*partage entre sieges') "pas de ligne de lecture pour content-split"
+        # empty-both : aucun groupe de cet etat dans le fixture -> aucune ligne.
+        Assert-That (-not ($r.Output -match 'EMPTY-BOTH \(')) "un etat absent du store ne doit pas avoir de ligne de lecture"
     }
 
     It 'rend 0 sur un store sans aucun jumeau' {
