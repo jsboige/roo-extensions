@@ -34,6 +34,9 @@ Codes de sortie (un automate peut lire le code seul) :
         depuis #4650 — la lecture PAR DEFAUT sans bearer (le miroir implicite
         n'est plus ecrit depuis #4131 : l'organe dit qu'il ne sait pas au lieu
         de rendre un verdict sur une source morte)
+    4   #5019 : une autre passe du MEME siege tient le verrou mono-observateur.
+        Cette passe n'a RIEN mesure — ce n'est jamais un « 0 » sain, ni un 2
+        deja sonne : l'automate relit la trace, ou attend le cycle suivant.
 
 Sources, dans l'ordre (review #4519 point c) :
     1. --dashboard-file    rejeu d'un fichier precis (forensic) — pas de plafond
@@ -102,6 +105,7 @@ import re
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -4123,6 +4127,250 @@ le harnais au motif que Git resoudrait hors isolation
           "ABSENTE ; siege sans capacite PG : classement c.458, sans relance.")
 
 
+# ---------------------------------------------------------------------------
+# #5019 — garde mono-observateur par SIEGE.
+#
+# Mesure 30/11 (po-2023) : quatre passes du meme siege vivaient en meme temps
+# sur le meme magasin partage — travail fait quatre fois, charge x4, et jusqu'a
+# quatre verdicts differents a la meme minute dont aucun ne faisait foi. La
+# regle « une condition asynchrone a UN seul observateur » existait, le
+# mecanisme manquait : le seul garde vivait dans le scratch prive d'une lane,
+# donc ne se transmettait pas et ne connaissait pas le porteur.
+#
+# Le verrou vit ICI, dans l'organe versionne et teste, pas dans un lanceur
+# hors depot :
+#   - un fichier par SIEGE (pas par session) sous ~/.roo-state-manager/locks/,
+#     surchargeable par $ORGAN_LOCK_DIR ;
+#   - une passe qui en trouve une autre sort avec le code 4 (busy), JAMAIS
+#     confondu avec 0/2/3/1, et imprime qui tient le verrou (pid, siege,
+#     debut, age, --ring, interpreteur) — une trace lisible ;
+#   - le bail expire (defaut 7200 s = 2 h : au-dessus du plafond mural de la
+#     passe d'archives, 3600 s, et sous la cadence cron de 4 h) : un porteur
+#     qui meurt en cours de passe ne rend pas l'echeance muette au-dela d'un
+#     cycle, et une passe lente mais vivante n'est pas volee en vol.
+#   - le vol d'un verrou perime est atomique (os.replace) : deux voleurs ne
+#     peuvent pas gagner ensemble ;
+#   - la liberation ne supprime que SON verrou (jeton), jamais celui d'un vol.
+#
+# Le rejeu (--dashboard-file) et --selftest ne prennent pas le verrou : ils ne
+# lisent pas le magasin partage. $ORGAN_LOCK=0 ou --no-lock le desactivent.
+LOCK_EXIT_BUSY = 4
+DEFAULT_LOCK_LEASE_S = 7200.0
+ORGAN_LOCK_DIR_POINTER = "ORGAN_LOCK_DIR"
+ORGAN_LOCK_DISABLE = "ORGAN_LOCK"
+
+
+def lock_enabled():
+    value = (os.environ.get(ORGAN_LOCK_DISABLE) or "").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def _seat_id():
+    return (os.environ.get("COMPUTERNAME")
+            or os.environ.get("HOSTNAME")
+            or "seat").strip() or "seat"
+
+
+def seat_lock_dir():
+    override = os.environ.get(ORGAN_LOCK_DIR_POINTER)
+    if override:
+        return Path(override)
+    return Path.home() / ".roo-state-manager" / "locks"
+
+
+def seat_lock_path(seat=None):
+    seat = seat or _seat_id()
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", seat).strip("_") or "seat"
+    return seat_lock_dir() / f"check-degraded-escalations.{safe}.lock"
+
+
+def _utc_iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def read_seat_lock(path):
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _lock_age_s(path, holder, now_epoch):
+    stamp = None
+    if holder and isinstance(holder.get("started_epoch"), (int, float)):
+        stamp = float(holder["started_epoch"])
+    if stamp is None:
+        try:
+            stamp = Path(path).stat().st_mtime
+        except OSError:
+            return None
+    return max(0.0, now_epoch - stamp)
+
+
+def acquire_seat_lock(path, *, ring, lease_s, wait_s=0.0,
+                      now_epoch=None, sleep=time.sleep, clock=time.monotonic):
+    """Acquiert le verrou du siege ; rend (jeton|None, statut).
+
+    jeton non-None : cette passe le tient, `release_seat_lock` le rendra.
+    jeton None + statut["state"] == "busy" : une passe fraiche le tient.
+    jeton None + statut["state"] == "unavailable" : pas de repertoire de
+    verrou — la passe continue en fail-open, mais le DIT (jamais un faux
+    « verrouille »).
+    """
+    path = Path(path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return None, {"state": "unavailable", "error": str(exc),
+                      "path": str(path)}
+    deadline = clock() + max(0.0, wait_s)
+    while True:
+        ref = time.time() if now_epoch is None else now_epoch
+        token = uuid.uuid4().hex
+        payload = {
+            "token": token,
+            "pid": os.getpid(),
+            "seat": _seat_id(),
+            "started_at": _utc_iso(ref),
+            "started_epoch": ref,
+            "ring": bool(ring),
+            "interpreter": sys.executable,
+            "script": Path(__file__).name,
+        }
+        try:
+            fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            holder = read_seat_lock(path)
+            age = _lock_age_s(path, holder, ref)
+            # Un fichier vide (create sans write, crash immediat) ou illisible
+            # n'est perime qu'apres une petite grace : l'ecriture dure des
+            # microsecondes, une lecture concurrente peut la surprendre.
+            grace = min(lease_s, 30.0)
+            stale = age is None or age > (lease_s if holder else grace)
+            if stale:
+                tomb = path.with_name(path.name + f".stale.{os.getpid()}")
+                try:
+                    os.replace(str(path), str(tomb))
+                except FileNotFoundError:
+                    continue  # un autre voleur a gagne : on retente
+                except OSError as exc:
+                    # Verrou perime mais non chassable (fichier tenu ouvert par
+                    # un autre process) : ne pas boucler a vide, dire busy.
+                    return None, {"state": "busy", "holder": holder,
+                                  "age_s": age, "path": str(path),
+                                  "stale_unremovable": str(exc)}
+                else:
+                    try:
+                        tomb.unlink()
+                    except OSError:
+                        pass
+                continue
+            if wait_s > 0.0 and clock() < deadline:
+                sleep(min(0.5, max(0.0, deadline - clock())))
+                continue
+            return None, {"state": "busy", "holder": holder, "age_s": age,
+                          "path": str(path)}
+        write_error = None
+        try:
+            os.write(fd, json.dumps(payload).encode("utf-8"))
+        except OSError as exc:
+            write_error = exc
+        finally:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if write_error is not None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+            return None, {"state": "unavailable", "error": str(write_error),
+                          "path": str(path)}
+        return token, dict(payload, state="acquired", path=str(path))
+
+
+def release_seat_lock(path, token):
+    holder = read_seat_lock(path)
+    if holder is not None and holder.get("token") == token:
+        try:
+            Path(path).unlink()
+        except OSError:
+            pass
+
+
+def _format_lock_holder(holder, age_s):
+    if not holder:
+        return (f"verrou illisible (age {age_s:.0f} s)" if age_s is not None
+                else "verrou illisible")
+    try:
+        age = f"{float(age_s):.0f} s"
+    except (TypeError, ValueError):
+        age = "?"
+    return (f"pid {holder.get('pid')} siege {holder.get('seat')} depuis "
+            f"{holder.get('started_at')} (age {age})"
+            f"{', --ring' if holder.get('ring') else ', sans --ring'}"
+            f", {holder.get('interpreter')}")
+
+
+def _peek_lock_args(argv):
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--dashboard-file", action="append", default=None)
+    parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("--ring", action="store_true")
+    parser.add_argument("--no-lock", action="store_true")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--lock-lease", type=float, default=DEFAULT_LOCK_LEASE_S)
+    parser.add_argument("--lock-wait", type=float, default=0.0)
+    ns, _ = parser.parse_known_args(argv)
+    return ns
+
+
+def run_cli(argv=None):
+    """Point d'entree CLI : verrou mono-observateur par siege, puis `main`.
+
+    Le verrou enveloppe `main` et non l'inverse : les tests appellent `main`
+    directement et gardent le contrat de sortie 0/2/3/1 sans verrou ; seul le
+    vrai lanceur (`python check-degraded-escalations.py …`) passe par ici.
+    """
+    argv = list(sys.argv[1:] if argv is None else argv)
+    peek = _peek_lock_args(argv)
+    if (peek.selftest or peek.dashboard_file or peek.no_lock
+            or not lock_enabled()):
+        return main(argv)
+    path = seat_lock_path()
+    token, status = acquire_seat_lock(
+        path, ring=peek.ring, lease_s=max(0.0, peek.lock_lease),
+        wait_s=max(0.0, peek.lock_wait))
+    state = status.get("state")
+    if state == "busy":
+        holder = _format_lock_holder(status.get("holder"), status.get("age_s"))
+        print(f"WARNING: une autre passe de l'organe tient le verrou du siege "
+              f"(#5019) — {holder} ; cette passe n'a RIEN mesure "
+              f"(sortie {LOCK_EXIT_BUSY} = busy, jamais une mesure saine)",
+              file=sys.stderr)
+        if peek.json:
+            print(json.dumps({"lock": "busy", "exit": LOCK_EXIT_BUSY,
+                              "holder": status.get("holder"),
+                              "age_s": status.get("age_s")}))
+        return LOCK_EXIT_BUSY
+    if state == "unavailable":
+        print(f"WARNING: verrou de siege indisponible (#5019) — "
+              f"{status.get('error')} ; passe SANS verrou (fail-open)",
+              file=sys.stderr)
+        return main(argv)
+    try:
+        return main(argv)
+    finally:
+        release_seat_lock(path, token)
+
+
 def main(argv=None):
     # #4672 : la console Windows et les sorties redirigees sont en cp1252 par
     # defaut, et les extraits d'escalade portent des caracteres hors cp1252
@@ -4204,6 +4452,20 @@ def main(argv=None):
                              f"puis {ORGAN_ENV_FILE} ; valeur vide = aucun "
                              "fichier, les pointeurs compris)")
     parser.add_argument("--ring-timeout", type=float, default=10.0, metavar="SECONDS")
+    # #5019 : le verrou mono-observateur est pose par `run_cli` (autour du
+    # magasin partage). Ces drapeaux sont acceptes ici pour que `main`, appele
+    # avec l'argv complet, ne les rejette pas ; `main` lui-meme ne verrouille
+    # pas (les tests gardent le contrat 0/2/3/1).
+    parser.add_argument("--lock-lease", type=float, default=DEFAULT_LOCK_LEASE_S,
+                        metavar="SECONDS",
+                        help=f"bail (s) du verrou par siege (#5019) ; au-dela, "
+                             f"un porteur mort est chasse ; defaut "
+                             f"{DEFAULT_LOCK_LEASE_S:g}")
+    parser.add_argument("--lock-wait", type=float, default=0.0, metavar="SECONDS",
+                        help="attente bornee (s) du verrou (#5019) ; defaut 0 = "
+                             "sortir busy (4) immediatement")
+    parser.add_argument("--no-lock", action="store_true",
+                        help="ne pas prendre le verrou mono-observateur (#5019)")
     parser.add_argument("--selftest", action="store_true", help="fixtures locales + sortie")
     args = parser.parse_args(argv)
 
@@ -4424,4 +4686,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli())

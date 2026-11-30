@@ -82,6 +82,27 @@ python scripts/diagnostic/check-degraded-escalations.py --selftest
 | `3` | escalade(s) ouverte(s), échéance non dépassée | rien — mais ce n'est **pas** « tout va bien » |
 | `2` | au moins une échéance dépassée sans `[REPAIRED]` — y compris sonnerie dédoublonnée (même lot, même jour UTC) ou mutée (lanes déjà sonnées dans la tranche, #4896) : la ligne `ring:` sur stderr nomme le cas | **sonner le user** |
 | `1` | erreur d'instrument (illisible, miroir gelé, **mesure dégradée**), ou `--ring` demandé et non parti | réparer l'instrument, ne pas conclure |
+| `4` | une autre passe du **même siège** tient le verrou mono-observateur (#5019) | relire la trace du porteur ; **rien n'a été mesuré** ce cycle — jamais un `0` sain |
+
+**#5019 — verrou mono-observateur par siège.** Mesure fondatrice (po-2023,
+30/11 00:04Z) : quatre passes du même siège vivaient en même temps sur le même
+magasin partagé — travail fait quatre fois, charge ×4, et jusqu'à quatre
+verdicts différents à la même minute dont aucun ne faisait foi. La règle « une
+condition asynchrone a **un seul** observateur » existait ; le mécanisme, lui,
+vivait dans le scratch privé d'une lane (hors dépôt, sans connaissance du
+porteur). Le verrou vit maintenant **dans l'organe**, versionné et testé
+(`scripts/testing/python/test_degraded_escalations_lock.py`) : un fichier par
+siège sous `~/.roo-state-manager/locks/` (`$ORGAN_LOCK_DIR` pour le déplacer),
+libération par jeton (on ne supprime que SON verrou), vol atomique d'un bail
+expiré (`os.replace`), bail par défaut de 2 h — au-dessus du plafond mural de
+la passe d'archives (3600 s) et sous la cadence cron de 4 h, donc un porteur
+mort ne rend pas l'échéance muette au-delà d'un cycle et une passe lente mais
+vivante n'est pas volée en vol.
+La passe écartée sort en **`4`** (busy), jamais `0`, et imprime la trace du
+porteur (pid, siège, début, âge, `--ring`, interpréteur) — le fichier ne porte
+**aucun argv**, donc aucun `--ring-bearer`. `--lock-wait` borne une attente
+optionnelle ; `--no-lock` / `ORGAN_LOCK=0` désactivent ; le rejeu
+`--dashboard-file` et `--selftest` ne verrouillent pas.
 
 Défauts : **2 cycles × 4 h** = 8 h, la cadence des crons flotte (`41 */4`).
 `--cycles` / `--cycle-hours` les remplacent là où la cadence diffère.

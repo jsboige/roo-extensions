@@ -78,6 +78,17 @@ python scripts/diagnostic/check-degraded-escalations.py --env-file <fichier>  # 
 | `3` | escalade(s) ouverte(s), dans les délais | rien — ce n'est **pas** « tout va bien » |
 | `2` | échéance dépassée sans `[REPAIRED]` — aussi quand `--ring` ne poste rien de neuf (lot déjà sonné ce jour UTC, ou lanes déjà sonnées dans la tranche de 24 h, #4896) : la ligne `ring:` sur stderr le dit, ce n'est pas un `1` | **sonner le user** (`--ring`) |
 | `1` | instrument incomplet, ou sonnerie non partie | réparer l'instrument, ne pas conclure |
+| `4` | une autre passe du **même siège** tient le verrou mono-observateur (#5019) | relire la trace ; **rien n'a été mesuré** ce cycle — jamais un `0` sain |
+
+**#5019 — un seul observateur par siège.** Quatre passes simultanées du même
+siège lisaient le même magasin (mesure po-2023, 30/11) : le travail était fait
+quatre fois et quatre verdicts pouvaient coexister sans qu'aucun ne fasse foi.
+L'organe prend désormais un verrou **par siège** (`~/.roo-state-manager/locks/`,
+`$ORGAN_LOCK_DIR` pour le déplacer) ; une passe qui en trouve une autre sort en
+`4` avec la trace du porteur (pid, siège, début, âge, `--ring`, interpréteur).
+Le bail expire (défaut 2 h, sous la cadence cron de 4 h) : un porteur
+mort ne rend pas l'échéance muette au-delà d'un cycle. `--no-lock` /
+`ORGAN_LOCK=0` désactivent ; le rejeu `--dashboard-file` ne verrouille pas.
 
 Sortie `1` : la panne du **lecteur** de l'organe (bearer absent, `store-absent`)
 se range à part du compteur de service (#4729) — remède siège : la variable
