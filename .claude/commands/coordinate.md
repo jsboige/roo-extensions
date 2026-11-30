@@ -518,11 +518,11 @@ Dashboard workspace = canal **principal** (chaque tour de sync) ; `roosync_messa
 ```
 # ai-01 coordinateur (job session-only, auto-expire 7j).
 # minute 23 : hors :00/:30, et hors du :41 des executeurs — pas de tir groupe aux heures communes.
-CronCreate(cron: "23 */6 * * *", prompt: "/coordinate", recurring: true)
+CronCreate(cron: "23 */8 * * *", prompt: "/coordinate", recurring: true)
 # NE PAS re-armer un ScheduleWakeup par-dessus (cron-driven).
 ```
 
-**6h, décision user 2026-11-07** (« Bonjour, réarme un cron de coordination de 6h stp », minute :23 conservée). `*/6` divise 24 : quatre tirs par jour (00:23, 06:23, 12:23, 18:23, heure locale). `ScheduleWakeup` est clampé runtime à `[60, 3600]s` (max 1h) → il ne PEUT PAS porter un cycle multi-heures ; la cadence passe donc par cron. Décisions antérieures et leurs verbatims : [`coordinator-cadence-history.md`](../../docs/harness/reference/coordinator-cadence-history.md).
+**8 h, décision user 2026-11-22** (ralentir un peu la cadence sous Opus pour ménager les crédits hebdomadaires, tout en continuant d'alimenter les workers ; minute :23 conservée). `*/8` divise 24 : trois tirs par jour (00:23, 08:23, 16:23, heure locale). Le job vivant tournait à 8 h depuis le 22/11 (`23 4,12,20`), mais la ligne disait encore 6 h jusqu'au 30/11 (audit de fiabilité #2307). `ScheduleWakeup` est clampé runtime à `[60, 3600]s` (max 1h) → il ne PEUT PAS porter un cycle multi-heures ; la cadence passe donc par cron. Décisions antérieures et leurs verbatims : [`coordinator-cadence-history.md`](../../docs/harness/reference/coordinator-cadence-history.md).
 
 > ⚠️ **Le changement de cadence ne tient que si la ligne canonique change.** La règle #2832 ci-dessous fait ré-armer le cron deux fois par cycle à partir de cette ligne : tant qu'elle cite l'ancienne valeur, la première continuation de contexte restaure silencieusement la cadence précédente. Changer le job vivant sans changer cette ligne ne change rien au-delà de la session courante (mesuré : le 6h du 07/11 est resté hors dépôt jusqu'au 13/11). **Aucun autre fichier ne recopie la valeur** — skills, docs et règles pointent ici ; la garde `scripts/testing/unit/coordinator-cadence-single-source.Tests.ps1` casse la CI si une seconde ligne ou une valeur divergente réapparaît.
 
