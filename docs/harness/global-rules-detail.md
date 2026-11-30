@@ -1,6 +1,6 @@
 # Règles globales machine — détail déporté
 
-Détail des règles portées par `.claude/configs/user-global-claude.md` (déployé en `~/.claude/CLAUDE.md`, harnais **machine**, auto-chargé dans tous les workspaces). La règle y reste succincte ; le détail — matrices complètes, verbatims, incidents fondateurs — vit ici et se lit à la demande.
+Détail des règles portées par `.claude/configs/user-global-claude.md` (déployé en `~/.claude/CLAUDE.md`, harnais **machine**, auto-chargé dans tous les workspaces) et par les règles globales de `.claude/configs/rules/` (déployées dans `~/.claude/rules/`). La règle y reste succincte ; le détail — matrices complètes, verbatims, incidents fondateurs — vit ici et se lit à la demande.
 
 Ce fichier existe parce que le harnais auto-chargé est du contexte payé **à chaque session, dans chaque workspace** : une matrice de 15 lignes lue une fois par mois n'y a pas sa place, un pointeur d'une ligne oui.
 
@@ -633,6 +633,86 @@ Ne JAMAIS propager une affirmation non vérifiée. Toute affirmation sortant d'u
 
 - Comptage/agrégation : échecs dès 6 lignes ; le mot `DONE` sous-compte.
 - `agent:"frognano-4b"` = nom de modèle, pas d'agent : fallback silencieux vers swift ai-01 (mesuré 26/10).
+
+---
+
+## Stagnation — relance — récit et articulation
+
+**(Déporté depuis `.claude/configs/rules/stagnation-relance.md`, amincissement #5039 — les six règles restent dans le fichier de règle ; cette section porte le récit, les verbatims, la mesure fondatrice et l'articulation.)**
+
+### Pourquoi
+
+Sur tous les workspaces, le même symptôme : une issue dormante reste dormante, un arbitrage attendu reste attendu, une situation dégradée dure par habitude. Chaque cycle la constate, aucun ne la relance. Le silence n'est jamais une décision : c'est la dérive elle-même. Les organes existants couvrent des fragments — environnement dégradé, questions user, silence inter-agent, mandats à métrique — mais aucun ne charge la lane de **reprendre l'initiative** sur ce qui stagne. C'est le trou que cette règle ferme, coordinateurs en premier.
+
+### Demandes user, verbatim
+
+- 2026-11-16 : « ne pas accepter par indécision une situation dégradée ou une issue qui n'avance plus… tâcher à chaque session de cycle d'identifier les points de relâchement qui mériteraient au contraire une relance ».
+- 2026-11-30, ~00:03Z : « C'est ton rôle de faire vivre toutes les issues, escalade au global (tous les workspaces doivent en faire autant) et note le en mémoire. On est en face d'une dérive par inaction là ».
+
+### Ce qui n'est PAS une relance (forme longue)
+
+- Recopier le message précédent à l'identique (règle 3).
+- Attendre le prochain cycle « pour voir » — c'est le relâchement même.
+- Clore ou marquer `[DONE]` un dossier non résolu pour arrêter de le voir.
+- Re-scanner en surface au lieu de planifier la session deep (règle 4).
+- Laisser dans le corps d'une issue un critère « attend le user » sans entrée au registre (règle 6).
+
+**Mesure fondatrice (règle 6, escalade `ai-01:claudish` du 30/11) :** l'Epic claudish #641 (synchronisation avec le dépôt amont) demandé par le user le 21/10, le 24/10, le 27/10 et le 29/11 ; son critère « verdict explicite du user », posé le 27/10, n'a **jamais été inscrit au registre** — 34 jours sans représentation, pendant que le travail continuait à côté et que l'amont prenait 1 376 commits d'avance.
+
+### Articulation avec les organes existants
+
+| Situation | Organe existant | Ce que cette règle ajoute |
+|---|---|---|
+| Mon environnement est cassé | `degraded-escalation.md` (`[DEGRADED]`/`[REPAIRED]`) | la relance des escalades **d'autres lanes** que je peux débloquer |
+| Question user ouverte | registre per-machine + entrée `ASK-USER` globale | la **relance au-delà de la représentation** (représenter ≠ relancer) |
+| Critère d'issue « attend le user » | registre per-machine, forme fermée | l'**inscription au registre** : hors registre, le critère n'existe pas pour la coordination (règle 6) |
+| Lane voisine silencieuse | anti-silence 2×`[IDLE]` (intercom) | la relance des **dossiers** de la voisine, pas seulement son signal de vie |
+| Métrique dégradée | mandats-résultat (`outcome-mandates.md`) | couvre ce qui n'a **pas** de métrique (issue, arbitrage, dossier) |
+
+**Plafond :** le sweep est l'acte de la lane elle-même — une lane qui ne balaye pas reste invisible de l'extérieur. La règle 2 rend le sweep obligatoire précisément pour que ce qui stagne ait au moins une trace par cycle : relancé, planifié, ou mis en pause.
+
+---
+
+## Amincissement #5039 — éléments retirés de la couche globale
+
+La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/rules/`) est passée de 46 340 à 36 262 caractères (`wc -m`). Les règles dures y restent ; ce qui suit en a été retiré parce que c'est du récit, une mesure datée ou une provenance. Chaque puce dit où vivait le passage et, quand il n'existait nulle part ailleurs, le reproduit.
+
+### Depuis `user-global-claude.md`
+
+- **Consolider ≠ Archiver** — provenance retirée : « Session 101 : 8+ scripts perdus ».
+- **Signature de lane** — date retirée : « (17/11) ».
+- **Tool Discipline** — pointeur vers la « matrice de sélection » retiré (elle vit plus haut dans ce fichier : [File Writing — matrice de sélection](#file-writing--matrice-de-sélection)) ; provenances retirées : « #1340 » (large persisted outputs), « #4243 » (attente d'approbation silencieuse en bypass), « 11/10 » (scratch v3) ; le fichier de règle `rules/shell-composite-discipline.md` porte la même règle que le bullet « Bash composé ».
+- **Harnais serré** — le développement des trois conséquences vit dans la règle déployée `rules/harnais-tightening.md` et plus haut : [Harnais serré (15/09, #3657)](#harnais-serré-1509-3657--compléments-relocalisés-2368-round-2).
+- **Harness Amplification Control** — provenances retirées : « 15/09, #3657 », « #3647 » ; développements dans [la section du même nom](#harness-amplification-control).
+- **User Arbitration** — provenance retirée : « directive 17/11, #4821 » (item 7, consolidation au global). Les éléments #4196 (vue mutualisée) et 09/10 sont plus haut : [Vue mutualisée fin de session](#vue-mutualisée-fin-de-session-4196-forme-a--arbitrage-user-1410).
+- **Réponses intermédiaires** — anti-patterns retirés : « tout garder pour le message final » ; « présenter une croyance initiale comme une conclusion vérifiée ». Détail retiré : la conclusion réitérée est « portée par la mémoire de reprise ».
+- **MCP Tools** — provenance retirée : « #2306 » (jamais `section:"status"` seul) ; pointeur retiré : « Mentions v3, crossPost, worktrees auto-detection : `reference/intercom-v3-mentions.md` » (le document existe toujours).
+- **Session Pattern** — mesure retirée : `verify-fleet-manifest.py` « lecture seule, ~0,15 s, #4336 ».
+- **SDDD** — phrase retirée : « `Grep` trouve des chaînes exactes ; `codebase_search` trouve des **concepts** et de la documentation dont on ignore les mots. Les deux, pas l'un ou l'autre. »
+- **Délégation tier mini** — mesures retirées (les autres sont dans [les mesures](#delegation-tier-mini--les-mesures)) : « fan-out FrogNano-4B, sortie = citations verbatim » ; « 30 shards = 57 369 tokens de prompt là où `grep WARN` est gratuit » ; « coût parent : ~0 contexte + la validation » ; « classe validée = extraction verbatim (sortie = sous-ensemble exact de l'entrée) » ; « rappel mesuré sur logs réguliers uniquement, non garanti sur corpus hétérogène » ; garde-fous « (25-29/10 et 03/11 — récits, chiffres et protocole) » ; « `(fp8 ou FP8)` » ; « grep de rappel, 1 commande » ; « vérificateur compare à la SOURCE (03/11, vllm#348) » ; « grep y est *structurellement* incapable » ; « étiquetage d'un champ structurel (préfixer chaque ligne par son `machine=`, seau « absent » compris) » ; « comptage/agrégation : échecs dès 6 lignes » ; « `agent:"frognano-4b"` : fallback silencieux, mesuré 26/10 » ; « passage de fichiers (canal fichier HS) » ; prérequis « vérifié 31/10, 0 fichier » et « ancrée sur le titre, un motif en clair se compte lui-même — mesuré 2 au lieu de 1 » ; « le fichier est lu au démarrage » ; « sans la copie la machine ne voit jamais cette section — les deux mesurés po-2025 27/10 » ; « la délégation préserve la fenêtre de l'appelant ».
+- **Knowledge Preservation** — « amnesie systemique » (intitulé du mandat 20/10) ; « chaque message humain (tape ou envoye en cours de tour) ».
+- **Ping-Pong Re-arm** — provenances retirées : « #3722 », « #2185 » ; pointeur retiré vers `reference/wake-claude-listener.md` (durabilité #2431, liveness).
+- **Split-Brain** — date retirée du titre : « (correction owner 20/10) » ; récit dans [la section du même nom](#split-brain--un-cron-double-dans-la-meme-instance).
+
+### Depuis `.claude/configs/rules/degraded-escalation.md`
+
+- Le récit « Pourquoi » (01→03/11, 6 LIVE / 0 DEAD, 1,18 s) et le verbatim user du 03/11 vivent dans [`reference/degraded-escalation.md`](reference/degraded-escalation.md) § Incident fondateur.
+- Rationales retirées : règle 2 — « Rien à calculer, rien à se rappeler pour l'agent sous pression » ; règle 3 — « L'instruction vit dans le mécanisme, pas dans la mémoire de la lane tombée » ; règle 5 — « review ai-01 15/11 : y lire heure/issue re-scopait 27 réparations déjà fermées » (aussi dans la référence, § portée) ; « l'organe imprime ce qu'un `[REPAIRED]` sans portée a fermé dès qu'il en ferme plus d'un ».
+- Verrou #5019 : le paragraphe de mesure (quatre passes simultanées, po-2023 30/11, bail 2 h, `ORGAN_LOCK_DIR`, `--no-lock`/`ORGAN_LOCK=0`, rejeu `--dashboard-file` non verrouillant) vit dans la référence § L'organe.
+- Exit `1` : « (Windows, PR #4920) » pour la relecture `HKCU\Environment`.
+
+### Depuis `.claude/configs/rules/stagnation-relance.md`
+
+- Tout le récit, les deux verbatims, la liste longue « Ce qui n'est PAS une relance », la mesure fondatrice (#641) et le tableau d'articulation : [Stagnation — relance — récit et articulation](#stagnation--relance--récit-et-articulation).
+
+### Depuis `.claude/configs/rules/uac-dryrun-discipline.md`
+
+- 2a : « plus de la moitié des UAC flotte, constat user 2026-10-07 » ; exemple PS7-only détaillé — `Out-File -Encoding utf8NoBOM` est PS7 seulement, et en 5.1 l'UTF-8 sans BOM s'écrit `[System.IO.File]::WriteAllText($p,$c,(New-Object System.Text.UTF8Encoding($false)))` (aussi dans [File Writing](#file-writing--matrice-de-sélection)) ; incident dans [UAC & Dry-run — cas fondateur](#uac--dry-run--cas-fondateur-2026-10-07).
+
+### Depuis `.claude/configs/rules/shell-composite-discipline.md` et `harnais-tightening.md`
+
+- Shell : mesure retirée « 2-3 agents gelés/jour en flotte (claudish#474 : 49 attentes ≥ 2 min/jour, médiane 121 s) » ; le taux journalier est dans [`reference/bash-composite-guard.md`](reference/bash-composite-guard.md).
+- Harnais serré : « #99 : ~105 k tokens/requête dont ~64 % de définitions MCP inline » (détail plus haut, même section) ; incident po-2027 24/10 « repli jamais provisionné, rien détecté pendant des semaines, fallback interdit normalisé (bytesplice JSON) » — dans [`reference/deny-fallback-probe.md`](reference/deny-fallback-probe.md).
 
 ---
 
