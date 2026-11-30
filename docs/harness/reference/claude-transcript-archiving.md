@@ -79,7 +79,7 @@ $action  = New-ScheduledTaskAction -Execute $ps `
 $trigger = New-ScheduledTaskTrigger -Daily -At ([datetime]'04:41')
 $set     = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopOnIdleEnd `
              -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-             -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+             -ExecutionTimeLimit (New-TimeSpan -Hours 6) -MultipleInstances IgnoreNew
 $princ   = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName 'ClaudeTranscriptArchive' -Action $action `
              -Trigger $trigger -Settings $set -Principal $princ -Force
@@ -90,6 +90,30 @@ Retrait : `Unregister-ScheduledTask -TaskName 'ClaudeTranscriptArchive' -Confirm
 **Sur une machine où la purge n'a pas encore été corrigée, lancer le script une fois à la main
 avant d'attendre le premier créneau** — chaque jour écoulé détruit une journée d'historique
 supplémentaire.
+
+### Dimensionner le délai d'exécution — la limite est un plafond de convergence
+
+Mesuré sur myia-po-2028 le 2026-11-30 : **133 transcripts, 21 974 151 853 o décompressés
+(20,5 Gio), compressés en 492,6 Mo en 4 h 10 min 26 s** (`-mx=9 -mmt=2`, 2 threads).
+
+| Grandeur | Mesure |
+|---|---|
+| Débit d'entrée | ≈ 88 Mo/min (22,0 Go / 250 min) |
+| Ce que couvre `PT2H` | ≈ 10,5 Go d'entrée |
+| Ce que couvre `PT6H` | ≈ 31,6 Go d'entrée |
+| Corpus du siège au moment du run | 26 Go suivis, 22 Go archivables |
+
+Une limite de 2 h **ne couvre pas** le corpus d'un siège déjà à 22 Go : le passage est tué avant
+la fin. Or `state.json` n'avance qu'après vérification **et** expédition (voir les deux invariants) :
+un passage tué laisse l'état intact, et le suivant refait **le même delta**, puis se fait tuer au
+même endroit. **Un delta plus gros que ce que la limite permet d'archiver ne converge jamais** — il
+n'y a pas d'erreur, seulement un run quotidien qui ne finit pas.
+
+Le débit dépend du CPU et du disque : le re-mesurer avant d'adopter une limite sur une machine plus
+lente (durée `START`→`END` dans `archive.log`, taille décompressée par `7z l -slt`). `IgnoreNew`
+complète le réglage : un tir planifié qui tombe pendant un passage en cours ne démarre pas une
+seconde instance — mesuré le 30/11, le tir de 03:41Z tombait à l'intérieur d'un run manuel et
+`archive.log` ne porte qu'un `START`/`END` pour la journée.
 
 ## Vérifier la couverture — sans faire confiance au script
 
@@ -139,6 +163,56 @@ vérifiée, rien n'est perdu, mais la machine ne remontera dans aucun listing ta
 | `2` | précondition : répertoire `projects` ou `7z.exe` introuvable |
 | `3` | compression ou vérification `7z t` échouée — **l'état n'avance pas** |
 | `4` | archive locale faite, **hors-site injoignable** — machine absente du listing flotte ; **l'état n'avance pas**, le passage suivant retente |
+
+## Purger une archive partielle — preuve de couverture d'abord
+
+Un passage tué par la limite d'exécution (ou par un arrêt de la machine) laisse une `.7z`
+**partielle** dans le répertoire d'archive : le fichier existe, mais `state.json` n'a pas avancé —
+son contenu n'est donc dans **aucune** archive vérifiée. La supprimer est légitime ; la supprimer
+sans preuve ne l'est pas.
+
+La preuve est un **sur-ensemble nom par nom, taille par taille** : chaque entrée de la partielle
+existe dans une archive `verified`, avec une taille égale ou supérieure. `7z l` en liste simple ne
+se parse pas de façon fiable — `-split '\s+', 6` rend 5 champs (date, heure, attributs, taille,
+chemin). Utiliser `-slt` :
+
+```python
+import subprocess
+Z = r'D:\Apps\PortableApps\7-ZipPortable\App\7-Zip64\7z.exe'  # chemin réel : ligne START du log
+
+def entries(path):
+    out = subprocess.run([Z, 'l', '-slt', path], capture_output=True, text=True).stdout
+    found = {}
+    for block in out.split('\n\n'):
+        if 'Path = ' not in block or 'Attributes = ' not in block:
+            continue                      # en-tête, résumé, blocs vides
+        name  = block.split('Path = ', 1)[1].split('\n', 1)[0]
+        attrs = block.split('Attributes = ', 1)[1].split('\n', 1)[0]
+        size  = next((int(l[7:]) for l in block.splitlines()
+                      if l.startswith('Size = ') and l[7:].strip().isdigit()), None)
+        if size is not None and 'D' not in attrs:
+            found[name] = size
+    return found
+
+partielle = entries(r'...\transcripts-<machine>-<stamp-du-partiel>.7z')
+verifiee  = entries(r'...\transcripts-<machine>-<stamp-verifie>.7z')
+print('absente de la vérifiée :', sorted(n for n in partielle if n not in verifiee))
+print('plus petite dans la vérifiée :',
+      sorted(n for n, s in partielle.items() if n in verifiee and verifiee[n] < s))
+```
+
+Les deux listes doivent être **vides**. Une entrée plus petite dans la vérifiée n'est pas un cas
+théorique : c'est une session qui a grandi après le passage vérifié, donc des octets que la
+partielle seule détient — la partielle n'est alors **pas** jetable. Sinon, dans cet ordre :
+
+1. Noter l'empreinte de la partielle avant de la toucher (`sha256` tronqué, taille, mtime).
+2. Supprimer **par nom**, en commande isolée (jamais un motif, jamais `rm -rf`).
+3. Mesurer l'absence, recompter les archives restantes.
+
+Comme `state.json` n'a pas avancé, les transcripts de la partielle sont ré-archivés au passage
+suivant : rien n'est perdu par la suppression. En revanche, ne jamais purger une archive dont le log
+porte `archived … (verified)` **sans** sa ligne `shipped` quand un hors-site est configuré — c'est
+le cas de sortie `4`, et cette archive est la seule copie.
 
 ## Restaurer
 
