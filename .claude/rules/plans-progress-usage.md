@@ -1,6 +1,6 @@
 # Plans / Progress — usage
 
-**Version :** 1.0.0 (initial, #3674 / ADR 015)
+**Version :** 1.1.0 (#3674 / ADR 015 ; pilote #3111 clos 30/11)
 
 ## Règle courte
 
@@ -44,8 +44,7 @@ L'observation user n°1 (« le coordinateur CoursIA maîtrise mieux l'avancement
 chantiers longs ») a une cause structurelle : CoursIA opère `.claude/plans/` et
 `.claude/progress/`, roo-extensions non. ADR 015 acte la convergence — la **convention**,
 pas les fichiers gelés (CoursIA les a retirés de git le 2026-09-02 comme artifacts
-régénérables). Le pilote Epic #3111 dogfood la convention ; son sort est tranché à la
-fermeture de l'Epic.
+régénérables).
 
 **How to apply :** Quand un Epic ou un chantier long démarre (coordinateur, ou worker
 sur une tâche >1 session), considère les trois critères. Si l'un d'eux est rempli,
