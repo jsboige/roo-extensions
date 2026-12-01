@@ -303,6 +303,21 @@ Format du rapport :
 
 ## Meta-Analyse Claude Code — $MachineName — $Today
 
+### Couverture des sources 0bis (OBLIGATOIRE, en tete du rapport)
+
+| Source 0bis | Lu (oui / partiel / non) | Fenetre lue | Compte | Motif mesure si partiel ou non |
+|---|---|---|---|---|
+| 1a. census ``global``, les 6 tags | | | | |
+| 1b. census des dashboards machine | | | | |
+| 1c. census de 10 dashboards workspace au plus | | | | |
+| 2. tool_usage_stats | | | | |
+| 3. conversations, tier PG | | | | |
+| 4. paroles du user | | | | |
+| 5. claudish_traffic | | | | |
+| 6. roosync_messages stats | | | | |
+
+Une ligne par source, aucune omise. « Non appele » ou « non lu » n'est pas un motif : un motif se mesure (timeout apres N s, outil absent de la session, erreur citee, sortie coupee). Une source sautee sans motif rend le rapport INCOMPLET : le budget du tir laisse le temps de la lire, reprends-la avant de poster (mesure 30/11 : un tir a saute 3 sources sur 6 en 7 min, sur un budget de 110 min).
+
 ### Dashboard Compact (max 10 lignes)
 
 **Traces Roo (analyse croisee) :**
