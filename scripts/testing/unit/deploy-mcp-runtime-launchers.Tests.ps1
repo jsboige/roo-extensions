@@ -136,6 +136,40 @@ Describe 'New-SearxngTakeoverConfig (#4149 F1)' {
     }
 }
 
+Describe 'New-RooStateManagerTakeoverConfig (#4149)' {
+
+    It 'replaces the launcher triple and preserves every per-seat field verbatim' {
+        $existing = @{
+            command = 'node'; args = @('C:\old\mcp-wrapper.cjs'); cwd = 'C:\old\'
+            env = @{ QDRANT_URL = 'http://seat-only'; ROO_FLEET_ROSTER = 'a,b' }
+            alwaysAllow = @('conversation_browser'); timeout = 900000
+        } | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+
+        $config = New-RooStateManagerTakeoverConfig -EntryPath 'D:\repo\mcp-wrapper.cjs' -Cwd 'D:\repo\' -ExistingEntry $existing
+
+        $config.command | Should -Be 'node'
+        $config.args | Should -Be @('D:\repo\mcp-wrapper.cjs')
+        $config.cwd | Should -Be 'D:\repo\'
+        $config.env.QDRANT_URL | Should -Be 'http://seat-only'
+        $config.env.ROO_FLEET_ROSTER | Should -Be 'a,b'
+        $config.alwaysAllow | Should -Be @('conversation_browser')
+        $config.timeout | Should -Be 900000
+    }
+
+    It 'reads the live entry as parsed by the case-sensitive dictionary reader' {
+        $doc = ConvertFrom-JsonToDictionary -Json '{"command":"node","args":["x"],"cwd":"C:/old/","env":{"K":"v","k":"w"}}'
+        $config = New-RooStateManagerTakeoverConfig -EntryPath 'D:\e.cjs' -Cwd 'D:\c\' -ExistingEntry $doc
+        $config.cwd | Should -Be 'D:\c\'
+        $config['env']['K'] | Should -Be 'v'
+        $config['env']['k'] | Should -Be 'w'
+    }
+
+    It 'gives the launcher alone, with no env of its own, on a seat with no live entry' {
+        $config = New-RooStateManagerTakeoverConfig -EntryPath 'D:\e.cjs' -Cwd 'D:\c\' -ExistingEntry $null
+        @($config.Keys | Sort-Object) -join ',' | Should -Be 'args,command,cwd'
+    }
+}
+
 Describe 'Resolve-McpRuntimeEntry — npm stderr under EAP=Stop (W1, #4411 review)' {
 
     BeforeAll {

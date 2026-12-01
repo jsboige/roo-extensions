@@ -106,6 +106,7 @@ foreach ($Spec in $RuntimeSpecs) {
 # --- Build MCP servers config (no credentials — MCPs load their own .env) ---
 
 $ExistingSearxng = $null
+$ExistingRooState = $null
 if ($ClaudeJson.ContainsKey('mcpServers')) {
     foreach ($Entry in Get-JsonMapEntries -Map $ClaudeJson['mcpServers']) {
         # -eq is case-insensitive in PowerShell, same match the old
@@ -114,16 +115,16 @@ if ($ClaudeJson.ContainsKey('mcpServers')) {
             $ExistingSearxng = $Entry.Value
             Write-Host "[TAKEOVER] searxng joins the managed set; per-seat env/alwaysAllow preserved from the live entry (#4149 F1)" -ForegroundColor DarkGray
         }
+        if ($Entry.Name -eq 'roo-state-manager') {
+            $ExistingRooState = $Entry.Value
+            Write-Host "[TAKEOVER] roo-state-manager: launcher replaced, per-seat fields (env, alwaysAllow, ...) preserved from the live entry (#4149)" -ForegroundColor DarkGray
+        }
     }
 }
 $SearxngConfig = New-SearxngTakeoverConfig -EntryPath $Entries['searxng'] -ExistingEntry $ExistingSearxng
 
 $McpServers = @{
-    "roo-state-manager" = @{
-        command = "node"
-        args = @($RooStatePath)
-        cwd = $RooStateCwd
-    }
+    "roo-state-manager" = New-RooStateManagerTakeoverConfig -EntryPath $RooStatePath -Cwd $RooStateCwd -ExistingEntry $ExistingRooState
     "playwright" = @{
         command = "node"
         args = @($Entries['playwright'])
