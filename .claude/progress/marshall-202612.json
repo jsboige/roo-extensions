@@ -3,7 +3,7 @@
   "epic_or_issue": "no tracking issue (user request 2026-12-01, plan file is the locus)",
   "owner_machine": "myia-ai-01",
   "created_at": "2026-12-01T13:00:00Z",
-  "updated_at": "2026-12-01T13:00:00Z",
+  "updated_at": "2026-12-01T16:20:00Z",
   "completed_at": null,
   "config": {
     "resume": true,
@@ -17,18 +17,25 @@
     "rx": 78,
     "ms": 8,
     "target_closed": 43,
-    "checkpoint_2026_12_08": 22
+    "checkpoint_2026_12_08": 22,
+    "closed_count": 7,
+    "closed_outside_items": [
+      "ms#526",
+      "rx#3293",
+      "rx#2307",
+      "rx#622"
+    ]
   },
   "items": {
     "rx#3647": {
-      "status": "pending",
+      "status": "completed",
       "title": "[A] 11/11 critères tenus ; AC10 transféré (claudish#445). Fermer avec bloc Evidence, relire +5 min (bot checklist).",
       "path": "https://github.com/jsboige/roo-extensions/issues/3647",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-01T16:02:39Z",
+      "completed_at": "2026-12-01T16:02:39Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed with Evidence (11/11 AC; AC10 transferred to claudish#445); re-read CLOSED"
     },
     "rx#4221": {
       "status": "pending",
@@ -41,14 +48,14 @@
       "notes": " ; lane suggérée : ai-01 coord"
     },
     "rx#3111": {
-      "status": "pending",
+      "status": "completed",
       "title": "[A] PR #5031 MERGED (main 1ae19ca320, \"close phase 3\"), claim levé. Fermer avec Evidence (#4876, ms#1877, ms#1886, #5031).",
       "path": "https://github.com/jsboige/roo-extensions/issues/3111",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-01T16:02:43Z",
+      "completed_at": "2026-12-01T16:02:43Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed with Evidence (phase 3 via PR #5031); re-read CLOSED"
     },
     "rx#1171": {
       "status": "pending",
@@ -251,14 +258,14 @@
       "notes": " ; lane suggérée : ai-01 coord"
     },
     "rx#5043": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] ms#2037 MERGED : bump du pointeur mcps/internal côté parent (PR + fusion), publication du build, fermer. Le dernier bump main (5912667da6, #",
       "path": "https://github.com/jsboige/roo-extensions/issues/5043",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-01T16:02:47Z",
+      "completed_at": "2026-12-01T16:02:47Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed with Evidence (ms#2037 merged+bumped c86080ce, measured on the live store); re-read CLOSED"
     },
     "rx#2450": {
       "status": "pending",
@@ -493,9 +500,9 @@
   },
   "statistics": {
     "total": 47,
-    "completed": 0,
+    "completed": 3,
     "in_progress": 0,
-    "pending": 47,
+    "pending": 44,
     "failed": 0,
     "skipped": 0
   },
@@ -506,6 +513,13 @@
       "action": "started",
       "actor": "myia-ai-01:roo-extensions",
       "note": "plan opened; 47 items = 3 A + 31 B + 9 C(S) + 4 C(M) margin"
+    },
+    {
+      "timestamp": "2026-12-01T16:20:00Z",
+      "item_id": "*",
+      "action": "recount",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "cycle 15:53Z recount: 7/43 closed from the 86 base set (4 user-approved 13:2xZ outside items + rx#3647, rx#3111, rx#5043), all re-read CLOSED >= 5 min"
     }
   ]
 }

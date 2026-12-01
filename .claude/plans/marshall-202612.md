@@ -63,3 +63,4 @@ Ordre = ordre de prise. « Cellule » = une ligne de preuve de ton siège dans l
 ## Journal (append-only)
 
 - **2026-12-01 ~13:00Z** — ouverture. Tri des 86 issues ouvertes (sous-agent, partition recomptée contre la source : 86/86, sans doublon). Files envoyées par inbox, pointeur sur `workspace` et `global`. Fermées le même jour, avant l'ouverture et hors compte : #5042, #4969, ms#1817.
+- **2026-12-01 16:08Z** — premier recompte (cycle 15:53Z) : **7/43**. Quatre fermetures approuvées par le user à 13:21Z (ms#526, rx#3293, rx#2307, rx#622, hors items) et trois items du lot A (rx#3647, rx#3111, rx#5043). Toutes ont été relues `CLOSED` plus de 5 min après. rx#4221 reste en pause datée jusqu'au 06/12, comme écrit sur l'issue. Fusions : rx#5035 et rx#5060 ; plafond à 24/24 jusqu'à 18:37Z.
