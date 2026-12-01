@@ -291,6 +291,76 @@ Deux réserves sur ce tableau. **La classe 2 s'améliore ici alors que la couche
 
 Le plafond de 5 Ko touche **7 résumés POST sur 10** et ampute sans LLM : c'est le défaut le plus large mesuré. Quatre options, à arbitrer dans le fil (#4434) — aucune n'est appliquée par cette mesure : (a) relever `MAX_SUMMARY_SIZE_BYTES` (coût : un résumé plus long à chaque passe, la fenêtre du lecteur) ; (b) rendre la troncature section-aware en préservant « États transverses » en dernier (le plafond reste, il ne coupe plus l'état) ; (c) statu quo, en sachant que les classes 8, 7, 5 et 1 restent omises environ une fois sur trois en POST (effectifs faibles pour 1, 5 et 7) ; (d) **nettoyer avant le plafond** — émettre les marqueurs #1502/#3803 et la ligne de recensement *avant* `condenseTextIfTooLarge` (ou ré-appliquer le plafond après eux), pour que le statut publié soit borné comme le résumé l'est déjà (voir l'amendement du 27/11, § « Le plafond de 5 Ko »). La mesure ne dit pas laquelle : elle dit que (c) a un coût mesuré et que la classe 8 n'est pas couverte par la garde actuelle.
 
+## G8b — ce que le plafond de 5 Ko retire, ligne par ligne (29/11, po-2024)
+
+**Question.** G8a mesure le coût du plafond (7 résumés POST sur 10 amputés, −2,4 points de `st_recall` après stratification) sans dire **quelles lignes** partent. Le plafond est déterministe — `truncateWithOmissionMarker` retire des lignes sans modèle — la question a donc une réponse exacte : rejouer la fonction de production elle-même. En amont, la chaîne qui mène ou non jusqu'au plafond est mesurée par po-2028 sur #4872 ; rien ici ne la recouvre.
+
+**Protocole.**
+- **La fonction, pas une imitation.** `ts-bridge.ts` extrait mécaniquement de `dashboard.ts` (gitlink `37be6f29`, sha256 `afa73117…`) les 8 déclarations du plancher résumé et les exécute sous tsx sans importer le module (son logger écrirait dans le journal qui sert d'instrument). Un port Python sans dépendance (`floor.py`) est validé contre elle : **224/224 sorties identiques à l'octet** sur le corpus réel (56 résumés × 4 rapports), plus 15 cas synthétiques à sortie attendue produite par le vrai TypeScript (`fixtures/golden.json` : égalité, préambule, lignes vides, dernière ligne protégée, changement de chiffre du marqueur, budget UTF-8, chemins de queue) et 1 refus explicite (titre `Blocages`, chemin non porté).
+- **Corpus de production** — archives RooSync depuis le 26/11, toutes lanes, lecture seule : 412 résumés uniques, 349 portent le marqueur (84,7 %). Les originaux dépassés ne sont pas publiés : le plancher est donc **rejoué sur les 56 résumés complets à 4 sections** qu'il n'a pas touchés (3 383-5 127 o, médiane 4 724), à cap' = taille / r.
+- **r** = rapport dépassement mesuré sur le journal du siège (48 passages au plancher du 26 au 29/11, tous par le chemin « sections ») : min 1,04 · p25 1,18 · médiane 1,46 · p75 1,66 · max 1,78. Le plancher retire 1 − 1/r des octets dans tous les cas ; le rapport se transfère, la taille absolue non (Limites).
+- **Bras A** = production. **Bras B** = l'option (b) de G8a : même boucle, une règle de moins — « États transverses » n'est candidate que lorsque les trois autres sections n'ont plus de ligne à retirer.
+- **Ligne d'état** = proxy lexical, les 12 familles de G8a (égalité textuelle des deux copies vérifiée en test). **Ligne de contenu** = ligne de corps non vide.
+
+### Production — depuis le 26/11 (n = 412)
+
+| | Mesuré |
+|---|---|
+| résumés portant `… N lignes omises` | **349/412 (84,7 %)** |
+| N — médiane / p90 / max | 7 / 13 / 29 |
+| sous-sections `###` par résumé | 4 : 403 · 3 : 2 · 0 : 7 |
+| plus grosse section restante (résumés tronqués à sections nommées, n = 347) | **États transverses 260** · Thèmes 41 · Actions 31 · Décisions 15 · intitulés hors contrat 4 |
+| corps par section, médiane (tronqués) | États 1 508 o · Actions 1 201 · Décisions 1 049 · Thèmes 1 045 |
+| titre `Blocages`/`Blockers` (chemin non porté) | 0 |
+| part des lignes d'état dans les lignes de corps | 0,250 (tronqués) · 0,264 (complets) |
+
+### Bras A — ce que le plancher retire aujourd'hui (56 résumés)
+
+Avant coupe : 1 579 lignes de contenu, dont États transverses 621 (39 %) ; 401 lignes d'état, dont 219 dans États transverses.
+
+| r | lignes d'États coupées / résumé | dont lignes d'état | part d'États dans les lignes coupées | part de la section retirée | résumés où États est coupée | lignes d'état perdues / résumé (sur 7,2) | résumés sans aucune ligne d'état perdue |
+|---|---|---|---|---|---|---|---|
+| 1,18 | 1,75 | 0,93 | 0,48 | 16 % | 38/56 | 1,34 | 17 |
+| **1,46** | **3,66** | **1,84** | **0,48** | **33 %** | **48/56** | **2,68** | **6** |
+| 1,66 | 4,54 | 2,14 | 0,46 | 41 % | 50/56 | 3,29 | 5 |
+| 1,78 | 4,88 | 2,27 | 0,45 | 44 % | 50/56 | 3,45 | 5 |
+
+- **La coupe commence par États transverses et par le haut de la section** : sur 224 rejeux, les lignes retirées de cette section en forment toujours un préfixe. La règle « plus grosse section d'abord » la désigne à chaque tour tant qu'elle est la plus grosse — elle l'est en octets dans le corpus (1 411 o contre 1 294 / 971 / 743 en médiane) et elle reste la plus grosse après coupe en production (ci-dessus). États transverses est 39 % des lignes et 45-48 % des lignes coupées.
+- **La garde de forme ne voit pas la coupe.** `validateSummaryCompleteness` (`dashboard.ts:789`) juge la présence du **nom** de chaque section dans le texte (`missingSectionsOf`, :777) ; elle s'applique à la sortie du modèle (:5276), et le plancher (:8161) ne retire jamais un titre. La section peut perdre 44 % de ses lignes, rien ne le signale.
+- La section n'est jamais vidée ni réduite à ≤ 2 lignes dans le rejeu : la dernière ligne du document est protégée et le budget est atteint avant.
+
+### Bras B — si États transverses payait en dernier (option (b))
+
+| r | lignes d'état perdues / résumé | dont dans États | lignes d'état d'États conservées | résumés où B coupe États | lignes coupées dans les 3 autres sections / résumé, A → B |
+|---|---|---|---|---|---|
+| 1,18 | 0,62 | 0 | 219/219 | 0/56 | 1,91 → 3,30 |
+| **1,46** | **1,30** | **0** | **219/219** | **0/56** | **3,96 → 6,82** |
+| 1,66 | 1,82 | 0 | 219/219 | 0/56 | 5,23 → 8,89 |
+| 1,78 | 2,05 | 0 | 219/219 | 0/56 | 5,86 → 9,89 |
+
+- **(b) divise par deux la perte de lignes d'état** au rapport médian (2,68 → 1,30 par résumé ; 150 → 73 sur 56) : États transverses garde ses 621 lignes, dont ses 219 lignes d'état, aux quatre rapports. Cap, titres et marqueur sont tenus dans les 224 rejeux (assertions de `simulate`).
+- **Le prix est payé par les trois autres sections**, toujours par le haut : +2,9 lignes de contenu par résumé à r = 1,46 (sur 56 résumés : Thèmes 105 → 150, Actions 81 → 139, Décisions 36 → 94). Le budget d'octets est identique ; le compte de lignes diffère parce qu'une ligne d'États transverses est la plus courte des quatre (≈ 122 o en moyenne, contre 139 o pour Décisions, 155 o pour Actions et 267 o pour Thèmes) : **≈ 0,8 ligne coupée ailleurs par ligne d'États gardée**, stable aux quatre rapports.
+- **Ce que (b) ne garde pas** : 182 des 401 lignes d'état (45 %) vivent dans les trois autres sections ; elles restent exposées, un peu plus qu'en A (0,84 → 1,30 par résumé à r = 1,46). Une variante « protéger les lignes d'état, section indifférente » n'est pas mesurée ici.
+- **Le marqueur est la seule trace.** Sur les 347 résumés tronqués à sections nommées, N ne dit rien de ce qui est parti : ρ de Spearman entre N et la taille restante d'États transverses = −0,09.
+
+### Limites
+
+- **Un rapport, pas une taille.** Le rejeu comprime des résumés de ≤ 5 127 o ; les originaux de production (jusqu'à 1,78 × 5 120 o) peuvent composer autrement en lignes. Les comptes par résumé ne se transposent pas tels quels ; les parts par section et l'ordre de coupe sont des propriétés de la règle, observées identiques avant et après coupe.
+- **Corpus des non-tronqués** : 56 résumés que le plafond n'a pas touchés. Les tronqués sont plus denses en états (G8a : 5,11 contre 4,31 familles présentes) — la perte réelle par résumé est probablement plus élevée.
+- **Marqueur avant nettoyage** : le corps publié passe ensuite par `scrubFabricatedGitHubStates`, qui retire encore des lignes ; N ne compte que le plancher.
+- **Proxy lexical** pour « ligne d'état » ; la classe 8 de G7a-1 n'a aucune famille (G8a, § Couche 2).
+- **Journal d'un seul siège** (po-204, n = 48, quatre jours) pour les rapports de dépassement.
+
+### Ce que la mesure apporte au choix (a)-(d) — aucun choix fait ici
+
+- **(a) relever le plafond** — sur le journal du siège, 6 Ko aurait évité entre 25 % et 50 % des passages au plancher, 7,5 Ko entre 50 % et 75 %, 8,5 Ko entre 75 % et 100 %, 9,1 Ko tous (bornes lues sur les quantiles).
+- **(b) section-aware** — seule option qui change **ce qui** est perdu sans changer la taille : 100 % des lignes d'États transverses gardées, perte d'états divisée par deux, pour ≈ 0,8 ligne coupée ailleurs par ligne gardée. Ce qui part alors des trois autres sections (identifiants, nombres) n'est pas mesuré ici.
+- **(c) statu quo** — au rapport médian, ≈ 3,7 lignes d'États transverses par résumé, dont 1,8 ligne d'état, sans trace au-delà de N.
+- **(d)** porte sur la jambe statut : rien de nouveau ici.
+- **Rendre la mesure directe** — le journal du plancher ne porte que `originalBytes` / `truncatedBytes` / `linesRemoved` ; y journaliser les lignes retirées par section donnerait la mesure sur les vrais originaux, sans transfert de rapport.
+
+**Instruments** : `scripts/analysis/condensation-g8b/` — `floor.py` (port), `ts-bridge.ts` (extraction et exécution du vrai TypeScript), `measure.py` (`corpus` · `journal` · `parity` · `run`), `make_fixtures.py` + `fixtures/golden.json`. Tests : `scripts/testing/python/test_condensation_g8b_floor.py` (12, stdlib, sans node). Le corpus réel ne s'écrit que dans `.tmp/` ou le répertoire temporaire de l'OS (garde `ensure_scratch`) et n'entre pas dans le dépôt.
+
 
 ## Décisions
 

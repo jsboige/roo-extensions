@@ -23,7 +23,8 @@ What is published (all non-secret by construction):
 * ``permissions``     — ``mode`` + ``deny`` tool list (fleet-harmonized, #3657)
 * ``model``, ``outputStyle``, ``effortLevel`` — top-level identity keys
 * ``flags``           — disableBundledSkills / disableClaudeAiConnectors /
-  disableRemoteControl / disableWorkflows booleans
+  disableRemoteControl / disableWorkflows / syncClaudeAiSkills /
+  syncClaudeAiPlugins booleans
 
 Not published: ``hooks`` (local paths, machine-specific noise), ``modelSettings``
 (v2 candidate), anything under project entries of ``~/.claude.json``, every
@@ -83,6 +84,8 @@ FLAG_KEYS = (
     "disableClaudeAiConnectors",
     "disableRemoteControl",
     "disableWorkflows",
+    "syncClaudeAiSkills",
+    "syncClaudeAiPlugins",
 )
 
 # Top-level settings scalar identity keys published verbatim.

@@ -2012,6 +2012,133 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertNotIn("ABSENTE", errors[0])
         self.assertEqual(len(reads), 2, reads)
 
+    # --- #4981 (web1, constat 2 du 29/11) : en seconde passe, une coque qui
+    # porte la note « FENÊTRE PARTIELLE » n'est pas une coque etablie.
+    #
+    # Le serveur ne colle la note a « frontmatter manquant » que s'il a cherche
+    # le lot dans PG et que PG s'est tu sur CETTE lecture (dashboard.ts,
+    # ArchiveHuskError + archiveGapNote). Le WARN « coque vide, rien a lire »
+    # rendait un verdict confiant sur une lecture non faite : relance une fois,
+    # puis mesure partielle. Une coque SANS note reste le WARN d'avant.
+
+    HUSK_TEXT = ("Error: Format archive invalide: frontmatter manquant dans "
+                 "G:\Mon Drive\RooSync\dashboards\archives\\"
+                 "workspace-ws-2026-10-31T04-00-00.md")
+
+    def _second_pass_reads(self, replies):
+        """Seconde passe sur UNE archive anterieure a la fenetre ; la n-ieme
+        lecture du fichier rend `replies[n]` (la derniere ensuite) :
+        ("rejet", texte) = rejet isError (le transport rend une str),
+        ("texte", texte) = enveloppe JSON servie."""
+        entries = cde.parse_entries(self.entry(
+            "2026-10-30T00:30:00.000Z", "a|ws", "[DEGRADED] store injoignable"))
+        name = "workspace-ws-2026-10-31T04-00-00.md"
+        reads = []
+
+        def call(arguments, url, bearer, timeout=10.0, **kwargs):
+            if "archiveFile" not in arguments:
+                return {"content": [{"type": "text", "text": json.dumps(
+                    {"success": True, "archives": [name]})}]}
+            reads.append(arguments["archiveFile"])
+            kind, text = replies[min(len(reads), len(replies)) - 1]
+            if kind == "rejet":
+                return text
+            return {"content": [{"type": "text", "text": text}]}
+
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            closures, errors = cde.second_pass_old_closures(
+                entries, ["workspace-ws"], cde.parse_ts("2026-11-01T09:00:00Z"),
+                call, "u", "b", 1.0,
+                archive_budget=cde.ArchivePassBudget(0, 0))
+        return closures, errors, reads, err.getvalue()
+
+    def test_second_pass_husk_with_pg_gap_is_retried_and_the_closure_read(self):
+        closures, errors, reads, _err = self._second_pass_reads([
+            ("rejet", self.HUSK_TEXT + self.PG_GAP_TIMEOUT_NOTE),
+            ("texte", self.archive_served_reply("workspace-ws", [self.message(
+                "2026-10-30T02:00:00.000Z", content="[REPAIRED] revenu")]))])
+        self.assertEqual(errors, [], errors)
+        self.assertEqual(len(closures), 1, closures)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_second_pass_persistent_husk_with_pg_gap_is_a_partial_measure(self):
+        closures, errors, reads, err = self._second_pass_reads([
+            ("rejet", self.HUSK_TEXT + self.PG_GAP_ERROR_NOTE)])
+        self.assertEqual(closures, [])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("coque NON ETABLIE (seconde passe)", errors[0])
+        self.assertIn("relance bornee : sans succes", errors[0])
+        self.assertIn("mesure partielle", errors[0])
+        # constat 3 : la note du serveur reste lisible dans le libelle.
+        self.assertIn("lecture PG en échec", errors[0])
+        self.assertNotIn("non bloquant", err)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_second_pass_husk_without_note_after_retry_is_established(self):
+        # La relance tranche : PG a repondu et ne tient pas le lot -> coque
+        # etablie, le WARN non bloquant d'avant.
+        closures, errors, reads, err = self._second_pass_reads([
+            ("rejet", self.HUSK_TEXT + self.PG_GAP_TIMEOUT_NOTE),
+            ("rejet", self.HUSK_TEXT)])
+        self.assertEqual((closures, errors), ([], []))
+        self.assertIn("non bloquant", err)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_second_pass_envelope_husk_with_pg_gap_is_a_partial_measure(self):
+        # Couche JSON : enveloppe success:false (rejet non-isError).
+        envelope = json.dumps({
+            "success": False,
+            "error": self.HUSK_TEXT + self.PG_GAP_TIMEOUT_NOTE})
+        closures, errors, reads, err = self._second_pass_reads([
+            ("texte", envelope)])
+        self.assertEqual(closures, [])
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("coque NON ETABLIE (seconde passe)", errors[0])
+        self.assertIn("relance bornee : sans succes", errors[0])
+        self.assertNotIn("non bloquant", err)
+        self.assertEqual(len(reads), 2, reads)
+
+    def test_second_pass_plain_husk_is_still_a_warning_without_retry(self):
+        closures, errors, reads, err = self._second_pass_reads([
+            ("rejet", self.HUSK_TEXT)])
+        self.assertEqual((closures, errors), ([], []))
+        self.assertIn("non bloquant", err)
+        self.assertEqual(len(reads), 1, reads)
+
+    # --- #4981 (web1, constat 3 du 29/11) : les notes du serveur arrivent en
+    # QUEUE du message ; `detail[:120]` les coupait et le libelle ILLISIBLE
+    # taisait un silence de PG. Verdict inchange, libelle exact.
+
+    def test_unreadable_label_names_the_pg_silence(self):
+        detail = ("enveloppe archive en echec (Archive "
+                  "'workspace-ws-2026-10-31T04-00-00.md' introuvable"
+                  + self.PG_UNREADABLE_NOTE + self.PG_GAP_TIMEOUT_NOTE + ")")
+        label = cde.archive_window_unreadable_error(
+            "workspace-ws", "workspace-ws-2026-10-31T04-00-00.md", detail,
+            second_pass=True)
+        self.assertIn("ILLISIBLE", label)
+        self.assertIn("n'a pas répondu à temps", label)
+        self.assertIn("PG s'est tu aussi", label)
+
+    def test_unreadable_label_without_pg_note_does_not_name_pg(self):
+        detail = ("enveloppe archive en echec (Archive 'a.md' introuvable"
+                  + self.PG_UNREADABLE_NOTE + ")")
+        label = cde.archive_window_unreadable_error("workspace-ws", "a.md",
+                                                    detail)
+        self.assertIn("ILLISIBLE", label)
+        self.assertNotIn("PG s'est tu", label)
+
+    def test_detail_excerpt_keeps_the_notes_beyond_the_head(self):
+        excerpt = cde.archive_detail_excerpt("x" * 300 + self.PG_GAP_TIMEOUT_NOTE)
+        self.assertTrue(excerpt.startswith("x" * 120), excerpt)
+        self.assertNotIn("x" * 121, excerpt)
+        self.assertIn("[...]", excerpt)
+        self.assertIn("FENÊTRE PARTIELLE", excerpt)
+        # Sans note : la tete seule, comme avant.
+        self.assertEqual(cde.archive_detail_excerpt("y" * 300), "y" * 120)
+        short = "Archive 'a.md' introuvable" + self.PG_GAP_ERROR_NOTE
+        self.assertEqual(cde.archive_detail_excerpt(short), short)
+
     # --- #4981 (po-2024, 30/11) : le LISTING a fenetre PG partielle
     #
     # La lecture relancait sa fenetre (#5004) ; le listing non. Un listing

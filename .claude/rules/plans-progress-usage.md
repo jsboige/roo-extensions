@@ -1,6 +1,6 @@
 # Plans / Progress — usage
 
-**Version :** 1.0.0 (initial, #3674 / ADR 015)
+**Version :** 1.1.0 (#3674 / ADR 015 ; pilote #3111 clos 30/11)
 
 ## Règle courte
 

@@ -37,9 +37,18 @@
 #     relecture coordinateur : section Windows/PowerShell et puce de ré-armement du cron rétablies).
 #     Nouvelle garde : les 5 règles de .claude/configs/rules/ (deployees dans ~/.claude/rules/)
 #     <= 15180 octets normalises (19786 -> 15180).
+#   2026-12-01, Q-37 a (rx#5056) : garde des regles globales relevee 5 -> 6 fichiers,
+#     15180 -> 16745. Justification (precedent #4821) : contenu MANDATE par decision user du
+#     30/11 21:34Z (« Q37 a) modifier la regle »), pas du gras incidentel — always-sonnet-subagent.md
+#     n'existait que sur le siege po-2025, hors depot ; importe au canon puis resserre a la
+#     livraison (2049 -> 1565 o : exception a trois conditions intacte, recit compresse).
+#     Les 5 regles existantes ne bougent pas (15180).
 #
 #   2026-12-01, #5039 couche dépôt : plafond des règles ABAISSÉ 57734 -> 40431
 #     octets normalisés ; gardes critiques maintenues dans les règles auto-chargées.
+#   2026-12-01, #5039 couche dépôt, merge de base : plafond des règles 40431 -> 40448.
+#     Justification (précédent update-branch 04/11) : base fusionnée, pas base de coupe —
+#     rx#5031 a ajouté la ligne « How to apply » de plans-progress-usage (+17 o) après la coupe.
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -69,21 +78,21 @@ Describe "Rules footprint budget (#2368)" {
         $bytes | Should -BeLessOrEqual 19962
     }
 
-    It "configs/rules (5 regles globales) <= 15180 octets normalises #5039 (19786 au depart, #5039)" {
+    It "configs/rules (6 regles globales) <= 16745 octets normalises (#5039 : 15180 pour 5 ; Q-37 a : +1565)" {
         # Les règles globales deployees dans ~/.claude/rules/ se chargent dans TOUS les
         # workspaces du siege : meme surface payee que le harnais global, meme garde.
         $rulesDir = Join-Path $projectRoot ".claude/configs/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
-        $rules.Count | Should -Be 5
+        $rules.Count | Should -Be 6
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 15180
+        $total | Should -BeLessOrEqual 16745
     }
 
-    It "rules dir <= 40431 octets normalises (#5039 couche dépôt)" {
+    It "rules dir <= 40448 octets normalises (#5039 couche dépôt)" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 40431
+        $total | Should -BeLessOrEqual 40448
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {

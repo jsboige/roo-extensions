@@ -127,14 +127,25 @@ function Write-Log {
 }
 
 function Test-ClaudeCLI {
-    try {
-        $Version = & claude --version 2>&1
-        Write-Log "Claude CLI: $Version"
-        return $true
-    } catch {
-        Write-Log "Claude CLI non disponible: $_" "ERROR"
-        return $false
+    # Probe a LAUNCHABLE image, not the bare word `claude`: on a seat where the CLI is not on PATH
+    # (po-2027, 30/11: "claude n'est pas reconnu", exit 1 in 4 s) the VS Code native binary still
+    # exists, and the launch block below already knows how to find it. Same resolution order.
+    $ProbeCandidates = @(
+        (Get-ChildItem -Path "$env:USERPROFILE/.vscode/extensions/anthropic.claude-code-*-win32-x64/resources/native-binary/claude.exe" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName,
+        (Get-Command claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    )
+    foreach ($Probe in $ProbeCandidates) {
+        if (-not $Probe) { continue }
+        try {
+            $Version = & $Probe --version 2>&1
+            Write-Log "Claude CLI: $Version"
+            return $true
+        } catch {
+            Write-Log "Claude CLI sans reponse via ${Probe}: $_" "WARN"
+        }
     }
+    Write-Log "Claude CLI non disponible: ni binaire natif de l'extension VS Code, ni sur le PATH" "ERROR"
+    return $false
 }
 
 # =============================================================================
@@ -291,6 +302,21 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["META", "claude-in
 Format du rapport :
 
 ## Meta-Analyse Claude Code — $MachineName — $Today
+
+### Couverture des sources 0bis (OBLIGATOIRE, en tete du rapport)
+
+| Source 0bis | Lu (oui / partiel / non) | Fenetre lue | Compte | Motif mesure si partiel ou non |
+|---|---|---|---|---|
+| 1a. census ``global``, les 6 tags | | | | |
+| 1b. census des dashboards machine | | | | |
+| 1c. census de 10 dashboards workspace au plus | | | | |
+| 2. tool_usage_stats | | | | |
+| 3. conversations, tier PG | | | | |
+| 4. paroles du user | | | | |
+| 5. claudish_traffic | | | | |
+| 6. roosync_messages stats | | | | |
+
+Une ligne par source, aucune omise. « Non appele » ou « non lu » n'est pas un motif : un motif se mesure (timeout apres N s, outil absent de la session, erreur citee, sortie coupee). Une source sautee sans motif rend le rapport INCOMPLET : le budget du tir laisse le temps de la lire, reprends-la avant de poster (mesure 30/11 : un tir a saute 3 sources sur 6 en 7 min, sur un budget de 110 min).
 
 ### Dashboard Compact (max 10 lignes)
 

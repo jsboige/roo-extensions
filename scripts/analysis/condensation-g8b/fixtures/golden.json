@@ -1,0 +1,172 @@
+{
+ "source": {
+  "path": "D:/Dev/roo-extensions/mcps/internal/servers/roo-state-manager/src/tools/roosync/dashboard.ts",
+  "sha256": "afa73117d422fabd7b7f6343140ab63363650ffec3fdd7c96799f058e9f85014",
+  "spans": {
+   "REFUTE_RESOLU_MARKER_RE": [
+    6743,
+    6744
+   ],
+   "sliceSuffixToMaxBytes": [
+    6491,
+    6512
+   ],
+   "findBlocagesSection": [
+    6529,
+    6540
+   ],
+   "blockersMaxShare": [
+    6555,
+    6560
+   ],
+   "blockerDropRank": [
+    6576,
+    6592
+   ],
+   "truncateBySections": [
+    6618,
+    6710
+   ],
+   "truncateToMaxSize": [
+    7037,
+    7116
+   ],
+   "truncateWithOmissionMarker": [
+    7134,
+    7150
+   ]
+  },
+  "bytes": 648483
+ },
+ "node": "v24.6.0",
+ "cases": [
+  {
+   "id": "under_cap",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)",
+   "cap": 665,
+   "ts_out": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "exact_cap",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)",
+   "cap": 664,
+   "ts_out": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "cap_minus_one",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)",
+   "cap": 663,
+   "ts_out": "… 1 lignes omises\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "tie_later_section_pays",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- aa\n- aa\n- aa\n\n### Actions et résultats\n- aa\n- aa\n- aa\n\n### Décisions et métriques\n- aa\n- aa\n- aa\n\n### États transverses\n- aa\n- aa\n- aa",
+   "cap": 162,
+   "ts_out": "… 3 lignes omises\n- aa\n- aa\n- aa\n\n### Actions et résultats\n- aa\n- aa\n- aa\n\n### Décisions et métriques\n- aa\n- aa\n- aa\n\n### États transverses\n- aa\n- aa\n- aa",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "last_line_protected",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n- [thème] : synthèse factuelle d'un point stable. (ligne 3)\n- [thème] : synthèse factuelle d'un point stable. (ligne 4)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 3)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 4)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 3)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 4)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 3)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 4)\n- état vivant le plus long, dernière ligne du document, jamais removableétat vivant le plus long, dernière ligne du document, jamais removable",
+   "cap": 1241,
+   "ts_out": "… 2 lignes omises\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n- [thème] : synthèse factuelle d'un point stable. (ligne 3)\n- [thème] : synthèse factuelle d'un point stable. (ligne 4)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 3)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 4)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 3)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 4)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 3)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 4)\n- état vivant le plus long, dernière ligne du document, jamais removableétat vivant le plus long, dernière ligne du document, jamais removable",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "trailing_blank_lines",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n\n",
+   "cap": 604,
+   "ts_out": "… 2 lignes omises\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n\n",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "preamble_segment",
+   "text": "Note de la passe : texte avant le titre.\n\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n- [thème] : synthèse factuelle d'un point stable. (ligne 3)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 3)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 3)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 3)",
+   "cap": 760,
+   "ts_out": "… 4 lignes omises\nNote de la passe : texte avant le titre.\n\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n- [thème] : synthèse factuelle d'un point stable. (ligne 3)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 3)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 3)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 3)",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "digit_transition_two_passes",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n\n### Actions et résultats\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n\n### Décisions et métriques\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n\n### États transverses\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x\n- x",
+   "cap": 200,
+   "ts_out": "… 39 lignes omises\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- x\n- x\n\n### Actions et résultats\n- x\n- x\n\n### Décisions et métriques\n- x\n- x\n\n### États transverses\n- x\n- x\n- x",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "utf8_byte_budget",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- 状态跨领域 ligne 1\n- 🚨 ligne 2 avec émoji\n\n### Actions et résultats\n- ação décorée\n- ação décorée 2\n\n### Décisions et métriques\n- décision : ño\n\n### États transverses\n- état : fenêtre UAC prévue\n- état : question Q-po2024-9 ouverte au registre\n- état : organe dégradé (exit 1)",
+   "cap": 230,
+   "ts_out": "… 6 lignes omises\n## Résumé des 10 messages archivés\n\n### Thèmes principaux\n\n### Actions et résultats\n\n### Décisions et métriques\n- décision : ño\n\n### États transverses\n- état : organe dégradé (exit 1)",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "one_heading_tail_path",
+   "text": "### Thèmes principaux\n- a\n- b\n- c",
+   "cap": 30,
+   "ts_out": "… 2 lignes omises\n- b\n- c",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "no_heading_tail_path",
+   "text": "un\ndeux\ntrois",
+   "cap": 26,
+   "ts_out": "un\ndeux\ntrois",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "hard_cut_single_line",
+   "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "cap": 100,
+   "ts_out": "éééééééééééééééééééééééééééééééééééééééé",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "skeleton_over_cap_tail_path",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- [thème] : synthèse factuelle d'un point stable. (ligne 1)\n- [thème] : synthèse factuelle d'un point stable. (ligne 2)\n- [thème] : synthèse factuelle d'un point stable. (ligne 3)\n\n### Actions et résultats\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 1)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 2)\n- [DONE] livraison de la PR #1234, fusionnée le 28/11. (ligne 3)\n\n### Décisions et métriques\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 1)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 2)\n- Plafond conservé à 5 Ko (décision du 17/11). (ligne 3)\n\n### États transverses\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 1)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 2)\n- fenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 3)",
+   "cap": 90,
+   "ts_out": "… 20 lignes omises\nenêtre UAC attendue sur po-2024 pour la tâche planifiée. (ligne 3)",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "budget_zero_empty_body",
+   "text": "ligne un\nligne deux\nligne trois",
+   "cap": 20,
+   "ts_out": "… 2 lignes omises\n",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "tiny_cap_marker_over_cap",
+   "text": "### Thèmes principaux\n- a\n- b\n- c",
+   "cap": 12,
+   "ts_out": "… 3 lignes omises\n",
+   "ts_error": null,
+   "expect": "parity"
+  },
+  {
+   "id": "blocages_heading_unsupported",
+   "text": "## Résumé des 10 messages archivés\n\n### Thèmes principaux\n- un\n- deux\n\n### Blocages\n- trois [vérifié 28/11 10:00Z]\n- quatre\n\n### États transverses\n- cinq",
+   "cap": 110,
+   "expect": "unsupported",
+   "ts_out": "… 5 lignes omises\n\n### Blocages\n- trois [vérifié 28/11 10:00Z]\n- quatre\n\n### États transverses\n- cinq",
+   "ts_error": null
+  }
+ ]
+}

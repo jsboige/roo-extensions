@@ -247,6 +247,8 @@ pas les fichiers gelés (CoursIA les a retirés de git le 2026-09-02 comme artif
 régénérables). Le pilote Epic #3111 dogfood la convention ; son sort est tranché à la
 fermeture de l'Epic.
 
+> Note 2026-12-01 (rx#5031) : l'Epic #3111 est clos ; les plans et le progress du pilote restent comme exemple complété. La phrase ci-dessus est le texte d'origine, retiré de la règle par #5031.
+
 ---
 
 > Passages retirés de `.claude/rules/plans-progress-usage.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.

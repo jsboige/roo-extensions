@@ -152,6 +152,18 @@ Livré dans le PR de cette ADR :
    vers `harnais-tightening.md` §1 pour la discipline « registre re-parcouru, jamais
    silent-dead ».
 
+## Issue du pilote (30/11/2026, coordinateur)
+
+L'Epic #3111 a terminé sa phase 3 le 30/11. Le sort du pilote prévu au point 4 est tranché : **`.claude/plans/3111.md` et `.claude/progress/3111.json` sont conservés comme exemple terminé** (`completed`, `completed_at` posé). Ils ne sont pas archivés : un déplacement n'apporterait rien.
+
+Bilan mesuré sur le dépôt :
+
+- **Adoption** : un seul chantier a utilisé la convention en deux mois et demi (`.claude/plans/` ne contient que `3111.md`).
+- **Fraîcheur** : 10 commits ont touché les deux fichiers, presque tous des réalignements après coup. Le pilote a été en retard sur la livraison réelle au moins quatre fois (17/09, 23/09, 25/09, puis le candidat #7, livré le 25/11 et consigné le 30/11).
+- **Reprise réelle** : les lanes ont repris l'Epic par l'encart d'état en tête d'issue (`<!-- etat:debut -->` … `<!-- etat:fin -->`), pas par `progress.json`.
+
+Conséquence : la convention reste telle que la règle courte la décrit, optionnelle, et l'absence reste le défaut. Les trois critères de `.claude/rules/plans-progress-usage.md` ne changent pas. Rien dans ce bilan ne justifie de l'étendre.
+
 ## Références
 
 - Issue : [#3674](https://github.com/jsboige/roo-extensions/issues/3674) (Epic #3111 phase 2 candidat #1)

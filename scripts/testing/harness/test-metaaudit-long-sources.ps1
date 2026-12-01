@@ -80,6 +80,25 @@ Assert-That "garde de confidentialite des paroles du user" ($Block -match 'aucun
 Assert-That "claudish_traffic nomme" ($Block -match 'claudish_traffic\(bucket_minutes')
 Assert-That "garde du creux 05-07Z pour les lectures lourdes claudish" ($Block -match '05-07Z')
 
+# The report format must ask for the 0bis sources: on 30/11 a first shot skipped 3 of the 6
+# sources in 7 min out of 110 min, and the format it followed never named them.
+$f = $Prompt.IndexOf('Format du rapport')
+$c = $Prompt.IndexOf('### Couverture des sources 0bis')
+$d = $Prompt.IndexOf('### Dashboard Compact')
+Assert-That "table de couverture 0bis dans le format du rapport" ($f -ge 0 -and $c -gt $f)
+Assert-That "table de couverture avant le Dashboard Compact" ($c -ge 0 -and $d -gt $c)
+if ($c -ge 0 -and $d -gt $c) {
+    $Cov = $Prompt.Substring($c, $d - $c)
+    $Rows = @($Cov -split "`n" | Where-Object { $_ -match '^\| \d[abc]?\. ' })
+    Assert-That "une ligne par source 0bis (8 : census global, machine, workspace, puis 2 a 6)" ($Rows.Count -eq 8)
+    foreach ($Name in @('census `global`', 'census des dashboards machine', 'dashboards workspace', 'tool_usage_stats', 'tier PG', 'paroles du user', 'claudish_traffic', 'roosync_messages stats')) {
+        Assert-That "ligne de couverture : $Name" (@($Rows | Where-Object { $_.Contains($Name) }).Count -eq 1)
+    }
+    Assert-That "colonne motif mesure" ($Cov -match 'Motif mesure')
+    Assert-That "non appele n'est pas un motif" ($Cov -match "n'est pas un motif")
+    Assert-That "source sautee sans motif = rapport incomplet" ($Cov -match 'INCOMPLET')
+}
+
 if ($script:Fails -gt 0) { Write-Host "FAILED: $script:Fails assertion(s)" -ForegroundColor Red; exit 1 }
 Write-Host "PASSED"
 exit 0

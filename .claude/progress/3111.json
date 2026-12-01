@@ -3,8 +3,8 @@
   "epic_or_issue": "https://github.com/jsboige/roo-extensions/issues/3111",
   "owner_machine": "myia-ai-01",
   "created_at": "2026-09-16T02:30:00Z",
-  "updated_at": "2026-11-22T20:20:10Z",
-  "completed_at": null,
+  "updated_at": "2026-11-30T10:05:00Z",
+  "completed_at": "2026-11-30T10:05:00Z",
   "config": {
     "resume": true,
     "parallel": 1,
@@ -83,14 +83,14 @@
       "notes": "TRANCHÉ 19/10 (arbitrage user RX107, ~11:30Z, « Go pour tes recos ») : #4081 approuvée — la schtask executor-cron reste refusée flotte, CoursIA compris ; le cron interactif (CronCreate dans la session) est le porteur canonique. Le candidat n'est donc pas transposé. Mise en œuvre : PR #4271 (installation executor-cron refusée par le script). HISTORIQUE : l'arbitrage user roo-ext du 18/08 (revert #3141) avait interdit la schtask executor-cron au profit du cron interactif ; la transposition à CoursIA était restée non tranchée jusqu'au 19/10. NUANCE MESURÉE 02/10 (dashboard workspace, ai-01 19:10Z) : la classe schtask n'est pas bannie en bloc — les porteurs légitimes `Claude-Worker`/`Claude-MetaAudit` restent « dans la liste autorisée par la règle user » (« je ne propose pas de les supprimer »), et le geste de la semaine vise un REPOINTAGE headless lançant un pilote d'une AUTRE lane (`bash --continue` sur CoursIA-2), pas le porteur schtask en lui-même. L'arbitrage de la classe reste chez le user. Cross-link registre : user-question-registry.md → Q-po2027-4."
     },
     "phase-2-candidat-7": {
-      "status": "in_progress",
+      "status": "completed",
       "title": "Candidat #7 — workspace blueprint",
       "path": "https://github.com/jsboige/roo-extensions/issues/4873",
       "started_at": "2026-11-22T20:07:30Z",
-      "completed_at": null,
+      "completed_at": "2026-11-25T00:23:00Z",
       "metric_before": null,
       "metric_after": null,
-      "notes": "Débloqué par RX152 (user, 13/11) : « Faire le gabarit et voir au mieux comment RSM peut le déployer ». Étape 1 (#4873) livrée par po-2024 le 22/11 : gabarit .claude/configs/workspace-template/ (CLAUDE.md.template + gitignore.fragment + 2 règles + plans/README + memory-seed) + scripts/workspace/New-WorkspaceFromTemplate.ps1 (création seule, refuse d'écraser, -DryRun sans écriture, fusion .gitignore) + suite Pester new-workspace-from-template.Tests.ps1 (14/14 verts PS 5.1 et pwsh 7). PR ouverte — merge ai-01 en attente. completed_at sera posé au moment où l'étape 2 (déploiement RSM, côté jsboige-mcp-servers) clôt le candidat, conformément à la règle plans-progress (pas de completed sans merge réel)."
+      "notes": "Débloqué par RX152 (user, 13/11) : « Faire le gabarit et voir au mieux comment RSM peut le déployer ». Étape 1 (#4873) livrée par po-2024 le 22/11 : gabarit .claude/configs/workspace-template/ (CLAUDE.md.template + gitignore.fragment + 2 règles + plans/README + memory-seed) + scripts/workspace/New-WorkspaceFromTemplate.ps1 (création seule, refuse d'écraser, -DryRun sans écriture, fusion .gitignore) + suite Pester new-workspace-from-template.Tests.ps1 (14/14 verts PS 5.1 et pwsh 7). PR ouverte — merge ai-01 en attente. completed_at sera posé au moment où l'étape 2 (déploiement RSM, côté jsboige-mcp-servers) clôt le candidat, conformément à la règle plans-progress (pas de completed sans merge réel). CLOS 25/11 : étape 1 PR #4876 MERGED 23/11 02:09:08Z (#4873 fermée 02:22:04Z) ; étape 2 ms#1877 MERGED 23/11 12:11:49Z + ms#1886 MERGED 24/11 12:17:46Z (`303488605d`), preuve par l'outil réel sur témoin jetable rendue par myia-web2:roo-extensions le 25/11 00:23Z (collect 8, publish, apply à blanc 8 prévus/0 écrit, apply 8 créés, ré-apply 0 créé, rollback 8 supprimés). Ce passage à completed n'a été écrit que le 30/11 : 5 jours de retard du pilote sur la livraison réelle."
     },
     "phase-2-candidat-8": {
       "status": "completed",
@@ -103,20 +103,20 @@
       "notes": "PR #3679 MERGED 16/09 15:14:15Z — design proposal alert-survivante. Issue #3678 fermee 20/09 13:23:47Z (preuves post-merge)."
     },
     "phase-3-integration": {
-      "status": "in_progress",
+      "status": "completed",
       "title": "Phase 3 — Intégration et bilan",
       "path": null,
       "started_at": "2026-10-17T11:20:00Z",
-      "completed_at": null,
+      "completed_at": "2026-11-30T10:05:00Z",
       "metric_before": null,
       "metric_after": null,
-      "notes": "Livrable 1 (mise à jour doc opérationnelle) démarré 17/10 : sweep mesuré — picker/claims/plans-progress déjà couverts (skill executor v3.10.0 + rules auto-chargées), candidat #8 couvert (tool-start-hook.md vivant via saga #4214), GAP réel = candidat #4 (gates racine #3685 : gitleaks CI + pre-commit + drift-scan absents de ci-guardrails.md v3.0.0 antérieure) → règle v3.1.0 §Gates racine + contrepoint security.md, PR wt/3111-ciguards-gates. Livrables 2-3 (bilan, archivage pilote) restent gated fermeture Epic (candidat #6 = Q-po2027-4, #7 différé)."
+      "notes": "Livrable 1 (mise à jour doc opérationnelle) démarré 17/10 : sweep mesuré — picker/claims/plans-progress déjà couverts (skill executor v3.10.0 + rules auto-chargées), candidat #8 couvert (tool-start-hook.md vivant via saga #4214), GAP réel = candidat #4 (gates racine #3685 : gitleaks CI + pre-commit + drift-scan absents de ci-guardrails.md v3.0.0 antérieure) → règle v3.1.0 §Gates racine + contrepoint security.md, PR wt/3111-ciguards-gates. Livrables 2-3 (bilan, archivage pilote) restent gated fermeture Epic (candidat #6 = Q-po2027-4, #7 différé). CLOS 30/11 (étape 3 de l'encart d'état, coordinateur) : livrable 2 = bilan publié sur #3111 ; livrable 3 = décision sur le pilote, conservé comme exemple terminé (ADR 015 §Issue du pilote). Les 7 candidats retenus sont livrés, #6 tranché non transposé."
     }
   },
   "statistics": {
     "total": 10,
-    "completed": 7,
-    "in_progress": 2,
+    "completed": 9,
+    "in_progress": 0,
     "pending": 0,
     "failed": 0,
     "skipped": 1
@@ -205,6 +205,20 @@
       "action": "started",
       "actor": "myia-po-2024:claude-interactive",
       "note": "Étape 1 démarrée et livrée (#4873, claim posé par le lanceur 20:07Z) : le report du candidat est levé par RX152 (13/11). Gabarit + New-WorkspaceFromTemplate.ps1 + suite Pester 14/14 sur les deux moteurs. Passage in_progress -> completed (avec completed_at) au merge de la PR étape 1 et à la livraison de l'étape 2 (déploiement RSM, jsboige-mcp-servers)."
+    },
+    {
+      "timestamp": "2026-11-25T00:23:00Z",
+      "item_id": "phase-2-candidat-7",
+      "action": "completed",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "Consigné le 30/11 : étape 2 prouvée par web2 le 25/11 00:23Z (issuecomment-7148459053), étape 1 mergée le 23/11. Rattrapage signalé par po-2027 le 30/11 (issuecomment-7273004970)."
+    },
+    {
+      "timestamp": "2026-11-30T10:05:00Z",
+      "item_id": "phase-3-integration",
+      "action": "completed",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "Bilan final de la phase 3 et décision sur le pilote : conservé comme exemple terminé, convention inchangée (optionnelle, défaut = absence). Chantier completed ; fermeture de l'Epic après merge."
     }
   ]
 }
