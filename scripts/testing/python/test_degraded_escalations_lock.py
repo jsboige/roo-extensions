@@ -109,6 +109,76 @@ class SeatLockHelpers(unittest.TestCase):
         finally:
             cde.release_seat_lock(self.path(), token)
 
+    def _fresh_holder(self, now, seat="test-seat", pid=424242):
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.path().write_text(json.dumps({
+            "token": "held", "pid": pid, "seat": seat,
+            "started_at": cde._utc_iso(now - 60),
+            "started_epoch": now - 60, "ring": False,
+            "interpreter": "x", "script": "x"}), encoding="utf-8")
+
+    def test_dead_holder_of_this_seat_is_stolen_inside_the_lease(self):
+        # ai-01 30/11 : porteur tue a 17:04Z, bail jusqu'a 19:04Z, chaque
+        # passe sortait en 4. Un PID mort du MEME siege se reprend tout de suite.
+        now = 1_000_000.0
+        self._fresh_holder(now)
+        with mock.patch.object(cde, "_pid_alive", return_value=False):
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=7200, now_epoch=now)
+        try:
+            self.assertIsNotNone(token)
+            self.assertEqual(status["state"], "acquired")
+        finally:
+            cde.release_seat_lock(self.path(), token)
+
+    def test_live_or_unknown_holder_keeps_the_lease(self):
+        now = 1_000_000.0
+        for alive in (True, None):
+            with self.subTest(alive=alive):
+                self._fresh_holder(now)
+                with mock.patch.object(cde, "_pid_alive", return_value=alive):
+                    token, status = cde.acquire_seat_lock(
+                        self.path(), ring=False, lease_s=7200, now_epoch=now)
+                self.assertIsNone(token)
+                self.assertEqual(status["state"], "busy")
+
+    def test_holder_of_another_seat_is_never_judged_by_local_pid(self):
+        # Un PID n'a de sens que sur sa machine : le verrou d'un autre siege
+        # (repertoire partage via ORGAN_LOCK_DIR) garde son bail.
+        now = 1_000_000.0
+        self._fresh_holder(now, seat="other-seat")
+        with mock.patch.object(cde, "_pid_alive", return_value=False) as probe:
+            token, status = cde.acquire_seat_lock(
+                self.path(), ring=False, lease_s=7200, now_epoch=now)
+        self.assertIsNone(token)
+        self.assertEqual(status["state"], "busy")
+        probe.assert_not_called()
+
+    def test_lock_of_a_really_dead_process_is_reclaimed(self):
+        # Sans mock : un vrai processus fini, verrou frais a son PID.
+        import subprocess
+        import sys
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        now = 1_000_000.0
+        self._fresh_holder(now, pid=child.pid)
+        token, status = cde.acquire_seat_lock(
+            self.path(), ring=False, lease_s=7200, now_epoch=now)
+        try:
+            self.assertEqual(status["state"], "acquired")
+        finally:
+            cde.release_seat_lock(self.path(), token)
+
+    def test_pid_alive_measures_real_processes(self):
+        import subprocess
+        import sys
+        self.assertIs(cde._pid_alive(os.getpid()), True)
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait()
+        self.assertIs(cde._pid_alive(child.pid), False)
+        for junk in (None, "x", 0, -5):
+            self.assertIsNone(cde._pid_alive(junk))
+
     def test_release_does_not_delete_a_stolen_lock(self):
         token, _ = cde.acquire_seat_lock(self.path(), ring=True, lease_s=1.0)
         holder = cde.read_seat_lock(self.path())

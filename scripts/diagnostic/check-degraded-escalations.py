@@ -4278,7 +4278,10 @@ le harnais au motif que Git resoudrait hors isolation
 #   - le bail expire (defaut 7200 s = 2 h : au-dessus du plafond mural de la
 #     passe d'archives, 3600 s, et sous la cadence cron de 4 h) : un porteur
 #     qui meurt en cours de passe ne rend pas l'echeance muette au-dela d'un
-#     cycle, et une passe lente mais vivante n'est pas volee en vol.
+#     cycle, et une passe lente mais vivante n'est pas volee en vol ;
+#   - un porteur du MEME siege dont le PID n'existe plus est perime tout de
+#     suite, sans attendre le bail (un TerminateProcess saute le `finally`) ;
+#     PID illisible ou acces refuse = inconnu, on retombe sur le bail.
 #   - le vol d'un verrou perime passe par os.replace, puis le jeton deplace
 #     est relu : s'il differe du jeton observe, c'est le verrou FRAIS d'un
 #     autre voleur, remis en place sans ecraser (os.link) et la passe sort
@@ -4337,6 +4340,66 @@ def read_seat_lock(path):
     return data if isinstance(data, dict) else None
 
 
+def _pid_alive(pid):
+    """True/False si le processus `pid` de CE siege vit ; None si on ne sait pas.
+
+    Un porteur tue par TerminateProcess (timeout d'un lanceur Windows) ne
+    passe jamais par le `finally` de `run_cli` : son verrou survivait jusqu'a
+    la fin du bail, 2 h, et chaque passe du siege sortait en 4 sans rien
+    mesurer (ai-01, 30/11 17:04Z, porteur mort constate a 18:24Z). Un PID
+    recycle repond « vivant » : on retombe alors sur le bail, jamais l'inverse.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return None
+    if pid <= 0:
+        return None
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+        except ImportError:
+            return None
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                         wintypes.DWORD]
+        kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE,
+                                                ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        process_query_limited_information = 0x1000
+        handle = kernel32.OpenProcess(process_query_limited_information,
+                                      False, pid)
+        if not handle:
+            # 87 = ERROR_INVALID_PARAMETER : aucun processus de ce PID. Tout
+            # autre refus (acces) ne prouve pas la mort.
+            return False if ctypes.get_last_error() == 87 else None
+        try:
+            code = wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return None
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
+def _holder_is_dead(holder):
+    """Un porteur de CE siege dont le processus n'existe plus."""
+    if not holder or holder.get("seat") != _seat_id():
+        return False
+    return _pid_alive(holder.get("pid")) is False
+
+
 def _lock_age_s(path, holder, now_epoch):
     stamp = None
     if holder and isinstance(holder.get("started_epoch"), (int, float)):
@@ -4388,7 +4451,8 @@ def acquire_seat_lock(path, *, ring, lease_s, wait_s=0.0,
             # n'est perime qu'apres une petite grace : l'ecriture dure des
             # microsecondes, une lecture concurrente peut la surprendre.
             grace = min(lease_s, 30.0)
-            stale = age is None or age > (lease_s if holder else grace)
+            stale = (age is None or age > (lease_s if holder else grace)
+                     or _holder_is_dead(holder))
             if stale:
                 tomb = path.with_name(path.name + f".stale.{os.getpid()}")
                 try:
