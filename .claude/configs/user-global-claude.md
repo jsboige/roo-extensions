@@ -64,7 +64,7 @@ Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer 
 Mandat user 2026-09-15 (#3656) : **aucune question a l'arbitrage user n'est posee en cours de session.** Le user arbitre **par pull, pas par push** — le registre remplace une **interruption** par une **restitution**.
 
 1. Question -> **immediatement** le registre per-machine `user-question-registry.md` (memoire du workspace `~/.claude/projects/<hash>/memory/`, indexe dans `MEMORY.md`). Jamais dans le fil.
-2. **Fin de session** : restitution **en bloc** des ouvertes dans le rapport final, **+ une entrée consolidée sur le dashboard `global`** (tag `ASK-USER`, une seule par lane et par fin de session, questions ouvertes uniquement ; **zéro question ouverte = pas d'entrée** ; le registre local est la source de vérité, l'entrée globale une vue reconstruite).
+2. **Fin de session** : restitution **en bloc** des ouvertes dans le rapport final, **+ une entrée consolidée au `global`** (tag `ASK-USER`, une par lane, **postée seulement sur changement** : question nouvelle ou close, seuil d'âge 7/14/30 j, ou entrée précédente condensée ; **zéro question ouverte = pas d'entrée** ; le registre local fait foi).
 3. Sans reponse, la question **survit aux reprises de cron** : represee au **cycle suivant** via `MEMORY.md`, sans se re-poster dans le fil.
 4. Champs obligatoires par entree : **ce qui est attendu du user** et **comment verifier qu'elle est morte** — sans retrait, une question repondue se re-pose indefiniment.
 5. Entree repondue -> **sort des ouvertes** (section courte « repondues »).
