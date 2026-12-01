@@ -16,37 +16,17 @@ INTERDITE — ne pas continuer en mode dégradé.
 | **Claude Code** | roo-state-manager | 18 | `conversation_browser(action: "current")` |
 | **Roo Scheduler** | win-cli (fork local 0.2.0) | 9 | `execute_command(shell="powershell")` |
 
-Config séparée : Claude = `~/.claude.json`, Roo = `%APPDATA%\...\mcp_settings.json`. win-cli :
-critique UNIQUEMENT pour Roo (Claude utilise `Bash`, jamais `npx @simonb97/...`). Timeout guard :
-`scripts/infra/harmonize-win-cli-timeouts.ps1` (2 niveaux, #2333).
-
-## Standards (non bloquants)
-
-- **playwright** (25 outils) — automation web
-- **sk-agent** (9 + agents dynamiques) — vision/multi-agent
-- **searxng** (2 ou 4 selon version) — web canonique ; **drift #2224** : le compte d'outils se
-  **mesure sur la session**, jamais ne se déduit du tableau — [détail](../../docs/harness/reference/tool-availability-detailed.md) § searxng
-- markitdown (1 outil) : config Roo uniquement
+Config séparée : Claude = `~/.claude.json`, Roo = `%APPDATA%\...\mcp_settings.json`.
 
 ## MCP désactivés ≠ absents (#3137)
 
-Un MCP dédié désactivé n'est **pas** désinstallé : config sur disque, réactivation locale et
-réversible. L'état se lit à **trois emplacements** — le 3e (`disabledMcpServers` par workspace)
-**prime sur l'activation user-scope** ; l'instrument qui ne ment pas : la **présence effective
-des outils `mcp__<serveur>__*` en session**. **Avant d'installer un nouveau client, vérifier les
-trois emplacements et réactiver.** Table et procédure : [détail](../../docs/harness/reference/tool-availability-detailed.md) § #3137.
+Un MCP dédié désactivé n'est **pas** désinstallé. L'état se lit à **trois emplacements** — le 3e (`disabledMcpServers` par workspace) **prime** sur l'activation user-scope ; l'instrument qui ne ment pas : la **présence effective des outils `mcp__<serveur>__*` en session**. **Avant d'installer un nouveau client, vérifier les trois emplacements et réactiver.**
 
-**Piège « désactivation chemin-périmée » (#4195)** : l'emplacement 3 est **indexé par le chemin du
-workspace** — un déménagement (`C:\dev`→`D:\Dev`) rend la désactivation fantôme et **réactive
-silencieusement** le MCP (incident po-2024 09/10 : fenêtre OAuth ouverte sans demande). Contrôle
-d'ouverture de session : lire `projects[<cwd>].disabledMcpServers` (1 lecture) ; résidu invisible
-de l'intérieur → audit `scripts/diagnostic/audit-stale-mcp-disables.py` (lecture seule).
+**Piège « désactivation chemin-périmée » (#4195)** : l'emplacement 3 est **indexé par le chemin du workspace** — un déménagement rend la désactivation fantôme et **réactive silencieusement** le MCP. Contrôle d'ouverture de session : lire `projects[<cwd>].disabledMcpServers` ; audit `scripts/diagnostic/audit-stale-mcp-disables.py`.
 
 ## MCP remote injectés (routeur Claudish / Claude.ai)
 
-`4_5v_mcp` (`analyze_image`), `web_reader` (`webReader`) apparaissent sans être dans les configs
-locales — injectés par le routeur/hub distant. Si détecté : documenter la source, ne PAS chercher
-dans les configs locales. Table : [détail](../../docs/harness/reference/tool-availability-detailed.md).
+`4_5v_mcp`, `web_reader` : injectés par le routeur/hub distant, absents des configs locales — ne PAS chercher dans les configs locales.
 
 ## Retires (NE DOIVENT PAS exister dans les configs locales)
 
@@ -60,7 +40,4 @@ Déclencher si : MCP critique absent, "tool not found", compte d'outils diverge,
 - **Claude :** STOP → LOG dashboard → DIAG config → FIX → TEST → ESCAL si nécessaire → RESUME
 - **Roo :** STOP → WRITE [CRITICAL] → REPORT → WAIT
 
----
-
-**Config win-cli canonique, config sk-agent, validation auto, table #3137, MCP remote, procédure
-détaillée :** [`docs/harness/reference/tool-availability-detailed.md`](../../docs/harness/reference/tool-availability-detailed.md)
+Table des trois emplacements, procédure détaillée : [tool-availability-detailed.md](../../docs/harness/reference/tool-availability-detailed.md)

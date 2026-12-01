@@ -100,3 +100,22 @@
 ---
 
 **Derniere mise a jour :** 2026-11-09 (consolidation #2877 — contenu de `docs/roosync/SKEPTICISM_PROTOCOL.md` v1.0.0, archive sous `docs/archive/doc-audit-2026-11-09/`)
+
+---
+
+> Passages retirés de `.claude/rules/skepticism-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+## Verification (3 niveaux)
+1. **Rapide (10s) :** Consulter MEMORY.md, CLAUDE.md, tables infrastructure
+2. **Active (1-2min) :** `git log`, `npx vitest run`, appel MCP
+3. **Croisee (5min) :** Code source + traces Roo + historique GitHub
+---
+**Historique versions completes :** Git history avant 2026-04-05
+
+---
+
+> Passages retirés de `.claude/rules/skepticism-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+## Fait Critique
+Les modeles LLM tournent sur **ai-01 via API** (vLLM ou z.ai), pas localement sur les executeurs. La charge compute est sur le provider.
+Niveaux de vérification (rapide, active, croisée) et historique : [skepticism-protocol-detailed.md](../../docs/harness/reference/skepticism-protocol-detailed.md)

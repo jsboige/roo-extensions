@@ -230,3 +230,35 @@ l'avancement macroscopique.
   est pour les chantiers longs (≥1 session, multi-items).
 - **Écriture automatique par hook** — aucune écriture silencieuse. L'agent qui
   accomplit un jalon écrit ; personne d'autre.
+
+---
+
+> Passages retirés de `.claude/rules/plans-progress-usage.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+## Schéma, structure, anti-patterns, protocole de reprise
+→ [`docs/harness/reference/plans-progress-schema.md`](../../docs/harness/reference/plans-progress-schema.md)
+## ADR
+→ [`docs/harness/adr/015-plans-progress-convergence-coursia.md`](../../docs/harness/adr/015-plans-progress-convergence-coursia.md)
+## Pourquoi
+L'observation user n°1 (« le coordinateur CoursIA maîtrise mieux l'avancement de ses
+chantiers longs ») a une cause structurelle : CoursIA opère `.claude/plans/` et
+`.claude/progress/`, roo-extensions non. ADR 015 acte la convergence — la **convention**,
+pas les fichiers gelés (CoursIA les a retirés de git le 2026-09-02 comme artifacts
+régénérables). Le pilote Epic #3111 dogfood la convention ; son sort est tranché à la
+fermeture de l'Epic.
+
+> Note 2026-12-01 (rx#5031) : l'Epic #3111 est clos ; les plans et le progress du pilote restent comme exemple complété. La phrase ci-dessus est le texte d'origine, retiré de la règle par #5031.
+
+---
+
+> Passages retirés de `.claude/rules/plans-progress-usage.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+  Un `completed` sans `completed_at` est un mensonge.
+- **Cross-link avec le registre open-questions #3656** : le plan référence les questions
+  ouvertes via un champ, ne les **porte pas** (deux registres, deux rôles).
+**How to apply :** Quand un Epic ou un chantier long démarre (coordinateur, ou worker
+sur une tâche >1 session), considère les trois critères. Si l'un d'eux est rempli,
+propose la création d'un plan/progress en début de chantier ; sinon, ne fais rien.
+Quand tu accomplis un jalon macroscopique (phase terminée, item completed d'un
+chantier structuré), **mets à jour** le progress.json existant, ne le réécris pas.
+Schéma, structure, anti-patterns, protocole de reprise et rationale (ADR 015) : [plans-progress-schema.md](../../docs/harness/reference/plans-progress-schema.md) · [ADR 015](../../docs/harness/adr/015-plans-progress-convergence-coursia.md)

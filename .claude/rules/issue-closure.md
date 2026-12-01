@@ -33,16 +33,9 @@ Toute fermeture cite sa preuve : **PR merge** (URL + date) · **commit** SHA rea
 
 Le bot de checklist **rouvre** l'issue ~4 min plus tard si des cases restent décochées — pour les **deux** chemins de fermeture :
 
-| Chemin | Ce qui rend « succès » tout de suite | Le bot statue |
-|---|---|---|
-| `gh issue close N` | le code de retour de la commande | ~4 min après |
-| **un merge portant `Closes #NNN`** | **le merge de la PR** | ~4 min après, pareil |
-
-1. **Cocher les cases AVANT** — avant le `gh issue close`, et avant le **merge** de la PR qui porte `Closes #NNN`. Pas après : au merge, le compte à rebours du bot a déjà commencé.
+1. **Cocher les cases AVANT** — avant le `gh issue close`, et avant le **merge** de la PR qui porte `Closes #NNN`.
 2. **Relire l'état ≥ 5 min APRÈS** : `gh issue view N --json state,closedAt`.
 3. Ne citer la fermeture dans un `[DONE]`, un bilan ou un décompte **qu'après** cette relecture.
-
-Après trois réouvertures la boucle du bot s'arrête (#1487) : une issue peut finir `CLOSED` avec checklist vide. Une issue rouverte par le bot **n'a jamais été fermée** — vaut aussi pour le décompte du hard cap.
 
 ## Interdictions
 
@@ -55,6 +48,4 @@ Après trois réouvertures la boucle du bot s'arrête (#1487) : une issue peut f
 
 **Uniquement** le coordinateur interactif avec approbation utilisateur, ou l'utilisateur directement.
 
----
-
-**Grille marqueurs, gabarit Evidence, incidents fondateurs (#3216, #1487), test bash, audit /coordinate, historique :** [`docs/harness/reference/issue-closure-detailed.md`](../../docs/harness/reference/issue-closure-detailed.md)
+Grille marqueurs, gabarit Evidence, tableau des deux chemins, incidents fondateurs (#3216, #1487) : [issue-closure-detailed.md](../../docs/harness/reference/issue-closure-detailed.md)

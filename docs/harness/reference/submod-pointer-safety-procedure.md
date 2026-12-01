@@ -179,3 +179,48 @@ croisée : trois contrôles qui partagent le même instrument n'en font qu'un).
 2. Créer une PR de fix qui repointe vers la SHA canonique (lineage `main` upstream).
 3. Documenter l'incident dans MEMORY.md : les SHAs et le commit fautif.
 4. Proposer un fix structurel sur le dashboard pour approbation utilisateur.
+
+---
+
+> Passages retirés de `.claude/rules/submod-pointer-safety.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+les sessions interactives OWNER — c'est le trou que cette règle ferme.
+Un gitlink orphelin sur une branche **worker** (jamais mergée sur main) casse tout autant
+`git fetch` flotte-wide que sur main — mesuré po-2026 03/10 (`upload-pack: not our ref` ×4).
+**Avant `git push origin <branche>` du parent** : chaque gitlink modifié depuis `origin/main`
+doit être atteignable depuis une branche remote du submodule. Organe :
+Le delta seul est vérifié (gitlink inchangé depuis la base = déjà atteignable) ; le dépôt
+submodule est résolu via `--git-common-dir`, jamais `git -C <path>` (garde 0). Rémediation
+identique : pousser le submodule d'abord (branche + PR), le parent ensuite.
+**Rattrapage de second ordre :** lire **ce que la SHA porte** (`git -C <submod> log -1
+--format=%s "$SHA"`) — un titre de PR du parent là où on attend un commit submod signe le mauvais
+dépôt, même toutes gardes vertes. C'est ce contrôle qui a rattrapé #3454, aucune des trois gardes.
+`git update-index --cacheinfo` ne valide rien et exige 40 caractères ; les autres gardes acceptent
+une abréviation — on peut « vérifier » `45388458` pendant que le gitlink stocke une autre SHA aux
+8 premiers caractères près. **Ne jamais recopier ni reconstituer une SHA** : la lire en entier
+dans une variable, comparer la valeur **écrite** à la valeur **voulue** sur les 40 caractères.
+**Bloc bash complet :** [`submod-pointer-safety-procedure.md`](../../docs/harness/reference/submod-pointer-safety-procedure.md)
+---
+
+---
+
+> Passages retirés de `.claude/rules/submod-pointer-safety.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+Le delta seul est vérifié ; le dépôt submodule est résolu via `--git-common-dir`, jamais `git -C <path>`. Rémédiation identique : pousser le submodule d'abord (branche + PR), le parent ensuite.
+Un submodule non peuplé (worktree neuf) est un répertoire **vide** : `git -C <submod> …` remonte
+alors au dépôt **parent** et répond en son nom — les autres gardes vérifient une propriété réelle
+du **mauvais** dépôt. Le garde teste le **mécanisme**, avant toute lecture :
+`git update-index --cacheinfo` ne valide rien et exige 40 caractères ; les autres gardes acceptent une abréviation. **Ne jamais recopier ni reconstituer une SHA** : la lire en entier dans une variable, comparer la valeur **écrite** à la valeur **voulue** sur les 40 caractères.
+**Procédure complète (blocs bash, boucle multi-submodules), incident fondateur, cas légitimes,
+post-mortem :** [`docs/harness/reference/submod-pointer-safety-procedure.md`](../../docs/harness/reference/submod-pointer-safety-procedure.md)
+
+---
+
+> Passages retirés de `.claude/rules/submod-pointer-safety.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+Un gitlink orphelin sur une branche **worker** (jamais mergée sur main) casse tout autant `git fetch` flotte-wide que sur main. **Avant `git push origin <branche>` du parent** : chaque gitlink modifié depuis `origin/main` doit être atteignable depuis une branche remote du submodule. Organe :
+
+Un submodule non peuplé (worktree neuf) est un répertoire **vide** : `git -C <submod> …` remonte alors au dépôt **parent** et répond en son nom. Le garde teste le **mécanisme**, avant toute lecture :
+
+Rattrapage de second ordre (#3454) : lire **ce que la SHA porte** (`git -C <submod> log -1 --format=%s "$SHA"`) — un titre de PR du parent là où on attend un commit submod signe le mauvais dépôt, même toutes gardes vertes.
+

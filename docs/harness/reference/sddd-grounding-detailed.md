@@ -96,3 +96,49 @@ decisions prises ainsi que les approches testees-et-rejetees.
 
 **Reference complete :** `docs/harness/reference/sddd-conversational-grounding.md`
 **Methodologie systeme :** regle `.claude/rules/sddd-grounding.md` + `sddd-conversational-grounding.md` (l'ancien `docs/roosync/PROTOCOLE_SDDD.md` v2.7.0 est archive en `docs/archive/doc-audit-2026-11-09/`)
+
+---
+
+> Passages retirés de `.claude/rules/sddd-grounding.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+- **`detailLevel: "Full"` = JAMAIS** (explosion de contexte). Préférer `Summary`, ou `NoTools`
+  pour garder les outils résumés (`NoTools` est l'alias de la stratégie *Compact*, #881).
+  `Compact` et `NoToolParams` sont désormais exposés par le schéma (#3196) — un test drift-guard
+  maintient l'alignement avec les 8 stratégies de `DetailLevelStrategyFactory`.
+  Toujours `smart_truncation: true` au-delà de 10K chars.
+- **`codebase_search` : `workspace` toujours explicite**, requêtes **en anglais** (vocabulaire du code).
+  L'auto-détection pointe vers le répertoire du serveur MCP, pas vers le tien (casse du filtre `workspace` de `roosync_search` : voir `docs/harness/reference/sddd-grounding-detailed.md`, #2368).
+---
+**Tables de paramètres (actions, `detailLevel`, filtres `roosync_search`, multi-pass, workflow complet) :**
+[`docs/harness/reference/sddd-grounding-detailed.md`](../../docs/harness/reference/sddd-grounding-detailed.md)
+
+---
+
+> Passages retirés de `.claude/rules/sddd-grounding.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+- **Ne pas confondre les deux paramètres de détail** — ce sont deux vocabulaires disjoints :
+  `view` prend **`detail_level`** (`skeleton` / `summary` / `full`) ; `summarize` prend
+  **`detailLevel`** (`Full` / `Summary` / `NoTools` / `NoResults` / `Messages` / `UserOnly` /
+  `Compact` / `NoToolParams` — ces deux derniers exposés depuis #3196).
+  Passer `detailLevel` à `view` est désormais rejeté explicitement (#3174) au lieu d'être ignoré.
+
+---
+
+> Passages retirés de `.claude/rules/sddd-grounding.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+> Le protocole général (triple grounding, bookend, `workspace` explicite, scepticisme, 4 passes,
+> qualificateurs) est dans le `~/.claude/CLAUDE.md` global §SDDD (replié depuis `~/.claude/rules/sddd-protocol.md`,
+> #445 17/10/2026 ; détail : `docs/harness/global-rules-detail.md` §SDDD). Ce fichier ne porte que ce qui
+> est **propre à ce dépôt**.
+
+## Les trois sources, avec les outils d'ici
+
+1. **Sémantique** — `codebase_search` + `roosync_search(action: "semantic")`
+2. **Conversationnel** — `conversation_browser`
+3. **Technique** — `Read` / `Grep` / `Glob` / `git` (**le code est la vérité**)
+
+Ne jamais conclure sur une seule source.
+
+`Grep` trouve des chaînes exactes ; `codebase_search` trouve des **concepts** et de la documentation
+dont on ignore les mots. Les deux, pas l'un ou l'autre.
+

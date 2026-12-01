@@ -24,30 +24,10 @@ suffisent. Le défaut est l'**absence**.
 
 - **Pas de duplication avec Project #67.** Le plan documente l'**exécution**, pas l'inventaire.
 - **`status: "completed"` exige `completed_at` et `metric_after`** (si chantier à métrique).
-  Un `completed` sans `completed_at` est un mensonge.
 - **Écritures atomiques** (`.tmp` + `os.replace()`).
 - **Pas d'écriture automatique par hook.** L'agent qui accomplit un jalon écrit, personne d'autre.
-- **Cross-link avec le registre open-questions #3656** : le plan référence les questions
-  ouvertes via un champ, ne les **porte pas** (deux registres, deux rôles).
+- **Cross-link avec le registre open-questions #3656** : le plan référence les questions ouvertes via un champ, ne les **porte pas**.
 
-## Schéma, structure, anti-patterns, protocole de reprise
+**How to apply :** à chaque jalon macroscopique accompli, **mettre à jour** le progress.json existant, ne pas le réécrire.
 
-→ [`docs/harness/reference/plans-progress-schema.md`](../../docs/harness/reference/plans-progress-schema.md)
-
-## ADR
-
-→ [`docs/harness/adr/015-plans-progress-convergence-coursia.md`](../../docs/harness/adr/015-plans-progress-convergence-coursia.md)
-
-## Pourquoi
-
-L'observation user n°1 (« le coordinateur CoursIA maîtrise mieux l'avancement de ses
-chantiers longs ») a une cause structurelle : CoursIA opère `.claude/plans/` et
-`.claude/progress/`, roo-extensions non. ADR 015 acte la convergence — la **convention**,
-pas les fichiers gelés (CoursIA les a retirés de git le 2026-09-02 comme artifacts
-régénérables).
-
-**How to apply :** Quand un Epic ou un chantier long démarre (coordinateur, ou worker
-sur une tâche >1 session), considère les trois critères. Si l'un d'eux est rempli,
-propose la création d'un plan/progress en début de chantier ; sinon, ne fais rien.
-Quand tu accomplis un jalon macroscopique (phase terminée, item completed d'un
-chantier structuré), **mets à jour** le progress.json existant, ne le réécris pas.
+Schéma, protocole de reprise, rationale : [plans-progress-schema.md](../../docs/harness/reference/plans-progress-schema.md) · [ADR 015](../../docs/harness/adr/015-plans-progress-convergence-coursia.md)

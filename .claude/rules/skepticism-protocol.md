@@ -20,11 +20,13 @@ Cout d'une verification : secondes. Cout d'une erreur propagee : heures sur 7 ma
 
 **PAUSE et VERIFIE si :** "GPU insuffisante", "impossible", "tests passent tous", "bloque depuis X", "critique", "MCP ne marche pas". Si ca contredit ce que tu sais ou te surprend → verifie.
 
-## Verification (3 niveaux)
+## Verification
 
-1. **Rapide (10s) :** Consulter MEMORY.md, CLAUDE.md, tables infrastructure
-2. **Active (1-2min) :** `git log`, `npx vitest run`, appel MCP
-3. **Croisee (5min) :** Code source + traces Roo + historique GitHub
+- **Rapide** : consulter MEMORY.md, CLAUDE.md et les références d'infrastructure.
+- **Active** : tester ou lire les faits directement.
+- **Croisee** : recouper code source, traces et historique.
+
+**Fait critique :** les modèles LLM tournent sur ai-01 via API (vLLM ou z.ai), pas localement sur les executeurs.
 
 ## Regles Anti-Propagation
 
@@ -32,10 +34,4 @@ Cout d'une verification : secondes. Cout d'une erreur propagee : heures sur 7 ma
 - **Executeur :** JAMAIS dire "impossible" sans preuve concrete. Inclure output exact.
 - **Tous :** Preferer "je ne sais pas" a une hypothese presentee comme fait. Ne pas confondre correlation et causalite.
 
-## Fait Critique
-
-Les modeles LLM tournent sur **ai-01 via API** (vLLM ou z.ai), pas localement sur les executeurs. La charge compute est sur le provider.
-
----
-
-**Historique versions completes :** Git history avant 2026-04-05
+Niveaux de vérification, fait critique sur la charge compute, historique : [skepticism-protocol-detailed.md](../../docs/harness/reference/skepticism-protocol-detailed.md)

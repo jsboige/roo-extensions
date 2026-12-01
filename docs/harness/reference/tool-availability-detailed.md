@@ -188,3 +188,52 @@ submod #1093) : les serveurs sont retirés de `servers/` du submod (quickfiles r
 capacités natives Claude Code, github-projects-mcp par `gh` CLI). Les **noms** restent dans la
 garde `RETIRED_MCP_NAMES` du RSM — les tests qui les référencent testent le validateur, pas les
 serveurs. `desktop-commander` : retiré des configs, non concerné par la suppression de code.
+
+---
+
+> Passages retirés de `.claude/rules/tool-availability.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+Config séparée : Claude = `~/.claude.json`, Roo = `%APPDATA%\...\mcp_settings.json`. win-cli :
+critique UNIQUEMENT pour Roo (Claude utilise `Bash`, jamais `npx @simonb97/...`). Timeout guard :
+`scripts/infra/harmonize-win-cli-timeouts.ps1` (2 niveaux, #2333).
+## Standards (non bloquants)
+- **playwright** (25 outils) — automation web
+- **sk-agent** (9 + agents dynamiques) — vision/multi-agent
+- **searxng** (2 ou 4 selon version) — web canonique ; **drift #2224** : le compte d'outils se
+  **mesure sur la session**, jamais ne se déduit du tableau — [détail](../../docs/harness/reference/tool-availability-detailed.md) § searxng
+- markitdown (1 outil) : config Roo uniquement
+trois emplacements et réactiver.** Table et procédure : [détail](../../docs/harness/reference/tool-availability-detailed.md) § #3137.
+**Piège « désactivation chemin-périmée » (#4195)** : l'emplacement 3 est **indexé par le chemin du
+workspace** — un déménagement (`C:\dev`→`D:\Dev`) rend la désactivation fantôme et **réactive
+silencieusement** le MCP (incident po-2024 09/10 : fenêtre OAuth ouverte sans demande). Contrôle
+d'ouverture de session : lire `projects[<cwd>].disabledMcpServers` (1 lecture) ; résidu invisible
+de l'intérieur → audit `scripts/diagnostic/audit-stale-mcp-disables.py` (lecture seule).
+`4_5v_mcp` (`analyze_image`), `web_reader` (`webReader`) apparaissent sans être dans les configs
+locales — injectés par le routeur/hub distant. Si détecté : documenter la source, ne PAS chercher
+dans les configs locales. Table : [détail](../../docs/harness/reference/tool-availability-detailed.md).
+---
+**Config win-cli canonique, config sk-agent, validation auto, table #3137, MCP remote, procédure
+détaillée :** [`docs/harness/reference/tool-availability-detailed.md`](../../docs/harness/reference/tool-availability-detailed.md)
+
+---
+
+> Passages retirés de `.claude/rules/tool-availability.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+**Standards (non bloquants)** : playwright (25 outils, automation web), sk-agent (9 + agents dynamiques, vision/multi-agent), searxng (web canonique — le compte d'outils se **mesure sur la session**, drift #2224), markitdown (1 outil, config Roo uniquement).
+Un MCP dédié désactivé n'est **pas** désinstallé : config sur disque, réactivation locale et
+réversible. L'état se lit à **trois emplacements** — le 3e (`disabledMcpServers` par workspace)
+**prime sur l'activation user-scope** ; l'instrument qui ne ment pas : la **présence effective
+des outils `mcp__<serveur>__*` en session**. **Avant d'installer un nouveau client, vérifier les
+Des MCP apparaissent sans être dans les configs locales (`4_5v_mcp` → `analyze_image`, `web_reader` → `webReader`) : injectés par le routeur/hub distant. Si détecté : documenter la source, ne PAS chercher dans les configs locales.
+Table des trois emplacements, procédure détaillée, config win-cli canonique : [tool-availability-detailed.md](../../docs/harness/reference/tool-availability-detailed.md)
+
+---
+
+> Passages retirés de `.claude/rules/tool-availability.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+Config séparée : Claude = `~/.claude.json`, Roo = `%APPDATA%\...\mcp_settings.json`. Timeout guard : `scripts/infra/harmonize-win-cli-timeouts.ps1` (2 niveaux, #2333).
+
+**Piège « désactivation chemin-périmée » (#4195)** : l'emplacement 3 est **indexé par le chemin du workspace** — un déménagement (`C:\dev`→`D:\Dev`) rend la désactivation fantôme et **réactive silencieusement** le MCP. Contrôle d'ouverture de session : lire `projects[<cwd>].disabledMcpServers` (1 lecture) ; résidu invisible → audit `scripts/diagnostic/audit-stale-mcp-disables.py` (lecture seule).
+
+`4_5v_mcp` → `analyze_image`, `web_reader` → `webReader` : injectés par le routeur/hub distant, absents des configs locales. Si détecté : documenter la source, ne PAS chercher dans les configs locales.
+

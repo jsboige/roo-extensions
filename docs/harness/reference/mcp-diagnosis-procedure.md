@@ -87,3 +87,30 @@ Silence `mcp-chain-watchdog` > ~12 h sur une chaine saine = watchdog probablemen
 ---
 
 **Règles absolues universelles (anti-timing-fantasy, anti-"next session") :** [`.claude/rules/mcp-diagnosis.md`](../../../.claude/rules/mcp-diagnosis.md)
+
+---
+
+> Passages retirés de `.claude/rules/mcp-diagnosis.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+**Origine** : Incident 2026-04-25 (ai-01 + po-2023) : MCP roo-state-manager ne se chargeait pas dans Claude Code alors qu'il fonctionnait parfaitement en standalone (41 outils, 652 skeletons, Qdrant connecte). Le diagnostic "session started before MCP ready" a ete propose et rejete par l'utilisateur : "Ca n'a jamais ete vrai. Soit le MCP revient dans ta session, soit il ne fonctionne nulle part."
+**Origine :** Incident 2026-04-27 (po-2024) : L'agent a affirme "le MCP reviendra a la prochaine session" alors que le MCP fonctionnait parfaitement en standalone. L'utilisateur a explicitement rejete : "Non alors je ne veux plus jamais qu'aucun agent me parle de retour des MCPs 'a la prochaine session' ou je ne sais quoi, c'est une hallucination."
+### Implications
+- Si le MCP fonctionne dans un terminal autonome (JSON-RPC handshake OK, tools/list repond) mais pas dans Claude Code → le probleme est dans la configuration ou le processus hote, PAS un timing de demarrage.
+- Si le MCP ne repond pas en standalone non plus → le serveur est en panne. Diagnostic : crash, .env manquant, build casse, port conflict.
+- Un restart VS Code / Claude Code qui "resout" le probleme signifie que le processus precedent etait dans un etat corrompu ou que la config a ete rechargee — pas que le timing etait en cause.
+---
+**Procédure complète (healthcheck commands, architecture chain, diagnostic par couche, watchdog) :** [`docs/harness/reference/mcp-diagnosis-procedure.md`](../../docs/harness/reference/mcp-diagnosis-procedure.md)
+
+---
+
+> Passages retirés de `.claude/rules/mcp-diagnosis.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+Si le MCP fonctionne dans un terminal autonome (JSON-RPC handshake OK, tools/list repond) mais pas dans Claude Code → le probleme est dans la configuration ou le processus hote, PAS un timing de demarrage. Si le MCP ne repond pas en standalone non plus → le serveur est en panne. Diagnostic : crash, `.env` manquant, build casse, port conflict. Un restart qui « résout » signifie que le processus precedent etait corrumpu ou la config rechargée — pas le timing.
+**Procédure complète (healthcheck commands, architecture chain, diagnostic par couche, watchdog), incidents fondateurs :** [mcp-diagnosis-procedure.md](../../docs/harness/reference/mcp-diagnosis-procedure.md)
+
+---
+
+> Passages retirés de `.claude/rules/mcp-diagnosis.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+**Principe condense** : *"Pas de timing fantasy. Le MCP repond ou il crash. Pas de demipression. Et il revient dans CETTE session, pas la prochaine. Si tu doutes, lance le healthcheck."*
+
