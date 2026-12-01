@@ -22,6 +22,8 @@ Seul le cas **detached HEAD** perd réellement du travail au retrait : vérifier
 ## Garde-fous permanents
 
 - **Jamais de `rm -rf` sur un worktree.** Passer par `git worktree remove`.
+- **Jonction = frontière : délier avant tout remove**, puis vérifier récursivement l'absence de points de réanalyse ; procédure détaillée ci-dessous.
+- **Sale ≠ orphelin** : examiner `git status` et `git diff` avant tout retrait forcé ; préserver les modifications non livrées.
 
 - **Jonctions `.mathlib-cache` et projet SEED : intouchables.**
 - **Preuves avant suppression de branche** — état de PR lu, ou absence de contenu constatée.

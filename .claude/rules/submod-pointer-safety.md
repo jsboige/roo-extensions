@@ -31,6 +31,8 @@ Un submodule non peuplé (worktree neuf) est un répertoire **vide** : `git -C <
   || { echo "git -C a remonté au PARENT (submodule non peuplé) — STOP"; exit 1; }
 ```
 
+**Rattrapage de second ordre (#3454)** : lire le sujet de la SHA avec `git -C <submod> log -1 --format=%s "$SHA"` ; un commit du parent signale le mauvais dépôt.
+
 ## SHA complète à 40 caractères, jamais une abréviation (#3056)
 
 **Ne jamais recopier ni reconstituer une SHA** : la lire en entier dans une variable, comparer la valeur **écrite** à la valeur **voulue** sur les 40 caractères.

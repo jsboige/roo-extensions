@@ -20,6 +20,14 @@ Cout d'une verification : secondes. Cout d'une erreur propagee : heures sur 7 ma
 
 **PAUSE et VERIFIE si :** "GPU insuffisante", "impossible", "tests passent tous", "bloque depuis X", "critique", "MCP ne marche pas". Si ca contredit ce que tu sais ou te surprend → verifie.
 
+## Verification
+
+- **Rapide** : consulter MEMORY.md, CLAUDE.md et les références d'infrastructure.
+- **Active** : tester ou lire les faits directement.
+- **Croisee** : recouper code source, traces et historique.
+
+**Fait critique :** les modèles LLM tournent sur ai-01 via API (vLLM ou z.ai), pas localement sur les executeurs.
+
 ## Regles Anti-Propagation
 
 - **Coordinateur :** JAMAIS repeter une affirmation dans un dispatch sans verification. Inclure la source.
