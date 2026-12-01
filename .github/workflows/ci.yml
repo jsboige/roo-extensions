@@ -548,6 +548,14 @@ jobs:
         shell: bash
         run: pwsh -File scripts/testing/harness/test-metaaudit-claude-resolution.ps1
 
+      # #4884: the weekly tool-usage snapshot on ai-01 timed out on its only call (30/11) and the
+      # task still reported 0 — no snapshot that week, and nothing said so. Dynamic: runs the
+      # production script with a fake claude (real timeout and real escaped "saved" tool results),
+      # asserting retry-until-saved, exactly MaxAttempts calls, and exit 1 when nothing saved.
+      - name: Run tool-usage snapshot retry harness
+        shell: bash
+        run: pwsh -File scripts/testing/harness/test-save-tool-usage-snapshot.ps1
+
       # #3626: GitHub's auto-close parser is token-based. A negation keyword
       # adjacent to a closing keyword (close/fix/resolve) does NOT disarm the
       # auto-close at merge — the live case was PR #3625 (po-2026, 13/09)

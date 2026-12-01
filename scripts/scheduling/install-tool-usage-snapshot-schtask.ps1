@@ -19,8 +19,9 @@
         identical schtask on each machine.
       - One-shot weekly: a ~30s save_snapshot call, not a continuous service. No
         self-healing repeat trigger (unlike Claude-DashboardListener).
-      - Best-effort: save-tool-usage-snapshot.ps1 wraps the claude -p call in try/catch
-        and exits 1 on failure; a weekly task that fails this week retries next week.
+      - Best-effort: save-tool-usage-snapshot.ps1 retries save_snapshot until the tool result
+        says "saved" (4 attempts, 15 min apart, #4884) and exits 1 when none saved; a weekly
+        task that fails this week retries next week.
       - Staleness: save_snapshot overwrites {machine}-{date}.json for today; prior days
         are preserved as distinct files so trend_report can diff any two.
 

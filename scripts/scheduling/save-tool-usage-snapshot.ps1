@@ -1,26 +1,46 @@
 # save-tool-usage-snapshot.ps1
 # #2336 D4: Weekly tool_usage_stats snapshot via MCP save_snapshot action
 # Invoked by scheduled task "roo-save-tool-usage-snapshot"
+#
+# #4884 (30/11/2026): the weekly run on ai-01 timed out on its only call (300 s client cap) and the
+# task still reported 0, so the week had no snapshot and nothing said so. The same task replayed at
+# 11:29Z wrote the snapshot on its first call (whole session 20 s). Three changes:
+#   - the repo root comes from this script's location: the hard-coded C:\dev\roo-extensions outlived
+#     the move to D:\ on ai-01, so logs went to the stale checkout and claude -p ran there;
+#   - success is read from the tool result ("status": "saved"), and a miss is retried after a delay:
+#     on a client timeout the server keeps computing and writes its cache, so a later call is fast;
+#   - the exit code tells the truth: 1 when no attempt saved the snapshot.
+
+param(
+    [int]$MaxAttempts = 4,
+    [int]$RetryDelaySeconds = 900,
+    [string]$ClaudeCommand = 'claude',
+    [string]$LogDir = ''
+)
 
 $ErrorActionPreference = "Stop"
-$RepoRoot = "C:\dev\roo-extensions"
-$Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-$LogFile = Join-Path $RepoRoot "outputs\scheduling\logs\snapshot-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
+$RepoRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($PSScriptRoot, '..', '..'))
+if ([string]::IsNullOrWhiteSpace($LogDir)) { $LogDir = [System.IO.Path]::Combine($RepoRoot, 'outputs', 'scheduling', 'logs') }
+$LogFile = Join-Path $LogDir "snapshot-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
 
-# Ensure log directory exists
-$logDir = Split-Path $LogFile -Parent
-if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 
 function Write-SnapLog($msg, $level = "INFO") {
-    $entry = "[$Timestamp] [$level] $msg"
+    $entry = "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] [$level] $msg"
     Write-Host $entry
     Add-Content -Path $LogFile -Value $entry -ErrorAction SilentlyContinue
 }
 
-Write-SnapLog "=== Weekly Tool Usage Snapshot START ==="
+# The tool result travels JSON-escaped inside a stream-json line: \"status\": \"saved\".
+function Test-SnapshotSaved([string[]]$Lines) {
+    foreach ($l in $Lines) { if ($l -match 'status\\?"\s*:\s*\\?"saved') { return $true } }
+    return $false
+}
+
+Write-SnapLog "=== Weekly Tool Usage Snapshot START (repo $RepoRoot, max $MaxAttempts attempt(s)) ==="
 
 # Write prompt to temp file for stdin pipe
-$PromptFile = Join-Path $env:TEMP "snapshot-prompt-$(Get-Random).txt"
+$PromptFile = Join-Path ([System.IO.Path]::GetTempPath()) "snapshot-prompt-$(Get-Random).txt"
 $promptContent = @"
 Run this single MCP tool call and report the result:
 roosync_indexing(action: "save_snapshot")
@@ -38,24 +58,30 @@ REASON: [snapshot saved + tool count + file path]
 ===================
 "@
 
-[System.IO.File]::WriteAllText($PromptFile, $promptContent, [System.Text.UTF8Encoding]::new($false))
+[System.IO.File]::WriteAllText($PromptFile, $promptContent, (New-Object System.Text.UTF8Encoding($false)))
 
+$saved = $false
 try {
     Push-Location $RepoRoot
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        Write-SnapLog "Attempt $attempt/$MaxAttempts"
+        # Pipe prompt file to claude -p via stdin
+        # (cap `--max-budget-usd` retiré 2026-07-01, mandate user : $ phantom forfait, ne doit pas planter un run scheduled)
+        $output = @(Get-Content $PromptFile -Raw | & $ClaudeCommand --dangerously-skip-permissions --model haiku -p - --output-format stream-json --verbose 2>&1 | ForEach-Object { $_.ToString() })
+        $output | ForEach-Object { Add-Content -Path $LogFile -Value $_ -ErrorAction SilentlyContinue }
 
-    # Pipe prompt file to claude -p via stdin
-    # (cap `--max-budget-usd` retiré 2026-07-01, mandate user : $ phantom forfait, ne doit pas planter un run scheduled)
-    $output = Get-Content $PromptFile -Raw | & claude --dangerously-skip-permissions --model haiku -p - --output-format stream-json --verbose 2>&1
-
-    Pop-Location
-
-    # Log output (stream-json lines)
-    $output | ForEach-Object {
-        $line = $_.ToString()
-        Add-Content -Path $LogFile -Value $line -ErrorAction SilentlyContinue
+        if (Test-SnapshotSaved $output) {
+            $saved = $true
+            Write-SnapLog "Snapshot saved on attempt $attempt"
+            break
+        }
+        Write-SnapLog "Attempt $attempt did not save the snapshot (no status saved in the tool result)" "WARN"
+        if ($attempt -lt $MaxAttempts) {
+            Write-SnapLog "Waiting $RetryDelaySeconds s: the server keeps computing after a client timeout and writes its cache"
+            Start-Sleep -Seconds $RetryDelaySeconds
+        }
     }
-
-    Write-SnapLog "=== Weekly Tool Usage Snapshot END ==="
+    Pop-Location
 } catch {
     Pop-Location -ErrorAction SilentlyContinue
     Write-SnapLog "FATAL: $_" "ERROR"
@@ -63,3 +89,10 @@ try {
 } finally {
     Remove-Item $PromptFile -ErrorAction SilentlyContinue
 }
+
+if (-not $saved) {
+    Write-SnapLog "=== Weekly Tool Usage Snapshot FAILED: no attempt saved the snapshot ===" "ERROR"
+    exit 1
+}
+Write-SnapLog "=== Weekly Tool Usage Snapshot END ==="
+exit 0
