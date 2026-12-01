@@ -1,22 +1,17 @@
 # Always-Sonnet Sub-Agent (Global)
 
-**Version :** 2.0.0 (décision user du 30/11/2026, Q-37 a : `haiku` autorisé) · **Scope :** toutes les sessions, tous les workspaces, tous les sièges.
-**Règle globale** — déployée dans `~/.claude/rules/` par
-`.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
+**Version :** 2.1.0 (Q-37 a, décision user du 30/11/2026 : `haiku` autorisé ; 2.1 : texte resserré, #5039) · **Scope :** toutes les sessions, tous les sièges.
+**Règle globale** — déployée dans `~/.claude/rules/` par `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
-## Regle Absolue
+## Règle absolue
 
-**Avant tout appel à l'outil Agent (sub-agent), passer un `model` explicite.**
-
-```
-Agent(prompt: "...", model: "sonnet", ...)
-```
+**Tout appel à l'outil Agent passe un `model` explicite** — `Agent(prompt: "...", model: "sonnet")`.
 
 - `sonnet` : le défaut.
-- `haiku` : servi par la cascade haiku du siège (MiniMax ou swift sur les sièges exécuteurs ; le profil du hub fait foi). Autorisé pour les sous-agents de volume.
-- `opus` / `fable` : seulement aux trois conditions de l'exception ci-dessous.
+- `haiku` : autorisé pour les sous-agents de volume (cascade haiku du siège ; le profil du hub fait foi).
+- `opus` / `fable` : seulement aux trois conditions de l'exception.
 
-**NE JAMAIS omettre le paramètre `model`.** Un sub-agent sans `model` explicite hérite du parent — si le parent tourne en opus, le sub-agent leak en native Anthropic. L'héritage est le vecteur de fuite : seul un `model` explicite le ferme.
+Sans `model`, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic. Seul un `model` explicite ferme ce vecteur.
 
 ## Exception (documentée)
 
@@ -29,6 +24,4 @@ Sans ces 3 conditions → `sonnet`.
 
 ## Pourquoi
 
-Incident 2026-08-10 (capture hub po-2023) : 8 sub-agents `claude-opus-5` (`cc_is_subagent=true`) spawn sur `myia-po-2024` dans `C:\dev\Argumentum` en 12 s — tous routés vers native ai-01, en violation de la leak-policy. Cause = héritage du modèle parent non neutralisé. Le proxy ne peut pas bloquer la cascade sub-agent (la leak-policy couvre les requêtes `isNative` directes, pas l'héritage). Ce rule ferme le vecteur côté client.
-
-30/11/2026 (Q-37 a) : la règle d'origine imposait `sonnet` seul. Cela contredisait la consigne user du 29/10, qui veut les sous-agents de volume sur le rôle haiku (MiniMax). `haiku` est donc autorisé ; le motif, l'héritage, ne change pas.
+Incident 2026-08-10 (capture hub po-2023) : 8 sub-agents `claude-opus-5` en 12 s sur `myia-po-2024`, tous routés vers native par héritage du modèle parent ; le proxy ne bloque pas la cascade sub-agent, la règle ferme le vecteur côté client. Q-37 a : `sonnet` seul contredisait la consigne user du 29/10 (sous-agents de volume sur le rôle haiku) ; le motif, l'héritage, ne change pas.
