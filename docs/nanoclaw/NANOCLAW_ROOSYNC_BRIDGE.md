@@ -191,7 +191,7 @@ roosync_inventory(type="machines", includeHeartbeats=true)
 }
 ```
 
-**Note #1357 (mise a jour 2026-11-27) — timeout client MCP :** le client MCP nanoclaw porte desormais
+**Note #1357 (mise a jour 2026-12-01) — timeout client MCP :** le client MCP nanoclaw porte desormais
 un **timeout par serveur, en millisecondes**, dans `container.json` (`mcp_servers.*.timeout`). Le
 champ est porte de bout en bout depuis jsboige/nanoclaw#85 (merge 25/11) : `parseMcpServerConfig` /
 `sanitizeStoredMcpServers` le conservent, et `declaredToolTimeoutMs`
@@ -216,7 +216,7 @@ environment variable ») ; `MCP_TOOL_TIMEOUT_MS` reste sans lecteur et `PATCHES.
 **Piege d'unite mesur avant le spawn du 25/11 (lane nanoclaw) :** le blob `container_configs`
 stockait encore `600` / `300` ecrits **en secondes** avant le correctif ; le nouveau lecteur
 interpretant en **ms** aurait retire les deux serveurs sous le plancher de 1000 ms au premier
-spawn. Conversion faite avant tout respawn — d'ou le suffixe d'unite explicite dans cette note.
+spawn. Conversion faite avant tout respawn : relire l'unite avant toute ecriture dans ce champ.
 
 Le champ `timeout` au format `time.Duration` dans TBXark container protege le proxy quand
 le backend hang — il reste distinct du champ client ci-dessus (le TBXark est le nombre JSON en
