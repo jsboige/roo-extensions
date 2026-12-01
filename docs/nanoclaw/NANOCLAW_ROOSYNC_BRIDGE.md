@@ -191,20 +191,36 @@ roosync_inventory(type="machines", includeHeartbeats=true)
 }
 ```
 
-**Note #1357 (2026-08-11) — timeout client MCP :** La frontiere 5-min de la chaine n'est PAS
-appliquee cote client MCP nanoclaw. Verification SDK : `@modelcontextprotocol/sdk`'s
-`StdioServerParameters` (esm/client/stdio.d.ts) definit `command/args/env/stderr/cwd` — **PAS de
-champ `timeout`**. Un client MCP SDK vanilla n'enforce aucun timeout sur les appels stdio : c'est
-l'event loop de l'agent qui decide. La frontiere 5-min reelle pour le client nanoclaw passe par :
+**Note #1357 (mise a jour 2026-11-27) — timeout client MCP :** le client MCP nanoclaw porte desormais
+un **timeout par serveur, en millisecondes**, dans `container.json` (`mcp_servers.*.timeout`). Le
+champ est porte de bout en bout depuis jsboige/nanoclaw#85 (merge 25/11) : `parseMcpServerConfig` /
+`sanitizeStoredMcpServers` le conservent, et `declaredToolTimeoutMs`
+(`container/agent-runner/src/providers/claude.ts`) le lit en **ms** sans re-multiplier, pour
+l'alimenter comme budget du garde-fou d'outil in flight. Valeurs lues par la lane nanoclaw dans
+`container_configs.mcp_servers` : `roo-state-manager` **600 000**, `sk-agent` **300 000**.
+
+Historique (conservation volontaire) — l'etat d'avant #85, verifie le 2026-08-11 : `@modelcontextprotocol/sdk`'s
+`StdioServerParameters` (esm/client/stdio.d.ts) definissait `command/args/env/stderr/cwd` — **PAS de
+champ `timeout`** — et la variable `MCP_TOOL_TIMEOUT_MS` documentee dans `PATCHES.md` n'etait lue par
+rien dans le code. Aujourd'hui c'est le champ `timeout` par serveur qui porte la frontiere (le SDK
+embarque le lit : « Per-server tool-call timeout in milliseconds. Overrides the MCP_TOOL_TIMEOUT
+environment variable ») ; `MCP_TOOL_TIMEOUT_MS` reste sans lecteur et `PATCHES.md` le marque
+« nothing reads it » (jsboige/nanoclaw#86). Les autres frontieres, qui restent valables :
 
 1. Le wrapper `getToolTimeoutMs(toolName)` cote roo-state-manager (per-tool : 60s-720s selon
-   l'outil — voir `mcps/internal/servers/roo-state-manager/src/tools/registry.ts` L52-87, #2267).
+   l'outil — voir `mcps/internal/packages/vibesync-core/src/config/tool-timeouts.ts`, #2267 ; la
+   table a quitte `registry.ts`, qui la re-exporte).
 2. Le wrapper `withReadTimeout` sur les reads GDrive (mcps/.../utils/with-read-timeout.ts).
 3. La watchdog chain (mcp-chain-watchdog.ps1) qui coupe le bridge cote host si 15s E2E echoue.
 
-Le champ `timeout` au format `time.Duration` (`"5m"`) dans TBXark container protege le proxy quand
-le backend hang — il est laisse ici **inapplique cote client MCP** mais documente pour coherence.
-Pas de modif cote nanoclaw `mcp-config.json` (le champ n'est pas dans le schema SDK).
+**Piege d'unite mesur avant le spawn du 25/11 (lane nanoclaw) :** le blob `container_configs`
+stockait encore `600` / `300` ecrits **en secondes** avant le correctif ; le nouveau lecteur
+interpretant en **ms** aurait retire les deux serveurs sous le plancher de 1000 ms au premier
+spawn. Conversion faite avant tout respawn — d'ou le suffixe d'unite explicite dans cette note.
+
+Le champ `timeout` au format `time.Duration` dans TBXark container protege le proxy quand
+le backend hang — il reste distinct du champ client ci-dessus (le TBXark est le nombre JSON en
+nanosecondes de l'echelle #1357 ; le client nanoclaw est un nombre en ms).
 
 ### Docker Volume Mounts
 
