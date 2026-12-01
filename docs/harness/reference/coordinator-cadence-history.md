@@ -67,6 +67,7 @@ la cadence du job `/coordinate`, et ne pas aligner l'une sur l'autre.
 | 2026-10-04 | 6 h | directive user : « Réarme ton cron de session de 6h stp » |
 | 2026-10-05 | 12 h | directive user : « Est-ce que tu pourrais ralentir de moitié ton cron tout en dispatchant des deep queues aux workers ? » |
 | 2026-11-07 | 6 h | directive user : « Bonjour, réarme un cron de coordination de 6h stp ». Entrée dans le dépôt le 13/11 seulement |
+| 2026-11-22 | 8 h | directive user : ralentir un peu la cadence sous Opus (crédits hebdomadaires) en continuant d'alimenter les workers ; postes Sonnet non concernés. Entrée dans le dépôt le 30/11 seulement |
 
 Avant le 03/09/2026 : 3 h uniforme pour toute la flotte (14/07), puis séparation par fournisseur
 le 20/07 (coordinateur ralenti, exécuteurs accélérés). La valeur du coordinateur entre le 20/07 et
