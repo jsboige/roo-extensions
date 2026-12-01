@@ -78,11 +78,12 @@ git -C mcps/internal merge-base --is-ancestor $SUBMOD_HEAD origin/main \
 3. Attendre le merge → récupérer la SHA de squash : `gh pr view N --json mergeCommit`.
 4. **Après** merge submod seulement, créer le pointer-bump parent vers cette SHA.
 5. PR parent → merge.
-6. **Après** merge du bump parent, chaque siège fait `git pull`, puis lance
-   `powershell -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1`. Son étape
+6. **Après** merge du bump parent, chaque siège lance
+   `powershell -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1` — le pré-vol
+   tire lui-même `main` (`git pull`), inutile de le faire avant. Son étape
    `ensure-build-fresh` republie le build du RSM quand le vintage servi ne correspond plus au code
    checké ; si le pré-vol rend un exit 10, suivre son message. **Une fusion submod n'est pas un
-   déploiement** : le 30/11, le correctif #4872 a été fusionné à 12:09Z alors qu'ai-01 servait
+   déploiement** : le 30/11, ms#2027 (#4872) a été fusionnée à 12:09Z alors qu'ai-01 servait
    encore le build de la veille. Le coordinateur fait donc le bump juste après chaque fusion submod
    qui change le comportement, et non en fin de lot. L'alerte « build servi ≠ gitlink de `main` »
    est suivie par #2766, point 7.
