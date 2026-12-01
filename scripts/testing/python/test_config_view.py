@@ -52,6 +52,7 @@ SETTINGS = {
     "effortLevel": "xhigh",
     "disableBundledSkills": True,
     "disableRemoteControl": True,
+    "syncClaudeAiSkills": False,
     "hooks": {"PreToolUse": [{"hooks": [{"command": "node C:\\machine\\specific.js"}]}]},
     "modelSettings": {"claude-sonnet-5-5": {"effortLevel": "xhigh"}},
 }
@@ -125,6 +126,10 @@ class CollectConfigTest(unittest.TestCase):
         self.assertEqual(config["model"], "sonnet")
         self.assertEqual(config["outputStyle"], "Proactive")
         self.assertEqual(config["flags"]["disableBundledSkills"], True)
+        # claude.ai sync switches (Q-87, 30/11): a False is published as False,
+        # an absent key stays absent (absence is itself the drift signal).
+        self.assertIs(config["flags"]["syncClaudeAiSkills"], False)
+        self.assertNotIn("syncClaudeAiPlugins", config["flags"])
         self.assertNotIn("hooks", config)
         self.assertNotIn("modelSettings", config)
 
