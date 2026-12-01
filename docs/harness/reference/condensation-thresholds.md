@@ -146,3 +146,40 @@ Ne pas confondre (deux mécanismes distincts) :
 
 **Dernière mise à jour :** 2026-06-23 (v4.0.0 — aligné sur `context-window.md` universel 90%, supersedes v3.0.0 model-aware 75%)
 **Mainteneur :** Coordinateur RooSync (myia-ai-01)
+
+---
+
+> Passages retirés de `.claude/rules/context-window.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+**Exception multimodale (#3579) :** ne couvre pas les tool results **atomiques** — un `Read` PDF
+rend ~200-340k caractères/page en un bloc, sans budget d'octets ni troncature. Règle : **texte
+d'abord** (`pdftotext`), vision par tranches de **1-2 pages max**, **jamais relire le PDF après
+une erreur de contexte** (session fraîche). Garde opt-in : `scripts/hooks/guard-pdf-read.js`
+([pdf-read-guard](../../docs/harness/reference/pdf-read-guard.md)).
+Le suffixe vit **hors dépôt** (mesuré 2026-08-22, deux instruments — doc détaillée) : aucune PR ne
+peut corriger le suffixe à votre place.
+  `claude -p` retombe au défaut ~50 % et retrouve la boucle #502 — les scripts de spawn ne
+  rattrapent plus. Machine en service : rien à faire (pct déjà ≥ 90).
+---
+**Historique des seuils, mécanismes retirés (env overrides de spawn, garde symétrique, `[1m]`),
+réalité de contexte par famille (GLM ~131k), config Roo :**
+[`docs/harness/reference/condensation-thresholds.md`](../../docs/harness/reference/condensation-thresholds.md)
+
+---
+
+> Passages retirés de `.claude/rules/context-window.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+Aucun script ne la surcharge à l'exécution. Pas de valeur universelle : chaque machine configure
+la fenêtre que ses modèles tiennent réellement.
+Le suffixe vit **hors dépôt** (mesuré 2026-08-22) : aucune PR ne peut corriger le suffixe à votre place.
+## Machine neuve + sessions vivantes
+- **Déployer AVANT le premier spawn** (`deploy-claude-mcp-settings.ps1`) : sur machine neuve,
+  `claude -p` retombe au défaut ~50 % et retrouve la boucle #502.
+
+---
+
+> Passages retirés de `.claude/rules/context-window.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+Un ID sans suffixe `[1m]` est clampé au contexte catalogué **quelle que soit** la fenêtre. Les deux
+doivent être cohérents dans `settings.json` **par machine** :
+

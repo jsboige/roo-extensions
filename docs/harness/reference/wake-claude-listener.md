@@ -234,3 +234,31 @@ ne l'est pas.
 `install-dashboard-listener-schtask.ps1`, `diagnose-wake-listener.ps1`, `check-all-listeners.ps1`,
 `install-check-all-listeners-schtask.ps1`, `listener-zombie-watchdog.ps1`,
 `install-listener-zombie-watchdog-schtask.ps1` (tous dans `scripts/dashboard-scheduler/`).
+
+---
+
+> Passages retirés de `.claude/rules/wake-claude-routing.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+---
+**Architecture, durabilité #2431, liveness, installation élevée, détection fleet #2928 :**
+[`docs/harness/reference/wake-claude-listener.md`](../../docs/harness/reference/wake-claude-listener.md)
+
+---
+
+> Passages retirés de `.claude/rules/wake-claude-routing.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+  l'utilisateur, ou le Claude interactif de la machine concernée.
+- **Un listener vivant pingue son heartbeat toutes les 5 min.** Seuil de mort côté coordinateur =
+  **2 h** de silence. Ne pas resserrer : la coordination flotte tourne sur des crons 2 h+, un seuil
+  plus court ne produirait que du bruit.
+
+---
+
+> Passages retirés de `.claude/rules/wake-claude-routing.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+Une machine réveille l'agent Claude d'une autre en postant un tag sur le dashboard `workspace`
+partagé (GDrive). Chaque machine fait tourner un **listener** qui spawn `claude -p` quand un tag la cible.
+
+**Toute modification des fonctions de routing est hors-scope.** La cause des réveils manqués n'a
+jamais été le routing — elle était mécanique (tâche tuée à 72 h, heartbeat menteur), corrigée par #2431.
+

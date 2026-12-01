@@ -111,3 +111,38 @@ Deux défauts réparés dans `check_issue_claim.py` :
    comptent (le protocole worker #4000 poste `RESULT` puis `CLAIMED` nus dans un même corps).
    Un marqueur backtiqué **seul** dans un commentaire garde sa sémantique d'événement complète
    (#3826 : les releases réelles backtiquées doivent toujours fermer).
+
+---
+
+> Passages retirés de `.claude/rules/agent-claim-discipline.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+   Le check precede l'**edition**, pas le push. Pas de timestamp dans le corps : le `createdAt` serveur fait foi. Claim sans machine identifiable = fail-closed (bloque). Péremption `--stale-threshold` (défaut 24 h) : un claim étranger périmé avertit sans bloquer, mais le nouveau claimant pose quand même son `[CLAIMED]`.
+   **Identité de claim = lane `machine:workspace` (#4114)** : worktree lié → toplevel du checkout principal (#4122) ; `--workspace` surcharge le suffixe, `--agent` remplace l'id entier. Même machine + workspace différent = claim **étranger** ; claim legacy machine-seul vu de sa machine = **étranger fail-closed** (`LEGACY_CLAIM`) ; **la levée porte la MÊME identité que la pose** (verrou legacy : `--agent <machine>`, ou péremption 24 h). Texte intégral et motifs : doc détaillée §Gardes identité.
+   **Depot (#3768) :** sans `--repo`, le guard classe le numero dans les **deux** depots — un seul le porte → resolu ; les deux → **`AMBIGUOUS`, exit 3** ; **un depot injoignable → exit 2**, jamais de resolution vers celui qui a repondu (un 403 de limite ≠ 404). Texte intégral : doc détaillée §Dépôt.
+---
+**Garde-fous harness (worker scripts, spawn/poll, sanctions), récits fondateurs (coût cycle 22ter, locus v2.0/#3676, incident #1025/#1026, mesure #980 du 21/09), détail des gardes identité (#4114, worktree lié #4122) et dépôt (#3768, exit 2/3, 403≠404), ADR 017 :** [`agent-claim-discipline-detailed.md`](../../docs/harness/reference/agent-claim-discipline-detailed.md) · [`ADR 017`](../../docs/harness/adr/017-issue-claim-locus.md)
+
+---
+
+> Passages retirés de `.claude/rules/agent-claim-discipline.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+1. **Verifier PR concurrente — dans les DEUX depots** (une PR submodule vit dans `jsboige/jsboige-mcp-servers`, invisible au check single-repo — trou #3407 : #1091 ouverte 26 h, non vue) :
+   — une PR dans l'un des deux = **STOP**. **Frontiere de mot OBLIGATOIRE** (`([^0-9]|$)`, jamais `\b`) : `--search` est flou et `#109` matche `#1091` (mesures : doc détaillée §Frontière de mot).
+   Le check precede l'**edition**, pas le push. Pas de timestamp dans le corps : le `createdAt` serveur fait foi.
+   Identité de claim, péremption et résolution de dépôt : appliquées par le garde, en mode fermé (`LEGACY_CLAIM`, `AMBIGUOUS` exit 3, dépôt injoignable exit 2) — identité = lane `machine:workspace` (#4114), péremption 24 h, levée sous la MÊME identité que la pose. Texte intégral : [détail](../../docs/harness/reference/agent-claim-discipline-detailed.md).
+3. **Narration dashboard (bienvenue, non autoritaire)** : `roosync_dashboard(action: "append", tags: ["CLAIMED"], content: "#NNN — myia-poXXXX commencing work")` — le récit de cycle reste sur le dashboard ; le **registre de verrous** est le commentaire d'issue.
+La section ci-dessus verifie l'etat du monde **avant de commencer**. Rien ne le reverifie **avant de livrer** — or c'est entre les deux que l'etat change.
+3. Si oui a l'un des deux : **STOP**, poster `[ASK]` et attendre — ne pas livrer « puisque c'est deja ecrit ». Du travail jete coute moins cher qu'une collision a demeler. **La lecture au depart n'est pas une lecture a la livraison** (incident fondateur #1025/#1026 : doc détaillée).
+4. **Ecrire dans un worktree existant (#4221) : relire d'abord le claim de l'issue qu'il porte** — le claim protege l'issue, pas l'arbre de travail. Avant tout Edit/Write/commit dans un worktree que tu n'as pas cree dans ce tour (reprise, compaction, `wt-*`/`mcpint-*` trouve sur disque) : `check_issue_claim.py NNN` sur l'issue que son nom porte ; claim d'une autre lane = ne pas ecrire, `[ASK]` ; claim de ta lane absent de ton contexte (tour courant ou resume de compaction) = celui d'une session jumelle, meme traitement (3 collisions en 24 h : doc détaillée #4221).
+
+---
+
+> Passages retirés de `.claude/rules/agent-claim-discipline.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+4. **Ecrire dans un worktree existant (#4221) : relire d'abord le claim de l'issue qu'il porte.** Dans un worktree que tu n'as pas cree dans ce tour : `check_issue_claim.py NNN` sur l'issue que son nom porte ; claim d'une autre lane = ne pas ecrire, `[ASK]` ; claim de ta lane absent de ton contexte = celui d'une session jumelle, meme traitement (3 collisions en 24 h : doc détaillée #4221).
+
+**Ne JAMAIS** traiter un artefact cite comme acquis sans verification :
+- Coordinateur : verifier avant d'archiver
+- Trieur : verifier PR est MERGED (pas OPEN)
+- Meta-analyste : "reussites rapportees" = donnees brutes a qualifier
+

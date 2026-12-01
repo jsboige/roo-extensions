@@ -126,3 +126,28 @@ n'a été rouverte.
 - 2026-04-24 : v1.2.0 — Hard cap 3/cycle + protection user-originated + bloc Evidence (#1666 Phase A1)
 - 2026-04-25 : v1.3.0 — Grille de marqueurs explicites au lieu de l'identite GitHub `author=jsboige`
 - 2026-09-26 : v1.5.0 — Relocation du gabarit Evidence + récits bot (#3216, #1487) depuis la rule slim 2 (#2368 round 2)
+
+---
+
+> Passages retirés de `.claude/rules/issue-closure.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+| Chemin | Ce qui rend « succès » tout de suite | Le bot statue |
+|---|---|---|
+| `gh issue close N` | le code de retour de la commande | ~4 min après |
+| **un merge portant `Closes #NNN`** | **le merge de la PR** | ~4 min après, pareil |
+---
+**Grille marqueurs, gabarit Evidence, incidents fondateurs (#3216, #1487), test bash, audit /coordinate, historique :** [`docs/harness/reference/issue-closure-detailed.md`](../../docs/harness/reference/issue-closure-detailed.md)
+
+---
+
+> Passages retirés de `.claude/rules/issue-closure.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
+
+1. **Cocher les cases AVANT** — avant le `gh issue close`, et avant le **merge** de la PR qui porte `Closes #NNN`. Pas après : au merge, le compte à rebours du bot a déjà commencé.
+Après trois réouvertures la boucle du bot s'arrête (#1487) : une issue peut finir `CLOSED` avec checklist vide. Une issue rouverte par le bot **n'a jamais été fermée** — vaut aussi pour le décompte du hard cap.
+
+---
+
+> Passages retirés de `.claude/rules/issue-closure.md` le 2026-12-01 (rx#5039, passe 3), conservés ici verbatim : récits, mesures et explications. La règle en vigueur est le fichier de règle.
+
+Après trois réouvertures la boucle du bot s'arrête (#1487). Une issue rouverte par le bot **n'a jamais été fermée** — vaut aussi pour le décompte du hard cap.
+

@@ -7,9 +7,6 @@
 
 ## Quoi
 
-Une machine réveille l'agent Claude d'une autre en postant un tag sur le dashboard `workspace`
-partagé (GDrive). Chaque machine fait tourner un **listener** qui spawn `claude -p` quand un tag la cible.
-
 ## Contrat de routing (NE PAS MODIFIER — #2186 vérifié-correct)
 
 Le tag doit être en **début de ligne** ou dans un **header markdown** (`#`/`##`/`###`), hors bloc de
@@ -28,20 +25,13 @@ code, dans la section Intercom d'un dashboard `workspace-*.md`.
 **Modèle** : précédence `model=X` (par-WAKE) > `$env:WAKE_DEFAULT_MODEL` (machine) > `sonnet` (défaut).
 Downshift à `model=haiku` quand la tâche est triviale.
 
-**Toute modification des fonctions de routing est hors-scope.** La cause des réveils manqués n'a
-jamais été le routing — elle était mécanique (tâche tuée à 72 h, heartbeat menteur), corrigée par #2431.
+**Toute modification des fonctions de routing est hors-scope** (la cause des réveils manqués a toujours été mécanique, corrigée par #2431).
 
 ## Ce qu'un agent doit savoir sans ouvrir la doc
 
 - **Ré-installer la tâche listener exige l'élévation → `[INTERACTIVE-ONLY]`.** Ni un worker cron, ni
   un `[WAKE-CLAUDE]` ne peuvent le faire (on ne peut pas WAKE pour réparer le WAKE). C'est
-  l'utilisateur, ou le Claude interactif de la machine concernée.
-- **Un listener vivant pingue son heartbeat toutes les 5 min.** Seuil de mort côté coordinateur =
-  **2 h** de silence. Ne pas resserrer : la coordination flotte tourne sur des crons 2 h+, un seuil
-  plus court ne produirait que du bruit.
+- **Un listener vivant pingue son heartbeat toutes les 5 min.** Seuil de mort côté coordinateur = **2 h** de silence. Ne pas resserrer.
 - **Juger la vie d'un listener sur les heartbeats, pas sur le bloc status du dashboard.**
 
----
-
-**Architecture, durabilité #2431, liveness, installation élevée, détection fleet #2928 :**
-[`docs/harness/reference/wake-claude-listener.md`](../../docs/harness/reference/wake-claude-listener.md)
+Architecture, durabilité #2431, liveness, installation élevée, détection fleet #2928 : [wake-claude-listener.md](../../docs/harness/reference/wake-claude-listener.md)
