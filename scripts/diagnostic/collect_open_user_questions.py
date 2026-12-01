@@ -13,7 +13,7 @@ illisible — la sortie est alors étiquetée) :
 
   - **vue global** : pour chaque lane, la **dernière** entrée ASK-USER du
     dashboard global (une entrée plus ancienne de la même lane est remplacée
-    par la plus récente — la vue est repostée à chaque fin de session), avec
+    par la plus récente — la vue est repostée à chaque changement, #5051), avec
     ses questions parsées et leur âge tel que la lane le porte ;
   - **hors global** : les entrées qui posent une question au user sur un
     dashboard machine/workspace **sans** entrée ASK-USER global au moins aussi
