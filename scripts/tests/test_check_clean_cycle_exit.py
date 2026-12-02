@@ -380,6 +380,22 @@ class TestUpstreamRefresh(unittest.TestCase):
              "echec git (code 128, stderr non restitue)"),
             ("ssh: user@example.invalid:path?token=s3cret something odd",
              "echec git (code 128, stderr non restitue)"),
+            # HTTP status lines and the ssh key refusal, as git/curl/ssh print them
+            ("fatal: unable to access 'https://example.invalid/r.git/?t=s3cret': "
+             "The requested URL returned error: 403", "authentification refusee"),
+            ("fatal: unable to access 'https://example.invalid/r.git/?t=s3cret': "
+             "The requested URL returned error: 404", "depot introuvable"),
+            ("git@example.invalid: Permission denied (publickey).\n"
+             "fatal: Could not read from remote repository.", "authentification refusee"),
+            # third re-review of #5073: no cause guessed from a local or incidental match
+            ("error: cannot lock ref 'refs/remotes/origin/main': Unable to create "
+             "'C:/x/.git/refs/remotes/origin/main.lock': Permission denied s3cret.invalid",
+             "echec git (code 128, stderr non restitue)"),
+            ("fatal: unable to access 'https://example.invalid/404/s3cret/r.git/': "
+             "SSL certificate problem: unable to get local issuer certificate",
+             "echec git (code 128, stderr non restitue)"),
+            ("fatal: not a git repository (or any of the parent directories): .git",
+             "echec git (code 128, stderr non restitue)"),
         ]
         for message, label in cases:
             with self.subTest(message=message):

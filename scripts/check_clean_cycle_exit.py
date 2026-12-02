@@ -129,16 +129,20 @@ _REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 # l'URL du remote sous toutes ses formes (https avec userinfo ou `?token=`, scp-like
 # `user@host:chemin`, guillemets dans le secret), et aucun masquage par motif ne les couvre
 # toutes. Le motif d'echec n'est donc fait que de libelles fixes.
+# Chaque motif est un diagnostic que git (ou ssh/curl) n'emet que pour le REMOTE : un
+# `Permission denied` local (verrou de ref) ou un `404` dans un chemin d'URL ne doivent pas
+# nommer une cause fausse. Un doute rend le libelle generique, jamais une cause devinee.
 _FETCH_FAILURE_CLASSES = (
-    (re.compile(r"could not resolve host|name or service not known|getaddrinfo|"
-                r"nodename nor servname", re.I), "hote introuvable"),
-    (re.compile(r"connection refused|failed to connect|could not connect|connection timed out|"
-                r"network is unreachable|connection reset", re.I), "remote injoignable"),
-    (re.compile(r"authentication failed|permission denied|could not read (username|password)|"
-                r"terminal prompts disabled|\b40[13]\b", re.I), "authentification refusee"),
+    (re.compile(r"could not resolve host|could not resolve hostname|"
+                r"name or service not known|nodename nor servname", re.I), "hote introuvable"),
+    (re.compile(r"connection refused|failed to connect to|connection timed out|"
+                r"network is unreachable|connection reset by peer", re.I), "remote injoignable"),
+    (re.compile(r"authentication failed for|permission denied \(publickey|"
+                r"could not read (username|password) for|"
+                r"the requested url returned error: 40[13]\b", re.I), "authentification refusee"),
     (re.compile(r"couldn'?t find remote ref", re.I), "ref amont introuvable"),
     (re.compile(r"repository not found|does not appear to be a git repository|"
-                r"not a git repository|\b404\b", re.I), "depot introuvable"),
+                r"the requested url returned error: 404\b", re.I), "depot introuvable"),
 )
 
 
