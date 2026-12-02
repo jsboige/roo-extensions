@@ -123,17 +123,33 @@ def run_git(
 FETCH_TIMEOUT_S = 60
 
 
-_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]+")
 _REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
 
+# Classes d'echec du fetch, lues dans le stderr mais jamais recopiees : le stderr de git cite
+# l'URL du remote sous toutes ses formes (https avec userinfo ou `?token=`, scp-like
+# `user@host:chemin`, guillemets dans le secret), et aucun masquage par motif ne les couvre
+# toutes. Le motif d'echec n'est donc fait que de libelles fixes.
+_FETCH_FAILURE_CLASSES = (
+    (re.compile(r"could not resolve host|name or service not known|getaddrinfo|"
+                r"nodename nor servname", re.I), "hote introuvable"),
+    (re.compile(r"connection refused|failed to connect|could not connect|connection timed out|"
+                r"network is unreachable|connection reset", re.I), "remote injoignable"),
+    (re.compile(r"authentication failed|permission denied|could not read (username|password)|"
+                r"terminal prompts disabled|\b40[13]\b", re.I), "authentification refusee"),
+    (re.compile(r"couldn'?t find remote ref", re.I), "ref amont introuvable"),
+    (re.compile(r"repository not found|does not appear to be a git repository|"
+                r"not a git repository|\b404\b", re.I), "depot introuvable"),
+)
 
-def mask_urls(text: str) -> str:
-    """Remplace toute URL par `<url>` : identifiants, jetons en parametre et chemin compris.
 
-    Une URL de remote peut porter un secret (userinfo, `?token=`, mot de passe non echappe) ;
-    le motif d'echec n'en reemet aucune partie.
-    """
-    return _URL_RE.sub("<url>", text)
+def classify_fetch_failure(rc: int, err: str) -> str:
+    """Libelle fixe pour un fetch rate ; ne contient jamais de texte issu du stderr."""
+    if rc == 124 and err == "timeout":
+        return f"delai depasse ({FETCH_TIMEOUT_S} s)"
+    for pattern, label in _FETCH_FAILURE_CLASSES:
+        if pattern.search(err or ""):
+            return label
+    return f"echec git (code {rc}, stderr non restitue)"
 
 
 def refresh_upstream(toplevel: Path, branch: str) -> Tuple[str, Optional[str]]:
@@ -158,7 +174,7 @@ def refresh_upstream(toplevel: Path, branch: str) -> Tuple[str, Optional[str]]:
         timeout=FETCH_TIMEOUT_S,
     )
     if rc != 0:
-        reason = mask_urls((err.strip().splitlines() or ["echec sans message"])[-1])
+        reason = classify_fetch_failure(rc, err)
         # `branch.<b>.remote` peut etre une URL plutot qu'un nom : elle n'est pas reemise.
         label = remote if _REMOTE_NAME_RE.fullmatch(remote) else "<url>"
         return "failed", f"git fetch {label} : {reason}"

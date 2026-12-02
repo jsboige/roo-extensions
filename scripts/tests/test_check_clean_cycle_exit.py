@@ -345,31 +345,59 @@ class TestUpstreamRefresh(unittest.TestCase):
             self.assertEqual(len(sigs), 1)
             self.assertIn("WARN upstream_not_refreshed", render_human(state))
 
-    def test_fetch_failure_reason_redacts_credentials(self):
+    def _reason_for_fetch_error(self, rc: int, message: str):
+        """(reason, state) quand le fetch rend (rc, "", message) ; le reste de git est reel."""
         real_run_git = check_clean_cycle_exit.run_git
 
-        errors = [
-            "fatal: unable to access 'https://user:s3cret@example.invalid/r.git/'",
-            "fatal: unable to access 'https://example.invalid/r.git?access_token=s3cret'",
-            "fatal: unable to access 'https://user:p/s3cret@example.invalid/r.git/'",
-        ]
-        for message in errors:
-            def failing_fetch(args, cwd=None, _msg=message, **kwargs):
-                if args and args[0] == "fetch":
-                    return 128, "", _msg
-                return real_run_git(args, cwd=cwd, **kwargs)
+        def failing_fetch(args, cwd=None, **kwargs):
+            if args and args[0] == "fetch":
+                return rc, "", message
+            return real_run_git(args, cwd=cwd, **kwargs)
 
-            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
-                p = Path(tmp) / "redact"
-                p.mkdir()
-                init_repo(p, default_branch="main")
-                with mock.patch.object(check_clean_cycle_exit, "run_git", side_effect=failing_fetch):
-                    state = collect_state(p)
-                reason = [s for s in state["signals"]
-                          if s["kind"] == "upstream_not_refreshed"][0]["reason"]
-                self.assertNotIn("s3cret", reason)
-                self.assertIn("<url>", reason)
-                self.assertNotIn("s3cret", render_human(state))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "redact"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            with mock.patch.object(check_clean_cycle_exit, "run_git", side_effect=failing_fetch):
+                state = collect_state(p)
+        reason = [s for s in state["signals"]
+                  if s["kind"] == "upstream_not_refreshed"][0]["reason"]
+        return reason, state
+
+    def test_fetch_failure_reason_never_echoes_stderr(self):
+        """Re-review #5073 : un masquage par motif laisse passer les formes scp-like et les
+        guillemets ; le motif n'est fait que de libelles fixes, rien du stderr."""
+        cases = [
+            ("fatal: unable to access 'https://user:s3cret@example.invalid/r.git/': "
+             "Could not resolve host: example.invalid", "hote introuvable"),
+            ("fatal: unable to access 'https://example.invalid/r.git?access_token=s3cret': "
+             "Failed to connect to example.invalid port 443", "remote injoignable"),
+            ("fatal: Authentication failed for 'https://user:p/s3cret@example.invalid/r.git/'",
+             "authentification refusee"),
+            ("ERROR: Repository not found.\nfatal: Could not read from remote repository "
+             "git@example.invalid:org/r.git?token=s3cret", "depot introuvable"),
+            ("fatal: unable to access 'https://user:se\"cr\"et-s3cret@example.invalid/r.git/'",
+             "echec git (code 128, stderr non restitue)"),
+            ("ssh: user@example.invalid:path?token=s3cret something odd",
+             "echec git (code 128, stderr non restitue)"),
+        ]
+        for message, label in cases:
+            with self.subTest(message=message):
+                reason, state = self._reason_for_fetch_error(128, message)
+                self.assertEqual(reason, f"git fetch origin : {label}")
+                self.assertEqual(state["verdict"], VERDICTS_PASS)
+                for out in (reason, json.dumps(state), render_human(state)):
+                    self.assertNotIn("s3cret", out)
+                    self.assertNotIn("example.invalid", out)
+
+    def test_fetch_timeout_reaches_the_signal(self):
+        """Le delai depasse suit tout le chemin : signal, WARN, verdict sur la vue connue."""
+        reason, state = self._reason_for_fetch_error(124, "timeout")
+        self.assertEqual(
+            reason, f"git fetch origin : delai depasse ({check_clean_cycle_exit.FETCH_TIMEOUT_S} s)")
+        self.assertEqual(state["upstream_refresh"], "failed")
+        self.assertEqual(state["verdict"], VERDICTS_PASS)
+        self.assertIn("WARN upstream_not_refreshed", render_human(state))
 
     def test_remote_given_as_url_is_not_echoed(self):
         """`branch.<b>.remote` peut etre une URL : elle ne sort pas dans le motif."""

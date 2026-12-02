@@ -71,8 +71,12 @@ Un verdict unique parmi :
    - `--no-fetch` compare a la derniere vue connue (`upstream_refresh: skipped`).
    - Un fetch rate (remote injoignable, timeout) n'invente pas de verdict : signal
      `upstream_not_refreshed` + ligne `WARN` en mode humain, verdict calcule sur la
-     derniere vue connue. Toute URL du motif est remplacee par `<url>` (identifiants,
-     jetons en parametre, chemin), y compris un `branch.<b>.remote` donne sous forme d'URL.
+     derniere vue connue. Le motif n'est qu'un **libelle fixe** (`hote introuvable`,
+     `remote injoignable`, `authentification refusee`, `ref amont introuvable`,
+     `depot introuvable`, `delai depasse`, sinon `echec git (code N, stderr non restitue)`) :
+     rien du stderr de git n'est recopie, car il cite l'URL du remote sous des formes
+     (userinfo, `?token=`, scp-like `user@host:chemin`) qu'aucun masquage ne couvre toutes.
+     Un `branch.<b>.remote` donne sous forme d'URL est affiche `<url>`.
    - Champ JSON `upstream_refresh` : `fetched` / `local` (amont `.`) / `failed` / `skipped` / `n/a` (pas d'upstream).
 3. **N'expose pas le contenu.** Les chemins untracked sont listes par nom, leur contenu n'est jamais lu.
 
