@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import List
@@ -428,17 +429,20 @@ class TestUpstreamRefresh(unittest.TestCase):
             self.assertNotIn("s3cret", reason[1])
             self.assertTrue(reason[1].startswith("git fetch <url> : "), reason[1])
 
-    def test_fetch_timeout_is_reported(self):
+    def test_fetch_timeout_is_reported_within_the_bound(self):
+        # Un vrai git dont le petit-fils (l'alias lance un shell qui dort) survit au
+        # kill et garde les tubes ouverts, comme un helper de transport bloque.
+        # subprocess.run(timeout=1) relisait ces tubes sous Windows : 8 s au lieu de 1.
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "timeout"
             p.mkdir()
             init_repo(p, default_branch="main")
-            with mock.patch.object(
-                check_clean_cycle_exit.subprocess, "run",
-                side_effect=subprocess.TimeoutExpired(cmd="git", timeout=1),
-            ):
-                rc, out, err = check_clean_cycle_exit.run_git(["fetch"], cwd=p, timeout=1)
+            started = time.monotonic()
+            rc, out, err = check_clean_cycle_exit.run_git(
+                ["-c", "alias.hang=!sleep 8", "hang"], cwd=p, timeout=1)
+            elapsed = time.monotonic() - started
             self.assertEqual((rc, out, err), (124, "", "timeout"))
+            self.assertLess(elapsed, 5, f"borne de 1 s : retour en {elapsed:.1f} s")
 
 
 class TestAhead(unittest.TestCase):

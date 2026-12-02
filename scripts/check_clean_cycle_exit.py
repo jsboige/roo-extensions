@@ -7,7 +7,8 @@ Instance fondatrice : myia-po-2025:CoursIA-2 (clone 673 commits derriere origin/
 31 chemins non suivis, 2 submodules en drift sur SHA detache malgre un tree interne propre).
 
 Mission :
-  Inspecter l'etat Git d'un clone et de ses sous-modules SANS MUTER. Emettre un verdict
+  Inspecter l'etat Git d'un clone et de ses sous-modules sans toucher branche locale, index
+  ni worktree (seul effet : la ref de suivi amont, voir plus bas). Emettre un verdict
   unique parmi les codes suivants, et signaler tous les signaux concernes :
 
     PASS             : HEAD sur la branche par defaut, upstream OK, HEAD == upstream,
@@ -103,21 +104,29 @@ def run_git(
     """Execute git en capturant stdout/stderr. Ne mute jamais le worktree.
 
     `timeout` (secondes) borne les appels reseau ; un depassement rend (124, "", "timeout").
+
+    Pas de `subprocess.run(timeout=...)` : sous Windows, apres le kill, il relit les
+    tubes jusqu'a leur fermeture, et un petit-fils du transport qui survit a git les
+    tient ouverts -- la borne ne tient plus (1 s demandee, 12 s mesurees). Ici, apres le
+    kill on n'attend que la fin du processus git, jamais la fin des tubes.
     """
+    proc = subprocess.Popen(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        env=GIT_ENV,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     try:
-        proc = subprocess.run(
-            ["git", *args],
-            cwd=str(cwd) if cwd else None,
-            env=GIT_ENV,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-        )
+        stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
         return 124, "", "timeout"
-    return proc.returncode, proc.stdout, proc.stderr
+    return proc.returncode, stdout, stderr
 
 
 FETCH_TIMEOUT_S = 60
