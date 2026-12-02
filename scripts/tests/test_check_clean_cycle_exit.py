@@ -433,16 +433,18 @@ class TestUpstreamRefresh(unittest.TestCase):
         # Un vrai git dont le petit-fils (l'alias lance un shell qui dort) survit au
         # kill et garde les tubes ouverts, comme un helper de transport bloque.
         # subprocess.run(timeout=1) relisait ces tubes sous Windows : 8 s au lieu de 1.
-        with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "timeout"
-            p.mkdir()
-            init_repo(p, default_branch="main")
-            started = time.monotonic()
-            rc, out, err = check_clean_cycle_exit.run_git(
-                ["-c", "alias.hang=!sleep 8", "hang"], cwd=p, timeout=1)
-            elapsed = time.monotonic() - started
-            self.assertEqual((rc, out, err), (124, "", "timeout"))
-            self.assertLess(elapsed, 5, f"borne de 1 s : retour en {elapsed:.1f} s")
+        # Le petit-fils garde aussi comme CWD le dossier passe : sous Windows Server
+        # 2019, un dossier qui tient le CWD d'un process vivant ne se retire pas
+        # (WinError 145/32/5 a la sortie d'un `with TemporaryDirectory`, mesure web1).
+        # Le dossier passe n'est donc pas un dossier que le test supprime ; l'alias
+        # en `-c` n'a besoin d'aucun depot.
+        started = time.monotonic()
+        rc, out, err = check_clean_cycle_exit.run_git(
+            ["-c", "alias.hang=!sleep 8", "hang"],
+            cwd=Path(tempfile.gettempdir()), timeout=1)
+        elapsed = time.monotonic() - started
+        self.assertEqual((rc, out, err), (124, "", "timeout"))
+        self.assertLess(elapsed, 5, f"borne de 1 s : retour en {elapsed:.1f} s")
 
 
 class TestAhead(unittest.TestCase):
