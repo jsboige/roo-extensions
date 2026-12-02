@@ -14,10 +14,10 @@
 |--------|-------|
 | **Total models** | 9 (9 enabled, 0 disabled) |
 | **Top-level agents** | 44 |
-| **Inline agents** (conversation-scoped) | 15 |
+| **Inline agents** (conversation-scoped) | 18 |
 | **Memory-enabled agents** | 5 |
 | **MCP plugins** | 6 |
-| **Conversations** | 11 (group_chat, magentic, sequential) |
+| **Conversations** | 12 (group_chat, magentic, sequential) |
 
 ---
 
@@ -103,6 +103,9 @@
 | `pr-review-tier1` | `review-synthesizer` | `glm-5.3-flash` | Formats review findings into structured JSON. glm-5.3-flash since #1748 casting (json_output measured: flash is the only model qualified exact on the complexity answer; swift-1.5-27b-no-thinking carried the bare O(n^3) factual error) |
 | `pr-review-tier2` | `review-synthesizer-t2` | `glm-5.3` | Aggregates Tier 2 review findings into final structured verdict |
 | `pr-review-tier3` | `review-synthesizer-t3` | `glm-5.3` | Aggregates Tier 3 review findings from all specialists into final structured verdict |
+| `pool-verify` | `pool-reader` | `frognano-4b` | First reader of a source (mini producer): extracts what the task asks, verbatim from the SOURCE |
+| `pool-verify` | `pool-second-reader` | `frognano-4b` | Second reader (mini producer): re-reads the first reader's sheet against the SOURCE and returns its own |
+| `pool-verify` | `pool-verifier` | `swift-1.5-27b` | Verifier one tier above the producers: judges the readers' sheets against the SOURCE and returns the corrected sheet (vllm#663) |
 
 ## MCP Plugins
 
@@ -130,6 +133,7 @@
 | `pr-review-tier1` | sequential | fast-reviewer, review-synthesizer | 2 | Fast diff-only code review for trivial PRs (pointer bumps, typos, small fixes) |
 | `pr-review-tier2` | group_chat | integration-reviewer, context-explorer, review-synthesizer-t2 | 6 | Multi-perspective PR review with context exploration, integration tracing, and synthesis |
 | `pr-review-tier3` | group_chat | integration-reviewer, context-explorer, regression-hunter, security-executor, review-synthesizer-t3 | 8 | Comprehensive PR review with integration tracing, security analysis, regression hunting, and synthesis. For large/complex PRs. |
+| `pool-verify` | sequential | pool-reader, pool-second-reader, pool-verifier | 3 | Pool reading with verification (vllm#663): two mini producers read a source, then a larger model checks their sheets against the SOURCE and returns the corrected sheet. Prompt format: <task>...</task> + <source>...</source>. |
 
 ---
 
