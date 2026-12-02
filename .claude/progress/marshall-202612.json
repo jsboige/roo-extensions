@@ -1,0 +1,525 @@
+{
+  "chantier_id": "marshall-202612",
+  "epic_or_issue": "no tracking issue (user request 2026-12-01, plan file is the locus)",
+  "owner_machine": "myia-ai-01",
+  "created_at": "2026-12-01T13:00:00Z",
+  "updated_at": "2026-12-01T16:20:00Z",
+  "completed_at": null,
+  "config": {
+    "resume": true,
+    "parallel": 9,
+    "quality_target": "43 of the 86 issues open at 2026-12-01T12:40Z closed with Evidence, re-read CLOSED >= 5 min after",
+    "max_iterations": null
+  },
+  "baseline": {
+    "open_at": "2026-12-01T12:40:00Z",
+    "total": 86,
+    "rx": 78,
+    "ms": 8,
+    "target_closed": 43,
+    "checkpoint_2026_12_08": 22,
+    "closed_count": 7,
+    "closed_outside_items": [
+      "ms#526",
+      "rx#3293",
+      "rx#2307",
+      "rx#622"
+    ]
+  },
+  "items": {
+    "rx#3647": {
+      "status": "completed",
+      "title": "[A] 11/11 critères tenus ; AC10 transféré (claudish#445). Fermer avec bloc Evidence, relire +5 min (bot checklist).",
+      "path": "https://github.com/jsboige/roo-extensions/issues/3647",
+      "started_at": "2026-12-01T16:02:39Z",
+      "completed_at": "2026-12-01T16:02:39Z",
+      "metric_before": null,
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed with Evidence (11/11 AC; AC10 transferred to claudish#445); re-read CLOSED"
+    },
+    "rx#4221": {
+      "status": "pending",
+      "title": "[A] Critères d'acceptation tenus (0 collision en écriture sur web1 depuis). Fermer avec Evidence (PR livrées citées dans le fil).",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4221",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#3111": {
+      "status": "completed",
+      "title": "[A] PR #5031 MERGED (main 1ae19ca320, \"close phase 3\"), claim levé. Fermer avec Evidence (#4876, ms#1877, ms#1886, #5031).",
+      "path": "https://github.com/jsboige/roo-extensions/issues/3111",
+      "started_at": "2026-12-01T16:02:43Z",
+      "completed_at": "2026-12-01T16:02:43Z",
+      "metric_before": null,
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed with Evidence (phase 3 via PR #5031); re-read CLOSED"
+    },
+    "rx#1171": {
+      "status": "pending",
+      "title": "[B] po-2026 poste la ligne datée du premier redémarrage réel (LastBootUpTime, ouverture de session, lancement Docker) ; fermer. Libère rx#1297.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/1171",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
+    },
+    "rx#4148": {
+      "status": "pending",
+      "title": "[B] po-2026 confirme Zoo désactivé + compte stable d'outils sur son siège ; puis fermer. Vérifier dans le corps quelle case reste.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4148",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
+    },
+    "rx#4523": {
+      "status": "pending",
+      "title": "[B] po-2026 confirme ROO_FLEET_ROSTER 9 = 9 sur son siège ; fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4523",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
+    },
+    "rx#1666": {
+      "status": "pending",
+      "title": "[B] Tableau des 57 branches posté (30/11 12:21Z). Une décision par branche (récupérer / livré ailleurs / garder) par coord + propriétaire, puis ",
+      "path": "https://github.com/jsboige/roo-extensions/issues/1666",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#2766": {
+      "status": "pending",
+      "title": "[B] Point 7 : rx#5055 (runbook pre-flight, OPEN) à fusionner par une autre lane ; relire les lignes de matrice restantes ; fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/2766",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : any lane (revue) + ai-01"
+    },
+    "rx#2767": {
+      "status": "pending",
+      "title": "[B] Points 3 et 4 tranchés/faits (30/11), claim levé. Reste lignes po-2028 (témoin R0) et web1/web2 à confirmer, sinon fermer avec Evidence.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/2767",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#3833": {
+      "status": "pending",
+      "title": "[B] Éditeur (publisher) à exécuter sur les 2 sièges restants, puis rafraîchir le bloc d'état et fermer. Noms des 2 sièges à relire dans le corps",
+      "path": "https://github.com/jsboige/roo-extensions/issues/3833",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : seats nommés dans le corps"
+    },
+    "rx#3893": {
+      "status": "pending",
+      "title": "[B] Partie B : une ligne de résultat de la lane qdrant manque ; la demander (dashboard global + crossPost) puis fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/3893",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-ai-01:qdrant"
+    },
+    "rx#4131": {
+      "status": "pending",
+      "title": "[B] Re-mesure le 02/12 ~07:23Z (fenêtre double-écrit) ; si tenue, fermer. Sinon correctif writer embedding_watchdog côté propriétaire qdrant.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4131",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#4736": {
+      "status": "pending",
+      "title": "[B] Web1 : trancher la réserve #4938 (block-placeholder.js) + ligne d'attestation de l'écrivain (pas de recréation). Coord ferme ensuite.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4736",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-web1:roo-extensions"
+    },
+    "rx#4815": {
+      "status": "pending",
+      "title": "[B] Cellules de preuve manquantes pour po-2023, po-2024, po-2025, po-2027 (appel de preuve par siège) ; puis fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4815",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : po-2023/2024/2025/2027"
+    },
+    "rx#4832": {
+      "status": "pending",
+      "title": "[B] Trois empreintes des presets `nb-coder-*` côté schedulé (po-2028) ; puis fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4832",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2028:roo-extensions"
+    },
+    "rx#4847": {
+      "status": "pending",
+      "title": "[B] Point 1 fait (Copilot-Dispatcher suspendu). Point 2 : chaîne run→PR Vibe sur po-2025 ; puis fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4847",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2025:roo-extensions"
+    },
+    "rx#4850": {
+      "status": "pending",
+      "title": "[B] Critère 2 non tenu sur ai-01 (6 passes vs 4 sur po-2024) ; coord a répondu (c). Relire (c), exécuter le geste manquant, fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4850",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#4872": {
+      "status": "pending",
+      "title": "[B] Correctif ms#2027 déployé 30/11 13:01Z ; fenêtre 24 h (tronqué 1 sur 2). Re-mesurer après 01/12 13:00Z ; fermer ou rouvrir un grain.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4872",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01:vllm"
+    },
+    "rx#4884": {
+      "status": "pending",
+      "title": "[B] PR #5034 MERGED. Relevé hebdo du critère 3 réécrit (semaine du 07/12), puis fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4884",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#4886": {
+      "status": "pending",
+      "title": "[B] Grain 5 en PR ms#2045 (OPEN) : revue par une autre lane, fusion, bump du pointeur ; vérifier si dernier grain du plan ; fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4886",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord (revue+fusion)"
+    },
+    "rx#4898": {
+      "status": "pending",
+      "title": "[B] P1+P2 vérifiés 01/12 (po-2027). P3 côté ai-01:Maintenance (nettoyage) ; puis fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4898",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01:Maintenance"
+    },
+    "rx#4946": {
+      "status": "pending",
+      "title": "[B] Fusionner rx#5023 (OPEN) ; relever la mesure 24 h (fenêtre terminée 30/11 23:57Z) ; fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4946",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : reviewer + po-2025"
+    },
+    "rx#4981": {
+      "status": "pending",
+      "title": "[B] PR #5044 MERGED (main 52243adb3f). Vérifier que le constat 1 (rx#5028) est clos, puis fermer avec Evidence.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4981",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#5043": {
+      "status": "completed",
+      "title": "[B] ms#2037 MERGED : bump du pointeur mcps/internal côté parent (PR + fusion), publication du build, fermer. Le dernier bump main (5912667da6, #",
+      "path": "https://github.com/jsboige/roo-extensions/issues/5043",
+      "started_at": "2026-12-01T16:02:47Z",
+      "completed_at": "2026-12-01T16:02:47Z",
+      "metric_before": null,
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed with Evidence (ms#2037 merged+bumped c86080ce, measured on the live store); re-read CLOSED"
+    },
+    "rx#2450": {
+      "status": "pending",
+      "title": "[B] Run Backup-Ubuntu-WSL 01/12 OK (852,8 Go, rotation). Trancher la marge d'espace F: (projection sous-estimée, méta-analyste 04:10Z) ; fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/2450",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01:Maintenance"
+    },
+    "rx#4816": {
+      "status": "pending",
+      "title": "[B] 3 branches de secours livrées et supprimées avec preuve. Relire le corps : critères 1-3 (condensation différentielle) cochés ? Sinon [RESULT",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4816",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2024:roo-extensions"
+    },
+    "rx#5000": {
+      "status": "pending",
+      "title": "[B] PR ms#2030 (OPEN au 30/11, état NON re-vérifié) : revue par une autre lane, fusion, bump du pointeur, fermer.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/5000",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord + reviewer"
+    },
+    "rx#4781": {
+      "status": "pending",
+      "title": "[B] po-2028:claudish a répondu (b) : sous-module en retard sur po-2028, un bump ne suffit pas. Coord décide : bump + relance depuis le checkout,",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4781",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#4740": {
+      "status": "pending",
+      "title": "[B] Volet code mergé 23/11 ; case 3 lue sur la capture hub 30/11. Cocher la case 3, vérifier qu'il n'y a pas de 4e case, fermer avec Evidence.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4740",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#3544": {
+      "status": "pending",
+      "title": "[B] 8/8 aligned (30/11). Matrice fichier entier : po-2027 et web2 faites ; reste les sièges manquants (noms dans le corps : po-2023/2024/2025/20",
+      "path": "https://github.com/jsboige/roo-extensions/issues/3544",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : each seat (DryRun Deploy-GlobalConfig)"
+    },
+    "rx#2404": {
+      "status": "pending",
+      "title": "[B] Session dédiée 03/12 (ai-01) : tir local de l'auditeur + rappel sur échantillon audité deux fois ; réécrire le corps (\"tâches de fond\") ; fe",
+      "path": "https://github.com/jsboige/roo-extensions/issues/2404",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "ms#92": {
+      "status": "pending",
+      "title": "[B] 8 sièges mesurés au discriminant `user` ; reste refresh de po-2026 (dernier volet 04/10) + [RESULT] avec compte E41 ; fermer.",
+      "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/92",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
+    },
+    "ms#1974": {
+      "status": "pending",
+      "title": "[B] Point 1 livré (ms#2039 MERGED). Direction 2 \"not implemented for now\" : fermer avec Evidence + condition de réouverture.",
+      "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/1974",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "ms#1957": {
+      "status": "pending",
+      "title": "[B] Point 1 en PR ms#2044 (OPEN) : revue, fusion, bump du pointeur ; relire les points restants dans le corps.",
+      "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/1957",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord + reviewer"
+    },
+    "rx#5019": {
+      "status": "pending",
+      "title": "[C] #5021 (verrou mono-observateur) MERGED. Suite claimée ai-01 : sonnerie muettée sur source dégradée (rend 1) + 4 réserves de revue.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/5019",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#5015": {
+      "status": "pending",
+      "title": "[C] (a) appliqué sur ai-01. Reste (c) étroit : alerte quand la condensation du tableau `global` échoue (petite PR organe) + correction du corps.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/5015",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : any roo-extensions lane"
+    },
+    "rx#5041": {
+      "status": "pending",
+      "title": "[C] Passer l'auteur dans `publish_ring` (petit grain organe, PR + test). Vérifier si déjà livré par ms#2037/#5053.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/5041",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : any roo-extensions lane"
+    },
+    "rx#5059": {
+      "status": "pending",
+      "title": "[C] vLLM Exited (127) après Backup-Ubuntu-WSL. Relancer le conteneur (ai-01:vllm) ; correctif durable (script de sauvegarde relance vLLM ou watc",
+      "path": "https://github.com/jsboige/roo-extensions/issues/5059",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01:vllm + ai-01:Maintenance"
+    },
+    "ms#201": {
+      "status": "pending",
+      "title": "[C] Point 1 : tests de comportement du task-indexer (grain isolé, aucune lane claimante). Puis décision RX189 (user) pour la suite.",
+      "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/201",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : any ms lane"
+    },
+    "ms#1927": {
+      "status": "pending",
+      "title": "[C] Étape 1 : PR attendue 03/12 (claim posé). Relire le claim avant tout geste.",
+      "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/1927",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : claimant"
+    },
+    "rx#4085": {
+      "status": "pending",
+      "title": "[C] Bug `ok:true` à corriger (petite PR) ; A3 relevé hebdo ; items B/D à relire dans le corps pour décider fermeture.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4085",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : any roo-extensions lane"
+    },
+    "rx#4149": {
+      "status": "pending",
+      "title": "[C] PR `deploy-claude-mcp-settings.ps1` (clés collisionnant à la casse) sur ai-01 ; puis déploiement F1. Vérifier si une PR existe déjà (anti-do",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4149",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : ai-01 coord"
+    },
+    "rx#4434": {
+      "status": "pending",
+      "title": "[C] G9 (b)+(d) claimés po-2024 : laisser livrer, revue, fusion ; fermer si dernier item.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4434",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": " ; lane suggérée : myia-po-2024:roo-extensions"
+    },
+    "rx#1357": {
+      "status": "pending",
+      "title": "[C] Critère 2 : outil lent sans effet de bord existe (swift-delegator 112,5 s, mesuré 30/11). Faire passer le gabarit proxy à 5 min sur cette ch",
+      "path": "https://github.com/jsboige/roo-extensions/issues/1357",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": "marge (C effort M) ; lane suggérée : any roo-extensions lane"
+    },
+    "rx#4596": {
+      "status": "pending",
+      "title": "[C] Mesure web1 faite ; coord décide (a)/(b) du correctif de démarrage sur ai-01, PR, déployer, mesurer. Débloque rx#3230.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/4596",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": "marge (C effort M) ; lane suggérée : ai-01 coord + ai-01:Maintenance"
+    },
+    "rx#2368": {
+      "status": "pending",
+      "title": "[C] Couche globale livrée (rx#5040) ; couche dépôt via rx#5060 (OPEN, po-2024). Critère de fermeture : point 3 tenu sur po-2025, po-2026, po-202",
+      "path": "https://github.com/jsboige/roo-extensions/issues/2368",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": "marge (C effort M) ; lane suggérée : po-2027/po-2025/po-2026 + ai-01"
+    },
+    "rx#3401": {
+      "status": "pending",
+      "title": "[C] Cellule web1 de l'option B (57 presets → aliases de rôle) ; ai-01 migre ses 2 entrées qwen3.6 ; puis étape 5 (template) et fermeture.",
+      "path": "https://github.com/jsboige/roo-extensions/issues/3401",
+      "started_at": null,
+      "completed_at": null,
+      "metric_before": null,
+      "metric_after": null,
+      "notes": "marge (C effort M) ; lane suggérée : myia-web1 + ai-01"
+    }
+  },
+  "statistics": {
+    "total": 47,
+    "completed": 3,
+    "in_progress": 0,
+    "pending": 44,
+    "failed": 0,
+    "skipped": 0
+  },
+  "checkpoints": [
+    {
+      "timestamp": "2026-12-01T13:00:00Z",
+      "item_id": "*",
+      "action": "started",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "plan opened; 47 items = 3 A + 31 B + 9 C(S) + 4 C(M) margin"
+    },
+    {
+      "timestamp": "2026-12-01T16:20:00Z",
+      "item_id": "*",
+      "action": "recount",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "cycle 15:53Z recount: 7/43 closed from the 86 base set (4 user-approved 13:2xZ outside items + rx#3647, rx#3111, rx#5043), all re-read CLOSED >= 5 min"
+    }
+  ]
+}
