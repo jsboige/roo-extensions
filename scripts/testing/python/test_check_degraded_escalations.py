@@ -1065,14 +1065,14 @@ environnement degrade : jupyter-papermill muet depuis le preflight
                              "--env-file", ""])
         return code, calls, err.getvalue()
 
-    def ring_main_with_seen(self, seen_file_text):
+    def ring_main_with_seen(self, seen_file_text, declaration="[DEGRADED] mcp muet"):
         """`main() --ring` avec, en PLUS du fichier d'escalade, le contenu
         `seen_file_text` (sonneries deja vues) dans un deuxieme fichier ;
         rend (code, appels transport, stderr)."""
         escalade = self.dashboard("ring-escalade.md",
-                                  """### [2026-11-03T00:00:00.000Z] a|ws
+                                  f"""### [2026-11-03T00:00:00.000Z] a|ws
 
-[DEGRADED] mcp muet
+{declaration}
 """)
         seen_file = self.dashboard("ring-seen.md", seen_file_text)
         calls = []
@@ -1180,6 +1180,68 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         code, calls, err = self.ring_main_with_seen("")
         self.assertEqual(code, 2)
         self.assertEqual([c["action"] for c in calls], ["append"])
+
+    HOST_DEFECT = ("[DEGRADED] Isolation sous-agent : deux creations de "
+                   "worktree refusees par le harnais au motif que Git "
+                   "resoudrait hors isolation")
+
+    def test_main_ring_is_muted_by_a_summary_read_in_mirror_format(self):
+        # #5041 : un lot sans panne reparable sonne une fois par tranche. Le
+        # resume deja lu arrive du miroir, `[msg: ...]` et `[tags: ...]` EN
+        # TETE du corps : il est reconnu a son en-tete, rien n'est poste.
+        seen = """### [2026-11-03T08:00:00.000Z] x|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] aucune panne reparable en retard ; 1 escalade(s) rangee(s) a part (1 defaut connu de l'hote : #3345 x1, 0 panne du lecteur).
+Liste complete, extrait par extrait : la sortie de l'organe (pas ce message).
+"""
+        code, calls, err = self.ring_main_with_seen(
+            seen, declaration=self.HOST_DEFECT)
+        self.assertEqual(code, 2)
+        self.assertEqual(calls, [], err)
+        self.assertIn("deja sonnee", err)
+
+    def test_main_ring_fires_after_a_legacy_mixed_ring_rang_the_set_aside_lane(self):
+        # Transition : une sonnerie d'AVANT #5041 nommait le range a part
+        # sous un en-tete de section. Ces lanes ne comptent pas comme sonnees
+        # -- une panne reparable qui survient ensuite sur l'une d'elles sonne.
+        seen = """### [2026-11-03T08:00:00.000Z] x|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement degrade non reparee(s) dans les delais, sur 1 lane(s) ; 1 autre(s) rangee(s) a part : defaut connu de l'hote, qu'aucune lane ne peut reparer.
+- c|ws — degrade depuis 2026-11-03T00:00:00Z, echeance 2026-11-03T08:00:00Z depassee : autre panne
+Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare repare) :
+- a|ws — degrade depuis 2026-11-02T22:00:00Z, echeance 2026-11-03T06:00:00Z depassee : [#3345] Isolation sous-agent
+"""
+        code, calls, err = self.ring_main_with_seen(seen)
+        self.assertEqual(code, 2)
+        self.assertEqual([c["action"] for c in calls], ["append"], err)
+        self.assertIn("postee sur le dashboard global", err)
+
+    def test_main_ring_posts_the_summary_when_a_set_aside_lane_was_rung_for_a_repair(self):
+        # Revue ai-01 du 02/12 sur #5069 : la lane a|ws a ete sonnee plus tot
+        # dans la tranche pour une panne reparable (depuis reparee) ; il lui
+        # reste un defaut connu de l'hote, et AUCUN resume n'a ete poste. Le
+        # filtre par lane eteignait ce resume : il part.
+        seen = """### [2026-11-03T08:00:00.000Z] a|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement degrade non reparee(s) dans les delais, sur 1 lane(s).
+- a|ws — degrade depuis 2026-11-02T22:00:00Z, echeance 2026-11-03T06:00:00Z depassee : autre panne
+"""
+        code, calls, err = self.ring_main_with_seen(
+            seen, declaration=self.HOST_DEFECT)
+        self.assertEqual(code, 2)
+        self.assertEqual([c["action"] for c in calls], ["append"], err)
+        self.assertIn("postee sur le dashboard global", err)
+        # C'est bien le resume qui part : il ne nomme aucune escalade rangee
+        # a part.
+        self.assertTrue(calls[0]["content"].startswith(cde.RING_APART_HEADLINE),
+                        calls[0]["content"])
+        self.assertNotIn("a|ws", calls[0]["content"])
 
     def test_deduplicated_ring_counts_as_delivered(self):
         # Un second siege sonne le meme lot le meme jour : le serveur rend
@@ -3487,9 +3549,9 @@ class ReaderDefectSetAside(unittest.TestCase):
     def test_ring_names_the_remedy_and_keeps_items_visible(self):
         ring = cde.build_ring_content(self.items)
         self.assertIn("1 rangee(s) a part : panne du lecteur", ring)
-        self.assertIn("Rangees a part -- panne du lecteur", ring)
         self.assertIn("--env-file", ring)  # le remede est nomme
-        self.assertIn("[lecteur] Instrument check-degraded-escalations", ring)
+        self.assertNotIn("[lecteur] Instrument check-degraded-escalations", ring)
+        self.assertNotIn("myia-j|ws", ring)
         self.assertIn("Pile vLLM", ring)  # la dette de service reste visible
         self.assertFalse(cde.DECLARATION_TOKEN_RE.search(ring), ring)
 
@@ -3557,6 +3619,11 @@ class ReaderDefectSetAside(unittest.TestCase):
                 "dont 1 sur defaut connu de l'hote"))
         ring = cde.build_ring_content([both, self.by_lane["myia-k|ws"]])
         self.assertNotIn("[lecteur]", ring)  # jamais double-rangi
+        # #5041 : le defaut d'hote (famille la plus forte) est un compte par
+        # classe, sans ligne ni extrait ; la panne reparable garde sa ligne.
+        self.assertIn("(#3345 x1)", ring)
+        self.assertNotIn("myia-j|ws", ring)
+        self.assertIn("- myia-k|ws — degrade depuis", ring)
 
 
 if __name__ == "__main__":
