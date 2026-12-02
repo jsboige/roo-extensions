@@ -58,6 +58,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def parse_queue(text):
@@ -949,6 +950,54 @@ def payload_paths(g):
     return out
 
 
+DISPATCH_WINDOW_HOURS = 24
+PAYLOAD_PREFIX = "vibe-feeder-payload-"
+
+
+def dispatched_paths(queue, payload_dir=None, now=None, hours=DISPATCH_WINDOW_HOURS):
+    """Targets of grains the feeder dispatched recently and that left the queue.
+
+    The feeder pops a grain from the queue when it dispatches it and writes its
+    payload to %TEMP%/vibe-feeder-payload-<id>.json. From then until the relay
+    opens a PR, the grain's files are in no conflict set: not in the queue (so
+    keepable() never sees them), not in an open PR, not claimed. A refresh in
+    that window re-planned them, and Vibe worked the same notebook twice
+    (30/11: g39/g41/g42 live while the queue was rebuilt). The payload file is
+    the one trace of the dispatch on this seat; its mtime is the dispatch time.
+
+    Grains still in the queue are skipped: they are re-planned normally, and a
+    grain re-queued after a failed run must not reserve its own files.
+    Returns (paths, ids).
+    """
+    payload_dir = payload_dir or tempfile.gettempdir()
+    now = time.time() if now is None else now
+    queued = {g.get("id") for g in queue.get("grains") or []}
+    paths, ids = set(), []
+    try:
+        names = os.listdir(payload_dir)
+    except OSError:
+        return paths, ids
+    for name in sorted(names):
+        if not (name.startswith(PAYLOAD_PREFIX) and name.endswith(".json")):
+            continue
+        gid = name[len(PAYLOAD_PREFIX):-len(".json")]
+        if gid in queued:
+            continue
+        full = os.path.join(payload_dir, name)
+        try:
+            if now - os.path.getmtime(full) > hours * 3600:
+                continue
+            with io.open(full, encoding="utf-8-sig") as fh:
+                content = json.load(fh).get("content") or ""
+        except (OSError, ValueError, AttributeError):
+            continue
+        found = payload_paths({"payload": content})
+        if found:
+            paths |= found
+            ids.append(gid)
+    return paths, ids
+
+
 def recovery_reservations(queue):
     """Build a conservative manifest; never infer that a backup grain is free."""
     grains = queue.get("grains")
@@ -1166,6 +1215,11 @@ def main():
     kept_paths = set()
     for g in keep:
         kept_paths |= payload_paths(g)
+    sent_paths, sent_ids = dispatched_paths(old)
+    if sent_ids:
+        print("dispatches < %dh hors file: %d fichier(s) reserves (%s)"
+              % (DISPATCH_WINDOW_HOURS, len(sent_paths), ", ".join(sent_ids)))
+    kept_paths |= sent_paths
 
     grains = list(keep)
     reserved_ids = {g.get("id") for g in old.get("grains", []) if g.get("id")}
