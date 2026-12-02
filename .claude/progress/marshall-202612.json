@@ -3,7 +3,7 @@
   "epic_or_issue": "no tracking issue (user request 2026-12-01, plan file is the locus)",
   "owner_machine": "myia-ai-01",
   "created_at": "2026-12-01T13:00:00Z",
-  "updated_at": "2026-12-01T16:20:00Z",
+  "updated_at": "2026-12-02T09:40:00Z",
   "completed_at": null,
   "config": {
     "resume": true,
@@ -18,12 +18,13 @@
     "ms": 8,
     "target_closed": 43,
     "checkpoint_2026_12_08": 22,
-    "closed_count": 7,
+    "closed_count": 11,
     "closed_outside_items": [
       "ms#526",
       "rx#3293",
       "rx#2307",
-      "rx#622"
+      "rx#622",
+      "rx#5051"
     ]
   },
   "items": {
@@ -348,14 +349,14 @@
       "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
     },
     "ms#1974": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] Point 1 livré (ms#2039 MERGED). Direction 2 \"not implemented for now\" : fermer avec Evidence + condition de réouverture.",
       "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/1974",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-02T00:04:03Z",
+      "completed_at": "2026-12-02T00:04:03Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed by coordinator with Evidence (ms#2008 merged 2026-11-29); re-read CLOSED"
     },
     "ms#1957": {
       "status": "pending",
@@ -368,14 +369,14 @@
       "notes": " ; lane suggérée : ai-01 coord + reviewer"
     },
     "rx#5019": {
-      "status": "pending",
+      "status": "completed",
       "title": "[C] #5021 (verrou mono-observateur) MERGED. Suite claimée ai-01 : sonnerie muettée sur source dégradée (rend 1) + 4 réserves de revue.",
       "path": "https://github.com/jsboige/roo-extensions/issues/5019",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-02T04:44:43Z",
+      "completed_at": "2026-12-02T04:44:43Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord ; closed by myia-web1 with Evidence (single-observer lock of the escalation organ delivered); re-read CLOSED"
     },
     "rx#5015": {
       "status": "pending",
@@ -408,14 +409,14 @@
       "notes": " ; lane suggérée : ai-01:vllm + ai-01:Maintenance"
     },
     "ms#201": {
-      "status": "pending",
+      "status": "completed",
       "title": "[C] Point 1 : tests de comportement du task-indexer (grain isolé, aucune lane claimante). Puis décision RX189 (user) pour la suite.",
       "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/201",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-02T09:28:42Z",
+      "completed_at": "2026-12-02T09:28:42Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : any ms lane"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : any ms lane ; closed with Evidence: ms#2052 merged 2026-12-02T09:20:34Z (9e82dcdd, 8/8 facade mutants red), user confirmation RX189; re-read CLOSED >= 5 min"
     },
     "ms#1927": {
       "status": "pending",
@@ -500,9 +501,9 @@
   },
   "statistics": {
     "total": 47,
-    "completed": 3,
+    "completed": 6,
     "in_progress": 0,
-    "pending": 44,
+    "pending": 41,
     "failed": 0,
     "skipped": 0
   },
@@ -520,6 +521,13 @@
       "action": "recount",
       "actor": "myia-ai-01:roo-extensions",
       "note": "cycle 15:53Z recount: 7/43 closed from the 86 base set (4 user-approved 13:2xZ outside items + rx#3647, rx#3111, rx#5043), all re-read CLOSED >= 5 min"
+    },
+    {
+      "timestamp": "2026-12-02T09:40:00Z",
+      "item_id": "*",
+      "action": "recount",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "cycle 09:2xZ (07:53Z cycle missed: ai-01 crash, boot 08:31Z) recount: 11/43 closed from the 86 base set (78 rx = 8 closed + 70 open; 8 ms = 3 closed + 5 open). New since 16:20Z: rx#5019, ms#1974, ms#201 (items) and rx#5051 (outside items, closed by rx#5064). All re-read CLOSED >= 5 min."
     }
   ]
 }
