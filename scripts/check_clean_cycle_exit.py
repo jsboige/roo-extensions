@@ -123,12 +123,25 @@ def run_git(
 FETCH_TIMEOUT_S = 60
 
 
+_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"]+")
+_REMOTE_NAME_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def mask_urls(text: str) -> str:
+    """Remplace toute URL par `<url>` : identifiants, jetons en parametre et chemin compris.
+
+    Une URL de remote peut porter un secret (userinfo, `?token=`, mot de passe non echappe) ;
+    le motif d'echec n'en reemet aucune partie.
+    """
+    return _URL_RE.sub("<url>", text)
+
+
 def refresh_upstream(toplevel: Path, branch: str) -> Tuple[str, Optional[str]]:
     """Rafraichit la ref de suivi distante de `branch` (git fetch <remote> <merge-ref>).
 
-    Seul effet de bord du script : la ref remote-tracking. Jamais la branche locale,
-    l'index ni le worktree. Rend (etat, raison) ; etat parmi
-    fetched / local / failed.
+    Seul effet de bord du script : la ref remote-tracking. Ni FETCH_HEAD (`--no-write-fetch-head`),
+    ni tags (`--no-tags`), ni sous-modules (`--no-recurse-submodules`) ; jamais la branche
+    locale, l'index ni le worktree. Rend (etat, raison) ; etat parmi fetched / local / failed.
     """
     rc_r, remote_out, _ = run_git(["config", "--get", f"branch.{branch}.remote"], cwd=toplevel)
     rc_m, merge_out, _ = run_git(["config", "--get", f"branch.{branch}.merge"], cwd=toplevel)
@@ -139,15 +152,16 @@ def refresh_upstream(toplevel: Path, branch: str) -> Tuple[str, Optional[str]]:
     if remote == ".":
         return "local", None
     rc, _, err = run_git(
-        ["fetch", "--quiet", "--no-recurse-submodules", remote, merge_ref],
+        ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules",
+         remote, merge_ref],
         cwd=toplevel,
         timeout=FETCH_TIMEOUT_S,
     )
     if rc != 0:
-        reason = (err.strip().splitlines() or ["echec sans message"])[-1]
-        # Une URL de remote peut porter des identifiants : ne jamais les reemettre.
-        reason = re.sub(r"://[^/@\s]+@", "://***@", reason)
-        return "failed", f"git fetch {remote} : {reason}"
+        reason = mask_urls((err.strip().splitlines() or ["echec sans message"])[-1])
+        # `branch.<b>.remote` peut etre une URL plutot qu'un nom : elle n'est pas reemise.
+        label = remote if _REMOTE_NAME_RE.fullmatch(remote) else "<url>"
+        return "failed", f"git fetch {label} : {reason}"
     return "fetched", None
 
 

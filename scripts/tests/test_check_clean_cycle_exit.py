@@ -306,6 +306,9 @@ class TestUpstreamRefresh(unittest.TestCase):
             p.mkdir()
             init_repo(p, default_branch="main")
             push_upstream_commit(p)
+            work = sibling(p, ".work")
+            git(["tag", "v-upstream"], cwd=work)
+            git(["push", "origin", "v-upstream"], cwd=work)
             # Aucun fetch manuel : l'organe doit le faire lui-meme.
             state = collect_state(p)
             self.assertEqual(state["verdict"], VERDICT_BEHIND, msg=json.dumps(state, indent=2))
@@ -313,6 +316,9 @@ class TestUpstreamRefresh(unittest.TestCase):
             self.assertEqual(state["upstream_refresh"], "fetched")
             # La branche locale n'a pas bouge.
             self.assertEqual(git(["rev-list", "--count", "HEAD"], cwd=p).stdout.strip(), "1")
+            # Seule la ref de suivi a bouge : ni FETCH_HEAD, ni tag suivi.
+            self.assertFalse((p / ".git" / "FETCH_HEAD").exists())
+            self.assertEqual(git(["tag", "-l"], cwd=p).stdout.strip(), "")
 
     def test_no_fetch_keeps_last_known_view(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -342,20 +348,41 @@ class TestUpstreamRefresh(unittest.TestCase):
     def test_fetch_failure_reason_redacts_credentials(self):
         real_run_git = check_clean_cycle_exit.run_git
 
-        def failing_fetch(args, cwd=None, **kwargs):
-            if args and args[0] == "fetch":
-                return 128, "", "fatal: unable to access 'https://user:s3cret@example.invalid/r.git/'"
-            return real_run_git(args, cwd=cwd, **kwargs)
+        errors = [
+            "fatal: unable to access 'https://user:s3cret@example.invalid/r.git/'",
+            "fatal: unable to access 'https://example.invalid/r.git?access_token=s3cret'",
+            "fatal: unable to access 'https://user:p/s3cret@example.invalid/r.git/'",
+        ]
+        for message in errors:
+            def failing_fetch(args, cwd=None, _msg=message, **kwargs):
+                if args and args[0] == "fetch":
+                    return 128, "", _msg
+                return real_run_git(args, cwd=cwd, **kwargs)
 
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as tmp:
+                p = Path(tmp) / "redact"
+                p.mkdir()
+                init_repo(p, default_branch="main")
+                with mock.patch.object(check_clean_cycle_exit, "run_git", side_effect=failing_fetch):
+                    state = collect_state(p)
+                reason = [s for s in state["signals"]
+                          if s["kind"] == "upstream_not_refreshed"][0]["reason"]
+                self.assertNotIn("s3cret", reason)
+                self.assertIn("<url>", reason)
+                self.assertNotIn("s3cret", render_human(state))
+
+    def test_remote_given_as_url_is_not_echoed(self):
+        """`branch.<b>.remote` peut etre une URL : elle ne sort pas dans le motif."""
         with tempfile.TemporaryDirectory() as tmp:
-            p = Path(tmp) / "redact"
+            p = Path(tmp) / "urlremote"
             p.mkdir()
             init_repo(p, default_branch="main")
-            with mock.patch.object(check_clean_cycle_exit, "run_git", side_effect=failing_fetch):
-                state = collect_state(p)
-            reason = [s for s in state["signals"] if s["kind"] == "upstream_not_refreshed"][0]["reason"]
-            self.assertNotIn("s3cret", reason)
-            self.assertIn("://***@", reason)
+            git(["config", "branch.main.remote",
+                 "https://user:s3cret@127.0.0.1:9/missing.git"], cwd=p)
+            reason = check_clean_cycle_exit.refresh_upstream(p, "main")
+            self.assertEqual(reason[0], "failed")
+            self.assertNotIn("s3cret", reason[1])
+            self.assertTrue(reason[1].startswith("git fetch <url> : "), reason[1])
 
     def test_fetch_timeout_is_reported(self):
         with tempfile.TemporaryDirectory() as tmp:

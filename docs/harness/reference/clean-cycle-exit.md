@@ -63,14 +63,16 @@ Un verdict unique parmi :
    - `git checkout -- <fichier>`
    - `git stash drop` / `git stash clear`
 2. **Un seul effet de bord : la ref de suivi amont.** Avant de compter ahead/behind,
-   l'organe lance `git fetch <remote> <merge-ref>` pour la **seule** branche amont
-   (borne a 60 s, `GIT_TERMINAL_PROMPT=0` : aucune invite, le credential helper
-   configure sert tel quel). Sans ce fetch, `@{u}` n'est que la vue du dernier
-   fetch et un `PASS` peut masquer un retard reel (friction web2, 02/12).
+   l'organe lance `git fetch --no-tags --no-write-fetch-head --no-recurse-submodules
+   <remote> <merge-ref>` pour la **seule** branche amont (borne a 60 s,
+   `GIT_TERMINAL_PROMPT=0` : aucune invite, le credential helper configure sert tel quel).
+   Ni `FETCH_HEAD`, ni tag, ni sous-module ne sont ecrits. Sans ce fetch, `@{u}` n'est que
+   la vue du dernier fetch et un `PASS` peut masquer un retard reel (friction web2, 02/12).
    - `--no-fetch` compare a la derniere vue connue (`upstream_refresh: skipped`).
    - Un fetch rate (remote injoignable, timeout) n'invente pas de verdict : signal
      `upstream_not_refreshed` + ligne `WARN` en mode humain, verdict calcule sur la
-     derniere vue connue. Les identifiants d'une URL de remote sont masques dans le motif.
+     derniere vue connue. Toute URL du motif est remplacee par `<url>` (identifiants,
+     jetons en parametre, chemin), y compris un `branch.<b>.remote` donne sous forme d'URL.
    - Champ JSON `upstream_refresh` : `fetched` / `local` (amont `.`) / `failed` / `skipped` / `n/a` (pas d'upstream).
 3. **N'expose pas le contenu.** Les chemins untracked sont listes par nom, leur contenu n'est jamais lu.
 
