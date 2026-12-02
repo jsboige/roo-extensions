@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-check_clean_cycle_exit.py — organe read-only pour la postcondition Git de fin de cycle (#3776).
+check_clean_cycle_exit.py — organe non mutant pour la postcondition Git de fin de cycle (#3776).
 
 Issue : #3776
 Instance fondatrice : myia-po-2025:CoursIA-2 (clone 673 commits derriere origin/main,
@@ -31,12 +31,18 @@ Le script N'APPELLE JAMAIS :
     - git checkout -- <fichier>
     - git stash drop / git stash clear
 
+Seul effet de bord : avant de compter ahead/behind, le script rafraichit la ref de
+suivi de la branche amont (`git fetch <remote> <merge-ref>`, borne a 60 s), sans toucher
+la branche locale, l'index ni le worktree. Sans ce rafraichissement, `@{u}` n'est que la
+vue du dernier fetch et un PASS peut masquer un retard reel. `--no-fetch` s'en passe ;
+un fetch rate emet le signal `upstream_not_refreshed` (avertissement, verdict inchange).
+
 Une remediation automatique est volontairement HORS SCOPE. Si necessaire, l'agent
 doit suivre la procedure documentee dans docs/harness/reference/clean-cycle-exit.md
 (archive hors depot, manifeste + SHA-256, puis seulement livraison en PR).
 
 Usage :
-    python scripts/check_clean_cycle_exit.py [--path PATH] [--json]
+    python scripts/check_clean_cycle_exit.py [--path PATH] [--json] [--no-fetch]
     python scripts/check_clean_cycle_exit.py --help
 
 Sortie :
@@ -47,6 +53,7 @@ Sortie :
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -90,18 +97,58 @@ class GitError(RuntimeError):
     """Erreur d'instrument git. Le check doit reporter l'incident sans muter."""
 
 
-def run_git(args: List[str], cwd: Optional[Path] = None) -> Tuple[int, str, str]:
-    """Execute git en capturant stdout/stderr. Ne mute jamais."""
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd) if cwd else None,
-        env=GIT_ENV,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+def run_git(
+    args: List[str], cwd: Optional[Path] = None, timeout: Optional[float] = None
+) -> Tuple[int, str, str]:
+    """Execute git en capturant stdout/stderr. Ne mute jamais le worktree.
+
+    `timeout` (secondes) borne les appels reseau ; un depassement rend (124, "", "timeout").
+    """
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd) if cwd else None,
+            env=GIT_ENV,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
     return proc.returncode, proc.stdout, proc.stderr
+
+
+FETCH_TIMEOUT_S = 60
+
+
+def refresh_upstream(toplevel: Path, branch: str) -> Tuple[str, Optional[str]]:
+    """Rafraichit la ref de suivi distante de `branch` (git fetch <remote> <merge-ref>).
+
+    Seul effet de bord du script : la ref remote-tracking. Jamais la branche locale,
+    l'index ni le worktree. Rend (etat, raison) ; etat parmi
+    fetched / local / failed.
+    """
+    rc_r, remote_out, _ = run_git(["config", "--get", f"branch.{branch}.remote"], cwd=toplevel)
+    rc_m, merge_out, _ = run_git(["config", "--get", f"branch.{branch}.merge"], cwd=toplevel)
+    remote = remote_out.strip()
+    merge_ref = merge_out.strip()
+    if rc_r != 0 or rc_m != 0 or not remote or not merge_ref:
+        return "failed", "remote ou merge-ref introuvable dans la config de la branche"
+    if remote == ".":
+        return "local", None
+    rc, _, err = run_git(
+        ["fetch", "--quiet", "--no-recurse-submodules", remote, merge_ref],
+        cwd=toplevel,
+        timeout=FETCH_TIMEOUT_S,
+    )
+    if rc != 0:
+        reason = (err.strip().splitlines() or ["echec sans message"])[-1]
+        # Une URL de remote peut porter des identifiants : ne jamais les reemettre.
+        reason = re.sub(r"://[^/@\s]+@", "://***@", reason)
+        return "failed", f"git fetch {remote} : {reason}"
+    return "fetched", None
 
 
 def is_repository(path: Path) -> bool:
@@ -171,11 +218,21 @@ def stash_line(sig: Dict) -> str:
     return f"  - stash : {sig['count']} stash(es){where} (information, ne change pas le verdict)."
 
 
-def collect_state(path: Path) -> Dict:
+def refresh_line(sig: Dict) -> str:
+    """Ligne humaine d'un rafraichissement amont rate (avertissement, verdict inchange)."""
+    return (
+        f"  WARN upstream_not_refreshed : {sig.get('reason')} "
+        "(ahead/behind mesures sur la derniere vue connue de l'amont)."
+    )
+
+
+def collect_state(path: Path, refresh: bool = True) -> Dict:
     """Collecte l'etat complet. Retourne un dict avec verdict + signaux.
 
-    Ne mute JAMAIS le working tree. Toutes les commandes git sont read-only
-    (status, rev-parse, ls-files, diff, submodule status).
+    Ne mute JAMAIS le working tree, l'index ni la branche locale. Hors le
+    rafraichissement de la ref de suivi (`refresh=True`, git fetch de la seule
+    branche amont), les commandes git sont read-only (status, rev-parse,
+    ls-files, diff, submodule status).
     """
     if not is_repository(path):
         return {
@@ -249,6 +306,7 @@ def collect_state(path: Path) -> Dict:
 
     # 3. Upstream et divergence
     upstream_state = "no_upstream"
+    upstream_refresh = "n/a"
     ahead = 0
     behind = 0
     if current_branch is not None:
@@ -261,6 +319,14 @@ def collect_state(path: Path) -> Dict:
             candidate_verdicts.append(VERDICT_NO_UPSTREAM)
         else:
             upstream_state = "ok"
+            # Sans rafraichissement, @{u} est la vue du dernier fetch : un PASS
+            # pourrait masquer un retard reel (friction web2, 02/12).
+            if refresh:
+                upstream_refresh, reason = refresh_upstream(toplevel, current_branch)
+                if upstream_refresh == "failed":
+                    signals.append({"kind": "upstream_not_refreshed", "reason": reason})
+            else:
+                upstream_refresh = "skipped"
             rc_ahead, ahead_out, _ = run_git(
                 ["rev-list", "--count", "@{u}..HEAD"], cwd=toplevel
             )
@@ -389,6 +455,7 @@ def collect_state(path: Path) -> Dict:
         "branch": current_branch,
         "default_branch": default_branch,
         "upstream": upstream_state,
+        "upstream_refresh": upstream_refresh,
         "ahead": ahead,
         "behind": behind,
         "signals": signals,
@@ -526,7 +593,10 @@ def render_human(state: Dict) -> str:
         lines.append("[PASS] Pret a cloturer le cycle.")
         lines.append(f"  path        : {state.get('path')}")
         lines.append(f"  branch      : {state.get('branch')} (default: {state.get('default_branch')})")
-        lines.append(f"  upstream    : {state.get('upstream')} (ahead={state.get('ahead',0)} behind={state.get('behind',0)})")
+        lines.append(
+            f"  upstream    : {state.get('upstream')} (ahead={state.get('ahead',0)} behind={state.get('behind',0)}, "
+            f"refresh={state.get('upstream_refresh', 'n/a')})"
+        )
         # Review #3778 : les submodules non peuples ne bloquent pas le verdict
         # (etat normal d'un clone partiel) mais restent visibles en info.
         unpop = [s for s in state.get("submodules", []) if s.get("unpopulated")]
@@ -537,6 +607,8 @@ def render_human(state: Dict) -> str:
         for sig in state.get("signals", []):
             if sig.get("kind") == "stash":
                 lines.append(stash_line(sig))
+            elif sig.get("kind") == "upstream_not_refreshed":
+                lines.append(refresh_line(sig))
         # Une erreur instrument non bloquante (ex. `git stash list`) ne change
         # pas le verdict, mais ne doit pas disparaitre de la sortie humaine.
         for err in state.get("errors", []):
@@ -579,6 +651,8 @@ def render_human(state: Dict) -> str:
             lines.append("  - unborn : aucune commit sur HEAD.")
         elif kind == "stash":
             lines.append(stash_line(sig))
+        elif kind == "upstream_not_refreshed":
+            lines.append(refresh_line(sig))
         else:
             lines.append(f"  - {kind} : {sig}")
 
@@ -593,7 +667,7 @@ def render_human(state: Dict) -> str:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="check_clean_cycle_exit",
-        description="Verifie la postcondition Git de fin de cycle (read-only).",
+        description="Verifie la postcondition Git de fin de cycle (ne mute que la ref de suivi amont).",
     )
     parser.add_argument(
         "--path",
@@ -605,10 +679,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Emission JSON structuree.",
     )
+    parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Ne pas rafraichir la ref de suivi amont avant de comparer (vue du dernier fetch).",
+    )
     args = parser.parse_args(argv)
 
     path = Path(args.path).resolve()
-    state = collect_state(path)
+    state = collect_state(path, refresh=not args.no_fetch)
 
     if args.json:
         print(json.dumps(state, indent=2, ensure_ascii=False))

@@ -197,10 +197,10 @@ class TestStash(unittest.TestCase):
         """Un echec de `git stash list` ne se lit pas « zero stash » (suite #4713)."""
         real_run_git = check_clean_cycle_exit.run_git
 
-        def failing_stash_list(args, cwd=None):
+        def failing_stash_list(args, cwd=None, **kwargs):
             if args == ["stash", "list"]:
                 return 128, "", "fatal: simulated failure"
-            return real_run_git(args, cwd=cwd)
+            return real_run_git(args, cwd=cwd, **kwargs)
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "stashfail"
@@ -283,6 +283,91 @@ class TestBehind(unittest.TestCase):
             state = collect_state(p)
             self.assertEqual(state["verdict"], VERDICT_BEHIND)
             self.assertEqual(state["behind"], 1)
+
+
+def push_upstream_commit(p: Path) -> None:
+    """Pousse un commit sur le bare remote de `p` depuis un clone tiers, sans fetch dans `p`."""
+    remote = sibling(p, ".remote.git")
+    work = sibling(p, ".work")
+    work.mkdir()
+    git(["clone", str(remote), str(work)], cwd=work)
+    write(work / "extra.md", "from upstream\n")
+    git(["add", "extra.md"], cwd=work)
+    git(["commit", "-m", "upstream commit"], cwd=work)
+    git(["push", "origin", "main"], cwd=work)
+
+
+class TestUpstreamRefresh(unittest.TestCase):
+    """Friction web2 (02/12) : sans fetch, @{u} est perime et PASS masque un retard."""
+
+    def test_stale_tracking_ref_is_refreshed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "stale"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            push_upstream_commit(p)
+            # Aucun fetch manuel : l'organe doit le faire lui-meme.
+            state = collect_state(p)
+            self.assertEqual(state["verdict"], VERDICT_BEHIND, msg=json.dumps(state, indent=2))
+            self.assertEqual(state["behind"], 1)
+            self.assertEqual(state["upstream_refresh"], "fetched")
+            # La branche locale n'a pas bouge.
+            self.assertEqual(git(["rev-list", "--count", "HEAD"], cwd=p).stdout.strip(), "1")
+
+    def test_no_fetch_keeps_last_known_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "nofetch"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            push_upstream_commit(p)
+            state = collect_state(p, refresh=False)
+            self.assertEqual(state["verdict"], VERDICTS_PASS)
+            self.assertEqual(state["upstream_refresh"], "skipped")
+            self.assertEqual(main(["--path", str(p), "--no-fetch"]), 0)
+            self.assertEqual(main(["--path", str(p)]), 1)
+
+    def test_fetch_failure_is_a_warning_not_a_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "unreachable"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            git(["remote", "set-url", "origin", str(sibling(p, ".missing.git"))], cwd=p)
+            state = collect_state(p)
+            self.assertEqual(state["verdict"], VERDICTS_PASS)
+            self.assertEqual(state["upstream_refresh"], "failed")
+            sigs = [s for s in state["signals"] if s["kind"] == "upstream_not_refreshed"]
+            self.assertEqual(len(sigs), 1)
+            self.assertIn("WARN upstream_not_refreshed", render_human(state))
+
+    def test_fetch_failure_reason_redacts_credentials(self):
+        real_run_git = check_clean_cycle_exit.run_git
+
+        def failing_fetch(args, cwd=None, **kwargs):
+            if args and args[0] == "fetch":
+                return 128, "", "fatal: unable to access 'https://user:s3cret@example.invalid/r.git/'"
+            return real_run_git(args, cwd=cwd, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "redact"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            with mock.patch.object(check_clean_cycle_exit, "run_git", side_effect=failing_fetch):
+                state = collect_state(p)
+            reason = [s for s in state["signals"] if s["kind"] == "upstream_not_refreshed"][0]["reason"]
+            self.assertNotIn("s3cret", reason)
+            self.assertIn("://***@", reason)
+
+    def test_fetch_timeout_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "timeout"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            with mock.patch.object(
+                check_clean_cycle_exit.subprocess, "run",
+                side_effect=subprocess.TimeoutExpired(cmd="git", timeout=1),
+            ):
+                rc, out, err = check_clean_cycle_exit.run_git(["fetch"], cwd=p, timeout=1)
+            self.assertEqual((rc, out, err), (124, "", "timeout"))
 
 
 class TestAhead(unittest.TestCase):
