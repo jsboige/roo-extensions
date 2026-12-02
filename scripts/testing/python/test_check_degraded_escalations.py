@@ -1220,6 +1220,29 @@ Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare 
         self.assertEqual([c["action"] for c in calls], ["append"], err)
         self.assertIn("postee sur le dashboard global", err)
 
+    def test_main_ring_posts_the_summary_when_a_set_aside_lane_was_rung_for_a_repair(self):
+        # Revue ai-01 du 02/12 sur #5069 : la lane a|ws a ete sonnee plus tot
+        # dans la tranche pour une panne reparable (depuis reparee) ; il lui
+        # reste un defaut connu de l'hote, et AUCUN resume n'a ete poste. Le
+        # filtre par lane eteignait ce resume : il part.
+        seen = """### [2026-11-03T08:00:00.000Z] a|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement degrade non reparee(s) dans les delais, sur 1 lane(s).
+- a|ws — degrade depuis 2026-11-02T22:00:00Z, echeance 2026-11-03T06:00:00Z depassee : autre panne
+"""
+        code, calls, err = self.ring_main_with_seen(
+            seen, declaration=self.HOST_DEFECT)
+        self.assertEqual(code, 2)
+        self.assertEqual([c["action"] for c in calls], ["append"], err)
+        self.assertIn("postee sur le dashboard global", err)
+        # C'est bien le resume qui part : il ne nomme aucune escalade rangee
+        # a part.
+        self.assertTrue(calls[0]["content"].startswith(cde.RING_APART_HEADLINE),
+                        calls[0]["content"])
+        self.assertNotIn("a|ws", calls[0]["content"])
+
     def test_deduplicated_ring_counts_as_delivered(self):
         # Un second siege sonne le meme lot le meme jour : le serveur rend
         # `deduplicated: true` sans rien ecrire. La sonnerie EXISTE : exit 2,

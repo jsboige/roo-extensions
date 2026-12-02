@@ -345,6 +345,30 @@ class RingBody(unittest.TestCase):
         repairable = [escalation("any|ws")]
         self.assertIsNotNone(cde.build_ring_id(repairable, now=now + 1, seen_ring_entries=[seen]))
 
+    def test_a_lane_rung_for_a_repairable_fault_does_not_mute_the_set_aside_summary(self):
+        # Revue ai-01 du 02/12 sur #5069 : une lane sonnee plus tot dans la
+        # tranche pour une panne REPARABLE (depuis reparee) garde une escalade
+        # rangee a part. Aucun resume n'a ete poste dans la tranche ; le
+        # filtre par lane vidait pourtant le lot, qui ne sonnait plus.
+        apart = [escalation("myia-po-2027|roo-extensions", known_defect="#3345")]
+        now = SLICE0 + 3600
+        earlier = seen_ring(
+            "- myia-po-2027|roo-extensions — degrade depuis 2026-11-02T22:00:00Z, "
+            "echeance 2026-11-03T06:00:00Z depassee : autre panne", SLICE0 + 600)
+        self.assertEqual(cde.ring_lanes_already_posted([earlier], now=now),
+                         {"myia-po-2027|roo-extensions"})
+        self.assertFalse(cde.summary_ring_already_posted([earlier], now))
+        # Toute lane du lot est deja sonnee, et le lot sonne quand meme : c'est
+        # l'id d'un lot sans sonnerie vue.
+        self.assertEqual(cde.build_ring_id(apart, now=now, seen_ring_entries=[earlier]),
+                         cde.build_ring_id(apart, now=now, seen_ring_entries=[]))
+        # Le resume poste dans la tranche eteint le lot -- lui seul.
+        summary = seen_ring(cde.build_ring_content(apart), SLICE0 + 1200)
+        self.assertIsNone(cde.build_ring_id(
+            apart, now=now, seen_ring_entries=[earlier, summary]))
+        self.assertIsNotNone(cde.build_ring_id(
+            apart, now=SLICE0 + 86400 + 3600, seen_ring_entries=[earlier, summary]))
+
     def test_mirror_summary_and_legacy_mixed_ring(self):
         apart = [escalation("host|ws", known_defect="#3345")]
         body = cde.build_ring_content(apart)

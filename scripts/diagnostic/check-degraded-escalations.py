@@ -3204,6 +3204,12 @@ def build_ring_id(overdue, now=None, seen_ring_entries=None):
     un lot qui RETRECIT ne sonne pas (sa seule lane reste dans les sonneries
     vues -> lot vide -> `None`). Le lendemain, la tranche change et tout ce
     qui reste echu re-sonne (les sonneries de la veille sont hors tranche).
+    Un lot SANS panne reparable (#5041) ne passe pas par ce filtre : il se
+    decide sur le seul `summary_ring_already_posted`. Son empreinte est une
+    constante -- les lanes du lot n'y entrent pas, une lane du lot deja
+    sonnee dans la tranche (pour une panne reparable, depuis reparee)
+    n'eteint pas un resume qui n'a pas ete poste.
+
     `seen_ring_entries=None` (auto-appels internes, selftest) garde le
     comportement d'origine : empreinte du lot entier, toujours une sonnerie
     sur un exit 2.
@@ -3214,12 +3220,21 @@ def build_ring_id(overdue, now=None, seen_ring_entries=None):
                   if not i.get("known_defect") and not i.get("reader_defect")]
     lot = repairable or overdue
     if seen_ring_entries is not None:
-        if not repairable and summary_ring_already_posted(seen_ring_entries, now):
-            return None
-        already = ring_lanes_already_posted(seen_ring_entries, now=now)
-        lot = [i for i in lot if i["lane"] not in already]
-        if not lot:
-            return None  # decision (b) : lot retreci / lane deja sonnee
+        if not repairable:
+            # #5069 : un lot sans panne reparable se decide sur le seul resume
+            # deja poste. Son empreinte est une constante ("apart-summary") :
+            # les lanes du lot n'y entrent pas. Le filtre par lane n'avait
+            # rien a y filtrer, et pouvait pourtant vider le lot -- une lane
+            # sonnee plus tot dans la tranche pour une panne reparable
+            # (depuis reparee) garde une escalade rangee a part -- et eteindre
+            # un resume qui n'avait jamais ete poste.
+            if summary_ring_already_posted(seen_ring_entries, now):
+                return None
+        else:
+            already = ring_lanes_already_posted(seen_ring_entries, now=now)
+            lot = [i for i in lot if i["lane"] not in already]
+            if not lot:
+                return None  # decision (b) : lot retreci / lane deja sonnee
     # Un seul identifiant par tranche pour les resumes, meme si deux sieges
     # lisent des lots partiels differents avant de voir la premiere sonnerie.
     payload = ("|".join(sorted(f"{i['lane']}:{i['posted']}" for i in lot))
