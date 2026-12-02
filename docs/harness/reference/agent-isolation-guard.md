@@ -5,13 +5,15 @@
 
 ## Ce que la garde refuse
 
-Un appel `Agent` (ou `Task`, l'ancien nom) avec `isolation: "worktree"`, lancé depuis une session dont
-le dossier de travail commence par une lettre de lecteur **minuscule** (`d:\…`, `c:/…`). Exit 2, avec
-la réécriture : relancer le même appel **sans** `isolation` ; si le sous-agent doit écrire, créer
-d'abord un worktree (`git worktree add`) et lui passer ce chemin dans le prompt.
+Un appel `Agent` (ou `Task`, l'ancien nom) avec `isolation: "worktree"` **ou `isolation: "remote"`**,
+lancé depuis une session dont le dossier de travail commence par une lettre de lecteur **minuscule**
+(`d:\…`, `c:/…`). Exit 2, avec la réécriture : relancer le même appel **sans** `isolation` ; si le
+sous-agent doit écrire, créer d'abord un worktree (`git worktree add`) et lui passer ce chemin dans le
+prompt. Le message nomme le mode demandé ; pour `remote`, il dit aussi que le client le fait retomber
+sur `worktree`.
 
-Tout le reste passe : session en majuscule (`D:\`, contrôle positif), appel sans isolation,
-`isolation: "remote"` (échec distinct), chemins POSIX, payload illisible (fail-open).
+Tout le reste passe : session en majuscule (`D:\`, contrôle positif, `worktree` comme `remote`), appel
+sans isolation, chemins POSIX, autre outil que `Agent`/`Task`, payload illisible (fail-open).
 
 ## Pourquoi
 
@@ -27,12 +29,39 @@ Le hook PreToolUse s'exécute **avant** la provision du worktree (établi par la
 myia-web2 du 29/11, non encore observé en tir réel) : un refus de la garde ne devrait rien laisser sur
 disque — à confirmer au premier refus réel (aucun nouveau dossier `agent-*` sous `.claude/worktrees`).
 
+### Cause lue dans le client, et pourquoi `remote` est refusé aussi (02/12, web1)
+
+Sondes web1 sur claude.exe 2.1.332 : `Agent(isolation: "worktree")` refusé avant tout travail (worktree
+verrouillé laissé sur disque), le même appel **sans** `isolation` passe. Cause lue dans le code : le
+garde compare `git rev-parse --show-toplevel` du nouveau worktree au chemin attendu via `Fe` → `Wv` →
+`Yge`, qui appelle `LI(e, n, false)` — comparaison **sensible à la casse**. La normalisation `Mmn` ne
+touche que les séparateurs, et le résolveur (`h`/`o5`) ne rend une forme réellement canonique que
+lorsqu'un lien doit être résolu ; sinon la forme « canonique » reste l'orthographe d'entrée, lettre du
+lecteur comprise. D'où `C:\…` (git) contre `c:\…` (session) ⇒ `distinct` ⇒ refus. Réplication sur les
+vraies valeurs : aucun lien sur le chemin, les deux orthographes ne diffèrent que par la lettre du
+lecteur, la ré-orthographe en `C:\` rend `same`. Non établi : un contrôle positif de bout en bout sur
+une session ouverte en `C:\` (RAPPORTÉ seulement par le suivi amont, anthropics/claude-code#91618, ouvert
+sans correctif au 02/12).
+
+`isolation: "remote"` est dans le périmètre (proposition po-2025:CoursIA-2 du 02/12) : quand le mode
+remote est indisponible (pas de login claude.ai, ou feature gate off), le sélecteur du client journalise
+« falling back to isolation:'worktree' » et **retourne `"worktree"`** — même garde Git, même refus, même
+worktree laissé sur disque. **Limite :** sur un siège où le mode remote est réellement disponible, la
+garde refuse un appel qui aurait pu passer ; `AGENT_ISOLATION_GUARD=0` rend la main. Un refus d'avance ne
+ferme pas non plus la panne `#3345` de la lane : seul un `[REPAIRED]` de cette lane la ferme.
+
 ## Câblage
 
 Le canon `.claude/configs/settings.template.json` porte l'entrée (`hooks.PreToolUse`, matcher
 `Agent|Task`) ; `Deploy-GlobalConfig.ps1` l'ajoute au `~/.claude/settings.json` de chaque siège
 (ENSURE-add, #4258). Les hooks sont lus au démarrage d'une session : une session ouverte avant le
 déploiement ne voit la garde qu'au redémarrage suivant ; chaque nouvelle session cron la voit.
+
+**Témoin de câblage par siège (mesure web1 du 02/12) :** le script peut être présent sans être branché. Sur
+un siège non déployé, `~/.claude/settings.json` n'a aucun groupe `hooks.PreToolUse` de matcher `Agent|Task` :
+la sonde `Agent(isolation: "worktree")` atteint alors le client et laisse son worktree verrouillé. Instrument
+de lecture : `Deploy-GlobalConfig.ps1 -Target settings -DryRun`, qui liste `HOOK-ADDED hooks.PreToolUse`
+quand l'entrée manque. Le déploiement réel est un geste du propriétaire du siège.
 
 ## Quand la retirer
 
