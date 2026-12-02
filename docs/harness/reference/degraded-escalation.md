@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, sonnerie à 2 cycles
 
-**Version :** 1.1.0 · **Issue :** #4517 · #4746 · **MAJ :** 2026-11-15
+**Version :** 1.1.0 · **Issue :** #4517 · #4746 · **MAJ :** 2026-12-02
 **Source canonique :** ce fichier. Déployé flotte (tous workspaces) par
 `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`.
 
@@ -80,7 +80,7 @@ python scripts/diagnostic/check-degraded-escalations.py --selftest
 |---|---|---|
 | `0` | aucune escalade `[DEGRADED]` dans la fenêtre lue | rien |
 | `3` | escalade(s) ouverte(s), échéance non dépassée | rien — mais ce n'est **pas** « tout va bien » |
-| `2` | au moins une échéance dépassée sans `[REPAIRED]` — y compris sonnerie dédoublonnée (même lot, même jour UTC) ou mutée (lanes déjà sonnées dans la tranche, #4896) : la ligne `ring:` sur stderr nomme le cas ; sur source dégradée, la sortie reste `1` (suivi #5021) | **sonner le user** |
+| `2` | au moins une échéance dépassée sans `[REPAIRED]` — y compris sonnerie dédoublonnée (même lot, même jour UTC) ou mutée (lanes déjà sonnées dans la tranche, #4896 ; ou résumé du rangé à part déjà sonné, #5041) : la ligne `ring:` sur stderr nomme le cas ; sur source dégradée, la sortie reste `1` (suivi #5021) | **sonner le user** |
 | `1` | erreur d'instrument (illisible, miroir gelé, **mesure dégradée**), ou `--ring` demandé et non parti | réparer l'instrument, ne pas conclure |
 | `4` | une autre passe du **même siège** tient le verrou mono-observateur (#5019) | relire la trace du porteur ; **rien n'a été mesuré** ce cycle — jamais un `0` sain |
 
@@ -404,12 +404,15 @@ Verbatim user : « RX160 OK pour a ».
 
 Un défaut **connu de l'hôte** — le harnais Claude Code lui-même, pas un MCP d'une
 lane, aujourd'hui le worktree d'isolation des sous-agents refusé (**#3345**) — ne
-se répare par aucune lane. L'organe le **range à part** : section séparée dans la
-sonnerie (`KNOWN_HOST_DEFECTS`), marque `A-PART` dans le rapport texte,
+se répare par aucune lane. L'organe le **range à part** : depuis #5041 un
+compte par classe dans l'en-tête de la sonnerie (`KNOWN_HOST_DEFECTS` ; une
+section séparée de lignes avant), marque `A-PART` dans le rapport texte,
 `overdue_known_defect` en JSON. Il reste **ouvert** et **dû** : rien n'est déclaré
 réparé, le code de sortie est inchangé (`2`), seul un `[REPAIRED]` de la lane le
-ferme. L'empreinte de la sonnerie ne porte que le lot réparable, donc une nouvelle
-escalade de défaut connu ne re-sonne pas le même jour. **Ajouter une entrée à
+ferme. L'empreinte de la sonnerie ne porte que le lot réparable, donc une
+escalade de défaut connu qui s'ajoute ne re-sonne pas ; un lot réduit au rangé
+à part sonne un résumé par classe, un seul par tranche UTC (#5041).
+**Ajouter une entrée à
 `KNOWN_HOST_DEFECTS` exige une PR citant l'issue du défaut de l'hôte.**
 
 ### Panne du lecteur de l'organe — rangée à part (GO coordinateur 20/11/2026, #4729)
@@ -421,8 +424,9 @@ ne ferme pas cette escalade tant que le lecteur manque — et le compteur
 « délai dépassé » gonflait d'entrées qu'aucune lane ne pouvait fermer, surestimant
 la dette de service (constat 20/11 00:21Z : 8 escalades sur 30, ≥ 6 sièges).
 
-L'organe range ces escalades **à part**, comme les défauts d'hôte #4730 : section
-nommée dans la sonnerie (avec le remède), marque `A-PART`, `overdue_reader_defect`
+L'organe range ces escalades **à part**, comme les défauts d'hôte #4730 :
+comptées dans l'en-tête de la sonnerie depuis #5041, avec le remède (une
+section nommée de lignes avant), marque `A-PART`, `overdue_reader_defect`
 en JSON, exclusion de l'empreinte quotidienne. Elles restent **ouvertes**,
 **visibles** et **dues** (exit `2` inchangé) — mais le compteur principal ne
 compte plus que la dette de service. Contrairement au défaut d'hôte, cette famille
@@ -488,6 +492,69 @@ lancé en subprocess — sans ce dernier, la régression #4834 pouvait revenir
 sans que rien ne la voie. Vérifié sur le corpus réel du 20/11 (miroir G:) :
 les cinq posts de panne de lecteur restent rangés à part, la dette de
 service repasse à 5.
+
+### La sonnerie tient en un seul message (décision user 01/12/2026, option (a), #5041)
+
+Verbatim user : « Ok pour ta reco » — la recommandation était (a) : la sonnerie
+montre le résumé et les escalades réparables.
+
+Le dashboard découpe tout `append` de plus de 4 096 octets UTF-8 en
+`**[PART n/N]**` (`dashboard.ts`, `MAX_INDIVIDUAL_MESSAGE_BYTES`). La sonnerie
+portait une ligne par escalade, rangées à part comprises : 11 parties taggées
+`ASK-USER` sur `global` pour la seule sonnerie du 30/11 14:10Z (relevé de
+l'issue), qui noyaient les vraies questions du user. Rejoué le 01/12 (po-2028)
+sur le lot réel du jour — 160 échues : 123 réparables sur 26 lanes, 31 défauts
+d'hôte, 6 pannes du lecteur : **40 450 octets** sous l'ancienne forme,
+**4 036 octets** sous la nouvelle, les 26 lanes nommées.
+
+La forme nouvelle :
+
+- **Une ligne par lane réparable**, plus par escalade : `N escalade(s), la plus
+  ancienne dégradée depuis …` ; l'extrait (120 caractères) ne s'ajoute que si
+  la taille le laisse, jamais au prix d'une lane.
+- **Le rangé à part n'a plus de ligne** : un compte par classe dans l'en-tête
+  (`#3345 x31`, pannes du lecteur), le remède du lecteur conservé.
+- **Rien n'est oublié au débord** : ce qui ne tient pas est **compté** sur une
+  ligne explicite ; une lane jamais sonnée dans la tranche est nommée à la
+  sonnerie suivante. Ordre de priorité quand la taille serre : les avis de
+  sortie de fenêtre #5002 (verbatim, au plus la moitié du message), puis les
+  lanes compactes, puis les extraits. Seuls les avis des escalades
+  **réparables** voyagent : l'avis d'une escalade rangée à part reste sur la
+  sortie de l'organe, la sonnerie ne nomme aucune d'elles. Une lane dont le nom
+  est trop long pour le message est comptée, jamais nommée — elle reste lisible
+  sur la sortie de l'organe.
+- **Les instants sont à la minute** : à la microseconde, le lot du 01/12
+  laissait trois lanes au débord (3 997 octets, 23 nommées).
+- **La liste détaillée reste hors de `global`** : la sortie de l'organe (une
+  ligne par escalade, `A-PART` compris ; `--json` : une entrée par escalade).
+- **La sonnerie est signée de la lane qui sonne** : `publish_ring` passe
+  `author = {machineId, workspace}`, le workspace lu du checkout principal
+  (jamais d'un worktree). Nom de machine absent ou dossier hors de tout dépôt :
+  pas de champ, avertissement sur stderr, et le dashboard estampille du défaut
+  de son hôte.
+
+La taille ne casse pas la déduplication #4896, qui relit les lanes dans le
+**corps** des sonneries (le corps, lu après les lignes de métadonnées du
+miroir) : les lanes déjà sonnées dans la tranche passent en dernier, donc au
+débord ce sont elles qui tombent, jamais une lane dont c'est la première
+sonnerie. Une sonnerie postée avant #5041 listait le rangé à part sous un
+en-tête `Rangees a part -- ` : ces lanes n'y comptent pas comme sonnées, une
+panne réparable qui survient ensuite sur l'une d'elles sonne.
+
+Limites assumées, à lire avant de compter sur la forme :
+
+- **Un lot sans panne réparable ne nomme aucune lane rangée à part.** Sa
+  sonnerie est un résumé (compte par classe, remède du lecteur) : reconnu à
+  son en-tête parmi les sonneries de la tranche, d'identifiant commun aux
+  sièges pour une même tranche UTC. Une escalade rangée à part qui s'ajoute ne
+  provoque donc pas de nouvelle sonnerie avant la tranche suivante ; une panne
+  réparable qui survient sonne normalement. Pendant la transition, un siège à
+  l'ancienne version peut encore poster une sonnerie supplémentaire avec
+  l'ancien format.
+- Au-delà d'environ 26 lanes réparables distinctes (avec cet en-tête), la
+  sonnerie se fait en plusieurs messages par tranche, chacun sous le seuil.
+- Quand les avis de sortie sont trop nombreux pour la moitié du message, seuls
+  les premiers de la liste voyagent, le reste est compté.
 
 ---
 
@@ -590,6 +657,9 @@ compte. Trois protections :
   le JSON porte la liste complète. **L'avis voyage avec la sonnerie** : il est
   écrit dans le post du dashboard **global**, que toutes les lanes lisent à
   chaque cycle — le stderr seul ne toucherait que la lane qui lance l'organe.
+  Depuis #5041, seuls les avis des escalades **réparables** y voyagent :
+  l'avis d'une escalade rangée à part reste sur la sortie de l'organe (stderr,
+  rapport, JSON), la sonnerie ne nomme aucune d'elles.
   Réserve honnête : la sonnerie est **mutée** une fois par tranche de 24 h
   par lot (#4896) ; l'avis atteint donc la lane **au plus tard à la sonnerie
   suivante**, pas à l'instant de l'annonce. Relevé du 29/11 : le *listing du

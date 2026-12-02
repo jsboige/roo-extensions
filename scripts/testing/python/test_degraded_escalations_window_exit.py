@@ -280,6 +280,49 @@ class WindowExitContract(unittest.TestCase):
         # sonne (la sonnerie fermerait sa propre alarme).
         self.assertIsNone(cde.DECLARATION_TOKEN_RE.search(content))
 
+    def test_a_set_aside_escalation_exiting_the_window_is_not_named_in_the_ring(self):
+        # #5041 : la sonnerie ne nomme aucune escalade rangee a part, avis de
+        # sortie compris. L'avis reste sur la sortie de l'organe, qui porte
+        # la liste complete.
+        name = "workspace-ws-2026-11-01T10-00-00.md"
+        defect = ("Isolation sous-agent : deux creations de worktree refusees "
+                  "par le harnais au motif que Git resoudrait hors isolation")
+        self.fake_store({KEY: []}, {KEY: [name]},
+                        {name: [self.message("2026-11-01T09:30:00.000Z",
+                                             tags=["DEGRADED"], content=defect)]})
+        items = cde.collect_escalations(self.load(), _iso(NOW))
+        # Témoin : l'avis existe bien pour cette escalade, il est seulement
+        # retenu de la sonnerie.
+        self.assertEqual(len(cde.window_exit_notices(items, _iso(NOW), 8.0)), 1)
+        self.assertEqual(
+            cde.window_exit_notices(items, _iso(NOW), 8.0, repairable_only=True),
+            [])
+        posted = []
+
+        def call(arguments, url, bearer, timeout=10.0, **kwargs):
+            if arguments.get("action") != "append":
+                return self.call(arguments, url, bearer, timeout=timeout,
+                                 **kwargs)
+            posted.append(arguments)
+            return {"content": [{"type": "text", "text": json.dumps(
+                {"success": True, "action": "append"})}]}
+
+        original = cde._load_transport
+        cde._load_transport = lambda: call
+        self.addCleanup(setattr, cde, "_load_transport", original)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cde.main(["--now", NOW, "--ring", "--ring-bearer",
+                             "test-bearer", "--env-file", ""])
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertEqual(len(posted), 1, err.getvalue())
+        content = posted[0]["content"]
+        self.assertIn("#3345 x1", content)
+        for text in (LANE, name, "#5002"):
+            self.assertNotIn(text, content, content)
+        self.assertIn("escalade qui sort de la fenetre de lecture",
+                      err.getvalue())
+
     def test_json_report_carries_the_exit_fields(self):
         name = "workspace-ws-2026-11-01T10-00-00.md"
         self.fake_store({KEY: []}, {KEY: [name]},
