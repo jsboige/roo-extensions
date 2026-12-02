@@ -14,8 +14,10 @@ const path = require("path");
 const HOOK = path.join(__dirname, "..", "guard-bash-composite.js");
 
 let failures = 0;
+let assertions = 0;
 
 function check(name, cond, detail) {
+  assertions += 1;
   if (cond) {
     console.log("  ok   " + name);
   } else {
@@ -34,7 +36,7 @@ function call(toolName, toolInput, rawPayload, env) {
     encoding: "utf8",
     env: { ...process.env, ...(env || {}) },
   });
-  return { code: r.status, stderr: r.stderr || "" };
+  return { code: r.status, stderr: r.stderr || "", stdout: r.stdout || "" };
 }
 
 // --- Les deux incidents mesures sur #4243 (formes exactes) : REFUS ---
@@ -72,7 +74,11 @@ const PASS = [
 
 for (const [name, command] of PASS) {
   const r = call("Bash", { command });
-  check("passe: " + name, r.code === 0, "exit=" + r.code + " stderr=" + r.stderr);
+  check(
+    "passe: " + name,
+    r.code === 0 && r.stdout === "",
+    "exit=" + r.code + " stderr=" + r.stderr + " stdout=" + r.stdout
+  );
 }
 
 // --- Payloads non-Bash / malformes : FAIL-OPEN ---
@@ -116,7 +122,109 @@ for (const [name, command] of EDGE_DENY) {
   check("refuse: " + name, r.code === 2, "exit=" + r.code);
 }
 
+// --- Volet 2 : AVERTISSEMENT non bloquant, organe redirige dans tail/head ---
+// Mesure web1 (4 recidives, derniere c.868) : `<organe> | tail -N` rend le code de
+// `tail` et coupe la tete de la sortie. Le WARN ne bloque JAMAIS : exit 0, la
+// commande s'execute ; le message passe par stdout en JSON (stderr est invisible
+// au modele sur un exit 0). Contre-epreuve : les pipes sans organe restent muets,
+// sinon l'avertissement devient du bruit et finit ignore.
+
+const REWRITE = /sortie de l.organe dans un fichier, puis lecture du code de sortie/;
+
+function warnContext(r) {
+  try {
+    return JSON.parse(r.stdout).hookSpecificOutput || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function isWarn(r) {
+  const ctx = warnContext(r);
+  return (
+    r.code === 0 &&
+    r.stderr === "" &&
+    ctx !== null &&
+    ctx.hookEventName === "PreToolUse" &&
+    typeof ctx.additionalContext === "string" &&
+    REWRITE.test(ctx.additionalContext)
+  );
+}
+
+const WARN_CASES = [
+  ["organe python | tail", "python scripts/diagnostic/check-degraded-escalations.py | tail -15"],
+  [
+    "forme c.868 (preflight, puis echo du code de tail)",
+    'powershell.exe -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1 2>&1 | tail -30; echo "exit=$?"',
+  ],
+  ["organe python | head", "python organ.py 2>&1 | head -40"],
+  ["tail en aval d'un grep", "python organ.py | grep ERR | tail -5"],
+  ["organe au milieu du pipeline", "cat f.json | python parse.py | tail -20"],
+  ["node | tail", "node scripts/hooks/tests/guard-bash-composite.test.js | tail -20"],
+  ["npx | tail", "npx vitest run 2>&1 | tail -30"],
+  ["tube a l'interieur d'une string", 'python -c "print({\'a\': 1} | {\'b\': 2})" | tail -3'],
+  ["prefixe VAR=valeur", "FOO=1 python x.py | tail -3"],
+  ["boucle do ... | tail", 'for f in a b; do python x.py "$f" | tail -3; done'],
+  ["tube |&", "python x.py |& tail -5"],
+  ["python.exe (Windows)", "python.exe x.py | tail -5"],
+];
+
+for (const [name, command] of WARN_CASES) {
+  const r = call("Bash", { command });
+  check("avertit (sans bloquer): " + name, isWarn(r), "exit=" + r.code + " stdout=" + r.stdout);
+}
+
+const QUIET = [
+  ["pipe sans organe", "git log --oneline | head -5"],
+  ["cat | tail", "cat out.log | tail -20"],
+  ["organe sans tail/head", "python x.py | grep ERR"],
+  [
+    "forme canonique (fichier, puis code de sortie)",
+    'python x.py > out.log 2>&1; echo "exit=$?" >> out.log',
+  ],
+  ["|| n'est pas un tube", "python x.py || tail -5 out.log"],
+  ["tube et organe uniquement dans une string", 'echo "python x.py | tail -5"'],
+  ["tail en amont de l'organe", "head -100 f | python x.py"],
+  ["tail sans organe dans le pipeline", "cat f | grep x | tail -5"],
+  ["lecture du fichier apres l'organe", "python x.py > out.log 2>&1; tail -5 out.log"],
+];
+
+for (const [name, command] of QUIET) {
+  const r = call("Bash", { command });
+  check("reste muet: " + name, r.code === 0 && r.stdout === "", "exit=" + r.code + " stdout=" + r.stdout);
+}
+
+// Le refus cd+rm prime : jamais de JSON quand la commande est refusee.
+check(
+  "refus cd+rm prime sur le WARN",
+  (() => {
+    const r = call("Bash", { command: "cd ../wt-x && python x.py | tail -3; rm -f y" });
+    return r.code === 2 && r.stdout === "" && /git -C/.test(r.stderr);
+  })(),
+  ""
+);
+
+check(
+  "BASH_COMPOSITE_GUARD=0 desactive aussi le WARN",
+  (() => {
+    const r = call("Bash", { command: WARN_CASES[0][1] }, undefined, { BASH_COMPOSITE_GUARD: "0" });
+    return r.code === 0 && r.stdout === "";
+  })(),
+  ""
+);
+
+check(
+  "outil non-Bash : jamais de WARN",
+  (() => {
+    const r = call("PowerShell", { command: WARN_CASES[0][1] });
+    return r.code === 0 && r.stdout === "";
+  })(),
+  ""
+);
+
 console.log(
-  failures === 0 ? "\nGUARD-BASH-COMPOSITE: ALL GREEN" : "\nGUARD-BASH-COMPOSITE: " + failures + " FAILURE(S)"
+  failures === 0
+    ? "\nGUARD-BASH-COMPOSITE: ALL GREEN (" + assertions + " assertions)"
+    : "\nGUARD-BASH-COMPOSITE: " + failures + " FAILURE(S) / " + assertions
 );
 process.exit(failures === 0 ? 0 : 1);

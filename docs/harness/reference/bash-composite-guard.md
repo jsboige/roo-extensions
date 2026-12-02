@@ -1,7 +1,7 @@
-# Hook `guard-bash-composite` — refuse les Bash composées `cd`+`rm` au lieu de les geler (#4243)
+# Hook `guard-bash-composite` — refuse les Bash composées `cd`+`rm`, avertit de l'organe redirigé dans `tail`/`head` (#4243)
 
 **Script :** [`scripts/hooks/guard-bash-composite.js`](../../../scripts/hooks/guard-bash-composite.js)
-**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (23 assertions, exécutées en CI — job static)
+**Tests :** [`scripts/hooks/tests/guard-bash-composite.test.js`](../../../scripts/hooks/tests/guard-bash-composite.test.js) (47 assertions, exécutées en CI — job static)
 **Origine :** issue #4243, priorité user du 18/10 — 2-3 agents gelés/jour par une attente d'approbation silencieuse.
 
 ---
@@ -37,6 +37,38 @@ plus fine coûtent des lanes gelées.
 jamais l'outil.
 
 **Rollback** : `BASH_COMPOSITE_GUARD=0` dans l'env désactive la garde (défaut : active).
+
+## Volet 2 — avertissement sans blocage : organe redirigé dans `tail`/`head`
+
+**Accord coordinateur 02/12 (web1, `Refs #4243`) : avertissement seulement, jamais un refus.**
+
+`<organe> | tail -N` rend le code de sortie de `tail`, pas celui de l'organe, et coupe la tête de sa
+sortie. Mesuré sur myia-web1 : 4 récidives, dont les 3ᵉ (c.867) et 4ᵉ (c.868), alors que la leçon
+était déjà écrite deux fois (dont c.835) — la prose seule a échoué, comme pour `cd`+`rm`.
+
+**Détection (étroite — un avertissement bruyant est un avertissement ignoré)** : un pipeline dont une
+étape lance un organe (`python`, `py`, `powershell`, `pwsh`, `node`, `npx`, `npm`, `bash`, `sh`) et
+dont une étape **suivante** est `tail` ou `head`. Les séparateurs entre guillemets ne comptent pas.
+`git log --oneline | head -5`, `cat f | tail -20` et `head -100 f | python x.py` ne déclenchent rien.
+
+**Mécanisme** : exit 0 inchangé — la commande s'exécute — et le message passe par **stdout en JSON** :
+
+```json
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "..."}}
+```
+
+Sur un exit 0, stderr est **invisible au modèle** : un hook qui « avertit » sur stderr sans bloquer
+reste muet. Quand le refus `cd`+`rm` s'applique, il est rendu seul et prime sur l'avertissement.
+
+**Mesuré sur le harnais 2.1.283 (sonde jetable, 02/12)** : la commande s'exécute (résultat non en
+erreur) et le modèle reçoit le texte de l'avertissement, préfixé « PreToolUse:Bash hook additional
+context: ».
+
+**Réécriture donnée mot pour mot** : sortie de l'organe dans un fichier, puis lecture du code de
+sortie — `<organe> > fichier 2>&1; echo "exit=$?" >> fichier`, puis lire le fichier.
+
+**Déploiement** : aucun changement de settings — même script, même câblage ; un siège reçoit
+l'avertissement à son prochain `git pull`. Désactivation : même interrupteur (`BASH_COMPOSITE_GUARD=0`).
 
 ## Câblage
 
