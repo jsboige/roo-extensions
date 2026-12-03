@@ -1,17 +1,18 @@
 # Always-Sonnet Sub-Agent (Global)
 
-**Version :** 2.1.0 (Q-37 a, décision user du 30/11/2026 : `haiku` autorisé ; 2.1 : texte resserré, #5039) · **Scope :** toutes les sessions, tous les sièges.
+**Version :** 2.2.0 (#5089 : agents nommés `sol`/`terra`/`luna` épinglés sur OpenAI ; 2.1 : Q-37 a, décision user du 30/11/2026 : `haiku` autorisé, texte resserré, #5039) · **Scope :** toutes les sessions, tous les sièges.
 **Règle globale** — déployée dans `~/.claude/rules/` par `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ## Règle absolue
 
-**Tout appel à l'outil Agent passe un `model` explicite** — `Agent(prompt: "...", model: "sonnet")`.
+**Tout appel à l'outil Agent fixe son modèle** : par le paramètre `model` — `Agent(prompt: "...", model: "sonnet")` —, ou en appelant l'un des agents nommés `sol`, `terra`, `luna`, dont la définition épingle un modèle OpenAI servi par claudish. Ces trois-là s'appellent **sans** `model` : le paramètre écrase la définition (mesuré le 03/12, #5089).
 
 - `sonnet` : le défaut.
 - `haiku` : autorisé pour les sous-agents de volume (cascade haiku du siège ; le profil du hub fait foi).
+- `terra` / `luna` / `sol` : autorisés sans condition — crédits d'abonnement OpenAI, pas l'Anthropic natif.
 - `opus` / `fable` : seulement aux trois conditions de l'exception.
 
-Sans `model`, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic. Seul un `model` explicite ferme ce vecteur.
+Sans l'un ou l'autre, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic.
 
 ## Exception (documentée)
 
