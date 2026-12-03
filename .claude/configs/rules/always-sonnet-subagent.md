@@ -5,7 +5,7 @@
 
 ## Règle absolue
 
-**Tout appel à l'outil Agent fixe son modèle** : `model` explicite — `Agent(prompt: "...", model: "sonnet")` —, ou l'un des agents nommés `sol`, `terra`, `luna` (OpenAI), appelé **sans** `model`, qui écraserait sa définition.
+**Tout appel à l'outil Agent fixe son modèle** : `model` explicite — `Agent(prompt: "...", model: "sonnet")` —, ou l'un des agents globaux `sol`, `terra`, `luna` (OpenAI), appelé **sans** `model`, qui écraserait sa définition.
 
 - `sonnet` : le défaut.
 - `haiku` : sous-agents de volume (cascade haiku du siège ; le profil du hub fait foi).

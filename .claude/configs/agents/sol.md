@@ -1,6 +1,6 @@
 ---
 name: sol
-description: Généraliste OpenAI GPT-6.2 Sol servi par claudish (classe Opus) — raisonnement difficile à partir d'un brief complet (architecture, cause racine, revue critique, plan d'un chantier). Crédits d'abonnement OpenAI, pas l'Anthropic natif ; à réserver aux tâches où `terra` ne suffit pas (le quota hebdomadaire est partagé). Appeler SANS paramètre `model` (la définition l'épingle ; `model` l'écraserait). Si l'appel échoue sur un quota OpenAI, relancer sur `general-purpose` avec `model: "sonnet"`.
+description: Généraliste OpenAI GPT-6.2 Sol servi par claudish (classe Opus) — raisonnement difficile à partir d'un brief complet (architecture, cause racine, revue critique, plan d'un chantier). Crédits d'abonnement OpenAI, pas l'Anthropic natif ; à réserver aux tâches où `terra` ne suffit pas (le quota hebdomadaire est partagé). Appeler SANS paramètre `model` (la définition l'épingle ; `model` l'écraserait). Si l'appel échoue sur un quota OpenAI, relancer sur `general-purpose` avec le paramètre `model` sur `sonnet`.
 model: cx@gpt-6.2-sol
 tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell, mcp__roo-state-manager__codebase_search
 ---
