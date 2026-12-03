@@ -3,15 +3,19 @@
 
 Mesures (03/12, flotte) :
 - lecture : po-2025, 870 appels en 900 s, 0,6 a 1,2 s l'unite, **maximum
-  5,5 s, ZERO appel au-dela de la borne de 10 s** ; un append de dashboard
-  reel sur ce siege : 2,4 s ;
-- ecriture : 14 timeouts sur la passe `--ring` de po-2027 ; sur po-2025
-  (19:40Z), 2 timeouts `tools-call` a 10 010 ms et 10 128 ms, puis AUCUN
-  code rendu : l'organe ne sort qu'en 0/1/2/3/4, et le -1 observe ne peut
-  venir que d'un arret externe (un python arrete par Stop-Process porte le
-  code Windows 0xFFFFFFFF, lu -1 par PowerShell). La duree REELLE d'une
-  ecriture lente n'est mesuree nulle part : la borne de 10 s l'a toujours
-  coupee avant — 90 s est un choix borne, pas une mesure.
+  5,5 s, ZERO appel au-dela de la borne de 10 s** ; sur un store sain, un
+  append de dashboard mesure UNE fois par lane : 2,4 s (PG 838 ms) et 3,4 s
+  (ecriture 2,8 s, PG 1,07 s) ;
+- ecriture lente, timeouts : po-2027, 14 timeouts sur sa passe `--ring` ;
+  sur po-2025 (19:40Z), 2 timeouts `tools-call` a 10 010 ms et 10 128 ms,
+  puis AUCUN code rendu : l'organe ne sort qu'en 0/1/2/3/4, et le -1 observe
+  ne peut venir que d'un arret externe (un python arrete par Stop-Process
+  porte le code Windows 0xFFFFFFFF, lu -1 par PowerShell) ;
+- ecriture lente, MESUREE (rapportee par maintenance-46, premiere main sur
+  po-2025, 30/10, PG de flotte mort ; non retrouvee dans les journaux
+  locaux) : UN append a dure 670 832 ms et a rendu. Une borne a 90 s
+  l'aurait coupee : 900 s est un choix place AU-DESSUS de cette seule
+  mesure, pas une mesure.
 
 Les deux chemins partageaient la meme borne (10 s). La dette, elle,
 disparaissait derriere l'echec de sonnerie (exit 1) alors que la mesure
@@ -20,8 +24,9 @@ sortait AVANT.
 Ce suite fixe le CONTRAT du correctif :
 - l'ecriture de la sonnerie a sa propre borne (`--ring-write-timeout`) ;
 - les lectures gardent la leur (`--ring-timeout`) ;
+- la borne par defaut reste au-dessus de la seule ecriture lente mesuree ;
 - un echec de sonnerie ne fait pas disparaitre la dette : le compte est dans
-  l'EIGNE, et le JSON garde le verdict (exit 2) meme quand le processus sort 1.
+  la LIGNE, et le JSON garde le verdict (exit 2) meme quand le processus sort 1.
 
 Stdlib `unittest` seulement, sans G: ni reseau : `unittest discover -s
 scripts/testing/python` tourne en CI sur ubuntu.
@@ -106,6 +111,22 @@ class RingWriteBound(unittest.TestCase):
         # La lecture garde la sienne : deux bornes, deux durees.
         self.assertNotEqual(cde.DEFAULT_RING_WRITE_TIMEOUT_S,
                             cde.DEFAULT_RING_TIMEOUT_S)
+
+    def test_the_default_bound_sits_above_the_measured_slow_write(self):
+        # Une borne sous la seule ecriture lente mesuree (670 832 ms, rendue)
+        # couperait une sonnerie qui aboutit. Condition necessaire seulement :
+        # une ecriture plus lente que la borne reste coupee, et la borne ne
+        # dit rien de la chaine de proxy entre l'organe et le store.
+        self.assertGreater(cde.DEFAULT_RING_WRITE_TIMEOUT_S,
+                           cde.MEASURED_SLOWEST_APPEND_S)
+        # Une passe saine ne doit pas survivre au bail de son propre verrou :
+        # plafond mural de la passe + la borne d'ecriture restent sous le
+        # bail (7200 s), sinon une autre passe reprendrait le verrou pendant
+        # que la sonnerie attend encore. Non suffisant : la phase hors
+        # archives n'est pas sous le plafond mural.
+        self.assertLess(cde.DEFAULT_ARCHIVE_HARD_CEILING_S
+                        + cde.DEFAULT_RING_WRITE_TIMEOUT_S,
+                        cde.DEFAULT_LOCK_LEASE_S)
 
     def test_the_write_bound_is_settable(self):
         code, _out, _err = self.run_main("--ring-write-timeout", "42")

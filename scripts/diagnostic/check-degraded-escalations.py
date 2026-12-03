@@ -202,7 +202,8 @@ STORE_SECOND_RETRY_BUDGET_S = 150.0
 # les autres lectures sont bornees par `--ring-timeout` (10 s). Partager cette
 # borne avec l'ecriture etait un defaut de conception.
 # Ce qui est MESURE (03/12) : lecture po-2025, 870 appels, max 5,5 s, ZERO
-# au-dela de 10 s ; un append de dashboard reel sur ce siege, 2,4 s (PG 838 ms) ;
+# au-dela de 10 s ; sur un store sain, un append de dashboard mesure UNE fois
+# par lane : 2,4 s (PG 838 ms) et 3,4 s (ecriture 2,8 s, PG 1,07 s) ;
 # po-2027, 14 timeouts sur sa passe `--ring` ; po-2025 19:40Z, 2 timeouts
 # `tools-call` a 10 010 ms et 10 128 ms — puis la passe n'a rendu AUCUN code
 # (ni 1 ni 2) : l'organe n'a que 0/1/2/3/4 (lu dans le code) et le -1 observe
@@ -212,13 +213,19 @@ STORE_SECOND_RETRY_BUDGET_S = 150.0
 # le rendu numerique depend du lecteur, le CODE, lui, est 0xFFFFFFFF.
 # Ce que l'arret a interrompu n'est PAS etabli : le journal ne dit pas si la
 # sonnerie etait partie.
-# Ce qui n'est PAS mesure : la duree REELLE d'une ecriture lente — la borne
-# de 10 s l'a toujours coupee avant, donc rien ne prouve qu'une ecriture
-# aboutirait avec plus de temps. 90 s est un CHOIX (assez large pour une
-# ecriture lente mais vivante, toujours borne), pas une mesure ; la passe
-# dure de toute facon des dizaines de minutes.
+# Ce qui est RAPPORTE (maintenance-46, premiere main sur ce siege, 30/10, PG
+# de flotte mort ; NON retrouve dans les journaux locaux) : UN append de
+# dashboard a dure 670 832 ms (11 min 13 s) et a RENDU — `writeMs` 102 810,
+# `pgPrimaryWriteMs` 46 529, `storeVerifyMs` 30 274 (champs de
+# `WriteStageTimings`, dashboard.ts). C'est la seule ecriture LENTE mesuree
+# sur ce siege : une borne a 90 s l'aurait coupee, alors qu'elle aboutit.
 DEFAULT_RING_TIMEOUT_S = 10.0
-DEFAULT_RING_WRITE_TIMEOUT_S = 90.0
+# Seule ecriture lente mesuree (ci-dessus). 900 s est un CHOIX place
+# AU-DESSUS de cette mesure, pas une mesure : une ecriture plus lente reste
+# coupee — mais le rapport (sorti AVANT la tentative) porte la dette, et
+# l'echec de sonnerie sort 1 avec le compte des echeances dues.
+MEASURED_SLOWEST_APPEND_S = 670.832
+DEFAULT_RING_WRITE_TIMEOUT_S = 900.0
 # #4729 (piste 2) : seuil SLOW de la telemetrie de lecture. Distinguer
 # « store lent » de « store mort » par des CHIFFRES (p50/p95/max), pas
 # seulement OK/FAILED : la lenteur est le signal precoce du timeout sous
@@ -5350,9 +5357,11 @@ def main(argv=None):
                         help="borne (s) de l'ECRITURE de la sonnerie — le seul "
                              "appel de la passe qui ecrit dans le store ; "
                              "distincte de --ring-timeout parce que l'ecriture "
-                             "attend le PG derriere le proxy ; la duree REELLE "
-                             "d'une ecriture lente n'est mesuree nulle part "
-                             "(la borne de 10 s l'a toujours coupee avant) — "
+                             "attend le PG derriere le proxy ; la seule "
+                             "ecriture LENTE mesuree sur ce siege a dure "
+                             "670 832 ms (30/10, PG de flotte mort) et a rendu — "
+                             "le defaut vit au-dessus, une ecriture plus lente "
+                             "reste coupee — "
                              f"defaut {DEFAULT_RING_WRITE_TIMEOUT_S:g}")
     parser.add_argument("--no-progress", action="store_true",
                         help="silence le journal de PROGRESSION sur stderr "
@@ -5611,7 +5620,7 @@ def main(argv=None):
         elif not outcome:
             # La dette ne doit pas disparaitre derriere l'echec de sonnerie :
             # le rapport (et le JSON) sont deja sortis AVANT la tentative, donc
-            # la mesure est dans la sortie ; l'EIGNE porte en plus le compte.
+            # la mesure est dans la sortie ; la LIGNE porte en plus le compte.
             print(f"ERROR: la sonnerie N'EST PAS partie (transport, borne "
                   f"{args.ring_write_timeout:g} s) — {len(overdue)} echeance(s) "
                   f"depassee(s) reste(nt) due(s) ; relancer au cycle suivant",
