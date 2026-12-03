@@ -200,14 +200,23 @@ STORE_SECOND_RETRY_TIMEOUT_S = 10.0
 STORE_SECOND_RETRY_BUDGET_S = 150.0
 # La SONNERIE est le SEUL appel de la passe qui ECRIT dans le store : toutes
 # les autres lectures sont bornees par `--ring-timeout` (10 s). Partager cette
-# borne avec l'ecriture etait un defaut de conception : l'ecriture attend le
-# PG derriere le proxy (mesure po-2027 03/12 : ~76 s par ecriture quand le PG
-# est lent cote ai-01 ; 14 timeouts sur la passe `--ring`), la lecture est
-# servie en 0,6-1,2 s (mesure po-2025 03/12 : 870 appels, max 5,5 s, ZERO
-# appel au-dela de 10 s). Une borne de 10 s sur l'ecriture tuait donc une
-# sonnerie qui aurait abouti, et l'echec etait lu « l'organe est casse ».
-# 90 s : assez pour une ecriture lente mais vivante, borne toujours finie —
-# la passe dure de toute facon des dizaines de minutes.
+# borne avec l'ecriture etait un defaut de conception.
+# Ce qui est MESURE (03/12) : lecture po-2025, 870 appels, max 5,5 s, ZERO
+# au-dela de 10 s ; un append de dashboard reel sur ce siege, 2,4 s (PG 838 ms) ;
+# po-2027, 14 timeouts sur sa passe `--ring` ; po-2025 19:40Z, 2 timeouts
+# `tools-call` a 10 010 ms et 10 128 ms — puis la passe n'a rendu AUCUN code
+# (ni 1 ni 2) : l'organe n'a que 0/1/2/3/4 (lu dans le code) et le -1 observe
+# par un pair ne peut venir que d'un arret EXTERNE. Mesure sur ce siege : un
+# python arrete par Stop-Process porte le code Windows 0xFFFFFFFF, que
+# PowerShell lit -1 ; le harnais du pair affichait 255, bash/MSYS ici 127 —
+# le rendu numerique depend du lecteur, le CODE, lui, est 0xFFFFFFFF.
+# Ce que l'arret a interrompu n'est PAS etabli : le journal ne dit pas si la
+# sonnerie etait partie.
+# Ce qui n'est PAS mesure : la duree REELLE d'une ecriture lente — la borne
+# de 10 s l'a toujours coupee avant, donc rien ne prouve qu'une ecriture
+# aboutirait avec plus de temps. 90 s est un CHOIX (assez large pour une
+# ecriture lente mais vivante, toujours borne), pas une mesure ; la passe
+# dure de toute facon des dizaines de minutes.
 DEFAULT_RING_TIMEOUT_S = 10.0
 DEFAULT_RING_WRITE_TIMEOUT_S = 90.0
 # #4729 (piste 2) : seuil SLOW de la telemetrie de lecture. Distinguer
@@ -5341,8 +5350,9 @@ def main(argv=None):
                         help="borne (s) de l'ECRITURE de la sonnerie — le seul "
                              "appel de la passe qui ecrit dans le store ; "
                              "distincte de --ring-timeout parce que l'ecriture "
-                             "attend le PG derriere le proxy (mesure po-2027 "
-                             "03/12 : ~76 s par ecriture quand le PG est lent) ; "
+                             "attend le PG derriere le proxy ; la duree REELLE "
+                             "d'une ecriture lente n'est mesuree nulle part "
+                             "(la borne de 10 s l'a toujours coupee avant) — "
                              f"defaut {DEFAULT_RING_WRITE_TIMEOUT_S:g}")
     parser.add_argument("--no-progress", action="store_true",
                         help="silence le journal de PROGRESSION sur stderr "

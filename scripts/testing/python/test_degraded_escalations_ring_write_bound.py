@@ -3,13 +3,19 @@
 
 Mesures (03/12, flotte) :
 - lecture : po-2025, 870 appels en 900 s, 0,6 a 1,2 s l'unite, **maximum
-  5,5 s, ZERO appel au-dela de la borne de 10 s** ;
-- ecriture : po-2027, ~76 s par ecriture quand le PG est lent cote ai-01,
-  14 timeouts sur la passe `--ring`.
+  5,5 s, ZERO appel au-dela de la borne de 10 s** ; un append de dashboard
+  reel sur ce siege : 2,4 s ;
+- ecriture : 14 timeouts sur la passe `--ring` de po-2027 ; sur po-2025
+  (19:40Z), 2 timeouts `tools-call` a 10 010 ms et 10 128 ms, puis AUCUN
+  code rendu : l'organe ne sort qu'en 0/1/2/3/4, et le -1 observe ne peut
+  venir que d'un arret externe (un python arrete par Stop-Process porte le
+  code Windows 0xFFFFFFFF, lu -1 par PowerShell). La duree REELLE d'une
+  ecriture lente n'est mesuree nulle part : la borne de 10 s l'a toujours
+  coupee avant — 90 s est un choix borne, pas une mesure.
 
-Les deux chemins partageaient la meme borne (10 s) : l'ecriture etait donc
-tuée par une borne calibree sur la lecture. La dette, elle, disparaissait
-derriere l'echec de sonnerie (exit 1) alors que la mesure sortait AVANT.
+Les deux chemins partageaient la meme borne (10 s). La dette, elle,
+disparaissait derriere l'echec de sonnerie (exit 1) alors que la mesure
+sortait AVANT.
 
 Ce suite fixe le CONTRAT du correctif :
 - l'ecriture de la sonnerie a sa propre borne (`--ring-write-timeout`) ;
