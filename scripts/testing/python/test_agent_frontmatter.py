@@ -14,15 +14,22 @@ Cases, over `.claude/agents/**` (project tree) and `.claude/configs/agents/**`
 (canonical source of the global tree):
   - YAML       : every file that opens with `---` has a frontmatter that
                  yaml.safe_load parses into a mapping with `name` and `description`.
-  - MODEL      : every such file pins `model:` explicitly, and never on a premium
-                 native role (`opus`, `fable`) nor on `inherit` (the leak by
-                 inheritance the rule exists to close).
+  - MODEL      : every such file pins `model:` to an ALLOWED value: the alias
+                 `sonnet` or `haiku`, or a served OpenAI id `cx@gpt-...` (the
+                 named global agents). Anything else fails: premium native roles
+                 (`opus`, `fable`, full `claude-opus-*` ids, `opusplan`),
+                 `inherit` (the leak by inheritance the rule exists to close),
+                 and typos such as `sonnett`. An unrecognized pin is no pin
+                 (review of rx#5097).
   - RESERVED   : no project agent is named `sol`, `terra` or `luna`. Those names
                  belong to the global tree; a project agent of the same name would
                  mask the global definition and reopen the leak.
-Files without frontmatter are not loaded as agents by Claude Code and are skipped.
+Files without frontmatter are skipped: Claude Code does not load them as agents.
+Measured on 03/12 (Claude Code 2.1.283, myia-ai-01): the session's agent list had
+neither `intercom-compactor` nor `sddd-router`, the two project files without one.
 """
 
+import re
 import unittest
 from pathlib import Path
 
@@ -34,7 +41,8 @@ except ImportError:  # pragma: no cover - CI installs PyYAML explicitly
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PROJECT_TREE = REPO_ROOT / ".claude" / "agents"
 CANONICAL_TREE = REPO_ROOT / ".claude" / "configs" / "agents"
-FORBIDDEN_MODELS = {"opus", "fable", "inherit"}
+ALLOWED_ALIASES = {"sonnet", "haiku"}
+SERVED_OPENAI_ID = re.compile(r"cx@gpt-[0-9][0-9A-Za-z.\-]*")
 RESERVED_GLOBAL_NAMES = {"sol", "terra", "luna"}
 
 
@@ -83,14 +91,17 @@ class AgentFrontmatterTests(unittest.TestCase):
                 self.assertIsInstance(data.get("name"), str)
                 self.assertIsInstance(data.get("description"), str)
 
-    def test_model_is_pinned_and_never_premium_or_inherited(self):
+    def test_model_pin_is_on_the_allowlist(self):
         for path, fm in self._parsed():
             with self.subTest(agent=str(path.relative_to(REPO_ROOT))):
                 data = yaml.safe_load(fm)
                 model = data.get("model")
                 self.assertIsInstance(model, str, "model: must be pinned explicitly")
-                self.assertTrue(model.strip(), "model: must not be empty")
-                self.assertNotIn(model.strip().lower(), FORBIDDEN_MODELS)
+                value = model.strip()
+                self.assertTrue(
+                    value in ALLOWED_ALIASES or SERVED_OPENAI_ID.fullmatch(value),
+                    f"model: {value!r} is not an allowed pin (sonnet, haiku, cx@gpt-...)",
+                )
 
     def test_project_tree_does_not_mask_reserved_global_names(self):
         for path in self.files:
