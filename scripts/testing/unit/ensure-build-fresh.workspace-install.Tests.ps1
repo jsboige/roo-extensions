@@ -27,8 +27,10 @@
     it. `npm install` reconciles: it adds, removes and replaces. Where a read of every installed
     tree shows that it would only add to the root tree -- the one no live RSM host resolves into
     -- the helper takes that path instead of the refusal. The guard that decides it is exercised
-    here on throwaway trees, together with the rule that keeps the refusal closed: a lockfile
-    that removes or changes an installed package, or adds anywhere but the root tree.
+    here on throwaway trees, together with the rules that keep the refusal closed where it
+    protects something: a lockfile that removes or changes an installed package under the server
+    tree or a workspace tree, or adds anywhere but the root tree. A REMOVE or REPLACE confined
+    to the root tree is tolerated (#4886 fix grain, ai-01 2026-12-03): nothing resolves there.
 
     This file guards these in CODE (token level: a comment quoting the wording must not make a raw
     -Match green), and exercises the REAL functions extracted from the script against throwaway
@@ -608,7 +610,7 @@ function Write-Result {
         }
     }
 
-    Context 'Behaviour: Test-WorkspaceInstallReconcileSafe (hot path of #4918: additive at the root, nothing removed or replaced)' {
+    Context 'Behaviour: Test-WorkspaceInstallReconcileSafe (hot path of #4918: additive at the root; a removal or replacement tolerated there, refused in every other tree)' {
 
         BeforeAll {
             # --- Fixture helpers of the reconcile guard (#4918) ---
@@ -784,12 +786,50 @@ function Write-Result {
             }
         }
 
-        It 'Refuses a package the ROOT stamp records when the lockfile drops it' {
+        It 'Tolerates a ROOT-tree REMOVE or REPLACE, and keeps the same shape under the server tree refused' {
+            # #4886 fix grain (ai-01, 2026-12-03): rule 1 used to refuse every REMOVE/REPLACE
+            # "whatever the tree", while the same script measures that nothing resolves at the
+            # root (rule 2). Measured on this seat the same day: 101 root-tree divergences
+            # reconciled to 0 by `npm install`, the server tree identical before and after
+            # (sha256 per file) and the lockfile unchanged -- a divergence confined to the root
+            # tree touches no live host.
             Add-ReconciledRoot
+            # Root REPLACE: the stamp records 3.0.0, the lockfile wants 3.1.0.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/added' -With '"node_modules/added":{"version":"3.1.0","resolved":"https://registry.example/added","integrity":"sha256-aa"}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeTrue -Because 'a root-tree REPLACE touches no host'
+            $script:reason | Should -Be ''
+            # Root REMOVE: the lockfile drops a package the root stamp records.
             Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/added' -With ''))
             $verdict = Get-ReconcileVerdict
-            $verdict[0] | Should -BeFalse
-            $script:reason | Should -Be 'npm would REMOVE node_modules/added: it is installed here and absent from the lockfile.'
+            $verdict[0] | Should -BeTrue -Because 'a root-tree REMOVE touches no host'
+            $script:reason | Should -Be ''
+            # The SAME shape under the server tree stays refused: that is the tree the live
+            # RSM hosts resolve into.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'server/node_modules/kept' -With '"server/node_modules/kept":{"version":"1.0.1"}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict[0] | Should -BeFalse -Because 'a server-tree change reaches the hosts'
+            $script:reason | Should -Be 'npm would REPLACE server/node_modules/kept: the installed entry and the lockfile entry differ.'
+        }
+
+        It 'Opens on the case measured on this seat on 2026-12-03: several root divergences, server tree identical' {
+            # Replayed: the root stamp records the installed tree; the lockfile moved one root
+            # package, dropped another and added a third. Every divergence is at the root; the
+            # server entries are identical on both sides. Rule 1 used to refuse this with
+            # "npm would REMOVE/REPLACE node_modules/..." while the pre-flight could measure
+            # that `npm install` left the server tree untouched (101 divergences reconciled
+            # to 0, lockfile hash unchanged).
+            Add-ReconciledRoot
+            $entries = @(
+                '"node_modules/added":{"version":"3.1.0","resolved":"https://registry.example/added","integrity":"sha256-aa"}',
+                '"node_modules/newcomer":{"version":"1.0.0"}'
+            ) + @($script:entries.Values | Where-Object { $_ -notlike '"node_modules/@scope/added-too":*' })
+            Write-FixtureJson $script:lock (New-ReconcileLock $entries)
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeTrue
+            $script:reason | Should -Be ''
         }
 
         It 'Refuses when the lockfile adds anything outside the root tree, wherever it lands' {

@@ -724,8 +724,14 @@ function Test-WorkspaceInstallCurrent {
 #
 # This asks less than "is every tree unchanged": the first deployment of the workspace
 # ADDS the whole root tree, and that is the case it exists for. It asks three things:
-#   1. nothing a stamp records as installed is missing from the lockfile or differs from
-#      it -- no REMOVE and no REPLACE, whatever the tree;
+#   1. nothing a stamp records as installed may be removed or replaced under a tree a
+#      live host resolves into -- the server tree, and every workspace tree the lockfile
+#      names, keep the strict refusal. A REMOVE or REPLACE confined to the ROOT
+#      node_modules tree is tolerated: rule 2 below records the measurement that nothing
+#      resolves at the root on the built server, so npm reconciling that tree touches no
+#      host. This is what opens a seat whose root tree merely fell behind: po-2026,
+#      2026-12-03, 101 root-tree divergences reconciled to 0 with the server tree
+#      identical before and after (sha256 per file) and the lockfile unchanged;
 #   2. everything the lockfile adds lands in the ROOT node_modules tree. An addition
 #      anywhere else is refused. Measured on the built server (2026-11-24, vintage
 #      build-6755d61ff811b4bb): 21 bare specifiers resolve into
@@ -743,8 +749,9 @@ function Test-WorkspaceInstallCurrent {
 #      only where a stamp records it as a link to the same
 #      target -- npm makes exactly two, the workspace links of the root tree -- and is
 #      never followed.
-# A later lockfile that removes or changes an installed package keeps the refusal below:
-# this opens the first deployment, not every deployment.
+# A later lockfile that removes or changes an installed package under the server tree or
+# a workspace tree keeps the refusal below: this opens the first deployment and the
+# root-tree reconcile, never a change to what a live host resolves.
 # The server tree must carry its stamp: without a record of the tree the live hosts
 # resolve into, nothing can be vouched for. Fail-closed -- a missing or unreadable lockfile
 # or stamp, a link, anything not evaluated answers $false, and $Reason names the rule.
@@ -866,11 +873,21 @@ function Test-WorkspaceInstallReconcileSafe {
         }
         $lockKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         foreach ($name in $lockPackages.Keys) { $lockKeys.Add([string]$name) | Out-Null }
-        # 1. Nothing recorded as installed may be removed or replaced, whatever its tree.
+        # 1. Nothing recorded as installed may be removed or replaced under a tree a live
+        #    host resolves into. A ROOT-tree divergence is tolerated: nothing resolves at
+        #    the root (rule 2), so npm reconciling that tree touches no host (#4886,
+        #    ai-01 2026-12-03). The server tree and every workspace tree keep the refusal.
         foreach ($key in $recorded.Keys) {
-            if (-not $lockKeys.Contains($key)) { return (Deny-Reconcile "npm would REMOVE ${key}: it is installed here and absent from the lockfile.") }
+            $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal)
+            if (-not $lockKeys.Contains($key)) {
+                if ($atRoot) { continue }
+                return (Deny-Reconcile "npm would REMOVE ${key}: it is installed here and absent from the lockfile.")
+            }
             $wanted = Get-PackageIdentity $lockPackages[$key]
-            if ($null -eq $wanted -or $wanted -cne $recorded[$key]) { return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ.") }
+            if ($null -eq $wanted -or $wanted -cne $recorded[$key]) {
+                if ($atRoot) { continue }
+                return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ.")
+            }
         }
         # 2. The lockfile may only add to the ROOT tree. A key that names no node_modules
         #    directory is a workspace source entry, not an installed package. A package npm
