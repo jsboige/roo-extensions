@@ -198,6 +198,18 @@ STORE_READ_RETRY_TIMEOUT_S = 45.0
 STORE_SECOND_RETRY_PAUSE_S = 30.0
 STORE_SECOND_RETRY_TIMEOUT_S = 10.0
 STORE_SECOND_RETRY_BUDGET_S = 150.0
+# La SONNERIE est le SEUL appel de la passe qui ECRIT dans le store : toutes
+# les autres lectures sont bornees par `--ring-timeout` (10 s). Partager cette
+# borne avec l'ecriture etait un defaut de conception : l'ecriture attend le
+# PG derriere le proxy (mesure po-2027 03/12 : ~76 s par ecriture quand le PG
+# est lent cote ai-01 ; 14 timeouts sur la passe `--ring`), la lecture est
+# servie en 0,6-1,2 s (mesure po-2025 03/12 : 870 appels, max 5,5 s, ZERO
+# appel au-dela de 10 s). Une borne de 10 s sur l'ecriture tuait donc une
+# sonnerie qui aurait abouti, et l'echec etait lu « l'organe est casse ».
+# 90 s : assez pour une ecriture lente mais vivante, borne toujours finie —
+# la passe dure de toute facon des dizaines de minutes.
+DEFAULT_RING_TIMEOUT_S = 10.0
+DEFAULT_RING_WRITE_TIMEOUT_S = 90.0
 # #4729 (piste 2) : seuil SLOW de la telemetrie de lecture. Distinguer
 # « store lent » de « store mort » par des CHIFFRES (p50/p95/max), pas
 # seulement OK/FAILED : la lenteur est le signal precoce du timeout sous
@@ -5319,7 +5331,19 @@ def main(argv=None):
                              "sessions ouvertes avant la pose du pointeur) — "
                              f"puis {ORGAN_ENV_FILE} ; valeur vide = aucun "
                              "fichier, les pointeurs compris)")
-    parser.add_argument("--ring-timeout", type=float, default=10.0, metavar="SECONDS")
+    parser.add_argument("--ring-timeout", type=float, default=DEFAULT_RING_TIMEOUT_S,
+                        metavar="SECONDS",
+                        help="borne (s) des LECTURES du store (listing, "
+                             "dashboards, archives, census) ; defaut "
+                             f"{DEFAULT_RING_TIMEOUT_S:g}")
+    parser.add_argument("--ring-write-timeout", type=float,
+                        default=DEFAULT_RING_WRITE_TIMEOUT_S, metavar="SECONDS",
+                        help="borne (s) de l'ECRITURE de la sonnerie — le seul "
+                             "appel de la passe qui ecrit dans le store ; "
+                             "distincte de --ring-timeout parce que l'ecriture "
+                             "attend le PG derriere le proxy (mesure po-2027 "
+                             "03/12 : ~76 s par ecriture quand le PG est lent) ; "
+                             f"defaut {DEFAULT_RING_WRITE_TIMEOUT_S:g}")
     parser.add_argument("--no-progress", action="store_true",
                         help="silence le journal de PROGRESSION sur stderr "
                              "(bandeau + une ligne par dashboard). La passe de "
@@ -5553,7 +5577,8 @@ def main(argv=None):
                   "absent ou dossier hors de tout depot git) — le dashboard "
                   "l'estampillera du defaut de son hote (#5041)", file=sys.stderr)
         outcome = publish_ring(overdue, args.ring_url, args.ring_bearer,
-                               timeout=args.ring_timeout, now=now.timestamp(),
+                               timeout=args.ring_write_timeout,
+                               now=now.timestamp(),
                                seen_ring_entries=entries,
                                window_notices=window_exit_notices(
                                    escalations, now,
@@ -5574,8 +5599,13 @@ def main(argv=None):
                   f"la tranche de 24 h (#4896) — aucune nouvelle sonnerie "
                   f"({len(overdue)} escalade(s))", file=sys.stderr)
         elif not outcome:
-            print("ERROR: la sonnerie N'EST PAS partie (transport) — l'echeance "
-                  "reste depassee, relancer au cycle suivant", file=sys.stderr)
+            # La dette ne doit pas disparaitre derriere l'echec de sonnerie :
+            # le rapport (et le JSON) sont deja sortis AVANT la tentative, donc
+            # la mesure est dans la sortie ; l'EIGNE porte en plus le compte.
+            print(f"ERROR: la sonnerie N'EST PAS partie (transport, borne "
+                  f"{args.ring_write_timeout:g} s) — {len(overdue)} echeance(s) "
+                  f"depassee(s) reste(nt) due(s) ; relancer au cycle suivant",
+                  file=sys.stderr)
             PROGRESS.summary(extra="sortie 1")
             return 1
         elif outcome == "deduplicated":
