@@ -1,8 +1,8 @@
 ---
 name: task-planner
-description: Planification et ventilation des taches multi-agents. Utilise cet agent pour analyser l'avancement, repartir le travail entre les 7 machines (1 Roo + 1 Claude-Code par machine ; po-2027 : Claude seul), et proposer les prochaines actions. Invoque-le lors des tours de sync pour la phase de reflexion et ventilation.
+description: Planification et ventilation des taches multi-agents. Utilise cet agent pour analyser l'avancement, repartir le travail entre les 7 machines (1 Roo + 1 Claude-Code par machine ; po-2027 en Claude seul), et proposer les prochaines actions. Invoque-le lors des tours de sync pour la phase de reflexion et ventilation.
 tools: Read, Grep, Glob, Bash, mcp__roo-state-manager__roosync_search
-model: opus
+model: sonnet
 ---
 
 # Task Planner

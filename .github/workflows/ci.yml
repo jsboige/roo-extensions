@@ -76,6 +76,12 @@ on:
       - '.claude/commands/**'
       - '.claude/skills/**'
       - '.claude/configs/user-global-claude.md'
+      # #5089 G5: test_agent_frontmatter.py (scripts/testing/python/) guards the
+      # agent definitions -- valid YAML frontmatter, explicit non-premium model,
+      # no project agent masking the global sol/terra/luna. A main push changing
+      # one of them has to re-run it.
+      - '.claude/agents/**'
+      - '.claude/configs/agents/**'
       # #622 follow-up: test_issue_picker_selector_parity.py (scripts/testing/python/)
       # guards the picker selectors these workflows carry; .roo/ had no glob here.
       - '.roo/scheduler-workflow-*.md'
