@@ -1312,10 +1312,16 @@ class TestQueueBootstrap(unittest.TestCase):
             self.assertEqual(fh.read(), b'')
 
     def test_unreadable_worktree_is_not_classified_as_empty(self):
+        # The invariant is "unreadable is never empty": such a grain must not be
+        # dropped as delivered. It used to raise ValueError, which took the whole
+        # reseed down with it (measured 03/12: one grain on a rewritten base
+        # meant no queue at all). Keeping the grain preserves the invariant and
+        # lets the other 54 grains through.
         grain = {"id": "reserved", "branch": "wt/reserved", "worktree": self.dir}
         with mock.patch.object(rvq, 'sh', side_effect=['', '']):
-            with self.assertRaises(ValueError):
-                rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+            keep, dropped = rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+        self.assertEqual(keep, [grain])
+        self.assertEqual(dropped, [])
 
     def test_failed_git_status_cannot_release_a_reservation(self):
         grain = {"id": "reserved", "branch": "wt/reserved", "worktree": self.dir}
@@ -1324,6 +1330,50 @@ class TestQueueBootstrap(unittest.TestCase):
         with mock.patch.object(rvq.subprocess, 'run', side_effect=[success, failure]):
             with self.assertRaises(SystemExit):
                 rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+
+    # --- cibles toutes tenues : un grain en vol que le relais refusera (03/12) ---
+    # Mesure : 7 des 20 grains de la file etaient dans cet etat (24 cibles
+    # tenues, 9 epinglees, 4 jumelées). Le relais livre depuis SON arbre, donc
+    # l'arbre du grain reste en avance pour toujours et keepable() le
+    # re-dispatchait a chaque tick pour zero PR possible.
+
+    @staticmethod
+    def _inflight_grain(targets, gid='g-held'):
+        listing = '\n'.join('- %s' % t for t in targets)
+        return {'id': gid, 'branch': 'wt/%s' % gid, 'worktree': 'D:/vibe/%s' % gid,
+                'payload': 'targetPath:\n%s\nworktree: D:/vibe/%s\nbranch: wt/%s\n'
+                           % (listing, gid, gid)}
+
+    def test_grain_whose_targets_are_all_held_leaves_the_queue(self):
+        grain = self._inflight_grain(['a/one.ipynb', 'a/two.ipynb'])
+        held = {'a/one.ipynb': 30001, 'a/two.ipynb': 30002}
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(), held)
+        self.assertEqual((keep, dropped), ([], ['g-held']))
+
+    def test_partially_held_grain_stays(self):
+        grain = self._inflight_grain(['a/one.ipynb', 'a/two.ipynb'])
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(),
+                                         {'a/one.ipynb': 30001})
+        self.assertEqual((keep, dropped), ([grain], []))
+
+    def test_grain_without_targets_is_not_dropped_by_held(self):
+        grain = {'id': 'g-blind', 'branch': 'wt/g-blind', 'worktree': 'D:/vibe/g-blind'}
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(),
+                                         {'a/one.ipynb': 30001})
+        self.assertEqual((keep, dropped), ([grain], []))
+
+    def test_held_absent_keeps_the_previous_behaviour(self):
+        grain = self._inflight_grain(['a/one.ipynb'])
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set())
+        self.assertEqual((keep, dropped), ([grain], []))
 
     def test_valid_queue_is_returned_unchanged(self):
         payload = {"_comment": "x", "grains": [{"id": "g1"}]}
@@ -1461,6 +1511,63 @@ class TestDispatchedPaths(unittest.TestCase):
             os.rmdir(queue_dir)
         self.assertEqual(planned, [{'free.ipynb'}])
         self.assertIn('g42-ml-9', out.getvalue())
+
+
+class KeepableWorktreeProbe(unittest.TestCase):
+    """An unresolvable base must not abort the reseed (measured 03/12).
+
+    Four in-flight grains carried a base commit that no longer exists in the
+    shared repo (origin/main rewritten): `rev-list <base>..HEAD` exits non-zero
+    and, before the fallback, the whole reseed died with "Invalid revision
+    range" — no queue, no supply. The probe now measures against origin/main
+    and, when even that is unreadable, keeps the grain.
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        os.rmdir(self.dir)
+
+    def _grain(self):
+        return {"id": "g1-x", "worktree": self.dir, "branch": "wt/vibe-g1-x"}
+
+    def test_unreachable_base_falls_back_to_origin_main(self):
+        refs = []
+
+        def fake_sh(cmd, cwd=None, check=True):
+            if "rev-list" in cmd:
+                ref = cmd[-1].split("..")[0]
+                refs.append(ref)
+                return "" if ref == "deadbeef" else "1\n"
+            return ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "deadbeef", set())
+
+        self.assertEqual([g["id"] for g in keep], ["g1-x"])
+        self.assertEqual(refs, ["deadbeef", "origin/main"])
+
+    def test_unreadable_worktree_keeps_the_grain_instead_of_raising(self):
+        def fake_sh(cmd, cwd=None, check=True):
+            return ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "base", set())
+
+        self.assertEqual([g["id"] for g in keep], ["g1-x"])
+        self.assertEqual(dropped, [])
+
+    def test_delivered_clean_worktree_is_still_dropped(self):
+        def fake_sh(cmd, cwd=None, check=True):
+            return "0\n" if "rev-list" in cmd else ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "base",
+                                         {"wt/vibe-g1-x"})
+
+        self.assertEqual(keep, [])
+        self.assertEqual(dropped, ["g1-x"])
 
 
 # Spec reelle (CRLF du checkout Windows, imbrication `measures[].sides.<lang>`).

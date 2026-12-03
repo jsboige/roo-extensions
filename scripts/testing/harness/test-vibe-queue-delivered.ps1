@@ -65,7 +65,12 @@ Write-Host "`n=== Test 1: merged branches are unioned into keepable's delivered 
 $src = Get-Content $srcPath -Raw
 Assert-Equal 'merged_branches is defined' $true ($src -match 'def merged_branches\(')
 Assert-Equal 'main() unions open | merged' $true ($src -match 'open_branches\s*\|\s*merged_branches\(')
-Assert-Equal 'the union is what keepable() receives' $true ($src -match 'keepable\(old,\s*base,\s*delivered\)')
+Assert-Equal 'the union is what keepable() receives' $true ($src -match 'keepable\(old,\s*base,\s*delivered,\s*held\)')
+# Le volet « cibles toutes tenues » lit la MEME deconfliction que le plan : si
+# main() passait un dict vide, le grain mourrait en file sans qu'aucun test ne
+# voie la difference (03/12 : 7 grains sur 20 dans cet etat).
+Assert-Equal 'held is collected before keepable()' $true `
+    ($src -match '(?s)held,\s*open_branches\s*=\s*open_prs\([^)]*\).*?keepable\(old,\s*base,\s*delivered,\s*held\)')
 # The stale read is what created the hole: a merged PR must not be reachable
 # only through the open list. Scoped to the function body -- an unanchored
 # search would pass on any `--state merged` anywhere in the file.

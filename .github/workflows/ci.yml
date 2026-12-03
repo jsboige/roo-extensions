@@ -55,6 +55,11 @@ on:
       # ack-anchored window); the guarded script must re-trigger the unit-pester
       # job on a main push (same rule as every entry above).
       - 'scripts/diagnostic/check-unclean-boot.ps1'
+      # #2766 pt 7 volet 2: measure-rsm-health.Tests.ps1 (unit suite) now guards
+      # the served-build freshness verdict; the guarded instrument itself must
+      # re-trigger the unit-pester job on a main push (same rule as the entries
+      # above -- a diagnostic edit landing on main otherwise re-runs nothing).
+      - 'scripts/diagnostic/measure-rsm-health.ps1'
       # #4451: the Phase D freeze measure's suite (marshall job below) drives the
       # REAL instrument as a powershell.exe 5.1 child on a throwaway fixture; the
       # guarded script and its suite must re-trigger that job on main pushes.
@@ -118,6 +123,9 @@ on:
       - 'scripts/maintenance/purge-msal-cache.py'
       - 'scripts/maintenance/install-msal-purge-watch.ps1'
       - 'scripts/maintenance/purge-msal.Tests.ps1'
+      # The installer builds its no-console launcher from this lib (anti-flash
+      # campaign 03/12): a change to the helper must re-run the suite that pins it.
+      - 'scripts/scheduling/harden-hidden-tasks.lib.ps1'
       - 'scripts/maintenance/classify-claude-sessions.py'
       - 'scripts/gdrive/purge-shared-state-artifacts.ps1'
       - 'scripts/gdrive/purge-shared-state-artifacts.Tests.ps1'

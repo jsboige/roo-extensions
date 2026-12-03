@@ -902,7 +902,7 @@ def plan(free, group_idx=1, pour_idx=1, floor=None, max_files=None, group_fn=Non
     return [(b[0], b[1]) for b in bins]
 
 
-def keepable(queue, base, delivered_branches):
+def keepable(queue, base, delivered_branches, held=None):
     """In-flight grains survive; delivered ones leave the queue.
 
     `delivered_branches` carries BOTH states on purpose: a branch with an open
@@ -915,21 +915,58 @@ def keepable(queue, base, delivered_branches):
     reused by several merged PRs with diverged tips, which is what happens
     when a deterministic grain ID comes back after a queue drain (#3755
     review; reliquat of #3643). A delivered branch is therefore dropped only when its worktree is
-    ABSENT or provably EMPTY (no commits beyond base, nothing dirty); a
+    ABSENT or provably EMPTY (no commits beyond base — or beyond `origin/main`
+    when the recorded base is no longer reachable; nothing dirty); a
     delivered name carrying an ahead/dirty worktree is an in-flight
     generation that merely reuses the name, and the grain stays.
+
+    `held` (path -> PR number, from open_prs) adds a third state, measured
+    03/12: an in-flight grain whose EVERY target is held by an open PR can
+    never be relayed, because the relay delivers from its own worktree and
+    those files are refused there (`open_pr_files`). Staying in the queue, it
+    is re-dispatched tick after tick for zero possible PR: 7 of the 20 queued
+    grains were in exactly that state (24 held targets, 9 pinned, 4 twin), and
+    at PT1H15M that is ~3,3 EUR of Vibe spent on nothing. Dropped here; nothing
+    is deleted -- the worktree stays on disk, and its files only re-enter
+    `free` once the holding PR leaves.
     """
+    held = held or {}
     keep, dropped = [], []
     for g in queue.get("grains") or []:
         wt = g.get("worktree") or ""
         branch = g.get("branch") or ""
         in_flight = False
         if os.path.isdir(wt):
-            ahead = sh(["git", "-C", wt, "rev-list", "--count", "%s..HEAD" % base]).strip()
-            if not ahead.isdigit():
-                raise ValueError("Cannot determine worktree state: %s" % wt)
+            # The recorded base can vanish from the shared repo when origin/main
+            # is rewritten: four in-flight grains carried a base no longer
+            # reachable (measured 03/12), and one unresolvable revision aborted
+            # the whole reseed with "Invalid revision range". The question here
+            # is only "does this tree carry work beyond the mainline", so fall
+            # back to origin/main, and when even that is unreadable keep the
+            # grain: an instrument that cannot see must not drop work.
+            ahead = ""
+            for ref in (base, "origin/main"):
+                if not ref:
+                    continue
+                out = sh(["git", "-C", wt, "rev-list", "--count", "%s..HEAD" % ref],
+                         check=False).strip()
+                if out.isdigit():
+                    ahead = out
+                    break
+            if not ahead:
+                print("WARN: etat du worktree illisible (%s) — grain %s conserve" % (wt, g.get("id")))
+                keep.append(g)
+                continue
             dirty = sh(["git", "-C", wt, "status", "--porcelain"]).strip()
             in_flight = int(ahead) > 0 or bool(dirty)
+        targets = payload_paths(g)
+        if targets and targets <= set(held):
+            print("WARN: grain %s — ses %d cibles sont toutes tenues par une PR ouverte, retire (aucune PR possible, relais inclus): %s"
+                  % (g.get("id"), len(targets),
+                     ", ".join("#%s %s" % (held[t], t.rsplit("/", 1)[-1])
+                               for t in sorted(targets))[:200]))
+            dropped.append(g.get("id"))
+            continue
         if branch in delivered_branches:
             if in_flight:
                 print("WARN: branche livree %s reutilisee par un worktree en vol — grain %s conserve (generation en cours)"
@@ -1262,10 +1299,11 @@ def main():
     queue_branches = {g.get("branch") for g in (old.get("grains") or []) if g.get("branch")}
     delivered = open_branches | merged_branches(args.slug, queue_branches)
     print("branches livrees (ouvertes + merged au lookup exact par branche): %d" % len(delivered))
-    keep, dropped = keepable(old, base, delivered)
+    keep, dropped = keepable(old, base, delivered, held)
     keep = [g for g in keep if not recovery_conflicts(g, manifest)] if manifest["grains"] else keep
     if dropped:
-        print("livres -> retires de la file: %s" % ", ".join(dropped))
+        print("retires de la file (livres, ou cibles toutes tenues par une PR ouverte): %s"
+              % ", ".join(dropped))
     kept_paths = set()
     for g in keep:
         kept_paths |= payload_paths(g)

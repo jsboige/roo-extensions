@@ -339,7 +339,7 @@ Avant coupe : 1 579 lignes de contenu, dont États transverses 621 (39 %) ; 401 
 | 1,78 | 2,05 | 0 | 219/219 | 0/56 | 5,86 → 9,89 |
 
 - **(b) divise par deux la perte de lignes d'état** au rapport médian (2,68 → 1,30 par résumé ; 150 → 73 sur 56) : États transverses garde ses 621 lignes, dont ses 219 lignes d'état, aux quatre rapports. Cap, titres et marqueur sont tenus dans les 224 rejeux (assertions de `simulate`).
-- **Le prix est payé par les trois autres sections**, toujours par le haut : +2,9 lignes de contenu par résumé à r = 1,46 (sur 56 résumés : Thèmes 105 → 150, Actions 81 → 139, Décisions 36 → 94). Le budget d'octets est identique ; le compte de lignes diffère parce qu'une ligne d'États transverses est la plus courte des quatre (≈ 122 o en moyenne, contre 139 o pour Décisions, 155 o pour Actions et 267 o pour Thèmes) : **≈ 0,8 ligne coupée ailleurs par ligne d'États gardée**, stable aux quatre rapports.
+- **Le prix est payé par les trois autres sections**, toujours par le haut : +2,9 lignes de contenu par résumé à r = 1,46 (sur 56 résumés : Thèmes 105 → 150, Actions 81 → 139, Décisions 36 → 93 — la valeur publiée ici le 29/11 disait 94, coquille : le rejeu du 03/12 rend 93 et la somme 382 = 6,82 × 56 le confirme). Le budget d'octets est identique ; le compte de lignes diffère parce qu'une ligne d'États transverses est la plus courte des quatre (≈ 122 o en moyenne, contre 139 o pour Décisions, 155 o pour Actions et 267 o pour Thèmes) : **≈ 0,8 ligne coupée ailleurs par ligne d'États gardée**, stable aux quatre rapports.
 - **Ce que (b) ne garde pas** : 182 des 401 lignes d'état (45 %) vivent dans les trois autres sections ; elles restent exposées, un peu plus qu'en A (0,84 → 1,30 par résumé à r = 1,46). Une variante « protéger les lignes d'état, section indifférente » n'est pas mesurée ici.
 - **Le marqueur est la seule trace.** Sur les 347 résumés tronqués à sections nommées, N ne dit rien de ce qui est parti : ρ de Spearman entre N et la taille restante d'États transverses = −0,09.
 
@@ -359,7 +359,57 @@ Avant coupe : 1 579 lignes de contenu, dont États transverses 621 (39 %) ; 401 
 - **(d)** porte sur la jambe statut : rien de nouveau ici.
 - **Rendre la mesure directe** — le journal du plancher ne porte que `originalBytes` / `truncatedBytes` / `linesRemoved` ; y journaliser les lignes retirées par section donnerait la mesure sur les vrais originaux, sans transfert de rapport.
 
-**Instruments** : `scripts/analysis/condensation-g8b/` — `floor.py` (port), `ts-bridge.ts` (extraction et exécution du vrai TypeScript), `measure.py` (`corpus` · `journal` · `parity` · `run`), `make_fixtures.py` + `fixtures/golden.json`. Tests : `scripts/testing/python/test_condensation_g8b_floor.py` (12, stdlib, sans node). Le corpus réel ne s'écrit que dans `.tmp/` ou le répertoire temporaire de l'OS (garde `ensure_scratch`) et n'entre pas dans le dépôt.
+**Instruments** : `scripts/analysis/condensation-g8b/` — `floor.py` (port), `ts-bridge.ts` (extraction et exécution du vrai TypeScript), `measure.py` (`corpus` · `journal` · `parity` · `run`), `make_fixtures.py` + `fixtures/golden.json`. Tests : `scripts/testing/python/test_condensation_g8b_floor.py` (16 au 03/12 — 12 G8b + 4 G9, stdlib, sans node). Le corpus réel ne s'écrit que dans `.tmp/` ou le répertoire temporaire de l'OS (garde `ensure_scratch`) et n'entre pas dans le dépôt.
+
+
+## G9 — appliquer (b) et (d) : garder « États transverses », nettoyer avant le plafond (03/12, po-2024)
+
+**Décision source** : ai-01, c.7280397209 (30/11) — « G9 : exécuter (b) + (d). Une PR ms, active par défaut, avec un kill-switch par option. Témoins rouges sur la base, verts sur la tête. Port G8b rejoué sur les 56 résumés. » (a) n'est pas touché : aucun seuil ni modèle ne bouge.
+
+**Livré** : **jsboige/jsboige-mcp-servers#2061**, tête `d9fc03a82`. Trois règles, chacune neutralisable par `= 0` (base restaurée à l'octet, voir plus bas) ; `.env.example` du paquet les documente.
+
+| Règle | Base | Tête | Kill-switch |
+|---|---|---|---|
+| **(b)** plancher résumé | la plus grosse section paie d'abord, par son haut — « États transverses » dans 48/56 rejeux au rapport médian | `truncateBySections` garde la section tant qu'une section ordinaire a une ligne retirable : elle paie **en dernier**, pas jamais | `CONDENSE_SUMMARY_TRANSVERSE_LAST` |
+| **(d)** ordre du résumé | plancher à 5 Ko, **puis** `scrubFabricatedGitHubStates` (#3771) : les octets libérés par le nettoyage arrivent trop tard, ses préfixes d'audit sont publiés au-dessus du plafond | le nettoyage tourne **avant** le plafond et de nouveau après (re-condenseur = LLM) ; une ligne déjà marquée traverse le second passage à l'identique | `CONDENSE_SCRUB_BEFORE_CAP` |
+| **(d)** statut | plafonné juste après sa jambe LLM, puis la passe ajoute les préfixes #3771, les marqueurs #1502/#3803 et la ligne de recensement — rien ne ré-applique le plafond (#4942 : 16 012 o publiés pour un plafond de 15 360) | `reapplyStatusCapAfterAdditions` ré-applique le plafond **après la dernière addition** : les additions gardent leurs octets, seul le corps est coupé, le compte d'omission reste vrai ; un statut conservé (saut #4205) n'est pas touché | `CONDENSE_STATUS_RECAP` |
+
+**Témoins — rouges sur la base, verts sur la tête.** `dashboard.g9-witness.test.ts` n'importe que des symboles que la base exporte déjà : il s'exécute sur elle et échoue **par assertion**. Base = worktree `c86080ce2`, dont `dashboard.ts` est identique à l'octet au merge-base `d1ed9f2b6`.
+
+| | base | tête |
+|---|---|---|
+| `dashboard.g9-witness.test.ts` (11) | **6 échecs** — (b1) (b3) (d0) (d1) (d3) (d5) · 5 verts (les trois `= 0` et l'invariant du statut conservé, verts des deux côtés par contrat) | **11 verts** |
+| `dashboard.g9-floor.test.ts` (6, contrat pur du re-plafonnage) | n/a — la fonction n'existe pas | **6 verts** |
+| 8 suites existantes des fonctions touchées | — | **162/162 verts** |
+| `tsc --noEmit` sur le paquet | — | propre |
+
+Contrat mutant (en-tête du fichier témoin) : retirer la garde → (b1) rouge ; rendre la section intouchable → (b3) rouge ; remettre le nettoyage résumé après le plafond → (d1)/(d3) rouges ; retirer le re-plafonnage statut → (d5) rouge ; retirer sa garde `statusUpdated` → (d7) rouge ; retirer le passe-plat des lignes marquées → (d0) rouge.
+
+### Le corpus des 56, re-découpé à l'identique
+
+L'archive continue de croître : la relancer telle quelle aurait rendu un corpus plus grand que celui de G8b. Deux options ajoutées à `measure.py corpus` — `--until` (borne inclusive sur l'horodatage d'archive, `YYYY-MM-DDTHH-MM-SS`) et `--exclude-id` (résumé complet à laisser de côté, répétable) — rejouent la coupe au moment de G8b : `--until 2026-11-29T15-00-00 --exclude-id "workspace-vllm@2026-11-29T09:33:07.775Z"`. Le corpus obtenu **est identique** : 420 archives dans la fenêtre, 413 résumés uniques moins 1 = 412, 349 tronqués, **56 complets, 259 759 o**, mêmes identifiants et mêmes octets que le corpus d'origine (comparés élément par élément).
+
+L'exclu est le seul résumé que DriveFS n'avait pas encore synchronisé sur la copie lue par G8b ; il se matérialise comme l'écart 412/56 → 413/57 et a été identifié par les totaux publiés (1 579 / 621 / 401 / 219), sans ambiguïté (une seule exclusion produit l'ensemble exact).
+
+### Parité — le port G8b rejoué sur la tête
+
+Même protocole que G8b (56 résumés × 4 rapports = 224 requêtes, égalité à l'octet contre les fonctions extraites mécaniquement de `dashboard.ts`, node v24.6.0) :
+
+| vrai `dashboard.ts` | port, bras A (sans garde) | port, bras B (garde) |
+|---|---|---|
+| base `10eebc0e…` (c86080ce2) | **224/224** | 38/224 |
+| tête `364774be…` (d9fc03a82), défaut | 38/224 | **224/224** |
+| tête, `CONDENSE_SUMMARY_TRANSVERSE_LAST=0` | **224/224** | — |
+
+Deux lectures : le plancher de production est désormais **identique à l'octet au bras B mesuré en G8b**, et le kill-switch restaure la sortie de base **224/224** — ce n'est pas un chemin approximatif, c'est le même calcul. Les 186/224 rejeux où les bras diffèrent sont exactement ceux que la garde change.
+
+### Rejeu — ce que la production fait maintenant
+
+Le tableau « Bras B » de § G8b devient la production, sans transposition : au rapport médian, la perte de lignes d'état passe de **2,68 à 1,30 par résumé** (150 → 73 sur 56), États transverses n'est plus coupée dans **aucun** des 56 résumés (48/56 avant) et garde ses **219/219** lignes d'état (103 perdues avant). Le prix se lit dans les trois autres sections, toujours par le haut : 3,96 → **6,82** lignes de contenu par résumé (Thèmes 105 → 150, Actions 81 → 139, Décisions 36 → 93).
+
+**Ce que G9 ne dit pas.** Rien sur les originaux de production (le rejeu compose des résumés de ≤ 5 127 o, voir les Limites de G8b) ; rien sur la jambe statut au-delà de son bornage après additions (aucun rejeu de paraphrase) ; et la mesure des 48 h contre le bras A de G8b — critère de sortie de #4434 — commence **après** fusion, au bump et au déploiement sur ai-01. Les 182 lignes d'état des trois autres sections restent exposées, un peu plus qu'avant (0,84 → 1,30 par résumé à r = 1,46) : (b) protège une section, pas la notion d'état.
+
+**Instruments** : `measure.py corpus` gagne `--until` / `--exclude-id`, `parity` et `run` gagnent `--protect` (liste `;`, normalisée ; `parity` sans défaut, `run` sur « États transverses »). Tests : `test_condensation_g8b_floor.py` passe à 16 — la fenêtre (`--until` borne et inclut son horodatage), l'exclusion nommée et la normalisation de `--protect` sont épinglées sans node.
 
 
 ## Décisions
