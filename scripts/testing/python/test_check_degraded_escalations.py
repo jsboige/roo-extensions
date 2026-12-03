@@ -440,6 +440,23 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertEqual([cde.type_from_key(k) for k in keys],
                          ["global", "machine", "workspace"])
 
+    def test_conflict_copy_key_is_skipped_only_when_canonical_is_listed(self):
+        # Mesure 03/12 (web2) : un fichier de conflit DriveFS
+        # `machine-po-2025 (1)` dans le listing store faisait echouer son
+        # `read` (« introuvable ») et sortait les deux organes en echec. La
+        # cle canonique porte le contenu : la copie est ecartee...
+        listing = ('{"success": true, "dashboards": [{"key": "machine-po-2025"}, '
+                   '{"key": "machine-po-2025 (1)"}, {"key": "global"}]}')
+        self.assertEqual(cde.store_keys_from_listing(
+            {"content": [{"type": "text", "text": listing}]}),
+            ["machine-po-2025", "global"])
+        # ...mais SEULEMENT si la canonique est la. Une copie seule peut etre
+        # la seule matiere : la garder rend son echec visible (fail-closed).
+        lone = ('{"success": true, "dashboards": [{"key": "machine-po-2025 (1)"}]}')
+        self.assertEqual(cde.store_keys_from_listing(
+            {"content": [{"type": "text", "text": lone}]}),
+            ["machine-po-2025 (1)"])
+
     # --- Review Hermes 04/11 : bornes de la lecture store ----------------
 
     # Pieds de page REELS que l'hote RSM ajoute apres l'enveloppe (releve
