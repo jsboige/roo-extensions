@@ -118,6 +118,9 @@ on:
       - 'scripts/maintenance/purge-msal-cache.py'
       - 'scripts/maintenance/install-msal-purge-watch.ps1'
       - 'scripts/maintenance/purge-msal.Tests.ps1'
+      # The installer builds its no-console launcher from this lib (anti-flash
+      # campaign 03/12): a change to the helper must re-run the suite that pins it.
+      - 'scripts/scheduling/harden-hidden-tasks.lib.ps1'
       - 'scripts/maintenance/classify-claude-sessions.py'
       - 'scripts/gdrive/purge-shared-state-artifacts.ps1'
       - 'scripts/gdrive/purge-shared-state-artifacts.Tests.ps1'
