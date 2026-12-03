@@ -562,6 +562,14 @@ CONTRACTS = {
             # re-mesurer la densite 11 jours apres la reouverture — retire.
             # Le payload porte les regles du redressement #17040 (une lecture
             # consolidee par sortie ; seuil 1200 = repere, pas cible).
+            # `cell_inserts` : la mission AJOUTE une cellule markdown par sortie
+            # lue. Un carnet epingle par une spec rust_conformance ne peut recevoir
+            # que des editions en place (un insert decale les indices epingles).
+            # Mesure 03/12 : g42/g44 Metajeux-05 (31 -> 41 cellules) et g30
+            # Complexity-03f (24 -> 26) ont chacun consomme un run Vibe pour zero
+            # PR possible — le relais refuse (`pinned_spec`). Soustraits par
+            # `subtract_underivable`.
+            "cell_inserts": True,
             "branch_prefix": "wt/vibe-"},
     # Non gele : premier contrat du ruling user (b) 26/09 — automatiser la
     # source pour que Mistral ne s'arrete plus faute de travail. GO ai-01
@@ -1124,6 +1132,52 @@ def subtract_concluded_families(free, contract):
     return {p: f for p, f in free.items() if family_fn(p) not in concluded}
 
 
+RUST_CONFORMANCE_DIR = os.path.join("scripts", "notebook_tools", "rust_conformance.d")
+# Cle de TETE `python|csharp|rust: <chemin>` (jumeau du triplet). Les cles IMBRIQUEES
+# `sides.<lang>:` portent une cellule sur la ligne suivante : espaces horizontales
+# seulement, jamais \s (qui franchirait la fin de ligne).
+PINNED_LINE = re.compile(r"^[ \t]*(?:python|csharp|rust):[ \t]*"
+                         r"(MyIA\.AI\.Notebooks/\S+\.ipynb)[ \t]*\r?$", re.M)
+
+
+def pinned_notebooks(scan_wt):
+    """Carnets epingles indice par cellule par une spec `rust_conformance.d`.
+
+    Meme lecteur que le relais (`.tmp/relay_vibe_grain.py`, `pinned_spec`) : chaque
+    YAML de `scripts/notebook_tools/rust_conformance.d` nomme ses jumeaux Python,
+    C# et Rust. Fail-closed : un registre absent ou illisible leve — autrement le
+    filtre se retirerait en silence et les carnets epingles repartiraient en grain.
+    """
+    root = os.path.join(scan_wt, RUST_CONFORMANCE_DIR)
+    if not os.path.isdir(root):
+        raise ValueError("rust_conformance registry unreadable under %s" % scan_wt)
+    pinned = set()
+    for name in sorted(os.listdir(root)):
+        if not name.endswith(".yaml"):
+            continue
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            pinned.update(PINNED_LINE.findall(fh.read()))
+    if not pinned:
+        raise ValueError("rust_conformance registry empty under %s" % scan_wt)
+    return pinned
+
+
+def subtract_underivable(free, contract, pinned):
+    """Retire de `free` les cibles qu'AUCUN grain du contrat ne peut livrer.
+
+    - `*_en.ipynb` : traductions DERIVEES (garde CoursIA #10332). Une edition
+      protonique est refusee par la CI puis ecrasee a la derivation suivante
+      (#29414 fermee pour cette raison) — pour TOUS les contrats.
+    - carnet de `pinned`, seulement pour un contrat `cell_inserts` : la spec
+      rust_conformance epingle des indices de cellule, un insert les decale et
+      rougit main apres fusion. Les contrats d'edition en place (tables,
+      hierarchie, citations) ne changent pas le nombre de cellules.
+    """
+    inserts = contract.get("cell_inserts")
+    return {p: f for p, f in free.items()
+            if not p.endswith("_en.ipynb") and not (inserts and p in pinned)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="D:/dev/CoursIA", help="clone CoursIA (jamais le cwd de session)")
@@ -1227,12 +1281,25 @@ def main():
     reserved_branches = {g["branch"] for g in manifest["grains"]}
     reserved_worktrees = {g["worktree"] for g in manifest["grains"]}
     total, n_planned = 0, 0
+    pinned = set()
+    if any(CONTRACTS[i].get("cell_inserts") for i in issues):
+        pinned = pinned_notebooks(scan_wt)
+        print("carnets epingles rust_conformance (hors contrat densite) : %d" % len(pinned))
     for issue in issues:
         contract = CONTRACTS[issue]
         found = contract["scan"](scan_wt)
         free = {p: f for p, f in found.items()
                 if p not in held and p not in kept_paths and p not in claims}
         free = exclude_recovery_targets(free, manifest)
+        # Cibles non livrables (traductions _en derivees, carnets epingles pour
+        # un contrat qui insere des cellules) : soustraites AVANT le plan. Un
+        # grain forme dessus consomme un run Vibe sans PR possible (03/12).
+        n_before = len(free)
+        free = subtract_underivable(free, contract, pinned)
+        if n_before != len(free):
+            print("#%d: cibles non livrables soustraites: %d fichier(s) — "
+                  "traductions _en derivees / carnets epingles rust_conformance"
+                  % (issue, n_before - len(free)))
         # Familles CONCLUES (end-of-life, 08/10) : soustraites APRES la
         # deconfliction, pour que le compte imprime distingue « plus rien de
         # libre » de « libre mais famille close ». Le filtre ne touche que les
