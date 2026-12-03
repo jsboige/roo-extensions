@@ -60,6 +60,10 @@ on:
       # re-trigger the unit-pester job on a main push (same rule as the entries
       # above -- a diagnostic edit landing on main otherwise re-runs nothing).
       - 'scripts/diagnostic/measure-rsm-health.ps1'
+      # #5084: backup-claude-transcripts.Tests.ps1 (unit suite) guards the purge
+      # arming of the transcript archiver -- the archiver itself must re-trigger
+      # the unit-pester job on a main push (same rule as the entries above).
+      - 'scripts/backup/backup-claude-transcripts.ps1'
       # #4451: the Phase D freeze measure's suite (marshall job below) drives the
       # REAL instrument as a powershell.exe 5.1 child on a throwaway fixture; the
       # guarded script and its suite must re-trigger that job on main pushes.
