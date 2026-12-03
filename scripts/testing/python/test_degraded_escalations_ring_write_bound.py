@@ -133,6 +133,34 @@ class RingWriteBound(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(self.calls[0][1], 42.0)
 
+    def test_a_non_exploitable_write_bound_falls_back_to_the_default(self):
+        # 0 coupe toute reponse, -5 est illisible pour le transport, nan/inf
+        # ne bornent rien : aucun de ces quatre n'est une borne. Le defaut
+        # s'applique, et le WARNING va sur stderr — `parser.error` sortirait 2,
+        # qui est le code de « echeance due ».
+        for value in ("0", "-5", "nan", "inf"):
+            with self.subTest(value=value):
+                self.calls.clear()
+                code, out, err = self.run_main("--ring-write-timeout", value)
+                self.assertEqual(code, 2)
+                self.assertEqual(self.calls[0][1],
+                                 cde.DEFAULT_RING_WRITE_TIMEOUT_S)
+                self.assertIn("--ring-write-timeout", err)
+                self.assertIn("WARNING", err)
+                # stdout porte le rapport : le WARNING n'y entre jamais.
+                self.assertNotIn("WARNING", out)
+
+    def test_a_non_exploitable_read_bound_falls_back_too(self):
+        # La borne de LECTURE suit la meme regle (le contrat est commun) :
+        # le drapeau est nomme dans le WARNING, preuve que le clamp a couru.
+        code, _out, err = self.run_main("--ring-timeout", "0")
+        self.assertEqual(code, 2)
+        self.assertIn("--ring-timeout", err)
+        self.assertIn(f"defaut {cde.DEFAULT_RING_TIMEOUT_S:g} s", err)
+        # Et l'ecriture n'a pas herite du clamp de lecture : sa propre borne
+        # reste son propre defaut.
+        self.assertEqual(self.calls[0][1], cde.DEFAULT_RING_WRITE_TIMEOUT_S)
+
     def test_a_failed_ring_reports_the_debt_and_still_exits_1(self):
         self.transport_result = None
         argv = ["--dashboard-file", str(self.dashboard()),

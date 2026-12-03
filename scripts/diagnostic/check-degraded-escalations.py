@@ -106,6 +106,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -226,6 +227,29 @@ DEFAULT_RING_TIMEOUT_S = 10.0
 # l'echec de sonnerie sort 1 avec le compte des echeances dues.
 MEASURED_SLOWEST_APPEND_S = 670.832
 DEFAULT_RING_WRITE_TIMEOUT_S = 900.0
+
+
+def usable_bound(value, default, flag):
+    """Une borne NON exploitable retombe sur son defaut, et le dit.
+
+    `argparse` accepte `--ring-timeout 0` (coupe toute reponse), `-5`
+    (illisible pour le transport) et `nan`/`inf` (aucune borne du tout) :
+    trois valeurs qui ne bornent rien de ce qu'elles pretendent borner.
+    `parser.error` est INTERDIT ici : son code de sortie (2) est celui de
+    « echeance due » — l'organe ne sort qu'en 0/1/2/3/4 et le contrat de
+    code ne doit pas s'ouvrir sur une faute de frappe. On clampe donc, et
+    le WARNING va sur stderr (jamais sur stdout : le JSON y vit).
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if not math.isfinite(number) or number <= 0:
+        print(f"WARNING: {flag} {value!r} n'est pas une borne exploitable "
+              f"(finie et > 0) — defaut {default:g} s applique",
+              file=sys.stderr)
+        return float(default)
+    return number
 # #4729 (piste 2) : seuil SLOW de la telemetrie de lecture. Distinguer
 # « store lent » de « store mort » par des CHIFFRES (p50/p95/max), pas
 # seulement OK/FAILED : la lenteur est le signal precoce du timeout sous
@@ -2607,6 +2631,17 @@ class RunProgress:
     def dashboards_found(self, count):
         self.total_dashboards = count
         self._emit(f"listing lu — {count} dashboard(s) a lire")
+
+    def files_read(self, count):
+        """Rejeu : les N fichiers DONNES sont les N dashboards de la passe.
+
+        Le listing n'existe pas dans ce mode, donc `dashboards_found` n'est
+        jamais appele et le resume imprimait « 0/0 dashboard(s) parcourus »
+        sur un fichier sain — un bilan faux, pas seulement muet.
+        """
+        self.total_dashboards = count
+        self.current = count
+        self._emit(f"rejeu — {count} fichier(s) dashboard dans la passe")
 
     def dashboard_start(self, key, index, total):
         self.current = index
@@ -5386,6 +5421,15 @@ def main(argv=None):
     parser.add_argument("--selftest", action="store_true", help="fixtures locales + sortie")
     args = parser.parse_args(argv)
 
+    # Bornes non exploitables (0, negatif, nan, inf) : clampees sur leur
+    # defaut, avec un WARNING — jamais `parser.error` (exit 2 = « echeance
+    # due »). Voir `usable_bound`.
+    args.ring_timeout = usable_bound(args.ring_timeout, DEFAULT_RING_TIMEOUT_S,
+                                     "--ring-timeout")
+    args.ring_write_timeout = usable_bound(args.ring_write_timeout,
+                                           DEFAULT_RING_WRITE_TIMEOUT_S,
+                                           "--ring-write-timeout")
+
     if args.selftest:
         selftest()
         return 0
@@ -5427,6 +5471,7 @@ def main(argv=None):
     if args.dashboard_file:
         PROGRESS.banner(source="replay")
         paths = [Path(p) for p in args.dashboard_file]
+        PROGRESS.files_read(len(paths))
         entries, errors = load_entries(paths)
     else:
         loader = _store_loader or load_entries_from_store

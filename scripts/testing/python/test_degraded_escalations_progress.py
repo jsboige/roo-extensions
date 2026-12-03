@@ -127,6 +127,23 @@ class ProgressJournal(unittest.TestCase):
         self.assertIn("2/3 dashboard(s) parcourus", text)
         self.assertIn("1 archive(s) lue(s)", text)
 
+    def test_replay_summary_counts_the_files_it_was_given(self):
+        # En rejeu il n'y a pas de listing : `dashboards_found` n'est jamais
+        # appele, et le resume imprimait « 0/0 dashboard(s) parcourus » sur
+        # un fichier sain — un bilan faux. Les fichiers donnes SONT la passe.
+        code, err = self.run_main(self.clean_dashboard())
+        self.assertEqual(code, 0)
+        self.assertIn("rejeu — 1 fichier(s) dashboard dans la passe", err)
+        self.assertIn("fin — 1/1 dashboard(s) parcourus", err)
+        self.assertNotIn("0/0 dashboard(s)", err)
+        # Deux fichiers donnes = deux dashboard parcourus, quoi qu'ils portent.
+        code, err = self.run_main(self.clean_dashboard(),
+                                  self.dashboard("overdue.md",
+                                                 "### [2026-11-03T00:00:00.000Z] a|ws\n\n"
+                                                 "[DEGRADED] mcp muet\n"))
+        self.assertEqual(code, 2)
+        self.assertIn("fin — 2/2 dashboard(s) parcourus", err)
+
     def test_disabled_progress_writes_nothing(self):
         progress = cde.RunProgress()
         progress.reset(enabled=False)
