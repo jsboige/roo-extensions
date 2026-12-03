@@ -735,17 +735,16 @@ CONTRACTS = {
     # la filtre ; le payload porte deja les regles d'edition markdown des
     # carnets — lever le filtre ne demande aucun changement de payload.
     #
-    # GEL (03/12) — deux verrous, LEVEE par decision, pas par une ligne de
-    # code : (1) le garde de claim rend #17636 BLOCKED (marqueur de claim
-    # « unowned », fail-closed — `check_issue_claim.py 17636 --repo
-    # jsboige/CoursIA`, exit 1) ; (2) le perimetre (tranche `.md` a Vibe vs
-    # carnets a la lane qui tient l'arc du 29/11, ID 7263776821) n'est pas
-    # arbitre. Un contrat servi par defaut semerait des grains sur une issue
-    # bloquee : le gel est donc la position honnete — la CAPACITE est livree,
-    # le RAVITAILLEMENT attend l'arbitrage. Lever = retire `frozen` apres
-    # arbitrage perimetre + reparation du marqueur, dans une PR dediee.
+    # Arrive GELE le 03/12 (#5101) : garde de claim BLOCKED sur un marqueur
+    # « unowned » + perimetre non arbitre. DEGELE le meme jour, par decision,
+    # dans une PR dediee — les deux verrous sont leves : (1) marqueur ferme
+    # (ID 7389506998) puis claim `.md` de cette lane pose (ID 7389507556) :
+    # `check_issue_claim.py 17636 --repo jsboige/CoursIA` -> CLEAR, exit 0 ;
+    # (2) perimetre arbitre par ai-01:CoursIA (ID 7388351744) : tranche `.md`
+    # a cette lane, carnets `.ipynb` a po-2025:CoursIA. Seul le drapeau
+    # `frozen` change : sizing, payload et axe sont ceux relus dans #5101.
     17636: {"scan": scan_prose_counts, "payload": PAYLOAD_PROSE, "group": 1,
-            "floor": 4, "max_files": 8, "frozen": True,
+            "floor": 4, "max_files": 8,
             "branch_prefix": "wt/mistral-prose-"},
 }
 
@@ -759,10 +758,10 @@ def default_issues():
     25-26/09 : file reconstruite a 121 grains dont 120 de #13410, dispatches
     g4-g7 en une nuit). La campagne a rouvert cote source le 07/10
     (frozen_campaigns.py) mais le drapeau n'a pas suivi ; retire le 19/10.
-    03/12 : #17636 (prose-counts) est gele a son arrivee — l'issue est
-    BLOCKED au garde de claim et son perimetre n'est pas arbitre : un
-    contrat servi par defaut y semerait des grains. Gel = capacite livree,
-    ravitaillement en attente d'arbitrage (lever : PR dediee).
+    03/12 : #17636 (prose-counts) arrive gele (garde de claim BLOCKED,
+    perimetre non arbitre) et est degele le meme jour, PR dediee, une fois
+    le marqueur repare, le claim pose (mesure exit 0) et le perimetre
+    arbitre — historique des deux verrous sur l'entree CONTRACTS[17636].
     """
     return sorted(i for i, c in CONTRACTS.items() if not c.get("frozen"))
 
