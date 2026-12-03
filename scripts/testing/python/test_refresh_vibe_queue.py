@@ -1325,6 +1325,50 @@ class TestQueueBootstrap(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
 
+    # --- cibles toutes tenues : un grain en vol que le relais refusera (03/12) ---
+    # Mesure : 7 des 20 grains de la file etaient dans cet etat (24 cibles
+    # tenues, 9 epinglees, 4 jumelées). Le relais livre depuis SON arbre, donc
+    # l'arbre du grain reste en avance pour toujours et keepable() le
+    # re-dispatchait a chaque tick pour zero PR possible.
+
+    @staticmethod
+    def _inflight_grain(targets, gid='g-held'):
+        listing = '\n'.join('- %s' % t for t in targets)
+        return {'id': gid, 'branch': 'wt/%s' % gid, 'worktree': 'D:/vibe/%s' % gid,
+                'payload': 'targetPath:\n%s\nworktree: D:/vibe/%s\nbranch: wt/%s\n'
+                           % (listing, gid, gid)}
+
+    def test_grain_whose_targets_are_all_held_leaves_the_queue(self):
+        grain = self._inflight_grain(['a/one.ipynb', 'a/two.ipynb'])
+        held = {'a/one.ipynb': 30001, 'a/two.ipynb': 30002}
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(), held)
+        self.assertEqual((keep, dropped), ([], ['g-held']))
+
+    def test_partially_held_grain_stays(self):
+        grain = self._inflight_grain(['a/one.ipynb', 'a/two.ipynb'])
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(),
+                                         {'a/one.ipynb': 30001})
+        self.assertEqual((keep, dropped), ([grain], []))
+
+    def test_grain_without_targets_is_not_dropped_by_held(self):
+        grain = {'id': 'g-blind', 'branch': 'wt/g-blind', 'worktree': 'D:/vibe/g-blind'}
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(),
+                                         {'a/one.ipynb': 30001})
+        self.assertEqual((keep, dropped), ([grain], []))
+
+    def test_held_absent_keeps_the_previous_behaviour(self):
+        grain = self._inflight_grain(['a/one.ipynb'])
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set())
+        self.assertEqual((keep, dropped), ([grain], []))
+
     def test_valid_queue_is_returned_unchanged(self):
         payload = {"_comment": "x", "grains": [{"id": "g1"}]}
         self._write(json.dumps(payload))
