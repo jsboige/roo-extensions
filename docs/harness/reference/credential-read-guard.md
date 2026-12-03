@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (99 assertions, exécutées en CI — job static, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (117 assertions, exécutées en CI — job static, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -124,8 +124,15 @@ déploie rien.
 - **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type
   credentials.json` sous bash (builtin inoffensif), forme éclatée `cat .claude/README.md
   settings.json` (jeton d'ancre + jeton nu).
+- **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
+  découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
+  <dossier ancré> && cat <nom nu>` reporte l'ancre du `cd` sur le segment du verbe (forme la plus
+  plausible pour un agent qui se place dans `~/.claude` avant de lire). Hors périmètre volontaire :
+  `~/.claude/x/./settings.json` se replie sur `~/.claude/x/settings.json`, un **autre** fichier — il
+  passe, refuser tout `settings.json` sous `.claude` serait du deny-wide.
 - **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège
-  câblé. À mesurer au déploiement, non mesurée à la livraison.
+  câblé, **mesurée** à ~77–82 ms de médiane (N=30, payload réel, démarrage `node` inclus) ; payée
+  par appel, seulement après déploiement.
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 

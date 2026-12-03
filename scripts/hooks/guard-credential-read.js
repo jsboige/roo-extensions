@@ -65,12 +65,21 @@ const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 // --- Chemins -----------------------------------------------------------------
 
 function normalize(raw) {
-  return String(raw == null ? "" : raw)
+  const t = String(raw == null ? "" : raw)
     .trim()
     .replace(/^`+/, "") // echappement PowerShell d'un espace dans un chemin
     .replace(/\\/g, "/")
     .replace(/,+$/, "")
     .trim();
+  // Segments `.` et `..` internes : `~/.claude/./settings.json` et
+  // `~/.claude/x/../settings.json` se resolvent sur la cible et passaient en
+  // exit 0 (revue Hermes 04:15Z puis ai-01 08:05Z, tete b3a09fe0). Replier
+  // AVANT la decoupe. `~` n'est PAS resolu : le shell ne le resout pas dans le
+  // texte de commande, et path.posix.normalize le laisse tel quel — seule la
+  // partie relative est repliee.
+  if (t.indexOf("/.") === -1) return t;
+  const n = path.posix.normalize(t);
+  return n === "." ? t : n;
 }
 
 function splitPath(t) {
@@ -181,6 +190,29 @@ function tokensOf(text) {
   return String(text).split(TOKEN_SPLIT_RE).filter(Boolean);
 }
 
+// `cd <dossier> && cat <nom nu>` : le separateur ouvre un segment neuf, donc
+// l'ancre portee par l'argument du `cd` n'est jamais vue par le segment du
+// verbe — la forme passe ET n'est pas comptee, le residu est invisible pour la
+// mesure 7 jours (revue ai-01 08:05Z). Un agent qui se place dans `~/.claude`
+// avant de lire est la forme accidentelle la plus plausible : la derniere
+// ancre vue sur un `cd`/`pushd`/`Set-Location` est reportee sur les segments
+// suivants, et n'est qu'une ancre — le nom nu doit encore figurer comme
+// operande d'un verbe d'affichage pour refuser.
+const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
+
+function carriedAnchors(text) {
+  const out = new Set();
+  CD_RE.lastIndex = 0;
+  let m;
+  while ((m = CD_RE.exec(text)) !== null) {
+    const arg = m[1] || m[2] || m[3] || "";
+    const segs = splitPath(normalize(arg).toLowerCase().replace(/\/+$/, "")).segs;
+    if (segs.includes(".claude")) out.add(".claude");
+    if (segs.includes(".claudish")) out.add(".claudish");
+  }
+  return out;
+}
+
 // Forme `--option=.env` : le chemin est aussi considere sans son prefixe d'option.
 function variants(tok) {
   const out = [tok];
@@ -193,13 +225,14 @@ function variants(tok) {
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command) {
   const text = String(command || "");
+  const visited = carriedAnchors(text);
   VERB_RE.lastIndex = 0;
   let doubtful = false;
   let m;
   while ((m = VERB_RE.exec(text)) !== null) {
     const from = m.index + m[0].length;
     const tokens = tokensOf(text.slice(from, segmentEnd(text, from)));
-    const anchors = new Set();
+    const anchors = new Set(visited);
     for (const tok of tokens) {
       const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
       if (segs.includes(".claude")) anchors.add(".claude");

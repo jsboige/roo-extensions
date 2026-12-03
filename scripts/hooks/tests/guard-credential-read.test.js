@@ -94,6 +94,45 @@ for (const [name, file] of READ_PASS) {
   pass("Read " + name, "Read", { file_path: file });
 }
 
+// --- Revue ai-01 03/12 (tete b3a09fe0) : segments `.` / `..` dans le chemin ---
+// Le chemin se resout sur le fichier protege ; sans repli, la garde laissait
+// passer (classifyPath comparait le parent au litteral). Un temoin par forme.
+
+const DOT_DENY = [
+  ["segment . interne", "~/.claude/./settings.json"],
+  ["double slash et .", "~/.claude/.//settings.json"],
+  ["remontee sub/..", "~/.claude/sub/../settings.json"],
+  ["Windows avec .", "C:" + BS + "Users" + BS + "ME" + BS + ".claude" + BS + "." + BS + "settings.json"],
+  ["claudish avec .", "~/.claudish/./config.json"],
+];
+for (const [name, file] of DOT_DENY) {
+  deny("Read " + name, "Read", { file_path: file });
+}
+deny("cat avec segment .", "Bash", { command: "cat ~/.claude/./settings.json" });
+deny("cat avec remontee x/../", "Bash", { command: "cat ~/.claude/x/../settings.json" });
+// Contre-epreuves : le repli ne doit pas rendre la garde deny-total.
+// `x/./settings.json` se replie sur `x/settings.json` — un AUTRE fichier que la
+// cible `<...>/.claude/settings.json` : la revue le citait comme refus attendu,
+// il reste un pass assume (refuser tout `settings.json` sous `.claude` serait
+// du deny-wide, pas du deny-target).
+pass("Read dossier x/./ (autre fichier)", "Read", { file_path: "~/.claude/x/./settings.json" });
+pass("Read ./.env-tilde non cible", "Read", { file_path: "./.environment" });
+pass("ls sur un chemin avec segments", "Bash", { command: "ls -l .claude/./settings.json" });
+
+// --- Revue ai-01 03/12 : `cd <dossier> && cat <nom nu>` ---
+// Le `&&` ouvrait un segment neuf : l'ancre du `cd` etait perdue, le refus
+// n'eait pas lieu et le cas n'etait meme pas compte UNPARSED.
+
+deny("cd ~/.claude && cat nom nu", "Bash", { command: "cd ~/.claude && cat settings.json" });
+deny("cd .claudish && cat config.json", "Bash", { command: "cd .claudish && cat config.json" });
+deny("cd Windows puis gc nom nu", "PowerShell", { command: "cd $env:USERPROFILE\\.claude; gc settings.json" });
+deny("Set-Location puis Get-Content", "PowerShell", { command: "Set-Location ~/.claudish; Get-Content config.json" });
+deny("pushd puis head", "Bash", { command: "pushd ~/.claude > /dev/null && head -5 settings.json" });
+// Contre-epreuves : un cd qui ne mene pas a un dossier ancre ne porte rien.
+pass("cd /tmp puis nom nu", "Bash", { command: "cd /tmp && cat settings.json" });
+pass("cd hors dossier apres remontee", "Bash", { command: "cd ~/.claude/.. && cat settings.json" });
+pass("cd ancre sans verbe d'affichage", "Bash", { command: "cd ~/.claude && ls" });
+
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
 deny("cat claudish", "Bash", { command: "cat ~/.claudish/config.json" });
