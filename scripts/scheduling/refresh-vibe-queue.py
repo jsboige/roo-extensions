@@ -907,7 +907,8 @@ def keepable(queue, base, delivered_branches):
     reused by several merged PRs with diverged tips, which is what happens
     when a deterministic grain ID comes back after a queue drain (#3755
     review; reliquat of #3643). A delivered branch is therefore dropped only when its worktree is
-    ABSENT or provably EMPTY (no commits beyond base, nothing dirty); a
+    ABSENT or provably EMPTY (no commits beyond base — or beyond `origin/main`
+    when the recorded base is no longer reachable; nothing dirty); a
     delivered name carrying an ahead/dirty worktree is an in-flight
     generation that merely reuses the name, and the grain stays.
     """
@@ -917,9 +918,26 @@ def keepable(queue, base, delivered_branches):
         branch = g.get("branch") or ""
         in_flight = False
         if os.path.isdir(wt):
-            ahead = sh(["git", "-C", wt, "rev-list", "--count", "%s..HEAD" % base]).strip()
-            if not ahead.isdigit():
-                raise ValueError("Cannot determine worktree state: %s" % wt)
+            # The recorded base can vanish from the shared repo when origin/main
+            # is rewritten: four in-flight grains carried a base no longer
+            # reachable (measured 03/12), and one unresolvable revision aborted
+            # the whole reseed with "Invalid revision range". The question here
+            # is only "does this tree carry work beyond the mainline", so fall
+            # back to origin/main, and when even that is unreadable keep the
+            # grain: an instrument that cannot see must not drop work.
+            ahead = ""
+            for ref in (base, "origin/main"):
+                if not ref:
+                    continue
+                out = sh(["git", "-C", wt, "rev-list", "--count", "%s..HEAD" % ref],
+                         check=False).strip()
+                if out.isdigit():
+                    ahead = out
+                    break
+            if not ahead:
+                print("WARN: etat du worktree illisible (%s) — grain %s conserve" % (wt, g.get("id")))
+                keep.append(g)
+                continue
             dirty = sh(["git", "-C", wt, "status", "--porcelain"]).strip()
             in_flight = int(ahead) > 0 or bool(dirty)
         if branch in delivered_branches:

@@ -1312,10 +1312,16 @@ class TestQueueBootstrap(unittest.TestCase):
             self.assertEqual(fh.read(), b'')
 
     def test_unreadable_worktree_is_not_classified_as_empty(self):
+        # The invariant is "unreadable is never empty": such a grain must not be
+        # dropped as delivered. It used to raise ValueError, which took the whole
+        # reseed down with it (measured 03/12: one grain on a rewritten base
+        # meant no queue at all). Keeping the grain preserves the invariant and
+        # lets the other 54 grains through.
         grain = {"id": "reserved", "branch": "wt/reserved", "worktree": self.dir}
         with mock.patch.object(rvq, 'sh', side_effect=['', '']):
-            with self.assertRaises(ValueError):
-                rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+            keep, dropped = rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+        self.assertEqual(keep, [grain])
+        self.assertEqual(dropped, [])
 
     def test_failed_git_status_cannot_release_a_reservation(self):
         grain = {"id": "reserved", "branch": "wt/reserved", "worktree": self.dir}
@@ -1461,6 +1467,63 @@ class TestDispatchedPaths(unittest.TestCase):
             os.rmdir(queue_dir)
         self.assertEqual(planned, [{'free.ipynb'}])
         self.assertIn('g42-ml-9', out.getvalue())
+
+
+class KeepableWorktreeProbe(unittest.TestCase):
+    """An unresolvable base must not abort the reseed (measured 03/12).
+
+    Four in-flight grains carried a base commit that no longer exists in the
+    shared repo (origin/main rewritten): `rev-list <base>..HEAD` exits non-zero
+    and, before the fallback, the whole reseed died with "Invalid revision
+    range" — no queue, no supply. The probe now measures against origin/main
+    and, when even that is unreadable, keeps the grain.
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        os.rmdir(self.dir)
+
+    def _grain(self):
+        return {"id": "g1-x", "worktree": self.dir, "branch": "wt/vibe-g1-x"}
+
+    def test_unreachable_base_falls_back_to_origin_main(self):
+        refs = []
+
+        def fake_sh(cmd, cwd=None, check=True):
+            if "rev-list" in cmd:
+                ref = cmd[-1].split("..")[0]
+                refs.append(ref)
+                return "" if ref == "deadbeef" else "1\n"
+            return ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "deadbeef", set())
+
+        self.assertEqual([g["id"] for g in keep], ["g1-x"])
+        self.assertEqual(refs, ["deadbeef", "origin/main"])
+
+    def test_unreadable_worktree_keeps_the_grain_instead_of_raising(self):
+        def fake_sh(cmd, cwd=None, check=True):
+            return ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "base", set())
+
+        self.assertEqual([g["id"] for g in keep], ["g1-x"])
+        self.assertEqual(dropped, [])
+
+    def test_delivered_clean_worktree_is_still_dropped(self):
+        def fake_sh(cmd, cwd=None, check=True):
+            return "0\n" if "rev-list" in cmd else ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "base",
+                                         {"wt/vibe-g1-x"})
+
+        self.assertEqual(keep, [])
+        self.assertEqual(dropped, ["g1-x"])
 
 
 if __name__ == "__main__":
