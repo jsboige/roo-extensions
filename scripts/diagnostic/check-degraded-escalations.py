@@ -2307,7 +2307,17 @@ def archive_husk_pg_gap_error(key, name, detail, retry_note=None,
 
 def store_keys_from_listing(result):
     """Cles de dashboards depuis un `action: list`, ou None (fail-closed :
-    une liste illisible ne se sert jamais comme « zero dashboard »)."""
+    une liste illisible ne se sert jamais comme « zero dashboard »).
+
+    Une copie de conflit DriveFS (`machine-x (1)`) n'est pas un dashboard :
+    la cle canonique `machine-x` porte le contenu, et le `read` de la copie
+    echoue (« introuvable ») — mesure 03/12 sur web2, un seul fichier de
+    conflit dans le listing suffisait a faire sortir les DEUX organes en
+    echec (questions ouvertes exit 2, escalades exit 1). Le miroir fichier
+    excluait deja ces copies (#4439) ; le listing store n'avait pas la garde.
+    La copie n'est ecartee QUE si sa cle canonique figure dans le MEME
+    listing : une copie sans canonique peut etre la seule matiere, et son
+    echec doit rester visible (fail-closed)."""
     text = tool_result_text(result)
     if text is None:
         return None
@@ -2322,7 +2332,12 @@ def store_keys_from_listing(result):
         return None
     keys = [d.get("key") for d in dashboards
             if isinstance(d, dict) and d.get("key")]
-    return keys or None
+    if not keys:
+        return None
+    present = set(keys)
+    kept = [k for k in keys
+            if " (" not in k or k.split(" (", 1)[0] not in present]
+    return kept or None
 
 
 class ReadTelemetry:
