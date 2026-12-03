@@ -279,6 +279,43 @@ if ($liveCandidates.Count -eq 1) {
 }
 Write-Host ""
 
+# --- 4a. Testable helper: a live wrapper is never a zombie ------------------
+# v5 (#3713) wrappers OUTLIVE their server: a hot-swap respawns the vintage host from the same
+# wrapper, so a wrapper can be older than the age threshold while still owning a live stdio pipe.
+# Killing it would drop the MCP transport of that Claude session. Measured po-2026 2026-12-03:
+# the 14 candidates were exactly the 14 live wrappers (each the parent of a live server, each the
+# child of a live claude.exe) — an -Execute would have cut all 14 sessions of the seat.
+function Remove-ProtectedWrapperZombies {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AllProcs,
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Zombies
+    )
+
+    # Servers that are themselves candidates do not protect their wrapper: both die together.
+    $zombieServerPids = @(
+        $Zombies |
+            Where-Object { $_.Pattern -ne 'mcp-wrapper.cjs' } |
+            ForEach-Object { [int]$_.ProcessId }
+    )
+
+    # Every other server is alive; its parent wrapper is therefore still serving a live pipe.
+    $liveServerParents = @(
+        $AllProcs |
+            Where-Object {
+                $_.Pattern -ne 'mcp-wrapper.cjs' -and
+                $zombieServerPids -notcontains [int]$_.ProcessId
+            } |
+            ForEach-Object { [int]$_.ParentProcessId }
+    )
+
+    @(
+        $Zombies | Where-Object {
+            -not ($_.Pattern -eq 'mcp-wrapper.cjs' -and $liveServerParents -contains [int]$_.ProcessId)
+        }
+    )
+}
+
 # --- 4. Identify zombie candidates -----------------------------------------
 
 # Build the set of PIDs to PRESERVE (never killed). In single-session mode this is just the
@@ -301,7 +338,10 @@ $zombies = $allProcs | Where-Object {
 $newestClusterPids = $newestCluster | ForEach-Object { $_.ProcessId }
 $zombies = $zombies | Where-Object { $newestClusterPids -notcontains $_.ProcessId }
 
-Write-Host "Zombie candidates (older than $OlderThanHours h AND not live PID AND not in newest cluster):" -ForegroundColor $(if ($zombies.Count -gt 0) { "Yellow" } else { "Green" })
+# A wrapper that still owns a live server is not a zombie (v5 hot-swap) — never kill it.
+$zombies = @(Remove-ProtectedWrapperZombies -AllProcs $allProcs -Zombies @($zombies))
+
+Write-Host "Zombie candidates (older than $OlderThanHours h AND not live PID AND not in newest cluster AND owning no live server):" -ForegroundColor $(if ($zombies.Count -gt 0) { "Yellow" } else { "Green" })
 if ($zombies.Count -eq 0) {
     Write-Host "  (none — all matching procs are either live or too recent)" -ForegroundColor Green
 }
