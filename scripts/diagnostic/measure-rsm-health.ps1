@@ -85,13 +85,20 @@ param(
     [double]$BuildStaleHours = 4,
 
     # Test seam for the served-build read (defaults to this repo's submodule path).
-    [string]$RsmServerPath = (Join-Path (Join-Path $PSScriptRoot '..\..') 'mcps\internal\servers\roo-state-manager'),
+    # The default is resolved in the body, never here: Windows PowerShell 5.1 leaves
+    # $PSScriptRoot EMPTY in a script's param defaults under -File, which is how the
+    # pre-flight calls this script (measured 03/12: Join-Path on '' killed the run).
+    [string]$RsmServerPath,
 
     # Machine-readable output instead of the [RSM-HEALTH] line.
     [switch]$Json
 )
 
 $ErrorActionPreference = 'Stop'
+
+if (-not $RsmServerPath) {
+    $RsmServerPath = Join-Path (Join-Path $PSScriptRoot '..\..') 'mcps\internal\servers\roo-state-manager'
+}
 
 # Acceptance seam (#4388 review r2: "run a forced WARN end to end, e.g. a threshold
 # override"). The pre-flight invokes this script with no arguments, so a forced WARN

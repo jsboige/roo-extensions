@@ -749,3 +749,34 @@ Describe 'Get-RsmBuildFreshness -- lecture impure, jamais d exception' {
         $script:brokenVerdict.Reason | Should -Match 'build-unknown: served sha unreadable'
     }
 }
+
+Describe 'bloc param du script -- aucun defaut ne lit $PSScriptRoot (PS 5.1 sous -File, 03/12)' {
+
+    # Windows PowerShell 5.1 laisse $PSScriptRoot VIDE dans les defauts du param de
+    # script quand il est lance par -File, qui est l appel du pre-vol
+    # (executor-preflight.ps1). pwsh 7 le renseigne : la CI ne voyait donc rien.
+    # Mesure 03/12 sur ai-01 apres rx#5083 : Join-Path sur '' tuait le script, et
+    # chaque siege rendait [RSM-HEALTH] instrument error. Le temoin lit l AST : il
+    # tient sur tout OS, sans powershell.exe.
+    It 'aucun defaut du param de script ne reference $PSScriptRoot' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
+        $offenders = @($ast.ParamBlock.Parameters | Where-Object {
+                $_.DefaultValue -and $_.DefaultValue.Find({
+                        param($n)
+                        $n -is [System.Management.Automation.Language.VariableExpressionAst] -and
+                        $n.VariablePath.UserPath -eq 'PSScriptRoot'
+                    }, $true)
+            } | ForEach-Object { $_.Name.VariablePath.UserPath })
+        $offenders | Should -BeNullOrEmpty
+    }
+
+    It 'le corps resout le defaut de -RsmServerPath vers le sous-module du depot' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
+        $fallback = @($ast.EndBlock.Statements | Where-Object {
+                $_ -is [System.Management.Automation.Language.IfStatementAst] -and
+                $_.Clauses[0].Item1.Extent.Text -match '^-not \$RsmServerPath$'
+            })
+        $fallback.Count | Should -Be 1
+        $fallback[0].Clauses[0].Item2.Extent.Text | Should -Match 'mcps\\internal\\servers\\roo-state-manager'
+    }
+}
