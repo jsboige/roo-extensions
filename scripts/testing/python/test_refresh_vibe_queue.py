@@ -318,12 +318,10 @@ class TestContracts(unittest.TestCase):
         la reouverture. Aucun des quatre contrats historiques n'est gele
         (mesure 25-26/09, garde d'origine : file reconstruite a 121 grains
         dont 120 de #13410 en une nuit — cette garde ne valait que sous gel
-        effectif). #17636, lui, arrive GELE (03/12) : voir
-        test_prose_contract_is_frozen_until_the_issue_is_arbitrated."""
-        self.assertEqual(rvq.default_issues(), [13410, 15719, 16472, 17712])
+        effectif). #17636, arrive GELE le 03/12, est degele le meme jour :
+        voir test_prose_contract_is_served_by_default_since_unfreeze."""
+        self.assertEqual(rvq.default_issues(), [13410, 15719, 16472, 17636, 17712])
         for issue, c in rvq.CONTRACTS.items():
-            if issue == 17636:
-                continue
             self.assertNotIn("frozen", c, "contrat #%d encore gele" % issue)
         self.assertEqual(sorted(rvq.CONTRACTS),
                          [13410, 15719, 16472, 17636, 17712])
@@ -438,16 +436,17 @@ class TestProseCountsContract(unittest.TestCase):
         for key in ("family_fn", "concluded_families"):
             self.assertNotIn(key, c)
 
-    def test_prose_contract_is_frozen_until_the_issue_is_arbitrated(self):
-        """Le garde de claim rend #17636 BLOCKED (marqueur « unowned »,
-        fail-closed : `check_issue_claim.py 17636 --repo jsboige/CoursIA`
-        exit 1) et le perimetre (`.md` a Vibe vs carnets a la lane de l'arc
-        du 29/11, ID 7263776821) n'est pas arbitre. Servi par defaut, le
-        contrat semerait des grains sur une issue bloquee : il arrive donc
-        GELE — la capacite est livree, le ravitaillement attend l'arbitrage.
-        Un contrat nomme explicitement reste servi (mecanisme du gel #17040)."""
-        self.assertIs(rvq.CONTRACTS[17636]["frozen"], True)
-        self.assertNotIn(17636, rvq.default_issues())
+    def test_prose_contract_is_served_by_default_since_unfreeze(self):
+        """#17636 est arrive GELE (03/12, #5101) : garde de claim BLOCKED
+        (marqueur « unowned », fail-closed) et perimetre non arbitre. Les
+        deux verrous sont leves le meme jour — marqueur ferme (ID
+        7389506998), claim `.md` pose (ID 7389507556), mesure
+        `check_issue_claim.py 17636 --repo jsboige/CoursIA` -> exit 0 ;
+        perimetre arbitre par ai-01:CoursIA (ID 7388351744). Le contrat est
+        donc servi par defaut : un drapeau `frozen` revient par une decision
+        datee, jamais par un oubli de retrait."""
+        self.assertNotIn("frozen", rvq.CONTRACTS[17636])
+        self.assertIn(17636, rvq.default_issues())
         for issue in (13410, 15719, 16472, 17712):
             self.assertIn(issue, rvq.default_issues())
 
