@@ -19,6 +19,12 @@ Cases:
   - COMMIT_MSG_OK      : message FILE (commit-msg hook mode) with trailer ->
                          exit 0, template comment lines ignored.
   - COMMIT_MSG_MISSING : message file without trailer -> exit 1.
+  - TRAILERS_CONTIGUOUS: `Lane:` and `Co-Authored-By:` on adjacent lines ->
+                         exit 0.
+  - TRAILERS_SEPARATED : a BLANK LINE between `Lane:` and `Co-Authored-By:` ->
+                         exit 1 in BOTH modes (range + commit-msg). git reads
+                         the trailers of the LAST PARAGRAPH only, so the Lane
+                         trailer becomes invisible to git itself (#5086).
 """
 
 import os
@@ -73,15 +79,19 @@ class RepoFixture:
         git(self.work, "push", "origin", "main")
         git(self.work, "fetch", "origin")
 
-    def commit(self, subject, lane=None, extra_trailer=None, date=None):
+    def commit(self, subject, lane=None, extra_trailer=None, date=None, raw_msg=None):
         f = self.work / f"{subject.replace(' ', '-')}.txt"
         f.write_text(subject, encoding="utf-8")
         git(self.work, "add", "-A")
-        msg = subject
-        if lane:
-            msg += f"\n\nLane: {lane}"
-        if extra_trailer:
-            msg += f"\n{extra_trailer}"
+        if raw_msg is not None:
+            # verbatim message: lets a case control the paragraph layout
+            msg = raw_msg
+        else:
+            msg = subject
+            if lane:
+                msg += f"\n\nLane: {lane}"
+            if extra_trailer:
+                msg += f"\n{extra_trailer}"
         extra_env = {"GIT_COMMITTER_DATE": date} if date else None
         git(self.work, "commit", "-m", msg, extra_env=extra_env)
 
@@ -153,6 +163,47 @@ class LaneSignatureGuardTest(unittest.TestCase):
         msgfile.write_text("subject line\n\nno trailer here\n", encoding="utf-8")
         rc, _, err = run_guard(self.fx.work, "--commit-msg", str(msgfile))
         self.assertEqual(rc, 1)
+        self.assertIn("Lane:", err)
+
+    # #5086 follow-up: git reads the trailers of a message from its LAST
+    # PARAGRAPH only. A blank line between `Lane:` and `Co-Authored-By:` hides
+    # the Lane trailer from git itself -- the commit is genuinely unsigned and
+    # the guard must refuse it. Measured on this seat: with the contiguous
+    # layout `%(trailers:key=Lane,valueonly)` returns the lane id, with the
+    # blank-line-separated layout it returns the empty string.
+    # The guard stays strict (semantics `git interpret-trailers`, arbitrated by
+    # ai-01 on 03/12); these cases pin the behaviour so it cannot drift.
+
+    def test_lane_and_coauthored_contiguous_accepted(self):
+        self.fx.commit("contiguous trailers", raw_msg=(
+            "contiguous trailers\n\n"
+            "Lane: myia-po-2024:roo-extensions\n"
+            "Co-Authored-By: Someone <x@y>\n"
+        ))
+        rc, out, _ = run_guard(self.fx.work, self.fx.range())
+        self.assertEqual(rc, 0, out)
+
+    def test_lane_separated_from_coauthored_by_blank_line_refused(self):
+        self.fx.commit("separated trailers", raw_msg=(
+            "separated trailers\n\n"
+            "Lane: myia-po-2024:roo-extensions\n\n"
+            "Co-Authored-By: Someone <x@y>\n"
+        ))
+        rc, _, err = run_guard(self.fx.work, self.fx.range())
+        self.assertEqual(rc, 1)
+        self.assertIn("UNSIGNED", err)
+        self.assertIn("separated trailers", err)
+
+    def test_commit_msg_mode_lane_separated_by_blank_line_refused(self):
+        msgfile = Path(self.fx.dir) / "COMMIT_EDITMSG"
+        msgfile.write_text(
+            "subject line\n\n"
+            "Lane: myia-po-2024:roo-extensions\n\n"
+            "Co-Authored-By: Someone <x@y>\n",
+            encoding="utf-8",
+        )
+        rc, out, err = run_guard(self.fx.work, "--commit-msg", str(msgfile))
+        self.assertEqual(rc, 1, out)
         self.assertIn("Lane:", err)
 
     def test_default_range_uses_origin_main(self):
