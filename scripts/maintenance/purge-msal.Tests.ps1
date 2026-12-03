@@ -135,3 +135,80 @@ Describe 'install-msal-purge-watch.ps1 -DryRun — construit sans enregistrer' {
         { Get-ScheduledTask -TaskName $name -ErrorAction Stop } | Should -Throw
     }
 }
+Describe 'install-msal-purge-watch.ps1 — aucune console (campagne anti-flash 03/12)' {
+
+    # Pourquoi ces temoins : la tache affichait une fenetre ~100 ms a chaque sonde.
+    # -WindowStyle Hidden n'est applique qu'APRES que PowerShell ait alloue et montre
+    # sa console ; seul un lanceur .vbs (Run(cmd, 0, True) -> SW_HIDE dans le
+    # STARTUPINFO du CreateProcess) n'en cree jamais. Un retour a
+    # New-ScheduledTaskAction -Execute 'powershell.exe' doit casser CE fichier.
+
+    It 'la tache construite pointe sur wscript.exe et un lanceur .vbs' {
+        $name = 'MsalPurgeDryRun-' + [guid]::NewGuid().ToString('N')
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:inst -DryRun -TaskName $name 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { Write-Host "[SORTIE INSTALLATEUR]`n$out" }
+        $LASTEXITCODE | Should -Be 0
+        $out | Should -Match 'Execute\s+: wscript\.exe'
+        $out | Should -Match '//B //Nologo'
+        $out | Should -Match '\.vbs'
+        # Le contenu du lanceur est construit (donc l'helper est bien charge), mais
+        # rien n'est ecrit sur disque en dry-run.
+        $out | Should -Match 'NON ecrit en dry-run'
+        $out | Should -Not -Match 'Execute\s+: powershell\.exe'
+        # La ligne de commande REELLEMENT construite ne porte plus -WindowStyle Hidden
+        # (le mecanisme du flash). Mesuree dans la sortie, pas grepée dans le source :
+        # un grep attrape aussi la prose qui explique pourquoi il a disparu.
+        $cmdLine = @($out -split "`r?`n" | Where-Object { $_ -match 'Commande\s+:' })
+        $cmdLine.Count | Should -Be 1
+        ($cmdLine -join ' ') | Should -Not -Match 'WindowStyle'
+    }
+
+    It 'le source ne revient pas a une action powershell.exe directe (mutant)' {
+        # Lecture AST, pas grep : un commentaire qui cite l'ancienne ligne ne doit ni
+        # faire echouer le temoin ni le faire passer. Un retour du defaut se lit dans
+        # les CommandAst, ou le commentaire n'existe pas.
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:inst, [ref]$null, [ref]$parseErrors)
+        $parseErrors.Count | Should -Be 0
+        $calls = @($ast.FindAll({
+            param($n)
+            $n -is [System.Management.Automation.Language.CommandAst] -and
+            $n.GetCommandName() -in @('New-ScheduledTaskAction', 'New-HardenLauncherVbs')
+        }, $true))
+        $newAction = @($calls | Where-Object { $_.GetCommandName() -eq 'New-ScheduledTaskAction' })
+        # Une seule action enregistree, et c'est le lanceur sans console.
+        $newAction.Count | Should -Be 1
+        $newAction[0].Extent.Text | Should -Match 'wscript\.exe'
+        $newAction[0].Extent.Text | Should -Not -Match 'powershell\.exe'
+        # Le contenu du .vbs vient de l'helper teste du depot, jamais d'un litteral inline.
+        @($calls | Where-Object { $_.GetCommandName() -eq 'New-HardenLauncherVbs' }).Count |
+            Should -BeGreaterThan 0
+    }
+
+    It 'le lanceur .vbs porte la garde de propagation d erreur (echec visible)' {
+        . (Join-Path $PSScriptRoot '..\scheduling\harden-hidden-tasks.lib.ps1')
+        $vbs = New-HardenLauncherVbs -TaskName 'MsalPurgeGuard' -Execute 'powershell.exe' -Arguments '-NoProfile -File "C:\x y\purge-msal.ps1" -Watch'
+        $vbs | Should -Match 'On Error Resume Next'
+        $vbs | Should -Match 'WScript\.Quit Err\.Number'
+        $vbs | Should -Match ', 0, True\)'
+        # La ligne de commande du lanceur traverse le doublement de guillemets VBScript.
+        $vbs | Should -Match '-Watch'
+        $vbs | Should -Match ([regex]::Escape('C:\x y\purge-msal.ps1'))
+    }
+
+    It '-Uninstall retire le lanceur de la tache, meme si la tache a deja disparu' {
+        # Pas d'enregistrement de tache ici : seul le nettoyage du lanceur est mesure.
+        $name = 'MsalPurgeUninstall-' + [guid]::NewGuid().ToString('N')
+        $dir = Join-Path $TestDrive 'launchers'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $vbs = Join-Path $dir "$name.vbs"
+        [System.IO.File]::WriteAllText($vbs, "' fixture", (New-Object System.Text.UTF8Encoding($false)))
+
+        $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:inst -Uninstall -TaskName $name -LauncherDir $dir 2>&1 | Out-String
+        if ($LASTEXITCODE -ne 0) { Write-Host "[SORTIE DESINSTALLATEUR]`n$out" }
+        $LASTEXITCODE | Should -Be 0
+        $out | Should -Match 'absente : rien a retirer'
+        $out | Should -Match 'lanceur retire'
+        Test-Path $vbs | Should -BeFalse
+    }
+}
