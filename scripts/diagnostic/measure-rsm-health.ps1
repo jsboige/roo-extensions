@@ -7,11 +7,13 @@
     silence as health (user, 27/10: "quand RSM est en souffrance, tu ne vois rien"). This
     instrument makes the suffering readable from the seat itself, at every pre-flight.
 
-    It measures four things:
+    It measures five things:
       - the number of live RSM hosts on the machine;
       - the max private memory of a single host;
       - the [pg-resume] connection-timeout and (cloud-only?) events in today's RSM log;
-      - the median [dashboard-pg] read latency.
+      - the median [dashboard-pg] read latency;
+      - whether the build this seat SERVES is the one origin/main carries (#2766 pt 7
+        volet 2): build=FRESH/STALE/UNKNOWN, plus buildLag=<h> when a lag was measured.
 
     WARN never blocks (#3169 posture): exit 0 = OK, 2 = WARN, 1 = instrument error.
     The pre-flight relays the WARN, it does not stop the cycle.
@@ -27,6 +29,15 @@
         hour (default 5: po-2023 measured 95/18.1 h = 5.25/h, WARN; ai-01 0/h, OK);
       - free physical RAM under -FreeRamWarnPercent percent of total (default 10) OR
         under -FreeRamWarnFloorMB (default 4096 MB). Unknown RAM judges nothing.
+      - build STALE: the served sha differs from the gitlink of origin/main AND main has
+        carried that gitlink for strictly more than -BuildStaleHours (default 4). The
+        clock is the LANDING of the gitlink on origin/main, not the age of the build: a
+        seat serving exactly what main carries is FRESH however old its build is. Only
+        STALE flips the verdict to WARN. UNKNOWN -- unreadable served sha (no
+        build-current, no build-info.json, short form), unreadable gitlink or landing
+        time, landing in the future, or a mismatch still inside the window -- is printed
+        but judges nothing, so a worktree whose submodule is not populated never posts a
+        fleet-wide WARN about something nobody can act on.
 
     Counting rule -- the log is NOT one-line-per-event. A single failure writes an event
     header (`[2026-10-27 00:28:59] [WARN] [pg-cold-pool-resume] ...`) followed by indented
@@ -67,6 +78,14 @@ param(
     [double]$FreeRamWarnPercent = 10,
 
     [double]$FreeRamWarnFloorMB = 4096,
+
+    # #2766 pt 7 volet 2: the build served is compared with the gitlink of origin/main.
+    # STALE only strictly beyond this window, so a bump merged minutes ago -- whose
+    # rebuild is in flight on the seat -- is not reported as an illness.
+    [double]$BuildStaleHours = 4,
+
+    # Test seam for the served-build read (defaults to this repo's submodule path).
+    [string]$RsmServerPath = (Join-Path (Join-Path $PSScriptRoot '..\..') 'mcps\internal\servers\roo-state-manager'),
 
     # Machine-readable output instead of the [RSM-HEALTH] line.
     [switch]$Json
@@ -172,7 +191,8 @@ function Get-RsmHealthReport {
         [double]$CloudOnlyPerHourThreshold = 1,
         [double]$ConnTimeoutPerHourThreshold = 5,
         [double]$FreeRamWarnPercent = 10,
-        [double]$FreeRamWarnFloorMB = 4096
+        [double]$FreeRamWarnFloorMB = 4096,
+        $BuildFreshness
     )
 
     $hostList = @($Hosts | Where-Object { $_ -ne $null })
@@ -239,6 +259,13 @@ function Get-RsmHealthReport {
         }
     }
 
+    # #2766 pt 7 volet 2: only STALE judges. UNKNOWN never flips the verdict -- an
+    # unreadable build is reported as unreadable in the line, and an unpopulated
+    # submodule must not post a fleet-wide WARN about a problem nobody can act on.
+    if ($BuildFreshness -and $BuildFreshness.Verdict -eq 'STALE') {
+        $reasons += $BuildFreshness.Reason
+    }
+
     $verdict = if ($reasons.Count -gt 0) { 'WARN' } else { 'OK' }
 
     return [pscustomobject]@{
@@ -260,6 +287,9 @@ function Get-RsmHealthReport {
         ThresholdConnTimeoutPerH = $ConnTimeoutPerHourThreshold
         ThresholdFreeRamPct      = $FreeRamWarnPercent
         ThresholdFreeRamFloorMB  = $FreeRamWarnFloorMB
+        BuildVerdict             = $(if ($BuildFreshness) { $BuildFreshness.Verdict } else { $null })
+        BuildReason              = $(if ($BuildFreshness) { $BuildFreshness.Reason } else { $null })
+        BuildLagHours            = $(if ($BuildFreshness) { $BuildFreshness.LagHours } else { $null })
         Verdict                  = $verdict
         Reasons                  = @($reasons)
     }
@@ -286,14 +316,173 @@ function Format-RsmHealthLine {
         $freeRam = ([double]$Report.FreeRamMB).ToString('0.#', $inv)
     }
 
-    $line = '[RSM-HEALTH] hosts={0} maxPrivMB={1} totalPrivMB={2} freeRamMB={3} cloudOnly={4} connTimeout={5} pgMedianMs={6} pgSamples={7} window={8}h verdict={9}' -f `
+    # #2766 pt 7 volet 2: build=<verdict> rides the line only when a measurement was
+    # handed in. A caller that dot-sources the functions and builds a report without it
+    # keeps the earlier line byte for byte.
+    $buildSegment = ''
+    if ($Report.BuildVerdict) {
+        $buildSegment = ' build=' + $Report.BuildVerdict
+        if ($null -ne $Report.BuildLagHours) {
+            $buildSegment += ' buildLag=' + ([double]$Report.BuildLagHours).ToString('0.##', $inv) + 'h'
+        }
+    }
+
+    $line = '[RSM-HEALTH] hosts={0} maxPrivMB={1} totalPrivMB={2} freeRamMB={3} cloudOnly={4} connTimeout={5} pgMedianMs={6} pgSamples={7} window={8}h{9} verdict={10}' -f `
         $Report.HostCount, $Report.MaxPrivateMB, $Report.TotalPrivateMB, $freeRam, $Report.CloudOnly, $Report.ConnectionTimeouts,
-        $median, $Report.PgSamples, ([double]$Report.WindowHours).ToString('0.0', $inv), $Report.Verdict
+        $median, $Report.PgSamples, ([double]$Report.WindowHours).ToString('0.0', $inv), $buildSegment, $Report.Verdict
 
     if ($Report.Reasons -and $Report.Reasons.Count -gt 0) {
         $line += ' (' + ($Report.Reasons -join '; ') + ')'
     }
     return $line
+}
+
+function ConvertTo-UtcInstant {
+    # A DateTime compared as an INSTANT, whatever its Kind. PS 5.1 has no -AsUTC, and a
+    # literal '[datetime]"...Z"' parses with Kind=Local: comparing raw values would
+    # silently mix zones on a UTC+ seat (same family as the #4289 day-boundary bug).
+    param([datetime]$Value)
+    if ($Value.Kind -eq [System.DateTimeKind]::Local) { return $Value.ToUniversalTime() }
+    return [datetime]::SpecifyKind($Value, [System.DateTimeKind]::Utc)
+}
+
+function Get-Sha40 {
+    # Normalizes a sha to 40 lowercase hex chars, or $null when it is not one. build-info
+    # writes the full sha; a short form (7/8/16) must be REFUSED, never padded: a
+    # comparison on a prefix would call two different commits equal.
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $null }
+    $v = $Value.Trim().ToLowerInvariant()
+    if ($v -notmatch '^[0-9a-f]{40}$') { return $null }
+    return $v
+}
+
+function Get-BuildFreshnessVerdict {
+    <#
+        #2766 pt 7 volet 2 -- is the build this seat SERVES the one origin/main carries?
+
+          FRESH   = served sha equals the gitlink of origin/main, compared on 40 chars;
+          STALE   = the shas differ AND origin/main has carried its gitlink for strictly
+                    more than -StaleHours (default 4). The clock is the LANDING of the
+                    gitlink on origin/main, not the age of the build: a seat that serves
+                    exactly what main carries is fresh however old that build is, and a
+                    seat that has not rebuilt yet is not ill while the rebuild is expected;
+          UNKNOWN = anything that cannot be judged: served sha unreadable (no
+                    build-current, no build-info.json, short form), gitlink unreadable,
+                    landing time unreadable, or a clock that puts the landing in the
+                    future. Also the state of a sha mismatch INSIDE the window: measured,
+                    nothing to act on yet, but never read as FRESH -- the failure this
+                    grain removes is a seat reporting itself deployed when it is not.
+
+        Unknown never reads as FRESH. Pure on its inputs, so every boundary (exactly 4 h,
+        a shared 8-char prefix, Kind of the instants) is assertable without a submodule.
+    #>
+    param(
+        [string]$ServedSha,
+        [string]$GitlinkSha,
+        # UTC instant at which origin/main started carrying $GitlinkSha; $null if unreadable.
+        [object]$GitlinkSince = $null,
+        [datetime]$Now,
+        [double]$StaleHours = 4
+    )
+
+    $result = {
+        param([string]$Verdict, [string]$Reason, $LagHours = $null)
+        [pscustomobject]@{
+            Verdict    = $Verdict
+            Reason     = $Reason
+            ServedSha  = $served
+            GitlinkSha = $link
+            LagHours   = $LagHours
+        }
+    }
+
+    $served = Get-Sha40 -Value $ServedSha
+    $link = Get-Sha40 -Value $GitlinkSha
+
+    if (-not $served) { return (& $result 'UNKNOWN' 'build-unknown: served sha unreadable (no build-current / build-info.json, or not a 40-char sha)') }
+    if (-not $link) { return (& $result 'UNKNOWN' 'build-unknown: origin/main gitlink unreadable') }
+
+    $nowUtc = ConvertTo-UtcInstant -Value $Now
+    if ($served -eq $link) { return (& $result 'FRESH' 'build=fresh: served sha = origin/main gitlink') }
+
+    if ($null -eq $GitlinkSince) {
+        return (& $result 'UNKNOWN' 'build-unknown: sha mismatch, landing time of the gitlink on origin/main unreadable')
+    }
+    $lagHours = [math]::Round(($nowUtc - (ConvertTo-UtcInstant -Value ([datetime]$GitlinkSince))).TotalHours, 2)
+    if ($lagHours -lt 0) {
+        return (& $result 'UNKNOWN' ('build-unknown: sha mismatch, gitlink landing {0} is after now' -f $GitlinkSince) $lagHours)
+    }
+    if ($lagHours -gt $StaleHours) {
+        return (& $result 'STALE' ('build-stale: served {0} != origin/main {1} for {2}h (limit {3}h)' -f `
+            $served.Substring(0, 8), $link.Substring(0, 8), $lagHours.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture), `
+            $StaleHours.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture)) $lagHours)
+    }
+    return (& $result 'UNKNOWN' ('build-lagging: served {0} != origin/main {1} for {2}h, inside the {3}h window' -f `
+        $served.Substring(0, 8), $link.Substring(0, 8), $lagHours.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture), `
+        $StaleHours.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture)) $lagHours)
+}
+
+function Get-RsmBuildFreshness {
+    <#
+        Impure side, never throws: reads what the seat SERVES and what origin/main
+        carries, and hands both to the pure verdict. Any unreadable input is carried as
+        $null, so a broken seat still gets its [RSM-HEALTH] line with build=UNKNOWN --
+        an exception here would turn the whole line into an instrument error (exit 1)
+        and hide the memory/timeout measurements taken next to it.
+
+        SERVED = build-current -> build-<16hex>/build-info.json (the vintage layout of
+        ensure-build-fresh.ps1), legacy build/build-info.json as the only fallback.
+    #>
+    param(
+        [string]$ServerPath,
+        # Path of the PARENT checkout whose origin/main is the reference.
+        [string]$RepoRoot = (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent),
+        [datetime]$Now = [datetime]::MinValue,
+        [double]$StaleHours = 4
+    )
+
+    $served = $null
+    $link = $null
+    $since = $null
+    try {
+        $infoPath = $null
+        $marker = Join-Path $ServerPath 'build-current'
+        if (Test-Path -LiteralPath $marker -PathType Leaf) {
+            $vintage = ([string](Get-Content -LiteralPath $marker -TotalCount 1)).Trim()
+            # Vintage pattern of ensure-build-fresh.ps1: a stray value must not become a path.
+            if ($vintage -match '^build-[0-9a-f]{16}$') {
+                $candidate = Join-Path (Join-Path $ServerPath $vintage) 'build-info.json'
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) { $infoPath = $candidate }
+            }
+        }
+        if (-not $infoPath) {
+            $legacy = Join-Path (Join-Path $ServerPath 'build') 'build-info.json'
+            if (Test-Path -LiteralPath $legacy -PathType Leaf) { $infoPath = $legacy }
+        }
+        if ($infoPath) {
+            $meta = Get-Content -LiteralPath $infoPath -Raw | ConvertFrom-Json
+            if ($meta -and $meta.sha) { $served = [string]$meta.sha }
+        }
+    } catch { $served = $null }
+
+    try {
+        if (Test-Path -LiteralPath (Join-Path $RepoRoot '.git')) {
+            $gitlinkOut = & git -C $RepoRoot rev-parse --verify --quiet 'origin/main:mcps/internal' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $gitlinkOut) { $link = ([string](@($gitlinkOut)[-1])).Trim() }
+            # Landing time: the commit on origin/main that last changed the gitlink, i.e.
+            # the instant main started carrying the value compared above.
+            $whenOut = & git -C $RepoRoot log -1 '--format=%cI' origin/main -- mcps/internal 2>$null
+            if ($LASTEXITCODE -eq 0 -and $whenOut) {
+                $parsed = [datetimeoffset]::MinValue
+                if ([datetimeoffset]::TryParse(([string](@($whenOut)[-1])).Trim(), [System.Globalization.CultureInfo]::InvariantCulture,
+                        [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) { $since = $parsed.UtcDateTime }
+            }
+        }
+    } catch { $link = $null; $since = $null }
+
+    if ($Now -eq [datetime]::MinValue) { $Now = [datetime]::UtcNow }
+    return (Get-BuildFreshnessVerdict -ServedSha $served -GitlinkSha $link -GitlinkSince $since -Now $Now -StaleHours $StaleHours)
 }
 
 # --- impure measurement -----------------------------------------------------
@@ -467,7 +656,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             -CloudOnlyPerHourThreshold $CloudOnlyPerHourThreshold `
             -ConnTimeoutPerHourThreshold $ConnTimeoutPerHourThreshold `
             -FreeRamWarnPercent $FreeRamWarnPercent `
-            -FreeRamWarnFloorMB $FreeRamWarnFloorMB
+            -FreeRamWarnFloorMB $FreeRamWarnFloorMB `
+            -BuildFreshness (Get-RsmBuildFreshness -ServerPath $RsmServerPath -RepoRoot (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) -StaleHours $BuildStaleHours)
 
         if ($Json) {
             $report | ConvertTo-Json -Depth 4

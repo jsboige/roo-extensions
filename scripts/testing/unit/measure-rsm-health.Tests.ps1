@@ -524,3 +524,228 @@ Describe 'executor-preflight.ps1 -- branchement de la ligne [RSM-HEALTH]' {
         $gate | Should -Not -BeNullOrEmpty
     }
 }
+
+Describe 'Get-Sha40 -- une comparaison sur 40 caracteres, jamais un prefixe' {
+
+    It 'accepte un sha complet, le normalise en minuscules, refuse tout le reste' {
+        $upper = 'A1B2C3D4E5F60718293A4B5C6D7E8F9012345678'
+        Get-Sha40 -Value $upper | Should -Be $upper.ToLowerInvariant()
+        Get-Sha40 -Value ('  ' + $upper + "  ") | Should -Be $upper.ToLowerInvariant()
+        Get-Sha40 -Value $upper.Substring(0, 7) | Should -BeNullOrEmpty
+        Get-Sha40 -Value '' | Should -BeNullOrEmpty
+        Get-Sha40 -Value $null | Should -BeNullOrEmpty
+        # Un z dans l hexadecimal : ce n est pas un sha, pas une valeur a comparer.
+        Get-Sha40 -Value ('z' + $upper.Substring(1)) | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Get-BuildFreshnessVerdict -- FRESH / STALE / UNKNOWN (#2766 pt 7 volet 2)' {
+
+    BeforeAll {
+        $script:shaServed = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+        $script:shaLink = 'b1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+        # Instants de reference, Kind explicite : le verdict compare des INSTANTS.
+        $script:nowUtc = [datetime]::SpecifyKind([datetime]'2026-12-03 12:00:00', [datetimekind]::Utc)
+        $script:metrics = [pscustomobject]@{ CloudOnly = 0; ConnectionTimeouts = 0; LogFiles = 0; PgLatencies = @() }
+
+        function Get-VerdictAt {
+            # Lag en heures entre l atterrissage du gitlink sur origin/main et maintenant.
+            param([double]$LagHours, [string]$Served = $script:shaServed, [string]$Link = $script:shaLink, [object]$Now = $script:nowUtc)
+            $since = $script:nowUtc.AddHours(-$LagHours)
+            Get-BuildFreshnessVerdict -ServedSha $Served -GitlinkSha $Link -GitlinkSince $since -Now $Now
+        }
+    }
+
+    It 'FRESH quand le sha servi egale le gitlink d origin/main, sur 40 caracteres' {
+        $v = Get-VerdictAt -LagHours 96 -Link $script:shaServed
+
+        $v.Verdict | Should -Be 'FRESH'
+        # Un build ancien qui sert EXACTEMENT ce que main porte n est pas malade :
+        # l age du build n est pas une mesure de fraicheur.
+        $v.LagHours | Should -BeNullOrEmpty
+        $r = Get-RsmHealthReport -Hosts @() -LogMetrics $script:metrics -HoursObserved 1 -BuildFreshness $v
+        $r.Verdict | Should -Be 'OK'
+        @($r.Reasons).Count | Should -Be 0
+        $r.BuildVerdict | Should -Be 'FRESH'
+        (Format-RsmHealthLine -Report $r) | Should -Match ' build=FRESH verdict=OK'
+    }
+
+    It 'STALE quand les sha different ET que main porte ce gitlink depuis plus de 4 h' {
+        $v = Get-VerdictAt -LagHours 5
+
+        $v.Verdict | Should -Be 'STALE'
+        $v.LagHours | Should -Be 5
+        $v.Reason | Should -Match 'build-stale: served a1b2c3d4 != origin/main b1b2c3d4 for 5h \(limit 4h\)'
+
+        $r = Get-RsmHealthReport -Hosts @() -LogMetrics $script:metrics -HoursObserved 1 -BuildFreshness $v
+        $r.Verdict | Should -Be 'WARN'
+        # La raison est reprise telle quelle : un double prefixe 'build-stale:
+        # build-stale: ...' serait un defaut de presentation, pas une mesure.
+        ($r.Reasons -join '; ') | Should -Match 'build-stale: served a1b2c3d4'
+        ($r.Reasons -join '; ') | Should -Not -Match 'build-stale: build-stale:'
+
+        $line = Format-RsmHealthLine -Report $r
+        $line | Should -Match ' build=STALE buildLag=5h verdict=WARN'
+        $line | Should -Match 'build-stale: served a1b2c3d4 != origin/main b1b2c3d4'
+    }
+
+    It 'la fenetre est STRICTEMENT superieure : 4 h pile ne juge pas, 4.01 h juge' {
+        (Get-VerdictAt -LagHours 4).Verdict | Should -Be 'UNKNOWN'
+        $stale = Get-VerdictAt -LagHours 4.01
+        $stale.Verdict | Should -Be 'STALE'
+        $stale.LagHours | Should -Be 4.01
+    }
+
+    It 'un ecart DANS la fenetre est UNKNOWN, pas FRESH, et ne declenche aucun WARN' {
+        $v = Get-VerdictAt -LagHours 1
+
+        $v.Verdict | Should -Be 'UNKNOWN'
+        $v.Reason | Should -Match 'build-lagging: served a1b2c3d4 != origin/main b1b2c3d4 for 1h, inside the 4h window'
+
+        $r = Get-RsmHealthReport -Hosts @() -LogMetrics $script:metrics -HoursObserved 1 -BuildFreshness $v
+        # C est le cas qui ne doit JAMAIS poster un WARN flotte : le rebuild est en vol.
+        $r.Verdict | Should -Be 'OK'
+        @($r.Reasons).Count | Should -Be 0
+        $line = Format-RsmHealthLine -Report $r
+        $line | Should -Match ' build=UNKNOWN buildLag=1h verdict=OK'
+        $line | Should -Not -Match 'build-lagging'
+    }
+
+    It 'served sha illisible : UNKNOWN, raison explicite, verdict global OK' {
+        foreach ($bad in @($null, '', 'not-a-sha', $script:shaServed.Substring(0, 7))) {
+            $v = Get-BuildFreshnessVerdict -ServedSha $bad -GitlinkSha $script:shaLink -GitlinkSince $script:nowUtc.AddHours(-9) -Now $script:nowUtc
+            $v.Verdict | Should -Be 'UNKNOWN'
+            $v.Reason | Should -Match 'build-unknown: served sha unreadable'
+        }
+
+        $r = Get-RsmHealthReport -Hosts @() -LogMetrics $script:metrics -HoursObserved 1 `
+            -BuildFreshness (Get-BuildFreshnessVerdict -ServedSha '' -GitlinkSha $script:shaLink -Now $script:nowUtc)
+        $r.Verdict | Should -Be 'OK'
+        (Format-RsmHealthLine -Report $r) | Should -Match ' build=UNKNOWN verdict=OK'
+    }
+
+    It 'gitlink illisible : UNKNOWN' {
+        $v = Get-BuildFreshnessVerdict -ServedSha $script:shaServed -GitlinkSha '' -GitlinkSince $script:nowUtc.AddHours(-9) -Now $script:nowUtc
+        $v.Verdict | Should -Be 'UNKNOWN'
+        $v.Reason | Should -Match 'build-unknown: origin/main gitlink unreadable'
+    }
+
+    It 'sha differents mais atterrissage illisible : UNKNOWN (on ne mesure pas un retard sans horloge)' {
+        $v = Get-BuildFreshnessVerdict -ServedSha $script:shaServed -GitlinkSha $script:shaLink -GitlinkSince $null -Now $script:nowUtc
+        $v.Verdict | Should -Be 'UNKNOWN'
+        $v.Reason | Should -Match 'build-unknown: sha mismatch, landing time of the gitlink on origin/main unreadable'
+        $v.LagHours | Should -BeNullOrEmpty
+    }
+
+    It 'atterrissage dans le futur : UNKNOWN, jamais STALE (horloge douteuse)' {
+        $v = Get-VerdictAt -LagHours -2
+        $v.Verdict | Should -Be 'UNKNOWN'
+        $v.Reason | Should -Match 'build-unknown: sha mismatch, gitlink landing .* is after now'
+        $v.LagHours | Should -Be -2
+    }
+
+    It 'deux sha qui partagent leurs 8 premiers caracteres ne sont PAS frais (mutant prefixe)' {
+        $shortForm = $script:shaServed.Substring(0, 8)
+        $other = $shortForm + 'ffffffffffffffffffffffffffffffff'
+        $other | Should -Not -Be $script:shaServed
+
+        # Le mutant a tuer : comparer sur les 8 caracteres affiches par la raison.
+        $v = Get-VerdictAt -LagHours 9 -Link $other
+        $v.Verdict | Should -Be 'STALE'
+        # Et une forme courte de build-info ne devient jamais un sha par remplissage.
+        (Get-BuildFreshnessVerdict -ServedSha $shortForm -GitlinkSha $other -GitlinkSince $script:nowUtc.AddHours(-9) -Now $script:nowUtc).Verdict |
+            Should -Be 'UNKNOWN'
+    }
+
+    It 'compare des INSTANTS : un Now local et un atterrissage UTC ne melangent pas les zones' {
+        # UTC+1 : 13:00 locales = 12:00Z. Un mutant qui compare les valeurs brutes
+        # lirait un retard d une heure de plus que la realite.
+        $nowLocal = [datetime]::SpecifyKind([datetime]'2026-12-03 13:00:00', [datetimekind]::Local)
+        $sinceUtc = [datetime]::SpecifyKind([datetime]'2026-12-03 08:00:00', [datetimekind]::Utc)
+        $expectedLag = [math]::Round(([datetimeoffset]$nowLocal - [datetimeoffset]$sinceUtc).TotalHours, 2)
+
+        $v = Get-BuildFreshnessVerdict -ServedSha $script:shaServed -GitlinkSha $script:shaLink -GitlinkSince $sinceUtc -Now $nowLocal
+
+        $v.LagHours | Should -Be $expectedLag
+        $v.Verdict | Should -Be $(if ($expectedLag -gt 4) { 'STALE' } else { 'UNKNOWN' })
+    }
+
+    It 'la ligne sans mesure de build reste identique a avant (aucun segment build=)' {
+        $r = Get-RsmHealthReport -Hosts @() -LogMetrics $script:metrics -HoursObserved 1
+
+        $r.BuildVerdict | Should -BeNullOrEmpty
+        $line = Format-RsmHealthLine -Report $r
+        $line | Should -Not -Match 'build='
+        $line | Should -Match 'window=1\.0h verdict=OK'
+    }
+
+    It 'le bloc principal mesure le build et le passe a l agregateur (cablage)' {
+        # Idiome de la suite : ce qui ne s execute pas sous dot-sourcing se lit dans le
+        # code, commentaires retires. Sans ce temoin, retirer -BuildFreshness du bloc
+        # principal laisserait TOUTE la suite verte avec un instrument qui ne mesure plus.
+        $instrument = Get-Content (Join-Path $projectRoot 'scripts/diagnostic/measure-rsm-health.ps1') -Raw
+        $code = (@(($instrument -split "`n") | Where-Object { $_ -notmatch '^\s*#' }) -join "`n")
+
+        $code | Should -Match 'Get-RsmBuildFreshness -ServerPath \$RsmServerPath'
+        $code | Should -Match 'Get-RsmBuildFreshness [^\r\n]*-StaleHours \$BuildStaleHours'
+        $code | Should -Match '-BuildFreshness \(Get-RsmBuildFreshness'
+    }
+}
+
+Describe 'Get-RsmBuildFreshness -- lecture impure, jamais d exception' {
+
+    BeforeAll {
+        $script:shaImpure = 'c1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+    }
+
+    It 'un arbre sans build ni .git rend UNKNOWN sans jeter' {
+        $empty = Join-Path $TestDrive 'empty-server'
+        New-Item -ItemType Directory -Path $empty -Force | Out-Null
+
+        $v = Get-RsmBuildFreshness -ServerPath $empty -RepoRoot $empty
+
+        $v.Verdict | Should -Be 'UNKNOWN'
+        $v.ServedSha | Should -BeNullOrEmpty
+        $v.Reason | Should -Match 'build-unknown: served sha unreadable'
+    }
+
+    It 'lit le sha servi via build-current (layout par millesime)' {
+        $srv = Join-Path $TestDrive 'vintage-server'
+        $vintage = Join-Path $srv 'build-0123456789abcdef'
+        New-Item -ItemType Directory -Path $vintage -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $vintage 'build-info.json') -Value ('{{ "sha": "{0}" }}' -f $script:shaImpure) -Encoding ASCII
+        Set-Content -LiteralPath (Join-Path $srv 'build-current') -Value 'build-0123456789abcdef' -Encoding ASCII
+
+        $v = Get-RsmBuildFreshness -ServerPath $srv -RepoRoot $srv
+
+        $v.ServedSha | Should -Be $script:shaImpure
+        # Pas de .git ici : le gitlink est illisible, donc UNKNOWN, et rien n a jete.
+        $v.Verdict | Should -Be 'UNKNOWN'
+        $v.Reason | Should -Match 'build-unknown: origin/main gitlink unreadable'
+    }
+
+    It 'un build-current qui pointe sur un nom hors millesime ne devient pas un chemin' {
+        $srv = Join-Path $TestDrive 'stray-server'
+        New-Item -ItemType Directory -Path $srv -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $srv 'build-current') -Value '..\..\..\somewhere-else' -Encoding ASCII
+        # Repli legacy present : c est LUI qui doit etre lu, pas la valeur du marqueur.
+        $legacy = Join-Path $srv 'build'
+        New-Item -ItemType Directory -Path $legacy -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $legacy 'build-info.json') -Value ('{{ "sha": "{0}" }}' -f $script:shaImpure) -Encoding ASCII
+
+        $v = Get-RsmBuildFreshness -ServerPath $srv -RepoRoot $srv
+
+        $v.ServedSha | Should -Be $script:shaImpure
+    }
+
+    It 'un build-info.json casse rend UNKNOWN au lieu de casser la ligne [RSM-HEALTH]' {
+        $srv = Join-Path $TestDrive 'broken-json-server'
+        $legacy = Join-Path $srv 'build'
+        New-Item -ItemType Directory -Path $legacy -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $legacy 'build-info.json') -Value '{{ not json' -Encoding ASCII
+
+        { $script:brokenVerdict = Get-RsmBuildFreshness -ServerPath $srv -RepoRoot $srv } | Should -Not -Throw
+        $script:brokenVerdict.Verdict | Should -Be 'UNKNOWN'
+        $script:brokenVerdict.Reason | Should -Match 'build-unknown: served sha unreadable'
+    }
+}
