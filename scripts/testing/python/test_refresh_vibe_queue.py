@@ -243,7 +243,8 @@ class TestDensityScanNormalization(unittest.TestCase):
 
 class TestContracts(unittest.TestCase):
     def test_registry_has_all_active_contracts(self):
-        self.assertEqual(sorted(rvq.CONTRACTS), [13410, 15719, 16472, 17712])
+        self.assertEqual(sorted(rvq.CONTRACTS),
+                         [13410, 15719, 16472, 17636, 17712])
 
     def test_density_contract_carries_its_own_sizing_rule(self):
         """Moule findings inapplicable (dispatch ai-01 18/09) : 13410 definit
@@ -305,23 +306,196 @@ class TestContracts(unittest.TestCase):
         brouille la lecture (mesure 25/09 : grain #16472 parti sur
         `wt/vibe-g2-...`)."""
         self.assertTrue(rvq.CONTRACTS[13410]["branch_prefix"].startswith("wt/vibe-"))
-        for i in (15719, 16472):
+        for i in (15719, 16472, 17636):
             self.assertFalse(
                 rvq.CONTRACTS[i]["branch_prefix"].startswith("wt/vibe-"),
                 "contrat #%d : un prefixe wt/vibe- le gele en #13410" % i)
 
-    def test_default_issue_selection_serves_every_contract(self):
+    def test_default_issue_selection_serves_every_unfrozen_contract(self):
         """#13410 rouvert cote source le 07/10 (frozen_campaigns.py) : le
         drapeau `frozen` du feeder, pose le 25/09 sous le gel #17040, est
         retire le 19/10 — il privait le refresh de la densite 11 jours apres
-        la reouverture. Plus aucun contrat n'est gele : le defaut les sert
-        tous (mesure 25-26/09, garde d'origine : file reconstruite a 121
-        grains dont 120 de #13410 en une nuit — cette garde ne valait que
-        sous gel effectif)."""
+        la reouverture. Aucun des quatre contrats historiques n'est gele
+        (mesure 25-26/09, garde d'origine : file reconstruite a 121 grains
+        dont 120 de #13410 en une nuit — cette garde ne valait que sous gel
+        effectif). #17636, lui, arrive GELE (03/12) : voir
+        test_prose_contract_is_frozen_until_the_issue_is_arbitrated."""
         self.assertEqual(rvq.default_issues(), [13410, 15719, 16472, 17712])
         for issue, c in rvq.CONTRACTS.items():
+            if issue == 17636:
+                continue
             self.assertNotIn("frozen", c, "contrat #%d encore gele" % issue)
-        self.assertEqual(sorted(rvq.CONTRACTS), [13410, 15719, 16472, 17712])
+        self.assertEqual(sorted(rvq.CONTRACTS),
+                         [13410, 15719, 16472, 17636, 17712])
+
+
+class TestProseCountsContract(unittest.TestCase):
+    """#17636 : compteurs quantitatifs en prose (classe artifact). La source
+    de verite est la MESURE de l'organe (arbitrage ai-01 14/11), pas un grep
+    sur le body ; geste = supprimer la mesure, garder le predicat ; unite =
+    le FICHIER. Forme du rapport mesuree le 03/12 (2212 compteurs / 606
+    fichiers) : une ligne par fichier, bloc d'exemptions en dessous."""
+
+    REPORT = (
+        "[ADVISORY] 10 compteur(s) quantitatif(s) en prose, 4 fichier(s) :\n"
+        "\n"
+        "  MyIA.AI.Notebooks/CaseStudies/README.md  (5)  **6 notebooks, 6 fichiers\n"
+        "  MyIA.AI.Notebooks/GameTheory/Dynamics/Dynamics-02.ipynb  (1)  69 cellules\r\n"
+        "  MyIA.AI.Notebooks/GenAI/Audio/README.md  (1)  0 fichier\n"
+        "  MyIA.AI.Notebooks\\GenAI\\Image\\README.md  (3)  12 cellules\n"
+        "\n"
+        "Les donnees quantitatives sont tenues par le CI, pas par la prose "
+        "(issue #9377).\n"
+        "Supprimer la mesure, garder le predicat : `(140 lignes, 0 sorry)` -> "
+        "`(0 sorry)`.\n"
+        "\n"
+        "[ALLOWLIST] 1 exemption(s) motivee(s) de la classe artifact :\n"
+        "  MyIA.AI.Notebooks/SymbolicAI/Lean/GOL/conway_lean/README.md  (1)  Gosper Glider Gun\n"
+        "    pourquoi : 36 cellules = cellules VIVANTES du canon de Gosper\n"
+    )
+
+    def test_parse_reads_the_findings_block_only(self):
+        """Le bloc d'exemptions a la MEME forme de ligne que les findings :
+        lire au-dela du marqueur semerait un fichier deja exempte. Le chemin
+        en separateurs Windows est normalise ; le CRLF est tolere."""
+        found = rvq.parse_prose_counts(self.REPORT)
+        self.assertEqual(sorted(found), [
+            "MyIA.AI.Notebooks/CaseStudies/README.md",
+            "MyIA.AI.Notebooks/GameTheory/Dynamics/Dynamics-02.ipynb",
+            "MyIA.AI.Notebooks/GenAI/Audio/README.md",
+            "MyIA.AI.Notebooks/GenAI/Image/README.md",
+        ])
+
+    def test_parse_reports_one_finding_per_file_with_counter_count(self):
+        """`floor`/`max_files` du contrat s'entendent en FICHIERS : le nombre
+        de compteurs (5 pour CaseStudies) ne doit PAS gonfler le compte de
+        findings — il est porte par le resume, lu sur `(n)`."""
+        found = rvq.parse_prose_counts(self.REPORT)
+        self.assertEqual(found["MyIA.AI.Notebooks/CaseStudies/README.md"],
+                         ["5 compteur(s): **6 notebooks, 6 fichiers"])
+        self.assertEqual(found["MyIA.AI.Notebooks/GenAI/Image/README.md"],
+                         ["3 compteur(s): 12 cellules"])
+        self.assertEqual(rvq.n_findings(found), 4)
+
+    def test_parse_of_empty_report_is_empty(self):
+        self.assertEqual(rvq.parse_prose_counts(""), {})
+        self.assertEqual(rvq.parse_prose_counts(None), {})
+
+    def test_scan_runs_the_organ_and_leaves_notebooks_to_the_coursia_lane(self):
+        """La tranche `.ipynb` est tenue par po-2025:CoursIA (#17881) : le
+        scanner la soustrait et le DIT (un filtre muet est un angle mort)."""
+        seen = {}
+        orig_sh = rvq.sh
+
+        def fake_sh(cmd, cwd=None, check=True):
+            seen["cmd"], seen["cwd"] = cmd, cwd
+            return self.REPORT
+
+        rvq.sh = fake_sh
+        try:
+            with mock.patch.object(rvq.os.path, "isfile", return_value=True), \
+                    redirect_stdout(io.StringIO()) as out:
+                found = rvq.scan_prose_counts("D:/wt-scan")
+        finally:
+            rvq.sh = orig_sh
+        self.assertEqual(seen["cwd"], "D:/wt-scan")
+        self.assertEqual(seen["cmd"], [
+            sys.executable,
+            os.path.join("D:/wt-scan", "scripts", "notebook_tools",
+                         "check_prose_quantitative_claims.py"),
+            "--all", "--class", "artifact", "--root", "MyIA.AI.Notebooks"])
+        self.assertEqual(sorted(found), [
+            "MyIA.AI.Notebooks/CaseStudies/README.md",
+            "MyIA.AI.Notebooks/GenAI/Audio/README.md",
+            "MyIA.AI.Notebooks/GenAI/Image/README.md",
+        ])
+        self.assertIn("1 fichier(s) .ipynb laisses a la tranche carnets",
+                      out.getvalue())
+
+    def test_scan_aborts_when_the_organ_is_absent(self):
+        """Fail-closed : sans detecteur, aucune file — jamais une file vide
+        qui ressemblerait a un stock epuise."""
+        calls = []
+        orig_sh = rvq.sh
+        rvq.sh = lambda cmd, cwd=None, check=True: calls.append(cmd) or ""
+        try:
+            with mock.patch.object(rvq.os.path, "isfile", return_value=False):
+                with self.assertRaises(SystemExit) as ctx:
+                    rvq.scan_prose_counts("D:/wt-scan")
+        finally:
+            rvq.sh = orig_sh
+        self.assertIn("detecteur absent", str(ctx.exception))
+        self.assertEqual(calls, [])
+
+    def test_prose_contract_entry(self):
+        c = rvq.CONTRACTS[17636]
+        self.assertIs(c["scan"], rvq.scan_prose_counts)
+        self.assertIs(c["payload"], rvq.PAYLOAD_PROSE)
+        self.assertEqual(c["group"], 1)
+        self.assertEqual(c["floor"], 4)
+        self.assertEqual(c["max_files"], 8)
+        self.assertEqual(c["branch_prefix"], "wt/mistral-prose-")
+        for key in ("family_fn", "concluded_families"):
+            self.assertNotIn(key, c)
+
+    def test_prose_contract_is_frozen_until_the_issue_is_arbitrated(self):
+        """Le garde de claim rend #17636 BLOCKED (marqueur « unowned »,
+        fail-closed : `check_issue_claim.py 17636 --repo jsboige/CoursIA`
+        exit 1) et le perimetre (`.md` a Vibe vs carnets a la lane de l'arc
+        du 29/11, ID 7263776821) n'est pas arbitre. Servi par defaut, le
+        contrat semerait des grains sur une issue bloquee : il arrive donc
+        GELE — la capacite est livree, le ravitaillement attend l'arbitrage.
+        Un contrat nomme explicitement reste servi (mecanisme du gel #17040)."""
+        self.assertIs(rvq.CONTRACTS[17636]["frozen"], True)
+        self.assertNotIn(17636, rvq.default_issues())
+        for issue in (13410, 15719, 16472, 17712):
+            self.assertIn(issue, rvq.default_issues())
+
+    def test_payload_prose_carries_contract_essentials(self):
+        """Le run Vibe ne lit que le payload : la source de verite (la mesure,
+        pas le grep), le geste, l'interdit de total a la main et le NOOP
+        justifie comme reussite y sont, sinon ils n'existent pas."""
+        p = rvq.CONTRACTS[17636]["payload"]
+        for marker in ("#17636", "check_prose_quantitative_claims.py",
+                       "--all --class artifact --root MyIA.AI.Notebooks",
+                       "SUPPRIMER la mesure, GARDER le predicat",
+                       "Ne JAMAIS remettre un total a la main",
+                       "Quantite DU DOMAINE", "NOOP JUSTIFIE",
+                       "JAMAIS nbformat.write",
+                       "Aucune re-execution n'est due",
+                       "--diff origin/main...HEAD --strict",
+                       "INTERDIT", "CHECKPOINT-COMMIT"):
+            self.assertIn(marker, p, "payload 17636 sans %r" % marker)
+        self.assertLessEqual(len(p.encode("utf-8")), 4 * 1024)
+
+    def test_payload_prose_formats_without_key_error(self):
+        p = rvq.CONTRACTS[17636]["payload"]
+        text = p.format(gid="g1-prose", base="0" * 40,
+                        targets="- MyIA.AI.Notebooks/Probas/a.md",
+                        worktree="D:/wt/x", branch="wt/mistral-prose-g1")
+        self.assertIn("[WAKE-VIBE] g1-prose (prose-counts #17636", text)
+        self.assertIn("- MyIA.AI.Notebooks/Probas/a.md", text)
+
+    def test_plan_bins_count_files_not_counters(self):
+        """L'unite est le FICHIER : 10 fichiers de 40 compteurs font 2 grains
+        de 5 (floor 4 / max_files 8) ; 3 fichiers de 42 compteurs chacun
+        restent une poche sous plancher — en occurrences ils auraient passe
+        pour une fournee. Le levier `famine` seul les accepte."""
+        c = rvq.CONTRACTS[17636]
+        free = {"MyIA.AI.Notebooks/Probas/f%d.md" % i: ["%d compteur(s): x" % (40 - i)]
+                for i in range(10)}
+        free.update({"MyIA.AI.Notebooks/Sudoku/s%d.md" % i: ["42 compteur(s): x"]
+                     for i in range(3)})
+        with redirect_stdout(io.StringIO()):
+            bins = rvq.plan(free, c["group"], floor=c["floor"],
+                            max_files=c["max_files"])
+            famine = rvq.plan(free, c["group"], floor=c["floor"],
+                              max_files=c["max_files"], famine=True)
+        self.assertEqual(sorted(name for name, _ in bins),
+                         ["Probas-1", "Probas-2"])
+        self.assertEqual(sum(len(ch) for _, ch in bins), 10)
+        self.assertEqual(sorted(name for name, _ in famine),
+                         ["Probas-1", "Probas-2", rvq.FAMINE_BIN])
 
 
 class TestTellcContract(unittest.TestCase):

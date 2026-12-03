@@ -357,6 +357,58 @@ CHECKPOINT-COMMIT obligatoire, puis rapport : occurrences avant/apres par fichie
 Livraison (la lane, PAS le worker) : une PR par famille, un claim paths: par PR sur #17712, tag Grain:."""
 
 
+PAYLOAD_PROSE = """[WAKE-VIBE] {gid} (prose-counts #17636, fournee dimensionnee sur re-scan frais)
+baseSha: {base}
+targetPath:
+{targets}
+worktree: {worktree}
+branch: {branch}
+
+Mission : faire passer CHAQUE fichier de targetPath a 0 compteur quantitatif en
+prose (classe `artifact`), ou a un NOOP justifie.
+Commande de mesure -- la SEULE qui fait foi pour cette famille :
+  python scripts/notebook_tools/check_prose_quantitative_claims.py --all --class artifact --root MyIA.AI.Notebooks
+Le critere de sortie de la famille EST cette mesure, pas un grep sur le body :
+le grep litteral ne peut pas tomber a zero honnetement (arbitrage ai-01
+14/11, ID 6883579313 ; ruling 23/11, ID 7095384323).
+
+Geste : SUPPRIMER la mesure, GARDER le predicat.
+- `(140 lignes, 0 sorry)` -> `(0 sorry)`.
+- Ne JAMAIS remettre un total a la main : une PR de README dont la substance
+  est une mise a jour de totaux est refusee (revue durcie par #17633).
+- Quantite DU DOMAINE (grille, matrice, jeu de donnees : `9 lignes + 9
+  colonnes`) = KEEP : elle doit coller a la sortie.
+- Recit d'un evenement PASSE (`les 41 357 lignes du clone externe fige au
+  commit X`) = PREUVE : on le garde. L'organe voit la FORME, pas le temps du
+  recit (angle mort documente de l'organe).
+- Traductions robot (README de `translations/`) : la correction se fait dans
+  la SOURCE, la traduction est regeneree. Ne pas editer le derive.
+NOOP JUSTIFIE : fichier INCHANGE, occurrence citee (texte + ligne), motif en
+une ligne. C'est une REUSSITE, pas un echec de grain.
+
+Fichiers `.md` : edition de prose uniquement -- une ligne de compte supprimee au
+profit d'une description structurelle ou d'un renvoi au catalogue.
+Fichiers `.ipynb` : UNIQUEMENT la source markdown des cellules concernees.
+Cellules code, outputs, execution_count, metadata et IDs byte-identiques
+(aucune re-serialisation generale). LF-only, ecriture binaire
+json.dumps().encode('utf-8'), JAMAIS nbformat.write, aucun scrubbing d'output.
+Aucune re-execution n'est due (modification markdown seule) -- donc INTERDITE :
+ne touche a aucune cellule de code, ne re-execute rien.
+
+Verification OBLIGATOIRE avant le checkpoint :
+  python scripts/notebook_tools/check_prose_quantitative_claims.py --diff origin/main...HEAD --strict
+rc 0 attendu. Un rc 1 sur les lignes AJOUTEES est bloquant : la PR ne part
+pas. Le ratchet ne juge que les lignes ajoutees -- le stock ne rougit personne,
+seule une PR qui rouvre la veine rougit (mesure 27/11, ID 7228421348).
+Un vert trompeur (BLOCK_ADDED : bloc reecrit frais ou absent) doit etre CLASSE
+explicitement dans le rapport, pas seulement affiche.
+
+INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, toute commande GPU, tout fichier hors targetPath, toute ecriture dans D:/dev/CoursIA (le seul lieu d'ecriture est le worktree ci-dessus).
+N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule le budget) : Python io.open uniquement.
+
+CHECKPOINT-COMMIT obligatoire, puis rapport : mesure avant/apres par fichier (0 attendu), NOOP justifies (fichier + occurrence + motif), rc du garde `--strict`, git status, liste des fichiers touches."""
+
+
 def sh(cmd, cwd=None, check=True):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
@@ -523,6 +575,82 @@ def scan_tellc_citations(wt):
     return dict(found)
 
 
+#: Ligne de finding de l'organe prose-counts, format mesure 03/12 :
+#:   `  <chemin>  (<n>)  <apercu>` — deux espaces avant et apres `(<n>)`.
+#: UNE ligne par fichier : `<n>` est le nombre de compteurs du fichier et
+#: `<apercu>` le PREMIER seulement (verifie sur main 120aaf5d7a : somme des
+#: <n> = 535 = le total de l'en-tete, 208 chemins distincts, aucun doublon).
+PROSE_COUNT_LINE = re.compile(r"^  (\S.*?)  \((\d+)\)  (.*)$")
+
+#: Marqueur de FIN du bloc findings de l'organe : ce qui suit est le rapport
+#: d'exemptions (meme forme de ligne, `  <chemin>  (<n>)  <motif>`), qui n'est
+#: PAS du stock — lire au-dela semerait des fichiers deja exemptes.
+PROSE_COUNT_END = "Les donnees quantitatives"
+
+#: Carnets laisses hors du perimetre de CE scanner : la tranche `.ipynb` est
+#: tenue par po-2025:CoursIA (#17881, convention reprise par le contrat #17712)
+#: et le fil #17636 porte un claim actif de cette lane (29/11, ID 7263776821).
+#: Une occurrence de prose y est du meme geste, mais l'editer croiserait une
+#: tranche tenue par un autre siege : lever ce filtre est une decision de
+#: perimetre (arbitrage ai-01), pas un defaut de scanner.
+PROSE_COUNT_SKIP_SUFFIXES = (".ipynb",)
+
+
+def parse_prose_counts(text):
+    """{path: [resume]} depuis la sortie `--all` de l'organe prose-counts.
+
+    UNE entree par FICHIER (le plan compte `len(findings)`) : le resume porte
+    le nombre de compteurs du fichier — lu sur `<n>`, jamais sur le nombre de
+    lignes — et son premier apercu. Compter les occurrences comme findings
+    ferait dependre `floor` du nombre de compteurs par fichier (mesure 03/12 :
+    1 a 42 par fichier) — le plancher du contrat doit dire "autant de FICHIERS
+    dans une PR", pas "autant d'occurrences".
+    """
+    counts, apercu = {}, {}
+    for line in (text or "").splitlines():
+        if line.startswith(PROSE_COUNT_END):
+            break
+        m = PROSE_COUNT_LINE.match(line.rstrip("\r"))
+        if not m:
+            continue
+        path = m.group(1).replace("\\", "/")
+        counts[path] = counts.get(path, 0) + int(m.group(2))
+        apercu.setdefault(path, m.group(3).strip())
+    return {p: ["%d compteur(s): %s" % (counts[p], apercu[p])] for p in counts}
+
+
+def scan_prose_counts(wt):
+    """{path: [resume]} pour le contrat #17636 (compteurs quantitatifs en prose).
+
+    L'organe `check_prose_quantitative_claims.py` est la source de verite de la
+    famille : son critere de sortie EST sa mesure (arbitrage ai-01 14/11,
+    ID 6883579313) — pas le grep du body, qui ne peut pas tomber a zero tel
+    qu'il est ecrit (ruling 23/11, ID 7095384323). Il n'examine QUE la prose
+    markdown (une cellule code qui compte et affiche est la bonne facon de
+    porter un chiffre) : les findings sont donc markdown-only par construction,
+    et le geste n'impose aucune re-execution de carnet.
+
+    STOCK MESURE (main 120aaf5d7a, 03/12) : 535 compteurs / 208 fichiers, dont
+    123 carnets `.ipynb` (tranche tenue par po-2025:CoursIA) et 85 `.md` — le
+    plan des `.md` donne 14 grains (floor 4 / max_files 8), tous les 85
+    fichiers couverts. Un stock de 2 212 / 606 circule sur une base plus
+    ancienne (mesure 23/11) : ne pas le citer comme etat courant.
+    """
+    script = os.path.join(wt, "scripts", "notebook_tools",
+                          "check_prose_quantitative_claims.py")
+    if not os.path.isfile(script):
+        raise SystemExit("detecteur absent: %s" % script)
+    text = sh([sys.executable, script, "--all", "--class", "artifact",
+               "--root", "MyIA.AI.Notebooks"], cwd=wt)
+    found = parse_prose_counts(text)
+    skipped = sum(1 for p in found if p.endswith(PROSE_COUNT_SKIP_SUFFIXES))
+    if skipped:
+        print("#17636: %d fichier(s) .ipynb laisses a la tranche carnets "
+              "(po-2025:CoursIA, #17881)" % skipped)
+    return {p: f for p, f in found.items()
+            if not p.endswith(PROSE_COUNT_SKIP_SUFFIXES)}
+
+
 # Un contrat = un detecteur, son payload de mission et son axe de regroupement
 # (index du segment de chemin qui definit le domaine/famille d'une fournee).
 # 15719 : md-table, domaine = parts[1] (GenAI, QuantConnect...) ;
@@ -597,6 +725,28 @@ CONTRACTS = {
             "concluded_families": {"qc", "tests", "notebook_tools",
                                    "notebooks-support"},
             "branch_prefix": "wt/mistral-tellc-"},
+    # 17636 : compteurs quantitatifs en prose. L'UNITE est le FICHIER — le
+    # scanner rend UNE entree par fichier (le resume porte le nombre de
+    # compteurs et le premier apercu) : `floor` et `max_files` s'entendent
+    # donc en FICHIERS, pas en occurrences (compter les occurrences ferait
+    # dependre le plancher du nombre de compteurs par fichier : 1 a 42 sur la
+    # mesure 03/12). `group` = parts[1] = le domaine (MyIA.AI.Notebooks/<Domaine>).
+    # La tranche `.ipynb` est laissee a po-2025:CoursIA (#17881) : le scanner
+    # la filtre ; le payload porte deja les regles d'edition markdown des
+    # carnets — lever le filtre ne demande aucun changement de payload.
+    #
+    # GEL (03/12) — deux verrous, LEVEE par decision, pas par une ligne de
+    # code : (1) le garde de claim rend #17636 BLOCKED (marqueur de claim
+    # « unowned », fail-closed — `check_issue_claim.py 17636 --repo
+    # jsboige/CoursIA`, exit 1) ; (2) le perimetre (tranche `.md` a Vibe vs
+    # carnets a la lane qui tient l'arc du 29/11, ID 7263776821) n'est pas
+    # arbitre. Un contrat servi par defaut semerait des grains sur une issue
+    # bloquee : le gel est donc la position honnete — la CAPACITE est livree,
+    # le RAVITAILLEMENT attend l'arbitrage. Lever = retire `frozen` apres
+    # arbitrage perimetre + reparation du marqueur, dans une PR dediee.
+    17636: {"scan": scan_prose_counts, "payload": PAYLOAD_PROSE, "group": 1,
+            "floor": 4, "max_files": 8, "frozen": True,
+            "branch_prefix": "wt/mistral-prose-"},
 }
 
 
@@ -608,8 +758,11 @@ def default_issues():
     (vibe-feeder.ps1, Invoke-QueueRefresh) des qu'elle est vide — mesure
     25-26/09 : file reconstruite a 121 grains dont 120 de #13410, dispatches
     g4-g7 en une nuit). La campagne a rouvert cote source le 07/10
-    (frozen_campaigns.py) mais le drapeau n'a pas suivi ; retire le 19/10 —
-    aucun contrat n'est gele aujourd'hui.
+    (frozen_campaigns.py) mais le drapeau n'a pas suivi ; retire le 19/10.
+    03/12 : #17636 (prose-counts) est gele a son arrivee — l'issue est
+    BLOCKED au garde de claim et son perimetre n'est pas arbitre : un
+    contrat servi par defaut y semerait des grains. Gel = capacite livree,
+    ravitaillement en attente d'arbitrage (lever : PR dediee).
     """
     return sorted(i for i, c in CONTRACTS.items() if not c.get("frozen"))
 
