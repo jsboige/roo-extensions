@@ -1570,6 +1570,108 @@ class KeepableWorktreeProbe(unittest.TestCase):
         self.assertEqual(dropped, ["g1-x"])
 
 
+# Spec reelle (CRLF du checkout Windows, imbrication `measures[].sides.<lang>`).
+PINNED_SPEC = (
+    '- name: "Metajeux-05 Temoins Impossibilite"\r\n'
+    '  family: "GameTheory (Metajeux)"\r\n'
+    '  python: MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-Python.ipynb\r\n'
+    '  csharp: MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-CSharp.ipynb\r\n'
+    '  rust: MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-Rust.ipynb\r\n'
+    '  measures:\r\n'
+    '    - id: permutaedre_ordres_stricts\r\n'
+    '      sides:\r\n'
+    '        python:\r\n'
+    '          cell: 2\r\n'
+    '        rust:\r\n'
+    '          cell: 2\r\n'
+)
+PINNED = {'MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-%s.ipynb' % side
+          for side in ('Python', 'CSharp', 'Rust')}
+PINNED_PY = 'MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-Python.ipynb'
+
+
+class TestUnderivableTargets(unittest.TestCase):
+    """Cibles qu'AUCUN grain ne peut livrer : carnet epingle par une spec
+    rust_conformance (un insert de cellule decale les indices epingles) et
+    traduction `_en` derivee (garde #10332). Mesure 03/12 : g42/g44 Metajeux-05
+    (31 -> 41 cellules) et g30 Complexity-03f (24 -> 26) ont chacun consomme un
+    run Vibe pour zero PR possible — le relais refuse (`pinned_spec`)."""
+
+    @staticmethod
+    def _registry(root, files):
+        d = os.path.join(root, 'scripts', 'notebook_tools', 'rust_conformance.d')
+        os.makedirs(d)
+        for name, text in files.items():
+            with io.open(os.path.join(d, name), 'w', encoding='utf-8', newline='') as fh:
+                fh.write(text)
+
+    def test_registry_yields_the_three_twins_not_the_measure_sides(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._registry(root, {'metajeux-05.yaml': PINNED_SPEC, 'notes.md': 'hors registre'})
+            self.assertEqual(rvq.pinned_notebooks(root), PINNED)
+
+    def test_missing_registry_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(ValueError):
+                rvq.pinned_notebooks(root)
+
+    def test_registry_without_a_pinned_notebook_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._registry(root, {'empty.yaml': '- name: "sans jumeaux"\n  measures: []\n'})
+            with self.assertRaises(ValueError):
+                rvq.pinned_notebooks(root)
+
+    def test_density_contract_drops_pinned_and_derived_keeps_the_rest(self):
+        free = {'pinned.ipynb': ['x'], 'MyIA_en.ipynb': ['x'], 'free.ipynb': ['x']}
+        self.assertEqual(rvq.subtract_underivable(free, {'cell_inserts': True}, {'pinned.ipynb'}),
+                         {'free.ipynb': ['x']})
+        # l'entree n'est pas mutee
+        self.assertEqual(len(free), 3)
+
+    def test_in_place_contract_keeps_pinned_and_drops_derived(self):
+        free = {'pinned.ipynb': ['x'], 'MyIA_en.ipynb': ['x']}
+        self.assertEqual(rvq.subtract_underivable(free, {}, {'pinned.ipynb'}),
+                         {'pinned.ipynb': ['x']})
+
+    def test_only_the_density_contract_inserts_cells(self):
+        self.assertEqual([i for i, c in rvq.CONTRACTS.items() if c.get('cell_inserts')], [13410])
+
+    def test_main_subtracts_before_planning(self):
+        derived = 'MyIA.AI.Notebooks/GenAI/CaseStudies/Recipe-Maker/receipe_maker_en.ipynb'
+        free = 'MyIA.AI.Notebooks/GenAI/CaseStudies/Recipe-Maker/receipe_maker.ipynb'
+        contract = {'scan': lambda _: {PINNED_PY: ['x'], derived: ['x'], free: ['x']},
+                    'branch_prefix': 'wt/vibe-', 'cell_inserts': True,
+                    'payload': 'targetPath:\n{targets}\nworktree: {worktree}\nbranch: {branch}\n'}
+        planned = []
+
+        def planning(free_, *_args, **_kwargs):
+            planned.append(set(free_))
+            return []
+
+        with tempfile.TemporaryDirectory() as payload_dir, \
+                tempfile.TemporaryDirectory() as queue_dir, \
+                tempfile.TemporaryDirectory() as scan_wt:
+            queue = os.path.join(queue_dir, 'feeder-queue.json')
+            with io.open(queue, 'w', encoding='utf-8') as fh:
+                fh.write('{"grains": []}')
+            self._registry(scan_wt, {'metajeux-05.yaml': PINNED_SPEC})
+            with mock.patch.object(sys, 'argv', ['refresh-vibe-queue', '--queue', queue,
+                                                '--issue', '1', '--dry-run',
+                                                '--wt-root', os.path.join(queue_dir, 'wt')]), \
+                 mock.patch.object(rvq, 'CONTRACTS', {1: contract}), \
+                 mock.patch.object(rvq.tempfile, 'gettempdir', return_value=payload_dir), \
+                 mock.patch.object(rvq, 'fresh_base', return_value='base'), \
+                 mock.patch.object(rvq, 'ensure_scan_wt', return_value=scan_wt), \
+                 mock.patch.object(rvq, 'open_prs', return_value=({}, set())), \
+                 mock.patch.object(rvq, 'issue_claims', return_value=set()), \
+                 mock.patch.object(rvq, 'merged_branches', return_value=set()), \
+                 mock.patch.object(rvq, 'plan', side_effect=planning), \
+                 redirect_stdout(io.StringIO()) as out:
+                rvq.main()
+        self.assertEqual(planned, [{free}])
+        self.assertIn('cibles non livrables soustraites: 2 fichier(s)', out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
 
