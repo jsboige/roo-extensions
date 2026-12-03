@@ -49,6 +49,10 @@
 #   2026-12-01, #5039 couche dépôt, merge de base : plafond des règles 40431 -> 40448.
 #     Justification (précédent update-branch 04/11) : base fusionnée, pas base de coupe —
 #     rx#5031 a ajouté la ligne « How to apply » de plans-progress-usage (+17 o) après la coupe.
+#   2026-12-03, #5039 couche dépôt, second passage : plafond des règles ABAISSÉ 40448 -> 39707
+#     octets normalisés (agent-claim-discipline 3962 -> 3500 c, intercom-protocol 2790 -> 2237 c :
+#     récits, mesures datées, justifications et entêtes de version déportés verbatim en
+#     `docs/harness/reference/*-detailed.md`). Aucune règle dure retirée ; 20 fichiers inchangés.
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -88,11 +92,11 @@ Describe "Rules footprint budget (#2368)" {
         $total | Should -BeLessOrEqual 16745
     }
 
-    It "rules dir <= 40448 octets normalises (#5039 couche dépôt)" {
+    It "rules dir <= 39707 octets normalises (#5039 couche dépôt)" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 40448
+        $total | Should -BeLessOrEqual 39707
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {
