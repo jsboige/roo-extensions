@@ -72,6 +72,15 @@
             "command": "node \"<<repo>>/scripts/hooks/guard-agent-isolation.js\""
           }
         ]
+      },
+      {
+        "matcher": "Read|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<<repo>>/scripts/hooks/guard-credential-read.js\""
+          }
+        ]
       }
     ],
     "Stop": [

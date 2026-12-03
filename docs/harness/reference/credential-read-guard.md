@@ -1,0 +1,136 @@
+# Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
+
+**Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (99 assertions, exécutées en CI — job static, `node` pur)
+**Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
+
+---
+
+## Ce que ça protège
+
+Trois affichages bruts de fichiers de clés en deux jours (deux sur `myia-po-2024`, un sur
+`myia-po-2025`), rapportés par `po-2025:claudish`. Un affichage brut n'est pas un incident d'une
+ligne : à partir du tour d'outil, **chaque requête suivante porte la valeur** au fournisseur, et
+elle entre dans les captures du hub. Les remèdes qui comptaient sur la mémoire de chaque session
+ont échoué deux fois sur le même siège en neuf heures.
+
+La garde convertit l'affichage en **refus immédiat et actionnable** : exit 2, motif, et la commande
+de projection qui rend les **noms** des clés sans aucune valeur.
+
+## Périmètre — les six fichiers du corps d'issue, rien d'autre
+
+| Cible | Reconnue par |
+| --- | --- |
+| `<...>/.claude/settings.json` | nom + dossier parent `.claude` |
+| `~/.claude.json` | nom seul |
+| `<...>/.claudish/config.json` | nom + dossier parent `.claudish` |
+| `.env`, `.env.*` | nom seul |
+| `credentials.json` | nom seul |
+
+La casse n'importe pas ; le préfixe du chemin non plus (`~`, `$HOME`, `$env:USERPROFILE`,
+`/c/Users/...`, `C:\Users\...`). Le canon de déploiement `.claude/configs/settings.template.json`
+**n'est pas** une cible (ni `settings.template.json`, ni le parent `.claude`), pas plus que
+`.vscode/settings.json` ou `package.json`.
+
+**Outils couverts :** `Read` (le chemin), `Bash` et `PowerShell` (un verbe d'affichage dont la cible
+est un opérande de son segment).
+
+**Verbes :** `cat`, `type`, `Get-Content`, `gc`, `sls`, `Select-String`, `strings` — la liste de
+l'issue — **plus `head`, `tail`, `less`, `more`, `nl`** (ajout de cette lane : ces verbes impriment
+un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot). Sont reconnus : le
+préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les affectations `VAR=valeur`,
+`env VAR=…`, `cmd /c type …`, `powershell -Command …`.
+
+## Ce qui passe (contre-épreuve structurante)
+
+Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
+
+- `Test-Path`, `Get-Item`, `stat`, `ls`, `wc` sur une cible : **pas un affichage brut**, ça passe.
+- La cible **dans un autre segment** que celui du verbe : `Test-Path ~/.claude/settings.json; cat package.json`
+  passe, `grep -c KEY .env | tail -1` passe (la cible est l'opérande de `grep`, pas de `tail`).
+- `git gc --prune=now` n'est pas le verbe `gc`.
+- `echo 'ne pas faire : cat .env'` : la cible est dans une chaîne d'un autre verbe.
+- Une **sauvegarde** (`settings.json.bak-*`, `.env~`, `.claude.json.backup`) n'est pas l'une des six
+  cibles : ça passe, compté `UNPARSED` (limite connue, voir plus bas).
+- `CREDENTIAL_READ_GUARD=0` : rollback, la garde est inactive.
+
+## Le motif ne recopie jamais le chemin tapé
+
+Un nom de fichier peut lui-même porter une valeur : `.env.<JETON>` est une cible légitime
+(`.env.*`), et le suffixe est alors le secret. Le motif de refus et le journal n'impriment donc que
+le **type public** du fichier (`.env`, `.env.*`, `.claude.json`, `.claude/settings.json`,
+`.claudish/config.json`, `credentials.json`, `joker`), jamais le nom réel, jamais le dossier.
+
+La commande proposée est :
+
+```text
+node "<repo>/scripts/hooks/guard-credential-read.js" --project "<chemin du fichier>"
+```
+
+Le chemin est à compléter par l'agent, qui l'a déjà sous les yeux. `~` est compris par le script
+lui-même, hors shell, en bash comme en PowerShell.
+
+## La projection : des noms, jamais une valeur
+
+Le même script s'exécute hors hook : `--project <fichier>`. Contrat de sortie, hostile par défaut :
+
+| Contenu | Sortie |
+| --- | --- |
+| JSON valide | chemins de clés (`env.API_KEY`, `mcpServers.<nom>.env.TOKEN`) ; un tableau rend un compte ; le sous-arbre racine `projects` de `~/.claude.json` rend un compte (ses clés sont des chemins) |
+| JSON non parsable | **exit 1, rien sur stdout** — pas de repli par expression régulière (une regex sur du texte brut capture un fragment de valeur : un commentaire `// "X":` ou une quote échappée) |
+| Fichier `CLE=...` | noms de variables identifiants seulement (`export` toléré) ; un bloc multi-lignes (guillemet non fermé) est sauté |
+| Nom libre, forme de jeton, >64 caractères, `=` dans le nom | compté « non imprimable », **jamais affiché** |
+| Octet NUL, fichier >16 Mo (`CREDENTIAL_READ_PROJECT_MAX_BYTES`), absent | exit 1, message sans contenu |
+
+Dernier filet : toute ligne de sortie qui porterait une forme de jeton (`sk-…`, `gh[pousr]_…`,
+`github_pat_…`, `xox…`, `AKIA…`, `eyJ…`, hex ou base64 ≥24 car.) est retirée avant impression.
+Le compte final (`# N nom(s), M non imprimable(s), aucune valeur affichee`) est imprimé à chaque
+fois ; la borne `PROJECTION_LINES` (400) est signalée quand elle tronque.
+
+## Fail-open et journal
+
+- **Fail-open** : payload illisible, outil hors périmètre, `tool_input` absent, erreur interne →
+  exit 0. Un hook cassé ne coupe jamais l'outil.
+- **Doute de parse** : commande laissée passer, comptée `UNPARSED` (une ligne, sans le texte de la
+  commande).
+- **Journal** : `~/.claude/credential-read-guard.jsonl` (`CREDENTIAL_READ_LOG` pour le déplacer),
+  une ligne par refus (`event`, `tool`, `file` = type public, `seat`, `ts`), rotation `.1` à 5 Mo.
+  Un journal muet ne change jamais le verdict.
+
+## Câblage
+
+```text
+.claude/configs/settings.template.json   (canon ; ENSURE-add only, #4258)
+  hooks.PreToolUse :
+    matcher : "Read|Bash|PowerShell"
+    command : node "<<repo>>/scripts/hooks/guard-credential-read.js"
+```
+
+Déploiement par siège : `Deploy-GlobalConfig.ps1` (dédoublonne par signature de commande ; le filtre
+nominatif de `deploy-global-config.Tests.ps1` porte le nom du hook). **Une entrée par siège.**
+Le déploiement sur un siège et son redémarrage restent la décision du propriétaire : une PR ne
+déploie rien.
+
+## Limites connues (à ne pas découvrir sur un incident)
+
+- **Sauvegardes hors périmètre** : `settings.json.bak-20261019` porte les mêmes valeurs et passe.
+  C'est une décision de première passe (six noms exacts) ; le compteur `UNPARSED` sert à mesurer
+  combien de fois ça arrive avant d'étendre.
+- **`Grep` dédié et `grep <cible>`** : non couverts (le motif de recherche, pas un affichage brut de
+  fichier) — chemin de fuite réel, consigné mesuré, pas masqué.
+- **Variables non résolues** : `F=~/.env; cat $F` passe (la garde ne résout pas les variables).
+- **Scripts et encodages** : un `.ps1` qui lit le fichier, `base64`, UTF-16, `python -c` : hors
+  périmètre.
+- **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type
+  credentials.json` sous bash (builtin inoffensif), forme éclatée `cat .claude/README.md
+  settings.json` (jeton d'ancre + jeton nu).
+- **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège
+  câblé. À mesurer au déploiement, non mesurée à la livraison.
+
+## Mesure à 7 jours (critère d'acceptation 5)
+
+Comparer les compteurs du journal (`DENY` par `file`, `UNPARSED`) entre sièges câblés : c'est ce qui
+dit si la garde a intercepté de vrais affichages et si les sauvegardes doivent entrer au périmètre.
+La vérification sur un **vrai** fichier de clés se fait au déploiement par le propriétaire du siège,
+**sortie dirigée vers un compteur** (`--project <fichier> | Measure-Object -Line`, jamais affichée) —
+les tests de cette PR ne lisent que des fixtures synthétiques.
