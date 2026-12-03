@@ -1,7 +1,6 @@
 # Regles Communication Dashboard (Claude Code)
 
-**Version:** 3.6.0 (blocages de statut datés + déclassement à la réfutation, #4082)
-**MAJ:** 2026-10-20
+**Version:** 3.7.0 (#5039 second passage — justifications déportées en fin de doc détaillée)
 
 ---
 
@@ -20,14 +19,14 @@ roosync_dashboard(action: "read", type: "workspace")
 
 Tags : `INFO`, `TASK`, `DONE`, `WARN`, `ERROR`, `ASK`, `REPLY`, `ACK`, `PROPOSAL`
 
-Auto-condensation preemptive a 92% (~46 KB) — l'action `condense` est retiree du schema, aucune intervention manuelle necessaire.
+Auto-condensation à 92 % ; l'action `condense` a été retirée du schéma.
 
 ### Lecture complete OBLIGATOIRE (#2306)
 
-**NE JAMAIS lire uniquement `section: "status"`.** La section status est un snapshot statique qui peut etre perime.
+**NE JAMAIS lire uniquement `section: "status"`.**
 
 - **OBLIGATOIRE** : `roosync_dashboard(action: "read", type: "workspace", section: "all")` ou au minimum `section: "intercom", intercomLimit: 20`
-- Le status est une boussole, pas une verite absolue. Les decisions se prennent sur les messages intercom recents.
+- Le status est une boussole, pas une verite absolue : les decisions se prennent sur les messages intercom recents.
 
 ### Statuts : les blocages se datent, la refutation declasse (#4082)
 
@@ -37,11 +36,11 @@ Auto-condensation preemptive a 92% (~46 KB) — l'action `condense` est retiree 
 
 ### Un `append` qui expire n'est PAS un message perdu -- relire, jamais retenter
 
-1. **Ne jamais retenter a l'aveugle** -- le retry **duplique** sur un canal que sept machines lisent.
+1. **Ne jamais retenter a l'aveugle** -- le retry **duplique** sur un canal partage.
 2. **Relire** (`action: "read"`, `section: "intercom"`) : **seule la relecture tranche.**
 3. Re-poster **seulement** si la relecture ne trouve pas le message ; ne rapporter une panne que dans ce cas.
 
-Au-delà de 92 %, la passe de condensation tourne **détachée** depuis #4527 : l'appel répond dès que le message est persisté (**marge, pas un bug**) — mesures : [intercom-append-timeout.md](../../docs/harness/reference/intercom-append-timeout.md)
+Au-delà de 92 %, la passe de condensation tourne **détachée** : l'appel répond dès que le message est persisté (**marge, pas un bug**).
 
 ## Priorite
 

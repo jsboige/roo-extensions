@@ -146,3 +146,18 @@ La section ci-dessus verifie l'etat du monde **avant de commencer**. Rien ne le 
 - Trieur : verifier PR est MERGED (pas OPEN)
 - Meta-analyste : "reussites rapportees" = donnees brutes a qualifier
 
+---
+
+> Passages retirés de `.claude/rules/agent-claim-discipline.md` le 2026-12-03 (#5039, second passage), conservés ici verbatim. La règle en vigueur est le fichier de règle ; ce qui suit est l'historique de version, les renvois et les justifications.
+
+**En-tête d'origine** : `**Version:** 3.0.0 (lot 2 campagne #2368 — déduplication : identité/dépôt déjà relocalisés verbatim en claudish#445, la règle ne porte plus que les lignes dures ; 2.4.0 #4221)` · `**Issues :** #1605, #1666 Phase A2, #1798, #3407 (pré-claim deux dépôts), #3676 (locus issue), #4114 (identité lane), #4221 (worktree) — mesure word-boundary T#80 05/09`.
+
+Annotations retirées telles quelles :
+
+- `## Pre-Claim Discipline (anti-overlap, ajoutee v1.3.0 post collision #1786)` — le numéro d'issue reste dans le titre (`(#1786)`), seule l'annotation de genèse sort.
+- `2. **Verifier et poser le verrou SUR L'ISSUE** (locus canon depuis v2.0, ADR 017) :` — la référence `ADR 017` reste dans la règle (une assertion de test l'épingle : `scripts/testing/unit/issue-claim-locus.Tests.ps1`).
+- « Identité, péremption et résolution de dépôt : appliquées par le garde en mode fermé (`LEGACY_CLAIM`, `AMBIGUOUS` exit 3, dépôt injoignable exit 2). » — les modes et codes restent documentés ici et dans la règle via le renvoi.
+- « … un seul locus fait foi (incident CoursIA #10169). »
+- « … **La lecture au depart n'est pas une lecture a la livraison** (incident fondateur #1025/#1026 : doc détaillée). » — la phrase dure reste dans la règle ; seul le renvoi d'incident sort, et le récit complet est déjà ci-dessus (§ « Incident fondateur Pre-Delivery »).
+- « … meme traitement (3 collisions en 24 h). » — la mesure est déjà ci-dessus (§ « Worktrees trouvés sur disque (#4221) »).
+
