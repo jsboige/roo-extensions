@@ -20,7 +20,7 @@ workspace does not exist on this seat is reported ``skipped``.
 
 This is not a load test: each case makes one call, and the cases run one after the
 other. Exit codes: 0 every case that ran passed; 1 a case failed; 2 instrument failure
-(child would not start or initialize, or invalid cases file).
+(child would not start or initialize, invalid cases file, or no case ran).
 """
 
 from __future__ import annotations
@@ -79,7 +79,9 @@ def score(case: dict, elapsed_ms: int, payload: dict | None) -> dict:
     results = payload.get("results") if received and status == "success" else None
     paths = [norm(r.get("file_path", "")) for r in (results or []) if isinstance(r, dict)]
     expected = case.get("expected")
-    relevant = (norm(expected) in paths[:TOP_N]) if expected else None
+    # Relevance is judged on a successful answer only: a classified deadline or an error
+    # carries no results, and "not in the top 5" would then mislabel the axis.
+    relevant = (norm(expected) in paths[:TOP_N]) if expected and status == "success" else None
     timely = elapsed_ms <= case["budget_ms"]
     return {
         "id": case["id"],
@@ -129,10 +131,14 @@ def call(child, mod, case: dict) -> tuple[int, dict | None, str | None]:
 def start_child(mod, rsm_dir: Path):
     entry, cwd = mod.resolve_child(rsm_dir)
     child = mod.McpChild(entry, cwd)
-    child.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                             "clientInfo": {"name": "probe-codebase-search", "version": "1"}},
-              mod.INIT_TIMEOUT_S)
-    child.notify("notifications/initialized", {})
+    try:
+        child.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                 "clientInfo": {"name": "probe-codebase-search", "version": "1"}},
+                  mod.INIT_TIMEOUT_S)
+        child.notify("notifications/initialized", {})
+    except BaseException:
+        child.close()  # main() never receives this child: close it here or it outlives the probe
+        raise
     return child
 
 
@@ -155,7 +161,7 @@ def main(argv=None) -> int:
     mod = load_client()
     # Absolute: the child runs with cwd=rsm_dir, so a relative entry would be resolved twice.
     rsm_dir = (args.rsm_dir or mod.DEFAULT_RSM_DIR).resolve()
-    child, failed = None, False
+    child, failed, ran = None, False, 0
     try:
         for case in cases:
             if not Path(case["workspace"]).is_dir():
@@ -174,11 +180,15 @@ def main(argv=None) -> int:
                 row["transport_error"] = terr
                 child.close()  # a timed-out child may still be busy: never reuse it
                 child = None
+            ran += 1
             failed |= not row["pass"]
             print(json.dumps(row, ensure_ascii=False))
     finally:
         if child is not None:
             child.close()
+    if ran == 0:  # nothing measured (unknown --only id, or every workspace absent): never a 0
+        print(json.dumps({"instrument": "fail", "error": "NoCaseRan", "detail": "no case ran on this seat"}))
+        return 2
     return 1 if failed else 0
 
 

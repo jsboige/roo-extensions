@@ -27,7 +27,7 @@ Blind spots common to all of them:
 The probe starts a fresh roo-state-manager child over stdio, from the same entry as a session host. It reuses `McpChild` from the known-answer probe. Then it sends `initialize`, and one `tools/call codebase_search` per case. Each case is scored on three separate axes:
 
 - **transport**: a JSON-RPC answer came back before the client timeout (90 s, above the 50 s server deadline);
-- **relevance**: the expected repo-relative path is in the top 5. This applies only to known-answer cases; for the others, relevance is `null` (not judged);
+- **relevance**: the expected repo-relative path is in the top 5. This applies only to known-answer cases that got a successful answer; otherwise relevance is `null` (not judged);
 - **latency**: the wall time stayed within the case budget.
 
 A classified deadline answer (`qdrant_backend_slow` plus the phase) counts as transport OK and latency failed, and it never produces a relevance verdict. Every row also carries the resolution facts: collection, how it was resolved, writer status, liveness, unprobed candidates and served build. With them, a slow backend can be told apart from a stale or wrong collection. Snippets are never printed.
@@ -38,13 +38,13 @@ python scripts/diagnostic/probe-codebase-search.py --only known-answer-roo-exten
 python scripts/diagnostic/probe-codebase-search.py --workspace-for real-workspace-coursia=D:/dev/CoursIA
 ```
 
-Exit codes: `0` every case that ran passed; `1` a case failed; `2` instrument failure (the child would not start or initialize, or the cases file is invalid). A case whose workspace does not exist on the seat is reported `skipped`.
+Exit codes: `0` every case that ran passed; `1` a case failed; `2` instrument failure (the child would not start or initialize, the cases file is invalid, or no case ran: an unknown `--only` id, or every workspace absent). A case whose workspace does not exist on the seat is reported `skipped`.
 
 ## Thresholds and why
 
 | Case | Budget | Why |
 |---|---|---|
-| known answer, roo-extensions | **20 s** | Measured on ai-01: 4.0 s warm (03/12), 11.9 s on the first call of a fresh child (04/12). 20 s covers the cold start and stays well below the 50 s server deadline, so a deadline answer always fails the case. |
+| known answer, roo-extensions | **20 s** | Measured on ai-01: 4.0 s warm (03/12), 11.9 s on the first call of a fresh child (04/12). 20 s covers the cold start and stays well below the 50 s server deadline, so a deadline answer always fails the case. **Per seat:** an independent review measured 39.8 s on the first call on web1 (04/12, right answer, healthy collection), so there the case fails on latency alone. Give such a seat its own budget with a copy of the cases file (`--cases`). |
 | real workspace (CoursIA) | **50 s** | The server deadline (`CODEBASE_SEARCH_DEADLINE_MS`, default 50 000). The user-visible failure is a call cut at the deadline: anything that answers before it is within service. |
 | relevance | **top 5** | Same criterion as the known-answer probe of `roosync_search` (`MAX_RESULTS = 5`). |
 

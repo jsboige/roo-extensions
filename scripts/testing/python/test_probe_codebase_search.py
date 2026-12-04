@@ -1,8 +1,11 @@
 """Offline tests of the codebase_search probe scoring (no service is contacted)."""
 
 import importlib.util
+import contextlib
+import io
 import json
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -44,6 +47,13 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(row["diagnostic"]["phase"], "content_match_fallback")
         self.assertFalse(row["pass"])
 
+    def test_known_answer_deadline_gives_no_relevance_verdict(self):
+        payload = {"status": "qdrant_backend_slow", "phase": "vector_search", "deadline_ms": 50000}
+        row = probe.score(CASE, 50012, payload)
+        self.assertTrue(row["transport"])
+        self.assertIsNone(row["relevant_top5"])
+        self.assertFalse(row["pass"])
+
     def test_missing_answer_is_a_transport_failure(self):
         row = probe.score(CASE, 90000, None)
         self.assertFalse(row["transport"])
@@ -68,6 +78,39 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(diag["writer_status"], "claimed")
         self.assertEqual(diag["liveness_ratio"], 0.48)
         self.assertEqual(diag["unprobed_candidates"], 1)
+
+
+class ChildLifecycleTests(unittest.TestCase):
+    def test_child_is_closed_when_initialize_fails(self):
+        made = []
+
+        class FakeChild:
+            def __init__(self, entry, cwd):
+                self.closed = False
+                made.append(self)
+
+            def rpc(self, method, params, timeout_s):
+                raise TimeoutError(method)
+
+            def notify(self, method, params):
+                pass
+
+            def close(self):
+                self.closed = True
+
+        mod = types.SimpleNamespace(resolve_child=lambda d: (Path("entry"), Path("cwd")),
+                                    McpChild=FakeChild, INIT_TIMEOUT_S=1)
+        with self.assertRaises(TimeoutError):
+            probe.start_child(mod, Path("."))
+        self.assertEqual(len(made), 1)
+        self.assertTrue(made[0].closed)
+
+    def test_no_case_ran_is_an_instrument_failure(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = probe.main(["--only", "no-such-case"])
+        self.assertEqual(code, 2)
+        self.assertIn("NoCaseRan", out.getvalue())
 
 
 class CasesFileTests(unittest.TestCase):
