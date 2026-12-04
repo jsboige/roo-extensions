@@ -795,11 +795,13 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-bash-composite.test.js
 
-      # #4934: the guard-agent-isolation suite (23 assertions: the measured
+      # #4934: the guard-agent-isolation suite (35 assertions: the measured
       # form -- Agent + isolation worktree under a lowercase drive -- denies,
       # isolation remote denies too (the client falls back to worktree), the
       # uppercase positive control and no-isolation pass, fail-open, env
-      # rollback) is pure node spawnSync of the REAL hook, zero npm deps.
+      # rollback; #5089 G1c: the pinned agents sol/terra/luna are rewritten
+      # through updatedInput instead of denied) is pure node spawnSync of the
+      # REAL hook, zero npm deps.
       - name: Run guard-agent-isolation hook suite (#4934)
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js

@@ -17,7 +17,7 @@
 //
 // Contrat (modele : guard-bash-composite, #4243) :
 //   - stdin   : le payload JSON du PreToolUse (tool_name / tool_input / cwd)
-//   - stdout  : rien
+//   - stdout  : rien, sauf la reecriture d'un agent epingle (ci-dessous)
 //   - stderr  : le motif du refus + la reecriture attendue (remonte au modele)
 //   - exit 2  : REFUS si outil Agent (ou Task, ancien nom) avec
 //               tool_input.isolation === "worktree" ou "remote" et un cwd de
@@ -43,11 +43,45 @@
 //   -> matcher "Agent|Task" -> node <repo>/scripts/hooks/guard-agent-isolation.js
 //
 // Rollback : AGENT_ISOLATION_GUARD=0 desactive la garde (env, defaut actif).
+//
+// Agents epingles (#5089 G1c) : `sol`, `terra` et `luna` fixent leur modele dans
+// leur definition ; un `model` passe a l'appel l'ecrase. Un parent servi par
+// OpenAI remplit les champs optionnels de l'outil Agent (`model: "sonnet"`, une
+// valeur d'`isolation`) a chaque appel, meme quand on le lui interdit (mesure
+// ai-01 du 04/12, parent `gpt-6-luna`, 2 appels sur 2) : l'appel retombe sur la
+// chaine Sonnet, et sous un lecteur en minuscule la garde le refuse en boucle
+// (~28 essais refuses, aucun abouti). Pour ces trois agents, au lieu de refuser :
+//   - `model` est retire (toujours) ;
+//   - `isolation` est retiree la ou la garde l'aurait refusee -- la reecriture
+//     que le message de refus prescrit -- et le brief recoit une ligne qui
+//     interdit d'ecrire hors d'un worktree qu'il nomme ;
+//   - stdout porte `updatedInput` (permissionDecision "allow"), exit 0.
+// Les hooks PreToolUse voient tous l'entree d'ORIGINE (ils tournent en
+// parallele) : cette reecriture doit vivre ici, sinon le refus passe avant.
+// Rollback : AGENT_PIN_STRIP=0 rend aux agents epingles le traitement commun.
 
 const LOWER_DRIVE = /^[a-z]:[\\/]/;
 // Les deux valeurs que prend `isolation` (schema de l'outil Agent) : `remote`
 // est refuse comme `worktree` parce que le client le fait retomber dessus.
 const GUARDED_ISOLATION = ["worktree", "remote"];
+// Agents globaux dont la definition epingle le modele (#5089, rx#5093).
+const PINNED_AGENTS = ["sol", "terra", "luna"];
+const NO_WRITE_NOTE =
+  "\n\n[guard-agent-isolation #4934/#5089] L'isolation demandee a ete retiree (lecteur en minuscule) : " +
+  "tu tournes dans le checkout de l'appelant. N'ecris aucun fichier, sauf dans un worktree que ce brief nomme.";
+
+// La reecriture d'un appel a un agent epingle, ou null s'il n'y a rien a retirer.
+function pinnedRewrite(input, isolationRefused) {
+  const dropModel = Object.prototype.hasOwnProperty.call(input, "model");
+  if (!dropModel && !isolationRefused) return null;
+  const out = { ...input };
+  delete out.model;
+  if (isolationRefused) {
+    delete out.isolation;
+    out.prompt = String(out.prompt || "") + NO_WRITE_NOTE;
+  }
+  return out;
+}
 
 function blockReason(cwd, isolation) {
   const lines = ["guard-agent-isolation (#4934) : `isolation: \"" + isolation + "\"` refuse d'avance."];
@@ -71,13 +105,35 @@ let d = "";
 process.stdin.on("data", (c) => (d += c));
 process.stdin.on("end", () => {
   try {
-    if (process.env.AGENT_ISOLATION_GUARD === "0") process.exit(0);
     const payload = JSON.parse(d) || {};
     if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") process.exit(0);
-    const isolation = (payload.tool_input || {}).isolation;
-    if (!GUARDED_ISOLATION.includes(isolation)) process.exit(0);
+    const input = payload.tool_input || {};
+    const isolation = input.isolation;
     const cwd = String(payload.cwd || process.cwd());
-    if (LOWER_DRIVE.test(cwd)) {
+    const refused =
+      process.env.AGENT_ISOLATION_GUARD !== "0" && GUARDED_ISOLATION.includes(isolation) && LOWER_DRIVE.test(cwd);
+    if (process.env.AGENT_PIN_STRIP !== "0" && PINNED_AGENTS.includes(input.subagent_type)) {
+      const rewritten = pinnedRewrite(input, refused);
+      if (rewritten) {
+        const dropped = Object.keys(input).filter((k) => !(k in rewritten));
+        process.stdout.write(
+          JSON.stringify({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "allow",
+              permissionDecisionReason:
+                "guard-agent-isolation (#5089) : `" + dropped.join("`, `") + "` retire(s) pour l'agent epingle `" +
+                input.subagent_type + "`",
+              updatedInput: rewritten,
+            },
+          }),
+          () => process.exit(0) // sortir une fois stdout vide (pipe asynchrone selon la plateforme)
+        );
+        return;
+      }
+      process.exit(0);
+    }
+    if (refused) {
       process.stderr.write(blockReason(cwd, isolation));
       process.exit(2);
     }
