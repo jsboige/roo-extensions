@@ -2,8 +2,8 @@
 
 > **Note relocalisation (2026-05-19)** : Ancien `.claude/rules/agents-architecture.md`. Déplacé hors des rules auto-chargées car descriptif pur (inventaire de ce qui existe) — pas une règle de comportement. Référencé depuis `CLAUDE.md` projet section "Ressources".
 
-**Version:** 2.2.0 (grain-supervisor global #4833 ; 2.1.0 skills et commands recomptés sur l'arbre — 9 et 5 ; 2.0.0 : condensed from audit #556)
-**MAJ:** 2026-11-19
+**Version:** 2.3.0 (agents OpenAI nommés sol/terra/luna #5089 ; 2.2.0 grain-supervisor global #4833 ; 2.1.0 skills et commands recomptés sur l'arbre — 9 et 5 ; 2.0.0 : condensed from audit #556)
+**MAJ:** 2026-12-03
 
 ## Principe
 
@@ -17,7 +17,24 @@ Deleguer les taches verboses a des subagents. La conversation principale orchest
 
 ### Globaux (`~/.claude/agents/`)
 
-`git-sync`, `test-runner`, `code-explorer`, `grain-supervisor` (supervision de grain en arrière-plan, #4833)
+`git-sync`, `test-runner`, `code-explorer`, `grain-supervisor` (supervision de grain en arrière-plan, #4833), `sol`, `terra`, `luna` (généralistes OpenAI, #5089 — section suivante)
+
+### Agents OpenAI nommés — `sol`, `terra`, `luna` (#5089)
+
+L'outil Agent n'accepte que les alias de rôle (`sonnet`, `haiku`, `opus`, `fable`). La **définition** d'un agent nommé accepte en revanche un id servi par claudish : c'est la voie des crédits d'abonnement OpenAI pour les sous-agents.
+
+| Agent | Modèle épinglé | Classe | Pour | Outils |
+|---|---|---|---|---|
+| `luna` | `cx@gpt-6-luna` | Haiku | mécanique : inventaire, extraction, reformatage | Read, Grep, Glob, Edit, Bash |
+| `terra` | `cx@gpt-6.1-terra` | Sonnet | implémentation, enquête, correctif multi-fichiers | + Write, PowerShell |
+| `sol` | `cx@gpt-6.2-sol` | Opus | architecture, cause racine, revue critique | + `codebase_search` |
+
+- **Appeler sans `model`** : le paramètre écrase la définition (règle `always-sonnet-subagent` v2.2).
+- **Brief complet en prompt** (objectif, périmètre, critère de fin) ; l'agent rend `NOT_READY` sinon. Les gestes publics (commit, PR, dashboard) restent à l'appelant.
+- **Quota OpenAI épuisé** : relancer la tâche sur `general-purpose` avec `model: "sonnet"` (ou `"haiku"` pour luna).
+- **Coût de harnais** : un sous-agent Claude Code porte ~26 500 tokens d'entrée par appel, même sur une tâche triviale (CLAUDE.md, règles, outils). Pour une tâche autonome sans le dépôt (résumé, recherche, revue), sk-agent `call_agent` est plus léger.
+
+Mesuré le 03/12 sur ai-01 (Claude Code 2.1.283), sessions headless jetables : les trois ids sont routés (champ `model` des réponses : `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`), la boucle d'outils fonctionne (Read, Bash, Glob), et un `model: "sonnet"` passé dans l'appel a bien fait tourner l'agent en Sonnet.
 
 ### Coordinateur (ai-01)
 
