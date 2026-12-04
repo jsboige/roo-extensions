@@ -25,12 +25,13 @@
     The hot path (roo-extensions #4918, 2026-11-24): the first deployment of the workspace ADDS a
     whole root tree, and `npm ci` -- refused under live hosts -- is not the only way to install
     it. `npm install` reconciles: it adds, removes and replaces. Where a read of every installed
-    tree shows that it would only add to the root tree -- the one no live RSM host resolves into
-    -- the helper takes that path instead of the refusal. The guard that decides it is exercised
-    here on throwaway trees, together with the rules that keep the refusal closed where it
-    protects something: a lockfile that removes or changes an installed package under the server
-    tree or a workspace tree, or adds anywhere but the root tree. A REMOVE or REPLACE confined
-    to the root tree is tolerated (#4886 fix grain, ai-01 2026-12-03): nothing resolves there.
+    tree shows that it would add only to the root tree and REMOVE or REPLACE nothing outside it
+    -- the root tree being the one no live RSM host resolves into -- the helper takes that path
+    instead of the refusal. The guard that decides it is exercised here on throwaway trees,
+    together with the rules that keep the refusal closed where it protects something: a lockfile
+    that removes or changes an installed package under the server tree or a workspace tree, or
+    adds anywhere but the root tree. A REMOVE or REPLACE confined to the root tree is tolerated
+    (#4886 fix grain, ai-01 2026-12-03): nothing resolves there.
 
     This file guards these in CODE (token level: a comment quoting the wording must not make a raw
     -Match green), and exercises the REAL functions extracted from the script against throwaway

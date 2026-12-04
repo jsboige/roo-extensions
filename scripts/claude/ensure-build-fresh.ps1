@@ -1101,14 +1101,15 @@ if ($wsApplies) {
     $wsAlive = @($indexHosts + $vintageHosts + $wrapperHosts).Count
     if ($wsNeedsInstall -and $wsAlive -gt 0) {
         # The hot path (#4918): `npm install` stands in for the refused `npm ci` when all it
-        # would do is add to the root tree. Read-only here, like everything in this section.
+        # would do is touch the root tree -- add to it, and REMOVE or REPLACE inside it (#4886).
+        # Read-only here, like everything in this section.
         $verdict = @(Test-WorkspaceInstallReconcileSafe -LockPath $WorkspaceLock -WorkspaceRoot $WorkspaceRoot -WorkspaceModulesPath $WorkspaceModules -ServerPath $McpServerPath -Reason ([ref]$wsReconcileWhy))
         # Exactly one boolean, and it must be true: anything else is not a green light.
         $wsReconcileSafe = ($verdict.Count -eq 1 -and $verdict[0] -is [bool] -and $verdict[0])
     }
     $wsPlan = if ($wsNeedsInstall) {
         if ($wsReconcileSafe) {
-            " It would first bring the workspace install in line with 'npm install' in $WorkspaceRoot under the $wsAlive RSM host process(es) this run's probe found -- nothing under an installed tree would be removed or replaced (#4918) -- then 'npm run build --workspace @vibesync/core'."
+            " It would first bring the workspace install in line with 'npm install' in $WorkspaceRoot under the $wsAlive RSM host process(es) this run's probe found -- nothing under the server tree or a workspace tree would be removed, replaced or added; a REMOVE or REPLACE confined to the root node_modules tree is tolerated (#4918, #4886) -- then 'npm run build --workspace @vibesync/core'."
         } else {
             " It would first need 'npm ci' in $WorkspaceRoot -- refused while any RSM host is alive ($wsAlive found by this run's probe) -- then 'npm run build --workspace @vibesync/core'."
         }
@@ -1196,12 +1197,13 @@ if (-not $wsApplies) {
             Exit-WorkspaceStepFailed -Refused "Workspace install is missing or stale, so 'npm ci' is required in $WorkspaceRoot -- REFUSED while $wsAlive RSM host process(es) are alive (npm would remove and reinstall the dependency trees those processes use; on Windows a locked native .node aborts it after a partial removal). The hot path of #4918 does not open on this tree either: $wsReconcileWhy Remedy: stop the RSM hosts (full-quit VS Code on an interactive seat), then run scripts/claude/executor-preflight.ps1 again, or run 'npm ci' in mcps/internal yourself with VS Code closed. No install was attempted and no host was touched."
         } elseif ($wsAlive -gt 0) {
             # The hot path (#4918). `npm install` where `npm ci` is refused: the check above
-            # read every installed tree and found that npm would neither remove nor replace
-            # anything under one, only add to the root tree -- the tree no live RSM host
-            # resolves into (build-6755d61ff811b4bb, 2026-11-24). Measured once, end to end,
-            # on the first-deployment shape of po-204: 20 s, and 0 files removed, modified or
-            # added under the server tree out of 18,453.
-            Write-Result 'OK' "Workspace install missing or stale under live RSM hosts, and 'npm install' would only add to the root tree - reconciling in place in $WorkspaceRoot (no 'npm ci', nothing under an installed tree removed or replaced, #4918)..."
+            # read every installed tree and found that npm would add only to the root tree, and
+            # REMOVE or REPLACE nothing outside it -- that root tree being the one no live RSM
+            # host resolves into (build-6755d61ff811b4bb, 2026-11-24). The root tree itself may
+            # move: a REMOVE or REPLACE confined to it is tolerated (#4886, ai-01 2026-12-03).
+            # Measured once, end to end, on the first-deployment shape of po-204: 20 s, and 0
+            # files removed, modified or added under the server tree out of 18,453.
+            Write-Result 'OK' "Workspace install missing or stale under live RSM hosts, and 'npm install' would touch only the root node_modules tree (adds, and any REMOVE or REPLACE confined to it) - reconciling in place in $WorkspaceRoot (no 'npm ci'; nothing under the server tree or a workspace tree removed, replaced or added, #4918 #4886)..."
             $lockHash = (Get-FileHash -LiteralPath $WorkspaceLock -Algorithm SHA256).Hash
             Push-Location $WorkspaceRoot
             try {
