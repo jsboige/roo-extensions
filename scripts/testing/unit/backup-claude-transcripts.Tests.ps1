@@ -11,7 +11,7 @@
 #
 # Ce que ces tests epinglent, et le mutant que chacun tue :
 #   1. ORDRE (AST/texte, tout OS) : suspension avant la compression, sortie 3
-#      avant le rearmement, rearmement avant le manifeste. Un mutant qui arme
+#      avant le rearmement, manifeste avant le rearmement. Un mutant qui arme
 #      en tete de script, ou avant l expedition, echoue ici.
 #   2. GARDES DU REARMEMENT (tout OS) : hors-site injoignable, absence de
 #      hors-site, delta non expedie. Un mutant qui retire une garde echoue.
@@ -55,22 +55,24 @@ Describe 'purge gardee -- forme du script (tout OS)' {
         ($range.PositionalArguments | ForEach-Object { $_.Extent.Text }) -join ',' | Should -Be '0,36500'
     }
 
-    It 'ordre : suspension < compression < sortie 3 < rearmement < manifeste' {
+    It 'ordre : suspension < preconditions < compression < sortie 3 < manifeste < rearmement' {
         $suspend  = $scriptText.IndexOf('Log "SUSPEND purge')
+        $preconditions = $scriptText.IndexOf('# --- 0. preconditions')
         $compress = $scriptText.IndexOf('& $SevenZip a ')
         $exit3    = $scriptText.IndexOf('exit 3')
-        $arm      = $scriptText.IndexOf('Log "ARM purge')
+        $arm      = $scriptText.IndexOf('Write-SettingsAtomic $json', $scriptText.IndexOf('# --- 4. manifest'))
         $manifest = $scriptText.IndexOf('$manifest = [ordered]@{')
         @($suspend, $compress, $exit3, $arm, $manifest) | ForEach-Object { $_ | Should -BeGreaterThan 0 }
-        $suspend  | Should -BeLessThan $compress
+        $suspend  | Should -BeLessThan $preconditions
+        $preconditions | Should -BeLessThan $compress
         $compress | Should -BeLessThan $exit3
         $exit3    | Should -BeLessThan $arm
-        $arm      | Should -BeLessThan $manifest
+        $manifest | Should -BeLessThan $arm
     }
 
     It 'le rearmement est garde par le hors-site et par l expedition du delta' {
         $start = $scriptText.IndexOf('# --- 3b. purge arming')
-        $end   = $scriptText.IndexOf('Log "ARM purge')
+        $end   = $scriptText.IndexOf('# --- 4. manifest')
         $start | Should -BeGreaterThan 0
         $block = $scriptText.Substring($start, $end - $start)
         $block | Should -Match 'elseif \(-not \$GDriveDir\)'
@@ -144,6 +146,7 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         Invoke-Archiver -Fx $fx -PurgeDays 30 | Should -Be 0
         Get-Cleanup $fx | Should -Be 30
         (Get-Content -LiteralPath (Join-Path $fx.Home '.claude\settings.json') -Raw | ConvertFrom-Json).keepMe | Should -Be 'yes'
+        @(Get-ChildItem -LiteralPath (Join-Path $fx.Home '.claude') | Where-Object { $_.Name -like 'settings.json?*' }).Name | Should -BeNullOrEmpty
         (Get-Manifest $fx).purge | Should -Be 'armed-30'
         @(Get-ChildItem -LiteralPath (Join-Path $fx.GDrive $env:COMPUTERNAME.ToLower()) -Filter 'transcripts-*.7z').Count | Should -Be 1
     }
@@ -159,6 +162,33 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         $log = Get-Content -LiteralPath (Join-Path $fx.Archive 'archive.log') -Raw
         $log | Should -Match 'SUSPEND purge for this run: cleanupPeriodDays 30 -> 36500'
         ([regex]::Matches($log, 'ARM purge')).Count | Should -Be 2
+    }
+
+    It 'precondition manquante : purge suspendue avant la sortie 2' {
+        $fx = New-ArchiverFixture -Cleanup 30
+        $env:USERPROFILE = $fx.Home
+        try {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath `
+                -ProjectsDir (Join-Path $fx.Root 'no-such-projects') -ArchiveDir $fx.Archive -GDriveDir $fx.GDrive `
+                -SevenZip $sevenZipPath -PurgeDays 30 *> $null
+            $LASTEXITCODE | Should -Be 2
+        } finally { $env:USERPROFILE = $savedProfile }
+        Get-Cleanup $fx | Should -Be 36500
+    }
+
+    It 'un etat local seul impose une nouvelle archive pour la destination' {
+        $fx = New-ArchiverFixture -Cleanup 36500
+        $env:USERPROFILE = $fx.Home
+        try {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "& '$scriptPath' -ProjectsDir '$($fx.Projects)' -ArchiveDir '$($fx.Archive)' -GDriveDir '' -SevenZip '$sevenZipPath' -PurgeDays 30" *> $null
+            $LASTEXITCODE | Should -Be 0
+        } finally { $env:USERPROFILE = $savedProfile }
+        Get-Cleanup $fx | Should -Be 36500
+        Invoke-Archiver -Fx $fx -PurgeDays 30 | Should -Be 0
+        (Get-Manifest $fx).archivedThisRun | Should -Be 1
+        @(Get-ChildItem -LiteralPath (Join-Path $fx.GDrive $env:COMPUTERNAME.ToLower()) -Filter 'transcripts-*.7z').Count | Should -Be 1
+        (Get-Content -LiteralPath (Join-Path $fx.Archive 'state.json') -Raw | ConvertFrom-Json).__offsite | Should -Be $fx.GDrive
+        Get-Cleanup $fx | Should -Be 30
     }
 
     It 'hors-site injoignable : sortie 4 et purge ETEINTE, meme si elle etait armee' -Skip:(-not $freeDrive) -ForEach @(@{ Drive = $freeDrive }) {

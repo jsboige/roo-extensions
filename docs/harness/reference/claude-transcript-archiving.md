@@ -70,6 +70,15 @@ plusieurs Go reste en place.
 La lecture complète d'une session purgée passe par l'archive (§ Restaurer). Le PG du
 conversation_browser n'en garde qu'un squelette (mesuré le 03/12 : 0,1 à 3 % des octets).
 
+### Garanties de sûreté du réarmement
+
+- La suspension précède les préconditions et leurs sorties anticipées.
+- Toute erreur d’énumération interdit le réarmement et est journalisée.
+- La preuve de `state.json` est liée à la destination ; un changement impose de réarchiver le corpus. Conséquence au déploiement : le premier passage après la mise à jour réarchive une fois le corpus entier de chaque siège (aucun `state.json` antérieur ne porte la clé `__offsite`).
+- La copie est comparée par SHA-256 et le manifeste distant est écrit avant le réarmement. Le champ `purge` du manifeste est prévisionnel : une interruption ou une erreur d’écriture des réglages peut empêcher l’armement annoncé.
+
+La copie vers le dossier Drive est vérifiée par empreinte ; la synchronisation de ce dossier vers le cloud n'est pas mesurée par ce script.
+
 ### Deux invariants
 
 **Append-only.** Le script ne supprime, ne déplace et ne réécrit **jamais** rien sous
