@@ -351,7 +351,10 @@ foreach ($t in $targets) {
 $commitBefore = Get-CommitCharge
 $killed = 0
 $failed = 0
-$skipped = 0
+# A skip is either harmless (the orphan is already gone) or a safety refusal
+# that LEAVES the orphan alive. One counter would read both as success: the
+# reason is carried by name, in the report and in the JSON.
+$skipReasons = [ordered]@{ declined = 0; gone_already = 0; pid_recycled = 0; identity_unverifiable = 0 }
 
 Write-Report ("=== Cleanup-Orphan-Kernels [{0}] : kernels={1} debris={2} in-use={3} too-young={4} (owner-based, min age {5} min) ===" -f `
     $(if ($Execute) { 'EXECUTE' } else { 'DRY-RUN' }),
@@ -374,7 +377,7 @@ foreach ($d in $ordered) {
         continue
     }
     if (-not $PSCmdlet.ShouldProcess("PID $($d.ProcessId) ($($d.Name))", 'Stop orphaned Jupyter kernel')) {
-        $skipped++
+        $skipReasons['declined'] += 1
         continue
     }
     $fresh = $null
@@ -385,14 +388,22 @@ foreach ($d in $ordered) {
     }
     if ($null -eq $fresh) {
         Write-Report ("  gone already: PID {0} ({1})" -f $d.ProcessId, $d.Name)
-        $skipped++
+        $skipReasons['gone_already'] += 1
         continue
     }
     $freshCreated = ConvertTo-KernelDate $fresh.CreationDate
-    if (([string]$fresh.Name).ToLowerInvariant() -ne $d.Name -or
-        $null -eq $freshCreated -or $null -eq $d.Created -or $freshCreated -ne $d.Created) {
+    $sameName = ([string]$fresh.Name).ToLowerInvariant() -eq $d.Name
+    if ($sameName -and ($null -eq $freshCreated -or $null -eq $d.Created)) {
+        # Same image, no creation date to compare: the PID may still be the
+        # orphan. The stop is refused, and the orphan is left ALIVE.
+        Write-Report ("  skipped (identity unverifiable, orphan may be alive): PID {0} ({1})" -f $d.ProcessId, $d.Name)
+        $skipReasons['identity_unverifiable'] += 1
+        continue
+    }
+    if (-not $sameName -or $freshCreated -ne $d.Created) {
+        # Another process holds the PID now: the orphan itself is gone.
         Write-Report ("  skipped (PID recycled): {0}" -f $d.ProcessId)
-        $skipped++
+        $skipReasons['pid_recycled'] += 1
         continue
     }
     try {
@@ -405,12 +416,16 @@ foreach ($d in $ordered) {
     }
 }
 
+$skipped = 0
+foreach ($n in $skipReasons.Values) { $skipped += $n }
+
 $commitAfter = Get-CommitCharge
 if ($commitAfter) {
     Write-Report ("commit after : {0} / {1} GB = {2} %" -f $commitAfter.used_gb, $commitAfter.limit_gb, $commitAfter.pct)
 }
-Write-Report ("done: debris={0} killed={1} failed={2} skipped={3} in-use={4} too-young={5}" -f `
-    $debris.Count, $killed, $failed, $skipped, $inUse, $young)
+Write-Report ("done: debris={0} killed={1} failed={2} skipped={3} (gone={6} recycled={7} unverifiable={8} declined={9}) in-use={4} too-young={5}" -f `
+    $debris.Count, $killed, $failed, $skipped, $inUse, $young,
+    $skipReasons['gone_already'], $skipReasons['pid_recycled'], $skipReasons['identity_unverifiable'], $skipReasons['declined'])
 
 if ($Json) {
     $summary = [pscustomobject]@{
@@ -430,6 +445,7 @@ if ($Json) {
         killed = $killed
         failed = $failed
         skipped = $skipped
+        skipped_reasons = [pscustomobject]$skipReasons
         commit_before = $commitBefore
         commit_after = $commitAfter
     }

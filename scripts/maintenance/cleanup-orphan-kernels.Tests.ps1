@@ -108,6 +108,23 @@ Describe 'cleanup-orphan-kernels: owner-based orphan detection (#5085)' {
         $script:result.too_young | Should -Be 1
     }
 
+    It 'names every skip reason in the JSON, so a safety refusal never reads as success' {
+        # A refusal that leaves the orphan alive (identity unverifiable) and a
+        # harmless skip (gone already, PID recycled) must stay distinguishable
+        # for a reader of the JSON: the reasons are carried by name.
+        $names = @($script:result.skipped_reasons.PSObject.Properties.Name | Sort-Object)
+        ($names -join ',') | Should -Be 'declined,gone_already,identity_unverifiable,pid_recycled'
+        $script:result.skipped | Should -Be 0
+        $sum = 0
+        foreach ($p in $script:result.skipped_reasons.PSObject.Properties) { $sum += [int]$p.Value }
+        $sum | Should -Be $script:result.skipped
+    }
+
+    It 'never increments the skip total outside a named reason' {
+        $code = (Get-Content -Path $script:scriptPath -Raw) -replace '(?m)^[ \t]*#.*$', ''
+        $code | Should -Not -Match '\$skipped\+\+'
+    }
+
     It 'reaps exactly the kernels whose owner is gone' {
         $pids = @($script:result.debris | ForEach-Object { $_.pid } | Sort-Object)
         ($pids -join ',') | Should -Be '80,90,100,101,110,120'

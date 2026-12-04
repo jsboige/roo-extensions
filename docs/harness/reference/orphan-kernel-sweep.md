@@ -38,7 +38,7 @@ Pourquoi la règle « le parent est mort » ne suffit pas, et pourquoi « la cha
 
 **WSL hors périmètre :** la mémoire du noyau vit dans la VM (`vmmemWSL`) ; arrêter le lanceur côté Windows ne libère rien et dérange l'instance.
 
-**Gardes :** dry-run par défaut ; `-Execute` re-vérifie nom + date de création par PID juste avant l'arrêt (un PID recyclé n'est jamais touché) ; `-MinAgeMinutes` (5 en interactif, 15 en tâche planifiée) ; `-SnapshotPath` est en audit seul et **refuse** `-Execute` (exit 2) ; table des processus illisible = fail-closed (exit 2).
+**Gardes :** dry-run par défaut ; `-Execute` re-vérifie nom + date de création par PID juste avant l'arrêt (un PID recyclé n'est jamais touché) ; chaque arrêt non fait est **nommé** dans le JSON (`skipped_reasons` : `gone_already` et `pid_recycled` = l'orphelin a déjà disparu ; `identity_unverifiable` = date de création illisible, **l'orphelin reste vivant** ; `declined` = `-WhatIf`/`-Confirm`), `skipped` en reste la somme — l'exit code ne distingue pas ces cas ; `-MinAgeMinutes` (5 en interactif, 15 en tâche planifiée) ; `-SnapshotPath` est en audit seul et **refuse** `-Execute` (exit 2) ; table des processus illisible = fail-closed (exit 2).
 
 ## La tâche planifiée — `Cleanup-Orphan-Kernels`
 
@@ -68,7 +68,7 @@ Get-ScheduledTaskInfo -TaskName 'Cleanup-Orphan-Kernels'   # LastTaskResult = 0
 Get-Content "$env:USERPROFILE\.roo-state-manager\orphan-kernel-sweep\cleanup-orphan-kernels.log" -Tail 5
 ```
 
-**Mesure de sortie de l'issue :** commit < 80 % et `evcxr_jupyter.exe` orphelins = 0 (`.\cleanup-orphan-kernels.ps1 -Json`).
+**Mesure de sortie de l'issue (révisée le 04/12) :** `debris = 0` et `failed = 0` (`.\cleanup-orphan-kernels.ps1 -Json`). Le seuil de commit à 80 % reste un indicateur de santé du siège ; la garde ne le contrôle pas (le premier porteur mesuré est la VM WSL, hors périmètre).
 
 **Retrait :** `-Uninstall` (sauvegarde de la définition dans `~\.roo-state-manager\preop-backup`, désenregistrement, retrait du lanceur) ; `-DryRun -Uninstall` pour prévisualiser.
 
