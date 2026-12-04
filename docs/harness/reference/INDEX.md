@@ -67,6 +67,7 @@
 | **Patterns claw-code (#1320)** | State machine `AgentLifecycleState` (action `roosync_diagnose lifecycle`), recovery-before-escalation (action `recovery`), mock parity harness (fs mémoire diffé contre fs réel — CI sans GDrive). Statut pattern par pattern + suivis non adoptés | `claw-code-patterns.md` |
 | **Bidirectional Trigger** | ⚠️ DEPRECATED — remplace par `.claude/rules/wake-claude-routing.md` (#1955). Historique du trigger bidirectionnel Roo↔Claude | `bidirectional-trigger.md` |
 | **Checklist fiabilité harnais (par machine)** | Référentiel **corrigé** : 18 outils roo-state-manager (le « 34 » du corps de #1069 est périmé), carte des retraits→fusions, 8 items machine (RAM, tâches, heartbeat, cron, gh, git, claim, surface), format de rapport. Reliquat #1069 → #2307 | `per-machine-harness-reliability-checklist.md` |
+| **Copilot CLI — le tir borné** | Recette mesurée (CLI 1.0.117, 04/12) : permissions `kind(argument)` avec `deny` prioritaire, `--max-ai-credits` + `--usage-output-file` (`totalNanoAiu`/1e9), workdir **hors de tout dépôt git**, worktree partiel (sparse `scripts docs tests`) pour livrer, gardes CoursIA (`check-links` non rejouable en checkout partiel, plancher DWELL 120 min), et le fait que le résumé de Copilot n'est **pas** une preuve — relecture assertion par assertion obligatoire | `copilot-bounded-grain.md` |
 
 ## Quality & CI
 
