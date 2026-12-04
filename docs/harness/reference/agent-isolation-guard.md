@@ -18,8 +18,10 @@ sans isolation, chemins POSIX, autre outil que `Agent`/`Task`, payload illisible
 ## Agents épinglés : réécriture au lieu de refus (#5089 G1c)
 
 `sol`, `terra` et `luna` fixent leur modèle dans leur définition, et un `model` passé à l'appel l'écrase
-(règle `always-sonnet-subagent` v2.2). Pour ces trois agents, la garde ne refuse jamais : elle réécrit
-l'appel (`updatedInput` sur stdout, `permissionDecision: "allow"`, exit 0).
+(règle `always-sonnet-subagent` v2.2). Pour ces trois agents (nom exact, en minuscules), la garde ne refuse
+pas, sauf rollback `AGENT_PIN_STRIP=0` : elle réécrit l'appel (`updatedInput` sur stdout,
+`permissionDecision: "allow"`, exit 0). Ce `allow` vaut aussi quand seul `model` est retiré : sur un siège
+où `Agent` demanderait une approbation, la garde décide à sa place.
 
 - `model` est **toujours** retiré.
 - `isolation` est retirée **là où la garde l'aurait refusée** (lecteur en minuscule) : c'est la réécriture
