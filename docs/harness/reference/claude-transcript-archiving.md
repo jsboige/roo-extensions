@@ -41,10 +41,45 @@ signalé**. C'est le défaut de fond documenté par l'Épic #3293.
    purge ne peut plus reprendre en silence.
 2. **Archive le delta.** Les transcripts nouveaux ou modifiés depuis le dernier passage sont
    compressés dans `transcripts-<machine>-<horodatage>.7z`, vérifiés par `7z t`, puis copiés
-   vers `G:\Mon Drive\Backups-Cloud\claude-transcripts\<machine>\`.
+   vers `G:\Mon Drive\Backups-Cloud\claude-transcripts\<machine>\` (défaut ; un montage
+   anglophone s'appelle `G:\My Drive\…` — passer `-GDriveDir`, sinon `shippedOffsite: false`
+   et la purge reste éteinte).
 3. **Écrit un manifeste** local et distant : machine, rétention effective, nombre de transcripts
-   suivis, date du plus ancien et du plus récent, dernière archive, et si l'envoi distant a
-   réussi.
+   suivis, date du plus ancien et du plus récent, dernière archive, si l'envoi distant a
+   réussi, et l'état de la purge (`purge`).
+
+### Purge gardée — `-PurgeDays` (#5084, décision user du 03/12/2026)
+
+Par défaut (`-PurgeDays 0`), la purge de Claude Code reste **éteinte** (`cleanupPeriodDays`
+36500) : c'est le comportement historique. Avec `-PurgeDays N`, elle tourne à N jours, mais
+**uniquement derrière une preuve de couverture** :
+
+1. chaque passage commence par la **suspendre** (`cleanupPeriodDays` N → 36500, journal
+   `SUSPEND purge for this run`) ;
+2. il ne la **réarme** à N qu'en fin de passage, et seulement si tout le delta a été archivé,
+   vérifié par `7z t` **et** expédié hors-site (journal `ARM purge`). `state.json` atteste alors
+   que la version courante de chaque transcript est dans une archive vérifiée et expédiée. Les
+   seuls fichiers non couverts sont ceux modifiés pendant le passage, donc récents, donc hors
+   d'atteinte de la purge ;
+3. tout échec laisse la purge **éteinte** : 7z en échec (sortie 3), hors-site injoignable
+   (sortie 4), passage tué par sa limite de temps, machine éteinte, siège sans `-GDriveDir`.
+
+C'est le défaut de l'été 2026 rendu impossible par construction : la purge tournait pendant
+que l'archive était cassée. Seuil retenu à la réouverture : **30 jours**, le défaut de Claude
+Code. La purge ne retire que les sessions **inactives** depuis N jours ; une session active de
+plusieurs Go reste en place.
+
+La lecture complète d'une session purgée passe par l'archive (§ Restaurer). Le PG du
+conversation_browser n'en garde qu'un squelette (mesuré le 03/12 : 0,1 à 3 % des octets).
+
+### Garanties de sûreté du réarmement
+
+- La suspension précède les préconditions et leurs sorties anticipées.
+- Toute erreur d’énumération interdit le réarmement et est journalisée.
+- La preuve de `state.json` est liée à la destination ; un changement impose de réarchiver le corpus. Conséquence au déploiement : le premier passage après la mise à jour réarchive une fois le corpus entier de chaque siège (aucun `state.json` antérieur ne porte la clé `__offsite`).
+- La copie est comparée par SHA-256 et le manifeste distant est écrit avant le réarmement. Le champ `purge` du manifeste est prévisionnel : une interruption ou une erreur d’écriture des réglages peut empêcher l’armement annoncé.
+
+La copie vers le dossier Drive est vérifiée par empreinte ; la synchronisation de ce dossier vers le cloud n'est pas mesurée par ce script.
 
 ### Deux invariants
 
@@ -130,7 +165,7 @@ $dirs = @(Get-ChildItem $root -Directory) + @(Get-ChildItem $root -Filter *.lnk 
 $dirs | ForEach-Object {
   $m = if ($_.FullName) { Join-Path $_.FullName 'manifest.json' }
   if ($m -and (Test-Path $m)) { Get-Content $m -Raw | ConvertFrom-Json } else { [pscustomobject]@{ machine = $_.Name; retention = 'AUCUN MANIFESTE' } }
-} | Format-Table machine, retention, transcriptsTracked, oldestTranscript, newestTranscript, shippedOffsite
+} | Format-Table machine, retention, purge, transcriptsTracked, oldestTranscript, newestTranscript, shippedOffsite
 ```
 
 **Les raccourcis `.lnk` comptent.** web1 tourne sur un autre compte Google : son dossier est
@@ -144,7 +179,8 @@ plus grave du tableau ci-dessous, déclenché à tort (mesuré le 25/09 : 4/7 sa
 
 | Signal | Ce qu'il veut dire |
 |---|---|
-| `retention` ≠ `ok-36500` (ou `repaired-*`) | la purge est encore active, ou `settings.json` manque |
+| `retention` ≠ `ok-36500` (ou `repaired-*`, ou `suspended-<N>` avec `purge = armed-<N>`) | la purge tourne hors garde, ou `settings.json` manque |
+| `purge = suspended` répété sur un siège à `-PurgeDays` | la preuve de couverture échoue chaque jour : lire la ligne `purge NOT armed:` du journal |
 | `oldestTranscript` qui **avance** d'un passage à l'autre | des transcripts disparaissent malgré tout |
 | `shippedOffsite: false` répété | GDrive inaccessible, les archives s'entassent en local |
 | Machine **absente** du listing | le job n'y tourne pas — c'est le cas le plus dangereux, car il est silencieux |
@@ -230,6 +266,10 @@ gagner.
 - Les tâches **Roo/Zoo** — déjà couvertes par `task-archive/` (`roosync_indexing action:"archive"`).
 - L'index sémantique **Qdrant** — sauvegarde distincte, voir [`docs/qdrant/backup-layer-1.md`](../../qdrant/backup-layer-1.md).
 - Les captures du proxy **claudish** — `scripts/compress-captures.ps1` dans le dépôt claudish.
+- Les fichiers **hors `*.jsonl`** du dossier projects (`tool-results/`, `.md`, `.json` ; mesuré
+  sur myia-web2 le 03/12 : 394 fichiers, 18,3 Mio) : l'archive et la preuve de `state.json` ne
+  portent que les `*.jsonl`. Que la purge de Claude Code les retire avec la session n'est pas
+  établi : avant `-PurgeDays` sur un siège, le vérifier ou accepter cette perte explicitement.
 
 ---
 

@@ -71,6 +71,17 @@
 .PARAMETER SkipRetentionGuard
   Do not touch settings.json. For dry inspection only; leaves the leak open.
 
+.PARAMETER PurgeDays
+  0 (default) = Claude Code's own purge stays OFF (cleanupPeriodDays 36500).
+  N > 0 = the purge runs at N days, but ONLY behind a coverage proof (#5084):
+  every run first SUSPENDS it (cleanupPeriodDays -> 36500), and re-arms it to
+  N at the end only if the whole delta was archived, verified and shipped -
+  state.json then attests that the current version of every transcript sits
+  in a verified off-site archive. A run that fails (7z, off-site unreachable,
+  time limit, machine off) therefore leaves the purge OFF. That is the failure
+  of summer 2026 made structurally impossible: purge active while the archive
+  was broken. A machine with no off-site destination never arms it.
+
 .NOTES
   Schedule it the way the claudish compaction job is scheduled (interactive
   user, StartWhenAvailable so a missed run catches up), at 04:41 - offset from
@@ -87,19 +98,30 @@ param(
   [int]   $DictSizeMB       = 32,
   [int]   $Threads          = 2,
   [int]   $MinRetentionDays = 3650,
-  [switch]$SkipRetentionGuard
+  [switch]$SkipRetentionGuard,
+  [ValidateRange(0, 36500)]
+  [int]   $PurgeDays        = 0
 )
 
 $ErrorActionPreference = "Stop"
 $machine = $env:COMPUTERNAME.ToLower()
 if (-not $ArchiveDir) { $ArchiveDir = Join-Path (Split-Path $ProjectsDir -Parent) "transcript-archive" }
 $stateFile = Join-Path $ArchiveDir "state.json"
+$settingsPath = Join-Path $env:USERPROFILE ".claude\settings.json"
 $logFile   = Join-Path $ArchiveDir "archive.log"
 
 function Log([string]$msg) {
   $line = "{0:yyyy-MM-ddTHH:mm:ssZ} {1}" -f (Get-Date).ToUniversalTime(), $msg
   Write-Host $line
   try { Add-Content -LiteralPath $logFile -Value $line -Encoding utf8 } catch {}
+}
+
+function Write-SettingsAtomic($json) {
+  $tempPath = "$settingsPath.$([guid]::NewGuid().ToString('N')).tmp"
+  [System.IO.File]::WriteAllText($tempPath, ($json | ConvertTo-Json -Depth 100), (New-Object System.Text.UTF8Encoding($false)))
+  # [NullString]::Value, not $null: PowerShell turns $null into "" for a .NET string
+  # argument, and File.Replace rejects "" as a path. Null = no backup file left behind.
+  [System.IO.File]::Replace($tempPath, $settingsPath, [NullString]::Value)
 }
 
 function Resolve-SevenZip([string]$hint) {
@@ -116,6 +138,44 @@ function Resolve-SevenZip([string]$hint) {
     (Join-Path $env:ProgramData "chocolatey\tools\7z.exe"))
   foreach ($c in $cands) { if ($c -and (Test-Path -LiteralPath $c)) { return $c } }
   return $null
+}
+
+# --- 1. retention guard: the leak this whole script exists because of --------
+$retentionState = "skipped"
+if (-not $SkipRetentionGuard) {
+  if (-not (Test-Path -LiteralPath $settingsPath)) {
+    Log "WARN retention: $settingsPath absent - Claude Code will prune at its 30-day default"
+    $retentionState = "settings-missing"
+  } else {
+    try {
+      $json = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      $cur  = $json.PSObject.Properties["cleanupPeriodDays"]
+      $val  = if ($cur) { [int]$cur.Value } else { -1 }
+      if ($PurgeDays -gt 0 -and $val -eq $PurgeDays) {
+        # Armed by the previous healthy run. Suspend it for the length of THIS
+        # run: if the run dies (7z, time limit, machine off), the purge stays OFF.
+        # The arming step below re-arms it only once this run proved coverage.
+        if ($PSCmdlet.ShouldProcess($settingsPath, "suspend purge: cleanupPeriodDays $val -> 36500")) {
+          $json.cleanupPeriodDays = 36500
+          Write-SettingsAtomic $json
+          Log "SUSPEND purge for this run: cleanupPeriodDays $val -> 36500"
+          $retentionState = "suspended-$val"
+        }
+      } elseif ($val -lt $MinRetentionDays) {
+        $shown = if ($val -lt 0) { "<absent>" } else { "$val" }
+        if ($PSCmdlet.ShouldProcess($settingsPath, "set cleanupPeriodDays $shown -> 36500")) {
+          Copy-Item $settingsPath "$settingsPath.bak-retention-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
+          if ($cur) { $json.cleanupPeriodDays = 36500 }
+          else { $json | Add-Member -NotePropertyName cleanupPeriodDays -NotePropertyValue 36500 }
+          Write-SettingsAtomic $json
+          Log "REPAIR retention: cleanupPeriodDays $shown -> 36500 (transcripts were being deleted)"
+          $retentionState = "repaired-from-$shown"
+        }
+      } else {
+        $retentionState = "ok-$val"
+      }
+    } catch { Log "WARN retention: could not read/patch settings.json - $($_.Exception.Message)"; $retentionState = "error" }
+  }
 }
 
 # --- 0. preconditions --------------------------------------------------------
@@ -136,35 +196,6 @@ if ($GDriveDir) {
 Log "START machine=$machine projects=$ProjectsDir archive=$ArchiveDir 7z=$SevenZip"
 if ($offsiteUnreachable) { Log "OFFSITE-UNREACHABLE $GDriveDir - archivage LOCAL seul; passer -GDriveDir au chemin reel de cette machine" }
 
-# --- 1. retention guard: the leak this whole script exists because of --------
-$retentionState = "skipped"
-if (-not $SkipRetentionGuard) {
-  $settingsPath = Join-Path $env:USERPROFILE ".claude\settings.json"
-  if (-not (Test-Path -LiteralPath $settingsPath)) {
-    Log "WARN retention: $settingsPath absent - Claude Code will prune at its 30-day default"
-    $retentionState = "settings-missing"
-  } else {
-    try {
-      $json = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
-      $cur  = $json.PSObject.Properties["cleanupPeriodDays"]
-      $val  = if ($cur) { [int]$cur.Value } else { -1 }
-      if ($val -lt $MinRetentionDays) {
-        $shown = if ($val -lt 0) { "<absent>" } else { "$val" }
-        if ($PSCmdlet.ShouldProcess($settingsPath, "set cleanupPeriodDays $shown -> 36500")) {
-          Copy-Item $settingsPath "$settingsPath.bak-retention-$(Get-Date -Format yyyyMMdd-HHmmss)" -Force
-          if ($cur) { $json.cleanupPeriodDays = 36500 }
-          else { $json | Add-Member -NotePropertyName cleanupPeriodDays -NotePropertyValue 36500 }
-          [System.IO.File]::WriteAllText($settingsPath, ($json | ConvertTo-Json -Depth 100), (New-Object System.Text.UTF8Encoding($false)))
-          Log "REPAIR retention: cleanupPeriodDays $shown -> 36500 (transcripts were being deleted)"
-          $retentionState = "repaired-from-$shown"
-        }
-      } else {
-        $retentionState = "ok-$val"
-      }
-    } catch { Log "WARN retention: could not read/patch settings.json - $($_.Exception.Message)"; $retentionState = "error" }
-  }
-}
-
 # --- 2. what changed since the last run --------------------------------------
 $state = @{}
 if (Test-Path -LiteralPath $stateFile) {
@@ -174,7 +205,9 @@ if (Test-Path -LiteralPath $stateFile) {
   } catch { Log "WARN state.json unreadable, treating as first run" }
 }
 
-$all = @(Get-ChildItem -LiteralPath $ProjectsDir -Recurse -Filter *.jsonl -File -ErrorAction SilentlyContinue)
+$enumerationErrors = @()
+$all = @(Get-ChildItem -LiteralPath $ProjectsDir -Recurse -Filter *.jsonl -File -ErrorAction SilentlyContinue -ErrorVariable +enumerationErrors)
+if ($enumerationErrors.Count -gt 0) { Log "WARN enumeration errors: $($enumerationErrors.Count)" }
 if ($all.Count -eq 0) { Log "nothing to do (0 transcripts)"; Log "END"; exit 0 }
 
 $base    = (Resolve-Path -LiteralPath $ProjectsDir).Path.TrimEnd("\") + "\"
@@ -182,7 +215,7 @@ $changed = New-Object System.Collections.ArrayList
 foreach ($f in $all) {
   $rel = $f.FullName.Substring($base.Length)
   $sig = "{0}:{1}" -f $f.Length, $f.LastWriteTimeUtc.Ticks
-  if ($state[$rel] -ne $sig) { [void]$changed.Add([pscustomobject]@{ Rel = $rel; Sig = $sig; Len = $f.Length }) }
+  if ($state["__offsite"] -ne $GDriveDir -or $state[$rel] -ne $sig) { [void]$changed.Add([pscustomobject]@{ Rel = $rel; Sig = $sig; Len = $f.Length }) }
 }
 
 $sorted     = $all | Sort-Object LastWriteTimeUtc
@@ -197,6 +230,7 @@ $stamp       = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHHmmssZ")
 $archiveName = "transcripts-$machine-$stamp.7z"
 $archivePath = Join-Path $ArchiveDir $archiveName
 $shipped     = $false
+$stateAdvanced = $false
 
 if ($changed.Count -gt 0) {
   if ($PSCmdlet.ShouldProcess("$($changed.Count) transcripts", "7z -> $archiveName then copy to GDrive")) {
@@ -243,9 +277,10 @@ if ($changed.Count -gt 0) {
         if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
         $remote = Join-Path $dst $archiveName
         Copy-Item -LiteralPath $archivePath -Destination $remote -Force
-        $rLen = (Get-Item -LiteralPath $remote).Length
-        if ($rLen -ne $aLen) {
-          Log "WARN GDrive copy size mismatch ($rLen != $aLen) - kept local, will retry next run"
+        $localHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+        $remoteHash = (Get-FileHash -LiteralPath $remote -Algorithm SHA256).Hash
+        if ($remoteHash -ne $localHash) {
+          Log "WARN GDrive copy SHA-256 mismatch - kept local, will retry next run"
           $offsiteUnreachable = $true
         }
         else { $shipped = $true; Log "shipped -> $remote" }
@@ -265,7 +300,9 @@ if ($changed.Count -gt 0) {
     # not re-archive the same delta on every run).
     if ((-not $GDriveDir) -or $shipped) {
       foreach ($c in $changed) { $state[$c.Rel] = $c.Sig }
+      $state["__offsite"] = if ($shipped -and $enumerationErrors.Count -eq 0) { $GDriveDir } else { "" }
       [System.IO.File]::WriteAllText($stateFile, ($state | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+      $stateAdvanced = $true
     }
     else {
       Log "state NOT advanced - delta stays in scope so the next run re-archives it and retries the off-site copy"
@@ -273,6 +310,20 @@ if ($changed.Count -gt 0) {
   }
 } else {
   Log "no change since last run - no archive produced"
+}
+
+# --- 3b. purge arming: the purge only ever runs behind a coverage proof ------
+$purgeState = "off"
+if ($PurgeDays -gt 0) {
+  $purgeState = "suspended"
+  $why = $null
+  if ($SkipRetentionGuard) { $why = "retention guard skipped" }
+  elseif ($retentionState -in @("settings-missing", "error")) { $why = "settings.json $retentionState" }
+  elseif ($enumerationErrors.Count -gt 0) { $why = "enumeration errors: $($enumerationErrors.Count)" }
+  elseif (-not $GDriveDir) { $why = "no off-site destination" }
+  elseif ($offsiteUnreachable) { $why = "off-site unreachable" }
+  elseif ($changed.Count -gt 0 -and -not $stateAdvanced) { $why = "delta not archived and shipped" }
+  if (-not $why) { $purgeState = "armed-$PurgeDays" }
 }
 
 # --- 4. manifest: what makes coverage checkable instead of assumed -----------
@@ -287,6 +338,7 @@ $manifest = [ordered]@{
   localBytes         = $totalBytes
   lastArchive        = $(if ($changed.Count -gt 0) { $archiveName } else { $null })
   shippedOffsite     = $shipped
+  purge              = $purgeState
 }
 $mJson = $manifest | ConvertTo-Json -Depth 4
 [System.IO.File]::WriteAllText((Join-Path $ArchiveDir "manifest.json"), $mJson, (New-Object System.Text.UTF8Encoding($false)))
@@ -298,6 +350,22 @@ if ($GDriveDir) {
   } catch {
     Log "WARN manifest not shipped: $($_.Exception.Message)"
     $offsiteUnreachable = $true
+  }
+}
+
+# --- 5. arm last: only after the manifest (local + off-site) is written ------
+if ($PurgeDays -gt 0) {
+  if ($offsiteUnreachable -and -not $why) { $why = "off-site unreachable" }
+  if ($why) {
+    Log "purge NOT armed: $why - cleanupPeriodDays stays 36500"
+  } elseif ($PSCmdlet.ShouldProcess($settingsPath, "arm purge: cleanupPeriodDays -> $PurgeDays")) {
+    try {
+      $json = Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($json.PSObject.Properties["cleanupPeriodDays"]) { $json.cleanupPeriodDays = $PurgeDays }
+      else { $json | Add-Member -NotePropertyName cleanupPeriodDays -NotePropertyValue $PurgeDays }
+      Write-SettingsAtomic $json
+      Log "ARM purge: cleanupPeriodDays -> $PurgeDays (current version of every transcript is in a verified, shipped archive)"
+    } catch { Log "WARN purge NOT armed: could not patch settings.json - $($_.Exception.Message)" }
   }
 }
 
