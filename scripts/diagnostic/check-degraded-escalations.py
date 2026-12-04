@@ -106,6 +106,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -198,6 +199,57 @@ STORE_READ_RETRY_TIMEOUT_S = 45.0
 STORE_SECOND_RETRY_PAUSE_S = 30.0
 STORE_SECOND_RETRY_TIMEOUT_S = 10.0
 STORE_SECOND_RETRY_BUDGET_S = 150.0
+# La SONNERIE est le SEUL appel de la passe qui ECRIT dans le store : toutes
+# les autres lectures sont bornees par `--ring-timeout` (10 s). Partager cette
+# borne avec l'ecriture etait un defaut de conception.
+# Ce qui est MESURE (03/12) : lecture po-2025, 870 appels, max 5,5 s, ZERO
+# au-dela de 10 s ; sur un store sain, un append de dashboard mesure UNE fois
+# par lane : 2,4 s (PG 838 ms) et 3,4 s (ecriture 2,8 s, PG 1,07 s) ;
+# po-2027, 14 timeouts sur sa passe `--ring` ; po-2025 19:40Z, 2 timeouts
+# `tools-call` a 10 010 ms et 10 128 ms — puis la passe n'a rendu AUCUN code
+# (ni 1 ni 2) : l'organe n'a que 0/1/2/3/4 (lu dans le code) et le -1 observe
+# par un pair ne peut venir que d'un arret EXTERNE. Mesure sur ce siege : un
+# python arrete par Stop-Process porte le code Windows 0xFFFFFFFF, que
+# PowerShell lit -1 ; le harnais du pair affichait 255, bash/MSYS ici 127 —
+# le rendu numerique depend du lecteur, le CODE, lui, est 0xFFFFFFFF.
+# Ce que l'arret a interrompu n'est PAS etabli : le journal ne dit pas si la
+# sonnerie etait partie.
+# Ce qui est RAPPORTE (maintenance-46, premiere main sur ce siege, 30/10, PG
+# de flotte mort ; NON retrouve dans les journaux locaux) : UN append de
+# dashboard a dure 670 832 ms (11 min 13 s) et a RENDU — `writeMs` 102 810,
+# `pgPrimaryWriteMs` 46 529, `storeVerifyMs` 30 274 (champs de
+# `WriteStageTimings`, dashboard.ts). C'est la seule ecriture LENTE mesuree
+# sur ce siege : une borne a 90 s l'aurait coupee, alors qu'elle aboutit.
+DEFAULT_RING_TIMEOUT_S = 10.0
+# Seule ecriture lente mesuree (ci-dessus). 900 s est un CHOIX place
+# AU-DESSUS de cette mesure, pas une mesure : une ecriture plus lente reste
+# coupee — mais le rapport (sorti AVANT la tentative) porte la dette, et
+# l'echec de sonnerie sort 1 avec le compte des echeances dues.
+MEASURED_SLOWEST_APPEND_S = 670.832
+DEFAULT_RING_WRITE_TIMEOUT_S = 900.0
+
+
+def usable_bound(value, default, flag):
+    """Une borne NON exploitable retombe sur son defaut, et le dit.
+
+    `argparse` accepte `--ring-timeout 0` (coupe toute reponse), `-5`
+    (illisible pour le transport) et `nan`/`inf` (aucune borne du tout) :
+    trois valeurs qui ne bornent rien de ce qu'elles pretendent borner.
+    `parser.error` est INTERDIT ici : son code de sortie (2) est celui de
+    « echeance due » — l'organe ne sort qu'en 0/1/2/3/4 et le contrat de
+    code ne doit pas s'ouvrir sur une faute de frappe. On clampe donc, et
+    le WARNING va sur stderr (jamais sur stdout : le JSON y vit).
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if not math.isfinite(number) or number <= 0:
+        print(f"WARNING: {flag} {value!r} n'est pas une borne exploitable "
+              f"(finie et > 0) — defaut {default:g} s applique",
+              file=sys.stderr)
+        return float(default)
+    return number
 # #4729 (piste 2) : seuil SLOW de la telemetrie de lecture. Distinguer
 # « store lent » de « store mort » par des CHIFFRES (p50/p95/max), pas
 # seulement OK/FAILED : la lenteur est le signal precoce du timeout sous
@@ -2512,6 +2564,104 @@ class ReadTelemetry:
         return line
 
 
+class RunProgress:
+    """Journal de PROGRESSION de l'organe (stderr).
+
+    Mesure (03/12, siege po-2025, store PG reel) : la passe de store enchaîne
+    ~1 lecture par dashboard ET par archive de condensation dans la fenetre de
+    48 h — 870 appels en 900 s (1 `list`, 98 `read`, 771 `read_archive`),
+    duree unitaire 0,6 a 1,2 s, maximum 5,5 s, AUCUN appel au-dela de la borne
+    de 10 s. La passe est donc BORNEE appel par appel, mais sa duree totale est
+    de plusieurs dizaines de minutes, et l'organe n'imprimait RIEN avant son
+    verdict : un garde externe borne a 150 s voyait un « blocage » la ou il
+    n'y avait qu'un silence, et le diagnostic envoyait vers un defaut
+    inexistant (« appel dashboard sans borne interne »).
+
+    Le journal rend la passe OBSERVABLE : un bandeau dit l'echelle et le
+    plafond, une ligne par dashboard dit ou la passe en est. Il ne change
+    NI le verdict NI le code de sortie — c'est une ligne de plus sur stderr.
+
+    Desactive par `--no-progress` (les Cron qui captent stderr restent
+    bavards sans le vouloir). Le singleton `PROGRESS` porte l'etat : le
+    passer en parametre a travers `load_entries_from_store` aurait casse la
+    signature d'appel du test d'injection (`_store_loader`).
+    """
+
+    PREFIX = "[organ]"
+
+    def __init__(self):
+        self.enabled = False
+        self.t0 = time.monotonic()
+        self.total_dashboards = 0
+        self.current = 0
+        self.archives_read = 0
+
+    def reset(self, enabled=True):
+        self.enabled = bool(enabled)
+        self.t0 = time.monotonic()
+        self.total_dashboards = 0
+        self.current = 0
+        self.archives_read = 0
+
+    def elapsed(self):
+        return time.monotonic() - self.t0
+
+    def _emit(self, text):
+        if self.enabled:
+            print(f"{self.PREFIX} {text}", file=sys.stderr, flush=True)
+
+    def banner(self, source, dashboards=None, archive_window_hours=None,
+               archive_time_budget=None, archive_hard_ceiling=None):
+        """Bandeau d'ouverture : l'echelle et le plafond de la passe."""
+        if not self.enabled:
+            return
+        parts = [f"source={source}"]
+        if dashboards is not None:
+            parts.append(f"dashboards={dashboards}")
+        if archive_window_hours:
+            parts.append(f"fenetre_archives={archive_window_hours:g}h")
+        if archive_time_budget:
+            parts.append(f"budget_archives={archive_time_budget:g}s")
+        if archive_hard_ceiling:
+            parts.append(f"plafond={archive_hard_ceiling:g}s")
+        parts.append("la passe est LONGUE (des dizaines de minutes) : "
+                     "une borne externe sous le plafond tue une passe saine")
+        self._emit("debut — " + " ; ".join(parts))
+
+    def dashboards_found(self, count):
+        self.total_dashboards = count
+        self._emit(f"listing lu — {count} dashboard(s) a lire")
+
+    def files_read(self, count):
+        """Rejeu : les N fichiers DONNES sont les N dashboards de la passe.
+
+        Le listing n'existe pas dans ce mode, donc `dashboards_found` n'est
+        jamais appele et le resume imprimait « 0/0 dashboard(s) parcourus »
+        sur un fichier sain — un bilan faux, pas seulement muet.
+        """
+        self.total_dashboards = count
+        self.current = count
+        self._emit(f"rejeu — {count} fichier(s) dashboard dans la passe")
+
+    def dashboard_start(self, key, index, total):
+        self.current = index
+        self._emit(f"dashboard {index}/{total} {key} — "
+                   f"{self.archives_read} archive(s) lue(s) a ce jour, "
+                   f"{self.elapsed():.0f}s ecoulees")
+
+    def archive_read(self):
+        self.archives_read += 1
+
+    def summary(self, extra=None):
+        self._emit(f"fin — {self.current}/{self.total_dashboards} "
+                   f"dashboard(s) parcourus, {self.archives_read} archive(s) "
+                   f"lue(s), {self.elapsed():.0f}s"
+                   + (f" ; {extra}" if extra else ""))
+
+
+PROGRESS = RunProgress()
+
+
 def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                             now=None, window_hours=None,
                             archive_window_hours=DEFAULT_ARCHIVE_WINDOW_HOURS,
@@ -2678,11 +2828,17 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
     keys = store_keys_from_listing(read_store({"action": "list"}))
     if keys is None:
         return None
+    PROGRESS.dashboards_found(len(keys))
     entries = []
     errors = []
     window_start = (now - timedelta(hours=window_hours)
                     if now is not None and window_hours else None)
-    for key in keys:
+    for dash_index, key in enumerate(keys, start=1):
+        # Une ligne par dashboard, AU DEBUT de l'iteration : les `continue` du
+        # corps (erreur de lecture, fenetre non couverte, budget epuise) ne
+        # peuvent pas escamoter la ligne — c'est elle qui prouve que la passe
+        # avance.
+        PROGRESS.dashboard_start(key, dash_index, len(keys))
         result = read_store(read_arguments_for_key(key, intercom_limit))
         text = tool_result_text(result)
         if text is None:
@@ -2807,6 +2963,7 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                 archive_text, pg_gap_retry = archive_text_after_pg_gap_retry(
                     read_store, key, name, archive_text, url, bearer,
                     timeout=timeout, budget=archive_budget)
+                PROGRESS.archive_read()
                 try:
                     structured = entries_from_archive_json(archive_text)
                 except ValueError as exc:
@@ -5225,7 +5382,28 @@ def main(argv=None):
                              "sessions ouvertes avant la pose du pointeur) — "
                              f"puis {ORGAN_ENV_FILE} ; valeur vide = aucun "
                              "fichier, les pointeurs compris)")
-    parser.add_argument("--ring-timeout", type=float, default=10.0, metavar="SECONDS")
+    parser.add_argument("--ring-timeout", type=float, default=DEFAULT_RING_TIMEOUT_S,
+                        metavar="SECONDS",
+                        help="borne (s) des LECTURES du store (listing, "
+                             "dashboards, archives, census) ; defaut "
+                             f"{DEFAULT_RING_TIMEOUT_S:g}")
+    parser.add_argument("--ring-write-timeout", type=float,
+                        default=DEFAULT_RING_WRITE_TIMEOUT_S, metavar="SECONDS",
+                        help="borne (s) de l'ECRITURE de la sonnerie — le seul "
+                             "appel de la passe qui ecrit dans le store ; "
+                             "distincte de --ring-timeout parce que l'ecriture "
+                             "attend le PG derriere le proxy ; la seule "
+                             "ecriture LENTE mesuree sur ce siege a dure "
+                             "670 832 ms (30/10, PG de flotte mort) et a rendu — "
+                             "le defaut vit au-dessus, une ecriture plus lente "
+                             "reste coupee — "
+                             f"defaut {DEFAULT_RING_WRITE_TIMEOUT_S:g}")
+    parser.add_argument("--no-progress", action="store_true",
+                        help="silence le journal de PROGRESSION sur stderr "
+                             "(bandeau + une ligne par dashboard). La passe de "
+                             "store est longue (des dizaines de minutes) : le "
+                             "journal la rend observable. Le verdict et le "
+                             "code de sortie ne changent pas.")
     # #5019 : le verrou mono-observateur est pose par `run_cli` (autour du
     # magasin partage). Ces drapeaux sont acceptes ici pour que `main`, appele
     # avec l'argv complet, ne les rejette pas ; `main` lui-meme ne verrouille
@@ -5242,6 +5420,15 @@ def main(argv=None):
                         help="ne pas prendre le verrou mono-observateur (#5019)")
     parser.add_argument("--selftest", action="store_true", help="fixtures locales + sortie")
     args = parser.parse_args(argv)
+
+    # Bornes non exploitables (0, negatif, nan, inf) : clampees sur leur
+    # defaut, avec un WARNING — jamais `parser.error` (exit 2 = « echeance
+    # due »). Voir `usable_bound`.
+    args.ring_timeout = usable_bound(args.ring_timeout, DEFAULT_RING_TIMEOUT_S,
+                                     "--ring-timeout")
+    args.ring_write_timeout = usable_bound(args.ring_write_timeout,
+                                           DEFAULT_RING_WRITE_TIMEOUT_S,
+                                           "--ring-write-timeout")
 
     if args.selftest:
         selftest()
@@ -5264,6 +5451,14 @@ def main(argv=None):
     args.ring_url, args.ring_bearer = resolve_proxy_config(
         args.ring_url, args.ring_bearer, file_values)
 
+    # Journal de progression (stderr) : la passe de store est LONGUE — ~1
+    # lecture par dashboard ET par archive de condensation (mesure 03/12 :
+    # 870 appels en 900 s, max 5,5 s, ZERO appel au-dela de la borne de 10 s).
+    # Sans journal, un garde externe borne a 150 s lisait « blocage » la ou il
+    # n'y avait qu'un silence. Le verdict et le code de sortie sont
+    # inchanges : c'est une ligne de plus sur stderr.
+    PROGRESS.reset(enabled=not args.no_progress)
+
     # Chaine de sources (review #4519 point c) : rejeu explicite -> fichiers ;
     # sinon STORE PG via le meme transport que la sonnerie ; sinon repli miroir
     # G:, qui DEGRADE la mesure quand PG etait configure (les dashboards sont
@@ -5274,11 +5469,20 @@ def main(argv=None):
     degraded_reason = None
     census_report = None
     if args.dashboard_file:
+        PROGRESS.banner(source="replay")
         paths = [Path(p) for p in args.dashboard_file]
+        PROGRESS.files_read(len(paths))
         entries, errors = load_entries(paths)
     else:
         loader = _store_loader or load_entries_from_store
         read_tel = ReadTelemetry(second_retry_budget=args.second_retry_budget)
+        # Le bandeau part AVANT la lecture : la passe de store dure des
+        # dizaines de minutes, c'est le silence qui faisait croire a un
+        # blocage (mesure 03/12 : 870 appels en 900 s, tous sous la borne).
+        PROGRESS.banner(source="store",
+                        archive_window_hours=args.archive_window_hours,
+                        archive_time_budget=args.archive_time_budget,
+                        archive_hard_ceiling=args.archive_hard_ceiling)
         store = (loader(args.ring_url, args.ring_bearer,
                         timeout=args.ring_timeout, now=now,
                         window_hours=args.cycles * args.cycle_hours,
@@ -5384,6 +5588,7 @@ def main(argv=None):
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
               "sur une mesure absente", file=sys.stderr)
+        PROGRESS.summary(extra="sortie 1")
         return 1
 
     # Plafond de fraicheur du miroir : la plus recente entree doit dater de
@@ -5395,6 +5600,7 @@ def main(argv=None):
         print("ERROR: miroir gele — entree la plus recente plus vieille qu'un cycle ; "
               "mesure non fiable, aucune sonnerie sur des donnees mortes",
               file=sys.stderr)
+        PROGRESS.summary(extra="sortie 1")
         return 1
 
     if errors:
@@ -5412,6 +5618,7 @@ def main(argv=None):
                   "cycle suivant sur une lecture complete", file=sys.stderr)
         print(f"ERROR: {len(errors)} dashboard(s) illisible(s) sur {len(paths)} — "
               f"mesure partielle, codes 0/2/3 non fiables", file=sys.stderr)
+        PROGRESS.summary(extra="sortie 1")
         return 1
 
     if code == 2 and args.ring:
@@ -5421,6 +5628,7 @@ def main(argv=None):
                   f"ou fichier --env-file / {ORGAN_ENV_POINTER}) — la sonnerie "
                   "N'EST PAS partie",
                   file=sys.stderr)
+            PROGRESS.summary(extra="sortie 1")
             return 1
         # #4896 (decision (b)) : les sonneries deja vues viennent des entrees
         # DEJA LUES (le dashboard global en fait partie) — aucune lecture
@@ -5433,7 +5641,8 @@ def main(argv=None):
                   "absent ou dossier hors de tout depot git) — le dashboard "
                   "l'estampillera du defaut de son hote (#5041)", file=sys.stderr)
         outcome = publish_ring(overdue, args.ring_url, args.ring_bearer,
-                               timeout=args.ring_timeout, now=now.timestamp(),
+                               timeout=args.ring_write_timeout,
+                               now=now.timestamp(),
                                seen_ring_entries=entries,
                                window_notices=window_exit_notices(
                                    escalations, now,
@@ -5454,8 +5663,14 @@ def main(argv=None):
                   f"la tranche de 24 h (#4896) — aucune nouvelle sonnerie "
                   f"({len(overdue)} escalade(s))", file=sys.stderr)
         elif not outcome:
-            print("ERROR: la sonnerie N'EST PAS partie (transport) — l'echeance "
-                  "reste depassee, relancer au cycle suivant", file=sys.stderr)
+            # La dette ne doit pas disparaitre derriere l'echec de sonnerie :
+            # le rapport (et le JSON) sont deja sortis AVANT la tentative, donc
+            # la mesure est dans la sortie ; la LIGNE porte en plus le compte.
+            print(f"ERROR: la sonnerie N'EST PAS partie (transport, borne "
+                  f"{args.ring_write_timeout:g} s) — {len(overdue)} echeance(s) "
+                  f"depassee(s) reste(nt) due(s) ; relancer au cycle suivant",
+                  file=sys.stderr)
+            PROGRESS.summary(extra="sortie 1")
             return 1
         elif outcome == "deduplicated":
             print(f"ring: sonnerie deja presente sur le dashboard global pour "
@@ -5470,8 +5685,10 @@ def main(argv=None):
         # (et sonne) ci-dessus, mais le code de sortie ne peut pas le
         # consacrer — la mesure ne portait pas sur la source de verite.
         print(f"ERROR: {degraded_reason}", file=sys.stderr)
+        PROGRESS.summary(extra="mesure DEGRADEE")
         return 1
 
+    PROGRESS.summary()
     return code
 
 
