@@ -3417,8 +3417,9 @@ Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare 
         self.assertIn("Portee vide OU cible sortie de la fenetre de lecture",
                       notices[0])
         self.assertIn(
-            "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte), "
-            "2026-11-02T23:25:00Z (ouverte)", notices[0])
+            "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte, "
+            "scope: 00:13Z), 2026-11-02T23:25:00Z (ouverte, scope: 23:25Z)",
+            notices[0])
 
     def test_orphan_notice_marks_the_closed_escalations_of_the_lane(self):
         # Une escalade deja close par un AUTRE [REPAIRED] de la lane reste
@@ -3433,8 +3434,48 @@ Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare 
         entries, _ = cde.load_entries([path])
         notices = cde.orphan_scope_notices(entries)
         self.assertEqual(len(notices), 1, notices)
-        self.assertIn("2026-11-03T00:13:00Z (closee)", notices[0])
-        self.assertIn("2026-11-02T23:25:00Z (ouverte)", notices[0])
+        self.assertIn("2026-11-03T00:13:00Z (closee, scope: 00:13Z)", notices[0])
+        self.assertIn("2026-11-02T23:25:00Z (ouverte, scope: 23:25Z)", notices[0])
+
+    def test_orphan_notice_gives_the_scope_form_the_organ_reads(self):
+        # Cas rapporte par po-2025:claudish 03/12 (RAPPORTE, non rejoue ici) :
+        # escalade de `myia-po-2028|CoursIA-3` posee a 15:24:54.762Z, portee
+        # ecrite `15:24:54Z` — meme minute. Rien ne matche : `15:24`
+        # est suivi de `:`, `24:54Z` est precede de `:`. Rien n'est ferme
+        # (#4746 inchange), et le WARN donnait la pose en ISO complet — la
+        # forme que la lane venait de recopier. Tueur : sur la base, le WARN
+        # ne porte ni `scope: 00:13Z` ni la mention des secondes.
+        self.assertEqual(cde.SCOPE_TIME_RE.findall("15:24:54Z"), [])
+        self.assertEqual(cde.SCOPE_TIME_RE.findall("15:24Z"),
+                         [("15", "24")])
+        path = self.two_escalations(
+            "scoped-with-seconds.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:13:00Z\n")
+        self.assertEqual(self.statuses(path), {
+            "2026-11-02T23:25:00Z": "overdue",
+            "2026-11-03T00:13:00Z": "overdue"})
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("scope=00:13:00Z", notices[0])
+        self.assertIn("2026-11-03T00:13:00Z (ouverte, scope: 00:13Z)",
+                      notices[0])
+        self.assertIn(
+            "portee ecrite avec des secondes (00:13:00) : NON lue, la forme "
+            "attendue est HH:MMZ", notices[0])
+
+    def test_orphan_notice_says_nothing_of_seconds_for_a_plain_scope(self):
+        # La mention des secondes ne vient QUE pour une portee qui en porte :
+        # un `scope: 00:11Z` sans cible garde son libelle d'origine.
+        path = self.two_escalations(
+            "scoped-plain-no-seconds-hint.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:11Z\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertNotIn("secondes", notices[0])
 
     def test_scope_naming_its_escalation_prints_no_orphan_notice(self):
         # La bonne heure (celle de POSE de B) nomme B : rien a signaler.

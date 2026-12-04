@@ -395,6 +395,21 @@ SCOPE_TIME_RE = re.compile(
 # Un id de message plus court que cela n'est pas un marqueur de portee : le
 # reconnaitre par sous-chaine ferait matcher du texte ordinaire.
 SCOPED_ID_MIN_CHARS = 8
+# Une portee ecrite AVEC des secondes (`15:24:54Z`) n'est pas lue par
+# `SCOPE_TIME_RE`, et le contrat reste `HH:MMZ` : une seule forme, sans
+# ambiguite. Cas mesure po-2025:claudish 03/12 : escalade POSEE a
+# 15:24:54.762Z, portee `15:24:54Z`, meme minute — rien ne matche (`15:24`
+# est suivi de `:`, `24:54Z` est precede de `:`), donc rien n'est ferme, et
+# le WARN listait la pose en ISO complet : la forme meme que la lane
+# recopiait. Le motif sert au WARN pour le DIRE.
+SCOPE_WITH_SECONDS_RE = re.compile(r"(?<![0-9:])[0-2][0-9]:[0-5][0-9]:[0-5][0-9]")
+
+
+def scope_form(pose):
+    """`HH:MMZ` — la seule forme d'heure que `SCOPE_TIME_RE` lise — pour un
+    instant de pose rendu par `readable_lane_escalations` (ISO : la heure
+    commence au 12e caractere)."""
+    return f"{pose[11:16]}Z"
 # Ligne `[msg: id]` posee en tete par le miroir (meme enveloppe que
 # `META_LINE_RE`) : elle porte le messageId que la portee #4746 peut citer.
 MSG_ID_RE = re.compile(r"^\[msg:\s*(?P<id>[^\]\n]+?)\s*\]$", re.M)
@@ -1008,11 +1023,21 @@ def orphan_scope_notices(entries):
         value = " ".join(scope_marker_text(entry["body"]).split())
         posted = entry["ts"].isoformat().replace("+00:00", "Z")
         targets = readable_lane_escalations(ordered, declarations, identity)
+        # Chaque cible porte la forme que l'organe LIT : la lane recopiait
+        # l'instant ISO liste ici, et cette forme n'est pas lue (cas
+        # po-2025:claudish 03/12, portee `15:24:54Z` pour une escalade posee
+        # a 15:24:54.762Z).
         listed = ", ".join(
-            f"{pose} ({'closee' if closed else 'ouverte'})"
+            f"{pose} ({'closee' if closed else 'ouverte'}, "
+            f"scope: {scope_form(pose)})"
             for pose, closed in reversed(targets[-5:]))
         if len(targets) > 5:
             listed += f" (+{len(targets) - 5} autre(s))"
+        seconds = SCOPE_WITH_SECONDS_RE.search(value)
+        if seconds:
+            listed += (f" — portee ecrite avec des secondes "
+                       f"({seconds.group(0)}) : NON lue, la forme attendue "
+                       f"est HH:MMZ")
         notices.append(
             f"WARN portee sans cible : [REPAIRED] {entry['lane']} {posted} "
             f"scope={value} — aucune escalade lue de la lane ne correspond, "
