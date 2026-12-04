@@ -41,7 +41,9 @@ signalé**. C'est le défaut de fond documenté par l'Épic #3293.
    purge ne peut plus reprendre en silence.
 2. **Archive le delta.** Les transcripts nouveaux ou modifiés depuis le dernier passage sont
    compressés dans `transcripts-<machine>-<horodatage>.7z`, vérifiés par `7z t`, puis copiés
-   vers `G:\Mon Drive\Backups-Cloud\claude-transcripts\<machine>\`.
+   vers `G:\Mon Drive\Backups-Cloud\claude-transcripts\<machine>\` (défaut ; un montage
+   anglophone s'appelle `G:\My Drive\…` — passer `-GDriveDir`, sinon `shippedOffsite: false`
+   et la purge reste éteinte).
 3. **Écrit un manifeste** local et distant : machine, rétention effective, nombre de transcripts
    suivis, date du plus ancien et du plus récent, dernière archive, si l'envoi distant a
    réussi, et l'état de la purge (`purge`).
@@ -264,6 +266,10 @@ gagner.
 - Les tâches **Roo/Zoo** — déjà couvertes par `task-archive/` (`roosync_indexing action:"archive"`).
 - L'index sémantique **Qdrant** — sauvegarde distincte, voir [`docs/qdrant/backup-layer-1.md`](../../qdrant/backup-layer-1.md).
 - Les captures du proxy **claudish** — `scripts/compress-captures.ps1` dans le dépôt claudish.
+- Les fichiers **hors `*.jsonl`** du dossier projects (`tool-results/`, `.md`, `.json` ; mesuré
+  sur myia-web2 le 03/12 : 394 fichiers, 18,3 Mio) : l'archive et la preuve de `state.json` ne
+  portent que les `*.jsonl`. Que la purge de Claude Code les retire avec la session n'est pas
+  établi : avant `-PurgeDays` sur un siège, le vérifier ou accepter cette perte explicitement.
 
 ---
 
