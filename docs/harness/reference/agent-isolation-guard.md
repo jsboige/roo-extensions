@@ -1,7 +1,7 @@
 # Garde PreToolUse — isolation worktree des sous-agents sous un lecteur en minuscule (#4934)
 
 **Hook :** `scripts/hooks/guard-agent-isolation.js` · **Tests :** `scripts/hooks/tests/guard-agent-isolation.test.js` (CI, job statique)
-**Rollback :** `AGENT_ISOLATION_GUARD=0`
+**Rollback :** `AGENT_ISOLATION_GUARD=0` (refus d'isolation) · `AGENT_PIN_STRIP=0` (réécriture des agents épinglés, #5089)
 
 ## Ce que la garde refuse
 
@@ -14,6 +14,36 @@ sur `worktree`.
 
 Tout le reste passe : session en majuscule (`D:\`, contrôle positif, `worktree` comme `remote`), appel
 sans isolation, chemins POSIX, autre outil que `Agent`/`Task`, payload illisible (fail-open).
+
+## Agents épinglés : réécriture au lieu de refus (#5089 G1c)
+
+`sol`, `terra` et `luna` fixent leur modèle dans leur définition, et un `model` passé à l'appel l'écrase
+(règle `always-sonnet-subagent` v2.2). Pour ces trois agents, la garde ne refuse jamais : elle réécrit
+l'appel (`updatedInput` sur stdout, `permissionDecision: "allow"`, exit 0).
+
+- `model` est **toujours** retiré.
+- `isolation` est retirée **là où la garde l'aurait refusée** (lecteur en minuscule) : c'est la réécriture
+  que le message de refus prescrit. Le brief reçoit alors une ligne qui interdit d'écrire hors d'un
+  worktree qu'il nomme, car l'agent tourne dans le checkout de l'appelant. Sous `D:\`, l'isolation est
+  gardée.
+- Sans `model` ni isolation refusée, l'appel passe tel quel (aucune sortie).
+
+Pourquoi : un parent servi par OpenAI remplit les champs optionnels de l'outil `Agent` à chaque appel,
+même quand on le lui interdit. Mesures du 04/12 sur ai-01, Claude Code 2.1.283, parent `gpt-6-luna` :
+- `model: "sonnet"` et une valeur d'`isolation` sur 2 appels sur 2 ;
+- l'appel est retombé sur la chaîne Sonnet ;
+- sous `d:\`, la garde l'a refusé à chaque essai (~28 refus, aucun abouti).
+
+Les hooks `PreToolUse` reçoivent tous l'entrée **d'origine** (ils tournent en parallèle). Un second hook
+qui retirerait `isolation` arriverait donc trop tard : le refus passe avant. La réécriture vit pour cette
+raison dans ce hook-ci.
+
+Témoin de bout en bout (04/12, même parent, session sous `d:\`) : l'appel émis portait `model: "sonnet"`
+et `isolation: "remote"`. Il a été réécrit en un seul essai, et `terra` a été servie par `gpt-6.1-terra`
+(champ `model` des réponses), boucle d'outils menée à terme.
+
+Les autres agents gardent le traitement commun : un parent OpenAI qui remplit `isolation` sous `d:\`
+reste refusé.
 
 ## Pourquoi
 

@@ -29,7 +29,7 @@ L'outil Agent n'accepte que les alias de rôle (`sonnet`, `haiku`, `opus`, `fabl
 | `terra` | `cx@gpt-6.1-terra` | Sonnet | implémentation, enquête, correctif multi-fichiers | + Write, PowerShell |
 | `sol` | `cx@gpt-6.2-sol` | Opus | architecture, cause racine, revue critique | + `codebase_search` |
 
-- **Appeler sans `model`** : le paramètre écrase la définition (règle `always-sonnet-subagent` v2.2).
+- **Appeler sans `model`** : le paramètre écrase la définition (règle `always-sonnet-subagent` v2.2). La garde `guard-agent-isolation` le retire quand un parent l'ajoute quand même, ce que fait un parent servi par OpenAI ([détail](agent-isolation-guard.md#agents-épinglés--réécriture-au-lieu-de-refus-5089-g1c)).
 - **Brief complet en prompt** (objectif, périmètre, critère de fin) ; l'agent rend `NOT_READY` sinon. Les gestes publics (commit, PR, dashboard) restent à l'appelant.
 - **Quota OpenAI épuisé** : relancer la tâche sur `general-purpose` avec `model: "sonnet"` (ou `"haiku"` pour luna).
 - **Coût de harnais** : un sous-agent Claude Code porte ~26 500 tokens d'entrée par appel, même sur une tâche triviale (CLAUDE.md, règles, outils). Pour une tâche autonome sans le dépôt (résumé, recherche, revue), sk-agent `call_agent` est plus léger.
