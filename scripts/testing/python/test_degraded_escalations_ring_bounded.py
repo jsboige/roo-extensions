@@ -497,6 +497,31 @@ class RingBody(unittest.TestCase):
                           if line.startswith("- ") and " : " in line], [], body)
         self.assertLessEqual(nbytes(body), budget)
 
+    def test_a_saturated_lot_still_pays_the_rung_by_footer(self):
+        # Le pied « Sonnee par … » est reserve dans le budget (sans lui, les
+        # tests de saturation meurent) ; ce test le fige sur un lot SATURE,
+        # seul cas ou il coute des lanes : le plafond tient, le pied est la,
+        # et la lane qu'il nomme n'est jamais lue comme lane du lot (#4896).
+        rows = [escalation(f"lane-{n:03d}|ws", excerpt="e" * 200)
+                for n in range(120)]
+        author = {"machineId": "myia-web2", "workspace": "roo-extensions"}
+        footer = cde.ring_rung_by_line(author)
+        without = cde.build_ring_content(rows)
+        with_rung = cde.build_ring_content(rows, rung_by=author)
+        self.assertLessEqual(nbytes(without), cde.RING_MAX_BYTES)
+        self.assertLessEqual(nbytes(with_rung), cde.RING_MAX_BYTES)
+        self.assertNotIn(footer, without)
+        self.assertIn(footer, with_rung)
+        self.assertNotIn("myia-web2:roo-extensions",
+                         cde.ring_lanes_from_body(with_rung))
+        # Le prix du pied, mesure sur ce lot : une a deux lanes listees de
+        # moins (elles passent sur la ligne de debord et resonnent au passage
+        # suivant). Ce n'est pas une perte : la dette reste comptee.
+        named_without = len(cde.ring_lanes_from_body(without))
+        named_with = len(cde.ring_lanes_from_body(with_rung))
+        self.assertGreater(named_without, 0)
+        self.assertGreaterEqual(named_with, named_without - 2)
+
     def test_no_declaration_token_on_the_new_paths(self):
         # Un `[REPAIRED]` litteral dans la sonnerie serait lu comme la
         # reparation de l'escalade qu'elle sonne.
@@ -565,6 +590,105 @@ class PublishRingAuthor(unittest.TestCase):
     def test_without_an_author_there_is_no_field(self):
         cde.publish_ring([escalation("a|ws")], "https://example.invalid", "test-bearer")
         self.assertNotIn("author", self.calls[0][0])
+
+    # --- #5041 (suite) : un auteur refuse ne tait pas la sonnerie ----------
+    # Texte mesure le 04/12 en refusant `myia-web2` sur le chemin reel de la
+    # sonnerie (`assertStampsMachine`, message-helpers.ts, #4135).
+    REFUSAL = ('Paramètre "author" refusé : la machine « myia-web2 » n\'est pas '
+               'assertable sur ce process (ROOSYNC_TRUSTED_CALLER_IDS ne la '
+               'liste pas).')
+
+    def _patch_transport(self, transport):
+        patcher = mock.patch.object(cde, "_load_transport",
+                                    return_value=transport)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_refused_author_falls_back_once_without_the_stamp(self):
+        author = {"machineId": "myia-web2", "workspace": "roo-extensions"}
+        seen = []
+
+        def transport(arguments, url, bearer, timeout=10.0, client=None,
+                      return_rejected_text=False, **_kw):
+            seen.append((dict(arguments), return_rejected_text))
+            if "author" in arguments:
+                # Comme le transport reel : le texte n'est rendu que sur
+                # demande explicite (`return_rejected_text`).
+                return self.REFUSAL if return_rejected_text else None
+            return {"content": [{"type": "text", "text": json.dumps(
+                {"success": True, "action": "append"})}]}
+
+        self._patch_transport(transport)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            outcome = cde.publish_ring([escalation("a|ws")],
+                                       "https://example.invalid", "test-bearer",
+                                       author=author)
+        self.assertEqual(outcome, "posted")
+        self.assertEqual(len(seen), 2, [a.get("author") for a, _ in seen])
+        first, first_flag = seen[0]
+        second, second_flag = seen[1]
+        self.assertEqual(first["author"], author)
+        self.assertTrue(first_flag)
+        self.assertNotIn("author", second)
+        self.assertTrue(second_flag)
+        # Le refus n'a rien ecrit : meme id d'idempotence, donc pas de doublon.
+        self.assertEqual(second["messageId"], first["messageId"])
+        # Le corps garde QUI sonne, et nomme le remede operateur.
+        self.assertIn("Sonnee par myia-web2:roo-extensions", second["content"])
+        self.assertIn("ROOSYNC_TRUSTED_CALLER_IDS", second["content"])
+        self.assertIn("`myia-web2`", second["content"])
+        self.assertLessEqual(nbytes(second["content"]), cde.RING_MAX_BYTES)
+        self.assertIn("repli SANS `author`", stderr.getvalue())
+
+    def test_any_other_server_rejection_stays_a_failure(self):
+        author = {"machineId": "myia-web2", "workspace": "roo-extensions"}
+        seen = []
+
+        def transport(arguments, url, bearer, timeout=10.0, client=None,
+                      return_rejected_text=False, **_kw):
+            seen.append(arguments)
+            return "Error: something else entirely (EACCES)"
+
+        self._patch_transport(transport)
+        with contextlib.redirect_stderr(io.StringIO()):
+            outcome = cde.publish_ring([escalation("a|ws")],
+                                       "https://example.invalid", "test-bearer",
+                                       author=author)
+        self.assertIsNone(outcome)
+        self.assertEqual(len(seen), 1)  # aucun repli sur un autre refus
+
+    def test_a_fallback_that_is_also_refused_is_a_failure(self):
+        author = {"machineId": "myia-web2", "workspace": "roo-extensions"}
+
+        def transport(arguments, url, bearer, timeout=10.0, client=None, **_kw):
+            return self.REFUSAL
+
+        self._patch_transport(transport)
+        with contextlib.redirect_stderr(io.StringIO()):
+            outcome = cde.publish_ring([escalation("a|ws")],
+                                       "https://example.invalid", "test-bearer",
+                                       author=author)
+        self.assertIsNone(outcome)
+
+    def test_the_as_refusal_is_not_the_author_refusal(self):
+        # `as` est un autre parametre, un autre chemin (message-helpers.ts) :
+        # le repli ne doit pas s'y declencher.
+        self.assertFalse(cde.author_stamp_refused(
+            'Paramètre "as" refusé : l\'identité « myia-web2 » n\'est pas '
+            'assertable sur ce process'))
+        self.assertFalse(cde.author_stamp_refused("Error: something else"))
+        self.assertFalse(cde.author_stamp_refused(None))
+
+    def test_the_rung_by_line_is_not_a_lane_of_the_lot(self):
+        # La deduplication #4896 relit `- <lane> — ` : la ligne d'attribution
+        # ne doit jamais etre prise pour une lane sonnee du lot.
+        body = cde.build_ring_content(
+            [escalation("a|ws")],
+            rung_by={"machineId": "myia-web2", "workspace": "roo-extensions"})
+        self.assertIn("Sonnee par myia-web2:roo-extensions", body)
+        self.assertNotIn("myia-web2:roo-extensions", cde.ring_lanes_from_body(body))
+        self.assertLessEqual(nbytes(body), cde.RING_MAX_BYTES)
 
 
 class _GitSeat(unittest.TestCase):

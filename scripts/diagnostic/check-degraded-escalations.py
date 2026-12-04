@@ -3257,8 +3257,41 @@ def _ring_fit_lines(head, lane_lines, tail, max_bytes):
     return emitted, dropped
 
 
+def _author_lane(author):
+    """(lane `machine:workspace`, machine) d'un auteur de sonnerie.
+
+    `author` est la forme de `ring_author()` (`{"machineId", "workspace"}`) ;
+    une chaine est acceptee telle quelle (machine = lane).
+    """
+    if isinstance(author, dict):
+        machine = str(author.get("machineId") or "")
+        workspace = str(author.get("workspace") or "")
+        return (f"{machine}:{workspace}" if workspace else machine), machine
+    text = str(author or "")
+    return text, text
+
+
+def ring_rung_by_line(author):
+    """#5041 (suite) : qui a sonne, quand l'hote a refuse de l'estampiller.
+
+    Le champ `author` a ete refuse par `assertStampsMachine` (#4135) et la
+    sonnerie est repartie SANS lui : le dashboard l'a donc estampillee de
+    l'hote qui sert l'appel. Le corps garde la lane qui sonne et nomme le
+    remede -- une entree MACHINE entiere (sans `:workspace` : une entree de
+    lane reste inerte sur ce garde) dans `ROOSYNC_TRUSTED_CALLER_IDS` du
+    process RSM qui sert.
+
+    La ligne ne commence pas par `- <lane> — ` : `ring_lanes_from_body` ne
+    doit pas la lire comme une lane du lot (#4896).
+    """
+    lane, machine = _author_lane(author)
+    return (f"Sonnee par {lane} ; l'hote a refuse d'estampiller cet auteur, "
+            f"la sonnerie porte donc son identite. Remede : entree machine "
+            f"`{machine}` dans ROOSYNC_TRUSTED_CALLER_IDS du process RSM.")
+
+
 def build_ring_content(overdue, window_notices=None, max_bytes=None,
-                       rung_lanes=None):
+                       rung_lanes=None, rung_by=None):
     """Le corps de la sonnerie, sous le seuil de decoupage du dashboard (#5041).
 
     Resume + escalades REPARABLES, une ligne par lane. Le range a part
@@ -3266,6 +3299,10 @@ def build_ring_content(overdue, window_notices=None, max_bytes=None,
     ligne : un compte par classe dans l'en-tete, le detail restant sur la
     sortie de l'organe. Le message tient sous `max_bytes` : ce qui ne tient
     pas est compte sur une ligne de debord, jamais coupe par le dashboard.
+
+    `rung_by` (#5041, suite) : la lane qui sonne quand l'hote a refuse son
+    estampille d'auteur -- nommee en pied de message (`ring_rung_by_line`),
+    dans le budget comme le pied.
 
     Ordre de priorite quand la taille serre -- ce qui ne reviendra pas part
     d'abord :
@@ -3349,6 +3386,8 @@ def build_ring_content(overdue, window_notices=None, max_bytes=None,
     footer = ["Le mecanisme porte l'echeance, pas la memoire de la lane : "
               "un `REPAIRED` de la lane ferme l'escalade ; un bilan de "
               "cycle ne ferme rien."]
+    if rung_by:
+        footer.append(ring_rung_by_line(rung_by))
     lane_overflow = _ring_overflow_line(len(lane_lines))
     if notices:
         lines.append("Escalades qui sortent de la fenetre de lecture de "
@@ -3746,6 +3785,21 @@ def resolve_proxy_config(cli_url, cli_bearer, file_values):
     return url, bearer
 
 
+def author_stamp_refused(text):
+    """#5041 (suite) : le serveur a refuse le seul champ `author` (#4135).
+
+    Texte mesure (`assertStampsMachine`, message-helpers.ts) :
+    `Parametre "author" refuse : la machine « myia-web2 » n'est pas assertable
+    sur ce process (ROOSYNC_TRUSTED_CALLER_IDS ne la liste pas).`
+
+    Deux marqueurs independants -- le parametre nomme ET la raison : le refus
+    du parametre `as` (autre chemin, autre texte) n'est pas confondu avec
+    celui-ci, et un texte quelconque ne declenche pas de repli.
+    """
+    return (isinstance(text, str) and "assertable" in text
+            and '"author"' in text)
+
+
 def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
                  seen_ring_entries=None, window_notices=None, author=None):
     """Poste la sonnerie. Rend `"posted"`, `"deduplicated"`, `"muted"` ou None.
@@ -3767,6 +3821,15 @@ def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
     `author` (#5041) : la lane qui sonne (`ring_author`), pour que le
     recensement dise QUI a sonne. `None` : pas de champ -- l'estampille par
     defaut de l'hote, comme avant.
+
+    #5041 (suite) : l'auteur peut etre REFUSE par l'hote qui sert l'appel
+    (`assertStampsMachine`, #4135). Mesure du 04/12 sur le chemin reel de la
+    sonnerie : l'en-tete `x-roosync-as` n'a pas de lecteur (dernier maillon
+    stdio), donc une lane absente de `ROOSYNC_TRUSTED_CALLER_IDS` ne peut pas
+    se signer. Le refus n'ecrit RIEN : un SEUL repli sans `author` (meme
+    `messageId`) est tente, le corps nomme la lane qui sonne
+    (`ring_rung_by_line`), et le remede est dit sur stderr. Tout autre rejet
+    serveur reste un echec (None), comme avant.
     """
     ring_id = build_ring_id(overdue, now=now,
                             seen_ring_entries=seen_ring_entries)
@@ -3774,18 +3837,40 @@ def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
         return "muted"
     rung = (ring_lanes_already_posted(seen_ring_entries, now=now)
             if seen_ring_entries is not None else set())
-    arguments = {
-        "action": "append",
-        "type": "global",
-        "tags": ["ASK-USER", "DEGRADED-ESCALATION"],
-        "content": build_ring_content(overdue, window_notices=window_notices,
-                                      rung_lanes=rung),
-        "messageId": ring_id,
-    }
-    if author:
-        arguments["author"] = author
-    result = _load_transport()(arguments, url, bearer, timeout=timeout,
-                               client="degraded-escalations")
+
+    def arguments_for(author_value, rung_by=None):
+        arguments = {
+            "action": "append",
+            "type": "global",
+            "tags": ["ASK-USER", "DEGRADED-ESCALATION"],
+            "content": build_ring_content(overdue,
+                                          window_notices=window_notices,
+                                          rung_lanes=rung, rung_by=rung_by),
+            "messageId": ring_id,
+        }
+        if author_value:
+            arguments["author"] = author_value
+        return arguments
+
+    call = _load_transport()
+    # Le texte du refus n'est demande que s'il y a un `author` a sauver :
+    # sans lui, le contrat fail-closed des autres appelants ne change pas.
+    result = call(arguments_for(author), url, bearer, timeout=timeout,
+                  client="degraded-escalations",
+                  return_rejected_text=bool(author))
+    if isinstance(result, str):
+        if not (author and author_stamp_refused(result)):
+            return None  # rejet serveur : rien n'est poste
+        lane, _machine = _author_lane(author)
+        print("WARNING: sonnerie : l'hote a refuse l'estampille d'auteur "
+              f"({lane}) — repli SANS `author`, meme messageId ; remede : "
+              "entree machine dans ROOSYNC_TRUSTED_CALLER_IDS du process RSM "
+              "(#4135)", file=sys.stderr)
+        result = call(arguments_for(None, rung_by=author), url, bearer,
+                      timeout=timeout, client="degraded-escalations",
+                      return_rejected_text=True)
+        if isinstance(result, str):
+            return None
     if result is None:
         return None
     try:
