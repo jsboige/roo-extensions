@@ -846,31 +846,53 @@ def _open_prs_rest(slug, pats):
 CLAIM_TOKEN = re.compile(r"^[\w ./\\-]+\.(?:ipynb|md)$")
 
 #: Age (jours) au-dela duquel un commentaire [CLAIMED ...] paths: sans PR ne
-#: retient plus ses chemins. Mesure po-2025 du 04/12 : 387 chemins retenus sans
-#: PR, dont 373 par un claim de plus de 14 j (le plus vieux : 97 j), sur 7
-#: lanes — et ni peremption ni liberation, donc un ensemble qui ne fait que
-#: croitre : chaque reconstruction de la file planifiait moins. ADR 017 : un
-#: claim d'issue expire a 24 h. Sept jours separent les deux populations
-#: mesurees (3 claims <= 1 j, aucun entre 1 et 7 j).
+#: retient plus ses chemins.
+#:
+#: Mesure po-2025 du 04/12 12:19Z (156 commentaires de claim, 398 chemins
+#: distincts) : un chemin est tenu si AU MOINS un de ses claims est dans la
+#: fenetre — l'age qui decide est donc celui du claim le plus RECENT. Par cet
+#: age : <= 1 j : 14 chemins | 1-7 j : 0 | 7-14 j : 10 | > 14 j : 374.
+#: La bande 1-7 j est vide, la bande 7-14 j ne l'est PAS : la fenetre de 7 j
+#: libere 384 chemins = 374 (> 14 j) + 10 (7-14 j), et non les seuls vieux.
+#: C'est voulu : ADR 017 expire un claim d'issue a 24 h, la fenetre de 7 j
+#: est deliberement lenient, et un claim de 7 a 14 j sans PR releve de la meme
+#: classe que les plus vieux (personne ne tient la PR qui l'a emis).
 CLAIM_MAX_AGE_DAYS = 7
 
 
-def claim_expired(created_at, now=None, max_age_days=CLAIM_MAX_AGE_DAYS):
-    """True quand un commentaire [CLAIMED...] est plus vieux que la fenetre.
+def _parse_stamp(value):
+    """Datetime aware (UTC assume si la date est naive), ou None si la date est
+    absente ou illisible."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
 
-    Fail-closed : date absente ou illisible, fenetre <= 0 => le claim est
-    honore (un claim inconnu n'est jamais traite comme absent).
+
+def claim_expired(created_at, now=None, max_age_days=CLAIM_MAX_AGE_DAYS, updated_at=None):
+    """True quand un commentaire [CLAIMED...] n'est plus dans la fenetre.
+
+    Fail-closed : date de creation absente ou illisible, fenetre <= 0 => le
+    claim est honore (un claim inconnu n'est jamais traite comme absent).
+
+    `updated_at` : un claim RENEWLE par edition garde son `created_at` et
+    perdrait ses chemins au septieme jour malgre le rafraichissement. On
+    prend donc le plus frais des deux horodatages — ce qui ne peut que
+    RAFRESHIR un claim, jamais l'accelerer. Mesure po-2025 du 04/12 12:19Z :
+    0 commentaire de claim reedite dans l'etat courant (l'effet est donc nul
+    aujourd'hui) ; la classe est fermee pour l'avenir.
     """
     if not max_age_days or max_age_days <= 0:
         return False
-    if not isinstance(created_at, str) or not created_at.strip():
+    stamp = _parse_stamp(created_at)
+    if stamp is None:
         return False
-    try:
-        stamp = datetime.fromisoformat(created_at.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=timezone.utc)
+    updated = _parse_stamp(updated_at)
+    if updated is not None and updated > stamp:
+        stamp = updated
     now = time.time() if now is None else now
     return now - stamp.timestamp() > max_age_days * 86400
 
@@ -909,6 +931,9 @@ def issue_claims(slug, issues, now=None, max_age_days=CLAIM_MAX_AGE_DAYS, expire
     connaissait aucune peremption. Un chemin tenu aussi par un claim dans la
     fenetre reste retenu. Quand un ensemble est passe en `expired`, il recoit
     les chemins liberes. Une fenetre <= 0 honore tous les claims (avant).
+
+    `updated_at` est lu pour un claim RENOUVE par edition : le chemin survit
+    alors que `created_at` reste vieux.
     """
     paths, released = set(), set()
     for issue in issues:
@@ -928,7 +953,8 @@ def issue_claims(slug, issues, now=None, max_age_days=CLAIM_MAX_AGE_DAYS, expire
                 found = claimed_paths([c.get("body") or ""])
                 if not found:
                     continue
-                if claim_expired(c.get("created_at"), now, max_age_days):
+                if claim_expired(c.get("created_at"), now, max_age_days,
+                                 updated_at=c.get("updated_at")):
                     released |= found
                 else:
                     paths |= found
@@ -1438,7 +1464,8 @@ def main():
                     help="un commentaire [CLAIMED ...] paths: sans PR plus vieux que N jours "
                          "ne retient plus ses chemins ; 0 = honorer tous les claims (avant)")
     ap.add_argument("--print-conflicts", action="store_true",
-                    help="imprime le conflict set (JSON: held/claims/branches) et "
+                    help="imprime le conflict set (JSON: held/claims/released/"
+                         "released_and_free/branches) et "
                          "sort AVANT le scan, sans ecrire la file -- pour un semis "
                          "voie legere hors CONTRATS : le semis 16/10 listait les "
                          "PRs tenues a la main et a duplique #21032 ; tout semis "
@@ -1462,10 +1489,18 @@ def main():
         # sans KeyError, sans scan-wt, sans ecriture de file.
         issues = sorted(set(issues) | set(default_issues()))
         held, open_branches = open_prs(args.slug, issues)
-        claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days)
+        released = set()
+        claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days,
+                              expired=released)
+        # R2 : le chemin de diagnostic applique la fenetre — il doit donc dire
+        # ce qu'elle jette. `released` = chemins dont le claim n'est plus
+        # honore ; `released_and_free` = ceux qu'aucune PR ouverte ne tient
+        # encore (R3 : ne pas promettre "planifiable" ce qui reste tenu).
         print(json.dumps({
             "held": held,
             "claims": sorted(claims),
+            "released": sorted(released),
+            "released_and_free": sorted(released - set(held)),
             "branches": sorted(b for b in open_branches if b),
         }, ensure_ascii=False))
         return
@@ -1497,8 +1532,13 @@ def main():
     print("deconfliction: %d tenus par une PR ouverte (%s) | %d claims sans PR"
           % (len(held), ", ".join("#%d" % i for i in issues), len(claims)))
     if released:
-        print("claims sans PR de plus de %g j, non honores (liberes) : %d chemin(s)"
+        # R3 : un claim expire ne libere pas un chemin qu'une PR ouverte tient
+        # encore — dire les deux nombres, ne promettre que le second.
+        free = released - set(held)
+        print("claims sans PR de plus de %g j, non honorés : %d chemin(s)"
               % (args.claim_max_age_days, len(released)))
+        print("dont aucune PR ouverte ne les tient (de nouveau planifiables) : %d chemin(s)"
+              % len(free))
 
     queue_branches = {g.get("branch") for g in (old.get("grains") or []) if g.get("branch")}
     delivered = open_branches | merged_branches(args.slug, queue_branches)
