@@ -25,11 +25,17 @@ Cases, over `.claude/agents/**` (project tree) and `.claude/configs/agents/**`
                  belong to the global tree; a project agent of the same name would
                  mask the global definition and reopen the leak.
 Files without frontmatter are skipped: Claude Code does not load them as agents.
+A UTF-8 BOM before the opening `---` does not count as "no frontmatter": such a
+file is read and checked like the others (a-posteriori review of rx#5097: with
+`utf-8`, the BOM survived as U+FEFF, the file was skipped, and a disallowed
+`model:` in it escaped the guard). Whether the loader itself accepts the BOM is
+not established; checking the file anyway errs on the safe side.
 Measured on 03/12 (Claude Code 2.1.283, myia-ai-01): the session's agent list had
 neither `intercom-compactor` nor `sddd-router`, the two project files without one.
 """
 
 import re
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -56,7 +62,7 @@ def _agent_files():
 
 def _frontmatter(path):
     """Return the frontmatter text, or None when the file does not open with `---`."""
-    text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    text = path.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
     if not text.startswith("---\n"):
         return None
     body = text[4:]
@@ -113,6 +119,26 @@ class AgentFrontmatterTests(unittest.TestCase):
                 if fm is not None:
                     name = str(yaml.safe_load(fm).get("name", "")).lower()
                     self.assertNotIn(name, RESERVED_GLOBAL_NAMES)
+
+
+class FrontmatterReaderTests(unittest.TestCase):
+    """The reader itself, independent of the agent trees of the day."""
+
+    def _read(self, raw):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "agent.md"
+            path.write_bytes(raw)
+            return _frontmatter(path)
+
+    def test_bom_prefixed_frontmatter_is_read_not_skipped(self):
+        fm = self._read("\ufeff---\nname: x\nmodel: opus\n---\nbody\n".encode("utf-8"))
+        self.assertEqual(fm, "name: x\nmodel: opus")
+
+    def test_crlf_frontmatter_is_read(self):
+        self.assertEqual(self._read(b"---\r\nname: x\r\n---\r\n"), "name: x")
+
+    def test_file_without_frontmatter_is_skipped(self):
+        self.assertIsNone(self._read(b"# heading only\n"))
 
 
 if __name__ == "__main__":
