@@ -1,0 +1,19 @@
+{
+  "_doc": "Cases for probe-codebase-search.py. ${REPO} = this checkout. budget_ms motivation: docs/harness/reference/codebase-search-probe.md.",
+  "cases": [
+    {
+      "id": "known-answer-roo-extensions",
+      "workspace": "${REPO}",
+      "query": "check that every commit message carries a Lane trailer",
+      "expected": "scripts/git/check_lane_signature.py",
+      "budget_ms": 20000
+    },
+    {
+      "id": "real-workspace-coursia",
+      "workspace": "D:/CoursIA",
+      "query": "execute a notebook on a kernel with papermill",
+      "expected": null,
+      "budget_ms": 50000
+    }
+  ]
+}
