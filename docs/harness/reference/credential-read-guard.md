@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (117 assertions, exécutées en CI — job static, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (127 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -132,7 +132,10 @@ déploie rien.
   22:49Z : ces deux formes sortaient à 0, le produit des deux correctifs tombant entre les deux).
   Seul le **dernier** `cd` précédant le verbe compte : `cd ~/.claude && cd /tmp && cat settings.json`
   passe (le fichier réellement lu n'est pas une cible), `cd /tmp && cd ~/.claude && cat
-  settings.json` refuse. Hors périmètre volontaire :
+  settings.json` refuse. Un argument de `cd` **relatif** est résolu contre le dossier du `cd`
+  précédent, comme le fait le shell : `cd ~/.claude/sub && cd .. && cat settings.json` lit
+  `~/.claude/settings.json` et refuse (revue ai-01 04/12 08:02Z : la remontée laissait `..` sans
+  ancre, et la commande passait sans être comptée). Hors périmètre volontaire :
   `~/.claude/x/./settings.json` se replie sur `~/.claude/x/settings.json`, un **autre** fichier — il
   passe, refuser tout `settings.json` sous `.claude` serait du deny-wide.
 - **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège

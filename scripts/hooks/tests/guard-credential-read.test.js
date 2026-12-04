@@ -145,6 +145,21 @@ pass("cd ancre puis cd hors ancre", "Bash", { command: "cd ~/.claude && cd /tmp 
 deny("cd hors ancre puis cd ancre", "Bash", { command: "cd /tmp && cd ~/.claude && cat settings.json" });
 pass("operande ./ sous un cd non ancre", "Bash", { command: "cd /tmp && cat ./settings.json" });
 
+// --- Revue ai-01 04/12 08:02Z (tete 18636b46) : `cd` relatif enchaine ---
+// `cdEvents` stockait l'argument relatif tel quel et `cwdBefore` ne gardait que
+// le DERNIER `cd` : `cd ~/.claude/sub && cd ..` laissait `..` comme dossier,
+// sans ancre, et la commande passait — sans ligne UNPARSED. Le shell resout
+// l'argument relatif contre le dossier courant : `..` depuis `~/.claude/sub`
+// rend `~/.claude`, le dossier de la cible.
+
+deny("cd ancre/sous-dossier puis remontee ..", "Bash", { command: "cd ~/.claude/sub && cd .. && cat settings.json" });
+deny("cd ancre puis descente puis remontee", "Bash", { command: "cd ~/.claude && cd sub && cd .. && cat settings.json" });
+deny("remontee avec slash final ../", "Bash", { command: "cd ~/.claude/sub && cd ../ && cat settings.json" });
+deny("remontee depuis un cd quote", "Bash", { command: 'cd "~/.claude/sub" && cd .. && cat settings.json' });
+// Contre-epreuve : la resolution ne doit pas rendre la garde deny-total — une
+// remontee qui SORT de `.claude` ne pose aucune ancre.
+pass("remontee hors du dossier ancre", "Bash", { command: "cd ~/.claude && cd .. && cat settings.json" });
+
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
 deny("cat claudish", "Bash", { command: "cat ~/.claudish/config.json" });

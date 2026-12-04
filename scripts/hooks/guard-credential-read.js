@@ -211,11 +211,20 @@ const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([
 function cdEvents(text) {
   const out = [];
   CD_RE.lastIndex = 0;
+  let prevDir = null;
   let m;
   while ((m = CD_RE.exec(text)) !== null) {
     const arg = m[1] || m[2] || m[3] || "";
     if (!arg) continue;
-    out.push({ index: m.index, dir: normalize(arg).replace(/\/+$/, "") });
+    let dir = normalize(arg).replace(/\/+$/, "");
+    // Un argument relatif se resout contre le dossier du `cd` PRECEDENT, comme
+    // le fait le shell : `cd ~/.claude/sub && cd .. && cat settings.json` lit
+    // `~/.claude/settings.json`. Sans resolution, `cwdBefore` ne gardait que le
+    // dernier `cd` (`..`, sans ancre) et la garde laissait passer, sans ligne
+    // UNPARSED (revue ai-01 08:02Z sur la tete 18636b46).
+    if (prevDir !== null && isRelative(dir)) dir = normalize(prevDir + "/" + dir).replace(/\/+$/, "");
+    out.push({ index: m.index, dir });
+    prevDir = dir;
   }
   return out;
 }
