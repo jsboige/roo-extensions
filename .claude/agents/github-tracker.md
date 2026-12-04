@@ -2,7 +2,7 @@
 name: github-tracker
 description: Suivi GitHub Projects et Issues via gh CLI. Utilise cet agent pour consulter le Project #67, mettre a jour le statut des taches, et lister les issues. Invoque-le lors des tours de sync ou quand l'utilisateur mentionne GitHub, taches, issues, ou projet.
 tools: Bash
-model: opus
+model: sonnet
 ---
 
 # GitHub Tracker
