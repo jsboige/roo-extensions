@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import List
@@ -197,10 +198,10 @@ class TestStash(unittest.TestCase):
         """Un echec de `git stash list` ne se lit pas « zero stash » (suite #4713)."""
         real_run_git = check_clean_cycle_exit.run_git
 
-        def failing_stash_list(args, cwd=None):
+        def failing_stash_list(args, cwd=None, **kwargs):
             if args == ["stash", "list"]:
                 return 128, "", "fatal: simulated failure"
-            return real_run_git(args, cwd=cwd)
+            return real_run_git(args, cwd=cwd, **kwargs)
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "stashfail"
@@ -283,6 +284,167 @@ class TestBehind(unittest.TestCase):
             state = collect_state(p)
             self.assertEqual(state["verdict"], VERDICT_BEHIND)
             self.assertEqual(state["behind"], 1)
+
+
+def push_upstream_commit(p: Path) -> None:
+    """Pousse un commit sur le bare remote de `p` depuis un clone tiers, sans fetch dans `p`."""
+    remote = sibling(p, ".remote.git")
+    work = sibling(p, ".work")
+    work.mkdir()
+    git(["clone", str(remote), str(work)], cwd=work)
+    write(work / "extra.md", "from upstream\n")
+    git(["add", "extra.md"], cwd=work)
+    git(["commit", "-m", "upstream commit"], cwd=work)
+    git(["push", "origin", "main"], cwd=work)
+
+
+class TestUpstreamRefresh(unittest.TestCase):
+    """Friction web2 (02/12) : sans fetch, @{u} est perime et PASS masque un retard."""
+
+    def test_stale_tracking_ref_is_refreshed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "stale"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            push_upstream_commit(p)
+            work = sibling(p, ".work")
+            git(["tag", "v-upstream"], cwd=work)
+            git(["push", "origin", "v-upstream"], cwd=work)
+            # Aucun fetch manuel : l'organe doit le faire lui-meme.
+            state = collect_state(p)
+            self.assertEqual(state["verdict"], VERDICT_BEHIND, msg=json.dumps(state, indent=2))
+            self.assertEqual(state["behind"], 1)
+            self.assertEqual(state["upstream_refresh"], "fetched")
+            # La branche locale n'a pas bouge.
+            self.assertEqual(git(["rev-list", "--count", "HEAD"], cwd=p).stdout.strip(), "1")
+            # Seule la ref de suivi a bouge : ni FETCH_HEAD, ni tag suivi.
+            self.assertFalse((p / ".git" / "FETCH_HEAD").exists())
+            self.assertEqual(git(["tag", "-l"], cwd=p).stdout.strip(), "")
+
+    def test_no_fetch_keeps_last_known_view(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "nofetch"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            push_upstream_commit(p)
+            state = collect_state(p, refresh=False)
+            self.assertEqual(state["verdict"], VERDICTS_PASS)
+            self.assertEqual(state["upstream_refresh"], "skipped")
+            self.assertEqual(main(["--path", str(p), "--no-fetch"]), 0)
+            self.assertEqual(main(["--path", str(p)]), 1)
+
+    def test_fetch_failure_is_a_warning_not_a_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "unreachable"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            git(["remote", "set-url", "origin", str(sibling(p, ".missing.git"))], cwd=p)
+            state = collect_state(p)
+            self.assertEqual(state["verdict"], VERDICTS_PASS)
+            self.assertEqual(state["upstream_refresh"], "failed")
+            sigs = [s for s in state["signals"] if s["kind"] == "upstream_not_refreshed"]
+            self.assertEqual(len(sigs), 1)
+            self.assertIn("WARN upstream_not_refreshed", render_human(state))
+
+    def _reason_for_fetch_error(self, rc: int, message: str):
+        """(reason, state) quand le fetch rend (rc, "", message) ; le reste de git est reel."""
+        real_run_git = check_clean_cycle_exit.run_git
+
+        def failing_fetch(args, cwd=None, **kwargs):
+            if args and args[0] == "fetch":
+                return rc, "", message
+            return real_run_git(args, cwd=cwd, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "redact"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            with mock.patch.object(check_clean_cycle_exit, "run_git", side_effect=failing_fetch):
+                state = collect_state(p)
+        reason = [s for s in state["signals"]
+                  if s["kind"] == "upstream_not_refreshed"][0]["reason"]
+        return reason, state
+
+    def test_fetch_failure_reason_never_echoes_stderr(self):
+        """Re-review #5073 : un masquage par motif laisse passer les formes scp-like et les
+        guillemets ; le motif n'est fait que de libelles fixes, rien du stderr."""
+        cases = [
+            ("fatal: unable to access 'https://user:s3cret@example.invalid/r.git/': "
+             "Could not resolve host: example.invalid", "hote introuvable"),
+            ("fatal: unable to access 'https://example.invalid/r.git?access_token=s3cret': "
+             "Failed to connect to example.invalid port 443", "remote injoignable"),
+            ("fatal: Authentication failed for 'https://user:p/s3cret@example.invalid/r.git/'",
+             "authentification refusee"),
+            ("ERROR: Repository not found.\nfatal: Could not read from remote repository "
+             "git@example.invalid:org/r.git?token=s3cret", "depot introuvable"),
+            ("fatal: unable to access 'https://user:se\"cr\"et-s3cret@example.invalid/r.git/'",
+             "echec git (code 128, stderr non restitue)"),
+            ("ssh: user@example.invalid:path?token=s3cret something odd",
+             "echec git (code 128, stderr non restitue)"),
+            # HTTP status lines and the ssh key refusal, as git/curl/ssh print them
+            ("fatal: unable to access 'https://example.invalid/r.git/?t=s3cret': "
+             "The requested URL returned error: 403", "authentification refusee"),
+            ("fatal: unable to access 'https://example.invalid/r.git/?t=s3cret': "
+             "The requested URL returned error: 404", "depot introuvable"),
+            ("git@example.invalid: Permission denied (publickey).\n"
+             "fatal: Could not read from remote repository.", "authentification refusee"),
+            # third re-review of #5073: no cause guessed from a local or incidental match
+            ("error: cannot lock ref 'refs/remotes/origin/main': Unable to create "
+             "'C:/x/.git/refs/remotes/origin/main.lock': Permission denied s3cret.invalid",
+             "echec git (code 128, stderr non restitue)"),
+            ("fatal: unable to access 'https://example.invalid/404/s3cret/r.git/': "
+             "SSL certificate problem: unable to get local issuer certificate",
+             "echec git (code 128, stderr non restitue)"),
+            ("fatal: not a git repository (or any of the parent directories): .git",
+             "echec git (code 128, stderr non restitue)"),
+        ]
+        for message, label in cases:
+            with self.subTest(message=message):
+                reason, state = self._reason_for_fetch_error(128, message)
+                self.assertEqual(reason, f"git fetch origin : {label}")
+                self.assertEqual(state["verdict"], VERDICTS_PASS)
+                for out in (reason, json.dumps(state), render_human(state)):
+                    self.assertNotIn("s3cret", out)
+                    self.assertNotIn("example.invalid", out)
+
+    def test_fetch_timeout_reaches_the_signal(self):
+        """Le delai depasse suit tout le chemin : signal, WARN, verdict sur la vue connue."""
+        reason, state = self._reason_for_fetch_error(124, "timeout")
+        self.assertEqual(
+            reason, f"git fetch origin : delai depasse ({check_clean_cycle_exit.FETCH_TIMEOUT_S} s)")
+        self.assertEqual(state["upstream_refresh"], "failed")
+        self.assertEqual(state["verdict"], VERDICTS_PASS)
+        self.assertIn("WARN upstream_not_refreshed", render_human(state))
+
+    def test_remote_given_as_url_is_not_echoed(self):
+        """`branch.<b>.remote` peut etre une URL : elle ne sort pas dans le motif."""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "urlremote"
+            p.mkdir()
+            init_repo(p, default_branch="main")
+            git(["config", "branch.main.remote",
+                 "https://user:s3cret@127.0.0.1:9/missing.git"], cwd=p)
+            reason = check_clean_cycle_exit.refresh_upstream(p, "main")
+            self.assertEqual(reason[0], "failed")
+            self.assertNotIn("s3cret", reason[1])
+            self.assertTrue(reason[1].startswith("git fetch <url> : "), reason[1])
+
+    def test_fetch_timeout_is_reported_within_the_bound(self):
+        # Un vrai git dont le petit-fils (l'alias lance un shell qui dort) survit au
+        # kill et garde les tubes ouverts, comme un helper de transport bloque.
+        # subprocess.run(timeout=1) relisait ces tubes sous Windows : 8 s au lieu de 1.
+        # Le petit-fils garde aussi comme CWD le dossier passe : sous Windows Server
+        # 2019, un dossier qui tient le CWD d'un process vivant ne se retire pas
+        # (WinError 145/32/5 a la sortie d'un `with TemporaryDirectory`, mesure web1).
+        # Le dossier passe n'est donc pas un dossier que le test supprime ; l'alias
+        # en `-c` n'a besoin d'aucun depot.
+        started = time.monotonic()
+        rc, out, err = check_clean_cycle_exit.run_git(
+            ["-c", "alias.hang=!sleep 8", "hang"],
+            cwd=Path(tempfile.gettempdir()), timeout=1)
+        elapsed = time.monotonic() - started
+        self.assertEqual((rc, out, err), (124, "", "timeout"))
+        self.assertLess(elapsed, 5, f"borne de 1 s : retour en {elapsed:.1f} s")
 
 
 class TestAhead(unittest.TestCase):
