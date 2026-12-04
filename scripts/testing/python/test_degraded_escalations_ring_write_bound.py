@@ -57,6 +57,14 @@ def _load():
 cde = _load()
 NOW = "2026-11-03T09:00:00Z"
 
+# Le transport rend le dict JSON-RPC du resultat MCP sur un succes ; une CHAINE
+# n'apparait que sur un rejet `isError` demande explicitement
+# (`return_rejected_text=True`, detect-approval-stalls.py), et `publish_ring` la
+# lit comme un echec. Une sentinelle texte valait tant que rien ne lisait le
+# resultat (rx#5110) ; elle est fausse depuis le repli de rx#5113.
+POSTED = {"content": [{"type": "text", "text": json.dumps(
+    {"success": True, "action": "append"})}]}
+
 
 class RingWriteBound(unittest.TestCase):
     def setUp(self):
@@ -96,7 +104,7 @@ class RingWriteBound(unittest.TestCase):
         argv += list(extra)
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(cde, "_load_transport",
-                               return_value=self.transport("posted")), \
+                               return_value=self.transport(POSTED)), \
                 contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             code = cde.main(argv)

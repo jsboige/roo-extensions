@@ -497,6 +497,31 @@ class RingBody(unittest.TestCase):
                           if line.startswith("- ") and " : " in line], [], body)
         self.assertLessEqual(nbytes(body), budget)
 
+    def test_a_saturated_lot_still_pays_the_rung_by_footer(self):
+        # Le pied « Sonnee par … » est reserve dans le budget (sans lui, les
+        # tests de saturation meurent) ; ce test le fige sur un lot SATURE,
+        # seul cas ou il coute des lanes : le plafond tient, le pied est la,
+        # et la lane qu'il nomme n'est jamais lue comme lane du lot (#4896).
+        rows = [escalation(f"lane-{n:03d}|ws", excerpt="e" * 200)
+                for n in range(120)]
+        author = {"machineId": "myia-web2", "workspace": "roo-extensions"}
+        footer = cde.ring_rung_by_line(author)
+        without = cde.build_ring_content(rows)
+        with_rung = cde.build_ring_content(rows, rung_by=author)
+        self.assertLessEqual(nbytes(without), cde.RING_MAX_BYTES)
+        self.assertLessEqual(nbytes(with_rung), cde.RING_MAX_BYTES)
+        self.assertNotIn(footer, without)
+        self.assertIn(footer, with_rung)
+        self.assertNotIn("myia-web2:roo-extensions",
+                         cde.ring_lanes_from_body(with_rung))
+        # Le prix du pied, mesure sur ce lot : une a deux lanes listees de
+        # moins (elles passent sur la ligne de debord et resonnent au passage
+        # suivant). Ce n'est pas une perte : la dette reste comptee.
+        named_without = len(cde.ring_lanes_from_body(without))
+        named_with = len(cde.ring_lanes_from_body(with_rung))
+        self.assertGreater(named_without, 0)
+        self.assertGreaterEqual(named_with, named_without - 2)
+
     def test_no_declaration_token_on_the_new_paths(self):
         # Un `[REPAIRED]` litteral dans la sonnerie serait lu comme la
         # reparation de l'escalade qu'elle sonne.

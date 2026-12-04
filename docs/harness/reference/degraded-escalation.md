@@ -540,7 +540,11 @@ La forme nouvelle :
   ce chemin (dernier maillon stdio) : l'envoyer ne débloque rien. Le refus
   n'écrit rien ; l'organe tente **un** repli sans `author` (même `messageId`),
   le corps nomme la lane qui sonne en pied de message avec le remède, et stderr
-  le dit. Tout autre rejet serveur reste un échec.
+  le dit. Tout autre rejet serveur reste un échec. Le pied est **réservé** dans
+  le budget `RING_MAX_BYTES`, et il a un prix sur une sonnerie saturée : les
+  200 o mesurés coûtent **2 lanes listées** (39 → 37, corps 4 049 / 4 096 o) —
+  elles passent sur la ligne de débord et re-sonnent au passage suivant, la
+  dette reste comptée.
 
 La taille ne casse pas la déduplication #4896, qui relit les lanes dans le
 **corps** des sonneries (le corps, lu après les lignes de métadonnées du
