@@ -133,6 +133,18 @@ pass("cd /tmp puis nom nu", "Bash", { command: "cd /tmp && cat settings.json" })
 pass("cd hors dossier apres remontee", "Bash", { command: "cd ~/.claude/.. && cat settings.json" });
 pass("cd ancre sans verbe d'affichage", "Bash", { command: "cd ~/.claude && ls" });
 
+// --- Revue Hermes 03/12 22:49Z : trois formes voisines de la tete `b5439973` ---
+// L'operande relatif n'etait pas resolu contre le dossier du `cd` (exit 0), et
+// une ancre portee par un `cd` depasse refusait a tort.
+
+deny("cd ancre puis operande ./", "Bash", { command: "cd ~/.claude && cat ./settings.json" });
+deny("cd ancre puis operande ../", "Bash", { command: "cd ~/.claude/sub && cat ../settings.json" });
+// Contre-epreuves : un cd posterieur hors ancre retire l'ancre (faux positif
+// signale par la revue, pas une fuite) ; un cd posterieur ancre la pose.
+pass("cd ancre puis cd hors ancre", "Bash", { command: "cd ~/.claude && cd /tmp && cat settings.json" });
+deny("cd hors ancre puis cd ancre", "Bash", { command: "cd /tmp && cd ~/.claude && cat settings.json" });
+pass("operande ./ sous un cd non ancre", "Bash", { command: "cd /tmp && cat ./settings.json" });
+
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
 deny("cat claudish", "Bash", { command: "cat ~/.claudish/config.json" });

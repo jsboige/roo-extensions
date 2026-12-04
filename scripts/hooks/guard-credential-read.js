@@ -200,17 +200,47 @@ function tokensOf(text) {
 // operande d'un verbe d'affichage pour refuser.
 const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
 
-function carriedAnchors(text) {
-  const out = new Set();
+// Les `cd`/`pushd`/`Set-Location` de la commande, DANS L'ORDRE. Deux formes
+// mesurees par Hermes le 03/12 22:49Z sur la tete `b5439973` demandent l'ordre
+// et le dossier, pas seulement l'ancre :
+//   - un operande relatif n'etait pas resolu contre le dossier du `cd`
+//     (`cd ~/.claude && cat ./settings.json`, `cd ~/.claude/sub && cat ../settings.json`
+//     restaient a exit 0), le produit des deux correctifs tombant entre les deux ;
+//   - une ancre portee par un `cd` PRECEDE d'une sortie de dossier refusait a tort
+//     (`cd ~/.claude && cd /tmp && cat settings.json` -> 2).
+function cdEvents(text) {
+  const out = [];
   CD_RE.lastIndex = 0;
   let m;
   while ((m = CD_RE.exec(text)) !== null) {
     const arg = m[1] || m[2] || m[3] || "";
-    const segs = splitPath(normalize(arg).toLowerCase().replace(/\/+$/, "")).segs;
-    if (segs.includes(".claude")) out.add(".claude");
-    if (segs.includes(".claudish")) out.add(".claudish");
+    if (!arg) continue;
+    out.push({ index: m.index, dir: normalize(arg).replace(/\/+$/, "") });
   }
   return out;
+}
+
+// Le dossier de travail effectif AVANT le verbe : le DERNIER `cd` qui le
+// precede. `null` = aucun — le nom nu n'est alors ancre par rien.
+function cwdBefore(events, verbIndex) {
+  let dir = null;
+  for (const ev of events) if (ev.index < verbIndex) dir = ev.dir;
+  return dir;
+}
+
+function anchorsOf(dir) {
+  const out = new Set();
+  if (!dir) return out;
+  const segs = splitPath(dir.toLowerCase()).segs;
+  if (segs.includes(".claude")) out.add(".claude");
+  if (segs.includes(".claudish")) out.add(".claudish");
+  return out;
+}
+
+// Un operande sans racine (`settings.json`, `./settings.json`, `../x`) se
+// resout contre le dossier du `cd`, comme le fait le shell.
+function isRelative(tok) {
+  return !/^(?:[~$]|\/|[A-Za-z]:[\\/])/.test(tok);
 }
 
 // Forme `--option=.env` : le chemin est aussi considere sans son prefixe d'option.
@@ -225,14 +255,15 @@ function variants(tok) {
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command) {
   const text = String(command || "");
-  const visited = carriedAnchors(text);
+  const cds = cdEvents(text);
   VERB_RE.lastIndex = 0;
   let doubtful = false;
   let m;
   while ((m = VERB_RE.exec(text)) !== null) {
     const from = m.index + m[0].length;
     const tokens = tokensOf(text.slice(from, segmentEnd(text, from)));
-    const anchors = new Set(visited);
+    const cwd = cwdBefore(cds, m.index);
+    const anchors = anchorsOf(cwd);
     for (const tok of tokens) {
       const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
       if (segs.includes(".claude")) anchors.add(".claude");
@@ -242,6 +273,17 @@ function scanCommand(command) {
       for (const v of variants(tok)) {
         const hit = classifyPath(v);
         if (hit) return { hit, doubtful: false };
+      }
+    }
+    // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
+    // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
+    if (cwd) {
+      for (const tok of tokens) {
+        for (const v of variants(tok)) {
+          if (!isRelative(v)) continue;
+          const hit = classifyPath(cwd + "/" + v);
+          if (hit) return { hit, doubtful: false };
+        }
       }
     }
     // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)

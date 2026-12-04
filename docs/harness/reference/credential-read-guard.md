@@ -126,8 +126,13 @@ déploie rien.
   settings.json` (jeton d'ancre + jeton nu).
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
-  <dossier ancré> && cat <nom nu>` reporte l'ancre du `cd` sur le segment du verbe (forme la plus
-  plausible pour un agent qui se place dans `~/.claude` avant de lire). Hors périmètre volontaire :
+  <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
+  plus plausible pour un agent qui se place dans `~/.claude` avant de lire), et un opérande relatif
+  (`./settings.json`, `../settings.json`) est résolu **contre ce dossier** (revue Hermes 03/12
+  22:49Z : ces deux formes sortaient à 0, le produit des deux correctifs tombant entre les deux).
+  Seul le **dernier** `cd` précédant le verbe compte : `cd ~/.claude && cd /tmp && cat settings.json`
+  passe (le fichier réellement lu n'est pas une cible), `cd /tmp && cd ~/.claude && cat
+  settings.json` refuse. Hors périmètre volontaire :
   `~/.claude/x/./settings.json` se replie sur `~/.claude/x/settings.json`, un **autre** fichier — il
   passe, refuser tout `settings.json` sous `.claude` serait du deny-wide.
 - **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège
