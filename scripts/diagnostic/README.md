@@ -384,6 +384,17 @@ python scripts/diagnostic/probe-semantic-known-answer.py --selftest   # fixtures
 
 Exit codes : 0 PASS (top 5 atteint) **ou INDEXED** (phase `--index` seule réussie — un wrapper qui enchaine A puis B ne doit pas s'arrêter après A, review #4398) / 1 FAIL (sonde saine, critère non tenu — phase verify) / 2 erreur d'instrument **ou recherche servie par un mode non sémantique (verdict `DEGRADED`)**.
 
+### `probe-codebase-search.py` (#4879)
+
+Sonde rejouable de `codebase_search` **par l'interface MCP** : un enfant RSM neuf en stdio (client `McpChild` de la sonde ci-dessus), `initialize`, puis un `tools/call` par cas, l'un après l'autre — jamais un test de charge. Chaque cas est noté sur trois axes séparés : **transport** (réponse JSON-RPC avant 90 s), **pertinence** (chemin attendu dans le top 5, cas à réponse connue seulement) et **latence** (budget du cas). Une réponse de dépassement classée (`qdrant_backend_slow` + phase) = transport OK, latence en échec, aucun verdict de pertinence. Chaque ligne porte aussi la résolution de collection (écrivain, liveness, build servi) ; les extraits ne sont jamais imprimés. Cas : `codebase-search-probe-cases.json` ; seuils motivés, inventaire des tests et angles morts : [`codebase-search-probe.md`](../../docs/harness/reference/codebase-search-probe.md) ; notation testée hors ligne en CI (`scripts/testing/python/test_probe_codebase_search.py`).
+
+```bash
+python scripts/diagnostic/probe-codebase-search.py
+python scripts/diagnostic/probe-codebase-search.py --only known-answer-roo-extensions
+```
+
+Exit codes : 0 tous les cas exécutés passent / 1 un cas échoue / 2 erreur d'instrument (enfant muet, fichier de cas invalide). Un cas dont le workspace est absent du siège sort `skipped`.
+
 ### `g6-pass-bound.py` (#4352, critère g6)
 
 Juge une **passe d'indexation** contre le **paceur**, pas contre une horloge plate. Le critère « 10 min, 5/5 » condamnait un worker sain : la passe de 655 s mesurée sur po-2028 (28/10) vaut `109 requêtes × 6 s` à `EMBEDDING_OPS_PER_MINUTE=10`, soit exactement ce que le paceur autorise.
