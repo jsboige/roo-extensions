@@ -144,7 +144,7 @@ Jamais un chemin absolu dont la casse de lecteur diffère du dossier courant.
 
 | Répertoire | Scripts | Description |
 |------------|---------|-------------|
-| `maintenance/` | 20 | Maintenance récurrente (cleanup, sync, index repair, idle patrol, MCP stdio zombies) |
+| `maintenance/` | 26 | Maintenance récurrente (cleanup, sync, index repair, idle patrol, MCP stdio zombies, noyaux Jupyter orphelins — recompté `.ps1` le 04/12, #5085) |
 | `cleanup/` | 1 | Nettoyage général |
 | `backup/` | 1 | Archivage transcripts Claude (TranscriptArchive, schtask `ClaudeTranscriptArchive` 04:41) |
 | `_archive/` | 30 | Scripts archivés (référence seulement) |
