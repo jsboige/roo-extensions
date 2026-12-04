@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -839,6 +840,218 @@ class TestIssueClaimsFailures(unittest.TestCase):
         with mock.patch.object(rvq, "sh", side_effect=[first, ""]):
             with self.assertRaises(ValueError):
                 rvq.issue_claims("example/repo", [123])
+
+
+class TestClaimExpiry(unittest.TestCase):
+    """Un [CLAIMED ...] paths: sans PR ne retient ses chemins qu'une fenetre.
+
+    Mesure po-2025 du 04/12 12:19Z : 156 commentaires de claim, 398 chemins
+    distincts retenus par un claim sans PR. Un chemin est tenu si au moins un
+    de ses claims est dans la fenetre : l'age qui decide est celui du claim le
+    plus RECENT. Par cet age : <= 1 j : 14 | 1-7 j : 0 | 7-14 j : 10 | > 14 j :
+    374. La bande 7-14 j n'est donc PAS vide : la fenetre de 7 j libere 384
+    chemins (374 + 10), pas seulement les plus vieux.
+    """
+
+    NOW = datetime(2026, 12, 4, 8, 21, tzinfo=timezone.utc)
+
+    @classmethod
+    def _at(cls, days):
+        return (cls.NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _issue_claims(self, comments, **kwargs):
+        with mock.patch.object(rvq, "sh", return_value=json.dumps(comments)):
+            return rvq.issue_claims("example/repo", [13410],
+                                    now=self.NOW.timestamp(), **kwargs)
+
+    def test_default_window_is_seven_days(self):
+        self.assertEqual(rvq.CLAIM_MAX_AGE_DAYS, 7)
+
+    def test_claim_older_than_the_window_is_released(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: old.ipynb", "created_at": self._at(30)}]), set())
+
+    def test_claim_inside_the_window_holds(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: fresh.ipynb", "created_at": self._at(3)}]),
+            {"fresh.ipynb"})
+
+    def test_boundary_is_strictly_older_than_the_window(self):
+        for days, expected in ((rvq.CLAIM_MAX_AGE_DAYS, {"edge.ipynb"}),
+                               (rvq.CLAIM_MAX_AGE_DAYS + 1.0 / 86400, set())):
+            with self.subTest(days=days):
+                self.assertEqual(self._issue_claims([
+                    {"body": "[CLAIMED] paths: edge.ipynb",
+                     "created_at": self._at(days)}]), expected)
+
+    def test_fresh_claim_keeps_a_path_also_claimed_long_ago(self):
+        released = set()
+        held = self._issue_claims([
+            {"body": "[CLAIMED] paths: both.ipynb", "created_at": self._at(40)},
+            {"body": "[CLAIMED] paths: both.ipynb", "created_at": self._at(0.5)}],
+            expired=released)
+        self.assertEqual(held, {"both.ipynb"})
+        self.assertEqual(released, set())
+
+    def test_comment_without_a_date_is_honoured(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: undated.ipynb"},
+            {"body": "[CLAIMED] paths: empty.ipynb", "created_at": ""}]),
+            {"undated.ipynb", "empty.ipynb"})
+
+    def test_unreadable_date_is_honoured(self):
+        for created in ("yesterday", 1234567890, "2026-13-45T00:00:00Z"):
+            with self.subTest(created=created):
+                self.assertEqual(self._issue_claims([
+                    {"body": "[CLAIMED] paths: odd.ipynb", "created_at": created}]),
+                    {"odd.ipynb"})
+
+    def test_future_dated_claim_is_honoured(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: clock.ipynb", "created_at": self._at(-2)}]),
+            {"clock.ipynb"})
+
+    def test_naive_date_is_read_as_utc(self):
+        stamp = (self.NOW - timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%S")
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: naive.ipynb", "created_at": stamp}]), set())
+
+    def test_window_of_zero_honours_every_claim(self):
+        for window in (0, -1, None):
+            with self.subTest(window=window):
+                self.assertEqual(self._issue_claims([
+                    {"body": "[CLAIMED] paths: forever.ipynb",
+                     "created_at": self._at(97)}], max_age_days=window),
+                    {"forever.ipynb"})
+
+    def test_expired_collector_names_the_released_paths_only(self):
+        released = set()
+        self._issue_claims([
+            {"body": "[CLAIMED] paths: gone.ipynb, alone.ipynb",
+             "created_at": self._at(30)},
+            {"body": "[CLAIMED] paths: gone.ipynb", "created_at": self._at(2)}],
+            expired=released)
+        self.assertEqual(released, {"alone.ipynb"})
+
+    def _export(self, argv_extra, held=None):
+        def fake_sh(cmd, cwd=None, check=True):
+            line = " ".join(cmd)
+            if "/pulls?" in line:
+                return "[]"
+            if "/comments?" in line:
+                return json.dumps([
+                    {"body": "[CLAIMED] paths: MyIA.AI.Notebooks/GenAI/old.ipynb",
+                     "created_at": "2026-08-29T10:00:00Z"}])
+            raise AssertionError("commande inattendue sous --print-conflicts: %s" % line)
+
+        old_sh, old_argv = rvq.sh, sys.argv
+        rvq.sh = fake_sh
+        sys.argv = ["refresh-vibe-queue.py", "--print-conflicts", "--issue", "1"] + argv_extra
+        buf = io.StringIO()
+        patch = mock.patch.object(rvq, "open_prs", return_value=(held or {}, set()))
+        try:
+            with redirect_stdout(buf):
+                patch.start()
+                rvq.main()
+        finally:
+            patch.stop()
+            rvq.sh, sys.argv = old_sh, old_argv
+        return json.loads(buf.getvalue().strip())
+
+    def test_print_conflicts_exports_only_the_claims_inside_the_window(self):
+        self.assertNotIn("MyIA.AI.Notebooks/GenAI/old.ipynb",
+                         self._export([])["claims"])
+
+    def test_print_conflicts_window_zero_restores_the_previous_behaviour(self):
+        self.assertIn("MyIA.AI.Notebooks/GenAI/old.ipynb",
+                      self._export(["--claim-max-age-days", "0"])["claims"])
+
+    def test_print_conflicts_names_the_paths_the_window_releases(self):
+        """R2 : le chemin de diagnostic applique la fenetre — il doit le dire."""
+        exported = self._export([])
+        self.assertIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["released"])
+        self.assertNotIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["claims"])
+
+    def test_print_conflicts_does_not_promise_a_path_an_open_pr_still_holds(self):
+        """R3 : un claim expire ne libere pas un chemin tenu par une PR."""
+        exported = self._export([], held={"MyIA.AI.Notebooks/GenAI/old.ipynb": 42})
+        self.assertIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["released"])
+        self.assertNotIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["released_and_free"])
+
+    def test_a_claim_renewed_by_an_edit_keeps_its_path(self):
+        """R4 : un claim rafraichi garde `created_at` et perdrait son chemin."""
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: renewed.ipynb",
+             "created_at": self._at(30), "updated_at": self._at(1)}]),
+            {"renewed.ipynb"})
+
+    def test_unreadable_updated_at_falls_back_to_created_at(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: odd.ipynb", "created_at": self._at(30),
+             "updated_at": "yesterday"}]), set())
+
+    def test_updated_at_older_than_created_at_is_ignored(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: stale.ipynb", "created_at": self._at(30),
+             "updated_at": self._at(40)}]), set())
+
+    def test_a_claim_without_creation_date_stays_honoured(self):
+        """Fail-closed : `created_at` illisible reste honore, meme rafraichi."""
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: undated.ipynb", "updated_at": self._at(1)}]),
+            {"undated.ipynb"})
+
+    def _run_main(self, held=None):
+        queue_dir = tempfile.mkdtemp()
+        payload_dir = tempfile.mkdtemp()
+        queue = os.path.join(queue_dir, "feeder-queue.json")
+        with io.open(queue, "w", encoding="utf-8") as fh:
+            fh.write('{"grains": []}')
+        contract = {'scan': lambda _: {}, 'branch_prefix': 'wt/',
+                    'payload': 'targetPath:\n{targets}\nworktree: {worktree}\nbranch: {branch}\n'}
+        windows = []
+
+        def fake_issue_claims(slug, issues, now=None,
+                              max_age_days=rvq.CLAIM_MAX_AGE_DAYS, expired=None):
+            windows.append(max_age_days)
+            if expired is not None:
+                expired.add("MyIA.AI.Notebooks/released.ipynb")
+            return set()
+
+        out = io.StringIO()
+        try:
+            with mock.patch.object(sys, 'argv', ['refresh-vibe-queue', '--queue', queue,
+                                                '--issue', '1', '--dry-run',
+                                                '--wt-root', os.path.join(queue_dir, 'wt')]), \
+                 mock.patch.object(rvq, 'CONTRACTS', {1: contract}), \
+                 mock.patch.object(rvq.tempfile, 'gettempdir', return_value=payload_dir), \
+                 mock.patch.object(rvq, 'fresh_base', return_value='base'), \
+                 mock.patch.object(rvq, 'ensure_scan_wt', return_value='scan'), \
+                 mock.patch.object(rvq, 'open_prs', return_value=(held or {}, set())), \
+                 mock.patch.object(rvq, 'issue_claims', side_effect=fake_issue_claims), \
+                 mock.patch.object(rvq, 'merged_branches', return_value=set()), \
+                 mock.patch.object(rvq, 'plan', return_value=[]), \
+                 redirect_stdout(out):
+                rvq.main()
+        finally:
+            os.unlink(queue)
+            os.rmdir(queue_dir)
+            os.rmdir(payload_dir)
+        return windows, out.getvalue()
+
+    def test_main_passes_the_window_and_names_what_it_releases(self):
+        windows, output = self._run_main()
+        self.assertEqual(windows, [7.0])
+        self.assertIn("non honorés : 1 chemin(s)", output)
+        self.assertIn("de nouveau planifiables) : 1 chemin(s)", output)
+
+    def test_main_does_not_promise_a_path_an_open_pr_still_holds(self):
+        """R3 : le nombre affiche « de nouveau planifiables » exclut les chemins
+        qu'une PR ouverte tient encore."""
+        _windows, output = self._run_main(
+            held={"MyIA.AI.Notebooks/released.ipynb": 42})
+        self.assertIn("non honorés : 1 chemin(s)", output)
+        self.assertIn("de nouveau planifiables) : 0 chemin(s)", output)
 
 
 class TestMergedBranchesRest(unittest.TestCase):
