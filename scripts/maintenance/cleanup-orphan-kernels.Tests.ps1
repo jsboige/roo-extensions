@@ -201,6 +201,58 @@ Describe 'cleanup-orphan-kernels: owner-based orphan detection (#5085)' {
     }
 }
 
+Describe 'cleanup-orphan-kernels: adoption guard, a client-attached orphan is kept (#5085 R1)' {
+
+    BeforeAll {
+        $script:scriptPath = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'cleanup-orphan-kernels.ps1'))
+        $script:engine = (Get-Process -Id $PID).Path
+        $script:engineArgs = @('-NoProfile')
+        if ($env:OS -eq 'Windows_NT') {
+            $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            if (Test-Path $ps51) { $script:engine = $ps51 }
+            $script:engineArgs += @('-ExecutionPolicy', 'Bypass')
+        }
+        $old = '2026-01-01T00:00:00'
+
+        # Three owner-dead trees: every launcher (199, 229, 249) is gone.
+        $table = @(
+            # evcxr relay with a client attached on its ZMQ ports, and its worker
+            @{ ProcessId = 200; ParentProcessId = 199; Name = 'cmd.exe'; CommandLine = 'cmd /c evcxr_jupyter.exe --control_file a.json'; Created = $old; CommitKB = 2000; WorkingSetBytes = 1000000 }
+            @{ ProcessId = 210; ParentProcessId = 200; Name = 'evcxr_jupyter.exe'; CommandLine = 'evcxr_jupyter.exe --control_file a.json'; Created = $old; CommitKB = 2000; WorkingSetBytes = 1000000; ClientConnections = 2 }
+            @{ ProcessId = 220; ParentProcessId = 210; Name = 'evcxr_jupyter.exe'; CommandLine = 'evcxr_jupyter.exe --control_file a.json'; Created = $old; CommitKB = 1600000; WorkingSetBytes = 2000000 }
+            # .NET shim whose grandchild kernel has a client: the shim is kept too
+            @{ ProcessId = 230; ParentProcessId = 229; Name = 'dotnet.exe'; CommandLine = 'dotnet interactive jupyter --default-kernel csharp b.json'; Created = $old; CommitKB = 16000; WorkingSetBytes = 42000000 }
+            @{ ProcessId = 240; ParentProcessId = 230; Name = 'dotnet-interactive.exe'; CommandLine = 'dotnet-interactive.exe jupyter --default-kernel csharp b.json'; Created = $old; CommitKB = 228000; WorkingSetBytes = 203000000; ClientConnections = 1 }
+            # control: same shape, nobody attached -> debris
+            @{ ProcessId = 250; ParentProcessId = 249; Name = 'evcxr_jupyter.exe'; CommandLine = 'evcxr_jupyter.exe --control_file c.json'; Created = $old; CommitKB = 1600000; WorkingSetBytes = 2000000 }
+        )
+        $snap = Join-Path $TestDrive 'adoption-table.json'
+        $table | ConvertTo-Json -Depth 4 | Set-Content -Path $snap -Encoding UTF8
+        $stdout = & $script:engine @script:engineArgs -File $script:scriptPath -SnapshotPath $snap -Json 2> (Join-Path $TestDrive 'adoption-err.txt')
+        $script:adoptExit = $LASTEXITCODE
+        $raw = ($stdout | Where-Object { $_ -is [string] -and $_.Trim().StartsWith('{') } | Select-Object -Last 1)
+        $script:adopt = $null
+        if ($raw) { $script:adopt = $raw | ConvertFrom-Json }
+    }
+
+    It 'runs and reports the adopted kernels' {
+        $script:adoptExit | Should -Be 0
+        $script:adopt | Should -Not -BeNullOrEmpty
+        $script:adopt.kernel_targets | Should -Be 5
+        $script:adopt.adopted | Should -Be 4
+    }
+
+    It 'reaps only the orphan nobody is attached to' {
+        (@($script:adopt.debris | ForEach-Object { $_.pid }) -join ',') | Should -Be '250'
+    }
+
+    It 'keeps the worker of an attached relay and the shim above an attached kernel' {
+        $pids = @($script:adopt.debris | ForEach-Object { $_.pid })
+        $pids | Should -Not -Contain 220
+        $pids | Should -Not -Contain 230
+    }
+}
+
 Describe 'install-orphan-kernel-cleanup-schtask: anti-flash, fail-loud wiring (#5085)' {
 
     BeforeAll {

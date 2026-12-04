@@ -70,6 +70,10 @@
         PID recycled between the snapshot and the stop is never hit.
       - -SnapshotPath is AUDIT-ONLY and refuses -Execute.
       - A kernel whose owner is alive is never a candidate.
+      - ADOPTION GUARD: an owner-dead kernel that a client has re-attached to
+        (an ESTABLISHED TCP connection on one of the kernel's own LISTEN
+        ports) is kept, together with the wrappers above it. An unreadable
+        TCP table is fail-closed (exit 2, nothing is stopped).
       - -MinAgeMinutes keeps a freshly started kernel out of reach.
       - The process table is read once; an unreadable table is fail-closed
         (exit 2, nothing is stopped).
@@ -166,6 +170,7 @@ function Read-LiveProcessTable {
             Created        = (ConvertTo-KernelDate $r.CreationDate)
             CommitKB       = [int64]$r.PageFileUsage
             WorkingSetBytes = [int64]$r.WorkingSetSize
+            ClientConnections = 0
         }
     }
     return $out
@@ -186,9 +191,32 @@ function Read-SnapshotProcessTable {
             Created        = (ConvertTo-KernelDate $r.Created)
             CommitKB       = [int64]$r.CommitKB
             WorkingSetBytes = [int64]$r.WorkingSetBytes
+            ClientConnections = [int]$r.ClientConnections
         }
     }
     return $out
+}
+
+function Read-LiveClientConnections {
+    <#
+        PID -> number of ESTABLISHED TCP connections that land on one of that
+        process's own LISTEN ports, i.e. clients attached to it. A kernel
+        serves its clients on its ZMQ ports, so a count above zero means
+        somebody is still using the kernel, whoever launched it.
+    #>
+    $rows = @(Get-NetTCPConnection -ErrorAction Stop)
+    $listen = @{}
+    foreach ($r in $rows) {
+        if ([string]$r.State -eq 'Listen') { $listen[('{0}:{1}' -f $r.OwningProcess, $r.LocalPort)] = $true }
+    }
+    $counts = @{}
+    foreach ($r in $rows) {
+        if ([string]$r.State -ne 'Established') { continue }
+        if (-not $listen.ContainsKey(('{0}:{1}' -f $r.OwningProcess, $r.LocalPort))) { continue }
+        $op = [int]$r.OwningProcess
+        if ($counts.ContainsKey($op)) { $counts[$op] += 1 } else { $counts[$op] = 1 }
+    }
+    return $counts
 }
 
 function Test-IsKernelTarget {
@@ -260,6 +288,22 @@ function Get-KernelOwnerState {
     return [pscustomobject]@{ State = 'owner-alive'; OwnerPid = $null; BrokenPid = $null; Chain = $chain }
 }
 
+function Test-KernelAdopted {
+    <#
+        An owner-dead kernel is still IN USE when a client is attached to it
+        or to a kernel process it relays through (the walk crosses the same
+        image relays). Such a kernel is never debris.
+    #>
+    param($Kernel, $State, $ByPid)
+    if ([int]$Kernel.ClientConnections -gt 0) { return $true }
+    foreach ($cp in $State.Chain) {
+        $k = [int]$cp
+        if ($k -eq $State.BrokenPid) { continue }
+        if ($ByPid.ContainsKey($k) -and [int]$ByPid[$k].ClientConnections -gt 0) { return $true }
+    }
+    return $false
+}
+
 function Get-CommitCharge {
     try {
         $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
@@ -313,6 +357,19 @@ try {
     exit 2
 }
 
+if (-not $SnapshotPath) {
+    $conn = $null
+    try {
+        $conn = Read-LiveClientConnections
+    } catch {
+        Write-Warning "TCP connection table unreadable, nothing was stopped (adoption cannot be ruled out): $($_.Exception.Message)"
+        exit 2
+    }
+    foreach ($p in $table) {
+        if ($conn.ContainsKey($p.ProcessId)) { $p.ClientConnections = $conn[$p.ProcessId] }
+    }
+}
+
 $byPid = @{}
 foreach ($p in $table) { $byPid[$p.ProcessId] = $p }
 
@@ -322,6 +379,10 @@ $debris = @()
 $inUse = 0
 $young = 0
 $unknown = 0
+$adopted = 0
+# PIDs on the chain of an adopted kernel: the wrappers it relays through are
+# kept with it (stopping a .NET shim above an attached kernel is not safe).
+$protected = @{}
 
 foreach ($t in $targets) {
     $state = Get-KernelOwnerState -Kernel $t -ByPid $byPid
@@ -344,8 +405,18 @@ foreach ($t in $targets) {
         Chain = (Format-KernelChain -Proc $t -ByPid $byPid -State $state)
     }
     if ($state.State -ne 'owner-dead') { $inUse++; continue }
+    if (Test-KernelAdopted -Kernel $t -State $state -ByPid $byPid) {
+        $adopted++
+        foreach ($cp in $state.Chain) { $protected[[int]$cp] = $true }
+        continue
+    }
     if ($null -eq $ageMin -or $ageMin -lt $MinAgeMinutes) { $young++; continue }
     $debris += $record
+}
+$shielded = @($debris | Where-Object { $protected.ContainsKey([int]$_.ProcessId) })
+if ($shielded.Count -gt 0) {
+    $adopted += $shielded.Count
+    $debris = @($debris | Where-Object { -not $protected.ContainsKey([int]$_.ProcessId) })
 }
 
 $commitBefore = Get-CommitCharge
@@ -356,9 +427,9 @@ $failed = 0
 # reason is carried by name, in the report and in the JSON.
 $skipReasons = [ordered]@{ declined = 0; gone_already = 0; pid_recycled = 0; identity_unverifiable = 0 }
 
-Write-Report ("=== Cleanup-Orphan-Kernels [{0}] : kernels={1} debris={2} in-use={3} too-young={4} (owner-based, min age {5} min) ===" -f `
+Write-Report ("=== Cleanup-Orphan-Kernels [{0}] : kernels={1} debris={2} in-use={3} adopted={6} too-young={4} (owner-based, min age {5} min) ===" -f `
     $(if ($Execute) { 'EXECUTE' } else { 'DRY-RUN' }),
-    $targets.Count, $debris.Count, $inUse, $young, $MinAgeMinutes)
+    $targets.Count, $debris.Count, $inUse, $young, $MinAgeMinutes, $adopted)
 
 if ($commitBefore) {
     Write-Report ("commit before: {0} / {1} GB = {2} %" -f $commitBefore.used_gb, $commitBefore.limit_gb, $commitBefore.pct)
@@ -381,10 +452,17 @@ foreach ($d in $ordered) {
         continue
     }
     $fresh = $null
+    $freshReadFailed = $false
     try {
         $fresh = Get-CimInstance Win32_Process -Filter "ProcessId = $($d.ProcessId)" -ErrorAction Stop
     } catch {
-        $fresh = $null
+        $freshReadFailed = $true
+    }
+    if ($freshReadFailed) {
+        # A failed re-read proves nothing about the process: never count it as gone.
+        Write-Report ("  skipped (identity unverifiable, re-read failed, orphan may be alive): PID {0} ({1})" -f $d.ProcessId, $d.Name)
+        $skipReasons['identity_unverifiable'] += 1
+        continue
     }
     if ($null -eq $fresh) {
         Write-Report ("  gone already: PID {0} ({1})" -f $d.ProcessId, $d.Name)
@@ -423,9 +501,10 @@ $commitAfter = Get-CommitCharge
 if ($commitAfter) {
     Write-Report ("commit after : {0} / {1} GB = {2} %" -f $commitAfter.used_gb, $commitAfter.limit_gb, $commitAfter.pct)
 }
-Write-Report ("done: debris={0} killed={1} failed={2} skipped={3} (gone={6} recycled={7} unverifiable={8} declined={9}) in-use={4} too-young={5}" -f `
+Write-Report ("done: debris={0} killed={1} failed={2} skipped={3} (gone={6} recycled={7} unverifiable={8} declined={9}) in-use={4} adopted={10} too-young={5}" -f `
     $debris.Count, $killed, $failed, $skipped, $inUse, $young,
-    $skipReasons['gone_already'], $skipReasons['pid_recycled'], $skipReasons['identity_unverifiable'], $skipReasons['declined'])
+    $skipReasons['gone_already'], $skipReasons['pid_recycled'], $skipReasons['identity_unverifiable'], $skipReasons['declined'],
+    $adopted)
 
 if ($Json) {
     $summary = [pscustomobject]@{
@@ -441,6 +520,7 @@ if ($Json) {
             }
         })
         in_use = $inUse
+        adopted = $adopted
         too_young = $young
         killed = $killed
         failed = $failed
