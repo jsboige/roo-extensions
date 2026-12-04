@@ -59,6 +59,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 
 
 def parse_queue(text):
@@ -844,6 +845,35 @@ def _open_prs_rest(slug, pats):
 
 CLAIM_TOKEN = re.compile(r"^[\w ./\\-]+\.(?:ipynb|md)$")
 
+#: Age (jours) au-dela duquel un commentaire [CLAIMED ...] paths: sans PR ne
+#: retient plus ses chemins. Mesure po-2025 du 04/12 : 387 chemins retenus sans
+#: PR, dont 373 par un claim de plus de 14 j (le plus vieux : 97 j), sur 7
+#: lanes — et ni peremption ni liberation, donc un ensemble qui ne fait que
+#: croitre : chaque reconstruction de la file planifiait moins. ADR 017 : un
+#: claim d'issue expire a 24 h. Sept jours separent les deux populations
+#: mesurees (3 claims <= 1 j, aucun entre 1 et 7 j).
+CLAIM_MAX_AGE_DAYS = 7
+
+
+def claim_expired(created_at, now=None, max_age_days=CLAIM_MAX_AGE_DAYS):
+    """True quand un commentaire [CLAIMED...] est plus vieux que la fenetre.
+
+    Fail-closed : date absente ou illisible, fenetre <= 0 => le claim est
+    honore (un claim inconnu n'est jamais traite comme absent).
+    """
+    if not max_age_days or max_age_days <= 0:
+        return False
+    if not isinstance(created_at, str) or not created_at.strip():
+        return False
+    try:
+        stamp = datetime.fromisoformat(created_at.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    now = time.time() if now is None else now
+    return now - stamp.timestamp() > max_age_days * 86400
+
 
 def claimed_paths(bodies):
     """Paths cites par des commentaires [CLAIMED...] sans PR encore ouverte.
@@ -865,7 +895,7 @@ def claimed_paths(bodies):
     return out
 
 
-def issue_claims(slug, issues):
+def issue_claims(slug, issues, now=None, max_age_days=CLAIM_MAX_AGE_DAYS, expired=None):
     """Commentaires [CLAIMED...] par issue — REST pagine (lot 7b, #4150).
 
     Remplace `gh issue view N --json comments` (GraphQL) : l'endpoint de
@@ -873,8 +903,14 @@ def issue_claims(slug, issues):
     longues files — per_page=100 + boucle rendent tout, structurellement.
     Une reponse illisible ou incomplete interdit la deconfliction : un claim
     inconnu ne doit jamais etre traite comme absent.
+
+    Fenetre d'age (04/12) : un claim plus vieux que max_age_days ne retient
+    plus ses chemins — il ne reste qu'un claim sans PR, et l'ensemble ne
+    connaissait aucune peremption. Un chemin tenu aussi par un claim dans la
+    fenetre reste retenu. Quand un ensemble est passe en `expired`, il recoit
+    les chemins liberes. Une fenetre <= 0 honore tous les claims (avant).
     """
-    paths = set()
+    paths, released = set(), set()
     for issue in issues:
         page = 1
         while True:
@@ -889,10 +925,18 @@ def issue_claims(slug, issues):
                     for c in comments):
                 raise ValueError("Invalid claims for issue %s page %s" % (issue, page))
             for c in comments:
-                paths |= claimed_paths([c.get("body") or ""])
+                found = claimed_paths([c.get("body") or ""])
+                if not found:
+                    continue
+                if claim_expired(c.get("created_at"), now, max_age_days):
+                    released |= found
+                else:
+                    paths |= found
             if len(comments) < 100:
                 break
             page += 1
+    if expired is not None:
+        expired |= released - paths
     return paths
 
 
@@ -1390,6 +1434,9 @@ def main():
                     help="accepte le residu sous plancher comme grain voie legere "
                          "(levier de lane sur la metrique du mandat vibe-burn ; "
                          "le feeder appelle SANS ce flag)")
+    ap.add_argument("--claim-max-age-days", type=float, default=CLAIM_MAX_AGE_DAYS,
+                    help="un commentaire [CLAIMED ...] paths: sans PR plus vieux que N jours "
+                         "ne retient plus ses chemins ; 0 = honorer tous les claims (avant)")
     ap.add_argument("--print-conflicts", action="store_true",
                     help="imprime le conflict set (JSON: held/claims/branches) et "
                          "sort AVANT le scan, sans ecrire la file -- pour un semis "
@@ -1415,7 +1462,7 @@ def main():
         # sans KeyError, sans scan-wt, sans ecriture de file.
         issues = sorted(set(issues) | set(default_issues()))
         held, open_branches = open_prs(args.slug, issues)
-        claims = issue_claims(args.slug, issues)
+        claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days)
         print(json.dumps({
             "held": held,
             "claims": sorted(claims),
@@ -1444,9 +1491,14 @@ def main():
 
     scan_wt = ensure_scan_wt(args.repo, base, args.scan_wt)
     held, open_branches = open_prs(args.slug, issues)
-    claims = issue_claims(args.slug, issues)
+    released = set()
+    claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days,
+                          expired=released)
     print("deconfliction: %d tenus par une PR ouverte (%s) | %d claims sans PR"
           % (len(held), ", ".join("#%d" % i for i in issues), len(claims)))
+    if released:
+        print("claims sans PR de plus de %g j, non honores (liberes) : %d chemin(s)"
+              % (args.claim_max_age_days, len(released)))
 
     queue_branches = {g.get("branch") for g in (old.get("grains") or []) if g.get("branch")}
     delivered = open_branches | merged_branches(args.slug, queue_branches)
