@@ -66,9 +66,13 @@ Semantique du deploiement (`Deploy-GlobalConfig.ps1 -Target settings`) :
   claudish#874). La doc honore un `false` depuis `~/.claude/settings.json`, meme
   si une source geree dit `true` ; elle l'ignore depuis un `.claude/settings.json`
   de projet. Effet a mesurer par claudish sur les sessions redemarrees.
-- **`CLAUDE_CODE_SUBAGENT_MODEL` = `sonnet` (05/11)** : decision user du 05/11
-  de ne plus utiliser Swift comme sous-agent, preco claudish (tenancier des
-  modeles) = `sonnet`.
+- **`CLAUDE_CODE_SUBAGENT_MODEL` = `cx@gpt-6-luna` (03/12, #5089)** : la
+  variable accepte un id servi par claudish (mesure ai-01 du 03/12, rx#5093).
+  Un sous-agent lance sans `model` part sur les credits d'abonnement OpenAI
+  (Luna, classe Haiku) au lieu du role sonnet, dont le repli est payant. Le
+  motif de la decision user du 05/11 (plus de Swift en sous-agent) est garde.
+  Precedence mesuree : `model` de l'appel > `model:` de la definition > cette
+  variable.
 - **Surete** : backup horodate avant ecriture, UTF-8 sans BOM, re-parse
   systematique apres ecriture (un settings.json casse casse toutes les sessions
   de la machine). Les deux interpreteurs (5.1 et 7) valides.
