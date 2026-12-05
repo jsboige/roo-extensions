@@ -112,16 +112,18 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         }
 
         function Invoke-Archiver {
-            param($Fx, [int]$PurgeDays, [string]$GDrive, [switch]$DryRun)
+            param($Fx, [int]$PurgeDays, [string]$GDrive, [switch]$DryRun, [ref]$HostOut)
             if (-not $GDrive) { $GDrive = $Fx.GDrive }
             $extra = @()
             if ($DryRun) { $extra += '-WhatIf' }
             $env:USERPROFILE = $Fx.Home
             try {
-                & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath `
+                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath `
                     -ProjectsDir $Fx.Projects -ArchiveDir $Fx.Archive -GDriveDir $GDrive `
-                    -SevenZip $sevenZipPath -PurgeDays $PurgeDays @extra *> $null
-                return $LASTEXITCODE
+                    -SevenZip $sevenZipPath -PurgeDays $PurgeDays @extra 2>&1
+                $code = $LASTEXITCODE
+                if ($HostOut) { $HostOut.Value = ($out | Out-String) }
+                return $code
             } finally { $env:USERPROFILE = $savedProfile }
         }
 
@@ -222,11 +224,16 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         $offsiteBefore = Get-Content -LiteralPath $offsite -Raw
         [System.IO.File]::WriteAllText((Join-Path $fx.Home '.claude\settings.json'),
             (@{ cleanupPeriodDays = 36500; keepMe = 'yes' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
-        Invoke-Archiver -Fx $fx -PurgeDays 30 -DryRun | Should -Be 0
+        $hostOut = $null
+        Invoke-Archiver -Fx $fx -PurgeDays 30 -DryRun -HostOut ([ref]$hostOut) | Should -Be 0
         Get-Content -LiteralPath (Join-Path $fx.Archive 'manifest.json') -Raw | Should -Be $before
         Get-Content -LiteralPath $offsite -Raw | Should -Be $offsiteBefore
         Get-Cleanup $fx | Should -Be 36500
-        # No archive.log assertion: Add-Content honours -WhatIf, so a dry run logs to the host only.
+        # Add-Content honours -WhatIf, so a dry run logs to the host only: assert on the host.
+        # A declined manifest write (-WhatIf, or "no" under -Confirm) must veto the arming
+        # itself, not merely ride on step 5's own ShouldProcess being declined too.
+        $hostOut | Should -Match 'purge NOT armed: manifest not written'
+        $hostOut | Should -Not -Match 'ARM purge'
     }
 
     It 'purge armee a une autre valeur : reparee puis rearmee, le journal ne parle pas de fuite' {
@@ -237,7 +244,7 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         Invoke-Archiver -Fx $fx -PurgeDays 30 | Should -Be 0
         Get-Cleanup $fx | Should -Be 30
         $log = Get-Content -LiteralPath (Join-Path $fx.Archive 'archive.log') -Raw
-        $log | Should -Match "REPAIR retention: cleanupPeriodDays 45 -> 36500 \(a purge at 45 days was armed, not this run's -PurgeDays 30\)"
+        $log | Should -Match "REPAIR retention: cleanupPeriodDays 45 -> 36500 \(45 is not this run's -PurgeDays 30: another run's purge, or set by hand\)"
         $log | Should -Not -Match 'transcripts were being deleted'
     }
 

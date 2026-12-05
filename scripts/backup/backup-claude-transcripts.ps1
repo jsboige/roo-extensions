@@ -168,9 +168,10 @@ if (-not $SkipRetentionGuard) {
           if ($cur) { $json.cleanupPeriodDays = 36500 }
           else { $json | Add-Member -NotePropertyName cleanupPeriodDays -NotePropertyValue 36500 }
           Write-SettingsAtomic $json
-          # Under -PurgeDays, a value below the floor may be a purge armed by a run
-          # with another -PurgeDays (task edited): say so instead of calling it a leak.
-          $cause = if ($PurgeDays -gt 0 -and $val -gt 0) { "a purge at $shown days was armed, not this run's -PurgeDays $PurgeDays" } else { "transcripts were being deleted" }
+          # Under -PurgeDays, a value below the floor may come from another run's
+          # -PurgeDays (task edited) or from a hand edit: the script cannot tell which,
+          # so it says both instead of calling it a leak.
+          $cause = if ($PurgeDays -gt 0 -and $val -gt 0) { "$shown is not this run's -PurgeDays ${PurgeDays}: another run's purge, or set by hand" } else { "transcripts were being deleted" }
           Log "REPAIR retention: cleanupPeriodDays $shown -> 36500 ($cause)"
           $retentionState = "repaired-from-$shown"
         }
@@ -369,7 +370,10 @@ if ($PSCmdlet.ShouldProcess($localManifest, "write manifest (purge=$purgeState)"
     }
   }
 } else {
-  Log "WhatIf: manifest not written (would say purge=$purgeState)"
+  # Declined (-WhatIf, or "no" under -Confirm): the manifest on file is not this
+  # run's, so step 5 must not arm on it.
+  Log "manifest not written (would say purge=$purgeState)"
+  if ($purgeState -like "armed-*") { $why = "manifest not written" }
 }
 
 # --- 5. arm last: only after the manifest (local + off-site) is written ------
