@@ -361,7 +361,7 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["TASK"],
 
 ### Presentation des Arbitrages (OBLIGATOIRE a chaque session interactive)
 
-**REGLE :** Les decisions en attente vivent dans le registre, c'est-a-dire l'entree `ASK-USER` de la lane sur le dashboard `global` (mandat user 05/12), et sont **restituees en bloc** par cette entree, jamais posees en cours de cycle (mandat user 15/09 — `.claude/configs/user-global-claude.md` § « User Arbitration », qui donne aussi le format d'ecriture en phrases simples du 25/09). Chaque arbitrage restitue donne a l'utilisateur **TOUT le contexte necessaire pour decider sans aller lire les issues**.
+**REGLE :** Les decisions en attente vivent dans le registre, c'est-a-dire l'entree `ASK-USER` de la lane sur le dashboard `global` (mandat user 05/12), et sont **restituees en bloc** par cette entree, jamais posees en cours de cycle ; le format ci-dessous est celui du rapport final interactif, qui renvoie a l'entree (mandat user 15/09 — `.claude/configs/user-global-claude.md` § « User Arbitration », qui donne aussi le format d'ecriture en phrases simples du 25/09). Chaque arbitrage restitue donne a l'utilisateur **TOUT le contexte necessaire pour decider sans aller lire les issues**.
 
 **Format obligatoire pour chaque issue `needs-approval` ou decision en attente :**
 

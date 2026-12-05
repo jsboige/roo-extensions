@@ -296,9 +296,9 @@ Règle normative : [`.claude/configs/rules/degraded-escalation.md`](../../.claud
 
 ### `collect_open_user_questions.py`
 
-Organe **lecture seule** « questions ouvertes flotte » (#4821, directive owner 17/11 : « il faudrait que tout le monde puisse me présenter les questions de tout le monde »). La règle de consolidation (#4196) fait de l'entrée `ASK-USER` sur le global une **vue** du registre local de chaque lane ; l'organe reconstruit cette vue depuis les dashboards et **ne mute rien** :
+Organe **lecture seule** « questions ouvertes flotte » (#4821, directive owner 17/11 : « il faudrait que tout le monde puisse me présenter les questions de tout le monde »). Depuis le mandat user du 05/12, l'entrée `ASK-USER` de chaque lane sur le global **est** son registre (plus de registre local) ; l'organe reconstruit la vue transverse depuis les dashboards et **ne mute rien** :
 
-- **Vue global** : dernière entrée `ASK-USER` par lane (une entrée plus ancienne de la même lane est remplacée — la vue est repostée à chaque fin de session), questions parsées avec leur âge tel que la lane le porte (`Qxx (N j, …)`), compteur d'entrées remplacées.
+- **Vue global** : dernière entrée `ASK-USER` par lane (une entrée plus ancienne de la même lane est remplacée — l'entrée est repostée sur changement seulement, #5051), questions parsées avec leur âge tel que la lane le porte (`Qxx (N j, …)`), compteur d'entrées remplacées.
 - **Hors global** : les entrées qui posent une question au user sur un dashboard machine/workspace **sans** entrée `ASK-USER` global au moins aussi récente de la même lane — le trou exact de la directive (cas fondateur Q-P2023-9, invisible tant qu'aucun relais manuel).
 - **Déclaration ≠ mention** (contrat partagé #4517) : tag `ask-user` ou token `[ASK-USER]`/`[ASK USER]` en premier token du corps utile — jamais une citation en prose. Un `[ASK]` inter-agents n'est pas une question au user.
 - **Pas de fabrication** : une entrée dont le texte ne suit aucun format parsable est rendue « format non parsé — voir l'entrée », sans inventer de question (mesuré au premier run vivant : 3 lanes sur 5 publient en prose libre).

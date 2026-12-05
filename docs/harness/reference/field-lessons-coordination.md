@@ -231,7 +231,7 @@ coordinateur de ce jour-là, et ont été vérifiées le jour même contre l'arb
   base ; po-2024 : portée flotte d'une consigne worker) ; le statut condensé du dashboard
   portait un « RX92 » nu, sans propriétaire.
 - **Déjà dans le dépôt :** `.claude/configs/user-global-claude.md` §User Arbitration et
-  `docs/harness/global-rules-detail.md` (registre par machine, jamais commité) — ce texte ajoute
+  `docs/harness/global-rules-detail.md` (entrée `ASK-USER` du `global` depuis le mandat user du 05/12) — ce texte ajoute
   la règle de citation qualifiée et le contrôle avant action.
 
 ### Chercher la réponse du user dans toutes les sessions de la machine avant de restituer une question

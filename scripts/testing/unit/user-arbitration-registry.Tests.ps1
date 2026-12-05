@@ -49,6 +49,7 @@ Describe 'User arbitration registry contract' {
             if ($Text -notmatch '(?i)exclusivement sur le dashboard\W+global') { $violations += 'global-only carrier' }
             if ($Text -notmatch 'ASK-USER') { $violations += 'ASK-USER entry' }
             if ($Text -match '(?i)registre per-machine') { $violations += 'per-machine registry retired' }
+            if ($Text -match 'user-question-registry\.md') { $violations += 'local registry file' }
             if ($Text -notmatch '(?i)par pull, pas par push') { $violations += 'pull-not-push rationale' }
             if ($Text -notmatch '(?i)restitu\w+.*en bloc') { $violations += 'block restitution' }
             if ($Text -notmatch '(?i)cycle suivant') { $violations += 'cron-cycle re-presentation' }
