@@ -729,7 +729,10 @@ function Test-WorkspaceInstallCurrent {
 #      names, keep the strict refusal. A REMOVE or REPLACE confined to the ROOT
 #      node_modules tree is tolerated: rule 2 below records the measurement that nothing
 #      resolves at the root on the built server, so npm reconciling that tree touches no
-#      host. This is what opens a seat whose root tree merely fell behind: po-2026,
+#      host. The workspace LINKS npm makes there are the exception and keep the refusal:
+#      a root entry the stamp records as a link (identity field 4 = 1) is how the
+#      workspace resolves @vibesync/core and the server, so dropping or repointing one is
+#      not a root-only change (ai-01 review 6193191747, rx#5096). This is what opens a seat whose root tree merely fell behind: po-2026,
 #      2026-12-03, 101 root-tree divergences reconciled to 0 with the server tree
 #      identical before and after (sha256 per file) and the lockfile unchanged;
 #   2. everything the lockfile adds lands in the ROOT node_modules tree. An addition
@@ -876,9 +879,11 @@ function Test-WorkspaceInstallReconcileSafe {
         # 1. Nothing recorded as installed may be removed or replaced under a tree a live
         #    host resolves into. A ROOT-tree divergence is tolerated: nothing resolves at
         #    the root (rule 2), so npm reconciling that tree touches no host (#4886,
-        #    ai-01 2026-12-03). The server tree and every workspace tree keep the refusal.
+        #    ai-01 2026-12-03). The server tree and every workspace tree keep the refusal,
+        #    and so does a root entry recorded as a LINK (identity field 4 = 1): the
+        #    workspace links are how the workspace resolves, not root-only packages.
         foreach ($key in $recorded.Keys) {
-            $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal)
+            $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal) -and ($recorded[$key].Split('|')[3] -ne '1')
             if (-not $lockKeys.Contains($key)) {
                 if ($atRoot) { continue }
                 return (Deny-Reconcile "npm would REMOVE ${key}: it is installed here and absent from the lockfile.")

@@ -814,6 +814,30 @@ function Write-Result {
             $script:reason | Should -Be 'npm would REPLACE server/node_modules/kept: the installed entry and the lockfile entry differ.'
         }
 
+        It 'Refuses a ROOT workspace LINK dropped or repointed: the root tolerance covers packages, not links' {
+            # ai-01 review 6193191747 (rx#5096): rule 1 tolerated every `node_modules/...` key of
+            # the root stamp, links included, and rule 3 compares an on-disk link with the STAMP,
+            # not with the lockfile -- so a lockfile dropping or repointing a workspace link
+            # passed. A link is how the workspace resolves @vibesync/core: it keeps the refusal.
+            Add-ReconciledRoot
+            # REMOVE: the lockfile drops the core link the root stamp records.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/@vibesync/core' -With ''))
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeFalse -Because 'dropping a workspace link is not a root-only change'
+            $script:reason | Should -Be 'npm would REMOVE node_modules/@vibesync/core: it is installed here and absent from the lockfile.'
+            # REPOINT: the lockfile points the same link elsewhere.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/@vibesync/core' -With '"node_modules/@vibesync/core":{"resolved":"server","link":true}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict[0] | Should -BeFalse -Because 'repointing a workspace link is not a root-only change'
+            $script:reason | Should -Be 'npm would REPLACE node_modules/@vibesync/core: the installed entry and the lockfile entry differ.'
+            # The open form does not regress: a non-link root package dropped stays tolerated.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/@scope/added-too' -With ''))
+            $verdict = Get-ReconcileVerdict
+            $verdict[0] | Should -BeTrue -Because 'a non-link root REMOVE still touches no host'
+            $script:reason | Should -Be ''
+        }
+
         It 'Opens on the case measured on this seat on 2026-12-03: several root divergences, server tree identical' {
             # Replayed: the root stamp records the installed tree; the lockfile moved one root
             # package, dropped another and added a third. Every divergence is at the root; the
