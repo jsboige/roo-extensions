@@ -724,8 +724,17 @@ function Test-WorkspaceInstallCurrent {
 #
 # This asks less than "is every tree unchanged": the first deployment of the workspace
 # ADDS the whole root tree, and that is the case it exists for. It asks three things:
-#   1. nothing a stamp records as installed is missing from the lockfile or differs from
-#      it -- no REMOVE and no REPLACE, whatever the tree;
+#   1. nothing a stamp records as installed may be removed or replaced under a tree a
+#      live host resolves into -- the server tree, and every workspace tree the lockfile
+#      names, keep the strict refusal. A REMOVE or REPLACE confined to the ROOT
+#      node_modules tree is tolerated: rule 2 below records the measurement that nothing
+#      resolves at the root on the built server, so npm reconciling that tree touches no
+#      host. The workspace LINKS npm makes there are the exception and keep the refusal:
+#      a root entry the stamp records as a link (identity field 4 = 1) is how the
+#      workspace resolves @vibesync/core and the server, so dropping or repointing one is
+#      not a root-only change (ai-01 review 6193191747, rx#5096). This is what opens a seat whose root tree merely fell behind: po-2026,
+#      2026-12-03, 101 root-tree divergences reconciled to 0 with the server tree
+#      identical before and after (sha256 per file) and the lockfile unchanged;
 #   2. everything the lockfile adds lands in the ROOT node_modules tree. An addition
 #      anywhere else is refused. Measured on the built server (2026-11-24, vintage
 #      build-6755d61ff811b4bb): 21 bare specifiers resolve into
@@ -743,8 +752,9 @@ function Test-WorkspaceInstallCurrent {
 #      only where a stamp records it as a link to the same
 #      target -- npm makes exactly two, the workspace links of the root tree -- and is
 #      never followed.
-# A later lockfile that removes or changes an installed package keeps the refusal below:
-# this opens the first deployment, not every deployment.
+# A later lockfile that removes or changes an installed package under the server tree or
+# a workspace tree keeps the refusal below: this opens the first deployment and the
+# root-tree reconcile, never a change to what a live host resolves.
 # The server tree must carry its stamp: without a record of the tree the live hosts
 # resolve into, nothing can be vouched for. Fail-closed -- a missing or unreadable lockfile
 # or stamp, a link, anything not evaluated answers $false, and $Reason names the rule.
@@ -866,11 +876,23 @@ function Test-WorkspaceInstallReconcileSafe {
         }
         $lockKeys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
         foreach ($name in $lockPackages.Keys) { $lockKeys.Add([string]$name) | Out-Null }
-        # 1. Nothing recorded as installed may be removed or replaced, whatever its tree.
+        # 1. Nothing recorded as installed may be removed or replaced under a tree a live
+        #    host resolves into. A ROOT-tree divergence is tolerated: nothing resolves at
+        #    the root (rule 2), so npm reconciling that tree touches no host (#4886,
+        #    ai-01 2026-12-03). The server tree and every workspace tree keep the refusal,
+        #    and so does a root entry recorded as a LINK (identity field 4 = 1): the
+        #    workspace links are how the workspace resolves, not root-only packages.
         foreach ($key in $recorded.Keys) {
-            if (-not $lockKeys.Contains($key)) { return (Deny-Reconcile "npm would REMOVE ${key}: it is installed here and absent from the lockfile.") }
+            $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal) -and ($recorded[$key].Split('|')[3] -ne '1')
+            if (-not $lockKeys.Contains($key)) {
+                if ($atRoot) { continue }
+                return (Deny-Reconcile "npm would REMOVE ${key}: it is installed here and absent from the lockfile.")
+            }
             $wanted = Get-PackageIdentity $lockPackages[$key]
-            if ($null -eq $wanted -or $wanted -cne $recorded[$key]) { return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ.") }
+            if ($null -eq $wanted -or $wanted -cne $recorded[$key]) {
+                if ($atRoot) { continue }
+                return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ.")
+            }
         }
         # 2. The lockfile may only add to the ROOT tree. A key that names no node_modules
         #    directory is a workspace source entry, not an installed package. A package npm
@@ -1084,14 +1106,15 @@ if ($wsApplies) {
     $wsAlive = @($indexHosts + $vintageHosts + $wrapperHosts).Count
     if ($wsNeedsInstall -and $wsAlive -gt 0) {
         # The hot path (#4918): `npm install` stands in for the refused `npm ci` when all it
-        # would do is add to the root tree. Read-only here, like everything in this section.
+        # would do is touch the root tree -- add to it, and REMOVE or REPLACE inside it (#4886).
+        # Read-only here, like everything in this section.
         $verdict = @(Test-WorkspaceInstallReconcileSafe -LockPath $WorkspaceLock -WorkspaceRoot $WorkspaceRoot -WorkspaceModulesPath $WorkspaceModules -ServerPath $McpServerPath -Reason ([ref]$wsReconcileWhy))
         # Exactly one boolean, and it must be true: anything else is not a green light.
         $wsReconcileSafe = ($verdict.Count -eq 1 -and $verdict[0] -is [bool] -and $verdict[0])
     }
     $wsPlan = if ($wsNeedsInstall) {
         if ($wsReconcileSafe) {
-            " It would first bring the workspace install in line with 'npm install' in $WorkspaceRoot under the $wsAlive RSM host process(es) this run's probe found -- nothing under an installed tree would be removed or replaced (#4918) -- then 'npm run build --workspace @vibesync/core'."
+            " It would first bring the workspace install in line with 'npm install' in $WorkspaceRoot under the $wsAlive RSM host process(es) this run's probe found -- nothing under the server tree or a workspace tree would be removed, replaced or added; a REMOVE or REPLACE confined to the root node_modules tree is tolerated (#4918, #4886) -- then 'npm run build --workspace @vibesync/core'."
         } else {
             " It would first need 'npm ci' in $WorkspaceRoot -- refused while any RSM host is alive ($wsAlive found by this run's probe) -- then 'npm run build --workspace @vibesync/core'."
         }
@@ -1179,12 +1202,13 @@ if (-not $wsApplies) {
             Exit-WorkspaceStepFailed -Refused "Workspace install is missing or stale, so 'npm ci' is required in $WorkspaceRoot -- REFUSED while $wsAlive RSM host process(es) are alive (npm would remove and reinstall the dependency trees those processes use; on Windows a locked native .node aborts it after a partial removal). The hot path of #4918 does not open on this tree either: $wsReconcileWhy Remedy: stop the RSM hosts (full-quit VS Code on an interactive seat), then run scripts/claude/executor-preflight.ps1 again, or run 'npm ci' in mcps/internal yourself with VS Code closed. No install was attempted and no host was touched."
         } elseif ($wsAlive -gt 0) {
             # The hot path (#4918). `npm install` where `npm ci` is refused: the check above
-            # read every installed tree and found that npm would neither remove nor replace
-            # anything under one, only add to the root tree -- the tree no live RSM host
-            # resolves into (build-6755d61ff811b4bb, 2026-11-24). Measured once, end to end,
-            # on the first-deployment shape of po-204: 20 s, and 0 files removed, modified or
-            # added under the server tree out of 18,453.
-            Write-Result 'OK' "Workspace install missing or stale under live RSM hosts, and 'npm install' would only add to the root tree - reconciling in place in $WorkspaceRoot (no 'npm ci', nothing under an installed tree removed or replaced, #4918)..."
+            # read every installed tree and found that npm would add only to the root tree, and
+            # REMOVE or REPLACE nothing outside it -- that root tree being the one no live RSM
+            # host resolves into (build-6755d61ff811b4bb, 2026-11-24). The root tree itself may
+            # move: a REMOVE or REPLACE confined to it is tolerated (#4886, ai-01 2026-12-03).
+            # Measured once, end to end, on the first-deployment shape of po-204: 20 s, and 0
+            # files removed, modified or added under the server tree out of 18,453.
+            Write-Result 'OK' "Workspace install missing or stale under live RSM hosts, and 'npm install' would touch only the root node_modules tree (adds, and any REMOVE or REPLACE confined to it) - reconciling in place in $WorkspaceRoot (no 'npm ci'; nothing under the server tree or a workspace tree removed, replaced or added, #4918 #4886)..."
             $lockHash = (Get-FileHash -LiteralPath $WorkspaceLock -Algorithm SHA256).Hash
             Push-Location $WorkspaceRoot
             try {
