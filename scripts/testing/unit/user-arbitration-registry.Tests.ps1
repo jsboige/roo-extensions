@@ -49,7 +49,9 @@ Describe 'User arbitration registry contract' {
             if ($Text -notmatch '(?i)exclusivement sur le dashboard\W+global') { $violations += 'global-only carrier' }
             if ($Text -notmatch 'ASK-USER') { $violations += 'ASK-USER entry' }
             if ($Text -match '(?i)registre per-machine') { $violations += 'per-machine registry retired' }
-            if ($Text -match 'user-question-registry\.md') { $violations += 'local registry file' }
+            # Both local registry names of the old world: the rule's file and the
+            # ledger harnais-tightening section 1 named until 2026-12-05.
+            if ($Text -match '(user-question-registry|open-questions-ledger)\.md') { $violations += 'local registry file' }
             if ($Text -notmatch '(?i)par pull, pas par push') { $violations += 'pull-not-push rationale' }
             if ($Text -notmatch '(?i)restitu\w+.*en bloc') { $violations += 'block restitution' }
             if ($Text -notmatch '(?i)cycle suivant') { $violations += 'cron-cycle re-presentation' }
@@ -101,6 +103,13 @@ Describe 'User arbitration registry contract' {
         $violations = @(Get-ArbitrationContractViolations -Text $mutant)
         $violations | Should -Contain 'global-only carrier'
         $violations | Should -Contain 'per-machine registry retired'
+    }
+
+    It 'rejects a local registry reintroduced under the ledger name' {
+        $source = $carriers['.claude/configs/user-global-claude.md']
+        $mutant = $source.Replace('exclusivement sur le dashboard `global`', 'exclusivement sur le dashboard `global` et dans `memory/open-questions-ledger.md`')
+        $mutant | Should -Not -Be $source
+        @(Get-ArbitrationContractViolations -Text $mutant) | Should -Contain 'local registry file'
     }
 
     It 'rejects a registry entry spec without the death-check field' {
