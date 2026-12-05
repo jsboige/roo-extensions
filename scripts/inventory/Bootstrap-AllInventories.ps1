@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Automatise le bootstrap des inventaires RooSync sur toutes les machines
 .DESCRIPTION
