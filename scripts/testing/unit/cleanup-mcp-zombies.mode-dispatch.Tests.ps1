@@ -51,9 +51,29 @@ Describe 'cleanup-mcp-zombies: every documented mode takes effect (#5107)' {
 
         # Scriptblock rather than function: Pester 6 runs each test item in a new script scope.
         # No $script: reference inside: everything comes in as a parameter.
+        #
+        # Engine choice: the production seats are Windows (5.1 via powershell.exe) but the
+        # unit-pester job runs on ubuntu-latest under pwsh, where `powershell.exe` does not
+        # exist (measured: CommandNotFoundException on run 47541848680, 2 cases red).
+        # Skipping on non-Windows would leave the guarded dispatch unexercised, so the helper
+        # drives whichever engine is present (precedent: classify-machine-usability.Tests.ps1).
+        # CMZ_PS_EXE forces an engine (used to reproduce CI locally).
+        $script:PsExe = if (-not [string]::IsNullOrEmpty($env:CMZ_PS_EXE)) {
+            $env:CMZ_PS_EXE
+        } elseif (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
+            'powershell.exe'
+        } else {
+            'pwsh'
+        }
+        # -ExecutionPolicy is a Windows-only concern; pwsh on Linux has no such policy layer.
+        $script:PsBase = @('-NoProfile')
+        if ([System.IO.Path]::GetFileNameWithoutExtension($script:PsExe) -eq 'powershell') {
+            $script:PsBase += @('-ExecutionPolicy', 'Bypass')
+        }
+
         $script:InvokeDryRun = {
-            param([string]$Path, [string]$Mode)
-            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Path -Mode $Mode 2>&1
+            param([string]$Exe, [string[]]$Base, [string]$Path, [string]$Mode)
+            $out = & $Exe @Base -File $Path -Mode $Mode 2>&1
             ($out | Out-String)
         }
         $script:runs = @{}
@@ -75,7 +95,7 @@ Describe 'cleanup-mcp-zombies: every documented mode takes effect (#5107)' {
         foreach ($mode in $script:documentedModes) {
             $w = $script:witness[$mode]
             if (-not $script:runs.ContainsKey($mode)) {
-                $script:runs[$mode] = & $script:InvokeDryRun -Path $script:scriptPath -Mode $mode
+                $script:runs[$mode] = & $script:InvokeDryRun -Exe $script:PsExe -Base $script:PsBase -Path $script:scriptPath -Mode $mode
             }
             $out = $script:runs[$mode]
             $out | Should -Match $w.Must -Because "mode '$mode' is documented but has no effect: its marker line is absent from the dry-run output"
@@ -86,7 +106,7 @@ Describe 'cleanup-mcp-zombies: every documented mode takes effect (#5107)' {
     It 'Regression (#5107): -Mode ParentChain and -Mode Stdio print their [Mode: ...] banner' {
         foreach ($mode in 'ParentChain', 'Stdio') {
             if (-not $script:runs.ContainsKey($mode)) {
-                $script:runs[$mode] = & $script:InvokeDryRun -Path $script:scriptPath -Mode $mode
+                $script:runs[$mode] = & $script:InvokeDryRun -Exe $script:PsExe -Base $script:PsBase -Path $script:scriptPath -Mode $mode
             }
             $script:runs[$mode] | Should -Match ("\[Mode: {0}\]" -f $mode) -Because "before #5107 these two flags ran a Cluster pass and exited 0 without this line"
         }
