@@ -21,7 +21,9 @@ scheduled task runs (installer:
    ``~/.roo-state-manager/fleet-view/last-check.json``).
 
 Quiet channel: the consumer never posts to a dashboard (#3833). A lane cycle
-reads the record and relays what it finds.
+reads the record and relays what it finds: the reader is named in
+``.claude/skills/executor/SKILL.md``, Phase 1 step 6 ("Canal agrégé"), which a
+lane executes at every cycle.
 
 Verdict of the record:
 
@@ -83,12 +85,14 @@ def _load_reader(name, filename):
     return module
 
 
-def run_reader(reader, shared_path, manifest, now):
-    """Run one reader with --json; return its reduced record entry.
+def run_reader(name, filename, shared_path, manifest, now):
+    """Load one reader and run it with --json; return its reduced record entry.
 
-    Fail-closed: anything that prevents a reading (reader exit 2, raised
-    system exit, unparseable output) yields ``exit: 2`` and an ``error`` —
-    the entry is never mistaken for a green reading.
+    Fail-closed: anything that prevents a reading (import failure, reader
+    exit 2, raised system exit, unparseable output) yields ``exit: 2`` and an
+    ``error`` — the entry is never mistaken for a green reading. The import
+    lives INSIDE the try on purpose: a renamed file or a syntax error after a
+    bad pull must overwrite the previous record, never leave it in place.
     """
     argv = ["--json", "--shared-path", shared_path, "--manifest", manifest]
     if now:
@@ -103,6 +107,7 @@ def run_reader(reader, shared_path, manifest, now):
     }
     out, err = io.StringIO(), io.StringIO()
     try:
+        reader = _load_reader(name, filename)
         with redirect_stdout(out), redirect_stderr(err):
             entry["exit"] = int(reader.main(argv))
     except SystemExit as exc:
@@ -209,9 +214,7 @@ def main(argv=None):
 
     entries = {}
     for name, filename in READERS:
-        entries[name] = run_reader(
-            _load_reader(name, filename), args.shared_path, args.manifest, args.now
-        )
+        entries[name] = run_reader(name, filename, args.shared_path, args.manifest, args.now)
 
     record = {
         "checkedAt": checked_at,

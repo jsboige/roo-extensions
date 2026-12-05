@@ -229,6 +229,39 @@ class FleetViewCheckTest(unittest.TestCase):
         self.assertEqual(record["readers"], {})
         self.assertIn("shared-path", record["error"])
 
+    def test_reader_that_fails_to_load_overwrites_a_previous_green_record(self):
+        """Review BLOCKER on PR #5137: the import lives inside the fail-closed path.
+
+        A renamed reader / syntax error after a bad pull must overwrite the
+        record, never leave an earlier ``green`` in place for a lane to read.
+        """
+        self._all_fresh()
+        code, _, _ = self._run()
+        self.assertEqual(code, 0)
+        self.assertEqual(self._record()["verdict"], "green")
+
+        original = run_fleet_view_check.READERS
+        try:
+            run_fleet_view_check.READERS = (
+                ("session", "no-such-reader.py"),
+                ("config", "config-view-fleet.py"),
+            )
+            code, out, _ = self._run()
+        finally:
+            run_fleet_view_check.READERS = original
+
+        self.assertEqual(code, 2)
+        self.assertIn("fleet-view-check: instrument", out)
+        record = self._record()
+        self.assertEqual(record["verdict"], "instrument",
+                         "the stale green record must be replaced, not kept")
+        self.assertEqual(record["checkedAt"], NOW_ISO)
+        session = record["readers"]["session"]
+        self.assertEqual(session["exit"], 2)
+        self.assertTrue(session["error"], "the import failure is named, not swallowed")
+        self.assertEqual(record["readers"]["config"]["exit"], 0,
+                         "the healthy reader still measured")
+
     # -- building blocks ---------------------------------------------------
 
     def test_verdict_of_precedence(self):
