@@ -112,13 +112,15 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         }
 
         function Invoke-Archiver {
-            param($Fx, [int]$PurgeDays, [string]$GDrive)
+            param($Fx, [int]$PurgeDays, [string]$GDrive, [switch]$DryRun)
             if (-not $GDrive) { $GDrive = $Fx.GDrive }
+            $extra = @()
+            if ($DryRun) { $extra += '-WhatIf' }
             $env:USERPROFILE = $Fx.Home
             try {
                 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath `
                     -ProjectsDir $Fx.Projects -ArchiveDir $Fx.Archive -GDriveDir $GDrive `
-                    -SevenZip $sevenZipPath -PurgeDays $PurgeDays *> $null
+                    -SevenZip $sevenZipPath -PurgeDays $PurgeDays @extra *> $null
                 return $LASTEXITCODE
             } finally { $env:USERPROFILE = $savedProfile }
         }
@@ -197,6 +199,46 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         Get-Cleanup $fx | Should -Be 36500
         (Get-Manifest $fx).purge | Should -Be 'suspended'
         Get-Content -LiteralPath (Join-Path $fx.Archive 'archive.log') -Raw | Should -Match 'purge NOT armed: off-site unreachable'
+    }
+
+    It 'manifeste hors-site non ecrit : le manifeste local dit suspended, pas armed-30' {
+        $fx = New-ArchiverFixture -Cleanup 36500
+        # A directory where the off-site manifest goes: the archive copy succeeds,
+        # the manifest write fails (review of #5092, observation a).
+        New-Item -ItemType Directory -Path (Join-Path $fx.GDrive "$($env:COMPUTERNAME.ToLower())\manifest.json") -Force | Out-Null
+        Invoke-Archiver -Fx $fx -PurgeDays 30 | Should -Be 4
+        Get-Cleanup $fx | Should -Be 36500
+        (Get-Manifest $fx).purge | Should -Be 'suspended'
+        $log = Get-Content -LiteralPath (Join-Path $fx.Archive 'archive.log') -Raw
+        $log | Should -Match 'WARN manifest not shipped'
+        $log | Should -Match 'purge NOT armed: off-site unreachable'
+    }
+
+    It '-WhatIf : aucun manifeste reecrit, aucune purge armee' {
+        $fx = New-ArchiverFixture -Cleanup 36500
+        Invoke-Archiver -Fx $fx -PurgeDays 30 | Should -Be 0
+        $before = Get-Content -LiteralPath (Join-Path $fx.Archive 'manifest.json') -Raw
+        $offsite = Join-Path $fx.GDrive "$($env:COMPUTERNAME.ToLower())\manifest.json"
+        $offsiteBefore = Get-Content -LiteralPath $offsite -Raw
+        [System.IO.File]::WriteAllText((Join-Path $fx.Home '.claude\settings.json'),
+            (@{ cleanupPeriodDays = 36500; keepMe = 'yes' } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+        Invoke-Archiver -Fx $fx -PurgeDays 30 -DryRun | Should -Be 0
+        Get-Content -LiteralPath (Join-Path $fx.Archive 'manifest.json') -Raw | Should -Be $before
+        Get-Content -LiteralPath $offsite -Raw | Should -Be $offsiteBefore
+        Get-Cleanup $fx | Should -Be 36500
+        # No archive.log assertion: Add-Content honours -WhatIf, so a dry run logs to the host only.
+    }
+
+    It 'purge armee a une autre valeur : reparee puis rearmee, le journal ne parle pas de fuite' {
+        $fx = New-ArchiverFixture -Cleanup 45
+        # Step 1 logs before the script creates the archive directory; on a seat's very
+        # first run its lines reach the host only. Pre-create it so the line is on file.
+        New-Item -ItemType Directory -Path $fx.Archive -Force | Out-Null
+        Invoke-Archiver -Fx $fx -PurgeDays 30 | Should -Be 0
+        Get-Cleanup $fx | Should -Be 30
+        $log = Get-Content -LiteralPath (Join-Path $fx.Archive 'archive.log') -Raw
+        $log | Should -Match "REPAIR retention: cleanupPeriodDays 45 -> 36500 \(a purge at 45 days was armed, not this run's -PurgeDays 30\)"
+        $log | Should -Not -Match 'transcripts were being deleted'
     }
 
     It '-PurgeDays 0 (defaut) : comportement historique, 30 repare a 36500, purge off' {
