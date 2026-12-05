@@ -77,7 +77,7 @@ conversation_browser n'en garde qu'un squelette (mesuré le 03/12 : 0,1 à 3 % d
 - La suspension précède les préconditions et leurs sorties anticipées.
 - Toute erreur d’énumération interdit le réarmement et est journalisée.
 - La preuve de `state.json` est liée à la destination ; un changement impose de réarchiver le corpus. Conséquence au déploiement : le premier passage après la mise à jour réarchive une fois le corpus entier de chaque siège (aucun `state.json` antérieur ne porte la clé `__offsite`).
-- La copie est comparée par SHA-256 et le manifeste distant est écrit avant le réarmement. Le champ `purge` du manifeste est prévisionnel : une interruption ou une erreur d’écriture des réglages peut empêcher l’armement annoncé.
+- La copie est comparée par SHA-256 et le manifeste distant est écrit avant le réarmement. Le champ `purge` du manifeste est prévisionnel : une interruption ou une erreur d’écriture des réglages peut empêcher l’armement annoncé. Si l’écriture du manifeste distant échoue, le manifeste local est réécrit avec `purge: suspended`, puisque l’armement est alors refusé. Sous `-WhatIf`, aucun manifeste n’est écrit, ni local ni distant ; le journal non plus n’est pas écrit (`Add-Content` respecte `-WhatIf`), la sortie console seule rend compte du passage. Un manifeste non écrit (`-WhatIf`, ou un refus sous `-Confirm`) interdit l’armement : le réglage n’est jamais armé sur un manifeste qui n’est pas celui du passage.
 
 La copie vers le dossier Drive est vérifiée par empreinte ; la synchronisation de ce dossier vers le cloud n'est pas mesurée par ce script.
 

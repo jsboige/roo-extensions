@@ -168,7 +168,11 @@ if (-not $SkipRetentionGuard) {
           if ($cur) { $json.cleanupPeriodDays = 36500 }
           else { $json | Add-Member -NotePropertyName cleanupPeriodDays -NotePropertyValue 36500 }
           Write-SettingsAtomic $json
-          Log "REPAIR retention: cleanupPeriodDays $shown -> 36500 (transcripts were being deleted)"
+          # Under -PurgeDays, a value below the floor may come from another run's
+          # -PurgeDays (task edited) or from a hand edit: the script cannot tell which,
+          # so it says both instead of calling it a leak.
+          $cause = if ($PurgeDays -gt 0 -and $val -gt 0) { "$shown is not this run's -PurgeDays ${PurgeDays}: another run's purge, or set by hand" } else { "transcripts were being deleted" }
+          Log "REPAIR retention: cleanupPeriodDays $shown -> 36500 ($cause)"
           $retentionState = "repaired-from-$shown"
         }
       } else {
@@ -341,16 +345,35 @@ $manifest = [ordered]@{
   purge              = $purgeState
 }
 $mJson = $manifest | ConvertTo-Json -Depth 4
-[System.IO.File]::WriteAllText((Join-Path $ArchiveDir "manifest.json"), $mJson, (New-Object System.Text.UTF8Encoding($false)))
-if ($GDriveDir) {
-  try {
-    $dst = Join-Path $GDriveDir $machine
-    if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
-    [System.IO.File]::WriteAllText((Join-Path $dst "manifest.json"), $mJson, (New-Object System.Text.UTF8Encoding($false)))
-  } catch {
-    Log "WARN manifest not shipped: $($_.Exception.Message)"
-    $offsiteUnreachable = $true
+$localManifest = Join-Path $ArchiveDir "manifest.json"
+# -WhatIf writes no manifest: a dry run's view must not replace the fleet's record
+# (the off-site copy is what the fleet listing reads), nor announce an arming that
+# step 5 will not perform.
+if ($PSCmdlet.ShouldProcess($localManifest, "write manifest (purge=$purgeState)")) {
+  [System.IO.File]::WriteAllText($localManifest, $mJson, (New-Object System.Text.UTF8Encoding($false)))
+  if ($GDriveDir) {
+    try {
+      $dst = Join-Path $GDriveDir $machine
+      if (-not (Test-Path -LiteralPath $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
+      [System.IO.File]::WriteAllText((Join-Path $dst "manifest.json"), $mJson, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+      Log "WARN manifest not shipped: $($_.Exception.Message)"
+      $offsiteUnreachable = $true
+      if ($purgeState -like "armed-*") {
+        # Step 5 refuses to arm on an unreachable off-site: the local manifest
+        # must not keep announcing an arming this run will not perform.
+        $why = "off-site unreachable"
+        $purgeState = "suspended"
+        $manifest.purge = $purgeState
+        [System.IO.File]::WriteAllText($localManifest, ($manifest | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+      }
+    }
   }
+} else {
+  # Declined (-WhatIf, or "no" under -Confirm): the manifest on file is not this
+  # run's, so step 5 must not arm on it.
+  Log "manifest not written (would say purge=$purgeState)"
+  if ($purgeState -like "armed-*") { $why = "manifest not written" }
 }
 
 # --- 5. arm last: only after the manifest (local + off-site) is written ------
