@@ -188,13 +188,17 @@ Mandat user 2026-09-15 (issue #3656), donné en session directe (myia-ai-01, wor
 
 > « Pour le mode plan utilisez un scratchpad et si une validation utilisateur est necessaire, donner le chemin du scratchpad en fin de session »
 
+**Mandat user du 2026-12-05** (donné à `myia-po-2026:Embeddings`, relayé sur le `global`, message `mandate-user-user-questions-global-only-20261205T1600Z`) — il déplace le registre de la mémoire de chaque lane vers le dashboard `global` :
+
+> « Pour les questions ouvertes, j'aimerais désormais qu'elles soient toutes soumises exclusivement sur le dashboard global, et qu'elles soient mutualisées pour toutes les lanes. Tu peux faire passer le message? Plus de gestion individuelle dans vos mémoires. »
+
 ### Pourquoi le registre (le mécanisme rend la règle auto-applicable)
 
 Le user arbitre **par pull, pas par push**. Une question posée en plein cycle le force à arbitrer au rythme de la session de l'agent plutôt qu'au sien. Sous cron c'est pire : la question part dans un tour qu'il ne lira peut-être jamais — et l'agent la perd au cycle suivant. Le registre remplace une **interruption** par une **restitution**.
 
 ### Vue mutualisée fin de session (#4196, forme (a) — arbitrage user 14/10)
 
-Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelés par lane, **personne ne voit l'ensemble des questions ouvertes**. Forme (a) arbitrée (dispatch c.22bis, doc + règle, pas de code) : chaque lane, **en fin de session**, append **une entrée consolidée** taguée `ASK-USER` sur le dashboard **`global`** — questions ouvertes uniquement, format 5 points ci-dessous, **une seule vue par lane** (pas une entrée par question). Le registre local reste la **source de vérité** ; l'entrée globale est une vue reconstruite, jamais un second état qui dériverait (même principe que « une seule liste » ci-dessus). **Zéro question ouverte = pas d'entrée** — le canal reste silencieux quand il n'y a rien à arbitrer.
+Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelés par lane, **personne ne voit l'ensemble des questions ouvertes**. Forme (a) arbitrée (dispatch c.22bis, doc + règle, pas de code) : chaque lane, **en fin de session**, append **une entrée consolidée** taguée `ASK-USER` sur le dashboard **`global`** — questions ouvertes uniquement, format 5 points ci-dessous, **une seule vue par lane** (pas une entrée par question). *(Depuis le mandat du 05/12, l'entrée globale **est** le registre : il n'y a plus de registre local dont elle serait la vue — voir « Emplacement canonique » ci-dessous.)* **Zéro question ouverte = pas d'entrée** — le canal reste silencieux quand il n'y a rien à arbitrer.
 
 **Postée seulement sur changement (#5051, décision user du 01/12/2026, option a).** Recensement du 30/11 : les entrées `ASK`/`ASK-USER` du `global` sont passées de 11,5 à 35,3 par jour en trois semaines, souvent pour reposter un ensemble inchangé (une lane a reposté les mêmes 10 questions trois fois en une heure). La lane reposte donc son entrée seulement quand l'ensemble ouvert change : question nouvelle ou close, question qui franchit un seuil d'âge de 7, 14 ou 30 jours, **ou entrée précédente condensée**. Ce dernier déclencheur vient de l'organe `collect_open_user_questions.py` : il ne lit que les entrées vivantes du dashboard, si bien qu'une entrée condensée sortirait de la vue sans que rien ne la remplace. La lecture du `global` à chaque cycle sert de contrôle : si la dernière entrée `ASK-USER` de la lane n'y figure plus, la lane la reposte.
 
@@ -202,12 +206,12 @@ Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelé
 
 | Élément | Valeur |
 |---|---|
-| Fichier | `user-question-registry.md` |
-| Répertoire | la mémoire auto-chargée du workspace : `~/.claude/projects/<hash>/memory/` (per-machine, jamais commité) |
-| Index | une ligne dans `MEMORY.md` (toujours chargée en contexte) portant le **nombre de questions ouvertes** |
-| Frontmatter | `type: project` |
+| Emplacement | dashboard **`global`**, une entrée par lane taguée `ASK-USER` (mandat user 05/12) |
+| Mise à jour | reposte de l'entrée entière **sur changement** seulement (règles #5051 ci-dessus) ; une réponse user y est marquée close (date, par quoi) |
+| Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane |
+| Ancien fichier `user-question-registry.md` | gelé en **historique** dans la mémoire de la lane ; il pointe vers le global et ne porte plus d'état |
 
-La ligne d'index dans `MEMORY.md` est le mécanisme du point 3 (survie aux reprises de cron) : la question ouverte se ré-presente au cycle suivant **sans se re-poster dans le fil**, parce que `MEMORY.md` est injectée à chaque session.
+Le mécanisme du point 3 (survie aux reprises de cron) est la lecture du `global` à chaque cycle : la lane y retrouve son entrée **sans la re-poster dans le fil**, et la reposte si la condensation l'a sortie de la vue vivante.
 
 Format d'une entrée — les deux champs marqués OBLIGATOIRES sont le seul anti-pourrissement : sans mécanisme de retrait, une question répondue se re-pose indéfiniment (défaut mesuré des anciennes listes de bloqueurs, qui re-postaient des items morts de cycle en cycle) :
 
@@ -225,7 +229,7 @@ Format d'une entrée — les deux champs marqués OBLIGATOIRES sont le seul anti
 
 Le signalement de fin de session reste : tag `ASK` sur le dashboard (Session Pattern), `[ASK USER]` côté workers, section « Actions user en attente » côté coordinateur (`user-blocker-signaling.md`, règle qui vit côté CoursIA, pas dans ce dépôt). **Le tag signale, le registre porte l'état entre deux sessions.** Les deux gestes sont câblés : la restitution de fin de session EST le contenu pointé par le tag — poster le tag sans lire le registre, ou tenir une seconde liste de questions dans le fil, recrée exactement la dérive que le champ « comment vérifier qu'elle est morte » existe pour éteindre.
 
-Où la règle `user-blocker-signaling.md` existe, elle doit renvoyer vers ce registre (convergence à traiter côté CoursIA).
+Où la règle `user-blocker-signaling.md` existe, elle doit renvoyer vers ce registre, donc vers le `global` (convergence à traiter côté CoursIA).
 
 ### Plans : scratchpad, pas le fil
 
@@ -674,8 +678,8 @@ Sur tous les workspaces, le même symptôme : une issue dormante reste dormante,
 | Situation | Organe existant | Ce que cette règle ajoute |
 |---|---|---|
 | Mon environnement est cassé | `degraded-escalation.md` (`[DEGRADED]`/`[REPAIRED]`) | la relance des escalades **d'autres lanes** que je peux débloquer |
-| Question user ouverte | registre per-machine + entrée `ASK-USER` globale | la **relance au-delà de la représentation** (représenter ≠ relancer) |
-| Critère d'issue « attend le user » | registre per-machine, forme fermée | l'**inscription au registre** : hors registre, le critère n'existe pas pour la coordination (règle 6) |
+| Question user ouverte | entrée `ASK-USER` de la lane sur le `global` (le registre) | la **relance au-delà de la représentation** (représenter ≠ relancer) |
+| Critère d'issue « attend le user » | entrée `ASK-USER` du `global`, forme fermée | l'**inscription au registre** : hors registre, le critère n'existe pas pour la coordination (règle 6) |
 | Lane voisine silencieuse | anti-silence 2×`[IDLE]` (intercom) | la relance des **dossiers** de la voisine, pas seulement son signal de vie |
 | Métrique dégradée | mandats-résultat (`outcome-mandates.md`) | couvre ce qui n'a **pas** de métrique (issue, arbitrage, dossier) |
 

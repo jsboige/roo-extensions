@@ -3,9 +3,9 @@
 
 Directive owner 17/11 : « Il faudrait que tout le monde puisse me présenter les
 questions de tout le monde car mon attention sur les 40 fenêtres ouvertes est
-une ressource rare. » La règle de consolidation (#4196) fait de l'entrée
-ASK-USER sur le dashboard global une **VUE** du registre local de chaque lane ;
-cet organe RECONSTRUIT cette vue depuis les dashboards servis par le **store
+une ressource rare. » Depuis le mandat user du 05/12, l'entrée ASK-USER
+de chaque lane sur le dashboard global EST son registre (plus de registre local) ;
+cet organe RECONSTRUIT la vue transverse depuis les dashboards servis par le **store
 PG** (autorité depuis #4131 G-DASH), en lecture seule, sans muter quoi que ce
 soit. Le miroir G: n'est qu'un export dérivé : il reste un canal de rejeu
 **explicitement dégradé** (`--mirror`, ou repli automatique quand le store est
@@ -22,8 +22,8 @@ illisible — la sortie est alors étiquetée) :
 
 L'organe ne statue jamais : pas de seuil de vétusté, pas de fermeture, pas de
 « devrait ». Il rend des faits datés (âge par question, lane porteuse, entrée
-remplacée ou non). Le registre local reste l'unique état ; la sortie reste une
-vue, jamais un second état.
+remplacée ou non). L'entrée ASK-USER de chaque lane reste l'unique état ; la
+sortie reste une vue, jamais un second état.
 
 Entrées reconnues comme « question au user » (les DEUX formes de déclaration,
 cf. check-degraded-escalations #4517 — une mention en prose ne compte pas) :
@@ -46,7 +46,8 @@ Limite connue (vivant seulement) : seules les entrées intercom vivantes sont
 lues. Une question dont le post a été condensé dans une archive disparaît de
 la vue ; et une entrée global plus récente de la même lane est lue comme
 couvrant les questions hors-global de cette lane sans preuve de contenu.
-Le registre local reste la source de vérité.
+Une lane relit donc son entrée au cycle suivant et la reposte si elle a été
+condensée (règle #5051).
 """
 
 import argparse
@@ -356,7 +357,7 @@ def render_markdown(data):
     lines += [
         "# Questions ouvertes flotte",
         f"(reconstruit {data['generated_at']} par collect_open_user_questions.py — "
-        "lecture seule, source : dashboards ; le registre local de chaque lane "
+        "lecture seule, source : dashboards ; l'entrée ASK-USER de chaque lane "
         "reste l'état, ceci est une vue)",
         "",
         f"**{len(data['lanes'])} lane(s), {total} question(s) dans la vue global "

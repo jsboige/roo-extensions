@@ -23,7 +23,7 @@
 |-------|--------|-------|
 | Dashboard `workspace` | Cross-machine (PRINCIPAL : commandement + rapport) | `roosync_dashboard(type: "workspace")` |
 | RooSync | Inter-machines | `roosync_messages` |
-| Questions agent → user | Registre persistant (mémoire machine) | `memory-seed/user-question-registry.md` |
+| Questions agent → user | Dashboard `global`, une entrée `ASK-USER` par lane (mandat user 05/12) | `roosync_dashboard(type: "global")` |
 
 RooSync = inter-machine, jamais un canal local. Le dashboard `workspace` se lit en
 `section:"all"` et s'écrit en `append` avec un tag (`INFO`, `TASK`, `DONE`, `ASK`, …).

@@ -15,7 +15,7 @@ flotte, et rien d'autre. Ce qui est propre à un dépôt reste dans le dépôt. 
 | `.claude/rules/pr-mandatory.md` | `.claude/rules/pr-mandatory.md` (verbatim) |
 | `.claude/plans/README.md` | `.claude/plans/README.md` (verbatim) |
 | `memory-seed/MEMORY.md` | graine de l'index de la mémoire machine |
-| `memory-seed/user-question-registry.md` | graine du registre des questions user |
+| `memory-seed/user-question-registry.md` | pointeur : les questions user vivent sur le dashboard `global` (mandat user 05/12) |
 
 `README.md` (ce fichier) est la documentation du gabarit : il ne part jamais dans la cible.
 Les marqueurs `{{WORKSPACE}}` et `{{REPO}}` sont les **seuls** à remplacer ; ils peuvent

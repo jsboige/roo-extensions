@@ -61,15 +61,15 @@ Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer 
 
 ## User Arbitration — Questions au registre, pas au fil
 
-Mandat user 2026-09-15 (#3656) : **aucune question a l'arbitrage user n'est posee en cours de session.** Le user arbitre **par pull, pas par push** — le registre remplace une **interruption** par une **restitution**.
+Mandat user 2026-09-15 (#3656) : **aucune question a l'arbitrage user n'est posee en cours de session.** Le user arbitre **par pull, pas par push** — le registre remplace une **interruption** par une **restitution**. Mandat user 2026-12-05 : questions **exclusivement sur le dashboard `global`**, mutualisées, plus de registre dans les mémoires.
 
-1. Question -> **immediatement** le registre per-machine `user-question-registry.md` (memoire du workspace `~/.claude/projects/<hash>/memory/`, indexe dans `MEMORY.md`). Jamais dans le fil.
-2. **Fin de session** : restitution **en bloc** des ouvertes dans le rapport final, **+ une entrée consolidée au `global`** (tag `ASK-USER`, une par lane, **postée seulement sur changement** : question nouvelle ou close, seuil d'âge 7/14/30 j, ou entrée précédente condensée ; **zéro question ouverte = pas d'entrée** ; le registre local fait foi).
-3. Sans reponse, la question **survit aux reprises de cron** : represee au **cycle suivant** via `MEMORY.md`, sans se re-poster dans le fil.
+1. Question -> **immediatement** le registre : l'entrée `ASK-USER` de la lane sur le `global`, une par lane. Jamais dans le fil.
+2. Cette entrée = **restitution en bloc** des ouvertes ; le rapport final y renvoie. Reposte **seulement sur changement** : question nouvelle ou close, seuil d'âge 7/14/30 j, ou entrée condensée ; **zéro question ouverte = pas d'entrée**.
+3. Sans reponse, elle **survit aux reprises de cron** : relue au **cycle suivant**, sans se re-poster dans le fil.
 4. Champs obligatoires par entree : **ce qui est attendu du user** et **comment verifier qu'elle est morte** — sans retrait, une question repondue se re-pose indefiniment.
-5. Entree repondue -> **sort des ouvertes** (section courte « repondues »).
+5. Entree repondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues »).
 6. Plan demandant validation : **scratchpad** (`$TEMP`) ; on rend le **chemin** du scratchpad, jamais le plan recopie dans le fil.
-7. Question posée **hors du global** (registre, dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant**.
+7. Question posée **hors du global** (dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant**.
 8. Chaque entrée porte son **âge** (« sans réponse depuis X j »).
 9. Présenter ses questions à l'owner -> **renvoyer aussi vers la vue global**. Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
 
