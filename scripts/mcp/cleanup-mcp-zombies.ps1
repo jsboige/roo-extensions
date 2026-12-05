@@ -168,6 +168,16 @@ if ($IncludeAllMcp) {
     )
 }
 
+# --- 0. Mode gate (#5107): the Cluster flow runs ONLY under -Mode Cluster ------------------
+# ParentChain and Stdio are implemented at the bottom of this file (absorbed in #3323), after
+# the Cluster flow — and every exit path of that flow ends in `exit`. Until #5107 the
+# `switch ($Mode)` at the end was therefore DEAD CODE: `-Mode ParentChain` / `-Mode Stdio`
+# ran a Cluster pass, printed no `[Mode: ...]` line, and reported success (exit 0).
+# Gating the Cluster flow on $Mode leaves its behaviour unchanged and lets the other two
+# modes reach their implementation. The gated block keeps its original indentation on
+# purpose: the gate is a two-line change.
+if ($Mode -eq 'Cluster') {
+
 # --- 1. Gather all matching procs ------------------------------------------
 
 Write-Host "=== MCP Host Zombie Cleanup ===" -ForegroundColor Cyan
@@ -388,12 +398,47 @@ if ($killErrors.Count -gt 0) {
 Write-Host "[DONE] Killed $($zombies.Count) zombie proc(s). Preserved: $livePidLabel" -ForegroundColor Green
 exit 0
 
+} # end of the -Mode Cluster flow (#5107) — ParentChain/Stdio continue below
+
 
 # ============================================================================
 # CONSOLIDATION (#3323, 2026-08-31): absorbed modes from
 #   - scripts/diagnostic/cleanup-mcp-orphans.ps1       (WMI parent-chain, #1281)
 #   - scripts/maintenance/cleanup-mcp-stdio-zombies.ps1 (stdio npx, #2675)
 # ============================================================================
+
+# --- Ancestor walk (#5107): one implementation, homogeneous PID key type ----------------
+# CIM returns ProcessId as UInt32, and a hashtable keyed with UInt32 does NOT answer an
+# Int32 lookup ([int]29920 -eq [uint32]29920 is true, but Int32.Equals(UInt32) is false).
+# With the original per-mode maps the walk stopped at the first hop and EVERY process
+# looked orphaned. Measured 2026-12-05 on myia-po-2028: the revived `-Mode ParentChain`
+# reported 41 orphans, among them the 9 wrappers of LIVE sessions (each under a live
+# claude.exe, itself under Code.exe) — `-Execute` would have cut those sessions.
+# Keys are therefore [int] on BOTH sides. Extracted for the same reason as
+# Remove-ProtectedWrapperZombies (#5081): the walk can be witnessed by a Pester test
+# over a synthetic, uint32-keyed process table.
+function Test-ProcessHasAncestor {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$AllProcs,
+        [Parameter(Mandatory)][int]$ProcessId,
+        [Parameter(Mandatory)][scriptblock]$IsAncestor
+    )
+
+    $byId = @{}
+    foreach ($p in $AllProcs) { $byId[[int]$p.ProcessId] = $p }
+
+    $visited = @{}
+    $currentPid = $ProcessId
+    while ($currentPid -and $currentPid -ne 0 -and $currentPid -ne 4 -and -not $visited[$currentPid]) {
+        $visited[$currentPid] = $true
+        $proc = $byId[$currentPid]
+        if (-not $proc) { return $false }
+        if (& $IsAncestor $proc) { return $true }
+        $currentPid = [int]$proc.ParentProcessId
+    }
+    return $false
+}
 
 function Invoke-ParentChainMode {
     # Absorbed from scripts/diagnostic/cleanup-mcp-orphans.ps1 (#1281)
@@ -424,9 +469,6 @@ function Invoke-ParentChainMode {
     }
     Write-Host "WMI query: $($sw.ElapsedMilliseconds)ms ($($allProcs.Count) processes)" -ForegroundColor DarkGray
 
-    $procById = @{}
-    foreach ($p in $allProcs) { $procById[$p.ProcessId] = $p }
-
     function Test-IsMcpServerLocal {
         param([string]$CmdLine)
         foreach ($pattern in $McpPatterns) {
@@ -450,33 +492,14 @@ function Invoke-ParentChainMode {
         return
     }
 
-    $claudeProcs = @($allProcs | Where-Object { Test-IsClaudeProcessLocal -CmdLine $_.CommandLine -ProcessName $_.Name })
-    $codeProcs = Get-Process -Name 'Code' -ErrorAction SilentlyContinue
-
-    $claudeAncestorPids = @{}
-    foreach ($cp in $claudeProcs) { $claudeAncestorPids[$cp.ProcessId] = $true }
-    foreach ($cp in $codeProcs) { $claudeAncestorPids[$cp.Id] = $true }
-
-    function Test-HasClaudeParentLocal {
-        param([int]$ProcessId)
-        $visited = @{}
-        $currentPid = $ProcessId
-        while ($currentPid -and $currentPid -ne 0 -and $currentPid -ne 4 -and -not $visited[$currentPid]) {
-            $visited[$currentPid] = $true
-            if ($claudeAncestorPids[$currentPid]) { return $true }
-            $proc = $procById[$currentPid]
-            if (-not $proc) { return $false }
-            if (Test-IsClaudeProcessLocal -CmdLine $proc.CommandLine -ProcessName $proc.Name) { return $true }
-            if ($proc.Name -eq 'Code.exe') { return $true }
-            $currentPid = $proc.ParentProcessId
-        }
-        return $false
-    }
-
     $cutoffTime2 = (Get-Date).AddHours(-$MinAgeHours)
     $orphans = @()
     foreach ($mcp in $mcpProcs) {
-        if (-not (Test-HasClaudeParentLocal -ProcessId $mcp.ProcessId) -and $mcp.CreationDate -lt $cutoffTime2) {
+        $hasClaudeAncestor = Test-ProcessHasAncestor -AllProcs $allProcs -ProcessId ([int]$mcp.ProcessId) -IsAncestor {
+            param($proc)
+            Test-IsClaudeProcessLocal -CmdLine $proc.CommandLine -ProcessName $proc.Name
+        }
+        if (-not $hasClaudeAncestor -and $mcp.CreationDate -lt $cutoffTime2) {
             $orphans += $mcp
         }
     }
@@ -527,26 +550,10 @@ function Invoke-StdioMode {
     }
     Write-Host "WMI query: $($sw.ElapsedMilliseconds)ms ($($allProcs.Count) processes)" -ForegroundColor DarkGray
 
-    $procById = @{}
-    foreach ($p in $allProcs) { $procById[$p.ProcessId] = $p }
-
-    # Pre-compute set of CodeProcessName PIDs
-    $codePids = @{}
-    foreach ($p in $allProcs) { if ($p.Name -eq $CodeProcessName) { $codePids[$p.ProcessId] = $true } }
-
-    function Test-HasCodeAncestor {
-        param([int]$ProcessId)
-        $visited = @{}
-        $currentPid = $ProcessId
-        while ($currentPid -and $currentPid -ne 0 -and $currentPid -ne 4 -and -not $visited[$currentPid]) {
-            $visited[$currentPid] = $true
-            if ($codePids[$currentPid]) { return $true }
-            $proc = $procById[$currentPid]
-            if (-not $proc) { return $false }
-            $currentPid = $proc.ParentProcessId
-        }
-        return $false
-    }
+    # A live host ancestor is the editor named by -CodeProcessName, or a live Claude Code
+    # host: a session hosted outside VS Code (Windows Terminal, scheduled worker) has no
+    # Code.exe in its chain, and its live MCP servers must not be killed (#5107).
+    $hostAncestorNames = @($CodeProcessName, 'claude.exe')
 
     $cutoffTime3 = (Get-Date).AddHours(-$OlderThanHours)
     $candidates = @()
@@ -555,7 +562,11 @@ function Invoke-StdioMode {
         if ($p.CreationDate -ge $cutoffTime3) { continue }
         $cmd = $p.CommandLine
         if ($cmd -notmatch 'npx' -and $cmd -notmatch 'mcp-') { continue }
-        if (-not (Test-HasCodeAncestor -ProcessId $p.ProcessId)) {
+        $hasHostAncestor = Test-ProcessHasAncestor -AllProcs $allProcs -ProcessId ([int]$p.ProcessId) -IsAncestor {
+            param($proc)
+            $hostAncestorNames -contains $proc.Name
+        }
+        if (-not $hasHostAncestor) {
             $candidates += $p
         }
     }
