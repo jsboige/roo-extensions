@@ -363,9 +363,9 @@ Exit codes : 0 aucune contradiction / 2 findings / 1 erreur d'instrument.
 
 Le quota est lu dans les **en-têtes des réponses qui ont servi les appels** (`X-RateLimit-*`), jamais dans `gh api rate_limit` : l'endpoint REST rend une seule cellule, parfois différente de celle qui sert la requête suivante (mesuré le 08/11 : deux cellules à fenêtres indépendantes, ancres ~17,7 min d'écart). `--probe` ajoute la cellule GraphQL (1 point, sonde minimale).
 
-Verdicts par siège : `pret` (compte + droits, et identité propre pour le siège local) · `geste-user` (compte absent ou droits manquants — la décision n'est pas encore exécutée pour ce siège) · `lane` (compte et droits là, mais identité active différente : à la lane de se connecter) · `illisible` (une réponse n'est pas arrivée : échec de mesure, pas un état).
+Verdicts par siège : `pret` (compte + droits, et identité propre pour le siège local) · `geste-user` (compte absent ou droits manquants — la décision n'est pas encore exécutée pour ce siège) · `lane` (compte et droits là, mais identité active différente : à la lane de se connecter) · `illisible` (une colonne n'a pas pu être lue — pas de réponse, ou 403/429/5xx : échec de mesure, pas un état).
 
-Exit fail-closed : `0` tous les sièges prêts · `1` au moins un siège non prêt (geste user ou lane) ou une colonne illisible · `2` l'instrument ne peut pas mesurer (`gh` absent ou non authentifié, manifeste illisible, roster vide). Coût : **21 appels REST** en mode flotte (9 sièges), 5 sur un siège seul — **0 point GraphQL** sauf `--probe`. À réserver au coordinateur, pas à chaque lane à chaque cycle.
+Exit fail-closed : `0` tous les sièges prêts · `1` au moins un siège non prêt (geste user ou lane) ou une colonne illisible · `2` l'instrument ne peut pas mesurer (`gh` absent ou non authentifié, manifeste illisible, roster vide, siège local sans nom : ni `COMPUTERNAME` ni nom d'hôte). Le siège local est nommé par `COMPUTERNAME`, sinon par le premier label du nom d'hôte ; s'il n'est pas parmi les sièges mesurés (nom d'hôte hors roster), aucune identité n'est comparée et l'organe le dit (stderr, `localSeatMeasured: false` dans le JSON). Coût : **21 appels REST** en mode flotte (9 sièges), 5 sur un siège seul — **0 point GraphQL** sauf `--probe`. À réserver au coordinateur, pas à chaque lane à chaque cycle.
 
 ```bash
 # Le siege local
@@ -378,7 +378,7 @@ python scripts/diagnostic/check-gh-seat-identity.py --fleet --probe --log .tmp/g
 python scripts/diagnostic/check-gh-seat-identity.py --machines myia-po-2024,myia-po-2025 --no-app --json
 ```
 
-Tests : `scripts/testing/python/test_check_gh_seat_identity.py` (37 tests, `gh` simulé sur la rampe unique — aucun réseau, aucun jeton). Doctrine et mesures d'origine : [`docs/harness/reference/github-cli.md`](../../docs/harness/reference/github-cli.md) § « Quota GraphQL ».
+Tests : `scripts/testing/python/test_check_gh_seat_identity.py` (43 tests, `gh` simulé sur la rampe unique — aucun réseau, aucun jeton). Doctrine et mesures d'origine : [`docs/harness/reference/github-cli.md`](../../docs/harness/reference/github-cli.md) § « Quota GraphQL ».
 
 ## Sondes d'indexation sémantique
 

@@ -29,7 +29,10 @@ instrument qui ne peut pas mesurer ne declare jamais « tout vert ») :
 
   0 -- chaque siege mesure a son propre compte, avec droits d'ecriture sur
        les depots, et le siege local -- s'il fait partie des sieges mesures --
-       est connecte sous ce compte (`--seat <autre>` ne mesure pas l'identite)
+       est connecte sous ce compte (`--seat <autre>` ne mesure pas l'identite ;
+       quand le siege local n'est pas parmi les sieges mesures -- nom d'hote
+       hors roster, poste renomme --, aucune identite n'est comparee : l'organe
+       le dit sur stderr et dans le JSON, `localSeatMeasured: false`)
   1 -- mesure faite, au moins un siege n'est pas pret (un geste user ou lane
        reste) — y compris une colonne illisible
   2 -- l'instrument ne peut pas mesurer (gh absent ou non authentifie,
@@ -488,10 +491,9 @@ def main(argv=None):
         if seats is None:
             return EXIT_UNMEASURABLE
     else:
-        seats = [((args.seat or local_seat or "").strip().lower())]
+        seats = [((args.seat or local_seat).strip().lower())]
         if not seats[0]:
-            print("error: cannot resolve the local seat "
-                  "(set COMPUTERNAME or pass --seat)", file=sys.stderr)
+            print("error: --seat is empty", file=sys.stderr)
             return EXIT_UNMEASURABLE
 
     identity = gh_identity()
@@ -499,6 +501,15 @@ def main(argv=None):
         print("error: cannot resolve the gh identity "
               "(gh absent or not authenticated)", file=sys.stderr)
         return EXIT_UNMEASURABLE
+
+    local_measured = local_seat in seats
+    if not local_measured:
+        # Code 0 only vouches for the local seat's identity when that seat is
+        # measured; a host name outside the roster must not pass silently for a
+        # checked identity (#5123 review, second pass).
+        print("note: the local seat %r is not among the measured seats: no "
+              "identity was compared (IDENTITE n/a for every seat)" % local_seat,
+              file=sys.stderr)
 
     holders = [write_holders(repo) for repo in repos]
     with_app = not args.no_app
@@ -534,6 +545,8 @@ def main(argv=None):
     payload = {
         "measuredAt": measured_at,
         "identity": identity,
+        "localSeat": local_seat,
+        "localSeatMeasured": local_measured,
         "repos": repos,
         "seats": rows,
         "cells": cells,

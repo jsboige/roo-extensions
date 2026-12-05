@@ -419,6 +419,28 @@ class FleetTest(_Case):
         self.assertIn("cannot resolve the local seat", err)
         self.assertNotIn(" pret", out)
 
+    def test_a_local_name_outside_the_roster_says_no_identity_was_compared(self):
+        # Second review pass on #5123: a host name that is not a roster id
+        # (CI runner, renamed laptop) measures no identity; exit 0 stays within
+        # its documented promise, but the gap is said, not silent.
+        self._write_manifest(["myia-po-2023", "myia-ai-01"])
+        code, out, err = self._run(self._fake(), "--fleet", "--manifest", self.manifest,
+                                   "--json", computername="", hostname="ci-runner")
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["localSeat"], "ci-runner")
+        self.assertFalse(payload["localSeatMeasured"])
+        self.assertEqual({row["identite"] for row in payload["seats"]}, {"n/a"})
+        self.assertIn("is not among the measured seats", err)
+
+    def test_a_measured_local_seat_is_flagged_and_no_note_is_printed(self):
+        self._write_manifest(["myia-po-2023", "myia-ai-01"])
+        code, out, err = self._run(self._fake(identity="myia-po-2023"), "--fleet",
+                                   "--manifest", self.manifest, "--json")
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["localSeatMeasured"])
+        self.assertNotIn("not among the measured seats", err)
+
     def test_rights_are_read_once_per_repo_not_once_per_seat(self):
         self._write_manifest(["myia-po-2023", "myia-po-2024", "myia-web1"])
         fake = self._fake()
