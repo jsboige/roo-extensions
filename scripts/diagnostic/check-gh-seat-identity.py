@@ -28,7 +28,8 @@ Codes de sortie, fail-closed (meme discipline que les autres organes : un
 instrument qui ne peut pas mesurer ne declare jamais « tout vert ») :
 
   0 -- chaque siege mesure a son propre compte, avec droits d'ecriture sur
-       les depots, et le siege local est connecte sous ce compte
+       les depots, et le siege local -- s'il fait partie des sieges mesures --
+       est connecte sous ce compte (`--seat <autre>` ne mesure pas l'identite)
   1 -- mesure faite, au moins un siege n'est pas pret (un geste user ou lane
        reste) — y compris une colonne illisible
   2 -- l'instrument ne peut pas mesurer (gh absent ou non authentifie,
@@ -255,7 +256,11 @@ def measure_seat(seat, holders, app_slug, with_app=True):
 
 def seat_verdict(seat_row, identity_login=None):
     """``pret`` / ``geste-user`` / ``lane`` / ``illisible`` (see module doc)."""
-    if seat_row["compte"] == UNREADABLE or seat_row["droits"] == UNREADABLE:
+    # Any unreadable column is a failed measurement (module doc, exit 1),
+    # the App column included: an App lookup answered 403/429/5xx is not
+    # "absent", and a seat whose App could not be read is not "pret".
+    if (seat_row["compte"] == UNREADABLE or seat_row["droits"] == UNREADABLE
+            or seat_row.get("app") == UNREADABLE):
         return VERDICT_ILLISIBLE
     if not seat_row["accountExists"] or seat_row["rightsCount"] < seat_row["rightsTotal"]:
         return VERDICT_GESTE_USER

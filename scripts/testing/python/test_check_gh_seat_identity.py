@@ -43,6 +43,8 @@ GRAPHQL_HEADERS = {
     "X-RateLimit-Reset": "1796427150",
 }
 
+RATE_LIMITED_HEADERS = dict(CORE_HEADERS, **{"X-RateLimit-Remaining": "0", "X-RateLimit-Used": "5000"})
+
 _REASONS = {200: "OK", 403: "Forbidden", 404: "Not Found", 500: "Internal Server Error"}
 
 
@@ -59,12 +61,13 @@ class FakeGh:
     """Answers the three shapes of `gh` the organ calls, and records them all."""
 
     def __init__(self, identity="jsboige", accounts=None, holders=None, apps=(),
-                 core=None, graphql=None, identity_rc=0, unrunnable=False):
+                 core=None, graphql=None, identity_rc=0, unrunnable=False, app_errors=()):
         self.identity = identity
         self.identity_rc = identity_rc
         self.accounts = dict(accounts or {})
         self.holders = dict(holders or {})
         self.apps = set(apps)
+        self.app_errors = set(app_errors)
         self.core = core if core is not None else CORE_HEADERS
         self.graphql = graphql if graphql is not None else GRAPHQL_HEADERS
         self.unrunnable = unrunnable
@@ -88,6 +91,9 @@ class FakeGh:
             answer = self.accounts.get(login)
             if answer == "error":
                 return self._raw(500, self.core, '{"message":"Server Error"}')
+            if answer == "ratelimited":
+                return self._raw(403, RATE_LIMITED_HEADERS,
+                                 '{"message":"API rate limit exceeded"}')
             if answer is None:
                 return self._raw(404, self.core, '{"message":"Not Found"}')
             return self._raw(200, self.core, '{"login":"%s"}' % login)
@@ -101,6 +107,9 @@ class FakeGh:
             return self._raw(200, self.core, json.dumps(chunk))
         if path.startswith("apps/"):
             slug = path[len("apps/"):]
+            if slug in self.app_errors:
+                return self._raw(403, RATE_LIMITED_HEADERS,
+                                 '{"message":"API rate limit exceeded"}')
             status = 200 if slug in self.apps else 404
             return self._raw(status, self.core, '{"slug":"%s"}' % slug)
         raise AssertionError("unexpected path %r" % path)
@@ -305,6 +314,32 @@ class UnmeasurableTest(_Case):
         code, out, _ = self._run(fake)
         self.assertEqual(code, 1)
         self.assertIn("illisible", out)
+
+    def test_unreadable_app_lookup_is_illisible_not_ready(self):
+        fake = FakeGh(
+            identity="myia-po-2023",
+            accounts={"myia-po-2023": True},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+            app_errors={"coursia-lane-myia-po-2023"},
+        )
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2023")[1:],
+                         ["existe", "2/2", "illisible", "propre", "illisible"])
+        self.assertIn("1 illisible (myia-po-2023)", out)
+
+    def test_rate_limited_account_lookup_is_illisible_not_absent(self):
+        fake = FakeGh(
+            identity="myia-po-2023",
+            accounts={"myia-po-2023": "ratelimited"},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+        )
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        row = self._row(out, "myia-po-2023")
+        self.assertEqual(row[1], "illisible")   # a 403 with remaining 0 is not "absent"
+        self.assertEqual(row[-1], "illisible")
+        self.assertIn("0 geste-user", out)
 
     def test_missing_manifest_is_exit_2(self):
         fake = FakeGh(identity="jsboige")
