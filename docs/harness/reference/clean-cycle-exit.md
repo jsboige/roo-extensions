@@ -57,12 +57,27 @@ Un verdict unique parmi :
 
 ### Garanties
 
-1. **Read-only.** L'organe n'invoque JAMAIS :
+1. **Ne mute ni la branche locale, ni l'index, ni le worktree.** L'organe n'invoque JAMAIS :
    - `git clean`
    - `git reset --hard`
    - `git checkout -- <fichier>`
    - `git stash drop` / `git stash clear`
-2. **Pas de credential.** N'accede a aucun remote, n'authentifie rien.
+2. **Un seul effet de bord : la ref de suivi amont.** Avant de compter ahead/behind,
+   l'organe lance `git fetch --no-tags --no-write-fetch-head --no-recurse-submodules
+   <remote> <merge-ref>` pour la **seule** branche amont (borne a 60 s,
+   `GIT_TERMINAL_PROMPT=0` : aucune invite, le credential helper configure sert tel quel).
+   Ni `FETCH_HEAD`, ni tag, ni sous-module ne sont ecrits. Sans ce fetch, `@{u}` n'est que
+   la vue du dernier fetch et un `PASS` peut masquer un retard reel (friction web2, 02/12).
+   - `--no-fetch` compare a la derniere vue connue (`upstream_refresh: skipped`).
+   - Un fetch rate (remote injoignable, timeout) n'invente pas de verdict : signal
+     `upstream_not_refreshed` + ligne `WARN` en mode humain, verdict calcule sur la
+     derniere vue connue. Le motif n'est qu'un **libelle fixe** (`hote introuvable`,
+     `remote injoignable`, `authentification refusee`, `ref amont introuvable`,
+     `depot introuvable`, `delai depasse`, sinon `echec git (code N, stderr non restitue)`) :
+     rien du stderr de git n'est recopie, car il cite l'URL du remote sous des formes
+     (userinfo, `?token=`, scp-like `user@host:chemin`) qu'aucun masquage ne couvre toutes.
+     Un `branch.<b>.remote` donne sous forme d'URL est affiche `<url>`.
+   - Champ JSON `upstream_refresh` : `fetched` / `local` (amont `.`) / `failed` / `skipped` / `n/a` (pas d'upstream).
 3. **N'expose pas le contenu.** Les chemins untracked sont listes par nom, leur contenu n'est jamais lu.
 
 ### Usage
@@ -76,6 +91,9 @@ python scripts/check_clean_cycle_exit.py --json | jq .verdict
 
 # Sur un chemin precis
 python scripts/check_clean_cycle_exit.py --path /c/dev/roo-extensions
+
+# Sans rafraichir l'amont (hors reseau) : compare a la derniere vue connue
+python scripts/check_clean_cycle_exit.py --no-fetch
 ```
 
 Codes de retour :

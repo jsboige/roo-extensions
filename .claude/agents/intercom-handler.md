@@ -2,7 +2,7 @@
 name: intercom-handler
 description: Communication locale INTERCOM avec Roo. Utilise cet agent pour lire les messages de Roo dans le fichier INTERCOM local et préparer des réponses. Invoque-le quand l'utilisateur mentionne Roo, INTERCOM, communication locale, ou coordination sur cette machine.
 tools: Read, Glob, Grep
-model: opus
+model: sonnet
 permissionMode: plan
 ---
 

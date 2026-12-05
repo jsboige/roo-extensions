@@ -9,7 +9,9 @@ Stdlib unittest only; no node, no network, no dashboard text.
 """
 
 import ast
+import contextlib
 import importlib.util
+import io
 import json
 import tempfile
 import unittest
@@ -117,6 +119,74 @@ class ArmBInvariants(unittest.TestCase):
     def test_protection_is_a_no_op_under_the_cap(self):
         text = next(c for c in PARITY if c["id"] == "under_cap")["text"]
         self.assertEqual(floor.truncate_with_omission_marker(text, 4096, {ETATS}), text)
+
+
+def summary_message(stamp):
+    """One published system summary, archive-shaped (H3 sections only)."""
+    return "\n".join([
+        f"### [{stamp}] system|system", "",
+        f"**CONDENSATION-SUMMARY** - {stamp}", "",
+        "### Thèmes principaux", "- thème stable, sans état à surveiller.",
+        "### Actions et résultats", "- [DONE] action livrée.",
+        "### Décisions et métriques", "- une décision.",
+        "### États transverses", "- registre : question Q-po204-9 toujours ouverte.",
+    ]) + "\n"
+
+
+def archive_file(arch, key, stamp):
+    name = f"{key}-{stamp[:10]}T{stamp[11:13]}-{stamp[14:16]}-{stamp[17:19]}.md"
+    Path(arch, name).write_text(summary_message(stamp), encoding="utf-8")
+
+
+class CorpusWindow(unittest.TestCase):
+    """#4434 G9 — `--until` and `--exclude-id` cut the G8b corpus of 56 again."""
+
+    STAMPS = ("2026-11-26T08:00:00.000Z", "2026-11-28T10:00:00.000Z", "2026-11-29T09:00:00.000Z")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.arch = Path(self.tmp.name, "archives")
+        self.arch.mkdir()
+        for stamp in self.STAMPS:
+            archive_file(self.arch, "workspace-vllm", stamp)
+        self.out = Path(self.tmp.name, "corpus.json")
+
+    def corpus(self, *extra):
+        argv = ["corpus", "--arch", str(self.arch), "--since", "2026-11-27",
+                "--min-bytes", "10", "--out", str(self.out), *extra]
+        with contextlib.redirect_stdout(io.StringIO()):
+            measure.main(argv)
+        return json.loads(self.out.read_text(encoding="utf-8"))
+
+    def test_until_bounds_the_window_and_keeps_the_stamp_it_names(self):
+        n, seen = measure.published_summaries(self.arch, "2026-11-27")
+        self.assertEqual((n, sorted(ts for _k, ts in seen)), (2, [self.STAMPS[1], self.STAMPS[2]]))
+        n, seen = measure.published_summaries(self.arch, "2026-11-27", "2026-11-28T10-00-00")
+        self.assertEqual((n, [ts for _k, ts in seen]), (1, [self.STAMPS[1]]))
+
+    def test_exclude_id_leaves_one_complete_summary_out(self):
+        full = self.corpus()
+        self.assertEqual(len(full["complete"]), 2)
+        self.assertNotIn("excluded_id", full["complete_rejected"])
+        cut = self.corpus("--until", "2026-11-29T09-00-00", "--exclude-id", f"workspace-vllm@{self.STAMPS[1]}")
+        self.assertEqual([c["id"] for c in cut["complete"]], [f"workspace-vllm@{self.STAMPS[2]}"])
+        self.assertEqual(cut["complete_rejected"], {"excluded_id": 1})
+        self.assertEqual(cut["unique_summaries"], full["unique_summaries"])
+
+
+class ProtectFlag(unittest.TestCase):
+    """`--protect` names the arm-B sections; parity has no default, run does."""
+
+    def test_semicolon_list_is_normalized(self):
+        self.assertEqual(measure.parse_protect(None), set())
+        self.assertEqual(measure.parse_protect(" ; "), set())
+        self.assertEqual(measure.parse_protect("États transverses"), {ETATS})
+        self.assertEqual(measure.parse_protect("Thèmes principaux; états transverseS"),
+                         {"themes principaux", ETATS})
+
+    def test_run_guards_the_section_the_g9_head_guards(self):
+        self.assertEqual(measure.parse_protect(measure.PROTECT_DEFAULT), {ETATS})
 
 
 class Analysis(unittest.TestCase):

@@ -81,7 +81,13 @@ Usage :
                                                                #  stall-detector.env — #4901)
     python check-degraded-escalations.py --cycles 2 --cycle-hours 4
     python check-degraded-escalations.py --json
-    python check-degraded-escalations.py --ring                # poste ASK-USER sur le dashboard global
+    python check-degraded-escalations.py --ring                # poste ASK-USER sur le dashboard global :
+                                                               # resume + escalades reparables, un seul
+                                                               # message sous le seuil de decoupage du
+                                                               # dashboard (4096 octets) ; le range a
+                                                               # part y est compte par classe ; la liste
+                                                               # detaillee reste sur la sortie de l'organe
+                                                               # (--json : une entree par escalade)
     python check-degraded-escalations.py --dashboard-file <copie.md>   # rejeu hors store
     python check-degraded-escalations.py --env-file <chemin>   # autre fichier CLE=valeur (vide = aucun)
     python check-degraded-escalations.py --selftest
@@ -100,6 +106,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -192,6 +199,57 @@ STORE_READ_RETRY_TIMEOUT_S = 45.0
 STORE_SECOND_RETRY_PAUSE_S = 30.0
 STORE_SECOND_RETRY_TIMEOUT_S = 10.0
 STORE_SECOND_RETRY_BUDGET_S = 150.0
+# La SONNERIE est le SEUL appel de la passe qui ECRIT dans le store : toutes
+# les autres lectures sont bornees par `--ring-timeout` (10 s). Partager cette
+# borne avec l'ecriture etait un defaut de conception.
+# Ce qui est MESURE (03/12) : lecture po-2025, 870 appels, max 5,5 s, ZERO
+# au-dela de 10 s ; sur un store sain, un append de dashboard mesure UNE fois
+# par lane : 2,4 s (PG 838 ms) et 3,4 s (ecriture 2,8 s, PG 1,07 s) ;
+# po-2027, 14 timeouts sur sa passe `--ring` ; po-2025 19:40Z, 2 timeouts
+# `tools-call` a 10 010 ms et 10 128 ms — puis la passe n'a rendu AUCUN code
+# (ni 1 ni 2) : l'organe n'a que 0/1/2/3/4 (lu dans le code) et le -1 observe
+# par un pair ne peut venir que d'un arret EXTERNE. Mesure sur ce siege : un
+# python arrete par Stop-Process porte le code Windows 0xFFFFFFFF, que
+# PowerShell lit -1 ; le harnais du pair affichait 255, bash/MSYS ici 127 —
+# le rendu numerique depend du lecteur, le CODE, lui, est 0xFFFFFFFF.
+# Ce que l'arret a interrompu n'est PAS etabli : le journal ne dit pas si la
+# sonnerie etait partie.
+# Ce qui est RAPPORTE (maintenance-46, premiere main sur ce siege, 30/10, PG
+# de flotte mort ; NON retrouve dans les journaux locaux) : UN append de
+# dashboard a dure 670 832 ms (11 min 13 s) et a RENDU — `writeMs` 102 810,
+# `pgPrimaryWriteMs` 46 529, `storeVerifyMs` 30 274 (champs de
+# `WriteStageTimings`, dashboard.ts). C'est la seule ecriture LENTE mesuree
+# sur ce siege : une borne a 90 s l'aurait coupee, alors qu'elle aboutit.
+DEFAULT_RING_TIMEOUT_S = 10.0
+# Seule ecriture lente mesuree (ci-dessus). 900 s est un CHOIX place
+# AU-DESSUS de cette mesure, pas une mesure : une ecriture plus lente reste
+# coupee — mais le rapport (sorti AVANT la tentative) porte la dette, et
+# l'echec de sonnerie sort 1 avec le compte des echeances dues.
+MEASURED_SLOWEST_APPEND_S = 670.832
+DEFAULT_RING_WRITE_TIMEOUT_S = 900.0
+
+
+def usable_bound(value, default, flag):
+    """Une borne NON exploitable retombe sur son defaut, et le dit.
+
+    `argparse` accepte `--ring-timeout 0` (coupe toute reponse), `-5`
+    (illisible pour le transport) et `nan`/`inf` (aucune borne du tout) :
+    trois valeurs qui ne bornent rien de ce qu'elles pretendent borner.
+    `parser.error` est INTERDIT ici : son code de sortie (2) est celui de
+    « echeance due » — l'organe ne sort qu'en 0/1/2/3/4 et le contrat de
+    code ne doit pas s'ouvrir sur une faute de frappe. On clampe donc, et
+    le WARNING va sur stderr (jamais sur stdout : le JSON y vit).
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = float("nan")
+    if not math.isfinite(number) or number <= 0:
+        print(f"WARNING: {flag} {value!r} n'est pas une borne exploitable "
+              f"(finie et > 0) — defaut {default:g} s applique",
+              file=sys.stderr)
+        return float(default)
+    return number
 # #4729 (piste 2) : seuil SLOW de la telemetrie de lecture. Distinguer
 # « store lent » de « store mort » par des CHIFFRES (p50/p95/max), pas
 # seulement OK/FAILED : la lenteur est le signal precoce du timeout sous
@@ -337,6 +395,21 @@ SCOPE_TIME_RE = re.compile(
 # Un id de message plus court que cela n'est pas un marqueur de portee : le
 # reconnaitre par sous-chaine ferait matcher du texte ordinaire.
 SCOPED_ID_MIN_CHARS = 8
+# Une portee ecrite AVEC des secondes (`15:24:54Z`) n'est pas lue par
+# `SCOPE_TIME_RE`, et le contrat reste `HH:MMZ` : une seule forme, sans
+# ambiguite. Cas mesure po-2025:claudish 03/12 : escalade POSEE a
+# 15:24:54.762Z, portee `15:24:54Z`, meme minute — rien ne matche (`15:24`
+# est suivi de `:`, `24:54Z` est precede de `:`), donc rien n'est ferme, et
+# le WARN listait la pose en ISO complet : la forme meme que la lane
+# recopiait. Le motif sert au WARN pour le DIRE.
+SCOPE_WITH_SECONDS_RE = re.compile(r"(?<![0-9:])[0-2][0-9]:[0-5][0-9]:[0-5][0-9]")
+
+
+def scope_form(pose):
+    """`HH:MMZ` — la seule forme d'heure que `SCOPE_TIME_RE` lise — pour un
+    instant de pose rendu par `readable_lane_escalations` (ISO : la heure
+    commence au 12e caractere)."""
+    return f"{pose[11:16]}Z"
 # Ligne `[msg: id]` posee en tete par le miroir (meme enveloppe que
 # `META_LINE_RE`) : elle porte le messageId que la portee #4746 peut citer.
 MSG_ID_RE = re.compile(r"^\[msg:\s*(?P<id>[^\]\n]+?)\s*\]$", re.M)
@@ -718,7 +791,7 @@ def declaration_window_exits(ordered, window_hours):
     return exits
 
 
-def window_exit_notices(escalations, now, horizon_hours):
+def window_exit_notices(escalations, now, horizon_hours, repairable_only=False):
     """Lignes d'avis #5002 : une escalade OUVERTE qui sort de la fenetre.
 
     « disparait sans avertissement » etait le defaut : rien, dans la sortie de
@@ -728,11 +801,18 @@ def window_exit_notices(escalations, now, horizon_hours):
     laquelle re-poster ou reparer AVANT que l'organe ne la perde. Il ne change
     ni le verdict ni le code de sortie — une escalade qui sort reste due, elle
     cesse seulement d'etre MESUREE.
+
+    `repairable_only` (#5041) : la sonnerie ne nomme aucune escalade rangee a
+    part ; l'avis d'une escalade sur defaut connu de l'hote ou sur panne du
+    lecteur reste sur la sortie de l'organe, qui porte la liste complete.
     """
     horizon = timedelta(hours=horizon_hours) if horizon_hours else timedelta(0)
     notices = []
     for item in escalations:
         if item["status"] == "repaired" or not item.get("window_exit"):
+            continue
+        if (repairable_only
+                and (item.get("known_defect") or item.get("reader_defect"))):
             continue
         exit_at = parse_ts(item["window_exit"])
         if exit_at > now + horizon:
@@ -943,11 +1023,21 @@ def orphan_scope_notices(entries):
         value = " ".join(scope_marker_text(entry["body"]).split())
         posted = entry["ts"].isoformat().replace("+00:00", "Z")
         targets = readable_lane_escalations(ordered, declarations, identity)
+        # Chaque cible porte la forme que l'organe LIT : la lane recopiait
+        # l'instant ISO liste ici, et cette forme n'est pas lue (cas
+        # po-2025:claudish 03/12, portee `15:24:54Z` pour une escalade posee
+        # a 15:24:54.762Z).
         listed = ", ".join(
-            f"{pose} ({'closee' if closed else 'ouverte'})"
+            f"{pose} ({'closee' if closed else 'ouverte'}, "
+            f"scope: {scope_form(pose)})"
             for pose, closed in reversed(targets[-5:]))
         if len(targets) > 5:
             listed += f" (+{len(targets) - 5} autre(s))"
+        seconds = SCOPE_WITH_SECONDS_RE.search(value)
+        if seconds:
+            listed += (f" — portee ecrite avec des secondes "
+                       f"({seconds.group(0)}) : NON lue, la forme attendue "
+                       f"est HH:MMZ")
         notices.append(
             f"WARN portee sans cible : [REPAIRED] {entry['lane']} {posted} "
             f"scope={value} — aucune escalade lue de la lane ne correspond, "
@@ -2294,7 +2384,17 @@ def archive_husk_pg_gap_error(key, name, detail, retry_note=None,
 
 def store_keys_from_listing(result):
     """Cles de dashboards depuis un `action: list`, ou None (fail-closed :
-    une liste illisible ne se sert jamais comme « zero dashboard »)."""
+    une liste illisible ne se sert jamais comme « zero dashboard »).
+
+    Une copie de conflit DriveFS (`machine-x (1)`) n'est pas un dashboard :
+    la cle canonique `machine-x` porte le contenu, et le `read` de la copie
+    echoue (« introuvable ») — mesure 03/12 sur web2, un seul fichier de
+    conflit dans le listing suffisait a faire sortir les DEUX organes en
+    echec (questions ouvertes exit 2, escalades exit 1). Le miroir fichier
+    excluait deja ces copies (#4439) ; le listing store n'avait pas la garde.
+    La copie n'est ecartee QUE si sa cle canonique figure dans le MEME
+    listing : une copie sans canonique peut etre la seule matiere, et son
+    echec doit rester visible (fail-closed)."""
     text = tool_result_text(result)
     if text is None:
         return None
@@ -2309,7 +2409,12 @@ def store_keys_from_listing(result):
         return None
     keys = [d.get("key") for d in dashboards
             if isinstance(d, dict) and d.get("key")]
-    return keys or None
+    if not keys:
+        return None
+    present = set(keys)
+    kept = [k for k in keys
+            if " (" not in k or k.split(" (", 1)[0] not in present]
+    return kept or None
 
 
 class ReadTelemetry:
@@ -2484,6 +2589,104 @@ class ReadTelemetry:
         return line
 
 
+class RunProgress:
+    """Journal de PROGRESSION de l'organe (stderr).
+
+    Mesure (03/12, siege po-2025, store PG reel) : la passe de store enchaîne
+    ~1 lecture par dashboard ET par archive de condensation dans la fenetre de
+    48 h — 870 appels en 900 s (1 `list`, 98 `read`, 771 `read_archive`),
+    duree unitaire 0,6 a 1,2 s, maximum 5,5 s, AUCUN appel au-dela de la borne
+    de 10 s. La passe est donc BORNEE appel par appel, mais sa duree totale est
+    de plusieurs dizaines de minutes, et l'organe n'imprimait RIEN avant son
+    verdict : un garde externe borne a 150 s voyait un « blocage » la ou il
+    n'y avait qu'un silence, et le diagnostic envoyait vers un defaut
+    inexistant (« appel dashboard sans borne interne »).
+
+    Le journal rend la passe OBSERVABLE : un bandeau dit l'echelle et le
+    plafond, une ligne par dashboard dit ou la passe en est. Il ne change
+    NI le verdict NI le code de sortie — c'est une ligne de plus sur stderr.
+
+    Desactive par `--no-progress` (les Cron qui captent stderr restent
+    bavards sans le vouloir). Le singleton `PROGRESS` porte l'etat : le
+    passer en parametre a travers `load_entries_from_store` aurait casse la
+    signature d'appel du test d'injection (`_store_loader`).
+    """
+
+    PREFIX = "[organ]"
+
+    def __init__(self):
+        self.enabled = False
+        self.t0 = time.monotonic()
+        self.total_dashboards = 0
+        self.current = 0
+        self.archives_read = 0
+
+    def reset(self, enabled=True):
+        self.enabled = bool(enabled)
+        self.t0 = time.monotonic()
+        self.total_dashboards = 0
+        self.current = 0
+        self.archives_read = 0
+
+    def elapsed(self):
+        return time.monotonic() - self.t0
+
+    def _emit(self, text):
+        if self.enabled:
+            print(f"{self.PREFIX} {text}", file=sys.stderr, flush=True)
+
+    def banner(self, source, dashboards=None, archive_window_hours=None,
+               archive_time_budget=None, archive_hard_ceiling=None):
+        """Bandeau d'ouverture : l'echelle et le plafond de la passe."""
+        if not self.enabled:
+            return
+        parts = [f"source={source}"]
+        if dashboards is not None:
+            parts.append(f"dashboards={dashboards}")
+        if archive_window_hours:
+            parts.append(f"fenetre_archives={archive_window_hours:g}h")
+        if archive_time_budget:
+            parts.append(f"budget_archives={archive_time_budget:g}s")
+        if archive_hard_ceiling:
+            parts.append(f"plafond={archive_hard_ceiling:g}s")
+        parts.append("la passe est LONGUE (des dizaines de minutes) : "
+                     "une borne externe sous le plafond tue une passe saine")
+        self._emit("debut — " + " ; ".join(parts))
+
+    def dashboards_found(self, count):
+        self.total_dashboards = count
+        self._emit(f"listing lu — {count} dashboard(s) a lire")
+
+    def files_read(self, count):
+        """Rejeu : les N fichiers DONNES sont les N dashboards de la passe.
+
+        Le listing n'existe pas dans ce mode, donc `dashboards_found` n'est
+        jamais appele et le resume imprimait « 0/0 dashboard(s) parcourus »
+        sur un fichier sain — un bilan faux, pas seulement muet.
+        """
+        self.total_dashboards = count
+        self.current = count
+        self._emit(f"rejeu — {count} fichier(s) dashboard dans la passe")
+
+    def dashboard_start(self, key, index, total):
+        self.current = index
+        self._emit(f"dashboard {index}/{total} {key} — "
+                   f"{self.archives_read} archive(s) lue(s) a ce jour, "
+                   f"{self.elapsed():.0f}s ecoulees")
+
+    def archive_read(self):
+        self.archives_read += 1
+
+    def summary(self, extra=None):
+        self._emit(f"fin — {self.current}/{self.total_dashboards} "
+                   f"dashboard(s) parcourus, {self.archives_read} archive(s) "
+                   f"lue(s), {self.elapsed():.0f}s"
+                   + (f" ; {extra}" if extra else ""))
+
+
+PROGRESS = RunProgress()
+
+
 def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                             now=None, window_hours=None,
                             archive_window_hours=DEFAULT_ARCHIVE_WINDOW_HOURS,
@@ -2650,11 +2853,17 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
     keys = store_keys_from_listing(read_store({"action": "list"}))
     if keys is None:
         return None
+    PROGRESS.dashboards_found(len(keys))
     entries = []
     errors = []
     window_start = (now - timedelta(hours=window_hours)
                     if now is not None and window_hours else None)
-    for key in keys:
+    for dash_index, key in enumerate(keys, start=1):
+        # Une ligne par dashboard, AU DEBUT de l'iteration : les `continue` du
+        # corps (erreur de lecture, fenetre non couverte, budget epuise) ne
+        # peuvent pas escamoter la ligne — c'est elle qui prouve que la passe
+        # avance.
+        PROGRESS.dashboard_start(key, dash_index, len(keys))
         result = read_store(read_arguments_for_key(key, intercom_limit))
         text = tool_result_text(result)
         if text is None:
@@ -2779,6 +2988,7 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
                 archive_text, pg_gap_retry = archive_text_after_pg_gap_retry(
                     read_store, key, name, archive_text, url, bearer,
                     timeout=timeout, budget=archive_budget)
+                PROGRESS.archive_read()
                 try:
                     structured = entries_from_archive_json(archive_text)
                 except ValueError as exc:
@@ -2864,7 +3074,258 @@ def strip_declaration_tokens(text):
     return DECLARATION_TOKEN_RE.sub(lambda m: f"`{m.group(1)}`", text)
 
 
-def build_ring_content(overdue, window_notices=None):
+# #5041 (decision user 01/12/2026, option (a)) : le dashboard decoupe tout
+# `append` dont le contenu depasse 4 Kio en parties `**[PART n/N]**`
+# (dashboard.ts, MAX_INDIVIDUAL_MESSAGE_BYTES). Une sonnerie a UNE ligne par
+# ESCALADE franchissait ce seuil des la trentaine d'echeances : 11 parties
+# taggees ASK-USER sur `global` pour la seule sonnerie du 30/11 14:10Z (releve
+# de l'issue), qui noyaient les vraies questions du user. La sonnerie tient
+# sous le seuil : une ligne par LANE reparable (toutes nommees, l'extrait en
+# plus tant que la taille le permet), le range-a-part en comptes par classe.
+RING_MAX_BYTES = 4096
+
+
+def _utf8_len(text):
+    """La taille que le dashboard mesure : des OCTETS UTF-8, pas des
+    caracteres (un tiret cadratin ou un accent en compte trois)."""
+    return len(text.encode("utf-8"))
+
+
+def ring_lane_groups(items):
+    """Une entree par LANE, la plus ancienne escalade d'abord (#5041).
+
+    Rend [(lane, count, item)] : `item` est l'escalade la plus ancienne de la
+    lane (la premiere posee) -- son echeance et son extrait representent le
+    groupe. Une lane qui re-escalade quinze fois n'occupe qu'une ligne.
+    """
+    groups = {}
+    for item in items:
+        group = groups.get(item["lane"])
+        if group is None:
+            groups[item["lane"]] = [1, item]
+        else:
+            group[0] += 1
+            if item["posted"] < group[1]["posted"]:
+                group[1] = item
+    return sorted(((lane, count, item)
+                   for lane, (count, item) in groups.items()),
+                  key=lambda group: (group[2]["posted"], group[0]))
+
+
+_RING_MINUTE_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$")
+
+
+def _ring_minute(text):
+    """L'instant de la sonnerie, a la MINUTE.
+
+    La seconde et la microseconde n'y disent rien au lecteur et coutent dix
+    octets par date : le lot reel du 01/12 (26 lanes reparables) tient sous le
+    seuil a la minute, et laissait trois lanes de cote a la microseconde. Une
+    valeur qui n'est pas un instant ISO reste telle quelle ; le fuseau, s'il
+    est ecrit, est garde.
+    """
+    text = str(text)
+    match = _RING_MINUTE_RE.match(text)
+    if match is None:
+        return text
+    return text[:16] + (match.group(1) or "")
+
+
+def ring_lane_line(lane, count, item, detailed=True):
+    """La ligne d'une lane reparable, avec ou sans son extrait.
+
+    Une lane a UNE escalade se lit comme avant #5041, les instants a la
+    minute pres : la deduplication #4896 ne relit que la lane
+    (`- <lane> — ...`).
+    """
+    posted, deadline = _ring_minute(item["posted"]), _ring_minute(item["deadline"])
+    if count == 1:
+        line = (f"- {lane} — degrade depuis {posted}, "
+                f"echeance {deadline} depassee")
+    else:
+        line = (f"- {lane} — {count} escalade(s), la plus ancienne degrade "
+                f"depuis {posted}, echeance {deadline} "
+                f"depassee")
+    if detailed:
+        line += f" : {item['excerpt'][:120]}"
+    return strip_declaration_tokens(line)
+
+
+def ring_apart_counts(host):
+    """`#3345 x33` par defaut connu de l'hote (#5041) : le compte PAR CLASSE."""
+    per_ref = {}
+    for item in host:
+        ref = item.get("known_defect") or "sans reference"
+        per_ref[ref] = per_ref.get(ref, 0) + 1
+    return ", ".join(f"{ref} x{count}" for ref, count in sorted(per_ref.items()))
+
+
+RING_APART_HEADLINE = ("[ASK-USER][DEGRADED-ESCALATION] aucune panne reparable en "
+                       "retard ; ")
+
+
+def ring_apart_headline(host, reader):
+    """L'en-tete d'un lot SANS panne reparable (#4730) : le compte par classe,
+    et rien d'autre (#5041). Le remede du lecteur reste nomme (#4729).
+
+    Ce texte est aussi la MARQUE que la deduplication relit dans les sonneries
+    de la tranche (`summary_ring_already_posted`) : le lot n'y publie aucune
+    lane, sa sonnerie se reconnait a son en-tete.
+    """
+    host_count = f"{len(host)} defaut connu de l'hote"
+    if host:
+        host_count += f" : {ring_apart_counts(host)}"
+    headline = (f"{RING_APART_HEADLINE}{len(host) + len(reader)} "
+                f"escalade(s) rangee(s) a part ({host_count}, "
+                f"{len(reader)} panne du lecteur)")
+    if reader:
+        # Sans section dediee, le remede reste dans l'en-tete.
+        headline += (f" ; remede siege du lecteur : variable "
+                     f"ORGAN_ENV_FILE (chemin) ou --env-file")
+    return headline + "."
+
+
+def _ring_overflow_line(count):
+    # Vrai dans les deux cas de debord : une lane jamais sonnee dans la
+    # tranche est nommee a la sonnerie suivante ; une lane deja sonnee (passee
+    # en fin de liste, #4896) l'a ete par la precedente.
+    return (f"... et {count} lane(s) de plus, non listee(s) : le message "
+            f"atteindrait la taille a partir de laquelle le dashboard le "
+            f"decoupe. Leur echeance reste due ; nommees par la sonnerie "
+            f"precedente de la tranche, ou par la suivante. Liste complete : "
+            f"la sortie de l'organe.")
+
+
+def _ring_notice_overflow_line(count):
+    return (f"... et {count} avis de sortie de fenetre de plus, non listes : "
+            f"la taille du message l'empeche. Liste complete : la sortie de "
+            f"l'organe.")
+
+
+RING_NOTICE_SHARE = 2  # les avis ont au plus 1/2 du message
+
+
+def _ring_fit_notices(head, notices, tail, max_bytes):
+    """(avis emis, avis non listes) sous `max_bytes`, dans l'ordre donne (du
+    plus proche de sortir au plus lointain) : on s'arrete au premier qui ne
+    tient plus -- les suivants ne seraient pas plus urgents.
+
+    Le bloc des avis n'a jamais plus de `max_bytes // RING_NOTICE_SHARE` :
+    sinon une masse d'avis evincerait toutes les lanes reparables, le corps ne
+    nommerait aucune lane, et la deduplication (#4896) lirait la lane auteur a
+    leur place -- le lot re-sonnerait a chaque passage de la tranche.
+    """
+    def size(lines):
+        return _utf8_len("\n".join(head + lines + tail))
+
+    share, used, emitted = max_bytes // RING_NOTICE_SHARE, 0, []
+    for line in notices:
+        weight = _utf8_len(line) + 1
+        if used + weight > share or size(emitted + [line]) > max_bytes:
+            break
+        used += weight
+        emitted.append(line)
+    return emitted, len(notices) - len(emitted)
+
+
+def _ring_fit_lines(head, lane_lines, tail, max_bytes):
+    """(lignes de lanes emises, lanes non listees) sous `max_bytes`.
+
+    Chaque lane entre d'abord sous sa forme COMPACTE : toutes les lanes sont
+    nommees avant qu'aucune n'ait son extrait. Le budget restant sert ensuite
+    l'extrait, de la plus ancienne a la plus recente. Une lane qui ne tient
+    meme pas compacte n'est pas listee : elle est comptee, jamais oubliee --
+    l'appelant l'annonce, et la deduplication la fera sonner au passage
+    suivant (elle ne figure dans aucune sonnerie de la tranche).
+    """
+    def size(lines):
+        return _utf8_len("\n".join(head + lines + tail))
+
+    emitted, selected, dropped = [], [], 0
+    for compact, detailed in lane_lines:
+        if size(emitted + [compact]) <= max_bytes:
+            emitted.append(compact)
+            selected.append(detailed)
+        else:
+            dropped += 1
+    for index, detailed in enumerate(selected):
+        candidate = list(emitted)
+        candidate[index] = detailed
+        if size(candidate) <= max_bytes:
+            emitted = candidate
+    return emitted, dropped
+
+
+def _author_lane(author):
+    """(lane `machine:workspace`, machine) d'un auteur de sonnerie.
+
+    `author` est la forme de `ring_author()` (`{"machineId", "workspace"}`) ;
+    une chaine est acceptee telle quelle (machine = lane).
+    """
+    if isinstance(author, dict):
+        machine = str(author.get("machineId") or "")
+        workspace = str(author.get("workspace") or "")
+        return (f"{machine}:{workspace}" if workspace else machine), machine
+    text = str(author or "")
+    return text, text
+
+
+def ring_rung_by_line(author):
+    """#5041 (suite) : qui a sonne, quand l'hote a refuse de l'estampiller.
+
+    Le champ `author` a ete refuse par `assertStampsMachine` (#4135) et la
+    sonnerie est repartie SANS lui : le dashboard l'a donc estampillee de
+    l'hote qui sert l'appel. Le corps garde la lane qui sonne et nomme le
+    remede -- une entree MACHINE entiere (sans `:workspace` : une entree de
+    lane reste inerte sur ce garde) dans `ROOSYNC_TRUSTED_CALLER_IDS` du
+    process RSM qui sert.
+
+    La ligne ne commence pas par `- <lane> — ` : `ring_lanes_from_body` ne
+    doit pas la lire comme une lane du lot (#4896).
+    """
+    lane, machine = _author_lane(author)
+    return (f"Sonnee par {lane} ; l'hote a refuse d'estampiller cet auteur, "
+            f"la sonnerie porte donc son identite. Remede : entree machine "
+            f"`{machine}` dans ROOSYNC_TRUSTED_CALLER_IDS du process RSM.")
+
+
+def build_ring_content(overdue, window_notices=None, max_bytes=None,
+                       rung_lanes=None, rung_by=None):
+    """Le corps de la sonnerie, sous le seuil de decoupage du dashboard (#5041).
+
+    Resume + escalades REPARABLES, une ligne par lane. Le range a part
+    (#4730 defaut connu de l'hote, #4729 panne du lecteur) n'a jamais de
+    ligne : un compte par classe dans l'en-tete, le detail restant sur la
+    sortie de l'organe. Le message tient sous `max_bytes` : ce qui ne tient
+    pas est compte sur une ligne de debord, jamais coupe par le dashboard.
+
+    `rung_by` (#5041, suite) : la lane qui sonne quand l'hote a refuse son
+    estampille d'auteur -- nommee en pied de message (`ring_rung_by_line`),
+    dans le budget comme le pied.
+
+    Ordre de priorite quand la taille serre -- ce qui ne reviendra pas part
+    d'abord :
+      1. les avis de sortie de fenetre #5002 (verbatim : l'organe ne lira
+         plus l'escalade une fois sortie) -- au plus la moitie du message,
+         le reste compte sur une ligne de debord ; seuls les avis des
+         escalades reparables lui sont passes (#5041) ;
+      2. les lanes reparables, toutes nommees en compact avant qu'aucune
+         n'ait son extrait -- les instants a la minute (`_ring_minute`) : a
+         la microseconde, le lot du 01/12 laissait trois lanes au debord ;
+      3. les extraits, de la plus ancienne escalade a la plus recente.
+
+    Deux regles que la taille ne commande pas :
+      - `rung_lanes` (deja sonnees dans la tranche, #4896) sont listees en
+        dernier : au debord, ce sont elles qui tombent, jamais une lane dont
+        c'est la premiere sonnerie de la tranche ;
+      - un lot SANS panne reparable n'a que l'en-tete du lot
+        (`ring_apart_headline`) : aucune lane du range a part n'y est nommee.
+        Sa deduplication ne se lit donc pas dans les lanes du corps, mais
+        dans la presence de cette en-tete parmi les sonneries de la tranche
+        (`summary_ring_already_posted`).
+    """
+    max_bytes = max_bytes or RING_MAX_BYTES
     # #4730 : un defaut connu de l'hote reste une escalade due, mais aucune
     # lane ne peut le reparer : il est range A PART, apres les pannes
     # reparables, pour ne pas noyer celles-ci.
@@ -2876,65 +3337,83 @@ def build_ring_content(overdue, window_notices=None):
     host = [i for i in overdue if i.get("known_defect")]
     reader = [i for i in overdue
               if i.get("reader_defect") and not i.get("known_defect")]
+    # #4729 : le remede est nomme -- la lane concernee peut reparer son
+    # lecteur elle-meme (GO c.7032224803). #4901 : la forme durable est le
+    # pointeur de siege, --env-file reste la forme d'un appel seul.
+    reader_clause = (f"{len(reader)} rangee(s) a part : panne du "
+                     f"lecteur de l'organe (exit 1), remede siege : "
+                     f"variable ORGAN_ENV_FILE (chemin) ou --env-file")
     if repairable:
         headline = (f"[ASK-USER][DEGRADED-ESCALATION] {len(repairable)} "
                     f"escalade(s) d'environnement degrade non reparee(s) dans "
-                    f"les delais")
+                    f"les delais, sur {len(ring_lane_groups(repairable))} "
+                    f"lane(s)")
         if host:
             headline += (f" ; {len(host)} autre(s) rangee(s) a part : defaut "
-                         f"connu de l'hote, qu'aucune lane ne peut reparer.")
+                         f"connu de l'hote ({ring_apart_counts(host)}), "
+                         f"qu'aucune lane ne peut reparer")
         if reader:
-            headline += (f" ; {len(reader)} rangee(s) a part : panne du "
-                         f"lecteur de l'organe (exit 1), remede siege : "
-                         f"variable ORGAN_ENV_FILE (chemin) ou --env-file.")
-        if not host and not reader:
-            headline += "."
-        lines = [headline]
+            headline += f" ; {reader_clause}"
+        lines = [headline + "."]
     else:
-        lines = [f"[ASK-USER][DEGRADED-ESCALATION] aucune panne reparable en "
-                 f"retard ; {len(host) + len(reader)} escalade(s) rangee(s) "
-                 f"a part ({len(host)} defaut connu de l'hote, "
-                 f"{len(reader)} panne du lecteur)."]
-    for item in repairable:
-        lines.append(strip_declaration_tokens(
-            f"- {item['lane']} — degrade depuis {item['posted']}, "
-            f"echeance {item['deadline']} depassee : {item['excerpt'][:120]}"))
-    if host:
-        lines.append("Rangees a part -- defaut connu de l'hote (toujours "
-                     "ouvertes, rien n'est declare repare) :")
-        for item in host:
-            lines.append(strip_declaration_tokens(
-                f"- {item['lane']} — degrade depuis {item['posted']}, "
-                f"echeance {item['deadline']} depassee : "
-                f"[{item['known_defect']}] {item['excerpt'][:120]}"))
-    if reader:
-        # #4729 : visibles, dues, mais pas de la dette de service -- et le
-        # remede est nomme : la lane concernee peut repararer son lecteur
-        # elle-meme (GO c.7032224803). #4901 : la forme durable est le
-        # pointeur de siege, --env-file reste la forme d'un appel seul.
-        lines.append("Rangees a part -- panne du lecteur de l'organe exit 1 "
-                     "(lecteur PG/bearer manquant sur le siege ; remede : "
-                     "variable ORGAN_ENV_FILE = chemin du fichier du siege, ou "
-                     "organe lance avec --env-file, sinon le dire sur #4729) :")
-        for item in reader:
-            lines.append(strip_declaration_tokens(
-                f"- {item['lane']} — degrade depuis {item['posted']}, "
-                f"echeance {item['deadline']} depassee : "
-                f"[lecteur] {item['excerpt'][:120]}"))
-    lines.append("Le mecanisme porte l'echeance, pas la memoire de la lane : "
-                 "un `REPAIRED` de la lane ferme l'escalade ; un bilan de "
-                 "cycle ne ferme rien.")
+        lines = [ring_apart_headline(host, reader)]
+    lines.append("Liste complete, extrait par extrait : la sortie de l'organe "
+                 "(pas ce message).")
+
     # #5002 : l'avis de sortie de fenetre voyage AVEC la sonnerie — le
     # stderr de la lane qui lance l'organe ne touche que cette lane ; le
     # dashboard global est lu par toutes les lanes a chaque cycle. Le texte
     # passe par `strip_declaration_tokens` : un `[REPAIRED]` litteral dans la
     # sonnerie serait lu comme la reparation de l'escalade qu'elle sonne.
-    if window_notices:
+    notices = [strip_declaration_tokens(f"- {notice}")
+               for notice in window_notices or []]
+    rung = rung_lanes or ()
+    # Trier sur le seul rang deja-sonnee / pas encore : l'ordre d'origine
+    # (la plus ancienne d'abord) est conserve dans chaque rang (tri stable).
+    # Un lot sans panne reparable n'a AUCUNE ligne de lane.
+    lane_lines = [(lane, ring_lane_line(lane, count, item, detailed=False),
+                   ring_lane_line(lane, count, item))
+                  for lane, count, item in ring_lane_groups(repairable)]
+    lane_lines.sort(key=lambda entry: entry[0] in rung)
+
+    # Ce qui est PERISSABLE part d'abord. Un avis d'escalade qui sort de la
+    # fenetre ne reviendra pas (l'organe ne la lira plus) ; une escalade due
+    # est re-sonnee au passage suivant. Au debord chacun est COMPTE, jamais
+    # oublie : la ligne qui le dit est reservee pendant l'ajustement (son
+    # nombre a au plus autant de chiffres que celui du lot) -- et seulement
+    # alors : un ajustement SANS reserve qui fait tout tenir est le bon, une
+    # reserve inutile priverait le message de deux ou trois lanes.
+    footer = ["Le mecanisme porte l'echeance, pas la memoire de la lane : "
+              "un `REPAIRED` de la lane ferme l'escalade ; un bilan de "
+              "cycle ne ferme rien."]
+    if rung_by:
+        footer.append(ring_rung_by_line(rung_by))
+    lane_overflow = _ring_overflow_line(len(lane_lines))
+    if notices:
         lines.append("Escalades qui sortent de la fenetre de lecture de "
                      "l'organe (annonce #5002) — sans re-post ni `REPAIRED` de "
                      "la lane, l'organe ne les lira plus ni ne les sonnera plus :")
-        for notice in window_notices:
-            lines.append(strip_declaration_tokens(f"- {notice}"))
+        emitted, dropped = _ring_fit_notices(lines, notices,
+                                              [lane_overflow] + footer,
+                                              max_bytes)
+        if dropped:
+            emitted, dropped = _ring_fit_notices(
+                lines, notices,
+                [_ring_notice_overflow_line(len(notices)), lane_overflow]
+                + footer, max_bytes)
+        lines.extend(emitted)
+        if dropped:
+            lines.append(_ring_notice_overflow_line(dropped))
+    pairs = [(compact, detailed) for _lane, compact, detailed in lane_lines]
+    emitted, dropped = _ring_fit_lines(lines, pairs, footer, max_bytes)
+    if dropped:
+        emitted, dropped = _ring_fit_lines(lines, pairs,
+                                           [lane_overflow] + footer,
+                                           max_bytes)
+    lines.extend(emitted)
+    if dropped:
+        lines.append(_ring_overflow_line(dropped))
+    lines.extend(footer)
     return "\n".join(lines)
 
 
@@ -2961,6 +3440,12 @@ def build_ring_id(overdue, now=None, seen_ring_entries=None):
     un lot qui RETRECIT ne sonne pas (sa seule lane reste dans les sonneries
     vues -> lot vide -> `None`). Le lendemain, la tranche change et tout ce
     qui reste echu re-sonne (les sonneries de la veille sont hors tranche).
+    Un lot SANS panne reparable (#5041) ne passe pas par ce filtre : il se
+    decide sur le seul `summary_ring_already_posted`. Son empreinte est une
+    constante -- les lanes du lot n'y entrent pas, une lane du lot deja
+    sonnee dans la tranche (pour une panne reparable, depuis reparee)
+    n'eteint pas un resume qui n'a pas ete poste.
+
     `seen_ring_entries=None` (auto-appels internes, selftest) garde le
     comportement d'origine : empreinte du lot entier, toujours une sonnerie
     sur un exit 2.
@@ -2971,13 +3456,46 @@ def build_ring_id(overdue, now=None, seen_ring_entries=None):
                   if not i.get("known_defect") and not i.get("reader_defect")]
     lot = repairable or overdue
     if seen_ring_entries is not None:
-        already = ring_lanes_already_posted(seen_ring_entries, now=now)
-        lot = [i for i in lot if i["lane"] not in already]
-        if not lot:
-            return None  # decision (b) : lot retreci / lane deja sonnee
-    payload = "|".join(sorted(f"{i['lane']}:{i['posted']}" for i in lot))
+        if not repairable:
+            # #5069 : un lot sans panne reparable se decide sur le seul resume
+            # deja poste. Son empreinte est une constante ("apart-summary") :
+            # les lanes du lot n'y entrent pas. Le filtre par lane n'avait
+            # rien a y filtrer, et pouvait pourtant vider le lot -- une lane
+            # sonnee plus tot dans la tranche pour une panne reparable
+            # (depuis reparee) garde une escalade rangee a part -- et eteindre
+            # un resume qui n'avait jamais ete poste.
+            if summary_ring_already_posted(seen_ring_entries, now):
+                return None
+        else:
+            already = ring_lanes_already_posted(seen_ring_entries, now=now)
+            lot = [i for i in lot if i["lane"] not in already]
+            if not lot:
+                return None  # decision (b) : lot retreci / lane deja sonnee
+    # Un seul identifiant par tranche pour les resumes, meme si deux sieges
+    # lisent des lots partiels differents avant de voir la premiere sonnerie.
+    payload = ("|".join(sorted(f"{i['lane']}:{i['posted']}" for i in lot))
+               if repairable else "apart-summary")
     digest = hashlib.md5(payload.encode("utf-8")).hexdigest()[:12]
     return f"degraded-escalation-{digest}-{int(now // 86400)}"
+
+
+def summary_ring_already_posted(entries, now):
+    """Un résumé sans panne réparable a déjà été sonné dans la tranche UTC.
+
+    Reconnu a l'EN-TETE du corps, lu par `declaration_text` : le miroir
+    serialise `[msg: id]` et `[tags: ...]` AVANT le corps. Un resume de
+    l'ancienne forme (avant #5041) porte la meme en-tete et compte aussi.
+    """
+    slice_start = int(now // 86400) * 86400
+    for entry in entries:
+        identifier = entry.get("id") or ""
+        if not (identifier.startswith("degraded-escalation-")
+                or RING_TAG in (entry.get("tags") or set())):
+            continue
+        timestamp = entry["ts"].timestamp()
+        if slice_start <= timestamp < slice_start + 86400 and declaration_text(entry.get("body") or "").startswith(RING_APART_HEADLINE):
+            return True
+    return False
 
 
 def ring_lanes_already_posted(entries, now=None):
@@ -2994,7 +3512,9 @@ def ring_lanes_already_posted(entries, now=None):
     Les lanes ciblees sont lues dans le CORPS : une sonnerie est postee par
     UNE lane mais EN LISTE toutes les lanes du lot ; seul le corps les porte.
     Repli sur la lane AUTEUR si le corps n'en liste aucune (forme inconnue) :
-    ne jamais sous-compter une sonnerie vue.
+    ne jamais sous-compter une sonnerie vue. Un resume sans panne reparable
+    (#5041) est reconnu a son en-tete et ne compte pour aucune lane -- il est
+    decide par `summary_ring_already_posted`, jamais par ce repli.
 
     La fonction est PURE et deux sieges qui ont lu le meme etat en rendent
     le meme ensemble : la decision qui la consomme reste inter-sieges
@@ -3009,9 +3529,12 @@ def ring_lanes_already_posted(entries, now=None):
             or RING_TAG in (entry.get("tags") or set())
         if not is_ring:
             continue
-        if int(entry["ts"].timestamp()) < slice_start:
-            continue  # sonnerie d'une tranche anterieure : hors decision
-        lanes = ring_lanes_from_body(entry.get("body") or "")
+        if not slice_start <= entry["ts"].timestamp() < slice_start + 86400:
+            continue  # hors de la tranche UTC courante
+        body = declaration_text(entry.get("body") or "")
+        if body.startswith(RING_APART_HEADLINE):
+            continue  # un résumé ne sonne aucune lane réparable
+        lanes = ring_lanes_from_body(body)
         if lanes:
             posted.update(lanes)
         elif entry.get("lane"):
@@ -3019,20 +3542,27 @@ def ring_lanes_already_posted(entries, now=None):
     return posted
 
 
-_RING_LANE_LINE_RE = re.compile(r"(?m)^- ([^\s]+) — ")
+_RING_LANE_LINE_RE = re.compile(r"^- ([^\s]+) — ")
+# En-tete de section du range a part dans les sonneries d'AVANT #5041.
+_RING_APART_SECTION_RE = re.compile(r"^Rangees a part -- ")
 
 
 def ring_lanes_from_body(body):
     """Lanes listees dans le corps d'une sonnerie, dans l'ordre, dedoublonnees.
 
-    `build_ring_content` ecrie chaque lane du lot (reparable, defaut d'hote,
-    panne du lecteur) sur une ligne `- <lane> — ...` ; la liste du corps est
-    la source de la decision par lane, pas le champ auteur de l'entree.
+    Une ligne `- <lane> — ...` identifie une lane sonnee. Le resume sans panne
+    reparable ne nomme aucune lane. Les sonneries d'AVANT #5041 nommaient le
+    range a part apres un en-tete de section (`Rangees a part -- ...`) : ces
+    lanes ne comptent pas, une escalade reparable qui survient ensuite sur
+    l'une d'elles sonne.
     """
     lanes = []
-    for lane in _RING_LANE_LINE_RE.findall(body):
-        if lane not in lanes:
-            lanes.append(lane)
+    for line in body.splitlines():
+        if _RING_APART_SECTION_RE.match(line):
+            break  # ancienne forme : tout ce qui suit est range a part
+        match = _RING_LANE_LINE_RE.match(line)
+        if match and match.group(1) not in lanes:
+            lanes.append(match.group(1))
     return lanes
 
 
@@ -3043,12 +3573,52 @@ def _load_transport():
     chemin que l'ecriture, jamais un second client). Meme motif que
     check-mcp-seats.py qui importe handshake(). Importlib : le nom de fichier
     porte un tiret, il n'est pas importable comme module."""
+    return _stalls_module().call_dashboard_tool
+
+
+def _stalls_module():
+    """detect-approval-stalls.py charge comme module (importlib : le nom du
+    fichier porte un tiret)."""
     here = Path(__file__).resolve().parent
     spec = importlib.util.spec_from_file_location(
         "detect_approval_stalls", here / "detect-approval-stalls.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.call_dashboard_tool
+    return module
+
+
+def ring_author(cwd=None):
+    """La lane qui lance l'organe, comme auteur de sa sonnerie (#5041).
+
+    Sans auteur, l'append prend l'identite par defaut de l'HOTE RSM qui sert
+    l'appel : 355 des 363 sonneries d'un mois etaient estampillees
+    `myia-ai-01|roo-extensions`, y compris deux postees alors que cette lane
+    n'avait aucune session. Le recensement ne pouvait pas dire qui sonne.
+
+    Machine : `COMPUTERNAME` (ou `HOSTNAME`), en minuscules comme les lanes
+    des dashboards. Workspace : le nom du checkout principal du depot du cwd
+    -- un worktree n'est pas un workspace (#4122), la regle est celle du
+    detecteur de stalls, qui l'a apprise sur des cas reels.
+
+    Rend `None` quand l'un des deux manque (pas de nom de machine, cwd hors
+    de tout depot git, git inutilisable) : la sonnerie repart alors sous
+    l'estampille par defaut de l'hote et l'organe le DIT -- il n'invente pas
+    une identite.
+    """
+    machine = (os.environ.get("COMPUTERNAME")
+               or os.environ.get("HOSTNAME") or "").strip().lower()
+    if not machine:
+        return None
+    # Toute panne de la resolution (depot illisible, HOME irresoluble sous
+    # environnement vide, module du detecteur illisible) laisse l'auteur
+    # absent : elle ne doit jamais empecher la sonnerie elle-meme.
+    try:
+        workspace = _stalls_module()._git_main_checkout_name(cwd or os.getcwd())
+    except Exception:  # noqa: BLE001 - voir ci-dessus
+        workspace = None
+    if not machine or not workspace:
+        return None
+    return {"machineId": machine, "workspace": workspace}
 
 
 # #4672 : le fichier d'environnement deploye par le lanceur compagnon
@@ -3215,8 +3785,23 @@ def resolve_proxy_config(cli_url, cli_bearer, file_values):
     return url, bearer
 
 
+def author_stamp_refused(text):
+    """#5041 (suite) : le serveur a refuse le seul champ `author` (#4135).
+
+    Texte mesure (`assertStampsMachine`, message-helpers.ts) :
+    `Parametre "author" refuse : la machine « myia-web2 » n'est pas assertable
+    sur ce process (ROOSYNC_TRUSTED_CALLER_IDS ne la liste pas).`
+
+    Deux marqueurs independants -- le parametre nomme ET la raison : le refus
+    du parametre `as` (autre chemin, autre texte) n'est pas confondu avec
+    celui-ci, et un texte quelconque ne declenche pas de repli.
+    """
+    return (isinstance(text, str) and "assertable" in text
+            and '"author"' in text)
+
+
 def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
-                 seen_ring_entries=None, window_notices=None):
+                 seen_ring_entries=None, window_notices=None, author=None):
     """Poste la sonnerie. Rend `"posted"`, `"deduplicated"`, `"muted"` ou None.
 
     `"muted"` (#4896, decision (b)) : `build_ring_id` a rendu None — toutes
@@ -3228,21 +3813,64 @@ def publish_ring(overdue, url, bearer, timeout=10.0, now=None,
 
     `window_notices` (#5002) : l'avis de sortie de fenetre de lecture, qui
     voyage avec la sonnerie pour atteindre le dashboard global — le stderr
-    seul ne touche que la lane qui lance l'organe.
+    seul ne touche que la lane qui lance l'organe. L'appelant ne passe que
+    les avis des escalades reparables (`window_exit_notices`,
+    `repairable_only=True`) : la sonnerie ne nomme aucune escalade rangee a
+    part.
+
+    `author` (#5041) : la lane qui sonne (`ring_author`), pour que le
+    recensement dise QUI a sonne. `None` : pas de champ -- l'estampille par
+    defaut de l'hote, comme avant.
+
+    #5041 (suite) : l'auteur peut etre REFUSE par l'hote qui sert l'appel
+    (`assertStampsMachine`, #4135). Mesure du 04/12 sur le chemin reel de la
+    sonnerie : l'en-tete `x-roosync-as` n'a pas de lecteur (dernier maillon
+    stdio), donc une lane absente de `ROOSYNC_TRUSTED_CALLER_IDS` ne peut pas
+    se signer. Le refus n'ecrit RIEN : un SEUL repli sans `author` (meme
+    `messageId`) est tente, le corps nomme la lane qui sonne
+    (`ring_rung_by_line`), et le remede est dit sur stderr. Tout autre rejet
+    serveur reste un echec (None), comme avant.
     """
     ring_id = build_ring_id(overdue, now=now,
                             seen_ring_entries=seen_ring_entries)
     if ring_id is None:
         return "muted"
-    arguments = {
-        "action": "append",
-        "type": "global",
-        "tags": ["ASK-USER", "DEGRADED-ESCALATION"],
-        "content": build_ring_content(overdue, window_notices=window_notices),
-        "messageId": ring_id,
-    }
-    result = _load_transport()(arguments, url, bearer, timeout=timeout,
-                               client="degraded-escalations")
+    rung = (ring_lanes_already_posted(seen_ring_entries, now=now)
+            if seen_ring_entries is not None else set())
+
+    def arguments_for(author_value, rung_by=None):
+        arguments = {
+            "action": "append",
+            "type": "global",
+            "tags": ["ASK-USER", "DEGRADED-ESCALATION"],
+            "content": build_ring_content(overdue,
+                                          window_notices=window_notices,
+                                          rung_lanes=rung, rung_by=rung_by),
+            "messageId": ring_id,
+        }
+        if author_value:
+            arguments["author"] = author_value
+        return arguments
+
+    call = _load_transport()
+    # Le texte du refus n'est demande que s'il y a un `author` a sauver :
+    # sans lui, le contrat fail-closed des autres appelants ne change pas.
+    result = call(arguments_for(author), url, bearer, timeout=timeout,
+                  client="degraded-escalations",
+                  return_rejected_text=bool(author))
+    if isinstance(result, str):
+        if not (author and author_stamp_refused(result)):
+            return None  # rejet serveur : rien n'est poste
+        lane, _machine = _author_lane(author)
+        print("WARNING: sonnerie : l'hote a refuse l'estampille d'auteur "
+              f"({lane}) — repli SANS `author`, meme messageId ; remede : "
+              "entree machine dans ROOSYNC_TRUSTED_CALLER_IDS du process RSM "
+              "(#4135)", file=sys.stderr)
+        result = call(arguments_for(None, rung_by=author), url, bearer,
+                      timeout=timeout, client="degraded-escalations",
+                      return_rejected_text=True)
+        if isinstance(result, str):
+            return None
     if result is None:
         return None
     try:
@@ -3559,24 +4187,24 @@ le harnais au motif que Git resoudrait hors isolation
             2, "2 echeance(s) depassee(s) sans [REPAIRED], dont 1 sur defaut "
                "connu de l'hote"), verdict(mixed)
 
-        # #4730 -- la sonnerie range les defauts de l'hote APRES les pannes
-        # reparables, sous une section nommee, et ne porte aucun token.
-        host_line = ("Rangees a part -- defaut connu de l'hote (toujours "
-                     "ouvertes, rien n'est declare repare) :")
+        # #4730/#5041 -- le defaut connu de l'hote est un COMPTE par classe
+        # dans l'en-tete : aucune ligne, aucun extrait ; la panne reparable
+        # garde sa ligne ; et la sonnerie ne porte aucun token.
         ring = build_ring_content(mixed)
-        assert ring.index("myia-c|ws") < ring.index(host_line) < ring.index("myia-i|ws"), ring
-        assert ("1 autre(s) rangee(s) a part : defaut connu de l'hote, "
-                "qu'aucune lane ne peut reparer.") in ring, ring
-        assert "[#3345]" in ring, ring
+        assert "- myia-c|ws — degrade depuis" in ring, ring
+        assert ("1 autre(s) rangee(s) a part : defaut connu de l'hote "
+                "(#3345 x1), qu'aucune lane ne peut reparer") in ring, ring
+        assert "myia-i|ws" not in ring, ring
         assert not DECLARATION_TOKEN_RE.search(ring), ring
         # Lot SANS panne reparable : entete dediee, jamais un "0 escalade(s)"
-        # qui laisserait croire a un lot propre.
+        # qui laisserait croire a un lot propre, sans nommer les lanes.
         host_ring = build_ring_content(host_items)
         assert host_ring.startswith(
             "[ASK-USER][DEGRADED-ESCALATION] aucune panne reparable en retard "
-            "; 1 escalade(s) rangee(s) a part (1 defaut connu de l'hote, "
-            "0 panne du lecteur)."), host_ring
-        # Les tokens cites en prose restent assainis, section hote comprise.
+            "; 1 escalade(s) rangee(s) a part (1 defaut connu de l'hote : "
+            "#3345 x1, 0 panne du lecteur)."), host_ring
+        assert "myia-i|ws" not in host_ring, host_ring
+        # Les tokens cites en prose restent assainis.
         noisy_host = [dict(host_items[0],
                            excerpt="defaut `[DEGRADED]` puis `[REPAIRED]` en prose")]
         assert not DECLARATION_TOKEN_RE.search(build_ring_content(noisy_host)), \
@@ -3586,8 +4214,8 @@ le harnais au motif que Git resoudrait hors isolation
         # connu qui s'ajoute ne re-sonne pas le meme jour...
         assert build_ring_id(overdue, now=1750000000) == \
             build_ring_id(mixed, now=1750000000)
-        # ... et quand il n'y a QUE des defauts de l'hote, leur lot compte.
-        assert build_ring_id(host_items, now=1750000000) != build_ring_id(
+        # ... les resumes sans reparable partagent une cle par tranche.
+        assert build_ring_id(host_items, now=1750000000) == build_ring_id(
             [dict(host_items[0], posted="2026-11-02T23:00:00Z")], now=1750000000)
 
         # Sortie : la marque A-PART (texte) et le sous-compte (JSON).
@@ -3662,14 +4290,39 @@ le harnais au motif que Git resoudrait hors isolation
         # principal -- l'empreinte porte le lot de service.
         assert build_ring_id(reader_items, now=1750000000) == build_ring_id(
             [by_lane["myia-k|ws"]], now=1750000000)
-        # La sonnerie : panne de service en tete, section lecteur NOMMEE
-        # avec le remede, apres la section hote le cas echeant.
+        # La sonnerie : panne de service en ligne, la panne du lecteur en
+        # COMPTE avec son remede dans l'en-tete (#5041), aucun token.
         ring = build_ring_content(mixed + reader_items)
-        assert ring.index("myia-c|ws") < ring.index(
-            "Rangees a part -- panne du lecteur"), ring
+        assert "- myia-c|ws — degrade depuis" in ring, ring
+        assert ("1 rangee(s) a part : panne du lecteur de l'organe (exit 1), "
+                "remede siege") in ring, ring
         assert "remede" in ring and "--env-file" in ring, ring
-        assert "[lecteur]" in ring, ring
-        assert not DECLARATION_TOKEN_RE.search(ring), ring
+        assert "[lecteur]" not in ring and "myia-j|ws" not in ring, ring
+        assert not DECLARATION_TOKEN_RE.search(ring)
+
+        # #5041 -- la sonnerie tient sous le seuil de decoupage du dashboard
+        # (4096 OCTETS) sur un lot large : une ligne par lane, le range-a-part
+        # en comptes, les avis de sortie de fenetre mot pour mot.
+        wide = [dict(overdue[0], lane=f"myia-ws-{index:02d}|ws",
+                     posted=f"2026-11-0{1 + index % 9}T00:00:00Z",
+                     excerpt=f"panne {index} " + "x" * 150)
+                for index in range(24)]
+        wide += [dict(host_items[0], lane=f"myia-host-{index}|ws")
+                 for index in range(40)]
+        wide += [dict(by_lane["myia-j|ws"], lane=f"myia-reader-{index}|ws")
+                 for index in range(6)]
+        wide_ring = build_ring_content(
+            wide, window_notices=["a|ws postee t (overdue) : sortie a t+8h "
+                                  "(#5002)"] * 8)
+        assert _utf8_len(wide_ring) <= RING_MAX_BYTES, _utf8_len(wide_ring)
+        assert all(f"- myia-ws-{index:02d}|ws — " in wide_ring
+                   for index in range(24)), wide_ring
+        assert "#3345 x40" in wide_ring, wide_ring
+        assert "6 rangee(s) a part : panne du lecteur" in wide_ring, wide_ring
+        # Des qu'il y a une panne reparable, aucune lane du range-a-part
+        # n'a de ligne : les 40 + 6 ne pesent que leurs comptes.
+        assert "myia-host-" not in wide_ring and "myia-reader-" not in wide_ring, \
+            wide_ring
         # Sortie texte : marque A-PART + suffixe ; JSON : sous-compte. La
         # branche texte de report() ecrit sur sys.stdout resolu a l'appel
         # (stream= n'affecte que la branche JSON, #4729) : redirect_stdout.
@@ -4332,7 +4985,8 @@ le harnais au motif que Git resoudrait hors isolation
           "budget d'archives = temps IMMOBILISE (pass saine lente : rien de "
           "saute ; pass muette : saut signale, appels bornes) + plafond mural "
           "de secours, entrees vivantes intactes ; #4730 : defaut connu de "
-          "l'hote classe A-PART (sonnerie separee, verdict explicite, "
+          "l'hote classe A-PART (compte par classe dans l'en-tete de la "
+          "sonnerie depuis #5041, verdict explicite, "
           "idempotence sur le lot reparable, statut et sortie inchanges) ; "
           "#4729 : panne du lecteur de l'organe (exit 1) rangee a part -- "
           "compteur principal = dette de service, remede siege --env-file "
@@ -4838,7 +5492,28 @@ def main(argv=None):
                              "sessions ouvertes avant la pose du pointeur) — "
                              f"puis {ORGAN_ENV_FILE} ; valeur vide = aucun "
                              "fichier, les pointeurs compris)")
-    parser.add_argument("--ring-timeout", type=float, default=10.0, metavar="SECONDS")
+    parser.add_argument("--ring-timeout", type=float, default=DEFAULT_RING_TIMEOUT_S,
+                        metavar="SECONDS",
+                        help="borne (s) des LECTURES du store (listing, "
+                             "dashboards, archives, census) ; defaut "
+                             f"{DEFAULT_RING_TIMEOUT_S:g}")
+    parser.add_argument("--ring-write-timeout", type=float,
+                        default=DEFAULT_RING_WRITE_TIMEOUT_S, metavar="SECONDS",
+                        help="borne (s) de l'ECRITURE de la sonnerie — le seul "
+                             "appel de la passe qui ecrit dans le store ; "
+                             "distincte de --ring-timeout parce que l'ecriture "
+                             "attend le PG derriere le proxy ; la seule "
+                             "ecriture LENTE mesuree sur ce siege a dure "
+                             "670 832 ms (30/10, PG de flotte mort) et a rendu — "
+                             "le defaut vit au-dessus, une ecriture plus lente "
+                             "reste coupee — "
+                             f"defaut {DEFAULT_RING_WRITE_TIMEOUT_S:g}")
+    parser.add_argument("--no-progress", action="store_true",
+                        help="silence le journal de PROGRESSION sur stderr "
+                             "(bandeau + une ligne par dashboard). La passe de "
+                             "store est longue (des dizaines de minutes) : le "
+                             "journal la rend observable. Le verdict et le "
+                             "code de sortie ne changent pas.")
     # #5019 : le verrou mono-observateur est pose par `run_cli` (autour du
     # magasin partage). Ces drapeaux sont acceptes ici pour que `main`, appele
     # avec l'argv complet, ne les rejette pas ; `main` lui-meme ne verrouille
@@ -4855,6 +5530,15 @@ def main(argv=None):
                         help="ne pas prendre le verrou mono-observateur (#5019)")
     parser.add_argument("--selftest", action="store_true", help="fixtures locales + sortie")
     args = parser.parse_args(argv)
+
+    # Bornes non exploitables (0, negatif, nan, inf) : clampees sur leur
+    # defaut, avec un WARNING — jamais `parser.error` (exit 2 = « echeance
+    # due »). Voir `usable_bound`.
+    args.ring_timeout = usable_bound(args.ring_timeout, DEFAULT_RING_TIMEOUT_S,
+                                     "--ring-timeout")
+    args.ring_write_timeout = usable_bound(args.ring_write_timeout,
+                                           DEFAULT_RING_WRITE_TIMEOUT_S,
+                                           "--ring-write-timeout")
 
     if args.selftest:
         selftest()
@@ -4877,6 +5561,14 @@ def main(argv=None):
     args.ring_url, args.ring_bearer = resolve_proxy_config(
         args.ring_url, args.ring_bearer, file_values)
 
+    # Journal de progression (stderr) : la passe de store est LONGUE — ~1
+    # lecture par dashboard ET par archive de condensation (mesure 03/12 :
+    # 870 appels en 900 s, max 5,5 s, ZERO appel au-dela de la borne de 10 s).
+    # Sans journal, un garde externe borne a 150 s lisait « blocage » la ou il
+    # n'y avait qu'un silence. Le verdict et le code de sortie sont
+    # inchanges : c'est une ligne de plus sur stderr.
+    PROGRESS.reset(enabled=not args.no_progress)
+
     # Chaine de sources (review #4519 point c) : rejeu explicite -> fichiers ;
     # sinon STORE PG via le meme transport que la sonnerie ; sinon repli miroir
     # G:, qui DEGRADE la mesure quand PG etait configure (les dashboards sont
@@ -4887,11 +5579,20 @@ def main(argv=None):
     degraded_reason = None
     census_report = None
     if args.dashboard_file:
+        PROGRESS.banner(source="replay")
         paths = [Path(p) for p in args.dashboard_file]
+        PROGRESS.files_read(len(paths))
         entries, errors = load_entries(paths)
     else:
         loader = _store_loader or load_entries_from_store
         read_tel = ReadTelemetry(second_retry_budget=args.second_retry_budget)
+        # Le bandeau part AVANT la lecture : la passe de store dure des
+        # dizaines de minutes, c'est le silence qui faisait croire a un
+        # blocage (mesure 03/12 : 870 appels en 900 s, tous sous la borne).
+        PROGRESS.banner(source="store",
+                        archive_window_hours=args.archive_window_hours,
+                        archive_time_budget=args.archive_time_budget,
+                        archive_hard_ceiling=args.archive_hard_ceiling)
         store = (loader(args.ring_url, args.ring_bearer,
                         timeout=args.ring_timeout, now=now,
                         window_hours=args.cycles * args.cycle_hours,
@@ -4997,6 +5698,7 @@ def main(argv=None):
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
               "sur une mesure absente", file=sys.stderr)
+        PROGRESS.summary(extra="sortie 1")
         return 1
 
     # Plafond de fraicheur du miroir : la plus recente entree doit dater de
@@ -5008,6 +5710,7 @@ def main(argv=None):
         print("ERROR: miroir gele — entree la plus recente plus vieille qu'un cycle ; "
               "mesure non fiable, aucune sonnerie sur des donnees mortes",
               file=sys.stderr)
+        PROGRESS.summary(extra="sortie 1")
         return 1
 
     if errors:
@@ -5025,6 +5728,7 @@ def main(argv=None):
                   "cycle suivant sur une lecture complete", file=sys.stderr)
         print(f"ERROR: {len(errors)} dashboard(s) illisible(s) sur {len(paths)} — "
               f"mesure partielle, codes 0/2/3 non fiables", file=sys.stderr)
+        PROGRESS.summary(extra="sortie 1")
         return 1
 
     if code == 2 and args.ring:
@@ -5034,27 +5738,49 @@ def main(argv=None):
                   f"ou fichier --env-file / {ORGAN_ENV_POINTER}) — la sonnerie "
                   "N'EST PAS partie",
                   file=sys.stderr)
+            PROGRESS.summary(extra="sortie 1")
             return 1
         # #4896 (decision (b)) : les sonneries deja vues viennent des entrees
         # DEJA LUES (le dashboard global en fait partie) — aucune lecture
         # supplementaire ; la decision reste inter-sieges (aucun hote).
+        # #5041 : la sonnerie est signee de la lane qui la lance ; une
+        # identite non resolue reste visible au lieu d'une estampille d'hote.
+        author = ring_author()
+        if author is None:
+            print("WARNING: auteur de la sonnerie non resolu (nom de machine "
+                  "absent ou dossier hors de tout depot git) — le dashboard "
+                  "l'estampillera du defaut de son hote (#5041)", file=sys.stderr)
         outcome = publish_ring(overdue, args.ring_url, args.ring_bearer,
-                               timeout=args.ring_timeout, now=now.timestamp(),
+                               timeout=args.ring_write_timeout,
+                               now=now.timestamp(),
                                seen_ring_entries=entries,
-                               window_notices=window_notices)
+                               window_notices=window_exit_notices(
+                                   escalations, now,
+                                   args.cycles * args.cycle_hours,
+                                   repairable_only=True),
+                               author=author)
         if outcome == "muted":
             # Decision (b) : toutes les lanes du lot ont deja ete sonnees
             # dans la tranche (ou le lot a retreci) — pas de nouvelle
             # sonnerie, l'echeance reste due et le lendemain re-sonne.
+            # #5041 : un lot sans panne reparable sonne un resume par tranche,
+            # muet quand ce resume a deja ete lu — le libelle ne dit pas
+            # « lane » : un resume n'en nomme aucune.
             # Suivi #5021 : pas de `return 2` ici — sur une source degradee
             # (miroir G: alors que PG est configure), le 2 consacrerait une
             # mesure faite hors de la source de verite ; la suite le ramene a 1.
-            print(f"ring: echeance(s) due(s) mais lane(s) deja sonnee(s) dans "
+            print(f"ring: echeance(s) due(s) mais deja sonnee(s) dans "
                   f"la tranche de 24 h (#4896) — aucune nouvelle sonnerie "
                   f"({len(overdue)} escalade(s))", file=sys.stderr)
         elif not outcome:
-            print("ERROR: la sonnerie N'EST PAS partie (transport) — l'echeance "
-                  "reste depassee, relancer au cycle suivant", file=sys.stderr)
+            # La dette ne doit pas disparaitre derriere l'echec de sonnerie :
+            # le rapport (et le JSON) sont deja sortis AVANT la tentative, donc
+            # la mesure est dans la sortie ; la LIGNE porte en plus le compte.
+            print(f"ERROR: la sonnerie N'EST PAS partie (transport, borne "
+                  f"{args.ring_write_timeout:g} s) — {len(overdue)} echeance(s) "
+                  f"depassee(s) reste(nt) due(s) ; relancer au cycle suivant",
+                  file=sys.stderr)
+            PROGRESS.summary(extra="sortie 1")
             return 1
         elif outcome == "deduplicated":
             print(f"ring: sonnerie deja presente sur le dashboard global pour "
@@ -5069,8 +5795,10 @@ def main(argv=None):
         # (et sonne) ci-dessus, mais le code de sortie ne peut pas le
         # consacrer — la mesure ne portait pas sur la source de verite.
         print(f"ERROR: {degraded_reason}", file=sys.stderr)
+        PROGRESS.summary(extra="mesure DEGRADEE")
         return 1
 
+    PROGRESS.summary()
     return code
 
 

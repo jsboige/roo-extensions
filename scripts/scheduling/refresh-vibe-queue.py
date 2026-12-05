@@ -59,6 +59,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 
 
 def parse_queue(text):
@@ -357,6 +358,58 @@ CHECKPOINT-COMMIT obligatoire, puis rapport : occurrences avant/apres par fichie
 Livraison (la lane, PAS le worker) : une PR par famille, un claim paths: par PR sur #17712, tag Grain:."""
 
 
+PAYLOAD_PROSE = """[WAKE-VIBE] {gid} (prose-counts #17636, fournee dimensionnee sur re-scan frais)
+baseSha: {base}
+targetPath:
+{targets}
+worktree: {worktree}
+branch: {branch}
+
+Mission : faire passer CHAQUE fichier de targetPath a 0 compteur quantitatif en
+prose (classe `artifact`), ou a un NOOP justifie.
+Commande de mesure -- la SEULE qui fait foi pour cette famille :
+  python scripts/notebook_tools/check_prose_quantitative_claims.py --all --class artifact --root MyIA.AI.Notebooks
+Le critere de sortie de la famille EST cette mesure, pas un grep sur le body :
+le grep litteral ne peut pas tomber a zero honnetement (arbitrage ai-01
+14/11, ID 6883579313 ; ruling 23/11, ID 7095384323).
+
+Geste : SUPPRIMER la mesure, GARDER le predicat.
+- `(140 lignes, 0 sorry)` -> `(0 sorry)`.
+- Ne JAMAIS remettre un total a la main : une PR de README dont la substance
+  est une mise a jour de totaux est refusee (revue durcie par #17633).
+- Quantite DU DOMAINE (grille, matrice, jeu de donnees : `9 lignes + 9
+  colonnes`) = KEEP : elle doit coller a la sortie.
+- Recit d'un evenement PASSE (`les 41 357 lignes du clone externe fige au
+  commit X`) = PREUVE : on le garde. L'organe voit la FORME, pas le temps du
+  recit (angle mort documente de l'organe).
+- Traductions robot (README de `translations/`) : la correction se fait dans
+  la SOURCE, la traduction est regeneree. Ne pas editer le derive.
+NOOP JUSTIFIE : fichier INCHANGE, occurrence citee (texte + ligne), motif en
+une ligne. C'est une REUSSITE, pas un echec de grain.
+
+Fichiers `.md` : edition de prose uniquement -- une ligne de compte supprimee au
+profit d'une description structurelle ou d'un renvoi au catalogue.
+Fichiers `.ipynb` : UNIQUEMENT la source markdown des cellules concernees.
+Cellules code, outputs, execution_count, metadata et IDs byte-identiques
+(aucune re-serialisation generale). LF-only, ecriture binaire
+json.dumps().encode('utf-8'), JAMAIS nbformat.write, aucun scrubbing d'output.
+Aucune re-execution n'est due (modification markdown seule) -- donc INTERDITE :
+ne touche a aucune cellule de code, ne re-execute rien.
+
+Verification OBLIGATOIRE avant le checkpoint :
+  python scripts/notebook_tools/check_prose_quantitative_claims.py --diff origin/main...HEAD --strict
+rc 0 attendu. Un rc 1 sur les lignes AJOUTEES est bloquant : la PR ne part
+pas. Le ratchet ne juge que les lignes ajoutees -- le stock ne rougit personne,
+seule une PR qui rouvre la veine rougit (mesure 27/11, ID 7228421348).
+Un vert trompeur (BLOCK_ADDED : bloc reecrit frais ou absent) doit etre CLASSE
+explicitement dans le rapport, pas seulement affiche.
+
+INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, toute commande GPU, tout fichier hors targetPath, toute ecriture dans D:/dev/CoursIA (le seul lieu d'ecriture est le worktree ci-dessus).
+N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule le budget) : Python io.open uniquement.
+
+CHECKPOINT-COMMIT obligatoire, puis rapport : mesure avant/apres par fichier (0 attendu), NOOP justifies (fichier + occurrence + motif), rc du garde `--strict`, git status, liste des fichiers touches."""
+
+
 def sh(cmd, cwd=None, check=True):
     r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
                        encoding="utf-8", errors="replace")
@@ -523,6 +576,82 @@ def scan_tellc_citations(wt):
     return dict(found)
 
 
+#: Ligne de finding de l'organe prose-counts, format mesure 03/12 :
+#:   `  <chemin>  (<n>)  <apercu>` — deux espaces avant et apres `(<n>)`.
+#: UNE ligne par fichier : `<n>` est le nombre de compteurs du fichier et
+#: `<apercu>` le PREMIER seulement (verifie sur main 120aaf5d7a : somme des
+#: <n> = 535 = le total de l'en-tete, 208 chemins distincts, aucun doublon).
+PROSE_COUNT_LINE = re.compile(r"^  (\S.*?)  \((\d+)\)  (.*)$")
+
+#: Marqueur de FIN du bloc findings de l'organe : ce qui suit est le rapport
+#: d'exemptions (meme forme de ligne, `  <chemin>  (<n>)  <motif>`), qui n'est
+#: PAS du stock — lire au-dela semerait des fichiers deja exemptes.
+PROSE_COUNT_END = "Les donnees quantitatives"
+
+#: Carnets laisses hors du perimetre de CE scanner : la tranche `.ipynb` est
+#: tenue par po-2025:CoursIA (#17881, convention reprise par le contrat #17712)
+#: et le fil #17636 porte un claim actif de cette lane (29/11, ID 7263776821).
+#: Une occurrence de prose y est du meme geste, mais l'editer croiserait une
+#: tranche tenue par un autre siege : lever ce filtre est une decision de
+#: perimetre (arbitrage ai-01), pas un defaut de scanner.
+PROSE_COUNT_SKIP_SUFFIXES = (".ipynb",)
+
+
+def parse_prose_counts(text):
+    """{path: [resume]} depuis la sortie `--all` de l'organe prose-counts.
+
+    UNE entree par FICHIER (le plan compte `len(findings)`) : le resume porte
+    le nombre de compteurs du fichier — lu sur `<n>`, jamais sur le nombre de
+    lignes — et son premier apercu. Compter les occurrences comme findings
+    ferait dependre `floor` du nombre de compteurs par fichier (mesure 03/12 :
+    1 a 42 par fichier) — le plancher du contrat doit dire "autant de FICHIERS
+    dans une PR", pas "autant d'occurrences".
+    """
+    counts, apercu = {}, {}
+    for line in (text or "").splitlines():
+        if line.startswith(PROSE_COUNT_END):
+            break
+        m = PROSE_COUNT_LINE.match(line.rstrip("\r"))
+        if not m:
+            continue
+        path = m.group(1).replace("\\", "/")
+        counts[path] = counts.get(path, 0) + int(m.group(2))
+        apercu.setdefault(path, m.group(3).strip())
+    return {p: ["%d compteur(s): %s" % (counts[p], apercu[p])] for p in counts}
+
+
+def scan_prose_counts(wt):
+    """{path: [resume]} pour le contrat #17636 (compteurs quantitatifs en prose).
+
+    L'organe `check_prose_quantitative_claims.py` est la source de verite de la
+    famille : son critere de sortie EST sa mesure (arbitrage ai-01 14/11,
+    ID 6883579313) — pas le grep du body, qui ne peut pas tomber a zero tel
+    qu'il est ecrit (ruling 23/11, ID 7095384323). Il n'examine QUE la prose
+    markdown (une cellule code qui compte et affiche est la bonne facon de
+    porter un chiffre) : les findings sont donc markdown-only par construction,
+    et le geste n'impose aucune re-execution de carnet.
+
+    STOCK MESURE (main 120aaf5d7a, 03/12) : 535 compteurs / 208 fichiers, dont
+    123 carnets `.ipynb` (tranche tenue par po-2025:CoursIA) et 85 `.md` — le
+    plan des `.md` donne 14 grains (floor 4 / max_files 8), tous les 85
+    fichiers couverts. Un stock de 2 212 / 606 circule sur une base plus
+    ancienne (mesure 23/11) : ne pas le citer comme etat courant.
+    """
+    script = os.path.join(wt, "scripts", "notebook_tools",
+                          "check_prose_quantitative_claims.py")
+    if not os.path.isfile(script):
+        raise SystemExit("detecteur absent: %s" % script)
+    text = sh([sys.executable, script, "--all", "--class", "artifact",
+               "--root", "MyIA.AI.Notebooks"], cwd=wt)
+    found = parse_prose_counts(text)
+    skipped = sum(1 for p in found if p.endswith(PROSE_COUNT_SKIP_SUFFIXES))
+    if skipped:
+        print("#17636: %d fichier(s) .ipynb laisses a la tranche carnets "
+              "(po-2025:CoursIA, #17881)" % skipped)
+    return {p: f for p, f in found.items()
+            if not p.endswith(PROSE_COUNT_SKIP_SUFFIXES)}
+
+
 # Un contrat = un detecteur, son payload de mission et son axe de regroupement
 # (index du segment de chemin qui definit le domaine/famille d'une fournee).
 # 15719 : md-table, domaine = parts[1] (GenAI, QuantConnect...) ;
@@ -562,6 +691,14 @@ CONTRACTS = {
             # re-mesurer la densite 11 jours apres la reouverture — retire.
             # Le payload porte les regles du redressement #17040 (une lecture
             # consolidee par sortie ; seuil 1200 = repere, pas cible).
+            # `cell_inserts` : la mission AJOUTE une cellule markdown par sortie
+            # lue. Un carnet epingle par une spec rust_conformance ne peut recevoir
+            # que des editions en place (un insert decale les indices epingles).
+            # Mesure 03/12 : g42/g44 Metajeux-05 (31 -> 41 cellules) et g30
+            # Complexity-03f (24 -> 26) ont chacun consomme un run Vibe pour zero
+            # PR possible — le relais refuse (`pinned_spec`). Soustraits par
+            # `subtract_underivable`.
+            "cell_inserts": True,
             "branch_prefix": "wt/vibe-"},
     # Non gele : premier contrat du ruling user (b) 26/09 — automatiser la
     # source pour que Mistral ne s'arrete plus faute de travail. GO ai-01
@@ -589,6 +726,27 @@ CONTRACTS = {
             "concluded_families": {"qc", "tests", "notebook_tools",
                                    "notebooks-support"},
             "branch_prefix": "wt/mistral-tellc-"},
+    # 17636 : compteurs quantitatifs en prose. L'UNITE est le FICHIER — le
+    # scanner rend UNE entree par fichier (le resume porte le nombre de
+    # compteurs et le premier apercu) : `floor` et `max_files` s'entendent
+    # donc en FICHIERS, pas en occurrences (compter les occurrences ferait
+    # dependre le plancher du nombre de compteurs par fichier : 1 a 42 sur la
+    # mesure 03/12). `group` = parts[1] = le domaine (MyIA.AI.Notebooks/<Domaine>).
+    # La tranche `.ipynb` est laissee a po-2025:CoursIA (#17881) : le scanner
+    # la filtre ; le payload porte deja les regles d'edition markdown des
+    # carnets — lever le filtre ne demande aucun changement de payload.
+    #
+    # Arrive GELE le 03/12 (#5101) : garde de claim BLOCKED sur un marqueur
+    # « unowned » + perimetre non arbitre. DEGELE le meme jour, par decision,
+    # dans une PR dediee — les deux verrous sont leves : (1) marqueur ferme
+    # (ID 7389506998) puis claim `.md` de cette lane pose (ID 7389507556) :
+    # `check_issue_claim.py 17636 --repo jsboige/CoursIA` -> CLEAR, exit 0 ;
+    # (2) perimetre arbitre par ai-01:CoursIA (ID 7388351744) : tranche `.md`
+    # a cette lane, carnets `.ipynb` a po-2025:CoursIA. Seul le drapeau
+    # `frozen` change : sizing, payload et axe sont ceux relus dans #5101.
+    17636: {"scan": scan_prose_counts, "payload": PAYLOAD_PROSE, "group": 1,
+            "floor": 4, "max_files": 8,
+            "branch_prefix": "wt/mistral-prose-"},
 }
 
 
@@ -600,8 +758,11 @@ def default_issues():
     (vibe-feeder.ps1, Invoke-QueueRefresh) des qu'elle est vide — mesure
     25-26/09 : file reconstruite a 121 grains dont 120 de #13410, dispatches
     g4-g7 en une nuit). La campagne a rouvert cote source le 07/10
-    (frozen_campaigns.py) mais le drapeau n'a pas suivi ; retire le 19/10 —
-    aucun contrat n'est gele aujourd'hui.
+    (frozen_campaigns.py) mais le drapeau n'a pas suivi ; retire le 19/10.
+    03/12 : #17636 (prose-counts) arrive gele (garde de claim BLOCKED,
+    perimetre non arbitre) et est degele le meme jour, PR dediee, une fois
+    le marqueur repare, le claim pose (mesure exit 0) et le perimetre
+    arbitre — historique des deux verrous sur l'entree CONTRACTS[17636].
     """
     return sorted(i for i, c in CONTRACTS.items() if not c.get("frozen"))
 
@@ -684,6 +845,57 @@ def _open_prs_rest(slug, pats):
 
 CLAIM_TOKEN = re.compile(r"^[\w ./\\-]+\.(?:ipynb|md)$")
 
+#: Age (jours) au-dela duquel un commentaire [CLAIMED ...] paths: sans PR ne
+#: retient plus ses chemins.
+#:
+#: Mesure po-2025 du 04/12 12:19Z (156 commentaires de claim, 398 chemins
+#: distincts) : un chemin est tenu si AU MOINS un de ses claims est dans la
+#: fenetre — l'age qui decide est donc celui du claim le plus RECENT. Par cet
+#: age : <= 1 j : 14 chemins | 1-7 j : 0 | 7-14 j : 10 | > 14 j : 374.
+#: La bande 1-7 j est vide, la bande 7-14 j ne l'est PAS : la fenetre de 7 j
+#: libere 384 chemins = 374 (> 14 j) + 10 (7-14 j), et non les seuls vieux.
+#: C'est voulu : ADR 017 expire un claim d'issue a 24 h, la fenetre de 7 j
+#: est deliberement lenient, et un claim de 7 a 14 j sans PR releve de la meme
+#: classe que les plus vieux (personne ne tient la PR qui l'a emis).
+CLAIM_MAX_AGE_DAYS = 7
+
+
+def _parse_stamp(value):
+    """Datetime aware (UTC assume si la date est naive), ou None si la date est
+    absente ou illisible."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        stamp = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
+def claim_expired(created_at, now=None, max_age_days=CLAIM_MAX_AGE_DAYS, updated_at=None):
+    """True quand un commentaire [CLAIMED...] n'est plus dans la fenetre.
+
+    Fail-closed : date de creation absente ou illisible, fenetre <= 0 => le
+    claim est honore (un claim inconnu n'est jamais traite comme absent).
+
+    `updated_at` : un claim RENEWLE par edition garde son `created_at` et
+    perdrait ses chemins au septieme jour malgre le rafraichissement. On
+    prend donc le plus frais des deux horodatages — ce qui ne peut que
+    RAFRESHIR un claim, jamais l'accelerer. Mesure po-2025 du 04/12 12:19Z :
+    0 commentaire de claim reedite dans l'etat courant (l'effet est donc nul
+    aujourd'hui) ; la classe est fermee pour l'avenir.
+    """
+    if not max_age_days or max_age_days <= 0:
+        return False
+    stamp = _parse_stamp(created_at)
+    if stamp is None:
+        return False
+    updated = _parse_stamp(updated_at)
+    if updated is not None and updated > stamp:
+        stamp = updated
+    now = time.time() if now is None else now
+    return now - stamp.timestamp() > max_age_days * 86400
+
 
 def claimed_paths(bodies):
     """Paths cites par des commentaires [CLAIMED...] sans PR encore ouverte.
@@ -705,7 +917,7 @@ def claimed_paths(bodies):
     return out
 
 
-def issue_claims(slug, issues):
+def issue_claims(slug, issues, now=None, max_age_days=CLAIM_MAX_AGE_DAYS, expired=None):
     """Commentaires [CLAIMED...] par issue — REST pagine (lot 7b, #4150).
 
     Remplace `gh issue view N --json comments` (GraphQL) : l'endpoint de
@@ -713,8 +925,17 @@ def issue_claims(slug, issues):
     longues files — per_page=100 + boucle rendent tout, structurellement.
     Une reponse illisible ou incomplete interdit la deconfliction : un claim
     inconnu ne doit jamais etre traite comme absent.
+
+    Fenetre d'age (04/12) : un claim plus vieux que max_age_days ne retient
+    plus ses chemins — il ne reste qu'un claim sans PR, et l'ensemble ne
+    connaissait aucune peremption. Un chemin tenu aussi par un claim dans la
+    fenetre reste retenu. Quand un ensemble est passe en `expired`, il recoit
+    les chemins liberes. Une fenetre <= 0 honore tous les claims (avant).
+
+    `updated_at` est lu pour un claim RENOUVE par edition : le chemin survit
+    alors que `created_at` reste vieux.
     """
-    paths = set()
+    paths, released = set(), set()
     for issue in issues:
         page = 1
         while True:
@@ -729,10 +950,19 @@ def issue_claims(slug, issues):
                     for c in comments):
                 raise ValueError("Invalid claims for issue %s page %s" % (issue, page))
             for c in comments:
-                paths |= claimed_paths([c.get("body") or ""])
+                found = claimed_paths([c.get("body") or ""])
+                if not found:
+                    continue
+                if claim_expired(c.get("created_at"), now, max_age_days,
+                                 updated_at=c.get("updated_at")):
+                    released |= found
+                else:
+                    paths |= found
             if len(comments) < 100:
                 break
             page += 1
+    if expired is not None:
+        expired |= released - paths
     return paths
 
 
@@ -894,7 +1124,7 @@ def plan(free, group_idx=1, pour_idx=1, floor=None, max_files=None, group_fn=Non
     return [(b[0], b[1]) for b in bins]
 
 
-def keepable(queue, base, delivered_branches):
+def keepable(queue, base, delivered_branches, held=None):
     """In-flight grains survive; delivered ones leave the queue.
 
     `delivered_branches` carries BOTH states on purpose: a branch with an open
@@ -907,21 +1137,58 @@ def keepable(queue, base, delivered_branches):
     reused by several merged PRs with diverged tips, which is what happens
     when a deterministic grain ID comes back after a queue drain (#3755
     review; reliquat of #3643). A delivered branch is therefore dropped only when its worktree is
-    ABSENT or provably EMPTY (no commits beyond base, nothing dirty); a
+    ABSENT or provably EMPTY (no commits beyond base — or beyond `origin/main`
+    when the recorded base is no longer reachable; nothing dirty); a
     delivered name carrying an ahead/dirty worktree is an in-flight
     generation that merely reuses the name, and the grain stays.
+
+    `held` (path -> PR number, from open_prs) adds a third state, measured
+    03/12: an in-flight grain whose EVERY target is held by an open PR can
+    never be relayed, because the relay delivers from its own worktree and
+    those files are refused there (`open_pr_files`). Staying in the queue, it
+    is re-dispatched tick after tick for zero possible PR: 7 of the 20 queued
+    grains were in exactly that state (24 held targets, 9 pinned, 4 twin), and
+    at PT1H15M that is ~3,3 EUR of Vibe spent on nothing. Dropped here; nothing
+    is deleted -- the worktree stays on disk, and its files only re-enter
+    `free` once the holding PR leaves.
     """
+    held = held or {}
     keep, dropped = [], []
     for g in queue.get("grains") or []:
         wt = g.get("worktree") or ""
         branch = g.get("branch") or ""
         in_flight = False
         if os.path.isdir(wt):
-            ahead = sh(["git", "-C", wt, "rev-list", "--count", "%s..HEAD" % base]).strip()
-            if not ahead.isdigit():
-                raise ValueError("Cannot determine worktree state: %s" % wt)
+            # The recorded base can vanish from the shared repo when origin/main
+            # is rewritten: four in-flight grains carried a base no longer
+            # reachable (measured 03/12), and one unresolvable revision aborted
+            # the whole reseed with "Invalid revision range". The question here
+            # is only "does this tree carry work beyond the mainline", so fall
+            # back to origin/main, and when even that is unreadable keep the
+            # grain: an instrument that cannot see must not drop work.
+            ahead = ""
+            for ref in (base, "origin/main"):
+                if not ref:
+                    continue
+                out = sh(["git", "-C", wt, "rev-list", "--count", "%s..HEAD" % ref],
+                         check=False).strip()
+                if out.isdigit():
+                    ahead = out
+                    break
+            if not ahead:
+                print("WARN: etat du worktree illisible (%s) — grain %s conserve" % (wt, g.get("id")))
+                keep.append(g)
+                continue
             dirty = sh(["git", "-C", wt, "status", "--porcelain"]).strip()
             in_flight = int(ahead) > 0 or bool(dirty)
+        targets = payload_paths(g)
+        if targets and targets <= set(held):
+            print("WARN: grain %s — ses %d cibles sont toutes tenues par une PR ouverte, retire (aucune PR possible, relais inclus): %s"
+                  % (g.get("id"), len(targets),
+                     ", ".join("#%s %s" % (held[t], t.rsplit("/", 1)[-1])
+                               for t in sorted(targets))[:200]))
+            dropped.append(g.get("id"))
+            continue
         if branch in delivered_branches:
             if in_flight:
                 print("WARN: branche livree %s reutilisee par un worktree en vol — grain %s conserve (generation en cours)"
@@ -1124,6 +1391,52 @@ def subtract_concluded_families(free, contract):
     return {p: f for p, f in free.items() if family_fn(p) not in concluded}
 
 
+RUST_CONFORMANCE_DIR = os.path.join("scripts", "notebook_tools", "rust_conformance.d")
+# Cle de TETE `python|csharp|rust: <chemin>` (jumeau du triplet). Les cles IMBRIQUEES
+# `sides.<lang>:` portent une cellule sur la ligne suivante : espaces horizontales
+# seulement, jamais \s (qui franchirait la fin de ligne).
+PINNED_LINE = re.compile(r"^[ \t]*(?:python|csharp|rust):[ \t]*"
+                         r"(MyIA\.AI\.Notebooks/\S+\.ipynb)[ \t]*\r?$", re.M)
+
+
+def pinned_notebooks(scan_wt):
+    """Carnets epingles indice par cellule par une spec `rust_conformance.d`.
+
+    Meme lecteur que le relais (`.tmp/relay_vibe_grain.py`, `pinned_spec`) : chaque
+    YAML de `scripts/notebook_tools/rust_conformance.d` nomme ses jumeaux Python,
+    C# et Rust. Fail-closed : un registre absent ou illisible leve — autrement le
+    filtre se retirerait en silence et les carnets epingles repartiraient en grain.
+    """
+    root = os.path.join(scan_wt, RUST_CONFORMANCE_DIR)
+    if not os.path.isdir(root):
+        raise ValueError("rust_conformance registry unreadable under %s" % scan_wt)
+    pinned = set()
+    for name in sorted(os.listdir(root)):
+        if not name.endswith(".yaml"):
+            continue
+        with open(os.path.join(root, name), encoding="utf-8") as fh:
+            pinned.update(PINNED_LINE.findall(fh.read()))
+    if not pinned:
+        raise ValueError("rust_conformance registry empty under %s" % scan_wt)
+    return pinned
+
+
+def subtract_underivable(free, contract, pinned):
+    """Retire de `free` les cibles qu'AUCUN grain du contrat ne peut livrer.
+
+    - `*_en.ipynb` : traductions DERIVEES (garde CoursIA #10332). Une edition
+      protonique est refusee par la CI puis ecrasee a la derivation suivante
+      (#29414 fermee pour cette raison) — pour TOUS les contrats.
+    - carnet de `pinned`, seulement pour un contrat `cell_inserts` : la spec
+      rust_conformance epingle des indices de cellule, un insert les decale et
+      rougit main apres fusion. Les contrats d'edition en place (tables,
+      hierarchie, citations) ne changent pas le nombre de cellules.
+    """
+    inserts = contract.get("cell_inserts")
+    return {p: f for p, f in free.items()
+            if not p.endswith("_en.ipynb") and not (inserts and p in pinned)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default="D:/dev/CoursIA", help="clone CoursIA (jamais le cwd de session)")
@@ -1147,8 +1460,12 @@ def main():
                     help="accepte le residu sous plancher comme grain voie legere "
                          "(levier de lane sur la metrique du mandat vibe-burn ; "
                          "le feeder appelle SANS ce flag)")
+    ap.add_argument("--claim-max-age-days", type=float, default=CLAIM_MAX_AGE_DAYS,
+                    help="un commentaire [CLAIMED ...] paths: sans PR plus vieux que N jours "
+                         "ne retient plus ses chemins ; 0 = honorer tous les claims (avant)")
     ap.add_argument("--print-conflicts", action="store_true",
-                    help="imprime le conflict set (JSON: held/claims/branches) et "
+                    help="imprime le conflict set (JSON: held/claims/released/"
+                         "released_and_free/branches) et "
                          "sort AVANT le scan, sans ecrire la file -- pour un semis "
                          "voie legere hors CONTRATS : le semis 16/10 listait les "
                          "PRs tenues a la main et a duplique #21032 ; tout semis "
@@ -1172,10 +1489,18 @@ def main():
         # sans KeyError, sans scan-wt, sans ecriture de file.
         issues = sorted(set(issues) | set(default_issues()))
         held, open_branches = open_prs(args.slug, issues)
-        claims = issue_claims(args.slug, issues)
+        released = set()
+        claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days,
+                              expired=released)
+        # R2 : le chemin de diagnostic applique la fenetre — il doit donc dire
+        # ce qu'elle jette. `released` = chemins dont le claim n'est plus
+        # honore ; `released_and_free` = ceux qu'aucune PR ouverte ne tient
+        # encore (R3 : ne pas promettre "planifiable" ce qui reste tenu).
         print(json.dumps({
             "held": held,
             "claims": sorted(claims),
+            "released": sorted(released),
+            "released_and_free": sorted(released - set(held)),
             "branches": sorted(b for b in open_branches if b),
         }, ensure_ascii=False))
         return
@@ -1201,17 +1526,28 @@ def main():
 
     scan_wt = ensure_scan_wt(args.repo, base, args.scan_wt)
     held, open_branches = open_prs(args.slug, issues)
-    claims = issue_claims(args.slug, issues)
+    released = set()
+    claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days,
+                          expired=released)
     print("deconfliction: %d tenus par une PR ouverte (%s) | %d claims sans PR"
           % (len(held), ", ".join("#%d" % i for i in issues), len(claims)))
+    if released:
+        # R3 : un claim expire ne libere pas un chemin qu'une PR ouverte tient
+        # encore — dire les deux nombres, ne promettre que le second.
+        free = released - set(held)
+        print("claims sans PR de plus de %g j, non honorés : %d chemin(s)"
+              % (args.claim_max_age_days, len(released)))
+        print("dont aucune PR ouverte ne les tient (de nouveau planifiables) : %d chemin(s)"
+              % len(free))
 
     queue_branches = {g.get("branch") for g in (old.get("grains") or []) if g.get("branch")}
     delivered = open_branches | merged_branches(args.slug, queue_branches)
     print("branches livrees (ouvertes + merged au lookup exact par branche): %d" % len(delivered))
-    keep, dropped = keepable(old, base, delivered)
+    keep, dropped = keepable(old, base, delivered, held)
     keep = [g for g in keep if not recovery_conflicts(g, manifest)] if manifest["grains"] else keep
     if dropped:
-        print("livres -> retires de la file: %s" % ", ".join(dropped))
+        print("retires de la file (livres, ou cibles toutes tenues par une PR ouverte): %s"
+              % ", ".join(dropped))
     kept_paths = set()
     for g in keep:
         kept_paths |= payload_paths(g)
@@ -1227,12 +1563,25 @@ def main():
     reserved_branches = {g["branch"] for g in manifest["grains"]}
     reserved_worktrees = {g["worktree"] for g in manifest["grains"]}
     total, n_planned = 0, 0
+    pinned = set()
+    if any(CONTRACTS[i].get("cell_inserts") for i in issues):
+        pinned = pinned_notebooks(scan_wt)
+        print("carnets epingles rust_conformance (hors contrat densite) : %d" % len(pinned))
     for issue in issues:
         contract = CONTRACTS[issue]
         found = contract["scan"](scan_wt)
         free = {p: f for p, f in found.items()
                 if p not in held and p not in kept_paths and p not in claims}
         free = exclude_recovery_targets(free, manifest)
+        # Cibles non livrables (traductions _en derivees, carnets epingles pour
+        # un contrat qui insere des cellules) : soustraites AVANT le plan. Un
+        # grain forme dessus consomme un run Vibe sans PR possible (03/12).
+        n_before = len(free)
+        free = subtract_underivable(free, contract, pinned)
+        if n_before != len(free):
+            print("#%d: cibles non livrables soustraites: %d fichier(s) — "
+                  "traductions _en derivees / carnets epingles rust_conformance"
+                  % (issue, n_before - len(free)))
         # Familles CONCLUES (end-of-life, 08/10) : soustraites APRES la
         # deconfliction, pour que le compte imprime distingue « plus rien de
         # libre » de « libre mais famille close ». Le filtre ne touche que les

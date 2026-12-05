@@ -6,9 +6,11 @@ Read-only on every input. Prints counters only. `corpus` writes real dashboard
 text and therefore refuses any output path that is not scratch (`.tmp/` or the
 OS temp dir): the corpus never enters git.
 
-  measure.py corpus  --arch DIR --since YYYY-MM-DD --out .tmp/corpus.json
+  measure.py corpus  --arch DIR --since YYYY-MM-DD [--until YYYY-MM-DDTHH-MM-SS]
+                      [--exclude-id key@ts] --out .tmp/corpus.json
   measure.py journal --journal-dir DIR [--days 20261126 20261127 ...]
   measure.py parity  --corpus .tmp/corpus.json --ratios 1.05,1.5
+                      [--protect "États transverses"]
                       [--dashboard-ts PATH] [--tsx-cli PATH] [--node PATH]
   measure.py run     --corpus .tmp/corpus.json --ratios 1.05,1.5
                       [--protect "États transverses"] [--out .tmp/results.json]
@@ -76,12 +78,16 @@ def ensure_scratch(path):
     return p
 
 
-def published_summaries(arch, since):
+def published_summaries(arch, since, until=None):
     seen = {}
     n_files = 0
     for fn in sorted(os.listdir(arch)):
         m = FILE_RE.match(fn)
         if not fn.endswith(".md") or not m or m.group(2) < since:
+            continue
+        # #4434 G9: replay the G8b corpus window identically (an archive keeps
+        # growing; `--until` stops at the pass time the G8b corpus was cut at).
+        if until and f"{m.group(2)}T{m.group(3)}-{m.group(4)}-{m.group(5)}" > until:
             continue
         n_files += 1
         text = Path(arch, fn).read_text(encoding="utf-8", errors="replace")
@@ -139,7 +145,7 @@ def spearman(xs, ys):
 
 
 def cmd_corpus(args):
-    n_files, seen = published_summaries(args.arch, args.since)
+    n_files, seen = published_summaries(args.arch, args.since, args.until)
     stats = {
         "archive_files": n_files, "unique_summaries": len(seen),
         "truncated": 0, "marker_n": [], "h3_count": Counter(), "h2_names": Counter(),
@@ -181,6 +187,11 @@ def cmd_corpus(args):
                 why = "marker_unparsed"
             if why:
                 stats["complete_rejected"][why] += 1
+            elif f"{key}@{ts}" in set(args.exclude_id or []):
+                # #4434 G9: the G8b corpus of 56 is the ≤ 29/11 15:00 window minus
+                # one summary DriveFS had not synced at the G8b snapshot — identified
+                # by the published totals (1 579 / 621 / 401 / 219), matched exactly.
+                stats["complete_rejected"]["excluded_id"] += 1
             else:
                 complete.append({"id": f"{key}@{ts}", "key": key, "ts": ts,
                                  "bytes": floor.byte_len(clean), "text": clean})
@@ -260,6 +271,11 @@ def parse_ratios(s):
     return [float(x) for x in s.split(",") if x.strip()]
 
 
+def parse_protect(s):
+    """`--protect`: ';'-separated section names, normalized for arm B."""
+    return {floor.norm_name(p) for p in (s or "").split(";") if p.strip()}
+
+
 def run_bridge(requests, scratch_dir, args):
     req = Path(scratch_dir, "requests.json")
     res = Path(scratch_dir, "responses.json")
@@ -283,6 +299,10 @@ def run_bridge(requests, scratch_dir, args):
 def cmd_parity(args):
     corpus = json.loads(Path(args.corpus).read_text(encoding="utf-8"))
     ratios = parse_ratios(args.ratios)
+    # #4434 G9: the production floor now protects « États transverses » by
+    # default — `--protect` names the sections the port must guard so the parity
+    # compares the base arm (no flag) or the G9 arm (flag) to its own TS witness.
+    protect = parse_protect(args.protect)
     requests, caps = [], {}
     for c in corpus["complete"]:
         for r in ratios:
@@ -295,14 +315,14 @@ def cmd_parity(args):
     for resp in data["responses"]:
         c_id, r = resp["id"].rsplit("|", 1)
         text = next(c["text"] for c in corpus["complete"] if c["id"] == c_id)
-        mine = floor.truncate_with_omission_marker(text, caps[resp["id"]])
+        mine = floor.truncate_with_omission_marker(text, caps[resp["id"]], protect)
         if "out" in resp and resp["out"] == mine:
             equal += 1
         else:
             unequal.append({"id": resp["id"], "cap": caps[resp["id"]],
                             "ts_bytes": floor.byte_len(resp.get("out", "")), "port_bytes": floor.byte_len(mine)})
     out = {"source": data["source"], "node": data["node"], "ratios": ratios,
-           "requests": len(requests), "equal": equal, "unequal": unequal}
+           "protect": sorted(protect), "requests": len(requests), "equal": equal, "unequal": unequal}
     if args.out:
         ensure_scratch(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(json.dumps(out, ensure_ascii=False, indent=1))
@@ -387,7 +407,7 @@ def summarize(rows, sec):
 
 def cmd_run(args):
     corpus = json.loads(Path(args.corpus).read_text(encoding="utf-8"))
-    protect = {floor.norm_name(p) for p in args.protect.split(";") if p.strip()}
+    protect = parse_protect(args.protect)
     sec = "etats transverses"
     results = {"ratios": parse_ratios(args.ratios), "protect": sorted(protect), "n_complete": len(corpus["complete"]), "per_ratio": {}}
     print(f"{'r':>5} {'n':>3} | {'A:ÉT content med/sum':>21} {'share':>6} {'ÉT pooled':>9} {'emptied':>7} "
@@ -429,7 +449,11 @@ def main(argv=None):
     p = sub.add_parser("corpus")
     p.add_argument("--arch", required=True)
     p.add_argument("--since", default="2026-11-26")
+    p.add_argument("--until", default=None,
+                   help="inclusive upper bound on the archive stamp, YYYY-MM-DDTHH-MM-SS")
     p.add_argument("--min-bytes", type=int, default=1024)
+    p.add_argument("--exclude-id", action="append",
+                   help="complete summary to leave out (<key>@<ts>); repeatable")
     p.add_argument("--out", required=True)
     p.set_defaults(fn=cmd_corpus)
     p = sub.add_parser("journal")
@@ -442,6 +466,7 @@ def main(argv=None):
         p.add_argument("--ratios", required=True)
         p.add_argument("--out")
         if name == "parity":
+            p.add_argument("--protect", default="")
             p.add_argument("--dashboard-ts")
             p.add_argument("--tsx-cli")
             p.add_argument("--node")

@@ -55,6 +55,15 @@ on:
       # ack-anchored window); the guarded script must re-trigger the unit-pester
       # job on a main push (same rule as every entry above).
       - 'scripts/diagnostic/check-unclean-boot.ps1'
+      # #2766 pt 7 volet 2: measure-rsm-health.Tests.ps1 (unit suite) now guards
+      # the served-build freshness verdict; the guarded instrument itself must
+      # re-trigger the unit-pester job on a main push (same rule as the entries
+      # above -- a diagnostic edit landing on main otherwise re-runs nothing).
+      - 'scripts/diagnostic/measure-rsm-health.ps1'
+      # #5084: backup-claude-transcripts.Tests.ps1 (unit suite) guards the purge
+      # arming of the transcript archiver -- the archiver itself must re-trigger
+      # the unit-pester job on a main push (same rule as the entries above).
+      - 'scripts/backup/backup-claude-transcripts.ps1'
       # #4451: the Phase D freeze measure's suite (marshall job below) drives the
       # REAL instrument as a powershell.exe 5.1 child on a throwaway fixture; the
       # guarded script and its suite must re-trigger that job on main pushes.
@@ -71,6 +80,12 @@ on:
       - '.claude/commands/**'
       - '.claude/skills/**'
       - '.claude/configs/user-global-claude.md'
+      # #5089 G5: test_agent_frontmatter.py (scripts/testing/python/) guards the
+      # agent definitions -- valid YAML frontmatter, explicit non-premium model,
+      # no project agent masking the global sol/terra/luna. A main push changing
+      # one of them has to re-run it.
+      - '.claude/agents/**'
+      - '.claude/configs/agents/**'
       # #622 follow-up: test_issue_picker_selector_parity.py (scripts/testing/python/)
       # guards the picker selectors these workflows carry; .roo/ had no glob here.
       - '.roo/scheduler-workflow-*.md'
@@ -99,7 +114,7 @@ on:
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
-      # thirteen Pester suites — most execute the REAL scripts as powershell.exe
+      # twenty-four Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
       # Count re-derived from the job's own steps (#3321): it said "seven" for
@@ -118,6 +133,16 @@ on:
       - 'scripts/maintenance/purge-msal-cache.py'
       - 'scripts/maintenance/install-msal-purge-watch.ps1'
       - 'scripts/maintenance/purge-msal.Tests.ps1'
+      # #5085: the orphan-kernel sweep STOPS processes by PID (allowlisted kernel
+      # images only), so the suite that pins its owner-based verdict -- the case
+      # a parent-based rule gets wrong -- and its fail-closed refusals must
+      # re-run on every touch of the sweep or of its installer.
+      - 'scripts/maintenance/cleanup-orphan-kernels.ps1'
+      - 'scripts/maintenance/install-orphan-kernel-cleanup-schtask.ps1'
+      - 'scripts/maintenance/cleanup-orphan-kernels.Tests.ps1'
+      # The installer builds its no-console launcher from this lib (anti-flash
+      # campaign 03/12): a change to the helper must re-run the suite that pins it.
+      - 'scripts/scheduling/harden-hidden-tasks.lib.ps1'
       - 'scripts/maintenance/classify-claude-sessions.py'
       - 'scripts/gdrive/purge-shared-state-artifacts.ps1'
       - 'scripts/gdrive/purge-shared-state-artifacts.Tests.ps1'
@@ -781,10 +806,13 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-bash-composite.test.js
 
-      # #4934: the guard-agent-isolation suite (14 assertions: the measured
+      # #4934: the guard-agent-isolation suite (35 assertions: the measured
       # form -- Agent + isolation worktree under a lowercase drive -- denies,
-      # the uppercase positive control, no-isolation and remote pass, fail-open,
-      # env rollback) is pure node spawnSync of the REAL hook, zero npm deps.
+      # isolation remote denies too (the client falls back to worktree), the
+      # uppercase positive control and no-isolation pass, fail-open, env
+      # rollback; #5089 G1c: the pinned agents sol/terra/luna are rewritten
+      # through updatedInput instead of denied) is pure node spawnSync of the
+      # REAL hook, zero npm deps.
       - name: Run guard-agent-isolation hook suite (#4934)
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
@@ -997,6 +1025,13 @@ jobs:
       - name: Run gdrivefs-watchdog-schtask-fail-loud suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/gdrivefs-watchdog-schtask-fail-loud.Tests.ps1 -CI
+      # #5085: the orphan-kernel sweep STOPS processes by PID, so its verdict
+      # (owner-based, not parent-based) must be pinned by a suite that runs on
+      # a Windows host: its children are powershell.exe 5.1, and the installer
+      # tests drive the real installer as a 5.1 child too.
+      - name: Run cleanup-orphan-kernels suite (#5085)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/maintenance/cleanup-orphan-kernels.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead

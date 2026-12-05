@@ -3,7 +3,7 @@
   "epic_or_issue": "no tracking issue (user request 2026-12-01, plan file is the locus)",
   "owner_machine": "myia-ai-01",
   "created_at": "2026-12-01T13:00:00Z",
-  "updated_at": "2026-12-02T09:40:00Z",
+  "updated_at": "2026-12-03T08:45:00Z",
   "completed_at": null,
   "config": {
     "resume": true,
@@ -18,13 +18,14 @@
     "ms": 8,
     "target_closed": 43,
     "checkpoint_2026_12_08": 22,
-    "closed_count": 11,
+    "closed_count": 17,
     "closed_outside_items": [
       "ms#526",
       "rx#3293",
       "rx#2307",
       "rx#622",
-      "rx#5051"
+      "rx#5051",
+      "rx#4880"
     ]
   },
   "items": {
@@ -69,14 +70,14 @@
       "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
     },
     "rx#4148": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] po-2026 confirme Zoo désactivé + compte stable d'outils sur son siège ; puis fermer. Vérifier dans le corps quelle case reste.",
       "path": "https://github.com/jsboige/roo-extensions/issues/4148",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-03T08:25:13Z",
+      "completed_at": "2026-12-03T08:25:13Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : myia-po-2026:roo-extensions"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : myia-po-2026:roo-extensions ; closed 2026-12-03T08:25:13Z, re-read CLOSED >= 5 min (recount 03/12)"
     },
     "rx#4523": {
       "status": "pending",
@@ -149,14 +150,14 @@
       "notes": " ; lane suggérée : ai-01 coord"
     },
     "rx#4736": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] Web1 : trancher la réserve #4938 (block-placeholder.js) + ligne d'attestation de l'écrivain (pas de recréation). Coord ferme ensuite.",
       "path": "https://github.com/jsboige/roo-extensions/issues/4736",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-02T17:30:36Z",
+      "completed_at": "2026-12-02T17:30:36Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : myia-web1:roo-extensions"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : myia-web1:roo-extensions ; closed 2026-12-02T17:30:36Z, re-read CLOSED >= 5 min (recount 03/12)"
     },
     "rx#4815": {
       "status": "pending",
@@ -199,14 +200,14 @@
       "notes": " ; lane suggérée : ai-01 coord"
     },
     "rx#4872": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] Correctif ms#2027 déployé 30/11 13:01Z ; fenêtre 24 h (tronqué 1 sur 2). Re-mesurer après 01/12 13:00Z ; fermer ou rouvrir un grain.",
       "path": "https://github.com/jsboige/roo-extensions/issues/4872",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-03T00:24:40Z",
+      "completed_at": "2026-12-03T00:24:40Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01:vllm"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01:vllm ; closed 2026-12-03T00:24:40Z, re-read CLOSED >= 5 min (recount 03/12)"
     },
     "rx#4884": {
       "status": "pending",
@@ -289,14 +290,14 @@
       "notes": " ; lane suggérée : myia-po-2024:roo-extensions"
     },
     "rx#5000": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] PR ms#2030 (OPEN au 30/11, état NON re-vérifié) : revue par une autre lane, fusion, bump du pointeur, fermer.",
       "path": "https://github.com/jsboige/roo-extensions/issues/5000",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-02T16:27:25Z",
+      "completed_at": "2026-12-02T16:27:25Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord + reviewer"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord + reviewer ; closed 2026-12-02T16:27:25Z, re-read CLOSED >= 5 min (recount 03/12)"
     },
     "rx#4781": {
       "status": "pending",
@@ -359,14 +360,14 @@
       "notes": " ; lane suggérée : ai-01 coord ; closed by coordinator with Evidence (ms#2008 merged 2026-11-29); re-read CLOSED"
     },
     "ms#1957": {
-      "status": "pending",
+      "status": "completed",
       "title": "[B] Point 1 en PR ms#2044 (OPEN) : revue, fusion, bump du pointeur ; relire les points restants dans le corps.",
       "path": "https://github.com/jsboige/jsboige-mcp-servers/issues/1957",
-      "started_at": null,
-      "completed_at": null,
+      "started_at": "2026-12-02T17:28:59Z",
+      "completed_at": "2026-12-02T17:28:59Z",
       "metric_before": null,
-      "metric_after": null,
-      "notes": " ; lane suggérée : ai-01 coord + reviewer"
+      "metric_after": "CLOSED",
+      "notes": " ; lane suggérée : ai-01 coord + reviewer ; closed 2026-12-02T17:28:59Z, re-read CLOSED >= 5 min (recount 03/12)"
     },
     "rx#5019": {
       "status": "completed",
@@ -501,9 +502,9 @@
   },
   "statistics": {
     "total": 47,
-    "completed": 6,
+    "completed": 11,
     "in_progress": 0,
-    "pending": 41,
+    "pending": 36,
     "failed": 0,
     "skipped": 0
   },
@@ -528,6 +529,13 @@
       "action": "recount",
       "actor": "myia-ai-01:roo-extensions",
       "note": "cycle 09:2xZ (07:53Z cycle missed: ai-01 crash, boot 08:31Z) recount: 11/43 closed from the 86 base set (78 rx = 8 closed + 70 open; 8 ms = 3 closed + 5 open). New since 16:20Z: rx#5019, ms#1974, ms#201 (items) and rx#5051 (outside items, closed by rx#5064). All re-read CLOSED >= 5 min."
+    },
+    {
+      "timestamp": "2026-12-03T08:45:00Z",
+      "item_id": "*",
+      "action": "recount",
+      "actor": "myia-ai-01:roo-extensions",
+      "note": "cycle 07:53Z recount: 17/43 closed from the 86 base set (checkpoint 22 due 08/12). New since 02/12 09:40Z: ms#1957, rx#4148, rx#4736, rx#4872, rx#4880 (outside items), rx#5000. All re-read CLOSED >= 5 min."
     }
   ]
 }

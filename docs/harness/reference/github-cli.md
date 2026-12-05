@@ -159,7 +159,15 @@ La seule mesure qui tranche est celle de la **réponse faillie elle-même** : re
 
 Le reset affiché est celui d'UNE cellule : le reset de l'autre peut être ~18 min plus loin. « Attendre le reset affiché » ne suffit pas — re-sonder la commande réelle (avec `--include`) jusqu'à ce qu'elle passe.
 
-Coûts unitaires mesurés (appariement par même cellule) : sonde minimale `{rateLimit{remaining resetAt}}` = 1 pt ; `gh issue list --limit 100 --json` = 1 requête GraphQL ~1-3 pts ; `gh api` REST = 0 pt. Correctifs structurels (identités `gh` séparées par machine, cache local des listes) : décision user, voir #4150.
+Coûts unitaires mesurés (appariement par même cellule) : sonde minimale `{rateLimit{remaining resetAt}}` = 1 pt ; `gh issue list --limit 100 --json` = 1 requête GraphQL ~1-3 pts ; `gh api` REST = 0 pt.
+
+### RÈGLE 4 — un seau de quota par siège (décision user du 01/12/2026, #4150)
+
+Le quota est **par compte, pas par jeton** : un jeton supplémentaire du même compte partage son seau. Le correctif structurel retenu par le user est donc l'option (b) — un compte GitHub par machine, l'écriture restant sur `jsboige` (le compte partagé) tant que les comptes de siège n'existent pas. L'état de cette bascule est **mesuré** par un organe : `python scripts/diagnostic/check-gh-seat-identity.py --fleet` (compte du siège, droits d'écriture sur les deux dépôts, App par lane, identité active du siège local ; 21 appels REST, 0 point GraphQL). Description et limites : [`scripts/diagnostic/README.md`](../../scripts/diagnostic/README.md) § « Identité GitHub par siège ».
+
+Le cache local des listes (option c) n'a **pas** été retenu : il réduit l'appel, pas le nombre de sièges sous le même compte.
+
+Historique de la mesure : épuisements du 14/11, 19/11 et 26/11 sur le compte partagé ; bascule d'ai-01 sur son propre compte le 27/11 ; le seau REST `core` a lui aussi été vidé (19/11, 03/12) — changer de seau ne l'agrandit pas. Voir #4150 et le registre `RX181`.
 
 ## Labels GitHub Disponibles
 

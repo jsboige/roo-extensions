@@ -440,6 +440,23 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertEqual([cde.type_from_key(k) for k in keys],
                          ["global", "machine", "workspace"])
 
+    def test_conflict_copy_key_is_skipped_only_when_canonical_is_listed(self):
+        # Mesure 03/12 (web2) : un fichier de conflit DriveFS
+        # `machine-po-2025 (1)` dans le listing store faisait echouer son
+        # `read` (« introuvable ») et sortait les deux organes en echec. La
+        # cle canonique porte le contenu : la copie est ecartee...
+        listing = ('{"success": true, "dashboards": [{"key": "machine-po-2025"}, '
+                   '{"key": "machine-po-2025 (1)"}, {"key": "global"}]}')
+        self.assertEqual(cde.store_keys_from_listing(
+            {"content": [{"type": "text", "text": listing}]}),
+            ["machine-po-2025", "global"])
+        # ...mais SEULEMENT si la canonique est la. Une copie seule peut etre
+        # la seule matiere : la garder rend son echec visible (fail-closed).
+        lone = ('{"success": true, "dashboards": [{"key": "machine-po-2025 (1)"}]}')
+        self.assertEqual(cde.store_keys_from_listing(
+            {"content": [{"type": "text", "text": lone}]}),
+            ["machine-po-2025 (1)"])
+
     # --- Review Hermes 04/11 : bornes de la lecture store ----------------
 
     # Pieds de page REELS que l'hote RSM ajoute apres l'enveloppe (releve
@@ -1065,14 +1082,14 @@ environnement degrade : jupyter-papermill muet depuis le preflight
                              "--env-file", ""])
         return code, calls, err.getvalue()
 
-    def ring_main_with_seen(self, seen_file_text):
+    def ring_main_with_seen(self, seen_file_text, declaration="[DEGRADED] mcp muet"):
         """`main() --ring` avec, en PLUS du fichier d'escalade, le contenu
         `seen_file_text` (sonneries deja vues) dans un deuxieme fichier ;
         rend (code, appels transport, stderr)."""
         escalade = self.dashboard("ring-escalade.md",
-                                  """### [2026-11-03T00:00:00.000Z] a|ws
+                                  f"""### [2026-11-03T00:00:00.000Z] a|ws
 
-[DEGRADED] mcp muet
+{declaration}
 """)
         seen_file = self.dashboard("ring-seen.md", seen_file_text)
         calls = []
@@ -1180,6 +1197,68 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         code, calls, err = self.ring_main_with_seen("")
         self.assertEqual(code, 2)
         self.assertEqual([c["action"] for c in calls], ["append"])
+
+    HOST_DEFECT = ("[DEGRADED] Isolation sous-agent : deux creations de "
+                   "worktree refusees par le harnais au motif que Git "
+                   "resoudrait hors isolation")
+
+    def test_main_ring_is_muted_by_a_summary_read_in_mirror_format(self):
+        # #5041 : un lot sans panne reparable sonne une fois par tranche. Le
+        # resume deja lu arrive du miroir, `[msg: ...]` et `[tags: ...]` EN
+        # TETE du corps : il est reconnu a son en-tete, rien n'est poste.
+        seen = """### [2026-11-03T08:00:00.000Z] x|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] aucune panne reparable en retard ; 1 escalade(s) rangee(s) a part (1 defaut connu de l'hote : #3345 x1, 0 panne du lecteur).
+Liste complete, extrait par extrait : la sortie de l'organe (pas ce message).
+"""
+        code, calls, err = self.ring_main_with_seen(
+            seen, declaration=self.HOST_DEFECT)
+        self.assertEqual(code, 2)
+        self.assertEqual(calls, [], err)
+        self.assertIn("deja sonnee", err)
+
+    def test_main_ring_fires_after_a_legacy_mixed_ring_rang_the_set_aside_lane(self):
+        # Transition : une sonnerie d'AVANT #5041 nommait le range a part
+        # sous un en-tete de section. Ces lanes ne comptent pas comme sonnees
+        # -- une panne reparable qui survient ensuite sur l'une d'elles sonne.
+        seen = """### [2026-11-03T08:00:00.000Z] x|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement degrade non reparee(s) dans les delais, sur 1 lane(s) ; 1 autre(s) rangee(s) a part : defaut connu de l'hote, qu'aucune lane ne peut reparer.
+- c|ws — degrade depuis 2026-11-03T00:00:00Z, echeance 2026-11-03T08:00:00Z depassee : autre panne
+Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare repare) :
+- a|ws — degrade depuis 2026-11-02T22:00:00Z, echeance 2026-11-03T06:00:00Z depassee : [#3345] Isolation sous-agent
+"""
+        code, calls, err = self.ring_main_with_seen(seen)
+        self.assertEqual(code, 2)
+        self.assertEqual([c["action"] for c in calls], ["append"], err)
+        self.assertIn("postee sur le dashboard global", err)
+
+    def test_main_ring_posts_the_summary_when_a_set_aside_lane_was_rung_for_a_repair(self):
+        # Revue ai-01 du 02/12 sur #5069 : la lane a|ws a ete sonnee plus tot
+        # dans la tranche pour une panne reparable (depuis reparee) ; il lui
+        # reste un defaut connu de l'hote, et AUCUN resume n'a ete poste. Le
+        # filtre par lane eteignait ce resume : il part.
+        seen = """### [2026-11-03T08:00:00.000Z] a|ws
+[msg: degraded-escalation-abc123def456-1]
+[tags: ASK-USER, DEGRADED-ESCALATION]
+
+[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement degrade non reparee(s) dans les delais, sur 1 lane(s).
+- a|ws — degrade depuis 2026-11-02T22:00:00Z, echeance 2026-11-03T06:00:00Z depassee : autre panne
+"""
+        code, calls, err = self.ring_main_with_seen(
+            seen, declaration=self.HOST_DEFECT)
+        self.assertEqual(code, 2)
+        self.assertEqual([c["action"] for c in calls], ["append"], err)
+        self.assertIn("postee sur le dashboard global", err)
+        # C'est bien le resume qui part : il ne nomme aucune escalade rangee
+        # a part.
+        self.assertTrue(calls[0]["content"].startswith(cde.RING_APART_HEADLINE),
+                        calls[0]["content"])
+        self.assertNotIn("a|ws", calls[0]["content"])
 
     def test_deduplicated_ring_counts_as_delivered(self):
         # Un second siege sonne le meme lot le meme jour : le serveur rend
@@ -3338,8 +3417,9 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         self.assertIn("Portee vide OU cible sortie de la fenetre de lecture",
                       notices[0])
         self.assertIn(
-            "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte), "
-            "2026-11-02T23:25:00Z (ouverte)", notices[0])
+            "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte, "
+            "scope: 00:13Z), 2026-11-02T23:25:00Z (ouverte, scope: 23:25Z)",
+            notices[0])
 
     def test_orphan_notice_marks_the_closed_escalations_of_the_lane(self):
         # Une escalade deja close par un AUTRE [REPAIRED] de la lane reste
@@ -3354,8 +3434,48 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         entries, _ = cde.load_entries([path])
         notices = cde.orphan_scope_notices(entries)
         self.assertEqual(len(notices), 1, notices)
-        self.assertIn("2026-11-03T00:13:00Z (closee)", notices[0])
-        self.assertIn("2026-11-02T23:25:00Z (ouverte)", notices[0])
+        self.assertIn("2026-11-03T00:13:00Z (closee, scope: 00:13Z)", notices[0])
+        self.assertIn("2026-11-02T23:25:00Z (ouverte, scope: 23:25Z)", notices[0])
+
+    def test_orphan_notice_gives_the_scope_form_the_organ_reads(self):
+        # Cas rapporte par po-2025:claudish 03/12 (RAPPORTE, non rejoue ici) :
+        # escalade de `myia-po-2028|CoursIA-3` posee a 15:24:54.762Z, portee
+        # ecrite `15:24:54Z` — meme minute. Rien ne matche : `15:24`
+        # est suivi de `:`, `24:54Z` est precede de `:`. Rien n'est ferme
+        # (#4746 inchange), et le WARN donnait la pose en ISO complet — la
+        # forme que la lane venait de recopier. Tueur : sur la base, le WARN
+        # ne porte ni `scope: 00:13Z` ni la mention des secondes.
+        self.assertEqual(cde.SCOPE_TIME_RE.findall("15:24:54Z"), [])
+        self.assertEqual(cde.SCOPE_TIME_RE.findall("15:24Z"),
+                         [("15", "24")])
+        path = self.two_escalations(
+            "scoped-with-seconds.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:13:00Z\n")
+        self.assertEqual(self.statuses(path), {
+            "2026-11-02T23:25:00Z": "overdue",
+            "2026-11-03T00:13:00Z": "overdue"})
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertIn("scope=00:13:00Z", notices[0])
+        self.assertIn("2026-11-03T00:13:00Z (ouverte, scope: 00:13Z)",
+                      notices[0])
+        self.assertIn(
+            "portee ecrite avec des secondes (00:13:00) : NON lue, la forme "
+            "attendue est HH:MMZ", notices[0])
+
+    def test_orphan_notice_says_nothing_of_seconds_for_a_plain_scope(self):
+        # La mention des secondes ne vient QUE pour une portee qui en porte :
+        # un `scope: 00:11Z` sans cible garde son libelle d'origine.
+        path = self.two_escalations(
+            "scoped-plain-no-seconds-hint.md",
+            "### [2026-11-03T01:45:00.000Z] a|ws\n\n"
+            "[REPAIRED] review_pr repond\nscope: 00:11Z\n")
+        entries, _ = cde.load_entries([path])
+        notices = cde.orphan_scope_notices(entries)
+        self.assertEqual(len(notices), 1, notices)
+        self.assertNotIn("secondes", notices[0])
 
     def test_scope_naming_its_escalation_prints_no_orphan_notice(self):
         # La bonne heure (celle de POSE de B) nomme B : rien a signaler.
@@ -3487,9 +3607,9 @@ class ReaderDefectSetAside(unittest.TestCase):
     def test_ring_names_the_remedy_and_keeps_items_visible(self):
         ring = cde.build_ring_content(self.items)
         self.assertIn("1 rangee(s) a part : panne du lecteur", ring)
-        self.assertIn("Rangees a part -- panne du lecteur", ring)
         self.assertIn("--env-file", ring)  # le remede est nomme
-        self.assertIn("[lecteur] Instrument check-degraded-escalations", ring)
+        self.assertNotIn("[lecteur] Instrument check-degraded-escalations", ring)
+        self.assertNotIn("myia-j|ws", ring)
         self.assertIn("Pile vLLM", ring)  # la dette de service reste visible
         self.assertFalse(cde.DECLARATION_TOKEN_RE.search(ring), ring)
 
@@ -3557,6 +3677,11 @@ class ReaderDefectSetAside(unittest.TestCase):
                 "dont 1 sur defaut connu de l'hote"))
         ring = cde.build_ring_content([both, self.by_lane["myia-k|ws"]])
         self.assertNotIn("[lecteur]", ring)  # jamais double-rangi
+        # #5041 : le defaut d'hote (famille la plus forte) est un compte par
+        # classe, sans ligne ni extrait ; la panne reparable garde sa ligne.
+        self.assertIn("(#3345 x1)", ring)
+        self.assertNotIn("myia-j|ws", ring)
+        self.assertIn("- myia-k|ws — degrade depuis", ring)
 
 
 if __name__ == "__main__":

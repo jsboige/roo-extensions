@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
@@ -243,7 +244,8 @@ class TestDensityScanNormalization(unittest.TestCase):
 
 class TestContracts(unittest.TestCase):
     def test_registry_has_all_active_contracts(self):
-        self.assertEqual(sorted(rvq.CONTRACTS), [13410, 15719, 16472, 17712])
+        self.assertEqual(sorted(rvq.CONTRACTS),
+                         [13410, 15719, 16472, 17636, 17712])
 
     def test_density_contract_carries_its_own_sizing_rule(self):
         """Moule findings inapplicable (dispatch ai-01 18/09) : 13410 definit
@@ -305,23 +307,195 @@ class TestContracts(unittest.TestCase):
         brouille la lecture (mesure 25/09 : grain #16472 parti sur
         `wt/vibe-g2-...`)."""
         self.assertTrue(rvq.CONTRACTS[13410]["branch_prefix"].startswith("wt/vibe-"))
-        for i in (15719, 16472):
+        for i in (15719, 16472, 17636):
             self.assertFalse(
                 rvq.CONTRACTS[i]["branch_prefix"].startswith("wt/vibe-"),
                 "contrat #%d : un prefixe wt/vibe- le gele en #13410" % i)
 
-    def test_default_issue_selection_serves_every_contract(self):
+    def test_default_issue_selection_serves_every_unfrozen_contract(self):
         """#13410 rouvert cote source le 07/10 (frozen_campaigns.py) : le
         drapeau `frozen` du feeder, pose le 25/09 sous le gel #17040, est
         retire le 19/10 — il privait le refresh de la densite 11 jours apres
-        la reouverture. Plus aucun contrat n'est gele : le defaut les sert
-        tous (mesure 25-26/09, garde d'origine : file reconstruite a 121
-        grains dont 120 de #13410 en une nuit — cette garde ne valait que
-        sous gel effectif)."""
-        self.assertEqual(rvq.default_issues(), [13410, 15719, 16472, 17712])
+        la reouverture. Aucun des quatre contrats historiques n'est gele
+        (mesure 25-26/09, garde d'origine : file reconstruite a 121 grains
+        dont 120 de #13410 en une nuit — cette garde ne valait que sous gel
+        effectif). #17636, arrive GELE le 03/12, est degele le meme jour :
+        voir test_prose_contract_is_served_by_default_since_unfreeze."""
+        self.assertEqual(rvq.default_issues(), [13410, 15719, 16472, 17636, 17712])
         for issue, c in rvq.CONTRACTS.items():
             self.assertNotIn("frozen", c, "contrat #%d encore gele" % issue)
-        self.assertEqual(sorted(rvq.CONTRACTS), [13410, 15719, 16472, 17712])
+        self.assertEqual(sorted(rvq.CONTRACTS),
+                         [13410, 15719, 16472, 17636, 17712])
+
+
+class TestProseCountsContract(unittest.TestCase):
+    """#17636 : compteurs quantitatifs en prose (classe artifact). La source
+    de verite est la MESURE de l'organe (arbitrage ai-01 14/11), pas un grep
+    sur le body ; geste = supprimer la mesure, garder le predicat ; unite =
+    le FICHIER. Forme du rapport mesuree le 03/12 (2212 compteurs / 606
+    fichiers) : une ligne par fichier, bloc d'exemptions en dessous."""
+
+    REPORT = (
+        "[ADVISORY] 10 compteur(s) quantitatif(s) en prose, 4 fichier(s) :\n"
+        "\n"
+        "  MyIA.AI.Notebooks/CaseStudies/README.md  (5)  **6 notebooks, 6 fichiers\n"
+        "  MyIA.AI.Notebooks/GameTheory/Dynamics/Dynamics-02.ipynb  (1)  69 cellules\r\n"
+        "  MyIA.AI.Notebooks/GenAI/Audio/README.md  (1)  0 fichier\n"
+        "  MyIA.AI.Notebooks\\GenAI\\Image\\README.md  (3)  12 cellules\n"
+        "\n"
+        "Les donnees quantitatives sont tenues par le CI, pas par la prose "
+        "(issue #9377).\n"
+        "Supprimer la mesure, garder le predicat : `(140 lignes, 0 sorry)` -> "
+        "`(0 sorry)`.\n"
+        "\n"
+        "[ALLOWLIST] 1 exemption(s) motivee(s) de la classe artifact :\n"
+        "  MyIA.AI.Notebooks/SymbolicAI/Lean/GOL/conway_lean/README.md  (1)  Gosper Glider Gun\n"
+        "    pourquoi : 36 cellules = cellules VIVANTES du canon de Gosper\n"
+    )
+
+    def test_parse_reads_the_findings_block_only(self):
+        """Le bloc d'exemptions a la MEME forme de ligne que les findings :
+        lire au-dela du marqueur semerait un fichier deja exempte. Le chemin
+        en separateurs Windows est normalise ; le CRLF est tolere."""
+        found = rvq.parse_prose_counts(self.REPORT)
+        self.assertEqual(sorted(found), [
+            "MyIA.AI.Notebooks/CaseStudies/README.md",
+            "MyIA.AI.Notebooks/GameTheory/Dynamics/Dynamics-02.ipynb",
+            "MyIA.AI.Notebooks/GenAI/Audio/README.md",
+            "MyIA.AI.Notebooks/GenAI/Image/README.md",
+        ])
+
+    def test_parse_reports_one_finding_per_file_with_counter_count(self):
+        """`floor`/`max_files` du contrat s'entendent en FICHIERS : le nombre
+        de compteurs (5 pour CaseStudies) ne doit PAS gonfler le compte de
+        findings — il est porte par le resume, lu sur `(n)`."""
+        found = rvq.parse_prose_counts(self.REPORT)
+        self.assertEqual(found["MyIA.AI.Notebooks/CaseStudies/README.md"],
+                         ["5 compteur(s): **6 notebooks, 6 fichiers"])
+        self.assertEqual(found["MyIA.AI.Notebooks/GenAI/Image/README.md"],
+                         ["3 compteur(s): 12 cellules"])
+        self.assertEqual(rvq.n_findings(found), 4)
+
+    def test_parse_of_empty_report_is_empty(self):
+        self.assertEqual(rvq.parse_prose_counts(""), {})
+        self.assertEqual(rvq.parse_prose_counts(None), {})
+
+    def test_scan_runs_the_organ_and_leaves_notebooks_to_the_coursia_lane(self):
+        """La tranche `.ipynb` est tenue par po-2025:CoursIA (#17881) : le
+        scanner la soustrait et le DIT (un filtre muet est un angle mort)."""
+        seen = {}
+        orig_sh = rvq.sh
+
+        def fake_sh(cmd, cwd=None, check=True):
+            seen["cmd"], seen["cwd"] = cmd, cwd
+            return self.REPORT
+
+        rvq.sh = fake_sh
+        try:
+            with mock.patch.object(rvq.os.path, "isfile", return_value=True), \
+                    redirect_stdout(io.StringIO()) as out:
+                found = rvq.scan_prose_counts("D:/wt-scan")
+        finally:
+            rvq.sh = orig_sh
+        self.assertEqual(seen["cwd"], "D:/wt-scan")
+        self.assertEqual(seen["cmd"], [
+            sys.executable,
+            os.path.join("D:/wt-scan", "scripts", "notebook_tools",
+                         "check_prose_quantitative_claims.py"),
+            "--all", "--class", "artifact", "--root", "MyIA.AI.Notebooks"])
+        self.assertEqual(sorted(found), [
+            "MyIA.AI.Notebooks/CaseStudies/README.md",
+            "MyIA.AI.Notebooks/GenAI/Audio/README.md",
+            "MyIA.AI.Notebooks/GenAI/Image/README.md",
+        ])
+        self.assertIn("1 fichier(s) .ipynb laisses a la tranche carnets",
+                      out.getvalue())
+
+    def test_scan_aborts_when_the_organ_is_absent(self):
+        """Fail-closed : sans detecteur, aucune file — jamais une file vide
+        qui ressemblerait a un stock epuise."""
+        calls = []
+        orig_sh = rvq.sh
+        rvq.sh = lambda cmd, cwd=None, check=True: calls.append(cmd) or ""
+        try:
+            with mock.patch.object(rvq.os.path, "isfile", return_value=False):
+                with self.assertRaises(SystemExit) as ctx:
+                    rvq.scan_prose_counts("D:/wt-scan")
+        finally:
+            rvq.sh = orig_sh
+        self.assertIn("detecteur absent", str(ctx.exception))
+        self.assertEqual(calls, [])
+
+    def test_prose_contract_entry(self):
+        c = rvq.CONTRACTS[17636]
+        self.assertIs(c["scan"], rvq.scan_prose_counts)
+        self.assertIs(c["payload"], rvq.PAYLOAD_PROSE)
+        self.assertEqual(c["group"], 1)
+        self.assertEqual(c["floor"], 4)
+        self.assertEqual(c["max_files"], 8)
+        self.assertEqual(c["branch_prefix"], "wt/mistral-prose-")
+        for key in ("family_fn", "concluded_families"):
+            self.assertNotIn(key, c)
+
+    def test_prose_contract_is_served_by_default_since_unfreeze(self):
+        """#17636 est arrive GELE (03/12, #5101) : garde de claim BLOCKED
+        (marqueur « unowned », fail-closed) et perimetre non arbitre. Les
+        deux verrous sont leves le meme jour — marqueur ferme (ID
+        7389506998), claim `.md` pose (ID 7389507556), mesure
+        `check_issue_claim.py 17636 --repo jsboige/CoursIA` -> exit 0 ;
+        perimetre arbitre par ai-01:CoursIA (ID 7388351744). Le contrat est
+        donc servi par defaut : un drapeau `frozen` revient par une decision
+        datee, jamais par un oubli de retrait."""
+        self.assertNotIn("frozen", rvq.CONTRACTS[17636])
+        self.assertIn(17636, rvq.default_issues())
+        for issue in (13410, 15719, 16472, 17712):
+            self.assertIn(issue, rvq.default_issues())
+
+    def test_payload_prose_carries_contract_essentials(self):
+        """Le run Vibe ne lit que le payload : la source de verite (la mesure,
+        pas le grep), le geste, l'interdit de total a la main et le NOOP
+        justifie comme reussite y sont, sinon ils n'existent pas."""
+        p = rvq.CONTRACTS[17636]["payload"]
+        for marker in ("#17636", "check_prose_quantitative_claims.py",
+                       "--all --class artifact --root MyIA.AI.Notebooks",
+                       "SUPPRIMER la mesure, GARDER le predicat",
+                       "Ne JAMAIS remettre un total a la main",
+                       "Quantite DU DOMAINE", "NOOP JUSTIFIE",
+                       "JAMAIS nbformat.write",
+                       "Aucune re-execution n'est due",
+                       "--diff origin/main...HEAD --strict",
+                       "INTERDIT", "CHECKPOINT-COMMIT"):
+            self.assertIn(marker, p, "payload 17636 sans %r" % marker)
+        self.assertLessEqual(len(p.encode("utf-8")), 4 * 1024)
+
+    def test_payload_prose_formats_without_key_error(self):
+        p = rvq.CONTRACTS[17636]["payload"]
+        text = p.format(gid="g1-prose", base="0" * 40,
+                        targets="- MyIA.AI.Notebooks/Probas/a.md",
+                        worktree="D:/wt/x", branch="wt/mistral-prose-g1")
+        self.assertIn("[WAKE-VIBE] g1-prose (prose-counts #17636", text)
+        self.assertIn("- MyIA.AI.Notebooks/Probas/a.md", text)
+
+    def test_plan_bins_count_files_not_counters(self):
+        """L'unite est le FICHIER : 10 fichiers de 40 compteurs font 2 grains
+        de 5 (floor 4 / max_files 8) ; 3 fichiers de 42 compteurs chacun
+        restent une poche sous plancher — en occurrences ils auraient passe
+        pour une fournee. Le levier `famine` seul les accepte."""
+        c = rvq.CONTRACTS[17636]
+        free = {"MyIA.AI.Notebooks/Probas/f%d.md" % i: ["%d compteur(s): x" % (40 - i)]
+                for i in range(10)}
+        free.update({"MyIA.AI.Notebooks/Sudoku/s%d.md" % i: ["42 compteur(s): x"]
+                     for i in range(3)})
+        with redirect_stdout(io.StringIO()):
+            bins = rvq.plan(free, c["group"], floor=c["floor"],
+                            max_files=c["max_files"])
+            famine = rvq.plan(free, c["group"], floor=c["floor"],
+                              max_files=c["max_files"], famine=True)
+        self.assertEqual(sorted(name for name, _ in bins),
+                         ["Probas-1", "Probas-2"])
+        self.assertEqual(sum(len(ch) for _, ch in bins), 10)
+        self.assertEqual(sorted(name for name, _ in famine),
+                         ["Probas-1", "Probas-2", rvq.FAMINE_BIN])
 
 
 class TestTellcContract(unittest.TestCase):
@@ -666,6 +840,218 @@ class TestIssueClaimsFailures(unittest.TestCase):
         with mock.patch.object(rvq, "sh", side_effect=[first, ""]):
             with self.assertRaises(ValueError):
                 rvq.issue_claims("example/repo", [123])
+
+
+class TestClaimExpiry(unittest.TestCase):
+    """Un [CLAIMED ...] paths: sans PR ne retient ses chemins qu'une fenetre.
+
+    Mesure po-2025 du 04/12 12:19Z : 156 commentaires de claim, 398 chemins
+    distincts retenus par un claim sans PR. Un chemin est tenu si au moins un
+    de ses claims est dans la fenetre : l'age qui decide est celui du claim le
+    plus RECENT. Par cet age : <= 1 j : 14 | 1-7 j : 0 | 7-14 j : 10 | > 14 j :
+    374. La bande 7-14 j n'est donc PAS vide : la fenetre de 7 j libere 384
+    chemins (374 + 10), pas seulement les plus vieux.
+    """
+
+    NOW = datetime(2026, 12, 4, 8, 21, tzinfo=timezone.utc)
+
+    @classmethod
+    def _at(cls, days):
+        return (cls.NOW - timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _issue_claims(self, comments, **kwargs):
+        with mock.patch.object(rvq, "sh", return_value=json.dumps(comments)):
+            return rvq.issue_claims("example/repo", [13410],
+                                    now=self.NOW.timestamp(), **kwargs)
+
+    def test_default_window_is_seven_days(self):
+        self.assertEqual(rvq.CLAIM_MAX_AGE_DAYS, 7)
+
+    def test_claim_older_than_the_window_is_released(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: old.ipynb", "created_at": self._at(30)}]), set())
+
+    def test_claim_inside_the_window_holds(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: fresh.ipynb", "created_at": self._at(3)}]),
+            {"fresh.ipynb"})
+
+    def test_boundary_is_strictly_older_than_the_window(self):
+        for days, expected in ((rvq.CLAIM_MAX_AGE_DAYS, {"edge.ipynb"}),
+                               (rvq.CLAIM_MAX_AGE_DAYS + 1.0 / 86400, set())):
+            with self.subTest(days=days):
+                self.assertEqual(self._issue_claims([
+                    {"body": "[CLAIMED] paths: edge.ipynb",
+                     "created_at": self._at(days)}]), expected)
+
+    def test_fresh_claim_keeps_a_path_also_claimed_long_ago(self):
+        released = set()
+        held = self._issue_claims([
+            {"body": "[CLAIMED] paths: both.ipynb", "created_at": self._at(40)},
+            {"body": "[CLAIMED] paths: both.ipynb", "created_at": self._at(0.5)}],
+            expired=released)
+        self.assertEqual(held, {"both.ipynb"})
+        self.assertEqual(released, set())
+
+    def test_comment_without_a_date_is_honoured(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: undated.ipynb"},
+            {"body": "[CLAIMED] paths: empty.ipynb", "created_at": ""}]),
+            {"undated.ipynb", "empty.ipynb"})
+
+    def test_unreadable_date_is_honoured(self):
+        for created in ("yesterday", 1234567890, "2026-13-45T00:00:00Z"):
+            with self.subTest(created=created):
+                self.assertEqual(self._issue_claims([
+                    {"body": "[CLAIMED] paths: odd.ipynb", "created_at": created}]),
+                    {"odd.ipynb"})
+
+    def test_future_dated_claim_is_honoured(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: clock.ipynb", "created_at": self._at(-2)}]),
+            {"clock.ipynb"})
+
+    def test_naive_date_is_read_as_utc(self):
+        stamp = (self.NOW - timedelta(days=20)).strftime("%Y-%m-%dT%H:%M:%S")
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: naive.ipynb", "created_at": stamp}]), set())
+
+    def test_window_of_zero_honours_every_claim(self):
+        for window in (0, -1, None):
+            with self.subTest(window=window):
+                self.assertEqual(self._issue_claims([
+                    {"body": "[CLAIMED] paths: forever.ipynb",
+                     "created_at": self._at(97)}], max_age_days=window),
+                    {"forever.ipynb"})
+
+    def test_expired_collector_names_the_released_paths_only(self):
+        released = set()
+        self._issue_claims([
+            {"body": "[CLAIMED] paths: gone.ipynb, alone.ipynb",
+             "created_at": self._at(30)},
+            {"body": "[CLAIMED] paths: gone.ipynb", "created_at": self._at(2)}],
+            expired=released)
+        self.assertEqual(released, {"alone.ipynb"})
+
+    def _export(self, argv_extra, held=None):
+        def fake_sh(cmd, cwd=None, check=True):
+            line = " ".join(cmd)
+            if "/pulls?" in line:
+                return "[]"
+            if "/comments?" in line:
+                return json.dumps([
+                    {"body": "[CLAIMED] paths: MyIA.AI.Notebooks/GenAI/old.ipynb",
+                     "created_at": "2026-08-29T10:00:00Z"}])
+            raise AssertionError("commande inattendue sous --print-conflicts: %s" % line)
+
+        old_sh, old_argv = rvq.sh, sys.argv
+        rvq.sh = fake_sh
+        sys.argv = ["refresh-vibe-queue.py", "--print-conflicts", "--issue", "1"] + argv_extra
+        buf = io.StringIO()
+        patch = mock.patch.object(rvq, "open_prs", return_value=(held or {}, set()))
+        try:
+            with redirect_stdout(buf):
+                patch.start()
+                rvq.main()
+        finally:
+            patch.stop()
+            rvq.sh, sys.argv = old_sh, old_argv
+        return json.loads(buf.getvalue().strip())
+
+    def test_print_conflicts_exports_only_the_claims_inside_the_window(self):
+        self.assertNotIn("MyIA.AI.Notebooks/GenAI/old.ipynb",
+                         self._export([])["claims"])
+
+    def test_print_conflicts_window_zero_restores_the_previous_behaviour(self):
+        self.assertIn("MyIA.AI.Notebooks/GenAI/old.ipynb",
+                      self._export(["--claim-max-age-days", "0"])["claims"])
+
+    def test_print_conflicts_names_the_paths_the_window_releases(self):
+        """R2 : le chemin de diagnostic applique la fenetre — il doit le dire."""
+        exported = self._export([])
+        self.assertIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["released"])
+        self.assertNotIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["claims"])
+
+    def test_print_conflicts_does_not_promise_a_path_an_open_pr_still_holds(self):
+        """R3 : un claim expire ne libere pas un chemin tenu par une PR."""
+        exported = self._export([], held={"MyIA.AI.Notebooks/GenAI/old.ipynb": 42})
+        self.assertIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["released"])
+        self.assertNotIn("MyIA.AI.Notebooks/GenAI/old.ipynb", exported["released_and_free"])
+
+    def test_a_claim_renewed_by_an_edit_keeps_its_path(self):
+        """R4 : un claim rafraichi garde `created_at` et perdrait son chemin."""
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: renewed.ipynb",
+             "created_at": self._at(30), "updated_at": self._at(1)}]),
+            {"renewed.ipynb"})
+
+    def test_unreadable_updated_at_falls_back_to_created_at(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: odd.ipynb", "created_at": self._at(30),
+             "updated_at": "yesterday"}]), set())
+
+    def test_updated_at_older_than_created_at_is_ignored(self):
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: stale.ipynb", "created_at": self._at(30),
+             "updated_at": self._at(40)}]), set())
+
+    def test_a_claim_without_creation_date_stays_honoured(self):
+        """Fail-closed : `created_at` illisible reste honore, meme rafraichi."""
+        self.assertEqual(self._issue_claims([
+            {"body": "[CLAIMED] paths: undated.ipynb", "updated_at": self._at(1)}]),
+            {"undated.ipynb"})
+
+    def _run_main(self, held=None):
+        queue_dir = tempfile.mkdtemp()
+        payload_dir = tempfile.mkdtemp()
+        queue = os.path.join(queue_dir, "feeder-queue.json")
+        with io.open(queue, "w", encoding="utf-8") as fh:
+            fh.write('{"grains": []}')
+        contract = {'scan': lambda _: {}, 'branch_prefix': 'wt/',
+                    'payload': 'targetPath:\n{targets}\nworktree: {worktree}\nbranch: {branch}\n'}
+        windows = []
+
+        def fake_issue_claims(slug, issues, now=None,
+                              max_age_days=rvq.CLAIM_MAX_AGE_DAYS, expired=None):
+            windows.append(max_age_days)
+            if expired is not None:
+                expired.add("MyIA.AI.Notebooks/released.ipynb")
+            return set()
+
+        out = io.StringIO()
+        try:
+            with mock.patch.object(sys, 'argv', ['refresh-vibe-queue', '--queue', queue,
+                                                '--issue', '1', '--dry-run',
+                                                '--wt-root', os.path.join(queue_dir, 'wt')]), \
+                 mock.patch.object(rvq, 'CONTRACTS', {1: contract}), \
+                 mock.patch.object(rvq.tempfile, 'gettempdir', return_value=payload_dir), \
+                 mock.patch.object(rvq, 'fresh_base', return_value='base'), \
+                 mock.patch.object(rvq, 'ensure_scan_wt', return_value='scan'), \
+                 mock.patch.object(rvq, 'open_prs', return_value=(held or {}, set())), \
+                 mock.patch.object(rvq, 'issue_claims', side_effect=fake_issue_claims), \
+                 mock.patch.object(rvq, 'merged_branches', return_value=set()), \
+                 mock.patch.object(rvq, 'plan', return_value=[]), \
+                 redirect_stdout(out):
+                rvq.main()
+        finally:
+            os.unlink(queue)
+            os.rmdir(queue_dir)
+            os.rmdir(payload_dir)
+        return windows, out.getvalue()
+
+    def test_main_passes_the_window_and_names_what_it_releases(self):
+        windows, output = self._run_main()
+        self.assertEqual(windows, [7.0])
+        self.assertIn("non honorés : 1 chemin(s)", output)
+        self.assertIn("de nouveau planifiables) : 1 chemin(s)", output)
+
+    def test_main_does_not_promise_a_path_an_open_pr_still_holds(self):
+        """R3 : le nombre affiche « de nouveau planifiables » exclut les chemins
+        qu'une PR ouverte tient encore."""
+        _windows, output = self._run_main(
+            held={"MyIA.AI.Notebooks/released.ipynb": 42})
+        self.assertIn("non honorés : 1 chemin(s)", output)
+        self.assertIn("de nouveau planifiables) : 0 chemin(s)", output)
 
 
 class TestMergedBranchesRest(unittest.TestCase):
@@ -1312,10 +1698,16 @@ class TestQueueBootstrap(unittest.TestCase):
             self.assertEqual(fh.read(), b'')
 
     def test_unreadable_worktree_is_not_classified_as_empty(self):
+        # The invariant is "unreadable is never empty": such a grain must not be
+        # dropped as delivered. It used to raise ValueError, which took the whole
+        # reseed down with it (measured 03/12: one grain on a rewritten base
+        # meant no queue at all). Keeping the grain preserves the invariant and
+        # lets the other 54 grains through.
         grain = {"id": "reserved", "branch": "wt/reserved", "worktree": self.dir}
         with mock.patch.object(rvq, 'sh', side_effect=['', '']):
-            with self.assertRaises(ValueError):
-                rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+            keep, dropped = rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+        self.assertEqual(keep, [grain])
+        self.assertEqual(dropped, [])
 
     def test_failed_git_status_cannot_release_a_reservation(self):
         grain = {"id": "reserved", "branch": "wt/reserved", "worktree": self.dir}
@@ -1324,6 +1716,50 @@ class TestQueueBootstrap(unittest.TestCase):
         with mock.patch.object(rvq.subprocess, 'run', side_effect=[success, failure]):
             with self.assertRaises(SystemExit):
                 rvq.keepable({"grains": [grain]}, 'base', {'wt/reserved'})
+
+    # --- cibles toutes tenues : un grain en vol que le relais refusera (03/12) ---
+    # Mesure : 7 des 20 grains de la file etaient dans cet etat (24 cibles
+    # tenues, 9 epinglees, 4 jumelées). Le relais livre depuis SON arbre, donc
+    # l'arbre du grain reste en avance pour toujours et keepable() le
+    # re-dispatchait a chaque tick pour zero PR possible.
+
+    @staticmethod
+    def _inflight_grain(targets, gid='g-held'):
+        listing = '\n'.join('- %s' % t for t in targets)
+        return {'id': gid, 'branch': 'wt/%s' % gid, 'worktree': 'D:/vibe/%s' % gid,
+                'payload': 'targetPath:\n%s\nworktree: D:/vibe/%s\nbranch: wt/%s\n'
+                           % (listing, gid, gid)}
+
+    def test_grain_whose_targets_are_all_held_leaves_the_queue(self):
+        grain = self._inflight_grain(['a/one.ipynb', 'a/two.ipynb'])
+        held = {'a/one.ipynb': 30001, 'a/two.ipynb': 30002}
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(), held)
+        self.assertEqual((keep, dropped), ([], ['g-held']))
+
+    def test_partially_held_grain_stays(self):
+        grain = self._inflight_grain(['a/one.ipynb', 'a/two.ipynb'])
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(),
+                                         {'a/one.ipynb': 30001})
+        self.assertEqual((keep, dropped), ([grain], []))
+
+    def test_grain_without_targets_is_not_dropped_by_held(self):
+        grain = {'id': 'g-blind', 'branch': 'wt/g-blind', 'worktree': 'D:/vibe/g-blind'}
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set(),
+                                         {'a/one.ipynb': 30001})
+        self.assertEqual((keep, dropped), ([grain], []))
+
+    def test_held_absent_keeps_the_previous_behaviour(self):
+        grain = self._inflight_grain(['a/one.ipynb'])
+        with mock.patch.object(rvq, 'sh', side_effect=['1', '']), \
+             mock.patch.object(rvq.os.path, 'isdir', return_value=True):
+            keep, dropped = rvq.keepable({'grains': [grain]}, 'base', set())
+        self.assertEqual((keep, dropped), ([grain], []))
 
     def test_valid_queue_is_returned_unchanged(self):
         payload = {"_comment": "x", "grains": [{"id": "g1"}]}
@@ -1461,6 +1897,165 @@ class TestDispatchedPaths(unittest.TestCase):
             os.rmdir(queue_dir)
         self.assertEqual(planned, [{'free.ipynb'}])
         self.assertIn('g42-ml-9', out.getvalue())
+
+
+class KeepableWorktreeProbe(unittest.TestCase):
+    """An unresolvable base must not abort the reseed (measured 03/12).
+
+    Four in-flight grains carried a base commit that no longer exists in the
+    shared repo (origin/main rewritten): `rev-list <base>..HEAD` exits non-zero
+    and, before the fallback, the whole reseed died with "Invalid revision
+    range" — no queue, no supply. The probe now measures against origin/main
+    and, when even that is unreadable, keeps the grain.
+    """
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+
+    def tearDown(self):
+        os.rmdir(self.dir)
+
+    def _grain(self):
+        return {"id": "g1-x", "worktree": self.dir, "branch": "wt/vibe-g1-x"}
+
+    def test_unreachable_base_falls_back_to_origin_main(self):
+        refs = []
+
+        def fake_sh(cmd, cwd=None, check=True):
+            if "rev-list" in cmd:
+                ref = cmd[-1].split("..")[0]
+                refs.append(ref)
+                return "" if ref == "deadbeef" else "1\n"
+            return ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "deadbeef", set())
+
+        self.assertEqual([g["id"] for g in keep], ["g1-x"])
+        self.assertEqual(refs, ["deadbeef", "origin/main"])
+
+    def test_unreadable_worktree_keeps_the_grain_instead_of_raising(self):
+        def fake_sh(cmd, cwd=None, check=True):
+            return ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "base", set())
+
+        self.assertEqual([g["id"] for g in keep], ["g1-x"])
+        self.assertEqual(dropped, [])
+
+    def test_delivered_clean_worktree_is_still_dropped(self):
+        def fake_sh(cmd, cwd=None, check=True):
+            return "0\n" if "rev-list" in cmd else ""
+
+        with mock.patch.object(rvq, "sh", fake_sh):
+            keep, dropped = rvq.keepable({"grains": [self._grain()]}, "base",
+                                         {"wt/vibe-g1-x"})
+
+        self.assertEqual(keep, [])
+        self.assertEqual(dropped, ["g1-x"])
+
+
+# Spec reelle (CRLF du checkout Windows, imbrication `measures[].sides.<lang>`).
+PINNED_SPEC = (
+    '- name: "Metajeux-05 Temoins Impossibilite"\r\n'
+    '  family: "GameTheory (Metajeux)"\r\n'
+    '  python: MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-Python.ipynb\r\n'
+    '  csharp: MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-CSharp.ipynb\r\n'
+    '  rust: MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-Rust.ipynb\r\n'
+    '  measures:\r\n'
+    '    - id: permutaedre_ordres_stricts\r\n'
+    '      sides:\r\n'
+    '        python:\r\n'
+    '          cell: 2\r\n'
+    '        rust:\r\n'
+    '          cell: 2\r\n'
+)
+PINNED = {'MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-%s.ipynb' % side
+          for side in ('Python', 'CSharp', 'Rust')}
+PINNED_PY = 'MyIA.AI.Notebooks/GameTheory/Metajeux/Metajeux-05-Temoins-Impossibilite-Python.ipynb'
+
+
+class TestUnderivableTargets(unittest.TestCase):
+    """Cibles qu'AUCUN grain ne peut livrer : carnet epingle par une spec
+    rust_conformance (un insert de cellule decale les indices epingles) et
+    traduction `_en` derivee (garde #10332). Mesure 03/12 : g42/g44 Metajeux-05
+    (31 -> 41 cellules) et g30 Complexity-03f (24 -> 26) ont chacun consomme un
+    run Vibe pour zero PR possible — le relais refuse (`pinned_spec`)."""
+
+    @staticmethod
+    def _registry(root, files):
+        d = os.path.join(root, 'scripts', 'notebook_tools', 'rust_conformance.d')
+        os.makedirs(d)
+        for name, text in files.items():
+            with io.open(os.path.join(d, name), 'w', encoding='utf-8', newline='') as fh:
+                fh.write(text)
+
+    def test_registry_yields_the_three_twins_not_the_measure_sides(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._registry(root, {'metajeux-05.yaml': PINNED_SPEC, 'notes.md': 'hors registre'})
+            self.assertEqual(rvq.pinned_notebooks(root), PINNED)
+
+    def test_missing_registry_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(ValueError):
+                rvq.pinned_notebooks(root)
+
+    def test_registry_without_a_pinned_notebook_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._registry(root, {'empty.yaml': '- name: "sans jumeaux"\n  measures: []\n'})
+            with self.assertRaises(ValueError):
+                rvq.pinned_notebooks(root)
+
+    def test_density_contract_drops_pinned_and_derived_keeps_the_rest(self):
+        free = {'pinned.ipynb': ['x'], 'MyIA_en.ipynb': ['x'], 'free.ipynb': ['x']}
+        self.assertEqual(rvq.subtract_underivable(free, {'cell_inserts': True}, {'pinned.ipynb'}),
+                         {'free.ipynb': ['x']})
+        # l'entree n'est pas mutee
+        self.assertEqual(len(free), 3)
+
+    def test_in_place_contract_keeps_pinned_and_drops_derived(self):
+        free = {'pinned.ipynb': ['x'], 'MyIA_en.ipynb': ['x']}
+        self.assertEqual(rvq.subtract_underivable(free, {}, {'pinned.ipynb'}),
+                         {'pinned.ipynb': ['x']})
+
+    def test_only_the_density_contract_inserts_cells(self):
+        self.assertEqual([i for i, c in rvq.CONTRACTS.items() if c.get('cell_inserts')], [13410])
+
+    def test_main_subtracts_before_planning(self):
+        derived = 'MyIA.AI.Notebooks/GenAI/CaseStudies/Recipe-Maker/receipe_maker_en.ipynb'
+        free = 'MyIA.AI.Notebooks/GenAI/CaseStudies/Recipe-Maker/receipe_maker.ipynb'
+        contract = {'scan': lambda _: {PINNED_PY: ['x'], derived: ['x'], free: ['x']},
+                    'branch_prefix': 'wt/vibe-', 'cell_inserts': True,
+                    'payload': 'targetPath:\n{targets}\nworktree: {worktree}\nbranch: {branch}\n'}
+        planned = []
+
+        def planning(free_, *_args, **_kwargs):
+            planned.append(set(free_))
+            return []
+
+        with tempfile.TemporaryDirectory() as payload_dir, \
+                tempfile.TemporaryDirectory() as queue_dir, \
+                tempfile.TemporaryDirectory() as scan_wt:
+            queue = os.path.join(queue_dir, 'feeder-queue.json')
+            with io.open(queue, 'w', encoding='utf-8') as fh:
+                fh.write('{"grains": []}')
+            self._registry(scan_wt, {'metajeux-05.yaml': PINNED_SPEC})
+            with mock.patch.object(sys, 'argv', ['refresh-vibe-queue', '--queue', queue,
+                                                '--issue', '1', '--dry-run',
+                                                '--wt-root', os.path.join(queue_dir, 'wt')]), \
+                 mock.patch.object(rvq, 'CONTRACTS', {1: contract}), \
+                 mock.patch.object(rvq.tempfile, 'gettempdir', return_value=payload_dir), \
+                 mock.patch.object(rvq, 'fresh_base', return_value='base'), \
+                 mock.patch.object(rvq, 'ensure_scan_wt', return_value=scan_wt), \
+                 mock.patch.object(rvq, 'open_prs', return_value=({}, set())), \
+                 mock.patch.object(rvq, 'issue_claims', return_value=set()), \
+                 mock.patch.object(rvq, 'merged_branches', return_value=set()), \
+                 mock.patch.object(rvq, 'plan', side_effect=planning), \
+                 redirect_stdout(io.StringIO()) as out:
+                rvq.main()
+        self.assertEqual(planned, [{free}])
+        self.assertIn('cibles non livrables soustraites: 2 fichier(s)', out.getvalue())
 
 
 if __name__ == "__main__":

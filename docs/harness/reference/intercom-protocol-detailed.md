@@ -2,28 +2,6 @@
 
 Document de détail de la couche dépôt (roo-extensions). Document on-demand : il n'est pas auto-chargé.
 
-
----
-
-> Passages retirés de `.claude/rules/intercom-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
-
-Au-dela de 92 %, depuis #4527 (04/11), la passe de condensation tourne **detachee** : l'appel repond des que le message est persiste. En `CONDENSE_DETACHED=0`, le meme appel paie en plus une passe LLM entiere (facteur **~75x** mesure ; un seul agent paie a la fois, #2818/#2464) — c'est une **marge, pas un bug**. **Mesures completes, mecanisme WRITE-FIRST, A/B :** [`intercom-append-timeout.md`](../../docs/harness/reference/intercom-append-timeout.md)
----
-
----
-
-> Passages retirés de `.claude/rules/intercom-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
-
-Au-dela de 92 %, depuis #4527 (04/11), la passe de condensation tourne **detachee** : l'appel repond des que le message est persiste. En `CONDENSE_DETACHED=0`, le meme appel paie en plus une passe LLM entiere (facteur **~75x** mesure ; un seul agent paie a la fois, #2818/#2464) — c'est une **marge, pas un bug**. **Mesures completes, mecanisme WRITE-FIRST, A/B :** [`intercom-append-timeout.md`](../../docs/harness/reference/intercom-append-timeout.md)
----
-
----
-
-> Passages retirés de `.claude/rules/intercom-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
-
-Au-dela de 92 %, depuis #4527 (04/11), la passe de condensation tourne **detachee** : l'appel repond des que le message est persiste. En `CONDENSE_DETACHED=0`, le meme appel paie en plus une passe LLM entiere (facteur **~75x** mesure ; un seul agent paie a la fois, #2818/#2464) — c'est une **marge, pas un bug**. **Mesures completes, mecanisme WRITE-FIRST, A/B :** [`intercom-append-timeout.md`](../../docs/harness/reference/intercom-append-timeout.md)
----
-
 ---
 
 > Passages retirés de `.claude/rules/intercom-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
@@ -57,3 +35,17 @@ Une ligne de blocage heritee survit aux condensations et le statut continue de p
 
 `.claude/local/INTERCOM-{MACHINE}.md` — UNIQUEMENT si MCP dashboard echoue.
 
+---
+
+> Passages retirés de `.claude/rules/intercom-protocol.md` le 2026-12-03 (#5039, second passage), conservés ici verbatim. La règle en vigueur est le fichier de règle.
+
+**En-tête d'origine (historique de version)** : `**Version:** 3.6.0 (blocages de statut datés + déclassement à la réfutation, #4082)` · `**MAJ:** 2026-10-20`.
+
+Phrases retirées telles quelles :
+
+- « La section status est un snapshot statique qui peut etre perime. »
+- « Auto-condensation preemptive a 92% (~46 KB) — l'action `condense` est retiree du schema, aucune intervention manuelle necessaire. »
+- « … sur un canal que sept machines lisent. »
+- « depuis #4527 » et son pointeur « mesures : [intercom-append-timeout.md](…) » — le mécanisme complet (WRITE-FIRST, `CONDENSE_DETACHED=0`, facteur ~75x, #2818/#2464) est déjà consigné intégralement plus haut dans ce document.
+
+**Défaut de forme corrigé dans le même passage** : le bloc `rx#5039` du premier passage était présent **quatre fois à l'identique** dans ce fichier (script d'append non idempotent, le test « déjà appliqué » ne voyait pas sa propre ancre). Trois copies retirées ; une seule conservée, contenu inchangé — aucun passage n'est perdu.
