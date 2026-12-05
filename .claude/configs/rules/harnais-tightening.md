@@ -1,10 +1,10 @@
 # Harnais — règles du 15/09 (settings.json serré)
 
-**Version :** 1.2.0 (amincissement #5039, passe 2) · **Issue :** #3657 (mandat user 15/09) — appliqué à `settings.json` sur ai-01, propagé flotte. Trois conséquences opérationnelles, auto-chargées dans chaque workspace ; drapeaux, mesures et incidents : `docs/harness/global-rules-detail.md` § « Harnais serré ».
+**Version :** 1.3.0 (registre au `global`, user 05/12 ; 1.2.0 #5039) · **Issue :** #3657 (mandat user 15/09) — appliqué à `settings.json` sur ai-01, propagé flotte. Trois conséquences opérationnelles, auto-chargées dans chaque workspace ; drapeaux, mesures et incidents : `docs/harness/global-rules-detail.md` § « Harnais serré ».
 
 ## 1. Zéro question bloquante — registre persistant
 
-Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre persistant (`memory/open-questions-ledger.md` par workspace), représenté à chaque fin de session (cron, interactive coord/worker) ; une entrée n'en sort **que sur réponse user**. Règle, format et câblage : section « User Arbitration » du `~/.claude/CLAUDE.md` global. **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
+Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre (entrée `ASK-USER` de la lane sur le `global`, mandat user 05/12) ; une entrée n'en sort **que sur réponse user**. Règle, format et câblage : section « User Arbitration » du `~/.claude/CLAUDE.md` global. **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
 
 ## 2. Notebooks — `jupyter-papermill` MCP maison uniquement
 
