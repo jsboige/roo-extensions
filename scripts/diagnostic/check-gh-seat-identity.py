@@ -33,7 +33,9 @@ instrument qui ne peut pas mesurer ne declare jamais « tout vert ») :
   1 -- mesure faite, au moins un siege n'est pas pret (un geste user ou lane
        reste) — y compris une colonne illisible
   2 -- l'instrument ne peut pas mesurer (gh absent ou non authentifie,
-       manifeste illisible, roster vide)
+       manifeste illisible, roster vide, siege local sans nom : ni
+       COMPUTERNAME ni nom d'hote -- sans lui, la promesse du code 0 sur
+       l'identite locale serait inverifiable)
 
 Verdict par siege :
 
@@ -42,7 +44,8 @@ Verdict par siege :
                  encore executee pour ce siege
   lane        -- (siege local) compte et droits la, mais identite active
                  differente : c'est a la lane de se connecter sous son compte
-  illisible   -- une reponse n'est pas arrivee : echec de mesure, pas un etat
+  illisible   -- une colonne n'a pas pu etre lue (pas de reponse, ou
+                 403/429/5xx) : echec de mesure, pas un etat
 
 Limites (mesurees le 04/12/2026, `jsboige` comme identite) :
 
@@ -58,7 +61,8 @@ Limites (mesurees le 04/12/2026, `jsboige` comme identite) :
   - l'identite active est celle du harnais qui lance l'organe (celle qu'un
     `gh` sans `GH_TOKEN` explicite utilise) ; sur un siege qui pose plusieurs
     identites elle depend donc de la session. Elle ne se mesure que sur le
-    siege local : en mode flotte les autres sieges portent `n/a`.
+    siege local (nomme par COMPUTERNAME, sinon par le premier label du nom
+    d'hote) : en mode flotte les autres sieges portent `n/a`.
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ import datetime
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 
@@ -252,6 +257,19 @@ def measure_seat(seat, holders, app_slug, with_app=True):
         "rightsTotal": len(holders),
         "coreCell": cell_from_headers(headers),
     }
+
+
+def resolve_local_seat():
+    """The local seat's name, lower-cased: COMPUTERNAME (Windows), else the
+    first label of the host name (Linux, WSL, CI runners). None when neither
+    names anything."""
+    name = (os.environ.get("COMPUTERNAME") or "").strip()
+    if not name:
+        try:
+            name = socket.gethostname().strip().split(".")[0]
+        except OSError:
+            name = ""
+    return name.lower() or None
 
 
 def seat_verdict(seat_row, identity_login=None):
@@ -457,7 +475,14 @@ def main(argv=None):
         print("error: --repos is empty", file=sys.stderr)
         return EXIT_UNMEASURABLE
 
-    local_seat = (os.environ.get("COMPUTERNAME") or "").strip().lower() or None
+    local_seat = resolve_local_seat()
+    if local_seat is None:
+        # Code 0 promises the local seat's identity was checked whenever that
+        # seat is measured; without a name for it, no mode can keep that
+        # promise, so the organ refuses to conclude (#5123 review).
+        print("error: cannot resolve the local seat "
+              "(COMPUTERNAME and host name are both empty)", file=sys.stderr)
+        return EXIT_UNMEASURABLE
     if args.fleet or args.machines:
         seats = load_roster(args.manifest, args.machines)
         if seats is None:

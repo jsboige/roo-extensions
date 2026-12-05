@@ -161,11 +161,12 @@ class _Case(unittest.TestCase):
         with open(self.manifest, "w", encoding="utf-8") as handle:
             json.dump({"machines": {name: {} for name in names}}, handle)
 
-    def _run(self, fake, *extra, computername=None):
+    def _run(self, fake, *extra, computername=None, hostname="ci-runner"):
         out, err = io.StringIO(), io.StringIO()
         env = {"COMPUTERNAME": self.COMPUTERNAME if computername is None else computername}
         with mock.patch.object(organ, "gh_exec", fake), \
                 mock.patch.dict(os.environ, env), \
+                mock.patch.object(organ.socket, "gethostname", return_value=hostname), \
                 redirect_stdout(out), redirect_stderr(err):
             code = organ.main(["--now", NOW_ISO, *extra])
         return code, out.getvalue(), err.getvalue()
@@ -357,7 +358,7 @@ class UnmeasurableTest(_Case):
 
     def test_no_local_seat_and_no_seat_argument_is_exit_2(self):
         fake = FakeGh(identity="jsboige")
-        code, _, err = self._run(fake, computername="")
+        code, _, err = self._run(fake, computername="", hostname="")
         self.assertEqual(code, 2)
         self.assertIn("cannot resolve the local seat", err)
 
@@ -395,6 +396,28 @@ class FleetTest(_Case):
         self.assertEqual(code, 1)  # myia-po-2024 still needs its account
         self.assertEqual(self._row(out, "myia-po-2023")[1:],
                          ["existe", "2/2", "absent", "propre", "pret"])
+
+    def test_host_name_names_the_local_seat_without_computername(self):
+        # Linux/WSL/CI: no COMPUTERNAME, the host name's first label is the
+        # seat, so its identity is still measured (here: shared -> lane).
+        self._write_manifest(["myia-po-2023", "myia-ai-01"])
+        fake = self._fake(identity="jsboige")
+        code, out, _ = self._run(fake, "--fleet", "--manifest", self.manifest,
+                                 computername="", hostname="MYIA-PO-2023.lan")
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2023")[4:], ["partagee", "lane"])
+        self.assertEqual(self._row(out, "myia-ai-01")[4], "n/a")
+
+    def test_fleet_without_any_local_seat_name_is_exit_2_not_ready(self):
+        # Review of #5123: with no name for the local seat, a seat signed in
+        # under a shared identity would have read "pret" and exit 0.
+        self._write_manifest(["myia-po-2023", "myia-ai-01"])
+        fake = self._fake(identity="jsboige")
+        code, out, err = self._run(fake, "--fleet", "--manifest", self.manifest,
+                                   computername="", hostname="")
+        self.assertEqual(code, 2)
+        self.assertIn("cannot resolve the local seat", err)
+        self.assertNotIn(" pret", out)
 
     def test_rights_are_read_once_per_repo_not_once_per_seat(self):
         self._write_manifest(["myia-po-2023", "myia-po-2024", "myia-web1"])
