@@ -142,6 +142,38 @@ appuyé sur le seul `PROMPT.md`. Le journal des événements le confirme : 3 lec
 6 éditions, 1 grep, 1 PowerShell refusé par la garde. Conséquence : la relecture assertion
 par assertion par la lane est obligatoire, pas une formalité.
 
+## Sélection du grain : un mauvais choix coûte sans produire
+
+Un grain ne produit une PR que si **deux** conditions tiennent ensemble : une sortie n'est pas
+lue, **et** une lecture y est légitime. Le sélecteur ne mesurait que la première. Mesure du
+05/12, deux grains pris à la queue de la file Vibe pour #13410 :
+
+| Grain | Ce que le sélecteur avait flaggé | Ce que Copilot a rendu | Coût |
+|-------|----------------------------------|------------------------|------|
+| `g41-symbolicai-15` | 5 cellules de code à sortie non lue | 0 modification, relais `NOTHING_TO_RELAY` | 34,49 crédits |
+| `g48-symbolicai-5-2` | 6 cellules de code à sortie non lue | 0 modification, aucune PR | 27,21 crédits |
+
+Le refus est justifié dans les deux cas, et c'est la mesure qui le dit :
+
+- **Sonde d'environnement.** Le premier grain était sélectionné sur des cellules qui impriment
+  une version, un chemin ou une capacité (`shutil.which`, `platform`, `sys.version`,
+  `HAS_* = ...`, `getcwd()`). Leur sortie committée n'est pas une démonstration à lire ; écrire
+  une lecture dessus serait du remplissage, que #17040 refuse.
+- **Lecture voisine.** Le second avait ses sorties lues par les cellules markdown 15, 25 et 30,
+  pour des cellules de code 13, 22 et 28. Une lecture peut suivre une ou deux cellules de code :
+  le test « markdown juste après » la manquait. Copilot l'a dit explicitement — « ajouter une
+  lecture après ces cellules empilerait deux lectures sur une même sortie, ce que #17040
+  interdit » — et a rendu un arbre propre.
+
+Règle corrigée, appliquée au sélecteur : exclure les sondes d'environnement, et chercher une
+cellule markdown dans les **trois** cellules qui suivent, pas seulement la première.
+
+Conséquence mesurée sur la file atteignable : **0 grain éligible sur 31**. La file n'est pas
+vide ; c'est le corpus #13410 atteignable qui n'offre plus de grain où la lecture manque *et*
+soit légitime. Un grain de ce type coûte 27 à 36 crédits et ne rend rien — l'asymétrie face au
+grain juste (24,05 crédits, PR #30009 mergée) est le vrai argument pour resserrer la sélection
+avant de tirer.
+
 ## Exemple mesuré
 
 Grain docs CoursIA #28542, tiré le 03/12.
