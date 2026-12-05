@@ -71,6 +71,10 @@ Assert-That "corps ensuite, sur fenetre etroite, sans aggregate" ($Block -match 
 Assert-That "repli si le RSM du siege precede #5042" ($Block -match 'n''a pas de `censusCounts`' -and $Block -match 'precede #5042')
 Assert-That "tool_usage_stats nomme avec start_date" ($Block -match 'action: "tool_usage_stats", start_date: "\d{4}-\d{2}-\d{2}"')
 Assert-That "relance unique apres timeout du rescan" ($Block -match 'relance UNE fois')
+# #5108: the call serves a freshness state; `computing` carries zero counters that are not a measure.
+Assert-That "etat de fraicheur lu avant tout chiffre (#5108)" ($Block -match 'lis `state` avant tout chiffre')
+Assert-That "computing n'est pas zero erreur" ($Block -match '`computing` = aucune mesure' -and $Block -match 'ce n''est PAS zero erreur')
+Assert-That "repli si le RSM du siege precede #5108" ($Block -match 'Sans champ `state`' -and $Block -match 'precede #5108')
 Assert-That "tier PG des conversations nomme" ($Block -match 'conversation_browser\(action: "list"')
 Assert-That "conversations bornees par startDate en stats compactes" ($Block -match 'startDate: "\d{4}-\d{2}-\d{2}", compactStats: true')
 Assert-That "timeout de list rapporte non mesure, jamais aucune conversation" ($Block -match 'non mesure \(timeout list\)' -and $Block -match 'jamais .{1,3}aucune conversation')
