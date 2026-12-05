@@ -12,8 +12,8 @@
 
 | Metric | Count |
 |--------|-------|
-| **Total models** | 10 (10 enabled, 0 disabled) |
-| **Top-level agents** | 44 |
+| **Total models** | 11 (11 enabled, 0 disabled) |
+| **Top-level agents** | 48 |
 | **Inline agents** (conversation-scoped) | 18 |
 | **Memory-enabled agents** | 5 |
 | **MCP plugins** | 6 |
@@ -35,6 +35,7 @@
 | `owui-expert-analyste` | open-webui.myia.io/openai | 131072 | N | Y | Y | OWUI Expert Analyste (wrapper Swift via owui-swift-1.5-27b, thinking enabled). |
 | `owui-redacteur-technique` | open-webui.myia.io/openai | 131072 | N | Y | Y | OWUI Rédacteur Technique (wrapper Swift via owui-swift-1.5-27b, thinking enabled). |
 | `owui-vision-expert` | open-webui.myia.io/openai | 131072 | Y | Y | Y | OWUI Expert Vision (wrapper Swift via owui-swift-1.5-27b, vision+thinking). |
+| `voltron-harness` | ${HUB_BASE_URL} | 32768 | N | N | Y | Harnais voltron (LFM3-1.7B + façade à gates, po-2028). UNE tâche JSON par appel ; le service exécute et rend un JSON déjà contrôlé par le gate (ok, stage, answer, detail). Pas de chat libre. Mesuré sur le siège : 96,3 tok/s de décode (passage le plus rapide, 27/11, hôte dégagé) et 3 673 tok/s agrégés à N=64 (17/11). |
 
 ## Agents
 
@@ -84,6 +85,10 @@
 | `mini-log-triager` | `frognano-4b` | — | N | Mini tier -- verbatim line triage of logs and text corpora (fan-out shard worker, jsboige/vllm#205). DELEGATE HERE: 'copy exactly every line matching <PATTERN>' on a <=50-line inline block; output must be an exact subset of the input. No counting, no aggregation, no judgement -- verification (grep truth + set-diff) stays with the caller. Economy (#63): the triage is mechanical. |
 | `swift-delegator` | `swift-1.5-27b` | sk_agent | N | Fleet medium (Swift-1.5-27B) that works by delegation: it keeps the judgement and hands the mechanical sub-tasks to the mini tier through the sk_agent plugin. DELEGATE TO IT: a task whose answer is a decision plus a set of short, tool-backed, verifiable sub-tasks. The child presets are mini-coder-fix, mini-repo-scan, mini-summarizer, mini-web-research — each states in its own description what it accepts and that code goes in the prompt. |
 | `pass-resumer` | `glm-5.3` | open_terminal | N | Medium tier — finalizes an inherited work pass. CALL IT WITH (the scheduler owns the pass and writes the prompt): (1) the inherited WORKTREE PATH — disk state is the truth of the pass; (2) the pass OBJECTIVE in 1-3 lines (the correction to finalize); (3) a BOUNDED summary of the dead pass, max 4000 chars — last actions, last known state, death point — NEVER the history or a transcript; (4) the EXPECTED DELIVERABLE (test to pass / file to produce / command that proves). The preset has no conversation history: anything not in the prompt must be re-derived from the worktree. Economy (#63): finalization is judgement on partial work — medium, not mini. |
+| `voltron-extract` | `voltron-harness` | — | N | Extraction structurée verbatim par le harnais voltron (po-2028). Contrat : une tâche JSON par appel, livrable dans answer, refus expliqué dans detail. |
+| `voltron-classify` | `voltron-harness` | — | N | Classification avec preuve citée par le harnais voltron (po-2028) ; gate = classe de la taxonomie + ligne citée mot pour mot. |
+| `voltron-numbers` | `voltron-harness` | — | N | Rapport chiffré fidèle par le harnais voltron (po-2028) ; gate = chaque nombre cité existe dans la source, le modèle ne calcule jamais. |
+| `voltron-diff` | `voltron-harness` | — | N | Rapport de divergence entre deux configs JSON par le harnais voltron (po-2028) ; le diff est calculé par l'outil, le modèle le rédige. |
 
 ## Inline Agents (conversation-scoped)
 
