@@ -332,7 +332,11 @@ def fetch_merged_prs_since(repo: str, cutoff: datetime, max_pages: int = 10) -> 
             f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc"
             f"&per_page=100&page={page}",
         ]
-        batch = _parse_json_lines(run_gh_text(cmd, repo), repo)
+        # Une page de 100 PRs fermees pese 2,07 Mo : 76 s mesures le 05/12
+        # 04:29Z sur jsboige/roo-extensions, au-dela du delai par defaut de
+        # 60 s -- l'organe rendait exit 2 "timeout apres 60s" a chaque passe
+        # (#3381 D3, bloc de fin de cycle).
+        batch = _parse_json_lines(run_gh_text(cmd, repo, timeout=180), repo)
         if not batch:
             break
         for pr in batch:
