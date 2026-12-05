@@ -112,6 +112,18 @@ Describe 'User arbitration registry contract' {
         @(Get-ArbitrationContractViolations -Text $mutant) | Should -Contain 'local registry file'
     }
 
+    It 'keeps the auto-loaded harnais-tightening rule on the global entry (mandate 2026-12-05)' {
+        # Section 1 of this rule is loaded in every workspace; it must name the
+        # global ASK-USER entry and neither old local registry file.
+        $harnais = Get-Content (Join-Path $repoRoot '.claude/configs/rules/harnais-tightening.md') -Raw
+        $harnais | Should -Match 'ASK-USER'
+        $harnais | Should -Match '(?i)global'
+        $harnais | Should -Not -Match '(user-question-registry|open-questions-ledger)\.md'
+        $mutant = $harnais.Replace('(entrée `ASK-USER` de la lane sur le `global`', '(`memory/open-questions-ledger.md`')
+        $mutant | Should -Not -Be $harnais
+        $mutant | Should -Match '(user-question-registry|open-questions-ledger)\.md'
+    }
+
     It 'rejects a registry entry spec without the death-check field' {
         $source = $carriers['.claude/configs/user-global-claude.md']
         $mutant = $source.Replace("comment verifier qu'elle est morte", "comment verifier qu'elle est traitee")

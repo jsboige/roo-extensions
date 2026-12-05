@@ -109,7 +109,7 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
   d'état** depuis le dernier post. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
   `gh pr view --json state`).
 - **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
-  `global` (le registre, mandat user 05/12), reposté sur changement, questions ouvertes seulement.
+  `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
 - `CronList` une dernière fois : la cadence debout est la dernière ligne du contrat de reprise.
 
 ---
