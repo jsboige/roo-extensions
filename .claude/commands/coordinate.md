@@ -23,7 +23,7 @@ Coordonner la flotte pour avancer sur le Project GitHub #67. **ai-01 est le coor
 
 **Référence :** [`docs/harness/reference/delegation.md`](../../docs/harness/reference/delegation.md)
 
-Déléguer ce qui est autonome (entrées claires, sorties définies), parallélisable, ou une recherche approfondie qui n'a pas besoin du contexte accumulé. **Garder** : décisions d'architecture, conflits git, communication user, validation user d'une nouvelle issue, mise à jour du dashboard, tâches triviales (< 1 min). Agents indépendants : lancés en parallèle dans une seule réponse.
+Déléguer ce qui est autonome (entrées claires, sorties définies), parallélisable, ou une recherche approfondie qui n'a pas besoin du contexte accumulé. **Garder** : décisions d'architecture, conflits git, communication user, mise à jour du dashboard, tâches triviales (< 1 min). Agents indépendants : lancés en parallèle dans une seule réponse.
 
 ## Workflow de Coordination
 
