@@ -13,17 +13,22 @@
 #   1. The frontmatter declares `version`.
 #   2. When the body carries a `**Version:**` line, both versions are equal.
 #      A body without that line is not compared (4 of 9 on 2026-12-06).
-#   3. At least 5 skills are compared. A body line the scanner cannot read
-#      would otherwise empty the comparison and leave this guard green.
+#   3. At least 5 skills are compared -- today's count of comparable skills,
+#      so the margin is zero on purpose: dropping a comparable skill is a
+#      deliberate act that must revisit this constant. A body line the
+#      scanner cannot read shrinks the comparison silently; the finding
+#      names every skill it no longer reads (the four non-comparable ones
+#      included, so read the list against the shape of each skill).
 #   Mutant controls prove the scanner sees a missing frontmatter, a missing
 #   frontmatter version, both sides of a disagreement, and a comparison that
 #   fell silent.
 #
 # Blind spot, on purpose: the number itself is not checked against git
 # history or a changelog. Body lines of other shapes (`**Version :**`,
-# `Version:` without bold, a leading `v`, an indented line, a line inside a
-# code fence) are not read; none exists on 2026-12-06, and point 3 turns
-# their arrival into a red test instead of a silent pass.
+# `Version:` without bold, a leading `v`, an indented line) are not read,
+# and the first `**Version:**` after the frontmatter wins even inside a code
+# fence (no skill carries one on 2026-12-06). The comparison count is what
+# makes a change of shape visible: it drops toward the minimum of 5.
 #
 # This file is pure ASCII on purpose (Windows PowerShell 5.1 reads a
 # BOM-less script as ANSI).
@@ -77,7 +82,8 @@ Describe 'skill version - frontmatter equals the version the body declares' {
 
             if (@($Read.Compared).Count -ge $MinCompared) { return $null }
             $skipped = @($Read.Skills | Where-Object { $Read.Compared -notcontains $_ })
-            return "only $(@($Read.Compared).Count) of $(@($Read.Skills).Count) skills compared (minimum $MinCompared); not compared: $($skipped -join ', ') - a body **Version:** line the scanner cannot read makes this guard mute"
+            $list = if ($skipped.Count -gt 0) { $skipped -join ', ' } else { 'none (no skill seen)' }
+            return "only $(@($Read.Compared).Count) of $(@($Read.Skills).Count) skills compared (minimum $MinCompared); not compared: $list - a body **Version:** line the scanner cannot read makes this guard mute"
         }
 
         # Real repo content.
@@ -112,6 +118,11 @@ Describe 'skill version - frontmatter equals the version the body declares' {
         # The finding IS the failure message: it names the skills that were not compared.
         $finding = Get-SkillVersionMuteFinding -Read (Get-SkillVersionRead -Texts $script:repoTexts) -MinCompared 5
         $finding | Should -BeNullOrEmpty
+    }
+
+    It 'an empty tree is reported as comparing no skill at all' {
+        $finding = Get-SkillVersionMuteFinding -Read (Get-SkillVersionRead -Texts @{}) -MinCompared 5
+        $finding | Should -Match 'only 0 of 0 skills compared \(minimum 5\); not compared: none \(no skill seen\)'
     }
 
     It 'a skill that declares its version in the frontmatter only is not compared, and is not counted' {
