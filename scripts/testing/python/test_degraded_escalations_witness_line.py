@@ -20,6 +20,13 @@ Une lecture ligne par ligne (`grep '^ring:'`) ne voit ni l'une ni l'autre,
 et la lane ne peut plus distinguer « sonnerie deja sonnee dans la tranche »
 de « sonnerie non partie ».
 
+Le tampon de stdout de l'enfant est FIXE par le driver, à la taille que le
+test lui donne. Sa taille par défaut dépend de l'interpréteur et de la
+plateforme : 8192 octets sous Python 3.13, 131072 sous 3.14 (le `python3`
+du runner de CI). Un fixture bâti sur `io.DEFAULT_BUFFER_SIZE` du processus
+de test a cassé en CI sans que le contrat change (revue ai-01, rx#5150) :
+ici la garde compare la sortie au tampon RÉEL de l'enfant.
+
 Cette suite fixe le CONTRAT du correctif, AU NIVEAU DES DESCRIPTEURS : un
 vrai sous-processus, stdout et stderr dans le MEME tube. Un `redirect_stdout`
 sur un `StringIO` ne verrait rien — un `StringIO` n'a pas de tampon.
@@ -32,8 +39,8 @@ Stdlib `unittest` seulement : `unittest discover -s scripts/testing/python`
 tourne en CI sur ubuntu.
 """
 
-import io
 import json
+import math
 import os
 import subprocess
 import sys
@@ -46,6 +53,24 @@ SCRIPT = (Path(__file__).resolve().parents[2] / "diagnostic"
 
 NOW = "2026-11-03T09:00:00Z"
 
+# Tailles du tampon de stdout de l'enfant, en octets (fixées par le driver).
+# 8192 : défaut de Python 3.13, la taille des sièges qui ont mesuré le
+# collage. 131072 : défaut de Python 3.14, l'interpréteur du runner de CI.
+STDOUT_BUFFER_BYTES = 8192
+STDOUT_BUFFER_BYTES_PYTHON_314 = 131072
+# Variable d'environnement qui porte cette taille à l'enfant.
+STDOUT_BUFFER_ENV = "CDE_WITNESS_STDOUT_BUFFER_BYTES"
+
+
+def lanes_for(buffer_bytes):
+    """Assez de lanes pour que le rapport dépasse deux fois le tampon.
+
+    Compté bas : 100 octets par lane (mesuré : ~130 sur le runner, 26104
+    octets pour 200 lanes). La garde du test s'en assure — un rapport qui
+    maigrirait échouerait haut, pas en silence.
+    """
+    return math.ceil((2 * buffer_bytes + 4096) / 100)
+
 # Le processus enfant charge l'organe et remplace son transport : la sonnerie
 # « part » sans qu'aucun appel sorte de la machine. argv : organe, fichier
 # d'environnement de siège (jamais lu : inexistant), issue du transport, puis
@@ -55,7 +80,17 @@ NOW = "2026-11-03T09:00:00Z"
 # ligne témoin : elle se collerait à la ligne de ce WARNING et non à celle du
 # rapport — la forme de l'issue ne serait pas reproduite.
 DRIVER = r'''
-import importlib.util, json, sys
+import importlib.util, io, json, os, sys
+
+# Tampon de stdout FIXE par le test : le defaut depend de l'interprete et de
+# la plateforme, et le contrat ne doit pas en dependre. detach() deux fois
+# laisse les deux couches d'origine sans flux : aucune ne fermera le
+# descripteur 1 en dessous du nouveau tampon.
+encoding, errors = sys.stdout.encoding, sys.stdout.errors
+raw = sys.stdout.detach().detach()
+sys.stdout = io.TextIOWrapper(
+    io.BufferedWriter(raw, int(os.environ["@@STDOUT_BUFFER_ENV@@"])),
+    encoding=encoding, errors=errors)
 
 spec = importlib.util.spec_from_file_location("cde_witness", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
@@ -76,7 +111,7 @@ def transport(arguments, url, bearer, timeout=10.0, client=None, **_kw):
 
 module._load_transport = lambda: transport
 sys.exit(module.main(sys.argv[4:]))
-'''
+'''.replace("@@STDOUT_BUFFER_ENV@@", STDOUT_BUFFER_ENV)
 
 
 class WitnessLine(unittest.TestCase):
@@ -98,13 +133,19 @@ class WitnessLine(unittest.TestCase):
         path.write_text("".join(entries), encoding="utf-8")
         return path
 
-    def run_organ(self, lanes=1, transport_result="posted", *extra):
-        """Le flux FUSIONNÉ, comme `> fichier 2>&1` l'écrit."""
+    def run_organ(self, lanes=1, transport_result="posted", *extra,
+                  stdout_buffer=STDOUT_BUFFER_BYTES):
+        """Le flux FUSIONNÉ, comme `> fichier 2>&1` l'écrit.
+
+        `stdout_buffer` : la taille du tampon de stdout de l'enfant, en octets.
+        """
         env = dict(os.environ)
-        # Ni tampon vide (`-u`, PYTHONUNBUFFERED) : le défaut est le contrat.
+        # Ni tampon vide (`-u`, PYTHONUNBUFFERED) : stdout est mis en tampon,
+        # à la taille fixée par le driver — c'est le contrat éprouvé.
         env.pop("PYTHONUNBUFFERED", None)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env.pop("ORGAN_ENV_FILE", None)
+        env[STDOUT_BUFFER_ENV] = str(stdout_buffer)
         argv = [sys.executable, str(self.driver), str(SCRIPT),
                 str(self.root / "no-seat-default.env"), transport_result,
                 "--dashboard-file", str(self.dashboard(lanes)),
@@ -139,22 +180,33 @@ class WitnessLine(unittest.TestCase):
             "1 echeance(s) depassee(s) sans [REPAIRED] — "
             "overdue=1 waiting=0 repaired=0")
 
-    def test_report_longer_than_the_stdout_buffer(self):
-        # La forme de l'issue : le rapport depasse le tampon, et stdout a
-        # vide un bord MI-LIGNE quand la ligne temoin part — elle se colle au
-        # bout de la ligne coupee. Si le bord tombe en debut de ligne (forme
-        # voisine, non observee), c'est l'assertion d'ordre qui la voit.
-        # Garde du fixture : la sortie depasse deux fois le tampon.
-        code, text = self.run_organ(lanes=200)
+    def assert_long_report(self, lanes, buffer_bytes):
+        """La forme de l'issue : le rapport depasse le tampon, et stdout a
+        vide un bord MI-LIGNE quand la ligne temoin part — elle se colle au
+        bout de la ligne coupee. Si le bord tombe en debut de ligne (forme
+        voisine, non observee), c'est l'assertion d'ordre qui la voit.
+        Garde du fixture : la sortie depasse deux fois le tampon de l'enfant.
+        """
+        code, text = self.run_organ(lanes, stdout_buffer=buffer_bytes)
         self.assertEqual(code, 2)
-        self.assertGreater(len(text.encode("utf-8")),
-                           2 * io.DEFAULT_BUFFER_SIZE)
+        self.assertGreater(len(text.encode("utf-8")), 2 * buffer_bytes,
+                           f"rapport trop court pour {lanes} lanes")
         self.assert_witness_after_the_report(
             text,
-            "ring: sonnerie ASK-USER postee sur le dashboard global "
-            "(200 escalade(s))",
-            "200 echeance(s) depassee(s) sans [REPAIRED] — "
-            "overdue=200 waiting=0 repaired=0")
+            f"ring: sonnerie ASK-USER postee sur le dashboard global "
+            f"({lanes} escalade(s))",
+            f"{lanes} echeance(s) depassee(s) sans [REPAIRED] — "
+            f"overdue={lanes} waiting=0 repaired=0")
+
+    def test_report_longer_than_the_stdout_buffer(self):
+        self.assert_long_report(200, STDOUT_BUFFER_BYTES)
+
+    def test_report_longer_than_a_128_kib_buffer(self):
+        # Le defaut de Python 3.14 (CI). Un rapport de 200 lanes (26 Ko) ne
+        # le franchit pas : sans le vidage, la ligne temoin y precederait tout
+        # le rapport. Ici il le depasse deux fois — la forme de l'issue.
+        self.assert_long_report(lanes_for(STDOUT_BUFFER_BYTES_PYTHON_314),
+                                STDOUT_BUFFER_BYTES_PYTHON_314)
 
     def test_json_report_stays_one_document(self):
         # Sortie machine : le document JSON d'abord, ENTIER ; la ligne temoin
