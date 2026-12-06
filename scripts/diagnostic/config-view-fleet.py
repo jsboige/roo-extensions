@@ -61,7 +61,12 @@ majority; names in ``machines[].driftKeys``), ``summary.splitKeys`` non-empty
 ``summary`` freshness fields (``enRetard``/``absent``/``illisible``) → seats
 not publishing (not installed yet, or the publisher died).
 ``summary.denyJudgedBy`` says which rule produced the ``permissions:deny``
-verdict (``canon-inclusion`` or the ``consensus-equality`` fallback).
+verdict (``canon-inclusion`` or the ``consensus-equality`` fallback), and
+``summary.denyMissingCanon`` names the canonical entries a seat lacks
+(``{entry: [seats]}``) — the consumer tells "the canon moved ahead of the
+fleet" from "these seats are stale". It is ``None`` when the rule was not
+inclusion: the canonical entries were then never compared, so nothing was
+measured.
 """
 
 from __future__ import annotations
@@ -290,9 +295,31 @@ def detect_drift(rows, deny_canon=None):
         # (e.g. ScheduleWakeup) is a preserved seat choice — equality would
         # flag it on every cycle of a 5/4 split, forever.
         for row in fresh:
-            if deny_canon - _deny_entries(row["config"]):
+            missing = sorted(deny_canon - _deny_entries(row["config"]))
+            # Kept on the row: build_json turns it into the fleet view of
+            # WHICH canonical entry is missing (#5162 review, remark LOW).
+            row["denyMissingCanon"] = missing
+            if missing:
                 drift[row["machine"]].append("permissions:deny")
     return {m: keys for m, keys in drift.items() if keys}, split, True
+
+
+def _deny_missing_by_entry(rows):
+    """{canonical entry: [seats lacking it]} over the rows judged by inclusion.
+
+    ``None`` when the rule that produced the verdict was NOT inclusion (the
+    consensus-equality fallback, or no quorum): the canonical entries were
+    never compared, so nothing was measured — never an empty dict that would
+    read as "nothing is missing".
+    """
+    judged = [row for row in rows if "denyMissingCanon" in row]
+    if not judged:
+        return None
+    missing = {}
+    for row in judged:
+        for entry in row["denyMissingCanon"]:
+            missing.setdefault(entry, []).append(row["machine"])
+    return missing
 
 
 # ---------------------------------------------------------------------------
@@ -360,6 +387,16 @@ def render_table(rows, drift, split, quorum, max_age_minutes):
         lines.append(
             f"consensus: PAS de verdict ({fresh} temoin(s) frais — quorum 2 requis)"
         )
+    # Which canonical entry is missing, and where (#5162 review, remark LOW):
+    # the table names it too, so a reader can tell a canon that moved ahead
+    # of the fleet from seats that went stale.
+    deny_missing = _deny_missing_by_entry(rows)
+    if deny_missing:
+        for entry, holders in sorted(deny_missing.items()):
+            lines.append(
+                f"  permissions:deny — entree canon manquante: {entry} "
+                f"sur {len(holders)}/{fresh} siege(s): {', '.join(holders)}"
+            )
     return "\n".join(lines)
 
 
@@ -377,6 +414,12 @@ def build_json(rows, drift, split, quorum, max_age_minutes, now_iso,
         # canonical ENSURE-list by inclusion, or the equality fallback when
         # the template could not be read.
         "denyJudgedBy": deny_judged_by,
+        # WHICH canonical entry is missing on which seat (#5162 review, remark
+        # LOW): it separates "the canon moved ahead, no seat redeployed yet"
+        # (the same entry missing everywhere) from "these seats are stale"
+        # (different entries per seat). None when the rule was not inclusion —
+        # the canonical entries were then never compared, so nothing measured.
+        "denyMissingCanon": _deny_missing_by_entry(rows),
         # Keys with NO strict majority: fleet-wide disagreement, no machine to
         # blame. The case-19 alert consumer reads this field (see docstring).
         "splitKeys": sorted(split.keys()),

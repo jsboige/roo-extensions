@@ -229,6 +229,8 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertEqual(payload["summary"]["driftingMachines"], 0)
         self.assertEqual(payload["summary"]["splitKeys"], [])
         self.assertEqual(payload["summary"]["denyJudgedBy"], "canon-inclusion")
+        # inclusion judged: nothing canonical is missing anywhere
+        self.assertEqual(payload["summary"]["denyMissingCanon"], {})
 
     def test_deny_missing_canon_entry_is_drift(self):
         """The other half of the criterion: a canonical entry actually missing
@@ -247,6 +249,28 @@ class FleetConfigViewTest(unittest.TestCase):
         blamed = {m["machine"] for m in payload["machines"] if m["driftKeys"]}
         self.assertEqual(blamed, {"myia-web2"})
         self.assertEqual(payload["summary"]["splitKeys"], [])
+        # WHICH canonical entry is missing, and on which seat (#5162 review)
+        self.assertEqual(payload["summary"]["denyMissingCanon"],
+                         {"NotebookEdit": ["myia-web2"]})
+        per_machine = {m["machine"]: m.get("denyMissingCanon")
+                       for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-web2"], ["NotebookEdit"])
+        self.assertEqual(per_machine["myia-web1"], [])
+
+    def test_deny_canon_ahead_of_fleet_names_the_entry(self):
+        """The canon moved ahead of every seat (a new canonical entry, nobody
+        redeployed yet): all seats drift on it, and the verdict SAYS WHICH entry
+        — otherwise it reads as N stale seats."""
+        self._write_template(["AskUserQuestion", "NotebookEdit", "NewTool"])
+        self._three_fresh()  # every seat holds only AskUserQuestion+NotebookEdit
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("entree canon manquante: NewTool", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 3)
+        self.assertEqual(payload["summary"]["denyMissingCanon"],
+                         {"NewTool": ["myia-web1", "myia-web2", "myia-po-2028"]})
 
     def test_deny_unreadable_template_falls_back_to_consensus(self):
         """No canonical list readable: the pre-#5162 equality rule applies and
@@ -258,6 +282,10 @@ class FleetConfigViewTest(unittest.TestCase):
         code, out_json, err = self._run("--template", missing, "--json")
         payload = json.loads(out_json)
         self.assertEqual(payload["summary"]["denyJudgedBy"], "consensus-equality")
+        # the canonical entries were never compared: nothing measured, so the
+        # field is null — never an empty dict that would read as "nothing
+        # is missing"
+        self.assertIsNone(payload["summary"]["denyMissingCanon"])
 
     def test_single_witness_no_quorum(self):
         self._write_state("myia-web1", _snapshot(FRESH_ISO))
