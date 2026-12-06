@@ -67,12 +67,18 @@ Semantique du deploiement (`Deploy-GlobalConfig.ps1 -Target settings`) :
   si une source geree dit `true` ; elle l'ignore depuis un `.claude/settings.json`
   de projet. Effet a mesurer par claudish sur les sessions redemarrees.
 - **`CLAUDE_CODE_SUBAGENT_MODEL` = `cx@gpt-6-luna` (03/12, #5089)** : la
-  variable accepte un id servi par claudish (mesure ai-01 du 03/12, rx#5093).
-  Un sous-agent lance sans `model` part sur les credits d'abonnement OpenAI
-  (Luna, classe Haiku) au lieu du role sonnet, dont le repli est payant. Le
-  motif de la decision user du 05/11 (plus de Swift en sous-agent) est garde.
-  Precedence mesuree : `model` de l'appel > `model:` de la definition > cette
-  variable.
+  variable ne gouverne que les appels **sans** `model` — le **repli** d'un
+  sous-agent non nomme (agents integres, skills), pas le defaut : la regle
+  globale `always-sonnet-subagent` (v2.2.0) garde `sonnet` comme defaut et
+  impose un `model` explicite ou un agent `sol`/`terra`/`luna`, donc une session
+  conforme ne l'atteint jamais (mesure 06/12 : les 18 definitions d'agent du
+  depot et les 10 agents deployes sur po-2027 portent tous un `model:` ; les 2
+  fichiers du depot sans frontmatter ne sont pas des definitions d'agent). La
+  valeur accepte un id servi par claudish (mesure ai-01 du 03/12, rx#5093) : un
+  appel sans `model` part sur les credits d'abonnement OpenAI (Luna, classe
+  Haiku) au lieu du role sonnet, dont le repli est payant. Le motif de la
+  decision user du 05/11 (plus de Swift en sous-agent) est garde. Precedence
+  mesuree : `model` de l'appel > `model:` de la definition > cette variable.
 - **Surete** : backup horodate avant ecriture, UTF-8 sans BOM, re-parse
   systematique apres ecriture (un settings.json casse casse toutes les sessions
   de la machine). Les deux interpreteurs (5.1 et 7) valides.
