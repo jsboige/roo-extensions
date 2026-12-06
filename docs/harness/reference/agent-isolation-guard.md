@@ -1,27 +1,36 @@
 # Garde PreToolUse — isolation worktree des sous-agents sous un lecteur en minuscule (#4934)
 
-**Hook :** `scripts/hooks/guard-agent-isolation.js` · **Tests :** `scripts/hooks/tests/guard-agent-isolation.test.js` (CI, job statique)
-**Rollback :** `AGENT_ISOLATION_GUARD=0` (refus d'isolation) · `AGENT_PIN_STRIP=0` (réécriture des agents épinglés, #5089)
+**Hook :** `scripts/hooks/guard-agent-isolation.js` · **Tests :** `scripts/hooks/tests/guard-agent-isolation.test.js` (CI, job statique, 44 assertions)
+**Rollback :** `AGENT_ISOLATION_GUARD=0` (la garde ne fait plus rien) · `AGENT_ISOLATION_REWRITE=0` (rend le refus, #5089 G1d) · `AGENT_PIN_STRIP=0` (retrait de `model` des agents épinglés, #5089 G1c)
 
-## Ce que la garde refuse
+## Ce que la garde neutralise
 
 Un appel `Agent` (ou `Task`, l'ancien nom) avec `isolation: "worktree"` **ou `isolation: "remote"`**,
 lancé depuis une session dont le dossier de travail commence par une lettre de lecteur **minuscule**
-(`d:\…`, `c:/…`). Exit 2, avec la réécriture : relancer le même appel **sans** `isolation` ; si le
-sous-agent doit écrire, créer d'abord un worktree (`git worktree add`) et lui passer ce chemin dans le
-prompt. Le message nomme le mode demandé ; pour `remote`, il dit aussi que le client le fait retomber
-sur `worktree`.
+(`d:\…`, `c:/…`). Le hook retire `isolation` et rend l'appel réécrit (`updatedInput` sur stdout,
+`permissionDecision: "allow"`, exit 0) — pour **tout** `subagent_type` depuis #5089 G1d (demande
+po-2025:claudish du 06/12 00:50Z). Le brief reçoit une ligne qui nomme le remède que le message de
+refus prescrivait : créer d'abord un worktree (`git worktree add <chemin> -b <branche>`) si le
+sous-agent doit écrire. `model` n'est pas touché sur cette voie.
 
-Tout le reste passe : session en majuscule (`D:\`, contrôle positif, `worktree` comme `remote`), appel
-sans isolation, chemins POSIX, autre outil que `Agent`/`Task`, payload illisible (fail-open).
+Le refus (exit 2, même message qu'avant) ne subsiste que sous `AGENT_ISOLATION_REWRITE=0` : c'est un
+rollback, pas le comportement par défaut. Le message nomme le mode demandé ; pour `remote`, il dit
+aussi que le client le fait retomber sur `worktree`.
 
-## Agents épinglés : réécriture au lieu de refus (#5089 G1c)
+Tout le reste passe, sans réécriture : session en majuscule (`D:\`, contrôle positif, `worktree` comme
+`remote`), appel sans isolation, chemins POSIX, autre outil que `Agent`/`Task`, payload illisible
+(fail-open).
+
+## Agents épinglés : en plus, `model` retiré et note sèche (#5089 G1c)
+
+Depuis G1d, la réécriture de `isolation` est commune à tous les agents. Les trois agents épinglés en
+diffèrent sur deux points seulement.
 
 `sol`, `terra` et `luna` fixent leur modèle dans leur définition, et un `model` passé à l'appel l'écrase
-(règle `always-sonnet-subagent` v2.2). Pour ces trois agents (nom exact, en minuscules), la garde ne refuse
-pas, sauf rollback `AGENT_PIN_STRIP=0` : elle réécrit l'appel (`updatedInput` sur stdout,
-`permissionDecision: "allow"`, exit 0). Ce `allow` vaut aussi quand seul `model` est retiré : sur un siège
-où `Agent` demanderait une approbation, la garde décide à sa place.
+(règle `always-sonnet-subagent` v2.2). La garde réécrit l'appel (`updatedInput` sur stdout,
+`permissionDecision: "allow"`, exit 0) — ce `allow` vaut aussi quand seul `model` est retiré : sur un siège
+où `Agent` demanderait une approbation, la garde décide à sa place. `AGENT_PIN_STRIP=0` les rend au
+traitement commun (réécriture de `isolation` seule, `model` conservé).
 
 - `model` est **toujours** retiré.
 - `isolation` est retirée **là où la garde l'aurait refusée** (lecteur en minuscule) : c'est la réécriture
@@ -37,15 +46,29 @@ même quand on le lui interdit. Mesures du 04/12 sur ai-01, Claude Code 2.1.283,
 - sous `d:\`, la garde l'a refusé à chaque essai (~28 refus, aucun abouti).
 
 Les hooks `PreToolUse` reçoivent tous l'entrée **d'origine** (ils tournent en parallèle). Un second hook
-qui retirerait `isolation` arriverait donc trop tard : le refus passe avant. La réécriture vit pour cette
-raison dans ce hook-ci.
+qui retirerait `isolation` arriverait donc trop tard : ce hook-ci a déjà statué. La réécriture vit pour
+cette raison dans ce hook-ci.
 
 Témoin de bout en bout (04/12, même parent, session sous `d:\`) : l'appel émis portait `model: "sonnet"`
 et `isolation: "remote"`. Il a été réécrit en un seul essai, et `terra` a été servie par `gpt-6.1-terra`
 (champ `model` des réponses), boucle d'outils menée à terme.
 
-Les autres agents gardent le traitement commun : un parent OpenAI qui remplit `isolation` sous `d:\`
-reste refusé.
+Les autres agents ne perdent jamais `model` : seul `isolation` est retirée, et la note du brief nomme le
+remède (créer un worktree) au lieu de l'interdiction sèche réservée aux épinglés.
+
+## Tout agent : même réécriture, `model` intact (#5089 G1d)
+
+Demande po-2025:claudish du 06/12 00:50Z, acceptée par roo-extensions (propriétaire du hook) : appliquer
+à **tout** `subagent_type` la réécriture déjà faite pour les épinglés, en se limitant à `isolation`.
+La boucle mesurée le 04/12 sur ai-01 (~28 refus, aucun appel abouti) n'était pas propre aux trois
+agents : un parent servi par OpenAI remplit aussi `isolation` pour `general-purpose`, `Explore`, etc.,
+et un parent Claude recevait un refus qu'il ne pouvait traiter qu'en relançant — la réécriture lui
+épargne ce tour.
+
+Coût écrit, pas caché : un sous-agent qui devait écrire reçoit la consigne de créer son propre worktree
+au lieu d'être refusé, et un parent Claude qui demandait explicitement `isolation: "worktree"` obtient
+un sous-agent sans isolation. C'est le prix de la sortie de boucle ; `AGENT_ISOLATION_REWRITE=0` rend le
+refus, et `AGENT_ISOLATION_GUARD=0` désactive la garde entière.
 
 ## Pourquoi
 
