@@ -29,11 +29,14 @@ BeforeDiscovery {
     # submodule is not populated). Activation keys on the rename-wait FEATURE (its
     # RENAME_WAITS_MS constant), never on the log lines the test protects: keyed on the lines,
     # a writer that reworded them would turn the test into a silent skip (independent review).
+    # Only a DECLARATION counts, so a mention in a comment does not activate it. Limit: renaming
+    # the constant deactivates the test -- once every checkout's gitlink is past ms#2098 (bump
+    # #5171), this guard can be dropped and the contract left always on.
     $publishScriptAtDiscovery = Join-Path $PSScriptRoot '..\..\..\mcps\internal\servers\roo-state-manager\scripts\publish-build.mjs'
     $contractActive = $false
     if (Test-Path $publishScriptAtDiscovery) {
         $rawAtDiscovery = Get-Content $publishScriptAtDiscovery -Raw
-        $contractActive = [bool]($rawAtDiscovery -and $rawAtDiscovery -match '\bRENAME_WAITS_MS\b')
+        $contractActive = [bool]($rawAtDiscovery -and $rawAtDiscovery -match '(?m)^\s*(?:export\s+)?(?:const|let|var)\s+RENAME_WAITS_MS\b')
     }
 }
 
@@ -244,11 +247,15 @@ Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
         It 'Still selects BOTH lines publish-build.mjs writes (the selector and the writer cannot drift apart)' {
             # One check per event: with a single pooled list, either line alone satisfied the
             # assertion, so losing one of the two went unnoticed (independent review).
+            # Only a LIVE log call counts -- a statement opening on console.<level>( with the marker
+            # as the literal's head. A commented-out call, or the old text kept in a comment, must
+            # not satisfy the contract (delta review: both calls commented out still passed).
             $writerLines = @((Get-Content $script:publishScript -Raw) -split "`r?`n")
             foreach ($logEvent in @('rename refused', 'rename went through')) {
                 $marker = "[publish-build] $logEvent"
-                $line = @($writerLines | Where-Object { $_.Contains($marker) }) | Select-Object -First 1
-                $line | Should -Not -BeNullOrEmpty -Because "publish-build.mjs carries RENAME_WAITS_MS, so it must still log the '$logEvent' event the helper selects"
+                $callPattern = '^\s*console\.(?:log|warn|error|info)\(\s*[`''"]' + [regex]::Escape($marker)
+                $line = @($writerLines | Where-Object { $_ -match $callPattern }) | Select-Object -First 1
+                $line | Should -Not -BeNullOrEmpty -Because "publish-build.mjs declares RENAME_WAITS_MS, so a live console call must still log the '$logEvent' event the helper selects"
                 # The static head of the literal: up to the first template, else up to its closing quote.
                 $rest = $line.Substring($line.IndexOf($marker))
                 $cut = $rest.IndexOf('${')
