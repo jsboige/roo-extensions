@@ -454,6 +454,19 @@ function Get-BuildFailureReport {
     return "$full. ${tailLabel}:`n$tail"
 }
 
+# --- Rename-wait evidence (#5161) ---
+# A build that exits 0 drops its whole output: the line publish-build.mjs writes when a refused
+# rename finally goes through -- the measure RENAME_WAITS_MS is calibrated on (ms#2096) -- reached
+# no seat's journal. These are the only lines worth keeping from a build that succeeded; the exit
+# code stays the judge of the build itself.
+function Get-PublishRenameEvidence {
+    param($Output)
+    $lines = @(@($Output) | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+    $hits = @($lines | Where-Object { $_ -match '\[publish-build\] rename (refused|went through)' })
+    if ($hits.Count -eq 0) { return '' }
+    return ($hits -join ' | ')
+}
+
 # Engine-portable JSON -> IDictionary, both Windows PowerShell 5.1 and PowerShell 7+ (#2368):
 # the two available mechanisms are MUTUALLY EXCLUSIVE (-AsHashtable does not exist on 5.1;
 # JavaScriptSerializer lives in System.Web.Extensions, .NET Framework only). Same name and
@@ -1297,6 +1310,14 @@ try {
     $buildOutput = & cmd /c "npm run build 2>&1"
     $buildExit = $LASTEXITCODE
     if ($buildExit -eq 0) {
+        # Evidence only, and only when the publish logged a refusal: nothing is printed when the
+        # rename went through on the first attempt, and the exit code above stays the one judge.
+        # Before REBUILT, which has to remain the closing line: the worker and the meta-audit log
+        # the helper's last lines as its verdict.
+        $renameEvidence = Get-PublishRenameEvidence -Output $buildOutput
+        if ($renameEvidence) {
+            Write-Result 'INFO' "The rename of the staged tree was refused during the publish and waited out. publish-build.mjs said (the measure RENAME_WAITS_MS is calibrated on, ms#2096): $renameEvidence"
+        }
         if ($vintageMode) {
             Write-Result 'REBUILT' "Vintage published and marker switched - live v5 wrappers hot-swap on their own; v4 hosts pick it up at next session spawn. No restart owed (#3713)."
         } else {
