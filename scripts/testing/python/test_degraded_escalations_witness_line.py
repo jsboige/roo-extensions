@@ -1,26 +1,32 @@
 #!/usr/bin/env python3
-"""La ligne temoin de la sonnerie doit tenir SEULE sur SA ligne (#5149).
+"""La ligne temoin de la sonnerie doit tenir SEULE sur SA ligne, APRES le
+rapport (#5149).
 
-Mesure (06/12, po-2028, Python 3.13) : une lane récupère les deux flux de
-l'organe dans le même fichier (`> fichier 2>&1`). Le rapport part sur stdout,
-mis en tampon dès qu'il est redirigé ; la ligne témoin (`ring: …`, ou `ERROR:
-la sonnerie N'EST PAS partie …`) part sur stderr, qui ne l'est pas. Elle est
-donc écrite AVANT la dernière tranche du rapport — et se retrouve collée au
-bout d'une ligne de celui-ci. Une lecture ligne par ligne (`grep '^ring:'`)
-ne la voit pas, et la lane ne peut plus distinguer « sonnerie déjà sonnée
-dans la tranche » de « sonnerie non partie ».
+Mesure (06/12, po-2028) : une lane recupere les deux flux de l'organe dans
+le meme fichier (`> fichier 2>&1`). Le rapport part sur stdout, mis en
+tampon des qu'il est redirige ; la ligne temoin (`ring: …`, ou `ERROR: la
+sonnerie N'EST PAS partie …`) part sur stderr, qui ne l'est pas. Elle est
+donc ecrite AVANT la derniere tranche du rapport. Deux formes, mesurees
+toutes deux depuis po-2024 sur l'organe d'avant le correctif :
 
-Ce suite fixe le CONTRAT du correctif, AU NIVEAU DES DESCRIPTEURS : un vrai
-sous-processus, stdout et stderr dans le MÊME tube. Un `redirect_stdout` sur
-un `StringIO` ne verrait rien — un `StringIO` n'a pas de tampon.
+- rapport plus long que le tampon de stdout (8192 octets) : la ligne
+  temoin se colle au bout d'une ligne du rapport, coupee par le bord du
+  tampon — la forme de l'issue, vue pour chaque taille de 63 a 260
+  escalades ;
+- rapport plus court : rien n'est encore sorti, elle precede tout le
+  rapport.
 
-- le rapport est plus long que le tampon de stdout (8192 octets) : avant le
-  correctif, la ligne témoin tombe au milieu du rapport, collée mi-ligne ;
-- il est plus court : avant le correctif, elle précède tout le rapport.
+Une lecture ligne par ligne (`grep '^ring:'`) ne voit ni l'une ni l'autre,
+et la lane ne peut plus distinguer « sonnerie deja sonnee dans la tranche »
+de « sonnerie non partie ».
 
-Les deux cas sont couverts. Aucun réseau, aucune config de siège : le
-transport est remplacé DANS le processus enfant, `--env-file ""` coupe tout
-pointeur de siège, et `main` ne prend pas le verrou (#5019).
+Cette suite fixe le CONTRAT du correctif, AU NIVEAU DES DESCRIPTEURS : un
+vrai sous-processus, stdout et stderr dans le MEME tube. Un `redirect_stdout`
+sur un `StringIO` ne verrait rien — un `StringIO` n'a pas de tampon.
+
+Aucun reseau, aucune config de siege : le transport est remplace DANS le
+processus enfant, `--env-file ""` coupe tout pointeur de siege, et `main`
+ne prend pas le verrou (#5019).
 
 Stdlib `unittest` seulement : `unittest discover -s scripts/testing/python`
 tourne en CI sur ubuntu.
@@ -44,6 +50,10 @@ NOW = "2026-11-03T09:00:00Z"
 # « part » sans qu'aucun appel sorte de la machine. argv : organe, fichier
 # d'environnement de siège (jamais lu : inexistant), issue du transport, puis
 # les arguments de l'organe.
+# L'auteur de la sonnerie est résolu, comme depuis un checkout git. Depuis un
+# répertoire hors dépôt, l'organe écrit un WARNING sur stderr juste avant la
+# ligne témoin : elle se collerait à la ligne de ce WARNING et non à celle du
+# rapport — la forme de l'issue ne serait pas reproduite.
 DRIVER = r'''
 import importlib.util, json, sys
 
@@ -54,6 +64,7 @@ spec.loader.exec_module(module)
 # Un test ne lit JAMAIS la config reelle du siege (#4901).
 module.read_hkcu_env_pointer = lambda: None
 module.ORGAN_ENV_FILE = sys.argv[2]
+module.ring_author = lambda cwd=None: {"machineId": "lane-test", "workspace": "ws"}
 
 
 def transport(arguments, url, bearer, timeout=10.0, client=None, **_kw):
@@ -106,9 +117,13 @@ class WitnessLine(unittest.TestCase):
 
     def assert_witness_after_the_report(self, text, witness, verdict):
         lines = text.splitlines()
-        self.assertIn(witness, lines,
-                      f"la ligne temoin n'est pas seule sur sa ligne : "
-                      f"{lines[-12:]!r}")
+        # La ligne collee, pas tout le rapport : la fin des lignes qui
+        # portent le temoin suffit a voir ou le bord du tampon est tombe.
+        holding = [line for line in lines if witness in line]
+        self.assertEqual(
+            holding, [witness],
+            "la ligne temoin n'est pas seule sur sa ligne : "
+            f"{[line[-100:] for line in holding]!r}")
         self.assertIn(verdict, lines, f"verdict introuvable : {lines[-12:]!r}")
         self.assertLess(
             lines.index(verdict), lines.index(witness),
@@ -125,11 +140,10 @@ class WitnessLine(unittest.TestCase):
             "overdue=1 waiting=0 repaired=0")
 
     def test_report_longer_than_the_stdout_buffer(self):
-        # Le cas mesure (06/12, po-2028 : rapport de ~90 Ko) : assez de
-        # lignes pour que stdout ait deja vide son tampon quand la ligne
-        # temoin part. Selon ou tombe la frontiere du tampon, elle se colle
-        # mi-ligne a une ligne du rapport (cas de l'issue) ou s'intercale
-        # entre deux lignes — les deux sont lus par les deux assertions.
+        # La forme de l'issue : le rapport depasse le tampon, et stdout a
+        # vide un bord MI-LIGNE quand la ligne temoin part — elle se colle au
+        # bout de la ligne coupee. Si le bord tombe en debut de ligne (forme
+        # voisine, non observee), c'est l'assertion d'ordre qui la voit.
         # Garde du fixture : la sortie depasse deux fois le tampon.
         code, text = self.run_organ(lanes=200)
         self.assertEqual(code, 2)
@@ -150,10 +164,13 @@ class WitnessLine(unittest.TestCase):
         start = text.index("{")
         payload, end = json.JSONDecoder().raw_decode(text[start:])
         self.assertEqual(payload["exit"], 2)
-        after = text[start + end:].splitlines()
-        self.assertIn("ring: sonnerie ASK-USER postee sur le dashboard global "
-                      "(1 escalade(s))", after,
-                      f"la ligne temoin ne suit pas le JSON : {after[:6]!r}")
+        after = [line for line in text[start + end:].splitlines() if line]
+        self.assertEqual(
+            after[:1],
+            ["ring: sonnerie ASK-USER postee sur le dashboard global "
+             "(1 escalade(s))"],
+            f"la ligne temoin n'est pas la premiere ligne apres le JSON : "
+            f"{after[:6]!r}")
 
     def test_failed_ring_witness(self):
         code, text = self.run_organ(transport_result="none")
