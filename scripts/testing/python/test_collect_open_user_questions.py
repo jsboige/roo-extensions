@@ -455,7 +455,6 @@ Deux questions en texte libre sans format Qxx.
         self.assertNotIn("MCP_PROXY_BEARER=", err)
 
 
-
 class Cp1252Stdout(unittest.TestCase):
     """po-2028, 05/12 23:45Z: one lane's ASK-USER entry carrying U+21D2 made
     the --json view exit 1 (UnicodeEncodeError on a cp1252 pipe) for EVERY
@@ -479,7 +478,9 @@ class Cp1252Stdout(unittest.TestCase):
                          "--now", NOW, *extra],
                         capture_output=True, env=env)
                     self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
-                    self.assertIn("Q1", proc.stdout.decode("utf-8", "replace"))
+                    # Strict decode: a cp1252 stream with errors="replace" would
+                    # also exit 0, but turn the arrow into "?" (web2 review).
+                    self.assertIn("reponse attendue ⇒ oui/non", proc.stdout.decode("utf-8"))
 
 if __name__ == "__main__":
     unittest.main()
