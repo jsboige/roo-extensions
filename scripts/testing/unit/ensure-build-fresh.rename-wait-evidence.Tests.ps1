@@ -25,19 +25,11 @@
 
 BeforeDiscovery {
     # Evaluated at DISCOVERY: -Skip reads it before any BeforeAll runs.
-    # The contract test is inactive until the parent gitlink passes ms#2098 (or when the
-    # submodule is not populated). Activation keys on the rename-wait FEATURE (its
-    # RENAME_WAITS_MS constant), never on the log lines the test protects: keyed on the lines,
-    # a writer that reworded them would turn the test into a silent skip (independent review).
-    # Only a DECLARATION counts, so a mention in a comment does not activate it. Limit: renaming
-    # the constant deactivates the test -- once every checkout's gitlink is past ms#2098 (bump
-    # #5171), this guard can be dropped and the contract left always on.
+    # The contract test is skipped ONLY when the submodule is not populated (publish-build.mjs
+    # absent). The gitlink is past ms#2098 since bump #5171, so a populated checkout always runs
+    # it: a writer that rewords or drops one of the two lines fails here, never skips.
     $publishScriptAtDiscovery = Join-Path $PSScriptRoot '..\..\..\mcps\internal\servers\roo-state-manager\scripts\publish-build.mjs'
-    $contractActive = $false
-    if (Test-Path $publishScriptAtDiscovery) {
-        $rawAtDiscovery = Get-Content $publishScriptAtDiscovery -Raw
-        $contractActive = [bool]($rawAtDiscovery -and $rawAtDiscovery -match '(?m)^\s*(?:export\s+)?(?:const|let|var)\s+RENAME_WAITS_MS\b')
-    }
+    $contractActive = Test-Path $publishScriptAtDiscovery
 }
 
 Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
@@ -259,7 +251,7 @@ Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
                 # The static head of the literal: up to its first template or its closing quote.
                 $callPattern = 'console\.(?:log|warn|error|info)\(\s*[`''"](' + [regex]::Escape($marker) + '[^`''"$\r\n]*)'
                 $call = [regex]::Match($live, $callPattern)
-                $call.Success | Should -BeTrue -Because "publish-build.mjs declares RENAME_WAITS_MS, so a live console call must still log the '$logEvent' event the helper selects"
+                $call.Success | Should -BeTrue -Because "a live console call in publish-build.mjs must still log the '$logEvent' event the helper selects"
                 $prefix = $call.Groups[1].Value
                 (Get-PublishRenameEvidence -Output $prefix) | Should -BeExactly $prefix
             }
