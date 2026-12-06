@@ -1,6 +1,6 @@
 # Création d'issues — rattachement au Project #67
 
-**Version:** 2.0.0 (slim — outillage déporté 2026-08-05)
+**Version:** 2.1.0 (2026-12-06 — gating d'ouverture retiré : décision user du 06/12, issues de constat sans demander)
 **Issue :** #1835
 
 ---
@@ -12,11 +12,6 @@
 **C'est automatique** : `.github/workflows/sync-project.yml` rattache les issues et PRs à
 l'ouverture, et réconcilie chaque jour les orphelines (cron 06:17 UTC). **Ne pas rattacher à la
 main par défaut** — le faire seulement quand on a constaté que l'automatisation a échoué.
-
-## Rappel de gating
-
-Créer une issue GitHub **exige la validation explicite de l'utilisateur**. Le rattachement au
-Project est automatique ; la décision d'ouvrir l'issue ne l'est pas.
 
 ---
 
