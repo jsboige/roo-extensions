@@ -53,6 +53,10 @@
 #     octets normalisés (agent-claim-discipline 3962 -> 3500 c, intercom-protocol 2790 -> 2237 c :
 #     récits, mesures datées, justifications et entêtes de version déportés verbatim en
 #     `docs/harness/reference/*-detailed.md`). Aucune règle dure retirée ; 20 fichiers inchangés.
+#   2026-12-06, #1835 gating d'issue : plafond des règles ABAISSÉ 39707 -> 39581 octets
+#     normalisés (issue-creation.md 935 -> 809 : la section « Rappel de gating » est RETIRÉE —
+#     décision user du 06/12, « ouvrir une issue ne devrait pas alourdir le pool chargé des
+#     questions users » ; le rattachement au Project #67 est inchangé). 20 fichiers inchangés.
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -92,11 +96,11 @@ Describe "Rules footprint budget (#2368)" {
         $total | Should -BeLessOrEqual 16745
     }
 
-    It "rules dir <= 39707 octets normalises (#5039 couche dépôt)" {
+    It "rules dir <= 39581 octets normalises (#5039 couche dépôt ; #1835 gating retiré)" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 39707
+        $total | Should -BeLessOrEqual 39581
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {

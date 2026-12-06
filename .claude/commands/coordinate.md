@@ -657,10 +657,6 @@ Une bascule seule sur sa ligne, suivie de l'action sur la suivante, laisse un au
 
 **Limite quotidienne** : Maximum **24 self-merges/24h** sans validation user (relevé de 12 → 24, mandat user 2026-07-03, régime cron coord périodique + production continue ; pointer-bumps mécaniques). Au-delà → poster `[ASK]` dashboard pour approbation explicite. Les RED FLAGS absolus ci-dessus restent le vrai garde-fou, indépendamment du compte.
 
-### Validation Utilisateur OBLIGATOIRE
-
-Créer une issue GitHub exige la validation explicite de l'utilisateur : présenter la tâche, dire pourquoi elle est nécessaire, attendre l'accord ([`issue-creation.md`](../rules/issue-creation.md)). **Exception :** bug critique bloquant — créer, puis informer immédiatement.
-
 ### Règles Générales
 - Tour de sync coordinateur à chaque tir du cron (cadence : ligne canonique, § « Wakeup Cycle Cadence »), ou immédiatement sur signal urgent `[WAKE-CLAUDE]`
 - Toujours référencer les issues GitHub dans les communications
