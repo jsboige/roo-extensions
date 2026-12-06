@@ -506,4 +506,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # A cp1252 console or pipe cannot encode every character a lane writes
+    # (U+21D2 in one entry made --json exit 1 for every lane, po-2028 05/12).
+    # Same loop as check-degraded-escalations.py; kept out of main() so the
+    # tests' redirected StringIO is untouched.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

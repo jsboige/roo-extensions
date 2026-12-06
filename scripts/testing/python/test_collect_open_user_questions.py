@@ -455,5 +455,31 @@ Deux questions en texte libre sans format Qxx.
         self.assertNotIn("MCP_PROXY_BEARER=", err)
 
 
+
+class Cp1252Stdout(unittest.TestCase):
+    """po-2028, 05/12 23:45Z: one lane's ASK-USER entry carrying U+21D2 made
+    the --json view exit 1 (UnicodeEncodeError on a cp1252 pipe) for EVERY
+    lane while that entry was its lane's latest. The script must render any
+    entry whatever the stdout encoding of the caller."""
+
+    def test_non_cp1252_entry_renders_on_a_cp1252_stdout(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "global.md"
+            path.write_text("""### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — reponse attendue ⇒ oui/non
+""", encoding="utf-8")
+            env = dict(os.environ, PYTHONIOENCODING="cp1252")
+            for extra in (["--json"], []):
+                with self.subTest(mode=extra or "markdown"):
+                    proc = subprocess.run(
+                        [sys.executable, str(SCRIPT), "--dashboard-file", str(path),
+                         "--now", NOW, *extra],
+                        capture_output=True, env=env)
+                    self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+                    self.assertIn("Q1", proc.stdout.decode("utf-8", "replace"))
+
 if __name__ == "__main__":
     unittest.main()
