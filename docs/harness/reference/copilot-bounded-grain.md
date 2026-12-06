@@ -1,6 +1,6 @@
 # Copilot CLI — le tir borné (recette mesurée)
 
-**Version :** 1.0.0 · **MAJ :** 2026-12-04 · **Portée :** mesuré sur le siège `myia-po-2025` (CLI 1.0.117) ; recette applicable à tout siège.
+**Version :** 1.1.0 · **MAJ :** 2026-12-06 · **Portée :** mesuré sur le siège `myia-po-2025` (CLI 1.0.117) ; recette applicable à tout siège.
 
 Sources : CLI 1.0.117 (mesuré le 04/12/2026, siège po-2025), notes de la lane
 `myia-po-2025:roo-extensions` (03/12), dispatcher `start-copilot-dispatcher.ps1`.
@@ -141,6 +141,54 @@ Cas mesuré sur le tir du 03/12 : Copilot a déclaré ne pas avoir relu `sources
 appuyé sur le seul `PROMPT.md`. Le journal des événements le confirme : 3 lectures,
 6 éditions, 1 grep, 1 PowerShell refusé par la garde. Conséquence : la relecture assertion
 par assertion par la lane est obligatoire, pas une formalité.
+
+## Sélection du grain : un mauvais choix coûte sans produire
+
+Un grain ne produit une PR que si **deux** conditions tiennent ensemble : une sortie n'est pas
+lue, **et** une lecture y est légitime. Le sélecteur ne mesurait que la première. Mesure du
+05/12, deux grains pris à la queue de la file Vibe pour #13410 :
+
+| Grain | Ce que le sélecteur avait flaggé | Ce que Copilot a rendu | Coût |
+|-------|----------------------------------|------------------------|------|
+| `g41-symbolicai-15` | 5 cellules de code à sortie non lue | 0 modification, relais `NOTHING_TO_RELAY` | 34,49 crédits |
+| `g48-symbolicai-5-2` | 6 cellules de code à sortie non lue | 0 modification, aucune PR | 27,21 crédits |
+
+Le refus est justifié dans les deux cas, et c'est la mesure qui le dit :
+
+- **Sonde d'environnement.** Le premier grain était sélectionné sur des cellules qui impriment
+  une version, un chemin ou une capacité (`shutil.which`, `platform`, `sys.version`,
+  `HAS_* = ...`, `getcwd()`). Leur sortie committée n'est pas une démonstration à lire ; écrire
+  une lecture dessus serait du remplissage, que #17040 refuse.
+- **Lecture voisine.** Le second avait ses sorties lues par les cellules markdown 15, 25 et 30,
+  pour des cellules de code 13, 22 et 28. Une lecture peut suivre une ou deux cellules de code :
+  le test « markdown juste après » la manquait. Copilot l'a dit explicitement — « ajouter une
+  lecture après ces cellules empilerait deux lectures sur une même sortie, ce que #17040
+  interdit » — et a rendu un arbre propre.
+
+Règle corrigée, appliquée au sélecteur du **driver Copilot local** : exclure les sondes
+d'environnement, et chercher une cellule markdown dans les **trois** cellules qui suivent, pas
+seulement la première.
+
+Deux précisions de portée, pour qu'un lecteur ne prenne pas cette phrase pour un état du code
+versionné :
+
+- Le driver qui porte ce sélecteur **n'est pas versionné** : il vit dans le scratch de la lane
+  (`.tmp/copilot_grain.py`). Le lieu durable de la règle est le payload que reçoit le worker
+  Vibe, `scripts/scheduling/refresh-vibe-queue.py` (`PAYLOAD_DENSITY`, l.269-295 sur `5feb60c7`) —
+  qui porte encore la formule antérieure (« la lecture est placee IMMEDIATEMENT apres la cellule
+  de code qu'elle explique »), sans l'exclusion des sondes ni la fenêtre de trois cellules. Y
+  faire atterrir la règle relève d'une PR de code distincte, hors de cette page.
+- Le décompte « 0 grain éligible sur 31 » porte sur la file de travail
+  `outputs/vibe/feeder-queue.json` dans son état du 05/12 (31 grains), file reconstruite par
+  `scripts/scheduling/refresh-vibe-queue.py` — dont l'en-tête `_comment` (l.1655-1662 sur
+  `5feb60c7`) rend les « unités libres mesurees ». La part éligible se remesure en rejouant le
+  sélecteur du driver sur une file fraîche.
+
+Conséquence mesurée : **aucun** des 31 grains de la file n'était éligible. La file n'est pas
+vide ; c'est le corpus #13410 atteignable qui n'offre plus de grain où la lecture manque *et*
+soit légitime. Un grain de ce type coûte 27 à 36 crédits et ne rend rien — l'asymétrie face au
+grain juste (24,05 crédits, PR #30009 mergée) est le vrai argument pour resserrer la sélection
+avant de tirer.
 
 ## Exemple mesuré
 
