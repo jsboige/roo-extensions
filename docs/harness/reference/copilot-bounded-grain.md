@@ -1,6 +1,6 @@
 # Copilot CLI — le tir borné (recette mesurée)
 
-**Version :** 1.0.0 · **MAJ :** 2026-12-04 · **Portée :** mesuré sur le siège `myia-po-2025` (CLI 1.0.117) ; recette applicable à tout siège.
+**Version :** 1.1.0 · **MAJ :** 2026-12-06 · **Portée :** mesuré sur le siège `myia-po-2025` (CLI 1.0.117) ; recette applicable à tout siège.
 
 Sources : CLI 1.0.117 (mesuré le 04/12/2026, siège po-2025), notes de la lane
 `myia-po-2025:roo-extensions` (03/12), dispatcher `start-copilot-dispatcher.ps1`.
@@ -165,10 +165,26 @@ Le refus est justifié dans les deux cas, et c'est la mesure qui le dit :
   lecture après ces cellules empilerait deux lectures sur une même sortie, ce que #17040
   interdit » — et a rendu un arbre propre.
 
-Règle corrigée, appliquée au sélecteur : exclure les sondes d'environnement, et chercher une
-cellule markdown dans les **trois** cellules qui suivent, pas seulement la première.
+Règle corrigée, appliquée au sélecteur du **driver Copilot local** : exclure les sondes
+d'environnement, et chercher une cellule markdown dans les **trois** cellules qui suivent, pas
+seulement la première.
 
-Conséquence mesurée sur la file atteignable : **0 grain éligible sur 31**. La file n'est pas
+Deux précisions de portée, pour qu'un lecteur ne prenne pas cette phrase pour un état du code
+versionné :
+
+- Le driver qui porte ce sélecteur **n'est pas versionné** : il vit dans le scratch de la lane
+  (`.tmp/copilot_grain.py`). Le lieu durable de la règle est le payload que reçoit le worker
+  Vibe, `scripts/scheduling/refresh-vibe-queue.py` (`PAYLOAD_DENSITY`, l.269-295 sur `5feb60c7`) —
+  qui porte encore la formule antérieure (« la lecture est placee IMMEDIATEMENT apres la cellule
+  de code qu'elle explique »), sans l'exclusion des sondes ni la fenêtre de trois cellules. Y
+  faire atterrir la règle relève d'une PR de code distincte, hors de cette page.
+- Le décompte « 0 grain éligible sur 31 » porte sur la file de travail
+  `outputs/vibe/feeder-queue.json` dans son état du 05/12 (31 grains), file reconstruite par
+  `scripts/scheduling/refresh-vibe-queue.py` — dont l'en-tête `_comment` (l.1655-1662 sur
+  `5feb60c7`) rend les « unités libres mesurees ». La part éligible se remesure en rejouant le
+  sélecteur du driver sur une file fraîche.
+
+Conséquence mesurée : **aucun** des 31 grains de la file n'était éligible. La file n'est pas
 vide ; c'est le corpus #13410 atteignable qui n'offre plus de grain où la lecture manque *et*
 soit légitime. Un grain de ce type coûte 27 à 36 crédits et ne rend rien — l'asymétrie face au
 grain juste (24,05 crédits, PR #30009 mergée) est le vrai argument pour resserrer la sélection
