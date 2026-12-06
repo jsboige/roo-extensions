@@ -2,7 +2,7 @@
 
 Ce répertoire centralise tous les scripts PowerShell et JavaScript utilisés pour l'outillage et l'automatisation du projet RooSync.
 
-**Dernière mise à jour :** 2026-11-22 (#4873 : nouveau sous-dossier `workspace/` — amorçage d'un nouveau dépôt depuis le gabarit `.claude/configs/workspace-template/` ; décompte recompté firsthand 50→51 (`git ls-tree HEAD:scripts` : 50 entrées sur main avant le dossier))
+**Dernière mise à jour :** 2026-12-07 (#5156 : nouveau sous-dossier `security/` — organe de caviardage des traces locales ; décompte recompté firsthand 51→52 (`git ls-tree HEAD:scripts | grep -c '^040000'` : 51 entrées sur main avant le dossier))
 
 ---
 
@@ -17,7 +17,7 @@ Ce répertoire centralise tous les scripts PowerShell et JavaScript utilisés po
 
 ---
 
-## Sous-répertoires (51)
+## Sous-répertoires (52)
 
 > **Recompte vérifié firsthand le 2026-11-22** (`git ls-tree HEAD:scripts | grep -c '^040000'` — la méthode `awk` historique comptait aussi les fichiers à la racine de `scripts/`). Item #3319 audit Haiku po-2026 — voir [issue #3319](https://github.com/jsboige/roo-extensions/issues/3319) pour les sources.
 
@@ -55,6 +55,12 @@ Ce répertoire centralise tous les scripts PowerShell et JavaScript utilisés po
 | `github/` | 8 | Intégration GitHub (sync-project, set-fields, review-bot, watchguards #3381 D4/D13, claim guard issue #3676) |
 | `worktrees/` | 4 | Gestion des worktrees Git (création, cleanup, merge) |
 | `hermes-watchdog/` | 4 | Surveillance du bot Hermes (cluster manager) |
+
+### Sécurité
+
+| Répertoire | Scripts | Description |
+|------------|---------|-------------|
+| `security/` | 1 | Caviardage en place des traces locales #5156 (`redact-local-traces.py` : dry-run par défaut, `-Apply` = masque fixe + manifeste, ni suppression ni chiffrement — [détail](../docs/harness/reference/redact-local-traces.md)) |
 
 ### Claude Code & Agents
 

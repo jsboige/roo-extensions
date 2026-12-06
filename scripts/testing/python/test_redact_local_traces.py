@@ -1,0 +1,746 @@
+#!/usr/bin/env python3
+"""test_redact_local_traces.py — garde de scripts/security/redact-local-traces.py (#5156).
+
+L'organe caviarde en place des valeurs lues dans un trousseau. Chaque cas build
+un corpus jetable et lance le VRAI script en sous-processus. Le critere de
+fermeture de l'issue est teste lettre par lettre :
+
+  - dry-run par defaut : aucune ecriture (sha256, taille et mtime identiques,
+    aucun fichier cree) ;
+  - `-Apply` : 0 occurrence restante, manifeste coherent, aucune valeur dans la
+    sortie ni dans le manifeste ;
+  - les refus disent pourquoi : binaire, fichier suivi par git, interieur de
+    `.git`, fichier de cles vivant, lien (symbolique, jonction, physique),
+    trousseau source, fichier trop gros, git indisponible.
+
+Stdlib `unittest` seulement, sans reseau : `unittest discover -s
+scripts/testing/python` tourne en CI sur ubuntu.
+
+Toutes les valeurs ci-dessous sont SYNTHETIQUES (repetition d'un alphabet, aucune
+forme de cle) : le fichier n'en contient aucune en litteral.
+"""
+
+import hashlib
+import importlib.util
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[2] / "security" / "redact-local-traces.py"
+
+GIT_ENV = {
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_AUTHOR_NAME": "tester",
+    "GIT_AUTHOR_EMAIL": "tester@example.invalid",
+    "GIT_COMMITTER_NAME": "tester",
+    "GIT_COMMITTER_EMAIL": "tester@example.invalid",
+    "GIT_CONFIG_NOSYSTEM": "1",
+}
+
+FILLER = ("ligne de trace ordinaire, avec un horodatage 2026-12-06T22:44:39Z "
+          "et un identifiant de session quelconque\n")
+
+
+def _synth(tag, size=28):
+    base = "corpus-synth-" + tag + "-"
+    return (base * (size // len(base) + 1))[:size]
+
+
+ALPHA = _synth("alpha")
+BRAVO = ALPHA + "-extra"  # contient ALPHA : la plus longue doit passer en premier
+CHARLIE = _synth("charlie")
+VALUES = (ALPHA, BRAVO, CHARLIE)
+
+KEYRING = (
+    "# trousseau synthetique\n"
+    f"DEMO_KEY_ALPHA={ALPHA}\n"
+    f"DEMO_TOKEN_BRAVO={BRAVO}\n"
+    f'export DEMO_PASSWORD_CHARLIE="{CHARLIE}"\n'
+    "PORT=3000\n"
+    "DEMO_KEY_TINY=abc\n"
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("redact_local_traces", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+rlt = _load()
+
+
+def contains(raw, values):
+    """L'une des valeurs, dans un des encodages que l'organe sait lire."""
+    if isinstance(values, str):
+        values = (values,)
+    return any(value.encode(codec) in raw
+               for value in values for codec in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
+def snapshot(root):
+    """{chemin relatif: (sha256, taille, mtime_ns)} — ce qu'aucun dry-run ne doit changer."""
+    out = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            st = path.stat()
+            out[path.relative_to(root).as_posix()] = (
+                hashlib.sha256(path.read_bytes()).hexdigest(), st.st_size, st.st_mtime_ns)
+    return out
+
+
+def git(cwd, *args):
+    proc = subprocess.run(["git", *args], cwd=str(cwd), env={**os.environ, **GIT_ENV},
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} : {proc.stderr}")
+    return proc.stdout
+
+
+class OrganTestCase(unittest.TestCase):
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="redact-organ-")
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        self.corpus = self.tmp / "corpus"
+        self.corpus.mkdir()
+        self.keyring = self.write(self.tmp / "keys.env", KEYRING)
+        self.manifest_path = self.tmp / "manifest.json"
+
+    # -- helpers -------------------------------------------------------------------
+
+    def write(self, path, data):
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+        return path
+
+    def run_organ(self, *args, env_extra=None):
+        env = {**os.environ, **GIT_ENV}
+        if env_extra:
+            env.update(env_extra)
+        proc = subprocess.run([sys.executable, str(SCRIPT), *map(str, args)], cwd=str(self.tmp),
+                              env=env, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace")
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def apply(self, *targets, keyring=None, more=(), env=None):
+        """`--secrets-file <trousseau> [more...] <cibles> -Apply --manifest <tmp>/manifest.json`."""
+        args = ["--secrets-file", keyring or self.keyring, *more, *targets,
+                "-Apply", "--manifest", self.manifest_path]
+        code, out, err = self.run_organ(*args, env_extra=env)
+        return code, out, err, json.loads(self.manifest_path.read_text(encoding="utf-8"))
+
+    def entry(self, manifest, path):
+        """Entree du manifeste pour un chemin donne — tel qu'il y figure (un chemin
+        qui porte une valeur y figure masque)."""
+        for candidate in manifest["files"]:
+            if os.path.normcase(candidate["path"]) == os.path.normcase(str(path)):
+                return candidate
+        self.fail(f"absent du manifeste : {path}")
+
+    def make_corpus(self):
+        self.write(self.corpus / "a.log",
+                   FILLER * 3 + f"cle={ALPHA}\njeton {BRAVO} puis {ALPHA}\npwd={CHARLIE}\n")
+        self.write(self.corpus / "clean.txt", "rien a voir ici\n")
+        self.write(self.corpus / "sub" / "b.txt", FILLER * 3 + f"{BRAVO}\n")
+        self.write(self.corpus / "blob.bin", b"PK\x03\x04\x00" + ALPHA.encode() + b"\x00\x00")
+
+    def assert_no_value(self, text):
+        for value in VALUES:
+            self.assertNotIn(value, text)
+
+    def assert_coherent(self, manifest, mode):
+        """Le manifeste se lit seul : un statut par fichier, des totaux qui se
+        somment, une empreinte apres qui est celle du fichier sur disque, et
+        aucune valeur."""
+        files = [e for e in manifest["files"] if e["kind"] == "file"]
+        totals = manifest["totals"]
+        counter_of = {"redacted": "files_redacted", "would-redact": "files_would_redact",
+                      "clean": "files_clean", "refused": "files_refused",
+                      "error": "files_errors", "remaining": "files_remaining"}
+        self.assertEqual(manifest["mode"], mode)
+        for entry in files:
+            self.assertIn(entry["status"], counter_of)
+            self.assertEqual(entry["occurrences_total"], sum(entry["occurrences"].values()))
+            self.assertEqual(totals[counter_of[entry["status"]]],
+                             sum(1 for e in files if e["status"] == entry["status"]))
+        self.assertEqual(totals["files_scanned"], len(files))
+        self.assertEqual(totals["files_scanned"],
+                         sum(totals[counter_of[s]] for s in counter_of))
+        self.assertEqual(totals["dirs_refused"],
+                         sum(1 for e in manifest["files"] if e["kind"] == "dir"))
+        self.assertEqual(totals["occurrences_remaining"], sum(e["remaining"] for e in files))
+        self.assertEqual(totals["occurrences_replaced"],
+                         sum(e["occurrences_total"] for e in files
+                             if e["status"] in ("redacted", "remaining")))
+        if mode == "apply":
+            self.assertEqual(totals["files_would_redact"], 0)
+        else:
+            self.assertEqual(totals["files_redacted"] + totals["files_remaining"], 0)
+        for entry in files:
+            if entry["status"] == "redacted":
+                on_disk = Path(entry["path"])
+                self.assertGreater(entry["occurrences_total"], 0)
+                self.assertEqual(entry["remaining"], 0)
+                self.assertIn(len(entry["sha256_after"]), (8, 64))
+                actual = hashlib.sha256(on_disk.read_bytes()).hexdigest()
+                self.assertTrue(actual.startswith(entry["sha256_after"]),
+                                f"sha256_after n'est pas celle du fichier : {entry['path']}")
+                self.assertEqual(on_disk.stat().st_size, entry["bytes_after"])
+            else:
+                self.assertIsNone(entry["sha256_after"])
+        self.assert_no_value(json.dumps(manifest))
+
+    # -- le critere de fermeture de l'issue ----------------------------------------
+
+    def test_dry_run_is_the_default_and_writes_nothing(self):
+        self.make_corpus()
+        before = snapshot(self.corpus)
+        code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus)
+
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(snapshot(self.corpus), before)
+        self.assertEqual({p.name for p in self.tmp.iterdir()}, {"corpus", "keys.env"})
+        self.assertIn("DRY-RUN (aucune ecriture)", out)
+        self.assertIn("Aucune ecriture.", out)
+        self.assertIn("DEMO_KEY_ALPHA=2, DEMO_PASSWORD_CHARLIE=1", out)  # par fichier, par nom
+        self.assertIn("Valeurs a masquer (3) : DEMO_KEY_ALPHA, DEMO_PASSWORD_CHARLIE, "
+                      "DEMO_TOKEN_BRAVO", out)
+        self.assert_no_value(out)
+
+    def test_apply_leaves_zero_occurrence_and_a_coherent_manifest(self):
+        self.make_corpus()
+        code, out, err, manifest = self.apply(self.corpus)
+
+        self.assertEqual((code, err), (0, ""))
+        self.assert_no_value(out)
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(manifest["exit_code"], 0)
+        self.assertEqual(manifest["secret_names"],
+                         ["DEMO_KEY_ALPHA", "DEMO_PASSWORD_CHARLIE", "DEMO_TOKEN_BRAVO"])
+        for rel in ("a.log", "clean.txt", "sub/b.txt"):
+            self.assertFalse(contains((self.corpus / rel).read_bytes(), VALUES), rel)
+        self.assertFalse(contains(self.manifest_path.read_bytes(), VALUES))
+
+        self.assertEqual((self.corpus / "a.log").read_bytes().decode("utf-8"),
+                         FILLER * 3 + "cle=[REDACTED:DEMO_KEY_ALPHA]\n"
+                         "jeton [REDACTED:DEMO_TOKEN_BRAVO] puis [REDACTED:DEMO_KEY_ALPHA]\n"
+                         "pwd=[REDACTED:DEMO_PASSWORD_CHARLIE]\n")
+        self.assertEqual(self.entry(manifest, self.corpus / "a.log")["occurrences"],
+                         {"DEMO_KEY_ALPHA": 2, "DEMO_TOKEN_BRAVO": 1, "DEMO_PASSWORD_CHARLIE": 1})
+        self.assertEqual(self.entry(manifest, self.corpus / "blob.bin")["status"], "refused")
+        self.assertEqual(sorted(p.name for p in self.corpus.rglob("*redact-tmp*")), [])
+
+        # le menage est fini : un nouveau passage ne trouve plus rien
+        code, out, _ = self.run_organ("--secrets-file", self.keyring, self.corpus)
+        self.assertEqual(code, 0)
+        self.assertIn("0 a caviarder (0 occurrence(s))", out)
+
+    def test_apply_is_idempotent(self):
+        self.make_corpus()
+        _, _, _, first = self.apply(self.corpus)
+        code, _, _, second = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(second["totals"]["files_redacted"], 0)
+        self.assertEqual(second["totals"]["occurrences_replaced"], 0)
+        for entry in first["files"]:
+            if entry["status"] == "redacted":
+                self.assertEqual(
+                    hashlib.sha256(Path(entry["path"]).read_bytes()).hexdigest(),
+                    entry["sha256_after"])
+
+    # -- refus : chacun dit pourquoi ------------------------------------------------
+
+    def test_tracked_files_are_refused_and_untracked_are_redacted(self):
+        repo = self.tmp / "repo"
+        self.write(repo / "tracked.txt", FILLER * 2 + ALPHA)
+        self.write(repo / "ignored.log", FILLER * 2 + ALPHA)
+        self.write(repo / "sub" / "pinned.txt", FILLER * 2 + ALPHA)
+        self.write(repo / "sub" / "notes.txt", FILLER * 2 + ALPHA)
+        self.write(repo / ".gitignore", "ignored.log\n")
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "add", "tracked.txt", ".gitignore", "sub/pinned.txt")
+        git(repo, "commit", "-q", "-m", "seed")
+        tracked_before = (repo / "tracked.txt").read_bytes()
+
+        code, _, _, manifest = self.apply(repo)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        tracked = self.entry(manifest, repo / "tracked.txt")
+        self.assertEqual(tracked["status"], "refused")
+        self.assertIn("suivi par git", tracked["reason"])
+        self.assertEqual((repo / "tracked.txt").read_bytes(), tracked_before)
+        git_dir = self.entry(manifest, repo / ".git")
+        self.assertEqual((git_dir["kind"], git_dir["status"]), ("dir", "refused"))
+        self.assertEqual(self.entry(manifest, repo / "sub" / "pinned.txt")["status"], "refused")
+        self.assertEqual(self.entry(manifest, repo / "ignored.log")["status"], "redacted")
+        self.assertEqual(self.entry(manifest, repo / "sub" / "notes.txt")["status"], "redacted")
+
+        code, out, _ = self.run_organ("--secrets-file", self.keyring, repo / ".git" / "config")
+        self.assertEqual(code, 0)
+        self.assertIn("interieur de .git", out)
+
+    def test_tracked_verdicts_ignore_an_ambient_git_dir(self):
+        # garde #3454 : un GIT_DIR ambiant ferait repondre un autre depot
+        decoy = self.tmp / "decoy"
+        decoy.mkdir()
+        git(decoy, "init", "-q", "-b", "main")
+        repo = self.tmp / "repo"
+        self.write(repo / "tracked.txt", FILLER * 2 + ALPHA)
+        self.write(repo / "free.txt", FILLER * 2 + ALPHA)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "add", "tracked.txt")
+        git(repo, "commit", "-q", "-m", "seed")
+
+        code, _, _, manifest = self.apply(repo, env={"GIT_DIR": str(decoy / ".git")})
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.entry(manifest, repo / "tracked.txt")["status"], "refused")
+        self.assertEqual(self.entry(manifest, repo / "free.txt")["status"], "redacted")
+
+    def test_file_under_a_tracked_gitlink_is_refused(self):
+        repo = self.tmp / "repo"
+        self.write(repo / "vendored" / "x.txt", FILLER * 2 + ALPHA)
+        git(repo, "init", "-q", "-b", "main")
+        git(repo, "update-index", "--add", "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,vendored")
+
+        code, out, _ = self.run_organ("--secrets-file", self.keyring, repo)
+
+        self.assertEqual(code, 0)
+        self.assertIn("sous-module", out)
+        self.assertTrue(contains((repo / "vendored" / "x.txt").read_bytes(), VALUES))
+
+    def test_a_nested_repository_is_judged_by_its_own_index(self):
+        outer = self.tmp / "outer"
+        inner = outer / "vendor"
+        self.write(outer / "free.txt", FILLER * 2 + ALPHA)
+        self.write(inner / "tracked.txt", FILLER * 2 + ALPHA)
+        self.write(inner / "free.txt", FILLER * 2 + ALPHA)
+        git(outer, "init", "-q", "-b", "main")
+        git(inner, "init", "-q", "-b", "main")
+        git(inner, "add", "tracked.txt")
+        git(inner, "commit", "-q", "-m", "seed")
+
+        code, _, _, manifest = self.apply(outer)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(self.entry(manifest, inner / "tracked.txt")["status"], "refused")
+        self.assertEqual(self.entry(manifest, inner / "free.txt")["status"], "redacted")
+        self.assertEqual(self.entry(manifest, outer / "free.txt")["status"], "redacted")
+
+    def test_live_key_files_are_refused_and_backups_are_redacted(self):
+        live = [".env", ".env.production", ".claude.json", "credentials.json",
+                ".claude/settings.json", ".claudish/config.json"]
+        backups = [".env.bak-20261019", ".env~", ".claude/settings.json.bak-20261019",
+                   ".claude.json.backup"]
+        for rel in live + backups:
+            self.write(self.corpus / rel, f"ENTRY={ALPHA}\n")
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        for rel in live:
+            entry = self.entry(manifest, self.corpus / rel)
+            self.assertEqual(entry["status"], "refused", rel)
+            self.assertIn("fichier de cles vivant", entry["reason"])
+            self.assertTrue(contains((self.corpus / rel).read_bytes(), VALUES), rel)
+        for rel in backups:
+            self.assertEqual(self.entry(manifest, self.corpus / rel)["status"], "redacted", rel)
+            self.assertFalse(contains((self.corpus / rel).read_bytes(), VALUES), rel)
+
+    def test_the_keyring_itself_is_never_a_target(self):
+        source = self.write(self.corpus / "source-keys.txt", f"DEMO_KEY_ALPHA={ALPHA}\n")
+        other = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+
+        code, _, _, manifest = self.apply(self.corpus, keyring=source)
+
+        self.assertEqual(code, 0)
+        source_entry = self.entry(manifest, source)
+        self.assertEqual(source_entry["status"], "refused")
+        self.assertIn("trousseau source", source_entry["reason"])
+        self.assertTrue(contains(source.read_bytes(), VALUES))
+        self.assertEqual(self.entry(manifest, other)["status"], "redacted")
+
+    def test_hard_linked_files_are_refused(self):
+        first = self.write(self.corpus / "first.log", FILLER * 2 + ALPHA)
+        os.link(first, self.corpus / "second.log")
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        for name in ("first.log", "second.log"):
+            entry = self.entry(manifest, self.corpus / name)
+            self.assertEqual(entry["status"], "refused")
+            self.assertIn("lien physique", entry["reason"])
+            self.assertTrue(contains((self.corpus / name).read_bytes(), VALUES))
+
+    def test_oversized_files_are_refused(self):
+        big = self.write(self.corpus / "big.log", FILLER * 50 + ALPHA)
+
+        code, _, _, manifest = self.apply(self.corpus, more=["--max-size-mb", "0.00001"])
+
+        self.assertEqual(code, 0)
+        entry = self.entry(manifest, big)
+        self.assertEqual(entry["status"], "refused")
+        self.assertIn("trop gros", entry["reason"])
+        self.assertTrue(contains(big.read_bytes(), VALUES))
+
+    def test_without_git_nothing_is_judged_untracked(self):
+        self.make_corpus()
+        before = snapshot(self.corpus)
+        code, out, _ = self.run_organ("--secrets-file", self.keyring, self.corpus, "-Apply",
+                                      "--manifest", self.manifest_path,
+                                      env_extra={"PATH": ""})
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("git indisponible"), 4)
+        self.assertEqual(snapshot(self.corpus), before)
+
+    def test_io_error_is_reported_and_the_rest_is_processed(self):
+        good = self.write(self.corpus / "good.log", FILLER * 2 + ALPHA)
+        bad = self.write(self.corpus / "bad.log", FILLER * 2 + ALPHA)
+        bad_before = bad.read_bytes()
+        holder = None
+        if os.name == "nt":
+            holder = open(bad, "rb")  # un descripteur ouvert bloque le remplacement
+        else:
+            os.chmod(bad, 0)
+        try:
+            code, out, err, manifest = self.apply(self.corpus)
+        finally:
+            if holder is not None:
+                holder.close()
+            else:
+                os.chmod(bad, 0o644)
+
+        self.assertEqual(code, 2)
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(manifest["exit_code"], 2)
+        bad_entry = self.entry(manifest, bad)
+        self.assertEqual((bad_entry["status"], bad_entry["reason"]), ("error", "PermissionError"))
+        self.assertEqual(bad.read_bytes(), bad_before)
+        self.assertFalse(contains(good.read_bytes(), VALUES))
+        self.assertEqual(sorted(p.name for p in self.corpus.rglob("*redact-tmp*")), [])
+        self.assert_no_value(out + err)
+
+    @unittest.skipUnless(os.name == "nt", "les jonctions sont une chose Windows")
+    def test_junctions_are_never_traversed(self):
+        real = self.tmp / "real"
+        protected = self.write(real / "x.log", FILLER * 2 + ALPHA)
+        link = self.corpus / "link"
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(real)],
+                       capture_output=True, check=True)
+        self.addCleanup(os.rmdir, link)  # retire le lien seul, jamais sa cible
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        link_entry = self.entry(manifest, link)
+        self.assertEqual((link_entry["kind"], link_entry["status"]), ("dir", "refused"))
+        self.assertIn("jonction", link_entry["reason"])
+        self.assertTrue(contains(protected.read_bytes(), VALUES))
+
+    @unittest.skipIf(os.name == "nt", "les liens symboliques demandent un privilege sous Windows")
+    def test_symlinks_are_never_followed(self):
+        real = self.tmp / "real"
+        protected = self.write(real / "x.log", FILLER * 2 + ALPHA)
+        os.symlink(real, self.corpus / "linkdir", target_is_directory=True)
+        os.symlink(protected, self.corpus / "linkfile")
+        plain = self.write(self.corpus / "plain.log", FILLER * 2 + ALPHA)
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(self.entry(manifest, self.corpus / "linkdir")["status"], "refused")
+        self.assertEqual(self.entry(manifest, self.corpus / "linkfile")["status"], "refused")
+        self.assertEqual(self.entry(manifest, plain)["status"], "redacted")
+        self.assertTrue(contains(protected.read_bytes(), VALUES))
+
+    # -- encodages -----------------------------------------------------------------
+
+    def test_each_encoding_is_rewritten_in_its_own_bytes(self):
+        body = FILLER * 3 + "valeur=" + ALPHA
+        fixtures = {
+            "utf8.txt": (body + "\n").encode("utf-8"),
+            "utf8bom.txt": b"\xef\xbb\xbf" + (body + "\n").encode("utf-8"),
+            "utf16le.txt": b"\xff\xfe" + (body + "\r\n").encode("utf-16-le"),
+            "utf16be.txt": b"\xfe\xff" + (body + "\n").encode("utf-16-be"),
+            "cp1252.txt": ("accentué\r\n" + body + "\r\n").encode("cp1252"),
+            # 0x81 n'a pas de valeur en cp1252 : seul latin-1 relit ces octets
+            "latin1.txt": b"caf\xe9 \x81 octet brut\r\n" + (body + "\r\n").encode("latin-1"),
+        }
+        for name, data in fixtures.items():
+            self.write(self.corpus / name, data)
+        # UTF-16 sans BOM : des octets NUL — refuse, jamais reecrit a l'aveugle
+        self.write(self.corpus / "utf16nobom.txt", ("valeur=" + ALPHA + "\n").encode("utf-16-le"))
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        codecs = {"utf8.txt": "utf-8", "utf8bom.txt": "utf-8", "utf16le.txt": "utf-16-le",
+                  "utf16be.txt": "utf-16-be", "cp1252.txt": "cp1252", "latin1.txt": "latin-1"}
+        mask = "[REDACTED:DEMO_KEY_ALPHA]"
+        for name, codec in codecs.items():
+            raw = (self.corpus / name).read_bytes()
+            self.assertEqual(self.entry(manifest, self.corpus / name)["encoding"], codec)
+            self.assertEqual(self.entry(manifest, self.corpus / name)["status"], "redacted", name)
+            self.assertIn(mask.encode(codec), raw)
+            self.assertFalse(contains(raw, VALUES), name)
+        self.assertEqual((self.corpus / "utf8bom.txt").read_bytes()[:3], b"\xef\xbb\xbf")
+        self.assertEqual((self.corpus / "utf16le.txt").read_bytes()[:2], b"\xff\xfe")
+        self.assertEqual((self.corpus / "utf16be.txt").read_bytes()[:2], b"\xfe\xff")
+        self.assertIn(b"\r\n", (self.corpus / "cp1252.txt").read_bytes())  # fins de ligne intactes
+        self.assertEqual((self.corpus / "latin1.txt").read_bytes()[:6], b"caf\xe9 \x81")
+        nobom = self.entry(manifest, self.corpus / "utf16nobom.txt")
+        self.assertEqual(nobom["status"], "refused")
+        self.assertIn("NUL", nobom["reason"])
+
+    # -- d'ou viennent les valeurs ---------------------------------------------------
+
+    def test_a_jsonl_transcript_stays_valid_line_by_line(self):
+        """Le cas d'usage reel : un journal de session JSONL — chaque ligne doit
+        rester du JSON valide une fois caviardee."""
+        lines = [
+            {"type": "user", "message": {"role": "user", "content": f"voici la cle {ALPHA}"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "text", "text": f"jeton {BRAVO}"}]}},
+            {"type": "user", "toolUseResult": f"Authorization: Bearer {ALPHA}"},
+        ]
+        target = self.write(self.corpus / "session.jsonl",
+                            "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines))
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        text = target.read_bytes().decode("utf-8")
+        parsed = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual(len(parsed), 3)
+        self.assertEqual(parsed[0]["message"]["content"], "voici la cle [REDACTED:DEMO_KEY_ALPHA]")
+        self.assertEqual(parsed[1]["message"]["content"][0]["text"], "jeton [REDACTED:DEMO_TOKEN_BRAVO]")
+        self.assertEqual(parsed[2]["toolUseResult"], "Authorization: Bearer [REDACTED:DEMO_KEY_ALPHA]")
+        self.assertEqual(self.entry(manifest, target)["status"], "redacted")
+        self.assert_no_value(text)
+
+    def test_only_secret_like_names_are_masked_unless_names_are_given(self):
+        plain = self.write(self.corpus / "service.log",
+                           "PORT=3000\n" + FILLER * 2 + f"{ALPHA}\n{CHARLIE}\n")
+
+        code, out, _ = self.run_organ("--secrets-file", self.keyring, self.corpus)
+        self.assertEqual(code, 0)
+        self.assertIn("Note : PORT : nom sans KEY/TOKEN", out)
+        self.assertIn("Note : DEMO_KEY_TINY : valeur trop courte", out)
+
+        code, _, _, manifest = self.apply(self.corpus, more=["--names", "DEMO_KEY_ALPHA"])
+        self.assertEqual(code, 0)
+        self.assertEqual(manifest["secret_names"], ["DEMO_KEY_ALPHA"])
+        text = plain.read_bytes().decode("utf-8")
+        self.assertIn("PORT=3000", text)
+        self.assertIn("[REDACTED:DEMO_KEY_ALPHA]", text)
+        self.assertIn(CHARLIE, text)  # pas demandee, pas masquee
+
+    def test_configuration_errors_stop_before_any_write(self):
+        protected = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        before = protected.read_bytes()
+        keyring = ["--secrets-file", self.keyring]
+        targets = [self.corpus, "-Apply", "--manifest", self.manifest_path]
+        cases = [
+            [],  # aucune source
+            keyring + ["--names", "DEMO_NOPE"],  # nom demande absent
+            keyring + ["--names", "DEMO_KEY_TINY"],  # nommee, trop courte : erreur
+            ["--names", "DEMO_KEY_ALPHA"],  # --names sans --secrets-file
+            ["--from-env", "REDACT_ORGAN_ABSENT"],  # variable absente
+        ]
+        for head in cases:
+            with self.subTest(head=head):
+                code, out, err = self.run_organ(*head, *targets)
+                self.assertEqual(code, 1, err)
+                self.assertTrue(err.startswith("[ERROR]"), err)
+                self.assert_no_value(out + err)
+                self.assertFalse(self.manifest_path.exists())
+        self.assertEqual(protected.read_bytes(), before)
+
+    def test_a_missing_target_stops_before_any_write(self):
+        protected = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        code, _, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                      self.tmp / "nowhere", "-Apply",
+                                      "--manifest", self.manifest_path)
+        self.assertEqual(code, 1)
+        self.assertIn("cible inexistante", err)
+        self.assertTrue(contains(protected.read_bytes(), VALUES))
+
+    def test_a_manifest_path_on_a_key_file_stops_before_any_write(self):
+        """Le manifeste est une seconde voie d'ecriture : mal ciblee, elle ne doit
+        ecraser ni un fichier de cles vivant ni le trousseau — et le geste ne
+        commence pas."""
+        trace = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        live = self.write(self.tmp / ".env", f"LIVE_KEY={CHARLIE}\n")
+        for manifest_path in (self.keyring, live, self.corpus):
+            with self.subTest(manifest_path=manifest_path.name):
+                code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                                "-Apply", "--manifest", manifest_path)
+                self.assertEqual(code, 1, err)
+                self.assertIn("chemin du manifeste", err)
+                self.assert_no_value(out + err)
+                self.assertEqual(trace.read_bytes().decode("utf-8"), FILLER * 2 + ALPHA)
+        self.assertEqual(self.keyring.read_text(encoding="utf-8"), KEYRING)
+        self.assertEqual(live.read_bytes().decode("utf-8"), f"LIVE_KEY={CHARLIE}\n")
+
+    def test_values_can_come_from_the_environment_by_name_only(self):
+        trace = self.write(self.corpus / "trace.log", FILLER * 2 + f"{BRAVO}\n")
+        command = [sys.executable, str(SCRIPT), "--from-env", "REDACT_ORGAN_DEMO",
+                   str(self.corpus), "-Apply", "--manifest", str(self.manifest_path)]
+        env = {**os.environ, **GIT_ENV, "REDACT_ORGAN_DEMO": BRAVO}
+
+        proc = subprocess.run(command, cwd=str(self.tmp), env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace")
+
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn(BRAVO, " ".join(command))  # jamais sur la ligne de commande
+        self.assert_no_value(proc.stdout + proc.stderr)
+        manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(manifest["sources"], ["env:REDACT_ORGAN_DEMO"])
+        self.assertEqual(trace.read_bytes().decode("utf-8"),
+                         FILLER * 2 + "[REDACTED:REDACT_ORGAN_DEMO]\n")
+
+    def test_a_value_contained_in_a_mask_is_refused(self):
+        keyring = self.write(self.tmp / "mask-keyring.env", "DEMO_KEY_TRAP=REDACTED\n")
+        protected = self.write(self.corpus / "trace.log", FILLER * 2 + "REDACTED\n")
+
+        code, _, err = self.run_organ("--secrets-file", keyring, self.corpus, "-Apply")
+
+        self.assertEqual(code, 1)
+        self.assertIn("figure dans le masque", err)
+        self.assertEqual(protected.read_bytes().decode("utf-8"), FILLER * 2 + "REDACTED\n")
+
+    def test_unreadable_keyring_is_an_error_without_a_value(self):
+        protected = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        directory_keyring = self.tmp / "not-a-file"
+        directory_keyring.mkdir()
+
+        code, out, err = self.run_organ("--secrets-file", directory_keyring, self.corpus,
+                                        "-Apply")
+
+        self.assertEqual(code, 1)
+        self.assertIn("trousseau illisible", err)
+        self.assert_no_value(out + err)
+        self.assertTrue(contains(protected.read_bytes(), VALUES))
+
+    # -- ce qui est publie -----------------------------------------------------------
+
+    def test_fingerprint_is_shortened_when_a_value_dominates_the_file(self):
+        small = self.write(self.corpus / "token.txt", ALPHA)
+        large = self.write(self.corpus / "large.log", FILLER * 40 + ALPHA)
+        small_sha = hashlib.sha256(ALPHA.encode()).hexdigest()
+        large_sha = hashlib.sha256((FILLER * 40 + ALPHA).encode()).hexdigest()
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        small_entry = self.entry(manifest, small)
+        self.assertEqual((small_entry["fingerprint_shortened"], small_entry["sha256_before"]),
+                         (True, small_sha[:8]))
+        large_entry = self.entry(manifest, large)
+        self.assertEqual((large_entry["fingerprint_shortened"], large_entry["sha256_before"]),
+                         (False, large_sha))
+
+    def test_a_file_name_that_carries_a_value_is_masked_in_every_output(self):
+        named = self.write(self.corpus / f"copy-{ALPHA}.txt", FILLER * 2 + ALPHA)
+        masked_name = str(named).replace(ALPHA, "[REDACTED:DEMO_KEY_ALPHA]")
+
+        code, out, err, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assert_no_value(out + err)
+        self.assert_no_value(self.manifest_path.read_text(encoding="utf-8"))
+        self.assertIn(masked_name, out)
+        self.assertTrue(named.exists())
+        self.assertEqual(self.entry(manifest, masked_name)["status"], "redacted")
+
+    def test_manifest_in_dry_run_only_when_asked(self):
+        self.make_corpus()
+        code, _, err = self.run_organ("--secrets-file", self.keyring, self.corpus)
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual({p.name for p in self.tmp.iterdir()}, {"corpus", "keys.env"})
+
+        asked = self.tmp / "dry.json"
+        code, _, _ = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                    "--manifest", asked)
+        self.assertEqual(code, 0)
+        dry = json.loads(asked.read_text(encoding="utf-8"))
+        self.assert_coherent(dry, "dry-run")
+        self.assertEqual(dry["totals"]["files_would_redact"], 2)
+        self.assertTrue(contains((self.corpus / "a.log").read_bytes(), VALUES))
+
+    def test_walk_order_is_deterministic(self):
+        self.write(self.corpus / "z.log", FILLER * 2 + ALPHA)
+        self.write(self.corpus / "a" / "m.log", FILLER * 2 + ALPHA)
+        self.write(self.corpus / "a" / "b" / "c.log", "rien\n")
+        orders = []
+        for index in (1, 2):
+            asked = self.tmp / f"dry-{index}.json"
+            self.run_organ("--secrets-file", self.keyring, self.corpus, "--manifest", asked)
+            orders.append([e["path"] for e in json.loads(asked.read_text(encoding="utf-8"))["files"]])
+        self.assertEqual(orders[0], orders[1])
+        self.assertEqual(len(orders[0]), 3)
+
+    @unittest.skipIf(os.name == "nt", "le mode POSIX n'existe pas sous Windows")
+    def test_file_mode_is_preserved(self):
+        target = self.write(self.corpus / "mode.log", FILLER * 2 + ALPHA)
+        os.chmod(target, 0o640)
+
+        code, _, _, _ = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+
+    # -- fonctions -------------------------------------------------------------------
+
+    def test_parse_env_file(self):
+        text = ("# commentaire\n"
+                "\n"
+                "A=1\n"
+                "export B=\"deux mots\"\n"
+                "C='simple'\n"
+                "D=  espaces  \n"
+                "sans egal\n"
+                "nom invalide=x\n")
+        entries, skipped = rlt.parse_env_file(text)
+        self.assertEqual(entries,
+                         [("A", "1"), ("B", "deux mots"), ("C", "simple"), ("D", "espaces")])
+        self.assertEqual(skipped, 2)
+
+    def test_is_live_key_file(self):
+        tmp = Path(self.tmp.name)
+        live = [".env", ".ENV", ".env.production", ".claude.json", "credentials.json",
+                ".claude/settings.json", ".claudish/config.json"]
+        for rel in live:
+            self.assertTrue(rlt.is_live_key_file(tmp / rel), rel)
+        for rel in [".env.bak-20261019", ".env~", "settings.json", "other/settings.json",
+                    "config.json", ".claude/settings.json.bak-x", "env.md"]:
+            self.assertFalse(rlt.is_live_key_file(tmp / rel), rel)
+
+    def test_ordered_secrets_longest_first(self):
+        # BRAVO (34) est la plus longue ; ALPHA (28) en est un prefixe ; CHARLIE (28)
+        ordered = rlt.ordered_secrets([("A", ALPHA), ("C", CHARLIE), ("B", BRAVO)])
+        self.assertEqual([name for name, _ in ordered], ["B", "A", "C"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,874 @@
+#!/usr/bin/env python3
+"""redact-local-traces.py — caviardage en place des traces locales (#5156).
+
+Commande user du 06/12 (arbitrage en bloc, decision transversale n° 1) : pas de
+rotation sans fuite avere sur une surface publique ; le menage des traces locales
+se fait par CAVIARDAGE — remplacer la valeur par un masque — jamais par
+suppression ni chiffrement. Sans organe partage, chaque lane ecrivait son propre
+script avec ses propres trous (po-2028 Q18, web2 Q24, ai-01:LivresAgites n° 3).
+
+Principe : la valeur a masquer n'est JAMAIS sur la ligne de commande ni dans la
+sortie. Elle vient d'un trousseau (`--secrets-file`, fichier `NOM=VALEUR`) ou de
+l'environnement du processus (`--from-env`, le nom seul est tape). Chaque
+occurrence devient un masque fixe `[REDACTED:<nom>]`.
+
+Contrat :
+    - dry-run par defaut : occurrences par fichier + empreinte, aucune ecriture ;
+    - `-Apply` : ecriture atomique sur place (tmp + os.replace), manifeste JSON
+      (fichier, occurrences, empreinte avant/apres), relecture verifiant qu'aucune
+      occurrence ne reste ;
+    - ne supprime rien, ne chiffre rien ;
+    - refuse en le disant : binaire, fichier suivi par git, interieur de `.git`,
+      fichier de cles vivant (source, pas trace), lien symbolique ou jonction,
+      lien physique, fichier trop gros.
+
+Usage :
+
+    python scripts/security/redact-local-traces.py --secrets-file D:/dev/claudish/.env <cible>...
+    python scripts/security/redact-local-traces.py --secrets-file keys.env --names API_KEY_A,TOKEN_B <cible>... -Apply
+    python scripts/security/redact-local-traces.py --from-env CLAUDISH_PROXY_KEY <cible>... -Apply --manifest manifest.json
+
+Detail : docs/harness/reference/redact-local-traces.md
+
+Exit codes :
+    0 = OK — dry-run ou -Apply termine ; les refus sont rapportes, pas fatals
+    1 = configuration — aucune valeur a masquer, trousseau illisible, nom demande
+        absent, cible inexistante, valeur contenue dans un masque, manifeste
+        dont le chemin ecraserait un fichier de cles
+    2 = erreur d'E/S sur au moins un fichier (les autres sont traites)
+    3 = -Apply : au moins une occurrence reste apres reecriture
+    4 = instrument — exception inattendue, ou manifeste non ecrit
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+
+TOOL = "redact-local-traces"
+SCHEMA = 1
+MASK_FORMAT = "[REDACTED:{name}]"
+# En dessous, une valeur a trop de chances d'etre un mot commun du corpus.
+MIN_SECRET_LEN = 8
+DEFAULT_MAX_MB = 64
+# Entrees d'un trousseau fichier retenues quand `--names` n'en nomme aucune.
+SECRET_LIKE_NAME = re.compile(
+    r"(KEY|TOKEN|SECRET|PASS|PWD|CRED|AUTH|BEARER|COOKIE|SIGNING|PRIVATE|CERT)", re.I)
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+# Une valeur qui fait plus du quart d'un fichier : le sha256 complet du fichier
+# vaut presque celui de la valeur — qui le lit pourrait y confirmer un candidat.
+# Seuls 8 hex sont alors publies : de quoi reconnaitre le fichier d'un manifeste
+# a l'autre, pas une protection contre qui possede le reste du contenu.
+DOMINATION_RATIO = 4
+SHORT_FP_HEX = 8
+
+EXIT_OK = 0
+EXIT_CONFIG = 1
+EXIT_IO = 2
+EXIT_REMAINING = 3
+EXIT_INSTRUMENT = 4
+
+# Les fichiers de cles vivants du garde #5047 (meme reconnaissance : nom exact,
+# insensible a la casse, deux d'entre eux ancres a leur dossier parent). Ce sont
+# des SOURCES lues par des services, pas des traces : les caviarder casserait le
+# service sans retirer le secret (retirer un secret vivant = rotation). Les
+# sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`, `.claude.json.backup`)
+# ne sont lues par personne : ce sont des traces, l'organe les traite.
+LIVE_KEY_FILE_NAMES = {".env", ".claude.json", "credentials.json"}
+LIVE_KEY_FILE_PREFIX = ".env."
+BACKUP_MARKER = re.compile(r"(~|\.bak|\.backup|\.old|\.orig|\.save|\.copy)", re.I)
+LIVE_KEY_FILE_ANCHORED = {("settings.json", ".claude"), ("config.json", ".claudish")}
+
+# Dans un hook ou un wrapper, un GIT_DIR ambiant ferait repondre le depot du
+# hook a la place du depot du fichier (garde #3454).
+GIT_ENV_STRIPPED = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+                    "GIT_COMMON_DIR", "GIT_GRAFT_FILE")
+GIT_ENV = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+GIT_TIMEOUT = 60
+
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003
+IO_REPARSE_TAG_SYMLINK = 0xA000000C
+
+UTF8_BOM = b"\xef\xbb\xbf"
+UTF16LE_BOM = b"\xff\xfe"
+UTF16BE_BOM = b"\xfe\xff"
+
+
+class Refused(Exception):
+    """Cible que l'organe ne traitera pas — le motif est public (jamais de valeur)."""
+
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class ConfigError(Exception):
+    """Erreur de configuration : exit 1, message public."""
+
+
+# --- Trousseau : d'ou viennent les valeurs -----------------------------------------
+
+
+def parse_env_file(text):
+    """Lignes `NOM=VALEUR` d'un fichier `.env` -> ([(nom, valeur)], lignes ignorees).
+
+    Accepte `export ` devant le nom et les guillemets apparies (retires, valeur
+    prise telle quelle) ; ignore lignes vides et commentaires `#`. Une ligne sans
+    `=` ou au nom invalide est comptee, jamais affichee.
+    """
+    entries, skipped = [], 0
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") and "=" in line:
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            skipped += 1
+            continue
+        name, _, value = line.partition("=")
+        name = name.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if not NAME_RE.match(name):
+            skipped += 1
+            continue
+        entries.append((name, value))
+    return entries, skipped
+
+
+def read_keyring_text(path):
+    """Contenu d'un fichier de cles selon son BOM — jamais affiche."""
+    raw = Path(path).read_bytes()
+    if raw.startswith(UTF8_BOM):
+        return raw.decode("utf-8-sig")
+    if raw.startswith(UTF16LE_BOM) or raw.startswith(UTF16BE_BOM):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def split_names(raw):
+    """`"A, B"` -> ["A", "B"] ; None reste None."""
+    if raw is None:
+        return None
+    names = [part.strip() for part in raw.split(",")]
+    for name in names:
+        if not NAME_RE.match(name):
+            raise ConfigError(f"nom invalide ou vide dans la liste : {raw!r}")
+    return names
+
+
+def offer_secret(secrets, notes, name, value, explicit):
+    """Retient une valeur, sauf vide ou trop courte ; une valeur deja retenue sous
+    un autre nom n'a qu'un masque. `explicit` : l'operateur a nomme ce secret — le
+    refuser est une erreur, pas une note."""
+    if not value:
+        if explicit:
+            raise ConfigError(f"{name} : valeur vide — rien a masquer")
+        notes.append(f"{name} : valeur vide, non masquee")
+        return
+    if len(value) < MIN_SECRET_LEN:
+        if explicit:
+            raise ConfigError(
+                f"{name} : valeur trop courte (< {MIN_SECRET_LEN} caracteres) — un mot "
+                "commun du corpus serait caviarde partout")
+        notes.append(f"{name} : valeur trop courte (< {MIN_SECRET_LEN}), non masquee")
+        return
+    for kept_name, kept_value in secrets:
+        if kept_value == value:
+            if kept_name != name:
+                notes.append(f"{name} : meme valeur que {kept_name}, un seul masque")
+            return
+    secrets.append((name, value))
+
+
+def load_secrets(args):
+    """Valeurs a masquer -> ([(nom, valeur)], notes publiques, sources).
+
+    Sans `--names`, un trousseau fichier ne retient que les entrees au nom
+    evocateur (KEY, TOKEN, SECRET...) : un `PORT=3000` sinon caviarderait le
+    corpus. Avec `--names`, chaque nom demande doit exister.
+    """
+    secrets, notes, sources = [], [], []
+    wanted = split_names(args.names)
+    if wanted is not None and not args.secrets_file:
+        raise ConfigError("--names exige --secrets-file")
+    seen = set()
+    for raw_path in args.secrets_file or []:
+        path = os.path.abspath(os.path.expanduser(raw_path))
+        try:
+            entries, skipped = parse_env_file(read_keyring_text(path))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise ConfigError(f"trousseau illisible : {path} ({type(exc).__name__})")
+        if not entries:
+            raise ConfigError(
+                f"trousseau sans aucune entree NOM=VALEUR : {path}"
+                + (f" ({skipped} ligne(s) ignoree(s))" if skipped else ""))
+        if skipped:
+            notes.append(f"{path} : {skipped} ligne(s) sans NOM=VALEUR lisible, ignoree(s)")
+        sources.append(f"file:{path}")
+        for name, value in entries:
+            seen.add(name)
+            if wanted is not None and name not in wanted:
+                continue
+            if wanted is None and not SECRET_LIKE_NAME.search(name):
+                notes.append(
+                    f"{name} : nom sans KEY/TOKEN/SECRET/PASS/CRED/AUTH, non masquee "
+                    "(--names pour l'imposer)")
+                continue
+            offer_secret(secrets, notes, name, value, explicit=wanted is not None)
+    if wanted is not None:
+        absent = [name for name in wanted if name not in seen]
+        if absent:
+            raise ConfigError("nom demande absent du trousseau : " + ", ".join(absent))
+    for name in split_names(args.from_env) or []:
+        if name not in os.environ:
+            raise ConfigError(f"variable d'environnement absente : {name}")
+        sources.append(f"env:{name}")
+        offer_secret(secrets, notes, name, os.environ[name], explicit=True)
+    if not secrets:
+        raise ConfigError("aucune valeur a masquer — fournir --secrets-file ou --from-env")
+    counts = {}
+    for name, _ in secrets:
+        counts[name] = counts.get(name, 0) + 1
+    for name, count in counts.items():
+        if count > 1:
+            notes.append(f"{name} : {count} valeurs distinctes, masquees sous le meme nom")
+    return secrets, notes, sources
+
+
+def mask_of(name):
+    return MASK_FORMAT.replace("{name}", name)
+
+
+def ordered_secrets(secrets):
+    """Valeurs les plus longues d'abord : une valeur sous-chaine d'une autre ne
+    doit pas decouper le masque de la longue."""
+    return sorted(secrets, key=lambda item: (-len(item[1]), item[0], item[1]))
+
+
+def check_masks(ordered):
+    """Une valeur contenue dans un masque serait re-introduite a chaque remplacement."""
+    for name, value in ordered:
+        for other, _ in ordered:
+            if value in mask_of(other):
+                raise ConfigError(
+                    f"la valeur de {name} figure dans le masque [{other}] — caviardage "
+                    "impossible sans re-introduire la valeur")
+
+
+# --- Sortie : aucune valeur ne traverse ---------------------------------------------
+
+
+class Outlet:
+    """stdout / stderr passes au filet : une valeur qui y paraitrait est masquee
+    (un chemin de fichier peut lui-meme porter une valeur)."""
+
+    def __init__(self):
+        self.ordered = []
+
+    def scrub(self, text):
+        for name, value in self.ordered:
+            if value in text:
+                text = text.replace(value, mask_of(name))
+        return text
+
+    def out(self, line=""):
+        sys.stdout.write(self.scrub(line) + "\n")
+
+    def err(self, line=""):
+        sys.stderr.write(self.scrub(line) + "\n")
+
+
+def soften_console():
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="replace")
+
+
+# --- Lecture d'un fichier -----------------------------------------------------------
+
+
+def sha256_hex(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def is_symlink_or_junction(path):
+    """Lien symbolique (fichier ou dossier) ou jonction Windows. Les autres points
+    de reanalyse (fichiers cloud OneDrive) ne sont pas des liens."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    return getattr(st, "st_reparse_tag", 0) in (IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK)
+
+
+def inside_git_dir(path):
+    return any(part.lower() == ".git" for part in path.parts)
+
+
+def is_live_key_file(path):
+    """`.env`, `.env.<profil>`, `.claude.json`, `credentials.json` ou qu'ils soient,
+    `<...>/.claude/settings.json`, `<...>/.claudish/config.json` — sauf sauvegarde
+    (`.env.bak-*`, `.env~`) : aucun service ne la lit."""
+    name = path.name.lower()
+    if name in LIVE_KEY_FILE_NAMES:
+        return True
+    if name.startswith(LIVE_KEY_FILE_PREFIX) and not BACKUP_MARKER.search(name):
+        return True
+    return (name, path.parent.name.lower()) in LIVE_KEY_FILE_ANCHORED
+
+
+def _control_ratio(text):
+    """Part des caracteres de controle (C0 hors tabulations et fins de ligne,
+    DEL, C1) : un texte n'en porte pour ainsi dire pas, un binaire si."""
+    if not text:
+        return 0.0
+    allowed = "\t\n\r\f\b\x1b"
+    controls = sum(1 for ch in text if ch not in allowed and (ord(ch) < 32 or 127 <= ord(ch) < 160))
+    return controls / len(text)
+
+
+def decode_text(raw):
+    """bytes -> (texte, encodeur, encodage). Refuse binaire et encodage inconnu :
+    sans BOM, un fichier n'est rendu que si decoder puis encoder redonne ses
+    octets exacts — il sera reecrit octet pour octet, masques mis a part."""
+    if raw.startswith(UTF8_BOM):
+        return _decode_with_bom(raw[3:], "utf-8", UTF8_BOM)
+    if raw.startswith(UTF16LE_BOM) and not raw.startswith(b"\xff\xfe\x00\x00"):
+        return _decode_with_bom(raw[2:], "utf-16-le", UTF16LE_BOM)
+    if raw.startswith(UTF16BE_BOM):
+        return _decode_with_bom(raw[2:], "utf-16-be", UTF16BE_BOM)
+    if b"\x00" in raw:
+        raise Refused("binaire (octet NUL)")
+    for codec in ("utf-8", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(codec)
+        except UnicodeDecodeError:
+            continue
+        if _control_ratio(text) > 0.05:
+            raise Refused("binaire (caracteres de controle)")
+        if text.encode(codec) != raw:
+            raise Refused("encodage non reversible")
+        return text, (lambda t, c=codec: t.encode(c)), codec
+    raise Refused("binaire ou encodage inconnu")
+
+
+def _decode_with_bom(body, codec, bom):
+    try:
+        text = body.decode(codec)
+    except UnicodeDecodeError:
+        raise Refused("texte illisible (BOM %s, octets invalides)" % codec)
+    if _control_ratio(text) > 0.05:
+        raise Refused("binaire (caracteres de controle)")
+    return text, (lambda t: bom + t.encode(codec)), codec
+
+
+def fingerprint(raw, text, ordered):
+    """sha256 du fichier, abrege a 8 hex quand une valeur retenue y fait plus du
+    quart du texte (voir DOMINATION_RATIO)."""
+    digest = sha256_hex(raw)
+    for _, value in ordered:
+        if value in text and len(value) * DOMINATION_RATIO > len(text):
+            return digest[:SHORT_FP_HEX], True
+    return digest, False
+
+
+# --- Git : refus des fichiers suivis --------------------------------------------------
+
+
+class GitUnavailable(Exception):
+    pass
+
+
+def _git_env():
+    env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_STRIPPED}
+    env.update(GIT_ENV)
+    return env
+
+
+def _git(*args):
+    """Un git appele par l'organe ne pend jamais : au bout de GIT_TIMEOUT secondes
+    le refus est explicite (git indisponible), jamais une attente sans fin."""
+    if shutil.which("git") is None:
+        raise GitUnavailable()
+    try:
+        proc = subprocess.run(["git", *args], capture_output=True, env=_git_env(),
+                              timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise GitUnavailable()
+    if proc.returncode != 0:
+        raise GitUnavailable()
+    return proc.stdout
+
+
+def git_toplevel(directory):
+    """Racine du depot contenant `directory`, ou None hors depot."""
+    if shutil.which("git") is None:
+        raise GitUnavailable()
+    try:
+        proc = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
+                              capture_output=True, env=_git_env(), timeout=GIT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise GitUnavailable()
+    if proc.returncode != 0:
+        return None
+    return Path(os.fsdecode(proc.stdout).strip())
+
+
+def tracked_set(toplevel):
+    """Chemins suivis (casse normalisee, POSIX) — un seul appel git par depot."""
+    out = _git("-C", str(toplevel), "ls-files", "-z")
+    return {os.path.normcase(os.fsdecode(entry).replace("\\", "/"))
+            for entry in out.split(b"\0") if entry}
+
+
+class Tracker:
+    """Appartenance a un depot, sans un appel git par dossier : une racine deja
+    rencontree sert de nouveau tant qu'aucun `.git` ne separe le dossier d'elle
+    (un sous-module en a un : c'est un autre depot)."""
+
+    def __init__(self):
+        self._tops = []
+        self._by_dir = {}
+        self._tracked = {}
+
+    def toplevel_of(self, directory):
+        key = os.path.normcase(str(directory))
+        if key not in self._by_dir:
+            top = self._reuse(Path(directory))
+            if top is None:
+                top = git_toplevel(directory)
+                if top is not None:
+                    resolved = top.resolve()
+                    if resolved not in self._tops:
+                        self._tops.append(resolved)
+            self._by_dir[key] = top
+        return self._by_dir[key]
+
+    def _reuse(self, directory):
+        for top in self._tops:
+            if top == directory:
+                return top
+            if top in directory.parents and not any(
+                    os.path.lexists(p / ".git") for p in (directory, *directory.parents)
+                    if top in p.parents):
+                return top
+        return None
+
+    def reason_if_tracked(self, path):
+        top = self.toplevel_of(path.parent)
+        if top is None:
+            return None
+        top_resolved = Path(top).resolve()
+        top_key = os.path.normcase(str(top_resolved))
+        if top_key not in self._tracked:
+            self._tracked[top_key] = tracked_set(top_resolved)
+        tracked = self._tracked[top_key]
+        rel = os.path.relpath(str(path.resolve()), str(top_resolved)).replace("\\", "/")
+        if os.path.normcase(rel) in tracked:
+            return "fichier suivi par git (versionne)"
+        # Un gitlink (sous-module) est une entree de l'index du parent : tout
+        # fichier sous son dossier est versionne, meme si l'index du parent ne
+        # le liste pas.
+        parts = rel.split("/")
+        for depth in range(1, len(parts)):
+            if os.path.normcase("/".join(parts[:depth])) in tracked:
+                return "fichier sous un sous-module suivi par git (versionne)"
+        return None
+
+
+# --- Parcours et traitement ----------------------------------------------------------
+
+
+def resolve_targets(raw_paths):
+    targets, missing = [], []
+    for raw in raw_paths:
+        path = Path(os.path.abspath(os.path.expanduser(raw)))
+        if os.path.lexists(path):
+            targets.append(path)
+        else:
+            missing.append(str(path))
+    return targets, missing
+
+
+def iter_targets(targets):
+    """(chemin, nature, motif) pour chaque cible : les dossiers sont parcourus en
+    ordre determine ; `.git` et les liens ne sont jamais traverses — ils sont
+    rendus comme refus, le manifeste dit ce qui n'a pas ete regarde."""
+    for target in targets:
+        if is_symlink_or_junction(target):
+            yield target, "dir", "cible lien symbolique ou jonction — non traverse"
+            continue
+        if not target.is_dir():
+            yield target, "file", None
+            continue
+        unreadable = []
+
+        def on_error(err, _unreadable=unreadable):
+            _unreadable.append((Path(err.filename), type(err).__name__))
+
+        for root, dirs, files in os.walk(target, followlinks=False, onerror=on_error):
+            kept = []
+            for name in sorted(dirs):
+                full = Path(os.path.join(root, name))
+                if name.lower() == ".git":
+                    yield full, "dir", "dossier .git — non traverse"
+                elif is_symlink_or_junction(full):
+                    yield full, "dir", "dossier lien symbolique ou jonction — non traverse"
+                else:
+                    kept.append(name)
+            dirs[:] = kept
+            for name in sorted(files):
+                yield Path(os.path.join(root, name)), "file", None
+        for path, err in unreadable:
+            yield path, "dir", f"dossier illisible ({err}) — non traverse"
+
+
+def new_entry(path, kind):
+    return {
+        "path": str(path),
+        "kind": kind,
+        "status": None,
+        "reason": None,
+        "encoding": None,
+        "bytes_before": None,
+        "bytes_after": None,
+        "sha256_before": None,
+        "sha256_after": None,
+        "fingerprint_shortened": False,
+        "occurrences": {},
+        "occurrences_total": 0,
+        "remaining": 0,
+    }
+
+
+def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths):
+    """Une cible -> entree de manifeste. Rien ne remonte : un refus est un statut
+    `refused`, une erreur d'E/S un statut `error`."""
+    entry = new_entry(path, kind)
+    if skip:
+        entry["status"], entry["reason"] = "refused", skip
+        return entry
+    try:
+        if is_symlink_or_junction(path):
+            raise Refused("lien symbolique ou jonction — ecrire ciblerait la cible")
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):
+            raise Refused("pas un fichier regulier")
+        if inside_git_dir(path):
+            raise Refused("interieur de .git — reecrire un depot est interdit")
+        if is_live_key_file(path):
+            raise Refused("fichier de cles vivant (source lue par un service, pas une "
+                          "trace) — retirer un secret vivant = rotation")
+        if any(os.path.samefile(path, kp) for kp in keyring_paths):
+            raise Refused("fichier trousseau source — il porte les valeurs a masquer")
+        if st.st_nlink > 1:
+            raise Refused(f"lien physique ({st.st_nlink} noms) — reecrire laisserait "
+                          "l'autre nom porter la valeur")
+        if st.st_size > max_bytes:
+            raise Refused(f"trop gros ({st.st_size} octets > borne {max_bytes})")
+        try:
+            reason = tracker.reason_if_tracked(path)
+        except GitUnavailable:
+            raise Refused("git indisponible — suivi versionnel non verifiable")
+        if reason:
+            raise Refused(reason)
+        raw = path.read_bytes()
+    except Refused as exc:
+        entry["status"], entry["reason"] = "refused", exc.reason
+        return entry
+    except OSError as exc:
+        entry["status"], entry["reason"] = "error", type(exc).__name__
+        return entry
+
+    entry["bytes_before"] = len(raw)
+    try:
+        text, encode, codec = decode_text(raw)
+    except Refused as exc:
+        # Pas d'empreinte : le contenu n'a pas pu etre lu, on ne sait pas s'il
+        # est domine par une valeur.
+        entry["status"], entry["reason"] = "refused", exc.reason
+        return entry
+    entry["encoding"] = codec
+
+    new_text = text
+    for name, value in ordered:
+        count = new_text.count(value)
+        if count:
+            entry["occurrences"][name] = count
+            new_text = new_text.replace(value, mask_of(name))
+    entry["occurrences_total"] = sum(entry["occurrences"].values())
+    entry["sha256_before"], entry["fingerprint_shortened"] = fingerprint(raw, text, ordered)
+
+    if not apply or not entry["occurrences_total"]:
+        entry["status"] = "clean" if not entry["occurrences_total"] else "would-redact"
+        return entry
+
+    try:
+        write_bytes_atomically(path, encode(new_text), stat.S_IMODE(st.st_mode))
+        after = path.read_bytes()
+    except OSError as exc:
+        entry["status"], entry["reason"] = "error", type(exc).__name__
+        return entry
+    entry["bytes_after"] = len(after)
+    try:
+        after_text, _, _ = decode_text(after)
+    except Refused:
+        remaining = entry["occurrences_total"]
+    else:
+        remaining = sum(after_text.count(value) for _, value in ordered)
+        entry["sha256_after"], _ = fingerprint(after, after_text, ordered)
+    entry["remaining"] = remaining
+    entry["status"] = "redacted" if remaining == 0 else "remaining"
+    return entry
+
+
+def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-"):
+    """Fichier temporaire dans le meme dossier + fsync + os.replace ; le
+    temporaire est retire sur echec. Il ne contient que le texte caviarde : un
+    processus tue en plein geste ne laisse pas la valeur. Le mode d'origine est
+    remis APRES le remplacement : un temporaire en lecture seule ne se retrouve
+    pas sous Windows (il ne se supprime pas)."""
+    fd, tmp_name = tempfile.mkstemp(prefix=path.name + prefix, dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, str(path))
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    if mode is not None:
+        os.chmod(path, mode)
+
+
+def redact_tree(targets, ordered, max_bytes, apply, keyring_paths):
+    tracker = Tracker()
+    return [process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths)
+            for path, kind, skip in iter_targets(targets)]
+
+
+# --- Rapport et manifeste ------------------------------------------------------------
+
+
+def describe(entry):
+    detail = ", ".join(f"{name}={count}" for name, count in sorted(entry["occurrences"].items()))
+    return f" ({detail})" if detail else ""
+
+
+def print_report(outlet, apply, secrets, notes, entries, targets):
+    names = sorted({name for name, _ in secrets})
+    outlet.out(f"{TOOL} — {'APPLY (ecriture sur place)' if apply else 'DRY-RUN (aucune ecriture)'}")
+    outlet.out(f"Valeurs a masquer ({len(secrets)}) : {', '.join(names)}")
+    for note in notes:
+        outlet.out(f"Note : {note}")
+    for entry in entries:
+        path = entry["path"]
+        if entry["status"] in ("refused", "error"):
+            outlet.out(f"[{entry['status'].upper()}] {path} — {entry['reason']}")
+        elif entry["status"] == "clean":
+            outlet.out(f"[CLEAN] {path} — 0 occurrence — sha256={entry['sha256_before']}")
+        elif entry["status"] == "would-redact":
+            outlet.out(f"[DRY-RUN] {path} — {entry['occurrences_total']} occurrence(s)"
+                       f"{describe(entry)} — sha256={entry['sha256_before']}")
+        elif entry["status"] == "redacted":
+            outlet.out(f"[REDACTED] {path} — {entry['occurrences_total']} occurrence(s) "
+                       f"remplacee(s){describe(entry)} — sha256 avant="
+                       f"{entry['sha256_before']} apres={entry['sha256_after']}")
+        else:
+            outlet.out(f"[REMAINING] {path} — {entry['occurrences_total']} occurrence(s) "
+                       f"remplacee(s), {entry['remaining']} restante(s){describe(entry)} — "
+                       f"sha256 avant={entry['sha256_before']} apres={entry['sha256_after']}")
+    totals = summarize(entries, len(targets))
+    head = (f"Resume : {totals['targets']} cible(s), {totals['files_scanned']} fichier(s) vu(s), "
+            f"{totals['dirs_refused']} dossier(s) refuse(s) — ")
+    if apply:
+        outlet.out(
+            head + f"{totals['files_redacted']} caviarde(s), {totals['files_clean']} "
+            f"propre(s), {totals['files_refused']} refuse(s), {totals['files_errors']} en "
+            f"erreur, {totals['files_remaining']} avec occurrence restante ; "
+            f"{totals['occurrences_replaced']} occurrence(s) remplacee(s), "
+            f"{totals['occurrences_remaining']} restante(s).")
+        outlet.out(
+            f"Relecture post-ecriture : {totals['files_redacted'] + totals['files_remaining']} "
+            f"fichier(s) relu(s), {totals['occurrences_remaining']} occurrence(s) restante(s).")
+    else:
+        outlet.out(
+            head + f"{totals['files_would_redact']} a caviarder ({totals['occurrences_found']} "
+            f"occurrence(s)), {totals['files_clean']} propre(s), {totals['files_refused']} "
+            f"refuse(s), {totals['files_errors']} en erreur. Aucune ecriture.")
+
+
+def summarize(entries, target_count):
+    """Totaux du manifeste. Chaque fichier porte exactement un statut : leur
+    somme egale `files_scanned` (en -Apply, `would-redact` vaut 0 ; en dry-run,
+    `redacted` et `remaining` valent 0)."""
+    files = [e for e in entries if e["kind"] == "file"]
+
+    def count(status):
+        return sum(1 for e in files if e["status"] == status)
+
+    return {
+        "targets": target_count,
+        "files_scanned": len(files),
+        "files_redacted": count("redacted"),
+        "files_would_redact": count("would-redact"),
+        "files_clean": count("clean"),
+        "files_refused": count("refused"),
+        "files_errors": count("error"),
+        "files_remaining": count("remaining"),
+        "dirs_refused": sum(1 for e in entries if e["kind"] == "dir"),
+        "occurrences_replaced": sum(e["occurrences_total"] for e in files
+                                    if e["status"] in ("redacted", "remaining")),
+        "occurrences_found": sum(e["occurrences_total"] for e in files
+                                 if e["status"] == "would-redact"),
+        "occurrences_remaining": sum(e["remaining"] for e in files
+                                     if e["status"] == "remaining"),
+    }
+
+
+def exit_code(entries):
+    if any(e["status"] == "remaining" for e in entries):
+        return EXIT_REMAINING
+    if any(e["status"] == "error" for e in entries):
+        return EXIT_IO
+    return EXIT_OK
+
+
+def build_manifest(args, mode, secrets, notes, sources, targets, entries, code):
+    return {
+        "tool": TOOL,
+        "schema": SCHEMA,
+        "mode": mode,
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "mask_format": MASK_FORMAT,
+        "secret_names": sorted({name for name, _ in secrets}),
+        "secret_count": len(secrets),
+        "sources": sources,
+        "targets": [str(t) for t in targets],
+        "notes": notes,
+        "totals": summarize(entries, len(targets)),
+        "exit_code": code,
+        "files": entries,
+    }
+
+
+def manifest_target(args, keyring_paths):
+    """Chemin du manifeste, arrete AVANT le geste : un manifeste mal cible ne doit
+    pas ecraser un fichier de cles vivant ni le trousseau."""
+    if args.manifest:
+        path = Path(os.path.abspath(os.path.expanduser(args.manifest)))
+    else:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        path = Path.cwd() / f"redact-manifest-{stamp}.json"
+    if path.is_dir():
+        raise ConfigError(f"chemin du manifeste : {path} est un dossier")
+    if path.exists() and (is_live_key_file(path)
+                          or any(os.path.samefile(path, kp) for kp in keyring_paths)):
+        raise ConfigError(f"chemin du manifeste : {path} est un fichier de cles ou le "
+                          "trousseau — il ne sera pas ecrase")
+    return path
+
+
+def write_manifest(path, outlet, manifest):
+    text = outlet.scrub(json.dumps(manifest, ensure_ascii=False, indent=2)) + "\n"
+    write_bytes_atomically(path, text.encode("utf-8"), prefix=".manifest-tmp-")
+    return path
+
+
+def run(args, outlet):
+    secrets, notes, sources = load_secrets(args)
+    ordered = ordered_secrets(secrets)
+    check_masks(ordered)
+    outlet.ordered = ordered
+    targets, missing = resolve_targets(args.paths)
+    if missing:
+        raise ConfigError("cible inexistante : " + ", ".join(missing))
+    keyring_paths = [Path(p).resolve() for p in args.secrets_file or []]
+    manifest_path = manifest_target(args, keyring_paths) if args.apply or args.manifest else None
+    max_bytes = int(args.max_size_mb * 1024 * 1024)
+    entries = redact_tree(targets, ordered, max_bytes, args.apply, keyring_paths)
+    print_report(outlet, args.apply, secrets, notes, entries, targets)
+    code = exit_code(entries)
+    if manifest_path is not None:
+        manifest = build_manifest(args, "apply" if args.apply else "dry-run", secrets, notes,
+                                  sources, targets, entries, code)
+        try:
+            path = write_manifest(manifest_path, outlet, manifest)
+        except OSError as exc:
+            outlet.err(f"[ERROR] manifeste non ecrit ({type(exc).__name__}) — le geste est "
+                       "fait mais sa preuve manque : ne pas le declarer")
+            return EXIT_INSTRUMENT
+        outlet.out(f"Manifeste : {path}")
+    return code
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog=TOOL,
+        description="Caviarde en place les valeurs d'un trousseau dans des fichiers ou "
+                    "dossiers. Dry-run par defaut. La valeur ne se tape jamais : elle vient "
+                    "de --secrets-file ou de --from-env.")
+    parser.add_argument("paths", nargs="+", metavar="TARGET",
+                        help="fichier ou dossier a caviarder (dossier : recursif)")
+    parser.add_argument("-Apply", "--apply", dest="apply", action="store_true",
+                        help="ecrire les masques sur place et produire un manifeste "
+                             "(defaut : dry-run, aucune ecriture)")
+    parser.add_argument("--secrets-file", action="append", metavar="FILE",
+                        help="trousseau NOM=VALEUR (repetable) ; sans --names, seules les "
+                             "entrees au nom evocateur (KEY, TOKEN, SECRET...) sont retenues")
+    parser.add_argument("--names", metavar="N1,N2",
+                        help="noms a retenir dans le trousseau (exige --secrets-file) ; "
+                             "un nom absent : exit 1")
+    parser.add_argument("--from-env", metavar="N1,N2",
+                        help="variables d'environnement dont la valeur est a masquer — "
+                             "le nom seul passe sur la ligne de commande")
+    parser.add_argument("--manifest", metavar="FILE",
+                        help="chemin du manifeste JSON (en -Apply, defaut : "
+                             "./redact-manifest-<UTC>.json ; en dry-run : aucun sauf "
+                             "s'il est donne ici)")
+    parser.add_argument("--max-size-mb", type=float, default=DEFAULT_MAX_MB, metavar="N",
+                        help="taille au-dela de laquelle un fichier est refuse (defaut : "
+                             f"{DEFAULT_MAX_MB})")
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    soften_console()
+    outlet = Outlet()
+    try:
+        return run(args, outlet)
+    except ConfigError as exc:
+        outlet.err(f"[ERROR] {exc}")
+        return EXIT_CONFIG
+    except Exception as exc:  # l'organe ne plante jamais brut : la trace passe au filet
+        outlet.err(f"[ERROR] instrument — {type(exc).__name__} :")
+        for line in traceback.format_exc().splitlines():
+            outlet.err(line)
+        return EXIT_INSTRUMENT
+
+
+if __name__ == "__main__":
+    sys.exit(main())

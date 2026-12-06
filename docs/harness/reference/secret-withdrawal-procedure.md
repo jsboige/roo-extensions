@@ -31,6 +31,7 @@ Règle d'or (consigne de lane du 11/09, toujours valable) : on publie
 | 9 | Miroirs DriveFS des autres sièges | caches locaux de G: | rien à faire — la réécriture du fichier G: se propage |
 | 10 | DM RooSync (`roosync_messages`) | store messages GDrive + PG | pas d'équivalent scrub — geste manuel + rotation |
 | 11 | Transcriptions indexées (Qdrant) | durable, requêtable via `roosync_search` | masquage **de forme** à l'indexation (#2783, `EmbeddingValidator.sanitizePayload`) — **une valeur nue, sans nom de variable, n'est PAS couverte** par cette couche : purge explicite requise, cf. §3.4 |
+| 12 | Traces locales (fichiers, journaux, transcripts de sessions fermées) | disque du siège | caviardage en place par `scripts/security/redact-local-traces.py` (#5156, décision user 06/12 : masquer, ni supprimer ni chiffrer) — cf. [redact-local-traces.md](redact-local-traces.md) |
 
 > **Note d'inventaire.** La ligne 6 et la ligne 11 désignent des **mêmes points Qdrant** vus
 > sous deux angles (tâche synthétique issue de la condensation vs transcription conversationnelle
@@ -228,7 +229,7 @@ détection, elle, reste celle des deux détecteurs ci-dessus).
 | 3 | Miroir PG | upsert sync à chaque écriture | dépend du dual-write de MessageManager ; après amend/édition manuelle, resync |
 | 4 | Transit LLM (transcripts indexés) | Qdrant (transcription conversationnelle) | masquage de forme à l'indexation, sinon purge explicite cf. §3.4 |
 | 5 | Pièces jointes | store RooSync (`attachments/<uuid>`) | l'attachement est un fichier ; supprimer le blob + la référence dans le message JSON |
-| 6 | Transcripts des agents qui ont lu | fichiers JSONL locaux des sessions (lecture terminal) | non retirable par construction — rotation (§3.5) |
+| 6 | Transcripts des agents qui ont lu | fichiers JSONL locaux des sessions (lecture terminal) | non retirable par construction — rotation (§3.5). Depuis #5156 : caviardage en place du fichier une fois la session fermée (`scripts/security/redact-local-traces.py`, ligne 12 de l'inventaire §1) |
 
 ### 6.4 Qui peut amender / éditer un DM
 
@@ -242,6 +243,9 @@ détection, elle, reste celle des deux détecteurs ci-dessus).
 ---
 
 **Amendements:**
+- **1.2.2** (07/12/2026, #5156) — inventaire §1 ligne 12 (traces locales) et §6.3 ligne 6 :
+  organe de caviardage local `scripts/security/redact-local-traces.py` (décision user du
+  06/12 — masquer, ni supprimer ni chiffrer) ; aucun autre passage modifié.
 - **1.2.1** (17/09/2026, #3584) — §6.1/§6.2 recadrées sur l'état réel de main (reviews #3693) :
   la couche primaire est #1156 (boundary persistence, MERGED 14/09, `8b2e467e`) ; le patch
   routeur `send.ts` (submod #1164, en review) est une couche secondaire defense-in-depth.

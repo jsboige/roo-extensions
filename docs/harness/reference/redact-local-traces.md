@@ -1,0 +1,125 @@
+# Organe de caviardage des traces locales — `redact-local-traces.py` (#5156)
+
+**Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 32 cas, stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Origine :** issue #5156 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer.
+
+---
+
+## Ce que ça fait
+
+Il prend des fichiers ou des dossiers, remplace chaque occurrence d'une valeur secrète par un masque fixe `[REDACTED:<nom>]`, et ne fait rien d'autre.
+
+| Mode | Ce qui se passe |
+| --- | --- |
+| défaut (dry-run) | nombre d'occurrences par fichier et par nom, empreinte de chaque fichier. **Aucune écriture** — sha256, taille et date de modification restent identiques (seule la date d'accès bouge, par la lecture). |
+| `-Apply` | écriture sur place **atomique** (fichier temporaire dans le même dossier + `os.replace`), manifeste JSON, puis **relecture** de chaque fichier réécrit pour vérifier qu'aucune occurrence ne reste. |
+
+Il ne supprime rien et ne chiffre rien. Un passage ne retire pas pour autant la valeur d'une copie qu'il n'a pas vue : le manifeste dit ce qui a été traité et ce qui a été refusé.
+
+## Usage
+
+```bash
+# 1. voir, sans rien toucher
+python scripts/security/redact-local-traces.py --secrets-file D:/dev/claudish/.env <cible>...
+
+# 2. appliquer, avec un manifeste
+python scripts/security/redact-local-traces.py --secrets-file D:/dev/claudish/.env <cible>... -Apply --manifest manifest.json
+
+# ne retenir que des noms donnés (un nom absent : exit 1)
+python scripts/security/redact-local-traces.py --secrets-file keys.env --names API_KEY_A,TOKEN_B <cible>... -Apply
+
+# valeurs portées par l'environnement du processus : le NOM seul est tapé
+python scripts/security/redact-local-traces.py --from-env NOM_DE_LA_VARIABLE <cible>... -Apply
+```
+
+Un dossier cible est parcouru en récursif. Sans `--manifest`, le manifeste d'un `-Apply` s'écrit dans le dossier courant (`redact-manifest-<UTC>.json`) ; en dry-run aucun ne s'écrit sauf `--manifest` explicite.
+
+## D'où viennent les valeurs
+
+La valeur n'est **jamais** sur la ligne de commande, ni dans la sortie, ni dans le manifeste. Deux sources, cumulables :
+
+- `--secrets-file FILE` (répétable) : un fichier `NOM=VALEUR` (`.env` ; `export ` et guillemets appariés acceptés ; BOM UTF-8 ou UTF-16 toléré). Sans `--names`, seules les entrées dont le nom évoque un secret (`KEY`, `TOKEN`, `SECRET`, `PASS`, `PWD`, `CRED`, `AUTH`, `BEARER`, `COOKIE`, `SIGNING`, `PRIVATE`, `CERT`) sont retenues : un `PORT=3000` sinon caviarderait le corpus. Chaque entrée écartée est annoncée par son nom ; une ligne illisible est comptée, jamais affichée.
+- `--from-env N1,N2` : variables d'environnement du processus.
+
+Règles appliquées aux valeurs retenues :
+
+- valeur vide ou de moins de 8 caractères : écartée (note) si elle vient du filtre par défaut, **erreur** (exit 1) si l'opérateur l'a nommée ;
+- une même valeur sous deux noms : un seul masque ;
+- un même nom sous deux valeurs (ancienne et nouvelle clé) : les deux sont masquées ;
+- valeurs triées de la plus longue à la plus courte : une valeur sous-chaîne d'une autre ne découpe pas le masque de la longue ;
+- une valeur qui figure dans un masque (par exemple `REDACTED`) : exit 1 — la remplacer ré-introduirait la valeur.
+
+## Ce qui est refusé
+
+Un refus n'est pas une erreur : il est compté, motivé, et le reste est traité.
+
+| Refus | Pourquoi |
+| --- | --- |
+| fichier binaire (octet NUL, caractères de contrôle, encodage inconnu ou non réversible) | réécrire à l'aveugle corromprait le fichier |
+| fichier suivi par git (dont sous-module) | un fichier versionné se corrige par une PR, pas par réécriture sur une branche partagée |
+| intérieur de `.git` | réécrire un dépôt est interdit |
+| fichier de clés vivant, où qu'il soit : `.env`, `.env.<profil>`, `.claude.json`, `credentials.json`, `.claude/settings.json`, `.claudish/config.json` | source lue par un service, pas une trace : la caviarder casse le service sans retirer le secret (retirer un secret vivant = rotation, voir la [procédure de retrait](secret-withdrawal-procedure.md)). Les sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`) **sont** traitées. |
+| fichier trousseau source | il porte les valeurs à masquer |
+| lien symbolique, jonction (dossier ou fichier) | écrire ciblerait la cible ; couvert par un test qui pose une vraie jonction (Windows) et un vrai lien (POSIX) |
+| lien physique | l'autre nom garderait la valeur |
+| fichier au-delà de la borne (`--max-size-mb`, défaut 64) | garder l'organe en mémoire bornée |
+| git indisponible | le suivi versionnel n'étant pas vérifiable, rien n'est jugé non suivi |
+
+Encodages lus et réécrits dans leurs propres octets : UTF-8 (avec ou sans BOM), UTF-16 LE et BE avec BOM, cp1252, latin-1. Fins de ligne et BOM sont préservés.
+
+## Le manifeste
+
+Un objet JSON : `tool`, `schema`, `mode`, `generated_at`, `mask_format`, `secret_names`, `secret_count`, `sources`, `targets`, `notes`, `totals`, `exit_code`, `files`. Chaque entrée de `files` porte un statut et un seul :
+
+| Statut | Sens |
+| --- | --- |
+| `clean` | 0 occurrence, rien écrit |
+| `would-redact` | dry-run : occurrences trouvées, rien écrit |
+| `redacted` | `-Apply` : réécrit, relu, 0 occurrence restante |
+| `remaining` | `-Apply` : réécrit, au moins une occurrence restante (exit 3) |
+| `refused` | non traité, `reason` |
+| `error` | erreur d'E/S, `reason` (exit 2) |
+
+Il se lit seul : `files_scanned` égale la somme des six compteurs de statut ; pour chaque `redacted`, `sha256_after` est l'empreinte du fichier sur disque et `bytes_after` sa taille ; `occurrences_replaced` est la somme des occurrences des entrées réécrites.
+
+Le manifeste est une seconde voie d'écriture : son chemin est vérifié **avant** le geste. Un `--manifest` qui vise un fichier de clés vivant, le trousseau ou un dossier arrête l'organe en code 1, rien n'est écrit.
+
+## Ce qui est publié, ce qui ne l'est jamais
+
+- Publié : les **noms** des secrets, les comptes par fichier, les chemins, les empreintes, les motifs de refus.
+- Jamais : une valeur. Tout ce que l'organe imprime — stdout, stderr, manifeste, et jusqu'à une trace d'exception — passe par un filet qui remplace une valeur qui s'y trouverait par son masque (un chemin de fichier peut lui-même porter une valeur).
+- **Empreinte abrégée** : quand une valeur retenue fait plus du quart d'un fichier, le sha256 complet du fichier vaut presque celui de la valeur — qui l'a lu peut y confirmer un candidat. L'organe ne publie alors que ses 8 premiers hex et positionne `fingerprint_shortened` (sur `sha256_before`). Huit hex suffisent à reconnaître un fichier d'un manifeste à l'autre — même niveau que le `sha8` que la règle d'or de la [procédure de retrait](secret-withdrawal-procedure.md) admet de publier ; ce n'est **pas** une protection contre quelqu'un qui possède déjà le reste du contenu.
+
+## Sorties et codes de sortie
+
+| Code | Sens |
+| --- | --- |
+| 0 | dry-run ou `-Apply` terminé ; les refus sont rapportés, pas fatals |
+| 1 | configuration : aucune valeur à masquer, trousseau illisible, nom demandé absent, cible inexistante, valeur dans un masque, manifeste mal ciblé. **Rien n'est écrit.** |
+| 2 | erreur d'E/S sur au moins un fichier (les autres sont traités) |
+| 3 | `-Apply` : au moins une occurrence reste après réécriture — le geste n'est pas fini |
+| 4 | instrument : exception inattendue, ou manifeste non écrit — le geste est fait mais sa preuve manque |
+
+Un code 3 l'emporte sur un 2.
+
+## Limites connues (à ne pas découvrir sur un incident)
+
+- **UTF-16 sans BOM** est refusé comme binaire (octets NUL). `Out-File` sous PowerShell 5.1 écrit un BOM ; convertir le fichier d'abord sinon.
+- **Les droits d'accès ne sont pas recopiés.** Le fichier réécrit est un fichier neuf : il hérite des droits de son dossier et retrouve son mode, pas ses ACL ni son propriétaire explicites.
+- **Un fichier en lecture seule n'est pas réécrit sous Windows** : erreur d'E/S (code 2), fichier intact, rapporté (mesuré le 07/12/2026). Sous POSIX il est réécrit et retrouve son mode.
+- **Un transcript de session ouverte peut recevoir la valeur au tour suivant** : la session la porte dans son contexte. Caviarder une fois la session fermée, ou repasser l'organe.
+- **Une cible nommée à travers une jonction ancêtre** (`D:\lien\...`) est traitée pour ce qu'elle est : le chemin que l'opérateur a nommé. L'organe refuse un lien donné comme cible et ne descend jamais dans un lien rencontré ; il ne remonte pas les ancêtres.
+- `.env.example` et `.env.template` sont refusés comme fichiers de clés vivants (même règle que la garde #5047) ; un gabarit ne porte pas de secret à retirer.
+- Le trousseau source, s'il est aussi une cible, est refusé : le caviarder exigerait un second passage avec un autre trousseau.
+- La sortie imprime une ligne par fichier : au-delà de quelques centaines, la rediriger.
+
+## Mesure
+
+07/12/2026, depuis `myia-ai-01` : 32 cas, **OK sous Windows 11 (Python 3.14.3), 2 ignorés** (liens symboliques et mode POSIX) ; **OK sous WSL Ubuntu (Python 3.12.3), 1 ignoré** (jonction Windows). Entre les deux plateformes, chaque cas a tourné au moins une fois, dont un journal de session JSONL qui reste du JSON valide ligne à ligne. La découverte complète de `scripts/testing/python/`, telle que la CI la lance, passe aussi sous Windows (941 tests).
+
+Trois défauts trouvés avant livraison, à l'essai ou en relecture : une sauvegarde `.env.bak-*` refusée comme fichier vivant ; un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés.
+
+## Critère de fermeture de l'issue
+
+Les tests couvrent le premier critère (dry-run sans écriture, `-Apply` à 0 occurrence, manifeste cohérent, aucune valeur dans la sortie ni le manifeste). Le second — **une première lane (po-2028 Q18 ou web2 Q24) l'utilise et poste le manifeste** — reste à faire : l'issue reste ouverte jusqu'alors.
