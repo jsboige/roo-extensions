@@ -38,6 +38,20 @@ SESSION_LATE_ISO = "2026-11-15T20:00:00+00:00"  # older than the 15 min session 
 
 MACHINES = ("myia-web1", "myia-web2", "myia-po-2028")
 
+# Real snapshots carry the canonical permissions.deny ENSURE-list, and the
+# reader now judges that key by inclusion of the repository template (#5162):
+# a fixture that omits canonical entries is a seat in genuine drift, not a
+# quiet fleet. Read the template instead of hard-coding a copy of it.
+_TEMPLATE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "..", "..", "..", ".claude", "configs", "settings.template.json",
+)
+
+
+def _canonical_deny():
+    with open(_TEMPLATE, "r", encoding="utf-8") as handle:
+        return list(json.load(handle)["permissions"]["deny"])
+
 
 def _session_payload(generated_at):
     """Machine state file shaped like session-view.py --write."""
@@ -71,7 +85,7 @@ def _config_payload(generated_at, machine, model="sonnet"):
             },
             "permissions": {
                 "mode": "auto-approve",
-                "deny": ["AskUserQuestion", "NotebookEdit"],
+                "deny": _canonical_deny(),
             },
             "model": model,
             "outputStyle": "Proactive",

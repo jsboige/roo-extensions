@@ -27,7 +27,15 @@ healthy one). Judged keys:
 
 * every published ``env`` key except the observe-only set (``ANTHROPIC_BASE_URL``
   is reported per machine but never drift-judged — #4347);
-* ``permissions.deny`` (as a sorted set) and ``permissions.mode``;
+* ``permissions.deny`` — judged by INCLUSION of the canonical ENSURE-list
+  (``permissions.deny`` of ``.claude/configs/settings.template.json``, override
+  with ``--template``): a seat MISSING a canonical entry drifts, a seat holding
+  an EXTRA local entry does not (#5162 — deployment only ever adds canon, it
+  never removes a local deny, so an extra entry is a preserved machine choice).
+  When the template is unreadable the key falls back to consensus equality and
+  the JSON reports it (``summary.denyJudgedBy``): a missing canon is never read
+  silently as "no drift";
+* ``permissions.mode``;
 * ``model``, ``outputStyle``, ``effortLevel``;
 * each ``flags`` boolean.
 
@@ -52,6 +60,8 @@ majority; names in ``machines[].driftKeys``), ``summary.splitKeys`` non-empty
 → fleet-wide disagreement with no majority and no machine to blame, and
 ``summary`` freshness fields (``enRetard``/``absent``/``illisible``) → seats
 not publishing (not installed yet, or the publisher died).
+``summary.denyJudgedBy`` says which rule produced the ``permissions:deny``
+verdict (``canon-inclusion`` or the ``consensus-equality`` fallback).
 """
 
 from __future__ import annotations
@@ -65,6 +75,8 @@ import sys
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 _REPO_ROOT = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", ".."))
 DEFAULT_MANIFEST = os.path.join(_REPO_ROOT, ".claude", "configs", "fleet-manifest.json")
+# Canonical ENSURE-list for permissions.deny (#5162, __deny_semantics__ #3924).
+DEFAULT_TEMPLATE = os.path.join(_REPO_ROOT, ".claude", "configs", "settings.template.json")
 
 # Reuse session-view-fleet.py (roster + timestamp parsing) and, through it,
 # session-view.py (age formatter). Dashes in filenames forbid plain imports;
@@ -176,6 +188,42 @@ def _hashable(value):
     return value
 
 
+def _deny_entries(config):
+    """The local ``permissions.deny`` entries of one snapshot, as a set.
+    A missing or non-list deny is the empty set: under the ENSURE-list rule
+    that seat then misses every canonical entry (drift), never a free pass."""
+    permissions = config.get("permissions")
+    if not isinstance(permissions, dict):
+        return frozenset()
+    deny = permissions.get("deny")
+    if not isinstance(deny, list):
+        return frozenset()
+    return frozenset(entry for entry in deny if isinstance(entry, str))
+
+
+def load_deny_canon(path):
+    """Read the canonical ``permissions.deny`` ENSURE-list from the template.
+
+    Returns ``None`` when the template is missing, unreadable, or carries no
+    usable list — the caller then keeps the pre-#5162 consensus equality: an
+    unreadable canon must never be silently read as "no drift"."""
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    permissions = payload.get("permissions")
+    if not isinstance(permissions, dict):
+        return None
+    deny = permissions.get("deny")
+    if not isinstance(deny, list):
+        return None
+    canon = frozenset(entry for entry in deny if isinstance(entry, str))
+    return canon or None
+
+
 ABSENT = "<<absent>>"
 
 
@@ -187,7 +235,7 @@ def _display_value(value):
     return str(value)
 
 
-def detect_drift(rows):
+def detect_drift(rows, deny_canon=None):
     """Consensus drift among FRAIS machines. Returns (drift, split, quorum):
 
     * ``drift`` — {machine: [key, ...]}: machines contradicting a strict
@@ -197,6 +245,10 @@ def detect_drift(rows):
       disagreement). Reported, never silently skipped (review B1 on PR #4764);
     * ``quorum`` — True when at least 2 fresh machines voted (without quorum
       there is no verdict at all).
+
+    ``deny_canon`` (a set of entries, or None) switches ``permissions:deny``
+    from consensus equality to ENSURE-list inclusion (#5162): only a canonical
+    entry MISSING on a seat is drift, an extra local entry is not.
     """
     fresh = [row for row in rows if row["state"] == STATE_FRAIS and row["config"]]
     if len(fresh) < 2:
@@ -213,6 +265,9 @@ def detect_drift(rows):
     drift = {row["machine"]: [] for row in fresh}
     split = {}
     for key in sorted(all_keys):
+        if deny_canon is not None and key == "permissions:deny":
+            # Judged by inclusion below, not by consensus (#5162).
+            continue
         counts = {}
         for row in fresh:
             value = per_machine[row["machine"]].get(key, ABSENT)
@@ -228,6 +283,15 @@ def detect_drift(rows):
             value = per_machine[row["machine"]].get(key, ABSENT)
             if value != fleet_value:
                 drift[row["machine"]].append(key)
+    if deny_canon is not None:
+        # ENSURE-list semantics (#5162, __deny_semantics__ #3924): the
+        # deployment ADDS the canonical entries and never removes a local one,
+        # so only a MISSING canonical entry is drift. An extra local entry
+        # (e.g. ScheduleWakeup) is a preserved seat choice — equality would
+        # flag it on every cycle of a 5/4 split, forever.
+        for row in fresh:
+            if deny_canon - _deny_entries(row["config"]):
+                drift[row["machine"]].append("permissions:deny")
     return {m: keys for m, keys in drift.items() if keys}, split, True
 
 
@@ -299,7 +363,8 @@ def render_table(rows, drift, split, quorum, max_age_minutes):
     return "\n".join(lines)
 
 
-def build_json(rows, drift, split, quorum, max_age_minutes, now_iso):
+def build_json(rows, drift, split, quorum, max_age_minutes, now_iso,
+               deny_judged_by="consensus-equality"):
     summary = {
         "machines": len(rows),
         "frais": sum(1 for row in rows if row["state"] == STATE_FRAIS),
@@ -308,6 +373,10 @@ def build_json(rows, drift, split, quorum, max_age_minutes, now_iso):
         "illisible": sum(1 for row in rows if row["state"] == STATE_ILLISIBLE),
         "driftQuorum": quorum,
         "driftingMachines": len(drift),
+        # Which rule produced the permissions:deny verdict (#5162): the
+        # canonical ENSURE-list by inclusion, or the equality fallback when
+        # the template could not be read.
+        "denyJudgedBy": deny_judged_by,
         # Keys with NO strict majority: fleet-wide disagreement, no machine to
         # blame. The case-19 alert consumer reads this field (see docstring).
         "splitKeys": sorted(split.keys()),
@@ -357,6 +426,12 @@ def build_parser():
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST,
                         help="fleet manifest providing the roster "
                              "(default: .claude/configs/fleet-manifest.json)")
+    parser.add_argument("--template", default=DEFAULT_TEMPLATE,
+                        help="settings template carrying the canonical "
+                             "permissions.deny ENSURE-list (#5162); when it "
+                             "cannot be read, deny falls back to consensus "
+                             "equality (summary.denyJudgedBy) "
+                             "(default: .claude/configs/settings.template.json)")
     parser.add_argument("--machines",
                         help="comma-separated roster overriding the manifest")
     parser.add_argument("--max-age-minutes", type=float, default=DEFAULT_MAX_AGE_MINUTES,
@@ -388,13 +463,16 @@ def main(argv=None):
     max_age_s = args.max_age_minutes * 60.0
 
     rows = [read_machine(state_dir, machine, now_s, max_age_s) for machine in roster]
-    drift, split, quorum = detect_drift(rows)
+    deny_canon = load_deny_canon(args.template)
+    drift, split, quorum = detect_drift(rows, deny_canon)
+    deny_judged_by = "canon-inclusion" if deny_canon is not None else "consensus-equality"
 
     if args.json_output:
         now_iso = session_view_fleet.datetime.datetime.fromtimestamp(
             now_s, tz=session_view_fleet.datetime.timezone.utc
         ).isoformat(timespec="seconds")
-        print(json.dumps(build_json(rows, drift, split, quorum, args.max_age_minutes, now_iso),
+        print(json.dumps(build_json(rows, drift, split, quorum, args.max_age_minutes, now_iso,
+                                    deny_judged_by),
                          indent=2, ensure_ascii=False))
     else:
         print(render_table(rows, drift, split, quorum, args.max_age_minutes))
