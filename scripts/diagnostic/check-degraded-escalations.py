@@ -3945,7 +3945,12 @@ def report(escalations, code, reason, as_json, stream=None,
             # machine — « store lent » vs « store mort » se distingue en
             # lisant la sortie, pas en rejouant la passe.
             payload["read_telemetry"] = read_telemetry.snapshot()
-        print(json.dumps(payload, ensure_ascii=False, indent=2), file=stream)
+        # #5149 : le rapport doit avoir QUITTE le processus avant la ligne
+        # temoin. Redirige, stdout est mis en tampon ; stderr ne l'est pas —
+        # la ligne `ring:` ecrite juste apres precedait la derniere tranche
+        # du rapport et se collait mi-ligne dans un `> fichier 2>&1`.
+        print(json.dumps(payload, ensure_ascii=False, indent=2), file=stream,
+              flush=True)
         return
     if census is not None:
         # #5002 : dire si les declarations de plus de 48 h ont ete lues.
@@ -3998,8 +4003,11 @@ def report(escalations, code, reason, as_json, stream=None,
     # #4990 : une portee qui ne nomme rien ne ferme rien — et le dit.
     for notice in scope_notices or []:
         print(notice)
+    # #5149 : meme raison que la branche JSON — tout ce qui s'ecrit sur
+    # stderr apres le rapport (lignes `ring:`, `ERROR:`, resume `[organ] fin`)
+    # doit le suivre dans un flux fusionne.
     print(f"\n{reason} — overdue={counts['overdue']} waiting={counts['waiting']} "
-          f"repaired={counts['repaired']}")
+          f"repaired={counts['repaired']}", flush=True)
 
 
 def selftest():

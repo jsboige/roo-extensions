@@ -18,7 +18,7 @@ triggers:
   priority: low
 metadata:
   author: "Roo Extensions Team"
-  version: "1.1.0"
+  version: "1.2.0"
   compatibility:
     surfaces: ["claude-code"]
     restrictions: "Requires gh CLI, roo-state-manager MCP"

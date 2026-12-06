@@ -18,7 +18,7 @@ triggers:
   priority: normal
 metadata:
   author: "Roo Extensions Team"
-  version: "2.0.0"
+  version: "2.2.0"
   compatibility:
     surfaces: ["claude-code", "claude.ai"]
     restrictions: "Requiert accès aux fichiers mémoire (MEMORY.md, PROJECT_MEMORY.md)"
