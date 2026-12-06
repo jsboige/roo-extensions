@@ -88,6 +88,7 @@
 | **Scheduler system** | 10 modes (5 familles x 2 niveaux). Orchestrateurs = 0 outils | `scheduler-system.md` |
 | **Scheduler densification** | Seuil : 1 echec en -simple → escalade IMMEDIATE vers -complex | `scheduler-densification.md` |
 | **Scheduler model defaults** | Worker (`start-claude-worker.ps1`) priority chain : Project field → -Model → labels → sonnet | `scheduler-model-defaults.md` |
+| **Pipeline du feeder Vibe** | La chaîne en cinq étapes (`Vibe-Feeder.vbs` → `vibe-feeder.ps1` → file `feeder-queue.json` → `start-vibe-worker.ps1` → `vibe-acp-driver.py`) lue dans le code : paramètres et défauts, gardes de refus (espace disque, `QUEUE_CHANGED`, cooldown), `exit 75` du lock, codes de sortie du pilote, jetons de log. Page produite par un tir Copilot borné, vérifiée affirmation par affirmation contre `scripts/scheduling/` | `vibe-feeder-pipeline.md` |
 | **Coordinator protocol** | Cycle 6-12h sur ai-01 | `../coordinator-specific/scheduled-coordinator.md` |
 | **Cadence du coordinateur (historique)** | Chaîne datée des décisions user sur le cron `/coordinate` d'ai-01, avec verbatims. L'expression cron **courante** n'y est pas : source unique = ligne canonique de `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence », gardée par `coordinator-cadence-single-source.Tests.ps1` | `coordinator-cadence-history.md` |
 | **Meta-analysis** | Cycle 72h. Triple grounding. Lecture seule | `meta-analysis.md` |
