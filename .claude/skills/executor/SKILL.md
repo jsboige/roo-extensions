@@ -295,7 +295,7 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["ACK", "claude-int
 ### Autonomie maximale
 - **NE PAS** demander "Que dois-je faire ?"
 - **`always-pick-next`** : selectionner une autre tache actionnable lorsqu'une candidate est bloquee ; ne pas retraiter cette candidate avant son `RESUME_WHEN`.
-- L'utilisateur intervient pour : arbitrages, approval issues, decisions irreversibles
+- L'utilisateur intervient pour : arbitrages, decisions irreversibles
 
 ### Ledger turn-local et observateur unique (#3647)
 

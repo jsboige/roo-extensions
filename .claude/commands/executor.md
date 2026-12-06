@@ -696,7 +696,6 @@ Un redémarrage = fermer puis relancer la session Claude Code (VS Code) ; le `[W
 - Conflit git non trivial (pas des imports/formatting)
 - Decision architecture majeure non documentee dans l'issue
 - Suppression de fichiers/fonctionnalites
-- Creation d'une nouvelle issue GitHub (validation obligatoire)
 - Tache qui prend >2h sans progres visible
 
 ### Communication
