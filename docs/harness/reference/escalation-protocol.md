@@ -61,7 +61,7 @@ Quand Claude Code est bloqué ou face à un problème qu'il ne peut résoudre av
 - **2 échecs consécutifs** avec des approches différentes
 - **Blocage structurel** (nécessité de décision utilisateur)
 - **Question de préférence** (esthétique, nommage, priorisation)
-- **Approbation requise** (création issue GitHub, destruction de code)
+- **Approbation requise** (destruction de code)
 
 **Ne PAS escalader si :**
 - Première tentative échoue (toujours réessayer avec approche différente)

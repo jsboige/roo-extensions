@@ -498,12 +498,8 @@ Suivre le workflow du skill `github-status` :
    - Liens vers commits pertinents
    - Updates sur avancement
 
-**4. Créer nouvelles issues (⚠️ VALIDATION OBLIGATOIRE)**
-   - **AVANT de créer :** Demander validation utilisateur explicite
-   - Présenter : titre, description, raison, priorité
-   - **ATTENDRE** confirmation
-   - Seulement après : créer l'issue
-   - **Exception :** Bugs critiques bloquants (mais informer immédiatement)
+**4. Créer nouvelles issues**
+   - Contenu : titre, description, raison, priorité
 
 ### Output attendu
 ```
@@ -513,9 +509,6 @@ Suivre le workflow du skill `github-status` :
 - Item [ID] : Todo → Done (raison + commit référence)
 - Item [ID2] : Todo → In Progress (assigné à [machine])
 - Issue #X : Commentaire ajouté (lien)
-
-### Validation utilisateur en attente
-- Nouvelle issue proposée : "[Titre]" - En attente confirmation
 ```
 
 ---
