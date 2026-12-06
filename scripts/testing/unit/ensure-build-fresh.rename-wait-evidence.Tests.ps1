@@ -26,12 +26,14 @@
 BeforeDiscovery {
     # Evaluated at DISCOVERY: -Skip reads it before any BeforeAll runs.
     # The contract test is inactive until the parent gitlink passes ms#2098 (or when the
-    # submodule is not populated): only then does publish-build.mjs write the rename lines.
+    # submodule is not populated). Activation keys on the rename-wait FEATURE (its
+    # RENAME_WAITS_MS constant), never on the log lines the test protects: keyed on the lines,
+    # a writer that reworded them would turn the test into a silent skip (independent review).
     $publishScriptAtDiscovery = Join-Path $PSScriptRoot '..\..\..\mcps\internal\servers\roo-state-manager\scripts\publish-build.mjs'
     $contractActive = $false
     if (Test-Path $publishScriptAtDiscovery) {
         $rawAtDiscovery = Get-Content $publishScriptAtDiscovery -Raw
-        $contractActive = [bool]($rawAtDiscovery -and $rawAtDiscovery -match '\[publish-build\] rename ')
+        $contractActive = [bool]($rawAtDiscovery -and $rawAtDiscovery -match '\bRENAME_WAITS_MS\b')
     }
 }
 
@@ -239,17 +241,18 @@ Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
             $preflight | Should -Match 'foreach \(\$line in \$helperOutput\) \{ Write-Host \$line \}'
         }
 
-        It 'Still selects the lines publish-build.mjs writes (the selector and the writer cannot drift apart)' {
-            $raw = Get-Content $script:publishScript -Raw
-            $prefixes = @()
-            foreach ($line in ($raw -split "`r?`n")) {
-                if ($line -notmatch '\[publish-build\] rename ') { continue }
-                $rest = $line.Substring($line.IndexOf('[publish-build] rename '))
+        It 'Still selects BOTH lines publish-build.mjs writes (the selector and the writer cannot drift apart)' {
+            # One check per event: with a single pooled list, either line alone satisfied the
+            # assertion, so losing one of the two went unnoticed (independent review).
+            $writerLines = @((Get-Content $script:publishScript -Raw) -split "`r?`n")
+            foreach ($logEvent in @('rename refused', 'rename went through')) {
+                $marker = "[publish-build] $logEvent"
+                $line = @($writerLines | Where-Object { $_.Contains($marker) }) | Select-Object -First 1
+                $line | Should -Not -BeNullOrEmpty -Because "publish-build.mjs carries RENAME_WAITS_MS, so it must still log the '$logEvent' event the helper selects"
+                # The static head of the literal: up to the first template, else up to its closing quote.
+                $rest = $line.Substring($line.IndexOf($marker))
                 $cut = $rest.IndexOf('${')
-                if ($cut -gt 0) { $prefixes += $rest.Substring(0, $cut) }
-            }
-            $prefixes | Should -Not -BeNullOrEmpty
-            foreach ($prefix in $prefixes) {
+                $prefix = if ($cut -gt 0) { $rest.Substring(0, $cut) } else { ($rest -split '[`''"]')[0] }
                 (Get-PublishRenameEvidence -Output $prefix) | Should -BeExactly $prefix
             }
         } -Skip:(-not $contractActive)
