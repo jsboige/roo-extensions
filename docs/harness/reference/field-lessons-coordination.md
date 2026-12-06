@@ -32,8 +32,8 @@ coordinateur de ce jour-là, et ont été vérifiées le jour même contre l'arb
   s'apprête à dispatcher.
 - **Règle :** mesurer le pool actionnable par lane avant chaque dispatch ; si une lane n'a reçu aucun
   grain, c'est une dette du coordinateur. Nourrir dans l'ordre : merger les PRs qui l'attendent, convertir
-  les constats vérifiés en issues (ce mandat vaut accord du user pour ces issues d'alimentation ; hors de
-  lui, `issue-creation.md` exige un accord explicite), étiqueter le travail actionnable et l'assigner.
+  les constats vérifiés en issues (sans demander : décision user du 06/12/2026), étiqueter le travail
+  actionnable et l'assigner.
   Chaque file profonde inclut du travail délégué aux modèles locaux via sk-agent (reviews, analyse), à
   faire dogfooder.
 - **Parole du user (07/10/2026) :** « Pas mal d'agents sont en stall. Ça ne devrait pas arriver,

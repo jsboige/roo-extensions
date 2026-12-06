@@ -2,7 +2,7 @@
 
 **ID :** `marshall-202612`
 **Origine :** demande user du 2026-12-01 à la lane coordinatrice `myia-ai-01:roo-extensions` : faire avancer durablement les issues en vol, objectif la finalisation de la moitié d'entre elles, avec des files de travail profondes pour tous les workers disponibles.
-**Owner :** myia-ai-01 (coordinateur). **Locus :** ce plan + `.claude/progress/marshall-202612.json`. Pas d'issue de suivi : en créer une demande l'accord du user.
+**Owner :** myia-ai-01 (coordinateur). **Locus :** ce plan + `.claude/progress/marshall-202612.json`. Pas d'issue de suivi.
 **Ouvert :** 2026-12-01. **Échéance :** 2026-12-15 (J+14), point d'étape le 2026-12-08 (J+7).
 
 ## Objectif et mesure

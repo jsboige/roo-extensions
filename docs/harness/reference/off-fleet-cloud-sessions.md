@@ -123,8 +123,7 @@ D'où la règle :
 
 ## Côté flotte : ce que fait le parrain
 
-1. **Il écrit le cadre** sur mandat du mainteneur — créer une issue exige sa validation
-   ([`issue-creation.md`](../../../.claude/rules/issue-creation.md)). Un cadre qui autorise plus
+1. **Il écrit le cadre** sur mandat du mainteneur. Un cadre qui autorise plus
    que les règles du dépôt (plus de trois fermetures, par exemple) cite la décision qui
    l'autorise.
 2. **Il annonce** le début et la fin du chantier sur le dashboard `workspace`, avec l'effet de
