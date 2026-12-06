@@ -23,6 +23,18 @@
     Issue #5161. Requires Pester 5+.
 #>
 
+BeforeDiscovery {
+    # Evaluated at DISCOVERY: -Skip reads it before any BeforeAll runs.
+    # The contract test is inactive until the parent gitlink passes ms#2098 (or when the
+    # submodule is not populated): only then does publish-build.mjs write the rename lines.
+    $publishScriptAtDiscovery = Join-Path $PSScriptRoot '..\..\..\mcps\internal\servers\roo-state-manager\scripts\publish-build.mjs'
+    $contractActive = $false
+    if (Test-Path $publishScriptAtDiscovery) {
+        $rawAtDiscovery = Get-Content $publishScriptAtDiscovery -Raw
+        $contractActive = [bool]($rawAtDiscovery -and $rawAtDiscovery -match '\[publish-build\] rename ')
+    }
+}
+
 Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
 
     BeforeAll {
@@ -115,13 +127,8 @@ Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
         )
 
         # The contract with the submodule: the selector must still match what the writer writes.
-        # Inactive until the parent gitlink passes ms#2098 (or when the submodule is not populated).
+        # Whether it runs is decided in BeforeDiscovery at the top of this file.
         $script:publishScript = Join-Path $script:repoRoot 'mcps\internal\servers\roo-state-manager\scripts\publish-build.mjs'
-        $script:contractActive = $false
-        if (Test-Path $script:publishScript) {
-            $raw = Get-Content $script:publishScript -Raw
-            $script:contractActive = [bool]($raw -and $raw -match '\[publish-build\] rename ')
-        }
     }
 
     Context 'Behaviour: what a build that waited leaves behind' {
@@ -245,6 +252,6 @@ Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
             foreach ($prefix in $prefixes) {
                 (Get-PublishRenameEvidence -Output $prefix) | Should -BeExactly $prefix
             }
-        } -Skip:(-not $script:contractActive)
+        } -Skip:(-not $contractActive)
     }
 }
