@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Mandate (user, 2026-09-15): no question to user arbitration is asked mid-session.
-    Questions go to a per-machine registry file, restituted in block at end of
+    Questions went to a per-machine registry file (retired 2026-12-05, see below), restituted in block at end of
     session, surviving cron restarts. The harness carrier is
     .claude/configs/user-global-claude.md; escalation-protocol.md level 5 must
     route through the registry now that AskUserQuestion is removed from the
@@ -18,6 +18,12 @@
     for the final message. The subsection landed in #3879 (ported from
     jsboige/CoursIA#17955) and is guarded here so a future slim pass cannot
     drop it silently.
+
+    Mandate (user, 2026-12-05, relayed by myia-po-2026:Embeddings, global
+    message mandate-user-user-questions-global-only-20261205T1600Z): questions
+    are submitted exclusively on the global dashboard, shared by all lanes, and
+    no longer managed in lane memories. The registry is now the lane's ASK-USER
+    entry on the global dashboard; the per-machine registry file is retired.
 #>
 
 Describe 'User arbitration registry contract' {
@@ -38,7 +44,14 @@ Describe 'User arbitration registry contract' {
 
             $violations = @()
             if ($Text -notmatch '(?i)aucune question.+en cours de session') { $violations += 'mid-session question ban' }
-            if ($Text -notmatch 'user-question-registry\.md') { $violations += 'canonical registry file name' }
+            # 2026-12-05 mandate: the registry is the lane's ASK-USER entry on the
+            # global dashboard, and the per-machine file is retired.
+            if ($Text -notmatch '(?i)exclusivement sur le dashboard\W+global') { $violations += 'global-only carrier' }
+            if ($Text -notmatch 'ASK-USER') { $violations += 'ASK-USER entry' }
+            if ($Text -match '(?i)registre per-machine') { $violations += 'per-machine registry retired' }
+            # Both local registry names of the old world: the rule's file and the
+            # ledger harnais-tightening section 1 named until 2026-12-05.
+            if ($Text -match '(user-question-registry|open-questions-ledger)\.md') { $violations += 'local registry file' }
             if ($Text -notmatch '(?i)par pull, pas par push') { $violations += 'pull-not-push rationale' }
             if ($Text -notmatch '(?i)restitu\w+.*en bloc') { $violations += 'block restitution' }
             if ($Text -notmatch '(?i)cycle suivant') { $violations += 'cron-cycle re-presentation' }
@@ -68,7 +81,8 @@ Describe 'User arbitration registry contract' {
     }
 
     It 'routes level-5 user escalation through the registry, not AskUserQuestion' {
-        $escalation | Should -Match 'user-question-registry\.md' -Because 'level 5 must name the canonical registry file (#3656)'
+        $escalation | Should -Match '(?i)ASK-USER.+dashboard\W+global' -Because 'level 5 must name the global ASK-USER entry (mandate 2026-12-05)'
+        $escalation | Should -Not -Match '(?i)registre per-machine' -Because 'the per-machine registry is retired (mandate 2026-12-05)'
         $escalation | Should -Not -Match '(?i)utiliser l.outil AskUserQuestion' -Because 'the tool is removed from the harness (#3656)'
         $escalation | Should -Match 'user-arbitration--registre-des-questions' -Because 'level 5 must link the detail section'
     }
@@ -80,6 +94,34 @@ Describe 'User arbitration registry contract' {
         )) {
             $ci | Should -Match ([regex]::Escape($trigger))
         }
+    }
+
+    It 'rejects the registry moving back into a per-machine file (mandate 2026-12-05)' {
+        $source = $carriers['.claude/configs/user-global-claude.md']
+        $mutant = $source.Replace('exclusivement sur le dashboard `global`', 'dans le registre per-machine de chaque lane')
+        $mutant | Should -Not -Be $source
+        $violations = @(Get-ArbitrationContractViolations -Text $mutant)
+        $violations | Should -Contain 'global-only carrier'
+        $violations | Should -Contain 'per-machine registry retired'
+    }
+
+    It 'rejects a local registry reintroduced under the ledger name' {
+        $source = $carriers['.claude/configs/user-global-claude.md']
+        $mutant = $source.Replace('exclusivement sur le dashboard `global`', 'exclusivement sur le dashboard `global` et dans `memory/open-questions-ledger.md`')
+        $mutant | Should -Not -Be $source
+        @(Get-ArbitrationContractViolations -Text $mutant) | Should -Contain 'local registry file'
+    }
+
+    It 'keeps the auto-loaded harnais-tightening rule on the global entry (mandate 2026-12-05)' {
+        # Section 1 of this rule is loaded in every workspace; it must name the
+        # global ASK-USER entry and neither old local registry file.
+        $harnais = Get-Content (Join-Path $repoRoot '.claude/configs/rules/harnais-tightening.md') -Raw
+        $harnais | Should -Match 'ASK-USER'
+        $harnais | Should -Match '(?i)global'
+        $harnais | Should -Not -Match '(user-question-registry|open-questions-ledger)\.md'
+        $mutant = $harnais.Replace('(entrée `ASK-USER` de la lane sur le `global`', '(`memory/open-questions-ledger.md`')
+        $mutant | Should -Not -Be $harnais
+        $mutant | Should -Match '(user-question-registry|open-questions-ledger)\.md'
     }
 
     It 'rejects a registry entry spec without the death-check field' {

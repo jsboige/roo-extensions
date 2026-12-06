@@ -108,8 +108,8 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 - Poster sur le dashboard workspace : ce qui a été **finalisé**, ce qui **reste**, et le **delta
   d'état** depuis le dernier post. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
   `gh pr view --json state`).
-- **Zéro question bloquante** : une question va au registre (`memory/user-question-registry.md`) ;
-  la vue `ASK-USER` globale se re-poste en fin de session, questions ouvertes seulement.
+- **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
+  `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
 - `CronList` une dernière fois : la cadence debout est la dernière ligne du contrat de reprise.
 
 ---

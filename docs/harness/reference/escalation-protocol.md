@@ -135,10 +135,10 @@ sk-agent call_agent avec options:
 
 `AskUserQuestion` est retiré du harnais (mandat user 2026-09-15, #3656). L'escalade utilisateur se fait **par registre, pas par interruption** :
 
-- Écrire **immédiatement** chaque question dans le registre per-machine (`user-question-registry.md` dans la mémoire du workspace) — jamais dans le fil de session
+- Écrire **immédiatement** chaque question dans l'entrée `ASK-USER` de la lane sur le dashboard **`global`** (mandat user 05/12 ; l'ancien `user-question-registry.md` de la mémoire du workspace est gelé en historique) — jamais dans le fil de session
 - Chaque entrée porte *ce qui est attendu du user* et *comment vérifier qu'elle est morte* (contexte, options identifiées, recommendation)
 - Le batch est naturel : les questions s'accumulent dans le registre au fil du cycle — l'anti-allers-retours vaut pour le registre, plus pour un appel d'outil
-- Le registre est **restitué en bloc** en fin de session ; sous cron, une question sans réponse se représente au cycle suivant
+- L'entrée global est la **restitution en bloc** : le rapport de fin de session y renvoie ; sous cron, la lane la relit au cycle suivant
 - Un plan nécessitant validation s'écrit dans un scratchpad (`$TEMP`) — c'est le **chemin** qui est rendu
 
 **Référence :** [`global-rules-detail.md` — User Arbitration](../global-rules-detail.md#user-arbitration--registre-des-questions)

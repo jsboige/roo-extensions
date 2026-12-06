@@ -1,25 +1,15 @@
-# Registre des questions user — {{WORKSPACE}}
+# Questions user — {{WORKSPACE}} : pas de registre ici
 
-Questions **agent → user** uniquement ; quand le user engage la conversation, on répond
-dans le fil. Une entrée ne sort des ouvertes QUE sur réponse user — jamais auto-expirée,
-jamais retirée silencieusement. Représenté en bloc à chaque fin de session ; re-posée au
-cycle suivant tant que sans réponse (via `MEMORY.md`, jamais re-postée dans le fil).
+Mandat user du 05/12/2026 : les questions **agent → user** sont soumises **exclusivement sur
+le dashboard `global`**, mutualisées pour toutes les lanes ; plus de gestion individuelle
+dans les mémoires. Ce fichier ne porte donc **aucun état**.
 
-## Format d'une entrée — 5 champs, phrases simples, jamais un mot plus fort que ce qui a été mesuré
+- **Où** : une entrée par lane, taguée `ASK-USER`, sur le dashboard `global`, repostée
+  seulement sur changement (question nouvelle ou close, seuil d'âge 7/14/30 j, entrée
+  précédente condensée). Zéro question ouverte = pas d'entrée.
+- **Format** (5 champs, phrases simples, jamais un mot plus fort que ce qui a été mesuré) :
+  ce qui se passe · ce qui est demandé (oui/non, ou a/b/c) · ce qui arrive sans réponse ·
+  ce que la lane recommande · échéance ; plus l'âge, et **comment vérifier qu'elle est morte**.
+- **Réponse user** : marquée close sur le `global` (date, par quoi).
 
-1. **Ce qui se passe** :
-2. **Ce qui est demandé du user** (oui/non, ou un choix a/b/c) :
-3. **Ce qui arrive sans réponse** :
-4. **Ce que la lane recommande** :
-5. **Échéance** (s'il y en a une) :
-
-Champ obligatoire par entrée : **comment vérifier qu'elle est morte** — sans critère de
-mort, une question répondue se re-pose indéfiniment.
-
-## Ouvertes
-
-_(aucune)_
-
-## Répondues
-
-_(aucune — une entrée répondue déménage ici, elle ne se supprime pas)_
+Règle complète : section « User Arbitration » du `~/.claude/CLAUDE.md` global.
