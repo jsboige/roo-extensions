@@ -205,8 +205,8 @@ coordinateur de ce jour-là, et ont été vérifiées le jour même contre l'arb
 ### Marquer l'issue elle-même quand sa fermeture attend le user
 <!-- src: reference_worker_closes_issue_pending_in_coordinator_registry -->
 - **Quand :** la fermeture d'une issue dépend d'une réponse du user (entrée de registre ouverte).
-- **Règle :** le registre vit dans la mémoire par machine ; workers et autres lanes lisent GitHub
-  et le dashboard, jamais ce fichier. Poser sur l'issue une ligne-marqueur (« fermeture en
+- **Règle :** le registre est l'entrée `ASK-USER` de la lane sur le `global` (mandat user 05/12) ;
+  un worker qui pioche une issue lit GitHub, pas le global. Poser sur l'issue une ligne-marqueur (« fermeture en
   attente d'arbitrage user — ne pas fermer ») pour que le claim-and-close d'un worker la voie.
   Quand le user répond, vérifier l'état de l'issue d'abord : elle peut déjà être fermée, et la
   condition du user doit alors être satisfaite après coup. Quand le user répond à une porte

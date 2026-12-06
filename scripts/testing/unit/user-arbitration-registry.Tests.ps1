@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Mandate (user, 2026-09-15): no question to user arbitration is asked mid-session.
-    Questions go to a per-machine registry file, restituted in block at end of
+    Questions went to a per-machine registry file (retired 2026-12-05, see below), restituted in block at end of
     session, surviving cron restarts. The harness carrier is
     .claude/configs/user-global-claude.md; escalation-protocol.md level 5 must
     route through the registry now that AskUserQuestion is removed from the

@@ -211,7 +211,7 @@ Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelé
 | Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane |
 | Ancien fichier `user-question-registry.md` | gelé en **historique** dans la mémoire de la lane ; il pointe vers le global et ne porte plus d'état |
 
-La dernière entrée `ASK-USER` d'une lane **remplace** les précédentes : une correction courte postée sous ce tag devient l'entrée lue et masque toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se poste donc en reprenant l'entrée entière.
+La dernière entrée `ASK-USER` d'une lane **remplace** les précédentes : une correction courte postée sous ce tag devient l'entrée lue et masque toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se poste donc en reprenant l'entrée entière. Fermer la dernière question ouverte = poster une entrée qui la marque close et n'en liste plus d'ouverte ; ensuite, plus d'entrée tant qu'aucune question ne naît (une entrée postée ne se modifie pas sur place).
 
 Le mécanisme du point 3 (survie aux reprises de cron) est la lecture du `global` à chaque cycle : la lane y retrouve son entrée **sans la re-poster dans le fil**, et la reposte si la condensation l'a sortie de la vue vivante.
 
@@ -262,7 +262,7 @@ Le registre couvre les questions **de l'agent vers le user**. Quand c'est **le u
 
 | Outil retiré | Substitut |
 |---|---|
-| `AskUserQuestion` | registre mémoire + restitution en fin de session |
+| `AskUserQuestion` | entrée `ASK-USER` de la lane sur le `global` (le registre) |
 | `Plan` / `ExitPlanMode` | plan écrit dans le **scratchpad**, seul le **chemin** est rendu en fin de session |
 | `NotebookEdit` | MCP `jupyter-papermill` (qui exécute en outre) |
 | bundledSkills | skills du projet et de l'utilisateur uniquement |

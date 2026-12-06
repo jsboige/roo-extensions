@@ -103,7 +103,7 @@ Références : `docs/harness/reference/roosync-tools-guide.md`, `conversation-br
 
 ### Session Pattern (tout workspace) — OBLIGATOIRE
 
-1. **Debut** : `roosync_dashboard(action:"read", type:"workspace", section:"all")` + skill `memory-inject`. Dans un checkout roo-extensions : `python scripts/diagnostic/verify-fleet-manifest.py` — exit 2 = MCP requis absent/desactive ou retire present : STOP & REPAIR.
+1. **Debut** : `roosync_dashboard(action:"read", type:"workspace", section:"all")` + `global` + skill `memory-inject`. Dans un checkout roo-extensions : `python scripts/diagnostic/verify-fleet-manifest.py` — exit 2 = MCP requis absent/desactive ou retire present : STOP & REPAIR.
 2. **Pendant** : travailler. Blocage -> `append` tag `ASK`.
 3. **Fin** : `append` tag `DONE` — **aucune exception**. Les rapports vont sur le dashboard, PAS dans des fichiers du depot.
 
