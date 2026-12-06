@@ -247,19 +247,20 @@ Describe 'ensure-build-fresh rename-wait evidence (#5161)' {
         It 'Still selects BOTH lines publish-build.mjs writes (the selector and the writer cannot drift apart)' {
             # One check per event: with a single pooled list, either line alone satisfied the
             # assertion, so losing one of the two went unnoticed (independent review).
-            # Only a LIVE log call counts -- a statement opening on console.<level>( with the marker
-            # as the literal's head. A commented-out call, or the old text kept in a comment, must
-            # not satisfy the contract (delta review: both calls commented out still passed).
-            $writerLines = @((Get-Content $script:publishScript -Raw) -split "`r?`n")
+            # Only a LIVE log call counts: comments are stripped first (a call kept in a /* */
+            # block, behind //, or after code on the same line is not live -- delta reviews), then
+            # console.<level>( must open a literal whose head is the marker, on the same line or
+            # the next (a multi-line call is a legitimate writer form).
+            $live = Get-Content $script:publishScript -Raw
+            $live = [regex]::Replace($live, '(?s)/\*.*?\*/', '')
+            $live = [regex]::Replace($live, '(?m)(^|[\s;{})])//.*$', '$1')
             foreach ($logEvent in @('rename refused', 'rename went through')) {
                 $marker = "[publish-build] $logEvent"
-                $callPattern = '^\s*console\.(?:log|warn|error|info)\(\s*[`''"]' + [regex]::Escape($marker)
-                $line = @($writerLines | Where-Object { $_ -match $callPattern }) | Select-Object -First 1
-                $line | Should -Not -BeNullOrEmpty -Because "publish-build.mjs declares RENAME_WAITS_MS, so a live console call must still log the '$logEvent' event the helper selects"
-                # The static head of the literal: up to the first template, else up to its closing quote.
-                $rest = $line.Substring($line.IndexOf($marker))
-                $cut = $rest.IndexOf('${')
-                $prefix = if ($cut -gt 0) { $rest.Substring(0, $cut) } else { ($rest -split '[`''"]')[0] }
+                # The static head of the literal: up to its first template or its closing quote.
+                $callPattern = 'console\.(?:log|warn|error|info)\(\s*[`''"](' + [regex]::Escape($marker) + '[^`''"$\r\n]*)'
+                $call = [regex]::Match($live, $callPattern)
+                $call.Success | Should -BeTrue -Because "publish-build.mjs declares RENAME_WAITS_MS, so a live console call must still log the '$logEvent' event the helper selects"
+                $prefix = $call.Groups[1].Value
                 (Get-PublishRenameEvidence -Output $prefix) | Should -BeExactly $prefix
             }
         } -Skip:(-not $contractActive)
