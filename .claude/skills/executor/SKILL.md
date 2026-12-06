@@ -21,10 +21,10 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.10.1 (slim #2368 — l'en-tête ne recopie plus le journal des changements ; frontmatter réaligné sur la version du corps)
-**Precedent:** 3.10.0 (garde mandats-résultat en Phase 0 étape 7 — escalade user 16/10 : le harnais traitait des tâches, pas les résultats confiés)
+**Version:** 3.10.2 (Phase 1 étape 6 : lecture du canal agrégé `fleet-view/last-check.json`, case 19 #3833)
+**Precedent:** 3.10.1 (slim #2368 — l'en-tête ne recopie plus le journal des changements ; frontmatter réaligné sur la version du corps)
 **Cree:** 2026-03-28
-**MAJ:** 2026-11-13 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
+**MAJ:** 2026-12-05 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
 **Usage:** `/executor`
 **Methodologie:** SDDD triple grounding (voir `docs/harness/reference/sddd-conversational-grounding.md`)
 
@@ -112,6 +112,7 @@ Executer en parallele quand possible :
    - **Conclusion « pool draine » INTERDITE** sans avoir verifie le backlog filtre complet (priorites Phase 2 ci-dessous). Un cycle IDLE ne se justifie que si le sous-ensemble actionnable est reellement vide.
 4. **PRs ouvertes (ANTI-DOUBLE-CLAIM)** : les DEUX depots (#3407) — `gh pr list --state open --limit 50 --json number,title,headRefName --repo jsboige/roo-extensions` puis idem `--repo jsboige/jsboige-mcp-servers`
 5. **Git state** : `git log --oneline -5`
+6. **Canal agrege (case 19, #3833)** : si `~/.roo-state-manager/fleet-view/last-check.json` existe, lire son `verdict` (et `readers.*.error`). `attention` → relayer au dashboard `[WARN]` avec les sieges/machines nommes ; `instrument` → `[WARN]` aussi (rien n'a ete mesure). Producteur : `scripts/diagnostic/run-fleet-view-check.py`, tache planifiee `roo-fleet-view-check`. Fichier absent = tache non installee sur ce siege : le dire, ne rien conclure.
 
 **Resume concis (10 lignes max) :**
 ```

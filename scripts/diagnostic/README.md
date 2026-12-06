@@ -84,6 +84,18 @@ python scripts/diagnostic/config-view-fleet.py
 python scripts/diagnostic/config-view-fleet.py --json
 ```
 
+### `run-fleet-view-check.py`
+
+Consommateur planifié de case 19 (#3833 / #603) : lance **les deux** lecteurs agrégés en processus (`session-view-fleet.py` + `config-view-fleet.py`), capture leur `--json`, et écrase **un seul** fichier de verdict (défaut `~\.roo-state-manager\fleet-view\last-check.json`, écriture atomique). Par lecteur, le verdict ne garde que ce qu'une alerte doit nommer : les sièges non frais (`machine`, `state`, `ageSeconds`), les machines qui dérivent (`driftKeys`) et les clés sans majorité stricte (`splitKeys`) — les trois causes d'exit 1, gardées distinctes. Verdict du fichier : `green` (les deux lecteurs exit 0) · `attention` (au moins un exit 1 — le run a réussi) · `instrument` (exit 2 ou JSON illisible — rien n'a été mesuré, fail-closed). Code de sortie : `0` quand un verdict est enregistré, `2` sur échec d'instrument — un run « attention » reste vert côté tâche planifiée. Canal silencieux (#3833) : le consommateur ne poste jamais sur un dashboard, une lane lit le fichier.
+
+```powershell
+# Un passage : deux lecteurs, un fichier de verdict
+python scripts/diagnostic/run-fleet-view-check.py
+
+# Tâche horaire (60 min, sans elevation) : scripts/scheduling/install-fleet-view-check-schtask.ps1
+python scripts/diagnostic/run-fleet-view-check.py --out .tmp/last-check.json
+```
+
 ### `scan-duplicate-tool-use.py`
 
 Détecte la signature du bug harness #3276 (même `tool_use` émis puis exécuté deux fois — fork en deux nœuds transcript distincts) qui produit des effets de bord dupliqués (ex. 2 issues GitHub créées pour 1 seule intendue : CoursIA #13089/#13090, récidive #13108/#13109).
