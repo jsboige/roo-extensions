@@ -74,6 +74,8 @@ class FleetConfigViewTest(unittest.TestCase):
         os.makedirs(self.state_dir)
         self.manifest = os.path.join(self.root, "fleet-manifest.json")
         self._write_manifest(["myia-web1", "myia-web2", "myia-po-2028"])
+        self.template = os.path.join(self.root, "settings.template.json")
+        self._write_template(["AskUserQuestion", "NotebookEdit"])
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -83,6 +85,12 @@ class FleetConfigViewTest(unittest.TestCase):
     def _write_manifest(self, names):
         with open(self.manifest, "w", encoding="utf-8") as handle:
             json.dump({"machines": {name: {} for name in names}}, handle)
+
+    def _write_template(self, deny):
+        """The canonical ENSURE-list the drift verdict judges deny against
+        (#5162). Tests never read the repository's real template."""
+        with open(self.template, "w", encoding="utf-8") as handle:
+            json.dump({"permissions": {"mode": "auto-approve", "deny": deny}}, handle)
 
     def _write_state(self, machine, payload):
         with open(os.path.join(self.state_dir, f"{machine}.json"), "w",
@@ -98,6 +106,7 @@ class FleetConfigViewTest(unittest.TestCase):
             code = config_view_fleet.main([
                 "--shared-path", self.root,
                 "--manifest", self.manifest,
+                "--template", self.template,
                 "--now", NOW_ISO,
                 *extra,
             ])
@@ -199,6 +208,84 @@ class FleetConfigViewTest(unittest.TestCase):
         code, out, err = self._run()
         self.assertEqual(code, 1)
         self.assertIn("permissions:deny", out)
+
+    # -- permissions.deny judged by ENSURE-list inclusion (#5162) -------------
+
+    def test_deny_extra_local_entry_is_not_drift(self):
+        """The measured false positive (#5162): 2 seats hold the canonical list
+        plus a preserved local entry (ScheduleWakeup), 1 seat holds the canon.
+        Equality blames the lone seat on every cycle; inclusion blames no one."""
+        extra = {"mode": "auto-approve",
+                 "deny": ["AskUserQuestion", "NotebookEdit", "ScheduleWakeup"]}
+        canon = {"mode": "auto-approve", "deny": ["AskUserQuestion", "NotebookEdit"]}
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, permissions=extra))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, permissions=extra))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, permissions=canon))
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("0 machine(s) en derive", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+        self.assertEqual(payload["summary"]["denyJudgedBy"], "canon-inclusion")
+        # inclusion judged: nothing canonical is missing anywhere
+        self.assertEqual(payload["summary"]["denyMissingCanon"], {})
+
+    def test_deny_missing_canon_entry_is_drift(self):
+        """The other half of the criterion: a canonical entry actually missing
+        on a seat stays drift — inclusion must not turn blindness into calm."""
+        self._write_state("myia-web1", _snapshot(FRESH_ISO))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, permissions={
+            "mode": "auto-approve",
+            "deny": ["AskUserQuestion"],  # missing the canonical NotebookEdit
+        }))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO))
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("permissions:deny", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        blamed = {m["machine"] for m in payload["machines"] if m["driftKeys"]}
+        self.assertEqual(blamed, {"myia-web2"})
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+        # WHICH canonical entry is missing, and on which seat (#5162 review)
+        self.assertEqual(payload["summary"]["denyMissingCanon"],
+                         {"NotebookEdit": ["myia-web2"]})
+        per_machine = {m["machine"]: m.get("denyMissingCanon")
+                       for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-web2"], ["NotebookEdit"])
+        self.assertEqual(per_machine["myia-web1"], [])
+
+    def test_deny_canon_ahead_of_fleet_names_the_entry(self):
+        """The canon moved ahead of every seat (a new canonical entry, nobody
+        redeployed yet): all seats drift on it, and the verdict SAYS WHICH entry
+        — otherwise it reads as N stale seats."""
+        self._write_template(["AskUserQuestion", "NotebookEdit", "NewTool"])
+        self._three_fresh()  # every seat holds only AskUserQuestion+NotebookEdit
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("entree canon manquante: NewTool", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 3)
+        self.assertEqual(payload["summary"]["denyMissingCanon"],
+                         {"NewTool": ["myia-web1", "myia-web2", "myia-po-2028"]})
+
+    def test_deny_unreadable_template_falls_back_to_consensus(self):
+        """No canonical list readable: the pre-#5162 equality rule applies and
+        the JSON says which rule was used — never a silent "no drift"."""
+        self._three_fresh()
+        missing = os.path.join(self.root, "absent-template.json")
+        code, out, err = self._run("--template", missing)
+        self.assertEqual(code, 0)  # identical lists: same verdict either rule
+        code, out_json, err = self._run("--template", missing, "--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["denyJudgedBy"], "consensus-equality")
+        # the canonical entries were never compared: nothing measured, so the
+        # field is null — never an empty dict that would read as "nothing
+        # is missing"
+        self.assertIsNone(payload["summary"]["denyMissingCanon"])
 
     def test_single_witness_no_quorum(self):
         self._write_state("myia-web1", _snapshot(FRESH_ISO))
