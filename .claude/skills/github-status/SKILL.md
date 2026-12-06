@@ -129,7 +129,7 @@ Meme commande avec `optionId: "47fc9ee4"`.
 gh issue comment <numero> --repo jsboige/roo-extensions --body "Commentaire"
 ```
 
-### Creer une issue (VALIDATION OBLIGATOIRE)
+### Creer une issue
 
 ```bash
 gh issue create --repo jsboige/roo-extensions --title "Titre" --body "$(cat <<'EOF'
@@ -137,8 +137,6 @@ Description detaillee...
 EOF
 )"
 ```
-
-**AVANT de creer :** Demander validation utilisateur explicite. Exception : bugs critiques bloquants.
 
 ---
 
@@ -155,7 +153,6 @@ gh issue close <numero> --repo jsboige/roo-extensions
 ## Regles
 
 - Utiliser TOUJOURS `gh` CLI (les MCP GitHub sont RETIRES — liste canonique : `.claude/rules/tool-availability.md`, section Retires)
-- Ne creer de nouvelles issues qu'apres validation utilisateur
 - Retourner un rapport condense
 - Utiliser les heredocs pour les bodies multilignes (eviter problemes d'echappement)
 
