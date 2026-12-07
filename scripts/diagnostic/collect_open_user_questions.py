@@ -25,10 +25,24 @@ L'organe ne statue jamais : pas de seuil de vétusté, pas de fermeture, pas de
 remplacée ou non). L'entrée ASK-USER de chaque lane reste l'unique état ; la
 sortie reste une vue, jamais un second état.
 
-Entrées reconnues comme « question au user » (les DEUX formes de déclaration,
-cf. check-degraded-escalations #4517 — une mention en prose ne compte pas) :
-  - tag `ask-user` dans la ligne `[tags: ...]` ;
-  - premier token du corps utile : `[ASK-USER]` ou `[ASK USER]`.
+Entrées reconnues comme « question au user » (cf. check-degraded-escalations
+#4517 — une mention en prose ne compte pas) :
+  - premier token du corps utile : `[ASK-USER]` ou `[ASK USER]` ;
+  - tag `ask-user` dans la ligne `[tags: ...]`, SAUF si le premier token est un
+    autre en-tête (`[REPLY]`, `[DONE]`, `[MANDATE]`, `[DEGRADED]`, …) — un
+    cross-post de réponse taggé `ask-user` masquait l'entrée de sa lane (#5104) ;
+  - `[ASK-USER][CLOS]` = entrée de CLÔTURE : « 0 question ouverte », jamais
+    « format non parsé ».
+
+Formats de question lus (#5104, corpus réel du 07/12) : Qid en tête
+(`- **Q4** (26 j) — …`, `### Q7 — …`), titre numéroté en gras (`**1. …**`),
+titre en gras portant un Qid ou un âge (`**Nouvelle — Q92 : …** (0 j)`), champ
+du mandat sur la ligne (`… Demandé : … Close quand : …` — le champ ne clôt
+pas la question). Une question citée close (`Q89 — close le 07/12`) reste
+visible mais n'est pas comptée ouverte. Les `[PART n/N]` d'un même append
+(#1589) sont recollés ; une partie orpheline est déclarée. Un corps qui
+annonce des questions sans ligne reconnue est marqué « format non parsé » —
+visible dans l'en-tête markdown (`unparsed_lanes`, `warnings` en JSON).
 
     python collect_open_user_questions.py                 # bloc markdown
     python collect_open_user_questions.py --json          # même matière en JSON
@@ -38,6 +52,7 @@ cf. check-degraded-escalations #4517 — une mention en prose ne compte pas) :
 Codes de sortie :
     0   bloc rendu (avec ou sans questions — un « zéro question » n'est rendu
         que si TOUS les dashboards ont été lus)
+    1   instrument cassé (import/transport levé) — distinct d'une lecture ratée
     2   instrument défaillant (dashboard illisible, source absente ou sans
         dashboard) — un fichier muet n'est jamais un « zéro question »
         (fail-closed)
@@ -84,12 +99,68 @@ META_LINE_RE = re.compile(r"^\[(?:msg|reply-to|ack|tags):[^\]]*\]$")
 ASK_USER_TAG = "ask-user"
 ASK_USER_HEADER_RE = re.compile(r"^\[\s*ASK[- ]USER\s*\]", re.I)
 
-# Une ligne-question de l'entrée consolidée : `- **Q4** (26 j, EPIC …) — …`.
-# Qid tolérant : Q4, Q-P2023-9, Q15b. L'âge vit dans la parenthèse liminaire.
-QUESTION_LINE_RE = re.compile(
-    r"^\s*(?:[-*]\s+)?\*{0,2}(?P<qid>Q[A-Za-z0-9_-]+)\*{0,2}\s*"
-    r"\((?P<paren>[^)]*)\)\s*(?P<rest>.*)$")
+# --- Déclaration d'une question dans une entrée consolidée (#5104) ----------
+#
+# Trois formes vivent sur le `global` (corpus du 07/12, 21 entrées lues) :
+#   canonique  `- **Q4** (26 j, EPIC #19571) — architecture`
+#   numérotée  `**1. Q95 (posée ce 06/12) — …**`
+#              `**2. Canal d'alerte de po-2023 — sans réponse depuis 4 j.**`
+#   mandat     `- **Q1. Remplir les accès dans le coffre** (…) : …`
+#              `### Q7 — NOUVELLE (sans réponse depuis 0 j) : …`
+#              `**Nouvelle — Q92 : …** (0 j)`
+# Une ligne-question OUVRE un bloc ; les lignes de CHAMP du mandat
+# (`- Ce qui se passe`, `- Demandé`, `- Sans réponse`, …) décrivent, elles ne
+# posent pas. Une question citée close (`Q89 — close le 07/12`) reste visible
+# mais ne compte pas parmi les ouvertes.
+QID_PAT = r"Q[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*"
+QID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(" + QID_PAT + r")(?![A-Za-z0-9_])")
+HEADING_PREFIX = r"(?:[-*]\s+|#{1,6}\s+)?"
+QID_HEAD_RE = re.compile(
+    r"^\s*" + HEADING_PREFIX + r"\*{0,2}(?P<qid>" + QID_PAT + r")\*{0,2}"
+    r"\s*(?:[.):]\s*)?(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+NUM_BOLD_RE = re.compile(
+    r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<num>\d{1,3})[.)]\s+(?P<title>[^*]*?)\*{2}"
+    r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+BOLD_TITLE_RE = re.compile(
+    r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<title>[^*]+?)\*{2}"
+    r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
 AGE_RE = re.compile(r"^\s*(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+AGE_ANYWHERE_RE = re.compile(
+    r"(?:sans\s+r[ée]ponse\s+depuis|depuis|pos[ée]e\s+il\s+y\s+a)\s*"
+    r"(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+# Libellés des champs du mandat (5 champs) et des rubriques de service : une
+# ligne qui s'ouvre sur l'un d'eux décrit une question, elle n'en pose pas.
+FIELD_LABEL_RE = re.compile(
+    r"^\s*(?:[-*]\s+|#{1,6}\s+)?(?:\d{1,3}[.)]\s+)?\*{0,2}(?:"
+    r"ce qui (?:se passe|est attendu|est demand[ée]|arrive)|ce que je recommande|"
+    r"demand[ée]|sans (?:r[ée]ponse|action)|recommandation|reco\b|échéance|echeance|"
+    r"close quand|morte quand|quand\b|pour info|pour m[ée]moire|messageid|message id|"
+    r"d[ée]tail|lane\b|ordre\b|en pause\b|d[ée]j[àa] r[ée]pondue|qui porte quoi|"
+    r"[ée]tat de cette lane|gain attendu|fait [àa] conna[îi]tre|action\b|"
+    r"effet de bord|closes? cit[ée]es?)", re.I)
+# Une question citée close : `Q89 — close le 07/12`, `Q87 fermée le 06/12`.
+# Pas de cue « répondu » : « po-2028 a répondu que son GPU est pris » dit qui a
+# parlé, pas que la question est close (mesuré : Q2 de qdrant, ouverte).
+CLOSED_HINT_RE = re.compile(
+    r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
+# Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
+# … Close quand : … ») : l'état se lit avant le premier champ, sinon le
+# « Close quand » de la question la déclarait close (mesuré : 14 questions
+# ouvertes basculées en closes sur le corpus du 07/12).
+FIELD_TAIL_RE = re.compile(
+    r"\b(?:close quand|morte quand|demand[ée]|sans r[ée]ponse|ce qui|reco\b|"
+    r"recommandation|gain attendu|[ée]ch[ée]ance|v[ée]rification)\b", re.I)
+ASK_USER_LINE_RE = re.compile(r"^\s*\*{0,2}\[\s*ASK[- ]USER\s*\]\s*", re.I)
+PART_MARKER_RE = re.compile(
+    r"^\s*\*\*\[PART\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)\]\*\*\s*$")
+FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# Le premier token d'une entrée qui n'est PAS une question au user : un
+# cross-post taggé `ask-user` masquait l'entrée réelle de sa lane (#5104).
+OTHER_HEADER_RE = re.compile(
+    r"^\s*\[\s*(?:REPLY|DONE|INFO|ACK|TASK|WARN|ERROR|ASK|META|PROPOSAL|"
+    r"BLOCKED|CLAIMED|FRICTION|MANDATE|DEGRADED)\s*\]", re.I)
+CLOS_HEADER_RE = re.compile(
+    r"^\[\s*ASK[- ]USER\s*\]\s*\[\s*CLOS(?:E|ED|ES|URES?)?\s*\]", re.I)
 
 EXCERPT_LEN = 90
 
@@ -151,17 +222,29 @@ def parse_entries(text):
     return entries
 
 
-def is_user_question(entry):
-    """Une DÉCLARATION de question au user, jamais une mention en prose.
+def question_kind(entry):
+    """'question' | 'closure' | None — la DÉCLARATION portée par l'entrée.
 
-    Deux formes (contrat partagé avec #4517) : le tag `ask-user`, ou le token
-    `[ASK-USER]`/`[ASK USER]` en premier token du corps utile. Un `[DONE]`
-    qui raconte une question passée, une review qui cite `ASK-USER` — pas
-    des questions.
+    Trois chemins, dans cet ordre : le token `[ASK-USER][CLOS]` (clôture), le
+    token `[ASK-USER]`/`[ASK USER]` en tête du corps utile, le tag `ask-user`
+    — ce dernier seulement quand le premier token n'est PAS un autre en-tête
+    (`[REPLY]`, `[DONE]`, `[MANDATE]`, `[DEGRADED]`, …) : un cross-post de
+    réponse taggé `ask-user` prenait la place de l'entrée réelle de sa lane
+    (#5104). Une mention en prose reste une mention.
     """
-    if ASK_USER_TAG in entry["tags"]:
-        return True
-    return bool(ASK_USER_HEADER_RE.match(declaration_text(entry["body"]).lstrip()))
+    head = declaration_text(entry["body"]).lstrip().lstrip("*").lstrip()
+    if CLOS_HEADER_RE.match(head):
+        return "closure"
+    if ASK_USER_HEADER_RE.match(head):
+        return "question"
+    if ASK_USER_TAG in entry["tags"] and not OTHER_HEADER_RE.match(head):
+        return "question"
+    return None
+
+
+def is_user_question(entry):
+    """Compat (#4517) : l'entrée DÉCLARE une question au user, ouverte ou close."""
+    return question_kind(entry) is not None
 
 
 def parse_age_days(paren):
@@ -170,31 +253,224 @@ def parse_age_days(paren):
     return int(match.group("n")) if match else None
 
 
-def parse_questions(body):
-    """Questions listées dans une entrée consolidée.
+def age_in(text):
+    """Premier âge lisible d'un texte : `sans réponse depuis 4 j`, `(0 j)`, `(10 j).`"""
+    match = AGE_ANYWHERE_RE.search(text or "")
+    if match:
+        return int(match.group("n"))
+    for paren in re.findall(r"\(([^)]*)\)", text or ""):
+        age = parse_age_days(paren)
+        if age is not None:
+            return age
+    return None
 
-    Rend (questions, unparsed). `questions` : [{qid, age_days, excerpt}] pour
-    les lignes au format `Qxx (…)` ; `unparsed` = True quand le corps porte du
-    texte mais AUCUNE ligne ne matche — l'entrée reste visible (« format non
-    parsé, voir l'entrée ») sans que l'organe n'invente une question.
+
+def _finish_question(qid, age, text):
+    clean = re.sub(r"\*+", "", text or "").strip()
+    clean = clean.lstrip(":—-| ").strip()
+    subject = FIELD_TAIL_RE.split(clean, 1)[0]
+    state = "closed" if CLOSED_HINT_RE.search(subject) else "open"
+    readable_age = age_in(subject)
+    if readable_age is None:
+        readable_age = age_in(clean)  # `— sans réponse depuis 4 j` vit dans le champ
+    return {"qid": qid,
+            "age_days": age if age is not None else readable_age,
+            "excerpt": clean[:EXCERPT_LEN],
+            "state": state}
+
+
+def parse_declaration_line(line):
+    """La ligne de déclaration porte elle-même la question.
+
+    Forme mesurée (po-2028:claudish, 11/11) : `[ASK-USER] prêt au clic —
+    **Q80, collecteur d'événements Docker** (mandat user…)`, le reste du corps
+    étant les champs. Un titre en gras SANS Qid (`[ASK-USER] … — **9 questions
+    ouvertes** au 07/12`) n'est pas une question : la ligne de déclaration
+    d'un bloc consolidé reste une déclaration.
+    """
+    match = ASK_USER_LINE_RE.match(line.strip())
+    if not match:
+        return None
+    remainder = line.strip()[match.end():]
+    for span in re.findall(r"\*\*([^*]+)\*\*", remainder):
+        qids = QID_TOKEN_RE.findall(span)
+        if len(qids) == 1:
+            tail = remainder.split(span, 1)[1] if span in remainder else ""
+            return _finish_question(qids[0], age_in(remainder), span + " " + tail)
+    return None
+
+
+def parse_question_line(line):
+    """{qid, age_days, excerpt, state} pour une ligne-question, sinon None.
+
+    Trois formes éprouvées sur le corpus (#5104) : Qid en tête (canonique,
+    `### Q7 — …`, `- **Q81 — …** (10 j)`), titre numéroté en gras
+    (`**1. Q95 …**`), titre en gras portant un Qid ou un âge
+    (`**Nouvelle — Q92 : …** (0 j)`, `- **Purge …** (0 j) — Q-po2026-9`).
+    Un titre en gras SANS Qid ni âge est une rubrique (`**Pour info.**`,
+    `**Anciennes, toujours ouvertes**`) ; un titre nommant PLUSIEURS Qids
+    est un récapitulatif (`**Q82 + Q84 + … = une fenêtre UAC**`), pas une
+    question. Les lignes de champ du mandat (`- Demandé : …`) ne posent pas.
+    """
+    if not line.strip() or FIELD_LABEL_RE.match(line):
+        return None
+    found = parse_declaration_line(line)
+    if found:
+        return found
+    match = QID_HEAD_RE.match(line)
+    if match:
+        paren = match.group("paren")
+        rest = match.group("rest") or ""
+        if rest.lstrip("* ").startswith(("+", ",")):
+            # Récapitulatif de plusieurs questions (`**Q82 + Q84 + … = une
+            # seule fenêtre UAC**`) : il n'en pose aucune.
+            return None
+        age = parse_age_days(paren) if paren else None
+        return _finish_question(match.group("qid"), age, rest)
+    match = NUM_BOLD_RE.match(line)
+    if match:
+        title = match.group("title").strip()
+        rest = match.group("rest") or ""
+        qids = QID_TOKEN_RE.findall(title)
+        if len(qids) > 1:
+            return None
+        paren = match.group("paren")
+        age = parse_age_days(paren) if paren else None
+        qid = qids[0] if qids else f"#{match.group('num')}"
+        return _finish_question(qid, age, title + " " + rest)
+    match = BOLD_TITLE_RE.match(line)
+    if match:
+        title = match.group("title").strip()
+        rest = match.group("rest") or ""
+        qids = QID_TOKEN_RE.findall(title)
+        if len(qids) > 1:
+            return None
+        paren = match.group("paren")
+        paren_age = parse_age_days(paren) if paren else None
+        if not qids and paren_age is None:
+            return None
+        if qids:
+            qid = qids[0]
+        else:
+            anywhere = QID_TOKEN_RE.findall(rest)
+            qid = anywhere[0] if anywhere else "~" + title[:24]
+        return _finish_question(qid, paren_age, title + " " + rest)
+    return None
+
+
+def parse_questions(body):
+    """Questions listées dans une entrée consolidée (#5104 : formes multiples).
+
+    Rend (questions, unparsed). `questions` : [{qid, age_days, excerpt,
+    state}] — `state` = "closed" pour une question citée close (`Q89 — close
+    le 07/12`), qui reste visible mais ne compte pas parmi les ouvertes.
+    `unparsed` = True quand le corps porte du texte mais AUCUNE ligne n'ouvre
+    une question — l'entrée reste visible (« format non parsé, voir
+    l'entrée ») sans que l'organe n'invente une question.
     """
     questions = []
-    saw_question_line = False
     saw_content = False
+    in_fence = False
     for line in body.splitlines():
         stripped = line.strip()
         if not stripped:
             continue
-        match = QUESTION_LINE_RE.match(stripped)
-        if match:
-            saw_question_line = True
-            excerpt = (match.group("rest") or "").strip()
-            questions.append({"qid": match.group("qid"),
-                              "age_days": parse_age_days(match.group("paren")),
-                              "excerpt": excerpt[:EXCERPT_LEN]})
-        elif stripped and not META_LINE_RE.match(stripped):
+        if FENCE_RE.match(line):
+            in_fence = not in_fence
             saw_content = True
-    return questions, (saw_content and not saw_question_line)
+            continue
+        if in_fence or PART_MARKER_RE.match(stripped) or META_LINE_RE.match(stripped):
+            saw_content = True
+            continue
+        found = parse_question_line(stripped)
+        if found:
+            questions.append(found)
+        else:
+            saw_content = True
+    return questions, (saw_content and not questions)
+
+
+def part_marker(body):
+    """(n, total) si le corps s'ouvre sur `**[PART n/N]**`, sinon None.
+
+    Sur le miroir markdown, la ligne `[tags: …]` précède le marqueur : elle est
+    sautée comme une ligne de métadonnées, sinon une entrée découpée n'était
+    jamais recollée (mesuré en test, pas en store).
+    """
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not stripped or META_LINE_RE.match(stripped):
+            continue
+        match = PART_MARKER_RE.match(stripped)
+        return (int(match.group("n")), int(match.group("total"))) if match else None
+    return None
+
+
+def without_part_marker(body):
+    seen_marker = False
+    kept = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if not seen_marker:
+            if not stripped or META_LINE_RE.match(stripped):
+                continue
+            if PART_MARKER_RE.match(stripped):
+                seen_marker = True
+            continue
+        kept.append(line)
+    return "\n".join(kept).lstrip("\r\n")
+
+
+def merge_split_entries(entries):
+    """Recolle les `[PART n/N]` d'un même append (#5104).
+
+    `append` découpe tout message au-delà de 4 Kio (#1589) : chaque partie est
+    un message indépendant, horodatée à +1 ms, et la première porte seule les
+    tokens de déclaration. Lire « la dernière entrée de la lane » sans recoller
+    prenait la DERNIÈRE PARTIE pour l'entrée — mesuré le 06/12 : 6 questions
+    devenues 2 (po-2024), et po-2028:Maintenance rendu deux fois le 07/12.
+    Une partie 2..N orpheline (la 1 a été condensée) reste une entrée, marquée
+    `parts` pour que le trou se voie.
+    """
+    merged = []
+    index = 0
+    total_entries = len(entries)
+    while index < total_entries:
+        entry = entries[index]
+        marker = part_marker(entry["body"])
+        if marker is None or marker[0] != 1:
+            lone = dict(entry)
+            if marker is not None:
+                # Partie 2..N orpheline : la 1 a été condensée. Le trou se dit.
+                lone["parts"] = marker
+                lone["parts_orphan"] = True
+            merged.append(lone)
+            index += 1
+            continue
+        total = marker[1]
+        family = [entry]
+        probe = index + 1
+        while probe < total_entries and len(family) < total:
+            nxt = entries[probe]
+            nxt_marker = part_marker(nxt["body"])
+            contiguous = (nxt["ts"] - family[-1]["ts"]).total_seconds() <= 5
+            if (nxt_marker != (len(family) + 1, total)
+                    or nxt["lane"] != entry["lane"]
+                    or not contiguous):
+                break
+            family.append(nxt)
+            probe += 1
+        joined = dict(entry)
+        joined["body"] = "\n\n".join(without_part_marker(e["body"]) for e in family)
+        tags = set()
+        for member in family:
+            tags |= member["tags"]
+        joined["tags"] = tags
+        joined["parts"] = (len(family), total)
+        joined["parts_orphan"] = len(family) < total
+        merged.append(joined)
+        index = probe
+    return merged
 
 
 def excerpt_of(entry):
@@ -289,49 +565,92 @@ def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
 
 def collect(boards, now):
     """La matière de la sortie. boards = sortie de load_dashboards()."""
-    # 1. Vue global : dernière entrée ASK-USER par lane.
+    boards = [dict(board, entries=merge_split_entries(board["entries"]))
+              for board in boards]
+
+    # 1. Vue global : dernière entrée-déclaration par lane.
     views = {}
+    kinds = {}
     superseded = 0
     for board in boards:
         if board["type"] != "global":
             continue
         for entry in board["entries"]:
-            if not is_user_question(entry):
+            kind = question_kind(entry)
+            if kind is None:
                 continue
             lane = entry["lane"]
             if lane in views:
+                superseded += 1
                 if entry["ts"] >= views[lane]["ts"]:
-                    superseded += 1
                     views[lane] = entry
-                else:
-                    superseded += 1
+                    kinds[lane] = kind
             else:
                 views[lane] = entry
+                kinds[lane] = kind
     lanes = []
+    warnings = []
     for lane in sorted(views):
         entry = views[lane]
-        questions, unparsed = parse_questions(entry["body"])
-        lanes.append({
+        parts = list(entry["parts"]) if entry.get("parts") else None
+        common = {
             "lane": lane,
             "entry_ts": entry["ts"].isoformat(),
             "entry_age_days": age_days_since(entry["ts"], now),
-            "questions": questions,
-            "unparsed_format": unparsed,
+            "parts": parts,
+            "parts_orphan": bool(entry.get("parts_orphan")),
             "excerpt": excerpt_of(entry),
-        })
+        }
+        if kinds[lane] == "closure":
+            # Une entrée de clôture dit « 0 question ouverte » — la compter
+            # « format non parsé » était le défaut #5104.
+            lanes.append(dict(common, questions=[], question_count_open=0,
+                              question_count_closed=0, unparsed_format=False,
+                              status="closed"))
+            continue
+        questions, unparsed = parse_questions(entry["body"])
+        open_count = sum(1 for q in questions if q.get("state") != "closed")
+        lanes.append(dict(common, questions=questions,
+                          question_count_open=open_count,
+                          question_count_closed=len(questions) - open_count,
+                          unparsed_format=unparsed, status="open"))
+        if unparsed:
+            warnings.append(f"{lane} : entrée du {entry['ts'].isoformat()} "
+                            "annonce des questions, aucune ligne reconnue")
+        if common["parts_orphan"] and parts:
+            warnings.append(f"{lane} : partie {parts[0]}/{parts[1]} orpheline "
+                            "(le reste est condensé hors de la vue)")
 
     # 2. Hors global : question au user sur machine/workspace, sans vue global
-    #    de la même lane au moins aussi récente (= consolidée depuis).
+    #    de la même lane au moins aussi récente (= consolidée depuis). Les
+    #    clôtures ne sont pas des questions ouvertes ; un même messageId
+    #    cross-posté (workspace+machine, ou présent au global) ne compte qu'une
+    #    fois (#5104 : `mandate-user-…` apparaissait deux fois).
+    def message_key(entry):
+        # Le store porte le messageId ; le miroir markdown ne le porte pas —
+        # (lane, horodatage à la ms, première ligne) identifie le même message
+        # copié sur deux dashboards (mesuré : `mandate-user-…` sur machine et
+        # workspace, po-2026:Embeddings).
+        if entry.get("id"):
+            return entry["id"]
+        return (entry["lane"], entry["ts"].isoformat(), excerpt_of(entry))
+
+    global_ids = {message_key(entry) for entry in views.values()}
+    seen_ids = set()
     off_global = []
     for board in boards:
         if board["type"] == "global":
             continue
         for entry in board["entries"]:
-            if not is_user_question(entry):
+            if question_kind(entry) != "question":
+                continue
+            identifier = message_key(entry)
+            if identifier in global_ids or identifier in seen_ids:
                 continue
             view = views.get(entry["lane"])
             if view is not None and view["ts"] >= entry["ts"]:
                 continue  # consolidée au global depuis
+            seen_ids.add(identifier)
             off_global.append({
                 "lane": entry["lane"],
                 "dashboard": Path(board["path"]).name,
@@ -342,11 +661,14 @@ def collect(boards, now):
     off_global.sort(key=lambda q: q["ts"], reverse=True)
     return {"generated_at": now.isoformat(),
             "lanes": lanes, "superseded_entries": superseded,
-            "off_global": off_global}
+            "off_global": off_global,
+            "unparsed_lanes": [l["lane"] for l in lanes if l["unparsed_format"]],
+            "warnings": warnings}
 
 
 def render_markdown(data):
-    total = sum(len(l["questions"]) for l in data["lanes"])
+    total = sum(l.get("question_count_open", len(l["questions"]))
+                for l in data["lanes"])
     lines = []
     if data.get("degraded_source"):
         # Règle 4 degraded-escalation (#4826) : une sortie dégradée ne se
@@ -360,25 +682,43 @@ def render_markdown(data):
         "lecture seule, source : dashboards ; l'entrée ASK-USER de chaque lane "
         "reste l'état, ceci est une vue)",
         "",
-        f"**{len(data['lanes'])} lane(s), {total} question(s) dans la vue global "
-        f"consolidée** ; {len(data['off_global'])} question(s) vivant hors global.",
+        f"**{len(data['lanes'])} lane(s), {total} question(s) ouverte(s) dans la vue "
+        f"global consolidée** ; {len(data['off_global'])} question(s) vivant hors global.",
         "",
     ]
+    if data.get("unparsed_lanes"):
+        # Un défaut de lecture se voit, il ne se tait pas (#5104) : la lane
+        # reste listée, ses questions sont déclarées non lues.
+        lines.append(f"**⚠ {len(data['unparsed_lanes'])} entrée(s) non parsée(s) — "
+                     "lane visible, questions non lues : "
+                     + ", ".join(data["unparsed_lanes"]) + "**")
+        lines.append("")
     if data["lanes"]:
         lines.append("## Vue global consolidée (dernière entrée ASK-USER par lane)")
         lines.append("")
         for lane in data["lanes"]:
             age = lane["entry_age_days"]
             suffix = f", entrée âgée de {age} j" if age else ""
-            lines.append(f"### {lane['lane']} (entrée du {lane['entry_ts']}{suffix})")
-            if lane["questions"]:
+            status = lane.get("status", "open")
+            closed_suffix = ", clôture" if status == "closed" else ""
+            lines.append(f"### {lane['lane']} (entrée du {lane['entry_ts']}"
+                         f"{suffix}{closed_suffix})")
+            if status == "closed":
+                lines.append("- (entrée de clôture — 0 question ouverte)")
+            elif lane["questions"]:
                 for q in lane["questions"]:
                     qage = f"{q['age_days']} j" if q["age_days"] is not None else "âge non porté"
-                    lines.append(f"- **{q['qid']}** — {qage} — {q['excerpt'] or '—'}")
+                    qstate = " — **(close)**" if q.get("state") == "closed" else ""
+                    lines.append(f"- **{q['qid']}** — {qage} — "
+                                 f"{q['excerpt'] or '—'}{qstate}")
             elif lane["unparsed_format"]:
                 lines.append(f"- (format non parsé — voir l'entrée : {lane['excerpt']})")
             else:
                 lines.append("- (entrée sans question listée)")
+            parts = lane.get("parts")
+            if parts and lane.get("parts_orphan"):
+                lines.append(f"- _(parties : {parts[0]}/{parts[1]} lue(s) — "
+                             "le reste a été condensé)_")
             lines.append("")
     else:
         lines.append("## Vue global consolidée")

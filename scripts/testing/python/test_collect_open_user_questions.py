@@ -482,5 +482,248 @@ class Cp1252Stdout(unittest.TestCase):
                     # also exit 0, but turn the arrow into "?" (web2 review).
                     self.assertIn("reponse attendue ⇒ oui/non", proc.stdout.decode("utf-8"))
 
+class WrittenFormatsAndClosures(unittest.TestCase):
+    """#5104 — les formats réellement écrits sur le `global` (corpus 07/12).
+
+    Mesures fondatrices : 30 questions lues par l'ancien parseur sur les 21
+    entrées du corpus, dont 5 seulement au format canonique ; une entrée de
+    2 parties (po-2028:Maintenance) rendue deux fois ; une clôture
+    (`[ASK-USER][CLOS]`) comptée « format non parsé » ; un `[REPLY]` taggé
+    `ask-user` prenant la place de l'entrée réelle de sa lane.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths, name="global.md"):
+        argv = []
+        for path in paths or (self.dashboard(name, ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def test_split_parts_are_rejoined(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**[PART 1/2]**
+
+- **Q1** (10 j, x) — premiere
+
+### [2026-11-17T18:23:00.001Z] a|ws
+[tags: ASK-USER]
+
+**[PART 2/2]**
+
+- **Q2** (9 j, y) — seconde
+""")
+        data = self.data(path)
+        self.assertEqual(len(data["lanes"]), 1)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1", "Q2"])
+        self.assertEqual(lane["parts"], [2, 2])
+        self.assertFalse(lane["parts_orphan"])
+
+    def test_orphan_part_is_declared_not_hidden(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.001Z] a|ws
+[tags: ASK-USER]
+
+**[PART 2/2]**
+
+- **Q2** (9 j, y) — seconde
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q2"])
+        self.assertTrue(lane["parts_orphan"])
+        self.assertTrue(any("orpheline" in w for w in data["warnings"]))
+
+    def test_closure_entry_is_not_an_unparsed_entry(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER][CLOS] a|ws — les 3 questions sont closes (reponses du 16/11).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "closed")
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], [])
+
+    def test_tagged_reply_does_not_mask_the_lane(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — la vraie question
+
+### [2026-11-17T19:00:00.000Z] a|ws
+[tags: ASK-USER, REPLY]
+
+[REPLY] a|ws: reponse a la lane voisine, pas une question.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["entry_ts"], "2026-11-17T18:23:00+00:00")
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+
+    def test_mandate_five_field_format(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1. Remplir les acces dans le coffre** (kdbx, groupe admin) : 4 comptes restent vides.
+  - Sans reponse : rien ne bouge.
+  - Close quand : les 4 comptes sont remplis.
+- **Q2. Facture EPF** : 6 h facturees au lieu de 14 h.
+  - Sans reponse : la reclamation reste ouverte.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1", "Q2"])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_numbered_bold_headings(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**1. Double-clic « UAC » sur le raccourci du Bureau.**
+
+**2. Canal d'alerte de la lane — sans reponse depuis 4 j.**
+- Ce qui est demande : un canal (ntfy / mail) ou « aucun ».
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["#1", "#2"])
+        self.assertEqual(lane["questions"][1]["age_days"], 4)
+
+    def test_h3_qid_heading_and_numbered_fields(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+### Q7 — NOUVELLE (sans reponse depuis 0 j) : l'environnement du poste
+
+1. **Ce qui se passe.** Le jeton n'est pas pose.
+2. **Ce qui est demande.** Un jeton en lecture seule, oui/non.
+3. **Ce qui arrive sans reponse.** Rien.
+4. **Recommandation.** Oui.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q7"])
+        self.assertEqual(lane["questions"][0]["age_days"], 0)
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_declaration_line_carries_the_question(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] pret au clic — **Q80, collecteur d'evenements Docker** (mandat du 11/11)
+
+**Ce qui se passe** : l'installation demande une fenetre UAC.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q80"])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_close_when_field_does_not_close_the_question(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q21** (2 j) — Compacter le disque : quelle date ? a-oui b-autre c-non. Close quand : le geste est fait.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertEqual(lane["question_count_open"], 1)
+
+    def test_a_verb_in_past_does_not_close_the_question(self):
+        # « po-2028 a repondu que son GPU est pris » dit qui a parle, pas que
+        # la question est close (defaut mesure sur Q2 de qdrant).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q2** (112 j) — Le service d'embeddings n'a aucun secours : po-2028 a repondu que son GPU est pris.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(lane["questions"][0]["state"], "open")
+
+    def test_a_closed_question_is_visible_but_not_counted(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (10 j) — premiere, ouverte.
+- **Q89 — close le 07/12** : la consigne directe vaut reponse.
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("Q89", text)
+        self.assertIn("(close)", text)
+        self.assertIn("1 question(s) ouverte(s)", text)
+
+    def test_aggregate_line_is_not_a_question(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q82 — dossier illisible** (10 j). Demande : (a) ou (b).
+- **Q84 — compacter les VHDX** (9 j). Demande : oui/non.
+
+**Q82 + Q84 = une seule fenetre UAC** : un « oui » groupe suffit.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q82", "Q84"])
+
+    def test_off_global_skips_closures_and_duplicate_ids(self):
+        global_path = self.dashboard("global.md", """### [2026-11-01T00:00:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — vieille vue globale
+""")
+        machine = self.dashboard("machine-a.md", """### [2026-11-17T10:00:00.000Z] b|ws
+[tags: ASK-USER]
+
+[ASK-USER][CLOS] b|ws — question close.
+
+### [2026-11-17T11:00:00.000Z] c|ws
+[tags: ASK-USER]
+
+- **Q5** (1 j, y) — hors global, cross-postee
+
+### [2026-11-17T11:00:00.000Z] c|ws
+[tags: ASK-USER]
+
+- **Q5** (1 j, y) — hors global, cross-postee
+""")
+        data = self.data(global_path, machine)
+        off = data["off_global"]
+        self.assertEqual(len(off), 1)
+        self.assertEqual(off[0]["lane"], "c|ws")
+
+    def test_unparsed_entry_is_announced_in_the_header(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — une question ouverte. Detail au registre de la lane.
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW])
+        self.assertEqual(code, 0)
+        text = out.getvalue()
+        self.assertIn("format non parsé", text)
+        self.assertIn("non parsée", text)
+        self.assertIn("unparsed_lanes", json.dumps(
+            self.data(path), ensure_ascii=False))
+
+
 if __name__ == "__main__":
     unittest.main()
