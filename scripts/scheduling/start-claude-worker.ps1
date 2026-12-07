@@ -1000,6 +1000,11 @@ function Get-GitHubTask {
             # Vérifier dispatch status : priorité aux issues dispatchées à cette machine
             $IsDispatchedToMe = $false
             $IsDispatchedToOther = $false
+            # #5155 (review of rx#5180): reset the verdict for EVERY issue, before the try.
+            # An exception on issue B used to leave issue A's verdict in place: B went on
+            # through the gates and logged A's line, with A's number — the false journal
+            # line #5155 removes.
+            $commentVerdict = $null
             try {
                 # NOTE: this jq expression MUST NOT contain a double quote. Windows PowerShell 5.1
                 # — the shell the VBS launcher actually runs this script under — strips inner `"`
@@ -1120,7 +1125,14 @@ function Get-GitHubTask {
             # an old marker, i.e. BEFORE the next comments: a recent [CLAIMED] from
             # another lane then discarded the issue a few lines later, and the journal
             # announced a dispatch that never happened.
-            Write-Log "  $($commentVerdict.VerdictLine)" "INFO"
+            $verdictLine = $commentVerdict.VerdictLine
+            if ([string]::IsNullOrWhiteSpace($verdictLine)) {
+                # Null verdict: the comment check threw (catch above, logged as WARN). The
+                # worker goes on as it did before #5155; the line names THIS issue and says
+                # what is missing — it is not a verdict.
+                $verdictLine = "Issue #$($Issue.number) : prise en charge par le worker SANS verdict de commentaires (check dispatch en erreur, voir le WARN ci-dessus)"
+            }
+            Write-Log "  $verdictLine" "INFO"
 
             # Claimed successfully — return the task
             return @{

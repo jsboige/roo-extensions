@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Verdict de recevabilité d'une issue au vu de ses derniers commentaires (#5155).
 

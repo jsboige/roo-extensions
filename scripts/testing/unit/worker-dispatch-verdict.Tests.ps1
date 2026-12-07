@@ -11,6 +11,11 @@
 # Le fix (#5155) : le marqueur ancien est journalisé pour ce qu'il est, et le
 # verdict « éligible » est écrit UNE fois, après les gates et la prise du claim.
 #
+# Revue rx#5180, deux corrections couvertes ici : (1) le module porte un BOM
+# UTF-8 — Windows PowerShell 5.1 lit sinon le fichier en ANSI et journalise
+# « Ã©ligible » ; (2) une exception sur l'issue B ne laisse plus le verdict de
+# l'issue A : le vrai Get-GitHubTask est lancé sur des doublures de ses appels.
+#
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1.
 #
@@ -24,6 +29,66 @@ BeforeAll {
 
     . $modulePath
     $script:WorkerContent = Get-Content $workerScript -Raw
+
+    # Revue rx#5180 : le vrai module est gardé pour être rappelé depuis la doublure
+    # qui lève. Get-GitHubTask est extrait du worker par AST — le script entier ne
+    # se charge pas en test (journal, ~/.claude.json, appels gh).
+    $script:RealGetIssueCommentVerdict = ${function:Get-IssueCommentVerdict}
+    $parseTokens = $null
+    $parseErrors = $null
+    $workerAst = [System.Management.Automation.Language.Parser]::ParseFile($workerScript, [ref]$parseTokens, [ref]$parseErrors)
+    $getTaskFunction = $workerAst.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-GitHubTask'
+    }, $true)
+    $script:GetGitHubTaskDefinition = $getTaskFunction.Extent.Text
+    $script:ClaimLane = 'myia-web2:roo-extensions'
+
+    $script:NewTestIssue = {
+        param([int]$Number)
+        [pscustomobject]@{ number = $Number; title = "Issue $Number"; body = ''; assignees = @(); labels = @() }
+    }
+
+    # Lance le VRAI Get-GitHubTask sur une liste d'issues, chaque dépendance
+    # remplacée par une doublure ; rend les lignes de journal capturées.
+    # -ProcessedNumbers : issues que Test-IssueAlreadyProcessed écarte.
+    # -ThrowOnNumbers   : issues pour lesquelles le verdict lève.
+    $script:InvokeWorkerGetTask = {
+        param([object[]]$Issues, [int[]]$ProcessedNumbers = @(), [int[]]$ThrowOnNumbers = @())
+        $script:Captured = [System.Collections.Generic.List[string]]::new()
+        $script:Issues = $Issues
+        $script:Processed = $ProcessedNumbers
+        $script:ThrowOn = $ThrowOnNumbers
+        $script:Task = $null
+
+        function gh { }  # Get-GitHubTask commence par vérifier que gh existe
+        function Write-Log { param($Message, $Level = 'INFO') $script:Captured.Add("$Level|$Message") }
+        function Get-IssueSummary {
+            param($Repo, $State, [switch]$NoAssignee, $ExcludeLabels, $MaxCount)
+            [pscustomobject]@{ Ok = $true; Items = $script:Issues }
+        }
+        function Get-IssueComments { param($Repo, $Number) [pscustomobject]@{ Ok = $true; Items = @() } }
+        function ConvertTo-UtcDateTime { param($Value) $null }
+        function Get-IssueCommentVerdict {
+            param($Comments, $MachineId, $IssueNumber)
+            if ($script:ThrowOn -contains $IssueNumber) { throw "simulated failure on #$IssueNumber" }
+            & $script:RealGetIssueCommentVerdict @PSBoundParameters
+        }
+        function Test-GitHubIssueLock { param($IssueNumber) $false }
+        function Test-IssueAlreadyProcessed { param($IssueNumber) $script:Processed -contains $IssueNumber }
+        function Get-IssueProjectFields { param($IssueNumber) [pscustomobject]@{ Machine = ''; Execution = 'worker' } }
+        function Test-IssueMachineForeign { param($FieldMachine, $MachineId, $Title) $false }
+        function Claim-GitHubIssue {
+            param($IssueNumber, $AgentType, $MachineId)
+            $script:Captured.Add("CLAIM|#$IssueNumber")
+            $true
+        }
+        function Build-GitHubPrompt { param($IssueNumber, $Title, $Body, $OwnClaimLane) 'PROMPT' }
+
+        . ([scriptblock]::Create($script:GetGitHubTaskDefinition))
+        $script:Task = Get-GitHubTask -AgentType 'claude' -MachineId 'myia-web2'
+        return @($script:Captured)
+    }
 
     # Ages figés : le module ne parse aucune date (l'appelant calcule l'âge avec
     # ConvertTo-UtcDateTime, piège culture #2958) — les fixtures portent l'âge.
@@ -177,6 +242,57 @@ Describe "Verdict de recevabilité d'une issue (#5155)" {
             $claimIdx | Should -BeGreaterThan 0
             $verdictIdx | Should -BeGreaterThan $claimIdx
             ([regex]::Matches($script:WorkerContent, '\$commentVerdict\.VerdictLine')).Count | Should -Be 1
+        }
+    }
+
+    Context "Encodage du module (revue rx#5180)" {
+
+        It "le module commence par un BOM UTF-8 (EF BB BF)" {
+            # Windows PowerShell 5.1 lit un fichier sans BOM en ANSI : la ligne de verdict
+            # partait dans le journal en « Ã©ligible » (mesuré sous 5.1.26100).
+            $bytes = [System.IO.File]::ReadAllBytes($modulePath)
+            $head = ('{0:x2} {1:x2} {2:x2}' -f $bytes[0], $bytes[1], $bytes[2])
+            $head | Should -Be 'ef bb bf'
+        }
+    }
+
+    Context "Verdict du worker quand le check des commentaires lève (revue rx#5180)" {
+
+        It "sans exception : la ligne du module est écrite une fois, après la prise du claim" {
+            $captured = & $script:InvokeWorkerGetTask -Issues @((& $script:NewTestIssue -Number 300))
+            $hint = $captured -join ' / '
+
+            $script:Task.issueNumber | Should -Be 300 -Because $hint
+            $verdictLines = @($captured | Where-Object { $_ -like 'INFO|*Issue #*' })
+            $verdictLines.Count | Should -Be 1 -Because $hint
+            $verdictLines[0] | Should -Match 'Issue #300 : éligible au dispatch' -Because $hint
+
+            $claimIdx = [array]::IndexOf($captured, 'CLAIM|#300')
+            $verdictIdx = [array]::IndexOf($captured, $verdictLines[0])
+            $claimIdx | Should -BeGreaterOrEqual 0 -Because $hint
+            $verdictIdx | Should -BeGreaterThan $claimIdx -Because $hint
+        }
+
+        It "issue A évaluée puis écartée, exception pour l'issue B : la ligne est celle de B, jamais celle de A" {
+            $issues = @((& $script:NewTestIssue -Number 100), (& $script:NewTestIssue -Number 200))
+            $captured = & $script:InvokeWorkerGetTask -Issues $issues -ProcessedNumbers 100 -ThrowOnNumbers 200
+            $hint = $captured -join ' / '
+
+            $script:Task.issueNumber | Should -Be 200 -Because $hint
+            @($captured | Where-Object { $_ -match 'erreur check dispatch' }).Count | Should -Be 1 -Because $hint
+            $verdictLines = @($captured | Where-Object { $_ -like 'INFO|*Issue #*' })
+            $verdictLines.Count | Should -Be 1 -Because $hint
+            $verdictLines[0] | Should -Match 'Issue #200' -Because $hint
+            $verdictLines[0] | Should -Not -Match 'Issue #100' -Because $hint
+        }
+
+        It "exception sur la première issue évaluée : la ligne n'est pas vide et nomme cette issue" {
+            $captured = & $script:InvokeWorkerGetTask -Issues @((& $script:NewTestIssue -Number 200)) -ThrowOnNumbers 200
+            $hint = $captured -join ' / '
+
+            $script:Task.issueNumber | Should -Be 200 -Because $hint
+            $last = [string]$captured[$captured.Count - 1]
+            $last | Should -Match 'Issue #200' -Because $hint
         }
     }
 }
