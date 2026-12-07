@@ -671,6 +671,24 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertIn("(close)", text)
         self.assertIn("1 question(s) ouverte(s)", text)
 
+    def test_a_closing_word_inside_the_subject_does_not_close_it(self):
+        # Revue ai-01 de rx#5188 (07/12), reproductible sur l'ancien code : la
+        # marque cherchée librement fermait une question qui PARLE d'un service
+        # fermé ou d'une tâche retirée. Elle disparaissait de la vue
+        # transversale — la direction coûteuse pour cet organe. La marque ne
+        # compte qu'à la tête du sujet ; « Q87 fermée le 06/12 » reste close.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (2 j) — Le service est fermé : faut-il le rouvrir ?
+- **Q2** (1 j) — La tâche retirée doit-elle revenir ? Demandé : oui/non
+- **Q87 fermée le 06/12** : la consigne directe vaut réponse.
+""")
+        lane = self.data(path)["lanes"][0]
+        states = {q["qid"]: q["state"] for q in lane["questions"]}
+        self.assertEqual(states, {"Q1": "open", "Q2": "open", "Q87": "closed"})
+        self.assertEqual(lane["question_count_open"], 2)
+
     def test_aggregate_line_is_not_a_question(self):
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]

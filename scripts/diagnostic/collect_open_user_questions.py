@@ -141,7 +141,15 @@ FIELD_LABEL_RE = re.compile(
 # Une question citée close : `Q89 — close le 07/12`, `Q87 fermée le 06/12`.
 # Pas de cue « répondu » : « po-2028 a répondu que son GPU est pris » dit qui a
 # parlé, pas que la question est close (mesuré : Q2 de qdrant, ouverte).
+# La marque se lit à la TÊTE du sujet (l'id, puis la marque ; l'id reste
+# facultatif parce que la forme à titre en gras le garde) : cherchée librement,
+# elle fermait aussi une question qui PARLE d'un monde fermé ou d'une chose
+# retirée — « Le service est fermé : faut-il le rouvrir ? » — et la question
+# disparaissait de la vue transversale, la direction coûteuse (ai-01, revue de
+# rx#5188, 07/12). La tête est celle du texte déjà débarrassé de son id par
+# QID_HEAD_RE et de ses astérisques par _finish_question.
 CLOSED_HINT_RE = re.compile(
+    r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
