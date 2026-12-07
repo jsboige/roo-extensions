@@ -112,7 +112,13 @@ ASK_USER_HEADER_RE = re.compile(r"^\[\s*ASK[- ]USER\s*\]", re.I)
 # (`- Ce qui se passe`, `- Demandé`, `- Sans réponse`, …) décrivent, elles ne
 # posent pas. Une question citée close (`Q89 — close le 07/12`) reste visible
 # mais ne compte pas parmi les ouvertes.
-QID_PAT = r"Q[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*"
+# Trois formes mesurées sur le `global` du 07/12 (#5104) : la forme chiffrée
+# historique (`Q18`, `Q-po2026-9`), la forme sans chiffre (`Q-GOOGLE`,
+# `Q-NOUVEAU-DRIVE` — posée ainsi par les lanes, lue `None` avant le correctif)
+# et l'identifiant `C-NNNNN` d'une Concern (`C-30393`). La forme chiffrée passe
+# EN PREMIER : `Q-po2026-9` doit matcher entier avant que l'alternative
+# `Q-NAME` ne le coupe à `Q-po`.
+QID_PAT = r"(?:Q[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*|Q(?:-[A-Za-z][A-Za-z0-9_-]*)+|C-\d+)"
 QID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(" + QID_PAT + r")(?![A-Za-z0-9_])")
 HEADING_PREFIX = r"(?:[-*]\s+|#{1,6}\s+)?"
 QID_HEAD_RE = re.compile(
@@ -125,6 +131,12 @@ BOLD_TITLE_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<title>[^*]+?)\*{2}"
     r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
 AGE_RE = re.compile(r"^\s*(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+# L'âge vit souvent APRÈS la date dans la même parenthèse : `(posée le 07/12
+# vers 15:20Z, sans réponse depuis 0 j)`, `(votre Concern du 04/12, sans
+# réponse depuis 3 j)`. Sans ce repli la question était lue sans âge (#5104).
+# La garde `(?<![A-Za-z0-9/:.])` écarte `07/12`, `15:20Z` et `5.3`.
+AGE_TAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9/:.：])(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 AGE_ANYWHERE_RE = re.compile(
     r"(?:sans\s+r[ée]ponse\s+depuis|depuis|pos[ée]e\s+il\s+y\s+a)\s*"
     r"(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
@@ -164,9 +176,15 @@ PART_MARKER_RE = re.compile(
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 # Le premier token d'une entrée qui n'est PAS une question au user : un
 # cross-post taggé `ask-user` masquait l'entrée réelle de sa lane (#5104).
+# Forme GÉNÉRALE (jeton entre crochets, en capitales) et non liste énumérée :
+# `[URGENT][DISK]` et `[DEGRADED-ESCALATION]` passaient la liste et prenaient la
+# place d'une entrée de lane (mesuré sur le `global` du 07/12). Ni un jeton
+# d'identifiant (`[Q18]`, `[Q-GOOGLE]`, `[C-30393]`) ni un marqueur de
+# fragmentation (`[PART 2/2]`, qui appartient à la déclaration de la lane)
+# n'est un en-tête.
 OTHER_HEADER_RE = re.compile(
-    r"^\s*\[\s*(?:REPLY|DONE|INFO|ACK|TASK|WARN|ERROR|ASK|META|PROPOSAL|"
-    r"BLOCKED|CLAIMED|FRICTION|MANDATE|DEGRADED)\s*\]", re.I)
+    r"^\s*\[\s*(?!PART\b)(?!Q[A-Za-z0-9_-]*\d|Q-[A-Za-z]|C-\d+)"
+    r"[A-Z][A-Z0-9 _/-]{1,28}\s*\]")
 CLOS_HEADER_RE = re.compile(
     r"^\[\s*ASK[- ]USER\s*\]\s*\[\s*CLOS(?:E|ED|ES|URES?)?\s*\]", re.I)
 
@@ -239,11 +257,22 @@ def question_kind(entry):
     (`[REPLY]`, `[DONE]`, `[MANDATE]`, `[DEGRADED]`, …) : un cross-post de
     réponse taggé `ask-user` prenait la place de l'entrée réelle de sa lane
     (#5104). Une mention en prose reste une mention.
+
+    Même après un `[ASK-USER]` explicite, un SECOND jeton entre crochets
+    (`[ASK-USER][DEGRADED-ESCALATION]`, `[ASK-USER][URGENT]`) fait de l'entrée
+    une sonnerie/cross-post, pas la déclaration de la lane : la sonnerie
+    d'escalade prenait la place de l'entrée d'une lane (#5104, mesuré).
+    `[ASK-USER][CLOS…]` est déjà traité plus haut, et un jeton d'identifiant
+    (`[Q18]`) reste une question.
     """
     head = declaration_text(entry["body"]).lstrip().lstrip("*").lstrip()
     if CLOS_HEADER_RE.match(head):
         return "closure"
-    if ASK_USER_HEADER_RE.match(head):
+    match = ASK_USER_HEADER_RE.match(head)
+    if match:
+        second = re.match(r"\[\s*([^\]\n]{1,40})\s*\]", head[match.end():].lstrip())
+        if second and not QID_TOKEN_RE.search(second.group(1)):
+            return None
         return "question"
     if ASK_USER_TAG in entry["tags"] and not OTHER_HEADER_RE.match(head):
         return "question"
@@ -256,8 +285,17 @@ def is_user_question(entry):
 
 
 def parse_age_days(paren):
-    """`(26 j, EPIC #x)` -> 26. `(3 days)`, `(15d)` tolérés. Sinon None."""
+    """`(26 j, EPIC #x)` -> 26. `(3 days)`, `(15d)` tolérés. Sinon None.
+
+    Repli (#5104) : l'âge n'est pas toujours en tête de parenthèse —
+    `(posée le 07/12 vers 15:20Z, sans réponse depuis 0 j)` et
+    `(votre Concern du 04/12, sans réponse depuis 3 j)` étaient lus SANS âge.
+    AGE_TAIL_RE écarte les jetons de date (`07/12`, `15:20Z`).
+    """
     match = AGE_RE.match(paren or "")
+    if match:
+        return int(match.group("n"))
+    match = AGE_TAIL_RE.search(paren or "")
     return int(match.group("n")) if match else None
 
 
