@@ -77,6 +77,10 @@ $RepoRoot = Resolve-Path "$ScriptDir\..\.."
 # consomme le budget REST core. Contrat : @{ Ok; Items|Item; Error } — l'échec
 # (Ok = $false) suit le même fail-safe que l'ancien $LASTEXITCODE non-nul.
 . (Join-Path $ScriptDir '..\common\gh-issues.ps1')
+# #5155: issue eligibility verdict from its latest comments — a stateless, I/O-free
+# module, covered by scripts/testing/unit/worker-dispatch-verdict.Tests.ps1 (CI job
+# `unit-pester`).
+. (Join-Path $ScriptDir 'issue-dispatch-verdict.ps1')
 . (Join-Path $ScriptDir '..\common\gh-pull-requests.ps1')
 # #3345 D1: spawn-cwd guard — Claude Code refuses its own isolation worktree when
 # the child cwd's drive letter case mismatches git's toplevel (upstream #91618).
@@ -996,6 +1000,11 @@ function Get-GitHubTask {
             # Vérifier dispatch status : priorité aux issues dispatchées à cette machine
             $IsDispatchedToMe = $false
             $IsDispatchedToOther = $false
+            # #5155 (review of rx#5180): reset the verdict for EVERY issue, before the try.
+            # An exception on issue B used to leave issue A's verdict in place: B went on
+            # through the gates and logged A's line, with A's number — the false journal
+            # line #5155 removes.
+            $commentVerdict = $null
             try {
                 # NOTE: this jq expression MUST NOT contain a double quote. Windows PowerShell 5.1
                 # — the shell the VBS launcher actually runs this script under — strips inner `"`
@@ -1016,55 +1025,36 @@ function Get-GitHubTask {
                 # contrat du module rend déjà {author, body, createdAt} (createdAt
                 # normalisé string ISO — ConvertTo-UtcDateTime le parse tel quel).
                 $dispatchCommentsResult = Get-IssueComments -Repo 'jsboige/roo-extensions' -Number $Issue.number
+                $DispatchComments = @()
                 if ($dispatchCommentsResult.Ok) {
                     $DispatchComments = @($dispatchCommentsResult.Items | Select-Object -Last 10)
-                    foreach ($Dc in $DispatchComments) {
-                        # #1980 (c.145): both [CLAIMED] and [RESULT] are now age-bounded,
-                        # consistent with Test-IssueAlreadyProcessed (6h for [CLAIMED],
-                        # 24h for [RESULT]). The previous [CLAIMED] branch `break`d
-                        # unconditionally, and [CLAIMED] is always posted BEFORE [RESULT]
-                        # in the chronological-ascending comment stream — that break
-                        # short-circuited the [RESULT] age check entirely (the [RESULT]
-                        # branch was never reached). The 6h window matches
-                        # Test-IssueAlreadyProcessed: a CLAIM older than 6h means the
-                        # agent that took it is presumed dead.
-                        # #2958: parse culture-independently. [DateTime]::Parse() on the
-                        # [DateTime] object PS7 hands back from ConvertFrom-Json stringifies
-                        # it as INVARIANT "08/07" (MM/dd), then re-reads it as fr-FR dd/MM
-                        # and lands 30 days in the past, so every bound below (>6h, >24h)
-                        # fired open. See ConvertTo-UtcDateTime.
-                        $DcCreatedAt = ConvertTo-UtcDateTime $Dc.createdAt
-                        $DcAgeHours = $null
-                        if ($DcCreatedAt) { $DcAgeHours = ((Get-Date).ToUniversalTime() - $DcCreatedAt).TotalHours }
-
-                        if ($Dc.body -match "\[RESULT\]") {
-                            if ($null -ne $DcAgeHours -and $DcAgeHours -gt 24) {
-                                Write-Log "  Issue #$($Issue.number) : [RESULT] >24h ($([Math]::Round($DcAgeHours,1))h), éligible à re-dispatch (#1980 bornage)" "INFO"
-                            } else {
-                                $IsDispatchedToOther = $true  # Already completed recently
-                                break
-                            }
-                        }
-                        elseif ($Dc.body -match "\[CLAIMED\]") {
-                            if ($null -ne $DcAgeHours -and $DcAgeHours -gt 6) {
-                                Write-Log "  Issue #$($Issue.number) : [CLAIMED] >6h ($([Math]::Round($DcAgeHours,1))h), claimant présumé mort, éligible (#1980 bornage)" "INFO"
-                                # do not break, do not flag dispatched-to-other — fall through to [DISPATCH] check
-                            } else {
-                                $IsDispatchedToOther = $true  # Active claim within 6h
-                                break
-                            }
-                        }
-                        elseif ($Dc.body -match "\[DISPATCH\]\s*$MachineId") {
-                            $IsDispatchedToMe = $true
-                        }
-                        elseif ($Dc.body -match "\[DISPATCH\]\s*(All|Any)") {
-                            $IsDispatchedToMe = $true  # Available to any
-                        }
-                        elseif ($Dc.body -match "\[DISPATCH\]") {
-                            $IsDispatchedToOther = $true  # Dispatched to another machine
-                        }
-                    }
                 }
+                # #1980 (c.145): both [CLAIMED] and [RESULT] are age-bounded (6h / 24h),
+                # consistent with Test-IssueAlreadyProcessed. The bounds and the loop
+                # semantics now live in issue-dispatch-verdict.ps1 (#5155) — the module
+                # keeps the rationale.
+                # #2958: parse culture-independently. [DateTime]::Parse() on the
+                # [DateTime] object PS7 hands back from ConvertFrom-Json stringifies
+                # it as INVARIANT "08/07" (MM/dd), then re-reads it as fr-FR dd/MM
+                # and lands 30 days in the past, so every bound (>6h, >24h) fired
+                # open. See ConvertTo-UtcDateTime.
+                $verdictComments = @()
+                foreach ($Dc in $DispatchComments) {
+                    $DcCreatedAt = ConvertTo-UtcDateTime $Dc.createdAt
+                    $DcAgeHours = $null
+                    if ($DcCreatedAt) { $DcAgeHours = ((Get-Date).ToUniversalTime() - $DcCreatedAt).TotalHours }
+                    $verdictComments += [pscustomobject]@{ body = $Dc.body; ageHours = $DcAgeHours }
+                }
+                # #5155: the decision lives in a stateless module (issue-dispatch-verdict.ps1,
+                # covered by worker-dispatch-verdict.Tests.ps1). The module never says
+                # "éligible" in a marker: it returns the markers to log and the verdict
+                # line, which the caller writes ONCE, after every gate (see below).
+                $commentVerdict = Get-IssueCommentVerdict -Comments $verdictComments -MachineId $MachineId -IssueNumber $Issue.number
+                foreach ($verdictNote in $commentVerdict.Notes) {
+                    Write-Log "  Issue #$($Issue.number) : $verdictNote" "INFO"
+                }
+                $IsDispatchedToOther = $commentVerdict.DispatchedToOther
+                $IsDispatchedToMe = $commentVerdict.DispatchedToMe
             } catch {
                 Write-Log "  Issue #$($Issue.number) : erreur check dispatch: $_" "WARN"
             }
@@ -1129,6 +1119,20 @@ function Get-GitHubTask {
             } else {
                 Write-Log "  [DRY-RUN] Skip claim issue #$($Issue.number)" "INFO"
             }
+
+            # #5155: the "éligible" verdict is written HERE, once — after every gate and
+            # after the claim is taken. The comment loop used to write it while reading
+            # an old marker, i.e. BEFORE the next comments: a recent [CLAIMED] from
+            # another lane then discarded the issue a few lines later, and the journal
+            # announced a dispatch that never happened.
+            $verdictLine = $commentVerdict.VerdictLine
+            if ([string]::IsNullOrWhiteSpace($verdictLine)) {
+                # Null verdict: the comment check threw (catch above, logged as WARN). The
+                # worker goes on as it did before #5155; the line names THIS issue and says
+                # what is missing — it is not a verdict.
+                $verdictLine = "Issue #$($Issue.number) : prise en charge par le worker SANS verdict de commentaires (check dispatch en erreur, voir le WARN ci-dessus)"
+            }
+            Write-Log "  $verdictLine" "INFO"
 
             # Claimed successfully — return the task
             return @{
