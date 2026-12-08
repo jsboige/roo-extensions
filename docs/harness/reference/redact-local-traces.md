@@ -52,14 +52,14 @@ Règles appliquées aux valeurs retenues :
 
 ## Ce qui est refusé
 
-Un refus n'est pas une erreur : il est compté, motivé, et le reste est traité.
+Un refus est compté, motivé et entraîne un code de sortie non nul ; le reste est traité.
 
 | Refus | Pourquoi |
 | --- | --- |
 | fichier binaire (octet NUL, caractères de contrôle, encodage inconnu ou non réversible) | réécrire à l'aveugle corromprait le fichier |
 | fichier suivi par git (dont sous-module) | un fichier versionné se corrige par une PR, pas par réécriture sur une branche partagée |
 | intérieur de `.git` | réécrire un dépôt est interdit |
-| fichier de clés vivant, où qu'il soit : `.env`, `.env.<profil>`, `.claude.json`, `credentials.json`, `.claude/settings.json`, `.claudish/config.json` | source lue par un service, pas une trace : la caviarder casse le service sans retirer le secret (retirer un secret vivant = rotation, voir la [procédure de retrait](secret-withdrawal-procedure.md)). Les sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`) **sont** traitées. |
+| configuration vivante reconnue : `.env`, `.env.<profil>`, `*.env`, `.claude.json`, `credentials.json`, `.credentials.json`, `.mcp.json`, `mcp_settings.json`, `.netrc`, `kubeconfig`, `secrets.json`, `settings.json`, `appsettings*.json`, fichiers JSON sous `.claude*` (hors `projects/` et `worktrees/` : transcripts et notes restent traités), tout fichier sous `.ssh` et `.docker` et `.claudish/config.json` | source lue par un service, pas une trace : la caviarder casse le service sans retirer le secret (retirer un secret vivant = rotation, voir la [procédure de retrait](secret-withdrawal-procedure.md)). Les sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`) **sont** traitées. |
 | fichier trousseau source | il porte les valeurs à masquer |
 | lien symbolique, jonction (dossier ou fichier) | écrire ciblerait la cible ; couvert par un test qui pose une vraie jonction (Windows) et un vrai lien (POSIX) |
 | lien physique | l'autre nom garderait la valeur |
@@ -95,13 +95,14 @@ Le manifeste est une seconde voie d'écriture : son chemin est vérifié **avant
 
 | Code | Sens |
 | --- | --- |
-| 0 | dry-run ou `-Apply` terminé ; les refus sont rapportés, pas fatals |
+| 0 | dry-run ou `-Apply` terminé sans refus |
 | 1 | configuration : aucune valeur à masquer, trousseau illisible, nom demandé absent, cible inexistante, valeur dans un masque, manifeste mal ciblé. **Rien n'est écrit.** |
 | 2 | erreur d'E/S sur au moins un fichier (les autres sont traités) |
 | 3 | `-Apply` : au moins une occurrence reste après réécriture — le geste n'est pas fini |
 | 4 | instrument : exception inattendue, ou manifeste non écrit — le geste est fait mais sa preuve manque |
+| 5 | au moins une cible refusée |
 
-Un code 3 l'emporte sur un 2.
+Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurrente détectée avant remplacement entraîne une erreur d'E/S (2) ; une écriture entre ce contrôle et le remplacement reste possible.
 
 ## Limites connues (à ne pas découvrir sur un incident)
 

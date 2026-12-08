@@ -31,13 +31,14 @@ Usage :
 Detail : docs/harness/reference/redact-local-traces.md
 
 Exit codes :
-    0 = OK — dry-run ou -Apply termine ; les refus sont rapportes, pas fatals
+    0 = OK — dry-run ou -Apply termine sans refus
     1 = configuration — aucune valeur a masquer, trousseau illisible, nom demande
         absent, cible inexistante, valeur contenue dans un masque, manifeste
         dont le chemin ecraserait un fichier de cles
     2 = erreur d'E/S sur au moins un fichier (les autres sont traites)
     3 = -Apply : au moins une occurrence reste apres reecriture
     4 = instrument — exception inattendue, ou manifeste non ecrit
+    5 = au moins une cible refusee
 """
 
 import argparse
@@ -76,6 +77,7 @@ EXIT_CONFIG = 1
 EXIT_IO = 2
 EXIT_REMAINING = 3
 EXIT_INSTRUMENT = 4
+EXIT_REFUSED = 5
 
 # Les fichiers de cles vivants du garde #5047 (meme reconnaissance : nom exact,
 # insensible a la casse, deux d'entre eux ancres a leur dossier parent). Ce sont
@@ -140,6 +142,10 @@ def parse_env_file(text):
         value = value.strip()
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
             value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
         if not NAME_RE.match(name):
             skipped += 1
             continue
@@ -328,6 +334,23 @@ def is_live_key_file(path):
     `<...>/.claude/settings.json`, `<...>/.claudish/config.json` — sauf sauvegarde
     (`.env.bak-*`, `.env~`) : aucun service ne la lit."""
     name = path.name.lower()
+    if not BACKUP_MARKER.search(name):
+        if (name in {".mcp.json", "mcp_settings.json", ".credentials.json", ".netrc",
+                     "kubeconfig", "secrets.json", "settings.json"}
+                or name.endswith(".env")
+                or re.fullmatch(r"appsettings(?:\..+)?\.json", name)):
+            return True
+        parents = [part.lower() for part in path.parts[:-1]]
+        if any(part in {".ssh", ".docker"} for part in parents):
+            return True
+        # Configs under ~/.claude* are JSON (settings*.json, .credentials.json,
+        # MCP configs). Session transcripts (*.jsonl), logs and memory notes, and
+        # anything under projects/ or worktrees/, are the traces this organ cleans.
+        if name.endswith(".json") and any(
+                part.startswith(".claude")
+                and not {"projects", "worktrees"} & set(parents[i + 1:])
+                for i, part in enumerate(parents)):
+            return True
     if name in LIVE_KEY_FILE_NAMES:
         return True
     if name.startswith(LIVE_KEY_FILE_PREFIX) and not BACKUP_MARKER.search(name):
@@ -428,6 +451,12 @@ def git_toplevel(directory):
     except subprocess.TimeoutExpired:
         raise GitUnavailable()
     if proc.returncode != 0:
+        # Outside any repository only when no `.git` exists up the tree. The
+        # decision never reads git's stderr: its wording is localised (a French
+        # git says « n'est un dépôt git »), so a text match would fail closed on
+        # every untracked path of a non-English seat.
+        if any(os.path.lexists(p / ".git") for p in (Path(directory), *Path(directory).parents)):
+            raise GitUnavailable()
         return None
     return Path(os.fsdecode(proc.stdout).strip())
 
@@ -622,7 +651,8 @@ def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_p
         return entry
 
     try:
-        write_bytes_atomically(path, encode(new_text), stat.S_IMODE(st.st_mode))
+        write_bytes_atomically(path, encode(new_text), stat.S_IMODE(st.st_mode),
+                               expected=(st.st_size, st.st_mtime_ns, sha256_hex(raw)))
         after = path.read_bytes()
     except OSError as exc:
         entry["status"], entry["reason"] = "error", type(exc).__name__
@@ -640,7 +670,7 @@ def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_p
     return entry
 
 
-def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-"):
+def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-", expected=None):
     """Fichier temporaire dans le meme dossier + fsync + os.replace ; le
     temporaire est retire sur echec. Il ne contient que le texte caviarde : un
     processus tue en plein geste ne laisse pas la valeur. Le mode d'origine est
@@ -652,6 +682,10 @@ def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-"):
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        if expected is not None:
+            current = path.stat()
+            if (current.st_size, current.st_mtime_ns, sha256_hex(path.read_bytes())) != expected:
+                raise OSError("fichier modifie pendant le caviardage")
         os.replace(tmp_name, str(path))
     except BaseException:
         try:
@@ -753,6 +787,8 @@ def exit_code(entries):
         return EXIT_REMAINING
     if any(e["status"] == "error" for e in entries):
         return EXIT_IO
+    if any(e["status"] == "refused" for e in entries):
+        return EXIT_REFUSED
     return EXIT_OK
 
 

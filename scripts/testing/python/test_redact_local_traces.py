@@ -201,12 +201,84 @@ class OrganTestCase(unittest.TestCase):
 
     # -- le critere de fermeture de l'issue ----------------------------------------
 
+    def test_refused_file_and_directory_exit_nonzero(self):
+        for kind in ("file", "dir"):
+            with self.subTest(kind=kind):
+                entry = rlt.new_entry(self.corpus, kind)
+                entry["status"] = "refused"
+                self.assertNotEqual(rlt.exit_code([entry]), 0)
+
+    def test_concurrent_append_is_not_lost(self):
+        from unittest.mock import patch
+        target = self.write(self.corpus / "trace.log", ALPHA)
+        original_fsync = os.fsync
+        def append_after_fsync(fd):
+            original_fsync(fd)
+            with target.open("a") as stream:
+                stream.write(" concurrent append")
+        with patch.object(rlt.os, "fsync", side_effect=append_after_fsync):
+            entry = rlt.process_file(target, "file", None, [("KEY", ALPHA)],
+                                     rlt.Tracker(), 100000, True, [])
+        self.assertIn(entry["status"], ("refused", "error"))
+        self.assertTrue(target.read_text().endswith(" concurrent append"))
+
+    def test_git_toplevel_failure_refuses(self):
+        from unittest.mock import patch
+        (self.corpus / ".git").mkdir()
+        result = subprocess.CompletedProcess([], 128, b"", b"fatal: unsafe repository")
+        with patch.object(rlt.subprocess, "run", return_value=result):
+            with self.assertRaises(rlt.GitUnavailable):
+                rlt.git_toplevel(self.corpus)
+
+    def test_git_toplevel_outside_repo_does_not_depend_on_git_language(self):
+        # A French git answers « ni ceci ni aucun de ses répertoires parents n'est
+        # un dépôt git » : outside any repository, the answer is None whatever the
+        # wording, and the paths stay processable.
+        from unittest.mock import patch
+        result = subprocess.CompletedProcess(
+            [], 128, b"", "fatal: ni ceci ni aucun de ses répertoires parents n'est un dépôt git".encode())
+        with patch.object(rlt.subprocess, "run", return_value=result), \
+                patch.object(rlt.os.path, "lexists", return_value=False):
+            self.assertIsNone(rlt.git_toplevel(self.corpus))
+
+    def test_claude_transcripts_and_notes_stay_processable(self):
+        # The live-config guard covers JSON configs under ~/.claude*, never the
+        # session transcripts and notes this organ exists to clean.
+        live = self.write(self.corpus / ".claude" / "settings.local.json", ALPHA)
+        traces = [self.write(self.corpus / ".claude" / "projects" / "h" / "s.jsonl",
+                             json.dumps({"text": ALPHA}) + "\n"),
+                  self.write(self.corpus / ".claude" / "projects" / "h" / "memory" / "n.md", ALPHA)]
+        code, out, err, manifest = self.apply(self.corpus)
+        self.assertEqual(self.entry(manifest, live)["status"], "refused")
+        self.assertEqual(live.read_text(), ALPHA)
+        for trace in traces:
+            with self.subTest(trace=trace.name):
+                self.assertEqual(self.entry(manifest, trace)["status"], "redacted")
+                self.assertNotIn(ALPHA, trace.read_text())
+
+    def test_review_live_configs_are_not_rewritten(self):
+        names = [".mcp.json", "mcp_settings.json", "prod.env", ".credentials.json",
+                 ".netrc", "kubeconfig", "secrets.json", ".docker/config.json",
+                 ".ssh/id_ed25519", "appsettings.Production.json", ".claude/other.json"]
+        for name in names:
+            with self.subTest(name=name):
+                target = self.write(self.corpus / name, ALPHA)
+                code, out, err, manifest = self.apply(target)
+                self.assertEqual(self.entry(manifest, target)["status"], "refused")
+                self.assertEqual(target.read_text(), ALPHA)
+
+    def test_keyring_inline_comment_does_not_hide_secret(self):
+        self.write(self.keyring, f"DEMO_KEY_ALPHA={ALPHA} # comment\n")
+        target = self.write(self.corpus / "trace.log", ALPHA)
+        code, out, err = self.run_organ("--secrets-file", self.keyring, target)
+        self.assertIn("[DRY-RUN]", out)
+
     def test_dry_run_is_the_default_and_writes_nothing(self):
         self.make_corpus()
         before = snapshot(self.corpus)
         code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus)
 
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((code, err), (5, ""))
         self.assertEqual(snapshot(self.corpus), before)
         self.assertEqual({p.name for p in self.tmp.iterdir()}, {"corpus", "keys.env"})
         self.assertIn("DRY-RUN (aucune ecriture)", out)
@@ -220,10 +292,10 @@ class OrganTestCase(unittest.TestCase):
         self.make_corpus()
         code, out, err, manifest = self.apply(self.corpus)
 
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((code, err), (5, ""))
         self.assert_no_value(out)
         self.assert_coherent(manifest, "apply")
-        self.assertEqual(manifest["exit_code"], 0)
+        self.assertEqual(manifest["exit_code"], 5)
         self.assertEqual(manifest["secret_names"],
                          ["DEMO_KEY_ALPHA", "DEMO_PASSWORD_CHARLIE", "DEMO_TOKEN_BRAVO"])
         for rel in ("a.log", "clean.txt", "sub/b.txt"):
@@ -241,7 +313,7 @@ class OrganTestCase(unittest.TestCase):
 
         # le menage est fini : un nouveau passage ne trouve plus rien
         code, out, _ = self.run_organ("--secrets-file", self.keyring, self.corpus)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assertIn("0 a caviarder (0 occurrence(s))", out)
 
     def test_apply_is_idempotent(self):
@@ -249,7 +321,7 @@ class OrganTestCase(unittest.TestCase):
         _, _, _, first = self.apply(self.corpus)
         code, _, _, second = self.apply(self.corpus)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assertEqual(second["totals"]["files_redacted"], 0)
         self.assertEqual(second["totals"]["occurrences_replaced"], 0)
         for entry in first["files"]:
@@ -274,7 +346,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(repo)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
         tracked = self.entry(manifest, repo / "tracked.txt")
         self.assertEqual(tracked["status"], "refused")
@@ -287,7 +359,7 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(self.entry(manifest, repo / "sub" / "notes.txt")["status"], "redacted")
 
         code, out, _ = self.run_organ("--secrets-file", self.keyring, repo / ".git" / "config")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assertIn("interieur de .git", out)
 
     def test_tracked_verdicts_ignore_an_ambient_git_dir(self):
@@ -304,7 +376,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(repo, env={"GIT_DIR": str(decoy / ".git")})
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assertEqual(self.entry(manifest, repo / "tracked.txt")["status"], "refused")
         self.assertEqual(self.entry(manifest, repo / "free.txt")["status"], "redacted")
 
@@ -317,7 +389,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, out, _ = self.run_organ("--secrets-file", self.keyring, repo)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assertIn("sous-module", out)
         self.assertTrue(contains((repo / "vendored" / "x.txt").read_bytes(), VALUES))
 
@@ -334,7 +406,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(outer)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
         self.assertEqual(self.entry(manifest, inner / "tracked.txt")["status"], "refused")
         self.assertEqual(self.entry(manifest, inner / "free.txt")["status"], "redacted")
@@ -350,7 +422,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
         for rel in live:
             entry = self.entry(manifest, self.corpus / rel)
@@ -367,7 +439,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus, keyring=source)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         source_entry = self.entry(manifest, source)
         self.assertEqual(source_entry["status"], "refused")
         self.assertIn("trousseau source", source_entry["reason"])
@@ -380,7 +452,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         for name in ("first.log", "second.log"):
             entry = self.entry(manifest, self.corpus / name)
             self.assertEqual(entry["status"], "refused")
@@ -392,7 +464,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus, more=["--max-size-mb", "0.00001"])
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         entry = self.entry(manifest, big)
         self.assertEqual(entry["status"], "refused")
         self.assertIn("trop gros", entry["reason"])
@@ -405,7 +477,7 @@ class OrganTestCase(unittest.TestCase):
                                       "--manifest", self.manifest_path,
                                       env_extra={"PATH": ""})
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assertEqual(out.count("git indisponible"), 4)
         self.assertEqual(snapshot(self.corpus), before)
 
@@ -447,7 +519,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
         link_entry = self.entry(manifest, link)
         self.assertEqual((link_entry["kind"], link_entry["status"]), ("dir", "refused"))
@@ -464,7 +536,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
         self.assertEqual(self.entry(manifest, self.corpus / "linkdir")["status"], "refused")
         self.assertEqual(self.entry(manifest, self.corpus / "linkfile")["status"], "refused")
@@ -491,7 +563,7 @@ class OrganTestCase(unittest.TestCase):
 
         code, _, _, manifest = self.apply(self.corpus)
 
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
         codecs = {"utf8.txt": "utf-8", "utf8bom.txt": "utf-8", "utf16le.txt": "utf-16-le",
                   "utf16be.txt": "utf-16-be", "cp1252.txt": "cp1252", "latin1.txt": "latin-1"}
@@ -676,13 +748,13 @@ class OrganTestCase(unittest.TestCase):
     def test_manifest_in_dry_run_only_when_asked(self):
         self.make_corpus()
         code, _, err = self.run_organ("--secrets-file", self.keyring, self.corpus)
-        self.assertEqual((code, err), (0, ""))
+        self.assertEqual((code, err), (5, ""))
         self.assertEqual({p.name for p in self.tmp.iterdir()}, {"corpus", "keys.env"})
 
         asked = self.tmp / "dry.json"
         code, _, _ = self.run_organ("--secrets-file", self.keyring, self.corpus,
                                     "--manifest", asked)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 5)
         dry = json.loads(asked.read_text(encoding="utf-8"))
         self.assert_coherent(dry, "dry-run")
         self.assertEqual(dry["totals"]["files_would_redact"], 2)
@@ -732,7 +804,7 @@ class OrganTestCase(unittest.TestCase):
                 ".claude/settings.json", ".claudish/config.json"]
         for rel in live:
             self.assertTrue(rlt.is_live_key_file(tmp / rel), rel)
-        for rel in [".env.bak-20261019", ".env~", "settings.json", "other/settings.json",
+        for rel in [".env.bak-20261019", ".env~",
                     "config.json", ".claude/settings.json.bak-x", "env.md"]:
             self.assertFalse(rlt.is_live_key_file(tmp / rel), rel)
 
