@@ -53,7 +53,7 @@ La chaîne compte cinq étapes.
 
 - **Lecture de la file.** `Read-Queue` lit `QueuePath`. Absente : log `queue absente` (niveau `WARN`). Illisible : log `queue illisible` (niveau `ERROR`).
 - **Publication.** `Write-Queue` écrit un fichier temporaire `.queue-*.tmp` puis appelle `[IO.File]::Replace`.
-- **Refus de publier.** Si la file a changé depuis la lecture, il lève `QUEUE_CHANGED` (`Write-Queue`).
+- **Refus de publier.** Si la file a changé depuis la lecture, il lève `QUEUE_CHANGED` au lieu d'écraser l'autre écrivain (`Write-Queue`). Le refus rétrécit la course sans la fermer : la fenêtre entre la comparaison et le `Replace` reste ouverte, « closing it needs a lock, not taken here » (`Write-Queue`).
 - **Cooldown.** L'état est `outputs\vibe\feeder-cooldown.json` (`Read-CooldownState`, `Write-CooldownState`).
 - **Cooldown défaillant.** Un état absent ou cassé ne bloque pas le dispatch : « Fail-open » (`Read-CooldownState`).
 - **Cooldown armé.** Quand `dispatches` atteint `CooldownAfterN`, `cooldownUntil` vaut maintenant plus `CooldownHours`.
@@ -111,10 +111,10 @@ La chaîne compte cinq étapes.
 ## La file de travail
 
 - C'est un objet JSON avec `_comment` et `grains`, pas un tableau (`vibe-feeder.ps1`, `Write-Queue`, `$outObj`).
-- Emplacement par défaut : `outputs\vibe\feeder-queue.json` (`vibe-feeder.ps1`, `QueuePath` ; `refresh-vibe-queue.py.excerpt`, `DEFAULT_QUEUE`).
+- Emplacement par défaut : `outputs\vibe\feeder-queue.json` (`vibe-feeder.ps1`, `QueuePath` ; `refresh-vibe-queue.py`, `DEFAULT_QUEUE`).
 - Le feeder lit pour chaque grain : `id`, `worktree`, `branch`, `baseSha`, `payload`, et `wtHead` s'il existe.
 - Le bloc `targetPath` du `payload` fournit les cibles (`Get-GrainTargetPaths`, `Get-GrainFingerprint`).
-- Constantes de l'extrait (`refresh-vibe-queue.py.excerpt`) :
+- Constantes de l'organe (`refresh-vibe-queue.py`) :
   - `FLOOR = 10` : « confirmed findings per grain » ;
   - `MAX_FILES = 15` : « files per PR », plafond anti-composite.
 - Quand la file est vide ou intégralement SKIP, le feeder appelle l'organe `refresh-vibe-queue.py --queue` (`Invoke-QueueRefresh`), un appel au plus par tick.
@@ -126,4 +126,4 @@ La chaîne compte cinq étapes.
 - Un `worktree` vide laisserait git dériver le chemin : « refus avant tout git » (`vibe-feeder.ps1`, `Prepare-Worktree`).
 - Libre illisible : « garde aveugle = tick arrete » (`vibe-feeder.ps1`, `MinFreeGiB`, `Test-DiskRoom`, `exit 1`).
 - Un état de queue illisible du worker est refusé : « tirage REFUSE (fail-closed) » (`start-vibe-worker.ps1`, `Get-QueueState`).
-- Une file réécrite par un autre écrivain bloque la publication : `QUEUE_CHANGED` (`vibe-feeder.ps1`, `Write-Queue`).
+- Une file réécrite par un autre écrivain avant la comparaison est refusée (`QUEUE_CHANGED`) ; entre la comparaison et le `Replace`, rien ne l'empêche : « closing it needs a lock, not taken here » (`vibe-feeder.ps1`, `Write-Queue`).
