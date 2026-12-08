@@ -29,8 +29,10 @@
     - `-WhatIf`          = PowerShell built-in DryRun (same effect as no flag, more verbose).
 
 .PARAMETER OlderThanHours
-    Age threshold in hours for a proc to be considered a zombie candidate. Default 12.
-    Procs started more recently than this are NEVER killed (defense in depth).
+    Cluster mode only: age threshold in hours for a proc to be considered a zombie candidate.
+    Default 12. Procs started more recently than this are NEVER killed (defense in depth).
+    ParentChain and Stdio use `-MinAgeHours`; passing this flag with those modes is refused
+    loudly (exit 2) rather than accepted and ignored (#5153).
 
 .PARAMETER Execute
     Actually kill zombie candidates. Without this flag, the script is read-only.
@@ -56,8 +58,10 @@
     Default: 'Code.exe'. Set to 'Code - Insiders.exe' for Insiders builds.
 
 .PARAMETER MinAgeHours
-    ParentChain mode only: minimum process age (hours) to consider killing. Default 12.
-    Matches the WMI orphan heuristic from cleanup-mcp-orphans.ps1.
+    ParentChain and Stdio modes: minimum process age (hours) to consider killing. Default 12.
+    Matches the WMI orphan heuristic from cleanup-mcp-orphans.ps1. Stdio honours it too since
+    #5153 — before that, `-Mode Stdio -MinAgeHours 18` silently killed procs older than 12 h,
+    the exact command line the installer writes (#5153).
 
 .EXAMPLE
     .\cleanup-mcp-zombies.ps1
@@ -137,6 +141,10 @@ param(
     # ParentChain mode only: minimum process age (hours) to consider killing.
     [int]$MinAgeHours = 12
 )
+
+# #5153: the mode dispatch must know which thresholds the CALLER supplied (not the defaults),
+# so it can refuse loudly a parameter that does not act in the mode chosen.
+$scriptBoundParameters = $PSBoundParameters
 
 $ErrorActionPreference = "Stop"
 
@@ -536,10 +544,11 @@ function Invoke-ParentChainMode {
 function Invoke-StdioMode {
     # Absorbed from scripts/maintenance/cleanup-mcp-stdio-zombies.ps1 (#2675)
     # Strategy: find node.exe/cmd.exe whose CommandLine matches npx OR mcp-, walk parent chain
-    # to check for live $CodeProcessName ancestor. Kill if no ancestor AND older than $OlderThanHours.
+    # to check for live $CodeProcessName ancestor. Kill if no ancestor AND older than $MinAgeHours.
+    # #5153: the threshold is -MinAgeHours (the flag the installer passes), not -OlderThanHours.
 
     Write-Host "`n=== [Mode: Stdio] stdio MCP cleanup (#2675, absorbed) ===" -ForegroundColor Cyan
-    Write-Host "OlderThan: $OlderThanHours h | VS Code proc: $CodeProcessName | Execute: $Execute`n" -ForegroundColor Gray
+    Write-Host "MinAge: $MinAgeHours h | VS Code proc: $CodeProcessName | Execute: $Execute`n" -ForegroundColor Gray
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $allProcs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
@@ -555,7 +564,7 @@ function Invoke-StdioMode {
     # Code.exe in its chain, and its live MCP servers must not be killed (#5107).
     $hostAncestorNames = @($CodeProcessName, 'claude.exe')
 
-    $cutoffTime3 = (Get-Date).AddHours(-$OlderThanHours)
+    $cutoffTime3 = (Get-Date).AddHours(-$MinAgeHours)
     $candidates = @()
     foreach ($p in $allProcs) {
         if ($p.Name -ne 'node.exe' -and $p.Name -ne 'cmd.exe') { continue }
@@ -601,6 +610,15 @@ function Invoke-StdioMode {
 }
 
 # --- Mode dispatch (only reached if -Mode != Cluster, since Cluster exits above) ----
+
+# #5153: -OlderThanHours is read ONLY by the Cluster flow. Accepting it under ParentChain or
+# Stdio and applying a different threshold is how `-Mode Stdio -MinAgeHours 18` came to kill
+# processes older than 12 h without a word. Refuse the combination instead.
+if ($scriptBoundParameters.ContainsKey('OlderThanHours')) {
+    Write-Host "[REFUSE] -OlderThanHours acts only in Cluster mode; -Mode $Mode uses -MinAgeHours (exit 2)." -ForegroundColor Red
+    exit 2
+}
+
 switch ($Mode) {
     'ParentChain' { Invoke-ParentChainMode }
     'Stdio'       { Invoke-StdioMode }
