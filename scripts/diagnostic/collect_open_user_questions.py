@@ -189,8 +189,17 @@ FIELD_LABEL_RE = re.compile(
 # disparaissait de la vue transversale, la direction coûteuse (ai-01, revue de
 # rx#5188, 07/12). La tête est celle du texte déjà débarrassé de son id par
 # QID_HEAD_RE et de ses astérisques par _finish_question.
+# Une copule peut séparer l'id de la marque (#5199, mesuré sur le global :
+# « Q34 est close », 10 occurrences) : lue ouverte, la question citée close
+# sur-comptait la lane. La copule reste COLLÉE à la marque, en tête : ni une
+# négation (« n'est pas close »), ni « reste ouverte », ni « Le service est
+# fermé : faut-il le rouvrir ? » ne ferment une question. `semble` n'en fait
+# pas partie — une clôture supposée n'est pas une clôture ; la question reste
+# visible parmi les ouvertes.
+COPULA_BEFORE_MARK = r"(?:(?:a été|est|reste)\s+)?"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    + COPULA_BEFORE_MARK +
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
