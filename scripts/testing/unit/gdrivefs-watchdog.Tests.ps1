@@ -173,6 +173,16 @@ Describe 'gdrivefs-watchdog.ps1 wiring (#4508)' {
         $script:mainText | Should -Match '-EventId 1002'
     }
 
+    It 'the survivor alert leaves BEFORE the event-log write (#5191)' {
+        # Measured on po-2026 (07/12): Write-EventLog blocked 10 min 47 s between
+        # the file-log line and event 2001, and the alert call followed the event.
+        # Emitting the alert first bounds that delay to the local sinks.
+        $alertIdx = $script:mainText.IndexOf('$gh = Send-GitHubAlert')
+        $eventIdx = $script:mainText.IndexOf('Write-WatchdogEvent -EventId 2001')
+        $alertIdx | Should -BeGreaterThan 0
+        $eventIdx | Should -BeGreaterThan $alertIdx
+    }
+
     It 'pins the new defaults: ConfirmKillProbeSeconds 30, SkipWriteVerify switch' {
         $script:mainText | Should -Match '\[int\]\$ConfirmKillProbeSeconds = 30'
         $script:mainText | Should -Match '\[switch\]\$SkipWriteVerify'
