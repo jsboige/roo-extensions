@@ -55,7 +55,7 @@ C'est le serveur MCP central du harnais, écrit en TypeScript, vivant dans le so
 | `roosync_mcp_management` | Gestion des serveurs MCP eux-mêmes : lire/écrire la configuration, reconstruire, forcer un rechargement. |
 | `roosync_diagnose` | Diagnostics RooSync : environnement, débogage, réinitialisation, tests, santé du cache, machine à états du cycle de vie, analyse de feuille de route. |
 | `read_vscode_logs` | Lit les journaux de l'hôte d'extension VS Code — utile quand un MCP ne se charge pas et qu'aucune autre trace n'existe. |
-| `claudish_traffic` | Lit les traces du proxy claudish (`docker logs --timestamps`) : histogramme de trafic rendu jusqu'à l'heure courante, découpage cron/interactif par machine, ligne déclarative `GAP: traffic STOPPED at <ts>`. Zéro requête sur conteneur joignable = sidecar nominal silencieux, pas une panne (#3391). |
+| `claudish_traffic` | Lit les traces du proxy claudish (`docker logs --timestamps`) : histogramme de trafic rendu jusqu'à l'heure courante, découpage cron/interactif par machine, ligne déclarative `GAP: traffic STOPPED at <ts>`. Zéro requête sur conteneur joignable = sidecar nominal silencieux, pas une panne (#3391) — sauf en mode relais (#4769) : le sidecar n'y écrit aucune ligne `[Request]` et l'outil rend un verdict `RELAY:` ; le repli d'une seule requête (`→ this request served LOCALLY`) n'est pas une bascule de mode (#5201). |
 
 ### 2.4 Campagnes de flotte (2 outils)
 
