@@ -154,9 +154,10 @@ HEADING_PREFIX = r"(?:[-*]\s+|#{1,6}\s+)?"
 # citation entre guillemets : `(0 j ; répondue « Ok pour a) » le 06/12)`
 # (#5224). Lu avec `[^)]*`, il s'arrêtait au `)` de la citation et la queue
 # de la parenthèse passait dans le sujet. Un `«` que sa ligne ne ferme pas
-# reste un caractère ordinaire : hors citation fermée, rien ne change (mesuré
-# le 08/12 sur 20 436 lignes à parenthèse : une seule capture change, celle
-# de la ligne citée).
+# reste un caractère ordinaire : seule une citation fermée portant un `)`
+# change la capture (store + journal, 08/12 : 20 436 lignes de déclaration à
+# parenthèse, 54 captures contenant un `«`, aucune non fermée ; une seule
+# ligne voit sa capture changer — celle de l'issue).
 PAREN_CONTENT = r"(?:[^)«\n]|«[^»\n]*»|«(?![^»\n]*»))*"
 QID_HEAD_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{0,2}(?P<qid>" + QID_PAT + r")\*{0,2}"

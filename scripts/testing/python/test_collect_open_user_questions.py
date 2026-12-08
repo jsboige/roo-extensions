@@ -942,6 +942,65 @@ class WrittenFormatsAndClosures(unittest.TestCase):
                          [("Q24", 12), ("Q37", 4), ("Q46", None), ("Q47", None),
                           ("Q48", 3), ("Q49", 3), ("Q-po2023-34", 3)])
 
+    def test_an_answered_closure_reads_the_bare_head_and_any_case(self):
+        # #5224, les deux bords de la garde que les cinq lignes du journal
+        # n'exercent pas : la marque compte aussi en tête NUE (pas d'âge
+        # devant), et la casse est libre, comme `PAREN_CLOSED_EDGE_RE`. Le
+        # séparateur `,` est reçu comme le `;` des lignes réelles.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q50** (répondue « OK Go ») — posée sans âge.
+- **Q51** (0 j ; Répondue « OK Go ») — casse libre.
+- **Q52** (6 j, répondue « OK » le 06/12) — séparateur virgule.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
+            [("Q50", "closed", None), ("Q51", "closed", 0), ("Q52", "closed", 6)])
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_an_answered_closure_ignores_a_detached_or_partial_mark(self):
+        # #5224 : « répondue » ne ferme que collée à sa citation. « approuvée »
+        # est un GO donné pour un geste qui reste à faire — po-2023 a reposé
+        # Q-po2023-34 ouverte ; une réponse partielle laisse la question
+        # posée ; une date entre la marque et la citation n'est pas lue (sens
+        # sûr : la question reste visible). Formes de sonde, aucune réelle
+        # sur 60 j de journal et d'archives.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q53** (0 j ; approuvée « Ok pour a) ») — le geste reste à faire.
+- **Q54** (6 j ; répondue partiellement « OK pour a) ») — b) reste posé.
+- **Q55** (3 j ; répondue à 50 % « OK ») — la moitié reste posée.
+- **Q56** (6 j ; répondue le 06/12 « OK ») — date interposée.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q53": "open", "Q54": "open", "Q55": "open",
+                          "Q56": "open"})
+        self.assertEqual(lane["question_count_open"], 4)
+
+    def test_an_unclosed_guillemet_stays_an_ordinary_character(self):
+        # #5224 : `PAREN_CONTENT` ne change une capture que pour une citation
+        # FERMÉE portant un `)`. Un `«` que sa ligne ne ferme pas reste
+        # ordinaire — la parenthèse s'arrête à son PREMIER `)`, pas au
+        # dernier — et une citation fermée sans marque de clôture sort
+        # entière du sujet au lieu d'y laisser sa queue.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q57** (6 j ; « non fermé) — suite (x) — sujet intact.
+- **Q58** (3 j ; « choix a) oui ») — sujet sans fuite.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"], q["excerpt"])
+             for q in lane["questions"]],
+            [("Q57", "open", 6, "suite (x) — sujet intact."),
+             ("Q58", "open", 3, "sujet sans fuite.")])
+        self.assertEqual(lane["question_count_open"], 2)
+
     def test_a_closure_word_in_an_unattached_parenthesis_does_not_close(self):
         # Apport po-2024 (c.527, 08/12) : la marque n'est lue qu'au bord d'une
         # parenthèse CAPTURÉE (attachée à l'id, au titre en gras, au titre de
