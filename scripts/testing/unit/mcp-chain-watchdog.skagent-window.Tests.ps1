@@ -823,6 +823,10 @@ Describe 'mcp-chain-watchdog sk-agent failure window (#4897 a+c)' {
             $stubbed = $script:hcContent
             $stubbed = $stubbed -replace "Get-ScheduledTask -TaskName 'MCP-Proxy-RSM' -ErrorAction SilentlyContinue", '$null'
             $stubbed = $stubbed -replace 'Test = \{ Test-LocalWrapper \}', 'Test = { @{ Ok = $true; Detail = ''stub: wrapper ok'' } }'
+            # #5154: the report gained a second local layer. It spawns the wrapper, which does
+            # not exist beside this copy -- stubbed like the others, or this fixture's report
+            # would be RED for a reason the window has nothing to do with.
+            $stubbed = $stubbed -replace 'Test = \{ Test-LocalWrapperToolCall -TimeoutSec \$ToolCallTimeoutSec \}', 'Test = { @{ Ok = $true; Detail = ''stub: tool call ok'' } }'
             $stubbed = $stubbed -replace 'Test = \{ Test-E2E -Path \$BotEnvFile \}', 'Test = { @{ Ok = $true; Detail = ''stub: e2e ok'' } }'
             if ($stubbed -eq $script:hcContent) { throw 'healthcheck stubbing replaced nothing -- the probe layer table changed' }
             $publishMatch = [regex]::Match($stubbed, '(?ms)^function Publish-HealthNote \{.*?^\}')
