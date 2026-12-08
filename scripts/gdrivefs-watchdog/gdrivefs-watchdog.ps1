@@ -831,14 +831,31 @@ if (-not $binary -or -not (Test-Path $binary)) {
                         Save-WatchdogState -State $state
                         $escMsg = "GDriveFS watchdog ESCALATION: $($state.consecutive_relaunch_failures) consecutive relaunch failures. Cooldown engaged until $((Get-Date).AddHours($CooldownHours)). Manual intervention required."
                         Write-Log 'ERROR' $escMsg
-                        Write-WatchdogEvent -EventId 2001 -EntryType Error -Message $escMsg
                         $script:alerts += "escalation: cooldown-until $($state.cooldown_until)"
-                        if (-not (Set-WatchdogFastPollTask -Enabled $true -TaskName $FastPollTaskName)) {
-                            Write-Log 'WARN' "Fast-poll window recorded in state (until $($state.fast_poll_until)) but companion task '$FastPollTaskName' not armed — regular cadence only."
-                        }
                         # #3678: survivor-channel alert — goes out via GitHub API,
                         # deliberately NOT via the GDrive-based coordination
                         # channels that this outage just killed.
+                        #
+                        # #5191, ordering of the three sinks below. Measured on
+                        # po-2026 (07/12): Write-EventLog blocked 10 min 47 s between
+                        # the file-log line and event 2001, while the alert call
+                        # itself followed the event by 5.5 s — the local sink was
+                        # gating the survivor channel.
+                        #   What is guaranteed: the fast-poll arming (schtasks, no
+                        #   network) and the survivor alert both precede event 2001,
+                        #   so a slow event log cannot delay either.
+                        #   What is NOT guaranteed: Send-GitHubAlert shells out to
+                        #   `gh issue create` synchronously (l.334, no timeout), so a
+                        #   hung gh still delays event 2001 without bound. That is the
+                        #   acceptable residual: the local record is late, while the
+                        #   channel that survives the outage and the arming that
+                        #   shortens recovery are already out.
+                        # Send-GitHubAlert never throws (it returns SkipReason), so
+                        # these lines run on every path — the reorder suppresses
+                        # nothing.
+                        if (-not (Set-WatchdogFastPollTask -Enabled $true -TaskName $FastPollTaskName)) {
+                            Write-Log 'WARN' "Fast-poll window recorded in state (until $($state.fast_poll_until)) but companion task '$FastPollTaskName' not armed — regular cadence only."
+                        }
                         $gh = Send-GitHubAlert -Reason 'cooldown-escalation' -Detail "consecutive_failures=$($state.consecutive_relaunch_failures); cooldown_until=$($state.cooldown_until); fast_poll_until=$($state.fast_poll_until)" -Repo $AlertGitHubRepo -MinIntervalHours $AlertMinIntervalHours -LastAlertAt $state.last_github_alert_at -Now (Get-Date)
                         if ($gh.Sent) {
                             Write-Log 'ALERT' "Survivor-channel alert sent ($($gh.IssueUrl))"
@@ -847,6 +864,7 @@ if (-not $binary -or -not (Test-Path $binary)) {
                         } elseif ($gh.SkipReason -notlike 'alert-cooldown*') {
                             Write-Log 'WARN' "Survivor-channel alert NOT sent: $($gh.SkipReason)"
                         }
+                        Write-WatchdogEvent -EventId 2001 -EntryType Error -Message $escMsg
                     } else {
                         Save-WatchdogState -State $state
                     }
