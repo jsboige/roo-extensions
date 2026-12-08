@@ -51,19 +51,25 @@ ligne (une seule ligne qui porte `Demandé/Sans réponse/Recommandation`), ou
 les champs en dessous quand aucune question n'est listée ; un titre en gras
 sans Qid est une question quand sa suite porte un âge déclaré (`**A7 — … ?**
 Sans réponse depuis 2 j`). Une clôture peut être écrite **en prose**
-(« plus aucune question ouverte ») : lue close seulement si aucun champ de
-demande ni question listée ne la contredit — une question fermée à tort
-disparaît de la vue, la direction coûteuse. Une sous-ligne `[ASK-USER][CLOS]
+(« plus aucune question ouverte ») : lue close seulement si rien ne la
+contredit — ni question listée, ni question portée par la déclaration
+elle-même, ni compte de questions ouvertes annoncé par l'entrée, ni champ de
+demande (en tête de ligne ou en ligne sur la déclaration), ni « … restent
+ouvertes » ; une question fermée à tort disparaît de la vue, la direction
+coûteuse. Quand la déclaration porte un libellé de clôture (`**CLOSE : …**`),
+la phrase de clôture peut vivre dans le corps (« n'a aucune autre question
+ouverte ») : lue close, elle aussi sous les mêmes gardes. Une sous-ligne
+`[ASK-USER][CLOS]
 Q25 — …` citée dans une entrée qui liste encore des questions est lue close,
 visible et non comptée ; un Qid annoncé sur la déclaration et listé dessous
 compte une fois. Un corps qui annonce des questions sans ligne reconnue reste
 « format non parsé », visible dans l'en-tête markdown (`unparsed_lanes`,
 `warnings` en JSON) ; le compte que la lane annonce elle-même (« 3 questions
-ouvertes », « questions ouvertes (15) », « les 30 autres ouvertes ») ou
-qu'elle dit ne pas reposter (« ne reposte donc pas les 22 autres ») est
-confronté au compte lu (`declaration_note_lanes`) — une déclaration lue à
-moitié se voit au lieu de se taire. L'organe ne statue pas : il rend l'écart,
-daté ; l'entrée de la lane reste l'état.
+ouvertes », « 3 décisions ouvertes », « questions ouvertes (15) », « les 30
+autres ouvertes ») ou qu'elle dit ne pas reposter (« ne reposte donc pas les
+22 autres ») est confronté au compte lu (`declaration_note_lanes`) — une
+déclaration lue à moitié se voit au lieu de se taire. L'organe ne statue pas :
+il rend l'écart, daté ; l'entrée de la lane reste l'état.
 
     python collect_open_user_questions.py                 # bloc markdown
     python collect_open_user_questions.py --json          # même matière en JSON
@@ -204,6 +210,9 @@ ISSUE_REF_RE = re.compile(r"#\d{1,6}")
 # ouvertes », « 3 questions personnelles ouvertes », « questions ouvertes
 # (15) », « 1 question ouverte », « 0 question ouverte », « les 30 autres
 # ouvertes » (ai-01:CoursIA-2 : 1 question neuve lue, 30 autres en tableau).
+# Le nom varie : « 3 décisions ouvertes » (po-2023:Maintenance, 08/12 — le
+# garde ne voyait pas le compte, la déclaration était lue comme UNE question
+# et le signal se taisait), « 4 points ouverts », « 2 choix ouverts ».
 # C'est l'oracle de rappel de l'organe : confronté au compte lu, il rend
 # visible une déclaration lue à moitié — le signal « non parsé » ne se lève
 # que quand AUCUNE question n'est reconnue (constat web2, #5104).
@@ -215,8 +224,9 @@ ANNOUNCED_RE = re.compile(
     r"(?<![\w-])(?P<quant>plus\s+aucune|aucune|z[ée]ro|\d{1,3}|"
     + r"|".join(re.escape(w) for w in ANNOUNCED_WORD if w not in ("un", "une"))
     + r"|une?)\s+"
-    r"(?:questions?\s+(?:[A-Za-zÀ-ÿ'’_-]+\s+){0,2}?ouvert(?:e|es)"
-    r"|autres?\s+ouvert(?:e|es))\b", re.I)
+    r"(?:(?:questions?|d[ée]cisions?|points?|choix|arbitrages?)"
+    r"\s+(?:[A-Za-zÀ-ÿ'’_-]+\s+){0,2}?ouvert(?:e|es|s)"
+    r"|autres?\s+ouvert(?:e|es|s))\b", re.I)
 ANNOUNCED_PAREN_RE = re.compile(
     r"questions?\s+ouvert(?:e|es)?\s*\(\s*(?P<n>\d{1,3})\s*\)", re.I)
 # L'entrée dit elle-même qu'elle ne reposte pas les autres questions
@@ -228,11 +238,22 @@ NOT_REPOSTED_RE = re.compile(
     r"\b(?:ne|n['’])\s+(?:re)?post\w*\s+(?:donc\s+)?(?:pas|plus)\s+les\s+"
     r"(?P<n>\d{1,3})\s+autres?\b", re.I)
 # Clôture écrite en prose sur la ligne de déclaration — sans le jeton
-# `[CLOS]` : « plus aucune question ouverte » (ai-01:Argumentum, 06/12).
-# La forme est GLOBALE : « aucune question d'infra ouverte » (un sous-
-# ensemble) ne ferme rien.
+# `[CLOS]` : « plus aucune question ouverte » (ai-01:Argumentum, 06/12),
+# « n'a aucune autre question ouverte » (po-2025:claudish, 08/12 — la clôture
+# restait « non parsée »). La forme est GLOBALE : « aucune question d'infra
+# ouverte » (un sous-ensemble) ne ferme rien, et « aucune NOUVELLE question
+# ouverte » non plus : celles d'avant peuvent rester ouvertes, le mot n'est
+# pas absorbé.
 PROSE_CLOSURE_RE = re.compile(
-    r"\b(?:plus\s+aucune|aucune|z[ée]ro|0)\s+questions?\s+ouvert(?:e|es)\b", re.I)
+    r"\b(?:plus\s+aucune|aucune|z[ée]ro|0)\s+(?:autres?\s+|de\s+plus\s+)?"
+    r"questions?\s+ouvert(?:e|es)\b", re.I)
+# Libellé de clôture porté par la ligne de déclaration (`**CLOSE : …**`,
+# `[CLOS]`, `CLOSED —`). Il autorise la lecture d'une clôture en prose écrite
+# dans le CORPS de l'entrée — « Le coordinateur n'a aucune autre question
+# ouverte » (po-2025:claudish, 08/12) — que la déclaration ne porte pas
+# elle-même. Sans ce libellé, la même phrase reste ambiguë : dans une entrée
+# ordinaire elle peut citer l'état du voisin, et ne ferme donc rien.
+CLOSURE_LABEL_RE = re.compile(r"\bclos(?:e|ed|es|ure)?\b\s*[:\-—–]", re.I)
 # Ce qui contredit une clôture en prose : un champ de demande (la lane demande
 # encore oui/non) ou une question déclarée ouverte dans le corps.
 DEMAND_FIELD_RE = re.compile(
@@ -240,6 +261,14 @@ DEMAND_FIELD_RE = re.compile(
     r"ce qui (?:est|serait|vous est) demand[ée]|ce qui est demande|"
     r"ce que (?:je|la lane|tu|vous)\s+(?:te |vous )?demand[ée]|"
     r"demand[ée]|demande\b)", re.I)
+# Le même champ, écrit EN LIGNE sur la déclaration : `[ASK-USER] … — plus
+# aucune question ouverte ; ce qui est demandé : (a) …`. `DEMAND_FIELD_RE`
+# est ancré en tête de ligne et ne le voit pas (revue indépendante du 08/12,
+# F2) : la clôture était acceptée alors que la lane demande encore oui/non.
+DEMAND_INLINE_RE = re.compile(
+    r"\b(?:ce qui (?:est|serait|vous est) demand[ée]|"
+    r"ce que (?:je|la lane|tu|vous)\s+(?:te |vous )?demand[ée]|"
+    r"demand[ée]s?\s*:|demande\s*:)", re.I)
 AFFIRMATIVE_OPEN_RE = re.compile(
     r"(?:rest(?:e|ent)|sont?|toujours|demeure(?:nt)?)\s+ouvert(?:e|es)\b", re.I)
 # Familles des champs du mandat, telles qu'une ligne de déclaration les porte
@@ -495,10 +524,13 @@ def parse_declaration_line(line):
 def parse_question_line(line):
     """{qid, age_days, excerpt, state} pour une ligne-question, sinon None.
 
-    Trois formes éprouvées sur le corpus (#5104) : Qid en tête (canonique,
+    Formes éprouvées sur le corpus (#5104) : Qid en tête (canonique,
     `### Q7 — …`, `- **Q81 — …** (10 j)`), titre numéroté en gras
     (`**1. Q95 …**`), titre en gras portant un Qid ou un âge
-    (`**Nouvelle — Q92 : …** (0 j)`, `- **Purge …** (0 j) — Q-po2026-9`).
+    (`**Nouvelle — Q92 : …** (0 j)`, `- **Purge …** (0 j) — Q-po2026-9`),
+    et depuis le volet 3 les formes que la numérotation de liste précédait
+    sans les lire (`### 1. Q-…`, `1. **QID (56 j)**`, `1. **#23276** — …`,
+    `1) nom — … (2 j)`) : voir les branches de la fonction.
     Un titre en gras SANS Qid ni âge est une rubrique (`**Pour info.**`,
     `**Anciennes, toujours ouvertes**`) ; un titre nommant PLUSIEURS Qids
     est un récapitulatif (`**Q82 + Q84 + … = une fenêtre UAC**`), pas une
@@ -689,21 +721,45 @@ def declaration_carries_the_question(line, listed, lines):
     return None
 
 
-def prose_closure(lines, listed):
-    """Clôture écrite en prose : la ligne de déclaration dit zéro question
-    ouverte ET rien ne le contredit.
+def prose_closure(lines, listed, read_questions=(), announced=None):
+    """Clôture écrite en prose : l'entrée dit zéro question ouverte ET rien
+    ne le contredit.
+
+    La phrase vit sur la ligne de déclaration (« plus aucune question
+    ouverte ») ou, quand la déclaration porte un libellé de clôture
+    (`**CLOSE : …**`), dans le corps de l'entrée — « Le coordinateur n'a
+    aucune autre question ouverte » (po-2025:claudish, 08/12 : la clôture
+    restait « non parsée », l'entrée était lue comme une déclaration ouverte
+    à zéro question).
 
     Une question fermée à tort disparaît de la vue — la direction coûteuse.
-    Contredisent la clôture : une question listée, un champ de demande (la
-    lane demande encore oui/non : « 1 poste attend un redémarrage, 0 question
-    ouverte »), une question déclarée ouverte dans le corps (« … restent
+    Contredisent la clôture : une question listée OU portée par la ligne de
+    déclaration elle-même (`read_questions` — sans cette garde la clôture
+    effaçait la question que la même entrée venait d'ouvrir), une entrée qui
+    annonce des questions ouvertes (`announced` : « plus aucune question
+    ouverte ici ; les 30 autres ouvertes sont dans l'entrée précédente »), un
+    champ de demande écrit en tête de ligne OU sur la ligne de déclaration
+    (« … ouverte ; ce qui est demandé : (a) … », la lane demande encore
+    oui/non), une question déclarée ouverte dans le corps (« … restent
     ouvertes »).
     """
-    if listed:
+    if listed or read_questions:
+        return False
+    if announced:
         return False
     declaration = next((l for l in lines if ASK_USER_LINE_RE.match(l)), None)
-    if declaration is None or not PROSE_CLOSURE_RE.search(
-            declaration[ASK_USER_LINE_RE.match(declaration).end():]):
+    if declaration is None:
+        return False
+    tail = declaration[ASK_USER_LINE_RE.match(declaration).end():]
+    stated = PROSE_CLOSURE_RE.search(tail) is not None
+    if not stated:
+        stated = (CLOSURE_LABEL_RE.search(tail) is not None
+                  and any(PROSE_CLOSURE_RE.search(line)
+                          for line in lines
+                          if not ASK_USER_LINE_RE.match(line)))
+    if not stated:
+        return False
+    if DEMAND_INLINE_RE.search(tail):
         return False
     for line in lines:
         if DEMAND_FIELD_RE.match(line) or AFFIRMATIVE_OPEN_RE.search(line):
@@ -795,13 +851,22 @@ def read_declaration(body):
     questions = [q for on_declaration, q in questions
                  if not (on_declaration and q["qid"] in listed_qids)]
 
-    closure = prose_closure(lines, listed)
-    if closure:
-        questions = []
     plain = "\n".join(lines)
     announced = announced_open(plain)
+    # Les questions lues AVANT la clôture sont une garde : une clôture ne
+    # ferme jamais ce que la même entrée vient d'ouvrir (revue indépendante
+    # du 08/12, F1 — la ligne de déclaration portait une question et
+    # `questions = []` l'effaçait).
+    closure = prose_closure(lines, listed, questions, announced)
+    if closure:
+        questions = []
     not_reposted = [int(m.group("n")) for m in NOT_REPOSTED_RE.finditer(_plain(plain))]
     not_reposted = max(not_reposted) if not_reposted else None
+    carries_demand = any(
+        DEMAND_FIELD_RE.match(line)
+        or (ASK_USER_LINE_RE.match(line)
+            and DEMAND_INLINE_RE.search(line[ASK_USER_LINE_RE.match(line).end():]))
+        for line in lines)
     notes = []
     open_count = sum(1 for q in questions if q.get("state") != "closed")
     if not closure:
@@ -813,9 +878,15 @@ def read_declaration(body):
                 notes.append(f"annonce {announced} question(s) ouverte(s), "
                              f"{open_count} lue(s)")
             elif open_count > announced:
-                if announced == 0:
+                if announced == 0 and carries_demand:
                     notes.append("déclare 0 question ouverte mais porte une "
                                  f"demande : {open_count} question(s) lue(s)")
+                elif announced == 0:
+                    # Une question LISTÉE sous une déclaration qui annonce 0 :
+                    # l'écart se rend, la cause ne s'invente pas (revue
+                    # indépendante du 08/12, F6).
+                    notes.append("déclare 0 question ouverte, "
+                                 f"{open_count} question(s) lue(s) — écart à examiner")
                 else:
                     notes.append(f"{open_count} question(s) lue(s) pour "
                                  f"{announced} annoncée(s) — écart à examiner")
