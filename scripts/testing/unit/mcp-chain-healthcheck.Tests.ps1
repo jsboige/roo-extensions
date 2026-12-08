@@ -107,39 +107,45 @@ Describe "Healthcheck - portabilite consumer-side" {
     }
 }
 
-Describe "Healthcheck - publication idempotente (pattern #3276)" {
-    It "Doit construire un messageId avec bucket 15 min et empreinte du texte" {
-        $script:hc | Should -Match '/ 900'
-        $script:hc | Should -Match 'healthcheck-\$env:COMPUTERNAME'
+Describe "Healthcheck - publication via le helper CLI (#5198 volet (a))" {
+    It "Publie via rsm-dashboard-append.mjs — plus de spawn stdio de l'hote MCP" {
+        # #5198 / #4131 item 1b, decision ai-01 07/12 16:01Z : le repli fichier d'abord
+        # venait du budget marqueur de 3 s du chemin de requete MCP ; l'helper le lit
+        # avec le budget du pool d'ecriture (15 s) avant la porte PG-primaire.
+        $script:pubBody | Should -Match 'rsm-dashboard-append\.mjs'
+        $script:pubBody | Should -Match "--machine"
+        $script:pubBody | Should -Not -Match 'mcp-wrapper\.cjs'
+        $script:pubBody | Should -Not -Match 'tools/call'
+        $script:pubBody | Should -Not -Match 'ProcessStartInfo'
     }
 
-    It "Doit publier via tools/call roosync_dashboard append machine (spawn stdio)" {
-        $script:hc | Should -Match "name\s*=\s*'roosync_dashboard'"
-        $script:hc | Should -Match "type\s*=\s*'machine'"
+    It "Le tag de niveau doit ouvrir la premiere ligne (gap 1 : l'helper derive le tag du contenu)" {
+        # validateEscalationContent (dashboard-journal.mjs) : seul le premier [TAG] de la
+        # premiere ligne devient le tag du journal ; il n'y a pas de --tags sur l'escalade.
+        $script:pubBody | Should -Match '\$body = "\[\$Level\] \$Text"'
     }
 
-    It "Publish-HealthNote ne doit contenir AUCUN header bearer (spawn stdio, pas proxy HTTP)" {
+    It "Publish-HealthNote ne doit contenir AUCUN header bearer (helper local, pas proxy HTTP)" {
         # Test-E2E contient legitiment un header Authorization (couche 4, probe du bus).
-        # La fenetre isole le corps de Publish-HealthNote : la publication consumer-side
-        # ne doit dependre d'aucun bearer proxy.
         $script:pubBody | Should -BeGreaterThan '' -Because 'fenetre Publish-HealthNote introuvable'
         $script:pubBody | Should -Not -Match 'Authorization|Bearer'
     }
 
-    It "La lecture de la reponse ne doit pas fermer stdin avant reception (EOF kill cascade du wrapper)" {
-        # Mesure comportementale 07/09 : pipe + fermeture stdin -> le wrapper tue le
-        # serveur (shutdown 10 s) avant que l'append dashboard (~10-45 s) ne reponde —
-        # note perdue SILENCIEUSEusement. La garde exige le pattern lecture-asynchrone-avec-deadline.
-        $script:pubBody | Should -Match 'ReadLineAsync'
-        $script:pubBody | Should -Not -Match 'StandardInput\.Close\('
+    It "L'idempotence 15 min reste dans le script (gap 2 : l'helper genere son propre id)" {
+        # / 900 = seau de 15 min ; l'id calcule ici est persiste en lastNoteId et un id
+        # identique est un no-op — meme effondrement qu'avant (<= 4 notes rouges/h).
+        $script:hc | Should -Match '/ 900'
+        $script:hc | Should -Match 'healthcheck-\$env:COMPUTERNAME'
+        $script:hc | Should -Match 'lastNoteId'
+        $script:hc | Should -Match '-eq \$prevNoteId'
     }
 
-    It "Le spawn tue apres la reponse : il doit epingler CONDENSE_DETACHED=0 (#4608)" {
-        # Mesure 10/11 : la passe detachee (#4527) part apres la reponse id:3, le Kill()
-        # du finally l'avorte — machine-myia-web1 (seul ecrivain = ce battement) restait
-        # a 131 % depuis 42 h, lastOutcome=attempting. La passe doit tourner en ligne.
-        $script:pubBody | Should -Match '\$psi\.EnvironmentVariables\[''CONDENSE_DETACHED''\]\s*=\s*''0'''
-        $script:pubBody | Should -Match '\$proc\.Kill\(\)'
+    It "L'auteur machine|listener du helper est assume (gap 3) et documente" {
+        # Le contrat #3761 du helper estampille <machine>|listener ; l'ancien appel
+        # d'outil resolvait l'auteur depuis le repertoire courant. L'ecart est documente
+        # en tete de Publish-HealthNote et la note reste identifiee par son marqueur.
+        $script:hc | Should -Match 'AUTHOR — the helper stamps'
+        $script:pubBody | Should -Match '\$env:COMPUTERNAME'
     }
 
     It "Le delai de publication doit couvrir une passe en ligne sans depasser le tick (5 min)" {
@@ -147,6 +153,35 @@ Describe "Healthcheck - publication idempotente (pattern #3276)" {
         $m.Success | Should -BeTrue -Because 'parametre TimeoutSec introuvable'
         [int]$m.Groups[1].Value | Should -BeGreaterOrEqual 180
         [int]$m.Groups[1].Value | Should -BeLessThan 270
+    }
+}
+
+Describe "Healthcheck - verdict d'ecriture comptable (#5198 volet (b))" {
+    It "Conserve le stderr de la publication dans outputs/mcp-watchdog/ (fichier borne)" {
+        $script:hc | Should -Match 'note-stderr\.log'
+        $script:hc | Should -Match 'note-stderr\.1\.log'
+        $script:hc | Should -Match 'function Write-NoteStderr'
+        # Le stderr n'est plus jete : il etait RedirectStandardError = $false avec le
+        # commentaire « logs go nowhere » — la ligne qui rendait le repli invisible.
+        $script:hc | Should -Not -Match 'logs go nowhere'
+    }
+
+    It "Un stderr conserve ne peut pas faire survivre un mot de passe de DSN" {
+        # Mesure 08/12 : le store masque son DSN (***), mais le fichier garde devient un
+        # nouveau lieu de fuite s'il ne masque pas lui-meme la forme user:password@.
+        $script:hc | Should -Match ([regex]::Escape('$1***@'))
+    }
+
+    It "Journalise le verdict de l'ecriture (chemin, PG, verrou, miroir)" {
+        $script:pubBody | Should -Match 'pgSynced'
+        $script:pubBody | Should -Match 'unserialized'
+        $script:pubBody | Should -Match 'gdriveDegraded'
+        $script:pubBody | Should -Match 'base='
+    }
+
+    It "Le journal du tick distingue publie / non publie, verdict joints" {
+        $script:hc | Should -Match 'note posted \(\$publishReason\) — \$\(\$res\.Verdict\)'
+        $script:hc | Should -Match 'note NOT posted \(\$publishReason\) — \$\(\$res\.Verdict\)'
     }
 }
 

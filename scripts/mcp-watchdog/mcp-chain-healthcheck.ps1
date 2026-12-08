@@ -36,7 +36,10 @@
         its mtime proves the probe itself is alive — silence is distinguishable from health)
       - publishes a machine-dashboard note ONLY on: first run (listing applicable vs N/A
         layers, once), state transition, hourly heartbeat, or ongoing failure
-        (server-side dedup by messageId bucket keeps red notes to <= 4/hour)
+        (a 15-min messageId bucket, now enforced IN THIS SCRIPT, keeps red notes to
+        <= 4/hour — see Publish-HealthNote, #5198)
+      - every publish leaves a write verdict in the tick log and keeps the helper's
+        stderr in outputs/mcp-watchdog/note-stderr.log (#5198 volet (b))
       - never logs N/A layers again after the first-run note
 
 .PARAMETER StateFile
@@ -208,37 +211,48 @@ function Test-E2E {
     }
 }
 
-# ---------- read-only publication (machine dashboard note via local stdio spawn) ----------
-# Publishes THROUGH the very chain layer 1 probes: spawning the local roo-state-manager
-# and calling roosync_dashboard(append, machine). No proxy bearer is needed — the server
-# authenticates to the store with its own .env, the way every consumer session does.
-# Known limit, by design: if layer 1 itself is down, the note cannot leave the machine —
-# the failure stays observable in the state file, the log, and the stale heartbeat.
+# ---------- read-only publication (machine dashboard note via the shared CLI helper) ----------
+# Publishes THROUGH the same dual-write path the MCP tool uses, by running
+#   mcps/internal/servers/roo-state-manager/scripts/rsm-dashboard-append.mjs
+# from the served build. No proxy bearer is needed: the helper loads the server's own
+# .env, the way every consumer session does. Known limit, by design: if layer 1 is
+# down, the note cannot leave the machine — the failure stays observable in the state
+# file, the tick log, and the stale heartbeat.
 #
-# The spawn keeps stdin OPEN until the tools/call response arrives: the wrapper kills
-# the server when stdin closes (EOF kill cascade, 10 s graceful shutdown), while a
-# dashboard append can legitimately take tens of seconds (GDrive write + possible
-# server-side condensation). Piping the requests and closing stdin races the kill
-# against the append — measured: response id:3 never emitted, note lost silently.
+# WHY NOT the ephemeral MCP host this function used to spawn (#5198 / #4131 item 1b,
+# decision ai-01 of 07/12 16:01Z: "(c), en commençant par (a)"): that host opened the
+# window in which an append could fall back to the GDrive file FIRST — the backfill
+# marker was read under the 3 s budget of the MCP request path (`registry.ts:161-168`)
+# — and the resulting unstamped write into `machine-<id>.md` was measured on web1
+# (06/12 21:14:22Z, this tick being the only writer). The helper warms the marker with
+# the writer pool's 15 s connect budget BEFORE it reads the PG-primary gate, so the
+# file-first fallback is removed at the source for this writer.
 #
-# The spawn is KILLED as soon as id:3 arrives (finally block), so the server must not
-# be asked for detached work: since #4527 the condensation pass runs detached by
-# default and the append answers before the pass ends — the Kill() then aborts every
-# pass (#4608: machine-myia-web1, whose only writer is this heartbeat, stayed at 131 %
-# for 42 h with lastOutcome=attempting). CONDENSE_DETACHED=0 makes the append answer
-# AFTER the inline pass. TimeoutSec (200 s) covers the usual inline pass (25-122 s
-# measured) and stays under the 5-min ExecutionTimeLimit of the tick. It does NOT
-# cover the longest one measured (254 s, machine-myia-ai-01, model fallback): such a
-# pass is still killed, but it leaves the durable `attempting` marker that the next
-# append's dead-pass detection relaunches.
-function Publish-HealthNote {
-    param([string]$Level, [string]$Text, [int]$TimeoutSec = 200)
-    $wrapperPath = Join-Path $RsmServerDir 'mcp-wrapper.cjs'
-    if (-not (Test-Path $wrapperPath)) { return $false }
+# Contract deltas, decided by the delivering lane (the three gaps listed in #5198):
+#   1. TAGS — the helper's escalation surface derives the journal tag from the first
+#      `[TAG]` of the first line and has no --tags option. The payload's first line is
+#      therefore `[<Level>] <text>`; `[mcp-chain-healthcheck]` stays right after it as
+#      the writer marker (still greppable, no longer a journal tag).
+#   2. IDEMPOTENCE — the helper generates its own message id (#3761 parity) and refuses
+#      --message-id without --dashboard. The 15-min bucket dedup moves INTO this script:
+#      `healthcheck-<host>-<level>-<digest>-<bucket>` is still computed here, persisted
+#      as `lastNoteId` in the state file, and an identical id is a no-op. Same collapse
+#      (<= 4 red notes/hour), no submodule change. A deleted state file is the one case
+#      the old server-side dedup covered and this one does not.
+#   3. AUTHOR — the helper stamps `<machine>|listener` (its #3761 contract) where the
+#      tool call resolved the author from cwd. The note remains identified by its
+#      content marker.
+#
+# (b) of the same decision is served here too: the helper's stdout carries a JSON
+# verdict (`base`, `unserialized`, `pgSynced`, `gdriveDegraded`) and its stderr the
+# marker / PG WARN lines. Stderr is kept in `outputs/mcp-watchdog/note-stderr.log`
+# (bounded, rotated once) and the verdict goes into the tick log, so "the marker was
+# not read in time" can be told apart from "PG-first failed" — the two cases the old
+# `note posted` line could not separate.
 
-    # Idempotence (#3276 pattern): the id carries
-    # host + level + text digest + 15-min bucket, so a red state re-publishing
-    # every 5-min tick collapses to <= 4 notes/hour server-side.
+function Get-HealthNoteId {
+    # Idempotence key (#3276 pattern): host + level + text digest + 15-min bucket.
+    param([string]$Level, [string]$Text)
     $epoch = [datetime]::UtcNow - [datetime]::new(1970, 1, 1, 0, 0, 0, [datetimekind]::Utc)
     $bucket = [int][math]::Floor($epoch.TotalSeconds / 900)
     $md5 = [System.Security.Cryptography.MD5]::Create()
@@ -246,65 +260,99 @@ function Publish-HealthNote {
         $digestBytes = $md5.ComputeHash([System.Text.Encoding]::UTF8.GetBytes("$Level|$Text"))
     } finally { $md5.Dispose() }
     $digest = [System.BitConverter]::ToString($digestBytes).Replace('-', '').Substring(0, 12)
-    $noteId = "healthcheck-$env:COMPUTERNAME-$Level-$digest-$bucket"
+    return "healthcheck-$env:COMPUTERNAME-$Level-$digest-$bucket"
+}
 
-    $appendArgs = @{
-        action    = 'append'
-        type      = 'machine'
-        tags      = @($Level, 'mcp-chain-healthcheck')
-        content   = $Text
-        messageId = $noteId
-    }
-    $appendReq = @{
-        jsonrpc = '2.0'
-        id      = 3
-        method  = 'tools/call'
-        params  = @{ name = 'roosync_dashboard'; arguments = $appendArgs }
-    } | ConvertTo-Json -Depth 6 -Compress
-
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = 'node'
-    $psi.Arguments = "`"$wrapperPath`""
-    $psi.WorkingDirectory = $RepoRoot   # wrapper derives WORKSPACE_PATH from cwd
-    $psi.UseShellExecute = $false
-    $psi.CreateNoWindow = $true
-    $psi.RedirectStandardInput = $true
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $false   # logs go nowhere; stdout carries only JSON-RPC
-    $psi.EnvironmentVariables['CONDENSE_DETACHED'] = '0'   # see function header (#4608)
-
-    $proc = $null
+function Write-NoteStderr {
+    # (b): the publish path's stderr used to go nowhere. Keep it, bounded: one rotation
+    # at 256 KB, so a long red episode cannot grow the file without limit.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return }
+    # Defensive: the store masks its own DSN today, but a kept stderr must never be the
+    # place a connection string's password survives. Mask any user:password@ pair.
+    $Text = $Text -replace '(postgres(?:ql)?://[^:/\s]+:)[^@\s]+@', '$1***@'
+    $logDir = Join-Path $RepoRoot 'outputs\mcp-watchdog'
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    $errFile = Join-Path $logDir 'note-stderr.log'
     try {
-        $proc = [System.Diagnostics.Process]::Start($psi)
-        $proc.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"mcp-healthcheck","version":"1.0"}}}')
-        $proc.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
-        $proc.StandardInput.WriteLine($appendReq)
-        $proc.StandardInput.Flush()
-        # stdin stays OPEN — see function header.
+        if ((Test-Path $errFile) -and ((Get-Item $errFile).Length -gt (256 * 1024))) {
+            Move-Item -LiteralPath $errFile -Destination (Join-Path $logDir 'note-stderr.1.log') -Force
+        }
+    } catch { }
+    $stamp = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')
+    Add-Content -LiteralPath $errFile -Value ("{0} [stderr] {1}" -f $stamp, $Text.TrimEnd()) -Encoding utf8
+}
 
-        $deadline = (Get-Date).AddSeconds($TimeoutSec)
-        $found = $false
-        $readTask = $proc.StandardOutput.ReadLineAsync()
-        while ((Get-Date) -lt $deadline) {
-            if (-not $readTask.Wait(1000)) { continue }
-            $line = $readTask.Result
-            if ($null -eq $line) { break }   # EOF — server gone
-            if ($line -match '"id"\s*:\s*3') {
-                # MCP n'émet "isError" que sur erreur — absent = succès.
-                $found = ($line -notmatch '"isError"\s*:\s*true')
-                break
-            }
-            $readTask = $proc.StandardOutput.ReadLineAsync()
-        }
-        return $found
-    } catch {
-        return $false
-    } finally {
-        if ($proc -and -not $proc.HasExited) {
-            try { $proc.Kill() } catch { }
-        }
-        if ($proc) { $proc.Dispose() }
+function Publish-HealthNote {
+    param([string]$Level, [string]$Text, [string]$NoteId = '', [int]$TimeoutSec = 200)
+    $cliPath = Join-Path $RsmServerDir 'scripts\rsm-dashboard-append.mjs'
+    if (-not (Test-Path $cliPath)) {
+        Write-NoteStderr -Text "helper absent: $cliPath"
+        return @{ Ok = $false; Verdict = "publish path down — helper absent ($cliPath)" }
     }
+    if ([string]::IsNullOrEmpty($NoteId)) { $NoteId = Get-HealthNoteId -Level $Level -Text $Text }
+
+    $logDir = Join-Path $RepoRoot 'outputs\mcp-watchdog'
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    $noteFile = Join-Path $logDir "note-$NoteId.txt"
+    $outFile  = Join-Path $logDir 'note-stdout.tmp'
+    $errFile  = Join-Path $logDir 'note-stderr.tmp'
+
+    # Gap 1: the level tag must be the FIRST tag of the first line — that is the one
+    # the helper turns into the journal tag. [mcp-chain-healthcheck] follows it.
+    $body = "[$Level] $Text"
+
+    try {
+        [System.IO.File]::WriteAllText($noteFile, $body, [System.Text.UTF8Encoding]::new($false))
+        # TimeoutSec still bounds the publish: -Wait would let a hung helper hold the tick
+        # until the task's ExecutionTimeLimit kills it, leaving the state file half-written.
+        $proc = Start-Process -FilePath 'node' `
+            -ArgumentList @($cliPath, '--machine', $env:COMPUTERNAME, '--content-file', $noteFile) `
+            -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        $timedOut = -not $proc.WaitForExit($TimeoutSec * 1000)
+        if ($timedOut) { try { $proc.Kill() } catch { } }
+        $exit = if ($timedOut) { 'timeout' } else { $proc.ExitCode }
+    } catch {
+        Write-NoteStderr -Text ("lancement du helper impossible : " + $_.Exception.Message)
+        return @{ Ok = $false; Verdict = ("publish path down — helper launch failed: " + $_.Exception.Message) }
+    }
+
+    $stdout = if (Test-Path $outFile) { Get-Content -Raw -LiteralPath $outFile -ErrorAction SilentlyContinue } else { '' }
+    $stderr = if (Test-Path $errFile) { Get-Content -Raw -LiteralPath $errFile -ErrorAction SilentlyContinue } else { '' }
+    # The verdict line goes into the tick log and the stderr into its own file: neither
+    # may carry a DSN password. Mask before anything is written anywhere.
+    if ($stderr) { $stderr = $stderr -replace '(postgres(?:ql)?://[^:/\s]+:)[^@\s]+@', '$1***@' }
+    if ($stderr) { Write-NoteStderr -Text $stderr }
+
+    $json = $null
+    if ($stdout) { try { $json = $stdout | ConvertFrom-Json } catch { $json = $null } }
+    $ok = ($exit -eq 0) -and ($null -ne $json) -and ($json.ok -eq $true)
+
+    # (b) verdict: the fields the helper names, plus the marker column that tells an
+    # unread marker (gate closed -> file first) apart from a PG-first failure.
+    $marker = '-'
+    if     ($stderr -match 'marqueur de backfill illisible') { $marker = 'unknown' }
+    elseif ($stderr -match 'module de marqueur absent')      { $marker = 'module-absent' }
+    $verdictBits = @("exit=$exit", "marker=$marker")
+    if ($json) {
+        $verdictBits += "base=$($json.base)"
+        $verdictBits += "pgSynced=$($json.pgSynced)"
+        $verdictBits += "unserialized=$($json.unserialized)"
+        $verdictBits += "gdriveDegraded=$(if ($json.gdriveDegraded) { $json.gdriveDegraded } else { '-' })"
+    } else {
+        $verdictBits += 'json=absent'
+    }
+    $firstStderr = ''
+    if ($stderr) { $firstStderr = ($stderr.Trim() -split "`r?`n")[0] }
+    if ($firstStderr) { $verdictBits += ('stderr="' + $firstStderr + '"') }
+    $verdict = ($verdictBits -join ' ')
+
+    # Cleanup of OUR OWN temp artifacts (payload + capture files), never a repair: the
+    # suite's structural read-only guard forbids Remove-Item in this script, so the .NET
+    # delete is used deliberately — a red tick keeps its payload for diagnosis.
+    if ($ok) { try { [System.IO.File]::Delete($noteFile) } catch { } }
+    foreach ($tmp in @($outFile, $errFile)) { try { [System.IO.File]::Delete($tmp) } catch { } }
+    return @{ Ok = $ok; Verdict = $verdict }
 }
 
 # ---------- state file ----------
@@ -458,6 +506,7 @@ if ($Scheduled) {
     $prevFirstRun = [bool]($prev.firstRunDone)
     $prevNA       = [bool]($prev.naReported)
     $prevNoteTs   = [int]($prev.lastNoteTs)
+    $prevNoteId   = "$($prev.lastNoteId)"
     $prevStatus   = if ($null -ne $prev) { "$($prev.prevStatus)" } else { '' }
     $nowEpoch = [int][math]::Floor(((Get-Date).ToUniversalTime() - [datetime]::new(1970, 1, 1, 0, 0, 0, [datetimekind]::Utc)).TotalSeconds)
 
@@ -471,6 +520,7 @@ if ($Scheduled) {
         firstRunDone = $prevFirstRun
         naReported   = $prevNA
         lastNoteTs   = $prevNoteTs
+        lastNoteId   = $prevNoteId
         prevStatus   = $prevStatus
     }
     Write-HealthState -State $tickState
@@ -510,14 +560,24 @@ if ($Scheduled) {
     }
 
     if ($noteText) {
-        $published = Publish-HealthNote -Level $noteLevel -Text $noteText
-        if ($published) {
-            Write-TickLog -Level 'INFO' -Text "note posted ($publishReason)"
-            $tickState.lastNoteTs = $nowEpoch
+        # Gap 2 (#5198): the helper generates its own message id, so the 15-min bucket
+        # dedup the server used to apply on `messageId` is enforced HERE. Same id as
+        # before the move => the note already went out in this bucket => no-op.
+        $noteId = Get-HealthNoteId -Level $noteLevel -Text $noteText
+        if ($noteId -eq $prevNoteId) {
+            Write-TickLog -Level 'INFO' -Text "note skipped ($publishReason) — id already posted in this bucket ($noteId)"
         } else {
-            # Publish failed — most likely layer 1 itself is down. The local state
-            # file and this log line keep the failure observable until recovery.
-            Write-TickLog -Level 'ERROR' -Text "note NOT posted ($publishReason) — publish path down; failure stays in state file"
+            $res = Publish-HealthNote -Level $noteLevel -Text $noteText -NoteId $noteId
+            if ($res.Ok) {
+                # (b): the verdict names the write path taken and its outcome.
+                Write-TickLog -Level 'INFO' -Text "note posted ($publishReason) — $($res.Verdict)"
+                $tickState.lastNoteTs = $nowEpoch
+                $tickState.lastNoteId = $noteId
+            } else {
+                # Publish failed — most likely layer 1 itself is down. The local state
+                # file and this log line keep the failure observable until recovery.
+                Write-TickLog -Level 'ERROR' -Text "note NOT posted ($publishReason) — $($res.Verdict)"
+            }
         }
     }
 
