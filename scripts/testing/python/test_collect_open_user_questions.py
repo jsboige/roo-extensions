@@ -1454,6 +1454,29 @@ Et ce qui est demande : (a) garder le relais, (b) le retirer.
         self.assertIsNone(lane["closure"])
         self.assertTrue(lane["unparsed_format"])
 
+    def test_body_closure_is_refused_by_a_question_mark_in_the_body(self):
+        # Revue ai-01 du 08/12 (CHANGES_REQUESTED) : libelle de cloture dans le
+        # corps + cloture en prose parlant d'un tiers + question posee en prose
+        # se lisait CLOSE — sur `main` la meme forme restait visible (« non
+        # parsee »). Une question encore ouverte qui disparait est le sens
+        # couteux de l'erreur. Quand la cloture vient du corps, un `?` sur une
+        # ligne du corps qui n'est pas la declaration la refuse. Le corps de la
+        # vraie cloture de po-2025:claudish (test ci-dessus) n'en porte aucun.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - **CLOSE : le relais est repondu.**
+
+Le coordinateur a|ws n'a aucune autre question ouverte, donc pas d'autre entree.
+De mon cote, faut-il renommer le relais en relais-2 ?
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], ["a|ws"])
+
     def test_clos_sub_line_is_cited_closed_not_counted(self):
         # Mesure (web2:roo-extensions, 08/12) : `[ASK-USER][CLOS] Q25 — …,
         # close le 08/12` sur une sous-ligne. Lue par la regle du Qid unique,

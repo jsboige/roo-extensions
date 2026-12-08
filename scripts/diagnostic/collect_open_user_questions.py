@@ -835,14 +835,15 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     oui/non) — et, quand la clôture vient du corps, un champ de demande écrit
     n'importe où dans le corps sous sa forme à deux points.
 
-    Reste non couvert, assumé (mesuré, revue du 08/12) : une question posée en
-    PROSE dans le corps, accompagnée d'une phrase de clôture portant sur un
-    tiers (« Le coordinateur n'a aucune autre question ouverte. De mon côté,
-    faut-il renommer … ? ») se lit close — le parseur ne sait pas lire la
-    question en prose, et toute garde assez large pour l'attraper refuserait
-    la vraie clôture de po-2025:claudish, dont le corps parle précisément du
-    coordinateur. `main` montrait cette forme « non parsée » ; elle ne
-    disparaît pas ici par oubli mais par la même règle qui lit les clôtures.
+    Quand la clôture vient du corps, un `?` sur une ligne du corps qui n'est
+    pas la déclaration la refuse (revue ai-01 du 08/12) : une question posée
+    en prose (« Le coordinateur n'a aucune autre question ouverte. De mon
+    côté, faut-il renommer … ? ») se lisait close — sur `main` elle restait
+    « non parsée », donc visible. Le parseur ne sait pas lire la question en
+    prose ; il sait au moins refuser de fermer par-dessus. Le corps de la
+    vraie clôture de po-2025:claudish ne porte aucun `?` (mesuré, revue du
+    08/12). Reste non couvert, assumé : une question posée en prose SANS
+    point d'interrogation.
     """
     if listed or read_questions:
         return False
@@ -868,6 +869,11 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
         if DEMAND_FIELD_RE.match(line) or AFFIRMATIVE_OPEN_RE.search(line):
             return False
         if via_body and BODY_DEMAND_RE.search(line):
+            return False
+        if via_body and not ASK_USER_LINE_RE.match(line) and "?" in line:
+            # Une question posée en prose dans le corps contredit une clôture
+            # que le corps dit pour un tiers : la fermer la faisait disparaître
+            # (revue ai-01 du 08/12). L'entrée reste « non parsée », visible.
             return False
     return True
 
