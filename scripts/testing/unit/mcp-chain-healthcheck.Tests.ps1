@@ -13,6 +13,8 @@
 # Syntaxe Pester v5 — execute en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Assertions statiques sur le texte : fonctionne
 # sur pwsh Windows ET Linux, sans node ni repo de test.
+# Exception : le dernier Describe EXECUTE la publication dans un fils powershell.exe 5.1
+# (node requis ; saute hors Windows ; en CI par marshall-scripts-pester, windows-latest).
 #
 # Usage:
 #   pwsh -NoProfile -Command "Invoke-Pester -Path ./scripts/testing/unit/mcp-chain-healthcheck.Tests.ps1 -Output Detailed"
@@ -107,39 +109,45 @@ Describe "Healthcheck - portabilite consumer-side" {
     }
 }
 
-Describe "Healthcheck - publication idempotente (pattern #3276)" {
-    It "Doit construire un messageId avec bucket 15 min et empreinte du texte" {
-        $script:hc | Should -Match '/ 900'
-        $script:hc | Should -Match 'healthcheck-\$env:COMPUTERNAME'
+Describe "Healthcheck - publication via le helper CLI (#5198 volet (a))" {
+    It "Publie via rsm-dashboard-append.mjs — plus de spawn stdio de l'hote MCP" {
+        # #5198 / #4131 item 1b, decision ai-01 07/12 16:01Z : le repli fichier d'abord
+        # venait du budget marqueur de 3 s du chemin de requete MCP ; l'helper le lit
+        # avec le budget du pool d'ecriture (15 s) avant la porte PG-primaire.
+        $script:pubBody | Should -Match 'rsm-dashboard-append\.mjs'
+        $script:pubBody | Should -Match "--machine"
+        $script:pubBody | Should -Not -Match 'mcp-wrapper\.cjs'
+        $script:pubBody | Should -Not -Match 'tools/call'
+        $script:pubBody | Should -Not -Match 'ProcessStartInfo'
     }
 
-    It "Doit publier via tools/call roosync_dashboard append machine (spawn stdio)" {
-        $script:hc | Should -Match "name\s*=\s*'roosync_dashboard'"
-        $script:hc | Should -Match "type\s*=\s*'machine'"
+    It "Le tag de niveau doit ouvrir la premiere ligne (gap 1 : l'helper derive le tag du contenu)" {
+        # validateEscalationContent (dashboard-journal.mjs) : seul le premier [TAG] de la
+        # premiere ligne devient le tag du journal ; il n'y a pas de --tags sur l'escalade.
+        $script:pubBody | Should -Match '\$body = "\[\$Level\] \$Text"'
     }
 
-    It "Publish-HealthNote ne doit contenir AUCUN header bearer (spawn stdio, pas proxy HTTP)" {
+    It "Publish-HealthNote ne doit contenir AUCUN header bearer (helper local, pas proxy HTTP)" {
         # Test-E2E contient legitiment un header Authorization (couche 4, probe du bus).
-        # La fenetre isole le corps de Publish-HealthNote : la publication consumer-side
-        # ne doit dependre d'aucun bearer proxy.
         $script:pubBody | Should -BeGreaterThan '' -Because 'fenetre Publish-HealthNote introuvable'
         $script:pubBody | Should -Not -Match 'Authorization|Bearer'
     }
 
-    It "La lecture de la reponse ne doit pas fermer stdin avant reception (EOF kill cascade du wrapper)" {
-        # Mesure comportementale 07/09 : pipe + fermeture stdin -> le wrapper tue le
-        # serveur (shutdown 10 s) avant que l'append dashboard (~10-45 s) ne reponde —
-        # note perdue SILENCIEUSEusement. La garde exige le pattern lecture-asynchrone-avec-deadline.
-        $script:pubBody | Should -Match 'ReadLineAsync'
-        $script:pubBody | Should -Not -Match 'StandardInput\.Close\('
+    It "L'idempotence 15 min reste dans le script (gap 2 : l'helper genere son propre id)" {
+        # / 900 = seau de 15 min ; l'id calcule ici est persiste en lastNoteId et un id
+        # identique est un no-op — meme effondrement qu'avant (<= 4 notes rouges/h).
+        $script:hc | Should -Match '/ 900'
+        $script:hc | Should -Match 'healthcheck-\$env:COMPUTERNAME'
+        $script:hc | Should -Match 'lastNoteId'
+        $script:hc | Should -Match '-eq \$prevNoteId'
     }
 
-    It "Le spawn tue apres la reponse : il doit epingler CONDENSE_DETACHED=0 (#4608)" {
-        # Mesure 10/11 : la passe detachee (#4527) part apres la reponse id:3, le Kill()
-        # du finally l'avorte — machine-myia-web1 (seul ecrivain = ce battement) restait
-        # a 131 % depuis 42 h, lastOutcome=attempting. La passe doit tourner en ligne.
-        $script:pubBody | Should -Match '\$psi\.EnvironmentVariables\[''CONDENSE_DETACHED''\]\s*=\s*''0'''
-        $script:pubBody | Should -Match '\$proc\.Kill\(\)'
+    It "L'auteur machine|listener du helper est assume (gap 3) et documente" {
+        # Le contrat #3761 du helper estampille <machine>|listener ; l'ancien appel
+        # d'outil resolvait l'auteur depuis le repertoire courant. L'ecart est documente
+        # en tete de Publish-HealthNote et la note reste identifiee par son marqueur.
+        $script:hc | Should -Match 'AUTHOR — the helper stamps'
+        $script:pubBody | Should -Match '\$env:COMPUTERNAME'
     }
 
     It "Le delai de publication doit couvrir une passe en ligne sans depasser le tick (5 min)" {
@@ -147,6 +155,141 @@ Describe "Healthcheck - publication idempotente (pattern #3276)" {
         $m.Success | Should -BeTrue -Because 'parametre TimeoutSec introuvable'
         [int]$m.Groups[1].Value | Should -BeGreaterOrEqual 180
         [int]$m.Groups[1].Value | Should -BeLessThan 270
+    }
+
+    It "La poignee du helper est lue au lancement, avant l'attente (ExitCode lisible sous Windows PowerShell 5.1)" {
+        # Revue 6232550932 (PR #5209), point 2 — mesure web1 08/12 : sous Windows PowerShell
+        # 5.1, le moteur de la tache (powershell.exe -File ... -Scheduled), l'ExitCode du
+        # Process rendu par Start-Process -PassThru vaut $null tant que la poignee n'a pas
+        # ete lue (7/7 sondes ; pwsh 7 repond dans tous les cas). Ok exige exit -eq 0 :
+        # sans cette lecture, toute publication reussie etait jugee NON publiee. Garde statique
+        # pour la CI ubuntu (pwsh 7, ou le defaut ne se reproduit pas) ; le Describe d'apres
+        # execute la fonction sous 5.1.
+        $fn = [regex]::Match($script:hc, '(?ms)^function Publish-HealthNote \{.*?^\}').Value
+        $launch = $fn.IndexOf("Start-Process -FilePath 'node'")
+        $handle = $fn.IndexOf('$proc.Handle')
+        $wait   = $fn.IndexOf('$proc.WaitForExit(')
+        $launch | Should -BeGreaterOrEqual 0 -Because 'lanceur du helper introuvable dans Publish-HealthNote'
+        $handle | Should -BeGreaterThan $launch -Because 'la poignee se lit juste apres le lancement'
+        $wait   | Should -BeGreaterThan $handle -Because 'la poignee est prise avant l attente, pas apres'
+    }
+
+    It "Les deux chemins passes au helper sont entre guillemets (une racine de depot a espace ne coupe pas l'argument)" {
+        # Revue 6232550932, point 3 — mesure web1 08/12 (helper factice imprimant son argv) :
+        # 5.1 comme 7 joignent -ArgumentList par des espaces sans rien citer ; sans
+        # guillemets, un chemin du helper a espace est coupe (MODULE_NOT_FOUND).
+        $script:pubBody | Should -Match '-ArgumentList @\(\(''"\{0\}"'' -f \$cliPath\), ''--machine'', \$env:COMPUTERNAME, ''--content-file'', \(''"\{0\}"'' -f \$noteFile\)\)'
+    }
+}
+
+Describe "Healthcheck - verdict d'ecriture comptable (#5198 volet (b))" {
+    It "Conserve le stderr de la publication dans outputs/mcp-watchdog/ (fichier borne)" {
+        $script:hc | Should -Match 'note-stderr\.log'
+        $script:hc | Should -Match 'note-stderr\.1\.log'
+        $script:hc | Should -Match 'function Write-NoteStderr'
+        # Le stderr n'est plus jete : il etait RedirectStandardError = $false avec le
+        # commentaire « logs go nowhere » — la ligne qui rendait le repli invisible.
+        $script:hc | Should -Not -Match 'logs go nowhere'
+    }
+
+    It "Un stderr conserve ne peut pas faire survivre un mot de passe de DSN" {
+        # Mesure 08/12 : le store masque son DSN (***), mais le fichier garde devient un
+        # nouveau lieu de fuite s'il ne masque pas lui-meme la forme user:password@.
+        $script:hc | Should -Match ([regex]::Escape('$1***@'))
+    }
+
+    It "Journalise le verdict de l'ecriture (chemin, PG, verrou, miroir)" {
+        $script:pubBody | Should -Match 'pgSynced'
+        $script:pubBody | Should -Match 'unserialized'
+        $script:pubBody | Should -Match 'gdriveDegraded'
+        $script:pubBody | Should -Match 'base='
+    }
+
+    It "Le journal du tick distingue publie / non publie, verdict joints" {
+        $script:hc | Should -Match 'note posted \(\$publishReason\) — \$\(\$res\.Verdict\)'
+        $script:hc | Should -Match 'note NOT posted \(\$publishReason\) — \$\(\$res\.Verdict\)'
+    }
+}
+
+Describe "Healthcheck - publication reelle sous Windows PowerShell 5.1 (moteur de la tache planifiee)" {
+    # Revue 6232550932 (PR #5209), points 2 et 3. Ces Its EXECUTENT la vraie Publish-HealthNote
+    # — trois fonctions extraites verbatim du script, rien de recopie — dans un fils
+    # powershell.exe 5.1, sur un depot factice dont le chemin contient un espace et un helper
+    # factice qui ecrit ce qu'il a recu. Aucune note ne part : le helper factice ne connait
+    # aucun store. -Skip hors Windows : le job unit-pester (ubuntu, pwsh 7) n'a pas
+    # powershell.exe et le defaut ne s'y reproduit pas ; ces Its courent dans le job
+    # marshall-scripts-pester (windows-latest), comme les suites #4503 et #4754.
+    BeforeAll {
+        $script:fxRoot = Join-Path $TestDrive 'repo with space'
+        $script:fxServerDir = Join-Path $script:fxRoot 'mcps\internal\servers\roo-state-manager'
+        New-Item -ItemType Directory -Path (Join-Path $script:fxServerDir 'scripts') -Force | Out-Null
+        $helperJs = @'
+import fs from 'node:fs';
+// Writes down what reached the helper: its argv (are the two paths whole?) and the payload.
+const i = process.argv.indexOf('--content-file');
+let read = 'absent';
+if (i > 0) { try { read = fs.readFileSync(process.argv[i + 1], 'utf8'); } catch (e) { read = 'ERR ' + e.code; } }
+fs.writeFileSync(process.env.PROBE_WITNESS, JSON.stringify({ argv: process.argv.slice(2), read }));
+fs.writeSync(1, JSON.stringify({ ok: true, base: 'fixture', pgSynced: true, unserialized: false }) + '\n');
+process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
+'@
+        [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir 'scripts\rsm-dashboard-append.mjs'), $helperJs, [System.Text.UTF8Encoding]::new($false))
+
+        $functions = foreach ($name in 'Get-HealthNoteId', 'Write-NoteStderr', 'Publish-HealthNote') {
+            $m = [regex]::Match($script:hc, "(?ms)^function $name \{.*?^\}")
+            if (-not $m.Success) { throw "function $name introuvable dans le script sous test" }
+            $m.Value
+        }
+        # BOM : le fils est un 5.1, qui lit sans BOM en ANSI — et le script porte des em-dash.
+        $script:fxFunctions = Join-Path $TestDrive 'publisher-functions.ps1'
+        [System.IO.File]::WriteAllText($script:fxFunctions, ($functions -join "`r`n"), [System.Text.UTF8Encoding]::new($true))
+        $script:fxChild = Join-Path $TestDrive 'publisher-child.ps1'
+        $child = @'
+param([string]$FunctionsFile, [string]$RepoRoot, [string]$RsmServerDir, [string]$Witness, [int]$HelperExit)
+# Same preference as the real script: the functions must meet the same error semantics.
+$ErrorActionPreference = 'Continue'
+. $FunctionsFile
+$env:PROBE_WITNESS = $Witness
+$env:PROBE_HELPER_EXIT = [string]$HelperExit
+$r = Publish-HealthNote -Level 'INFO' -Text 'probe payload' -NoteId 'probe-note'
+[pscustomobject]@{ engine = $PSVersionTable.PSVersion.ToString(); Ok = $r.Ok; Verdict = $r.Verdict } | ConvertTo-Json -Compress
+'@
+        [System.IO.File]::WriteAllText($script:fxChild, $child, [System.Text.UTF8Encoding]::new($false))
+
+        function script:Invoke-PublisherUnder51 {
+            param([string]$Name, [int]$HelperExit)
+            $witness = Join-Path $TestDrive "witness-$Name.json"
+            $raw = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:fxChild `
+                -FunctionsFile $script:fxFunctions -RepoRoot $script:fxRoot -RsmServerDir $script:fxServerDir `
+                -Witness $witness -HelperExit $HelperExit 2>&1 | Out-String
+            $text = $raw.Trim()
+            $r = $null
+            try { $r = $text | ConvertFrom-Json } catch { $r = $null }
+            if ($null -eq $r) { throw "le fils powershell.exe n'a pas rendu de verdict (HelperExit=$HelperExit) : $text" }
+            $seen = $null
+            if (Test-Path -LiteralPath $witness) { $seen = Get-Content -LiteralPath $witness -Raw | ConvertFrom-Json }
+            [pscustomobject]@{ Engine = $r.engine; Ok = $r.Ok; Verdict = $r.Verdict; Seen = $seen }
+        }
+    }
+
+    It "Une publication reussie est jugee publiee : exit=0, Ok vrai — et le helper a recu les deux chemins entiers" -Skip:($env:OS -ne 'Windows_NT') {
+        $r = Invoke-PublisherUnder51 -Name 'ok' -HelperExit 0
+        $r.Engine | Should -Match '^5\.1' -Because "ce It ne prouve quelque chose que sous le moteur de la tache (moteur du fils : $($r.Engine))"
+        $r.Ok | Should -BeTrue -Because "verdict rendu : $($r.Verdict)"
+        $r.Verdict | Should -Match 'exit=0\b' -Because 'sans lecture de la poignee, 5.1 rend un code vide et la note passe pour non publiee'
+        $r.Seen | Should -Not -BeNullOrEmpty -Because 'le helper factice n a rien ecrit : il n a pas ete lance avec un chemin entier'
+        $r.Seen.read | Should -Be '[INFO] probe payload' -Because 'la charge est "[<Level>] <texte>" (gap 1)'
+        # Le chemin du helper est prouve entier par le fait meme que le helper a tourne (un
+        # chemin coupe = MODULE_NOT_FOUND, pas de temoin) ; process.argv[2..] d un module ESM
+        # commence apres le script.
+        @($r.Seen.argv) | Should -Be @('--machine', $env:COMPUTERNAME, '--content-file', (Join-Path $script:fxRoot 'outputs\mcp-watchdog\note-probe-note.txt')) -Because 'la charge doit arriver au helper en un seul argument, espace comprise'
+    }
+
+    It "Un helper qui sort en 7 est juge non publie : exit=7 — le code de sortie est lu, pas suppose" -Skip:($env:OS -ne 'Windows_NT') {
+        $r = Invoke-PublisherUnder51 -Name 'ko' -HelperExit 7
+        $r.Engine | Should -Match '^5\.1' -Because "moteur du fils : $($r.Engine)"
+        $r.Ok | Should -BeFalse -Because 'un helper en echec n est jamais une publication reussie'
+        $r.Verdict | Should -Match 'exit=7\b' -Because 'le verdict doit porter le code de sortie du helper'
     }
 }
 

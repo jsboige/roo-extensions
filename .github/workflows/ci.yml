@@ -1031,6 +1031,16 @@ jobs:
       - name: Run gdrivefs-watchdog-schtask-fail-loud suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/gdrivefs-watchdog-schtask-fail-loud.Tests.ps1 -CI
+      # PR #5209 review (6232550932, point 2): the healthcheck suite's last two Its
+      # drive the REAL Publish-HealthNote as a powershell.exe 5.1 child (fake helper,
+      # repo root with a space). The defect they pin — under 5.1, Start-Process
+      # -PassThru renders ExitCode $null unless the handle is read at launch — does
+      # not reproduce under pwsh 7, the engine of unit-pester's ubuntu runner, which
+      # skips both Its; the MCP-Chain-Healthcheck task itself runs under 5.1. Same
+      # pattern as the #4503/#4754 unit steps above: this is where the suite runs.
+      - name: Run mcp-chain-healthcheck suite (#5209 review)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/mcp-chain-healthcheck.Tests.ps1 -CI
       # #5085: the orphan-kernel sweep STOPS processes by PID, so its verdict
       # (owner-based, not parent-based) must be pinned by a suite that runs on
       # a Windows host: its children are powershell.exe 5.1, and the installer

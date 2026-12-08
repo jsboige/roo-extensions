@@ -829,13 +829,21 @@ Describe 'mcp-chain-watchdog sk-agent failure window (#4897 a+c)' {
             if (-not $publishMatch.Success) { throw 'Publish-HealthNote not found: the publication path would stay real' }
             $stubbed = $stubbed.Remove($publishMatch.Index, $publishMatch.Length).Insert($publishMatch.Index, @'
 function Publish-HealthNote {
-    param([string]$Level, [string]$Text, [int]$TimeoutSec = 200)
+    param([string]$Level, [string]$Text, [string]$NoteId = '', [int]$TimeoutSec = 200)
     # The note is recorded beside the state file (its DIRECTORY), never posted.
     Add-Content -Path (Join-Path (Split-Path $script:StateFile -Parent) "$Level.notes") -Value $Text -Encoding utf8
-    return $true
+    # Same contract as the real publisher (#5198): the caller reads .Ok and .Verdict.
+    return @{ Ok = $true; Verdict = 'stub: recorded, never posted' }
 }
 '@)
-            if ($stubbed -match '(?ms)^function Publish-HealthNote \{.*?^\}' -and $stubbed -match '\[System\.Diagnostics\.Process\]::Start') { throw 'the stubbed report still contains the process spawner' }
+            # The spawners the copy must not keep, in either generation of the publisher: the
+            # ephemeral MCP host of the before-state ([Process]::Start) and the CLI helper of
+            # #5198 (Start-Process node rsm-dashboard-append.mjs). The helper's name is looked
+            # for on a line that is not a comment, so the header comment above the function
+            # does not trip the guard. Review 6232550932 (PR #5209) point 1: pinned on the
+            # former spawner only, this guard could no longer throw once the publisher changed.
+            $script:spawnerPattern = '\[System\.Diagnostics\.Process\]::Start|Start-Process\b|(?m)^[^#\r\n]*rsm-dashboard-append\.mjs'
+            if ($stubbed -match '(?ms)^function Publish-HealthNote \{.*?^\}' -and $stubbed -match $script:spawnerPattern) { throw "the stubbed report still contains the process spawner ($($Matches[0]))" }
             $script:stubbedDir = Join-Path $TestDrive 'hc-script'
             New-Item -ItemType Directory -Path $script:stubbedDir -Force | Out-Null
             $script:stubbedPath = Join-Path $script:stubbedDir 'healthcheck-stubbed-4897-test.ps1'
@@ -878,10 +886,15 @@ function Publish-HealthNote {
         }
 
         It 'the report under test cannot post anything: the whole publisher is replaced' {
-            $script:hcContent | Should -Match '\[System\.Diagnostics\.Process\]::Start' -Because 'the real publisher spawns the local server'
+            # The real publisher runs the dashboard helper (Start-Process node, #5198). The
+            # test copy must carry neither that spawner nor the former one: a leftover would
+            # post a real note.
+            $script:hcContent | Should -Match "Start-Process -FilePath 'node'" -Because 'the real publisher runs the dashboard helper'
+            $script:hcContent | Should -Match '(?m)^[^#\r\n]*rsm-dashboard-append\.mjs' -Because 'the real publisher publishes through the shared helper'
             $stubbedText = Get-Content $script:stubbedPath -Raw
-            $stubbedText | Should -Not -Match '\[System\.Diagnostics\.Process\]::Start' -Because 'a leftover spawner in the test copy could post a real note'
+            $stubbedText | Should -Not -Match $script:spawnerPattern -Because 'a leftover spawner in the test copy could post a real note'
             $stubbedText | Should -Match 'Add-Content -Path \(Join-Path \(Split-Path \$script:StateFile -Parent\)'
+            $stubbedText | Should -Match 'return @\{ Ok = \$true; Verdict = ' -Because 'the double answers the contract the caller reads (.Ok / .Verdict): a bare $true sends every tick down the NOT-posted branch'
         }
 
         It 'a heartbeat due on a healthy window is the GREEN beat (the control for the red case above)' {
