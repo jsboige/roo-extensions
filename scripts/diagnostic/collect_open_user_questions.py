@@ -198,12 +198,20 @@ BOLD_TITLE_RE = re.compile(
 # `**Ce qui se passe** : …`) : il décrit, il ne pose pas.
 NUM_NAME_BOLD_RE = re.compile(
     r"^\s*\d{1,3}[.)]\s+\*{2}(?P<name>[^*]+?)\*{2}(?P<after>.*)$")
+# Marque de clôture qu'une parenthèse d'âge porte en queue : `(31 j, close)`,
+# `(8 j, fermée)`. UNE définition, deux lecteurs — le bord de parenthèse
+# (#5214, `PAREN_CLOSED_EDGE_RE`) et l'item numéroté que cette parenthèse
+# clôture (`NUM_TAIL_AGE_RE`) : un vocabulaire recopié dériverait en silence.
+CLOSED_MARK = r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)"
 # Item de liste numéroté en clair, clos par une parenthèse d'âge : `1) Jumeau
 # C# 03j — solveur LP pur-BCL … (2 j)`, `2) #27076 — texte McSherry … (8 j)`
-# (po-2023:CoursIA-2, 4 questions).
+# (po-2023:CoursIA-2, 4 questions). La parenthèse peut porter la clôture
+# après l'âge — `(8 j, close)` : sans cette queue la ligne n'était NI ouverte
+# NI fermée, elle sortait de la vue (fusion à blanc po-2024 ⊕ volet 3, 08/12).
 NUM_TAIL_AGE_RE = re.compile(
     r"^\s*\d{1,3}[.)]\s+(?P<title>.+?)\s*"
-    r"\((?P<paren>[^()]*?\d+\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b))\s*\)\s*$",
+    r"\((?P<paren>[^()]*?\d+\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*"
+    r"(?:[,;]\s*" + CLOSED_MARK + r"\s*)?)\)\s*$",
     re.I)
 ISSUE_REF_RE = re.compile(r"#\d{1,6}")
 # Compte de questions ouvertes que la lane annonce elle-même : « 2 questions
@@ -365,8 +373,8 @@ CLOSED_HINT_RE = re.compile(
 PAREN_CLOSED_EDGE_RE = re.compile(
     r"^\s*(?:"
     r"\d+(?:[.,]\d+)?\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*"
-    r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*$|"
-    r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*"
+    + CLOSED_MARK + r"\s*$|"
+    + CLOSED_MARK + r"\s*"
     r"(?:(?:le|depuis)\s+)?(?:\d[^)]*)?$)", re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
@@ -534,6 +542,25 @@ def age_in(text):
     return None
 
 
+def _carried_paren(text, attached=None):
+    """La parenthèse dont le bord peut porter la clôture (#5214).
+
+    Celle que la forme ATTACHE au titre quand elle en a une ; sinon la dernière
+    parenthèse d'âge du texte. Les chemins du volet 3 n'ont pas de groupe
+    `paren` — `1. **#23276** — Rotation du mot de passe (31 j, close)` était
+    lue ouverte sur l'arbre fusionné (mesure po-2024, 08/12). Seule une
+    parenthèse qui PORTE un âge est retenue : `(close)` seul ne suffit pas, et
+    la marque se lit au bord, par `PAREN_CLOSED_EDGE_RE` — `(12 j, aucun choix
+    fermé)` ne ferme pas plus ici que sur la forme d'origine.
+    """
+    if attached:
+        return attached
+    for inner in reversed(re.findall(r"\(([^()]*)\)", text or "")):
+        if parse_age_days(inner) is not None:
+            return inner
+    return None
+
+
 def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
@@ -641,8 +668,12 @@ def parse_question_line(line):
             if tail_age:
                 anywhere = QID_TOKEN_RE.findall(rest)
                 qid = anywhere[0] if len(anywhere) == 1 else "~" + title[:24]
-                return _finish_question(qid, int(tail_age.group("n")),
-                                        title + " " + rest)
+                # `_age_value`, comme `parse_age_days` et `age_in` : le groupe
+                # est décimal depuis rx#5219 (`2,3 j`) — un `int()` nu ici
+                # faisait tomber le collecteur entier (mesure 08/12).
+                return _finish_question(qid, _age_value(tail_age.group("n")),
+                                        title + " " + rest,
+                                        paren=_carried_paren(rest, paren))
         else:
             if qids:
                 qid = qids[0]
@@ -662,13 +693,15 @@ def parse_question_line(line):
         qid = refs[0] if refs else "~" + name[:24]
         after = after.strip()
         return _finish_question(qid, age_in(after),
-                                name + (" " + after if after else ""))
+                                name + (" " + after if after else ""),
+                                paren=_carried_paren(after))
     match = NUM_TAIL_AGE_RE.match(line)
     if match:
         title = match.group("title").strip()
         refs = ISSUE_REF_RE.findall(title[:12])
         qid = refs[0] if refs else "~" + title[:24]
-        return _finish_question(qid, parse_age_days(match.group("paren")), title)
+        return _finish_question(qid, parse_age_days(match.group("paren")), title,
+                                paren=match.group("paren"))
     return None
 
 
@@ -766,16 +799,17 @@ def declaration_carries_the_question(line, listed, lines):
     listed_qids = {q["qid"] for q in listed}
     if len(qids) == 1 and qids[0] not in listed_qids:
         return _finish_question(qids[0], age_in(remainder),
-                                remainder[remainder.find(qids[0]):])
+                                remainder[remainder.find(qids[0]):],
+                                paren=_carried_paren(remainder))
     if listed:
         return None
     if carries_inline_mandate(remainder):
         return _finish_question(_carried_title(remainder), age_in(remainder),
-                                remainder)
+                                remainder, paren=_carried_paren(remainder))
     others = [other for other in lines if not ASK_USER_LINE_RE.match(other)]
     if any(mandate_families(other) for other in others if FIELD_LABEL_RE.match(other)):
         return _finish_question(_carried_title(remainder), age_in(remainder),
-                                remainder)
+                                remainder, paren=_carried_paren(remainder))
     return None
 
 
@@ -856,7 +890,8 @@ def closure_citation(line):
     qids = QID_TOKEN_RE.findall(text)
     if len(qids) != 1:
         return None
-    question = _finish_question(qids[0], age_in(text), text[text.find(qids[0]):])
+    question = _finish_question(qids[0], age_in(text), text[text.find(qids[0]):],
+                                paren=_carried_paren(text))
     question["state"] = "closed"
     return question
 

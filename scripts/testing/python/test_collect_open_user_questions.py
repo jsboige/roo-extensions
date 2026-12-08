@@ -13,6 +13,7 @@ scripts/testing/python` tourne en CI sur ubuntu (même famille que
 test_check_degraded_escalations.py).
 """
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -1127,6 +1128,88 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(lane["questions"][0]["age_days"], 2)
         self.assertTrue(lane["questions"][0]["qid"].startswith("~A7"))
         self.assertFalse(lane["unparsed_format"])
+
+    def test_bold_title_with_a_declared_decimal_tail_age(self):
+        # Integration rx#5219 x volet 3 (essai de fusion po-2028 et fusion a
+        # blanc po-2024, 08/12) : `AGE_ANYWHERE_RE` accepte la forme decimale
+        # depuis rx#5219 (`2,3 j`, 11 occurrences mesurees sur le store). Le
+        # site lisait le groupe avec un `int()` nu — une seule ligne de cette
+        # forme faisait tomber le collecteur entier (ValueError, exit 1), sans
+        # marqueur de conflit : la ligne vivait dans une zone fusionnee seule.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**A7 — une GitHub App a creer ?** Sans reponse depuis 2,3 j (posee le 05/12).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [2])
+        self.assertEqual([q["state"] for q in lane["questions"]], ["open"])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_volet_3_forms_transmit_the_closure_of_their_age_parenthesis(self):
+        # #5214 (rx#5219, fusionnee la premiere) lit la cloture au bord de la
+        # parenthese d'age — `(31 j, close)` — mais seulement celle que la
+        # forme TRANSMET a `_finish_question`. Mesure po-2024 sur l'arbre
+        # fusionne (08/12) : les chemins du volet 3 ne la transmettaient pas —
+        # lu ouvert, ou pas lu du tout pour `(8 j, close)`.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+1. **Q-2026-12-07-1 (12 j, close)** — la premiere, citee close
+2. **#23276** — Rotation du mot de passe Google du carnet Colab (31 j, close)
+3) #27076 — texte McSherry a relire (8 j, close)
+4. **Nouvelle — Q92 : un hub mutualise ?** (0 j, close)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(sorted((q["qid"], q["age_days"], q["state"])
+                                for q in lane["questions"]),
+                         [("#23276", 31, "closed"), ("#27076", 8, "closed"),
+                          ("Q-2026-12-07-1", 12, "closed"),
+                          ("Q92", 0, "closed")])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_numbered_tail_age_still_requires_an_age_parenthesis(self):
+        # Garde : l'elargissement a la cloture (`(8 j, close)`) n'ouvre pas
+        # toute parenthese finale — un delai cite n'est pas un age de question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+1) Jumeau C# 03j — solveur LP pur-BCL, sans lib externe (2 j)
+2) Rotation du mot de passe — a faire dans la fenetre (8 j de delai)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [2])
+
+    def test_declaration_carried_question_reads_the_closure_of_its_age_parenthesis(self):
+        # Meme mesure, chemin « la declaration est la question » : le Qid unique
+        # hors gras, sa parenthese d'age porte la cloture.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — Q-po2028-19 **etendue** (12 j, close)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"], q["state"]) for q in lane["questions"]],
+                         [("Q-po2028-19", 12, "closed")])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_every_finish_question_call_transmits_the_parenthesis(self):
+        # Revue ai-01 du 08/12 (ordre de fusion) : rx#5219 lit la cloture au
+        # bord de la parenthese d'age ; un appel de `_finish_question` SANS
+        # `paren=` perd le correctif #5214 sur son chemin. Garde structurelle :
+        # chaque appel du module transmet la parenthese.
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        calls = [node for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == "_finish_question"]
+        self.assertTrue(calls)
+        missing = [node.lineno for node in calls
+                   if not any(keyword.arg == "paren" for keyword in node.keywords)]
+        self.assertEqual(missing, [])
 
     def test_declaration_carries_a_single_unbolded_qid(self):
         # Forme (i) — mesure : `[ASK-USER] po-2028:vllm — Q-po2028-19
