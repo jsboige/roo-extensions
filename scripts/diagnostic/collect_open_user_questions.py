@@ -203,10 +203,23 @@ FIELD_LABEL_RE = re.compile(
 # pas partie — une clôture supposée n'est pas une clôture ; la question reste
 # visible parmi les ouvertes.
 COPULA_BEFORE_MARK = r"(?:(?:a été|est|reste)\s+)?"
+# #5228 : la marque s'écrit aussi comme une réponse citée, collée à l'id en
+# tête du sujet — `**Q3 répondue « b »**`. Elle n'entrait ni dans
+# CLOSED_HINT_RE ni dans PAREN_ANSWERED_RE (#5224, qui lit la parenthèse
+# d'âge). Mêmes gardes que #5224 : la CITATION est exigée — `répondue`,
+# `répondue partiellement « … »` et `répondue le 06/12 « … »` restent
+# ouverts — et la marque se lit en tête seulement : `n'est pas répondue`,
+# `semble répondue` et une marque en milieu de sujet restent ouverts (une
+# question fermée à tort disparaît de la vue, la direction coûteuse).
+# Sonde du 08/12 (store + journal 30 j, 4 723 lignes question) : une seule
+# ligne bascule — celle de l'issue — et aucune vue retenue ne change (6
+# lignes portent la marque quelque part, les 5 autres dans une parenthèse).
+ANSWERED_MARK = r"\br[ée]pondue\b\s*«[^»]*»"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK +
-    r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
+    r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b|"
+    + ANSWERED_MARK + r")", re.I)
 # #5214 : une parenthèse porte parfois la clôture, `(31 j, close)` ou
 # `(close 14:10Z)`. QID_HEAD_RE la retire avant _finish_question : sa marque se
 # lit séparément, uniquement en tête ou en queue après l'âge. Une recherche

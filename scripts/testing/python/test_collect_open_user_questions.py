@@ -931,6 +931,37 @@ class WrittenFormatsAndClosures(unittest.TestCase):
                                   "Q40": "open", "Q89": "closed"})
         self.assertEqual(lane["question_count_open"], 4)
 
+    def test_an_answered_mark_at_the_subject_head_is_read_closed(self):
+        # #5228 (constat ai-01, 08/12) : la marque s'écrit aussi collée à l'id
+        # en tête du sujet — `**Q3 répondue « b »**` — et n'entrait ni dans
+        # CLOSED_HINT_RE ni dans PAREN_ANSWERED_RE (#5224, qui lit la
+        # parenthèse d'âge). Prévalence mesurée : 1 occurrence réelle (sonde
+        # du 08/12 sur le store + le journal : une seule ligne bascule,
+        # aucune vue retenue ne change). Les trois témoins de l'issue restent
+        # ouverts, et les gardes #5224 tiennent : citation exigée, pas de
+        # réponse partielle, pas de marque en milieu de sujet.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q3 répondue « b »** (22/11, en session interactive) : la passe des trois axes a été faite.
+- **Q3 n'est pas répondue** : le geste n'a pas été joué.
+- **Q38 semble répondue « OK »** : réponse supposée, non vérifiée.
+- **Q39 — la question répondue « b » reste à trancher** : marque en milieu de sujet.
+- **Q40** (6 j ; répondue partiellement « OK ») — b) reste posé.
+- **Q48** (3 j ; répondue) — sans citation.
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW])
+        self.assertEqual(code, 0)
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q3", "closed"), ("Q3", "open"), ("Q38", "open"),
+                          ("Q39", "open"), ("Q40", "open"), ("Q48", "open")])
+        self.assertEqual(lane["question_count_open"], 5)
+        self.assertEqual(lane["question_count_closed"], 1)
+        self.assertEqual(out.getvalue().count("(close)"), 1)
+        self.assertIn("5 question(s) ouverte(s)", out.getvalue())
+
     def test_aggregate_line_is_not_a_question(self):
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
