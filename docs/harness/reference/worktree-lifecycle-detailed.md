@@ -124,6 +124,26 @@ pas** une jonction : il retire le lien et laisse la cible intacte. `git worktree
 Une attribution d'acteur se publie **après reproduction** : ici, la première hypothèse (un
 `Remove-Item -Recurse`) a été infirmée par le laboratoire avant toute publication.
 
+**Complément du 08/12** (git 2.49.0.windows.1, arbre jetable, même protocole ; constat `#5218`).
+Trois précisions que la mesure du 29/11 ne portait pas :
+
+- **`--force` n'est pas la condition du danger.** Une jonction **ignorée** (`nm/` dans le
+  `.gitignore` — le cas exact d'un `node_modules`) ne rend pas le worktree « sale » :
+  `git worktree remove` **sans `--force`** rend exit `0` et supprime le contenu de la cible, sans un
+  mot. Une jonction **non ignorée** est, elle, refusée sans `--force` (exit `128`, `contains modified
+  or untracked files, use --force to delete it`) et le `--force` la traverse. « Worktree propre, sans
+  `--force` » n'est donc pas une propriété de sûreté sur Windows.
+- **Aucun second essai.** Après l'échec du 29/11 (`Invalid argument`, exit `255`) le worktree est
+  déenregistré : un second `git worktree remove` rend `fatal: '<chemin>' is not a working tree`
+  (exit `128`). La jonction restante se délie à la main — `cmd /c rmdir <jonction>`, qui ne la suit
+  pas.
+- **Les autres outils ne suivent pas davantage** (mêmes dossiers témoins, cible intacte après
+  coup) : `Remove-Item -Recurse -Force` sous PS 7.6.10 **et** PS 5.1, `cmd /c rmdir /s /q`, `node
+  fs.rmSync(…, {recursive:true})` v24.1.0 ; `.NET Directory.Delete(<dossier>, $true)` s'arrête sur
+  la jonction (`Paramètre incorrect : 'nm'`) et laisse le dossier en place. `git clean -fdx` retire
+  le lien seul (`Removing nm/`), cible intacte. Le vecteur est bien le retrait de **worktree**, pas
+  la suppression de fichiers.
+
 **Ce qui était déjà sûr.** Les quatre scripts de cleanup (`scripts/claude/worktree-cleanup.ps1` et,
 dans `scripts/maintenance/`, `cleanup-orphan-worktrees.ps1`, `cleanup-agent-orphan-worktrees.ps1`,
 `audit-worktrees-fleet.ps1`) délient par `Remove-ReparsePointsUnder` avant toute suppression, y
