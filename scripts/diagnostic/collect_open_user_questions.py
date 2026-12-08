@@ -176,15 +176,20 @@ PART_MARKER_RE = re.compile(
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 # Le premier token d'une entrée qui n'est PAS une question au user : un
 # cross-post taggé `ask-user` masquait l'entrée réelle de sa lane (#5104).
-# Forme GÉNÉRALE (jeton entre crochets, en capitales) et non liste énumérée :
-# `[URGENT][DISK]` et `[DEGRADED-ESCALATION]` passaient la liste et prenaient la
-# place d'une entrée de lane (mesuré sur le `global` du 07/12). Ni un jeton
-# d'identifiant (`[Q18]`, `[Q-GOOGLE]`, `[C-30393]`) ni un marqueur de
-# fragmentation (`[PART 2/2]`, qui appartient à la déclaration de la lane)
+# Deux formes, parce qu'elles ne se lisent pas avec la même casse :
+#   1. GÉNÉRALE, en capitales (un nouveau tag passe sans qu'on l'énumère) :
+#      `[URGENT][DISK]`, `[WS-INSTALL-REFUSED]` ;
+#   2. la liste historique, INSENSIBLE À LA CASSE : `[done]`, `[Reply]`, `[Ack]`
+#      redeviennent des questions si on la perd (revue ai-01 du 08/12, mesuré).
+# Ni un jeton d'identifiant (`[Q18]`, `[Q-GOOGLE]`, `[C-30393]`) ni un marqueur
+# de fragmentation (`[PART 2/2]`, qui appartient à la déclaration de la lane)
 # n'est un en-tête.
 OTHER_HEADER_RE = re.compile(
     r"^\s*\[\s*(?!PART\b)(?!Q[A-Za-z0-9_-]*\d|Q-[A-Za-z]|C-\d+)"
     r"[A-Z][A-Z0-9 _/-]{1,28}\s*\]")
+LEGACY_HEADER_RE = re.compile(
+    r"^\s*\[\s*(?:REPLY|DONE|INFO|ACK|TASK|WARN|ERROR|ASK|META|PROPOSAL|"
+    r"BLOCKED|CLAIMED|FRICTION|MANDATE|DEGRADED)\s*\]", re.I)
 CLOS_HEADER_RE = re.compile(
     r"^\[\s*ASK[- ]USER\s*\]\s*\[\s*CLOS(?:E|ED|ES|URES?)?\s*\]", re.I)
 
@@ -262,8 +267,10 @@ def question_kind(entry):
     (`[ASK-USER][DEGRADED-ESCALATION]`, `[ASK-USER][URGENT]`) fait de l'entrée
     une sonnerie/cross-post, pas la déclaration de la lane : la sonnerie
     d'escalade prenait la place de l'entrée d'une lane (#5104, mesuré).
-    `[ASK-USER][CLOS…]` est déjà traité plus haut, et un jeton d'identifiant
-    (`[Q18]`) reste une question.
+    `[ASK-USER][CLOS…]` est déjà traité plus haut, un jeton d'identifiant
+    (`[Q18]`) reste une question, et `[PART n/N]` appartient à la déclaration
+    fragmentée de la lane — le rejeter faisait disparaître l'entrée entière
+    (revue ai-01 du 08/12, mesuré).
     """
     head = declaration_text(entry["body"]).lstrip().lstrip("*").lstrip()
     if CLOS_HEADER_RE.match(head):
@@ -271,10 +278,13 @@ def question_kind(entry):
     match = ASK_USER_HEADER_RE.match(head)
     if match:
         second = re.match(r"\[\s*([^\]\n]{1,40})\s*\]", head[match.end():].lstrip())
-        if second and not QID_TOKEN_RE.search(second.group(1)):
-            return None
+        if second:
+            token = second.group(1)
+            if not QID_TOKEN_RE.search(token) and not re.match(r"^PART\b", token, re.I):
+                return None
         return "question"
-    if ASK_USER_TAG in entry["tags"] and not OTHER_HEADER_RE.match(head):
+    if ASK_USER_TAG in entry["tags"] and not OTHER_HEADER_RE.match(head) \
+            and not LEGACY_HEADER_RE.match(head):
         return "question"
     return None
 

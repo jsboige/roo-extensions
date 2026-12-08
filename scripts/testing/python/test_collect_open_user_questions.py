@@ -808,5 +808,24 @@ class WrittenFormatsAndClosures(unittest.TestCase):
             "question")
 
 
+    def test_part_marker_after_ask_user_header_keeps_the_declaration(self):
+        # Revue ai-01 du 08/12 sur la tete 968929b9 : le second jeton
+        # `[PART n/N]` etait rejete par le test du second crochet, donc la
+        # declaration fragmentee d'une lane disparaissait entierement.
+        for body in ("[ASK-USER][PART 1/2] myia-x:ws — Q1. a (2 j)",
+                     "[ASK-USER][PART 2/2] myia-x:ws — Q2. b (1 j)"):
+            self.assertEqual(
+                couq.question_kind({"body": body, "tags": ["ASK-USER"]}),
+                "question", body)
+
+    def test_lowercase_cross_post_header_is_not_a_question(self):
+        # Meme revue : le `re.I` de l'ancienne liste enumerée avait disparu,
+        # donc `[done]`, `[Reply]` ou `[Ack]` tagges `ask-user` redevenaient
+        # des questions.
+        for body in ("[done] reply", "[Reply] x", "[Ack] recu"):
+            self.assertIsNone(
+                couq.question_kind({"body": body, "tags": ["ask-user"]}), body)
+
+
 if __name__ == "__main__":
     unittest.main()
