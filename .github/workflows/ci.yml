@@ -260,6 +260,13 @@ on:
       # nothing, so a regression in the tree verdict would land silently on
       # every seat that consumes it.
       - 'scripts/diagnostic/check-node-tree-integrity.py'
+      # Same gap, measured on main (#5229, 08/12): collect_open_user_questions.py is
+      # exercised by scripts/testing/python/test_collect_open_user_questions.py,
+      # which re-runs only on a change to scripts/testing/python/**. A push touching
+      # ONLY the collector re-ran nothing -- and this collector decides which user
+      # questions are still open. The daily schedule (43 2 * * *) would find such a
+      # regression within a day; this entry finds it at the moment it lands.
+      - 'scripts/diagnostic/collect_open_user_questions.py'
       - '.claude/configs/scripts/**'
       - 'scripts/maintenance/cleanup-orphan-worktrees.ps1'
       - 'scripts/maintenance/cleanup-agent-orphan-worktrees.ps1'
