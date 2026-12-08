@@ -11,6 +11,11 @@
     Tests, in order:
       1. Local roo-state-manager wrapper: spawn + handshake (initialize + tools/list)
          — paths resolved relative to this script, works on any machine hosting the repo.
+      1b. Local wrapper, REAL tool call (#5154): one bounded tools/call
+         (roosync_diagnose/health — read-only, session-independent) through the same
+         wrapper. Layer 1 proves an RSM starts; it cannot see the failure measured on
+         web1 on 04/12, where the handshake answered for ~3 h and no tool call did.
+         Reports N/A when layer 1 did not pass: the prerequisite already names it.
       2. sparfenyuk mcp-proxy: HTTP GET http://127.0.0.1:9091/status        [host-of-bus only]
       3. TBXark proxy port: TCP connect to 127.0.0.1:9090                   [host-of-bus only]
       4. E2E chain: POST initialize on $MCP_PROXY_BASE_URL/roo-state-manager/mcp
@@ -49,6 +54,13 @@
 .PARAMETER HeartbeatMinutes
     Minimum interval between two GREEN heartbeat notes in -Scheduled mode. Default: 60.
 
+.PARAMETER ToolCallTimeoutSec
+    Bound of the real tool call (layer 1b, #5154). The layer reports FAIL when no
+    tools/call response arrives inside it; it then ends the wrapper's process tree
+    (see Stop-WrapperTree). Default: 60 —
+    keeps the worst tick inside the task's 5 min ExecutionTimeLimit next to the
+    200 s publish path (60 + 3 + 25 + 200 = 288 s), at 12x the 4.9 s measured on po-2026.
+
 .EXAMPLE
     .\mcp-chain-healthcheck.ps1
     # Prints a status table for each layer (manual diagnostic — unchanged behavior).
@@ -68,6 +80,8 @@ param(
     [switch]$Scheduled,
     [string]$StateFile = '',
     [int]$HeartbeatMinutes = 60,
+    # #5154: bound of the real tool call (layer 1b). See .PARAMETER above for the budget.
+    [int]$ToolCallTimeoutSec = 60,
     # #4897 (c): the watchdog's sk-agent real-call window. Read-only — this script
     # never writes it, never repairs anything. Default = skagent-window-state.json
     # in the directory the WATCHDOG declares as its own default -LogDir (the two
@@ -151,6 +165,129 @@ function Test-LocalWrapper {
     } catch {
         return @{ Ok = $false; Detail = $_.Exception.Message; Hint = 'check build freshness (scripts/claude/ensure-build-fresh.ps1)' }
     }
+}
+
+# ---------- Layer 1b: a REAL tool call on the local wrapper (#5154) ----------
+# Layer 1 proves an RSM STARTS (initialize + tools/list). It is blind to the failure
+# measured on web1 on 04/12: the server answered the handshake and stopped answering
+# tool calls for ~3 h, and all four layers stayed GREEN. This layer makes one real,
+# read-only tools/call through the same wrapper and turns RED when no response arrives
+# inside the bound.
+#
+# Tool chosen, and why not the obvious one: conversation_browser(action:"current") —
+# the instrument .claude/rules/tool-availability.md names — throws
+# WORKSPACE_NOT_SPECIFIED in a scheduled spawn (no session, no workspace context), so
+# it would turn every tick RED for a reason that is only an artefact of where the probe
+# runs. roosync_diagnose/health is read-only, session-independent, never throws, and
+# does not block on a cache refresh (#2766 S2+); it exercises the dispatch path, a
+# dynamic import and one PG aggregate read.
+#
+# stdin stays OPEN until the response: closing it right after the requests makes the
+# server shut down before the asynchronous tool call completes (measured 08/12 on
+# po-2026: exit in 1.1 s, id=3 never answered). Without the bound below the tick would
+# simply hang until the task's ExecutionTimeLimit kills it.
+function Test-LocalWrapperToolCall {
+    param(
+        [int]$TimeoutSec = 60,
+        [string]$ToolName = 'roosync_diagnose',
+        [string]$ArgumentsJson = '{"action":"health"}'
+    )
+    $wrapperPath = Join-Path $RsmServerDir 'mcp-wrapper.cjs'
+    if (-not (Test-Path $wrapperPath)) {
+        return @{ Ok = $false; Detail = 'wrapper file missing'; Hint = 'cd mcps/internal && git submodule update --init --recursive' }
+    }
+    $requests = @(
+        '{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"healthcheck","version":"1.0"}}}'
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+        ('{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"' + $ToolName + '","arguments":' + $ArgumentsJson + '}}')
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'node'
+    $psi.Arguments = '"' + $wrapperPath + '"'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        [void]$proc.Start()
+    } catch {
+        return @{ Ok = $false; Detail = "spawn failed: $($_.Exception.Message)"; Hint = 'check node on PATH and the wrapper path' }
+    }
+    # stderr is drained from the start: a full stderr pipe would block the server.
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    try {
+        foreach ($request in $requests) { $proc.StandardInput.WriteLine($request) }
+        $proc.StandardInput.Flush()
+    } catch { }
+    $budgetMs = $TimeoutSec * 1000
+    $answered = $null
+    $timedOut = $false
+    while ($null -eq $answered) {
+        $left = $budgetMs - [int]$sw.ElapsedMilliseconds
+        if ($left -le 0) { $timedOut = $true; break }
+        $readTask = $proc.StandardOutput.ReadLineAsync()
+        if (-not $readTask.Wait($left)) { $timedOut = $true; break }
+        $line = $readTask.Result
+        if ($null -eq $line) { break }          # EOF: the server exited
+        if ($line -notmatch '"id":3[,}]') { continue }   # cheap pre-filter, then parse
+        try { $msg = $line | ConvertFrom-Json } catch { continue }
+        if ($null -ne $msg -and "$($msg.id)" -eq '3') { $answered = $msg }
+    }
+    $elapsedMs = [int]$sw.ElapsedMilliseconds
+    # A wrapper that answered is alive and exits on stdin close within ~55 ms (measured);
+    # one that did not is either frozen or already gone. Either way the whole tree goes.
+    $graceMs = if ($null -ne $answered) { 3000 } else { 2000 }
+    Stop-WrapperTree -Process $proc -GraceMs $graceMs
+
+    if ($null -ne $answered) {
+        if ($answered.PSObject.Properties['result']) {
+            $isErr = [bool]($answered.result.PSObject.Properties['isError'] -and $answered.result.isError)
+            if (-not $isErr) {
+                return @{ Ok = $true; Detail = "tools/call $ToolName answered in $elapsedMs ms"; Hint = '' }
+            }
+            $text = ''
+            if ($answered.result.PSObject.Properties['content'] -and @($answered.result.content).Count -gt 0) {
+                $text = [string]@($answered.result.content)[0].text
+            }
+            if ($text.Length -gt 140) { $text = $text.Substring(0, 140) }
+            return @{ Ok = $false; Detail = "tools/call $ToolName answered isError in $elapsedMs ms: $text"; Hint = 'the server answers but the tool fails — read its content, then the RSM logs; no repair here' }
+        }
+        $errMsg = $answered.error
+        return @{ Ok = $false; Detail = "tools/call $ToolName refused: $($errMsg.code) $($errMsg.message)"; Hint = 'JSON-RPC error instead of a tool result — check the served build and .env' }
+    }
+    if ($timedOut) {
+        return @{ Ok = $false; Detail = "no tools/call response within $TimeoutSec s — the wrapper tree was killed"; Hint = 'the server accepts the handshake but stops answering tool calls (#5154) — read the RSM logs; no repair here' }
+    }
+    $exitText = 'exited before answering'
+    try { $exitText = "exited before answering (exit=$($proc.ExitCode))" } catch { }
+    return @{ Ok = $false; Detail = "server $exitText tools/call"; Hint = 'the server died between handshake and tool call — read its stderr in $env:TEMP\roo-state-manager-logs' }
+}
+
+# Ends a wrapper THIS SCRIPT started, with its process tree on Windows.
+# mcp-wrapper.cjs runs the server as a child process, and this repo has measured what
+# an RSM that outlives its client costs (mcp-wrapper.cjs header: 73 orphans, ~24 GB on
+# ai-01). Two facts, measured 08/12 with a fake wrapper and child:
+#   - with stdin closed first, a wrapper that answered exits in ~55 ms and cleans its
+#     `.ref-<pid>` pin; a wrapper that did not answer ignores it;
+#   - a child spawned the ordinary way dies with its Node parent, a child spawned
+#     detached survives the parent's death. taskkill /T ends both.
+# The handle is the one the caller spawned: no PID is looked up or guessed here.
+function Stop-WrapperTree {
+    param([System.Diagnostics.Process]$Process, [int]$GraceMs = 2000)
+    try { $Process.StandardInput.Close() } catch { }
+    if ($Process.WaitForExit($GraceMs)) { return }
+    if ($env:OS -eq 'Windows_NT') {
+        try { & taskkill.exe /PID $Process.Id /T /F 2>&1 | Out-Null } catch { }
+    } else {
+        # pwsh 7 / .NET 6 tree overload; the single-process one is the fallback for a
+        # runtime that lacks it (.NET Framework, i.e. Windows PowerShell 5.1).
+        try { $Process.Kill($true) } catch { try { $Process.Kill() } catch { } }
+    }
+    if (-not $Process.WaitForExit(3000)) { try { $Process.Kill() } catch { } }
 }
 
 # ---------- Layer 2: sparfenyuk mcp-proxy [host-of-bus only] ----------
@@ -403,10 +540,11 @@ function Write-HealthState {
 
 # ---------- run probes ----------
 $layerPlan = @(
-    @{ Id = '1'; Label = '1. Local wrapper';  Applicable = $true;        Test = { Test-LocalWrapper } }
-    @{ Id = '2'; Label = '2. sparfenyuk';     Applicable = $IsHostOfBus; Test = { Test-Sparfenyuk } }
-    @{ Id = '3'; Label = '3. TBXark proxy';   Applicable = $IsHostOfBus; Test = { Test-TbxarkPort } }
-    @{ Id = '4'; Label = '4. E2E (cloud)';    Applicable = $true;        Test = { Test-E2E -Path $BotEnvFile } }
+    @{ Id = '1';  Label = '1. Local wrapper';            Applicable = $true;        Test = { Test-LocalWrapper } }
+    @{ Id = '1b'; Label = '1b. Local wrapper tool call'; Applicable = $true;        Test = { Test-LocalWrapperToolCall -TimeoutSec $ToolCallTimeoutSec }; Requires = '1' }
+    @{ Id = '2';  Label = '2. sparfenyuk';               Applicable = $IsHostOfBus; Test = { Test-Sparfenyuk } }
+    @{ Id = '3';  Label = '3. TBXark proxy';             Applicable = $IsHostOfBus; Test = { Test-TbxarkPort } }
+    @{ Id = '4';  Label = '4. E2E (cloud)';              Applicable = $true;        Test = { Test-E2E -Path $BotEnvFile } }
 )
 if ($SkipE2E) { ($layerPlan | Where-Object Id -eq '4').Applicable = $false }
 
@@ -419,6 +557,19 @@ foreach ($layer in $layerPlan) {
         $results += [pscustomobject]@{ Layer = $layer.Label; Status = 'N/A'; Detail = 'not applicable on this machine'; Fix = '' }
         $naLayers += $layer.Label
         continue
+    }
+    # #5154: a layer that depends on another one is N/A when its prerequisite did not
+    # pass. The prerequisite already names the failure; a second FAIL row for the same
+    # root cause would inflate the dashboard note without adding information.
+    $requires = $layer['Requires']
+    if ($requires) {
+        $prereq = $results | Where-Object { $_.Layer -like "$requires. *" } | Select-Object -First 1
+        if ($null -eq $prereq -or $prereq.Status -ne 'OK') {
+            $why = if ($null -eq $prereq) { 'not run' } else { "$($prereq.Status): $($prereq.Detail)" }
+            $results += [pscustomobject]@{ Layer = $layer.Label; Status = 'N/A'; Detail = "not tested: layer $requires did not pass ($why)"; Fix = '' }
+            $naLayers += $layer.Label
+            continue
+        }
     }
     $r = & $layer.Test
     if ($r.NA) {
