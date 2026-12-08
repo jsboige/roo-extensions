@@ -57,12 +57,29 @@ Codes de sortie :
         dashboard) — un fichier muet n'est jamais un « zéro question »
         (fail-closed)
 
-Limite connue (vivant seulement) : seules les entrées intercom vivantes sont
-lues. Une question dont le post a été condensé dans une archive disparaît de
-la vue ; et une entrée global plus récente de la même lane est lue comme
-couvrant les questions hors-global de cette lane sans preuve de contenu.
-Une lane relit donc son entrée au cycle suivant et la reposte si elle a été
-condensée (règle #5051).
+Journal du `global` (#5104, volet 2) : la vue vivante ne retient que les
+derniers posts — mesuré le 05/12 (ai-01) et le 08/12 : 6 lanes, une entrée
+condensée quelques minutes après son post. L'organe lit donc AUSSI le journal
+PG du `global` (census des rangées archivées portant une déclaration ASK-USER,
+borné par `--journal-days`) et garde, par lane, la déclaration la plus
+récente des DEUX lectures (`source` : `live` ou `journal`). Une entrée
+condensée reste dans la vue ; les `[PART n/m]` d'un même append y sont
+recollés comme sur la vue vivante.
+
+Mesuré le 08/12 (3 297 rangées, 15/10 → 08/12) : 2 j = 3 pages, 7 j = 9 pages
+(911 rangées, 62 lanes), 30 j = 21 pages (5,2 Mo de corps) — au-delà du plafond
+de 20 pages de la primitive (`--journal-max-pages` le relève). Chaque page
+d'un census re-tire toute la fenêtre depuis PG : l'horizon par défaut reste
+court (7 j) et s'élargit sur demande.
+
+Un journal non servi (PG muet, hôte ancien, plafond de pages) garde le code
+de sortie et étiquette la vue « vivante seule » : c'est la vue d'avant, en
+moins complet — jamais un « zéro question » ; une lane absente a donc pu
+déclarer depuis l'horizon lu. Limites : (a) la vue vivante du dashboard
+`global`, celle qu'un humain lit, ne change pas — la règle « relire et
+reposter » (#5051) reste la sienne ; (b) une entrée global plus récente de la
+même lane est lue comme couvrant les questions hors-global de cette lane sans
+preuve de contenu.
 """
 
 import argparse
@@ -70,7 +87,7 @@ import importlib.util
 import json
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
@@ -97,6 +114,18 @@ TAGS_RE = re.compile(r"^\[tags:\s*(?P<tags>[^\]]*)\]", re.M)
 META_LINE_RE = re.compile(r"^\[(?:msg|reply-to|ack|tags):[^\]]*\]$")
 
 ASK_USER_TAG = "ask-user"
+# Journal du `global` (#5104, volet 2). Le census sert une rangée dont le tag
+# OU le jeton de tête vaut un des tags demandés : les deux graphies de la
+# déclaration sont demandées — mesuré le 08/12, `[ASK USER]` seul (sans le
+# tag) porte 8 rangées de plus sur tout le journal, 3 sur les 7 derniers jours.
+JOURNAL_TAGS = (ASK_USER_TAG, "ask user")
+JOURNAL_KEY = "global"
+# Horizon par défaut : 7 j = 9 pages mesurées le 08/12 (30 j en demandait 21,
+# pour un plafond de 20). 0 = ne pas lire le journal.
+DEFAULT_JOURNAL_DAYS = 7
+# Plafond de budget d'une lecture du journal : 10 min, au-delà la vue reste
+# « vivante seule » (jamais un blocage de l'organe sur un siège très lent).
+JOURNAL_BUDGET_MAX_S = 600.0
 ASK_USER_HEADER_RE = re.compile(r"^\[\s*ASK[- ]USER\s*\]", re.I)
 
 # --- Déclaration d'une question dans une entrée consolidée (#5104) ----------
@@ -130,16 +159,22 @@ NUM_BOLD_RE = re.compile(
 BOLD_TITLE_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<title>[^*]+?)\*{2}"
     r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
-AGE_RE = re.compile(r"^\s*(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+AGE_RE = re.compile(
+    r"^\s*(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # L'âge vit souvent APRÈS la date dans la même parenthèse : `(posée le 07/12
 # vers 15:20Z, sans réponse depuis 0 j)`, `(votre Concern du 04/12, sans
 # réponse depuis 3 j)`. Sans ce repli la question était lue sans âge (#5104).
 # La garde `(?<![A-Za-z0-9/:.])` écarte `07/12`, `15:20Z` et `5.3`.
 AGE_TAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9/:.：])(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+    r"(?<![A-Za-z0-9/:.：])(?P<n>\d+(?:[.,]\d+)?)"
+    r"\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+# La forme décimale (`2,3 j`, `1.0 j`) est réelle : 11 occurrences mesurées le
+# 08/12 sur 2 798 parenthèses (store + journal 60 j, 3 349 rangées). Sans le
+# groupe décimal, le repli attrapait le chiffre de queue — `0,7 j` se lisait 7,
+# `2,3 j` : 3, un âge faux dans l'arbitrage utilisateur (#5214).
 AGE_ANYWHERE_RE = re.compile(
     r"(?:sans\s+r[ée]ponse\s+depuis|depuis|pos[ée]e\s+il\s+y\s+a)\s*"
-    r"(?P<n>\d+)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+    r"(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # Libellés des champs du mandat (5 champs) et des rubriques de service : une
 # ligne qui s'ouvre sur l'un d'eux décrit une question, elle n'en pose pas.
 FIELD_LABEL_RE = re.compile(
@@ -160,19 +195,37 @@ FIELD_LABEL_RE = re.compile(
 # disparaissait de la vue transversale, la direction coûteuse (ai-01, revue de
 # rx#5188, 07/12). La tête est celle du texte déjà débarrassé de son id par
 # QID_HEAD_RE et de ses astérisques par _finish_question.
+# Une copule peut séparer l'id de la marque (#5199, mesuré sur le global :
+# « Q34 est close », 10 occurrences) : lue ouverte, la question citée close
+# sur-comptait la lane. La copule reste COLLÉE à la marque, en tête : ni une
+# négation (« n'est pas close »), ni « reste ouverte », ni « Le service est
+# fermé : faut-il le rouvrir ? » ne ferment une question. `semble` n'en fait
+# pas partie — une clôture supposée n'est pas une clôture ; la question reste
+# visible parmi les ouvertes.
+COPULA_BEFORE_MARK = r"(?:(?:a été|est|reste)\s+)?"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    + COPULA_BEFORE_MARK +
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
 # #5214 : une parenthèse porte parfois la clôture, `(31 j, close)` ou
 # `(close 14:10Z)`. QID_HEAD_RE la retire avant _finish_question : sa marque se
 # lit séparément, uniquement en tête ou en queue après l'âge. Une recherche
 # libre fermerait à tort Q24 `(12 j, aucun choix fermé)` : là, « fermé »
 # qualifie le choix, pas la question.
+# La branche de tête exige une DATE derrière la marque (nue, ou après `le` /
+# `depuis`) — pas « n'importe quoi » : `close quand : 3 votes` et `close à la
+# fin du sprint` sont des CONDITIONS, elles ne ferment pas ; la forme nue
+# `(close)` reste acceptée. Les formes réelles `(N j, close)` et
+# `(close 14:10Z)` viennent du balayage de po-2028 sur `global.md` et les 469
+# archives du miroir G:. Sur le store + le journal PG (08/12, 60 j, 3 349
+# rangées, 2 798 parenthèses) cette regex n'en ferme aucune — elle ne change
+# donc aucun état de la vue retenue (sonde `.tmp/c526-corpus.py`).
 PAREN_CLOSED_EDGE_RE = re.compile(
     r"^\s*(?:"
-    r"\d+\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*"
+    r"\d+(?:[.,]\d+)?\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*"
     r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*$|"
-    r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\b[^)]*$)", re.I)
+    r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*"
+    r"(?:(?:le|depuis)\s+)?(?:\d[^)]*)?$)", re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
 # « Close quand » de la question la déclarait close (mesuré : 14 questions
@@ -304,26 +357,34 @@ def is_user_question(entry):
     return question_kind(entry) is not None
 
 
+def _age_value(raw):
+    """`26` -> 26, `2,3` -> 2, `1.5` -> 1. Plancher, comme `age_days_since`
+    (`.days` d'un delta) : le même âge quel que soit le chemin de lecture."""
+    return int(float(raw.replace(",", ".")))
+
+
 def parse_age_days(paren):
     """`(26 j, EPIC #x)` -> 26. `(3 days)`, `(15d)` tolérés. Sinon None.
 
     Repli (#5104) : l'âge n'est pas toujours en tête de parenthèse —
     `(posée le 07/12 vers 15:20Z, sans réponse depuis 0 j)` et
     `(votre Concern du 04/12, sans réponse depuis 3 j)` étaient lus SANS âge.
-    AGE_TAIL_RE écarte les jetons de date (`07/12`, `15:20Z`).
+    AGE_TAIL_RE écarte les jetons de date (`07/12`, `15:20Z`). La forme
+    décimale est lue au plancher (`2,3 j` -> 2, `0,7 j` -> 0), jamais le
+    chiffre de queue (#5214, mesuré).
     """
     match = AGE_RE.match(paren or "")
     if match:
-        return int(match.group("n"))
+        return _age_value(match.group("n"))
     match = AGE_TAIL_RE.search(paren or "")
-    return int(match.group("n")) if match else None
+    return _age_value(match.group("n")) if match else None
 
 
 def age_in(text):
     """Premier âge lisible d'un texte : `sans réponse depuis 4 j`, `(0 j)`, `(10 j).`"""
     match = AGE_ANYWHERE_RE.search(text or "")
     if match:
-        return int(match.group("n"))
+        return _age_value(match.group("n"))
     for paren in re.findall(r"\(([^)]*)\)", text or ""):
         age = parse_age_days(paren)
         if age is not None:
@@ -363,7 +424,16 @@ def parse_declaration_line(line):
         qids = QID_TOKEN_RE.findall(span)
         if len(qids) == 1:
             tail = remainder.split(span, 1)[1] if span in remainder else ""
-            return _finish_question(qids[0], age_in(remainder), span + " " + tail)
+            # #5214 : la parenthèse ATTACHÉE au titre porte parfois la
+            # clôture (`**Q80, collecteur Docker** (31 j, close)`). Sans elle,
+            # ce quatrième chemin laissait la question ouverte — les trois
+            # autres appels de _finish_question la transmettent (revue
+            # NanoClaw du 08/12, reproduction exécutée). `tail` s'ouvre sur les
+            # `**` de fermeture du titre en gras : ils se sautent.
+            attached = re.match(r"[\s*]*\(([^)]*)\)", tail)
+            paren = attached.group(1) if attached else None
+            return _finish_question(qids[0], age_in(remainder), span + " " + tail,
+                                    paren=paren)
     return None
 
 
@@ -585,6 +655,42 @@ def default_dashboard_files(dashboard_dir):
                   if " (" not in p.name and p.name != "mcp-dashboard.md")
 
 
+def read_global_journal(organ, url, bearer, now, days=DEFAULT_JOURNAL_DAYS,
+                        timeout=30.0, max_pages=None, call=None):
+    """(entries, report) du journal archivé du `global` (#5104, volet 2).
+
+    Le census (#5002) sert les rangées ARCHIVÉES portant la déclaration, ce
+    que la fenêtre intercom vivante ne fait plus : une entrée condensée y
+    reste lisible. `days` borne l'horizon (None = tout le journal) ; chaque
+    page re-tire toute la fenêtre depuis PG — l'appelant choisit son horizon,
+    le défaut est court. `call` est le transport (défaut : celui de
+    l'organe), injectable pour un rejeu sans réseau. `report` décrit ce qui a
+    été lu (`served`, `since`, `paged`, `reason`) : un journal non servi est
+    un constat, pas une absence de déclaration.
+
+    Le budget hérite de la primitive (plancher 60 s pour une clé, calibré sur
+    des pages de 10 s) JETAIT les pages déjà lues dès que la latence moyenne
+    dépassait ~6,7 s — mesuré en revue : 8 s/page, lecture stoppée en page 8,
+    0 entrée rendue. Il est donc dimensionné sur la lecture demandée
+    (`pages × timeout`, un siège lent doit pouvoir finir ses 9 pages) et
+    borné par JOURNAL_BUDGET_MAX_S, rapporté dans `report["time_budget"]`.
+    """
+    since = None
+    if days is not None:
+        since = (now - timedelta(days=days)).isoformat(timespec="milliseconds")
+    pages = organ.CENSUS_MAX_PAGES if max_pages is None else max_pages
+    budget = min(JOURNAL_BUDGET_MAX_S,
+                 max(organ.CENSUS_TIME_BUDGET_S, pages * timeout))
+    report = {"key": JOURNAL_KEY, "days": days, "since": since,
+              "time_budget": budget}
+    entries, census = organ.read_journal_census(
+        organ._load_transport() if call is None else call, url, bearer,
+        timeout=timeout, tags=JOURNAL_TAGS, keys=[JOURNAL_KEY], since=since,
+        max_pages=pages, time_budget=budget)
+    report.update(census)
+    return entries, report
+
+
 def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
     """(boards, errors) — dashboards servis par le STORE (PG), autorite depuis
     #4131 G-DASH : le miroir G: est un export derive, repare toutes les 6 h,
@@ -630,31 +736,81 @@ def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
     return boards, errors
 
 
-def collect(boards, now):
-    """La matière de la sortie. boards = sortie de load_dashboards()."""
-    boards = [dict(board, entries=merge_split_entries(board["entries"]))
-              for board in boards]
+def collect(boards, now, journal=None):
+    """La matière de la sortie. boards = sortie de load_dashboards().
 
-    # 1. Vue global : dernière entrée-déclaration par lane.
-    views = {}
-    kinds = {}
-    superseded = 0
+    `journal` = sortie de read_global_journal() (#5104, volet 2), None = vue
+    vivante seule (rejeu miroir / --dashboard-file, lecture inchangée).
+    """
+    # Hors global : les [PART n/N] se recollent comme avant le volet 2, sur
+    # l'ordre du tableau. Chaque partie porte la déclaration : lues séparément
+    # dans le balayage « hors global », une déclaration en 2 parties comptait
+    # 2 fois, avec pour seul extrait son marqueur, et sa 2e partie (+1 ms)
+    # passait pour postée APRÈS la consolidation (mesuré en test, 08/12). Le
+    # global, lui, se recolle sur l'union vivant + journal, triée (ci-dessous).
+    boards = [dict(board, entries=(list(board["entries"])
+                                   if board["type"] == "global"
+                                   else merge_split_entries(board["entries"])))
+              for board in boards]
+    journal_entries = []
+    journal_report = None
+    if journal is not None:
+        journal_entries, journal_report = journal
+    # Les [PART n/N] se recollent sur l'UNION vivant + journal, triée par
+    # horodatage (#5104 revue) : une condensation peut archiver la partie 1 et
+    # laisser la 2 dans le vif. Recoller chaque source à part ferait gagner
+    # l'orpheline vivante (horodatée à +1 ms) sur la déclaration complète du
+    # journal — la perte de questions que le volet 2 doit supprimer. Chaque
+    # rangée garde son drapeau `journal` pour rendre la provenance de la
+    # déclaration retenue (une partie 1 vivante re-collée avec des parties
+    # archivées reste une déclaration du vivant).
+    global_entries = []
     for board in boards:
         if board["type"] != "global":
             continue
         for entry in board["entries"]:
-            kind = question_kind(entry)
-            if kind is None:
-                continue
-            lane = entry["lane"]
-            if lane in views:
-                superseded += 1
-                if entry["ts"] >= views[lane]["ts"]:
-                    views[lane] = entry
-                    kinds[lane] = kind
-            else:
+            entry.setdefault("journal", False)
+            global_entries.append(entry)
+    # Une condensation archive un message que le store sert ENCORE dans le
+    # vif : la même rangée arrive deux fois. On garde l'exemplaire du vivant
+    # (identité = messageId), sinon un [PART 2/2] dupliqué se place APRÈS la
+    # famille re-collée à horodatage égal et reprend la place de la
+    # déclaration complète (revue #5104, reproduction exécutée). Une rangée
+    # sans id n'est pas dédupliquée — elle n'a pas d'identité à comparer.
+    seen_live_ids = {e.get("id") for e in global_entries if e.get("id")}
+    for entry in journal_entries:
+        if entry.get("id") and entry["id"] in seen_live_ids:
+            continue
+        entry["journal"] = True
+        global_entries.append(entry)
+    merged_global = merge_split_entries(sorted(global_entries,
+                                               key=lambda e: e["ts"]))
+
+    # 1. Vue global : dernière entrée-déclaration par lane, sur la vue vivante
+    #    ET le journal (#5104). Le vivant passe d'abord : à horodatage égal,
+    #    `>=` conserve la déclaration re-collée avec le vivant. Dans le journal
+    #    (census trié `created_at ASC, id ASC`), le même `>=` garde la DERNIÈRE
+    #    rangée à horodatage égal, pas la première. Une entrée plus ancienne de
+    #    la même lane ne fait pas monter le compte des remplacées : sinon les
+    #    milliers de rangées du journal gonfleraient ce compteur, qui décrit la
+    #    vue vivante.
+    views = {}
+    kinds = {}
+    superseded = 0
+    for entry in merged_global:
+        kind = question_kind(entry)
+        if kind is None:
+            continue
+        lane = entry["lane"]
+        if lane in views:
+            if entry["ts"] >= views[lane]["ts"]:
+                if not entry.get("journal") and not views[lane].get("journal"):
+                    superseded += 1
                 views[lane] = entry
                 kinds[lane] = kind
+        else:
+            views[lane] = entry
+            kinds[lane] = kind
     lanes = []
     warnings = []
     for lane in sorted(views):
@@ -664,6 +820,7 @@ def collect(boards, now):
             "lane": lane,
             "entry_ts": entry["ts"].isoformat(),
             "entry_age_days": age_days_since(entry["ts"], now),
+            "source": "journal" if entry.get("journal") else "live",
             "parts": parts,
             "parts_orphan": bool(entry.get("parts_orphan")),
             "excerpt": excerpt_of(entry),
@@ -726,11 +883,37 @@ def collect(boards, now):
                 "excerpt": excerpt_of(entry),
             })
     off_global.sort(key=lambda q: q["ts"], reverse=True)
-    return {"generated_at": now.isoformat(),
+    data = {"generated_at": now.isoformat(),
             "lanes": lanes, "superseded_entries": superseded,
             "off_global": off_global,
             "unparsed_lanes": [l["lane"] for l in lanes if l["unparsed_format"]],
             "warnings": warnings}
+    if journal_report is not None:
+        data["journal"] = journal_report
+        journal_lanes = sum(1 for l in lanes if l["source"] == "journal")
+        if journal_lanes:
+            data["journal"]["lanes_restored"] = journal_lanes
+        if not journal_report.get("served"):
+            reason = (journal_report.get("reason")
+                      or journal_report.get("instrument_error") or "sans motif")
+            data["warnings"].append(
+                f"journal du global non servi ({reason}) — vue vivante seule : "
+                "les entrées déjà condensées n'y sont pas lues")
+    return data
+
+
+def journal_degraded_note(journal):
+    """Texte du label quand le journal n'a pas été servi (règle 4 : une sortie
+    moins complète se rapporte avec son défaut, jamais comme un résultat
+    normal). None si le journal a été servi."""
+    if not journal or journal.get("served"):
+        return None
+    reason = (journal.get("reason") or journal.get("instrument_error")
+              or "sans motif")
+    horizon = f"{journal['days']} j" if journal.get("days") is not None else "tout le journal"
+    return (f"journal du global non servi ({reason}) — vue vivante seule, "
+            f"horizon {horizon} : une lane absente a pu déclarer, ses questions "
+            "ne sont simplement pas lues ici")
 
 
 def render_markdown(data):
@@ -743,16 +926,34 @@ def render_markdown(data):
         # bloc stdout lui-même, pas seulement en stderr/JSON.
         lines.append(f"**[SOURCE DÉGRADÉE : {data['degraded_source']}]**")
         lines.append("")
+    journal_note = journal_degraded_note(data.get("journal"))
+    if journal_note:
+        lines.append(f"**[VUE VIVANTE SEULE : {journal_note}]**")
+        lines.append("")
     lines += [
         "# Questions ouvertes flotte",
         f"(reconstruit {data['generated_at']} par collect_open_user_questions.py — "
-        "lecture seule, source : dashboards ; l'entrée ASK-USER de chaque lane "
-        "reste l'état, ceci est une vue)",
+        "lecture seule, source : dashboards + journal du global ; l'entrée ASK-USER "
+        "de chaque lane reste l'état, ceci est une vue)",
         "",
         f"**{len(data['lanes'])} lane(s), {total} question(s) ouverte(s) dans la vue "
         f"global consolidée** ; {len(data['off_global'])} question(s) vivant hors global.",
         "",
     ]
+    journal = data.get("journal")
+    if journal:
+        if journal.get("served"):
+            horizon = (f"{journal['days']} j" if journal.get("days") is not None
+                       else "tout le journal")
+            pages = journal.get("paged", {}).get(JOURNAL_KEY)
+            pages_text = f", {pages} pages" if pages else ""
+            restored = journal.get("lanes_restored", 0)
+            restored_text = (f" ; {restored} lane(s) lue(s) au journal"
+                             if restored else "")
+            lines.append(f"_Journal du global : {journal.get('count', 0)} "
+                         f"rangée(s) archivée(s) lue(s), horizon {horizon}"
+                         f"{pages_text}{restored_text}._")
+            lines.append("")
     if data.get("unparsed_lanes"):
         # Un défaut de lecture se voit, il ne se tait pas (#5104) : la lane
         # reste listée, ses questions sont déclarées non lues.
@@ -769,7 +970,7 @@ def render_markdown(data):
             status = lane.get("status", "open")
             closed_suffix = ", clôture" if status == "closed" else ""
             lines.append(f"### {lane['lane']} (entrée du {lane['entry_ts']}"
-                         f"{suffix}{closed_suffix})")
+                         f"{suffix}{closed_suffix}, {lane.get('source', 'live')})")
             if status == "closed":
                 lines.append("- (entrée de clôture — 0 question ouverte)")
             elif lane["questions"]:
@@ -830,13 +1031,31 @@ def main(argv=None):
                              "— meme ordre que l'organe des escalades, #4901)")
     parser.add_argument("--now", default=None,
                         help="horloge (ISO-8601) — déterminisme des tests")
+    parser.add_argument("--journal-days", type=int, default=DEFAULT_JOURNAL_DAYS,
+                        metavar="N",
+                        help=f"horizon en jours du journal archivé du global "
+                             f"(défaut {DEFAULT_JOURNAL_DAYS}) ; 0 = ne pas le lire "
+                             f"(rejeu miroir/vivant seul). Mesuré le 08/12 : 2 j = "
+                             f"3 pages, 7 j = 9, 30 j = 21")
+    parser.add_argument("--journal-max-pages", type=int, default=None,
+                        metavar="N",
+                        help=f"plafond de pages du census du journal "
+                             f"(défaut : celui de la primitive, 20) — à relever "
+                             f"pour un horizon > {DEFAULT_JOURNAL_DAYS} j")
     parser.add_argument("--json", action="store_true", dest="as_json",
                         help="sortie JSON au lieu du bloc markdown")
     args = parser.parse_args(argv)
 
     now = parse_ts(args.now) if args.now else datetime.now(timezone.utc)
+    if args.journal_days < 0:
+        print("--journal-days : un horizon négatif ne se mesure pas", file=sys.stderr)
+        return 2
+    if args.journal_max_pages is not None and args.journal_max_pages < 1:
+        print("--journal-max-pages : au moins 1", file=sys.stderr)
+        return 2
 
     degraded_source = None
+    journal = None
     if args.dashboard_files:
         paths = [Path(p) for p in args.dashboard_files]
         if not paths:
@@ -866,6 +1085,10 @@ def main(argv=None):
                 print(f"env-file : {env_warning}", file=sys.stderr)
             url, bearer = organ.resolve_proxy_config(None, None, file_values)
             boards, errors = load_dashboards_from_store(url, bearer)
+            if args.journal_days > 0:
+                journal = read_global_journal(
+                    organ, url, bearer, now, days=args.journal_days,
+                    max_pages=args.journal_max_pages)
         except Exception as exc:
             # Exception d'import (lecteur store absent/cassé) ou de transport
             # (appel levé, pas retour None) : instrument cassé, pas une lecture
@@ -892,6 +1115,7 @@ def main(argv=None):
             else:
                 errors = errors + mirror_errors
             degraded_source = "miroir G: (repli — store PG illisible)"
+            journal = None  # le miroir ne sert pas le journal PG
 
     if errors:
         for err in errors:
@@ -900,9 +1124,15 @@ def main(argv=None):
               "(un dashboard muet n'est pas un « zéro question »)", file=sys.stderr)
         return 2
 
-    data = collect(boards, now)
+    data = collect(boards, now, journal=journal)
     if degraded_source:
         data["degraded_source"] = degraded_source
+    # Le label d'une vue moins complète va sur stderr QUEL QUE SOIT le format
+    # (revue #5104) : en --json, stdout reste du JSON pur, le défaut se lit
+    # sur stderr ET dans data["warnings"].
+    journal_note = journal_degraded_note(data.get("journal"))
+    if journal_note:
+        print(f"[VUE VIVANTE SEULE : {journal_note}]", file=sys.stderr)
     if args.as_json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:

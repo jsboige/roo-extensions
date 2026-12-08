@@ -587,6 +587,68 @@ class CensusContract(unittest.TestCase):
         self.assertFalse(report["served"], report)
         self.assertIn("budget de 60 s epuise en page 16", report["unserved"][0])
 
+    # --- #5104 : une lecture bornee, pour un appelant a horizon date --------
+
+    def test_since_bounds_the_first_page_and_paging_keeps_bounding(self):
+        # Sans `since`, la premiere page relit TOUT le journal : sur le tag
+        # `ask-user` du `global` (3 297 rangees, 54 jours) cela depasse la
+        # borne de 20 pages (mesure web2, 08/12). Avec une borne, la fenetre
+        # tient en quelques pages ; les pages suivantes restent bornees par le
+        # curseur, jamais par la borne de depart.
+        boundary = self.message(T2, tags=["ASK-USER"], identifier="m-2")
+        repair = self.message(T3, tags=["ASK-USER"], identifier="m-3")
+        page1 = self.truncated_page([boundary, repair], "m-3")
+        page2 = self.census_envelope([boundary, repair])
+
+        def call(arguments, url, bearer, timeout=10.0, return_rejected_text=False):
+            self.census_calls.append(arguments)
+            if arguments.get("since") == T2:
+                # Enveloppe complete : le store la serialise, comme fake_store.
+                body = json.dumps(page2)
+            else:
+                body = str(page1)
+            return {"content": [{"type": "text", "text": body}]}
+
+        entries, report = cde.read_journal_census(
+            call, "u", "b", keys=[KEY], since="2026-11-01T00:00:00Z")
+        self.assertEqual(self.census_calls[0]["since"], "2026-11-01T00:00:00Z")
+        self.assertEqual(self.census_calls[1]["since"], T2)
+        self.assertEqual(len(self.census_calls), 2, self.census_calls)
+        self.assertTrue(report["served"], report)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(report["paged"], {KEY: 2})
+
+    def test_an_explicit_page_cap_bounds_the_read(self):
+        # 30 jours d'ASK-USER = 21 pages : l'appelant relève le plafond, la
+        # cle n'est plus « non servie » par defaut.
+        calls = []
+
+        def call(arguments, url, bearer, timeout=10.0, return_rejected_text=False):
+            calls.append(arguments)
+            n = len(calls)
+            if n < 3:
+                row = self.message(f"2026-11-01T08:0{n}:00.000Z",
+                                   tags=["ASK-USER"], identifier=f"m-{n}")
+                cut = self.message(f"2026-11-01T09:0{n}:00.000Z",
+                                   tags=["ASK-USER"], identifier=f"c-{n}")
+                return {"content": [{"type": "text",
+                                     "text": str(self.truncated_page([row, cut], f"c-{n}"))}]}
+            return {"content": [{"type": "text",
+                                 "text": json.dumps(self.census_envelope([]))}]}
+
+        _, report = cde.read_journal_census(call, "u", "b", keys=[KEY], max_pages=1)
+        self.assertEqual(len(calls), 1, len(calls))
+        self.assertFalse(report["served"])
+        self.assertIn("1 pages sans fin", report["unserved"][0])
+
+        calls.clear()
+        entries, report = cde.read_journal_census(call, "u", "b", keys=[KEY],
+                                                  max_pages=5)
+        self.assertEqual(len(calls), 3, len(calls))
+        self.assertTrue(report["served"], report)
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(report["paged"], {KEY: 3})
+
 
 if __name__ == "__main__":
     unittest.main()
