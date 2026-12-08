@@ -773,6 +773,117 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(states, {"Q1": "open", "Q2": "open", "Q87": "closed"})
         self.assertEqual(lane["question_count_open"], 2)
 
+    def test_closure_in_age_parenthesis_is_recognized(self):
+        # #5214 : QID_HEAD_RE retire la parenthese avant CLOSED_HINT_RE. La
+        # marque n'y compte qu'en tete, ou en queue apres l'age : jamais un mot
+        # de cloture libre, qui pourrait qualifier autre chose que la question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q76** (31 j, close) — clés qui circulent : réponse reçue.
+- **Q-PATIENCE** (close 14:10Z) : attente terminée.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            {q["qid"]: q["state"] for q in lane["questions"]},
+            {"Q76": "closed", "Q-PATIENCE": "closed"})
+        self.assertEqual(lane["questions"][0]["age_days"], 31)
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_closure_in_age_parenthesis_must_be_at_an_edge(self):
+        # Témoin négatif de #5214 : « fermé » décrit un choix, pas Q24.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q24** (12 j, aucun choix fermé) — purger l'ancien jeton de connexion ?
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertEqual(lane["questions"][0]["age_days"], 12)
+        self.assertEqual(lane["question_count_open"], 1)
+
+    def test_closure_on_a_declaration_line_is_recognized(self):
+        # Revue NanoClaw de rx#5219 (08/12, reproduction exécutée) : sur les
+        # quatre appels de _finish_question, celui de la ligne de déclaration
+        # ne transmettait pas la parenthèse — la marque y restait invisible.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] prêt au clic — **Q80, collecteur d'événements Docker** (31 j, close)
+
+**Ce qui se passe** : l'installation demandait une fenêtre UAC.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q80"])
+        self.assertEqual(lane["questions"][0]["state"], "closed")
+        self.assertEqual(lane["questions"][0]["age_days"], 31)
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_a_closing_condition_in_parenthesis_does_not_close(self):
+        # Même revue : la branche de tête acceptait n'importe quoi après la
+        # marque. Une CONDITION (« close quand : 3 votes ») dit QUAND la
+        # question se fermera : elle est encore ouverte. La marque de tête
+        # exige une date — nue (`14:10Z`), ou après `le` / `depuis`.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q21** (close quand : 3 votes) — quelle date ?
+- **Q22** (close à la fin du sprint) — quel choix ?
+- **Q23** (close après 3 essais) — quelle option ?
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q21": "open", "Q22": "open", "Q23": "open"})
+        self.assertEqual(lane["question_count_open"], 3)
+
+    def test_a_dated_closure_in_parenthesis_is_read_closed(self):
+        # Témoin de non-régression du resserrement ci-dessus : la date reste
+        # la preuve de la clôture, et la marque nue aussi.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q61** (close le 04/12 12:13Z, sans user) : relais pris par une autre lane.
+- **Q62** (fermée depuis 3 j) : réponse user.
+- **Q63** (close) : réponse user.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q61": "closed", "Q62": "closed", "Q63": "closed"})
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_decimal_ages_are_read_at_the_floor(self):
+        # Même revue : `0,7 j` se lisait 7 (le repli attrapait le chiffre de
+        # queue) et `1.5 j` se lisait sans âge. Forme réelle : 11 occurrences
+        # sur 2 461 parenthèses du journal et du store (mesure du 08/12).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q70** (2,3 j) — carnet sans jumeau C#.
+- **Q86** (0,7 j) — fenêtre UAC pour redéployer la garde.
+- **Q81** (1.0 j) — relève de crise disque.
+- **Q17** (1.5 j — ouverte le 05/12) — locataire du GPU 0.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                         [("Q70", 2), ("Q86", 0), ("Q81", 1), ("Q17", 1)])
+        self.assertEqual(lane["question_count_open"], 4)
+
+    def test_a_decimal_age_with_a_closure_is_read_closed(self):
+        # Les deux lectures se rejoignent : avant le groupe décimal,
+        # `(2,5 j, close)` restait OUVERTE avec l'âge 5, et `(1.5 j, close)`
+        # restait ouverte sans âge.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q76** (2,5 j, close) — clés qui circulent : réponse reçue.
+- **Q77** (1.5 j, close) — réponse reçue.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
+            [("Q76", "closed", 2), ("Q77", "closed", 1)])
+        self.assertEqual(lane["question_count_open"], 0)
+
     def test_a_copula_before_the_closing_mark_is_read_closed(self):
         # #5199 (constat po-2024, 07/12) : « Q34 est close » était comptée
         # OUVERTE — la marque se lisait collée à l'id, la copule la masquait,
