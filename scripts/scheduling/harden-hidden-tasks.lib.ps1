@@ -340,9 +340,23 @@ WScript.Quit rc
 #   - l'EXISTENCE d'un dossier d'argument n'est volontairement PAS jugee : un script peut
 #     legitimement creer son dossier de sortie a l'execution -- un rouge y serait un faux
 #     positif, et un audit qui crie a tort se fait ignorer (meme raisonnement que le
-#     denominateur publie de l'audit des cibles).
+#     denominateur publie de l'audit des cibles) ;
+#   - une racine ecrite sous une forme NON ABSOLUE (`%ProgramData%\.shared-state`,
+#     `..\store\.shared-state`) n'a pas de racine lisible : elle est publiee NON COMPAREE
+#     (Get-SharedStateUnresolvedMention), jamais sautee.
 #
 # PS 5.1 compatible (pas de ternaire, pas de ?.) ; ASCII uniquement.
+
+# Fin du marqueur `.shared-state` : le marqueur, puis TOUT son suffixe jusqu'au separateur
+# suivant (blanc, guillemet, `\`, `/`, ou la ponctuation d'appel `,` `;` `(` `)` `=`), ou la
+# fin du texte. Un frere de l'arbre (`.shared-state-old`, `.shared-state.bak` -- le nommage
+# d'une migration) est donc une racine A PART, lue sous son nom complet et comparee comme
+# les autres. Deux mesures ont tranche (revues 08/12) : sans borne, le frere etait tronque
+# en `.shared-state` et passait pour la racine du siege des que celle-ci en etait le
+# prefixe (faux negatif silencieux) ; avec une borne sans absorption, il n'etait plus lu du
+# tout -- meme silence. Cout assume et dit : un repertoire qui n'est pas un store mais dont
+# le nom COMMENCE par le marqueur est publie comme racine etrangere, sous son nom exact.
+$script:SharedStateMarkerTail = '\.shared-state[^\s"''(),;=\\/\r\n]*'
 
 function ConvertTo-RootComparisonForm {
     # Forme comparable d'un litteral de racine : guillemets et espaces d'extremite retires,
@@ -361,34 +375,88 @@ function ConvertTo-RootComparisonForm {
     return $p
 }
 
+function Get-MaskedRootLabel {
+    # Libelle d'AFFICHAGE de la racine du siege : nom de feuille + empreinte, pour qu'un
+    # audit vert recopie sur un dashboard n'emporte pas l'identifiant de l'arbre (revue
+    # 08/12). Les TROUVAILLES gardent, elles, le chemin exact : c'est celui qu'on re-pointe.
+    # L'empreinte est calculee sur la forme comparable minuscule, donc stable d'une graphie
+    # a l'autre du meme arbre.
+    param([string]$Path)
+    $norm = ConvertTo-RootComparisonForm -Path $Path
+    if (-not $norm) { return '(racine du siege inconnue)' }
+    $lower = $norm.ToLowerInvariant()
+    $leaf = ($lower -split '/') | Where-Object { $_ } | Select-Object -Last 1
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $bytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($lower)) }
+    finally { $sha.Dispose() }
+    $print = -join ($bytes[0..3] | ForEach-Object { $_.ToString('x2') })
+    return ("{0} [empreinte {1}]" -f $leaf, $print)
+}
+
+function Get-SharedStateRootMatch {
+    # Correspondances de RACINE dans un texte libre : Index, Length et Value du LITTERAL
+    # retenu (pas de la capture entiere). Forme interne partagee par
+    # Get-SharedStateRootLiteral et par Get-SharedStateUnresolvedMention, qui met ces
+    # plages de cote.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    # Depart de chemin absolu, piste jusqu'au marqueur TERMINE. Un guillemet double ferme
+    # la piste (delimiteur VBScript, jamais dans un chemin Windows). Une APOSTROPHE ne la
+    # ferme que si elle delimite un jeton (un blanc ou une ponctuation d'appel d'un de ses
+    # cotes) : entre deux caracteres de chemin (`D:\John's\.shared-state`) elle en fait
+    # partie, et l'exclure laissait ce lanceur SANS racine lue -- un feu vert (revue 08/12).
+    $apostrophe = '(?<=[^\s"''(),;=\r\n])''(?=[^\s"''(),;=\r\n])'
+    $pattern = '(?i)(?:[A-Za-z]:[/\\]|\\\\|/[a-z]/)(?:[^"''\r\n]|' + $apostrophe + ')*?' + $script:SharedStateMarkerTail
+    # Le litteral retenu est le DERNIER segment racine de chaque capture : la ligne d'un
+    # lanceur durci colle l'executable, ses options et sa racine sans separateur fiable
+    # (guillemets doubles VBScript) ; partir du premier segment fabriquerait
+    # `C:\...\pwsh.exe -NoProfile ... G:\...\.shared-state` pour une vraie racine.
+    #
+    # Un depart POSIX (`/x/`) n'en est un QUE LA OU UN JETON COMMENCE : en tete de la
+    # capture, ou apres un blanc. Ailleurs c'est un dossier d'UNE LETTRE au milieu d'un
+    # chemin : `D:/home/u/.shared-state` perdait sa tete, le dernier depart ne gardait
+    # que `/u/.shared-state`, lu etranger -- faux rouge et sortie 1 sur une tache ACTIVE
+    # pourtant saine (revue 08/12, cas reproduit en Pester). Lecteur et UNC restent des
+    # departs partout, comportement d'origine.
+    $rootStart = '(?i)(?:[A-Za-z]:[/\\]|\\\\|(?:^|\s)/[a-z]/)'
+    # Un jeton d'OPTION entre le depart retenu et le marqueur : la capture est partie d'un
+    # chemin de GAUCHE et a couru jusqu'a un store ecrit sous une forme NON ABSOLUE
+    # (`-File D:\x.ps1 -ArchiveTo %ProgramData%\.shared-state`). Ce n'est pas une racine :
+    # c'est une mention que le motif ne peut pas comparer. Le jeton doit etre precede d'un
+    # blanc et suivi d'un blanc, sinon `-old\.shared-state` (un composant de chemin) en
+    # serait un.
+    $optionToken = '(?i)(?<=\s)(?:--?|/)[A-Za-z][^\s]*\s'
+    $out = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches($Text, $pattern)) {
+        $captured = $m.Value
+        $start = 0
+        foreach ($s in [regex]::Matches($captured, $rootStart)) {
+            # Le blanc qui precede une forme POSIX n'appartient pas au litteral.
+            $start = $s.Index + ($s.Value.Length - $s.Value.TrimStart().Length)
+        }
+        $tail = $captured.Substring($start)
+        if ($tail -match $optionToken) { continue }
+        [void]$out.Add([PSCustomObject]@{ Index = ($m.Index + $start); Length = $tail.Length; Value = $tail })
+    }
+    # Rendu par ENUMERATION normale (cf. Get-SharedStateRootLiteral) : l'appelant ecrit @(...).
+    return $out.ToArray()
+}
+
 function Get-SharedStateRootLiteral {
     # Litteraux de racine du store RooSync trouves dans un texte libre (ligne de commande
     # d'une tache, corps d'un lanceur .vbs). Rend un tableau de formes normalisees,
     # dedoublonnees, ordre de rencontre.
     #
-    # Le motif s'arrete au marqueur `.shared-state` : `.shared-state\archive\x.log` rend la
-    # racine, pas le fichier -- c'est l'ARBRE d'ecriture qui compte. Formes de tete
-    # acceptees : lettre de lecteur (`C:\`, `C:/`), UNC (`\\serveur\partage`) et POSIX
-    # (`/x/`). Le chemin RELATIF est refuse : `.shared-state` seul matcherait la prose d'un
-    # commentaire (meme piege que le motif des cibles).
-    #
-    # Le litteral retenu est le DERNIER segment racine de chaque capture. La ligne d'un
-    # lanceur durci colle l'executable, ses options et sa racine sans separateur fiable
-    # (guillemets doubles VBScript) : partir du premier segment fabriquerait
-    # « C:\...\pwsh.exe -NoProfile ... G:\...\.shared-state » pour une vraie racine.
+    # Le motif s'arrete au marqueur `.shared-state` et a son suffixe : `.shared-state\archive\x.log`
+    # rend la racine et `..\.shared-state-old\archive` rend le frere, jamais le fichier --
+    # c'est l'ARBRE d'ecriture qui compte. Le chemin RELATIF est
+    # refuse : `.shared-state` seul matcherait la prose d'un commentaire (meme piege que le
+    # motif des cibles).
     param([string]$Text)
-    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
-    $pattern = '(?i)(?:[A-Za-z]:[/\\]|\\\\|/[a-z]/)[^"''\r\n]*?\.shared-state'
-    $rootStart = '(?i)(?:[A-Za-z]:[/\\]|\\\\|/[a-z]/)'
     $seen = @{}
     $out = New-Object System.Collections.ArrayList
-    foreach ($m in [regex]::Matches($Text, $pattern)) {
-        $captured = $m.Value
-        $tail = $captured
-        foreach ($s in [regex]::Matches($captured, $rootStart)) {
-            $tail = $captured.Substring($s.Index)
-        }
-        $norm = ConvertTo-RootComparisonForm -Path $tail
+    foreach ($m in @(Get-SharedStateRootMatch -Text $Text)) {
+        $norm = ConvertTo-RootComparisonForm -Path $m.Value
         if (-not $norm) { continue }
         $key = $norm.ToLowerInvariant()
         if ($seen.ContainsKey($key)) { continue }
@@ -402,18 +470,57 @@ function Get-SharedStateRootLiteral {
     return $out.ToArray()
 }
 
+function Get-SharedStateUnresolvedMention {
+    # Mentions du store que le motif des racines NE PEUT PAS comparer : ecrites sous une
+    # forme NON ABSOLUE (`%ProgramData%\.shared-state`, `$store\.shared-state`,
+    # `..\store\.shared-state`). Le lanceur qui les porte n'est ni conforme ni derive :
+    # il est NON COMPARE, et se publie tel -- "rien a signaler" et "non vu par le motif"
+    # ne sont pas le meme etat (revue 08/12).
+    #
+    # Reste une forme que ni l'un ni l'autre ne lit : le marqueur NU (`.shared-state`
+    # seul), indistinguable de la prose d'un commentaire. Refusee, et dite comme telle
+    # dans la ligne de denominateur du rapport.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $chars = $Text.ToCharArray()
+    # Une racine RESOLUE couvre son litteral, puis ce qui est ecrit dessous (meme suite,
+    # jusqu'au prochain blanc ou guillemet) : dans `G:\now\.shared-state\x\.shared-state`,
+    # la seconde occurrence n'est pas une mention.
+    foreach ($m in @(Get-SharedStateRootMatch -Text $Text)) {
+        $end = $m.Index + $m.Length
+        while ($end -lt $chars.Length -and [string]$chars[$end] -notmatch '[\s"'']') { $end++ }
+        for ($i = $m.Index; $i -lt $end; $i++) { $chars[$i] = ' ' }
+    }
+    # Jeton de chemin termine par le marqueur (et son suffixe) et PORTEUR d'un dossier : au
+    # moins un separateur avant le marqueur, sinon c'est le marqueur nu.
+    $pattern = '(?i)([^\s"''\r\n(),;=]*[\\/]' + $script:SharedStateMarkerTail + ')'
+    $seen = @{}
+    $out = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches((-join $chars), $pattern)) {
+        $norm = ConvertTo-RootComparisonForm -Path $m.Groups[1].Value
+        if (-not $norm) { continue }
+        $key = $norm.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        [void]$out.Add($norm)
+    }
+    return $out.ToArray()
+}
+
 function Get-SharedStateRootDrift {
     # Verdict de coherence de racine pour UN texte (ligne de commande ou corps de lanceur).
     # Hashtable : Checked, CurrentRoot, Roots (tous les litteraux trouves), Foreign (ceux
-    # qui ne sont PAS la racine courante).
+    # qui ne sont PAS la racine courante), Unresolved (mentions NON ABSOLUES, que la
+    # comparaison ne peut pas atteindre -- racine courante connue ou non).
     #
     # Checked = $false quand la racine courante est inconnue (variable de siege absente ou
-    # vide) : l'appelant DOIT le dire -- « non verifie » n'est pas « conforme ». Meme regle
+    # vide) : l'appelant DOIT le dire -- "non verifie" n'est pas "conforme". Meme regle
     # que le denominateur de l'audit des cibles : une omission invisible se lit comme un
     # audit exhaustif, et un vert muet est exactement le defaut #5215.
     param([string]$Text, [string]$CurrentRoot)
     $roots = @(Get-SharedStateRootLiteral -Text $Text)
-    $result = @{ Checked = $false; CurrentRoot = $null; Roots = $roots; Foreign = @() }
+    $unresolved = @(Get-SharedStateUnresolvedMention -Text $Text)
+    $result = @{ Checked = $false; CurrentRoot = $null; Roots = $roots; Foreign = @(); Unresolved = $unresolved }
     $cur = ConvertTo-RootComparisonForm -Path $CurrentRoot
     if (-not $cur) { return $result }
     $result.Checked = $true

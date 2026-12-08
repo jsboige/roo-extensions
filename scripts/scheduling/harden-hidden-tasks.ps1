@@ -41,8 +41,10 @@
     l'audit des cibles ne le lisait pas, et un store OBSOLETE encore monte passait pour sain.
     L'audit compare desormais chaque racine `.shared-state` lue a `$env:ROOSYNC_SHARED_PATH` et
     sort en erreur si une tache ACTIVE ecrit dans un AUTRE store. Variable absente => l'audit
-    declare la comparaison NON VERIFIEE, jamais verte. L'existence d'un dossier d'argument
-    n'est pas jugee : un script peut creer son dossier de sortie a l'execution.
+    declare la comparaison NON VERIFIEE, jamais verte. Une racine ecrite sous une forme NON
+    ABSOLUE (`%ProgramData%\.shared-state`, `..\store\.shared-state`) ne se lit pas dans un
+    texte fige : elle est annoncee NON COMPAREE, jamais sautee. L'existence d'un dossier
+    d'argument n'est pas jugee : un script peut creer son dossier de sortie a l'execution.
 
 .PARAMETER DryRun
     N'ecrit rien : affiche le plan (taches concernees, action avant/apres).
@@ -84,6 +86,10 @@
     Idempotent : une tache deja routee via wscript n'est pas re-routee -- mais son lanceur est
     audite (voir le COROLLAIRE du .DESCRIPTION), car « deja durcie » ne veut pas dire « cible
     encore valide ».
+    Codes de sortie : 0 = rien a signaler sur une tache ACTIVE ; 1 = une tache ACTIVE pointe
+    dans le vide ou ecrit dans un AUTRE store ; 2 = l'audit n'a pas pu tout comparer (racine
+    du siege inconnue, ou store ecrit sous une forme non absolue) -- instrument incomplet,
+    pas une trouvaille. Le 1 l'emporte quand les deux s'appliquent.
     Issue : gene de frappe signalee par l'utilisateur (flashes ~51/h mesures sur ai-01).
 #>
 [CmdletBinding()]
@@ -185,12 +191,17 @@ $wsTasks = @($all | Where-Object {
     Test-AlreadyHardenedAction -Action ($_.Actions | Select-Object -First 1)
 })
 $launchersRead = 0
-# Denominateur de l'audit des chemins d'ARGUMENT (constat #5215) : combien de litteraux de
-# store ont ete compares, et si la comparaison a pu se faire. Publies avec le verdict --
-# « aucun chemin de store en argument » et « racine du siege inconnue » ne sont pas la
-# meme chose, et aucun des deux n'est « conforme ».
+# Denominateur de l'audit des chemins d'ARGUMENT (constat #5215) : combien de litteraux
+# ABSOLUS de store ont ete compares, si la comparaison a pu se faire, et combien de
+# mentions n'ont pas PU l'etre. Publies avec le verdict -- « aucun litteral absolu lu »,
+# « racine du siege inconnue » et « N racines comparees » sont trois etats distincts, et
+# aucun des deux premiers n'est « conforme ».
 $rootsAudited = 0
 $rootCheckUnverified = $false
+# Mentions de store NON COMPAREES (forme non absolue, cf. Get-SharedStateUnresolvedMention) :
+# publiees avec le denominateur, et elles aussi font sortir l'audit en 2 -- « non lu par le
+# motif » n'est pas « rien a signaler ».
+$unresolvedStoreMentions = @()
 
 $staleLaunchers = @(foreach ($t in $all) {
     $action = $t.Actions | Select-Object -First 1
@@ -241,6 +252,12 @@ $staleLaunchers = @(foreach ($t in $all) {
     foreach ($foreignRoot in $rootAudit.Foreign) {
         [PSCustomObject]@{ Kind = 'root-drift'; Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = $foreignRoot }
     }
+    # Une mention NON ABSOLUE n'a pas de racine a comparer, que celle du siege soit connue
+    # ou non : la comparaison est incomplete dans les deux cas, et l'audit le dit (sortie 2).
+    foreach ($unresolvedMention in $rootAudit.Unresolved) {
+        $unresolvedStoreMentions += [PSCustomObject]@{ Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Mention = $unresolvedMention }
+    }
+    if ($rootAudit.Unresolved.Count -gt 0) { $rootCheckUnverified = $true }
 
     foreach ($m in [regex]::Matches($vbsText, $targetPattern)) {
         $target = $m.Groups[1].Value.Trim()
@@ -258,26 +275,46 @@ $staleActive = @($staleLaunchers | Where-Object { $_ -and $_.State -ne 'Disabled
 
 function Write-LauncherAudit {
     param($Findings, [int]$Examined, [int]$Read, [int]$RootsAudited = 0,
-          [bool]$RootUnverified = $false, [string]$CurrentRoot)
+          [bool]$RootUnverified = $false, [string]$CurrentRoot, [object[]]$Unresolved = @())
     # Le DENOMINATEUR est publie avec le verdict, et pas seulement les trouvailles : c'est lui qui
     # rend le silence visible s'il revient. Un silence DECLARE et hors perimetre (hote wscript sur
     # `.js`/`.wsf`) n'est pas un defaut ; c'est l'omission non comptee qui en est un.
     #
-    # Meme regle pour les chemins d'argument (constat #5215) : « aucun chemin de store lu »,
-    # « racine du siege inconnue » et « N racines comparees » sont trois etats distincts, et
-    # aucun des deux premiers n'est un feu vert.
+    # Meme regle pour les chemins d'argument (constat #5215) : « aucun litteral absolu de
+    # racine lu », « racine du siege inconnue », « N racines comparees » et « N mention(s)
+    # non absolue(s) » sont quatre etats distincts ; seul « N racines comparees » est une
+    # comparaison complete.
     $unread = $Examined - $Read
     Write-Host ("Lanceurs durcis : {0} tache(s) wscript examinee(s), {1} lanceur(s) lu(s){2}." -f `
         $Examined, $Read, $(if ($unread -gt 0) { ", $unread NON LU(S)" } else { '' })) -ForegroundColor $(if ($unread -gt 0) { 'Red' } else { 'DarkGray' })
-    if ($RootUnverified) {
-        Write-Host ("  Chemins d'argument : NON VERIFIES -- racine du siege inconnue (ROOSYNC_SHARED_PATH absente), {0} litteral(aux) de store lu(s) sans comparaison possible." -f $RootsAudited) -ForegroundColor Red
-    } elseif ($RootsAudited -gt 0) {
-        Write-Host ("  Chemins d'argument : {0} lanceur(s) portant une racine .shared-state, comparee(s) a {1}." -f $RootsAudited, $CurrentRoot) -ForegroundColor DarkGray
+    if ($RootsAudited -gt 0) {
+        if ($RootUnverified) {
+            Write-Host ("  Chemins d'argument : NON VERIFIES -- racine du siege inconnue (ROOSYNC_SHARED_PATH absente), {0} litteral(aux) absolu(s) de store lu(s) sans comparaison possible." -f $RootsAudited) -ForegroundColor Red
+        } else {
+            # Racine du siege MASQUEE (nom de feuille + empreinte) : un audit vert recopie
+            # sur un dashboard n'a pas a emporter l'identifiant de l'arbre (revue 08/12).
+            Write-Host ("  Chemins d'argument : {0} lanceur(s) portant un LITTERAL ABSOLU de racine .shared-state, comparee(s) a {1}." -f $RootsAudited, (Get-MaskedRootLabel -Path $CurrentRoot)) -ForegroundColor DarkGray
+        }
     } else {
-        Write-Host "  Chemins d'argument : aucun chemin de store dans les lanceurs lus (rien a comparer)." -ForegroundColor DarkGray
+        Write-Host "  Chemins d'argument : aucun LITTERAL ABSOLU de racine de store dans les lanceurs lus (rien a comparer)." -ForegroundColor DarkGray
     }
+    if (@($Unresolved).Count -gt 0) {
+        Write-Host ("  Chemins d'argument : {0} mention(s) de store NON COMPAREE(S) -- forme non absolue, la racine ne se lit pas dans un lanceur fige :" -f @($Unresolved).Count) -ForegroundColor Red
+        foreach ($u in $Unresolved) {
+            $color = if ($u.State -eq 'Disabled') { 'DarkGray' } else { 'Red' }
+            Write-Host ("         [{0}] {1} : {2}" -f $u.State, $u.Task, $u.Mention) -ForegroundColor $color
+        }
+    }
+    # Ce que le motif ne lit PAS, dit avec le denominateur : le marqueur sans dossier parent,
+    # indistinguable de la prose d'un commentaire. Le dire une fois par rapport.
+    Write-Host "  (Non lu par ce motif : le marqueur `.shared-state` sans dossier parent -- ni lecteur, ni UNC, ni repertoire au-dessus.)" -ForegroundColor DarkGray
+    $incomplete = ($RootUnverified -or @($Unresolved).Count -gt 0)
     if (-not $Findings) {
-        Write-Host "  Aucune cible perimee ni racine de store etrangere parmi les lanceurs lus." -ForegroundColor Green
+        if ($incomplete) {
+            Write-Host "  Aucune cible perimee parmi les lanceurs lus -- comparaison des racines de store INCOMPLETEE (voir plus haut)." -ForegroundColor Yellow
+        } else {
+            Write-Host "  Aucune cible perimee ni racine de store etrangere parmi les lanceurs lus." -ForegroundColor Green
+        }
         return
     }
     Write-Host ""
@@ -306,6 +343,10 @@ function Write-LauncherAudit {
             Write-Host "  Une tache ACTIVE dont le lanceur pointe dans le vide echoue en silence." -ForegroundColor Red
         }
         Write-Host "  Reparer : re-pointer l'argument ou la cible (Set-ScheduledTask), ou re-hardener (-Rollback puis APPLY)." -ForegroundColor Yellow
+    }
+    if (@($Unresolved | Where-Object { $_.State -ne 'Disabled' }).Count -gt 0) {
+        Write-Host ""
+        Write-Host "  Une tache ACTIVE porte un store ecrit sous une forme que l'audit ne sait pas comparer : la verifier a la main." -ForegroundColor Yellow
     }
 }
 
@@ -366,8 +407,12 @@ if ($unresolved.Count -gt 0) {
 if (-not $plan) {
     Write-Host "Rien a faire : aucune tache eligible." -ForegroundColor Green
     Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead `
-        -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot
+        -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot `
+        -Unresolved $unresolvedStoreMentions
+    # 1 = une trouvaille sur une tache ACTIVE ; 2 = comparaison incomplete (instrument), et 1
+    # l'emporte quand les deux s'appliquent.
     if ($staleActive.Count -gt 0) { exit 1 }
+    if ($rootCheckUnverified) { exit 2 }
     return
 }
 
@@ -465,6 +510,8 @@ if ($needElevation) {
 }
 
 Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead `
-    -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot
+    -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot `
+    -Unresolved $unresolvedStoreMentions
 
 if ($failed -or $staleActive.Count -gt 0) { exit 1 }
+if ($rootCheckUnverified) { exit 2 }
