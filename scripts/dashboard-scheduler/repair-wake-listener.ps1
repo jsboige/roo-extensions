@@ -6,18 +6,31 @@
     Tries non-elevated fixes first, then falls back to INTERACTIVE-ONLY install prompt.
     Designed to run as user (cron worker, scheduled task) — NEVER requires elevation.
 
+    Liveness verdicts (same taxonomy as diagnose-wake-listener.ps1):
+      - ALIVE          : local heartbeat fresher than -StaleSeconds. A task in "Running"
+                         state alone is NOT proof of life (#5192, measured on po-2026
+                         2026-12-07: State=Running, LastTaskResult=0x800710E0, heartbeat
+                         62 309 s old — diagnose said ZOMBIE, this script said ALIVE).
+      - ZOMBIE         : State=Running AND heartbeat stale — the hung-wrapper case.
+      - DEAD           : task installed, not running, heartbeat stale.
+      - NOT_INSTALLED  : no scheduled task.
+
     Repair steps (in order):
-      1. Check if task exists and is Running → if yes, nothing to do
+      1. Measure task state + local heartbeat → verdict
       2. Check if ROOSYNC_SHARED_PATH env var is set → auto-fix if missing
       3. Check if wrapper script exists → report if missing
       4. Check if pwsh is in PATH → report if missing
-      5. Attempt non-elevated task start (schtasks /run) → if already dead, this may fail
-      6. If all non-elevated fixes fail → prompt for INTERACTIVE-ONLY install
+      5. ZOMBIE → schtasks /end, stop the orphan inner listener (identity-checked), schtasks /run
+      6. DEAD → non-elevated task start (schtasks /run)
+      7. If all non-elevated fixes fail → prompt for INTERACTIVE-ONLY install
 
     Auto-fixes that DO NOT require elevation:
       - Setting ROOSYNC_SHARED_PATH (auto-detect GDrive path)
       - Starting an existing but stopped task
-      - Restarting wrapper via schtasks /run
+      - Ending a hung wrapper and stopping its orphaned inner listener, then restarting it
+        via schtasks /run (measured precedent 2026-08-30; /end alone is NOT enough —
+        po-2026 2026-12-07 16:30Z: /end left the child pwsh alive, and every later
+        schtasks /run died on the single-instance guard, #3277)
 
     Does NOT do:
       - Registering a new scheduled task (requires RunLevel Highest / elevation)
@@ -32,10 +45,21 @@
 .PARAMETER SkipDashboardAlert
     Skip posting [WARN] to dashboard. Useful when MCP roo-state-manager is unavailable.
 
+.PARAMETER StaleSeconds
+    Heartbeat age (seconds) above which the listener is not considered alive. Default 7200
+    (2h), the same threshold diagnose-wake-listener.ps1 uses — the listener pings every ~5 min.
+
+.PARAMETER HeartbeatPath
+    Override the local heartbeat file. Defaults to <RepoRoot>/.claude/locks/dashboard-listener.heartbeat,
+    where RepoRoot is derived from THIS script's location: a copy run from a worktree would
+    otherwise measure the worktree's own (empty) locks directory and report ZOMBIE on a healthy seat.
+
 .OUTPUTS
     Returns JSON when -Json is set.
-    Post [WARN] to dashboard when MCP available and listener is DEAD.
-    Returns exit code 0 (healthy), 1 (non-elevated fix applied), 2 (INTERACTIVE-ONLY needed).
+    Post [WARN] to dashboard when MCP available and listener is DEAD, NOT_INSTALLED, or a
+    ZOMBIE that could not be repaired.
+    Exit codes: 0 (healthy), 1 (non-elevated fix applied), 2 (INTERACTIVE-ONLY needed),
+    3 (ZOMBIE detected, nothing done because -DryRun).
 
 .EXAMPLE
     pwsh -ExecutionPolicy Bypass -File scripts\dashboard-scheduler\repair-wake-listener.ps1
@@ -51,10 +75,77 @@ param(
     [switch]$DryRun,
     [switch]$Json,
     [switch]$SkipDashboardAlert,
-    [string]$MachineId = ""
+    [string]$MachineId = "",
+    [int]$StaleSeconds = 7200,
+    [string]$HeartbeatPath = ""
 )
 
 $ErrorActionPreference = "Continue"
+
+# ---------- Pure helpers (#5192) ----------
+# Extracted so scripts/testing/unit/repair-wake-listener.zombie.Tests.ps1 exercises the real
+# code instead of a copy (same convention as cleanup-mcp-zombies.live-wrapper.Tests.ps1).
+
+function Get-ListenerLivenessVerdict {
+    param(
+        [string]$TaskState,
+        [object]$HeartbeatAgeSeconds,
+        [int]$StaleSeconds = 7200
+    )
+    # The local heartbeat is the authoritative liveness signal: it is written inside the
+    # inner listener's loop (#2431). State=Running proves a wrapper process exists, not that
+    # it is processing — the hung wrapper stays Running while the inner listener is dead.
+    $hasHeartbeat = $null -ne $HeartbeatAgeSeconds
+    if ($hasHeartbeat -and [int]$HeartbeatAgeSeconds -lt $StaleSeconds) { return 'ALIVE' }
+    if ($TaskState -eq 'Running') { return 'ZOMBIE' }
+    if ([string]::IsNullOrEmpty($TaskState) -or $TaskState -eq 'NOT_INSTALLED') { return 'NOT_INSTALLED' }
+    return 'DEAD'
+}
+
+function Get-AncestorIds {
+    param(
+        [object[]]$AllProcesses = @(),
+        [int]$StartId = 0
+    )
+    $byId = @{}
+    foreach ($p in $AllProcesses) { $byId[[int]$p.ProcessId] = $p }
+    $ids = [System.Collections.Generic.List[int]]::new()
+    $current = $StartId
+    $guard = 0
+    while ($current -and $byId.ContainsKey($current) -and $guard -lt 64) {
+        $ids.Add($current)
+        $current = [int]$byId[$current].ParentProcessId
+        $guard++
+    }
+    if ($ids.Count -eq 0) { $ids.Add($StartId) }
+    return $ids.ToArray()
+}
+
+function Select-OrphanListenerProcesses {
+    param(
+        [object[]]$AllProcesses = @(),
+        [string]$WrapperPath = '',
+        [int[]]$ExcludeIds = @()
+    )
+    if (-not $AllProcesses -or $AllProcesses.Count -eq 0) { return @() }
+    $liveIds = @($AllProcesses | ForEach-Object { [int]$_.ProcessId })
+    $patterns = @('dashboard-listener-wrapper', 'wake-claude-listener')
+    if ($WrapperPath) { $patterns += [regex]::Escape((Split-Path $WrapperPath -Leaf)) }
+    @($AllProcesses | Where-Object {
+        $proc = $_
+        if ([int]$proc.ProcessId -in $ExcludeIds) { return $false }
+        $cmd = [string]$proc.CommandLine
+        if ([string]::IsNullOrEmpty($cmd)) { return $false }
+        $named = $false
+        foreach ($pattern in $patterns) {
+            if ($cmd -match $pattern) { $named = $true; break }
+        }
+        if (-not $named) { return $false }
+        # Only an ORPHAN: its parent is absent from the snapshot (the wrapper was ended).
+        # A child whose parent is still alive belongs to a wrapper that is still serving.
+        -not ([int]$proc.ParentProcessId -in $liveIds)
+    })
+}
 
 $scriptDir = Split-Path $MyInvocation.MyCommand.Path -Parent
 $RepoRoot = (Split-Path (Split-Path $scriptDir -Parent) -Parent)
@@ -86,7 +177,7 @@ if ($task) {
     }
 }
 
-$localHbPath = Join-Path $RepoRoot ".claude\locks\dashboard-listener.heartbeat"
+$localHbPath = if ($HeartbeatPath) { $HeartbeatPath } else { Join-Path $RepoRoot ".claude\locks\dashboard-listener.heartbeat" }
 $localHbAge = $null
 if (Test-Path $localHbPath) {
     $mt = (Get-Item $localHbPath).LastWriteTimeUtc
@@ -100,17 +191,9 @@ $wrapperOk = Test-Path $wrapperScript
 $pwshOk = -not [string]::IsNullOrEmpty($pwshPath)
 
 # ---------- Verdict ----------
-$hbFresh = $null -ne $localHbAge -and $localHbAge -lt 7200  # 2h threshold
+$hbFresh = $null -ne $localHbAge -and $localHbAge -lt $StaleSeconds
 $hasTask = $taskState -ne "NOT_INSTALLED"
-$listenerAlive = $hbFresh -or $taskState -eq "Running"
-
-$verdict = if ($listenerAlive) {
-    "ALIVE"
-} elseif (-not $hasTask) {
-    "NOT_INSTALLED"
-} else {
-    "DEAD"
-}
+$verdict = Get-ListenerLivenessVerdict -TaskState $taskState -HeartbeatAgeSeconds $localHbAge -StaleSeconds $StaleSeconds
 
 # ---------- Repair actions ----------
 $actionsTaken = @()
@@ -146,7 +229,7 @@ if (-not $roosyncOk) {
 }
 
 # Fix 2: Task exists but stopped — try to start it (non-elevated)
-if ($verdict -eq "DEAD" -and $hasTask -and -not $listenerAlive) {
+if ($verdict -eq "DEAD" -and $hasTask) {
     try {
         if (-not $DryRun) {
             schtasks /run /tn "$taskName" 2>&1 | Out-Null
@@ -166,6 +249,64 @@ if ($verdict -eq "DEAD" -and $hasTask -and -not $listenerAlive) {
     }
 }
 
+# Fix 3: ZOMBIE — running wrapper with a stale heartbeat. /end alone is not enough (#5192,
+# measured on po-2026 2026-12-07): it leaves the inner listener (child pwsh) alive, and every
+# later /run dies on the single-instance guard (#3277). Order: end → stop the orphan → run.
+$repairOk = $null
+if ($verdict -eq "ZOMBIE") {
+    if ($DryRun) {
+        $actionsTaken += "[DRY-RUN] Would end the hung wrapper (schtasks /end), stop its orphaned inner listener (identity-checked), then schtasks /run"
+    } else {
+        try {
+            schtasks /end /tn "$taskName" 2>&1 | Out-Null
+            $actionsTaken += "schtasks /end exit $LASTEXITCODE"
+            Start-Sleep -Seconds 2
+
+            $snapshot = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+                Select-Object ProcessId, ParentProcessId, CommandLine)
+            $excludeIds = @(Get-AncestorIds -AllProcesses $snapshot -StartId $PID)
+            $orphans = @(Select-OrphanListenerProcesses -AllProcesses $snapshot -WrapperPath $wrapperScript -ExcludeIds $excludeIds)
+
+            $killFailed = $false
+            if ($orphans.Count -eq 0) {
+                $actionsTaken += "No orphaned inner listener found after /end"
+            }
+            foreach ($orphan in $orphans) {
+                Stop-Process -Id ([int]$orphan.ProcessId) -Force -ErrorAction SilentlyContinue
+                $gone = $false
+                for ($i = 0; $i -lt 10 -and -not $gone; $i++) {
+                    Start-Sleep -Milliseconds 500
+                    $gone = -not (Get-Process -Id ([int]$orphan.ProcessId) -ErrorAction SilentlyContinue)
+                }
+                if ($gone) {
+                    $actionsTaken += "Stopped orphaned inner listener pid $($orphan.ProcessId)"
+                } else {
+                    $killFailed = $true
+                    $actionsTaken += "Orphaned inner listener pid $($orphan.ProcessId) survived Stop-Process"
+                }
+            }
+
+            if ($killFailed) {
+                $actionsTaken += "Not restarting: the single-instance guard would refuse while the previous instance lives"
+                $repairOk = $false
+            } else {
+                schtasks /run /tn "$taskName" 2>&1 | Out-Null
+                $runExit = $LASTEXITCODE
+                if ($runExit -eq 0) {
+                    $actionsTaken += "Restarted wrapper via schtasks /run"
+                    $repairOk = $true
+                } else {
+                    $actionsTaken += "schtasks /run failed (exit $runExit) after the zombie was cleared"
+                    $repairOk = $false
+                }
+            }
+        } catch {
+            $actionsTaken += "Zombie repair threw: $_"
+            $repairOk = $false
+        }
+    }
+}
+
 # ---------- Results ----------
 $result = [PSCustomObject]@{
     machine       = $MachineId
@@ -174,11 +315,19 @@ $result = [PSCustomObject]@{
     taskState     = $taskState
     lastResult    = if ($lastResult) { ('0x{0:X}' -f $lastResult) } else { $null }
     localHeartbeatAge = $localHbAge
+    heartbeatFresh = $hbFresh
     roosyncOk     = $roosyncOk
     wrapperExists = $wrapperOk
     pwshInPath    = $pwshOk
     actionsTaken  = $actionsTaken
-    needsElevation = $verdict -eq "DEAD" -or $verdict -eq "NOT_INSTALLED"
+    zombieRepairOk = $repairOk
+    needsElevation = $verdict -in @("DEAD", "NOT_INSTALLED")
+}
+
+# Exit contract: a ZOMBIE must be visible to the caller (#5192). -DryRun mutates nothing, so it
+# reports 3 instead of claiming a repair; a failed repair needs the INTERACTIVE-ONLY path (2).
+if ($verdict -eq "ZOMBIE") {
+    $exitCode = if ($null -eq $repairOk) { 3 } elseif ($repairOk) { 1 } else { 2 }
 }
 
 if ($Json) {
@@ -204,6 +353,17 @@ if ($Json) {
 
     if ($verdict -eq "ALIVE") {
         Write-Output "Status: **OK** — listener is healthy."
+    } elseif ($verdict -eq "ZOMBIE") {
+        Write-Output "Status: **ZOMBIE** — task State=**$taskState** but the local heartbeat is $hbStr (> $StaleSeconds s): the wrapper is hung and the inner listener is dead."
+        if ($DryRun) {
+            Write-Output "  Dry run: nothing was ended, stopped or restarted."
+        } elseif ($repairOk) {
+            Write-Output "  Repaired without elevation: wrapper ended, orphaned inner listener stopped, wrapper restarted."
+            Write-Output "  The heartbeat refreshes on the listener's next ping (~5 min) — re-run to confirm ALIVE."
+        } else {
+            Write-Output "  The non-elevated repair did not complete. It requires INTERACTIVE-ONLY intervention:"
+            Write-Output '  `pwsh -ExecutionPolicy Bypass -File scripts\dashboard-scheduler\install-dashboard-listener-schtask.ps1`'
+        }
     } elseif ($verdict -eq "NOT_INSTALLED") {
         Write-Output "Status: **NOT INSTALLED** — requires INTERACTIVE-ONLY elevated install:"
         Write-Output '  `pwsh -ExecutionPolicy Bypass -File scripts\dashboard-scheduler\install-dashboard-listener-schtask.ps1`'
@@ -223,7 +383,7 @@ if ($Json) {
 # ---------- Dashboard alert ----------
 # Attempt to post [WARN] to dashboard if listener is dead.
 # This requires MCP roo-state-manager. If unavailable, exit code signals the need.
-if (-not $SkipDashboardAlert -and $verdict -in @("DEAD", "NOT_INSTALLED") -and -not $DryRun) {
+if (-not $SkipDashboardAlert -and ($verdict -in @("DEAD", "NOT_INSTALLED") -or ($verdict -eq "ZOMBIE" -and $repairOk -ne $true)) -and -not $DryRun) {
     # Try to use the MCP conversation browser to check if roo-state-manager is available.
     # If it is, post the alert. If not, we rely on the caller (cron worker) to handle it.
     $mcpAvailable = $false
