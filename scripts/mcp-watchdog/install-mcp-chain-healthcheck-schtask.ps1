@@ -100,8 +100,9 @@ $principal = New-ScheduledTaskPrincipal `
     -RunLevel Highest
 
 # Settings : restart on failure, no battery restriction, allow-start-if-missed.
-# ExecutionTimeLimit 5 min : un tick = spawn stdio RSM (handshake) + publication
-# conditionnelle (append dashboard peut prendre ~45 s si condensation serveur).
+# ExecutionTimeLimit 5 min : un tick = spawn stdio RSM (handshake) + appel d'outil reel
+# borne a 60 s (couche 1b, #5154) + publication conditionnelle (append dashboard peut
+# prendre ~45 s si condensation serveur).
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
