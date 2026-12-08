@@ -247,12 +247,16 @@ NOT_REPOSTED_RE = re.compile(
 PROSE_CLOSURE_RE = re.compile(
     r"\b(?:plus\s+aucune|aucune|z[ée]ro|0)\s+(?:autres?\s+|de\s+plus\s+)?"
     r"questions?\s+ouvert(?:e|es)\b", re.I)
-# Libellé de clôture porté par la ligne de déclaration (`**CLOSE : …**`,
-# `[CLOS]`, `CLOSED —`). Il autorise la lecture d'une clôture en prose écrite
-# dans le CORPS de l'entrée — « Le coordinateur n'a aucune autre question
-# ouverte » (po-2025:claudish, 08/12) — que la déclaration ne porte pas
-# elle-même. Sans ce libellé, la même phrase reste ambiguë : dans une entrée
-# ordinaire elle peut citer l'état du voisin, et ne ferme donc rien.
+# Libellé de clôture porté par la ligne de déclaration, suivi de `:` ou d'un
+# tiret (`**CLOSE : …**`, `CLOSED —`). Il autorise la lecture d'une clôture en
+# prose écrite dans le CORPS de l'entrée — « Le coordinateur n'a aucune autre
+# question ouverte » (po-2025:claudish, 08/12) — que la déclaration ne porte
+# pas elle-même. Sans ce libellé, la même phrase reste ambiguë : dans une
+# entrée ordinaire elle peut citer l'état du voisin, et ne ferme donc rien.
+# `[ASK-USER][CLOS]` en tête d'entrée n'a pas besoin de ce libellé : l'entrée
+# est déjà de type clôture (`question_kind`). `**CLOSE.**` (point) n'en est
+# pas un : il nomme la chose fermée, pas la fin de l'ensemble ouvert —
+# sous-fermer laisse le signal visible, sur-fermer cache une question.
 CLOSURE_LABEL_RE = re.compile(r"\bclos(?:e|ed|es|ure)?\b\s*[:\-—–]", re.I)
 # Ce qui contredit une clôture en prose : un champ de demande (la lane demande
 # encore oui/non) ou une question déclarée ouverte dans le corps.
@@ -269,6 +273,17 @@ DEMAND_INLINE_RE = re.compile(
     r"\b(?:ce qui (?:est|serait|vous est) demand[ée]|"
     r"ce que (?:je|la lane|tu|vous)\s+(?:te |vous )?demand[ée]|"
     r"demand[ée]s?\s*:|demande\s*:)", re.I)
+# Le champ de demande écrit n'importe où dans le CORPS, sous sa forme à deux
+# points : `Et ce qui est demandé : (a) …`. Il ne s'applique QU'À la clôture
+# lue dans le corps (revue indépendante du 08/12, 2ᵉ passe) : sans lui, une
+# déclaration `**CLOSE : …**` dont le corps demande encore oui/non rendait
+# l'entrée close alors que `main` la montre « non parsée ». La forme à points
+# est exigée — un `DEMAND_INLINE_RE` nu sur tout le corps refuserait la seule
+# vraie clôture du corpus (ai-01:Argumentum cite « Go … pour tout ce qui est
+# demandé »), mesuré.
+BODY_DEMAND_RE = re.compile(
+    r"(?:ce qui (?:est|serait|vous est)\s+demand[ée]|demand[ée]s?|demande)\s*:",
+    re.I)
 AFFIRMATIVE_OPEN_RE = re.compile(
     r"(?:rest(?:e|ent)|sont?|toujours|demeure(?:nt)?)\s+ouvert(?:e|es)\b", re.I)
 # Familles des champs du mandat, telles qu'une ligne de déclaration les porte
@@ -740,8 +755,17 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     ouverte ici ; les 30 autres ouvertes sont dans l'entrée précédente »), un
     champ de demande écrit en tête de ligne OU sur la ligne de déclaration
     (« … ouverte ; ce qui est demandé : (a) … », la lane demande encore
-    oui/non), une question déclarée ouverte dans le corps (« … restent
-    ouvertes »).
+    oui/non) — et, quand la clôture vient du corps, un champ de demande écrit
+    n'importe où dans le corps sous sa forme à deux points.
+
+    Reste non couvert, assumé (mesuré, revue du 08/12) : une question posée en
+    PROSE dans le corps, accompagnée d'une phrase de clôture portant sur un
+    tiers (« Le coordinateur n'a aucune autre question ouverte. De mon côté,
+    faut-il renommer … ? ») se lit close — le parseur ne sait pas lire la
+    question en prose, et toute garde assez large pour l'attraper refuserait
+    la vraie clôture de po-2025:claudish, dont le corps parle précisément du
+    coordinateur. `main` montrait cette forme « non parsée » ; elle ne
+    disparaît pas ici par oubli mais par la même règle qui lit les clôtures.
     """
     if listed or read_questions:
         return False
@@ -751,18 +775,22 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     if declaration is None:
         return False
     tail = declaration[ASK_USER_LINE_RE.match(declaration).end():]
+    via_body = False
     stated = PROSE_CLOSURE_RE.search(tail) is not None
     if not stated:
-        stated = (CLOSURE_LABEL_RE.search(tail) is not None
-                  and any(PROSE_CLOSURE_RE.search(line)
-                          for line in lines
-                          if not ASK_USER_LINE_RE.match(line)))
+        via_body = (CLOSURE_LABEL_RE.search(tail) is not None
+                    and any(PROSE_CLOSURE_RE.search(line)
+                            for line in lines
+                            if not ASK_USER_LINE_RE.match(line)))
+        stated = via_body
     if not stated:
         return False
     if DEMAND_INLINE_RE.search(tail):
         return False
     for line in lines:
         if DEMAND_FIELD_RE.match(line) or AFFIRMATIVE_OPEN_RE.search(line):
+            return False
+        if via_body and BODY_DEMAND_RE.search(line):
             return False
     return True
 

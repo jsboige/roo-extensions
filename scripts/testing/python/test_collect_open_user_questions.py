@@ -1241,6 +1241,25 @@ Le coordinateur a|ws n'a **aucune autre question ouverte** ; la question ci-dess
         self.assertIsNone(lane["closure"])
         self.assertTrue(lane["unparsed_format"])
 
+    def test_body_closure_is_refused_by_a_demand_written_mid_line(self):
+        # Revue independante du 08/12, 2e passe : la cloture lue dans le corps
+        # (`**CLOSE : …**` + « aucune autre question ouverte ») acceptait une
+        # demande ecrite ailleurs dans le corps, hors tete de ligne — elle doit
+        # la refuser, comme le chemin de la declaration.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - **CLOSE : le relais est repondu.**
+
+Cette question sort des questions ouvertes.
+Le coordinateur a|ws n'a aucune autre question ouverte, donc pas d'autre entree.
+Et ce qui est demande : (a) garder le relais, (b) le retirer.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertTrue(lane["unparsed_format"])
+
     def test_clos_sub_line_is_cited_closed_not_counted(self):
         # Mesure (web2:roo-extensions, 08/12) : `[ASK-USER][CLOS] Q25 — …,
         # close le 08/12` sur une sous-ligne. Lue par la regle du Qid unique,
