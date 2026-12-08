@@ -306,15 +306,36 @@ function Publish-HealthNote {
         [System.IO.File]::WriteAllText($noteFile, $body, [System.Text.UTF8Encoding]::new($false))
         # TimeoutSec still bounds the publish: -Wait would let a hung helper hold the tick
         # until the task's ExecutionTimeLimit kills it, leaving the state file half-written.
+        # The two paths are quoted: Windows PowerShell 5.1 (and 7) join -ArgumentList with
+        # spaces and quote nothing, so a repo root or a payload path holding a space would
+        # cut both in two (measured 08/12: unquoted, node answers MODULE_NOT_FOUND on the
+        # helper's own path).
         $proc = Start-Process -FilePath 'node' `
-            -ArgumentList @($cliPath, '--machine', $env:COMPUTERNAME, '--content-file', $noteFile) `
+            -ArgumentList @(('"{0}"' -f $cliPath), '--machine', $env:COMPUTERNAME, '--content-file', ('"{0}"' -f $noteFile)) `
             -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        # The handle is read HERE, right after the launch. Under Windows PowerShell 5.1 — the
+        # engine of the scheduled task (powershell.exe -File ... -Scheduled) — the ExitCode of
+        # the Process returned by Start-Process -PassThru renders $null unless the handle is
+        # read first (measured 08/12 on web1: 7/7 probes null without this line, 7/7 exact
+        # with it; pwsh 7 answers either way).
+        # Ok requires exit -eq 0: without it a successful publish and a failed helper read
+        # the same ("exit=" empty), every publish is judged NOT posted and lastNoteTs /
+        # lastNoteId never advance — the hourly heartbeat then stays due on every tick.
+        try { $null = $proc.Handle } catch { }
         $timedOut = -not $proc.WaitForExit($TimeoutSec * 1000)
         if ($timedOut) { try { $proc.Kill() } catch { } }
-        $exit = if ($timedOut) { 'timeout' } else { $proc.ExitCode }
     } catch {
         Write-NoteStderr -Text ("lancement du helper impossible : " + $_.Exception.Message)
         return @{ Ok = $false; Verdict = ("publish path down — helper launch failed: " + $_.Exception.Message) }
+    }
+    # A code that could not be read is named: an empty "exit=" in the tick log would read
+    # like a value. Ok below is false for 'timeout' and 'unreadable' alike.
+    $exit = 'timeout'
+    if (-not $timedOut) {
+        try {
+            $code = $proc.ExitCode
+            $exit = if ($null -eq $code) { 'unreadable' } else { $code }
+        } catch { $exit = 'unreadable' }
     }
 
     $stdout = if (Test-Path $outFile) { Get-Content -Raw -LiteralPath $outFile -ErrorAction SilentlyContinue } else { '' }
