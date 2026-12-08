@@ -502,6 +502,34 @@ powershell -ExecutionPolicy Bypass -File scripts\diagnostic\log-commit-charge.ps
 
 Tests Pester : `scripts/testing/unit/log-commit-charge.Tests.ps1` (13 tests — contrat statique toutes plateformes + micro-run live Windows avec l'identité sémantique à 2 % de tolérance).
 
+### `measure-wsl-commit.ps1` (#5222)
+
+Photographie **read-only** de ce que la VM WSL 2 coûte au siège en commit charge, en un seul document JSON qui apparie les deux côtés du mur :
+
+- **côté Windows :** `vmmemWSL` (commit privé, working set, pic), commit du siège (`CommittedBytes` / `CommitLimit`), RAM, pagefile, pages GPA de la partition d'hyperviseur (`Win32_PerfFormattedData_HvStats_HyperVHypervisorPartition`) ;
+- **côté invité :** `/proc/meminfo` (`Committed_AS`, `CommitLimit`, `Shmem`, swap), `vm.overcommit_memory` et consorts, et **un bilan par espace de noms PID**. `/proc` est filtré par espace de noms : une distribution sœur cache les processus d'une autre, donc chaque distribution **Running** est sondée et aucune n'est démarrée (mesuré sur ai-01 le 08/12 : environ 17 Gio de VMAs privées inscriptibles visibles depuis `Ubuntu`, environ 200 depuis `docker-desktop`) ;
+- **dérivés :** `commit / memory=`, `commit − pages GPA`, `commit − Committed_AS`, `Committed_AS − VMAs anonymes privées`, et les deux critères de sortie de #5222 (`commit ≤ 1,5 × memory=`, `commit du siège < 80 %`).
+
+Locale-proof comme #2992 (classes CIM, jamais `Get-Counter`). La seule écriture est `-OutputFile`. PS 5.1 compatible, ASCII pur.
+
+Trois transports que le fichier et ses tests épinglent, chacun ayant produit une réponse fausse en silence pendant l'écriture :
+
+- `wsl.exe` prend la valeur de `-d` au littéral, guillemets compris : `-d "Ubuntu"` répond `WSL_E_DISTRO_NOT_FOUND` ; un nom simple n'est donc jamais quoté ;
+- sous .NET Framework, `Process.StandardInput` écrit dans le tube, avant tout, le préambule de l'encodage d'entrée console (`sh: 1: <U+FEFF>echo: not found`) ; le script invité voyage donc en base64 sur la ligne de commande, jamais sur stdin ;
+- un `/proc/<pid>` disparu entre listage et ouverture est fatal pour gawk en opérande fichier (les lanceurs CI font naître et mourir des processus en continu) ; le shell pipe un flux `P <pid>` + `status` + `maps`, et l'awk ne lit que son entrée standard.
+
+Auto-validation : la somme des VMAs privées inscriptibles lue dans `maps` ne peut pas dépasser `VmData` (compteur noyau de toute VMA lisible et inscriptible) ; un écart entre dans `Errors`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\diagnostic\measure-wsl-commit.ps1 `
+    -OutputFile C:\temp\wsl-commit.json
+# -NoGuest : côté Windows seul ; -Top 20 : classement ; -Json : document sur stdout
+```
+
+Code de sortie 0 dès que l'instrument a tourné ; les constats sont dans le document (`Derived.ExitCriterion*`). La mesure de référence de #5222 se prend **deux fois à 24 h d'intervalle** sur le siège concerné.
+
+Tests Pester : `scripts/testing/unit/measure-wsl-commit.Tests.ps1` (43 tests : 11 de contrat statique + 27 de fonctions pures sur les chiffres mesurés des deux sièges, toutes plateformes, + 5 en exécution réelle Windows — la couche live tourne dans la suite Windows de la CI).
+
 ## Scan des dashboards par noms connus (#4434)
 
 ### `scan-dashboards-known-names.ps1`
