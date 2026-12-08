@@ -150,15 +150,23 @@ ASK_USER_HEADER_RE = re.compile(r"^\[\s*ASK[- ]USER\s*\]", re.I)
 QID_PAT = r"(?:Q[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*|Q(?:-[A-Za-z][A-Za-z0-9_-]*)+|C-\d+)"
 QID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(" + QID_PAT + r")(?![A-Za-z0-9_])")
 HEADING_PREFIX = r"(?:[-*]\s+|#{1,6}\s+)?"
+# Le contenu d'une parenthèse s'arrête au `)` qui la ferme, sauf celui d'une
+# citation entre guillemets : `(0 j ; répondue « Ok pour a) » le 06/12)`
+# (#5224). Lu avec `[^)]*`, il s'arrêtait au `)` de la citation et la queue
+# de la parenthèse passait dans le sujet. Un `«` que sa ligne ne ferme pas
+# reste un caractère ordinaire : hors citation fermée, rien ne change (mesuré
+# le 08/12 sur 20 436 lignes à parenthèse : une seule capture change, celle
+# de la ligne citée).
+PAREN_CONTENT = r"(?:[^)«\n]|«[^»\n]*»|«(?![^»\n]*»))*"
 QID_HEAD_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{0,2}(?P<qid>" + QID_PAT + r")\*{0,2}"
-    r"\s*(?:[.):]\s*)?(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+    r"\s*(?:[.):]\s*)?(?:\((?P<paren>" + PAREN_CONTENT + r")\))?\s*(?P<rest>.*)$")
 NUM_BOLD_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<num>\d{1,3})[.)]\s+(?P<title>[^*]*?)\*{2}"
-    r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+    r"\s*(?:\((?P<paren>" + PAREN_CONTENT + r")\))?\s*(?P<rest>.*)$")
 BOLD_TITLE_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<title>[^*]+?)\*{2}"
-    r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+    r"\s*(?:\((?P<paren>" + PAREN_CONTENT + r")\))?\s*(?P<rest>.*)$")
 AGE_RE = re.compile(
     r"^\s*(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # L'âge vit souvent APRÈS la date dans la même parenthèse : `(posée le 07/12
@@ -226,6 +234,21 @@ PAREN_CLOSED_EDGE_RE = re.compile(
     r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*$|"
     r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*"
     r"(?:(?:le|depuis)\s+)?(?:\d[^)]*)?$)", re.I)
+# #5224 : une clôture s'écrit aussi comme une réponse citée — `(6 j ; répondue
+# « OK me le signaler sur les lanes de la machine »)`, `(0 j ; répondue « OK
+# Go » le 06/12)` — la forme que donne le mandat (« close sur le global »,
+# date, par quoi). Même garde qu'en #5214 : la marque compte collée à l'âge en
+# tête, ou en tête nue, et seulement devant une citation. Ailleurs, « répond »
+# est un verbe et « répondues » le pluriel qui parle d'autres questions —
+# réel : « la machine répond depuis le 24/11 » (po-2024, Q46), « questions
+# répondues ou sans objet sorties ce cycle » (po-2025). « approuvée », le GO
+# donné pour un geste qui reste à faire (po-2023, Q-po2023-34), n'en est pas
+# une. Mesuré le 08/12 sur le store + le journal (60 j, 6 016 questions) :
+# seules les cinq lignes de l'issue changent d'état, et la vue retenue ne
+# bouge pas.
+PAREN_ANSWERED_RE = re.compile(
+    r"^\s*(?:\d+(?:[.,]\d+)?\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*)?"
+    r"r[ée]pondue\b\s*«[^»]*»", re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
 # « Close quand » de la question la déclarait close (mesuré : 14 questions
@@ -397,7 +420,8 @@ def _finish_question(qid, age, text, paren=None):
     clean = clean.lstrip(":—-| ").strip()
     subject = FIELD_TAIL_RE.split(clean, 1)[0]
     state = "closed" if (CLOSED_HINT_RE.search(subject)
-                         or PAREN_CLOSED_EDGE_RE.search(paren or "")) else "open"
+                         or PAREN_CLOSED_EDGE_RE.search(paren or "")
+                         or PAREN_ANSWERED_RE.search(paren or "")) else "open"
     readable_age = age_in(subject)
     if readable_age is None:
         readable_age = age_in(clean)  # `— sans réponse depuis 4 j` vit dans le champ
@@ -430,7 +454,7 @@ def parse_declaration_line(line):
             # autres appels de _finish_question la transmettent (revue
             # NanoClaw du 08/12, reproduction exécutée). `tail` s'ouvre sur les
             # `**` de fermeture du titre en gras : ils se sautent.
-            attached = re.match(r"[\s*]*\(([^)]*)\)", tail)
+            attached = re.match(r"[\s*]*\((" + PAREN_CONTENT + r")\)", tail)
             paren = attached.group(1) if attached else None
             return _finish_question(qids[0], age_in(remainder), span + " " + tail,
                                     paren=paren)
