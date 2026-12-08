@@ -163,6 +163,16 @@ FIELD_LABEL_RE = re.compile(
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
+# #5214 : une parenthèse porte parfois la clôture, `(31 j, close)` ou
+# `(close 14:10Z)`. QID_HEAD_RE la retire avant _finish_question : sa marque se
+# lit séparément, uniquement en tête ou en queue après l'âge. Une recherche
+# libre fermerait à tort Q24 `(12 j, aucun choix fermé)` : là, « fermé »
+# qualifie le choix, pas la question.
+PAREN_CLOSED_EDGE_RE = re.compile(
+    r"^\s*(?:"
+    r"\d+\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*"
+    r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\s*$|"
+    r"(?:close?[sd]?|clos|ferm[ée]e?s?|retir[ée]e?s?)\b[^)]*$)", re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
 # « Close quand » de la question la déclarait close (mesuré : 14 questions
@@ -321,11 +331,12 @@ def age_in(text):
     return None
 
 
-def _finish_question(qid, age, text):
+def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
     subject = FIELD_TAIL_RE.split(clean, 1)[0]
-    state = "closed" if CLOSED_HINT_RE.search(subject) else "open"
+    state = "closed" if (CLOSED_HINT_RE.search(subject)
+                         or PAREN_CLOSED_EDGE_RE.search(paren or "")) else "open"
     readable_age = age_in(subject)
     if readable_age is None:
         readable_age = age_in(clean)  # `— sans réponse depuis 4 j` vit dans le champ
@@ -382,7 +393,7 @@ def parse_question_line(line):
             # seule fenêtre UAC**`) : il n'en pose aucune.
             return None
         age = parse_age_days(paren) if paren else None
-        return _finish_question(match.group("qid"), age, rest)
+        return _finish_question(match.group("qid"), age, rest, paren=paren)
     match = NUM_BOLD_RE.match(line)
     if match:
         title = match.group("title").strip()
@@ -393,7 +404,7 @@ def parse_question_line(line):
         paren = match.group("paren")
         age = parse_age_days(paren) if paren else None
         qid = qids[0] if qids else f"#{match.group('num')}"
-        return _finish_question(qid, age, title + " " + rest)
+        return _finish_question(qid, age, title + " " + rest, paren=paren)
     match = BOLD_TITLE_RE.match(line)
     if match:
         title = match.group("title").strip()
@@ -410,7 +421,7 @@ def parse_question_line(line):
         else:
             anywhere = QID_TOKEN_RE.findall(rest)
             qid = anywhere[0] if anywhere else "~" + title[:24]
-        return _finish_question(qid, paren_age, title + " " + rest)
+        return _finish_question(qid, paren_age, title + " " + rest, paren=paren)
     return None
 
 

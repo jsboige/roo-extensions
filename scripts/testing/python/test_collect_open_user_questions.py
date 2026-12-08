@@ -689,6 +689,35 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(states, {"Q1": "open", "Q2": "open", "Q87": "closed"})
         self.assertEqual(lane["question_count_open"], 2)
 
+    def test_closure_in_age_parenthesis_is_recognized(self):
+        # #5214 : QID_HEAD_RE retire la parenthese avant CLOSED_HINT_RE. La
+        # marque n'y compte qu'en tete, ou en queue apres l'age : jamais un mot
+        # de cloture libre, qui pourrait qualifier autre chose que la question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q76** (31 j, close) — clés qui circulent : réponse reçue.
+- **Q-PATIENCE** (close 14:10Z) : attente terminée.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            {q["qid"]: q["state"] for q in lane["questions"]},
+            {"Q76": "closed", "Q-PATIENCE": "closed"})
+        self.assertEqual(lane["questions"][0]["age_days"], 31)
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_closure_in_age_parenthesis_must_be_at_an_edge(self):
+        # Témoin négatif de #5214 : « fermé » décrit un choix, pas Q24.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q24** (12 j, aucun choix fermé) — purger l'ancien jeton de connexion ?
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertEqual(lane["questions"][0]["age_days"], 12)
+        self.assertEqual(lane["question_count_open"], 1)
+
     def test_aggregate_line_is_not_a_question(self):
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
