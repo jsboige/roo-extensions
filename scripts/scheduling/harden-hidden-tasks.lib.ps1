@@ -325,3 +325,99 @@ If Err.Number <> 0 Then WScript.Quit Err.Number
 WScript.Quit rc
 "@
 }
+
+# --- Constat #5215 : chemins passes en ARGUMENT ---------------------------------------------
+# L'audit des lanceurs durcis cherchait ses cibles par EXTENSION de fichier (.ps1, .exe...).
+# Un DOSSIER passe en argument (`-ArchiveTo G:\...\.shared-state\archive`) n'en porte pas :
+# le motif des cibles ne le voyait pas, la tache paraissait saine, et la seule trace du
+# defaut etait une ecriture dans un arbre que la flotte avait quitte -- invisible tant que
+# l'ancien arbre reste monte (mesure web1, #4596, constat c.902).
+#
+# Ce qui est juge, et ce qui ne l'est pas :
+#   - la RACINE du store RooSync (`.shared-state`) est comparee a la racine COURANTE du
+#     siege : un litteral qui designe un AUTRE store est une derive, que la cible existe
+#     encore ou non (c'est le cas silencieux mesure) ;
+#   - l'EXISTENCE d'un dossier d'argument n'est volontairement PAS jugee : un script peut
+#     legitimement creer son dossier de sortie a l'execution -- un rouge y serait un faux
+#     positif, et un audit qui crie a tort se fait ignorer (meme raisonnement que le
+#     denominateur publie de l'audit des cibles).
+#
+# PS 5.1 compatible (pas de ternaire, pas de ?.) ; ASCII uniquement.
+
+function ConvertTo-RootComparisonForm {
+    # Forme comparable d'un litteral de racine : guillemets et espaces d'extremite retires,
+    # separateurs unifies en '/', separateur final retire. $null si rien d'exploitable.
+    # La comparaison entre deux formes se fait ensuite avec -eq / -ne, insensibles a la
+    # casse par defaut en PowerShell (un lecteur Windows n'est pas sensible a la casse).
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    $p = $Path.Trim()
+    $p = $p.Trim('"')
+    $p = $p.Trim("'")
+    $p = $p.Trim()
+    if (-not $p) { return $null }
+    $p = $p -replace '\\', '/'
+    while ($p.Length -gt 1 -and $p.EndsWith('/')) { $p = $p.Substring(0, $p.Length - 1) }
+    return $p
+}
+
+function Get-SharedStateRootLiteral {
+    # Litteraux de racine du store RooSync trouves dans un texte libre (ligne de commande
+    # d'une tache, corps d'un lanceur .vbs). Rend un tableau de formes normalisees,
+    # dedoublonnees, ordre de rencontre.
+    #
+    # Le motif s'arrete au marqueur `.shared-state` : `.shared-state\archive\x.log` rend la
+    # racine, pas le fichier -- c'est l'ARBRE d'ecriture qui compte. Formes de tete
+    # acceptees : lettre de lecteur (`C:\`, `C:/`), UNC (`\\serveur\partage`) et POSIX
+    # (`/x/`). Le chemin RELATIF est refuse : `.shared-state` seul matcherait la prose d'un
+    # commentaire (meme piege que le motif des cibles).
+    #
+    # Le litteral retenu est le DERNIER segment racine de chaque capture. La ligne d'un
+    # lanceur durci colle l'executable, ses options et sa racine sans separateur fiable
+    # (guillemets doubles VBScript) : partir du premier segment fabriquerait
+    # « C:\...\pwsh.exe -NoProfile ... G:\...\.shared-state » pour une vraie racine.
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $pattern = '(?i)(?:[A-Za-z]:[/\\]|\\\\|/[a-z]/)[^"''\r\n]*?\.shared-state'
+    $rootStart = '(?i)(?:[A-Za-z]:[/\\]|\\\\|/[a-z]/)'
+    $seen = @{}
+    $out = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches($Text, $pattern)) {
+        $captured = $m.Value
+        $tail = $captured
+        foreach ($s in [regex]::Matches($captured, $rootStart)) {
+            $tail = $captured.Substring($s.Index)
+        }
+        $norm = ConvertTo-RootComparisonForm -Path $tail
+        if (-not $norm) { continue }
+        $key = $norm.ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        [void]$out.Add($norm)
+    }
+    # Rendu par ENUMERATION normale : l'astuce `,` (preserver un tableau a un element)
+    # emballe aussi le tableau VIDE en un objet unique, et l'appelant compte alors 1
+    # racine la ou il n'y en a aucune -- mesuree en Pester le 08/12. Les appelants
+    # ecrivent `@(...)` de toute facon.
+    return $out.ToArray()
+}
+
+function Get-SharedStateRootDrift {
+    # Verdict de coherence de racine pour UN texte (ligne de commande ou corps de lanceur).
+    # Hashtable : Checked, CurrentRoot, Roots (tous les litteraux trouves), Foreign (ceux
+    # qui ne sont PAS la racine courante).
+    #
+    # Checked = $false quand la racine courante est inconnue (variable de siege absente ou
+    # vide) : l'appelant DOIT le dire -- « non verifie » n'est pas « conforme ». Meme regle
+    # que le denominateur de l'audit des cibles : une omission invisible se lit comme un
+    # audit exhaustif, et un vert muet est exactement le defaut #5215.
+    param([string]$Text, [string]$CurrentRoot)
+    $roots = @(Get-SharedStateRootLiteral -Text $Text)
+    $result = @{ Checked = $false; CurrentRoot = $null; Roots = $roots; Foreign = @() }
+    $cur = ConvertTo-RootComparisonForm -Path $CurrentRoot
+    if (-not $cur) { return $result }
+    $result.Checked = $true
+    $result.CurrentRoot = $cur
+    $result.Foreign = @($roots | Where-Object { $_ -ne $cur })
+    return $result
+}

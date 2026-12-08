@@ -36,6 +36,14 @@
     tache ACTIVE pointe dans le vide. Une cible perimee sur une tache Desactivee est seulement
     signalee -- une tache legacy remplacee est un cas legitime, pas un defaut.
 
+    SECOND COROLLAIRE (#5215) : le meme VBS fige aussi les chemins passes en ARGUMENT
+    (`-ArchiveTo`, `-SharedStatePath`, `-TargetRoot`). Un dossier n'a pas d'extension, donc
+    l'audit des cibles ne le lisait pas, et un store OBSOLETE encore monte passait pour sain.
+    L'audit compare desormais chaque racine `.shared-state` lue a `$env:ROOSYNC_SHARED_PATH` et
+    sort en erreur si une tache ACTIVE ecrit dans un AUTRE store. Variable absente => l'audit
+    declare la comparaison NON VERIFIEE, jamais verte. L'existence d'un dossier d'argument
+    n'est pas jugee : un script peut creer son dossier de sortie a l'execution.
+
 .PARAMETER DryRun
     N'ecrit rien : affiche le plan (taches concernees, action avant/apres).
 
@@ -161,6 +169,14 @@ if ($TaskName -and -not $all) {
 $launcherPattern = '(?i)((?:[A-Za-z]:[/\\]|\\\\)[^"]*\.vbs)'
 $targetPattern   = '(?i)((?:[A-Za-z]:[/\\]|/[a-z]/)[^"''\r\n]*?\.(?:ps1|py|js|cjs|bat|cmd|exe))'
 
+# Racine du store RooSync que la flotte utilise MAINTENANT (constat #5215). Le motif des
+# cibles ne voit que les chemins termines par une EXTENSION de fichier : un dossier de
+# store passe en argument (`-ArchiveTo`, `-SharedStatePath`, `-TargetRoot`) lui echappe,
+# et un ancien arbre encore monte passe pour sain. On compare donc les racines
+# `.shared-state` lues dans chaque lanceur a celle-ci. Source unique = la variable de
+# siege : sans elle l'audit DIT qu'il n'a pas pu comparer (jamais un vert muet).
+$currentSharedRoot = $env:ROOSYNC_SHARED_PATH
+
 # Population auditée, publiée comme DENOMINATEUR du rapport. Sans lui, « aucune cible perimee » est
 # vrai sur ce qui a ete lu et muet sur ce qui ne l'a pas ete : une omission invisible, qui ne se
 # distingue en rien d'un audit exhaustif. Un verdict faux se corrige en changeant le verdict ; une
@@ -169,6 +185,12 @@ $wsTasks = @($all | Where-Object {
     Test-AlreadyHardenedAction -Action ($_.Actions | Select-Object -First 1)
 })
 $launchersRead = 0
+# Denominateur de l'audit des chemins d'ARGUMENT (constat #5215) : combien de litteraux de
+# store ont ete compares, et si la comparaison a pu se faire. Publies avec le verdict --
+# « aucun chemin de store en argument » et « racine du siege inconnue » ne sont pas la
+# meme chose, et aucun des deux n'est « conforme ».
+$rootsAudited = 0
+$rootCheckUnverified = $false
 
 $staleLaunchers = @(foreach ($t in $all) {
     $action = $t.Actions | Select-Object -First 1
@@ -185,14 +207,14 @@ $staleLaunchers = @(foreach ($t in $all) {
         # `wscript.exe` lance aussi du `.js`/`.wsf`, qui ne sont pas des artefacts de ce script et
         # ne doivent pas produire un faux rouge.
         if ([string]$action.Arguments -match '(?i)\.vbs\b') {
-            [PSCustomObject]@{ Task = $t.TaskName; State = $t.State; Launcher = [string]$action.Arguments; Target = '(chemin de lanceur illisible)' }
+            [PSCustomObject]@{ Kind = 'stale-target'; Task = $t.TaskName; State = $t.State; Launcher = [string]$action.Arguments; Target = '(chemin de lanceur illisible)' }
         }
         continue
     }
     $vbsPath = $vbsMatch.Groups[1].Value
 
     if (-not (Test-Path $vbsPath)) {
-        [PSCustomObject]@{ Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = '(lanceur introuvable)' }
+        [PSCustomObject]@{ Kind = 'stale-target'; Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = '(lanceur introuvable)' }
         continue
     }
 
@@ -202,14 +224,28 @@ $staleLaunchers = @(foreach ($t in $all) {
     # lire, pas s'interrompre a la premiere porte fermee.
     try { $vbsText = Get-Content $vbsPath -Raw -ErrorAction Stop }
     catch {
-        [PSCustomObject]@{ Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = ('(fichier illisible : {0})' -f $_.Exception.Message) }
+        [PSCustomObject]@{ Kind = 'stale-target'; Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = ('(fichier illisible : {0})' -f $_.Exception.Message) }
         continue
     }
     $launchersRead++
+
+    # Chemins d'ARGUMENT (constat #5215) : un lanceur durci fige sa ligne de commande
+    # entiere dans le .vbs, arguments compris. Un dossier de store passe en argument n'a
+    # pas d'extension, donc le motif des cibles ne le lisait pas -- et un ancien arbre
+    # encore monte passait pour sain. On compare chaque racine `.shared-state` lue a la
+    # racine du siege. L'existence d'un dossier n'est PAS jugee : un script cree
+    # legitimement son dossier de sortie a l'execution (raisonnement en tete du .lib).
+    $rootAudit = Get-SharedStateRootDrift -Text $vbsText -CurrentRoot $currentSharedRoot
+    if ($rootAudit.Roots.Count -gt 0) { $rootsAudited++ }
+    if (-not $rootAudit.Checked -and $rootAudit.Roots.Count -gt 0) { $rootCheckUnverified = $true }
+    foreach ($foreignRoot in $rootAudit.Foreign) {
+        [PSCustomObject]@{ Kind = 'root-drift'; Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = $foreignRoot }
+    }
+
     foreach ($m in [regex]::Matches($vbsText, $targetPattern)) {
         $target = $m.Groups[1].Value.Trim()
         if (-not (Test-Path $target)) {
-            [PSCustomObject]@{ Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = $target }
+            [PSCustomObject]@{ Kind = 'stale-target'; Task = $t.TaskName; State = $t.State; Launcher = $vbsPath; Target = $target }
         }
     }
 })
@@ -221,23 +257,41 @@ $staleLaunchers = @(foreach ($t in $all) {
 $staleActive = @($staleLaunchers | Where-Object { $_ -and $_.State -ne 'Disabled' })
 
 function Write-LauncherAudit {
-    param($Findings, [int]$Examined, [int]$Read)
+    param($Findings, [int]$Examined, [int]$Read, [int]$RootsAudited = 0,
+          [bool]$RootUnverified = $false, [string]$CurrentRoot)
     # Le DENOMINATEUR est publie avec le verdict, et pas seulement les trouvailles : c'est lui qui
     # rend le silence visible s'il revient. Un silence DECLARE et hors perimetre (hote wscript sur
     # `.js`/`.wsf`) n'est pas un defaut ; c'est l'omission non comptee qui en est un.
+    #
+    # Meme regle pour les chemins d'argument (constat #5215) : « aucun chemin de store lu »,
+    # « racine du siege inconnue » et « N racines comparees » sont trois etats distincts, et
+    # aucun des deux premiers n'est un feu vert.
     $unread = $Examined - $Read
     Write-Host ("Lanceurs durcis : {0} tache(s) wscript examinee(s), {1} lanceur(s) lu(s){2}." -f `
         $Examined, $Read, $(if ($unread -gt 0) { ", $unread NON LU(S)" } else { '' })) -ForegroundColor $(if ($unread -gt 0) { 'Red' } else { 'DarkGray' })
+    if ($RootUnverified) {
+        Write-Host ("  Chemins d'argument : NON VERIFIES -- racine du siege inconnue (ROOSYNC_SHARED_PATH absente), {0} litteral(aux) de store lu(s) sans comparaison possible." -f $RootsAudited) -ForegroundColor Red
+    } elseif ($RootsAudited -gt 0) {
+        Write-Host ("  Chemins d'argument : {0} lanceur(s) portant une racine .shared-state, comparee(s) a {1}." -f $RootsAudited, $CurrentRoot) -ForegroundColor DarkGray
+    } else {
+        Write-Host "  Chemins d'argument : aucun chemin de store dans les lanceurs lus (rien a comparer)." -ForegroundColor DarkGray
+    }
     if (-not $Findings) {
-        Write-Host "  Aucune cible perimee parmi les lanceurs lus." -ForegroundColor Green
+        Write-Host "  Aucune cible perimee ni racine de store etrangere parmi les lanceurs lus." -ForegroundColor Green
         return
     }
     Write-Host ""
-    Write-Host "=== Lanceurs durcis : cibles perimees ===" -ForegroundColor Yellow
+    Write-Host "=== Lanceurs durcis : cibles perimees / racines etrangeres ===" -ForegroundColor Yellow
     foreach ($f in $Findings) {
         $color = if ($f.State -eq 'Disabled') { 'DarkGray' } else { 'Red' }
         Write-Host ("  [{0}] {1}" -f $f.State, $f.Task) -ForegroundColor $color
         Write-Host ("         lanceur : {0}" -f $f.Launcher) -ForegroundColor DarkGray
+        if ($f.Kind -eq 'root-drift') {
+            # Pas de Test-Path ici : la derive se juge sur l'IDENTITE de la racine, pas sur
+            # son existence -- l'ancien arbre encore monte est justement le cas mesure.
+            Write-Host ("         racine  : {0}  (derive : autre store que la racine du siege)" -f $f.Target) -ForegroundColor $color
+            continue
+        }
         # Le suffixe ne vaut que pour une CIBLE reelle : les cas « lanceur introuvable » et
         # « chemin illisible » portent deja leur propre texte.
         $suffix = if ($f.Target -match '^(?:[A-Za-z]:|\\\\|/)') { '  (introuvable)' } else { '' }
@@ -245,8 +299,13 @@ function Write-LauncherAudit {
     }
     if ($Findings | Where-Object { $_.State -ne 'Disabled' }) {
         Write-Host ""
-        Write-Host "  Une tache ACTIVE dont le lanceur pointe dans le vide echoue en silence." -ForegroundColor Red
-        Write-Host "  Reparer : re-router la tache (Set-ScheduledTask) ou la re-hardener (-Rollback puis APPLY)." -ForegroundColor Yellow
+        if ($Findings | Where-Object { $_.Kind -eq 'root-drift' -and $_.State -ne 'Disabled' }) {
+            Write-Host "  Une tache ACTIVE dont l'argument designe un AUTRE store RooSync ecrit hors de la vue de la flotte." -ForegroundColor Red
+        }
+        if ($Findings | Where-Object { $_.Kind -ne 'root-drift' -and $_.State -ne 'Disabled' }) {
+            Write-Host "  Une tache ACTIVE dont le lanceur pointe dans le vide echoue en silence." -ForegroundColor Red
+        }
+        Write-Host "  Reparer : re-pointer l'argument ou la cible (Set-ScheduledTask), ou re-hardener (-Rollback puis APPLY)." -ForegroundColor Yellow
     }
 }
 
@@ -306,7 +365,8 @@ if ($unresolved.Count -gt 0) {
 
 if (-not $plan) {
     Write-Host "Rien a faire : aucune tache eligible." -ForegroundColor Green
-    Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead
+    Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead `
+        -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot
     if ($staleActive.Count -gt 0) { exit 1 }
     return
 }
@@ -404,6 +464,7 @@ if ($needElevation) {
     Write-Host ("  powershell.exe -ExecutionPolicy Bypass -File `"{0}`"" -f $PSCommandPath) -ForegroundColor Yellow
 }
 
-Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead
+Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead `
+    -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot
 
 if ($failed -or $staleActive.Count -gt 0) { exit 1 }
