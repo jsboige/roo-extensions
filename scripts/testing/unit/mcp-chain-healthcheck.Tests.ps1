@@ -13,8 +13,13 @@
 # Syntaxe Pester v5 — execute en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Assertions statiques sur le texte : fonctionne
 # sur pwsh Windows ET Linux, sans node ni repo de test.
-# Exception : le dernier Describe EXECUTE la publication dans un fils powershell.exe 5.1
-# (node requis ; saute hors Windows ; en CI par marshall-scripts-pester, windows-latest).
+# Exception 1 : le Describe « publication reelle » EXECUTE la publication dans un fils
+# powershell.exe 5.1 (node requis ; saute hors Windows ; en CI par marshall-scripts-pester,
+# windows-latest).
+# Exception 2 (#5154) : les Describes « couche 1b » EXECUTENT la vraie couche contre un
+# serveur MCP factice (node requis ; sautent sans node — la condition est évaluée en
+# BeforeDiscovery, parce que Pester fige -Skip à la découverte). Le second tourne le
+# script entier et saute hors Windows.
 #
 # Usage:
 #   pwsh -NoProfile -Command "Invoke-Pester -Path ./scripts/testing/unit/mcp-chain-healthcheck.Tests.ps1 -Output Detailed"
@@ -35,6 +40,60 @@ BeforeAll {
         if ($nextFn -gt 0) { $body = $body.Substring(0, $nextFn) }
         $script:pubBody = $body
     }
+    # #5154 : les Describes « couche 1b » executent la vraie couche et le vrai script
+    # contre ce faux serveur MCP (node). Sa poignee repond TOUJOURS : ce qu'il reproduit
+    # est un serveur qui demarre et cesse de repondre aux appels d'outil, pas un serveur
+    # qui ne demarre pas.
+    $script:healthcheckPath = $healthcheckScript
+    $script:fakeRsmJs = @'
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const mode = process.env.FAKE_RSM_MODE || 'answer';
+const witness = process.env.FAKE_RSM_WITNESS || '';
+let buffer = '';
+function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
+function note(line) { if (witness) { try { fs.appendFileSync(witness, line + '\n'); } catch (e) {} } }
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  buffer += chunk;
+  let nl;
+  while ((nl = buffer.indexOf('\n')) >= 0) {
+    const raw = buffer.slice(0, nl).trim();
+    buffer = buffer.slice(nl + 1);
+    if (!raw) { continue; }
+    let msg = null;
+    try { msg = JSON.parse(raw); } catch (e) { continue; }
+    if (!msg || typeof msg.method !== 'string') { continue; }
+    note(msg.method);
+    if (msg.method === 'initialize') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'fake-rsm', version: '0.0.0' } } });
+    } else if (msg.method === 'tools/list') {
+      send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'roosync_diagnose' }] } });
+    } else if (msg.method === 'tools/call') {
+      if (mode === 'silent') {
+        // Never answers tools/call, and says so. The wrapper writes 'alive'; a child it
+        // spawns DETACHED writes 'kid'. Measured 08/12: a child spawned the ordinary way
+        // dies with its Node parent (libuv job object), a detached one survives a
+        // wrapper-only kill (5 'kid' lines, then 11, the child still alive). The layer
+        // must therefore end the whole tree. The safety exits turn an ignored bound
+        // into a failing test instead of an endless one.
+        const kidCode = "const fs=require('node:fs');setInterval(()=>{try{fs.appendFileSync(process.env.FAKE_RSM_WITNESS,'kid\\n')}catch(e){}},500);setTimeout(()=>process.exit(0),60000)";
+        spawn(process.execPath, ['-e', kidCode], { stdio: 'ignore', env: process.env, detached: true });
+        setInterval(() => note('alive'), 500);
+        setTimeout(() => process.exit(0), 60000);
+      } else if (mode === 'die') {
+        process.exit(7);
+      } else if (mode === 'refuse') {
+        send({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'invalid params (fake)' } });
+      } else if (mode === 'iserror') {
+        send({ jsonrpc: '2.0', id: msg.id, result: { isError: true, content: [{ type: 'text', text: 'probe boom' }] } });
+      } else {
+        send({ jsonrpc: '2.0', id: msg.id, result: { isError: false, content: [{ type: 'text', text: 'ok' }] } });
+      }
+    }
+  }
+});
+'@
 }
 
 Describe "Healthcheck - read-only STRUCTUREL (exigence 3, arbitrage #3495)" {
@@ -208,6 +267,285 @@ Describe "Healthcheck - verdict d'ecriture comptable (#5198 volet (b))" {
     It "Le journal du tick distingue publie / non publie, verdict joints" {
         $script:hc | Should -Match 'note posted \(\$publishReason\) — \$\(\$res\.Verdict\)'
         $script:hc | Should -Match 'note NOT posted \(\$publishReason\) — \$\(\$res\.Verdict\)'
+    }
+}
+
+BeforeDiscovery {
+    # Evalue a la DECOUVERTE : -Skip le lit avant tout BeforeAll (Pester fige -Skip la ;
+    # un drapeau pose dans BeforeAll laisserait le It ignore pour de bon).
+    # node : les deux Describes « couche 1b » parlent a un faux serveur MCP ecrit en node.
+    # host-of-bus : la, le tick entier interrogerait le VRAI bus (couches 2-3).
+    $nodeAtDiscovery = [bool](Get-Command node -ErrorAction SilentlyContinue)
+    $hostOfBusAtDiscovery = $false
+    if ($env:OS -eq 'Windows_NT') {
+        $hostOfBusAtDiscovery = [bool](Get-ScheduledTask -TaskName 'MCP-Proxy-RSM' -ErrorAction SilentlyContinue)
+    }
+}
+
+Describe "Healthcheck - couche 1b : la sonde fait un vrai appel d'outil (#5154)" {
+    # Defaut mesure sur web1 le 04/12 : pendant ~3 h le serveur a repondu a initialize
+    # et a tools/list, et a aucun tools/call. La couche 1 s'arrete a tools/list : les
+    # quatre couches sont restees vertes pendant la panne. La couche 1b est l'appel qui
+    # manquait ; ces Its gardent son contrat.
+    It "La couche 1b est declaree apres la couche 1, exige la couche 1, et sa borne est ToolCallTimeoutSec (defaut 60)" {
+        $script:hc | Should -Match '\[int\]\$ToolCallTimeoutSec\s*=\s*60'
+        $script:hc | Should -Match 'Id = ''1b''; Label = ''1b\. Local wrapper tool call''; Applicable = \$true;\s+Test = \{ Test-LocalWrapperToolCall -TimeoutSec \$ToolCallTimeoutSec \}; Requires = ''1'' \}'
+        $script:hc.IndexOf("Id = '1b';") | Should -BeGreaterThan $script:hc.IndexOf("Id = '1';")
+    }
+
+    It "L'attente de la reponse est bornee : chaque ligne attend au plus le budget restant, puis le processus est tue" {
+        # Sans cette borne, un serveur fige suspend le tick jusqu'a la limite de la tache.
+        $fn = [regex]::Match($script:hc, '(?ms)^function Test-LocalWrapperToolCall \{.*?^\}').Value
+        $fn | Should -Not -BeNullOrEmpty -Because 'fonction Test-LocalWrapperToolCall introuvable dans le script sous test'
+        $fn | Should -Match '\$readTask = \$proc\.StandardOutput\.ReadLineAsync\(\)'
+        $fn | Should -Match 'if \(-not \$readTask\.Wait\(\$left\)\) \{ \$timedOut = \$true; break \}'
+        $fn | Should -Match 'Stop-WrapperTree -Process \$proc -GraceMs \$graceMs'
+    }
+
+    It "L'arret force termine l'arbre du processus que la couche a lance — et rien d'autre" {
+        # mcp-wrapper.cjs fait tourner le serveur en ENFANT. Mesure 08/12 : un enfant
+        # detache survit a la mort de son parent Node, un enfant ordinaire non. L'arret
+        # force vise donc l'arbre — et seulement l'arbre que la couche a lance : aucun
+        # PID n'est cherche ni devine.
+        $fn = [regex]::Match($script:hc, '(?ms)^function Stop-WrapperTree \{(.*?)^\}').Groups[1].Value
+        $fn | Should -Not -BeNullOrEmpty -Because 'fonction Stop-WrapperTree introuvable dans le script sous test'
+        $fn | Should -Match 'param\(\[System\.Diagnostics\.Process\]\$Process, \[int\]\$GraceMs'
+        $fn | Should -Match 'taskkill\.exe /PID \$Process\.Id /T /F'
+        $fn | Should -Match '\$Process\.Kill\(\$true\)'
+        $script:hc | Should -Not -Match 'Stop-Process|Get-Process|Get-CimInstance|Win32_Process|wmic'
+        ([regex]::Matches($script:hc, 'taskkill\.exe')).Count | Should -Be 1 -Because 'un seul point d arret force, vise par le handle de la couche'
+    }
+
+    It "La borne garde le pire tick sous la limite de 5 min de la tache (MultipleInstances IgnoreNew)" {
+        # Un tick qui deborde n'est pas relaye par le suivant : il ne laisse qu'un
+        # battement arrete. 40 s restent aux couches 1 a 4 (25 s budgetes en tete du
+        # script) et a la marge : lever l'une des deux bornes sans refaire le calcul
+        # fait rougir ici.
+        $limit = [regex]::Match($script:inst, '-ExecutionTimeLimit \(New-TimeSpan -Minutes (\d+)\)')
+        $call  = [regex]::Match($script:hc, '\[int\]\$ToolCallTimeoutSec\s*=\s*(\d+)')
+        $pub   = [regex]::Match($script:pubBody, '\[int\]\$TimeoutSec\s*=\s*(\d+)')
+        $limit.Success | Should -BeTrue -Because "limite d execution introuvable dans le script d installation"
+        $call.Success  | Should -BeTrue -Because 'parametre ToolCallTimeoutSec introuvable'
+        $pub.Success   | Should -BeTrue -Because 'parametre TimeoutSec de Publish-HealthNote introuvable'
+        ([int]$call.Groups[1].Value + [int]$pub.Groups[1].Value) | Should -BeLessOrEqual (([int]$limit.Groups[1].Value * 60) - 40) -Because 'appel d outil + publication doivent laisser 40 s aux autres couches et a la marge'
+        $script:inst | Should -Match '-MultipleInstances IgnoreNew'
+    }
+}
+
+Describe "Healthcheck - couche 1b contre un serveur factice : la vraie couche, extraite du script (#5154)" {
+    # Ces Its EXECUTENT la vraie Test-LocalWrapperToolCall — extraite verbatim du script
+    # sous test, rien de recopie — dans le processus de test, contre un faux wrapper RSM
+    # en node dont FAKE_RSM_MODE decide du sort de tools/call. La poignee repond
+    # toujours : seul l'appel d'outil change.
+    BeforeAll {
+        # Seul le CORPS est extrait : le texte reconnu commence par « function NAME { ».
+        foreach ($name in 'Stop-WrapperTree', 'Test-LocalWrapperToolCall') {
+            $m = [regex]::Match($script:hc, "(?ms)^function $name \{(.*?)^\}")
+            if (-not $m.Success) { throw "function $name introuvable dans le script sous test" }
+            Set-Item "function:script:$name" -Value ([scriptblock]::Create($m.Groups[1].Value))
+        }
+
+        $serverDir = Join-Path $TestDrive 'fake rsm'
+        New-Item -ItemType Directory -Path $serverDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $serverDir 'mcp-wrapper.cjs'), $script:fakeRsmJs, [System.Text.UTF8Encoding]::new($false))
+        $script:RsmServerDir = $serverDir
+        $script:l1bSeq = 0
+
+        function script:Invoke-Layer1b {
+            param([string]$Mode, [int]$TimeoutSec = 30)
+            $script:l1bSeq++
+            $witness = Join-Path $TestDrive ("l1b-witness-$Mode-$($script:l1bSeq).txt")
+            $env:FAKE_RSM_MODE = $Mode
+            $env:FAKE_RSM_WITNESS = $witness
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $r = Test-LocalWrapperToolCall -TimeoutSec $TimeoutSec
+            $sw.Stop()
+            $seen = @()
+            if (Test-Path -LiteralPath $witness) { $seen = @(Get-Content -LiteralPath $witness | Where-Object { $_ -and $_ -ne 'alive' -and $_ -ne 'kid' }) }
+            [pscustomobject]@{ Ok = $r.Ok; Detail = $r.Detail; ElapsedMs = [int]$sw.ElapsedMilliseconds; Seen = $seen; Witness = $witness }
+        }
+
+        function script:Get-Beats {
+            param([string]$Witness, [string]$Kind)
+            @(Get-Content -LiteralPath $Witness | Where-Object { $_ -eq $Kind }).Count
+        }
+    }
+
+    AfterAll {
+        foreach ($name in 'FAKE_RSM_MODE', 'FAKE_RSM_WITNESS') {
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+    }
+
+    It "Un serveur qui repond a la poignee puis se tait sur tools/call est ROUGE : le delai est nomme, et la borne respectee" -Skip:(-not $nodeAtDiscovery) {
+        $r = Invoke-Layer1b -Mode 'silent' -TimeoutSec 3
+        $r.Ok | Should -BeFalse -Because $r.Detail
+        $r.Detail | Should -Match 'no tools/call response within 3 s'
+        $r.Detail | Should -Not -Match 'exited before answering' -Because 'un serveur fige qui a ete tue n est pas un serveur mort'
+        $r.ElapsedMs | Should -BeGreaterOrEqual 2500 -Because 'la borne a ete attendue'
+        $r.ElapsedMs | Should -BeLessThan 30000 -Because "la borne doit etre respectee : la couche a mis $($r.ElapsedMs) ms"
+        # La couche a bien DEMANDE l'appel : le silence est celui du serveur.
+        $r.Seen | Should -Be @('initialize', 'notifications/initialized', 'tools/call')
+        # Et tout l'arbre est tue : une sonde qui laisserait un hote fige par tick en
+        # accumulerait un toutes les 5 min. Le faux wrapper signale sa vie toutes les
+        # 500 ms, et son enfant signale la sienne ; plus rien ne doit s'ecrire apres la
+        # borne — un kill du wrapper seul laisse l'enfant orphelin.
+        $alive = Get-Beats -Witness $r.Witness -Kind 'alive'
+        $kid   = Get-Beats -Witness $r.Witness -Kind 'kid'
+        $alive | Should -BeGreaterThan 0 -Because 'le faux wrapper doit temoigner qu il vivait pendant la borne'
+        $kid   | Should -BeGreaterThan 0 -Because 'l enfant du faux wrapper doit temoigner qu il vivait pendant la borne'
+        Start-Sleep -Milliseconds 1500
+        Get-Beats -Witness $r.Witness -Kind 'alive' | Should -Be $alive -Because 'le wrapper doit etre tue a la fin de la borne'
+        Get-Beats -Witness $r.Witness -Kind 'kid'   | Should -Be $kid   -Because 'l enfant du wrapper doit mourir avec lui'
+    }
+
+    It "Un serveur qui repond a tools/call est VERT — la couche ne rouge pas par construction" -Skip:(-not $nodeAtDiscovery) {
+        $r = Invoke-Layer1b -Mode 'answer' -TimeoutSec 30
+        $r.Ok | Should -BeTrue -Because $r.Detail
+        $r.Detail | Should -Match '^tools/call roosync_diagnose answered in \d+ ms$'
+    }
+
+    It "Un resultat isError est ROUGE et cite le contenu rendu" -Skip:(-not $nodeAtDiscovery) {
+        $r = Invoke-Layer1b -Mode 'iserror' -TimeoutSec 30
+        $r.Ok | Should -BeFalse -Because $r.Detail
+        $r.Detail | Should -Match 'tools/call roosync_diagnose answered isError in \d+ ms: probe boom$'
+    }
+
+    It "Une reponse JSON-RPC en erreur est ROUGE et cite le code" -Skip:(-not $nodeAtDiscovery) {
+        $r = Invoke-Layer1b -Mode 'refuse' -TimeoutSec 30
+        $r.Ok | Should -BeFalse -Because $r.Detail
+        $r.Detail | Should -Match 'tools/call roosync_diagnose refused: -32602 invalid params'
+    }
+
+    It "Un serveur qui meurt entre la poignee et l'appel est ROUGE, sans etre confondu avec le silence" -Skip:(-not $nodeAtDiscovery) {
+        $r = Invoke-Layer1b -Mode 'die' -TimeoutSec 30
+        $r.Ok | Should -BeFalse -Because $r.Detail
+        $r.Detail | Should -Match 'server exited before answering \(exit=7\) tools/call'
+        $r.Detail | Should -Not -Match 'no tools/call response within'
+    }
+}
+
+Describe "Healthcheck - couche 1b, tick entier : un RSM fige ne reste pas vert (#5154)" {
+    # Le script ENTIER, copie tel quel dans un depot factice (chemin a espace, rien du
+    # vrai checkout), tourne dans un fils powershell.exe 5.1 — le moteur de la tache
+    # planifiee — contre le faux serveur et un faux helper de publication qui ecrit la
+    # note qu'il a recue. Aucune note ne part : le helper factice ne connait aucun store.
+    # Saute sans node, hors Windows, et sur un siege host-of-bus (couches 2-3 : vrai bus).
+    BeforeAll {
+        $script:fxServerDir = Join-Path $TestDrive 'tick repo with space\mcps\internal\servers\roo-state-manager'
+        $script:fxScriptDir = Join-Path $TestDrive 'tick repo with space\scripts\mcp-watchdog'
+        $vintage = 'build-0000000000000000'
+        New-Item -ItemType Directory -Path $script:fxScriptDir, (Join-Path $script:fxServerDir 'scripts'), (Join-Path $script:fxServerDir $vintage) -Force | Out-Null
+        Copy-Item -LiteralPath $script:healthcheckPath -Destination (Join-Path $script:fxScriptDir 'mcp-chain-healthcheck.ps1')
+        # Le faux serveur vit ici aussi : couche 1 (poignee) et 1b (appel) le traversent.
+        $script:fxWrapperPath = Join-Path $script:fxServerDir 'mcp-wrapper.cjs'
+        [System.IO.File]::WriteAllText($script:fxWrapperPath, $script:fakeRsmJs, [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir 'build-current'), "$vintage`n", [System.Text.UTF8Encoding]::new($false))
+        [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir "$vintage\index.js"), '// fixture', [System.Text.UTF8Encoding]::new($false))
+        $helperJs = @'
+import fs from 'node:fs';
+// Writes down what reached the helper: its argv and the payload it was asked to post.
+const i = process.argv.indexOf('--content-file');
+let read = 'absent';
+if (i > 0) { try { read = fs.readFileSync(process.argv[i + 1], 'utf8'); } catch (e) { read = 'ERR ' + e.code; } }
+fs.writeFileSync(process.env.PROBE_WITNESS, JSON.stringify({ argv: process.argv.slice(2), read }));
+fs.writeSync(1, JSON.stringify({ ok: true, base: 'fixture', pgSynced: true, unserialized: false }) + '\n');
+process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
+'@
+        [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir 'scripts\rsm-dashboard-append.mjs'), $helperJs, [System.Text.UTF8Encoding]::new($false))
+
+        function script:Invoke-HealthcheckTick {
+            param([string]$Mode, [int]$ToolCallTimeoutSec, [string]$Name, [switch]$WithoutWrapper)
+            if ($WithoutWrapper) {
+                # Le wrapper est mis a cote, puis remis en place : le depot factice sert
+                # a nouveau au It suivant.
+                Rename-Item -LiteralPath $script:fxWrapperPath -NewName 'mcp-wrapper.cjs.aside'
+            }
+            try {
+                $env:FAKE_RSM_MODE = $Mode
+                $env:PROBE_WITNESS = Join-Path $TestDrive "helper-witness-$Name.json"
+                $env:PROBE_HELPER_EXIT = '0'
+                $state = Join-Path $TestDrive 'tick repo with space\outputs\mcp-watchdog\healthcheck-state.json'
+                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:fxScriptDir 'mcp-chain-healthcheck.ps1') `
+                    -BotEnvFile (Join-Path $TestDrive 'tick repo with space\no-bot.env') -SkipE2E -Scheduled `
+                    -StateFile $state -ToolCallTimeoutSec $ToolCallTimeoutSec 2>&1 | Out-String
+                $code = $LASTEXITCODE
+                # -Encoding utf8 : la note porte des accents, et 5.1 lit sinon en ANSI.
+                $st = $null
+                if (Test-Path -LiteralPath $state) { $st = Get-Content -LiteralPath $state -Raw -Encoding utf8 | ConvertFrom-Json }
+                $seen = $null
+                if (Test-Path -LiteralPath $env:PROBE_WITNESS) { $seen = Get-Content -LiteralPath $env:PROBE_WITNESS -Raw -Encoding utf8 | ConvertFrom-Json }
+                if ($null -eq $st) { throw "le tick n'a pas ecrit son fichier d'etat : $out" }
+                [pscustomobject]@{ ExitCode = $code; State = $st; Seen = $seen; Output = $out.Trim() }
+            } finally {
+                if ($WithoutWrapper) {
+                    Rename-Item -LiteralPath "$($script:fxWrapperPath).aside" -NewName 'mcp-wrapper.cjs'
+                }
+            }
+        }
+
+        function script:Get-TickPair {
+            # Lancés une seule fois, depuis les Its (jamais depuis BeforeAll : hors
+            # Windows le Describe est ignoré, et powershell.exe n'y existe pas). Deux
+            # ticks sur le MEME fichier d'etat : GREEN d'abord (le serveur repond),
+            # puis RED (il ne repond plus a l'appel d'outil) — la transition est publiee.
+            if ($null -eq $script:tickRed) {
+                $script:tickGreen = Invoke-HealthcheckTick -Mode 'answer'  -ToolCallTimeoutSec 30 -Name 'green'
+                $script:tickRed   = Invoke-HealthcheckTick -Mode 'silent' -ToolCallTimeoutSec 3  -Name 'red'
+            }
+        }
+    }
+
+    AfterAll {
+        foreach ($name in 'FAKE_RSM_MODE', 'PROBE_WITNESS', 'PROBE_HELPER_EXIT') {
+            [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+        }
+    }
+
+    It "Le serveur repond a l'appel d'outil : tick GREEN, exit 0, la couche 1b compte parmi les couches OK" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        $engine = (& powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim()
+        $engine | Should -Match '^5\.1' -Because "ce It ne prouve quelque chose que sous le moteur de la tache (moteur du fils : $engine)"
+        Get-TickPair
+        $script:tickGreen.Seen.read | Should -Match '^\[INFO\] \[mcp-chain-healthcheck\] ' -Because "premier tick : une note INFO part : $($script:tickGreen.Output)"
+        $script:tickGreen.ExitCode | Should -Be 0 -Because $script:tickGreen.Output
+        $script:tickGreen.State.status | Should -Be 'GREEN'
+        @($script:tickGreen.State.layers | Where-Object { $_.layer -eq '1. Local wrapper' })[0].status | Should -Be 'OK'
+        $row = @($script:tickGreen.State.layers | Where-Object { $_.layer -eq '1b. Local wrapper tool call' })[0]
+        $row.status | Should -Be 'OK' -Because $row.detail
+        $row.detail | Should -Match '^tools/call roosync_diagnose answered in \d+ ms$'
+    }
+
+    It "Le serveur repond a la poignee puis se tait sur tools/call : tick ROUGE (exit 1) — la couche 1 reste OK, la 1b est la seule en FAIL" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        Get-TickPair
+        $script:tickRed.ExitCode | Should -Be 1 -Because $script:tickRed.Output
+        $script:tickRed.State.status | Should -Be 'RED'
+        $rows = @($script:tickRed.State.layers)
+        # La couche 1 est VERTE dans la panne que reproduit ce It : c'est exactement le
+        # defaut — elle seule ne voyait rien.
+        @($rows | Where-Object { $_.layer -eq '1. Local wrapper' })[0].status | Should -Be 'OK'
+        $row = @($rows | Where-Object { $_.layer -eq '1b. Local wrapper tool call' })[0]
+        $row | Should -Not -BeNullOrEmpty -Because $script:tickRed.Output
+        $row.status | Should -Be 'FAIL'
+        $row.detail | Should -Match 'no tools/call response within 3 s'
+        @($rows | Where-Object { $_.status -eq 'FAIL' } | ForEach-Object { $_.layer }) | Should -Be @('1b. Local wrapper tool call')
+    }
+
+    It "La note du dashboard machine nomme la couche en panne : [WARN], passage vers RED, « Couches en échec : 1b. Local wrapper tool call »" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        Get-TickPair
+        $note = $script:tickRed.Seen.read
+        $note | Should -Not -BeNullOrEmpty -Because "le helper factice n a rien recu : $($script:tickRed.Output)"
+        $note | Should -Match '^\[WARN\] \[mcp-chain-healthcheck\]'
+        $note | Should -Match 'passage GREEN -> RED'
+        $note | Should -Match 'Couches en échec : 1b\. Local wrapper tool call\. Détails : 1b\. Local wrapper tool call = no tools/call response within 3 s'
+    }
+
+    It "Quand la couche 1 echoue, la 1b est N/A : une seule ligne rouge pour une seule cause" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        $c = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'no-wrapper' -WithoutWrapper
+        $c.State.status | Should -Be 'RED' -Because $c.Output
+        @($c.State.layers | Where-Object { $_.layer -eq '1. Local wrapper' })[0].status | Should -Be 'FAIL'
+        $row = @($c.State.layers | Where-Object { $_.layer -eq '1b. Local wrapper tool call' })[0]
+        $row.status | Should -Be 'N/A'
+        $row.detail | Should -Match '^not tested: layer 1 did not pass \(FAIL: wrapper file missing\)$'
     }
 }
 
