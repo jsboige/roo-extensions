@@ -33,7 +33,7 @@ Describe 'repair-wake-listener: zombie liveness and repair (#5192)' {
     BeforeAll {
         $scriptPath = Join-Path $PSScriptRoot '..\..\..\scripts\dashboard-scheduler\repair-wake-listener.ps1'
         $content = Get-Content $scriptPath -Raw
-        foreach ($fn in 'Get-ListenerLivenessVerdict', 'Get-AncestorIds', 'Select-OrphanListenerProcesses', 'Get-ListenerRestartWitness', 'Get-MainRepoRoot') {
+        foreach ($fn in 'Get-ListenerLivenessVerdict', 'Get-AncestorIds', 'Test-CommandLineReferencesPath', 'Select-OrphanListenerProcesses', 'Get-ListenerRestartWitness', 'Get-MainRepoRoot') {
             $m = [regex]::Match($content, "(?s)function $fn \{.*?\n\}")
             if (-not $m.Success) { throw "$fn not found in repair-wake-listener.ps1" }
             Invoke-Expression $m.Value
@@ -202,6 +202,39 @@ Describe 'repair-wake-listener: zombie liveness and repair (#5192)' {
             @(Select-OrphanListenerProcesses -AllProcesses $procs -WrapperPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener-wrapper.ps1' -ExcludeIds @()).Count |
                 Should -Be 1
         }
+
+        It 'REVIEW: a .backup sibling path is NOT this listener (whole-argument match)' {
+            # The reviewer's case (rx#5202, 08/12): the real path is a PREFIX of the command line.
+            $procs = @(
+                & $script:NewProc -Id 7007 -Parent 999 -CommandLine 'pwsh.exe -File C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1.backup'
+            )
+            @(Select-OrphanListenerProcesses -AllProcesses $procs -WrapperPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener-wrapper.ps1' -ListenerPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1' -ExcludeIds @()).Count |
+                Should -Be 0
+        }
+
+        It 'REVIEW: a .old sibling path is NOT this listener either' {
+            $procs = @(
+                & $script:NewProc -Id 7008 -Parent 999 -CommandLine 'pwsh.exe -File C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1.old'
+            )
+            @(Select-OrphanListenerProcesses -AllProcesses $procs -WrapperPath '' -ListenerPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1' -ExcludeIds @()).Count |
+                Should -Be 0
+        }
+
+        It 'An unquoted path token at end of line still matches' {
+            $procs = @(
+                & $script:NewProc -Id 7009 -Parent 999 -CommandLine 'pwsh.exe -File C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1'
+            )
+            @(Select-OrphanListenerProcesses -AllProcesses $procs -WrapperPath '' -ListenerPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1' -ExcludeIds @()).Count |
+                Should -Be 1
+        }
+
+        It 'A forward-slash spelling of the same path matches' {
+            $procs = @(
+                & $script:NewProc -Id 7010 -Parent 999 -CommandLine 'pwsh.exe -File C:/repo/scripts/dashboard-scheduler/dashboard-listener.ps1'
+            )
+            @(Select-OrphanListenerProcesses -AllProcesses $procs -WrapperPath '' -ListenerPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1' -ExcludeIds @()).Count |
+                Should -Be 1
+        }
     }
 
     Context 'restart witness (review: schtasks /run exit 0 is not a repair)' {
@@ -211,59 +244,75 @@ Describe 'repair-wake-listener: zombie liveness and repair (#5192)' {
             $script:NoSleep = { param($s) }
             $script:NoProcs = { @() }
             $script:NoHeartbeat = { param($p) $null }
-            $script:NoTaskResult = { $null }
+            $script:NoLastRun = { $null }
             $script:Witness = {
-                param($Hb = $null, $Procs = $null, $Last = $null, $Timeout = 20)
+                param($HbWrite = $null, $Procs = $null, $Last = $null, $Timeout = 20)
                 Get-ListenerRestartWitness `
                     -WrapperPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener-wrapper.ps1' `
                     -ListenerPath 'C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1' `
                     -HeartbeatPath 'C:\repo\.claude\locks\dashboard-listener.heartbeat' `
-                    -StaleSeconds 7200 -TimeoutSeconds $Timeout -PollSeconds 5 `
+                    -TimeoutSeconds $Timeout -PollSeconds 5 `
                     -StartedAfterUtc ([datetime]'2026-12-08T05:00:00Z') `
-                    -GetProcesses $Procs -GetHeartbeatAgeSeconds $Hb -GetLastTaskResult $Last -Sleep $script:NoSleep
+                    -GetProcesses $Procs -GetHeartbeatWriteUtc $HbWrite -GetLastRun $Last -Sleep $script:NoSleep
             }
         }
 
-        It 'A fresh heartbeat is the only witness that proves the repair' {
-            $w = & $script:Witness -Hb { param($p) 12 } -Procs $script:NoProcs -Last $script:NoTaskResult
+        It 'A heartbeat written AFTER the /run is the witness that proves the repair' {
+            # [datetime]'...Z' binds as LOCAL here; the helper normalises it. 05:00:30Z > 05:00Z.
+            $w = & $script:Witness -HbWrite { param($p) [datetime]'2026-12-08T05:00:30Z' } -Procs $script:NoProcs -Last $script:NoLastRun
             $w.Witness | Should -Be 'heartbeat'
-            $w.HeartbeatAgeSeconds | Should -Be 12
             $w.GuardRefused | Should -BeFalse
+        }
+
+        It 'REVIEW: an OLD-but-fresh heartbeat (written before the /run) is NOT a witness' {
+            # The reviewer's case: the old process wrote the heartbeat just before/during /end.
+            # It is still fresh, but it predates the /run, so it proves nothing about the restart.
+            $w = & $script:Witness -HbWrite { param($p) [datetime]'2026-12-08T04:59:00Z' } -Procs $script:NoProcs -Last $script:NoLastRun -Timeout 1
+            $w.Witness | Should -BeNullOrEmpty
         }
 
         It 'A live wrapper process started after the /run is a start, NOT a repair' {
             $procs = { @([pscustomobject]@{ ProcessId = 4242; ParentProcessId = 1; CommandLine = 'pwsh.exe -File C:\repo\scripts\dashboard-scheduler\dashboard-listener-wrapper.ps1'; CreationDate = [datetime]'2026-12-08T05:01:00Z' }) }
-            $w = & $script:Witness -Hb $script:NoHeartbeat -Procs $procs -Last $script:NoTaskResult
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $procs -Last $script:NoLastRun
             $w.Witness | Should -Be 'process'
             $w.Detail | Should -Match '4242'
         }
 
         It 'A process started BEFORE the /run is not a witness' {
             $procs = { @([pscustomobject]@{ ProcessId = 4242; ParentProcessId = 1; CommandLine = 'pwsh.exe -File C:\repo\scripts\dashboard-scheduler\dashboard-listener-wrapper.ps1'; CreationDate = [datetime]'2026-12-08T04:00:00Z' }) }
-            $w = & $script:Witness -Hb $script:NoHeartbeat -Procs $procs -Last $script:NoTaskResult -Timeout 1
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $procs -Last $script:NoLastRun -Timeout 1
             $w.Witness | Should -BeNullOrEmpty
         }
 
-        It 'LastTaskResult 0x800710E0 (2147946720) means the guard refused the new instance' {
-            $w = & $script:Witness -Hb $script:NoHeartbeat -Procs $script:NoProcs -Last { 2147946720 }
+        It 'REVIEW: a sibling path (.backup) is NOT this listener and cannot be a witness' {
+            $procs = { @([pscustomobject]@{ ProcessId = 4242; ParentProcessId = 1; CommandLine = 'pwsh.exe -File C:\repo\scripts\dashboard-scheduler\dashboard-listener.ps1.backup'; CreationDate = [datetime]'2026-12-08T05:01:00Z' }) }
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $procs -Last $script:NoLastRun -Timeout 1
+            $w.Witness | Should -BeNullOrEmpty
+        }
+
+        It 'LastTaskResult 0x800710E0 (2147946720) from THIS run means the guard refused' {
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $script:NoProcs -Last { [pscustomobject]@{ Result = 2147946720; LastRunTime = [datetime]'2026-12-08T05:00:10Z' } }
             $w.GuardRefused | Should -BeTrue
             $w.Witness | Should -BeNullOrEmpty
         }
 
         It 'The same code read as int32 (-2147020576) is recognised too' {
-            $w = & $script:Witness -Hb $script:NoHeartbeat -Procs $script:NoProcs -Last { -2147020576 }
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $script:NoProcs -Last { [pscustomobject]@{ Result = -2147020576; LastRunTime = [datetime]'2026-12-08T05:00:10Z' } }
             $w.GuardRefused | Should -BeTrue
         }
 
-        It 'No witness inside the window returns nothing to claim' {
-            $w = & $script:Witness -Hb $script:NoHeartbeat -Procs $script:NoProcs -Last $script:NoTaskResult -Timeout 1
-            $w.Witness | Should -BeNullOrEmpty
+        It 'REVIEW: a 0x800710E0 left by the PREVIOUS /run is not a refusal of this one' {
+            # The founding case sits at 0x800710E0 before the repair. Reading it uncorrelated would
+            # report "refused" on a repair that may have succeeded.
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $script:NoProcs -Last { [pscustomobject]@{ Result = 2147946720; LastRunTime = [datetime]'2026-12-08T04:30:00Z' } } -Timeout 1
             $w.GuardRefused | Should -BeFalse
+            $w.Witness | Should -BeNullOrEmpty
         }
 
-        It 'A heartbeat older than the stale threshold is not a witness' {
-            $w = & $script:Witness -Hb { param($p) 9000 } -Procs $script:NoProcs -Last $script:NoTaskResult -Timeout 1
+        It 'No witness inside the window returns nothing to claim' {
+            $w = & $script:Witness -HbWrite $script:NoHeartbeat -Procs $script:NoProcs -Last $script:NoLastRun -Timeout 1
             $w.Witness | Should -BeNullOrEmpty
+            $w.GuardRefused | Should -BeFalse
         }
     }
 

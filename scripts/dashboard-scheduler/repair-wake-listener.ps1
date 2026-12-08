@@ -139,6 +139,34 @@ function Get-AncestorIds {
     return $ids.ToArray()
 }
 
+function Test-CommandLineReferencesPath {
+    param(
+        [string]$CommandLine,
+        [string]$Path
+    )
+    # Whole-ARGUMENT match, never a substring (review rx#5202, 08/12): a command line holding
+    # "...listener.ps1.backup" or "...listener.ps1.old" CONTAINS the real path, so an unanchored
+    # IndexOf would select a process that is not this checkout's listener and stop it. Require a
+    # path boundary on BOTH sides: start/end of the line, whitespace, a quote, '=', '(', ';', ')'.
+    if ([string]::IsNullOrEmpty($CommandLine) -or [string]::IsNullOrEmpty($Path)) { return $false }
+    $boundariesBefore = @(' ', "`t", '"', "'", '=', '(')
+    $boundariesAfter = @(' ', "`t", '"', "'", ')', ';', '=')
+    foreach ($candidate in @($Path, $Path.Replace('\', '/'))) {
+        if ([string]::IsNullOrEmpty($candidate)) { continue }
+        $start = 0
+        while ($start -lt $CommandLine.Length) {
+            $idx = $CommandLine.IndexOf($candidate, $start, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($idx -lt 0) { break }
+            $before = if ($idx -eq 0) { ' ' } else { $CommandLine.Substring($idx - 1, 1) }
+            $afterIdx = $idx + $candidate.Length
+            $after = if ($afterIdx -ge $CommandLine.Length) { ' ' } else { $CommandLine.Substring($afterIdx, 1) }
+            if (($boundariesBefore -contains $before) -and ($boundariesAfter -contains $after)) { return $true }
+            $start = $idx + 1
+        }
+    }
+    return $false
+}
+
 function Select-OrphanListenerProcesses {
     param(
         [object[]]$AllProcesses = @(),
@@ -166,11 +194,7 @@ function Select-OrphanListenerProcesses {
         if ([string]::IsNullOrEmpty($cmd)) { return $false }
         $identified = $false
         foreach ($target in $targets) {
-            # -File "<path>" (the scheduled task's shape) or a bare <path> token.
-            if ($cmd.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $identified = $true; break }
-            # Forward-slash spelling of the same path (pwsh accepts it).
-            $alt = $target.Replace('\', '/')
-            if ($alt -ne $target -and $cmd.IndexOf($alt, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $identified = $true; break }
+            if (Test-CommandLineReferencesPath -CommandLine $cmd -Path $target) { $identified = $true; break }
         }
         if (-not $identified) { return $false }
         # Only an ORPHAN: its parent is absent from the snapshot (the wrapper was ended).
@@ -195,8 +219,8 @@ function Get-ListenerRestartWitness {
         [int[]]$ExcludeIds = @(),
         [datetime]$StartedAfterUtc,
         [scriptblock]$GetProcesses = { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, CommandLine, CreationDate },
-        [scriptblock]$GetHeartbeatAgeSeconds = { param($p) if (Test-Path $p) { [int](((Get-Date).ToUniversalTime()) - (Get-Item $p).LastWriteTimeUtc).TotalSeconds } else { $null } },
-        [scriptblock]$GetLastTaskResult = { $i = Get-ScheduledTaskInfo -TaskName 'Claude-DashboardListener' -ErrorAction SilentlyContinue; if ($i) { [int64]$i.LastTaskResult } else { $null } },
+        [scriptblock]$GetHeartbeatWriteUtc = { param($p) if (Test-Path $p) { (Get-Item $p).LastWriteTimeUtc } else { $null } },
+        [scriptblock]$GetLastRun = { $i = Get-ScheduledTaskInfo -TaskName 'Claude-DashboardListener' -ErrorAction SilentlyContinue; if ($i) { [pscustomobject]@{ Result = [int64]$i.LastTaskResult; LastRunTime = $i.LastRunTime } } else { $null } },
         [scriptblock]$Sleep = { param($s) Start-Sleep -Seconds $s }
     )
     # 0x800710E0 as int64 = 2147946720 (as int32 = -2147020576): "an instance is already running".
@@ -212,19 +236,33 @@ function Get-ListenerRestartWitness {
         & $Sleep $PollSeconds
         $out.Polls++
 
-        $hbAge = & $GetHeartbeatAgeSeconds $HeartbeatPath
-        if ($null -ne $hbAge -and $hbAge -lt $StaleSeconds) {
-            $out.Witness = 'heartbeat'
-            $out.HeartbeatAgeSeconds = $hbAge
-            $out.Detail = "heartbeat refreshed ($hbAge s old)"
-            return [pscustomobject]$out
+        # The heartbeat is a witness only if it was WRITTEN at/after the /run instant (review
+        # rx#5202, 08/12). Testing freshness alone accepts a heartbeat the OLD process wrote just
+        # before or during /end: it is still fresh on the first poll, and the repair would be
+        # declared while the new process never came up.
+        $hbWrite = & $GetHeartbeatWriteUtc $HeartbeatPath
+        if ($null -ne $hbWrite) {
+            $hbWriteUtc = if ($hbWrite.Kind -eq 'Utc') { $hbWrite } else { $hbWrite.ToUniversalTime() }
+            if ($hbWriteUtc -ge $startedAfter) {
+                $hbAge = [int](((Get-Date).ToUniversalTime()) - $hbWriteUtc).TotalSeconds
+                $out.Witness = 'heartbeat'
+                $out.HeartbeatAgeSeconds = $hbAge
+                $out.Detail = "heartbeat written $($hbWriteUtc.ToString('HH:mm:ss'))Z, after the /run ($hbAge s old)"
+                return [pscustomobject]$out
+            }
         }
 
-        $lastResult = & $GetLastTaskResult
-        if ($null -ne $lastResult -and ([int64]$lastResult -eq $alreadyRunning -or [int64]$lastResult -eq ($alreadyRunning - 4294967296))) {
-            $out.GuardRefused = $true
-            $out.Detail = 'LastTaskResult=0x800710E0'
-            return [pscustomobject]$out
+        # Only a result PRODUCED BY THIS run counts (review rx#5202, 08/12). The founding case sits
+        # at 0x800710E0 BEFORE the repair: an uncorrelated read would report "refused" on a repair
+        # that succeeded, before the scheduler refreshes the result. Correlate LastRunTime.
+        $lastRun = & $GetLastRun
+        if ($null -ne $lastRun -and $null -ne $lastRun.LastRunTime) {
+            $lrt = if ($lastRun.LastRunTime.Kind -eq 'Utc') { $lastRun.LastRunTime } else { $lastRun.LastRunTime.ToUniversalTime() }
+            if ($lrt -ge $startedAfter -and ([int64]$lastRun.Result -eq $alreadyRunning -or [int64]$lastRun.Result -eq ($alreadyRunning - 4294967296))) {
+                $out.GuardRefused = $true
+                $out.Detail = "LastTaskResult=0x800710E0 from the run at $($lrt.ToString('HH:mm:ss'))Z"
+                return [pscustomobject]$out
+            }
         }
 
         foreach ($p in @(& $GetProcesses)) {
@@ -233,11 +271,7 @@ function Get-ListenerRestartWitness {
             if ([int]$p.ProcessId -in $ExcludeIds) { continue }
             $isOurs = $false
             foreach ($target in @($WrapperPath, $ListenerPath)) {
-                if ($target -and $cmd.IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $isOurs = $true; break }
-                if ($target) {
-                    $alt = $target.Replace('\', '/')
-                    if ($alt -ne $target -and $cmd.IndexOf($alt, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $isOurs = $true; break }
-                }
+                if ($target -and (Test-CommandLineReferencesPath -CommandLine $cmd -Path $target)) { $isOurs = $true; break }
             }
             if (-not $isOurs) { continue }
             $started = $p.CreationDate
@@ -474,6 +508,10 @@ if ($verdict -eq "ZOMBIE") {
                 }
 
                 if ($mayRun) {
+                    # Capture the instant of the /run itself (review rx#5202): every witness must
+                    # have been PRODUCED after this point. $nowUtc predates /end and /run, so a
+                    # heartbeat written by the old process in between would falsely qualify.
+                    $runInstantUtc = (Get-Date).ToUniversalTime()
                     schtasks /run /tn "$taskName" 2>&1 | Out-Null
                     $runExit = $LASTEXITCODE
                     if ($runExit -ne 0) {
@@ -482,7 +520,7 @@ if ($verdict -eq "ZOMBIE") {
                         $repairState = "RUN_FAILED"
                     } else {
                         $actionsTaken += "schtasks /run accepted (exit 0) — measuring the outcome, not assuming the repair"
-                        $obs = Get-ListenerRestartWitness -WrapperPath $wrapperScript -ListenerPath $listenerScript -HeartbeatPath $localHbPath -StaleSeconds $StaleSeconds -TimeoutSeconds $VerifySeconds -ExcludeIds $excludeIds -StartedAfterUtc $nowUtc
+                        $obs = Get-ListenerRestartWitness -WrapperPath $wrapperScript -ListenerPath $listenerScript -HeartbeatPath $localHbPath -TimeoutSeconds $VerifySeconds -ExcludeIds $excludeIds -StartedAfterUtc $runInstantUtc
                         if ($obs.GuardRefused) {
                             $actionsTaken += "LastTaskResult=0x800710E0 after /run: the single-instance guard refused the new instance"
                             $repairState = "GUARD_REFUSED"
