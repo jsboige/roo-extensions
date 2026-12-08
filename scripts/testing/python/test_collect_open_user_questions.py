@@ -743,5 +743,89 @@ class WrittenFormatsAndClosures(unittest.TestCase):
             self.data(path), ensure_ascii=False))
 
 
+    def test_digitless_qid_and_concern_id_are_parsed(self):
+        # #5104 defaut A, mesure sur le global du 07/12 : `Q-GOOGLE` (id sans
+        # chiffre) et `C-30393` (Concern) rendaient `parsed: null` — la question
+        # existait chez la lane et disparaissait de la vue transversale.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q-GOOGLE — refaire la connexion Google de votre compte** (posée le 15/11 vers 15:20Z, sans réponse depuis 2 j)
+- **C-30393 — le carnet « 16m »** (votre Concern du 04/11, sans réponse depuis 13 j)
+- **Q18. Purger les copies** (7 j)
+""")
+        lane = self.data(path)["lanes"][0]
+        got = {q["qid"]: q["age_days"] for q in lane["questions"]}
+        self.assertEqual(got, {"Q-GOOGLE": 2, "C-30393": 13, "Q18": 7})
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_digitless_qid_with_head_age_keeps_its_real_id(self):
+        # Variante mesuree : l'age en TETE etait bien lu, mais l'id rendu etait
+        # fabrique (`~Q-GOOGLE — refaire la co`), donc la question ne pouvait
+        # pas etre rapprochee de son id chez la lane.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q-GOOGLE — refaire la connexion Google** (0 j, posée le 07/12)
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q-GOOGLE"])
+        self.assertEqual(lane["questions"][0]["age_days"], 0)
+
+    def test_escalation_ring_does_not_take_a_lane_place(self):
+        # #5104 defaut B mesure : `[ASK-USER][DEGRADED-ESCALATION] …, taggee
+        # `ask-user`, etait lue comme la declaration de la lane et, etant plus
+        # ancienne, masquait sa vraie entree : la vue montrait la sonnerie.
+        path = self.dashboard("global.md", """### [2026-11-17T08:00:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER][DEGRADED-ESCALATION] 60 escalade(s) ouverte(s) — sonnerie, pas une question.
+
+### [2026-11-17T09:00:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q18** (7 j) — purger les copies a identifiants.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q18"])
+        self.assertEqual(lane["entry_ts"], "2026-11-17T09:00:00+00:00")
+
+    def test_generic_caps_header_tagged_ask_user_is_not_a_question(self):
+        # La liste enumerée d'en-tetes laissait passer `[URGENT][DISK]` et
+        # `[WS-INSTALL-REFUSED]` : le cross-post prenait la place de l'entree
+        # de la lane. Un jeton d'identifiant entre crochets reste une question.
+        kinds = [couq.question_kind({"body": body, "tags": ["ask-user"]})
+                 for body in ("[URGENT][DISK] ai-01 — mur daté sur F:",
+                              "[WS-INSTALL-REFUSED] mcps/internal stale")]
+        self.assertEqual(kinds, [None, None])
+        self.assertEqual(
+            couq.question_kind({"body": "[Q18] purger les copies",
+                                "tags": ["ask-user"]}),
+            "question")
+        self.assertEqual(
+            couq.question_kind({"body": "[ASK-USER][Q18] purger les copies",
+                                "tags": ["ASK-USER"]}),
+            "question")
+
+
+    def test_part_marker_after_ask_user_header_keeps_the_declaration(self):
+        # Revue ai-01 du 08/12 sur la tete 968929b9 : le second jeton
+        # `[PART n/N]` etait rejete par le test du second crochet, donc la
+        # declaration fragmentee d'une lane disparaissait entierement.
+        for body in ("[ASK-USER][PART 1/2] myia-x:ws — Q1. a (2 j)",
+                     "[ASK-USER][PART 2/2] myia-x:ws — Q2. b (1 j)"):
+            self.assertEqual(
+                couq.question_kind({"body": body, "tags": ["ASK-USER"]}),
+                "question", body)
+
+    def test_lowercase_cross_post_header_is_not_a_question(self):
+        # Meme revue : le `re.I` de l'ancienne liste enumerée avait disparu,
+        # donc `[done]`, `[Reply]` ou `[Ack]` tagges `ask-user` redevenaient
+        # des questions.
+        for body in ("[done] reply", "[Reply] x", "[Ack] recu"):
+            self.assertIsNone(
+                couq.question_kind({"body": body, "tags": ["ask-user"]}), body)
+
+
 if __name__ == "__main__":
     unittest.main()
