@@ -2021,7 +2021,8 @@ def census_messages_from_json(text):
 
 
 def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
-                        keys=(), time_budget=None, clock=time.monotonic):
+                        keys=(), time_budget=None, clock=time.monotonic,
+                        since=None, max_pages=CENSUS_MAX_PAGES):
     """(#5002) (entrees, rapport) du census, lu cle par cle sur `keys` (les
     cles listees par le store). `rapport` = {served, keys, unserved, ...}.
 
@@ -2037,8 +2038,14 @@ def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
     Une cle trop lourde pour un appel se lit en pages (`since`), et ne compte
     que si sa DERNIERE page est complete et annonce `leadingTokens` : une page
     manquante rend la cle non servie, jamais une liste plus courte.
+
+    #5104 — deux bornes optionnelles, pour un appelant qui lit UNE cle sur un
+    horizon date : `since` (ISO-8601) est la borne basse inclusive de la
+    PREMIERE page de chaque cle, None relit tout le journal ; `max_pages` est
+    le plafond de pages par cle. Sans eux, la passe lit ce qu'elle lisait.
     """
     keys = list(keys)
+    bound = since
     budget = census_time_budget(len(keys)) if time_budget is None else time_budget
     paging = census_paging_enabled()
     entries = []
@@ -2056,7 +2063,7 @@ def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
                             f"{budget:.0f} s epuise ({', '.join(rest[:5])}"
                             f"{', ...' if len(rest) > 5 else ''})")
             break
-        since = None
+        since = bound
         seen = set()
         rows_read = []
         pages = 0
@@ -2095,7 +2102,7 @@ def read_journal_census(call, url, bearer, timeout=10.0, tags=CENSUS_TAGS,
                     stop = f", aucune ligne complete nouvelle en page {pages}"
                 elif paging and not (isinstance(since, str) and since):
                     stop = f", ligne sans horodatage en page {pages}"
-                elif paging and pages >= CENSUS_MAX_PAGES:
+                elif paging and pages >= max_pages:
                     stop = f", {pages} pages sans fin"
                 elif paging and clock() - started > budget:
                     stop = f", budget de {budget:.0f} s epuise en page {pages}"

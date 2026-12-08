@@ -377,20 +377,31 @@ Deux questions en texte libre sans format Qxx.
         des valeurs factices, et le défaut EXISTE (sur la base, `--env-file ""`
         relit le défaut — absent, il rendait le même « aucun bearer » que le
         correctif). Store bouchonné, aucun réseau ; la config proxy ambiante
-        du siège est retirée."""
+        du siège est retirée. La lecture du JOURNAL est bouchonnée aussi
+        (#5104 volet 2) : elle prendrait sinon le transport réel et ferait
+        sortir du réseau d'un test qui n'en a jamais fait."""
         calls = []
 
         def fake_store(url, bearer, timeout=10.0, intercom_limit=500):
             calls.append((url, bearer))
             return [{"path": "global", "type": "global", "entries": []}], []
 
+        def fake_journal(organ, url, bearer, now, days=couq.DEFAULT_JOURNAL_DAYS,
+                         timeout=30.0, max_pages=None, call=None):
+            # Bouchon SERVI et vide : ce test mesure la résolution du bearer,
+            # pas le journal — aucun label dégradé ne doit en sortir.
+            return [], {"key": "global", "days": days, "served": True,
+                        "count": 0, "unserved": []}
+
         organ = couq._load_store_reader()
         organ.ORGAN_ENV_FILE = self.dashboard(
             "default-4907.env", "MCP_PROXY_BEARER=default-bearer-4907\n")
-        for name in ("load_dashboards_from_store", "_load_store_reader"):
+        for name in ("load_dashboards_from_store", "_load_store_reader",
+                     "read_global_journal"):
             self.addCleanup(setattr, couq, name, getattr(couq, name))
         couq.load_dashboards_from_store = fake_store
         couq._load_store_reader = lambda: organ
+        couq.read_global_journal = fake_journal
         with mock.patch.dict(os.environ, dict(env)), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
@@ -825,6 +836,422 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         for body in ("[done] reply", "[Reply] x", "[Ack] recu"):
             self.assertIsNone(
                 couq.question_kind({"body": body, "tags": ["ask-user"]}), body)
+
+
+class JournalView(unittest.TestCase):
+    """#5104 volet 2 — la vue survit à une condensation du `global`.
+
+    Mesure fondatrice (08/12, ce siège) : 6 lanes dans la vue vivante, 62 dans
+    les 7 derniers jours du journal ; l'entrée `ask-user` du `global` pèse
+    3 297 rangées sur 54 jours, dont 911 sur 7 jours (9 pages de 300 Ko) — la
+    fenêtre de 30 jours proposée en commentaire demande 21 pages, au-delà du
+    plafond de 20 de la primitive. La lecture est donc bornée par
+    `--journal-days`, et un journal non servi étiquette la vue au lieu de la
+    présenter comme complète.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def entry(self, ts, lane, body, tags=("ask-user",)):
+        # Les tags sont en MINUSCULES : `entries_from_messages` (serveur) et
+        # `tags_from_text` (miroir) les normalisent tous deux — la fixture
+        # reproduit la sortie de ces primitives, pas le texte brut.
+        return {"ts": couq.parse_ts(ts), "lane": lane, "body": body,
+                "id": None, "tags": {t.lower() for t in tags}}
+
+    def census_envelope(self, rows):
+        """Rangées census, forme SERVEUR (`timestamp` ISO, `author`), telle que
+        `entries_from_messages` les lit — pas la forme interne des entrées."""
+        return {"content": [{"type": "text", "text": json.dumps({
+            "success": True, "action": "census", "key": "global",
+            "type": "global", "messageCount": len(rows),
+            "pgCensusWindow": "complete", "leadingTokens": True,
+            "messages": rows})}]}
+
+    def journal_reader(self, entries, served=True, count=None, pages=None,
+                       reason=None, instrument_error=None):
+        """Bouchon de la lecture du journal : rend les entrées et un rapport
+        dont les bornes réellement demandées sont observables."""
+        calls = []
+
+        def fake(organ, url, bearer, now, days=couq.DEFAULT_JOURNAL_DAYS,
+                 timeout=30.0, max_pages=None, call=None):
+            calls.append({"days": days, "timeout": timeout, "max_pages": max_pages,
+                          "organ": organ, "now": now})
+            report = {"key": "global", "days": days, "served": served,
+                      "count": len(entries) if count is None else count,
+                      "unserved": [] if served else ["global (test)"]}
+            if pages:
+                report["paged"] = {"global": pages}
+            if reason:
+                report["reason"] = reason
+            if instrument_error:
+                report["instrument_error"] = instrument_error
+            return entries, report
+
+        return fake, calls
+
+    def test_a_condensed_entry_stays_in_the_view(self):
+        boards = [{"path": "global", "type": "global", "entries": [
+            self.entry("2026-12-08T04:00:00.000Z", "a|live", "- **Q1** (1 j) — vivante")]}]
+        journal = [self.entry("2026-12-06T00:30:00.000Z", "b|condensed",
+                              "- **Q23** (7 j) — condensee")]
+        data = couq.collect(boards, couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=(journal, {"served": True, "days": 7, "count": 1}))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|live", "b|condensed"])
+        self.assertEqual([l["source"] for l in data["lanes"]], ["live", "journal"])
+        self.assertEqual(data["lanes"][1]["questions"][0]["qid"], "Q23")
+        self.assertEqual(data["journal"]["lanes_restored"], 1)
+        self.assertEqual(data["superseded_entries"], 0)
+        self.assertEqual(data["warnings"], [])
+        text = couq.render_markdown(data)
+        self.assertIn("Journal du global : 1 rangée(s) archivée(s) lue(s), horizon 7 j", text)
+        self.assertIn("1 lane(s) lue(s) au journal", text)
+        self.assertIn("b|condensed", text)
+        self.assertNotIn("VUE VIVANTE SEULE", text)
+
+    def test_the_live_entry_of_a_lane_beats_its_older_journal_entry(self):
+        live = self.entry("2026-12-08T04:00:00.000Z", "a|ws", "- **Q1** (0 j) — vivante")
+        older = self.entry("2026-12-05T04:00:00.000Z", "a|ws", "- **Q9** (3 j) — ancienne")
+        data = couq.collect([{"path": "global", "type": "global", "entries": [live]}],
+                            couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=([older], {"served": True, "days": 7}))
+        lane = data["lanes"][0]
+        self.assertEqual(lane["source"], "live")
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+
+    def test_a_newer_journal_entry_beats_the_live_one(self):
+        # La condensation archive un message et le store le sert encore dans le
+        # vif ; un repost plus récent, déjà condensé, ne doit pas être masqué.
+        live = self.entry("2026-12-08T01:00:00.000Z", "a|ws", "- **Q1** (0 j) — ancienne")
+        newer = self.entry("2026-12-08T04:30:00.000Z", "a|ws", "- **Q23** (0 j) — recente")
+        data = couq.collect([{"path": "global", "type": "global", "entries": [live]}],
+                            couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=([newer], {"served": True, "days": 7}))
+        lane = data["lanes"][0]
+        self.assertEqual(lane["source"], "journal")
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q23"])
+
+    def test_superseded_counts_live_replacements_only(self):
+        entries = [
+            self.entry("2026-12-08T04:00:00.000Z", "a|ws", "- **Q1** (0 j) — recente"),
+            self.entry("2026-12-08T03:00:00.000Z", "a|ws", "- **Q2** (0 j) — ancienne"),
+        ]
+        # Ordre du store : la plus ancienne d'abord.
+        journal = [self.entry(f"2026-12-07T0{i}:00:00.000Z", "a|ws",
+                              f"- **Q1{i}** (1 j) — archivee") for i in range(5)]
+        data = couq.collect([{"path": "global", "type": "global",
+                              "entries": list(reversed(entries))}],
+                            couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=(journal, {"served": True, "days": 7}))
+        self.assertEqual(data["superseded_entries"], 1, data["superseded_entries"])
+
+    def test_split_parts_of_a_condensed_entry_are_rejoined(self):
+        journal = [
+            self.entry("2026-12-06T00:30:00.000Z", "a|ws",
+                       "**[PART 1/2]**\n\n- **Q1** (2 j) — premiere"),
+            self.entry("2026-12-06T00:30:00.001Z", "a|ws",
+                       "**[PART 2/2]**\n\n- **Q2** (1 j) — seconde"),
+        ]
+        data = couq.collect([], couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=(journal, {"served": True, "days": 7}))
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1", "Q2"])
+        self.assertEqual(lane["parts"], [2, 2])
+        self.assertFalse(lane["parts_orphan"])
+
+    def test_a_live_orphan_part_does_not_mask_the_complete_journal_family(self):
+        """Revue #5104 (IMPORTANT 1) : la condensation archive [PART 1/2] et
+        laisse [PART 2/2] dans le vif. Recollé à part, le vif rend une
+        orpheline horodatée +1 ms qui GAGNAIT sur la famille complète du
+        journal — Q1 disparaissait de la vue."""
+        live_orphan = self.entry("2026-12-08T04:00:00.001Z", "a|ws",
+                                 "**[PART 2/2]**\n\n- **Q2** (1 j) — seconde")
+        live_orphan["id"] = "m-part2"
+        journal = [
+            self.entry("2026-12-08T04:00:00.000Z", "a|ws",
+                       "**[PART 1/2]**\n\n[ASK-USER] a:ws — 2 questions\n\n"
+                       "- **Q1** (2 j) — premiere"),
+            self.entry("2026-12-08T04:00:00.001Z", "a|ws",
+                       "**[PART 2/2]**\n\n- **Q2** (1 j) — seconde"),
+        ]
+        journal[0]["id"] = "m-part1"
+        journal[1]["id"] = "m-part2"  # déjà servi par le vif : dédupliqué
+        data = couq.collect([{"path": "global", "type": "global",
+                              "entries": [live_orphan]}],
+                            couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=(journal, {"served": True, "days": 7}))
+        self.assertEqual(len(data["lanes"]), 1, data["lanes"])
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1", "Q2"])
+        self.assertEqual(lane["parts"], [2, 2])
+        self.assertFalse(lane["parts_orphan"])
+        self.assertEqual(lane["source"], "journal")
+
+    def test_a_same_timestamp_journal_pair_keeps_the_last_store_row(self):
+        """Revue #5104 (IMPORTANT 3) : le census est trié created_at ASC, id
+        ASC ; deux déclarations au MÊME horodatage se départagent dans cet
+        ordre — la dernière rangée du store gagne, pas la première."""
+        journal = [self.entry("2026-12-08T04:00:00.000Z", "a|ws",
+                              "- **Q1** (0 j) — premiere"),
+                   self.entry("2026-12-08T04:00:00.000Z", "a|ws",
+                              "- **Q2** (0 j) — seconde")]
+        data = couq.collect([], couq.parse_ts("2026-12-08T05:00:00Z"),
+                            journal=(journal, {"served": True, "days": 7}))
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q2"])
+
+    def test_the_journal_budget_covers_a_slow_paged_read(self):
+        """Revue #5104 (IMPORTANT 2) : 8 s/page × 10 pages > le plancher de
+        60 s hérité de la primitive, qui JETAIT les pages déjà lues. Le budget
+        est dimensionné sur la lecture demandée."""
+        organ = couq._load_store_reader()
+        self.assertTrue(organ.census_paging_enabled())
+        clock = {"t": 0.0}
+
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            clock["t"] += 8.0
+            return self.census_envelope([])
+
+        entries, report = couq.read_global_journal(
+            organ, "u", "b", couq.parse_ts("2026-12-08T05:00:00Z"),
+            days=7, call=transport)
+        self.assertGreaterEqual(report["time_budget"],
+                                organ.CENSUS_MAX_PAGES * 30.0)
+        self.assertLessEqual(report["time_budget"], couq.JOURNAL_BUDGET_MAX_S)
+        self.assertTrue(report["served"], report)
+        self.assertEqual(clock["t"], 8.0)
+
+        # Et la lecture paginée qui dépassait le plancher : 10 pages de 8 s,
+        # dernière page complète — avant le correctif, 0 entrée rendue.
+        def slow_paged(arguments, url, bearer, timeout=10.0,
+                       return_rejected_text=False):
+            clock["t"] += 8.0
+            page = slow_paged.calls
+            slow_paged.calls += 1
+            if page < 9:
+                row = json.dumps(
+                    {"id": f"m-{page}",
+                     "timestamp": f"2026-12-08T04:00:{page:02d}.000Z",
+                     "author": {"machineId": "a", "workspace": "ws"},
+                     "content": "- **Q1** (0 j) — archivee",
+                     "tags": ["ASK-USER"]}, ensure_ascii=False)
+                return {"content": [{"type": "text", "text":
+                    '{"success": true, "action": "census", "key": "global",'
+                    ' "messages": [' + row + ','
+                    + ' --- OUTPUT TRUNCATED AT 300000 CHARACTERS ---'}]}
+            return self.census_envelope([])
+
+        slow_paged.calls = 0
+        clock["t"] = 0.0
+        budget = min(couq.JOURNAL_BUDGET_MAX_S, organ.CENSUS_MAX_PAGES * 30.0)
+        entries, report = organ.read_journal_census(
+            slow_paged, "u", "b", timeout=30.0, tags=couq.JOURNAL_TAGS,
+            keys=["global"], since="2026-12-01T00:00:00Z", max_pages=12,
+            time_budget=budget, clock=lambda: clock["t"])
+        self.assertTrue(report["served"], report)
+        self.assertEqual(report["paged"], {"global": 10})
+        self.assertEqual(len(entries), 9)
+
+    def test_an_unserved_journal_is_labelled_and_keeps_exit_zero(self):
+        fake, _ = self.journal_reader([], served=False,
+                                      reason="1 cle(s) sur 1 non servie(s) : global (test)")
+        data = couq.collect(
+            [{"path": "global", "type": "global",
+              "entries": [self.entry("2026-12-08T04:00:00.000Z", "a|ws",
+                                     "- **Q1** (0 j) — vivante")]}],
+            couq.parse_ts("2026-12-08T05:00:00Z"), journal=fake(
+                None, "u", "b", couq.parse_ts("2026-12-08T05:00:00Z")))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertTrue(any("journal du global non servi" in w for w in data["warnings"]))
+        note = couq.journal_degraded_note(data["journal"])
+        self.assertIn("vue vivante seule", note)
+        self.assertIn("horizon 7 j", note)
+        text = couq.render_markdown(data)
+        self.assertIn("**[VUE VIVANTE SEULE :", text)
+        self.assertNotIn("Journal du global :", text)
+
+    def test_a_served_journal_has_no_degraded_note(self):
+        self.assertIsNone(couq.journal_degraded_note(None))
+        self.assertIsNone(couq.journal_degraded_note({"served": True}))
+
+    def test_the_default_days_is_seven_and_zero_disables_the_read(self):
+        self.assertEqual(couq.DEFAULT_JOURNAL_DAYS, 7)
+        self.assertIn("ask-user", couq.JOURNAL_TAGS)
+        self.assertIn("ask user", couq.JOURNAL_TAGS)
+
+    def test_read_global_journal_bounds_the_first_page(self):
+        organ = couq._load_store_reader()
+        calls = []
+        transport_calls = []
+
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            # Le timeout réellement transmis est observé (revue NIT 4) : sans
+            # lui, un repli à 10 s/page passerait inaperçu.
+            transport_calls.append({"arguments": arguments, "timeout": timeout})
+            return {"content": [{"type": "text", "text": json.dumps({
+                "success": True, "action": "census", "key": "global",
+                "type": "global", "messageCount": 1,
+                "pgCensusWindow": "complete", "leadingTokens": True,
+                "messages": [{
+                    "id": "m-1", "timestamp": "2026-12-08T04:00:00.000Z",
+                    "author": {"machineId": "a", "workspace": "ws"},
+                    "content": "- **Q1** (0 j) — archivee",
+                    "tags": ["ASK-USER"]}]})}]}
+
+        entries, report = couq.read_global_journal(
+            organ, "u", "b", couq.parse_ts("2026-12-08T05:00:00Z"),
+            days=7, max_pages=12, call=transport)
+        self.assertEqual(len(transport_calls), 1, transport_calls)
+        self.assertEqual([c["timeout"] for c in transport_calls], [30.0])
+        transport_calls = [c["arguments"] for c in transport_calls]
+        self.assertEqual(transport_calls[0]["action"], "census")
+        self.assertEqual(transport_calls[0]["type"], "global")
+        self.assertEqual(transport_calls[0]["since"],
+                         "2026-12-01T05:00:00.000+00:00")
+        self.assertEqual(sorted(transport_calls[0]["tags"]),
+                         sorted(couq.JOURNAL_TAGS))
+        self.assertEqual(report["since"], transport_calls[0]["since"])
+        self.assertEqual(report["days"], 7)
+        self.assertTrue(report["served"], report)
+        self.assertEqual(report["count"], 1)
+        self.assertEqual(len(entries), 1)
+        self.assertTrue(entries[0]["census"])
+        self.assertEqual(entries[0]["lane"], "a|ws")
+
+    def test_read_global_journal_without_horizon_reads_the_whole_journal(self):
+        organ = couq._load_store_reader()
+        seen = {}
+
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            seen["since"] = arguments.get("since")
+            seen["tags"] = arguments["tags"]
+            return {"content": [{"type": "text", "text": json.dumps({
+                "success": True, "action": "census", "key": "global",
+                "type": "global", "messageCount": 0,
+                "pgCensusWindow": "complete", "leadingTokens": True,
+                "messages": []})}]}
+
+        entries, report = couq.read_global_journal(
+            organ, "u", "b", couq.parse_ts("2026-12-08T05:00:00Z"),
+            days=None, call=transport)
+        self.assertIsNone(seen["since"])
+        self.assertIsNone(report["since"])
+        self.assertIsNone(report["days"])
+        self.assertTrue(report["served"], report)
+        self.assertEqual(entries, [])
+
+    # --- le chemin main(), store bouchonné (aucun réseau) -------------------
+
+    def run_main_with_store(self, journal, extra=()):
+        organ = couq._load_store_reader()
+        for name in ("_load_store_reader", "load_dashboards_from_store",
+                     "read_global_journal"):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq._load_store_reader = lambda: organ
+        couq.load_dashboards_from_store = (
+            lambda url, bearer, timeout=10.0, intercom_limit=500:
+                ([{"path": "global", "type": "global", "entries": [
+                    self.entry("2026-11-18T05:00:00.000Z", "a|live",
+                               "- **Q1** (0 j) — vivante")]}], []))
+        fake, calls = self.journal_reader(journal)
+        couq.read_global_journal = fake
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--now", NOW, *extra])
+        return code, out.getvalue(), err.getvalue(), calls
+
+    def test_main_an_unserved_journal_json_keeps_stdout_pure_and_warns_stderr(self):
+        fake, calls = self.journal_reader(
+            [], served=False, instrument_error="global : reponse census non-JSON")
+        organ = couq._load_store_reader()
+        for name in ("_load_store_reader", "read_global_journal",
+                     "load_dashboards_from_store"):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq._load_store_reader = lambda: organ
+        couq.read_global_journal = fake
+        couq.load_dashboards_from_store = (
+            lambda url, bearer, timeout=10.0, intercom_limit=500:
+                ([{"path": "global", "type": "global", "entries": []}], []))
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--now", NOW, "--json"])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        data = json.loads(out.getvalue())  # stdout reste du JSON pur
+        self.assertFalse(data["journal"]["served"])
+        self.assertTrue(any("reponse census non-JSON" in w
+                            for w in data["warnings"]), data["warnings"])
+        self.assertIn("VUE VIVANTE SEULE", err.getvalue())
+        self.assertIn("reponse census non-JSON", err.getvalue())
+
+    def test_main_reads_the_journal_by_default(self):
+        code, out, err, calls = self.run_main_with_store(
+            [self.entry("2026-11-16T00:30:00.000Z", "b|condensed",
+                        "- **Q23** (7 j) — condensee")], ["--json"])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["days"], 7)
+        self.assertIsNone(calls[0]["max_pages"])
+        data = json.loads(out)
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|live", "b|condensed"])
+        self.assertEqual(data["journal"]["lanes_restored"], 1)
+        self.assertEqual(err, "")
+
+    def test_main_journal_days_zero_disables_the_read(self):
+        code, out, err, calls = self.run_main_with_store(
+            [], ["--journal-days", "0", "--json"])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(calls, [])
+        data = json.loads(out)
+        self.assertNotIn("journal", data)
+        self.assertEqual(err, "")
+
+    def test_main_journal_days_and_page_cap_are_forwarded(self):
+        code, out, err, calls = self.run_main_with_store(
+            [], ["--journal-days", "30", "--journal-max-pages", "40"])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(calls[0]["days"], 30)
+        self.assertEqual(calls[0]["max_pages"], 40)
+
+    def test_main_an_unserved_journal_stays_exit_zero_and_says_so(self):
+        fake, calls = self.journal_reader([], served=False,
+                                          reason="global (journal PG non servi : timeout)")
+        organ = couq._load_store_reader()
+        for name in ("_load_store_reader", "read_global_journal",
+                     "load_dashboards_from_store"):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq._load_store_reader = lambda: organ
+        couq.read_global_journal = fake
+        couq.load_dashboards_from_store = (
+            lambda url, bearer, timeout=10.0, intercom_limit=500:
+                ([{"path": "global", "type": "global", "entries": []}], []))
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--now", NOW])
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertIn("VUE VIVANTE SEULE", out.getvalue())
+        self.assertIn("VUE VIVANTE SEULE", err.getvalue())
+        self.assertIn("journal PG non servi : timeout", err.getvalue())
+
+    def test_main_rejects_a_negative_journal_horizon(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--journal-days", "-1", "--now", NOW])
+        self.assertEqual(code, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("--journal-days", err.getvalue())
+
+    def test_main_rejects_a_zero_page_cap(self):
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--journal-max-pages", "0", "--now", NOW])
+        self.assertEqual(code, 2)
+        self.assertIn("--journal-max-pages", err.getvalue())
 
 
 if __name__ == "__main__":
