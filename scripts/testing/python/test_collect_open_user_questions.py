@@ -689,6 +689,53 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(states, {"Q1": "open", "Q2": "open", "Q87": "closed"})
         self.assertEqual(lane["question_count_open"], 2)
 
+    def test_a_copula_before_the_closing_mark_is_read_closed(self):
+        # #5199 (constat po-2024, 07/12) : « Q34 est close » était comptée
+        # OUVERTE — la marque se lisait collée à l'id, la copule la masquait,
+        # et la vue sur-comptait la lane (4 questions écrites, 5 rendues).
+        # Forme mesurée sur le global : « est », 10 occurrences ; `a été` et
+        # `reste` suivent le même chemin.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**Q34 est close** (pré-vol rendu `0`, build `build-3a84eaf2b0bc37a3` présent sur disque, vérifié 23:4xZ).
+- **Q-po2023-35** (0 j) est close : réinstallation du siège faite hors VS Code.
+- **Q35 a été fermée le 06/12** : réponse user.
+- **Q36 reste close** : réponse user.
+- **Q37** (2 j) — ouverte, sans réponse.
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW])
+        self.assertEqual(code, 0)
+        lane = self.data(path)["lanes"][0]
+        states = {q["qid"]: q["state"] for q in lane["questions"]}
+        self.assertEqual(states, {"Q34": "closed", "Q-po2023-35": "closed",
+                                  "Q35": "closed", "Q36": "closed", "Q37": "open"})
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["question_count_closed"], 4)
+        self.assertIn("Q34", out.getvalue())
+        self.assertIn("(close)", out.getvalue())
+        self.assertIn("1 question(s) ouverte(s)", out.getvalue())
+
+    def test_a_copula_does_not_close_a_negated_or_hedged_question(self):
+        # La copule reste collée à la marque, en tête du sujet : ce qui N'EST
+        # PAS une clôture déclarée reste ouvert — une question fermée à tort
+        # disparaît de la vue, la direction coûteuse (revue ai-01, rx#5188).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q34 reste ouverte** : sans réponse.
+- **Q38 n'est pas close** : le geste n'a pas été joué.
+- **Q39 semble close** : clôture supposée, non vérifiée.
+- **Q40** (25 j) — #20603 fermée sans trancher : garder ou fusionner les carnets ?
+- **Q89 — close le 07/12** : forme documentée, inchangée.
+""")
+        lane = self.data(path)["lanes"][0]
+        states = {q["qid"]: q["state"] for q in lane["questions"]}
+        self.assertEqual(states, {"Q34": "open", "Q38": "open", "Q39": "open",
+                                  "Q40": "open", "Q89": "closed"})
+        self.assertEqual(lane["question_count_open"], 4)
+
     def test_aggregate_line_is_not_a_question(self):
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
