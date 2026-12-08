@@ -16,7 +16,8 @@
     (the archived `cleanup-mcp-stdio-zombies.ps1` no longer exists, so the old default stopped on
     `Script not found`) and must pass `-Mode Stdio`. Those are read from the file, so the test runs
     everywhere; the `-WhatIf` execution is Windows-only (scheduled-task cmdlets) and is skipped
-    elsewhere.
+    elsewhere. The wrapper test runs everywhere too; only its exit-code check is Windows-only,
+    because the consolidated script needs WMI.
 
     Env overrides (mutation checks): CMZ_SCRIPT_PATH, CMZ_INSTALLER_PATH, CMZ_PS_EXE.
 
@@ -113,10 +114,17 @@ Describe 'cleanup-mcp-zombies: -Mode Stdio honours -MinAgeHours (#5153)' {
         # Pre-#5153 the wrapper splatted an array, so `-Mode` bound to -OlderThanHours and the
         # call died before reaching the script. Legacy scheduled tasks still use this path.
         $wrapper = & $script:InvokeScript -Exe $script:PsExe -Base $script:PsBase -Path $script:wrapperPath -ScriptArgs @('-MinAgeHours', '18')
-        $wrapper.ExitCode | Should -Be 0 -Because 'a legacy task calling the wrapper must reach the consolidated script'
-        $wrapper.Output | Should -Match '\[Mode: Stdio\]'
-        $wrapper.Output | Should -Match 'MinAge:\s+18\s*h'
+        $wrapper.Output | Should -Match '\[Mode: Stdio\]' -Because 'the wrapper must reach the consolidated script'
+        $wrapper.Output | Should -Match 'MinAge:\s+18\s*h' -Because '-MinAgeHours must arrive by name: bound positionally, -Mode landed in -OlderThanHours and the call died'
         $wrapper.Output | Should -Not -Match 'Impossible de convertir|Cannot convert'
+        # Past the banner the exit code is the consolidated script's, not the wrapper's. That
+        # script needs WMI: on a Windows seat a read-only Stdio run ends in exit 0. Elsewhere
+        # `Get-CimInstance` does not exist (measured 08/12, pwsh 7.7.0 / Ubuntu 26.04: the
+        # HEAD wrapper prints the banner and exits 1), so the exit code is read only where the
+        # script can complete — the output above is read everywhere, CI's Linux runner included.
+        if ($script:onWindows) {
+            $wrapper.ExitCode | Should -Be 0 -Because 'a legacy task calling the wrapper must reach the consolidated script'
+        }
     }
 
     It 'The installer dry-run touches nothing and reports the Stdio invocation' -Skip:(-not $script:onWindows) {
