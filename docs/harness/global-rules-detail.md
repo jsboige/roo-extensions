@@ -297,14 +297,15 @@ Deux mécaniques possédaient l'exigence :
 
 1. **CI systématique** : `lane-signature.yml` sur chaque PR — plage `origin/main..HEAD`, commits non-merge uniquement. L'artifact squash-merge (créé par le merger, sans trailer) est hors périmètre par construction : la signature vit sur les commits de contribution, le squash la référence par son numéro.
 2. **Pre-commit `commit-msg`** (opt-in par machine) : `pre-commit install --hook-type commit-msg` — refuse le commit au plus tôt, avant création de l'objet.
-3. **Manuel** : `python scripts/git/check_lane_signature.py [plage]` avant tout push, depuis n'importe quel checkout.
+3. **Manuel** : `python scripts/git/check_lane_signature.py [--repo <chemin>] [plage]` avant tout push, depuis n'importe quel checkout — `--repo` vise un autre checkout ou worktree (#5241) ; passé en argument positionnel, un chemin est lu comme une révision et git refuse.
 
 ### Validation et portabilité
 
 - Format : `^myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?$` — machine seule acceptée (une lane par machine signe sans workspace).
 - Machine croisée au `.claude/configs/fleet-manifest.json` quand le fichier existe dans le dépôt (roo-extensions) ; **format seul** sinon — le garde reste portable aux dépôts fils qui adoptent la gate sans notre manifeste.
 - `--since <ISO>` (committer date) : amortisseur de rollout — les PR ouvertes avant la garde ne rougissent pas sur leur historique pré-règle. À retirer du workflow quand le backlog pré-règle est vide.
-- Tests : `scripts/testing/python/test_check_lane_signature.py` (9 cas — vrais dépôts temp, subprocess du vrai script, comme `test_check_gitlinks_pushed.py`).
+- **Une seule autorité, git** (#5241) : le hook `commit-msg` demande le bloc de trailers à `git interpret-trailers --parse --no-divider`, la même lecture que `%(trailers:key=Lane)` en CI — les deux modes ne peuvent pas diverger. git ne reconnaît un bloc que si le **dernier paragraphe** du message ne contient que des trailers : une ligne `Refs #N` (ou `---`) collée aux trailers rend le `Lane:` invisible, le hook refuse donc ce que la CI refuserait — en le disant (ligne vide entre le corps et les trailers). Un `Signed-off-by:` dans le bloc est la seule tolérance de git envers une ligne non-trailer, mesurée sur 2.43.0 et 2.50.1.
+- Tests : `scripts/testing/python/test_check_lane_signature.py` (17 cas — vrais dépôts temp, subprocess du vrai script, comme `test_check_gitlinks_pushed.py` ; une table de dix dispositions de message exige le même verdict du hook et de la CI).
 
 ---
 
