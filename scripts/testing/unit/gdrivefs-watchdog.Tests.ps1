@@ -176,11 +176,24 @@ Describe 'gdrivefs-watchdog.ps1 wiring (#4508)' {
     It 'the survivor alert leaves BEFORE the event-log write (#5191)' {
         # Measured on po-2026 (07/12): Write-EventLog blocked 10 min 47 s between
         # the file-log line and event 2001, and the alert call followed the event.
-        # Emitting the alert first bounds that delay to the local sinks.
-        $alertIdx = $script:mainText.IndexOf('$gh = Send-GitHubAlert')
-        $eventIdx = $script:mainText.IndexOf('Write-WatchdogEvent -EventId 2001')
-        $alertIdx | Should -BeGreaterThan 0
-        $eventIdx | Should -BeGreaterThan $alertIdx
+        # The assertion is scoped to the ESCALATION branch: Send-GitHubAlert also
+        # appears in the cooldown-skip branch (which already precedes event 2001),
+        # so anchoring on the first occurrence would be green before the fix too.
+        $escIdx = $script:mainText.IndexOf('$escMsg = "GDriveFS watchdog ESCALATION')
+        $escIdx | Should -BeGreaterThan 0 -Because 'the escalation branch anchor must exist'
+
+        $fastPollIdx = $script:mainText.IndexOf('Set-WatchdogFastPollTask -Enabled $true', $escIdx)
+        $alertIdx    = $script:mainText.IndexOf("Send-GitHubAlert -Reason 'cooldown-escalation'", $escIdx)
+        $eventIdx    = $script:mainText.IndexOf('Write-WatchdogEvent -EventId 2001', $escIdx)
+
+        $fastPollIdx | Should -BeGreaterThan $escIdx -Because 'the fast-poll must be armed inside the escalation branch'
+        $alertIdx    | Should -BeGreaterThan $escIdx -Because 'the survivor alert must be inside the escalation branch'
+        $eventIdx    | Should -BeGreaterThan $escIdx -Because 'event 2001 must be written after the escalation anchor'
+
+        # Recovery arming and the survivor channel both precede the local sink that
+        # was measured blocking for 10 min 47 s.
+        $fastPollIdx | Should -BeLessThan $alertIdx -Because 'a hung gh must not delay the fast-poll arming'
+        $alertIdx    | Should -BeLessThan $eventIdx -Because 'the survivor alert must not wait on Write-EventLog'
     }
 
     It 'pins the new defaults: ConfirmKillProbeSeconds 30, SkipWriteVerify switch' {
