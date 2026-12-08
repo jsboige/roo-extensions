@@ -196,6 +196,79 @@ Deux questions en texte libre sans format Qxx.
         self.assertIn("(aucune)", out)
         self.assertNotIn("m|ws", out)
 
+    def test_off_global_split_entry_counts_once_with_its_content(self):
+        """Une déclaration découpée hors global reste UNE question au user.
+
+        Le volet 2 recolle les `[PART n/N]` sur l'union vivant + journal du
+        `global` ; les tableaux hors global, eux, sont lus entrée par entrée
+        dans le balayage. Chaque partie y porte le tag : lues séparément, une
+        déclaration en 2 parties comptait 2 fois, avec pour extrait son seul
+        marqueur (mesuré en test, 08/12).
+        """
+        workspace = self.dashboard("workspace-x.md", """### [2026-11-17T08:00:00.000Z] m|ws
+[tags: ASK-USER]
+
+**[PART 1/2]**
+
+- **Q1** (1 j, x) — posee hors global, premiere partie
+
+### [2026-11-17T08:00:00.001Z] m|ws
+[tags: ASK-USER]
+
+**[PART 2/2]**
+
+- **Q2** (0 j, y) — posee hors global, seconde partie
+""")
+        code, out = self.run_main(workspace, extra=("--json",))
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        off = data["off_global"]
+        self.assertEqual(len(off), 1)
+        self.assertEqual(off[0]["lane"], "m|ws")
+        self.assertEqual(off[0]["ts"], "2026-11-17T08:00:00+00:00")
+        self.assertTrue(off[0]["excerpt"].startswith("- **Q1**"))
+        self.assertNotIn("PART", off[0]["excerpt"])
+
+    def test_off_global_split_cross_post_is_covered_by_its_global_view(self):
+        """Même message découpé, cross-posté workspace + global : le global le
+        couvre (première partie = identité du message recollé), rien hors
+        global — la seconde partie (+1 ms) ne passe pas pour une question
+        postée APRÈS la consolidation."""
+        workspace = self.dashboard("workspace-x.md", """### [2026-11-17T08:00:00.000Z] m|ws
+[tags: ASK-USER]
+
+**[PART 1/2]**
+
+- **Q1** (1 j, x) — premiere partie
+
+### [2026-11-17T08:00:00.001Z] m|ws
+[tags: ASK-USER]
+
+**[PART 2/2]**
+
+- **Q2** (0 j, y) — seconde partie
+""")
+        global_path = self.dashboard("global.md", """### [2026-11-17T08:00:00.000Z] m|ws
+[tags: ASK-USER]
+
+**[PART 1/2]**
+
+- **Q1** (1 j, x) — premiere partie
+
+### [2026-11-17T08:00:00.001Z] m|ws
+[tags: ASK-USER]
+
+**[PART 2/2]**
+
+- **Q2** (0 j, y) — seconde partie
+""")
+        code, out = self.run_main(workspace, global_path, extra=("--json",))
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]],
+                         ["Q1", "Q2"])
+        self.assertEqual(data["off_global"], [])
+
     # --- contrat de sortie ------------------------------------------------
 
     def test_clean_zero_questions(self):

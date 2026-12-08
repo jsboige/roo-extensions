@@ -690,7 +690,16 @@ def collect(boards, now, journal=None):
     `journal` = sortie de read_global_journal() (#5104, volet 2), None = vue
     vivante seule (rejeu miroir / --dashboard-file, lecture inchangée).
     """
-    boards = [dict(board, entries=list(board["entries"])) for board in boards]
+    # Hors global : les [PART n/N] se recollent comme avant le volet 2, sur
+    # l'ordre du tableau. Chaque partie porte la déclaration : lues séparément
+    # dans le balayage « hors global », une déclaration en 2 parties comptait
+    # 2 fois, avec pour seul extrait son marqueur, et sa 2e partie (+1 ms)
+    # passait pour postée APRÈS la consolidation (mesuré en test, 08/12). Le
+    # global, lui, se recolle sur l'union vivant + journal, triée (ci-dessous).
+    boards = [dict(board, entries=(list(board["entries"])
+                                   if board["type"] == "global"
+                                   else merge_split_entries(board["entries"])))
+              for board in boards]
     journal_entries = []
     journal_report = None
     if journal is not None:
