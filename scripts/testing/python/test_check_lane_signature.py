@@ -25,6 +25,12 @@ Cases:
                          exit 1 in BOTH modes (range + commit-msg). git reads
                          the trailers of the LAST PARAGRAPH only, so the Lane
                          trailer becomes invisible to git itself (#5086).
+  - ONE_AUTHORITY (#5241): the hook (commit-msg, file mode) judges by the same
+                         authority as the CI (range mode) -- git's own trailer
+                         parser. Table of layouts: both modes must return the
+                         same verdict, starting with the issue's reproduction,
+                         `Refs #N` glued to the trailers in the last paragraph.
+  - REPO_OPTION        : `--repo <path>` checks another checkout / worktree.
 """
 
 import os
@@ -62,6 +68,16 @@ def run_guard(cwd, *args):
     return proc.returncode, proc.stdout, proc.stderr
 
 
+def both_modes(fx, raw_msg):
+    """(rc, stderr) of the CI mode (range) and of the hook mode (message file)
+    for one commit message, as committed in `fx`."""
+    msgfile = Path(fx.dir) / "COMMIT_EDITMSG"
+    msgfile.write_text(raw_msg, encoding="utf-8")
+    rc_hook, _, err_hook = run_guard(fx.work, "--commit-msg", str(msgfile))
+    rc_ci, _, err_ci = run_guard(fx.work, fx.range())
+    return rc_ci, err_ci, rc_hook, err_hook
+
+
 class RepoFixture:
     """Temp repo with a bare origin carrying one signed commit on main."""
 
@@ -94,6 +110,12 @@ class RepoFixture:
                 msg += f"\n{extra_trailer}"
         extra_env = {"GIT_COMMITTER_DATE": date} if date else None
         git(self.work, "commit", "-m", msg, extra_env=extra_env)
+
+    def commit_on_new_branch(self, branch, raw_msg):
+        """One commit on a fresh branch off origin/main: `origin/main..HEAD` then
+        holds exactly that commit, so a range verdict is a verdict on `raw_msg`."""
+        git(self.work, "checkout", "-q", "-b", branch, "origin/main")
+        self.commit(branch, raw_msg=raw_msg)
 
     def merge_commit(self, subject):
         """A real merge (2 parents) without any Lane trailer."""
@@ -209,6 +231,83 @@ class LaneSignatureGuardTest(unittest.TestCase):
         rc, out, err = run_guard(self.fx.work, "--commit-msg", str(msgfile))
         self.assertEqual(rc, 1, out)
         self.assertIn("Lane:", err)
+
+    # #5241: the hook (commit-msg, file mode) used to scan the last paragraph
+    # line by line and read `Lane:` there whatever else sat in it. git reads a
+    # trailer block only when the last paragraph is trailers (comment lines
+    # aside, with one tolerated case below): glued to `Refs #N`, the Lane
+    # trailer is invisible to `%(trailers:key=Lane)` -- the commit the hook
+    # accepted was refused by the CI. One authority now: the file mode asks git.
+    # Expected verdicts measured on git 2.43.0 (Linux) and 2.50.1 (Windows).
+    LANE = "myia-po-2024:roo-extensions"
+    GLUED_MSG = (
+        "Sujet\n\ncorps\n\nRefs #N\n"
+        f"Lane: {LANE}\n"
+        "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n"
+    )
+    LAYOUTS = [
+        ("Refs #N glued to the trailers (issue repro)", GLUED_MSG, 1),
+        ("blank line inserted before the trailers", f"Sujet\n\ncorps\n\nRefs #N\n\nLane: {LANE}\n", 0),
+        ("`---` glued above the trailer", f"Sujet\n\ncorps\n\n---\nLane: {LANE}\n", 1),
+        ("`---`, blank line, trailer", f"Sujet\n\ncorps\n\n---\n\nLane: {LANE}\n", 0),
+        ("non-trailer line after the trailer", f"Sujet\n\ncorps\n\nLane: {LANE}\nRefs #N\n", 1),
+        # git tolerates a non-trailer line when a git-generated trailer
+        # (Signed-off-by) vouches for the block: the hook must not be stricter
+        # than the CI, which is why the fix follows git instead of demanding
+        # "every line is a trailer".
+        ("Signed-off-by vouches for the block", f"Sujet\n\ncorps\n\nRefs #N\nLane: {LANE}\nSigned-off-by: S <s@x>\n", 0),
+        ("lowercase token", f"Sujet\n\ncorps\n\nlane: {LANE}\n", 0),
+        ("indented: a continuation line, not a trailer", f"Sujet\n\ncorps\n\n Lane: {LANE}\n", 1),
+        ("two lanes", f"Sujet\n\ncorps\n\nLane: {LANE}\nLane: myia-web1\n", 0),
+        ("`Lane:` in the body, plain last paragraph", f"Sujet\n\nLane: {LANE}\n\nplain last paragraph\n", 1),
+    ]
+
+    def test_commit_msg_mode_refuses_lane_glued_to_a_non_trailer_line(self):
+        msgfile = Path(self.fx.dir) / "COMMIT_EDITMSG"
+        msgfile.write_text(self.GLUED_MSG, encoding="utf-8")
+        rc, out, err = run_guard(self.fx.work, "--commit-msg", str(msgfile))
+        self.assertEqual(rc, 1, out)
+        self.assertIn("UNSIGNED", err)
+        # The refusal says what to do, not only that `Lane:` is missing.
+        self.assertIn("ligne vide", err)
+
+    def test_hook_and_ci_give_the_same_verdict(self):
+        for i, (layout, raw_msg, expected) in enumerate(self.LAYOUTS):
+            with self.subTest(layout=layout):
+                self.fx.commit_on_new_branch(f"case{i}", raw_msg)
+                rc_ci, err_ci, rc_hook, err_hook = both_modes(self.fx, raw_msg)
+                self.assertEqual(rc_hook, rc_ci, f"hook vs CI:\n{err_hook}{err_ci}")
+                self.assertEqual(rc_ci, expected, err_ci)
+
+    def test_repo_option_checks_another_worktree(self):
+        # #5241, second point: run from here, check a worktree over there.
+        other = Path(self.fx.dir) / "other-wt"
+        git(self.fx.work, "worktree", "add", "-q", "-b", "other", str(other), "origin/main")
+        git(other, "commit", "--allow-empty", "-m", f"signed elsewhere\n\nLane: {self.LANE}")
+        git(other, "commit", "--allow-empty", "-m", "unsigned elsewhere")
+        rc, _, err = run_guard(self.fx.work, "--repo", str(other))
+        self.assertEqual(rc, 1)
+        self.assertIn("unsigned elsewhere", err)
+        # Same call without --repo looks at the directory it runs from, where
+        # there is nothing to flag.
+        rc, out, _ = run_guard(self.fx.work)
+        self.assertEqual(rc, 0, out)
+        # The path as a positional argument is read as a revision: the symptom
+        # reported in the issue (exit 2, git "outside repository").
+        rc, _, err = run_guard(self.fx.work, str(other))
+        self.assertEqual(rc, 2, err)
+
+    def test_repo_option_missing_directory_is_instrument_error(self):
+        rc, _, err = run_guard(self.fx.work, "--repo", str(Path(self.fx.dir) / "nope"))
+        self.assertEqual(rc, 2)
+        self.assertIn("--repo", err)
+
+    def test_repo_option_directory_outside_any_repository_is_instrument_error(self):
+        plain = Path(self.fx.dir) / "plain"
+        plain.mkdir()
+        rc, _, err = run_guard(self.fx.work, "--repo", str(plain))
+        self.assertEqual(rc, 2)
+        self.assertIn("not a git repository", err)
 
     def test_default_range_uses_origin_main(self):
         # No explicit range: script must resolve origin/main..HEAD by itself.
