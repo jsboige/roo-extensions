@@ -5047,8 +5047,9 @@ le harnais au motif que Git resoudrait hors isolation
 #   - la liberation ne supprime que SON verrou (jeton), jamais celui d'un vol ;
 #     un refus de suppression (Windows) se retente puis se dit sur stderr.
 #
-# Le rejeu (--dashboard-file) et --selftest ne prennent pas le verrou : ils ne
-# lisent pas le magasin partage. $ORGAN_LOCK=0 ou --no-lock le desactivent.
+# Le rejeu (--dashboard-file), --selftest et -h/--help ne prennent pas le
+# verrou : ils ne lisent pas le magasin partage ; une aide ne mesure rien
+# (#5258). $ORGAN_LOCK=0 ou --no-lock le desactivent.
 LOCK_EXIT_BUSY = 4
 DEFAULT_LOCK_LEASE_S = 7200.0
 ORGAN_LOCK_DIR_POINTER = "ORGAN_LOCK_DIR"
@@ -5374,6 +5375,7 @@ def _peek_lock_args(argv):
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--dashboard-file", action="append", default=None)
     parser.add_argument("--selftest", action="store_true")
+    parser.add_argument("-h", "--help", action="store_true")
     parser.add_argument("--ring", action="store_true")
     parser.add_argument("--no-lock", action="store_true")
     parser.add_argument("--json", action="store_true")
@@ -5389,11 +5391,15 @@ def run_cli(argv=None):
     Le verrou enveloppe `main` et non l'inverse : les tests appellent `main`
     directement et gardent le contrat de sortie 0/2/3/1 sans verrou ; seul le
     vrai lanceur (`python check-degraded-escalations.py …`) passe par ici.
+
+    `-h/--help` passe avant le verrou (#5258) : `parse_args` vit dans `main`,
+    donc l'aide etait derriere le verrou — un appelant qui sondait l'organe
+    par `--help` lisait 4 (busy, rien mesure) au lieu de 0 (l'organe repond).
     """
     argv = list(sys.argv[1:] if argv is None else argv)
     peek = _peek_lock_args(argv)
     if (peek.selftest or peek.dashboard_file or peek.no_lock
-            or not lock_enabled()):
+            or peek.help or not lock_enabled()):
         return main(argv)
     path = seat_lock_path()
     token, status = acquire_seat_lock(
