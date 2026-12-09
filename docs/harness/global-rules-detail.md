@@ -731,6 +731,50 @@ La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/r
 - Shell : mesure retirée « 2-3 agents gelés/jour en flotte (claudish#474 : 49 attentes ≥ 2 min/jour, médiane 121 s) » ; le taux journalier est dans [`reference/bash-composite-guard.md`](reference/bash-composite-guard.md).
 - Harnais serré : « #99 : ~105 k tokens/requête dont ~64 % de définitions MCP inline » (détail plus haut, même section) ; incident po-2027 24/10 « repli jamais provisionné, rien détecté pendant des semaines, fallback interdit normalisé (bytesplice JSON) » — dans [`reference/deny-fallback-probe.md`](reference/deny-fallback-probe.md).
 
+### Passe 2 (2026-12-09) — de 35 911 à 25 340 caractères
+
+Deuxième passe de la même campagne : chaque section a été réduite à sa règle impérative et les formulations épinglées par `scripts/testing/unit/user-arbitration-registry.Tests.ps1` ont été conservées mot pour mot (garde vérifiée). Mesure à la tête réparée : `user-global-claude.md` 19 695 -> 14 244 caractères ; les 6 règles de `.claude/configs/rules/` 16 216 -> 11 096 ; total **35 911 -> 25 340** (cible 24 000 **non tenue**, voir ci-dessous). Plafonds du test d'empreinte abaissés dans le même commit (global 19 962 -> 14 450 o, règles 16 745 -> 11 500 o).
+
+**Réparation après revue indépendante (myia-web2, rx#5248) et job `unit-pester`.** La première tête de la passe mesurait 23 870 caractères, mais neuf clauses impératives avaient quitté le porteur — dont les deux épinglées par `harness-amplification-control.Tests.ps1` (« ne jamais poller » ; `session_id` + `parent/sous-agent`) et la réutilisation des lectures du tour. Elles sont restaurées, dans une forme aussi courte que possible. La cible de 24 000 caractères n'était atteignable qu'en les supprimant : la mesure (25 340) devient le plafond, avec justification (précédent #4821 — contenu mandaté par le contrat CI et la revue, pas du gras incidentel).
+
+Ce qui suit a été retiré du carrier et reproduit ici parce qu'il n'existait nulle part ailleurs :
+
+- **User Arbitration** — seuils de repostage retirés : « Reposte **seulement sur changement** : question nouvelle ou close, seuil d'âge 7/14/30 j, ou entrée condensée » (l'item garde « seulement sur changement ») ; rationale de l'item 4 retirée : « sans retrait, une question repondue se re-pose indefiniment » ; localisations de l'item 7 : « dashboard machine/workspace, fenêtre interactive ». Restaurés après revue : « Présenter ses questions à l'owner → renvoyer aussi vers la vue `global` » et l'organe de l'item 9 (« organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py` »).
+- **Réponses intermédiaires** — fin retirée : « conclusion non vue : **réitérée** au cycle suivant, sortie dès que le user a réagi ».
+- **Git** — exemple retiré : `Lane: myia-po-2024:roo-extensions` ; postcondition : « ou sauvegarde hors depot (manifeste + empreintes) » restauré après revue, à côté de l'organe.
+- **Tool Discipline** — la liste de preuves Q27 (arbre propre, HEAD sur origin, aucun lien sortant, archive 7z du non-régénérable) est reproduite dans [Scratch d'agent](#scratch-dagent--emplacement-et-nettoyage). Restaurés après revue : « Sorties du harnais : se lisent normalement ; une archive de preservation n'est pas du scratch », « Nettoyer de temps en temps `.tmp/` + scratchpad + `%TEMP%` » et « jamais le workspace ni un parent ».
+- **MCP Tools** — « Config : `~/.claude.json` section `mcpServers.roo-state-manager` » (devient « `~/.claude.json` »), « `summarize_type:"trace"` (pas `synthesis`) » (devient « trace »), référence `conversation-browser-detailed.md` (le pointeur de tête couvre `docs/harness/reference/`).
+- **Délégation tier mini** — noms de presets restaurés dans le carrier après revue (`mini-summarizer`, `mini-repo-scan`, `mini-coder-fix`, `mini-web-research`) ; exemple de variante de casse : « `(fp8 ou FP8)` » ; « `subagent_type` inexistant » remplacé par « inerte ».
+- **Multi-Machine Ping-Pong** — rationale retiré : « un sub-agent n'a pas les tools, et un timer cree dans sa session mourrait avec lui » ; idem « les deux tirent au meme cycle ». Restaurés après revue : « il ne cherche pas de substituts » et « un worker planifie garde sa tache, sans cron de session par-dessus ». RooSync inter-machines (`roosync_messages(action:"inbox"|"send")`, choix du canal = échelle Q20) restauré dans la section MCP Tools.
+- **Split-Brain** — « l'une des deux est cachee et non interactive » devient « l'une cachee et non interactive ».
+
+### Depuis les règles (passe 2)
+
+- **degraded-escalation** — « Sortie dégradée commitée comme résultat = l'échec que cette règle existe pour empêcher » ; « sinon chaque cycle normal consacrerait la sortie dégradée qu'il vient de produire » ; « une portée qui ne nomme rien ne ferme rien : l'organe liste les escalades lues (`(ouverte)` / `(closee)`) pour re-cibler » ; « si l'exit `1` persiste, la panne est celle du proxy/hôte (jamais un contournement de siège) » ; « deux passes simultanées, po-2023 30/11, bail 2 h, `ORGAN_LOCK_DIR`, `--no-lock`/`ORGAN_LOCK=0` » (verrou #5019, voir § L'organe).
+- **uac-dryrun-discipline** — « Pourquoi » retiré : « la disponibilité user est limitée (6 machines x 4-8 workspaces) ; une fenêtre UAC consommée par un script buggé coûte une demi-journée d'attente » ; exemple 2a : `Out-File -Encoding utf8NoBOM` (PS7 seulement, tue le script 5.1 au parse) ; détail « la rapporter comme échec déclenche une seconde fenêtre UAC pour rien » (résumé). Restaurés après revue : « aucun `Read` ni recherche à ce moment », « documenter ce que l'user fait pendant la fenêtre », « quand c'est possible », « un `-WhatIf` sur la cible ne dispense pas de ce run », « plutôt que le déclarer acquis ».
+- **stagnation-relance** — formes longues de « Ce qui n'est PAS une relance » : « Attendre le prochain cycle « pour voir » — c'est le relâchement même » ; « Clore ou marquer `[DONE]` un dossier non résolu pour arrêter de le voir ».
+- **always-sonnet-subagent** — récit et incident : voir [Always-Sonnet Sub-Agent — le vecteur d'héritage](#always-sonnet-sub-agent--le-vecteur-dhéritage).
+- **harnais-tightening** — restaurés après revue : « chargé en différé, activé au besoin via `~/.claude.json` » et « outputs base64, cell IDs, kernelspecs — piégeux ». Câblage canonique du repli notebook : « `.mcp.json` local du workspace (gitignoré) + install editable dans le venv + `{"type":"stdio","command":"<venv-python>","args":["-m","papermill_mcp.main"]}` sans drapeau » — dans [`reference/deny-fallback-probe.md`](reference/deny-fallback-probe.md).
+
+---
+
+## Windows / PowerShell Gotchas
+
+La règle (UTF-8 sans BOM, dates UTC, build WSL borné) vit dans le harnais global ; le détail technique déporté par #5039 passe 2 :
+
+- **PS 5.1** : `Join-Path` n'accepte que 2 arguments (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` est absent et rend `$null` **silencieusement** — durée : `[Diagnostics.Stopwatch]::StartNew()` ; boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime` ; jamais `[Environment]::TickCount` (Int32).
+- **`Get-Date -Format u`** rend l'heure **locale** suffixée « Z », pas l'UTC : `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
+- **Fins de ligne** : `core.autocrlf = true` ou `.gitattributes` ; Bash et Docker sont sensibles au CRLF.
+- **Build lourd WSL** : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
+
+## Always-Sonnet Sub-Agent — le vecteur d'héritage
+
+La règle (tout appel `Agent` fixe `model` ; `sonnet` par défaut ; exception opus/fable à trois conditions) vit dans `rules/always-sonnet-subagent.md`. Récit retiré à la passe 2 :
+
+- Incident 2026-08-10 : 8 sub-agents `claude-opus-5` en 12 s sur `myia-po-2024`, tous routés vers native **par héritage du modèle parent** ; le proxy ne les bloque pas, la règle ferme le vecteur côté client.
+- Q-37 a (consigne user du 29/10) : le volume va au rôle haiku ; le motif de l'exception, l'héritage, ne change pas.
+- Sans `model`, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic.
+
 ---
 
 ## Terminology — "Consolider" != "Archiver"
