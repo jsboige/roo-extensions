@@ -437,6 +437,89 @@ Deux questions en texte libre sans format Qxx.
         finally:
             couq._load_store_reader = original
 
+    # --- #5252 : la resolution du miroir suit $ROOSYNC_SHARED_PATH ----------
+    # Constat web2 du 09/12 : le defaut pointait la disposition d'ai-01
+    # (G:/Mon Drive/...), absente du siege. Store PG muet (listing au-dela de
+    # sa borne) + miroir introuvable => exit 2 SANS JSON, la ou la vue
+    # degradee etait attendue. La resolution est desormais celle de l'organe
+    # des escalades : variable d'abord, disposition d'ai-01 ensuite.
+
+    MIRROR_FIXTURE = """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q4** (26 j, EPIC) — architecture
+"""
+
+    def shared_mirror(self):
+        """Arborescence de miroir FICTIVE : <tmp>/shared/dashboards/global.md
+        (le nom exact compte : `default_dashboard_files` ne lit que global.md
+        et machine-*.md)."""
+        shared = self.root / "shared"
+        dash = shared / "dashboards"
+        dash.mkdir(parents=True)
+        (dash / "global.md").write_text(self.MIRROR_FIXTURE, encoding="utf-8")
+        return shared
+
+    def test_mirror_dir_resolution_follows_shared_path(self):
+        """Avec $ROOSYNC_SHARED_PATH : le defaut lit <variable>/dashboards —
+        meme resolution que check-degraded-escalations.py (#5252)."""
+        shared = self.shared_mirror()
+        self.assertEqual(
+            couq.resolve_mirror_dashboards_dir({"ROOSYNC_SHARED_PATH": str(shared)}),
+            shared / "dashboards")
+
+    def test_mirror_dir_resolution_falls_back_to_default_shared(self):
+        """Sans la variable, ou vide : le defaut historique d'ai-01 — une
+        variable vide ne vaut pas un repertoire vide."""
+        for env in ({}, {"ROOSYNC_SHARED_PATH": ""}):
+            with self.subTest(env=env):
+                self.assertEqual(couq.resolve_mirror_dashboards_dir(env),
+                                 couq.DEFAULT_SHARED / "dashboards")
+
+    def test_mirror_default_reads_shared_path_env(self):
+        """Acceptation #5252 : siege sans G: (DEFAULT_SHARED inexistant) et
+        $ROOSYNC_SHARED_PATH regle => --mirror rend la vue DEGRADEE (exit 0
+        + degraded_source), plus le 2 sans JSON."""
+        shared = self.shared_mirror()
+        original = couq.DEFAULT_SHARED
+        couq.DEFAULT_SHARED = self.root / "no-G"
+        try:
+            with mock.patch.dict(os.environ,
+                                 {"ROOSYNC_SHARED_PATH": str(shared)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = couq.main(["--mirror", "--json", "--now", NOW])
+        finally:
+            couq.DEFAULT_SHARED = original
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["degraded_source"],
+                         "miroir G: (export derive, peut etre stale/vide)")
+
+    def test_store_fallback_reads_shared_path_env(self):
+        """Le constat exact de #5252 : store illisible → le repli miroir
+        resout par la variable et rend 0 degrade, au lieu de 2."""
+        shared = self.shared_mirror()
+        def fake_store(url, bearer, timeout=10.0, intercom_limit=500):
+            return [], ["store injoignable (test)"]
+        original_store = couq.load_dashboards_from_store
+        original_shared = couq.DEFAULT_SHARED
+        couq.load_dashboards_from_store = fake_store
+        couq.DEFAULT_SHARED = self.root / "no-G"
+        try:
+            with mock.patch.dict(os.environ,
+                                 {"ROOSYNC_SHARED_PATH": str(shared)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                code = couq.main(["--json", "--journal-days", "0", "--now", NOW])
+        finally:
+            couq.load_dashboards_from_store = original_store
+            couq.DEFAULT_SHARED = original_shared
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["degraded_source"],
+                         "miroir G: (repli — store PG illisible)")
+
     # --- #4907 : meme resolution du bearer que l'organe des escalades -------
     # Valeurs FAUSSES seulement. Le pointeur ORGAN_ENV_FILE porte un CHEMIN,
     # jamais un secret : aucune valeur lue ne doit passer dans une sortie.

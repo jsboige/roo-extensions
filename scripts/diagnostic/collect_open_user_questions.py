@@ -112,12 +112,23 @@ preuve de contenu.
 import argparse
 import importlib.util
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
+
+
+def resolve_mirror_dashboards_dir(env=None):
+    """Répertoire des dashboards du miroir — MÊME résolution que l'organe des
+    escalades (check-degraded-escalations.py) : $ROOSYNC_SHARED_PATH d'abord,
+    puis la disposition d'ai-01 (#5252 — un défaut figé sur G: rendait exit 2
+    sans vue sur un siège dont le miroir vit ailleurs)."""
+    env = os.environ if env is None else env
+    return Path(env.get("ROOSYNC_SHARED_PATH") or DEFAULT_SHARED) / "dashboards"
+
 
 _HERE = Path(__file__).resolve().parent
 
@@ -1585,8 +1596,12 @@ def render_markdown(data):
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Organe lecture seule « questions ouvertes flotte » (#4821).")
-    parser.add_argument("--dashboards-dir", default=str(DEFAULT_SHARED / "dashboards"),
-                        help="répertoire des dashboards (défaut : miroir G: RooSync)")
+    parser.add_argument("--dashboards-dir",
+                        default=str(resolve_mirror_dashboards_dir()),
+                        help="répertoire des dashboards du miroir (défaut : "
+                             "$ROOSYNC_SHARED_PATH/dashboards, sinon le miroir "
+                             "G: d'ai-01 — même résolution que l'organe des "
+                             "escalades, #5252)")
     parser.add_argument("--dashboard-file", action="append", default=None,
                         dest="dashboard_files", metavar="FILE",
                         help="dashboard explicite (répétable ; remplace --dashboards-dir) "
