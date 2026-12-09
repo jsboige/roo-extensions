@@ -102,7 +102,9 @@ La passe écartée sort en **`4`** (busy), jamais `0`, et imprime la trace du
 porteur (pid, siège, début, âge, `--ring`, interpréteur) — le fichier ne porte
 **aucun argv**, donc aucun `--ring-bearer`. `--lock-wait` borne une attente
 optionnelle ; `--no-lock` / `ORGAN_LOCK=0` désactivent ; le rejeu
-`--dashboard-file` et `--selftest` ne verrouillent pas.
+`--dashboard-file`, `--selftest` et `-h/--help` ne verrouillent pas (#5258 :
+`parse_args` vivant dans `main`, l'aide était derrière le verrou et un `--help`
+sous verrou tenu rendait `4` au lieu de `0`).
 
 Défauts : **2 cycles × 4 h** = 8 h, la cadence des crons flotte (`41 */4`).
 `--cycles` / `--cycle-hours` les remplacent là où la cadence diffère.

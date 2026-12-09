@@ -8,7 +8,7 @@ tests couvrent le contrat pose dans `check-degraded-escalations.py` :
 - une passe tient le verrou, une seconde sort en `4` (busy) — jamais `0` ;
 - un bail expire chasse un porteur mort (et un vol est atomique) ;
 - la liberation ne supprime que SON verrou (jeton), jamais celui d'un vol ;
-- le rejeu (--dashboard-file) et --selftest ne verrouillent pas ;
+- le rejeu (--dashboard-file), --selftest et -h/--help ne verrouillent pas ;
 - le fichier de verrou ne porte AUCUN argv, donc aucun bearer.
 
 Stdlib `unittest` seulement, sans G: ni reseau : `unittest discover -s
@@ -433,6 +433,36 @@ class RunCliGuard(unittest.TestCase):
         self.assertEqual(cde.run_cli(["--no-lock"]), 0)
         self.main_mock.assert_called_once()
 
+    def test_help_does_not_lock(self):
+        # #5258 : un --help ne mesure rien, il n'a rien a serialiser — il ne
+        # prend pas le verrou, comme --selftest / --dashboard-file.
+        for flag in ("-h", "--help"):
+            with self.subTest(flag=flag):
+                self.main_mock.reset_mock()
+                with mock.patch.object(cde, "acquire_seat_lock",
+                                       wraps=cde.acquire_seat_lock) as acquire:
+                    self.assertEqual(cde.run_cli([flag]), 0)
+                acquire.assert_not_called()
+                self.main_mock.assert_called_once_with([flag])
+
+    def test_help_is_served_while_the_lock_is_held(self):
+        # #5258, symptome mesure (po-2028, 09/12) : le verrou enveloppe
+        # `main`, donc `parse_args` — un `--help` rendait 4 (busy) au lieu de
+        # l'aide. Aucun appelant ne doit lire « verrou tenu » pour un --help.
+        held, _ = cde.acquire_seat_lock(self.lock_file(), ring=True,
+                                        lease_s=3600)
+        self.assertIsNotNone(held)
+        try:
+            for flag in ("-h", "--help"):
+                with self.subTest(flag=flag):
+                    self.main_mock.reset_mock()
+                    self.assertEqual(cde.run_cli([flag]), 0)
+                    self.main_mock.assert_called_once_with([flag])
+            self.assertTrue(self.lock_file().exists(),
+                            "--help a touche au verrou du porteur")
+        finally:
+            cde.release_seat_lock(self.lock_file(), held)
+
     def test_env_disable_bypasses(self):
         os.environ["ORGAN_LOCK"] = "0"
         self.assertEqual(cde.run_cli([]), 0)
@@ -514,6 +544,38 @@ class CrossProcessLock(unittest.TestCase):
                 errors="replace", timeout=60)
             self.assertEqual(busy.returncode, cde.LOCK_EXIT_BUSY, busy.stderr)
             self.assertIn(f"pid {child.pid}", busy.stderr)
+            child.stdin.write("\n")
+            child.stdin.flush()
+            self.assertEqual(child.stdout.readline().strip(), "RELEASED")
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=30)
+            child.stdin.close()
+            child.stdout.close()
+        self.assertEqual(list(self.locks.iterdir()), [],
+                         "verrou ou tombe laisse apres liberation")
+
+    def test_help_exits_zero_while_the_lock_is_held(self):
+        # #5258, mesure fondatrice (po-2028, 09/12 08:14Z) : le meme appel
+        # `--help` rendait 4 sous verrou et 0 verrou libre. Un appelant qui
+        # sonde l'organe doit lire « l'organe repond » (0), pas « rien n'a
+        # ete mesure » (4) pour une passe qui ne mesure rien.
+        child = subprocess.Popen(
+            [sys.executable, "-c", self.CHILD, str(SCRIPT)], env=self.env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            encoding="utf-8")
+        try:
+            self.assertEqual(child.stdout.readline().strip(), "HELD")
+            helped = subprocess.run(
+                [sys.executable, str(SCRIPT), "--help"], env=self.env,
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=60)
+            self.assertEqual(helped.returncode, 0, helped.stderr)
+            self.assertIn("usage:", helped.stdout)
+            self.assertNotIn("tient le verrou", helped.stderr)
+            self.assertEqual(len(list(self.locks.iterdir())), 1,
+                             "--help a touche au verrou du porteur")
             child.stdin.write("\n")
             child.stdin.flush()
             self.assertEqual(child.stdout.readline().strip(), "RELEASED")

@@ -57,6 +57,32 @@
 #     normalisés (issue-creation.md 935 -> 809 : la section « Rappel de gating » est RETIRÉE —
 #     décision user du 06/12, « ouvrir une issue ne devrait pas alourdir le pool chargé des
 #     questions users » ; le rattachement au Project #67 est inchangé). 20 fichiers inchangés.
+#   2026-12-09, #5039 passe 2 : plafonds ABAISSÉS 19962 -> 17700 (global) et 16745 -> 11670
+#     (6 règles). Deuxième passe de la même campagne : récits, attributions et justifications
+#     déportés dans docs/harness/global-rules-detail.md (section « éléments retirés ») ;
+#     formulations épinglées par user-arbitration-registry.Tests.ps1 et
+#     harness-amplification-control.Tests.ps1 intactes. Le plancher s'est mesuré en trois
+#     têtes : 13229 / 11097 o (neuf clauses impératives manquaient — revue myia-web2) ;
+#     14244 / 14378 o (clauses restaurées) ; 17632 / 11594 o après la revue du porteur de
+#     #5039 (rx#5248) — impératifs et définitions restaurés, orthographe accentuée de main
+#     rétablie. Règle de la passe : on retire le récit, les attributions et les justifications,
+#     jamais un impératif. Le plafond suit la mesure (précédent #4821 : contenu mandaté par le
+#     contrat CI et la revue, pas du gras incidentel).
+#   2026-12-09, #5039 couche dépôt passe 2 : plafond des règles ABAISSÉ 39581 -> 36550
+#     octets normalisés. Première tête de la passe (35500) RETIRÉE : la revue indépendante de
+#     myia-web2 (rx#5249) et le job build-and-test ont montré 11 littéraux perdus dans
+#     `skepticism-protocol.md`, épinglés par `skepticism-protocol.test.ts` du sous-module
+#     (titres sans accents, `**Version:**`/`**MAJ:**`), et trois faits mineurs retirés sans
+#     équivalent. Deuxième tête (35650) : littéraux et renvois restaurés, 35571 o. Troisième
+#     tête, après la revue du porteur de #5039 (myia-ai-01) : `no-deletion-without-proof.md`
+#     remis à l'identique de main (ligne rouge du protocole de fusion — son amincissement
+#     exige un arbitrage user), gardes de fusion et de sécurité restaurées dans six règles
+#     (« (ni dans PROTEGES) » dans la checklist de revue, `--body-file` pour toute commande
+#     `gh`, source du SHA256 `gitleaks_<v>_checksums.txt`, « une valeur choisie se respecte
+#     dans les deux sens », « lire le sujet » de la SHA, etc.). Mesure : règles 35718 car /
+#     36480 o, CLAUDE.md 5037 car, couche dépôt 40755 car — au-dessus de la cible de 40000,
+#     accepté : on mesure le plancher, on ne force pas le chiffre (précédent #4821 : contenu
+#     mandaté par le contrat CI et la revue, pas du gras incidentel).
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -81,26 +107,26 @@ BeforeAll {
 
 Describe "Rules footprint budget (#2368)" {
 
-    It "user-global-claude.md <= 19962 octets normalises #5039 (abaisse de 26554)" {
+    It "user-global-claude.md <= 17700 octets normalises #5039 passe 2 (abaisse de 19962)" {
         $bytes = Get-NormalizedByteCount -Path (Join-Path $projectRoot ".claude/configs/user-global-claude.md")
-        $bytes | Should -BeLessOrEqual 19962
+        $bytes | Should -BeLessOrEqual 17700
     }
 
-    It "configs/rules (6 regles globales) <= 16745 octets normalises (#5039 : 15180 pour 5 ; Q-37 a : +1565)" {
+    It "configs/rules 6 regles globales <= 11670 octets normalises #5039 passe 2, abaisse de 16745" {
         # Les règles globales deployees dans ~/.claude/rules/ se chargent dans TOUS les
         # workspaces du siege : meme surface payee que le harnais global, meme garde.
         $rulesDir = Join-Path $projectRoot ".claude/configs/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $rules.Count | Should -Be 6
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 16745
+        $total | Should -BeLessOrEqual 11670
     }
 
-    It "rules dir <= 39581 octets normalises (#5039 couche dépôt ; #1835 gating retiré)" {
+    It "rules dir <= 36550 octets normalises #5039 couche depot passe 2, abaisse de 39581" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 39581
+        $total | Should -BeLessOrEqual 36550
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {

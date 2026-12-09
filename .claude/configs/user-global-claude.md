@@ -4,147 +4,132 @@
 **Source:** `.claude/configs/user-global-claude.md` in roo-extensions repo
 **Deploy:** `~/.claude/CLAUDE.md` (local, not in git, all workspaces)
 **Update:** Edit source in roo-extensions, commit+push, each machine pulls+copies
-**Détail de chaque section :** la section homonyme (même mot-clé dans le titre) de [`docs/harness/global-rules-detail.md`](../../docs/harness/global-rules-detail.md).
+**Détail :** [`global-rules-detail.md`](../../docs/harness/global-rules-detail.md), section homonyme.
 
 ---
 
 ## Terminology — "Consolider" != "Archiver"
 
-**Consolidation = 3 etapes :** (1) ANALYSER chaque fonction de l'ancien script, (2) FUSIONNER chaque feature dans la cible **en citant les numeros de ligne comme preuve**, (3) ARCHIVER seulement apres verification. Deplacer vers `_archives/` sans preuve de preservation n'est **pas** une consolidation.
+Consolider = **3 étapes** : (1) ANALYSER chaque fonction de l'ancien script, (2) FUSIONNER chaque feature dans la cible **en citant les numéros de ligne comme preuve**, (3) ARCHIVER seulement après vérification. Déplacer vers `_archives/` sans preuve de préservation n'est **pas** une consolidation.
 
 ## Fixing Prompts and Rules — No Pendulum
 
-Quand une ligne d'un prompt/regle cause un mauvais comportement : **la supprimer d'abord.** N'ajouter un remplacement que si le retrait laisse un trou reel. Remplacer une ligne par son oppose est l'echec-pendule ; l'equilibre s'atteint en soustrayant. Si un mecanisme automatique traite deja la question, ne pas re-encoder son intention dans le prompt.
+Une ligne de prompt/règle qui cause un mauvais comportement : **la supprimer d'abord** ; n'ajouter un remplacement que si le retrait laisse un trou réel — remplacer par son opposé est l'échec-pendule. Si un mécanisme automatique traite déjà la question, ne pas ré-encoder son intention.
 
 ## Conventions
 
-- **Langue :** User = francais. Code/commits/docs = anglais OK. INTERCOM = francais.
-- **Scope workspace :** rester dans SON workspace. Ignorer les dispatchs d'autres workspaces.
-- **Infra d'un autre workspace : se demande, ne s'applique pas** (decision user 23/09) — `.env`, `docker-compose` ou conteneur d'infra partagee : modifiable uniquement depuis le workspace qui le porte ; une autre lane **demande** sur le dashboard du proprietaire, meme quand le geste parait evident. **Une panne n'est pas une modification** (mandat user 28/10) : du casse se repare **sans GO**, ni du user ni d'une lane, le proprietaire prevenu **dans le meme cycle**. Seul un geste a **consequences notables** (destructif, irreversible, coupe un service partage, engage un humain, depense) s'escalade, par les dashboards (`global` + `machine` + `crossPost`), jamais en question bloquante.
-- **Securite :** jamais de suppression sans preuve de preservation. Pas de secrets dans les commits. Preferer les actions reversibles.
+- **Langue :** User = français ; code/commits/docs = anglais OK ; INTERCOM = français.
+- **Scope workspace :** rester dans SON workspace ; ignorer les dispatchs d'autres workspaces.
+- **Infra d'un autre workspace : se demande, ne s'applique pas** — seul le propriétaire modifie `.env`/`docker-compose`/conteneur partagé ; ailleurs on **demande** sur son dashboard, même quand le geste paraît évident. **Une panne n'est pas une modification** : réparation **sans GO**, propriétaire prévenu au même cycle. Geste à **conséquences notables** (destructif, irréversible, coupe un service partagé, engage un humain, dépense) : escalade `global` + `machine` + `crossPost`, jamais en question bloquante.
+- **Sécurité :** jamais de suppression sans preuve de préservation ; pas de secrets dans les commits ; préférer le réversible.
 
 ## Git
 
-- **Conventional commits** : `type(scope): description`. `Co-Authored-By: Claude-Code <noreply@anthropic.com>` si assiste.
-- **Signature de lane** : tout commit de lane porte le trailer `Lane: <machine[:workspace]>` (ex. `Lane: myia-po-2024:roo-extensions`). Garde : `scripts/git/check_lane_signature.py` + CI `lane-signature.yml` + pre-commit opt-in.
-- **Conflits** : JAMAIS de resolution aveugle. Lire les marqueurs, comprendre les deux cotes, decider deliberement.
+- **Conventional commits** : `type(scope): description` ; `Co-Authored-By: Claude-Code <noreply@anthropic.com>` si assisté.
+- **Signature de lane** : tout commit de lane porte le trailer `Lane: <machine[:workspace]>` ; gardes `check_lane_signature.py` + CI `lane-signature.yml` + pre-commit opt-in.
+- **Conflits** : JAMAIS de résolution aveugle — lire les marqueurs et les deux côtés, décider.
 - **Submodules** : commiter DEDANS d'abord, push, puis bump le pointeur parent.
-- **Force push** : interdit sur branches partagees. Rejete -> fetch, merge, retry.
-- **Checkout safety** : `git checkout -- <fichier>` restaure depuis l'INDEX — il efface TOUT le non-commite du fichier. Revert d'une mutation de verification : `cp` backup/restore, JAMAIS `git checkout --`.
-- **Postcondition Git de fin de cycle** : ne pas terminer tant que le clone principal n'est pas sur la branche par defaut, fast-forward avec son upstream, index/worktree propres, gitlinks epingles ; contenu utile commite+pousse avec PR, ou sauvegarde hors depot (manifeste + empreintes) ; aucune suppression sans preuve. Organe : `python scripts/check_clean_cycle_exit.py` **depuis un checkout roo-extensions** (`--path <depot>` pour un autre depot).
-
-Références : `docs/harness/reference/clean-cycle-exit.md`.
+- **Force push** : interdit sur branches partagées ; rejeté -> fetch, merge, retry.
+- **Checkout safety** : `git checkout -- <fichier>` restaure depuis l'INDEX et efface TOUT le non-commité du fichier. Revert d'une mutation de vérification : `cp` backup/restore, **JAMAIS `git checkout --`**.
+- **Postcondition de fin de cycle** : ne pas terminer tant que le **clone principal** n'est pas sur la branche par défaut, fast-forward avec son upstream ; index/worktree propres, gitlinks épinglés ; contenu utile poussé avec PR, ou sauvegarde hors dépôt (manifeste + empreintes) ; aucune suppression sans preuve. Organe : `python scripts/check_clean_cycle_exit.py`, **depuis un checkout roo-extensions** (`--path <dépôt>` pour un autre dépôt).
 
 ## Read Body Before Any Action (HARD, aucune exception)
 
-Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer un fix** sur une issue/PR : lire (1) le **body complet**, (2) **tous les commentaires**, (3) **toutes les reviews** (humains ET bots, avec leur `state`), (4) le **diff**. **Ne pas merger** si `reviews[].state == "CHANGES_REQUESTED"` non adressee ou commentaires inline non resolus. L'instrument peut mentir : `gh --jq '.comments[]'` = 1 ligne = 1 commentaire ; `| jq` et `--jq '.comments[].body'` fragmentent, `tail -N` masque des commentaires — enumerer les en-tetes avant de poster.
+Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer un fix** sur une issue/PR : lire le **body complet**, **tous les commentaires**, **toutes les reviews** (humains ET bots, avec leur `state`) et le **diff**. **Ne pas merger** si `CHANGES_REQUESTED` non adressée ou inline non résolu. L'instrument peut mentir : `gh --jq '.comments[]'` = 1 ligne = 1 commentaire ; `| jq` et `--jq '.comments[].body'` fragmentent, `tail -N` masque des commentaires — énumérer les en-têtes avant de poster.
 
 ## Tool Discipline
 
-- **Read avant Edit** — Edit echoue sans Read prealable. Creer = `Write` (Read d'abord si le fichier existe) ; ajouter = `Edit` sur le dernier bloc (jamais `Write`, qui ecrase tout) ; remplacement >50 % = `Write` + verification. `old_string` doit etre unique.
-- **Tests** : `npx vitest run` / `npx jest --ci` (jamais `npm test` — le watch mode bloque).
-- **Build + test** apres tout changement de code. Ne jamais commiter du code casse.
-- **Large persisted outputs** : `<50 KB` -> `Read` complet ; `50-500 KB` -> `Read` avec `offset`/`limit` ; `>500 KB` -> `Bash` + `head`/`grep`/`jq`. Ne JAMAIS `Read` un fichier persiste enorme.
-- **Scratch d'agent (v3)** : artefacts jetables **d'abord** dans `<repo>/.tmp/` (gitignore local), sinon le scratchpad de session du harnais, sinon `%TEMP%`/`/tmp` hors `claude/`. Jamais ailleurs sous `~/.claude/` ou `%TEMP%\claude\`. Les sorties du harnais (`…\tasks\*.output`) se **lisent** normalement ; une archive de preservation n'est pas du scratch. Nettoyage : fichiers **nommes**, sans `rm -rf` — **exception Q27 (user 25/10)** : suppression recursive d'**un** dossier nomme, commande isolee, preuve ecrite **avant** (arbre propre, HEAD sur origin, aucun lien sortant ; orphelin : archive 7z du non-regenerable d'abord), absence mesuree apres ; jamais pour `git worktree remove --force` ni contre la garde racine-de-disque ; nettoyer de temps en temps `.tmp/` + scratchpad + `%TEMP%` ; jamais supprimer le workspace ni un parent. Chaque depot ignore `.tmp/`, `scratchpad_*`, `C:Users*`.
+- **Read avant Edit** ; créer = `Write` (Read d'abord si le fichier existe) ; ajouter = `Edit` sur le dernier bloc (jamais `Write`) ; remplacement >50 % = `Write` + vérification ; `old_string` unique.
+- **Tests + build** : `npx vitest run` / `npx jest --ci`, jamais `npm test` (le mode watch bloque) ; build + tests après tout changement de code ; jamais commiter du code cassé.
+- **Large persisted outputs** : `<50 KB` -> `Read` complet ; `50-500 KB` -> `Read` avec `offset`/`limit` ; `>500 KB` -> `Bash` + `head`/`grep`/`jq` ; jamais `Read` sur un fichier persisté énorme.
+- **Scratch d'agent** : jetables **d'abord** dans `<repo>/.tmp/`, sinon le scratchpad de session du harnais, sinon `%TEMP%` hors `claude/` ; jamais sous `~/.claude/` ni `%TEMP%\claude\`. Les sorties du harnais se **lisent** normalement ; une archive de préservation n'est pas du scratch. Nettoyage : fichiers **nommés**, sans `rm -rf` ; **exception Q27** (suppression récursive d'**un** dossier nommé, commande isolée, preuve écrite **avant** — arbre propre, HEAD sur origin, aucun lien sortant ; orphelin : archive 7z du non-régénérable d'abord —, absence mesurée après) : [Scratch d'agent](../../docs/harness/global-rules-detail.md#scratch-dagent--emplacement-et-nettoyage) ; jamais pour `git worktree remove --force` ni contre la garde racine-de-disque. Nettoyer de temps en temps `.tmp/` + scratchpad + `%TEMP%` ; chaque dépôt ignore `.tmp/`, `scratchpad_*`, `C:Users*` ; **jamais supprimer le workspace ni un parent**.
 
 ## Harnais serré
 
-`settings.json` : deny `AskUserQuestion`/`EnterPlanMode`/`ExitPlanMode`/`DesignSync`, `mode: auto-approve`, `outputStyle: Proactive`, `ENABLE_TOOL_SEARCH: "true"`, `disableBundledSkills`, `disableClaudeAiConnectors`, `disableRemoteControl`. Conséquences (zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement, harnais maigre) : `rules/harnais-tightening.md`.
+Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`, harnais maigre : zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement. Règle : `rules/harnais-tightening.md`.
 
 ## Harness Amplification Control
 
-- Tenir un **ledger turn-local** des obligations ; avant un sweep, chacune est `done`, `blocked` avec `WAIT_FOR` + `RESUME_WHEN`, ou `handed-off` explicitement. Pas de nouveau registre persistant.
-- **`always-pick-next` reste obligatoire** : exclure la candidate bloquee jusqu'a son evenement de reprise et prendre une autre tache actionnable. L'evenement autorise le reexamen, pas l'action bloquee.
-- Une condition asynchrone a **un seul observateur** ; ne jamais poller en parallele d'une notification existante, et couvrir succes, echec, annulation, timeout et terminaison inattendue. Un observateur qui interroge GitHub : **3 min minimum** entre appels, borne dans le temps, en tache de fond — jamais `gh pr checks --watch` ni `gh run watch` sans intervalle (10 s et 3 s par defaut).
-- Reutiliser les lectures du tour sauf mutation pertinente, acteur independant pertinent ou frontiere de securite. Attribuer par `session_id` avant machine, puis parent/sous-agent quand disponible.
-- Communication : **3-5 lignes par defaut** ; decision, blocage et preuve peuvent depasser.
+- **Ledger turn-local** : avant un sweep, chaque obligation est `done`, `blocked` (`WAIT_FOR` + `RESUME_WHEN`) ou `handed-off` ; pas de nouveau registre persistant.
+- **`always-pick-next` obligatoire** : exclure la candidate bloquée jusqu'à son événement de reprise, prendre une autre tâche actionnable.
+- **Réutiliser les lectures du tour**, sauf mutation pertinente, acteur indépendant pertinent ou frontière de sécurité ; attribuer par `session_id` avant machine, puis `parent/sous-agent` quand disponible.
+- Condition asynchrone : **un seul observateur**, qui couvre succès, échec, annulation, timeout et terminaison inattendue — **ne jamais poller** en parallèle d'une notification existante. Observateur GitHub : **3 min minimum** entre appels, borné, en tâche de fond — jamais `--watch` sans intervalle.
+- Communication : **3-5 lignes par defaut** ; décision, blocage et preuve peuvent dépasser.
 
 ## User Arbitration — Questions au registre, pas au fil
 
-Mandat user 2026-09-15 (#3656) : **aucune question a l'arbitrage user n'est posee en cours de session.** Le user arbitre **par pull, pas par push** — le registre remplace une **interruption** par une **restitution**. Mandat user 2026-12-05 : questions **exclusivement sur le dashboard `global`**, mutualisées, plus de registre dans les mémoires.
+**Le registre, pas le fil** : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une entrée `ASK-USER` par lane, plus de registre dans les mémoires.
 
-1. Question -> **immediatement** le registre : l'entrée `ASK-USER` de la lane sur le `global`, une par lane. Jamais dans le fil.
-2. Cette entrée = **restitution en bloc** des ouvertes ; le rapport final y renvoie. Reposte **seulement sur changement** : question nouvelle ou close, seuil d'âge 7/14/30 j, ou entrée condensée ; **zéro question ouverte = pas d'entrée**.
-3. Sans reponse, elle **survit aux reprises de cron** : la lane relit le `global` au **cycle suivant**, sans se re-poster dans le fil.
-4. Champs obligatoires par entree : **ce qui est attendu du user** et **comment verifier qu'elle est morte** — sans retrait, une question repondue se re-pose indefiniment.
-5. Entree repondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues »).
-6. Plan demandant validation : **scratchpad** (`$TEMP`) ; on rend le **chemin** du scratchpad, jamais le plan recopie dans le fil.
-7. Question posée **hors du global** (dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant**.
-8. Chaque entrée porte son **âge** (« sans réponse depuis X j »).
-9. Présenter ses questions à l'owner -> **renvoyer aussi vers la vue global**. Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
+1. Question -> **immédiatement** au registre, jamais dans le fil ; l'entrée est la **restitution en bloc** des ouvertes, le rapport final y renvoie. Repostée **seulement sur changement** (question nouvelle ou close, seuil d'âge 7/14/30 j, entrée condensée) ; **zéro question ouverte = pas d'entrée**. Champs obligatoires : **attendu du user**, **comment verifier qu'elle est morte**, **conséquence sans réponse**, **âge**.
+2. Répondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues ») ; sans réponse elle **survit aux reprises de cron** — relire le `global` au **cycle suivant**, sans se re-poster dans le fil. Posée **hors du global** (dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant** ; présentée à l'owner -> renvoyer aussi vers la vue `global`.
+3. Plan demandant validation : **scratchpad** (`$TEMP`) ; on rend le **chemin** du scratchpad, jamais le plan recopié dans le fil.
 
-**Cablage : le tag signale** (`ASK` dashboard, `[ASK USER]`, `ASK-USER` global, « Actions user en attente »), **le registre porte l'etat** entre deux sessions — une seule liste, jamais deux qui derivent.
+**Câblage : le tag signale, le registre porte l'état** entre deux sessions — une seule liste, jamais deux qui dérivent. **Format (user 25/09)** : phrases simples, sans jargon non expliqué — (1) ce qui se passe ; (2) ce qui est demandé (oui/non, a/b/c) ; (3) ce qui arrive sans réponse ; (4) ce que la lane recommande ; (5) l'échéance s'il y en a une. Des chiffres seulement s'ils aident à décider ; **jamais un mot plus fort que ce qui a été mesuré.** Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
 
-**Format d'ecriture (escalade user 25/09)** : phrases simples, sans jargon non explique — (1) **ce qui se passe** ; (2) **ce qui est demande** (oui/non, ou a/b/c) ; (3) **ce qui arrive sans reponse** ; (4) **ce que la lane recommande** ; (5) **l'echeance** s'il y en a une. Des chiffres seulement s'ils aident a decider. **Jamais un mot plus fort que ce qui a ete mesure.**
+### Quand le user engage la conversation — réponses intermédiaires
 
-### Quand le user engage la conversation — réponses intermédiaires (mandat user 26/09)
-
-Le registre porte les questions **agent -> user**. Quand **le user** ouvre un echange, lui donner de quoi réagir ; la **conclusion vérifiée** reste pour le **message final**. **Tôt, une poignée de messages** : tendance + **niveau de croyance initial** (mesuré / supposé / à vérifier), en **texte visible** avant l'appel d'outil suivant, dans la langue du user, **sans clore le tour**. **Sans insister** : jamais relancer un user silencieux ; un résultat intermédiaire significatif (mesure qui renverse l'hypothèse, décision prise) mérite un court message. Conclusion non vue : **réitérée** au cycle suivant, sortie dès que le user a réagi.
+Quand **le user** ouvre un échange : lui donner de quoi réagir **tôt** — tendance + **niveau de croyance** (mesuré / supposé / à vérifier), en **texte visible** avant l'appel d'outil suivant, dans la langue du user, **sans clore le tour** ; la **conclusion vérifiée** reste pour le **message final**. **Sans insister** : jamais relancer un user silencieux ; un résultat intermédiaire significatif (mesure qui renverse l'hypothèse, décision prise) mérite un court message. Conclusion non vue : **réitérée** au cycle suivant, sortie dès que le user a réagi.
 
 ## Windows / PowerShell Gotchas
 
-- **UTF-8 sans BOM** : `Set-Content`/`Out-File` (PS 5.1) ajoutent un BOM → `[System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))`, ou PS7 `-Encoding utf8NoBOM`.
-- **PS 5.1** : `Join-Path` = 2 args (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` absent → `$null` silencieux — durée : `[Diagnostics.Stopwatch]::StartNew()`, boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`, jamais `[Environment]::TickCount` (Int32).
-- **`Get-Date -Format u`** = heure LOCALE suffixée « Z », pas de l'UTC → `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
-- **Fins de ligne** : `core.autocrlf = true` ou `.gitattributes` ; Bash et Docker sont sensibles au CRLF.
-- **Build lourd en VM WSL (`lake build`, `lean`) = scope borné, toujours** (mandat user 29/10) : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
+- **UTF-8 sans BOM** : `Set-Content`/`Out-File` (PS 5.1) ajoutent un BOM -> `[System.IO.File]::WriteAllText($p, $c, [System.Text.UTF8Encoding]::new($false))` ou PS7 `-Encoding utf8NoBOM`.
+- **PS 5.1** : `Join-Path` = 2 args (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` absent -> `$null` silencieux — durée : `[Diagnostics.Stopwatch]::StartNew()`, boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`, jamais `[Environment]::TickCount` (Int32).
+- **`Get-Date -Format u`** = heure LOCALE suffixée « Z » -> `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
+- **Fins de ligne** : `core.autocrlf`/`.gitattributes` ; Bash et Docker sont sensibles au CRLF.
+- **Build lourd en VM WSL (`lake build`, `lean`) = scope borné, toujours** : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
 
 ## MCP Tools
 
-**roo-state-manager** = MCP critique (coordination, conversations, dashboards, indexation). Config : `~/.claude.json` section `mcpServers.roo-state-manager`.
+**roo-state-manager** = MCP critique (`~/.claude.json`, `mcpServers.roo-state-manager`).
 
-- **Dashboard (canal PRINCIPAL)** : types `global`, `machine`, `workspace`. Debut de session -> `roosync_dashboard(action:"read", type:"workspace", section:"all")` (JAMAIS `section:"status"` seul). Fin -> `append` avec tag `DONE`. Tags : `INFO`, `TASK`, `DONE`, `WARN`, `ERROR`, `ASK`, `REPLY`, `ACK`, `PROPOSAL`, `BLOCKED`, `CLAIMED`.
-- **conversation_browser** : `list` OBLIGATOIRE en premier -> `view`/`tree`/`summarize`. `smart_truncation:true`, `summarize_type:"trace"` (pas `synthesis`).
-- **Recherche** : `roosync_search(action:"semantic"|"text")` ; `codebase_search(query, workspace)` — TOUJOURS passer `workspace`, requetes en anglais.
-- **RooSync inter-machines** : `roosync_messages(action:"inbox"|"send")`. Choix du canal = échelle user Q20 (6 niveaux).
-- **Stale MCP host** : `-32603 "no export named X"` ou comportements anciens alors que source ET `build/` sont frais = hote memoire stale. Restart de session = dernier recours, a DEMANDER a l'utilisateur, jamais suggere d'office.
+- **Dashboard (canal PRINCIPAL)** : `global`, `machine`, `workspace` ; début `read` `workspace` + `global`, `section:"all"` (JAMAIS `status` seul) ; fin `append` tag `DONE`. Tags : `INFO|TASK|DONE|WARN|ERROR|ASK|REPLY|ACK|PROPOSAL|BLOCKED|CLAIMED`.
+- **RooSync inter-machines** : `roosync_messages(action:"inbox"|"send")` ; choix du canal = échelle user Q20 (6 niveaux).
+- **conversation_browser** : `list` d'abord -> `view`/`tree`/`summarize` ; `smart_truncation:true`, `summarize_type:"trace"` (pas `synthesis`).
+- **Recherche** : `roosync_search(action:"semantic"|"text")` ; `codebase_search(query, workspace)` — TOUJOURS `workspace`, requêtes en anglais.
+- **Stale MCP host** (`-32603` avec source ET `build/` frais) : restart de session = dernier recours, à DEMANDER à l'utilisateur, jamais suggéré d'office.
 
-Références : `docs/harness/reference/roosync-tools-guide.md`, `conversation-browser-detailed.md`, `user-channel-doctrine.md`, `intercom-v3-mentions.md` (même dossier).
+Références : `docs/harness/reference/` (`roosync-tools-guide.md`, `conversation-browser-detailed.md`, `user-channel-doctrine.md`, `intercom-v3-mentions.md`).
 
 ### Session Pattern (tout workspace) — OBLIGATOIRE
 
-1. **Debut** : `roosync_dashboard(action:"read", type:"workspace", section:"all")` + `global` + skill `memory-inject`. Dans un checkout roo-extensions : `python scripts/diagnostic/verify-fleet-manifest.py` — exit 2 = MCP requis absent/desactive ou retire present : STOP & REPAIR.
-2. **Pendant** : travailler. Blocage -> `append` tag `ASK`.
-3. **Fin** : `append` tag `DONE` — **aucune exception**. Les rapports vont sur le dashboard, PAS dans des fichiers du depot.
-
-**Ordre OBLIGATOIRE** : commit + PR AVANT le rapport `[DONE]`. Ne jamais annoncer un travail non commite.
+1. **Début** : dashboard `workspace` + `global`, `section:"all"`, + skill `memory-inject` ; checkout roo-extensions : `verify-fleet-manifest.py` (exit 2 = MCP requis absent/désactivé ou retiré présent : STOP & REPAIR).
+2. **Pendant** : travailler ; blocage -> `append` tag `ASK`. **Fin** : `append` tag `DONE`, **aucune exception** ; rapports sur le dashboard, PAS dans des fichiers du dépôt.
+3. **Ordre OBLIGATOIRE** : commit + PR AVANT le rapport `[DONE]` ; ne jamais annoncer un travail non commité.
 
 ### Escalade cross-workspace — le cross-post donne le point de rendez-vous
 
-Sujet dans une seule lane -> dashboard `workspace` ; cross-workspace -> **poster une fois à l'échelon supérieur** — dashboard **`global`**, et **`machine`** si spécifique à une machine — avec `crossPost` vers les workspaces concernés, en disant où la suite se passe. Escalader ≠ recopier partout : les DM renvoient vers ce point de rendez-vous. Le message porte : **qui porte quel volet** · **ce qui est en cours à l'instant** (anti-doublon) · **ce qui est attendu de chaque lane** · **les effets de bord annoncés** — non annoncé = lu comme une panne chez le voisin.
+Sujet d'une seule lane -> dashboard `workspace` ; cross-workspace -> **poster une fois à l'échelon supérieur** (`global`, plus `machine` si spécifique) avec `crossPost` vers les workspaces concernés, en disant où la suite se passe — escalader ≠ recopier partout : les DM renvoient vers ce point de rendez-vous. Le message porte : **qui porte quel volet** · **ce qui est en cours** (anti-doublon) · **l'attendu de chaque lane** · **les effets de bord annoncés**.
 
 ## SDDD — Triple grounding
 
-Croiser **Technique** (code = verite : Read/Grep/Glob/Git), **Conversationnel** (`conversation_browser`), **Semantique** (`codebase_search` + `roosync_search`). Jamais une seule source. **Pattern Bookend** : `codebase_search` en DEBUT (doc existante, ne pas refaire) et en FIN (indexation, MAJ doc afferente). `codebase_search` : **TOUJOURS** `workspace` explicite, requetes en anglais, **4 passes** (large → `directory_prefix` → grep exact → reformuler). `conversation_browser` : `list` d'abord, `summarize_type: "trace"`. Ne JAMAIS propager une affirmation non verifiee — qualifier **VERIFIE / RAPPORTE / SUPPOSE**.
+Croiser **Technique** (code = vérité : Read/Grep/Glob/Git), **Conversationnel** (`conversation_browser`), **Sémantique** (`codebase_search` + `roosync_search`) — jamais une seule source. **Bookend** : `codebase_search` en DEBUT (doc existante, ne pas refaire) et en FIN (indexation, MAJ doc afférente) ; `workspace` explicite, requêtes en anglais, **4 passes** (large -> `directory_prefix` -> grep exact -> reformuler). Ne JAMAIS propager une affirmation non vérifiée — qualifier **VERIFIE / RAPPORTE / SUPPOSE**.
 
 ## Délégation tier mini (FrogNano, po-2025 :5003) — réflexe fan-out
 
-**Prérequis machine** (déploiement du global + 4 agents `mini-*`, vérification) : voir le détail — sans eux le réflexe est **inerte** (`subagent_type` inexistant).
+**Prérequis** : global déployé + 4 agents `mini-*` ; sans eux, inerte.
 
-**Avant de déléguer** : **critère littéral + corpus local → `grep`, toujours**. Mini seulement pour **critère non littéral**, **source distante** (dashboards MCP, `gh` sous quota, web, PDF), **volume qui coûterait la fenêtre du parent**, ou **latence parallèle**.
+**Avant de déléguer** : **critère littéral + corpus local -> `grep`, toujours**. Mini seulement pour **critère non littéral**, **source distante** (dashboards MCP, `gh` sous quota, web, PDF), **volume qui coûterait la fenêtre du parent**, ou **latence parallèle**.
 
-**Réflexe entropie** (début de session ou tâche longue) : un balayage >100 items utile mais jamais fait (docs, issues/PRs, dashboard, nettoyage, veille) **et** qu'aucun outil déterministe ne fait seul → lancer EN ARRIÈRE-PLAN `mini-sweeper` / `mini-fanout-extractor`, continuer SA tâche, valider la liste en fin de session.
+**Réflexe entropie** (début de session ou tâche longue) : un balayage >100 items utile mais jamais fait **et** qu'aucun outil déterministe ne fait seul -> lancer EN ARRIÈRE-PLAN `mini-sweeper`/`mini-fanout-extractor`, continuer SA tâche, valider la liste en fin de session.
 
-**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement. `comm`+grep prouve la **précision**, **pas la complétude** : clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt (« fp8 ou FP8 »). **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt. **Directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique ⇒ oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used`. `gh` (quota partagé) : appels bulk uniquement. Recette : jsboige/vllm `myia_vllm/docs/frognano-fanout-delegation.md` (issue jsboige/vllm#205).
+**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement ; `comm`+grep prouve la **précision**, **pas la complétude** — clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt. **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt ; **directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique -> oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used` ; `gh` (quota partagé) : appels bulk uniquement. Mesures : [détail](../../docs/harness/global-rules-detail.md#delegation-tier-mini--les-mesures).
 
 ## Knowledge Preservation
 
-Pas de memoire entre sessions : ecrire les apprentissages dans des fichiers avant la fin. Hierarchie : `~/.claude/CLAUDE.md` (global) · `CLAUDE.md` repo (projet) · `~/.claude/projects/<hash>/memory/MEMORY.md` (par machine) · `.claude/rules/*.md` (auto-loaded). Le CLAUDE.md projet recoit les **decisions** ; detail, mesures et incidents dans `docs/` avec un pointeur d'une ligne. Apres chaque tache significative : MAJ CLAUDE.md projet + MEMORY.md, consigner les approches **testees-et-rejetees**.
+Pas de mémoire entre sessions : écrire les apprentissages dans des fichiers avant la fin du cycle. Hiérarchie : `~/.claude/CLAUDE.md` (global) · `CLAUDE.md` repo (les **décisions**) · `~/.claude/projects/<hash>/memory/MEMORY.md` (par machine) · `.claude/rules/*.md` (auto-chargées) ; détail, mesures et incidents dans `docs/` avec un pointeur d'une ligne. Après chaque tâche significative : MAJ CLAUDE.md projet + MEMORY.md, consigner les approches **testées-et-rejetées**.
 
-**Les paroles du user survivent a la session (mandat user 20/10)** : le hook `user-words-journal` copie chaque message humain dans `memory/user-words-journal.jsonl` et le reinjecte au demarrage et apres chaque compaction (7 jours). Une consigne qui doit durer au-dela de 7 jours est **promue en fiche, citation verbatim**, avant la fin du cycle ; une consigne deja donnee ne se redemande jamais.
-
-Références : `docs/harness/reference/user-words-journal.md`.
+**Les paroles du user survivent à la session** : le hook `user-words-journal` copie chaque message humain dans `memory/user-words-journal.jsonl` et le réinjecte au démarrage et après chaque compaction (7 jours). Une consigne qui doit durer au-delà de 7 jours est **promue en fiche, citation verbatim**, avant la fin du cycle ; une consigne déjà donnée ne se redemande jamais.
 
 ## Multi-Machine Ping-Pong — Re-arm
 
-**Scope STRICT** : sessions Claude Code **interactives** avec role actif coordinateur OU worker dans un workflow multi-machine — PAS les workers/meta-analystes schedules (double-firing), sessions informationnelles, ad-hoc/debug, workspace single-machine, ou post-handoff documente. Heuristique : « un cluster produit-il du travail dont je dois m'occuper au tour suivant ? » — si OUI **et** session interactive **et** role coord/worker -> re-armer.
+**Scope STRICT** : sessions **interactives**, rôle actif coordinateur OU worker dans un workflow multi-machine — PAS les workers/meta-analystes planifiés, sessions informationnelles, ad-hoc/debug, workspace single-machine, post-handoff documenté. Heuristique : « un cluster produit-il du travail dont je dois m'occuper au tour suivant ? » -> re-armer si OUI **et** interactive **et** rôle coord/worker.
 
-- **Crons/wakeups : armés et vérifiés par l'agent PRINCIPAL, jamais delegues** — un sub-agent n'a pas les tools de scheduling, et un timer cree dans sa session mourrait avec lui. Un sub-agent a qui il manque un tool s'arrete apres une ou deux tentatives et **rapporte**, il ne cherche pas de substituts.
-- **Cadence** : `ScheduleWakeup` est clampe a `[60, 3600]s` — une cadence > 1 h est portee par `CronCreate`, **sans** `ScheduleWakeup` par-dessus ; session interactive NON-cron : `ScheduleWakeup(delaySeconds: 3540)` en repli. Jitter : minute off-`:00`. Auto-regulation par cap 3-IDLE + override `[WAKE-CLAUDE]`, pas par timer adaptatif.
-- **Le cron d'une session interactive se ré-arme DANS la session** (`CronCreate`), jamais par une tâche planifiée qui relance `claude` sur la même lane (les deux tirent au même cycle) ; un worker planifié garde sa tâche, sans cron de session par-dessus.
+- **Crons/wakeups : armés et vérifiés par l'agent PRINCIPAL, jamais délégués** — un sub-agent n'a pas les tools de scheduling ; un sub-agent à qui il manque un tool s'arrête après une ou deux tentatives et **rapporte**, il ne cherche pas de substituts.
+- **Cadence** : `ScheduleWakeup` est borné à `[60, 3600]s` ; une cadence > 1 h est portée par `CronCreate`, **sans** `ScheduleWakeup` par-dessus ; session interactive NON-cron : `ScheduleWakeup(delaySeconds: 3540)`. Jitter : minute off-`:00`. Auto-régulation par cap 3-IDLE + override `[WAKE-CLAUDE]`, pas par timer adaptatif.
+- **Le cron d'une session interactive se ré-arme DANS la session** (`CronCreate`), jamais par une tâche planifiée qui relance `claude` sur la même lane ; un worker planifié garde sa tâche, sans cron de session par-dessus.
 
-## Split-Brain — un cron double dans la meme instance
+## Split-Brain — un cron double dans la même instance
 
-L'owner ne demarre **jamais plus d'une instance d'une lane par machine**. Deux sessions actives d'une meme lane = un **cron double dans la meme instance** : l'une des deux est **cachee et non interactive**. Ne jamais demander a l'owner de fermer une fenetre ou de redemarrer une instance. Chaque session publie l'ID de son cron (`CronList`) sur son dashboard ; le doublon se supprime (`CronDelete`) **dans la session qui le porte**. Mecanisme d'apparition **non etabli** : ne pas inventer de cause.
+L'owner ne démarre **jamais plus d'une** instance d'une lane par machine ; deux sessions actives d'une même lane = **cron double**, l'une **cachée et non interactive**. Ne jamais lui demander de fermer une fenêtre ou de redémarrer une instance. Chaque session publie l'ID de son cron (`CronList`) sur son dashboard ; le doublon se supprime (`CronDelete`) **dans la session qui le porte** ; mécanisme d'apparition **non établi** : ne pas inventer de cause.
 
-**Aucun cron ni tache planifiee pour « reprendre » une lane douteuse** — deux tireurs refont le meme cycle.
+**Aucun cron ni tâche planifiée pour « reprendre » une lane douteuse** — deux tireurs refont le même cycle.

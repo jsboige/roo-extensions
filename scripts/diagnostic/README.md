@@ -287,7 +287,7 @@ Les dashboards sont lus (`## Intercom`), les escalades `[DEGRADED]` repérées, 
 - **Déclaration ≠ mention** (review #4519) : une escalade est déclarée par la ligne `[tags: … DEGRADED …]` ou le token en premier token du corps — jamais par une citation en pleine prose (review, `[DONE]` explicatif) : les posts réels du 03/11 qui citaient le tag produisaient des escalades fantômes.
 - **Fermeture** : seule une **déclaration** `[REPAIRED]` de la **même lane**, postérieure, ferme l'escalade. Un `[DONE]` ne ferme rien — c'est la « sortie dégradée consacrée » que le mandat interdit.
 - **Sources** (review #4519) : `--dashboard-file` = rejeu forensic → sinon **store PG** (même transport que la sonnerie, 200 dernières entrées par dashboard, lu en `format: json` — le markdown dérivé ne porte pas les tags, review ai-01 04/11) **plus les archives de condensation de la fenêtre `--archive-window-hours`** (défaut 48 h, `0` désactive — #4643 : un `[REPAIRED]` ou une escalade consommés par une condensation restent visibles ; listing d'archives illisible = erreur d'instrument « fenêtre AVEUGLE ») → sinon repli **miroir G:**, qui **dégrade** la mesure (sortie `1` si PG était configuré) — et, depuis #4650, **dégrade aussi la lecture par défaut sans bearer** (ni `--dashboard-dir` ni `--dashboard-file` : le miroir implicite n'est plus écrit depuis #4131, donc l'organe dit qu'il ne sait pas au lieu de rendre un verdict sur une source morte) ; plafond de fraîcheur : plus récente entrée < 1 cycle, sinon `1` sans sonnerie.
-- **Exit codes** : `0` aucune escalade / `3` ouverte(s) dans les délais (le chemin est exercé, rien à sonner) / `2` échéance dépassée → **sonner le user** / `1` erreur d'instrument (dashboard illisible, miroir gelé, mesure dégradée — dont lecture par défaut sans bearer, #4650 —, ou `--ring` demandé et non parti) / `4` une autre passe du **même siège** tient le verrou mono-observateur (#5019) → **rien n'a été mesuré** ce cycle. Le verrou est un fichier par siège sous `~/.roo-state-manager/locks/` (`$ORGAN_LOCK_DIR`), bail par défaut 2 h (sous la cadence cron de 4 h) ; la passe écartée imprime la trace du porteur (pid, siège, âge, `--ring`, interpréteur), sans argv donc sans bearer. `--lock-wait` / `--no-lock` / `ORGAN_LOCK=0` ; le rejeu `--dashboard-file` ne verrouille pas.
+- **Exit codes** : `0` aucune escalade / `3` ouverte(s) dans les délais (le chemin est exercé, rien à sonner) / `2` échéance dépassée → **sonner le user** / `1` erreur d'instrument (dashboard illisible, miroir gelé, mesure dégradée — dont lecture par défaut sans bearer, #4650 —, ou `--ring` demandé et non parti) / `4` une autre passe du **même siège** tient le verrou mono-observateur (#5019) → **rien n'a été mesuré** ce cycle. Le verrou est un fichier par siège sous `~/.roo-state-manager/locks/` (`$ORGAN_LOCK_DIR`), bail par défaut 2 h (sous la cadence cron de 4 h) ; la passe écartée imprime la trace du porteur (pid, siège, âge, `--ring`, interpréteur), sans argv donc sans bearer. `--lock-wait` / `--no-lock` / `ORGAN_LOCK=0` ; le rejeu `--dashboard-file` et `-h/--help` ne verrouillent pas (#5258 : une aide ne mesure rien — `--help` rend `0` même sous verrou tenu).
 - **Bearer** (#4672) : `--ring-bearer` > env `MCP_PROXY_BEARER` > fichier `--env-file` (défaut `~/.roo-state-manager/stall-detector.env`, lu ligne à ligne, jamais sourcé ; valeur vide = aucun fichier). Ce fichier se résout par `--env-file` > variable de processus `ORGAN_ENV_FILE` > **repli lecture seule du même nom dans `HKCU\Environment`** (#4901, Windows — une session ouverte avant le `setx` n'a pas la variable dans son processus) > défaut ; `--env-file ""` coupe aussi le pointeur. Un `--ring-bearer ""` **explicite** veut dire « aucun bearer » et masque les deux étages suivants — c'est ce qui rend la suite de tests étanche dans un shell qui exporte un vrai bearer.
 - **`--ring`** poste `[ASK-USER][DEGRADED-ESCALATION]` sur le dashboard **global** ; clé d'idempotence **quotidienne et sans l'hôte** (même lot = une sonnerie par jour, quel que soit le nombre de sièges qui sonnent — le serveur ignore un identifiant déjà présent et l'organe l'annonce ; re-sonne chaque jour tant que rien n'est réparé). Le texte ne porte **aucun token de déclaration** et l'entrée porte le tag `DEGRADED-ESCALATION` : la sonnerie ne ferme pas sa propre alarme. Sous le seuil de découpage du dashboard (#5041) : une ligne par **lane réparable**, le rangé à part en compte par classe dans l'en-tête, la liste complète sur la sortie de l'organe, et la sonnerie signée de la lane qui sonne. **Annulée sur mesure partielle** (dashboard illisible ⇒ pas de sonnerie, W3 review #4655). Transport **importé** de `detect-approval-stalls.py` (`call_dashboard_tool`, importlib) — le même pour lire le store et poster ; une lecture muette dit sa **phase** MCP (`muted_by_phase` : initialize/initialized/tools-call/lecture — récidive #4729 du 18/11, type d'exception et chiffres seulement).
 - **Plafond dit** : l'organe ne voit que les escalades **postées** ; une lane qui n'escalade pas reste invisible — d'où la sonde de siège `check-mcp-seats.py` (#4518) qui mesure la présence réelle des MCP.
@@ -503,6 +503,34 @@ powershell -ExecutionPolicy Bypass -File scripts\diagnostic\log-commit-charge.ps
 ```
 
 Tests Pester : `scripts/testing/unit/log-commit-charge.Tests.ps1` (13 tests — contrat statique toutes plateformes + micro-run live Windows avec l'identité sémantique à 2 % de tolérance).
+
+### `measure-wsl-commit.ps1` (#5222)
+
+Photographie **read-only** de ce que la VM WSL 2 coûte au siège en commit charge, en un seul document JSON qui apparie les deux côtés du mur :
+
+- **côté Windows :** `vmmemWSL` (commit privé, working set, pic), commit du siège (`CommittedBytes` / `CommitLimit`), RAM, pagefile, pages GPA de la partition d'hyperviseur (`Win32_PerfFormattedData_HvStats_HyperVHypervisorPartition`) ;
+- **côté invité :** `/proc/meminfo` (`Committed_AS`, `CommitLimit`, `Shmem`, swap), `vm.overcommit_memory` et consorts, et **un bilan par espace de noms PID**. `/proc` est filtré par espace de noms : une distribution sœur cache les processus d'une autre, donc chaque distribution **Running** est sondée et aucune n'est démarrée (mesuré sur ai-01 le 08/12 : environ 17 Gio de VMAs privées inscriptibles visibles depuis `Ubuntu`, environ 200 depuis `docker-desktop`) ;
+- **dérivés :** `commit / memory=`, `commit − pages GPA`, `commit − Committed_AS`, `Committed_AS − VMAs anonymes privées`, et les deux critères de sortie de #5222 (`commit ≤ 1,5 × memory=`, `commit du siège < 80 %`).
+
+Locale-proof comme #2992 (classes CIM, jamais `Get-Counter`). La seule écriture est `-OutputFile`. PS 5.1 compatible, ASCII pur.
+
+Trois transports que le fichier et ses tests épinglent, chacun ayant produit une réponse fausse en silence pendant l'écriture :
+
+- `wsl.exe` prend la valeur de `-d` au littéral, guillemets compris : `-d "Ubuntu"` répond `WSL_E_DISTRO_NOT_FOUND` ; un nom n'est donc jamais quoté, et un nom contenant une espace ne peut pas voyager du tout : il est listé, non sondé, et signalé dans `Errors` ;
+- sous .NET Framework, `Process.StandardInput` écrit dans le tube, avant tout, le préambule de l'encodage d'entrée console (`sh: 1: <U+FEFF>echo: not found`) ; le script invité voyage donc en base64 sur la ligne de commande, jamais sur stdin ;
+- un `/proc/<pid>` disparu entre listage et ouverture est fatal pour gawk en opérande fichier (les lanceurs CI font naître et mourir des processus en continu) ; le shell pipe un flux `P <pid>` + `status` + `maps`, et l'awk ne lit que son entrée standard.
+
+Auto-validation : la somme des VMAs privées inscriptibles lue dans `maps` ne peut pas dépasser `VmData` (compteur noyau de toute VMA lisible et inscriptible) ; un écart entre dans `Errors`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\diagnostic\measure-wsl-commit.ps1 `
+    -OutputFile C:\temp\wsl-commit.json
+# -NoGuest : côté Windows seul ; -Top 20 : classement ; -Json : document sur stdout
+```
+
+Code de sortie 0 dès que l'instrument a tourné ; les constats sont dans le document (`Derived.ExitCriterion*`). La mesure de référence de #5222 se prend **deux fois à 24 h d'intervalle** sur le siège concerné.
+
+Tests Pester : `scripts/testing/unit/measure-wsl-commit.Tests.ps1` (48 tests : 11 de contrat statique + 32 de fonctions pures sur les chiffres mesurés des deux sièges, toutes plateformes, + 5 en exécution réelle Windows — la couche live tourne dans la suite Windows de la CI).
 
 ## Scan des dashboards par noms connus (#4434)
 

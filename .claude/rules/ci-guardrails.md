@@ -1,53 +1,41 @@
 # Garde-Fous CI - Prevention des Regressions
 
-**Version:** 3.1.0 (gates racine #3685 — phase 3 livrable 1 Epic #3111)
-**MAJ:** 2026-10-17
+**Version :** 3.2.0 (amincissement #5039) · **Détail (surfaces des gates, règles Roo, troncature) :** [ci-guardrails-detailed.md](../../docs/harness/reference/ci-guardrails-detailed.md)
 
 ---
 
-## Regle Absolue
+## Règle absolue
 
-**AVANT de pousser dans `mcps/internal`, VALIDER build + tests CI.**
-**TOUT push (racine incluse) passe les gates CI secret-scan + doc-tree-drift (§ Gates racine).**
-
-### Validation
+**AVANT de pousser dans `mcps/internal`, valider build + tests CI.** **Tout push, racine incluse,
+passe les gates CI `secret-scan` + `doc-tree-drift`.**
 
 ```powershell
-
-# Complete
-powershell -ExecutionPolicy Bypass -File scripts\mcp\validate-before-push.ps1
-
-# Rapide (doc-only)
-powershell -ExecutionPolicy Bypass -File scripts\mcp\validate-before-push.ps1 -Quick
+powershell -ExecutionPolicy Bypass -File scripts\mcp\validate-before-push.ps1          # complet
+powershell -ExecutionPolicy Bypass -File scripts\mcp\validate-before-push.ps1 -Quick   # doc-only
 ```
 
-Raccourci depuis la racine du depot (#3009) :
-```bash
-npm run test:mcp
-```
-**NE JAMAIS lancer `npx vitest run` depuis la racine du depot** — un garde `vitest.config.ts` root limite la decouverte aux tests root-level uniquement, et `test:mcp` delegue au sous-repertoire du submodule.
+Depuis la racine (#3009) : `npm run test:mcp`. **Ne jamais lancer `npx vitest run` depuis la racine** — un
+garde `vitest.config.ts` y limite la découverte aux tests root-level ; `test:mcp` délègue au
+sous-répertoire du submodule. **Échec → NE PAS POUSSER** : corriger, revalider, pousser seulement
+quand tout passe.
 
-**Si echec :** NE PAS POUSSER. Corriger, revalider, pousser SEULEMENT quand tout passe.
+| Config Vitest | Usage |
+|---|---|
+| `vitest.config.ts` | local (dev) |
+| `vitest.config.ci.ts` | CI (exclut des tests déclarés — `CI-EXCLUSIONS-CENSUS.md`) |
 
-### Deux configs Vitest
+Nouveaux tests : vérifier avec `--config vitest.config.ci.ts`.
 
-| Config | Usage |
-|--------|-------|
-| `vitest.config.ts` | Local (dev) |
-| `vitest.config.ci.ts` | CI (exclut des tests déclarés — recensement : `mcps/internal/servers/roo-state-manager/docs/CI-EXCLUSIONS-CENSUS.md`) |
+## Gates racine (#3685)
 
-Nouveaux tests : verifier avec `--config vitest.config.ci.ts`.
+- **Le point d'application = la CI** : le pre-commit local est opt-in par machine ; son absence ne
+  vaut pas absence de gate.
+- **Secret-scan CI rouge = vrai finding** (generic-api-key, entropy), jamais un flake ni un
+  `--no-verify` → incident `security.md`.
+- **Jamais bumper `GITLEAKS_VERSION` seul** : 3 surfaces à re-pingler ensemble (version workflow +
+  SHA256 depuis `gitleaks_<v>_checksums.txt` + `rev` du pre-commit) — la parité est assertée par le
+  drift-scan.
+- **Toucher `CLAUDE.md`** → le drift-scan le garde : lancer
+  `scripts/testing/unit/doc-tree-drift-scan.Tests.ps1` localement avant le push.
 
-### Gates racine (#3685, 16/09 — adaptes de CoursIA)
-
-- **Le point d'application = la CI.** Le pre-commit local est opt-in par machine (Python requis) — son ABSENCE locale ne signifie aucune absence de gate : secret-scan tourne sur le push.
-- **Un secret-scan CI rouge est un vrai finding** (generic-api-key, entropy), pas un flake → incident `security.md`, jamais un `--no-verify`.
-- **JAMAIS bumper `GITLEAKS_VERSION` seul** : 3 surfaces a re-pingler ensemble (version workflow + SHA256 depuis `gitleaks_<v>_checksums.txt` + `rev` du pre-commit) — la parite est assertee mecaniquement par le drift-scan.
-- **Toucher `CLAUDE.md`** → le drift-scan le garde : lancer `scripts/testing/unit/doc-tree-drift-scan.Tests.ps1` localement avant le push.
-
-### Agents
-
-- **Claude :** TOUJOURS valider avant push
-- **Orchestrateurs :** NE PAS toucher au submodule
-
-Surfaces des gates, règles Roo, tronccation de sortie : [ci-guardrails-detailed.md](../../docs/harness/reference/ci-guardrails-detailed.md)
+**Claude :** toujours valider avant push. **Orchestrateurs :** ne pas toucher au submodule.
