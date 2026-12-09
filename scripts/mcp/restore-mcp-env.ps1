@@ -47,7 +47,11 @@ $envRelPath = 'mcps/internal/servers/roo-state-manager/.env'
 $envPath    = Join-Path $repoRoot $envRelPath
 
 # --- No-op si deja present et non-vide (sauf -Force) ---
-if ((Test-Path -LiteralPath $envPath) -and ((Get-Item -LiteralPath $envPath).Length -gt 0) -and (-not $Force)) {
+# #5254: -Force measures a HIDDEN .env. Without it Get-Item refuses the file
+# ("Could not find item") while Test-Path keeps seeing it: measured under 5.1.26100
+# and 7.7.0 on Windows with the Hidden attribute set on purpose, and on the ubuntu
+# runner where a dot-file is hidden by its name. The size is measured, never read.
+if ((Test-Path -LiteralPath $envPath) -and ((Get-Item -LiteralPath $envPath -Force).Length -gt 0) -and (-not $Force)) {
     Write-Host "[restore-mcp-env] .env deja present et non-vide -> no-op ($envPath)." -ForegroundColor DarkGray
     exit 0
 }
@@ -57,7 +61,8 @@ $primaryBackup = Join-Path $backupDir '.env'
 $source        = $null
 
 # 1. Backup primaire local hors-git.
-if ((Test-Path -LiteralPath $primaryBackup) -and ((Get-Item -LiteralPath $primaryBackup).Length -gt 0)) {
+# #5254: same hidden-file predicate as the no-op above (the backup is a dot-file too).
+if ((Test-Path -LiteralPath $primaryBackup) -and ((Get-Item -LiteralPath $primaryBackup -Force).Length -gt 0)) {
     $source = $primaryBackup
 } else {
     # 2. Snapshot rotatif le plus recent.

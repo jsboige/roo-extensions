@@ -246,7 +246,12 @@ Commence.
         $mcpEnvPath = Join-Path $RepoRoot $mcpEnvRelPath
         $mcpEnvPresent = $false
         if (Test-Path -LiteralPath $mcpEnvPath) {
-            $mcpEnvLen = (Get-Item -LiteralPath $mcpEnvPath).Length
+            # #5254: -Force measures a HIDDEN file. Without it Get-Item refuses the file
+            # ("Could not find item") while Test-Path keeps seeing it: measured under
+            # 5.1.26100 and 7.7.0 on Windows with the Hidden attribute set on purpose,
+            # and on the ubuntu runner where a dot-file is hidden by its name. The size
+            # is measured, never read: the file holds secrets.
+            $mcpEnvLen = (Get-Item -LiteralPath $mcpEnvPath -Force).Length
             if ($mcpEnvLen -gt 0) { $mcpEnvPresent = $true }
         }
         if (-not $mcpEnvPresent) {
@@ -275,7 +280,7 @@ Commence.
                 }
             }
         } else {
-            Write-Log "INFO" "MCP .env present at $mcpEnvPath ($( (Get-Item -LiteralPath $mcpEnvPath).Length ) bytes) — pre-flight OK."
+            Write-Log "INFO" "MCP .env present at $mcpEnvPath ($($mcpEnvLen) bytes) — pre-flight OK."
         }
     } catch {
         # The guard must NEVER block the spawn. Log and continue.
