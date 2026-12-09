@@ -7,6 +7,11 @@
     then invokes the freshly pulled ensure-build-fresh.ps1 in strict mode. Exit 10 means live RSM
     hosts predate the fresh on-disk build, so VS Code must restart before the executor continues.
 
+    Before anything builds, verifies that the live RSM config file (mcps/internal/servers/
+    roo-state-manager/.env) is present and non-empty (#5218). Absent or empty, every RSM host
+    started from then on has no configuration at all: the pre-flight exits 1 with [ENV-MISSING]
+    instead of letting the loss stay silent.
+
     After the build checks, scans recent local Claude Code traces for real OAuth expiry API
     errors (#3169, user arbitration 2026-08-20 option b). A hit emits a non-blocking warning:
     OAuth expiry silently kills the executor cadence, and the pre-flight is where that signal
@@ -59,6 +64,18 @@ function Get-FreshnessFailure {
     if ($refusals.Count -gt 0) { return 'install-refused' }
     if ($null -ne (Get-FreshnessHelperLine -HelperOutput $HelperOutput)) { return 'step-failed' }
     return 'unexplained'
+}
+
+# State of the live RSM config file (#5218). The wrapper (mcp-wrapper.cjs:50) and the server
+# read mcps/internal/servers/roo-state-manager/.env and nothing else. Same test as the spawn
+# guard and the restore helper (present, longer than zero bytes), spelled with -PathType Leaf
+# so a directory named .env does not pass. Measured, never read: the file holds secrets, so
+# only its state travels.
+function Get-LiveMcpEnvState {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'absent' }
+    if ((Get-Item -LiteralPath $Path).Length -eq 0) { return 'empty' }
+    return 'present'
 }
 
 # #3169: a real API auth error carries isApiErrorMessage":true on the same JSONL
@@ -188,6 +205,16 @@ try {
     $submoduleHead = (& git -C $submodulePath rev-parse HEAD).Trim()
     if ($gitlink -ne $submoduleHead) {
         throw "mcps/internal HEAD $submoduleHead does not match parent gitlink $gitlink."
+    }
+
+    # #5218: the live RSM config file, once the submodule is materialized and BEFORE anything
+    # builds. A build can succeed on a seat whose .env is gone (ai-01, 08/12) and say
+    # nothing about it; the hosts already running keep their config in memory, so the session
+    # looks alive. No auto-restore here: the local backup carries the values and identifiers
+    # it held when it was taken, so the lane restores on purpose and reports it.
+    $liveMcpEnvState = Get-LiveMcpEnvState -Path (Join-Path $RepoRoot 'mcps/internal/servers/roo-state-manager/.env')
+    if ($liveMcpEnvState -ne 'present') {
+        throw "[ENV-MISSING] The live RSM config file is ${liveMcpEnvState}: mcps/internal/servers/roo-state-manager/.env. Every RSM host started from now on has no configuration at all, while the hosts already running keep theirs in memory (on ai-01, 08/12, the loss went unseen for 2h45, #5218). No build was attempted. Remedy: run scripts/mcp/restore-mcp-env.ps1, which restores the local off-git backup (%USERPROFILE%\.roo-state-manager\.env), or re-propagate the secrets when no backup exists; then run scripts/claude/executor-preflight.ps1 again."
     }
 
     $helper = Join-Path $RepoRoot 'scripts/claude/ensure-build-fresh.ps1'
