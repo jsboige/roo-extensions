@@ -65,9 +65,9 @@ def run_guard(cwd, *args):
 class RepoFixture:
     """Temp repo with a bare origin carrying one signed commit on main."""
 
-    def __init__(self):
-        self.dir = tempfile.mkdtemp(prefix="lane-sig-")
-        self.work = Path(self.dir) / "work"
+    def __init__(self, root):
+        self.dir = root
+        self.work = Path(root) / "work"
         self.work.mkdir()
         git(self.work, "init", "-b", "main")
         git(self.work, "config", "user.name", "tester")
@@ -108,7 +108,11 @@ class RepoFixture:
 
 class LaneSignatureGuardTest(unittest.TestCase):
     def setUp(self):
-        self.fx = RepoFixture()
+        self.tmp = tempfile.TemporaryDirectory(prefix="lane-sig-")
+        # cleanup() lifts the read-only flag git puts on its objects, which a
+        # plain rmtree would fail on (ignore_errors=True: leave behind) on Windows.
+        self.addCleanup(self.tmp.cleanup)
+        self.fx = RepoFixture(self.tmp.name)
 
     def test_ok_all_signed(self):
         self.fx.commit("second", lane="myia-ai-01:CoursIA-2")

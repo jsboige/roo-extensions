@@ -22,7 +22,6 @@ Cases:
 """
 
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -59,7 +58,11 @@ def run_guard(cwd, *args):
 class GitlinkGuardTest(unittest.TestCase):
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="gitlink-guard-"))
+        self._tmp = tempfile.TemporaryDirectory(prefix="gitlink-guard-")
+        # cleanup() lifts the read-only flag git puts on its objects, which
+        # shutil.rmtree(ignore_errors=True) would leave behind on Windows.
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
         self.sub_origin = self.tmp / "sub-origin.git"
         self.parent_origin = self.tmp / "parent-origin.git"
         git(self.tmp, "init", "-q", "--bare", "-b", "main", str(self.sub_origin))
@@ -80,9 +83,6 @@ class GitlinkGuardTest(unittest.TestCase):
         git(self.parent, "commit", "-q", "-m", "add lib")
         git(self.parent, "push", "-q", "-u", "origin", "main")
         self.sub = self.parent / "lib"
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _bump_gitlink(self, push_submodule):
         (self.sub / "lib.txt").write_text("v2\n", encoding="utf-8")
