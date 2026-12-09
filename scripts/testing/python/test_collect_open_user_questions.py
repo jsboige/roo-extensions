@@ -947,11 +947,13 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         # #5224, les deux bords de la garde que les cinq lignes du journal
         # n'exercent pas : la marque compte aussi en tête NUE (pas d'âge
         # devant), et la casse est libre, comme `PAREN_CLOSED_EDGE_RE`. Le
-        # séparateur `,` est reçu comme le `;` des lignes réelles.
+        # séparateur `,` est reçu comme le `;` des lignes réelles. (Le sujet de
+        # Q50 disait « posée sans âge » : `posée` est une marque de demande, que
+        # la garde de la parenthèse lit désormais dans le sujet.)
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
-- **Q50** (répondue « OK Go ») — posée sans âge.
+- **Q50** (répondue « OK Go ») — écrite sans âge.
 - **Q51** (0 j ; Répondue « OK Go ») — casse libre.
 - **Q52** (6 j, répondue « OK » le 06/12) — séparateur virgule.
 """)
@@ -960,6 +962,41 @@ class WrittenFormatsAndClosures(unittest.TestCase):
             [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
             [("Q50", "closed", None), ("Q51", "closed", 0), ("Q52", "closed", 6)])
         self.assertEqual(lane["question_count_open"], 0)
+
+    def test_an_answered_closure_in_parenthesis_passes_the_same_demand_guard(self):
+        # #5224, revue po-2023 sur `6ad972fd` : la garde de demande de #5228 /
+        # #5247 ne s'appliquait qu'à la marque en tête du SUJET ; portée par la
+        # parenthèse, la même réponse partielle se lisait close. Q61-Q66 sont
+        # les lignes de sa table, Q67 la 7ᵉ ligne de #5247 (commentaire
+        # `7536458297`). La queue lue est celle de la parenthèse après le `»`,
+        # puis le sujet entier (il suit la parenthèse). Un sujet écrit comme une
+        # question (Q75) rouvre aussi, comme en tête — le sens peu coûteux.
+        # Une clôture par le bord (`(31 j, close)`, Q74) ne passe pas par cette
+        # garde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q61** (0 j ; répondue « OK Go ») — b) reste posé ?
+- **Q64** (0 j ; répondue « OK pour a) », b) en attente)
+- **Q66** (0 j ; répondue « OK pour a) ») — b) reste posé ?
+- **Q67** (0 j ; répondue « Ok pour a) » le 06/12) — b) reste posé ?
+- **Q68** (2 j ; répondue « OK pour b) sur po-2027, à étendre »)
+- **Q69** (1 j ; répondue « »)
+- **Q70** (1 j ; répondue « OK » si le user confirme)
+- **Q75** (6 j ; répondue « b ») — purger l'ancien jeton ?
+- **Q71** (6 j ; répondue « OK ») — merci
+- **Q72** (6 j ; répondue « OK pour a) » par jsboige)
+- **Q73** (0 j ; répondue « OK Go » le 06/12) — Reconnecter Claude Code sur po-2023.
+- **Q74** (31 j, close) — faut-il purger le jeton ?
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q61", "open"), ("Q64", "open"), ("Q66", "open"),
+                          ("Q67", "open"), ("Q68", "open"), ("Q69", "open"),
+                          ("Q70", "open"), ("Q75", "open"), ("Q71", "closed"),
+                          ("Q72", "closed"), ("Q73", "closed"),
+                          ("Q74", "closed")])
+        self.assertEqual(lane["question_count_open"], 8)
 
     def test_an_answered_closure_ignores_a_detached_or_partial_mark(self):
         # #5224 : « répondue » ne ferme que collée à sa citation. « approuvée »

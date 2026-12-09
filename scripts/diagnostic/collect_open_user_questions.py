@@ -406,9 +406,8 @@ CLOSED_HINT_RE = re.compile(
 # corpus 30 j est sans objet : une seule ligne y porte la marque en tête (celle
 # de #5228, déjà rouverte par la garde de queue). L'oracle des six formes est
 # le tableau synthétique de po-2027, rejoué dans le test de #5247.
-# La marque portée par la PARENthèse d'âge (`(répondue « b », 3 j)`) reste hors
-# périmètre : c'est `PAREN_ANSWERED_RE` de rx#5230 (7ᵉ ligne relevée par ai-01,
-# commentaire `7536458297` de #5247).
+# La marque portée par la PARENthèse d'âge passe par la même garde : voir
+# `PAREN_ANSWERED_RE` et _finish_question (#5224, 7ᵉ ligne de #5247).
 ANSWERED_HEAD_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK + ANSWERED_MARK, re.I)
@@ -470,9 +469,12 @@ PAREN_CLOSED_EDGE_RE = re.compile(
 # une. Mesuré le 08/12 sur le store + le journal (60 j, 6 016 questions) :
 # seules les cinq lignes de l'issue changent d'état, et la vue retenue ne
 # bouge pas.
+# Même citation que la marque de tête (`ANSWERED_MARK`, non vide, #5247), et
+# même garde de demande dans _finish_question : les deux chemins tranchent pareil
+# (revue po-2023 sur `6ad972fd`).
 PAREN_ANSWERED_RE = re.compile(
     r"^\s*(?:\d+(?:[.,]\d+)?\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*)?"
-    r"r[ée]pondue\b\s*«[^»]*»", re.I)
+    + ANSWERED_MARK, re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
 # « Close quand » de la question la déclarait close (mesuré : 14 questions
@@ -662,9 +664,10 @@ def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
     subject = FIELD_TAIL_RE.split(clean, 1)[0]
-    state = "closed" if (CLOSED_HINT_RE.search(subject)
-                         or PAREN_CLOSED_EDGE_RE.search(paren or "")
-                         or PAREN_ANSWERED_RE.search(paren or "")) else "open"
+    by_hint = CLOSED_HINT_RE.search(subject)
+    by_edge = PAREN_CLOSED_EDGE_RE.search(paren or "")
+    by_answer = PAREN_ANSWERED_RE.search(paren or "")
+    state = "closed" if (by_hint or by_edge or by_answer) else "open"
     # #5228 : une réponse citée en tête ne ferme plus la question si sa queue
     # (après le `»` fermant) porte une marque de demande. La queue est lue même
     # quand une parenthèse ferme, parce que la direction chère est la question
@@ -676,6 +679,17 @@ def _finish_question(qid, age, text, paren=None):
         citation = marked[marked.rfind("«"):]
         if (ANSWERED_CITATION_RESERVE_RE.search(citation)
                 or ANSWERED_TAIL_DEMAND_RE.search(subject[head.end():])):
+            state = "open"
+    elif by_answer and not (by_hint or by_edge):
+        # #5224 : clôture portée par la seule parenthèse — même garde. La queue
+        # est celle de la parenthèse après le `»`, puis tout le sujet, qui suit
+        # la parenthèse : `(0 j ; répondue « OK pour a) ») — b) reste posé ?`
+        # rouvre, `(6 j ; répondue « OK ») — merci` reste close.
+        marked = by_answer.group(0)
+        citation = marked[marked.rfind("«"):]
+        if (ANSWERED_CITATION_RESERVE_RE.search(citation)
+                or ANSWERED_TAIL_DEMAND_RE.search(paren[by_answer.end():])
+                or ANSWERED_TAIL_DEMAND_RE.search(subject)):
             state = "open"
     readable_age = age_in(subject)
     if readable_age is None:
