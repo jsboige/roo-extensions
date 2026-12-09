@@ -94,8 +94,10 @@ Describe 'RSM .env size readers and a hidden config file (#5254, rx#5263)' {
         $script:restoreBody = $body
 
         # --- backup-mcp-env.ps1: the "source is empty" guard, verbatim (rx#5263) ---
-        # Same root cause, third script: without -Force the refused Get-Item yields $null,
-        # `$null -eq 0` reads as an EMPTY file, and the backup aborts before copying anything.
+        # Same root cause, third script -- different failure shape: the script sets
+        # $ErrorActionPreference = 'Stop' before this guard, so a refused Get-Item is a
+        # terminating error the guard never catches: the script died AT the size read,
+        # before any branch and before any copy (not a wrong "source is empty" verdict).
         $script:backupText  = [System.IO.File]::ReadAllText($backupPath)
         $script:backupBlock = Get-BlockText $script:backupText '^\s*if \(\(Get-Item -LiteralPath \$envPath(?: -Force)?\)\.Length -eq 0\) \{$'
         $script:backupBlock = [regex]::Replace($script:backupBlock, '(?m)^([ \t]*)exit (\d+)[ \t]*$', '$1throw "EXIT:$2"')
@@ -165,11 +167,13 @@ Describe 'RSM .env size readers and a hidden config file (#5254, rx#5263)' {
         }
 
         # The real "source is empty" guard of backup-mcp-env.ps1, run at the script's own
-        # error regime (Continue: the script never sets Stop, so a refused Get-Item is a
-        # printed error, not an exception -- the failure is the 0 that follows).
+        # error regime (Stop: backup-mcp-env.ps1 sets $ErrorActionPreference = 'Stop' above
+        # this guard, so a refused Get-Item is a terminating error, not a printed one -- the
+        # pre-fix failure was the script dying at the read, never reaching a branch. If the
+        # script ever drops its Stop, this harness must follow it).
         function Invoke-BackupEmptyGuard([string]$Path) {
             $envPath = $Path
-            $ErrorActionPreference = 'Continue'
+            $ErrorActionPreference = 'Stop'
             try {
                 $null = & ([scriptblock]::Create($script:backupBlock)) 6>$null
                 return 0

@@ -54,8 +54,9 @@ if (-not (Test-Path -LiteralPath $envPath)) {
     exit 2
 }
 # -Force : sans lui, Get-Item REFUSE un .env cache (attribut sur Windows ; nom en point sur
-# Linux) et rend un objet vide -> la taille lue vaut 0, le script conclut « source vide » et
-# s'arrete AVANT de sauvegarder (rx#5263, meme cause racine que #5254).
+# Linux). Le script tourne sous $ErrorActionPreference = 'Stop' (plus haut) : la lecture
+# refusee est une erreur terminante non rattrapee, le script meurt A la lecture, AVANT toute
+# branche et AVANT la sauvegarde (rx#5263, meme cause racine que #5254).
 if ((Get-Item -LiteralPath $envPath -Force).Length -eq 0) {
     Write-Host "[backup-mcp-env] ABORT: source .env vide ($envPath). Refus de sauvegarder un fichier vide." -ForegroundColor Yellow
     exit 2
