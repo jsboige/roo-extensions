@@ -514,7 +514,7 @@ Locale-proof comme #2992 (classes CIM, jamais `Get-Counter`). La seule écriture
 
 Trois transports que le fichier et ses tests épinglent, chacun ayant produit une réponse fausse en silence pendant l'écriture :
 
-- `wsl.exe` prend la valeur de `-d` au littéral, guillemets compris : `-d "Ubuntu"` répond `WSL_E_DISTRO_NOT_FOUND` ; un nom simple n'est donc jamais quoté ;
+- `wsl.exe` prend la valeur de `-d` au littéral, guillemets compris : `-d "Ubuntu"` répond `WSL_E_DISTRO_NOT_FOUND` ; un nom n'est donc jamais quoté, et un nom contenant une espace ne peut pas voyager du tout : il est listé, non sondé, et signalé dans `Errors` ;
 - sous .NET Framework, `Process.StandardInput` écrit dans le tube, avant tout, le préambule de l'encodage d'entrée console (`sh: 1: <U+FEFF>echo: not found`) ; le script invité voyage donc en base64 sur la ligne de commande, jamais sur stdin ;
 - un `/proc/<pid>` disparu entre listage et ouverture est fatal pour gawk en opérande fichier (les lanceurs CI font naître et mourir des processus en continu) ; le shell pipe un flux `P <pid>` + `status` + `maps`, et l'awk ne lit que son entrée standard.
 
@@ -528,7 +528,7 @@ powershell -ExecutionPolicy Bypass -File scripts\diagnostic\measure-wsl-commit.p
 
 Code de sortie 0 dès que l'instrument a tourné ; les constats sont dans le document (`Derived.ExitCriterion*`). La mesure de référence de #5222 se prend **deux fois à 24 h d'intervalle** sur le siège concerné.
 
-Tests Pester : `scripts/testing/unit/measure-wsl-commit.Tests.ps1` (43 tests : 11 de contrat statique + 27 de fonctions pures sur les chiffres mesurés des deux sièges, toutes plateformes, + 5 en exécution réelle Windows — la couche live tourne dans la suite Windows de la CI).
+Tests Pester : `scripts/testing/unit/measure-wsl-commit.Tests.ps1` (48 tests : 11 de contrat statique + 32 de fonctions pures sur les chiffres mesurés des deux sièges, toutes plateformes, + 5 en exécution réelle Windows — la couche live tourne dans la suite Windows de la CI).
 
 ## Scan des dashboards par noms connus (#4434)
 

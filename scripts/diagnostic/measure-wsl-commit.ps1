@@ -14,7 +14,9 @@
 # wsl.exe transport: the guest script travels base64-encoded on the command
 # line (no stdin: under .NET Framework, Process.StandardInput writes the
 # console input encoding's preamble into the pipe first). wsl.exe takes the
-# -d value literally, quotes included, so a simple distro name is never quoted.
+# -d value literally, quotes included, so a distro name is never quoted, and a
+# name containing whitespace cannot travel at all: it is listed, not probed,
+# and reported in Errors (#5223 review, measured on WSL 3.0.5.0).
 #
 # Usage:
 #   powershell -ExecutionPolicy Bypass -File scripts\diagnostic\measure-wsl-commit.ps1 `
@@ -264,9 +266,8 @@ function Get-WslProbeArguments {
     param([string]$Distro, [string]$Script)
 
     $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Script.Replace("`r`n", "`n")))
-    $name = $Distro
-    if ($name -match '\s') { $name = '"' + $name + '"' }
-    return '-d ' + $name + ' -u root -e sh -c "echo ' + $b64 + ' | base64 -d | sh"'
+    if ($Distro -match '\s') { return $null }
+    return '-d ' + $Distro + ' -u root -e sh -c "echo ' + $b64 + ' | base64 -d | sh"'
 }
 
 function ConvertFrom-WslBytes {
@@ -472,7 +473,9 @@ if (-not $wslExe) {
         if ($running.Count -eq 0) { $doc.Wsl.State = 'no-running-distro' }
         $probe = Get-GuestProbeScript
         foreach ($d in $running) {
-            $res = Invoke-WslNative (Get-WslProbeArguments -Distro $d.Name -Script $probe)
+            $probeArgs = Get-WslProbeArguments -Distro $d.Name -Script $probe
+            if ($null -eq $probeArgs) { $doc.Errors += "guest probe $($d.Name): name contains whitespace, wsl.exe takes -d literally: not probed"; continue }
+            $res = Invoke-WslNative ($probeArgs)
             if ($res.TimedOut) { $doc.Errors += "guest probe $($d.Name): timeout"; continue }
             $detail = ("$($res.StdErr) $($res.StdOut)".Trim() -replace '\s+', ' ')
             if ($detail.Length -gt 300) { $detail = $detail.Substring(0, 300) }

@@ -99,6 +99,9 @@ Describe 'measure-wsl-commit.ps1 - static contract (all platforms)' {
         # hides every process of the other (measured on ai-01: 17 GiB of
         # private writable VMAs in Ubuntu, 194 GiB in docker-desktop).
         $codeText | Should -Match "Where-Object \{ \`$_.State -eq 'Running' \}"
+        $codeText | Should -Match 'foreach \(\$d in \$running\)'
+        # A spaced name is reported, never sent quoted (#5223 review).
+        $codeText | Should -Match 'wsl\.exe takes -d literally: not probed'
         $codeText | Should -Match 'wsl\.exe'
         # The only wsl.exe invocations are the read-only listings and the probe.
         $calls = [regex]::Matches($codeText, "Invoke-WslNative ('[^']+'|\()")
@@ -227,9 +230,10 @@ Describe 'measure-wsl-commit.ps1 - pure functions (all platforms)' {
             $decoded | Should -Be "echo a`necho 'b c'`n"
         }
 
-        It 'quotes a distro name that contains whitespace' {
-            $arg = Get-WslProbeArguments -Distro 'Ubuntu 22.04' -Script 'true'
-            $arg.StartsWith('-d "Ubuntu 22.04" -u root -e sh -c "echo ') | Should -BeTrue
+        It 'builds no argument line for a distro name that contains whitespace' {
+            # wsl.exe takes -d literally, quotes included: -d "Ubuntu" answers
+            # WSL_E_DISTRO_NOT_FOUND (measured by po-2023, WSL 3.0.5.0).
+            Get-WslProbeArguments -Distro 'Ubuntu 22.04' -Script 'true' | Should -BeNullOrEmpty
         }
 
         It 'emits no character a Windows command line would reinterpret besides the delimiters' {
