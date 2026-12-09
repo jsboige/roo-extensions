@@ -24,6 +24,8 @@ Surfaces (meme forme que gitleaks, #3685) :
 Usage :
     python scripts/git/check_lane_signature.py                  # origin/main..HEAD
     python scripts/git/check_lane_signature.py HEAD~3..HEAD     # plage explicite
+    python scripts/git/check_lane_signature.py --repo <chemin> [plage]
+                                                                 # autre checkout ou worktree
     python scripts/git/check_lane_signature.py --commit-msg .git/COMMIT_EDITMSG
                                                                  # hook commit-msg :
                                                                  # verifie le FICHIER
@@ -43,6 +45,9 @@ Exit codes (famille check_gitlinks_pushed) :
     1  = UNSIGNED — au moins un commit sans trailer Lane: valide : NE PAS pousser
     2  = instrument (git indisponible, plage inconnue, manifeste illible) —
          un garde muet ne valide rien, il arrete
+
+Les deux modes jugent par la meme autorite, git : le hook commit-msg refuse
+exactement ce que la CI refusera (#5241).
 """
 
 import argparse
@@ -54,15 +59,18 @@ from pathlib import Path
 
 LANE_RE = re.compile(r"^myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?$")
 TRAILER_RE = re.compile(r"^Lane:[ \t]*(myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?)[ \t]*$", re.IGNORECASE)
+# Diagnostic d'un refus : un `Lane:` ecrit quelque part dans le message, hors du
+# bloc que git lit.
+WRITTEN_LANE_RE = re.compile(r"^[ \t]*lane[ \t]*:", re.IGNORECASE)
 
 # Separateur improbable entre champs (%x00 = NUL) — un sujet de commit ne peut
 # pas en contenir, le parsing par ligne reste deterministe.
 LOG_FORMAT = "%H%x00%P%x00%s%x00%(trailers:key=Lane,valueonly,separator=%x01)"
 
 
-def run_git(args):
+def run_git(args, cwd=None, input=None):
     proc = subprocess.run(["git", *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", cwd=cwd, input=input)
     return proc.returncode, proc.stdout, proc.stderr
 
 
@@ -81,31 +89,43 @@ def load_manifest_machines():
         sys.exit(2)
 
 
-def lane_trailers_from_message(message):
-    """Lane-ids declares dans un message de commit (paragraph-trailer uniquement).
+def lane_trailers_from_message(message, cwd=None):
+    """Lane-ids que git lit dans un message de commit (mode hook commit-msg).
 
-    Un `Lane:` au milieu du corps n'est pas un trailer git — on ne lit que la
-    description complete et les trailers terminaux, comme git (%trailers).
-    Pour rester simple et robuste sur les deux modes (objet git ET fichier
-    message), on scanne les lignes du bloc final apres la derniere ligne vide.
+    Meme autorite que le mode plage, `%(trailers:key=Lane)` : on ne re-implemente
+    pas la regle de git, on la lui demande. git ne reconnait un bloc de trailers
+    que si le DERNIER paragraphe du message ne contient que des trailers — une
+    ligne non-trailer (`Refs #N` colle aux trailers, `---`) le fait disparaitre
+    en entier. Un scan du fichier ligne a ligne lisait `Lane:` quand meme : le
+    hook acceptait ce que la CI refuse (#5241).
+
+    `--no-divider` : `%(trailers)` de `git log` ne traite pas `---` comme une fin
+    de message ; sans ce drapeau, un `---` suivi d'une ligne vide puis des
+    trailers est lu par la CI et refuse par le hook.
     """
-    lines = message.splitlines()
-    # retire les lignes de commentaire du gabarit commit-msg (git les strip)
-    lines = [ln for ln in lines if not ln.startswith("#")]
-    # bloc de trailers = dernier paragraphe
-    while lines and not lines[-1].strip():
-        lines.pop()
-    last_para = []
-    for ln in reversed(lines):
-        if not ln.strip():
-            break
-        last_para.append(ln)
+    rc, out, err = run_git(["interpret-trailers", "--parse", "--no-divider"],
+                           cwd=cwd, input=message)
+    if rc != 0:
+        print(f"[ERROR] git interpret-trailers : {err.strip()}", file=sys.stderr)
+        sys.exit(2)
     lanes = []
-    for ln in last_para:
+    for ln in out.splitlines():
         m = TRAILER_RE.match(ln.strip())
         if m:
             lanes.append(m.group(1))
     return lanes
+
+
+def lane_written_outside_trailer_block(message):
+    """Un `Lane:` est ecrit dans le message, mais pas dans le bloc que git lit.
+
+    Sert le diagnostic du refus : le commit est bien sans signature, mais dire
+    seulement « pas de trailer » a quelqu'un qui vient d'en ecrire un ne lui dit
+    pas quoi corriger. Les lignes de commentaire, que git retire au commit, ne
+    comptent pas.
+    """
+    return any(WRITTEN_LANE_RE.match(ln) and not ln.startswith("#")
+               for ln in message.splitlines())
 
 
 def validate_lane(lane_id, machines):
@@ -118,7 +138,7 @@ def validate_lane(lane_id, machines):
     return True, ""
 
 
-def check_range(rev_range, machines, since=None):
+def check_range(rev_range, machines, since=None, cwd=None):
     """Verifie chaque commit non-merge de la plage. Rend (nb_ok, unsigned[]).
 
     `since` (ISO 8601) exempte les commits anTERIEURS a la regle : au rollout,
@@ -131,7 +151,7 @@ def check_range(rev_range, machines, since=None):
     if since:
         args.append(f"--since={since}")
     args.append(rev_range)
-    rc, out, err = run_git(args)
+    rc, out, err = run_git(args, cwd=cwd)
     if rc != 0:
         print(f"[ERROR] git log {rev_range} : {err.strip()}", file=sys.stderr)
         sys.exit(2)
@@ -147,7 +167,7 @@ def check_range(rev_range, machines, since=None):
         if len(parents.split()) > 1:
             continue  # merge commit : hors perimetre (artifact du merger)
         # %trailers:key=Lane est l'extraction AUTORITAIRE cote git (meme source
-        # que le mode commit-msg, qui parse le bloc final du fichier message).
+        # que le mode commit-msg, qui demande le bloc a `git interpret-trailers`).
         lanes = [t for t in declared.split("\x01") if t.strip()]
         reasons = [reason for ok, reason in (validate_lane(ln, machines) for ln in lanes) if not ok]
         if lanes and not reasons:
@@ -157,7 +177,7 @@ def check_range(rev_range, machines, since=None):
     return nb_ok, unsigned
 
 
-def check_message_file(path):
+def check_message_file(path, cwd=None):
     """Mode hook commit-msg : le fichier message passe par pre-commit ($1)."""
     try:
         message = Path(path).read_text(encoding="utf-8", errors="replace")
@@ -165,7 +185,7 @@ def check_message_file(path):
         print(f"[ERROR] lecture {path} : {e}", file=sys.stderr)
         sys.exit(2)
     machines = load_manifest_machines()
-    lanes = lane_trailers_from_message(message)
+    lanes = lane_trailers_from_message(message, cwd=cwd)
     for lane_id in lanes:
         ok, reason = validate_lane(lane_id, machines)
         if not ok:
@@ -175,6 +195,13 @@ def check_message_file(path):
         return 0
     print("[UNSIGNED] le message de commit ne porte pas de trailer `Lane: <machine[:workspace]>`",
           file=sys.stderr)
+    if lane_written_outside_trailer_block(message):
+        print("            un `Lane:` y est ecrit, mais pas la ou git lit un trailer (la CI non plus) :",
+              file=sys.stderr)
+        print("            le DERNIER paragraphe du message doit etre separe du corps par une ligne vide",
+              file=sys.stderr)
+        print("            et ne contenir que des trailers — une ligne telle que `Refs #N` le rend invisible.",
+              file=sys.stderr)
     print("            ex: Lane: myia-po-204:roo-extensions", file=sys.stderr)
     return 1
 
@@ -187,22 +214,30 @@ def main():
                     help="mode hook commit-msg : verifier le FICHIER message plutot qu'une plage")
     ap.add_argument("--since", metavar="ISO8601", default=None,
                     help="exempter les commits anTERIEURS a cette date (committer date, rollout)")
+    ap.add_argument("--repo", metavar="PATH", default=None,
+                    help="depot ou worktree a verifier (defaut : repertoire courant)")
     args = ap.parse_args()
 
+    cwd = args.repo
+    if cwd is not None and not Path(cwd).is_dir():
+        print(f"[ERROR] --repo : repertoire introuvable : {cwd}", file=sys.stderr)
+        sys.exit(2)
+
     if args.commit_msg:
-        sys.exit(check_message_file(args.commit_msg))
+        sys.exit(check_message_file(args.commit_msg, cwd=cwd))
 
     machines = load_manifest_machines()
     if args.range:
         rev_range = args.range
     else:
-        rc, _, err = run_git(["rev-parse", "--verify", "--quiet", "origin/main"])
+        rc, _, err = run_git(["rev-parse", "--verify", "--quiet", "origin/main"], cwd=cwd)
         if rc != 0:
-            print("[ERROR] origin/main introuvable et aucune plage fournie", file=sys.stderr)
+            detail = f" ({err.strip()})" if err.strip() else ""
+            print(f"[ERROR] origin/main introuvable et aucune plage fournie{detail}", file=sys.stderr)
             sys.exit(2)
         rev_range = "origin/main..HEAD"
 
-    nb_ok, unsigned = check_range(rev_range, machines, since=args.since)
+    nb_ok, unsigned = check_range(rev_range, machines, since=args.since, cwd=cwd)
     if unsigned:
         print(f"[UNSIGNED] {len(unsigned)} commit(s) sans trailer Lane: valide :", file=sys.stderr)
         for sha, subject, reasons in unsigned:

@@ -13,7 +13,7 @@ triggers:
   priority: normal
 metadata:
   author: "Roo Extensions Team"
-  version: "3.10.2"
+  version: "3.10.3"
   compatibility:
     surfaces: ["claude-code"]
     restrictions: "Requiert acces aux MCPs roo-state-manager"
@@ -21,10 +21,10 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.10.2 (Phase 1 étape 6 : lecture du canal agrégé `fleet-view/last-check.json`, case 19 #3833)
-**Precedent:** 3.10.1 (slim #2368 — l'en-tête ne recopie plus le journal des changements ; frontmatter réaligné sur la version du corps)
+**Version:** 3.10.3 (Phase 0 pré-vol : `[ENV-MISSING]` — exit 1 quand le `.env` vivant du RSM est absent ou vide, #5218)
+**Precedent:** 3.10.2 (Phase 1 étape 6 : lecture du canal agrégé `fleet-view/last-check.json`, case 19 #3833)
 **Cree:** 2026-03-28
-**MAJ:** 2026-12-05 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
+**MAJ:** 2026-12-09 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
 **Usage:** `/executor`
 **Methodologie:** SDDD triple grounding (voir `docs/harness/reference/sddd-conversational-grounding.md`)
 
@@ -55,8 +55,9 @@ Executer une session de travail autonome sur les machines executantes : toutes c
 3. **Pré-vol transactionnel obligatoire** (#2822/#3489, incident po-2025 08/09) :
    - Exécuter **une seule commande**, sans séparer le pull du build :
      `powershell.exe -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1`
-   - Le script enchaîne `fetch` → `pull origin main` → `submodule update --init mcps/internal` → vérification identité/gitlink → `ensure-build-fresh.ps1 -RequireFresh` dans un **nouveau processus** qui charge la version fraîchement tirée.
-   - Exit `0` = parent, submodule et build prêts. Exit `1` = fraîcheur non garantie : **STOP & REPAIR**, aucune autre phase. Exit `10` = des hôtes RSM vivants précèdent le build frais sur disque (rebuild courant ou dette persistante) : **STOP et restart VS Code immédiatement** ; le cycle ne reprend qu'après le restart, où le même pré-vol doit rendre `0`.
+   - Le script enchaîne `fetch` → `pull origin main` → `submodule update --init mcps/internal` → vérification identité/gitlink → contrôle du `.env` vivant du RSM → `ensure-build-fresh.ps1 -RequireFresh` dans un **nouveau processus** qui charge la version fraîchement tirée.
+   - Exit `0` = parent, submodule et build prêts. Exit `1` = pré-vol bloqué (ligne `[executor-preflight][BLOCKED]` : fraîcheur non garantie, ou `[ENV-MISSING]` ci-dessous) : **STOP & REPAIR**, aucune autre phase. Exit `10` = des hôtes RSM vivants précèdent le build frais sur disque (rebuild courant ou dette persistante) : **STOP et restart VS Code immédiatement** ; le cycle ne reprend qu'après le restart, où le même pré-vol doit rendre `0`.
+   - **`[ENV-MISSING]` sur exit `1`** (#5218) : le `.env` vivant du RSM (`mcps/internal/servers/roo-state-manager/.env`) est absent ou vide — tout hôte RSM démarré depuis n'a plus de configuration, les hôtes déjà lancés gardent la leur, la session a donc l'air saine. **STOP & REPAIR** : escalade `[DEGRADED]` (règle `degraded-escalation`), `scripts/mcp/restore-mcp-env.ps1` (sauvegarde locale hors-git) ou re-propagation des secrets, puis relancer le pré-vol ; `[REPAIRED]` avec `scope:` quand il rend `0`. Pas de restauration automatique : une sauvegarde réinstalle les valeurs et identifiants qu'elle contient.
    - **Interdit** : exécuter le pull et le helper comme deux étapes indépendantes. C'est ce qui a permis au cycle po-2025 de tirer #3525, poursuivre sans build, puis gaspiller le reboot suivant sur l'ancien binaire.
    - **Deploy-lag nudge (#2591)** : si le pré-vol rend `10`, fusionner au rapport `[INFO]` le gitlink activé ; build frais sur disque ≠ hôte MCP qui le sert en mémoire.
    - **Escalade après N=3 formes absorbantes (#3605, spec user 13/09)** : sur exit `10`, le pré-vol émet une de trois banderoles. `[RESTART-REQUIRED]` (répétitions 1-2) : poster **UN** `[ASK]` user (restart full-quit VS Code) et stopper le cycle. `[ESCALATE]` (3ᵉ répétition de la forme absorbante — hôtes vivants précèdent un build que CE run n'a **pas** rebuildé) : poster **UN seul** `[ASK]`, puis stop — ni kill, ni retry automatique. `[SHORT-CYCLE]` (escalade déjà émise) : rapport **1 ligne** — pas de collecte Phase 1, pas de nouveau `[ASK]`. Dès que le pré-vol rend `0` (signature disparue), les cycles reprennent normalement.
