@@ -13,6 +13,7 @@ scripts/testing/python` tourne en CI sur ubuntu (même famille que
 test_check_degraded_escalations.py).
 """
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -1067,6 +1068,593 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         for body in ("[done] reply", "[Reply] x", "[Ack] recu"):
             self.assertIsNone(
                 couq.question_kind({"body": body, "tags": ["ask-user"]}), body)
+
+    # ---- #5104 volet 3 — les 15 declarations rendues « non parsees » -------
+
+    def test_numbered_list_prefix_on_read_forms(self):
+        # Mesure (corpus 08/12) : 21 questions de 3 lanes rendues « non
+        # parsees » pour un simple numero de liste devant une forme deja lue
+        # (`### 1. Q-…` po-2023:Argumentum, `1. **QID (age)** — …`
+        # po-2024:CoursIA-2, `1. **QID (age)** — …` po-2026:vllm).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+### 1. Q-2026-12-07-2 — la derniere etape v2.0.0 (ouverte le 07/12, 1 j sans reponse)
+
+1. **Q-SWNAV (#27839)** — 6 poches orphelines, serie SemanticWeb
+2. **Q-DSA (3 j)** — hub DataScienceWithAgents mi-migre
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]],
+                         ["Q-2026-12-07-2", "Q-SWNAV", "Q-DSA"])
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [1, None, 3])
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], [])
+
+    def test_numbered_bold_name_and_tail_age_forms(self):
+        # Mesure : `1. **#23276** — …` (po-2028:CoursIA-2, 5 questions) et
+        # `2) #27076 — … (8 j)` (po-2023:CoursIA-2, 4 questions). Le nom en
+        # gras n'est ni un Qid ni un libelle de champ ; l'age clos la ligne.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+1. **#23276** — Rotation du mot de passe Google du carnet Colab
+2. **PATH machine `dotnet`** — GO donne, 1 fenetre UAC attendue
+3) Jumeau C# 03j — solveur LP pur-BCL, sans lib externe (2 j)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 3)
+        self.assertEqual(lane["questions"][0]["qid"], "#23276")
+        self.assertTrue(lane["questions"][0]["excerpt"].startswith("#23276 — Rotation"))
+        self.assertNotIn("  ", lane["questions"][0]["excerpt"])  # un seul espace
+        self.assertTrue(lane["questions"][1]["qid"].startswith("~PATH machine"))
+        self.assertEqual(lane["questions"][2]["age_days"], 2)
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_bold_title_with_a_declared_tail_age(self):
+        # Mesure (ai-01:Epita) : titre sans identifiant, age declare APRES le
+        # gras — `… ?** Sans reponse depuis 2 j`. Sans cette lecture, la
+        # declaration restait « non parsee ».
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**A7 — une GitHub App en lecture seule pour les machines EPITA ?** Sans reponse depuis 2 j (posee le 05/12).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["questions"][0]["age_days"], 2)
+        self.assertTrue(lane["questions"][0]["qid"].startswith("~A7"))
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_bold_title_with_a_declared_decimal_tail_age(self):
+        # Integration rx#5219 x volet 3 (essai de fusion po-2028 et fusion a
+        # blanc po-2024, 08/12) : `AGE_ANYWHERE_RE` accepte la forme decimale
+        # depuis rx#5219 (`2,3 j`, 11 occurrences mesurees sur le store). Le
+        # site lisait le groupe avec un `int()` nu — une seule ligne de cette
+        # forme faisait tomber le collecteur entier (ValueError, exit 1), sans
+        # marqueur de conflit : la ligne vivait dans une zone fusionnee seule.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**A7 — une GitHub App a creer ?** Sans reponse depuis 2,3 j (posee le 05/12).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [2])
+        self.assertEqual([q["state"] for q in lane["questions"]], ["open"])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_volet_3_forms_transmit_the_closure_of_their_age_parenthesis(self):
+        # #5214 (rx#5219, fusionnee la premiere) lit la cloture au bord de la
+        # parenthese d'age — `(31 j, close)` — mais seulement celle que la
+        # forme TRANSMET a `_finish_question`. Mesure po-2024 sur l'arbre
+        # fusionne (08/12) : les chemins du volet 3 ne la transmettaient pas —
+        # lu ouvert, ou pas lu du tout pour `(8 j, close)`.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+1. **Q-2026-12-07-1 (12 j, close)** — la premiere, citee close
+2. **#23276** — Rotation du mot de passe Google du carnet Colab (31 j, close)
+3) #27076 — texte McSherry a relire (8 j, close)
+4. **Nouvelle — Q92 : un hub mutualise ?** (0 j, close)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(sorted((q["qid"], q["age_days"], q["state"])
+                                for q in lane["questions"]),
+                         [("#23276", 31, "closed"), ("#27076", 8, "closed"),
+                          ("Q-2026-12-07-1", 12, "closed"),
+                          ("Q92", 0, "closed")])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_numbered_tail_age_still_requires_an_age_parenthesis(self):
+        # Garde : l'elargissement a la cloture (`(8 j, close)`) n'ouvre pas
+        # toute parenthese finale — un delai cite n'est pas un age de question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+1) Jumeau C# 03j — solveur LP pur-BCL, sans lib externe (2 j)
+2) Rotation du mot de passe — a faire dans la fenetre (8 j de delai)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [2])
+
+    def test_declaration_carried_question_reads_the_closure_of_its_age_parenthesis(self):
+        # Meme mesure, chemin « la declaration est la question » : le Qid unique
+        # hors gras, sa parenthese d'age porte la cloture.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — Q-po2028-19 **etendue** (12 j, close)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"], q["state"]) for q in lane["questions"]],
+                         [("Q-po2028-19", 12, "closed")])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_every_finish_question_call_transmits_the_parenthesis(self):
+        # Revue ai-01 du 08/12 (ordre de fusion) : rx#5219 lit la cloture au
+        # bord de la parenthese d'age ; un appel de `_finish_question` SANS
+        # `paren=` perd le correctif #5214 sur son chemin. Garde structurelle :
+        # chaque appel du module transmet la parenthese.
+        tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+        calls = [node for node in ast.walk(tree)
+                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == "_finish_question"]
+        self.assertTrue(calls)
+        missing = [node.lineno for node in calls
+                   if not any(keyword.arg == "paren" for keyword in node.keywords)]
+        self.assertEqual(missing, [])
+
+    def test_declaration_carries_a_single_unbolded_qid(self):
+        # Forme (i) — mesure : `[ASK-USER] po-2028:vllm — Q-po2028-19
+        # **etendue** (remplace l'entree du 04/12)`.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — Q-po2028-19 **etendue** (remplace l'entree du 04/12)
+
+- Ce qui est demande : (a) garder, (b) retirer.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q-po2028-19"])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_declaration_is_not_a_question_for_an_announced_block(self):
+        # Garde : une declaration qui annonce >= 2 questions ouvertes reste
+        # une declaration (bloc consolide), meme si elle nomme un Qid.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 3 questions ouvertes (Q1, Q2 et Q3), detail ci-dessous
+
+- **Q1** (2 j) — la premiere
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+
+    def test_declaration_carries_the_question_in_one_paragraph(self):
+        # Forme (ii) — mesure : l'entree tient en un paragraphe, les champs du
+        # mandat sont sur la ligne meme (po-2025:roo-extensions, web2).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — installation RSM bloquee (07/12). Demande : une fenetre UAC de 10 s. Sans reponse : le siege reste bloque. Recommandation : la fenetre maintenant.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertTrue(lane["questions"][0]["qid"].startswith("~"))
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_declaration_carries_the_question_when_fields_are_below(self):
+        # Forme (iii) — mesure : `**[ASK-USER] po-2024 — une fenetre UAC de
+        # ~10 s…**` puis les champs, AUCUNE question listee.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — une fenetre UAC de ~10 s pour remettre a niveau le poste
+
+**Ce qui se passe** : l'installation est refusee sans fenetre.
+**Ce qui est demande** : ouvrir la fenetre une fois.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_declaration_with_only_service_fields_stays_unparsed(self):
+        # Negatif : des champs de service ne font pas une question. Le signal
+        # « non parse » reste leve — une declaration qui n'annonce rien ne se
+        # lit pas comme une question inventee.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — relais du coordinateur, rien a faire de ton cote.
+
+**Pour information** : deux postes ont redemarre.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_prose_closure_reads_as_closed(self):
+        # Mesure (ai-01:Argumentum, 06/12) : « plus aucune question ouverte »
+        # sans jeton `[CLOS]` — lu « non parse » avant ce volet.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — plus aucune question ouverte au 06/12 (reponses du 05/12).
+
+Pour information : les deux PRs sont fusionnees.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "closed")
+        self.assertEqual(lane["closure"], "prose")
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], [])
+
+    def test_prose_closure_is_refused_by_a_listed_question(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — plus aucune question ouverte depuis le 06/12 ? Non, celle-ci reste :
+
+- **Q7** (2 j) — la question qui reste
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "open")
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q7"])
+
+    def test_prose_closure_is_refused_by_a_demand_field(self):
+        # Le cas mesure : « 1 poste attend un redemarrage, 0 question
+        # ouverte » — la demande existe, l'entree ne se ferme pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 poste attend un redemarrage, 0 question ouverte.
+
+**Ce qui est demande** : redemarrer le poste quand tu passes.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "open")
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["declaration_notes"],
+                         ["déclare 0 question ouverte mais porte une demande : "
+                          "1 question(s) lue(s)"])
+
+    def test_prose_closure_is_refused_by_an_affirmative_open(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 0 question ouverte nouvelle, mais les 3 anciennes restent ouvertes.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_prose_closure_reads_aucune_autre_question_ouverte(self):
+        # Mesure (po-2025:claudish, 08/12) : la declaration porte le libelle
+        # `**CLOSE : …**`, le corps dit « n'a aucune autre question ouverte »
+        # — la cloture restait « non parse ».
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - **CLOSE : le relais est repondu.**
+
+Cette question sort des questions ouvertes ; la ligne du resume de condensation est perimee.
+Le coordinateur a|ws n'a **aucune autre question ouverte**, donc pas d'autre entree.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "closed")
+        self.assertEqual(lane["closure"], "prose")
+        self.assertEqual(data["unparsed_lanes"], [])
+
+    def test_body_prose_closure_without_a_label_does_not_close(self):
+        # La meme phrase dans le corps d'une entree SANS libelle de cloture
+        # peut citer l'etat du voisin : elle ne ferme rien.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - etat des questions ouvertes.
+
+Le coordinateur a|ws n'a **aucune autre question ouverte** ; la question ci-dessous reste.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_prose_closure_does_not_absorb_aucune_nouvelle_question(self):
+        # « aucune NOUVELLE question ouverte » ne dit pas que les anciennes
+        # sont closes : le mot n'est pas absorbe, la cloture ne s'applique pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — aucune nouvelle question ouverte ce cycle.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_prose_closure_does_not_erase_the_question_it_just_read(self):
+        # Revue independante du 08/12 (F1) : la declaration porte la question
+        # ET la cloture — `questions = []` effacait la question lue.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - plus aucune question ouverte ; Q18 : la memoire GPU tient 14 Go depuis 2 j.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertEqual(lane["status"], "open")
+        self.assertEqual(lane["question_count_open"], 1)
+
+    def test_prose_closure_is_refused_by_an_announced_count(self):
+        # F1, second cas : l'entree annonce 30 questions ouvertes ailleurs —
+        # elle ne ferme pas son propre ensemble.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - plus aucune question ouverte ici ; les 30 autres ouvertes sont dans l entree precedente.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["announced_open"], 30)
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 30 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_prose_closure_is_refused_by_an_inline_demand(self):
+        # F2 : le champ de demande ecrit SUR la declaration, pas en tete de
+        # ligne — la cloture etait acceptee alors que la lane demande oui/non.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - plus aucune question ouverte ; ce qui est demande : (a) redemarrer, (b) attendre.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_body_closure_is_refused_by_a_demand_written_mid_line(self):
+        # Revue independante du 08/12, 2e passe : la cloture lue dans le corps
+        # (`**CLOSE : …**` + « aucune autre question ouverte ») acceptait une
+        # demande ecrite ailleurs dans le corps, hors tete de ligne — elle doit
+        # la refuser, comme le chemin de la declaration.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - **CLOSE : le relais est repondu.**
+
+Cette question sort des questions ouvertes.
+Le coordinateur a|ws n'a aucune autre question ouverte, donc pas d'autre entree.
+Et ce qui est demande : (a) garder le relais, (b) le retirer.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_body_closure_is_refused_by_a_question_mark_in_the_body(self):
+        # Revue ai-01 du 08/12 (CHANGES_REQUESTED) : libelle de cloture dans le
+        # corps + cloture en prose parlant d'un tiers + question posee en prose
+        # se lisait CLOSE — sur `main` la meme forme restait visible (« non
+        # parsee »). Une question encore ouverte qui disparait est le sens
+        # couteux de l'erreur. Quand la cloture vient du corps, un `?` sur une
+        # ligne du corps qui n'est pas la declaration la refuse. Le corps de la
+        # vraie cloture de po-2025:claudish (test ci-dessus) n'en porte aucun.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - **CLOSE : le relais est repondu.**
+
+Le coordinateur a|ws n'a aucune autre question ouverte, donc pas d'autre entree.
+De mon cote, faut-il renommer le relais en relais-2 ?
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], ["a|ws"])
+
+    def test_declaration_prose_closure_is_refused_by_a_question_mark_on_the_line(self):
+        # Revue web2 du 08/12 (COMMENTED sur rx#5225) : la garde `?` ne couvrait
+        # que la cloture lue dans le corps. Une cloture ecrite SUR la ligne de
+        # declaration suivie d'une question (« plus aucune question ouverte ;
+        # dois-je reposter ? ») se lisait CLOSE — mesure sur la tete 63ed2502 :
+        # closure=True, questions=[], unparsed=False. Sur `main`, la meme forme
+        # restait « non parse », donc VISIBLE : la fermer la faisait disparaitre.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - plus aucune question ouverte ; dois-je reposter ?
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], ["a|ws"])
+
+    def test_clos_sub_line_is_cited_closed_not_counted(self):
+        # Mesure (web2:roo-extensions, 08/12) : `[ASK-USER][CLOS] Q25 — …,
+        # close le 08/12` sur une sous-ligne. Lue par la regle du Qid unique,
+        # elle repassait OUVERTE (2 pour 1 annoncee).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte ce cycle.
+
+- **Q26** (2 j) — la question restante
+[ASK-USER][CLOS] Q25 — remise a niveau du siege, close le 08/12 (7/7 CI).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q26", "open"), ("Q25", "closed")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["question_count_closed"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_question_announced_then_listed_counts_once(self):
+        # Mesure (po-2023:vllm, 08/12) : `**1 question ouverte (Q18), aucune
+        # reponse user.**` sur la declaration, puis `- **Q18 (1 j)** — …`.
+        # Deux lectures pour une question — l'ecart que le compte annonce
+        # rendait visible.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **1 question ouverte (Q18), aucune reponse user.** Entree reposee apres condensation.
+
+- **Q18 (1 j, posee 07/12 09:37Z)** — GPU 0 : la memoire tenue bloque la reprise
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q18"])
+        self.assertEqual(lane["questions"][0]["age_days"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_announced_count_is_confronted_with_the_read(self):
+        # Le signal « non parse » ne se leve que quand AUCUNE question n'est
+        # reconnue (constat web2) : une declaration lue a moitie se voit par
+        # l'ecart de compte, elle ne se tait pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 3 questions ouvertes ce cycle.
+
+- **Q1** (2 j) — la seule listee
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 3 question(s) ouverte(s), 1 lue(s)"])
+        self.assertIn("a|ws", data["declaration_note_lanes"])
+        self.assertTrue(any("annonce 3 question(s)" in w for w in data["warnings"]))
+        md = couq.render_markdown(data)
+        self.assertIn("la lecture diffère de ce que la lane annonce", md)
+        self.assertIn("écart de lecture : annonce 3", md)
+
+    def test_an_over_read_is_signalled_not_hidden(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte au 06/12.
+
+- **Q1** (2 j) — la premiere
+- **Q2** (3 j) — la seconde
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 2)
+        self.assertEqual(lane["declaration_notes"],
+                         ["2 question(s) lue(s) pour 1 annoncée(s) — écart à examiner"])
+
+    def test_announced_count_reads_number_words(self):
+        # Mesure (po-2025:Maintenance, 04/12) : « **Deux questions ouvertes** ».
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **Deux questions ouvertes** au registre local.
+
+- **Q1** (2 j) — la premiere
+- **Q2** (3 j) — la seconde
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 2)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_announced_count_reads_through_emphasis_and_other_questions(self):
+        # Mesure (ai-01:CoursIA-2, 07/12) : « les **30 autres** ouvertes sont
+        # restituees en bloc ci-dessous » — 1 question lue, 30 annoncees.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question neuve ; les **30 autres** ouvertes sont restituees ci-dessous
+
+## Q-30662 — la question neuve
+
+| Groupe | Questions (issues) | Age |
+|---|---|---|
+| **A** | panel humain — #20222 | 0 j |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q-30662"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 30 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_announced_count_reads_decisions_and_points(self):
+        # Mesure (po-2023:Maintenance, 08/12) : « **3 decisions ouvertes** »
+        # puis des titres `### 1. … (2 j)` non lus. Sans le nom « decisions »,
+        # le garde ne voyait pas le compte : la declaration etait lue comme
+        # UNE question et le signal « non parse » se taisait.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **3 decisions ouvertes, aucune reponse, aucune close.**
+
+### 1. Paquet UAC pret (2 j) — une seule fenetre pour trois gestes
+1. **Ce qui se passe** : deux copies ne sont pas en service.
+2. **Demande** : go UAC.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 3 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_an_entry_that_does_not_repost_the_others_says_so(self):
+        # Mesure (po-2027:CoursIA, 08/12) : la derniere entree ne reposte que
+        # la nouvelle, « ne reposte donc pas les 22 autres ». L'organe ne les
+        # invente pas : il dit qu'elles manquent ici.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — une question nouvelle (Q65) ; cette entree ne reposte donc pas les 22 autres.
+
+**Q65 (0 j) — la nouvelle.** la serie 02-ML-Cours passe ou non au format canonique.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q65"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["l'entrée ne reposte pas 22 autre(s) question(s) : 1 lue(s) ici"])
+
+    def test_question_without_identifier_renders_without_id_column(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+3) Jumeau C# 03j — solveur LP pur-BCL, sans lib externe (2 j)
+""")
+        data = self.data(path)
+        self.assertTrue(data["lanes"][0]["questions"][0]["qid"].startswith("~"))
+        md = couq.render_markdown(data)
+        self.assertIn("- 2 j — Jumeau C# 03j", md)
+        self.assertNotIn("~Jumeau", md)
 
 
 class JournalView(unittest.TestCase):

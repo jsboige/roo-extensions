@@ -208,7 +208,7 @@ Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelé
 |---|---|
 | Emplacement | dashboard **`global`**, une entrée par lane taguée `ASK-USER` (mandat user 05/12) |
 | Mise à jour | reposte de l'entrée entière **sur changement** seulement (règles #5051 ci-dessus) ; une réponse user y est marquée close (date, par quoi) |
-| Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane |
+| Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane ; formes lues et signal des lectures partielles : [`scripts/diagnostic/README.md`](../../../scripts/diagnostic/README.md) |
 | Ancien fichier `user-question-registry.md` | gelé en **historique** dans la mémoire de la lane ; il pointe vers le global et ne porte plus d'état |
 
 La dernière entrée `ASK-USER` d'une lane **remplace** les précédentes : une correction courte postée sous ce tag devient l'entrée lue et masque toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se poste donc en reprenant l'entrée entière. Fermer la dernière question ouverte = poster une entrée qui la marque close et n'en liste plus d'ouverte ; ensuite, plus d'entrée tant qu'aucune question ne naît (une entrée postée ne se modifie pas sur place).
