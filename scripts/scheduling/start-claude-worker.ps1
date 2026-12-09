@@ -325,6 +325,69 @@ function Disable-GhWorkerGuard {
     }
 }
 
+function Test-GitBashVersion {
+    # Says whether a text printed by `bash --version` is Git's build of bash. Git for Windows
+    # names its triplet there: `GNU bash, version 5.2.37(1)-release (x86_64-pc-msys)` (measured
+    # 2026-12-09). A Linux build names `pc-linux-gnu` and Cygwin's `pc-cygwin`; those two are
+    # read from GNU's naming, not measured on this seat, which has no WSL launcher. `mingw` is
+    # read as Git's build too, so that a MinGW build is not taken for a stranger; none was at
+    # hand to measure that reading. An empty text is not Git's build either.
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    return ($Text -match '\bpc-(msys|mingw)')
+}
+
+function Test-GitBashBuild {
+    # Says whether a file is Git's build of bash: `--version` must run (exit 0) and say so
+    # (Test-GitBashVersion). Anything else is $false: a missing file, a program that cannot be
+    # started, one that does not answer in 30 s, or one whose text does not say Git's build.
+    param([Parameter(Mandatory = $true)][string]$File)
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { return $false }
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $File
+    $startInfo.Arguments = '--version'
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.CreateNoWindow = $true
+    try {
+        $proc = [System.Diagnostics.Process]::Start($startInfo)
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        if (-not $proc.WaitForExit(30000)) {
+            try { $proc.Kill() } catch { }
+            return $false
+        }
+        return (($proc.ExitCode -eq 0) -and (Test-GitBashVersion ($outTask.Result + $errTask.Result)))
+    }
+    catch {
+        return $false
+    }
+}
+
+function Find-GitBash {
+    # Git's bash, for the self-test: the first bash.exe on PATH outside the system directory
+    # that is Git's build, else bin\bash.exe or usr\bin\bash.exe next to the git.exe on PATH.
+    # The first bash.exe on PATH is not enough: on a PATH with two WSL launchers and no Git
+    # Bash, that one was WSL (measured by po-2026, 2026-12-09, in the tests of this guard),
+    # where the shims are not installed. $null when the seat has none.
+    $systemDir = "$env:SystemRoot\*"
+    foreach ($onPath in @(Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        if (($onPath.Source -notlike $systemDir) -and (Test-GitBashBuild $onPath.Source)) { return $onPath.Source }
+    }
+    $gitExe = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($gitExe) {
+        $gitDir = Split-Path -Parent $gitExe.Source
+        for ($up = 0; $up -lt 3 -and $gitDir; $up++) {
+            foreach ($relative in @('bin\bash.exe', 'usr\bin\bash.exe')) {
+                $candidate = Join-Path $gitDir $relative
+                if (Test-GitBashBuild $candidate) { return $candidate }
+            }
+            $gitDir = Split-Path -Parent $gitDir
+        }
+    }
+    return $null
+}
+
 function Test-GhWorkerGuardArmed {
     # #5206 fail-closed self-test, run by Enable-GhWorkerGuard once the guard is armed, with
     # the real environment of the Worker. From each shell at hand, `gh pr merge <probe>` must
@@ -352,25 +415,9 @@ function Test-GhWorkerGuardArmed {
     if ($env:ComSpec -and (Test-Path -LiteralPath $env:ComSpec -PathType Leaf)) {
         $shells.Add(@{ Name = 'cmd'; File = $env:ComSpec; Arguments = '/d /c "gh pr merge ' + $probeWord + '"' })
     }
-    # Git Bash: bash.exe on PATH, else next to the git.exe on PATH. Never the bash.exe of the
-    # system directory: that one launches WSL, where the guard is not installed.
-    $bash = $null
-    foreach ($onPath in @(Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
-        if ($onPath.Source -notlike "$env:SystemRoot\*") { $bash = $onPath.Source; break }
-    }
-    if (-not $bash) {
-        $gitExe = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($gitExe) {
-            $gitDir = Split-Path -Parent $gitExe.Source
-            for ($up = 0; $up -lt 3 -and -not $bash -and $gitDir; $up++) {
-                foreach ($relative in @('bin\bash.exe', 'usr\bin\bash.exe')) {
-                    $candidate = Join-Path $gitDir $relative
-                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $bash = $candidate; break }
-                }
-                $gitDir = Split-Path -Parent $gitDir
-            }
-        }
-    }
+    # Git's bash only (Find-GitBash): never the bash.exe of the system directory nor the WSL
+    # launcher, where the guard is not installed. None found: there is no Git Bash leg to test.
+    $bash = Find-GitBash
     if ($bash) {
         $shells.Add(@{ Name = "Git Bash ($bash)"; File = $bash; Arguments = '-c "gh pr merge ' + $probeWord + '"' })
     }

@@ -20,6 +20,9 @@
 #     `jsboige`, with the keyring token, then merged it under `myia-ai-01`. Under
 #     its own identity GitHub already refuses to approve one's own PR.
 #   - the REST and GraphQL forms of the same two gestures, through gh api.
+#     A JSON body is judged as GitHub reads it, escapes decoded: `\u0041PPROVE`
+#     is `APPROVE` (Convert-GuardJsonEscapes). A merge-queue mutation through
+#     GraphQL (enqueuePullRequest) is refused with the merge mutations.
 #   - gh alias set / import: an alias is a command gh rewrites out of sight of
 #     this guard. (Enable-GhWorkerGuard refuses to start over one that exists.)
 #   - an argument list this script would not read the way gh reads it: an empty
@@ -33,7 +36,10 @@
 # No other gh command can approve or merge a pull request: it is allowed.
 #
 # Not covered, by design: gh.exe called by absolute path, or any other client than
-# gh. This is a tripwire on the Worker's normal path, not a sandbox.
+# gh; and gh run from inside WSL, which has a PATH of its own, where the shims
+# are not (Enable-GhWorkerGuard in start-claude-worker.ps1 tests Git's bash only,
+# see Test-GitBashVersion there).
+# This is a tripwire on the Worker's normal path, not a sandbox.
 #
 # Environment (set by Enable-GhWorkerGuard in start-claude-worker.ps1):
 #   WORKER_GH_REAL        path of the real gh
@@ -198,11 +204,13 @@ function Test-ReviewApprove([string[]]$Options) {
     return $false
 }
 
-function Read-GuardFile([string]$Path) {
+# The text of a file no larger than 2 MB is added to $Into; $false when there is
+# nothing to read (no such file, or a larger one).
+function Read-GuardFile([string]$Path, $Into) {
     if ([string]::IsNullOrWhiteSpace($Path) -or -not [System.IO.File]::Exists($Path)) { return $false }
     $info = New-Object System.IO.FileInfo($Path)
     if ($info.Length -gt 2MB) { return $false }
-    $script:FileTexts += [System.IO.File]::ReadAllText($Path)
+    $Into.Add([System.IO.File]::ReadAllText($Path))
     return $true
 }
 
@@ -215,13 +223,44 @@ function Get-GuardTexts([string[]]$Values) {
         if ($v -match '=[@](.+)$') {
             $file = $Matches[1]
             if ($file -eq '-') { $script:Unreadable = $true; continue }
-            if (-not (Read-GuardFile $file)) { $script:Unreadable = $true }
+            if (-not (Read-GuardFile $file $out)) { $script:Unreadable = $true }
         }
     }
     # No leading comma: the list is written to the pipeline one string at a time.
     # `return ,$array` would come out of `@(Get-GuardTexts ...)` as an array INSIDE
     # the array, and `-join` would turn it into the literal "System.String[]".
     return $out.ToArray()
+}
+
+# GitHub reads a JSON body decoded: in a JSON string `\u0041PPROVE` is the
+# spelling of `APPROVE` (RFC 8259, section 7). A JSON string knows nine escapes
+# -- `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\uXXXX` -- and each is
+# decoded once here, as it is there. Measured on 2026-12-09, against this guard
+# and not against the server: `{"event":"\u0041PPROVE"}` on a reviews endpoint,
+# and `\u006dutation` before a merge mutation, were both allowed.
+# Any other character after a backslash is not JSON: the function answers $null,
+# and the caller treats the text as one it cannot read. Only a text carrying a
+# backslash comes here; the others are judged as they stand.
+function Convert-GuardJsonEscapes([string]$Text) {
+    # Not JSON: an odd run of backslashes whose last one opens none of the nine
+    # escapes (`C:\utils`, `\x41`, `\u00ZZ`, a text ending in a backslash). An
+    # even run is a backslash, and what follows it is read as it stands.
+    if ([regex]::IsMatch($Text, '(?:^|[^\\])(?:\\\\)*\\(?![\\"/bfnrt]|u[0-9A-Fa-f]{4})')) { return $null }
+    return [regex]::Replace($Text, '\\(?:u[0-9A-Fa-f]{4}|[\\"/bfnrt])', [System.Text.RegularExpressions.MatchEvaluator] {
+        param($m)
+        # No switch: measured on 2026-12-09 under Windows PowerShell 5.1, 25 000
+        # escaped newlines took 916 ms through one and 489 ms this way. Each
+        # escape costs about 20 microseconds there and 8 under PowerShell 7:
+        # 300 000 of them, a body of 4.2 MB, take 6.0 s and 2.5 s.
+        $escape = $m.Value[1]
+        if ($escape -eq 'u') { return [string][char][Convert]::ToInt32($m.Value.Substring(2, 4), 16) }
+        if ($escape -eq 'n') { return [string][char]10 }
+        if ($escape -eq 't') { return [string][char]9 }
+        if ($escape -eq 'r') { return [string][char]13 }
+        if ($escape -eq 'b') { return [string][char]8 }
+        if ($escape -eq 'f') { return [string][char]12 }
+        return [string]$escape
+    })
 }
 
 function Test-GuardEndpoint([string]$Endpoint, [string]$Pattern) {
@@ -366,51 +405,88 @@ try {
         if (-not ($isReviews -or $isMerge -or $isGraphql)) { exit 0 }
 
         $script:Unreadable = $false
-        $script:FileTexts = ''
+        $inputTexts = New-Object System.Collections.Generic.List[string]
         foreach ($inputValue in $inputValues) {
             if ($inputValue -eq '-') { $script:Unreadable = $true; continue }
-            if (-not (Read-GuardFile $inputValue)) { $script:Unreadable = $true }
+            if (-not (Read-GuardFile $inputValue $inputTexts)) { $script:Unreadable = $true }
         }
-        $texts = @(Get-GuardTexts $fieldValues.ToArray())
-        $allTexts = @($texts) + @($script:FileTexts)
+        $values = @(Get-GuardTexts $fieldValues.ToArray())
+
+        # What GitHub reads decides, and it reads two kinds of text differently:
+        #   -f / -F name=value, and name=@file   gh builds the JSON around the
+        #                                        value itself, so GitHub reads the
+        #                                        value as it stands. It is judged
+        #                                        as it stands, and decoded too
+        #                                        when it can be, which can only
+        #                                        add a refusal;
+        #   --input file                         the body itself, JSON. GitHub
+        #                                        decodes its escapes, so the text
+        #                                        is judged as it stands AND
+        #                                        decoded. A backslash that opens
+        #                                        no JSON escape makes it a body
+        #                                        this guard cannot read.
+        $judged = New-Object System.Collections.Generic.List[string]
+        foreach ($value in $values) {
+            $s = [string]$value
+            $judged.Add($s)
+            if (-not $s.Contains('\')) { continue }
+            $decoded = Convert-GuardJsonEscapes $s
+            if ($null -ne $decoded) { $judged.Add($decoded) }
+        }
+        foreach ($inputText in $inputTexts) {
+            $s = [string]$inputText
+            $judged.Add($s)
+            if (-not $s.Contains('\')) { continue }
+            $decoded = Convert-GuardJsonEscapes $s
+            if ($null -eq $decoded) { $script:Unreadable = $true } else { $judged.Add($decoded) }
+        }
 
         if ($isMerge -and $method -ne 'GET') {
             Stop-GhWorkerGuard "gh api on a merge endpoint ($method): the scheduled Worker does not merge pull requests. Leave the merge to the coordinator."
         }
         if ($isReviews -and ($method -eq 'POST' -or $method -eq 'PUT')) {
-            if (Test-ApproveEvent $allTexts) {
+            if (Test-ApproveEvent $judged.ToArray()) {
                 Stop-GhWorkerGuard "gh api would submit an APPROVE review: the scheduled Worker approves nothing through the REST API. Use gh pr review --approve under your own identity, or leave the approval to the coordinator."
             }
             if ($script:Unreadable) {
-                Stop-GhWorkerGuard "gh api on a pull request reviews endpoint with a body the guard cannot read (stdin, or a missing or oversized file): refused by default. Pass the review as -f event=..., or leave the approval to the coordinator."
+                Stop-GhWorkerGuard "gh api on a pull request reviews endpoint with a body the guard cannot read (stdin, a missing or oversized file, or a body that is not JSON): refused by default. Pass the review as -f event=..., or leave the approval to the coordinator."
             }
         }
         if ($isGraphql) {
-            # Measured on the live schema on 2026-12-09: the merge mutations are
-            # mergePullRequest, mergeBranch, enablePullRequestAutoMerge and
-            # enablePullRequestAgentMerge; a review carrying an approval goes
-            # through addPullRequestReview or submitPullRequestReview, with the
-            # event APPROVED. There is no approvePullRequest mutation. The
-            # patterns follow those SHAPES rather than the names, so a mutation
-            # added since is caught as well. Only a mutation is read: a query
-            # cannot merge, and it may read `mergeStateStatus` or `mergeCommit`.
-            #   - a called field whose name starts with `merge`, or holds
-            #     `AutoMerge` / `AgentMerge` (disabling is refused too: same family);
-            #   - a called pull request review field, with the APPROVE(D) event.
-            # Camel case is the discriminator: the read field `autoMergeRequest`
-            # carries a lower-case `a`, the mutations a capital one.
-            $isMutation = [bool](@($allTexts | Where-Object { $_ -cmatch '(^|[^A-Za-z0-9_])mutation([^A-Za-z0-9_]|$)' }).Count -ge 1)
+            # Measured on the live schema on 2026-12-09 (272 mutations): the
+            # mutations whose name holds `merge` or `queue` are mergePullRequest,
+            # mergeBranch, enablePullRequestAutoMerge, disablePullRequestAutoMerge,
+            # enablePullRequestAgentMerge, disablePullRequestAgentMerge,
+            # enqueuePullRequest, dequeuePullRequest, and abortQueuedMigrations.
+            # The last one aborts a repository migration: it is not a pull request
+            # path, and it is refused with the others, since its name carries
+            # `Queue` and the Worker has no call to run it. A review carrying an
+            # approval goes through addPullRequestReview or submitPullRequestReview,
+            # with the event APPROVED. There is no approvePullRequest mutation.
+            # The patterns read the SHAPE rather than the names -- a called field
+            # whose name holds `merge` or `queue` in any case; a called pull
+            # request review field, with the APPROVE(D) event -- so a mutation of
+            # either family added since is caught as well. A merge path named
+            # with neither word would not be: the list above is what is measured.
+            # Only a mutation is read: a query cannot merge, and it may read
+            # `mergeStateStatus` or `mergeCommit`.
+            # Between a called field's name and its parenthesis GraphQL ignores
+            # whitespace and `#` comments (the byte order mark too); both are
+            # accepted here. That is a reading of the grammar, not a measurement
+            # of GitHub's parser. Each pattern is written to read a text once:
+            # a long name before the word looked for must not cost a growing time.
+            $isMutation = [bool](@($judged | Where-Object { $_ -cmatch '(^|[^A-Za-z0-9_])mutation([^A-Za-z0-9_]|$)' }).Count -ge 1)
             if ($isMutation) {
-                $joined = $allTexts -join "`n"
-                if ($joined -cmatch '\b(merge[A-Z][A-Za-z0-9_]*|[A-Za-z0-9_]*(AutoMerge|AgentMerge)[A-Za-z0-9_]*)\s*\(') {
-                    Stop-GhWorkerGuard "gh api graphql carries a merge mutation: the scheduled Worker does not merge pull requests. Leave it to the coordinator."
+                $joined = @($judged) -join "`n"
+                if ($joined -cmatch '\b(?=[A-Za-z0-9_]*(?i:merge|queue))[A-Za-z0-9_]*(?:[\s\uFEFF]|\#[^\r\n]*(?:\r\n|\r|\n|$))*\(') {
+                    Stop-GhWorkerGuard "gh api graphql carries a merge or a merge-queue mutation: the scheduled Worker does not merge pull requests, nor line one up for it. Leave it to the coordinator."
                 }
-                if ($joined -cmatch '\b[A-Za-z0-9_]*PullRequestReview[A-Za-z0-9_]*\s*\(' -and $joined -cmatch '(^|[^A-Za-z0-9_])APPROVE(D?)([^A-Za-z0-9_]|$)') {
+                if ($joined -cmatch '\b(?=[A-Za-z0-9_]*PullRequestReview)[A-Za-z0-9_]*(?:[\s\uFEFF]|\#[^\r\n]*(?:\r\n|\r|\n|$))*\(' -and $joined -cmatch '(^|[^A-Za-z0-9_])APPROVE(D?)([^A-Za-z0-9_]|$)') {
                     Stop-GhWorkerGuard "gh api graphql carries a pull request review with the APPROVED event: the scheduled Worker approves nothing through the GraphQL API. Leave the approval to the coordinator."
                 }
             }
             if ($script:Unreadable) {
-                Stop-GhWorkerGuard "gh api graphql with a body the guard cannot read (stdin, or a missing or oversized file): refused by default. Pass the query as -f query=..., or leave it to the coordinator."
+                Stop-GhWorkerGuard "gh api graphql with a body the guard cannot read (stdin, a missing or oversized file, or a body that is not JSON): refused by default. Pass the query as -f query=..., or leave it to the coordinator."
             }
         }
         exit 0
