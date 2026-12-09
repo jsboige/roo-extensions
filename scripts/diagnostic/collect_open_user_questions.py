@@ -373,7 +373,9 @@ COPULA_BEFORE_MARK = r"(?:(?:a été|est|reste)\s+)?"
 # Sonde du 08/12 (store + journal 30 j, 4 723 lignes question) : une seule
 # ligne bascule — celle de l'issue — et aucune vue retenue ne change (6
 # lignes portent la marque quelque part, les 5 autres dans une parenthèse).
-ANSWERED_MARK = r"\br[ée]pondue\b\s*«[^»]*»"
+# #5247 : la citation doit être NON VIDE — `Q42 répondue « »` ne répond rien,
+# elle laisse la question ouverte (constat po-2024, 09/12).
+ANSWERED_MARK = r"\br[ée]pondue\b\s*«\s*[^»\s][^»]*»"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK +
@@ -388,15 +390,55 @@ CLOSED_HINT_RE = re.compile(
 # La garde est LIMITÉE aux marques de demande listées par ai-01 (un `?`, une
 # réserve — `reste`, `en attente`, `ouvert(e)`, `posé(e)` — ou `à trancher`) :
 # rouvrir sur TOUT texte APRÈS la citation rouvrirait `— merci`, variante trop
-# large écartée sur rx#5230. Elle ne lit que la queue du sujet (la citation
-# elle-même reste hors de portée : `répondue « OK pour b) sur po-2027, à
-# étendre »` reste close).
+# large écartée sur rx#5230.
+# #5247 (constat po-2024, 09/12) étend la garde aux quatre classes qui restaient
+# closes sur les 12 lignes du reliquat de po-2027 (revue `6251360021`) :
+# réponse partielle (`rien sur b)`), conditionnelle (`si le user confirme`,
+# `sous réserve`), annulée (`la décision est annulée`) et contradictoire (le mot
+# `contradictoire` — une seconde citation seule n'en est pas la preuve). Les
+# tours concessifs `sauf si` / `même si` ne conditionnent pas la réponse et
+# restent clos. La citation elle-même n'est plus entièrement hors de portée :
+# une réserve qui y est écrite (`« OK pour b) sur po-2027, à étendre »`) rouvre,
+# par la liste étroite des infinitifs de réserve — une citation pleine
+# (`« OK, fait le 06/12 »`, `« oui, merci »`) reste close.
+# La variante structurelle (« toute clause après la citation rouvre ») a été
+# écartée sur rx#5230 par ai-01 (elle rouvre `— merci`) ; sa mesure sur le
+# corpus 30 j est sans objet : une seule ligne y porte la marque en tête (celle
+# de #5228, déjà rouverte par la garde de queue). L'oracle des six formes est
+# le tableau synthétique de po-2027, rejoué dans le test de #5247.
+# La marque portée par la PARENthèse d'âge (`(répondue « b », 3 j)`) reste hors
+# périmètre : c'est `PAREN_ANSWERED_RE` de rx#5230 (7ᵉ ligne relevée par ai-01,
+# commentaire `7536458297` de #5247).
 ANSWERED_HEAD_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK + ANSWERED_MARK, re.I)
 ANSWERED_TAIL_DEMAND_RE = re.compile(
     r"\?|\brest(?:e|es|ent|ait)\b|\bouvert(?:e|es)?\b|\bpos[ée]e?s?\b|"
-    r"en\s+attente|[àa]\s+trancher", re.I)
+    r"en\s+attente|[àa]\s+trancher"
+    # #5247 — réponse partielle : `à a), rien sur b)`. `sans réponse` est déjà
+    # hors du sujet : FIELD_TAIL_RE y coupe avant.
+    r"|\brien\s+(?:sur|pour)\b"
+    r"|\b(?:pas\s+de|aucune)\s+r[ée]ponse\s+(?:sur|pour|[àa])\b"
+    # #5247 — conditionnelle : `si le user confirme`, `sous réserve`. Deux
+    # tours concessifs ne conditionnent pas la réponse : `sauf si`, `même si`.
+    r"|(?<!sauf\s)(?<!même\s)\bsi\b|\bsous\s+r[ée]serve\b|[àa]\s+condition\b"
+    r"|\bconditionnel(?:le)?(?:ment)?\b|[àa]\s+confirmer\b"
+    # #5247 — annulée : `la décision est annulée`. Le retrait ne compte
+    # qu'ancré à ce qui a été décidé — il est par ailleurs une marque de
+    # clôture (CLOSED_MARK) : `demande retirée` ne rouvre pas.
+    r"|\b(?:annul(?:[ée]e?s?|ations?)|r[ée]voqu[ée]e?s?)\b"
+    r"|\b(?:d[ée]cision|r[ée]ponse|arbitrage|accord|consigne|go)\b[^,;—]{0,30}"
+    r"\bretir[ée]e?s?\b"
+    # #5247 — contradictoire : le mot même, qui seul distingue deux réponses
+    # contraires d'une réponse double et cohérente (`« OK pour a) » et « b) »`).
+    r"|\bcontradictoir(?:es|e)?\b", re.I)
+# #5247 — réserve écrite DANS la citation : une clause séparée par `,`/`;`/`—`
+# qui ouvre sur un infinitif de réserve, ou nomme un reste. Liste étroite :
+# `« oui, merci »` et `« OK, fait le 06/12 »` restent closes.
+ANSWERED_CITATION_RESERVE_RE = re.compile(
+    r"[;,—]\s*(?:[àa]\s+(?:[ée]tendre|confirmer|v[ée]rifier|compl[ée]ter|"
+    r"suivre|pr[ée]ciser|valider|trancher|revoir|r[ée]viser|rediscuter)\b"
+    r"|sous\s+r[ée]serve\b|\brestants?\b|en\s+attente\b)", re.I)
 # #5214 : une parenthèse porte parfois la clôture, `(31 j, close)` ou
 # `(close 14:10Z)`. QID_HEAD_RE la retire avant _finish_question : sa marque se
 # lit séparément, uniquement en tête ou en queue après l'âge. Une recherche
@@ -626,10 +668,15 @@ def _finish_question(qid, age, text, paren=None):
     # #5228 : une réponse citée en tête ne ferme plus la question si sa queue
     # (après le `»` fermant) porte une marque de demande. La queue est lue même
     # quand une parenthèse ferme, parce que la direction chère est la question
-    # encore ouverte qui disparaît de la vue (ai-01).
+    # encore ouverte qui disparaît de la vue (ai-01). #5247 : la réserve peut
+    # vivre DANS la citation (`« OK pour b) sur po-2027, à étendre »`).
     head = ANSWERED_HEAD_RE.match(subject) if state == "closed" else None
-    if head and ANSWERED_TAIL_DEMAND_RE.search(subject[head.end():]):
-        state = "open"
+    if head:
+        marked = head.group(0)
+        citation = marked[marked.rfind("«"):]
+        if (ANSWERED_CITATION_RESERVE_RE.search(citation)
+                or ANSWERED_TAIL_DEMAND_RE.search(subject[head.end():])):
+            state = "open"
     readable_age = age_in(subject)
     if readable_age is None:
         readable_age = age_in(clean)  # `— sans réponse depuis 4 j` vit dans le champ
