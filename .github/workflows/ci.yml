@@ -50,6 +50,9 @@ on:
       # (locale-proof CIM logger); the guarded script itself must re-trigger
       # it on main pushes (same rule as the entries above).
       - 'scripts/diagnostic/log-commit-charge.ps1'
+      # #5222: same rule for measure-wsl-commit.ps1 (read-only WSL commit
+      # snapshot); its suite pins the wsl.exe transports and both exit criteria.
+      - 'scripts/diagnostic/measure-wsl-commit.ps1'
       # #4327: classify-machine-usability.Tests.ps1 drives the classifier as a
       # powershell.exe 5.1 child and guards its replay verdicts; the guarded
       # script must re-trigger the unit-pester job on a main push (same rule as
@@ -1046,6 +1049,13 @@ jobs:
       - name: Run log-commit-charge suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/log-commit-charge.Tests.ps1 -CI
+      # #5222: measure-wsl-commit.Tests.ps1's last five Its drive the REAL
+      # instrument as a powershell.exe 5.1 child (host half on every Windows
+      # host, guest probe wherever a distro runs); unit-pester's ubuntu runner
+      # skips them. Same pattern as the #4503/#4754 unit steps above.
+      - name: Run measure-wsl-commit suite (#5222)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/measure-wsl-commit.Tests.ps1 -CI
       - name: Run path-guards suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/path-guards.Tests.ps1 -CI
