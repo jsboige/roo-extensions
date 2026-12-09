@@ -57,18 +57,17 @@
 #     normalisés (issue-creation.md 935 -> 809 : la section « Rappel de gating » est RETIRÉE —
 #     décision user du 06/12, « ouvrir une issue ne devrait pas alourdir le pool chargé des
 #     questions users » ; le rattachement au Project #67 est inchangé). 20 fichiers inchangés.
-#   2026-12-09, #5039 passe 2 : plafonds ABAISSÉS 19962 -> 14450 (global) et 16745 -> 11500
-#     (6 règles). Deuxième passe de la même campagne : sections réduites à leur règle impérative,
-#     récits et rationales déportés dans docs/harness/global-rules-detail.md (section « éléments
-#     retirés »), formulations épinglées par user-arbitration-registry.Tests.ps1 intactes.
-#     La première tête de la passe mesurait 13229 / 11097 o ; la revue indépendante de myia-web2
-#     (rx#5248) et le job unit-pester ont montré que neuf clauses impératives avaient quitté le
-#     porteur, dont les deux épinglées par harness-amplification-control.Tests.ps1 (pas de
-#     polling ; session_id + parent/sous-agent). Clauses restaurées dans le même commit : porteur
-#     14244 car / 14378 o, règles 11096 car / 11427 o, couche 25340 car / 25805 o. La cible de
-#     24 000 caractères de #5039 n'est donc PAS tenue (25 340) : elle n'était atteignable qu'en
-#     supprimant ces clauses. Le plafond suit la mesure — contenu mandaté par le contrat CI et la
-#     revue, pas du gras incidentel (précédent #4821).
+#   2026-12-09, #5039 passe 2 : plafonds ABAISSÉS 19962 -> 17700 (global) et 16745 -> 11670
+#     (6 règles). Deuxième passe de la même campagne : récits, attributions et justifications
+#     déportés dans docs/harness/global-rules-detail.md (section « éléments retirés ») ;
+#     formulations épinglées par user-arbitration-registry.Tests.ps1 et
+#     harness-amplification-control.Tests.ps1 intactes. Le plancher s'est mesuré en trois
+#     têtes : 13229 / 11097 o (neuf clauses impératives manquaient — revue myia-web2) ;
+#     14244 / 14378 o (clauses restaurées) ; 17632 / 11594 o après la revue du porteur de
+#     #5039 (rx#5248) — impératifs et définitions restaurés, orthographe accentuée de main
+#     rétablie. Règle de la passe : on retire le récit, les attributions et les justifications,
+#     jamais un impératif. Le plafond suit la mesure (précédent #4821 : contenu mandaté par le
+#     contrat CI et la revue, pas du gras incidentel).
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -93,19 +92,19 @@ BeforeAll {
 
 Describe "Rules footprint budget (#2368)" {
 
-    It "user-global-claude.md <= 14450 octets normalises #5039 passe 2 (abaisse de 19962)" {
+    It "user-global-claude.md <= 17700 octets normalises #5039 passe 2 (abaisse de 19962)" {
         $bytes = Get-NormalizedByteCount -Path (Join-Path $projectRoot ".claude/configs/user-global-claude.md")
-        $bytes | Should -BeLessOrEqual 14450
+        $bytes | Should -BeLessOrEqual 17700
     }
 
-    It "configs/rules 6 regles globales <= 11500 octets normalises #5039 passe 2, abaisse de 16745" {
+    It "configs/rules 6 regles globales <= 11670 octets normalises #5039 passe 2, abaisse de 16745" {
         # Les règles globales deployees dans ~/.claude/rules/ se chargent dans TOUS les
         # workspaces du siege : meme surface payee que le harnais global, meme garde.
         $rulesDir = Join-Path $projectRoot ".claude/configs/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $rules.Count | Should -Be 6
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 11500
+        $total | Should -BeLessOrEqual 11670
     }
 
     It "rules dir <= 39581 octets normalises (#5039 couche dépôt ; #1835 gating retiré)" {

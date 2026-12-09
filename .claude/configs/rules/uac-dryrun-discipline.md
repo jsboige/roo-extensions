@@ -6,7 +6,7 @@
 ## Règle 1 — UAC : UN seul par lane, jamais une séquence
 
 - **Prêt au clic** : exécution **immédiate** à l'accord (aucun `Read` ni recherche à ce moment), **rester présent** ; la fenêtre a déjà été dry-runnée.
-- Batcher en **une seule passe**, annoncer **à l'avance** la liste exhaustive sur le dashboard, documenter ce que l'user fait pendant la fenêtre, tester en non-élevé d'abord quand c'est possible.
+- Batcher les élévations en **une seule passe** (`-ArgumentList` ou wrapper), annoncer **à l'avance** la liste exhaustive sur le dashboard, documenter ce que l'user fait pendant la fenêtre, tester en non-élevé d'abord quand c'est possible.
 
 ## Règle 2 — Dry-run EXIGÉ avant tout geste UAC-touching
 
