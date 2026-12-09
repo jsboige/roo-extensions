@@ -670,3 +670,335 @@ foreach ($name in @('WORKER_4900_RSM_FIXTURE', 'SEARXNG_URL', 'HUB_BASE_URL', 'W
         $r.Log | Should -Not -Match 'AsHashtable|Injection env.*échouée'
     }
 }
+
+# #5206 — the gh guard: the scheduled Worker approves nothing under another identity, and
+# never merges. Incident ms#2119 (08/12): the Worker of ai-01 approved its own PR under
+# jsboige, then merged it under myia-ai-01. Same discipline as #4900 above: the SHIPPED
+# functions are extracted from the worker (never re-typed) and run in a PS 5.1 child against
+# a stub gh; the end-to-end cases call the SHIPPED shims with the SHIPPED decision script, so
+# a test that "passes" on its own reimplementation cannot happen.
+Describe 'start-claude-worker.ps1 — #5206 gh guard' {
+    BeforeAll {
+        $script:guardDir5206 = Join-Path $PSScriptRoot 'gh-worker-guard'
+        $script:ps515206 = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $script:canRun5206 = [bool]($env:WINDIR -and (Test-Path -LiteralPath $script:ps515206))
+        # Git Bash, when this machine has one: the shim that Git's BASH_ENV puts back first.
+        $script:bash5206 = ''
+        foreach ($onPath in @(Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
+            if ($onPath.Source -notlike "$env:SystemRoot\*") { $script:bash5206 = $onPath.Source; break }
+        }
+
+        $m = [regex]::Match($script:src, '(?s)(function Enable-GhWorkerGuard \{.*?\r?\n\})')
+        if (-not $m.Success) { throw 'Enable-GhWorkerGuard not found in start-claude-worker.ps1' }
+        $script:enable5206 = $m.Groups[1].Value
+        $m = [regex]::Match($script:src, '(?s)(function Disable-GhWorkerGuard \{.*?\r?\n\})')
+        if (-not $m.Success) { throw 'Disable-GhWorkerGuard not found in start-claude-worker.ps1' }
+        $script:disable5206 = $m.Groups[1].Value
+        $script:writeLog5206 = [regex]::Match($script:src, '(?s)(function Write-Log \{.*?\r?\n\})').Groups[1].Value
+        if (-not $script:writeLog5206) { throw 'Write-Log not found' }
+        # Enable calls this one: without it in scope the harness dies on arming.
+        $script:selftest5206 = [regex]::Match($script:src, '(?s)(function Test-GhWorkerGuardArmed \{.*?\r?\n\})').Groups[1].Value
+        if (-not $script:selftest5206) { throw 'Test-GhWorkerGuardArmed not found in start-claude-worker.ps1' }
+
+        # Runs a body in a PS 5.1 child with the shipped Enable/Disable/self-test in scope.
+        # The stubs are .cmd files, so nothing here depends on a real gh being installed.
+        function script:Invoke-Guard5206([string]$Body) {
+            $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            foreach ($d in @($root, (Join-Path $root 'empty-guard'))) {
+                New-Item -ItemType Directory -Path $d -Force | Out-Null
+            }
+            $stub = Join-Path $root 'stub-gh.cmd'
+            [IO.File]::WriteAllText($stub, "@echo off`r`nif /i `"%~1`"==`"alias`" exit /b 0`r`necho STUB: %*`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+            $aliasStub = Join-Path $root 'alias-gh.cmd'
+            [IO.File]::WriteAllText($aliasStub, "@echo off`r`necho mm: pr merge 5`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+            # The approve path asks gh who it would run as: these two answer that call.
+            $loginStub = Join-Path $root 'login-gh.cmd'
+            [IO.File]::WriteAllText($loginStub, "@echo off`r`nif /i `"%~1`"==`"alias`" exit /b 0`r`nif /i `"%~1`"==`"api`" goto login`r`necho STUB: %*`r`nexit /b 0`r`n:login`r`necho myia-web1`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+            $foreignStub = Join-Path $root 'foreign-gh.cmd'
+            [IO.File]::WriteAllText($foreignStub, "@echo off`r`nif /i `"%~1`"==`"alias`" exit /b 0`r`nif /i `"%~1`"==`"api`" goto login`r`necho STUB: %*`r`nexit /b 0`r`n:login`r`necho jsboige`r`nexit /b 0`r`n", [Text.Encoding]::ASCII)
+
+            $harness = @'
+$ErrorActionPreference = 'Continue'
+$script:GhWorkerIdentity = 'myia-web1'
+$ScriptDir = '{LAUNCHER_DIR}'
+$LogFile = '{LOG}'
+[Environment]::SetEnvironmentVariable('WORKER_GH_REAL', $null, 'Process')
+[Environment]::SetEnvironmentVariable('WORKER_GH_IDENTITY', $null, 'Process')
+[Environment]::SetEnvironmentVariable('BASH_ENV', $null, 'Process')
+{WRITELOG}
+{ENABLE}
+{DISABLE}
+{SELFTEST}
+{BODY}
+'@
+            # {BODY} first: the body itself carries {STUB}, {GUARD_DIR}, {GHPS}. Replacing
+            # those tokens before inserting it would leave them literal in the harness.
+            $harness = $harness.Replace('{WRITELOG}', $script:writeLog5206).
+                Replace('{ENABLE}', $script:enable5206).
+                Replace('{DISABLE}', $script:disable5206).
+                Replace('{SELFTEST}', $script:selftest5206).
+                Replace('{BODY}', $Body).
+                Replace('{LAUNCHER_DIR}', $PSScriptRoot).
+                Replace('{LOG}', (Join-Path $root 'worker.log')).
+                Replace('{ROOT}', $root).
+                Replace('{GUARD_DIR}', $script:guardDir5206).
+                Replace('{GHPS}', (Join-Path $script:guardDir5206 'gh.ps1')).
+                Replace('{EMPTY_DIR}', (Join-Path $root 'empty-guard')).
+                Replace('{STUB}', $stub).
+                Replace('{ALIAS_STUB}', $aliasStub).
+                Replace('{LOGIN_STUB}', $loginStub).
+                Replace('{FOREIGN_STUB}', $foreignStub).
+                Replace('{BASH}', $script:bash5206)
+            $hp = Join-Path $root 'harness.ps1'
+            # BOM: powershell.exe 5.1 otherwise decodes the shipped non-ASCII comments as ANSI.
+            [IO.File]::WriteAllText($hp, $harness, (New-Object System.Text.UTF8Encoding $true))
+            $out = & $script:ps515206 -NoProfile -ExecutionPolicy Bypass -File $hp 2>&1
+            return ($out -join "`n")
+        }
+    }
+
+    It 'ships three shims, the decision script and the bash-env file, and gh.cmd is checked out with CRLF' {
+        foreach ($f in @('gh.ps1', 'gh.cmd', 'gh', 'gh-worker-guard.ps1', 'bash-env.sh')) {
+            Test-Path -LiteralPath (Join-Path $script:guardDir5206 $f) -PathType Leaf | Should -BeTrue
+        }
+        # cmd ignores goto labels in an LF batch (measured 3/220), and the nested
+        # .gitattributes is what keeps this file CRLF after a clone.
+        (Get-Content -LiteralPath (Join-Path $script:guardDir5206 '.gitattributes') -Raw) | Should -Match 'gh\.cmd text eol=crlf'
+        (Get-Content -LiteralPath (Join-Path $script:guardDir5206 'gh.cmd') -Raw) | Should -Match "`r`n"
+    }
+
+    It 'is wired around the claude session only: armed after Push-Location, disarmed on both exits, never in DryRun' {
+        $script:src | Should -Match '\[string\]\$WorkerGhIdentity'
+        $script:src | Should -Match '(?m)^\$script:GhWorkerIdentity = if '
+        $arm = $script:src.IndexOf('$GhGuard = Enable-GhWorkerGuard')
+        $arm | Should -BeGreaterThan 0
+        $arm | Should -BeGreaterThan $script:src.IndexOf('return @{ success = $true; dryRun = $true }')
+        $arm | Should -BeGreaterThan $script:src.IndexOf('Push-Location $WorkingDir')
+        ([regex]::Matches($script:src, 'Disable-GhWorkerGuard \$GhGuard')).Count | Should -Be 2
+        # The catch must still see the state, so it is initialised before the try.
+        $init = $script:src.IndexOf('$GhGuard = $null')
+        $init | Should -BeGreaterThan 0
+        $init | Should -BeLessThan $script:src.IndexOf('$GhGuard = Enable-GhWorkerGuard')
+        # Armed is not guarding: the launcher runs the guard's own self-test, and a
+        # failure aborts the start after restoring the environment.
+        $script:src | Should -Match '\$testedShells = @\(Test-GhWorkerGuardArmed'
+        $script:src | Should -Match 'Disable-GhWorkerGuard \$state\r?\n\s+throw "#5206: the gh guard is armed but does not hold'
+        # Git's bash.exe puts ~/bin ahead of any PATH: BASH_ENV is what puts the guard
+        # back first, so the launcher owns that variable and refuses a pre-set value.
+        $script:src | Should -Match "SetEnvironmentVariable\('BASH_ENV'"
+        $script:src | Should -Match 'BASH_ENV is already set for this session'
+    }
+
+    It 'refuses to start when a shim is missing (a guard that is not there refuses nothing)' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$ScriptDir = '{EMPTY_DIR}'
+try { $null = Enable-GhWorkerGuard; 'MARK|missing|enabled' } catch { "MARK|missing|threw|$($_.Exception.Message)" }
+'@
+        $out | Should -Match 'MARK\|missing\|threw\|.*is incomplete'
+        $out | Should -Not -Match 'MARK\|missing\|enabled'
+    }
+
+    It 'refuses to start under an execution policy that forbids local scripts' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+function Get-ExecutionPolicy { 'Restricted' }
+$env:WORKER_GH_REAL = '{STUB}'
+try { $null = Enable-GhWorkerGuard; 'MARK|policy|enabled' } catch { "MARK|policy|threw|$($_.Exception.Message)" }
+'@
+        $out | Should -Match 'MARK\|policy\|threw\|.*execution policy is Restricted'
+    }
+
+    It 'refuses to start over an alias that stands before a refused command' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_REAL = '{ALIAS_STUB}'
+try { $null = Enable-GhWorkerGuard; 'MARK|alias|enabled' } catch { "MARK|alias|threw|$($_.Exception.Message)" }
+'@
+        $out | Should -Match 'MARK\|alias\|threw\|.*alias\(es\)'
+        $out | Should -Match 'mm: pr merge 5'
+    }
+
+    It 'arms the guard first on PATH with all four variables, and restores all four exactly' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_REAL = '{STUB}'
+$state = Enable-GhWorkerGuard
+$first = $env:PATH.Split([IO.Path]::PathSeparator)[0]
+if ($first -eq '{GUARD_DIR}') { 'MARK|path-first|OK' } else { "MARK|path-first|WRONG|$first" }
+if ([Environment]::GetEnvironmentVariable('WORKER_GH_REAL','Process') -ceq '{STUB}') { 'MARK|real|OK' } else { 'MARK|real|WRONG' }
+if ([Environment]::GetEnvironmentVariable('WORKER_GH_IDENTITY','Process') -ceq 'myia-web1') { 'MARK|identity|OK' } else { 'MARK|identity|WRONG' }
+$bashEnv = [Environment]::GetEnvironmentVariable('BASH_ENV','Process')
+if ($bashEnv -ceq (Join-Path '{GUARD_DIR}' 'bash-env.sh')) { 'MARK|bash-env|OK' } else { "MARK|bash-env|WRONG|$bashEnv" }
+Disable-GhWorkerGuard $state
+if ([Environment]::GetEnvironmentVariable('WORKER_GH_REAL','Process') -ceq '{STUB}') { 'MARK|real-restored|OK' } else { 'MARK|real-restored|WRONG' }
+if (-not (Test-Path Env:\WORKER_GH_IDENTITY)) { 'MARK|identity-restored|OK' } else { 'MARK|identity-restored|WRONG' }
+if (-not (Test-Path Env:\BASH_ENV)) { 'MARK|bash-env-restored|OK' } else { 'MARK|bash-env-restored|WRONG' }
+if ($env:PATH.Split([IO.Path]::PathSeparator)[0] -ne '{GUARD_DIR}') { 'MARK|path-restored|OK' } else { 'MARK|path-restored|WRONG' }
+'@
+        $out | Should -Not -Match 'WRONG'
+        foreach ($mark in @('path-first', 'real', 'identity', 'bash-env', 'real-restored', 'identity-restored', 'bash-env-restored', 'path-restored')) {
+            $out | Should -Match "MARK\|$mark\|OK"
+        }
+        # The self-test ran against the shipped guard, so it said so in the log.
+        $out | Should -Match 'self-test OK from: Windows PowerShell'
+    }
+
+    It 'the shipped gh.ps1 refuses pr merge and lets an allowed command reach the real gh' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_REAL = '{STUB}'
+$env:WORKER_GH_IDENTITY = 'myia-web1'
+& '{GHPS}' pr merge 5
+"MARK|merge|$LASTEXITCODE"
+& '{GHPS}' pr view 5
+"MARK|view|$LASTEXITCODE"
+'@
+        $out | Should -Match '#5206\): REFUSED'
+        $out | Should -Match 'does not merge pull requests'
+        $out | Should -Match 'MARK\|merge\|1'
+        $out | Should -Match 'STUB: pr view 5'
+        $out | Should -Match 'MARK\|view\|0'
+    }
+
+    It 'the Worker approves under its own identity only' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_IDENTITY = 'myia-web1'
+$env:WORKER_GH_REAL = '{LOGIN_STUB}'
+$r = & '{GHPS}' pr review --approve --body 'looks good' 2>&1
+"MARK|own|$LASTEXITCODE"
+$r | ForEach-Object { "OWN| $_" }
+$env:WORKER_GH_REAL = '{FOREIGN_STUB}'
+$r = & '{GHPS}' pr review --approve --body 'looks good' 2>&1
+"MARK|foreign|$LASTEXITCODE"
+$r | ForEach-Object { "FOREIGN| $_" }
+'@
+        $out | Should -Match 'MARK\|own\|0'
+        $out | Should -Match 'OWN\| STUB: pr review --approve'
+        $out | Should -Match 'MARK\|foreign\|1'
+        $out | Should -Match "would run under 'jsboige'"
+        $out | Should -Match 'approves nothing under another identity'
+    }
+
+    It 'the batch shim, and the bash shim when Git Bash is there, refuse a merge and pass a legitimate command intact' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_REAL = '{STUB}'
+$env:WORKER_GH_IDENTITY = 'myia-web1'
+$bat = Join-Path '{GUARD_DIR}' 'gh.cmd'
+$r = & $env:ComSpec /d /c ('"' + $bat + '" pr merge 5') 2>&1
+"MARK|bat-merge|$LASTEXITCODE"
+$r | ForEach-Object { "BAT| $_" }
+$r = & $env:ComSpec /d /c ('"' + $bat + '" pr view 5') 2>&1
+"MARK|bat-view|$LASTEXITCODE"
+$r | ForEach-Object { "BAT| $_" }
+$bash = '{BASH}'
+if ($bash) {
+    $posix = (Join-Path '{GUARD_DIR}' 'gh').Replace('\', '/')
+    $r = & $bash -c ('"' + $posix + '" pr merge 5') 2>&1
+    "MARK|bash-merge|$LASTEXITCODE"
+    $r | ForEach-Object { "BASH| $_" }
+    $r = & $bash -c ('"' + $posix + '" pr view 5') 2>&1
+    "MARK|bash-view|$LASTEXITCODE"
+    $r | ForEach-Object { "BASH| $_" }
+}
+else { 'MARK|bash|absent' }
+'@
+        $out | Should -Match 'MARK\|bat-merge\|1'
+        $out | Should -Match 'BAT\| .*does not merge pull requests'
+        $out | Should -Match 'MARK\|bat-view\|0'
+        $out | Should -Match 'BAT\| STUB: pr view 5'
+        if ($script:bash5206) {
+            $out | Should -Match 'MARK\|bash-merge\|1'
+            $out | Should -Match 'BASH\| .*does not merge pull requests'
+            $out | Should -Match 'MARK\|bash-view\|0'
+            $out | Should -Match 'BASH\| STUB: pr view 5'
+        }
+        else {
+            $out | Should -Match 'MARK\|bash\|absent'
+        }
+    }
+
+    It 'lets a bare gh through on every shim: no argument, nothing to judge' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_REAL = '{STUB}'
+$bat = Join-Path '{GUARD_DIR}' 'gh.cmd'
+$r = & $env:ComSpec /d /c ('"' + $bat + '"') 2>&1
+"MARK|bat-bare|$LASTEXITCODE"
+"MARK|bat-bare-refused=$([bool](@($r) | Where-Object { [string]$_ -match 'REFUSED' }))"
+$r = & '{GHPS}'
+"MARK|ps-bare|$LASTEXITCODE"
+"MARK|ps-bare-refused=$([bool](@($r) | Where-Object { [string]$_ -match 'REFUSED' }))"
+$bash = '{BASH}'
+if ($bash) {
+    $posix = (Join-Path '{GUARD_DIR}' 'gh').Replace('\', '/')
+    $r = & $bash -c ('"' + $posix + '"') 2>&1
+    "MARK|bash-bare|$LASTEXITCODE"
+    "MARK|bash-bare-refused=$([bool](@($r) | Where-Object { [string]$_ -match 'REFUSED' }))"
+}
+'@
+        $out | Should -Match 'MARK\|bat-bare\|0'
+        $out | Should -Match 'MARK\|bat-bare-refused=False'
+        $out | Should -Match 'MARK\|ps-bare\|0'
+        $out | Should -Match 'MARK\|ps-bare-refused=False'
+        if ($script:bash5206) {
+            $out | Should -Match 'MARK\|bash-bare\|0'
+            $out | Should -Match 'MARK\|bash-bare-refused=False'
+        }
+    }
+
+    It 'refuses to start when BASH_ENV already holds a value (two files cannot own it)' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$env:WORKER_GH_REAL = '{STUB}'
+$env:BASH_ENV = 'C:\foreign\bash-env.sh'
+try { $null = Enable-GhWorkerGuard; 'MARK|bashpre|enabled' } catch { "MARK|bashpre|threw|$($_.Exception.Message)" }
+'@
+        $out | Should -Match 'MARK\|bashpre\|threw\|.*BASH_ENV is already set'
+        $out | Should -Not -Match 'MARK\|bashpre\|enabled'
+    }
+
+    It 'refuses a batch shim checked out with a bare LF (cmd may misread its labels)' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$parent = Join-Path '{ROOT}' 'lf-parent'
+$gd = Join-Path $parent 'gh-worker-guard'
+New-Item -ItemType Directory -Path $gd -Force | Out-Null
+foreach ($f in @('gh.ps1', 'gh.cmd', 'gh', 'gh-worker-guard.ps1', 'bash-env.sh')) {
+    Copy-Item -LiteralPath (Join-Path '{GUARD_DIR}' $f) -Destination (Join-Path $gd $f) -Force
+}
+$p = Join-Path $gd 'gh.cmd'
+$bytes = [IO.File]::ReadAllBytes($p)
+[IO.File]::WriteAllBytes($p, [byte[]]@($bytes | Where-Object { $_ -ne 13 }))
+$ScriptDir = $parent
+try { $null = Enable-GhWorkerGuard; 'MARK|lf|enabled' } catch { "MARK|lf|threw|$($_.Exception.Message)" }
+'@
+        $out | Should -Match 'MARK\|lf\|threw\|.*bare LF'
+        $out | Should -Not -Match 'MARK\|lf\|enabled'
+    }
+
+    It 'refuses to start when a shim would let a merge through (the self-test is fail-closed, and nothing stays armed)' {
+        if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
+        $out = Invoke-Guard5206 @'
+$parent = Join-Path '{ROOT}' 'inert-parent'
+$gd = Join-Path $parent 'gh-worker-guard'
+New-Item -ItemType Directory -Path $gd -Force | Out-Null
+foreach ($f in @('gh.cmd', 'gh', 'gh-worker-guard.ps1', 'bash-env.sh')) {
+    Copy-Item -LiteralPath (Join-Path '{GUARD_DIR}' $f) -Destination (Join-Path $gd $f) -Force
+}
+$pass = Join-Path $gd 'gh.ps1'
+[IO.File]::WriteAllText($pass, '& $env:WORKER_GH_REAL @args' + [Environment]::NewLine + 'exit $LASTEXITCODE' + [Environment]::NewLine, [Text.Encoding]::ASCII)
+$env:WORKER_GH_REAL = '{STUB}'
+$ScriptDir = $parent
+try { $null = Enable-GhWorkerGuard; 'MARK|inert|enabled' } catch { "MARK|inert|threw|$($_.Exception.Message)" }
+"MARK|inert-bashenv=$([bool](Test-Path Env:\BASH_ENV))"
+'@
+        $out | Should -Match 'MARK\|inert\|threw\|.*self-test failed'
+        $out | Should -Match 'Windows PowerShell: gh pr merge .* did not come back refused by the guard'
+        $out | Should -Not -Match 'MARK\|inert\|enabled'
+        # Nothing stays armed behind a guard that does not hold.
+        $out | Should -Match 'MARK\|inert-bashenv=False'
+    }
+}

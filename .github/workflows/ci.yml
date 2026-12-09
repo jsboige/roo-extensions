@@ -162,6 +162,10 @@ on:
       - 'scripts/infra/check-disk-free.Tests.ps1'
       - 'scripts/scheduling/start-claude-worker.ps1'
       - 'scripts/scheduling/start-claude-worker.Tests.ps1'
+      # #5206: the guard's three shims and its decision script decide what the
+      # scheduled Worker may do with a pull request. A change there, even a comment
+      # that shifts a label, must re-run the suite that exercises them.
+      - 'scripts/scheduling/gh-worker-guard/**'
       # #2609: the marshall-scripts job also carries the eval-harness verdict classifier.
       # Its regression (measured 2026-10-08 on ai-01) was a fully storm-guarded run —
       # embedding backend down, zero queries issued — summarised "7 PASS / 0 FAIL" with

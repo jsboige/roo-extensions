@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# #5206 -- gh shim of the scheduled Worker, Git Bash flavour (cmd runs the gh.cmd
+# file next to this one, PowerShell the gh.ps1 file; decision:
+# gh-worker-guard.ps1, same contract).
+# ONE decision point: every command goes to the decision script, and nothing
+# runs before it has said yes. Pass-through is NATIVE: the real gh receives the
+# original arguments ("$@"), nothing re-quoted.
+# Never put this directory first on PATH by hand: outside the Worker session
+# WORKER_GH_REAL is not set and every call is refused. start-claude-worker.ps1
+# also exports BASH_ENV (bash-env.sh, next to this file): Git's bash.exe
+# rebuilds PATH with ~/bin ahead of whatever it was given, and that file puts
+# this directory back first.
+if [ -z "${WORKER_GH_REAL:-}" ]; then
+  echo "gh-worker-guard (#5206): REFUSED -- WORKER_GH_REAL is not set: this shim has no real gh to call. It only runs inside the scheduled Worker session." >&2
+  exit 1
+fi
+
+guard="${BASH_SOURCE[0]%/*}/gh-worker-guard.ps1"
+if [ ! -f "$guard" ]; then
+  echo "gh-worker-guard (#5206): REFUSED -- the decision script gh-worker-guard.ps1 is missing: the guard cannot judge this command, so it does not run." >&2
+  exit 1
+fi
+
+# The arguments follow the script on the command line (Git Bash hands them to
+# powershell.exe as it would hand them to gh.exe), with one exception: a lone `-`
+# (`gh api ... --input -`) makes powershell.exe -File fail before the script runs,
+# so it travels under the name the decision script knows. GH_GUARD_RAW is the
+# other shim's channel: it must not leak into this one. stdin is closed for the
+# decision so that it cannot eat the body meant for gh.
+args=("$@")
+dargs=()
+for a in "${args[@]}"; do
+  if [ "$a" = "-" ]; then dargs+=("GH_WORKER_GUARD_DASH_5206"); else dargs+=("$a"); fi
+done
+unset GH_GUARD_RAW
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -File "$guard" "${dargs[@]}" < /dev/null
+code=$?
+if [ "$code" -ne 0 ]; then exit 1; fi
+
+exec "$WORKER_GH_REAL" "${args[@]}"

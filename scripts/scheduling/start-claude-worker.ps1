@@ -37,6 +37,11 @@
     Modèle Claude à utiliser (override config mode)
     Ex: "sonnet", "opus", "haiku"
 
+.PARAMETER WorkerGhIdentity
+    GitHub login that is the Worker's OWN identity, handed to the gh guard (#5206).
+    The session may approve a pull request only under it — GitHub itself refuses a
+    self-approval. Default: the machine part of the claim lane (COMPUTERNAME).
+
 .EXAMPLE
     .\start-claude-worker.ps1
     # Récupère prochaine tâche inbox + mode auto
@@ -60,6 +65,7 @@ param(
     [int]$MaxIterations = 0,
     [string]$Model,
     [string]$Prompt,
+    [string]$WorkerGhIdentity,
     [double]$MaxBudgetUsd = 0.0,   # IGNORÉ depuis 2026-07-01 (cap phantom retiré, mandate user) — conservé pour compat appelants
     [switch]$DryRun = $false,
     [switch]$NoFallback = $false
@@ -93,6 +99,9 @@ $RepoRoot = Resolve-Path "$ScriptDir\..\.."
 # machine that could not act). [TASK] addressing stays machine-level (B14, #4131) —
 # only the GitHub claim markers change.
 $script:ClaimLane = "$($env:COMPUTERNAME.ToLower()):$(Split-Path -Leaf $RepoRoot)"
+# #5206: the GitHub login of the Worker's OWN identity (see Enable-GhWorkerGuard).
+# A scheduled worker has no personal account: its identity is the machine.
+$script:GhWorkerIdentity = if (-not [string]::IsNullOrWhiteSpace($WorkerGhIdentity)) { $WorkerGhIdentity } else { ($script:ClaimLane -split ':')[0] }
 # Worker defaults (decoupled from Roo modes-config.json since 2026-03-06)
 # Model/iterations come from Project #67 fields. Escalation uses Agent Status protocol
 # (haiku -> sonnet, capped since #2211), NOT Roo mode hierarchy (simple -> complex).
@@ -133,6 +142,277 @@ function ConvertFrom-JsonToDictionary {
     $serializer = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
     return $serializer.DeserializeObject($Json)
+}
+
+# --- #5206: the scheduled Worker approves nothing under another identity, and never merges -----
+# Incident (08/12 00:03:54Z): the Worker of myia-ai-01 approved its own PR under jsboige, then
+# merged it under myia-ai-01 (ms#2119, squash 14dd6b58). A prompt line asking for restraint is
+# not a refusal; the refusal is tooled. For the duration of the claude session only,
+# scripts/scheduling/gh-worker-guard/ stands first on PATH and its three shims
+# (gh.ps1 for PowerShell, gh.cmd for cmd, gh for Git Bash) hand EVERY gh call to one decision
+# script (gh-worker-guard.ps1), which refuses and refuses by default:
+#   - `gh pr merge` (the Worker never merges);
+#   - `gh pr review --approve` unless it names the Worker's own identity
+#     ($script:GhWorkerIdentity), and the api / GraphQL forms of both;
+#   - `gh alias set/import` (gh rewrites an alias out of sight of the guard);
+#   - an argument list it would not read the way gh does.
+# Git's bash.exe rebuilds PATH with ~/bin ahead of whatever it was given, so the directory
+# first on PATH is not enough there: BASH_ENV (bash-env.sh) puts it back first.
+# Armed is not guarding: once armed, the guard is asked -- a `gh pr merge` that names no pull
+# request, from every shell at hand, must come back refused BY the guard -- and the session
+# does not start otherwise.
+# Limits, measured and documented in the guard's own comments: it is a tripwire, not a sandbox.
+# gh.exe called by absolute path, a client that calls CreateProcess itself (Python subprocess),
+# or an extension bypasses it.
+function Enable-GhWorkerGuard {
+    # Returns the state to hand back to Disable-GhWorkerGuard, or $null when the guard is not
+    # armed (no gh on this machine). Throws -- and the session does not start -- when the guard is
+    # incomplete, when its scripts cannot run, when an alias could stand before a refusal, or
+    # when its own self-test fails.
+    $guardDir = Join-Path $ScriptDir 'gh-worker-guard'
+    foreach ($guardFile in @('gh.ps1', 'gh.cmd', 'gh', 'gh-worker-guard.ps1', 'bash-env.sh')) {
+        $guardPath = Join-Path $guardDir $guardFile
+        if (-not (Test-Path -LiteralPath $guardPath -PathType Leaf)) {
+            throw "#5206: the gh guard is incomplete: $guardPath is missing. The Worker session is not started without it (a guard that is not there refuses nothing)."
+        }
+    }
+    # cmd.exe is not reliable on the labels of an LF-only batch file (measured 3/220): a gh.cmd
+    # without its CR would be a shim whose refusals are a coin toss.
+    $cmdBytes = [System.IO.File]::ReadAllBytes((Join-Path $guardDir 'gh.cmd'))
+    for ($i = 0; $i -lt $cmdBytes.Length; $i++) {
+        if ($cmdBytes[$i] -eq 10 -and ($i -eq 0 -or $cmdBytes[$i - 1] -ne 13)) {
+            throw "#5206: the batch shim gh.cmd holds a bare LF (byte $i): it must be CRLF (see .gitattributes next to it). The Worker session is not started over a batch shim cmd.exe may misread."
+        }
+    }
+    # gh.ps1 and gh-worker-guard.ps1 are local scripts: a policy that forbids them would turn
+    # every gh call of the session into a failure, so the session does not start under one.
+    $policy = Get-ExecutionPolicy
+    if (@('Restricted', 'AllSigned', 'Undefined') -contains $policy) {
+        throw "#5206: the gh guard runs local scripts (gh.ps1, gh-worker-guard.ps1) and this session's execution policy is $policy. Set RemoteSigned or Bypass for the task that starts the Worker."
+    }
+    # Idempotent: an armed session already holds the real gh. Never resolve the shim as "real".
+    $realGh = [Environment]::GetEnvironmentVariable('WORKER_GH_REAL', 'Process')
+    if ([string]::IsNullOrWhiteSpace($realGh)) {
+        $ghCmd = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $ghCmd) {
+            Write-Log "#5206: no gh on this machine - the gh guard is NOT armed (nothing to guard)." "WARN"
+            return $null
+        }
+        $realGh = $ghCmd.Source
+    }
+    if (-not (Test-Path -LiteralPath $realGh -PathType Leaf)) {
+        throw "#5206: the real gh handed to the shims does not exist: $realGh."
+    }
+    # A gh alias is expanded by gh itself, before anything else runs: an alias standing before
+    # `pr merge`, `pr review` or `api` would go round the shims. Refuse to start over one.
+    $aliasLines = @()
+    $aliasExit = 1
+    $policyBefore = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $aliasLines = @(& $realGh alias list 2>&1)
+        $aliasExit = $LASTEXITCODE
+    }
+    catch {
+        $aliasLines = @("$($_.Exception.Message)")
+        $aliasExit = 1
+    }
+    $ErrorActionPreference = $policyBefore
+    if ($aliasExit -ne 0) {
+        throw "#5206: gh alias list failed (exit $aliasExit): the guard cannot rule out an alias that bypasses it, so the session does not start. Output: $($aliasLines -join ' | ')"
+    }
+    $aliasMap = @{}
+    foreach ($aliasLine in $aliasLines) {
+        $aliasMatch = [regex]::Match([string]$aliasLine, '^([A-Za-z0-9_.-]+):\s+(.+)$')
+        if ($aliasMatch.Success) {
+            $aliasMap[$aliasMatch.Groups[1].Value.ToLower()] = $aliasMatch.Groups[2].Value.Trim()
+        }
+    }
+    $badAliases = New-Object System.Collections.Generic.List[string]
+    foreach ($aliasName in @($aliasMap.Keys)) {
+        $expansion = $aliasMap[$aliasName]
+        if ($expansion.StartsWith('!')) { continue }   # a shell alias starts a process: no gh option grammar
+        $words = @($expansion -split '\s+' | Where-Object { $_ })
+        $hop = 0
+        while ($hop -lt 10 -and $words.Count -gt 0) {
+            $hop++
+            # Walk past global options to the command word (value-taking ones at this level).
+            $w = 0
+            while ($w -lt $words.Count -and $words[$w].StartsWith('-')) {
+                if (@('-R', '--repo', '--hostname') -contains $words[$w]) { $w += 2 } else { $w += 1 }
+            }
+            if ($w -ge $words.Count) { break }
+            $head = $words[$w].ToLower()
+            $blocked = $false
+            if ($head -eq 'api') {
+                $blocked = $true
+            }
+            elseif ($head -eq 'pr') {
+                # gh accepts options between the subcommand and its verb (`gh pr --repo x merge 5`).
+                $v = $w + 1
+                $prVerb = ''
+                while ($v -lt $words.Count) {
+                    if ($words[$v].StartsWith('-')) {
+                        if (@('-R', '--repo', '--hostname') -contains $words[$v]) { $v += 2 } else { $v += 1 }
+                        continue
+                    }
+                    $prVerb = $words[$v].ToLower()
+                    break
+                }
+                if ($prVerb -eq 'merge' -or $prVerb -eq 'review') { $blocked = $true }
+            }
+            elseif ($aliasMap.ContainsKey($head)) {
+                $inner = $aliasMap[$head]
+                if ($inner.StartsWith('!')) { break }
+                $tail = ''
+                if ($w + 1 -le $words.Count - 1) { $tail = ' ' + (@($words[($w + 1)..($words.Count - 1)]) -join ' ') }
+                $words = @(($inner + $tail).Trim() -split '\s+' | Where-Object { $_ })
+                continue
+            }
+            if ($blocked) { $badAliases.Add("$aliasName`: $expansion") }
+            break
+        }
+    }
+    if ($badAliases.Count -gt 0) {
+        throw "#5206: the gh guard refuses to start over alias(es) that stand before a refused command: $($badAliases -join ' ; '). Delete them with 'gh alias delete <name>' first."
+    }
+    # Git's bash.exe rebuilds PATH as /mingw64/bin:/usr/bin:~/bin:<the PATH it was given>
+    # (measured 2026-12-09): with a ~/bin/gh, the guard directory first on PATH is not first
+    # there. BASH_ENV (bash-env.sh) puts it back first, so the guard owns that variable while
+    # the Worker runs: a value already there would be replaced, and it is not this guard's.
+    $bashEnvBefore = [Environment]::GetEnvironmentVariable('BASH_ENV', 'Process')
+    if (-not [string]::IsNullOrEmpty($bashEnvBefore)) {
+        throw "#5206: BASH_ENV is already set for this session (to $bashEnvBefore). The gh guard sets it itself while the Worker runs, and two files cannot hold the variable. Unset BASH_ENV for the task that starts the Worker."
+    }
+    $state = @{
+        pathBefore     = $env:PATH
+        realBefore     = [Environment]::GetEnvironmentVariable('WORKER_GH_REAL', 'Process')
+        identityBefore = [Environment]::GetEnvironmentVariable('WORKER_GH_IDENTITY', 'Process')
+        bashEnvBefore  = $bashEnvBefore
+    }
+    if ($env:PATH.Split([IO.Path]::PathSeparator)[0] -ne $guardDir) {
+        $env:PATH = $guardDir + [IO.Path]::PathSeparator + $env:PATH
+    }
+    [Environment]::SetEnvironmentVariable('WORKER_GH_REAL', $realGh, 'Process')
+    [Environment]::SetEnvironmentVariable('WORKER_GH_IDENTITY', $script:GhWorkerIdentity, 'Process')
+    [Environment]::SetEnvironmentVariable('BASH_ENV', (Join-Path $guardDir 'bash-env.sh'), 'Process')
+    try {
+        $testedShells = @(Test-GhWorkerGuardArmed -GuardDir $guardDir)
+    }
+    catch {
+        # Nothing stays armed behind a guard that does not hold.
+        Disable-GhWorkerGuard $state
+        throw "#5206: the gh guard is armed but does not hold, so the Worker session is not started. ($($_.Exception.Message))"
+    }
+    Write-Log "#5206: gh guard armed - dir=$guardDir real=$realGh identity=$($script:GhWorkerIdentity) self-test OK from: $($testedShells -join ', ')" "INFO"
+    return $state
+}
+
+function Disable-GhWorkerGuard {
+    param($State)
+    if ($null -eq $State) { return }
+    $env:PATH = $State.pathBefore
+    # Restore ABSENCE, not an empty value: a disarmed session must not keep WORKER_GH_*.
+    # For a null or empty "before" value, Remove-Item is used: it removes the variable and
+    # tolerates a name that is already gone.
+    foreach ($pair in @(@('WORKER_GH_REAL', $State.realBefore), @('WORKER_GH_IDENTITY', $State.identityBefore), @('BASH_ENV', $State.bashEnvBefore))) {
+        if ([string]::IsNullOrEmpty($pair[1])) {
+            Remove-Item -LiteralPath "Env:\$($pair[0])" -ErrorAction SilentlyContinue
+        }
+        else {
+            [Environment]::SetEnvironmentVariable($pair[0], $pair[1], 'Process')
+        }
+    }
+}
+
+function Test-GhWorkerGuardArmed {
+    # #5206 fail-closed self-test, run by Enable-GhWorkerGuard once the guard is armed, with
+    # the real environment of the Worker. From each shell at hand, `gh pr merge <probe>` must
+    # come back refused BY THE GUARD: exit code 1 and its REFUSED line on stderr. The real gh
+    # answers a merge that names no pull request with an error of its own, so the exit code
+    # alone would let an inert guard pass (measured 2026-12-09: with ~/bin/gh ahead of the
+    # directory, bash reached it). A shell that is not installed is not a hole: it is skipped.
+    # Returns the names of the shells tested. Throws on the first session that must not start.
+    param([Parameter(Mandatory = $true)][string]$GuardDir)
+
+    # The probe names no pull request: not a number, not a URL, and `..` is not valid in a
+    # branch name either. A guard that did not hold would hand this merge to the real gh,
+    # which has nothing to merge on it.
+    $probeWord = 'GH_WORKER_GUARD_SELFTEST_5206..none'
+    $psCommand = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "gh pr merge ' + $probeWord + '; exit $LASTEXITCODE"'
+    $shells = New-Object System.Collections.Generic.List[object]
+    $ps51 = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    if (Test-Path -LiteralPath $ps51 -PathType Leaf) {
+        $shells.Add(@{ Name = 'Windows PowerShell'; File = $ps51; Arguments = $psCommand })
+    }
+    $ps7 = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($ps7) {
+        $shells.Add(@{ Name = 'PowerShell 7'; File = $ps7.Source; Arguments = $psCommand })
+    }
+    if ($env:ComSpec -and (Test-Path -LiteralPath $env:ComSpec -PathType Leaf)) {
+        $shells.Add(@{ Name = 'cmd'; File = $env:ComSpec; Arguments = '/d /c "gh pr merge ' + $probeWord + '"' })
+    }
+    # Git Bash: bash.exe on PATH, else next to the git.exe on PATH. Never the bash.exe of the
+    # system directory: that one launches WSL, where the guard is not installed.
+    $bash = $null
+    foreach ($onPath in @(Get-Command bash.exe -CommandType Application -All -ErrorAction SilentlyContinue)) {
+        if ($onPath.Source -notlike "$env:SystemRoot\*") { $bash = $onPath.Source; break }
+    }
+    if (-not $bash) {
+        $gitExe = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($gitExe) {
+            $gitDir = Split-Path -Parent $gitExe.Source
+            for ($up = 0; $up -lt 3 -and -not $bash -and $gitDir; $up++) {
+                foreach ($relative in @('bin\bash.exe', 'usr\bin\bash.exe')) {
+                    $candidate = Join-Path $gitDir $relative
+                    if (Test-Path -LiteralPath $candidate -PathType Leaf) { $bash = $candidate; break }
+                }
+                $gitDir = Split-Path -Parent $gitDir
+            }
+        }
+    }
+    if ($bash) {
+        $shells.Add(@{ Name = "Git Bash ($bash)"; File = $bash; Arguments = '-c "gh pr merge ' + $probeWord + '"' })
+    }
+
+    $tested = New-Object System.Collections.Generic.List[string]
+    $failures = New-Object System.Collections.Generic.List[string]
+    foreach ($shell in $shells) {
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $shell.File
+        $startInfo.Arguments = $shell.Arguments
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.CreateNoWindow = $true
+        $errText = ''
+        $exitCode = -1
+        try {
+            $proc = [System.Diagnostics.Process]::Start($startInfo)
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            if (-not $proc.WaitForExit(120000)) {
+                try { $proc.Kill() } catch { }
+                $failures.Add("$($shell.Name): no answer in 120 s")
+                continue
+            }
+            $errText = $errTask.Result
+            $exitCode = $proc.ExitCode
+        }
+        catch {
+            $failures.Add("$($shell.Name): could not be started ($($_.Exception.Message))")
+            continue
+        }
+        $tested.Add($shell.Name)
+        if ($exitCode -ne 1 -or $errText -notmatch 'gh-worker-guard \(#5206\): REFUSED') {
+            $firstLine = (@($errText -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 1)
+            $failures.Add("$($shell.Name): gh pr merge $probeWord did not come back refused by the guard (exit $exitCode, stderr: $firstLine)")
+        }
+    }
+    if ($failures.Count -gt 0) {
+        throw "gh guard self-test failed: $($failures -join ' ; ')"
+    }
+    return $tested.ToArray()
 }
 
 # #2252: Injecter env vars MCP depuis ~/.claude.json dans le processus worker
@@ -4413,8 +4693,11 @@ function Invoke-Claude {
         return @{ success = $true; dryRun = $true }
     }
 
+    # #5206: armed only around the claude session, and always disarmed (both exits below).
+    $GhGuard = $null
     try {
         Push-Location $WorkingDir
+        $GhGuard = Enable-GhWorkerGuard
 
         Write-Log "Exécution dans: $WorkingDir"
         Write-Log "Max iterations: $Iterations"
@@ -4642,6 +4925,7 @@ function Invoke-Claude {
             }
         }
 
+        Disable-GhWorkerGuard $GhGuard
         Pop-Location
         Remove-Item $PromptFile -ErrorAction SilentlyContinue
 
@@ -4735,6 +5019,7 @@ function Invoke-Claude {
         }
     }
     catch {
+        Disable-GhWorkerGuard $GhGuard
         Pop-Location
         Remove-Item $PromptFile -ErrorAction SilentlyContinue
         Write-Log "Erreur exécution Claude: $_" "ERROR"
