@@ -16,8 +16,16 @@
 #     du log : tout est `gh api`).
 #
 # Portabilité : les DEUX hôtes (powershell.exe 5.1 sièges, pwsh/ubuntu CI job
-# `unit-pester`) — slashes `/`, [IO.Path]::GetTempPath(), shim gh.cmd sous
-# Windows / script sh exécutable ailleurs.
+# `unit-pester`) — slashes `/`, [IO.Path]::GetTempPath(), shim gh.ps1 PUR sous
+# Windows (#5211) / script sh exécutable ailleurs.
+#
+# #5211 : gh.ps1. Sous pwsh 7, cmd.exe RE-PARSE la ligne d'un batch et coupe
+# au `&` de la query string (URL perdue) ; PowerShell résout gh.ps1 AVANT gh.cmd
+# et un .ps1 reçoit $args TEL QUEL (URL intacte). Le shim retire les guillemets
+# LITTÉRAUX ajoutés par le helper sous 5.1. Request-StaleReview avec des reviewers
+# EN ATTENTE n'atteint jamais le `cmd /c "gh api -X POST …"` (skip préalable), et
+# ses fixtures par défaut (reviews.json = []) ne produisent jamais de reviewer
+# stale : aucun appel cmd.exe n'est donc émis, aucun gh.cmd n'est nécessaire.
 #
 # Exécution : powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-gh-rest.Tests.ps1
 
@@ -66,42 +74,32 @@ BeforeAll {
         New-Item -ItemType Directory -Path $Dir -Force | Out-Null
         $log = Join-Path $Dir 'calls.log'
         if ($script:HostIsWindows) {
-            # Routage par URL : Request-StaleReview appelle aussi `user` et
-            # `commits/<sha>` (lot 8) — chaque jambe a SON fichier de réponse.
-            $cmd = @(
-                '@echo off',
-                'if /I not "%~1"=="api" goto graphql',
-                'set "URL=%~2"',
-                ('>>"{0}" echo api "%URL%"' -f $log),
-                'echo "%URL%" | findstr /I /C:"/comments" >nul',
-                'if not errorlevel 1 goto comments',
-                'echo "%URL%" | findstr /I /C:"/issues?" >nul',
-                'if not errorlevel 1 goto list',
-                'echo "%URL%" | findstr /I /C:"/commits/" >nul',
-                'if not errorlevel 1 goto commits',
-                'if /I "%URL%"=="user" goto user',
-                'goto detail',
-                ':comments',
-                ('type "{0}"' -f (Join-Path $Dir 'comments.json')),
-                'exit /b 0',
-                ':list',
-                ('type "{0}"' -f (Join-Path $Dir 'list.json')),
-                'exit /b 0',
-                ':commits',
-                ('type "{0}"' -f (Join-Path $Dir 'commit.json')),
-                'exit /b 0',
-                ':user',
-                ('type "{0}"' -f (Join-Path $Dir 'user.json')),
-                'exit /b 0',
-                ':detail',
-                ('type "{0}"' -f (Join-Path $Dir 'detail.json')),
-                'exit /b 0',
-                ':graphql',
-                ('>>"{0}" echo %~1' -f $log),
-                'echo GraphQL: API rate limit exceeded for user ID 999. 1>&2',
-                'exit /b 1'
-            )
-            [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.cmd'), ($cmd -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+            # #5211 : gh.ps1. Routage par URL sur $u (nue).
+            # Jambes Request-StaleReview : user, commits/<sha>, pulls/N/reviews.
+            # Log sans guillemets (cohérent avec les autres shims REST).
+            $shim = @'
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$log = Join-Path $dir 'calls.log'
+$verb = if ($args.Count -gt 0) { "$($args[0])" } else { '' }
+$url  = if ($args.Count -gt 1) { "$($args[1])" } else { '' }
+if ($verb -ne 'api') {
+    [IO.File]::AppendAllText($log, ($verb + [Environment]::NewLine))
+    Write-Error 'GraphQL: API rate limit exceeded for user ID 999.'
+    exit 1
+}
+$u = $url
+if ($u.Length -ge 2 -and $u.StartsWith('"') -and $u.EndsWith('"')) { $u = $u.Substring(1, $u.Length - 2) }
+[IO.File]::AppendAllText($log, ('api ' + $u + [Environment]::NewLine))
+function Out-Json([string]$f) { Get-Content -LiteralPath (Join-Path $dir $f) }
+if ($u -match '/comments')  { Out-Json 'comments.json'; exit 0 }
+if ($u -match '/commits/')  { Out-Json 'commit.json';   exit 0 }
+if ($u -match '/reviews')   { Out-Json 'reviews.json';  exit 0 }
+if ($u -eq 'user')          { Out-Json 'user.json';     exit 0 }
+if ($u -match '/issues\?')  { Out-Json 'list.json';     exit 0 }
+Out-Json 'detail.json'; exit 0
+'@
+            [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.ps1'), $shim, [System.Text.UTF8Encoding]::new($false))
         }
         else {
             # `?` cité dans le case POSIX (glob sinon — review #4641 point a).
