@@ -57,6 +57,14 @@
 #     normalisés (issue-creation.md 935 -> 809 : la section « Rappel de gating » est RETIRÉE —
 #     décision user du 06/12, « ouvrir une issue ne devrait pas alourdir le pool chargé des
 #     questions users » ; le rattachement au Project #67 est inchangé). 20 fichiers inchangés.
+#   2026-12-09, #5039 couche dépôt passe 2 : plafond des règles ABAISSÉ 39581 -> 35650
+#     octets normalisés. Première tête de la passe (35500) RETIRÉE : la revue indépendante de
+#     myia-web2 (rx#5249) et le job build-and-test ont montré 11 littéraux perdus dans
+#     `skepticism-protocol.md`, épinglés par `skepticism-protocol.test.ts` du sous-module
+#     (titres sans accents, `**Version:**`/`**MAJ:**`), et trois faits mineurs retirés sans
+#     équivalent. Littéraux et renvois restaurés dans ce commit ; mesure : règles 34810 car /
+#     35571 o, CLAUDE.md 5037 car, couche dépôt 39847 car (cible 40000). Contenu mandaté par
+#     le test du sous-module, pas du gras incidentel.
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -96,11 +104,11 @@ Describe "Rules footprint budget (#2368)" {
         $total | Should -BeLessOrEqual 16745
     }
 
-    It "rules dir <= 39581 octets normalises (#5039 couche dépôt ; #1835 gating retiré)" {
+    It "rules dir <= 35650 octets normalises #5039 couche depot passe 2, abaisse de 39581" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 39581
+        $total | Should -BeLessOrEqual 35650
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {

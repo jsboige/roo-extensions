@@ -1,46 +1,42 @@
 # Condensation — Context Window
 
-**Version:** 6.2.0 (slim — historique des mécanismes retirés déporté vers condensation-thresholds.md, #2368)
-**Supersede :** v5.0.0 « seuil UNIVERSEL 200k/90 » (décision user 2026-05-25)
+**Version :** 6.3.0 (amincissement #5039) · **Détail (historique des mécanismes retirés) :** [condensation-thresholds.md](../../docs/harness/reference/condensation-thresholds.md)
 
 ---
 
-## Règle : `settings.json` de la machine fait foi
+## `settings.json` de la machine fait foi
 
-**La fenêtre de compaction se décide dans `~/.claude/settings.json`, et nulle part ailleurs.**
-Aucun script ne la surcharge à l'exécution. Pas de valeur universelle.
+**La fenêtre de compaction se décide dans `~/.claude/settings.json`, et nulle part ailleurs.** Aucun
+script ne la surcharge à l'exécution ; pas de valeur universelle.
 
 ## Le seul invariant : jamais un POURCENTAGE bas
 
-`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` **≥ 90** — le défaut (50 %) produit une boucle de condensation
-infinie (#502), 70 % la reproduit sous harnais lourd (#736). Garde-fou unique :
-`deploy-claude-mcp-settings.ps1` (condition `< 90`). **Une grande fenêtre n'est jamais dangereuse
-pour la compaction tokenique** : aucun plancher/plafond sur `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` **≥ 90** — 50 % boucle à l'infini (#502), 70 % sous harnais lourd
+(#736). Garde-fou : `deploy-claude-mcp-settings.ps1` (condition `< 90`). **Une grande fenêtre n'est
+jamais dangereuse** pour la compaction tokenique : aucun plancher/plafond sur
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
 
-- **Exception multimodale (#3579)** : les tool results **atomiques** (un `Read` PDF rend ~200-340k caractères/page en un bloc) ne sont pas couverts. Texte d'abord (`pdftotext`), vision par tranches de **1-2 pages max**, **jamais relire le PDF après une erreur de contexte** (session fraîche). Garde opt-in : [pdf-read-guard.md](../../docs/harness/reference/pdf-read-guard.md).
+- **Exception multimodale (#3579)** : les tool results **atomiques** (un `Read` PDF rend ~200-340k
+  caractères/page) ne sont pas couverts. Texte d'abord (`pdftotext`), vision par tranches de **1-2
+  pages max**, **jamais relire le PDF après une erreur de contexte** (session fraîche) —
+  [pdf-read-guard.md](../../docs/harness/reference/pdf-read-guard.md).
 
 ## `[1m]` : la fenêtre seule ne suffit pas
 
-Un ID sans suffixe `[1m]` est clampé au contexte catalogué. Les deux doivent être cohérents dans `settings.json` **par machine** :
+Un ID sans suffixe `[1m]` est clampé au contexte catalogué ; les deux doivent être cohérents **par machine** :
 ```json
 "ANTHROPIC_DEFAULT_OPUS_MODEL":   "claude-opus-5-5[1m]",
 "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5[1m]",
 "ANTHROPIC_DEFAULT_HAIKU_MODEL":  "claude-haiku-5-5[1m]"
 ```
-
-Jamais `claude-haiku-4-5-20251001` : Claude Code le traite en Haiku 4.5 et masque le réglage
-d'effort, mesuré par claudish sur 8 687/8 687 requêtes du 23/10 (régression du 24/10).
-
-Le suffixe vit **hors dépôt** : aucune PR ne peut corriger le suffixe à votre place.
+Jamais `claude-haiku-4-5-20251001` : Claude Code le traite en Haiku 4.5 et masque le réglage d'effort
+(mesuré sur 8 687/8 687 requêtes du 23/10). Le suffixe vit **hors dépôt** : aucune PR ne le corrige.
 
 ## La fenêtre est VOLONTAIREMENT sous le contexte
 
 `[1m]` = ce que le modèle **peut** tenir ; `CLAUDE_CODE_AUTO_COMPACT_WINDOW` = ce qu'on **veut**
-laisser grandir avant de condenser. L'écart est une **décision user (2026-08-22)** : garder les
-modèles frais, borner les coûts. **Ne pas « corriger » une fenêtre choisie (portables 263k, ai-01 330k — 10/2026, #4154) vers 1M**
-sous prétexte que le modèle le supporte — une valeur choisie se respecte dans les deux sens.
+laisser grandir. L'écart est une **décision user (2026-08-22)** : garder les modèles frais, borner les
+coûts. **Ne pas « corriger » une fenêtre choisie** (portables 263k, ai-01 330k — 10/2026) vers 1M sous
+prétexte que le modèle le supporte.
 
-- **Une session interactive ne recharge pas `settings.json`** : tout changement prend effet au
-  restart, jamais mid-session.
-
-Historique des seuils, incidents et passages retirés : [condensation-thresholds.md](../../docs/harness/reference/condensation-thresholds.md)
+- **Une session interactive ne recharge pas `settings.json`** : tout changement prend effet au restart.

@@ -1,47 +1,38 @@
 # No Deletion Without Proof + Surgical Changes
 
-**Version:** 3.1.0 (garde outillé pré-suppression de tâches planifiées, #4097)
-**MAJ:** 2026-10-20
+**Version :** 3.2.0 (amincissement #5039) · **Détail (preuves par type, chaînes circulaires #815, incidents) :** [no-deletion-without-proof-detailed.md](../../docs/harness/reference/no-deletion-without-proof-detailed.md)
 
-## Regle 1 : Pas de suppression sans preuve
+## Règle 1 — pas de suppression sans preuve
 
-**Aucun fichier ou fonction exporte ne peut etre supprime sans PREUVE de preservation.**
+**Aucun fichier ou fonction exportée ne se supprime sans PREUVE de préservation.** « Code mort » est
+un label dangereux : le code peut être temporairement débranché, appelé dynamiquement, ou un stub
+d'implémentation cible.
 
-"Code mort" est un label dangereux. Le code peut etre : temporairement debranche, appele dynamiquement, ou un stub d'implementation cible.
+## Règle 2 — changements chirurgicaux (#1936)
 
-## Regle 2 : Changements chirurgicaux (#1936)
+**Chaque ligne modifiée trace directement à la demande utilisateur** : ni amélioration du code
+adjacent, ni refactor au passage, ni fonctionnalité non demandée.
 
-**Chaque ligne modifiee doit pouvoir tracer directement a la demande utilisateur.** Ne pas "ameliorer" le code adjacent, ne pas refactorer au passage, ne pas ajouter des fonctionnalites non demandees.
+## Répertoires PROTEGES (approbation utilisateur obligatoire)
 
-## Preuve requise
-
-### Preuve requise
-
-Pour un fichier, une fonction, et les chaînes circulaires (#815) : ../../docs/harness/reference/no-deletion-without-proof-detailed.md — aucune suppression sans ces preuves.
-
-## Repertoires PROTEGES (approbation utilisateur obligatoire)
-
-- `src/services/synthesis/` — Pipeline LLM (3 destructions)
-- `src/services/narrative/` — Stubs = cibles d'IMPLEMENTATION
+- `src/services/synthesis/` — pipeline LLM (3 destructions)
+- `src/services/narrative/` — stubs = cibles d'IMPLEMENTATION
 
 ## Tâches planifiées (schtasks) — la charge utile décide, pas le nom (#4097)
 
-Avant tout `Unregister-ScheduledTask` / `schtasks /delete` sur une tâche `Claude*` (ou assimilé) :
-
+Avant tout `Unregister-ScheduledTask` / `schtasks /delete` sur une tâche `Claude*` :
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\scheduling\check_scheduled_task_safe_to_delete.ps1 "<TaskName>"
 ```
+- **`[REFUSED:PROTECTED]`** (exit 1) : lanceur de `harden-hidden-tasks.ps1` — **ne pas supprimer**.
+- **`[REFUSED:NO-BACKUP]`** (exit 1) : exiger l'XML pré-op dans `~\.roo-state-manager\preop-backup\`.
+- **`[INSTRUMENT]`** (exit 2) : tâche introuvable, lanceur illisible ou incompris — un garde muet ne
+  valide rien.
+- **`[SAFE]`** (exit 0) : supprimable, mais la suppression reste un geste UAC discipliné (dry-run, règle `uac-dryrun-discipline`).
 
-- **`[REFUSED:PROTECTED]`** (exit 1) : lanceur généré par `harden-hidden-tasks.ps1` (cible sous `roo-extensions\scripts\scheduling\`, `\` comme `/`) : **ne pas supprimer**.
-- **`[REFUSED:NO-BACKUP]`** (exit 1) : exiger l'XML pré-op dans `~\.roo-state-manager\preop-backup\`
-- **`[INSTRUMENT]`** (exit 2) : tâche introuvable au jeton courant, lanceur illisible ou incompris. « Lisible » n'est pas « compris » : un garde muet ne valide rien.
-- **`[SAFE]`** (exit 0) : supprimable — la suppression elle-même reste un geste UAC discipliné
-  (dry-run, règle `uac-dryrun-discipline`).
+La liste d'exception est un **prédicat de charge utile** (`roo-extensions\scripts\scheduling\`), pas
+une liste de noms.
 
-La liste d'exception est un **prédicat de charge utile** (`roo-extensions\scripts\scheduling\`), pas une liste de noms.
+## Deletion légitime
 
-## Deletion legitime
-
-Fichier cree par erreur, feature abandonnee (documentee), migration avec forwarding 30 jours.
-
-Incidents fondateurs (deux audits du 06/10), texte intégral des verdicts : [no-deletion-without-proof-detailed.md](../../docs/harness/reference/no-deletion-without-proof-detailed.md)
+Fichier créé par erreur, feature abandonnée (documentée), migration avec forwarding 30 jours.
