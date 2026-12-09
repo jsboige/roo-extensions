@@ -4,6 +4,11 @@
 # reader must join all of them before ConvertFrom-Json: taking just the first
 # line reduces the document to `{`. This harness executes the real script
 # against a URL-routed gh shim on both Windows PowerShell 5.1 and native pwsh.
+#
+# #5211 : the Windows shim is a PURE gh.ps1 (no gh.cmd). Under pwsh 7, cmd.exe
+# re-parses a batch's command line and cuts at the query string's `&` (URL lost);
+# PowerShell resolves gh.ps1 BEFORE gh.cmd and a .ps1 receives $args AS-IS. The
+# shim strips the literal quotes the helper adds under 5.1.
 
 BeforeAll {
     $script:RepoRoot = (git -C "$PSScriptRoot/../../.." rev-parse --show-toplevel).Trim()
@@ -23,20 +28,19 @@ BeforeAll {
         [IO.File]::WriteAllText((Join-Path $Dir 'list.json'), '', [Text.Encoding]::ASCII)
 
         if ($script:HostIsWindows) {
-            $cmd = @(
-                '@echo off',
-                'setlocal EnableDelayedExpansion',
-                'if /I not "%~1"=="api" exit /b 1',
-                'set "URL=%~2"',
-                'echo "!URL!" | findstr /I /C:"/protection" >nul',
-                'if not errorlevel 1 goto protection',
-                ('type "{0}"' -f (Join-Path $Dir 'list.json')),
-                'exit /b 0',
-                ':protection',
-                ('type "{0}"' -f (Join-Path $Dir 'protection.json')),
-                'exit /b 0'
-            )
-            [IO.File]::WriteAllText((Join-Path $Dir 'gh.cmd'), ($cmd -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
+            # #5211 : gh.ps1 pur. Route /protection ; sinon sert la liste vide.
+            $shim = @'
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$verb = if ($args.Count -gt 0) { "$($args[0])" } else { '' }
+$url  = if ($args.Count -gt 1) { "$($args[1])" } else { '' }
+if ($verb -ne 'api') { exit 1 }
+$u = $url
+if ($u.Length -ge 2 -and $u.StartsWith('"') -and $u.EndsWith('"')) { $u = $u.Substring(1, $u.Length - 2) }
+if ($u -match '/protection') { Get-Content -LiteralPath (Join-Path $dir 'protection.json'); exit 0 }
+Get-Content -LiteralPath (Join-Path $dir 'list.json'); exit 0
+'@
+            [IO.File]::WriteAllText((Join-Path $Dir 'gh.ps1'), $shim, [Text.UTF8Encoding]::new($false))
         } else {
             $cmd = @(
                 '#!/bin/sh',

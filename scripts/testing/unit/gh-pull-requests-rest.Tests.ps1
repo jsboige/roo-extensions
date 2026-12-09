@@ -28,7 +28,16 @@
 #   - chemins en slashes `/` (les backslashs ne sont pas des séparateurs sous POSIX :
 #     `git -C "$PSScriptRoot\..\..\.."` crashe le BeforeAll en CI) ;
 #   - [IO.Path]::GetTempPath() (pas $env:TEMP, non défini sous Linux) ;
-#   - shim gh.cmd sous Windows, script sh exécutable sous Linux.
+#   - shim gh.ps1 sous Windows (#5211), script sh exécutable sous Linux.
+#
+# #5211 : le shim Windows est un gh.ps1 (pas de gh.cmd). Sous pwsh 7
+# (`PSNativeCommandArgumentPassing=Windows`), `cmd.exe` RE-PARSE la ligne de
+# commande d'un batch et COUPE au premier `&` de la query string AVANT de remplir
+# `%*` : un gh.cmd ne reçoit jamais l'URL entière (mesuré ai-01 08/12). PowerShell
+# résout gh.ps1 AVANT gh.cmd (ExternalScript) et un .ps1 reçoit $args TEL QUEL —
+# l'URL avec ses `&` en UN argument. Le shim retire les guillemets LITTÉRAUX que
+# le helper ajoute sous 5.1. Pour #3731, seul le chemin bruyant garde un gh.cmd
+# sans URL : le test mesure le vrai comportement natif stderr sous PowerShell 5.1.
 #
 # Exécution : powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/gh-pull-requests-rest.Tests.ps1
 
@@ -66,28 +75,39 @@ BeforeAll {
         # une seule ligne et le helper les relit comme un objet unique.
         $parsed = ConvertFrom-Json -InputObject $Json
         $lines = @(foreach ($item in @($parsed)) { $item | ConvertTo-Json -Compress -Depth 5 })
+        # Le JSON est REJOUÉ tel quel depuis un FICHIER (jamais echo/type, qui
+        # casseraient sous cmd ; jamais un echo inline : parenthèses/guillemets).
+        [System.IO.File]::WriteAllText((Join-Path $Dir 'out.json'), (($lines -join "`n") + "`n"), [System.Text.Encoding]::ASCII)
+        if ($ExitCode -ne 0) { New-Item -ItemType File -Path (Join-Path $Dir 'exit.flag') -Force | Out-Null }
+        if ($NoisyStderr) { New-Item -ItemType File -Path (Join-Path $Dir 'noisy.flag') -Force | Out-Null }
         if ($script:HostIsWindows) {
-            $cmd = @(
-                '@echo off',
-                'setlocal EnableDelayedExpansion',
-                'if /I "%~1"=="api" goto rest',
-                ('>>"{0}" echo %~1' -f $log),
-                'echo GraphQL: API rate limit exceeded for user ID 999. 1>&2',
-                'exit /b 1',
-                ':rest',
-                # Expansion retardée : sinon cmd développe %~2 au parse de
-                # toute la ligne et réinterprète les & de la query string.
-                'setlocal EnableDelayedExpansion',
-                'set "URL=%~2"',
-                ('set "LOG={0}"' -f $log),
-                '>>"%LOG%" echo api !URL!'
-            )
-            if ($NoisyStderr) { $cmd += 'echo warning: deprecation notice 1>&2' }
-            $cmd += @($lines | ForEach-Object { 'echo ' + $_ })
-            $cmd += @(('exit /b {0}' -f $ExitCode))
-            # WriteAllText déterministe : Set-Content ajoute un CRLF final qui,
-            # côté sh, rend `fi\r` != mot-clé fi (fumé sous WSL : « expecting fi »).
-            [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.cmd'), ($cmd -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+            if ($NoisyStderr) {
+                $cmd = @('@echo off', ('type "{0}"' -f (Join-Path $Dir 'out.json')), 'echo warning: deprecation notice 1>&2', 'exit /b 0')
+                [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.cmd'), ($cmd -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+            }
+            else {
+                # #5211 : gh.ps1 PUR. $args arrive INTACT ; on sert out.json via
+                # Get-Content (stdout fidèle), jamais via une commande cmd.
+                $shim = @'
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$log = Join-Path $dir 'calls.log'
+$verb = if ($args.Count -gt 0) { "$($args[0])" } else { '' }
+$url  = if ($args.Count -gt 1) { "$($args[1])" } else { '' }
+if ($verb -ne 'api') {
+    [IO.File]::AppendAllText($log, ($verb + [Environment]::NewLine))
+    Write-Error 'GraphQL: API rate limit exceeded for user ID 999.'
+    exit 1
+}
+$u = $url
+if ($u.Length -ge 2 -and $u.StartsWith('"') -and $u.EndsWith('"')) { $u = $u.Substring(1, $u.Length - 2) }
+[IO.File]::AppendAllText($log, ('api ' + $u + [Environment]::NewLine))
+Get-Content -LiteralPath (Join-Path $dir 'out.json')
+if (Test-Path (Join-Path $dir 'exit.flag')) { exit 1 }
+exit 0
+'@
+                [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.ps1'), $shim, [System.Text.UTF8Encoding]::new($false))
+            }
         }
         else {
             # POSIX : script sh exécutable. Les lignes JSON n'y contiennent ni quote
@@ -157,48 +177,42 @@ BeforeAll {
             [System.IO.File]::WriteAllText((Join-Path $Dir $pair.f), $pair.c, [System.Text.Encoding]::ASCII)
         }
         if ($FailRuns) { New-Item -ItemType File -Path (Join-Path $Dir 'fail-runs.flag') -Force | Out-Null }
+        if ($ExitCode -ne 0) { New-Item -ItemType File -Path (Join-Path $Dir 'exit.flag') -Force | Out-Null }
         if ($script:HostIsWindows) {
-            $cmd = @(
-                '@echo off',
-                'if /I not "%~1"=="api" goto graphql',
-                'set "URL=%~2"',
-                ('>>"{0}" echo api "%URL%"' -f $log),
-                'echo "%URL%" | findstr /I /C:"pulls?" >nul',
-                'if not errorlevel 1 goto list',
-                'echo "%URL%" | findstr /I /C:"/files" >nul',
-                'if not errorlevel 1 goto files',
-                'echo "%URL%" | findstr /I /C:"/reviews" >nul',
-                'if not errorlevel 1 goto reviews',
-                'echo "%URL%" | findstr /I /C:"/check-runs" >nul',
-                'if not errorlevel 1 goto runs',
-                'goto pr',
-                ':list',
-                'echo "%URL%" | findstr /I /C:"page=2" >nul',
-                'if not errorlevel 1 goto list2',
-                ('type "{0}"' -f (Join-Path $Dir 'list-page1.json')),
-                'exit /b 0',
-                ':list2',
-                ('type "{0}"' -f (Join-Path $Dir 'list-page2.json')),
-                'exit /b 0',
-                ':files',
-                ('type "{0}"' -f (Join-Path $Dir 'files.json')),
-                ('exit /b {0}' -f $ExitCode),
-                ':reviews',
-                ('type "{0}"' -f (Join-Path $Dir 'reviews.json')),
-                ('exit /b {0}' -f $ExitCode),
-                ':runs',
-                ('if exist "{0}" exit /b 1' -f (Join-Path $Dir 'fail-runs.flag')),
-                ('type "{0}"' -f (Join-Path $Dir 'runs.json')),
-                ('exit /b {0}' -f $ExitCode),
-                ':pr',
-                ('type "{0}"' -f (Join-Path $Dir 'pr.json')),
-                ('exit /b {0}' -f $ExitCode),
-                ':graphql',
-                ('>>"{0}" echo %~1' -f $log),
-                'echo GraphQL: API rate limit exceeded for user ID 999. 1>&2',
-                'exit /b 1'
-            )
-            [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.cmd'), ($cmd -join "`r`n") + "`r`n", [System.Text.Encoding]::ASCII)
+            # #5211 : gh.ps1 PUR. Routage par URL sur $u (nue, sans guillemets).
+            # Ordre : liste (pulls?) AVANT les sous-routes /files /reviews
+            # /check-runs ; le détail pr.json en dernier recours. Log sans
+            # guillemets (cohérent avec New-GhShim).
+            $shim = @'
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$log = Join-Path $dir 'calls.log'
+$verb = if ($args.Count -gt 0) { "$($args[0])" } else { '' }
+$url  = if ($args.Count -gt 1) { "$($args[1])" } else { '' }
+if ($verb -ne 'api') {
+    [IO.File]::AppendAllText($log, ($verb + [Environment]::NewLine))
+    Write-Error 'GraphQL: API rate limit exceeded for user ID 999.'
+    exit 1
+}
+$u = $url
+if ($u.Length -ge 2 -and $u.StartsWith('"') -and $u.EndsWith('"')) { $u = $u.Substring(1, $u.Length - 2) }
+[IO.File]::AppendAllText($log, ('api ' + $u + [Environment]::NewLine))
+function Out-Json([string]$f) { Get-Content -LiteralPath (Join-Path $dir $f) }
+$ec = 0
+if (Test-Path (Join-Path $dir 'exit.flag')) { $ec = 1 }
+if ($u -match 'pulls\?') {
+    if ($u -match 'page=2') { Out-Json 'list-page2.json' } else { Out-Json 'list-page1.json' }
+    exit 0
+}
+if ($u -match '/files')      { Out-Json 'files.json';   exit $ec }
+if ($u -match '/reviews')    { Out-Json 'reviews.json'; exit $ec }
+if ($u -match '/check-runs') {
+    if (Test-Path (Join-Path $dir 'fail-runs.flag')) { exit 1 }
+    Out-Json 'runs.json'; exit $ec
+}
+Out-Json 'pr.json'; exit $ec
+'@
+            [System.IO.File]::WriteAllText((Join-Path $Dir 'gh.ps1'), $shim, [System.Text.UTF8Encoding]::new($false))
         }
         else {
             $cmd = @(
@@ -299,15 +313,8 @@ Describe 'Get-PullRequestSummary — normalisation REST (#4150)' {
     }
 
     It '#3731 : stderr non vide sous EAP=Stop est terminant en 5.1 — le catch rend Ok, jamais un crash (review #4616 R2)' {
-        # gh réussit (exit 0) MAIS écrit sur stderr. Sans le catch, le chemin 5.1
-        # meurt (NativeCommandError TERMINANT sous EAP=Stop) AVANT le fail-safe
-        # « KEPT » — ce que ce test pousse et vérifie.
-        # Assertion par hôte, honnête sur ce qui est mesuré :
-        #   - powershell.exe 5.1 (mesuré sur ce siège) : Ok = $false — la panne
-        #     stderr est contenue par le catch, l'appelant garde sa branche ;
-        #   - pwsh 7 (CI) : la VALEUR dépend de sémantiques stderr propres à chaque
-        #     7.x, non mesurées depuis un siège sans pwsh — on n'affirme que la
-        #     forme (Ok défini, pas de crash, cohérence Items).
+        # Le chemin bruyant délègue à un gh.cmd SANS URL : c'est le vrai natif qui
+        # déclenche NativeCommandError sous 5.1, pas une erreur PowerShell du shim.
         $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
             -Json '[{"number":9,"state":"open","merged_at":null,"head_ref":"wt/noisy"}]' -NoisyStderr
         try {

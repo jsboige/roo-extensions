@@ -28,17 +28,22 @@ BeforeAll {
         New-Item -ItemType Directory -Path $Dir -Force | Out-Null
         $log = Join-Path $Dir 'calls.log'
         if ($script:HostIsWindows) {
-            $cmd = @(
-                '@echo off',
-                'setlocal EnableDelayedExpansion',
-                'if /I not "%~1"=="api" exit /b 1',
-                'set "URL=%~2"',
-                ('set "LOG={0}"' -f $log),
-                '>>"%LOG%" echo api !URL!',
-                $Routes,
-                'exit /b 1'
-            )
-            [IO.File]::WriteAllText((Join-Path $Dir 'gh.cmd'), ($cmd -join "`r`n") + "`r`n", [Text.Encoding]::ASCII)
+            # #5211 : gh.ps1 pur. Préambule = log de l'appel api (URL nue, sans
+            # guillemets 5.1) ; $Routes est du code PowerShell de routage sur $u
+            # (chaque branche sert un fichier puis exit 0).
+            $shim = @'
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$log = Join-Path $dir 'calls.log'
+$verb = if ($args.Count -gt 0) { "$($args[0])" } else { '' }
+$url  = if ($args.Count -gt 1) { "$($args[1])" } else { '' }
+if ($verb -ne 'api') { exit 1 }
+$u = $url
+if ($u.Length -ge 2 -and $u.StartsWith('"') -and $u.EndsWith('"')) { $u = $u.Substring(1, $u.Length - 2) }
+[IO.File]::AppendAllText($log, ('api ' + $u + [Environment]::NewLine))
+function Out-Json([string]$f) { Get-Content -LiteralPath (Join-Path $dir $f) }
+'@ + "`n" + $Routes + "`nexit 1`n"
+            [IO.File]::WriteAllText((Join-Path $Dir 'gh.ps1'), $shim, [Text.UTF8Encoding]::new($false))
         } else {
             $cmd = @(
                 '#!/bin/sh',
@@ -78,17 +83,14 @@ Describe 'review-dedup-helper — REST pagination and bare URL (#4645)' {
         Write-Fixture -Dir $dir -Name 'reviews-2.json' -Lines @(New-Line 'review 101')
         Write-Fixture -Dir $dir -Name 'comments.json' -Lines @(New-Line 'a conversation note')
         if ($script:HostIsWindows) {
+            # #5211 : $Routes en PowerShell — routage sur $u (URL nue).
             $routes = @(
-                'echo "!URL!" | findstr /I /C:"/pulls/" >nul',
-                'if errorlevel 1 goto comments',
-                'echo "!URL!" | findstr /I /C:"page=2" >nul',
-                ('if not errorlevel 1 type "{0}" & exit /b 0' -f (Join-Path $dir 'reviews-2.json')),
-                ('type "{0}"' -f (Join-Path $dir 'reviews-1.json')),
-                'exit /b 0',
-                ':comments',
-                ('type "{0}"' -f (Join-Path $dir 'comments.json')),
-                'exit /b 0'
-            ) -join "`r`n"
+                'if ($u -match ''/pulls/'') {',
+                '    if ($u -match ''page=2'') { Out-Json ''reviews-2.json''; exit 0 }',
+                '    Out-Json ''reviews-1.json''; exit 0',
+                '}',
+                'Out-Json ''comments.json''; exit 0'
+            ) -join "`n"
         } else {
             $routes = @(
                 'case "$2" in',
@@ -117,12 +119,11 @@ Describe 'verify-commit-citations — PR detail join and bare URL (#4645)' {
         $dir = Join-Path $script:TmpRoot ('citation-shim-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
         Write-Fixture -Dir $dir -Name 'pr.json' -Lines @('{', '  "state": "closed",', '  "merged": true,', '  "title": "done"', '}')
         if ($script:HostIsWindows) {
+            # #5211 : $Routes en PowerShell — /pulls/ -> pr.json, sinon exit 1.
             $routes = @(
-                'echo "!URL!" | findstr /I /C:"/pulls/" >nul',
-                'if errorlevel 1 exit /b 1',
-                ('type "{0}"' -f (Join-Path $dir 'pr.json')),
-                'exit /b 0'
-            ) -join "`r`n"
+                'if ($u -notmatch ''/pulls/'') { exit 1 }',
+                'Out-Json ''pr.json''; exit 0'
+            ) -join "`n"
         } else {
             $routes = @(
                 'case "$2" in',
