@@ -962,6 +962,42 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(out.getvalue().count("(close)"), 1)
         self.assertIn("5 question(s) ouverte(s)", out.getvalue())
 
+    def test_answered_mark_tail_demand_keeps_the_question_open(self):
+        # #5228, revue CHANGES_REQUESTED d'ai-01 (08/12) : `répondue « … »`
+        # fermait quelle que soit la suite. Une réponse PARTIELLE sortait de la
+        # vue (`répondue « OK pour a) » — b) reste posé : faut-il X ?`), sens
+        # dangereux de l'erreur ; une clôture plausible (`par jsboige`,
+        # `— merci`) doit rester close. Garde de queue limitée aux marques de
+        # demande d'ai-01 : `?`, `reste`, `en attente`, `ouvert(e)`, `posé(e)`,
+        # `à trancher`.
+        # Les quatre dernières lignes sont le reliquat CONNU, hors du périmètre
+        # demandé (annulée / conditionnelle / rien sur / citation vide) : elles
+        # restent closes ici pour que tout élargissement soit un geste délibéré,
+        # et elles sont consignées en issue de constat.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q40** (6 j) répondue « OK pour a) » — b) reste posé : faut-il X ?
+- **Q41 répondue « OK pour a) », b) en attente
+- **Q43** (6 j) répondue « OK pour a) » par jsboige
+- **Q44** (6 j) répondue « OK » — merci
+- **Q58 répondue « OK » — reste ouverte en attente de b)
+- **Q62 — répondue « b » ?
+- **Q65 répondue « OK pour b) sur po-2027, à étendre »
+- **Q76 — répondue « OK pour a) » le 08/12, b) reste posé
+- **Q60 répondue « OK » si le user confirme
+- **Q78 répondue « b » — mais la décision est annulée le 09/12
+- **Q61 répondue « non » à a), rien sur b)
+- **Q42 répondue « »
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q40", "open"), ("Q41", "open"), ("Q43", "closed"),
+                          ("Q44", "closed"), ("Q58", "open"), ("Q62", "open"),
+                          ("Q65", "closed"), ("Q76", "open"), ("Q60", "closed"),
+                          ("Q78", "closed"), ("Q61", "closed"), ("Q42", "closed")])
+        self.assertEqual(lane["question_count_open"], 5)
+
     def test_aggregate_line_is_not_a_question(self):
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
