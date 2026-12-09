@@ -364,6 +364,54 @@ Describe 'measure-wsl-commit.ps1 - pure functions (all platforms)' {
             @(ConvertFrom-WslListVerbose "Il n'y a aucune distribution.").Count | Should -Be 0
             @(ConvertFrom-WslListVerbose '').Count | Should -Be 0
         }
+
+        It 'keeps a distro whose name carries a space (#5223 review: (\S+) dropped it silently)' {
+            $text = "  NAME            STATE           VERSION`r`n" +
+                "  Ubuntu 22.04    Running         2`r`n" +
+                "* My Distro       Stopped         1`r`n" +
+                "  docker-desktop  Running         2`r`n"
+            $d = ConvertFrom-WslListVerbose $text
+            @($d).Count | Should -Be 3
+            $d[0].Name | Should -Be 'Ubuntu 22.04'
+            $d[0].State | Should -Be 'Running'
+            $d[1].Name | Should -Be 'My Distro'
+            $d[1].Version | Should -Be 1
+            $d[2].Name | Should -Be 'docker-desktop'
+        }
+    }
+
+    Context 'Select-WslVmmem (#5223 review: [0] could pair with another VM)' {
+        It 'prefers vmmemWSL over a Hyper-V or Sandbox vmmem listed first' {
+            $v = @(
+                [pscustomobject]@{ Name = 'vmmem'; Id = 11; PrivateBytes = 1GB },
+                [pscustomobject]@{ Name = 'vmmemWSB'; Id = 12; PrivateBytes = 2GB },
+                [pscustomobject]@{ Name = 'vmmemWSL'; Id = 13; PrivateBytes = 3GB })
+            $r = Select-WslVmmem $v
+            $r.Selected.Id | Should -Be 13
+            $r.Error | Should -BeNullOrEmpty
+        }
+
+        It 'takes a single legacy vmmem entry (older WSL builds name the VM vmmem)' {
+            $r = Select-WslVmmem @([pscustomobject]@{ Name = 'vmmem'; Id = 21; PrivateBytes = 1GB })
+            $r.Selected.Id | Should -Be 21
+            $r.Error | Should -BeNullOrEmpty
+        }
+
+        It 'pairs nothing and says why when the WSL entry is ambiguous' {
+            $v = @(
+                [pscustomobject]@{ Name = 'vmmem'; Id = 31; PrivateBytes = 1GB },
+                [pscustomobject]@{ Name = 'vmmemWSB'; Id = 32; PrivateBytes = 2GB })
+            $r = Select-WslVmmem $v
+            $r.Selected | Should -BeNullOrEmpty
+            $r.Error | Should -Match '2 candidates, 0 named vmmemWSL \(vmmem#31, vmmemWSB#32\)'
+        }
+
+        It 'is silent when there is no vmmem at all' {
+            $r = Select-WslVmmem @()
+            $r.Selected | Should -BeNullOrEmpty
+            $r.Error | Should -BeNullOrEmpty
+            (Select-WslVmmem $null).Error | Should -BeNullOrEmpty
+        }
     }
 
     Context 'Get-WslCommitDerived (the two exit criteria of #5222)' {

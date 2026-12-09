@@ -321,11 +321,31 @@ function ConvertFrom-WslListVerbose {
     param([string]$Text)
     $distros = @()
     foreach ($line in ("$Text" -split "`n")) {
-        if ($line -match '^\s*\*?\s*(\S+)\s+(Running|Stopped|Installing)\s+(\d)\s*$') {
+        # (.+?) and not (\S+): a distro name may carry a space ("Ubuntu 22.04"),
+        # and Get-WslProbeArguments already quotes it (#5223 review).
+        if ($line -match '^\s*\*?\s*(.+?)\s+(Running|Stopped|Installing)\s+(\d)\s*$') {
             $distros += [pscustomobject][ordered]@{ Name = $Matches[1]; State = $Matches[2]; Version = [int]$Matches[3] }
         }
     }
     return $distros
+}
+
+function Select-WslVmmem {
+    # The WSL VM is the vmmemWSL process. A host that also runs a Hyper-V VM or
+    # Windows Sandbox carries other vmmem* entries (vmmem, vmmemWSB): pair the
+    # derived fields only with an unambiguous entry, and say why otherwise
+    # (#5223 review).
+    param($Vmmem)
+    $all = @($Vmmem | Where-Object { $null -ne $_ })
+    $wsl = @($all | Where-Object { $_.Name -eq 'vmmemWSL' })
+    if ($wsl.Count -eq 1) { return [pscustomobject]@{ Selected = $wsl[0]; Error = $null } }
+    if ($wsl.Count -eq 0 -and $all.Count -eq 1) { return [pscustomobject]@{ Selected = $all[0]; Error = $null } }
+    if ($all.Count -eq 0) { return [pscustomobject]@{ Selected = $null; Error = $null } }
+    $names = ($all | ForEach-Object { "$($_.Name)#$($_.Id)" }) -join ', '
+    return [pscustomobject]@{
+        Selected = $null
+        Error = "vmmem: $($all.Count) candidates, $($wsl.Count) named vmmemWSL ($names): derived vmmem fields left null"
+    }
 }
 
 function Get-MemInfoBytes {
@@ -481,9 +501,15 @@ if (@($doc.Namespaces).Count -gt 0) {
 }
 
 $vm0 = $null
-if ($doc.Host -and @($doc.Host.Vmmem).Count -gt 0) { $vm0 = @($doc.Host.Vmmem)[0] }
 $gpa = $null
-if ($doc.Host -and @($doc.Host.HypervisorPartitions).Count -eq 1) { $gpa = @($doc.Host.HypervisorPartitions)[0].GpaBytes }
+if ($doc.Host) {
+    $pick = Select-WslVmmem $doc.Host.Vmmem
+    $vm0 = $pick.Selected
+    if ($pick.Error) { $doc.Errors += $pick.Error }
+    $nPart = @($doc.Host.HypervisorPartitions).Count
+    if ($nPart -eq 1) { $gpa = @($doc.Host.HypervisorPartitions)[0].GpaBytes }
+    elseif ($nPart -gt 1) { $doc.Errors += "hypervisor partitions: $nPart found: GPA pages not paired, CommitMinusGpaBytes left null" }
+}
 $memInfo = $null
 if ($doc.Guest) { $memInfo = $doc.Guest.MemInfoKB }
 $doc.Derived = Get-WslCommitDerived -VmmemPrivateBytes $(if ($vm0) { $vm0.PrivateBytes } else { $null }) `
