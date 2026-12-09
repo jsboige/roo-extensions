@@ -971,10 +971,10 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         # `— merci`) doit rester close. Garde de queue limitée aux marques de
         # demande d'ai-01 : `?`, `reste`, `en attente`, `ouvert(e)`, `posé(e)`,
         # `à trancher`.
-        # Les quatre dernières lignes sont le reliquat CONNU, hors du périmètre
-        # demandé (annulée / conditionnelle / rien sur / citation vide) : elles
-        # restent closes ici pour que tout élargissement soit un geste délibéré,
-        # et elles sont consignées en issue de constat.
+        # Le reliquat connu de ce passage (annulée / conditionnelle / rien sur /
+        # citation vide / réserve dans la citation) était lu close et consigné
+        # en issue de constat (#5247) : il est rouvert depuis, ses six sujets
+        # sont rejoués par le test dédié de #5247.
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -995,9 +995,81 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
                          [("Q40", "open"), ("Q41", "open"), ("Q43", "closed"),
                           ("Q44", "closed"), ("Q58", "open"), ("Q62", "open"),
-                          ("Q65", "closed"), ("Q76", "open"), ("Q60", "closed"),
-                          ("Q78", "closed"), ("Q61", "closed"), ("Q42", "closed")])
-        self.assertEqual(lane["question_count_open"], 5)
+                          ("Q65", "open"), ("Q76", "open"), ("Q60", "open"),
+                          ("Q78", "open"), ("Q61", "open"), ("Q42", "open")])
+        self.assertEqual(lane["question_count_open"], 10)
+
+    def test_answered_mark_with_a_reserve_keeps_the_question_open(self):
+        # #5247 (constat po-2024, 09/12) : après la garde de queue de rx#5238,
+        # six lignes du reliquat de po-2027 restaient closes — une question
+        # encore ouverte disparaissait de la vue, le sens coûteux de l'erreur.
+        # Les six sujets de l'issue, mot pour mot, sur les formes écrites du
+        # `global` (titre en gras, Qid en gras et marque hors du gras, ligne
+        # nue) : partielle, réserve DANS la citation, conditionnelle, annulée,
+        # contradictoire, citation vide.
+        # Les clôtures plausibles restent closes : la ligne de #5228, les deux
+        # d'ai-01 (attribution, remerciement), une citation qui porte une
+        # virgule sans réserve, une réponse double et cohérente (une seconde
+        # citation n'est pas une contradiction), et les deux tours concessifs
+        # (`sauf si`, `même si`), qui ne conditionnent pas la réponse.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q61 répondue « non » à a), rien sur b)**
+- **Q65 répondue « OK pour b) sur po-2027, à étendre »** (3 j)
+- **Q60** répondue « OK » si le user confirme
+- Q78 répondue « b » — mais la décision est annulée le 09/12
+- **Q79 répondue « OK » et « non » : deux réponses contradictoires**
+- **Q42 répondue « »**
+- **Q3 répondue « b »** (22/11, en session interactive) : la passe des trois axes a été faite.
+- **Q43 répondue « OK pour a) » par jsboige**
+- **Q44 répondue « OK » — merci**
+- **Q45 répondue « oui, merci »**
+- **Q46 répondue « OK, fait le 06/12 »**
+- **Q47 répondue « non » — sauf si la lane préfère b)**
+- **Q48 répondue « oui », même si tardif**
+- **Q49 répondue « OK pour a) » et « b) »**
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q61", "open"), ("Q65", "open"), ("Q60", "open"),
+                          ("Q78", "open"), ("Q79", "open"), ("Q42", "open"),
+                          ("Q3", "closed"), ("Q43", "closed"),
+                          ("Q44", "closed"), ("Q45", "closed"),
+                          ("Q46", "closed"), ("Q47", "closed"),
+                          ("Q48", "closed"), ("Q49", "closed")])
+        self.assertEqual(lane["question_count_open"], 6)
+        self.assertEqual(lane["question_count_closed"], 8)
+
+    def test_answered_mark_each_reserve_marker_is_exercised(self):
+        # #5247, suite : les six sujets de l'issue ne mobilisent qu'un marqueur
+        # par classe. Une ligne par autre marqueur de la liste, pour qu'aucun
+        # ne soit du code mort — et le contre-témoin du retrait : `retirée` est
+        # aussi une marque de clôture (CLOSED_MARK), il ne rouvre que ancré à
+        # ce qui a été décidé.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q90 répondue « OK pour a) », rien pour b)**
+- **Q91 répondue « OK pour a) » — pas de réponse sur b)**
+- **Q92 répondue « oui » sous réserve du pré-vol**
+- **Q93 répondue « oui » à condition que la lane X valide**
+- **Q94 répondue « OK » — GO conditionnel**
+- **Q95 répondue « OK » — à confirmer par le user**
+- **Q96 répondue « oui » — le GO est révoqué**
+- **Q97 répondue « oui » — l'accord est retiré**
+- **Q98 répondue « b » — annulation de la décision le 09/12**
+- **Q99 répondue « OK, à vérifier sur po-2028 »**
+- **Q88 répondue « non » — retrait de la demande le 08/12**
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q90", "open"), ("Q91", "open"), ("Q92", "open"),
+                          ("Q93", "open"), ("Q94", "open"), ("Q95", "open"),
+                          ("Q96", "open"), ("Q97", "open"), ("Q98", "open"),
+                          ("Q99", "open"), ("Q88", "closed")])
+        self.assertEqual(lane["question_count_open"], 10)
+        self.assertEqual(lane["question_count_closed"], 1)
 
     def test_aggregate_line_is_not_a_question(self):
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
