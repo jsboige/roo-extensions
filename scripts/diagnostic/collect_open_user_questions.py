@@ -1646,9 +1646,9 @@ def main(argv=None):
     parser.add_argument("--dashboards-dir",
                         default=str(resolve_mirror_dashboards_dir()),
                         help="répertoire des dashboards du miroir (défaut : "
-                             "$ROOSYNC_SHARED_PATH/dashboards, sinon le miroir "
-                             "G: d'ai-01 — même résolution que l'organe des "
-                             "escalades, #5252)")
+                             "$ROOSYNC_SHARED_PATH/dashboards si la variable est "
+                             "définie et non vide, sinon le miroir G: d'ai-01 — "
+                             "même résolution que l'organe des escalades, #5252)")
     parser.add_argument("--dashboard-file", action="append", default=None,
                         dest="dashboard_files", metavar="FILE",
                         help="dashboard explicite (répétable ; remplace --dashboards-dir) "
