@@ -225,6 +225,29 @@ on:
       # path must re-trigger the job that runs it (same rule as the two
       # entries above).
       - 'scripts/diagnostic/probe-qdrant-ingress.py'
+      # #5240 (08-09/12): the rest of the class, closed in one batch. Measured with a
+      # hook on importlib.util.spec_from_file_location during a real 964-test run: 24
+      # scripts are loaded at run time, 13 of them were listed nowhere below. Same rule
+      # as the thirteen instances above — each has its own test in
+      # scripts/testing/python/**, which re-ran nothing when only the script changed.
+      # Ten are fleet instruments seats execute themselves (config/session views, the
+      # seat census, the approval-wait scanner, the fleet-view runner): a silent
+      # regression there lands on every seat. Cost, measured: over 60 days and 756
+      # commits, exactly ONE commit touched only one of these files.
+      # (collect_open_user_questions.py, the 13th, travels in rx#5239.)
+      - 'scripts/diagnostic/check-gh-seat-identity.py'
+      - 'scripts/diagnostic/check-mcp-seats.py'
+      - 'scripts/diagnostic/config-view.py'
+      - 'scripts/diagnostic/config-view-fleet.py'
+      - 'scripts/diagnostic/probe-codebase-search.py'
+      - 'scripts/diagnostic/run-fleet-view-check.py'
+      - 'scripts/diagnostic/scan-approval-waits.py'
+      - 'scripts/diagnostic/session-view.py'
+      - 'scripts/diagnostic/session-view-fleet.py'
+      # three measurement scripts the suite loads too — same gap, same guard:
+      - 'scripts/analysis/condensation-g8b/floor.py'
+      - 'scripts/analysis/condensation-g8b/measure.py'
+      - 'scripts/analysis/replay-4434.py'
       # #4334 (NanoClaw on #4496): test_measure_mode_prompt_prefix.py in
       # scripts/testing/python/ guards the format sniffing of this instrument;
       # a change to the instrument alone must re-run it (same rule as above).
