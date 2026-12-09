@@ -1,7 +1,7 @@
 # Organe de caviardage des traces locales — `redact-local-traces.py` (#5156)
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
-**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 32 cas, stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 44 cas (42 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
 **Origine :** issue #5156 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer.
 
 ---
@@ -46,6 +46,7 @@ Règles appliquées aux valeurs retenues :
 
 - valeur vide ou de moins de 8 caractères : écartée (note) si elle vient du filtre par défaut, **erreur** (exit 1) si l'opérateur l'a nommée ;
 - une même valeur sous deux noms : un seul masque ;
+- une valeur **non citée** qui porte `#` (`NOM=abc #def`, `NOM=abc#def`) est ambiguë — les chargeurs divergent sur ce qui est commentaire : elle est masquée sous **chacune** de ses formes (entière, coupée au premier ` #`, coupée au premier `#`), et une note le dit. Citer la valeur (`NOM="abc #def"`) lève l'ambiguïté ; `NOM="abc" # note` garde la seule valeur citée ;
 - un même nom sous deux valeurs (ancienne et nouvelle clé) : les deux sont masquées ;
 - valeurs triées de la plus longue à la plus courte : une valeur sous-chaîne d'une autre ne découpe pas le masque de la longue ;
 - une valeur qui figure dans un masque (par exemple `REDACTED`) : exit 1 — la remplacer ré-introduirait la valeur.
@@ -59,6 +60,7 @@ Un refus est compté, motivé et entraîne un code de sortie non nul ; le reste 
 | fichier binaire (octet NUL, caractères de contrôle, encodage inconnu ou non réversible) | réécrire à l'aveugle corromprait le fichier |
 | fichier suivi par git (dont sous-module) | un fichier versionné se corrige par une PR, pas par réécriture sur une branche partagée |
 | intérieur de `.git` | réécrire un dépôt est interdit |
+| dépôt nu ou miroir (pas d'arbre de travail : disposition `HEAD` + `objects/` + `refs/`, ou `git rev-parse --git-dir` qui répond là où `--show-toplevel` échoue) | même motif : sa `config` est celle d'un dépôt |
 | configuration vivante reconnue : `.env`, `.env.<profil>`, `*.env`, `.claude.json`, `credentials.json`, `.credentials.json`, `.mcp.json`, `mcp_settings.json`, `.netrc`, `kubeconfig`, `secrets.json`, `settings.json`, `appsettings*.json`, fichiers JSON sous `.claude*` (hors `projects/` et `worktrees/` : transcripts et notes restent traités), tout fichier sous `.ssh` et `.docker` et `.claudish/config.json` | source lue par un service, pas une trace : la caviarder casse le service sans retirer le secret (retirer un secret vivant = rotation, voir la [procédure de retrait](secret-withdrawal-procedure.md)). Les sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`) **sont** traitées. |
 | fichier trousseau source | il porte les valeurs à masquer |
 | lien symbolique, jonction (dossier ou fichier) | écrire ciblerait la cible ; couvert par un test qui pose une vraie jonction (Windows) et un vrai lien (POSIX) |
@@ -114,10 +116,16 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 - `.env.example` et `.env.template` sont refusés comme fichiers de clés vivants (même règle que la garde #5047) ; un gabarit ne porte pas de secret à retirer.
 - Le trousseau source, s'il est aussi une cible, est refusé : le caviarder exigerait un second passage avec un autre trousseau.
 - La sortie imprime une ligne par fichier : au-delà de quelques centaines, la rediriger.
+- **Une valeur sur plusieurs lignes n'est pas lue** (clé PEM citée sur plusieurs lignes) : ses lignes sont comptées « sans NOM=VALEUR lisible » et ignorées, et une trace qui porte cette clé sort **`[CLEAN]`**. Un `[CLEAN]` n'est donc pas une preuve pour une clé multi-ligne : la masquer par `--from-env` ou une autre voie (phase 2).
+- **Les formes encodées ne sont pas cherchées** : une valeur encodée en URL (`%2B`, `%40`…) ou en base64 dans une trace sort `[CLEAN]` (phase 2).
+- **La liste des configurations vivantes couvre les formes nommées ci-dessus**, pas toute configuration vivante possible : un fichier lu par un service sous un autre nom est traité comme une trace.
+- **Un dépôt nu est reconnu par sa disposition ou par git** : un dépôt nu qui n'a ni `HEAD`, ni `objects/`, ni `refs/` à sa racine, et que git refuse de lire (propriétaire douteux, `safe.directory`), serait lu « hors dépôt ».
 
 ## Mesure
 
-07/12/2026, depuis `myia-ai-01` : 32 cas, **OK sous Windows 11 (Python 3.14.3), 2 ignorés** (liens symboliques et mode POSIX) ; **OK sous WSL Ubuntu (Python 3.12.3), 1 ignoré** (jonction Windows). Entre les deux plateformes, chaque cas a tourné au moins une fois, dont un journal de session JSONL qui reste du JSON valide ligne à ligne. La découverte complète de `scripts/testing/python/`, telle que la CI la lance, passe aussi sous Windows (941 tests).
+07/12/2026, depuis `myia-ai-01` : 32 cas (phase 0), **OK sous Windows 11 (Python 3.14.3), 2 ignorés** (liens symboliques et mode POSIX) ; **OK sous WSL Ubuntu (Python 3.12.3), 1 ignoré** (jonction Windows). Entre les deux plateformes, chaque cas a tourné au moins une fois, dont un journal de session JSONL qui reste du JSON valide ligne à ligne. La découverte complète de `scripts/testing/python/`, telle que la CI la lance, passe aussi sous Windows (941 tests).
+
+09/12/2026, phase 1 complétée (dépôt nu, `#` dans une valeur) : **42 réussis, 2 ignorés** sous Windows 11 ; les 5 nouveaux cas échouent sur la tête précédente `83472c1a` (6 échecs, mesuré).
 
 Trois défauts trouvés avant livraison, à l'essai ou en relecture : une sauvegarde `.env.bak-*` refusée comme fichier vivant ; un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés.
 

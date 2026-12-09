@@ -273,6 +273,71 @@ class OrganTestCase(unittest.TestCase):
         code, out, err = self.run_organ("--secrets-file", self.keyring, target)
         self.assertIn("[DRY-RUN]", out)
 
+    def test_keyring_value_with_space_hash_leaves_no_tail_in_clear(self):
+        # po-2023 (rx#5183, 09/12) : `abc #def` coupe au ` #` masquait `abc` et
+        # laissait `#def` en clair, sous un « 0 occurrence restante ».
+        tail = "tailpart4444"
+        self.write(self.keyring, f"DEMO_KEY_ALPHA={ALPHA} #{tail}\n")
+        whole = self.write(self.corpus / "whole.log", f"token={ALPHA} #{tail} done\n")
+        head = self.write(self.corpus / "head.log", f"token={ALPHA}\n")
+        code, out, err, manifest = self.apply(self.corpus)
+        for target in (whole, head):
+            with self.subTest(target=target.name):
+                self.assertEqual(self.entry(manifest, target)["status"], "redacted")
+                self.assertNotIn(ALPHA, target.read_text())
+        self.assertNotIn(tail, whole.read_text())
+        self.assertIn("DEMO_KEY_ALPHA : valeur non citee contenant `#`", out)
+        self.assertEqual(code, 0)
+        self.assertNotIn(tail, out)
+
+    def test_keyring_value_with_bare_hash_masks_both_forms(self):
+        # `NOM=<val>#note` : python-dotenv et bash divergent ; chaque forme est masquee.
+        self.write(self.keyring, f"DEMO_KEY_ALPHA={ALPHA}#note5555\n")
+        head = self.write(self.corpus / "head.log", f"cle {ALPHA} fin\n")
+        whole = self.write(self.corpus / "whole.log", f"cle {ALPHA}#note5555 fin\n")
+        code, out, err, manifest = self.apply(self.corpus)
+        for target in (head, whole):
+            with self.subTest(target=target.name):
+                self.assertEqual(self.entry(manifest, target)["status"], "redacted")
+                self.assertNotIn(ALPHA, target.read_text())
+        self.assertNotIn("note5555", whole.read_text())
+
+    def test_bare_repository_is_refused(self):
+        # po-2023 (rx#5183, 09/12) : un depot nu n'a pas d'entree `.git` ;
+        # `--show-toplevel` y echoue, il etait lu « hors depot » et sa config
+        # aurait ete reecrite.
+        for name in ("bare.git", "mirror"):
+            with self.subTest(name=name):
+                repo = self.corpus / name
+                git(self.corpus, "init", "-q", "--bare", name)
+                config = repo / "config"
+                original = config.read_bytes() + (
+                    f"[remote \"origin\"]\n\turl = https://u:{ALPHA}@host.invalid/x\n").encode()
+                config.write_bytes(original)
+                code, out, err, manifest = self.apply(config)
+                entry = self.entry(manifest, config)
+                self.assertEqual(entry["status"], "refused")
+                self.assertIn("depot git nu", entry["reason"])
+                self.assertEqual(config.read_bytes(), original)
+                self.assertEqual(code, 5)
+
+    def test_git_dir_without_work_tree_is_refused_even_without_bare_layout(self):
+        # Second garde, sans la disposition HEAD/objects/refs : `--git-dir` repond.
+        from unittest.mock import patch
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            rc = 0 if "--git-dir" in cmd else 128
+            return subprocess.CompletedProcess(cmd, rc, b".\n" if rc == 0 else b"", b"")
+
+        with patch.object(rlt.subprocess, "run", side_effect=fake_run), \
+                patch.object(rlt.os.path, "lexists", return_value=False):
+            with self.assertRaises(rlt.Refused) as ctx:
+                rlt.git_toplevel(self.corpus)
+        self.assertIn("depot git nu", ctx.exception.reason)
+        self.assertTrue(any("--git-dir" in cmd for cmd in calls))
+
     def test_dry_run_is_the_default_and_writes_nothing(self):
         self.make_corpus()
         before = snapshot(self.corpus)
@@ -797,6 +862,19 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(entries,
                          [("A", "1"), ("B", "deux mots"), ("C", "simple"), ("D", "espaces")])
         self.assertEqual(skipped, 2)
+
+    def test_parse_env_file_hash_forms(self):
+        ambiguous = []
+        entries, skipped = rlt.parse_env_file(
+            "A=val #c\n"
+            "B=\"q v\" # note\n"
+            "C=x#y\n"
+            "D=\"#dans la citation\"\n"
+            "E=#tout\n", ambiguous)
+        self.assertEqual(entries, [("A", "val #c"), ("A", "val"), ("B", "q v"),
+                                   ("C", "x#y"), ("C", "x"), ("D", "#dans la citation"),
+                                   ("E", "#tout")])
+        self.assertEqual((skipped, ambiguous), (0, ["A", "C"]))
 
     def test_is_live_key_file(self):
         tmp = Path(self.tmp.name)

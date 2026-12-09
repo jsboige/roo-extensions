@@ -120,12 +120,32 @@ class ConfigError(Exception):
 # --- Trousseau : d'ou viennent les valeurs -----------------------------------------
 
 
-def parse_env_file(text):
+def _unquote(value):
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        return value[1:-1]
+    return value
+
+
+def _hash_forms(value):
+    """Formes d'une valeur non citee qui porte `#` : entiere, coupee au premier
+    ` #`, coupee au premier `#`. Les chargeurs divergent (bash garde le `#`,
+    d'autres coupent) : masquer une seule forme laisserait l'autre en clair."""
+    forms = []
+    for form in (value, value.split(" #", 1)[0].rstrip(), value.split("#", 1)[0].rstrip()):
+        form = _unquote(form)
+        if form and form not in forms:
+            forms.append(form)
+    return forms
+
+
+def parse_env_file(text, ambiguous=None):
     """Lignes `NOM=VALEUR` d'un fichier `.env` -> ([(nom, valeur)], lignes ignorees).
 
     Accepte `export ` devant le nom et les guillemets apparies (retires, valeur
     prise telle quelle) ; ignore lignes vides et commentaires `#`. Une ligne sans
-    `=` ou au nom invalide est comptee, jamais affichee.
+    `=` ou au nom invalide est comptee, jamais affichee. Une valeur non citee qui
+    porte `#` rend une entree par forme (`_hash_forms`) ; son nom est ajoute a
+    `ambiguous` quand cette liste est fournie.
     """
     entries, skipped = [], 0
     for raw_line in text.splitlines():
@@ -140,16 +160,22 @@ def parse_env_file(text):
         name, _, value = line.partition("=")
         name = name.strip()
         value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        elif " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
-            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                value = value[1:-1]
         if not NAME_RE.match(name):
             skipped += 1
             continue
-        entries.append((name, value))
+        if _unquote(value) != value:
+            values = [_unquote(value)]
+        elif " #" in value and _unquote(value.split(" #", 1)[0].rstrip()) != \
+                value.split(" #", 1)[0].rstrip():
+            # `NOM="valeur" # note` : la citation tranche, la note est un commentaire.
+            values = [_unquote(value.split(" #", 1)[0].rstrip())]
+        elif "#" in value:
+            values = _hash_forms(value)
+            if ambiguous is not None and len(values) > 1:
+                ambiguous.append(name)
+        else:
+            values = [value]
+        entries.extend((name, form) for form in values)
     return entries, skipped
 
 
@@ -212,11 +238,11 @@ def load_secrets(args):
     wanted = split_names(args.names)
     if wanted is not None and not args.secrets_file:
         raise ConfigError("--names exige --secrets-file")
-    seen = set()
+    seen, ambiguous = set(), []
     for raw_path in args.secrets_file or []:
         path = os.path.abspath(os.path.expanduser(raw_path))
         try:
-            entries, skipped = parse_env_file(read_keyring_text(path))
+            entries, skipped = parse_env_file(read_keyring_text(path), ambiguous)
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise ConfigError(f"trousseau illisible : {path} ({type(exc).__name__})")
         if not entries:
@@ -251,7 +277,10 @@ def load_secrets(args):
     for name, _ in secrets:
         counts[name] = counts.get(name, 0) + 1
     for name, count in counts.items():
-        if count > 1:
+        if name in ambiguous and count > 1:
+            notes.append(f"{name} : valeur non citee contenant `#` — {count} formes masquees "
+                         "(entiere, coupee au commentaire) ; citer la valeur leve l'ambiguite")
+        elif count > 1:
             notes.append(f"{name} : {count} valeurs distinctes, masquees sous le meme nom")
     return secrets, notes, sources
 
@@ -420,6 +449,9 @@ class GitUnavailable(Exception):
     pass
 
 
+BARE_REPO_REASON = "depot git nu ou interieur d'un depot sans arbre de travail — reecrire un depot est interdit"
+
+
 def _git_env():
     env = {k: v for k, v in os.environ.items() if k not in GIT_ENV_STRIPPED}
     env.update(GIT_ENV)
@@ -457,6 +489,19 @@ def git_toplevel(directory):
         # every untracked path of a non-English seat.
         if any(os.path.lexists(p / ".git") for p in (Path(directory), *Path(directory).parents)):
             raise GitUnavailable()
+        # A bare repository (or a mirror) has no work tree and no `.git` entry,
+        # yet it is a repository: refuse on its layout, then on `--git-dir`,
+        # which answers where `--show-toplevel` cannot.
+        if any((p / "HEAD").is_file() and (p / "objects").is_dir() and (p / "refs").is_dir()
+               for p in (Path(directory), *Path(directory).parents)):
+            raise Refused(BARE_REPO_REASON)
+        try:
+            gitdir = subprocess.run(["git", "-C", str(directory), "rev-parse", "--git-dir"],
+                                    capture_output=True, env=_git_env(), timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise GitUnavailable()
+        if gitdir.returncode == 0:
+            raise Refused(BARE_REPO_REASON)
         return None
     return Path(os.fsdecode(proc.stdout).strip())
 
