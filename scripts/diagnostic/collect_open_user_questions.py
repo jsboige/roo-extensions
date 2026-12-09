@@ -844,6 +844,13 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     vraie clôture de po-2025:claudish ne porte aucun `?` (mesuré, revue du
     08/12). Reste non couvert, assumé : une question posée en prose SANS
     point d'interrogation.
+
+    Un `?` sur la ligne de déclaration refuse aussi la clôture écrite sur
+    cette même ligne (« … plus aucune question ouverte ; dois-je reposter ? »,
+    revue web2 du 08/12) : la même classe que la garde du corps, un cran plus
+    tôt — sur `main` cette forme restait « non parsée », donc visible. Quand
+    la clôture vient du corps, la ligne de déclaration reste exclue de cette
+    garde : son `?` peut être le titre de la question qu'elle clôt.
     """
     if listed or read_questions:
         return False
@@ -864,6 +871,15 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     if not stated:
         return False
     if DEMAND_INLINE_RE.search(tail):
+        return False
+    if not via_body and "?" in tail:
+        # Une question posée SUR la ligne de déclaration (« … plus aucune
+        # question ouverte ; dois-je reposter ? ») contredisait la clôture que
+        # la même ligne écrit, et l'entrée disparaissait (revue web2 du 08/12).
+        # La garde `?` du corps ne couvrait que la clôture lue dans le corps ;
+        # sur `main` cette forme restait « non parsée », donc visible. Le
+        # chemin `via_body` garde son exclusion de la ligne de déclaration :
+        # son `?` peut être le titre de la question qu'elle clôt.
         return False
     for line in lines:
         if DEMAND_FIELD_RE.match(line) or AFFIRMATIVE_OPEN_RE.search(line):
