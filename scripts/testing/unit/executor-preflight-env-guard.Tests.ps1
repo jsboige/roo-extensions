@@ -15,7 +15,9 @@
     - BEHAVIOUR: the REAL state function and the REAL exit block are extracted from
       executor-preflight.ps1 and run here against fixtures (the extraction of the #4918
       suite, workspace-refusal). No file, an empty file and a non-empty file are three
-      different outcomes.
+      different outcomes, and a hidden file counts like any other: without -Force,
+      Get-Item refuses a hidden file while Test-Path still sees it (measured on the
+      ubuntu runner, where a dot-file is hidden by name; on Windows, attribute set).
     - TEXT contracts: the check sits after the submodule is materialized and before anything
       builds; it is unconditional (not a "skip when the script is absent" probe); the three
       readers of that path agree on it; and both executor entry points name the verdict and
@@ -79,6 +81,14 @@ Describe 'Executor pre-flight live RSM config check (#5218)' {
             return [pscustomobject]@{ Repo = $root; Path = $path }
         }
 
+        # A dot-file is hidden by name on Linux (the ubuntu CI runner measured Get-Item
+        # refusing it). On Windows the attribute has to be set on purpose.
+        function Hide-ConfigFile([string]$Path) {
+            if ([System.Environment]::OSVersion.Platform -eq 'Win32NT') {
+                [System.IO.File]::SetAttributes($Path, ([System.IO.File]::GetAttributes($Path) -bor [System.IO.FileAttributes]::Hidden))
+            }
+        }
+
         # The real state function, as the pre-flight calls it.
         function Get-State([pscustomobject]$Fixture) {
             . ([scriptblock]::Create($script:stateFnText))
@@ -121,6 +131,18 @@ Describe 'Executor pre-flight live RSM config check (#5218)' {
             $fx = New-ConfigFixture -Name 'state-directory' -Directory
             Get-State $fx | Should -Be 'absent'
         }
+
+        It 'A hidden empty file is empty, not present (Get-Item refuses a hidden file without -Force)' {
+            $fx = New-ConfigFixture -Name 'state-hidden-empty' -Content ''
+            Hide-ConfigFile $fx.Path
+            Get-State $fx | Should -Be 'empty'
+        }
+
+        It 'A hidden non-empty file is present (the control: a healthy seat is not blocked)' {
+            $fx = New-ConfigFixture -Name 'state-hidden-present' -Content "A=1`n"
+            Hide-ConfigFile $fx.Path
+            Get-State $fx | Should -Be 'present'
+        }
     }
 
     Context 'Behaviour: the real exit block is executed' {
@@ -137,6 +159,20 @@ Describe 'Executor pre-flight live RSM config check (#5218)' {
 
         It 'Does not block a seat whose file is present (control)' {
             $message = Invoke-EnvGuard (New-ConfigFixture -Name 'exit-present' -Content "A=1`n")
+            $message | Should -Be 'NO THROW'
+        }
+
+        It 'Blocks with the same verdict when a hidden file is empty' {
+            $fx = New-ConfigFixture -Name 'exit-hidden-empty' -Content ''
+            Hide-ConfigFile $fx.Path
+            $message = Invoke-EnvGuard $fx
+            $message | Should -Match '^\[ENV-MISSING\] The live RSM config file is empty: mcps/internal/servers/roo-state-manager/\.env\. '
+        }
+
+        It 'Does not block a seat whose hidden file is present' {
+            $fx = New-ConfigFixture -Name 'exit-hidden-present' -Content "A=1`n"
+            Hide-ConfigFile $fx.Path
+            $message = Invoke-EnvGuard $fx
             $message | Should -Be 'NO THROW'
         }
 

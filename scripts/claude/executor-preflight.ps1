@@ -69,12 +69,15 @@ function Get-FreshnessFailure {
 # State of the live RSM config file (#5218). The wrapper (mcp-wrapper.cjs:50) and the server
 # read mcps/internal/servers/roo-state-manager/.env and nothing else. Same test as the spawn
 # guard and the restore helper (present, longer than zero bytes), spelled with -PathType Leaf
-# so a directory named .env does not pass. Measured, never read: the file holds secrets, so
-# only its state travels.
+# so a directory named .env does not pass, and with Get-Item -Force for the size. Without
+# -Force, Get-Item refuses a hidden file ("Could not find item") while Test-Path still sees
+# it: a dot-file is hidden by name on Linux (the ubuntu CI runner measured it), and the file
+# can carry the attribute on Windows (measured under 5.1 and 7.7, attribute set on purpose).
+# Measured, never read: the file holds secrets, so only its state travels.
 function Get-LiveMcpEnvState {
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'absent' }
-    if ((Get-Item -LiteralPath $Path).Length -eq 0) { return 'empty' }
+    if ((Get-Item -LiteralPath $Path -Force).Length -eq 0) { return 'empty' }
     return 'present'
 }
 
