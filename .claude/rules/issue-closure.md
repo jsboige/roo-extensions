@@ -1,51 +1,48 @@
 # Fermeture d'Issues — Regles Strictes
 
-**Version:** 1.5.0 (slim 2 — gabarit Evidence + narratives bot relocalisés, #2368)
-**MAJ:** 2026-09-26
+**Version :** 1.6.0 (amincissement #5039) · **Détail (grille de marqueurs, gabarits, incidents) :** [issue-closure-detailed.md](../../docs/harness/reference/issue-closure-detailed.md)
 
 ---
 
-## Regle Absolue
+## Règle absolue
 
-**Une issue ne peut etre fermee que si le travail est REELLEMENT TERMINE.**
+**Une issue ne se ferme que si le travail est RÉELLEMENT TERMINÉ.**
 
 ## Checklist avant fermeture
 
-- Travail termine (pas "en cours" ni "partiel")
-- Criteres d'acceptation remplis
-- Si "superseded" : remplacement couvre TOUT
-- Si "duplicate" : autre issue OUVERTE, meme scope exact
-- Si "resolved by PR" : PR MERGE (pas juste cree), couvre tout le scope
-- **Bloc Evidence** avec PR URL, commit SHA, ou user approval — gabarit : doc detaillee
-- **Issue user-originated** : grille de marqueurs → si aucun marqueur agent, presumer user-originated → exiger confirmation humaine
+- Travail terminé (ni « en cours » ni « partiel »), critères d'acceptation remplis.
+- « superseded » : le remplacement couvre TOUT · « duplicate » : autre issue **ouverte**, même scope
+  exact · « resolved by PR » : PR **mergée** (pas seulement créée), couvrant tout le scope.
+- **Bloc Evidence** obligatoire (gabarit : doc détaillée).
+- **Issue user-originated** : grille de marqueurs ; aucun marqueur agent → présumer user-originated →
+  confirmation humaine exigée.
 
-## Hard Cap
+## Hard cap
 
-**Max 3 fermetures/session** sans approbation utilisateur. Au-dela : poster `[ASK]` sur dashboard.
+**Max 3 fermetures par session** sans approbation utilisateur ; au-delà, `[ASK]` au dashboard.
 
 ## Bloc Evidence (OBLIGATOIRE)
 
-Toute fermeture cite sa preuve : **PR merge** (URL + date) · **commit** SHA reachable depuis origin/main · **user approval** (comment + date) · **obsolete** (SHA + grep → 0 hits) · **duplicate** (#MMM ouverte, scope identique).
-
-**Interdits :** "Resolved by recent improvements", "Superseded" sans ref, `[CLAIMED]` d'un agent.
+Toute fermeture cite sa preuve : **PR mergée** (URL + date) · **commit** SHA atteignable depuis
+`origin/main` · **user approval** (commentaire + date) · **obsolete** (SHA + grep → 0 hit) ·
+**duplicate** (#MMM ouverte, scope identique). **Interdits** : « Resolved by recent improvements »,
+« Superseded » sans référence, `[CLAIMED]` d'un agent.
 
 ## Fermer n'est pas fermé (#3033, #3225)
 
-Le bot de checklist **rouvre** l'issue ~4 min plus tard si des cases restent décochées — pour les **deux** chemins de fermeture :
+Le bot de checklist **rouvre** l'issue ~4 min plus tard si des cases restent décochées — pour les
+**deux** chemins de fermeture :
 
-1. **Cocher les cases AVANT** — avant le `gh issue close`, et avant le **merge** de la PR qui porte `Closes #NNN`.
+1. **Cocher les cases AVANT** — avant le `gh issue close` **et** avant le merge de la PR qui porte
+   `Closes #NNN`.
 2. **Relire l'état ≥ 5 min APRÈS** : `gh issue view N --json state,closedAt`.
 3. Ne citer la fermeture dans un `[DONE]`, un bilan ou un décompte **qu'après** cette relecture.
 
 ## Interdictions
 
-- JAMAIS "not planned" pour contourner le bot checklist
-- JAMAIS fermer sur un CLAIM sans RESULT
-- JAMAIS batch-close sans lire chaque issue
-- JAMAIS commentaire generique copie-colle
+Jamais « not planned » pour contourner le bot · jamais fermer sur un CLAIM sans RESULT · jamais
+batch-close sans lire chaque issue · jamais de commentaire générique copié-collé.
 
-## Qui peut fermer "won't fix" / "not planned" ?
+## « won't fix » / « not planned »
 
 **Uniquement** le coordinateur interactif avec approbation utilisateur, ou l'utilisateur directement.
-
-Grille marqueurs, gabarit Evidence, tableau des deux chemins, incidents fondateurs (#3216, #1487) : [issue-closure-detailed.md](../../docs/harness/reference/issue-closure-detailed.md)

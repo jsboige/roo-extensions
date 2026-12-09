@@ -68,6 +68,21 @@
 #     rétablie. Règle de la passe : on retire le récit, les attributions et les justifications,
 #     jamais un impératif. Le plafond suit la mesure (précédent #4821 : contenu mandaté par le
 #     contrat CI et la revue, pas du gras incidentel).
+#   2026-12-09, #5039 couche dépôt passe 2 : plafond des règles ABAISSÉ 39581 -> 36550
+#     octets normalisés. Première tête de la passe (35500) RETIRÉE : la revue indépendante de
+#     myia-web2 (rx#5249) et le job build-and-test ont montré 11 littéraux perdus dans
+#     `skepticism-protocol.md`, épinglés par `skepticism-protocol.test.ts` du sous-module
+#     (titres sans accents, `**Version:**`/`**MAJ:**`), et trois faits mineurs retirés sans
+#     équivalent. Deuxième tête (35650) : littéraux et renvois restaurés, 35571 o. Troisième
+#     tête, après la revue du porteur de #5039 (myia-ai-01) : `no-deletion-without-proof.md`
+#     remis à l'identique de main (ligne rouge du protocole de fusion — son amincissement
+#     exige un arbitrage user), gardes de fusion et de sécurité restaurées dans six règles
+#     (« (ni dans PROTEGES) » dans la checklist de revue, `--body-file` pour toute commande
+#     `gh`, source du SHA256 `gitleaks_<v>_checksums.txt`, « une valeur choisie se respecte
+#     dans les deux sens », « lire le sujet » de la SHA, etc.). Mesure : règles 35718 car /
+#     36480 o, CLAUDE.md 5037 car, couche dépôt 40755 car — au-dessus de la cible de 40000,
+#     accepté : on mesure le plancher, on ne force pas le chiffre (précédent #4821 : contenu
+#     mandaté par le contrat CI et la revue, pas du gras incidentel).
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -107,11 +122,11 @@ Describe "Rules footprint budget (#2368)" {
         $total | Should -BeLessOrEqual 11670
     }
 
-    It "rules dir <= 39581 octets normalises (#5039 couche dépôt ; #1835 gating retiré)" {
+    It "rules dir <= 36550 octets normalises #5039 couche depot passe 2, abaisse de 39581" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 39581
+        $total | Should -BeLessOrEqual 36550
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {

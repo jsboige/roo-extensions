@@ -1,34 +1,26 @@
 # Shell Fallback Strategy — Windows
 
-**Version:** 1.1.0
-**Issue :** #1885 (approved scope (b): doc-only, NO MCP win-cli changes) ; #2368 (pwsh absent)
-**MAJ:** 2026-09-04
+**Version :** 1.2.0 (amincissement #5039 ; périmètre #1885 : doc-only, pas de changement MCP win-cli) · **Détail (règle Roo, incidents) :** [shell-fallback-detailed.md](../../docs/harness/reference/shell-fallback-detailed.md)
 
 ---
 
-## Regle
+## Règle
 
-**Si une commande echoue avec une erreur de quoting PowerShell, retenter avec gitbash.**
+**Une commande qui échoue sur une erreur de quoting PowerShell se retente en gitbash.**
 
-## pwsh absent → powershell.exe (#2368)
+## `pwsh` absent → `powershell.exe` (#2368)
 
-**`pwsh` (PowerShell 7) n'est pas present sur toutes les machines.** Invoquer systematiquement via Windows PowerShell 5.1, present partout :
-
-```powershell
-powershell -ExecutionPolicy Bypass -File <script>.ps1
-```
-
-Les scripts du depot sont compatibles 5.1 depuis #3338/#3339 (BOM UTF-8 sur les ps1).
+`pwsh` n'est pas présent sur toutes les machines : invoquer Windows PowerShell 5.1, présent partout —
+`powershell -ExecutionPolicy Bypass -File <script>.ps1`. Les scripts du dépôt sont compatibles 5.1
+depuis #3338/#3339 (BOM UTF-8).
 
 ## Claude Code
 
-Claude Code utilise `Bash` tool qui route vers gitbash sur Windows. **Pas de fallback necessaire.**
-
-Si `Bash` echoue sur une commande complexe (quoting, regex), utiliser le tool `PowerShell` comme alternative.
+Le tool `Bash` route vers gitbash sur Windows — **pas de fallback nécessaire** ; s'il échoue sur une
+commande complexe (quoting, regex), utiliser le tool `PowerShell`.
 
 ## Roo Scheduler (win-cli)
 
-1. **PowerShell** (defaut) → si erreur quoting → **gitbash**
-2. Si les 2 echouent → fichier `.ps1`/`.sh` dans `$TEMP` + exec
-
-Patterns a risque : `jq` + regex, `|` multiples, backticks, `grep -E`/`sed` complexe. Référence détaillée : `.roo/rules/21-shell-fallback.md` · incidents fondateurs : [shell-fallback-detailed.md](../../docs/harness/reference/shell-fallback-detailed.md)
+**PowerShell** (défaut) → erreur de quoting → **gitbash** → les deux échouent → fichier `.ps1`/`.sh`
+dans `$TEMP` + exec. Patterns à risque : `jq` + regex, `|` multiples, backticks, `grep -E`/`sed`
+complexe ; règle Roo : `.roo/rules/21-shell-fallback.md`.
