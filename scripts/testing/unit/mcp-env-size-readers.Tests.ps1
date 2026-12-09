@@ -1,10 +1,12 @@
 <#
 .SYNOPSIS
-    Guards the two size readers of the live RSM config file against a HIDDEN file (#5254).
+    Guards the three size readers of the live RSM config file against a HIDDEN file (#5254,
+    rx#5263).
 
 .DESCRIPTION
-    spawn-claude.ps1 (presence test and its "present (N bytes)" log line) and
-    restore-mcp-env.ps1 (no-op predicate and primary-backup predicate) measure the size of
+    spawn-claude.ps1 (presence test and its "present (N bytes)" log line), restore-mcp-env.ps1
+    (no-op predicate and primary-backup predicate) and backup-mcp-env.ps1 (the "source is
+    empty" guard before the copy) measure the size of
     mcps/internal/servers/roo-state-manager/.env -- they never read it, it holds secrets.
 
     `Get-Item -LiteralPath` WITHOUT -Force refuses a hidden file ("Could not find item")
@@ -37,7 +39,7 @@
     Run: powershell -File scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/mcp-env-size-readers.Tests.ps1
 #>
 
-Describe 'RSM .env size readers and a hidden config file (#5254)' {
+Describe 'RSM .env size readers and a hidden config file (#5254, rx#5263)' {
 
     BeforeAll {
         # Forward slashes on purpose: these paths reach raw .NET APIs, which do not treat
@@ -45,6 +47,7 @@ Describe 'RSM .env size readers and a hidden config file (#5254)' {
         $repoRoot    = Join-Path $PSScriptRoot '../../..'
         $spawnPath   = Join-Path $repoRoot 'scripts/dashboard-scheduler/spawn-claude.ps1'
         $restorePath = Join-Path $repoRoot 'scripts/mcp/restore-mcp-env.ps1'
+        $backupPath  = Join-Path $repoRoot 'scripts/mcp/backup-mcp-env.ps1'
         $script:spawnText   = [System.IO.File]::ReadAllText($spawnPath)
         $script:restoreText = [System.IO.File]::ReadAllText($restorePath)
 
@@ -89,6 +92,14 @@ Describe 'RSM .env size readers and a hidden config file (#5254)' {
         $body = [regex]::Replace($body, '(?m)^([ \t]*)exit (\d+)[ \t]*$', '$1throw "EXIT:$2"')
         if ([regex]::IsMatch($body, '(?m)^[ \t]*exit \d+')) { throw 'an `exit N` escaped the shim in the extracted body' }
         $script:restoreBody = $body
+
+        # --- backup-mcp-env.ps1: the "source is empty" guard, verbatim (rx#5263) ---
+        # Same root cause, third script: without -Force the refused Get-Item yields $null,
+        # `$null -eq 0` reads as an EMPTY file, and the backup aborts before copying anything.
+        $script:backupText  = [System.IO.File]::ReadAllText($backupPath)
+        $script:backupBlock = Get-BlockText $script:backupText '^\s*if \(\(Get-Item -LiteralPath \$envPath(?: -Force)?\)\.Length -eq 0\) \{$'
+        $script:backupBlock = [regex]::Replace($script:backupBlock, '(?m)^([ \t]*)exit (\d+)[ \t]*$', '$1throw "EXIT:$2"')
+        if ([regex]::IsMatch($script:backupBlock, '(?m)^[ \t]*exit \d+')) { throw 'an `exit N` escaped the shim in the backup guard' }
 
         # A dot-file is hidden by name on Linux (the ubuntu runner measured Get-Item refusing
         # it). On Windows the attribute has to be set on purpose.
@@ -152,6 +163,21 @@ Describe 'RSM .env size readers and a hidden config file (#5254)' {
                 return -1
             }
         }
+
+        # The real "source is empty" guard of backup-mcp-env.ps1, run at the script's own
+        # error regime (Continue: the script never sets Stop, so a refused Get-Item is a
+        # printed error, not an exception -- the failure is the 0 that follows).
+        function Invoke-BackupEmptyGuard([string]$Path) {
+            $envPath = $Path
+            $ErrorActionPreference = 'Continue'
+            try {
+                $null = & ([scriptblock]::Create($script:backupBlock)) 6>$null
+                return 0
+            } catch {
+                if ($_.Exception.Message -match '^EXIT:(\d+)$') { return [int]$Matches[1] }
+                return -1
+            }
+        }
     }
 
     Context 'Behaviour: spawn-claude.ps1 presence test' {
@@ -207,6 +233,31 @@ Describe 'RSM .env size readers and a hidden config file (#5254)' {
         }
     }
 
+    Context 'Behaviour: backup-mcp-env.ps1 empty-source guard' {
+
+        It 'A HIDDEN non-empty .env is NOT read as empty (#5263: the backup used to abort)' {
+            $fx = New-EnvFixture -Name 'backup-hidden-present' -Content "A=1`n"
+            Hide-File $fx.EnvPath
+            Invoke-BackupEmptyGuard $fx.EnvPath | Should -Be 0
+        }
+
+        It 'A visible non-empty .env passes the guard (control)' {
+            $fx = New-EnvFixture -Name 'backup-visible-present' -Content "A=1`n"
+            Invoke-BackupEmptyGuard $fx.EnvPath | Should -Be 0
+        }
+
+        It 'A genuinely empty .env still aborts with exit 2 (the guard is not disarmed)' {
+            $fx = New-EnvFixture -Name 'backup-empty' -Content ''
+            Invoke-BackupEmptyGuard $fx.EnvPath | Should -Be 2
+        }
+
+        It 'A HIDDEN empty .env still aborts with exit 2' {
+            $fx = New-EnvFixture -Name 'backup-hidden-empty' -Content ''
+            Hide-File $fx.EnvPath
+            Invoke-BackupEmptyGuard $fx.EnvPath | Should -Be 2
+        }
+    }
+
     Context 'Text contracts: every size read of the live .env carries -Force' {
 
         It 'spawn-claude.ps1 has exactly two, both with -Force' {
@@ -221,8 +272,14 @@ Describe 'RSM .env size readers and a hidden config file (#5254)' {
             foreach ($line in $lines) { $line | Should -Match 'Get-Item -LiteralPath \$\w+ -Force' }
         }
 
-        It 'both scripts parse under this engine' {
-            foreach ($text in @($script:spawnText, $script:restoreText)) {
+        It 'backup-mcp-env.ps1 reads the live .env once, with -Force (rx#5263)' {
+            $lines = @($script:backupText -split "`r?`n" | Where-Object { $_ -match 'Get-Item -LiteralPath \$envPath' })
+            $lines.Count | Should -Be 1
+            $lines[0] | Should -Match 'Get-Item -LiteralPath \$envPath -Force'
+        }
+
+        It 'all three scripts parse under this engine' {
+            foreach ($text in @($script:spawnText, $script:restoreText, $script:backupText)) {
                 $tokens = $null; $errors = $null
                 [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
                 ($errors | ForEach-Object { $_.Message }) -join ' | ' | Should -BeNullOrEmpty

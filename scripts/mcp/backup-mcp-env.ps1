@@ -53,7 +53,10 @@ if (-not (Test-Path -LiteralPath $envPath)) {
     Write-Host "[backup-mcp-env] ABORT: source .env introuvable ($envPath). Rien a sauvegarder." -ForegroundColor Yellow
     exit 2
 }
-if ((Get-Item -LiteralPath $envPath).Length -eq 0) {
+# -Force : sans lui, Get-Item REFUSE un .env cache (attribut sur Windows ; nom en point sur
+# Linux) et rend un objet vide -> la taille lue vaut 0, le script conclut « source vide » et
+# s'arrete AVANT de sauvegarder (rx#5263, meme cause racine que #5254).
+if ((Get-Item -LiteralPath $envPath -Force).Length -eq 0) {
     Write-Host "[backup-mcp-env] ABORT: source .env vide ($envPath). Refus de sauvegarder un fichier vide." -ForegroundColor Yellow
     exit 2
 }
