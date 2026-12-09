@@ -353,10 +353,41 @@ FIELD_LABEL_RE = re.compile(
 # pas partie — une clôture supposée n'est pas une clôture ; la question reste
 # visible parmi les ouvertes.
 COPULA_BEFORE_MARK = r"(?:(?:a été|est|reste)\s+)?"
+# #5228 : la marque s'écrit aussi comme une réponse citée, collée à l'id en
+# tête du sujet — `**Q3 répondue « b »**`. Elle n'entrait ni dans
+# CLOSED_HINT_RE ni dans PAREN_ANSWERED_RE (#5224, qui lit la parenthèse
+# d'âge). Mêmes gardes que #5224 : la CITATION est exigée — `répondue`,
+# `répondue partiellement « … »` et `répondue le 06/12 « … »` restent
+# ouverts — et la marque se lit en tête seulement : `n'est pas répondue`,
+# `semble répondue` et une marque en milieu de sujet restent ouverts (une
+# question fermée à tort disparaît de la vue, la direction coûteuse).
+# Sonde du 08/12 (store + journal 30 j, 4 723 lignes question) : une seule
+# ligne bascule — celle de l'issue — et aucune vue retenue ne change (6
+# lignes portent la marque quelque part, les 5 autres dans une parenthèse).
+ANSWERED_MARK = r"\br[ée]pondue\b\s*«[^»]*»"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK +
-    r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b)", re.I)
+    r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b|"
+    + ANSWERED_MARK + r")", re.I)
+# #5228, garde de queue (revue CHANGES_REQUESTED d'ai-01, 08/12) : la marque
+# `répondue « … »` fermait la question QUELLE QUE SOIT la suite de la ligne.
+# Une réponse partielle sortait de la vue — `répondue « OK pour a) » — b) reste
+# posé : faut-il X ?` — c'est le sens dangereux de l'erreur. Mesure des deux
+# côtés (po-2027) : 12 lignes de reliquat ouvertes sur `main` et closes par la
+# tête ; 15 fermetures attendues, aucune ouverte qui devait le rester.
+# La garde est LIMITÉE aux marques de demande listées par ai-01 (un `?`, une
+# réserve — `reste`, `en attente`, `ouvert(e)`, `posé(e)` — ou `à trancher`) :
+# rouvrir sur TOUT texte APRÈS la citation rouvrirait `— merci`, variante trop
+# large écartée sur rx#5230. Elle ne lit que la queue du sujet (la citation
+# elle-même reste hors de portée : `répondue « OK pour b) sur po-2027, à
+# étendre »` reste close).
+ANSWERED_HEAD_RE = re.compile(
+    r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    + COPULA_BEFORE_MARK + ANSWERED_MARK, re.I)
+ANSWERED_TAIL_DEMAND_RE = re.compile(
+    r"\?|\brest(?:e|es|ent|ait)\b|\bouvert(?:e|es)?\b|\bpos[ée]e?s?\b|"
+    r"en\s+attente|[àa]\s+trancher", re.I)
 # #5214 : une parenthèse porte parfois la clôture, `(31 j, close)` ou
 # `(close 14:10Z)`. QID_HEAD_RE la retire avant _finish_question : sa marque se
 # lit séparément, uniquement en tête ou en queue après l'âge. Une recherche
@@ -567,6 +598,13 @@ def _finish_question(qid, age, text, paren=None):
     subject = FIELD_TAIL_RE.split(clean, 1)[0]
     state = "closed" if (CLOSED_HINT_RE.search(subject)
                          or PAREN_CLOSED_EDGE_RE.search(paren or "")) else "open"
+    # #5228 : une réponse citée en tête ne ferme plus la question si sa queue
+    # (après le `»` fermant) porte une marque de demande. La queue est lue même
+    # quand une parenthèse ferme, parce que la direction chère est la question
+    # encore ouverte qui disparaît de la vue (ai-01).
+    head = ANSWERED_HEAD_RE.match(subject) if state == "closed" else None
+    if head and ANSWERED_TAIL_DEMAND_RE.search(subject[head.end():]):
+        state = "open"
     readable_age = age_in(subject)
     if readable_age is None:
         readable_age = age_in(clean)  # `— sans réponse depuis 4 j` vit dans le champ
