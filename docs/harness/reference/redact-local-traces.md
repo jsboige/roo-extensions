@@ -1,7 +1,7 @@
 # Organe de caviardage des traces locales — `redact-local-traces.py` (#5156)
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
-**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 44 cas (42 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 45 cas (43 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
 **Origine :** issue #5156 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer.
 
 ---
@@ -119,6 +119,7 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 - **Une valeur sur plusieurs lignes n'est pas lue** (clé PEM citée sur plusieurs lignes) : ses lignes sont comptées « sans NOM=VALEUR lisible » et ignorées, et une trace qui porte cette clé sort **`[CLEAN]`**. Un `[CLEAN]` n'est donc pas une preuve pour une clé multi-ligne : la masquer par `--from-env` ou une autre voie (phase 2).
 - **Les formes encodées ne sont pas cherchées** : une valeur encodée en URL (`%2B`, `%40`…) ou en base64 dans une trace sort `[CLEAN]` (phase 2).
 - **La liste des configurations vivantes couvre les formes nommées ci-dessus**, pas toute configuration vivante possible : un fichier lu par un service sous un autre nom est traité comme une trace.
+- **Une valeur citée qui contient ` #`, suivie d'un commentaire, n'est pas lue** : `CLE="<valeur> #<fin>" # note` sort `[CLEAN]` (constat 3 de po-2023, rx#5183) ; sans le commentaire, la valeur est trouvée. Retirer le commentaire de la ligne du trousseau (phase 2).
 - **Un dépôt nu est reconnu par sa disposition ou par git** : un dépôt nu qui n'a ni `HEAD`, ni `objects/`, ni `refs/` à sa racine, et que git refuse de lire (propriétaire douteux, `safe.directory`), serait lu « hors dépôt ».
 
 ## Mesure

@@ -321,6 +321,34 @@ class OrganTestCase(unittest.TestCase):
                 self.assertEqual(config.read_bytes(), original)
                 self.assertEqual(code, 5)
 
+    def test_a_bare_repository_nested_in_a_work_tree_is_refused_in_any_order(self):
+        # po-2023 (rx#5183, 09/12, constats 1 et 2) : la forme d'un `.mathlib-cache`.
+        # La racine de l'arbre externe, deja connue, repondait pour le depot nu
+        # imbrique : sa config etait reecrite quand une autre cible passait avant,
+        # et seule, le refus portait le motif trompeur « git indisponible ».
+        outer = self.tmp / "outer"
+        self.write(outer / "README.md", "seed\n")
+        git(outer, "init", "-q", "-b", "main")
+        git(outer, "add", "README.md")
+        git(outer, "commit", "-q", "-m", "seed")
+        self.write(outer / "trace.log", FILLER * 2 + ALPHA)
+        (outer / "vendor").mkdir()
+        git(outer / "vendor", "init", "-q", "--bare", "mirror.git")
+        config = outer / "vendor" / "mirror.git" / "config"
+        original = config.read_bytes() + (
+            f"[remote \"origin\"]\n\turl = https://u:{ALPHA}@host.invalid/x\n").encode()
+        config.write_bytes(original)
+        orders = {"trace-first": (outer / "trace.log", outer / "vendor"),
+                  "whole-tree": (outer,), "vendor-alone": (outer / "vendor",)}
+        for label, targets in orders.items():
+            with self.subTest(order=label):
+                code, _, _, manifest = self.apply(*targets)
+                entry = self.entry(manifest, config)
+                self.assertEqual(entry["status"], "refused")
+                self.assertIn("depot git nu", entry["reason"])
+                self.assertEqual(config.read_bytes(), original)
+                self.assertEqual(code, 5)
+
     def test_git_dir_without_work_tree_is_refused_even_without_bare_layout(self):
         # Second garde, sans la disposition HEAD/objects/refs : `--git-dir` repond.
         from unittest.mock import patch

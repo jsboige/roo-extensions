@@ -358,6 +358,25 @@ def inside_git_dir(path):
     return any(part.lower() == ".git" for part in path.parts)
 
 
+_BARE_LAYOUT = {}
+
+
+def inside_bare_repo(path):
+    """Un depot nu imbrique dans un arbre de travail (la forme d'un
+    `.mathlib-cache`) n'a pas d'entree `.git` : la racine connue de l'arbre
+    externe repondait pour lui, selon l'ordre des cibles. Predicat de chemin,
+    independant de cet ordre : un ancetre porte HEAD + objects/ + refs/
+    (po-2023, rx#5183, constats 1 et 2)."""
+    for directory in Path(os.path.abspath(path)).parents:
+        key = os.path.normcase(str(directory))
+        if key not in _BARE_LAYOUT:
+            _BARE_LAYOUT[key] = ((directory / "HEAD").is_file() and (directory / "objects").is_dir()
+                                 and (directory / "refs").is_dir())
+        if _BARE_LAYOUT[key]:
+            return True
+    return False
+
+
 def is_live_key_file(path):
     """`.env`, `.env.<profil>`, `.claude.json`, `credentials.json` ou qu'ils soient,
     `<...>/.claude/settings.json`, `<...>/.claudish/config.json` — sauf sauvegarde
@@ -648,6 +667,8 @@ def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_p
             raise Refused("pas un fichier regulier")
         if inside_git_dir(path):
             raise Refused("interieur de .git — reecrire un depot est interdit")
+        if inside_bare_repo(path):
+            raise Refused(BARE_REPO_REASON)
         if is_live_key_file(path):
             raise Refused("fichier de cles vivant (source lue par un service, pas une "
                           "trace) — retirer un secret vivant = rotation")
