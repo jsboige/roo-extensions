@@ -18,13 +18,15 @@ Config séparée : Claude = `~/.claude.json`, Roo = `%APPDATA%\...\mcp_settings.
 
 ## MCP désactivés ≠ absents (#3137)
 
-L'état se lit à **trois emplacements** ; le 3e (`disabledMcpServers` par workspace) **prime** sur
-l'activation user-scope, et l'instrument qui ne ment pas est la **présence effective des outils
-`mcp__<serveur>__*` en session**. Avant d'installer un client, vérifier les trois et réactiver.
+Un MCP dédié désactivé n'est **pas** désinstallé. L'état se lit à **trois emplacements** ; le 3e
+(`disabledMcpServers` par workspace) **prime** sur l'activation user-scope, et l'instrument qui ne ment
+pas est la **présence effective des outils `mcp__<serveur>__*` en session**. Avant d'installer un
+client, vérifier les trois et réactiver.
 
 **Piège « chemin périmé » (#4195)** : l'emplacement 3 est indexé **par le chemin du workspace** — un
-déménagement rend la désactivation fantôme et réactive le MCP en silence. Lire
-`projects[<cwd>].disabledMcpServers` ; audit `scripts/diagnostic/audit-stale-mcp-disables.py`.
+déménagement rend la désactivation fantôme et réactive le MCP en silence.
+**Contrôle d'ouverture de session** : lire `projects[<cwd>].disabledMcpServers` ; audit
+`scripts/diagnostic/audit-stale-mcp-disables.py`.
 
 ## MCP remote injectés (routeur Claudish / Claude.ai)
 

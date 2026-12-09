@@ -26,7 +26,7 @@ les messages intercom récents.
 
 Toute ligne de blocage du status porte sa date de dernière vérification
 (`Verrou X [verifie 05/10 22:53Z]`). Une réfutation postée en intercom **déclasse** la ligne : la
-condensation suivante la retire ou la marque `REFUTE <date>`. Un blocage non daté, ou antérieur à la
+condensation suivante la retire ou la marque `REFUTE <date>`, jamais recopiée telle quelle. Un blocage non daté, ou antérieur à la
 dernière réfutation, n'est pas fiable — vérification firsthand avant d'agir.
 
 ### Un `append` qui expire n'est PAS un message perdu — relire, jamais retenter

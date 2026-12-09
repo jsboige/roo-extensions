@@ -37,6 +37,6 @@ Jamais `claude-haiku-4-5-20251001` : Claude Code le traite en Haiku 4.5 et masqu
 `[1m]` = ce que le modèle **peut** tenir ; `CLAUDE_CODE_AUTO_COMPACT_WINDOW` = ce qu'on **veut**
 laisser grandir. L'écart est une **décision user (2026-08-22)** : garder les modèles frais, borner les
 coûts. **Ne pas « corriger » une fenêtre choisie** (portables 263k, ai-01 330k — 10/2026) vers 1M sous
-prétexte que le modèle le supporte.
+prétexte que le modèle le supporte — une valeur choisie se respecte dans les deux sens.
 
 - **Une session interactive ne recharge pas `settings.json`** : tout changement prend effet au restart.

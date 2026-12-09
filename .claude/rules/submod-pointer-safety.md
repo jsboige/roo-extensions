@@ -30,8 +30,8 @@ répond en son nom. Vérifier le mécanisme d'abord :
 [ "$(git -C <submod> rev-parse --show-toplevel)" != "$(git rev-parse --show-toplevel)" ] \
   || { echo "git -C a remonté au PARENT (submodule non peuplé) — STOP"; exit 1; }
 ```
-Rattrapage de second ordre : `git -C <submod> log -1 --format=%s "$SHA"` ; un commit du parent
-signale le mauvais dépôt.
+Rattrapage de second ordre : **lire le sujet** de la SHA avec `git -C <submod> log -1 --format=%s "$SHA"` ;
+un commit du parent signale le mauvais dépôt.
 
 ## SHA complète à 40 caractères, jamais une abréviation (#3056)
 

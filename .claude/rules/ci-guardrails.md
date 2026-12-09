@@ -32,8 +32,10 @@ Nouveaux tests : vérifier avec `--config vitest.config.ci.ts`.
   vaut pas absence de gate.
 - **Secret-scan CI rouge = vrai finding** (generic-api-key, entropy), jamais un flake ni un
   `--no-verify` → incident `security.md`.
-- **Jamais bumper `GITLEAKS_VERSION` seul** : version workflow + SHA256 des checksums + `rev`
-  pre-commit se re-pinglent ensemble (parité assertée par le drift-scan).
-- **Toucher `CLAUDE.md`** → lancer `doc-tree-drift-scan.Tests.ps1` localement avant le push.
+- **Jamais bumper `GITLEAKS_VERSION` seul** : 3 surfaces à re-pingler ensemble (version workflow +
+  SHA256 depuis `gitleaks_<v>_checksums.txt` + `rev` du pre-commit) — la parité est assertée par le
+  drift-scan.
+- **Toucher `CLAUDE.md`** → le drift-scan le garde : lancer
+  `scripts/testing/unit/doc-tree-drift-scan.Tests.ps1` localement avant le push.
 
 **Claude :** toujours valider avant push. **Orchestrateurs :** ne pas toucher au submodule.

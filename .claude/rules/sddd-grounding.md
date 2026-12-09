@@ -13,8 +13,9 @@
 - **Deux paramètres de détail distincts** : `view` prend **`detail_level`** (`skeleton` / `summary` /
   `full`) ; `summarize` prend **`detailLevel`** (`Full` / `Summary` / `NoTools` / `NoResults` /
   `Messages` / `UserOnly` / `Compact` / `NoToolParams`).
-- **`detailLevel: "Full"` = JAMAIS** (explosion de contexte) : préférer `Summary`, ou `NoTools` (alias
-  de la stratégie *Compact*, #881) ; `smart_truncation: true` au-delà de 10K chars.
+- **`detailLevel: "Full"` = JAMAIS** (explosion de contexte) : préférer `Summary`, ou `NoTools` (garde
+  les outils résumés ; alias de la stratégie *Compact*, #881). Toujours `smart_truncation: true` au-delà
+  de 10K chars.
 - **`codebase_search` : `workspace` toujours explicite**, requêtes **en anglais** (vocabulaire du
   code) — l'auto-détection pointe vers le répertoire du serveur MCP, pas vers le tien.
 - **Ne JAMAIS lire un JSONL de session directement** (#1785) — passer par `conversation_browser`.

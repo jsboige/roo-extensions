@@ -15,8 +15,9 @@
 2. **Worktree :** `git worktree add .claude/worktrees/wt-{desc} -b wt/{desc}` — jamais imbriqué dans un
    submodule (#2123).
 3. **Travailler** : commits atomiques, tests passent.
-4. **PR** : `gh pr create`, corps en `--body-file` — dans `--body "..."` les backticks sont une
-   substitution bash : corps écorché, exit 0, retry « propre » = **doublon**.
+4. **PR** : `gh pr create`. **Toujours `--body-file`** pour toute commande `gh` qui porte un corps
+   (`pr create`, `issue create|comment`) — dans `--body "..."` les backticks sont une substitution
+   bash : corps écorché, exit 0, retry « propre » = **doublon**.
 5. **Review → merge (squash)**.
 6. **Cleanup** : `git worktree remove` + `git branch -D`.
 
@@ -24,7 +25,7 @@
 
 - **Dépôts protégés** : liste unique dans [`no-deletion-without-proof.md`](no-deletion-without-proof.md)
   § Repertoires PROTEGES.
-- **Review** : anti-double-claim OK · pas de suppression sans preuve · tests préservés, pas de stubs ·
+- **Review** : anti-double-claim OK · pas de suppression sans preuve (ni dans PROTEGES) · tests préservés, pas de stubs ·
   pas de `console.log` · build + tests passent · gitlink atteignable depuis `origin/main`.
 - **Pointer-bump parent** seulement **APRÈS** merge de la PR submod source.
 - **Detached HEAD** : `git branch --show-current` avant chaque commit de worktree ; vide → créer
