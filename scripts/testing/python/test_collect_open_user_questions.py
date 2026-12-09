@@ -852,6 +852,214 @@ class WrittenFormatsAndClosures(unittest.TestCase):
                          {"Q61": "closed", "Q62": "closed", "Q63": "closed"})
         self.assertEqual(lane["question_count_open"], 0)
 
+    def test_an_answered_closure_in_parenthesis_is_read_closed(self):
+        # #5224 (constat po-2024, 08/12) : une clôture écrite comme une réponse
+        # citée — `(0 j ; répondue « OK Go » le 06/12)` — n'entrait ni dans
+        # CLOSED_HINT_RE ni dans PAREN_CLOSED_EDGE_RE : la question répondue
+        # restait comptée ouverte. Les parenthèses sont celles des cinq lignes
+        # du journal (sujets raccourcis) ; la citation de Q-po2023-34 porte un
+        # `)`, qui tronquait la parenthèse et faisait fuir `» le 06/12)` dans
+        # le sujet.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q-8** (6 j ; répondue « OK me le signaler sur les lanes de la machine ») — Fenêtre d'administration prête. Close quand : la tâche existe.
+- **Q-8** (6 j ; répondue « OK me le signaler sur les lanes de la machine ») — Fenêtre d'administration prête. Close quand : la tâche existe.
+- **Q-po2023-32** (0 j ; répondue « OK Go » le 06/12) — Reconnecter Claude Code sur po-2023.
+- **Q-po2023-33** (0 j ; répondue « OK Go » le 06/12) — Donner le droit `read:project` au compte.
+- **Q-po2023-34** (0 j ; répondue « Ok pour a) » le 06/12) — Purger l'identifiant périmé de VS Code (#1422).
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW])
+        self.assertEqual(code, 0)
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
+            [("Q-8", "closed", 6), ("Q-8", "closed", 6),
+             ("Q-po2023-32", "closed", 0), ("Q-po2023-33", "closed", 0),
+             ("Q-po2023-34", "closed", 0)])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 5)
+        self.assertEqual(lane["questions"][4]["excerpt"],
+                         "Purger l'identifiant périmé de VS Code (#1422).")
+        text = out.getvalue()
+        self.assertIn("0 question(s) ouverte(s)", text)
+        self.assertEqual(text.count("(close)"), 5)
+        self.assertNotIn("» le 06/12)", text)
+
+    def test_an_answered_closure_is_read_on_every_written_form(self):
+        # #5224, les trois autres chemins d'appel de _finish_question (le
+        # quatrième est celui des cinq lignes du journal) : la parenthèse y
+        # est transmise, et chacune des trois regex de tête la capture jusqu'à
+        # son vrai `)`.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] prêt au clic — **Q80, collecteur d'événements Docker** (2 j ; répondue « Ok pour b) » le 06/12)
+
+**Ce qui se passait** : l'installation demandait une fenêtre UAC.
+
+**1. Double-clic « UAC » sur le raccourci du Bureau.** (1 j ; répondue « Ok pour c) »)
+
+**Nouvelle — Q92 : relève de crise disque** (0 j, répondue « Ok pour d) »)
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
+            [("Q80", "closed", 2), ("#1", "closed", 1), ("Q92", "closed", 0)])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertFalse(lane["unparsed_format"])
+        # La parenthèse quitte le sujet des deux regex de titre, entière.
+        self.assertEqual([q["excerpt"] for q in lane["questions"][1:]],
+                         ["Double-clic « UAC » sur le raccourci du Bureau.",
+                          "Nouvelle — Q92 : relève de crise disque"])
+
+    def test_an_answered_closure_needs_the_mark_at_an_edge_and_a_citation(self):
+        # Même garde qu'en #5214 : la marque compte collée à l'âge en tête (ou
+        # en tête nue) et seulement devant une citation. Les deux premières
+        # lignes sont les témoins de l'issue ; les deux suivantes sont réelles
+        # (po-2024:Maintenance Q46, po-2025:claudish) — « répond » y est un
+        # verbe, « répondues » un pluriel en milieu de parenthèse. La dernière
+        # est l'entrée reposée de po-2023 le 08/12 : « approuvée », c'est un GO
+        # donné pour un geste qui reste à faire — la question reste ouverte.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q24** (12 j, aucun choix fermé) — purger l'ancien jeton de connexion ?
+- **Q37** (sans réponse depuis 4 j) — témoin ouvert
+- **Q46** (le `CLAUDE.md` dit encore que po-2026 est hors service depuis le 10/10 ; la machine répond depuis le 24/11 au moins) — merger la PR #451 ?
+- **Q47** (registre local = source de vérité ; questions répondues ou sans objet sorties ce cycle) — laquelle reste ?
+- **Q48** (3 j ; répondue) — sans citation.
+- **Q49** (3 j, pas encore répondue « OK ») — réponse attendue.
+- **Q-po2023-34** (3 j) — purge de l'identifiant périmé de VS Code (#1422), approuvée le 06/12 (« Ok pour a) »). Demande : double-clic. Close quand : 0 clé cible.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q24": "open", "Q37": "open", "Q46": "open",
+                          "Q47": "open", "Q48": "open", "Q49": "open",
+                          "Q-po2023-34": "open"})
+        self.assertEqual(lane["question_count_open"], 7)
+        self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                         [("Q24", 12), ("Q37", 4), ("Q46", None), ("Q47", None),
+                          ("Q48", 3), ("Q49", 3), ("Q-po2023-34", 3)])
+
+    def test_an_answered_closure_reads_the_bare_head_and_any_case(self):
+        # #5224, les deux bords de la garde que les cinq lignes du journal
+        # n'exercent pas : la marque compte aussi en tête NUE (pas d'âge
+        # devant), et la casse est libre, comme `PAREN_CLOSED_EDGE_RE`. Le
+        # séparateur `,` est reçu comme le `;` des lignes réelles. (Le sujet de
+        # Q50 disait « posée sans âge » : `posée` est une marque de demande, que
+        # la garde de la parenthèse lit désormais dans le sujet.)
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q50** (répondue « OK Go ») — écrite sans âge.
+- **Q51** (0 j ; Répondue « OK Go ») — casse libre.
+- **Q52** (6 j, répondue « OK » le 06/12) — séparateur virgule.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
+            [("Q50", "closed", None), ("Q51", "closed", 0), ("Q52", "closed", 6)])
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_an_answered_closure_in_parenthesis_passes_the_same_demand_guard(self):
+        # #5224, revue po-2023 sur `6ad972fd` : la garde de demande de #5228 /
+        # #5247 ne s'appliquait qu'à la marque en tête du SUJET ; portée par la
+        # parenthèse, la même réponse partielle se lisait close. Q61-Q66 sont
+        # les lignes de sa table, Q67 la 7ᵉ ligne de #5247 (commentaire
+        # `7536458297`). La queue lue est celle de la parenthèse après le `»`,
+        # puis le sujet entier (il suit la parenthèse). Un sujet écrit comme une
+        # question (Q75) rouvre aussi, comme en tête — le sens peu coûteux.
+        # Une clôture par le bord (`(31 j, close)`, Q74) ne passe pas par cette
+        # garde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q61** (0 j ; répondue « OK Go ») — b) reste posé ?
+- **Q64** (0 j ; répondue « OK pour a) », b) en attente)
+- **Q66** (0 j ; répondue « OK pour a) ») — b) reste posé ?
+- **Q67** (0 j ; répondue « Ok pour a) » le 06/12) — b) reste posé ?
+- **Q68** (2 j ; répondue « OK pour b) sur po-2027, à étendre »)
+- **Q69** (1 j ; répondue « »)
+- **Q70** (1 j ; répondue « OK » si le user confirme)
+- **Q75** (6 j ; répondue « b ») — purger l'ancien jeton ?
+- **Q71** (6 j ; répondue « OK ») — merci
+- **Q72** (6 j ; répondue « OK pour a) » par jsboige)
+- **Q73** (0 j ; répondue « OK Go » le 06/12) — Reconnecter Claude Code sur po-2023.
+- **Q74** (31 j, close) — faut-il purger le jeton ?
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q61", "open"), ("Q64", "open"), ("Q66", "open"),
+                          ("Q67", "open"), ("Q68", "open"), ("Q69", "open"),
+                          ("Q70", "open"), ("Q75", "open"), ("Q71", "closed"),
+                          ("Q72", "closed"), ("Q73", "closed"),
+                          ("Q74", "closed")])
+        self.assertEqual(lane["question_count_open"], 8)
+
+    def test_an_answered_closure_ignores_a_detached_or_partial_mark(self):
+        # #5224 : « répondue » ne ferme que collée à sa citation. « approuvée »
+        # est un GO donné pour un geste qui reste à faire — po-2023 a reposé
+        # Q-po2023-34 ouverte ; une réponse partielle laisse la question
+        # posée ; une date entre la marque et la citation n'est pas lue (sens
+        # sûr : la question reste visible). Formes de sonde, aucune réelle
+        # sur 60 j de journal et d'archives.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q53** (0 j ; approuvée « Ok pour a) ») — le geste reste à faire.
+- **Q54** (6 j ; répondue partiellement « OK pour a) ») — b) reste posé.
+- **Q55** (3 j ; répondue à 50 % « OK ») — la moitié reste posée.
+- **Q56** (6 j ; répondue le 06/12 « OK ») — date interposée.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q53": "open", "Q54": "open", "Q55": "open",
+                          "Q56": "open"})
+        self.assertEqual(lane["question_count_open"], 4)
+
+    def test_an_unclosed_guillemet_stays_an_ordinary_character(self):
+        # #5224 : `PAREN_CONTENT` ne change une capture que pour une citation
+        # FERMÉE portant un `)`. Un `«` que sa ligne ne ferme pas reste
+        # ordinaire — la parenthèse s'arrête à son PREMIER `)`, pas au
+        # dernier — et une citation fermée sans marque de clôture sort
+        # entière du sujet au lieu d'y laisser sa queue.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q57** (6 j ; « non fermé) — suite (x) — sujet intact.
+- **Q58** (3 j ; « choix a) oui ») — sujet sans fuite.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"], q["excerpt"])
+             for q in lane["questions"]],
+            [("Q57", "open", 6, "suite (x) — sujet intact."),
+             ("Q58", "open", 3, "sujet sans fuite.")])
+        self.assertEqual(lane["question_count_open"], 2)
+
+    def test_a_closure_word_in_an_unattached_parenthesis_does_not_close(self):
+        # Apport po-2024 (c.527, 08/12) : la marque n'est lue qu'au bord d'une
+        # parenthèse CAPTURÉE (attachée à l'id, au titre en gras, au titre de
+        # déclaration). Écrite dans une parenthèse du titre, elle ne l'est pas
+        # — forme mesurée à 0 occurrence sur 60 j, donc pas de correctif. Les
+        # deux seules lignes réelles qui s'en approchent sont ouvertes et
+        # doivent le rester : « fermé » y qualifie un choix, « fermée » une
+        # AUTRE question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**2. Q24 — vieux jeton Microsoft de VS Code sur po-2023 (sans choix fermé depuis 8 j ; tu as demandé le détail le 30/11)**
+
+**3. Q2 (6 j pour la question fermée ; SPOF depuis le 17/08) — le service d'embeddings n'a aucun secours**
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual(
+            [(q["qid"], q["state"], q["age_days"]) for q in lane["questions"]],
+            [("Q24", "open", 8), ("Q2", "open", 6)])
+        self.assertEqual(lane["question_count_open"], 2)
+
     def test_decimal_ages_are_read_at_the_floor(self):
         # Même revue : `0,7 j` se lisait 7 (le repli attrapait le chiffre de
         # queue) et `1.5 j` se lisait sans âge. Forme réelle : 11 occurrences

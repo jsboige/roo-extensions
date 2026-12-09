@@ -182,15 +182,24 @@ QID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(" + QID_PAT + r")(?![A-Za-z0-9_])"
 # parsées » pour un numéro de liste).
 LIST_PREFIX = r"(?:\d{1,3}[.)]\s+)?"
 HEADING_PREFIX = r"(?:[-*]\s+|#{1,6}\s+)?" + LIST_PREFIX
+# Le contenu d'une parenthèse s'arrête au `)` qui la ferme, sauf celui d'une
+# citation entre guillemets : `(0 j ; répondue « Ok pour a) » le 06/12)`
+# (#5224). Lu avec `[^)]*`, il s'arrêtait au `)` de la citation et la queue
+# de la parenthèse passait dans le sujet. Un `«` que sa ligne ne ferme pas
+# reste un caractère ordinaire : seule une citation fermée portant un `)`
+# change la capture (store + journal, 08/12 : 20 436 lignes de déclaration à
+# parenthèse, 54 captures contenant un `«`, aucune non fermée ; une seule
+# ligne voit sa capture changer — celle de l'issue).
+PAREN_CONTENT = r"(?:[^)«\n]|«[^»\n]*»|«(?![^»\n]*»))*"
 QID_HEAD_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{0,2}(?P<qid>" + QID_PAT + r")\*{0,2}"
-    r"\s*(?:[.):]\s*)?(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+    r"\s*(?:[.):]\s*)?(?:\((?P<paren>" + PAREN_CONTENT + r")\))?\s*(?P<rest>.*)$")
 NUM_BOLD_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<num>\d{1,3})[.)]\s+(?P<title>[^*]*?)\*{2}"
-    r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+    r"\s*(?:\((?P<paren>" + PAREN_CONTENT + r")\))?\s*(?P<rest>.*)$")
 BOLD_TITLE_RE = re.compile(
     r"^\s*" + HEADING_PREFIX + r"\*{2}(?P<title>[^*]+?)\*{2}"
-    r"\s*(?:\((?P<paren>[^)]*)\))?\s*(?P<rest>.*)$")
+    r"\s*(?:\((?P<paren>" + PAREN_CONTENT + r")\))?\s*(?P<rest>.*)$")
 # Item de liste numéroté dont le NOM en gras n'est ni un Qid ni un libellé de
 # champ : `1. **#23276** — Rotation du mot de passe…`, `3. **PATH machine
 # `dotnet`** — GO donné…` (po-2028:CoursIA-2, 5 questions). Un libellé de
@@ -397,9 +406,8 @@ CLOSED_HINT_RE = re.compile(
 # corpus 30 j est sans objet : une seule ligne y porte la marque en tête (celle
 # de #5228, déjà rouverte par la garde de queue). L'oracle des six formes est
 # le tableau synthétique de po-2027, rejoué dans le test de #5247.
-# La marque portée par la PARENthèse d'âge (`(répondue « b », 3 j)`) reste hors
-# périmètre : c'est `PAREN_ANSWERED_RE` de rx#5230 (7ᵉ ligne relevée par ai-01,
-# commentaire `7536458297` de #5247).
+# La marque portée par la PARENthèse d'âge passe par la même garde : voir
+# `PAREN_ANSWERED_RE` et _finish_question (#5224, 7ᵉ ligne de #5247).
 ANSWERED_HEAD_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK + ANSWERED_MARK, re.I)
@@ -449,6 +457,24 @@ PAREN_CLOSED_EDGE_RE = re.compile(
     + CLOSED_MARK + r"\s*$|"
     + CLOSED_MARK + r"\s*"
     r"(?:(?:le|depuis)\s+)?(?:\d[^)]*)?$)", re.I)
+# #5224 : une clôture s'écrit aussi comme une réponse citée — `(6 j ; répondue
+# « OK me le signaler sur les lanes de la machine »)`, `(0 j ; répondue « OK
+# Go » le 06/12)` — la forme que donne le mandat (« close sur le global »,
+# date, par quoi). Même garde qu'en #5214 : la marque compte collée à l'âge en
+# tête, ou en tête nue, et seulement devant une citation. Ailleurs, « répond »
+# est un verbe et « répondues » le pluriel qui parle d'autres questions —
+# réel : « la machine répond depuis le 24/11 » (po-2024, Q46), « questions
+# répondues ou sans objet sorties ce cycle » (po-2025). « approuvée », le GO
+# donné pour un geste qui reste à faire (po-2023, Q-po2023-34), n'en est pas
+# une. Mesuré le 08/12 sur le store + le journal (60 j, 6 016 questions) :
+# seules les cinq lignes de l'issue changent d'état, et la vue retenue ne
+# bouge pas.
+# Même citation que la marque de tête (`ANSWERED_MARK`, non vide, #5247), et
+# même garde de demande dans _finish_question : les deux chemins tranchent pareil
+# (revue po-2023 sur `6ad972fd`).
+PAREN_ANSWERED_RE = re.compile(
+    r"^\s*(?:\d+(?:[.,]\d+)?\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)\s*[,;]?\s*)?"
+    + ANSWERED_MARK, re.I)
 # Les champs du mandat vivent parfois SUR la ligne-question (« … (10 j). Demandé :
 # … Close quand : … ») : l'état se lit avant le premier champ, sinon le
 # « Close quand » de la question la déclarait close (mesuré : 14 questions
@@ -638,8 +664,10 @@ def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
     subject = FIELD_TAIL_RE.split(clean, 1)[0]
-    state = "closed" if (CLOSED_HINT_RE.search(subject)
-                         or PAREN_CLOSED_EDGE_RE.search(paren or "")) else "open"
+    by_hint = CLOSED_HINT_RE.search(subject)
+    by_edge = PAREN_CLOSED_EDGE_RE.search(paren or "")
+    by_answer = PAREN_ANSWERED_RE.search(paren or "")
+    state = "closed" if (by_hint or by_edge or by_answer) else "open"
     # #5228 : une réponse citée en tête ne ferme plus la question si sa queue
     # (après le `»` fermant) porte une marque de demande. La queue est lue même
     # quand une parenthèse ferme, parce que la direction chère est la question
@@ -651,6 +679,17 @@ def _finish_question(qid, age, text, paren=None):
         citation = marked[marked.rfind("«"):]
         if (ANSWERED_CITATION_RESERVE_RE.search(citation)
                 or ANSWERED_TAIL_DEMAND_RE.search(subject[head.end():])):
+            state = "open"
+    elif by_answer and not (by_hint or by_edge):
+        # #5224 : clôture portée par la seule parenthèse — même garde. La queue
+        # est celle de la parenthèse après le `»`, puis tout le sujet, qui suit
+        # la parenthèse : `(0 j ; répondue « OK pour a) ») — b) reste posé ?`
+        # rouvre, `(6 j ; répondue « OK ») — merci` reste close.
+        marked = by_answer.group(0)
+        citation = marked[marked.rfind("«"):]
+        if (ANSWERED_CITATION_RESERVE_RE.search(citation)
+                or ANSWERED_TAIL_DEMAND_RE.search(paren[by_answer.end():])
+                or ANSWERED_TAIL_DEMAND_RE.search(subject)):
             state = "open"
     readable_age = age_in(subject)
     if readable_age is None:
@@ -684,7 +723,7 @@ def parse_declaration_line(line):
             # autres appels de _finish_question la transmettent (revue
             # NanoClaw du 08/12, reproduction exécutée). `tail` s'ouvre sur les
             # `**` de fermeture du titre en gras : ils se sautent.
-            attached = re.match(r"[\s*]*\(([^)]*)\)", tail)
+            attached = re.match(r"[\s*]*\((" + PAREN_CONTENT + r")\)", tail)
             paren = attached.group(1) if attached else None
             return _finish_question(qids[0], age_in(remainder), span + " " + tail,
                                     paren=paren)
