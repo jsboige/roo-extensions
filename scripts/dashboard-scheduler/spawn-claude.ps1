@@ -246,7 +246,11 @@ Commence.
         $mcpEnvPath = Join-Path $RepoRoot $mcpEnvRelPath
         $mcpEnvPresent = $false
         if (Test-Path -LiteralPath $mcpEnvPath) {
-            $mcpEnvLen = (Get-Item -LiteralPath $mcpEnvPath).Length
+            # -Force: without it Get-Item REFUSES a hidden .env (Windows attribute; a dot-file
+            # is hidden by name on Linux) while Test-Path still sees it -- so the guard threw
+            # into the catch below on every spawn, and the #2772 auto-restore was never tried,
+            # not even for a hidden file that is genuinely empty (measured 09/12, #5254).
+            $mcpEnvLen = (Get-Item -LiteralPath $mcpEnvPath -Force).Length
             if ($mcpEnvLen -gt 0) { $mcpEnvPresent = $true }
         }
         if (-not $mcpEnvPresent) {
@@ -275,7 +279,7 @@ Commence.
                 }
             }
         } else {
-            Write-Log "INFO" "MCP .env present at $mcpEnvPath ($( (Get-Item -LiteralPath $mcpEnvPath).Length ) bytes) — pre-flight OK."
+            Write-Log "INFO" "MCP .env present at $mcpEnvPath ($( (Get-Item -LiteralPath $mcpEnvPath -Force).Length ) bytes) — pre-flight OK."
         }
     } catch {
         # The guard must NEVER block the spawn. Log and continue.
