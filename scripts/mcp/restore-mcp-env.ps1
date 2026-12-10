@@ -92,10 +92,12 @@ if (-not (Test-Path -LiteralPath $envDir)) {
     New-Item -ItemType Directory -Path $envDir -Force | Out-Null
 }
 
-# The restored copy inherits the source's Hidden attribute (Copy-Item propagates it, #5271).
-# Kept on purpose and written down here: it is the state the founding seat measures, and the
-# size readers carry -Force since rx#5260, so a hidden live .env is worked with, not against.
-# Lifting the attribute would change a seat state -- a separate decision, not this remedy's.
+# A hidden source makes the restored .env hidden, whether the live name is new or an already
+# existing empty file (Copy-Item carries the attribute; measured on Windows under PS 5.1 and
+# pwsh 7, #5271). Kept on purpose and written down here: hidden is the state the founding seat
+# measures, and the size readers carry -Force since rx#5260, so a hidden live .env is worked
+# with, not against. Lifting the attribute would change a seat state -- a separate decision,
+# not this remedy's.
 Copy-Item -LiteralPath $source -Destination $envPath -Force
 Write-Host "[restore-mcp-env] OK .env restaure depuis $source" -ForegroundColor Green
 
