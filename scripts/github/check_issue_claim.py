@@ -298,8 +298,13 @@ def reduce_claims(comments):
     was still claimed (review ai-01, 10/12: a third lane reading the default
     no-`--volet` path, and pick_idle_grain.py, saw the grain FREE). A lane is
     'active' if ANY of its (lane, volet) entries is active, 'since' being the
-    EARLIEST active one (the whole-issue claim is as old as its oldest live
-    volet). It is 'released' only when every entry of the lane is released.
+    MOST RECENT active one: freshness of the whole-issue claim is the freshness
+    of its freshest live volet, never of its oldest one (review ai-01, 10/12,
+    second pass: the earliest timestamp let a 30 h volet mask a 1 h one, so
+    `classify` aged the lane past the threshold and the whole-issue path --
+    default guard and picker -- reported the grain available while a volet was
+    freshly claimed). It is 'released' only when every entry of the lane is
+    released.
     """
     scoped = reduce_scoped_claims(comments)
     state: dict = {}
@@ -313,8 +318,12 @@ def reduce_claims(comments):
             }
             continue
         if entry["state"] == "active":
-            if current["state"] != "active" or entry["since"] < current["since"]:
-                # active wins over released; among active, the oldest
+            if current["state"] != "active" or entry["since"] > current["since"]:
+                # active wins over released; among active, the MOST RECENT one
+                # (#5109, review ai-01 10/12 second pass): stale-ness must be
+                # judged on the freshest live volet. Keeping the earliest let
+                # an old volet age the whole lane past the threshold while a
+                # fresh volet was live -- a fail-open on the whole-issue path.
                 current["state"] = "active"
                 current["since"] = entry["since"]
                 current["line"] = entry["line"]

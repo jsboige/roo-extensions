@@ -1430,8 +1430,45 @@ class TestReduceScopedClaims(unittest.TestCase):
         state = reduce_claims(comments)
         entry = state["myia-po-2027:roo-extensions"]
         self.assertEqual(entry["state"], "active")
-        # earliest live volet: the whole-issue claim is as old as its oldest
+        # pt1 is closed, pt2 is the only live volet -- it is also the freshest
         self.assertEqual(entry["since"], T0 + timedelta(minutes=5))
+
+    def test_whole_issue_view_uses_the_freshest_live_volet(self):
+        # Re-review ai-01 10/12 (blocking, second pass): projecting the OLDEST
+        # active volet aged the lane past the staleness threshold while a volet
+        # was freshly claimed, so the whole-issue path (default guard and
+        # pick_idle_grain.py) read the grain available. Freshness of the lane
+        # is the freshness of its freshest live volet.
+        comments = [
+            comment("[CLAIMED] myia-po-2027:roo-extensions volet:pt1 -- a", T0),
+            comment(
+                "[CLAIMED] myia-po-2027:roo-extensions volet:pt2 -- b",
+                T0 + timedelta(hours=29),
+            ),
+        ]
+        state = reduce_claims(comments)
+        entry = state["myia-po-2027:roo-extensions"]
+        self.assertEqual(entry["state"], "active")
+        self.assertEqual(entry["since"], T0 + timedelta(hours=29))
+
+    def test_fresh_volet_keeps_the_whole_issue_path_blocking(self):
+        # The regression the review names: one stale volet plus one fresh
+        # volet must stay BLOCKING, not degrade to STALE_CLAIM.
+        comments = [
+            comment("[CLAIMED] myia-po-2027:roo-extensions volet:pt1 -- a", T0),
+            comment(
+                "[CLAIMED] myia-po-2027:roo-extensions volet:pt2 -- b",
+                T0 + timedelta(hours=29),
+            ),
+        ]
+        state = reduce_claims(comments)
+        blocking, warnings, _ = classify(
+            state, "myia-po-2023", 24.0, now=T0 + timedelta(hours=30)
+        )
+        self.assertEqual(
+            [b[0] for b in blocking], ["myia-po-2027:roo-extensions"]
+        )
+        self.assertEqual(warnings, [])
 
 
 class TestClassifyVolet(unittest.TestCase):

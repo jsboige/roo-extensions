@@ -139,10 +139,14 @@ avec le marqueur, il n'est jamais deviné depuis le corps.
 - **sans `--volet`**, le garde garde la vue conservatrice issue entière : un claim de volet étranger
   se lit comme un claim de lane et bloque — jamais fail-open. Cette vue est **projetée depuis l'état
   scopé** (`reduce_claims` dérive de `reduce_scoped_claims`) : une lane est active tant qu'**un** de
-  ses volets est actif, `since` = le plus ancien volet vivant ; elle n'est `released` que si **tous**
-  ses volets le sont. Une fermeture de volet ne libère donc jamais la vue entière tant qu'un autre
-  volet de la même lane vit (revue ai-01 10/12 : la projection en 3-tuple de `scan_comment_events`
-  perdait le volet et rendait le grain **libre** pendant que pt2 était travaillé). Le picker
+  ses volets est actif, `since` = le **plus récent** volet vivant — la fraîcheur de la vue entière est
+  celle de son volet **le plus frais**, jamais de son plus ancien (2ᵉ passe ai-01 10/12 : l'horodatage
+  le plus ancien faisait vieillir la lane au-delà du seuil alors qu'un volet venait d'être réclamé, et
+  la vue issue entière — garde par défaut et picker — rendait le grain **disponible**) ; elle n'est
+  `released` que si **tous** ses volets le sont. Une fermeture de volet ne libère donc jamais la vue
+  entière tant qu'un autre volet de la même lane vit (revue ai-01 10/12 : la projection en 3-tuple de
+  `scan_comment_events` perdait le volet et rendait le grain **libre** pendant que pt2 était
+  travaillé). Le picker
   (`reduce_claims`, et `scan_comment_events` pour son fold servi/rouvre) lit cette même vue : un
   grain pris sur un volet reste « pris » pour lui, par construction.
 
