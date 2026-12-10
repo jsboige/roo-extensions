@@ -2361,8 +2361,8 @@ class Volet4TablesAndHeadings(unittest.TestCase):
         # Mesure (po-2028:CoursIA, 10/12) : « **Fait neuf sur Q9** : … » en
         # prose au-dessus du tableau qui LISTE Q9 — 23 lues pour 22 annoncées
         # sans la garde ; la rangée porte l'âge et le champ demandé. La
-        # garde est bornée à la paire prose/tableau : la rangée reste, la
-        # mention s'efface devant elle.
+        # garde joue au Qid : la rangée reste, la mention s'efface devant
+        # elle.
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -2384,7 +2384,15 @@ class Volet4TablesAndHeadings(unittest.TestCase):
     def test_two_questions_sharing_an_id_outside_a_table_stay_two(self):
         # Mesure (myia-web2, 09/12) : `1. **Q23 a**` / `2. **Q23 b**` — deux
         # sous-questions d'un même identifiant HORS tableau. La déduplication
-        # est bornée à la paire prose/tableau : ici rien ne se soustrait.
+        # prose/tableau ne joue qu'en présence d'une rangée de tableau : sans
+        # tableau, rien ne se soustrait, le compte de la lane ne change pas.
+        # Review indépendante (10/12) : ce fixture n'épingle que le COMPTE
+        # (2). Les deux lignes rendent le MÊME Qid (`Q23` — le suffixe
+        # ` a` / ` b` n'est pas retenu) et il n'y a pas de tableau : la garde
+        # n'y est jamais exercée. Son comportement — plusieurs lignes de
+        # prose du même Qid face à une rangée de tableau, toutes deux
+        # absorbées — est épinglé par
+        # `test_two_prose_mentions_of_a_table_question_are_both_absorbed`.
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -2394,6 +2402,27 @@ class Volet4TablesAndHeadings(unittest.TestCase):
         data = self.data(path)
         lane = data["lanes"][0]
         self.assertEqual(len(lane["questions"]), 2)
+
+    def test_two_prose_mentions_of_a_table_question_are_both_absorbed(self):
+        # Review indépendante (10/12) : la déduplication prose/tableau joue au
+        # Qid, pas à la PAIRE — deux lignes de prose du MÊME identifiant
+        # face à une rangée de tableau sont TOUTES DEUX soustraites (le Qid
+        # reste porté par la rangée). Le comportement est mesuré ici — la
+        # perte reste SIGNALEE par la note d'écart (« annonce N, lue(s) M »).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+2 questions ouvertes
+
+**Q9** — une relance en prose
+**Q9** — une seconde relance en prose
+| **Q9** | le champ demande | 2 j | une reponse ecrite |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q9"])
+        # L'écart reste visible : annonce 2, 1 lue.
+        self.assertTrue(lane["declaration_notes"], "l'ecart doit rester signale")
 
 
 class JournalView(unittest.TestCase):

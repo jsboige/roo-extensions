@@ -268,7 +268,10 @@ AGE_APPROX_RE = re.compile(
 # Compte de questions ouvertes que la lane annonce elle-même : « 2 questions
 # ouvertes », « 3 questions personnelles ouvertes », « questions ouvertes
 # (15) », « 1 question ouverte », « 0 question ouverte », « les 30 autres
-# ouvertes » (ai-01:CoursIA-2 : 1 question neuve lue, 30 autres en tableau).
+# ouvertes » (ai-01:CoursIA-2 : 29 autres lues dans le tableau + la question
+# neuve, lue sur son titre de section = 30 lues ; l'annonce vaut 31 au
+# total et le garde en retient le MAX — l'écart lu/annoncé est nul par
+# construction).
 # Le nom varie : « 3 décisions ouvertes » (po-2023:Maintenance, 08/12 — le
 # garde ne voyait pas le compte, la déclaration était lue comme UNE question
 # et le signal se taisait), « 4 points ouverts », « 2 choix ouverts ».
@@ -924,10 +927,17 @@ def parse_table_row(line):
         en deux PART, 22 annoncées) : UNE question par ligne ;
       - le GROUPE en première cellule — une LETTRE seule, les issues dans la
         deuxième, l'âge dans une cellule pure : `| **A** | panel humain —
-        #20222, #10355, #17578 | 0 j | … |` (ai-01:CoursIA-2 07/12 : 22
-        issues en 7 groupes + 7 lignes Q-0xx + la question neuve = 30, le
-        compte exact des « 30 autres ouvertes » qu'elle annonce) : UNE
+        #20222, #10355, #17578 | 0 j | … |` (ai-01:CoursIA-2 07/12, en DEUX
+        PART : 22 issues en 7 groupes A→G + 7 lignes Q-0xx = les 29 « autres
+        ouvertes » du tableau ; la question NEUVE, lue sur son titre de
+        section, porte le total lu à 30 — l'annonce de la lane, « 1 question
+        neuve … les 30 autres ouvertes », vaut 31 au total, et
+        `announced_open()` en retient le MAX (30) : l'écart lu/annoncé est
+        donc nul par construction, pas par égalité arithmétique) : UNE
         question PAR issue — le groupe regroupe, il n'est pas la question.
+        La rangée `| **H** | *(constat, pas une question)* — … | — | — |` de
+        cette même entrée est REFUSÉE : pas d'âge pur, et la lane dit
+        elle-même qu'elle ne pose pas de question.
 
     Tout le reste reste non lu : l'en-tête et la séparation (première
     cellule `#`, `Q (âge)`, `Groupe`), la première cellule CHIFFRE (le
@@ -1264,9 +1274,12 @@ def read_declaration(body):
     # relance, un état) puis LISTÉE en tableau n'est qu'UNE question — la
     # ligne du tableau porte l'âge et le champ demandé, la mention s'efface
     # devant elle (po-2028:CoursIA 10/12 : 23 lues pour 22 annoncées sans
-    # cette garde). Borné à la paire prose/tableau : deux questions distinctes
-    # qui partagent un identifiant HORS tableau restent deux lectures (web2,
-    # `1. **Q23 a**` / `2. **Q23 b**`, 09/12 — leur compte ne change pas).
+    # cette garde). La garde joue au Qid, pas à la paire : deux lignes de
+    # prose du même Qid face à une rangée sont TOUTES DEUX absorbées (1 lue
+    # pour 2 annoncées — l'écart reste rendu par la note d'écart). HORS
+    # tableau, rien ne se soustrait : deux sous-questions qui partagent un
+    # identifiant restent deux lectures (web2, `1. **Q23 a**` / `2.
+    # **Q23 b**`, 09/12 — leur compte ne change pas).
     table_qids = {q["qid"] for _on, from_table, q in questions if from_table}
     questions = [q for on_declaration, from_table, q in questions
                  if not (on_declaration and q["qid"] in listed_qids)
