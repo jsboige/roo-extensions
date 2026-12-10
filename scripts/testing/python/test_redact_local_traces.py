@@ -766,6 +766,95 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(self.keyring.read_text(encoding="utf-8"), KEYRING)
         self.assertEqual(live.read_bytes().decode("utf-8"), f"LIVE_KEY={CHARLIE}\n")
 
+    def test_a_manifest_path_inside_a_git_dir_stops_before_any_write(self):
+        """rx#5183 (web2, should-fix) : le manifeste est une seconde voie
+        d'ecriture — vise dans un `.git`, il ecrasait la config du depot avec le
+        JSON du manifeste, exit 0. Meme garde qu'une cible : refus avant le geste
+        (code 1, « manifeste mal cible »), fichier byte-identique."""
+        outer = self.tmp / "outer"
+        self.write(outer / "README.md", "seed\n")
+        git(outer, "init", "-q", "-b", "main")
+        git(outer, "add", "README.md")
+        git(outer, "commit", "-q", "-m", "seed")
+        # la cible est hors du depot : sans le garde, la passe se termine en code 0
+        trace = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        git_dir = outer / ".git"
+        config = git_dir / "config"
+        original = config.read_bytes()
+        before = snapshot(git_dir)
+
+        for manifest_path in (config, git_dir / "HEAD", git_dir / "pointeur"):
+            with self.subTest(manifest_path=manifest_path.name):
+                code, out, err = self.run_organ("--secrets-file", self.keyring, trace,
+                                                "-Apply", "--manifest", manifest_path)
+                self.assertEqual(code, 1, err)
+                self.assertTrue(err.startswith("[ERROR] chemin du manifeste"), err)
+                self.assertIn("interieur de .git", err)
+                self.assert_no_value(out + err)
+                self.assertEqual(config.read_bytes(), original)
+                # byte-identique, fichier cree compris : tout le `.git` est intact
+                self.assertEqual(snapshot(git_dir), before)
+
+        # le geste n'a pas commence : la trace porte encore sa valeur
+        self.assertEqual(trace.read_bytes().decode("utf-8"), FILLER * 2 + ALPHA)
+
+    def test_a_manifest_path_in_a_bare_repository_stops_before_any_write(self):
+        """Meme trou, depot nu : sa `config` est celle d'un depot — le manifeste ne
+        doit l'ecraser ni plus ni moins qu'un fichier pas encore existant du depot."""
+        repo = self.tmp / "mirror.git"
+        git(self.tmp, "init", "-q", "--bare", "mirror.git")
+        config = repo / "config"
+        original = config.read_bytes() + (
+            f"[remote \"origin\"]\n\turl = https://u:{ALPHA}@host.invalid/x\n").encode()
+        config.write_bytes(original)
+        before = snapshot(repo)
+        trace = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+
+        for manifest_path in (config, repo / "nouveau-fichier.json"):
+            with self.subTest(manifest_path=manifest_path.name):
+                code, out, err = self.run_organ("--secrets-file", self.keyring, trace,
+                                                "-Apply", "--manifest", manifest_path)
+                self.assertEqual(code, 1, err)
+                self.assertTrue(err.startswith("[ERROR] chemin du manifeste"), err)
+                self.assertIn("depot git nu", err)
+                self.assert_no_value(out + err)
+                self.assertEqual(config.read_bytes(), original)
+                self.assertEqual(snapshot(repo), before)
+
+        self.assertEqual(trace.read_bytes().decode("utf-8"), FILLER * 2 + ALPHA)
+
+    def test_a_normal_manifest_path_still_works(self):
+        """Le garde ne doit pas rendre l'organe muet : un manifeste ordinaire
+        s'ecrit toujours — hors depot, et dans un arbre de travail a cote du
+        `.git` (la garde porte sur l'interieur de `.git`, pas sur le depot)."""
+        trace = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        code, out, err, manifest = self.apply(trace)
+        self.assertEqual((code, err), (0, ""))
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(self.entry(manifest, trace)["status"], "redacted")
+        self.assertNotIn(ALPHA, trace.read_text(encoding="utf-8"))
+        self.assertFalse(contains(self.manifest_path.read_bytes(), VALUES))
+
+        outer = self.tmp / "outer"
+        self.write(outer / "README.md", "seed\n")
+        git(outer, "init", "-q", "-b", "main")
+        git(outer, "add", "README.md")
+        git(outer, "commit", "-q", "-m", "seed")
+        trace = self.write(outer / "trace.log", FILLER * 2 + ALPHA)
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, trace,
+                                        "-Apply", "--manifest", outer / "manifest.json")
+
+        self.assertEqual((code, err), (0, ""))
+        self.assert_no_value(out + err)
+        written = outer / "manifest.json"
+        self.assertTrue(written.is_file(), "le manifeste n'a pas ete ecrit")
+        manifest = json.loads(written.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(self.entry(manifest, trace)["status"], "redacted")
+        self.assertNotIn(ALPHA, trace.read_text(encoding="utf-8"))
+        self.assertFalse(contains(written.read_bytes(), VALUES))
+
     def test_values_can_come_from_the_environment_by_name_only(self):
         trace = self.write(self.corpus / "trace.log", FILLER * 2 + f"{BRAVO}\n")
         command = [sys.executable, str(SCRIPT), "--from-env", "REDACT_ORGAN_DEMO",

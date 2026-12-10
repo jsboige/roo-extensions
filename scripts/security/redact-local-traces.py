@@ -33,8 +33,9 @@ Detail : docs/harness/reference/redact-local-traces.md
 Exit codes :
     0 = OK — dry-run ou -Apply termine sans refus
     1 = configuration — aucune valeur a masquer, trousseau illisible, nom demande
-        absent, cible inexistante, valeur contenue dans un masque, manifeste
-        dont le chemin ecraserait un fichier de cles
+        absent, cible inexistante, valeur contenue dans un masque, manifeste dont
+        le chemin ecraserait un fichier de cles ou viserait l'interieur d'un
+        `.git` ou un depot nu
     2 = erreur d'E/S sur au moins un fichier (les autres sont traites)
     3 = -Apply : au moins une occurrence reste apres reecriture
     4 = instrument — exception inattendue, ou manifeste non ecrit
@@ -878,7 +879,8 @@ def build_manifest(args, mode, secrets, notes, sources, targets, entries, code):
 
 def manifest_target(args, keyring_paths):
     """Chemin du manifeste, arrete AVANT le geste : un manifeste mal cible ne doit
-    pas ecraser un fichier de cles vivant ni le trousseau."""
+    pas ecraser un fichier de cles vivant, le trousseau, l'interieur d'un `.git`
+    ni un depot nu — les memes gardes qu'une cible (rx#5183, should-fix web2)."""
     if args.manifest:
         path = Path(os.path.abspath(os.path.expanduser(args.manifest)))
     else:
@@ -886,6 +888,16 @@ def manifest_target(args, keyring_paths):
         path = Path.cwd() / f"redact-manifest-{stamp}.json"
     if path.is_dir():
         raise ConfigError(f"chemin du manifeste : {path} est un dossier")
+    # Le manifeste est une seconde voie d'ecriture : un depot ne se reecrit pas
+    # plus par elle que par une cible. Predicats de chemin, sans git : le refus
+    # tient aussi pour un chemin pas encore existant.
+    if inside_git_dir(path):
+        raise ConfigError(f"chemin du manifeste : {path} est a l'interieur de .git — "
+                          "reecrire un depot est interdit")
+    if inside_bare_repo(path):
+        raise ConfigError(f"chemin du manifeste : {path} est dans un depot git nu ou "
+                          "l'interieur d'un depot sans arbre de travail — reecrire un "
+                          "depot est interdit")
     if path.exists() and (is_live_key_file(path)
                           or any(os.path.samefile(path, kp) for kp in keyring_paths)):
         raise ConfigError(f"chemin du manifeste : {path} est un fichier de cles ou le "

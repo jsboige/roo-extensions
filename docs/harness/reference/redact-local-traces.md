@@ -1,7 +1,7 @@
 # Organe de caviardage des traces locales — `redact-local-traces.py` (#5156)
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
-**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 45 cas (43 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 48 cas (46 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
 **Origine :** issue #5156 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer.
 
 ---
@@ -85,7 +85,7 @@ Un objet JSON : `tool`, `schema`, `mode`, `generated_at`, `mask_format`, `secret
 
 Il se lit seul : `files_scanned` égale la somme des six compteurs de statut ; pour chaque `redacted`, `sha256_after` est l'empreinte du fichier sur disque et `bytes_after` sa taille ; `occurrences_replaced` est la somme des occurrences des entrées réécrites.
 
-Le manifeste est une seconde voie d'écriture : son chemin est vérifié **avant** le geste. Un `--manifest` qui vise un fichier de clés vivant, le trousseau ou un dossier arrête l'organe en code 1, rien n'est écrit.
+Le manifeste est une seconde voie d'écriture : son chemin est vérifié **avant** le geste. Un `--manifest` qui vise un fichier de clés vivant, le trousseau, un dossier, l'intérieur d'un `.git` ou un dépôt nu arrête l'organe en code 1, rien n'est écrit.
 
 ## Ce qui est publié, ce qui ne l'est jamais
 
@@ -127,6 +127,8 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 07/12/2026, depuis `myia-ai-01` : 32 cas (phase 0), **OK sous Windows 11 (Python 3.14.3), 2 ignorés** (liens symboliques et mode POSIX) ; **OK sous WSL Ubuntu (Python 3.12.3), 1 ignoré** (jonction Windows). Entre les deux plateformes, chaque cas a tourné au moins une fois, dont un journal de session JSONL qui reste du JSON valide ligne à ligne. La découverte complète de `scripts/testing/python/`, telle que la CI la lance, passe aussi sous Windows (941 tests).
 
 09/12/2026, phase 1 complétée (dépôt nu, `#` dans une valeur) : **42 réussis, 2 ignorés** sous Windows 11 ; les 5 nouveaux cas échouent sur la tête précédente `83472c1a` (6 échecs, mesuré).
+
+10/12/2026, should-fix web2 (rx#5183) : un `--manifest` visant l'intérieur d'un `.git` ou un dépôt nu écrasait le fichier (exit 0, mesuré) — le chemin du manifeste refuse maintenant comme une cible, code 1 avant le geste. **46 réussis, 2 ignorés** sous Windows 11 ; les 5 nouveaux sous-cas de refus échouent sur la tête `3b5aba8c` (exit 0, geste fait, fichier écrasé).
 
 Trois défauts trouvés avant livraison, à l'essai ou en relecture : une sauvegarde `.env.bak-*` refusée comme fichier vivant ; un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés.
 
