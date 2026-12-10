@@ -2175,6 +2175,27 @@ class Volet4TablesAndHeadings(unittest.TestCase):
                          [("Q3", "closed")])
         self.assertEqual(lane["question_count_closed"], 1)
 
+    def test_table_qid_row_transmits_the_parenthesis_attached_to_its_qid(self):
+        # Review po-2028 de rx#5279 (B2, 10/12) : la parenthèse ATTACHÉE au Qid
+        # de la première cellule se transmet comme sur la forme à puce.
+        # `(close)`, `(close le 10/12)` ne portent pas d'âge — seuls, ils
+        # n'étaient pas retenus, et la première cellule n'entre pas dans le
+        # sujet : la rangée rouvrait une question close (`main` ne la lit pas).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q (âge) | Demandé | Morte si |
+|---|---|---|
+| **Q63** (close) | garder le cache | réponse |
+| **Q64** (close le 10/12) | garder l'alias | réponse |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q63", "closed"), ("Q64", "closed")])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 2)
+
     def test_table_recap_row_with_two_qids_reads_nothing(self):
         # La rangée récapitulative (`| Q32 + Q29 | … |`) ne pose rien — même
         # règle que le titre en gras à plusieurs Qids.
@@ -2423,6 +2444,118 @@ class Volet4TablesAndHeadings(unittest.TestCase):
         self.assertEqual([q["qid"] for q in lane["questions"]], ["Q9"])
         # L'écart reste visible : annonce 2, 1 lue.
         self.assertTrue(lane["declaration_notes"], "l'ecart doit rester signale")
+
+    def test_closure_line_in_prose_wins_over_the_open_table_row(self):
+        # Review po-2028 de rx#5279 (B1, 10/12) — RÉGRESSION par rapport à
+        # `main`, qui lit la ligne de clôture seule : la garde prose ⊕ tableau
+        # absorbait la LIGNE DE CLÔTURE et laissait la rangée, ouverte. Une
+        # question répondue redevient ouverte — le sens coûteux de l'erreur.
+        # La clôture l'emporte : la rangée s'efface devant elle, une seule
+        # lecture, fermée.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q | Demandé | Âge |
+|---|---|---|
+| Q9 | Garder X ? | 3 j |
+
+**Q9 CLOSE le 10/12** — répondu par le user (décision (a)).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q9", "closed")])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 1)
+
+    def test_open_prose_mention_is_still_absorbed_by_the_table_row(self):
+        # Témoin de la garde ci-dessus : seule une ligne de CLÔTURE l'emporte
+        # sur la rangée. Une ligne de prose OUVERTE du même Qid (un fait neuf,
+        # une relance) s'efface toujours devant la rangée qui la liste.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q | Demandé | Âge |
+|---|---|---|
+| Q9 | Garder X ? | 3 j |
+
+**Fait neuf sur Q9** — relance du 10/12.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"], q["age_days"])
+                          for q in lane["questions"]],
+                         [("Q9", "open", 3)])
+
+    def test_closure_on_the_declaration_line_wins_over_the_open_table_row(self):
+        # Même régression que ci-dessus par l'AUTRE garde (mesurée le 10/12
+        # sur la tête `93435534`) : les rangées entrent dans `listed`, la
+        # déclaration qui FERME s'effaçait devant la rangée, qui rouvrait la
+        # question — `main` lit la clôture seule. Deux graphies : le `CLOSE`
+        # en gras sur la ligne de déclaration, et la sous-ligne `[CLOS]`.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **Q9 CLOSE le 10/12** — répondu par le user (a).
+
+| Q | Demandé | Âge |
+|---|---|---|
+| Q9 | Garder X ? | 3 j |
+
+### [2026-11-17T18:24:00.000Z] b|ws
+[tags: ASK-USER]
+
+[ASK-USER] b|ws — mise a jour du registre.
+
+[ASK-USER][CLOS] Q9 — close le 10/12, repondu par le user (a).
+
+| Q | Demandé | Âge |
+|---|---|---|
+| Q9 | Garder X ? | 3 j |
+""")
+        data = self.data(path)
+        self.assertEqual(len(data["lanes"]), 2)
+        for lane in data["lanes"]:
+            with self.subTest(lane=lane["lane"]):
+                self.assertEqual([(q["qid"], q["state"])
+                                  for q in lane["questions"]],
+                                 [("Q9", "closed")])
+                self.assertEqual(lane["question_count_open"], 0)
+
+    def test_declaration_closure_does_not_close_a_bullet_listed_question(self):
+        # Frontière du correctif, MESURÉE sur `main` et conservée : hors
+        # tableau, la déclaration reste une annonce (garde du volet 3), son
+        # état ne change pas. Ce test épingle la frontière, pas une règle du
+        # volet 4.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **Q9 CLOSE le 10/12** — répondu par le user (a).
+
+- **Q9 (3 j)** — Garder X ?
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q9", "open")])
+
+    def test_a_closed_row_wins_over_an_open_row_of_the_same_qid(self):
+        # Forme multi-PART plausible (la PART 1 liste la question, la PART 2
+        # marque la clôture) : deux rangées du même Qid, une ouverte, une
+        # close. La clôture l'emporte — la question ne redevient pas ouverte.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q | Demandé | Âge |
+|---|---|---|
+| Q9 | Garder X ? | 3 j |
+| **Q9** (close) | garder Y | — |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q9", "closed")])
+        self.assertEqual(lane["question_count_open"], 0)
 
 
 class JournalView(unittest.TestCase):

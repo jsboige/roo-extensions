@@ -960,7 +960,13 @@ def parse_table_row(line):
     if qids:
         if len(qids) > 1:
             return []  # ligne récapitulative (`| Q32 + Q29 | …`)
-        paren = _carried_paren(first)
+        # La parenthèse ATTACHÉE au Qid de la première cellule se transmet
+        # comme sur la forme à puce (revue po-2028 de rx#5279, B2) : sans
+        # elle, seules étaient retenues les parenthèses qui portent un âge —
+        # `**Q63** (close)`, `**Q64** (close le 10/12)` rouvraient une
+        # question close, la première cellule n'entrant pas dans le sujet.
+        head = QID_HEAD_RE.match(first)
+        paren = _carried_paren(first, head.group("paren") if head else None)
         age = parse_age_days(paren) if paren else None
         if age is None:
             age_cell = next((c for c in cells[1:]
@@ -1275,16 +1281,39 @@ def read_declaration(body):
     # ligne du tableau porte l'âge et le champ demandé, la mention s'efface
     # devant elle (po-2028:CoursIA 10/12 : 23 lues pour 22 annoncées sans
     # cette garde). La garde joue au Qid, pas à la paire : deux lignes de
-    # prose du même Qid face à une rangée sont TOUTES DEUX absorbées (1 lue
-    # pour 2 annoncées — l'écart reste rendu par la note d'écart). HORS
-    # tableau, rien ne se soustrait : deux sous-questions qui partagent un
-    # identifiant restent deux lectures (web2, `1. **Q23 a**` / `2.
-    # **Q23 b**`, 09/12 — leur compte ne change pas).
+    # prose OUVERTE du même Qid face à une rangée sont TOUTES DEUX absorbées
+    # (1 lue pour 2 annoncées — l'écart reste rendu par la note d'écart).
+    # HORS tableau, rien ne se soustrait : deux sous-questions qui partagent un
+    # identifiant restent deux lectures (web2, `1. **Q23 a**` / `2. **Q23 b**`,
+    # 09/12 — leur compte ne change pas).
+    # Une CLÔTURE écrite hors du tableau fait exception (revue po-2028 de
+    # rx#5279, B1) : la garde absorbait `**Q9 CLOSE le 10/12** — …` face à sa
+    # rangée, et la rangée, restée seule, rouvrait la question — une
+    # régression par rapport à `main`, qui lit la ligne de clôture seule.
+    # Même défaut, même remède, quand la clôture vit sur la ligne de
+    # déclaration (`[ASK-USER] … — **Q9 CLOSE le 10/12**`, `[ASK-USER][CLOS]
+    # Q9 — …`) : les rangées entrent dans `listed`, la première garde
+    # l'absorbait aussi. La clôture l'emporte dans les deux cas : la mention
+    # close reste, la rangée du même Qid s'efface devant elle. Hors tableau,
+    # la déclaration reste une annonce : une question listée en puce garde
+    # sa lecture (volet 3, inchangé).
     table_qids = {q["qid"] for _on, from_table, q in questions if from_table}
+    closed_qids = {q["qid"] for _on, _ft, q in questions
+                   if q.get("state") == "closed"}
+    closed_off_table = {q["qid"] for _on, from_table, q in questions
+                        if not from_table and q.get("state") == "closed"}
     questions = [q for on_declaration, from_table, q in questions
-                 if not (on_declaration and q["qid"] in listed_qids)
-                 and not (not on_declaration and not from_table
-                          and q["qid"] in table_qids)]
+                 # une rangée OUVERTE s'efface devant toute clôture du même
+                 # Qid écrite ailleurs — hors tableau, ou sur une autre rangée
+                 if not (from_table and q["qid"] in closed_off_table)
+                 and not (from_table and q.get("state") != "closed"
+                          and q["qid"] in closed_qids)
+                 # devant une rangée, seule une mention close survit
+                 and not (not from_table and q["qid"] in table_qids
+                          and q.get("state") != "closed")
+                 # la déclaration ne fait qu'annoncer une question listée
+                 and not (on_declaration and q["qid"] in listed_qids
+                          and q["qid"] not in table_qids)]
 
     plain = "\n".join(lines)
     announced = announced_open(plain)
