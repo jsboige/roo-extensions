@@ -41,14 +41,18 @@ from check_issue_claim import (
     SUBMODULE_REPO,
     classify,
     classify_number,
+    classify_volet,
     default_agent,
     detect_workspace,
     extract_lane,
+    extract_volet,
     fetch_issue,
     main,
     parse_iso_utc,
     post_comment,
+    scan_scoped_events,
     reduce_claims,
+    reduce_scoped_claims,
     resolve_repo,
     scan_comment_events,
 )
@@ -1288,6 +1292,320 @@ class TestMainRepoResolution(unittest.TestCase):
             with patch("check_issue_claim.fetch_issue", return_value=issue):
                 rc = main(["123", "--repo", DEFAULT_REPO, "--agent", "myia-po-2026"])
         self.assertEqual(rc, 0)
+
+
+# --- #5109: scoped claim keys <issue>#<volet> ---------------------------------
+
+
+class TestExtractVolet(unittest.TestCase):
+    """The volet token lives on the MARKER line, like the lane (#4114)."""
+
+    def test_volet_token_on_marker_line(self):
+        self.assertEqual(
+            extract_volet("[CLAIMED] myia-po-2027:roo-extensions volet:pt2 -- x"),
+            "pt2",
+        )
+
+    def test_token_case_insensitive_written_form_kept(self):
+        self.assertEqual(extract_volet("[CLAIMED] myia-po-2027 Volet:Pt-7 -- x"), "Pt-7")
+
+    def test_no_volet_is_none(self):
+        self.assertIsNone(extract_volet("[CLAIMED] myia-po-2027 -- x"))
+
+    def test_first_volet_on_the_line_wins(self):
+        self.assertEqual(
+            extract_volet("[CLAIMED] myia-po-2027 volet:pt2 -- moved from volet:pt1"),
+            "pt2",
+        )
+
+
+class TestScanScopedEvents(unittest.TestCase):
+    def test_four_tuple_carries_the_volet(self):
+        events = list(
+            scan_scoped_events("[CLAIMED] myia-po-2027 volet:pt2 -- taking it")
+        )
+        self.assertEqual(
+            events,
+            [("CLAIMED", "myia-po-2027", "[CLAIMED] myia-po-2027 volet:pt2 -- taking it", "pt2")],
+        )
+
+    def test_legacy_scan_stays_three_tuples(self):
+        # pick_idle_grain.py unpacks scan_comment_events as (marker, lane, line).
+        events = list(scan_comment_events("[CLAIMED] myia-po-2027 volet:pt2 -- x"))
+        self.assertEqual(len(events[0]), 3)
+        self.assertEqual(events[0][:2], ("CLAIMED", "myia-po-2027"))
+
+    def test_line_anchor_and_multi_marker_citation_rules_unchanged(self):
+        body = (
+            "- `[CLAIMED]` myia-po-2027 volet:pt2 at 08:31Z\n"
+            "- `[RELEASED]` myia-po-2027 volet:pt2 at 09:00Z\n"
+        )
+        self.assertEqual(list(scan_scoped_events(body)), [])
+
+
+class TestReduceScopedClaims(unittest.TestCase):
+    def _state(self, *comments):
+        return reduce_scoped_claims(list(comments))
+
+    def test_scoped_claim_keyed_by_lane_and_volet(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2027:roo-extensions volet:pt2 -- x", T0)
+        )
+        key = ("myia-po-2027:roo-extensions", "pt2")
+        self.assertEqual(list(state), [key])
+        self.assertEqual(state[key]["state"], "active")
+
+    def test_whole_claim_supersedes_own_scoped_claims(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2027 volet:pt2 -- a", T0),
+            comment("[CLAIMED] myia-po-2027 volet:pt7 -- b", T0),
+            comment("[CLAIMED] myia-po-2027 -- whole issue", T0 + timedelta(minutes=5)),
+        )
+        self.assertEqual(list(state), [("myia-po-2027", None)])
+        self.assertEqual(state[("myia-po-2027", None)]["state"], "active")
+
+    def test_volet_close_releases_only_that_volet(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2027 volet:pt2 -- a", T0),
+            comment("[CLAIMED] myia-po-2027 volet:pt7 -- b", T0),
+            comment("[RELEASED] myia-po-2027 volet:pt2", T0 + timedelta(hours=1)),
+        )
+        self.assertEqual(state[("myia-po-2027", "pt2")]["state"], "released")
+        self.assertEqual(state[("myia-po-2027", "pt7")]["state"], "active")
+
+    def test_volet_close_does_not_close_the_whole_issue_claim(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2027 -- whole", T0),
+            comment("[RELEASED] myia-po-2027 volet:pt2", T0 + timedelta(hours=1)),
+        )
+        self.assertEqual(state[("myia-po-2027", None)]["state"], "active")
+
+    def test_volet_close_does_not_close_another_lane(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2026 volet:pt2 -- theirs", T0),
+            comment("[RELEASED] myia-po-2027 volet:pt2", T0 + timedelta(hours=1)),
+        )
+        self.assertEqual(state[("myia-po-2026", "pt2")]["state"], "active")
+
+    def test_close_without_volet_releases_every_volet_of_the_lane(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2027 volet:pt2 -- a", T0),
+            comment("[CLAIMED] myia-po-2027 volet:pt7 -- b", T0),
+            comment("[DONE] myia-po-2027 -- delivered", T0 + timedelta(hours=1)),
+        )
+        self.assertTrue(all(e["state"] == "released" for e in state.values()))
+
+    def test_volet_identity_is_case_insensitive(self):
+        state = self._state(
+            comment("[CLAIMED] myia-po-2027 volet:PT2 -- a", T0),
+            comment("[RELEASED] myia-po-2027 volet:pt2", T0 + timedelta(minutes=1)),
+        )
+        self.assertEqual(list(state), [("myia-po-2027", "PT2")])
+        self.assertEqual(state[("myia-po-2027", "PT2")]["state"], "released")
+
+    def test_whole_claim_view_unchanged_for_the_picker(self):
+        # reduce_claims (whole-issue view) still sees a scoped claim as a lane
+        # claim: the picker stays conservative, never reads a taken grain free.
+        state = reduce_claims(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- x", T0)]
+        )
+        self.assertEqual(state["myia-po-2027"]["state"], "active")
+
+
+class TestClassifyVolet(unittest.TestCase):
+    def _scoped(self, *comments):
+        return reduce_scoped_claims(list(comments))
+
+    def _classify(self, comments, agent, volet, hours=1.0):
+        return classify_volet(
+            self._scoped(*comments), agent, 24.0, volet, now=T0 + timedelta(hours=hours)
+        )
+
+    def test_foreign_same_volet_blocks(self):
+        blocking, _, _ = self._classify(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)],
+            "myia-po-2023", "pt2",
+        )
+        self.assertEqual([(b[0], b[1]) for b in blocking], [("myia-po-2027", "pt2")])
+
+    def test_foreign_disjoint_volet_does_not_block(self):
+        blocking, warnings, notes = self._classify(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)],
+            "myia-po-2023", "pt7",
+        )
+        self.assertEqual((blocking, warnings, notes), ([], [], []))
+
+    def test_foreign_whole_claim_blocks_every_volet(self):
+        blocking, _, _ = self._classify(
+            [comment("[CLAIMED] myia-po-2027 -- whole", T0)],
+            "myia-po-2023", "pt7",
+        )
+        self.assertEqual([(b[0], b[1]) for b in blocking], [("myia-po-2027", None)])
+
+    def test_volet_comparison_is_case_insensitive(self):
+        blocking, _, _ = self._classify(
+            [comment("[CLAIMED] myia-po-2027 volet:PT2 -- theirs", T0)],
+            "myia-po-2023", "pt2",
+        )
+        self.assertEqual([(b[0], b[1]) for b in blocking], [("myia-po-2027", "PT2")])
+
+    def test_own_same_volet_is_resume(self):
+        blocking, _, notes = self._classify(
+            [comment("[CLAIMED] myia-po-2023 volet:pt2 -- mine", T0)],
+            "myia-po-2023", "pt2",
+        )
+        self.assertEqual(blocking, [])
+        self.assertTrue(any("resuming" in n for n in notes))
+
+    def test_own_disjoint_volet_is_not_blocking(self):
+        blocking, _, notes = self._classify(
+            [comment("[CLAIMED] myia-po-2023 volet:pt7 -- mine", T0)],
+            "myia-po-2023", "pt2",
+        )
+        self.assertEqual(blocking, [])
+        self.assertTrue(any("pt7" in n and "disjoint" in n for n in notes))
+
+    def test_stale_foreign_same_volet_warns_not_blocks(self):
+        blocking, warnings, _ = self._classify(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)],
+            "myia-po-2023", "pt2", hours=30,
+        )
+        self.assertEqual(blocking, [])
+        self.assertTrue(any(w.startswith("STALE_CLAIM myia-po-2027") for w in warnings))
+
+    def test_unowned_marker_blocks_even_in_volet_mode(self):
+        blocking, _, _ = self._classify(
+            [comment("[CLAIMED] volet:pt2 -- orphan", T0)],
+            "myia-po-2023", "pt2",
+        )
+        self.assertEqual(len(blocking), 1)
+        self.assertTrue(str(blocking[0][0]).startswith("<UNOWNED"))
+
+
+class TestMainVolet(unittest.TestCase):
+    """End-to-end reproduction of the #5109 defect and its fix."""
+
+    def _issue(self, comments, state="OPEN"):
+        return {"number": 2766, "state": state, "comments": comments}
+
+    def test_the_5109_repro_disjoint_volet_is_free(self):
+        # po-2027 holds pt2; po-2023's pt7 check must not be blocked.
+        issue = self._issue(
+            [comment("[CLAIMED] myia-po-2027 -- volet:pt2 taking it", T0)]
+        )
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                rc = main([
+                    "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                    "--volet", "pt7",
+                ])
+        self.assertEqual(rc, 0)
+
+    def test_same_volet_foreign_claim_blocks_with_the_scoped_key(self):
+        issue = self._issue(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)]
+        )
+        out = io.StringIO()
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                with contextlib.redirect_stdout(out):
+                    rc = main([
+                        "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                        "--volet", "pt2",
+                    ])
+        self.assertEqual(rc, 1)
+        self.assertIn("#2766#pt2", out.getvalue())
+
+    def test_whole_issue_claim_still_blocks_scoped_work(self):
+        # Pre-#5109 claims (and deliberate whole-issue locks) keep full force.
+        issue = self._issue([comment("[CLAIMED] myia-po-2023 -- whole", T0)])
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                rc = main([
+                    "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2026",
+                    "--volet", "pt2",
+                ])
+        self.assertEqual(rc, 1)
+
+    def test_claim_posts_the_volet_marker(self):
+        issue = self._issue([])
+        poster = Mock()
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0):
+                with patch("check_issue_claim.post_comment", poster):
+                    rc = main([
+                        "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                        "--volet", "pt2", "--claim", "taking pt2",
+                    ])
+        self.assertEqual(rc, 0)
+        body = poster.call_args.args[2]
+        self.assertEqual(
+            body.splitlines()[0], "[CLAIMED] myia-po-2023 volet:pt2 -- taking pt2"
+        )
+
+    def test_claim_refuses_a_same_volet_foreign_claim(self):
+        issue = self._issue(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)]
+        )
+        poster = Mock()
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                with patch("check_issue_claim.post_comment", poster):
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rc = main([
+                            "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                            "--volet", "pt2", "--claim", "taking pt2",
+                        ])
+        self.assertEqual(rc, 1)
+        poster.assert_not_called()
+
+    def test_claim_posts_on_a_disjoint_volet(self):
+        issue = self._issue(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)]
+        )
+        poster = Mock()
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                with patch("check_issue_claim.post_comment", poster):
+                    rc = main([
+                        "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                        "--volet", "pt7", "--claim", "taking pt7",
+                    ])
+        self.assertEqual(rc, 0)
+        poster.assert_called_once()
+
+    def test_release_posts_the_volet_marker(self):
+        issue = self._issue([])
+        poster = Mock()
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.post_comment", poster):
+                rc = main([
+                    "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                    "--volet", "pt2", "--release",
+                ])
+        self.assertEqual(rc, 0)
+        body = poster.call_args.args[2]
+        self.assertEqual(body.splitlines()[0], "[RELEASED] myia-po-2023 volet:pt2")
+
+    def test_no_volet_flag_keeps_the_conservative_whole_issue_view(self):
+        # Without --volet the guard cannot reason per volet: a scoped foreign
+        # claim still reads as a lane claim -- fail-closed, never fail-open.
+        issue = self._issue(
+            [comment("[CLAIMED] myia-po-2027 volet:pt2 -- theirs", T0)]
+        )
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                rc = main(["2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023"])
+        self.assertEqual(rc, 1)
+
+    def test_malformed_volet_is_rejected_before_any_gh_call(self):
+        issue = self._issue([])
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            rc = main([
+                "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
+                "--volet", "pt 2", "--claim", "x",
+            ])
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

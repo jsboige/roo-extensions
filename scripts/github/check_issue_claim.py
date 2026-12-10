@@ -65,6 +65,30 @@ Limitation (documented, same as the CoursIA organ): claim state is
 comment-based. A merged PR referencing the issue is not auto-detected as a
 release -- post `--release` (or `[DONE]`) when the PR lands.
 
+SCOPED CLAIMS (#5109, maintainer sign-off 2026-12-10). An issue can carry
+parallel volets (an EPIC of disjoint deliverables); a whole-issue lock
+serialised work that nothing connects. `--volet SLUG` gives a claim the key
+`<issue>#<volet>`:
+
+  - the marker line carries the volet token -- `[CLAIMED] <lane> volet:<slug>
+    -- <intention>`, `[RELEASED] <lane> volet:<slug>` -- so the ledger stays
+    comment-based and the volet travels with the marker, like the lane.
+  - a scoped claim conflicts ONLY with another claim on the same volet
+    (case-insensitive slug); claims on disjoint volets never block each other.
+  - a WHOLE-issue claim (no volet token) keeps full force: it blocks every
+    volet, and it supersedes that lane's own scoped claims.
+  - a close WITHOUT a volet (`[RELEASED] <lane>`, `[DONE]`, `[RESULT]`)
+    releases all of that lane's volets; a volet close releases only that
+    volet and never closes a whole-issue claim (fail-closed).
+  - without `--volet` the guard keeps the conservative whole-issue view: a
+    scoped foreign claim reads as a lane claim and blocks. Never fail-open.
+  - pre-#5109 claims have no volet token: they are whole-issue claims, which
+    is exactly how they were written.
+
+The picker (pick_idle_grain.py) consumes `scan_comment_events` and
+`reduce_claims`, the whole-issue view, so a grain claimed only on one volet
+still reads as taken there -- deliberate, and unchanged.
+
 Exit codes: 0 ok / 1 blocked (other machine holds active claim, unowned claim,
 or issue closed) / 2 io-or-gh error, which INCLUDES "the repo could not be
 determined" -- a lookup that failed, or a number that is an issue in neither
@@ -149,6 +173,18 @@ LANE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Volet token (#5109): "volet:<slug>" on the marker line. The slug is written
+# in the claim body as its human key; identity comparisons are case-insensitive
+# and the FIRST token on the line names the claim (same rule as the lane).
+VOLET_RE = re.compile(
+    r"\bvolet[ \t]*:[ \t]*(?P<volet>[A-Za-z0-9._-]+)",
+    re.IGNORECASE,
+)
+# A posted volet must be usable in the marker line: no spaces, no brackets, no
+# newline. Refused before any gh call -- a mangled token would split the claim
+# from its own lock.
+VOLET_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
 
 # --- pure helpers ------------------------------------------------------------
 
@@ -179,6 +215,45 @@ def extract_lane(line: str) -> str | None:
     return f"{machine}:{workspace}" if workspace else machine
 
 
+def extract_volet(line: str) -> str | None:
+    """First volet slug on the marker line, as written (#5109).
+
+    None when the line carries no volet token (whole-issue claim). The slug
+    keeps its written case for display; comparisons are case-insensitive.
+    """
+    match = VOLET_RE.search(line)
+    if not match:
+        return None
+    return match.group("volet")
+
+
+def scan_scoped_events(body: str):
+    """Yield (marker_upper, lane_or_None, line, volet_or_None) per marker (#5109).
+
+    Same line-anchored, decoration-tolerant, #4818 citation rules as
+    scan_comment_events -- which is now the 3-tuple projection of this scan
+    (pick_idle_grain.py unpacks it as (marker, lane, line)).
+    """
+    events = []
+    for line in body.splitlines():
+        match = MARKER_RE.search(line)
+        if match:
+            quoted = "`" in match.group("deco")
+            events.append(
+                (
+                    match.group("marker").upper(),
+                    extract_lane(line),
+                    line.strip(),
+                    extract_volet(line),
+                    quoted,
+                )
+            )
+    if len(events) > 1:
+        events = [event for event in events if not event[4]]
+    for marker, lane, line, volet, _quoted in events:
+        yield marker, lane, line, volet
+
+
 def scan_comment_events(body: str):
     """Yield (marker_upper, lane_or_None, line) for every line-anchored marker.
 
@@ -191,18 +266,11 @@ def scan_comment_events(body: str):
     backticked ones are dropped and only bare markers survive (worker protocol
     #4000 posts RESULT then CLAIMED bare in one body). A SINGLE backticked
     marker keeps full event semantics (#3826 release comments).
+
+    #5109: whole-issue projection of scan_scoped_events -- the volet is read
+    on the line and dropped here, never guessed from the body.
     """
-    events = []
-    for line in body.splitlines():
-        match = MARKER_RE.search(line)
-        if match:
-            quoted = "`" in match.group("deco")
-            events.append(
-                (match.group("marker").upper(), extract_lane(line), line.strip(), quoted)
-            )
-    if len(events) > 1:
-        events = [event for event in events if not event[3]]
-    for marker, lane, line, _quoted in events:
+    for marker, lane, line, _volet in scan_scoped_events(body):
         yield marker, lane, line
 
 
@@ -234,6 +302,80 @@ def reduce_claims(comments):
                 # (e.g. [DONE] report on work never claimed via comment).
                 entry["state"] = "released"
                 entry["line"] = line
+    return state
+
+
+def reduce_scoped_claims(comments):
+    """Reconstruct the volet-scoped claim state (#5109).
+
+    `comments`: same shape as reduce_claims. Returns dict keyed
+    (lane, volet_or_None) -> {'state', 'since', 'line', 'volet'}.
+
+    Rules (maintainer sign-off 2026-12-10):
+      - open with volet v   : (lane, v) active
+      - open without volet  : (lane, None) active AND supersedes that lane's
+                              own scoped claims (whole-issue lock)
+      - close with volet v  : releases (lane, v) only -- never a whole claim
+      - close without volet : releases every entry of that lane
+      - unowned marker      : sentinel (None, None), whole-issue, fail-closed
+        -- a claim nobody owns cannot be attributed to a volet.
+    """
+    ordered = sorted(comments, key=lambda c: c.get("createdAt", ""))
+    state: dict = {}
+
+    def _lane_keys(lane):
+        # entries of THIS lane, matched case-insensitively (keys keep written
+        # case; a same-lane close must not miss on case drift)
+        return [
+            k for k in state if k[0] is not None and _same_lane(k[0], lane)
+        ]
+
+    for comment in ordered:
+        since = parse_iso_utc(comment["createdAt"])
+        for marker, lane, line, volet in scan_scoped_events(
+            comment.get("body", "")
+        ):
+            if marker in OPEN_MARKERS:
+                if lane is None:
+                    state[(None, None)] = {
+                        "state": "active",
+                        "since": since,
+                        "line": line,
+                        "volet": None,
+                    }
+                    continue
+                if volet is None:
+                    for key in _lane_keys(lane):
+                        del state[key]
+                else:
+                    for key in _lane_keys(lane):
+                        if key[1] is not None and key[1].lower() == volet.lower():
+                            del state[key]
+                state[(lane, volet)] = {
+                    "state": "active",
+                    "since": since,
+                    "line": line,
+                    "volet": volet,
+                }
+            elif marker in CLOSE_MARKERS:
+                if lane is None:
+                    entry = state.get((None, None))
+                    if entry is not None:
+                        entry["state"] = "released"
+                        entry["line"] = line
+                    continue
+                keys = _lane_keys(lane)
+                if volet is not None:
+                    keys = [
+                        k
+                        for k in keys
+                        if k[1] is not None and k[1].lower() == volet.lower()
+                    ]
+                for key in keys:
+                    entry = state.get(key)
+                    if entry is not None:
+                        entry["state"] = "released"
+                        entry["line"] = line
     return state
 
 
@@ -306,8 +448,67 @@ def classify(state, agent, threshold_hours, now=None):
     return blocking, warnings, notes
 
 
-# --- gh IO -------------------------------------------------------------------
+def classify_volet(state, agent, threshold_hours, volet, now=None):
+    """Classify volet-scoped claims for the checking agent (#5109).
 
+    `state`: (lane, volet_or_None)-keyed dict from reduce_scoped_claims.
+    `volet`: the slug the caller is looking at (`--volet`).
+
+    Returns (blocking, warnings, notes); blocking entries are
+    (lane_label, volet_or_None, age_hours, line) -- the volet so the caller
+    can render the claim key `<issue>#<volet>`.
+
+    Conflict rules: a scoped claim conflicts only with the SAME volet
+    (case-insensitive); a whole-issue claim (no volet) conflicts with every
+    volet; disjoint volets are invisible to each other -- they never block
+    and never warn. Unowned markers stay whole-issue fail-closed.
+    """
+    now = now or now_utc()
+    threshold = threshold_hours
+    blocking, warnings, notes = [], [], []
+    want = volet.lower()
+    for (lane, entry_volet), entry in state.items():
+        if entry["state"] != "active":
+            continue
+        age = (now - entry["since"]).total_seconds() / 3600.0
+        if lane is None:
+            blocking.append(("<UNOWNED -- repair the marker>", None, age, entry["line"]))
+            continue
+        scoped = entry_volet is not None
+        same_volet = scoped and entry_volet.lower() == want
+        if _same_lane(lane, agent):
+            if scoped and not same_volet:
+                notes.append(
+                    f"own claim on volet {entry_volet} (disjoint from {volet}) "
+                    "-- not resumed"
+                )
+            else:
+                notes.append(
+                    f"own claim active since {entry['since'].isoformat()} "
+                    f"({age:.1f}h) -- resuming"
+                )
+            continue
+        if scoped and not same_volet:
+            # Disjoint volet: parallel work by design, not state to report.
+            continue
+        if _legacy_same_machine(lane, agent):
+            warnings.append(
+                f"LEGACY_CLAIM {lane} -- claim without workspace on this "
+                "machine; treated as FOREIGN (fail-closed, #4114); repair: "
+                "its owner re-posts with its lane id, or wait out the "
+                "staleness threshold"
+            )
+        if age > threshold:
+            warnings.append(
+                f"STALE_CLAIM {lane} {age:.1f}h (> {threshold}h) -- not blocking; "
+                "you MUST still post your own [CLAIMED]"
+            )
+        else:
+            blocking.append((lane, entry_volet, age, entry["line"]))
+    return blocking, warnings, notes
+
+
+# --- gh IO -------------------------------------------------------------------
 
 def _gh_exec(args):
     """The single seam every gh invocation goes through.
@@ -505,6 +706,42 @@ def post_comment(issue_number: str, repo: str, body: str) -> None:
 # --- main ---------------------------------------------------------------------
 
 
+def _evaluate(issue_number, comments, agent, threshold_hours, volet=None):
+    """Shared guard for check mode and --claim (#4818, #5109 aware).
+
+    Returns (blocked_lines, warnings, notes, unowned):
+      blocked_lines -- ready-to-print BLOCKED lines; empty means clear;
+      unowned       -- True when an unowned marker is among the blockers
+                       (the only case where the repair hint applies).
+    """
+    if volet is None:
+        state = reduce_claims(comments)
+        blocking, warnings, notes = classify(state, agent, threshold_hours)
+        lines = [
+            f"BLOCKED: active claim by {lane} ({age:.1f}h) -- {line}"
+            for lane, age, line in blocking
+        ]
+        unowned = any(str(lane).startswith("<UNOWNED") for lane, _, _ in blocking)
+        return lines, warnings, notes, unowned
+
+    state = reduce_scoped_claims(comments)
+    blocking, warnings, notes = classify_volet(
+        state, agent, threshold_hours, volet
+    )
+    lines = []
+    for lane, entry_volet, age, line in blocking:
+        where = (
+            f"#{issue_number}#{entry_volet}"
+            if entry_volet
+            else f"#{issue_number} (whole issue)"
+        )
+        lines.append(
+            f"BLOCKED: active claim by {lane} on {where} ({age:.1f}h) -- {line}"
+        )
+    unowned = any(str(lane).startswith("<UNOWNED") for lane, _, _, _ in blocking)
+    return lines, warnings, notes, unowned
+
+
 def _resolve_gitfile_toplevel(gitfile: Path) -> Path | None:
     """Main-checkout toplevel from a linked worktree's `.git` file (#4122).
 
@@ -598,6 +835,14 @@ def main(argv=None) -> int:
         "(#4114); ignored when --agent already carries a workspace",
     )
     parser.add_argument(
+        "--volet",
+        default=None,
+        metavar="SLUG",
+        help="scope check/claim/release to one volet of the issue (#5109): "
+        "claim key <issue>#<volet>; a scoped claim conflicts only with the "
+        "same volet, whole-issue claims keep full force",
+    )
+    parser.add_argument(
         "--stale-threshold",
         type=float,
         default=24.0,
@@ -619,6 +864,16 @@ def main(argv=None) -> int:
         "--note", default="", help="optional note appended to --release body"
     )
     args = parser.parse_args(argv)
+
+    if args.volet is not None and not VOLET_SLUG_RE.match(args.volet):
+        # A mangled token would split the claim from its own lock; refuse
+        # BEFORE any gh call (#5109).
+        print(
+            f"error: --volet {args.volet!r} is not a slug "
+            "([A-Za-z0-9._-]+); nothing was read or posted",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.agent is None:
         # Lane identity composition (#4114): --agent replaces the whole id,
@@ -663,35 +918,49 @@ def main(argv=None) -> int:
                     "-- do not post a claim"
                 )
                 return 1
-            state = reduce_claims(issue.get("comments", []))
-            blocking, warnings, notes = classify(
-                state, args.agent, args.stale_threshold
+            lines, warnings, notes, _unowned = _evaluate(
+                args.issue,
+                issue.get("comments", []),
+                args.agent,
+                args.stale_threshold,
+                args.volet,
             )
             for note in notes:
                 print(f"note: {note}")
             for warning in warnings:
                 print(warning)
-            for lane, age, line in blocking:
-                print(f"BLOCKED: active claim by {lane} ({age:.1f}h) -- {line}")
-            if blocking:
+            for line in lines:
+                print(line)
+            if lines:
                 print(
                     "Another lane holds an active claim -- do not start, pick elsewhere."
                 )
                 return 1
-        body = (
-            f"[CLAIMED] {args.agent} -- {args.claim}\n"
-            "(lock per ADR 017 -- server createdAt is authoritative; "
-            "lift with --release, [DONE] or [RESULT])"
+        marker_line = (
+            f"[CLAIMED] {args.agent}"
+            + (f" volet:{args.volet}" if args.volet else "")
+            + f" -- {args.claim}"
             if args.claim
             else f"[RELEASED] {args.agent}"
+            + (f" volet:{args.volet}" if args.volet else "")
             + (f" -- {args.note}" if args.note else "")
+        )
+        body = (
+            marker_line
+            + (
+                "\n(lock per ADR 017 -- server createdAt is authoritative; "
+                "lift with --release, [DONE] or [RESULT])"
+                if args.claim
+                else ""
+            )
         )
         try:
             post_comment(args.issue, args.repo, body)
         except RuntimeError as err:
             print(f"error: {err}", file=sys.stderr)
             return 2
-        print(f"posted on #{args.issue} ({args.repo}):\n  {body.splitlines()[0]}")
+        key = f"#{args.issue}" + (f"#{args.volet}" if args.volet else "")
+        print(f"posted on {key} ({args.repo}):\n  {body.splitlines()[0]}")
         return 0
 
     # --- check mode ----------------------------------------------------------
@@ -711,24 +980,27 @@ def main(argv=None) -> int:
         print(f"BLOCKED: issue #{args.issue} is {issue.get('state')} -- do not start work")
         return 1
 
-    state = reduce_claims(issue.get("comments", []))
-    blocking, warnings, notes = classify(
-        state, args.agent, args.stale_threshold
+    lines, warnings, notes, unowned = _evaluate(
+        args.issue,
+        issue.get("comments", []),
+        args.agent,
+        args.stale_threshold,
+        args.volet,
     )
 
     for note in notes:
         print(f"note: {note}")
     for warning in warnings:
         print(warning)
-    for lane, age, line in blocking:
-        print(f"BLOCKED: active claim by {lane} ({age:.1f}h) -- {line}")
-    if blocking:
+    for line in lines:
+        print(line)
+    if lines:
         print("Another lane holds an active claim -- do not start, pick elsewhere.")
         # The hint addresses the <UNOWNED> sentinel only. A foreign claim that
         # parses to a lane is healthy state; printed on that path too, the hint
         # read as "this marker needs repair" by a coordinator (#4481, 02/11)
         # and dispatched a repair task for a well-formed claim.
-        if any(str(lane).startswith("<UNOWNED") for lane, _, _ in blocking):
+        if unowned:
             # The gesture has TWO lines. A close marker closes the entry of
             # the lane named on ITS line (#4114, symmetric): only a close that
             # names no machine reaches the unowned entry. A well-formed
@@ -746,6 +1018,40 @@ def main(argv=None) -> int:
                   "posted alone does not unblock the issue.")
         return 1
 
+    if args.volet is not None:
+        # #5109: render every active claim with its key <issue>#<volet>
+        # (whole-issue claims have no volet key).
+        state = reduce_scoped_claims(issue.get("comments", []))
+        active = sorted(
+            (l, v) for (l, v), e in state.items() if e["state"] == "active"
+        )
+        rendered = ", ".join(
+            f"#{args.issue}" + (f"#{v}" if v else "")
+            + (f" by {l}" if l else "")
+            for l, v in active
+        )
+        own = any(
+            l is not None
+            and _same_lane(l, args.agent)
+            and (v is None or v.lower() == args.volet.lower())
+            for l, v in active
+        )
+        if own:
+            print(f"CLEAR (resuming; active claims: {rendered})")
+        elif active:
+            print(
+                f"CLEAR -- no blocking claim on #{args.issue}#{args.volet} "
+                f"(already active: {rendered}); your claim: --claim "
+                f"--volet {args.volet}"
+            )
+        else:
+            print(
+                f"CLEAR -- no active claim on #{args.issue}#{args.volet}; "
+                f"post yours with --claim --volet {args.volet}"
+            )
+        return 0
+
+    state = reduce_claims(issue.get("comments", []))
     active = [l for l, e in state.items() if e["state"] == "active"]
     if active:
         print(f"CLEAR (resuming; active claims: {', '.join(sorted(str(l) for l in active))})")
