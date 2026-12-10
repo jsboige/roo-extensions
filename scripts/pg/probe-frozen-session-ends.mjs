@@ -25,6 +25,8 @@
  *
  * Exit 0 when the store answered. Exit 2 when the probe cannot measure
  * (no URL, no driver, query refused) — "unmeasured", never "nothing frozen".
+ * A failing read on the --task path is an unmeasured probe too: exit 2, not a
+ * crash.
  */
 import { readFile } from 'node:fs/promises';
 import { writeFileSync } from 'node:fs';
@@ -90,6 +92,10 @@ try {
 
 const H1 = 3600;
 const D1 = 86400;
+// pg reads `connectionTimeoutMillis` (camelCase, pg 8.21.0 client.js:112 and
+// pg-pool index.js:206): `connection_timeout_millis` passes silently and the
+// connect wait stays unbounded — statement_timeout only bounds execution.
+const CONNECT_TIMEOUT_MS = 10_000;
 // A lag of decades is not a frozen end: it is a timestamp read in the wrong
 // unit (measured 09/12: roo/zoo rows ~20 628 days behind their header). Those
 // rows are counted apart and left out of the frozen counts.
@@ -125,7 +131,7 @@ const HEADERS_WITHOUT_ROWS = `
      AND ($2::text IS NULL OR c.harness = $2)
    GROUP BY c.machine_id, c.harness`;
 
-const pool = new pg.Pool({ connectionString: url, max: 2, statement_timeout: 300_000, connection_timeout_millis: 10_000 });
+const pool = new pg.Pool({ connectionString: url, max: 2, statement_timeout: 300_000, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
 const iso = (v) => (v instanceof Date ? v.toISOString() : v);
 const days = (s) => +(s / D1).toFixed(2);
 
@@ -205,8 +211,9 @@ frozen.sort((a, b) => String(b.header_last_ts).localeCompare(String(a.header_las
 
 let detail = null;
 if (TASK) {
-  // A second, narrow read: only when a conversation was named.
-  const p2 = new pg.Pool({ connectionString: url, max: 1, statement_timeout: 60_000 });
+  // A second, narrow read: only when a conversation was named. Same connect
+  // timeout as the main pool — a pool without one can hang forever.
+  const p2 = new pg.Pool({ connectionString: url, max: 1, statement_timeout: 60_000, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
   try {
     const head = (await p2.query(
       `SELECT task_id, machine_id, harness, workspace, msg_count, first_ts, last_ts
@@ -217,6 +224,13 @@ if (TASK) {
          FROM messages WHERE task_id = $1`, [TASK])).rows[0];
     const lastRows = (await p2.query(
       `SELECT seq, role, ts FROM messages WHERE task_id = $1 ORDER BY seq DESC LIMIT 5`, [TASK])).rows;
+    // Same epoch guard as the aggregate: a lag of decades is a timestamp read
+    // in the wrong unit, not a frozen end — it is reported apart, never as a
+    // real delay.
+    const lagS = head && range.last_msg_ts
+      ? (new Date(head.last_ts) - new Date(range.last_msg_ts)) / 1000
+      : null;
+    const epochArtifact = lagS !== null && lagS > EPOCH_ARTIFACT_S;
     detail = {
       header: head ? {
         task_id: head.task_id, machine_id: head.machine_id, harness: head.harness,
@@ -227,12 +241,19 @@ if (TASK) {
       min_seq: range.min_seq, max_seq: range.max_seq,
       contiguous: Number(range.rows) === 0 || Number(range.rows) === range.max_seq - range.min_seq + 1,
       first_msg_ts: iso(range.first_msg_ts), last_msg_ts: iso(range.last_msg_ts),
-      lag_days: head && range.last_msg_ts ? days((new Date(head.last_ts) - new Date(range.last_msg_ts)) / 1000) : null,
+      lag_days: epochArtifact || lagS === null ? null : days(lagS),
+      epoch_artifact: epochArtifact,
       last_rows: lastRows.map((x) => ({ seq: x.seq, role: x.role, ts: iso(x.ts) })),
     };
-  } finally {
+  } catch (err) {
+    // A failed read is an unmeasured probe, not a crash: exit 2, as documented.
+    // Same one-line rendering as the main path (pg code, else message) —
+    // measured to carry neither the connection string nor a value.
+    console.error(`Le store n'a pas répondu au détail de la tâche — non mesuré, exit 2 (${err.code ?? err.message}).`);
     await p2.end().catch(() => {});
+    process.exit(2);
   }
+  await p2.end().catch(() => {});
 }
 
 const result = {
