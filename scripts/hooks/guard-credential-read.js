@@ -155,6 +155,19 @@ function isDoubtful(raw, anchors) {
 // Fin du segment d'un verbe : premier separateur shell hors guillemets. Un
 // chemin qui apparait AVANT le verbe, ou dans un autre segment, est l'operande
 // d'une autre commande (`Test-Path X; cat Y`, `grep -c K .env | tail -1`).
+//
+// Continuation de ligne (#5287) : hors guillemets, une fin de ligne precedee
+// d'un `\` (bash) ou d'un backtick (PowerShell) ne ferme pas le segment.
+// `cat` + `\` + fin de ligne + `.env`, et `Get-Content` + backtick + fin de
+// ligne + `.env`, lisaient le fichier en exit 0 (deux temoins web2, 10/12,
+// reproduits en shell reel). La regle vaut pour les deux outils : elle
+// n'etend que des segments, donc n'ouvre aucune passe. Les formes que le shell
+// ne lit pas sont refusees quand meme (effets assumes, doc, limites connues).
+const CONTINUATION_CHARS = "\\`";
+// Un antislash seul dans une classe echappe le caractere qui suit : la classe
+// est construite avec l'echappement de `escapeRegExp`, pas par concatenation.
+const CONTINUATION_RE = new RegExp("[" + escapeRegExp(CONTINUATION_CHARS) + "]\\r?\\n", "g");
+
 function segmentEnd(command, from) {
   let quote = null;
   for (let i = from; i < command.length; i++) {
@@ -181,7 +194,13 @@ function segmentEnd(command, from) {
       quote = c;
       continue;
     }
-    if (c === "|" || c === ";" || c === "&" || c === "\n") return i;
+    if (c === "\n") {
+      // `\` ou backtick juste avant la fin de ligne (CRLF compris) : la ligne continue.
+      const k = command[i - 1] === "\r" ? i - 2 : i - 1;
+      if (k >= 0 && CONTINUATION_CHARS.indexOf(command[k]) !== -1) continue;
+      return i;
+    }
+    if (c === "|" || c === ";" || c === "&") return i;
   }
   return command.length;
 }
@@ -270,7 +289,14 @@ function scanCommand(command) {
   let m;
   while ((m = VERB_RE.exec(text)) !== null) {
     const from = m.index + m[0].length;
-    const tokens = tokensOf(text.slice(from, segmentEnd(text, from)));
+    const seg = text.slice(from, segmentEnd(text, from));
+    // Jetons du segment, et ceux de la ligne logique une fois la continuation
+    // retiree : sous bash, `cat .en` + `\` + fin de ligne + `v` lit `.env` (le
+    // shell colle les deux moities). Sous PowerShell un jeton coupe par un
+    // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
+    // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
+    const segJoined = seg.replace(CONTINUATION_RE, "");
+    const tokens = segJoined === seg ? tokensOf(seg) : tokensOf(seg).concat(tokensOf(segJoined));
     const cwd = cwdBefore(cds, m.index);
     const anchors = anchorsOf(cwd);
     for (const tok of tokens) {

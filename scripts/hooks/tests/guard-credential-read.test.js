@@ -160,6 +160,58 @@ deny("remontee depuis un cd quote", "Bash", { command: 'cd "~/.claude/sub" && cd
 // remontee qui SORT de `.claude` ne pose aucune ancre.
 pass("remontee hors du dossier ancre", "Bash", { command: "cd ~/.claude && cd .. && cat settings.json" });
 
+// --- #5287 (constat web2, 10/12) : continuation de ligne ---
+// Hors guillemets, `\` + fin de ligne (bash) et backtick + fin de ligne
+// (PowerShell) continuent l'instruction. Le segment du verbe se fermait a la
+// premiere : la cible de la ligne suivante n'etait jamais vue (exit 0, et
+// aucune ligne au journal -- une passe n'en laisse pas). Chaque forme ci-dessous
+// a ete jouee en shell reel le 10/12 (PowerShell 5.1 et 7, Git Bash), sur des
+// fichiers inoffensifs : lue pour les temoins de refus, non lue pour les
+// effets assumes.
+const NL = "\n";
+const CRLF = "\r\n";
+const TK = String.fromCharCode(96); // backtick (PowerShell), sans l'aval du quoting bash
+
+// Les deux constats de l'issue, LF et CRLF.
+deny("continuation : constat 1 (bash antislash)", "Bash", { command: "cat " + BS + NL + "  .env" });
+deny("continuation : constat 1, CRLF", "Bash", { command: "cat " + BS + CRLF + "  .env" });
+deny("continuation : constat 2 (PowerShell backtick)", "PowerShell", { command: "Get-Content " + TK + NL + "  .env" });
+deny("continuation : constat 2, CRLF", "PowerShell", { command: "Get-Content " + TK + CRLF + "  .env" });
+deny("continuation bash sur settings.json", "Bash", { command: "cat " + BS + NL + "  ~/.claude/settings.json" });
+deny("continuation bash sur .claude.json", "Bash", { command: "tail -3 " + BS + NL + "  ~/.claude.json" });
+deny("continuation apres un cd ancre", "Bash", { command: "cd ~/.claude && cat " + BS + NL + "  settings.json" });
+deny("continuation PowerShell sur .env.local", "PowerShell", { command: "gc " + TK + NL + "  .env.local" });
+deny("continuation PowerShell, cible apres une option", "PowerShell", { command: "Select-String " + TK + NL + "  -Path .env -Pattern x" });
+deny("continuation PowerShell, cible apres un nom de parametre", "PowerShell", { command: "Get-Content -Path " + TK + NL + "  .env" });
+deny("continuation PowerShell, cible apres une virgule", "PowerShell", { command: "gc a.txt, " + TK + NL + ".env" });
+// Jeton coupe par la continuation : sous bash, `cat .en` + `\` + fin de ligne +
+// `v` lit `.env` (le shell colle les deux moities).
+deny("jeton coupe par la continuation (bash)", "Bash", { command: "cat .en" + BS + NL + "v" });
+// Contre-epreuves : la continuation ne doit pas rendre la garde deny-total.
+pass("continuation vers un tuyau : la cible est l'operande du tuyau", "Bash", { command: "cat " + BS + NL + "  package.json | grep -c KEY .env" });
+pass("continuation sans cible", "Bash", { command: "cat package.json " + BS + NL + "  | grep x" });
+pass("continuation sans verbe d'affichage", "Bash", { command: "ls " + BS + NL + "  .env" });
+pass("cible dans le segment precedent, verbe continue", "Bash", { command: "Test-Path .env; cat " + BS + NL + "  package.json" });
+pass("fin de ligne nue : deux commandes, pas une continuation", "Bash", { command: "cat package.json" + NL + ".env" });
+pass("corps de heredoc hors du segment du verbe", "Bash", { command: "cat <<'EOF'" + NL + "see " + BS + NL + ".env" + NL + "EOF" });
+pass("fin de ligne nue sous PowerShell : deux instructions", "PowerShell", { command: 'Get-Content "$f"' + NL + "Test-Path .env" });
+// Effets assumes, mesures (doc, limites connues) -- la regle est la meme pour
+// les deux outils, elle refuse donc des formes qu'un shell ne lit pas. Une
+// regle propre a chaque outil les leverait : ces temoins disent que le choix
+// est assume, pas oublie.
+//   - PowerShell : chemin finissant par `\` en fin de ligne (deux instructions) ;
+//     backtick colle au nom du verbe (commande non reconnue) ; backtick apres un
+//     argument (liaison du parametre en echec) ; jeton coupe par un backtick
+//     (le shell ne colle pas).
+//   - bash : commentaire apres une continuation ; backtick en fin de ligne
+//     (substitution de commande).
+deny("EFFET ASSUME : PowerShell, chemin finissant par un antislash", "PowerShell", { command: "Get-Content C:" + BS + "logs" + BS + NL + ".env" });
+deny("EFFET ASSUME : PowerShell, backtick colle au nom du verbe", "PowerShell", { command: "Get-Content" + TK + NL + "  .env" });
+deny("EFFET ASSUME : PowerShell, backtick apres un argument", "PowerShell", { command: "gc a.txt " + TK + NL + "  .env" });
+deny("EFFET ASSUME : PowerShell, jeton coupe par un backtick", "PowerShell", { command: "Get-Content $HOME" + BS + ".claude" + BS + "settings.j" + TK + NL + "son" });
+deny("EFFET ASSUME : bash, commentaire apres une continuation", "Bash", { command: "cat README.md " + BS + NL + "  # see .env" });
+deny("EFFET ASSUME : bash, backtick en fin de ligne", "Bash", { command: "cat " + TK + NL + "  .env" });
+
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
 deny("cat claudish", "Bash", { command: "cat ~/.claudish/config.json" });

@@ -124,6 +124,17 @@ déploie rien.
 - **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type
   credentials.json` sous bash (builtin inoffensif), forme éclatée `cat .claude/README.md
   settings.json` (jeton d'ancre + jeton nu).
+- **Continuation de ligne** (#5287) : hors guillemets, un antislash en fin de ligne (bash) ou un
+  backtick en fin de ligne (PowerShell) ne ferme pas le segment du verbe — `cat` + antislash + fin de
+  ligne + `.env`, et `Get-Content` + backtick + fin de ligne + `.env`, sont refusés (ils sortaient à 0,
+  sans ligne au journal). LF comme CRLF. La règle vaut pour les deux outils et n'étend que des segments :
+  elle ne peut pas ouvrir de passe. **Effets assumés, mesurés** (PowerShell 5.1 et 7, Git Bash, 10/12) —
+  la règle refuse des formes que le shell ne lit pas : sous PowerShell, un chemin qui finit par un
+  antislash en fin de ligne (deux instructions), un backtick collé au nom du verbe (commande non
+  reconnue), un backtick après un argument (liaison du paramètre en échec), un jeton coupé par un
+  backtick (le shell ne colle pas) ; sous bash, un commentaire qui suit une continuation, un backtick
+  en fin de ligne (substitution de commande). **Résidu mesuré** : un verbe coupé par la continuation
+  (`ca` + antislash + fin de ligne + `t .env`) n'est pas vu.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
