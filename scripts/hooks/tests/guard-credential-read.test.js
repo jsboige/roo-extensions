@@ -212,6 +212,24 @@ deny("EFFET ASSUME : PowerShell, jeton coupe par un backtick", "PowerShell", { c
 deny("EFFET ASSUME : bash, commentaire apres une continuation", "Bash", { command: "cat README.md " + BS + NL + "  # see .env" });
 deny("EFFET ASSUME : bash, backtick en fin de ligne", "Bash", { command: "cat " + TK + NL + "  .env" });
 
+// --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
+// fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
+// caractere de continuation. Jouees en shell reel (5.1 et 7, fichiers
+// inoffensifs) : le fichier de la ligne suivante est lu.
+deny("virgule en fin de ligne (PowerShell)", "PowerShell", { command: "gc a.txt," + NL + ".env" });
+deny("virgule en fin de ligne, CRLF", "PowerShell", { command: "gc a.txt," + CRLF + ".env" });
+deny("parenthese ouverte en fin de ligne", "PowerShell", { command: "Get-Content (" + NL + "'.env'" + NL + ")" });
+deny("parenthese ouverte apres un nom de parametre", "PowerShell", { command: "Get-Content -Path (" + NL + "'.env'" + NL + ")" });
+deny("liste @(...) sur plusieurs lignes", "PowerShell", { command: "gc @(" + NL + "'a.txt'," + NL + "'.env'" + NL + ")" });
+// Contre-epreuves : ni la virgule ni la parenthese ne doivent rendre la garde
+// deny-total.
+pass("virgule en fin de ligne sans cible", "PowerShell", { command: "gc a.txt," + NL + "b.txt" });
+pass("parentheses fermees sur la ligne du verbe", "PowerShell", { command: "Get-Content (Join-Path $HOME 'a.txt')" });
+pass("parenthese fermee avant la fin de ligne, cible dans l'instruction suivante", "PowerShell", { command: "Get-Content (Get-Item a.txt).Length" + NL + "Test-Path .env" });
+pass("substitution de processus sur la ligne du verbe", "Bash", { command: "cat <(echo x)" });
+// Effet assume, mesure : sous bash une virgule ne continue rien (deux commandes).
+deny("EFFET ASSUME : bash, virgule en fin de ligne", "Bash", { command: "cat a.txt," + NL + ".env" });
+
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
 deny("cat claudish", "Bash", { command: "cat ~/.claudish/config.json" });

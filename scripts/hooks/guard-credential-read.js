@@ -168,8 +168,16 @@ const CONTINUATION_CHARS = "\\`";
 // est construite avec l'echappement de `escapeRegExp`, pas par concatenation.
 const CONTINUATION_RE = new RegExp("[" + escapeRegExp(CONTINUATION_CHARS) + "]\\r?\\n", "g");
 
+// Expression incomplete (#5287, mesure 10/12) : sous PowerShell, une virgule en
+// fin de ligne ou une parenthese encore ouverte continuent aussi l'instruction,
+// sans caractere de continuation. `Get-Content a.txt,` + fin de ligne + `.env`,
+// et `Get-Content (` + fin de ligne + `.env` + fin de ligne + `)`, lisaient le
+// fichier en exit 0. Meme remede, meme garantie : le segment ne fait que
+// s'etendre. Sous bash une virgule ne continue rien (deux commandes, refusees
+// a tort -- effet assume).
 function segmentEnd(command, from) {
   let quote = null;
+  let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
   for (let i = from; i < command.length; i++) {
     const c = command[i];
     if (quote === "'") {
@@ -194,10 +202,14 @@ function segmentEnd(command, from) {
       quote = c;
       continue;
     }
+    if (c === "(") parens += 1;
+    else if (c === ")" && parens > 0) parens -= 1;
     if (c === "\n") {
       // `\` ou backtick juste avant la fin de ligne (CRLF compris) : la ligne continue.
       const k = command[i - 1] === "\r" ? i - 2 : i - 1;
       if (k >= 0 && CONTINUATION_CHARS.indexOf(command[k]) !== -1) continue;
+      // Expression incomplete : virgule en fin de ligne, ou parenthese ouverte.
+      if ((k >= 0 && command[k] === ",") || parens > 0) continue;
       return i;
     }
     if (c === "|" || c === ";" || c === "&") return i;
