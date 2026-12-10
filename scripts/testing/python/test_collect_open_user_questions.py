@@ -2018,7 +2018,10 @@ De mon cote, faut-il renommer le relais en relais-2 ?
 
     def test_announced_count_reads_through_emphasis_and_other_questions(self):
         # Mesure (ai-01:CoursIA-2, 07/12) : « les **30 autres** ouvertes sont
-        # restituees en bloc ci-dessous » — 1 question lue, 30 annoncees.
+        # restituees en bloc ci-dessous » — 1 question neuve lue, 30 annoncees.
+        # Volet 4 : la rangée de GROUPE est lue aussi (une question par issue
+        # de la deuxième cellule) — 2 lues pour 30 annoncees. L'écart reste
+        # affiché ; la lecture est partielle, elle ne se tait pas.
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -2032,15 +2035,17 @@ De mon cote, faut-il renommer le relais en relais-2 ?
 """)
         data = self.data(path)
         lane = data["lanes"][0]
-        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q-30662"])
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q-30662", "#20222"])
         self.assertEqual(lane["declaration_notes"],
-                         ["annonce 30 question(s) ouverte(s), 1 lue(s)"])
+                         ["annonce 30 question(s) ouverte(s), 2 lue(s)"])
 
     def test_announced_count_reads_decisions_and_points(self):
         # Mesure (po-2023:Maintenance, 08/12) : « **3 decisions ouvertes** »
         # puis des titres `### 1. … (2 j)` non lus. Sans le nom « decisions »,
         # le garde ne voyait pas le compte : la declaration etait lue comme
         # UNE question et le signal « non parse » se taisait.
+        # Volet 4 : le titre numéroté de section est lu (T3) — 1 lue pour 3
+        # annoncées ; l'écart reste affiché, la lecture n'est pas complète.
         path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -2052,10 +2057,11 @@ De mon cote, faut-il renommer le relais en relais-2 ?
 """)
         data = self.data(path)
         lane = data["lanes"][0]
-        self.assertTrue(lane["unparsed_format"])
-        self.assertEqual(lane["question_count_open"], 0)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["questions"][0]["age_days"], 2)
         self.assertEqual(lane["declaration_notes"],
-                         ["annonce 3 question(s) ouverte(s), 0 lue(s)"])
+                         ["annonce 3 question(s) ouverte(s), 1 lue(s)"])
 
     def test_an_entry_that_does_not_repost_the_others_says_so(self):
         # Mesure (po-2027:CoursIA, 08/12) : la derniere entree ne reposte que
@@ -2085,6 +2091,309 @@ De mon cote, faut-il renommer le relais en relais-2 ?
         md = couq.render_markdown(data)
         self.assertIn("- 2 j — Jumeau C# 03j", md)
         self.assertNotIn("~Jumeau", md)
+
+
+class Volet4TablesAndHeadings(unittest.TestCase):
+    """#5104 volet 4 — la forme tableau et la forme « titre + champs ».
+
+    Corpus figé du 10/12 (561 lignes de tableau mesurées) : 134 lignes
+    porteuses de questions — l'IDENTIFIANT en première cellule
+    (`| Q19 | … |`, po-2024:roo-extensions 03/12, 7 rangées ; `| **Q4**
+    (49 j) | … |`, po-2028:CoursIA 10/12, 22 rangées) ou le GROUPE en
+    première cellule, une LETTRE seule, les issues dans la deuxième et l'âge
+    dans une cellule pure (`| **A** | … — #20222, #10355, #17578 | 0 j | … |`,
+    ai-01:CoursIA-2 07/12, 7 rangées = 22 issues). Les 427 autres restent à
+    zéro : 397 sans cellule d'âge (suivi d'issues Epita/nanoclaw) et 30 qui
+    portent un âge de WORKTREE, pas d'attente user (po-2024|Maintenance,
+    26 rangées ; po-2023|Maintenance, 4) — l'âge est ce qui dit « question
+    user en attente », pas les issues ni un chemin.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths, name="global.md"):
+        argv = []
+        for path in paths or (self.dashboard(name, ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    # --- T1 : le Qid en première cellule ---------------------------------
+
+    def test_table_qid_row_is_read(self):
+        # Mesure (po-2024:roo-extensions, 03/12) : 7 rangées sans âge, une
+        # question par rangée — le registre du siège est un tableau.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q19 | oui/non : remettre le worker | la capacite de cycle | non, sans reponse |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q19"])
+        self.assertIsNone(lane["questions"][0]["age_days"])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_table_bold_qid_row_reads_its_parenthesis_age(self):
+        # Mesure (po-2028:CoursIA, 10/12) : l'âge vit dans la parenthèse
+        # attachée au Qid gras, comme sur la forme à puce.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q (âge) | Demandé | Morte si |
+|---|---|---|
+| **Q4** (49 j) | EPIC #19571 : (a) serveur HTTP | réponse |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                         [("Q4", 49)])
+
+    def test_table_qid_row_transmits_the_closure_of_its_parenthesis(self):
+        # La garde AST exige `paren=` sur chaque `_finish_question` (rx#5219) ;
+        # ce test prouve que la rangée de tableau l'UTILISE : une clôture au
+        # bord de la parenthèse d'âge ferme la question citée, elle ne
+        # sur-compte plus la lane.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| **Q3** (6 j, close) | garder ou couper | réponse |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([(q["qid"], q["state"]) for q in lane["questions"]],
+                         [("Q3", "closed")])
+        self.assertEqual(lane["question_count_closed"], 1)
+
+    def test_table_recap_row_with_two_qids_reads_nothing(self):
+        # La rangée récapitulative (`| Q32 + Q29 | … |`) ne pose rien — même
+        # règle que le titre en gras à plusieurs Qids.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q32 + Q29 | une seule fenetre UAC | réponse |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_table_header_and_separator_rows_read_nothing(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Groupe | Questions (issues) | Age | Close quand (resume) |
+|---|---|---|---|
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 0)
+
+    # --- T2 : le groupe en première cellule ------------------------------
+
+    def test_table_group_row_reads_one_question_per_issue(self):
+        # Mesure (ai-01:CoursIA-2, 07/12) : 7 rangées A→G = 22 issues pour
+        # 30 questions annoncées ; la rangée H n'a pas de ref.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Groupe | Questions (issues) | Age | Close quand (resume) |
+|---|---|---|---|
+| **A** | panel humain et annotation externe — #20222, #10355, #17578 | 0 j | un panel designé |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]],
+                         ["#20222", "#10355", "#17578"])
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [0, 0, 0])
+
+    def test_table_group_row_without_a_reference_reads_nothing(self):
+        # Mesure (ai-01:CoursIA-2, 07/12) : la rangée H porte « aucune » —
+        # pas de ref, pas de question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| **H** | aucune | 0 j | — |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_issue_tracking_row_without_an_age_cell_reads_nothing(self):
+        # Mesure (Epita/nanoclaw, 41 rangées, 0 question) : les issues en
+        # première cellule d'un tableau de SUIVI ne sont pas des questions —
+        # c'est l'âge pur qui dit l'attente user.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| #21527 | (b) compte ou GitHub App dédiés | réponse |
+| 12345 | titre du ticket | fait |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_worktree_tracking_row_with_an_age_cell_reads_nothing(self):
+        # Mesure (po-2024|Maintenance 26 rangées + po-2023:Maintenance 4,
+        # toutes à zéro) : l'âge de la colonne est l'âge du WORKTREE, pas
+        # l'âge d'une question user. Sans ce refus, 30 questions fantômes.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| CoursIA-3 | 18/11 06:32Z | 19 j | non relevé ici |
+| wt-29714 | 7,67 j | CoursIA-2 | |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 0)
+
+    # --- T3 : le titre numéroté de section -------------------------------
+
+    def test_numbered_heading_with_a_paren_age_is_read(self):
+        # Mesure (po-2023:Maintenance, 08/12) : la forme « titre + champs » —
+        # le titre porte l'âge, les champs numérotés en gras décrivent.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+### 1. Paquet UAC pret (2 j) — une seule fenetre pour trois gestes
+1. **Ce qui se passe** : deux copies ne sont pas en service.
+2. **Demande** : go UAC.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertTrue(lane["questions"][0]["qid"].startswith("~"))
+        self.assertEqual(lane["questions"][0]["age_days"], 2)
+
+    def test_numbered_heading_with_a_qid_is_read(self):
+        # Mesure (po-2023:Maintenance, 08/12) : `### 2. Redémarrage de
+        # po-2028 (Q31, GO du 06/12) — fenêtre reprise` — le Qid dans le
+        # titre suffit, sans âge.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+### 2. Redémarrage de po-2028 (Q31, GO du 06/12) — fenêtre reprise
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q31"])
+
+    def test_numbered_heading_reads_approximate_ages(self):
+        # Mesure (po-2025:roo-extensions, 05/12) : 7 titres `## 0.` à `## 6.`,
+        # `< 1 j` vaut 0, `~7 j` vaut 7.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+## 0. Relancer la lane — sans réponse depuis < 1 j
+## 6. Clôturer les reliquats — sans réponse depuis ~7 j
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["age_days"] for q in lane["questions"]], [0, 7])
+
+    def test_service_rubric_numbered_headings_are_not_read(self):
+        # Mesure (web2 et ai-01, 08/12) : sans Qid ni âge, le titre numéroté
+        # est une rubrique — l'heure d'un run (`21:21 → 22:40`) n'est pas un
+        # âge, et « Ce qui se passe » reste un libellé de champ.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+### 1. Démarrer W3SVC (service web complet)
+### 2. Rapport du cycle (MESURÉ le 02/12, 21:21 → 22:40)
+### 3. Ce qui se passe (MESURÉ le 02/12, lecture seule)
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["question_count_open"], 0)
+
+    # --- F3 : le libellé de champ numéroté -------------------------------
+
+    def test_numbered_field_labels_are_refused_even_bolded(self):
+        # Mesure (ai-01:CoursIA-2, 08/12) : 5 champs numérotés EN GRAS lus
+        # comme 5 questions pour 1 question annoncée. Le numéro vit DANS le
+        # gras (`**1. Ce qui se passe.**`) ou devant (`1. **Ce qui est
+        # passé** — …`, F3 volet 3) ; le verbe sujet inversé (po-2023:vllm,
+        # 06/12 : « Ce que recommande cette lane ») aussi.
+        for line in (
+            "**1. Ce qui se passe.** La PR #30715 porte une réserve.",
+            "**4. Ce que la lane recommande.** (a) — l'override nommé.",
+            "**4. Ce que recommande cette lane.** (a) recompter.",
+            "1. **Ce qui est passé** — deux copies ne sont pas en service.",
+            "**5. Échéance / critère de mort.** Aucune date.",
+        ):
+            self.assertIsNone(couq.parse_question_line(line), line)
+
+    def test_declaration_with_numbered_fields_carries_the_single_question(self):
+        # Mesure (ai-01:CoursIA-2, 08/12) : « 1 question ouverte, 0 close »
+        # — les 5 champs refusés, la déclaration porte la question : 1 lue
+        # pour 1 annoncée, aucun écart. Avant le volet 4 : 5 lues pour 1.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] myia-ai-01:CoursIA-2 — 08/12, 20 h 35Z — **1 question ouverte, 0 close.**
+
+**1. Ce qui se passe.** La PR #30715 porte une réserve restée sans levée.
+**2. Ce qui est demandé.** (a) le coordinateur poste : `[OVERRIDE] lane`.
+**3. Ce qui arrive sans réponse.** #30715 reste non fusionnable.
+**4. Ce que la lane recommande.** (a) — l'override nommé est le geste prévu.
+**5. Échéance / critère de mort.** Aucune date.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertFalse(lane["unparsed_format"])
+
+    # --- prose ⊕ tableau : une question citée deux fois ------------------
+
+    def test_prose_mention_of_a_listed_table_question_counts_once(self):
+        # Mesure (po-2028:CoursIA, 10/12) : « **Fait neuf sur Q9** : … » en
+        # prose au-dessus du tableau qui LISTE Q9 — 23 lues pour 22 annoncées
+        # sans la garde ; la rangée porte l'âge et le champ demandé. La
+        # garde est bornée à la paire prose/tableau : la rangée reste, la
+        # mention s'efface devant elle.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+**Fait neuf sur Q9** : les créneaux proposés à ai-01 sont jeu. 10/12.
+
+| Q (âge) | Demandé | Morte si |
+|---|---|---|
+| **Q4** (49 j) | EPIC #19571 : (a) serveur HTTP | réponse |
+| **Q9** (37 j) | qui signe la revue humaine nommée | acte signé |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q4", "Q9"])
+        self.assertEqual(lane["questions"][1]["age_days"], 37)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_two_questions_sharing_an_id_outside_a_table_stay_two(self):
+        # Mesure (myia-web2, 09/12) : `1. **Q23 a**` / `2. **Q23 b**` — deux
+        # sous-questions d'un même identifiant HORS tableau. La déduplication
+        # est bornée à la paire prose/tableau : ici rien ne se soustrait.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+1. **Q23 a** — la premiere moitie
+2. **Q23 b** — la seconde moitie
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 2)
 
 
 class JournalView(unittest.TestCase):
