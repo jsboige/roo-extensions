@@ -82,12 +82,18 @@ serialised work that nothing connects. `--volet SLUG` gives a claim the key
     volet and never closes a whole-issue claim (fail-closed).
   - without `--volet` the guard keeps the conservative whole-issue view: a
     scoped foreign claim reads as a lane claim and blocks. Never fail-open.
+    That view is projected from the scoped state (`reduce_claims` derives
+    from `reduce_scoped_claims`): a lane is active while ANY of its volets is
+    active, released only when ALL are -- a volet close never frees the lane
+    (review ai-01 10/12: the 3-tuple projection dropped the volet and read the
+    grain FREE after `[RELEASED] lane volet:pt1` while pt2 was still claimed).
   - pre-#5109 claims have no volet token: they are whole-issue claims, which
     is exactly how they were written.
 
-The picker (pick_idle_grain.py) consumes `scan_comment_events` and
-`reduce_claims`, the whole-issue view, so a grain claimed only on one volet
-still reads as taken there -- deliberate, and unchanged.
+The picker (pick_idle_grain.py) consumes `scan_comment_events` (3-tuple
+projection, for its served/reopen fold) and `reduce_claims`, the whole-issue
+view, so a grain claimed only on one volet still reads as taken there --
+deliberate, and unchanged by the review fix above.
 
 Exit codes: 0 ok / 1 blocked (other machine holds active claim, unowned claim,
 or issue closed) / 2 io-or-gh error, which INCLUDES "the repo could not be
@@ -275,7 +281,7 @@ def scan_comment_events(body: str):
 
 
 def reduce_claims(comments):
-    """Reconstruct the claim state from issue comments.
+    """Reconstruct the WHOLE-ISSUE claim state from issue comments.
 
     `comments`: iterable of dicts with `body` (str) and `createdAt` (ISO str),
     in ANY order -- they are sorted by server `createdAt` (stable) first.
@@ -285,23 +291,37 @@ def reduce_claims(comments):
     Unowned markers (no machine on the line) aggregate under the sentinel key
     ``None``: fail-closed, they block everyone but their own (nonexistent)
     owner.
+
+    #5109: derived from reduce_scoped_claims, NEVER from the 3-tuple
+    projection of scan_scoped_events -- that dropped the volet, so
+    `[RELEASED] lane volet:pt1` was applied as a whole-lane close while pt2
+    was still claimed (review ai-01, 10/12: a third lane reading the default
+    no-`--volet` path, and pick_idle_grain.py, saw the grain FREE). A lane is
+    'active' if ANY of its (lane, volet) entries is active, 'since' being the
+    EARLIEST active one (the whole-issue claim is as old as its oldest live
+    volet). It is 'released' only when every entry of the lane is released.
     """
-    ordered = sorted(comments, key=lambda c: c.get("createdAt", ""))
+    scoped = reduce_scoped_claims(comments)
     state: dict = {}
-    for comment in ordered:
-        for marker, lane, line in scan_comment_events(comment.get("body", "")):
-            entry = state.get(lane)
-            if marker in OPEN_MARKERS:
-                state[lane] = {
-                    "state": "active",
-                    "since": parse_iso_utc(comment["createdAt"]),
-                    "line": line,
-                }
-            elif marker in CLOSE_MARKERS and entry is not None:
-                # A close without a prior open for that lane is a no-op
-                # (e.g. [DONE] report on work never claimed via comment).
-                entry["state"] = "released"
-                entry["line"] = line
+    for (lane, _volet), entry in scoped.items():
+        current = state.get(lane)
+        if current is None:
+            state[lane] = {
+                "state": entry["state"],
+                "since": entry["since"],
+                "line": entry["line"],
+            }
+            continue
+        if entry["state"] == "active":
+            if current["state"] != "active" or entry["since"] < current["since"]:
+                # active wins over released; among active, the oldest
+                current["state"] = "active"
+                current["since"] = entry["since"]
+                current["line"] = entry["line"]
+        elif current["state"] != "active" and entry["since"] >= current["since"]:
+            # every entry released: representative = most recent one
+            current["since"] = entry["since"]
+            current["line"] = entry["line"]
     return state
 
 

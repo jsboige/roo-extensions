@@ -1411,6 +1411,28 @@ class TestReduceScopedClaims(unittest.TestCase):
         )
         self.assertEqual(state["myia-po-2027"]["state"], "active")
 
+    def test_whole_issue_view_stays_active_after_a_volet_release(self):
+        # Review ai-01 10/12 (fail-open, blocking): the whole-issue view is a
+        # projection of the scoped state -- a volet close must NOT free the
+        # lane while another volet of it lives, else the default no-volet
+        # path and pick_idle_grain.py read the grain FREE while it is worked.
+        comments = [
+            comment("[CLAIMED] myia-po-2027:roo-extensions volet:pt1 -- a", T0),
+            comment(
+                "[CLAIMED] myia-po-2027:roo-extensions volet:pt2 -- b",
+                T0 + timedelta(minutes=5),
+            ),
+            comment(
+                "[RELEASED] myia-po-2027:roo-extensions volet:pt1",
+                T0 + timedelta(minutes=10),
+            ),
+        ]
+        state = reduce_claims(comments)
+        entry = state["myia-po-2027:roo-extensions"]
+        self.assertEqual(entry["state"], "active")
+        # earliest live volet: the whole-issue claim is as old as its oldest
+        self.assertEqual(entry["since"], T0 + timedelta(minutes=5))
+
 
 class TestClassifyVolet(unittest.TestCase):
     def _scoped(self, *comments):
@@ -1524,6 +1546,28 @@ class TestMainVolet(unittest.TestCase):
                 rc = main([
                     "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2026",
                     "--volet", "pt2",
+                ])
+        self.assertEqual(rc, 1)
+
+    def test_no_volet_check_blocks_while_a_disjoint_volet_is_live(self):
+        # Review ai-01 10/12 (fail-open, blocking): without --volet the guard
+        # keeps the CONSERVATIVE whole-issue view -- a released volet must not
+        # free the lane while another volet of it is still claimed.
+        issue = self._issue([
+            comment("[CLAIMED] myia-po-2027:roo-extensions volet:pt1 -- a", T0),
+            comment(
+                "[CLAIMED] myia-po-2027:roo-extensions volet:pt2 -- b",
+                T0 + timedelta(minutes=5),
+            ),
+            comment(
+                "[RELEASED] myia-po-2027:roo-extensions volet:pt1",
+                T0 + timedelta(minutes=10),
+            ),
+        ])
+        with patch("check_issue_claim.fetch_issue", return_value=issue):
+            with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+                rc = main([
+                    "2766", "--repo", DEFAULT_REPO, "--agent", "myia-po-2023",
                 ])
         self.assertEqual(rc, 1)
 

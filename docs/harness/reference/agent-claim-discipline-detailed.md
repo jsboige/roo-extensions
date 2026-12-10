@@ -137,9 +137,14 @@ avec le marqueur, il n'est jamais deviné depuis le corps.
   (fail-closed) ;
 - marqueur **sans propriétaire** : sentinelle issue entière, fail-closed, comme avant ;
 - **sans `--volet`**, le garde garde la vue conservatrice issue entière : un claim de volet étranger
-  se lit comme un claim de lane et bloque — jamais fail-open. Le picker
-  (`scan_comment_events` / `reduce_claims`) lit cette même vue : un grain pris sur un volet reste
-  « pris » pour lui, par construction.
+  se lit comme un claim de lane et bloque — jamais fail-open. Cette vue est **projetée depuis l'état
+  scopé** (`reduce_claims` dérive de `reduce_scoped_claims`) : une lane est active tant qu'**un** de
+  ses volets est actif, `since` = le plus ancien volet vivant ; elle n'est `released` que si **tous**
+  ses volets le sont. Une fermeture de volet ne libère donc jamais la vue entière tant qu'un autre
+  volet de la même lane vit (revue ai-01 10/12 : la projection en 3-tuple de `scan_comment_events`
+  perdait le volet et rendait le grain **libre** pendant que pt2 était travaillé). Le picker
+  (`reduce_claims`, et `scan_comment_events` pour son fold servi/rouvre) lit cette même vue : un
+  grain pris sur un volet reste « pris » pour lui, par construction.
 
 CLI : `--volet SLUG` s'applique au check, à `--claim` et à `--release` ; un slug hors `[A-Za-z0-9._-]+`
 est refusé **avant tout appel gh** (exit 2).
