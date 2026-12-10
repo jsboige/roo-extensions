@@ -26,6 +26,13 @@
                         (les deux moities du canal divergent)
       empty-both        canonique et jumeaux sont vides
 
+    Racine mesuree, dans l'ordre : -SharedStatePath ; sinon
+    $env:ROOSYNC_SHARED_PATH quand ce chemin existe (c'est la variable que les
+    clients RSM lisent pour choisir leur arbre) ; sinon G: puis D:. Le rapport
+    nomme toujours la racine resolue et sa source, en texte comme en JSON
+    (`store`, `storeSource`) : deux sieges qui rendent « exit 1, N groupes » ne
+    parlent pas forcement du meme arbre (#5283).
+
     La sonde est un INVENTAIRE : elle ne prescrit ni archivage ni retrait. Un
     retrait se decide groupe par groupe, apres preuve de preservation, et un
     nom retire peut se reformer (un siege qui ne voit plus le nom nu le
@@ -36,7 +43,9 @@
     contenu visible dans cette vue.
 
 .PARAMETER SharedStatePath
-    racine du magasin partage (.shared-state). Par defaut : detection G: puis D:.
+    racine du magasin partage (.shared-state). Fournie, elle prime sur tout.
+    Par defaut : $env:ROOSYNC_SHARED_PATH si ce chemin existe, puis detection
+    G: puis D:.
 .PARAMETER Depth
     profondeur maximale de parcours (defaut 4). Le store est sur un montage
     DriveFS : une enumeration profonde est lente.
@@ -81,16 +90,36 @@ $StateReading = [ordered]@{
 }
 
 function Resolve-SharedStatePath {
+    <#
+        Rend un objet { Path ; Source ; EnvPathUnused }. Path vaut $null quand
+        aucune racine n'est resoluable. Ordre de resolution (#5283) :
+          override  -SharedStatePath, tel que fourni ;
+          env       $env:ROOSYNC_SHARED_PATH, quand il est defini ET que le
+                     chemin existe. C'est la variable que les clients RSM
+                     lisent pour choisir leur arbre : sans elle, la sonde
+                     mesure un arbre que le MCP peut ne pas utiliser ;
+          default   les candidats historiques G: puis D:.
+        Une variable definie mais inexistante n'arrete pas la sonde : le
+        repli est signale, et Source vaut 'default'.
+    #>
     param([string]$Override)
-    if ($Override) { return $Override }
+    $envPath = if ($env:ROOSYNC_SHARED_PATH) { $env:ROOSYNC_SHARED_PATH.Trim() } else { '' }
+    if ($Override) {
+        return [pscustomobject]@{ Path = $Override; Source = 'override'; EnvPathUnused = $null }
+    }
+    if ($envPath -and (Test-Path -LiteralPath $envPath)) {
+        return [pscustomobject]@{ Path = $envPath; Source = 'env'; EnvPathUnused = $null }
+    }
     $candidates = @(
         'G:\Mon Drive\Synchronisation\RooSync\.shared-state',
         'D:\Mon Drive\Synchronisation\RooSync\.shared-state'
     )
     foreach ($p in $candidates) {
-        if (Test-Path -LiteralPath $p) { return $p }
+        if (Test-Path -LiteralPath $p) {
+            return [pscustomobject]@{ Path = $p; Source = 'default'; EnvPathUnused = $envPath }
+        }
     }
-    return $null
+    return [pscustomobject]@{ Path = $null; Source = $null; EnvPathUnused = $envPath }
 }
 
 function Get-ForkMarker {
@@ -158,18 +187,31 @@ function Get-ContentWeight {
     return [int64]$Summary.size
 }
 
-$root = Resolve-SharedStatePath -Override $SharedStatePath
-if (-not $root) {
+$resolvedRoot = Resolve-SharedStatePath -Override $SharedStatePath
+if ($resolvedRoot.EnvPathUnused) {
+    # Le repli n'est pas silencieux : la variable designait un arbre que la
+    # sonde n'a pas pu lire, le verdict porte donc sur un AUTRE arbre.
+    [Console]::Error.WriteLine("[STORE-FORKS] AVERTISSEMENT : ROOSYNC_SHARED_PATH designe un chemin introuvable ($($resolvedRoot.EnvPathUnused)) : variable ignoree, repli sur les candidats par defaut.")
+}
+if (-not $resolvedRoot.Path) {
     # Write-Error avec $ErrorActionPreference='Stop' leverait : le script
     # mourrait en erreur non geree (code 1) au lieu du code d'instrument 2.
     [Console]::Error.WriteLine("Cannot find the RooSync .shared-state directory. Pass -SharedStatePath explicitly.")
     exit 2
 }
+$root = $resolvedRoot.Path
 if (-not (Test-Path -LiteralPath $root)) {
     [Console]::Error.WriteLine("Shared-state path not found: $root")
     exit 2
 }
 $root = (Resolve-Path -LiteralPath $root).Path.TrimEnd('\')
+
+# Ce que le rapport imprime comme origine de la racine (texte lisible).
+$SourceLabel = @{
+    override = '-SharedStatePath'
+    env      = 'ROOSYNC_SHARED_PATH'
+    default  = 'defaut'
+}
 
 # --- parcours : on collecte les NOMS, on ne touche à aucun contenu ---------
 $forks = New-Object System.Collections.Generic.List[object]
@@ -266,6 +308,7 @@ $ordered = @($report | Sort-Object state, canonicalRel)
 if ($Json) {
     $payload = [ordered]@{
         store        = $root
+        storeSource  = $resolvedRoot.Source
         depth        = $Depth
         scannedAt    = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
         groupCount   = $ordered.Count
@@ -280,7 +323,7 @@ if ($Json) {
     Write-Output ($payload | ConvertTo-Json -Depth 6 -Compress)
 }
 else {
-    Write-Output "[STORE-FORKS] store : $root"
+    Write-Output ("[STORE-FORKS] store : {0} (source : {1})" -f $root, $SourceLabel[$resolvedRoot.Source])
     Write-Output "[STORE-FORKS] profondeur $Depth - lecture seule (aucune ecriture, aucun rename, aucune suppression)"
     if ($ordered.Count -eq 0) {
         Write-Output "[STORE-FORKS] aucune copie de conflit detectee."
