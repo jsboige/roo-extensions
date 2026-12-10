@@ -122,7 +122,7 @@ on:
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
-      # twenty-four Pester suites — most execute the REAL scripts as powershell.exe
+      # twenty-seven Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
       # Count re-derived from the job's own steps (#3321): it said "seven" for
@@ -189,6 +189,12 @@ on:
       - 'scripts/deployment/configure-sk-agent-http-client.ps1'
       - 'scripts/deployment/install-sk-agent-daemon-schtask.ps1'
       - 'scripts/deployment/sk-agent-daemon.Tests.ps1'
+      # #5257: the marshall-scripts job below carries the MCP-report witness
+      # (generate-mcp-dashboard-output-dir.Tests.ps1 drives the REAL generator as
+      # a powershell.exe 5.1 child). Same gap as every entry above: a main push
+      # touching the guarded script must re-run the job that pins it (the suite
+      # itself is already covered by 'scripts/testing/unit/**').
+      - 'scripts/roosync/generate-mcp-dashboard.ps1'
       # Same gap again, on the script that deploys the global harness: its two
       # copies diverged for three months (rules block added to one on 26/05,
       # never to the other) and the amputated one reported "Done." while
@@ -1091,6 +1097,15 @@ jobs:
       - name: Run cleanup-orphan-kernels suite (#5085)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/maintenance/cleanup-orphan-kernels.Tests.ps1 -CI
+      # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
+      # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
+      # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two
+      # refusals when it is unset. It first ran only in unit-pester and went red
+      # on ubuntu (powershell.exe absent). Same pattern as the #4503/#4754 unit
+      # steps above: this windows-latest step is where the suite runs.
+      - name: Run generate-mcp-dashboard-output-dir suite (#5257)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/generate-mcp-dashboard-output-dir.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead

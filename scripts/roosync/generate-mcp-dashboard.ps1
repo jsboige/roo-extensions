@@ -22,12 +22,22 @@ if (-not $OutputDir) {
     $OutputDir = Join-Path $repoRoot "outputs"
 }
 
-# Fix #413: If ROOSYNC_SHARED_PATH not set but OutputDir is, derive it (strip /dashboards suffix)
+# Fix #413 : ROOSYNC_SHARED_PATH absent mais -OutputDir fourni — le chemin partagé se
+# déduit du parent de la sortie, à UNE condition : que ce parent porte le dossier
+# `inventories` lu plus bas (Bug #368). Avant #5257 la sortie finissait par /dashboards
+# et la déduction était juste par construction ; avec le défaut <dépôt>/outputs, le
+# parent est la racine du dépôt — déduire sans contrôle y cherchait des inventaires
+# absents et rendait un dashboard VIDE, exit 0 (revue de rx#5284, R2). Sans inventaire
+# sous le parent : même refus explicite que la garde ci-dessus.
 if (-not $env:ROOSYNC_SHARED_PATH -and $OutputDir) {
     $parentDir = Split-Path $OutputDir -Parent
-    if ($parentDir) {
+    if ($parentDir -and (Test-Path -LiteralPath (Join-Path $parentDir "inventories") -PathType Container)) {
         $env:ROOSYNC_SHARED_PATH = $parentDir
         Write-Host "ROOSYNC_SHARED_PATH dérivé de OutputDir: $parentDir" -ForegroundColor DarkYellow
+    }
+    else {
+        Write-Error "ROOSYNC_SHARED_PATH non configuré et aucun dossier 'inventories' sous '$parentDir' - impossible de lire les inventaires"
+        exit 1
     }
 }
 
