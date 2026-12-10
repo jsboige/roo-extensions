@@ -4,16 +4,22 @@
 
 param(
     [string]$Baseline = "myia-ai-01",
-    [string]$OutputDir = $null  # Sera déterminé depuis $env:ROOSYNC_SHARED_PATH
+    [string]$OutputDir = $null  # Défaut : <dépôt>/outputs (local, gitignoré) — #5257
 )
 
-# CORRECTION Bug #368: Utiliser ROOSYNC_SHARED_PATH depuis l'environnement, JAMAIS de chemin local dans le dépôt
+# #5257 : le rapport MCP est un artefact DÉRIVÉ, local. Son défaut ne tombe plus
+# dans $env:ROOSYNC_SHARED_PATH/dashboards : cet écrivain réécrivait un fichier
+# GDrive hors PG et hors miroir d'export, ce qui invalidait durablement le
+# critère de gel de la famille `dashboards` (#4131). ROOSYNC_SHARED_PATH reste
+# requis, mais comme ENTRÉE seule (les inventaires comparés) — Bug #368 vaut
+# toujours en lecture.
 if (-not $OutputDir) {
     if (-not $env:ROOSYNC_SHARED_PATH) {
-        Write-Error "ROOSYNC_SHARED_PATH non configuré - impossible de générer le dashboard"
+        Write-Error "ROOSYNC_SHARED_PATH non configuré - impossible de lire les inventaires"
         exit 1
     }
-    $OutputDir = Join-Path $env:ROOSYNC_SHARED_PATH "dashboards"
+    $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    $OutputDir = Join-Path $repoRoot "outputs"
 }
 
 # Fix #413: If ROOSYNC_SHARED_PATH not set but OutputDir is, derive it (strip /dashboards suffix)
