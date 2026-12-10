@@ -47,7 +47,11 @@ $envRelPath = 'mcps/internal/servers/roo-state-manager/.env'
 $envPath    = Join-Path $repoRoot $envRelPath
 
 # --- No-op si deja present et non-vide (sauf -Force) ---
-if ((Test-Path -LiteralPath $envPath) -and ((Get-Item -LiteralPath $envPath).Length -gt 0) -and (-not $Force)) {
+# -Force : sans lui, Get-Item REFUSE un .env cache (attribut sur Windows ; nom en point sur
+# Linux, donc tout hote non-Windows) alors que Test-Path le voit -- meme cause que #5250,
+# mesuree le 09/12 sous #5254. Sous $ErrorActionPreference = 'Stop', la ligne 50 mourait donc
+# avant toute ecriture, pour un .env cache vide ou non : le remede nomme par [ENV-MISSING] (#5218).
+if ((Test-Path -LiteralPath $envPath) -and ((Get-Item -LiteralPath $envPath -Force).Length -gt 0) -and (-not $Force)) {
     Write-Host "[restore-mcp-env] .env deja present et non-vide -> no-op ($envPath)." -ForegroundColor DarkGray
     exit 0
 }
@@ -57,7 +61,7 @@ $primaryBackup = Join-Path $backupDir '.env'
 $source        = $null
 
 # 1. Backup primaire local hors-git.
-if ((Test-Path -LiteralPath $primaryBackup) -and ((Get-Item -LiteralPath $primaryBackup).Length -gt 0)) {
+if ((Test-Path -LiteralPath $primaryBackup) -and ((Get-Item -LiteralPath $primaryBackup -Force).Length -gt 0)) {
     $source = $primaryBackup
 } else {
     # 2. Snapshot rotatif le plus recent.

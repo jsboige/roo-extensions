@@ -53,7 +53,11 @@ if (-not (Test-Path -LiteralPath $envPath)) {
     Write-Host "[backup-mcp-env] ABORT: source .env introuvable ($envPath). Rien a sauvegarder." -ForegroundColor Yellow
     exit 2
 }
-if ((Get-Item -LiteralPath $envPath).Length -eq 0) {
+# -Force : sans lui, Get-Item REFUSE un .env cache (attribut sur Windows ; nom en point sur
+# Linux). Le script tourne sous $ErrorActionPreference = 'Stop' (plus haut) : la lecture
+# refusee est une erreur terminante non rattrapee, le script meurt A la lecture, AVANT toute
+# branche et AVANT la sauvegarde (rx#5263, meme cause racine que #5254).
+if ((Get-Item -LiteralPath $envPath -Force).Length -eq 0) {
     Write-Host "[backup-mcp-env] ABORT: source .env vide ($envPath). Refus de sauvegarder un fichier vide." -ForegroundColor Yellow
     exit 2
 }
