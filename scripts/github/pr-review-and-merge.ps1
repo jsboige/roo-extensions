@@ -5,9 +5,14 @@
 # Tier-gate (#2565): GLM-class machines can only merge trivial PRs.
 # Trivial criteria sourced from docs/harness/reference/pr-trivial-merge-policy.md.
 #
-# Exit codes (#5281) : 0 = fusion effectuee, ou dry-run dont les conditions MESUREES
-# sont vertes (aucune ecriture) ; 1 = refus/echec d'une condition mesuree ; 3 = geste
-# humain non confirme (entree fermee/absente) — rien n'a ete ecrit.
+# Exit codes (#5281) : 0 = le preflight est alle au bout. En dry-run : aucune ecriture,
+# et ce n'est PAS un feu vert de fusion — state, mergeable et reviewDecision sont
+# AFFICHES sur la ligne « mesure : », seules les conditions evaluees (etat OPEN, tier,
+# CI) ont ete arbitrees : un dry-run sort 0 sur une PR en CHANGES_REQUESTED. Hors
+# dry-run : checklist approuvee puis `gh pr merge` lance, dont le code de retour n'est
+# pas examine. 1 = refus/echec d'une condition evaluee, ou refus humain (N, confirmation
+# non donnee) ; 3 = geste humain non confirme (entree fermee ou reponse vide) — rien
+# n'a ete ecrit.
 
 param(
     [Parameter(Mandatory=$true)]
@@ -401,12 +406,17 @@ foreach ($item in $checklist) {
         # #5281 : Read-Host rend $null (ou vide) quand l'entree est fermee (terminal non
         # interactif, stdin NUL) ; `$null.ToUpper()` levait InvokeMethodOnNull. Une reponse
         # ABSENTE n'est pas un accord — refus explicite, aucune ecriture, jamais simulee.
+        # Changement annonce : avant #5281, une ligne vide (Entree) laissait l'item non
+        # revu sans rien dire ; elle refuse desormais comme une entree fermee.
         Write-Host ""
-        Write-Host "✗ [REFUSED] aucune reponse pour '$($item.Check)' — entree fermee ou absente." -ForegroundColor Red
+        Write-Host "✗ [REFUSED] aucune reponse pour '$($item.Check)' — entree fermee ou reponse vide." -ForegroundColor Red
         Write-Host "  Une confirmation humaine est requise ; rien n'a ete ecrit (ni commentaire, ni fusion)." -ForegroundColor Red
         exit 3
     }
-    switch ($response.Trim().ToUpper()) {
+    # Comparaison sans Trim, comme avant #5281 : une reponse entouree de blancs («  y  »,
+    # «  n  ») ne vaut ni approbation ni rejet — l'item reste non revu et la confirmation
+    # de fusion est demandee en fin de parcours.
+    switch ($response.ToUpper()) {
         "Y" { $item.Status = $true }
         "N" { $item.Status = $false }
         "S" { $item.Status = $null }
@@ -444,12 +454,14 @@ if ($skippedChecks) {
 
     $confirm = Read-Host "Merge anyway with skipped checks? (y/N)"
     if ([string]::IsNullOrWhiteSpace($confirm)) {
-        # #5281 : entree fermee = pas de confirmation = pas de fusion, dit explicitement.
-        Write-Host "✗ [REFUSED] aucune reponse a la confirmation de fusion — entree fermee ou absente." -ForegroundColor Red
+        # #5281 : entree fermee ou ligne vide = pas de confirmation = pas de fusion, dit
+        # explicitement. Avant #5281, une ligne vide disait « Merge cancelled. » (exit 1).
+        Write-Host "✗ [REFUSED] aucune reponse a la confirmation de fusion — entree fermee ou reponse vide." -ForegroundColor Red
         Write-Host "  Rien n'a ete ecrit (ni commentaire, ni fusion)." -ForegroundColor Red
         exit 3
     }
-    if ($confirm.Trim().ToUpper() -ne "Y") {
+    # Comparaison sans Trim, comme avant #5281 : «  y  » annule la fusion.
+    if ($confirm.ToUpper() -ne "Y") {
         Write-Host "Merge cancelled." -ForegroundColor Yellow
         exit 1
     }
