@@ -137,8 +137,25 @@ déploie rien.
   instructions), un backtick collé au nom du verbe (commande non reconnue), un backtick après un
   argument (liaison du paramètre en échec), un jeton coupé par un backtick (le shell ne colle pas) ;
   sous bash, un commentaire qui suit une continuation, un backtick en fin de ligne (substitution de
-  commande), une virgule en fin de ligne (deux commandes). **Résidu mesuré** : un verbe coupé par la
-  continuation (`ca` + antislash + fin de ligne + `t .env`) n'est pas vu.
+  commande), une virgule en fin de ligne (deux commandes). Le **résidu** que cette règle portait — un
+  verbe coupé par la continuation — est traité par #5291 (bullet suivant).
+- **Verbe coupé par une continuation de ligne** (#5291) : hors guillemets, un antislash (bash) ou un
+  backtick (PowerShell) suivi d'une fin de ligne **colle les deux moitiés d'un mot** sous bash : `ca` +
+  antislash + fin de ligne + `t .env` devient `cat .env` et **lit le fichier** (mesuré 11/12 sur
+  myia-po-2023 : sortie 0, fichier lu, marqueur imprimé ; LF comme CRLF). La règle du segment
+  (#5287) étend le segment mais ne voit pas le verbe : dans le texte brut, `ca` et `t` sont deux
+  jetons et aucun n'est un verbe d'affichage. La règle rejoue donc la détection de verbe sur le texte
+  **joint** (continuations retirées) et n'accepte un verbe que si **ses lettres** sont coupées par une
+  continuation — un verbe intact dans le texte brut reste vu par la passe principale, et la jointure
+  générale recollait des mots que le shell ne forme pas. La jointure ne crée que des jetons que le
+  shell ne forme pas : elle **ne peut pas ouvrir de passe**, elle peut seulement refuser plus.
+  **Coût mesuré** (11/12, ce siège) : deux classes de sur-refus, **aucune nouvelle** — un verbe dans
+  une chaîne (`echo "ca` + antislash + fin de ligne + `t" .env`) et un verbe dans un corps de heredoc
+  (`cat <<'EOF'` + `ca` + antislash + fin de ligne + `t .env`) sont refusés comme l'étaient déjà
+  `echo "cat" .env` et `cat .env` dans un heredoc (mesuré sur `main` avant le correctif) ; sous
+  PowerShell, un backtick + fin de ligne **ne colle pas** les deux moitiés (mesuré 5.1 et 7 : le nom
+  de la commande devient `ca  t`, commande inconnue, **fichier non lu**) — la même classe que le jeton
+  coupé par un backtick, assumée depuis #5287.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la

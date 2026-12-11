@@ -221,6 +221,124 @@ function tokensOf(text) {
   return String(text).split(TOKEN_SPLIT_RE).filter(Boolean);
 }
 
+// --- #5291 : verbe d'affichage coupe par une continuation de ligne ----------
+//
+// Sous bash, un `\` suivi d'une fin de ligne COLLE les deux moities d'un mot :
+// `ca` + `\` + fin de ligne + `t <cible>` devient `cat <cible>` et LIT le
+// fichier (mesure 11/12 sur ce siege : sortie 0, fichier lu, marqueur
+// imprime). La regle du segment (#5287) etend le segment jusqu'a la fin de la
+// ligne logique, mais elle ne voit pas le verbe : dans le texte brut, `ca` et
+// `t` sont deux jetons distincts et aucun n'est un verbe d'affichage.
+//
+// La regle rejoue donc la detection de verbe sur le texte JOINT (continuations
+// retirees) et n'accepte un verbe que si ses LETTRES sont coupees par une
+// continuation. Un verbe intact dans le texte brut est deja vu par la passe
+// principale : l'ignorer ici evite une jointure generale, qui recollait des
+// mots que le shell ne forme pas.
+function joinContinuations(text) {
+  const map = [];
+  let joined = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\" || c === "`") {
+      let j = i + 1;
+      if (text[j] === "\r") j += 1;
+      if (text[j] === "\n") {
+        i = j; // la continuation et la fin de ligne disparaissent
+        continue;
+      }
+    }
+    map.push(i);
+    joined += c;
+  }
+  return { joined, map };
+}
+
+// Deux caracteres joints qui ne se suivent pas dans le texte d'origine : une
+// continuation a ete retiree entre les deux.
+function isGlue(map, j) {
+  return j > 0 && map[j] !== map[j - 1] + 1;
+}
+
+// Le segment du verbe : ses jetons, ses ancres, ses cibles. isole pour que la
+// passe sur le texte brut et la passe sur le texte joint(#5291) partagent la
+// meme lecture.
+function scanSegment(text, from, cwd) {
+  const seg = text.slice(from, segmentEnd(text, from));
+  // Jetons du segment, et ceux de la ligne logique une fois la continuation
+  // retiree : sous bash, `cat .en` + `\` + fin de ligne + `v` lit `.env` (le
+  // shell colle les deux moities). Sous PowerShell un jeton coupe par un
+  // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
+  // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
+  const segJoined = seg.replace(CONTINUATION_RE, "");
+  const tokens = segJoined === seg ? tokensOf(seg) : tokensOf(seg).concat(tokensOf(segJoined));
+  const anchors = anchorsOf(cwd);
+  for (const tok of tokens) {
+    const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
+    if (segs.includes(".claude")) anchors.add(".claude");
+    if (segs.includes(".claudish")) anchors.add(".claudish");
+  }
+  for (const tok of tokens) {
+    for (const v of variants(tok)) {
+      const hit = classifyPath(v);
+      if (hit) return { hit, doubtful: false };
+    }
+  }
+  // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
+  // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
+  if (cwd) {
+    for (const tok of tokens) {
+      for (const v of variants(tok)) {
+        if (!isRelative(v)) continue;
+        const hit = classifyPath(cwd + "/" + v);
+        if (hit) return { hit, doubtful: false };
+      }
+    }
+  }
+  // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)
+  for (const name of Object.keys(ANCHORED)) {
+    const anchor = ANCHORED[name];
+    if (anchors.has(anchor) && tokens.some((tok) => normalize(tok).toLowerCase() === name)) {
+      return { hit: { kind: kindOf(name), name, typed: "$HOME/" + anchor + "/" + name }, doubtful: false };
+    }
+  }
+  for (const tok of tokens) {
+    const hit = classifyGlob(tok, anchors);
+    if (hit) return { hit, doubtful: false };
+  }
+  return { hit: null, doubtful: tokens.some((tok) => isDoubtful(tok, anchors)) };
+}
+
+// Passe sur le texte JOINT : un verbe dont les LETTRES sont coupees par une
+// continuation (#5291). La position du verbe est repliquee dans le texte
+// brut, dont l'operande (le segment qui suit le verbe) est lu comme toujours.
+function scanJoinedVerbs(text, cds) {
+  const { joined, map } = joinContinuations(text);
+  if (joined === text) return { hit: null, doubtful: false };
+  VERB_RE.lastIndex = 0;
+  let doubtful = false;
+  let m;
+  while ((m = VERB_RE.exec(joined)) !== null) {
+    const jstart = m.index;
+    const jend = m.index + m[0].length; // exclu
+    let split = false;
+    for (let j = jstart + 1; j < jend; j++) {
+      if (isGlue(map, j)) {
+        split = true;
+        break;
+      }
+    }
+    // Un verbe intact dans le texte brut est deja vu par la passe principale.
+    if (!split) continue;
+    const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
+    if (last === undefined) continue;
+    const res = scanSegment(text, last + 1, cwdBefore(cds, map[jstart]));
+    if (res.hit) return { hit: res.hit, doubtful: false };
+    if (res.doubtful) doubtful = true;
+  }
+  return { hit: null, doubtful };
+}
+
 // `cd <dossier> && cat <nom nu>` : le separateur ouvre un segment neuf, donc
 // l'ancre portee par l'argument du `cd` n'est jamais vue par le segment du
 // verbe — la forme passe ET n'est pas comptee, le residu est invisible pour la
@@ -301,51 +419,14 @@ function scanCommand(command) {
   let m;
   while ((m = VERB_RE.exec(text)) !== null) {
     const from = m.index + m[0].length;
-    const seg = text.slice(from, segmentEnd(text, from));
-    // Jetons du segment, et ceux de la ligne logique une fois la continuation
-    // retiree : sous bash, `cat .en` + `\` + fin de ligne + `v` lit `.env` (le
-    // shell colle les deux moities). Sous PowerShell un jeton coupe par un
-    // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
-    // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
-    const segJoined = seg.replace(CONTINUATION_RE, "");
-    const tokens = segJoined === seg ? tokensOf(seg) : tokensOf(seg).concat(tokensOf(segJoined));
-    const cwd = cwdBefore(cds, m.index);
-    const anchors = anchorsOf(cwd);
-    for (const tok of tokens) {
-      const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
-      if (segs.includes(".claude")) anchors.add(".claude");
-      if (segs.includes(".claudish")) anchors.add(".claudish");
-    }
-    for (const tok of tokens) {
-      for (const v of variants(tok)) {
-        const hit = classifyPath(v);
-        if (hit) return { hit, doubtful: false };
-      }
-    }
-    // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
-    // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
-    if (cwd) {
-      for (const tok of tokens) {
-        for (const v of variants(tok)) {
-          if (!isRelative(v)) continue;
-          const hit = classifyPath(cwd + "/" + v);
-          if (hit) return { hit, doubtful: false };
-        }
-      }
-    }
-    // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)
-    for (const name of Object.keys(ANCHORED)) {
-      const anchor = ANCHORED[name];
-      if (anchors.has(anchor) && tokens.some((tok) => normalize(tok).toLowerCase() === name)) {
-        return { hit: { kind: kindOf(name), name, typed: "$HOME/" + anchor + "/" + name }, doubtful: false };
-      }
-    }
-    for (const tok of tokens) {
-      const hit = classifyGlob(tok, anchors);
-      if (hit) return { hit, doubtful: false };
-    }
-    if (tokens.some((tok) => isDoubtful(tok, anchors))) doubtful = true;
+    const res = scanSegment(text, from, cwdBefore(cds, m.index));
+    if (res.hit) return { hit: res.hit, doubtful: false };
+    if (res.doubtful) doubtful = true;
   }
+  // #5291 : verbe d'affichage coupe par une continuation de ligne.
+  const joined = scanJoinedVerbs(text, cds);
+  if (joined.hit) return { hit: joined.hit, doubtful: false };
+  if (joined.doubtful) doubtful = true;
   return { hit: null, doubtful };
 }
 

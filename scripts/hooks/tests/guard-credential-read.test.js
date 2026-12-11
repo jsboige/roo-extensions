@@ -212,6 +212,38 @@ deny("EFFET ASSUME : PowerShell, jeton coupe par un backtick", "PowerShell", { c
 deny("EFFET ASSUME : bash, commentaire apres une continuation", "Bash", { command: "cat README.md " + BS + NL + "  # see .env" });
 deny("EFFET ASSUME : bash, backtick en fin de ligne", "Bash", { command: "cat " + TK + NL + "  .env" });
 
+// --- #5291 (constat po-2024, 11/12) : VERBE d'affichage coupe par une
+// continuation de ligne ---
+// Sous bash, un antislash suivi d'une fin de ligne COLLE les deux moities d'un
+// mot : `ca` + antislash + fin de ligne + `t <cible>` devient `cat <cible>` et
+// LIT le fichier (mesure 11/12 sur myia-po-2023 : sortie 0, fichier lu,
+// marqueur imprime ; LF comme CRLF). La regle du segment (#5287) etend le
+// segment, mais elle ne voit pas le verbe : dans le texte brut `ca` et `t` sont
+// deux jetons, aucun n'est un verbe d'affichage — la commande sortait a 0.
+deny("verbe coupe par la continuation (bash)", "Bash", { command: "ca" + BS + NL + "t .env" });
+deny("verbe coupe par la continuation, CRLF", "Bash", { command: "ca" + BS + CRLF + "t .env" });
+deny("verbe head coupe par la continuation", "Bash", { command: "he" + BS + NL + "ad -1 .env" });
+deny("verbe coupe par la continuation sur settings.json", "Bash", { command: "ca" + BS + NL + "t ~/.claude/settings.json" });
+deny("verbe gc coupe par la continuation (PowerShell)", "PowerShell", { command: "g" + TK + NL + "c .env" });
+// Contre-epreuves : la jointure ne doit pas rendre la garde deny-total, ni
+// inventer un verbe la ou le shell n'en forme pas.
+pass("deux moities qui ne forment pas un verbe", "Bash", { command: "zz" + BS + NL + "q .env" });
+pass("verbe coupe sans cible", "Bash", { command: "ca" + BS + NL + "t package.json" });
+pass("fin de ligne nue : deux commandes, pas une continuation", "Bash", { command: "ca" + NL + "t .env" });
+// Effets assumes, MESURES (11/12) : la jointure refuse deux formes que le
+// shell ne lit pas, dans des classes que la regle refusait DEJA avant #5291.
+//   - bash : le verbe est dans une chaine ou dans un corps de heredoc. La regle
+//     refusait deja `echo "cat" .env` et `cat .env` dans un heredoc (exit 2
+//     mesure sur `main` avant le correctif) : la jointure n'ouvre pas une
+//     classe, elle etend la regle au verbe coupe.
+//   - PowerShell : le backtick + fin de ligne NE COLLE PAS les deux moities
+//     (mesure 11/12, 5.1 et 7 : le nom de la commande devient `ca  t`,
+//     commande inconnue, fichier NON lu). Meme classe que le jeton coupe par
+//     un backtick, assumee depuis #5287.
+deny("EFFET ASSUME : bash, verbe coupe dans une chaine", "Bash", { command: 'echo "ca' + BS + NL + 't" .env' });
+deny("EFFET ASSUME : bash, verbe coupe dans un heredoc", "Bash", { command: "cat <<'EOF'" + NL + "ca" + BS + NL + "t .env" + NL + "EOF" });
+deny("EFFET ASSUME : PowerShell, verbe coupe par un backtick", "PowerShell", { command: "ca" + TK + NL + "t .env" });
+
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
 // caractere de continuation. Jouees en shell reel (5.1 et 7, fichiers
