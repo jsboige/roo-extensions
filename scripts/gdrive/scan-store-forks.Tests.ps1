@@ -25,6 +25,10 @@
 #   6. -Hash calcule l'empreinte SHA-256 d'un jumeau FICHIER
 #   7. -Json rend un JSON exploitable ; code de sortie 1 (fork) / 0 (aucun) / 2 (chemin absent)
 #   8. la sortie ne prescrit pas de retirer les jumeaux : une ligne de lecture par etat present (#4596)
+#   9. sans -SharedStatePath, la racine est ROOSYNC_SHARED_PATH et la sortie le nomme (#5283)
+#  10. le JSON porte la racine mesuree et sa source (#5283)
+#  11. -SharedStatePath prime sur ROOSYNC_SHARED_PATH : rien ne change pour un appel qui nomme sa racine
+#  12. une variable inexistante replie sur les candidats par defaut en le disant, ou rend 2 sans candidat (#5283)
 #
 # Exécution : pwsh -NoProfile -File scripts/testing/run-pester-tests.ps1 -Path scripts/gdrive/scan-store-forks.Tests.ps1
 #             (ou, sur un siege sans pwsh : powershell -NoProfile -Command "Invoke-Pester -Path scripts\gdrive\scan-store-forks.Tests.ps1")
@@ -83,6 +87,32 @@ Describe 'scan-store-forks (G2)' {
                 ExitCode = $LASTEXITCODE
                 Output   = ($out | Out-String)
             }
+        }
+
+        function Invoke-ScanWithEnv {
+            # Lance la sonde avec ROOSYNC_SHARED_PATH pose pour l'enfant seul :
+            # $EnvValue = chemin de la variable, $null pour qu'elle soit absente.
+            # Un siege peut porter la variable dans son propre environnement
+            # (po-2024) : la valeur d'avant est toujours rendue.
+            param([string]$EnvValue, [string[]]$ExtraArgs = @())
+            $previous = [Environment]::GetEnvironmentVariable('ROOSYNC_SHARED_PATH', 'Process')
+            try {
+                [Environment]::SetEnvironmentVariable('ROOSYNC_SHARED_PATH', $EnvValue, 'Process')
+                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:SourceScript @ExtraArgs 2>&1
+                return [pscustomobject]@{
+                    ExitCode = $LASTEXITCODE
+                    Output   = ($out | Out-String)
+                }
+            }
+            finally {
+                [Environment]::SetEnvironmentVariable('ROOSYNC_SHARED_PATH', $previous, 'Process')
+            }
+        }
+
+        function Get-ResolvedRoot {
+            # Le chemin tel que la sonde l'imprime (meme resolution qu'elle).
+            param([string]$Path)
+            return (Resolve-Path -LiteralPath $Path).Path.TrimEnd('\')
         }
     }
 
@@ -179,5 +209,60 @@ Describe 'scan-store-forks (G2)' {
     It 'rend 2 quand le chemin du store est absent (erreur d''instrument, pas « aucun fork »)' {
         $r = Invoke-Scan -SharedState (Join-Path $env:TEMP ("absent-" + [guid]::NewGuid().ToString('N')))
         Assert-That ($r.ExitCode -eq 2) "exit code attendu 2, obtenu $($r.ExitCode)"
+    }
+
+    # --- resolution de la racine (#5283) --------------------------------------
+    # Les scenarios 9 a 12 bornent le parcours a -Depth 1 : les forks du fixture
+    # sont tous a la racine, et sur un siege qui porte G: une resolution par
+    # defaut involontaire parcourerait le VRAI store.
+
+    It 'mesure l''arbre de ROOSYNC_SHARED_PATH quand -SharedStatePath n''est pas fourni, et nomme cette source' {
+        $ss = New-ForkFixture
+        $r = Invoke-ScanWithEnv -EnvValue $ss -ExtraArgs @('-Depth', '1')
+        Assert-That ($r.ExitCode -eq 1) "exit code attendu 1 (fork detecte), obtenu $($r.ExitCode)"
+        $resolved = Get-ResolvedRoot -Path $ss
+        $expected = "[STORE-FORKS] store : $resolved (source : ROOSYNC_SHARED_PATH)"
+        Assert-That ($r.Output -match [regex]::Escape($expected)) "la ligne de racine attendue est absente : $expected"
+        Assert-That ($r.Output -match 'CANONICAL-ABSENT') "etat canonical-absent absent de la sortie"
+    }
+
+    It 'le JSON porte la racine mesuree et sa source' {
+        $ss = New-ForkFixture
+        $r = Invoke-ScanWithEnv -EnvValue $ss -ExtraArgs @('-Json', '-Depth', '1')
+        $payload = $r.Output | ConvertFrom-Json
+        $resolved = Get-ResolvedRoot -Path $ss
+        Assert-That ($payload.store -eq $resolved) "store attendu $resolved, obtenu '$($payload.store)'"
+        Assert-That ($payload.storeSource -eq 'env') "storeSource attendu 'env', obtenu '$($payload.storeSource)'"
+        Assert-That ($payload.groupCount -eq 3) "groupCount attendu 3, obtenu $($payload.groupCount)"
+    }
+
+    It '-SharedStatePath prime sur ROOSYNC_SHARED_PATH : un appel qui nomme sa racine ne change pas' {
+        $named = New-ForkFixture
+        $other = New-ForkFixture
+        $r = Invoke-ScanWithEnv -EnvValue $other -ExtraArgs @('-SharedStatePath', $named, '-Depth', '1')
+        Assert-That ($r.ExitCode -eq 1) "exit code attendu 1 (fork detecte), obtenu $($r.ExitCode)"
+        $resolvedNamed = Get-ResolvedRoot -Path $named
+        $resolvedOther = Get-ResolvedRoot -Path $other
+        $expected = "[STORE-FORKS] store : $resolvedNamed (source : -SharedStatePath)"
+        Assert-That ($r.Output -match [regex]::Escape($expected)) "la ligne de racine attendue est absente : $expected"
+        Assert-That (-not ($r.Output -match [regex]::Escape($resolvedOther))) "la sonde a mesure l'arbre de la variable au lieu de -SharedStatePath"
+    }
+
+    It 'une variable ROOSYNC_SHARED_PATH inexistante ne suffit pas : repli nomme sur les candidats par defaut, ou code 2' {
+        $missing = Join-Path $env:TEMP ("absent-" + [guid]::NewGuid().ToString('N'))
+        $r = Invoke-ScanWithEnv -EnvValue $missing -ExtraArgs @('-Depth', '1')
+        Assert-That ($r.Output -match 'AVERTISSEMENT : ROOSYNC_SHARED_PATH') "le repli (variable inexistante) n'est pas signale dans la sortie"
+        # Les deux candidats codes dans la sonde : sur un siege qui n'en a aucun
+        # (CI ubuntu) aucune racine n'est resoluable et la sonde rend 2.
+        $aDefaultExists = $false
+        foreach ($candidate in @('G:\Mon Drive\Synchronisation\RooSync\.shared-state', 'D:\Mon Drive\Synchronisation\RooSync\.shared-state')) {
+            if (Test-Path -LiteralPath $candidate) { $aDefaultExists = $true }
+        }
+        if ($aDefaultExists) {
+            Assert-That ($r.Output -match 'source : defaut') "le repli sur les candidats par defaut n'est pas nomme"
+        }
+        else {
+            Assert-That ($r.ExitCode -eq 2) "exit code attendu 2 (aucune racine resoluable), obtenu $($r.ExitCode)"
+        }
     }
 }
