@@ -344,4 +344,35 @@ Describe 'câblage du wrapper (statique)' {
         $src | Should -Match 'StormSeen'
         $src | Should -Match 'STORM DURING TIR'
     }
+
+    It 'garde le verdict sur disque avant le post, et chaque échec du post laisse une ligne dans guard.log' {
+        # #2609, tir du 11/12 : l'append du poster n'est jamais revenu, le kill de 300 s a
+        # emporté le verdict entier. Contrôle AST : un nom cité en commentaire ne suffit pas.
+        $tokens = $null; $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:WrapperPath, [ref]$tokens, [ref]$parseErrors)
+        @($parseErrors).Count | Should -Be 0
+
+        $calls = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true)
+        $bodyWrite = $calls | Where-Object {
+            $_.Member.Value -eq 'WriteAllText' -and $_.Arguments.Count -ge 1 -and
+            $_.Arguments[0] -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $_.Arguments[0].VariablePath.UserPath -eq 'bodyFile' } | Select-Object -First 1
+        $procStart = $calls | Where-Object {
+            $_.Member.Value -eq 'Start' -and $_.Expression.Extent.Text -match 'Diagnostics\.Process' } | Select-Object -First 1
+        $bodyWrite | Should -Not -BeNullOrEmpty
+        $procStart | Should -Not -BeNullOrEmpty
+        $bodyWrite.Extent.StartOffset | Should -BeLessThan $procStart.Extent.StartOffset
+
+        $guardFn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-GuardLog' }, $true) | Select-Object -First 1
+        $guardFn | Should -Not -BeNullOrEmpty
+        $appends = $guardFn.Body.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Content' -and $n.Extent.Text -match 'guard\.log' }, $true)
+        @($appends).Count | Should -Be 1
+
+        $postExits = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ExitStatementAst] -and $n.Pipeline -and $n.Pipeline.Extent.Text -in @('3', '4') }, $true)
+        @($postExits).Count | Should -Be 3
+        foreach ($e in $postExits) {
+            $guard = $e.Parent.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Write-GuardLog' }, $false)
+            @($guard).Count | Should -BeGreaterThan 0 -Because "exit $($e.Pipeline.Extent.Text) line $($e.Extent.StartLineNumber)"
+        }
+    }
 }
