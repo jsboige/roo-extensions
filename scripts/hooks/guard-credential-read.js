@@ -22,6 +22,11 @@
 //   - exit 0  : laisser passer — y compris sur doute de parse (FAIL-OPEN : la
 //               commande est comptee UNPARSED, son texte n'est jamais journalise)
 //
+// Outil ET grammaire : `*>` n'est l'operateur de redirection des flux que sous
+// PowerShell. La regle s'applique donc a l'outil PowerShell seul ; sous bash,
+// `cat *>&1` lit le joker du dossier courant vers un flux affiche et reste
+// refuse.
+//
 // Projection (le meme script, hors hook) : des NOMS, jamais une valeur.
 //   node guard-credential-read.js --project ~/.claude/settings.json
 //   node guard-credential-read.js --project .env
@@ -61,6 +66,31 @@ const VERB_RE = new RegExp(
 // Decoupe en jetons : espaces, operateurs shell et guillemets. Un chemin quote
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
 const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
+
+// `*>` : sous PowerShell, le `*` est le SPECIFICATEUR du flux redirige (tous les
+// flux), pas un operande. Sous bash, `*>` n'est PAS un operateur : le lexer
+// donne le mot `*` — un joker qui atteint `credentials.json` — puis la
+// redirection `>…`. La regle ne vaut donc QUE pour l'outil PowerShell.
+// Mesure du parsing PowerShell (5.1 et 7.7.0, 11/12) : `*` colle a `>` et en
+// debut de jeton, c'est TOUJOURS l'operateur de redirection (`cat *>` : aucun
+// argument) ; `*1>`, `.e*>`, `?*>` et `` `*` `` restent des operandes.
+const SPEC_START_RE = /[\s|;&)]$/;
+
+// Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`). Le `*` doit
+// COMMENCER un jeton (precede d'un blanc, d'un separateur ou de `)`) et etre
+// colle a `>` : entre guillemets (`"*"`), il reste un operande — sous
+// PowerShell, un joker entre guillemets est Developpe par le fournisseur de
+// fichiers quand meme. Scan lineaire, sans backtracking : la regle ne peut
+// qu'ENLEVER un jeton joker, jamais en ajouter un.
+function stripRedirectSpecs(segment) {
+  let out = "";
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    if (c === "*" && segment[i + 1] === ">" && (i === 0 || SPEC_START_RE.test(segment[i - 1]))) continue;
+    out += c;
+  }
+  return out;
+}
 
 // --- Chemins -----------------------------------------------------------------
 
@@ -293,7 +323,7 @@ function variants(tok) {
 
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
-function scanCommand(command) {
+function scanCommand(command, tool) {
   const text = String(command || "");
   const cds = cdEvents(text);
   VERB_RE.lastIndex = 0;
@@ -307,8 +337,11 @@ function scanCommand(command) {
     // shell colle les deux moities). Sous PowerShell un jeton coupe par un
     // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
     // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
+    // Chaque lecture passe par `tokenize` : la redirection tous flux (`*>`)
+    // n'est reconnue que sous l'outil PowerShell (cf. stripRedirectSpecs).
     const segJoined = seg.replace(CONTINUATION_RE, "");
-    const tokens = segJoined === seg ? tokensOf(seg) : tokensOf(seg).concat(tokensOf(segJoined));
+    const tokenize = s => tokensOf(tool === "PowerShell" ? stripRedirectSpecs(s) : s);
+    const tokens = segJoined === seg ? tokenize(seg) : tokenize(seg).concat(tokenize(segJoined));
     const cwd = cwdBefore(cds, m.index);
     const anchors = anchorsOf(cwd);
     for (const tok of tokens) {
@@ -582,7 +615,7 @@ function runHook(d) {
     return 2;
   }
   if (tool === "Bash" || tool === "PowerShell") {
-    const scan = scanCommand(input.command);
+    const scan = scanCommand(input.command, tool);
     if (scan.hit) {
       scan.hit.tool = tool;
       logEvent(Object.assign({}, base, { event: "DENY", tool, file: publicName(scan.hit) }));

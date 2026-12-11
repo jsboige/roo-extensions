@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (127 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (190 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -50,6 +50,13 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
   passe, `grep -c KEY .env | tail -1` passe (la cible est l'opérande de `grep`, pas de `tail`).
 - `git gc --prune=now` n'est pas le verbe `gc`.
 - `echo 'ne pas faire : cat .env'` : la cible est dans une chaîne d'un autre verbe.
+- Un joker **nu collé à `>`** (`*> journal`, PowerShell : tous les flux) est le spécificateur du flux
+  redirigé, pas un opérande : `Get-Content foo.txt *> bar.log` passe, sans ligne au journal (constat
+  po-2026 du 07/12). La règle vaut pour l'outil **PowerShell seul**. Sous bash, `*>` n'est pas un
+  opérateur : le `*` reste un joker opérande, qui atteint `credentials.json` — `cat foo.txt *> bar.log`
+  et `cat *>&1` restent refusés, comme avant. Sous PowerShell restent aussi refusés : `Get-Content *`,
+  `Get-Content * > journal`, `Get-Content "*"` (un joker entre guillemets est développé quand même),
+  `Get-Content .env*>journal`, `Get-Content .env *> journal`.
 - Une **sauvegarde** (`settings.json.bak-*`, `.env~`, `.claude.json.backup`) n'est pas l'une des six
   cibles : ça passe, compté `UNPARSED` (limite connue, voir plus bas).
 - `CREDENTIAL_READ_GUARD=0` : rollback, la garde est inactive.
@@ -118,6 +125,14 @@ déploie rien.
   combien de fois ça arrive avant d'étendre.
 - **`Grep` dédié et `grep <cible>`** : non couverts (le motif de recherche, pas un affichage brut de
   fichier) — chemin de fuite réel, consigné mesuré, pas masqué.
+- **Verbe cité dans une chaîne, parité de guillemets (mesuré 10/12, #5288)** : l'état de guillemets est
+  lu depuis le verbe ; une sous-expression PowerShell citée (`"n=$(@(Select-String …).Count)"`) inverse
+  la parité et le segment déborde sur les suivants : une cible nommée exactement, ou un joker
+  **opérande**, dans un segment tiers est refusé à tort (`… ; Test-Path .env`). Seul le joker nu de
+  `*>` (outil PowerShell) n'est plus lu comme un opérande ; la parité elle-même n'est pas corrigée.
+- **Opérande entre guillemets collé à `*>`** : `Get-Content "x"*>journal` reste refusé sous PowerShell,
+  alors que l'analyseur y lit l'opérande `"x"` puis la redirection. Un `*` précédé d'un guillemet
+  fermant n'est jamais retiré : `"*"` est un joker opérande. Faux positif assumé, forme rare.
 - **Variables non résolues** : `F=~/.env; cat $F` passe (la garde ne résout pas les variables).
 - **Scripts et encodages** : un `.ps1` qui lit le fichier, `base64`, UTF-16, `python -c` : hors
   périmètre.

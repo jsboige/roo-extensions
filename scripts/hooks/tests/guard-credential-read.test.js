@@ -276,6 +276,72 @@ pass("cible comme argument d'un verbe non liste", "Bash", { command: "wc -l .env
 pass("backup hors perimetre (compte UNPARSED)", "Bash", { command: "cat ~/.claude/settings.json.bak-20261019" });
 pass("grep n'est pas un verbe d'affichage brut liste", "Bash", { command: "grep -l FOO .env.example.txt" });
 
+// --- Constat po-2026 07/12 (comment 7474244979) : la redirection `*>` --------
+// Sous PowerShell, `*>` redirige TOUS les flux : le `*` est le specificateur
+// du flux, pas un operande. Lu comme un joker nu, il atteignait `.env` et
+// refusait toute commande portant un verbe d'affichage ET une redirection tous
+// flux -- dans le segment du verbe, ou dans un segment voisin quand l'etat de
+// guillemet a depasse (verbe cite dans une chaine).
+// Sous bash, `*>` n'est PAS un operateur : `cat *>&1` lit le joker du dossier
+// courant (qui atteint `credentials.json`) vers un flux affiche. La regle vaut
+// pour l'outil PowerShell SEUL ; les memes commandes sous bash restent refusees.
+
+const REPRO_7474244979 =
+  '"n=$(@(Select-String -Path "$T' + BS + 'a.log" -Pattern \'x\').Count)"' +
+  "\n" +
+  '& t.cmd *> "$T' + BS + 'b.log"' +
+  "\n";
+const denyLines = () =>
+  (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8") : "").split("\n").filter((l) => l.includes('"event":"DENY"')).length;
+
+const beforeRepro = denyLines();
+pass("repro 7474244979 : verbe cite dans une chaine, redirection *> apres", "PowerShell", { command: REPRO_7474244979 });
+check("  ... sans ligne DENY au journal (le compteur a 7 jours n'est pas pollue)", denyLines() === beforeRepro, "DENY avant=" + beforeRepro + " apres=" + denyLines());
+pass("PowerShell : redirection *> dans le segment du verbe", "PowerShell", { command: "Get-Content foo.txt *> bar.log" });
+pass("PowerShell : redirection *>> (ajout)", "PowerShell", { command: "Get-Content foo.txt *>> bar.log" });
+pass("PowerShell : redirection *> vers $null", "PowerShell", { command: "Get-Content foo.txt *> $null" });
+pass("PowerShell : redirection *> vers un chemin entre guillemets", "PowerShell", {
+  command: 'Get-Content foo.txt *> "C:' + BS + "logs" + BS + 'a.log"',
+});
+// `cat (a)*>a.log` : le `*` qui suit une parenthese fermante est bien
+// l'operateur (analyseur PowerShell 5.1 et 7.7.0, mesure 11/12).
+pass("PowerShell : redirection *> apres une parenthese fermante", "PowerShell", { command: "Get-Content (foo.txt)*>out.log" });
+pass("PowerShell : redirection *> puis cible d'un autre segment", "PowerShell", { command: "Get-Content foo.txt *> bar.log; Test-Path .env" });
+// Contre-epreuves : retirer le specificateur ne doit pas retirer un operande.
+deny("PowerShell : cible ET redirection *>", "PowerShell", { command: "Get-Content .env *> out.log" });
+deny("PowerShell : cible comme CIBLE de la redirection", "PowerShell", { command: "Get-Content foo.txt *> $HOME/.claude/settings.json" });
+deny("PowerShell : joker operande colle a la redirection", "PowerShell", { command: "Get-Content *.env *> out.log" });
+deny("PowerShell : joker nu operande", "PowerShell", { command: "Get-Content *" });
+deny("PowerShell : joker nu puis redirection separee par un espace", "PowerShell", { command: "Get-Content * > out.log" });
+deny("PowerShell : joker entre guillemets (developpe par le fournisseur)", "PowerShell", { command: 'Get-Content "*"' });
+deny("PowerShell : joker colle a un nom, .env*", "PowerShell", { command: "Get-Content .env*>out.log" });
+deny("PowerShell : joker colle a un prefixe, .e*", "PowerShell", { command: "Get-Content .e*>out.log" });
+deny("PowerShell : joker ? colle a la redirection", "PowerShell", { command: "Get-Content ?*>out.log" });
+deny("PowerShell : operande entre guillemets colle a *>", "PowerShell", { command: 'Get-Content "x"*>out.log' });
+// Sous bash, `*>` n'est pas un operateur : comportement de `main` a l'identique.
+deny("bash : joker puis redirection vers un fichier", "Bash", { command: "cat foo.txt *> bar.log" });
+deny("bash : joker puis duplication vers la sortie", "Bash", { command: "cat *>&1" });
+deny("bash : joker puis duplication vers stderr", "Bash", { command: "cat *>&2" });
+deny("bash : joker puis /dev/stdout", "Bash", { command: "cat *> /dev/stdout" });
+deny("bash : joker puis /dev/tty", "Bash", { command: "cat *> /dev/tty" });
+deny("bash : joker puis /proc/self/fd/1", "Bash", { command: "cat *> /proc/self/fd/1" });
+deny("bash : joker puis substitution de processus", "Bash", { command: "cat *> >(tee /dev/stderr)" });
+deny("bash : joker nu puis redirection separee par un espace", "Bash", { command: "cat * > out.log" });
+deny("bash : joker nu colle a une fermante puis redirection", "Bash", { command: 'cat "."*>out.log' });
+// L'acceptation du constat : les deux memes lignes avec une VRAIE cible en
+// premiere ligne refusent toujours.
+deny(
+  "repro 7474244979 avec une vraie cible en premiere ligne",
+  "PowerShell",
+  {
+    command:
+      '"n=$(@(Select-String -Path .env -Pattern \'x\').Count)"' +
+      "\n" +
+      '& t.cmd *> "$T' + BS + 'b.log"' +
+      "\n",
+  }
+);
+
 // --- Journal : un refus = une ligne, sans texte de commande ---
 
 const logText = fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8") : "";
