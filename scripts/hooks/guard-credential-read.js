@@ -22,10 +22,15 @@
 //   - exit 0  : laisser passer — y compris sur doute de parse (FAIL-OPEN : la
 //               commande est comptee UNPARSED, son texte n'est jamais journalise)
 //
-// Outil ET grammaire : `*>` n'est l'operateur de redirection des flux que sous
-// PowerShell. La regle s'applique donc a l'outil PowerShell seul ; sous bash,
-// `cat *>&1` lit le joker du dossier courant vers un flux affiche et reste
-// refuse.
+// Outil ET grammaire : `*>` n'est l'operateur de redirection des flux que la
+// ou PowerShell est le lexer. Sous bash il ne l'est jamais : `cat *>&1` lit
+// le joker du dossier courant vers un flux affiche et reste refuse. Sous
+// l'outil PowerShell il ne l'est pas non plus dans une chaine confiee a un
+// autre interprete -- `bash -c 'cat *>&1'`, `cmd /c "type *>&2"`, `"$(bash -c
+// "cat *>&1")"` -- : le `*` y est un joker, `>` la redirection, et le dossier
+// entier est lu (revue independante du 11/12, vrais shells 5.1 et 7.7.0).
+// L'etat ne se devine pas dans le segment du verbe : il se calcule du debut
+// de la commande (cf. topLevelMap).
 //
 // Projection (le meme script, hors hook) : des NOMS, jamais une valeur.
 //   node guard-credential-read.js --project ~/.claude/settings.json
@@ -70,23 +75,164 @@ const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 // `*>` : sous PowerShell, le `*` est le SPECIFICATEUR du flux redirige (tous les
 // flux), pas un operande. Sous bash, `*>` n'est PAS un operateur : le lexer
 // donne le mot `*` — un joker qui atteint `credentials.json` — puis la
-// redirection `>…`. La regle ne vaut donc QUE pour l'outil PowerShell.
+// redirection `>…`. La regle ne vaut donc QUE pour l'outil PowerShell, et la
+// ou PowerShell est le lexer.
 // Mesure du parsing PowerShell (5.1 et 7.7.0, 11/12) : `*` colle a `>` et en
 // debut de jeton, c'est TOUJOURS l'operateur de redirection (`cat *>` : aucun
 // argument) ; `*1>`, `.e*>`, `?*>` et `` `*` `` restent des operandes.
 const SPEC_START_RE = /[\s|;&)]$/;
 
-// Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`). Le `*` doit
-// COMMENCER un jeton (precede d'un blanc, d'un separateur ou de `)`) et etre
-// colle a `>` : entre guillemets (`"*"`), il reste un operande — sous
-// PowerShell, un joker entre guillemets est Developpe par le fournisseur de
-// fichiers quand meme. Scan lineaire, sans backtracking : la regle ne peut
-// qu'ENLEVER un jeton joker, jamais en ajouter un.
-function stripRedirectSpecs(segment) {
+// Un `#` ouvre un commentaire quand il COMMENCE un jeton : apres un blanc, un
+// separateur, une parenthese, une accolade, un crochet fermant, une virgule
+// ou une quote fermante. Colle a un mot (`a#b`, `x/#ancre`), il en fait partie.
+const COMMENT_BEFORE_RE = /[\s;|&({,)"'`}$\]}]/;
+
+// Ou PowerShell est-il le lexer ? Rend, pour chaque caractere de la commande,
+// vrai s'il est lu hors de toute chaine et de tout commentaire. Regles de
+// PowerShell seules :
+//   - l'antislash n'echappe rien ; le backtick echappe le caractere suivant ;
+//   - `''` (entre simples) et `""` (entre doubles) echappent une quote ;
+//   - `$( ... )` dans une chaine double rouvre une expression, avec ses propres
+//     chaines et ses parentheses ;
+//   - `#` en debut de jeton : commentaire jusqu'a la fin de ligne.
+// Toute construction que ce scan ne modelise pas -- chaine multiligne `@'` ou
+// `@"`, commentaire de bloc `<#`, arret d'analyse `--%`, backtick suivi d'un
+// guillemet hors chaine, `#` colle a un `$` -- rend la suite INCONNUE : plus
+// rien n'y est retire.
+// Ce scan suit les conventions de citation de PowerShell, il n'est pas
+// l'analyseur. S'il lit hors chaine un `*>` que PowerShell tient pour du texte,
+// le retrait n'ote que ces deux caracteres et ne touche jamais une quote : un
+// nom de cible n'en depend pas (un `*` qui suit un caractere du nom, `.env.*`,
+// `.env*>`, ne commence pas un jeton et n'est pas retire). Dans l'autre sens --
+// un `*>` tenu pour du texte alors qu'il est un operateur -- il n'est pas
+// retire, et le verbe garde la lecture de `main`.
+function topLevelMap(text) {
+  const n = text.length;
+  const top = new Array(n);
+  const stack = [];
+  let unknown = false;
+  let i = 0;
+  while (i < n) {
+    if (unknown) {
+      top[i] = false;
+      i += 1;
+      continue;
+    }
+    const c = text[i];
+    const prev = i ? text[i - 1] : "";
+    const frame = stack[stack.length - 1];
+    if (frame && frame.q) {
+      top[i] = false;
+      if (c === "`" && frame.q === '"') {
+        if (i + 1 < n) top[i + 1] = false;
+        i += 2;
+        continue;
+      }
+      if (c === "$" && frame.q === '"' && text[i + 1] === "(") {
+        stack.push({ paren: 1 });
+        i += 2;
+        continue;
+      }
+      if (c === frame.q) {
+        if (text[i + 1] === c) i += 2;
+        else {
+          stack.pop();
+          i += 1;
+        }
+      } else i += 1;
+      continue;
+    }
+    top[i] = true;
+    if (c === "'" || c === '"') {
+      if (text[i + 1] === c) {
+        if (i + 1 < n) top[i + 1] = true;
+        i += 2;
+      } else {
+        stack.push({ q: c });
+        i += 1;
+      }
+      continue;
+    }
+    if (c === "`") {
+      if (text[i + 1] === '"') {
+        unknown = true;
+        continue;
+      }
+      if (i + 1 < n) top[i + 1] = true;
+      i += 2;
+      continue;
+    }
+    if (c === "@" && (text[i + 1] === "'" || text[i + 1] === '"')) {
+      unknown = true;
+      continue;
+    }
+    if (c === "<" && text[i + 1] === "#") {
+      unknown = true;
+      continue;
+    }
+    if (c === "#" && (prev === "" || COMMENT_BEFORE_RE.test(prev))) {
+      if (prev === "$") {
+        unknown = true;
+        continue;
+      }
+      const end = text.indexOf("\n", i) === -1 ? n : text.indexOf("\n", i);
+      for (let k = i; k < end; k++) top[k] = false;
+      i = end;
+      continue;
+    }
+    if (c === "-" && text.startsWith("--%", i) && (prev === "" || /[\s("'`]/.test(prev))) {
+      unknown = true;
+      continue;
+    }
+    if (frame && frame.paren) {
+      if (c === "(") frame.paren += 1;
+      else if (c === ")" && --frame.paren === 0) stack.pop();
+    }
+    i += 1;
+  }
+  return top;
+}
+
+// Le verbe est-il nourri par un pipeline ? Un `|` hors guillemets, dans la
+// meme instruction, donne au verbe ce que le segment precedent produirait :
+// `Get-ChildItem * | Get-Content *> journal` lit tout le dossier, et le joker
+// n'est pas dans le segment du verbe. La garde ne suit pas les pipelines : ce
+// segment garde la lecture de `main`. L'instruction se ferme sur `;`, et sur
+// une fin de ligne qui ne continue rien : `|`, `{`, `(`, `,` ou `=` en fin de
+// ligne la laissent ouverte (`Get-ChildItem * |` puis le verbe a la ligne).
+// Le verbe matche commence souvent par le `|` lui-meme (`ls | cat`).
+const CONTINUES_LINE_RE = /[|{(,=]/;
+function fedByPipe(text, from, top) {
+  for (let i = from; i >= 0; i--) {
+    if (!top[i]) continue;
+    const c = text[i];
+    if (c === "|") return true;
+    if (c === ";") return false;
+    if (c === "\n") {
+      let j = i - 1;
+      while (j >= 0 && (!top[j] || text[j] === " " || text[j] === "\t" || text[j] === "\r")) j -= 1;
+      if (j < 0 || !CONTINUES_LINE_RE.test(text[j])) return false;
+    }
+  }
+  return false;
+}
+
+// Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`), dans le
+// segment qui commence a `from` du texte. Quatre conditions, toutes
+// necessaires : le `*` COMMENCE un jeton (precede d'un blanc, d'un separateur
+// ou de `)`) et est colle a `>` — entre guillemets (`"*"`), un joker est
+// developpe par le fournisseur de fichiers quand meme ; PowerShell est le
+// lexer a cet endroit (`top[from + i]`) ; le verbe n'est pas nourri par un
+// pipeline ; le segment ne porte aucune VIRGULE — `Get-Content .env,x.txt *>
+// journal` lit les deux fichiers, et la virgule n'est pas un separateur de
+// jetons. Scan lineaire, sans backtracking : la regle ne peut qu'ENLEVER un
+// jeton joker, jamais en ajouter un.
+function stripRedirectSpecs(segment, from, top, text) {
   let out = "";
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
-    if (c === "*" && segment[i + 1] === ">" && (i === 0 || SPEC_START_RE.test(segment[i - 1]))) continue;
+    const before = i ? segment[i - 1] : text[from - 1] || "";
+    if (c === "*" && segment[i + 1] === ">" && top[from + i] && SPEC_START_RE.test(before)) continue;
     out += c;
   }
   return out;
@@ -326,6 +472,8 @@ function variants(tok) {
 function scanCommand(command, tool) {
   const text = String(command || "");
   const cds = cdEvents(text);
+  // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
+  const top = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
   VERB_RE.lastIndex = 0;
   let doubtful = false;
   let m;
@@ -337,11 +485,15 @@ function scanCommand(command, tool) {
     // shell colle les deux moities). Sous PowerShell un jeton coupe par un
     // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
     // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
-    // Chaque lecture passe par `tokenize` : la redirection tous flux (`*>`)
-    // n'est reconnue que sous l'outil PowerShell (cf. stripRedirectSpecs).
-    const segJoined = seg.replace(CONTINUATION_RE, "");
-    const tokenize = s => tokensOf(tool === "PowerShell" ? stripRedirectSpecs(s) : s);
-    const tokens = segJoined === seg ? tokenize(seg) : tokenize(seg).concat(tokenize(segJoined));
+    // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
+    // PowerShell, et la ou PowerShell est le lexer (cf. topLevelMap). Le
+    // retrait precede le collage : il n'ote qu'un `*`, jamais une continuation.
+    const scanned =
+      top && seg.indexOf(",") === -1 && !fedByPipe(text, m.index, top)
+        ? stripRedirectSpecs(seg, from, top, text)
+        : seg;
+    const segJoined = scanned.replace(CONTINUATION_RE, "");
+    const tokens = segJoined === scanned ? tokensOf(scanned) : tokensOf(scanned).concat(tokensOf(segJoined));
     const cwd = cwdBefore(cds, m.index);
     const anchors = anchorsOf(cwd);
     for (const tok of tokens) {
