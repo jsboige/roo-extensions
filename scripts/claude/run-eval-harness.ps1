@@ -188,7 +188,7 @@ try {
     Write-Info $summary
     $scenarioLines | ForEach-Object { Write-Host "  $_" }
 
-    # Retention: keep the 7 most recent run logs.
+    # Retention: keep the 7 most recent run logs and verdict bodies.
     foreach ($pattern in @('run-*.log', 'post-*.body.md')) {
         Get-ChildItem (Join-Path $lockDir $pattern) -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -Skip 7 |
