@@ -35,8 +35,8 @@
     Hosts (review 6286703746, measured 10/12 on web2): the Pester host is whichever
     PowerShell runs this file, the child interpreter is always `powershell.exe 5.1`.
     Under Windows PowerShell 5.1 as the Pester host, `$proc.ExitCode` comes out EMPTY
-    once the three streams are redirected (WaitForExit still returns true) - 0/4 before
-    the `$proc.Handle` read was added, 10/10 after; pwsh 7 returns the code in both
+    once the three streams are redirected (WaitForExit still returns true) - 0/11 before
+    the `$proc.Handle` read was added, 11/11 after; pwsh 7 returns the code in both
     shapes. CI runs the Pester step under pwsh: the 5.1 leg is a local measure.
 
     A guard that dies comes out as exit 1, not 0: the guard is an advanced script, and
@@ -248,6 +248,19 @@ exit $LASTEXITCODE
         $r.Output | Should -Match 'aucune reponse a la confirmation de fusion'
         $r.Output | Should -Match '\[REFUSED\]'
         $r.Output | Should -Not -Match 'InvokeMethodOnNull'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'an empty line at the merge confirmation is not a confirmation either (exit 3, nothing written)' {
+        # Before #5281 this answer said "Merge cancelled." (exit 1). Announced change: an
+        # empty line is not a consent, it refuses like a closed input.
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText (("s`r`n" * 8) + "`r`n")
+
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match 'Some checks were skipped'
+        $r.Output | Should -Match 'aucune reponse a la confirmation de fusion'
+        $r.Output | Should -Not -Match 'Merge cancelled'
         $r.Merges.Count | Should -Be 0
         $r.Comments.Count | Should -Be 0
     }
