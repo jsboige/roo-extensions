@@ -46,6 +46,9 @@ $scenarioMap = [ordered]@{
 
 function Write-Info { param($msg) Write-Host "[INFO] $msg" }
 function Write-Warn { param($msg) Write-Host "[WARN] $msg" -ForegroundColor Yellow }
+# The schtask's console is lost (-WindowStyle Hidden): a post-stage failure is also
+# appended to guard.log, or the next morning only reads LastTaskResult (#2609, tir du 11/12).
+function Write-GuardLog { param($msg) Add-Content -Path (Join-Path $lockDir 'guard.log') -Encoding UTF8 -Value "$(Get-Date -Format o) $msg" }
 
 # Kill the whole process tree: Process.Kill() on PS 5.1 only kills the direct child
 # (npm.cmd -> cmd.exe), leaving node/vitest or claude's MCP children orphaned.
@@ -177,14 +180,20 @@ try {
         $summary += "`n> STORM DURING TIR — a probe fired the storm guard in this run; the FAIL(s) below are annotated and may be contaminated. Do not read them as engine regressions without a re-run."
     }
     $body = (@($summary) + $scenarioLines) -join "`n"
+    # The verdict goes to disk BEFORE the post: on 11/12 the poster's dashboard append never
+    # returned, the 300s kill fired, and the whole verdict was lost with it (#2609).
+    $bodyFile = Join-Path $lockDir "post-$stamp.body.md"
+    [System.IO.File]::WriteAllText($bodyFile, $body, [System.Text.UTF8Encoding]::new($false))
 
     Write-Info $summary
     $scenarioLines | ForEach-Object { Write-Host "  $_" }
 
-    # Retention: keep the 7 most recent run logs.
-    Get-ChildItem (Join-Path $lockDir 'run-*.log') -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -Skip 7 |
-        Remove-Item -Force -ErrorAction SilentlyContinue
+    # Retention: keep the 7 most recent run logs and verdict bodies.
+    foreach ($pattern in @('run-*.log', 'post-*.body.md')) {
+        Get-ChildItem (Join-Path $lockDir $pattern) -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -Skip 7 |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+    }
 
     # ---- 4. Post to dashboard via headless claude (haiku) ----
     if (-not $SkipDashboardPost) {
@@ -201,6 +210,7 @@ try {
         }
         if (-not $claudeExe) {
             Write-Warn "claude executable not found — dashboard post skipped."
+            Write-GuardLog "exit 3 — claude executable not found, post skipped; verdict kept in $bodyFile"
             exit 3
         }
         $prompt = @"
@@ -233,6 +243,7 @@ $body
         if (-not $postOk) {
             Stop-ProcessTree $p
             Write-Warn 'Dashboard post timed out after 300s.'
+            Write-GuardLog "exit 4 — dashboard post timed out after 300s; verdict kept in $bodyFile"
             exit 4
         }
         $postOut = Join-Path $lockDir "post-$stamp.out"
@@ -241,6 +252,7 @@ $body
         $posted = $stdoutTask.Result
         if ($posted -match 'POST_FAILED') {
             Write-Warn "Dashboard post failed. Output kept: $postOut"
+            Write-GuardLog "exit 4 — dashboard post failed (POST_FAILED); verdict kept in $bodyFile, output in $postOut"
             exit 4
         }
         Write-Info 'Dashboard post done.'
