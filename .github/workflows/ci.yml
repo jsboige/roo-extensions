@@ -88,6 +88,10 @@ on:
       - '.claude/commands/**'
       - '.claude/skills/**'
       - '.claude/configs/user-global-claude.md'
+      # #4343: reprise-command-contract.Tests.ps1 (unit suite) guards the
+      # configs-only commands (.claude/configs/commands/, no twin under
+      # .claude/commands/); a main push changing one must re-run it.
+      - '.claude/configs/commands/**'
       # #5089 G5: test_agent_frontmatter.py (scripts/testing/python/) guards the
       # agent definitions -- valid YAML frontmatter, explicit non-premium model,
       # no project agent masking the global sol/terra/luna. A main push changing
