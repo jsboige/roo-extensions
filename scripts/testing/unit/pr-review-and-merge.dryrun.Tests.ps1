@@ -54,6 +54,19 @@
     review 7597341728, measured 10/12: the incident's own shape, InvokeMethodOnNull).
 
     Excluded from CI? No - unit suite, child processes only, temp-dir effects.
+
+    Contract asserted here (#5313): the sk-agent call passes ONE argument carrying valid
+    JSON (`arguments={...}`). Before #5313 the inline form wrote `\"`, which is not a
+    PowerShell escape: the argument was split at the first quote and `#` started a
+    comment, so mcp-call-tool never received a valid `arguments` value - measured with a
+    stub that logs the arguments it receives.
+
+    Method: the script is launched in its own `powershell.exe 5.1` process (it calls
+    `exit` at top level, so it cannot run in-process under Pester), with `gh`,
+    `mcp-list-tools` and `mcp-call-tool` functions stubbed in the driver - PowerShell
+    functions shadow native commands, so the stubs receive unmangled arguments and log
+    every invocation. GitHub and sk-agent are thus fully simulated and no network or
+    credential is touched.
 #>
 
 $script:IsWindowsHost = ($env:OS -eq 'Windows_NT')
@@ -81,6 +94,11 @@ Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindo
 }
 '@ | Set-Content -LiteralPath $script:FixturePath -Encoding UTF8
 
+        # #5313 : meme PR, au-dessus du seuil de 50 LOC -> l'etape 3 (revue sk-agent) s'execute.
+        $script:BigFixturePath = Join-Path $TestDrive 'pr-999-big.json'
+        $bigRaw = (Get-Content -Raw -LiteralPath $script:FixturePath).Replace('"additions": 4', '"additions": 60').Replace('"deletions": 1', '"deletions": 2')
+        [System.IO.File]::WriteAllText($script:BigFixturePath, $bigRaw, (New-Object System.Text.UTF8Encoding($false)))
+
         # Driver: stub `gh` (function beats native command), log every call, splat the
         # requested args into the real guard. The guard's top-level `exit` ends the child.
         $script:DriverPath = Join-Path $TestDrive 'driver.ps1'
@@ -89,6 +107,7 @@ param(
     [Parameter(Mandatory)][string]$Fixture,
     [Parameter(Mandatory)][string]$GhLog,
     [Parameter(Mandatory)][string]$DashLog,
+    [Parameter(Mandatory)][string]$McpLog,
     [Parameter(Mandatory)][string]$GuardPath,
     [Parameter(Mandatory)][string]$PrNumber,
     [Parameter(Mandatory)][string]$Mode,
@@ -161,10 +180,20 @@ function global:gh {
     return
 }
 
+# Le bouchon sert DEUX appels distincts du garde, journalises separement :
+#  - #5299 : le rapport dashboard -> une ligne par appel (arguments joints) dans $DashLog ;
+#  - #5313 : la revue sk-agent -> un bloc `COUNT=n` suivi des n arguments dans $McpLog,
+#    ce qui rend mesurable le defaut d'origine (l'ancienne forme inline produisait
+#    plusieurs arguments tronques au premier guillemet : `\"` n'est pas un echappement
+#    PowerShell). Un seul `arguments=` valide = un seul appel a deux arguments.
+function global:mcp-list-tools { '{"tools":[{"name":"run_conversation"}]}' }
 function global:mcp-call-tool {
-    # #5299 : the dashboard report, ONE log line per call (all its arguments joined).
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$A)
     Add-Content -LiteralPath $DashLog -Value ($A -join ' ') -Encoding UTF8
+    Add-Content -LiteralPath $McpLog -Value ("COUNT=" + $A.Count) -Encoding UTF8
+    foreach ($one in $A) { Add-Content -LiteralPath $McpLog -Value $one -Encoding UTF8 }
+    $global:LASTEXITCODE = 0
+    'stub sk-agent review text'
 }
 
 $script:Merged = $false
@@ -194,9 +223,11 @@ exit $LASTEXITCODE
             $errFile = Join-Path $TestDrive "err-$tag.txt"
             $logFile = Join-Path $TestDrive "gh-$tag.log"
             $dashLog = Join-Path $TestDrive "dash-$tag.log"
+            $mcpLogFile = Join-Path $TestDrive "mcp-$tag.log"
             [System.IO.File]::WriteAllText($inFile, $StdinText, (New-Object System.Text.UTF8Encoding($false)))
             [System.IO.File]::WriteAllText($logFile, '', (New-Object System.Text.UTF8Encoding($false)))
             [System.IO.File]::WriteAllText($dashLog, '', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($mcpLogFile, '', (New-Object System.Text.UTF8Encoding($false)))
 
             $savedComputer = $env:COMPUTERNAME
             $env:COMPUTERNAME = 'MYIA-AI-01'   # opus tier: the gate is not what is under test
@@ -205,6 +236,7 @@ exit $LASTEXITCODE
                     -ArgumentList @(
                         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script:DriverPath + '"'),
                         '-Fixture', ('"' + $Fixture + '"'), '-GhLog', ('"' + $logFile + '"'), '-DashLog', ('"' + $dashLog + '"'),
+                        '-McpLog', ('"' + $mcpLogFile + '"'),
                         '-GuardPath', ('"' + $script:GuardPath + '"'), '-PrNumber', '999', '-Mode', $Mode,
                         '-MergeOutcome', $MergeOutcome
                     ) `
@@ -224,6 +256,19 @@ exit $LASTEXITCODE
             }
 
             $calls = @(Get-Content -LiteralPath $logFile -ErrorAction SilentlyContinue | Where-Object { $_ })
+            # #5313 : le journal sk-agent se lit par blocs `COUNT=n` suivis de n lignes.
+            $mcpLines = @(Get-Content -LiteralPath $mcpLogFile -ErrorAction SilentlyContinue)
+            $mcpCalls = @()
+            $i = 0
+            while ($i -lt $mcpLines.Count) {
+                if ($mcpLines[$i] -match '^COUNT=(\d+)$') {
+                    $n = [int]$Matches[1]
+                    $argList = @()
+                    if ($n -gt 0) { $argList = @($mcpLines[($i + 1)..($i + $n)]) }
+                    $mcpCalls += ,[pscustomobject]@{ Args = $argList }
+                    $i += 1 + $n
+                } else { $i++ }
+            }
             [pscustomobject]@{
                 ExitCode = $proc.ExitCode
                 Output   = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
@@ -231,6 +276,7 @@ exit $LASTEXITCODE
                 Comments = @($calls | Where-Object { $_ -match '^pr\|comment\|' })
                 Merges   = @($calls | Where-Object { $_ -match '^pr\|merge\|' })
                 Reports  = @(Get-Content -LiteralPath $dashLog -ErrorAction SilentlyContinue | Where-Object { $_ })
+                McpCalls = $mcpCalls
             }
         }
     }
@@ -448,5 +494,30 @@ exit $LASTEXITCODE
         $r.ExitCode | Should -Be 0
         $r.Output | Should -Match 'branch wt/fixture: not verified \('
         $r.Output | Should -Not -Match 'not found in'
+    }
+
+    It 'mcp-call-tool receives ONE valid JSON argument, not a split at the first quote (#5313)' {
+        # Before #5313 the line read arguments="{\"prompt\": ...}" : `\"` is not a
+        # PowerShell escape, the string ended at the first quote and `#` opened a comment.
+        # The stub receives the arguments unmangled (function beats native command) and
+        # logs how many it got - the old form produced several truncated ones.
+        $r = Invoke-GuardRun -Mode 'dry' -StdinText '' -Fixture $script:BigFixturePath
+
+        $r.ExitCode | Should -Be 0
+        $r.McpCalls.Count | Should -Be 1
+        $call = $r.McpCalls[0]
+        $call.Args.Count | Should -Be 2
+        $call.Args[0] | Should -Be 'tool=run_conversation'
+        $call.Args[1] | Should -Match '^arguments=\{'
+        $json = $call.Args[1].Substring('arguments='.Length)
+        $obj = $json | ConvertFrom-Json   # throws if the argument is not valid JSON
+        $obj.conversation | Should -Be 'code-review'
+        $obj.prompt | Should -Match 'Review this PR with a focus on INTEGRATION'
+        # JSON escaping round-trips the structure: real newlines after parsing, quotes kept.
+        $obj.prompt | Should -Match '(?m)^VERDICT: APPROVE / REQUEST_CHANGES / COMMENT\.$'
+        $obj.prompt | Should -Match 'CRITICAL PATTERNS TO HUNT'
+        # and the dry-run still wrote nothing
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
     }
 }
