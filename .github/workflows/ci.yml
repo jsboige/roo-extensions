@@ -1091,6 +1091,14 @@ jobs:
       - name: Run cleanup-orphan-kernels suite (#5085)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/maintenance/cleanup-orphan-kernels.Tests.ps1 -CI
+      # #5281: the merge guard calls `exit` at top level, so its dry-run and its
+      # human-gate refusals are driven as powershell.exe 5.1 children with a
+      # stubbed `gh`; unit-pester's ubuntu runner skips the whole Describe.
+      # Same pattern as the #4503/#4754 unit steps above — this is where the
+      # suite actually runs.
+      - name: Run pr-review-and-merge dry-run suite (#5281)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.dryrun.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead

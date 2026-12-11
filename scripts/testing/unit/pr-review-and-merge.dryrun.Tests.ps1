@@ -1,0 +1,316 @@
+<#
+.SYNOPSIS
+    Regression coverage for #5281 - the merge guard must not need a terminal.
+
+.DESCRIPTION
+    On ai-01 (10/12/2026 07:55Z) `pr-review-and-merge.ps1 -PrNumber 5273 -DryRun`
+    ran under Claude Code's non-interactive terminal: tier and CI were read, then
+    step 4 died on `InvokeMethodOnNull` because `Read-Host` returned $null at end of
+    input and the code called `$response.ToUpper()` unguarded. Nothing was written,
+    but a dry-run could not produce a verdict, and the changes-requested branch would
+    have called `gh pr comment` without honouring -DryRun.
+
+    Contract asserted here (#5281):
+      1. -DryRun renders a readable verdict with no prompt, no simulated answer, and
+         NO write of any kind (no comment, no merge) - exit 0. Exit 0 means "the preflight
+         went to its end", NOT a merge green light: state, mergeability and review
+         decision are printed on the `mesure :` line, not arbitrated (a PR in
+         CHANGES_REQUESTED that is not mergeable exits 0 as well).
+      2. Without -DryRun, a closed, empty or absent answer refuses explicitly (exit 3) and
+         still writes nothing - no affirmative answer is ever invented. Empty line is a
+         change announced in the header: before #5281 it left the item unreviewed without
+         a word, and a closed input crashed on InvokeMethodOnNull.
+      3. A negative answer posts the changes-requested comment and never merges.
+      4. A full "y" run asks for exactly one merge and no comment.
+      5. A space-padded answer is neither an approval nor a rejection: the semantics held
+         before #5281 are kept (no Trim) - the item stays unreviewed, the merge
+         confirmation is asked at the end, and a padded confirmation cancels the merge.
+
+    Method: the script is launched in its own `powershell.exe 5.1` process (it calls
+    `exit` at top level, so it cannot run in-process under Pester), with a `gh`
+    function stubbed in the driver - PowerShell functions shadow native commands, so
+    the stub receives unmangled arguments and logs every invocation. GitHub is thus
+    fully simulated and no network or credential is touched.
+
+    Hosts (review 6286703746, measured 10/12 on web2): the Pester host is whichever
+    PowerShell runs this file, the child interpreter is always `powershell.exe 5.1`.
+    Under Windows PowerShell 5.1 as the Pester host, `$proc.ExitCode` comes out EMPTY
+    once the three streams are redirected (WaitForExit still returns true) - 0/11 before
+    the `$proc.Handle` read was added, 11/11 after; pwsh 7 returns the code in both
+    shapes. CI runs the Pester step under pwsh: the 5.1 leg is a local measure.
+
+    A guard that dies comes out as exit 1, not 0: the guard is an advanced script, and
+    without `$ErrorActionPreference = 'Stop'` in the driver its unhandled exception let
+    the driver run on to `exit $LASTEXITCODE` - 0, left by the `gh` stub (independent
+    review 7597341728, measured 10/12: the incident's own shape, InvokeMethodOnNull).
+
+    Excluded from CI? No - unit suite, child processes only, temp-dir effects.
+#>
+
+$script:IsWindowsHost = ($env:OS -eq 'Windows_NT')
+
+Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindowsHost) {
+    BeforeAll {
+        $script:RepoRoot = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+        $script:GuardPath = Join-Path $script:RepoRoot 'scripts\github\pr-review-and-merge.ps1'
+        $script:HostExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        @($script:GuardPath, $script:HostExe) | ForEach-Object { $_ | Should -Exist }
+
+        # Fixture: a trivial, open, green PR of the parent repo (LOC 5, docs title).
+        $script:FixturePath = Join-Path $TestDrive 'pr-999.json'
+        @'
+{
+  "number": 999, "state": "open", "merged": false,
+  "title": "docs(readme): note de test",
+  "body": "fixture", "login": "someone",
+  "additions": 4, "deletions": 1, "mergeable": "MERGEABLE",
+  "head_ref": "wt/fixture", "base_ref": "main", "head_sha": "abc1234",
+  "labels": [],
+  "files": [ { "path": "README.md", "additions": 4, "deletions": 1 } ],
+  "reviews": [ { "state": "APPROVED" } ],
+  "check_runs": [ { "name": "build-and-test", "status": "completed", "conclusion": "success" } ]
+}
+'@ | Set-Content -LiteralPath $script:FixturePath -Encoding UTF8
+
+        # Driver: stub `gh` (function beats native command), log every call, splat the
+        # requested args into the real guard. The guard's top-level `exit` ends the child.
+        $script:DriverPath = Join-Path $TestDrive 'driver.ps1'
+        @'
+param(
+    [Parameter(Mandatory)][string]$Fixture,
+    [Parameter(Mandatory)][string]$GhLog,
+    [Parameter(Mandatory)][string]$GuardPath,
+    [Parameter(Mandatory)][string]$PrNumber,
+    [Parameter(Mandatory)][string]$Mode
+)
+
+function global:gh {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$A)
+    Add-Content -LiteralPath $GhLog -Value ($A -join '|') -Encoding UTF8
+    $global:LASTEXITCODE = 0
+    if ($A.Count -ge 1 -and $A[0] -eq 'api') {
+        $url = ($A | Where-Object { $_ -match '^"?repos/' } | Select-Object -First 1) -replace '"', ''
+        $fx = Get-Content -Raw -LiteralPath $Fixture -Encoding UTF8 | ConvertFrom-Json
+        if ($url -match '/files(\?|$)') {
+            $fx.files | ForEach-Object { [pscustomobject]@{ path = $_.path; additions = $_.additions; deletions = $_.deletions } | ConvertTo-Json -Compress }
+            return
+        }
+        if ($url -match '/reviews(\?|$)') {
+            $fx.reviews | ForEach-Object { [pscustomobject]@{ state = $_.state } | ConvertTo-Json -Compress }
+            return
+        }
+        if ($url -match '/check-runs(\?|$)') {
+            $fx.check_runs | ForEach-Object { [pscustomobject]@{ name = $_.name; status = $_.status; conclusion = $_.conclusion } | ConvertTo-Json -Compress }
+            return
+        }
+        if ($url -match '/pulls/\d+$') {
+            [pscustomobject]@{
+                number = $fx.number; state = $fx.state; merged = $fx.merged; title = $fx.title
+                body = $fx.body; login = $fx.login; additions = $fx.additions; deletions = $fx.deletions
+                mergeable = $fx.mergeable; head_ref = $fx.head_ref; base_ref = $fx.base_ref
+                head_sha = $fx.head_sha; labels = @($fx.labels)
+            } | ConvertTo-Json -Compress
+            return
+        }
+        return
+    }
+    if ($A.Count -ge 2 -and $A[0] -eq 'pr' -and $A[1] -eq 'diff') { 'diff --git a/README.md b/README.md'; return }
+    return
+}
+
+$guardArgs = @{ PrNumber = [int]$PrNumber }
+if ($Mode -eq 'dry') { $guardArgs['DryRun'] = $true }
+# Un garde qui meurt doit sortir en 1, jamais en 0. Le garde est un script AVANCE (bloc
+# param avec attributs) : son exception non rattrapee arrete l'instruction `&` mais pas ce
+# pilote, qui arrivait jusqu'a `exit $LASTEXITCODE` - 0, laisse par le bouchon `gh`. C'est la
+# forme meme de l'incident #5281 (InvokeMethodOnNull sur entree fermee) : mesure 10/12,
+# enfant 5.1 - sans la ligne : sortie 0 ; avec : sortie 1.
+$ErrorActionPreference = 'Stop'
+& $GuardPath @guardArgs
+# `exit` inside a called script only ends THAT script (measured, 5.1) : the guard's
+# exit code arrives here as $LASTEXITCODE and must be propagated to the process.
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $script:DriverPath -Encoding UTF8
+
+        # Runs the driver in a child 5.1 process; stdin comes from a file so that an
+        # empty file is a TRUE end-of-input (what Claude Code's terminal gives).
+        function Invoke-GuardRun {
+            param([string]$Mode, [string]$StdinText, [string]$Fixture = $script:FixturePath, [int]$TimeoutMs = 120000)
+
+            $tag = [guid]::NewGuid().ToString('N')
+            $inFile = Join-Path $TestDrive "stdin-$tag.txt"
+            $outFile = Join-Path $TestDrive "out-$tag.txt"
+            $errFile = Join-Path $TestDrive "err-$tag.txt"
+            $logFile = Join-Path $TestDrive "gh-$tag.log"
+            [System.IO.File]::WriteAllText($inFile, $StdinText, (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($logFile, '', (New-Object System.Text.UTF8Encoding($false)))
+
+            $savedComputer = $env:COMPUTERNAME
+            $env:COMPUTERNAME = 'MYIA-AI-01'   # opus tier: the gate is not what is under test
+            try {
+                $proc = Start-Process -FilePath $script:HostExe -WindowStyle Hidden -PassThru `
+                    -ArgumentList @(
+                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script:DriverPath + '"'),
+                        '-Fixture', ('"' + $Fixture + '"'), '-GhLog', ('"' + $logFile + '"'),
+                        '-GuardPath', ('"' + $script:GuardPath + '"'), '-PrNumber', '999', '-Mode', $Mode
+                    ) `
+                    -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+                # Handle lu tout de suite (review 6286703746) : quand l'hote Pester est Windows
+                # PowerShell 5.1, `$proc.ExitCode` rend VIDE apres WaitForExit des que les trois
+                # flux sont rediriges - chaque test echouait sur « Expected N, but got $null ».
+                # Lire Handle juste apres Start-Process rend le code attendu ; pwsh 7 le rend dans
+                # les deux formes (mesure 10/12, web2, enfant 5.1).
+                $null = $proc.Handle
+                if (-not $proc.WaitForExit($TimeoutMs)) {
+                    try { $proc.Kill() } catch { }
+                    throw "merge guard hung for $TimeoutMs ms in mode '$Mode' - a prompt with no input must never block"
+                }
+            } finally {
+                $env:COMPUTERNAME = $savedComputer
+            }
+
+            $calls = @(Get-Content -LiteralPath $logFile -ErrorAction SilentlyContinue | Where-Object { $_ })
+            [pscustomobject]@{
+                ExitCode = $proc.ExitCode
+                Output   = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
+                Calls    = $calls
+                Comments = @($calls | Where-Object { $_ -match '^pr\|comment\|' })
+                Merges   = @($calls | Where-Object { $_ -match '^pr\|merge\|' })
+            }
+        }
+    }
+
+    It 'dry-run renders a verdict with no prompt and no write' {
+        $r = Invoke-GuardRun -Mode 'dry' -StdinText ''
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'VERDICT \(dry-run\)'
+        $r.Output | Should -Match 'non effectue'
+        $r.Output | Should -Match 'aucune ecriture'
+        $r.Output | Should -Not -Match 'InvokeMethodOnNull'
+        # The checklist is never prompted in a dry-run: no answer was simulated.
+        $r.Output | Should -Not -Match 'press Y to approve'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        # The measured conditions were really read (stub was exercised, not bypassed).
+        @($r.Calls | Where-Object { $_ -match '/check-runs' }).Count | Should -BeGreaterThan 0
+    }
+
+    It 'closed input without -DryRun refuses explicitly and writes nothing' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ''
+
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match '\[REFUSED\]'
+        $r.Output | Should -Match 'entree fermee ou reponse vide'
+        $r.Output | Should -Not -Match 'InvokeMethodOnNull'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'an empty line is not an answer either (exit 3, nothing written)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("`r`n" * 8)
+
+        $r.ExitCode | Should -Be 3
+        # Refused at the FIRST item: the other prompts were never reached.
+        $r.Output | Should -Match "\[REFUSED\] aucune reponse pour 'No code deletion without proof'"
+        $r.Output | Should -Not -Match 'Some checks were skipped'
+        $r.Output | Should -Not -Match 'InvokeMethodOnNull'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'a negative answer posts the changes-requested comment and never merges' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("n`r`n" * 8)
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Review failed'
+        $r.Output | Should -Not -Match 'InvokeMethodOnNull'
+        $r.Comments.Count | Should -Be 1
+        ($r.Comments -join "`n") | Should -Match 'Changes Requested'
+        $r.Merges.Count | Should -Be 0
+    }
+
+    It 'a full approval asks for exactly one merge and no comment' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8)
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'Review Complete'
+        $r.Merges.Count | Should -Be 1
+        ($r.Merges -join "`n") | Should -Match '--squash'
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'skipped items, then a closed input at the merge confirmation, refuse and write nothing' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("s`r`n" * 8)
+
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match 'Some checks were skipped'
+        $r.Output | Should -Match 'aucune reponse a la confirmation de fusion'
+        $r.Output | Should -Match '\[REFUSED\]'
+        $r.Output | Should -Not -Match 'InvokeMethodOnNull'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'an empty line at the merge confirmation is not a confirmation either (exit 3, nothing written)' {
+        # Before #5281 this answer said "Merge cancelled." (exit 1). Announced change: an
+        # empty line is not a consent, it refuses like a closed input.
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText (("s`r`n" * 8) + "`r`n")
+
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match 'Some checks were skipped'
+        $r.Output | Should -Match 'aucune reponse a la confirmation de fusion'
+        $r.Output | Should -Not -Match 'Merge cancelled'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'a space-padded approval is not an approval: the item stays unreviewed' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("  y  `r`n" * 8)
+
+        # Nothing approved: the 8 items are skipped, the confirmation is asked, input ends there.
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match 'Some checks were skipped'
+        $r.Output | Should -Match 'aucune reponse a la confirmation de fusion'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'a space-padded rejection is not a rejection: no comment is posted' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("  n  `r`n" * 8)
+
+        $r.ExitCode | Should -Be 3
+        $r.Output | Should -Match 'Some checks were skipped'
+        $r.Output | Should -Not -Match 'Review failed'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'a space-padded confirmation cancels the merge' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText (("s`r`n" * 8) + "  y  `r`n")
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Merge cancelled\.'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    It 'dry-run exit 0 is not a merge green light: CHANGES_REQUESTED and non-mergeable exit 0 too' {
+        # Same PR, refused by its reviewer and not mergeable. Nothing in the dry-run preflight
+        # evaluates these two fields: they are PRINTED on the `mesure :` line, and exit 0 only
+        # says the preflight went to its end (review 6286703746).
+        $red = Join-Path $TestDrive 'pr-999-red.json'
+        $raw = Get-Content -Raw -LiteralPath $script:FixturePath
+        $raw = $raw.Replace('"MERGEABLE"', '"CONFLICTING"').Replace('"APPROVED"', '"CHANGES_REQUESTED"')
+        [System.IO.File]::WriteAllText($red, $raw, (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'dry' -StdinText '' -Fixture $red
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'VERDICT \(dry-run\)'
+        $r.Output | Should -Match 'mergeable=CONFLICTING'
+        $r.Output | Should -Match 'review=CHANGES_REQUESTED'
+        $r.Output | Should -Match 'aucune ecriture'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+}

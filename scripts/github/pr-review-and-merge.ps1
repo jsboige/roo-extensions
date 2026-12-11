@@ -4,6 +4,15 @@
 #
 # Tier-gate (#2565): GLM-class machines can only merge trivial PRs.
 # Trivial criteria sourced from docs/harness/reference/pr-trivial-merge-policy.md.
+#
+# Exit codes (#5281) : 0 = le preflight est alle au bout. En dry-run : aucune ecriture,
+# et ce n'est PAS un feu vert de fusion — state, mergeable et reviewDecision sont
+# AFFICHES sur la ligne « mesure : », seules les conditions evaluees (etat OPEN, tier,
+# CI) ont ete arbitrees : un dry-run sort 0 sur une PR en CHANGES_REQUESTED. Hors
+# dry-run : checklist approuvee puis `gh pr merge` lance, dont le code de retour n'est
+# pas examine. 1 = refus/echec d'une condition evaluee, ou refus humain (N, confirmation
+# non donnee) ; 3 = geste humain non confirme (entree fermee ou reponse vide) — rien
+# n'a ete ecrit.
 
 param(
     [Parameter(Mandatory=$true)]
@@ -375,9 +384,38 @@ $checklist = @(
     @{ Check = "No plan-based destruction"; Status = $null }
 )
 
+if ($DryRun) {
+    # #5281 : un dry-run n'a pas de terminal interactif — et ne doit jamais en attendre.
+    # La checklist et la confirmation de fusion sont des gestes d'HUMAIN : un dry-run
+    # les rend « non effectuees », jamais « approuvees ». Le verdict separe ce qui a ete
+    # MESURE (etat, tier, CI, LOC, reviewDecision) de ce qui n'a pas ete fait.
+    Write-Host "  [DRY RUN] Aucune invite : les $($checklist.Count) items de la checklist ne sont PAS mesures" -ForegroundColor Yellow
+    $checklist | ForEach-Object { Write-Host "    - $($_.Check) : non mesure" -ForegroundColor Gray }
+    Write-Host "`n=== VERDICT (dry-run) ===" -ForegroundColor Yellow
+    Write-Host "  mesure : state=$($pr.state) mergeable=$($pr.mergeable) tier=$tier trivial=$isTrivial LOC=+$($pr.additions)-$($pr.deletions) CI=$($ciProfile.Label) runs=$($ciChecks.Count) review=$($pr.ReviewDecision)" -ForegroundColor Gray
+    Write-Host "  non effectue : checklist de revue manuelle ($($checklist.Count) items), confirmation de fusion, commentaires, fusion" -ForegroundColor Gray
+    Write-Host "  aucune ecriture (ni PR, ni depot)" -ForegroundColor Yellow
+    Write-Host "`n=== Review Complete (dry-run) ===" -ForegroundColor Green
+    exit 0
+}
+
 Write-Host "  Review each item and press Y to approve, N to reject, S to skip:" -ForegroundColor Gray
 foreach ($item in $checklist) {
     $response = Read-Host "  [$($item.Check)]"
+    if ([string]::IsNullOrWhiteSpace($response)) {
+        # #5281 : Read-Host rend $null (ou vide) quand l'entree est fermee (terminal non
+        # interactif, stdin NUL) ; `$null.ToUpper()` levait InvokeMethodOnNull. Une reponse
+        # ABSENTE n'est pas un accord — refus explicite, aucune ecriture, jamais simulee.
+        # Changement annonce : avant #5281, une ligne vide (Entree) laissait l'item non
+        # revu sans rien dire ; elle refuse desormais comme une entree fermee.
+        Write-Host ""
+        Write-Host "✗ [REFUSED] aucune reponse pour '$($item.Check)' — entree fermee ou reponse vide." -ForegroundColor Red
+        Write-Host "  Une confirmation humaine est requise ; rien n'a ete ecrit (ni commentaire, ni fusion)." -ForegroundColor Red
+        exit 3
+    }
+    # Comparaison sans Trim, comme avant #5281 : une reponse entouree de blancs («  y  »,
+    # «  n  ») ne vaut ni approbation ni rejet — l'item reste non revu et la confirmation
+    # de fusion est demandee en fin de parcours.
     switch ($response.ToUpper()) {
         "Y" { $item.Status = $true }
         "N" { $item.Status = $false }
@@ -392,7 +430,10 @@ if ($failedChecks) {
     Write-Host "`n✗ Review failed:" -ForegroundColor Red
     $failedChecks | ForEach-Object { Write-Host "  - $($_.Check)" -ForegroundColor Red }
     Write-Host "`nRequest changes from PR author." -ForegroundColor Yellow
-    gh pr comment $PrNumber --repo $Repo --body @"
+    # #5281 (complement ai-01) : la publication du refus suit la meme garde que les
+    # autres ecritures — un dry-run ne publie rien, meme si un jour la checklist y tournait.
+    if (-not $DryRun) {
+        gh pr comment $PrNumber --repo $Repo --body @"
 ## ❌ Review Changes Requested
 
 The following items must be addressed:
@@ -401,6 +442,9 @@ $($failedChecks | ForEach-Object { "- $($_.Check)`n" } )
 
 Please fix and re-push. The coordinator will review again.
 "@
+    } else {
+        Write-Host "[DRY RUN] Would post changes-requested comment" -ForegroundColor Yellow
+    }
     exit 1
 }
 
@@ -409,6 +453,14 @@ if ($skippedChecks) {
     $skippedChecks | ForEach-Object { Write-Host "  - $($_.Check)" -ForegroundColor Yellow }
 
     $confirm = Read-Host "Merge anyway with skipped checks? (y/N)"
+    if ([string]::IsNullOrWhiteSpace($confirm)) {
+        # #5281 : entree fermee ou ligne vide = pas de confirmation = pas de fusion, dit
+        # explicitement. Avant #5281, une ligne vide disait « Merge cancelled. » (exit 1).
+        Write-Host "✗ [REFUSED] aucune reponse a la confirmation de fusion — entree fermee ou reponse vide." -ForegroundColor Red
+        Write-Host "  Rien n'a ete ecrit (ni commentaire, ni fusion)." -ForegroundColor Red
+        exit 3
+    }
+    # Comparaison sans Trim, comme avant #5281 : «  y  » annule la fusion.
     if ($confirm.ToUpper() -ne "Y") {
         Write-Host "Merge cancelled." -ForegroundColor Yellow
         exit 1
