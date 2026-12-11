@@ -9,10 +9,12 @@
 # et ce n'est PAS un feu vert de fusion — state, mergeable et reviewDecision sont
 # AFFICHES sur la ligne « mesure : », seules les conditions evaluees (etat OPEN, tier,
 # CI) ont ete arbitrees : un dry-run sort 0 sur une PR en CHANGES_REQUESTED. Hors
-# dry-run : checklist approuvee puis `gh pr merge` lance, dont le code de retour n'est
-# pas examine. 1 = refus/echec d'une condition evaluee, ou refus humain (N, confirmation
-# non donnee) ; 3 = geste humain non confirme (entree fermee ou reponse vide) — rien
-# n'a ete ecrit.
+# dry-run : checklist approuvee puis `gh pr merge` lance — son code de retour est
+# examine et l'etat de la PR relu (#5299) : « merged » n'est annonce (console,
+# dashboard) que si gh a rendu 0 ET que la relecture dit MERGED — et alors seulement
+# il sort 0. 1 = refus/echec d'une condition evaluee, refus humain (N, confirmation
+# non donnee), ou fusion non confirmee ; 3 = geste humain non confirme (entree fermee
+# ou reponse vide) — rien n'a ete ecrit.
 
 param(
     [Parameter(Mandatory=$true)]
@@ -472,8 +474,52 @@ Write-Host "`n[Step 5] Merging PR..." -ForegroundColor Cyan
 
 if (!$DryRun) {
     # Squash merge
-    gh pr merge $PrNumber --repo $Repo --squash --delete-branch --subject "Merge PR #$PrNumber" --body "Automated merge by coordinator after review approval."
-    Write-Host "✓ PR merged and branch deleted" -ForegroundColor Green
+    # #5299 : le code de retour et la sortie de gh sont LUS. Un echec de `gh pr merge`
+    # disait « PR merged », exit 0, et un [DONE] au dashboard (mesure 11/12, 5.1 et 7.7).
+    # EAP=Continue le temps de cet appel : sous EAP=Stop, la 1re ligne de stderr d'un
+    # natif redirige leve une erreur terminante avant la lecture de $LASTEXITCODE (#3731).
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $mergeOutput = @(gh pr merge $PrNumber --repo $Repo --squash --delete-branch --subject "Merge PR #$PrNumber" --body "Automated merge by coordinator after review approval." 2>&1 | ForEach-Object { "$_" })
+    $mergeExit = $LASTEXITCODE
+    $ErrorActionPreference = $savedEap
+
+    # #5299 : la fusion se LIT, elle ne se deduit pas du code de retour — exit 0 alors que
+    # la PR reste ouverte n'est pas une fusion. Un seul appel REST : le detail complet
+    # paierait fichiers+revues+check-runs pour deux scalaires.
+    $after = Invoke-GhApiJson -Url "repos/$Repo/pulls/$PrNumber" -Jq '{state: .state, merged: .merged}'
+    $afterJson = if ($after.Ok) { @($after.Lines) -join "`n" } else { '' }
+    $afterPr = $null
+    if ($afterJson.Trim()) { $afterPr = $afterJson | ConvertFrom-Json }
+    $isMerged = [bool]$afterPr -and [bool]$afterPr.merged
+    if ($isMerged) { $stateRead = 'MERGED' }
+    elseif ($afterPr) { $stateRead = if ("$($afterPr.state)" -eq 'open') { 'OPEN (not merged)' } else { 'CLOSED (not merged)' } }
+    else { $stateRead = "unreadable ($(if ($after.Ok) { 'empty answer' } else { $after.Error }))" }
+
+    # #5299 : les deux sont exigees pour annoncer (points 1 et 2 de l'issue) : gh a rendu
+    # 0 ET la relecture dit MERGED. Un code non nul reste une erreur, meme si l'etat relu
+    # dit MERGED : l'un et l'autre sont affiches.
+    $mergeConfirmed = ($mergeExit -eq 0 -and $isMerged)
+    if (-not $mergeConfirmed) {
+        Write-Host "`n✗ Merge NOT confirmed" -ForegroundColor Red
+        Write-Host "  gh pr merge exit code : $mergeExit" -ForegroundColor Red
+        Write-Host "  PR state re-read       : $stateRead" -ForegroundColor Red
+        $mergeOutput | ForEach-Object { Write-Host "  | $_" -ForegroundColor Red }
+        # #5299 : rien au dashboard, comme les autres refus du garde : un rapport « merged »
+        # etait poste sur la seule force d'un appel qui avait echoue.
+        exit 1
+    }
+
+    Write-Host "✓ PR #$PrNumber merged (gh exit 0, state re-read: MERGED)" -ForegroundColor Green
+    $mergeOutput | ForEach-Object { Write-Host "  | $_" -ForegroundColor Gray }
+    # #5299 : « branch deleted » seulement LUE. Absence = ensemble vide mesure
+    # (matching-refs rend [] ; un echec de lecture est dit comme tel).
+    $branchRefs = Invoke-GhApiJson -Url "repos/$Repo/git/matching-refs/heads/$($pr.HeadRefName)" -Jq '.[].ref'
+    if (-not $branchRefs.Ok) { $branchRead = "not verified ($($branchRefs.Error))" }
+    elseif (@($branchRefs.Lines) -contains "refs/heads/$($pr.HeadRefName)") { $branchRead = 'still present' }
+    else { $branchRead = "not found in $Repo after merge" }
+    $branchColor = if ($branchRead -eq 'still present') { 'Yellow' } elseif ($branchRefs.Ok) { 'Green' } else { 'Yellow' }
+    Write-Host "  branch $($pr.HeadRefName): $branchRead" -ForegroundColor $branchColor
 
     # Report to dashboard
     $dashboardMessage = @"
@@ -484,13 +530,18 @@ if (!$DryRun) {
 **Changes:** +$($pr.additions) -$($pr.deletions)
 **CI:** Passed
 **Review:** Coordinator + sk-agent (if >50 LOC)
+**Verified:** gh pr merge exit 0, state re-read MERGED, branch $($pr.HeadRefName) $($branchRead)
 
 **Machine:** $env:COMPUTERNAME ($tier-tier)
 **Date:** $(Get-Date -Format "yyyy-MM-dd HH:mm:ss")
 "@
-
+    # #5299 : le contenu est du texte libre (titre, sortie de gh) : echappe pour JSON.
+    # L'argument est une chaine CONSTRUITE : l'ancienne forme inline `\"` etait eclatee au
+    # parse (arguments={\action\:\append\,... : jamais un JSON valide).
+    $reportJson = $dashboardMessage -replace '\\', '\\' -replace '"', '\"' -replace "`r", '' -replace "`n", '\n'
+    $reportArgs = '{"action":"append","type":"workspace","tags":["DONE","pr-merge"],"content":"' + $reportJson + '"}'
     try {
-        mcp-call-tool tool="roosync_dashboard" arguments="{\"action\":\"append\",\"type\":\"workspace\",\"tags\":[\"DONE\",\"pr-merge\"],\"content\":\"$($dashboardMessage -replace '`n', '\\n')\"}"
+        mcp-call-tool tool=roosync_dashboard arguments=$reportArgs
     } catch {
         Write-Host "⚠ Could not report to dashboard (MCP unavailable)" -ForegroundColor Yellow
     }
@@ -499,3 +550,8 @@ if (!$DryRun) {
 }
 
 Write-Host "`n=== Review Complete ===" -ForegroundColor Green
+# #5299 : 0 explicite, comme le dry-run. Appele dans un meme processus (`& $guard`), le
+# chemin reussi laissait $LASTEXITCODE au code de la derniere commande native : mesure
+# 11/12, enfant 5.1 - 1 apres une fusion confirmee dont la lecture de branche echoue.
+# Sous -File, la fin normale rendait deja 0 (5.1 et 7.7).
+exit 0
