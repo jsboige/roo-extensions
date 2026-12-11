@@ -112,6 +112,47 @@ Deux défauts réparés dans `check_issue_claim.py` :
    Un marqueur backtiqué **seul** dans un commentaire garde sa sémantique d'événement complète
    (#3826 : les releases réelles backtiquées doivent toujours fermer).
 
+## Claims de volet — clé `<issue>#<volet>` (#5109, sign-off mainteneur 10/12)
+
+**Défaut mesuré** (#5109, post `po2023-ask-2766-claim-lock-c827`, 03/12) : le garde verrouillait
+l'issue **entière**. Sur une EPIC à volets parallèles (#2766, 15 outils RSM), un claim de 1 h de
+po-2027 sur le pt 2 rendait `--claim` **exit 1** pour tous les autres volets, y compris le pt 7 de
+po-2023 disjoint. La lane a correctement **refusé de contourner** le garde : le volet est resté non
+livré. Seule la **granularité** était en cause, pas le principe du claim ni le tie-break issue >
+dashboard.
+
+**Forme retenue (option a)** : le token volet vit **sur la ligne du marqueur**, comme la lane —
+`[CLAIMED] <lane> volet:<slug> -- <intention>` / `[RELEASED] <lane> volet:<slug>` ; la clé du claim
+s'affiche `<issue>#<volet>` (ex. `#2766#pt2`). Le ledger reste **comment-based** : le volet voyage
+avec le marqueur, il n'est jamais deviné depuis le corps.
+
+**Règles de conflit** :
+
+- un claim de volet ne conflit **qu'avec le même volet** (slug comparé sans casse) ; des volets
+  disjoints ne se bloquent ni ne se signalent ;
+- un claim **issue entière** (pas de token volet — donc tout claim antérieur à #5109) garde toute sa
+  force : il bloque **tous** les volets, et il **supplante** les claims de volet de sa propre lane ;
+- une **fermeture sans volet** (`[RELEASED]`, `[DONE]`, `[RESULT]`) libère **tous** les volets de la
+  lane ; une fermeture de volet ne libère que ce volet et ne ferme **jamais** un claim issue entière
+  (fail-closed) ;
+- marqueur **sans propriétaire** : sentinelle issue entière, fail-closed, comme avant ;
+- **sans `--volet`**, le garde garde la vue conservatrice issue entière : un claim de volet étranger
+  se lit comme un claim de lane et bloque — jamais fail-open. Cette vue est **projetée depuis l'état
+  scopé** (`reduce_claims` dérive de `reduce_scoped_claims`) : une lane est active tant qu'**un** de
+  ses volets est actif, `since` = le **plus récent** volet vivant — la fraîcheur de la vue entière est
+  celle de son volet **le plus frais**, jamais de son plus ancien (2ᵉ passe ai-01 10/12 : l'horodatage
+  le plus ancien faisait vieillir la lane au-delà du seuil alors qu'un volet venait d'être réclamé, et
+  la vue issue entière — garde par défaut et picker — rendait le grain **disponible**) ; elle n'est
+  `released` que si **tous** ses volets le sont. Une fermeture de volet ne libère donc jamais la vue
+  entière tant qu'un autre volet de la même lane vit (revue ai-01 10/12 : la projection en 3-tuple de
+  `scan_comment_events` perdait le volet et rendait le grain **libre** pendant que pt2 était
+  travaillé). Le picker
+  (`reduce_claims`, et `scan_comment_events` pour son fold servi/rouvre) lit cette même vue : un
+  grain pris sur un volet reste « pris » pour lui, par construction.
+
+CLI : `--volet SLUG` s'applique au check, à `--claim` et à `--release` ; un slug hors `[A-Za-z0-9._-]+`
+est refusé **avant tout appel gh** (exit 2).
+
 ---
 
 > Passages retirés de `.claude/rules/agent-claim-discipline.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
