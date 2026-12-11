@@ -65,6 +65,20 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
     pipeline** (`Get-ChildItem * | Get-Content *> journal` : ce qu'il lit n'est pas dans son segment ;
     le pipeline compte aussi quand la fin de ligne le continue — `Get-ChildItem * |` puis le verbe à
     la ligne : le dossier entier est lu, journal de 7,9 Mo en moins d'une minute sur les deux shells).
+  - **Invariant** (revue indépendante et passe du coordinateur, 11/12) : un `*` n'est retiré que si,
+    pour le lexer de PowerShell (mesuré sur l'analyseur 5.1 et 7.7.0), il ouvre une redirection sur
+    une chaîne qui s'analyse sans erreur. Le scan suit le lexer, pas la grammaire : blanc du lexer,
+    `#` en début de jeton seulement, `${nom}` lu jusqu'au premier `}`, suite de `$` devant `(`. Tout
+    ce qu'il ne sait pas lire coupe le retrait pour la suite — un `#` dont le rôle dépend du mode de
+    l'analyseur (après `=`, `>`, `)`, `}`…), un guillemet typographique (U+2018 à U+201F, qui ferme
+    une chaîne ouverte par une quote ASCII), `--%`, une here-string, un `<#`. **Refusés** alors que le
+    premier état de cette modification les laissait passer : `cmd /c “echo hi & type *>&2”`,
+    `cmd /c "a$$(: & type *>&2"`, `$x =# "` puis `cmd /c "echo hi & type *>&2"`, un blanc échappé
+    entre le verbe et `*>&2`.
+  - **Verbe nourri par un pipeline** : le regard arrière ne s'arrête qu'au premier caractère lisible
+    qui ne soit pas un blanc — une ligne de commentaire, une ligne vide ou une fin de ligne échappée
+    par un backtick, entre le `|` et le verbe, ne ferme pas le pipeline (LF comme CRLF). Dans le
+    doute le verbe est lu comme nourri, et la garde refuse.
   - **Passe** (mesure 11/12 : rien n'est lu, PowerShell consomme le `*>` devant une commande native) :
     `cmd /c type *>&2`, `cmd /c "type" *>&2`, `cmd /c type foo.txt *> journal` ; de même
     `Get-Content foo.txt *> journal` à la suite d'une instruction fermée à la ligne précédente
@@ -155,8 +169,13 @@ déploie rien.
   `function`, `$(Get-Content <cible>)`. Passent aussi, sans redirection : `cmd --% /c type <cible>`,
   la liste à virgules `Get-Content <cible>,x.txt`, le verbe alimenté par un pipeline
   `Get-ChildItem * | Get-Content`. Formes bash de la même famille (`{ cat <cible>; }`,
-  `if true; then cat <cible>; fi`, `for …; do cat <cible>; done`) : verdict du hook mesuré (passe),
-  lecture en shell réel non mesurée. À traiter dans un volet distinct.
+  `if true; then cat <cible>; fi`, `for …; do cat <cible>; done`) : lecture mesurée en shell réel
+  (Git Bash, 11/12). Inventaire complémentaire (retour chariot seul, `return`/`throw`, `cmd` avec
+  `/k` `/r` `call` `if exist`, `more.com`) : #5315. À traiter dans un volet distinct.
+- **Retrait coupé dans le doute** : après une construction que le scan ne sait pas lire (un `#` après
+  `=`, `>`, `)` ou `}`, un guillemet typographique, `--%`), un `*>` de premier niveau plus loin garde
+  la lecture d'avant cette modification (refusé). Effet assumé : le refus est celui que la garde
+  opposait déjà.
 - **Opérande entre guillemets collé à `*>`** : `Get-Content "x"*>journal` reste refusé sous PowerShell,
   alors que l'analyseur y lit l'opérande `"x"` puis la redirection. Un `*` précédé d'un guillemet
   fermant n'est jamais retiré : `"*"` est un joker opérande. Faux positif assumé, forme rare.

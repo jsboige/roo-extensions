@@ -432,6 +432,127 @@ pass("PowerShell : pipeline dans une ligne de commentaire, puis redirection *>",
   command: "# trier | afficher\nGet-Content foo.txt *> bar.log",
 });
 
+// --- Revue independante 11/12, passe 2 : le scan suit le LEXEUR de PowerShell --
+// Premier etat de cette PR : le `*>` etait leve des qu'il paraissait hors chaine
+// pour le scan, et le scan lisait les commentaires, les variables entre
+// accolades, les guillemets typographiques et les suites de `$` autrement que
+// l'analyseur. Un `*>` que PowerShell lit DANS une chaine etait donc retire, et
+// la garde laissait passer ce que `main` refuse. Invariant retenu : tout `*`
+// retire est, pour l'analyseur PowerShell (5.1 et 7.7.0), une redirection lue
+// sur une chaine qui s'analyse sans erreur ; dans le doute, rien n'est retire.
+// Les formes ci-dessous passaient sur la tete 874fe42d : elles sont refusees de
+// nouveau, comme sur `main`.
+
+// `#` n'ouvre un commentaire a coup sur qu'en debut de jeton : apres un blanc,
+// `;`, `|`, `&`, `(`, `{` ou `,`. Ailleurs son role depend du mode de
+// l'analyseur : apres `=`, `>`, `*`, `]`, une quote, `)`, `}`, un blanc echape.
+deny("PowerShell : # colle a un signe egal, puis cmd /c type *>&2", "PowerShell", {
+  command: '$x =# "\ncmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : # colle a une redirection, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c echo hi ># "\ncmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : # colle a un joker, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c echo hi *# "\ncmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : # colle a une variable entre accolades, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c ${x}# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # colle a un crochet fermant, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c a]# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # colle a une quote fermante dans un mot, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c a"s"# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres une parenthese fermante, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c (1)# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres une accolade fermante, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c {1}# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres une chaine fermee, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c "s"# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres un blanc echappe, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c a` # "\necho hi & type *>&2" "x"',
+});
+// Une variable entre accolades se lit jusqu'au PREMIER `}` : la quote qui suit
+// en fait partie, et la chaine de cmd n'est pas fermee la ou le scan le croyait.
+deny("PowerShell : accolade de variable avant une quote, cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c "${a"b} & type *>&2"',
+});
+// Guillemets typographiques : ils ferment une chaine ouverte par une quote ASCII.
+deny("PowerShell : guillemets typographiques doubles autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c “echo hi & type *>&2”",
+});
+deny("PowerShell : guillemets typographiques bas autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c „echo hi & type *>&2“",
+});
+deny("PowerShell : guillemets typographiques simples autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c ‘echo hi & type *>&2’",
+});
+deny("PowerShell : guillemets typographiques simples bas autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c ‚echo hi & type *>&2‛",
+});
+deny("PowerShell : guillemet typographique dans une sous-expression de chaine", "PowerShell", {
+  command: 'cmd /c "$(cmd /c “echo hi & type *>&2”)"',
+});
+// Une suite PAIRE de `$` devant `(` est litterale dans une chaine double : la
+// parenthese n'ouvre pas de sous-expression.
+deny("PowerShell : suite paire de $ devant une parenthese, cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c "a$$(: & type *>&2" y',
+});
+// Un blanc echappe par un backtick ne separe pas deux jetons.
+deny("PowerShell : blanc echappe entre le verbe et *>&2", "PowerShell", { command: "cmd /c type` *>&2" });
+deny("PowerShell : tabulation echappee entre le verbe et *>&2", "PowerShell", { command: "cmd /c type`\t*>&2" });
+
+// Le verbe est nourri par un pipeline meme quand une ligne de commentaire, une
+// ligne vide ou une continuation par backtick separe le `|` du verbe (passe du
+// coordinateur sur 874fe42d : dossiers sentinelles lus en vrai shell sur 5.1
+// et 7.7.0, avec LF comme avec CRLF). Dans le doute le verbe est lu comme
+// nourri, et la garde refuse.
+const PIPE_FED = [
+  ["une ligne de commentaire (LF), redirection *>", "Get-ChildItem * |\n  # read every file\n  Get-Content *> out.log"],
+  ["une ligne de commentaire (CRLF), redirection *>", "Get-ChildItem * |\r\n  # read every file\r\n  Get-Content *> out.log"],
+  ["une ligne de commentaire (LF), redirection *>&1", "Get-ChildItem * |\n  # read every file\n  Get-Content *>&1"],
+  ["une ligne de commentaire apres Get-ChildItem -Force", "Get-ChildItem -Force |\n  # read every file\n  Get-Content *> out.log"],
+  ["des lignes de commentaire et une ligne vide", "Get-ChildItem * |\n# liste\n\n  Get-Content *> x.log"],
+  ["deux lignes de commentaire seules", "Get-ChildItem * |\n# a\n# b\nGet-Content *> x.log"],
+  ["une ligne vide", "Get-ChildItem * |\n\n  Get-Content *> out.log"],
+  ["une continuation par backtick (LF)", "Get-ChildItem * | `\n  Get-Content *> x.log"],
+  ["une continuation par backtick (CRLF)", "Get-ChildItem * | `\r\n  Get-Content *> x.log"],
+  ["deux continuations par backtick, redirection *>&1", "Get-ChildItem * | `\n`\n  Get-Content *>&1"],
+  ["deux continuations par backtick (CRLF), redirection *>&1", "Get-ChildItem * | `\r\n`\r\n  Get-Content *>&1"],
+  ["une continuation par backtick dans un bloc de script", "Get-ChildItem * | ForEach-Object { `\n  Get-Content *> x.log }"],
+];
+for (const [label, command] of PIPE_FED) {
+  deny("PowerShell : pipeline puis " + label, "PowerShell", { command });
+}
+
+// Contre-epreuves : la lecture utile de la regle est conservee. Une chaine, un
+// commentaire ou une ligne fermee AVANT le verbe n'empeche pas le retrait.
+pass("PowerShell : continuation par backtick avant la redirection *>", "PowerShell", {
+  command: "Get-Content foo.txt `\n  *> bar.log",
+});
+pass("PowerShell : variable entre accolades dans un segment precedent, puis redirection *>", "PowerShell", {
+  command: '$p = "${env:PATH}"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : suite paire de $ dans une chaine, puis redirection *>", "PowerShell", {
+  command: '$s = "a$$(1)b"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : suite impaire de $ dans une chaine, puis redirection *>", "PowerShell", {
+  command: '$s = "x$$$((1 + 1))y"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : quote echappee dans une chaine, puis redirection *>", "PowerShell", {
+  command: '$s = "a`"b"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : instruction fermee par CRLF a la ligne precedente, puis redirection *>", "PowerShell", {
+  command: "Get-ChildItem * | Measure-Object\r\nGet-Content foo.txt *> bar.log",
+});
+pass("PowerShell : instruction fermee, puis une ligne de commentaire, puis redirection *>", "PowerShell", {
+  command: "Get-ChildItem * | Measure-Object\n# lu\nGet-Content foo.txt *> bar.log",
+});
+
 // --- Journal : un refus = une ligne, sans texte de commande ---
 
 const logText = fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8") : "";

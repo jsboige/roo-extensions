@@ -82,36 +82,55 @@ const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 // argument) ; `*1>`, `.e*>`, `?*>` et `` `*` `` restent des operandes.
 const SPEC_START_RE = /[\s|;&)]$/;
 
-// Un `#` ouvre un commentaire quand il COMMENCE un jeton : apres un blanc, un
-// separateur, une parenthese, une accolade, un crochet fermant, une virgule
-// ou une quote fermante. Colle a un mot (`a#b`, `x/#ancre`), il en fait partie.
-const COMMENT_BEFORE_RE = /[\s;|&({,)"'`}$\]}]/;
+// Blancs du lexer PowerShell (mesure sur l'analyseur 5.1 et 7.7.0, 11/12) :
+// ceux de JavaScript `\s`, sans U+FEFF, plus U+0085.
+const PS_SPACE_CLASS = "\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
+const PS_SPACE_RE = new RegExp("[" + PS_SPACE_CLASS + "]");
+
+// Un `#` ouvre un commentaire A COUP SUR quand il commence un jeton : en tete
+// du texte, ou apres un blanc top-level, `;`, `|`, `&`, `(`, `{` ou `,`.
+// Apres autre chose (une lettre, `$`, `=`, `>`, `)`, `}`, une quote fermante,
+// `${x}`...), l'analyseur PowerShell ouvre un commentaire dans certains
+// contextes et lit le `#` comme faisant partie du jeton dans d'autres : le
+// scan ne tranche pas, la suite du texte est INCONNUE.
+const COMMENT_BEFORE_RE = new RegExp("[" + PS_SPACE_CLASS + ";|&({,]");
 
 // Ou PowerShell est-il le lexer ? Rend, pour chaque caractere de la commande,
-// vrai s'il est lu hors de toute chaine et de tout commentaire. Regles de
-// PowerShell seules :
-//   - l'antislash n'echappe rien ; le backtick echappe le caractere suivant ;
+// vrai s'il est lu hors de toute chaine, de tout commentaire et de tout jeton
+// que le scan sait borner. Le scan suit le LEXEUR de PowerShell (mesure sur
+// l'analyseur 5.1 et 7.7.0, 11/12), pas sa grammaire :
+//   - l'antislash n'echappe rien ; le backtick echappe le caractere suivant,
+//     une fin de ligne incluse ;
 //   - `''` (entre simples) et `""` (entre doubles) echappent une quote ;
-//   - `$( ... )` dans une chaine double rouvre une expression, avec ses propres
-//     chaines et ses parentheses ;
-//   - `#` en debut de jeton : commentaire jusqu'a la fin de ligne.
-// Toute construction que ce scan ne modelise pas -- chaine multiligne `@'` ou
-// `@"`, commentaire de bloc `<#`, arret d'analyse `--%`, backtick suivi d'un
-// guillemet hors chaine, `#` colle a un `$` -- rend la suite INCONNUE : plus
-// rien n'y est retire.
-// Ce scan suit les conventions de citation de PowerShell, il n'est pas
-// l'analyseur. S'il lit hors chaine un `*>` que PowerShell tient pour du texte,
-// le retrait n'ote que ces deux caracteres et ne touche jamais une quote : un
-// nom de cible n'en depend pas (un `*` qui suit un caractere du nom, `.env.*`,
-// `.env*>`, ne commence pas un jeton et n'est pas retire). Dans l'autre sens --
-// un `*>` tenu pour du texte alors qu'il est un operateur -- il n'est pas
-// retire, et le verbe garde la lecture de `main`.
+//   - `$(` dans une chaine double rouvre une expression, avec ses propres
+//     chaines et ses parentheses : devant `(`, une suite IMPAIRE de `$`
+//     rouvre l'expression (`$$$(`), une suite PAIRE est litterale (`$$(`) ;
+//   - `${nom}` est un seul jeton, lu jusqu'au PREMIER `}` ;
+//   - `#` en debut de jeton : commentaire jusqu'au premier `\r` ou `\n`.
+// Toute construction que ce scan ne sait pas lire rend la suite INCONNUE :
+// plus rien n'y est retire.
+//   - un guillemet typographique (U+2018 a U+201F), MEME dans une chaine : il
+//     ferme une chaine ouverte par une quote ASCII, ou ouvre un jeton ;
+//   - un `#` dont le role depend du mode de l'analyseur (voir ci-dessus) ;
+//   - `${` sans `}`, ou suivi d'autre chose qu'un nom ;
+//   - chaine multiligne `@'` ou `@"`, commentaire de bloc `<#`, arret
+//     d'analyse `--%`, backtick suivi d'un guillemet double hors chaine.
+// Pourquoi couper large : un `*>` que ce scan lit hors chaine alors que
+// PowerShell le lit DANS une chaine serait retire a tort, et un `*` ecrit
+// dans une chaine est un joker que le fournisseur de fichiers developpe. Un
+// `*>` tenu a tort pour du texte n'est juste pas retire (lecture de `main`).
 function topLevelMap(text) {
   const n = text.length;
   const top = new Array(n);
   const stack = [];
   let unknown = false;
   let i = 0;
+  // `${` en position i : un seul jeton, ferme au PREMIER `}`. Rend l'index de
+  // ce `}` quand le contenu est un nom de variable, -1 sinon.
+  const bracedEnd = (at) => {
+    const close = text.indexOf("}", at + 2);
+    return close === -1 || !/^[\p{L}\p{Nd}_.:]+$/u.test(text.slice(at + 2, close)) ? -1 : close;
+  };
   while (i < n) {
     if (unknown) {
       top[i] = false;
@@ -121,6 +140,20 @@ function topLevelMap(text) {
     const c = text[i];
     const prev = i ? text[i - 1] : "";
     const frame = stack[stack.length - 1];
+    if (c >= "‘" && c <= "‟") {
+      unknown = true;
+      continue;
+    }
+    if (c === "$" && text[i + 1] === "{" && !(frame && frame.q === "'")) {
+      const close = bracedEnd(i);
+      if (close === -1) {
+        unknown = true;
+        continue;
+      }
+      for (let k = i; k <= close; k++) top[k] = false;
+      i = close + 1;
+      continue;
+    }
     if (frame && frame.q) {
       top[i] = false;
       if (c === "`" && frame.q === '"') {
@@ -129,9 +162,13 @@ function topLevelMap(text) {
         continue;
       }
       if (c === "$" && frame.q === '"' && text[i + 1] === "(") {
-        stack.push({ paren: 1 });
-        i += 2;
-        continue;
+        let k = i;
+        while (k >= 0 && text[k] === "$") k -= 1;
+        if ((i - k) % 2 === 1) {
+          stack.push({ paren: 1 });
+          i += 2;
+          continue;
+        }
       }
       if (c === frame.q) {
         if (text[i + 1] === c) i += 2;
@@ -158,8 +195,11 @@ function topLevelMap(text) {
         unknown = true;
         continue;
       }
-      if (i + 1 < n) top[i + 1] = true;
-      i += 2;
+      // Le caractere echappe est hors du texte lisible ; une fin de ligne CRLF
+      // echappee compte pour UN caractere (ses deux morceaux).
+      const step = text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+      for (let k = i + 1; k < Math.min(i + step, n); k++) top[k] = false;
+      i += step;
       continue;
     }
     if (c === "@" && (text[i + 1] === "'" || text[i + 1] === '"')) {
@@ -170,17 +210,18 @@ function topLevelMap(text) {
       unknown = true;
       continue;
     }
-    if (c === "#" && (prev === "" || COMMENT_BEFORE_RE.test(prev))) {
-      if (prev === "$") {
+    if (c === "#") {
+      if (prev !== "" && (top[i - 1] !== true || !COMMENT_BEFORE_RE.test(prev))) {
         unknown = true;
         continue;
       }
-      const end = text.indexOf("\n", i) === -1 ? n : text.indexOf("\n", i);
+      let end = i;
+      while (end < n && text[end] !== "\n" && text[end] !== "\r") end += 1;
       for (let k = i; k < end; k++) top[k] = false;
       i = end;
       continue;
     }
-    if (c === "-" && text.startsWith("--%", i) && (prev === "" || /[\s("'`]/.test(prev))) {
+    if (c === "-" && text.startsWith("--%", i)) {
       unknown = true;
       continue;
     }
@@ -200,6 +241,11 @@ function topLevelMap(text) {
 // segment garde la lecture de `main`. L'instruction se ferme sur `;`, et sur
 // une fin de ligne qui ne continue rien : `|`, `{`, `(`, `,` ou `=` en fin de
 // ligne la laissent ouverte (`Get-ChildItem * |` puis le verbe a la ligne).
+// Le regard arriere ne s'arrete qu'au premier caractere top-level qui ne soit
+// ni un blanc ni hors-chaine : une ligne de commentaire, une ligne vide ou
+// une fin de ligne echappee par un backtick, entre le `|` et le verbe, ne
+// ferme pas le pipeline (mesure 5.1 et 7.7.0, 11/12). Dans le doute le verbe
+// est lu comme nourri, et la garde refuse.
 // Le verbe matche commence souvent par le `|` lui-meme (`ls | cat`).
 const CONTINUES_LINE_RE = /[|{(,=]/;
 function fedByPipe(text, from, top) {
@@ -208,31 +254,42 @@ function fedByPipe(text, from, top) {
     const c = text[i];
     if (c === "|") return true;
     if (c === ";") return false;
-    if (c === "\n") {
+    if (c === "\n" || c === "\r") {
       let j = i - 1;
-      while (j >= 0 && (!top[j] || text[j] === " " || text[j] === "\t" || text[j] === "\r")) j -= 1;
+      while (j >= 0 && (!top[j] || PS_SPACE_RE.test(text[j]))) j -= 1;
       if (j < 0 || !CONTINUES_LINE_RE.test(text[j])) return false;
+      i = j + 1;
     }
   }
   return false;
 }
 
 // Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`), dans le
-// segment qui commence a `from` du texte. Quatre conditions, toutes
+// segment qui commence a `from` du texte. Cinq conditions, toutes
 // necessaires : le `*` COMMENCE un jeton (precede d'un blanc, d'un separateur
-// ou de `)`) et est colle a `>` — entre guillemets (`"*"`), un joker est
-// developpe par le fournisseur de fichiers quand meme ; PowerShell est le
-// lexer a cet endroit (`top[from + i]`) ; le verbe n'est pas nourri par un
-// pipeline ; le segment ne porte aucune VIRGULE — `Get-Content .env,x.txt *>
-// journal` lit les deux fichiers, et la virgule n'est pas un separateur de
-// jetons. Scan lineaire, sans backtracking : la regle ne peut qu'ENLEVER un
-// jeton joker, jamais en ajouter un.
+// ou de `)`) et est colle a `>` ; PowerShell est le lexer a cet endroit --
+// le `*`, le `>` et le caractere qui precede sont top-level
+// (`top[from + i]`) ; le verbe n'est pas nourri par un pipeline ; le segment
+// ne porte aucune VIRGULE -- `Get-Content .env,x.txt *> journal` lit les deux
+// fichiers, et la virgule n'est pas un separateur de jetons. Entre guillemets
+// (`"*"`), un joker est developpe par le fournisseur de fichiers quand meme.
+// Scan lineaire, sans backtracking : la regle ne peut qu'ENLEVER un jeton
+// joker, jamais en ajouter un.
 function stripRedirectSpecs(segment, from, top, text) {
   let out = "";
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
     const before = i ? segment[i - 1] : text[from - 1] || "";
-    if (c === "*" && segment[i + 1] === ">" && top[from + i] && SPEC_START_RE.test(before)) continue;
+    if (
+      c === "*" &&
+      segment[i + 1] === ">" &&
+      top[from + i] === true &&
+      top[from + i - 1] !== false &&
+      top[from + i + 1] !== false &&
+      SPEC_START_RE.test(before)
+    ) {
+      continue;
+    }
     out += c;
   }
   return out;
