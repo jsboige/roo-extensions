@@ -131,7 +131,7 @@ function topLevelMap(text) {
   let unknown = false;
   let i = 0;
   // Nombre de `$` NON echappes dans la suite en cours, modulo 2 : 0 = la suite
-  // est paire (`$$` = variable automatique, litteral), 1 = le suite est
+  // est paire (`$$` = variable automatique, litteral), 1 = la suite est
   // impaire (le dernier `$` peut rouvrir une sous-expression).
   let dollars = 0;
   // `${` en position i : un seul jeton, ferme au PREMIER `}`. Rend l'index de

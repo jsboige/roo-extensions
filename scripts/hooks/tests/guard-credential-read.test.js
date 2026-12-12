@@ -508,7 +508,9 @@ deny("PowerShell : suite paire de $ devant une parenthese, cmd /c type *>&2", "P
 // ``a`$$$(…)`` non (mesure 5.1 et 7.7.0, 12/12). Sur les cinq formes
 // ci-dessous, le shell REEL lit le dossier courant — le `.env` et le
 // `credentials.json` de la fixture y passent — donc la garde doit refuser :
-// le `*` y est un joker de cmd, pas une redirection.
+// le `*` y est un joker de cmd, pas une redirection. Les QUATRE premieres
+// epinglent le correctif (la tete precedente les laissait passer) ; la
+// cinquieme documente le modele seulement (elle etait deja refusee).
 deny("PowerShell : $ echappe puis $$, la sous-expression reexecutee", "PowerShell", {
   command: 'cmd /c "a`$$(cmd /c "type *>&2")"',
 });
