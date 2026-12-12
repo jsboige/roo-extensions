@@ -124,17 +124,41 @@ const VERB_ENVELOPE =
 // chaque fin de ligne DANS la suite : 50 Ko de fins de ligne sans verbe
 // valaient 26 s et 100 Ko plus de 60 s (mesure du 12/12, `main` et tete
 // 78d83595). Le saut consomme la suite en une fois : 0,13 a 0,21 s jusqu'a
-// 200 Ko. `scanCommand` ignore un match de saut.
+// 200 Ko. Le saut est filtre par l'enveloppe `VERB_RE` ci-dessous.
 // Residu mesure, non corrige : les prefixes d'enveloppe separes par des fins
 // de ligne restent quadratiques (leur `\s+` absorbe la fin de ligne qui
 // ouvrirait le suivant). Voir la doc, section « Temps de réponse » de
 // `credential-read-guard.md`.
-const VERB_RE = new RegExp(
+const VERB_PATTERN = new RegExp(
   String.raw`(?:(?:^|[${VERB_SEP}]|\$\()\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$))` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
 );
+
+// `VERB_RE` n'est pas l'expression mais son enveloppe : `exec` ne rend QUE les
+// correspondances de verbe. Une correspondance de saut est consommee et passee.
+// Ainsi tout lecteur du motif ignore le saut sans avoir a le connaitre : un
+// lecteur qui prendrait un saut pour un verbe lirait comme son operande le
+// segment qui suit la suite d'espacements. Mesure du 12/12 sur l'arbre ou la
+// passe sur le texte joint (#5317) lisait l'expression nue : `$x = ` +
+// continuation + ` .env` et `echo a; ` + continuation + ` .env` etaient refuses,
+// alors que `main`, #5317 seule et cette branche seule les passent.
+// Meme contrat qu'une expression globale : `lastIndex` se lit et s'ecrit, et
+// un echec de `exec` le remet a zero.
+const VERB_RE = {
+  exec(text) {
+    let m;
+    while ((m = VERB_PATTERN.exec(text)) !== null) if (m[1] === undefined) return m;
+    return null;
+  },
+  get lastIndex() {
+    return VERB_PATTERN.lastIndex;
+  },
+  set lastIndex(value) {
+    VERB_PATTERN.lastIndex = value;
+  },
+};
 
 // Decoupe en jetons : espaces, operateurs shell et guillemets. Un chemin quote
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
@@ -395,7 +419,6 @@ function scanCommand(command) {
   let doubtful = false;
   let m;
   while ((m = VERB_RE.exec(text)) !== null) {
-    if (m[1] !== undefined) continue; // branche de saut : pas un verbe
     const from = m.index + m[0].length;
     const seg = text.slice(from, segmentEnd(text, from));
     // Jetons du segment, et ceux de la ligne logique une fois la continuation

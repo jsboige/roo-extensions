@@ -153,6 +153,11 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
   chariot étant devenu une position de commande. Un séparateur suivi de sa suite d'espacements est
   maintenant sauté en une fois : 0,13 à 0,21 s jusqu'à 200 Ko. Avec un verbe à la fin : 37 s à
   200 Ko, 0,15 s.
+- **Le saut est filtré par l'enveloppe `VERB_RE`** : `exec` ne rend que des correspondances de
+  verbe, donc tout lecteur du motif l'ignore sans avoir à le connaître. Mesure du 12/12 sur une
+  fusion à la main de #5317, #5308 et de cette branche, la passe sur le texte joint de #5317
+  lisant l'expression nue : `$x = ` + continuation + ` .env` et `echo a; ` + continuation +
+  ` .env` étaient refusés, alors que `main`, #5317 seule et cette branche seule les passent.
 - **Résidus mesurés, non corrigés ici** :
   - une suite d'enveloppes séparées par des fins de ligne grandit comme le carré de la longueur :
     (fin de ligne + `cmd /c `) × 3 000 / 6 000 / 12 000 (24 / 48 / 96 Ko) → 0,74 / 2,15 / 8,40 s
