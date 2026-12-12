@@ -103,8 +103,13 @@ const COMMENT_BEFORE_RE = new RegExp("[" + PS_SPACE_CLASS + ";|&({,]");
 //     une fin de ligne incluse ;
 //   - `''` (entre simples) et `""` (entre doubles) echappent une quote ;
 //   - `$(` dans une chaine double rouvre une expression, avec ses propres
-//     chaines et ses parentheses : devant `(`, une suite IMPAIRE de `$`
-//     rouvre l'expression (`$$$(`), une suite PAIRE est litterale (`$$(`) ;
+//     chaines et ses parentheses : `$$` est la VARIABLE AUTOMATIQUE (le
+//     dernier jeton de la ligne precedente), donc une paire de `$` est
+//     litterale (`$$(`), et une suite IMPAIRE de `$` non echappes laisse le
+//     dernier `$` rouvrir l'expression (`$$$(`). Un `$` ECHAPPE par un
+//     backtick est litteral et ne participe PAS a la paire : ``a`$$(…)``
+//     reexecute la sous-expression, ``a`$$$(…)`` non (mesure 5.1 et 7.7.0,
+//     12/12) ;
 //   - `${nom}` est un seul jeton, lu jusqu'au PREMIER `}` ;
 //   - `#` en debut de jeton : commentaire jusqu'au premier `\r` ou `\n`.
 // Toute construction que ce scan ne sait pas lire rend la suite INCONNUE :
@@ -125,6 +130,10 @@ function topLevelMap(text) {
   const stack = [];
   let unknown = false;
   let i = 0;
+  // Nombre de `$` NON echappes dans la suite en cours, modulo 2 : 0 = la suite
+  // est paire (`$$` = variable automatique, litteral), 1 = le suite est
+  // impaire (le dernier `$` peut rouvrir une sous-expression).
+  let dollars = 0;
   // `${` en position i : un seul jeton, ferme au PREMIER `}`. Rend l'index de
   // ce `}` quand le contenu est un nom de variable, -1 sinon.
   const bracedEnd = (at) => {
@@ -151,6 +160,7 @@ function topLevelMap(text) {
         continue;
       }
       for (let k = i; k <= close; k++) top[k] = false;
+      dollars = 0;
       i = close + 1;
       continue;
     }
@@ -158,22 +168,36 @@ function topLevelMap(text) {
       top[i] = false;
       if (c === "`" && frame.q === '"') {
         if (i + 1 < n) top[i + 1] = false;
+        // Le caractere echappe est litteral : un `$` echappe casse la suite
+        // de `$` (il ne forme pas une paire avec le suivant).
+        dollars = 0;
         i += 2;
         continue;
       }
-      if (c === "$" && frame.q === '"' && text[i + 1] === "(") {
-        let k = i;
-        while (k >= 0 && text[k] === "$") k -= 1;
-        if ((i - k) % 2 === 1) {
-          stack.push({ paren: 1 });
-          i += 2;
-          continue;
+      if (c === "$" && frame.q === '"') {
+        // Suite de `$` non echappes : `$$` est la variable automatique, donc
+        // une paire est litterale ; seule une suite IMPAIRE laisse le dernier
+        // `$` rouvrir une sous-expression.
+        if (dollars % 2 === 0) {
+          if (text[i + 1] === "(") {
+            stack.push({ paren: 1 });
+            dollars = 0;
+            i += 2;
+            continue;
+          }
+          if (text[i + 1] === "$") {
+            dollars = 1;
+            i += 1;
+            continue;
+          }
         }
+        dollars = 0;
       }
       if (c === frame.q) {
         if (text[i + 1] === c) i += 2;
         else {
           stack.pop();
+          dollars = 0;
           i += 1;
         }
       } else i += 1;
@@ -186,6 +210,7 @@ function topLevelMap(text) {
         i += 2;
       } else {
         stack.push({ q: c });
+        dollars = 0;
         i += 1;
       }
       continue;

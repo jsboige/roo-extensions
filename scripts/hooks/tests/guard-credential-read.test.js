@@ -502,6 +502,37 @@ deny("PowerShell : guillemet typographique dans une sous-expression de chaine", 
 deny("PowerShell : suite paire de $ devant une parenthese, cmd /c type *>&2", "PowerShell", {
   command: 'cmd /c "a$$(: & type *>&2" y',
 });
+// Un `$` ECHAPPE par un backtick est litteral : il ne forme pas la paire `$$`
+// (la variable automatique) avec le `$` suivant. Le compteur de la suite de `$`
+// est donc celui des `$` NON echappes : ``a`$$(…)`` rouvre la sous-expression,
+// ``a`$$$(…)`` non (mesure 5.1 et 7.7.0, 12/12). Sur les cinq formes
+// ci-dessous, le shell REEL lit le dossier courant — le `.env` et le
+// `credentials.json` de la fixture y passent — donc la garde doit refuser :
+// le `*` y est un joker de cmd, pas une redirection.
+deny("PowerShell : $ echappe puis $$, la sous-expression reexecutee", "PowerShell", {
+  command: 'cmd /c "a`$$(cmd /c "type *>&2")"',
+});
+deny("PowerShell : $ echappe puis $$, bash dans la sous-expression", "PowerShell", {
+  command: 'cmd /c "a`$$(bash -c "cat *>&1")"',
+});
+deny("PowerShell : $ echappe puis deux paires de $$", "PowerShell", {
+  command: 'cmd /c "a`$$$$(cmd /c "type *>&2")"',
+});
+deny("PowerShell : $ echappe puis $$, puis redirection *> sur un nom benin", "PowerShell", {
+  command: '"a`$$(cmd /c "type *>&2")"; Get-Content bbb-r3.txt *> x.log',
+});
+deny("PowerShell : deux backticks avant le $, la sous-expression rouvre", "PowerShell", {
+  command: 'cmd /c "a``$(cmd /c "type *>&2")"',
+});
+// Contre-epreuves mesurees : ces deux formes n'EXECUTENT rien (le shell echoue
+// a les analyser) — la sous-expression est inerte, le `*>&2` est une
+// redirection PowerShell et non un joker. La garde peut les laisser passer.
+pass("PowerShell : $ echappe puis paire de $$ — sous-expression inerte", "PowerShell", {
+  command: 'cmd /c "a`$$$(cmd /c "type *>&2")"',
+});
+pass("PowerShell : $ echappe puis $$, sous-expression invalide", "PowerShell", {
+  command: 'cmd /c "echo `$$( & type *>&2"',
+});
 // Un blanc echappe par un backtick ne separe pas deux jetons.
 deny("PowerShell : blanc echappe entre le verbe et *>&2", "PowerShell", { command: "cmd /c type` *>&2" });
 deny("PowerShell : tabulation echappee entre le verbe et *>&2", "PowerShell", { command: "cmd /c type`\t*>&2" });
