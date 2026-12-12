@@ -745,6 +745,32 @@ deny("PowerShell : cmd /c if not exist, operande entre parentheses, virgule, con
   command: "cmd /c if not exist a(b), if 1==1 type .env",
 });
 
+// --- une chaine lancee qui commence par une enveloppe LIT le fichier ----------------
+// Mesure en vrai shell du 12/12 (fichier sentinelle de synthese, Git Bash,
+// PowerShell 5.1 et 7) : `bash -c "command cat X"`, `bash -c "env FOO=1 cat X"`,
+// `sh -c "cat X"`, `c="command cat X"; $c`, `powershell -NoProfile -Command "cmd /c
+// type X"` et `$c = "cmd /c type X"; cmd /c $c` affichent tous le fichier.
+// La chaine derriere un guillemet porte donc une chaine d'enveloppes, BORNEE
+// (regle de temps : un guillemet est un debut de lecture).
+deny("Bash : chaine lancee par bash -c, elle commence par une enveloppe", "Bash", {
+  command: 'bash -c "command cat .env"',
+});
+deny("Bash : chaine lancee par bash -c, elle commence par env", "Bash", {
+  command: 'bash -c "env FOO=1 cat .env"',
+});
+deny("Bash : chaine lancee par sh -c", "Bash", {
+  command: 'sh -c "cat .env"',
+});
+deny("Bash : la commande est dans une variable, puis lancee", "Bash", {
+  command: 'c="command cat .env"; $c',
+});
+deny("PowerShell : -Command puis une chaine qui commence par cmd", "PowerShell", {
+  command: 'powershell -NoProfile -Command "cmd /c type .env"',
+});
+deny("PowerShell : la commande est dans une variable, puis lancee", "PowerShell", {
+  command: '$c = "cmd /c type .env"; cmd /c $c',
+});
+
 // --- contre-epreuves : un `=` nu n'ouvre pas une position de commande ----------------
 // Revue independante de la PR #5329 (12/12) : le `=` etait un separateur du motif,
 // et une valeur EGALE A UN VERBE ouvrait une position de commande. Rien n'est lu

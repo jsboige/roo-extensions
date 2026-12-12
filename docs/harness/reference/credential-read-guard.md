@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (327 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (333 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -85,6 +85,16 @@ espacements éventuels : `cmd /c if not exist a(b)=call type .env` et `cmd /c if
 **début de lecture**, et ce qui suit est lu par cet autre chemin : la forme reste refusée, pour une
 autre raison. Mesuré (oracle `cmdraw`, 12/12) : les huit formes lues par le shell (`Z89`, `Z90`,
 `Z92` à `Z96`, `Z98`) sont toutes refusées par la garde.
+
+**Une chaîne qui commence par une enveloppe** : un guillemet porte une chaîne d'enveloppes
+**bornée** (quatre au plus) avant le verbe. La borne est la règle de temps — un guillemet est un
+début de lecture, et sans borne chaque guillemet relirait la suite de la ligne (les familles
+quadratiques mesurées le 12/12). Mesuré en vrai shell le 12/12 (fichier sentinelle de synthèse,
+Git Bash, PowerShell 5.1 et 7) : ces six formes **lisent** le fichier et sont donc refusées —
+`bash -c "command cat .env"`, `bash -c "env FOO=1 cat .env"`, `sh -c "cat .env"`,
+`c="command cat .env"; $c`, `powershell -NoProfile -Command "cmd /c type .env"` et
+`$c = "cmd /c type .env"; cmd /c $c`. `main` les refuse aussi ; une version intermédiaire de
+cette branche, qui ne lisait derrière un guillemet qu'un verbe, les laissait passer.
 
 La chaîne `cmd` est aussi lue après `call`, qui lance une commande interne : `cmd /c call type .env`
 est refusé. `cmd /c call x.bat` lit l'intérieur du `.bat`, que la garde ne voit pas.
@@ -204,26 +214,31 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
 - **Opérande de `exist` terminé par une parenthèse fermée** (tête `3068db6e`, 12/12) : un élément
   qui finit par un caractère séparateur de shell relançait la lecture de la chaîne depuis chacun
   de ses commencements — 4 000 conditions `if not exist a(b) ` valaient 2,48 s, et 2 000 (36 Ko)
-  0,69 s. La tête fusionnée rend **0,27 s** et **0,16 s** (`main` : 0,20 s et 0,17 s) : l'opérande
+  0,69 s. La tête de cette PR rend **0,18 s** et **0,21 s** (`main` : 0,20 s et 0,17 s) : l'opérande
   n'est accepté avec sa parenthèse que si un `=` ou une virgule suit ; sinon la parenthèse fermée
   ouvre elle-même la lecture de ce qui suit — que le shell lit de toute façon.
-- **Parcours le plus long sur les fichiers de temps** (tête fusionnée, 12/12 ; `main` entre
-  parenthèses) : 243 ms sur `cmd5` (245), 279 ms sur `cmd10` (3 189 : la suite de barres obliques
-  inverses après un séparateur double, corrigée ici), 318 ms sur `env` (243), 268 ms sur `c8b`
-  (195), 270 ms sur `time2` (275), 167 ms sur `pt` (276). Aucune ligne au-delà de 500 ms.
+- **Bornes gardées par la suite** : vingt-et-une entrées (166 octets à 300 Ko) doivent rendre le
+  verdict attendu en moins de 10 s ; huit d'entre elles (60 Ko à 144 Ko : interrupteurs et
+  conditions de la chaîne `cmd`) en moins de 2 s. Les deux entrées de 300 Ko portent sur le préfixe
+  d'affectation : un nom de 300 Ko devant un index fermé, un index non fermé de 300 Ko.
+- **Parcours le plus long sur les fichiers de temps** (tête de cette PR, 12/12 ; `main` entre
+  parenthèses) : 255 ms sur `cmd5` (245), 271 ms sur `cmd10` (3 189 : la suite de barres obliques
+  inverses après un séparateur double, corrigée ici), 250 ms sur `env` (243), 224 ms sur `c8b`
+  (195), 270 ms sur `time2` (275), 289 ms sur `pt` (276). Aucune ligne au-delà de 500 ms.
 - **Corpus** (différentiel du 12/12, **23 552 commandes distinctes**, 33 010 lignes lues, les
   fichiers de cas de ce cycle exclus ; les quatre gardes dans un même processus, `main` + #5317,
-  la tête précédente `a213fbba`, la tête fusionnée et la tête fusionnée **avec** la chaîne
-  bornée) : refus 18 887 / 20 414 / **20 429** / 20 432 ; parcours le plus long 68 / 95 /
-  **244** / 111 ms ; aucun crash, aucun code inattendu, aucun cas au-delà de la seconde.
-  1 545 commandes ont un verdict qui diffère de `main`. **Une commande que `main` refuse passe**
-  sur cette tête : `$c = "cmd /c type .env"; cmd /c $c` — la chaîne lancée commence par une
-  enveloppe, et depuis un guillemet cette tête ne lit qu'un verbe. Le commit suivant la ferme.
-  1 543 commandes que `main` passe sont refusées (un verbe dans un corps de bloc, une branche,
-  une chaîne). Le corpus de la revue, plus large (37 504 commandes distinctes, 61 790 lignes
-  lues), n'a **pas** pu être rejoué à l'identique le 12/12 : la reconstruction sur les sources
-  présentes rend 23 552, et l'écart n'a pas été expliqué (sources absentes ou modifiées depuis).
-  Les deux différentiels ne sont donc comparables que cas par cas, pas en nombre.
+  la tête précédente `a213fbba`, la tête fusionnée **sans** la chaîne bornée puis **avec**) :
+  refus 18 887 / 20 414 / 20 429 / **20 432** ; 1 547 commandes ont un verdict qui diffère ; parcours
+  le plus long 68 / 95 / 244 / **111 ms** ; aucun crash, aucun code inattendu, aucun cas au-delà de
+  la seconde. **Aucune commande que `main` refuse ne passe** (il y en avait une sur la tête
+  fusionnée sans la chaîne bornée : `$c = "cmd /c type .env"; cmd /c $c`). 1 545 commandes que
+  `main` passe sont refusées (95 sous bash, 1 450 sous PowerShell : un verbe dans un corps de bloc,
+  une branche, une chaîne). La chaîne bornée ajoute trois refus sur la tête fusionnée : deux
+  lectures (`$c = "cmd /c type .env"; cmd /c $c`, `cmd //c "call type .env"`) et un sur-refus
+  (`cmd /c "x"--% type *>&2`). Le corpus de la revue, plus large (37 504 commandes distinctes,
+  61 790 lignes lues), n'a **pas** pu être rejoué à l'identique le 12/12 : la reconstruction sur
+  les sources présentes rend 23 552, et l'écart n'a pas été expliqué (sources absentes ou
+  modifiées depuis). Les deux différentiels ne sont donc comparables que cas par cas, pas en nombre.
 
 ## Câblage
 
@@ -260,6 +275,11 @@ déploie rien.
   fausse, branche non prise) : un refus en trop ne coupe jamais la lecture d'un fichier de clés.
   Une neuvième forme est refusée alors que `cmd` la rejette par une erreur de syntaxe (`cmd /c if
   not exist a(b) call if 1==1 type .env` : « `if` n'est pas reconnu ») — sur-refus de la même classe.
+- **Sur-refus de la famille « chaîne »** : `echo "command cat .env"`,
+  `Write-Host "cmd /c type .env"` et `$c = "cmd /c type .env"` (variable **jamais** lancée) sont
+  refusés alors que le shell n'affiche que la chaîne (mesuré le 12/12). Même classe que `main`,
+  qui les refuse aussi : la borne de lecture porte les enveloppes derrière un guillemet, donc une
+  chaîne qui **contient** une commande est refusée même si elle n'est pas exécutée.
 - **Continuation de ligne** (#5287) : hors guillemets, une fin de ligne précédée d'un antislash (bash)
   ou d'un backtick (PowerShell) ne ferme pas le segment du verbe — `cat ` + antislash + fin de ligne +
   `.env` (l'espace est **avant** l'antislash), et `Get-Content` + backtick + fin de ligne + `.env`,
@@ -331,9 +351,11 @@ déploie rien.
   fichiers sentinelles de synthèse : le fichier était lu. **Bilan de la revue indépendante du
   12/12** (588 formes ; lectures mesurées par la revue dans le vrai shell, verdicts rejoués par
   cette lane sur la tête corrigée — liste complète : #5331) :
-  - **122 formes lisent le fichier et passent** (110 affichent la valeur, 12 la lisent sans
-    l'afficher en clair — décompte de la revue), dont **une que `main` refuse** et que le commit
-    suivant ferme : `$c = "cmd /c type .env"; cmd /c $c`. Pour 33 d'entre elles, le verbe et la cible ne se suivent pas dans la
+  - **120 formes lisent le fichier et passent** sur la tête de cette PR — **122** sur la tête que
+    la revue a jouée (110 affichent la valeur, 12 la lisent sans l'afficher en clair). Les deux
+    formes en moins, `cmd.exe /c "call type .env"` et `cmd //c "call type .env"`, sont refusées
+    depuis que `call` est lu comme lanceur de commande interne ; le tableau garde le classement de
+    la revue. Pour 33 d'entre elles, le verbe et la cible ne se suivent pas dans la
     ligne (indirection, script, API .NET) : la cible arrive par une variable, une construction ou
     l'entrée standard, ou bien la lecture a lieu dans un autre fichier. Les autres sont des
     écritures que la grammaire ne connaît pas.

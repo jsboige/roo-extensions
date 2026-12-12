@@ -56,8 +56,10 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // sentinelle de synthèse) : 29 formes lisaient le fichier la ou la garde
 // rendait exit 0 — corps de bloc `{ … }`, mot-cle de bash `then`, retour
 // chariot seul, affectation `$x = …`, chaine `cmd /c call …`.
-// Dans la suite, 56 refus attendus sont rouges sur la garde de `main`
-// (mesure du 12/12 sur cette tete).
+// Dans la suite, 82 des 333 assertions sont rouges sur la garde de `main` +
+// #5317 (mesure du 12/12 sur cette tete) : 76 refus simples, les deux entrees
+// de 200 Ko de fins de ligne (4 lignes : verdict et borne, ETIMEDOUT sur
+// `main`), et l'entree « 300 Ko de nom, index ferme » (2 lignes, exit 0).
 //
 // La regle vaut pour les deux outils (elle n'ouvre aucune passe : une forme
 // qu'un shell ne lit pas est refusee quand meme — effets assumes, documentes).
@@ -67,10 +69,12 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // negation de bash (`! cat X` lit le fichier).
 const VERB_SEP = "|;&(){}\\r\\n`\"'$!";
 
-// Les memes, sans le guillemet : depuis un guillemet, seul un verbe est lu,
-// jamais une enveloppe (VERB_PATTERN). Un guillemet ferme une chaine ou en
-// ouvre une, il ne precede pas une commande ; la sous-commande de `cmd /c`
-// et celle qui suit `--%` sont lues depuis l'enveloppe qui les precede.
+// Les memes, sans le guillemet : depuis un guillemet, la tete du verbe est lue
+// seule ou precedee d'au plus quatre enveloppes (VERB_PATTERN, branche 2). Un
+// guillemet ferme une chaine ou en ouvre une, il ne precede pas une commande ;
+// la sous-commande de `cmd /c` et celle qui suit `--%` sont lues depuis
+// l'enveloppe qui les precede. La borne est la regle de temps : sans elle,
+// chaque guillemet relisait la suite de la ligne (familles quadratiques).
 const VERB_SEP_NOQUOTE = "|;&(){}\\r\\n`'$!";
 
 // Le `=` d'une affectation de PowerShell ouvre une instruction a droite : le
@@ -177,14 +181,16 @@ const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?[^\\S\\r\\n]+)*";
 //   espacements d'une chaine `cmd` ne traversent pas une fin de ligne, une
 //   chaine fermee d'un operande ne contient pas de separateur shell
 //   (CMD_QPART), et le guillemet qui ouvre la sous-commande est toujours
-//   ouvert : depuis un guillemet, seul un verbe est lu (VERB_PATTERN), donc
-//   la sous-commande n'est lue qu'une fois. Un etat intermediaire de cette
-//   tete, jamais pousse, laissait libres : `cmd /c`, guillemet colle, x 8000
-//   (56 Ko) 2,8 s et `cmd /c`, point-virgule, x 8000 (80 Ko) 4,9 s, pour
-//   0,16 s et 0,19 s sur `main` (mesure du 12/12).
+//   ouvert : depuis un guillemet, la lecture est bornee — au plus quatre
+//   enveloppes puis la tete du verbe (VERB_PATTERN, branche 2) — donc la
+//   sous-commande n'est lue qu'un nombre borne de fois. Un etat intermediaire
+//   de cette tete, jamais pousse, laissait libres : `cmd /c`, guillemet colle,
+//   x 8000 (56 Ko) 2,8 s et `cmd /c`, point-virgule, x 8000 (80 Ko) 4,9 s,
+//   pour 0,16 s et 0,19 s sur `main` (mesure du 12/12).
 // - La fin : un operande ne contient aucun caractere separateur de shell hors
-//   guillemets (CMD_PCHAR, CMD_ODD, CMD_REST), et depuis un guillemet seul un
-//   verbe est lu, jamais une enveloppe (VERB_PATTERN). Le point-virgule
+//   guillemets (CMD_PCHAR, CMD_ODD, CMD_REST), et depuis un guillemet la
+//   lecture est bornee (au plus quatre enveloppes puis la tete du verbe,
+//   VERB_PATTERN). Le point-virgule
 //   separe deux commandes pour cmd.exe : il est un debut de lecture du shell,
 //   pas un separateur de cmd. Un etat intermediaire de cette tete, jamais
 //   pousse, laissait un operande finir par un guillemet ou une parenthese et
@@ -246,7 +252,8 @@ const CMD_COND_SEP = "(?:[^\\S\\r\\n]|[=,;])+";
 // elle-meme un debut de lecture : ce qui suit y est lu, et l'element n'a pas a
 // l'etre depuis plus tot. Le relire depuis chacun relancait la lecture de la
 // chaine a chaque condition (regle de temps, « La fin » : 2000 `if not exist
-// a(b) ` valaient 0,65 s et 4000 2,0 s, pour 0,2 s sur `main`). Groupe borne :
+// a(b) ` (36 Ko) valaient 0,69 s et 4000 2,48 s, pour 0,20 s sur `main` et
+// 0,18 s sur cette tete). Groupe borne :
 // chaque debut de lecture ne parcourt que la suite du mot, 64 caracteres au
 // plus.
 const CMD_COND_OPERAND =
@@ -275,8 +282,8 @@ const CMD_QUOTED =
 // conditionnelle, `call`, `--%`. Derriere `--%`, PowerShell s'arrete et le
 // reste va a cmd.exe : la sous-commande peut etre entre guillemets
 // (`cmd /c --% "if 1==1 type X"` affiche X, mesure du 12/12). Ce guillemet est
-// lu ici, depuis l'enveloppe qui le precede — depuis lui-meme, seul un verbe
-// est lu (regle de temps). Il ouvre la sous-commande comme celui de `cmd /c`
+// lu ici, depuis l'enveloppe qui le precede — depuis lui-meme, la lecture est
+// bornee (regle de temps). Il ouvre la sous-commande comme celui de `cmd /c`
 // (CMD_QUOTED).
 const CMD_PREFIX =
   "(?:" + CMD_COND + CMD_SEP + "|call" + CMD_SEP + "|--%" + CMD_SEP + "(?:" + CMD_QUOTED + ")?)";
@@ -356,11 +363,21 @@ const VERB_PATTERN = new RegExp(
   // affectation de PowerShell ou un `$(`, puis une chaine d'enveloppes et la
   // tete du verbe.
   String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
-  // branche 2 : un guillemet. Seul un verbe y est lu, jamais une enveloppe :
-  // depuis un guillemet, cmd.exe, bash et PowerShell ne lancent pas une
-  // commande (regle de temps, « La fin »). Le differentiel du 12/12
-  // (`main`, cette tete) mesure ce que cette branche perd.
-  String.raw`|"\s*${VERB_HEAD}` +
+  // branche 2 : un guillemet, puis une chaine d'enveloppes BORNEE (4 au plus),
+  // puis la tete du verbe. La chaine est bornee parce qu'un guillemet est un
+  // debut de lecture : sans la borne, chaque guillemet relirait la suite de la
+  // ligne jusqu'a son bout (regle de temps, « La fin » — les familles
+  // quadratiques mesurees le 12/12).
+  // Elle ne l'est pas au point de ne plus rien lire derriere un guillemet : une
+  // chaine lancee qui commence par une enveloppe LIT le fichier (mesure en vrai
+  // shell, 12/12 : `bash -c "command cat X"`, `bash -c "env FOO=1 cat X"`,
+  // `sh -c "cat X"`, `c="command cat X"; $c`,
+  // `powershell -NoProfile -Command "cmd /c type X"` (5.1 et 7), et
+  // `$c = "cmd /c type X"; cmd /c $c` : les six lisent le fichier). Sans la
+  // chaine, ces six formes passaient ; `main` les refuse (mesure du 12/12).
+  // Le nombre d'enveloppes est borne, la lecture depuis un guillemet est donc
+  // bornee elle aussi : les familles mesurees restent sous 0,3 s (12/12).
+  String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${VERB_HEAD}` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
