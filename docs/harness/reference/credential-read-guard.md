@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (255 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (327 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -75,6 +75,16 @@ La chaîne `cmd` est lue jusqu'à la commande : `cmd /c type .env`, `cmd /c if e
 `cmd /c if errorlevel 0 type .env`, `cmd /c if 1==1 type .env`, `cmd /v:on /c type .env`, et `--%`
 (arrêt de parsing) devant ou après le commutateur. L'extension `.com` compte comme `.exe`
 (`more.com .env`).
+
+**L'opérande d'une conditionnelle `cmd`** : `cmd /c if not exist a(b) type .env` est refusé — le
+shell **lit** le fichier (mesure `cmdraw` du 12/12 : `exist` ne prend qu'un jeton, `a(b)` en fait
+partie, et `type .env` est la commande). L'opérande de `exist` ou `defined` peut donc finir par une
+parenthèse fermée ; il n'est accepté comme opérande que si un `=` ou une virgule suit, après des
+espacements éventuels : `cmd /c if not exist a(b)=call type .env` et `cmd /c if not exist a(b), if
+1==1 type .env` sont refusés. Sans ce `=` ou cette virgule, la parenthèse fermée est elle-même un
+**début de lecture**, et ce qui suit est lu par cet autre chemin : la forme reste refusée, pour une
+autre raison. Mesuré (oracle `cmdraw`, 12/12) : les huit formes lues par le shell (`Z89`, `Z90`,
+`Z92` à `Z96`, `Z98`) sont toutes refusées par la garde.
 
 La chaîne `cmd` est aussi lue après `call`, qui lance une commande interne : `cmd /c call type .env`
 est refusé. `cmd /c call x.bat` lit l'intérieur du `.bat`, que la garde ne voit pas.
@@ -186,14 +196,34 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
     relance la lecture.
   - une suite de barres obliques inverses après un séparateur double à chaque caractère : 22 →
     0,6 s, 28 → pas de verdict en 20 s, sur `main` comme sur la tête corrigée (#5323, point 3).
-- **Bornes gardées par la suite** : quatorze entrées (166 octets à 300 Ko) doivent rendre le verdict
-  attendu en moins de 10 s ; la douzième, l'entrée de 60 Ko de la chaîne `cmd`, en moins de 2 s. Les
-  deux dernières portent sur le préfixe d'affectation : un nom de 300 Ko devant un index fermé, un
-  index non fermé de 300 Ko (0,16 à 0,18 s sur `myia-web2`, 12/12).
-- **Corpus** (37 504 commandes distinctes, 61 790 exécutions, de la revue et des différentiels ;
-  chaque garde lancée dans un processus `node` complet, démarrage compris, 12/12) : parcours le plus
-  long 294 ms sur la tête corrigée, 388 ms sur `c53c5b99`, 248 ms sur `main` ; aucun au-delà de la
-  seconde.
+  - **une option d'enveloppe bash terminée par un séparateur shell** : × 4 (44 Ko) → 1,0 s, × 8
+    (88 Ko) → 3,3 à 3,9 s. Mesuré **identique** sur la tête `c53c5b99`, sur `main` et sur la tête
+    fusionnée (3,92 s au maximum) : la famille est **antérieure** à ce travail, ce n'est pas une
+    régression. Correctif possible (non fait ici) : un jeton d'option ne doit pas finir par un
+    caractère séparateur de shell.
+- **Opérande de `exist` terminé par une parenthèse fermée** (tête `3068db6e`, 12/12) : un élément
+  qui finit par un caractère séparateur de shell relançait la lecture de la chaîne depuis chacun
+  de ses commencements — 4 000 conditions `if not exist a(b) ` valaient 2,48 s, et 2 000 (36 Ko)
+  0,69 s. La tête fusionnée rend **0,27 s** et **0,16 s** (`main` : 0,20 s et 0,17 s) : l'opérande
+  n'est accepté avec sa parenthèse que si un `=` ou une virgule suit ; sinon la parenthèse fermée
+  ouvre elle-même la lecture de ce qui suit — que le shell lit de toute façon.
+- **Parcours le plus long sur les fichiers de temps** (tête fusionnée, 12/12 ; `main` entre
+  parenthèses) : 243 ms sur `cmd5` (245), 279 ms sur `cmd10` (3 189 : la suite de barres obliques
+  inverses après un séparateur double, corrigée ici), 318 ms sur `env` (243), 268 ms sur `c8b`
+  (195), 270 ms sur `time2` (275), 167 ms sur `pt` (276). Aucune ligne au-delà de 500 ms.
+- **Corpus** (différentiel du 12/12, **23 552 commandes distinctes**, 33 010 lignes lues, les
+  fichiers de cas de ce cycle exclus ; les quatre gardes dans un même processus, `main` + #5317,
+  la tête précédente `a213fbba`, la tête fusionnée et la tête fusionnée **avec** la chaîne
+  bornée) : refus 18 887 / 20 414 / **20 429** / 20 432 ; parcours le plus long 68 / 95 /
+  **244** / 111 ms ; aucun crash, aucun code inattendu, aucun cas au-delà de la seconde.
+  1 545 commandes ont un verdict qui diffère de `main`. **Une commande que `main` refuse passe**
+  sur cette tête : `$c = "cmd /c type .env"; cmd /c $c` — la chaîne lancée commence par une
+  enveloppe, et depuis un guillemet cette tête ne lit qu'un verbe. Le commit suivant la ferme.
+  1 543 commandes que `main` passe sont refusées (un verbe dans un corps de bloc, une branche,
+  une chaîne). Le corpus de la revue, plus large (37 504 commandes distinctes, 61 790 lignes
+  lues), n'a **pas** pu être rejoué à l'identique le 12/12 : la reconstruction sur les sources
+  présentes rend 23 552, et l'écart n'a pas été expliqué (sources absentes ou modifiées depuis).
+  Les deux différentiels ne sont donc comparables que cas par cas, pas en nombre.
 
 ## Câblage
 
@@ -222,10 +252,20 @@ déploie rien.
 - **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type
   credentials.json` sous bash (builtin inoffensif), forme éclatée `cat .claude/README.md
   settings.json` (jeton d'ancre + jeton nu).
+- **Chaîne `cmd` : 5 lectures non refusées, 63 sur-refus** (corpus `cmd12`, 269 commandes, oracle
+  `cmdraw` du 12/12, tête de cette PR) : les 5 lectures non refusées sont `cmd /c` suivi d'une **fin
+  de ligne** puis `=type .env`, `"=type .env"`, `call type .env`, `cmd /c type .env` et ` if
+  1==1 type .env` — la fin de ligne après `cmd /c` n'est pas une position de commande dans la
+  chaîne `cmd`. Les 63 sur-refus sont des formes que `cmd` n'exécute pas (opérande vide, condition
+  fausse, branche non prise) : un refus en trop ne coupe jamais la lecture d'un fichier de clés.
+  Une neuvième forme est refusée alors que `cmd` la rejette par une erreur de syntaxe (`cmd /c if
+  not exist a(b) call if 1==1 type .env` : « `if` n'est pas reconnu ») — sur-refus de la même classe.
 - **Continuation de ligne** (#5287) : hors guillemets, une fin de ligne précédée d'un antislash (bash)
-  ou d'un backtick (PowerShell) ne ferme pas le segment du verbe — `cat` + antislash + fin de ligne +
-  `.env`, et `Get-Content` + backtick + fin de ligne + `.env`, sont refusés (ils sortaient à 0, sans
-  ligne au journal). LF comme CRLF. Sous PowerShell, une **virgule en fin de ligne** ou une
+  ou d'un backtick (PowerShell) ne ferme pas le segment du verbe — `cat ` + antislash + fin de ligne +
+  `.env` (l'espace est **avant** l'antislash), et `Get-Content` + backtick + fin de ligne + `.env`,
+  sont refusés (ils sortaient à 0, sans ligne au journal). LF comme CRLF. La forme **collée au verbe**
+  (`cat` + antislash + fin de ligne, l'espace est **après** la fin de ligne) relève du bullet #5291
+  ci-dessous. Sous PowerShell, une **virgule en fin de ligne** ou une
   **parenthèse encore ouverte** continuent aussi l'instruction, sans caractère de continuation :
   `Get-Content a.txt,` + fin de ligne + `.env`, `Get-Content (` + fin de ligne + `.env` + fin de ligne +
   `)` sont refusés de la même façon (mesuré : le fichier de la ligne suivante était lu). La règle vaut
@@ -235,8 +275,43 @@ déploie rien.
   instructions), un backtick collé au nom du verbe (commande non reconnue), un backtick après un
   argument (liaison du paramètre en échec), un jeton coupé par un backtick (le shell ne colle pas) ;
   sous bash, un commentaire qui suit une continuation, un backtick en fin de ligne (substitution de
-  commande), une virgule en fin de ligne (deux commandes). **Résidu mesuré** : un verbe coupé par la
-  continuation (`ca` + antislash + fin de ligne + `t .env`) n'est pas vu.
+  commande), une virgule en fin de ligne (deux commandes). Le **résidu** que cette règle portait — un
+  verbe coupé par la continuation — est traité par #5291 (bullet suivant).
+- **Verbe coupé par une continuation de ligne** (#5291) : hors guillemets, un antislash (bash) ou un
+  backtick (PowerShell) suivi d'une fin de ligne **colle les deux moitiés d'un mot** sous bash : `ca` +
+  antislash + fin de ligne + `t .env` devient `cat .env` et **lit le fichier** (mesuré 11/12 sur
+  myia-po-2023 : sortie 0, fichier lu, marqueur imprimé ; LF comme CRLF). La règle du segment
+  (#5287) étend le segment mais ne voit pas le verbe : dans le texte brut, `ca` et `t` sont deux
+  jetons et aucun n'est un verbe d'affichage. La règle rejoue donc la détection de verbe sur le texte
+  **joint** (continuations retirées) et n'accepte un verbe que si **ses lettres** sont coupées par une
+  continuation — un verbe intact dans le texte brut reste vu par la passe principale, et la jointure
+  générale recollait des mots que le shell ne forme pas. La jointure ne crée que des jetons que le
+  shell ne forme pas : elle **ne peut pas ouvrir de passe**, elle peut seulement refuser plus.
+  **Coût mesuré de la jointure** (11/12, ce siège) : deux classes de sur-refus, **aucune nouvelle** — un verbe dans
+  une chaîne (`echo "ca` + antislash + fin de ligne + `t" .env`) et un verbe dans un corps de heredoc
+  (`cat <<'EOF'` + `ca` + antislash + fin de ligne + `t .env`) sont refusés comme l'étaient déjà
+  `echo "cat" .env` et `cat .env` dans un heredoc (mesuré sur `main` avant le correctif) ; sous
+  PowerShell, un backtick + fin de ligne **ne colle pas** les deux moitiés (mesuré 5.1 et 7 : le nom
+  de la commande devient `ca  t`, commande inconnue, **fichier non lu**) — la même classe que le jeton
+  coupé par un backtick, assumée depuis #5287.
+- **Forme collée au verbe** (revue ai-01 11/12 22:34Z) : l'antislash collé **au verbe** — `cat` +
+  antislash + fin de ligne + ` .env` (l'espace est **après** la fin de ligne) — devient `cat .env`
+  sous bash et **lit le fichier** (mesuré en vrai shell : 9 formes lues, marqueur du `.env` factice
+  imprimé ; `cat`, `head`, `tail -n 1`, `nl`, `less`, `command cat`, forme quotée, CRLF, tabulation).
+  Elle n'était vue par personne : la passe principale ne matchait pas le verbe (l'antislash était hors
+  de la **regarde** de `VERB_RE`) et la passe sur le texte joint l'ignorait (les lettres du verbe sont
+  intactes) — sortie 0, **aucune** ligne au journal. Correctif : l'antislash est dans la **regarde**,
+  parité avec le backtick de PowerShell qui y était déjà (#5287). Contre-épreuves (mesurées, le
+  refus ne devient pas total) : `cat` + antislash + fin de ligne + ` package.json` et `ls` + antislash
+  + fin de ligne + ` .env` passent toujours. **Effet assumé, mesuré** : sans l'espace qui suit la fin
+  de ligne, le shell forme `cat.env` (commande inconnue, **fichier non lu**) et la règle refuse
+  quand même — même classe que le backtick collé sous PowerShell, refusée depuis #5287.
+  **Mutation mesurée** (6 mutants, tous **tués** par la suite) : `isGlue` toujours vraie / toujours
+  fausse, dossier du `cd` abandonné, dossier calculé dans le mauvais espace d'index, regard**e** sans
+  l'antislash, jointure désactivée. Le mutant « `isGlue` toujours vraie » n'est tuable que par une
+  assertion de **boîte blanche** (aucun code de sortie ne le distingue) : le hook exporte ses
+  helpers et n'exécute son bloc CLI que s'il est le point d'entrée (`require.main === module`), le
+  comportement du hook appelé en script est inchangé.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
@@ -257,7 +332,8 @@ déploie rien.
   12/12** (588 formes ; lectures mesurées par la revue dans le vrai shell, verdicts rejoués par
   cette lane sur la tête corrigée — liste complète : #5331) :
   - **122 formes lisent le fichier et passent** (110 affichent la valeur, 12 la lisent sans
-    l'afficher en clair). Pour 33 d'entre elles, le verbe et la cible ne se suivent pas dans la
+    l'afficher en clair — décompte de la revue), dont **une que `main` refuse** et que le commit
+    suivant ferme : `$c = "cmd /c type .env"; cmd /c $c`. Pour 33 d'entre elles, le verbe et la cible ne se suivent pas dans la
     ligne (indirection, script, API .NET) : la cible arrive par une variable, une construction ou
     l'entrée standard, ou bien la lecture a lieu dans un autre fichier. Les autres sont des
     écritures que la grammaire ne connaît pas.
@@ -277,6 +353,9 @@ déploie rien.
     | `cmd` écrit autrement | 3 | `cmd //c type .env`, `cmd /c %COMSPEC% /c type .env` |
     | `call` sous une autre écriture | 3 | `cmd.exe /c "call type .env"` |
 
+    La troisième forme `call` de cette ligne, `cmd.exe /c 'call type .env'` sous Git Bash, est
+    refusée alors que `cmd` ne lit rien : les guillemets simples lui sont transmis tels quels.
+
     L'option **à argument** d'une enveloppe listée est de cette famille (revue indépendante de la PR
     #5329, 12/12) : `nice -n 10 cat .env`, `timeout -s KILL 5 cat .env`, `command -p cat .env` et
     `xargs -a .env echo` lisent le fichier et passent, sur `main` comme sur cette branche (mesure
@@ -284,14 +363,15 @@ déploie rien.
     n'est pas trouvé — et `sudo` est absent). L'option dont l'argument ne commence pas par `-` n'est
     pas reconnue ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env`, eux, sont refusés.
 
-  - **65 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
+  - **66 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
     (première passe : le verbe et la cible dans le même segment — `echo 'cat .env'`,
     `Write-Host $cat .env`, un here-string, un outil absent du shell tel `more .env` sous Git
-    Bash). 36 sont nouvelles avec #5315 : 23 où un mot-clé ou un caractère de tête figure dans une
+    Bash). 37 sont nouvelles avec #5315 : 23 où un mot-clé ou un caractère de tête figure dans une
     chaîne ou un argument (`Write-Host 'then type .env'`, `git commit -m 'then cat .env'`), 13 où
     le bloc ou la branche ne s'exécute pas (`while ($false) { Get-Content .env }`, `true \|\| {
     cat .env; }`, une fonction **définie sans être appelée**, une branche `else` **non
-    atteinte**). Cinq formes à `=` nu (`echo a=cat .env`, `Write-Host a=type .env`) comptaient
+    atteinte**), et la forme `call` à guillemets simples citée plus haut. Cinq formes à `=` nu
+    (`echo a=cat .env`, `Write-Host a=type .env`) comptaient
     encore sur la tête `c53c5b99` (41 nouvelles, 70 en tout) ; elles passent depuis qu'un `=` nu
     n'ouvre plus de position de commande. Une affectation `$x = Get-Content .env`, elle, **lit** le
     fichier : c'est un vrai refus.
