@@ -2974,5 +2974,280 @@ class JournalView(unittest.TestCase):
         self.assertIn("--journal-max-pages", err.getvalue())
 
 
+class PinnedBlocks(unittest.TestCase):
+    """#5148 — les blocs épinglés du `global` entrent dans la vue des questions.
+
+    Le bloc est vivant par construction (rangée de journal née archivée, que la
+    condensation ne réécrit ni n'archive — ms#2097) : une lane qui y range son
+    registre doit rester lisible, et le registre reste UN SEUL état — le bloc
+    et l'entrée d'intercom d'une même lane ne font pas deux vues (contrainte
+    de web2 du 06/12 : intercom, blocs et hors-global ne dérivent pas en
+    trois listes).
+
+    Aucun réseau ici : les blocs sont construits comme le serveur les sert
+    (`lane`, `machine`, `workspace`, `content`, `updatedAt`) et lus par la
+    primitive partagée `entries_from_messages`.
+    """
+
+    PINNED_NOW = "2026-12-12T20:00:00Z"
+    REGISTRY = "[ASK-USER] a|ws — 1 question\n\n- **Q1** (2 j) — un registre épinglé"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.organ = couq._load_store_reader()
+
+    def block(self, machine, workspace, content, updated_at):
+        """Un bloc, sous la forme que le serveur sert (`toPinnedView`)."""
+        return {"lane": f"{machine}:{workspace}", "machine": machine,
+                "workspace": workspace, "content": content,
+                "updatedAt": updated_at, "bytes": len(content.encode("utf-8")),
+                "stale": False, "ageDays": 0}
+
+    def served(self, blocks):
+        """Le rapport de la lecture, tel que le lecteur le rend."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "action": "read", "key": "global", "type": "global",
+            "pinned": blocks, "pinnedCount": len(blocks)}))
+        self.assertTrue(report["served"], report)
+        return report
+
+    def live_entry(self, ts, lane, body):
+        return {"ts": couq.parse_ts(ts), "lane": lane, "body": body,
+                "id": None, "tags": {"ask-user"}}
+
+    def board(self, entries=(), pinned=None):
+        board = {"path": "global", "type": "global", "entries": list(entries)}
+        if pinned is not None:
+            board["pinned"] = pinned
+        return board
+
+    def view(self, boards):
+        return couq.collect(boards, couq.parse_ts(self.PINNED_NOW))
+
+    # --- le bloc entre dans la vue -----------------------------------------
+
+    def test_a_pinned_block_with_an_ask_user_entry_is_rendered(self):
+        """Le critère de l'issue : un bloc épinglé portant une entrée ASK-USER
+        est rendu par le collecteur avec ses questions."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        lane = data["lanes"][0]
+        self.assertEqual(lane["source"], "pinned")
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(data["pinned"]["declarations"], 1)
+        self.assertEqual(data["pinned"]["lanes"], 1)
+        text = couq.render_markdown(data)
+        self.assertIn("a|ws (bloc épinglé du", text)
+        self.assertIn("**Q1**", text)
+        self.assertIn("Blocs épinglés du global", text)
+
+    def test_the_block_and_the_entry_of_a_lane_are_one_view(self):
+        """Le bloc plus récent que l'entrée remplace l'entrée — une seule
+        lane, une seule liste."""
+        live = self.live_entry("2026-12-10T10:00:00Z", "a|ws",
+                               "[ASK-USER] a|ws — 1 question\n\n- **Q9** (4 j) — ancienne")
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board([live], report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "pinned")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q1"])
+        self.assertEqual(data["superseded_entries"], 1)
+
+    def test_a_newer_entry_wins_over_an_older_block(self):
+        """La lane a republié après son bloc : c'est l'entrée, plus récente,
+        qui fait l'état."""
+        live = self.live_entry("2026-12-12T19:00:00Z", "a|ws",
+                               "[ASK-USER] a|ws — 1 question\n\n- **Q2** (0 j) — recente")
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board([live], report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "live")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q2"])
+
+    def test_a_block_without_the_ask_user_token_is_not_a_declaration(self):
+        """Un bloc peut porter autre chose qu'un registre (handover, lane
+        arrêtée) : il n'entre pas dans la vue, et le compte le dit — aucun
+        format de bloc n'est imposé."""
+        report = self.served([self.block(
+            "a", "ws", "Handover en attente du user — la lane ne repart pas",
+            "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["lanes"], [])
+        self.assertEqual(data["pinned"]["count"], 1)
+        self.assertEqual(data["pinned"]["declarations"], 0)
+
+    def test_an_unreadable_declaration_is_reported_not_skipped(self):
+        """Un bloc qui annonce des questions sans ligne reconnue reste visible
+        comme « format non parsé » (le même traitement qu'une entrée)."""
+        report = self.served([self.block(
+            "a", "ws", "[ASK-USER] a|ws — 2 questions\n\nDeux questions en texte libre.",
+            "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertTrue(data["lanes"][0]["unparsed_format"])
+        self.assertIn("format non parsé", couq.render_markdown(data))
+
+    def test_a_block_that_cannot_be_read_is_counted_not_skipped(self):
+        """Un bloc sans horodatage ne se lit pas : il est compté, avec son
+        motif — jamais sauté en silence."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "pinned": [
+                {"lane": "a:ws", "machine": "a", "workspace": "ws",
+                 "content": "[ASK-USER] a|ws"}]}))
+        self.assertTrue(report["served"], report)
+        self.assertEqual(report["entries"], [])
+        self.assertEqual(len(report["unread"]), 1)
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["lanes"], [])
+        self.assertTrue(any("bloc épinglé illisible" in w for w in data["warnings"]))
+
+    # --- une vue épinglée non servie se dit ---------------------------------
+
+    def test_an_unserved_pinned_view_is_labelled_and_keeps_exit_zero(self):
+        """PG muet, hôte sans moitié PG, hôte antérieur à la section : la vue
+        est étiquetée, le code de sortie ne bouge pas — jamais « aucun bloc »."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": False, "pinnedWindow": "timeout",
+            "message": "PostgreSQL n'a pas répondu (timeout)"}))
+        self.assertFalse(report["served"])
+        self.assertIn("timeout", report["reason"])
+        data = self.view([self.board(pinned=report)])
+        self.assertFalse(data["pinned"]["served"])
+        self.assertTrue(any("blocs épinglés du global non lus" in w
+                            for w in data["warnings"]))
+        text = couq.render_markdown(data)
+        self.assertIn("**[BLOCS ÉPINGLÉS NON LUS :", text)
+
+    def test_a_host_without_the_section_is_not_served_either(self):
+        """Un hôte antérieur à ms#2097 répond `success:false` sans
+        `pinnedWindow` : le motif est dans le message."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": False,
+            "message": "action=read ne sert que les sections v3"}))
+        self.assertFalse(report["served"])
+        self.assertIn("sections v3", report["reason"])
+
+    def test_no_pinned_block_leaves_the_markdown_unchanged(self):
+        """Une flotte sans bloc (l'état d'aujourd'hui) rend le même markdown
+        qu'avant : la lecture ne change rien quand elle n'a rien à dire."""
+        live = self.live_entry("2026-12-11T18:23:00Z", "a|ws",
+                               "[ASK-USER] a|ws — 1 question\n\n- **Q4** (26 j) — EPIC")
+        without = couq.render_markdown(self.view([self.board([live])]))
+        with_empty = couq.render_markdown(self.view([
+            self.board([live], {"served": True, "reason": None, "entries": [],
+                                "unread": []})]))
+        self.assertEqual(without, with_empty)
+
+    def test_the_file_channels_do_not_read_pinned(self):
+        """Un bloc vit dans le journal PostgreSQL : ni le miroir ni
+        `--dashboard-file` ne le portent (comme le journal)."""
+        path = self.root / "global.md"
+        path.write_text("### [2026-12-11T18:23:00.000Z] a|ws\n[tags: ASK-USER]\n\n"
+                        "- **Q4** (26 j, EPIC) — architecture\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--dashboard-file", str(path), "--now",
+                               self.PINNED_NOW])
+        self.assertEqual(code, 0)
+        self.assertNotIn("ÉPINGLÉS", out.getvalue())
+        self.assertNotIn("ÉPINGLÉS", err.getvalue())
+
+    # --- la lecture du store -----------------------------------------------
+
+    class FakeOrgan:
+        """Le lecteur store réel, avec un transport bouchonné."""
+
+        def __init__(self, real, transport):
+            self._real = real
+            self._transport = transport
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def _load_transport(self):
+            return self._transport
+
+    def store_transport(self, calls, pinned_payload):
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            calls.append(dict(arguments))
+            if arguments.get("action") == "list":
+                text = json.dumps({"success": True,
+                                   "dashboards": [{"key": "global"}]})
+            elif arguments.get("section") == "pinned":
+                text = json.dumps(pinned_payload)
+            else:
+                text = json.dumps({
+                    "success": True, "action": "read", "key": "global",
+                    "type": "global", "messageCount": 1,
+                    "data": {"intercom": {"messages": [{
+                        "id": "m-1", "timestamp": "2026-12-12T19:00:00.000Z",
+                        "author": {"machineId": "b", "workspace": "ws"},
+                        "content": "[ASK-USER] b|ws — 1 question\n\n"
+                                   "- **Q2** (0 j) — intercom",
+                        "tags": ["ASK-USER"]}]}}})
+            return {"content": [{"type": "text", "text": text}]}
+        return transport
+
+    def test_the_store_reads_the_pinned_section_of_the_global(self):
+        """Un appel de plus, sur le même transport, avec l'IDENTIFICATION du
+        `read` vivant (type) et la seule section changée."""
+        calls = []
+        payload = {"success": True, "action": "read", "key": "global",
+                   "type": "global", "pinned": [
+                       {"lane": "a:ws", "machine": "a", "workspace": "ws",
+                        "content": "[ASK-USER] a|ws — 1 question\n\n"
+                                   "- **Q1** (2 j) — un registre épinglé",
+                        "updatedAt": "2026-12-12T18:00:00.000Z"}],
+                   "pinnedCount": 1}
+        real = couq._load_store_reader()
+        for name in ("_load_store_reader",):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq._load_store_reader = lambda: self.FakeOrgan(
+            real, self.store_transport(calls, payload))
+        boards, errors = couq.load_dashboards_from_store("u", "b")
+        self.assertEqual(errors, [])
+        pinned_calls = [c for c in calls if c.get("section") == "pinned"]
+        self.assertEqual(len(pinned_calls), 1, calls)
+        self.assertEqual(pinned_calls[0]["type"], "global")
+        self.assertEqual(pinned_calls[0]["action"], "read")
+        self.assertTrue(boards[0]["pinned"]["served"])
+        self.assertEqual(len(boards[0]["pinned"]["entries"]), 1)
+        self.assertEqual(boards[0]["pinned"]["entries"][0]["lane"], "a|ws")
+        # L'intercom du `global` est toujours lu : les deux lectures coexistent.
+        self.assertEqual([e["lane"] for e in boards[0]["entries"]], ["b|ws"])
+
+    def test_main_renders_a_pinned_block_with_its_questions(self):
+        """Le critère de l'issue, de bout en bout : fixture, aucun MCP."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+
+        def fake_store(url, bearer, timeout=10.0, intercom_limit=500):
+            return [self.board(pinned=report)], []
+
+        def fake_journal(organ, url, bearer, now, days=couq.DEFAULT_JOURNAL_DAYS,
+                         timeout=30.0, max_pages=None, call=None):
+            return [], {"key": "global", "days": days, "served": True,
+                        "count": 0, "unserved": []}
+
+        for name in ("load_dashboards_from_store", "read_global_journal"):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq.load_dashboards_from_store = fake_store
+        couq.read_global_journal = fake_journal
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = couq.main(["--now", self.PINNED_NOW])
+        self.assertEqual(code, 0)
+        self.assertIn("a|ws (bloc épinglé du", out.getvalue())
+        self.assertIn("**Q1**", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

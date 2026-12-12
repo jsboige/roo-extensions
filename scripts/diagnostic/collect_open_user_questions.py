@@ -107,6 +107,25 @@ déclarer depuis l'horizon lu. Limites : (a) la vue vivante du dashboard
 reposter » (#5051) reste la sienne ; (b) une entrée global plus récente de la
 même lane est lue comme couvrant les questions hors-global de cette lane sans
 preuve de contenu.
+
+Blocs épinglés du `global` (#5148) : un bloc par lane, écrit par son
+propriétaire (`update section:"pinned"`, create-or-replace), que la
+condensation ne réécrit jamais — ms#2097, servi depuis rx#5173. L'organe le
+lit AUSSI (`read section:"pinned"` : un appel de plus, sur le store seul — un
+bloc vit dans le journal PostgreSQL, ni le miroir ni `--dashboard-file` ne le
+portent) et le fait entrer dans la MÊME liste que l'intercom : par lane, la
+déclaration la plus récente des TROIS lectures l'emporte (`source` :
+`pinned`). Seuls les blocs du `global` entrent dans la vue : l'extension aux
+tableaux machine/workspace n'est pas établie (#5148). Un bloc ne porte aucun
+tag — sa déclaration se lit au même jeton `[ASK-USER]` qu'une entrée de
+l'intercom ; un bloc sans ce jeton n'est pas un registre (handover, lane
+arrêtée) et n'entre pas dans la vue. Aucun format de bloc n'est imposé : les
+questions se lisent par les formes déjà reconnues.
+
+Une vue épinglée non servie (PG muet, hôte sans moitié PG, hôte antérieur à
+la section) garde le code de sortie et étiquette la vue « blocs épinglés non
+lus » — jamais « aucun bloc » : une lane qui range son registre là n'est
+simplement pas lue.
 """
 
 import argparse
@@ -165,6 +184,11 @@ DEFAULT_JOURNAL_DAYS = 7
 # « vivante seule » (jamais un blocage de l'organe sur un siège très lent).
 JOURNAL_BUDGET_MAX_S = 600.0
 ASK_USER_HEADER_RE = re.compile(r"^\[\s*ASK[- ]USER\s*\]", re.I)
+# Blocs épinglés du `global` (#5148). La vue en est servie par `read
+# section:"pinned"` sur la clé du journal : l'identification d'un `read`
+# (type, machineId, workspace) est celle de `read_arguments_for_key`, seule
+# la section change — même principe que `read_archive_arguments_for_key`.
+PINNED_KEY = "global"
 
 # --- Déclaration d'une question dans une entrée consolidée (#5104) ----------
 #
@@ -1524,6 +1548,87 @@ def read_global_journal(organ, url, bearer, now, days=DEFAULT_JOURNAL_DAYS,
     return entries, report
 
 
+def _pinned_unserved(reason):
+    return {"served": False, "reason": reason, "entries": [], "unread": []}
+
+
+def pinned_from_store_json(organ, text):
+    """Rapport de la vue épinglée depuis l'enveloppe JSON d'un `read
+    section:"pinned"` (#5148) : {"served", "reason", "entries", "unread"}.
+
+    Servie : `entries` = les blocs, un par entrée, dans la forme de celles de
+    l'intercom (`ts`, `lane` en `machine|workspace`, `body`, `id`, `tags`),
+    plus `pinned: True`. Ils passent par `entries_from_messages`, la primitive
+    PARTAGÉE du store vivant et des archives : le même auteur donne la même
+    clé de lane sur les deux surfaces — sinon le bloc d'une lane et son
+    entrée de l'intercom comptaient pour deux lanes. Un bloc qui ne se lit
+    pas (horodatage, auteur ou contenu absent) est compté dans `unread` avec
+    son motif, jamais sauté en silence.
+
+    Non servie : `served: False` et le motif. Le serveur refuse une vue
+    épinglée partielle (`success:false`, `pinnedWindow` = `no-url`,
+    `timeout`, `error`) ; un hôte antérieur à la section (ms#2097) répond
+    `success:false` sans `pinnedWindow`. « Je ne vois pas les blocs » n'est
+    jamais « aucun bloc ».
+    """
+    if text is None:
+        return _pinned_unserved("réponse sans contenu textuel")
+    try:
+        payload = organ.leading_json(text)
+    except (TypeError, ValueError):
+        return _pinned_unserved("réponse non-JSON (hôte sans section épinglée ?)")
+    if not isinstance(payload, dict):
+        return _pinned_unserved("enveloppe JSON sans objet racine")
+    if payload.get("success") is not True:
+        # Le motif des enveloppes d'échec de `handleRead` est dans `message`
+        # (#4954) ; `pinnedWindow` nomme la cause côté PG.
+        gap = payload.get("pinnedWindow")
+        detail = payload.get("message") or payload.get("error") or "sans motif"
+        return _pinned_unserved(f"{gap} — {detail}" if gap else detail)
+    blocks = payload.get("pinned")
+    if not isinstance(blocks, list):
+        return _pinned_unserved("enveloppe sans pinned[]")
+    entries, unread = [], []
+    for block in blocks:
+        if not isinstance(block, dict):
+            unread.append(f"bloc non objet : {type(block).__name__}")
+            continue
+        who = block.get("lane") or "?"
+        try:
+            made = organ.entries_from_messages([{
+                "id": None, "tags": [],
+                "timestamp": block.get("updatedAt"),
+                "author": {"machineId": block.get("machine"),
+                           "workspace": block.get("workspace")},
+                "content": block.get("content")}])
+        except (ValueError, TypeError) as exc:
+            unread.append(f"{who} : {exc}")
+            continue
+        entry = made[0]
+        if not entry["lane"]:
+            unread.append(f"{who} : bloc sans auteur")
+            continue
+        entry["id"] = "pinned:" + entry["lane"]
+        entry["pinned"] = True
+        entries.append(entry)
+    return {"served": True, "reason": None, "entries": entries, "unread": unread}
+
+
+def read_pinned_from_store(organ, call, url, bearer, timeout=10.0,
+                           intercom_limit=500):
+    """Vue épinglée du `global` servie par le store (#5148) — le rapport de
+    `pinned_from_store_json`, jamais None : une lecture muette est un constat
+    (« non servi »), pas « aucun bloc ». Un seul appel : les blocs d'un
+    tableau se lisent sur SON `read`, et seuls ceux du `global` entrent dans
+    la vue consolidée."""
+    arguments = organ.read_arguments_for_key(PINNED_KEY, intercom_limit)
+    arguments["section"] = "pinned"
+    result = call(arguments, url, bearer, timeout=timeout)
+    if result is None:
+        return _pinned_unserved("lecture store muette")
+    return pinned_from_store_json(organ, organ.tool_result_text(result))
+
+
 def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
     """(boards, errors) — dashboards servis par le STORE (PG), autorite depuis
     #4131 G-DASH : le miroir G: est un export derive, repare toutes les 6 h,
@@ -1534,6 +1639,11 @@ def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
     ceux du CORPS par cette primitive (review #4519 SHOULD-2) — une entree
     declaree par `[tags: ask-user]` dans le corps est reconnue sur les deux
     surfaces.
+
+    Le `global` porte en plus sa vue épinglée (#5148, `read_pinned_from_store`
+    — `board["pinned"]`) : lue sur le même transport, au même moment que son
+    intercom. Non servie n'est pas une erreur d'instrument : le reste de la
+    vue est servi, et `collect` étiquette.
 
     Une lecture en echec ou un dashboard absent du listing est une erreur
     d'instrument : « je ne vois pas le dashboard » n'est jamais « zero
@@ -1564,8 +1674,11 @@ def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
         for entry in entries:
             if "tags" not in entry or entry["tags"] is None:
                 entry["tags"] = set()
-        boards.append({"path": key, "type": type_from_name(key),
-                       "entries": entries})
+        board = {"path": key, "type": type_from_name(key), "entries": entries}
+        if key == PINNED_KEY:
+            board["pinned"] = read_pinned_from_store(
+                organ, call, url, bearer, timeout, intercom_limit)
+        boards.append(board)
     return boards, errors
 
 
@@ -1574,6 +1687,10 @@ def collect(boards, now, journal=None):
 
     `journal` = sortie de read_global_journal() (#5104, volet 2), None = vue
     vivante seule (rejeu miroir / --dashboard-file, lecture inchangée).
+
+    Les blocs épinglés du `global` (#5148) viennent du tableau lui-même
+    (`board["pinned"]`, posé par load_dashboards_from_store) : absent = non
+    lus sur ce chemin (miroir, --dashboard-file), lecture inchangée.
     """
     # Hors global : les [PART n/N] se recollent comme avant le volet 2, sur
     # l'ordre du tableau. Chaque partie porte la déclaration : lues séparément
@@ -1589,6 +1706,15 @@ def collect(boards, now, journal=None):
     journal_report = None
     if journal is not None:
         journal_entries, journal_report = journal
+    # Blocs épinglés du `global` (#5148) : une troisième lecture de la même
+    # lane, la même compétition — la déclaration la plus récente des trois
+    # l'emporte, une seule liste (contrainte de web2 du 06/12 : intercom,
+    # blocs et hors-global ne dérivent pas en trois listes). Le bloc est
+    # vivant par construction : il n'est pas borné par l'horizon du journal.
+    pinned = next((board["pinned"] for board in boards
+                   if board["type"] == "global" and board.get("pinned")), None)
+    pinned_entries = list(pinned["entries"]) if pinned and pinned.get("served") \
+        else []
     # Les [PART n/N] se recollent sur l'UNION vivant + journal, triée par
     # horodatage (#5104 revue) : une condensation peut archiver la partie 1 et
     # laisser la 2 dans le vif. Recoller chaque source à part ferait gagner
@@ -1604,6 +1730,9 @@ def collect(boards, now, journal=None):
         for entry in board["entries"]:
             entry.setdefault("journal", False)
             global_entries.append(entry)
+    for entry in pinned_entries:
+        entry.setdefault("journal", False)
+        global_entries.append(entry)
     # Une condensation archive un message que le store sert ENCORE dans le
     # vif : la même rangée arrive deux fois. On garde l'exemplaire du vivant
     # (identité = messageId), sinon un [PART 2/2] dupliqué se place APRÈS la
@@ -1653,7 +1782,8 @@ def collect(boards, now, journal=None):
             "lane": lane,
             "entry_ts": entry["ts"].isoformat(),
             "entry_age_days": age_days_since(entry["ts"], now),
-            "source": "journal" if entry.get("journal") else "live",
+            "source": ("pinned" if entry.get("pinned")
+                       else "journal" if entry.get("journal") else "live"),
             "parts": parts,
             "parts_orphan": bool(entry.get("parts_orphan")),
             "excerpt": excerpt_of(entry),
@@ -1752,7 +1882,37 @@ def collect(boards, now, journal=None):
             data["warnings"].append(
                 f"journal du global non servi ({reason}) — vue vivante seule : "
                 "les entrées déjà condensées n'y sont pas lues")
+    if pinned is not None:
+        if pinned.get("served"):
+            # Comptes séparés : un bloc sans jeton ASK-USER n'est pas un
+            # registre (handover, lane arrêtée) — l'écart dit à une lane qui
+            # épinglé un registre sans son jeton pourquoi sa vue n'y est pas.
+            declared = sum(1 for e in pinned_entries
+                           if question_kind(e) is not None)
+            data["pinned"] = {
+                "served": True, "reason": None,
+                "count": len(pinned_entries) + len(pinned["unread"]),
+                "declarations": declared,
+                "lanes": sum(1 for l in lanes if l["source"] == "pinned"),
+                "unread": list(pinned["unread"])}
+            for item in pinned["unread"]:
+                data["warnings"].append(f"bloc épinglé illisible, non lu : {item}")
+        else:
+            data["pinned"] = {"served": False,
+                              "reason": pinned.get("reason")}
+            data["warnings"].append(pinned_degraded_note(data["pinned"]))
     return data
+
+
+def pinned_degraded_note(pinned):
+    """Texte du label quand la vue épinglée n'a pas été servie (règle 4 : une
+    sortie moins complète se rapporte avec son défaut, jamais comme un
+    résultat normal). None si servie, ou non lue sur ce chemin."""
+    if not pinned or pinned.get("served"):
+        return None
+    return (f"blocs épinglés du global non lus "
+            f"({pinned.get('reason') or 'sans motif'}) — une lane qui y range "
+            "son registre n'est pas dans cette vue")
 
 
 def journal_degraded_note(journal):
@@ -1783,6 +1943,10 @@ def render_markdown(data):
     if journal_note:
         lines.append(f"**[VUE VIVANTE SEULE : {journal_note}]**")
         lines.append("")
+    pinned_note = pinned_degraded_note(data.get("pinned"))
+    if pinned_note:
+        lines.append(f"**[BLOCS ÉPINGLÉS NON LUS : {pinned_note}]**")
+        lines.append("")
     lines += [
         "# Questions ouvertes flotte",
         f"(reconstruit {data['generated_at']} par collect_open_user_questions.py — "
@@ -1807,6 +1971,17 @@ def render_markdown(data):
                          f"rangée(s) archivée(s) lue(s), horizon {horizon}"
                          f"{pages_text}{restored_text}._")
             lines.append("")
+    pinned = data.get("pinned")
+    if pinned and pinned.get("served") and pinned.get("count"):
+        # Les blocs épinglés ne s'affichent que s'il y en a : une flotte sans
+        # bloc (l'état d'aujourd'hui) rend le même markdown qu'avant.
+        gap = pinned["count"] - pinned["declarations"]
+        gap_text = (f" ; {gap} sans jeton ASK-USER (pas un registre, non lu "
+                    "comme tel)" if gap else "")
+        lines.append(f"_Blocs épinglés du global : {pinned['count']} lu(s), "
+                     f"{pinned['declarations']} déclaration(s) ASK-USER, "
+                     f"{pinned['lanes']} retenu(s) comme état de la lane{gap_text}._")
+        lines.append("")
     if data.get("unparsed_lanes"):
         # Un défaut de lecture se voit, il ne se tait pas (#5104) : la lane
         # reste listée, ses questions sont déclarées non lues.
@@ -1829,10 +2004,18 @@ def render_markdown(data):
         lines.append("")
         for lane in data["lanes"]:
             age = lane["entry_age_days"]
-            suffix = f", entrée âgée de {age} j" if age else ""
+            # Un bloc épinglé n'est pas une « entrée » : le dire, pour que la
+            # provenance se lise sans deviner.
+            pinned_lane = lane.get("source") == "pinned"
+            what = "bloc épinglé" if pinned_lane else "entrée"
+            if age:
+                suffix = (f", bloc âgé de {age} j" if pinned_lane
+                          else f", entrée âgée de {age} j")
+            else:
+                suffix = ""
             status = lane.get("status", "open")
             closed_suffix = ", clôture" if status == "closed" else ""
-            lines.append(f"### {lane['lane']} (entrée du {lane['entry_ts']}"
+            lines.append(f"### {lane['lane']} ({what} du {lane['entry_ts']}"
                          f"{suffix}{closed_suffix}, {lane.get('source', 'live')})")
             if status == "closed":
                 prose = " en prose" if lane.get("closure") == "prose" else ""
@@ -2008,6 +2191,9 @@ def main(argv=None):
     journal_note = journal_degraded_note(data.get("journal"))
     if journal_note:
         print(f"[VUE VIVANTE SEULE : {journal_note}]", file=sys.stderr)
+    pinned_note = pinned_degraded_note(data.get("pinned"))
+    if pinned_note:
+        print(f"[BLOCS ÉPINGLÉS NON LUS : {pinned_note}]", file=sys.stderr)
     if args.as_json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
