@@ -176,6 +176,50 @@ déploie rien.
   assertion de **boîte blanche** (aucun code de sortie ne le distingue) : le hook exporte ses
   helpers et n'exécute son bloc CLI que s'il est le point d'entrée (`require.main === module`), le
   comportement du hook appelé en script est inchangé.
+- **`cd` coupé par une continuation de ligne** (#5323) : hors guillemets, un antislash (bash) ou un
+  backtick (PowerShell) suivi d'une fin de ligne **coupe le `cd`** lui-même : `c` + antislash + fin de
+  ligne + `d ~/.claude && cat settings.json` devient `cd ~/.claude && cat settings.json` sous bash et
+  **lit le fichier** (mesuré 12/12 sur myia-po-2023, en vrai shell Git Bash 5.2.37 : les 8 formes de
+  la famille lisent le marqueur du `.env` factice — lettres coupées, point-virgule, argument coupé,
+  argument coupé dans un sous-dossier, `pushd`, CRLF, dossier relatif, continuation entre le verbe et
+  son argument). La passe des `cd` ne lisait que le texte **brut** (deux jetons, `c` et `d`) :
+  l'ancre était perdue et la cible passait **sans ligne au journal**. Correctif : les `cd` sont aussi
+  lus sur le texte **joint**, et une lecture jointe n'est retenue que si une continuation tombe dans
+  la zone reconnue ; la lecture jointe **remplace** la lecture brute du même `cd` (même position dans
+  le texte brut), et la position est repliquee dans le texte brut pour que `cwdBefore` compare des
+  index du même espace. Contre-épreuves (mesurées) : un `cd` coupé qui vient **après** le verbe
+  n'ancre pas le verbe, un `cd` coupé vers un dossier ordinaire n'ancre rien, et le différentiel des
+  13 824 commandes du corpus ne change **aucun** verdict. **Effet assumé, mesuré** : sous PowerShell
+  5.1 et 7 le backtick n'assemble pas le mot coupé (le parseur insère une espace : `Set-Locati on`
+  est une commande inconnue, **fichier non lu**) — même classe que le jeton coupé par un backtick,
+  refusée depuis #5287. **Mutations mesurées** (7 mutants, tous **tués** par la suite) : lecture
+  jointe retirée, index joint au lieu de l'index brut, lecture jointe ne remplaçant pas la lecture
+  brute, regard**e** sans `<`, `<` et `>` dans la regard**e**, antislash rendu à la classe du
+  préfixe, préfixe de chemin supprimé.
+- **Redirection collée au verbe** (#5323) : `cat<.env` et `cat< .env` sont un verbe d'affichage suivi
+  d'une redirection d'**entrée** : sous bash, le nom du fichier devient l'entrée standard du verbe et
+  le fichier est **lu** (mesuré 12/12 en vrai shell : 5 formes sur 5 lisent le marqueur). La
+  **regarde** de `VERB_RE` n'avait pas de `<` : le verbe n'était pas vu, la cible passait sans ligne
+  au journal. Correctif : `<` est dans la regarde, comme l'espace qui sépare l'opérande. Effet de
+  bord assumé : `<` ouvre la même lecture que l'espace, donc `cat<cible` est refusée ; sous
+  PowerShell `<` est un opérateur réservé (erreur de syntaxe, **fichier non lu**) — sur-refus de la
+  même classe que les sur-refus backtick. La redirection de **sortie** n'est pas couverte (`cat>.env`
+  n'affiche rien, il écrase le fichier) : la garde porte sur la **lecture**.
+- **Backtracking du préfixe de chemin** (#5323) : la classe `[\w.:+~\-]` du préfixe de chemin
+  contenait l'antislash, qui est aussi dans `[\\/]` : une suite de N antislashs se répartissait de
+  2^(N-1) façons et l'expression backtrackait **exponentiellement** (mesuré 12/12 sur ce siège : 16
+  antislashs 1 ms, 20 → 9 ms, 24 → 150 ms, 28 → 2,6 s ; 16,8 s sur ai-01 ; 32 → ~45 s, 64 → heures).
+  Le hook court alors aussi longtemps sur chaque commande de cette forme. Correctif : le préfixe
+  n'accepte plus l'antislash. **L'ensemble des chaînes acceptées est inchangé** (toute chaîne
+  finissant par un séparateur de chemin) ; seule la répartition devient unique, donc le temps est
+  linéaire. Mesuré après correctif : 16, 20, 24, 28 et 64 antislashs à 0 ms. La suite porte une
+  **borne de temps** (100 ms) mesurée en processus sur le `scanCommand` exporté — le mutant qui
+  restaure l'antislash meurt à 24 antislashs (138 ms mesurés).
+- **Retour chariot isolé dans un mot** (#5323, **hors périmètre** du correctif) : Git Bash 5.2.37
+  **supprime** un retour chariot isolé à l'intérieur d'un mot : `ca` + CR + `t .env` devient `cat
+  .env` et **lit le fichier** (mesuré 12/12 sur ce siège, marqueur imprimé) ; la garde le laisse
+  passer (aucune passe ne retire le CR isolé). L'issue #5323 ne listait pas cette forme parmi les
+  trois familles à corriger ; elle est **consignée mesurée** ici et suit un correctif distinct.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
