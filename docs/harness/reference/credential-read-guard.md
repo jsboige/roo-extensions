@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (127 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (214 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -40,6 +40,35 @@ l'issue — **plus `head`, `tail`, `less`, `more`, `nl`** (ajout de cette lane :
 un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot). Sont reconnus : le
 préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les affectations `VAR=valeur`,
 `env VAR=…`, `cmd /c type …`, `powershell -Command …`.
+
+### Les positions d'un verbe d'affichage (#5315)
+
+Un verbe n'est un affichage que **lorsqu'il occupe une position de commande**. La garde reconnaît
+ces positions :
+
+| Position | Forme |
+| --- | --- |
+| début de texte | `cat .env` |
+| après un séparateur shell | `; cat .env`, `&& cat .env`, `\| cat .env`, `{ cat .env; }`, `( cat .env )`, retour chariot seul |
+| après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
+| après un mot-clé de PowerShell | `return`, `throw` |
+| après une affectation | `$x = Get-Content .env`, `FOO=1 cat .env` |
+| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `xargs`, `timeout`, `nice`, `nohup` |
+| après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
+
+La chaîne `cmd` est lue jusqu'à la commande : `cmd /c type .env`, `cmd /c if exist .env type .env`,
+`cmd /c if not exist absent type .env`, `cmd /c if not defined VAR type .env`,
+`cmd /c if errorlevel 0 type .env`, `cmd /c if 1==1 type .env`, `cmd /v:on /c type .env`, et `--%`
+(arrêt de parsing) devant ou après le commutateur. L'extension `.com` compte comme `.exe`
+(`more.com .env`).
+
+Le `cd` d'ancre est reconnu dans les **mêmes** positions : `then cd ~/.claude`, `do cd ~/.claude`, un
+`cd` dans un corps de bloc (`& { cd ~/.claude; … }`) portent l'ancre, sans quoi la cible relative
+passait.
+
+**Ce qui n'est pas une position** : un mot-clé ou un verbe **au milieu** d'une ligne (`echo then cat
+.env`, `echo more .env`), une table ou un nom de variable (`@{type = 1}`, `foreach ($cat in …)`), une
+chaîne qui cite le verbe (`Write-Host 'ne pas faire : type .env'`).
 
 ## Ce qui passe (contre-épreuve structurante)
 
@@ -153,6 +182,20 @@ déploie rien.
   ancre, et la commande passait sans être comptée). Hors périmètre volontaire :
   `~/.claude/x/./settings.json` se replie sur `~/.claude/x/settings.json`, un **autre** fichier — il
   passe, refuser tout `settings.json` sous `.claude` serait du deny-wide.
+- **Positions d'un verbe (#5315)** : les positions listées plus haut sont couvertes, et chaque
+  forme a été jouée dans le **vrai shell** (PowerShell 5.1.26100 et 7.7.0, Git Bash, 12/12) sur des
+  fichiers sentinelles de synthèse : le fichier était lu. **Résidus mesurés** : l'**indirection** —
+  `xargs cat` sans cible littérale, `find … -exec cat {} +`, `cmd /c for %f in (*.env) do type %f` —
+  la cible arrive par l'entrée standard ou par une construction que la garde ne voit pas ; les
+  **enveloppes non listées** (`stdbuf`, `ionice`, `chrt`, `taskset`, `setsid`, `unbuffer`, `watch`) ;
+  `cmd /c call …` (CALL cherche un fichier de commandes, pas la commande : la lecture n'a pas lieu,
+  mesuré) ; un `cd` d'ancre dans une **chaîne** de shell (`bash -c "cd ~/.claude; cat
+  settings.json"` — la chaîne est lue par l'autre shell). **Sur-refusals assumés** : une fonction
+  **définie sans être appelée** (`function f { Get-Content .env }`), une branche `else` **non
+  atteinte** (`if (1) { } else { Get-Content .env }`) et une affectation dont la valeur n'est pas
+  relue sont refusées alors que le shell ne lit rien. Le `*>` (redirection tous flux) est traité par
+  #5308 : là, le `*` est un mot de la redirection, pas un joker de fichier — les deux corrections
+  touchent le même script, le merge se fait dans cet ordre.
 - **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège
   câblé, **mesurée** à ~77–82 ms de médiane (N=30, payload réel, démarrage `node` inclus) ; payée
   par appel, seulement après déploiement.

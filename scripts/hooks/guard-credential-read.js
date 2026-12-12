@@ -48,13 +48,70 @@ const ANCHORED = { "settings.json": ".claude", "config.json": ".claudish" };
 // Noms canoniques qu'un joker (`*`, `?`) peut atteindre hors dossier ancre.
 const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 
-// Verbe d'affichage en position de commande : debut, apres un separateur shell
-// (`|`, `;`, `&&`, `(`, `$(`, guillemet), apres une enveloppe (sudo, env) ou un
-// prefixe de chemin (/usr/bin/, .\), avec ou sans .exe. head/tail/less/more/nl
+// --- Positions d'un verbe d'affichage (#5315) ---------------------------------
+//
+// Le verbe d'affichage n'est vu que s'il est precede d'un separateur reconnu.
+// Hors de ces positions, son segment n'etait pas scanse et la cible passait.
+// Mesures du 11/12 et du 12/12 (PowerShell 5.1.26100 et 7.7.0, Git Bash, fichier
+// sentinelle de synthèse) : 29 formes lisaient le fichier la ou la garde
+// rendait exit 0 — corps de bloc `{ … }`, mot-cle de bash `then`, retour
+// chariot seul, affectation `$x = …`, chaine `cmd /c call …`.
+//
+// La regle vaut pour les deux outils (elle n'ouvre aucune passe : une forme
+// qu'un shell ne lit pas est refusee quand meme — effets assumes, documentes).
+
+// Le LEAD : un separateur shell, ou le debut du texte. `{`, `}`, `)`, le retour
+// chariot seul et `=` ouvrent une instruction dans les shells mesures ; `!` est
+// la negation de bash (`! cat X` lit le fichier).
+const VERB_SEP = "|;&(){}\\r\\n`\"'$=!";
+
+// Un mot-cle qui introduit une commande : bash (`then`, `else`, `elif`, `do`,
+// `time`, `if`, `while`, `until`) et PowerShell (`return`, `throw`). Il est
+// reconnu EN POSITION DE COMMANDE (apres un separateur), pas au milieu d'une
+// ligne : `echo then cat .env` reste un passage. Ses options le suivent :
+// `time -p cat .env` lit le fichier.
+const VERB_KEYWORD = "(?:then|else|elif|do|time|if|while|until|return|throw)";
+
+// Une affectation d'environnement (`FOO=1`) precedant la commande.
+const VERB_ASSIGN = "\\w+=\\S*\\s+";
+
+// La chaine `cmd` : `--%` (arret de parsing de PowerShell), les interrupteurs
+// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis la
+// sous-commande conditionnelle `if [not] exist|defined|errorlevel|<a>==<b>`.
+// `call` est VOLONTAIREMENT absent : `cmd /c call type X` n'est pas une lecture
+// (CALL cherche un fichier de commandes, pas la commande `type`) et
+// `cmd /c call x.bat` lit l'interieur du .bat, invisible pour la garde.
+const CMD_SWITCH = "(?:\\/[a-z]+(?::\\w+)?\\s+)*";
+const CMD_SUB =
+  "(?:(?:if\\s+(?:not\\s+)?(?:(?:exist|defined)\\s+(?:\"[^\"]*\"|\\S+)|errorlevel\\s+\\d+|(?:\"[^\"]*\"|\\S+)==(?:\"[^\"]*\"|\\S+))\\s+)" +
+  "|(?:--%\\s+))*";
+
+// Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
+const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
+
+// Une enveloppe bash qui prend la commande en dernier argument. La liste est
+// ouverte : une enveloppe non listee est un residu mesure (voir la doc).
+const BASH_ENVELOPE =
+  "(?:xargs\\s+(?:-\\S+\\s+)*|timeout\\s+(?:-\\S+\\s+)*\\d+(?:\\.\\d+)?[smhd]?\\s+" +
+  "|nice\\s+(?:-\\S+\\s+)*|nohup\\s+(?:-\\S+\\s+)*)";
+
+// Une enveloppe : un programme qui lance la commande. `env` est suivi de ses
+// affectations par la chaine elle-meme (pas de quantification imbriquee : une
+// commande `env A=1 A=1 …` ne doit pas faire exploser le backtracking).
+const VERB_ENVELOPE =
+  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  VERB_ASSIGN +
+  "|cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])\\s+" + CMD_SWITCH + CMD_SUB +
+  "|" + PS_ENVELOPE +
+  "|" + BASH_ENVELOPE + ")";
+
+// Verbe d'affichage en position de commande : debut, apres un separateur shell,
+// apres une enveloppe (sudo, env, cmd, powershell) ou un mot-cle, ou un prefixe
+// de chemin (/usr/bin/, .\), avec ou sans .exe/.com. head/tail/less/more/nl
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|$)`,
+  String.raw`(?:^|[${VERB_SEP}]|\$\()\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$)`,
   "gi"
 );
 
@@ -229,7 +286,13 @@ function tokensOf(text) {
 // ancre vue sur un `cd`/`pushd`/`Set-Location` est reportee sur les segments
 // suivants, et n'est qu'une ancre — le nom nu doit encore figurer comme
 // operande d'un verbe d'affichage pour refuser.
-const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
+// Le `cd` porte le meme jeu de positions que le verbe (#5315) : un `cd` dans un
+// bloc (`& { cd ~/.claude; type settings.json }`) ou apres un mot-cle de bash
+// (`then cd ~/.claude`) porte l'ancre, sans quoi la cible relative passait.
+const CD_RE = new RegExp(
+  String.raw`(?:^|[${VERB_SEP}]|\$\()\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))`,
+  "gi"
+);
 
 // Les `cd`/`pushd`/`Set-Location` de la commande, DANS L'ORDRE. Deux formes
 // mesurees par Hermes le 03/12 22:49Z sur la tete `b5439973` demandent l'ordre

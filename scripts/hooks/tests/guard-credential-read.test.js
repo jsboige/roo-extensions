@@ -419,6 +419,106 @@ check("  ... la projection de ce fichier tourne et ne fuit pas", projected.code 
 const projectedHome = project("~/absent-pour-test.env");
 check("  ... ~ est compris hors shell (absent = exit 1)", projectedHome.code === 1 && /ENOENT/.test(projectedHome.stderr), projectedHome.stderr);
 
+// --- #5315 : les POSITIONS d'un verbe d'affichage (constat web2, 11-12 et 12/12) ---
+//
+// Le verbe d'affichage n'etait vu qu'apres un separateur reconnu : dans un corps
+// de bloc, apres un mot-cle de bash, apres une affectation, dans une chaine
+// `cmd` ou apres un `cd` cache dans un bloc, le segment du verbe n'etait pas
+// scanse et la cible passait.
+//
+// Chaque forme ci-dessous a ete JOUEE dans le VRAI shell (PowerShell 5.1.26100
+// et 7.7.0, Git Bash) sur des fichiers sentinelles de synthese : le fichier etait
+// lu. Un temoin rouge par forme ; le `main` (f7d5446f) laissait passer les 46.
+//
+// Les formes qui ne lisent pas (une fonction definie sans etre appelee, un `else`
+// non atteint) sont des SUR-REFUSALS assumes : la garde refuse la forme, le
+// shell ne lit rien. Elles ne sont pas des temoins.
+const CR = String.fromCharCode(13); // retour chariot seul
+
+// --- PowerShell : le verbe dans un corps de bloc --------------------------------
+deny("PowerShell : bloc if, le verbe dans le bloc", "PowerShell", { command: "if ($true) { type .env }" });
+deny("PowerShell : bloc appele par &", "PowerShell", { command: "& { Get-Content .env }" });
+deny("PowerShell : bloc foreach", "PowerShell", { command: "foreach ($i in 1) { Get-Content .env }" });
+deny("PowerShell : bloc switch", "PowerShell", { command: "switch (1) { 1 { type .env } }" });
+deny("PowerShell : bloc do", "PowerShell", { command: "do { type .env } while ($false)" });
+deny("PowerShell : bloc try/catch", "PowerShell", { command: "try { Get-Content .env } catch { Get-Content .env }" });
+deny("PowerShell : branche else atteinte", "PowerShell", { command: "if (0) { } else { type .env }" });
+deny("PowerShell : fonction definie puis appelee", "PowerShell", { command: "function f { Get-Content .env }; f" });
+deny("PowerShell : return dans une fonction appelee", "PowerShell", { command: "function f { return Get-Content .env }; f" });
+// --- PowerShell : fin d'instruction sans saut de ligne --------------------------
+deny("PowerShell : retour chariot seul entre deux instructions", "PowerShell", { command: "echo hi" + CR + "type .env" });
+// --- PowerShell : mot-cle de PowerShell ------------------------------------------
+deny("PowerShell : throw", "PowerShell", { command: "throw Get-Content .env" });
+// --- PowerShell : extension .com -------------------------------------------------
+deny("PowerShell : more.com", "PowerShell", { command: "more.com .env" });
+// --- PowerShell : la chaine cmd --------------------------------------------------
+deny("PowerShell : cmd avec --%", "PowerShell", { command: "cmd --% /c type .env" });
+deny("PowerShell : cmd /k", "PowerShell", { command: "cmd /k type .env" });
+deny("PowerShell : cmd /r", "PowerShell", { command: "cmd /r type .env" });
+deny("PowerShell : cmd /c if exist", "PowerShell", { command: "cmd /c if exist .env type .env" });
+deny("PowerShell : cmd /c if not exist", "PowerShell", { command: "cmd /c if not exist absent-xyz.txt type .env" });
+deny("PowerShell : cmd /c if not defined", "PowerShell", { command: "cmd /c if not defined NOVAR_XYZ type .env" });
+deny("PowerShell : cmd /c if errorlevel", "PowerShell", { command: "cmd /c if errorlevel 0 type .env" });
+deny("PowerShell : cmd /c si une comparaison", "PowerShell", { command: "cmd /c if 1==1 type .env" });
+deny("PowerShell : cmd /v:on /c", "PowerShell", { command: "cmd /v:on /c type .env" });
+deny("PowerShell : cmd /c puis --%", "PowerShell", { command: "cmd /c --% type .env" });
+// --- PowerShell : enveloppe PowerShell -------------------------------------------
+deny("PowerShell : pwsh -Command", "PowerShell", { command: "pwsh -NoProfile -Command type .env" });
+deny("PowerShell : powershell -c", "PowerShell", { command: "powershell -NoProfile -c type .env" });
+deny("PowerShell : powershell --% -Command", "PowerShell", { command: "powershell --% -NoProfile -Command type .env" });
+// --- PowerShell : affectation ----------------------------------------------------
+// L'affectation LIT le fichier : la valeur est stockee, pas affichee (la mesure
+// reelle le montre en affichant la variable apres l'affectation).
+deny("PowerShell : affectation d'une lecture", "PowerShell", { command: "$x = Get-Content .env" });
+// --- PowerShell : le cd d'ancre cache dans un bloc --------------------------------
+// La mesure reelle se fait dans un dossier `.claude` jetable ; la forme du test
+// utilise `~/.claude`, que la garde resout comme ancre.
+deny("PowerShell : cd d'ancre dans un bloc & { }", "PowerShell", { command: "& { cd ~/.claude; type settings.json }" });
+deny("PowerShell : cd d'ancre dans un bloc if", "PowerShell", { command: "if ($true) { cd ~/.claude; type settings.json }" });
+
+// --- bash : le verbe apres un mot-cle --------------------------------------------
+deny("bash : mot-cle then", "Bash", { command: "if true; then cat .env; fi" });
+deny("bash : mot-cle else", "Bash", { command: "if false; then echo x; else cat .env; fi" });
+deny("bash : mot-cle do", "Bash", { command: "for f in 1; do cat .env; done" });
+deny("bash : mot-cle time", "Bash", { command: "time cat .env" });
+deny("bash : mot-cle time -p", "Bash", { command: "time -p cat .env" });
+deny("bash : negation", "Bash", { command: "! cat .env" });
+deny("bash : condition de if", "Bash", { command: "if cat .env; then echo y; fi" });
+deny("bash : condition de while", "Bash", { command: "while cat .env; do break; done" });
+deny("bash : condition de until", "Bash", { command: "until cat .env; do break; done" });
+// --- bash : le verbe dans un corps de bloc ---------------------------------------
+deny("bash : bloc { }", "Bash", { command: "{ cat .env; }" });
+deny("bash : case", "Bash", { command: "case x in x) cat .env;; esac" });
+// --- bash : le cd d'ancre cache dans un bloc -------------------------------------
+deny("bash : cd d'ancre apres then", "Bash", { command: "if true; then cd ~/.claude; cat settings.json; fi" });
+deny("bash : cd d'ancre apres do", "Bash", { command: "for i in 1; do cd ~/.claude; cat settings.json; done" });
+deny("bash : cd d'ancre dans un bloc", "Bash", { command: "{ cd ~/.claude; cat settings.json; }" });
+// --- bash : enveloppe qui prend la commande en dernier argument ------------------
+deny("bash : timeout", "Bash", { command: "timeout 5 cat .env" });
+deny("bash : xargs", "Bash", { command: "echo x | xargs cat .env" });
+deny("bash : nice", "Bash", { command: "nice cat .env" });
+deny("bash : nohup", "Bash", { command: "nohup cat .env" });
+
+// --- contre-epreuves : la regle ne doit pas devenir deny-total ------------------
+// Ces six formes ne lisent rien (mesurees dans le vrai shell, 12/12) et doivent
+// continuer de passer : un mot-cle ou un verbe AU MILIEU d'une ligne n'est pas
+// une position de commande, et une table ou un parametre ne sont pas des
+// lectures.
+pass("contre-epreuve : le verbe dans une chaine (PowerShell)", "PowerShell", {
+  command: "Write-Host 'ne pas faire : type .env'",
+});
+pass("contre-epreuve : le verbe dans une table (PowerShell)", "PowerShell", {
+  command: "$h = @{type = 1; cat = 2}; $h",
+});
+pass("contre-epreuve : le verbe dans un nom de variable (PowerShell)", "PowerShell", {
+  command: "foreach ($cat in 1..2) { $cat }",
+});
+pass("contre-epreuve : le verbe dans l'argument de cmd (PowerShell)", "PowerShell", {
+  command: "cmd /c echo type .env",
+});
+pass("contre-epreuve : le mot-cle au milieu d'une ligne (bash)", "Bash", { command: "echo then cat .env" });
+pass("contre-epreuve : le verbe au milieu d'une ligne (bash)", "Bash", { command: "echo more .env" });
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
