@@ -93,8 +93,9 @@ quadratiques mesurées le 12/12). Mesuré en vrai shell le 12/12 (fichier sentin
 Git Bash, PowerShell 5.1 et 7) : ces six formes **lisent** le fichier et sont donc refusées —
 `bash -c "command cat .env"`, `bash -c "env FOO=1 cat .env"`, `sh -c "cat .env"`,
 `c="command cat .env"; $c`, `powershell -NoProfile -Command "cmd /c type .env"` et
-`$c = "cmd /c type .env"; cmd /c $c`. `main` les refuse aussi ; une version intermédiaire de
-cette branche, qui ne lisait derrière un guillemet qu'un verbe, les laissait passer.
+`$c = "cmd /c type .env"; cmd /c $c`. `main` + #5317 les refuse aussi. Sur l'arbre de la fusion
+`main` + #5317, sans cette branche (commit `e3d6b604`), **quatre des six passaient** — les deux
+autres étaient refusées par un autre chemin (mesure du 12/12 par le vrai garde).
 
 La chaîne `cmd` est aussi lue après `call`, qui lance une commande interne : `cmd /c call type .env`
 est refusé. `cmd /c call x.bat` lit l'intérieur du `.bat`, que la garde ne voit pas.

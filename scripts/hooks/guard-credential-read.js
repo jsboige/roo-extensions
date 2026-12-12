@@ -373,8 +373,10 @@ const VERB_PATTERN = new RegExp(
   // shell, 12/12 : `bash -c "command cat X"`, `bash -c "env FOO=1 cat X"`,
   // `sh -c "cat X"`, `c="command cat X"; $c`,
   // `powershell -NoProfile -Command "cmd /c type X"` (5.1 et 7), et
-  // `$c = "cmd /c type X"; cmd /c $c` : les six lisent le fichier). Sans la
-  // chaine, ces six formes passaient ; `main` les refuse (mesure du 12/12).
+  // `$c = "cmd /c type X"; cmd /c $c` : les six lisent le fichier). Mesure du
+  // 12/12 par le vrai garde : sur l'arbre de la fusion `main` + #5317, sans
+  // cette branche, quatre des six passaient (les deux autres etaient refusees
+  // par un autre chemin) ; `main` + #5317 les refuse toutes les six.
   // Le nombre d'enveloppes est borne, la lecture depuis un guillemet est donc
   // bornee elle aussi : les familles mesurees restent sous 0,3 s (12/12).
   String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${VERB_HEAD}` +
