@@ -53,8 +53,19 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // prefixe de chemin (/usr/bin/, .\), avec ou sans .exe. head/tail/less/more/nl
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
+//
+// L'ANTISLASH colle au verbe compte comme un separateur : sous bash, `cat` +
+// antislash + fin de ligne + ` <cible>` devient `cat <cible>` et LIT le
+// fichier (mesure 11/12, ce siege : 9 formes lues en vrai shell — `cat`,
+// `head`, `tail -n 1`, `nl`, `less`, `command cat`, la forme quotee, CRLF et
+// tabulation ; la forme #5287 a, elle, un ESPACE devant l'antislash).
+// Sans l'antislash dans la regarde ci-dessous, la passe principale ne voyait
+// pas le verbe (il etait suivi de l'antislash, hors du jeu de caracteres) et
+// la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
+// dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
+// difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(|)]|$)`,
   "gi"
 );
 
@@ -235,6 +246,17 @@ function tokensOf(text) {
 // continuation. Un verbe intact dans le texte brut est deja vu par la passe
 // principale : l'ignorer ici evite une jointure generale, qui recollait des
 // mots que le shell ne forme pas.
+//
+// Deux precisions, mesurees (revue ai-01 11/12 22:34Z) :
+//   - l'ecart de texte JOINT compte a l'interieur de TOUTE la zone reconnue
+//     (separateur, enveloppe, prefixe, lettres du verbe) : `sudo` + antislash +
+//     fin de ligne + `cat <cible>` est vu ici, le verbe a des lettres intactes ;
+//   - un verbe suivi d'un antislash de continuation (`cat` + antislash + fin de
+//     ligne + ` <cible>`) etait vu DE NULLE PART : pas par la passe principale
+//     (l'antislash etait hors de la regarde de VERB_RE), pas ici (lettres
+//     intactes, ecart APRES la derniere lettre). L'antislash est dans la
+//     regarde : cette forme releve de la passe principale, comme la forme
+//     equivalente du backtick sous PowerShell (deja dans la regarde).
 function joinContinuations(text) {
   const map = [];
   let joined = "";
@@ -328,7 +350,9 @@ function scanJoinedVerbs(text, cds) {
         break;
       }
     }
-    // Un verbe intact dans le texte brut est deja vu par la passe principale.
+    // Un verbe intact dans le texte brut est deja vu par la passe principale
+    // (verbe colle a un antislash ou a un backtick compris : les deux
+    // caracteres de continuation sont dans la regarde de VERB_RE).
     if (!split) continue;
     const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
     if (last === undefined) continue;
@@ -675,20 +699,31 @@ function runHook(d) {
   return 0;
 }
 
-const argv = process.argv.slice(2);
-if (argv.length) {
-  if (argv[0] === "--project" && argv.length === 2 && argv[1]) process.exit(runProjection(argv[1]));
-  process.stderr.write("usage : node guard-credential-read.js --project <fichier>\n");
-  process.exit(1);
-}
-if (process.env.CREDENTIAL_READ_GUARD === "0") process.exit(0);
-let data = "";
-process.stdin.on("data", (c) => (data += c));
-process.stdin.on("end", () => {
-  try {
-    process.exit(runHook(data));
-  } catch (e) {
-    // FAIL-OPEN : payload illisible = laisser passer.
-    process.exit(0);
+// Les helpers de la passe sur le texte joint sont exportes pour la suite de
+// tests (boite blanche, revue ai-01 11/12) : la decision de soudure
+// (`isGlue`) ne change AUCUN verdict de la suite noire — une implementation
+// qui la renvoie toujours vraie y passe aussi — elle ne peut donc etre
+// epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
+// lorsqu'il est le point d'entree : la garde le declenche comme script
+// (`node <chemin du hook>`), ce comportement est inchange.
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents };
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  if (argv.length) {
+    if (argv[0] === "--project" && argv.length === 2 && argv[1]) process.exit(runProjection(argv[1]));
+    process.stderr.write("usage : node guard-credential-read.js --project <fichier>\n");
+    process.exit(1);
   }
-});
+  if (process.env.CREDENTIAL_READ_GUARD === "0") process.exit(0);
+  let data = "";
+  process.stdin.on("data", (c) => (data += c));
+  process.stdin.on("end", () => {
+    try {
+      process.exit(runHook(data));
+    } catch (e) {
+      // FAIL-OPEN : payload illisible = laisser passer.
+      process.exit(0);
+    }
+  });
+}
