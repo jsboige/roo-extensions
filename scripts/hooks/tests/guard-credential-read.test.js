@@ -276,6 +276,376 @@ pass("cible comme argument d'un verbe non liste", "Bash", { command: "wc -l .env
 pass("backup hors perimetre (compte UNPARSED)", "Bash", { command: "cat ~/.claude/settings.json.bak-20261019" });
 pass("grep n'est pas un verbe d'affichage brut liste", "Bash", { command: "grep -l FOO .env.example.txt" });
 
+// --- Constat po-2026 07/12 (comment 7474244979) : la redirection `*>` --------
+// Sous PowerShell, `*>` redirige TOUS les flux : le `*` est le specificateur
+// du flux, pas un operande. Lu comme un joker nu, il atteignait `.env` et
+// refusait toute commande portant un verbe d'affichage ET une redirection tous
+// flux -- dans le segment du verbe, ou dans un segment voisin quand l'etat de
+// guillemet a depasse (verbe cite dans une chaine).
+// Sous bash, `*>` n'est PAS un operateur : `cat *>&1` lit le joker du dossier
+// courant (qui atteint `credentials.json`) vers un flux affiche. La regle vaut
+// pour l'outil PowerShell SEUL ; les memes commandes sous bash restent refusees.
+
+const REPRO_7474244979 =
+  '"n=$(@(Select-String -Path "$T' + BS + 'a.log" -Pattern \'x\').Count)"' +
+  "\n" +
+  '& t.cmd *> "$T' + BS + 'b.log"' +
+  "\n";
+const denyLines = () =>
+  (fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8") : "").split("\n").filter((l) => l.includes('"event":"DENY"')).length;
+
+const beforeRepro = denyLines();
+pass("repro 7474244979 : verbe cite dans une chaine, redirection *> apres", "PowerShell", { command: REPRO_7474244979 });
+check("  ... sans ligne DENY au journal (le compteur a 7 jours n'est pas pollue)", denyLines() === beforeRepro, "DENY avant=" + beforeRepro + " apres=" + denyLines());
+pass("PowerShell : redirection *> dans le segment du verbe", "PowerShell", { command: "Get-Content foo.txt *> bar.log" });
+pass("PowerShell : redirection *>> (ajout)", "PowerShell", { command: "Get-Content foo.txt *>> bar.log" });
+pass("PowerShell : redirection *> vers $null", "PowerShell", { command: "Get-Content foo.txt *> $null" });
+pass("PowerShell : redirection *> vers un chemin entre guillemets", "PowerShell", {
+  command: 'Get-Content foo.txt *> "C:' + BS + "logs" + BS + 'a.log"',
+});
+// `cat (a)*>a.log` : le `*` qui suit une parenthese fermante est bien
+// l'operateur (analyseur PowerShell 5.1 et 7.7.0, mesure 11/12).
+pass("PowerShell : redirection *> apres une parenthese fermante", "PowerShell", { command: "Get-Content (foo.txt)*>out.log" });
+pass("PowerShell : redirection *> puis cible d'un autre segment", "PowerShell", { command: "Get-Content foo.txt *> bar.log; Test-Path .env" });
+// Contre-epreuves : retirer le specificateur ne doit pas retirer un operande.
+deny("PowerShell : cible ET redirection *>", "PowerShell", { command: "Get-Content .env *> out.log" });
+deny("PowerShell : cible comme CIBLE de la redirection", "PowerShell", { command: "Get-Content foo.txt *> $HOME/.claude/settings.json" });
+deny("PowerShell : joker operande colle a la redirection", "PowerShell", { command: "Get-Content *.env *> out.log" });
+deny("PowerShell : joker nu operande", "PowerShell", { command: "Get-Content *" });
+deny("PowerShell : joker nu puis redirection separee par un espace", "PowerShell", { command: "Get-Content * > out.log" });
+deny("PowerShell : joker entre guillemets (developpe par le fournisseur)", "PowerShell", { command: 'Get-Content "*"' });
+deny("PowerShell : joker colle a un nom, .env*", "PowerShell", { command: "Get-Content .env*>out.log" });
+deny("PowerShell : joker colle a un prefixe, .e*", "PowerShell", { command: "Get-Content .e*>out.log" });
+deny("PowerShell : joker ? colle a la redirection", "PowerShell", { command: "Get-Content ?*>out.log" });
+deny("PowerShell : operande entre guillemets colle a *>", "PowerShell", { command: 'Get-Content "x"*>out.log' });
+// Sous bash, `*>` n'est pas un operateur : comportement de `main` a l'identique.
+deny("bash : joker puis redirection vers un fichier", "Bash", { command: "cat foo.txt *> bar.log" });
+deny("bash : joker puis duplication vers la sortie", "Bash", { command: "cat *>&1" });
+deny("bash : joker puis duplication vers stderr", "Bash", { command: "cat *>&2" });
+deny("bash : joker puis /dev/stdout", "Bash", { command: "cat *> /dev/stdout" });
+deny("bash : joker puis /dev/tty", "Bash", { command: "cat *> /dev/tty" });
+deny("bash : joker puis /proc/self/fd/1", "Bash", { command: "cat *> /proc/self/fd/1" });
+deny("bash : joker puis substitution de processus", "Bash", { command: "cat *> >(tee /dev/stderr)" });
+deny("bash : joker nu puis redirection separee par un espace", "Bash", { command: "cat * > out.log" });
+deny("bash : joker nu colle a une fermante puis redirection", "Bash", { command: 'cat "."*>out.log' });
+// L'acceptation du constat : les deux memes lignes avec une VRAIE cible en
+// premiere ligne refusent toujours.
+deny(
+  "repro 7474244979 avec une vraie cible en premiere ligne",
+  "PowerShell",
+  {
+    command:
+      '"n=$(@(Select-String -Path .env -Pattern \'x\').Count)"' +
+      "\n" +
+      '& t.cmd *> "$T' + BS + 'b.log"' +
+      "\n",
+  }
+);
+
+// --- Revue independante 11/12 : `*>` dans une chaine confiee a un AUTRE lexer --
+// Lever la redirection des qu'elle figurait dans le segment du verbe la levait
+// aussi dans une chaine que l'outil PowerShell confie a un autre interprete.
+// La, `*>` n'existe pas : `*` est un joker, `>` une redirection, et le dossier
+// entier est lu (vrais shells PowerShell 5.1 et 7.7.0, mesure 11/12). L'etat ne
+// se devine donc pas dans le segment : il se calcule du DEBUT de la commande
+// (topLevelMap), et seuls les `*>` de premier niveau sont retires.
+// Les quinze formes ci-dessous lisaient le dossier en vrai shell : elles restent
+// refusees, pour l'outil PowerShell comme pour bash.
+
+deny("PowerShell : cmd /c, chaine entre guillemets, type *>&2", "PowerShell", { command: 'cmd /c "type *>&2"' });
+deny("PowerShell : bash -c, chaine entre apostrophes, cat *>&1", "PowerShell", { command: "bash -c 'cat *>&1'" });
+deny("PowerShell : sh -c, chaine entre apostrophes, cat *>&2", "PowerShell", { command: "sh -c 'cat *>&2'" });
+deny("PowerShell : appel de bash.exe par chemin, -c cat *>&1", "PowerShell", {
+  command: "& 'C:" + BS + "Git" + BS + "bash.exe' -c 'cat *>&1'",
+});
+deny("PowerShell : bash -c imbrique dans une sous-expression d'une chaine", "PowerShell", {
+  command: '"a $(bash -c "cat *>&1") b"',
+});
+deny("PowerShell : commentaire portant une apostrophe, puis bash -c cat *>&1", "PowerShell", {
+  command: "# don't run\nbash -c 'cat *>&1'",
+});
+deny("PowerShell : chaine fermee par un guillemet antislashe, puis bash -c", "PowerShell", {
+  command: 'echo "a' + BS + '" ; bash -c "cat *>&1"',
+});
+deny("PowerShell : variable puis cmd /c, type *>&2 dans la variable", "PowerShell", {
+  command: "$x = 'type *>&2'\ncmd /c $x",
+});
+deny("PowerShell : here-string puis cmd /c, type *>&2 dans la here-string", "PowerShell", {
+  command: '$c = @"\ntype *>&2\n"@\ncmd /c $c',
+});
+deny("PowerShell : cmd /c, verbe apres un esperluette dans la chaine", "PowerShell", {
+  command: 'cmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : Start-Process -ArgumentList, type *>&2", "PowerShell", {
+  command: "Start-Process cmd -ArgumentList '/c','type *>&2' -Wait",
+});
+deny("PowerShell : arret d'analyse --%, cmd /c (type *>&2)", "PowerShell", { command: "cmd --% /c (type *>&2)" });
+// Un `*>` de premier niveau, mais une liste separee par des virgules : la cible
+// est lue quand meme (`Get-Content <cible>,x.txt *> log`, mesure 11/12).
+deny("PowerShell : liste a virgule ET redirection *>", "PowerShell", { command: "Get-Content .env,x.txt *> bar.log" });
+// Le verbe est alimente par un pipeline : ce qu'il lit n'est pas dans son segment.
+deny("PowerShell : verbe alimente par un pipeline ET redirection *>", "PowerShell", {
+  command: "Get-ChildItem * | Get-Content *> x.log",
+});
+// Le pipeline continue apres une fin de ligne : mesure 11/12, le dossier entier
+// est lu sur 5.1 comme sur 7.7.0.
+deny("PowerShell : pipeline continue apres une fin de ligne ET redirection *>", "PowerShell", {
+  command: "Get-ChildItem * |\n  Get-Content *> x.log",
+});
+// Contre-epreuves bash : meme formes, meme refus -- `*>` n'y est jamais un operateur.
+deny("bash : cmd /c, chaine entre guillemets, type *>&2", "Bash", { command: 'cmd /c "type *>&2"' });
+deny("bash : bash -c, chaine entre apostrophes, cat *>&1", "Bash", { command: "bash -c 'cat *>&1'" });
+
+// La face utile de la regle : quand l'OUTIL PowerShell est le lexer, il consomme
+// le `*>` lui-meme, meme devant une commande native (mesure 11/12 : rien n'est lu
+// sur 5.1 ni sur 7.7.0). Ces formes doivent passer.
+pass("PowerShell : cmd /c type *>&2, le lexer PowerShell consomme le *>", "PowerShell", { command: "cmd /c type *>&2" });
+pass("PowerShell : cmd /c \"type\" *>&2, le lexer PowerShell consomme le *>", "PowerShell", { command: 'cmd /c "type" *>&2' });
+pass("PowerShell : cmd /c type foo.txt *> o.log", "PowerShell", { command: "cmd /c type foo.txt *> o.log" });
+pass("PowerShell : powershell -Command entre guillemets echappes", "PowerShell", {
+  command: 'powershell -NoProfile -Command "cmd /c ' + BS + '"type *>&2' + BS + '""',
+});
+pass("PowerShell : iex d'une chaine a guillemets doublon", "PowerShell", { command: 'iex "cmd /c "type *>&2""' });
+// L'etat se calcule du debut de la commande : une chaine, un commentaire ou un
+// pipeline AVANT ou APRES le verbe ne doit ni etendre ni reduire la zone retiree.
+pass("PowerShell : redirection *>&1 vers la sortie", "PowerShell", { command: "Get-Content foo.txt *>&1" });
+pass("PowerShell : operande entre guillemets puis redirection *>", "PowerShell", { command: 'Get-Content "foo.txt" *> bar.log' });
+pass("PowerShell : chaine d'un segment precedent puis redirection *>", "PowerShell", {
+  command: 'Write-Host "x"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : commentaire portant une apostrophe puis redirection *>", "PowerShell", {
+  command: "# c'est ok\nGet-Content foo.txt *> bar.log",
+});
+pass("PowerShell : redirection *> puis pipeline apres le verbe", "PowerShell", {
+  command: "Get-Content foo.txt *> bar.log | Out-Null",
+});
+// L'instruction precedente est fermee (fin de ligne apres une commande ou `}`,
+// ou pipeline seulement dans un commentaire) : la redirection de la ligne du
+// verbe reste la sienne (mesure 11/12 : seul foo.txt est lu).
+pass("PowerShell : instruction fermee a la ligne precedente, puis redirection *>", "PowerShell", {
+  command: "Get-ChildItem * | Measure-Object\nGet-Content foo.txt *> bar.log",
+});
+pass("PowerShell : table de hachage fermee a la ligne precedente, puis redirection *>", "PowerShell", {
+  command: "$x = @{\n  a = 1\n}\nGet-Content foo.txt *> bar.log",
+});
+pass("PowerShell : pipeline dans une ligne de commentaire, puis redirection *>", "PowerShell", {
+  command: "# trier | afficher\nGet-Content foo.txt *> bar.log",
+});
+
+// --- Revue independante 12/12 (PR #5308) : duplication de flux puis cible ----
+// `*>&1` et `2>&1` portent le `&` sur lequel le segment du verbe se fermait :
+// la cible qui suivait la duplication n'etait jamais examinee. `Get-Content
+// *>&1 .env` passait (exit 0), et `main` refuse -- par le joker nu `*` que sa
+// lecture garde. Jouees en shell reel le 12/12 (PowerShell 5.1 et 7.7.0, Git
+// Bash) sur des fichiers inoffensifs : le fichier est lu et ecrit sur la
+// sortie. Le segment ne se ferme plus sur le `&` d'une redirection.
+// Les seize refus ci-dessous rougissent sur la tete 1cb327fe de cette PR ; les
+// six premiers et les deux fin de ligne sont verts sur `main` (regression de la
+// PR), les six autres y sont rouges (racine plus ancienne, hors du changement
+// `*>`).
+deny("PowerShell : redirection tous flux vers la sortie, puis cible", "PowerShell", { command: "Get-Content *>&1 .env" });
+deny("PowerShell : alias cat, redirection tous flux vers la sortie, puis cible", "PowerShell", { command: "cat *>&1 .env" });
+deny("PowerShell : alias gc, redirection tous flux vers la sortie, puis credentials.json", "PowerShell", {
+  command: "gc *>&1 credentials.json",
+});
+deny("PowerShell : redirection tous flux vers la sortie, puis settings.json", "PowerShell", {
+  command: "Get-Content *>&1 $HOME/.claude/settings.json",
+});
+deny("PowerShell : redirection tous flux vers la sortie, puis settings.json entre guillemets", "PowerShell", {
+  command: 'Get-Content *>&1 "$HOME/.claude/settings.json"',
+});
+deny("PowerShell : redirection tous flux vers la sortie, puis liste a virgule", "PowerShell", { command: "Get-Content *>&1 .env,x.txt" });
+deny("PowerShell : fin de ligne (LF), redirection tous flux vers la sortie, puis cible", "PowerShell", {
+  command: "Get-Content foo.txt 2>&1\nGet-Content *>&1 .env",
+});
+deny("PowerShell : fin de ligne (CRLF), redirection tous flux vers la sortie, puis cible", "PowerShell", {
+  command: "Get-Content foo.txt 2>&1\r\nGet-Content *>&1 .env",
+});
+// Racine plus ancienne : `main` laisse aussi passer, et le shell lit.
+deny("PowerShell : duplication 2>&1 puis cible", "PowerShell", { command: "Get-Content 2>&1 .env" });
+deny("PowerShell : alias cat, duplication 2>&1 puis cible", "PowerShell", { command: "cat 2>&1 .env" });
+deny("PowerShell : alias type, duplication 2>&1 puis cible", "PowerShell", { command: "type 2>&1 .env" });
+deny("bash : duplication 2>&1 puis cible", "Bash", { command: "cat 2>&1 .env" });
+deny("bash : duplication >&1 puis cible", "Bash", { command: "cat >&1 .env" });
+deny("bash : un operande, duplication 2>&1, puis cible", "Bash", { command: "cat foo.txt 2>&1 .env" });
+// Effets assumes, mesures : le shell ne lit pas ces deux formes. `main` les
+// refuse ; le refus est garde.
+deny("PowerShell : redirection tous flux vers stderr, puis cible", "PowerShell", { command: "Get-Content *>&2 .env" });
+deny("PowerShell : redirection tous flux vers la sortie, arret d'analyse, puis cible", "PowerShell", {
+  command: "Get-Content *>&1 --% .env",
+});
+// Contre-epreuves : le `&` OPERATEUR (arriere-plan) ferme toujours le segment.
+pass("bash : duplication puis arriere-plan, verbe suivant sans cible", "Bash", { command: "cat foo.txt 2>&1 & cat bar.txt" });
+pass("bash : duplication vers stderr, point-virgule, verbe suivant sans cible", "Bash", { command: "cat foo.txt >&2; cat bar.txt" });
+pass("bash : duplication puis pipeline", "Bash", { command: "cat foo.txt 2>&1 | grep -n KEY" });
+pass("bash : nohup, journal, duplication, arriere-plan, verbe suivant sans cible", "Bash", {
+  command: "nohup cat foo.txt > log 2>&1 & cat bar.txt",
+});
+pass("PowerShell : cmd /c, duplication puis esperluette dans la chaine", "PowerShell", {
+  command: 'cmd /c "type foo.txt 2>&1 & type bar.txt"',
+});
+pass("PowerShell : duplication vers un fichier, point-virgule, verbe suivant sans cible", "PowerShell", {
+  command: "Write-Output x 2>&1 > a.log; Get-Content b.txt",
+});
+pass("PowerShell : verbe nourri par un pipeline apres une duplication", "PowerShell", { command: "git status 2>&1 | cat" });
+pass("PowerShell : duplication, fin de ligne (CRLF), verbe suivant sans cible", "PowerShell", {
+  command: "Get-Content foo.txt 2>&1\r\nGet-Content bar.txt 2>&1",
+});
+
+// --- Revue independante 11/12, passe 2 : le scan suit le LEXEUR de PowerShell --
+// Premier etat de cette PR : le `*>` etait leve des qu'il paraissait hors chaine
+// pour le scan, et le scan lisait les commentaires, les variables entre
+// accolades, les guillemets typographiques et les suites de `$` autrement que
+// l'analyseur. Un `*>` que PowerShell lit DANS une chaine etait donc retire, et
+// la garde laissait passer ce que `main` refuse. Invariant retenu : tout `*`
+// retire est, pour l'analyseur PowerShell (5.1 et 7.7.0), une redirection lue
+// sur une chaine qui s'analyse sans erreur ; dans le doute, rien n'est retire.
+// Les formes ci-dessous passaient sur la tete 874fe42d : elles sont refusees de
+// nouveau, comme sur `main`.
+
+// `#` n'ouvre un commentaire a coup sur qu'en debut de jeton : apres un blanc,
+// `;`, `|`, `&`, `(`, `{` ou `,`. Ailleurs son role depend du mode de
+// l'analyseur : apres `=`, `>`, `*`, `]`, une quote, `)`, `}`, un blanc echape.
+deny("PowerShell : # colle a un signe egal, puis cmd /c type *>&2", "PowerShell", {
+  command: '$x =# "\ncmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : # colle a une redirection, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c echo hi ># "\ncmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : # colle a un joker, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c echo hi *# "\ncmd /c "echo hi & type *>&2"',
+});
+deny("PowerShell : # colle a une variable entre accolades, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c ${x}# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # colle a un crochet fermant, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c a]# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # colle a une quote fermante dans un mot, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c a"s"# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres une parenthese fermante, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c (1)# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres une accolade fermante, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c {1}# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres une chaine fermee, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c "s"# "\necho hi & type *>&2" "x"',
+});
+deny("PowerShell : # apres un blanc echappe, puis cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c a` # "\necho hi & type *>&2" "x"',
+});
+// Une variable entre accolades se lit jusqu'au PREMIER `}` : la quote qui suit
+// en fait partie, et la chaine de cmd n'est pas fermee la ou le scan le croyait.
+deny("PowerShell : accolade de variable avant une quote, cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c "${a"b} & type *>&2"',
+});
+// Guillemets typographiques : ils ferment une chaine ouverte par une quote ASCII.
+deny("PowerShell : guillemets typographiques doubles autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c “echo hi & type *>&2”",
+});
+deny("PowerShell : guillemets typographiques bas autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c „echo hi & type *>&2“",
+});
+deny("PowerShell : guillemets typographiques simples autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c ‘echo hi & type *>&2’",
+});
+deny("PowerShell : guillemets typographiques simples bas autour de cmd /c type *>&2", "PowerShell", {
+  command: "cmd /c ‚echo hi & type *>&2‛",
+});
+deny("PowerShell : guillemet typographique dans une sous-expression de chaine", "PowerShell", {
+  command: 'cmd /c "$(cmd /c “echo hi & type *>&2”)"',
+});
+// Une suite PAIRE de `$` devant `(` est litterale dans une chaine double : la
+// parenthese n'ouvre pas de sous-expression.
+deny("PowerShell : suite paire de $ devant une parenthese, cmd /c type *>&2", "PowerShell", {
+  command: 'cmd /c "a$$(: & type *>&2" y',
+});
+// Un `$` ECHAPPE par un backtick est litteral : il ne forme pas la paire `$$`
+// (la variable automatique) avec le `$` suivant. Le compteur de la suite de `$`
+// est donc celui des `$` NON echappes : ``a`$$(…)`` rouvre la sous-expression,
+// ``a`$$$(…)`` non (mesure 5.1 et 7.7.0, 12/12). Sur les cinq formes
+// ci-dessous, le shell REEL lit le dossier courant — le `.env` et le
+// `credentials.json` de la fixture y passent — donc la garde doit refuser :
+// le `*` y est un joker de cmd, pas une redirection. Les QUATRE premieres
+// epinglent le correctif (la tete precedente les laissait passer) ; la
+// cinquieme documente le modele seulement (elle etait deja refusee).
+deny("PowerShell : $ echappe puis $$, la sous-expression reexecutee", "PowerShell", {
+  command: 'cmd /c "a`$$(cmd /c "type *>&2")"',
+});
+deny("PowerShell : $ echappe puis $$, bash dans la sous-expression", "PowerShell", {
+  command: 'cmd /c "a`$$(bash -c "cat *>&1")"',
+});
+deny("PowerShell : $ echappe puis deux paires de $$", "PowerShell", {
+  command: 'cmd /c "a`$$$$(cmd /c "type *>&2")"',
+});
+deny("PowerShell : $ echappe puis $$, puis redirection *> sur un nom benin", "PowerShell", {
+  command: '"a`$$(cmd /c "type *>&2")"; Get-Content bbb-r3.txt *> x.log',
+});
+deny("PowerShell : deux backticks avant le $, la sous-expression rouvre", "PowerShell", {
+  command: 'cmd /c "a``$(cmd /c "type *>&2")"',
+});
+// Contre-epreuves mesurees : ces deux formes n'EXECUTENT rien (le shell echoue
+// a les analyser) — la sous-expression est inerte, le `*>&2` est une
+// redirection PowerShell et non un joker. La garde peut les laisser passer.
+pass("PowerShell : $ echappe puis paire de $$ — sous-expression inerte", "PowerShell", {
+  command: 'cmd /c "a`$$$(cmd /c "type *>&2")"',
+});
+pass("PowerShell : $ echappe puis $$, sous-expression invalide", "PowerShell", {
+  command: 'cmd /c "echo `$$( & type *>&2"',
+});
+// Un blanc echappe par un backtick ne separe pas deux jetons.
+deny("PowerShell : blanc echappe entre le verbe et *>&2", "PowerShell", { command: "cmd /c type` *>&2" });
+deny("PowerShell : tabulation echappee entre le verbe et *>&2", "PowerShell", { command: "cmd /c type`\t*>&2" });
+
+// Le verbe est nourri par un pipeline meme quand une ligne de commentaire, une
+// ligne vide ou une continuation par backtick separe le `|` du verbe (passe du
+// coordinateur sur 874fe42d : dossiers sentinelles lus en vrai shell sur 5.1
+// et 7.7.0, avec LF comme avec CRLF). Dans le doute le verbe est lu comme
+// nourri, et la garde refuse.
+const PIPE_FED = [
+  ["une ligne de commentaire (LF), redirection *>", "Get-ChildItem * |\n  # read every file\n  Get-Content *> out.log"],
+  ["une ligne de commentaire (CRLF), redirection *>", "Get-ChildItem * |\r\n  # read every file\r\n  Get-Content *> out.log"],
+  ["une ligne de commentaire (LF), redirection *>&1", "Get-ChildItem * |\n  # read every file\n  Get-Content *>&1"],
+  ["une ligne de commentaire apres Get-ChildItem -Force", "Get-ChildItem -Force |\n  # read every file\n  Get-Content *> out.log"],
+  ["des lignes de commentaire et une ligne vide", "Get-ChildItem * |\n# liste\n\n  Get-Content *> x.log"],
+  ["deux lignes de commentaire seules", "Get-ChildItem * |\n# a\n# b\nGet-Content *> x.log"],
+  ["une ligne vide", "Get-ChildItem * |\n\n  Get-Content *> out.log"],
+  ["une continuation par backtick (LF)", "Get-ChildItem * | `\n  Get-Content *> x.log"],
+  ["une continuation par backtick (CRLF)", "Get-ChildItem * | `\r\n  Get-Content *> x.log"],
+  ["deux continuations par backtick, redirection *>&1", "Get-ChildItem * | `\n`\n  Get-Content *>&1"],
+  ["deux continuations par backtick (CRLF), redirection *>&1", "Get-ChildItem * | `\r\n`\r\n  Get-Content *>&1"],
+  ["une continuation par backtick dans un bloc de script", "Get-ChildItem * | ForEach-Object { `\n  Get-Content *> x.log }"],
+];
+for (const [label, command] of PIPE_FED) {
+  deny("PowerShell : pipeline puis " + label, "PowerShell", { command });
+}
+
+// Contre-epreuves : la lecture utile de la regle est conservee. Une chaine, un
+// commentaire ou une ligne fermee AVANT le verbe n'empeche pas le retrait.
+pass("PowerShell : continuation par backtick avant la redirection *>", "PowerShell", {
+  command: "Get-Content foo.txt `\n  *> bar.log",
+});
+pass("PowerShell : variable entre accolades dans un segment precedent, puis redirection *>", "PowerShell", {
+  command: '$p = "${env:PATH}"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : suite paire de $ dans une chaine, puis redirection *>", "PowerShell", {
+  command: '$s = "a$$(1)b"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : suite impaire de $ dans une chaine, puis redirection *>", "PowerShell", {
+  command: '$s = "x$$$((1 + 1))y"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : quote echappee dans une chaine, puis redirection *>", "PowerShell", {
+  command: '$s = "a`"b"; Get-Content foo.txt *> bar.log',
+});
+pass("PowerShell : instruction fermee par CRLF a la ligne precedente, puis redirection *>", "PowerShell", {
+  command: "Get-ChildItem * | Measure-Object\r\nGet-Content foo.txt *> bar.log",
+});
+pass("PowerShell : instruction fermee, puis une ligne de commentaire, puis redirection *>", "PowerShell", {
+  command: "Get-ChildItem * | Measure-Object\n# lu\nGet-Content foo.txt *> bar.log",
+});
+
 // --- Journal : un refus = une ligne, sans texte de commande ---
 
 const logText = fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8") : "";

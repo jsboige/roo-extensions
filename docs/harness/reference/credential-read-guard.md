@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (127 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (289 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -50,6 +50,50 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
   passe, `grep -c KEY .env | tail -1` passe (la cible est l'opérande de `grep`, pas de `tail`).
 - `git gc --prune=now` n'est pas le verbe `gc`.
 - `echo 'ne pas faire : cat .env'` : la cible est dans une chaîne d'un autre verbe.
+- Un joker **nu collé à `>`** (`*> journal`, PowerShell : tous les flux) est le spécificateur du flux
+  redirigé, pas un opérande : `Get-Content foo.txt *> bar.log` passe, sans ligne au journal (constat
+  po-2026 du 07/12). **Outil ET grammaire** : la règle vaut là, et seulement là, où **PowerShell est
+  le lexer**. Sous bash, `*>` n'est pas un opérateur : le `*` reste un joker opérande, qui atteint
+  `credentials.json` — `cat foo.txt *> bar.log` et `cat *>&1` restent refusés, comme avant. Sous
+  l'outil PowerShell, elle vaut quand le `*>` est de **premier niveau** ; son état est calculé **depuis
+  le début de la commande** (chaînes, commentaires, sous-expressions), jamais depuis le verbe.
+  - **Refusés** (mesure 11/12, shells 5.1 et 7.7.0 : le dossier entier était lu) : `*>` dans une
+    chaîne confiée à un autre interprète — `cmd /c "type *>&2"`, `bash -c 'cat *>&1'`,
+    `"$(bash -c "cat *>&1")"`, une variable ou une here-string passée à `cmd /c`, `Start-Process
+    -ArgumentList`, après `--%` (arrêt d'analyse) ; `*>` de premier niveau mais **liste à virgules**
+    (`Get-Content .env,x.txt *> journal` : la cible est lue quand même) ou **verbe alimenté par un
+    pipeline** (`Get-ChildItem * | Get-Content *> journal` : ce qu'il lit n'est pas dans son segment ;
+    le pipeline compte aussi quand la fin de ligne le continue — `Get-ChildItem * |` puis le verbe à
+    la ligne : le dossier entier est lu, journal de 7,9 Mo en moins d'une minute sur les deux shells).
+  - **Invariant** (revue indépendante et passe du coordinateur, 11/12) : un `*` n'est retiré que si,
+    pour le lexer de PowerShell (mesuré sur l'analyseur 5.1 et 7.7.0), il ouvre une redirection sur
+    une chaîne qui s'analyse sans erreur. Le scan suit le lexer, pas la grammaire : blanc du lexer,
+    `#` en début de jeton seulement, `${nom}` lu jusqu'au premier `}`, suite de `$` devant `(`. Tout
+    ce qu'il ne sait pas lire coupe le retrait pour la suite — un `#` dont le rôle dépend du mode de
+    l'analyseur (après `=`, `>`, `)`, `}`…), un guillemet typographique (U+2018 à U+201F, qui ferme
+    une chaîne ouverte par une quote ASCII), `--%`, une here-string, un `<#`. **Refusés** alors que le
+    premier état de cette modification les laissait passer : `cmd /c “echo hi & type *>&2”`,
+    `cmd /c "a$$(: & type *>&2"`, `$x =# "` puis `cmd /c "echo hi & type *>&2"`, un blanc échappé
+    entre le verbe et `*>&2`.
+  - **Verbe nourri par un pipeline** : le regard arrière ne s'arrête qu'au premier caractère lisible
+    qui ne soit pas un blanc — une ligne de commentaire, une ligne vide ou une fin de ligne échappée
+    par un backtick, entre le `|` et le verbe, ne ferme pas le pipeline (LF comme CRLF). Dans le
+    doute le verbe est lu comme nourri, et la garde refuse.
+  - **Passe** (mesure 11/12 : rien n'est lu, PowerShell consomme le `*>` devant une commande native) :
+    `cmd /c type *>&2`, `cmd /c "type" *>&2`, `cmd /c type foo.txt *> journal` ; de même
+    `Get-Content foo.txt *> journal` à la suite d'une instruction fermée à la ligne précédente
+    (un pipeline dans un commentaire, une table de hachage close).
+  - Sous PowerShell restent aussi refusés : `Get-Content *`, `Get-Content * > journal`,
+    `Get-Content "*"` (un joker entre guillemets est développé quand même), `Get-Content .env*>journal`,
+    `Get-Content .env *> journal`.
+  - **Duplication de flux puis cible** (revue indépendante du 12/12) : `*>&1` comme `2>&1` portent le `&` sur
+    lequel le segment du verbe se fermait — la cible qui suivait la duplication n'était jamais examinée.
+    `Get-Content *>&1 .env` passait sur la tête `1cb327fe` (refusé sur `main`, par le joker nu `*` que sa
+    lecture garde) ; `cat 2>&1 .env` et `cat >&1 .env` passent aussi sur `main`. Le shell réel lit le fichier
+    et l'écrit sur la sortie (mesure 12/12, PowerShell 5.1 et 7.7.0, Git Bash). Le segment du verbe ne se
+    ferme plus sur le `&` d'une redirection : refusés sur les deux outils — `*>&N` puis cible, `2>&1` puis
+    cible. Restent refusés alors que le shell ne lit pas (refus de `main` conservé) : `Get-Content *>&2 .env`,
+    `Get-Content *>&1 --% .env`.
 - Une **sauvegarde** (`settings.json.bak-*`, `.env~`, `.claude.json.backup`) n'est pas l'une des six
   cibles : ça passe, compté `UNPARSED` (limite connue, voir plus bas).
 - `CREDENTIAL_READ_GUARD=0` : rollback, la garde est inactive.
@@ -118,6 +162,31 @@ déploie rien.
   combien de fois ça arrive avant d'étendre.
 - **`Grep` dédié et `grep <cible>`** : non couverts (le motif de recherche, pas un affichage brut de
   fichier) — chemin de fuite réel, consigné mesuré, pas masqué.
+- **Verbe cité dans une chaîne, parité de guillemets (mesuré 10/12, #5288)** : l'état de guillemets est
+  lu depuis le verbe ; une sous-expression PowerShell citée (`"n=$(@(Select-String …).Count)"`) inverse
+  la parité et le segment déborde sur les suivants : une cible nommée exactement, ou un joker
+  **opérande**, dans un segment tiers est refusé à tort (`… ; Test-Path .env`). Seul le joker nu de
+  `*>` (outil PowerShell) n'est plus lu comme un opérande — et depuis la revue du 11/12, l'état de ce
+  joker est calculé depuis le **début** de la commande, pas depuis le verbe ; la parité des segments
+  voisins elle-même n'est pas corrigée.
+- **Verbe non précédé d'un séparateur reconnu** (mesuré 11/12, shells PowerShell 5.1 et 7.7.0, hors du
+  changement `*>` — identique avant et après) : la garde reconnaît un verbe qui suit un séparateur
+  (`;`, `|`, `&`, une fin de ligne, `(`). Un verbe écrit juste après une **accolade ouvrante** ou un
+  `then`/`do` **passe**, et le fichier est lu : `& { Get-Content <cible> }`,
+  `if ($true) { Get-Content <cible> }`, `foreach ($f in 'a') { gc <cible> }`, le corps d'une
+  `function`, `$(Get-Content <cible>)`. Passent aussi, sans redirection : `cmd --% /c type <cible>`,
+  la liste à virgules `Get-Content <cible>,x.txt`, le verbe alimenté par un pipeline
+  `Get-ChildItem * | Get-Content`. Formes bash de la même famille (`{ cat <cible>; }`,
+  `if true; then cat <cible>; fi`, `for …; do cat <cible>; done`) : lecture mesurée en shell réel
+  (Git Bash, 11/12). Inventaire complémentaire (retour chariot seul, `return`/`throw`, `cmd` avec
+  `/k` `/r` `call` `if exist`, `more.com`) : #5315. À traiter dans un volet distinct.
+- **Retrait coupé dans le doute** : après une construction que le scan ne sait pas lire (un `#` après
+  `=`, `>`, `)` ou `}`, un guillemet typographique, `--%`), un `*>` de premier niveau plus loin garde
+  la lecture d'avant cette modification (refusé). Effet assumé : le refus est celui que la garde
+  opposait déjà.
+- **Opérande entre guillemets collé à `*>`** : `Get-Content "x"*>journal` reste refusé sous PowerShell,
+  alors que l'analyseur y lit l'opérande `"x"` puis la redirection. Un `*` précédé d'un guillemet
+  fermant n'est jamais retiré : `"*"` est un joker opérande. Faux positif assumé, forme rare.
 - **Variables non résolues** : `F=~/.env; cat $F` passe (la garde ne résout pas les variables).
 - **Scripts et encodages** : un `.ps1` qui lit le fichier, `base64`, UTF-16, `python -c` : hors
   périmètre.

@@ -22,6 +22,16 @@
 //   - exit 0  : laisser passer — y compris sur doute de parse (FAIL-OPEN : la
 //               commande est comptee UNPARSED, son texte n'est jamais journalise)
 //
+// Outil ET grammaire : `*>` n'est l'operateur de redirection des flux que la
+// ou PowerShell est le lexer. Sous bash il ne l'est jamais : `cat *>&1` lit
+// le joker du dossier courant vers un flux affiche et reste refuse. Sous
+// l'outil PowerShell il ne l'est pas non plus dans une chaine confiee a un
+// autre interprete -- `bash -c 'cat *>&1'`, `cmd /c "type *>&2"`, `"$(bash -c
+// "cat *>&1")"` -- : le `*` y est un joker, `>` la redirection, et le dossier
+// entier est lu (revue independante du 11/12, vrais shells 5.1 et 7.7.0).
+// L'etat ne se devine pas dans le segment du verbe : il se calcule du debut
+// de la commande (cf. topLevelMap).
+//
 // Projection (le meme script, hors hook) : des NOMS, jamais une valeur.
 //   node guard-credential-read.js --project ~/.claude/settings.json
 //   node guard-credential-read.js --project .env
@@ -61,6 +71,254 @@ const VERB_RE = new RegExp(
 // Decoupe en jetons : espaces, operateurs shell et guillemets. Un chemin quote
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
 const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
+
+// `*>` : sous PowerShell, le `*` est le SPECIFICATEUR du flux redirige (tous les
+// flux), pas un operande. Sous bash, `*>` n'est PAS un operateur : le lexer
+// donne le mot `*` — un joker qui atteint `credentials.json` — puis la
+// redirection `>…`. La regle ne vaut donc QUE pour l'outil PowerShell, et la
+// ou PowerShell est le lexer.
+// Mesure du parsing PowerShell (5.1 et 7.7.0, 11/12) : `*` colle a `>` et en
+// debut de jeton, c'est TOUJOURS l'operateur de redirection (`cat *>` : aucun
+// argument) ; `*1>`, `.e*>`, `?*>` et `` `*` `` restent des operandes.
+const SPEC_START_RE = /[\s|;&)]$/;
+
+// Blancs du lexer PowerShell (mesure sur l'analyseur 5.1 et 7.7.0, 11/12) :
+// ceux de JavaScript `\s`, sans U+FEFF, plus U+0085.
+const PS_SPACE_CLASS = "\\t\\n\\v\\f\\r \\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000";
+const PS_SPACE_RE = new RegExp("[" + PS_SPACE_CLASS + "]");
+
+// Un `#` ouvre un commentaire A COUP SUR quand il commence un jeton : en tete
+// du texte, ou apres un blanc top-level, `;`, `|`, `&`, `(`, `{` ou `,`.
+// Apres autre chose (une lettre, `$`, `=`, `>`, `)`, `}`, une quote fermante,
+// `${x}`...), l'analyseur PowerShell ouvre un commentaire dans certains
+// contextes et lit le `#` comme faisant partie du jeton dans d'autres : le
+// scan ne tranche pas, la suite du texte est INCONNUE.
+const COMMENT_BEFORE_RE = new RegExp("[" + PS_SPACE_CLASS + ";|&({,]");
+
+// Ou PowerShell est-il le lexer ? Rend, pour chaque caractere de la commande,
+// vrai s'il est lu hors de toute chaine, de tout commentaire et de tout jeton
+// que le scan sait borner. Le scan suit le LEXEUR de PowerShell (mesure sur
+// l'analyseur 5.1 et 7.7.0, 11/12), pas sa grammaire :
+//   - l'antislash n'echappe rien ; le backtick echappe le caractere suivant,
+//     une fin de ligne incluse ;
+//   - `''` (entre simples) et `""` (entre doubles) echappent une quote ;
+//   - `$(` dans une chaine double rouvre une expression, avec ses propres
+//     chaines et ses parentheses : `$$` est la VARIABLE AUTOMATIQUE (le
+//     dernier jeton de la ligne precedente), donc une paire de `$` est
+//     litterale (`$$(`), et une suite IMPAIRE de `$` non echappes laisse le
+//     dernier `$` rouvrir l'expression (`$$$(`). Un `$` ECHAPPE par un
+//     backtick est litteral et ne participe PAS a la paire : ``a`$$(…)``
+//     reexecute la sous-expression, ``a`$$$(…)`` non (mesure 5.1 et 7.7.0,
+//     12/12) ;
+//   - `${nom}` est un seul jeton, lu jusqu'au PREMIER `}` ;
+//   - `#` en debut de jeton : commentaire jusqu'au premier `\r` ou `\n`.
+// Toute construction que ce scan ne sait pas lire rend la suite INCONNUE :
+// plus rien n'y est retire.
+//   - un guillemet typographique (U+2018 a U+201F), MEME dans une chaine : il
+//     ferme une chaine ouverte par une quote ASCII, ou ouvre un jeton ;
+//   - un `#` dont le role depend du mode de l'analyseur (voir ci-dessus) ;
+//   - `${` sans `}`, ou suivi d'autre chose qu'un nom ;
+//   - chaine multiligne `@'` ou `@"`, commentaire de bloc `<#`, arret
+//     d'analyse `--%`, backtick suivi d'un guillemet double hors chaine.
+// Pourquoi couper large : un `*>` que ce scan lit hors chaine alors que
+// PowerShell le lit DANS une chaine serait retire a tort, et un `*` ecrit
+// dans une chaine est un joker que le fournisseur de fichiers developpe. Un
+// `*>` tenu a tort pour du texte n'est juste pas retire (lecture de `main`).
+function topLevelMap(text) {
+  const n = text.length;
+  const top = new Array(n);
+  const stack = [];
+  let unknown = false;
+  let i = 0;
+  // Nombre de `$` NON echappes dans la suite en cours, modulo 2 : 0 = la suite
+  // est paire (`$$` = variable automatique, litteral), 1 = la suite est
+  // impaire (le dernier `$` peut rouvrir une sous-expression).
+  let dollars = 0;
+  // `${` en position i : un seul jeton, ferme au PREMIER `}`. Rend l'index de
+  // ce `}` quand le contenu est un nom de variable, -1 sinon.
+  const bracedEnd = (at) => {
+    const close = text.indexOf("}", at + 2);
+    return close === -1 || !/^[\p{L}\p{Nd}_.:]+$/u.test(text.slice(at + 2, close)) ? -1 : close;
+  };
+  while (i < n) {
+    if (unknown) {
+      top[i] = false;
+      i += 1;
+      continue;
+    }
+    const c = text[i];
+    const prev = i ? text[i - 1] : "";
+    const frame = stack[stack.length - 1];
+    if (c >= "‘" && c <= "‟") {
+      unknown = true;
+      continue;
+    }
+    if (c === "$" && text[i + 1] === "{" && !(frame && frame.q === "'")) {
+      const close = bracedEnd(i);
+      if (close === -1) {
+        unknown = true;
+        continue;
+      }
+      for (let k = i; k <= close; k++) top[k] = false;
+      dollars = 0;
+      i = close + 1;
+      continue;
+    }
+    if (frame && frame.q) {
+      top[i] = false;
+      if (c === "`" && frame.q === '"') {
+        if (i + 1 < n) top[i + 1] = false;
+        // Le caractere echappe est litteral : un `$` echappe casse la suite
+        // de `$` (il ne forme pas une paire avec le suivant).
+        dollars = 0;
+        i += 2;
+        continue;
+      }
+      if (c === "$" && frame.q === '"') {
+        // Suite de `$` non echappes : `$$` est la variable automatique, donc
+        // une paire est litterale ; seule une suite IMPAIRE laisse le dernier
+        // `$` rouvrir une sous-expression.
+        if (dollars % 2 === 0) {
+          if (text[i + 1] === "(") {
+            stack.push({ paren: 1 });
+            dollars = 0;
+            i += 2;
+            continue;
+          }
+          if (text[i + 1] === "$") {
+            dollars = 1;
+            i += 1;
+            continue;
+          }
+        }
+        dollars = 0;
+      }
+      if (c === frame.q) {
+        if (text[i + 1] === c) i += 2;
+        else {
+          stack.pop();
+          dollars = 0;
+          i += 1;
+        }
+      } else i += 1;
+      continue;
+    }
+    top[i] = true;
+    if (c === "'" || c === '"') {
+      if (text[i + 1] === c) {
+        if (i + 1 < n) top[i + 1] = true;
+        i += 2;
+      } else {
+        stack.push({ q: c });
+        dollars = 0;
+        i += 1;
+      }
+      continue;
+    }
+    if (c === "`") {
+      if (text[i + 1] === '"') {
+        unknown = true;
+        continue;
+      }
+      // Le caractere echappe est hors du texte lisible ; une fin de ligne CRLF
+      // echappee compte pour UN caractere (ses deux morceaux).
+      const step = text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+      for (let k = i + 1; k < Math.min(i + step, n); k++) top[k] = false;
+      i += step;
+      continue;
+    }
+    if (c === "@" && (text[i + 1] === "'" || text[i + 1] === '"')) {
+      unknown = true;
+      continue;
+    }
+    if (c === "<" && text[i + 1] === "#") {
+      unknown = true;
+      continue;
+    }
+    if (c === "#") {
+      if (prev !== "" && (top[i - 1] !== true || !COMMENT_BEFORE_RE.test(prev))) {
+        unknown = true;
+        continue;
+      }
+      let end = i;
+      while (end < n && text[end] !== "\n" && text[end] !== "\r") end += 1;
+      for (let k = i; k < end; k++) top[k] = false;
+      i = end;
+      continue;
+    }
+    if (c === "-" && text.startsWith("--%", i)) {
+      unknown = true;
+      continue;
+    }
+    if (frame && frame.paren) {
+      if (c === "(") frame.paren += 1;
+      else if (c === ")" && --frame.paren === 0) stack.pop();
+    }
+    i += 1;
+  }
+  return top;
+}
+
+// Le verbe est-il nourri par un pipeline ? Un `|` hors guillemets, dans la
+// meme instruction, donne au verbe ce que le segment precedent produirait :
+// `Get-ChildItem * | Get-Content *> journal` lit tout le dossier, et le joker
+// n'est pas dans le segment du verbe. La garde ne suit pas les pipelines : ce
+// segment garde la lecture de `main`. L'instruction se ferme sur `;`, et sur
+// une fin de ligne qui ne continue rien : `|`, `{`, `(`, `,` ou `=` en fin de
+// ligne la laissent ouverte (`Get-ChildItem * |` puis le verbe a la ligne).
+// Le regard arriere ne s'arrete qu'au premier caractere top-level qui ne soit
+// ni un blanc ni hors-chaine : une ligne de commentaire, une ligne vide ou
+// une fin de ligne echappee par un backtick, entre le `|` et le verbe, ne
+// ferme pas le pipeline (mesure 5.1 et 7.7.0, 11/12). Dans le doute le verbe
+// est lu comme nourri, et la garde refuse.
+// Le verbe matche commence souvent par le `|` lui-meme (`ls | cat`).
+const CONTINUES_LINE_RE = /[|{(,=]/;
+function fedByPipe(text, from, top) {
+  for (let i = from; i >= 0; i--) {
+    if (!top[i]) continue;
+    const c = text[i];
+    if (c === "|") return true;
+    if (c === ";") return false;
+    if (c === "\n" || c === "\r") {
+      let j = i - 1;
+      while (j >= 0 && (!top[j] || PS_SPACE_RE.test(text[j]))) j -= 1;
+      if (j < 0 || !CONTINUES_LINE_RE.test(text[j])) return false;
+      i = j + 1;
+    }
+  }
+  return false;
+}
+
+// Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`), dans le
+// segment qui commence a `from` du texte. Cinq conditions, toutes
+// necessaires : le `*` COMMENCE un jeton (precede d'un blanc, d'un separateur
+// ou de `)`) et est colle a `>` ; PowerShell est le lexer a cet endroit --
+// le `*`, le `>` et le caractere qui precede sont top-level
+// (`top[from + i]`) ; le verbe n'est pas nourri par un pipeline ; le segment
+// ne porte aucune VIRGULE -- `Get-Content .env,x.txt *> journal` lit les deux
+// fichiers, et la virgule n'est pas un separateur de jetons. Entre guillemets
+// (`"*"`), un joker est developpe par le fournisseur de fichiers quand meme.
+// Scan lineaire, sans backtracking : la regle ne peut qu'ENLEVER un jeton
+// joker, jamais en ajouter un.
+function stripRedirectSpecs(segment, from, top, text) {
+  let out = "";
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    const before = i ? segment[i - 1] : text[from - 1] || "";
+    if (
+      c === "*" &&
+      segment[i + 1] === ">" &&
+      top[from + i] === true &&
+      top[from + i - 1] !== false &&
+      top[from + i + 1] !== false &&
+      SPEC_START_RE.test(before)
+    ) {
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
 
 // --- Chemins -----------------------------------------------------------------
 
@@ -212,7 +470,16 @@ function segmentEnd(command, from) {
       if ((k >= 0 && command[k] === ",") || parens > 0) continue;
       return i;
     }
-    if (c === "|" || c === ";" || c === "&") return i;
+    if (c === "|" || c === ";") return i;
+    // `&` d'une redirection de flux (`2>&1`, `*>&1`, `1>&2`) : operateur de la
+    // meme commande, pas un separateur. Ferme sur lui, le segment s'arretait a
+    // `*>&1` et la cible qui suivait n'etait jamais examinee : `Get-Content *>&1
+    // .env` passait (exit 0) alors que le shell reel lit le fichier (mesure
+    // 5.1 et 7.7.0, 12/12 ; revue independante du 12/12). Sous bash, `cat 2>&1
+    // .env` et `cat >&1 .env` lisaient de meme, et passaient aussi. Dans les
+    // trois shells un `>` suivi de `&` est une redirection ; ne ferme que sur
+    // le `&` OPERATEUR (appel, arriere-plan) : celui que ne precede pas `>`.
+    if (c === "&" && command[i - 1] !== ">") return i;
   }
   return command.length;
 }
@@ -293,9 +560,11 @@ function variants(tok) {
 
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
-function scanCommand(command) {
+function scanCommand(command, tool) {
   const text = String(command || "");
   const cds = cdEvents(text);
+  // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
+  const top = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
   VERB_RE.lastIndex = 0;
   let doubtful = false;
   let m;
@@ -307,8 +576,15 @@ function scanCommand(command) {
     // shell colle les deux moities). Sous PowerShell un jeton coupe par un
     // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
     // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
-    const segJoined = seg.replace(CONTINUATION_RE, "");
-    const tokens = segJoined === seg ? tokensOf(seg) : tokensOf(seg).concat(tokensOf(segJoined));
+    // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
+    // PowerShell, et la ou PowerShell est le lexer (cf. topLevelMap). Le
+    // retrait precede le collage : il n'ote qu'un `*`, jamais une continuation.
+    const scanned =
+      top && seg.indexOf(",") === -1 && !fedByPipe(text, m.index, top)
+        ? stripRedirectSpecs(seg, from, top, text)
+        : seg;
+    const segJoined = scanned.replace(CONTINUATION_RE, "");
+    const tokens = segJoined === scanned ? tokensOf(scanned) : tokensOf(scanned).concat(tokensOf(segJoined));
     const cwd = cwdBefore(cds, m.index);
     const anchors = anchorsOf(cwd);
     for (const tok of tokens) {
@@ -582,7 +858,7 @@ function runHook(d) {
     return 2;
   }
   if (tool === "Bash" || tool === "PowerShell") {
-    const scan = scanCommand(input.command);
+    const scan = scanCommand(input.command, tool);
     if (scan.hit) {
       scan.hit.tool = tool;
       logEvent(Object.assign({}, base, { event: "DENY", tool, file: publicName(scan.hit) }));
