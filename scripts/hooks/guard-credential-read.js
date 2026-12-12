@@ -470,7 +470,16 @@ function segmentEnd(command, from) {
       if ((k >= 0 && command[k] === ",") || parens > 0) continue;
       return i;
     }
-    if (c === "|" || c === ";" || c === "&") return i;
+    if (c === "|" || c === ";") return i;
+    // `&` d'une redirection de flux (`2>&1`, `*>&1`, `1>&2`) : operateur de la
+    // meme commande, pas un separateur. Ferme sur lui, le segment s'arretait a
+    // `*>&1` et la cible qui suivait n'etait jamais examinee : `Get-Content *>&1
+    // .env` passait (exit 0) alors que le shell reel lit le fichier (mesure
+    // 5.1 et 7.7.0, 12/12 ; revue independante du 12/12). Sous bash, `cat 2>&1
+    // .env` et `cat >&1 .env` lisaient de meme, et passaient aussi. Dans les
+    // trois shells un `>` suivi de `&` est une redirection ; ne ferme que sur
+    // le `&` OPERATEUR (appel, arriere-plan) : celui que ne precede pas `>`.
+    if (c === "&" && command[i - 1] !== ">") return i;
   }
   return command.length;
 }

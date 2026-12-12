@@ -432,6 +432,66 @@ pass("PowerShell : pipeline dans une ligne de commentaire, puis redirection *>",
   command: "# trier | afficher\nGet-Content foo.txt *> bar.log",
 });
 
+// --- Revue independante 12/12 (PR #5308) : duplication de flux puis cible ----
+// `*>&1` et `2>&1` portent le `&` sur lequel le segment du verbe se fermait :
+// la cible qui suivait la duplication n'etait jamais examinee. `Get-Content
+// *>&1 .env` passait (exit 0), et `main` refuse -- par le joker nu `*` que sa
+// lecture garde. Jouees en shell reel le 12/12 (PowerShell 5.1 et 7.7.0, Git
+// Bash) sur des fichiers inoffensifs : le fichier est lu et ecrit sur la
+// sortie. Le segment ne se ferme plus sur le `&` d'une redirection.
+// Les seize refus ci-dessous rougissent sur la tete 1cb327fe de cette PR ; les
+// six premiers et les deux fin de ligne sont verts sur `main` (regression de la
+// PR), les six autres y sont rouges (racine plus ancienne, hors du changement
+// `*>`).
+deny("PowerShell : redirection tous flux vers la sortie, puis cible", "PowerShell", { command: "Get-Content *>&1 .env" });
+deny("PowerShell : alias cat, redirection tous flux vers la sortie, puis cible", "PowerShell", { command: "cat *>&1 .env" });
+deny("PowerShell : alias gc, redirection tous flux vers la sortie, puis credentials.json", "PowerShell", {
+  command: "gc *>&1 credentials.json",
+});
+deny("PowerShell : redirection tous flux vers la sortie, puis settings.json", "PowerShell", {
+  command: "Get-Content *>&1 $HOME/.claude/settings.json",
+});
+deny("PowerShell : redirection tous flux vers la sortie, puis settings.json entre guillemets", "PowerShell", {
+  command: 'Get-Content *>&1 "$HOME/.claude/settings.json"',
+});
+deny("PowerShell : redirection tous flux vers la sortie, puis liste a virgule", "PowerShell", { command: "Get-Content *>&1 .env,x.txt" });
+deny("PowerShell : fin de ligne (LF), redirection tous flux vers la sortie, puis cible", "PowerShell", {
+  command: "Get-Content foo.txt 2>&1\nGet-Content *>&1 .env",
+});
+deny("PowerShell : fin de ligne (CRLF), redirection tous flux vers la sortie, puis cible", "PowerShell", {
+  command: "Get-Content foo.txt 2>&1\r\nGet-Content *>&1 .env",
+});
+// Racine plus ancienne : `main` laisse aussi passer, et le shell lit.
+deny("PowerShell : duplication 2>&1 puis cible", "PowerShell", { command: "Get-Content 2>&1 .env" });
+deny("PowerShell : alias cat, duplication 2>&1 puis cible", "PowerShell", { command: "cat 2>&1 .env" });
+deny("PowerShell : alias type, duplication 2>&1 puis cible", "PowerShell", { command: "type 2>&1 .env" });
+deny("bash : duplication 2>&1 puis cible", "Bash", { command: "cat 2>&1 .env" });
+deny("bash : duplication >&1 puis cible", "Bash", { command: "cat >&1 .env" });
+deny("bash : un operande, duplication 2>&1, puis cible", "Bash", { command: "cat foo.txt 2>&1 .env" });
+// Effets assumes, mesures : le shell ne lit pas ces deux formes. `main` les
+// refuse ; le refus est garde.
+deny("PowerShell : redirection tous flux vers stderr, puis cible", "PowerShell", { command: "Get-Content *>&2 .env" });
+deny("PowerShell : redirection tous flux vers la sortie, arret d'analyse, puis cible", "PowerShell", {
+  command: "Get-Content *>&1 --% .env",
+});
+// Contre-epreuves : le `&` OPERATEUR (arriere-plan) ferme toujours le segment.
+pass("bash : duplication puis arriere-plan, verbe suivant sans cible", "Bash", { command: "cat foo.txt 2>&1 & cat bar.txt" });
+pass("bash : duplication vers stderr, point-virgule, verbe suivant sans cible", "Bash", { command: "cat foo.txt >&2; cat bar.txt" });
+pass("bash : duplication puis pipeline", "Bash", { command: "cat foo.txt 2>&1 | grep -n KEY" });
+pass("bash : nohup, journal, duplication, arriere-plan, verbe suivant sans cible", "Bash", {
+  command: "nohup cat foo.txt > log 2>&1 & cat bar.txt",
+});
+pass("PowerShell : cmd /c, duplication puis esperluette dans la chaine", "PowerShell", {
+  command: 'cmd /c "type foo.txt 2>&1 & type bar.txt"',
+});
+pass("PowerShell : duplication vers un fichier, point-virgule, verbe suivant sans cible", "PowerShell", {
+  command: "Write-Output x 2>&1 > a.log; Get-Content b.txt",
+});
+pass("PowerShell : verbe nourri par un pipeline apres une duplication", "PowerShell", { command: "git status 2>&1 | cat" });
+pass("PowerShell : duplication, fin de ligne (CRLF), verbe suivant sans cible", "PowerShell", {
+  command: "Get-Content foo.txt 2>&1\r\nGet-Content bar.txt 2>&1",
+});
+
 // --- Revue independante 11/12, passe 2 : le scan suit le LEXEUR de PowerShell --
 // Premier etat de cette PR : le `*>` etait leve des qu'il paraissait hors chaine
 // pour le scan, et le scan lisait les commentaires, les variables entre
