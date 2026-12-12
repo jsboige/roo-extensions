@@ -4,24 +4,40 @@
 
 param(
     [string]$Baseline = "myia-ai-01",
-    [string]$OutputDir = $null  # Sera déterminé depuis $env:ROOSYNC_SHARED_PATH
+    [string]$OutputDir = $null  # Défaut : <dépôt>/outputs (local, gitignoré) — #5257
 )
 
-# CORRECTION Bug #368: Utiliser ROOSYNC_SHARED_PATH depuis l'environnement, JAMAIS de chemin local dans le dépôt
+# #5257 : le rapport MCP est un artefact DÉRIVÉ, local. Son défaut ne tombe plus
+# dans $env:ROOSYNC_SHARED_PATH/dashboards : cet écrivain réécrivait un fichier
+# GDrive hors PG et hors miroir d'export, ce qui invalidait durablement le
+# critère de gel de la famille `dashboards` (#4131). ROOSYNC_SHARED_PATH reste
+# requis, mais comme ENTRÉE seule (les inventaires comparés) — Bug #368 vaut
+# toujours en lecture.
 if (-not $OutputDir) {
     if (-not $env:ROOSYNC_SHARED_PATH) {
-        Write-Error "ROOSYNC_SHARED_PATH non configuré - impossible de générer le dashboard"
+        Write-Error "ROOSYNC_SHARED_PATH non configuré - impossible de lire les inventaires"
         exit 1
     }
-    $OutputDir = Join-Path $env:ROOSYNC_SHARED_PATH "dashboards"
+    $repoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    $OutputDir = Join-Path $repoRoot "outputs"
 }
 
-# Fix #413: If ROOSYNC_SHARED_PATH not set but OutputDir is, derive it (strip /dashboards suffix)
+# Fix #413 : ROOSYNC_SHARED_PATH absent mais -OutputDir fourni — le chemin partagé se
+# déduit du parent de la sortie, à UNE condition : que ce parent porte le dossier
+# `inventories` lu plus bas (Bug #368). Avant #5257 la sortie finissait par /dashboards
+# et la déduction était juste par construction ; avec le défaut <dépôt>/outputs, le
+# parent est la racine du dépôt — déduire sans contrôle y cherchait des inventaires
+# absents et rendait un dashboard VIDE, exit 0 (revue de rx#5284, R2). Sans inventaire
+# sous le parent : même refus explicite que la garde ci-dessus.
 if (-not $env:ROOSYNC_SHARED_PATH -and $OutputDir) {
     $parentDir = Split-Path $OutputDir -Parent
-    if ($parentDir) {
+    if ($parentDir -and (Test-Path -LiteralPath (Join-Path $parentDir "inventories") -PathType Container)) {
         $env:ROOSYNC_SHARED_PATH = $parentDir
         Write-Host "ROOSYNC_SHARED_PATH dérivé de OutputDir: $parentDir" -ForegroundColor DarkYellow
+    }
+    else {
+        Write-Error "ROOSYNC_SHARED_PATH non configuré et aucun dossier 'inventories' sous '$parentDir' - impossible de lire les inventaires"
+        exit 1
     }
 }
 
