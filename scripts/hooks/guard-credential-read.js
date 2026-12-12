@@ -62,16 +62,21 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // Sans l'antislash dans la regarde ci-dessous, la passe principale ne voyait
 // pas le verbe (il etait suivi de l'antislash, hors du jeu de caracteres) et
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
-// dans la regarde, MAIS DEVANT UNE FIN DE LIGNE SEULEMENT (#5331) : suivi
-// d'autre chose, c'est un echappement (bash) ou un caractere ordinaire
-// (PowerShell), jamais une fin de verbe -- `"C:\src\cat\a.txt"` est un chemin
+// dans la regarde, MAIS DEVANT UN BLANC SEULEMENT (#5331) : devant une fin de
+// ligne c'est la continuation de bash ; devant une espace ou une tabulation
+// c'est cmd.exe, qui reconnait sa commande interne malgre l'antislash --
+// `type\ <cible>` et `cmd /c "type\ <cible>"` LISENT le fichier (mesure
+// 12/12, ai-01 puis ce siege : marqueur imprime). Suivi d'autre chose,
+// l'antislash est un echappement (bash) ou un caractere ordinaire
+// (PowerShell, cmd.exe : `type\<cible>` colle ne lit pas), jamais une fin de
+// verbe -- `"C:\src\cat\a.txt"` est un chemin
 // dont un composant s'appelle `cat`, pas un `cat`. L'antislash nu dans la
 // regarde refusait cette forme des que `.env` figurait dans le segment
 // (mesure 12/12, ai-01 puis ce siege : 9 formes, aucun affichage en vrai
 // shell). L'espace qui suit la fin de ligne reste ce qui fait la difference
 // entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|\\\r?\n|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|\\\s|$)`,
   "gi"
 );
 
@@ -262,7 +267,7 @@ function tokensOf(text) {
 //     (l'antislash etait hors de la regarde de VERB_RE), pas ici (lettres
 //     intactes, ecart APRES la derniere lettre). L'antislash de continuation
 //     est dans la regarde, lui seul (#5331 : un antislash suivi d'autre chose
-//     qu'une fin de ligne n'est jamais une fin de verbe) : cette forme releve
+//     qu'un blanc n'est jamais une fin de verbe) : cette forme releve
 //     de la passe principale, comme la forme equivalente du backtick sous
 //     PowerShell (deja dans la regarde).
 function joinContinuations(text) {

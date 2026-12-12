@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (191 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (209 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -165,7 +165,7 @@ déploie rien.
   Elle n'était vue par personne : la passe principale ne matchait pas le verbe (l'antislash était hors
   de la **regarde** de `VERB_RE`) et la passe sur le texte joint l'ignorait (les lettres du verbe sont
   intactes) — sortie 0, **aucune** ligne au journal. Correctif : l'antislash est dans la **regarde** —
-  devant une fin de ligne **seulement** depuis #5331, point suivant —, parité avec le backtick de
+  devant un blanc **seulement** depuis #5331, point suivant —, parité avec le backtick de
   PowerShell qui y était déjà (#5287). Contre-épreuves (mesurées, le
   refus ne devient pas total) : `cat` + antislash + fin de ligne + ` package.json` et `ls` + antislash
   + fin de ligne + ` .env` passent toujours. **Effet assumé, mesuré** : sans l'espace qui suit la fin
@@ -184,19 +184,28 @@ déploie rien.
   vrai shell le 12/12, PowerShell 5.1 et Git Bash, fichiers factices : `Copy-Item`, `Test-Path`,
   `Get-Content`, `Get-Item`, `ls` et `echo` sur de tels chemins, marqueur jamais imprimé ; ai-01
   rapporte 0 avant #5317, ce siège a mesuré 9 formes à 2 sur `main` = `91648fd9`). La regarde ne
-  retient donc l'antislash que **devant une fin de ligne** (LF ou CRLF) : suivi d'autre chose, c'est
-  un échappement (bash) ou un caractère ordinaire (PowerShell), jamais une fin de verbe. Le
+  retient donc l'antislash que **devant un blanc** : une fin de ligne (LF, CRLF, CR isolé) est la
+  continuation de bash ; une espace ou une tabulation, c'est **cmd.exe**, qui reconnaît sa commande
+  **interne** malgré l'antislash qui termine le mot — `type\ .env` et `cmd /c "type\ .env"`
+  **lisent** le fichier (revue ai-01 12/12 16:01Z, puis mesure sur ce siège : marqueur imprimé avec
+  une espace, une tabulation, sans guillemets, par `cmd /c` et `cmd //c`). Suivi d'autre chose,
+  l'antislash est un échappement (bash) ou un caractère ordinaire (PowerShell, cmd.exe :
+  `type\.env` collé ne lit pas), jamais une fin de verbe. Le
   **backtick** n'est pas restreint de même : en bash il ouvre une substitution de commande, et
   `cat` + backtick + `printf " .env"` + backtick **lit** le fichier quand la sortie commence par une
   espace (mesuré, marqueur imprimé) ; la forme collée `cat` + backtick + `echo .env` + backtick ne
   lit pas (`cat.env`, commande inconnue). **Différentiel** (les deux gardes chargées dans un même
-  processus, 13 824 commandes : 6 en-têtes × 12 verbes × 24 suites du verbe × 8 fins) : 8 784
-  verdicts identiques, 5 040 refus levés — tous dans la classe visée, un verbe suivi d'un antislash
-  qui n'est pas une fin de ligne —, **aucun nouveau refus** ; les lignes de continuation LF et CRLF
-  sont identiques (576/576, 300 refus de chaque côté). **Mutation mesurée** (5 mutants, tous
-  **tués**) : antislash nu — par les 9 assertions de passe de cette famille, et par elles seules ;
-  pas d'antislash ; LF sans CR — par l'assertion CRLF ; antislash suivi de n'importe quoi ; backtick
-  restreint comme l'antislash — par la seule assertion de refus du backtick. Hors de ce correctif,
+  processus, 13 824 commandes : 6 en-têtes × 12 verbes × 24 suites du verbe × 8 fins) : 9 684
+  verdicts identiques, 4 140 refus levés — tous dans la classe visée, un verbe suivi d'un antislash
+  qui n'est pas devant un blanc —, **aucun nouveau refus** ; les lignes LF, CRLF, CR isolé, espace
+  et tabulation sont identiques (576/576, 300 refus de chaque côté). **Mutation mesurée** (9 mutants,
+  tous **tués**) : regarde de la tête `41fb9f5e` (fin de ligne seulement) — par les 6 assertions de
+  refus `cmd`, et par elles seules ; antislash nu — par les 10 assertions de passe (les 9 de cette
+  famille et celle du verbe collé sous `cmd /c`), et par elles seules ; pas d'antislash ; espace
+  seule ; espace ou LF sans tabulation ni CR — par l'assertion CRLF et celle de la tabulation ;
+  blanc ou lettre de chemin ; backtick
+  restreint comme l'antislash — par la seule assertion de refus du backtick ; antislash suivi de
+  n'importe quoi ; LF seule. Hors de ce correctif,
   déjà listé dans #5331 : l'orthographe du verbe (`ca` + antislash + `t .env` lit le fichier en vrai
   bash et passe, même famille que `c\at .env`).
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la

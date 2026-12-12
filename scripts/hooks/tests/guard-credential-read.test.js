@@ -313,6 +313,30 @@ pass("composant de chemin nomme comme un verbe : barres obliques", "PowerShell",
 // inconnue) : c'est la forme qui lit que l'assertion suivante refuse.
 deny("backtick colle au verbe, substitution dont la sortie commence par une espace", "Bash", { command: "cat" + TK + 'printf " .env"' + TK });
 
+// --- Revue ai-01 12/12 16:01Z : l'antislash DEVANT UN BLANC est une fin de
+// verbe ---
+// La restriction a une fin de ligne seule (ci-dessus) laissait passer
+// `type\ .env` : cmd.exe reconnait sa commande INTERNE malgre l'antislash qui
+// termine le mot, et affiche le fichier. Mesure 12/12, ai-01 puis ce siege
+// (marqueur imprime) : devant une espace, devant une tabulation, sans
+// guillemets, par `cmd /c` et par `cmd //c`. Ces temoins sont ROUGES sur la
+// tete 41fb9f5e (regarde restreinte a `\\\r?\n`) et VERTS sur le correctif.
+const CMD_BS_BLANK = [
+  ["cmd /c, forme citee", 'cmd /c "type' + BS + ' .env"'],
+  ["cmd //c, forme citee", 'cmd //c "type' + BS + ' .env"'],
+  ["cmd /c, sans guillemets", "cmd /c type" + BS + " .env"],
+  ["cmd /c, tabulation", 'cmd /c "type' + BS + '\t.env"'],
+  ["verbe nu", "type" + BS + " .env"],
+  ["verbe nu, cat", "cat" + BS + " .env"],
+];
+for (const [name, command] of CMD_BS_BLANK) {
+  deny("antislash puis blanc : " + name, "Bash", { command });
+}
+// La frontiere : colle au caractere qui suit, l'antislash n'est pas une fin de
+// verbe -- cmd.exe non plus ne lit pas cette forme (« syntaxe du nom de
+// fichier incorrecte », mesure 12/12, ce siege).
+pass("antislash colle, pas une fin de verbe : cmd /c", "Bash", { command: 'cmd /c "type' + BS + 'a.txt" .env' });
+
 // --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
 // `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
 // separes par une continuation dans le texte BRUT. AUCUN code de sortie ne
