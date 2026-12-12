@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (243 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (255 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -49,12 +49,18 @@ ces positions :
 | Position | Forme |
 | --- | --- |
 | début de texte | `cat .env` |
-| après un séparateur shell | `; cat .env`, `&& cat .env`, `\| cat .env`, `{ cat .env; }`, `( cat .env )`, retour chariot seul |
+| après un séparateur shell | `; cat .env`, `&& cat .env`, `! cat .env`, `\| cat .env`, `{ cat .env; }`, `( cat .env )`, retour chariot seul |
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
-| après une affectation | `$x = Get-Content .env`, `FOO=1 cat .env` |
+| après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `FOO=1 cat .env` |
 | après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
+
+Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
+affectation d'environnement (`FOO=1 cat .env`) et une affectation de PowerShell (`$x = …`). Une
+valeur égale à un verbe ne compte pas : `awk -v s=cat '{print s}' .env` et
+`PAGER=less git log --oneline -- .env.example` passent — rien n'est lu (mesure Git Bash du 12/12 ;
+revue indépendante de la PR #5329).
 
 La chaîne `cmd` est lue jusqu'à la commande : `cmd /c type .env`, `cmd /c if exist .env type .env`,
 `cmd /c if not exist absent type .env`, `cmd /c if not defined VAR type .env`,
@@ -78,7 +84,7 @@ chaîne qui cite le verbe (`Write-Host 'ne pas faire : type .env'`).
 **La limite d'une chaîne** : la garde ne lit pas les guillemets ; un séparateur ou un mot-clé écrit
 dans une chaîne est vu comme dans le reste de la ligne. Une chaîne passe quand aucun mot-clé de la
 liste ne précède le verbe et qu'aucun caractère de tête (séparateur, parenthèse, accolade, guillemet,
-`$`, `=`, `!`) ne se trouve entre le début de la chaîne et le verbe. `Write-Host 'x type .env'` passe ;
+`$`, `!`, ou `=` après une variable de PowerShell) ne se trouve entre le début de la chaîne et le verbe. `Write-Host 'x type .env'` passe ;
 `Write-Host "type .env"`, `Write-Host 'then type .env'` et `Write-Host 'x; type .env'` sont refusés
 alors que le shell n'affiche que du texte.
 
@@ -158,6 +164,12 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
   fusion à la main de #5317, #5308 et de cette branche, la passe sur le texte joint de #5317
   lisant l'expression nue : `$x = ` + continuation + ` .env` et `echo a; ` + continuation +
   ` .env` étaient refusés, alors que `main`, #5317 seule et cette branche seule les passent.
+- **Deux lectures d'un `/c` dans la chaîne `cmd`** (tête `c53c5b99`, avant le correctif de la revue
+  indépendante du 12/12) : le motif des interrupteurs figurait avant et après le commutateur, et un
+  `/c`, `/k` ou `/r` placé avant lui avait deux lectures. `"cmd /c /c "` × 2 000 puis `x` (20 Ko) et
+  `"cmd /c /k "` × 2 000 ne rendaient aucun verdict en 20 s ; `"cmd "` puis `"/c "` × 20 000 (60 Ko)
+  prenait 3,98 s (`main` : 0,05 à 0,06 s). Les interrupteurs d'avant le commutateur n'absorbent plus
+  `/c`, `/k`, `/r` : 0,10 à 0,15 s, jusqu'à 600 Ko.
 - **Résidus mesurés, non corrigés ici** :
   - une suite d'enveloppes séparées par des fins de ligne grandit comme le carré de la longueur :
     (fin de ligne + `cmd /c `) × 3 000 / 6 000 / 12 000 (24 / 48 / 96 Ko) → 0,74 / 2,15 / 8,40 s
@@ -166,11 +178,12 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
     relance la lecture.
   - une suite de barres obliques inverses après un séparateur double à chaque caractère : 22 →
     0,6 s, 28 → pas de verdict en 20 s, sur `main` comme sur la tête corrigée (#5323, point 3).
-- **Bornes gardées par la suite** : huit entrées de 166 octets à 200 Ko doivent rendre le verdict
-  attendu en moins de 10 s.
-- **Corpus** (35 306 commandes distinctes, de la revue et des différentiels ; exécution dans le
-  processus, démarrage de `node` exclu) : 102 ms au plus sur la tête corrigée, 211 ms sur
-  `78d83595`.
+- **Bornes gardées par la suite** : douze entrées (166 octets à 200 Ko) doivent rendre le verdict
+  attendu en moins de 10 s ; la douzième, l'entrée de 60 Ko de la chaîne `cmd`, en moins de 2 s.
+- **Corpus** (37 504 commandes distinctes, 61 790 exécutions, de la revue et des différentiels ;
+  chaque garde lancée dans un processus `node` complet, démarrage compris, 12/12) : parcours le plus
+  long 294 ms sur la tête corrigée, 388 ms sur `c53c5b99`, 248 ms sur `main` ; aucun au-delà de la
+  seconde.
 
 ## Câblage
 
@@ -254,15 +267,24 @@ déploie rien.
     | `cmd` écrit autrement | 3 | `cmd //c type .env`, `cmd /c %COMSPEC% /c type .env` |
     | `call` sous une autre écriture | 3 | `cmd.exe /c "call type .env"` |
 
-  - **70 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
+    L'option **à argument** d'une enveloppe listée est de cette famille (revue indépendante de la PR
+    #5329, 12/12) : `nice -n 10 cat .env`, `timeout -s KILL 5 cat .env`, `command -p cat .env` et
+    `xargs -a .env echo` lisent le fichier et passent, sur `main` comme sur cette branche (mesure
+    Git Bash sur `myia-web2` ; sur ce siège `env -i FOO=1 cat .env` ne lit rien — sans `PATH`, `cat`
+    n'est pas trouvé — et `sudo` est absent). L'option dont l'argument ne commence pas par `-` n'est
+    pas reconnue ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env`, eux, sont refusés.
+
+  - **65 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
     (première passe : le verbe et la cible dans le même segment — `echo 'cat .env'`,
     `Write-Host $cat .env`, un here-string, un outil absent du shell tel `more .env` sous Git
-    Bash). 41 sont nouvelles avec #5315 : 28 où un mot-clé ou un caractère de tête figure dans une
-    chaîne ou un argument (`Write-Host 'then type .env'`, `git commit -m 'then cat .env'`,
-    `echo a=cat .env`), 13 où le bloc ou la branche ne s'exécute pas (`while ($false) { Get-Content
-    .env }`, `true \|\| { cat .env; }`, une fonction **définie sans être appelée**, une branche
-    `else` **non atteinte**). Une affectation `$x = Get-Content .env`, elle, **lit** le fichier :
-    c'est un vrai refus.
+    Bash). 36 sont nouvelles avec #5315 : 23 où un mot-clé ou un caractère de tête figure dans une
+    chaîne ou un argument (`Write-Host 'then type .env'`, `git commit -m 'then cat .env'`), 13 où
+    le bloc ou la branche ne s'exécute pas (`while ($false) { Get-Content .env }`, `true \|\| {
+    cat .env; }`, une fonction **définie sans être appelée**, une branche `else` **non
+    atteinte**). Cinq formes à `=` nu (`echo a=cat .env`, `Write-Host a=type .env`) comptaient
+    encore sur la tête `c53c5b99` (41 nouvelles, 70 en tout) ; elles passent depuis qu'un `=` nu
+    n'ouvre plus de position de commande. Une affectation `$x = Get-Content .env`, elle, **lit** le
+    fichier : c'est un vrai refus.
   - Le `*>` (redirection tous flux) est traité par #5308 : là, le `*` est un mot de la redirection,
     pas un joker de fichier — les deux corrections touchent le même script, le merge se fait dans cet
     ordre.

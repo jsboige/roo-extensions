@@ -470,6 +470,11 @@ deny("PowerShell : powershell --% -Command", "PowerShell", { command: "powershel
 // L'affectation LIT le fichier : la valeur est stockee, pas affichee (la mesure
 // reelle le montre en affichant la variable apres l'affectation).
 deny("PowerShell : affectation d'une lecture", "PowerShell", { command: "$x = Get-Content .env" });
+// Le `=` n'ouvre une instruction qu'apres une variable de PowerShell (revue du
+// 12/12, voir les contre-epreuves sur le `=` nu) : ces formes lisent le fichier
+// (PowerShell 5.1 et 7.7.0, 12/12) et doivent rester refusees.
+deny("PowerShell : affectation composee d'une lecture", "PowerShell", { command: "$x += Get-Content .env" });
+deny("PowerShell : affectation a une variable entre accolades", "PowerShell", { command: "${x} = Get-Content .env" });
 // --- PowerShell : le cd d'ancre cache dans un bloc --------------------------------
 // La mesure reelle se fait dans un dossier `.claude` jetable ; la forme du test
 // utilise `~/.claude`, que la garde resout comme ancre.
@@ -560,6 +565,19 @@ pass("contre-epreuve : cmd /c if not exist, guillemet dans l'operande, sans lect
   command: 'cmd /c if not exist a"b echo hello',
 });
 
+// --- contre-epreuves : un `=` nu n'ouvre pas une position de commande ----------------
+// Revue independante de la PR #5329 (12/12) : le `=` etait un separateur du motif,
+// et une valeur EGALE A UN VERBE ouvrait une position de commande. Rien n'est lu
+// (mesure Git Bash du 12/12 sur un fichier sentinelle de synthese) et `main`
+// passe ces deux formes ; la tete c53c5b99 les refusait. Un `=` n'est retenu
+// qu'apres une variable de PowerShell (`$x = Get-Content .env` reste refuse).
+pass("contre-epreuve : la valeur d'une option d'awk egale un verbe (bash)", "Bash", {
+  command: "awk -v s=cat '{print s}' .env",
+});
+pass("contre-epreuve : la valeur d'une affectation egale un verbe (bash)", "Bash", {
+  command: "PAGER=less git log --oneline -- .env.example",
+});
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
@@ -573,7 +591,7 @@ pass("contre-epreuve : cmd /c if not exist, guillemet dans l'operande, sans lect
 const BOUND_MS = 10000;
 const KILL_MS = 30000;
 
-function timed(name, tool, input, expected) {
+function timed(name, tool, input, expected, boundMs = BOUND_MS) {
   const payload = JSON.stringify({ session_id: "s", tool_name: tool, tool_input: input });
   const t0 = process.hrtime.bigint();
   const r = spawnSync(process.execPath, [HOOK], {
@@ -590,7 +608,7 @@ function timed(name, tool, input, expected) {
     r.status === expected && r.stdout === "",
     "exit=" + r.status + " stdout=" + r.stdout + killed
   );
-  check("sous " + BOUND_MS + " ms : " + name, r.status === expected && ms < BOUND_MS, "ms=" + ms + killed);
+  check("sous " + boundMs + " ms : " + name, r.status === expected && ms < boundMs, "ms=" + ms + killed);
 }
 
 const CMD_IF = 'if "a"=="b" ';
@@ -611,6 +629,23 @@ timed("200 Ko de retours chariot, sans verbe", "PowerShell", { command: CR.repea
 timed("2000 retours chariot, puis cd d'ancre et lecture", "Bash", {
   command: CR.repeat(2000) + "cd ~/.claude; cat settings.json",
 }, 2);
+// Revue independante de la PR #5329 (12/12) : le motif des interrupteurs figurait
+// deux fois dans la chaine `cmd`, et un `/c`, `/k` ou `/r` situe avant le
+// commutateur avait deux lectures. Les deux premieres formes ne rendaient aucun
+// verdict en 20 s et la derniere prenait 3,98 s - `main` : 0,05 a 0,06 s. La
+// derniere a sa propre borne (2 s) : elle tenait deja sous les 10 s generaux.
+timed("cmd /c /c x 2000 puis x (20 Ko), sans lecture", "Bash", {
+  command: "cmd /c /c ".repeat(2000) + "x",
+}, 0);
+timed("cmd /c /k x 2000 puis x (20 Ko), sans lecture", "Bash", {
+  command: "cmd /c /k ".repeat(2000) + "x",
+}, 0);
+timed("cmd /c /c x 2000 puis une lecture (20 Ko)", "Bash", {
+  command: "cmd /c /c ".repeat(2000) + "& type .env",
+}, 2);
+timed("cmd puis /c x 20000 puis x (60 Ko), sans lecture", "Bash", {
+  command: "cmd " + "/c ".repeat(20000) + "x",
+}, 0, 2000);
 
 console.log(
   failures === 0

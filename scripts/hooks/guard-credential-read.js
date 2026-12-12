@@ -56,14 +56,26 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // sentinelle de synthèse) : 29 formes lisaient le fichier la ou la garde
 // rendait exit 0 — corps de bloc `{ … }`, mot-cle de bash `then`, retour
 // chariot seul, affectation `$x = …`, chaine `cmd /c call …`.
+// Dans la suite, 56 refus attendus sont rouges sur la garde de `main`
+// (mesure du 12/12 sur cette tete).
 //
 // La regle vaut pour les deux outils (elle n'ouvre aucune passe : une forme
 // qu'un shell ne lit pas est refusee quand meme — effets assumes, documentes).
 
-// Le LEAD : un separateur shell, ou le debut du texte. `{`, `}`, `)`, le retour
-// chariot seul et `=` ouvrent une instruction dans les shells mesures ; `!` est
-// la negation de bash (`! cat X` lit le fichier).
-const VERB_SEP = "|;&(){}\\r\\n`\"'$=!";
+// Le LEAD : un separateur shell, ou le debut du texte. `{`, `}`, `)` et le retour
+// chariot seul ouvrent une instruction dans les shells mesures ; `!` est la
+// negation de bash (`! cat X` lit le fichier).
+const VERB_SEP = "|;&(){}\\r\\n`\"'$!";
+
+// Le `=` d'une affectation de PowerShell ouvre une instruction a droite : le
+// membre de droite est une commande (`$x = Get-Content X` lit le fichier). Un `=`
+// NU n'en ouvre pas. Il etait dans VERB_SEP, et une valeur egale a un verbe
+// ouvrait une position de commande : `awk -v s=cat '{print s}' .env` et
+// `PAGER=less git log --oneline -- .env.example` etaient refuses sans que rien
+// ne soit joue (revue independante du 12/12 ; `main` les passe). Seul un `=`
+// precede d'une variable de PowerShell est retenu (`$x`, `$env:FOO`, `${x}`), y
+// compris derriere un operateur arithmetique (`$x += Get-Content X`).
+const PS_ASSIGN = "(?<=\\$(?:\\{[\\w:.]+\\}|[\\w:.]+)\\s*[-+*/%]*\\s*=)";
 
 // Un mot-cle qui introduit une commande : bash (`then`, `else`, `elif`, `do`,
 // `time`, `if`, `while`, `until`) et PowerShell (`return`, `throw`). Il est
@@ -87,7 +99,18 @@ const VERB_ASSIGN = "\\w+=\\S*\\s+";
 // l'une et l'autre : douze `if \"a\"==\"b\" ` valaient 13 s et treize n'en
 // finissaient pas (mesure du 12/12 sur la tete 78d83595, `main` : 0,13 a 0,21 s).
 // Chaque operande n'a plus qu'une lecture.
-const CMD_SWITCH = "(?:\\/[a-z]+(?::\\w+)?\\s+)*";
+//
+// Interrupteurs d'AVANT le commutateur : tous sauf `/c`, `/k` et `/r` eux-memes.
+// Un seul motif, place des deux cotes du commutateur, donnait deux lectures a
+// chaque `/c`, `/k` ou `/r` situe avant lui — pris par la premiere etoile, ou lu
+// comme le commutateur — et l'etoile d'apres absorbait les suivants :
+// `"cmd /c /c "` x 2000 puis `x` (20 Ko) ne rendait aucun verdict en 20 s, et
+// `"cmd "` puis `"/c "` x 20000 (60 Ko) prenait 3,98 s, contre 0,06 s sur
+// `main` (revue independante du 12/12). Avant le commutateur, `/c` n'est jamais
+// un interrupteur. Le langage reconnu est le meme, seul le temps change.
+const CMD_SWITCH = "(?:\\/(?![ckr]\\s)[a-z]+(?::\\w+)?\\s+)*";
+// Interrupteurs d'APRES le commutateur : tous.
+const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?\\s+)*";
 const CMD_OPERAND = "(?:\"[^\"]*\"|(?!\"[^\"]*\"(?:==|\\s))\\S+)";
 const CMD_SUB =
   "(?:(?:if\\s+(?:not\\s+)?(?:(?:exist|defined)\\s+" + CMD_OPERAND + "|errorlevel\\s+\\d+|" +
@@ -109,7 +132,7 @@ const BASH_ENVELOPE =
 const VERB_ENVELOPE =
   "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
   VERB_ASSIGN +
-  "|cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])\\s+" + CMD_SWITCH + CMD_SUB +
+  "|cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])\\s+" + CMD_SWITCH_AFTER + CMD_SUB +
   "|" + PS_ENVELOPE +
   "|" + BASH_ENVELOPE + ")";
 
@@ -130,7 +153,7 @@ const VERB_ENVELOPE =
 // ouvrirait le suivant). Voir la doc, section « Temps de réponse » de
 // `credential-read-guard.md`.
 const VERB_PATTERN = new RegExp(
-  String.raw`(?:(?:^|[${VERB_SEP}]|\$\()\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$))` +
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$))` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
@@ -344,7 +367,7 @@ function tokensOf(text) {
 // l'ancre (neuf formes de la revue du 12/12 lisent le fichier et passent).
 // `cdEvents` ignore deja un match sans operand.
 const CD_RE = new RegExp(
-  String.raw`(?:(?:^|[${VERB_SEP}]|\$\()\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|(?:[${VERB_SEP}]\s*)`,
   "gi"
