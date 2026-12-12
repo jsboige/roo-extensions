@@ -335,7 +335,15 @@ VERDICT: APPROVE / REQUEST_CHANGES / COMMENT.
 Be specific about bugs NOT in the diff but exposed/obscured by it.
 "@
 
-        $reviewResult = mcp-call-tool tool="run_conversation" arguments="{\"prompt\": \"$($reviewPrompt -replace '`n', '\\n' -replace '"', '\"')\", \"conversation\": \"code-review\"}" 2>$null
+        # #5313 : les arguments de mcp-call-tool forment UN argument JSON. L'ancienne forme
+        # inline `arguments="{\"prompt\": ...}"` etait eclatee a l'analyse : `\"` n'est pas
+        # un echappement PowerShell, la chaine s'arretait au premier guillemet et `#` ouvrait
+        # un commentaire (mesure 11/12, bouchon qui journalise ses arguments : l'outil n'a
+        # jamais recu un `arguments` en JSON valide). ConvertTo-Json echappe guillemets,
+        # barres obliques et sauts de ligne d'un coup ; la variable est passee en UN argument.
+        $reviewArgsObj = [ordered]@{ prompt = $reviewPrompt; conversation = 'code-review' }
+        $reviewArgs = $reviewArgsObj | ConvertTo-Json -Compress -Depth 3
+        $reviewResult = mcp-call-tool tool="run_conversation" arguments=$reviewArgs 2>$null
 
         if ($LASTEXITCODE -eq 0 -and $reviewResult) {
             $reviewComment = @"
