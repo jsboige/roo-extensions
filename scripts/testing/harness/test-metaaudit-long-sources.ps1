@@ -75,6 +75,10 @@ Assert-That "relance unique apres timeout du rescan" ($Block -match 'relance UNE
 Assert-That "etat de fraicheur lu avant tout chiffre (#5108)" ($Block -match 'lis `state` avant tout chiffre')
 Assert-That "computing n'est pas zero erreur" ($Block -match '`computing` = aucune mesure' -and $Block -match 'ce n''est PAS zero erreur')
 Assert-That "repli si le RSM du siege precede #5108" ($Block -match 'Sans champ `state`' -and $Block -match 'precede #5108')
+# #5292 (ms#2151): a file known to be unparsable is a hole the scan can close over: `state`
+# reads `fresh` while its content is absent, so a complete-looking total is a minimum.
+Assert-That "fresh avec fichiers illisibles : le total est un minimum, le champ nomme (roo-extensions #5328)" ($Block -match '`files_unreadable` >= 1' -and $Block -match 'absent des totaux' -and $Block -match 'ce champ avec le chiffre')
+Assert-That "repli si le RSM du siege precede #5292" ($Block -match 'Sans champ `files_unreadable`' -and $Block -match 'precede #5292')
 Assert-That "tier PG des conversations nomme" ($Block -match 'conversation_browser\(action: "list"')
 Assert-That "conversations bornees par startDate en stats compactes" ($Block -match 'startDate: "\d{4}-\d{2}-\d{2}", compactStats: true')
 Assert-That "timeout de list rapporte non mesure, jamais aucune conversation" ($Block -match 'non mesure \(timeout list\)' -and $Block -match 'jamais .{1,3}aucune conversation')
