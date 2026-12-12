@@ -212,6 +212,90 @@ deny("EFFET ASSUME : PowerShell, jeton coupe par un backtick", "PowerShell", { c
 deny("EFFET ASSUME : bash, commentaire apres une continuation", "Bash", { command: "cat README.md " + BS + NL + "  # see .env" });
 deny("EFFET ASSUME : bash, backtick en fin de ligne", "Bash", { command: "cat " + TK + NL + "  .env" });
 
+// --- #5291 (constat po-2024, 11/12) : VERBE d'affichage coupe par une
+// continuation de ligne ---
+// Sous bash, un antislash suivi d'une fin de ligne COLLE les deux moities d'un
+// mot : `ca` + antislash + fin de ligne + `t <cible>` devient `cat <cible>` et
+// LIT le fichier (mesure 11/12 sur myia-po-2023 : sortie 0, fichier lu,
+// marqueur imprime ; LF comme CRLF). La regle du segment (#5287) etend le
+// segment, mais elle ne voit pas le verbe : dans le texte brut `ca` et `t` sont
+// deux jetons, aucun n'est un verbe d'affichage — la commande sortait a 0.
+deny("verbe coupe par la continuation (bash)", "Bash", { command: "ca" + BS + NL + "t .env" });
+deny("verbe coupe par la continuation, CRLF", "Bash", { command: "ca" + BS + CRLF + "t .env" });
+deny("verbe head coupe par la continuation", "Bash", { command: "he" + BS + NL + "ad -1 .env" });
+deny("verbe coupe par la continuation sur settings.json", "Bash", { command: "ca" + BS + NL + "t ~/.claude/settings.json" });
+deny("verbe gc coupe par la continuation (PowerShell)", "PowerShell", { command: "g" + TK + NL + "c .env" });
+// Contre-epreuves : la jointure ne doit pas rendre la garde deny-total, ni
+// inventer un verbe la ou le shell n'en forme pas.
+pass("deux moities qui ne forment pas un verbe", "Bash", { command: "zz" + BS + NL + "q .env" });
+pass("verbe coupe sans cible", "Bash", { command: "ca" + BS + NL + "t package.json" });
+pass("fin de ligne nue : deux commandes, pas une continuation", "Bash", { command: "ca" + NL + "t .env" });
+// Effets assumes, MESURES (11/12) : la jointure refuse deux formes que le
+// shell ne lit pas, dans des classes que la regle refusait DEJA avant #5291.
+//   - bash : le verbe est dans une chaine ou dans un corps de heredoc. La regle
+//     refusait deja `echo "cat" .env` et `cat .env` dans un heredoc (exit 2
+//     mesure sur `main` avant le correctif) : la jointure n'ouvre pas une
+//     classe, elle etend la regle au verbe coupe.
+//   - PowerShell : le backtick + fin de ligne NE COLLE PAS les deux moities
+//     (mesure 11/12, 5.1 et 7 : le nom de la commande devient `ca  t`,
+//     commande inconnue, fichier NON lu). Meme classe que le jeton coupe par
+//     un backtick, assumee depuis #5287.
+deny("EFFET ASSUME : bash, verbe coupe dans une chaine", "Bash", { command: 'echo "ca' + BS + NL + 't" .env' });
+deny("EFFET ASSUME : bash, verbe coupe dans un heredoc", "Bash", { command: "cat <<'EOF'" + NL + "ca" + BS + NL + "t .env" + NL + "EOF" });
+deny("EFFET ASSUME : PowerShell, verbe coupe par un backtick", "PowerShell", { command: "ca" + TK + NL + "t .env" });
+
+// --- #5291, seconde forme (revue ai-01 11/12 22:34Z) : le verbe est COLLE a
+// l'antislash de continuation ---
+// Sous bash, `cat` + antislash + fin de ligne + ` <cible>` devient
+// `cat <cible>` et LIT le fichier (mesure 11/12 en vrai shell : 9 formes lues,
+// marqueur du fichier `.env` factice imprime ; LF comme CRLF). La forme COLLE
+// n'etait vue par PERSONNE : pas par la passe principale (l'antislash etait
+// hors de la regarde de VERB_RE, le verbe ne matchait pas), pas par la passe
+// sur le texte joint (les lettres du verbe sont intactes). La garde sortait a
+// 0. L'antislash est desormais dans la regarde — la parite avec le backtick de
+// PowerShell, qui y etait deja (forme refusee depuis #5287).
+deny("antislash colle au verbe (bash)", "Bash", { command: "cat" + BS + NL + " .env" });
+deny("antislash colle au verbe, CRLF", "Bash", { command: "cat" + BS + CRLF + " .env" });
+deny("antislash colle au verbe, tabulation", "Bash", { command: "cat" + BS + NL + "\t.env" });
+deny("antislash colle : head", "Bash", { command: "head" + BS + NL + " .env" });
+deny("antislash colle : tail -n 1", "Bash", { command: "tail" + BS + NL + " -n 1 .env" });
+deny("antislash colle : nl", "Bash", { command: "nl" + BS + NL + " .env" });
+deny("antislash colle : less", "Bash", { command: "less" + BS + NL + " .env" });
+deny("antislash colle : command cat", "Bash", { command: "command cat" + BS + NL + " .env" });
+deny("antislash colle, forme quotee", "Bash", { command: '"cat' + BS + NL + ' .env"' });
+deny("antislash colle apres un cd ancre", "Bash", { command: "cd ~/.claude && cat" + BS + NL + " settings.json" });
+// Le dossier du `cd` doit etre lu sur l'index BRUT du verbe : huit
+// continuations precedent le `cd`, donc son separateur (la fin de ligne d'une
+// continuation) se trouve APRES l'index JOINT du verbe. Un dossier calcule
+// dans le mauvais espace d'index perd l'ancre, et la forme passe.
+deny("cd lu sur l'index brut du verbe", "Bash", { command: (BS + NL).repeat(8) + "cd .claude && ca" + BS + NL + "t settings.json" });
+// Contre-epreuves : la regle ne doit pas devenir deny-total.
+pass("antislash colle, cible ordinaire", "Bash", { command: "cat" + BS + NL + " package.json" });
+pass("antislash colle, pas un verbe d'affichage", "Bash", { command: "ls" + BS + NL + " .env" });
+// Effet assume, MESURE : sans l'espace qui suit la fin de ligne, le shell
+// forme `cat.env` (commande inconnue, fichier NON lu) ; la regle refuse
+// quand meme. Meme classe que le backtick colle sous PowerShell, refuse
+// depuis #5287 : la regle refuse des formes que le shell ne lit pas.
+deny("EFFET ASSUME : bash, antislash colle sans espace", "Bash", { command: "cat" + BS + NL + ".env" });
+
+// --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
+// `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
+// separes par une continuation dans le texte BRUT. AUCUN code de sortie ne
+// distingue une implementation qui la renvoie toujours vraie de la bonne : la
+// suite noire passe dans les deux cas (mesure 11/12 : le mutant survit). Elle
+// est donc epinglee ici, sur la fonction exportee. Le hook exporte ses
+// helpers sans s'executer (le bloc CLI ne court que si `require.main ===
+// module`) : le comportement du hook appele en script est unchanged.
+const GUARD = require(HOOK);
+const glued = GUARD.joinContinuations("ca" + BS + NL + "t .env");
+check("jointure : la continuation disparait", glued.joined === "cat .env", JSON.stringify(glued.joined));
+check("jointure : la carte saute la continuation retiree", glued.map.length === 8 && glued.map[2] === 4, JSON.stringify(glued.map));
+const glueAt = [];
+for (let j = 1; j < glued.map.length; j++) if (GUARD.isGlue(glued.map, j)) glueAt.push(j);
+check("soudure : vrai au seul caractere qui suit la continuation", glueAt.length === 1 && glueAt[0] === 2, JSON.stringify(glueAt));
+const plain = GUARD.joinContinuations("cat .env");
+check("soudure : aucune soudure sans continuation", plain.map.every((v, j) => j === 0 || v === plain.map[j - 1] + 1));
+
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
 // caractere de continuation. Jouees en shell reel (5.1 et 7, fichiers
@@ -305,7 +389,63 @@ pass("PowerShell : redirection *> vers un chemin entre guillemets", "PowerShell"
 });
 // `cat (a)*>a.log` : le `*` qui suit une parenthese fermante est bien
 // l'operateur (analyseur PowerShell 5.1 et 7.7.0, mesure 11/12).
-pass("PowerShell : redirection *> apres une parenthese fermante", "PowerShell", { command: "Get-Content (foo.txt)*>out.log" });
+// MESURE 12/12 (revue ai-01) : cette assertion est PASSEE en REFUSEE. Le
+// joker de `*>` disparait du segment, donc le refus qu'il apportait
+// disparait avec ; l'operande entre parentheses est DYNAMIQUE (une
+// sous-expression), donc le verbe lit un ensemble CALCULE : le garde refuse
+// en dur. C'est le verdict de `main` (exit 2, via le joker nu) que la regle
+// fail-closed restitue — pas un sur-refus nouveau. La reconnaissance de `*>`
+// apres `)` reste couverte par les assertions voisines : `Get-Content foo.txt
+// *> bar.log` passe, `Get-Content *.env *> out.log` est refuse.
+deny("PowerShell : redirection *> apres une parenthese fermante", "PowerShell", { command: "Get-Content (foo.txt)*>out.log" });
+
+// --- Revue ai-01 du 12/12 : les deux items BLOQUANTS, puis le cout ----------
+//
+// Item 1 : un operande DYNAMIQUE (sous-expression, variable, tableau, bloc de
+// script) suivi d'une redirection tous flux. Sur la tete, le joker de `*>` etait
+// retire et rien ne surveillait plus l'operande : exit 0 la ou `main` sortait
+// a exit 2 (le joker nu y coincidait avec une cible). Regle fail-closed : si
+// l'operande de la COMMANDE du verbe est dynamique, on refuse — on ne peut pas
+// dire si l'ensemble calcule contient une cible.
+deny("PowerShell : operande sous-expression + redirection *>", "PowerShell", { command: "Get-Content (Get-ChildItem) *> out.log" });
+deny("PowerShell : operande tableau + redirection *>", "PowerShell", { command: "Get-Content @(Get-ChildItem) *> out.log" });
+deny("PowerShell : operande variable + redirection *>", "PowerShell", { command: "Get-Content $f *> out.log" });
+deny("PowerShell : operande bloc de script + redirection *>", "PowerShell", { command: "Get-Content { Get-ChildItem } *> out.log" });
+deny("PowerShell : operande dynamique derriere -Path + redirection *>", "PowerShell", { command: "Get-Content -Path (Get-ChildItem) *> out.log" });
+deny("PowerShell : operande dynamique avec un chemin en entier + redirection *>", "PowerShell", { command: "Get-Content (gci $HOME/.claude) *> out.log" });
+
+// Item 2 : la forme `-Param:valeur` (PowerShell). La valeur du parametre est
+// un chemin : elle doit etre vue comme telle (sur la tete, exit 0).
+deny("PowerShell : -Path:valeur + redirection *>", "PowerShell", { command: "Get-Content -Path:.env *> out.log" });
+deny("PowerShell : -LiteralPath:valeur + redirection *>", "PowerShell", { command: "Get-Content -LiteralPath:.env *> out.log" });
+
+// Contre-epreuves : la regle ne porte QUE sur la redirection de la COMMANDE du
+// verbe. Sans redirection, l'operande dynamique reste ce que `main`ait
+// decide ; et la redirection d'une AUTRE instruction ne dit rien de
+// l'operande de ce verbe (repro 7474244979).
+pass("PowerShell : operande dynamique SANS redirection", "PowerShell", { command: "Get-Content $f" });
+pass("PowerShell : redirection *> dans une AUTRE instruction", "PowerShell", { command: "Get-Content (Get-ChildItem)" + NL + "cat foo.txt *> out.log" });
+
+// Item 3 : le cout du scan ne doit pas croitre avec le nombre de verbes.
+// Mesure 12/12 (revue ai-01) : 2 000 verbes sur 42 Ko donnaient 16 889 ms sur
+// la tete, la ou `main` en mettait 189 — mais `main` REFUSAIT tot (le joker
+// nu), et la meme forme que `main` laisse passer y prenait 16 454 ms : la
+// forme quadratique etait deja la, sur `main`. La cause n'etait pas le seul
+// regard arriere « nourri par un pipeline » (O(texte) par verbe) : le SEGMENT
+// d'un verbe couvrait toute la suite de la ligne. Deux correctifs : la carte
+// lineaire des pipelines, et la borne du segment au verbe suivant.
+const MANY_A = new Array(2001).join("(Get-Content *> a) x ");
+const MANY_B = new Array(2001).join("(cat foo.txt) x ");
+for (const [label, payload] of [["A (joker retire)", MANY_A], ["B (laisse passer)", MANY_B]]) {
+  const t0 = Date.now();
+  const res = call("PowerShell", { command: payload });
+  const ms = Date.now() - t0;
+  check(
+    "2 000 verbes " + label + " : le scan reste lineaire (moins de 3 s)",
+    res.code === 0 && ms < 3000,
+    "exit=" + res.code + " ms=" + ms
+  );
+}
 pass("PowerShell : redirection *> puis cible d'un autre segment", "PowerShell", { command: "Get-Content foo.txt *> bar.log; Test-Path .env" });
 // Contre-epreuves : retirer le specificateur ne doit pas retirer un operande.
 deny("PowerShell : cible ET redirection *>", "PowerShell", { command: "Get-Content .env *> out.log" });

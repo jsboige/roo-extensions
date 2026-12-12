@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-    Regression coverage for #5281 - the merge guard must not need a terminal.
+    Regression coverage for #5281 (the merge guard must not need a terminal) and
+    #5299 (a merge is announced only once it has been read).
 
 .DESCRIPTION
     On ai-01 (10/12/2026 07:55Z) `pr-review-and-merge.ps1 -PrNumber 5273 -DryRun`
@@ -25,12 +26,20 @@
       5. A space-padded answer is neither an approval nor a rejection: the semantics held
          before #5281 are kept (no Trim) - the item stays unreviewed, the merge
          confirmation is asked at the end, and a padded confirmation cancels the merge.
+      6. (#5299) A merge is announced - console AND dashboard - only when `gh pr merge`
+         returned 0 AND the PR has been read again as MERGED. A failing merge command
+         (even if the PR reads MERGED), an exit 0 that merged nothing, an unreadable
+         state: exit 1, no "merged" line, and NO dashboard report at all.
+      7. (#5299) "branch deleted" is written only when read: the head branch is looked
+         up after the merge; "still present" and "not verified" are said as such.
 
     Method: the script is launched in its own `powershell.exe 5.1` process (it calls
     `exit` at top level, so it cannot run in-process under Pester), with a `gh`
     function stubbed in the driver - PowerShell functions shadow native commands, so
     the stub receives unmangled arguments and logs every invocation. GitHub is thus
-    fully simulated and no network or credential is touched.
+    fully simulated and no network or credential is touched. `mcp-call-tool` is stubbed
+    the same way (#5299): its arguments are logged, so the dashboard report is asserted
+    without an MCP host.
 
     Hosts (review 6286703746, measured 10/12 on web2): the Pester host is whichever
     PowerShell runs this file, the child interpreter is always `powershell.exe 5.1`.
@@ -45,6 +54,19 @@
     review 7597341728, measured 10/12: the incident's own shape, InvokeMethodOnNull).
 
     Excluded from CI? No - unit suite, child processes only, temp-dir effects.
+
+    Contract asserted here (#5313): the sk-agent call passes ONE argument carrying valid
+    JSON (`arguments={...}`). Before #5313 the inline form wrote `\"`, which is not a
+    PowerShell escape: the argument was split at the first quote and `#` started a
+    comment, so mcp-call-tool never received a valid `arguments` value - measured with a
+    stub that logs the arguments it receives.
+
+    Method: the script is launched in its own `powershell.exe 5.1` process (it calls
+    `exit` at top level, so it cannot run in-process under Pester), with `gh`,
+    `mcp-list-tools` and `mcp-call-tool` functions stubbed in the driver - PowerShell
+    functions shadow native commands, so the stubs receive unmangled arguments and log
+    every invocation. GitHub and sk-agent are thus fully simulated and no network or
+    credential is touched.
 #>
 
 $script:IsWindowsHost = ($env:OS -eq 'Windows_NT')
@@ -72,6 +94,11 @@ Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindo
 }
 '@ | Set-Content -LiteralPath $script:FixturePath -Encoding UTF8
 
+        # #5313 : meme PR, au-dessus du seuil de 50 LOC -> l'etape 3 (revue sk-agent) s'execute.
+        $script:BigFixturePath = Join-Path $TestDrive 'pr-999-big.json'
+        $bigRaw = (Get-Content -Raw -LiteralPath $script:FixturePath).Replace('"additions": 4', '"additions": 60').Replace('"deletions": 1', '"deletions": 2')
+        [System.IO.File]::WriteAllText($script:BigFixturePath, $bigRaw, (New-Object System.Text.UTF8Encoding($false)))
+
         # Driver: stub `gh` (function beats native command), log every call, splat the
         # requested args into the real guard. The guard's top-level `exit` ends the child.
         $script:DriverPath = Join-Path $TestDrive 'driver.ps1'
@@ -79,9 +106,13 @@ Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindo
 param(
     [Parameter(Mandatory)][string]$Fixture,
     [Parameter(Mandatory)][string]$GhLog,
+    [Parameter(Mandatory)][string]$DashLog,
+    [Parameter(Mandatory)][string]$McpLog,
     [Parameter(Mandatory)][string]$GuardPath,
     [Parameter(Mandatory)][string]$PrNumber,
-    [Parameter(Mandatory)][string]$Mode
+    [Parameter(Mandatory)][string]$Mode,
+    [ValidateSet('merged', 'failed', 'failed-but-merged', 'exit0-not-merged', 'exit0-reread-fails', 'merged-branch-kept', 'merged-branch-unreadable')]
+    [string]$MergeOutcome = 'merged'
 )
 
 function global:gh {
@@ -103,9 +134,21 @@ function global:gh {
             $fx.check_runs | ForEach-Object { [pscustomobject]@{ name = $_.name; status = $_.status; conclusion = $_.conclusion } | ConvertTo-Json -Compress }
             return
         }
+        if ($url -match '/git/matching-refs/') {
+            # #5299 : the head branch, read after the merge. Absent = an EMPTY answer.
+            if ($MergeOutcome -eq 'merged-branch-unreadable') { $global:LASTEXITCODE = 1; return }
+            if ($MergeOutcome -eq 'merged-branch-kept' -or -not $script:Merged) { "refs/heads/$($fx.head_ref)" }
+            return
+        }
         if ($url -match '/pulls/\d+$') {
+            # #5299 : the PR is read again after the merge - the read fails on demand, and
+            # a stubbed merge that succeeded is what GitHub then answers: MERGED.
+            if ($script:Merged -and $MergeOutcome -eq 'exit0-reread-fails') { $global:LASTEXITCODE = 1; return }
             [pscustomobject]@{
-                number = $fx.number; state = $fx.state; merged = $fx.merged; title = $fx.title
+                number = $fx.number
+                state = if ($script:Merged) { 'closed' } else { $fx.state }
+                merged = ($script:Merged -or $fx.merged)
+                title = $fx.title
                 body = $fx.body; login = $fx.login; additions = $fx.additions; deletions = $fx.deletions
                 mergeable = $fx.mergeable; head_ref = $fx.head_ref; base_ref = $fx.base_ref
                 head_sha = $fx.head_sha; labels = @($fx.labels)
@@ -115,8 +158,45 @@ function global:gh {
         return
     }
     if ($A.Count -ge 2 -and $A[0] -eq 'pr' -and $A[1] -eq 'diff') { 'diff --git a/README.md b/README.md'; return }
+    if ($A.Count -ge 2 -and $A[0] -eq 'pr' -and $A[1] -eq 'merge') {
+        # #5299 : gh writes its messages to stderr. A function's "stderr" is its error
+        # stream - which the guard's `2>&1` turns into output, as for a native process.
+        if ($MergeOutcome -eq 'failed-but-merged') {
+            # Scenario, not a measured gh message: GitHub merged, gh still returns non-zero.
+            $script:Merged = $true
+            $global:LASTEXITCODE = 1
+            Write-Error 'gh: something went wrong after the merge' -ErrorAction Continue
+            return
+        }
+        if ($MergeOutcome -eq 'failed') {
+            $global:LASTEXITCODE = 1
+            Write-Error 'gh: pull request is not mergeable: the base branch policy prohibits the merge' -ErrorAction Continue
+            return
+        }
+        $script:Merged = ($MergeOutcome -ne 'exit0-not-merged')
+        Write-Error 'Squashed and merged pull request #999 into main' -ErrorAction Continue
+        return
+    }
     return
 }
+
+# Le bouchon sert DEUX appels distincts du garde, journalises separement :
+#  - #5299 : le rapport dashboard -> une ligne par appel (arguments joints) dans $DashLog ;
+#  - #5313 : la revue sk-agent -> un bloc `COUNT=n` suivi des n arguments dans $McpLog,
+#    ce qui rend mesurable le defaut d'origine (l'ancienne forme inline produisait
+#    plusieurs arguments tronques au premier guillemet : `\"` n'est pas un echappement
+#    PowerShell). Un seul `arguments=` valide = un seul appel a deux arguments.
+function global:mcp-list-tools { '{"tools":[{"name":"run_conversation"}]}' }
+function global:mcp-call-tool {
+    param([Parameter(ValueFromRemainingArguments = $true)][string[]]$A)
+    Add-Content -LiteralPath $DashLog -Value ($A -join ' ') -Encoding UTF8
+    Add-Content -LiteralPath $McpLog -Value ("COUNT=" + $A.Count) -Encoding UTF8
+    foreach ($one in $A) { Add-Content -LiteralPath $McpLog -Value $one -Encoding UTF8 }
+    $global:LASTEXITCODE = 0
+    'stub sk-agent review text'
+}
+
+$script:Merged = $false
 
 $guardArgs = @{ PrNumber = [int]$PrNumber }
 if ($Mode -eq 'dry') { $guardArgs['DryRun'] = $true }
@@ -135,15 +215,19 @@ exit $LASTEXITCODE
         # Runs the driver in a child 5.1 process; stdin comes from a file so that an
         # empty file is a TRUE end-of-input (what Claude Code's terminal gives).
         function Invoke-GuardRun {
-            param([string]$Mode, [string]$StdinText, [string]$Fixture = $script:FixturePath, [int]$TimeoutMs = 120000)
+            param([string]$Mode, [string]$StdinText, [string]$Fixture = $script:FixturePath, [string]$MergeOutcome = 'merged', [int]$TimeoutMs = 120000)
 
             $tag = [guid]::NewGuid().ToString('N')
             $inFile = Join-Path $TestDrive "stdin-$tag.txt"
             $outFile = Join-Path $TestDrive "out-$tag.txt"
             $errFile = Join-Path $TestDrive "err-$tag.txt"
             $logFile = Join-Path $TestDrive "gh-$tag.log"
+            $dashLog = Join-Path $TestDrive "dash-$tag.log"
+            $mcpLogFile = Join-Path $TestDrive "mcp-$tag.log"
             [System.IO.File]::WriteAllText($inFile, $StdinText, (New-Object System.Text.UTF8Encoding($false)))
             [System.IO.File]::WriteAllText($logFile, '', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($dashLog, '', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($mcpLogFile, '', (New-Object System.Text.UTF8Encoding($false)))
 
             $savedComputer = $env:COMPUTERNAME
             $env:COMPUTERNAME = 'MYIA-AI-01'   # opus tier: the gate is not what is under test
@@ -151,8 +235,10 @@ exit $LASTEXITCODE
                 $proc = Start-Process -FilePath $script:HostExe -WindowStyle Hidden -PassThru `
                     -ArgumentList @(
                         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script:DriverPath + '"'),
-                        '-Fixture', ('"' + $Fixture + '"'), '-GhLog', ('"' + $logFile + '"'),
-                        '-GuardPath', ('"' + $script:GuardPath + '"'), '-PrNumber', '999', '-Mode', $Mode
+                        '-Fixture', ('"' + $Fixture + '"'), '-GhLog', ('"' + $logFile + '"'), '-DashLog', ('"' + $dashLog + '"'),
+                        '-McpLog', ('"' + $mcpLogFile + '"'),
+                        '-GuardPath', ('"' + $script:GuardPath + '"'), '-PrNumber', '999', '-Mode', $Mode,
+                        '-MergeOutcome', $MergeOutcome
                     ) `
                     -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
                 # Handle lu tout de suite (review 6286703746) : quand l'hote Pester est Windows
@@ -170,12 +256,27 @@ exit $LASTEXITCODE
             }
 
             $calls = @(Get-Content -LiteralPath $logFile -ErrorAction SilentlyContinue | Where-Object { $_ })
+            # #5313 : le journal sk-agent se lit par blocs `COUNT=n` suivis de n lignes.
+            $mcpLines = @(Get-Content -LiteralPath $mcpLogFile -ErrorAction SilentlyContinue)
+            $mcpCalls = @()
+            $i = 0
+            while ($i -lt $mcpLines.Count) {
+                if ($mcpLines[$i] -match '^COUNT=(\d+)$') {
+                    $n = [int]$Matches[1]
+                    $argList = @()
+                    if ($n -gt 0) { $argList = @($mcpLines[($i + 1)..($i + $n)]) }
+                    $mcpCalls += ,[pscustomobject]@{ Args = $argList }
+                    $i += 1 + $n
+                } else { $i++ }
+            }
             [pscustomobject]@{
                 ExitCode = $proc.ExitCode
                 Output   = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
                 Calls    = $calls
                 Comments = @($calls | Where-Object { $_ -match '^pr\|comment\|' })
                 Merges   = @($calls | Where-Object { $_ -match '^pr\|merge\|' })
+                Reports  = @(Get-Content -LiteralPath $dashLog -ErrorAction SilentlyContinue | Where-Object { $_ })
+                McpCalls = $mcpCalls
             }
         }
     }
@@ -238,6 +339,13 @@ exit $LASTEXITCODE
         $r.Merges.Count | Should -Be 1
         ($r.Merges -join "`n") | Should -Match '--squash'
         $r.Comments.Count | Should -Be 0
+        # #5299 : the merge is announced because it was READ, and reported once, as DONE.
+        $r.Output | Should -Match 'PR #999 merged \(gh exit 0, state re-read: MERGED\)'
+        $r.Output | Should -Match 'branch wt/fixture: not found in jsboige/roo-extensions after merge'
+        $r.Reports.Count | Should -Be 1
+        ($r.Reports -join "`n") | Should -Match '"tags":\["DONE","pr-merge"\]'
+        ($r.Reports -join "`n") | Should -Match 'state re-read MERGED'
+        ($r.Reports -join "`n") | Should -Not -Match 'ERROR'
     }
 
     It 'skipped items, then a closed input at the merge confirmation, refuse and write nothing' {
@@ -310,6 +418,105 @@ exit $LASTEXITCODE
         $r.Output | Should -Match 'mergeable=CONFLICTING'
         $r.Output | Should -Match 'review=CHANGES_REQUESTED'
         $r.Output | Should -Match 'aucune ecriture'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+    }
+
+    # --- #5299 : a merge is announced only once it has been read -------------------
+
+    It 'a failing gh pr merge exits 1, announces no merge and calls no dashboard (#5299)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -MergeOutcome 'failed'
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Merge NOT confirmed'
+        $r.Output | Should -Match 'gh pr merge exit code : 1'
+        # The state is READ, not assumed from the exit code - and gh's own message is kept.
+        $r.Output | Should -Match 'OPEN \(not merged\)'
+        $r.Output | Should -Match 'pull request is not mergeable'
+        $r.Output | Should -Not -Match 'PR merged and branch deleted'
+        $r.Output | Should -Not -Match 'PR #999 merged'
+        $r.Output | Should -Not -Match '=== Review Complete ==='
+        $r.Merges.Count | Should -Be 1
+        $r.Comments.Count | Should -Be 0
+        # Before #5299 this run announced "PR merged and branch deleted" and sent
+        # "PR #999 Merged" tagged DONE - and exited 0 under `powershell -File` with a
+        # native gh (measured 11/12, 5.1 and 7.7). Nothing reaches the dashboard now.
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'exit 0 from gh is not enough: a PR still read OPEN exits 1 (#5299)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -MergeOutcome 'exit0-not-merged'
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Merge NOT confirmed'
+        $r.Output | Should -Match 'gh pr merge exit code : 0'
+        $r.Output | Should -Match 'OPEN \(not merged\)'
+        $r.Output | Should -Not -Match 'PR #999 merged'
+        $r.Output | Should -Not -Match '=== Review Complete ==='
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'exit 0 with a state that cannot be read is not a confirmed merge either (#5299)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -MergeOutcome 'exit0-reread-fails'
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Merge NOT confirmed'
+        $r.Output | Should -Match 'unreadable'
+        $r.Output | Should -Not -Match 'PR #999 merged'
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'a non-zero code stays an error even when the PR reads MERGED (#5299)' {
+        # Issue point 1: a non-zero `gh pr merge` is an error, whatever the state says.
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -MergeOutcome 'failed-but-merged'
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Merge NOT confirmed'
+        $r.Output | Should -Match 'gh pr merge exit code : 1'
+        $r.Output | Should -Match 'state re-read\s+: MERGED'
+        $r.Output | Should -Not -Match 'PR #999 merged'
+        $r.Output | Should -Not -Match '=== Review Complete ==='
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It '"branch deleted" is written only when read: a branch still present is said present (#5299)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -MergeOutcome 'merged-branch-kept'
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'branch wt/fixture: still present'
+        $r.Output | Should -Not -Match 'not found in'
+        ($r.Reports -join "`n") | Should -Match 'branch wt/fixture still present'
+    }
+
+    It 'a head branch that cannot be read is "not verified", never "deleted" (#5299)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -MergeOutcome 'merged-branch-unreadable'
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'branch wt/fixture: not verified \('
+        $r.Output | Should -Not -Match 'not found in'
+    }
+
+    It 'mcp-call-tool receives ONE valid JSON argument, not a split at the first quote (#5313)' {
+        # Before #5313 the line read arguments="{\"prompt\": ...}" : `\"` is not a
+        # PowerShell escape, the string ended at the first quote and `#` opened a comment.
+        # The stub receives the arguments unmangled (function beats native command) and
+        # logs how many it got - the old form produced several truncated ones.
+        $r = Invoke-GuardRun -Mode 'dry' -StdinText '' -Fixture $script:BigFixturePath
+
+        $r.ExitCode | Should -Be 0
+        $r.McpCalls.Count | Should -Be 1
+        $call = $r.McpCalls[0]
+        $call.Args.Count | Should -Be 2
+        $call.Args[0] | Should -Be 'tool=run_conversation'
+        $call.Args[1] | Should -Match '^arguments=\{'
+        $json = $call.Args[1].Substring('arguments='.Length)
+        $obj = $json | ConvertFrom-Json   # throws if the argument is not valid JSON
+        $obj.conversation | Should -Be 'code-review'
+        $obj.prompt | Should -Match 'Review this PR with a focus on INTEGRATION'
+        # JSON escaping round-trips the structure: real newlines after parsing, quotes kept.
+        $obj.prompt | Should -Match '(?m)^VERDICT: APPROVE / REQUEST_CHANGES / COMMENT\.$'
+        $obj.prompt | Should -Match 'CRITICAL PATTERNS TO HUNT'
+        # and the dry-run still wrote nothing
         $r.Merges.Count | Should -Be 0
         $r.Comments.Count | Should -Be 0
     }

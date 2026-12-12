@@ -42,7 +42,7 @@ cas, une action chacun :
 | Cas lu dans `CronList` | Action |
 |---|---|
 | **Manquant** — cette session est le titulaire de la lane, son cron de cycle est absent | `CronCreate`, une fois (1.3), puis `CronList` de preuve (1.5) |
-| **Déjà armé** — le cron de cycle de la lane est là, seul | ne rien créer ; lire le créneau (1.6) |
+| **Déjà armé** — le cron de cycle de la lane est là, seul | ne rien créer ; ligne de preuve (1.5), avec le **dernier tir** ; lire le créneau (1.6) |
 | **Session rendue, worker, doublon ou titulaire incertain** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
 1. `CronList`. Attendu : **un** job récurrent de cycle pour cette lane, **à la cadence que porte
@@ -62,12 +62,17 @@ cas, une action chacun :
    exact** et la **cadence** de la lane sont connus (1.1) ; (c) `CronList` ne porte pas le cron de
    cycle. Jamais un résumé de mémoire à la place du prompt, jamais le défaut à la place d'une
    directive. Prompt ou cadence inconnu → rien créer, `[BLOCKED]` (§5).
-4. **Cinq champs**, pour l'appel comme pour la preuve : **expression** (`cron`) · **prompt exact**
-   de la lane (`prompt`, verbatim) · **récurrent** (`recurring`) · **dans la session titulaire**
-   (la création n'a lieu nulle part ailleurs) · **prochain tir**.
+4. **Ce que fixe l'appel**, en quatre points : **expression** (`cron`) · **prompt exact** de la
+   lane (`prompt`, verbatim) · **récurrent** (`recurring`) · **dans la session titulaire** (la
+   création n'a lieu nulle part ailleurs). Le prochain tir ne se fixe pas : il se lit (1.5).
 5. **`CronList` de preuve** après toute création : la preuve d'un réarmement est la relecture, pas
-   le succès de l'appel. Ligne à publier : « `<lane>` · réarmé (ou : déjà armé) : `<id>` —
-   `<expression>` — `<prompt>` — seul — prochain tir `<heure locale>` (`<heure UTC>`) ».
+   le succès de l'appel. **Cinq champs** dans la ligne à publier : « `<lane>` · réarmé (ou : déjà
+   armé) : `<id>` — `<expression>` — `<prompt>` — seul — prochain tir `<heure locale>`
+   (`<heure UTC>`) ». Cas **déjà armé** seulement : la ligne porte un sixième slot,
+   **dernier tir**, comparé au créneau attendu par la cadence (1.6) — `CronList` prouve
+   l'enregistrement, pas le tir. Il ne donne pas le dernier tir (mesuré le 11/12) : le lire à
+   l'heure d'arrivée du dernier prompt de cycle dans la session, ou au dernier post de cycle
+   de la lane.
 6. Un `Next run` en **retard** de ≤ 30 min sur le créneau est le jitter documenté par job. Un
    `Next run` plus **tôt** que 4 h n'en est pas un non plus : une cadence qui ne divise pas 24 h
    (`41 */5`) franchit minuit par un pas court (20:41 → 00:41). La seule question qui compte :
@@ -89,8 +94,12 @@ cas, une action chacun :
    — une réponse sans preuve n'est pas une reprise. Pas de `[WAKE-CLAUDE]` (il ouvre une autre
    session et n'arme pas celle-ci), pas de nouvelle session.
 9. Créneau qui vient d'être manqué → **one-shot de rattrapage dans cette session**, annoncé
-   sur le dashboard (`[INFO]`) et dit au user. Pas de rattrapage quand la session était occupée
-   par un tour en cours : ce tour est le cycle.
+   sur le dashboard (`[INFO]`) et dit au user. **Pas de rattrapage quand un tour est en cours** :
+   un tour peut être étranger au cycle, et le harnais **met en file ce tir et le délivre à la
+   fin du tour** (rapporté par la lane Maintenance d'ai-01 le 11/12 : aucun tir à partir de
+   01:49:26Z pendant que le tour du titulaire tournait, puis mise en file et délivrance à
+   08:28:44Z, juste après sa fin). Un one-shot lancé pendant le tour **doublerait ce tir**. Le
+   contrôle a lieu **à la fin du tour** : vérifier que le tir mis en file est bien arrivé.
 
 ## 2. Ce que le cycle précédent laissait à faire
 
