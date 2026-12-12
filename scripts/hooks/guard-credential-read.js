@@ -67,6 +67,12 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // negation de bash (`! cat X` lit le fichier).
 const VERB_SEP = "|;&(){}\\r\\n`\"'$!";
 
+// Les memes, sans le guillemet : depuis un guillemet, seul un verbe est lu,
+// jamais une enveloppe (VERB_PATTERN). Un guillemet ferme une chaine ou en
+// ouvre une, il ne precede pas une commande ; la sous-commande de `cmd /c`
+// et celle qui suit `--%` sont lues depuis l'enveloppe qui les precede.
+const VERB_SEP_NOQUOTE = "|;&(){}\\r\\n`'$!";
+
 // Le `=` d'une affectation de PowerShell ouvre une instruction a droite : le
 // membre de droite est une commande (`$x = Get-Content X` lit le fichier). Un `=`
 // NU n'en ouvre pas. Il etait dans VERB_SEP, et une valeur egale a un verbe
@@ -75,7 +81,12 @@ const VERB_SEP = "|;&(){}\\r\\n`\"'$!";
 // ne soit joue (revue independante du 12/12 ; `main` les passe). Seul un `=`
 // precede d'une variable de PowerShell est retenu (`$x`, `$env:FOO`, `${x}`), y
 // compris derriere un operateur arithmetique (`$x += Get-Content X`).
-const PS_ASSIGN = "(?<=\\$(?:\\{[\\w:.]+\\}|[\\w:.]+)\\s*[-+*/%]*\\s*=)";
+// Le membre de gauche peut etre un element : `$h['k'] = Get-Content X`, `$a[0] = X`,
+// `$a[0,1] = X` lisent et affichent le fichier (PowerShell 5.1 et 7.7.0, 12/12). Sans
+// cette lecture de l'index, retirer le `=` nu les faisait passer, comme sur `main`.
+// Chaque index est court, sans crochet ni fin de ligne : une lecture sans ambiguite.
+const PS_ASSIGN =
+  "(?<=\\$(?:\\{[\\w:.]+\\}|[\\w:.]+)(?:\\[[^\\[\\]\\r\\n]{0,64}\\]){0,4}\\s*[-+*/%]*\\s*=)";
 
 // Un mot-cle qui introduit une commande : bash (`then`, `else`, `elif`, `do`,
 // `time`, `if`, `while`, `until`) et PowerShell (`return`, `throw`). Il est
@@ -88,17 +99,62 @@ const VERB_KEYWORD = "(?:then|else|elif|do|time|if|while|until|return|throw)";
 const VERB_ASSIGN = "\\w+=\\S*\\s+";
 
 // La chaine `cmd` : `--%` (arret de parsing de PowerShell), les interrupteurs
-// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis les
-// prefixes de la sous-commande, dans l'ordre quel qu'il soit : `call` et la
-// conditionnelle `if [not] exist|defined|errorlevel|<a>==<b>`.
-// `call` lance aussi une commande interne : `cmd /c call type X` affiche X
-// (mesure cmd.exe du 12/12, quatre formes). `cmd /c call x.bat` lit l'interieur
-// du .bat, invisible pour la garde.
-// Operande : une chaine entre guillemets, ou une suite sans espacement qui N'EST
-// PAS une chaine entre guillemets complete. Les deux branches lisaient `\"a\"`
-// l'une et l'autre : douze `if \"a\"==\"b\" ` valaient 13 s et treize n'en
-// finissaient pas (mesure du 12/12 sur la tete 78d83595, `main` : 0,13 a 0,21 s).
-// Chaque operande n'a plus qu'une lecture.
+// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis ce que
+// cmd.exe saute avant la sous-commande (`=`, `,`, espacements) ou la
+// sous-commande entre guillemets (`cmd /c "if 1==1 type X"`). Le point-virgule
+// separe aussi deux commandes pour cmd.exe (`cmd /c ;type X`,
+// `if not exist a;call type X`, `cmd /c ";type X"` affichent X) : il est un
+// separateur shell, ce qui le suit est relu depuis lui.
+//
+// Les prefixes de la sous-commande sont des enveloppes a part entiere
+// (CMD_PREFIX, dans VERB_ENVELOPE) : la conditionnelle
+// `if [/i] [not] exist|defined|errorlevel|<a>==<b>|<a> EQU <b>`, `call` et
+// `--%`. cmd.exe les lit derriere `cmd /c` comme apres un point-virgule ou un
+// guillemet (mesure cmd.exe du 12/12 : `cmd /c ; if 1==1 type X`,
+// `cmd /c call ;call type X`, `cmd /c "if 1==1 X"`, `cmd /c "call type X"`
+// affichent X). Ils sont reconnus en position de commande quel que soit le
+// shell : bash et PowerShell refusent une telle ligne avant de l'executer, la
+// garde refuse donc une commande en echec.
+// `call` lance aussi une commande interne : `cmd /c call type X` affiche X.
+// `cmd /c call x.bat` lit l'interieur du .bat, invisible pour la garde.
+//
+// Operande. cmd.exe le coupe au premier `=`, `,` ou `;` et a un espacement
+// (mesure cmd.exe du 12/12, ligne de commande brute : `if not exist a=b type X`
+// rend `'b' is not recognized`, la commande etant `b` ; `if not exist a==b call
+// type X` ne lit rien). Une partie entre guillemets y reste entiere
+// (`if not exist "a"b type X`, `a"b"`, `a"x=y"` affichent X), de meme
+// les `=`, `,`, `;` de tete (`if not exist =a type X`, `,,a ,call type X`
+// affichent X). Trois sortes de morceaux, exclusives par leur premier
+// caractere : une chaine fermee (CMD_QPART), un guillemet sans fermant suivi de
+// la fin du mot (CMD_ODD : cmd.exe repond alors erreur de syntaxe quand il est
+// l'operande de gauche d'une comparaison — mesure du 12/12 : `cmd /c if not
+// a"=="b type X` rend `type was unexpected at this time.`, rien n'est lu, la
+// garde passe la forme ; il est refuse quand il est un operande de `exist`
+// ou le second operande, que cmd.exe lit), un caractere du mot (CMD_PCHAR),
+// qui n'est jamais un caractere separateur de shell. Un mot a une seule
+// lecture.
+// Une operande entre parentheses (`if not exist a(b) type X` affiche X) n'est
+// pas lue comme telle : le verbe y suit une parenthese fermante, la regle
+// generale le refuse (regle de temps, « La fin »).
+//
+// Comparaison. cmd.exe coupe le premier operande au PREMIER `==` (mesure :
+// `if not a==b==c type X` affiche X). Le second operande est le reste du mot
+// quand il est colle a l'operateur (`if not a==b==c==a==b type X`,
+// `if not a =="b"x type X`, `if not "a"=="b"==c type X` affichent X) ; apres un
+// espacement il s'arrete sur `=`, `,`, `;`, et la suite est la commande
+// (`if not a == b==type X`, `if not a== b==call type X`,
+// `if not a EQU b==call type X` affichent X ; `if not a == b==c type X` rend
+// `'c' is not recognized`). Quatre formes, exclusives par la presence d'un
+// espacement de chaque cote de l'operateur. Les mots de comparaison (`EQU`,
+// `NEQ`, `LSS`, `LEQ`, `GTR`, `GEQ`), l'option `/i` et `errorlevel -1` lisent
+// de meme (mesure cmd.exe du 12/12).
+// La tete 78d83595 lisait `\"a\"` par deux branches de l'operande : douze
+// `if \"a\"==\"b\" ` valaient 13 s et treize n'en finissaient pas (mesure du
+// 12/12 ; `main` : 0,13 a 0,21 s). Un etat intermediaire de cette tete, jamais
+// pousse, laissait le second operande traverser `==` ou s'y arreter, et
+// l'operande de `exist` contenir `=` : vingt-quatre `if exist a==b==c `
+// (418 octets), `if a==b==c==d==e ` (418) ou `if a==b==c==if ` (370) n'avaient
+// pas de verdict en 20 s (mesure du 12/12).
 //
 // Interrupteurs d'AVANT le commutateur : tous sauf `/c`, `/k` et `/r` eux-memes.
 // Un seul motif, place des deux cotes du commutateur, donnait deux lectures a
@@ -109,13 +165,130 @@ const VERB_ASSIGN = "\\w+=\\S*\\s+";
 // `main` (revue independante du 12/12). Avant le commutateur, `/c` n'est jamais
 // un interrupteur. Le langage reconnu est le meme, seul le temps change.
 const CMD_SWITCH = "(?:\\/(?![ckr]\\s)[a-z]+(?::\\w+)?\\s+)*";
-// Interrupteurs d'APRES le commutateur : tous.
-const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?\\s+)*";
-const CMD_OPERAND = "(?:\"[^\"]*\"|(?!\"[^\"]*\"(?:==|\\s))\\S+)";
-const CMD_SUB =
-  "(?:(?:if\\s+(?:not\\s+)?(?:(?:exist|defined)\\s+" + CMD_OPERAND + "|errorlevel\\s+\\d+|" +
-  CMD_OPERAND + "==" + CMD_OPERAND + ")\\s+)" +
-  "|call\\s+|(?:--%\\s+))*";
+// Interrupteurs d'APRES le commutateur : tous, suivis d'espacements sans fin
+// de ligne.
+const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?[^\\S\\r\\n]+)*";
+// REGLE DE TEMPS. Un separateur shell (VERB_SEP) est un debut de lecture : ce
+// qui le suit est relu depuis lui — prefixe, enveloppe ou verbe — donc rien
+// n'y est perdu. Mais un element de chaine ne peut ni commencer ni finir par
+// un tel caractere : la chaine serait reparcourue depuis chacun d'eux, N
+// elements valant N parcours.
+// - Le debut : la fin de ligne n'est pas un separateur de cmd (CMD_SEP), les
+//   espacements d'une chaine `cmd` ne traversent pas une fin de ligne, une
+//   chaine fermee d'un operande ne contient pas de separateur shell
+//   (CMD_QPART), et le guillemet qui ouvre la sous-commande est toujours
+//   ouvert : depuis un guillemet, seul un verbe est lu (VERB_PATTERN), donc
+//   la sous-commande n'est lue qu'une fois. Un etat intermediaire de cette
+//   tete, jamais pousse, laissait libres : `cmd /c`, guillemet colle, x 8000
+//   (56 Ko) 2,8 s et `cmd /c`, point-virgule, x 8000 (80 Ko) 4,9 s, pour
+//   0,16 s et 0,19 s sur `main` (mesure du 12/12).
+// - La fin : un operande ne contient aucun caractere separateur de shell hors
+//   guillemets (CMD_PCHAR, CMD_ODD, CMD_REST), et depuis un guillemet seul un
+//   verbe est lu, jamais une enveloppe (VERB_PATTERN). Le point-virgule
+//   separe deux commandes pour cmd.exe : il est un debut de lecture du shell,
+//   pas un separateur de cmd. Un etat intermediaire de cette tete, jamais
+//   pousse, laissait un operande finir par un guillemet ou une parenthese et
+//   prenait le point-virgule dans CMD_SEP : `if "a"=="b" ` x 8000 (96 Ko)
+//   5,3 s, `if (a)==(a) ` x 8000 (96 Ko) 5,1 s, une chaine `cmd /c ;` x 8000
+//   (72 Ko) 4,0 s, pour 0,17 a 0,25 s sur `main` (mesure du 12/12). Voir
+//   « Temps de reponse » dans la doc.
+// Espacements sans fin de ligne.
+const CMD_WS = "[^\\S\\r\\n]+";
+// Un caractere que cmd.exe saute avant une commande, derriere une
+// conditionnelle, `call` ou `--%` : un espacement sans fin de ligne, `=` ou
+// `,` (mesure cmd.exe du 12/12 : `cmd /c =type X`, `if 1==1 =type X`,
+// `call =type X` affichent X). Chaque iteration de CMD_SEP consomme exactement
+// un caractere : une suite a une seule lecture. `(?:espacements|[=,])+` en
+// donnait 2^n pour n espacements des que la suite echouait (`cmd /c`, 22
+// espacements, `zzz` : 1,6 s ; 26 : aucun verdict en 20 s ; `main` : 0,13 s —
+// mesure du 12/12 sur un etat intermediaire de cette tete, jamais pousse).
+const CMD_SEP_CHAR = "(?:[^\\S\\r\\n]|[=,])";
+const CMD_SEP = CMD_SEP_CHAR + "+";
+// Les delimiteurs seuls, sans espacement, entre `if`, `not`, `/i` et la
+// condition. Un espacement y est deja pris par le CMD_WS qui precede : le
+// repartir entre les deux donnerait deux lectures d'une meme suite.
+const CMD_DELIM = "[=,;]*";
+// Les morceaux d'un operande (voir le commentaire d'introduction).
+// Chaine fermee, sans separateur shell ni fin de ligne (regle de temps
+// ci-dessus). Residu : un chemin entre guillemets qui en contient un
+// (`C:\Program Files (x86)\x`) n'est pas lu comme operande.
+const CMD_QPART = "\"[^" + VERB_SEP + "]*\"";
+// Guillemet sans fermant avant le prochain separateur shell, puis la fin du
+// mot. La fin du mot est ancree : le morceau a une seule lecture.
+const CMD_ODD =
+  "\"(?![^" + VERB_SEP + "]*\")[^\\s=,;" + VERB_SEP + "]*(?![^\\s=,;" + VERB_SEP + "])";
+// Un caractere du mot : ni espacement, ni `=`, `,`, `;`, ni guillemet, ni
+// aucun caractere separateur de shell — ni `&` ni `|`, qui separent deux
+// commandes pour cmd.exe (regle de temps ci-dessus).
+const CMD_PCHAR = "[^\\s=,;" + VERB_SEP + "]";
+// Premier operande d'une comparaison : un `=` isole peut s'y trouver, jamais
+// `==` (cmd.exe coupe au premier `==`). Il ne commence pas par `=` : ceux de
+// tete sont pris par CMD_DELIM.
+const CMD_LCHAR = "(?:=(?!=)|" + CMD_PCHAR + ")";
+const CMD_FIRST = "(?:" + CMD_QPART + "|" + CMD_ODD + "|" + CMD_PCHAR + ")";
+const CMD_OPERAND = CMD_FIRST + "+";
+const CMD_OPERAND_LEFT = CMD_FIRST + "(?:" + CMD_QPART + "|" + CMD_ODD + "|" + CMD_LCHAR + ")*";
+// Second operande colle a l'operateur : le reste du mot, jusqu'a un espacement,
+// une virgule ou un point-virgule. Ancree de meme. Il garde ses guillemets et
+// ses `=`, aucun autre caractere separateur de shell.
+const CMD_REST =
+  "[^\\s,;" + VERB_SEP_NOQUOTE + "]+(?![^\\s,;" + VERB_SEP_NOQUOTE + "])";
+const CMD_OP = "(?:==|(?:EQU|NEQ|LSS|LEQ|GTR|GEQ)(?![\\w]))";
+// Le separateur qui suit `exist` ou `defined` : les memes caracteres que
+// CMD_SEP, plus le point-virgule (mesure cmdraw du 12/12 : `if not exist ;a
+// type X` lit X, le `;a` y valant l'operande `a`). Seule cette position
+// l'accepte : au niveau de la chaine, le point-virgule est un debut de lecture
+// du shell (regle de temps ci-dessus), et c'est ce qui a coute le temps.
+const CMD_COND_SEP = "(?:[^\\S\\r\\n]|[=,;])+";
+// L'operande de `exist` ou `defined` peut finir par une parenthese fermee, et
+// ne l'est que si un `=` ou une virgule suit (mesure cmdraw du 12/12 : `if not
+// exist a(b), call type X` lit X). Sans ce delimiteur, la parenthese fermee est
+// elle-meme un debut de lecture : ce qui suit y est lu, et l'element n'a pas a
+// l'etre depuis plus tot. Le relire depuis chacun relancait la lecture de la
+// chaine a chaque condition (regle de temps, « La fin » : 2000 `if not exist
+// a(b) ` valaient 0,65 s et 4000 2,0 s, pour 0,2 s sur `main`). Groupe borne :
+// chaque debut de lecture ne parcourt que la suite du mot, 64 caracteres au
+// plus.
+const CMD_COND_OPERAND =
+  CMD_OPERAND + "(?:" + "\\([^()\\r\\n]{0,64}\\)" + "(?=[^\\S\\r\\n]*[=,])" + ")?";
+// Les quatre formes de comparaison : un espacement ou non de chaque cote de
+// l'operateur. Colle a l'operateur, le second operande est le reste du mot
+// (CMD_REST) ; suivi d'un espacement, il est un mot de la forme CMD_OPERAND.
+const CMD_COND =
+  "if" + CMD_WS + "(?:/i" + CMD_WS + ")?(?:not" + CMD_WS + ")?" + CMD_DELIM +
+  "(?:(?:exist|defined)" + CMD_COND_SEP + CMD_COND_OPERAND +
+  "|errorlevel" + CMD_WS + "-?\\d+" +
+  "|" + CMD_OPERAND_LEFT + "(?:" + CMD_OP + CMD_REST +
+  "|" + CMD_OP + CMD_WS + CMD_OPERAND +
+  "|" + CMD_WS + CMD_OP + CMD_REST +
+  "|" + CMD_WS + CMD_OP + CMD_WS + CMD_OPERAND + "))";
+// Debut de la sous-commande : un guillemet ouvrant, puis ce que cmd.exe saute
+// (mesure cmd.exe du 12/12 : `cmd /c "type X"`, `cmd /c"type X"`,
+// `cmd /c "=type X"`, `cmd /c "  =type X"` affichent X). Deux branches
+// exclusives : la sous-commande ne commence PAS par `=` ou `,` — des
+// espacements facultatifs ; ou elle commence par `=` ou `,` — la suite des
+// caracteres que cmd.exe saute. Le guillemet est toujours ouvert (regle de
+// temps, « Le debut »).
+const CMD_QUOTED =
+  "\"(?:(?![=,])(?:" + CMD_SEP + ")?|[=,]" + CMD_SEP_CHAR + "*)";
+// Les prefixes de la sous-commande (voir le commentaire d'introduction) : la
+// conditionnelle, `call`, `--%`. Derriere `--%`, PowerShell s'arrete et le
+// reste va a cmd.exe : la sous-commande peut etre entre guillemets
+// (`cmd /c --% "if 1==1 type X"` affiche X, mesure du 12/12). Ce guillemet est
+// lu ici, depuis l'enveloppe qui le precede — depuis lui-meme, seul un verbe
+// est lu (regle de temps). Il ouvre la sous-commande comme celui de `cmd /c`
+// (CMD_QUOTED).
+const CMD_PREFIX =
+  "(?:" + CMD_COND + CMD_SEP + "|call" + CMD_SEP + "|--%" + CMD_SEP + "(?:" + CMD_QUOTED + ")?)";
+// Derriere le commutateur : la sous-commande entre guillemets, collee ou
+// precedee d'espacements, ou des delimiteurs seuls (mesure cmd.exe du 12/12 :
+// `cmd /c = "type X"` n'affiche rien : apres un delimetre, cmd.exe ne retire pas
+// les guillemets). Les interrupteurs ne sont lus que sans guillemet : derriere
+// lui, cmd.exe ne reconnait pas un interrupteur (`cmd /c "/q if 1==1 type X"`
+// rend `'/q' is not recognized`, mesure du 12/12).
+const CMD_CHAIN =
+  "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])" +
+  "(?:" + CMD_WS + CMD_QUOTED + "|" + CMD_QUOTED + "|" + CMD_SEP + CMD_SWITCH_AFTER + ")";
 
 // Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
 const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
@@ -132,7 +305,8 @@ const BASH_ENVELOPE =
 const VERB_ENVELOPE =
   "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
   VERB_ASSIGN +
-  "|cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])\\s+" + CMD_SWITCH_AFTER + CMD_SUB +
+  "|" + CMD_CHAIN +
+  "|" + CMD_PREFIX +
   "|" + PS_ENVELOPE +
   "|" + BASH_ENVELOPE + ")";
 
@@ -152,8 +326,30 @@ const VERB_ENVELOPE =
 // de ligne restent quadratiques (leur `\s+` absorbe la fin de ligne qui
 // ouvrirait le suivant). Voir la doc, section « Temps de réponse » de
 // `credential-read-guard.md`.
+//
+// Le prefixe de chemin est une suite de morceaux qui finissent chacun par une
+// barre (`/usr/bin/`, `.\`), et sa classe ne contient PAS la barre oblique
+// inverse : un texte n'a qu'un decoupage. Avec elle dans la classe
+// (`[\w.:+~\\-]*[\\/]`, toutes les tetes jusqu'ici et `main`), une suite de n
+// barres obliques inverses en avait 2^(n-1) des que le verbe ne suivait pas :
+// 22 valaient 0,87 s et 24 3,3 s sur `main` (mesure du 12/12 ; 0,15 s a
+// present). Meme langage reconnu, seul le temps change.
+// La tete du verbe : un mot-cle optionnel, un prefixe de chemin, puis le
+// verbe. Elle se lit seule (depuis un guillemet) ou precedee d'une chaine
+// d'enveloppes (apres un separateur shell, une affectation PowerShell ou un
+// `$(`).
+const VERB_HEAD =
+  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$)`;
 const VERB_PATTERN = new RegExp(
-  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$))` +
+  // branche 1 : un separateur shell (sans le guillemet), le debut du texte, une
+  // affectation de PowerShell ou un `$(`, puis une chaine d'enveloppes et la
+  // tete du verbe.
+  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
+  // branche 2 : un guillemet. Seul un verbe y est lu, jamais une enveloppe :
+  // depuis un guillemet, cmd.exe, bash et PowerShell ne lancent pas une
+  // commande (regle de temps, « La fin »). Le differentiel du 12/12
+  // (`main`, cette tete) mesure ce que cette branche perd.
+  String.raw`|"\s*${VERB_HEAD}` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|([${VERB_SEP}]\s*)`,
   "gi"

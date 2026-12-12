@@ -475,6 +475,14 @@ deny("PowerShell : affectation d'une lecture", "PowerShell", { command: "$x = Ge
 // (PowerShell 5.1 et 7.7.0, 12/12) et doivent rester refusees.
 deny("PowerShell : affectation composee d'une lecture", "PowerShell", { command: "$x += Get-Content .env" });
 deny("PowerShell : affectation a une variable entre accolades", "PowerShell", { command: "${x} = Get-Content .env" });
+// Le membre de gauche peut etre un element (`$h['k']`, `$a[0]`, `$a[$i]`, `$a[0,1]`) :
+// ces formes lisent et affichent le fichier (PowerShell 5.1 et 7.7.0, 12/12). Le `=` nu
+// les refusait par accident ; sans la lecture de l'index dans le prefixe, elles
+// passaient comme sur `main`.
+deny("PowerShell : affectation a un element de table", "PowerShell", { command: "$h['k'] = Get-Content .env; $h['k']" });
+deny("PowerShell : affectation a un element de tableau", "PowerShell", { command: "$a[0] = Get-Content .env; $a[0]" });
+deny("PowerShell : affectation composee a un element", "PowerShell", { command: "$a[0] += Get-Content .env" });
+deny("PowerShell : affectation a un element d'indice multiple", "PowerShell", { command: "$a[0,1] = type .env; $a[0,1]" });
 // --- PowerShell : le cd d'ancre cache dans un bloc --------------------------------
 // La mesure reelle se fait dans un dossier `.claude` jetable ; la forme du test
 // utilise `~/.claude`, que la garde resout comme ancre.
@@ -540,16 +548,13 @@ pass("contre-epreuve : call dans l'argument de echo (PowerShell)", "PowerShell",
   command: "cmd /c echo call type .env",
 });
 // L'operande d'un `if` a une lecture unique (chaine entre guillemets, ou suite
-// sans espacement qui n'est PAS une chaine complete). Les six formes refusees
-// ci-dessous sont celles qu'une lecture unique simplifiee perdrait. Quatre ont
+// sans espacement qui n'est PAS une chaine complete). Les cinq formes refusees
+// ci-dessous sont celles qu'une lecture unique simplifiee perdrait. Trois ont
 // un guillemet mal place : cmd.exe ne lit rien (rc=1, erreur de syntaxe) ; la
 // garde les refuse comme la tete precedente de la PR. Ce sont des
 // SUR-REFUSALS assumes, pas des temoins.
 deny("PowerShell : cmd /c if not exist, guillemet dans l'operande", "PowerShell", {
   command: 'cmd /c if not exist a"b type .env',
-});
-deny("PowerShell : cmd /c if not, guillemet dans les deux operandes", "PowerShell", {
-  command: 'cmd /c if not a"=="b type .env',
 });
 deny("PowerShell : cmd /c if not exist, antislash puis guillemet", "PowerShell", {
   command: "cmd /c if not exist a" + BS + '"b type .env',
@@ -564,6 +569,97 @@ deny("PowerShell : cmd /c if not, signe egal dans le premier operande", "PowerSh
 pass("contre-epreuve : cmd /c if not exist, guillemet dans l'operande, sans lecture (PowerShell)", "PowerShell", {
   command: 'cmd /c if not exist a"b echo hello',
 });
+// --- cmd : les formes mesurees le 12/12 -----------------------------------------
+// Un operande entre parentheses et une parenthese fermante suivie d'une lecture :
+// cmd.exe lit le fichier (`if not exist a(b) type X` et `if (a)==(a) type X`
+// affichent X, mesure cmd.exe du 12/12). L'operande n'est pas lu comme tel
+// (regle de temps, « La fin ») : la regle generale refuse le verbe qui suit
+// la parenthese fermante.
+// Derriere `--%`, PowerShell s'arrete et le reste va a cmd.exe : la
+// sous-commande entre guillemets est lue, elle aussi (mesure cmd.exe du 12/12).
+deny("PowerShell : cmd /c if not exist, operande entre parentheses", "PowerShell", {
+  command: "cmd /c if not exist a(b) type .env",
+});
+deny("PowerShell : cmd /c if, parenthese fermante puis lecture", "PowerShell", {
+  command: "cmd /c if (a)==(a) type .env",
+});
+deny("PowerShell : cmd /c --% puis guillemets", "PowerShell", {
+  command: 'cmd /c --% "if 1==1 type .env"',
+});
+// La sous-commande de `cmd /c` entre guillemets : cmd.exe la lit (mesure
+// cmd.exe du 12/12 : `cmd /c "if 1==1 type X"` affiche X). Son guillemet est
+// ouvert depuis l'enveloppe `cmd /c`, jamais depuis lui-meme (regle de temps).
+// Un etat intermediaire de cette tete, jamais pousse, la laissait passer.
+deny("PowerShell : cmd /c, sous-commande entre guillemets", "PowerShell", {
+  command: 'cmd /c "if 1==1 type .env"',
+});
+deny("PowerShell : cmd /k, sous-commande entre guillemets", "PowerShell", {
+  command: 'cmd /k "if 1==1 type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et espaces de tete", "PowerShell", {
+  command: 'cmd /c "  if 1==1 type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et if /i", "PowerShell", {
+  command: 'cmd /c "if /i a==A type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et if exist", "PowerShell", {
+  command: 'cmd /c "if exist zzz.txt type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et call", "PowerShell", {
+  command: 'cmd /c "call type .env"',
+});
+// Un interrupteur derriere le guillemet d'ouverture : cmd.exe ne le reconnait
+// pas (mesure cmd.exe du 12/12 : `cmd /c "/q if 1==1 type X"` rend `'/q' is not
+// recognized`). Rien n'est lu.
+pass("contre-epreuve : cmd /c, interrupteur derriere les guillemets (PowerShell)", "PowerShell", {
+  command: 'cmd /c "/q if 1==1 type .env"',
+});
+// Un guillemet sans fermant a gauche d'une comparaison : cmd.exe repond une
+// erreur de syntaxe (mesure cmd.exe du 12/12 : `cmd /c if not a"=="b type X` rend
+// `type was unexpected at this time.`). La forme passe : depuis le guillemet,
+// `"=="` est lu comme une chaine fermee du premier operande, et l'operateur
+// n'est plus reconnu.
+pass("contre-epreuve : cmd /c if not, guillemet dans les deux operandes, erreur de syntaxe (PowerShell)", "PowerShell", {
+  command: 'cmd /c if not a"=="b type .env',
+});
+// Une chaine fermee qui finit un operande, puis `call` : cmd.exe lit le fichier
+// (mesure cmd.exe du 12/12 : `if not "a"=="b"  call type X` affiche X). Le
+// guillemet ne rouvre pas d'enveloppe (regle de temps) : c'est la
+// conditionnelle, lue depuis `cmd /c`, qui porte le refus.
+deny("PowerShell : cmd /c if not, chaine puis call", "PowerShell", {
+  command: 'cmd /c if not "a"=="b"  call type .env',
+});
+// L'operande de `exist` derriere un point-virgule, ou fini par une parenthese
+// fermee : cmdraw lit le fichier (oracle shell13 du 12/12 : `if not exist ;a
+// type X`, `if not exist a(b), call type X`). Un
+// operande sans aucun caractere separateur de shell laissait passer ces deux
+// formes ; le point-virgule n'est accepte qu'a cette place (regle de temps).
+deny("PowerShell : cmd /c if not exist, point-virgule puis operande", "PowerShell", {
+  command: "cmd /c if not exist ;a type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis call", "PowerShell", {
+  command: "cmd /c if not exist a(b), call type .env",
+});
+// La parenthese fermee n'est lue dans l'operande que si `=` ou une virgule
+// suit (regle de temps) ; avec des espacements seuls, c'est elle qui ouvre la
+// lecture de la suite. cmdraw lit le fichier dans les deux cas (oracle shell14
+// du 12/12 : les cinq formes ci-dessous, et `cmd /c if not exist a(b) cmd /c
+// type X`).
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis verbe", "PowerShell", {
+  command: "cmd /c if not exist a(b) type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis call, sans virgule", "PowerShell", {
+  command: "cmd /c if not exist a(b)  call type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis condition", "PowerShell", {
+  command: "cmd /c if not exist a(b) if 1==1 type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses, = puis call", "PowerShell", {
+  command: "cmd /c if not exist a(b)=call type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses, virgule, condition", "PowerShell", {
+  command: "cmd /c if not exist a(b), if 1==1 type .env",
+});
 
 // --- contre-epreuves : un `=` nu n'ouvre pas une position de commande ----------------
 // Revue independante de la PR #5329 (12/12) : le `=` etait un separateur du motif,
@@ -576,6 +672,15 @@ pass("contre-epreuve : la valeur d'une option d'awk egale un verbe (bash)", "Bas
 });
 pass("contre-epreuve : la valeur d'une affectation egale un verbe (bash)", "Bash", {
   command: "PAGER=less git log --oneline -- .env.example",
+});
+// Un `=` n'est retenu qu'apres une variable de PowerShell : en bash, `A = cat .env`
+// lance la commande `A` (absente) et `a[0]=cat .env` affecte une entree de tableau puis
+// lance `.env` comme commande - rien n'est lu (Git Bash, 12/12) ; `main` les passe.
+// Une chaine sans verbe affectee a un element ne lit rien non plus.
+pass("contre-epreuve : affectation de bash a espaces, sans lecture", "Bash", { command: "A = cat .env" });
+pass("contre-epreuve : entree de tableau de bash, sans lecture", "Bash", { command: "a[0]=cat .env" });
+pass("contre-epreuve : affectation d'une chaine a un element (PowerShell)", "PowerShell", {
+  command: "$a[0] = 'aaa.txt'; $a[0]",
 });
 
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
@@ -646,6 +751,44 @@ timed("cmd /c /c x 2000 puis une lecture (20 Ko)", "Bash", {
 timed("cmd puis /c x 20000 puis x (60 Ko), sans lecture", "Bash", {
   command: "cmd " + "/c ".repeat(20000) + "x",
 }, 0, 2000);
+// Le prefixe d'affectation lit un nom puis un index court (12/12). Les deux parcours
+// qui pourraient reprendre : un nom de 300 Ko avant un index ferme, et un index non
+// ferme de 300 Ko (syntaxe invalide : le verbe n'est pas en position de commande).
+timed("300 Ko de nom, index ferme, puis une lecture", "PowerShell", {
+  command: "$" + "a".repeat(300000) + "[b]= cat .env",
+}, 2);
+timed("300 Ko d'index non ferme, sans lecture", "PowerShell", {
+  command: "$a[" + "b".repeat(300000) + "= cat .env",
+}, 0);
+// Regle de temps, « La fin » (12/12). Un element de chaine qui finit par un
+// caractere separateur de shell, ou un point-virgule pris comme separateur de
+// cmd, relancait la lecture depuis chacun : 8000 elements valaient 4,0 a 5,3 s
+// pour 0,17 a 0,25 s sur `main`. Les bornes sont de 2 s : la mesure est de
+// 0,12 a 0,30 s par forme sur web2.
+timed("cmd /c, 8000 `if \"a\"==\"b\" ` sans lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + 'if "a"=="b" '.repeat(8000) + "zzz",
+}, 0, 2000);
+timed("cmd /c, 8000 `if \"a\"==\"b\" ` puis lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + 'if "a"=="b" '.repeat(8000) + "& type .env",
+}, 2, 2000);
+timed("cmd /c, 8000 `if not exist a\"b\" ` sans lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + 'if not exist a"b" '.repeat(8000) + "zzz",
+}, 0, 2000);
+timed("cmd /c, 8000 `if (a)==(a) ` puis lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + "if (a)==(a) ".repeat(8000) + "& type .env",
+}, 2, 2000);
+timed("cmd /c, 8000 `cmd /c ;` puis lecture (72 Ko)", "Bash", {
+  command: "cmd /c " + "cmd /c ;".repeat(8000) + "& type .env",
+}, 2, 2000);
+// Meme regle, operande de `exist` fini par une parenthese fermee : lue dans
+// chaque condition, elle relancait la lecture de la chaine depuis chacune
+// (2000 conditions : 0,65 s ; 4000 : 2,0 s ; mesure du 12/12, 0,2 s sur `main`).
+timed("cmd /c, 8000 `if not exist a(b) ` sans lecture (144 Ko)", "Bash", {
+  command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "zzz",
+}, 0, 2000);
+timed("cmd /c, 8000 `if not exist a(b) ` puis lecture (144 Ko)", "Bash", {
+  command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "& type .env",
+}, 2, 2000);
 
 console.log(
   failures === 0

@@ -52,7 +52,7 @@ ces positions :
 | après un séparateur shell | `; cat .env`, `&& cat .env`, `! cat .env`, `\| cat .env`, `{ cat .env; }`, `( cat .env )`, retour chariot seul |
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
-| après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `FOO=1 cat .env` |
+| après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
 | après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
@@ -61,6 +61,14 @@ affectation d'environnement (`FOO=1 cat .env`) et une affectation de PowerShell 
 valeur égale à un verbe ne compte pas : `awk -v s=cat '{print s}' .env` et
 `PAGER=less git log --oneline -- .env.example` passent — rien n'est lu (mesure Git Bash du 12/12 ;
 revue indépendante de la PR #5329).
+
+Le membre de gauche d'une affectation de PowerShell peut être un élément : `$h['k'] = Get-Content .env`,
+`$a[0] = Get-Content .env`, `$a[0,1] = Get-Content .env` lisent le fichier (mesure PowerShell 5.1 et
+7.7.0 du 12/12) et sont refusés. La garde y lit un nom puis quatre indices courts au plus : un indice
+imbriqué (`$a[$b[0]] = Get-Content .env`) n'est pas reconnu. La valeur d'une table littérale
+(`$h = @{a = Get-Content .env}; $h`) lit le fichier et passe. Trois formes de bash où un argument a la
+forme d'un élément sont refusées alors que rien n'est lu : `echo $a[0]=cat .env`,
+`echo ${a}[0]=cat .env`, `$a[0]=cat .env`.
 
 La chaîne `cmd` est lue jusqu'à la commande : `cmd /c type .env`, `cmd /c if exist .env type .env`,
 `cmd /c if not exist absent type .env`, `cmd /c if not defined VAR type .env`,
@@ -178,8 +186,10 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
     relance la lecture.
   - une suite de barres obliques inverses après un séparateur double à chaque caractère : 22 →
     0,6 s, 28 → pas de verdict en 20 s, sur `main` comme sur la tête corrigée (#5323, point 3).
-- **Bornes gardées par la suite** : douze entrées (166 octets à 200 Ko) doivent rendre le verdict
-  attendu en moins de 10 s ; la douzième, l'entrée de 60 Ko de la chaîne `cmd`, en moins de 2 s.
+- **Bornes gardées par la suite** : quatorze entrées (166 octets à 300 Ko) doivent rendre le verdict
+  attendu en moins de 10 s ; la douzième, l'entrée de 60 Ko de la chaîne `cmd`, en moins de 2 s. Les
+  deux dernières portent sur le préfixe d'affectation : un nom de 300 Ko devant un index fermé, un
+  index non fermé de 300 Ko (0,16 à 0,18 s sur `myia-web2`, 12/12).
 - **Corpus** (37 504 commandes distinctes, 61 790 exécutions, de la revue et des différentiels ;
   chaque garde lancée dans un processus `node` complet, démarrage compris, 12/12) : parcours le plus
   long 294 ms sur la tête corrigée, 388 ms sur `c53c5b99`, 248 ms sur `main` ; aucun au-delà de la
