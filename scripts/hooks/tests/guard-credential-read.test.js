@@ -212,6 +212,90 @@ deny("EFFET ASSUME : PowerShell, jeton coupe par un backtick", "PowerShell", { c
 deny("EFFET ASSUME : bash, commentaire apres une continuation", "Bash", { command: "cat README.md " + BS + NL + "  # see .env" });
 deny("EFFET ASSUME : bash, backtick en fin de ligne", "Bash", { command: "cat " + TK + NL + "  .env" });
 
+// --- #5291 (constat po-2024, 11/12) : VERBE d'affichage coupe par une
+// continuation de ligne ---
+// Sous bash, un antislash suivi d'une fin de ligne COLLE les deux moities d'un
+// mot : `ca` + antislash + fin de ligne + `t <cible>` devient `cat <cible>` et
+// LIT le fichier (mesure 11/12 sur myia-po-2023 : sortie 0, fichier lu,
+// marqueur imprime ; LF comme CRLF). La regle du segment (#5287) etend le
+// segment, mais elle ne voit pas le verbe : dans le texte brut `ca` et `t` sont
+// deux jetons, aucun n'est un verbe d'affichage — la commande sortait a 0.
+deny("verbe coupe par la continuation (bash)", "Bash", { command: "ca" + BS + NL + "t .env" });
+deny("verbe coupe par la continuation, CRLF", "Bash", { command: "ca" + BS + CRLF + "t .env" });
+deny("verbe head coupe par la continuation", "Bash", { command: "he" + BS + NL + "ad -1 .env" });
+deny("verbe coupe par la continuation sur settings.json", "Bash", { command: "ca" + BS + NL + "t ~/.claude/settings.json" });
+deny("verbe gc coupe par la continuation (PowerShell)", "PowerShell", { command: "g" + TK + NL + "c .env" });
+// Contre-epreuves : la jointure ne doit pas rendre la garde deny-total, ni
+// inventer un verbe la ou le shell n'en forme pas.
+pass("deux moities qui ne forment pas un verbe", "Bash", { command: "zz" + BS + NL + "q .env" });
+pass("verbe coupe sans cible", "Bash", { command: "ca" + BS + NL + "t package.json" });
+pass("fin de ligne nue : deux commandes, pas une continuation", "Bash", { command: "ca" + NL + "t .env" });
+// Effets assumes, MESURES (11/12) : la jointure refuse deux formes que le
+// shell ne lit pas, dans des classes que la regle refusait DEJA avant #5291.
+//   - bash : le verbe est dans une chaine ou dans un corps de heredoc. La regle
+//     refusait deja `echo "cat" .env` et `cat .env` dans un heredoc (exit 2
+//     mesure sur `main` avant le correctif) : la jointure n'ouvre pas une
+//     classe, elle etend la regle au verbe coupe.
+//   - PowerShell : le backtick + fin de ligne NE COLLE PAS les deux moities
+//     (mesure 11/12, 5.1 et 7 : le nom de la commande devient `ca  t`,
+//     commande inconnue, fichier NON lu). Meme classe que le jeton coupe par
+//     un backtick, assumee depuis #5287.
+deny("EFFET ASSUME : bash, verbe coupe dans une chaine", "Bash", { command: 'echo "ca' + BS + NL + 't" .env' });
+deny("EFFET ASSUME : bash, verbe coupe dans un heredoc", "Bash", { command: "cat <<'EOF'" + NL + "ca" + BS + NL + "t .env" + NL + "EOF" });
+deny("EFFET ASSUME : PowerShell, verbe coupe par un backtick", "PowerShell", { command: "ca" + TK + NL + "t .env" });
+
+// --- #5291, seconde forme (revue ai-01 11/12 22:34Z) : le verbe est COLLE a
+// l'antislash de continuation ---
+// Sous bash, `cat` + antislash + fin de ligne + ` <cible>` devient
+// `cat <cible>` et LIT le fichier (mesure 11/12 en vrai shell : 9 formes lues,
+// marqueur du fichier `.env` factice imprime ; LF comme CRLF). La forme COLLE
+// n'etait vue par PERSONNE : pas par la passe principale (l'antislash etait
+// hors de la regarde de VERB_RE, le verbe ne matchait pas), pas par la passe
+// sur le texte joint (les lettres du verbe sont intactes). La garde sortait a
+// 0. L'antislash est desormais dans la regarde — la parite avec le backtick de
+// PowerShell, qui y etait deja (forme refusee depuis #5287).
+deny("antislash colle au verbe (bash)", "Bash", { command: "cat" + BS + NL + " .env" });
+deny("antislash colle au verbe, CRLF", "Bash", { command: "cat" + BS + CRLF + " .env" });
+deny("antislash colle au verbe, tabulation", "Bash", { command: "cat" + BS + NL + "\t.env" });
+deny("antislash colle : head", "Bash", { command: "head" + BS + NL + " .env" });
+deny("antislash colle : tail -n 1", "Bash", { command: "tail" + BS + NL + " -n 1 .env" });
+deny("antislash colle : nl", "Bash", { command: "nl" + BS + NL + " .env" });
+deny("antislash colle : less", "Bash", { command: "less" + BS + NL + " .env" });
+deny("antislash colle : command cat", "Bash", { command: "command cat" + BS + NL + " .env" });
+deny("antislash colle, forme quotee", "Bash", { command: '"cat' + BS + NL + ' .env"' });
+deny("antislash colle apres un cd ancre", "Bash", { command: "cd ~/.claude && cat" + BS + NL + " settings.json" });
+// Le dossier du `cd` doit etre lu sur l'index BRUT du verbe : huit
+// continuations precedent le `cd`, donc son separateur (la fin de ligne d'une
+// continuation) se trouve APRES l'index JOINT du verbe. Un dossier calcule
+// dans le mauvais espace d'index perd l'ancre, et la forme passe.
+deny("cd lu sur l'index brut du verbe", "Bash", { command: (BS + NL).repeat(8) + "cd .claude && ca" + BS + NL + "t settings.json" });
+// Contre-epreuves : la regle ne doit pas devenir deny-total.
+pass("antislash colle, cible ordinaire", "Bash", { command: "cat" + BS + NL + " package.json" });
+pass("antislash colle, pas un verbe d'affichage", "Bash", { command: "ls" + BS + NL + " .env" });
+// Effet assume, MESURE : sans l'espace qui suit la fin de ligne, le shell
+// forme `cat.env` (commande inconnue, fichier NON lu) ; la regle refuse
+// quand meme. Meme classe que le backtick colle sous PowerShell, refuse
+// depuis #5287 : la regle refuse des formes que le shell ne lit pas.
+deny("EFFET ASSUME : bash, antislash colle sans espace", "Bash", { command: "cat" + BS + NL + ".env" });
+
+// --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
+// `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
+// separes par une continuation dans le texte BRUT. AUCUN code de sortie ne
+// distingue une implementation qui la renvoie toujours vraie de la bonne : la
+// suite noire passe dans les deux cas (mesure 11/12 : le mutant survit). Elle
+// est donc epinglee ici, sur la fonction exportee. Le hook exporte ses
+// helpers sans s'executer (le bloc CLI ne court que si `require.main ===
+// module`) : le comportement du hook appele en script est unchanged.
+const GUARD = require(HOOK);
+const glued = GUARD.joinContinuations("ca" + BS + NL + "t .env");
+check("jointure : la continuation disparait", glued.joined === "cat .env", JSON.stringify(glued.joined));
+check("jointure : la carte saute la continuation retiree", glued.map.length === 8 && glued.map[2] === 4, JSON.stringify(glued.map));
+const glueAt = [];
+for (let j = 1; j < glued.map.length; j++) if (GUARD.isGlue(glued.map, j)) glueAt.push(j);
+check("soudure : vrai au seul caractere qui suit la continuation", glueAt.length === 1 && glueAt[0] === 2, JSON.stringify(glueAt));
+const plain = GUARD.joinContinuations("cat .env");
+check("soudure : aucune soudure sans continuation", plain.map.every((v, j) => j === 0 || v === plain.map[j - 1] + 1));
+
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
 // caractere de continuation. Jouees en shell reel (5.1 et 7, fichiers

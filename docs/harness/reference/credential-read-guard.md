@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (127 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (191 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -125,9 +125,11 @@ déploie rien.
   credentials.json` sous bash (builtin inoffensif), forme éclatée `cat .claude/README.md
   settings.json` (jeton d'ancre + jeton nu).
 - **Continuation de ligne** (#5287) : hors guillemets, une fin de ligne précédée d'un antislash (bash)
-  ou d'un backtick (PowerShell) ne ferme pas le segment du verbe — `cat` + antislash + fin de ligne +
-  `.env`, et `Get-Content` + backtick + fin de ligne + `.env`, sont refusés (ils sortaient à 0, sans
-  ligne au journal). LF comme CRLF. Sous PowerShell, une **virgule en fin de ligne** ou une
+  ou d'un backtick (PowerShell) ne ferme pas le segment du verbe — `cat ` + antislash + fin de ligne +
+  `.env` (l'espace est **avant** l'antislash), et `Get-Content` + backtick + fin de ligne + `.env`,
+  sont refusés (ils sortaient à 0, sans ligne au journal). LF comme CRLF. La forme **collée au verbe**
+  (`cat` + antislash + fin de ligne, l'espace est **après** la fin de ligne) relève du bullet #5291
+  ci-dessous. Sous PowerShell, une **virgule en fin de ligne** ou une
   **parenthèse encore ouverte** continuent aussi l'instruction, sans caractère de continuation :
   `Get-Content a.txt,` + fin de ligne + `.env`, `Get-Content (` + fin de ligne + `.env` + fin de ligne +
   `)` sont refusés de la même façon (mesuré : le fichier de la ligne suivante était lu). La règle vaut
@@ -137,8 +139,43 @@ déploie rien.
   instructions), un backtick collé au nom du verbe (commande non reconnue), un backtick après un
   argument (liaison du paramètre en échec), un jeton coupé par un backtick (le shell ne colle pas) ;
   sous bash, un commentaire qui suit une continuation, un backtick en fin de ligne (substitution de
-  commande), une virgule en fin de ligne (deux commandes). **Résidu mesuré** : un verbe coupé par la
-  continuation (`ca` + antislash + fin de ligne + `t .env`) n'est pas vu.
+  commande), une virgule en fin de ligne (deux commandes). Le **résidu** que cette règle portait — un
+  verbe coupé par la continuation — est traité par #5291 (bullet suivant).
+- **Verbe coupé par une continuation de ligne** (#5291) : hors guillemets, un antislash (bash) ou un
+  backtick (PowerShell) suivi d'une fin de ligne **colle les deux moitiés d'un mot** sous bash : `ca` +
+  antislash + fin de ligne + `t .env` devient `cat .env` et **lit le fichier** (mesuré 11/12 sur
+  myia-po-2023 : sortie 0, fichier lu, marqueur imprimé ; LF comme CRLF). La règle du segment
+  (#5287) étend le segment mais ne voit pas le verbe : dans le texte brut, `ca` et `t` sont deux
+  jetons et aucun n'est un verbe d'affichage. La règle rejoue donc la détection de verbe sur le texte
+  **joint** (continuations retirées) et n'accepte un verbe que si **ses lettres** sont coupées par une
+  continuation — un verbe intact dans le texte brut reste vu par la passe principale, et la jointure
+  générale recollait des mots que le shell ne forme pas. La jointure ne crée que des jetons que le
+  shell ne forme pas : elle **ne peut pas ouvrir de passe**, elle peut seulement refuser plus.
+  **Coût mesuré de la jointure** (11/12, ce siège) : deux classes de sur-refus, **aucune nouvelle** — un verbe dans
+  une chaîne (`echo "ca` + antislash + fin de ligne + `t" .env`) et un verbe dans un corps de heredoc
+  (`cat <<'EOF'` + `ca` + antislash + fin de ligne + `t .env`) sont refusés comme l'étaient déjà
+  `echo "cat" .env` et `cat .env` dans un heredoc (mesuré sur `main` avant le correctif) ; sous
+  PowerShell, un backtick + fin de ligne **ne colle pas** les deux moitiés (mesuré 5.1 et 7 : le nom
+  de la commande devient `ca  t`, commande inconnue, **fichier non lu**) — la même classe que le jeton
+  coupé par un backtick, assumée depuis #5287.
+- **Forme collée au verbe** (revue ai-01 11/12 22:34Z) : l'antislash collé **au verbe** — `cat` +
+  antislash + fin de ligne + ` .env` (l'espace est **après** la fin de ligne) — devient `cat .env`
+  sous bash et **lit le fichier** (mesuré en vrai shell : 9 formes lues, marqueur du `.env` factice
+  imprimé ; `cat`, `head`, `tail -n 1`, `nl`, `less`, `command cat`, forme quotée, CRLF, tabulation).
+  Elle n'était vue par personne : la passe principale ne matchait pas le verbe (l'antislash était hors
+  de la **regarde** de `VERB_RE`) et la passe sur le texte joint l'ignorait (les lettres du verbe sont
+  intactes) — sortie 0, **aucune** ligne au journal. Correctif : l'antislash est dans la **regarde**,
+  parité avec le backtick de PowerShell qui y était déjà (#5287). Contre-épreuves (mesurées, le
+  refus ne devient pas total) : `cat` + antislash + fin de ligne + ` package.json` et `ls` + antislash
+  + fin de ligne + ` .env` passent toujours. **Effet assumé, mesuré** : sans l'espace qui suit la fin
+  de ligne, le shell forme `cat.env` (commande inconnue, **fichier non lu**) et la règle refuse
+  quand même — même classe que le backtick collé sous PowerShell, refusée depuis #5287.
+  **Mutation mesurée** (6 mutants, tous **tués** par la suite) : `isGlue` toujours vraie / toujours
+  fausse, dossier du `cd` abandonné, dossier calculé dans le mauvais espace d'index, regard**e** sans
+  l'antislash, jointure désactivée. Le mutant « `isGlue` toujours vraie » n'est tuable que par une
+  assertion de **boîte blanche** (aucun code de sortie ne le distingue) : le hook exporte ses
+  helpers et n'exécute son bloc CLI que s'il est le point d'entrée (`require.main === module`), le
+  comportement du hook appelé en script est inchangé.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
