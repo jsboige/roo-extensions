@@ -54,18 +54,24 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
 //
-// L'ANTISLASH colle au verbe compte comme un separateur : sous bash, `cat` +
-// antislash + fin de ligne + ` <cible>` devient `cat <cible>` et LIT le
-// fichier (mesure 11/12, ce siege : 9 formes lues en vrai shell — `cat`,
+// L'ANTISLASH DE CONTINUATION colle au verbe compte comme un separateur : sous
+// bash, `cat` + antislash + fin de ligne + ` <cible>` devient `cat <cible>` et
+// LIT le fichier (mesure 11/12, ce siege : 9 formes lues en vrai shell -- `cat`,
 // `head`, `tail -n 1`, `nl`, `less`, `command cat`, la forme quotee, CRLF et
 // tabulation ; la forme #5287 a, elle, un ESPACE devant l'antislash).
 // Sans l'antislash dans la regarde ci-dessous, la passe principale ne voyait
 // pas le verbe (il etait suivi de l'antislash, hors du jeu de caracteres) et
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
-// dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
-// difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
+// dans la regarde, MAIS DEVANT UNE FIN DE LIGNE SEULEMENT (#5331) : suivi
+// d'autre chose, c'est un echappement (bash) ou un caractere ordinaire
+// (PowerShell), jamais une fin de verbe -- `"C:\src\cat\a.txt"` est un chemin
+// dont un composant s'appelle `cat`, pas un `cat`. L'antislash nu dans la
+// regarde refusait cette forme des que `.env` figurait dans le segment
+// (mesure 12/12, ai-01 puis ce siege : 9 formes, aucun affichage en vrai
+// shell). L'espace qui suit la fin de ligne reste ce qui fait la difference
+// entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(|)]|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|\\\r?\n|$)`,
   "gi"
 );
 
@@ -254,9 +260,11 @@ function tokensOf(text) {
 //   - un verbe suivi d'un antislash de continuation (`cat` + antislash + fin de
 //     ligne + ` <cible>`) etait vu DE NULLE PART : pas par la passe principale
 //     (l'antislash etait hors de la regarde de VERB_RE), pas ici (lettres
-//     intactes, ecart APRES la derniere lettre). L'antislash est dans la
-//     regarde : cette forme releve de la passe principale, comme la forme
-//     equivalente du backtick sous PowerShell (deja dans la regarde).
+//     intactes, ecart APRES la derniere lettre). L'antislash de continuation
+//     est dans la regarde, lui seul (#5331 : un antislash suivi d'autre chose
+//     qu'une fin de ligne n'est jamais une fin de verbe) : cette forme releve
+//     de la passe principale, comme la forme equivalente du backtick sous
+//     PowerShell (deja dans la regarde).
 function joinContinuations(text) {
   const map = [];
   let joined = "";
@@ -351,8 +359,8 @@ function scanJoinedVerbs(text, cds) {
       }
     }
     // Un verbe intact dans le texte brut est deja vu par la passe principale
-    // (verbe colle a un antislash ou a un backtick compris : les deux
-    // caracteres de continuation sont dans la regarde de VERB_RE).
+    // (verbe colle a un antislash de continuation ou a un backtick compris :
+    // les deux sont dans la regarde de VERB_RE).
     if (!split) continue;
     const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
     if (last === undefined) continue;

@@ -278,6 +278,41 @@ pass("antislash colle, pas un verbe d'affichage", "Bash", { command: "ls" + BS +
 // depuis #5287 : la regle refuse des formes que le shell ne lit pas.
 deny("EFFET ASSUME : bash, antislash colle sans espace", "Bash", { command: "cat" + BS + NL + ".env" });
 
+// --- #5331 (constat ai-01 12/12 10:02Z) : dans la regarde, l'antislash n'est
+// qu'une CONTINUATION de ligne ---
+// #5317 avait mis l'antislash NU dans la regarde de VERB_RE. Un composant d'un
+// chemin Windows porte alors le nom d'un verbe -- `"C:\src\cat\a.txt"` est lu
+// comme un `cat` suivi de `\` -- et la commande sortait a 2 des qu'une cible
+// figurait dans le segment, alors que rien ne l'affiche : 0 avant #5317, 2
+// apres (les deux formes d'ai-01). Un antislash suivi d'autre chose qu'une fin
+// de ligne est un echappement (bash) ou un caractere ordinaire (PowerShell) :
+// le mot de commande n'est jamais le verbe. Mesure 12/12 en vrai shell
+// (PowerShell 5.1 et Git Bash, fichiers factices) : aucune forme ci-dessous
+// n'affiche le marqueur.
+const WIN_COMP = [
+  ["copie, composant cat", "PowerShell", 'Copy-Item "C:' + BS + 'src' + BS + 'cat' + BS + 'a.txt" D:' + BS + 'bk' + BS + '.env'],
+  ["existence, composant type", "PowerShell", 'Test-Path "D:' + BS + 'logs' + BS + 'type' + BS + 'a.txt"; Test-Path .env'],
+  ["existence, composant gc", "PowerShell", 'Test-Path "C:' + BS + 'src' + BS + 'gc' + BS + 'a.txt"; Test-Path .env'],
+  ["liste de chemins, composant head", "PowerShell", 'Get-Item "C:' + BS + 'src' + BS + 'head' + BS + 'a.txt", "C:' + BS + 'x' + BS + '.env"'],
+  ["casse du composant", "PowerShell", 'Copy-Item "C:' + BS + 'src' + BS + 'CAT' + BS + 'a.txt" D:' + BS + 'bk' + BS + '.env'],
+  ["chemin UNC, composant nl", "PowerShell", 'Copy-Item "' + BS + BS + 'srv' + BS + 'share' + BS + 'nl' + BS + 'a.txt" D:' + BS + 'bk' + BS + '.env'],
+  ["verbe reel sur un fichier ordinaire, composant tail", "PowerShell", 'Get-Content "C:' + BS + 'src' + BS + 'tail' + BS + 'a.txt" -TotalCount 1; Test-Path .env'],
+  ["chemin Windows sous bash", "Bash", 'ls "C:' + BS + 'src' + BS + 'cat' + BS + 'a.txt" .env'],
+  ["chemin Windows dans un echo", "Bash", 'echo "C:' + BS + 'src' + BS + 'type' + BS + 'a.txt" .env'],
+];
+for (const [name, tool, command] of WIN_COMP) {
+  pass("composant de chemin nomme comme un verbe : " + name, tool, { command });
+}
+// Temoin d'asymetrie : la meme forme a barres obliques n'a jamais ete refusee.
+pass("composant de chemin nomme comme un verbe : barres obliques", "PowerShell", { command: "Copy-Item 'C:/src/cat/a.txt' D:/bk/.env" });
+// Le BACKTICK, lui, n'est pas restreint : en bash il ouvre une substitution de
+// commande, et quand la sortie commence par une espace le verbe est bien la
+// commande -- `cat` + backtick + `printf " .env"` + backtick LIT le fichier
+// (mesure 12/12, marqueur imprime). Le backtick colle nu ne lit pas
+// (`cat` + backtick + `echo .env` + backtick forme `cat.env`, commande
+// inconnue) : c'est la forme qui lit que l'assertion suivante refuse.
+deny("backtick colle au verbe, substitution dont la sortie commence par une espace", "Bash", { command: "cat" + TK + 'printf " .env"' + TK });
+
 // --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
 // `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
 // separes par une continuation dans le texte BRUT. AUCUN code de sortie ne

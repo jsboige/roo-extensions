@@ -164,8 +164,9 @@ déploie rien.
   imprimé ; `cat`, `head`, `tail -n 1`, `nl`, `less`, `command cat`, forme quotée, CRLF, tabulation).
   Elle n'était vue par personne : la passe principale ne matchait pas le verbe (l'antislash était hors
   de la **regarde** de `VERB_RE`) et la passe sur le texte joint l'ignorait (les lettres du verbe sont
-  intactes) — sortie 0, **aucune** ligne au journal. Correctif : l'antislash est dans la **regarde**,
-  parité avec le backtick de PowerShell qui y était déjà (#5287). Contre-épreuves (mesurées, le
+  intactes) — sortie 0, **aucune** ligne au journal. Correctif : l'antislash est dans la **regarde** —
+  devant une fin de ligne **seulement** depuis #5331, point suivant —, parité avec le backtick de
+  PowerShell qui y était déjà (#5287). Contre-épreuves (mesurées, le
   refus ne devient pas total) : `cat` + antislash + fin de ligne + ` package.json` et `ls` + antislash
   + fin de ligne + ` .env` passent toujours. **Effet assumé, mesuré** : sans l'espace qui suit la fin
   de ligne, le shell forme `cat.env` (commande inconnue, **fichier non lu**) et la règle refuse
@@ -176,6 +177,28 @@ déploie rien.
   assertion de **boîte blanche** (aucun code de sortie ne le distingue) : le hook exporte ses
   helpers et n'exécute son bloc CLI que s'il est le point d'entrée (`require.main === module`), le
   comportement du hook appelé en script est inchangé.
+- **Composant de chemin nommé comme un verbe** (constat ai-01 12/12 10:02Z, #5331) : le correctif
+  ci-dessus avait mis l'antislash **nu** dans la regarde. Un composant d'un chemin Windows porte
+  alors le nom d'un verbe — `"C:\src\cat\a.txt"` est lu comme un `cat` suivi de `\` — et la commande
+  sortait à **2** dès qu'une cible figurait dans le segment, alors que rien ne l'affiche (mesuré en
+  vrai shell le 12/12, PowerShell 5.1 et Git Bash, fichiers factices : `Copy-Item`, `Test-Path`,
+  `Get-Content`, `Get-Item`, `ls` et `echo` sur de tels chemins, marqueur jamais imprimé ; ai-01
+  rapporte 0 avant #5317, ce siège a mesuré 9 formes à 2 sur `main` = `91648fd9`). La regarde ne
+  retient donc l'antislash que **devant une fin de ligne** (LF ou CRLF) : suivi d'autre chose, c'est
+  un échappement (bash) ou un caractère ordinaire (PowerShell), jamais une fin de verbe. Le
+  **backtick** n'est pas restreint de même : en bash il ouvre une substitution de commande, et
+  `cat` + backtick + `printf " .env"` + backtick **lit** le fichier quand la sortie commence par une
+  espace (mesuré, marqueur imprimé) ; la forme collée `cat` + backtick + `echo .env` + backtick ne
+  lit pas (`cat.env`, commande inconnue). **Différentiel** (les deux gardes chargées dans un même
+  processus, 13 824 commandes : 6 en-têtes × 12 verbes × 24 suites du verbe × 8 fins) : 8 784
+  verdicts identiques, 5 040 refus levés — tous dans la classe visée, un verbe suivi d'un antislash
+  qui n'est pas une fin de ligne —, **aucun nouveau refus** ; les lignes de continuation LF et CRLF
+  sont identiques (576/576, 300 refus de chaque côté). **Mutation mesurée** (5 mutants, tous
+  **tués**) : antislash nu — par les 9 assertions de passe de cette famille, et par elles seules ;
+  pas d'antislash ; LF sans CR — par l'assertion CRLF ; antislash suivi de n'importe quoi ; backtick
+  restreint comme l'antislash — par la seule assertion de refus du backtick. Hors de ce correctif,
+  déjà listé dans #5331 : l'orthographe du verbe (`ca` + antislash + `t .env` lit le fichier en vrai
+  bash et passe, même famille que `c\at .env`).
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
