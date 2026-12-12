@@ -76,15 +76,23 @@ const VERB_KEYWORD = "(?:then|else|elif|do|time|if|while|until|return|throw)";
 const VERB_ASSIGN = "\\w+=\\S*\\s+";
 
 // La chaine `cmd` : `--%` (arret de parsing de PowerShell), les interrupteurs
-// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis la
-// sous-commande conditionnelle `if [not] exist|defined|errorlevel|<a>==<b>`.
-// `call` est VOLONTAIREMENT absent : `cmd /c call type X` n'est pas une lecture
-// (CALL cherche un fichier de commandes, pas la commande `type`) et
-// `cmd /c call x.bat` lit l'interieur du .bat, invisible pour la garde.
+// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis les
+// prefixes de la sous-commande, dans l'ordre quel qu'il soit : `call` et la
+// conditionnelle `if [not] exist|defined|errorlevel|<a>==<b>`.
+// `call` lance aussi une commande interne : `cmd /c call type X` affiche X
+// (mesure cmd.exe du 12/12, quatre formes). `cmd /c call x.bat` lit l'interieur
+// du .bat, invisible pour la garde.
+// Operande : une chaine entre guillemets, ou une suite sans espacement qui N'EST
+// PAS une chaine entre guillemets complete. Les deux branches lisaient `\"a\"`
+// l'une et l'autre : douze `if \"a\"==\"b\" ` valaient 13 s et treize n'en
+// finissaient pas (mesure du 12/12 sur la tete 78d83595, `main` : 0,13 a 0,21 s).
+// Chaque operande n'a plus qu'une lecture.
 const CMD_SWITCH = "(?:\\/[a-z]+(?::\\w+)?\\s+)*";
+const CMD_OPERAND = "(?:\"[^\"]*\"|(?!\"[^\"]*\"(?:==|\\s))\\S+)";
 const CMD_SUB =
-  "(?:(?:if\\s+(?:not\\s+)?(?:(?:exist|defined)\\s+(?:\"[^\"]*\"|\\S+)|errorlevel\\s+\\d+|(?:\"[^\"]*\"|\\S+)==(?:\"[^\"]*\"|\\S+))\\s+)" +
-  "|(?:--%\\s+))*";
+  "(?:(?:if\\s+(?:not\\s+)?(?:(?:exist|defined)\\s+" + CMD_OPERAND + "|errorlevel\\s+\\d+|" +
+  CMD_OPERAND + "==" + CMD_OPERAND + ")\\s+)" +
+  "|call\\s+|(?:--%\\s+))*";
 
 // Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
 const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
@@ -110,8 +118,21 @@ const VERB_ENVELOPE =
 // de chemin (/usr/bin/, .\), avec ou sans .exe/.com. head/tail/less/more/nl
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
+// La derniere branche est un SAUT, pas un verbe (groupe 1 defini) : un
+// separateur suivi de sa suite d'espacements, quand aucun verbe ne suit. Sans
+// elle, l'essai echoue apres avoir parcouru la suite et le moteur recommence a
+// chaque fin de ligne DANS la suite : 50 Ko de fins de ligne sans verbe
+// valaient 26 s et 100 Ko plus de 60 s (mesure du 12/12, `main` et tete
+// 78d83595). Le saut consomme la suite en une fois : 0,13 a 0,21 s jusqu'a
+// 200 Ko. `scanCommand` ignore un match de saut.
+// Residu mesure, non corrige : les prefixes d'enveloppe separes par des fins
+// de ligne restent quadratiques (leur `\s+` absorbe la fin de ligne qui
+// ouvrirait le suivant). Voir la doc, section « Temps de réponse » de
+// `credential-read-guard.md`.
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[${VERB_SEP}]|\$\()\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$)`,
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\()\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$))` +
+  // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
+  String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
 );
 
@@ -289,8 +310,19 @@ function tokensOf(text) {
 // Le `cd` porte le meme jeu de positions que le verbe (#5315) : un `cd` dans un
 // bloc (`& { cd ~/.claude; type settings.json }`) ou apres un mot-cle de bash
 // (`then cd ~/.claude`) porte l'ancre, sans quoi la cible relative passait.
+// La derniere branche est un SAUT (aucun groupe capture) : un separateur suivi
+// de sa suite d'espacements, quand aucun `cd` ne suit — meme raison et meme
+// mesure que pour VERB_RE (une suite d'espacements se parcourait une fois par
+// caractere qui peut ouvrir une commande).
+// Residu mesure : seul le mot `cd` est lu, et son premier mot suivant est pris
+// pour le dossier. `Push-Location`, `chdir`, `cd --`, `cd -L`, `cd -Path`,
+// `cd -LiteralPath` et `Set-Location -Path ~/.claude` ne portent donc pas
+// l'ancre (neuf formes de la revue du 12/12 lisent le fichier et passent).
+// `cdEvents` ignore deja un match sans operand.
 const CD_RE = new RegExp(
-  String.raw`(?:^|[${VERB_SEP}]|\$\()\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))`,
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\()\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
+  String.raw`|(?:[${VERB_SEP}]\s*)`,
   "gi"
 );
 
@@ -363,6 +395,7 @@ function scanCommand(command) {
   let doubtful = false;
   let m;
   while ((m = VERB_RE.exec(text)) !== null) {
+    if (m[1] !== undefined) continue; // branche de saut : pas un verbe
     const from = m.index + m[0].length;
     const seg = text.slice(from, segmentEnd(text, from));
     // Jetons du segment, et ceux de la ligne logique une fois la continuation

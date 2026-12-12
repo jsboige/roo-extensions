@@ -519,6 +519,99 @@ pass("contre-epreuve : le verbe dans l'argument de cmd (PowerShell)", "PowerShel
 pass("contre-epreuve : le mot-cle au milieu d'une ligne (bash)", "Bash", { command: "echo then cat .env" });
 pass("contre-epreuve : le verbe au milieu d'une ligne (bash)", "Bash", { command: "echo more .env" });
 
+// --- PowerShell : la chaine cmd, `call` et l'operande d'un `if` --------------------
+// Revue independante de la PR #5329 (12/12), puis mesure cmd.exe au meme banc (un
+// lot `.cmd`, un fichier sentinelle de synthese).
+//
+// `call` lance aussi une commande interne : les quatre formes affichent le
+// fichier. Le commentaire d'une version anterieure disait le contraire.
+// `cmd /c call x.bat` lit l'interieur du .bat, que la garde ne voit pas.
+deny("PowerShell : cmd /c call type", "PowerShell", { command: "cmd /c call type .env" });
+deny("PowerShell : cmd /c call type, cible quotee", "PowerShell", { command: 'cmd /c call type ".env"' });
+deny("PowerShell : cmd /c call more", "PowerShell", { command: "cmd /c call more .env" });
+deny("PowerShell : cmd /c CALL TYPE", "PowerShell", { command: "cmd /c CALL TYPE .env" });
+pass("contre-epreuve : cmd /c call d'un lot (PowerShell)", "PowerShell", { command: "cmd /c call build.bat" });
+pass("contre-epreuve : call dans l'argument de echo (PowerShell)", "PowerShell", {
+  command: "cmd /c echo call type .env",
+});
+// L'operande d'un `if` a une lecture unique (chaine entre guillemets, ou suite
+// sans espacement qui n'est PAS une chaine complete). Les six formes refusees
+// ci-dessous sont celles qu'une lecture unique simplifiee perdrait. Quatre ont
+// un guillemet mal place : cmd.exe ne lit rien (rc=1, erreur de syntaxe) ; la
+// garde les refuse comme la tete precedente de la PR. Ce sont des
+// SUR-REFUSALS assumes, pas des temoins.
+deny("PowerShell : cmd /c if not exist, guillemet dans l'operande", "PowerShell", {
+  command: 'cmd /c if not exist a"b type .env',
+});
+deny("PowerShell : cmd /c if not, guillemet dans les deux operandes", "PowerShell", {
+  command: 'cmd /c if not a"=="b type .env',
+});
+deny("PowerShell : cmd /c if not exist, antislash puis guillemet", "PowerShell", {
+  command: "cmd /c if not exist a" + BS + '"b type .env',
+});
+deny("PowerShell : cmd /c if, deux chaines vides", "PowerShell", { command: 'cmd /c if ""=="" type .env' });
+deny("PowerShell : cmd /c if, espaces dans les deux chaines", "PowerShell", {
+  command: 'cmd /c if "a b"=="a b" type .env',
+});
+deny("PowerShell : cmd /c if not, signe egal dans le premier operande", "PowerShell", {
+  command: "cmd /c if not a=b==c type .env",
+});
+pass("contre-epreuve : cmd /c if not exist, guillemet dans l'operande, sans lecture (PowerShell)", "PowerShell", {
+  command: 'cmd /c if not exist a"b echo hello',
+});
+
+// --- robustesse : la garde repond en un temps lineaire -----------------------------
+// Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
+//   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
+//     `if` lisaient toutes deux `"a"`. Douze `if "a"=="b" ` valaient 13 s pour
+//     154 octets, treize n'en finissaient pas (`main` : 0,13 s) ;
+//   - quadratique : un separateur suivi d'une suite d'espacements relancait la
+//     recherche a chaque fin de ligne DANS la suite. 100 Ko de fins de ligne
+//     valaient plus de 30 s sur `main`, 9,8 s de retour chariot sur la branche.
+// Les bornes sont larges : la mesure est de 0,12 a 0,22 s par forme sur web2.
+// Un delai qui depasse la borne est un ECHEC, et un processus tue a 30 s aussi.
+const BOUND_MS = 10000;
+const KILL_MS = 30000;
+
+function timed(name, tool, input, expected) {
+  const payload = JSON.stringify({ session_id: "s", tool_name: tool, tool_input: input });
+  const t0 = process.hrtime.bigint();
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: payload,
+    encoding: "utf8",
+    env: { ...process.env, CREDENTIAL_READ_LOG: LOG },
+    timeout: KILL_MS,
+  });
+  const ms = Math.round(Number(process.hrtime.bigint() - t0) / 1e6);
+  const killed = r.error ? " error=" + r.error.code : "";
+  const verdict = expected === 2 ? "refuse" : "passe";
+  check(
+    verdict + " (delai borne) : " + name,
+    r.status === expected && r.stdout === "",
+    "exit=" + r.status + " stdout=" + r.stdout + killed
+  );
+  check("sous " + BOUND_MS + " ms : " + name, r.status === expected && ms < BOUND_MS, "ms=" + ms + killed);
+}
+
+const CMD_IF = 'if "a"=="b" ';
+timed("cmd /c, treize `if \"a\"==\"b\" ` sans lecture", "PowerShell", {
+  command: "cmd /c " + CMD_IF.repeat(13) + "zzz",
+}, 0);
+timed("cmd /c, treize `if \"a\"==\"b\" ` puis lecture", "PowerShell", {
+  command: "cmd /c " + CMD_IF.repeat(13) + "& type .env",
+}, 2);
+timed("cmd /c, vingt-quatre `if exist \"a\" ` puis lecture", "PowerShell", {
+  command: "cmd /c " + 'if exist "a" '.repeat(24) + "& type .env",
+}, 2);
+timed("200 Ko de fins de ligne puis cat .env", "Bash", { command: NL.repeat(200000) + "cat .env" }, 2);
+timed("200 Ko de fins de ligne, sans verbe", "Bash", { command: NL.repeat(200000) + " zzz" }, 0);
+timed("200 Ko de retours chariot puis cat .env", "PowerShell", { command: CR.repeat(200000) + "cat .env" }, 2);
+timed("200 Ko de retours chariot, sans verbe", "PowerShell", { command: CR.repeat(200000) + " zzz" }, 0);
+// Le saut de l'ancre `cd` doit lui aussi laisser la place au `cd` suivant.
+timed("2000 retours chariot, puis cd d'ancre et lecture", "Bash", {
+  command: CR.repeat(2000) + "cd ~/.claude; cat settings.json",
+}, 2);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
