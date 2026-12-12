@@ -604,6 +604,17 @@ CronCreate(cron: "23 */8 * * *", prompt: "/coordinate", recurring: true)
 2. **NanoClaw V2 upgrade Opus-class (#1714)** : 4ème identité review qualifiée pour CODEOWNERS
 3. **Switch identité jsboige** (workaround actuel, ce protocole) : utiliser le keyring `gh auth` local pour approuver depuis OWNER puis merger
 
+**Qui exécute ce protocole : le coordinateur, et lui seul.** Ces trois voies s'adressent au
+coordinateur — session interactive d'ai-01, ou son volet schedulé qui lit ce fichier — qui arbitre
+et endosse la bascule d'identité. Le **Worker schedulé**
+(`scripts/scheduling/start-claude-worker.ps1`) n'est pas un coordinateur : il n'exécute aucune des
+trois. L'exclusion n'est pas une consigne de bonne conduite, elle est **outillée** (#5206) : pendant
+la session claude du Worker, les shims `scripts/scheduling/gh-worker-guard/` (premiers sur `PATH`)
+refusent `gh pr merge` sans exception et `gh pr review --approve` sous toute identité autre que la
+sienne, formes REST et GraphQL comprises. Incident fondateur : ms#2119, 08/12 — le Worker d'ai-01 a
+approuvé sa propre PR sous `jsboige` (00:03:54Z) puis l'a fusionnée sous `myia-ai-01` (squash
+`14dd6b58`).
+
 **APPLICATION DU SWITCH (vigilance MAXIMALE)** :
 
 **Conditions d'application strictes** (TOUTES doivent être vraies) :

@@ -1,0 +1,4 @@
+# The batch shim is checked out with CRLF: cmd.exe is not reliable on LF-only
+# batch files that jump to labels. The Git Bash shim, the bash-env.sh file it is
+# sourced with and the decision script stay LF, like the rest of the repository.
+gh.cmd text eol=crlf

@@ -65,8 +65,11 @@ if ((Test-Path -LiteralPath $primaryBackup) -and ((Get-Item -LiteralPath $primar
     $source = $primaryBackup
 } else {
     # 2. Snapshot rotatif le plus recent.
+    # -Force : the snapshots inherit the Hidden attribute of the .env they copy (#5271), so
+    # without it this fallback found none on a seat whose .env is hidden -- exactly where
+    # the local remedy is needed (the [ENV-MISSING] path of #5218).
     if (Test-Path -LiteralPath $backupDir) {
-        $snap = Get-ChildItem -LiteralPath $backupDir -Filter '.env.bak.*' -File -ErrorAction SilentlyContinue |
+        $snap = Get-ChildItem -LiteralPath $backupDir -Filter '.env.bak.*' -File -Force -ErrorAction SilentlyContinue |
                 Where-Object { $_.Length -gt 0 } |
                 Sort-Object LastWriteTime -Descending |
                 Select-Object -First 1
@@ -89,6 +92,12 @@ if (-not (Test-Path -LiteralPath $envDir)) {
     New-Item -ItemType Directory -Path $envDir -Force | Out-Null
 }
 
+# A hidden source makes the restored .env hidden, whether the live name is new or an already
+# existing empty file (Copy-Item carries the attribute; measured on Windows under PS 5.1 and
+# pwsh 7, #5271). Kept on purpose and written down here: hidden is the state the founding seat
+# measures, and the size readers carry -Force since rx#5260, so a hidden live .env is worked
+# with, not against. Lifting the attribute would change a seat state -- a separate decision,
+# not this remedy's.
 Copy-Item -LiteralPath $source -Destination $envPath -Force
 Write-Host "[restore-mcp-env] OK .env restaure depuis $source" -ForegroundColor Green
 

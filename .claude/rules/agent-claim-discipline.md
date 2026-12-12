@@ -1,7 +1,7 @@
 # Agent Claim Discipline — No Unverified Success
 
-**Version:** 3.1.0 (#5039 second passage — récits et justifications déportés en fin de doc détaillée)
-**Issues :** #1605, #1666, #1798, #3407, #3676, #4114, #4221
+**Version:** 3.2.0 (#5109 claims de volet — clé `<issue>#<volet>`)
+**Issues :** #1605, #1666, #1798, #3407, #3676, #4114, #4221, #5109
 
 ---
 
@@ -27,6 +27,7 @@
    python scripts/github/check_issue_claim.py NNN --claim "intention en une ligne"
    ```
    Le check precede l'**edition**, pas le push. Le `createdAt` serveur fait foi. Modes du garde et codes de sortie : [détail](../../docs/harness/reference/agent-claim-discipline-detailed.md).
+   **Volet (#5109)** : `--volet <slug>` scope le claim d'un volet — clé `<issue>#<volet>`.
 3. **Narration dashboard (bienvenue, non autoritaire)** : le récit de cycle reste sur le dashboard ; le **registre de verrous** est le commentaire d'issue.
 4. **Tie-break (HARD)** : un claim-issue **prime sur un claim-dashboard, même antérieur** — un seul locus fait foi.
 5. **Si conflit** : STOP, demander coordinateur arbitrage. Le premier `[CLAIMED]` **sur l'issue** (createdAt serveur) prime.

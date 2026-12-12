@@ -234,10 +234,44 @@ NUM_TAIL_AGE_RE = re.compile(
     r"(?:[,;]\s*" + CLOSED_MARK + r"\s*)?)\)\s*$",
     re.I)
 ISSUE_REF_RE = re.compile(r"#\d{1,6}")
+# --- Volet 4 : le tableau (#5104) --------------------------------------------
+# La forme mesurée sur le `global` : l'IDENTIFIANT en première cellule
+# (`| Q19 | oui/non : … | … |`, po-2024:roo-extensions 03/12 ; `| **Q4**
+# (49 j) | EPIC #19571 : … | … |`, po-2028:CoursIA 10/12), le GROUPE en
+# première cellule — une LETTRE seule, les issues dans la deuxième, l'âge
+# dans une cellule pure (`| **A** | panel humain — #20222, #10355, #17578 |
+# 0 j | … |`, ai-01:CoursIA-2 07/12). Les tableaux de suivi d'issues
+# d'Epita/nanoclaw portent des issues en deuxième cellule eux aussi, MAIS
+# PAS D'ÂGE pur dans la ligne (mesuré 10/12 : 41 lignes, 0 question) :
+# c'est l'âge qui dit « question user en attente », pas les issues.
+TABLE_AGE_CELL_RE = re.compile(
+    r"^~?\s*\d+(?:[.,]\d+)?\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)$", re.I)
+TABLE_GROUP_RE = re.compile(r"^[A-Z]$")
+# Volet 4 (T3) : le TITRE NUMÉROTÉ de section, sans gras et sans Qid en tête
+# — `### 1. Paquet UAC prêt (2 j) — une seule fenêtre pour trois gestes`
+# (po-2023:Maintenance, 08/12). Le titre ne pose une question QUE s'il porte
+# un Qid (`### 2. Redémarrage de po-2028 (Q31, GO du 06/12) — fenêtre
+# reprise`) ou un âge ; sans l'un ni l'autre c'est une rubrique de service
+# (`### 1. Ce qui se passe (MESURÉ le 02/12, 21:21 → 22:40, lecture seule)`,
+# web2 ; `### 1. Démarrer W3SVC (service web complet)`, ai-01 — mesuré 10/12 :
+# elles restent non lues, l'heure n'est pas un âge).
+NUMBERED_HEADING_RE = re.compile(
+    r"^\s*#{1,6}\s+(?P<num>\d{1,3})[.)]\s+(?P<title>.*\S)\s*$")
+# Âge déclaré avec un signe d'approximation ou de majoration : `~2 j`,
+# `< 1 j` (po-2025:roo-extensions 05/12, 7 titres) — AGE_ANYWHERE_RE ne voit
+# ni l'un ni l'autre. `< 1 j` = moins d'un jour = 0 ; `~n j` = n au plancher,
+# comme partout ailleurs.
+AGE_APPROX_RE = re.compile(
+    r"(?:sans\s+r[ée]ponse\s+depuis|depuis|pos[ée]e\s+il\s+y\s+a)\s*"
+    r"(?P<sign>[~<>≤]?)\s*(?P<n>\d+(?:[.,]\d+)?)\s*"
+    r"(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # Compte de questions ouvertes que la lane annonce elle-même : « 2 questions
 # ouvertes », « 3 questions personnelles ouvertes », « questions ouvertes
 # (15) », « 1 question ouverte », « 0 question ouverte », « les 30 autres
-# ouvertes » (ai-01:CoursIA-2 : 1 question neuve lue, 30 autres en tableau).
+# ouvertes » (ai-01:CoursIA-2 : 29 autres lues dans le tableau + la question
+# neuve, lue sur son titre de section = 30 lues ; l'annonce vaut 31 au
+# total et le garde en retient le MAX — l'écart lu/annoncé est nul par
+# construction).
 # Le nom varie : « 3 décisions ouvertes » (po-2023:Maintenance, 08/12 — le
 # garde ne voyait pas le compte, la déclaration était lue comme UNE question
 # et le signal se taisait), « 4 points ouverts », « 2 choix ouverts ».
@@ -345,13 +379,26 @@ AGE_ANYWHERE_RE = re.compile(
     r"(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # Libellés des champs du mandat (5 champs) et des rubriques de service : une
 # ligne qui s'ouvre sur l'un d'eux décrit une question, elle n'en pose pas.
+# Volet 4 (F3, revue du 08/12) : un libellé NUMÉROTÉ restait lu comme une
+# question dès que la ponctuation ne le trahissait pas (`1. **Ce qui est
+# passé** — …`, sur-compte ; aucune lane du corpus touchée — mesuré 10/12,
+# 0 sur-compte dans le corpus gelé). La garde se durcit sur le NOM du
+# libellé, jamais sur « gras + tiret » : le titre en gras suivi d'un tiret
+# est aussi la forme légitime d'une question (revue du 08/12). Deux ajouts :
+#   - le NUMÉRO peut vivre DANS le gras (`**1. Ce qui se passe.** La PR …`,
+#     ai-01:CoursIA-2 08/12 : 5 champs lus comme 5 questions pour 1
+#     question annoncée) ;
+#   - le vocabulaire gagne les libellés mesurés qui manquaient : « ce qui
+#     est passé » (sans réfléchi), « Recommandé », « Mort », « Clôture »,
+#     « Comment cette question meurt », « Comment la savoir morte » (10/12 :
+#     85 lignes du corpus portent l'un d'eux en tête, toutes des champs).
 FIELD_LABEL_RE = re.compile(
-    r"^\s*(?:[-*]\s+|#{1,6}\s+)?(?:\d{1,3}[.)]\s+)?\*{0,2}(?:"
-    r"ce qui (?:se passe|s['’]est pass[ée]|est attendu|est demand[ée]|arrive)|"
-    r"ce que (?:je|la lane|tu|vous)\s+(?:te |vous )?recommande|"
-    r"comment (?:savoir|v[ée]rifier)|crit[èe]re de mort|"
-    r"demand[ée]|sans (?:r[ée]ponse|action)|recommandation|reco\b|échéance|echeance|"
-    r"close quand|morte quand|quand\b|pour info|pour m[ée]moire|messageid|message id|"
+    r"^\s*(?:[-*]\s+|#{1,6}\s+)?(?:\*{0,2}\d{1,3}[.)]\s+)?\*{0,2}(?:"
+    r"ce qui (?:se passe|s['’]est pass[ée]|est pass[ée]|a [ée]t[ée] pass[ée]|est attendu|est demand[ée]|arrive)|"
+    r"ce que\s+(?:(?:je|la lane|tu|vous)\s+)?(?:te |vous )?recommande|"
+    r"comment (?:savoir|v[ée]rifier|cette question meurt|la savoir morte)|crit[èe]re de mort|"
+    r"demand[ée]|sans (?:r[ée]ponse|action)|recommandation|recommand[ée]|reco\b|échéance|echeance|"
+    r"close quand|morte quand|morte?\b|cl[ôo]ture\b|quand\b|pour info|pour m[ée]moire|messageid|message id|"
     r"d[ée]tail|lane\b|ordre\b|en pause\b|d[ée]j[àa] r[ée]pondue|qui porte quoi|"
     r"[ée]tat de cette lane|gain attendu|fait [àa] conna[îi]tre|action\b|"
     r"effet de bord|closes? cit[ée]es?)", re.I)
@@ -750,11 +797,14 @@ def parse_question_line(line):
     (`**Nouvelle — Q92 : …** (0 j)`, `- **Purge …** (0 j) — Q-po2026-9`),
     et depuis le volet 3 les formes que la numérotation de liste précédait
     sans les lire (`### 1. Q-…`, `1. **QID (56 j)**`, `1. **#23276** — …`,
-    `1) nom — … (2 j)`) : voir les branches de la fonction.
+    `1) nom — … (2 j)`), et depuis le volet 4 le TITRE NUMÉROTÉ DE SECTION
+    sans gras (`### 1. Paquet UAC prêt (2 j) — …`, po-2023:Maintenance) :
+    voir les branches de la fonction.
     Un titre en gras SANS Qid ni âge est une rubrique (`**Pour info.**`,
     `**Anciennes, toujours ouvertes**`) ; un titre nommant PLUSIEURS Qids
     est un récapitulatif (`**Q82 + Q84 + … = une fenêtre UAC**`), pas une
-    question. Les lignes de champ du mandat (`- Demandé : …`) ne posent pas.
+    question. Les lignes de champ du mandat (`- Demandé : …`) ne posent pas,
+    même numérotées en gras (`**1. Ce qui se passe.**`, F3).
     """
     if not line.strip() or FIELD_LABEL_RE.match(line):
         return None
@@ -837,7 +887,108 @@ def parse_question_line(line):
         qid = refs[0] if refs else "~" + title[:24]
         return _finish_question(qid, parse_age_days(match.group("paren")), title,
                                 paren=match.group("paren"))
+    # Volet 4 (T3) : le titre numéroté de SECTION, sans gras — la forme
+    # « titre + champs » de po-2023:Maintenance (`### 1. Paquet UAC prêt
+    # (2 j) — une seule fenêtre pour trois gestes`, 08/12) et celle, plus
+    # vieille, de po-2025:roo-extensions (`## 0. Relancer la lane — sans
+    # réponse depuis < 1 j`, 05/12, 7 titres pour 7 demandes). Le titre ne
+    # pose une question QUE s'il porte un Qid (`### 2. Redémarrage de
+    # po-2028 (Q31, GO du 06/12)`) ou un âge — ni l'un ni l'autre, c'est
+    # une rubrique de service (`### 1. Démarrer W3SVC (service web
+    # complet)`, ai-01 ; `### 1. Ce qui se passe (MESURÉ le 02/12, 21:21 →
+    # 22:40)`, web2 — mesuré 10/12 : elles restent non lues, une heure
+    # n'est pas un âge). `< 1 j` vaut 0, `~n j` vaut n au plancher.
+    match = NUMBERED_HEADING_RE.match(line)
+    if match:
+        title = match.group("title").strip()
+        qids = QID_TOKEN_RE.findall(title)
+        if len(qids) > 1:
+            return None
+        age = age_in(title)
+        if age is None:
+            approx = AGE_APPROX_RE.search(title)
+            if approx:
+                age = (0 if approx.group("sign") in ("<", "≤")
+                       else _age_value(approx.group("n")))
+        if not qids and age is None:
+            return None
+        qid = qids[0] if qids else "~" + title[:24]
+        return _finish_question(qid, age, title, paren=_carried_paren(title))
     return None
+
+
+def parse_table_row(line):
+    """Questions portées par une LIGNE DE TABLEAU (#5104, volet 4). Liste.
+
+    Deux formes mesurées sur le `global` :
+      - l'IDENTIFIANT en première cellule — `| Q19 | oui/non : … | … |`
+        (po-2024:roo-extensions 03/12 : 7 lignes, 7 questions annoncées) ou
+        `| **Q4** (49 j) | … | … |` (po-2028:CoursIA 10/12 : 16 + 6 lignes
+        en deux PART, 22 annoncées) : UNE question par ligne ;
+      - le GROUPE en première cellule — une LETTRE seule, les issues dans la
+        deuxième, l'âge dans une cellule pure : `| **A** | panel humain —
+        #20222, #10355, #17578 | 0 j | … |` (ai-01:CoursIA-2 07/12, en DEUX
+        PART : 22 issues en 7 groupes A→G + 7 lignes Q-0xx = les 29 « autres
+        ouvertes » du tableau ; la question NEUVE, lue sur son titre de
+        section, porte le total lu à 30 — l'annonce de la lane, « 1 question
+        neuve … les 30 autres ouvertes », vaut 31 au total, et
+        `announced_open()` en retient le MAX (30) : l'écart lu/annoncé est
+        donc nul par construction, pas par égalité arithmétique) : UNE
+        question PAR issue — le groupe regroupe, il n'est pas la question.
+        La rangée `| **H** | *(constat, pas une question)* — … | — | — |` de
+        cette même entrée est REFUSÉE : pas d'âge pur, et la lane dit
+        elle-même qu'elle ne pose pas de question.
+
+    Tout le reste reste non lu : l'en-tête et la séparation (première
+    cellule `#`, `Q (âge)`, `Groupe`), la première cellule CHIFFRE (le
+    planning d'ai-01:Maintenance 10/12, 6 lignes) et les tableaux de suivi
+    d'issues d'Epita ou de nanoclaw — des issues en deuxième cellule eux
+    aussi, mais PAS D'ÂGE PUR dans la ligne (mesuré 10/12 : 41 lignes,
+    0 question) : c'est l'âge pur qui dit « question user en attente », pas
+    les issues.
+    """
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return []
+    cells = [c.strip() for c in stripped.strip("|").split("|")]
+    if len(cells) < 2 or not any(cells):
+        return []
+    if all(not c or set(c) <= set("-: ") for c in cells):
+        return []  # `|---|---|` : la séparation, pas du contenu
+    first = _plain(cells[0]).strip()
+    qids = QID_TOKEN_RE.findall(first)
+    if qids:
+        if len(qids) > 1:
+            return []  # ligne récapitulative (`| Q32 + Q29 | …`)
+        # La parenthèse ATTACHÉE au Qid de la première cellule se transmet
+        # comme sur la forme à puce (revue po-2028 de rx#5279, B2) : sans
+        # elle, seules étaient retenues les parenthèses qui portent un âge —
+        # `**Q63** (close)`, `**Q64** (close le 10/12)` rouvraient une
+        # question close, la première cellule n'entrant pas dans le sujet.
+        head = QID_HEAD_RE.match(first)
+        paren = _carried_paren(first, head.group("paren") if head else None)
+        age = parse_age_days(paren) if paren else None
+        if age is None:
+            age_cell = next((c for c in cells[1:]
+                             if TABLE_AGE_CELL_RE.match(_plain(c))), None)
+            if age_cell is not None:
+                age = parse_age_days(_plain(age_cell))
+        if age is None:
+            age = age_in(stripped)
+        subject = " — ".join(c for c in (_plain(x) for x in cells[1:]) if c)
+        return [_finish_question(qids[0], age, subject, paren=paren)]
+    if TABLE_GROUP_RE.match(first):
+        label = _plain(cells[1]) if len(cells) > 1 else ""
+        refs = ISSUE_REF_RE.findall(label)
+        age_cell = next((c for c in cells[2:]
+                         if TABLE_AGE_CELL_RE.match(_plain(c))), None)
+        if refs and age_cell is not None:
+            age = parse_age_days(_plain(age_cell))
+            subject = first + " — " + label
+            return [_finish_question(ref, age, subject,
+                                     paren=_carried_paren(subject))
+                    for ref in refs]
+    return []
 
 
 def parse_questions(body):
@@ -1087,11 +1238,15 @@ def read_declaration(body):
     for line in lines:
         if ASK_USER_LINE_RE.match(line):
             continue
+        row = parse_table_row(line)
+        if row:
+            listed.extend(row)
+            continue
         found = parse_question_line(line)
         if found:
             listed.append(found)
 
-    questions = []  # (lue sur une ligne de déclaration, question)
+    questions = []  # (lue sur une déclaration, question de tableau, question)
     for line in lines:
         on_declaration = bool(ASK_USER_LINE_RE.match(line))
         if on_declaration:
@@ -1100,10 +1255,20 @@ def read_declaration(body):
                 found = parse_declaration_line(line)
             if not found:
                 found = declaration_carries_the_question(line, listed, lines)
-        else:
-            found = parse_question_line(line)
+            if found:
+                questions.append((True, False, found))
+            continue
+        # Volet 4 : la ligne de tableau d'abord — une ligne `| Qid | … |`
+        # ne peut plus tomber dans les formes de `parse_question_line` (le
+        # `|` de tête bloque chacune), la passe table est purement additive.
+        row = parse_table_row(line)
+        if row:
+            for found in row:
+                questions.append((False, True, found))
+            continue
+        found = parse_question_line(line)
         if found:
-            questions.append((on_declaration, found))
+            questions.append((False, False, found))
 
     # Un Qid annoncé sur la déclaration ET listé dessous n'est qu'UNE question :
     # la ligne listée porte l'âge et le sujet, la déclaration ne fait qu'annoncer
@@ -1111,8 +1276,44 @@ def read_declaration(body):
     # (1 j…)** — GPU 0 : …`, po-2023:vllm — 2 lues pour 1 annoncée avant).
     # Soustractive : rien ne disparaît, la question listée reste.
     listed_qids = {q["qid"] for q in listed}
-    questions = [q for on_declaration, q in questions
-                 if not (on_declaration and q["qid"] in listed_qids)]
+    # Volet 4 : une question citée en prose (« **Fait neuf sur Q9** », une
+    # relance, un état) puis LISTÉE en tableau n'est qu'UNE question — la
+    # ligne du tableau porte l'âge et le champ demandé, la mention s'efface
+    # devant elle (po-2028:CoursIA 10/12 : 23 lues pour 22 annoncées sans
+    # cette garde). La garde joue au Qid, pas à la paire : deux lignes de
+    # prose OUVERTE du même Qid face à une rangée sont TOUTES DEUX absorbées
+    # (1 lue pour 2 annoncées — l'écart reste rendu par la note d'écart).
+    # HORS tableau, rien ne se soustrait : deux sous-questions qui partagent un
+    # identifiant restent deux lectures (web2, `1. **Q23 a**` / `2. **Q23 b**`,
+    # 09/12 — leur compte ne change pas).
+    # Une CLÔTURE écrite hors du tableau fait exception (revue po-2028 de
+    # rx#5279, B1) : la garde absorbait `**Q9 CLOSE le 10/12** — …` face à sa
+    # rangée, et la rangée, restée seule, rouvrait la question — une
+    # régression par rapport à `main`, qui lit la ligne de clôture seule.
+    # Même défaut, même remède, quand la clôture vit sur la ligne de
+    # déclaration (`[ASK-USER] … — **Q9 CLOSE le 10/12**`, `[ASK-USER][CLOS]
+    # Q9 — …`) : les rangées entrent dans `listed`, la première garde
+    # l'absorbait aussi. La clôture l'emporte dans les deux cas : la mention
+    # close reste, la rangée du même Qid s'efface devant elle. Hors tableau,
+    # la déclaration reste une annonce : une question listée en puce garde
+    # sa lecture (volet 3, inchangé).
+    table_qids = {q["qid"] for _on, from_table, q in questions if from_table}
+    closed_qids = {q["qid"] for _on, _ft, q in questions
+                   if q.get("state") == "closed"}
+    closed_off_table = {q["qid"] for _on, from_table, q in questions
+                        if not from_table and q.get("state") == "closed"}
+    questions = [q for on_declaration, from_table, q in questions
+                 # une rangée OUVERTE s'efface devant toute clôture du même
+                 # Qid écrite ailleurs — hors tableau, ou sur une autre rangée
+                 if not (from_table and q["qid"] in closed_off_table)
+                 and not (from_table and q.get("state") != "closed"
+                          and q["qid"] in closed_qids)
+                 # devant une rangée, seule une mention close survit
+                 and not (not from_table and q["qid"] in table_qids
+                          and q.get("state") != "closed")
+                 # la déclaration ne fait qu'annoncer une question listée
+                 and not (on_declaration and q["qid"] in listed_qids
+                          and q["qid"] not in table_qids)]
 
     plain = "\n".join(lines)
     announced = announced_open(plain)

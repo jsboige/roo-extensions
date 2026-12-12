@@ -79,7 +79,10 @@ Copy-Item -LiteralPath $envPath -Destination $snapshot -Force
 Write-Host "[backup-mcp-env] OK snapshot        -> $snapshot" -ForegroundColor Green
 
 # Purge : ne garder que les $KeepSnapshots plus recents.
-$snaps = Get-ChildItem -LiteralPath $backupDir -Filter '.env.bak.*' -File |
+# -Force : Copy-Item recopie l'attribut Cache, donc sur un siege dont le .env est cache les
+# snapshots ecrits deux lignes plus haut sont caches eux aussi -- sans -Force cette
+# enumeration ne les voyait pas et la purge ne retirait jamais rien (#5271).
+$snaps = Get-ChildItem -LiteralPath $backupDir -Filter '.env.bak.*' -File -Force |
          Sort-Object LastWriteTime -Descending
 if ($snaps.Count -gt $KeepSnapshots) {
     $snaps | Select-Object -Skip $KeepSnapshots | ForEach-Object {

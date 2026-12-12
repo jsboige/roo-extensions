@@ -88,6 +88,10 @@ on:
       - '.claude/commands/**'
       - '.claude/skills/**'
       - '.claude/configs/user-global-claude.md'
+      # #4343: reprise-command-contract.Tests.ps1 (unit suite) guards the
+      # configs-only commands (.claude/configs/commands/, no twin under
+      # .claude/commands/); a main push changing one must re-run it.
+      - '.claude/configs/commands/**'
       # #5089 G5: test_agent_frontmatter.py (scripts/testing/python/) guards the
       # agent definitions -- valid YAML frontmatter, explicit non-premium model,
       # no project agent masking the global sol/terra/luna. A main push changing
@@ -165,6 +169,10 @@ on:
       - 'scripts/infra/check-disk-free.Tests.ps1'
       - 'scripts/scheduling/start-claude-worker.ps1'
       - 'scripts/scheduling/start-claude-worker.Tests.ps1'
+      # #5206: the guard's three shims and its decision script decide what the
+      # scheduled Worker may do with a pull request. A change there, even a comment
+      # that shifts a label, must re-run the suite that exercises them.
+      - 'scripts/scheduling/gh-worker-guard/**'
       # #2609: the marshall-scripts job also carries the eval-harness verdict classifier.
       # Its regression (measured 2026-10-08 on ai-01) was a fully storm-guarded run —
       # embedding backend down, zero queries issued — summarised "7 PASS / 0 FAIL" with
@@ -1097,6 +1105,14 @@ jobs:
       - name: Run cleanup-orphan-kernels suite (#5085)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/maintenance/cleanup-orphan-kernels.Tests.ps1 -CI
+      # #5281: the merge guard calls `exit` at top level, so its dry-run and its
+      # human-gate refusals are driven as powershell.exe 5.1 children with a
+      # stubbed `gh`; unit-pester's ubuntu runner skips the whole Describe.
+      # Same pattern as the #4503/#4754 unit steps above — this is where the
+      # suite actually runs.
+      - name: Run pr-review-and-merge dry-run suite (#5281)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.dryrun.Tests.ps1 -CI
       # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
       # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
       # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two

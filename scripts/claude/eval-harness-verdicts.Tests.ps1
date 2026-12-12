@@ -344,4 +344,73 @@ Describe 'câblage du wrapper (statique)' {
         $src | Should -Match 'StormSeen'
         $src | Should -Match 'STORM DURING TIR'
     }
+
+    It 'garde le verdict sur disque avant le post, et chaque échec du post laisse une ligne dans guard.log' {
+        # #2609, tir du 11/12 : l'append du poster n'est jamais revenu, le kill de 300 s a
+        # emporté le verdict entier. Contrôle AST : un nom cité en commentaire ne suffit pas.
+        $tokens = $null; $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:WrapperPath, [ref]$tokens, [ref]$parseErrors)
+        @($parseErrors).Count | Should -Be 0
+
+        $L = 'System.Management.Automation.Language'
+
+        # (1) The verdict write: $body into $bodyFile, unconditional (directly in the try
+        # block — no if, loop, function or script block on the way), before the poster starts.
+        $calls = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] }, $true)
+        $bodyWrite = @($calls | Where-Object {
+            $_.Member.Value -eq 'WriteAllText' -and $_.Arguments.Count -ge 2 -and
+            $_.Arguments[0] -is [System.Management.Automation.Language.VariableExpressionAst] -and
+            $_.Arguments[0].VariablePath.UserPath -eq 'bodyFile' })
+        $bodyWrite.Count | Should -Be 1
+        $bodyWrite = $bodyWrite[0]
+        $bodyWrite.Arguments[1] | Should -BeOfType "$L.VariableExpressionAst"
+        $bodyWrite.Arguments[1].VariablePath.UserPath | Should -Be 'body'
+        $try = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.TryStatementAst] }, $false)
+        $try | Should -Not -BeNullOrEmpty
+        $p = $bodyWrite.Parent
+        while ($p -and $p -ne $try.Body) {
+            $blocked = ($p -is [System.Management.Automation.Language.IfStatementAst]) -or
+                       ($p -is [System.Management.Automation.Language.LoopStatementAst]) -or
+                       ($p -is [System.Management.Automation.Language.FunctionDefinitionAst]) -or
+                       ($p -is [System.Management.Automation.Language.ScriptBlockExpressionAst])
+            $blocked | Should -Be $false -Because "the verdict write must not sit under $($p.GetType().Name) (line $($p.Extent.StartLineNumber))"
+            $p = $p.Parent
+        }
+        $p | Should -Be $try.Body
+        $procStart = $calls | Where-Object {
+            $_.Member.Value -eq 'Start' -and $_.Expression.Extent.Text -match 'Diagnostics\.Process' } | Select-Object -First 1
+        $procStart | Should -Not -BeNullOrEmpty
+        $bodyWrite.Extent.StartOffset | Should -BeLessThan $procStart.Extent.StartOffset
+
+        # (2) Write-GuardLog is one Add-Content into $lockDir\guard.log, nothing before it.
+        $guardFn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-GuardLog' }, $true) | Select-Object -First 1
+        $guardFn | Should -Not -BeNullOrEmpty
+        $fnStatements = @($guardFn.Body.EndBlock.Statements)
+        $fnStatements.Count | Should -Be 1
+        $fnCmd = $fnStatements[0].Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $false)
+        $fnCmd.GetCommandName() | Should -Be 'Add-Content'
+        $fnCmd.Extent.Text | Should -Match "\`$lockDir\b\)? *'guard\.log'"
+        $lockAssign = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+            $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.Left.VariablePath.UserPath -eq 'lockDir' }, $false)
+        $lockAssign | Should -Not -BeNullOrEmpty
+
+        # (3) Each post-stage exit (3, 4, 4) is IMMEDIATELY preceded by a guard line naming the verdict file.
+        $postExits = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ExitStatementAst] -and $n.Pipeline -and $n.Pipeline.Extent.Text -in @('3', '4') }, $true))
+        $postExits.Count | Should -Be 3
+        foreach ($e in $postExits) {
+            $why = "exit $($e.Pipeline.Extent.Text) line $($e.Extent.StartLineNumber)"
+            $siblings = @($e.Parent.Statements)
+            $i = [array]::IndexOf($siblings, $e)
+            $i | Should -BeGreaterThan 0 -Because $why
+            $prev = $siblings[$i - 1].Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $false)
+            $prev.GetCommandName() | Should -Be 'Write-GuardLog' -Because $why
+            $prev.Extent.Text | Should -Match '\$bodyFile\b' -Because $why
+        }
+
+        # (4) Retention keeps the 7 newest of BOTH the run logs and the verdict bodies.
+        $retention = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.ForEachStatementAst] -and
+            $n.Condition.Extent.Text -match "'run-\*\.log'" -and $n.Condition.Extent.Text -match "'post-\*\.body\.md'" }, $true)
+        $retention | Should -Not -BeNullOrEmpty
+        $retention.Body.Extent.Text | Should -Match 'Sort-Object\s+LastWriteTime\s+-Descending\s*\|\s*Select-Object\s+-Skip\s+7\s*\|'
+    }
 }

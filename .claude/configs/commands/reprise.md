@@ -25,12 +25,25 @@ pas tiré. D'où le double contrôle de l'étape 1 (le job **et** le créneau). 
 **pas** un cycle neuf : il **termine** le précédent, balaie les canaux, et rend le **delta** de
 l'état du système depuis le dernier post de la lane.
 
+**Elle exécute le réarmement** : la commande refait elle-même le cron de la lane, dans la session
+titulaire, avant tout le reste — mandat user du 10/12, rapporté par le coordinateur (#4343). Une
+lane vivante sans cron est jointe par message de session, pas par un WAKE.
+
 Commande sans paramètre. Un argument éventuel est un indice (« le pré-vol a échoué », « on est en
 voyage, lien facturé »), jamais une consigne à exécuter les yeux fermés.
 
 ---
 
 ## 1. Cadence — le cron d'abord
+
+**Le cron se rétablit avant tout le reste** : avant le pré-vol (§4), avant tout bilan (§5). Trois
+cas, une action chacun :
+
+| Cas lu dans `CronList` | Action |
+|---|---|
+| **Manquant** — cette session est le titulaire de la lane, son cron de cycle est absent | `CronCreate`, une fois (1.3), puis `CronList` de preuve (1.5) |
+| **Déjà armé** — le cron de cycle de la lane est là, seul | ne rien créer ; ligne de preuve (1.5), avec le **dernier tir** ; lire le créneau (1.6) |
+| **Session rendue, worker, doublon ou titulaire incertain** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
 1. `CronList`. Attendu : **un** job récurrent de cycle pour cette lane, **à la cadence que porte
    la lane** — directive user, mémoire du workspace, ou le `CronList` d'avant le redémarrage.
@@ -39,18 +52,54 @@ voyage, lien facturé »), jamais une consigne à exécuter les yeux fermés.
    — fichier **projet** de roo-extensions, non déployé dans `~/.claude/commands/` : hors d'un
    checkout de ce dépôt ce renvoi ne résout pas, et il n'y a rien à y lire — c'est le cron du
    coordinateur qu'il porte, pas celui de la lane qui reprend. Ne la recopier ni ici ni ailleurs.
-2. **Absent** → le recréer avec le **prompt verbatim** du cycle et **cette cadence-là** (jamais un
-   résumé de mémoire, jamais le défaut à la place d'une directive), puis `CronList` pour vérifier
-   qu'il existe réellement.
-3. **Doublon** (deux jobs équivalents, ou une schtask qui tire la même lane) → `CronDelete` du
+   **Outil non visible** (`CronList` ou `CronCreate` différé par la recherche d'outils) : le charger
+   d'abord — `ToolSearch`, requête `select:CronList,CronCreate` — avant de dire « pas d'outil ».
+2. **Doublon** (deux jobs équivalents, ou une schtask qui tire la même lane) → `CronDelete` du
    doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`). Ne jamais
    demander au user de fermer une fenêtre.
-4. Un `Next run` en **retard** de ≤ 30 min sur le créneau est le jitter documenté par job. Un
+3. **Manquant → créer**, et seulement si les trois conditions tiennent : (a) cette session est
+   **le** titulaire de la lane (la conversation interactive que le user rouvre) ; (b) le **prompt
+   exact** et la **cadence** de la lane sont connus (1.1) ; (c) `CronList` ne porte pas le cron de
+   cycle. Jamais un résumé de mémoire à la place du prompt, jamais le défaut à la place d'une
+   directive. Prompt ou cadence inconnu → rien créer, `[BLOCKED]` (§5).
+4. **Ce que fixe l'appel**, en quatre points : **expression** (`cron`) · **prompt exact** de la
+   lane (`prompt`, verbatim) · **récurrent** (`recurring`) · **dans la session titulaire** (la
+   création n'a lieu nulle part ailleurs). Le prochain tir ne se fixe pas : il se lit (1.5).
+5. **`CronList` de preuve** après toute création : la preuve d'un réarmement est la relecture, pas
+   le succès de l'appel. **Cinq champs** dans la ligne à publier : « `<lane>` · réarmé (ou : déjà
+   armé) : `<id>` — `<expression>` — `<prompt>` — seul — prochain tir `<heure locale>`
+   (`<heure UTC>`) ». Cas **déjà armé** seulement : la ligne porte un sixième slot,
+   **dernier tir**, comparé au créneau attendu par la cadence (1.6) — `CronList` prouve
+   l'enregistrement, pas le tir. Il ne donne pas le dernier tir (mesuré le 11/12) : le lire à
+   l'heure d'arrivée du dernier prompt de cycle dans la session, ou au dernier post de cycle
+   de la lane.
+6. Un `Next run` en **retard** de ≤ 30 min sur le créneau est le jitter documenté par job. Un
    `Next run` plus **tôt** que 4 h n'en est pas un non plus : une cadence qui ne divise pas 24 h
    (`41 */5`) franchit minuit par un pas court (20:41 → 00:41). La seule question qui compte :
    **le créneau attendu est-il passé sans tir ?**
-5. Créneau qui vient d'être manqué → **one-shot de rattrapage dans cette session**, annoncé
-   sur le dashboard (`[INFO]`) et dit au user.
+7. **Sessions qui ne réarment pas.** Avant de créer, si la lane compte plus d'une session
+   (`ListAgents`) ou si le dashboard porte un `[HANDOVER]` de ma lane plus récent que mon dernier
+   post :
+   - **session rendue** — elle a fait `/handover` : ses crons sont vides **à dessein** et un
+     successeur est nommé (`memory/handover-<lane>.md`, `[HANDOVER]`) → ne rien créer ; répondre
+     « session rendue, titulaire = <successeur> » ;
+   - **worker** — lancé par une tâche planifiée, un WAKE ou un dispatch, pas la conversation que le
+     user rouvre → il ne porte pas la cadence de la lane ; ne rien créer ;
+   - **doublon** — une autre session de la même lane tient déjà le cron → 2 ;
+   - **titulaire incertain** — deux sessions du même workspace, aucune mémoire de cadence → ne rien
+     créer sur une supposition ; `[ASK]` au coordinateur, `ListAgents` et `CronList` joints.
+8. **Lane voisine sans cron.** Le réarmement a lieu **dans la session titulaire** : je ne crée pas
+   le cron d'une autre lane. Sur demande du coordinateur (#4343), `ListAgents` puis `SendMessage`
+   au titulaire **connu**, une fois : il applique 1 à 5 chez lui et répond avec la ligne de preuve
+   — une réponse sans preuve n'est pas une reprise. Pas de `[WAKE-CLAUDE]` (il ouvre une autre
+   session et n'arme pas celle-ci), pas de nouvelle session.
+9. Créneau qui vient d'être manqué → **one-shot de rattrapage dans cette session**, annoncé
+   sur le dashboard (`[INFO]`) et dit au user. **Pas de rattrapage quand un tour est en cours** :
+   un tour peut être étranger au cycle, et le harnais **met en file ce tir et le délivre à la
+   fin du tour** (rapporté par la lane Maintenance d'ai-01 le 11/12 : aucun tir à partir de
+   01:49:26Z pendant que le tour du titulaire tournait, puis mise en file et délivrance à
+   08:28:44Z, juste après sa fin). Un one-shot lancé pendant le tour **doublerait ce tir**. Le
+   contrôle a lieu **à la fin du tour** : vérifier que le tir mis en file est bien arrivé.
 
 ## 2. Ce que le cycle précédent laissait à faire
 
@@ -110,7 +159,9 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
   `gh pr view --json state`).
 - **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
   `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
-- `CronList` une dernière fois : la cadence debout est la dernière ligne du contrat de reprise.
+- **Porte du `[DONE]`** : la ligne de preuve de la §1 (cinq champs) est en main — **id + prochain
+  tir** compris. Sinon : reprendre le réarmement depuis la §1 ; toujours rien → `[BLOCKED]` avec ce
+  qui a été mesuré (`CronList`, titulaire, outil chargé ou non). Pas de `[DONE]` sans id de cron.
 
 ---
 
@@ -118,6 +169,7 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 
 - Rejouer un cycle complet quand seul un reste manquait.
 - Créer un second cron « au cas où ».
+- Réarmer depuis une session rendue, un worker ou un doublon ; créer le cron d'une autre lane.
 - Poster un `[DONE]` de reprise sans preuve relue.
 - Déduire « rien à faire » d'un canal muet.
 - Poser une question au user : registre.
