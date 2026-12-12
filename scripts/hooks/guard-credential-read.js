@@ -48,15 +48,140 @@ const ANCHORED = { "settings.json": ".claude", "config.json": ".claudish" };
 // Noms canoniques qu'un joker (`*`, `?`) peut atteindre hors dossier ancre.
 const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 
-// Verbe d'affichage en position de commande : debut, apres un separateur shell
-// (`|`, `;`, `&&`, `(`, `$(`, guillemet), apres une enveloppe (sudo, env) ou un
-// prefixe de chemin (/usr/bin/, .\), avec ou sans .exe. head/tail/less/more/nl
+// --- Positions d'un verbe d'affichage (#5315) ---------------------------------
+//
+// Le verbe d'affichage n'est vu que s'il est precede d'un separateur reconnu.
+// Hors de ces positions, son segment n'etait pas scanse et la cible passait.
+// Mesures du 11/12 et du 12/12 (PowerShell 5.1.26100 et 7.7.0, Git Bash, fichier
+// sentinelle de synthèse) : 29 formes lisaient le fichier la ou la garde
+// rendait exit 0 — corps de bloc `{ … }`, mot-cle de bash `then`, retour
+// chariot seul, affectation `$x = …`, chaine `cmd /c call …`.
+// Dans la suite, 56 refus attendus sont rouges sur la garde de `main`
+// (mesure du 12/12 sur cette tete).
+//
+// La regle vaut pour les deux outils (elle n'ouvre aucune passe : une forme
+// qu'un shell ne lit pas est refusee quand meme — effets assumes, documentes).
+
+// Le LEAD : un separateur shell, ou le debut du texte. `{`, `}`, `)` et le retour
+// chariot seul ouvrent une instruction dans les shells mesures ; `!` est la
+// negation de bash (`! cat X` lit le fichier).
+const VERB_SEP = "|;&(){}\\r\\n`\"'$!";
+
+// Le `=` d'une affectation de PowerShell ouvre une instruction a droite : le
+// membre de droite est une commande (`$x = Get-Content X` lit le fichier). Un `=`
+// NU n'en ouvre pas. Il etait dans VERB_SEP, et une valeur egale a un verbe
+// ouvrait une position de commande : `awk -v s=cat '{print s}' .env` et
+// `PAGER=less git log --oneline -- .env.example` etaient refuses sans que rien
+// ne soit joue (revue independante du 12/12 ; `main` les passe). Seul un `=`
+// precede d'une variable de PowerShell est retenu (`$x`, `$env:FOO`, `${x}`), y
+// compris derriere un operateur arithmetique (`$x += Get-Content X`).
+const PS_ASSIGN = "(?<=\\$(?:\\{[\\w:.]+\\}|[\\w:.]+)\\s*[-+*/%]*\\s*=)";
+
+// Un mot-cle qui introduit une commande : bash (`then`, `else`, `elif`, `do`,
+// `time`, `if`, `while`, `until`) et PowerShell (`return`, `throw`). Il est
+// reconnu EN POSITION DE COMMANDE (apres un separateur), pas au milieu d'une
+// ligne : `echo then cat .env` reste un passage. Ses options le suivent :
+// `time -p cat .env` lit le fichier.
+const VERB_KEYWORD = "(?:then|else|elif|do|time|if|while|until|return|throw)";
+
+// Une affectation d'environnement (`FOO=1`) precedant la commande.
+const VERB_ASSIGN = "\\w+=\\S*\\s+";
+
+// La chaine `cmd` : `--%` (arret de parsing de PowerShell), les interrupteurs
+// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis les
+// prefixes de la sous-commande, dans l'ordre quel qu'il soit : `call` et la
+// conditionnelle `if [not] exist|defined|errorlevel|<a>==<b>`.
+// `call` lance aussi une commande interne : `cmd /c call type X` affiche X
+// (mesure cmd.exe du 12/12, quatre formes). `cmd /c call x.bat` lit l'interieur
+// du .bat, invisible pour la garde.
+// Operande : une chaine entre guillemets, ou une suite sans espacement qui N'EST
+// PAS une chaine entre guillemets complete. Les deux branches lisaient `\"a\"`
+// l'une et l'autre : douze `if \"a\"==\"b\" ` valaient 13 s et treize n'en
+// finissaient pas (mesure du 12/12 sur la tete 78d83595, `main` : 0,13 a 0,21 s).
+// Chaque operande n'a plus qu'une lecture.
+//
+// Interrupteurs d'AVANT le commutateur : tous sauf `/c`, `/k` et `/r` eux-memes.
+// Un seul motif, place des deux cotes du commutateur, donnait deux lectures a
+// chaque `/c`, `/k` ou `/r` situe avant lui — pris par la premiere etoile, ou lu
+// comme le commutateur — et l'etoile d'apres absorbait les suivants :
+// `"cmd /c /c "` x 2000 puis `x` (20 Ko) ne rendait aucun verdict en 20 s, et
+// `"cmd "` puis `"/c "` x 20000 (60 Ko) prenait 3,98 s, contre 0,06 s sur
+// `main` (revue independante du 12/12). Avant le commutateur, `/c` n'est jamais
+// un interrupteur. Le langage reconnu est le meme, seul le temps change.
+const CMD_SWITCH = "(?:\\/(?![ckr]\\s)[a-z]+(?::\\w+)?\\s+)*";
+// Interrupteurs d'APRES le commutateur : tous.
+const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?\\s+)*";
+const CMD_OPERAND = "(?:\"[^\"]*\"|(?!\"[^\"]*\"(?:==|\\s))\\S+)";
+const CMD_SUB =
+  "(?:(?:if\\s+(?:not\\s+)?(?:(?:exist|defined)\\s+" + CMD_OPERAND + "|errorlevel\\s+\\d+|" +
+  CMD_OPERAND + "==" + CMD_OPERAND + ")\\s+)" +
+  "|call\\s+|(?:--%\\s+))*";
+
+// Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
+const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
+
+// Une enveloppe bash qui prend la commande en dernier argument. La liste est
+// ouverte : une enveloppe non listee est un residu mesure (voir la doc).
+const BASH_ENVELOPE =
+  "(?:xargs\\s+(?:-\\S+\\s+)*|timeout\\s+(?:-\\S+\\s+)*\\d+(?:\\.\\d+)?[smhd]?\\s+" +
+  "|nice\\s+(?:-\\S+\\s+)*|nohup\\s+(?:-\\S+\\s+)*)";
+
+// Une enveloppe : un programme qui lance la commande. `env` est suivi de ses
+// affectations par la chaine elle-meme (pas de quantification imbriquee : une
+// commande `env A=1 A=1 …` ne doit pas faire exploser le backtracking).
+const VERB_ENVELOPE =
+  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  VERB_ASSIGN +
+  "|cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])\\s+" + CMD_SWITCH_AFTER + CMD_SUB +
+  "|" + PS_ENVELOPE +
+  "|" + BASH_ENVELOPE + ")";
+
+// Verbe d'affichage en position de commande : debut, apres un separateur shell,
+// apres une enveloppe (sudo, env, cmd, powershell) ou un mot-cle, ou un prefixe
+// de chemin (/usr/bin/, .\), avec ou sans .exe/.com. head/tail/less/more/nl
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
-const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|$)`,
+// La derniere branche est un SAUT, pas un verbe (groupe 1 defini) : un
+// separateur suivi de sa suite d'espacements, quand aucun verbe ne suit. Sans
+// elle, l'essai echoue apres avoir parcouru la suite et le moteur recommence a
+// chaque fin de ligne DANS la suite : 50 Ko de fins de ligne sans verbe
+// valaient 26 s et 100 Ko plus de 60 s (mesure du 12/12, `main` et tete
+// 78d83595). Le saut consomme la suite en une fois : 0,13 a 0,21 s jusqu'a
+// 200 Ko. Le saut est filtre par l'enveloppe `VERB_RE` ci-dessous.
+// Residu mesure, non corrige : les prefixes d'enveloppe separes par des fins
+// de ligne restent quadratiques (leur `\s+` absorbe la fin de ligne qui
+// ouvrirait le suivant). Voir la doc, section « Temps de réponse » de
+// `credential-read-guard.md`.
+const VERB_PATTERN = new RegExp(
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|$))` +
+  // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
+  String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
 );
+
+// `VERB_RE` n'est pas l'expression mais son enveloppe : `exec` ne rend QUE les
+// correspondances de verbe. Une correspondance de saut est consommee et passee.
+// Ainsi tout lecteur du motif ignore le saut sans avoir a le connaitre : un
+// lecteur qui prendrait un saut pour un verbe lirait comme son operande le
+// segment qui suit la suite d'espacements. Mesure du 12/12 sur l'arbre ou la
+// passe sur le texte joint (#5317) lisait l'expression nue : `$x = ` +
+// continuation + ` .env` et `echo a; ` + continuation + ` .env` etaient refuses,
+// alors que `main`, #5317 seule et cette branche seule les passent.
+// Meme contrat qu'une expression globale : `lastIndex` se lit et s'ecrit, et
+// un echec de `exec` le remet a zero.
+const VERB_RE = {
+  exec(text) {
+    let m;
+    while ((m = VERB_PATTERN.exec(text)) !== null) if (m[1] === undefined) return m;
+    return null;
+  },
+  get lastIndex() {
+    return VERB_PATTERN.lastIndex;
+  },
+  set lastIndex(value) {
+    VERB_PATTERN.lastIndex = value;
+  },
+};
 
 // Decoupe en jetons : espaces, operateurs shell et guillemets. Un chemin quote
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
@@ -229,7 +354,24 @@ function tokensOf(text) {
 // ancre vue sur un `cd`/`pushd`/`Set-Location` est reportee sur les segments
 // suivants, et n'est qu'une ancre — le nom nu doit encore figurer comme
 // operande d'un verbe d'affichage pour refuser.
-const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
+// Le `cd` porte le meme jeu de positions que le verbe (#5315) : un `cd` dans un
+// bloc (`& { cd ~/.claude; type settings.json }`) ou apres un mot-cle de bash
+// (`then cd ~/.claude`) porte l'ancre, sans quoi la cible relative passait.
+// La derniere branche est un SAUT (aucun groupe capture) : un separateur suivi
+// de sa suite d'espacements, quand aucun `cd` ne suit — meme raison et meme
+// mesure que pour VERB_RE (une suite d'espacements se parcourait une fois par
+// caractere qui peut ouvrir une commande).
+// Residu mesure : seul le mot `cd` est lu, et son premier mot suivant est pris
+// pour le dossier. `Push-Location`, `chdir`, `cd --`, `cd -L`, `cd -Path`,
+// `cd -LiteralPath` et `Set-Location -Path ~/.claude` ne portent donc pas
+// l'ancre (neuf formes de la revue du 12/12 lisent le fichier et passent).
+// `cdEvents` ignore deja un match sans operand.
+const CD_RE = new RegExp(
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
+  String.raw`|(?:[${VERB_SEP}]\s*)`,
+  "gi"
+);
 
 // Les `cd`/`pushd`/`Set-Location` de la commande, DANS L'ORDRE. Deux formes
 // mesurees par Hermes le 03/12 22:49Z sur la tete `b5439973` demandent l'ordre
