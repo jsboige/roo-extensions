@@ -128,10 +128,15 @@ function Find-PerformanceBottlenecks {
     
     try {
         $bottlenecks = @()
-        
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $systemCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_System -ErrorAction SilentlyContinue
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $diskCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+
         # Analyse CPU
-        $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
-        $cpuQueue = (Get-Counter "\System\Processor Queue Length").CounterSamples.CookedValue
+        $cpuUsage = $processorCounters.PercentProcessorTime
+        $cpuQueue = $systemCounters.ProcessorQueueLength
         
         if ($cpuUsage -gt $OptimizationConfig.CPU.OptimizationThreshold) {
             $bottlenecks += @{
@@ -149,8 +154,12 @@ function Find-PerformanceBottlenecks {
         }
         
         # Analyse Mémoire
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
-        $pagesPerSec = (Get-Counter "\Memory\Pages/sec").CounterSamples.CookedValue
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
+        $pagesPerSec = $memoryCounters.PagesPersec
         
         if ($memoryUsage -gt $OptimizationConfig.Memory.OptimizationThreshold) {
             $bottlenecks += @{
@@ -169,8 +178,8 @@ function Find-PerformanceBottlenecks {
         
         # Analyse Disque
         $diskUsage = (Get-PSDrive C).Used / (Get-PSDrive C).Size * 100
-        $diskQueue = (Get-Counter "\PhysicalDisk(_Total)\Avg. Disk Queue Length").CounterSamples.CookedValue
-        $diskTime = (Get-Counter "\PhysicalDisk(_Total)\% Disk Time").CounterSamples.CookedValue
+        $diskQueue = $diskCounters.AvgDiskQueueLength
+        $diskTime = $diskCounters.PercentDiskTime
         
         if ($diskUsage -gt $OptimizationConfig.Disk.OptimizationThreshold) {
             $bottlenecks += @{
@@ -328,7 +337,8 @@ function Optimize-Parallelization {
         
         if ($activeProcesses.Count -gt $OptimizationConfig.Parallelization.TaskThreshold) {
             # Implémenter le throttling si nécessaire
-            $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
+            $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+            $cpuUsage = $processorCounters.PercentProcessorTime
             
             if ($cpuUsage -gt $OptimizationConfig.CPU.OptimizationThreshold) {
                 # Réduire la priorité des processus non critiques
@@ -367,8 +377,13 @@ function Optimize-MemoryUsage {
     Write-Log "Optimisation de l'utilisation mémoire..."
     
     try {
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
-        
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
+
         if ($memoryUsage -gt $OptimizationConfig.Memory.OptimizationThreshold) {
             # Forcer le garbage collection .NET
             [System.GC]::Collect()
@@ -618,9 +633,17 @@ function Start-PerformanceOptimization {
 }
 
 function Get-CurrentMetrics {
+    # Locale-proof counters (#5340): CIM property names are English on every locale.
+    $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+    $availableMBytes = $memoryCounters.AvailableMBytes
+    $memoryUsage = $null
+    if ($null -ne $availableMBytes) {
+        $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+    }
     return @{
-        CPU = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
-        Memory = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        CPU = $processorCounters.PercentProcessorTime
+        Memory = $memoryUsage
         Disk = (Get-PSDrive C).Used / (Get-PSDrive C).Size * 100
         ResponseTime = Test-NetworkLatency
         Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"

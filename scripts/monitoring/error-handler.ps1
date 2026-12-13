@@ -276,9 +276,12 @@ function Get-MCPErrors {
 function Get-PerformanceErrors {
     try {
         $perfErrors = @()
-        
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+
         # Vérifier l'utilisation CPU
-        $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
+        $cpuUsage = $processorCounters.PercentProcessorTime
         if ($cpuUsage -gt 95) {
             $errorItem = @{
                 Type = "PERFORMANCE"
@@ -293,7 +296,11 @@ function Get-PerformanceErrors {
         }
         
         # Vérifier l'utilisation mémoire
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
         if ($memoryUsage -gt 95) {
             $errorItem = @{
                 Type = "PERFORMANCE"
@@ -710,9 +717,16 @@ function Test-IncidentResolution {
         switch ($Incident.Type) {
             "PERFORMANCE" {
                 # Vérifier si les métriques sont revenues à la normale
-                $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
-                $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
-                
+                $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+                $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+                $cpuUsage = $processorCounters.PercentProcessorTime
+                $availableMBytes = $memoryCounters.AvailableMBytes
+                $memoryUsage = $null
+                if ($null -ne $availableMBytes) {
+                    $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+                }
+
+                if ($null -eq $cpuUsage -or $null -eq $memoryUsage) { return $false }
                 return ($cpuUsage -lt 80 -and $memoryUsage -lt 80)
             }
             "NETWORK" {

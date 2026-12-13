@@ -135,15 +135,28 @@ function Get-SystemMetrics {
     Write-Log "Collecte des métriques système..."
     
     try {
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $totalPhysicalMemory = (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = [math]::Round($availableMBytes / $totalPhysicalMemory * 1000000 * 100, 2)
+        }
+        $cpuUsage = $null
+        if ($null -ne $processorCounters) {
+            $cpuUsage = [math]::Round($processorCounters.PercentProcessorTime, 2)
+        }
         $metrics = @{
             Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
             Memory = @{
-                Usage = [math]::Round((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100, 2)
-                Available = [math]::Round((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue, 2)
-                Total = [math]::Round((Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 2)
+                Usage = $memoryUsage
+                Available = if ($null -ne $availableMBytes) { [math]::Round($availableMBytes, 2) } else { $null }
+                Total = [math]::Round($totalPhysicalMemory / 1GB, 2)
             }
             CPU = @{
-                Usage = [math]::Round((Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue, 2)
+                Usage = $cpuUsage
                 Cores = (Get-WmiObject -Class Win32_Processor).NumberOfCores
             }
             Disk = @{
@@ -297,30 +310,41 @@ function Get-PerformanceMetrics {
     Write-Log "Analyse des performances système..."
     
     try {
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $systemCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_System -ErrorAction SilentlyContinue
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $diskCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $networkCounters = @(Get-CimInstance -ClassName Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction SilentlyContinue)
+        # (*) counters: sum across instances — the numeric equivalent of the
+        # per-instance sample array the cmdlet returned.
+        $networkReceived = ($networkCounters | Measure-Object -Property BytesReceivedPersec -Sum).Sum
+        $networkSent = ($networkCounters | Measure-Object -Property BytesSentPersec -Sum).Sum
+        $networkOutputQueue = ($networkCounters | Measure-Object -Property OutputQueueLength -Sum).Sum
         $performanceMetrics = @{
             Timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
             System = @{
                 BootTime = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
                 Uptime = (Get-Date) - (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime
-                ContextSwitches = (Get-Counter "\System\Context Switches/sec").CounterSamples.CookedValue
-                ProcessorQueueLength = (Get-Counter "\System\Processor Queue Length").CounterSamples.CookedValue
+                ContextSwitches = $systemCounters.ContextSwitchesPersec
+                ProcessorQueueLength = $systemCounters.ProcessorQueueLength
             }
             Memory = @{
-                PagesPerSec = (Get-Counter "\Memory\Pages/sec").CounterSamples.CookedValue
-                CacheFaultsPerSec = (Get-Counter "\Memory\Cache Faults/sec").CounterSamples.CookedValue
-                CommittedBytes = (Get-Counter "\Memory\Committed Bytes").CounterSamples.CookedValue
-                AvailableMBytes = (Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue
+                PagesPerSec = $memoryCounters.PagesPersec
+                CacheFaultsPerSec = $memoryCounters.CacheFaultsPersec
+                CommittedBytes = $memoryCounters.CommittedBytes
+                AvailableMBytes = $memoryCounters.AvailableMBytes
             }
             Disk = @{
-                AvgDiskQueueLength = (Get-Counter "\PhysicalDisk(_Total)\Avg. Disk Queue Length").CounterSamples.CookedValue
-                DiskReadBytesPerSec = (Get-Counter "\PhysicalDisk(_Total)\Disk Read Bytes/sec").CounterSamples.CookedValue
-                DiskWriteBytesPerSec = (Get-Counter "\PhysicalDisk(_Total)\Disk Write Bytes/sec").CounterSamples.CookedValue
-                PercentDiskTime = (Get-Counter "\PhysicalDisk(_Total)\% Disk Time").CounterSamples.CookedValue
+                AvgDiskQueueLength = $diskCounters.AvgDiskQueueLength
+                DiskReadBytesPerSec = $diskCounters.DiskReadBytesPersec
+                DiskWriteBytesPerSec = $diskCounters.DiskWriteBytesPersec
+                PercentDiskTime = $diskCounters.PercentDiskTime
             }
             Network = @{
-                BytesReceivedPerSec = (Get-Counter "\Network Interface(*)\Bytes Received/sec").CounterSamples.CookedValue
-                BytesSentPerSec = (Get-Counter "\Network Interface(*)\Bytes Sent/sec").CounterSamples.CookedValue
-                OutputQueueLength = (Get-Counter "\Network Interface(*)\Output Queue Length").CounterSamples.CookedValue
+                BytesReceivedPerSec = $networkReceived
+                BytesSentPerSec = $networkSent
+                OutputQueueLength = $networkOutputQueue
             }
         }
         
