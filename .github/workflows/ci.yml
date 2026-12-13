@@ -37,6 +37,10 @@ on:
       # main push touching it must re-trigger the unit-pester job (same rule as every
       # entry above — twelfth instance of the gap, measured on the #5107 review).
       - 'scripts/mcp/cleanup-mcp-zombies.ps1'
+      # #5103: validate-before-push.Tests.ps1 drives the guard as a child
+      # process; a direct main push touching the guard must re-trigger the
+      # unit-pester job (same rule as every entry above).
+      - 'scripts/mcp/validate-before-push.ps1'
       # Eighth instance of the same gap, closed in the PR that extends the guard
       # (#4139): ps51-parse-class.Tests.ps1 now also covers
       # roo-config/scripts/sync-zoo-provider-profiles.ps1 — BOM half plus parse
