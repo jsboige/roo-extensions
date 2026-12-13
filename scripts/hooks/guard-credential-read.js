@@ -83,6 +83,12 @@ const VERB_RE = new RegExp(
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
 const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 
+// Forme collee `-Param:valeur` (PowerShell). Deux parametres portent une
+// valeur que le verbe ne lit PAS comme un chemin : `pattern` (un motif
+// recherche) et `exclude` (un nom a ecarter) — cf. variants.
+const PARAM_COLON_RE = /^-([A-Za-z][A-Za-z0-9-]*):/;
+const NON_PATH_PARAM_RE = /^(pattern|exclude)$/i;
+
 // `*>` : sous PowerShell, le `*` est le SPECIFICATEUR du flux redirige (tous les
 // flux), pas un operande. Sous bash, `*>` n'est PAS un operateur : le lexer
 // donne le mot `*` — un joker qui atteint `credentials.json` — puis la
@@ -105,6 +111,13 @@ const PS_SPACE_RE = new RegExp("[" + PS_SPACE_CLASS + "]");
 // contextes et lit le `#` comme faisant partie du jeton dans d'autres : le
 // scan ne tranche pas, la suite du texte est INCONNUE.
 const COMMENT_BEFORE_RE = new RegExp("[" + PS_SPACE_CLASS + ";|&({,]");
+
+// Debut de commentaire certain dans les DEUX shells (stripComments) : un `#` en
+// tete du texte, ou apres un espace, une tabulation, une fin de ligne, `;`,
+// `|`, `&` ou `(`. Ni retour chariot (un blanc pour PowerShell, une lettre
+// pour bash : `cat x` + CR + `# note` + espace + `.env` lit `.env` sous bash),
+// ni `)` ni `{` : le scan ne retire que ce dont les deux shells conviennent.
+const COMMENT_START_RE = /^[ \t\n;|&(]$/;
 
 // Ou PowerShell est-il le lexer ? Rend, pour chaque caractere de la commande,
 // vrai s'il est lu hors de toute chaine, de tout commentaire et de tout jeton
@@ -140,7 +153,19 @@ function topLevelMap(text) {
   const top = new Array(n);
   const stack = [];
   let unknown = false;
+  // Index du premier caractere INCONNU (-1 s'il n'y en a pas) : tout ce qui
+  // suit est lu hors niveau, sans qu'on sache pourquoi — ni chaine, ni
+  // commentaire, ni echappement. La regle fail-closed d'un segment redirige
+  // (cf. isDynamicAfterRedirect) en a besoin : hors niveau ne dit pas « rien
+  // a executer ».
+  let unknownFrom = -1;
   let i = 0;
+  // La carte rend { top, unknownFrom } : `top[i]` dit si le caractere i est
+  // top-level (lu par PowerShell comme du code).
+  const giveUp = () => {
+    if (unknownFrom === -1) unknownFrom = i;
+    unknown = true;
+  };
   // Nombre de `$` NON echappes dans la suite en cours, modulo 2 : 0 = la suite
   // est paire (`$$` = variable automatique, litteral), 1 = la suite est
   // impaire (le dernier `$` peut rouvrir une sous-expression).
@@ -161,13 +186,13 @@ function topLevelMap(text) {
     const prev = i ? text[i - 1] : "";
     const frame = stack[stack.length - 1];
     if (c >= "‘" && c <= "‟") {
-      unknown = true;
+      giveUp();
       continue;
     }
     if (c === "$" && text[i + 1] === "{" && !(frame && frame.q === "'")) {
       const close = bracedEnd(i);
       if (close === -1) {
-        unknown = true;
+        giveUp();
         continue;
       }
       for (let k = i; k <= close; k++) top[k] = false;
@@ -228,7 +253,7 @@ function topLevelMap(text) {
     }
     if (c === "`") {
       if (text[i + 1] === '"') {
-        unknown = true;
+        giveUp();
         continue;
       }
       // Le caractere echappe est hors du texte lisible ; une fin de ligne CRLF
@@ -239,16 +264,16 @@ function topLevelMap(text) {
       continue;
     }
     if (c === "@" && (text[i + 1] === "'" || text[i + 1] === '"')) {
-      unknown = true;
+      giveUp();
       continue;
     }
     if (c === "<" && text[i + 1] === "#") {
-      unknown = true;
+      giveUp();
       continue;
     }
     if (c === "#") {
       if (prev !== "" && (top[i - 1] !== true || !COMMENT_BEFORE_RE.test(prev))) {
-        unknown = true;
+        giveUp();
         continue;
       }
       let end = i;
@@ -258,7 +283,7 @@ function topLevelMap(text) {
       continue;
     }
     if (c === "-" && text.startsWith("--%", i)) {
-      unknown = true;
+      giveUp();
       continue;
     }
     if (frame && frame.paren) {
@@ -267,7 +292,7 @@ function topLevelMap(text) {
     }
     i += 1;
   }
-  return top;
+  return { top, unknownFrom };
 }
 
 // Le verbe est-il nourri par un pipeline ? Un `|` hors guillemets, dans la
@@ -342,6 +367,7 @@ function pipeFeedMap(text, top) {
 // joker, jamais en ajouter un.
 function stripRedirectSpecs(segment, from, top, text) {
   let out = "";
+  let stars = 0;
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
     const before = i ? segment[i - 1] : text[from - 1] || "";
@@ -353,11 +379,25 @@ function stripRedirectSpecs(segment, from, top, text) {
       top[from + i + 1] !== false &&
       SPEC_START_RE.test(before)
     ) {
+      stars += 1;
       continue;
     }
     out += c;
   }
-  return out;
+  return { seg: out, stars };
+}
+
+// Index du premier `>` top-level de la commande du verbe, avant tout
+// separateur d'instruction top-level (fin de ligne, `;`, `|`, `&`) ; -1 s'il
+// n'y en a pas.
+function redirectIndex(segment, from, top) {
+  for (let i = 0; i < segment.length; i++) {
+    if (!top[from + i]) continue;
+    const c = segment[i];
+    if (c === "\n" || c === "\r" || c === ";" || c === "|" || c === "&") return -1;
+    if (c === ">") return i;
+  }
+  return -1;
 }
 
 // La partie operande d'un segment, et la redirection qui l'accompagne : le
@@ -370,13 +410,51 @@ function stripRedirectSpecs(segment, from, top, text) {
 // Seuls les caracteres TOP-LEVEL sont retenus : un `$` dans une chaine n'est
 // pas une variable, un `(` dans une chaine n'est pas une sous-expression.
 function operandPart(segment, from, top) {
-  for (let i = 0; i < segment.length; i++) {
-    if (!top[from + i]) continue;
-    const c = segment[i];
-    if (c === "\n" || c === "\r" || c === ";" || c === "|" || c === "&") return null;
-    if (c === ">") return segment.slice(0, i);
+  const gt = redirectIndex(segment, from, top);
+  return gt === -1 ? null : segment.slice(0, gt);
+}
+
+// Ce qui suit la redirection, hors sa CIBLE. Sous PowerShell la redirection
+// se place parmi les arguments, et ce qui vient APRES elle est encore un
+// operande du verbe : `Get-Content *> journal (Get-ChildItem)` lit le dossier,
+// `Get-Content *>&1 $f` lit `$f`. La cible d'une redirection vers un fichier
+// (`*> journal`, `2> erreurs.log`) est ECRITE, jamais lue : un jeton, saute.
+// Une duplication de flux (`*>&1`, `2>&1`) n'a pas de cible a sauter — le
+// numero est la cible, et ce qui suit est un operande.
+function afterRedirect(segment, gt, from, top) {
+  const n = segment.length;
+  const at = (k) => top[from + k] === true;
+  const space = (c) => PS_SPACE_RE.test(c);
+  const stop = (c) => space(c) || c === ";" || c === "|" || c === "&" || c === "<" || c === ">";
+  let i = gt + 1;
+  if (i < n && segment[i] === ">" && at(i)) i += 1; // ajout
+  if (i < n && segment[i] === "&" && at(i)) {
+    // duplication de flux : le numero est la cible
+    i += 1;
+    while (i < n && at(i) && segment[i] >= "0" && segment[i] <= "9") i += 1;
+    return segment.slice(i);
   }
-  return null;
+  while (i < n && at(i) && space(segment[i])) i += 1;
+  if (i < n && at(i) && segment[i] === "(") {
+    // une sous-expression : le groupe parenthese
+    let depth = 0;
+    for (; i < n; i++) {
+      if (!at(i)) continue;
+      if (segment[i] === "(") depth += 1;
+      else if (segment[i] === ")" && --depth === 0) {
+        i += 1;
+        break;
+      }
+    }
+    return segment.slice(i);
+  }
+  // un jeton : des caracteres top-level (un mot, une variable, `@(...)`) et
+  // ce qui est hors niveau (chaine, `${...}`), jusqu'au prochain blanc ou
+  // separateur top-level.
+  for (; i < n; i++) {
+    if (at(i) && stop(segment[i])) break;
+  }
+  return segment.slice(i);
 }
 
 // Un operande DYNAMIQUE : une sous-expression `(...)`, une variable `$...`,
@@ -390,6 +468,23 @@ function isDynamicOperand(segment, from, top) {
     if (c === "(" || c === "$" || c === "@" || c === "{") return true;
   }
   return false;
+}
+
+// La commande du verbe porte une redirection ET ce qui suit la redirection
+// (hors cible) est un operande DYNAMIQUE, ou un texte que topLevelMap ne sait
+// pas lire. Dans les deux cas le verbe lit un ensemble qu'on ne peut pas
+// nommer dans le texte : on refuse (fail closed). Mesure 13/12 (revue web1
+// 6318973663, BLOQUANT 1) : l'operande d'AVANT la redirection etait seul
+// examine, et `Get-Content *> journal (Get-ChildItem -Force)` sortait a
+// exit 0 la ou `main` sortait a exit 2. Un texte inconnu AVANT la redirection
+// n'a pas besoin de cette regle : le `>` y est lu hors niveau, `operandPart`
+// rend `null` et le `*` de `*>` n'est pas retire (lecture de `main`).
+function isDynamicAfterRedirect(raw, from, ctx) {
+  const gt = redirectIndex(raw, from, ctx.top);
+  if (gt === -1) return false;
+  const after = afterRedirect(raw, gt, from, ctx.top);
+  if (ctx.unknownFrom >= from + gt + 1 && ctx.unknownFrom < from + raw.length) return true;
+  return isDynamicOperand(after, from + raw.length - after.length, ctx.top);
 }
 
 // --- Chemins -----------------------------------------------------------------
@@ -561,6 +656,60 @@ function tokensOf(text) {
   return String(text).split(TOKEN_SPLIT_RE).filter(Boolean);
 }
 
+// Retire le TEXTE des commentaires avant le decoupage en jetons : un `#` qui
+// COMMENCE un jeton (en tete, apres un blanc, `;`, `|`, `&` ou `(`) court
+// jusqu'a la fin de la ligne, sous bash comme sous PowerShell, et son texte
+// n'est pas de la commande. Sans cela, `cat foo.txt # uses 2>&1, see .env
+// docs` etait refuse a tort des que le `&` de `2>&1` a cesse de fermer le
+// segment (mesure 13/12, revue web1, MINEUR 1 : `main` laissait passer).
+// Le TEXTE est retire, jamais la fin de ligne ni la structure : la fin de ligne
+// d'un commentaire se juge comme les autres par segmentEnd (continuation,
+// expression incomplete) — `Get-Content (` + fin de ligne + `# note` + fin de
+// ligne + `.env` + fin de ligne + `)` lit toujours le fichier. Les quotes sont
+// suivies (`cat "# .env"`, `cat "a\"#b"`) ; un `#` apres autre chose qu'un
+// debut de jeton (une lettre, `$`, `\`) n'ouvre rien et reste dans le jeton.
+function stripComments(segment) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    if (quote === "'") {
+      out += c;
+      if (c === "'") {
+        if (segment[i + 1] === "'") {
+          out += segment[i + 1]; // '' dans une chaine PowerShell
+          i += 1;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      out += c;
+      if (c === "\\" || c === "`") {
+        if (i + 1 < segment.length) out += segment[i + 1];
+        i += 1;
+        continue;
+      }
+      if (c === '"') quote = null;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      out += c;
+      continue;
+    }
+    if (c === "#" && COMMENT_START_RE.test(segment[i - 1] || "")) {
+      while (i < segment.length && segment[i] !== "\n") i += 1;
+      if (i < segment.length) out += "\n";
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
 // --- #5291 : verbe d'affichage coupe par une continuation de ligne ----------
 //
 // Sous bash, un `\` suivi d'une fin de ligne COLLE les deux moities d'un mot :
@@ -625,18 +774,26 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
   // (`Get-Content .env,x.txt *> journal` lit les DEUX fichiers).
   const strip =
     ctx && ctx.top && raw.indexOf(",") === -1 && !(ctx.fed && ctx.fed[verbIndex]);
-  const seg = strip ? stripRedirectSpecs(raw, from, ctx.top, text) : raw;
+  const stripped = strip ? stripRedirectSpecs(raw, from, ctx.top, text) : { seg: raw, stars: 0 };
+  const seg = stripped.seg;
   // L'operande du segment : ce qui precede le premier `>` top-level, la ou le
-  // joker `*` de `*>` etait. Elle ne compte que si le segment porte une
-  // redirection (cf. la regle fail-closed plus bas).
+  // joker `*` de `*>` etait.
   const op = strip ? operandPart(raw, from, ctx.top) : null;
+  // Le segment porte un VRAI `*>` : un `*` y a ete retire (il commencait un
+  // jeton). Un `>` top-level ne suffit pas : `Get-Content $f*>out.log` n'est
+  // pas une redirection en vrai PowerShell — le shell cherche le fichier
+  // litteral `.env*>out.log` (« Illegal characters in path » en 5.1, chemin
+  // inexistant en 7.7.1, mesure 13/12) et ne lit rien ; un `*` colle a un nom
+  // est un joker d'operande (verdict de `main`), pas un specificateur.
+  const redirected = stripped.stars > 0;
   // Jetons du segment, et ceux de la ligne logique une fois la continuation
   // retiree : sous bash, `cat .en` + `\` + fin de ligne + `v` lit `.env` (le
   // shell colle les deux moities). Sous PowerShell un jeton coupe par un
   // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
   // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
   const segJoined = seg.replace(CONTINUATION_RE, "");
-  const tokens = segJoined === seg ? tokensOf(seg) : tokensOf(seg).concat(tokensOf(segJoined));
+  const segTokens = tokensOf(stripComments(seg));
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(stripComments(segJoined)));
   const anchors = anchorsOf(cwd);
   for (const tok of tokens) {
     const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
@@ -678,10 +835,14 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
   // closed). Mesure 12/12 (revue ai-01, item BLOQUANT 1) : sans cette regle,
   // `Get-Content (Get-ChildItem) *> journal` sortait a exit 0 la ou `main`
   // sortait a exit 2.
-  // La regle ne porte QUE sur un segment qui porte une redirection : sans
-  // redirection, le joker n'a jamais protege, et l'operande dynamique reste
-  // ce que `main`ait deja refuse (ou laisse passer).
-  if (op !== null && isDynamicOperand(op, from, ctx.top)) {
+  // La regle ne porte QUE sur un segment qui porte un VRAI `*>` (un `*` au
+  // debut d'un jeton, retire ci-dessus) : sans `*>` reel, rien n'a ete
+  // affaibli, et l'operande dynamique reste ce que `main` avait deja refuse
+  // (ou laisse passer).
+  // L'operande est regarde des DEUX cotes de la redirection (mesure 13/12,
+  // revue web1 6318973663, BLOQUANT 1) : sous PowerShell ce qui suit la
+  // redirection, hors sa cible, est encore un operande du verbe.
+  if (redirected && (isDynamicOperand(op, from, ctx.top) || isDynamicAfterRedirect(raw, from, ctx))) {
     return {
       hit: { kind: "dynamic-operand", name: "operande dynamique", typed: "" },
       doubtful: false,
@@ -791,20 +952,35 @@ function isRelative(tok) {
 }
 
 // Forme `--option=.env` : le chemin est aussi considere sans son prefixe d'option.
-// Forme `-Param:valeur` (PowerShell, `Get-Content -Path:.env *> journal`) :
-// meme lecture — la valeur du parametre est un chemin, le prefixe ne l'est
-// pas. Mesure 12/12 (revue ai-01, item BLOQUANT 2) : cette forme sortait a
-// exit 0 sur la tete, ou le joker de `*>` avait ete retire et qu'aucune
-// variante ne voyait plus la valeur. Le meme regard que pour `--option=` : la
-// valeur doit AVOIR l'air d'un chemin (`.`, `~`, `/`, `$`, ou une racine
-// Windows) — `-ErrorAction:SilentlyContinue` n'est pas un chemin, et le
-// decoiter n'aurait rien donne.
+// Forme `-Param:valeur` (PowerShell, `Get-Content -Path:credentials.json *>
+// journal`) : meme lecture — la valeur du parametre est un chemin, le prefixe
+// ne l'est pas. Mesure 12/12 (revue ai-01, item BLOQUANT 2) : cette forme
+// sortait a exit 0 sur la tete, ou le joker de `*>` avait ete retire et
+// qu'aucune variante ne voyait plus la valeur.
+// La valeur est lue SANS condition : le regard « a l'air d'un chemin »
+// laissait passer `-LiteralPath:credentials.json` (BLOQUANT 2 de la revue
+// web1 du 13/12) — un nom de fichier nu ne commence ni par `.`, ni par `~`.
+// PORTEE (mesure 13/12, meme revue, MAJEUR et temoin en shell reel) : la
+// forme est lue dans TOUTE commande d'un verbe d'affichage, redirection ou
+// pas. Limitee a la commande redirigee, elle rouvrait `Get-Content -Path:.env`
+// (lecture reelle, PowerShell 5.1 et 7.7.1) que la tete refusait par effet de
+// bord. Un parametre n'est pas un chemin quand sa valeur n'est jamais lue
+// comme telle : un MOTIF RECHERCHE (`-Pattern` : `Select-String -Pattern:.env
+// journal` cherche la chaine, il ne lit pas le fichier — refus neuf, MAJEUR)
+// ou un nom a ECARTER (`-Exclude` : `Get-Content -Exclude:.env x.txt` ne lit
+// pas `.env` — mesure 13/12 en shell reel). On ne sait pas, en general, quel
+// parametre porte un chemin : tout autre parametre est lu avec sa valeur
+// (prefixe d'abreviation compris : `-Pa:.env` est `-Path` ; `-Ex:.env` n'est
+// pas exonere — une abreviation ne dit pas quel parametre elle nomme).
+// `main` refuse `-Pattern .env journal` (forme a espace : la valeur est un
+// jeton de plus) et laisse passer `-Pattern:.env journal` (forme collee) : la
+// forme collee donne le verdict de la forme a espace, MOTIF excepte.
 function variants(tok) {
   const out = [tok];
   const stripped = tok.replace(/^[^=]*=(?=\.|~|\/|\$|[A-Za-z]:[\\/])/, "");
   if (stripped !== tok) out.push(stripped);
-  const colon = tok.replace(/^-[A-Za-z][A-Za-z0-9-]*:(?=\.|~|\/|\$|[A-Za-z]:[\\/])/, "");
-  if (colon !== tok) out.push(colon);
+  const param = PARAM_COLON_RE.exec(tok);
+  if (param && !NON_PATH_PARAM_RE.test(param[1])) out.push(tok.slice(param[0].length));
   return out;
 }
 
@@ -814,12 +990,13 @@ function scanCommand(command, tool) {
   const text = String(command || "");
   const cds = cdEvents(text);
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
-  const top = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
+  const lex = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
+  const top = lex ? lex.top : null;
   // La carte « nourri par un pipeline » est calculee UNE FOIS sur toute la
   // commande (mesure 12/12 : le regard arriere etait O(texte) PAR VERBE —
   // 9 187 ms pour 2 000 verbes sur 42 Ko, la ou `main` en mettait 70).
   const fed = top ? pipeFeedMap(text, top) : null;
-  const ctx = { tool, top, fed };
+  const ctx = { tool, top, unknownFrom: lex ? lex.unknownFrom : -1, fed };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
   // enchaine beaucoup de verbes (`(cat foo.txt) x (cat foo.txt) x ...`,
