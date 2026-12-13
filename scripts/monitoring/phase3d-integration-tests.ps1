@@ -315,25 +315,31 @@ function Test-Performance {
     Write-Host "Test des temps de réponse système..." -ForegroundColor Gray
     
     $startTime = Get-Date
-    $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time" -ErrorAction SilentlyContinue).CounterSamples.CookedValue
+    # Locale-proof counters (#5340): CIM property names are English on every locale.
+    $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+    $cpuUsage = $processorCounters.PercentProcessorTime
     $responseTime = (Get-Date) - $startTime
     
     $responseTimeMs = $responseTime.TotalMilliseconds
     $responseTimeOk = $responseTimeMs -lt 1000
     
     Write-Host "  Temps de réponse CPU: $([math]::Round($responseTimeMs, 2)) ms" -ForegroundColor $(if ($responseTimeOk) { "Green" } else { "Red" })
-    Write-Host "  Utilisation CPU: $([math]::Round($cpuUsage, 2))%" -ForegroundColor Gray
+    $cpuText = if ($null -ne $cpuUsage) { [math]::Round($cpuUsage, 2) } else { 'n/a' }
+    Write-Host "  Utilisation CPU: $cpuText%" -ForegroundColor Gray
     
     Write-TestResult -TestName "Temps de Réponse Système" -Passed $responseTimeOk -Message "$([math]::Round($responseTimeMs, 2)) ms"
     
     # Test 2: Test de mémoire disponible
     Write-Host "Test de la mémoire disponible..." -ForegroundColor Gray
-    $memory = Get-Counter "\Memory\Available MBytes" -ErrorAction SilentlyContinue
-    $availableMemoryGB = $memory.CounterSamples.CookedValue / 1024
-    $memoryOk = $availableMemoryGB -gt 2
-    
-    Write-Host "  Mémoire disponible: $([math]::Round($availableMemoryGB, 2)) GB" -ForegroundColor $(if ($memoryOk) { "Green" } else { "Red" })
-    Write-TestResult -TestName "Mémoire Disponible" -Passed $memoryOk -Message "$([math]::Round($availableMemoryGB, 2)) GB"
+    $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+    $availableMemoryMB = $memoryCounters.AvailableMBytes
+    $availableMemoryGB = $null
+    if ($null -ne $availableMemoryMB) { $availableMemoryGB = $availableMemoryMB / 1024 }
+    $memoryOk = ($null -ne $availableMemoryGB -and $availableMemoryGB -gt 2)
+
+    $memoryText = if ($null -ne $availableMemoryGB) { [math]::Round($availableMemoryGB, 2) } else { 'n/a' }
+    Write-Host "  Mémoire disponible: $memoryText GB" -ForegroundColor $(if ($memoryOk) { "Green" } else { "Red" })
+    Write-TestResult -TestName "Mémoire Disponible" -Passed $memoryOk -Message "$memoryText GB"
     
     Write-Host ""
 }

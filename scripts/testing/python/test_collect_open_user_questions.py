@@ -3249,5 +3249,183 @@ class PinnedBlocks(unittest.TestCase):
         self.assertIn("**Q1**", out.getvalue())
 
 
+class QuestionText(unittest.TestCase):
+    """roo-extensions #5295 — `question_text` : le texte brut de chaque
+    question, tel que le parseur de la déclaration la délimite.
+
+    L'organe ne lit AUCUNE sonde de mort : il rend le texte pour que l'action
+    `user_questions` du RSM y applique la seule grammaire des sondes (un
+    parseur par grammaire — décision `myia-ai-01` du 12/12). Champ additif de
+    la sortie `--json` : un lecteur ancien l'ignore, le bloc markdown ne
+    l'imprime pas.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths, name="global.md"):
+        argv = []
+        for path in paths or (self.dashboard(name, ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def test_a_question_text_stops_at_the_next_question(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - Demandé : oui / non.
+- **Q2** (4 j, y) — seconde question
+  - Demandé : a / b.
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["question_text"] for q in questions], [
+            "- **Q1** (3 j, x) — premiere question\n- Demandé : oui / non.",
+            "- **Q2** (4 j, y) — seconde question\n- Demandé : a / b.",
+        ])
+
+    def test_the_last_question_text_runs_to_the_end_of_the_entry(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - Demandé : oui / non.
+  - Sans réponse : rien ne bouge.
+""")
+        [question] = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual(question["question_text"].splitlines(), [
+            "- **Q1** (3 j, x) — premiere question",
+            "- Demandé : oui / non.",
+            "- Sans réponse : rien ne bouge.",
+        ])
+
+    def test_a_probe_line_under_the_question_is_in_its_text(self):
+        # La forme de sonde que lit l'action du RSM (ms#2159) : une ligne qui
+        # OUVRE par le préfixe, tolérée sous une puce. L'organe ne la lit pas —
+        # il la rend, dans le texte de la question qui la précède.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — activer le login par tunnel : oui / non ?
+  - pr:owner/repo#12 merged
+- **Q2** (4 j, y) — seconde question
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["qid"] for q in questions], ["Q1", "Q2"])
+        self.assertEqual(questions[0]["question_text"].splitlines()[-1],
+                         "- pr:owner/repo#12 merged")
+        self.assertNotIn("pr:owner/repo#12 merged", questions[1]["question_text"])
+
+    def test_table_rows_share_their_line_only(self):
+        # Une rangée ne porte qu'une ligne : les questions d'un groupe (une
+        # par issue) ont toutes pour texte la rangée qui les pose.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+| Q (âge) | Demandé | Morte si |
+|---|---|---|
+| **Q4** (49 j) | EPIC #19571 : (a) serveur HTTP | réponse |
+| **A** | panel humain — #20222, #10355 | 0 j |
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["qid"] for q in questions], ["Q4", "#20222", "#10355"])
+        self.assertEqual(questions[0]["question_text"],
+                         "| **Q4** (49 j) | EPIC #19571 : (a) serveur HTTP | réponse |")
+        self.assertEqual(questions[1]["question_text"], questions[2]["question_text"])
+        self.assertTrue(questions[2]["question_text"].startswith("| **A** |"))
+
+    def test_metadata_lines_and_fenced_code_stay_out_of_the_text(self):
+        # Le texte est ce que le parseur a LU : ni les lignes de métadonnées,
+        # ni l'intérieur d'un clauseau de code (une sonde en exemple n'en est
+        # pas une).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+[msg: ask-user-a-ws-20261209]
+
+- **Q1** (3 j, x) — premiere question
+
+```
+pr:owner/repo#12 merged
+```
+
+- **Q2** (4 j, y) — seconde question
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["question_text"] for q in questions],
+                         ["- **Q1** (3 j, x) — premiere question",
+                          "- **Q2** (4 j, y) — seconde question"])
+
+    def test_a_question_carried_by_the_declaration_line_starts_there(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] pret au clic — **Q80, collecteur d'evenements Docker** (mandat du 11/11)
+
+**Ce qui se passe** : l'installation demande une fenetre UAC.
+""")
+        [question] = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual(question["question_text"], "\n".join([
+            "[ASK-USER] pret au clic — **Q80, collecteur d'evenements Docker** (mandat du 11/11)",
+            "**Ce qui se passe** : l'installation demande une fenetre UAC.",
+        ]))
+
+    def test_a_split_entry_is_read_on_its_rejoined_body(self):
+        # Les parties d'un même append se recollent AVANT la lecture : une
+        # sonde ouvrant la partie 2 appartient à la dernière question de la 1.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+**[PART 1/2]**
+
+- **Q1** (10 j, x) — premiere
+
+### [2026-11-17T18:23:00.001Z] a|ws
+[tags: ASK-USER]
+
+**[PART 2/2]**
+
+  - pr:owner/repo#12 merged
+""")
+        [question] = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual(question["question_text"].splitlines()[-1],
+                         "- pr:owner/repo#12 merged")
+
+    def test_the_private_line_index_never_leaves_the_organ(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        self.assertNotIn(couq.QUESTION_LINE_KEY, out.getvalue())
+        [question] = json.loads(out.getvalue())["lanes"][0]["questions"]
+        self.assertEqual(sorted(question),
+                         ["age_days", "excerpt", "qid", "question_text", "state"])
+
+    def test_the_markdown_block_does_not_print_the_texts(self):
+        # Le bloc markdown reste la vue courte : le texte n'élargit que le JSON.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - champ-visible-en-json-seulement
+""")
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(["--dashboard-file", str(path), "--now", NOW])
+        self.assertEqual(code, 0)
+        self.assertIn("premiere question", out.getvalue())
+        self.assertNotIn("champ-visible-en-json-seulement", out.getvalue())
 if __name__ == "__main__":
     unittest.main()

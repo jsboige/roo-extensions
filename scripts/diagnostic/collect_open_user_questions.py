@@ -567,6 +567,10 @@ FIELD_TAIL_RE = re.compile(
 ASK_USER_LINE_RE = re.compile(r"^\s*\*{0,2}\[\s*ASK[- ]USER\s*\]\s*", re.I)
 PART_MARKER_RE = re.compile(
     r"^\s*\*\*\[PART\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)\]\*\*\s*$")
+# Index (dans `lines`, la liste réduite de `read_declaration`) de la ligne qui
+# pose une question — interne au temps d'une lecture, retiré par
+# `attach_question_text` ; la sortie porte `question_text`, jamais cet index.
+QUESTION_LINE_KEY = "_question_line"
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
 # Le premier token d'une entrée qui n'est PAS une question au user : un
 # cross-post taggé `ask-user` masquait l'entrée réelle de sa lane (#5104).
@@ -1271,7 +1275,7 @@ def read_declaration(body):
             listed.append(found)
 
     questions = []  # (lue sur une déclaration, question de tableau, question)
-    for line in lines:
+    for index, line in enumerate(lines):
         on_declaration = bool(ASK_USER_LINE_RE.match(line))
         if on_declaration:
             found = closure_citation(line)
@@ -1280,6 +1284,7 @@ def read_declaration(body):
             if not found:
                 found = declaration_carries_the_question(line, listed, lines)
             if found:
+                found[QUESTION_LINE_KEY] = index
                 questions.append((True, False, found))
             continue
         # Volet 4 : la ligne de tableau d'abord — une ligne `| Qid | … |`
@@ -1288,10 +1293,12 @@ def read_declaration(body):
         row = parse_table_row(line)
         if row:
             for found in row:
+                found[QUESTION_LINE_KEY] = index
                 questions.append((False, True, found))
             continue
         found = parse_question_line(line)
         if found:
+            found[QUESTION_LINE_KEY] = index
             questions.append((False, False, found))
 
     # Un Qid annoncé sur la déclaration ET listé dessous n'est qu'UNE question :
@@ -1348,6 +1355,7 @@ def read_declaration(body):
     closure = prose_closure(lines, listed, questions, announced)
     if closure:
         questions = []
+    attach_question_text(questions, lines)
     not_reposted = [int(m.group("n")) for m in NOT_REPOSTED_RE.finditer(_plain(plain))]
     not_reposted = max(not_reposted) if not_reposted else None
     carries_demand = any(
@@ -1382,6 +1390,31 @@ def read_declaration(body):
     return {"questions": questions, "unparsed": unparsed,
             "announced_open": announced, "not_reposted": not_reposted,
             "prose_closure": closure, "notes": notes}
+
+
+def attach_question_text(questions, lines):
+    """Donne à chaque question son `question_text` (roo-extensions #5295).
+
+    Le texte d'une question, tel que CE parseur la délimite : la ligne qui la
+    pose, puis toutes celles qui la suivent jusqu'à la ligne de la question
+    suivante — la fin de l'entrée pour la dernière. Deux questions portées par
+    une même ligne de tableau (un groupe) partagent cette ligne seule.
+
+    L'organe ne lit aucune sonde : il rend le texte brut pour que l'action
+    `user_questions` du RSM y applique la seule grammaire des sondes (décision
+    `myia-ai-01` du 12/12 — un parseur par grammaire). Le texte est celui que
+    le parseur a LU : lignes réduites, sans les lignes de métadonnées ni
+    l'intérieur d'un clauseau de code. Une question sans index de ligne n'a
+    pas de texte — le champ est alors absent, jamais fabriqué.
+    """
+    starts = [q.pop(QUESTION_LINE_KEY, None) for q in questions]
+    for position, q in enumerate(questions):
+        start = starts[position]
+        if start is None:
+            continue
+        end = next((later for later in starts[position + 1:]
+                    if later is not None and later > start), len(lines))
+        q["question_text"] = "\n".join(lines[start:end])
 
 
 def part_marker(body):

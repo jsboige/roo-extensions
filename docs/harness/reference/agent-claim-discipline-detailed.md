@@ -202,3 +202,37 @@ Annotations retirées telles quelles :
 - « … **La lecture au depart n'est pas une lecture a la livraison** (incident fondateur #1025/#1026 : doc détaillée). » — la phrase dure reste dans la règle ; seul le renvoi d'incident sort, et le récit complet est déjà ci-dessus (§ « Incident fondateur Pre-Delivery »).
 - « … meme traitement (3 collisions en 24 h). » — la mesure est déjà ci-dessus (§ « Worktrees trouvés sur disque (#4221) »).
 
+---
+
+> Passages retirés de `.claude/rules/agent-claim-discipline.md` le 2026-12-13 (#5039, passe 3), conservés ici verbatim : commandes et listes procédurales. La règle en vigueur est le fichier de règle ; les impératifs y restent.
+
+Commande de vérification de PR concurrente (pre-claim, item 1) :
+
+```bash
+for R in jsboige/roo-extensions jsboige/jsboige-mcp-servers; do
+  gh pr list --repo "$R" --state open --json number,author,title \
+    --jq '.[] | select(.title | test("#NNN([^0-9]|$)"))'
+done
+```
+
+Commandes du verrou d'issue (pre-claim, item 2) :
+
+```bash
+python scripts/github/check_issue_claim.py NNN                 # exit 1 = une AUTRE lane tient un claim actif
+python scripts/github/check_issue_claim.py NNN --claim "intention en une ligne"
+```
+
+Items Pre-Delivery retirés (la règle n'en garde que la forme condensée) :
+
+1. Un `[STOP]`, un `[BLOCKED]` ou un arbitrage contraire a-t-il ete poste **depuis ton claim** ?
+2. Une PR concurrente est-elle apparue depuis ? Un claim-issue concurrent a-t-il ete pose depuis ? (meme commande word-boundary que pre-claim #1 — **les deux depots**)
+3. Si oui a l'un des deux : **STOP**, poster `[ASK]` et attendre. **La lecture au depart n'est pas une lecture a la livraison**.
+4. **Ecrire dans un worktree existant (#4221) : relire d'abord le claim de l'issue qu'il porte.** Dans un worktree non créé dans ce tour : claim d'une autre lane = ne pas ecrire, `[ASK]` ; claim de ta lane absent de ton contexte = session jumelle, meme traitement.
+
+Discipline de rapport retirée (la règle garde la forme d'une ligne) :
+
+1. **Commit** : `git cat-file -e <SHA> && git branch --contains <SHA>` — sinon NE PAS le citer
+2. **Push** : `git ls-remote origin <BRANCH>` — doit retourner une ligne
+3. **PR** : `gh pr view <N> --json state,url` — doit retourner state + url valide
+4. **Tests** : Le output vitest doit etre visible dans les logs
+

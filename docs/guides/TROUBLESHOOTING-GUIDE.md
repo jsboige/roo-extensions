@@ -716,8 +716,8 @@ function Invoke-McpRepair {
 $metrics = @{
     # Métriques système
     System = @{
-        MemoryUsage = (Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue
-        CPUUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
+        MemoryUsage = (Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory).AvailableMBytes
+        CPUUsage = (Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'").PercentProcessorTime
         DiskUsage = (Get-PSDrive C).Used / (Get-PSDrive C).Size * 100
     }
     

@@ -381,6 +381,17 @@ on:
       # rule as the entry above: the guarded sources re-trigger their suite.
       - 'scripts/monitoring/install-metered-link-watch-schtask.ps1'
       - 'scripts/monitoring/metered-link-watch-task.lib.ps1'
+      # #5340: monitoring-locale-counters.Tests.ps1 guards the locale-proof
+      # counter reads of these 8 scripts; an edit to one landing on main must
+      # re-run that suite (same rule as every entry above).
+      - 'scripts/monitoring/advanced-monitoring.ps1'
+      - 'scripts/monitoring/alert-system.ps1'
+      - 'scripts/monitoring/dashboard-generator.ps1'
+      - 'scripts/monitoring/error-handler.ps1'
+      - 'scripts/monitoring/performance-optimizer.ps1'
+      - 'scripts/monitoring/phase3d-finalization.ps1'
+      - 'scripts/monitoring/phase3d-integration-tests.ps1'
+      - 'scripts/monitoring/robustness-tests.ps1'
       # check_gitlinks_pushed.py (#4098 guard): its suite lives in
       # scripts/testing/python/ (covered above); the guarded source re-triggers it.
       - 'scripts/git/check_gitlinks_pushed.py'
@@ -1073,6 +1084,13 @@ jobs:
       - name: Run measure-wsl-commit suite (#5222)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/measure-wsl-commit.Tests.ps1 -CI
+      # #5340: monitoring-locale-counters.Tests.ps1's three live Its read the
+      # seat's own CIM counters through the migrated Get-SystemAlerts function
+      # (non-null, plausible CPU/memory); unit-pester's ubuntu runner skips
+      # them. Same pattern as the #4503/#4754 unit/ steps above.
+      - name: Run monitoring-locale-counters suite (#5340)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/monitoring-locale-counters.Tests.ps1 -CI
       - name: Run path-guards suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/path-guards.Tests.ps1 -CI

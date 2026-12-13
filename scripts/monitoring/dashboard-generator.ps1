@@ -143,13 +143,20 @@ function Get-DashboardData {
 
 function Get-SystemMetrics {
     try {
-        $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $cpuUsage = $processorCounters.PercentProcessorTime
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
         $diskUsage = (Get-PSDrive C).Used / (Get-PSDrive C).Size * 100
-        
+
         return @{
-            CPU = [math]::Round($cpuUsage, 2)
-            Memory = [math]::Round($memoryUsage, 2)
+            CPU = if ($null -ne $cpuUsage) { [math]::Round($cpuUsage, 2) } else { $null }
+            Memory = if ($null -ne $memoryUsage) { [math]::Round($memoryUsage, 2) } else { $null }
             Disk = [math]::Round($diskUsage, 2)
             Network = Test-NetworkLatency
             Uptime = (Get-Date) - (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime

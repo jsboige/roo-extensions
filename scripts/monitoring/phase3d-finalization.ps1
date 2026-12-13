@@ -260,9 +260,10 @@ function Optimize-SystemPerformance {
     Write-Log "Vérification de l'utilisation mémoire..." "INFO"
     
     try {
-        $memoryCounter = Get-Counter "\Memory\Available MBytes" -ErrorAction SilentlyContinue
-        if ($memoryCounter) {
-            $availableMemory = $memoryCounter.CounterSamples.CookedValue
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $availableMemory = $memoryCounters.AvailableMBytes
+        if ($null -ne $availableMemory) {
             Write-Log "Mémoire disponible: $([math]::Round($availableMemory, 2)) MB" "INFO"
             
             if ($availableMemory -lt 1024) {
@@ -275,9 +276,9 @@ function Optimize-SystemPerformance {
                 
                 Start-Sleep -Seconds 2
                 
-                $newMemoryCounter = Get-Counter "\Memory\Available MBytes" -ErrorAction SilentlyContinue
-                if ($newMemoryCounter) {
-                    $newAvailableMemory = $newMemoryCounter.CounterSamples.CookedValue
+                $newMemoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+                $newAvailableMemory = $newMemoryCounters.AvailableMBytes
+                if ($null -ne $newAvailableMemory) {
                     $freedMemory = $newAvailableMemory - $availableMemory
                     Write-Log "Mémoire libérée: $([math]::Round($freedMemory, 2)) MB" "SUCCESS"
                 }
@@ -291,9 +292,9 @@ function Optimize-SystemPerformance {
     Write-Log "Optimisation des performances CPU..." "INFO"
     
     try {
-        $cpuCounter = Get-Counter "\Processor(_Total)\% Processor Time" -ErrorAction SilentlyContinue
-        if ($cpuCounter) {
-            $cpuUsage = $cpuCounter.CounterSamples.CookedValue
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $cpuUsage = $processorCounters.PercentProcessorTime
+        if ($null -ne $cpuUsage) {
             Write-Log "Utilisation CPU: $([math]::Round($cpuUsage, 2))%" "INFO"
             
             if ($cpuUsage -gt 80) {

@@ -267,16 +267,27 @@ function Find-Alerts {
 function Get-SystemAlerts {
     try {
         $alerts = @()
-        
+        # Locale-proof counters (#5340): CIM property names are English on every locale.
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+
         # Vérifier l'utilisation CPU
-        $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
-        $cpuAlert = Get-ThresholdAlert -Metric "CPU" -Value $cpuUsage -Thresholds $AlertConfig.Thresholds.CPU
-        if ($cpuAlert) { $alerts += $cpuAlert }
-        
+        $cpuUsage = $processorCounters.PercentProcessorTime
+        if ($null -ne $cpuUsage) {
+            $cpuAlert = Get-ThresholdAlert -Metric "CPU" -Value $cpuUsage -Thresholds $AlertConfig.Thresholds.CPU
+            if ($cpuAlert) { $alerts += $cpuAlert }
+        }
+
         # Vérifier l'utilisation mémoire
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
-        $memoryAlert = Get-ThresholdAlert -Metric "Memory" -Value $memoryUsage -Thresholds $AlertConfig.Thresholds.Memory
-        if ($memoryAlert) { $alerts += $memoryAlert }
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
+        if ($null -ne $memoryUsage) {
+            $memoryAlert = Get-ThresholdAlert -Metric "Memory" -Value $memoryUsage -Thresholds $AlertConfig.Thresholds.Memory
+            if ($memoryAlert) { $alerts += $memoryAlert }
+        }
         
         # Vérifier l'utilisation disque
         $diskUsage = (Get-PSDrive C).Used / (Get-PSDrive C).Size * 100

@@ -11,7 +11,7 @@
 - **Cible :** **43** de ces 86 fermées. Une issue compte seulement si elle a un bloc Evidence (PR fusionnée, mesure, ou réponse du user) et si elle est relue `CLOSED` au moins 5 min après la fermeture (le bot de checklist rouvre).
 - **Jalon J+7 :** au moins 22 fermées.
 - **Ce qui ne compte pas :** une issue ouverte après le 01/12. Ces entrées sont suivies à part : si elles dépassent les fermetures, le stock ne baisse pas, et le point d'étape le dit.
-- **Mesure :** le coordinateur recompte l'ensemble de base à chaque cycle de 8 h et publie le chiffre sur le dashboard `global`.
+- **Mesure :** le coordinateur recompte l'ensemble de base à chaque cycle (cadence : ligne canonique de `.claude/commands/coordinate.md`) et publie le chiffre sur le dashboard `global`.
 
 ## Tri de départ (01/12, 86 issues, partition vérifiée)
 
@@ -53,7 +53,7 @@ Ordre = ordre de prise. « Cellule » = une ligne de preuve de ton siège dans l
 | **myia-po-2026:roo-extensions** | **d'abord** réparer le pré-vol (`[WS-INSTALL-REFUSED]`, escalade `[DEGRADED]` si non réparable), puis rx#1171, rx#4148, rx#4523, ms#92 (une ligne datée de ton siège chacune) |
 | **Autres workspaces** (via `global` + `crossPost`) | ai-01:vllm : rx#4872 (re-mesure après 01/12 13:00Z), rx#5059 (correctif durable), ms#1913 (relance du feeder, ou ligne de pause datée) · ai-01:Maintenance : rx#4898 (P3), rx#2450 (marge F:) · ai-01:qdrant : rx#3893 (ligne de résultat partie B) |
 
-## Cadence du coordinateur (chaque cycle de 8 h)
+## Cadence du coordinateur (chaque cycle)
 
 1. Recompter l'ensemble de base (fermées relues `CLOSED`) et mettre à jour `progress/marshall-202612.json`.
 2. Lire les `[MARSHALL]` et les claims : une lane silencieuse depuis un cycle reçoit une relance qui apporte un fait neuf ; sans réponse au cycle suivant, son numéro est redistribué.
