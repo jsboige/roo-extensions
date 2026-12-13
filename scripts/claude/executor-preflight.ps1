@@ -299,7 +299,14 @@ try {
         $probeOutput = @(& cmd /c "python ""$denyProbe"" --workspace ""$RepoRoot"" 2>&1" | ForEach-Object { "$_" })
         foreach ($line in $probeOutput) { Write-Host $line }
         $probeExit = $LASTEXITCODE
-        if ($probeExit -eq 2) {
+        # #5365: the probe closes its report with [DECIDED] when every finding carries a user decision already recorded for this seat (scripts/diagnostic/deny-fallback-decisions.json). The capability stays BLOCKED and the WARN stays in every pre-flight; only the ask goes — an answered question is never re-asked.
+        $decisionRecorded = $false
+        foreach ($line in $probeOutput) {
+            if ("$line" -match '^\[DECIDED\]') { $decisionRecorded = $true }
+        }
+        if ($probeExit -eq 2 -and $decisionRecorded) {
+            Write-Warning ("[executor-preflight][DENY-FALLBACK] deny-sans-repli finding above: a denied tool's designated fallback does not answer on this seat. The capability is BLOCKED — never work around it (no .ipynb JSON bytesplice, no NotebookEdit). A user decision is already recorded for this seat (#5365): relay [WARN] on the workspace dashboard only — do NOT open a registry [ASK] for it. Provisioning remains a per-workspace user decision (#4340). The cycle continues.")
+        } elseif ($probeExit -eq 2) {
             Write-Warning ("[executor-preflight][DENY-FALLBACK] deny-sans-repli finding above: a denied tool's designated fallback does not answer on this seat. The capability is BLOCKED — never work around it (no .ipynb JSON bytesplice, no NotebookEdit). Relay [WARN]+[ASK] on the workspace dashboard; provisioning is a per-workspace user decision (#4340). The cycle continues.")
         } elseif ($probeExit -ne 0) {
             Write-Warning ("[executor-preflight][DENY-FALLBACK] probe instrument error (exit $probeExit) — the deny-fallback state is UNKNOWN this cycle. Relay [WARN] on the workspace dashboard.")

@@ -31,6 +31,14 @@ Sorties par entree mappee :
     FALLBACK-DISABLED-SEAT  deny + config mais disabledMcpServers du siege
     FALLBACK-DEAF           deny + config mais handshake muet/erreur/0 outil
 
+Decision user consignee (#5365) : deny-fallback-decisions.json, livre a cote
+du script, porte les arbitrages deja rendus (cle machine + workspace + outil,
+answer "no"). Un finding qui en porte un se rapporte [DECIDED] au lieu de
+[ACTION] ... ouvrir une entree registre : la question est repondue, la
+capacite reste BLOQUEE. Statut et exit ne changent pas -- la sonde ne passe
+jamais verte par cette voie. Fichier absent = conduite d'origine ; fichier
+illisible = aucune decision appliquee + [WARN] (la demande d'arbitrage reste).
+
 Usage:
     python check-deny-fallback.py                              # siege courant
     python check-deny-fallback.py --workspace <chemin>         # autre workspace
@@ -46,8 +54,11 @@ effectivement absent, pas un repli lent.
 """
 
 import argparse
+import contextlib
+import io
 import json
 import os
+import platform
 import queue
 import subprocess
 import sys
@@ -73,6 +84,12 @@ DENY_FALLBACK_MAP = {
 }
 
 FINDING_STATUSES = {"missing-config", "disabled-seat", "deaf"}
+
+# Decisions user consignees (#5365) : fichier livre a cote du script. Champs
+# obligatoires d'une entree ; seul answer == "no" ferme la demande d'arbitrage
+# (le repli n'est pas a provisionner sur ce siege).
+DEFAULT_DECISIONS_FILE = Path(__file__).with_name("deny-fallback-decisions.json")
+DECISION_FIELDS = ("machine", "workspace", "tool", "answer", "decided_on", "question")
 
 # Champs que Claude Code ecrit dans CHAQUE entree projects[<ws>] qu'il cree
 # (mesure ai-01 05/11, CC 2.1.283 : 7 cles sur 7 les portent). Une entree qui
@@ -325,8 +342,53 @@ def handshake(entry, timeout):
         stderr_file.close()
 
 
-def run_check(workspace, timeout, settings_override=None, user_config_override=None):
-    """Retourne (records, exit_code). Lecture seule hors handshake (spawn du repli)."""
+def load_decisions(source, machine, workspace):
+    """Decisions user consignees pour CE siege : ({outil: entree}, avertissement | None).
+
+    Cle d'une decision : machine (platform.node(), casse indifferente) + nom
+    du dossier du workspace + outil. source = chemin du fichier, None (le
+    fichier livre avec la sonde) ou une liste d'entrees (selftest). Fichier
+    absent = aucune decision, sans avertissement (conduite d'origine).
+    Fichier illisible = aucune decision appliquee ; entree de forme
+    inattendue = cette entree ignoree -- et l'ecart est rapporte : on ne
+    remplace jamais une demande d'arbitrage par un silence.
+    """
+    if source is None:
+        source = DEFAULT_DECISIONS_FILE
+    if isinstance(source, (list, tuple)):
+        entries, label = list(source), "decisions"
+    else:
+        path = Path(source)
+        if not path.is_file():
+            return {}, None
+        try:
+            entries = load_json(path)["decisions"]
+            if not isinstance(entries, list):
+                raise ValueError("cle 'decisions' absente ou non liste")
+        except Exception as exc:  # noqa: BLE001 - fail-closed : rien n'est applique
+            return {}, f"{path.name} illisible ({exc})"
+        label = path.name
+    wanted_machine = str(machine).strip().lower()
+    wanted_workspace = Path(workspace).name.strip().lower()
+    found, warning = {}, None
+    for index, entry in enumerate(entries):
+        if not (isinstance(entry, dict) and all(
+                isinstance(entry.get(f), str) and entry.get(f).strip() for f in DECISION_FIELDS)):
+            warning = (f"{label}: entree #{index + 1} de forme inattendue "
+                       f"(champs attendus : {', '.join(DECISION_FIELDS)}), ignoree")
+            continue
+        if (entry["machine"].strip().lower() == wanted_machine
+                and entry["workspace"].strip().lower() == wanted_workspace):
+            found.setdefault(entry["tool"], entry)
+    return found, warning
+
+
+def run_check(workspace, timeout, settings_override=None, user_config_override=None, decisions=None):
+    """Retourne (records, exit_code). Lecture seule hors handshake (spawn du repli).
+
+    decisions : None = le fichier de decisions livre avec la sonde ; une liste
+    d'entrees ou un chemin = fixtures hermetiques (selftest).
+    """
     errors = []
     records = []
 
@@ -356,6 +418,7 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
         user_config = {}
 
     disabled_seat, disabled_foreign = seat_disabled_servers(user_config, workspace)
+    applicable, decisions_warning = load_decisions(decisions, platform.node(), workspace)
 
     for tool, spec in DENY_FALLBACK_MAP.items():
         server = spec["mcp_server"]
@@ -403,6 +466,15 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
         record["status"] = "ok" if ok else "deaf"
         record["detail"] = detail
 
+    # #5365 : une decision consignee repond deja a la demande d'arbitrage. Elle
+    # ne touche ni le statut ni l'exit -- seulement la ligne d'action du rapport.
+    for r in records:
+        if decisions_warning:
+            r["decisions_warning"] = decisions_warning
+        if (r.get("status") in FINDING_STATUSES
+                and applicable.get(r["tool"], {}).get("answer") == "no"):
+            r["decision"] = applicable[r["tool"]]
+
     exit_code = EXIT_CLEAN
     if any(r.get("status") == "error" for r in records):
         exit_code = EXIT_ERROR
@@ -434,13 +506,25 @@ def report(records, as_json):
             print(f"    {r['flag_ignored']}")
         if r.get("disable_ignored"):
             print(f"    {r['disable_ignored']}")
+        if r.get("decision"):
+            print("    decision user consignee pour ce siege — aucune question ouverte")
+    for warning in dict.fromkeys(r["decisions_warning"] for r in records if r.get("decisions_warning")):
+        print(f"[WARN] fichier de decisions: {warning} — conduite par defaut (demande d'arbitrage)")
     findings = [r for r in records if r.get("status") in FINDING_STATUSES]
     if findings:
         tools = ", ".join(f"{r['tool']} ({STATUS_LABEL[r['status']]})" for r in findings)
         print(f"[FINDINGS] {len(findings)} deny-sans-repli: {tools}")
-        print("[ACTION] capacite BLOQUEE sur ce siege — jamais de workaround "
-              "(bytesplice JSON, NotebookEdit). Provisionner le repli (decision "
-              "par workspace, #4340 point 4) ouvrir une entree registre.")
+        if all(r.get("decision") for r in findings):
+            refs = ", ".join(f"{r['tool']}: {r['decision']['question']} "
+                             f"({r['decision']['decided_on']})" for r in findings)
+            print("[DECIDED] capacite BLOQUEE sur ce siege — jamais de workaround "
+                  "(bytesplice JSON, NotebookEdit). Decision user consignee pour chaque "
+                  f"finding ({refs}) : aucune question ouverte, pas d'entree registre a "
+                  "ouvrir (#5365). Le statut reste un finding.")
+        else:
+            print("[ACTION] capacite BLOQUEE sur ce siege — jamais de workaround "
+                  "(bytesplice JSON, NotebookEdit). Provisionner le repli (decision "
+                  "par workspace, #4340 point 4) ouvrir une entree registre.")
     else:
         print("[CLEAN] aucun deny-sans-repli")
 
@@ -578,8 +662,100 @@ def selftest():
     rec, code = run_check(str(ws), 15.0, settings_override=["AskUserQuestion"], user_config_override={})
     expect("G autre deny seul", rec, code, "inert")
 
+    # --- Decisions user consignees (#5365) : le finding, son statut et l'exit
+    # ne bougent pas ; seule l'action demandee change quand la question est deja
+    # repondue pour CE siege (cle : machine + nom du workspace + outil).
+
+    def decision(machine, workspace=None):
+        return {"machine": machine, "workspace": workspace or ws.name, "tool": "NotebookEdit",
+                "answer": "no", "decided_on": "2026-01-01", "question": "Q-SELFTEST"}
+
+    def report_text(records):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            report(records, False)
+        return out.getvalue()
+
+    def notebook(records):
+        return [r for r in records if r["tool"] == "NotebookEdit"][0]
+
+    here = platform.node()
+
+    # C3. aucune decision -> conduite d'origine : [ACTION] ... ouvrir une entree registre
+    (ws / ".mcp.json").unlink()
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=[])
+    expect("C3 sans decision, conduite d'origine", rec, code, "missing-config")
+    text = report_text(rec)
+    if "[ACTION]" not in text or "ouvrir une entree registre" not in text or "[DECIDED]" in text:
+        failures.append(f"C3: rapport attendu [ACTION] + demande d'entree registre: {text!r}")
+
+    # H. decision consignee pour ce siege -> meme finding, meme exit, [DECIDED] au lieu de [ACTION]
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=[decision(here)])
+    expect("H decision consignee pour ce siege", rec, code, "missing-config")
+    text = report_text(rec)
+    if notebook(rec).get("decision", {}).get("question") != "Q-SELFTEST":
+        failures.append("H: la decision consignee n'est pas portee par le finding")
+    if "[FINDINGS] 1 deny-sans-repli: NotebookEdit (DENY-WITHOUT-FALLBACK)" not in text:
+        failures.append(f"H: le finding doit rester un finding: {text!r}")
+    if "[DECIDED]" not in text or "[ACTION]" in text:
+        failures.append(f"H: rapport attendu [DECIDED] sans [ACTION]: {text!r}")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        report(rec, True)
+    if json.loads(out.getvalue())[0].get("decision", {}).get("question") != "Q-SELFTEST":
+        failures.append("H: la decision manque de la sortie --json")
+
+    # H2. la decision porte sur l'outil, pas sur un statut : finding DEAF + decision -> idem
+    (ws / ".mcp.json").write_text(json.dumps(
+        {"mcpServers": {"jupyter-papermill": mcp_entry(dead)}}), encoding="utf-8")
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=[decision(here)])
+    expect("H2 decision consignee, finding deaf", rec, code, "deaf")
+    text = report_text(rec)
+    if "[DECIDED]" not in text or "[ACTION]" in text:
+        failures.append(f"H2: rapport attendu [DECIDED] sans [ACTION]: {text!r}")
+
+    # I. decision d'un autre siege, ou d'un autre workspace de ce siege -> ignoree
+    (ws / ".mcp.json").unlink()
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=[decision("other-seat"), decision(here, "other-workspace")])
+    expect("I decision d'un autre siege ou workspace", rec, code, "missing-config")
+    text = report_text(rec)
+    if notebook(rec).get("decision") or "[DECIDED]" in text or "[ACTION]" not in text:
+        failures.append(f"I: une decision etrangere ne doit pas s'appliquer: {text!r}")
+
+    # J. fichier de decisions illisible -> aucune decision appliquee, [WARN]
+    # rapporte, conduite par defaut (demander) : on ne remplace pas une demande
+    # d'arbitrage par un silence.
+    bad = tmp / "decisions_bad.json"
+    bad.write_text('{"decisions": [', encoding="utf-8")
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=bad)
+    expect("J fichier de decisions illisible", rec, code, "missing-config")
+    text = report_text(rec)
+    if "[WARN] fichier de decisions" not in text or "[DECIDED]" in text or "[ACTION]" not in text:
+        failures.append(f"J: fichier illisible attendu [WARN] + conduite par defaut: {text!r}")
+
+    # K. entree de forme inattendue -> ignoree et signalee ; les entrees valides s'appliquent
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=[{"machine": here}, decision(here)])
+    expect("K entree de forme inattendue ignoree", rec, code, "missing-config")
+    text = report_text(rec)
+    if "entree #1" not in text or "[DECIDED]" not in text:
+        failures.append(f"K: entree invalide attendue signalee, entree valide attendue appliquee: {text!r}")
+
+    # L. fichier de decisions absent -> conduite d'origine, sans avertissement
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"], user_config_override={},
+                          decisions=tmp / "decisions_absent.json")
+    expect("L fichier de decisions absent", rec, code, "missing-config")
+    text = report_text(rec)
+    if "[WARN]" in text or "[DECIDED]" in text or "[ACTION]" not in text:
+        failures.append(f"L: fichier absent attendu conduite d'origine sans [WARN]: {text!r}")
+
     # Cleanup : fichiers nommes, pas de rmtree sauvage.
-    for name in ("stA.json", "fake_mcp_server.py", "dead_server.py"):
+    for name in ("stA.json", "fake_mcp_server.py", "dead_server.py", "decisions_bad.json"):
         (tmp / name).unlink(missing_ok=True)
     (ws / ".mcp.json").unlink(missing_ok=True)
     ws.rmdir()
@@ -593,8 +769,10 @@ def selftest():
         for f in failures:
             print(f"  {f}")
         return EXIT_ERROR
-    print("[SELFTEST] PASS (11 scenarios: ok/flag-ignore/missing/spec/disable-seat/"
-          "disable-other-form/foreign-disable/local-other-form/inert/dead/other-deny)")
+    print("[SELFTEST] PASS (18 scenarios: ok/flag-ignore/missing/spec/disable-seat/"
+          "disable-other-form/foreign-disable/local-other-form/inert/dead/other-deny/"
+          "no-decision/decision/decision-deaf/decision-other-seat/decisions-unreadable/"
+          "decision-entry-invalid/decisions-absent)")
     return EXIT_CLEAN
 
 

@@ -220,6 +220,11 @@ on:
       # scripts/testing/python/ runs its selftest — a change to the probe
       # landing on main must re-run both (same gap as every entry above).
       - 'scripts/diagnostic/check-deny-fallback.py'
+      # #5365: the shipped decisions file is read by the python wrapper's guard
+      # (every entry must load and close a mapped tool) -- a push touching
+      # ONLY that file re-ran nothing, and a broken entry would ask its seat
+      # for a registry entry forever while looking recorded.
+      - 'scripts/diagnostic/deny-fallback-decisions.json'
       # #4937: test_audit_stale_mcp_disables.py drives the #4195 audit; the
       # script alone must re-run it on main pushes (same rule as above).
       - 'scripts/diagnostic/audit-stale-mcp-disables.py'

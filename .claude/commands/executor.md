@@ -81,7 +81,7 @@ git log --oneline -5
 
 > **WARN `[OAUTH-EXPIRED]` sur exit `0`** (#3169 option b) : relayer sur le dashboard workspace en `[WARN]` (compteur + sessions touchées) — non bloquant, le cycle continue. Le WARN ne quitte pas la sortie locale de son propre chef : sans relay, le signal reste invisible hors session.
 
-> **WARN `[DENY-FALLBACK]` sur exit `0`** (#4340) : sonde handshake — un outil deny (p.ex. `NotebookEdit`) n'a pas de repli répondant sur ce siège. Relayer en `[WARN]` + entrée registre `[ASK]`. La capacité touchée est **BLOQUÉE** (jamais de workaround : bytesplice JSON, `NotebookEdit`) ; le provisioning est une décision par workspace ; le cycle continue.
+> **WARN `[DENY-FALLBACK]` sur exit `0`** (#4340) : sonde handshake — un outil deny (p.ex. `NotebookEdit`) n'a pas de repli répondant sur ce siège. Relayer en `[WARN]` + entrée registre `[ASK]` — sauf décision user consignée pour ce siège (#5365, le WARN le dit) : `[WARN]` seul, sans `[ASK]` ni entrée registre. La capacité touchée est **BLOQUÉE** (jamais de workaround : bytesplice JSON, `NotebookEdit`) ; le provisioning est une décision par workspace ; le cycle continue.
 
 > **WARN `[MANIFEST-DRIFT]` sur exit `0`** (#4336) : `scripts/diagnostic/verify-fleet-manifest.py` — config MCP vivante ≠ manifeste `.claude/configs/fleet-manifest.json`. Relayer en `[WARN]`. Un `required` absent ou désactivé pour ce workspace = capacité perdue : réparer la config ou consigner une override explicite, jamais réactiver à l'aveugle (#4195). Non bloquant, le cycle continue.
 

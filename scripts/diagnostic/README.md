@@ -267,12 +267,13 @@ Sonde **deny-sans-repli** au démarrage (#4340, mandat user 24/10 — incident p
 - **Exit codes** : 0 rien à signaler / 1 erreur d'instrument / 2 ≥1 finding — c'est le contrat sur lequel branche le pré-vol executor (`scripts/claude/executor-preflight.ps1`, WARN-never-block posture #3169 : la **capacité** est bloquée, jamais de workaround ; le cycle continue).
 - **Timeout défaut 30 s**, délibéré sur le `CONNECT_TIMEOUT` de l'hôte : un serveur plus lent que le cutoff de l'hôte est un repli effectivement absent, pas lent.
 - Le provisioning reste une **décision par workspace** (arbitrage user 24/10) — pas de déploiement flotte aveugle.
+- **Décision user consignée (#5365)** : `deny-fallback-decisions.json` (à côté du script) porte les arbitrages déjà rendus par siège (machine + workspace + outil, `answer` = `no`). Un finding qui en porte un se rapporte `[DECIDED]` au lieu de `[ACTION] … ouvrir une entree registre` — statut et exit inchangés ; fichier illisible = aucune décision appliquée + `[WARN]`.
 
 ```powershell
 # Sonder un siege (le deny actif EST le signal d'opt-in de la verification)
 python scripts/diagnostic/check-deny-fallback.py --workspace <chemin>
 
-# Fixtures synthetiques + handshake reel contre un fake serveur MCP (11 scenarios)
+# Fixtures synthetiques + handshake reel contre un fake serveur MCP (18 scenarios)
 python scripts/diagnostic/check-deny-fallback.py --selftest
 ```
 
