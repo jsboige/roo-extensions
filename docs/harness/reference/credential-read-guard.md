@@ -44,8 +44,11 @@ préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les affe
 ## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 
 `cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
-`cmd /c "type\.env"` **lit** le fichier (l'antislash ouvre un chemin depuis la racine du lecteur du
-dossier courant), alors que hors de cmd `type\.env` ne lit rien (bash : échappement ; PowerShell :
+`cmd /c "type\<chemin depuis la racine du lecteur>\sub\.claude.json"` **lit** le fichier depuis
+PowerShell 5.1, PowerShell 7 et Git Bash (l'antislash ouvre un chemin depuis la racine du lecteur
+du dossier courant). Le nom nu `cmd /c "type\.env"` désigne `<lecteur>:\.env` et ne lit que si ce
+fichier y est ; sans guillemets depuis Git Bash, bash retire l'antislash et le `.env` du dossier
+est lu. Hors de cmd, `type\.env` ne lit rien (bash : échappement ; PowerShell :
 module introuvable). L'antislash **nu** termine donc un verbe là — et **seulement** là — où cmd.exe
 est mentionné.
 
@@ -71,9 +74,13 @@ est mentionné.
   passés par `main` — sont refusés depuis cette règle.
 
 **Mesuré** (13/12, ce siège, cmd.exe 10.0.26300, marqueurs synthétiques, Git Bash, PowerShell 5.1
-et 7) : les témoins de la revue — `cmd /c "type\Users\MYIA\.claude.json"`, `cmd /c type\.env`,
-`cmd //c "type\.env"` — **lisent** et sortaient à 0 sur la tête `998219ed` ; le correctif les
-refuse. Hors de cmd, `type\.env` et `Copy-Item "C:\src\type\a.txt" D:\bk\.env` passent toujours
+et 7) : `cmd /c "type\<chemin depuis la racine du lecteur>\sub\.claude.json"` — l'écriture du témoin
+de la revue, `cmd /c "type\Users\MYIA\.claude.json"` — **lit** depuis les trois shells ; le nom nu
+(`cmd /c "type\.env"`, `cmd /c type\.env`) ne lit que si `<lecteur>:\.env` existe ; un antislash
+**double** est replié en un seul par Git Bash et lit aussi (sous PowerShell, c'est un chemin UNC :
+rien n'est lu). Toutes ces formes sortaient à 0 sur la tête `998219ed` ; le correctif les refuse.
+Par l'entrée standard (`echo 'type\.env' | cmd`), rien n'est lu sur ce siège : la zone la refuse
+par nom. Hors de cmd, `type\.env` et `Copy-Item "C:\src\type\a.txt" D:\bk\.env` passent toujours
 (le levé de #5331 reste acquis). **Oracle en vrai shell** (96 lignes jouées, mêmes octets de
 garde) : cible lue et passée — `main` 32, tête `998219ed` 40, correctif **11**, toutes de la
 famille de l'issue #5363 ; refus sans lecture (refus par nom, chemin introuvable) — 37, 1, 24.

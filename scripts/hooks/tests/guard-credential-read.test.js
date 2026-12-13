@@ -340,21 +340,31 @@ pass("antislash colle, pas une fin de verbe, hors de cmd (PowerShell)", "PowerSh
 
 // --- Revue ai-01 12/12 23:46Z (tete 998219ed) : la ZONE cmd.exe ---
 // La regarde resserree a rouvert une lecture. cmd.exe reconnait sa commande
-// INTERNE malgre l'antislash colle au mot : `type\Users\MYIA\.claude.json` LIT
-// le fichier (l'antislash ouvre un chemin depuis la racine du lecteur du
-// dossier courant), et la commande sortait a 0 alors qu'elle refusait sur main.
-// Un `type` suivi de l'antislash nu est donc un verbe des que la commande
-// MENTIONNE cmd (`cmd`, `cmd.exe`, `ComSpec`, n'importe ou : par l'entree
-// standard le verbe precede le mot cmd). Ces temoins sont ROUGES sur la tete
-// 998219ed et VERTS sur le correctif. Chaque forme a ete jouee en vrai shell
-// le 13/12 (Git Bash, PowerShell 5.1 et 7, cmd.exe, marqueur synthetique) :
-// fichier lu, ou chemin qui designe la cible par son nom (la racine du lecteur
-// n'en porte pas).
+// INTERNE malgre l'antislash colle au mot, et l'antislash ouvre un chemin depuis
+// la racine du lecteur du dossier courant : `type\Users\MYIA\.claude.json` LIT
+// le fichier, et la commande sortait a 0 alors qu'elle refusait sur main. Le
+// nom nu `type\.env` designe `<lecteur>:\.env` (lu seulement si ce fichier y
+// est) ; depuis Git Bash sans guillemets, bash mange l'antislash et cmd lit le
+// `.env` du dossier. Un `type` suivi de l'antislash nu est donc un verbe des
+// que la commande MENTIONNE cmd (`cmd`, `cmd.exe`, `ComSpec`, n'importe ou : par
+// l'entree standard le verbe precede le mot cmd). Ces temoins sont ROUGES sur la
+// tete 998219ed et VERTS sur le correctif. Chaque forme a ete jouee en vrai
+// shell le 13/12 (Git Bash, PowerShell 5.1 et 7, cmd.exe, marqueur synthetique).
+// LISAIENT le fichier : le chemin depuis la racine du lecteur (depuis les trois
+// shells), la cible en deuxieme argument, les separateurs de cmd colles a
+// l'antislash, la cible separee par un blanc. Ne lisaient RIEN sur ce siege, et
+// sont refusees PAR NOM (meme ecriture que la forme qui lit) : le nom nu, dont
+// le chemin tombe a la racine du lecteur, et l'entree standard.
 const Q = '"';
 const CMD_ZONE_DENY = [
   ["cmd /c, forme citee (temoin ai-01)", "PowerShell", "cmd /c " + Q + "type" + BS + ".env" + Q],
   ["cmd /c, sans guillemets (temoin ai-01)", "PowerShell", "cmd /c type" + BS + ".env"],
   ["cmd /c, chemin depuis la racine du lecteur (temoin ai-01)", "PowerShell", "cmd /c " + Q + "type" + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  // Git Bash replie un antislash DOUBLE en un seul : cmd.exe recoit la ligne
+  // du temoin et lit le fichier (mesure 13/12, deux lecteurs). Sous PowerShell
+  // le meme texte est un chemin UNC : rien n'est lu, et la zone le refuse par
+  // nom.
+  ["cmd //c, antislash double replie par Git Bash", "Bash", "cmd //c " + Q + "type" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
   ["cmd //c, forme msys (Git Bash)", "Bash", "cmd //c " + Q + "type" + BS + ".env" + Q],
   ["cmd //c, sans guillemets (Git Bash)", "Bash", "cmd //c type" + BS + ".env"],
   ["cmd.exe, commutateurs", "Bash", "cmd.exe //d //q //c " + Q + "type" + BS + ".env" + Q],

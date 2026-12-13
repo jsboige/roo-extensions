@@ -66,10 +66,11 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // ligne c'est la continuation de bash ; devant une espace ou une tabulation
 // c'est cmd.exe, qui reconnait sa commande interne malgre l'antislash --
 // `type\ <cible>` et `cmd /c "type\ <cible>"` LISENT le fichier (mesure
-// 12/12, ai-01 puis ce siege : marqueur imprime). Suivi d'autre chose,
-// l'antislash est un echappement (bash) ou un caractere ordinaire
-// (PowerShell, cmd.exe : `type\<cible>` colle ne lit pas), jamais une fin de
-// verbe -- `"C:\src\cat\a.txt"` est un chemin
+// 12/12, ai-01 puis ce siege : marqueur imprime). Suivi d'autre chose, HORS
+// de la zone cmd.exe (ci-dessous : sous cmd, `type\<chemin>` colle LIT le
+// fichier), l'antislash est un echappement (bash) ou un caractere ordinaire
+// (PowerShell : commande introuvable), jamais une fin de verbe --
+// `"C:\src\cat\a.txt"` est un chemin
 // dont un composant s'appelle `cat`, pas un `cat`. L'antislash nu dans la
 // regarde refusait cette forme des que `.env` figurait dans le segment
 // (mesure 12/12, ai-01 puis ce siege : 9 formes, aucun affichage en vrai
@@ -89,18 +90,24 @@ const VERB_RE = new RegExp(
 // --- #5331, revue ai-01 12/12 23:46Z : la ZONE cmd.exe ------------------------
 //
 // La regarde resserree ci-dessus a rouvert une lecture. cmd.exe reconnait sa
-// commande INTERNE malgre l'antislash colle au mot : `cmd /c "type\.env"`,
-// `cmd /c type\.env` et `cmd /c "type\Users\MYIA\.claude.json"` LISENT le
-// fichier (mesure 12/12, ai-01 puis ce siege : marqueur imprime, par `cmd /c`,
-// `cmd //c`, `/k`, par l'entree standard, depuis PowerShell 5.1 et 7 et depuis
-// Git Bash). Tous trois refusaient sur main (antislash nu dans la regarde).
-// Hors de cmd, `type\<cible>` ne lit rien -- bash : echappement ; PowerShell :
-// commande introuvable -- et l'antislash nu refusait a tort les chemins dont un
-// composant s'appelle `cat` ou `type`. La regarde ne peut donc pas etre la meme
-// partout.
+// commande INTERNE malgre l'antislash colle au mot, et l'antislash ouvre un
+// chemin depuis la RACINE du lecteur du dossier courant :
+// `cmd /c "type\<chemin>\sub\.claude.json"` LIT le fichier depuis PowerShell
+// 5.1, depuis PowerShell 7 et depuis Git Bash (mesure 13/12, ce siege : marqueur
+// imprime ; meme lecture sur ai-01, revue du 12/12). Le nom nu `type\.env`
+// designe `<lecteur>:\.env` : lu seulement si ce fichier y est -- et depuis
+// Git Bash sans guillemets, bash mange l'antislash, cmd recoit `type.env` et
+// lit le `.env` du dossier. Un antislash DOUBLE est replie en un seul par Git
+// Bash et lit aussi (sous PowerShell, c'est un chemin UNC : rien n'est lu).
+// Ces formes refusaient sur main (antislash nu dans la regarde) et sortaient a
+// 0 sur la tete 998219ed de la PR. Hors de cmd, `type\<cible>` ne lit rien --
+// bash : echappement ; PowerShell : commande introuvable -- et l'antislash nu
+// refusait a tort les chemins dont un composant s'appelle `cat` ou `type`. La
+// regarde ne peut donc pas etre la meme partout.
 //
 // Regle : une commande qui MENTIONNE cmd (le mot `cmd`, `cmd.exe` ou `ComSpec`,
-// N'IMPORTE OU : `echo 'type\.env' | cmd` met le verbe AVANT le mot cmd ;
+// N'IMPORTE OU : `echo 'type\.env' | cmd` met le verbe AVANT le mot cmd -- la
+// zone la refuse par nom, cette entree standard n'a rien lu sur ce siege ;
 // `$env:ComSpec /c` et `Start-Process cmd` ne sont pas une tete `cmd /c`) ouvre
 // une zone cmd : un `type` en position de commande, suivi de la regarde de
 // main, est un verbe. Trois limites, mesurees (13/12, ce siege, cmd.exe de
