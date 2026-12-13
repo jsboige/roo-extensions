@@ -3108,6 +3108,208 @@ class PinnedBlocks(unittest.TestCase):
         self.assertEqual(data["lanes"], [])
         self.assertTrue(any("bloc épinglé illisible" in w for w in data["warnings"]))
 
+    def unreadable(self, machine):
+        """Un bloc que le lecteur ne peut pas lire : pas d'horodatage."""
+        return {"lane": f"{machine}:ws", "machine": machine, "workspace": "ws",
+                "content": "[ASK-USER] " + machine + "|ws"}
+
+    def pinned_summary(self, data):
+        text = couq.render_markdown(data)
+        return next(line for line in text.splitlines()
+                    if "Blocs épinglés du global" in line)
+
+    def test_an_unreadable_block_shows_its_reason_in_the_markdown(self):
+        """Revue ai-01 de rx#5353 : la ligne de synthèse disait « 1 lu(s),
+        0 retenu(s)… 1 sans jeton ASK-USER » d'un bloc ILLISIBLE — lu alors
+        qu'il ne l'était pas, et sans son motif, qui ne vivait que dans
+        `warnings` (JSON). Le motif se lit sur la ligne."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "pinned": [self.unreadable("a")]}))
+        line = self.pinned_summary(self.view([self.board(pinned=report)]))
+        self.assertIn("0 lu(s)", line)
+        self.assertIn("1 illisible(s), non lu(s) : a:ws : horodatage absent", line)
+        self.assertNotIn("sans jeton ASK-USER", line)
+
+    def test_the_summary_counts_the_unread_apart_from_the_read(self):
+        """Un bloc lu sans registre et un bloc illisible : deux écarts, deux
+        comptes — l'illisible n'entre ni dans « lu(s) » ni dans « sans jeton
+        ASK-USER »."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "pinned": [
+                self.block("a", "ws", "Handover en attente du user",
+                           "2026-12-12T18:00:00.000Z"),
+                self.unreadable("b")]}))
+        line = self.pinned_summary(self.view([self.board(pinned=report)]))
+        self.assertIn("1 lu(s)", line)
+        self.assertIn("1 sans jeton ASK-USER", line)
+        self.assertIn("1 illisible(s), non lu(s) : b:ws : horodatage absent", line)
+
+    # --- la trace du bloc dans le journal -----------------------------------
+
+    def trace(self, ts, lane, body, identifier=None, tags=("PINNED",)):
+        """La rangée de JOURNAL que laisse l'écriture d'un bloc, par la
+        primitive RÉELLE du census, depuis la forme serveur
+        (`writeRooSyncPinnedBlock`, ms#2097) : née archivée, tag `PINNED`,
+        id `<machine>:<workspace>:pinned-<horodatage>-<aléa>`, horodatée à
+        l'instant de l'écriture — celui que la vue épinglée sert pour le bloc.
+        `identifier` donné masque la marque de l'id ; `tags=()` la retire."""
+        machine, workspace = lane.split("|")
+        row = {"timestamp": ts,
+               "author": {"machineId": machine, "workspace": workspace},
+               "content": body, "tags": list(tags)}
+        if identifier is None:
+            stamp = couq.parse_ts(ts).strftime("%Y-%m-%dT%H%M%S")[:16]
+            row["id"] = f"{machine}:{workspace}:pinned-{stamp}-k3f9"
+        elif identifier:
+            row["id"] = identifier
+        return self.organ.census_entries([row])[0]
+
+    def journal(self, entries):
+        return entries, {"key": "global", "days": 7, "served": True,
+                         "count": len(entries), "unserved": []}
+
+    def test_a_block_wins_over_its_own_journal_trace(self):
+        """Cas A (revue ai-01 de rx#5353) : l'écriture du bloc a laissé une
+        rangée de journal au même horodatage. Le census la sert dès que le
+        bloc porte le jeton ASK-USER (balise OU jeton de tête) ; au tri
+        (vivant < bloc < journal, puis `>=` garde la dernière) elle passait
+        devant le bloc : la lane se lisait « journal », `pinned.lanes` à 0."""
+        written = "2026-12-12T18:00:00.000Z"
+        report = self.served([self.block("a", "ws", self.REGISTRY, written)])
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal(
+                                [self.trace(written, "a|ws", self.REGISTRY)]))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "pinned")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q1"])
+        self.assertEqual(data["pinned"]["lanes"], 1)
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+
+    def test_a_rewritten_block_wins_over_both_of_its_traces(self):
+        """Cas B : le bloc a été réécrit — deux rangées de trace, la dernière
+        à l'horodatage de la tête. Même perte, même correctif."""
+        first, head = "2026-12-11T09:00:00.000Z", "2026-12-12T18:00:00.000Z"
+        report = self.served([self.block("a", "ws", self.REGISTRY, head)])
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal([
+                                self.trace(first, "a|ws", self.REGISTRY),
+                                self.trace(head, "a|ws", self.REGISTRY)]))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "pinned")
+        self.assertEqual(data["pinned"]["lanes"], 1)
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 2)
+
+    def test_a_removed_block_is_not_listed_from_its_journal_trace(self):
+        """Cas C : le propriétaire a retiré son bloc (rangée de tête à
+        contenu vide, que la vue épinglée ne sert pas). La trace de
+        l'ancien bloc restait lisible 7 jours au journal : le registre retiré
+        se lisait encore ouvert. Une déclaration ARCHIVÉE d'une autre lane —
+        une entrée d'intercom, sans marque de trace — reste servie."""
+        report = self.served([])
+        other = self.live_entry("2026-12-12T08:00:00Z", "b|ws",
+                                "[ASK-USER] b|ws — 1 question\n\n- **Q7** (1 j) — archivee")
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal([
+                                self.trace("2026-12-12T18:00:00.000Z", "a|ws",
+                                           self.REGISTRY),
+                                dict(other, id="b:ws:ic-4d10", census=True)]))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["b|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "journal")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q7"])
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+        self.assertNotIn("a|ws", couq.render_markdown(data))
+
+    def test_each_trace_mark_alone_is_enough(self):
+        """Les deux marques demandées par la revue, chacune suffisante :
+        l'id (`:pinned-`) quand la balise manque, la balise `PINNED` quand
+        l'id ne porte pas la marque."""
+        written = "2026-12-12T18:00:00.000Z"
+        report = self.served([self.block("a", "ws", self.REGISTRY, written)])
+        for label, row in (("id sans balise",
+                            self.trace(written, "a|ws", self.REGISTRY, tags=())),
+                           ("balise sans marque d'id",
+                            self.trace(written, "a|ws", self.REGISTRY,
+                                       identifier="a:ws:ic-7f21"))):
+            with self.subTest(label):
+                data = couq.collect([self.board(pinned=report)],
+                                    couq.parse_ts(self.PINNED_NOW),
+                                    journal=self.journal([row]))
+                self.assertEqual(data["lanes"][0]["source"], "pinned")
+                self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+
+    def test_no_trace_dropped_leaves_the_report_as_it_was(self):
+        """Sans trace, le rapport du journal ne gagne pas la clé : un lecteur
+        ancien de `--json` y trouve ce qu'il y trouvait."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW), journal=self.journal([]))
+        self.assertNotIn("pinned_traces_dropped", data["journal"])
+
+    def test_an_unserved_pinned_view_no_longer_falls_back_on_a_trace(self):
+        """Limite mesurée du correctif : vue épinglée non servie (PG muet)
+        et journal servi — la trace du bloc ne sert plus de repli. La lane
+        n'est pas dans la vue, et la vue le DIT : le label « blocs épinglés
+        non lus » est en tête du bloc markdown."""
+        unserved = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": False, "pinnedWindow": "timeout"}))
+        data = couq.collect([self.board(pinned=unserved)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal([self.trace(
+                                "2026-12-12T18:00:00.000Z", "a|ws",
+                                self.REGISTRY)]))
+        self.assertEqual(data["lanes"], [])
+        self.assertFalse(data["pinned"]["served"])
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+        self.assertIn("**[BLOCS ÉPINGLÉS NON LUS :", couq.render_markdown(data))
+
+    def census_envelope(self, rows):
+        """Rangées census, forme SERVEUR, telle que `entries_from_messages`
+        les lit."""
+        return {"content": [{"type": "text", "text": json.dumps({
+            "success": True, "action": "census", "key": "global",
+            "type": "global", "messageCount": len(rows),
+            "pgCensusWindow": "complete", "leadingTokens": True,
+            "messages": rows})}]}
+
+    def test_main_keeps_the_block_as_the_state_when_the_journal_holds_its_trace(self):
+        """De bout en bout, par la VRAIE lecture du journal (le census, sa
+        primitive d'entrées) : le transport sert la trace du bloc en forme
+        serveur, `main` rend la lane depuis son bloc."""
+        written = "2026-12-12T18:00:00.000Z"
+        payload = {"success": True, "action": "read", "key": "global",
+                   "type": "global", "pinned": [
+                       {"lane": "a:ws", "machine": "a", "workspace": "ws",
+                        "content": self.REGISTRY, "updatedAt": written}],
+                   "pinnedCount": 1}
+        store_calls = []
+        store = self.store_transport(store_calls, payload)
+
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            if arguments.get("action") == "census":
+                return self.census_envelope([{
+                    "id": "a:ws:pinned-2026-12-12T18000-k3f9",
+                    "timestamp": written,
+                    "author": {"machineId": "a", "workspace": "ws"},
+                    "content": self.REGISTRY, "tags": ["PINNED"]}])
+            return store(arguments, url, bearer, timeout, return_rejected_text)
+
+        real = couq._load_store_reader()
+        self.addCleanup(setattr, couq, "_load_store_reader",
+                        getattr(couq, "_load_store_reader"))
+        couq._load_store_reader = lambda: self.FakeOrgan(real, transport)
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = couq.main(["--now", self.PINNED_NOW])
+        self.assertEqual(code, 0)
+        self.assertEqual(store_calls[0]["action"], "list", store_calls)
+        self.assertIn("a|ws (bloc épinglé du", out.getvalue())
+        self.assertNotIn("a|ws (entrée du", out.getvalue())
+
     # --- une vue épinglée non servie se dit ---------------------------------
 
     def test_an_unserved_pinned_view_is_labelled_and_keeps_exit_zero(self):

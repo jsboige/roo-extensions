@@ -1662,6 +1662,29 @@ def read_pinned_from_store(organ, call, url, bearer, timeout=10.0,
     return pinned_from_store_json(organ, organ.tool_result_text(result))
 
 
+def is_pinned_trace(entry):
+    """Vrai pour la rangée de JOURNAL que laisse l'écriture d'un bloc épinglé
+    (#5148) : l'écho du bloc, pas une déclaration.
+
+    Chaque écriture d'un bloc (`update section:"pinned"`) insère une rangée
+    née archivée — `tags ['PINNED']`, `created_at = archived_at = NOW()`, id
+    `<machine>:<workspace>:pinned-<horodatage>-<aléa>` (
+    PgUnifiedStoreWriter.writeRooSyncPinnedBlock, ms#2097). Le census la sert
+    dès que le bloc porte le jeton ASK-USER (balise OU jeton de tête). Son
+    horodatage est celui du bloc : au tri (vivant < bloc < journal, puis
+    `>=` garde la dernière) elle passait devant lui — la lane se lisait
+    « journal » alors que son bloc était vivant, et un bloc retiré par son
+    propriétaire restait listé l'horizon du journal (revue ai-01 de rx#5353,
+    trois cas mesurés).
+
+    Deux marques, chacune suffisante (demande de la revue) : la trace porte
+    les deux. L'id des entrées d'intercom suit une autre forme (`…:ic-…`) ;
+    une rangée qui porterait l'une ou l'autre se lit du côté du bloc.
+    """
+    return (":pinned-" in (entry.get("id") or "")
+            or "pinned" in (entry.get("tags") or ()))
+
+
 def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
     """(boards, errors) — dashboards servis par le STORE (PG), autorite depuis
     #4131 G-DASH : le miroir G: est un export derive, repare toutes les 6 h,
@@ -1723,7 +1746,9 @@ def collect(boards, now, journal=None):
 
     Les blocs épinglés du `global` (#5148) viennent du tableau lui-même
     (`board["pinned"]`, posé par load_dashboards_from_store) : absent = non
-    lus sur ce chemin (miroir, --dashboard-file), lecture inchangée.
+    lus sur ce chemin (miroir, --dashboard-file), lecture inchangée. La
+    rangée de journal que laisse l'écriture d'un bloc en est l'écho, pas une
+    déclaration : elle est écartée (`is_pinned_trace`) et comptée au rapport.
     """
     # Hors global : les [PART n/N] se recollent comme avant le volet 2, sur
     # l'ordre du tableau. Chaque partie porte la déclaration : lues séparément
@@ -1773,7 +1798,15 @@ def collect(boards, now, journal=None):
     # déclaration complète (revue #5104, reproduction exécutée). Une rangée
     # sans id n'est pas dédupliquée — elle n'a pas d'identité à comparer.
     seen_live_ids = {e.get("id") for e in global_entries if e.get("id")}
+    # La trace d'un bloc épinglé n'est pas une déclaration (is_pinned_trace) :
+    # le bloc est lu par la vue épinglée, sa rangée de journal n'entre pas
+    # dans la compétition. Écarté À L'UNION — tout chemin de journal passe
+    # par ici — et compté : l'écart se lit dans le rapport JSON.
+    pinned_traces = 0
     for entry in journal_entries:
+        if is_pinned_trace(entry):
+            pinned_traces += 1
+            continue
         if entry.get("id") and entry["id"] in seen_live_ids:
             continue
         entry["journal"] = True
@@ -1909,6 +1942,8 @@ def collect(boards, now, journal=None):
         journal_lanes = sum(1 for l in lanes if l["source"] == "journal")
         if journal_lanes:
             data["journal"]["lanes_restored"] = journal_lanes
+        if pinned_traces:
+            data["journal"]["pinned_traces_dropped"] = pinned_traces
         if not journal_report.get("served"):
             reason = (journal_report.get("reason")
                       or journal_report.get("instrument_error") or "sans motif")
@@ -2008,12 +2043,22 @@ def render_markdown(data):
     if pinned and pinned.get("served") and pinned.get("count"):
         # Les blocs épinglés ne s'affichent que s'il y en a : une flotte sans
         # bloc (l'état d'aujourd'hui) rend le même markdown qu'avant.
-        gap = pinned["count"] - pinned["declarations"]
+        # `count` = lus + illisibles : les illisibles ne sont ni « lu(s) » ni
+        # « sans jeton ASK-USER » (on n'a pas pu lire leur jeton) — ils ont
+        # leur compte et leur motif, sur la ligne (le markdown ne rend pas
+        # `warnings`).
+        unread = pinned.get("unread") or []
+        read = pinned["count"] - len(unread)
+        gap = read - pinned["declarations"]
         gap_text = (f" ; {gap} sans jeton ASK-USER (pas un registre, non lu "
                     "comme tel)" if gap else "")
-        lines.append(f"_Blocs épinglés du global : {pinned['count']} lu(s), "
+        if unread:
+            gap_text += (f" ; {len(unread)} illisible(s), non lu(s) : "
+                         + " ; ".join(unread))
+        lines.append(f"_Blocs épinglés du global : {read} lu(s), "
                      f"{pinned['declarations']} déclaration(s) ASK-USER, "
-                     f"{pinned['lanes']} retenu(s) comme état de la lane{gap_text}._")
+                     f"{pinned['lanes']} retenu(s) comme état de la lane"
+                     f"{gap_text}._")
         lines.append("")
     if data.get("unparsed_lanes"):
         # Un défaut de lecture se voit, il ne se tait pas (#5104) : la lane
