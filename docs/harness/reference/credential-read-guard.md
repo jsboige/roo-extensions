@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (209 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (266 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -41,8 +41,63 @@ un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot). So
 préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les affectations `VAR=valeur`,
 `env VAR=…`, `cmd /c type …`, `powershell -Command …`.
 
-## Ce qui passe (contre-épreuve structurante)
+## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 
+`cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
+`cmd /c "type\.env"` **lit** le fichier (l'antislash ouvre un chemin depuis la racine du lecteur du
+dossier courant), alors que hors de cmd `type\.env` ne lit rien (bash : échappement ; PowerShell :
+module introuvable). L'antislash **nu** termine donc un verbe là — et **seulement** là — où cmd.exe
+est mentionné.
+
+- **Déclencheur** : la commande **mentionne** `cmd`, `cmd.exe` ou `ComSpec`, n'importe où
+  (`echo 'type\.env' | cmd` met le verbe *avant* le mot `cmd`). `$env:ComSpec /c` et
+  `Start-Process cmd` ne sont pas des têtes `cmd /c` : la zone s'ouvre quand même.
+- **Verbe** : `type` seul — le seul de la liste qui soit interne à cmd.exe —, en position de
+  commande, **sans** préfixe de chemin (`C:\src\type\a.txt` reste un chemin, sous cmd comme
+  ailleurs). Les commandes **externes** gardent l'antislash dans leur nom : `cat\<cible>`,
+  `more\<cible>` sont introuvables sous cmd, rien n'est lu.
+- **Séparateurs de cmd.exe** : la virgule, le point-virgule et le signe égal y sont des
+  **séparateurs d'arguments**, pas des fins de commande — `type\;.env` lit `.env`. Ils découpent les
+  jetons du segment du verbe. Le point-virgule n'y ferme le segment que **hors des guillemets de
+  l'argument de `cmd` et sans antislash devant** : `cmd /c "type\;.env"`, `cmd /c "type ;.env"` et
+  `cmd //c type\;.env` (Git Bash retire l'antislash) lisent et sont refusés ; `cmd /c type a.txt; echo .env`
+  et `cmd /c "type\a.txt"; echo .env` passent — le point-virgule est celui du shell extérieur. Le
+  tuyau et l'esperluette ferment toujours, même dans l'argument cité (`cmd /c "type a.txt & echo .env"`
+  passe).
+- **La regarde reste resserrée partout ailleurs** : hors de cmd, l'antislash n'est une fin de verbe
+  que devant un blanc.
+- **Enveloppe** : `/c`, `/k`, et la forme `//c` de Git Bash (MSYS retire une barre oblique ; cmd.exe
+  n'accepte pas `//c` nativement). `cmd /k type .env` et `cmd //c type .env` — lus par le shell,
+  passés par `main` — sont refusés depuis cette règle.
+
+**Mesuré** (13/12, ce siège, cmd.exe 10.0.26300, marqueurs synthétiques, Git Bash, PowerShell 5.1
+et 7) : les témoins de la revue — `cmd /c "type\Users\MYIA\.claude.json"`, `cmd /c type\.env`,
+`cmd //c "type\.env"` — **lisent** et sortaient à 0 sur la tête `998219ed` ; le correctif les
+refuse. Hors de cmd, `type\.env` et `Copy-Item "C:\src\type\a.txt" D:\bk\.env` passent toujours
+(le levé de #5331 reste acquis). **Oracle en vrai shell** (96 lignes jouées, mêmes octets de
+garde) : cible lue et passée — `main` 32, tête `998219ed` 40, correctif **11**, toutes de la
+famille de l'issue #5363 ; refus sans lecture (refus par nom, chemin introuvable) — 37, 1, 24.
+**Différentiel** (13 824 commandes, les gardes chargées dans un même processus) : `main` →
+correctif, 9 684 verdicts identiques, 4 140 refus levés, **aucun refus nouveau** ; tête
+`998219ed` → correctif, 13 824 identiques. Aucune des 4 140 lignes levées ne mentionne `cmd` (ce
+corpus ne porte pas de préfixe `cmd`). Sur un corpus cmd (29 400 textes d'outil — 10 enveloppes,
+12 verbes, 49 suites du verbe, 5 fins — dont 2 940 textes intérieurs joués par cmd.exe) : tête →
+correctif, 28 957 identiques, 0 refus levé, 443 refus nouveaux ; cible lue et passée — `main` 919,
+tête 1 108, correctif 856, tous de la famille #5363 ou des commandes externes. **Mutation**
+(31 mutants de la zone, joués sur une copie) : 30 tués — dont l'index du verbe rejoué dans le
+texte brut, par la seule assertion qui l'épingle (ce mutant déplace 1 432 verdicts d'une famille
+cmd de 168 168 commandes) — et 1 équivalent, mesuré (0 verdict différent sur 181 992 commandes).
+
+**Non couvert — issue #5363** (mesuré le 13/12, annoncé à la revue) : les séparateurs collés au
+verbe **sans** antislash (`type,.env`, `type;.env`, `type=.env`, `type^.env`, `type.env`,
+`type+ .env`) et `cd /d <dossier>` (l'ancre du dossier est perdue) lisent sous cmd.exe et passent
+encore — les 11 faux négatifs de l'oracle ; hors de cmd.exe, ces formes ne lisent rien. De même
+pour les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd : `cat,.env`,
+`cat;.env`, `cat=.env`, `cat^.env`, `cat/.env` (et `strings`, `head`, `tail`, `less`, `nl`) lisent
+sous cmd.exe et passent sur les trois gardes — mesuré par cmd.exe sur 2 940 textes, 13/12 ; hors
+de cmd.exe, non mesuré pour ces commandes.
+
+## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
 
 - `Test-Path`, `Get-Item`, `stat`, `ls`, `wc` sur une cible : **pas un affichage brut**, ça passe.
@@ -189,8 +244,10 @@ déploie rien.
   **interne** malgré l'antislash qui termine le mot — `type\ .env` et `cmd /c "type\ .env"`
   **lisent** le fichier (revue ai-01 12/12 16:01Z, puis mesure sur ce siège : marqueur imprimé avec
   une espace, une tabulation, sans guillemets, par `cmd /c` et `cmd //c`). Suivi d'autre chose,
-  l'antislash est un échappement (bash) ou un caractère ordinaire (PowerShell, cmd.exe :
-  `type\.env` collé ne lit pas), jamais une fin de verbe. Le
+  l'antislash est un échappement (bash) ou un caractère ordinaire (PowerShell : `type\.env` est une
+  commande introuvable), jamais une fin de verbe — **sauf dans la zone `cmd.exe`** (§ « La zone
+  `cmd.exe` »), où il refait une fin de verbe : cmd.exe reconnaît sa commande interne malgré lui, et
+  `type\.env` y désigne un chemin depuis la racine du lecteur. Le
   **backtick** n'est pas restreint de même : en bash il ouvre une substitution de commande, et
   `cat` + backtick + `printf " .env"` + backtick **lit** le fichier quand la sortie commence par une
   espace (mesuré, marqueur imprimé) ; la forme collée `cat` + backtick + `echo .env` + backtick ne
@@ -208,6 +265,13 @@ déploie rien.
   n'importe quoi ; LF seule. Hors de ce correctif,
   déjà listé dans #5331 : l'orthographe du verbe (`ca` + antislash + `t .env` lit le fichier en vrai
   bash et passe, même famille que `c\at .env`).
+- **Séparateurs collés au verbe interne sous `cmd.exe`** (mesuré 13/12, cmd.exe 10.0.26300, ce
+  siège, marqueurs synthétiques) : `type,.env`, `type;.env`, `type=.env`, `type^.env`, `type.env`,
+  `type+ .env` **lisent** le fichier sous cmd.exe et **passent** la garde (les trois gardes : exit
+  0) ; hors de cmd.exe, rien n'est lu (PowerShell 5.1 et 7, Git Bash : mesuré le même jour). De
+  même, `cd /d <dossier>` perd l'ancre du dossier — `cmd /c "cd /d .claude && type settings.json"`
+  lit `.claude\settings.json` et passe. **Issue #5363** (mesures et matrice complète) ; voir
+  § « La zone `cmd.exe` » pour ce que la zone couvre.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
