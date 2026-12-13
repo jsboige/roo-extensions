@@ -368,6 +368,7 @@ function pipeFeedMap(text, top) {
 function stripRedirectSpecs(segment, from, top, text) {
   let out = "";
   let stars = 0;
+  let at = -1;
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
     const before = i ? segment[i - 1] : text[from - 1] || "";
@@ -379,12 +380,13 @@ function stripRedirectSpecs(segment, from, top, text) {
       top[from + i + 1] !== false &&
       SPEC_START_RE.test(before)
     ) {
+      if (stars === 0) at = i;
       stars += 1;
       continue;
     }
     out += c;
   }
-  return { seg: out, stars };
+  return { seg: out, stars, at };
 }
 
 // Index du premier `>` top-level de la commande du verbe, avant tout
@@ -460,11 +462,45 @@ function afterRedirect(segment, gt, from, top) {
 // Un operande DYNAMIQUE : une sous-expression `(...)`, une variable `$...`,
 // un tableau `@(...)`, un bloc de script `{...}`. Sa valeur n'est pas lisible
 // dans le texte : le verbe lit un ensemble CALCULE. Seuls les caracteres
-// top-level comptent (cf. operandPart).
+// top-level comptent (cf. operandPart) — PLUS un `$` dans une chaine DOUBLE :
+// PowerShell y developpe la variable, et `Get-Content *>&1 "$f"` lit `$f`
+// (mesure 13/12, verification independante, familles R/X : 16 formes). Une
+// chaine SIMPLE est litterale (`'$f'` ne lit rien) et un commentaire — hors
+// niveau dans la carte — reste muet.
 function isDynamicOperand(segment, from, top) {
+  let inSingle = false;
+  let inDouble = false;
   for (let i = 0; i < segment.length; i++) {
-    if (!top[from + i]) continue;
     const c = segment[i];
+    if (inSingle) {
+      if (c === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (c === "`") {
+        i += 1;
+        continue;
+      }
+      if (c === '"') {
+        inDouble = false;
+        continue;
+      }
+      if (c === "$") return true;
+      continue;
+    }
+    if (top[from + i] !== true) continue;
+    if (c === "`") {
+      i += 1;
+      continue;
+    }
+    if (c === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (c === '"') {
+      inDouble = true;
+      continue;
+    }
     if (c === "(" || c === "$" || c === "@" || c === "{") return true;
   }
   return false;
@@ -479,10 +515,53 @@ function isDynamicOperand(segment, from, top) {
 // exit 0 la ou `main` sortait a exit 2. Un texte inconnu AVANT la redirection
 // n'a pas besoin de cette regle : le `>` y est lu hors niveau, `operandPart`
 // rend `null` et le `*` de `*>` n'est pas retire (lecture de `main`).
+// Une redirection `*>` suivie d'une expression entre parentheses non citee
+// (`Get-Content *> out.log(gci -Force)`) : le shell lie le groupe comme un
+// ARGUMENT du verbe, pas comme la cible. Mesure 13/12 (verification
+// independante, R11) : PowerShell 5.1 ecrit le contenu du dossier dans
+// `out.log` (UTF-16LE, sentinelles de `.env` et `credentials.json`), pwsh
+// 7.7.1 aussi ; `main` refusait la forme. Une cible de redirection ne porte pas
+// de groupe non cite : refus.
+function hasUnquotedGroupStart(s) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inSingle) {
+      if (c === "'") inSingle = false;
+      continue;
+    }
+    if (inDouble) {
+      if (c === "`") {
+        i += 1;
+        continue;
+      }
+      if (c === '"') inDouble = false;
+      continue;
+    }
+    if (c === "'") {
+      inSingle = true;
+      continue;
+    }
+    if (c === '"') {
+      inDouble = true;
+      continue;
+    }
+    if (c === "(" || c === "{" || c === "@") return true;
+  }
+  return false;
+}
+
 function isDynamicAfterRedirect(raw, from, ctx) {
   const gt = redirectIndex(raw, from, ctx.top);
   if (gt === -1) return false;
   const after = afterRedirect(raw, gt, from, ctx.top);
+  // Le texte d'un commentaire n'est pas lu par le shell : `Get-Content a *>
+  // out.log # (gci -Force)` reste un passage (assertion de la suite). Le
+  // groupe se cherche donc hors commentaires — depuis le `>`, CIBLE COMPRISE :
+  // dans `Get-Content *> out.log(gci -Force)` le groupe est colle au jeton de
+  // la cible, et `afterRedirect` arrete ce jeton au blanc suivant.
+  if (hasUnquotedGroupStart(stripComments(raw.slice(gt), "PowerShell"))) return true;
   if (ctx.unknownFrom >= from + gt + 1 && ctx.unknownFrom < from + raw.length) return true;
   return isDynamicOperand(after, from + raw.length - after.length, ctx.top);
 }
@@ -668,12 +747,53 @@ function tokensOf(text) {
 // ligne + `.env` + fin de ligne + `)` lit toujours le fichier. Les quotes sont
 // suivies (`cat "# .env"`, `cat "a\"#b"`) ; un `#` apres autre chose qu'un
 // debut de jeton (une lettre, `$`, `\`) n'ouvre rien et reste dans le jeton.
-function stripComments(segment) {
+function stripComments(segment, tool) {
   let out = "";
-  let quote = null;
+  // La lecture des guillemets depend du shell pour UN caractere : le backtick.
+  // Sous PowerShell, c'est l'echappement (`` `" `` = guillemet litteral) ;
+  // sous bash, il ouvre une SUBSTITUTION de commande, meme dans une chaine
+  // double (`"a`:"" y" # z" .env` lit `.env` — mesure 13/12, verification
+  // independante, K06 : le saut d'un caractere fermait la chaine, `#` etait
+  // pris pour un commentaire et `.env` disparaissait). De meme `$'…'` est une
+  // chaine ANSI-C sous bash (`$'a\''` : l'antislash echappe le guillemet —
+  // K07), pas une variable suivie d'une chaine. Sans le drapeau, on garde le
+  // comportement historique (PowerShell).
+  // Pile de contextes : `squote`, `dquote` et `code`. Un `$(` ouvert dans une
+  // chaine double rouvre un contexte de CODE imbrique (bash comme PowerShell) :
+  // `cat "$(echo " # x")" y .env` lit `.env`, et un `#` y est dans une chaine,
+  // pas un commentaire (mesure 13/12, verification independante, K32 : sans la
+  // pile, la quote interne fermait la quote externe et `.env` disparaissait du
+  // scan — le hook passait la ou le shell lisait).
+  const bash = tool === "Bash";
+  const stack = [{ kind: "code", depth: 0 }];
+  const cur = () => stack[stack.length - 1];
+  // Un blanc precede d'un antislash ou d'un backtick n'est pas un separateur :
+  // `cat a\ # .env` passe `.env` en argument sous bash (mesure 13/12,
+  // verification independante, K01/K11/K14). Un `#` apres un blanc ECHAPPE
+  // n'ouvre donc rien, et le texte reste dans le scan.
+  const escapedBlank = (i) => {
+    let k = i - 2;
+    let n = 0;
+    while (k >= 0 && (segment[k] === "\\" || segment[k] === "`")) {
+      n += 1;
+      k -= 1;
+    }
+    return n % 2 === 1;
+  };
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
-    if (quote === "'") {
+    const ctx = cur();
+    if (ctx.kind === "ansic") {
+      out += c;
+      if (c === "\\") {
+        if (i + 1 < segment.length) out += segment[i + 1];
+        i += 1;
+        continue;
+      }
+      if (c === "'") stack.pop();
+      continue;
+    }
+    if (ctx.kind === "squote") {
       out += c;
       if (c === "'") {
         if (segment[i + 1] === "'") {
@@ -681,26 +801,79 @@ function stripComments(segment) {
           i += 1;
           continue;
         }
-        quote = null;
+        stack.pop();
       }
       continue;
     }
-    if (quote === '"') {
+    if (ctx.kind === "dquote") {
       out += c;
-      if (c === "\\" || c === "`") {
+      if (c === "\\") {
         if (i + 1 < segment.length) out += segment[i + 1];
         i += 1;
         continue;
       }
-      if (c === '"') quote = null;
+      if (c === "`") {
+        // PowerShell : ` echappe le caractere suivant. Bash : ` ouvre une
+        // substitution de commande dont le contenu est du CODE (avec ses
+        // propres chaines) jusqu'au ` fermant.
+        if (bash) {
+          stack.push({ kind: "code", depth: 0, bt: true });
+          continue;
+        }
+        if (i + 1 < segment.length) out += segment[i + 1];
+        i += 1;
+        continue;
+      }
+      if (c === "$" && segment[i + 1] === "(") {
+        out += segment[i + 1];
+        i += 1;
+        stack.push({ kind: "code", depth: 0, sub: true });
+        continue;
+      }
+      if (c === '"') stack.pop();
       continue;
     }
-    if (c === "'" || c === '"') {
-      quote = c;
+    if (bash && c === "$" && segment[i + 1] === "'") {
+      out += c + segment[i + 1];
+      i += 1;
+      stack.push({ kind: "ansic" });
+      continue;
+    }
+    if (bash && c === "`") {
+      if (ctx.bt) stack.pop(); // le ` fermant de la substitution
+      else stack.push({ kind: "code", depth: 0, bt: true });
       out += c;
       continue;
     }
-    if (c === "#" && COMMENT_START_RE.test(segment[i - 1] || "")) {
+    if (c === "'") {
+      stack.push({ kind: "squote" });
+      out += c;
+      continue;
+    }
+    if (c === '"') {
+      stack.push({ kind: "dquote" });
+      out += c;
+      continue;
+    }
+    if (c === "$" && segment[i + 1] === "(") {
+      out += c;
+      out += segment[i + 1];
+      i += 1;
+      stack.push({ kind: "code", depth: 0, sub: true });
+      continue;
+    }
+    if (c === "(") {
+      ctx.depth += 1;
+      out += c;
+      continue;
+    }
+    if (c === ")") {
+      if (ctx.depth > 0) ctx.depth -= 1;
+      else if (ctx.sub && !ctx.bt) stack.pop();
+      out += c;
+      continue;
+    }
+    if (c === "#" && COMMENT_START_RE.test(segment[i - 1] || "") && !escapedBlank(i)) {
       while (i < segment.length && segment[i] !== "\n") i += 1;
       if (i < segment.length) out += "\n";
       continue;
@@ -792,8 +965,8 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
   // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
   // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
   const segJoined = seg.replace(CONTINUATION_RE, "");
-  const segTokens = tokensOf(stripComments(seg));
-  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(stripComments(segJoined)));
+  const segTokens = tokensOf(stripComments(seg, ctx && ctx.tool));
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(stripComments(segJoined, ctx && ctx.tool)));
   const anchors = anchorsOf(cwd);
   for (const tok of tokens) {
     const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
@@ -842,7 +1015,26 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
   // L'operande est regarde des DEUX cotes de la redirection (mesure 13/12,
   // revue web1 6318973663, BLOQUANT 1) : sous PowerShell ce qui suit la
   // redirection, hors sa cible, est encore un operande du verbe.
-  if (redirected && (isDynamicOperand(op, from, ctx.top) || isDynamicAfterRedirect(raw, from, ctx))) {
+  // `op === null` = l'operande n'a pas pu etre delimite : un separateur
+  // apparent (issu d'un `$(...)`, d'un `|` de sous-expression) precede la
+  // redirection. Le texte n'est pas lisible : on refuse (fail closed). Sans
+  // cette branche, `isDynamicOperand(null)` levait un TypeError avale par le
+  // `catch` d'entree et le hook sortait a 0 — `.env` lu (mesure 13/12,
+  // verification independante, CR4/CR7).
+  // EXCEPTION mesuree : la redirection n'est rattachee au verbe que si elle
+  // est sur SA ligne. Un `*>` introduit apres un saut de ligne appartient a
+  // l'instruction suivante et ne dit rien de l'operande de ce verbe — c'est
+  // le cas `repro 7474244979` (verbe cite dans une chaine, `*>` sur la ligne
+  // d'apres), que la suite epingle comme devant PASSER. Sans cette borne, le
+  // `op === null` ci-dessus refusait ce cas et la suite tombait a 2 echecs.
+  const starAt = redirected ? stripped.at : -1;
+  const redirectOnLaterLine = starAt !== -1 && /[\r\n]/.test(raw.slice(0, starAt));
+  if (
+    redirected &&
+    ((op === null && !redirectOnLaterLine) ||
+      (op !== null && isDynamicOperand(op, from, ctx.top)) ||
+      isDynamicAfterRedirect(raw, from, ctx))
+  ) {
     return {
       hit: { kind: "dynamic-operand", name: "operande dynamique", typed: "" },
       doubtful: false,

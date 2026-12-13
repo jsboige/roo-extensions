@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (377 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (395 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -151,20 +151,31 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
     verbes sur 42 Ko : 16 889 ms sur la tête de la PR #5308, et 16 454 ms sur `main` (même forme, que
     `main` laisse passer : la forme quadratique existait déjà sur `main`). La borne ne perd aucun jeton :
     chaque jeton du texte reste dans le segment d'un verbe (le sien, ou celui du verbe suivant). Mesure
-    après correctif : 258 ms et 214 ms. **Tête corrigée le 13/12** (même forme, ce siège) : 13 ms
-    (2 000 verbes sur 42 000 caractères ; `main` : 14 ms) ; avec une redirection `*>` par verbe
-    (1 200 verbes, 33 600 caractères) : 21 ms, contre 19 ms sur la tête `87c4db0c` — `main` refuse dès
-    le premier verbe.
+    après correctif : 258 ms et 214 ms. **Tête corrigée le 13/12** (mesure de la passe indépendante, `scanCommand` en
+    processus, médiane de 3, PowerShell, 42 000 caractères, 2 000 verbes) : sur la forme
+    `(cat foo.txt) x` répétée — celle où `main` est quadratique (17 152 ms) — la borne tient :
+    27 ms, contre 17,6 ms sur `87c4db0c` et `addc1e24`. Sur la même ligne où chaque verbe porte un
+    `*>` (`(Get-Content *> a) x`), 68 ms contre 41 ms sur `addc1e24` et 28 ms sur `87c4db0c` —
+    `main` refuse au premier verbe (17 ms), son chiffre n'est pas comparable. Le correctif coûte
+    donc ≈ 27 ms sur cette ligne pathologique, pour un absolu de 68 ms.
   - **Témoin en shell réel (mesure 13/12)** : 1 373 formes de PowerShell — les formes nommées de la
     revue et un représentant par famille du corpus de 34 690 — jouées dans PowerShell 5.1 et 7.7.1 sur
-    des fixtures synthétiques, et 14 formes de bash dans git bash. Aucune forme que la tête corrigée
-    laisse passer ne lit une cible que `main` refusait : sur les 107 formes levées par rapport à
-    `main`, aucune lecture de cible n'est observée (une forme n'a pas été jouée, cible de redirection
-    entre guillemets ; 42 lignes lisent le `settings.json` **nu** du dossier, qui n'est pas une cible).
-    Les 38 formes qui lisent une cible sous un « passe » — 34 sur les deux moteurs, 4 sur le seul
-    7.7.1 — sont des trous déjà présents sur `main` (voir Limites). Sur 315 refus neufs par moteur,
-    82 lisent ; sur les 233 autres, 215 sont des commandes que PowerShell refuse avant d'exécuter
-    (second argument positionnel : 199 ; paramètre donné deux fois : 16).
+    des fixtures synthétiques, et 14 formes de bash dans git bash. **Sur ce témoin**, aucune des 107
+    formes que `addc1e24` laissait passer alors que `main` refusait (214 lignes-moteur, 2 sautées,
+    105 commandes distinctes) ne lit une cible. Ce témoin n'était **pas exhaustif** : la passe
+    indépendante du 13/12 a trouvé, hors de lui, 22 formes qui lisaient une cible sous un « passe »
+    (6 sous bash, `#` pris pour un commentaire après un blanc échappé ou une désynchronisation `$()` ;
+    16 en PowerShell, opérande dynamique entre guillemets après `*>`), et 1 des 107 formes levées
+    n'avait pas été jouée (cible de redirection entre guillemets). Le correctif du 13/12 refuse ces
+    22 formes (rejouées, exit 2). Les formes qui lisaient une cible sous un « passe » **sur
+    `addc1e24`** — des trous déjà présents sur `main` (voir Limites) — sont 33 sur les deux moteurs,
+    4 sur le seul 7.7.1, et une forme bash que la vérification compte comme lecture mais que je ne
+    reproduis pas : rejouée dans un script bash, le `#` ouvre un commentaire et rien n'est lu
+    (mesure 13/12, ce siège). Sur `addc1e24`, 315 refus neufs par moteur, dont 82 lisaient ; sur les
+    233 autres, 215 sont des commandes que PowerShell refuse avant d'exécuter. Enfin, 19 commandes du
+    témoin (38 observations) ont expiré à 6 s alors que le marqueur était déjà présent dans leur
+    propre cible de redirection (`Get-Content * *> out.log` et variantes) : elles comptent comme
+    lectures, pas comme non-lectures.
   - **Passe** (mesure 11/12 : rien n'est lu, PowerShell consomme le `*>` devant une commande native) :
     `cmd /c type *>&2`, `cmd /c "type" *>&2`, `cmd /c type foo.txt *> journal` ; de même
     `Get-Content foo.txt *> journal` à la suite d'une instruction fermée à la ligne précédente
@@ -287,7 +298,11 @@ déploie rien.
   `Select-String . (gci -Force)`. Lecture mesurée sur 5.1 et 7.7.1 : 32 formes sur les deux moteurs,
   4 autres sur le seul 7.7.1 (`(gci $HOME/.claude)` en opérande, seul ou après `2>&1`, `2>$null`,
   `> out.log`) — sous 5.1 le fichier est lié par son **nom** et lu dans le dossier courant. Décision de
-  `main` conservée : la règle du 12/12 ne porte que sur la redirection.
+  `main` conservée : la règle du 12/12 ne porte que sur la redirection. Variante mesurée le 13/12
+  (seconde passe indépendante, X09) : la même forme dans une commande qui **suit** une redirection
+  levée — `$f='.env'` puis `Get-Content *> out.log; Get-Content "$f"` — passe sur la tête alors que
+  `main` refusait la ligne (à cause du joker nu de `*>`) ; la seconde commande relève de cette limite,
+  pas du levage.
 - **Sur-refus mesurés 13/12** (refus sans lecture ; #5331, seconde famille) : `Select-String -Pattern
   .env app.log` à blancs (seul `app.log` est parcouru ; refus de `main`, conservé — la forme collée
   `-Pattern:.env` passe depuis la revue du 13/12) ; `Get-Content -Filter:.env -Path .` (un dossier :
@@ -295,8 +310,14 @@ déploie rien.
   `Get-Content foo.txt *> journal (gci -Force)` et toutes les formes où un second argument positionnel
   suit la redirection d'un `Get-Content` déjà pourvu de son chemin (erreur de liaison, rien lu) ;
   l'abréviation `-Ex:.env`, refusée faute de savoir quel paramètre elle nomme. Les 233 refus neufs sans
-  lecture observée (par moteur), lus sur les réponses réelles de 5.1 : second argument positionnel 199,
-  paramètre donné deux fois 16, autre réponse 15, sans sortie 1, dossier 1, chemin introuvable 1.
+  lecture observée (par moteur), lus sur les réponses réelles de 5.1 : 215 sont des commandes que
+  PowerShell refuse avant d'exécuter ; les 18 autres réponses ne lisent rien (autre réponse, sans
+  sortie, dossier, chemin introuvable).
+- **Coût pathologique d'un texte court** (mesuré 13/12 par la passe indépendante, sur `main` comme
+  sur la tête corrigée) : un segment de 66 caractères (`x\a\` répété 16 fois après un séparateur) expire
+  à 20 s (processus tué) ; 12 répétitions (50 caractères) prennent ≈ 1,6 s. Une expression du scan
+  rétro-analyse de façon catastrophique ; le mécanisme exact n'est pas isolé. Préexistant, hors du
+  changement `*>` : non corrigé ici, consigné.
 - **Scripts et encodages** : un `.ps1` qui lit le fichier, `base64`, UTF-16, `python -c` : hors
   périmètre.
 - **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type

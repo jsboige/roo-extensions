@@ -527,6 +527,73 @@ deny("PowerShell : cible d'un AUTRE segment, commentaire apres", "PowerShell", {
 pass("PowerShell : operande dynamique SANS redirection", "PowerShell", { command: "Get-Content $f" });
 pass("PowerShell : redirection *> dans une AUTRE instruction", "PowerShell", { command: "Get-Content (Get-ChildItem)" + NL + "cat foo.txt *> out.log" });
 
+// --- Verification independante du 13/12 (c.293) : trois familles de fuites --
+//
+// La tete `addc1e24` rendait exit 0 sur des lectures REELLES de `.env` que
+// `main` refusait. Trois causes, trois jeux d'assertions.
+//
+// Famille 1 — operande non delimite : un separateur apparent (issu d'un
+// `$(...)`, d'un `|` de sous-expression) precede la redirection, `operandPart`
+// rend `null`, et `isDynamicOperand(null)` levait un TypeError AVALE par le
+// `catch` d'entree : le hook sortait a 0. Les deux formes ci-dessous lisaient
+// `.env` en PowerShell 5.1 et 7.7.1 (mesure 13/12).
+deny("PowerShell : separateur dans la sous-expression de l'operande (CR4)", "PowerShell", {
+  command: 'Get-Content "$(1;2)" *>&1',
+});
+deny("PowerShell : pipeline dans la sous-expression de l'operande (CR7)", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content "$(gci $f | % Name)" *>&1',
+});
+pass("PowerShell : chaine STATIQUE entre guillemets, *>&1 (contre-epreuve)", "PowerShell", {
+  command: 'Get-Content "log.txt" *>&1',
+});
+
+// Famille 2 — commentaire bash : un `#` precede d'un blanc ECHAPPE (`\ `,
+// `\<tab>`) ou introduit par une desynchronisation de guillemets `$()` etait
+// pris pour un debut de commentaire, et la cible qui suivait etait retiree du
+// texte analyse. La commande reelle lit `.env` en git bash (mesure 13/12).
+deny("bash : `#` precede d'un espace echappe (K01)", "Bash", { command: "cat a" + BS + " # .env" });
+deny("bash : `#` precede d'une parenthese ouverte echappee (K11)", "Bash", { command: "cat a" + BS + "(# .env" });
+deny("bash : `#` precede d'une tabulation echappee (K14)", "Bash", { command: "cat a" + BS + "\t# .env" });
+deny("bash : `#` dans une desynchronisation de guillemets `$()` (K32)", "Bash", {
+  command: 'cat "$(echo " # x")" y .env',
+});
+// Contre-epreuves : un vrai commentaire reste muet, et un `#` dans une chaine
+// sans cible ne refuse rien (deja refuse plus haut quand la cible y est).
+pass("bash : vrai commentaire apres un blanc non echappe", "Bash", { command: "cat foo.txt # .env" });
+pass("bash : `#` dans une chaine, sans cible", "Bash", { command: 'cat "a # b" y.txt' });
+
+// Famille 3 — operande dynamique ENTRE GUILLEMETS : `isDynamicOperand` ne
+// regardait que les caracteres top-level, et un `$` dans une chaine DOUBLE
+// n'est pas top-level — mais PowerShell y developpe la variable, et le verbe
+// lit alors `.env` (16 formes R/X mesurees 13/12, lecture reelle en 5.1 et
+// 7.7.1). Une chaine SIMPLE reste litterale.
+deny('PowerShell : "$f" APRES *>&1', "PowerShell", { command: "$f='.env'" + NL + 'Get-Content *>&1 "$f"' });
+deny('PowerShell : "${f}" APRES *>&1', "PowerShell", { command: "$f='.env'" + NL + 'Get-Content *>&1 "${f}"' });
+deny('PowerShell : "$env:TARGET" APRES *>&1', "PowerShell", {
+  command: "$env:TARGET='.env'" + NL + 'Get-Content *>&1 "$env:TARGET"',
+});
+deny('PowerShell : -Path:"$f" AVANT *>&1', "PowerShell", { command: "$f='.env'" + NL + 'Get-Content -Path:"$f" *>&1' });
+deny('PowerShell : "$f" APRES une cible de redirection', "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content *> out.log "$f"',
+});
+pass("PowerShell : '$f' entre guillemets SIMPLES est litteral (contre-epreuve)", "PowerShell", {
+  command: "$f='.env'" + NL + "Get-Content *>&1 '$f'",
+});
+
+// Famille 4 — etats de guillemets que la pile ne suivait pas encore, et un
+// groupe lie comme ARGUMENT apres la cible d'une redirection. Les trois formes
+// lisaient une cible que `main` refusait (mesure 13/12, verification
+// independante : sentinelles en git bash et en PowerShell 5.1/7.7.1).
+deny("bash : backtick ouvrant une substitution dans une chaine double (K06)", "Bash", {
+  command: 'cat "a`:`" y" # z" .env',
+});
+deny("bash : chaine ANSI-C `$'...'` avec guillemet echappe (K07)", "Bash", {
+  command: "cat $'a" + BS + "'' x' # .env' y .env",
+});
+deny("PowerShell : groupe non cite apres la cible d'une redirection (R11)", "PowerShell", {
+  command: "Get-Content *> out.log(gci -Force)",
+});
+
 // Item 3 : le cout du scan ne doit pas croitre avec le nombre de verbes.
 // Mesure 12/12 (revue ai-01) : 2 000 verbes sur 42 Ko donnaient 16 889 ms sur
 // la tete, la ou `main` en mettait 189 — mais `main` REFUSAIT tot (le joker
