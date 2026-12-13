@@ -83,6 +83,14 @@
 #     36480 o, CLAUDE.md 5037 car, couche dépôt 40755 car — au-dessus de la cible de 40000,
 #     accepté : on mesure le plancher, on ne force pas le chiffre (précédent #4821 : contenu
 #     mandaté par le contrat CI et la revue, pas du gras incidentel).
+#   2026-12-13, #5039 couche dépôt passe 3 : plafond des règles ABAISSÉ 36550 -> 35800
+#     octets normalisés. `agent-claim-discipline.md` (commandes pre-claim, listes Pre-Delivery
+#     et discipline de rapport déportées verbatim dans sa doc détaillée) et
+#     `submod-pointer-safety.md` (blocs de commandes déjà présents dans sa procédure) :
+#     impératifs et formulations épinglées (« ADR 017 », « La lecture au depart n'est pas une
+#     lecture a la livraison ») intacts ; `no-deletion-without-proof.md` NON touché (ligne
+#     rouge du protocole de fusion). Mesure : règles 34950 car / 35713 o, CLAUDE.md 5037 car,
+#     couche dépôt 39987 car (cible 40000 tenue).
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -122,11 +130,11 @@ Describe "Rules footprint budget (#2368)" {
         $total | Should -BeLessOrEqual 11670
     }
 
-    It "rules dir <= 36550 octets normalises #5039 couche depot passe 2, abaisse de 39581" {
+    It "rules dir <= 35800 octets normalises #5039 couche depot passe 3, abaisse de 36550" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 36550
+        $total | Should -BeLessOrEqual 35800
     }
 
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {
