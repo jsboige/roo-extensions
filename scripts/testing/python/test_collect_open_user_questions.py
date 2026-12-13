@@ -1716,6 +1716,485 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(lane["questions"], [])
         self.assertTrue(lane["unparsed_format"])
 
+    # ---- Volet 5 : la question écrite en PARAGRAPHE sous la déclaration ----
+    # Mesure du 13/12 (web1, vue du global) : deux entrées annoncent « 1
+    # question ouverte » et sont lues 0, rendues « non parsées ». La question
+    # tient en un paragraphe placé SOUS la déclaration, ses champs de mandat
+    # en ligne ; ni la déclaration ni une ligne listée ne la portent.
+
+    def test_paragraph_under_the_declaration_is_read(self):
+        # Mesure (po-2025:CoursIA, 12/12 02:20Z) : déclaration d'une ligne,
+        # puis UN paragraphe — sujet en tête, champs en ligne, pas d'âge.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 12/12 — 1 question ouverte, sans réponse depuis moins d'un jour.
+
+Un commit local est prêt ; son identité d'auteur comporte une adresse personnelle. Demande : qui signe le commit. Sans réponse : rien n'est publié. Recommandation : une adresse de lane. Échéance : aucune. Close quand : le commit est signé.
+
+Lane: a|ws
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertNotIn("a|ws", data["declaration_note_lanes"])
+        self.assertEqual(lane["question_count_open"], 1)
+        question = lane["questions"][0]
+        self.assertTrue(question["qid"].startswith("~Un commit local"), question)
+        self.assertEqual(question["state"], "open")
+        # La lane ne porte pas d'âge : rien n'est fabriqué.
+        self.assertIsNone(question["age_days"])
+        md = couq.render_markdown(data)
+        self.assertIn("- âge non porté — Un commit local est prêt", md)
+        self.assertNotIn("non parsée", md)
+
+    def test_paragraph_with_choices_and_a_labelled_age_is_read(self):
+        # Mesure (ai-01:CoursIA, 12/12 18:15Z) : le paragraphe porte un choix
+        # en forme fermée et un âge ÉTIQUETÉ (`Âge : 0 j.`), que `age_in` ne
+        # lit pas (ni préfixe, ni parenthèse).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte, ajoutée au registre vivant.
+
+Z23 — Les sessions cloud ouvrent depuis le 11/12 plus de PR que les lanes locales. Choix : (a) les garder ouvertes ; (b) les fermer. Recommandation : (b). Sans réponse : elles restent ouvertes. Close quand : tu écris (a) ou (b). Âge : 0 j.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertEqual(lane["question_count_open"], 1)
+        question = lane["questions"][0]
+        self.assertTrue(question["qid"].startswith("~Z23"), question)
+        self.assertEqual(question["state"], "open")
+        self.assertEqual(question["age_days"], 0)
+
+    def test_paragraph_age_reads_the_age_in_form_first(self):
+        # Les deux âges écrits : celui que lit `age_in` l'emporte.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Une fenêtre UAC de 10 s, sans réponse depuis 4 j. Demande : une fenêtre. Recommandation : tout de suite. Âge : 9 j.
+""")
+        data = self.data(path)
+        self.assertEqual(data["lanes"][0]["questions"][0]["age_days"], 4)
+
+    def test_paragraph_is_not_read_without_an_announced_count(self):
+        # Garde : sans compte annoncé, la lane ne dit pas ce qui est une
+        # question — le paragraphe n'est pas lu (l'état d'avant le volet).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — relais du coordinateur, pour mémoire.
+
+La question d'hier demandait une fenêtre UAC ; sans réponse le siège serait resté bloqué, et la recommandation en a été donnée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_paragraph_with_a_single_mandate_family_is_not_read(self):
+        # Garde : un seul champ du mandat en ligne, c'est du texte.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte ce cycle.
+
+Une fenêtre UAC de 10 s est nécessaire. Sans réponse : le siège reste bloqué.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 1 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_paragraph_is_not_read_once_the_announced_count_is_listed(self):
+        # Mesure (ai-01:LivresAgités, 13/12) : 4 annoncées, 4 listées, et deux
+        # « gestes » en paragraphe. L'entrée est saine : les paragraphes ne
+        # sont pas lus et aucune note ne se lève — la lecture ÉGALE l'annonce,
+        # la rendre sous « lecture diffère » serait un mot plus fort que la
+        # mesure.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **2 questions ouvertes.**
+
+**Geste 1 — 10 j — le message aux deux voisins.** Trois formulations prêtes. Sans réponse : rien ne part. Close quand : le message est envoyé.
+
+- **Q1** (2 j) — la première
+- **Q2** (3 j) — la seconde
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1", "Q2"])
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertNotIn("a|ws", data["declaration_note_lanes"])
+
+    def test_paragraph_reading_stops_at_the_announced_count(self):
+        # Borne connue : la lane dit une question ouverte et écrit deux
+        # paragraphes de mandat — le premier est lu, le second ne l'est pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Première question. Demande : un avis. Sans réponse : rien ne bouge. Recommandation : (a).
+
+Seconde question. Demande : un second avis. Sans réponse : rien ne bouge. Recommandation : (b).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]],
+                         ["~Première question. Deman"])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_paragraph_reads_a_closure_at_the_edge_of_its_age_parenthesis(self):
+        # #5214, même règle pour le paragraphe : la clôture se lit au bord de
+        # la parenthèse d'âge — `(4 j, close)` ferme, elle n'ouvre pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Un commit local est prêt ; son identité d'auteur comporte une adresse personnelle. Demande : qui signe le commit. Sans réponse : rien n'est publié. Recommandation : une adresse de lane (4 j, close).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["questions"][0]["state"], "closed")
+        self.assertEqual(lane["questions"][0]["age_days"], 4)
+        self.assertEqual(lane["question_count_open"], 0)
+        # Une question close n'est pas une question ouverte : l'écart se rend.
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 1 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_a_prose_closure_is_not_reopened_by_a_mandate_paragraph(self):
+        # Garde : une clôture en prose annonce 0 — un paragraphe de mandat ne
+        # rouvre pas ce que l'entrée vient de fermer.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — plus aucune question ouverte au 06/12 (reponses du 05/12).
+
+La question Q1 demandait une fenêtre UAC ; sans réponse le siège serait resté bloqué, et la recommandation en a été appliquée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertEqual(lane["status"], "closed")
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_a_mandate_field_line_is_not_a_paragraph_question(self):
+        # Mesure (po-2026:hermes-agent, 13/12) : le champ `5. *Échéance* :
+        # aucune. *Close quand* : …` porte deux familles — c'est un champ, il
+        # décrit la question listée, il n'en fait pas une seconde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+- **Q1** (0 j) — qui fusionne la PR ?
+
+1. *Ce qui se passe* : la PR ne change que des documents.
+2. *Échéance* : aucune. *Close quand* : la PR est fusionnée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_listed_question_line_is_not_read_again_as_a_paragraph(self):
+        # Garde : une question LISTÉE qui porte ses champs en ligne est une
+        # ligne listée — le paragraphe ne la lit pas une seconde fois.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+- **Q1** (0 j) — qui fusionne la PR ? Sans réponse : elle reste ouverte. Recommandation : (b).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_table_row_is_not_read_again_as_a_paragraph(self):
+        # Garde : même règle pour la rangée de tableau (volet 4).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+| **Q1** (0 j) | oui/non : qui fusionne la PR ? Sans réponse : elle reste ouverte. Recommandation : (b). |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_the_declaration_line_is_not_read_as_a_paragraph(self):
+        # Garde : une déclaration de bloc qui résume le mandat (deux familles
+        # en ligne) reste une déclaration — elle n'est pas lue comme question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes. Sans réponse : les cycles continuent. Recommandation : répondre aux deux.
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_lowercase_declaration_line_is_not_read_as_a_paragraph(self):
+        # Garde (mutation M10, 13/12) : l'en-tête de service reconnaît
+        # `[ASK-USER]` en majuscules (`OTHER_HEADER_RE`), pas la déclaration en
+        # minuscules — c'est `ASK_USER_LINE_RE` (insensible à la casse) qui la
+        # tient hors du paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ask-user] a|ws — 2 questions ouvertes. Sans réponse : les cycles continuent. Recommandation : répondre aux deux.
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_table_header_is_not_read_as_a_paragraph_question(self):
+        # Garde (revue indépendante du 13/12, C3 ; 4 entrées d'archives
+        # `| # | Ce qui se passe | … |`) : l'en-tête d'un tableau et sa rangée
+        # de séparation sont de la STRUCTURE — pas une question. La rangée de
+        # valeurs, elle, n'est pas une ligne de service ; ici elle ne porte pas
+        # le mandat, elle n'est pas lue non plus.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+| Sujet | Demande | Sans réponse | Recommandation |
+|---|---|---|---|
+| Rotation du mot de passe | oui/non | reste faible | (b) |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 1 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_a_table_row_closing_the_entry_is_read_without_raising(self):
+        # Dernière ligne de l'entrée : `_table_cells(None)` n'a pas de suite —
+        # la rangée ne lève pas (trouvé par le corpus d'archives le 13/12, pas
+        # par la suite) et se lit par le chemin du paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+| Rotation du mot de passe | oui/non | reste faible | Sans réponse : le service reste faible. Recommandation : (b). |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        question = lane["questions"][0]
+        self.assertEqual(question["qid"], "~| Rotation du mot de pas")
+        self.assertTrue(question["excerpt"].startswith("Rotation du mot de passe"))
+        self.assertEqual(question["state"], "open")
+
+    def test_a_table_row_with_two_qids_is_still_read_as_one_paragraph(self):
+        # L'autre bord de la garde d'en-tête (M18) : une rangée de VALEURS
+        # n'est pas de la structure. Refusée par `parse_table_row` (deux Qid),
+        # elle reste la question écrite en paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+| Sujet | Demande | Sans réponse | Recommandation |
+|---|---|---|---|
+| **Q-1** + **Q-2** | 19 j et 51 j | sans réponse, aucune ne redémarre. | Reco : une fenêtre pour les deux. |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertTrue(lane["questions"][0]["qid"].startswith("~| Q-1 + Q-2"))
+        self.assertEqual(lane["questions"][0]["state"], "open")
+
+    def test_a_line_that_ends_with_a_colon_introduces_it_is_not_a_question(self):
+        # Garde (revue indépendante du 13/12, F3) : une ligne qui finit par
+        # deux points annonce ce qui suit — le corpus en porte une.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+**Les questions, une ligne chacune** (âge, ce qui est demandé, reco) :
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_an_intercom_tag_line_is_not_a_paragraph_question(self):
+        # Garde (revue indépendante du 13/12, C8) : un en-tête intercom
+        # (`[DONE] …`) décrit ce qui est fait, il ne pose pas une question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+- **Q1** (2 j) — la première
+
+[DONE] Q0 traité : sans réponse du user, la recommandation (b) a été appliquée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_single_mandate_family_with_a_closed_form_is_read(self):
+        # M19 (revue indépendante du 13/12, C5) : une seule famille
+        # (`sans réponse`) ET une demande en forme fermée (`oui/non`) — la
+        # règle de `carries_inline_mandate`, ici épinglée sur un paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Une fenêtre UAC de 10 s est nécessaire : oui/non. Sans réponse : le siège reste bloqué.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_a_line_held_entirely_in_bold_is_a_title_not_a_question(self):
+        # Garde (revue indépendante du 13/12) : un titre tout en gras annonce
+        # une liste — po-2024:CoursIA 29/10.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+**Ce qui demande une décision simple (oui/non)**
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_line_that_describes_the_registry_format_is_not_a_question(self):
+        # Garde (revue indépendante du 13/12, F3) : la phrase qui DÉCRIT le
+        # format du registre porte les familles du mandat et n'est pas une
+        # question (3 entrées d'archives). Les deux formes, pour que chaque
+        # garde tombe séparément.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+Chaque entrée porte, dans le registre : ce qui est demandé, ce qui arrive sans réponse, la recommandation de la lane et le critère de mort.
+
+Pour chaque question : ce qui est demandé · ma recommandation · ce qui se passe sans réponse.
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_listed_closed_question_does_not_take_the_paragraph_room(self):
+        # M14 (a) : la borne croit les questions listées OUVERTES — une listée
+        # close n'en consomme pas (ai-01:CoursIA 31/10).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **1 question ouverte** (Q153 répondue « Go » et sortie).
+
+La méthode est proposée. Demande : un avis sur le mode de dépôt. Sans réponse : rien n'est déposé.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]],
+                         ["Q153", "~La méthode est proposée."])
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q153": "closed", "~La méthode est proposée.": "open"})
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        # La borne, directement : une listée OUVERTE prend la place, une
+        # listée close ne la prend pas, `not_reposted` la retire.
+        lines = ["[ASK-USER] a|ws — 1 question ouverte.",
+                 "La méthode est proposée. Demande : un avis. Sans réponse : rien n'est déposé."]
+        self.assertEqual(couq.paragraph_questions(lines, [{"state": "open"}], 1), [])
+        self.assertEqual(len(couq.paragraph_questions(lines, [{"state": "closed"}], 1)), 1)
+        self.assertEqual(couq.paragraph_questions(lines, [], 1, not_reposted=1), [])
+
+    def test_the_paragraph_room_ignores_the_questions_the_entry_does_not_repost(self):
+        # M14 (b) : l'entrée dit ne pas reposter les autres ouvertes — ces 22
+        # ne sont pas de la place (po-2027:CoursIA 08/12, fixture B14).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 23 questions ouvertes ; cette entrée ne reposte donc pas les 22 autres.
+
+- **Q44** (2 j) — la première
+
+Contexte : sans réponse du user, la recommandation de la lane tient.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q44"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["l'entrée ne reposte pas 22 autre(s) question(s) : 1 lue(s) ici",
+                          "annonce 23 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_declaration_that_states_the_closure_leaves_no_paragraph_room(self):
+        # Garde (fixture de revue B13, 13/12) : la déclaration dit « plus
+        # aucune question ouverte ici » ; le compte de 30 vient d'AILLEURS
+        # (l'entrée précédente) — le paragraphe de contexte n'est pas une
+        # question de cette entrée.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — plus aucune question ouverte ici ; les 30 autres ouvertes sont dans l'entrée précédente.
+
+La demande d'hier portait sur une fenêtre UAC ; sans réponse le siège serait resté bloqué, et la recommandation en a été suivie.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["announced_open"], 30)
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 30 question(s) ouverte(s), 0 lue(s)"])
+
     def test_prose_closure_reads_as_closed(self):
         # Mesure (ai-01:Argumentum, 06/12) : « plus aucune question ouverte »
         # sans jeton `[CLOS]` — lu « non parse » avant ce volet.
@@ -3032,6 +3511,31 @@ class QuestionText(unittest.TestCase):
             "- **Q1** (3 j, x) — premiere question",
             "- Demandé : oui / non.",
             "- Sans réponse : rien ne bouge.",
+        ])
+
+    def test_a_paragraph_question_keeps_its_line_in_the_reading_order(self):
+        # #5104 volet 5 + #5295 : le paragraphe est lu APRÈS la boucle des
+        # lignes ; il se replace à sa ligne, sinon `question_text` (qui court
+        # jusqu'à l'index suivant) lui donnerait le texte de la question
+        # listée en dessous — et le rendrait après elle dans l'ordre de lecture.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+Le relais expire. Demande : oui/non. Sans réponse : le service tombe.
+- **Q7** (3 j, x) — seconde question
+  - Demande : a / b.
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["qid"] for q in questions],
+                         ["~Le relais expire. Demand", "Q7"])
+        self.assertEqual(questions[0]["question_text"],
+                         "Le relais expire. Demande : oui/non. "
+                         "Sans réponse : le service tombe.")
+        self.assertEqual(questions[1]["question_text"].splitlines(), [
+            "- **Q7** (3 j, x) — seconde question",
+            "- Demande : a / b.",
         ])
 
     def test_a_probe_line_under_the_question_is_in_its_text(self):

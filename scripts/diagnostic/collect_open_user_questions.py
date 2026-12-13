@@ -377,6 +377,18 @@ AGE_TAIL_RE = re.compile(
 AGE_ANYWHERE_RE = re.compile(
     r"(?:sans\s+r[ée]ponse\s+depuis|depuis|pos[ée]e\s+il\s+y\s+a)\s*"
     r"(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+# L'âge ÉTIQUETÉ d'un paragraphe (`Âge : 0 j.`, ai-01:CoursIA 12/12) : `age_in`
+# ne lit qu'un préfixe ou une parenthèse, pas un libellé (#5104, volet 5).
+PARAGRAPH_AGE_RE = re.compile(
+    r"\b[aâ]ge\s*:\s*(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|jours?\b)", re.I)
+# Une ligne qui DÉCRIT le format du registre n'est pas une question : « Chaque
+# entrée porte, dans le registre : ce qui est demandé, ce qui arrive sans
+# réponse, la recommandation… » (po-2024:CoursIA, 29/10, deux rédactions) et
+# « Pour chaque question : ce qui est demandé · ma recommandation · ce qui se
+# passe sans réponse. » (ai-01:roo-extensions, 30/11) portent trois familles du
+# mandat — des NOMS de champs, pas une question (#5104, volet 5).
+FORMAT_NOTE_RE = re.compile(
+    r"^(?:pour\s+)?chaque\s+(?:entr[ée]e|question)s?\b", re.I)
 # Libellés des champs du mandat (5 champs) et des rubriques de service : une
 # ligne qui s'ouvre sur l'un d'eux décrit une question, elle n'en pose pas.
 # Volet 4 (F3, revue du 08/12) : un libellé NUMÉROTÉ restait lu comme une
@@ -921,6 +933,27 @@ def parse_question_line(line):
     return None
 
 
+def _table_cells(line):
+    """Cellules (dépouillées) d'une ligne de tableau ; None si la ligne n'en
+    est pas une (ou n'existe pas : dernière ligne de l'entrée)."""
+    stripped = (line or "").strip()
+    if not stripped.startswith("|"):
+        return None
+    return [c.strip() for c in stripped.strip("|").split("|")]
+
+
+def _is_table_separator(cells):
+    """`|---|:--:|` : la rangée de séparation d'un tableau, pas du contenu."""
+    return bool(cells) and all(not c or set(c) <= set("-: ") for c in cells)
+
+
+def _is_table_header(line, following):
+    """L'en-tête d'un tableau : une rangée de cellules que suit sa séparation.
+    Les rangées de valeurs ne le sont pas — elles restent lisibles."""
+    return (_table_cells(line) is not None
+            and _is_table_separator(_table_cells(following) or []))
+
+
 def parse_table_row(line):
     """Questions portées par une LIGNE DE TABLEAU (#5104, volet 4). Liste.
 
@@ -952,12 +985,10 @@ def parse_table_row(line):
     les issues.
     """
     stripped = line.strip()
-    if not stripped.startswith("|"):
+    cells = _table_cells(line)
+    if cells is None or len(cells) < 2 or not any(cells):
         return []
-    cells = [c.strip() for c in stripped.strip("|").split("|")]
-    if len(cells) < 2 or not any(cells):
-        return []
-    if all(not c or set(c) <= set("-: ") for c in cells):
+    if _is_table_separator(cells):
         return []  # `|---|---|` : la séparation, pas du contenu
     first = _plain(cells[0]).strip()
     qids = QID_TOKEN_RE.findall(first)
@@ -1101,6 +1132,119 @@ def declaration_carries_the_question(line, listed, lines):
         return _finish_question(_carried_title(remainder), age_in(remainder),
                                 remainder, paren=_carried_paren(remainder))
     return None
+
+
+def _paragraph_age(text):
+    """Âge d'un paragraphe : celui que lit `age_in` (`sans réponse depuis 4 j`),
+    sinon celui que le paragraphe ÉTIQUETTE (`Âge : 0 j.`, mesuré sur
+    ai-01:CoursIA le 12/12 — `age_in` ne lit qu'un préfixe ou une
+    parenthèse, pas un libellé)."""
+    age = age_in(text)
+    if age is not None:
+        return age
+    match = PARAGRAPH_AGE_RE.search(_plain(text))
+    return _age_value(match.group("n")) if match else None
+
+
+def _is_bold_title(line):
+    """Une ligne tenue tout entière dans UN seul gras : un titre (`**Ce qui
+    demande une décision simple (oui/non)**`, po-2024:CoursIA 29/10), pas un
+    paragraphe. Le titre en gras suivi d'un tiret reste la forme légitime d'une
+    question (volet 3) : il porte du texte après son gras."""
+    stripped = line.strip()
+    return (len(stripped) > 4 and stripped.startswith("**") and stripped.endswith("**")
+            and "**" not in stripped[2:-2])
+
+
+def _paragraph_service_line(line, following):
+    """Une ligne de SERVICE annonce ou introduit : elle n'est pas la question.
+
+    Mesuré le 13/12 sur le corpus d'archives (1 052 instantanés, 2 968 entrées
+    « question » ; sans les gardes de service, 131 entrées lues autrement que
+    `main` et 253 lignes par ce chemin) : un en-tête de tableau (`| # | Ce qui
+    se passe | … |`, 25 lignes), une phrase qui décrit le format du registre,
+    un titre tout en gras et une ligne qui finit par deux points étaient lus
+    comme questions — 0 vraie question ne porte l'une de ces formes : gardes
+    posées, 51 entrées, 137 lignes, aucune perdue. Un en-tête intercom
+    (`[DONE] …`) vient d'une fixture de revue, pas du corpus.
+    Les rangées de VALEURS d'un tableau ne sont pas des lignes de service : une
+    rangée à deux Qid (`| **Q-…-1** + **Q-…-1** | … |`), refusée par
+    `parse_table_row`, reste lue ici comme une question.
+    """
+    plain = _plain(line)
+    return bool(
+        _is_table_header(line, following)
+        or OTHER_HEADER_RE.match(line) or LEGACY_HEADER_RE.match(line)
+        or _is_bold_title(line)
+        or plain.rstrip().endswith(":")
+        or FORMAT_NOTE_RE.match(plain.strip()))
+
+
+def paragraph_questions(lines, questions, announced, not_reposted=None):
+    """Les questions écrites en PARAGRAPHE sous la déclaration (#5104, volet 5).
+
+    Mesuré le 13/12 sur la vue du global : deux entrées annoncent « 1 question
+    ouverte » et sont lues 0, rendues « non parsées ». La question tient en un
+    paragraphe placé SOUS la déclaration, ses champs de mandat EN LIGNE
+    (`… Demande : … Sans réponse : … Recommandation : …`, po-2025:CoursIA
+    12/12 ; `Z23 — … Choix : … Recommandation : … Sans réponse : … Âge : 0 j.`,
+    ai-01:CoursIA 12/12). Ni la déclaration ni une ligne listée ne la portent :
+    les chemins de `declaration_carries_the_question` passent à côté.
+
+    Un paragraphe fait UNE question, sans identifiant (`~` + sa tête). Les
+    gardes sont soustractives :
+      - une ligne de déclaration, de question listée ou un libellé de champ
+        (`FIELD_LABEL_RE`) n'est pas un paragraphe : la première annonce, les
+        autres décrivent une question lue ailleurs ;
+      - une ligne de service non plus (`_paragraph_service_line`) ;
+      - il faut le mandat en ligne (`carries_inline_mandate`, la règle de la
+        déclaration qui porte la question) : deux familles distinctes, ou une
+        famille ET une demande en forme fermée (`oui/non`, `choix (a)`) — un
+        « Échéance » isolé, c'est du texte ;
+      - la lecture est bornée à la place que la lane annonce elle-même
+        (`room`) : son compte annoncé, diminué des questions qu'elle dit ne pas
+        reposter (« ne reposte pas les 22 autres », po-2027:CoursIA 08/12) et
+        de ses questions listées OUVERTES — une listée close n'en consomme pas
+        (ai-01:CoursIA 31/10 : annonce 1, `Q153 … (répondue « Go »)` close, et
+        la question en paragraphe). Quand la place est prise, un paragraphe de
+        mandat n'est PAS lu — mesuré le 13/12 : `myia-ai-01|LivresAgités`
+        annonce 4, en liste 4, et porte deux « gestes » en paragraphe ; l'entrée
+        est saine et doit le rester. Borne connue : au-delà du compte annoncé,
+        un paragraphe n'est ni lu ni signalé — la lane a dit son compte, et la
+        borne croit le compte de ses questions LISTÉES (1 cas mesuré, 2 968
+        entrées : ai-01:CoursIA 08/11, 2 annoncées — une listée « reste
+        reportée à ta demande » compte pour une ouverte, et la note d'écart se
+        lève sans que la seconde question annoncée soit lue).
+      - une déclaration qui dit elle-même la clôture en prose (« plus aucune
+        question ouverte ici ; les 30 autres ouvertes sont dans l'entrée
+        précédente ») ne laisse aucune place : le compte qui reste vient
+        d'AILLEURS (fixture de revue B13, 13/12 ; 0 occurrence sur le corpus).
+    """
+    if announced is None:
+        return []
+    declaration = next((l for l in lines if ASK_USER_LINE_RE.match(l)), None)
+    if declaration is not None and PROSE_CLOSURE_RE.search(
+            declaration[ASK_USER_LINE_RE.match(declaration).end():]):
+        return []
+    room = (announced - (not_reposted or 0)
+            - sum(1 for q in questions if q.get("state") != "closed"))
+    found = []
+    for index, line in enumerate(lines):
+        if room <= 0:
+            break
+        following = lines[index + 1] if index + 1 < len(lines) else None
+        if (ASK_USER_LINE_RE.match(line) or FIELD_LABEL_RE.match(line)
+                or parse_table_row(line) or parse_question_line(line)
+                or _paragraph_service_line(line, following)):
+            continue
+        if not carries_inline_mandate(line):
+            continue
+        question = _finish_question(_carried_title(line), _paragraph_age(line),
+                                    line, paren=_carried_paren(line))
+        question[QUESTION_LINE_KEY] = index
+        found.append(question)
+        room -= 1
+    return found
 
 
 def prose_closure(lines, listed, read_questions=(), announced=None):
@@ -1324,6 +1468,15 @@ def read_declaration(body):
 
     plain = "\n".join(lines)
     announced = announced_open(plain)
+    not_reposted = [int(m.group("n")) for m in NOT_REPOSTED_RE.finditer(_plain(plain))]
+    not_reposted = max(not_reposted) if not_reposted else None
+    # La question écrite en PARAGRAPHE sous la déclaration (#5104, volet 5).
+    questions = questions + paragraph_questions(lines, questions, announced,
+                                                not_reposted)
+    # #5295 découpe `question_text` dans l'ordre de la liste (chaque question
+    # court jusqu'à l'index de ligne SUIVANT) : les paragraphes, lus après la
+    # boucle, se replacent à leur ligne.
+    questions.sort(key=lambda q: q.get(QUESTION_LINE_KEY, len(lines)))
     # Les questions lues AVANT la clôture sont une garde : une clôture ne
     # ferme jamais ce que la même entrée vient d'ouvrir (revue indépendante
     # du 08/12, F1 — la ligne de déclaration portait une question et
@@ -1332,8 +1485,6 @@ def read_declaration(body):
     if closure:
         questions = []
     attach_question_text(questions, lines)
-    not_reposted = [int(m.group("n")) for m in NOT_REPOSTED_RE.finditer(_plain(plain))]
-    not_reposted = max(not_reposted) if not_reposted else None
     carries_demand = any(
         DEMAND_FIELD_RE.match(line)
         or (ASK_USER_LINE_RE.match(line)
