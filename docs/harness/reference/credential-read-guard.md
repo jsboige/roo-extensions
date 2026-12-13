@@ -97,12 +97,17 @@ cmd de 168 168 commandes) — et 1 équivalent, mesuré (0 verdict différent su
 
 **Non couvert — issue #5363** (mesuré le 13/12, annoncé à la revue) : les séparateurs collés au
 verbe **sans** antislash (`type,.env`, `type;.env`, `type=.env`, `type^.env`, `type.env`,
-`type+ .env`) et `cd /d <dossier>` (l'ancre du dossier est perdue) lisent sous cmd.exe et passent
-encore — les 11 faux négatifs de l'oracle ; hors de cmd.exe, ces formes ne lisent rien. De même
-pour les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd : `cat,.env`,
-`cat;.env`, `cat=.env`, `cat^.env`, `cat/.env` (et `strings`, `head`, `tail`, `less`, `nl`) lisent
-sous cmd.exe et passent sur les trois gardes — mesuré par cmd.exe sur 2 940 textes, 13/12 ; hors
-de cmd.exe, non mesuré pour ces commandes.
+`type+ .env`), un circonflexe **dans le mot du verbe** (`t^ype\<chemin>`, `ty^pe\<chemin>`,
+`typ^e\<chemin>` : cmd.exe le retire avant de reconnaître sa commande, et le fichier est lu depuis
+PowerShell 5.1, PowerShell 7 et Git Bash) et `cd /d <dossier>` (l'ancre du dossier est perdue)
+lisent sous cmd.exe et passent encore sur les trois gardes — les 11 faux négatifs de l'oracle
+pour les séparateurs et `cd /d`, le circonflexe mesuré après la revue ; hors de cmd.exe, les
+formes de `type` ne lisent rien. De même pour les commandes **externes** quand les outils de Git
+sont dans le `PATH` de cmd : le séparateur collé (`cat,.env`, `cat;.env`, `cat=.env`,
+`cat^.env`, `cat/.env`, et de même `strings`, `head`, `tail`, `less`, `nl` — `more` pour le seul
+circonflexe) lit sous cmd.exe et passe sur les trois gardes — mesuré par cmd.exe sur 2 940
+textes, 13/12. Avec un blanc (`strings .env`, `head .env`), ces commandes sont refusées par les
+trois gardes ; hors de cmd.exe, non mesuré pour ces commandes.
 
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.

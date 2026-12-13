@@ -125,8 +125,11 @@ const VERB_RE = new RegExp(
 //     le segment qu'hors des guillemets de cmd (segmentEnd).
 // Hors de la regle, mesures le meme jour et NON couverts -- issue 5363 : les
 // separateurs COLLES AU VERBE, sans antislash (`type,.env`, `type;.env`,
-// `type=.env`, `type^.env`, `type.env`, `type+ .env`), et `cd /d <dossier>`
-// qui perd l'ancre du dossier (cmd.exe 10.0.26300).
+// `type=.env`, `type^.env`, `type.env`, `type+ .env`) ; un circonflexe DANS le
+// mot du verbe (`t^ype\<chemin>`, `ty^pe\<chemin>`, `typ^e\<chemin>` : cmd.exe
+// le retire avant de reconnaitre sa commande, et le fichier est lu depuis les
+// trois shells) ; et `cd /d <dossier>`, qui perd l'ancre du dossier (cmd.exe
+// 10.0.26300).
 // La regarde reste resserree partout ailleurs. La zone est relue sur le texte
 // JOINT : `c` + antislash + fin de ligne + `md /c "type\.env"` forme `cmd`.
 const CMD_MENTION_RE = /(?:^|[^\w.])(?:cmd(?:\.exe)?|comspec)(?![\w])/i;
