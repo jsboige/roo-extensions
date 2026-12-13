@@ -1,7 +1,7 @@
 # Wake-Claude — Listener, durabilité et observabilité
 
 **Déporté de** `.claude/rules/wake-claude-routing.md` (v1.1.0) le 2026-08-05.
-**Issues :** #2431 (durabilité + observabilité) · #2186 (routing vérifié-correct) · #2928 (détection fleet) · #2561 (choix du modèle) · #3686/#3687 (zombie watchdog) · #3904 (réponse aux alertes STALE)
+**Issues :** #2431 (durabilité + observabilité) · #2186 (routing vérifié-correct) · #2928 (détection fleet) · #2561 (choix du modèle) · #3641/#3668 (résolution de workspace en échec fermé) · #3761 (escalade des skips définitifs) · #3686/#3687 (zombie watchdog) · #3904 (réponse aux alertes STALE)
 
 La règle auto-chargée garde le **contrat de routing** et les interdits. Tout ce qui suit est de la
 procédure et du contexte : on le lit quand on répare un listener, pas à chaque conversation.
@@ -20,6 +20,53 @@ Installation : `scripts/dashboard-scheduler/install-dashboard-listener-schtask.p
 
 **Principal = utilisateur** (PAS SYSTEM) : le listener spawn un `claude -p` en contexte utilisateur,
 comme la tâche `Claude-Worker`.
+
+## Résolution du workspace cible — échec fermé (#3641)
+
+Le wake nomme un **workspace** ; le listener doit le traduire en **chemin disque** pour poser le
+`WorkingDirectory` du `claude -p`. `Resolve-WorkspacePath`
+([dashboard-listener.ps1:258](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L258))
+essaie six niveaux, dans cet ordre :
+
+| # | Niveau | Comportement |
+|---|---|---|
+| 1 | Entrée de `.claude/local/workspace-paths.json` (gitignored, par machine) — **désignation explicite** | chemin retenu s'il existe ([L265](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L265)) |
+| 2 | `DASHBOARD_WATCHER_WORKSPACE_PATHS` (map JSON) — désignation explicite | idem ([L275](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L275)) |
+| 3 | Self-match : nom du workspace == feuille de `$RepoRoot` (insensible à la casse) | `$RepoRoot` ([L285](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L285)) |
+| 4 | Registre `projects` de `~/.claude.json` | **REFUSÉ** : WARN, résolution `$null` ([L292](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L292) ; WARN [L306](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L306)) |
+| 5 | Auto-détection par balayage de racines | **DÉSACTIVÉE** : WARN, `$null` ([L311](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L311)) |
+| 6 | Aucune correspondance | `$null` ([L319](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L319)) |
+
+Les niveaux 4 et 5 sont des **devinettes** : le registre `projects` est par construction la liste
+des arbres où des sessions interactives ont vécu, et le balayage de racines peut tomber sur l'arbre
+d'une session vivante — un spawn `--dangerously-skip-permissions` y déplacerait HEAD, l'index et la
+pile de stash sous les pieds de la session (incident fondateur #3641, déduit sur ai-01 où un wake
+CoursIA résolvait sur `d:/CoursIA`). Depuis #3668, un workspace sans désignation explicite et sans
+self-match résout donc à `$null` — `main` n'a **aucun interrupteur de repli**.
+
+**Règle d'emploi : pour chaque workspace non-self devant recevoir des wakes, désigner un arbre
+DÉDIÉ au listener** (jamais l'arbre d'une session interactive), via le niveau 1 ou le niveau 2 :
+
+```json
+{ "CoursIA": "D:/dev/CoursIA-listener" }
+```
+
+**Ce que voit l'exploitant** (remèdes #3761) :
+
+- **Au démarrage** : un workspace irrésolvable produit `WARN "[ws] No path resolved at startup —
+  spawns will be skipped until an entry is added to $WorkspacePathsFile."`
+  ([L1228-1230](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1228)).
+- **À chaque réveil non délivrable** : skip **définitif** — une escalade `WARN` **une seule fois**
+  par (machine, workspace, message de réveil) sur le dashboard **machine**, avec l'id du message
+  consommé ([L1049-1062](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1049)), puis
+  `lastAck` avancé à ce message : la boucle chaude de re-détection meurt, et le réveil n'est pas
+  perdu — il est escaladé avec son id
+  ([L1071-1072](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1071)). La clé de
+  dédup vit à côté du `.lastack`, purgée à 7 jours
+  ([L380-385](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L380)).
+- Un échec **transitoire** (chemin résolu, spawn échoué) garde le comportement inverse — pas
+  d'escalade, `lastAck` **non** avancé
+  ([L1198](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1198)).
 
 ## Fonctions de routing (référence)
 
