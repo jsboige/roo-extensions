@@ -594,6 +594,74 @@ deny("PowerShell : groupe non cite apres la cible d'une redirection (R11)", "Pow
   command: "Get-Content *> out.log(gci -Force)",
 });
 
+// Famille 5 — fin de ligne DANS la sous-expression d'une chaine double (revue
+// web1 du 14/12, 6323559684). L'exemption du refus « operande non delimite »
+// (repro 7474244979) cherchait une fin de ligne dans le TEXTE BRUT avant le
+// `*>`. Or `$(` rouvre du code dans une chaine double : le `|` ou le `;` et la
+// fin de ligne sont top-niveau sans finir l'instruction, et le `*>` est bien
+// celui de cette commande. L'exemption levait le refus et le fichier etait lu
+// (exit 0 la ou `main` sort a 2). Une fin de ligne n'exonere plus que top-niveau
+// ET hors de toute sous-expression ouverte (carte `sub` de topLevelMap).
+// Lectures reelles sur ce siege le 14/12, marqueurs synthetiques, Windows
+// PowerShell 5.1.26100.33822 et PowerShell 7.7.1 : les formes de lecture ci-dessous
+// sont lues sur les deux moteurs, sauf mention.
+const SUB_NL = "$f='.env'" + NL + 'Get-Content "$(gci $f |' + NL;
+deny("PowerShell : fin de ligne dans la sous-expression de l'operande, *>&1", "PowerShell", {
+  command: SUB_NL + '% Name)" *>&1',
+});
+deny("PowerShell : fin de ligne dans la sous-expression de l'operande, *> out.log", "PowerShell", {
+  command: SUB_NL + '% Name)" *> out.log',
+});
+deny("PowerShell : fin de ligne CRLF dans la sous-expression de l'operande", "PowerShell", {
+  command: "$f='.env'\r\nGet-Content \"$(gci $f |\r\n% Name)\" *>&1",
+});
+// Lue sur 7.7.1 ; sur le 5.1 de ce siege, erreur de liaison (le fichier n'est
+// pas lu). La revue web1 la donne lue sur ses deux moteurs.
+deny("PowerShell : fin de ligne apres un separateur ; dans la sous-expression", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content "$($f;' + NL + 'Out-Null 1)" *>&1',
+});
+deny("PowerShell : fin de ligne AVANT le separateur, dans la sous-expression", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content "$(' + NL + 'gci $f | % Name)" *>&1',
+});
+deny("PowerShell : fin de ligne dans un bloc de script de la sous-expression", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content "$(gci $f | %{' + NL + '$_})" *>&1',
+});
+deny("PowerShell : fin de ligne dans la sous-expression, *>> out.log", "PowerShell", {
+  command: SUB_NL + '% Name)" *>> out.log',
+});
+deny("PowerShell : fin de ligne dans la sous-expression, sans variable", "PowerShell", {
+  command:
+    'Get-Content "$(gci -Force | Sort-Object Name | Select-Object -First 1 |' + NL + 'Select-Object -ExpandProperty Name)" *>&1',
+});
+// Une continuation par backtick a la place de la fin de ligne : meme refus.
+// Lue sur les deux moteurs (le backtick n'est pas une fin d'instruction).
+deny("PowerShell : continuation par backtick dans la sous-expression", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content "$(gci $f |`' + NL + '% Name)" *>&1',
+});
+deny("PowerShell : fin de ligne dans la sous-expression derriere -Path:, *>&1", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content -Path:"$(gci $f |' + NL + '% Name)" *>&1',
+});
+// La cible de la redirection ne change rien a la lecture.
+deny("PowerShell : fin de ligne dans la sous-expression, *> $null", "PowerShell", {
+  command: SUB_NL + '% Name)" *> $null',
+});
+// Variantes du meme moule qui ne lisent rien sur ce siege (rien a lire dans la
+// sous-expression ; la seconde est une erreur d'analyse) : le verdict est celui
+// de `main` (2) — le refus ne depend pas de ce que la sous-expression rend.
+deny("PowerShell : fin de ligne, sous-expression sans pipeline (1; fin de ligne 2)", "PowerShell", {
+  command: 'Get-Content "$(1;' + NL + '2)" *>&1',
+});
+deny("PowerShell : fin de ligne apres un commentaire dans la sous-expression", "PowerShell", {
+  command: "$f='.env'" + NL + 'Get-Content "$(gci $f # c' + NL + '| % Name)" *>&1',
+});
+// Contre-epreuves : une chaine entre guillemets SIMPLES est litterale (rien
+// n'est lu, sur aucun moteur), et une sous-expression FERMEE avant la fin de
+// ligne ne bloque pas l'exemption — c'est le repro 7474244979 epingle plus haut
+// (`$(@(...).Count)` ferme en fin de premiere ligne, `*>` sur la suivante).
+pass("PowerShell : chaine entre guillemets simples avec saut de ligne, *>&1 (contre-epreuve)", "PowerShell", {
+  command: "$f='.env'" + NL + "Get-Content '$(gci $f | % Name)' *>&1",
+});
+
 // Item 3 : le cout du scan ne doit pas croitre avec le nombre de verbes.
 // Mesure 12/12 (revue ai-01) : 2 000 verbes sur 42 Ko donnaient 16 889 ms sur
 // la tete, la ou `main` en mettait 189 — mais `main` REFUSAIT tot (le joker

@@ -151,6 +151,12 @@ const COMMENT_START_RE = /^[ \t\n;|&(]$/;
 function topLevelMap(text) {
   const n = text.length;
   const top = new Array(n);
+  // Carte parallele (mesure 14/12, revue web1 6323559684) : `sub[i]` vaut 1
+  // quand le caractere i est lu dans une sous-expression `$(` encore OUVERTE
+  // (une frame `paren` est sur la pile). Un `|`, un `;` ou une fin de ligne y
+  // sont top-level — du code — sans etre une fin d'instruction.
+  const sub = new Array(n);
+  let parens = 0; // frames `paren` ouvertes
   const stack = [];
   let unknown = false;
   // Index du premier caractere INCONNU (-1 s'il n'y en a pas) : tout ce qui
@@ -160,8 +166,8 @@ function topLevelMap(text) {
   // a executer ».
   let unknownFrom = -1;
   let i = 0;
-  // La carte rend { top, unknownFrom } : `top[i]` dit si le caractere i est
-  // top-level (lu par PowerShell comme du code).
+  // La carte rend { top, sub, unknownFrom } : `top[i]` dit si le caractere i
+  // est top-level (lu par PowerShell comme du code).
   const giveUp = () => {
     if (unknownFrom === -1) unknownFrom = i;
     unknown = true;
@@ -185,6 +191,7 @@ function topLevelMap(text) {
     const c = text[i];
     const prev = i ? text[i - 1] : "";
     const frame = stack[stack.length - 1];
+    if (parens > 0) sub[i] = 1;
     if (c >= "‘" && c <= "‟") {
       giveUp();
       continue;
@@ -217,6 +224,7 @@ function topLevelMap(text) {
         if (dollars % 2 === 0) {
           if (text[i + 1] === "(") {
             stack.push({ paren: 1 });
+            parens += 1;
             dollars = 0;
             i += 2;
             continue;
@@ -288,11 +296,14 @@ function topLevelMap(text) {
     }
     if (frame && frame.paren) {
       if (c === "(") frame.paren += 1;
-      else if (c === ")" && --frame.paren === 0) stack.pop();
+      else if (c === ")" && --frame.paren === 0) {
+        stack.pop();
+        parens -= 1;
+      }
     }
     i += 1;
   }
-  return { top, unknownFrom };
+  return { top, sub, unknownFrom };
 }
 
 // Le verbe est-il nourri par un pipeline ? Un `|` hors guillemets, dans la
@@ -414,6 +425,23 @@ function redirectIndex(segment, from, top) {
 function operandPart(segment, from, top) {
   const gt = redirectIndex(segment, from, top);
   return gt === -1 ? null : segment.slice(0, gt);
+}
+
+// Y a-t-il, dans le segment AVANT l'index `limit`, une fin de ligne qui soit
+// une VRAIE fin d'instruction : top-niveau ET hors de toute sous-expression
+// `$(` encore ouverte ? Dans une chaine entre guillemets doubles, `$(` rouvre
+// du code : le `|`, le `;` et la fin de ligne qui suivent sont top-level sans
+// pour autant finir l'instruction (mesure 14/12, revue web1 6323559684 :
+// `Get-Content "$(gci $f |` + fin de ligne + `% Name)" *>&1` lisait le fichier
+// en exit 0, la ou `main` refusait). `sub[i]` (cf. topLevelMap) dit si la
+// fin de ligne est dans une sous-expression ouverte.
+function instructionEndBefore(segment, from, limit, top, sub) {
+  for (let k = 0; k < limit; k++) {
+    const c = segment[k];
+    if (c !== "\n" && c !== "\r") continue;
+    if (top[from + k] === true && !(sub && sub[from + k])) return true;
+  }
+  return false;
 }
 
 // Ce qui suit la redirection, hors sa CIBLE. Sous PowerShell la redirection
@@ -1027,8 +1055,14 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
   // le cas `repro 7474244979` (verbe cite dans une chaine, `*>` sur la ligne
   // d'apres), que la suite epingle comme devant PASSER. Sans cette borne, le
   // `op === null` ci-dessus refusait ce cas et la suite tombait a 2 echecs.
+  // La fin de ligne doit etre une fin d'INSTRUCTION (mesure 14/12, revue web1
+  // 6323559684) : cherchee dans le texte brut, elle exonerait aussi celle
+  // d'une sous-expression ouverte — `Get-Content "$(gci $f |` + fin de ligne +
+  // `% Name)" *>&1` passait, et lisait. Hors niveau (texte inconnu), dans une
+  // continuation par backtick ou dans une sous-expression `$(` ouverte, une
+  // fin de ligne ne finit rien : le `*>` est celui de cette commande.
   const starAt = redirected ? stripped.at : -1;
-  const redirectOnLaterLine = starAt !== -1 && /[\r\n]/.test(raw.slice(0, starAt));
+  const redirectOnLaterLine = starAt !== -1 && instructionEndBefore(raw, from, starAt, ctx.top, ctx.sub);
   if (
     redirected &&
     ((op === null && !redirectOnLaterLine) ||
@@ -1188,7 +1222,7 @@ function scanCommand(command, tool) {
   // commande (mesure 12/12 : le regard arriere etait O(texte) PAR VERBE —
   // 9 187 ms pour 2 000 verbes sur 42 Ko, la ou `main` en mettait 70).
   const fed = top ? pipeFeedMap(text, top) : null;
-  const ctx = { tool, top, unknownFrom: lex ? lex.unknownFrom : -1, fed };
+  const ctx = { tool, top, sub: lex ? lex.sub : null, unknownFrom: lex ? lex.unknownFrom : -1, fed };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
   // enchaine beaucoup de verbes (`(cat foo.txt) x (cat foo.txt) x ...`,

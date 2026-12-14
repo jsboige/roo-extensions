@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (395 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (409 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -145,7 +145,23 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
     n'ouvre rien. Le texte est retiré, jamais la fin de ligne : un `#` qui suit un retour chariot n'est
     pas lu comme un commentaire (mesuré 13/12 : sous bash le fichier qui suit est lu), et la fin de
     ligne d'un commentaire se juge comme les autres — une parenthèse encore ouverte continue
-    l'instruction, le refus est conservé.
+    l'instruction, le refus est conservé. **Sur-refus résiduel, mesuré 14/12** (remarque non bloquante de
+    la revue web1) : une **virgule** dans le commentaire désarme la levée du `*>` (la règle virgule lit
+    le segment brut, commentaire compris, cf. `stripRedirectSpecs`) — `Get-Content foo.txt *> out.log
+    # uses 2>&1, see the docs` reste refusé, alors que la même ligne sans virgule dans le commentaire
+    passe (0) ; le `2>&1` du commentaire n'y est pour rien (mesuré). Rien n'est lu : refus sans risque.
+  - **Fin de ligne dans une sous-expression** (revue web1 du 14/12, item bloquant) : le refus « opérande
+    dynamique » est levé quand le `*>` arrive **après une fin de ligne** — la redirection est alors celle
+    d'une autre instruction (le repro 7474244979 ci-dessus). La fin de ligne était cherchée dans le texte
+    brut. Or, dans une chaîne entre guillemets doubles, `$(` rouvre du code : `Get-Content "$(gci $f |` +
+    fin de ligne + `% Name)" *>&1` portait bien sa redirection, et passait (exit 0 sur la tête
+    `4e856327` ; `main` refuse). Lecture mesurée 14/12 (5.1 et 7.7.1, fixtures synthétiques) : cette
+    forme, ses variantes `*> out.log`, `*>> out.log`, CRLF, un saut de ligne avant le séparateur, un
+    bloc de script dans la sous-expression, une continuation par backtick à la place du saut, `*>&1`
+    derrière `-Path:`, et l'alias `cat`. Désormais seule compte une fin de ligne **de premier niveau et
+    hors de toute sous-expression `$(` ouverte**. Frères mesurés le même jour, **trous de `main`** (exit 0
+    sur `main`, sur la tête et après correctif ; lecture sur 5.1 et 7.7.1) : la même forme avec des
+    parenthèses non citées, un `$(` ou un `@(` de premier niveau — #5331.
   - **Coût du scan** (mesure 12/12) : le segment d'un verbe s'arrête au **verbe suivant**. Sans cette
     borne, une ligne qui enchaîne beaucoup de verbes donnait à chaque verbe tout ce qui suivait — 2 000
     verbes sur 42 Ko : 16 889 ms sur la tête de la PR #5308, et 16 454 ms sur `main` (même forme, que

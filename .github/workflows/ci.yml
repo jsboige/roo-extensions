@@ -873,7 +873,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (395
+      # #5047: same dead-guard hole -- the guard-credential-read suite (409
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -883,8 +883,9 @@ jobs:
       # without a redirection and a stream duplication (`*>&1`, `2>&1`)
       # followed by a target stay denied, a `Pattern`/`Exclude` value that is
       # not a path and a target-looking text inside a comment pass, a glued
-      # `*>` is not a redirection (reviews 12/12 and 13/12), a 2 000-verb line
-      # stays linear (under 3 s), fail-open on
+      # `*>` is not a redirection (reviews 12/12 and 13/12), a line end inside
+      # an open `$(` sub-expression does not lift the refusal (review 14/12),
+      # a 2 000-verb line stays linear (under 3 s), fail-open on
       # malformed payloads, env rollback, and the names-only projection never
       # emits a value: hostile key, broken JSON, multi-line block, NUL byte) is
       # pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
