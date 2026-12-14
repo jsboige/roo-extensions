@@ -3949,6 +3949,52 @@ function Reset-PhantomSubmodulePointers {
     return $ResetPaths
 }
 
+function Get-WorktreeLiveProcesses {
+    <#
+    .SYNOPSIS
+    Processes whose command line references this path — the witness that a tree is in use.
+
+    .DESCRIPTION
+    #5289: a submodule worktree can be clean and have no parent worktree yet still be
+    the code a live scheduler/grain is executing from (measured ai-01, 2026-12-10:
+    the nb_coder scheduler ran from D:/Production/nbcoder/harness-04778b19 when the
+    worker removed it; it would have died at its next grain on a missing script).
+    A clean `git status` says nothing about that.
+
+    Windows only (Win32_Process is the only portable-enough source of command lines):
+    on other hosts it returns nothing, so the caller keeps its previous behaviour.
+    Paths are compared with '/' separators, case-insensitively — Windows paths are.
+
+    .OUTPUTS
+    Objects with ProcessId and Name, one per live process referencing the path.
+    #>
+    param([string]$Path)
+
+    $result = @()
+    $hostIsWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or ($PSVersionTable.Platform -eq 'Win32NT')
+    if (-not $hostIsWindows -or -not $Path) { return $result }
+
+    $needle = ($Path -replace '\\', '/').TrimEnd('/')
+    if (-not $needle) { return $result }
+
+    try {
+        foreach ($proc in Get-CimInstance Win32_Process -ErrorAction Stop) {
+            # The worker itself carries the repository path, not the worktree path;
+            # excluding our own pid keeps the check honest without a wider rule.
+            if ($proc.ProcessId -eq $PID) { continue }
+            if (-not $proc.CommandLine) { continue }
+            $cmd = $proc.CommandLine -replace '\\', '/'
+            if ($cmd.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $result += [PSCustomObject]@{ ProcessId = $proc.ProcessId; Name = $proc.Name }
+            }
+        }
+    } catch {
+        # A failed scan must not authorise a removal: the caller sees an empty list
+        # only when nothing was found, and this probe is best-effort by nature.
+    }
+    return $result
+}
+
 function Remove-NestedSubmoduleWorktrees {
     <#
     .SYNOPSIS
@@ -4024,10 +4070,23 @@ function Remove-NestedSubmoduleWorktrees {
             $smGitDir = Join-Path $RepoRoot ".git/modules/$smPath"
             if (-not (Test-Path $smGitDir)) { continue }
 
-            # List submodule worktrees using the submodule's git dir
-            $smWorktrees = @((& cmd /c "git --git-dir ""$smGitDir"" worktree list --porcelain 2>&1") |
-                Where-Object { $_ -is [string] -and $_ -match '^worktree\s+(.+)$' } |
+            # List submodule worktrees using the submodule's git dir.
+            # #5289: keep the whole porcelain so `locked` lines (git worktree lock)
+            # are seen too — an owner who locked a tree asked for it to survive.
+            $smPorcelain = @((& cmd /c "git --git-dir ""$smGitDir"" worktree list --porcelain 2>&1") |
+                Where-Object { $_ -is [string] })
+            $smWorktrees = @($smPorcelain |
+                Where-Object { $_ -match '^worktree\s+(.+)$' } |
                 ForEach-Object { $Matches[1] })
+            $smLocked = @{}
+            $smCurrent = $null
+            foreach ($smLine in $smPorcelain) {
+                if ($smLine -match '^worktree\s+(.+)$') { $smCurrent = $Matches[1]; continue }
+                if ($smLine -match '^locked\b\s*(.*)$' -and $smCurrent) {
+                    $smReason = if ($Matches[1]) { $Matches[1] } else { 'no reason given' }
+                    $smLocked[($smCurrent -replace '\\', '/')] = $smReason
+                }
+            }
 
             # Build set of valid parent worktree paths (for orphan detection)
             $ValidParentPaths = @($WorktreeList | ForEach-Object {
@@ -4057,6 +4116,13 @@ function Remove-NestedSubmoduleWorktrees {
                     continue
                 }
 
+                # #5289 (1/2): `git worktree lock` is the explicit protection path an
+                # owner can take for a production tree. Locked ⇒ never an orphan here.
+                if ($smLocked.ContainsKey($normalizedSmWt)) {
+                    Write-Log "LOCKED submodule worktree '$smWtPath' ($($smLocked[$normalizedSmWt])) -- NOT removed (#5289)" "WARN"
+                    continue
+                }
+
                 $prevPref = $ErrorActionPreference
                 $ErrorActionPreference = "Continue"
 
@@ -4078,6 +4144,18 @@ function Remove-NestedSubmoduleWorktrees {
                 if ($smWtStatusRc -eq 0 -and $smWtStatus.Count -gt 0) {
                     $ErrorActionPreference = $prevPref
                     Write-Log "DIRTY submodule worktree '$smWtPath' ($($smWtStatus.Count) uncommitted change(s)) -- NOT removed, left for its owner" "WARN"
+                    continue
+                }
+
+                # #5289 (2/2): a CLEAN tree can still be the code a live process is
+                # executing from — `git status` cannot see that. The measured loss
+                # (ai-01, 2026-12-10) was exactly this: detached tree at the pinned
+                # commit, scheduler running from it, removed in the same second.
+                $smLiveUsers = @(Get-WorktreeLiveProcesses -Path $smWtPath)
+                if ($smLiveUsers.Count -gt 0) {
+                    $ErrorActionPreference = $prevPref
+                    $smLiveNames = ($smLiveUsers | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+                    Write-Log "IN USE submodule worktree '$smWtPath' (live process: $smLiveNames) -- NOT removed (#5289)" "WARN"
                     continue
                 }
 
