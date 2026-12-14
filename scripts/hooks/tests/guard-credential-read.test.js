@@ -804,6 +804,19 @@ deny("PowerShell : commentaire de bloc puis cible (PB01)", "PowerShell", { comma
 deny("PowerShell : bloc non ferme, le texte reste dans le scan (PB02)", "PowerShell", { command: "Get-Content <# x .env" });
 pass("PowerShell : le TEXTE du bloc n'est pas de la commande (contre-epreuve)", "PowerShell", { command: "Get-Content <# .env #> package.json" });
 
+// Famille B' — parite de la suite de `$` devant une quote (verification
+// independante du 14/12, cinquieme passe). Bash apparie les `$$` (PID) deux a
+// deux : le dernier `$` d'une suite IMPAIRE ouvre une chaine ANSI-C, une suite
+// PAIRE n'en ouvre pas. Ne tester que le caractere precedent ouvrait l'ANSI-C
+// sur `$$$'` et `$$$$$'`, le `\'` y echappait la quote, la chaine se fermait au
+// mauvais endroit et le `#` avalait la cible (9 formes lisaient `.env` en
+// `bash -s` reel tout en etant autorisees par la tete `b7ae805f`).
+deny("bash : `$$$'` = PID puis chaine ANSI-C (suite impaire)", "Bash", { command: "cat $$$'a" + BS + "' # x' y .env" });
+deny("bash : `$$$$$'` = deux PID puis chaine ANSI-C (suite impaire)", "Bash", { command: "cat $$$$$'a" + BS + "' # x' y .env" });
+// Contre-epreuves : suite PAIRE, le `'` ouvre une quote simple et le `#` qui
+// suit est un vrai commentaire — rien n'est lu.
+pass("bash : `$$$$'` = deux PID puis quote simple, vrai commentaire (contre-epreuve)", "Bash", { command: "cat $$$$'a" + BS + "' # x' y .env" });
+
 // --- Revue independante 11/12 : `*>` dans une chaine confiee a un AUTRE lexer --
 // Lever la redirection des qu'elle figurait dans le segment du verbe la levait
 // aussi dans une chaine que l'outil PowerShell confie a un autre interprete.

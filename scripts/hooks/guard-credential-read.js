@@ -896,16 +896,25 @@ function stripComments(segment, tool) {
       continue;
     }
     // Sous bash, `$'...'` n'est une chaine ANSI-C que si le `$` n'est pas
-    // echappe et ne fait pas partie de `$$` (PID). Sans ces deux gardes, `\$'`
-    // (dollar litteral) et `$$'` (PID puis quote simple) sont lus en ANSI-C :
-    // le `\'` y echappe la quote, la chaine se ferme au mauvais endroit, et le
-    // `#` qui suit avale la cible au lieu de la laisser au scan (mesure 14/12,
-    // `cat \$'a\'' # x' y .env` lit `.env` en shell reel).
-    if (bash && c === "$" && segment[i + 1] === "'" && !dollarEscaped(i) && !(segment[i - 1] === "$" && !dollarEscaped(i - 1))) {
-      out += c + segment[i + 1];
-      i += 1;
-      stack.push({ kind: "ansic" });
-      continue;
+    // echappe et si la suite de `$` non echappes qui se termine a lui est
+    // IMPAIRE : bash apparie les `$$` (PID) deux a deux, et le dernier `$`
+    // d'une suite impaire ouvre l'ANSI-C (`$$$'` = PID puis ANSI-C), alors
+    // qu'une suite paire n'ouvre rien (`$$'` = PID puis quote simple). Sans
+    // ces gardes, `\$'`, `$$'` ou `$$$'` sont lus en ANSI-C : le `\'` y
+    // echappe la quote, la chaine se ferme au mauvais endroit, et le `#` qui
+    // suit avale la cible au lieu de la laisser au scan (mesure 14/12,
+    // `cat \$'a\'' # x' y .env` et `cat $$$'a\' # x' y .env` lisent `.env`
+    // en shell reel ; la seconde famille, 9 formes, etait encore autorisee
+    // par une garde qui ne testait que le caractere precedent).
+    if (bash && c === "$" && segment[i + 1] === "'" && !dollarEscaped(i)) {
+      let dollars = 1;
+      for (let k = i - 1; k >= 0 && segment[k] === "$" && !dollarEscaped(k); k--) dollars += 1;
+      if (dollars % 2 === 1) {
+        out += c + segment[i + 1];
+        i += 1;
+        stack.push({ kind: "ansic" });
+        continue;
+      }
     }
     if (bash && c === "`") {
       // Le ` fermant ferme la substitution la plus interne et tout ce qui est
