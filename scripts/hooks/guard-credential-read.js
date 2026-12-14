@@ -139,18 +139,43 @@ const VERB_RE = new RegExp(
 //     colles a l'antislash (`type\;.env`) lisent aussi, d'ou les separateurs
 //     propres a la zone (TOKEN_SPLIT_CMD_RE) et un point-virgule qui n'y ferme
 //     le segment qu'hors des guillemets de cmd (segmentEnd).
-// Hors de la regle, mesures le meme jour et NON couverts -- issue 5363 : les
-// separateurs COLLES AU VERBE, sans antislash (`type,.env`, `type;.env`,
-// `type=.env`, `type^.env`, `type.env`, `type+ .env`) ; un circonflexe DANS le
-// mot du verbe (`t^ype\<chemin>`, `ty^pe\<chemin>`, `typ^e\<chemin>` : cmd.exe
-// le retire avant de reconnaitre sa commande, et le fichier est lu depuis les
-// trois shells) ; et `cd /d <dossier>`, qui perd l'ancre du dossier (cmd.exe
-// 10.0.26300).
+// Hors de la regle, mesure le meme jour et toujours NON couvert -- issue 5363
+// pour les commandes EXTERNES : a separateur colle, `cat,.env` et `more^.env`
+// passent le separateur au programme (`,.env` : fichier introuvable, rien n'est
+// lu -- mesure 14/12, ce siege, marqueur synthetique).
+//
+// #5363, mesure 14/12 (ce siege, cmd.exe 10.0.26300, PowerShell 5.1 et 7, Git
+// Bash, marqueur synthetique) : dans la zone, le verbe se reconnait comme
+// cmd.exe le lit lui-meme.
+//   - le CIRCONFLEXE est son caractere d'echappement : retire du mot du verbe
+//     AVANT la reconnaissance (`t^ype .env`, `ty^pe`, `typ^e`, `t^y^p^e` et
+//     `^type .env`, `^t^ype .env` LISENT le fichier ; `t^^ype`, `^^type` et
+//     `^^t^ype` ont un circonflexe litteral, commande inconnue) ;
+//   - SEPARE COLLE AU VERBE, un point-virgule, une virgule ou un signe egal est
+//     un separateur d'arguments (`type;.env`, `type,.env`, `type=.env`, et
+//     `type,\<chemin>` depuis la racine du lecteur : LUS) ; le point colle l'est
+//     aussi, mais il RESTE dans l'operande (`type.env` lit `.env`,
+//     `type.claude.json` lit `.claude.json` ; `type.a.txt` cherche `.a.txt` ;
+//     `type.\dev\x` est un chemin, pas le verbe) ;
+//   - le circonflexe colle au verbe disparait devant un separateur ou un blanc
+//     (`type^.env`, `type^;.env`, `type^ .env` : LUS) ; devant une lettre il
+//     SOUDE (`type^credentials.json` : commande inconnue) ;
+//   - `+`, `[` et `]` ne separent que suivis d'un blanc ou d'un separateur
+//     (`type+ .env`, `type[ .env`, `type] .env`, `type+,credentials.json`,
+//     `type[=credentials.json`, `type]=.env` : LUS ; colles a l'operande,
+//     fichier introuvable).
+// Sans guillemets, PowerShell et Git Bash passent le mot colle tel quel a
+// cmd.exe (`cmd /c type,.env` LIT) -- sauf le point-virgule, qui est celui du
+// shell exterieur et le separe (rien n'est lu : segmentEnd le garde).
+// Le verbe garde ainsi jusqu'a un circonflexe par lettre ; il n'est reconnu
+// qu'en position de commande, `type` SEULEMENT. Le circonflexe en tete du mot
+// compte pour la premiere lettre (`^t^ype` lit) : deux circonflexes avant une
+// lettre sont un circonflexe litteral, jamais un verbe (`^^type` ne lit rien).
 // La regarde reste resserree partout ailleurs. La zone est relue sur le texte
 // JOINT : `c` + antislash + fin de ligne + `md /c "type\.env"` forme `cmd`.
 const CMD_MENTION_RE = /(?:^|[^\w.])(?:cmd(?:\.exe)?|comspec)(?![\w])/i;
 const CMD_TYPE_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(type(?:\.exe)?)(?=[\s"'\\\`(|)]|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*((?:\^?t)(?:\^?y)(?:\^?p)(?:\^?e)(?:\.exe)?)(?=[\s"'\\\`(|),;=]|\.(?![\\/])|\^(?![\w^])|[+\[\]](?=[\s,;=])|$)`,
   "gi"
 );
 
@@ -160,7 +185,8 @@ const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 // Zone cmd.exe (#5331) : la virgule, le point-virgule et le signe egal y sont
 // des SEPARATEURS D'ARGUMENTS de la commande interne, pas des fins de commande
 // -- `type\;.env` lit `.env`. Ils decoupent donc les jetons du segment du
-// verbe.
+// verbe. Le point n'y decoupe rien (#5363) : colle au verbe, il RESTE dans
+// l'operande (`type.env` lit `.env`, `type.a.txt` cherche `.a.txt`).
 const TOKEN_SPLIT_CMD_RE = /[\s|;&<>()"'`=,]+/;
 
 // Forme collee `-Param:valeur` (PowerShell). Deux parametres portent une
@@ -869,8 +895,15 @@ function escapedByBackslash(text, i) {
   return n % 2 === 1;
 }
 
+// Zone cmd.exe (#5363) : le circonflexe est le caractere d'echappement de
+// cmd.exe, retire avant la lecture des arguments -- `type^.env` LIT `.env`. Il
+// est donc retire ici aussi, du segment tout entier : un circonflexe litteral
+// (`^^`, ou sous guillemets) nomme un fichier qui n'est pas une cible.
+const CMD_CARET_RE = /\^/g;
+
 function tokensOf(text, cmd) {
-  return String(text).split(cmd ? TOKEN_SPLIT_CMD_RE : TOKEN_SPLIT_RE).filter(Boolean);
+  const t = cmd ? String(text).replace(CMD_CARET_RE, "") : String(text);
+  return t.split(cmd ? TOKEN_SPLIT_CMD_RE : TOKEN_SPLIT_RE).filter(Boolean);
 }
 
 // Retire le TEXTE des commentaires avant le decoupage en jetons : un `#` qui
@@ -1397,6 +1430,21 @@ function openerOf(before) {
 // operande d'un verbe d'affichage pour refuser.
 const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
 
+// #5363 : le commutateur `/d` de cmd.exe change aussi de lecteur. Pris pour le
+// dossier, il perdait l'ancre : `cmd /c "cd /d .claude && type settings.json"`
+// LIT le fichier (mesure 14/12, ce siege, marqueur synthetique) et sortait a 0.
+// Le dossier est donc celui qui suit le commutateur -- dans une commande qui
+// MENTIONNE cmd seulement : ailleurs `/d` est un dossier comme un autre
+// (PowerShell : `cd /d .claude; type settings.json` echoue sur le second
+// argument, rien n'est lu). `cd /d` seul reste un dossier.
+// Dans la zone, un `cd` ouvre aussi un segment derriere le GUILLEMET de
+// l'argument de cmd : `cmd /c "cd .claude && type settings.json"` LIT le
+// fichier (mesure 14/12) et perdait l'ancre de la meme facon. Le guillemet de
+// FIN reste dans l'argument (`cmd /c "cd .claude"` : dossier `.claude"`, sans
+// ancre) -- le verbe est alors hors de l'argument de cmd et lit le dossier du
+// shell exterieur (mesure : rien n'est lu).
+const CD_CMD_RE = /(?:^|[|;&(\n`"'])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:\/d\s+)?(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
+
 // Les `cd`/`pushd`/`Set-Location` de la commande, DANS L'ORDRE. Deux formes
 // mesurees par Hermes le 03/12 22:49Z sur la tete `b5439973` demandent l'ordre
 // et le dossier, pas seulement l'ancre :
@@ -1405,12 +1453,15 @@ const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([
 //     restaient a exit 0), le produit des deux correctifs tombant entre les deux ;
 //   - une ancre portee par un `cd` PRECEDE d'une sortie de dossier refusait a tort
 //     (`cd ~/.claude && cd /tmp && cat settings.json` -> 2).
-function cdEvents(text) {
+// `cmdZone` (#5363) : la commande MENTIONNE cmd -- le commutateur `/d` y est lu
+// (CD_CMD_RE).
+function cdEvents(text, cmdZone) {
   const out = [];
-  CD_RE.lastIndex = 0;
+  const re = cmdZone ? CD_CMD_RE : CD_RE;
+  re.lastIndex = 0;
   let prevDir = null;
   let m;
-  while ((m = CD_RE.exec(text)) !== null) {
+  while ((m = re.exec(text)) !== null) {
     const arg = m[1] || m[2] || m[3] || "";
     if (!arg) continue;
     let dir = normalize(arg).replace(/\/+$/, "");
@@ -1486,7 +1537,7 @@ function variants(tok) {
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command, tool) {
   const text = String(command || "");
-  const cds = cdEvents(text);
+  const cds = cdEvents(text, CMD_MENTION_RE.test(text));
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
   const lex = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
   const top = lex ? lex.top : null;
@@ -1535,7 +1586,8 @@ function scanCommand(command, tool) {
   const joined = scanJoinedVerbs(text, cds, ctx);
   if (joined.hit) return { hit: joined.hit, doubtful: false };
   if (joined.doubtful) doubtful = true;
-  // #5331 : zone cmd.exe -- `type` colle a un antislash.
+  // #5331 : zone cmd.exe -- `type` colle a un antislash ; #5363 : separateur
+  // colle, circonflexe.
   const cmd = scanCmdType(text, cds, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
   if (cmd.doubtful) doubtful = true;

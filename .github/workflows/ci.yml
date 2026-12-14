@@ -888,7 +888,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (528
+      # #5047: same dead-guard hole -- the guard-credential-read suite (647
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -911,8 +911,9 @@ jobs:
       # verb: cmd.exe reads `type\<path from the drive root>` (same review,
       # cmd.exe zone) --, and in that cmd.exe zone a `#` is an ordinary
       # argument and the ampersand of a stream duplication is not a separator,
-      # so a target after either stays denied (merge of #5339, measured 14/12),
-      # fail-open on
+      # so a target after either stays denied (merge of #5339, measured 14/12);
+      # #5363: in that zone glued separators, caret escape in the verb, `cd /d`
+      # and a cd behind cmd's opening quote --, fail-open on
       # malformed payloads, env rollback, and the names-only projection never
       # emits a value: hostile key, broken JSON, multi-line block, NUL byte) is
       # pure node spawnSync of the REAL hook on synthetic fixtures, zero npm

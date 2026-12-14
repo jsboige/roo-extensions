@@ -484,6 +484,168 @@ for (const [name, tool, command] of CMD_ZONE_PASS) {
   pass("zone cmd : " + name, tool, { command });
 }
 
+// --- #5363 : la ZONE cmd.exe -- separateurs colles au verbe, circonflexe, `cd /d` ---
+// Formes mesurees le 14/12 sur ce siege (cmd.exe 10.0.26300, PowerShell 5.1 et 7,
+// Git Bash, fixtures synthetiques, marqueurs) : chacune LISAIT le fichier et
+// sortait a 0 sur la tete d'avant. cmd.exe reconnait sa commande interne `type`
+// meme suivie SANS BLANC d'une virgule, d'un point-virgule, d'un signe egal ou
+// d'un point (le point reste dans l'operande : `type.env` lit `.env`), d'un
+// circonflexe retire avant le mot (`type^.env`, `t^ype .env` : un par lettre au
+// plus, jamais devant une lettre : `type^credentials.json` est une commande
+// inconnue), ou de `+ [ ]` suivis d'un blanc ou d'un separateur. En Git Bash et
+// en PowerShell, la forme sans guillemets arrive entiere a cmd -- sauf le `;`,
+// separateur du shell exterieur. Le commutateur `/d` de `cd` et le `cd` colle au
+// guillemet ouvrant de l'argument cite de cmd perdaient l'ancre (dossier `/d`, ou
+// aucun) : `cmd /c "cd /d .claude && type settings.json"` et
+// `cmd /c "cd .claude && type settings.json"` lisent le fichier.
+// Refus nouveaux sur des commandes qui ne lisent RIEN sur ce siege (acceptes,
+// ecriture meme que la forme qui lit) : `type,\\Dev\\...` (UNC ici),
+// `type.env.local` (nom douteux), `type^.\\env` et `^type\\.env` (par nom),
+// `cd /d ".claude" && ...` et `pushd /d .claude && ...` (cmd rejette la syntaxe,
+// l'ancre pose quand meme le nom nu).
+const CMD_GLUED_DENY = [
+  // separateurs colles au verbe nu (guillemets, PowerShell puis Git Bash)
+  ["cmd /c, virgule collee au verbe", "PowerShell", "cmd /c " + Q + "type,.env" + Q],
+  ["cmd /c, point-virgule colle au verbe", "PowerShell", "cmd /c " + Q + "type;.env" + Q],
+  ["cmd /c, signe egal colle au verbe", "PowerShell", "cmd /c " + Q + "type=.env" + Q],
+  ["cmd //c, virgule collee au verbe", "Bash", "cmd //c " + Q + "type,.env" + Q],
+  ["cmd //c, point-virgule colle au verbe", "Bash", "cmd //c " + Q + "type;.env" + Q],
+  ["cmd //c, signe egal colle au verbe", "Bash", "cmd //c " + Q + "type=.env" + Q],
+  // ... et sans guillemets (le `;` nu reste au shell : voir CMD_GLUED_PASS)
+  ["cmd /c, sans guillemets, virgule", "PowerShell", "cmd /c type,.env"],
+  ["cmd /c, sans guillemets, egal", "PowerShell", "cmd /c type=.env"],
+  ["cmd //c, sans guillemets, virgule", "Bash", "cmd //c type,.env"],
+  ["cmd //c, sans guillemets, egal", "Bash", "cmd //c type=.env"],
+  ["cmd /c, virgule et credentials.json", "PowerShell", "cmd /c " + Q + "type,credentials.json" + Q],
+  ["cmd /c, point-virgule et credentials.json", "PowerShell", "cmd /c " + Q + "type;credentials.json" + Q],
+  ["cmd /c, egal et credentials.json", "PowerShell", "cmd /c " + Q + "type=credentials.json" + Q],
+  ["cmd /c, virgule et chemin depuis la racine du lecteur", "PowerShell", "cmd /c " + Q + "type," + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  ["cmd /c, point-virgule et chemin depuis la racine du lecteur", "PowerShell", "cmd /c " + Q + "type;" + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  ["cmd /c, egal et chemin depuis la racine du lecteur", "PowerShell", "cmd /c " + Q + "type=" + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  ["cmd /c, separateur puis blanc puis cible (egal)", "PowerShell", "cmd /c " + Q + "type= .env" + Q],
+  ["cmd /c, separateur puis blanc puis cible (point-virgule)", "PowerShell", "cmd /c " + Q + "type; .env" + Q],
+  ["cmd /c, separateur puis blanc puis cible (virgule)", "PowerShell", "cmd /c " + Q + "type, .env" + Q],
+  ["cmd /c, virgule collee puis settings.json apres cd", "PowerShell", "cmd /c " + Q + "cd .claude && type,settings.json" + Q],
+  ["cmd /c, egal colle puis settings.json apres cd", "PowerShell", "cmd /c " + Q + "cd .claude && type=settings.json" + Q],
+  ["cmd /c, virgule collee puis cible en deuxieme argument", "PowerShell", "cmd /c " + Q + "cd .claude && type,settings.json b.txt" + Q],
+  // point colle : il ferme le mot du verbe mais RESTE dans l'operande
+  ["cmd /c, point colle au verbe", "PowerShell", "cmd /c " + Q + "type.env" + Q],
+  ["cmd //c, point colle au verbe", "Bash", "cmd //c " + Q + "type.env" + Q],
+  ["cmd /c, sans guillemets, point colle", "PowerShell", "cmd /c type.env"],
+  ["cmd //c, sans guillemets, point colle", "Bash", "cmd //c type.env"],
+  ["cmd /c, point colle, .claude.json", "PowerShell", "cmd /c " + Q + "type.claude.json" + Q],
+  // circonflexe colle au verbe nu
+  ["cmd /c, circonflexe colle, .env", "PowerShell", "cmd /c " + Q + "type^.env" + Q],
+  ["cmd //c, circonflexe colle, .env", "Bash", "cmd //c " + Q + "type^.env" + Q],
+  ["cmd /c, sans guillemets, circonflexe colle", "PowerShell", "cmd /c type^.env"],
+  ["cmd //c, sans guillemets, circonflexe colle", "Bash", "cmd //c type^.env"],
+  ["cmd /c, circonflexe puis blanc", "PowerShell", "cmd /c " + Q + "type^ .env" + Q],
+  ["cmd /c, circonflexe puis virgule", "PowerShell", "cmd /c " + Q + "type^,.env" + Q],
+  ["cmd /c, circonflexe puis point-virgule", "PowerShell", "cmd /c " + Q + "type^;.env" + Q],
+  ["cmd /c, circonflexe puis egal", "PowerShell", "cmd /c " + Q + "type^=.env" + Q],
+  ["cmd /c, circonflexe puis antislash et blanc", "PowerShell", "cmd /c " + Q + "type^" + BS + " .env" + Q],
+  ["cmd /c, circonflexe puis plus et blanc", "PowerShell", "cmd /c " + Q + "type^+ .env" + Q],
+  // circonflexe DANS le mot du verbe (un par lettre au plus, ou en tete)
+  ["cmd /c, circonflexe dans le verbe (t^ype)", "PowerShell", "cmd /c " + Q + "t^ype .env" + Q],
+  ["cmd /c, circonflexe dans le verbe (ty^pe)", "PowerShell", "cmd /c " + Q + "ty^pe .env" + Q],
+  ["cmd /c, circonflexe dans le verbe (typ^e)", "PowerShell", "cmd /c " + Q + "typ^e .env" + Q],
+  ["cmd /c, un circonflexe par lettre", "PowerShell", "cmd /c " + Q + "t^y^p^e .env" + Q],
+  ["cmd /c, circonflexe en tete du verbe", "PowerShell", "cmd /c " + Q + "^type .env" + Q],
+  ["cmd /c, circonflexe dans le verbe puis point-virgule", "PowerShell", "cmd /c " + Q + "t^ype;.env" + Q],
+  ["cmd /c, circonflexe dans le verbe puis virgule", "PowerShell", "cmd /c " + Q + "t^ype,.env" + Q],
+  ["cmd /c, circonflexe dans le verbe puis circonflexe", "PowerShell", "cmd /c " + Q + "t^ype^.env" + Q],
+  ["cmd /c, circonflexe dans le verbe, casse", "PowerShell", "cmd /c " + Q + "T^YPE .ENV" + Q],
+  ["cmd /c, circonflexe dans le verbe et credentials.json", "PowerShell", "cmd /c " + Q + "t^ype credentials.json" + Q],
+  ["cmd //c, circonflexe dans le verbe", "Bash", "cmd //c " + Q + "t^ype .env" + Q],
+  ["cmd //c, sans guillemets, circonflexe dans le verbe", "Bash", "cmd //c t^ype .env"],
+  ["cmd //c, circonflexe dans le verbe et antislash double replie (Git Bash)", "Bash", "cmd //c " + Q + "t^ype" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, circonflexe dans le verbe apres cd", "PowerShell", "cmd /c " + Q + "cd .claude && t^ype settings.json" + Q],
+  // `+`, `[`, `]` : separateurs suivis d'un blanc ou d'un separateur de cmd
+  ["cmd /c, plus puis blanc", "PowerShell", "cmd /c " + Q + "type+ .env" + Q],
+  ["cmd /c, crochet ouvrant puis blanc", "PowerShell", "cmd /c " + Q + "type[ .env" + Q],
+  ["cmd /c, crochet fermant puis blanc", "PowerShell", "cmd /c " + Q + "type] .env" + Q],
+  ["cmd /c, plus puis virgule", "PowerShell", "cmd /c " + Q + "type+,credentials.json" + Q],
+  ["cmd /c, plus puis point-virgule", "PowerShell", "cmd /c " + Q + "type+;credentials.json" + Q],
+  ["cmd /c, plus puis egal", "PowerShell", "cmd /c " + Q + "type+=credentials.json" + Q],
+  ["cmd /c, crochet ouvrant puis egal", "PowerShell", "cmd /c " + Q + "type[=credentials.json" + Q],
+  ["cmd /c, crochet fermant puis egal", "PowerShell", "cmd /c " + Q + "type]=.env" + Q],
+  // commutateur /d de cd, et cd derriere le guillemet ouvrant de l'argument cite
+  ["cmd /c, cd /d", "PowerShell", "cmd /c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd /c, cd /D", "PowerShell", "cmd /c " + Q + "cd /D .claude && type settings.json" + Q],
+  ["cmd /c, cd /d puis esperluette", "PowerShell", "cmd /c " + Q + "cd /d .claude & type settings.json" + Q],
+  ["cmd /c, cd /d puis chemin absolu", "PowerShell", "cmd /c " + Q + "cd /d C:" + BS + "Users" + BS + "x" + BS + ".claude && type settings.json" + Q],
+  ["cmd /c, cd /d puis chemin relatif remontant", "PowerShell", "cmd /c " + Q + "cd /d .." + BS + "sub" + BS + ".claude && type settings.json" + Q],
+  ["cmd /c, cd /d puis verbe a circonflexe", "PowerShell", "cmd /c " + Q + "cd /d .claude && t^ype settings.json" + Q],
+  ["cmd /c, cd /d puis verbe virgule", "PowerShell", "cmd /c " + Q + "cd /d .claude && type,settings.json" + Q],
+  ["cmd //c, cd /d", "Bash", "cmd //c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd /c, cd derriere le guillemet ouvrant", "PowerShell", "cmd /c " + Q + "cd .claude && type settings.json" + Q],
+  ["cmd /c, guillemets simples, cd derriere le guillemet", "PowerShell", "cmd /c 'cd .claude && type settings.json'"],
+  ["cmd //c, cd derriere le guillemet ouvrant, cat", "Bash", "cmd //c " + Q + "cd .claude && cat settings.json" + Q],
+  ["cmd //c, cd derriere le guillemet ouvrant, type", "Bash", "cmd //c " + Q + "cd .claude && type settings.json" + Q],
+  ["cmd /c, blancs puis cd /d derriere le guillemet", "PowerShell", "cmd /c " + Q + "  cd /d .claude && type settings.json" + Q],
+  ["cmd.exe, commutateurs puis cd /d derriere le guillemet", "PowerShell", "cmd.exe /d /q /c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd /c, cd /d derriere le guillemet puis esperluette", "PowerShell", "cmd /c " + Q + "cd /d .claude & type settings.json" + Q],
+  ["cd hors cmd puis cmd cite", "PowerShell", "cd .claude; cmd /c " + Q + "type settings.json" + Q],
+];
+for (const [name, tool, command] of CMD_GLUED_DENY) {
+  deny("zone cmd (5363) : " + name, tool, { command });
+}
+// Contre-epreuves mesurees le 14/12 : ces formes ne lisent RIEN dans le vrai
+// shell, et la garde ne doit pas les refuser.
+const CMD_GLUED_PASS = [
+  // autres caracteres colles : commande inconnue, rien n'est lu
+  ["cmd /c, arobase colle", "PowerShell", "cmd /c " + Q + "type@.env" + Q],
+  ["cmd /c, tilde colle", "PowerShell", "cmd /c " + Q + "type~.env" + Q],
+  ["cmd /c, tiret colle", "PowerShell", "cmd /c " + Q + "type-.env" + Q],
+  ["cmd /c, souligne colle", "PowerShell", "cmd /c " + Q + "type_.env" + Q],
+  ["cmd /c, pourcent colle", "PowerShell", "cmd /c " + Q + "type%.env" + Q],
+  ["cmd /c, diese colle", "PowerShell", "cmd /c " + Q + "type#.env" + Q],
+  ["cmd /c, accolade collante", "PowerShell", "cmd /c " + Q + "type{.env" + Q],
+  ["cmd /c, deux-points colles", "PowerShell", "cmd /c " + Q + "type:.env" + Q],
+  ["cmd /c, deux-points et chemin", "PowerShell", "cmd /c " + Q + "type:" + BS + "Dev" + BS + "x" + BS + ".claude.json" + Q],
+  // circonflexe : devant lettre, double, ou avant un point -> inconnu / introuvable
+  ["cmd /c, circonflexe devant une lettre", "PowerShell", "cmd /c " + Q + "type^credentials.json" + Q],
+  ["cmd /c, circonflexe en tete du verbe, colle a une lettre", "PowerShell", "cmd /c " + Q + "cd .claude && type^settings.json" + Q],
+  ["cmd /c, circonflexe puis point colle", "PowerShell", "cmd /c " + Q + "type^.credentials.json" + Q],
+  ["cmd /c, double circonflexe", "PowerShell", "cmd /c " + Q + "type^^credentials.json" + Q],
+  ["cmd /c, double circonflexe dans le verbe", "PowerShell", "cmd /c " + Q + "t^^ype .env" + Q],
+  ["cmd /c, double circonflexe en tete du verbe", "PowerShell", "cmd /c " + Q + "^^type .env" + Q],
+  ["cmd /c, double circonflexe en tete puis dans le verbe", "PowerShell", "cmd /c " + Q + "^^t^ype .env" + Q],
+  ["cmd /c, double circonflexe puis point", "PowerShell", "cmd /c " + Q + "type^^.env" + Q],
+  // `+ [ ]` colles a l'operande -> introuvable ; colles devant un chemin -> idem
+  ["cmd /c, plus colle a l'operande", "PowerShell", "cmd /c " + Q + "type+.env" + Q],
+  ["cmd /c, crochet ouvrant colle a l'operande", "PowerShell", "cmd /c " + Q + "type[.env" + Q],
+  ["cmd /c, crochet fermant colle a l'operande", "PowerShell", "cmd /c " + Q + "type].env" + Q],
+  ["cmd /c, plus devant un chemin", "PowerShell", "cmd /c " + Q + "type+" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, crochet ouvrant devant un chemin", "PowerShell", "cmd /c " + Q + "type[" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, crochet fermant devant un chemin", "PowerShell", "cmd /c " + Q + "type]" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, plus puis circonflexe devant un chemin", "PowerShell", "cmd /c " + Q + "type+^" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  // point puis antislash : chemin, pas d'operande `.x`
+  ["cmd /c, point puis antislash", "PowerShell", "cmd /c " + Q + "type." + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  // le circonflexe n'est retire QUE dans la zone cmd
+  ["circonflexe hors zone : cat ^.env", "Bash", "cat ^.env"],
+  ["circonflexe hors zone : cat \\^.env", "Bash", "cat " + BS + "^.env"],
+  ["circonflexe hors zone : gc ^.env", "PowerShell", "gc ^.env"],
+  // un separateur nu de cmd hors guillemets est celui du shell exterieur
+  ["virgule nue sans cmd (PowerShell)", "PowerShell", "type,.env"],
+  ["virgule nue sans cmd (Git Bash)", "Bash", "type,.env"],
+  // le commutateur /d n'est lu que dans une commande qui mentionne cmd
+  ["cd /d hors zone (Git Bash)", "Bash", "cd /d .claude && cat settings.json"],
+  // ancre posee sur un dossier qui n'est pas crediteur
+  ["cmd /c, cd /d vers un dossier ordinaire", "PowerShell", "cmd /c " + Q + "cd /d C:" + BS + "src && type settings.json" + Q],
+  ["cmd /c, cd /d puis fichier non douteux", "PowerShell", "cmd /c " + Q + "cd /d .claude && type package.json" + Q],
+  ["cmd /c, cd derriere le guillemet puis fichier non douteux", "PowerShell", "cmd /c " + Q + "cd .claude && type package.json" + Q],
+  // le guillemet de FIN reste dans le dossier : `.claude"` n'est pas une ancre
+  ["cmd /c, guillemet de fin dans le dossier", "PowerShell", "cmd /c " + Q + "cd .claude" + Q + "; type settings.json"],
+  // commande externe collee : son nom garde le separateur
+  ["cmd //c, commande externe collee (cat)", "Bash", "cmd //c " + Q + "cat,.env" + Q],
+  ["cmd /c, commande externe collee (cat)", "PowerShell", "cmd /c " + Q + "cat,.env" + Q],
+  ["cmd //c, commande externe et circonflexe (more)", "Bash", "cmd //c " + Q + "more^.env" + Q],
+];
+for (const [name, tool, command] of CMD_GLUED_PASS) {
+  pass("zone cmd (5363) : " + name, tool, { command });
+}
+
 // --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
 // `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
 // separes par une continuation dans le texte BRUT. AUCUN code de sortie ne
@@ -501,6 +663,17 @@ for (let j = 1; j < glued.map.length; j++) if (GUARD.isGlue(glued.map, j)) glueA
 check("soudure : vrai au seul caractere qui suit la continuation", glueAt.length === 1 && glueAt[0] === 2, JSON.stringify(glueAt));
 const plain = GUARD.joinContinuations("cat .env");
 check("soudure : aucune soudure sans continuation", plain.map.every((v, j) => j === 0 || v === plain.map[j - 1] + 1));
+
+// --- Boite blanche #5363 : le commutateur /d et le guillemet ouvrant ne sont
+// lus que dans la zone cmd. La suite noire ne distingue pas un `cdEvents` qui
+// lit `/d` partout ou ignore le guillemet : ces pins tombent sur la tete d'avant.
+const dirs = (text, cmdZone) => GUARD.cdEvents(text, cmdZone).map((e) => e.dir);
+check("cdEvents : /d est un commutateur dans la zone cmd", JSON.stringify(dirs("cd /d .claude && type settings.json", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd /d .claude && type settings.json", true)));
+check("cdEvents : /d reste un dossier hors de la zone cmd", JSON.stringify(dirs("cd /d .claude && type settings.json", false)) === JSON.stringify(["/d"]), JSON.stringify(dirs("cd /d .claude && type settings.json", false)));
+check("cdEvents : cd derriere le guillemet ouvrant, dans la zone cmd", JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, true)));
+check("cdEvents : cd derriere le guillemet, hors de la zone cmd, pas d'evenement", dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, false).length === 0, JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, false)));
+check("cdEvents : le guillemet de fin reste dans le dossier", JSON.stringify(dirs("cmd /c " + Q + "cd .claude" + Q + "; type settings.json", true)) === JSON.stringify([".claude" + Q]), JSON.stringify(dirs("cmd /c " + Q + "cd .claude" + Q + "; type settings.json", true)));
+check("cdEvents : cd /d hors zone reste un dossier", JSON.stringify(dirs("cd /d .claude; type settings.json", false)) === JSON.stringify(["/d"]), JSON.stringify(dirs("cd /d .claude; type settings.json", false)));
 
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
