@@ -23,7 +23,7 @@
 
 ## Pre-Delivery Discipline (#3224) — le claim garde le DEPART, pas la LIVRAISON
 
-**Avant `gh pr create`**, relire le dashboard workspace FRAIS et re-checker l'issue : un `[STOP]`, un `[BLOCKED]` ou un arbitrage contraire posté **depuis ton claim**, une PR ou un claim concurrent apparu depuis (les deux dépôts, frontière de mot) = **STOP**, poster `[ASK]` et attendre. **La lecture au depart n'est pas une lecture a la livraison.** Worktree existant (#4221) : relire le claim de l'issue qu'il porte — claim d'une autre lane, ou absent de ton contexte (session jumelle), = ne pas écrire.
+**Avant `gh pr create`**, relire le dashboard workspace FRAIS et re-checker l'issue : un `[STOP]`, un `[BLOCKED]` ou un arbitrage contraire posté **depuis ton claim**, une PR ou un claim concurrent apparu depuis (les deux dépôts, frontière de mot) = **STOP**, poster `[ASK]` et attendre. **La lecture au depart n'est pas une lecture a la livraison.** Worktree existant (#4221) : relire le claim de l'issue qu'il porte — claim d'une autre lane, ou absent de ton contexte (session jumelle), = ne pas écrire, `[ASK]`.
 
 ## Discipline requise — Pour l'agent qui rapporte
 
