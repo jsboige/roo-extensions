@@ -39,6 +39,18 @@ healthy one). Judged keys:
 * ``model``, ``outputStyle``, ``effortLevel``;
 * each ``flags`` boolean.
 
+A seat may DECLARE a judged value as its deliberate choice (#5277):
+``machines.<machine>.choices`` in the fleet manifest maps a judged key
+(``env:KEY``, ``model``, ``outputStyle``, ``effortLevel``,
+``permissions:mode``, ``flag:name``) to the value that seat chose. A seat
+holding its declared value is rendered ``choisi`` and is never blamed as
+drift; it still counts in the consensus, the declared value being a
+legitimate fleet value. A declaration the seat does NOT honour (its actual
+value differs from the declared one) stays DRIFT — a stale declaration
+never blinds the reader. Choices do not waive the ENSURE-list rule on
+``permissions:deny``: a missing canonical entry is drift whatever a seat
+declares.
+
 A key absent on one machine and present on the others IS drift (absence is a
 value). Roster and freshness threshold behave exactly like session-view-fleet.
 
@@ -120,6 +132,8 @@ def read_machine(state_dir, machine, now_s, max_age_s):
         "generatedAt": None,
         "config": None,
         "error": None,
+        # Declared choices the seat holds (#5277); filled by detect_drift.
+        "chosenKeys": [],
     }
     try:
         with open(path, "r", encoding="utf-8") as handle:
@@ -193,6 +207,44 @@ def _hashable(value):
     return value
 
 
+# Distinct from every JSON value (including None): "no choice declared".
+_NO_CHOICE = object()
+
+
+def load_machine_choices(path):
+    """Per-machine declared choices from the fleet manifest (#5277).
+
+    ``machines.<machine>.choices`` maps a judged key (``env:KEY``, ``model``,
+    ``outputStyle``, ``effortLevel``, ``permissions:mode``, ``flag:name``) to
+    the value that seat CHOSE — a deliberate value, not a drift. Returns
+    ``{machine: {key: hashable value}}``. An unreadable manifest or a
+    non-object ``choices`` yields ``{}``: the reader then judges exactly as
+    before — no choice is invented and no drift is hidden.
+    """
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    machines = payload.get("machines") if isinstance(payload, dict) else None
+    if not isinstance(machines, dict):
+        return {}
+    choices = {}
+    for machine, spec in machines.items():
+        if not isinstance(spec, dict):
+            continue
+        raw = spec.get("choices")
+        if not isinstance(raw, dict):
+            continue
+        declared = {}
+        for key, value in raw.items():
+            if isinstance(key, str) and key:
+                declared[key] = _hashable(value)
+        if declared:
+            choices[machine] = declared
+    return choices
+
+
 def _deny_entries(config):
     """The local ``permissions.deny`` entries of one snapshot, as a set.
     A missing or non-list deny is the empty set: under the ENSURE-list rule
@@ -240,7 +292,7 @@ def _display_value(value):
     return str(value)
 
 
-def detect_drift(rows, deny_canon=None):
+def detect_drift(rows, deny_canon=None, choices=None):
     """Consensus drift among FRAIS machines. Returns (drift, split, quorum):
 
     * ``drift`` — {machine: [key, ...]}: machines contradicting a strict
@@ -254,8 +306,20 @@ def detect_drift(rows, deny_canon=None):
     ``deny_canon`` (a set of entries, or None) switches ``permissions:deny``
     from consensus equality to ENSURE-list inclusion (#5162): only a canonical
     entry MISSING on a seat is drift, an extra local entry is not.
+
+    ``choices`` ({machine: {judged key: value}}, from ``load_machine_choices``)
+    exempts a seat that HOLDS the value it DECLARED (#5277): this is its
+    deliberate choice, rendered ``choisi`` through ``row["chosenKeys"]`` and
+    never blamed as drift. The seat still votes in the consensus — a declared
+    value is a legitimate fleet value. A declared value the seat no longer
+    holds is drift (a stale declaration never blinds the reader). Choices do
+    not waive the ENSURE-list rule on ``permissions:deny``. Every fresh row
+    receives ``chosenKeys`` (possibly empty).
     """
+    choices = choices or {}
     fresh = [row for row in rows if row["state"] == STATE_FRAIS and row["config"]]
+    for row in fresh:
+        row["chosenKeys"] = []
     if len(fresh) < 2:
         return {}, {}, False
 
@@ -274,8 +338,16 @@ def detect_drift(rows, deny_canon=None):
             # Judged by inclusion below, not by consensus (#5162).
             continue
         counts = {}
+        chosen_here = set()
         for row in fresh:
-            value = per_machine[row["machine"]].get(key, ABSENT)
+            machine = row["machine"]
+            value = per_machine[machine].get(key, ABSENT)
+            declared = choices.get(machine, {}).get(key, _NO_CHOICE)
+            # A seat holding exactly the value it DECLARED chose it (#5277):
+            # rendered choisi, never blamed — it still votes below.
+            if declared is not _NO_CHOICE and value != ABSENT and value == declared:
+                chosen_here.add(machine)
+                row["chosenKeys"].append(key)
             counts[value] = counts.get(value, 0) + 1
         fleet_value, holders = max(counts.items(), key=lambda item: item[1])
         if holders < 2 or holders <= len(fresh) / 2:
@@ -285,6 +357,8 @@ def detect_drift(rows, deny_canon=None):
             split[key] = sorted(counts.items(), key=lambda kv: (-kv[1], str(kv[0])))
             continue
         for row in fresh:
+            if row["machine"] in chosen_here:
+                continue
             value = per_machine[row["machine"]].get(key, ABSENT)
             if value != fleet_value:
                 drift[row["machine"]].append(key)
@@ -349,9 +423,16 @@ def render_table(rows, drift, split, quorum, max_age_minutes):
         servers = config.get("mcpServers")
         mcp = str(len(servers)) if isinstance(servers, list) else "?"
         keys = drift.get(row["machine"], [])
+        chosen = row.get("chosenKeys") or []
+        cell = _format_drift(keys)
+        if chosen:
+            # A declared choice is NOT a drift (#5277) — it is shown as the
+            # seat's deliberate value so a reader tells "chosen" from "clean".
+            chosen_text = "choisi: " + _format_drift(chosen)
+            cell = chosen_text if not keys else f"{cell}; {chosen_text}"
         lines.append(
             f"{row['machine']:<16} {row['state']:<10} {freshness:>9}  "
-            f"{mcp:>3}  {_format_drift(keys)}"
+            f"{mcp:>3}  {cell}"
         )
     fresh = sum(1 for row in rows if row["state"] == STATE_FRAIS)
     late = sum(
@@ -467,7 +548,9 @@ def build_parser():
     parser.add_argument("--subdir", default=DEFAULT_SUBDIR,
                         help="subfolder under the shared path (default: %(default)s)")
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST,
-                        help="fleet manifest providing the roster "
+                        help="fleet manifest providing the roster and the "
+                             "per-machine declared choices (#5277, "
+                             "machines.<machine>.choices) "
                              "(default: .claude/configs/fleet-manifest.json)")
     parser.add_argument("--template", default=DEFAULT_TEMPLATE,
                         help="settings template carrying the canonical "
@@ -507,7 +590,8 @@ def main(argv=None):
 
     rows = [read_machine(state_dir, machine, now_s, max_age_s) for machine in roster]
     deny_canon = load_deny_canon(args.template)
-    drift, split, quorum = detect_drift(rows, deny_canon)
+    choices = load_machine_choices(args.manifest)
+    drift, split, quorum = detect_drift(rows, deny_canon, choices)
     deny_judged_by = "canon-inclusion" if deny_canon is not None else "consensus-equality"
 
     if args.json_output:

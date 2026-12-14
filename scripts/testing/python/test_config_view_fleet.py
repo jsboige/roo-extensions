@@ -82,9 +82,16 @@ class FleetConfigViewTest(unittest.TestCase):
 
     # -- helpers ----------------------------------------------------------
 
-    def _write_manifest(self, names):
+    def _write_manifest(self, names, choices=None):
+        """Write a fixture manifest; ``choices`` maps machine -> declared
+        judged-key values (#5277), written as ``machines.<machine>.choices``."""
+        choices = choices or {}
+        machines = {
+            name: ({"choices": choices[name]} if name in choices else {})
+            for name in names
+        }
         with open(self.manifest, "w", encoding="utf-8") as handle:
-            json.dump({"machines": {name: {} for name in names}}, handle)
+            json.dump({"machines": machines}, handle)
 
     def _write_template(self, deny):
         """The canonical ENSURE-list the drift verdict judges deny against
@@ -352,6 +359,156 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertIn("SANS majorite", out)
         self.assertIn("env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
         self.assertIn("0 machine(s) en derive sur les autres cles", out)
+
+    # -- declared seat choices (#5277) ----------------------------------------
+
+    CHOSEN = {
+        "env:CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000",
+        "model": "opus[1m]",
+    }
+
+    def _choice_snapshots(self):
+        """web1/web2 hold the consensus values; po-2028 holds a different
+        window and model — the measured ai-01 shape of #5277."""
+        self._write_state("myia-web1", _snapshot(FRESH_ISO))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO))
+        self._write_state(
+            "myia-po-2028",
+            _snapshot(
+                FRESH_ISO,
+                model="opus[1m]",
+                env={
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]",
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000",
+                    "ENABLE_TOOL_SEARCH": "true",
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000",
+                },
+            ),
+        )
+
+    def test_declared_choice_rendered_chosen_not_drift(self):
+        """Case 1/3: a value declared as the seat's choice is rendered
+        ``choisi`` and does not drive attention (exit 0)."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2", "myia-po-2028"],
+            choices={"myia-po-2028": dict(self.CHOSEN)},
+        )
+        self._choice_snapshots()
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("0 machine(s) en derive", out)
+        self.assertIn("choisi: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-po-2028"]["driftKeys"], [])
+        self.assertEqual(
+            per_machine["myia-po-2028"]["chosenKeys"],
+            ["env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", "model"],
+        )
+        self.assertEqual(per_machine["myia-web1"]["chosenKeys"], [])
+
+    def test_undeclared_divergent_value_is_still_drift(self):
+        """Case 2/3: the same divergent value with NO declaration stays drift
+        and drives exit 1 — the two outputs are distinct."""
+        self._choice_snapshots()  # manifest carries no choices
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("1 machine(s) en derive", out)
+        self.assertNotIn("choisi:", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(
+            sorted(per_machine["myia-po-2028"]["driftKeys"]),
+            ["env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", "model"],
+        )
+        self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], [])
+
+    def test_absent_key_with_other_choices_declared_stays_drift(self):
+        """Case 3/3: a declared model choice does not hide a key ABSENT from
+        the snapshot — absence is drift, distinct from the chosen output."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2", "myia-po-2028"],
+            choices={"myia-po-2028": {"model": "opus[1m]"}},
+        )
+        self._write_state("myia-web1", _snapshot(FRESH_ISO))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO))
+        self._write_state(
+            "myia-po-2028",
+            _snapshot(
+                FRESH_ISO,
+                model="opus[1m]",
+                env={
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]",
+                    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "230000",
+                    # ENABLE_TOOL_SEARCH absent: drift by absence
+                    "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000",
+                },
+            ),
+        )
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("env:ENABLE_TOOL_SEARCH", out)
+        self.assertIn("choisi: model", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-po-2028"]["driftKeys"],
+                         ["env:ENABLE_TOOL_SEARCH"])
+        self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], ["model"])
+
+    def test_stale_declared_choice_is_drift(self):
+        """A declaration the seat no longer honours (actual value differs) is
+        DRIFT: a stale declaration must not blind the reader."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2", "myia-po-2028"],
+            choices={"myia-po-2028": {"model": "sonnet"}},  # seat holds opus[1m]
+        )
+        self._choice_snapshots()
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertIn("model", per_machine["myia-po-2028"]["driftKeys"])
+        self.assertNotIn("model", per_machine["myia-po-2028"]["chosenKeys"])
+
+    def test_declared_choice_still_counts_in_consensus(self):
+        """A declared seat still votes: web2 declares (and holds) opus[1m],
+        po-2028 holds opus[1m] undeclared -> opus is the majority and the lone
+        sonnet seat drifts; the declaring seat is chosen, never blamed."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2", "myia-po-2028"],
+            choices={"myia-web2": {"model": "opus[1m]"}},
+        )
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, model="sonnet"))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, model="opus[1m]"))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, model="opus[1m]"))
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("1 machine(s) en derive", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-web1"]["driftKeys"], ["model"])
+        self.assertEqual(per_machine["myia-web2"]["driftKeys"], [])
+        self.assertEqual(per_machine["myia-web2"]["chosenKeys"], ["model"])
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+
+    def test_non_object_choices_ignored(self):
+        """A malformed ``choices`` (not an object) is ignored — the reader
+        judges as before, it neither crashes nor invents a choice."""
+        with open(self.manifest, "w", encoding="utf-8") as handle:
+            json.dump({"machines": {"myia-web1": {}, "myia-web2": {},
+                                    "myia-po-2028": {"choices": ["model"]}}},
+                      handle)
+        self._choice_snapshots()
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertNotIn("choisi:", out)
 
     # -- instrument (exit 2) --------------------------------------------------
 
