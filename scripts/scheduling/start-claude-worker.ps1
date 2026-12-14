@@ -2283,15 +2283,29 @@ function Test-GitHubDecision {
     # (mesure po-204 : github-4736 et github-4731, 3 passages). Les deux branches
     # historiques restent en tête : un wait-state qui résolvait déjà un numéro
     # résout le MÊME (un waitFor qui cite "#M" désigne toujours M).
+    #
+    # #5301 — un "#N" QUALIFIÉ n'est pas une issue de ce dépôt : `#(\d+)` prenait
+    # le premier "#chiffres" du texte, donc « fusion de ms#2139 … » résolvait
+    # roo-extensions#2139 (fermée en mai) à la place du 5278 porté par le TaskId,
+    # et chaque run reprenait sur un signal faux. La frontière négative exclut
+    # `ms#2139`, `rx#5273`, `repo#N` ; un `#N` nu (précédé d'espace, de début de
+    # chaîne ou de ponctuation) matche comme avant, et la résolution retombe
+    # sinon sur le numéro du TaskId (branche #4953). Le numéro retenu et sa
+    # source sont journalisés : un réveil faux est lisible dans le log.
     $IssueNumber = $null
-    if ($TaskId -match '#(\d+)') { $IssueNumber = $Matches[1] }
-    elseif ($WaitState.waitFor -match '#(\d+)') { $IssueNumber = $Matches[1] }
-    else { $IssueNumber = Get-WaitStateIssueNumber -TaskId $TaskId }
+    $IssueSource = $null
+    if ($TaskId -match '#(\d+)') { $IssueNumber = $Matches[1]; $IssueSource = 'TaskId' }
+    elseif ($WaitState.waitFor -match '(?<![A-Za-z0-9])#(\d+)') { $IssueNumber = $Matches[1]; $IssueSource = 'waitFor' }
+    else {
+        $IssueNumber = Get-WaitStateIssueNumber -TaskId $TaskId
+        if ($IssueNumber) { $IssueSource = 'TaskId (github-N)' }
+    }
 
     if (-not $IssueNumber) {
         Write-Log "  Pas d'issue number trouvée dans TaskId ou waitFor"
         return $false
     }
+    Write-Log "  Issue de décision : #$IssueNumber (source: $IssueSource)"
 
     try {
         # Vérifier si gh CLI disponible
