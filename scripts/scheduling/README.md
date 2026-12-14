@@ -45,12 +45,13 @@ Automated Claude Code worker that picks up GitHub issues and executes them via W
 
 What this means for the weekly `roo-rotate-scheduling-logs` task:
 
-- `-TaskTime '04:53'` is read as 04:53 **local on the day the trigger is built**; the boundary then carries the offset of that day.
-- The hour the scheduler **displays** (start time, next run) is not the fire hour. Measured on myia-web1 on 2026-12-13: the task fired at 04:53 local (03:53Z; dated archive folder created 03:53:04Z) while `schtasks /query /v` displayed 03:53:00 as start time and as next run.
+- `-TaskTime '04:53'` is read as 04:53 **local on the day the trigger is built**. Registered on myia-web1, the trigger reads `StartBoundary 2026-09-30T03:53:00+01:00` (02:53Z), not the `Z` form the cmdlet emits: the hour in the registered value is not the `-TaskTime` hour.
+- The hour the scheduler **displays** (start time, next run) is not the fire hour. The task fired at 04:53 local (03:53Z) on 2026-12-06 (read on 2026-12-12) and on 2026-12-13 (dated archive folder created 03:53:04Z) while `schtasks /query /v` displayed 03:53:00 as start time and as next run.
+- The seat's three daily tasks fired at the hour they display (03:17:01, 03:23:01 and 03:41:01 local on 2026-12-14). Why this weekly task fires at 03:53Z is **not established**.
 - On this build `Get-ScheduledTaskInfo` reports `LastRunTime` and `NextRunTime` with seconds equal to the minutes (03:17:17 where `schtasks` shows 03:17:01): read the hour and minute only.
-- **Not measured:** the local fire hour after a daylight-saving change.
+- **Not measured:** the local fire hour after a daylight-saving change (the seat's archive view holds one dated folder).
 
-**To verify that a run happened, read the last real run** (`schtasks /query /v`, "last run time", or the dated archive folder under `<ArchiveTo>\<machine>\`), never the displayed start or next-run hour.
+**To verify that a run happened, read the last real run** (`schtasks /query /v`, column "last run time", or the dated archive folder under `<ArchiveTo>\<machine>\`), never the displayed start or next-run hour.
 
 ---
 
