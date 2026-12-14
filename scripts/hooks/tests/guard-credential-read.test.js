@@ -718,6 +718,68 @@ deny(
   }
 );
 
+// --- Verification independante du 14/12 (c.294, troisieme passe) : regressions
+// BASH introduites par la branche, et cout du scan ------------------------------
+//
+// Mesure 14/12 sur ce siege, sur les arbres COMMITS de la branche : 84 formes
+// bash que `main` refuse (exit 2) passaient a exit 0 sur `44d47d91`, et 58
+// d'entre elles LISENT la cible en bash reel. Instrument : `bash -s`, la commande
+// arrive par STDIN. Un `bash -c <chaine>` lance depuis Windows perd un antislash
+// devant une quote (`$'a\\'` recu `$'a\'`) : le shell execute une autre commande
+// que celle que le hook a jugee, et la sonde mesure a cote. Marqueurs
+// synthetiques, fixtures dans un dossier temporaire.
+// Deux mecanismes dans stripComments, plus une regression de temps. Chaque forme
+// refusee ci-dessous a ete LUE par le shell avant correctif (exit 0 du hook,
+// sentinelle sur stdout) ; les contre-epreuves ne lisent rien.
+
+// Famille A — commentaire dans une substitution par backtick. Le commentaire
+// etait saute jusqu'a la fin de ligne et AVALAIT le backtick fermant : la cible
+// qui suivait sortait du scan. Sous bash le backtick fermant termine le
+// commentaire, y compris quand le `#` est dans un `$()` imbrique (l'echec de
+// l'analyse interne n'arrete pas la commande).
+deny("bash : commentaire dans une substitution par backtick (BT01)", "Bash", { command: "cat a`: # x` b .env" });
+deny("bash : idem dans une chaine double, cible hors chaine (BT02)", "Bash", { command: 'cat "a`: # x` b" .env' });
+deny("bash : idem, cible apres la chaine fermee (BT03)", "Bash", { command: 'cat "a`: # x`" y .env' });
+deny("bash : commentaire dans une substitution, cible collee au fermant (BT04)", "Bash", { command: "cat a`: # x` .env" });
+deny("bash : `#` dans un `$()` imbrique dans une substitution (BT27)", "Bash", { command: "cat a`echo $(echo # x)` b .env" });
+deny("bash : substitution dans une chaine double, cible apres la chaine (XB62)", "Bash", { command: 'cat "x`: # y` z" .env' });
+// Contre-epreuve : la substitution est FERMEE et le `#` qui suit est un vrai
+// commentaire top-level — rien n'est lu.
+pass("bash : vrai commentaire APRES une substitution fermee (contre-epreuve)", "Bash", { command: "cat a`echo x` foo.txt # .env" });
+
+// Famille B — `$` echappe ou PID : pas de chaine ANSI-C. La pile ouvrait une
+// chaine ANSI-C sur tout `$'`, y compris `\$'` (dollar litteral suivi d'une quote
+// simple) et `$$'` (PID puis quote simple). Le `\'` y echappait la quote, la
+// chaine se fermait au mauvais endroit, et le `#` qui suivait avalait la cible.
+// En shell reel `$$` est le PID (messages d'erreur `404a`, `406a\ # x`).
+deny("bash : `\\$'` est un dollar echappe, pas une chaine ANSI-C", "Bash", { command: "cat " + BS + "$'a" + BS + "'' # x' y .env" });
+deny("bash : idem, un autre verbe d'affichage", "Bash", { command: "head " + BS + "$'a" + BS + "'' # x' y .env" });
+deny("bash : `$$'` est le PID puis une quote simple", "Bash", { command: "cat $$'a" + BS + "'' # x' y .env" });
+// Contre-epreuves : une VRAIE chaine ANSI-C (`$'a\''` vaut `a'`) puis un vrai
+// commentaire ; un PID puis une quote simple fermee ; un dollar echappe sans
+// commentaire fonctionnel — rien n'est lu.
+pass("bash : vraie chaine ANSI-C puis vrai commentaire (contre-epreuve)", "Bash", { command: "cat $'a" + BS + "'' # x' y .env" });
+pass("bash : PID puis quote simple fermee, puis vrai commentaire (contre-epreuve)", "Bash", { command: "cat $$'a' # x' y .env" });
+pass("bash : dollar echappe puis quote simple, puis vrai commentaire (contre-epreuve)", "Bash", { command: "cat foo.txt " + BS + "$'a' # .env" });
+
+// Famille C — le cout du scan. La classe du prefixe de chemin du verbe portait
+// l'antislash (`[\w.:+~\\-]`), a cote de son terminateur `[\\/]` : deux classes
+// qui se recouvrent dans une alternative repetee, retour arriere exponentiel
+// sur une suite d'antislashs (mesure 14/12 : `cat "<28 antislashs>" .env`
+// 4,8 a 5,5 s de `87c4db0c` a `44d47d91`, 2,8 ms sur `main` ; 32 antislashs
+// au-dela de 20 s). L'antislash sort de la classe : la langue reconnue est la
+// meme (tout antislash interne termine un groupe) et le refus est immediat.
+{
+  const t0 = Date.now();
+  const res = call("Bash", { command: "cat \"" + BS.repeat(28) + "\" .env" });
+  const ms = Date.now() - t0;
+  check(
+    "bash : 28 antislashs dans un argument cite restent lineaires (refus en moins de 2 s)",
+    res.code === 2 && ms < 2000,
+    "exit=" + res.code + " ms=" + ms
+  );
+}
+
 // --- Revue independante 11/12 : `*>` dans une chaine confiee a un AUTRE lexer --
 // Lever la redirection des qu'elle figurait dans le segment du verbe la levait
 // aussi dans une chaine que l'outil PowerShell confie a un autre interprete.

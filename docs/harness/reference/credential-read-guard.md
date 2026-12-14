@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (409 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (423 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -162,6 +162,24 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
     hors de toute sous-expression `$(` ouverte**. Frères mesurés le même jour, **trous de `main`** (exit 0
     sur `main`, sur la tête et après correctif ; lecture sur 5.1 et 7.7.1) : la même forme avec des
     parenthèses non citées, un `$(` ou un `@(` de premier niveau — #5331.
+  - **Commentaire dans une substitution par backtick, `$` échappé, PID** (vérification indépendante du
+    14/12, troisième passe — régressions de la branche sous bash, que `main` refusait) : deux mécanismes de
+    la pile de guillemets laissaient lire une cible. (1) Le texte d'un commentaire était retiré jusqu'à la
+    fin de ligne et **avalait le backtick fermant** d'une substitution : ``cat a`: # x` b .env``,
+    ``cat "a`: # x` b" .env``, ``cat a`: # x` .env``, et le `#` écrit dans un `$()` imbriqué —
+    ``cat a`echo $(echo # x)` b .env`` (l'échec de l'analyse interne n'arrête pas la commande). Sous bash
+    le backtick fermant termine le commentaire : il borne désormais le retrait. (2) `$'` ouvrait une
+    chaîne ANSI-C **sans regarder le `$`** ; or `\$'` est un dollar littéral et `$$'` le PID, suivis d'une
+    quote simple ordinaire. Le `\'` échappait la quote, la chaîne se fermait au mauvais endroit, et le `#`
+    qui suivait avalait la cible : ``cat \$'a\'' # x' y .env``, ``cat $$'a\'' # x' y .env``. **Mesure
+    14/12** (ce siège, marqueurs synthétiques) : les 140 cas bash du corpus de cette passe, rejoués dans
+    git bash, 87 lisent une cible. Formes que `main` refuse et qui lisent : 58 tolérées par `4e856327`
+    et `44d47d91`, 0 après correctif ; refus neufs par rapport à `main` sur ce corpus : 0. Sans lecture,
+    et désormais tolérées alors que `main` refusait : 28 (20 que la tête tolérait déjà, 8 qu'elle
+    refusait encore — effet de la lecture correcte de `\$'` et `$$'`, par exemple
+    ``cat \$'a\'' x' # .env' y .env``). **Instrument** : un `bash -c <chaîne>` lancé depuis Windows perd un
+    antislash devant une quote (`$'a\\'` arrive `$'a\'`), et le shell exécute une autre commande que celle
+    que la garde a jugée ; la sonde passe la commande par **stdin** (`bash -s`).
   - **Coût du scan** (mesure 12/12) : le segment d'un verbe s'arrête au **verbe suivant**. Sans cette
     borne, une ligne qui enchaîne beaucoup de verbes donnait à chaque verbe tout ce qui suivait — 2 000
     verbes sur 42 Ko : 16 889 ms sur la tête de la PR #5308, et 16 454 ms sur `main` (même forme, que
@@ -173,7 +191,14 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
     27 ms, contre 17,6 ms sur `87c4db0c` et `addc1e24`. Sur la même ligne où chaque verbe porte un
     `*>` (`(Get-Content *> a) x`), 68 ms contre 41 ms sur `addc1e24` et 28 ms sur `87c4db0c` —
     `main` refuse au premier verbe (17 ms), son chiffre n'est pas comparable. Le correctif coûte
-    donc ≈ 27 ms sur cette ligne pathologique, pour un absolu de 68 ms.
+    donc ≈ 27 ms sur cette ligne pathologique, pour un absolu de 68 ms. **Suite d'antislashs** (mesure
+    14/12, troisième passe) : la classe du préfixe de chemin de `VERB_RE` portait l'antislash à côté de
+    son terminateur — deux classes qui se recouvrent dans une alternative répétée, retour arrière
+    exponentiel, depuis `87c4db0c`. ``cat "` + 28 antislashs + ``" .env`` : 5 363 ms puis 5 137 ms sur
+    `44d47d91` (306 à 364 ms à 24, plus de 20 s à 32 d'après la vérification), 0,1 ms sur `main` comme
+    après correctif (2 000 antislashs : 0,7 à 0,8 ms). La langue reconnue est inchangée : tout antislash interne termine un
+    groupe, l'ancienne classe décrivait la même langue de façon ambiguë (différentiel sur 100 000
+    chaînes aléatoires : 0 différence de portée).
   - **Témoin en shell réel (mesure 13/12)** : 1 373 formes de PowerShell — les formes nommées de la
     revue et un représentant par famille du corpus de 34 690 — jouées dans PowerShell 5.1 et 7.7.1 sur
     des fixtures synthétiques, et 14 formes de bash dans git bash. **Sur ce témoin**, aucune des 107
@@ -331,9 +356,16 @@ déploie rien.
   sortie, dossier, chemin introuvable).
 - **Coût pathologique d'un texte court** (mesuré 13/12 par la passe indépendante, sur `main` comme
   sur la tête corrigée) : un segment de 66 caractères (`x\a\` répété 16 fois après un séparateur) expire
-  à 20 s (processus tué) ; 12 répétitions (50 caractères) prennent ≈ 1,6 s. Une expression du scan
-  rétro-analyse de façon catastrophique ; le mécanisme exact n'est pas isolé. Préexistant, hors du
-  changement `*>` : non corrigé ici, consigné.
+  à 20 s (processus tué) ; 12 répétitions (50 caractères) prennent ≈ 1,6 s. **Mécanisme isolé et corrigé
+  le 14/12** : même cause que la suite d'antislashs (voir « Coût du scan »). Mesure 14/12, en processus,
+  sur `cat foo.txt; ` suivi de `x\a\` répété : 12 répétitions 251 ms sur `main` et 286 ms sur
+  `44d47d91`, 0,3 à 0,5 ms après correctif ; 64 répétitions (269 caractères) 0,1 ms.
+- **Séparateur à l'intérieur d'une substitution par backtick** (mesuré 14/12, git bash, marqueurs
+  synthétiques ; trous de `main`, hors du changement `*>`) : un `;` ou une fin de ligne écrit **dans** la
+  substitution termine l'instruction pour le scan, alors que le shell continue la commande.
+  ``cat a`echo x; # y` .env``, ``cat a`: ;# x` b .env`` et ``cat a`: # x`` suivi d'une fin de ligne puis
+  de `` ` b .env`` lisent `.env` et passent, sur `main`, sur la tête et après le correctif du 14/12 : la
+  carte de premier niveau ne suit pas l'imbrication des backticks. Complément du 14/12 à #5331.
 - **Scripts et encodages** : un `.ps1` qui lit le fichier, `base64`, UTF-16, `python -c` : hors
   périmètre.
 - **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type

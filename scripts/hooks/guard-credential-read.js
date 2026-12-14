@@ -74,8 +74,14 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
 // dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
 // difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
+// Le prefixe de chemin n'admet PAS l'antislash dans sa classe de caracteres
+// (`[\w.:+~-]`) : `[\\/]` le termine, et deux classes qui se recouvrent
+// rendent `(?:A*B)*` ambigu — retour arriere exponentiel sur une longue suite
+// d'antislashs (mesure 14/12 : `cat "<28 antislashs>" .env` 5 168 ms sur la
+// tete corrigee, 2,8 ms sur main ; n=32 au-dela du delai de 20 s). La langue
+// acceptee est mesuree inchangee (differential sur corpus aleatoire, 14/12).
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(|)]|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(|)]|$)`,
   "gi"
 );
 
@@ -808,6 +814,18 @@ function stripComments(segment, tool) {
     }
     return n % 2 === 1;
   };
+  // Le `$` en i est-il precede d'un nombre IMPAIR d'antislashs (donc echappe) ?
+  // Un `$` echappe n'ouvre rien : `\$'` est un dollar litteral suivi d'une
+  // quote simple ordinaire.
+  const dollarEscaped = (i) => {
+    let k = i - 1;
+    let n = 0;
+    while (k >= 0 && segment[k] === "\\") {
+      n += 1;
+      k -= 1;
+    }
+    return n % 2 === 1;
+  };
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
     const ctx = cur();
@@ -861,14 +879,25 @@ function stripComments(segment, tool) {
       if (c === '"') stack.pop();
       continue;
     }
-    if (bash && c === "$" && segment[i + 1] === "'") {
+    // Sous bash, `$'...'` n'est une chaine ANSI-C que si le `$` n'est pas
+    // echappe et ne fait pas partie de `$$` (PID). Sans ces deux gardes, `\$'`
+    // (dollar litteral) et `$$'` (PID puis quote simple) sont lus en ANSI-C :
+    // le `\'` y echappe la quote, la chaine se ferme au mauvais endroit, et le
+    // `#` qui suit avale la cible au lieu de la laisser au scan (mesure 14/12,
+    // `cat \$'a\'' # x' y .env` lit `.env` en shell reel).
+    if (bash && c === "$" && segment[i + 1] === "'" && !dollarEscaped(i) && !(segment[i - 1] === "$" && !dollarEscaped(i - 1))) {
       out += c + segment[i + 1];
       i += 1;
       stack.push({ kind: "ansic" });
       continue;
     }
     if (bash && c === "`") {
-      if (ctx.bt) stack.pop(); // le ` fermant de la substitution
+      // Le ` fermant ferme la substitution la plus interne et tout ce qui est
+      // ouvert au-dessus : dans `cat a`echo $(echo # x)` b .env`, le commentaire
+      // est borne par ce `, le cadre `$(` reste en sommet de pile, et le ` ferme
+      // l'un et l'autre (mesure 14/12).
+      const btFrame = stack.map((f) => f.bt === true).lastIndexOf(true);
+      if (btFrame !== -1) stack.length = btFrame;
       else stack.push({ kind: "code", depth: 0, bt: true });
       out += c;
       continue;
@@ -902,6 +931,19 @@ function stripComments(segment, tool) {
       continue;
     }
     if (c === "#" && COMMENT_START_RE.test(segment[i - 1] || "") && !escapedBlank(i)) {
+      // Sous bash, un commentaire dans une substitution par backtick s'arrete
+      // au backtick FERMANT : le shell trouve ce backtick avant de lire le
+      // commentaire (mesure 14/12, verification independante : `cat a`: # x`
+      // b .env` execute `cat a b .env`, sentinelle sur stdout ; idem quand le
+      // `#` est dans un `$( )` imbrique : `cat a`echo $(echo # x)` b .env`
+      // lit `.env`, l'echec du parse interne n'empechant pas la suite). Sans
+      // cette borne, le saut jusqu'au `\n` avalait le backtick et la cible.
+      const insideBt = stack.some((f) => f.bt === true);
+      if (insideBt) {
+        while (i + 1 < segment.length && segment[i + 1] !== "\n" && segment[i + 1] !== "`") i += 1;
+        if (i + 1 < segment.length && segment[i + 1] === "\n") { i += 1; out += "\n"; }
+        continue;
+      }
       while (i < segment.length && segment[i] !== "\n") i += 1;
       if (i < segment.length) out += "\n";
       continue;
