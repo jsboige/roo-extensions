@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (670 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (790 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -221,11 +221,19 @@ douteux, refus par nom), `type^.\env` et `^type\.env` (par nom), `cd /d ".claude
 
 **Restent non couverts** (mesurés le 14/12, hors du périmètre de l'issue) : `chdir` (`cmd /c
 "chdir .claude && type settings.json"` et `chdir /d` lisent et passent — suivi en issue séparée) ;
-les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd : le séparateur collé
-(`cat,.env`, `cat;.env`, `cat=.env`, `cat^.env`, `cat/.env`, et de même `strings`, `head`, `tail`,
-`less`, `nl` — `more` pour le seul circonflexe) lit sous cmd.exe et passe sur les trois gardes —
-mesuré par cmd.exe sur 2 940 textes, 13/12 ; avec un blanc (`strings .env`, `head .env`), ces
-commandes sont refusées par les trois gardes ; hors de cmd.exe, non mesuré pour ces commandes.
+les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd. Deux familles, à ne
+pas confondre : **(a)** le séparateur collé au verbe **suivi d'un blanc** (`cat, .env`, `cat; .env`,
+`cat= .env`, `cat^ .env`, `cat/ .env`, et de même `strings`, `head`, `tail`, `less`, `nl` — `more`
+pour le seul circonflexe) **lit** sous cmd.exe et **passe** les trois gardes — 17 faux négatifs
+identiques sur `main` et sur cette tête, mesurés le 14/12 (oracle du 13/12 concordant : `cat,
+.env`=LIT) ; suivi en **#5418**. **(b)** Le même séparateur collé **sans blanc** (`cat,.env`,
+`more^.env`, `cat/.env`…) **ne lit rien** : le programme reçoit `,.env`, ou le nom de commande est
+soudé (`more.env` : commande inconnue) — re-mesuré le 14/12, 18 lignes Git Bash et PowerShell ;
+la phrase antérieure de ce paragraphe citait (b) comme lisant, c'était (a) qui lisait. Avec un
+blanc **et sans séparateur** (`strings .env`, `head .env`), ces commandes sont refusées par les
+trois gardes. Un circonflexe **dans** le mot du programme (`c^at .env`, `mo^re .env`) lit et passe
+sur les trois gardes — **#5416**. Le `(` collé (`cat( .env`) est déjà refusé. Hors de cmd.exe, non
+mesuré pour ces commandes.
 L'écriture `cmd /c "type> .env"` tronque `.env` à 0 octet : c'est une écriture, hors du contrat de
 la garde (affichage).
 
@@ -237,7 +245,7 @@ sans la condition blanc/séparateur — tué par les seules formes collées deva
 circonflexe non retiré des jetons cmd ; circonflexe retiré hors zone ; `cdEvents` toujours `CD_RE`
 / toujours `CD_CMD_RE` ; `CD_CMD_RE` sans `/d` / sans le guillemet ouvrant ; `scanCommand` sans
 `cmdZone`. **Boîte blanche** (6 pins) : `cdEvents` lit `/d` et le guillemet ouvrant seulement dans
-la zone cmd, le guillemet de fin reste dans le dossier. **Suite** : 386 assertions (119 nouvelles :
+la zone cmd, le guillemet de fin reste dans le dossier. **Suite** : 647 assertions (119 nouvelles :
 75 refus, 38 contre-épreuves, 6 pins), 77 rouges sur la tête d'avant (74 refus + 3 pins), toutes
 les contre-épreuves vertes des deux côtés. **Différentiel** (corpus A, 13 824 commandes, gardes
 chargées dans un même processus) : 13 824 verdicts identiques, aucun refus nouveau, aucun refus
@@ -751,7 +759,7 @@ déploie rien.
   De même, `cd /d <dossier>` perdait l'ancre du dossier — `cmd /c "cd /d .claude && type
   settings.json"` lit `.claude\settings.json` et passait. **Couvert par #5363** (14/12) : voir
   § « La zone `cmd.exe` » pour la règle et la mesure ; restent non couverts `chdir` et les
-  commandes externes.
+  commandes externes (séparateur + blanc : #5418 ; circonflexe dans le mot du programme : #5416).
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
