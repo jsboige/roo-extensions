@@ -39,6 +39,20 @@ Automated Claude Code worker that picks up GitHub issues and executes them via W
 | `install-config-view-publisher-schtask.ps1` | Install/uninstall the hourly `roo-config-view-publisher` task (#3833 step 4, cases 17-19 of #603) — runs `config-view.py --write` under `pythonw.exe`, no console window (#4771) (whitelist-masked config snapshot → atomic overwrite of `<shared>/config-view/<machine>.json`); `-WhatIf` dry-run supported; install runs without elevation (RunLevel Limited, current user); **refuses to install when `COMPUTERNAME` is not a fleet-manifest key** (the fleet reader enumerates manifest keys — a snapshot under any other name would never be read); freshness of the state file IS the liveness signal (aggregated drift view: `config-view-fleet.py`) | Fleet rollout |
 | `install-fleet-view-check-schtask.ps1` | Install/uninstall the hourly `roo-fleet-view-check` task (#3833 / #603 case 19) — runs `run-fleet-view-check.py` under `pythonw.exe`, no console window (#4771): BOTH aggregated readers in-process → ONE atomic verdict record (`<profile>\.roo-state-manager\fleet-view\last-check.json`) naming not-fresh seats, drifting machines and split keys; exit 0 = verdict recorded (green or attention), exit 2 = instrument could not measure; quiet channel (nothing posted); `-WhatIf` dry-run supported; install runs without elevation (RunLevel Limited, current user); **no roster guard** (it only reads the shared store, unlike the config-view publisher) | Fleet rollout |
 
+### The start boundary is transmitted as a UTC instant (#5362)
+
+`New-ScheduledTaskTrigger -At` hands the scheduler a **UTC instant**: the `StartBoundary` it builds ends with `Z`. An `"HH:mm"` string, or a `[datetime]` of Kind `Unspecified` or `Local`, is converted with the offset in effect on the boundary's date; a `[datetime]` of Kind `Utc` is passed through unchanged. Measured on myia-web1 (Windows Server 2019) with Windows PowerShell 5.1.17763.9479 and PowerShell 7.6.10: 14 argument forms (weekly, daily, once), same result under both engines.
+
+What this means for the weekly `roo-rotate-scheduling-logs` task:
+
+- `-TaskTime '04:53'` is read as 04:53 **local on the day the trigger is built**. Registered on myia-web1, the trigger reads `StartBoundary 2026-09-30T03:53:00+01:00` (02:53Z), not the `Z` form the cmdlet emits: the hour in the registered value is not the `-TaskTime` hour.
+- The hour the scheduler **displays** (start time, next run) is not the fire hour. The task fired at 04:53 local (03:53Z) on 2026-12-06 (read on 2026-12-12) and on 2026-12-13 (dated archive folder created 03:53:04Z) while `schtasks /query /v` displayed 03:53:00 as start time and as next run.
+- The seat's three daily tasks fired at the hour they display (03:17:01, 03:23:01 and 03:41:01 local on 2026-12-14). Why this weekly task fires at 03:53Z is **not established**.
+- On this build `Get-ScheduledTaskInfo` reports `LastRunTime` and `NextRunTime` with seconds equal to the minutes (03:17:17 where `schtasks` shows 03:17:01): read the hour and minute only.
+- **Not measured:** the local fire hour after a daylight-saving change (the seat's archive view holds one dated folder).
+
+**To verify that a run happened, read the last real run** (`schtasks /query /v`, column "last run time", or the dated archive folder under `<ArchiveTo>\<machine>\`), never the displayed start or next-run hour.
+
 ---
 
 ## Quick Start
