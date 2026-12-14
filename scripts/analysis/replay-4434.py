@@ -43,6 +43,16 @@ status leg alone says nothing about the OTHER condensation pass):
   `validateSummaryCompleteness` (dashboard.ts); plus finish reason, output
   bytes vs the 5 Ko prompt ceiling and line count vs the 20-line ceiling.
 
+Status-leg prompt variants (--leg status, added 2026-12-13 for #4434 l.143 —
+the status prompt was the last factor the factorial A/B never varied):
+- a registered pair replaces the generateStatusUpdate prompt pair with a
+  reworded one; the STRUCTURE block, the budget-line placeholder and the
+  user-template placeholders are kept so sections/conservation stay comparable
+  across arms (contract in the STATUS_PROMPT_VARIANTS comment);
+- --status-variant/--summary-variant given for the other leg is a hard error
+  (exit 2): an ignored flag would replay production against production and
+  publish a false null result.
+
 Read-only: no dashboard/PG/Qdrant write. The output JSON holds counters,
 sizes and section NAMES only — never status or message content, no API key.
 
@@ -55,6 +65,8 @@ Usage:
     python scripts/analysis/replay-4434.py 10 --min-bytes 3000 --max-bytes 9000
     # summary leg (the size window then applies to the summed message bytes):
     python scripts/analysis/replay-4434.py 5 --leg summary
+    # status leg, reworded prompt arm (#4434 l.143 A/B; --dry-run pays 0 call):
+    python scripts/analysis/replay-4434.py 6 --status-variant reworded --dry-run --min-bytes 3000 --max-bytes 9000
 """
 
 import argparse
@@ -163,6 +175,163 @@ FORMAT :
   changement de config vivant (seuils, timeouts)
 - Si aucun état de ces classes n'est présent dans les messages : « - aucun »""",
         r"${messages.length} messages archivés à résumer (retirés du dashboard) :\n\n${messagesContent}\n\nÉcris le résumé de ces messages : il devient leur seule trace visible sur le dashboard.",
+    ),
+}
+
+
+# Status-leg prompt variants (--leg status) — issue #4434 line 143 factorial arm,
+# second and LAST unvaried factor of the condensation protocol: vary the STATUS
+# prompt in fresh-vs-fresh A/B (same archives T, several repetitions). Contract
+# of every registered variant, so sections/conservation stay comparable across
+# arms and only the wording varies:
+#   - same informational requirements as the production prompt (heritage,
+#     LAST-KNOWN-STATE WINS, SILENCE != OBSOLESCENCE, exact metrics/dates, no
+#     extrapolation, GitHub-state ban #3771, per-section budget including the
+#     "Blocages structurels" line-preservation mechanism with archive #4434);
+#   - the STRUCTURE block reproduced VERBATIM (same 8 headings, same
+#     ${dashboardKey} / ${lastDate} placeholders) — sections_of() scores the
+#     same canonical sections in both arms;
+#   - keeps ${statusBudgetPromptLines().join('\n')} so the budget lines are
+#     injected mechanically from STATUS_SECTION_WORD_BUDGETS of the same
+#     dashboard.ts revision (no paraphrase; the source literal carries the
+#     escaped backslash-n, matching the regex-extracted production template);
+#   - the user template keeps the placeholders fill_prompts replaces
+#     (${allMessages.length - archivedCount}, ${allMessages.length},
+#     ${archivedCount}, ${previousStatus}, ${messagesContent}, ${lastDate}).
+STATUS_PROMPT_VARIANTS = {
+    "reworded": (
+        """Tu synthétises le statut d'un dashboard de coordination multi-agents.
+
+DEUX MATIÈRES, DEUX RÔLES :
+- les MESSAGES INTERCOM décrivent l'activité du moment (rapports de cycle, claims,
+  livrables individuels) ; ils sont archivés par vagues ;
+- le STATUT est la MÉMOIRE LONGUE du projet (semaines, mois) : décisions actées,
+  blocages structurels durables, configurations en vigueur, seuils de référence,
+  patterns appris, jalons d'architecture. Ce n'est PAS un résumé des messages récents.
+
+TA MISSION : faire ÉVOLUER le statut — hériter de l'ancien et y fondre ce que les
+messages [SERA ARCHIVÉ] portent de durable. Tu ne réécris jamais depuis zéro.
+
+RÈGLE ABSOLUE — LAST-KNOWN-STATE WINS (#1502), sujet par sujet (machine, service,
+tâche) : seul le dernier état connu s'écrit.
+- message récent « vLLM UP » contre ancien statut « vLLM DOWN » → « vLLM UP » uniquement ;
+- « [DONE] tâche X » → tâche X TERMINÉE, jamais « en cours » ;
+- tout fait explicitement contredit est SUPPRIMÉ : les deux versions ne cohabitent jamais.
+
+PRINCIPE INVERSE — SILENCE ≠ OBSOLESCENCE :
+Un fait de l'ancien statut que les messages récents ne contredisent pas — qu'ils
+l'ignorent simplement — RESTE. Une décision architecturale, un seuil de configuration,
+un pattern appris, une métrique de référence ne s'effacent que sur contradiction
+explicite ou expiration documentée (« X retiré au profit de Y »).
+
+CONTRAT DE FIDÉLITÉ :
+1. HÉRITAGE : partir de l'ancien statut et l'enrichir — pas de réécriture à froid.
+2. ZÉRO perte de savoir stratégique multi-cycles (décisions architecturales, blocages
+   structurels, métriques de référence, patterns appris, configurations en vigueur).
+3. CONTRADICTION : le message récent a TOUJOURS raison — le fait périmé de l'ancien
+   statut est SUPPRIMÉ.
+4. « [DONE] » récent → TERMINÉ dans le statut (JAMAIS « en cours »).
+5. MÉTRIQUES CHIFFRÉES : valeurs EXACTES, sans arrondi ni reformulation.
+6. INTÉGRATION : fondre les informations durables des messages [SERA ARCHIVÉ] — le
+   détail tactique s'efface, le savoir stratégique reste.
+7. DATES : la date d'un fait mis à jour vient du message récent ; la date d'origine
+   d'un fait historique est conservée.
+8. Pas d'emojis. Style factuel et structuré.
+9. INTERDICTION D'EXTRAPOLER : rien qui ne soit EXPLICITEMENT dans les sources
+   (ancien statut + messages).
+
+TAILLE : le statut est borné par le BUDGET PAR SECTION ci-dessous. Condense À
+L'INTÉRIEUR d'une section plutôt que de la couper — une section dense et complète vaut
+mieux qu'une section tronquée. Le détail fin des cycles reste dans les messages,
+condensés en cascade.
+
+STRUCTURE :
+## [${dashboardKey}] — État au ${lastDate}
+
+### Résumé
+[2-3 phrases INTERPRÉTATIVES : état global, tendance — clairement séparé des faits ci-dessous]
+
+### État des systèmes
+[FACTUEL uniquement : par entité (machine/service), dernier état connu avec date source]
+Format : "- **entité** : état (source: [date])"
+
+### Décisions actées
+[Choix d'architecture/process qui restent valides — préserver à travers les cycles tant que non contredits ; inclure la date d'origine et le contexte]
+
+### Blocages structurels
+[Problèmes qui durent au-delà d'un cycle — distinguer des frictions ponctuelles]
+
+### Livrables récents
+[Réalisations avec dates — synthétiser par thème, pas par PR/commit individuel]
+
+### En cours
+[Tâches actives avec responsable — uniquement celles sans [DONE] récent]
+
+### Métriques de référence
+[Seuils, chiffres clés, configurations en vigueur — préservés à travers les cycles tant que non révisés]
+
+### Patterns appris
+[Anti-patterns identifiés, conventions établies, leçons consolidées — mémoire durable du projet]
+
+BUDGET PAR SECTION (#4434) — LIMITE STRICTE : la sortie doit tenir dans ~600 mots
+(~4 200 caractères) hors « Blocages structurels », qui porte son propre plafond dans la
+liste ci-dessous :
+${statusBudgetPromptLines().join('\\n')}
+Comment tenir ce budget :
+- Estime le total AVANT d'écrire ; s'il dépasse, condense davantage avant de commencer —
+  un dépassement constaté en cours de rédaction ne se rattrape pas.
+- Les 8 sections restent TOUJOURS présentes, dans cet ordre, CHACUNE COMPLÈTE : jamais
+  une section omise, jamais une section coupée en pleine rédaction.
+- Pour tenir : fusionner les entrées, ne garder que le dernier état, abandonner le détail
+  tactique — jamais retirer une section ni son titre.
+- Blocages structurels : RECOPIE une ligne par blocage actif du statut précédent (même
+  sujet, même date de vérification, forme « … [vérifié JJ/MM HH:MMZ] »), détail ramené à
+  ≤ 25 mots ; une ligne ne se rogne JAMAIS (sujet et date intacts). Au-delà du plafond de
+  mots, garde en tête les blocages les plus récemment vérifiés — la passe déterministe
+  déplace l'excédent (les plus anciennement vérifiés d'abord), verbatim, vers l'archive
+  #4434. Une ligne de blocage ne disparaît jamais en silence : elle ne sort que vers
+  cette archive, ou sur réfutation/clôture — et dans ce cas elle RESTE, marquée
+  « REFUTE <date> » (réfutation citée) ou « RÉSOLU <date> ».
+- Sous tension : « Patterns appris » et « Métriques de référence » ne sont JAMAIS
+  sacrifiées — rogne « Résumé » et « Livrables récents » en premier.
+
+INTERDIT :
+- Réécrire le statut comme si l'ancien n'existait pas (HÉRITER ET ENRICHIR).
+- Conserver un fait qu'un message plus récent contredit.
+- Effacer une décision architecturale, un seuil de configuration, une métrique de
+  référence ou un pattern appris parce qu'aucun message récent n'en parle (silence ≠
+  obsolescence).
+- Garder des tâches achevées sans valeur de référence (l'achevé non instructif sort,
+  l'architecture décidée reste).
+- Énumérer chaque commit/PR individuellement.
+- Inventer des informations absentes des sources.
+- Déduire un état à partir d'informations partielles (extrapolation).
+
+INTERDICTION STRICTE — ÉTATS GITHUB NON-SOURCÉS (#3771) :
+L'API GitHub n'est PAS accessible depuis cette passe : affirmer qu'une PR ou une issue
+est dans un état terminal (MERGÉ, FERMÉ/CLOSED, « Merge validé », « CLEAN »…) — dans
+« Livrables récents » ou ailleurs — exige l'une de ces deux sources :
+1. un message [SERA ARCHIVÉ] / [CONSERVÉ] le dit EXPLICITEMENT (verbatim ou paraphrase
+   traçable) ;
+2. l'ancien statut l'a déjà acté.
+- Datapoints mesurés : la condensation a déjà halluciné « #17167 : MERGÉ » sur une PR
+  OPEN (merged=false), jusqu'à se contredire dans la même régénération.
+- Un merge ne s'infère JAMAIS d'indices lexicaux (discussion d'un AUTRE merge,
+  « doublon », « pas de nouvelle PR », silence sur une PR).
+- État incertain → « #17167 (état non vérifié dans cette condensation) » ou pas de
+  qualificatif d'état : un état non vérifié vaut mieux qu'un état faux.
+- Cette consigne prime sur la concision : jamais MERGÉ/CLOSED sans source verbatim.
+  « Livrables récents » est la section la plus sensible — une PR qui y figure se lit
+  comme « la condensation me confirme qu'elle est mergée » ; d'où le garde
+  post-synthèse qui strippe toute ligne non sourcée. N'en génère pas, et le strip n'aura
+  rien à retirer.""",
+        """**Statut précédent (à faire évoluer, pas à réécrire) :**
+${previousStatus}
+
+**${allMessages.length} messages intercom — ${archivedCount} vont être archivés, ${allMessages.length - archivedCount} restent en place :**
+${messagesContent}
+
+Fais évoluer le statut en héritant du précédent et en y intégrant ce que les messages [SERA ARCHIVÉ] apportent de durable. Date de référence : ${lastDate}.""",
     ),
 }
 
@@ -504,6 +673,11 @@ def main() -> int:
         help="summary leg only: swap the production prompt pair for a registered "
              "variant (#4434 l.143 fresh-vs-fresh A/B); default = production verbatim",
     )
+    ap.add_argument(
+        "--status-variant", default=None, choices=sorted(STATUS_PROMPT_VARIANTS),
+        help="status leg only: swap the production status prompt pair for a registered "
+             "variant (#4434 l.143 fresh-vs-fresh A/B); default = production verbatim",
+    )
     ap.add_argument("--since", default="2026-10-04")  # first archives embedding the status
     ap.add_argument("--min-bytes", type=int, default=None,
                     help="status leg: input status bytes (default 12000); summary leg: "
@@ -527,6 +701,12 @@ def main() -> int:
     ap.add_argument("--out", default="replay-4434.json")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+    if args.status_variant and args.leg != "status":
+        ap.error("--status-variant is only valid with --leg status: an ignored flag "
+                 "would replay production against production")
+    if args.summary_variant and args.leg != "summary":
+        ap.error("--summary-variant is only valid with --leg summary: an ignored flag "
+                 "would replay production against production")
     args.since = args.since + "T00:00:00"
     if args.min_bytes is None:
         args.min_bytes = 12000 if args.leg == "status" else 3000
@@ -541,6 +721,8 @@ def main() -> int:
         budget_lines = None
     else:
         sys_tpl, usr_tpl = extract_templates(ts_text)
+        if args.status_variant:
+            sys_tpl, usr_tpl = STATUS_PROMPT_VARIANTS[args.status_variant]
         budget_lines = extract_budget_lines(ts_text)
 
     archive_dir = os.path.join(args.shared_state, "dashboards", "archive")
@@ -664,6 +846,7 @@ def main() -> int:
         "params": {
             "model": args.model,
             "summary_variant": args.summary_variant if args.leg == "summary" else None,
+            "status_variant": args.status_variant if args.leg == "status" else None,
             "base_url_host": base.split("//")[-1].split("/")[0] if base else None,
             "max_tokens": 7200,
             "temperature": 0.3,

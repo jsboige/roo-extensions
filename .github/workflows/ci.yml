@@ -37,6 +37,10 @@ on:
       # main push touching it must re-trigger the unit-pester job (same rule as every
       # entry above — twelfth instance of the gap, measured on the #5107 review).
       - 'scripts/mcp/cleanup-mcp-zombies.ps1'
+      # #5103: validate-before-push.Tests.ps1 drives the guard as a child
+      # process; a direct main push touching the guard must re-trigger the
+      # unit-pester job (same rule as every entry above).
+      - 'scripts/mcp/validate-before-push.ps1'
       # Eighth instance of the same gap, closed in the PR that extends the guard
       # (#4139): ps51-parse-class.Tests.ps1 now also covers
       # roo-config/scripts/sync-zoo-provider-profiles.ps1 — BOM half plus parse
@@ -381,6 +385,17 @@ on:
       # rule as the entry above: the guarded sources re-trigger their suite.
       - 'scripts/monitoring/install-metered-link-watch-schtask.ps1'
       - 'scripts/monitoring/metered-link-watch-task.lib.ps1'
+      # #5340: monitoring-locale-counters.Tests.ps1 guards the locale-proof
+      # counter reads of these 8 scripts; an edit to one landing on main must
+      # re-run that suite (same rule as every entry above).
+      - 'scripts/monitoring/advanced-monitoring.ps1'
+      - 'scripts/monitoring/alert-system.ps1'
+      - 'scripts/monitoring/dashboard-generator.ps1'
+      - 'scripts/monitoring/error-handler.ps1'
+      - 'scripts/monitoring/performance-optimizer.ps1'
+      - 'scripts/monitoring/phase3d-finalization.ps1'
+      - 'scripts/monitoring/phase3d-integration-tests.ps1'
+      - 'scripts/monitoring/robustness-tests.ps1'
       # check_gitlinks_pushed.py (#4098 guard): its suite lives in
       # scripts/testing/python/ (covered above); the guarded source re-triggers it.
       - 'scripts/git/check_gitlinks_pushed.py'
@@ -873,23 +888,31 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (423
+      # #5047: same dead-guard hole -- the guard-credential-read suite (528
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
-      # under the PowerShell tool --, the `*>` handed to another lexer stays
-      # denied (review 11/12), a dynamic operand with a `*>` redirection, the
-      # operand written AFTER the redirection, the `-Param:value` form with or
-      # without a redirection and a stream duplication (`*>&1`, `2>&1`)
-      # followed by a target stay denied, a `Pattern`/`Exclude` value that is
-      # not a path and a target-looking text inside a comment pass, a glued
-      # `*>` is not a redirection (reviews 12/12 and 13/12), a line end inside
-      # an open `$(` sub-expression does not lift the refusal (review 14/12),
-      # a comment opened inside a backtick substitution (or in a `$()` nested
-      # in one) does not swallow the closing backtick, `\$'` is an escaped
-      # dollar and `$$'` the PID -- neither opens an ANSI-C string -- so the
-      # target after the `#` stays denied, a long backslash run stays linear
-      # (under 2 s), a 2 000-verb line stays linear (under 3 s), fail-open on
+      # under the PowerShell tool, a verb-named path component (#5331) --, the
+      # `*>` handed to another lexer stays denied (review 11/12), a dynamic
+      # operand with a `*>` redirection, the operand written AFTER the
+      # redirection, the `-Param:value` form with or without a redirection and
+      # a stream duplication (`*>&1`, `2>&1`) followed by a target stay denied,
+      # a `Pattern`/`Exclude` value that is not a path and a target-looking text
+      # inside a comment pass, a glued `*>` is not a redirection (reviews 12/12
+      # and 13/12), a line end inside an open `$(` sub-expression does not lift
+      # the refusal (review 14/12), a comment opened inside a backtick
+      # substitution (or in a `$()` nested in one) does not swallow the closing
+      # backtick, `\$'` is an escaped dollar and `$$'` the PID -- neither opens
+      # an ANSI-C string -- so the target after the `#` stays denied, a long
+      # backslash run stays linear (under 2 s), a 2 000-verb line stays linear
+      # (under 3 s), a display verb followed by a backslash before whitespace
+      # is refused again: cmd.exe reads `type\ <file>` (review of #5331) --,
+      # under a mention of cmd a `type` followed by a bare backslash is the
+      # verb: cmd.exe reads `type\<path from the drive root>` (same review,
+      # cmd.exe zone) --, and in that cmd.exe zone a `#` is an ordinary
+      # argument and the ampersand of a stream duplication is not a separator,
+      # so a target after either stays denied (merge of #5339, measured 14/12),
+      # fail-open on
       # malformed payloads, env rollback, and the names-only projection never
       # emits a value: hostile key, broken JSON, multi-line block, NUL byte) is
       # pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
@@ -1086,6 +1109,13 @@ jobs:
       - name: Run measure-wsl-commit suite (#5222)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/measure-wsl-commit.Tests.ps1 -CI
+      # #5340: monitoring-locale-counters.Tests.ps1's three live Its read the
+      # seat's own CIM counters through the migrated Get-SystemAlerts function
+      # (non-null, plausible CPU/memory); unit-pester's ubuntu runner skips
+      # them. Same pattern as the #4503/#4754 unit/ steps above.
+      - name: Run monitoring-locale-counters suite (#5340)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/monitoring-locale-counters.Tests.ps1 -CI
       - name: Run path-guards suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/path-guards.Tests.ps1 -CI

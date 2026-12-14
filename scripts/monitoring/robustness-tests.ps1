@@ -207,7 +207,8 @@ function Test-CPUStress {
         $testDuration = 0
         
         while ($testDuration -lt $duration) {
-            $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
+            $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+            $cpuUsage = $processorCounters.PercentProcessorTime
             $cpuReadings += @{
                 Timestamp = Get-Date
                 Usage = $cpuUsage
@@ -269,7 +270,12 @@ function Test-MemoryStress {
         $testDuration = 0
         
         while ($testDuration -lt $duration) {
-            $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+            $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+            $availableMBytes = $memoryCounters.AvailableMBytes
+            $memoryUsage = $null
+            if ($null -ne $availableMBytes) {
+                $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+            }
             $memoryReadings += @{
                 Timestamp = Get-Date
                 Usage = $memoryUsage
@@ -346,10 +352,12 @@ function Test-DiskStress {
         $testDuration = 0
         
         while ($testDuration -lt $duration) {
-            $diskIO = (Get-Counter "\PhysicalDisk(_Total)\Disk Write Bytes/sec").CounterSamples.CookedValue
+            $diskCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+            $diskIO = $diskCounters.DiskWriteBytesPersec
             $diskReadings += @{
                 Timestamp = Get-Date
-                IO_MBps = $diskIO / 1MB
+                # Absence must stay $null: $null / 1MB would read as 0 MB/s.
+                IO_MBps = if ($null -ne $diskIO) { $diskIO / 1MB } else { $null }
             }
             
             Start-Sleep -Seconds 5
@@ -423,10 +431,12 @@ function Test-NetworkStress {
         $testDuration = 0
         
         while ($testDuration -lt $duration) {
-            $networkIO = (Get-Counter "\Network Interface(*)\Bytes Total/sec").CounterSamples | Measure-Object -Property CookedValue -Sum
+            $networkCounters = @(Get-CimInstance -ClassName Win32_PerfFormattedData_Tcpip_NetworkInterface -ErrorAction SilentlyContinue)
+            $networkIO = $networkCounters | Measure-Object -Property BytesTotalPersec -Sum
             $networkReadings += @{
                 Timestamp = Get-Date
-                IO_MBps = ($networkIO.Sum / 1MB)
+                # An empty instance set leaves Sum $null: keep it, do not report 0 MB/s.
+                IO_MBps = if ($null -ne $networkIO.Sum) { $networkIO.Sum / 1MB } else { $null }
             }
             
             Start-Sleep -Seconds 5
@@ -611,7 +621,8 @@ function Test-CPUOverloadScenario {
         Start-Sleep -Seconds 10
         
         # Vérifier la détection
-        $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $cpuUsage = $processorCounters.PercentProcessorTime
         
         if ($cpuUsage -gt 90) {
             # Tester la récupération
@@ -651,7 +662,12 @@ function Test-MemoryLeakScenario {
         Start-Sleep -Seconds 10
         
         # Vérifier la détection
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
         
         if ($memoryUsage -gt 85) {
             # Tester la récupération
@@ -1332,8 +1348,14 @@ function Test-PerformanceUnderLoad {
         $actualDuration = ($endTime - $startTime).TotalSeconds
         
         # Collecter les métriques système
-        $cpuUsage = (Get-Counter "\Processor(_Total)\% Processor Time").CounterSamples.CookedValue
-        $memoryUsage = 100 - ((Get-Counter "\Memory\Available MBytes").CounterSamples.CookedValue / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        $processorCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        $cpuUsage = $processorCounters.PercentProcessorTime
+        $memoryCounters = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfOS_Memory -ErrorAction SilentlyContinue
+        $availableMBytes = $memoryCounters.AvailableMBytes
+        $memoryUsage = $null
+        if ($null -ne $availableMBytes) {
+            $memoryUsage = 100 - ($availableMBytes / (Get-WmiObject -Class Win32_ComputerSystem).TotalPhysicalMemory * 1000000 * 100)
+        }
         
         return @{
             LoadLevel = $LoadLevel

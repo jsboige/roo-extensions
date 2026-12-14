@@ -64,30 +64,104 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
 //
-// L'ANTISLASH colle au verbe compte comme un separateur : sous bash, `cat` +
-// antislash + fin de ligne + ` <cible>` devient `cat <cible>` et LIT le
-// fichier (mesure 11/12, ce siege : 9 formes lues en vrai shell — `cat`,
+// L'ANTISLASH DE CONTINUATION colle au verbe compte comme un separateur : sous
+// bash, `cat` + antislash + fin de ligne + ` <cible>` devient `cat <cible>` et
+// LIT le fichier (mesure 11/12, ce siege : 9 formes lues en vrai shell -- `cat`,
 // `head`, `tail -n 1`, `nl`, `less`, `command cat`, la forme quotee, CRLF et
 // tabulation ; la forme #5287 a, elle, un ESPACE devant l'antislash).
 // Sans l'antislash dans la regarde ci-dessous, la passe principale ne voyait
 // pas le verbe (il etait suivi de l'antislash, hors du jeu de caracteres) et
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
-// dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
-// difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
+// dans la regarde, MAIS DEVANT UN BLANC SEULEMENT (#5331) : devant une fin de
+// ligne c'est la continuation de bash ; devant une espace ou une tabulation
+// c'est cmd.exe, qui reconnait sa commande interne malgre l'antislash --
+// `type\ <cible>` et `cmd /c "type\ <cible>"` LISENT le fichier (mesure
+// 12/12, ai-01 puis ce siege : marqueur imprime). Suivi d'autre chose, HORS
+// de la zone cmd.exe (ci-dessous : sous cmd, `type\<chemin>` colle LIT le
+// fichier), l'antislash est un echappement (bash) ou un caractere ordinaire
+// (PowerShell : commande introuvable), jamais une fin de verbe --
+// `"C:\src\cat\a.txt"` est un chemin
+// dont un composant s'appelle `cat`, pas un `cat`. L'antislash nu dans la
+// regarde refusait cette forme des que `.env` figurait dans le segment
+// (mesure 12/12, ai-01 puis ce siege : 9 formes, aucun affichage en vrai
+// shell). L'espace qui suit la fin de ligne reste ce qui fait la difference
+// entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
 // Le prefixe de chemin n'admet PAS l'antislash dans sa classe de caracteres
 // (`[\w.:+~-]`) : `[\\/]` le termine, et deux classes qui se recouvrent
 // rendent `(?:A*B)*` ambigu — retour arriere exponentiel sur une longue suite
 // d'antislashs (mesure 14/12 : `cat "<28 antislashs>" .env` 5 168 ms sur la
 // tete corrigee, 2,8 ms sur main ; n=32 au-dela du delai de 20 s). La langue
 // acceptee est mesuree inchangee (differential sur corpus aleatoire, 14/12).
+//
+// La position de commande (separateur, enveloppes) est nommee. La regle de la
+// zone cmd.exe (CMD_TYPE_RE) en est une COPIE, elargie sur la seule enveloppe
+// cmd (`/k` et la forme `//c` de Git Bash) : une position ajoutee ici doit y
+// etre reportee.
+const VERB_POS = String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*`;
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(|)]|$)`,
+  VERB_POS + String.raw`(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|\\\s|$)`,
+  "gi"
+);
+
+// --- #5331, revue ai-01 12/12 23:46Z : la ZONE cmd.exe ------------------------
+//
+// La regarde resserree ci-dessus a rouvert une lecture. cmd.exe reconnait sa
+// commande INTERNE malgre l'antislash colle au mot, et l'antislash ouvre un
+// chemin depuis la RACINE du lecteur du dossier courant :
+// `cmd /c "type\<chemin>\sub\.claude.json"` LIT le fichier depuis PowerShell
+// 5.1, depuis PowerShell 7 et depuis Git Bash (mesure 13/12, ce siege : marqueur
+// imprime ; meme lecture sur ai-01, revue du 12/12). Le nom nu `type\.env`
+// designe `<lecteur>:\.env` : lu seulement si ce fichier y est -- et depuis
+// Git Bash sans guillemets, bash mange l'antislash, cmd recoit `type.env` et
+// lit le `.env` du dossier. Un antislash DOUBLE est replie en un seul par Git
+// Bash et lit aussi (sous PowerShell, c'est un chemin UNC : rien n'est lu).
+// Ces formes refusaient sur main (antislash nu dans la regarde) et sortaient a
+// 0 sur la tete 998219ed de la PR. Hors de cmd, `type\<cible>` ne lit rien --
+// bash : echappement ; PowerShell : commande introuvable -- et l'antislash nu
+// refusait a tort les chemins dont un composant s'appelle `cat` ou `type`. La
+// regarde ne peut donc pas etre la meme partout.
+//
+// Regle : une commande qui MENTIONNE cmd (le mot `cmd`, `cmd.exe` ou `ComSpec`,
+// N'IMPORTE OU : `echo 'type\.env' | cmd` met le verbe AVANT le mot cmd -- la
+// zone la refuse par nom, cette entree standard n'a rien lu sur ce siege ;
+// `$env:ComSpec /c` et `Start-Process cmd` ne sont pas une tete `cmd /c`) ouvre
+// une zone cmd : un `type` en position de commande, suivi de la regarde de
+// main, est un verbe. Trois limites, mesurees (13/12, ce siege, cmd.exe de
+// Windows 11) :
+//   - PAS de prefixe de chemin : `C:\src\type\a.txt` reste un chemin, sous cmd
+//     comme ailleurs ;
+//   - `type` SEULEMENT : c'est le seul verbe de la liste interne a cmd.exe. Les
+//     commandes externes (`more`, `strings`) gardent l'antislash dans leur nom
+//     (`more\<cible>` : chemin introuvable, rien n'est lu) ;
+//   - l'antislash SEUL : colle a `type`, il ouvre un chemin depuis la racine du
+//     lecteur du dossier courant (`type\Users\MYIA\.claude.json`) -- et il est
+//     suivi de n'importe quoi : la virgule, le point-virgule et le signe egal
+//     colles a l'antislash (`type\;.env`) lisent aussi, d'ou les separateurs
+//     propres a la zone (TOKEN_SPLIT_CMD_RE) et un point-virgule qui n'y ferme
+//     le segment qu'hors des guillemets de cmd (segmentEnd).
+// Hors de la regle, mesures le meme jour et NON couverts -- issue 5363 : les
+// separateurs COLLES AU VERBE, sans antislash (`type,.env`, `type;.env`,
+// `type=.env`, `type^.env`, `type.env`, `type+ .env`) ; un circonflexe DANS le
+// mot du verbe (`t^ype\<chemin>`, `ty^pe\<chemin>`, `typ^e\<chemin>` : cmd.exe
+// le retire avant de reconnaitre sa commande, et le fichier est lu depuis les
+// trois shells) ; et `cd /d <dossier>`, qui perd l'ancre du dossier (cmd.exe
+// 10.0.26300).
+// La regarde reste resserree partout ailleurs. La zone est relue sur le texte
+// JOINT : `c` + antislash + fin de ligne + `md /c "type\.env"` forme `cmd`.
+const CMD_MENTION_RE = /(?:^|[^\w.])(?:cmd(?:\.exe)?|comspec)(?![\w])/i;
+const CMD_TYPE_RE = new RegExp(
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(type(?:\.exe)?)(?=[\s"'\\\`(|)]|$)`,
   "gi"
 );
 
 // Decoupe en jetons : espaces, operateurs shell et guillemets. Un chemin quote
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
 const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
+// Zone cmd.exe (#5331) : la virgule, le point-virgule et le signe egal y sont
+// des SEPARATEURS D'ARGUMENTS de la commande interne, pas des fins de commande
+// -- `type\;.env` lit `.env`. Ils decoupent donc les jetons du segment du
+// verbe.
+const TOKEN_SPLIT_CMD_RE = /[\s|;&<>()"'`=,]+/;
 
 // Forme collee `-Param:valeur` (PowerShell). Deux parametres portent une
 // valeur que le verbe ne lit PAS comme un chemin : `pattern` (un motif
@@ -713,12 +787,32 @@ const CONTINUATION_RE = new RegExp("[" + escapeRegExp(CONTINUATION_CHARS) + "]\\
 // fichier en exit 0. Meme remede, meme garantie : le segment ne fait que
 // s'etendre. Sous bash une virgule ne continue rien (deux commandes, refusees
 // a tort -- effet assume).
-function segmentEnd(command, from, limit) {
-  let quote = null;
+// `cmd` (zone cmd.exe) : le point-virgule n'y ferme le segment que s'il est au
+// DEHORS des guillemets de l'argument de cmd ET sans antislash devant. Entre ces
+// guillemets, ou echappe par bash, il est a cmd.exe -- separateur d'arguments
+// de la commande interne -- et la cible est lue (`type\;.env`). Ailleurs il
+// ferme toujours. `quote0` : le guillemet qui ouvrait l'argument du verbe, deja
+// consomme par la regle de la zone (null sinon).
+function segmentEnd(command, from, limit, cmd, quote0) {
+  let quote = quote0 || null;
+  let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
   const stop = limit === undefined ? command.length : Math.min(limit, command.length);
   for (let i = from; i < stop; i++) {
     const c = command[i];
+    // Dans le guillemet qui ouvrait l'argument de cmd : il se ferme au
+    // guillemet suivant, `|` et `&` y separent encore deux commandes de
+    // cmd.exe (`"type a.txt & echo .env"`), sauf le `&` d'une redirection de
+    // flux, qui reste a la meme commande (`"type a.txt 2>&1 .env"` lit le
+    // fichier : mesure 14/12 sur ce siege, cmd.exe 10.0.26100).
+    if (inOpener) {
+      if (c === "|" || (c === "&" && command[i - 1] !== ">")) return i;
+      if (c === quote) {
+        quote = null;
+        inOpener = false;
+      }
+      continue;
+    }
     if (quote === "'") {
       if (c === "'") {
         if (command[i + 1] === "'") {
@@ -751,7 +845,8 @@ function segmentEnd(command, from, limit) {
       if ((k >= 0 && command[k] === ",") || parens > 0) continue;
       return i;
     }
-    if (c === "|" || c === ";") return i;
+    if (c === "|") return i;
+    if (c === ";" && (!cmd || !escapedByBackslash(command, i))) return i;
     // `&` d'une redirection de flux (`2>&1`, `*>&1`, `1>&2`) : operateur de la
     // meme commande, pas un separateur. Ferme sur lui, le segment s'arretait a
     // `*>&1` et la cible qui suivait n'etait jamais examinee : `Get-Content *>&1
@@ -765,8 +860,17 @@ function segmentEnd(command, from, limit) {
   return stop;
 }
 
-function tokensOf(text) {
-  return String(text).split(TOKEN_SPLIT_RE).filter(Boolean);
+// Nombre IMPAIR d'antislashs juste avant l'index : dans bash, `type\;` garde
+// le point-virgule pour cmd.exe (l'antislash est retire), `type\\;` ne le
+// garde pas (l'antislash reste, le point-virgule separe).
+function escapedByBackslash(text, i) {
+  let n = 0;
+  for (let k = i - 1; k >= 0 && text[k] === "\\"; k -= 1) n += 1;
+  return n % 2 === 1;
+}
+
+function tokensOf(text, cmd) {
+  return String(text).split(cmd ? TOKEN_SPLIT_CMD_RE : TOKEN_SPLIT_RE).filter(Boolean);
 }
 
 // Retire le TEXTE des commentaires avant le decoupage en jetons : un `#` qui
@@ -1016,9 +1120,11 @@ function stripComments(segment, tool) {
 //   - un verbe suivi d'un antislash de continuation (`cat` + antislash + fin de
 //     ligne + ` <cible>`) etait vu DE NULLE PART : pas par la passe principale
 //     (l'antislash etait hors de la regarde de VERB_RE), pas ici (lettres
-//     intactes, ecart APRES la derniere lettre). L'antislash est dans la
-//     regarde : cette forme releve de la passe principale, comme la forme
-//     equivalente du backtick sous PowerShell (deja dans la regarde).
+//     intactes, ecart APRES la derniere lettre). L'antislash de continuation
+//     est dans la regarde, lui seul (#5331 : un antislash suivi d'autre chose
+//     qu'un blanc n'est jamais une fin de verbe) : cette forme releve
+//     de la passe principale, comme la forme equivalente du backtick sous
+//     PowerShell (deja dans la regarde).
 function joinContinuations(text) {
   const map = [];
   let joined = "";
@@ -1047,8 +1153,11 @@ function isGlue(map, j) {
 // Le segment du verbe : ses jetons, ses ancres, ses cibles. isole pour que la
 // passe sur le texte brut et la passe sur le texte joint(#5291) partagent la
 // meme lecture.
-function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
-  const end = segmentEnd(text, from, bound === undefined ? text.length : bound);
+// `cmd` (zone cmd.exe) : le segment du verbe se lit avec les separateurs de
+// cmd.exe (TOKEN_SPLIT_CMD_RE) ; son point-virgule fermant, hors des
+// guillemets de cmd seulement, est decide par segmentEnd.
+function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
+  const end = segmentEnd(text, from, bound === undefined ? text.length : bound, cmd, quote0);
   const raw = text.slice(from, end);
   // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
   // PowerShell, et la ou PowerShell est le lexer (cf. topLevelMap). Le
@@ -1076,8 +1185,17 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound) {
   // backtick n'est pas colle (rien n'est lu) : la lecture collee y est un
   // sur-refus. Les deux lectures sont gardees : coller ne doit rien retirer.
   const segJoined = seg.replace(CONTINUATION_RE, "");
-  const segTokens = tokensOf(stripComments(seg, ctx && ctx.tool));
-  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(stripComments(segJoined, ctx && ctx.tool)));
+  // Zone cmd.exe (#5331) : le segment du verbe se lit avec les separateurs
+  // de cmd.exe (TOKEN_SPLIT_CMD_RE). Et le TEXTE des commentaires n'est pas
+  // retire de la zone, ni d'une commande qui MENTIONNE cmd (`ctx.noComments`) :
+  // un `#` y est un argument ordinaire de la commande interne, pas un
+  // commentaire -- `cmd /c "type a.txt # .env"` lit le fichier depuis
+  // PowerShell 5.1, et `cmd //c "type a.txt # .env"` depuis Git Bash (mesure
+  // 14/12 sur ce siege, cmd.exe 10.0.26100 : marqueur imprime). Retire, il
+  // laissait la cible hors du scan : exit 0 la ou `main` refuse.
+  const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
+  const segTokens = tokensOf(readable(seg), cmd);
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd));
   const anchors = anchorsOf(cwd);
   for (const tok of tokens) {
     const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
@@ -1183,8 +1301,8 @@ function scanJoinedVerbs(text, cds, ctx) {
       }
     }
     // Un verbe intact dans le texte brut est deja vu par la passe principale
-    // (verbe colle a un antislash ou a un backtick compris : les deux
-    // caracteres de continuation sont dans la regarde de VERB_RE).
+    // (verbe colle a un antislash de continuation ou a un backtick compris :
+    // les deux sont dans la regarde de VERB_RE).
     if (!split) continue;
     const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
     if (last === undefined) continue;
@@ -1196,6 +1314,77 @@ function scanJoinedVerbs(text, cds, ctx) {
     if (res.doubtful) doubtful = true;
   }
   return { hit: null, doubtful };
+}
+
+// #5331 : la zone cmd.exe (voir CMD_TYPE_RE). Un `type` suivi de l'antislash
+// n'est un verbe que la ou cmd.exe est mentionne. La zone est relue sur le
+// texte JOINT (continuations retirees) : le mot `cmd` comme le verbe peuvent
+// y etre coupes par une continuation ; la position du verbe est repliquee
+// dans le texte brut, dont l'operande est lu comme toujours. Un verbe intact
+// du texte joint ramene au meme index, donc au meme segment, que la passe
+// brute : le relire ne change rien.
+// `ctx` (PR #5308) : la zone lit la redirection `*>` comme la passe principale
+// -- la ou PowerShell est le lexer (`cmd /c type *>&2`, outil PowerShell : le
+// joker du flux n'est pas un operande de cmd.exe). Entre les guillemets de
+// l'argument de cmd, PowerShell n'est pas le lexer : rien n'y est retire.
+function scanCmdType(text, cds, ctx) {
+  const { joined, map } = joinContinuations(text);
+  const rawZone = CMD_MENTION_RE.test(text);
+  const joinedZone = joined !== text && CMD_MENTION_RE.test(joined);
+  if (!rawZone && !joinedZone) return { hit: null, doubtful: false };
+  let doubtful = false;
+  let m;
+  if (rawZone) {
+    CMD_TYPE_RE.lastIndex = 0;
+    while ((m = CMD_TYPE_RE.exec(text)) !== null) {
+      // Ce que la regle a consomme AVANT le verbe (groupe 1 = le verbe).
+      const before = m[0].slice(0, m[0].length - m[1].length);
+      const res = scanSegment(
+        text,
+        m.index + m[0].length,
+        cwdBefore(cds, m.index),
+        ctx,
+        m.index,
+        undefined,
+        true,
+        openerOf(before)
+      );
+      if (res.hit) return { hit: res.hit, doubtful: false };
+      if (res.doubtful) doubtful = true;
+    }
+  }
+  if (joinedZone) {
+    CMD_TYPE_RE.lastIndex = 0;
+    while ((m = CMD_TYPE_RE.exec(joined)) !== null) {
+      const jend = m.index + m[0].length; // exclu : derniere lettre du verbe
+      const last = map[jend - 1];
+      if (last === undefined) continue;
+      const before = m[0].slice(0, m[0].length - m[1].length);
+      const res = scanSegment(
+        text,
+        last + 1,
+        cwdBefore(cds, map[m.index]),
+        ctx,
+        map[m.index],
+        undefined,
+        true,
+        openerOf(before)
+      );
+      if (res.hit) return { hit: res.hit, doubtful: false };
+      if (res.doubtful) doubtful = true;
+    }
+  }
+  return { hit: null, doubtful };
+}
+
+// Le guillemet qui ouvrait l'argument du verbe : la position de commande en
+// accepte un, et la regle l'a consomme. Null quand le verbe n'est pas entre
+// guillemets. `before` : ce que la regle a consomme avant le verbe (sa regarde
+// ne consomme rien).
+function openerOf(before) {
+  let k = before.length - 1;
+  while (k >= 0 && /\s/.test(before[k])) k -= 1;
+  return k >= 0 && (before[k] === '"' || before[k] === "'") ? before[k] : null;
 }
 
 // `cd <dossier> && cat <nom nu>` : le separateur ouvre un segment neuf, donc
@@ -1305,7 +1494,22 @@ function scanCommand(command, tool) {
   // commande (mesure 12/12 : le regard arriere etait O(texte) PAR VERBE —
   // 9 187 ms pour 2 000 verbes sur 42 Ko, la ou `main` en mettait 70).
   const fed = top ? pipeFeedMap(text, top) : null;
-  const ctx = { tool, top, sub: lex ? lex.sub : null, unknownFrom: lex ? lex.unknownFrom : -1, fed };
+  // Une commande qui MENTIONNE cmd (cmd, cmd.exe, ComSpec -- la zone cmd.exe
+  // de #5331) garde le TEXTE de ses commentaires dans le scan : dans un
+  // argument de cmd.exe, un `#` n'ouvre rien. Le retrait de texte (PR
+  // #5047) y laissait passer une lecture reelle que `main` refuse (mesure
+  // 14/12 sur ce siege : PowerShell 5.1, `cmd /c "type a.txt # .env"`,
+  // marqueur imprime). Sur-refus assume, le verdict de `main`.
+  const cmdMention =
+    CMD_MENTION_RE.test(text) || CMD_MENTION_RE.test(joinContinuations(text).joined);
+  const ctx = {
+    tool,
+    top,
+    sub: lex ? lex.sub : null,
+    unknownFrom: lex ? lex.unknownFrom : -1,
+    fed,
+    noComments: cmdMention,
+  };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
   // enchaine beaucoup de verbes (`(cat foo.txt) x (cat foo.txt) x ...`,
@@ -1331,6 +1535,10 @@ function scanCommand(command, tool) {
   const joined = scanJoinedVerbs(text, cds, ctx);
   if (joined.hit) return { hit: joined.hit, doubtful: false };
   if (joined.doubtful) doubtful = true;
+  // #5331 : zone cmd.exe -- `type` colle a un antislash.
+  const cmd = scanCmdType(text, cds, ctx);
+  if (cmd.hit) return { hit: cmd.hit, doubtful: false };
+  if (cmd.doubtful) doubtful = true;
   return { hit: null, doubtful };
 }
 

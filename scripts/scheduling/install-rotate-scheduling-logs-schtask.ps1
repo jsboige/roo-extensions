@@ -40,6 +40,16 @@
 .PARAMETER TaskTime
     Run time as "HH:mm" (default "04:53", off-:00 / off-peak).
 
+    New-ScheduledTaskTrigger hands the scheduler a UTC instant: the boundary it
+    builds ends with "Z", and an "HH:mm" string is converted with the offset in
+    effect on the day the trigger is built (#5362, measured on Windows
+    PowerShell 5.1 and PowerShell 7.6). The hour the scheduler DISPLAYS (start
+    time, next run) is not the fire hour: on myia-web1 the task fired at 04:53
+    local on 2026-12-06 and 2026-12-13 while 03:53 was displayed; the local
+    fire hour after a daylight-saving change was not measured. To verify a
+    run, read the LAST REAL run (schtasks /query /v "last run time", or the
+    dated archive folder), never the displayed start or next-run hour.
+
 .PARAMETER ArchiveTo
     Root passed to the rotate script. Empty (default) = resolved from the
     RooSync .shared-state root (ROOSYNC_SHARED_PATH at User level, else the
