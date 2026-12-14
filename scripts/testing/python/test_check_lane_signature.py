@@ -31,6 +31,9 @@ Cases:
                          same verdict, starting with the issue's reproduction,
                          `Refs #N` glued to the trailers in the last paragraph.
   - REPO_OPTION        : `--repo <path>` checks another checkout / worktree.
+  - COMMIT_MSG_REPO (#5255): a RELATIVE `--commit-msg` path is read from the
+                         checkout named by `--repo`, never from the process
+                         cwd; missing there = instrument error, no fallback.
 """
 
 import os
@@ -260,6 +263,13 @@ class LaneSignatureGuardTest(unittest.TestCase):
         ("indented: a continuation line, not a trailer", f"Sujet\n\ncorps\n\n Lane: {LANE}\n", 1),
         ("two lanes", f"Sujet\n\ncorps\n\nLane: {LANE}\nLane: myia-web1\n", 0),
         ("`Lane:` in the body, plain last paragraph", f"Sujet\n\nLane: {LANE}\n\nplain last paragraph\n", 1),
+        # The template git opens in the editor ends with a comment block. The
+        # hook reads the file before git drops it; the only layout where a
+        # regression would refuse every commit written with an editor (#5255).
+        ("template comment block after the trailers",
+         f"Sujet\n\ncorps\n\nLane: {LANE}\n"
+         "# ------------------------ >8 ------------------------\n"
+         "# Please enter the commit message...\n", 0),
     ]
 
     def test_commit_msg_mode_refuses_lane_glued_to_a_non_trailer_line(self):
@@ -307,7 +317,56 @@ class LaneSignatureGuardTest(unittest.TestCase):
         plain.mkdir()
         rc, _, err = run_guard(self.fx.work, "--repo", str(plain))
         self.assertEqual(rc, 2)
-        self.assertIn("not a git repository", err)
+        # #5255: read from the guard's own words, never from git's -- a French
+        # locale rewrites "not a git repository".
+        self.assertTrue(err.startswith("[ERROR]"), err)
+        self.assertIn("origin/main", err)
+
+    # #5255, first point: a RELATIVE `--commit-msg` path. Resolved against the
+    # directory the process runs from, `--repo <another checkout> --commit-msg
+    # .git/COMMIT_EDITMSG` judged the COMMIT_EDITMSG of the WRONG repository.
+
+    def test_commit_msg_relative_path_is_read_from_repo_not_from_cwd(self):
+        other = Path(self.fx.dir) / "other"
+        git(self.fx.dir, "clone", "-q", "--branch", "main", str(self.fx.origin), str(other))
+        here_msg = Path(self.fx.work) / ".git" / "COMMIT_EDITMSG"
+        other_msg = other / ".git" / "COMMIT_EDITMSG"
+        signed = f"subject line\n\nLane: {self.LANE}\n"
+        unsigned = "subject line\n\nno trailer here\n"
+        # The file in the process cwd is signed, the one --repo points at is
+        # not: the verdict must follow --repo.
+        here_msg.write_text(signed, encoding="utf-8")
+        other_msg.write_text(unsigned, encoding="utf-8")
+        rc, _, err = run_guard(self.fx.work, "--repo", str(other),
+                               "--commit-msg", ".git/COMMIT_EDITMSG")
+        self.assertEqual(rc, 1, err)
+        self.assertIn("UNSIGNED", err)
+        # ...and the other way round.
+        here_msg.write_text(unsigned, encoding="utf-8")
+        other_msg.write_text(signed, encoding="utf-8")
+        rc, _, err = run_guard(self.fx.work, "--repo", str(other),
+                               "--commit-msg", ".git/COMMIT_EDITMSG")
+        self.assertEqual(rc, 0, err)
+
+    def test_commit_msg_relative_path_missing_under_repo_is_instrument_error(self):
+        # A readable file of that name sits in the process cwd: it is NOT read
+        # in place of the one --repo points at -- the same wrong-file risk.
+        plain = Path(self.fx.dir) / "plain"
+        plain.mkdir()
+        (Path(self.fx.work) / ".git" / "MSG").write_text(
+            f"subject line\n\nLane: {self.LANE}\n", encoding="utf-8")
+        rc, _, err = run_guard(self.fx.work, "--repo", str(plain), "--commit-msg", ".git/MSG")
+        self.assertEqual(rc, 2, err)
+        self.assertTrue(err.startswith("[ERROR]"), err)
+        self.assertIn(str(plain), err)
+
+    def test_commit_msg_relative_path_without_repo_reads_the_process_cwd(self):
+        # The hook's own call shape: git runs it at the root of the repository
+        # and hands `.git/COMMIT_EDITMSG` over. Unchanged by #5255.
+        (Path(self.fx.work) / ".git" / "COMMIT_EDITMSG").write_text(
+            f"subject line\n\nLane: {self.LANE}\n", encoding="utf-8")
+        rc, _, err = run_guard(self.fx.work, "--commit-msg", ".git/COMMIT_EDITMSG")
+        self.assertEqual(rc, 0, err)
 
     def test_default_range_uses_origin_main(self):
         # No explicit range: script must resolve origin/main..HEAD by itself.
