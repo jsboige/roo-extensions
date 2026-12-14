@@ -314,6 +314,97 @@ pass("substitution de processus sur la ligne du verbe", "Bash", { command: "cat 
 // Effet assume, mesure : sous bash une virgule ne continue rien (deux commandes).
 deny("EFFET ASSUME : bash, virgule en fin de ligne", "Bash", { command: "cat a.txt," + NL + ".env" });
 
+// --- #5323 : trois familles de contournement (revue de rx#5317, 11/12) ---
+//
+// 1. UN `cd` COUPE PAR UNE CONTINUATION PERDAIT SON ANCRE. Sous bash,
+//    `c` + antislash + fin de ligne + `d ~/.claude && cat settings.json`
+//    devient `cd ~/.claude && cat settings.json` et LIT le fichier ; la garde
+//    ne lisait que le texte BRUT (deux jetons, `c` et `d`) et laissait passer
+//    la cible, sans ligne au journal (mesure 12/12, ce siege : 5 formes a
+//    exit 0 ; jouees en vrai shell Git Bash 5.2.37, les 8 formes de cette
+//    famille LISENT le fichier, la 9e — un `cd` coupe qui vient APRES le
+//    verbe — ne le lit pas).
+deny("cd coupe : les lettres", "Bash", { command: "c" + BS + NL + "d ~/.claude && cat settings.json" });
+deny("cd coupe : point-virgule", "Bash", { command: "c" + BS + NL + "d ~/.claude; cat settings.json" });
+deny("cd coupe : l'argument", "Bash", { command: "cd ~/.clau" + BS + NL + "de && cat settings.json" });
+// Témoin : cette forme était déjà refusée avant le correctif (l'argument brut
+// `~/.claude/su\` porte encore l'ancre) ; elle reste pour garder la lecture
+// `sub` en place de `su`.
+deny("cd coupe : l'argument, sous-dossier", "Bash", { command: "cd ~/.claude/su" + BS + NL + "b && cat ../settings.json" });
+deny("cd coupe : CRLF", "Bash", { command: "c" + BS + CRLF + "d ~/.claude && cat settings.json" });
+deny("pushd coupe", "Bash", { command: "push" + BS + NL + "d ~/.claude && cat settings.json" });
+// Effet assume, MESURE : sous PowerShell 5.1 et 7, le backtick n'assemble
+// PAS le mot coupe (le parseur insere une espace : `Set-Locati on` est une
+// commande inconnue, mesure 12/12 sur ce siege) — le shell ne lit donc rien.
+// La garde refuse quand meme, comme les sur-refus backtick de #5287/#5291.
+deny("EFFET ASSUME : PowerShell, Set-Location coupe", "PowerShell", { command: "Set-Locati`" + NL + "on ~/.claude; type settings.json" });
+deny("cd coupe : dossier relatif resolu", "Bash", { command: "c" + BS + NL + "d ~/.claude/sub && cd .. && cat settings.json" });
+// Contre-epreuve : un `cd` coupe vers un dossier ordinaire n'ancre rien.
+pass("cd coupe : dossier ordinaire", "Bash", { command: "c" + BS + NL + "d /tmp && cat package.json" });
+// Contre-epreuve : un `cd` coupe TARDIF ne doit pas ancrer un verbe
+// ANTERIEUR. Douze continuations precedent le verbe : son index BRUT (30) est
+// bien plus grand que l'index JOINT du `cd` (23). Un `cd` indexe sur le
+// texte joint ancrerait a tort le `cat` qui le precede — le mutant qui
+// remplace l'index brut par l'index joint meurt ici.
+pass(
+  "cd coupe posterieur : pas d'ancre en amont",
+  "Bash",
+  { command: "echo a" + (BS + NL).repeat(12) + ";cat settings.json;c" + BS + NL + "d ~/.claude" }
+);
+
+// 2. UNE REDIRECTION COLLEE AU VERBE. La regarde du verbe n'avait pas de
+//    `<` : `cat<.env` (le nom devient l'entree standard du verbe) passait.
+deny("redirection collee : sans espace", "Bash", { command: "cat<.env" });
+deny("redirection collee : avec espace", "Bash", { command: "cat< .env" });
+deny("redirection collee : chemin absolu", "Bash", { command: "cat</tmp/x/.env" });
+deny("redirection collee : cible ancree par un cd", "Bash", { command: "cd ~/.claude && cat<settings.json" });
+deny("redirection collee : verbe coupe", "Bash", { command: "ca" + BS + NL + "t<.env" });
+deny("redirection collee : head", "Bash", { command: "head<.env" });
+deny("redirection collee : type (PowerShell)", "PowerShell", { command: "type<.env" });
+// Contre-epreuves : la garde ne doit pas devenir deny-total.
+pass("redirection collee : fichier ordinaire", "Bash", { command: "cat<package.json" });
+pass("redirection collee : comparaison, pas une redirection", "Bash", { command: "echo 1<2" });
+// La garde porte sur la LECTURE : `cat>.env` n'affiche rien (il ecrase le
+// fichier) — la forme n'est pas couverte, mesure et assumee.
+pass("redirection de SORTIE : ne lit pas", "Bash", { command: "cat>.env" });
+// Effet assume, MESURE : sous PowerShell `<` est un operateur reserve
+// (erreur de syntaxe, fichier non lu) — la garde refuse la forme quand meme,
+// comme les autres sur-refus.
+deny("EFFET ASSUME : PowerShell, redirection collee", "PowerShell", { command: "cat<.env" });
+
+// 3. LE PREFIXE DE CHEMIN BACKTRACKEAIT EXPONENTIELLEMENT. La classe
+//    `[\w.:+~\-]` contenait l'antislash, qui est aussi dans `[\\/]` : une suite
+//    de N antislashs se repartissait de 2^(N-1) facons (mesure 12/12, ce siege
+//    : 20 antislashs 9 ms, 24 → 150 ms, 28 → 2,6 s ; 16,8 s sur ai-01).
+//    Le prefixe n'accepte plus l'antislash : la repartition est unique, le
+//    temps lineaire. La borne est sur le TEMPS, pas sur le verdict — un
+//    mutant qui restaure l'antislash met 2,6 s a 28 antislashs et meurt ici.
+//    Mesure en processus (le hook exporte `scanCommand`) : le spawn du hook
+//    (~50 ms de demarrage node) rendrait une borne de 100 ms inexploitable.
+const LADDER = [16, 20, 24, 28, 64];
+const BOUND_MS = 100;
+function ladderMs(n, shape) {
+  const cmd = shape === "prefixe" ? "C:" + BS.repeat(n) + " cat .env" : "; " + BS.repeat(n) + " echo x";
+  let best = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const t0 = process.hrtime.bigint();
+    GUARD.scanCommand(cmd);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (ms < best) best = ms;
+  }
+  return best;
+}
+for (const n of LADDER) {
+  const msSep = ladderMs(n, "separateur");
+  const msPre = ladderMs(n, "prefixe");
+  check(
+    "temps : " + n + " antislashs sous " + BOUND_MS + " ms",
+    msSep < BOUND_MS && msPre < BOUND_MS,
+    "separateur=" + msSep.toFixed(1) + " ms prefixe=" + msPre.toFixed(1) + " ms"
+  );
+  if (msSep >= BOUND_MS || msPre >= BOUND_MS) break; // arret : le mutant ne fait pas tourner l'echelle
+}
+
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
 deny("cat claudish", "Bash", { command: "cat ~/.claudish/config.json" });

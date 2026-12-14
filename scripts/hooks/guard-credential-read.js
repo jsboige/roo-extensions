@@ -64,8 +64,27 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
 // dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
 // difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
+//
+// LE `<` EST DANS LA REGARDE (#5323) : `cat<cible` et `cat< cible` sont un
+// VERBE SUIVI D'UNE REDIRECTION D'ENTREE — sous bash, `cat<.env` lit le
+// fichier (le nom devient l'entree standard du verbe) ; la redirection collee
+// au verbe n'etait pas dans la regarde, donc le verbe n'etait pas vu et la
+// cible passait (mesure 12/12 sur ce siege : sortie 0 pour `cat<.env`,
+// `cat< .env`, `cat</tmp/x/.env`). Le `<` ouvre la meme lecture que l'espace :
+// c'est un separateur d'operande. Effet assume : sous PowerShell, `<` est un
+// operateur reserve (erreur de syntaxe, fichier non lu) — la garde refuse la
+// forme quand meme, comme les autres sur-refus.
+//
+// LE PREFIXE DE CHEMIN N'ACCEPTE PLUS L'ANTISLASH (#5323) : la classe
+// `[\w.:+~\-]` contenait l'antislash, qui est aussi dans `[\\/]` — une suite
+// de N antislashs se repartissait de 2^(N-1) facons, et l'expression
+// backtrackait EXPONENTIELLEMENT : mesure 12/12 sur ce siege, 20 antislashs
+// 9 ms, 24 → 150 ms, 28 → 2,6 s (doublement par antislash : 32 → ~45 s, 64
+// → heures). L'ENSEMBLE DES CHAINES ACCEPTEES par le prefixe est INCHANGE
+// (toute chaine finissant par un separateur de chemin) ; seule la
+// repartition devient unique, donc le temps lineaire.
 const VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(|)]|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(?:[\w.:+~\-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\\\`(<|)]|$)`,
   "gi"
 );
 
@@ -381,22 +400,67 @@ const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([
 //     restaient a exit 0), le produit des deux correctifs tombant entre les deux ;
 //   - une ancre portee par un `cd` PRECEDE d'une sortie de dossier refusait a tort
 //     (`cd ~/.claude && cd /tmp && cat settings.json` -> 2).
+//
+// Un `cd` COUPE PAR UNE CONTINUATION (#5323) : sous bash, `c` + antislash +
+// fin de ligne + `d ~/.claude && cat settings.json` devient `cd ~/.claude &&
+// cat settings.json` et LIT le fichier ; dans le texte brut il n'y a pas de
+// `cd` (deux jetons `c` et `d`), l'ancre etait perdue et la cible passait
+// sans ligne au journal (mesure 12/12 sur ce siege : 5 formes a exit 0). Meme
+// perte quand l'ARGUMENT du `cd` est coupe (`cd ~/.clau` + continuation +
+// `de`) : la passe brute lit `~/.clau`, sans ancre.
+//
+// Le `cd` est donc aussi lu sur le texte JOINT (continuations retirees), et
+// une lecture jointe n'est retenue que si une continuation tombe DANS la
+// zone reconnue — un `cd` intact est deja vu par la passe brute. La lecture
+// jointe REMPLACE la lecture brute du meme `cd` (meme position dans le texte
+// brut) : c'est la lecture du shell. La position est repliquee dans le texte
+// brut, pour `cwdBefore`, qui compare des positions du texte brut.
 function cdEvents(text) {
-  const out = [];
+  const list = [];
   CD_RE.lastIndex = 0;
-  let prevDir = null;
   let m;
   while ((m = CD_RE.exec(text)) !== null) {
     const arg = m[1] || m[2] || m[3] || "";
     if (!arg) continue;
-    let dir = normalize(arg).replace(/\/+$/, "");
+    list.push({ index: m.index, arg, joined: false });
+  }
+  const { joined, map } = joinContinuations(text);
+  if (joined !== text) {
+    CD_RE.lastIndex = 0;
+    while ((m = CD_RE.exec(joined)) !== null) {
+      const arg = m[1] || m[2] || m[3] || "";
+      if (!arg) continue;
+      const jstart = m.index;
+      const jend = jstart + m[0].length; // exclu
+      let glued = false;
+      for (let j = jstart + 1; j < jend; j++) {
+        if (isGlue(map, j)) {
+          glued = true;
+          break;
+        }
+      }
+      if (!glued) continue;
+      list.push({ index: map[jstart], arg, joined: true });
+    }
+  }
+  // Fusion par position : la lecture jointe remplace la lecture brute du meme
+  // `cd` ; l'ordre de la commande est conserve (tri stable).
+  const byIndex = new Map();
+  for (const ev of list) {
+    const seen = byIndex.get(ev.index);
+    if (seen === undefined || (ev.joined && !seen.joined)) byIndex.set(ev.index, ev);
+  }
+  const out = [];
+  let prevDir = null;
+  for (const ev of Array.from(byIndex.values()).sort((a, b) => a.index - b.index)) {
+    let dir = normalize(ev.arg).replace(/\/+$/, "");
     // Un argument relatif se resout contre le dossier du `cd` PRECEDENT, comme
     // le fait le shell : `cd ~/.claude/sub && cd .. && cat settings.json` lit
     // `~/.claude/settings.json`. Sans resolution, `cwdBefore` ne gardait que le
     // dernier `cd` (`..`, sans ancre) et la garde laissait passer, sans ligne
     // UNPARSED (revue ai-01 08:02Z sur la tete 18636b46).
     if (prevDir !== null && isRelative(dir)) dir = normalize(prevDir + "/" + dir).replace(/\/+$/, "");
-    out.push({ index: m.index, dir });
+    out.push({ index: ev.index, dir });
     prevDir = dir;
   }
   return out;
