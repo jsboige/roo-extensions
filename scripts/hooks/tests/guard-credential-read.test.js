@@ -780,6 +780,30 @@ pass("bash : dollar echappe puis quote simple, puis vrai commentaire (contre-epr
   );
 }
 
+// --- Verification independante du 14/12 (c.294, quatrieme passe) : antislash de
+// CODE bash et commentaire de BLOC PowerShell ------------------------------------
+//
+// Mesure 14/12 sur le TEXTE PRODUIT (le champ `command` apres JSON.parse ; les
+// temoins du verificateur avaient tourne sur le texte re-encode du fichier) :
+// 13 formes que `main` refuse et que la tete `3050f2f0` laissait passer LISENT
+// la cible en `bash -s` (sentinelle sur stdout). Un antislash non saute en
+// contexte de code desynchronisait quotes et backticks : le `#` suivant etait
+// pris pour un commentaire et la cible sortait du scan. Sous PowerShell, le `#`
+// du fermeur `<# ... #>`, precede d'un blanc, ouvrait un commentaire de LIGNE
+// qui avalait l'operande.
+deny("bash : antislash devant une quote ne ferme pas la chaine (AS01)", "Bash", { command: 'cat \\"" # x" y .env' });
+deny("bash : antislash devant un backtick est litteral (AS02)", "Bash", { command: "cat a\\`b` x # c` .env" });
+deny("bash : chaine ANSI-C fermee puis antislash (AS03)", "Bash", { command: "cat $'a'" + BS + "'' # x' y .env" });
+deny("bash : antislash dans un mot puis quote simple (AS04)", "Bash", { command: "cat a" + BS + "'b' # x' y .env" });
+// Contre-epreuve : `\"` echappe la quote, le `#` qui suit est un vrai
+// commentaire — le shell ne lit rien.
+pass("bash : `\\\"` echappe la quote, le `#` est un commentaire (contre-epreuve)", "Bash", { command: 'cat a\\" # x" y .env' });
+// PowerShell : `<# ... #>` est un commentaire de bloc, ferme au PREMIER `#>` ;
+// non ferme, le texte reste dans le scan (fail closed).
+deny("PowerShell : commentaire de bloc puis cible (PB01)", "PowerShell", { command: "Get-Content <# x #> .env" });
+deny("PowerShell : bloc non ferme, le texte reste dans le scan (PB02)", "PowerShell", { command: "Get-Content <# x .env" });
+pass("PowerShell : le TEXTE du bloc n'est pas de la commande (contre-epreuve)", "PowerShell", { command: "Get-Content <# .env #> package.json" });
+
 // --- Revue independante 11/12 : `*>` dans une chaine confiee a un AUTRE lexer --
 // Lever la redirection des qu'elle figurait dans le segment du verbe la levait
 // aussi dans une chaine que l'outil PowerShell confie a un autre interprete.

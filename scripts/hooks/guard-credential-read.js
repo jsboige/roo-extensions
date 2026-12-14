@@ -879,6 +879,22 @@ function stripComments(segment, tool) {
       if (c === '"') stack.pop();
       continue;
     }
+    // Sous bash, l'antislash en contexte de CODE echappe le caractere suivant :
+    // `cat \"" # x" y .env` lit `.env` (le `#` est DANS la chaine ouverte par
+    // le SECOND guillemet), `cat a\`b` x # c` .env` garde la backtick
+    // litterale. Sans ce saut, chaque antislash desynchronisait les quotes (ou
+    // les backticks) : le `#` suivant etait pris pour un commentaire et la
+    // cible disparaissait du scan (mesure 14/12, verification independante :
+    // 13 lectures reelles encore permises par la tete precedente). Sous
+    // PowerShell, l'antislash n'echappe rien : rien a sauter.
+    if (bash && c === "\\") {
+      out += c;
+      if (i + 1 < segment.length && segment[i + 1] !== "\n" && segment[i + 1] !== "\r") {
+        out += segment[i + 1];
+        i += 1;
+      }
+      continue;
+    }
     // Sous bash, `$'...'` n'est une chaine ANSI-C que si le `$` n'est pas
     // echappe et ne fait pas partie de `$$` (PID). Sans ces deux gardes, `\$'`
     // (dollar litteral) et `$$'` (PID puis quote simple) sont lus en ANSI-C :
@@ -928,6 +944,22 @@ function stripComments(segment, tool) {
       if (ctx.depth > 0) ctx.depth -= 1;
       else if (ctx.sub && !ctx.bt) stack.pop();
       out += c;
+      continue;
+    }
+    // PowerShell : `<# ... #>` est un commentaire de BLOC, ferme au PREMIER
+    // `#>` (pas de blocs imbriques). Sans ce cas, le `#` du fermeur, precede
+    // d'un blanc, ouvrait un commentaire de LIGNE qui avalait la cible :
+    // `Get-Content <# x #> .env` etait permis alors que `main` refusait et que
+    // les moteurs 5.1 et 7.7.1 lisent le fichier (mesure 14/12, verification
+    // independante). Bloc non ferme = indeterminable : le texte reste dans le
+    // scan (fail closed).
+    if (tool === "PowerShell" && c === "<" && segment[i + 1] === "#") {
+      const close = segment.indexOf("#>", i + 2);
+      if (close === -1) {
+        out += segment.slice(i);
+        break;
+      }
+      i = close + 1;
       continue;
     }
     if (c === "#" && COMMENT_START_RE.test(segment[i - 1] || "") && !escapedBlank(i)) {
