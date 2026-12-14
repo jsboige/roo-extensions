@@ -438,11 +438,99 @@ function scanSegment(text, from, cwd, cmd, quote0) {
   return { hit: null, doubtful: tokens.some((tok) => isDoubtful(tok, anchors)) };
 }
 
+// --- #5417 : accent grave DANS le nom d'une applet (echappement PowerShell 5.1)
+//
+// Sous Windows PowerShell 5.1, l'accent grave est le caractere d'echappement :
+// le caractere qui le suit est pris litteralement et l'accent grave DISPARAIT du
+// nom resolu. Ecrit a l'interieur du nom d'une applet de lecture, il deguise le
+// verbe pour la garde sans changer la commande pour le shell : `Get-Cont` +
+// accent grave + `ent <cible>` lance `Get-Content` et LIT le fichier (mesure
+// 14/12, myia-web2, Windows Server 2025, PowerShell 5.1 : marqueur imprime, 4
+// formes lues -- `Get-Cont`ent, `G`et-Content, la forme `powershell -Command`
+// quotee depuis Git Bash, et `Get-ChildIt`em | Get-Cont`ent -- sur les quatre
+// tetes alors en file). Sous PowerShell 7 les memes textes sont rejetes avant
+// toute lecture (l'accent grave + `e` y code le caractere Echap : le nom reste
+// deguise, commande inconnue).
+//
+// Remede : une passe rejoue la detection de verbe sur le texte dont les accents
+// graves d'echappement sont retires. Un accent grave suivi d'une fin de ligne
+// est une CONTINUATION (#5287/#5291), pas un echappement de nom : il est laisse
+// en place ici (sa passe dediee le traite). Seul le `` ` `` suivi d'un autre
+// caractere est supprime, le caractere etant conserve tel quel.
+//
+// Portee et effets assumes :
+//   - une applet INCONNUE qui porte un accent grave et ne lit rien reste a 0 :
+//     le texte desaccentue ne forme pas un verbe de la liste, rien ne matche ;
+//   - un accent grave qui deguiserait la CIBLE (`~/.claude.jso`n) est traite
+//     par sur-refus : le segment est lu sur le texte desaccentue, la cible y
+//     apparait intacte. Sur-refus assume, meme classe que les effets mesures de
+//     #5287 (le shell 7 ne lit pas ces formes) ;
+//   - sous Git Bash, un `` ` `` ouvre une substitution de commande : le retrait
+//     peut former un verbe que bash ne forme pas. C'est un sur-refus assume et
+//     borne (il faut deja un `` ` `` colle dans le mot du verbe) -- la
+//     contre-epreuve `Get-ChildIt`em <cible>` (applet inconnue) reste a 0.
+//
+// La passe est ADDITIVE : elle ne retire aucun verdict de la passe brute (un
+// verbe intact y est deja vu), elle ne fait qu'en ajouter. Un verbe intact sans
+// accent grave produit un texte desaccentue identique : la boucle est sautee.
+function stripEscapeBackticks(text) {
+  const map = [];
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "`") {
+      const next = text[i + 1];
+      // Continuation de ligne (` + LF/CRLF) : laisser en place, pas un
+      // echappement de nom -- traite par la passe de continuation.
+      if (next === "\n" || next === "\r" || next === undefined) {
+        map.push(i);
+        out += c;
+        continue;
+      }
+      // Echappement : l'accent grave disparait, le caractere suivant est garde.
+      continue;
+    }
+    map.push(i);
+    out += c;
+  }
+  return { stripped: out, map };
+}
+
+function scanBacktickVerbs(text, cds) {
+  if (text.indexOf("`") === -1) return { hit: null, doubtful: false };
+  const { stripped, map } = stripEscapeBackticks(text);
+  if (stripped === text) return { hit: null, doubtful: false };
+  let doubtful = false;
+  let m;
+  VERB_RE.lastIndex = 0;
+  while ((m = VERB_RE.exec(stripped)) !== null) {
+    const jstart = m.index;
+    const jend = m.index + m[0].length; // exclu
+    // Le verbe doit porter un accent grave RETIRE dans ses lettres : un verbe
+    // intact est deja vu par la passe brute. On detecte une soudure d'index.
+    let disguised = false;
+    for (let j = jstart + 1; j < jend; j++) {
+      if (map[j] !== map[j - 1] + 1) {
+        disguised = true;
+        break;
+      }
+    }
+    if (!disguised) continue;
+    const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
+    if (last === undefined) continue;
+    // La cible est lue sur le texte DESACCENTUE (sur-refus assume pour une
+    // cible deguisee), depuis la fin du verbe dans ce meme texte.
+    const res = scanSegment(stripped, jend, cwdBefore(cds, map[jstart]));
+    if (res.hit) return { hit: res.hit, doubtful: false };
+    if (res.doubtful) doubtful = true;
+  }
+  return { hit: null, doubtful };
+}
+
 // Passe sur le texte JOINT : un verbe dont les LETTRES sont coupees par une
 // continuation (#5291). La position du verbe est repliquee dans le texte
 // brut, dont l'operande (le segment qui suit le verbe) est lu comme toujours.
-function scanJoinedVerbs(text, cds) {
-  const { joined, map } = joinContinuations(text);
+function scanJoinedVerbs(text, cds) {  const { joined, map } = joinContinuations(text);
   if (joined === text) return { hit: null, doubtful: false };
   VERB_RE.lastIndex = 0;
   let doubtful = false;
@@ -607,6 +695,10 @@ function scanCommand(command) {
   const joined = scanJoinedVerbs(text, cds);
   if (joined.hit) return { hit: joined.hit, doubtful: false };
   if (joined.doubtful) doubtful = true;
+  // #5417 : accent grave dans le nom d'une applet (echappement PowerShell 5.1).
+  const tick = scanBacktickVerbs(text, cds);
+  if (tick.hit) return { hit: tick.hit, doubtful: false };
+  if (tick.doubtful) doubtful = true;
   // #5331 : zone cmd.exe -- `type` colle a un antislash.
   const cmd = scanCmdType(text, cds);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
@@ -866,7 +958,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, scanBacktickVerbs, stripEscapeBackticks, cwdBefore, cdEvents };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);

@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (266 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (284 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -41,8 +41,45 @@ un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot). So
 préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les affectations `VAR=valeur`,
 `env VAR=…`, `cmd /c type …`, `powershell -Command …`.
 
-## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
+## Accent grave dans le nom d'une applet (constat web2 14/12, #5417)
 
+Sous **Windows PowerShell 5.1**, l'accent grave est le caractère d'échappement : le caractère qui le
+suit est pris littéralement et l'accent grave **disparaît du nom résolu**. Écrit à l'intérieur du nom
+d'une applet de lecture, il déguise le verbe pour la garde sans changer la commande pour le shell :
+`Get-Cont` + accent grave + `ent <cible>` lance `Get-Content` et **lit** le fichier.
+
+- **Déclencheur** : un `` ` `` suivi d'un caractère autre qu'une fin de ligne, dans le nom de
+  l'applet. La passe retire cet accent grave d'échappement (le caractère suivant est conservé) et
+  rejoue la détection de verbe. Un `` ` `` suivi d'une fin de ligne est une **continuation**
+  (#5287/#5291), pas un échappement de nom : il est laissé en place pour sa passe dédiée.
+- **Verbe** : tout verbe de la liste (`Get-Content`, `gc`, `cat`, `Select-String`, …), avec une ou
+  plusieurs accents graves dans le nom (`G` + `` ` `` + `et-C` + `` ` `` + `ontent`).
+- **Position** : y compris après une enveloppe `powershell -NoProfile -Command '…'` (route `Bash`)
+  et après un `Set-Location <dossier ancré>`.
+- **Effets assumés** : une cible déguisée par un `` ` `` (`~/.claude.jso`n) est lue sur le texte
+  désaccentué (sur-refus) ; la forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
+  **parité avec la forme intacte** — la cible y est passée par le pipeline, jamais opérande du verbe
+  d'affichage, limite structurelle que la forme intacte partage déjà sur `main`. L'accent grave
+  n'ouvre aucun trou nouveau.
+
+**Mesuré** (14/12, myia-web2, Windows Server 2025, PowerShell 5.1, marqueur synthétique) : 4 formes
+lisaient le fichier et passaient la garde (exit 0) sur les quatre têtes en file (`main` `c18c3c4a`,
+rx#5413, rx#5308, rx#5391) — `Get-Cont`ent, `G`et-Content, la forme `powershell -Command` quotée
+depuis Git Bash, et `Get-ChildIt`em | Get-Cont`ent. Sous PowerShell 7 les mêmes textes sont rejetés
+avant toute lecture (l'accent grave + `e` y code le caractère Échap : le nom reste déguisé, commande
+inconnue). Le correctif refuse les formes dont la cible est un opérande direct du verbe déguisé.
+**Contre-épreuves** (le refus ne devient pas total) : une applet **inconnue** qui porte un accent
+grave et ne lit rien (`Get-ChildIt`em <cible>`) reste à 0 ; un verbe déguisé sur un fichier ordinaire
+passe ; `Test-Pa`th` n'est pas un verbe d'affichage. **Différentiel** (1 728 commandes : 12 verbes ×
+4 suites × 9 cibles/fichiers ordinaires × formes intacte/déguisée × 2 outils, les deux gardes chargées
+dans un même processus) : 1 152 verdicts identiques, **0 refus levé**, 576 refus nouveaux — **tous**
+de la famille ciblée (verbe déguisé par `` ` `` sur une vraie cible), **aucun refus nouveau étranger**.
+**Mutation** : un mutant qui neutralise la passe (`scanBacktickVerbs` → no-op) est tué par les 9
+assertions de refus ; le retrait de l'échappement est épinglé en boîte blanche sur
+`stripEscapeBackticks` (l'accent grave d'échappement disparaît, la lettre est gardée ; l'accent grave
+de continuation reste en place).
+
+## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 `cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
 `cmd /c "type\<chemin depuis la racine du lecteur>\sub\.claude.json"` **lit** le fichier depuis
 PowerShell 5.1, PowerShell 7 et Git Bash (l'antislash ouvre un chemin depuis la racine du lecteur

@@ -499,6 +499,20 @@ check("soudure : vrai au seul caractere qui suit la continuation", glueAt.length
 const plain = GUARD.joinContinuations("cat .env");
 check("soudure : aucune soudure sans continuation", plain.map.every((v, j) => j === 0 || v === plain.map[j - 1] + 1));
 
+// --- Boite blanche #5417 : stripEscapeBackticks ---------------------------
+// Le retrait de l'accent grave d'echappement est epingle sur la fonction
+// exportee : un mutant qui retirerait ce traitement (ou supprimerait le
+// caractere suivant au lieu de le garder) change ces resultats. L'accent grave
+// de continuation (suivi d'une fin de ligne) doit rester en place.
+const stripTick = GUARD.stripEscapeBackticks("Get-Cont" + TK + "ent x");
+check("desaccentuation : l'accent grave d'echappement disparait, la lettre est gardee", stripTick.stripped === "Get-Content x", JSON.stringify(stripTick.stripped));
+const stripCont = GUARD.stripEscapeBackticks("Get-Content " + TK + NL + " x");
+check("desaccentuation : l'accent grave de continuation reste en place", stripCont.stripped === "Get-Content " + TK + NL + " x", JSON.stringify(stripCont.stripped));
+const stripNone = GUARD.stripEscapeBackticks("Get-Content x");
+check("desaccentuation : texte sans accent grave inchange", stripNone.stripped === "Get-Content x" && stripNone.map.every((v, j) => v === j));
+// Un mutant qui desactiverait la passe entiere est tue par les refus noirs
+// ci-dessus (Get-Cont`ent, G`et-Content, g`c, Select-Stri`ng, la forme quotee).
+
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
 // caractere de continuation. Jouees en shell reel (5.1 et 7, fichiers
@@ -516,6 +530,38 @@ pass("parenthese fermee avant la fin de ligne, cible dans l'instruction suivante
 pass("substitution de processus sur la ligne du verbe", "Bash", { command: "cat <(echo x)" });
 // Effet assume, mesure : sous bash une virgule ne continue rien (deux commandes).
 deny("EFFET ASSUME : bash, virgule en fin de ligne", "Bash", { command: "cat a.txt," + NL + ".env" });
+
+// --- #5417 (constat web2, 14/12) : accent grave DANS le nom d'une applet ---
+// Sous Windows PowerShell 5.1, l'accent grave est le caractere d'echappement :
+// le caractere qui le suit est pris litteralement et l'accent grave disparait du
+// nom resolu. `Get-Cont` + accent grave + `ent` lance `Get-Content` et LIT le
+// fichier (mesure 14/12, myia-web2, PowerShell 5.1, marqueur synthetique : 4
+// formes lues, garde a 0 sur les quatre tetes en file). Sous PowerShell 7 les
+// memes textes sont rejetes avant lecture (l'accent grave + `e` y code Echap).
+// La passe #5417 retire l'accent grave d'echappement (jamais celui de
+// continuation) et rejoue la detection de verbe.
+deny("accent grave : Get-Cont`ent (cible claude.json)", "PowerShell", { command: "Get-Cont" + TK + "ent ~/.claude.json" });
+deny("accent grave : G`et-Content (settings)", "PowerShell", { command: "G" + TK + "et-Content ~/.claude/settings.json" });
+deny("accent grave : g`c (.env)", "PowerShell", { command: "g" + TK + "c .env" });
+deny("accent grave : Select-Stri`ng -Path", "PowerShell", { command: "Select-Stri" + TK + "ng -Path .env -Pattern x" });
+deny("accent grave : powershell -Command quote depuis Bash", "Bash", { command: "powershell -NoProfile -Command 'Get-Cont" + TK + "ent ~/.claude.json'" });
+deny("accent grave : apres un cd ancre", "PowerShell", { command: "Set-Location ~/.claude; Get-Cont" + TK + "ent settings.json" });
+deny("accent grave : cible suffixee .env.*", "PowerShell", { command: "Get-Cont" + TK + "ent .env.production" });
+deny("accent grave : verbe cat deguise", "PowerShell", { command: "c" + TK + "at credentials.json" });
+deny("accent grave : plusieurs accents dans le nom", "PowerShell", { command: "G" + TK + "et-C" + TK + "ontent ~/.claude.json" });
+// Contre-epreuves : la passe ne doit pas devenir deny-total ni inventer un verbe.
+pass("accent grave : applet INCONNUE qui porte un accent grave ne lit rien", "PowerShell", { command: "Get-ChildIt" + TK + "em ~/.claude.json" });
+pass("accent grave : verbe deguise sur un fichier ordinaire", "PowerShell", { command: "Get-Cont" + TK + "ent package.json" });
+pass("accent grave : pas un verbe d'affichage (Test-Path deguise)", "PowerShell", { command: "Test-Pa" + TK + "th ~/.claude.json" });
+// Effet assume : la forme tuyau transmet la cible par le pipeline, jamais en
+// operande du verbe d'affichage -- la forme INTACTE equivalente passe aussi sur
+// main (limite structurelle). L'accent grave n'ouvre aucun trou nouveau : la
+// passe est en parite avec la forme intacte.
+pass("EFFET ASSUME : tuyau, cible passee par le pipeline (parite intact)", "PowerShell", { command: "Get-ChildIt" + TK + "em ~/.claude/settings.json | Get-Cont" + TK + "ent" });
+// La continuation de ligne (accent grave + fin de ligne) reste traitee par sa
+// passe dediee (#5287/#5291) : un accent grave en fin de ligne n'est pas un
+// echappement de nom et ne casse pas le decoupage.
+deny("accent grave : continuation de ligne toujours refusee", "PowerShell", { command: "Get-Content " + TK + NL + "  ~/.claude.json" });
 
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
