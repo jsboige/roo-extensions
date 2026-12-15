@@ -16,12 +16,13 @@ import importlib.util
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -40,7 +41,12 @@ cde = _load()
 # capturee AVANT la neutralisation de classe (setUp) — les tests unitaires du
 # lecteur l'exercent telle quelle.
 REAL_READ_HKCU = cde.read_hkcu_env_pointer
-NOW = "2026-11-03T09:00:00Z"  # 8 h after a 01:00Z post == exactly 2 cycles
+# Exactement 2 cycles apres un post de 01:00Z (une fixture postee a 00:00Z est
+# donc 1 h apres son echeance), derive du defaut de l'organe : la suite suit la
+# cadence au lieu de l'epingler — le defaut est epingle par DefaultCadence (#5444).
+NOW = (datetime(2026, 11, 3, 1, tzinfo=timezone.utc)
+       + timedelta(hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
+       ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class EscalationContract(unittest.TestCase):
@@ -246,7 +252,7 @@ class EscalationContract(unittest.TestCase):
         entries, errors = cde.load_entries([path])
         self.assertEqual(errors, [])
         item = cde.collect_escalations(entries, cde.parse_ts(NOW))[0]
-        self.assertEqual(item["deadline"], "2026-11-03T08:00:00Z")
+        self.assertEqual(item["deadline"], "2026-11-03T10:00:00Z")  # 00:00Z + 2 * 5 h
 
     def test_cycle_length_is_a_parameter(self):
         path = self.dashboard("cycles.md", """### [2026-11-03T00:00:00.000Z] a|ws
@@ -3682,6 +3688,135 @@ class ReaderDefectSetAside(unittest.TestCase):
         self.assertIn("(#3345 x1)", ring)
         self.assertNotIn("myia-j|ws", ring)
         self.assertIn("- myia-k|ws — degrade depuis", ring)
+
+
+class DefaultCadence(unittest.TestCase):
+    """Le cycle par defaut de l'organe : une DECISION epinglee (#5444).
+
+    Le 15/12 la flotte est passee de 4 h a 5 h (mandat user, rx#5440) ; l'organe
+    gardait 4 h en dur et sa sonnerie tombait a 1,6 cycle d'un executeur. Le
+    defaut suit la cadence des EXECUTEURS (argument :
+    docs/harness/reference/degraded-escalation.md, section « Défauts »). Chaque
+    temoin rougit au prochain changement de cadence : la valeur se change en un
+    endroit conscient, jamais par oubli.
+    """
+
+    POSTED = "2026-12-15T00:00:00.000Z"
+
+    def setUp(self):
+        # Meme neutralisation du siege que le contrat de sortie : jamais la
+        # config reelle du siege, jamais le reseau (#4901).
+        EscalationContract.setUp(self)
+
+    def replay(self, now):
+        """Rejeu d'UNE escalade postee a POSTED, sans --cycle-hours ni --cycles."""
+        path = EscalationContract.dashboard(
+            self, "escalation.md",
+            f"### [{self.POSTED}] a|ws\n\n[DEGRADED] mcp muet\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return cde.main(["--dashboard-file", str(path), "--now", now,
+                             "--env-file", "", "--no-progress"])
+
+    def test_default_is_the_executor_cadence(self):
+        # La source unique de la cadence des executeurs est la ligne
+        # CronCreate de /executor (garde : coordinator-cadence-single-source).
+        skill = (SCRIPT.parents[2] / ".claude" / "skills" / "executor"
+                 / "SKILL.md").read_text(encoding="utf-8")
+        steps = {float(step) for step in re.findall(
+            r'CronCreate\(cron: "41 \*/(\d+) \* \* \*", prompt: "/executor"',
+            skill)}
+        self.assertTrue(steps, "aucune ligne CronCreate /executor dans SKILL.md")
+        self.assertEqual(steps, {cde.DEFAULT_CYCLE_HOURS})
+        self.assertEqual(cde.DEFAULT_CYCLE_HOURS, 5.0)
+
+    def test_help_shows_the_default(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            cde.main(["--help"])
+        self.assertEqual(stop.exception.code, 0)
+        # argparse replie l'aide a la largeur du terminal : la comparaison
+        # porte sur le texte a blancs normalises.
+        help_text = " ".join(out.getvalue().split())
+        self.assertIn("--cycle-hours CYCLE_HOURS duree d'un cycle en heures "
+                      "(defaut 5, cadence des executeurs de la flotte `41 */5`)",
+                      help_text)
+
+    def test_replay_rings_at_two_new_cycles_not_at_eight_hours(self):
+        # Critere de fermeture de #5444 : poste a T, l'escalade atteint le 2 a
+        # T + 2 x (cycle par defaut), pas a T + 8 h.
+        posted = datetime(2026, 12, 15, tzinfo=timezone.utc)
+        two_cycles = timedelta(
+            hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
+        self.assertEqual(two_cycles, timedelta(hours=10))
+
+        def at(delta):
+            return (posted + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        second = timedelta(seconds=1)
+        # 8 h = deux cycles de l'ANCIENNE cadence : plus une echeance.
+        self.assertEqual(self.replay(at(timedelta(hours=8) - second)), 3)
+        self.assertEqual(self.replay(at(timedelta(hours=8))), 3)
+        self.assertEqual(self.replay(at(timedelta(hours=8) + second)), 3)
+        # Due des la seconde qui suit deux cycles, pas avant.
+        self.assertEqual(self.replay(at(two_cycles - second)), 3)
+        self.assertEqual(self.replay(at(two_cycles)), 3)
+        self.assertEqual(self.replay(at(two_cycles + second)), 2)
+
+    def test_mirror_staleness_follows_the_cycle(self):
+        # Le seuil du miroir gele est d'UN cycle, du meme defaut : une entree
+        # de 4,5 h etait deja perimee sous 4 h, elle est fraiche sous 5 h.
+        now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+        cycle = timedelta(hours=cde.DEFAULT_CYCLE_HOURS)
+        half = timedelta(minutes=30)
+        self.root.joinpath("dashboards").mkdir()
+
+        def mirror(age):
+            stamp = (now - age).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            EscalationContract.dashboard(
+                self, "dashboards/clean.md",
+                f"### [{stamp}] a|ws\n[tags: DONE]\n\n[DONE] rien de degrade\n")
+            with contextlib.redirect_stdout(io.StringIO()):
+                return cde.main(["--dashboard-dir", str(self.root / "dashboards"),
+                                 "--now", now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                 "--env-file", "", "--ring-bearer", "",
+                                 "--no-progress"])
+
+        self.assertEqual(mirror(cycle - half), 0)
+        self.assertEqual(mirror(cycle + half), 1)
+
+    def test_lock_lease_sits_between_the_archive_ceiling_and_one_cycle(self):
+        # Bail du verrou (#5019) : au-dessus du plafond mural d'une passe
+        # d'archives (une passe lente mais vivante n'est pas volee), sous UN
+        # cycle (un porteur mort ne rend pas l'echeance muette au-dela).
+        self.assertEqual(cde.DEFAULT_LOCK_LEASE_S, 7200.0)
+        self.assertLess(cde.DEFAULT_ARCHIVE_HARD_CEILING_S,
+                        cde.DEFAULT_LOCK_LEASE_S)
+        self.assertLess(cde.DEFAULT_LOCK_LEASE_S, cde.DEFAULT_CYCLE_HOURS * 3600)
+
+    def test_archive_window_covers_the_deadline_and_the_daily_re_ring(self):
+        # 48 h = 2 cycles d'echeance + la re-sonnerie quotidienne (#4643).
+        horizon = cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS + 24
+        self.assertLessEqual(horizon, cde.DEFAULT_ARCHIVE_WINDOW_HOURS)
+
+    def test_the_docs_say_what_the_code_says(self):
+        root = SCRIPT.parents[2]
+        hours = f"{cde.DEFAULT_CYCLE_HOURS:g}"
+
+        def read(*parts):
+            return root.joinpath(*parts).read_text(encoding="utf-8")
+
+        rule = read(".claude", "configs", "rules", "degraded-escalation.md")
+        reference = read("docs", "harness", "reference", "degraded-escalation.md")
+        readme = read("scripts", "diagnostic", "README.md")
+        organ = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn(f"`2 cycles × {hours} h`", rule)
+        self.assertIn(f"**2 cycles × {hours} h** = "
+                      f"{cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS:g} h",
+                      reference)
+        self.assertIn(f"défaut 2 × {hours} h", readme)
+        self.assertIn(f"--cycle-hours {hours}", organ)
+        for text in (organ, reference, readme):
+            self.assertIn(f"sous la cadence cron de {hours} h", text)
 
 
 if __name__ == "__main__":

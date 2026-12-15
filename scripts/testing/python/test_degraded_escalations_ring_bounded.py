@@ -45,7 +45,11 @@ def _load():
 
 
 cde = _load()
-NOW = "2026-11-03T09:00:00Z"  # 8 h after a 01:00Z post == exactly 2 cycles
+# Exactement 2 cycles apres un post de 01:00Z, derive du defaut de l'organe
+# (meme convention que test_check_degraded_escalations.py, #5444).
+NOW = (datetime(2026, 11, 3, 1, tzinfo=timezone.utc)
+       + timedelta(hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
+       ).strftime("%Y-%m-%dT%H:%M:%SZ")
 # Tranche de reference des fixtures de deduplication (meme convention que
 # test_check_degraded_escalations.py).
 SLICE0 = 1750000000 // 86400 * 86400
@@ -61,7 +65,7 @@ def escalation(lane, posted="2026-11-20T04:00:00Z", excerpt="mcp muet",
     """Une escalade ECHUE, a la forme que rend `collect_escalations`."""
     if deadline is None:
         moment = (datetime.fromisoformat(posted.replace("Z", "+00:00"))
-                  + timedelta(hours=8))
+                  + timedelta(hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS))
         deadline = moment.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"lane": lane, "posted": posted,
             "deadline": deadline,
@@ -188,10 +192,11 @@ class RingBody(unittest.TestCase):
         # La forme d'une lane a UNE escalade est celle d'avant #5041, les
         # instants a la minute pres : les sonneries des deux formes se lisent
         # pareil, et la deduplication retrouve la lane.
-        body = cde.build_ring_content(
-            [escalation("a|ws", posted="2026-11-03T00:00:00Z")])
+        item = escalation("a|ws", posted="2026-11-03T00:00:00Z")
+        body = cde.build_ring_content([item])
+        # La ligne de sonnerie porte l'echeance a la minute pres.
         self.assertIn("\n- a|ws — degrade depuis 2026-11-03T00:00Z, "
-                     "echeance 2026-11-03T08:00Z depassee : mcp muet\n",
+                     f"echeance {item['deadline'][:16]}Z depassee : mcp muet\n",
                      body)
         self.assertTrue(body.startswith(
             "[ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) d'environnement "
@@ -213,7 +218,7 @@ class RingBody(unittest.TestCase):
         # Une seule ligne : le compte, la plus ancienne, son extrait.
         self.assertIn("\n- myia-po-2028|CoursIA-2 — 14 escalade(s), la plus "
                      "ancienne degrade depuis 2026-11-15T00:24Z, echeance "
-                     "2026-11-15T08:24Z depassee : mcp muet 0\n", body)
+                     f"{rows[0]['deadline'][:16]}Z depassee : mcp muet 0\n", body)
         self.assertIn("15 escalade(s) d'environnement degrade non reparee(s) "
                       "dans les delais, sur 2 lane(s).", body)
         self.assertNotIn("mcp muet 1", body)

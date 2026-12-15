@@ -39,6 +39,7 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -55,7 +56,11 @@ def _load():
 
 
 cde = _load()
-NOW = "2026-11-03T09:00:00Z"
+# Exactement 2 cycles apres un post de 01:00Z, derive du defaut de l'organe
+# (meme convention que test_check_degraded_escalations.py, #5444).
+NOW = (datetime(2026, 11, 3, 1, tzinfo=timezone.utc)
+       + timedelta(hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
+       ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 # Le transport rend le dict JSON-RPC du resultat MCP sur un succes ; une CHAINE
 # n'apparait que sur un rejet `isError` demande explicitement
@@ -84,7 +89,7 @@ class RingWriteBound(unittest.TestCase):
         self.calls = []
 
     def dashboard(self):
-        """Une escalade ECHUE (postee 9 h avant NOW, echeance a +8 h)."""
+        """Une escalade ECHUE (postee a 00:00Z, NOW = son echeance + 1 h)."""
         path = self.root / "escalation.md"
         path.write_text(
             "### [2026-11-03T00:00:00.000Z] a|ws\n\n[DEGRADED] mcp muet\n",
