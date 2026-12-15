@@ -3716,6 +3716,107 @@ function Test-SubmoduleCommitOnRemote {
     }
 }
 
+function Test-SubmoduleCommitPresentOnRemote {
+    <#
+    .SYNOPSIS
+    Returns $true when the commit is already published on the submodule remote under ANY ref.
+
+    .DESCRIPTION
+    #5386: the head of an OPEN pull request is on the remote (its work branch and
+    refs/pull/<n>/head) while it is neither an ancestor of origin/main nor "delivered by
+    content". Reset-PhantomSubmodulePointers used to push a worker-rescue/* branch for it and
+    post a "do not re-take" lock — three times on the remote already, for work awaiting review.
+
+    `git ls-remote origin` lists the refs the remote advertises (refs/heads/*, refs/tags/*,
+    and GitHub's refs/pull/*) without fetching any object: a tip found there needs no rescue
+    branch. Fail-safe: $false on any git failure or unreadable output — the caller then
+    rescues, exactly as before (#3944: never lose work).
+    #>
+    param(
+        [string]$SubmodulePath,
+        [string]$Commit
+    )
+
+    try {
+        if (-not $Commit -or $Commit -notmatch '^[a-f0-9]{7,40}$') { return $false }
+
+        $out = @(& cmd /c "git -C ""$SubmodulePath"" ls-remote origin 2>&1")
+        if ($LASTEXITCODE -ne 0) { return $false }
+
+        $Wanted = $Commit.ToLowerInvariant()
+        foreach ($line in $out) {
+            if ($line -isnot [string]) { continue }
+            # Each line is "<sha>\t<ref>"; the sha is the first column of 40 hex characters.
+            if ($line -match '^\s*([a-f0-9]{40})\s') {
+                if ($Matches[1] -eq $Wanted) { return $true }
+            }
+        }
+        return $false
+    }
+    catch {
+        Write-Log "Test-SubmoduleCommitPresentOnRemote error: $_" "WARN"
+        return $false
+    }
+}
+
+function Get-SubmoduleHeadDeliveryVerdict {
+    <#
+    .SYNOPSIS
+    Tells, by CONTENT, whether the work carried by a submodule commit is already on origin/main.
+
+    .DESCRIPTION
+    #5347: Test-SubmoduleCommitOnRemote decides by ancestry, and a PR merged by squash never
+    makes its commits ancestors of origin/main. Reset-PhantomSubmodulePointers then always saw
+    "N unique commits" on a worktree left on the head of a merged PR and pushed a worker-rescue/*
+    branch for nothing (42 branches on jsboige-mcp-servers, nobody reviews them).
+
+    Decision (plain git, on BLOBS — never on worktree bytes, so CRLF/autocrlf cannot interfere):
+      BASE      = merge-base of the commit and origin/main
+      TOUCHED   = paths that differ between BASE and the commit
+      DIFFERING = paths that differ between the commit and origin/main
+    Delivered <=> TOUCHED and DIFFERING are disjoint — the answer `git diff --quiet <commit>
+    origin/main -- <touched paths>` gives, without handing any path back to git as a shell
+    argument (a mangled name would select nothing and fake a "delivered").
+    --no-renames on both lists: a rename must count as its old AND its new path.
+    core.quotePath=true on both lists: every path comes back as an ASCII C-quoted line, so the
+    comparison cannot depend on the console encoding.
+
+    .OUTPUTS
+    'Delivered' | 'Unique' | 'Unknown'. Fail-safe: 'Unknown' on any git failure or unreadable
+    output — the caller then rescues, exactly as before (#3944: never lose work).
+    #>
+    param(
+        [string]$SubmodulePath,
+        [string]$Commit
+    )
+
+    try {
+        if (-not $Commit -or $Commit -notmatch '^[a-f0-9]{7,40}$') { return 'Unknown' }
+
+        $out = @(& cmd /c "git -C ""$SubmodulePath"" merge-base $Commit origin/main 2>&1")
+        $Base = @($out | Where-Object { $_ -is [string] -and $_ -match '^\s*[a-f0-9]{40}\s*$' })
+        if ($LASTEXITCODE -ne 0 -or $Base.Count -ne 1) { return 'Unknown' }
+        $Base = $Base[0].Trim()
+
+        $out = @(& cmd /c "git -C ""$SubmodulePath"" -c core.quotePath=true diff --name-only --no-renames $Base $Commit 2>&1")
+        if ($LASTEXITCODE -ne 0) { return 'Unknown' }
+        $Touched = @($out | Where-Object { $_ -is [string] -and $_.Length -gt 0 })
+        if ($Touched.Count -eq 0) { return 'Delivered' }
+
+        $out = @(& cmd /c "git -C ""$SubmodulePath"" -c core.quotePath=true diff --name-only --no-renames $Commit origin/main 2>&1")
+        if ($LASTEXITCODE -ne 0) { return 'Unknown' }
+        $Differing = @($out | Where-Object { $_ -is [string] -and $_.Length -gt 0 })
+        foreach ($path in $Touched) {
+            if ($Differing -ccontains $path) { return 'Unique' }
+        }
+        return 'Delivered'
+    }
+    catch {
+        Write-Log "Get-SubmoduleHeadDeliveryVerdict error: $_" "WARN"
+        return 'Unknown'
+    }
+}
+
 function Reset-PhantomSubmodulePointers {
     <#
     .SYNOPSIS
@@ -3758,7 +3859,25 @@ function Reset-PhantomSubmodulePointers {
                         $AheadRaw = ((& cmd /c "git -C ""$WorktreePath/$SubmodulePath"" rev-list origin/main..$NewHead --count 2>&1") | Select-Object -First 1)
                         $AheadCount = -1
                         if ($AheadRaw -match '^\d+$') { $AheadCount = [int]$AheadRaw }
-                        if ($AheadCount -ne 0) {
+                        # #5347: ancestry is not delivery. A PR merged by squash never makes its
+                        # commits ancestors of origin/main, so $AheadCount is always > 0 on a
+                        # worktree left on the head of a merged PR — 42 worker-rescue/* branches
+                        # were pushed for work already on main. The content verdict is trusted
+                        # only on a readable count: unreadable count keeps the rescue path (#3944).
+                        $AlreadyDelivered = $false
+                        if ($AheadCount -gt 0) {
+                            $AlreadyDelivered = ((Get-SubmoduleHeadDeliveryVerdict -SubmodulePath "$WorktreePath/$SubmodulePath" -Commit $NewHead) -eq 'Delivered')
+                        }
+                        # #5386: the head of an OPEN pull request is already on the remote (its
+                        # work branch and refs/pull/<n>/head) while it is neither an ancestor of
+                        # origin/main nor delivered by content. It needs no rescue branch and no
+                        # "do not re-take" lock. Fail-safe: an ls-remote failure returns $false
+                        # and keeps the rescue path (#3944: never lose work).
+                        $OnRemote = $false
+                        if ($AheadCount -ne 0 -and -not $AlreadyDelivered) {
+                            $OnRemote = Test-SubmoduleCommitPresentOnRemote -SubmodulePath "$WorktreePath/$SubmodulePath" -Commit $NewHead
+                        }
+                        if ($AheadCount -ne 0 -and -not $AlreadyDelivered -and -not $OnRemote) {
                             # >0 unique commits, or unreadable count (rescue is the safe default).
                             $RescueTaskId = if ($script:Task -and $script:Task.id) { ([string]$script:Task.id -replace '[^A-Za-z0-9._-]', '-') } else { 'unknown' }
                             $RescueBranch = "worker-rescue/$RescueTaskId-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -3787,6 +3906,17 @@ function Reset-PhantomSubmodulePointers {
                                 Commit = $NewHead
                                 Path   = $SubmodulePath
                             }
+                        }
+                        if ($OnRemote) {
+                            # #5386: distinct from both the rescue lines and the content verdict.
+                            # The tip is already carried by a remote ref (typically the head of an
+                            # open PR): nothing to push, nothing to review, no lock to post.
+                            Write-Log "TIP ALREADY ON REMOTE (#5386): submodule '$SubmodulePath' HEAD $($NewHead.Substring(0,8)) is published under a remote ref (open PR head) — no rescue branch pushed, no lock. Reverting the pointer." "WARN"
+                        }
+                        if ($AlreadyDelivered) {
+                            # Distinct from the rescue lines (WORK PRESERVED / RESCUE OK): here nothing
+                            # is pushed and nothing is left to review.
+                            Write-Log "ALREADY DELIVERED (#5347): submodule '$SubmodulePath' HEAD $($NewHead.Substring(0,8)) carries $AheadCount commit(s) not on origin/main — déjà livré (contenu présent sur origin/main): every file they touch is identical to origin/main. No rescue branch pushed, no review needed; reverting the pointer." "WARN"
                         }
                         # Reset submodule to origin/main (discard local commit — preserved above if real work)
                         & cmd /c "git -C ""$WorktreePath/$SubmodulePath"" reset --hard origin/main 2>&1" | Out-Null

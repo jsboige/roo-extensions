@@ -67,6 +67,16 @@
     functions shadow native commands, so the stubs receive unmangled arguments and log
     every invocation. GitHub and sk-agent are thus fully simulated and no network or
     credential is touched.
+
+    Contract asserted here (#5321): the dashboard report is ONE argument of valid JSON
+    whatever the PR title carries (tab, control character, quote, backslash), and the head
+    branch is looked up under its URL-encoded name. Before #5321 the report content was
+    escaped by hand - a tab or another control character in a title made the argument
+    invalid JSON and the merge report was lost - and the branch name went raw into the
+    `matching-refs` path, where `#` opens a fragment and a bare `%` is an invalid escape,
+    so the name never reached the API whole and the line read "not verified" for a branch
+    the API could have answered about. The `gh` stub refuses a raw `#` or `%` in that path
+    (measured 13/12: gh rejects the URL on a bare `%`, and cuts the lookup at `#`).
 #>
 
 $script:IsWindowsHost = ($env:OS -eq 'Windows_NT')
@@ -137,6 +147,11 @@ function global:gh {
         if ($url -match '/git/matching-refs/') {
             # #5299 : the head branch, read after the merge. Absent = an EMPTY answer.
             if ($MergeOutcome -eq 'merged-branch-unreadable') { $global:LASTEXITCODE = 1; return }
+            # #5321 : un `#` nu ouvre un fragment, un `%` non suivi de deux chiffres
+            # hexadecimaux est un echappement invalide - le nom n'arrive jamais entier
+            # (mesure 13/12 sur l'API reelle : URL refusee par gh sur un `%` nu, lecture
+            # tronquee sur un `#` nu). Le bouchon refuse les deux ; seule la forme encodee passe.
+            if ($url.Contains('#') -or $url -match '%(?![0-9A-Fa-f]{2})') { $global:LASTEXITCODE = 1; return }
             if ($MergeOutcome -eq 'merged-branch-kept' -or -not $script:Merged) { "refs/heads/$($fx.head_ref)" }
             return
         }
@@ -519,5 +534,57 @@ exit $LASTEXITCODE
         # and the dry-run still wrote nothing
         $r.Merges.Count | Should -Be 0
         $r.Comments.Count | Should -Be 0
+    }
+
+    # --- #5321 : the merge report reaches the dashboard, the branch is read -------------
+
+    It 'the dashboard report is one JSON argument even when the title carries a tab, a control character, a quote and a backslash (#5321)' {
+        # Before #5321 the content was escaped by hand (`\`, `"`, CR, LF only): a tab or
+        # another control character in a title made the argument invalid JSON and the merge
+        # report was lost - the merge itself was done.
+        # JSON escapes in the fixture: \t = TAB, \u0001 = a control character.
+        $odd = Join-Path $TestDrive 'pr-999-odd-title.json'
+        $raw = (Get-Content -Raw -LiteralPath $script:FixturePath).Replace('"title": "docs(readme): note de test",', '"title": "docs(readme): note\tde test \u0001 vers \"C:\\tmp%dir\"",')
+        [System.IO.File]::WriteAllText($odd, $raw, (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $odd
+
+        $r.ExitCode | Should -Be 0
+        $r.Merges.Count | Should -Be 1
+        $report = @($r.Reports | Where-Object { $_ -match '^tool=roosync_dashboard arguments=' })
+        $report.Count | Should -Be 1
+        $json = $report[0].Substring('tool=roosync_dashboard arguments='.Length)
+        # RFC 8259 : aucun caractere de controle brut (U+0000-U+001F) dans une chaine
+        # JSON. Le ConvertFrom-Json de l'hote pwsh les accepte ; le consommateur reel
+        # (JSON.parse, strict) les refuse - c'est lui que l'assertion modele.
+        $json -match '[\x00-\x1F]' | Should -BeFalse
+        $obj = $json | ConvertFrom-Json   # throws if the argument is not valid JSON
+        $obj.action | Should -Be 'append'
+        $obj.type | Should -Be 'workspace'
+        @($obj.tags) | Should -Be @('DONE', 'pr-merge')
+        # The title comes back whole: real TAB and control character, quote and backslash kept.
+        $obj.content.Contains("**Title:** docs(readme): note`tde test ") | Should -BeTrue
+        $obj.content.Contains([string][char]1) | Should -BeTrue
+        $obj.content.Contains('vers "C:\tmp%dir"') | Should -BeTrue
+        $obj.content | Should -Match 'state re-read MERGED'
+    }
+
+    It 'a head branch carrying # and % is looked up under its encoded name, so it is read, not "not verified" (#5321)' {
+        # Before #5321 the name went raw into the matching-refs path. `#` opens a fragment
+        # and a bare `%` is an invalid escape, so the name never reached the API whole
+        # (measured 13/12: gh rejects the URL on a bare `%`, and cuts the lookup at `#`).
+        # For this name the line read "not verified" - an honest fallback, but a wrong finding.
+        $odd = Join-Path $TestDrive 'pr-999-odd-branch.json'
+        $raw = (Get-Content -Raw -LiteralPath $script:FixturePath).Replace('"head_ref": "wt/fixture"', '"head_ref": "wt/100%pct#7"')
+        [System.IO.File]::WriteAllText($odd, $raw, (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $odd
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'branch wt/100%pct#7: not found in jsboige/roo-extensions after merge'
+        $r.Output | Should -Not -Match 'not verified'
+        $lookup = @($r.Calls | Where-Object { $_ -match '/git/matching-refs/' })
+        $lookup.Count | Should -Be 1
+        # Encoded segment by segment, `/` kept: %25 = `%`, %23 = `#`.
+        $lookup[0] | Should -Match '/git/matching-refs/heads/wt/100%25pct%237'
+        $lookup[0] | Should -Not -Match '/heads/wt/100%pct#7'
     }
 }

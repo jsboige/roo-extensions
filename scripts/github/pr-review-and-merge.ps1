@@ -522,7 +522,11 @@ if (!$DryRun) {
     $mergeOutput | ForEach-Object { Write-Host "  | $_" -ForegroundColor Gray }
     # #5299 : « branch deleted » seulement LUE. Absence = ensemble vide mesure
     # (matching-refs rend [] ; un echec de lecture est dit comme tel).
-    $branchRefs = Invoke-GhApiJson -Url "repos/$Repo/git/matching-refs/heads/$($pr.HeadRefName)" -Jq '.[].ref'
+    # #5321 : le nom est encode segment par segment dans le chemin (`/` conserve). Nu, il
+    # n'arrive jamais entier : `#` ouvre un fragment (lecture sur un nom tronque) et `%`
+    # casse l'URL (mesure 13/12 : invalid URL escape "%pc" -> « not verified »).
+    $encodedBranch = ((@($pr.HeadRefName -split '/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
+    $branchRefs = Invoke-GhApiJson -Url "repos/$Repo/git/matching-refs/heads/$encodedBranch" -Jq '.[].ref'
     if (-not $branchRefs.Ok) { $branchRead = "not verified ($($branchRefs.Error))" }
     elseif (@($branchRefs.Lines) -contains "refs/heads/$($pr.HeadRefName)") { $branchRead = 'still present' }
     else { $branchRead = "not found in $Repo after merge" }
@@ -546,8 +550,12 @@ if (!$DryRun) {
     # #5299 : le contenu est du texte libre (titre, sortie de gh) : echappe pour JSON.
     # L'argument est une chaine CONSTRUITE : l'ancienne forme inline `\"` etait eclatee au
     # parse (arguments={\action\:\append\,... : jamais un JSON valide).
-    $reportJson = $dashboardMessage -replace '\\', '\\' -replace '"', '\"' -replace "`r", '' -replace "`n", '\n'
-    $reportArgs = '{"action":"append","type":"workspace","tags":["DONE","pr-merge"],"content":"' + $reportJson + '"}'
+    # #5321 : la chaine est construite par ConvertTo-Json, comme celle de la revue sk-agent
+    # (#5313). L'echappement a la main couvrait `\`, `"`, CR et LF seulement : une
+    # tabulation ou un autre caractere de controle dans un titre rendait l'argument
+    # invalide et le rapport de fusion etait perdu (la fusion, elle, etait faite).
+    $reportArgsObj = [ordered]@{ action = 'append'; type = 'workspace'; tags = @('DONE', 'pr-merge'); content = $dashboardMessage }
+    $reportArgs = $reportArgsObj | ConvertTo-Json -Compress -Depth 3
     try {
         mcp-call-tool tool=roosync_dashboard arguments=$reportArgs
     } catch {

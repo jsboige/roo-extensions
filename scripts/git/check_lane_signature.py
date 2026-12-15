@@ -31,6 +31,19 @@ Usage :
                                                                  # verifie le FICHIER
                                                                  # message (le commit
                                                                  # n'existe pas encore)
+    python scripts/git/check_lane_signature.py --repo <chemin> --commit-msg <fic>
+                                                                 # chemin RELATIF du
+                                                                 # fichier message :
+                                                                 # lu depuis --repo,
+                                                                 # jamais depuis le
+                                                                 # repertoire du
+                                                                 # processus (#5255)
+
+Chemin de `--commit-msg` : absolu, il est pris tel quel ; relatif, il est resolu
+contre `--repo` quand l'option est donnee (absent la-bas = exit 2, aucun repli
+sur le repertoire du processus), sinon contre le repertoire du processus — la
+forme du hook, que git lance a la racine du depot avec `.git/COMMIT_EDITMSG` en
+argument.
 
 Validation d'un lane-id `myia-po-204:roo-extensions` :
   - format     : ^myia-[a-z0-9-]+(:[A-Za-z0-9._-]+)?$ (machine, workspace optionnel)
@@ -43,8 +56,8 @@ Validation d'un lane-id `myia-po-204:roo-extensions` :
 Exit codes (famille check_gitlinks_pushed) :
     0  = OK (tous les commits non-merge de la plage portent la signature)
     1  = UNSIGNED — au moins un commit sans trailer Lane: valide : NE PAS pousser
-    2  = instrument (git indisponible, plage inconnue, manifeste illible) —
-         un garde muet ne valide rien, il arrete
+    2  = instrument (git indisponible, plage inconnue, manifeste illisible,
+         fichier message illisible) — un garde muet ne valide rien, il arrete
 
 Les deux modes jugent par la meme autorite, git : le hook commit-msg refuse
 exactement ce que la CI refusera (#5241).
@@ -211,7 +224,8 @@ def main():
     ap.add_argument("range", nargs="?", default=None,
                     help="plage git a verifier (defaut : origin/main..HEAD)")
     ap.add_argument("--commit-msg", metavar="FILE", default=None,
-                    help="mode hook commit-msg : verifier le FICHIER message plutot qu'une plage")
+                    help="mode hook commit-msg : verifier le FICHIER message plutot qu'une plage"
+                         " (chemin relatif : resolu depuis --repo quand il est donne)")
     ap.add_argument("--since", metavar="ISO8601", default=None,
                     help="exempter les commits anTERIEURS a cette date (committer date, rollout)")
     ap.add_argument("--repo", metavar="PATH", default=None,
@@ -224,7 +238,14 @@ def main():
         sys.exit(2)
 
     if args.commit_msg:
-        sys.exit(check_message_file(args.commit_msg, cwd=cwd))
+        msg_path = Path(args.commit_msg)
+        if cwd is not None and not msg_path.is_absolute():
+            # Relatif : depuis le depot vise, pas depuis le repertoire du
+            # processus. Lu depuis celui-ci, `--repo <autre depot> --commit-msg
+            # .git/COMMIT_EDITMSG` jugeait le message du MAUVAIS depot (#5255).
+            # Absent la-bas : exit 2, pas de repli — meme risque.
+            msg_path = Path(cwd) / msg_path
+        sys.exit(check_message_file(msg_path, cwd=cwd))
 
     machines = load_manifest_machines()
     if args.range:

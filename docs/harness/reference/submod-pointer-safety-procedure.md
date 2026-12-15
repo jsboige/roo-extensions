@@ -233,3 +233,16 @@ Un submodule non peuplé (worktree neuf) est un répertoire **vide** : `git -C <
 
 Rattrapage de second ordre (#3454) : lire **ce que la SHA porte** (`git -C <submod> log -1 --format=%s "$SHA"`) — un titre de PR du parent là où on attend un commit submod signe le mauvais dépôt, même toutes gardes vertes.
 
+---
+
+> Passages retirés de `.claude/rules/submod-pointer-safety.md` le 2026-12-13 (#5039, passe 3), conservés ici verbatim : commandes (déjà présentes dans ce document, aux sections « Garde 0 » et « push du parent »). La règle en vigueur est le fichier de règle.
+
+```bash
+python scripts/git/check_gitlinks_pushed.py <branche>   # exit 1 = ORPHAN, STOP
+```
+
+```bash
+[ "$(git -C <submod> rev-parse --show-toplevel)" != "$(git rev-parse --show-toplevel)" ] \
+  || { echo "git -C a remonté au PARENT (submodule non peuplé) — STOP"; exit 1; }
+```
+
