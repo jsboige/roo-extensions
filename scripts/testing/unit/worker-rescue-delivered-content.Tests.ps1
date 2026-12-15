@@ -8,6 +8,12 @@
 # fichiers touchés par la tête depuis sa base de fusion, comparés à origin/main au niveau des
 # blobs (Get-SubmoduleHeadDeliveryVerdict). Identiques => « déjà livré », rien n'est poussé.
 #
+# #5386 : la tête d'une PR OUVERTE est déjà sur le distant (branche de travail, refs/pull/<n>/head)
+# sans être ni ancêtre de origin/main ni « livrée » par contenu — le sauvetage poussait donc encore
+# une branche et posait un verrou « do not re-take » pour du travail en sûreté. Une pointe listée
+# par `git ls-remote origin` ne déclenche plus rien (Test-SubmoduleCommitPresentOnRemote) ; un
+# ls-remote en échec rend faux et garde le sauvetage (#3944 : ne jamais perdre de travail).
+#
 # Deux étages :
 # - assertions statiques sur le texte du worker — toutes plateformes (le job `unit-pester` de la
 #   CI tourne sous pwsh 7 / ubuntu) ;
@@ -44,6 +50,7 @@ BeforeAll {
     $script:fnVerdict  = Get-WorkerFnBody -Content $script:content -Name 'Get-SubmoduleHeadDeliveryVerdict'
     $script:fnReset    = Get-WorkerFnBody -Content $script:content -Name 'Reset-PhantomSubmodulePointers'
     $script:fnOnRemote = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitOnRemote'
+    $script:fnOnRemoteTip = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitPresentOnRemote'
 }
 
 Describe "Worker - le verdict par contenu existe et ne decide pas par ascendance (#5347, statique)" {
@@ -108,8 +115,9 @@ Describe "Worker - le verdict par contenu existe et ne decide pas par ascendance
             $branchPos | Should -BeGreaterThan $verdictPos
         }
 
-        It "La condition de sauvetage doit exclure le cas deja livre" {
+        It "La condition de sauvetage doit exclure le cas deja livre (#5347) et la pointe deja sur le distant (#5386)" {
             ($script:fnReset -match 'if \(\$AheadCount -ne 0 -and -not \$AlreadyDelivered\) \{') | Should -Be $true
+            ($script:fnReset -match 'if \(\$AheadCount -ne 0 -and -not \$AlreadyDelivered -and -not \$OnRemote\) \{') | Should -Be $true
         }
 
         It "Ne doit faire confiance au verdict que sur un compte lisible (> 0) : compte illisible = sauvetage (#3944)" {
@@ -150,6 +158,65 @@ Describe "Worker - le verdict par contenu existe et ne decide pas par ascendance
         }
     }
 
+    Context "Test-SubmoduleCommitPresentOnRemote : une pointe deja publiee sur le distant (#5386)" {
+
+        It "Doit definir Test-SubmoduleCommitPresentOnRemote et isoler son corps" {
+            ($script:content -match 'function Test-SubmoduleCommitPresentOnRemote') | Should -Be $true
+            ($script:fnOnRemoteTip -match 'function Test-SubmoduleCommitPresentOnRemote') | Should -Be $true
+            ($script:fnOnRemoteTip -match '\[string\]\$SubmodulePath') | Should -Be $true
+            ($script:fnOnRemoteTip -match '\[string\]\$Commit') | Should -Be $true
+        }
+
+        It "Doit lire les refs du distant par ls-remote (aucun objet telecharge)" {
+            ($script:fnOnRemoteTip -match 'ls-remote origin') | Should -Be $true
+            # Aucun `fetch origin` : ls-remote liste les refs sans telecharger d'objet.
+            ($script:fnOnRemoteTip -notmatch 'fetch origin') | Should -Be $true
+        }
+
+        It "Doit comparer la SHA entiere a la premiere colonne de chaque ligne" {
+            ($script:fnOnRemoteTip -match '\^\\s\*\(\[a-f0-9\]\{40\}\)\\s') | Should -Be $true
+            ($script:fnOnRemoteTip -match '\$Matches\[1\] -eq \$Wanted') | Should -Be $true
+        }
+
+        It "Doit rester fail-safe : tout echec git ou entree malformee rend faux (#3944)" {
+            ($script:fnOnRemoteTip -match '\$LASTEXITCODE -ne 0\) \{ return \$false \}') | Should -Be $true
+            ($script:fnOnRemoteTip -match '(?s)catch\s*\{[^}]*return \$false') | Should -Be $true
+            ($script:fnOnRemoteTip -match 'if \(-not \$Commit -or \$Commit -notmatch .+\{ return \$false \}') | Should -Be $true
+        }
+
+        It "Reset-PhantomSubmodulePointers doit consulter le distant AVANT la creation de la branche de sauvetage" {
+            $remotePos = $script:fnReset.IndexOf('Test-SubmoduleCommitPresentOnRemote -SubmodulePath')
+            $branchPos = $script:fnReset.IndexOf('branch -f $RescueBranch')
+            $remotePos | Should -BeGreaterThan 0
+            $branchPos | Should -BeGreaterThan $remotePos
+            ([regex]::Matches($script:fnReset, 'Test-SubmoduleCommitPresentOnRemote -SubmodulePath')).Count | Should -Be 1
+        }
+
+        It "Doit journaliser une ligne dediee, distincte des messages de sauvetage, avant le reset" {
+            ($script:fnReset -match 'TIP ALREADY ON REMOTE \(#5386\)') | Should -Be $true
+            $onRemotePos = $script:fnReset.IndexOf('TIP ALREADY ON REMOTE (#5386)')
+            $pushPos     = $script:fnReset.IndexOf('push origin $RescueBranch')
+            $resetPos    = $script:fnReset.IndexOf('reset --hard origin/main')
+            $onRemotePos | Should -BeGreaterThan $pushPos
+            $onRemotePos | Should -BeLessThan $resetPos
+            $block = $script:fnReset.Substring($onRemotePos)
+            $nextReset = $block.IndexOf('reset --hard origin/main')
+            if ($nextReset -gt 0) { $block = $block.Substring(0, $nextReset) }
+            ($block -notmatch 'RescueBranch') | Should -Be $true
+        }
+
+        It "Le cas « deja sur le distant » n'alimente pas RescuedSubmoduleBranches" {
+            $rescuedPos  = $script:fnReset.IndexOf('$script:RescuedSubmoduleBranches += [pscustomobject]')
+            $onRemotePos = $script:fnReset.IndexOf('TIP ALREADY ON REMOTE (#5386)')
+            $rescuedPos | Should -BeGreaterThan 0
+            $rescuedPos | Should -BeLessThan $onRemotePos
+        }
+
+        It "Doit rester lisible par PowerShell 5.1 (ni ?? ni ??= dans la fonction)" {
+            ($script:fnOnRemoteTip -notmatch '\?\?') | Should -Be $true
+        }
+    }
+
     Context "Perimetre : Test-SubmoduleCommitOnRemote garde sa semantique d'ascendance" {
 
         It "Test-SubmoduleCommitOnRemote doit rester le test d'ascendance (ses deux autres appelants valident un pointeur destine au parent)" {
@@ -175,6 +242,7 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
         }
         Invoke-Expression $script:fnVerdict
         Invoke-Expression $script:fnOnRemote
+        Invoke-Expression $script:fnOnRemoteTip
         Invoke-Expression $script:fnReset
 
         # Depots hermetiques : ni hooks globaux, ni autocrlf / signature herites de la machine.
@@ -598,6 +666,66 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
             $script:RescuedSubmoduleBranches.Count | Should -Be 1
             (@(Get-Messages | Where-Object { $_ -match 'déjà livré \(contenu présent sur origin/main\)' })).Count | Should -Be 0
             ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
+        }
+
+        It "Tete d'une PR OUVERTE (branche poussee, non fusionnee) => aucune branche worker-rescue/* ni verrou, pointeur revenu a main (#5386)" {
+            $Fx  = New-WorkerFixture 'e2e-04-open-pr-branch'
+            $Sub = $Fx.Sub
+            Invoke-Git $Sub @('switch', '--quiet', '-c', 'feature', 'origin/main') | Out-Null
+            $head = Add-Commit $Sub 'src/open.txt' "open`n" 'work of an open PR'
+            # La PR n'est PAS fusionnee : sa branche est seulement poussee sur le distant.
+            Invoke-Git $Sub @('push', '--quiet', 'origin', 'refs/heads/feature') | Out-Null
+            $main = (@(Invoke-Git $Sub @('rev-parse', 'origin/main'))[-1]).Trim()
+            $head | Should -Not -Be $main
+
+            (@(Invoke-Git $Fx.Parent @('status', '--porcelain')) -join "`n") | Should -Match 'M mcps/internal'
+
+            $resetPaths = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Parent)
+
+            $resetPaths | Should -Contain 'mcps/internal'
+            @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
+            $script:RescuedSubmoduleBranches.Count | Should -Be 0
+
+            $messages = Get-Messages
+            (@($messages | Where-Object { $_ -match 'TIP ALREADY ON REMOTE \(#5386\)' })).Count | Should -Be 1
+            (@($messages | Where-Object { $_ -match 'WORK PRESERVED|RESCUE OK|git push \(rescue\)|REFUSED phantom-pointer revert|MARKER' })).Count | Should -Be 0
+            (@($messages | Where-Object { $_ -match 'déjà livré \(contenu présent sur origin/main\)|ALREADY DELIVERED' })).Count | Should -Be 0
+            ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
+        }
+
+        It "Tete publiee uniquement sous refs/pull/9/head => idem (le distant n'expose pas que des branches)" {
+            $Fx  = New-WorkerFixture 'e2e-05-pull-ref'
+            $Sub = $Fx.Sub
+            Invoke-Git $Sub @('switch', '--quiet', '-c', 'feature', 'origin/main') | Out-Null
+            $head = Add-Commit $Sub 'src/pr.txt' "pr`n" 'PR head, no work branch pushed'
+            Invoke-Git $Sub @('push', '--quiet', 'origin', ("{0}:refs/pull/9/head" -f $head)) | Out-Null
+            $main = (@(Invoke-Git $Sub @('rev-parse', 'origin/main'))[-1]).Trim()
+
+            @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Parent) | Should -Contain 'mcps/internal'
+
+            @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
+            @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/pull')) | Should -Contain 'refs/pull/9/head'
+            $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            (@(Get-Messages | Where-Object { $_ -match 'TIP ALREADY ON REMOTE \(#5386\)' })).Count | Should -Be 1
+            ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
+        }
+
+        It "Distant injoignable => ls-remote echoue, le sauvetage reste la voie sure (#3944 preserve)" {
+            $Fx  = New-WorkerFixture 'e2e-06-remote-gone'
+            $Sub = $Fx.Sub
+            Invoke-Git $Sub @('switch', '--quiet', '-c', 'feature', 'origin/main') | Out-Null
+            $head = Add-Commit $Sub 'src/lost.txt' "lost`n" 'work that must not be lost'
+            Remove-Item -LiteralPath $Fx.Remote -Recurse -Force
+
+            $resetPaths = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Parent)
+
+            $resetPaths | Should -Not -Contain 'mcps/internal'
+            $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            $messages = Get-Messages
+            (@($messages | Where-Object { $_ -match 'REFUSED phantom-pointer revert' })).Count | Should -Be 1
+            (@($messages | Where-Object { $_ -match 'WORK PRESERVED \(#3944\)' })).Count | Should -Be 1
+            (@($messages | Where-Object { $_ -match 'TIP ALREADY ON REMOTE \(#5386\)' })).Count | Should -Be 0
+            ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $head
         }
     }
 }

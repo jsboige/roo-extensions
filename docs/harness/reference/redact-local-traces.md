@@ -1,8 +1,8 @@
 # Organe de caviardage des traces locales — `redact-local-traces.py` (#5156)
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
-**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 48 cas (46 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
-**Origine :** issue #5156 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer.
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 52 cas (50 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Origine :** issues #5156 puis #5361 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer.
 
 ---
 
@@ -39,7 +39,7 @@ Un dossier cible est parcouru en récursif. Sans `--manifest`, le manifeste d'un
 
 La valeur n'est **jamais** sur la ligne de commande, ni dans la sortie, ni dans le manifeste. Deux sources, cumulables :
 
-- `--secrets-file FILE` (répétable) : un fichier `NOM=VALEUR` (`.env` ; `export ` et guillemets appariés acceptés ; BOM UTF-8 ou UTF-16 toléré). Sans `--names`, seules les entrées dont le nom évoque un secret (`KEY`, `TOKEN`, `SECRET`, `PASS`, `PWD`, `CRED`, `AUTH`, `BEARER`, `COOKIE`, `SIGNING`, `PRIVATE`, `CERT`) sont retenues : un `PORT=3000` sinon caviarderait le corpus. Chaque entrée écartée est annoncée par son nom ; une ligne illisible est comptée, jamais affichée.
+- `--secrets-file FILE` (répétable) : un fichier `NOM=VALEUR` (`.env` ; `export ` et guillemets appariés acceptés ; BOM UTF-8 ou UTF-16 toléré). Sans `--names`, seules les entrées dont le nom évoque un secret (`KEY`, `TOKEN`, `SECRET`, `PASS`, `PWD`, `CRED`, `AUTH`, `BEARER`, `COOKIE`, `SIGNING`, `PRIVATE`, `CERT`) ou qui portent un nom standard connu (`UNIFIED_STORE_PG_URL`, `NOTIFICATION_WEBHOOK_URL`) sont retenues : un `PORT=3000` sinon caviarderait le corpus. Chaque entrée écartée est annoncée par son nom ; une ligne illisible est comptée, jamais affichée.
 - `--from-env N1,N2` : variables d'environnement du processus.
 
 Règles appliquées aux valeurs retenues :
@@ -47,6 +47,7 @@ Règles appliquées aux valeurs retenues :
 - valeur vide ou de moins de 8 caractères : écartée (note) si elle vient du filtre par défaut, **erreur** (exit 1) si l'opérateur l'a nommée ;
 - une même valeur sous deux noms : un seul masque ;
 - une valeur **non citée** qui porte `#` (`NOM=abc #def`, `NOM=abc#def`) est ambiguë — les chargeurs divergent sur ce qui est commentaire : elle est masquée sous **chacune** de ses formes (entière, coupée au premier ` #`, coupée au premier `#`), et une note le dit. Citer la valeur (`NOM="abc #def"`) lève l'ambiguïté ; `NOM="abc" # note` garde la seule valeur citée ;
+- une **URL** retenue (DSN, URL de webhook) lègue ses parties secrètes : le mot de passe de `schéma://utilisateur:motdepasse@hôte/...` et les paramètres dont le nom évoque un secret (`token`, `password`, `api_key`, …) sont masqués sous `NOM[password]` / `NOM[<paramètre>]`, en forme brute **et** URL-décodée — une trace peut porter le mot de passe seul (#5361). Une dérivée trop courte est une **note**, jamais une erreur de configuration ;
 - un même nom sous deux valeurs (ancienne et nouvelle clé) : les deux sont masquées ;
 - valeurs triées de la plus longue à la plus courte : une valeur sous-chaîne d'une autre ne découpe pas le masque de la longue ;
 - une valeur qui figure dans un masque (par exemple `REDACTED`) : exit 1 — la remplacer ré-introduirait la valeur.
@@ -61,7 +62,7 @@ Un refus est compté, motivé et entraîne un code de sortie non nul ; le reste 
 | fichier suivi par git (dont sous-module) | un fichier versionné se corrige par une PR, pas par réécriture sur une branche partagée |
 | intérieur de `.git` | réécrire un dépôt est interdit |
 | dépôt nu ou miroir (pas d'arbre de travail : disposition `HEAD` + `objects/` + `refs/`, ou `git rev-parse --git-dir` qui répond là où `--show-toplevel` échoue) | même motif : sa `config` est celle d'un dépôt |
-| configuration vivante reconnue : `.env`, `.env.<profil>`, `*.env`, `.claude.json`, `credentials.json`, `.credentials.json`, `.mcp.json`, `mcp_settings.json`, `.netrc`, `kubeconfig`, `secrets.json`, `settings.json`, `appsettings*.json`, fichiers JSON sous `.claude*` (hors `projects/` et `worktrees/` : transcripts et notes restent traités), tout fichier sous `.ssh` et `.docker` et `.claudish/config.json` | source lue par un service, pas une trace : la caviarder casse le service sans retirer le secret (retirer un secret vivant = rotation, voir la [procédure de retrait](secret-withdrawal-procedure.md)). Les sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`) **sont** traitées. |
+| configuration vivante reconnue : `.env`, `.env.<profil>`, `*.env`, `.claude.json`, `credentials.json`, `.credentials.json`, `.mcp.json`, `mcp_settings.json`, `.netrc`, `kubeconfig`, `secrets.json`, `settings.json`, `.claude/settings.json`, `.claude/settings.local.json`, `.claudish/config.json`, `appsettings*.json`, tout fichier sous `.ssh` et `.docker` — **et la sauvegarde d'une telle source** (`.env.bak-*`, `.env~`, `.claude.json.backup`, `settings.json.bak-*`), qui la restaure et porte les mêmes valeurs (#5361). Un `.json` sous `~/.claude*` n'est plus refusé en bloc : plugins, sessions et états ne sont pas des sources de clés, donc ils sont mesurables et caviardables. | source lue par un service, pas une trace : la caviarder casse le service sans retirer le secret (retirer un secret vivant = rotation, voir la [procédure de retrait](secret-withdrawal-procedure.md)). Une sauvegarde de trousseau est le point de restauration des mêmes valeurs : la caviarder détruit ce point sans retirer le secret. |
 | fichier trousseau source | il porte les valeurs à masquer |
 | lien symbolique, jonction (dossier ou fichier) | écrire ciblerait la cible ; couvert par un test qui pose une vraie jonction (Windows) et un vrai lien (POSIX) |
 | lien physique | l'autre nom garderait la valeur |
@@ -117,7 +118,7 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 - Le trousseau source, s'il est aussi une cible, est refusé : le caviarder exigerait un second passage avec un autre trousseau.
 - La sortie imprime une ligne par fichier : au-delà de quelques centaines, la rediriger.
 - **Une valeur sur plusieurs lignes n'est pas lue** (clé PEM citée sur plusieurs lignes) : ses lignes sont comptées « sans NOM=VALEUR lisible » et ignorées, et une trace qui porte cette clé sort **`[CLEAN]`**. Un `[CLEAN]` n'est donc pas une preuve pour une clé multi-ligne : la masquer par `--from-env` ou une autre voie (phase 2).
-- **Les formes encodées ne sont pas cherchées** : une valeur encodée en URL (`%2B`, `%40`…) ou en base64 dans une trace sort `[CLEAN]` (phase 2).
+- **Les formes encodées ne sont pas cherchées**, à une exception près : la forme URL-décodée d'un secret **dérivé** d'une URL est masquée avec lui (#5361). Une valeur encodée en base64 — ou en URL hors dérivation — dans une trace sort `[CLEAN]` (phase 2).
 - **La liste des configurations vivantes couvre les formes nommées ci-dessus**, pas toute configuration vivante possible : un fichier lu par un service sous un autre nom est traité comme une trace.
 - **Une valeur citée qui contient ` #`, suivie d'un commentaire, n'est pas lue** : `CLE="<valeur> #<fin>" # note` sort `[CLEAN]` (constat 3 de po-2023, rx#5183) ; sans le commentaire, la valeur est trouvée. Retirer le commentaire de la ligne du trousseau (phase 2).
 - **Un dépôt nu est reconnu par sa disposition ou par git** : un dépôt nu qui n'a ni `HEAD`, ni `objects/`, ni `refs/` à sa racine, et que git refuse de lire (propriétaire douteux, `safe.directory`), serait lu « hors dépôt ».
@@ -130,7 +131,9 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 
 10/12/2026, should-fix web2 (rx#5183) : un `--manifest` visant l'intérieur d'un `.git` ou un dépôt nu écrasait le fichier (exit 0, mesuré) — le chemin du manifeste refuse maintenant comme une cible, code 1 avant le geste. **46 réussis, 2 ignorés** sous Windows 11 ; les 5 nouveaux sous-cas de refus échouent sur la tête `3b5aba8c` (exit 0, geste fait, fichier écrasé).
 
-Trois défauts trouvés avant livraison, à l'essai ou en relecture : une sauvegarde `.env.bak-*` refusée comme fichier vivant ; un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés.
+14/12/2026, volet #5361 (DSN/URL de webhook, prédicat fichier-de-clés resserré) : **52 cas, 50 exécutés, 2 ignorés** sous Windows. Les six cas discriminants (deux attendus inversés, DSN, dérivation `--from-env`, JSON de session, `is_live_key_file`) échouent sur la tête `dc5385b6` — **4 échecs, 2 erreurs** — et passent après la correction seule.
+
+Trois défauts trouvés avant la livraison #5156, à l'essai ou en relecture : un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés ; une sauvegarde `.env.bak-*` refusée comme fichier vivant — ce dernier point est **inversé par #5361** (une sauvegarde de trousseau est désormais refusée, cf. « Ce qui est refusé »).
 
 ## Critère de fermeture de l'issue
 

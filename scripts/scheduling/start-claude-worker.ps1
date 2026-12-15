@@ -2283,15 +2283,29 @@ function Test-GitHubDecision {
     # (mesure po-204 : github-4736 et github-4731, 3 passages). Les deux branches
     # historiques restent en tête : un wait-state qui résolvait déjà un numéro
     # résout le MÊME (un waitFor qui cite "#M" désigne toujours M).
+    #
+    # #5301 — un "#N" QUALIFIÉ n'est pas une issue de ce dépôt : `#(\d+)` prenait
+    # le premier "#chiffres" du texte, donc « fusion de ms#2139 … » résolvait
+    # roo-extensions#2139 (fermée en mai) à la place du 5278 porté par le TaskId,
+    # et chaque run reprenait sur un signal faux. La frontière négative exclut
+    # `ms#2139`, `rx#5273`, `repo#N` ; un `#N` nu (précédé d'espace, de début de
+    # chaîne ou de ponctuation) matche comme avant, et la résolution retombe
+    # sinon sur le numéro du TaskId (branche #4953). Le numéro retenu et sa
+    # source sont journalisés : un réveil faux est lisible dans le log.
     $IssueNumber = $null
-    if ($TaskId -match '#(\d+)') { $IssueNumber = $Matches[1] }
-    elseif ($WaitState.waitFor -match '#(\d+)') { $IssueNumber = $Matches[1] }
-    else { $IssueNumber = Get-WaitStateIssueNumber -TaskId $TaskId }
+    $IssueSource = $null
+    if ($TaskId -match '#(\d+)') { $IssueNumber = $Matches[1]; $IssueSource = 'TaskId' }
+    elseif ($WaitState.waitFor -match '(?<![A-Za-z0-9])#(\d+)') { $IssueNumber = $Matches[1]; $IssueSource = 'waitFor' }
+    else {
+        $IssueNumber = Get-WaitStateIssueNumber -TaskId $TaskId
+        if ($IssueNumber) { $IssueSource = 'TaskId (github-N)' }
+    }
 
     if (-not $IssueNumber) {
         Write-Log "  Pas d'issue number trouvée dans TaskId ou waitFor"
         return $false
     }
+    Write-Log "  Issue de décision : #$IssueNumber (source: $IssueSource)"
 
     try {
         # Vérifier si gh CLI disponible
@@ -3716,6 +3730,49 @@ function Test-SubmoduleCommitOnRemote {
     }
 }
 
+function Test-SubmoduleCommitPresentOnRemote {
+    <#
+    .SYNOPSIS
+    Returns $true when the commit is already published on the submodule remote under ANY ref.
+
+    .DESCRIPTION
+    #5386: the head of an OPEN pull request is on the remote (its work branch and
+    refs/pull/<n>/head) while it is neither an ancestor of origin/main nor "delivered by
+    content". Reset-PhantomSubmodulePointers used to push a worker-rescue/* branch for it and
+    post a "do not re-take" lock — three times on the remote already, for work awaiting review.
+
+    `git ls-remote origin` lists the refs the remote advertises (refs/heads/*, refs/tags/*,
+    and GitHub's refs/pull/*) without fetching any object: a tip found there needs no rescue
+    branch. Fail-safe: $false on any git failure or unreadable output — the caller then
+    rescues, exactly as before (#3944: never lose work).
+    #>
+    param(
+        [string]$SubmodulePath,
+        [string]$Commit
+    )
+
+    try {
+        if (-not $Commit -or $Commit -notmatch '^[a-f0-9]{7,40}$') { return $false }
+
+        $out = @(& cmd /c "git -C ""$SubmodulePath"" ls-remote origin 2>&1")
+        if ($LASTEXITCODE -ne 0) { return $false }
+
+        $Wanted = $Commit.ToLowerInvariant()
+        foreach ($line in $out) {
+            if ($line -isnot [string]) { continue }
+            # Each line is "<sha>\t<ref>"; the sha is the first column of 40 hex characters.
+            if ($line -match '^\s*([a-f0-9]{40})\s') {
+                if ($Matches[1] -eq $Wanted) { return $true }
+            }
+        }
+        return $false
+    }
+    catch {
+        Write-Log "Test-SubmoduleCommitPresentOnRemote error: $_" "WARN"
+        return $false
+    }
+}
+
 function Get-SubmoduleHeadDeliveryVerdict {
     <#
     .SYNOPSIS
@@ -3825,7 +3882,16 @@ function Reset-PhantomSubmodulePointers {
                         if ($AheadCount -gt 0) {
                             $AlreadyDelivered = ((Get-SubmoduleHeadDeliveryVerdict -SubmodulePath "$WorktreePath/$SubmodulePath" -Commit $NewHead) -eq 'Delivered')
                         }
+                        # #5386: the head of an OPEN pull request is already on the remote (its
+                        # work branch and refs/pull/<n>/head) while it is neither an ancestor of
+                        # origin/main nor delivered by content. It needs no rescue branch and no
+                        # "do not re-take" lock. Fail-safe: an ls-remote failure returns $false
+                        # and keeps the rescue path (#3944: never lose work).
+                        $OnRemote = $false
                         if ($AheadCount -ne 0 -and -not $AlreadyDelivered) {
+                            $OnRemote = Test-SubmoduleCommitPresentOnRemote -SubmodulePath "$WorktreePath/$SubmodulePath" -Commit $NewHead
+                        }
+                        if ($AheadCount -ne 0 -and -not $AlreadyDelivered -and -not $OnRemote) {
                             # >0 unique commits, or unreadable count (rescue is the safe default).
                             $RescueTaskId = if ($script:Task -and $script:Task.id) { ([string]$script:Task.id -replace '[^A-Za-z0-9._-]', '-') } else { 'unknown' }
                             $RescueBranch = "worker-rescue/$RescueTaskId-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
@@ -3854,6 +3920,12 @@ function Reset-PhantomSubmodulePointers {
                                 Commit = $NewHead
                                 Path   = $SubmodulePath
                             }
+                        }
+                        if ($OnRemote) {
+                            # #5386: distinct from both the rescue lines and the content verdict.
+                            # The tip is already carried by a remote ref (typically the head of an
+                            # open PR): nothing to push, nothing to review, no lock to post.
+                            Write-Log "TIP ALREADY ON REMOTE (#5386): submodule '$SubmodulePath' HEAD $($NewHead.Substring(0,8)) is published under a remote ref (open PR head) — no rescue branch pushed, no lock. Reverting the pointer." "WARN"
                         }
                         if ($AlreadyDelivered) {
                             # Distinct from the rescue lines (WORK PRESERVED / RESCUE OK): here nothing
