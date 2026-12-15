@@ -44,7 +44,7 @@ NOW = "2026-11-03T09:00:00Z"
 
 _PROXY_KEYS = ("MCP_PROXY_BEARER", "MCP_PROXY_URL", "MCP_PROXY_BASE_URL")
 
-# Une escalade ECHUE (13 h avant NOW, defaut 2 x 4 h) dont l'extrait porte la
+# Une escalade ECHUE (13 h avant NOW, defaut 2 x 5 h) dont l'extrait porte la
 # fleche U+2192 : c'est elle qui faisait lever report() sous cp1252.
 OVERDUE_WITH_ARROW = (
     "### [2026-11-02T20:00:00.000Z] po-x|ws\n"

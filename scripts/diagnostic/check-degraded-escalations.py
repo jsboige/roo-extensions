@@ -4552,7 +4552,7 @@ le harnais au motif que Git resoudrait hors isolation
             # `_load_transport()` pour obtenir `call`), pas la fonction.
             globals()["_load_transport"] = lambda: healthy_call
             budget_entries, budget_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0,
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS,
                 archive_window_hours=48.0, archive_time_budget=0.01,
                 archive_hard_ceiling=0)
             assert (len(budget_entries) == 1
@@ -4567,7 +4567,7 @@ le harnais au motif que Git resoudrait hors isolation
             muted_call, muted_calls = make_budget_call(muted=True)
             globals()["_load_transport"] = lambda: muted_call
             muted_entries, muted_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0,
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS,
                 archive_window_hours=48.0, archive_time_budget=0.01,
                 archive_hard_ceiling=0)
             assert (len(muted_entries) == 1
@@ -4587,7 +4587,7 @@ le harnais au motif que Git resoudrait hors isolation
             ceiling_call, ceiling_calls = make_budget_call()
             globals()["_load_transport"] = lambda: ceiling_call
             _c_entries, ceiling_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0,
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS,
                 archive_window_hours=48.0, archive_time_budget=0,
                 archive_hard_ceiling=0.01)
             assert any("plafond mural" in err for err in ceiling_errors), \
@@ -4648,7 +4648,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: husk_fake_call
             husk_entries, husk_errors, husk_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         # #4796 : l'archive (04:00, dans la fenetre de 48 h) est FRAICHE —
@@ -4699,7 +4699,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: absent_fake_call
             absent_entries, absent_errors, absent_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert absent_keys == ["workspace-x"], absent_keys
@@ -4751,7 +4751,7 @@ le harnais au motif que Git resoudrait hors isolation
             globals()["_load_transport"] = lambda: unreadable_fake_call
             unreadable_entries, unreadable_errors, unreadable_keys = \
                 load_entries_from_store(None, "bearer", timeout=1.0, now=now,
-                                        window_hours=8.0)
+                                        window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert unreadable_keys == ["workspace-x"], unreadable_keys
@@ -4820,7 +4820,7 @@ le harnais au motif que Git resoudrait hors isolation
             try:
                 globals()["_load_transport"] = lambda: call
                 return (*load_entries_from_store(
-                    None, "bearer", timeout=1.0, now=now, window_hours=8.0),
+                    None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS),
                     reads)
             finally:
                 globals()["_load_transport"] = saved_transport
@@ -4895,7 +4895,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: active_fail_fake_call
             active_entries, active_errors, active_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert active_keys == ["workspace-x"], active_keys
@@ -4933,7 +4933,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: other_reject_fake_call
             _o_entries, other_errors, _o_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert len(other_errors) == 1 and "rejet serveur" in other_errors[0], \
@@ -4970,7 +4970,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: recover_fake_call
             recover_entries, recover_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert recover_errors == [], recover_errors

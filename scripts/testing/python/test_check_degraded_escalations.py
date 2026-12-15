@@ -3198,7 +3198,7 @@ Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare 
 
     # Lane a DEUX escalades, comme ai-01:roo-extensions le 15/11 : A = le
     # conteneur sk-agent :8100 (#4741, 23:25Z), B = review_pr (#4742,
-    # 00:13Z). Les deux sont echues a NOW (defaut 2 x 4 h). Sur la base, le
+    # 00:13Z). Les deux sont echues a NOW (defaut 2 x 5 h). Sur la base, le
     # premier [REPAIRED] de la lane ferme A ET B — c'est le defaut mesure.
     TWO_ESCALATIONS = """### [2026-11-02T23:25:00.000Z] a|ws
 
@@ -3731,8 +3731,11 @@ class DefaultCadence(unittest.TestCase):
 
     def test_help_shows_the_default(self):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
-            cde.main(["--help"])
+        # argparse replie a la largeur du terminal : largeur fixee pour que le
+        # texte attendu ne depende pas du terminal qui lance la suite.
+        with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+                cde.main(["--help"])
         self.assertEqual(stop.exception.code, 0)
         # argparse replie l'aide a la largeur du terminal : la comparaison
         # porte sur le texte a blancs normalises.
@@ -3770,7 +3773,7 @@ class DefaultCadence(unittest.TestCase):
         half = timedelta(minutes=30)
         self.root.joinpath("dashboards").mkdir()
 
-        def mirror(age):
+        def mirror(age, *extra):
             stamp = (now - age).strftime("%Y-%m-%dT%H:%M:%S.000Z")
             EscalationContract.dashboard(
                 self, "dashboards/clean.md",
@@ -3779,10 +3782,15 @@ class DefaultCadence(unittest.TestCase):
                 return cde.main(["--dashboard-dir", str(self.root / "dashboards"),
                                  "--now", now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                                  "--env-file", "", "--ring-bearer", "",
-                                 "--no-progress"])
+                                 "--no-progress", *extra])
 
         self.assertEqual(mirror(cycle - half), 0)
         self.assertEqual(mirror(cycle + half), 1)
+        # Le drapeau --cycle-hours porte le seuil : a 3 h, 3 h 15 est perimee
+        # et 2 h 45 fraiche (sinon le seuil serait reste a 5 h).
+        three = ("--cycle-hours", "3")
+        self.assertEqual(mirror(timedelta(hours=2, minutes=45), *three), 0)
+        self.assertEqual(mirror(timedelta(hours=3, minutes=15), *three), 1)
 
     def test_lock_lease_sits_between_the_archive_ceiling_and_one_cycle(self):
         # Bail du verrou (#5019) : au-dessus du plafond mural d'une passe

@@ -122,18 +122,25 @@ worker (6 h), qu'une table par lane ne peut même pas distinguer. Le défaut est
 donc **unique**, et c'est celui des exécuteurs : ce sont les lanes qui
 travaillent sans humain entre deux passes, celles dont « deux passes » est la
 mesure ; un défaut à 10 h (le coordinateur) leur laisserait **quatre** passes
-de silence. **Prix dit** : une lane plus lente que 5 h n'a pas sa deuxième
-passe avant la sonnerie — pour le coordinateur (10 h), elle tombe dès le début
-de sa passe suivante. La valeur est épinglée par `DefaultCadence`
+de silence. **Prix dit** : une lane plus lente que 5 h ne tire pas deux passes
+complètes de répit. Pour le coordinateur (10 h), dont une passe couvre
+`[P, P+10 h)`, un post de T dans cette passe arrive à échéance à
+`T+10 h ∈ [P+10 h, P+20 h)` : la sonnerie tombe **pendant sa passe suivante**,
+au plus tôt au moment même où elle commence. La valeur est épinglée par `DefaultCadence`
 (`scripts/testing/python/test_check_degraded_escalations.py`), qui la lit dans
 la ligne `CronCreate` de `/executor` : changer la cadence sans changer l'organe
 rougit, et inversement.
 
 `--cycle-hours` ne remplace **rien** à l'échelle de la flotte : la passe de
-n'importe quel siège évalue **toutes** les escalades, donc la valeur la plus
-courante portée par un siège sonne pour tous — une valeur plus large sur un
-siège ne protège aucune lane. Les deux drapeaux servent au rejeu
+n'importe quel siège évalue **toutes** les escalades, donc c'est la **plus
+petite** valeur portée par un siège qui sonne pour tous — une valeur plus
+large sur un siège ne protège aucune lane. Les deux drapeaux servent au rejeu
 (`--dashboard-file`, `--dashboard-dir`) d'une cadence différente.
+
+**Après fusion** : la règle vit hors dépôt (`~/.claude/rules/degraded-escalation.md`) —
+chaque siège fait `git pull` puis `Deploy-GlobalConfig.ps1 -Target rules` ;
+tant que ce n'est pas fait, la règle déployée dit encore « 2 cycles × 4 h »
+quand le code dit 5 h.
 
 **#4672 — le bearer se lit tout seul, et la sortie survit au cp1252.** La
 commande canonique ne demande **aucun sourcing manuel** : l'organe lit
