@@ -4133,5 +4133,190 @@ pr:owner/repo#12 merged
         self.assertEqual(code, 0)
         self.assertIn("premiere question", out.getvalue())
         self.assertNotIn("champ-visible-en-json-seulement", out.getvalue())
+
+
+class Volet6ClosedAfterParenAndNewCount(unittest.TestCase):
+    """#5104 volet 6 — deux lectures fausses mesurées sur la vue du 15/12.
+
+    (D) Une question que l'entrée DIT close était rendue OUVERTE
+    (myia-po-2028:vllm, 14/12 23:49Z) : `[ASK-USER] … — **0 question ouverte,
+    1 close.** Entrée retirée : Q-gh-jeton (ouverte le 12/12, sans réponse
+    depuis 3 j) est close — …`. Le mot de champ « sans réponse » vit DANS la
+    parenthèse d'âge : FIELD_TAIL_RE coupait le sujet avant la marque « est
+    close », et la branche `Qid (paren) copula marque` de CLOSED_HINT_RE était
+    morte. La parenthèse attachée au Qid se saute désormais avant la coupe.
+
+    (A) « N question(s) nouvelle(s) » n'était pas un compte annoncé : à défaut
+    de compte « ouvert », `announced_open` rendait None, la lecture des
+    paragraphes (volet 5) s'arrêtait là, et la question restait HORS de la vue
+    (myia-ai-01:CoursIA, 15/12 01:02Z, Z30). Le compte des nouvelles en tient
+    lieu SEULEMENT quand aucun compte « ouvert » n'est écrit, et jamais sous sa
+    forme zéro (« aucune question nouvelle » ne dit pas combien restent
+    ouvertes)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths, name="global.md"):
+        argv = []
+        for path in paths or (self.dashboard(name, ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def lane(self, text):
+        return self.data(self.dashboard("global.md",
+                                        "### [2026-11-17T18:23:00.000Z] a|ws\n"
+                                        "[tags: ASK-USER]\n\n" + text))["lanes"][0]
+
+    # --- (D) la marque de clôture écrite après la parenthèse attachée -------
+
+    def test_the_measured_po2028_entry_is_read_closed(self):
+        lane = self.lane("[ASK-USER] myia-po-2028:vllm — 15/12 ~23:49Z — "
+                         "**0 question ouverte, 1 close.** Entrée retirée : "
+                         "Q-gh-jeton (ouverte le 12/12, sans réponse depuis 3 j) "
+                         "est close — `gh auth status` mesuré ce cycle : compte "
+                         "lu, id rendu. Aucune question nouvelle.")
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 1)
+        [question] = lane["questions"]
+        self.assertEqual(question["qid"], "Q-gh-jeton")
+        self.assertEqual(question["state"], "closed")
+        self.assertEqual(question["age_days"], 3)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_field_word_inside_the_paren_does_not_hide_the_marks(self):
+        cases = {
+            "Q1 (2 j, sans réponse depuis 2 j) est close": "closed",
+            "Q2 (1 j, sans réponse) a été fermée le 06/12": "closed",
+            "Q3 (0 j, sans réponse) est retirée": "closed",
+            "Q4 (0 j, sans réponse) est répondue « OK Go »": "closed",
+            # la garde #5228/#5247 vit dans la suite : une réponse partielle
+            # ne ferme pas, même quand le sujet commence après la parenthèse.
+            "Q5 (0 j, sans réponse) est répondue « OK pour a) » — b) reste posé ?":
+                "open",
+            # les formes négatives ou conditionnelles restent OUVERTES — la
+            # direction coûteuse est la question close lue ouverte, mais une
+            # ouverte qui disparaît de la vue l'est autant.
+            "Q6 (2 j, sans réponse depuis 2 j) n'est pas close": "open",
+            "Q7 (2 j, sans réponse depuis 2 j) reste ouverte": "open",
+            "Q8 (2 j, sans réponse depuis 2 j) semble close": "open",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                lane = self.lane("[ASK-USER] a|ws — entrée retirée : " + text)
+                [question] = lane["questions"]
+                self.assertEqual(question["state"], expected)
+
+    def test_a_text_without_a_leading_qid_paren_is_unchanged(self):
+        # La coupe au premier champ reste ce qu'elle était partout ailleurs.
+        self.assertEqual(couq._finish_question("Q9", None,
+                                               "Q9 — sans réponse depuis 4 j — close quand : "
+                                               "réponse écrite")["state"], "open")
+        self.assertEqual(couq._finish_question("Q10", None,
+                                               "Q10 (12 j, aucun choix fermé) — le choix reste "
+                                               "à trancher")["state"], "open")
+
+    def test_a_bullet_line_with_the_same_shape_still_reads_closed(self):
+        # La forme à puce retire déjà la tête (QID_HEAD_RE) : le volet ne la
+        # change pas, la parenthèse seule portait la marque.
+        lane = self.lane("[ASK-USER] a|ws — une question close.\n\n"
+                         "- **Q11 (3 j, sans réponse depuis 3 j)** est close")
+        self.assertEqual(lane["questions"][0]["state"], "closed")
+
+    # --- (A) « N question(s) nouvelle(s) » : le compte de secours ------------
+
+    def test_the_measured_ai01_paragraph_is_read(self):
+        lane = self.lane("[ASK-USER] myia-ai-01:CoursIA — 15/12 01:05Z — "
+                         "**relevé du registre vivant : 38 réponses "
+                         "enregistrées et relayées aux lanes.**\n\n"
+                         "**1 question nouvelle (Z30)** — *Ce qui se passe* : "
+                         "le Doc n'est plus régénéré. *Demandé* : accepter la "
+                         "page d'autorisation (oui / plus tard). *Sans réponse* : "
+                         "relevés en lecture seule, Doc figé. *Reco* : oui. "
+                         "*Close quand* : un export DOCX réussit.")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 1)
+        [question] = lane["questions"]
+        self.assertEqual(question["state"], "open")
+        self.assertEqual(question["qid"], "~1 question nouvelle (Z30")
+        self.assertIn("un export DOCX réussit", question["question_text"])
+
+    def test_new_counts_in_digits_and_words(self):
+        for text, expected in {
+            "2 questions nouvelles": 2,
+            "1 question nouvelle (Q-SIG)": 1,
+            "une question nouvelle": 1,
+            "deux questions nouvelles": 2,
+            "1 question neuve": 1,
+            "Entrée reposée : 2 questions nouvelles (a, b).": 2,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), expected)
+
+    def test_zero_new_counts_are_not_an_open_count(self):
+        # « aucune question nouvelle » n'annonce pas zéro OUVERTE : lire 0
+        # inventerait une note « déclare 0 question ouverte » sur une entrée
+        # qui n'a rien déclaré de tel.
+        for text in ("aucune question nouvelle",
+                     "Aucune question nouvelle, aucune close.",
+                     "0 question nouvelle",
+                     "aucune question neuve",
+                     "Pas de question nouvelle.",
+                     "Fait neuf, sans question nouvelle."):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+        lane = self.lane("[ASK-USER] a|ws — **1 question ouverte.** Aucune "
+                         "question nouvelle.\n\n"
+                         "- **Q1** (3 j, x) — toujours ouverte")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_an_open_count_still_wins_over_a_new_count(self):
+        # Formes mesurées : « 3 questions + 2 gestes. Entrée reposée : deux
+        # questions nouvelles » (ai-01:LivresAgités, 09/12), « Incident : 2
+        # questions nouvelles, 1 toujours ouverte » (po-2025:claudish, 11/12) :
+        # le compte de nouvelles n'est PAS le total des ouvertes.
+        self.assertEqual(couq.announced_open(
+            "3 questions + 2 gestes. Entrée reposée : deux questions nouvelles "
+            "(Google Drive, mises à jour automatiques)"), None)
+        lane = self.lane("[ASK-USER] a|ws — **1 question ouverte, 2 questions "
+                         "nouvelles.**\n\n- **Q1** (0 j, x) — la nouvelle")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        # Le conditionnel ne compte pas quand un compte ouvert existe.
+        self.assertEqual(couq.announced_open(
+            "2 questions ouvertes ; reposera si une question neuve apparaît."), 2)
+
+    def test_a_new_count_beside_its_listed_questions_does_not_over_read(self):
+        lane = self.lane("[ASK-USER] a|ws — **1 question nouvelle (Q-SIG)** ; "
+                         "le reste inchangé.\n\n"
+                         "- **Q-SIG** (0 j) — la nouvelle. Demandé : (a) ou (b).")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["questions"][0]["qid"], "Q-SIG")
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_zero_new_count_does_not_unlock_a_paragraph(self):
+        # Sans compte « ouvert » et avec « aucune question nouvelle », la
+        # lecture des paragraphes reste arrêtée (comportement d'avant).
+        lane = self.lane("[ASK-USER] a|ws — Aucune question nouvelle.\n\n"
+                         "Texte de suivi. Demandé : (a) ou (b). Sans réponse : "
+                         "rien ne bouge.")
+        self.assertIsNone(lane["announced_open"])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

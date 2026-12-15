@@ -315,6 +315,40 @@ ANNOUNCED_RE = re.compile(
     r"|autres?\s+ouvert(?:e|es|s))\b", re.I)
 ANNOUNCED_PAREN_RE = re.compile(
     r"questions?\s+ouvert(?:e|es)?\s*\(\s*(?P<n>\d{1,3})\s*\)", re.I)
+# #5104 volet 6 : « N question(s) nouvelle(s) / neuve(s) », lu seulement quand
+# l'entrée ne donne AUCUN compte « ouvert » (announced_open) : une question
+# nouvelle est une question ouverte, et c'est alors le seul compte de l'entrée.
+# Mesuré : `[ASK-USER] myia-ai-01:CoursIA — 15/12 01:02Z — … 1 question
+# nouvelle (Z30) — *Ce qui se passe* : … *Demandé* : …` : le compte n'était
+# pas lu, la question écrite en paragraphe restait hors de la vue (0 lue,
+# entrée « non parsée »). Les mots ZÉRO et le chiffre `0` restent hors du
+# compte (« aucune question nouvelle », « 0 question nouvelle » sans compte
+# ouvert ne disent pas combien restent ouvertes : lire 0 lèverait une note
+# d'écart fausse) ; `pas de question nouvelle` et `sans question nouvelle`
+# n'ont pas de numéral.
+ANNOUNCED_NEW_RE = re.compile(
+    r"(?<![\w-])(?P<quant>\d{1,3}|"
+    + r"|".join(re.escape(w) for w in ANNOUNCED_WORD
+                if ANNOUNCED_WORD[w] >= 1 and w not in ("un", "une"))
+    + r"|une?)\s+questions?\s+(?:nouvelles?|neuves?)\b", re.I)
+# Un compte de nouvelles que suit un compte OUVERT explicite n'est pas le
+# total des ouvertes : « Incident Sonnet de la nuit : 2 questions nouvelles,
+# 1 toujours ouverte (Terra) » (po-2025:claudish, 11/12) — y lire 2 levait une
+# note « 3 lues pour 2 annoncées » sur une entrée saine. La tête d'annonce est
+# alors coupée au premier « toujours / reste(nt) … ouverte(s) » ; sans lui, un
+# compte de nouvelles est bien le compte des ouvertes de l'entrée.
+ANNOUNCED_STILL_OPEN_RE = re.compile(
+    r"\b(?:toujours|reste(?:nt)?|encore)\b[^.;]{0,60}\bouvert(?:e|es|s)?\b", re.I)
+# Mesuré par l'oracle (corpus 08–15/12) : « **3 questions + 2 gestes.** Entrée
+# reposée : deux questions nouvelles (Google Drive, mises à jour automatiques) ;
+# le reste est inchangé. » (ai-01:LivresAgités, 09/12). Le TOTAL de la lane
+# (« 3 questions ») n'est pas de la forme « N questions ouvertes » : il ne faut
+# pas le remplacer par le compte de nouvelles (2) — les 4 questions lues
+# lèveraient une note d'écart. Ce tour se reconnaît à la forme nominale
+# « N questions + … » sans adjectif, en tête d'entrée ou juste après une date ;
+# le compte de nouvelles est alors écarté et la lecture reste celle d'avant.
+ANNOUNCED_BARE_TOTAL_RE = re.compile(
+    r"(?:^|[.!?]\s+)(?:[^\s.;]*\s+){0,3}?\d{1,3}\s+questions?\s*\+", re.I)
 # L'entrée dit elle-même qu'elle ne reposte pas les autres questions
 # ouvertes : « Cette entrée ne reposte donc pas les 22 autres » (po-2027:CoursIA,
 # 08/12). La dernière entrée d'une lane fait foi : lues dans l'entrée
@@ -576,6 +610,15 @@ PAREN_ANSWERED_RE = re.compile(
 FIELD_TAIL_RE = re.compile(
     r"\b(?:close quand|morte quand|demand[ée]|sans r[ée]ponse|ce qui|reco\b|"
     r"recommandation|gain attendu|[ée]ch[ée]ance|v[ée]rification)\b", re.I)
+# #5104 volet 6 : le Qid et la parenthèse ATTACHÉE, quand le texte soumis
+# commence par eux. La parenthèse d'âge porte parfois un mot de champ
+# (« (ouverte le 12/12, sans réponse depuis 3 j) », po-2028:vllm, 14/12) :
+# FIELD_TAIL_RE coupait le sujet AU MILIEU de la parenthèse et la marque de
+# clôture écrite après elle (« …) est close ») n'était jamais atteinte — la
+# question que l'entrée dit close était rendue OUVERTE. Les chemins qui
+# retirent la tête avant _finish_question (forme à puce, QID_HEAD_RE) ne
+# passent pas par ici et ne changent pas.
+QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+\s*\([^()]*\)")
 ASK_USER_LINE_RE = re.compile(r"^\s*\*{0,2}\[\s*ASK[- ]USER\s*\]\s*", re.I)
 PART_MARKER_RE = re.compile(
     r"^\s*\*\*\[PART\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)\]\*\*\s*$")
@@ -761,7 +804,12 @@ def _carried_paren(text, attached=None):
 def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
-    subject = FIELD_TAIL_RE.split(clean, 1)[0]
+    # #5104 volet 6 : le sujet se lit APRÈS le Qid et sa parenthèse attachée
+    # (QID_PAREN_LEAD_RE) — un mot de champ DANS la parenthèse ne coupe plus
+    # le sujet avant la marque. Sans tête `Qid (…)`, rien ne change.
+    lead = QID_PAREN_LEAD_RE.match(clean)
+    cut = lead.end() if lead else 0
+    subject = clean[:cut] + FIELD_TAIL_RE.split(clean[cut:], 1)[0]
     by_hint = CLOSED_HINT_RE.search(subject)
     by_edge = PAREN_CLOSED_EDGE_RE.search(paren or "")
     by_answer = PAREN_ANSWERED_RE.search(paren or "")
@@ -1078,7 +1126,11 @@ def announced_open(text):
     annonce pas. Maximum des occurrences : « 3 questions personnelles
     ouvertes … Aucune question d'infra ouverte » annonce 3, pas 0. Le compte
     s'écrit en chiffres ou en toutes lettres (« Deux questions ouvertes »,
-    po-2025:Maintenance, 04/12)."""
+    po-2025:Maintenance, 04/12). #5104 volet 6 : à défaut de compte « ouvert »,
+    le compte des questions NOUVELLES en tient lieu (ANNOUNCED_NEW_RE) —
+    seulement alors : un compte « ouvert » explicite reste ce qui fait foi,
+    même devant un compte « nouvelles » plus grand ou conditionnel (« si une
+    question neuve apparaît », myia-web1, 09/12)."""
     plain = _plain(text)
     counts = [int(m.group("n")) for m in ANNOUNCED_PAREN_RE.finditer(plain)]
     for match in ANNOUNCED_RE.finditer(plain):
@@ -1089,6 +1141,18 @@ def announced_open(text):
             counts.append(int(quant))
         else:
             counts.append(ANNOUNCED_WORD[quant])
+    if not counts:
+        for match in ANNOUNCED_NEW_RE.finditer(plain):
+            quant = match.group("quant").lower()
+            if quant.isdigit():
+                if int(quant) == 0:
+                    continue  # « 0 question nouvelle » n'est pas un compte ouvert
+                counts.append(int(quant))
+            else:
+                counts.append(ANNOUNCED_WORD[quant])
+            still_open = ANNOUNCED_STILL_OPEN_RE.search(plain, match.end())
+            if still_open or ANNOUNCED_BARE_TOTAL_RE.search(plain[:match.start()]):
+                counts.pop()  # un total explicite existe : il fait foi
     return max(counts) if counts else None
 
 
