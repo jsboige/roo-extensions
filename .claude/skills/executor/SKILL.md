@@ -85,8 +85,8 @@ Executer une session de travail autonome sur les machines executantes : toutes c
      *Pourquoi cet ordre (2026-08-19)* : la version précédente disait « Unregister **PUIS** `CronCreate` ». En session **interactive**, un `CronCreate` qui échoue après le retrait laisse la machine sans la cadence interactive qu'elle pouvait avoir — perte évitable, et silencieuse. L'inversion supprime ce cas. En session headless, `CronCreate` n'est pas exposé (constat po-2026 le 19/08) et un cron session-only mourrait de toute façon à l'exit : la machine retire sa schtask et reste sans cadence — **c'est conforme à l'arbitrage, pas un incident**.
 
      La précondition qui compte n'est pas « suis-je interactive ? » mais **« le cron est-il armé et vérifié ? »**. La garde protège la cadence *atteignable* ; elle ne protège jamais la schtask, dont le retrait est inconditionnel.
-   - Si absent à VOTRE cadence → réarmer. **Vérifier la bonne cadence** (`*/4` pour executors z.ai) — un re-arm `*/2`/`*/3` résiduel = cadence superseded.
-   - **Cleanup stale job (anti-double-fire)** : si un job `/executor` existe à la MAUVAISE cadence (ex: `*/2` résiduel de l'ère 2h-conditionnel), `CronDelete`-le **AVANT** de `CronCreate` le bon — sinon les deux firent (`:41` à 2h + 4h = overlap 0,4,8,12… = double-fire 4×/jour). `CronList` pour lister les IDs, `CronDelete <id>` sur le stale.
+   - Si absent à VOTRE cadence → réarmer. **Vérifier la bonne cadence** (`*/5` pour executors z.ai) — un re-arm `*/2`/`*/3`/`*/4` résiduel = cadence superseded.
+   - **Cleanup stale job (anti-double-fire)** : si un job `/executor` existe à la MAUVAISE cadence (ex: `*/4` résiduel de l'ère 4h, ou `*/2` de l'ère 2h-conditionnel), `CronDelete`-le **AVANT** de `CronCreate` le bon — sinon les deux firent (`:41` à 4h + 5h = overlap 0, 20 = double-fire 2×/jour). `CronList` pour lister les IDs, `CronDelete <id>` sur le stale.
    - Session-only, auto-expire 7j — doit être vérifié/réarmé à chaque session
    - Poster `[INFO]` si réarmé ou schtask retirée (pour traçabilité)
 7. **Garde mandats-résultat (outcome mandates — escalade user 16/10, po-2025)** :
@@ -312,9 +312,9 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["ACK", "claude-int
 - Build obligatoire apres toute modification TypeScript
 - Ne JAMAIS committer du code qui ne passe pas les tests
 
-### Wakeup Cycle Cadence — PROVIDER-AWARE (#2203 ; unifiée 4h exécuteurs — mandates user 2026-08-15/17 ; arbitrage user 2026-08-18 : cron INTERACTIF primaire)
+### Wakeup Cycle Cadence — PROVIDER-AWARE (#2203 ; unifiée 5h exécuteurs — mandat user 2026-12-15, 4h depuis les mandats des 2026-08-15/17 auparavant ; arbitrage user 2026-08-18 : cron INTERACTIF primaire)
 
-**Cadence dépend du provider de la machine** (split initial 2026-07-20 : ai-01 Anthropic cher → ralentir ; executors z.ai moins chers → accélérer. **Depuis 2026-08-15/17, l'utilisateur a unifié les exécuteurs à 4h**, machine par machine — supersede le 2h-conditionnel). `ScheduleWakeup` est clampé à `[60, 3600]s` → ne PEUT PAS porter un cycle multi-heures.
+**Cadence dépend du provider de la machine** (split initial 2026-07-20 : ai-01 Anthropic cher → ralentir ; executors z.ai moins chers → accélérer. **Du 2026-08-15/17 au 2026-12-15, l'utilisateur avait unifié les exécuteurs à 4h**, machine par machine — supersede le 2h-conditionnel ; **5h depuis le mandat du 2026-12-15**). `ScheduleWakeup` est clampé à `[60, 3600]s` → ne PEUT PAS porter un cycle multi-heures.
 
 **Arbitrage user 2026-08-18 (revert #3141)** : le cron vit dans la **session interactive** — les cycles doivent être retrouvables dans la conversation que l'utilisateur rouvre dans VS Code. La schtask `Claude-Executor-Cron` est **interdite** (sessions headless invisibles et indépendantes) ; une résiduelle du rollout #3141/#3161 se supprime puis se remplace par `CronCreate`. Relay web1 c.283 ; appliqué web1/po-2025/po-2024 le 18/08.
 
@@ -331,12 +331,12 @@ CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)
 | Machine | Provider | Cadence | Condition |
 |---------|----------|---------|-----------|
 | ai-01 (coordinateur) | Anthropic | ligne canonique de `coordinate.md` | Source unique : `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » (décision user datée + verbatim) ; minute `:23` (les exécuteurs sont à `:41`) |
-| po-2023/24/25/26, web1 (executors) | z.ai | **4h** | Unifiée par mandates user 2026-08-15/17 (supersede le 2h-conditionnel 2026-07-20) |
+| po-2023/24/25/26, web1 (executors) | z.ai | **5h** | Mandat user 2026-12-15 (4h unifié par les mandates des 2026-08-15/17, qui supersedaient le 2h-conditionnel 2026-07-20) |
 
 - **Bar de production** : la cadence se mérite par un travail substantiel (fix/PR/review/investigation livrée), PAS par défaut. Si IDLE-storm répété → l'AUTO-STOP cap #2185 gère ; **NE PAS ajuster par timer adaptatif** (l'auto-régulation se fait via AUTO-STOP + WAKE-CLAUDE, pas via timer).
-- **Historique** : 3h-uniforme 2026-07-14 → provider split 2026-07-20 (2h-conditionnel exécuteurs) → **4h unifié 2026-08-15/17** (mandates user directs aux 5 machines : po-2024 c.227 + re-confirmation 17/08, po-2023, po-2025, web1 — cron IDs visibles dans les [DONE] dashboard) → brief schtask rollout #3141/#3161 (17-18/08) → **arbitrage user 2026-08-18 : retour au CronCreate interactif**, schtask executor-cron interdite (motif : continuité conversationnelle dans VS Code). **Exécuteurs inchangés à 4h depuis le 15/08.** La cadence du coordinateur ai-01 a sa propre chaîne de décisions user (depuis le 03/09) : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md). **L'asymétrie coordinateur / exécuteurs est l'état voulu — ne pas « réaligner » l'un sur l'autre dans un sens ni dans l'autre ; aux heures communes, la minute (`:23` coord / `:41` exécuteurs) sépare les tirs de 18 min.**
+- **Historique** : 3h-uniforme 2026-07-14 → provider split 2026-07-20 (2h-conditionnel exécuteurs) → **4h unifié 2026-08-15/17** (mandates user directs aux 5 machines : po-2024 c.227 + re-confirmation 17/08, po-2023, po-2025, web1 — cron IDs visibles dans les [DONE] dashboard) → brief schtask rollout #3141/#3161 (17-18/08) → **arbitrage user 2026-08-18 : retour au CronCreate interactif**, schtask executor-cron interdite (motif : continuité conversationnelle dans VS Code). **Exécuteurs à 4h du 15/08 au 15/12, puis 5h (mandat user 2026-12-15).** La cadence du coordinateur ai-01 a sa propre chaîne de décisions user (depuis le 03/09) : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md). **L'asymétrie coordinateur / exécuteurs est l'état voulu — ne pas « réaligner » l'un sur l'autre dans un sens ni dans l'autre ; aux heures communes, la minute (`:23` coord / `:41` exécuteurs) sépare les tirs de 18 min.**
 - **Session-only**, auto-expire 7j. **Phase 0 vérifie** à chaque cycle que le cron est actif à VOTRE cadence provider et le réarme si besoin (#2539).
-- **Cap 3-IDLE** (#2185) → executors z.ai : 3 cycles × 4h = 12h avant AUTO-STOP.
+- **Cap 3-IDLE** (#2185) → executors z.ai : 3 cycles × 5h = 15h avant AUTO-STOP.
 - **Override urgent : `[WAKE-CLAUDE]`** routé `machine:workspace` (début de ligne, dashboard append). Permet réveil immédiat sans attendre le tick cadence.
 - **NE PAS varier** l'intervalle selon « charge perçue » — l'auto-régulation se fait via AUTO-STOP + WAKE-CLAUDE, pas via timer adaptatif.
 - **NE PAS** ajouter un `ScheduleWakeup` par-dessus — cela réintroduirait un cycle plus court superseded.

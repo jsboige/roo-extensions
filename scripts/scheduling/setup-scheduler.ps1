@@ -206,7 +206,7 @@ $WorkerScript = $config.Script
 # chemin de purge des residentes.
 if ($TaskType -eq 'executor-cron' -and $Action -in @('install', 'test')) {
     Write-Host "[REFUSED] -TaskType executor-cron est INTERDIT (arbitrage user 2026-08-18, revert #3141, #4081)." -ForegroundColor Red
-    Write-Host "          La cadence /executor vit dans la session interactive : CronCreate(cron: '41 */4 * * *', prompt: '/executor', recurring: true) -- CLAUDE.md global, Multi-Machine Ping-Pong." -ForegroundColor Yellow
+    Write-Host "          La cadence /executor vit dans la session interactive : CronCreate(cron: '41 */5 * * *', prompt: '/executor', recurring: true) -- CLAUDE.md global, Multi-Machine Ping-Pong." -ForegroundColor Yellow
     Write-Host "          Actions ouvertes sur ce TaskType : -Action remove (purge residente), -Action list." -ForegroundColor Yellow
     exit 1
 }
