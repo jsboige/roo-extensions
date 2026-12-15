@@ -93,6 +93,11 @@ class FleetConfigViewTest(unittest.TestCase):
         with open(self.manifest, "w", encoding="utf-8") as handle:
             json.dump({"machines": machines}, handle)
 
+    def _write_manifest_bytes(self, raw):
+        """Write the manifest verbatim (e.g. UTF-8 with BOM, as PS 5.1 emits)."""
+        with open(self.manifest, "wb") as handle:
+            handle.write(raw)
+
     def _write_template(self, deny):
         """The canonical ENSURE-list the drift verdict judges deny against
         (#5162). Tests never read the repository's real template."""
@@ -508,6 +513,93 @@ class FleetConfigViewTest(unittest.TestCase):
         self._choice_snapshots()
         code, out, err = self._run()
         self.assertEqual(code, 1)
+        self.assertNotIn("choisi:", out)
+
+    def test_deny_declaration_never_exempts_when_canon_readable(self):
+        """A seat that DECLARES its reduced deny list still drifts (#5277
+        review): the deny list carries the harness invariants, no declaration
+        waives the ENSURE-list rule."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2", "myia-po-2028"],
+            choices={"myia-po-2028": {"permissions:deny": ["AskUserQuestion"]}},
+        )
+        self._write_state("myia-web1", _snapshot(FRESH_ISO))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, permissions={
+            "mode": "auto-approve",
+            "deny": ["AskUserQuestion"],  # declared, still missing NotebookEdit
+        }))
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertNotIn("choisi:", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-po-2028"]["driftKeys"],
+                         ["permissions:deny"])
+        self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], [])
+        self.assertEqual(payload["summary"]["denyMissingCanon"],
+                         {"NotebookEdit": ["myia-po-2028"]})
+
+    def test_deny_declaration_never_exempts_when_canon_unreadable(self):
+        """The review's exact case: template unreadable, consensus equality
+        fallback — the declaration must NOT read a reduced deny as choisi."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2", "myia-po-2028"],
+            choices={"myia-po-2028": {"permissions:deny": ["AskUserQuestion"]}},
+        )
+        self._write_state("myia-web1", _snapshot(FRESH_ISO))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, permissions={
+            "mode": "auto-approve",
+            "deny": ["AskUserQuestion"],
+        }))
+        missing = os.path.join(self.root, "absent-template.json")
+        code, out, err = self._run("--template", missing)
+        self.assertEqual(code, 1)
+        self.assertNotIn("choisi:", out)
+        code, out_json, err = self._run("--template", missing, "--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["denyJudgedBy"], "consensus-equality")
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-po-2028"]["driftKeys"],
+                         ["permissions:deny"])
+        self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], [])
+
+    def test_bom_manifest_keeps_declared_choices(self):
+        """A manifest re-written by PowerShell 5.1 carries a UTF-8 BOM. It is
+        read as utf-8-sig, like the roster: the declared window and model stay
+        choisi / exit 0 instead of every declaration dropping in silence."""
+        self._write_manifest_bytes(b"\xef\xbb\xbf" + json.dumps({
+            "machines": {
+                "myia-web1": {}, "myia-web2": {},
+                "myia-po-2028": {"choices": self.CHOSEN},
+            }
+        }).encode("utf-8"))
+        # the choices loader alone (load_roster already tolerates a BOM)
+        self.assertEqual(config_view_fleet.load_machine_choices(self.manifest),
+                         {"myia-po-2028": dict(self.CHOSEN)})
+        self._choice_snapshots()
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("choisi: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-po-2028"]["driftKeys"], [])
+        self.assertEqual(
+            per_machine["myia-po-2028"]["chosenKeys"],
+            ["env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", "model"],
+        )
+
+    def test_unreadable_manifest_no_choices_reading_unchanged(self):
+        """Non-blocking review remark, covered: a manifest that cannot be
+        parsed yields no choice, the reader judges exactly as before."""
+        self._write_manifest_bytes(b"{not json")
+        self._choice_snapshots()
+        code, out, err = self._run("--machines", "myia-web1,myia-web2,myia-po-2028")
+        self.assertEqual(code, 1)
+        self.assertIn("1 machine(s) en derive", out)
         self.assertNotIn("choisi:", out)
 
     # -- instrument (exit 2) --------------------------------------------------

@@ -210,6 +210,11 @@ def _hashable(value):
 # Distinct from every JSON value (including None): "no choice declared".
 _NO_CHOICE = object()
 
+# A declared choice never exempts these keys. The deny list carries the harness
+# invariants (AskUserQuestion, NotebookEdit): it is judged by canon inclusion
+# (#5162) or, canon unreadable, by consensus equality — never by declaration.
+NEVER_EXEMPT_KEYS = frozenset({"permissions:deny"})
+
 
 def load_machine_choices(path):
     """Per-machine declared choices from the fleet manifest (#5277).
@@ -219,10 +224,12 @@ def load_machine_choices(path):
     the value that seat CHOSE — a deliberate value, not a drift. Returns
     ``{machine: {key: hashable value}}``. An unreadable manifest or a
     non-object ``choices`` yields ``{}``: the reader then judges exactly as
-    before — no choice is invented and no drift is hidden.
+    before — no choice is invented and no drift is hidden. Read as
+    ``utf-8-sig`` like ``load_roster``: a BOM written by PowerShell 5.1 must
+    not drop every declaration in silence.
     """
     try:
-        with open(path, "r", encoding="utf-8") as handle:
+        with open(path, "r", encoding="utf-8-sig") as handle:
             payload = json.load(handle)
     except (OSError, ValueError):
         return {}
@@ -313,8 +320,9 @@ def detect_drift(rows, deny_canon=None, choices=None):
     never blamed as drift. The seat still votes in the consensus — a declared
     value is a legitimate fleet value. A declared value the seat no longer
     holds is drift (a stale declaration never blinds the reader). Choices do
-    not waive the ENSURE-list rule on ``permissions:deny``. Every fresh row
-    receives ``chosenKeys`` (possibly empty).
+    not waive the ENSURE-list rule on ``permissions:deny``, nor the consensus
+    fallback when the canon is unreadable (``NEVER_EXEMPT_KEYS``). Every fresh
+    row receives ``chosenKeys`` (possibly empty).
     """
     choices = choices or {}
     fresh = [row for row in rows if row["state"] == STATE_FRAIS and row["config"]]
@@ -337,12 +345,15 @@ def detect_drift(rows, deny_canon=None, choices=None):
         if deny_canon is not None and key == "permissions:deny":
             # Judged by inclusion below, not by consensus (#5162).
             continue
+        # Canon unreadable: the fallback judges every key by consensus, but a
+        # declaration still exempts nothing on a never-exempt key.
+        declared_by = {} if key in NEVER_EXEMPT_KEYS else choices
         counts = {}
         chosen_here = set()
         for row in fresh:
             machine = row["machine"]
             value = per_machine[machine].get(key, ABSENT)
-            declared = choices.get(machine, {}).get(key, _NO_CHOICE)
+            declared = declared_by.get(machine, {}).get(key, _NO_CHOICE)
             # A seat holding exactly the value it DECLARED chose it (#5277):
             # rendered choisi, never blamed — it still votes below.
             if declared is not _NO_CHOICE and value != ABSENT and value == declared:
