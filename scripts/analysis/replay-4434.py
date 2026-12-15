@@ -53,6 +53,18 @@ the status prompt was the last factor the factorial A/B never varied):
   (exit 2): an ignored flag would replay production against production and
   publish a false null result.
 
+Pair selection — what --seed fixes and what it does not (#5385):
+- --seed fixes the PERMUTATION of the eligible corpus, not the corpus: the
+  eligible pairs are shuffled with random.Random(seed) and the first n are
+  taken. Dashboards archive continuously, so on a live store the same seed
+  no longer draws the same pairs once the eligible corpus has grown in
+  between (measured 14/12: eligible 3034 -> 3037 in 28 min, 6 of 6 pairs
+  replaced) — and nothing says so outside the archive_in of the outputs.
+- --pairs-from <run.json> replays exactly the archive_in / archive_out pairs
+  of a previous run's output, in its order: the filters and the seed are not
+  consulted, and an archive gone from the store is an explicit exit 2 before
+  any call is paid. That is the second arm of a same-archives A/B.
+
 Read-only: no dashboard/PG/Qdrant write. The output JSON holds counters,
 sizes and section NAMES only — never status or message content, no API key.
 
@@ -67,6 +79,8 @@ Usage:
     python scripts/analysis/replay-4434.py 5 --leg summary
     # status leg, reworded prompt arm (#4434 l.143 A/B; --dry-run pays 0 call):
     python scripts/analysis/replay-4434.py 6 --status-variant reworded --dry-run --min-bytes 3000 --max-bytes 9000
+    # second arm of the same A/B: the very pairs of the first arm's output (#5385)
+    python scripts/analysis/replay-4434.py --pairs-from arm-a.json --out arm-b.json
 """
 
 import argparse
@@ -535,6 +549,66 @@ def fill_prompts(sys_tpl: str, usr_tpl: str, budget_lines: list, key: str, statu
     return system, user, last_date
 
 
+def build_pair(key: str, fn_in: str, text_in: str, fm_in: dict, at_in: str,
+               fn_out: str, text_out: str, args, filtered: bool = True) -> dict | None:
+    """The pair archive T (fn_in) holds with its comparator archive (fn_out)
+    on the current leg, or None when it cannot be read.
+
+    filtered=True (the scan): None also when the pair fails an eligibility
+    filter of the command line. filtered=False (--pairs-from): the reference
+    run already selected the pair, only its material is read."""
+    if filtered and at_in < args.since:
+        return None
+    if getattr(args, "leg", "status") == "summary":
+        # Summary leg: input = T's messages (production feed format);
+        # comparator = the CONDENSATION-SUMMARY message T posted, found
+        # in T+1's feed. Comparator filter: T's summary pass must be
+        # LLM-written ('ok' / 'ok-with-fallback') — a husk/truncated
+        # comparator (circuit-open, timeout, error) is not a reference.
+        if filtered and not str(fm_in.get("summaryOutcome", "")).startswith("ok"):
+            return None
+        _status_in, msgs = split_status_and_messages(text_in)
+        if not msgs:
+            return None
+        feed_bytes = sum(len(c.encode("utf-8")) for _ts, _a, c in msgs)
+        if filtered and not (args.min_bytes <= feed_bytes <= args.max_bytes):
+            return None
+        cmp_content, cmp_ts = find_summary_comparator(text_out, fn_in, at_in)
+        if cmp_content is None:
+            return None
+        return {
+            "key": key,
+            "archive_in": fn_in,
+            "archive_out": fn_out,
+            "msgs": msgs,
+            "comparator": cmp_content,
+            "comparator_ts": cmp_ts,
+            "comparator_model": fm_in.get("summaryFallbackModel", ""),
+            "feed_bytes": feed_bytes,
+        }
+    status_in, msgs = split_status_and_messages(text_in)
+    status_out, _ = split_status_and_messages(text_out)
+    if not status_in or not status_out or not msgs:
+        return None
+    n_bytes = len(status_in.encode("utf-8"))
+    secs = sections_of(status_in)
+    if filtered and not (args.min_bytes <= n_bytes <= args.max_bytes):
+        return None
+    if filtered and len(secs) < args.min_sections:
+        return None
+    if filtered and args.require_comparator_fallback and fm_in.get("statusOutcome") != "ok-with-fallback":
+        return None
+    return {
+        "key": key,
+        "archive_in": fn_in,
+        "archive_out": fn_out,
+        "status_in": status_in,
+        "msgs": msgs,
+        "comparator": status_out,
+        "comparator_model": fm_in.get("statusFallbackModel", ""),
+    }
+
+
 def build_pairs(archive_dir: str, args) -> list:
     groups = {}
     for fn in sorted(os.listdir(archive_dir)):
@@ -556,58 +630,63 @@ def build_pairs(archive_dir: str, args) -> list:
         for t in range(len(archives) - 1):
             fn_in, path_in, text_in, fm_in, at_in = archives[t]
             fn_out, _p, text_out, _f, at_out = archives[t + 1]
-            if at_in < args.since:
-                continue
-            if getattr(args, "leg", "status") == "summary":
-                # Summary leg: input = T's messages (production feed format);
-                # comparator = the CONDENSATION-SUMMARY message T posted, found
-                # in T+1's feed. Comparator filter: T's summary pass must be
-                # LLM-written ('ok' / 'ok-with-fallback') — a husk/truncated
-                # comparator (circuit-open, timeout, error) is not a reference.
-                if not str(fm_in.get("summaryOutcome", "")).startswith("ok"):
-                    continue
-                _status_in, msgs = split_status_and_messages(text_in)
-                if not msgs:
-                    continue
-                feed_bytes = sum(len(c.encode("utf-8")) for _ts, _a, c in msgs)
-                if not (args.min_bytes <= feed_bytes <= args.max_bytes):
-                    continue
-                cmp_content, cmp_ts = find_summary_comparator(text_out, fn_in, at_in)
-                if cmp_content is None:
-                    continue
-                pairs.append({
-                    "key": key,
-                    "archive_in": fn_in,
-                    "archive_out": fn_out,
-                    "msgs": msgs,
-                    "comparator": cmp_content,
-                    "comparator_ts": cmp_ts,
-                    "comparator_model": fm_in.get("summaryFallbackModel", ""),
-                    "feed_bytes": feed_bytes,
-                })
-                continue
-            status_in, msgs = split_status_and_messages(text_in)
-            status_out, _ = split_status_and_messages(text_out)
-            if not status_in or not status_out or not msgs:
-                continue
-            n_bytes = len(status_in.encode("utf-8"))
-            secs = sections_of(status_in)
-            if not (args.min_bytes <= n_bytes <= args.max_bytes):
-                continue
-            if len(secs) < args.min_sections:
-                continue
-            if args.require_comparator_fallback and fm_in.get("statusOutcome") != "ok-with-fallback":
-                continue
-            pairs.append({
-                "key": key,
-                "archive_in": fn_in,
-                "archive_out": fn_out,
-                "status_in": status_in,
-                "msgs": msgs,
-                "comparator": status_out,
-                "comparator_model": fm_in.get("statusFallbackModel", ""),
-            })
+            pair = build_pair(key, fn_in, text_in, fm_in, at_in, fn_out, text_out, args)
+            if pair:
+                pairs.append(pair)
     return pairs
+
+
+def pairs_from_run(run_path: str, archive_dir: str, args) -> tuple:
+    """--pairs-from: rebuild, in the reference run's order, the exact
+    archive_in / archive_out pairs its output JSON replayed.
+
+    The reference run already selected them, so the eligibility filters are
+    not re-applied: that is how the second arm of a same-archives A/B keeps
+    the first arm's pairs. Returns (pairs, errors) — one explicit line per
+    row that cannot be rebuilt (an archive gone from the store, or two
+    archives that no longer read as a pair of this leg); (None, [line]) when
+    the file itself is unusable."""
+    try:
+        with open(run_path, encoding="utf-8") as f:
+            run = json.load(f)
+    except (OSError, ValueError) as e:
+        return None, [f"{run_path}: not readable as JSON ({type(e).__name__}: {e})"]
+    leg = run.get("leg") if isinstance(run, dict) else None
+    rows = run.get("pairs") if isinstance(run, dict) else None
+    if leg not in ("status", "summary") or not isinstance(rows, list):
+        return None, [f"{run_path}: not a replay-4434 output (no 'leg' / 'pairs')"]
+    if leg != getattr(args, "leg", "status"):
+        return None, [f"{run_path}: a {leg}-leg run — replay it with --leg {leg} "
+                      "(the two legs do not pair the same archives)"]
+    if not rows:
+        return None, [f"{run_path}: holds no pair"]
+    pairs, errors = [], []
+    for i, row in enumerate(rows, 1):
+        fn_in = row.get("archive_in") if isinstance(row, dict) else None
+        fn_out = row.get("archive_out") if isinstance(row, dict) else None
+        if not fn_in or not fn_out:
+            errors.append(f"pair {i}: the row carries no archive_in / archive_out")
+            continue
+        missing, texts = None, {}
+        for fn in (fn_in, fn_out):
+            path = os.path.join(archive_dir, fn)
+            if not os.path.isfile(path):
+                missing = fn
+                break
+            with open(path, encoding="utf-8", errors="replace") as f:
+                texts[fn] = f.read()
+        if missing:
+            errors.append(f"pair {i}: {missing} is gone from the store")
+            continue
+        fm_in = parse_frontmatter(texts[fn_in])
+        pair = build_pair(fm_in.get("originalKey", ""), fn_in, texts[fn_in], fm_in,
+                          fm_in.get("archivedAt", ""), fn_out, texts[fn_out], args,
+                          filtered=False)
+        if pair is None:
+            errors.append(f"pair {i}: {fn_in} / {fn_out} no longer read as a {leg} pair")
+            continue
+        pairs.append(pair)
+    return pairs, errors
 
 
 def call_primary(system: str, user: str, args, is_vllm: bool) -> dict:
@@ -661,7 +740,8 @@ def main() -> int:
     default_state = os.environ.get(
         "ROOSYNC_SHARED_PATH", "G:/Mon Drive/Synchronisation/RooSync/.shared-state"
     )
-    ap.add_argument("n", nargs="?", type=int, default=10)
+    ap.add_argument("n", nargs="?", type=int, default=None,
+                    help="pairs to replay (default 10; not consulted with --pairs-from)")
     ap.add_argument("--shared-state", default=default_state)
     ap.add_argument(
         "--leg", choices=("status", "summary"), default="status",
@@ -686,7 +766,16 @@ def main() -> int:
                     help="status leg: default 16500; summary leg: default 60000")
     ap.add_argument("--min-sections", type=int, default=3)
     ap.add_argument("--require-comparator-fallback", action=argparse.BooleanOptionalAction, default=True)
-    ap.add_argument("--seed", type=int, default=4434)
+    ap.add_argument("--seed", type=int, default=4434,
+                    help="fixes the PERMUTATION of the eligible pairs, not the pair set: the "
+                         "first n of the shuffled eligible corpus are taken, so the same seed "
+                         "can draw other pairs once the store archived in between; not "
+                         "consulted with --pairs-from")
+    ap.add_argument("--pairs-from", default=None, metavar="RUN.JSON",
+                    help="replay exactly the archive_in/archive_out pairs of a previous run's "
+                         "output JSON, in its order (#5385): the filters and the seed are not "
+                         "consulted, and an archive gone from the store is an explicit exit 2 "
+                         "before any call is paid")
     ap.add_argument(
         "--dashboard-ts",
         default=os.path.join(repo, "mcps", "internal", "servers", "roo-state-manager",
@@ -701,6 +790,9 @@ def main() -> int:
     ap.add_argument("--out", default="replay-4434.json")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
+    n_given = args.n is not None
+    if args.n is None:
+        args.n = 10
     if args.status_variant and args.leg != "status":
         ap.error("--status-variant is only valid with --leg status: an ignored flag "
                  "would replay production against production")
@@ -734,12 +826,27 @@ def main() -> int:
           f">= {args.min_sections} sections, comparator ok-with-fallback="
           f"{args.require_comparator_fallback if args.leg == 'status' else 'n/a (summaryOutcome ok*)'}, "
           f"since {args.since})")
-    if not pairs:
-        print("no eligible pair — widen --min-bytes/--max-bytes for the current 4-7 KB regime",
-              file=sys.stderr)
-        return 1
-    random.Random(args.seed).shuffle(pairs)
-    selected = pairs[: args.n]
+    if args.pairs_from:
+        selected, errors = pairs_from_run(args.pairs_from, archive_dir, args)
+        if errors:
+            print(f"error: --pairs-from {args.pairs_from}: {len(errors)} pair(s) cannot be replayed:",
+                  file=sys.stderr)
+            for line in errors:
+                print(f"  {line}", file=sys.stderr)
+            return 2
+        if n_given and args.n != len(selected):
+            print(f"error: n={args.n} but {args.pairs_from} holds {len(selected)} pair(s): "
+                  "--pairs-from replays all of them, n is not consulted", file=sys.stderr)
+            return 2
+        print(f"pairs-from={args.pairs_from}: {len(selected)} pair(s) replayed in the reference "
+              f"order (the filters above and the seed are not consulted)")
+    else:
+        if not pairs:
+            print("no eligible pair — widen --min-bytes/--max-bytes for the current 4-7 KB regime",
+                  file=sys.stderr)
+            return 1
+        random.Random(args.seed).shuffle(pairs)
+        selected = pairs[: args.n]
 
     base = args.base_url or ""
     is_vllm = any(s in base for s in
@@ -857,7 +964,8 @@ def main() -> int:
         "selection": {
             "eligible_pairs": len(pairs),
             "n_selected": len(selected),
-            "seed": args.seed,
+            "seed": None if args.pairs_from else args.seed,
+            "pairs_from": args.pairs_from,
             "filters": {"min_bytes": args.min_bytes, "max_bytes": args.max_bytes,
                         "min_sections": args.min_sections, "since": args.since,
                         "require_comparator_fallback": args.require_comparator_fallback},
