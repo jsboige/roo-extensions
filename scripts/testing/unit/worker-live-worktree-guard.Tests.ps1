@@ -104,6 +104,13 @@ Describe "Worker - gardes #5289 : un arbre verrouille ou en cours d'execution su
             ($script:content -match 'PSEdition -eq ''Desktop''') | Should -Be $true
             ($script:content -match '\$proc\.ProcessId -eq \$PID') | Should -Be $true
         }
+
+        It "Un echec de la sonde doit bloquer le retrait (fail-closed, rx#5405)" {
+            # Le catch pose un sentinelle (ProcessId -1) et le appelant refuse sur elle.
+            ($script:content -match "ProcessId = -1; Name = 'probe-failed'") | Should -Be $true
+            ($script:fnBody -match '\$_\.ProcessId -eq -1') | Should -Be $true
+            ($script:fnBody -match 'NOT removed \(probe failed') | Should -Be $true
+        }
     }
 
     Context "L'ordre est ce qui protege" {
@@ -163,6 +170,18 @@ Describe "Worker - gardes #5289 : un arbre verrouille ou en cours d'execution su
 
             $unused = 'C:\wt-5289-unused-' + [guid]::NewGuid().ToString('N')
             @(Get-WorktreeLiveProcesses -Path $unused).Count | Should -Be 0
+        }
+
+        It "Un echec de Get-CimInstance rend la sentinelle probe-failed, jamais une liste vide (rx#5405)" {
+            if (-not $script:HostIsWindows) {
+                Set-ItResult -Skipped -Because 'sonde Win32_Process : Windows seulement'
+                return
+            }
+            Mock Get-CimInstance { throw 'CIM query failed (rx#5405 test)' }
+            $probe = @(Get-WorktreeLiveProcesses -Path 'C:\wt-5289-anything')
+            $probe.Count | Should -Be 1
+            $probe[0].ProcessId | Should -Be -1
+            $probe[0].Name | Should -Be 'probe-failed'
         }
     }
 }

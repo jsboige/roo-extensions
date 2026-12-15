@@ -3964,6 +3964,11 @@ function Get-WorktreeLiveProcesses {
     Windows only (Win32_Process is the only portable-enough source of command lines):
     on other hosts it returns nothing, so the caller keeps its previous behaviour.
     Paths are compared with '/' separators, case-insensitively — Windows paths are.
+    Known limit: only processes whose COMMAND LINE contains the path are seen; a process
+    started elsewhere whose cwd is inside the tree is invisible (review rx#5405).
+
+    On a failed scan the list carries a sentinel entry (ProcessId -1, Name 'probe-failed')
+    so the caller refuses the removal instead of reading "nothing found" (#5289 review).
 
     .OUTPUTS
     Objects with ProcessId and Name, one per live process referencing the path.
@@ -3989,8 +3994,9 @@ function Get-WorktreeLiveProcesses {
             }
         }
     } catch {
-        # A failed scan must not authorise a removal: the caller sees an empty list
-        # only when nothing was found, and this probe is best-effort by nature.
+        # Fail CLOSED: a failed scan must never look like "nothing found". The sentinel
+        # entry makes the caller refuse the removal (rx#5405).
+        $result += [PSCustomObject]@{ ProcessId = -1; Name = 'probe-failed' }
     }
     return $result
 }
@@ -4152,6 +4158,11 @@ function Remove-NestedSubmoduleWorktrees {
                 # (ai-01, 2026-12-10) was exactly this: detached tree at the pinned
                 # commit, scheduler running from it, removed in the same second.
                 $smLiveUsers = @(Get-WorktreeLiveProcesses -Path $smWtPath)
+                if (@($smLiveUsers | Where-Object { $_.ProcessId -eq -1 }).Count -gt 0) {
+                    $ErrorActionPreference = $prevPref
+                    Write-Log "process probe failed for submodule worktree '$smWtPath' -- NOT removed (probe failed, #5289)" "WARN"
+                    continue
+                }
                 if ($smLiveUsers.Count -gt 0) {
                     $ErrorActionPreference = $prevPref
                     $smLiveNames = ($smLiveUsers | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
