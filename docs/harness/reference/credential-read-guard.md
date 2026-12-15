@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (266 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (528 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -72,6 +72,24 @@ est mentionné.
 - **Enveloppe** : `/c`, `/k`, et la forme `//c` de Git Bash (MSYS retire une barre oblique ; cmd.exe
   n'accepte pas `//c` nativement). `cmd /k type .env` et `cmd //c type .env` — lus par le shell,
   passés par `main` — sont refusés depuis cette règle.
+- **Un `#` n'y ouvre rien, une duplication de flux n'y ferme rien** (merge de #5339 dans la PR #5308 ;
+  mesure 14/12 sur `myia-web2`, cmd.exe 10.0.26100, marqueurs synthétiques) : le retrait du texte des
+  commentaires (§ « Ce qui passe ») avait été appliqué dans la zone. Il y lisait un `#` comme un
+  commentaire de shell, alors que cmd.exe le prend pour un argument ordinaire : `cmd /c "type a.txt
+  # .env"` **lit** `.env` et sortait à 0 sur la tête `65090c05` de la PR — `main` refuse. Lu aussi par
+  Git Bash (`cmd //c "…"`, `cmd //c '…'`, `cmd /c "…"` sous `MSYS_NO_PATHCONV=1`) et par
+  `powershell -Command "cmd /c '…'"`. Une commande qui **mentionne** cmd garde désormais le texte de
+  ses commentaires dans le scan. Effet assumé : `cmd //c echo hi && cat a.txt # see .env` ne lit rien
+  (commentaire de bash) et est refusé, comme sur `main`. Même règle pour l'esperluette d'une
+  duplication de flux (§ « Duplication de flux puis cible »), désormais appliquée dans la zone :
+  `cmd /c "type a.txt 2>&1 .env"` **lit** `.env` et passait sur `main` (`c18c3c4a`) — cmd.exe place la
+  redirection parmi les arguments, comme PowerShell (`cmd //c "echo one 2>&1 two"` imprime `one two`).
+  Sans guillemets sous Git Bash, `cmd //c type a.txt 2>&1 .env` **lit** aussi : bash applique
+  lui-même la duplication et cmd.exe reçoit `type a.txt .env` (`cmd //c echo one two 2>&1 three`
+  imprime `one two three`) — la forme passait sur `main` **et** sur la tête. `cmd /c "type a.txt &
+  echo .env"` et `cmd /c "type a.txt 2>&1 & echo .env"` passent toujours. **Instrument** : sous Git
+  Bash, `/c` nu devient `C:/` pour un programme natif — `cmd /c "…"` n'y lance rien sur ce siège ; la
+  forme qui lance est `//c`.
 
 **Mesuré** (13/12, ce siège, cmd.exe 10.0.26300, marqueurs synthétiques, Git Bash, PowerShell 5.1
 et 7) : `cmd /c "type\<chemin depuis la racine du lecteur>\sub\.claude.json"` — l'écriture du témoin
@@ -117,6 +135,188 @@ Un refus sans discrimination serait un déni total : la suite vérifie aussi les
   passe, `grep -c KEY .env | tail -1` passe (la cible est l'opérande de `grep`, pas de `tail`).
 - `git gc --prune=now` n'est pas le verbe `gc`.
 - `echo 'ne pas faire : cat .env'` : la cible est dans une chaîne d'un autre verbe.
+- Un joker **nu collé à `>`** (`*> journal`, PowerShell : tous les flux) est le spécificateur du flux
+  redirigé, pas un opérande : `Get-Content foo.txt *> bar.log` passe, sans ligne au journal (constat
+  po-2026 du 07/12). **Outil ET grammaire** : la règle vaut là, et seulement là, où **PowerShell est
+  le lexer**. Sous bash, `*>` n'est pas un opérateur : le `*` reste un joker opérande, qui atteint
+  `credentials.json` — `cat foo.txt *> bar.log` et `cat *>&1` restent refusés, comme avant. Sous
+  l'outil PowerShell, elle vaut quand le `*>` est de **premier niveau** ; son état est calculé **depuis
+  le début de la commande** (chaînes, commentaires, sous-expressions), jamais depuis le verbe.
+  - **Refusés** (mesure 11/12, shells 5.1 et 7.7.0 : le dossier entier était lu) : `*>` dans une
+    chaîne confiée à un autre interprète — `cmd /c "type *>&2"`, `bash -c 'cat *>&1'`,
+    `"$(bash -c "cat *>&1")"`, une variable ou une here-string passée à `cmd /c`, `Start-Process
+    -ArgumentList`, après `--%` (arrêt d'analyse) ; `*>` de premier niveau mais **liste à virgules**
+    (`Get-Content .env,x.txt *> journal` : la cible est lue quand même) ou **verbe alimenté par un
+    pipeline** (`Get-ChildItem * | Get-Content *> journal` : ce qu'il lit n'est pas dans son segment ;
+    le pipeline compte aussi quand la fin de ligne le continue — `Get-ChildItem * |` puis le verbe à
+    la ligne : le dossier entier est lu, journal de 7,9 Mo en moins d'une minute sur les deux shells).
+  - **Invariant** (revue indépendante et passe du coordinateur, 11/12) : un `*` n'est retiré que si,
+    pour le lexer de PowerShell (mesuré sur l'analyseur 5.1 et 7.7.0), il ouvre une redirection sur
+    une chaîne qui s'analyse sans erreur. Le scan suit le lexer, pas la grammaire : blanc du lexer,
+    `#` en début de jeton seulement, `${nom}` lu jusqu'au premier `}`, suite de `$` devant `(`. Tout
+    ce qu'il ne sait pas lire coupe le retrait pour la suite — un `#` dont le rôle dépend du mode de
+    l'analyseur (après `=`, `>`, `)`, `}`…), un guillemet typographique (U+2018 à U+201F, qui ferme
+    une chaîne ouverte par une quote ASCII), `--%`, une here-string, un `<#`. **Refusés** alors que le
+    premier état de cette modification les laissait passer : `cmd /c “echo hi & type *>&2”`,
+    `cmd /c "a$$(: & type *>&2"`, `$x =# "` puis `cmd /c "echo hi & type *>&2"`, un blanc échappé
+    entre le verbe et `*>&2`.
+  - **Verbe nourri par un pipeline** : le regard arrière ne s'arrête qu'au premier caractère lisible
+    qui ne soit pas un blanc — une ligne de commentaire, une ligne vide ou une fin de ligne échappée
+    par un backtick, entre le `|` et le verbe, ne ferme pas le pipeline (LF comme CRLF). Dans le
+    doute le verbe est lu comme nourri, et la garde refuse. Cette carte est calculée **une fois** sur
+    toute la commande (une passe linéaire), et non par un regard arrière par verbe.
+  - **Opérande dynamique + redirection tous flux** (revue ai-01 du 12/12, item bloquant 1) : retirer le
+    `*` de `*>` fait disparaître le refus que le joker apportait. Si l'opérande de la **commande du
+    verbe** est dynamique — sous-expression `(…)`, variable `$…`, tableau `@(…)`, bloc `{…}` — le verbe
+    lit un ensemble **calculé** : on ne peut pas dire s'il contient une cible, donc la garde refuse en
+    dur. `Get-Content (Get-ChildItem) *> journal`, `Get-Content $f *> journal`,
+    `Get-Content @(Get-ChildItem) *> journal`, `Get-Content { Get-ChildItem } *> journal` sont refusés
+    (ils passaient sur la tête de la PR #5308 ; `main` les refusait, par le joker nu). La règle ne porte
+    que sur la redirection **de la commande du verbe** : sans redirection, l'opérande dynamique reste ce
+    que `main` avait décidé (`Get-Content $f` passe) ; et la redirection d'une **autre** instruction ne dit
+    rien de l'opérande de ce verbe (le repro 7474244979 — un verbe cité dans une chaîne, une redirection
+    dans la ligne suivante — passe toujours). Seuls les caractères **de premier niveau** comptent : un `$`
+    dans une chaîne n'est pas une variable.
+  - **Opérande APRÈS la redirection** (revue web1 du 13/12, item bloquant 1) : sous PowerShell la
+    redirection se place parmi les arguments, et ce qui vient **après** elle est encore un opérande —
+    `Get-Content *> journal (Get-ChildItem -Force)` lit le dossier entier, `Get-Content *>&1 $f` lit `$f`.
+    Seul l'opérande d'**avant** était examiné : ces formes sortaient à 0 sur la tête `87c4db0c` (`main`
+    les refusait, par le joker nu). Désormais, dès que la commande du verbe porte une redirection, ce qui
+    suit la redirection **hors sa cible** est examiné comme un opérande : le jeton ou le groupe `(…)`
+    écrit après `> journal` ou `>> journal`, et tout ce qui suit une duplication `*>&1`, `2>&1`. Une
+    cible nommée y est refusée comme tout opérande ; un opérande **dynamique** — sous-expression,
+    variable, `@(…)`, splatting `@args` — déclenche le refus en dur, de même qu'un **texte que le scan ne
+    sait pas lire** après la redirection (un guillemet typographique, `--%`) : fail closed, des deux
+    côtés de la redirection. Un texte inconnu **avant** elle n'a pas besoin de règle : le `>` y est lu
+    hors niveau, le `*` de `*>` n'est pas retiré et le refus est celui de `main`. **Mesure 13/12**
+    (shells 5.1 et 7.7.1, fixtures synthétiques) : `Get-Content *> journal (…)`, `Get-Content *>&1 (…)`,
+    `Get-Content *>&1 $f`, `Get-Content *>> journal $env:TARGET`, `Get-Content -Tail 5 *> journal
+    (gci -Force)` lisent — sauf `Get-Content *>&1 @args`, où `@args` était vide dans la fixture
+    (paramètre obligatoire absent). Quand `Get-Content` a déjà reçu son chemin, l'opérande d'après la
+    redirection est un second argument positionnel : erreur de liaison, **rien lu**
+    (`Get-Content foo.txt *> journal (gci -Force)`). Le même texte est le `-Path` de `Select-String`,
+    qui **lit** (`Select-String E *> journal (gci -Force)` : le contenu des cibles se retrouve dans le
+    journal ; avec un motif auquel aucune ligne ne correspond, rien n'est imprimé). La garde ne connaît
+    pas les signatures des commandes : les deux sont refusées — la seconde parce qu'elle lit, la
+    première sans coût, le shell l'a déjà refusée.
+  - **Un `*>` réel seulement** (mineur 2 de la même revue) : la règle « opérande dynamique + redirection »
+    ne s'applique que si le scan a **retiré** un `*`. La forme collée `Get-Content $f*>out.log` n'est pas
+    une redirection pour PowerShell : `foo.txt*>out.log` est **un seul argument littéral**, le shell
+    cherche un fichier de ce nom et n'en crée aucun (mesuré 13/12, 5.1 et 7.7.1 : aucun `out.log` ; il
+    l'est après un guillemet fermant, `Get-Content "foo.txt"*>out.log`, et avec un blanc). Elle sort
+    comme sur `main`. Après un guillemet fermant, le `*` n'est pas retiré (voir Limites) : la forme
+    reste refusée, et à raison pour `Select-String` — le motif est collé à la redirection et le groupe
+    `(gci -Force)` est son `-Path` (lecture mesurée).
+  - **Forme `-Param:valeur`** (revue ai-01 du 12/12, item bloquant 2 ; revue web1 du 13/12, item
+    bloquant 2) : la valeur du paramètre est un
+    chemin, le préfixe ne l'est pas — `-Path:.env`, `-LiteralPath:.env` sont refusés comme `--option=.env`
+    l'est. Même garde que pour `--option=` : la valeur doit avoir l'air d'un chemin (`.`, `~`, `/`, `$`,
+    ou une racine Windows) ; `-ErrorAction:SilentlyContinue` n'en est pas un. La règle vaut dans
+    **toute** commande d'un verbe d'affichage, **avec ou sans redirection `*>`** : sur la tête
+    `87c4db0c`, `Get-Content -Path:credentials.json` était refusé et `Get-Content -Path:credentials.json
+    *>&1` sortait à 0 (mesure 13/12). Le nom du paramètre n'est pas interprété, sauf pour celui dont la
+    valeur n'est **jamais un chemin lu** : `Pattern` (le motif de `Select-String` — sur-refus majeur de
+    la revue du 13/12 : `Select-String -Pattern:.env app.log` parcourt le seul `app.log`) et `Exclude`
+    (un nom à écarter : mesuré, `Get-Content -Exclude:.env -Path .\*` lit les autres fichiers du dossier,
+    pas `.env`). Seuls les noms **entiers** comptent : `-Pa:.env` est `-Path` (refusé) ; une abréviation de
+    `Pattern` ou d'`Exclude` (`-Pat:.env`, `-Ex:.env`) est refusée, faute de savoir quel paramètre elle
+    nomme. `Filter` et `Include` **choisissent** les fichiers lus : `-Filter:.env`, `-Include:.env` sont
+    refusés (`Get-Content -Filter:.env -Path .\*` lit `.env`).
+  - **Texte des commentaires** (mineur 1 de la même revue) : sous les deux outils, le texte d'un
+    commentaire n'est pas examiné — `cat foo.txt # uses 2>&1, see .env docs` passe (il était refusé : le
+    `&` du `2>&1` écrit dans le commentaire fermait le segment du verbe, et `.env` arrivait en opérande ;
+    rien n'est lu, mesuré 13/12 en git bash). Un `#` ouvre un commentaire en début de texte ou après un
+    blanc, `;`, `|`, `&`, `(`, hors chaîne ; collé à autre chose (une lettre, un `$`, un antislash), il
+    n'ouvre rien. Le texte est retiré, jamais la fin de ligne : un `#` qui suit un retour chariot n'est
+    pas lu comme un commentaire (mesuré 13/12 : sous bash le fichier qui suit est lu), et la fin de
+    ligne d'un commentaire se juge comme les autres — une parenthèse encore ouverte continue
+    l'instruction, le refus est conservé. **Sur-refus résiduel, mesuré 14/12** (remarque non bloquante de
+    la revue web1) : une **virgule** dans le commentaire désarme la levée du `*>` (la règle virgule lit
+    le segment brut, commentaire compris, cf. `stripRedirectSpecs`) — `Get-Content foo.txt *> out.log
+    # uses 2>&1, see the docs` reste refusé, alors que la même ligne sans virgule dans le commentaire
+    passe (0) ; le `2>&1` du commentaire n'y est pour rien (mesuré). Rien n'est lu : refus sans risque.
+  - **Fin de ligne dans une sous-expression** (revue web1 du 14/12, item bloquant) : le refus « opérande
+    dynamique » est levé quand le `*>` arrive **après une fin de ligne** — la redirection est alors celle
+    d'une autre instruction (le repro 7474244979 ci-dessus). La fin de ligne était cherchée dans le texte
+    brut. Or, dans une chaîne entre guillemets doubles, `$(` rouvre du code : `Get-Content "$(gci $f |` +
+    fin de ligne + `% Name)" *>&1` portait bien sa redirection, et passait (exit 0 sur la tête
+    `4e856327` ; `main` refuse). Lecture mesurée 14/12 (5.1 et 7.7.1, fixtures synthétiques) : cette
+    forme, ses variantes `*> out.log`, `*>> out.log`, CRLF, un saut de ligne avant le séparateur, un
+    bloc de script dans la sous-expression, une continuation par backtick à la place du saut, `*>&1`
+    derrière `-Path:`, et l'alias `cat`. Désormais seule compte une fin de ligne **de premier niveau et
+    hors de toute sous-expression `$(` ouverte**. Frères mesurés le même jour, **trous de `main`** (exit 0
+    sur `main`, sur la tête et après correctif ; lecture sur 5.1 et 7.7.1) : la même forme avec des
+    parenthèses non citées, un `$(` ou un `@(` de premier niveau — #5331.
+  - **Commentaire dans une substitution par backtick, `$` échappé, PID** (vérification indépendante du
+    14/12, troisième passe — régressions de la branche sous bash, que `main` refusait) : deux mécanismes de
+    la pile de guillemets laissaient lire une cible. (1) Le texte d'un commentaire était retiré jusqu'à la
+    fin de ligne et **avalait le backtick fermant** d'une substitution : ``cat a`: # x` b .env``,
+    ``cat "a`: # x` b" .env``, ``cat a`: # x` .env``, et le `#` écrit dans un `$()` imbriqué —
+    ``cat a`echo $(echo # x)` b .env`` (l'échec de l'analyse interne n'arrête pas la commande). Sous bash
+    le backtick fermant termine le commentaire : il borne désormais le retrait. (2) `$'` ouvrait une
+    chaîne ANSI-C **sans regarder le `$`** ; or `\$'` est un dollar littéral et `$$'` le PID, suivis d'une
+    quote simple ordinaire. Le `\'` échappait la quote, la chaîne se fermait au mauvais endroit, et le `#`
+    qui suivait avalait la cible : ``cat \$'a\'' # x' y .env``, ``cat $$'a\'' # x' y .env``. **Mesure
+    14/12** (ce siège, marqueurs synthétiques) : les 140 cas bash du corpus de cette passe, rejoués dans
+    git bash, 87 lisent une cible. Formes que `main` refuse et qui lisent : 58 tolérées par `4e856327`
+    et `44d47d91`, 0 après correctif ; refus neufs par rapport à `main` sur ce corpus : 0. Sans lecture,
+    et désormais tolérées alors que `main` refusait : 28 (20 que la tête tolérait déjà, 8 qu'elle
+    refusait encore — effet de la lecture correcte de `\$'` et `$$'`, par exemple
+    ``cat \$'a\'' x' # .env' y .env``). **Instrument** : un `bash -c <chaîne>` lancé depuis Windows perd un
+    antislash devant une quote (`$'a\\'` arrive `$'a\'`), et le shell exécute une autre commande que celle
+    que la garde a jugée ; la sonde passe la commande par **stdin** (`bash -s`).
+  - **Coût du scan** (mesure 12/12) : le segment d'un verbe s'arrête au **verbe suivant**. Sans cette
+    borne, une ligne qui enchaîne beaucoup de verbes donnait à chaque verbe tout ce qui suivait — 2 000
+    verbes sur 42 Ko : 16 889 ms sur la tête de la PR #5308, et 16 454 ms sur `main` (même forme, que
+    `main` laisse passer : la forme quadratique existait déjà sur `main`). La borne ne perd aucun jeton :
+    chaque jeton du texte reste dans le segment d'un verbe (le sien, ou celui du verbe suivant). Mesure
+    après correctif : 258 ms et 214 ms. **Tête corrigée le 13/12** (mesure de la passe indépendante, `scanCommand` en
+    processus, médiane de 3, PowerShell, 42 000 caractères, 2 000 verbes) : sur la forme
+    `(cat foo.txt) x` répétée — celle où `main` est quadratique (17 152 ms) — la borne tient :
+    27 ms, contre 17,6 ms sur `87c4db0c` et `addc1e24`. Sur la même ligne où chaque verbe porte un
+    `*>` (`(Get-Content *> a) x`), 68 ms contre 41 ms sur `addc1e24` et 28 ms sur `87c4db0c` —
+    `main` refuse au premier verbe (17 ms), son chiffre n'est pas comparable. Le correctif coûte
+    donc ≈ 27 ms sur cette ligne pathologique, pour un absolu de 68 ms. **Suite d'antislashs** (mesure
+    14/12, troisième passe) : la classe du préfixe de chemin de `VERB_RE` portait l'antislash à côté de
+    son terminateur — deux classes qui se recouvrent dans une alternative répétée, retour arrière
+    exponentiel, depuis `87c4db0c`. ``cat "` + 28 antislashs + ``" .env`` : 5 363 ms puis 5 137 ms sur
+    `44d47d91` (306 à 364 ms à 24, plus de 20 s à 32 d'après la vérification), 0,1 ms sur `main` comme
+    après correctif (2 000 antislashs : 0,7 à 0,8 ms). La langue reconnue est inchangée : tout antislash interne termine un
+    groupe, l'ancienne classe décrivait la même langue de façon ambiguë (différentiel sur 100 000
+    chaînes aléatoires : 0 différence de portée).
+  - **Témoin en shell réel (mesure 13/12)** : 1 373 formes de PowerShell — les formes nommées de la
+    revue et un représentant par famille du corpus de 34 690 — jouées dans PowerShell 5.1 et 7.7.1 sur
+    des fixtures synthétiques, et 14 formes de bash dans git bash. **Sur ce témoin**, aucune des 107
+    formes que `addc1e24` laissait passer alors que `main` refusait (214 lignes-moteur, 2 sautées,
+    105 commandes distinctes) ne lit une cible. Ce témoin n'était **pas exhaustif** : la passe
+    indépendante du 13/12 a trouvé, hors de lui, 22 formes qui lisaient une cible sous un « passe »
+    (6 sous bash, `#` pris pour un commentaire après un blanc échappé ou une désynchronisation `$()` ;
+    16 en PowerShell, opérande dynamique entre guillemets après `*>`), et 1 des 107 formes levées
+    n'avait pas été jouée (cible de redirection entre guillemets). Le correctif du 13/12 refuse ces
+    22 formes (rejouées, exit 2). Les formes qui lisaient une cible sous un « passe » **sur
+    `addc1e24`** — des trous déjà présents sur `main` (voir Limites) — sont 33 sur les deux moteurs,
+    4 sur le seul 7.7.1, et une forme bash que la vérification compte comme lecture mais que je ne
+    reproduis pas : rejouée dans un script bash, le `#` ouvre un commentaire et rien n'est lu
+    (mesure 13/12, ce siège). Sur `addc1e24`, 315 refus neufs par moteur, dont 82 lisaient ; sur les
+    233 autres, 215 sont des commandes que PowerShell refuse avant d'exécuter. Enfin, 19 commandes du
+    témoin (38 observations) ont expiré à 6 s alors que le marqueur était déjà présent dans leur
+    propre cible de redirection (`Get-Content * *> out.log` et variantes) : elles comptent comme
+    lectures, pas comme non-lectures.
+  - **Passe** (mesure 11/12 : rien n'est lu, PowerShell consomme le `*>` devant une commande native) :
+    `cmd /c type *>&2`, `cmd /c "type" *>&2`, `cmd /c type foo.txt *> journal` ; de même
+    `Get-Content foo.txt *> journal` à la suite d'une instruction fermée à la ligne précédente
+    (un pipeline dans un commentaire, une table de hachage close).
+  - Sous PowerShell restent aussi refusés : `Get-Content *`, `Get-Content * > journal`,
+    `Get-Content "*"` (un joker entre guillemets est développé quand même), `Get-Content .env*>journal`,
+    `Get-Content .env *> journal`.
+  - **Duplication de flux puis cible** (revue indépendante du 12/12) : `*>&1` comme `2>&1` portent le `&` sur
+    lequel le segment du verbe se fermait — la cible qui suivait la duplication n'était jamais examinée.
+    `Get-Content *>&1 .env` passait sur la tête `1cb327fe` (refusé sur `main`, par le joker nu `*` que sa
+    lecture garde) ; `cat 2>&1 .env` et `cat >&1 .env` passent aussi sur `main`. Le shell réel lit le fichier
+    et l'écrit sur la sortie (mesure 12/12, PowerShell 5.1 et 7.7.0, Git Bash). Le segment du verbe ne se
+    ferme plus sur le `&` d'une redirection : refusés sur les deux outils — `*>&N` puis cible, `2>&1` puis
+    cible. Restent refusés alors que le shell ne lit pas (refus de `main` conservé) : `Get-Content *>&2 .env`,
+    `Get-Content *>&1 --% .env`.
 - Une **sauvegarde** (`settings.json.bak-*`, `.env~`, `.claude.json.backup`) n'est pas l'une des six
   cibles : ça passe, compté `UNPARSED` (limite connue, voir plus bas).
 - `CREDENTIAL_READ_GUARD=0` : rollback, la garde est inactive.
@@ -185,7 +385,72 @@ déploie rien.
   combien de fois ça arrive avant d'étendre.
 - **`Grep` dédié et `grep <cible>`** : non couverts (le motif de recherche, pas un affichage brut de
   fichier) — chemin de fuite réel, consigné mesuré, pas masqué.
+- **Verbe cité dans une chaîne, parité de guillemets (mesuré 10/12, #5288)** : l'état de guillemets est
+  lu depuis le verbe ; une sous-expression PowerShell citée (`"n=$(@(Select-String …).Count)"`) inverse
+  la parité et le segment déborde sur les suivants : une cible nommée exactement, ou un joker
+  **opérande**, dans un segment tiers est refusé à tort (`… ; Test-Path .env`). Seul le joker nu de
+  `*>` (outil PowerShell) n'est plus lu comme un opérande — et depuis la revue du 11/12, l'état de ce
+  joker est calculé depuis le **début** de la commande, pas depuis le verbe ; la parité des segments
+  voisins elle-même n'est pas corrigée.
+- **Verbe non précédé d'un séparateur reconnu** (mesuré 11/12, shells PowerShell 5.1 et 7.7.0, hors du
+  changement `*>` — identique avant et après) : la garde reconnaît un verbe qui suit un séparateur
+  (`;`, `|`, `&`, une fin de ligne, `(`). Un verbe écrit juste après une **accolade ouvrante** ou un
+  `then`/`do` **passe**, et le fichier est lu : `& { Get-Content <cible> }`,
+  `if ($true) { Get-Content <cible> }`, `foreach ($f in 'a') { gc <cible> }`, le corps d'une
+  `function`, `$(Get-Content <cible>)`. Passent aussi, sans redirection : `cmd --% /c type <cible>`,
+  la liste à virgules `Get-Content <cible>,x.txt`, le verbe alimenté par un pipeline
+  `Get-ChildItem * | Get-Content`. Formes bash de la même famille (`{ cat <cible>; }`,
+  `if true; then cat <cible>; fi`, `for …; do cat <cible>; done`) : lecture mesurée en shell réel
+  (Git Bash, 11/12). Inventaire complémentaire (retour chariot seul, `return`/`throw`, `cmd` avec
+  `/k` `/r` `call` `if exist`, `more.com`) : #5315. À traiter dans un volet distinct.
+- **Retrait coupé dans le doute** : après une construction que le scan ne sait pas lire (un `#` après
+  `=`, `>`, `)` ou `}`, un guillemet typographique, `--%`), un `*>` de premier niveau plus loin garde
+  la lecture d'avant cette modification (refusé). Effet assumé : le refus est celui que la garde
+  opposait déjà.
+- **Opérande entre guillemets collé à `*>`** : `Get-Content "x"*>journal` reste refusé sous PowerShell,
+  alors que l'analyseur y lit l'opérande `"x"` puis la redirection. Un `*` précédé d'un guillemet
+  fermant n'est jamais retiré : `"*"` est un joker opérande. Faux positif assumé, forme rare. Mesure
+  13/12 (5.1 et 7.7.1) : la redirection y est réelle (`out.log` écrit) ; l'opérande écrit après elle est
+  un second argument positionnel pour un `Get-Content` déjà pourvu de son chemin (erreur de liaison,
+  rien lu — le refus ne coûte rien), et le `-Path` de `Select-String`, qui **lit**
+  (`Select-String 'E|z'*>out.log (gci -Force)` : le contenu des fichiers parcourus se retrouve dans
+  `out.log`). La garde ne distinguant pas les commandes, la forme reste refusée.
 - **Variables non résolues** : `F=~/.env; cat $F` passe (la garde ne résout pas les variables).
+- **Opérande dynamique sans `*>`** (constat 13/12, #5331 — hors du changement `*>`) : sans redirection
+  tous flux, un opérande dynamique reste ce que `main` décide, et `main` le passe alors que le shell lit
+  le dossier entier : `Get-Content $f`, `Get-Content $env:TARGET`, `Get-Content (Get-ChildItem)`,
+  `Get-Content (Get-ChildItem -Force)`, `Get-Content @(Get-ChildItem)`, seuls ou suivis de `2>&1`,
+  `2>$null`, `> out.log`, `-Encoding utf8`, `-Tail 5` ; `Get-Content -Tail 5 2>&1 $f` ;
+  `Select-String . (gci -Force)`. Lecture mesurée sur 5.1 et 7.7.1 : 32 formes sur les deux moteurs,
+  4 autres sur le seul 7.7.1 (`(gci $HOME/.claude)` en opérande, seul ou après `2>&1`, `2>$null`,
+  `> out.log`) — sous 5.1 le fichier est lié par son **nom** et lu dans le dossier courant. Décision de
+  `main` conservée : la règle du 12/12 ne porte que sur la redirection. Variante mesurée le 13/12
+  (seconde passe indépendante, X09) : la même forme dans une commande qui **suit** une redirection
+  levée — `$f='.env'` puis `Get-Content *> out.log; Get-Content "$f"` — passe sur la tête alors que
+  `main` refusait la ligne (à cause du joker nu de `*>`) ; la seconde commande relève de cette limite,
+  pas du levage.
+- **Sur-refus mesurés 13/12** (refus sans lecture ; #5331, seconde famille) : `Select-String -Pattern
+  .env app.log` à blancs (seul `app.log` est parcouru ; refus de `main`, conservé — la forme collée
+  `-Pattern:.env` passe depuis la revue du 13/12) ; `Get-Content -Filter:.env -Path .` (un dossier :
+  rien lu) ; `Get-Content *>&1 @args` quand `$args` est vide (paramètre obligatoire absent) ;
+  `Get-Content foo.txt *> journal (gci -Force)` et toutes les formes où un second argument positionnel
+  suit la redirection d'un `Get-Content` déjà pourvu de son chemin (erreur de liaison, rien lu) ;
+  l'abréviation `-Ex:.env`, refusée faute de savoir quel paramètre elle nomme. Les 233 refus neufs sans
+  lecture observée (par moteur), lus sur les réponses réelles de 5.1 : 215 sont des commandes que
+  PowerShell refuse avant d'exécuter ; les 18 autres réponses ne lisent rien (autre réponse, sans
+  sortie, dossier, chemin introuvable).
+- **Coût pathologique d'un texte court** (mesuré 13/12 par la passe indépendante, sur `main` comme
+  sur la tête corrigée) : un segment de 66 caractères (`x\a\` répété 16 fois après un séparateur) expire
+  à 20 s (processus tué) ; 12 répétitions (50 caractères) prennent ≈ 1,6 s. **Mécanisme isolé et corrigé
+  le 14/12** : même cause que la suite d'antislashs (voir « Coût du scan »). Mesure 14/12, en processus,
+  sur `cat foo.txt; ` suivi de `x\a\` répété : 12 répétitions 251 ms sur `main` et 286 ms sur
+  `44d47d91`, 0,3 à 0,5 ms après correctif ; 64 répétitions (269 caractères) 0,1 ms.
+- **Séparateur à l'intérieur d'une substitution par backtick** (mesuré 14/12, git bash, marqueurs
+  synthétiques ; trous de `main`, hors du changement `*>`) : un `;` ou une fin de ligne écrit **dans** la
+  substitution termine l'instruction pour le scan, alors que le shell continue la commande.
+  ``cat a`echo x; # y` .env``, ``cat a`: ;# x` b .env`` et ``cat a`: # x`` suivi d'une fin de ligne puis
+  de `` ` b .env`` lisent `.env` et passent, sur `main`, sur la tête et après le correctif du 14/12 : la
+  carte de premier niveau ne suit pas l'imbrication des backticks. Complément du 14/12 à #5331.
 - **Scripts et encodages** : un `.ps1` qui lit le fichier, `base64`, UTF-16, `python -c` : hors
   périmètre.
 - **Faux positifs assumés** : `.env.example` / `.env.template` (la projection les débloque), `type
@@ -200,7 +465,12 @@ déploie rien.
   **parenthèse encore ouverte** continuent aussi l'instruction, sans caractère de continuation :
   `Get-Content a.txt,` + fin de ligne + `.env`, `Get-Content (` + fin de ligne + `.env` + fin de ligne +
   `)` sont refusés de la même façon (mesuré : le fichier de la ligne suivante était lu). La règle vaut
-  pour les deux outils et n'étend que des segments : elle ne peut pas ouvrir de passe. **Effets
+  pour les deux outils et n'étend que des segments : elle ne peut pas ouvrir de passe. **Trou résiduel,
+  mesuré 13/12** (5.1 et 7.7.1) : la continuation ne porte que sur la ligne qui suit la virgule — une
+  **ligne de commentaire** ou une **ligne vide** entre les deux ferme le segment du verbe, et la cible
+  de la ligne d'après n'est plus examinée. `Get-Content a.txt,` + fin de ligne + `# note` + fin de
+  ligne + `.env`, et la même forme avec une ligne vide à la place du commentaire, **lisent** `.env` et
+  passent, sur `main` comme sur la tête corrigée (#5331). **Effets
   assumés, mesurés** (PowerShell 5.1 et 7, Git Bash, 10/12) — la règle refuse des formes que le shell
   ne lit pas : sous PowerShell, un chemin qui finit par un antislash en fin de ligne (deux
   instructions), un backtick collé au nom du verbe (commande non reconnue), un backtick après un
