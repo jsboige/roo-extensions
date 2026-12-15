@@ -19,8 +19,8 @@ Contrat :
       occurrence ne reste ;
     - ne supprime rien, ne chiffre rien ;
     - refuse en le disant : binaire, fichier suivi par git, interieur de `.git`,
-      fichier de cles vivant (source, pas trace), lien symbolique ou jonction,
-      lien physique, fichier trop gros.
+      fichier de cles vivant (source, pas trace) ou sa sauvegarde de restauration,
+      lien symbolique ou jonction, lien physique, fichier trop gros.
 
 Usage :
 
@@ -55,6 +55,7 @@ import tempfile
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 TOOL = "redact-local-traces"
 SCHEMA = 1
@@ -65,6 +66,12 @@ DEFAULT_MAX_MB = 64
 # Entrees d'un trousseau fichier retenues quand `--names` n'en nomme aucune.
 SECRET_LIKE_NAME = re.compile(
     r"(KEY|TOKEN|SECRET|PASS|PWD|CRED|AUTH|BEARER|COOKIE|SIGNING|PRIVATE|CERT)", re.I)
+# Noms standard du RSM qui portent un identifiant sans en dire le mot : retenus
+# par le filtre par defaut (#5361). Tout autre nom reste du ressort de `--names`.
+DEFAULT_SECRET_NAMES = frozenset({"UNIFIED_STORE_PG_URL", "NOTIFICATION_WEBHOOK_URL"})
+# Parametres d'URL dont le nom ne dit pas « secret » mais dont la valeur en est un.
+URL_SECRET_PARAMS = frozenset({"password", "passwd", "pwd", "secret", "token",
+                               "access_token", "api_key", "apikey", "key", "sig", "signature"})
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
 # Une valeur qui fait plus du quart d'un fichier : le sha256 complet du fichier
 # vaut presque celui de la valeur — qui le lit pourrait y confirmer un candidat.
@@ -81,15 +88,21 @@ EXIT_INSTRUMENT = 4
 EXIT_REFUSED = 5
 
 # Les fichiers de cles vivants du garde #5047 (meme reconnaissance : nom exact,
-# insensible a la casse, deux d'entre eux ancres a leur dossier parent). Ce sont
-# des SOURCES lues par des services, pas des traces : les caviarder casserait le
-# service sans retirer le secret (retirer un secret vivant = rotation). Les
-# sauvegardes (`.env.bak-*`, `.env~`, `settings.json.bak-*`, `.claude.json.backup`)
-# ne sont lues par personne : ce sont des traces, l'organe les traite.
+# insensible a la casse, deux d'entre eux ancres a leur dossier parent), plus
+# quelques configurations de services lues par l'outillage. Ce sont des SOURCES
+# lues par des services, pas des traces : les caviarder casserait le service sans
+# retirer le secret (retirer un secret vivant = rotation). La SAUVEGARDE d'une
+# source de cles (`.env.bak-*`, `.env~`, `.claude.json.backup`) est refusee de
+# meme : elle restaure la source, donc elle porte les memes valeurs (#5361).
 LIVE_KEY_FILE_NAMES = {".env", ".claude.json", "credentials.json"}
 LIVE_KEY_FILE_PREFIX = ".env."
-BACKUP_MARKER = re.compile(r"(~|\.bak|\.backup|\.old|\.orig|\.save|\.copy)", re.I)
-LIVE_KEY_FILE_ANCHORED = {("settings.json", ".claude"), ("config.json", ".claudish")}
+LIVE_KEY_FILE_EXACT = {".mcp.json", "mcp_settings.json", ".credentials.json", ".netrc",
+                       "kubeconfig", "secrets.json", "settings.json"}
+LIVE_KEY_FILE_BACKUP = re.compile(
+    r"(?:~|\.bak(?:[-.].*)?|\.backup(?:[-.].*)?|\.old(?:[-.].*)?|\.orig(?:[-.].*)?"
+    r"|\.save(?:[-.].*)?|\.copy(?:[-.].*)?)$", re.I)
+LIVE_KEY_FILE_ANCHORED = {("settings.json", ".claude"), ("settings.local.json", ".claude"),
+                          ("config.json", ".claudish")}
 
 # Dans un hook ou un wrapper, un GIT_DIR ambiant ferait repondre le depot du
 # hook a la place du depot du fichier (garde #3454).
@@ -228,12 +241,49 @@ def offer_secret(secrets, notes, name, value, explicit):
     secrets.append((name, value))
 
 
+def url_secret_parts(value):
+    """Valeurs secretes DERIVEES d'une URL : le mot de passe d'un DSN
+    (`schema://utilisateur:motdepasse@hote/...`) et les parametres dont le nom
+    evoque un secret. Une trace peut porter le mot de passe seul : masquer la
+    seule URL complete le laisserait en clair (#5361). Forme brute et forme
+    URL-decodee ; une valeur qui n'est pas une URL ne rend rien."""
+    if "://" not in value:
+        return []
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return []
+    raw = []
+    if parts.password:
+        raw.append(("password", parts.password))
+    for key, param in parse_qsl(parts.query, keep_blank_values=False):
+        if SECRET_LIKE_NAME.search(key) or key.lower() in URL_SECRET_PARAMS:
+            raw.append((key, param))
+    derived = []
+    for tag, form in raw:
+        for candidate in (form, unquote(form)):
+            if candidate and (tag, candidate) not in derived:
+                derived.append((tag, candidate))
+    return derived
+
+
+def offer_with_derived(secrets, notes, name, value, explicit):
+    """Retient la valeur nommee, puis les valeurs secretes qu'elle porte (URL).
+    Une derivee est retenue sans etre exigee : trop courte, c'est une note, jamais
+    une erreur de configuration."""
+    offer_secret(secrets, notes, name, value, explicit)
+    for tag, derived in url_secret_parts(value):
+        offer_secret(secrets, notes, f"{name}[{tag}]", derived, explicit=False)
+
+
 def load_secrets(args):
     """Valeurs a masquer -> ([(nom, valeur)], notes publiques, sources).
 
     Sans `--names`, un trousseau fichier ne retient que les entrees au nom
-    evocateur (KEY, TOKEN, SECRET...) : un `PORT=3000` sinon caviarderait le
-    corpus. Avec `--names`, chaque nom demande doit exister.
+    evocateur (KEY, TOKEN, SECRET...), un nom standard connu (DEFAULT_SECRET_NAMES)
+    ou une URL dont une partie est secrete (mot de passe de DSN, parametre
+    token/password) : un `PORT=3000` sinon caviarderait le corpus. Avec `--names`,
+    chaque nom demande doit exister.
     """
     secrets, notes, sources = [], [], []
     wanted = split_names(args.names)
@@ -257,12 +307,13 @@ def load_secrets(args):
             seen.add(name)
             if wanted is not None and name not in wanted:
                 continue
-            if wanted is None and not SECRET_LIKE_NAME.search(name):
+            if wanted is None and not (SECRET_LIKE_NAME.search(name)
+                                       or name in DEFAULT_SECRET_NAMES):
                 notes.append(
-                    f"{name} : nom sans KEY/TOKEN/SECRET/PASS/CRED/AUTH, non masquee "
-                    "(--names pour l'imposer)")
+                    f"{name} : nom sans KEY/TOKEN/SECRET/PASS/CRED/AUTH et hors noms "
+                    "standard, non masquee (--names pour l'imposer)")
                 continue
-            offer_secret(secrets, notes, name, value, explicit=wanted is not None)
+            offer_with_derived(secrets, notes, name, value, explicit=wanted is not None)
     if wanted is not None:
         absent = [name for name in wanted if name not in seen]
         if absent:
@@ -271,7 +322,7 @@ def load_secrets(args):
         if name not in os.environ:
             raise ConfigError(f"variable d'environnement absente : {name}")
         sources.append(f"env:{name}")
-        offer_secret(secrets, notes, name, os.environ[name], explicit=True)
+        offer_with_derived(secrets, notes, name, os.environ[name], explicit=True)
     if not secrets:
         raise ConfigError("aucune valeur a masquer — fournir --secrets-file ou --from-env")
     counts = {}
@@ -378,33 +429,29 @@ def inside_bare_repo(path):
     return False
 
 
-def is_live_key_file(path):
-    """`.env`, `.env.<profil>`, `.claude.json`, `credentials.json` ou qu'ils soient,
-    `<...>/.claude/settings.json`, `<...>/.claudish/config.json` — sauf sauvegarde
-    (`.env.bak-*`, `.env~`) : aucun service ne la lit."""
-    name = path.name.lower()
-    if not BACKUP_MARKER.search(name):
-        if (name in {".mcp.json", "mcp_settings.json", ".credentials.json", ".netrc",
-                     "kubeconfig", "secrets.json", "settings.json"}
-                or name.endswith(".env")
-                or re.fullmatch(r"appsettings(?:\..+)?\.json", name)):
-            return True
-        parents = [part.lower() for part in path.parts[:-1]]
-        if any(part in {".ssh", ".docker"} for part in parents):
-            return True
-        # Configs under ~/.claude* are JSON (settings*.json, .credentials.json,
-        # MCP configs). Session transcripts (*.jsonl), logs and memory notes, and
-        # anything under projects/ or worktrees/, are the traces this organ cleans.
-        if name.endswith(".json") and any(
-                part.startswith(".claude")
-                and not {"projects", "worktrees"} & set(parents[i + 1:])
-                for i, part in enumerate(parents)):
-            return True
-    if name in LIVE_KEY_FILE_NAMES:
+def _is_live_key_name(path, name):
+    if name in LIVE_KEY_FILE_NAMES or name in LIVE_KEY_FILE_EXACT:
         return True
-    if name.startswith(LIVE_KEY_FILE_PREFIX) and not BACKUP_MARKER.search(name):
+    if name.startswith(LIVE_KEY_FILE_PREFIX) or name.endswith(".env"):
+        return True
+    if re.fullmatch(r"appsettings(?:\..+)?\.json", name):
+        return True
+    parents = [part.lower() for part in path.parts[:-1]]
+    if any(part in {".ssh", ".docker"} for part in parents):
         return True
     return (name, path.parent.name.lower()) in LIVE_KEY_FILE_ANCHORED
+
+
+def is_live_key_file(path):
+    """`.env`, `.env.<profil>`, `.claude.json`, `credentials.json` ou qu'ils soient,
+    `<...>/.claude/settings.json`, `<...>/.claudish/config.json` — et la SAUVEGARDE
+    d'une telle source (`.env.bak-*`, `.env~`, `.claude.json.backup`) : elle la
+    restaure, donc porte les memes valeurs (#5361). Un `.json` sous `~/.claude*`
+    n'est refuse que s'il est une de ces sources : plugins, sessions et etats sont
+    des traces, traitables."""
+    name = path.name.lower()
+    stripped = LIVE_KEY_FILE_BACKUP.sub("", name)
+    return _is_live_key_name(path, stripped if stripped != name else name)
 
 
 def _control_ratio(text):
