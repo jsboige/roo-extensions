@@ -1194,8 +1194,23 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // 14/12 sur ce siege, cmd.exe 10.0.26100 : marqueur imprime). Retire, il
   // laissait la cible hors du scan : exit 0 la ou `main` refuse.
   const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
-  const segTokens = tokensOf(readable(seg), cmd);
-  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd));
+  // #5423 : les JETONS du segment sont lus une seconde fois sur le texte dont
+  // les accents graves d'echappement sont retires -- seulement s'il en reste
+  // un. Le retrait des commentaires et celui de la redirection `*>` ont porte
+  // sur le texte BRUT, ou `` `" `` est un guillemet echappe et `` `$ `` un
+  // dollar echappe : la lecture des guillemets, des commentaires et des flux
+  // reste celle de la passe brute, seuls les NOMS sont recolles (bloc #5423
+  // ci-dessous).
+  const tokenLines = (s) => {
+    const line = readable(s);
+    const out = tokensOf(line, cmd);
+    if (line.indexOf("`") === -1) return out;
+    const bare = stripEscapeBackticks(line).stripped;
+    if (bare === line) return out;
+    return out.concat(tokensOf(bare, cmd));
+  };
+  const segTokens = tokenLines(seg);
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokenLines(segJoined));
   const anchors = anchorsOf(cwd);
   for (const tok of tokens) {
     const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
@@ -1276,6 +1291,199 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
     };
   }
   return { hit: null, doubtful: tokens.some((tok) => isDoubtful(tok, anchors)) };
+}
+
+// --- #5417 : accent grave DANS le nom d'une applet (echappement PowerShell 5.1)
+//
+// Sous Windows PowerShell 5.1, l'accent grave est le caractere d'echappement :
+// le caractere qui le suit est pris litteralement et l'accent grave DISPARAIT du
+// nom resolu. Ecrit a l'interieur du nom d'une applet de lecture, il deguise le
+// verbe pour la garde sans changer la commande pour le shell : `Get-Cont` +
+// accent grave + `ent <cible>` lance `Get-Content` et LIT le fichier (mesure
+// 14/12, myia-web2, Windows Server 2025, PowerShell 5.1 : marqueur imprime, 4
+// formes lues -- `Get-Cont`ent, `G`et-Content, la forme `powershell -Command`
+// quotee depuis Git Bash, et `Get-ChildIt`em | Get-Cont`ent -- sur les quatre
+// tetes alors en file). Sous PowerShell 7 les memes textes sont rejetes avant
+// toute lecture (l'accent grave + `e` y code le caractere Echap : le nom reste
+// deguise, commande inconnue).
+//
+// Remede : une passe rejoue la detection de verbe sur le texte dont les accents
+// graves d'echappement sont retires. Un accent grave suivi d'une fin de ligne
+// est une CONTINUATION (#5287/#5291), pas un echappement de nom : il est laisse
+// en place ici (sa passe dediee le traite). Seul le `` ` `` suivi d'un autre
+// caractere est supprime, le caractere etant conserve tel quel.
+//
+// Portee et effets assumes :
+//   - une applet INCONNUE qui porte un accent grave et ne lit rien reste a 0 :
+//     le texte desaccentue ne forme pas un verbe de la liste, rien ne matche ;
+//   - quand le VERBE est deguise, son segment est lu sur le texte desaccentue :
+//     une cible deguisee elle aussi (`~/.clau` + accent grave + `de.json`) y
+//     apparait intacte et est refusee. Sur-refus assume, meme classe que les
+//     effets mesures de #5287 (le shell 7 ne lit pas ces formes) ;
+//   - quand le verbe est INTACT, cette passe ne s'applique pas (filtre
+//     `disguised` ci-dessous) : sa cible est lue par la passe principale, qui
+//     relit les JETONS du segment sur le texte desaccentue (#5423, bloc
+//     ci-dessous et `tokenLines` dans scanSegment) ;
+//   - sous Git Bash, un `` ` `` ouvre une substitution de commande : le retrait
+//     peut former un verbe, ou une cible, que bash ne forme pas. C'est un
+//     sur-refus assume et borne (il faut deja un `` ` `` dans la ligne) -- la
+//     contre-epreuve `Get-ChildIt`em <cible>` (applet inconnue) reste a 0.
+//
+// La passe est ADDITIVE : elle ne retire aucun verdict de la passe brute, elle
+// ne fait qu'en ajouter. Un texte sans accent grave d'echappement produit un
+// texte desaccentue identique : la boucle est sautee.
+//
+// --- #5423 (constat ai-01 15/12) : accent grave dans la CIBLE, verbe intact ---
+//
+// `Get-Content credential` + accent grave + `s.json` lance `Get-Content
+// credentials.json` et LIT le fichier : dans le texte brut, l'accent grave coupe
+// le jeton de la cible en deux (`credential`, `s.json`) et aucun morceau n'est un
+// nom de la liste. La passe ci-dessus ne rejoue le texte desaccentue que pour
+// un verbe DEGUISE ; un verbe intact etait saute, et sa cible desaccentuee
+// jamais comparee.
+//
+// Remede (option b de la note du coordinateur du 15/12 sur rx#5426) : dans la
+// passe principale, `tokenLines` (scanSegment) relit les JETONS du segment sur
+// le texte dont les accents graves d'echappement sont retires -- seulement
+// quand il en reste un apres le retrait des commentaires. La lecture des
+// guillemets, des commentaires et des flux reste celle de la passe brute,
+// faite sur le texte BRUT, ou `` `" `` est un guillemet echappe et `` `$ `` un
+// dollar echappe : seuls les NOMS sont recolles, la detection de verbe n'est pas
+// rejouee sur le texte desaccentue.
+// Premiere version de ce correctif (tete 2882165f) : le SEGMENT entier etait
+// relu sur le texte desaccentue pour TOUT verbe, sans `ctx` -- plus de retrait
+// des commentaires ni de `*>`, et les echappements PowerShell de la passe brute
+// reecrits. Quatre contre-epreuves ajoutees sur main par rx#5308 etaient alors
+// refusees a tort : commentaire bash apres une substitution fermee ; un `$`
+// echappe suivi d'une paire de `$` (sous-expression inerte, puis forme
+// invalide) ; quote echappee dans une chaine, puis `*>`.
+// D'ou le filtre `disguised` garde dans scanBacktickVerbs : un verbe intact
+// n'y est pas rejoue, sa cible passe par `tokenLines`.
+//
+// Mesures du 15/12, myia-web2, Windows Server 2025, PowerShell 5.1.26100 et
+// PowerShell 7.7.1, marqueur synthetique (fichiers de sondage, jamais une vraie
+// cible) ; ecart entre les deux moteurs signale cas par cas :
+//  - lues : la forme directe, la forme `-Path`, l'alias `gc`, `Select-String
+//    -Path`, l'accent grave en tete du nom, dans le dossier, deux accents dans
+//    le nom (en tete et devant une lettre ordinaire) ; depuis Git Bash,
+//    l'argument entre simples guillemets, et entre guillemets doubles avec un
+//    antislash devant l'accent grave ;
+//  - parmi elles, sorties a 0 par la garde sur main (f45b1e9e), rx#5308
+//    (f511f7e8) et rx#5420 (97ec8395) : toutes, sauf l'accent grave en tete du
+//    jeton (deja retire par `normalize`). La forme a antislash sort encore a 0
+//    quand on ne fait que retirer le saut du verbe intact : d'ou la regle de
+//    l'antislash dans `stripEscapeBackticks` ;
+//  - applets de la liste SOUS PowerShell, sur ce siege : `Get-Content` et
+//    `Select-String` sont des cmdlets ; `gc`, `cat`, `type`, `sls` des alias ;
+//    `more` une fonction (5.1) puis `more.com` (7) ; `head`, `tail`, `less`,
+//    `nl` sont des PROGRAMMES de Git for Windows (`C:\Program Files\Git\usr\bin`
+//    dans le PATH) : `head`, `tail`, `nl` LISENT l'operande desaccentuee
+//    (mesure) ; `less` et `more` n'ont pas ete joues (pagination) ; `strings`
+//    est ABSENT (rien lu, refus ajoute = sur-refus assume, comme pour une
+//    applet absente sous #5417) ;
+//  - sur-refus assumes (rien n'est lu, la garde refuse quand meme) :
+//      * une sequence de controle dont la LETTRE est celle du nom -- `.e` +
+//        accent grave + `nv` : PowerShell garde la fin de ligne DANS
+//        l'argument (chemin introuvable), le texte desaccentue forme `.env`.
+//        Ailleurs la sequence ne recolle rien (`credential` + accent grave +
+//        `ns.json` reste a 0 : `credentialns.json`) ;
+//      * un accent grave double (accent grave literal dans le nom, que le texte
+//        desaccentue perd) ;
+//      * un accent grave entre SIMPLES guillemets, literal pour PowerShell
+//        comme pour bash : le shell ouvre un AUTRE fichier. Refuse sous
+//        l'outil PowerShell (`Get-Content 'credential`s.json'`), sous Bash
+//        (`cat 'credential`s.json'`) et par la route Bash -> PowerShell ;
+//      * un antislash devant l'accent grave, entre simples guillemets ou sous
+//        l'outil PowerShell (`credential\s.json` : un autre fichier) ;
+//      * une continuation DANS le mot (`credenti` + accent grave + LF +
+//        `al` + accent grave + `s.json`) : la fin de ligne reste DANS
+//        l'argument, rien n'est lu (mesure sur les deux moteurs), le texte
+//        desaccentue recolle le nom ;
+//      * sous Bash, un accent grave NON APPARIE : bash rend une erreur de
+//        syntaxe ("unexpected EOF"), rien n'est lu, le texte desaccentue
+//        recolle le nom ;
+//      * `strings` (applet absente), et `less` / `more` non mesures.
+//    L'espace echappe (`Get-Content x` + accent grave + ` <cible>` : UN nom de
+//    commande) etait deja refuse sur main.
+//  - un accent grave devant `u` : lu par PowerShell 5.1, erreur de syntaxe sous
+//    PowerShell 7 (debut d'echappement Unicode). Un accent grave devant `e` :
+//    lettre ORDINAIRE sous 5.1 (lu), caractere ESC (27) sous 7.7.1 (chemin
+//    introuvable) -- 3 mesures concordantes ; une lecture "lu" sous 7 a 03:25Z
+//    ne s'est pas reproduite.
+//  - reste OUVERT (#5425, hors perimetre #5423) : sous Git Bash, une substitution
+//    de commande VIDE entre les deux moities du nom (`cat credential` + accent
+//    grave + `true` + accent grave + `s.json`, mot nu ou entre guillemets
+//    doubles, directement ou via `powershell -Command "..."`) LIT la cible, et
+//    la garde reste a 0 apres ce correctif. Le texte desaccentue garde `true`
+//    dans le nom : la passe n'a pas de lecture ou chaque `...` / `$(...)`
+//    pourrait etre vide. Constat #5425, non corrige ici.
+// Seul un accent grave suivi d'une lettre ORDINAIRE recolle un nom que le shell
+// ouvre ; les formes refusees par exces ne lisent rien.
+function stripEscapeBackticks(text) {
+  const map = [];
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "`") {
+      const next = text[i + 1];
+      // Continuation de ligne (` + LF/CRLF) : laisser en place, pas un
+      // echappement de nom -- traite par la passe de continuation.
+      if (next === "\n" || next === "\r" || next === undefined) {
+        map.push(i);
+        out += c;
+        continue;
+      }
+      // Echappement : l'accent grave disparait, le caractere suivant est garde.
+      // #5423 : un antislash JUSTE DEVANT disparait avec lui. Depuis Git Bash,
+      // entre guillemets doubles, bash le retire et PowerShell recoit l'accent
+      // grave ("Get-Content credential\" + accent grave + "s.json" lit
+      // `credentials.json`). La passe ne suit pas l'etat des guillemets de bash :
+      // le meme texte entre simples guillemets est refuse sans rien lire
+      // (sur-refus assume, voir le bloc #5423).
+      if (out.endsWith("\\")) {
+        out = out.slice(0, -1);
+        map.pop();
+      }
+      continue;
+    }
+    map.push(i);
+    out += c;
+  }
+  return { stripped: out, map };
+}
+
+function scanBacktickVerbs(text, cds) {
+  if (text.indexOf("`") === -1) return { hit: null, doubtful: false };
+  const { stripped, map } = stripEscapeBackticks(text);
+  if (stripped === text) return { hit: null, doubtful: false };
+  let doubtful = false;
+  let m;
+  VERB_RE.lastIndex = 0;
+  while ((m = VERB_RE.exec(stripped)) !== null) {
+    const jstart = m.index;
+    const jend = m.index + m[0].length; // exclu
+    const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
+    if (last === undefined) continue;
+    // Le verbe doit porter un accent grave RETIRE dans ses lettres : un verbe
+    // intact est deja vu par la passe brute, et les jetons de sa cible y sont
+    // relus sur le texte desaccentue (#5423). On detecte une soudure d'index.
+    let disguised = false;
+    for (let j = jstart + 1; j < jend; j++) {
+      if (map[j] !== map[j - 1] + 1) {
+        disguised = true;
+        break;
+      }
+    }
+    if (!disguised) continue;
+    // Verbe deguise seulement : son operande est lu sur le texte DESACCENTUE
+    // (sur-refus assume pour une cible deguisee), depuis la fin du verbe dans ce
+    // meme texte. Verbe intact + cible deguisee : la passe principale (jetons
+    // desaccentues, #5423).
+    const res = scanSegment(stripped, jend, cwdBefore(cds, map[jstart]));
+    if (res.hit) return { hit: res.hit, doubtful: false };
+    if (res.doubtful) doubtful = true;
+  }
+  return { hit: null, doubtful };
 }
 
 // Passe sur le texte JOINT : un verbe dont les LETTRES sont coupees par une
@@ -1535,6 +1743,10 @@ function scanCommand(command, tool) {
   const joined = scanJoinedVerbs(text, cds, ctx);
   if (joined.hit) return { hit: joined.hit, doubtful: false };
   if (joined.doubtful) doubtful = true;
+  // #5417 : accent grave dans le nom d'une applet (echappement PowerShell 5.1).
+  const tick = scanBacktickVerbs(text, cds);
+  if (tick.hit) return { hit: tick.hit, doubtful: false };
+  if (tick.doubtful) doubtful = true;
   // #5331 : zone cmd.exe -- `type` colle a un antislash.
   const cmd = scanCmdType(text, cds, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
@@ -1794,7 +2006,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, scanBacktickVerbs, stripEscapeBackticks, cwdBefore, cdEvents };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
