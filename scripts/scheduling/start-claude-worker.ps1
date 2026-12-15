@@ -4030,10 +4030,19 @@ function Remove-NestedSubmoduleWorktrees {
 
     Called at worker startup to ensure a clean state.
 
+    Since #5289 no removal is forced over a worktree that is locked (`git worktree lock`),
+    dirty, or referenced by a live process — in either registry (parent or submodule).
+    -ReportOnly names the candidates in the log and touches nothing (the worker passes -DryRun).
+
     .OUTPUTS
-    Number of nested worktrees removed.
+    Number of nested worktrees removed (0 in -ReportOnly mode).
     #>
-    param([string]$RepoRoot)
+    param(
+        [string]$RepoRoot,
+        # #5289 (3/3): report-only. No unlink, no removal, no prune, no recursive delete:
+        # each eligible candidate is named in the log. The worker passes its own -DryRun.
+        [switch]$ReportOnly
+    )
 
     $RemovedCount = 0
     try {
@@ -4044,10 +4053,28 @@ function Remove-NestedSubmoduleWorktrees {
 
         if ($SubmodulePaths.Count -eq 0) { return $RemovedCount }
 
-        # List registered worktrees
-        $WorktreeList = @((& cmd /c "git -C ""$RepoRoot"" worktree list --porcelain 2>&1") |
-            Where-Object { $_ -is [string] -and $_ -match '^worktree\s+(.+)$' } |
+        # List registered worktrees.
+        # #5289 (round 2): keep the whole porcelain so a `locked` line on a worktree
+        # registered in THIS repository is read too — the loop below forces those out.
+        $parentPorcelain = @((& cmd /c "git -C ""$RepoRoot"" worktree list --porcelain 2>&1") |
+            Where-Object { $_ -is [string] })
+        $WorktreeList = @($parentPorcelain |
+            Where-Object { $_ -match '^worktree\s+(.+)$' } |
             ForEach-Object { $Matches[1] })
+        $parentLocked = @{}
+        $parentCurrent = $null
+        foreach ($parentLine in $parentPorcelain) {
+            if ($parentLine -match '^worktree\s+(.+)$') { $parentCurrent = $Matches[1]; continue }
+            if ($parentLine -match '^locked\b\s*(.*)$' -and $parentCurrent) {
+                $parentReason = if ($Matches[1]) { $Matches[1] } else { 'no reason given' }
+                $parentLocked[($parentCurrent -replace '\\', '/')] = $parentReason
+            }
+        }
+        # Worktrees -ReportOnly names as candidates. That mode touches nothing, so the
+        # sweep at the end of this function subtracts them from what is still registered:
+        # its report must say of the sweep what the execution would do (#5289 round 2).
+        # The execution keeps no such list — it asks git what is registered (see the sweep).
+        $NamedCandidates = @{}
 
         foreach ($wtPath in $WorktreeList) {
             # Skip the main worktree
@@ -4060,10 +4087,52 @@ function Remove-NestedSubmoduleWorktrees {
                 $normalizedSm = $fullSmPath -replace '\\', '/'
 
                 if ($normalizedWt.StartsWith("$normalizedSm/") -or $normalizedWt.StartsWith("$normalizedSm\")) {
-                    Write-Log "NESTED WORKTREE DETECTED (#2123): '$wtPath' inside submodule '$smPath'. Removing." "WARN"
-                    if (-not (Remove-WorktreeReparsePoints $wtPath)) { continue }
+                    Write-Log "NESTED WORKTREE DETECTED (#2123): '$wtPath' inside submodule '$smPath'." "WARN"
+
+                    # #5289 (round 2): the three guards of the submodule loop below, same order.
+                    # A nested worktree is a defect (#2123), but a locked, dirty or in-use one
+                    # is its owner's to clear: this loop used to force-remove it blind.
+                    if ($parentLocked.ContainsKey($normalizedWt)) {
+                        Write-Log "LOCKED nested worktree '$wtPath' ($($parentLocked[$normalizedWt])) -- NOT removed (#5289)" "WARN"
+                        continue
+                    }
+
                     $prevPref = $ErrorActionPreference
                     $ErrorActionPreference = "Continue"
+                    $wtStatus = @(& cmd /c "git -C ""$wtPath"" status --porcelain 2>nul")
+                    $wtStatusRc = $LASTEXITCODE
+                    if ($wtStatusRc -eq 0 -and $wtStatus.Count -gt 0) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "DIRTY nested worktree '$wtPath' ($($wtStatus.Count) uncommitted change(s)) -- NOT removed, left for its owner" "WARN"
+                        continue
+                    }
+
+                    $wtLiveUsers = @(Get-WorktreeLiveProcesses -Path $wtPath)
+                    if (@($wtLiveUsers | Where-Object { $_.ProcessId -eq -1 }).Count -gt 0) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "process probe failed for nested worktree '$wtPath' -- NOT removed (probe failed, #5289)" "WARN"
+                        continue
+                    }
+                    if ($wtLiveUsers.Count -gt 0) {
+                        $ErrorActionPreference = $prevPref
+                        $wtLiveNames = ($wtLiveUsers | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+                        Write-Log "IN USE nested worktree '$wtPath' (live process: $wtLiveNames) -- NOT removed (#5289)" "WARN"
+                        continue
+                    }
+
+                    if ($ReportOnly) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "WOULD REMOVE nested worktree (#2123): '$wtPath' inside submodule '$smPath' -- report only, nothing was touched (#5289)" "WARN"
+                        $NamedCandidates[$normalizedWt] = $true
+                        continue
+                    }
+
+                    Write-Log "Removing nested worktree (#2123): '$wtPath' (inside submodule '$smPath')." "WARN"
+                    if (-not (Remove-WorktreeReparsePoints $wtPath)) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "Nested worktree NOT removed (a junction could not be unlinked): $wtPath" "WARN"
+                        continue
+                    }
                     & cmd /c "git -C ""$RepoRoot"" worktree remove --force ""$wtPath"" 2>&1" | Out-Null
                     $ErrorActionPreference = $prevPref
 
@@ -4184,6 +4253,13 @@ function Remove-NestedSubmoduleWorktrees {
                     continue
                 }
 
+                if ($ReportOnly) {
+                    $ErrorActionPreference = $prevPref
+                    Write-Log "ORPHAN SUBMODULE WORKTREE (#2123): '$smWtPath' (parent worktree gone). WOULD remove -- report only, nothing was touched (#5289)" "WARN"
+                    $NamedCandidates[$normalizedSmWt] = $true
+                    continue
+                }
+
                 Write-Log "ORPHAN SUBMODULE WORKTREE (#2123): '$smWtPath' (parent worktree gone). Removing." "WARN"
                 if (-not (Remove-WorktreeReparsePoints $smWtPath)) {
                     $ErrorActionPreference = $prevPref
@@ -4203,13 +4279,44 @@ function Remove-NestedSubmoduleWorktrees {
             }
 
             # Clean up leftover directories inside submodule .claude/worktrees/
-            # These are always safe to clean — they should never contain legitimate content
-            # (agents that create worktrees inside submodules are the exact problem #2123 targets).
+            # Only a directory holding NO still-registered worktree is swept (#5289 round 2):
+            # the loops above KEEP locked, dirty, in-use and valid-parent worktrees, and a
+            # recursive Remove-Item descends into them — "always safe to clean" was false
+            # for each of those (review rx#5405). Unregistered leftovers are swept as before.
             $smWtDir = Join-Path $fullSmPath ".claude\worktrees"
-            if ((Test-Path $smWtDir) -and (Remove-WorktreeReparsePoints $smWtDir)) {
-                Write-Log "Cleaning up nested worktree directory: $smWtDir" "INFO"
-                Remove-Item -LiteralPath $smWtDir -Recurse -Force -ErrorAction SilentlyContinue
-                $RemovedCount++
+            if (Test-Path $smWtDir) {
+                # What is still registered is asked to git here, not read off the loops: a
+                # forced removal that failed is no proof that its worktree left the registry,
+                # and a failed listing must not read as "nothing registered here".
+                $sweepParentPorcelain = @((& cmd /c "git -C ""$RepoRoot"" worktree list --porcelain 2>&1") |
+                    Where-Object { $_ -is [string] })
+                $sweepParentRc = $LASTEXITCODE
+                $sweepSmPorcelain = @((& cmd /c "git --git-dir ""$smGitDir"" worktree list --porcelain 2>&1") |
+                    Where-Object { $_ -is [string] })
+                $sweepSmRc = $LASTEXITCODE
+                $normalizedSmWtDir = ($smWtDir -replace '\\', '/') + '/'
+                # -ReportOnly touched nothing: the candidates it named are subtracted, so its
+                # report says of the sweep what the execution would do.
+                $keptUnderDir = @(@($sweepParentPorcelain) + @($sweepSmPorcelain) |
+                    Where-Object { $_ -match '^worktree\s+(.+)$' } |
+                    ForEach-Object { $Matches[1] } |
+                    ForEach-Object { $_ -replace '\\', '/' } |
+                    Where-Object {
+                        $_.StartsWith($normalizedSmWtDir, [System.StringComparison]::OrdinalIgnoreCase) -and
+                        (-not $ReportOnly -or -not $NamedCandidates.ContainsKey($_))
+                    } |
+                    Select-Object -Unique)
+                if ($sweepParentRc -ne 0 -or $sweepSmRc -ne 0) {
+                    Write-Log "Nested worktree directory NOT cleaned '$smWtDir': worktree listing failed (parent rc=$sweepParentRc, submodule rc=$sweepSmRc), cannot tell what is registered under it (#5289)" "WARN"
+                } elseif ($keptUnderDir.Count -gt 0) {
+                    Write-Log "Nested worktree directory NOT cleaned '$smWtDir': $($keptUnderDir.Count) worktree(s) still registered under it ($($keptUnderDir -join ', ')) (#5289)" "WARN"
+                } elseif ($ReportOnly) {
+                    Write-Log "WOULD clean up nested worktree directory -- report only, nothing was touched (#5289): $smWtDir" "WARN"
+                } elseif (Remove-WorktreeReparsePoints $smWtDir) {
+                    Write-Log "Cleaning up nested worktree directory: $smWtDir" "INFO"
+                    Remove-Item -LiteralPath $smWtDir -Recurse -Force -ErrorAction SilentlyContinue
+                    $RemovedCount++
+                }
             }
         }
 
@@ -6068,7 +6175,9 @@ try {
     # causing 100k+ files to leak as "untracked" in the parent repo.
     # ==========================================================================
     try {
-        $NestedCount = Remove-NestedSubmoduleWorktrees -RepoRoot $RepoRoot
+        # -ReportOnly must follow the worker's own -DryRun (measured 23/09, the cleanup above:
+        # a -DryRun probe deleted worktree dirs in EXECUTE mode). #5289 item 3.
+        $NestedCount = Remove-NestedSubmoduleWorktrees -RepoRoot $RepoRoot -ReportOnly:$DryRun
         if ($NestedCount -gt 0) {
             Write-Log "Guard #2123: Cleaned up $NestedCount nested submodule worktree(s)" "WARN"
         }
