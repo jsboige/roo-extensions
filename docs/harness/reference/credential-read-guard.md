@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (284 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (323 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -56,11 +56,15 @@ d'une applet de lecture, il déguise le verbe pour la garde sans changer la comm
   plusieurs accents graves dans le nom (`G` + `` ` `` + `et-C` + `` ` `` + `ontent`).
 - **Position** : y compris après une enveloppe `powershell -NoProfile -Command '…'` (route `Bash`)
   et après un `Set-Location <dossier ancré>`.
-- **Effets assumés** : une cible déguisée par un `` ` `` (`~/.claude.jso`n) est lue sur le texte
-  désaccentué (sur-refus) ; la forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
+- **Effets assumés** : sous un verbe **déguisé**, une cible qui porte un `` ` `` (`~/.claude.jso`
+  suivi de `` ` `` + `n`) est lue sur le texte désaccentué, et refusée alors que PowerShell n'y lit
+  rien (`` `n `` est un échappement de fin de ligne). La phrase valait déjà avant #5423 pour un
+  verbe déguisé ; elle n'était vraie pour un verbe **intact** qu'après #5423 (section suivante) ;
+  la forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
   **parité avec la forme intacte** — la cible y est passée par le pipeline, jamais opérande du verbe
   d'affichage, limite structurelle que la forme intacte partage déjà sur `main`. L'accent grave
-  n'ouvre aucun trou nouveau.
+  **dans le nom de l'applet** n'ouvre aucun trou nouveau ; dans la cible, après un verbe intact, il
+  en ouvrait un jusqu'à #5423.
 
 **Mesuré** (14/12, myia-web2, Windows Server 2025, PowerShell 5.1, marqueur synthétique) : 4 formes
 lisaient le fichier et passaient la garde (exit 0) sur les quatre têtes en file (`main` `c18c3c4a`,
@@ -78,6 +82,51 @@ de la famille ciblée (verbe déguisé par `` ` `` sur une vraie cible), **aucun
 assertions de refus ; le retrait de l'échappement est épinglé en boîte blanche sur
 `stripEscapeBackticks` (l'accent grave d'échappement disparaît, la lettre est gardée ; l'accent grave
 de continuation reste en place).
+
+## Accent grave dans la CIBLE, verbe intact (constat ai-01 15/12, #5423)
+
+Un verbe **intact** suivi d'une cible échappée par un accent grave — `Get-Content credential` +
+`` ` `` + `s.json` — lance `Get-Content credentials.json` et **lit** le fichier. Dans le texte brut,
+l'accent grave coupe le jeton de la cible en deux (`credential`, `s.json`) et aucun morceau n'est un
+nom de la liste. La passe précédente (#5417) ne rejouait le texte désaccentué que pour un verbe
+déguisé : un verbe intact était sauté. Le segment qui suit le verbe est donc lu sur le texte
+désaccentué pour **tout** verbe de ce texte, déguisé ou intact.
+
+- **Deuxième retrait** : `stripEscapeBackticks` retire aussi l'**antislash juste devant** un accent
+  grave retiré. Depuis Git Bash, entre guillemets doubles, bash retire l'antislash et PowerShell
+  reçoit l'accent grave ; sans cette règle le texte désaccentué garde `credential\s.json` et la garde
+  sort à 0. La passe ne suit pas l'état des guillemets de bash : entre simples guillemets, le même
+  texte est refusé sans rien lire (sur-refus assumé).
+- **Mesures** : myia-web2, 15/12, Windows PowerShell 5.1.26100 et PowerShell 7.7.1,
+  Git Bash ; marqueurs synthétiques, **aucun vrai nom de cible sur une ligne de commande d'un vrai
+  shell** (les formes à vrais noms sont évaluées **en processus** seulement). Le détail est dans le
+  bloc de commentaire au-dessus de `stripEscapeBackticks` : ce qui lit, les applets présentes, et les
+  formes refusées sans lecture.
+- **Sur-refus assumés** (rien n'est lu, la garde refuse quand même), chacun mesuré : une séquence de
+  contrôle dont la **lettre** est
+  celle du nom (`.e` + `` ` `` + `nv` : la fin de ligne reste dans l'argument) ; un accent grave
+  **double** (nom littéral) ; un accent grave entre **simples guillemets** (littéral pour PowerShell
+  comme pour bash : outil PowerShell, Bash, et la route Bash → PowerShell) ; un **antislash** devant
+  l'accent grave (un autre chemin) ; une **continuation dans le mot** suivie d'un échappement (la fin
+  de ligne reste dans l'argument) ; sous Bash, un accent grave **non apparié** (erreur de syntaxe) ;
+  **`strings`** (applet absente du moteur sur ce siège). Non mesurés en vrai shell : `less`, `more`
+  (pagination) — même classe que l'applet absente déjà acceptée sous #5417.
+- **Différentiel caractérisé** (15/12 05:41Z, les deux gardes chargées dans un même processus,
+  `scanCommand` ; 2 138 commandes dédoublonnées : génération exhaustive + matrice écrite à la main +
+  formes de sondes transposées sur les vrais noms) : **1 832 verdicts identiques, 0 refus levé,
+  306 refus ajoutés** — 209 sur des formes qui lisent, 97 sur des formes qui ne lisent rien. Les
+  479 formes marquées « lit » sont toutes refusées, **sauf 5** : la famille #5425 (substitution de
+  commande vide sous Bash), hors périmètre ici. Les formes **intactes** et celles dont seul le verbe
+  porte un accent grave ne changent **jamais** de verdict. Contre `main` : 786 refus ajoutés, dont
+  480 viennent de rx#5420 et 306 d'ici.
+  Corpus de la **suite du dépôt** (239 commandes distinctes, 269 appels dont 28 sans champ
+  `command`) : 211 identiques, 28 ajoutés, 0 levé. Un seul cas gagne un « doute » sans refus : la
+  deuxième forme de #5425.
+- **Mutation** (15/12 05:36Z) : hook rx#5420 + les tests #5423 → **30 échecs / 323** ; fonction de
+  rx#5420 restaurée → 29 échecs ; règle de l'antislash retirée → 4 échecs ; passe coupée → 38 échecs
+  (les 9 de rx#5420 + les 29 nouvelles). Hook corrigé : 323 verts.
+- **Limite** : #5425 (substitution de commande vide sous Bash) reste ouvert. Aucune commande de
+  session réelle n'a été rejouée (interdiction #1785) : toutes les mesures sont synthétiques.
 
 ## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 `cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
