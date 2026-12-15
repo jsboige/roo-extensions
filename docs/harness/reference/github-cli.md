@@ -163,7 +163,7 @@ Le message brut nomme rarement le bucket ; le texte exact suffit pourtant à tra
 |---|---|---|---|
 | `GraphQL: API rate limit already exceeded for user ID …` | **primaire**, bucket **GraphQL** (`gh issue list`, `gh pr list\|view --json`, `gh pr checks`) | aucun `Retry-After` ; `X-RateLimit-Reset` sur la réponse faillie (`--include`) | basculer les lectures en REST (`scripts/common/gh-issues.ps1`, `gh-pull-requests.ps1`, 0 pt GraphQL) ; re-sonder la commande réelle (RÈGLE 3) |
 | `You have exceeded a secondary rate limit` | **secondaire** | `Retry-After` présent | respecter `Retry-After` |
-| `API rate limit exceeded for …` (sans préfixe `GraphQL:`) | **primaire**, bucket **REST `core`** | `X-RateLimit-Reset` sur la réponse faillie | même lecture REST ou attendre le reset ; basculer en GraphQL ne sert pas (autres buckets, autres plafonds) |
+| `API rate limit exceeded for …` (sans préfixe `GraphQL:`) | **primaire**, bucket **REST `core`** | `X-RateLimit-Reset` sur la réponse faillie | basculer les lectures en GraphQL (`gh issue list`, `gh pr list\|view --json` — usages ponctuels, RÈGLE 1 : autre bucket, autre plafond) ou attendre le reset ; re-sonder la commande réelle (RÈGLE 3) |
 
 Un `gh api rate_limit` appelé dans la minute suivante rend une **autre cellule** (RÈGLE 2) : un
 `remaining` élevé ne contredit pas l'échec et ne dit pas quand retenter.
