@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (528 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (554 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -554,6 +554,38 @@ déploie rien.
   même, `cd /d <dossier>` perd l'ancre du dossier — `cmd /c "cd /d .claude && type settings.json"`
   lit `.claude\settings.json` et passe. **Issue #5363** (mesures et matrice complète) ; voir
   § « La zone `cmd.exe` » pour ce que la zone couvre.
+- **Commentaire de bloc PowerShell** (#5396, constat web2 14/12) : pour le lexer, un commentaire est un
+  blanc — ni la fin de ligne ni le `|` / `;` / `&` qu'il contient ne termine l'instruction.
+  `Get-Content <#` + fin de ligne + `x #> .env` **lit** le fichier (mesuré 14/12, PowerShell 5.1.26100 et
+  7.6.11, par `-EncodedCommand` et par script) et la garde sortait à 0. Le segment du verbe traverse
+  désormais un bloc **qui se ferme plus loin**, et un `|`/`;`/`&` dans le bloc ne le termine plus non plus
+  (les trois formes mono-lignes `Get-Content <# | #> .env`, `<# ; #>`, `<# & #>` lisaient aussi et
+  sortaient à 0). Le bloc se ferme au **premier** `#>` : les commentaires de bloc **ne s'imbriquent pas**
+  (mesuré, les deux moteurs : `Get-Content <# a <# b #> c #> .env` lit `c`) ; un bloc **non fermé**
+  n'ouvre rien — PowerShell n'exécute rien après lui (erreur d'analyse) et la lecture reste celle d'avant
+  (`Get-Content <# x` + fin de ligne + `.env` : rien n'est lu, exit 0). Guillemets, parenthèses, virgule et
+  continuations gardent leur lecture : le segment **ne fait que s'étendre**, il ne peut pas lever un refus.
+  Différentiel `main` vs correctif sur 13 104 textes générés à `<#` (deux outils, 13 textes de bloc,
+  7 structures, 2 positions, 3 cibles, LF/CRLF) : **0 refus levé**, 2 064 nouveaux refus — 1 824 portent
+  sur la cible réelle (bloc fermé sur plusieurs lignes, ou séparateur dans un bloc mono-ligne), 96 sur un
+  nom de cible écrit dans le commentaire, 144 effets assumés (ci-dessous). Oracle en shell réel sur le
+  sous-ensemble PowerShell (910 formes × 2 moteurs, fixtures synthétiques, 0 timeout) : 585 formes lues
+  par le moteur, **195 laissées passer par `main` et fermées par le correctif**, **0 forme lue que la
+  garde laisse passer** ; 15 refus en trop (effets assumés). Les deux moteurs rendent les **mêmes 910**
+  verdicts de lecture. Git Bash 5.2.37 : 0 lecture sur 1 456 formes (`#` collé derrière `<` y ouvre un
+  commentaire de ligne et la commande échoue). **Depuis la fusion de `main`** (rx#5308, retrait du texte des
+  commentaires), les formes bash à `<#` et un nom de cible **écrit dans** le bloc sous PowerShell
+  **passent** : le shell n'y lit rien. **Effet assumé, mesuré**, toujours refusé : un `(` ou une apostrophe dans le bloc suivi
+  d'une cible en **tête de l'instruction suivante** est refusé par la règle « parenthèse ouverte /
+  guillemet non fermé » déjà assumée depuis #5287. **Mutation** (7 mutants) : correctif retiré, fermeture
+  imbriquée, bloc non fermé étendu à la fin, séparateur ou fin de ligne terminant encore le segment dans
+  le bloc, bloc sans fin, mémoïsation jamais rafraîchie — **7/7 tués** ; le dernier n'est tuable que par
+  une assertion de **boîte blanche** (la suite noire lance un processus par commande et ne peut pas voir
+  une table périmée).
+- **Verbe précédé d'un commentaire de bloc** (#5397, voisin de #5315, mesuré 14/12) : `<# note #>
+  Get-Content .env` et `echo hi; <# c #> Get-Content .env` **lisent** le fichier et sortent à 0 —
+  `VERB_RE` n'accepte un verbe qu'après un séparateur de sa classe, dont le `>` du fermeur ne fait pas
+  partie. Hors du périmètre de #5396 (positions de verbe), constat ouvert dans #5397.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
