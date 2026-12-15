@@ -60,8 +60,10 @@ Describe 'Worker resume honours the issue claim (#4953)' {
         }
 
         # Dot-source only the pure helpers and the function under test; the
-        # worker's top-level code never runs.
-        foreach ($name in @('Get-WaitStateIssueNumber', 'ConvertTo-ClaimGuardBlocked', 'Test-WaitStateReady')) {
+        # worker's top-level code never runs. Get-WaitResumeForms /
+        # Resolve-WaitResumeForm (#5422) are the helpers Test-WaitStateReady
+        # reads resumeWhen through.
+        foreach ($name in @('Get-WaitStateIssueNumber', 'ConvertTo-ClaimGuardBlocked', 'Get-WaitResumeForms', 'Resolve-WaitResumeForm', 'Test-WaitStateReady')) {
             $text = Get-FnText $name
             if ($text) { . ([scriptblock]::Create($text)) }
         }
