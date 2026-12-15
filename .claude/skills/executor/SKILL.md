@@ -70,9 +70,9 @@ Executer une session de travail autonome sur les machines executantes : toutes c
    - Script idempotent vérifie les 2 niveaux (interne `~/.win-cli-mcp/config.json` + transport `mcp_settings.json`)
    - Ajouter `-Fix` pour corriger automatiquement si `commandTimeout < 600`
    - Poster `[WARN]` sur dashboard si corrections appliquées
-6. **Cron re-arm verification — PROVIDER-AWARE** (#2539 ; cadence unifiée 4h mandates user 2026-08-15/17 ; **arbitrage user 2026-08-18 : cron INTERACTIF primaire, schtask executor-cron interdite**) :
+6. **Cron re-arm verification — PROVIDER-AWARE** (#2539 ; cadence unifiée 5h, mandat user 2026-12-15 — 4h depuis les mandats des 2026-08-15/17 auparavant ; **arbitrage user 2026-08-18 : cron INTERACTIF primaire, schtask executor-cron interdite**) :
    - `CronList` — vérifier qu'un job récurrent pour `/executor` existe à la cadence **de VOTRE provider** :
-     - **Executors z.ai** (po-2023/24/25/26, web1) : `*/4` → `CronCreate(cron: "41 */4 * * *", prompt: "/executor", recurring: true)` — cadence unifiée 4h (mandates user 2026-08-15/17 ; l'AUTO-STOP cap #2185 gère les cycles IDLE, pas de timer adaptatif)
+     - **Executors z.ai** (po-2023/24/25/26, web1) : `*/5` → `CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)` — cadence unifiée 5h (mandat user 2026-12-15 : « Passons toutes les lanes worker roo-extensions à 5h » ; le pas court qui franchit minuit est normal ; l'AUTO-STOP cap #2185 gère les cycles IDLE, pas de timer adaptatif)
      - **ai-01 (Anthropic, coordinateur)** : cadence et ligne `CronCreate` = **source unique** dans `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » — jamais recopiées ici (une copie périmée restaure silencieusement l'ancienne cadence). Le coord tire à `:23`, les exécuteurs à `:41` : aux **heures communes**, ces **18 min** sont la protection contre un tir groupé sur l'API, **ne pas « corriger » `:23` vers `:41`**.
    - **Le cron doit vivre dans la session INTERACTIVE** (arbitrage user 2026-08-18, revert #3141, relay web1 c.283 : « je préfère un cron avec lequel je peux interagir quand je passe sur la machine… j'ai besoin de trouver la dernière conversation interactive dans VS Code quand je débarque sur la machine »). Les cycles atterrissent dans LA conversation que l'utilisateur rouvre — jamais dans des sessions headless séparées. Le trade-off « pas de cycles si VS Code fermé » est accepté par le user.
    - **Schtask résiduelle à SUPPRIMER — mais ARMER D'ABORD, RETIRER ENSUITE** (le rollout #3141/#3161 est rendu interdit par l'arbitrage). Une schtask executor-cron spawn des sessions headless invisibles/indépendantes de la conversation interactive, donc elle doit partir. **L'ordre n'est pas cosmétique** :
@@ -319,8 +319,8 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["ACK", "claude-int
 **Arbitrage user 2026-08-18 (revert #3141)** : le cron vit dans la **session interactive** — les cycles doivent être retrouvables dans la conversation que l'utilisateur rouvre dans VS Code. La schtask `Claude-Executor-Cron` est **interdite** (sessions headless invisibles et indépendantes) ; une résiduelle du rollout #3141/#3161 se supprime puis se remplace par `CronCreate`. Relay web1 c.283 ; appliqué web1/po-2025/po-2024 le 18/08.
 
 ```
-# Executors z.ai (po-2023/24/25/26, web1) — 4h (mandates user 2026-08-15/17) :
-CronCreate(cron: "41 */4 * * *", prompt: "/executor", recurring: true)
+# Executors roo-extensions — 5h (mandat user 2026-12-15 ; 4h depuis les 15-17/08 auparavant) :
+CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)
 
 # ai-01 coordinateur (Anthropic) : ligne CronCreate canonique dans .claude/commands/coordinate.md
 # (§ « Wakeup Cycle Cadence », source unique — non recopiée ici).

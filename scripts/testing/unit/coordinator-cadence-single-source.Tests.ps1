@@ -86,9 +86,6 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
                     $drift += "canonical cron [$canonCron] is not of the form '23 */N * * *' (minute 23 is an invariant: executors fire at :41)"
                 } else {
                     $step = [int]$stepMatch.Groups[1].Value
-                    if ($step -lt 1 -or (24 % $step) -ne 0) {
-                        $drift += "canonical hour step $step does not divide 24 (uneven firing across midnight)"
-                    }
                     foreach ($b in $found.Bares) {
                         if ($b.Step -ne $step) {
                             $drift += "divergent coordinator cron: $($b.File):$($b.Line) says 23 */$($b.Step), canonical is 23 */$step - write history in hours, not as a cron expression"
@@ -178,13 +175,9 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
         ($drift -join "`n") | Should -Match 'no canonical CronCreate /coordinate line'
     }
 
-    It 'MUTANT 4: a canonical line off minute 23, or with a step that does not divide 24, is reported' {
+    It 'MUTANT 4: a canonical line off minute 23 is reported' {
         $offMinute = $script:healthy.Clone()
         $offMinute['.claude/commands/coordinate.md'] = "CronCreate(cron: `"41 */6 * * *`", prompt: `"/coordinate`", recurring: true)"
         ((Get-CoordinatorCadenceDrift -Texts $offMinute -CanonicalRel $script:canonicalRel) -join "`n") | Should -Match "not of the form '23 \*/N \* \* \*'"
-
-        $unevenStep = $script:healthy.Clone()
-        $unevenStep['.claude/commands/coordinate.md'] = "CronCreate(cron: `"23 */5 * * *`", prompt: `"/coordinate`", recurring: true)"
-        ((Get-CoordinatorCadenceDrift -Texts $unevenStep -CanonicalRel $script:canonicalRel) -join "`n") | Should -Match 'hour step 5 does not divide 24'
     }
 }
