@@ -17,11 +17,15 @@
 # - the phantom-pointer guard itself runs on a parent repository with a real submodule, the
 #   replay end to end - Windows only (`cmd /c`), like worker-rescue-delivered-content.
 #
-# Positive control (measured by mutation, 16/12): on the worker of origin/main 39 of the 43
-# tests are red; each of the 15 single-site mutations of the change turns the file red too
-# (verdict clauses, created-since, head condition, OPEN state, guard's record, lock hold, claim
-# window, exit without a lane, default-branch tip, call-site gate, provenance record, second
-# repository, verdict wiring, author read).
+# Positive control (measured by mutation, 16/12): on the worker of origin/main 45 of the 48
+# tests are red - the 3 that pass are so by design (the parse, the #3560 control, the
+# unchanged stream verdict and exit code). Each of the 15 single-site mutations of the first
+# commit (b259925a: verdict clauses, created-since, head condition, OPEN state, guard's
+# record, lock hold, claim window, exit without a lane, default-branch tip, call-site gate,
+# provenance record, second repository, verdict wiring, author read) turned the file red on
+# that commit; each of the 4 single-site mutations of the review fix (null guard of the branch
+# name, try/catch around the record, claim pattern anchored at body start, trailing separator
+# stripped) turns it red on this head.
 #
 # Usage:
 #   pwsh -NoProfile -File scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-interrupted-delivery.Tests.ps1
@@ -293,6 +297,8 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
     Context "Get-InterruptedDelivery ties a PR to the run by its head, never by its author" {
 
         It "does not read the PR author nor git config user.name" {
+            # Red on a worker that has no such function: nothing is read unless the function exists.
+            $script:fn['Get-InterruptedDelivery'] | Should -Not -BeNullOrEmpty
             $code = $script:fn['Get-InterruptedDelivery'].Extent.Text
             $code | Should -Not -Match 'AuthorLogin|ExpectedAuthor|user\.name'
         }
@@ -415,6 +421,27 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
         }
 
+        It "does not open the window on a quotation of the claim: a note of the quoter is no evidence of this run (review of rx#5465)" {
+            # The owner quotes the claim - GitHub writes "> [CLAIMED] by …" - then posts a note,
+            # and the run delivered nothing. The claim is read at the very start of a comment's body.
+            $note = New-Comment 'owner' 'Looking at this one.' '2026-12-15T20:31:00Z'
+            foreach ($quoted in @(('> ' + $script:claim5431.body), ("For the record:`n" + $script:claim5431.body), ('> ' + $script:claim5431.body))) {
+                $quote = New-Comment 'owner' $quoted '2026-12-15T20:30:00Z'
+                $thread = { param($issueNumber) return @($script:claim5431, $quote, $note) }.GetNewClosure()
+
+                (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty -Because "quoted as: $($quoted -replace "`n", '\n')"
+            }
+        }
+
+        It "counts no marker comment, even one that names a PR: the launcher's own report must never be evidence" {
+            # Known cost (review of rx#5465): a delivery comment that starts with [DONE] is not read
+            # as evidence. The pull request itself is, through its head (first leg of the pass).
+            $done = New-Comment 'jsboige' '[DONE] myia-ai-01:roo-extensions -- PR https://github.com/jsboige/jsboige-mcp-servers/pull/2219' '2026-12-15T20:21:00Z'
+            $thread = { param($issueNumber) return @($script:claim5431, $done) }
+
+            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+        }
+
         It "does not open the window on another lane's claim, nor without a lane" {
             $foreignClaim = New-Comment 'jsboige' '[CLAIMED] by claude on myia-po-2025:roo-extensions at 2026-12-15T11:44:38+01:00' '2026-12-15T10:44:39Z'
             $thread = { param($issueNumber) return @($foreignClaim, $script:progress5431) }
@@ -490,6 +517,16 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
                 $provenance = Get-RunProvenance -WorktreePath $path
                 @($provenance.Branches).Count | Should -Be 0 -Because "no branch is expected for '$path'"
                 @($provenance.Commits).Count | Should -Be 0 -Because "no commit is expected for '$path'"
+            }
+        }
+
+        It "reads a path given with a trailing separator (a trailing backslash breaks the argument once cmd hands it to git)" {
+            $direct = Get-RunProvenance -WorktreePath $script:wt
+            foreach ($tail in @('\', '/')) {
+                $padded = Get-RunProvenance -WorktreePath ($script:wt + $tail)
+
+                $padded.Branches | Should -Contain 'wt/5431-pg-inbox' -Because "the path ends with '$tail'"
+                @($padded.Commits).Count | Should -Be @($direct.Commits).Count -Because "the path ends with '$tail'"
             }
         }
 
@@ -742,5 +779,56 @@ Describe "Worker - the phantom guard records the tip it reverts: the replay end 
         $provenance = Get-RunProvenance -WorktreePath $Fx.Parent
         $provenance.Branches | Should -Contain 'wt/5431-pg-inbox-perf'
         $provenance.Commits | Should -Contain $head
+    }
+
+    It "detached submodule checkout (what `git submodule update` leaves): the tip is recorded without a branch name, and the revert still runs (review of rx#5465)" {
+        $Fx = New-WorkerFixture 'replay-detached'
+        $Sub = $Fx.Sub
+        $head = Add-Commit $Sub 'src/inbox.txt' "cold start`n" 'perf(rsm): cut the cold start'
+        Invoke-Git $Sub @('push', '--quiet', 'origin', 'HEAD:refs/heads/wt/5431-pg-inbox-perf') | Out-Null
+        Invoke-Git $Sub @('switch', '--quiet', '--detach', $head) | Out-Null
+        ((@(Invoke-Git $Sub @('branch', '--show-current')) -join '').Trim()) | Should -Be ''
+        $main = (@(Invoke-Git $Sub @('rev-parse', 'origin/main'))[-1]).Trim()
+
+        $reset = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Parent)
+
+        $reset | Should -Contain 'mcps/internal'
+        @($script:LogLines | Where-Object { $_.Message -match 'Reset-PhantomSubmodulePointers error' }).Count | Should -Be 0
+        ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
+
+        @($script:RevertedSubmoduleTips).Count | Should -Be 1
+        # Quiet normal path: a detached checkout is the default state, it is no anomaly.
+        @($script:LogLines | Where-Object { $_.Message -match 'REVERTED TIP|Reset-PhantomSubmodulePointers error' }).Count | Should -Be 0
+        $script:RevertedSubmoduleTips[0].Branch | Should -Be ''
+        $script:RevertedSubmoduleTips[0].Commit | Should -Be $head
+
+        $provenance = Get-RunProvenance -WorktreePath $Fx.Parent
+        @($provenance.Branches).Count | Should -Be 0
+        $provenance.Commits | Should -Contain $head
+
+        $evidence = Get-Evidence $provenance -PrListProvider (New-PrProvider (Copy-Pr @{ HeadSha = $head }))
+        $evidence.Kind | Should -Be 'pull_request'
+        (Invoke-Verdict -Success $false -InterruptedDelivery $evidence).Body | Should -Match ([regex]::Escape("PR #2219 $($script:pr2219.Url)"))
+    }
+
+    It "a failure while recording the tip never keeps the revert: the pointer is reset all the same (review of rx#5465)" {
+        $Fx = New-WorkerFixture 'replay-record-fails'
+        $Sub = $Fx.Sub
+        Invoke-Git $Sub @('switch', '--quiet', '-c', 'wt/5431-pg-inbox-perf', 'origin/main') | Out-Null
+        $head = Add-Commit $Sub 'src/inbox.txt' "cold start`n" 'perf(rsm): cut the cold start'
+        Invoke-Git $Sub @('push', '--quiet', 'origin', 'refs/heads/wt/5431-pg-inbox-perf') | Out-Null
+        $main = (@(Invoke-Git $Sub @('rev-parse', 'origin/main'))[-1]).Trim()
+        # The record cannot be written in this run: the variable is read-only.
+        Set-Variable -Name RevertedSubmoduleTips -Value @() -Scope Script -Option ReadOnly
+        try {
+            $reset = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Parent)
+
+            $reset | Should -Contain 'mcps/internal'
+            ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
+            @($script:LogLines | Where-Object { $_.Message -match 'tip .* not recorded' }).Count | Should -Be 1
+            @($script:LogLines | Where-Object { $_.Message -match 'Reset-PhantomSubmodulePointers error' }).Count | Should -Be 0
+        } finally {
+            Remove-Variable -Name RevertedSubmoduleTips -Scope Script -Force -ErrorAction SilentlyContinue
+        }
     }
 }

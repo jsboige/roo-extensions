@@ -3957,12 +3957,29 @@ function Reset-PhantomSubmodulePointers {
                         # pushed by the run (the head of the PR it opened itself) cannot be
                         # read from this checkout afterwards; the interrupted-delivery pass
                         # needs it to tie that PR to this run.
-                        $TipBranch = [string]((& cmd /c "git -C ""$WorktreePath/$SubmodulePath"" branch --show-current 2>nul") | Select-Object -First 1)
-                        $RecordedTips = @($script:RevertedSubmoduleTips | Where-Object { $_ })
-                        $script:RevertedSubmoduleTips = $RecordedTips + [pscustomobject]@{
-                            Path   = $SubmodulePath
-                            Branch = $TipBranch.Trim()
-                            Commit = $NewHead
+                        # Best effort, and it must never keep the revert below from running
+                        # (review of rx#5465): `git submodule update` leaves a DETACHED checkout,
+                        # which has no branch name (git prints nothing), and the pointer reset
+                        # is what keeps the auto-commit free of a phantom submodule commit.
+                        # A detached tip is recorded with an empty branch: its commit is the provenance.
+                        $TipBranch = ''
+                        try {
+                            $TipBranch = [string]((& cmd /c "git -C ""$WorktreePath/$SubmodulePath"" branch --show-current 2>nul") | Select-Object -First 1)
+                            if ($null -eq $TipBranch) { $TipBranch = '' }
+                            $TipBranch = $TipBranch.Trim()
+                        } catch {
+                            Write-Log "REVERTED TIP (#5450): branch name of submodule '$SubmodulePath' not read: $_" "WARN"
+                            $TipBranch = ''
+                        }
+                        try {
+                            $RecordedTips = @($script:RevertedSubmoduleTips | Where-Object { $_ })
+                            $script:RevertedSubmoduleTips = $RecordedTips + [pscustomobject]@{
+                                Path   = $SubmodulePath
+                                Branch = $TipBranch
+                                Commit = $NewHead
+                            }
+                        } catch {
+                            Write-Log "REVERTED TIP (#5450): tip of submodule '$SubmodulePath' not recorded (the revert runs all the same): $_" "WARN"
                         }
                         # Reset submodule to origin/main (discard local commit — preserved above if real work)
                         & cmd /c "git -C ""$WorktreePath/$SubmodulePath"" reset --hard origin/main 2>&1" | Out-Null
@@ -5542,9 +5559,10 @@ function Get-RunProvenance {
     compares the PR author with `git config user.name`; on the coordinator's seat the
     worker posts under a GitHub login that holds another value (run of 15/12 on #5431:
     PR opened in the submodule repo, verdict "FAIL — no actionable result produced").
-    A checkout on main/master contributes no BRANCH name (its tip still does). The submodule
-    is read from the record left by Reset-PhantomSubmodulePointers when the phantom-pointer
-    guard already reverted it (#5386), else from the checkout itself.
+    A checkout on main/master contributes no BRANCH name (its tip still does), and so does a
+    detached submodule checkout, which is what `git submodule update` leaves (review of rx#5465).
+    The submodule is read from the record left by Reset-PhantomSubmodulePointers when the
+    phantom-pointer guard already reverted it (#5386), else from the checkout itself.
     .OUTPUTS
     @{ Branches = @(); Commits = @() } — read-only; empty when nothing is readable.
     #>
@@ -5553,6 +5571,11 @@ function Get-RunProvenance {
     $Branches = @()
     $Commits = @()
     try {
+        # A trailing separator before the closing quote breaks the argument once cmd hands the
+        # line to git: the reads answer nothing and the provenance silently comes out empty
+        # (review of rx#5465). Strip it first, as Test-WorktreeUsable does.
+        $WorktreePath = ([string]$WorktreePath).TrimEnd('\', '/')
+        if (-not $WorktreePath) { return @{ Branches = @(); Commits = @() } }
         if (Test-WorktreeUsable -WorktreePath $WorktreePath) {
             # stderr discarded at the cmd.exe layer (#3731): PS sees strings only, under any EAP.
             $Read = {
@@ -5701,8 +5724,11 @@ function Get-InterruptedDelivery {
     }
 
     # The window opens at this lane's latest claim (a resumed run works under an earlier
-    # run's): "[CLAIMED] by <agent> on <lane> at <timestamp>" (Claim-GitHubIssue).
-    $ClaimPattern = '\[CLAIMED\]\s+by\s+\S+\s+on\s+' + [regex]::Escape($ClaimLane) + '(?=\s|$)'
+    # run's): "[CLAIMED] by <agent> on <lane> at <timestamp>" (Claim-GitHubIssue), read at
+    # the very start of a comment's body. A comment that QUOTES a claim (GitHub writes
+    # "> [CLAIMED] by …") is not one: it would open the window under the quoter's login
+    # (review of rx#5465).
+    $ClaimPattern = '\A\[CLAIMED\]\s+by\s+\S+\s+on\s+' + [regex]::Escape($ClaimLane) + '(?=\s|$)'
     $ClaimIndex = -1
     for ($i = 0; $i -lt $Comments.Count; $i++) {
         if ("$($Comments[$i].body)" -match $ClaimPattern) { $ClaimIndex = $i }
@@ -6751,7 +6777,9 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
     # submodule pointer it moved was reverted by the phantom guard). The pass above ties a
     # PR to the run through its AUTHOR; where the worker's GitHub login differs from
     # `git config user.name` it recognises nothing and the issue then reads "no actionable
-    # result produced" (15/12, #5431). Read-only: same verdict, same exit code.
+    # result produced" (15/12, #5431). Read-only, and `Result.success` and the process exit
+    # code are unchanged; the issue verdict becomes INTERRUPTED and the issue lock is held
+    # (Report-Results, Mark-TaskAsComplete).
     $InterruptedDelivery = $null
     if (-not $Result.success -and $Result.apiErrorInOutput -and -not $PrUrl -and $DeliveredArtifacts.Count -eq 0) {
         $InterruptedDelivery = Get-InterruptedDelivery -Task $Task -RunStartUtc $script:ScriptStartTime.ToUniversalTime() -Provenance (Get-RunProvenance -WorktreePath $WorktreePath) -ClaimLane $script:ClaimLane
