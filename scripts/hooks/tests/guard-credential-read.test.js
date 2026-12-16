@@ -1831,6 +1831,69 @@ pass("contre-epreuve : affectation d'une chaine a un element (PowerShell)", "Pow
   command: "$a[0] = 'aaa.txt'; $a[0]",
 });
 
+// --- #5439 : commentaire de bloc PowerShell dans un argument cite -------------------
+// `powershell -c "..."` / `pwsh -c "..."` depuis l'outil Bash : bash retire les
+// guillemets et passe le texte a PowerShell, ou `<# ... #>` est un commentaire
+// de BLOC et `.env` l'operande. La garde lisait ce texte avec les regles de
+// commentaire de bash : le `#` de `#>` (precede d'un blanc) ouvrait un
+// commentaire de LIGNE qui avalait `.env`. Mesure en shell reel sur web2
+// 16/12 (Git Bash -> powershell.exe 5.1 et pwsh 7.6.10, fixture synthetique,
+// sentinelle sur stdout) : les formes PBQ01 a PBQ11 LISENT `.env` ; PBQ14 a
+// PBQ17 ne lisent pas (marqueur seul ou rien).
+deny("Bash : powershell -c, bloc sur une ligne (PBQ01)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x #> .env"',
+});
+deny("Bash : powershell -c, bloc avec point-virgule (PBQ02)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# ; #> .env"',
+});
+deny("Bash : powershell.exe -c, bloc sur deux lignes (PBQ03)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <#\nx #> .env"',
+});
+deny("Bash : pwsh -c, bloc sur deux lignes (PBQ04)", "Bash", {
+  command: 'pwsh -c "Get-Content <#\nx #> .env"',
+});
+deny("Bash : powershell -c, guillemets simples, bloc (PBQ05)", "Bash", {
+  command: "powershell.exe -c 'Get-Content <# x #> .env'",
+});
+deny("Bash : pwsh -c, guillemets simples, bloc (PBQ06)", "Bash", {
+  command: "pwsh -c 'Get-Content <# x #> .env'",
+});
+deny("Bash : powershell -NoProfile -Command, bloc (PBQ07)", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content <# x #> .env"',
+});
+deny("Bash : powershell -c, second verbe apres un separateur dans l'argument (PBQ08)", "Bash", {
+  command: 'powershell.exe -c "Get-Content marker.txt; Get-Content <# x #> .env"',
+});
+deny("Bash : powershell -c, guillemets simples, second verbe (PBQ09)", "Bash", {
+  command: "powershell.exe -c 'Get-Content marker.txt; Get-Content <# x #> .env'",
+});
+deny("Bash : powershell -c, bloc puis second verbe apres ; (PBQ10)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x #> marker.txt; Get-Content .env"',
+});
+deny("Bash : powershell -c, bloc puis ; echo (PBQ11)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x #> .env; echo done"',
+});
+deny("Bash : powershell -c, bloc non ferme = fail closed (PBQ12)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x .env"',
+});
+// Contre-epreuve : sans commentaire, le temoin reste refuse.
+deny("Bash : powershell -c, temoin sans commentaire (PBQ13)", "Bash", {
+  command: 'powershell.exe -c "Get-Content .env"',
+});
+// Contre-epreuves mesurees en shell reel : rien n'est lu, la garde passe.
+pass("Bash : cmd /c ... | ..., powershell -c, le shell ne lit pas (PBQ14)", "Bash", {
+  command: 'cmd /c "powershell -c Get-Content <# | #> .env"',
+});
+pass("Bash : bash -c ... bloc, le shell ne lit pas (PBQ15)", "Bash", {
+  command: 'bash -c "Get-Content <# x #> .env"',
+});
+pass("Bash : powershell -c, la cible est DANS le bloc (PBQ16)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# .env #> marker.txt"',
+});
+pass("Bash : powershell -c, vrai commentaire de ligne PowerShell apres (PBQ17)", "Bash", {
+  command: 'powershell.exe -c "Get-Content marker.txt # .env"',
+});
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
@@ -1937,6 +2000,17 @@ timed("cmd /c, 8000 `if not exist a(b) ` sans lecture (144 Ko)", "Bash", {
 timed("cmd /c, 8000 `if not exist a(b) ` puis lecture (144 Ko)", "Bash", {
   command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "& type .env",
 }, 2, 2000);
+// #5439 : la zone « argument cite d'une enveloppe PowerShell » (psQuotedRanges)
+// reste lineaire — mesure web2 16/12 : 34 a 72 ms sur ces trois formes.
+timed("powershell -c, 200 Ko dans un bloc commente puis lecture", "Bash", {
+  command: 'powershell -c "Get-Content <#' + "x".repeat(200000) + '#> .env"',
+}, 2, 2000);
+timed("powershell -c, 20 000 blocs commentes puis lecture", "Bash", {
+  command: 'powershell -c "Get-Content ' + "<# x #> ".repeat(20000) + '.env"',
+}, 2, 2000);
+timed("8000 `powershell -x ` sans lecture", "Bash", {
+  command: "powershell -x ".repeat(8000) + "zzz",
+}, 0, 2000);
 
 console.log(
   failures === 0

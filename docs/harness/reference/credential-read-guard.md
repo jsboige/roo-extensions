@@ -204,6 +204,44 @@ circonflexe) lit sous cmd.exe et passe sur les trois gardes — mesuré par cmd.
 textes, 13/12. Avec un blanc (`strings .env`, `head .env`), ces commandes sont refusées par les
 trois gardes ; hors de cmd.exe, non mesuré pour ces commandes.
 
+## La zone « argument cité PowerShell » (#5439)
+
+Depuis l'outil Bash, une enveloppe `powershell`/`pwsh … -c|-command` suivie d'un **argument cité**
+(guillemets doubles ou simples) passe ce texte à PowerShell : `bash` retire les guillemets et c'est
+l'analyseur PowerShell qui lit le reste. Le scan du segment lisait ce texte avec les règles de
+commentaire de **bash** : le `#` de `#>` dans `<# … #>` (précédé d'un blanc) ouvrait un commentaire de
+**ligne** et avalait la cible — `powershell.exe -c "Get-Content <# x #> .env"` passait (exit 0) alors
+que PowerShell 5.1 et 7 lisent `.env` (mesure web1 15/12, reproduite sur web2 16/12). La garde calcule
+donc, pour l'outil Bash, les plages des arguments cités qui suivent une enveloppe PowerShell
+(`psQuotedRanges`, même motif `PS_ENVELOPE` que celui des verbes) ; dans ces plages, PowerShell est le
+lexer : `stripComments(…, "PowerShell")` retire le bloc `<# … #>` (fermé au **premier** `#>`) et
+`segmentEnd` saute un bloc fermé — un `;`, un `|`, un `&` ou une fin de ligne **dans** le bloc ne
+ferme plus le segment. Le guillemet fermant se cherche comme le fait bash (`\` échappe le caractère
+suivant entre guillemets doubles ; rien n'est échappé entre guillemets simples). Bloc non fermé (ou
+fermé après la borne du segment) : rien n'est sauté, le texte reste dans le scan (fail closed, comme
+`stripComments`). Une commande qui **mentionne** `cmd` reste hors commentaires (`ctx.noComments`) :
+`cmd /c "powershell -c Get-Content <# | #> .env"` passe toujours, mesuré : rien n'y est lu.
+
+**Mesuré en shell réel** (web2, 16/12, Git Bash → `powershell.exe` 5.1 et `pwsh` 7.6.10, fixture
+sentinelle synthétique, verdict oui/non sur stdout) :
+
+| Forme (outil Bash) | Shell réel | Garde avant | Garde après |
+| --- | --- | --- | --- |
+| `powershell.exe -c "Get-Content <# x #> .env"` | lit | passe | **refuse** |
+| `powershell.exe -c "Get-Content <# ; #> .env"` | lit | passe | **refuse** |
+| `powershell.exe -c "Get-Content <#` fin de ligne `x #> .env"` | lit | passe | **refuse** |
+| `pwsh -c "Get-Content <#` fin de ligne `x #> .env"` | lit | passe | **refuse** |
+| même forme en guillemets simples (`-c '…'`), 5.1 et pwsh | lit | passe | **refuse** |
+| `powershell -NoProfile -Command "Get-Content <# x #> .env"` | lit | passe | **refuse** |
+| `… -c "Get-Content marker.txt; Get-Content <# x #> .env"` (et en guillemets simples) | lit | passe | **refuse** |
+| `cmd /c "powershell -c Get-Content <# | #> .env"` | ne lit pas | passe | passe |
+| `bash -c "Get-Content <# x #> .env"` | ne lit pas | passe | passe |
+| `powershell.exe -c "Get-Content <# .env #> marker.txt"` | ne lit que `marker.txt` | refuse | passe |
+| `powershell.exe -c "Get-Content marker.txt # .env"` | ne lit que `marker.txt` | passe | passe |
+
+Sur-refus conservés : `cmd /c "powershell -c type <# x #> .env"` reste refusé (la mention `cmd` coupe
+les commentaires ; mesuré : rien n'est lu) et un bloc non fermé reste refusé (`fail closed`).
+
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
 
