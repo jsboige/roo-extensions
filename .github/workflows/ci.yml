@@ -1167,6 +1167,14 @@ jobs:
       - name: Run generate-mcp-dashboard-output-dir suite (#5257)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/generate-mcp-dashboard-output-dir.Tests.ps1 -CI
+      # #5450: worker-interrupted-delivery.Tests.ps1's last three Its run the REAL
+      # phantom-pointer guard (cmd /c) on a parent repository with a submodule,
+      # under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu runner
+      # skips the whole Describe. Same pattern as the #4503/#4754 unit steps
+      # above: this windows-latest step is where the replay actually runs.
+      - name: Run worker-interrupted-delivery suite (#5450)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-interrupted-delivery.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead
