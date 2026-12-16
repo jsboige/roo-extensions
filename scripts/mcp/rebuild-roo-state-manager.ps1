@@ -114,7 +114,12 @@ if ($DryRun) {
     Write-Host "  [dry-run] Would publish a new vintage build-<sha16> under $mcpDir and switch build-current to it (id = hash of the emitted tree, known only after the build)" -ForegroundColor Gray
     $markerFile = Join-Path $mcpDir "build-current"
     if (Test-Path -LiteralPath $markerFile) {
-        try { $currentVintage = (Get-Content -LiteralPath $markerFile -Raw).Trim() } catch { $currentVintage = 'unreadable' }
+        try {
+            # Get-Content -Raw answers $null for an empty file: a bare .Trim() would
+            # report "empty" as "unreadable".
+            $markerRaw = Get-Content -LiteralPath $markerFile -Raw
+            $currentVintage = if ($null -ne $markerRaw -and $markerRaw.Trim()) { $markerRaw.Trim() } else { '<empty>' }
+        } catch { $currentVintage = 'unreadable' }
         Write-Host "  [dry-run] build-current points to: $currentVintage (left as is)" -ForegroundColor Gray
     } else {
         Write-Host "  [dry-run] no build-current marker here: legacy pipeline, nothing to switch" -ForegroundColor Gray

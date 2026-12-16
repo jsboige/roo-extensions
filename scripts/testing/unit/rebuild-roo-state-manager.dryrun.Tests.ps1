@@ -22,16 +22,25 @@
           reference file: ReferenceFile is not bound;
       D4  -DryRun announces steps 1 to 3: path to remove, npm commands, the
           vintage that would be published and the current build-current marker;
+      D4b the marker read is announced and the marker left in place;
+      D4c an EMPTY marker is announced as <empty>, never as "unreadable"
+          (Get-Content -Raw answers $null for an empty file);
       D5  -DryRun exits 0 with its own banner, never "Rebuild complete";
       D6  -DryRun -SkipAlwaysAllow never invokes the sync;
-      D7  control without -DryRun: the witness is really replaced, npm is called
-          (install, then run build), the sync is invoked without DryRun;
+      D7  control without -DryRun: the pre-op guard is asked for its backup,
+          the witness is really replaced, npm is called (install, then run
+          build), the sync is invoked without DryRun;
       D8  a sync that refuses (exit 2) still fails the script (#3639 kept);
       D9  a sync that returns without `exit` is a success in a dry-run (no
-          native command ran before it, so $LASTEXITCODE is null, not non-zero).
+          native command ran before it, so $LASTEXITCODE is null, not non-zero);
+      D10 -DryRun never invokes the pre-op guard: its backup belongs to the
+          removal, which a dry-run announces only.
 
     Method: a BENCH tree in $TestDrive - scripts/mcp/rebuild-roo-state-manager.ps1
-    copied verbatim, mcps/internal/servers/roo-state-manager/build-out/ witness,
+    copied verbatim, a recording scripts/mcp/deploy-preop-guard.ps1 stub carrying
+    the REAL Invoke-DeployPreOpGuard signature (the real guard writes its
+    snapshots under the user profile: never a target here),
+    mcps/internal/servers/roo-state-manager/build-out/ witness,
     a recording roo-config/scripts/Sync-AlwaysAllow.ps1 stub carrying the REAL
     signature, and a bin/npm.cmd stub prepended to the child's PATH. The script
     is launched as a `powershell.exe 5.1` child (the host the fleet runs it
@@ -60,6 +69,12 @@ Describe 'Rebuild dry-run, static contract (#5452)' {
         $script:rebuildRaw | Should -Not -Match '\$syncArgs\s*\+='
     }
 
+    # The pin is deliberate, ORDER included. The parameter block is a contract
+    # with two readers: the hashtable splat (DryRun must stay a switch named
+    # DryRun) and the bench stub below, which carries a copy of the block.
+    # ReferenceFile first positional is the hazard the array splat fell into.
+    # A change to the block turns this red on purpose: re-sync the stub with it,
+    # then update the pin.
     It 'the Sync-AlwaysAllow contract the hashtable splat relies on: ReferenceFile first positional, DryRun a switch' {
         $script:syncRaw | Should -Match '(?s)param\(\s*\[string\]\$ReferenceFile\s*=\s*""\s*,\s*\[switch\]\$DryRun'
     }
@@ -127,6 +142,26 @@ if (Test-Path -LiteralPath $exitFile) { exit ([int](Get-Content -LiteralPath $ex
 Write-Host "bench sync stub: DryRun=$([bool]$DryRun) ReferenceFile='$ReferenceFile'"
 '@
 
+        # Guard stub: the REAL parameter block of Invoke-DeployPreOpGuard in
+        # scripts/mcp/deploy-preop-guard.ps1, answering with the same Action
+        # per Mode, and recording each call. Writes nothing but its log.
+        $script:GuardStub = @'
+function Invoke-DeployPreOpGuard {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][string]$Operation,
+        [Parameter(Mandatory=$true)][string]$LiteralPath,
+        [ValidateSet('Block','Backup','Warn')][string]$Mode = 'Block',
+        [string]$RepoRoot
+    )
+    $bench = if ($RepoRoot) { $RepoRoot } else { Split-Path -Parent (Split-Path -Parent $PSScriptRoot) }
+    $line = 'Mode={0} Path={1} Operation={2}' -f $Mode, $LiteralPath, $Operation
+    [System.IO.File]::AppendAllText((Join-Path $bench 'guard.log'), $line + "`r`n", (New-Object System.Text.UTF8Encoding($false)))
+    $action = switch ($Mode) { 'Block' { 'Blocked' } 'Backup' { 'BackedUp' } 'Warn' { 'Warned' } }
+    [pscustomobject]@{ Action = $action; Reason = 'bench-stub'; BackupDir = ''; Copied = 0 }
+}
+'@
+
         function New-Bench {
             param([Parameter(Mandatory)][string]$Root)
             $bench = Join-Path $Root 'bench'
@@ -145,6 +180,10 @@ Write-Host "bench sync stub: DryRun=$([bool]$DryRun) ReferenceFile='$ReferenceFi
             [System.IO.File]::WriteAllText((Join-Path $bench 'bin\npm.cmd'), $npmCrlf, $utf8)
             $syncCrlf = ($script:SyncStub -replace "`r?`n", "`r`n").TrimEnd() + "`r`n"
             [System.IO.File]::WriteAllText((Join-Path $bench 'roo-config\scripts\Sync-AlwaysAllow.ps1'), $syncCrlf, $utf8)
+            # The guard sits where the real one does: next to the script, so the
+            # script does NOT print "pre-op guard desactive" on the bench.
+            $guardCrlf = ($script:GuardStub -replace "`r?`n", "`r`n").TrimEnd() + "`r`n"
+            [System.IO.File]::WriteAllText((Join-Path $bench 'scripts\mcp\deploy-preop-guard.ps1'), $guardCrlf, $utf8)
             return $bench
         }
 
@@ -193,6 +232,7 @@ Write-Host "bench sync stub: DryRun=$([bool]$DryRun) ReferenceFile='$ReferenceFi
                 ExitCode   = $proc.ExitCode
                 Output     = ((Get-Content -LiteralPath $outFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
                 NpmCalls   = @(Get-Content -LiteralPath (Join-Path $Bench 'npm.log') -ErrorAction SilentlyContinue | Where-Object { $_ })
+                GuardCalls = @(Get-Content -LiteralPath (Join-Path $Bench 'guard.log') -ErrorAction SilentlyContinue | Where-Object { $_ })
                 Sync       = $syncRecord
                 WitnessTxt = (Test-Path -LiteralPath (Join-Path $mcpDir 'build-out\witness.txt'))
                 IndexJs    = if (Test-Path -LiteralPath $indexJsPath) { Get-Content -LiteralPath $indexJsPath -Raw } else { $null }
@@ -257,6 +297,18 @@ Write-Host "bench sync stub: DryRun=$([bool]$DryRun) ReferenceFile='$ReferenceFi
         (Get-Content -LiteralPath $marker -Raw).Trim() | Should -Be 'build-0123456789abcdef'
     }
 
+    It 'D4c -DryRun announces an EMPTY build-current marker as empty, never as unreadable' {
+        $bench = New-Bench -Root (Join-Path $TestDrive 'd4c')
+        $marker = Join-Path $bench 'mcps\internal\servers\roo-state-manager\build-current'
+        [System.IO.File]::WriteAllText($marker, '', (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-Rebuild -Bench $bench -Switches @('-DryRun')
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'build-current points to: <empty> \(left as is\)'
+        $r.Output | Should -Not -Match 'unreadable'
+        (Get-Item -LiteralPath $marker).Length | Should -Be 0
+    }
+
     It 'D5 -DryRun exits 0 with its own banner, never "Rebuild complete"' {
         $bench = New-Bench -Root (Join-Path $TestDrive 'd5')
         $r = Invoke-Rebuild -Bench $bench -Switches @('-DryRun')
@@ -277,11 +329,16 @@ Write-Host "bench sync stub: DryRun=$([bool]$DryRun) ReferenceFile='$ReferenceFi
         @($r.NpmCalls).Count | Should -Be 0
     }
 
-    It 'D7 control: without -DryRun the pipeline really runs (witness replaced, npm called, sync invoked without DryRun)' {
+    It 'D7 control: without -DryRun the pipeline really runs (guard backup asked, witness replaced, npm called, sync invoked without DryRun)' {
         $bench = New-Bench -Root (Join-Path $TestDrive 'd7')
         $r = Invoke-Rebuild -Bench $bench
 
         $r.ExitCode | Should -Be 0
+        # step 1 asked the pre-op guard for a backup BEFORE the removal - the path
+        # the fleet runs (the stub sits where the real guard does)
+        @($r.GuardCalls).Count | Should -Be 1
+        $r.GuardCalls[0] | Should -Be ('Mode=Backup Path=' + $r.BuildOut + ' Operation=Remove-Item build (rebuild)')
+        $r.Output | Should -Match '\[guard\] Action=BackedUp '
         # step 1 really removed the tree: the witness file is gone from the rebuilt dir
         $r.WitnessTxt | Should -BeFalse
         $r.IndexJs | Should -Match 'built by the bench stub npm'
@@ -316,5 +373,17 @@ Write-Host "bench sync stub: DryRun=$([bool]$DryRun) ReferenceFile='$ReferenceFi
         $r.Output | Should -Not -Match 'alwaysAllow sync failed'
         $r.Output | Should -Match 'alwaysAllow sync complete'
         $r.Output | Should -Match '=== Dry-run complete'
+    }
+
+    It 'D10 -DryRun never invokes the pre-op guard: its backup belongs to the removal, which is announced only' {
+        $bench = New-Bench -Root (Join-Path $TestDrive 'd10')
+        $r = Invoke-Rebuild -Bench $bench -Switches @('-DryRun')
+
+        $r.ExitCode | Should -Be 0
+        @($r.GuardCalls).Count | Should -Be 0
+        $r.Output | Should -Not -Match '\[guard\]'
+        $r.Output | Should -Match '\[dry-run\] Would remove: .* \(pre-op guard backup first\)'
+        $r.Output | Should -Not -Match 'pre-op guard desactive'
+        $r.WitnessTxt | Should -BeTrue
     }
 }
