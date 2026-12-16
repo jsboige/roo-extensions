@@ -1452,33 +1452,208 @@ function isGlue(map, j) {
 // Le guillemet fermant se cherche comme le fait bash, shell qui lance
 // l'enveloppe : `\` echappe le caractere suivant entre guillemets doubles
 // (\\" ferme, \\\" ne ferme pas) ; entre guillemets simples, tout est litteral.
-// Le guillemet ouvrant est celui que PS_ENVELOPE precede — la meme enveloppe
-// que celle du motif de verbe, donc tout verbe reconnu derriere elle est couvert.
-const PS_QUOTED_RE = new RegExp(PS_ENVELOPE + `(["'])`, "gi");
-function psQuotedRanges(text) {
-  const ranges = [];
-  PS_QUOTED_RE.lastIndex = 0;
-  let m;
-  while ((m = PS_QUOTED_RE.exec(text)) !== null) {
-    const open = m[m.length - 1];
-    const start = m.index + m[0].length;
-    let i = start;
-    if (open === '"') {
-      while (i < text.length) {
-        if (text[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (text[i] === '"') break;
-        i += 1;
-      }
-    } else {
-      while (i < text.length && text[i] !== "'") i += 1;
-    }
-    ranges.push([start, Math.min(i, text.length)]);
-    PS_QUOTED_RE.lastIndex = i < text.length ? i + 1 : text.length;
+//
+// Une ZONE, pas un argument a la fois : de la premiere citation de la commande
+// a la fermeture de sa derniere citation. La premiere version lisait UN
+// argument cite, depuis le guillemet qui suivait l'interrupteur, et le segment
+// d'un verbe n'y entrait que s'il commencait AVANT cette fermeture. Mesure en
+// shell reel sur web2 (16/12, Git Bash -> powershell.exe 5.1 et pwsh 7.7.1,
+// fixture synthetique) : 54 formes lisaient la cible et passaient.
+//   - le verbe seul dans la premiere chaine, le bloc dans une autre
+//     (`-c "Get-Content" "<# x #> .env"`) : le segment du verbe commence au
+//     guillemet FERMANT de sa propre chaine ;
+//   - une cible citee apres le bloc (`-c "Get-Content" "<# x #>" ".env"`) ;
+//   - `$'…'` et `$"…"` : le `$` est entre l'interrupteur et le guillemet ;
+//   - une continuation de ligne dans l'enveloppe (`-c \` + fin de ligne) : les
+//     plages etaient lues sur le texte brut, le verbe trouve sur le texte joint ;
+//   - l'executable cite (`"<chemin>/powershell.exe" -c "…"`) : un guillemet
+//     suit le nom ;
+//   - `-cwa`, `-CommandWithArgs`, et les prefixes admis (`-co`, `-com`,
+//     `-comm`) : absents du motif ;
+//   - un interrupteur a argument (`-ExecutionPolicy Bypass -c "…"`) ;
+//   - sans interrupteur : la chaine est la commande par defaut
+//     (`powershell.exe "Get-Content <# x #> .env"`).
+//   - une substitution de commande, un accent grave ou une redirection entre
+//     le nom et la commande (`2>/dev/null -c "…"`, `$(echo -c) "…"`) : le
+//     parcours s'arretait sur ce caractere (5 formes, mesure du meme jour).
+// La zone est donc lue par un parcours (psWalk) : le nom, son guillemet
+// fermant, puis jusqu'a la premiere citation — c'est la commande, que `-c…`
+// l'annonce ou non — les interrupteurs (un mot nu qui suit l'un d'eux est son
+// argument), les substitutions de commande, les redirections et leur cible,
+// les continuations de ligne. Un interrupteur `-f…` (`-File` et ses prefixes)
+// annonce un chemin de script : la commande n'est plus lue, l'enveloppe
+// n'ouvre rien. Ce qui n'est pas cite reste a bash (un `<#` nu y est une
+// redirection) : la zone finit a la fermeture de la derniere citation, avant
+// la fin de la commande bash (separateur, parenthese, commentaire de ligne,
+// fin de ligne). Une citation ou une substitution non fermee : la zone va
+// jusqu'a la fin du texte (fail closed).
+// La zone est lue aussi sur le texte JOINT (continuations retirees) et
+// repliquee dans le texte brut.
+const PS_NAME_RE = /(?:powershell|pwsh)(?:\.exe)?(?![\w])/gi;
+
+// Fin d'une citation, comme la lit bash : l'antislash echappe le caractere
+// suivant (`\"` ne ferme pas), sauf entre guillemets simples ; `$'…'` et `$"…"`
+// portent le meme antislash. -1 : guillemet non ferme.
+function psQuoteEnd(text, i) {
+  const dollar = text[i] === "$";
+  const q = text[i + (dollar ? 1 : 0)];
+  let k = i + (dollar ? 2 : 1);
+  while (k < text.length && text[k] !== q) k += (q !== "'" || dollar) && text[k] === "\\" ? 2 : 1;
+  return k < text.length ? k + 1 : -1;
+}
+
+// Fin d'une substitution de commande bash : `$(` … `)` (imbriquee) ou un accent
+// grave ouvert ; les citations a l'interieur sont sautees. -1 : non fermee.
+function psSubstEnd(text, i) {
+  if (text[i] === "`") {
+    let k = i + 1;
+    while (k < text.length && text[k] !== "`") k += text[k] === "\\" ? 2 : 1;
+    return k < text.length ? k + 1 : -1;
   }
-  return ranges;
+  let depth = 0;
+  let k = i;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === "\\") {
+      k += 2;
+    } else if (c === "'" || c === '"') {
+      const e = psQuoteEnd(text, k);
+      if (e === -1) return -1;
+      k = e;
+    } else {
+      if (c === "$" && text[k + 1] === "(") {
+        depth += 1;
+        k += 1;
+      } else if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) return k + 1;
+      }
+      k += 1;
+    }
+  }
+  return -1;
+}
+
+// Fin d'une redirection et de sa cible : `2>/dev/null`, `< nul`, `3>&1`,
+// `&>f`, `<<< s`, `<<'EOF'` (l'operateur, puis un descripteur ou un mot).
+// -1 : operateur non reconnu.
+function psRedirectEnd(text, i) {
+  const m = /^(?:[0-9]*[<>]|&>)/.exec(text.slice(i, i + 5));
+  if (m === null) return -1;
+  let k = i + m[0].length;
+  while (text[k] === ">" || text[k] === "<" || text[k] === "&") k += 1;
+  if (text[k - 1] === "&" && /[0-9-]/.test(text[k] || "")) return k + 1;
+  while (text[k] === " " || text[k] === "\t") k += 1;
+  if (text[k] === '"' || text[k] === "'" || (text[k] === "$" && (text[k + 1] === '"' || text[k + 1] === "'"))) {
+    return psQuoteEnd(text, k);
+  }
+  let j = k;
+  while (j < text.length && !/[\s"'`;|&<>()]/.test(text[j])) j += 1;
+  return j;
+}
+
+// Parcours d'une commande bash simple, depuis la fin du nom de l'enveloppe
+// jusqu'a la sienne : separateur, parenthese, commentaire de ligne, fin de
+// ligne. Rend `first` : la premiere citation, ou la premiere substitution de
+// commande (`$(…)`, accents graves) si elle vient avant — la zone y commence ;
+// `last` : la fermeture de la derniere citation ; `stop` : ou reprendre la
+// recherche du nom suivant. Une substitution ou une citation non fermee : la
+// zone va jusqu'a la fin du texte (fail closed). Un mot nu qui suit un
+// interrupteur est son argument (`-ExecutionPolicy Bypass`).
+function psWalk(text, i) {
+  let first = -1;
+  let last = -1;
+  const wide = () => {
+    const nl = text.slice(first).search(/[\n\r]/);
+    return nl === -1 ? text.length - 1 : first + nl - 1;
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (/\s/.test(c)) {
+      if (c === "\n" || c === "\r") break;
+      i += 1;
+      continue;
+    }
+    // une continuation de ligne dans l'enveloppe (`powershell.exe \` + fin de ligne)
+    if (c === "\\" && (text[i + 1] === "\r" || text[i + 1] === "\n")) {
+      i += text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+      continue;
+    }
+    if ((c === "$" && text[i + 1] === "(") || c === "`") {
+      if (first === -1) first = i;
+      const k = psSubstEnd(text, i);
+      if (k === -1) return { first, last: text.length - 1, stop: text.length };
+      i = k;
+      continue;
+    }
+    if (
+      c === "<" ||
+      c === ">" ||
+      (c === "&" && text[i + 1] === ">") ||
+      (/[0-9]/.test(c) && /^[0-9]*[<>]/.test(text.slice(i, i + 4)))
+    ) {
+      const k = psRedirectEnd(text, i);
+      if (k === -1) return { first, last: first === -1 ? -1 : text.length - 1, stop: text.length };
+      i = k;
+      continue;
+    }
+    if (c === '"' || c === "'" || (c === "$" && (text[i + 1] === '"' || text[i + 1] === "'"))) {
+      const k = psQuoteEnd(text, i);
+      if (k === -1) return { first: first === -1 ? i : first, last: text.length - 1, stop: text.length };
+      if (first === -1) first = i;
+      last = k - 1;
+      i = k;
+      continue;
+    }
+    if (c === "#" && /\s/.test(text[i - 1])) break;
+    if (first === -1 && c === "-" && /[A-Za-z]/.test(text[i + 1] || "")) {
+      if (text[i + 1].toLowerCase() === "f") break; // -File : un script, pas une commande
+      let j = i + 1;
+      while (j < text.length && /\w/.test(text[j])) j += 1;
+      i = j;
+      continue;
+    }
+    // un mot nu : l'argument d'un interrupteur, ou un fragment de chemin
+    let j = i;
+    while (j < text.length && !/[\s"'`;|&<>()]/.test(text[j])) j += 1;
+    if (j === i) break;
+    i = j;
+  }
+  return { first, last: last === -1 && first !== -1 ? wide() : last, stop: i };
+}
+
+function psZonesOf(text, out) {
+  PS_NAME_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_NAME_RE.exec(text)) !== null) {
+    let i = m.index + m[0].length;
+    if (text[i] === '"' || text[i] === "'") i += 1; // guillemet fermant du chemin cite
+    if (!/\s/.test(text[i])) continue;
+    const walk = psWalk(text, i);
+    if (walk.first !== -1) out.push([walk.first, walk.last]);
+    // chaque enveloppe lit une region disjointe : le parcours reste lineaire
+    PS_NAME_RE.lastIndex = Math.max(PS_NAME_RE.lastIndex, Math.min(walk.stop, text.length));
+    // chaque enveloppe lit une region disjointe : le parcours reste lineaire
+    PS_NAME_RE.lastIndex = Math.max(PS_NAME_RE.lastIndex, Math.min(i, text.length));
+  }
+}
+
+function psZones(text) {
+  const zones = [];
+  psZonesOf(text, zones);
+  CONTINUATION_RE.lastIndex = 0;
+  if (CONTINUATION_RE.test(text)) {
+    const { joined, map } = joinContinuations(text);
+    const joinedZones = [];
+    psZonesOf(joined, joinedZones);
+    for (const z of joinedZones) {
+      const a = map[z[0]];
+      const b = map[Math.min(z[1], map.length - 1)];
+      if (a !== undefined && b !== undefined) zones.push([a, b]);
+    }
+  }
+  return zones;
 }
 
 // Le segment du verbe : ses jetons, ses ancres, ses cibles. isole pour que la
@@ -1490,9 +1665,11 @@ function psQuotedRanges(text) {
 function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // #5439 : le debut du segment (`from`) suit toujours le verbe matche, y
   // compris quand le motif part du guillemet ouvrant (branche 2 de
-  // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est.
+  // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est. La borne
+  // est incluse : le segment d'un verbe seul dans sa chaine commence au
+  // guillemet fermant de celle-ci.
   const psQuoted =
-    ctx && ctx.psQuotes && ctx.psQuotes.some((r) => from >= r[0] && from < r[1]);
+    ctx && ctx.psQuotes && ctx.psQuotes.some((r) => from >= r[0] && from <= r[1]);
   const end = segmentEnd(
     text,
     from,
@@ -1873,10 +2050,10 @@ function scanCommand(command, tool) {
     unknownFrom: lex ? lex.unknownFrom : -1,
     fed,
     noComments: cmdMention,
-    // #5439 : arguments cites d'une enveloppe PowerShell ouverte sous un autre
-    // outil (Bash) — le lexer y est PowerShell (cf. psQuotedRanges).
+    // #5439 : zone des arguments cites d'une enveloppe PowerShell ouverte sous
+    // un autre outil (Bash) — le lexer y est PowerShell (cf. psZones).
     psQuotes:
-      tool !== "PowerShell" && /(?:powershell|pwsh)/i.test(text) ? psQuotedRanges(text) : null,
+      tool !== "PowerShell" && /(?:powershell|pwsh)/i.test(text) ? psZones(text) : null,
   };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
