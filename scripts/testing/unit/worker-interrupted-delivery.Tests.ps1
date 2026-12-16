@@ -26,6 +26,8 @@
 # that commit; each of the 4 single-site mutations of the review fix (null guard of the branch
 # name, try/catch around the record, claim pattern anchored at body start, trailing separator
 # stripped) turns it red on this head.
+# Follow-up (review of rx#5465, 16/12): the 6 tests of "unverified" (8 red on the previous
+# head 42b4906b, 46 passed) make a listing error say so instead of the plain FAIL.
 #
 # Usage:
 #   pwsh -NoProfile -File scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-interrupted-delivery.Tests.ps1
@@ -476,20 +478,77 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             @($script:LogLines | Where-Object { $_.Level -eq 'WARN' -and $_.Message -match 'PR lookup failed' }).Count | Should -Be 2
         }
 
-        It "a module listing in error brings no PR evidence" {
+        It "a module listing in error is reported as unverified, never as 'nothing delivered' (review of rx#5465)" {
             $script:PrSummaryAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
 
-            (Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider $null) | Should -BeNullOrEmpty
+            $evidence = Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider $null
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'pull request listing failed'
             $script:PrSummaryCalls.Count | Should -Be 2
         }
 
-        It "a comment listing in error, or that throws, yields nothing and is logged" {
+        It "a PR listing that throws for both repositories is reported as unverified when the thread brings nothing" {
+            $throwing = { param($repository) throw 'gh api exit 1' }
+
+            $evidence = Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider $throwing
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'pull request listing failed'
+        }
+
+        It "a comment listing in error, or that throws, is reported as unverified and logged" {
             $script:IssueCommentsAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $null) | Should -BeNullOrEmpty
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $null
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'issue comment listing failed'
             $script:IssueCommentsCalls.Count | Should -Be 1
 
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider { param($n) throw 'gh api exit 1' }) | Should -BeNullOrEmpty
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider { param($n) throw 'gh api exit 1' }
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'issue comment listing failed'
             @($script:LogLines | Where-Object { $_.Level -eq 'WARN' -and $_.Message -match 'issue comment lookup failed' }).Count | Should -Be 1
+        }
+
+        It "both listings in error on a run with provenance names both" {
+            $script:PrSummaryAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
+            $script:IssueCommentsAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
+
+            $evidence = Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider $null -IssueCommentsProvider $null
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'pull request and issue comment listing failed'
+        }
+
+        It "a PR listing in error with no lane to read the thread is unverified, not a plain absence" {
+            $throwing = { param($repository) throw 'gh api exit 1' }
+
+            $evidence = Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider $throwing -ClaimLane ''
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'no claim lane'
+        }
+
+        It "every source read and nothing found is still a measured absence ($null, the plain FAIL stays)" {
+            # No PR listing error, readable thread with the claim and no comment after it.
+            $script:PrSummaryAnswer = $script:okEmpty
+            $thread = { param($issueNumber) return @($script:claim5431) }
+
+            (Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider $null -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+        }
+
+        It "an unverified verdict never reads 'no actionable result produced' and holds the lock" {
+            $evidence = [pscustomobject]@{ Kind = 'unverified'; Reason = 'issue comment listing failed' }
+
+            $verdict = Invoke-Verdict -Success $false -InterruptedDelivery $evidence
+            $verdict.Body | Should -Match 'INTERRUPTED'
+            $verdict.Body | Should -Match 'could NOT be verified \(issue comment listing failed\)'
+            $verdict.Body | Should -Not -Match 'no actionable result produced'
+            $verdict.HoldLock | Should -BeTrue
+
+            # Success and a reconciled artefact keep their own verdicts over the pass.
+            $artifact = [PSCustomObject]@{
+                Type = 'pull_request'; Repository = 'jsboige/jsboige-mcp-servers'; Number = 1613
+                Url = 'https://example.test/pull/1613'; Ref = 'fix/2609'; Commit = $null
+            }
+            (Invoke-Verdict -Success $true -InterruptedDelivery $evidence).Body | Should -Match 'PASS'
+            (Invoke-Verdict -Success $false -DeliveredArtifacts @($artifact) -InterruptedDelivery $evidence).Body | Should -Match 'FAIL . run terminal'
         }
     }
 
@@ -581,8 +640,8 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
 
         It "the INTERRUPTED verdicts hold the issue lock: [CLAIMED] is re-opened after the [RESULT] line" {
             $chain = $script:verdictIf.Extent.Text
-            ([regex]::Matches($chain, '\$Body = "\[RESULT\] \$MachineId`: INTERRUPTED')).Count | Should -Be 2
-            ([regex]::Matches($chain, '\$HoldLock = \$true')).Count | Should -Be 5
+            ([regex]::Matches($chain, '\$Body = "\[RESULT\] \$MachineId`: INTERRUPTED')).Count | Should -Be 3
+            ([regex]::Matches($chain, '\$HoldLock = \$true')).Count | Should -Be 6
             $script:fn['Mark-TaskAsComplete'].Extent.Text | Should -Match '\[CLAIMED\] \$MachineId -- held: work above awaits recovery/review'
         }
 
@@ -616,6 +675,12 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             $report = $script:fn['Report-Results'].Extent.Text
             $report | Should -Match '\[object\]\$InterruptedDelivery = \$null'
             $report | Should -Match 'avant tout redispatch :\*\*`n- PR #\$\(\$InterruptedDelivery\.Number\) \$\(\$InterruptedDelivery\.Url\)'
+        }
+
+        It "the worker report names an unverified delivery instead of staying silent" {
+            $report = $script:fn['Report-Results'].Extent.Text
+            $report | Should -Match '\$InterruptedDelivery\.Kind -eq ''unverified''\) \{\s*"'
+            $report | Should -Match 'livraison NON v'
         }
     }
 }

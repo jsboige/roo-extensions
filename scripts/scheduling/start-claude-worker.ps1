@@ -1870,11 +1870,17 @@ function Mark-TaskAsComplete {
                         # redispatching a delivered run (15/12, #5431). Still never PASS.
                         $Body = "[RESULT] $MachineId`: INTERRUPTED — run classified FAILURE on an API error in the output; work pushed by this run: PR #$($InterruptedDelivery.Number) $($InterruptedDelivery.Url) ($($InterruptedDelivery.Repository)) — review it before any redispatch (#5450)"
                         $HoldLock = $true
-                    } elseif ($InterruptedDelivery) {
+                    } elseif ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'comment') {
                         # #5450: no PR tied to this run, but comments on the issue since the claim,
                         # by the login that posted it: what was delivered is to be read, not
                         # presumed empty.
                         $Body = "[RESULT] $MachineId`: INTERRUPTED — run classified FAILURE on an API error in the output; $($InterruptedDelivery.Count) comment(s) posted on this issue since the claim by the login that posted it (last $($InterruptedDelivery.LatestAt)) — read what was delivered before any redispatch (#5450)"
+                        $HoldLock = $true
+                    } elseif ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'unverified') {
+                        # #5450 (review of rx#5465): a lookup error is not a proof that nothing was
+                        # delivered. Never the plain "no actionable result produced", and the lock
+                        # stays held: the coordinator reads the run instead of redispatching it.
+                        $Body = "[RESULT] $MachineId`: INTERRUPTED — run classified FAILURE on an API error in the output; delivery could NOT be verified ($($InterruptedDelivery.Reason)) — an unreadable source is not a proof that nothing was delivered; check the run before any redispatch (#5450)"
                         $HoldLock = $true
                     } else {
                         $Body = "[RESULT] $MachineId`: FAIL — no actionable result produced"
@@ -5640,10 +5646,15 @@ function Get-InterruptedDelivery {
          left in its worktree: pushed by this run, read WITHOUT the PR author;
       2. else a comment posted on the issue after this lane's claim by the login that
          posted the claim, other than a claim/release/result marker.
-    An unreadable source brings no evidence: the verdict then stays the plain FAIL.
+    An unreadable source is never read as proof of absence (review of rx#5465): when a
+    listing failed and no evidence was found, the pass says so (Kind 'unverified', Reason)
+    instead of returning $null, which the caller would report as the plain
+    "FAIL — no actionable result produced" and would release the issue lock on.
     .OUTPUTS
-    $null, or [pscustomobject]@{ Kind = 'pull_request'; Repository; Number; Url },
-    or [pscustomobject]@{ Kind = 'comment'; Count; LatestAt }.
+    $null (every source read, nothing delivered), or
+    [pscustomobject]@{ Kind = 'pull_request'; Repository; Number; Url },
+    [pscustomobject]@{ Kind = 'comment'; Count; LatestAt }, or
+    [pscustomobject]@{ Kind = 'unverified'; Reason }.
     #>
     param(
         $Task,
@@ -5660,7 +5671,11 @@ function Get-InterruptedDelivery {
     if (-not $Provenance) { $Provenance = @{} }
     $Branches = @($Provenance['Branches'] | Where-Object { $_ })
     $Commits = @($Provenance['Commits'] | Where-Object { $_ })
+    $Unverified = { param([string]$Why) [pscustomobject]@{ Kind = 'unverified'; Reason = $Why } }
 
+    # True as soon as one PR listing could not be read: the absence of a matching PR is
+    # then unproven, never read as "nothing was delivered" (review of rx#5465).
+    $PrLookupFailed = $false
     if ($Branches.Count -gt 0 -or $Commits.Count -gt 0) {
         $IssuePattern = "#$([regex]::Escape($IssueNumber))([^0-9]|$)"
         foreach ($Repository in @('jsboige/roo-extensions', 'jsboige/jsboige-mcp-servers')) {
@@ -5673,7 +5688,7 @@ function Get-InterruptedDelivery {
                     # Open pull requests created since the run started (the listing stops at
                     # $RunStart), bodies included for the issue reference.
                     $prListResult = Get-PullRequestSummary -Repo $Repository -State open -IncludeBody -CreatedSince $RunStart
-                    if (-not $prListResult.Ok) { continue }
+                    if (-not $prListResult.Ok) { $PrLookupFailed = $true; continue }
                     $PullRequests = @($prListResult.Items)
                 }
                 foreach ($PullRequest in $PullRequests) {
@@ -5695,6 +5710,7 @@ function Get-InterruptedDelivery {
                 }
             }
             catch {
+                $PrLookupFailed = $true
                 Write-Log "Interrupted delivery: PR lookup failed for $Repository`: $_" 'WARN'
             }
             finally {
@@ -5703,7 +5719,11 @@ function Get-InterruptedDelivery {
         }
     }
 
-    if (-not $ClaimLane) { return $null }
+    if (-not $ClaimLane) {
+        if ($PrLookupFailed) { return (& $Unverified 'pull request listing failed (no claim lane to read the issue thread)') }
+        return $null
+    }
+    $CommentLookupFailed = $false
     $PreviousPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = 'Continue'
@@ -5711,17 +5731,28 @@ function Get-InterruptedDelivery {
             $Comments = @(& $IssueCommentsProvider $IssueNumber | Where-Object { $null -ne $_ })
         } else {
             $commentsResult = Get-IssueComments -Repo 'jsboige/roo-extensions' -Number ([int]$IssueNumber)
-            if (-not $commentsResult.Ok) { return $null }
-            $Comments = @($commentsResult.Items)
+            if (-not $commentsResult.Ok) {
+                $CommentLookupFailed = $true
+                $Comments = @()
+            } else {
+                $Comments = @($commentsResult.Items)
+            }
         }
     }
     catch {
+        $CommentLookupFailed = $true
+        $Comments = @()
         Write-Log "Interrupted delivery: issue comment lookup failed for #$IssueNumber`: $_" 'WARN'
-        return $null
     }
     finally {
         $ErrorActionPreference = $PreviousPreference
     }
+    if ($CommentLookupFailed) {
+        $Why = if ($PrLookupFailed) { 'pull request and issue comment listing failed' } else { 'issue comment listing failed' }
+        return (& $Unverified $Why)
+    }
+    # From here on every source was read: an empty result is a measured absence.
+    $Absent = if ($PrLookupFailed) { & $Unverified 'pull request listing failed' } else { $null }
 
     # The window opens at this lane's latest claim (a resumed run works under an earlier
     # run's): "[CLAIMED] by <agent> on <lane> at <timestamp>" (Claim-GitHubIssue), read at
@@ -5733,9 +5764,9 @@ function Get-InterruptedDelivery {
     for ($i = 0; $i -lt $Comments.Count; $i++) {
         if ("$($Comments[$i].body)" -match $ClaimPattern) { $ClaimIndex = $i }
     }
-    if ($ClaimIndex -lt 0) { return $null }
+    if ($ClaimIndex -lt 0) { return $Absent }
     $ClaimLogin = [string]$Comments[$ClaimIndex].author.login
-    if (-not $ClaimLogin) { return $null }
+    if (-not $ClaimLogin) { return $Absent }
 
     $MarkerPattern = '(?m)^\s*\W{0,4}\[(CLAIMED|RELEASED|RESULT|DONE)\]'
     $Count = 0
@@ -5746,7 +5777,7 @@ function Get-InterruptedDelivery {
         $Count++
         $LatestAt = [string]$Comments[$i].createdAt
     }
-    if ($Count -eq 0) { return $null }
+    if ($Count -eq 0) { return $Absent }
     return [pscustomobject]@{ Kind = 'comment'; Count = $Count; LatestAt = $LatestAt }
 }
 
@@ -5924,6 +5955,9 @@ $(if ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'pull_request') {
 })
 $(if ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'comment') {
     "**Run interrompu (erreur API) ; $($InterruptedDelivery.Count) commentaire(s) sur l'issue depuis le claim, par le login qui l'a posé (#5450) — lire ce qui a été livré avant tout redispatch.**"
+})
+$(if ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'unverified') {
+    "**Run interrompu (erreur API) ; livraison NON vérifiée ($($InterruptedDelivery.Reason)) (#5450) — une erreur de lecture n'est pas une preuve qu'aucune livraison n'a eu lieu ; vérifier avant tout redispatch.**"
 })
 $(if ($script:RescuedSubmoduleBranches.Count -gt 0) {
     $SubmodRescueLines = @($script:RescuedSubmoduleBranches | ForEach-Object {
