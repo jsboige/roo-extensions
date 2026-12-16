@@ -566,9 +566,9 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
   `node` complet, `main` entre parenthèses) : le préfixe de commentaires fermés est borné en
   **longueur de corps** — 1 024 caractères, et un `<#` à l'intérieur ferme la lecture — et en
   **nombre** — quatre, comme les enveloppes lues depuis un guillemet. Sans la première borne,
-  `;<#` × N (200 Ko) valait 0,77 à 0,88 s (`main` : 0,24 à 0,26 s) : un `<#` orphelin relisait la
+  `;<#` × N (200 Ko) valait 0,77 à 0,88 s (`main` : 0,22 à 0,26 s) : un `<#` orphelin relisait la
   fin du texte depuis chaque séparateur. Sans la seconde, `<# a #>` + fin de ligne × N valait
-  4,3 s à 60 Ko, 17 s à 120 Ko et ne rendait aucun verdict en 30 s à 200 Ko (`main` : 0,14 à
+  4,3 s à 60 Ko, 17 s à 120 Ko et ne rendait aucun verdict en 30 s à 200 Ko (`main` : 0,13 à
   0,22 s) : la suite d'espacements d'un commentaire absorbe la fin de ligne qui ouvre le suivant.
   Avec les deux bornes : **0,16 à 0,24 s à 200 Ko** sur les sept familles jouées (`;<#` × N,
   `"<#` × N, `<# a #>` + fin de ligne × N avec et sans lecture à la fin, `;<#` suivi de 1 027 puis

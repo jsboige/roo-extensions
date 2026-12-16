@@ -440,12 +440,12 @@ const VERB_HEAD =
 //   que la suite jusqu'au `<#` suivant, et deux lectures ne se recouvrent pas.
 //   Sans cela, un `<#` orphelin relisait la fin du texte DEPUIS CHAQUE
 //   separateur (`;<#` x N, 200 Ko : 0,77 a 0,88 s sur la premiere forme de ce
-//   port ; `main` : 0,24 a 0,26 s ; avec : 0,24 s).
+//   port ; `main` : 0,22 a 0,26 s ; avec : 0,24 s).
 // - 4 commentaires au plus : un commentaire finit par sa suite d'espacements,
 //   qui absorbe la fin de ligne -- separateur -- qui ouvrirait le suivant. Une
 //   suite non bornee relisait la fin du texte depuis chaque fin de ligne
 //   (`<# a #>` + fin de ligne, x N : 4,3 s a 60 Ko, 17 s a 120 Ko, aucun
-//   verdict en 30 s a 200 Ko ; avec la borne : 0,14 a 0,21 s ; `main` : 0,14 a
+//   verdict en 30 s a 200 Ko ; avec la borne : 0,14 a 0,21 s ; `main` : 0,13 a
 //   0,22 s).
 // Mesure du 16/12 sur ce siege, processus `node` complet. Avec les deux bornes,
 // les familles mesurees tiennent le temps de `main` (0,16 a 0,24 s a 200 Ko).
