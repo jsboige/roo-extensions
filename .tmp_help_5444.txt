@@ -1,0 +1,94 @@
+usage: check-degraded-escalations.py [-h] [--dashboard-dir DASHBOARD_DIR]
+                                     [--dashboard-file PATH] [--cycles CYCLES]
+                                     [--cycle-hours CYCLE_HOURS]
+                                     [--archive-window-hours HOURS]
+                                     [--archive-time-budget SECONDS]
+                                     [--second-retry-budget SECONDS]
+                                     [--archive-hard-ceiling SECONDS]
+                                     [--now ISO8601] [--json] [--ring]
+                                     [--ring-url RING_URL]
+                                     [--ring-bearer RING_BEARER]
+                                     [--env-file PATH]
+                                     [--ring-timeout SECONDS]
+                                     [--ring-write-timeout SECONDS]
+                                     [--no-progress] [--lock-lease SECONDS]
+                                     [--lock-wait SECONDS] [--no-lock]
+                                     [--selftest]
+
+Sonde les escalades [DEGRADED] des dashboards et dit si la sonnerie est due
+(#4517).
+
+options:
+  -h, --help            show this help message and exit
+  --dashboard-dir DASHBOARD_DIR
+                        repertoire des dashboards (defaut :
+                        $ROOSYNC_SHARED_PATH/dashboards)
+  --dashboard-file PATH
+                        fichier precis (repetable) ; remplace --dashboard-dir
+  --cycles CYCLES       nombre de cycles avant la sonnerie (defaut 2)
+  --cycle-hours CYCLE_HOURS
+                        duree d'un cycle en heures (defaut 5, cadence des
+                        executeurs de la flotte `41 */5`)
+  --archive-window-hours HOURS
+                        fenetre de lecture des archives de condensation (#4643
+                        : un [REPAIRED] ou une escalade archives reste visible
+                        ; defaut 48 h, 0 desactive)
+  --archive-time-budget SECONDS
+                        budget de TEMPS IMMOBILISE (s) de la passe d'archives
+                        : seules les lectures qui ne rendent rien le
+                        consomment, une passe saine et lente ne saute rien
+                        (#4951). Au-dela, les archives restantes sont sautees
+                        et signalees (fenetre partiellement aveugle, sortie 1)
+                        ; les lectures vivantes continuent. Defaut 900 s, 0 =
+                        illimite (#4661)
+  --second-retry-budget SECONDS
+                        budget (s) de la 2e relance espacee d'une lecture
+                        muette du store, global au run, pause + essai comptes
+                        au reel (#4958/#4961). Defaut 150 s, 0 = 2e relance
+                        desactivee
+  --archive-hard-ceiling SECONDS
+                        plafond MURAL (s) de secours de la passe d'archives :
+                        garantit qu'une passe qui progresse mais lit lentement
+                        finit (#4951). Defaut 3600 s, 0 = pas de plafond
+  --now ISO8601         instant de reference (rejeu) ; defaut : maintenant
+  --json                sortie machine
+  --ring                poste la sonnerie ASK-USER sur le dashboard GLOBAL
+                        (bearer : --ring-bearer, MCP_PROXY_BEARER, puis
+                        fichier --env-file / ORGAN_ENV_FILE)
+  --ring-url RING_URL   base URL du mcp-proxy (defaut : MCP_PROXY_URL,
+                        MCP_PROXY_BASE_URL, fichier --env-file, puis
+                        https://mcp-tools.myia.io)
+  --ring-bearer RING_BEARER
+                        bearer du mcp-proxy (defaut : MCP_PROXY_BEARER, puis
+                        fichier --env-file ; une valeur vide explicite = aucun
+                        bearer, sans repli)
+  --env-file PATH       fichier CLE=valeur lu pour MCP_PROXY_BEARER /
+                        MCP_PROXY_BASE_URL (defaut : la variable
+                        ORGAN_ENV_FILE, qui porte le CHEMIN du fichier du
+                        siege — process, puis registre HKCU\Environment sous
+                        Windows (lecture seule, sessions ouvertes avant la
+                        pose du pointeur) — puis C:\Users\MYIA\.roo-state-
+                        manager\stall-detector.env ; valeur vide = aucun
+                        fichier, les pointeurs compris)
+  --ring-timeout SECONDS
+                        borne (s) des LECTURES du store (listing, dashboards,
+                        archives, census) ; defaut 10
+  --ring-write-timeout SECONDS
+                        borne (s) de l'ECRITURE de la sonnerie — le seul appel
+                        de la passe qui ecrit dans le store ; distincte de
+                        --ring-timeout parce que l'ecriture attend le PG
+                        derriere le proxy ; la seule ecriture LENTE mesuree
+                        sur ce siege a dure 670 832 ms (30/10, PG de flotte
+                        mort) et a rendu — le defaut vit au-dessus, une
+                        ecriture plus lente reste coupee — defaut 900
+  --no-progress         silence le journal de PROGRESSION sur stderr (bandeau
+                        + une ligne par dashboard). La passe de store est
+                        longue (des dizaines de minutes) : le journal la rend
+                        observable. Le verdict et le code de sortie ne
+                        changent pas.
+  --lock-lease SECONDS  bail (s) du verrou par siege (#5019) ; au-dela, un
+                        porteur mort est chasse ; defaut 7200
+  --lock-wait SECONDS   attente bornee (s) du verrou (#5019) ; defaut 0 =
+                        sortir busy (4) immediatement
+  --no-lock             ne pas prendre le verrou mono-observateur (#5019)
+  --selftest            fixtures locales + sortie
