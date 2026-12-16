@@ -1628,6 +1628,11 @@ function scanBacktickVerbs(text, cds, tool) {
   // Contexte lexical du texte LU : les index de `top`/`fed` sont ceux du texte
   // desaccentue, la ou le segment est decoupe.
   const ctx = lexicalContext(stripped, tool);
+  // Le `cd` aussi peut etre deguise (``c`d ~/.claude``, ``cd ~/.cl`aude``) :
+  // le dossier de travail se lit AUSSI sur le texte desaccentue, la ou le
+  // shell le lit (revue web1 sur la tete 5f38b857). Les `cd` du texte brut
+  // restent consultes : l'union des deux ne fait que sur-refuser.
+  const cdsStripped = cdEvents(stripped);
   const matches = [];
   VERB_RE.lastIndex = 0;
   let m;
@@ -1636,8 +1641,8 @@ function scanBacktickVerbs(text, cds, tool) {
   for (let i = 0; i < matches.length; i++) {
     const jstart = matches[i].index;
     const jend = jstart + matches[i][0].length; // exclu
-    // Le verbe doit porter un accent grave RETIRE dans ses lettres : un verbe
-    // intact est deja vu par la passe brute. On detecte une soudure d'index.
+    // Un verbe qui porte un accent grave RETIRE dans ses lettres n'est pas vu
+    // par la passe brute. On detecte une soudure d'index.
     let disguised = false;
     for (let j = jstart + 1; j < jend; j++) {
       if (map[j] !== map[j - 1] + 1) {
@@ -1645,15 +1650,24 @@ function scanBacktickVerbs(text, cds, tool) {
         break;
       }
     }
-    if (!disguised) continue;
+    const cwdRaw = cwdBefore(cds, map[jstart]);
+    const cwdRead = cwdBefore(cdsStripped, jstart);
+    // Verbe intact sous un dossier de travail inchange : la passe brute l'a
+    // deja lu, avec le meme dossier.
+    if (!disguised && cwdRead === cwdRaw) continue;
     // Meme borne que la passe principale : le verbe suivant du texte lu.
     const bound = i + 1 < matches.length ? matches[i + 1].index : stripped.length;
-    // Verbe deguise seulement : son operande est lu sur le texte DESACCENTUE
-    // (sur-refus assume pour une cible deguisee). Verbe intact + cible
-    // deguisee : non couvert (#5423).
-    const res = scanSegment(stripped, jend, cwdBefore(cds, map[jstart]), ctx, jstart, bound);
+    // L'operande est lu sur le texte DESACCENTUE (sur-refus assume pour une
+    // cible deguisee). Verbe intact + cible deguisee sous un dossier
+    // inchange : non couvert (#5423).
+    const res = scanSegment(stripped, jend, cwdRead, ctx, jstart, bound);
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;
+    if (disguised && cwdRaw !== cwdRead) {
+      const alt = scanSegment(stripped, jend, cwdRaw, ctx, jstart, bound);
+      if (alt.hit) return { hit: alt.hit, doubtful: false };
+      if (alt.doubtful) doubtful = true;
+    }
   }
   return { hit: null, doubtful };
 }

@@ -617,6 +617,19 @@ for (const [label, tool, disguised] of TICK_PARITY) {
   const ms = Date.now() - t0;
   check("accent grave : 2 000 verbes deguises sans `;` en moins de 3 s, aucun refus", ms < 3000 && !res.hit, ms + " ms");
 }
+// Revue web1 du 16/12 (rx#5420, tete 5f38b857) : le `cd` aussi peut etre
+// deguise. La passe lisait le verbe sur le texte desaccentue mais le dossier
+// de travail sur le texte BRUT, ou le `cd` deguise n'existe pas : l'ancre
+// `~/.claude` manquait et le nom nu passait. Le dossier se lit maintenant
+// aussi sur le texte desaccentue -- verbe deguise ou intact.
+deny("accent grave : cd deguise puis verbe deguise (nom nu)", "PowerShell", { command: "c" + TK + "d ~/.claude; Get-Cont" + TK + "ent settings.json" });
+deny("accent grave : cd intact puis verbe deguise (forme equivalente)", "PowerShell", { command: "cd ~/.claude; Get-Cont" + TK + "ent settings.json" });
+deny("accent grave : cd deguise puis verbe INTACT (nom nu)", "PowerShell", { command: "c" + TK + "d ~/.claude; Get-Content settings.json" });
+deny("accent grave : accent dans l'argument du cd (nom nu)", "PowerShell", { command: "cd ~/.cl" + TK + "aude; Get-Content settings.json" });
+deny("accent grave : Set-Location deguise puis cat (nom nu)", "PowerShell", { command: "Set-Locat" + TK + "ion ~/.claude; cat settings.json" });
+// Contre-epreuves : un `cd` deguise vers un dossier ordinaire n'ancre rien.
+pass("accent grave : cd deguise vers un dossier ordinaire, verbe deguise", "PowerShell", { command: "c" + TK + "d ~/projets; Get-Cont" + TK + "ent settings.json" });
+pass("accent grave : cd deguise vers un dossier ordinaire, verbe intact", "PowerShell", { command: "c" + TK + "d ~/projets; Get-Content settings.json" });
 
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 

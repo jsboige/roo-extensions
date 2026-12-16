@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (702 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (709 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -135,7 +135,8 @@ d'une applet de lecture, il déguise le verbe pour la garde sans changer la comm
   et après un `Set-Location <dossier ancré>`.
 - **Effets assumés** : quand le **verbe** est déguisé, son opérande est lu sur le texte désaccentué :
   une cible déguisée elle aussi (`~/.clau` + accent grave + `de.json`) y est refusée (sur-refus).
-  Quand le verbe est **intact**, la passe ne s'applique pas : un accent grave dans la seule **cible**
+  Quand le verbe est **intact** sous un dossier de travail inchangé, la passe ne s'applique pas : un
+  accent grave dans la seule **cible**
   (`Get-Content credential` + accent grave + `s.json`, que PowerShell 5.1 lit) **n'est pas couvert**
   — trou préexistant, suivi par **#5423**. La forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
   **parité avec la forme intacte** — la cible y est passée par le pipeline, jamais opérande du verbe
@@ -168,10 +169,22 @@ passe principale ; sans elle chaque verbe relisait toute la suite (croissance qu
 par la même revue). Mesure 16/12 sur ai-01 : 2 000 verbes déguisés entre parenthèses, sans `;`,
 36 ms avec la borne, 9 659 ms sans.
 
-**Mutation** (16/12, cinq mutants, chacun tué) : passe neutralisée (`scanBacktickVerbs` → no-op,
+**`cd` déguisé** (revue web1 du 16/12 sur `5f38b857`) : la passe lisait le verbe sur le texte
+désaccentué mais le dossier de travail sur le texte **brut**, où un `cd` déguisé n'existe pas —
+`c` + accent grave + `d ~/.claude; Get-Cont` + accent grave + `ent settings.json` passait, l'ancre
+`~/.claude` manquait et le nom nu n'était pas classé. Le dossier se lit maintenant **aussi** sur le
+texte désaccentué (`cdEvents` rejoué sur le texte lu), pour un verbe déguisé comme pour un verbe
+intact dont le dossier change : `c` + accent grave + `d ~/.claude; Get-Content settings.json`, un
+accent grave dans l'argument du `cd` (`cd ~/.cl` + accent grave + `aude`) et `Set-Locat` + accent
+grave + `ion` sont refusés. Les `cd` du texte brut restent consultés pour le verbe déguisé : l'union
+des deux dossiers ne fait que sur-refuser. Contre-épreuve : un `cd` déguisé vers un dossier ordinaire
+n'ancre rien et le nom nu passe.
+
+**Mutation** (16/12, six mutants, chacun tué) : passe neutralisée (`scanBacktickVerbs` → no-op,
 16 assertions rouges) ; contexte lexical retiré (8) ; contexte calculé sur le texte **brut** au lieu
 du texte lu (2 — dix accents graves avant une chaîne puis `*>`) ; borne retirée (1, le test de temps
-sans `;`) ; filtre « verbe réellement déguisé » retiré (3). Le retrait de l'échappement est épinglé en
+sans `;`) ; filtre « verbe réellement déguisé » retiré (3) ; dossier de travail lu sur le seul texte **brut**
+(4 — les quatre formes à `cd` déguisé ci-dessus). Le retrait de l'échappement est épinglé en
 boîte blanche sur `stripEscapeBackticks` (l'accent grave d'échappement disparaît, la lettre est
 gardée ; l'accent grave de continuation reste en place).
 
