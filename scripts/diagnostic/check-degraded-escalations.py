@@ -79,7 +79,7 @@ Usage :
                                                                #  ORGAN_ENV_FILE (process, puis registre
                                                                #  HKCU\\Environment) / ~/.roo-state-manager/
                                                                #  stall-detector.env — #4901)
-    python check-degraded-escalations.py --cycles 2 --cycle-hours 4
+    python check-degraded-escalations.py --cycles 2 --cycle-hours 5
     python check-degraded-escalations.py --json
     python check-degraded-escalations.py --ring                # poste ASK-USER sur le dashboard global :
                                                                # resume + escalades reparables, un seul
@@ -126,7 +126,9 @@ except ImportError:
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
 DEFAULT_CYCLES = 2
-DEFAULT_CYCLE_HOURS = 4.0
+# #5444 : le cycle suit celui des EXECUTEURS de la flotte (`41 */5`), en un seul
+# defaut pour toutes les lanes — argument et prix dans la reference (Defauts).
+DEFAULT_CYCLE_HOURS = 5.0
 # #4643 : fenetre de lecture des archives de condensation (heures). 48 h
 # couvre l'horizon reel d'une escalade saine (2 cycles d'echeance + la
 # re-sonnerie quotidienne de build_ring_id) ; 0 desactive la lecture.
@@ -2718,7 +2720,7 @@ def load_entries_from_store(url, bearer, timeout=10.0, intercom_limit=200,
     rend une erreur — une escalade anterieure serait invisible, et le silence
     est exactement ce que l'organe existe pour rompre. Defaut 200 : mesure
     Hermes 04/11 (debits reels/nuit : CoursIA 12,85/h, cluster 7,25/h,
-    roo-extensions 3,9/h) -> 200 entrees couvrent > 8 h partout ; la verif
+    roo-extensions 3,9/h) -> 200 entrees couvrent > 10 h partout ; la verif
     de couverture rend la constante auto-prouvee, pas crue sur parole.
 
     #4643 : la fenetre vivante ne suffit plus des qu'une condensation passe —
@@ -4142,8 +4144,8 @@ le harnais au motif que Git resoudrait hors isolation
         # L'echeance est derivee du poste, pas declaree par l'agent.
         entries, _ = load_entries([root / "overdue.md"])
         item = collect_escalations(entries, now)[0]
-        assert item["deadline"] == "2026-11-03T06:00:00Z", item  # 02/11 22:00Z + 2 * 4 h
-        early = collect_escalations(entries, parse_ts("2026-11-03T05:59:59Z"))[0]
+        assert item["deadline"] == "2026-11-03T08:00:00Z", item  # 02/11 22:00Z + 2 * 5 h
+        early = collect_escalations(entries, parse_ts("2026-11-03T07:59:59Z"))[0]
         assert early["status"] == "waiting", early
 
         # Un dossier illisible est une erreur d'instrument, pas un « rien a signaler ».
@@ -4550,7 +4552,7 @@ le harnais au motif que Git resoudrait hors isolation
             # `_load_transport()` pour obtenir `call`), pas la fonction.
             globals()["_load_transport"] = lambda: healthy_call
             budget_entries, budget_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0,
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS,
                 archive_window_hours=48.0, archive_time_budget=0.01,
                 archive_hard_ceiling=0)
             assert (len(budget_entries) == 1
@@ -4565,7 +4567,7 @@ le harnais au motif que Git resoudrait hors isolation
             muted_call, muted_calls = make_budget_call(muted=True)
             globals()["_load_transport"] = lambda: muted_call
             muted_entries, muted_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0,
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS,
                 archive_window_hours=48.0, archive_time_budget=0.01,
                 archive_hard_ceiling=0)
             assert (len(muted_entries) == 1
@@ -4585,7 +4587,7 @@ le harnais au motif que Git resoudrait hors isolation
             ceiling_call, ceiling_calls = make_budget_call()
             globals()["_load_transport"] = lambda: ceiling_call
             _c_entries, ceiling_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0,
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS,
                 archive_window_hours=48.0, archive_time_budget=0,
                 archive_hard_ceiling=0.01)
             assert any("plafond mural" in err for err in ceiling_errors), \
@@ -4646,7 +4648,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: husk_fake_call
             husk_entries, husk_errors, husk_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         # #4796 : l'archive (04:00, dans la fenetre de 48 h) est FRAICHE —
@@ -4697,7 +4699,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: absent_fake_call
             absent_entries, absent_errors, absent_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert absent_keys == ["workspace-x"], absent_keys
@@ -4749,7 +4751,7 @@ le harnais au motif que Git resoudrait hors isolation
             globals()["_load_transport"] = lambda: unreadable_fake_call
             unreadable_entries, unreadable_errors, unreadable_keys = \
                 load_entries_from_store(None, "bearer", timeout=1.0, now=now,
-                                        window_hours=8.0)
+                                        window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert unreadable_keys == ["workspace-x"], unreadable_keys
@@ -4818,7 +4820,7 @@ le harnais au motif que Git resoudrait hors isolation
             try:
                 globals()["_load_transport"] = lambda: call
                 return (*load_entries_from_store(
-                    None, "bearer", timeout=1.0, now=now, window_hours=8.0),
+                    None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS),
                     reads)
             finally:
                 globals()["_load_transport"] = saved_transport
@@ -4893,7 +4895,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: active_fail_fake_call
             active_entries, active_errors, active_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert active_keys == ["workspace-x"], active_keys
@@ -4931,7 +4933,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: other_reject_fake_call
             _o_entries, other_errors, _o_keys = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert len(other_errors) == 1 and "rejet serveur" in other_errors[0], \
@@ -4968,7 +4970,7 @@ le harnais au motif que Git resoudrait hors isolation
         try:
             globals()["_load_transport"] = lambda: recover_fake_call
             recover_entries, recover_errors, _ = load_entries_from_store(
-                None, "bearer", timeout=1.0, now=now, window_hours=8.0)
+                None, "bearer", timeout=1.0, now=now, window_hours=DEFAULT_CYCLES * DEFAULT_CYCLE_HOURS)
         finally:
             globals()["_load_transport"] = saved_transport
         assert recover_errors == [], recover_errors
@@ -5032,7 +5034,7 @@ le harnais au motif que Git resoudrait hors isolation
 #     confondu avec 0/2/3/1, et imprime qui tient le verrou (pid, siege,
 #     debut, age, --ring, interpreteur) — une trace lisible ;
 #   - le bail expire (defaut 7200 s = 2 h : au-dessus du plafond mural de la
-#     passe d'archives, 3600 s, et sous la cadence cron de 4 h) : un porteur
+#     passe d'archives, 3600 s, et sous la cadence cron de 5 h) : un porteur
 #     qui meurt en cours de passe ne rend pas l'echeance muette au-dela d'un
 #     cycle, et une passe lente mais vivante n'est pas volee en vol ;
 #   - un porteur du MEME siege dont le PID n'existe plus est perime tout de
@@ -5456,8 +5458,9 @@ def main(argv=None):
     parser.add_argument("--cycles", type=float, default=DEFAULT_CYCLES,
                         help=f"nombre de cycles avant la sonnerie (defaut {DEFAULT_CYCLES})")
     parser.add_argument("--cycle-hours", type=float, default=DEFAULT_CYCLE_HOURS,
-                        help=f"duree d'un cycle en heures (defaut {DEFAULT_CYCLE_HOURS}, "
-                             "cadence des crons flotte `41 */4`)")
+                        help=f"duree d'un cycle en heures (defaut {DEFAULT_CYCLE_HOURS:g}, "
+                             "cadence des executeurs de la flotte "
+                             f"`41 */{DEFAULT_CYCLE_HOURS:g}`)")
     parser.add_argument("--archive-window-hours", type=float,
                         default=DEFAULT_ARCHIVE_WINDOW_HOURS, metavar="HOURS",
                         help=f"fenetre de lecture des archives de condensation "
