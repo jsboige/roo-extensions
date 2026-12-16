@@ -137,10 +137,11 @@ Describe "Worker - le revert phantom ne detruit plus le travail submodule (#3944
 
         It "Doit garder le verrou d'issue sur les verdicts 'ne pas redispatcher' (#4000, 02/10)" {
             # [RESULT] ferme le verrou dans check_issue_claim.py : les verdicts qui disent
-            # « ne pas redispatcher » (BLOCKED, rescue, FAIL avec artefacts, et les deux
-            # INTERRUPTED de #5450) le rouvrent par une ligne [CLAIMED] posee APRES le bloc
-            # [RESCUE_BRANCH] (dernier marqueur gagne).
-            ([regex]::Matches($script:fnMark, '\$HoldLock = \$true')).Count | Should -Be 5
+            # « ne pas redispatcher » (BLOCKED, rescue, FAIL avec artefacts, et les trois
+            # INTERRUPTED de #5450, dont « livraison non verifiee » de la revue de rx#5465)
+            # le rouvrent par une ligne [CLAIMED] posee APRES le bloc [RESCUE_BRANCH]
+            # (dernier marqueur gagne).
+            ([regex]::Matches($script:fnMark, '\$HoldLock = \$true')).Count | Should -Be 6
             $rescuePos = $script:fnMark.IndexOf('[RESCUE_BRANCH] #3944')
             $holdPos = $script:fnMark.IndexOf('[CLAIMED] $MachineId -- held')
             $writePos = $script:fnMark.IndexOf('$ResultBodyFile = Join-Path')
