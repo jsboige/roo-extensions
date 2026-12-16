@@ -47,8 +47,8 @@ cas, une action chacun :
 
 1. `CronList`. Attendu : **un** job récurrent de cycle pour cette lane, **à la cadence que porte
    la lane** — directive user, mémoire du workspace, ou le `CronList` d'avant le redémarrage.
-   `41 */4` n'est que le **défaut** des exécuteurs z.ai (une lane peut tenir `41 */5` par
-   directive) ; pour ai-01, la ligne `CronCreate` fait foi dans `.claude/commands/coordinate.md`
+   `41 */5` n'est que le **défaut** des exécuteurs roo-extensions (mandat user du 15/12 ; une
+   autre lane tient la cadence de sa propre directive) ; pour ai-01, la ligne `CronCreate` fait foi dans `.claude/commands/coordinate.md`
    — fichier **projet** de roo-extensions, non déployé dans `~/.claude/commands/` : hors d'un
    checkout de ce dépôt ce renvoi ne résout pas, et il n'y a rien à y lire — c'est le cron du
    coordinateur qu'il porte, pas celui de la lane qui reprend. Ne la recopier ni ici ni ailleurs.
