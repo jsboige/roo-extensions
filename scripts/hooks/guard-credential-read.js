@@ -1388,7 +1388,7 @@ const CONTINUATION_RE = new RegExp("[" + escapeRegExp(CONTINUATION_CHARS) + "]\\
 // de la commande interne -- et la cible est lue (`type\;.env`). Ailleurs il
 // ferme toujours. `quote0` : le guillemet qui ouvrait l'argument du verbe, deja
 // consomme par la regle de la zone (null sinon).
-function segmentEnd(command, from, limit, cmd, quote0) {
+function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
   let quote = quote0 || null;
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
@@ -1407,6 +1407,20 @@ function segmentEnd(command, from, limit, cmd, quote0) {
         inOpener = false;
       }
       continue;
+    }
+    // #5439 : dans l'argument cite d'une enveloppe PowerShell (psBlock), un
+    // commentaire de BLOC `<# ... #>` est du texte mort pour PowerShell : un
+    // `;`, un `|`, un `&` ou une fin de ligne qui s'y trouve ne ferme donc pas
+    // le segment — `Get-Content <# ; #> .env` et la forme sur deux lignes
+    // lisent `.env` (mesure shell reel, 5.1 et 7). Bloc non ferme (ou ferme
+    // apres la borne) : rien n'est saute, le texte reste dans le scan (fail
+    // closed, comme stripComments).
+    if (psBlock && quote === null && c === "<" && command[i + 1] === "#") {
+      const close = command.indexOf("#>", i + 2);
+      if (close !== -1 && close < stop) {
+        i = close + 1;
+        continue;
+      }
     }
     if (quote === "'") {
       if (c === "'") {
@@ -1754,6 +1768,50 @@ function isGlue(map, j) {
   return j > 0 && map[j] !== map[j - 1] + 1;
 }
 
+// #5439 : l'argument cite d'une enveloppe PowerShell, lu depuis l'outil Bash.
+// Depuis Git Bash, `powershell -c "Get-Content <# x #> .env"` retire les
+// guillemets et passe le texte a PowerShell, qui lit `<# ... #>` comme un
+// commentaire de BLOC et `.env` comme l'operande. Le scan du segment lisait ce
+// texte avec les regles de commentaire de BASH : le `#` de `#>` (precede d'un
+// blanc) ouvrait un commentaire de LIGNE qui avalait `.env` — 5 formes lues
+// passaient (mesure web1 15/12, reproduite sur web2 16/12 ; meme forme en
+// guillemets simples). Sous `bash -c`, le lexer reste bash : rien ne change.
+// Quand une enveloppe `powershell`/`pwsh ... -c|-command` ouvre un argument
+// cite (guillemets doubles ou simples), le texte de cet argument est du code
+// PowerShell : les commentaires s'y lisent avec les regles de PowerShell
+// (stripComments(..., "PowerShell") : bloc `<# ... #>`, backtick d'echappement).
+// Le guillemet fermant se cherche comme le fait bash, shell qui lance
+// l'enveloppe : `\` echappe le caractere suivant entre guillemets doubles
+// (\\" ferme, \\\" ne ferme pas) ; entre guillemets simples, tout est litteral.
+// Le guillemet ouvrant est celui que PS_ENVELOPE precede — la meme enveloppe
+// que celle du motif de verbe, donc tout verbe reconnu derriere elle est couvert.
+const PS_QUOTED_RE = new RegExp(PS_ENVELOPE + `(["'])`, "gi");
+function psQuotedRanges(text) {
+  const ranges = [];
+  PS_QUOTED_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_QUOTED_RE.exec(text)) !== null) {
+    const open = m[m.length - 1];
+    const start = m.index + m[0].length;
+    let i = start;
+    if (open === '"') {
+      while (i < text.length) {
+        if (text[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (text[i] === '"') break;
+        i += 1;
+      }
+    } else {
+      while (i < text.length && text[i] !== "'") i += 1;
+    }
+    ranges.push([start, Math.min(i, text.length)]);
+    PS_QUOTED_RE.lastIndex = i < text.length ? i + 1 : text.length;
+  }
+  return ranges;
+}
+
 // Le segment du verbe : ses jetons, ses ancres, ses cibles. isole pour que la
 // passe sur le texte brut et la passe sur le texte joint(#5291) partagent la
 // meme lecture.
@@ -1880,7 +1938,19 @@ function classifyTokens(tokens, cwd, anchors) {
 }
 
 function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
-  const end = segmentEnd(text, from, bound === undefined ? text.length : bound, cmd, quote0);
+  // #5439 : le debut du segment (`from`) suit toujours le verbe matche, y
+  // compris quand le motif part du guillemet ouvrant (branche 2 de
+  // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est.
+  const psQuoted =
+    ctx && ctx.psQuotes && ctx.psQuotes.some((r) => from >= r[0] && from < r[1]);
+  const end = segmentEnd(
+    text,
+    from,
+    bound === undefined ? text.length : bound,
+    cmd,
+    quote0,
+    psQuoted
+  );
   const raw = text.slice(from, end);
   // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
   // PowerShell, et la ou PowerShell est le lexer (cf. topLevelMap). Le
@@ -1916,7 +1986,11 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // PowerShell 5.1, et `cmd //c "type a.txt # .env"` depuis Git Bash (mesure
   // 14/12 sur ce siege, cmd.exe 10.0.26100 : marqueur imprime). Retire, il
   // laissait la cible hors du scan : exit 0 la ou `main` refuse.
-  const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
+  // #5439 : dans l'argument cite d'une enveloppe PowerShell ouverte sous un
+  // autre outil (Bash), PowerShell est le lexer — les commentaires s'y lisent
+  // avec ses regles (bloc `<# ... #>`, cf. psQuoted calcule plus haut).
+  const commentTool = psQuoted ? "PowerShell" : ctx && ctx.tool;
+  const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, commentTool) : s);
   // #5315, famille 3 : sous PowerShell, la virgule separe les operandes.
   const psComma = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
   const segTokens = tokensOf(readable(seg), cmd, psComma);
@@ -2982,6 +3056,10 @@ function scanCommand(command, tool, depth) {
     fed,
     fileFed,
     noComments: cmdMention,
+    // #5439 : arguments cites d'une enveloppe PowerShell ouverte sous un autre
+    // outil (Bash) — le lexer y est PowerShell (cf. psQuotedRanges).
+    psQuotes:
+      tool !== "PowerShell" && /(?:powershell|pwsh)/i.test(text) ? psQuotedRanges(text) : null,
   };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
