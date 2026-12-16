@@ -16,7 +16,8 @@
 #   2. Every coordinator cron expression (minute 23: "23 */N") found in
 #      those trees equals the canonical one. History is written in hours.
 #   3. The canonical line keeps its invariants: minute 23 (the executors
-#      fire at :41), an hour step that divides 24.
+#      fire at :41), an hour step between 1 and 23 (a step that does not
+#      divide 24 is allowed: the short step across midnight is accepted).
 #   Mutant controls prove the scanner sees a second CronCreate line, a
 #   divergent bare expression, and an absent canonical line.
 #
@@ -86,8 +87,8 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
                     $drift += "canonical cron [$canonCron] is not of the form '23 */N * * *' (minute 23 is an invariant: executors fire at :41)"
                 } else {
                     $step = [int]$stepMatch.Groups[1].Value
-                    if ($step -lt 1 -or (24 % $step) -ne 0) {
-                        $drift += "canonical hour step $step does not divide 24 (uneven firing across midnight)"
+                    if ($step -lt 1 -or $step -gt 23) {
+                        $drift += "canonical hour step $step is outside 1..23 (no valid hour step)"
                     }
                     foreach ($b in $found.Bares) {
                         if ($b.Step -ne $step) {
@@ -123,7 +124,7 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
         # Fixture: a healthy two-file tree the mutants start from.
         $script:healthy = @{
             '.claude/commands/coordinate.md' = "intro`nCronCreate(cron: `"23 */6 * * *`", prompt: `"/coordinate`", recurring: true)`noutro"
-            '.claude/skills/executor/SKILL.md' = "executors: CronCreate(cron: `"41 */4 * * *`", prompt: `"/executor`", recurring: true)`ncoordinator: see coordinate.md"
+            '.claude/skills/executor/SKILL.md' = "executors: CronCreate(cron: `"41 */5 * * *`", prompt: `"/executor`", recurring: true)`ncoordinator: see coordinate.md"
         }
     }
 
@@ -147,7 +148,7 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
         ($drift -join "`n") | Should -BeNullOrEmpty
     }
 
-    It 'the executors cron (41 */4) is not mistaken for a coordinator expression' {
+    It 'the executors cron (41 */5) is not mistaken for a coordinator expression' {
         $found = Get-CoordinatorCadenceFindings -Texts $script:healthy
         @($found.Creates).Count | Should -Be 1
         @($found.Bares).Count | Should -Be 1
@@ -178,13 +179,19 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
         ($drift -join "`n") | Should -Match 'no canonical CronCreate /coordinate line'
     }
 
-    It 'MUTANT 4: a canonical line off minute 23, or with a step that does not divide 24, is reported' {
+    It 'MUTANT 4: a canonical line off minute 23, or with an hour step outside 1..23, is reported' {
         $offMinute = $script:healthy.Clone()
         $offMinute['.claude/commands/coordinate.md'] = "CronCreate(cron: `"41 */6 * * *`", prompt: `"/coordinate`", recurring: true)"
         ((Get-CoordinatorCadenceDrift -Texts $offMinute -CanonicalRel $script:canonicalRel) -join "`n") | Should -Match "not of the form '23 \*/N \* \* \*'"
 
+        $zeroStep = $script:healthy.Clone()
+        $zeroStep['.claude/commands/coordinate.md'] = "CronCreate(cron: `"23 */0 * * *`", prompt: `"/coordinate`", recurring: true)"
+        ((Get-CoordinatorCadenceDrift -Texts $zeroStep -CanonicalRel $script:canonicalRel) -join "`n") | Should -Match 'hour step 0 is outside 1\.\.23'
+
+        # A step that does not divide 24 is accepted since 2026-12-15 (10h coordinator).
         $unevenStep = $script:healthy.Clone()
-        $unevenStep['.claude/commands/coordinate.md'] = "CronCreate(cron: `"23 */5 * * *`", prompt: `"/coordinate`", recurring: true)"
-        ((Get-CoordinatorCadenceDrift -Texts $unevenStep -CanonicalRel $script:canonicalRel) -join "`n") | Should -Match 'hour step 5 does not divide 24'
+        $unevenStep['.claude/commands/coordinate.md'] = "CronCreate(cron: `"23 */10 * * *`", prompt: `"/coordinate`", recurring: true)"
+        $unevenDrift = Get-CoordinatorCadenceDrift -Texts $unevenStep -CanonicalRel $script:canonicalRel
+        @($unevenDrift).Count | Should -Be 0
     }
 }

@@ -58,11 +58,305 @@ const ANCHORED = { "settings.json": ".claude", "config.json": ".claudish" };
 // Noms canoniques qu'un joker (`*`, `?`) peut atteindre hors dossier ancre.
 const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 
-// Verbe d'affichage en position de commande : debut, apres un separateur shell
-// (`|`, `;`, `&&`, `(`, `$(`, guillemet), apres une enveloppe (sudo, env) ou un
-// prefixe de chemin (/usr/bin/, .\), avec ou sans .exe. head/tail/less/more/nl
+// --- Positions d'un verbe d'affichage (#5315) ---------------------------------
+//
+// Le verbe d'affichage n'est vu que s'il est precede d'un separateur reconnu.
+// Hors de ces positions, son segment n'etait pas scanse et la cible passait.
+// Mesures du 11/12 et du 12/12 (PowerShell 5.1.26100 et 7.7.0, Git Bash, fichier
+// sentinelle de synthèse) : 29 formes lisaient le fichier la ou la garde
+// rendait exit 0 — corps de bloc `{ … }`, mot-cle de bash `then`, retour
+// chariot seul, affectation `$x = …`, chaine `cmd /c call …`.
+// Avant la fusion de #5308 (tete de branche du 12/12, suite a 333 assertions),
+// 82 d'entre elles etaient rouges sur la garde de `main` + #5317 (mesure du
+// 12/12) : 76 refus simples, les deux entrees de 200 Ko de fins de ligne
+// (4 lignes : verdict et borne, ETIMEDOUT sur `main`), et l'entree « 300 Ko de
+// nom, index ferme » (2 lignes, exit 0). Sur la tete de fusion (#5308
+// comprise), la suite compte 670 assertions, toutes vertes.
+//
+// La regle vaut pour les deux outils (elle n'ouvre aucune passe : une forme
+// qu'un shell ne lit pas est refusee quand meme — effets assumes, documentes).
+
+// Le LEAD : un separateur shell, ou le debut du texte. `{`, `}`, `)` et le retour
+// chariot seul ouvrent une instruction dans les shells mesures ; `!` est la
+// negation de bash (`! cat X` lit le fichier).
+const VERB_SEP = "|;&(){}\\r\\n`\"'$!";
+
+// Les memes, sans le guillemet : depuis un guillemet, la tete du verbe est lue
+// seule ou precedee d'au plus quatre enveloppes (VERB_PATTERN, branche 2). Un
+// guillemet ferme une chaine ou en ouvre une, il ne precede pas une commande ;
+// la sous-commande de `cmd /c` et celle qui suit `--%` sont lues depuis
+// l'enveloppe qui les precede. La borne est la regle de temps : sans elle,
+// chaque guillemet relisait la suite de la ligne (familles quadratiques).
+const VERB_SEP_NOQUOTE = "|;&(){}\\r\\n`'$!";
+
+// Le `=` d'une affectation de PowerShell ouvre une instruction a droite : le
+// membre de droite est une commande (`$x = Get-Content X` lit le fichier). Un `=`
+// NU n'en ouvre pas. Il etait dans VERB_SEP, et une valeur egale a un verbe
+// ouvrait une position de commande : `awk -v s=cat '{print s}' .env` et
+// `PAGER=less git log --oneline -- .env.example` etaient refuses sans que rien
+// ne soit joue (revue independante du 12/12 ; `main` les passe). Seul un `=`
+// precede d'une variable de PowerShell est retenu (`$x`, `$env:FOO`, `${x}`), y
+// compris derriere un operateur arithmetique (`$x += Get-Content X`).
+// Le membre de gauche peut etre un element : `$h['k'] = Get-Content X`, `$a[0] = X`,
+// `$a[0,1] = X` lisent et affichent le fichier (PowerShell 5.1 et 7.7.0, 12/12). Sans
+// cette lecture de l'index, retirer le `=` nu les faisait passer, comme sur `main`.
+// Chaque index est court, sans crochet ni fin de ligne : une lecture sans ambiguite.
+const PS_ASSIGN =
+  "(?<=\\$(?:\\{[\\w:.]+\\}|[\\w:.]+)(?:\\[[^\\[\\]\\r\\n]{0,64}\\]){0,4}\\s*[-+*/%]*\\s*=)";
+
+// Un mot-cle qui introduit une commande : bash (`then`, `else`, `elif`, `do`,
+// `time`, `if`, `while`, `until`) et PowerShell (`return`, `throw`). Il est
+// reconnu EN POSITION DE COMMANDE (apres un separateur), pas au milieu d'une
+// ligne : `echo then cat .env` reste un passage. Ses options le suivent :
+// `time -p cat .env` lit le fichier.
+const VERB_KEYWORD = "(?:then|else|elif|do|time|if|while|until|return|throw)";
+
+// Une affectation d'environnement (`FOO=1`) precedant la commande.
+const VERB_ASSIGN = "\\w+=\\S*\\s+";
+
+// La chaine `cmd` : `--%` (arret de parsing de PowerShell), les interrupteurs
+// (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis ce que
+// cmd.exe saute avant la sous-commande (`=`, `,`, espacements) ou la
+// sous-commande entre guillemets (`cmd /c "if 1==1 type X"`). Le point-virgule
+// separe aussi deux commandes pour cmd.exe (`cmd /c ;type X`,
+// `if not exist a;call type X`, `cmd /c ";type X"` affichent X) : il est un
+// separateur shell, ce qui le suit est relu depuis lui.
+//
+// Les prefixes de la sous-commande sont des enveloppes a part entiere
+// (CMD_PREFIX, dans VERB_ENVELOPE) : la conditionnelle
+// `if [/i] [not] exist|defined|errorlevel|<a>==<b>|<a> EQU <b>`, `call` et
+// `--%`. cmd.exe les lit derriere `cmd /c` comme apres un point-virgule ou un
+// guillemet (mesure cmd.exe du 12/12 : `cmd /c ; if 1==1 type X`,
+// `cmd /c call ;call type X`, `cmd /c "if 1==1 X"`, `cmd /c "call type X"`
+// affichent X). Ils sont reconnus en position de commande quel que soit le
+// shell : bash et PowerShell refusent une telle ligne avant de l'executer, la
+// garde refuse donc une commande en echec.
+// `call` lance aussi une commande interne : `cmd /c call type X` affiche X.
+// `cmd /c call x.bat` lit l'interieur du .bat, invisible pour la garde.
+//
+// Operande. cmd.exe le coupe au premier `=`, `,` ou `;` et a un espacement
+// (mesure cmd.exe du 12/12, ligne de commande brute : `if not exist a=b type X`
+// rend `'b' is not recognized`, la commande etant `b` ; `if not exist a==b call
+// type X` ne lit rien). Une partie entre guillemets y reste entiere
+// (`if not exist "a"b type X`, `a"b"`, `a"x=y"` affichent X), de meme
+// les `=`, `,`, `;` de tete (`if not exist =a type X`, `,,a ,call type X`
+// affichent X). Trois sortes de morceaux, exclusives par leur premier
+// caractere : une chaine fermee (CMD_QPART), un guillemet sans fermant suivi de
+// la fin du mot (CMD_ODD : cmd.exe repond alors erreur de syntaxe quand il est
+// l'operande de gauche d'une comparaison — mesure du 12/12 : `cmd /c if not
+// a"=="b type X` rend `type was unexpected at this time.`, rien n'est lu, la
+// garde passe la forme ; il est refuse quand il est un operande de `exist`
+// ou le second operande, que cmd.exe lit), un caractere du mot (CMD_PCHAR),
+// qui n'est jamais un caractere separateur de shell. Un mot a une seule
+// lecture.
+// Une operande entre parentheses (`if not exist a(b) type X` affiche X) n'est
+// pas lue comme telle : le verbe y suit une parenthese fermante, la regle
+// generale le refuse (regle de temps, « La fin »).
+//
+// Comparaison. cmd.exe coupe le premier operande au PREMIER `==` (mesure :
+// `if not a==b==c type X` affiche X). Le second operande est le reste du mot
+// quand il est colle a l'operateur (`if not a==b==c==a==b type X`,
+// `if not a =="b"x type X`, `if not "a"=="b"==c type X` affichent X) ; apres un
+// espacement il s'arrete sur `=`, `,`, `;`, et la suite est la commande
+// (`if not a == b==type X`, `if not a== b==call type X`,
+// `if not a EQU b==call type X` affichent X ; `if not a == b==c type X` rend
+// `'c' is not recognized`). Quatre formes, exclusives par la presence d'un
+// espacement de chaque cote de l'operateur. Les mots de comparaison (`EQU`,
+// `NEQ`, `LSS`, `LEQ`, `GTR`, `GEQ`), l'option `/i` et `errorlevel -1` lisent
+// de meme (mesure cmd.exe du 12/12).
+// La tete 78d83595 lisait `\"a\"` par deux branches de l'operande : douze
+// `if \"a\"==\"b\" ` valaient 13 s et treize n'en finissaient pas (mesure du
+// 12/12 ; `main` : 0,13 a 0,21 s). Un etat intermediaire de cette tete, jamais
+// pousse, laissait le second operande traverser `==` ou s'y arreter, et
+// l'operande de `exist` contenir `=` : vingt-quatre `if exist a==b==c `
+// (418 octets), `if a==b==c==d==e ` (418) ou `if a==b==c==if ` (370) n'avaient
+// pas de verdict en 20 s (mesure du 12/12).
+//
+// Interrupteurs d'AVANT le commutateur : tous sauf `/c`, `/k` et `/r` eux-memes.
+// Un seul motif, place des deux cotes du commutateur, donnait deux lectures a
+// chaque `/c`, `/k` ou `/r` situe avant lui — pris par la premiere etoile, ou lu
+// comme le commutateur — et l'etoile d'apres absorbait les suivants :
+// `"cmd /c /c "` x 2000 puis `x` (20 Ko) ne rendait aucun verdict en 20 s, et
+// `"cmd "` puis `"/c "` x 20000 (60 Ko) prenait 3,98 s, contre 0,06 s sur
+// `main` (revue independante du 12/12). Avant le commutateur, `/c` n'est jamais
+// un interrupteur. Le langage reconnu est le meme, seul le temps change.
+const CMD_SWITCH = "(?:\\/(?![ckr]\\s)[a-z]+(?::\\w+)?\\s+)*";
+// Interrupteurs d'APRES le commutateur : tous, suivis d'espacements sans fin
+// de ligne.
+const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?[^\\S\\r\\n]+)*";
+// REGLE DE TEMPS. Un separateur shell (VERB_SEP) est un debut de lecture : ce
+// qui le suit est relu depuis lui — prefixe, enveloppe ou verbe — donc rien
+// n'y est perdu. Mais un element de chaine ne peut ni commencer ni finir par
+// un tel caractere : la chaine serait reparcourue depuis chacun d'eux, N
+// elements valant N parcours.
+// - Le debut : la fin de ligne n'est pas un separateur de cmd (CMD_SEP), les
+//   espacements d'une chaine `cmd` ne traversent pas une fin de ligne, une
+//   chaine fermee d'un operande ne contient pas de separateur shell
+//   (CMD_QPART), et le guillemet qui ouvre la sous-commande est toujours
+//   ouvert : depuis un guillemet, la lecture est bornee — au plus quatre
+//   enveloppes puis la tete du verbe (VERB_PATTERN, branche 2) — donc la
+//   sous-commande n'est lue qu'un nombre borne de fois. Un etat intermediaire
+//   de cette tete, jamais pousse, laissait libres : `cmd /c`, guillemet colle,
+//   x 8000 (56 Ko) 2,8 s et `cmd /c`, point-virgule, x 8000 (80 Ko) 4,9 s,
+//   pour 0,16 s et 0,19 s sur `main` (mesure du 12/12).
+// - La fin : un operande ne contient aucun caractere separateur de shell hors
+//   guillemets (CMD_PCHAR, CMD_ODD, CMD_REST), et depuis un guillemet la
+//   lecture est bornee (au plus quatre enveloppes puis la tete du verbe,
+//   VERB_PATTERN). Le point-virgule
+//   separe deux commandes pour cmd.exe : il est un debut de lecture du shell,
+//   pas un separateur de cmd. Un etat intermediaire de cette tete, jamais
+//   pousse, laissait un operande finir par un guillemet ou une parenthese et
+//   prenait le point-virgule dans CMD_SEP : `if "a"=="b" ` x 8000 (96 Ko)
+//   5,3 s, `if (a)==(a) ` x 8000 (96 Ko) 5,1 s, une chaine `cmd /c ;` x 8000
+//   (72 Ko) 4,0 s, pour 0,17 a 0,25 s sur `main` (mesure du 12/12). Voir
+//   « Temps de reponse » dans la doc.
+// Espacements sans fin de ligne.
+const CMD_WS = "[^\\S\\r\\n]+";
+// Un caractere que cmd.exe saute avant une commande, derriere une
+// conditionnelle, `call` ou `--%` : un espacement sans fin de ligne, `=` ou
+// `,` (mesure cmd.exe du 12/12 : `cmd /c =type X`, `if 1==1 =type X`,
+// `call =type X` affichent X). Chaque iteration de CMD_SEP consomme exactement
+// un caractere : une suite a une seule lecture. `(?:espacements|[=,])+` en
+// donnait 2^n pour n espacements des que la suite echouait (`cmd /c`, 22
+// espacements, `zzz` : 1,6 s ; 26 : aucun verdict en 20 s ; `main` : 0,13 s —
+// mesure du 12/12 sur un etat intermediaire de cette tete, jamais pousse).
+const CMD_SEP_CHAR = "(?:[^\\S\\r\\n]|[=,])";
+const CMD_SEP = CMD_SEP_CHAR + "+";
+// Les delimiteurs seuls, sans espacement, entre `if`, `not`, `/i` et la
+// condition. Un espacement y est deja pris par le CMD_WS qui precede : le
+// repartir entre les deux donnerait deux lectures d'une meme suite.
+const CMD_DELIM = "[=,;]*";
+// Les morceaux d'un operande (voir le commentaire d'introduction).
+// Chaine fermee, sans separateur shell ni fin de ligne (regle de temps
+// ci-dessus). Residu : un chemin entre guillemets qui en contient un
+// (`C:\Program Files (x86)\x`) n'est pas lu comme operande.
+const CMD_QPART = "\"[^" + VERB_SEP + "]*\"";
+// Guillemet sans fermant avant le prochain separateur shell, puis la fin du
+// mot. La fin du mot est ancree : le morceau a une seule lecture.
+const CMD_ODD =
+  "\"(?![^" + VERB_SEP + "]*\")[^\\s=,;" + VERB_SEP + "]*(?![^\\s=,;" + VERB_SEP + "])";
+// Un caractere du mot : ni espacement, ni `=`, `,`, `;`, ni guillemet, ni
+// aucun caractere separateur de shell — ni `&` ni `|`, qui separent deux
+// commandes pour cmd.exe (regle de temps ci-dessus).
+const CMD_PCHAR = "[^\\s=,;" + VERB_SEP + "]";
+// Premier operande d'une comparaison : un `=` isole peut s'y trouver, jamais
+// `==` (cmd.exe coupe au premier `==`). Il ne commence pas par `=` : ceux de
+// tete sont pris par CMD_DELIM.
+const CMD_LCHAR = "(?:=(?!=)|" + CMD_PCHAR + ")";
+const CMD_FIRST = "(?:" + CMD_QPART + "|" + CMD_ODD + "|" + CMD_PCHAR + ")";
+const CMD_OPERAND = CMD_FIRST + "+";
+const CMD_OPERAND_LEFT = CMD_FIRST + "(?:" + CMD_QPART + "|" + CMD_ODD + "|" + CMD_LCHAR + ")*";
+// Second operande colle a l'operateur : le reste du mot, jusqu'a un espacement,
+// une virgule ou un point-virgule. Ancree de meme. Il garde ses guillemets et
+// ses `=`, aucun autre caractere separateur de shell.
+const CMD_REST =
+  "[^\\s,;" + VERB_SEP_NOQUOTE + "]+(?![^\\s,;" + VERB_SEP_NOQUOTE + "])";
+const CMD_OP = "(?:==|(?:EQU|NEQ|LSS|LEQ|GTR|GEQ)(?![\\w]))";
+// Le separateur qui suit `exist` ou `defined` : les memes caracteres que
+// CMD_SEP, plus le point-virgule (mesure cmdraw du 12/12 : `if not exist ;a
+// type X` lit X, le `;a` y valant l'operande `a`). Seule cette position
+// l'accepte : au niveau de la chaine, le point-virgule est un debut de lecture
+// du shell (regle de temps ci-dessus), et c'est ce qui a coute le temps.
+const CMD_COND_SEP = "(?:[^\\S\\r\\n]|[=,;])+";
+// L'operande de `exist` ou `defined` peut finir par une parenthese fermee, et
+// ne l'est que si un `=` ou une virgule suit (mesure cmdraw du 12/12 : `if not
+// exist a(b), call type X` lit X). Sans ce delimiteur, la parenthese fermee est
+// elle-meme un debut de lecture : ce qui suit y est lu, et l'element n'a pas a
+// l'etre depuis plus tot. Le relire depuis chacun relancait la lecture de la
+// chaine a chaque condition (regle de temps, « La fin » : 2000 `if not exist
+// a(b) ` (36 Ko) valaient 0,69 s et 4000 2,48 s, pour 0,20 s sur `main` et
+// 0,18 s sur cette tete). Groupe borne :
+// chaque debut de lecture ne parcourt que la suite du mot, 64 caracteres au
+// plus.
+const CMD_COND_OPERAND =
+  CMD_OPERAND + "(?:" + "\\([^()\\r\\n]{0,64}\\)" + "(?=[^\\S\\r\\n]*[=,])" + ")?";
+// Les quatre formes de comparaison : un espacement ou non de chaque cote de
+// l'operateur. Colle a l'operateur, le second operande est le reste du mot
+// (CMD_REST) ; suivi d'un espacement, il est un mot de la forme CMD_OPERAND.
+const CMD_COND =
+  "if" + CMD_WS + "(?:/i" + CMD_WS + ")?(?:not" + CMD_WS + ")?" + CMD_DELIM +
+  "(?:(?:exist|defined)" + CMD_COND_SEP + CMD_COND_OPERAND +
+  "|errorlevel" + CMD_WS + "-?\\d+" +
+  "|" + CMD_OPERAND_LEFT + "(?:" + CMD_OP + CMD_REST +
+  "|" + CMD_OP + CMD_WS + CMD_OPERAND +
+  "|" + CMD_WS + CMD_OP + CMD_REST +
+  "|" + CMD_WS + CMD_OP + CMD_WS + CMD_OPERAND + "))";
+// Debut de la sous-commande : un guillemet ouvrant, puis ce que cmd.exe saute
+// (mesure cmd.exe du 12/12 : `cmd /c "type X"`, `cmd /c"type X"`,
+// `cmd /c "=type X"`, `cmd /c "  =type X"` affichent X). Deux branches
+// exclusives : la sous-commande ne commence PAS par `=` ou `,` — des
+// espacements facultatifs ; ou elle commence par `=` ou `,` — la suite des
+// caracteres que cmd.exe saute. Le guillemet est toujours ouvert (regle de
+// temps, « Le debut »).
+const CMD_QUOTED =
+  "\"(?:(?![=,])(?:" + CMD_SEP + ")?|[=,]" + CMD_SEP_CHAR + "*)";
+// Les prefixes de la sous-commande (voir le commentaire d'introduction) : la
+// conditionnelle, `call`, `--%`. Derriere `--%`, PowerShell s'arrete et le
+// reste va a cmd.exe : la sous-commande peut etre entre guillemets
+// (`cmd /c --% "if 1==1 type X"` affiche X, mesure du 12/12). Ce guillemet est
+// lu ici, depuis l'enveloppe qui le precede — depuis lui-meme, la lecture est
+// bornee (regle de temps). Il ouvre la sous-commande comme celui de `cmd /c`
+// (CMD_QUOTED).
+const CMD_PREFIX =
+  "(?:" + CMD_COND + CMD_SEP + "|call" + CMD_SEP + "|--%" + CMD_SEP + "(?:" + CMD_QUOTED + ")?)";
+// Derriere le commutateur : la sous-commande entre guillemets, collee ou
+// precedee d'espacements, ou des delimiteurs seuls (mesure cmd.exe du 12/12 :
+// `cmd /c = "type X"` n'affiche rien : apres un delimetre, cmd.exe ne retire pas
+// les guillemets). Les interrupteurs ne sont lus que sans guillemet : derriere
+// lui, cmd.exe ne reconnait pas un interrupteur (`cmd /c "/q if 1==1 type X"`
+// rend `'/q' is not recognized`, mesure du 12/12).
+const CMD_CHAIN =
+  "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])" +
+  "(?:" + CMD_WS + CMD_QUOTED + "|" + CMD_QUOTED + "|" + CMD_SEP + CMD_SWITCH_AFTER + ")";
+
+// Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
+const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
+
+// Une enveloppe bash qui prend la commande en dernier argument. La liste est
+// ouverte : une enveloppe non listee est un residu mesure (voir la doc).
+const BASH_ENVELOPE =
+  "(?:xargs\\s+(?:-\\S+\\s+)*|timeout\\s+(?:-\\S+\\s+)*\\d+(?:\\.\\d+)?[smhd]?\\s+" +
+  "|nice\\s+(?:-\\S+\\s+)*|nohup\\s+(?:-\\S+\\s+)*)";
+
+// Une enveloppe : un programme qui lance la commande. `env` est suivi de ses
+// affectations par la chaine elle-meme (pas de quantification imbriquee : une
+// commande `env A=1 A=1 …` ne doit pas faire exploser le backtracking).
+const VERB_ENVELOPE =
+  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  VERB_ASSIGN +
+  "|" + CMD_CHAIN +
+  "|" + CMD_PREFIX +
+  "|" + PS_ENVELOPE +
+  "|" + BASH_ENVELOPE + ")";
+
+// Verbe d'affichage en position de commande : debut, apres un separateur shell,
+// apres une enveloppe (sudo, env, cmd, powershell) ou un mot-cle, ou un prefixe
+// de chemin (/usr/bin/, .\), avec ou sans .exe/.com. head/tail/less/more/nl
 // sont ajoutes a la liste de l'issue : ils impriment un fichier comme cat, sans
 // eux la garde se contourne en changeant un mot (signale dans la PR).
+// La derniere branche est un SAUT, pas un verbe (groupe 1 defini) : un
+// separateur suivi de sa suite d'espacements, quand aucun verbe ne suit. Sans
+// elle, l'essai echoue apres avoir parcouru la suite et le moteur recommence a
+// chaque fin de ligne DANS la suite : 50 Ko de fins de ligne sans verbe
+// valaient 26 s et 100 Ko plus de 60 s (mesure du 12/12, `main` et tete
+// 78d83595). Le saut consomme la suite en une fois : 0,13 a 0,21 s jusqu'a
+// 200 Ko. Le saut est filtre par l'enveloppe `VERB_RE` ci-dessous.
+// Residu mesure, non corrige : les prefixes d'enveloppe separes par des fins
+// de ligne restent quadratiques (leur `\s+` absorbe la fin de ligne qui
+// ouvrirait le suivant). Voir la doc, section « Temps de réponse » de
+// `credential-read-guard.md`.
+//
+// Le prefixe de chemin est une suite de morceaux qui finissent chacun par une
+// barre (`/usr/bin/`, `.\`), et sa classe ne contient PAS la barre oblique
+// inverse : un texte n'a qu'un decoupage. Avec elle dans la classe
+// (`[\w.:+~\\-]*[\\/]`, toutes les tetes jusqu'ici et `main`), une suite de n
+// barres obliques inverses en avait 2^(n-1) des que le verbe ne suivait pas :
+// 22 valaient 0,87 s et 24 3,3 s sur `main` (mesure du 12/12 ; 0,15 s a
+// present). Meme langage reconnu, seul le temps change.
+// La tete du verbe : un mot-cle optionnel, un prefixe de chemin, puis le
+// verbe. Elle se lit seule (depuis un guillemet) ou precedee d'une chaine
+// d'enveloppes (apres un separateur shell, une affectation PowerShell ou un
+// `$(`).
 //
 // L'ANTISLASH DE CONTINUATION colle au verbe compte comme un separateur : sous
 // bash, `cat` + antislash + fin de ligne + ` <cible>` devient `cat <cible>` et
@@ -72,87 +366,66 @@ const GLOB_CANON = [".env", ".env.local", ".claude.json", "credentials.json"];
 // Sans l'antislash dans la regarde ci-dessous, la passe principale ne voyait
 // pas le verbe (il etait suivi de l'antislash, hors du jeu de caracteres) et
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
-// dans la regarde, MAIS DEVANT UN BLANC SEULEMENT (#5331) : devant une fin de
-// ligne c'est la continuation de bash ; devant une espace ou une tabulation
-// c'est cmd.exe, qui reconnait sa commande interne malgre l'antislash --
-// `type\ <cible>` et `cmd /c "type\ <cible>"` LISENT le fichier (mesure
-// 12/12, ai-01 puis ce siege : marqueur imprime). Suivi d'autre chose, HORS
-// de la zone cmd.exe (ci-dessous : sous cmd, `type\<chemin>` colle LIT le
-// fichier), l'antislash est un echappement (bash) ou un caractere ordinaire
-// (PowerShell : commande introuvable), jamais une fin de verbe --
-// `"C:\src\cat\a.txt"` est un chemin
-// dont un composant s'appelle `cat`, pas un `cat`. L'antislash nu dans la
-// regarde refusait cette forme des que `.env` figurait dans le segment
-// (mesure 12/12, ai-01 puis ce siege : 9 formes, aucun affichage en vrai
-// shell). L'espace qui suit la fin de ligne reste ce qui fait la difference
-// entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
-// Le prefixe de chemin n'admet PAS l'antislash dans sa classe de caracteres
-// (`[\w.:+~-]`) : `[\\/]` le termine, et deux classes qui se recouvrent
-// rendent `(?:A*B)*` ambigu — retour arriere exponentiel sur une longue suite
-// d'antislashs (mesure 14/12 : `cat "<28 antislashs>" .env` 5 168 ms sur la
-// tete corrigee, 2,8 ms sur main ; n=32 au-dela du delai de 20 s). La langue
-// acceptee est mesuree inchangee (differential sur corpus aleatoire, 14/12).
-//
-// La position de commande (separateur, enveloppes) est nommee. La regle de la
-// zone cmd.exe (CMD_TYPE_RE) en est une COPIE, elargie sur la seule enveloppe
-// cmd (`/k` et la forme `//c` de Git Bash) : une position ajoutee ici doit y
-// etre reportee.
-const VERB_POS = String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/[a-z]\s+)*\/c\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*`;
-const VERB_RE = new RegExp(
-  VERB_POS + String.raw`(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe)?(?=[\s"'\`(|)]|\\\s|$)`,
+// dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
+// difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
+const VERB_HEAD =
+  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|\\\s|$)`;
+const VERB_PATTERN = new RegExp(
+  // branche 1 : un separateur shell (sans le guillemet), le debut du texte, une
+  // affectation de PowerShell ou un `$(`, puis une chaine d'enveloppes et la
+  // tete du verbe.
+  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
+  // branche 2 : un guillemet, puis une chaine d'enveloppes BORNEE (4 au plus),
+  // puis la tete du verbe. La chaine est bornee parce qu'un guillemet est un
+  // debut de lecture : sans la borne, chaque guillemet relirait la suite de la
+  // ligne jusqu'a son bout (regle de temps, « La fin » — les familles
+  // quadratiques mesurees le 12/12).
+  // Elle ne l'est pas au point de ne plus rien lire derriere un guillemet : une
+  // chaine lancee qui commence par une enveloppe LIT le fichier (mesure en vrai
+  // shell, 12/12 : `bash -c "command cat X"`, `bash -c "env FOO=1 cat X"`,
+  // `sh -c "cat X"`, `c="command cat X"; $c`,
+  // `powershell -NoProfile -Command "cmd /c type X"` (5.1 et 7), et
+  // `$c = "cmd /c type X"; cmd /c $c` : les six lisent le fichier). Mesure du
+  // 12/12 par le vrai garde : sur l'arbre de la fusion `main` + #5317, sans
+  // cette branche, quatre des six passaient (les deux autres etaient refusees
+  // par un autre chemin) ; `main` + #5317 les refuse toutes les six.
+  // Le nombre d'enveloppes est borne, la lecture depuis un guillemet est donc
+  // bornee elle aussi : les familles mesurees restent sous 0,3 s (12/12).
+  String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${VERB_HEAD}` +
+  // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
+  String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
 );
-
-// --- #5331, revue ai-01 12/12 23:46Z : la ZONE cmd.exe ------------------------
-//
-// La regarde resserree ci-dessus a rouvert une lecture. cmd.exe reconnait sa
-// commande INTERNE malgre l'antislash colle au mot, et l'antislash ouvre un
-// chemin depuis la RACINE du lecteur du dossier courant :
-// `cmd /c "type\<chemin>\sub\.claude.json"` LIT le fichier depuis PowerShell
-// 5.1, depuis PowerShell 7 et depuis Git Bash (mesure 13/12, ce siege : marqueur
-// imprime ; meme lecture sur ai-01, revue du 12/12). Le nom nu `type\.env`
-// designe `<lecteur>:\.env` : lu seulement si ce fichier y est -- et depuis
-// Git Bash sans guillemets, bash mange l'antislash, cmd recoit `type.env` et
-// lit le `.env` du dossier. Un antislash DOUBLE est replie en un seul par Git
-// Bash et lit aussi (sous PowerShell, c'est un chemin UNC : rien n'est lu).
-// Ces formes refusaient sur main (antislash nu dans la regarde) et sortaient a
-// 0 sur la tete 998219ed de la PR. Hors de cmd, `type\<cible>` ne lit rien --
-// bash : echappement ; PowerShell : commande introuvable -- et l'antislash nu
-// refusait a tort les chemins dont un composant s'appelle `cat` ou `type`. La
-// regarde ne peut donc pas etre la meme partout.
-//
-// Regle : une commande qui MENTIONNE cmd (le mot `cmd`, `cmd.exe` ou `ComSpec`,
-// N'IMPORTE OU : `echo 'type\.env' | cmd` met le verbe AVANT le mot cmd -- la
-// zone la refuse par nom, cette entree standard n'a rien lu sur ce siege ;
-// `$env:ComSpec /c` et `Start-Process cmd` ne sont pas une tete `cmd /c`) ouvre
-// une zone cmd : un `type` en position de commande, suivi de la regarde de
-// main, est un verbe. Trois limites, mesurees (13/12, ce siege, cmd.exe de
-// Windows 11) :
-//   - PAS de prefixe de chemin : `C:\src\type\a.txt` reste un chemin, sous cmd
-//     comme ailleurs ;
-//   - `type` SEULEMENT : c'est le seul verbe de la liste interne a cmd.exe. Les
-//     commandes externes (`more`, `strings`) gardent l'antislash dans leur nom
-//     (`more\<cible>` : chemin introuvable, rien n'est lu) ;
-//   - l'antislash SEUL : colle a `type`, il ouvre un chemin depuis la racine du
-//     lecteur du dossier courant (`type\Users\MYIA\.claude.json`) -- et il est
-//     suivi de n'importe quoi : la virgule, le point-virgule et le signe egal
-//     colles a l'antislash (`type\;.env`) lisent aussi, d'ou les separateurs
-//     propres a la zone (TOKEN_SPLIT_CMD_RE) et un point-virgule qui n'y ferme
-//     le segment qu'hors des guillemets de cmd (segmentEnd).
-// Hors de la regle, mesures le meme jour et NON couverts -- issue 5363 : les
-// separateurs COLLES AU VERBE, sans antislash (`type,.env`, `type;.env`,
-// `type=.env`, `type^.env`, `type.env`, `type+ .env`) ; un circonflexe DANS le
-// mot du verbe (`t^ype\<chemin>`, `ty^pe\<chemin>`, `typ^e\<chemin>` : cmd.exe
-// le retire avant de reconnaitre sa commande, et le fichier est lu depuis les
-// trois shells) ; et `cd /d <dossier>`, qui perd l'ancre du dossier (cmd.exe
-// 10.0.26300).
-// La regarde reste resserree partout ailleurs. La zone est relue sur le texte
-// JOINT : `c` + antislash + fin de ligne + `md /c "type\.env"` forme `cmd`.
 const CMD_MENTION_RE = /(?:^|[^\w.])(?:cmd(?:\.exe)?|comspec)(?![\w])/i;
 const CMD_TYPE_RE = new RegExp(
   String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(type(?:\.exe)?)(?=[\s"'\\\`(|)]|$)`,
+
   "gi"
 );
+
+// `VERB_RE` n'est pas l'expression mais son enveloppe : `exec` ne rend QUE les
+// correspondances de verbe. Une correspondance de saut est consommee et passee.
+// Ainsi tout lecteur du motif ignore le saut sans avoir a le connaitre : un
+// lecteur qui prendrait un saut pour un verbe lirait comme son operande le
+// segment qui suit la suite d'espacements. Mesure du 12/12 sur l'arbre ou la
+// passe sur le texte joint (#5317) lisait l'expression nue : `$x = ` +
+// continuation + ` .env` et `echo a; ` + continuation + ` .env` etaient refuses,
+// alors que `main`, #5317 seule et cette branche seule les passent.
+// Meme contrat qu'une expression globale : `lastIndex` se lit et s'ecrit, et
+// un echec de `exec` le remet a zero.
+const VERB_RE = {
+  exec(text) {
+    let m;
+    while ((m = VERB_PATTERN.exec(text)) !== null) if (m[1] === undefined) return m;
+    return null;
+  },
+  get lastIndex() {
+    return VERB_PATTERN.lastIndex;
+  },
+  set lastIndex(value) {
+    VERB_PATTERN.lastIndex = value;
+  },
+};
 
 // Decoupe en jetons : espaces, operateurs shell et guillemets. Un chemin quote
 // ("$HOME/.claude/settings.json") sort en un seul jeton.
@@ -1298,6 +1571,14 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
 // en place ici (sa passe dediee le traite). Seul le `` ` `` suivi d'un autre
 // caractere est supprime, le caractere etant conserve tel quel.
 //
+// Le texte desaccentue est lu comme la passe principale lit le texte brut
+// (revue po-2023 du 15/12 sur rx#5420) : meme contexte lexical, CALCULE SUR CE
+// TEXTE (`lexicalContext`) -- un commentaire n'est pas une cible
+// (`Get-Cont`ent package.json # .env` passe), le `*` d'une redirection `*>`
+// n'est pas un joker de lecture (`Get-Cont`ent package.json *> out.log`
+// passe) -- et meme borne : le segment d'un verbe s'arrete au verbe suivant
+// du texte desaccentue, ce qui garde la passe lineaire en nombre de verbes.
+//
 // Portee et effets assumes :
 //   - une applet INCONNUE qui porte un accent grave et ne lit rien reste a 0 :
 //     le texte desaccentue ne forme pas un verbe de la liste, rien ne matche ;
@@ -1315,8 +1596,8 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
 //     contre-epreuve `Get-ChildIt`em <cible>` (applet inconnue) reste a 0.
 //
 // La passe est ADDITIVE : elle ne retire aucun verdict de la passe brute (un
-// verbe intact y est deja vu), elle ne fait qu'en ajouter. Un verbe intact sans
-// accent grave produit un texte desaccentue identique : la boucle est sautee.
+// verbe intact y est deja vu), elle ne fait qu'en ajouter. Un texte sans
+// accent grave d'echappement est inchange : la passe est sautee.
 function stripEscapeBackticks(text) {
   const map = [];
   let out = "";
@@ -1340,16 +1621,21 @@ function stripEscapeBackticks(text) {
   return { stripped: out, map };
 }
 
-function scanBacktickVerbs(text, cds) {
+function scanBacktickVerbs(text, cds, tool) {
   if (text.indexOf("`") === -1) return { hit: null, doubtful: false };
   const { stripped, map } = stripEscapeBackticks(text);
   if (stripped === text) return { hit: null, doubtful: false };
-  let doubtful = false;
-  let m;
+  // Contexte lexical du texte LU : les index de `top`/`fed` sont ceux du texte
+  // desaccentue, la ou le segment est decoupe.
+  const ctx = lexicalContext(stripped, tool);
+  const matches = [];
   VERB_RE.lastIndex = 0;
-  while ((m = VERB_RE.exec(stripped)) !== null) {
-    const jstart = m.index;
-    const jend = m.index + m[0].length; // exclu
+  let m;
+  while ((m = VERB_RE.exec(stripped)) !== null) matches.push(m);
+  let doubtful = false;
+  for (let i = 0; i < matches.length; i++) {
+    const jstart = matches[i].index;
+    const jend = jstart + matches[i][0].length; // exclu
     // Le verbe doit porter un accent grave RETIRE dans ses lettres : un verbe
     // intact est deja vu par la passe brute. On detecte une soudure d'index.
     let disguised = false;
@@ -1360,12 +1646,12 @@ function scanBacktickVerbs(text, cds) {
       }
     }
     if (!disguised) continue;
-    const last = map[jend - 1]; // derniere lettre du verbe, dans le texte brut
-    if (last === undefined) continue;
+    // Meme borne que la passe principale : le verbe suivant du texte lu.
+    const bound = i + 1 < matches.length ? matches[i + 1].index : stripped.length;
     // Verbe deguise seulement : son operande est lu sur le texte DESACCENTUE
-    // (sur-refus assume pour une cible deguisee), depuis la fin du verbe dans ce
-    // meme texte. Verbe intact + cible deguisee : non couvert (#5423).
-    const res = scanSegment(stripped, jend, cwdBefore(cds, map[jstart]));
+    // (sur-refus assume pour une cible deguisee). Verbe intact + cible
+    // deguisee : non couvert (#5423).
+    const res = scanSegment(stripped, jend, cwdBefore(cds, map[jstart]), ctx, jstart, bound);
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;
   }
@@ -1489,7 +1775,24 @@ function openerOf(before) {
 // ancre vue sur un `cd`/`pushd`/`Set-Location` est reportee sur les segments
 // suivants, et n'est qu'une ancre — le nom nu doit encore figurer comme
 // operande d'un verbe d'affichage pour refuser.
-const CD_RE = /(?:^|[|;&(\n`])\s*(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+))/gi;
+// Le `cd` porte le meme jeu de positions que le verbe (#5315) : un `cd` dans un
+// bloc (`& { cd ~/.claude; type settings.json }`) ou apres un mot-cle de bash
+// (`then cd ~/.claude`) porte l'ancre, sans quoi la cible relative passait.
+// La derniere branche est un SAUT (aucun groupe capture) : un separateur suivi
+// de sa suite d'espacements, quand aucun `cd` ne suit — meme raison et meme
+// mesure que pour VERB_RE (une suite d'espacements se parcourait une fois par
+// caractere qui peut ouvrir une commande).
+// Residu mesure : seul le mot `cd` est lu, et son premier mot suivant est pris
+// pour le dossier. `Push-Location`, `chdir`, `cd --`, `cd -L`, `cd -Path`,
+// `cd -LiteralPath` et `Set-Location -Path ~/.claude` ne portent donc pas
+// l'ancre (neuf formes de la revue du 12/12 lisent le fichier et passent).
+// `cdEvents` ignore deja un match sans operand.
+const CD_RE = new RegExp(
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
+  String.raw`|(?:[${VERB_SEP}]\s*)`,
+  "gi"
+);
 
 // Les `cd`/`pushd`/`Set-Location` de la commande, DANS L'ORDRE. Deux formes
 // mesurees par Hermes le 03/12 22:49Z sur la tete `b5439973` demandent l'ordre
@@ -1576,11 +1879,11 @@ function variants(tok) {
   return out;
 }
 
-// La commande nomme-t-elle une cible avec un verbe d'affichage ?
-// Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
-function scanCommand(command, tool) {
-  const text = String(command || "");
-  const cds = cdEvents(text);
+// Contexte lexical d'un texte de commande, celui que lit `scanSegment`. Une
+// fonction, deux appelants : la passe principale (texte brut) et la passe
+// #5417 (texte desaccentue), pour que les deux lisent commentaires et
+// redirections de la meme facon.
+function lexicalContext(text, tool) {
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
   const lex = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
   const top = lex ? lex.top : null;
@@ -1596,7 +1899,7 @@ function scanCommand(command, tool) {
   // marqueur imprime). Sur-refus assume, le verdict de `main`.
   const cmdMention =
     CMD_MENTION_RE.test(text) || CMD_MENTION_RE.test(joinContinuations(text).joined);
-  const ctx = {
+  return {
     tool,
     top,
     sub: lex ? lex.sub : null,
@@ -1604,6 +1907,14 @@ function scanCommand(command, tool) {
     fed,
     noComments: cmdMention,
   };
+}
+
+// La commande nomme-t-elle une cible avec un verbe d'affichage ?
+// Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
+function scanCommand(command, tool) {
+  const text = String(command || "");
+  const cds = cdEvents(text);
+  const ctx = lexicalContext(text, tool);
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
   // enchaine beaucoup de verbes (`(cat foo.txt) x (cat foo.txt) x ...`,
@@ -1630,7 +1941,7 @@ function scanCommand(command, tool) {
   if (joined.hit) return { hit: joined.hit, doubtful: false };
   if (joined.doubtful) doubtful = true;
   // #5417 : accent grave dans le nom d'une applet (echappement PowerShell 5.1).
-  const tick = scanBacktickVerbs(text, cds);
+  const tick = scanBacktickVerbs(text, cds, tool);
   if (tick.hit) return { hit: tick.hit, doubtful: false };
   if (tick.doubtful) doubtful = true;
   // #5331 : zone cmd.exe -- `type` colle a un antislash.
@@ -1892,7 +2203,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, scanBacktickVerbs, stripEscapeBackticks, cwdBefore, cdEvents };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, scanBacktickVerbs, stripEscapeBackticks, lexicalContext, cwdBefore, cdEvents };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);

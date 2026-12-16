@@ -21,7 +21,7 @@ recette de re-vérification.
 
 | Command | Skill | Rôle |
 |---|---|---|
-| `/executor` | `executor` | Session d'exécution autonome (cron `41 */4`) |
+| `/executor` | `executor` | Session d'exécution autonome (cron `41 */5`) |
 | `/debrief` | `debrief` | Bilan de session |
 
 **Cas particulier — `/executor` : double porteur (mesuré 16/10).** Les deux fichiers de cette
