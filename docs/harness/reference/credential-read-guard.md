@@ -1082,6 +1082,56 @@ déploie rien.
     le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
     attendu dans une PR séparée, après #5522.
 
+### PowerShell lu sur l'entrée standard (#5468)
+
+Depuis l'outil `Bash`, un script PowerShell peut arriver à `powershell`/`pwsh` sur son **entrée
+standard** : `echo '...' | powershell.exe -Command -`, ou un hérédoc `powershell.exe -Command -
+<<'EOF'` (et `-File -`). Ce texte n'est pas un argument de l'enveloppe : la zone lue pour un
+argument quoté n'ouvre rien, et scanné comme du bash le `#` de `#>` dans `<# ... #>` ouvrait un
+commentaire de ligne qui avalait la cible. La garde retrouve le texte remis à stdin — **littéraux
+de l'étage qui alimente le `|`** (`echo`, `printf`, hérédoc de cet étage) ou **corps du hérédoc**
+de la ligne de commande —, en retire les commentaires PowerShell, puis le scanne avec les règles
+PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
+
+- Refusés : les formes du tableau de l'issue #5468 (pipe, hérédoc `-Command -`, hérédoc `-File -`),
+  `pwsh -Command -`, le bloc avant le verbe (`<# x #> Get-Content .env`), et les mêmes **sans**
+  commentaire de bloc. Acceptés : un script pipeé sans cible de lecture (`Write-Host`, `Get-Date`,
+  `Get-Location`), mesurés dans `scripts/hooks/tests/guard-credential-read.test.js` (STDIN01–STDIN12).
+- Non couvert (limites) : la redirection `powershell -Command - < script.ps1` (le texte est dans un
+  fichier), un fichier pipeé (`cat script.ps1 | powershell -Command -`), la here-string `<<<`, et
+  une enveloppe dont le texte stdin n'est ni un littéral ni un hérédoc.
+- **Pipeline de plus d'un étage** (P3-2 de la revue NanoClaw du 17/12 ; mesuré le 19/12 sur l'arbre
+  rebasé, white-box `scanCommand`) : seul l'étage collé au `|` de l'enveloppe est lu. Le même
+  littéral sur l'étage collé au `|` est refusé (STDIN13). `echo 'Get-Content <# x #> .env' | cat |
+  pwsh -Command -` passe (STDIN14) — de même derrière `tee`, un hérédoc ouvert sur le premier
+  étage, trois étages.
+- **Parcours des jetons borné** (revue ai-01 du 20/12, P1) : après un nom `powershell`/`pwsh`, la
+  garde lit au plus 32 jetons et s'arrête dès que l'argument d'un interrupteur `-Command`/`-File`
+  est lu (`-` = stdin ; autre chose = la commande ou le fichier). Un interrupteur placé au-delà du
+  32ᵉ jeton n'est pas vu. Sans cette borne, chaque nom relisait le reste de la ligne :
+  `"powershell -x ".repeat(8000) + "zzz"` (112 Ko) valait 20 719 ms sur ai-01 (1 631 ms sur
+  `main`) et 58 701 ms sur po-2027 (4 768 ms sur `main`) ; avec la borne, le temps de `main`
+  (4,1 à 4,4 s sur po-2027).
+- **Chaque zone lue une fois** (même revue, autres parcours ; mesuré le 20/12 sur po-2027, vrai hook) :
+  l'étage amont était relu depuis le début du texte pour chaque nom, la ligne de commande allait jusqu'à
+  la fin de la ligne, le délimiteur d'un hérédoc était cherché ligne à ligne depuis chaque `<<`, et
+  chaque corps de hérédoc imbriqué était rescanné. `echo a | pwsh -c -; ` × 8 000 (160 Ko) valait
+  9 852 ms et × 16 000 : 34 410 ms (`main` : 301 et 426 ms) ; `pwsh -c - <<EOF` + fin de ligne × 8 000 :
+  4 320 ms et × 16 000 : 15 687 ms (`main` : 293 et 371 ms) ; les hérédocs imbriqués fermés par un
+  seul `EOF` : 228 ms à 100, 838 ms à 400. Le scan d'amont garde son état d'un nom au suivant
+  (curseur), l'opérateur `<<` n'est cherché que dans la commande du nom, le délimiteur est trouvé par
+  un index de lignes, et un corps déjà lu n'est rescanné ni relu comme hérédoc. Sur ces quatre
+  charges : 0,28 s, 0,37 s, 0,42 s et 0,34 s — le temps de `main` (0,26 à 0,45 s).
+- **Hérédoc non fermé** (mesuré le 20/12 sur po-2027) : bash l'exécute avec ce qu'il a lu
+  (avertissement `here-document … delimited by end-of-file`). Le corps est tout le reste du texte, il
+  est refusé (STDIN15) ; les noms qui le suivent sont dans ce corps.
+- **Duplication de flux** : le `&` de `2>&1`, `>&2`, `<&0` et le `&>` de bash ne ferment ni l'étage
+  amont ni la commande de l'enveloppe (STDIN16, STDIN17). Avant cette passe, STDIN16 passait.
+- **Hérédoc d'une autre commande** : le hérédoc lu est celui qui est ouvert sur la commande de
+  l'enveloppe. Ouvert après `;`, `&` ou `|` sur la même ligne, il appartient à l'autre commande —
+  `cat` imprime le texte, `powershell` lit l'entrée standard de l'outil — et il passe (STDIN18,
+  STDIN19), comme sur `main` ; la lecture sur la ligne entière refusait.
+
 ## Mesure à 7 jours (critère d'acceptation 5)
 
 Comparer les compteurs du journal (`DENY` par `file`, `UNPARSED`) entre sièges câblés : c'est ce qui
