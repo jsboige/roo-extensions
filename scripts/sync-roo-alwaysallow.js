@@ -151,6 +151,7 @@ const KNOWN_TOOLS = {
         'manage_kernel',
         'execute_on_kernel',
         'execute_notebook',
+        'set_notebook_kernelspec',
         'list_notebook_files',
         'get_notebook_info',
         'get_kernel_status',

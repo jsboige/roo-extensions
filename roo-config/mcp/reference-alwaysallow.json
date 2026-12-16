@@ -93,6 +93,7 @@
 				"read_cells",
 				"read_notebook",
 				"remove_cell",
+				"set_notebook_kernelspec",
 				"start_jupyter_server",
 				"start_notebook_async",
 				"stop_jupyter_server",
