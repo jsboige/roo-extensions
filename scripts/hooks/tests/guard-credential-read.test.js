@@ -2144,6 +2144,73 @@ gm("*".repeat(50000), ".env");
 const globMs = Math.round(Number(process.hrtime.bigint() - tGlob0) / 1e6);
 check("globMatch 50 000 etoiles sous 500 ms", globMs < 500, "ms=" + globMs);
 
+// --- #5315 (suite) : familles 3, 4 et G (PR #5329 restait sur 1, 2, A-F, H) --------
+// Les formes de lecture ci-dessous ont ete mesurees en shell reel par web2
+// (PowerShell 5.1.26100 et 7.7.0, fixtures sentinelles, 11-12/12 : issue #5315).
+// Temoin rouge : sur `main` (3d528b47f), le garde rendait exit 0 sur chacune
+// (sauf les formes deja refusees par une autre branche, mentionnees).
+
+// --- famille 3 : liste a virgules (PowerShell, la virgule est l'operateur de tableau)
+deny("PowerShell : liste a virgules, cible en premier", "PowerShell", { command: "Get-Content .env,x.txt" });
+deny("PowerShell : liste a virgules, cible en second", "PowerShell", { command: "Get-Content x.txt,.env" });
+deny("PowerShell : liste a virgules, settings.json", "PowerShell", {
+  command: "Get-Content .claude/settings.json,x.txt",
+});
+deny("PowerShell : liste a virgules de trois elements", "PowerShell", { command: "Get-Content x,y,.env" });
+deny("PowerShell : liste a virgules, alias gc", "PowerShell", { command: "gc foo.txt,.env" });
+deny("PowerShell : liste a virgules, alias type", "PowerShell", { command: "type x.txt,.env" });
+pass("contre-epreuve : liste a virgules sans cible", "PowerShell", { command: "Get-Content x.txt,y.txt" });
+pass("contre-epreuve : virgule dans un nom entre guillemets (jetons benins)", "PowerShell", {
+  command: 'Get-Content "a,b.txt"',
+});
+pass("contre-epreuve : virgule en bash n'est pas un separateur d'operande", "Bash", { command: "cat x.txt,y.txt" });
+
+// --- famille 4 : verbe d'affichage alimente par un pipeline de fichiers (PowerShell)
+deny("PowerShell : Get-ChildItem * | Get-Content", "PowerShell", { command: "Get-ChildItem * | Get-Content" });
+deny("PowerShell : gci | cat", "PowerShell", { command: "gci | cat" });
+deny("PowerShell : Get-ChildItem | gc", "PowerShell", { command: "Get-ChildItem | gc" });
+deny("PowerShell : Get-ChildItem -Force | Get-Content", "PowerShell", {
+  command: "Get-ChildItem -Force | Get-Content",
+});
+deny("PowerShell : dir | type", "PowerShell", { command: "dir | type" });
+deny("PowerShell : chaine de trois etages finissant au verbe", "PowerShell", {
+  command: "Get-ChildItem * | Where-Object { $_.Length -gt 0 } | Get-Content",
+});
+deny("PowerShell : pipeline continue a la ligne apres |", "PowerShell", { command: "Get-ChildItem * |\nGet-Content" });
+deny("PowerShell : affectation puis pipeline de fichiers", "PowerShell", {
+  command: "$x = Get-ChildItem * | Get-Content",
+});
+pass("contre-epreuve : upstream texte (Write-Output) | cat", "PowerShell", { command: "Write-Output hi | cat" });
+pass("contre-epreuve : upstream processus | Select-String", "PowerShell", { command: "Get-Process | Select-String foo" });
+pass("contre-epreuve : bash ls | cat n'imprime que des noms", "Bash", { command: "ls | cat" });
+
+// --- famille G : lecture .NET hors vocabulaire (reelle sous PowerShell 5.1 et 7)
+deny("PowerShell : File::ReadAllText", "PowerShell", { command: "[System.IO.File]::ReadAllText('.env')" });
+deny("PowerShell : File::ReadAllBytes, chemin complet", "PowerShell", {
+  command: "[System.IO.File]::ReadAllBytes('C:\\x\\.env')",
+});
+deny("PowerShell : File::ReadAllLines sur settings.json", "PowerShell", {
+  command: "[System.IO.File]::ReadAllLines('.claude/settings.json')",
+});
+deny("PowerShell : alias de namespace IO.File, OpenRead", "PowerShell", { command: "[IO.File]::OpenRead('.env')" });
+deny("PowerShell : File::OpenText", "PowerShell", { command: "[System.IO.File]::OpenText('.env')" });
+deny("PowerShell : ReadAllText d'une forme eclatee Join-Path", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText((Join-Path $HOME '.claude' 'settings.json'))",
+});
+deny("PowerShell : ReadAllText relatif apres cd d'ancre", "PowerShell", {
+  command: "cd ~/.claude; [System.IO.File]::ReadAllText('settings.json')",
+});
+deny("PowerShell : ReadAllText, deuxieme appel d'une ligne", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('.env'); [System.IO.File]::ReadAllText('a.txt')",
+});
+pass("contre-epreuve : File::Exists ne lit rien", "PowerShell", { command: "[System.IO.File]::Exists('.env')" });
+pass("contre-epreuve : File::WriteAllText n'affiche rien", "PowerShell", {
+  command: "[System.IO.File]::WriteAllText('out.txt','x')",
+});
+pass("contre-epreuve : ReadAllText sur un fichier benin", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt')",
+});
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un

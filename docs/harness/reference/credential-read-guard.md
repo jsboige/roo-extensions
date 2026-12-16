@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (863 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (894 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -75,6 +75,15 @@ La chaîne `cmd` est lue jusqu'à la commande : `cmd /c type .env`, `cmd /c if e
 `cmd /c if errorlevel 0 type .env`, `cmd /c if 1==1 type .env`, `cmd /v:on /c type .env`, et `--%`
 (arrêt de parsing) devant ou après le commutateur. L'extension `.com` compte comme `.exe`
 (`more.com .env`).
+
+**Trois familles hors position de commande** (volet suivant de #5315) : la **liste à virgules**
+PowerShell — `Get-Content .env,x.txt` (la virgule y est l'opérateur de tableau) ; le **verbe alimenté
+par un pipeline de fichiers** — `Get-ChildItem * | Get-Content`, `gci | cat`, `… | Where-Object …
+| Get-Content` (un étage amont `Get-ChildItem`/`gci`/`ls`/`dir`, `Get-Item`/`gi`, `Resolve-Path`/`rvpa`
+fait lire au verbe les fichiers qu'il énumère ; un étage de texte — `git status 2>&1 | cat` — passe
+toujours) ; la **lecture .NET** — `[System.IO.File]::ReadAllText('.env')` et ses sœurs `ReadAllBytes`,
+`ReadAllLines`, `ReadLines`, `OpenText`, `OpenRead`, `Open`, `…Async`, alias `IO.File` (les arguments
+sont classés comme un opérande de verbe).
 
 **L'opérande d'une conditionnelle `cmd`** : `cmd /c if not exist a(b) type .env` est refusé — le
 shell **lit** le fichier (mesure `cmdraw` du 12/12 : `exist` ne prend qu'un jeton, `a(b)` en fait
@@ -594,17 +603,27 @@ déploie rien.
   `*>` (outil PowerShell) n'est plus lu comme un opérande — et depuis la revue du 11/12, l'état de ce
   joker est calculé depuis le **début** de la commande, pas depuis le verbe ; la parité des segments
   voisins elle-même n'est pas corrigée.
-- **Verbe non précédé d'un séparateur reconnu** (mesuré 11/12, shells PowerShell 5.1 et 7.7.0, hors du
-  changement `*>` — identique avant et après) : la garde reconnaît un verbe qui suit un séparateur
-  (`;`, `|`, `&`, une fin de ligne, `(`). Un verbe écrit juste après une **accolade ouvrante** ou un
-  `then`/`do` **passe**, et le fichier est lu : `& { Get-Content <cible> }`,
-  `if ($true) { Get-Content <cible> }`, `foreach ($f in 'a') { gc <cible> }`, le corps d'une
-  `function`, `$(Get-Content <cible>)`. Passent aussi, sans redirection : `cmd --% /c type <cible>`,
-  la liste à virgules `Get-Content <cible>,x.txt`, le verbe alimenté par un pipeline
-  `Get-ChildItem * | Get-Content`. Formes bash de la même famille (`{ cat <cible>; }`,
-  `if true; then cat <cible>; fi`, `for …; do cat <cible>; done`) : lecture mesurée en shell réel
-  (Git Bash, 11/12). Inventaire complémentaire (retour chariot seul, `return`/`throw`, `cmd` avec
-  `/k` `/r` `call` `if exist`, `more.com`) : #5315. À traiter dans un volet distinct.
+- **Positions et familles du verbe d'affichage (#5315)** : les positions mesurées les 11-12/12 en
+  shell réel (PowerShell 5.1.26100 et 7.7.0, Git Bash) sont couvertes depuis #5329 (fusionnée le
+  15/12) — corps de bloc (`& { … }`, `if`, `foreach`, `switch`, `do`, `try`, corps de `function`),
+  mots-clés PowerShell (`return`, `throw`) et bash (`then`, `else`, `do`, `time`, `!`, conditions),
+  retour chariot seul, chaîne `cmd` (`/c`, `/k`, `/r`, `--%`, `call`, `if exist`), enveloppes
+  PowerShell, affectation, `cd` d'ancre dans un bloc, enveloppes bash (`timeout`, `xargs`, `nice`,
+  `nohup`), extension `.com`. Le volet suivant de #5315 couvre les trois familles restantes :
+  - **liste à virgules PowerShell** (`Get-Content <cible>,x.txt`) : la virgule y est l'opérateur de
+    tableau, elle sépare les opérandes du verbe ;
+  - **verbe alimenté par un pipeline de fichiers** (`Get-ChildItem * | Get-Content`, `gci | cat`,
+    `… | Where-Object … | Get-Content`, pipeline continué à la ligne après `|`) : un étage amont
+    fournisseur de fichiers (`Get-ChildItem`/`gci`/`ls`/`dir`, `Get-Item`/`gi`, `Resolve-Path`/`rvpa`)
+    fait lire au verbe les fichiers qu'il énumère — refus en dur, comme un opérande dynamique. Un
+    étage de texte (`git status 2>&1 | cat`, `Write-Output … | cat`) passe toujours ;
+  - **lecture .NET hors vocabulaire** (`[System.IO.File]::ReadAllText('X')`, `ReadAllBytes`,
+    `ReadAllLines`, `ReadLines`, `OpenText`, `OpenRead`, `Open`, suffixe `Async`, alias de namespace
+    `IO.File`) : les arguments sont classés par les mêmes règles qu'un opérande de verbe.
+  **Limites qui restent dans ces familles** : un opérande dynamique sans `*>` non nommé dans le texte
+  (`Get-Content $f`, `$f | Get-Content` — cf. « Opérande dynamique sans `*>` ») ; les autres lectures
+  .NET hors `[IO.File]::<méthode>(…)` (`[System.IO.FileInfo]`, `StreamReader`) ; une virgule dans un
+  nom de fichier entre guillemets sous PowerShell est découpée en deux jetons (sur-refus assumé).
 - **Retrait coupé dans le doute** : après une construction que le scan ne sait pas lire (un `#` après
   `=`, `>`, `)` ou `}`, un guillemet typographique, `--%`), un `*>` de premier niveau plus loin garde
   la lecture d'avant cette modification (refusé). Effet assumé : le refus est celui que la garde

@@ -564,6 +564,12 @@ const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 // verbe. Le point n'y decoupe rien (#5363) : colle au verbe, il RESTE dans
 // l'operande (`type.env` lit `.env`, `type.a.txt` cherche `.a.txt`).
 const TOKEN_SPLIT_CMD_RE = /[\s|;&<>()"'`=,]+/;
+// Outil PowerShell (#5315, famille 3) : la VIRGULE y est l'operateur de
+// tableau — `Get-Content .env,x.txt` passe au verbe les DEUX chemins, et le
+// fichier est lu. Elle separe donc les jetons comme en zone cmd.exe, hors
+// de cette zone (`cmd` a deja TOKEN_SPLIT_CMD_RE). Un chemin qui contiendrait
+// une virgule entre guillemets est lu comme deux jetons : sur-refus assume.
+const TOKEN_SPLIT_PS_RE = /[\s|;&<>()"'`,]+/;
 
 // Forme collee `-Param:valeur` (PowerShell). Deux parametres portent une
 // valeur que le verbe ne lit PAS comme un chemin : `pattern` (un motif
@@ -806,45 +812,72 @@ function topLevelMap(text) {
 // elle, ne le voyait pas : elle n'a jamais eu 2 000 verbes). La carte est des
 //ormais calculee UNE FOIS sur toute la commande, en une passe lineaire.
 const CONTINUES_LINE_RE = /[|{(,=]/;
+// #5315, famille 4 : un verbe d'affichage NOURRI PAR UN PIPELINE lit les
+// fichiers que l'etage amont produit quand cet etage est un fournisseur de
+// fichiers PowerShell (`Get-ChildItem * | Get-Content` lit tout le dossier,
+// `gci | cat` aussi : `cat`/`type`/`gc` sont ses alias). Un etage de texte
+// (`git status 2>&1 | cat`) ne donne que des chaines au verbe — deja la
+// lecture de `main`, assertion verte de la suite. L'etage amont est reconnu a
+// sa tete de commande ; le drapeau suit la chaine de pipes jusqu'au verbe.
+// `$x = Get-ChildItem * | Get-Content` : l'affectation fait partie de l'etage.
+const FILE_SOURCE_STAGE_RE =
+  /^\s*(?:(?:\$[\w:{}.]+\s*=\s*))?(?:&\s*)?(?:(?:[\w.-]+[\\/])?)(?:get-childitem|gci|ls|dir|get-item|gi|resolve-path|rvpa)(?![A-Za-z0-9_-])/i;
 function pipeFeedMap(text, top) {
   const n = text.length;
   const fed = new Array(n);
+  const fileFed = new Array(n);
   let open = false; // un `|` top-level est ouvert ?
+  let hasFileSource = false; // un etage amont de l'instruction est un fournisseur de fichiers ?
+  let stageStart = 0; // debut de l'etage courant (apres le dernier `|` ou la fin d'instruction)
   let lastSig = ""; // dernier caractere top-level significant (ni blanc ni hors-chaine)
   for (let i = 0; i < n; i++) {
     if (!top[i]) {
       // hors chaine ou en commentaire : l'etat du pipeline ne change pas, et
       // ce caractere n'est pas significant.
       fed[i] = open;
+      fileFed[i] = open && hasFileSource;
       continue;
     }
     const c = text[i];
     if (c === "\n" || c === "\r") {
       // une fin de ligne qui ne continue rien ferme l'instruction
-      if (!CONTINUES_LINE_RE.test(lastSig)) open = false;
+      if (!CONTINUES_LINE_RE.test(lastSig)) {
+        open = false;
+        hasFileSource = false;
+        stageStart = i + 1;
+      }
       fed[i] = open;
+      fileFed[i] = open && hasFileSource;
       continue;
     }
     if (c === ";") {
       open = false;
+      hasFileSource = false;
       lastSig = c;
+      stageStart = i + 1;
       fed[i] = open;
+      fileFed[i] = false;
       continue;
     }
     if (c === "|") {
+      if (FILE_SOURCE_STAGE_RE.test(text.slice(stageStart, i))) hasFileSource = true;
       open = true;
       lastSig = c;
+      stageStart = i + 1;
       fed[i] = true;
+      fileFed[i] = hasFileSource;
       continue;
     }
     if (PS_SPACE_RE.test(c)) {
       fed[i] = open;
+      fileFed[i] = open && hasFileSource;
       continue;
     }
     lastSig = c;
     fed[i] = open;
+    fileFed[i] = open && hasFileSource;
   }
-  return fed;
+  return { fed, fileFed };
 }
 
 // Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`), dans le
@@ -1316,9 +1349,11 @@ function escapedByBackslash(text, i) {
 // (`^^`, ou sous guillemets) nomme un fichier qui n'est pas une cible.
 const CMD_CARET_RE = /\^/g;
 
-function tokensOf(text, cmd) {
+function tokensOf(text, cmd, ps) {
   const t = cmd ? String(text).replace(CMD_CARET_RE, "") : String(text);
-  return t.split(cmd ? TOKEN_SPLIT_CMD_RE : TOKEN_SPLIT_RE).filter(Boolean);
+  return t
+    .split(cmd ? TOKEN_SPLIT_CMD_RE : ps ? TOKEN_SPLIT_PS_RE : TOKEN_SPLIT_RE)
+    .filter(Boolean);
 }
 
 // Retire le TEXTE des commentaires avant le decoupage en jetons : un `#` qui
@@ -1604,6 +1639,116 @@ function isGlue(map, j) {
 // `cmd` (zone cmd.exe) : le segment du verbe se lit avec les separateurs de
 // cmd.exe (TOKEN_SPLIT_CMD_RE) ; son point-virgule fermant, hors des
 // guillemets de cmd seulement, est decide par segmentEnd.
+// #5315, famille G : lecture hors vocabulaire par une methode statique .NET.
+// `[System.IO.File]::ReadAllText('.env')` (PowerShell 5.1 et 7) imprime le
+// fichier sans aucun verbe d'affichage : la garde ne voyait rien. Les methodes
+// de lecture de File sont reconnues (alias de namespace `IO.File` compris),
+// leurs arguments sont classes par les memes regles qu'un operande de verbe
+// (chemin nomme, relatif au dossier d'un `cd`, joker, forme eclatee). Les
+// methodes d'ecriture ou d'existence (`Exists`, `WriteAllText`) ne lisent rien
+// et restent hors du motif.
+const DOTNET_READ_RE =
+  /\[\s*(?:System\.)?IO\.File\s*\]\s*::\s*(?:ReadAllText|ReadAllBytes|ReadAllLines|ReadLines|OpenText|OpenRead|Open)(?:Async)?(?![A-Za-z0-9_])\s*\(/gi;
+function scanDotNetReads(text, cds, ctx) {
+  if (!ctx || ctx.tool !== "PowerShell" || !DOTNET_READ_RE.test(text)) {
+    DOTNET_READ_RE.lastIndex = 0;
+    return { hit: null, doubtful: false };
+  }
+  DOTNET_READ_RE.lastIndex = 0;
+  let m;
+  let doubtful = false;
+  while ((m = DOTNET_READ_RE.exec(text)) !== null) {
+    const open = m.index + m[0].length - 1; // index de la parenthese ouvrante
+    let depth = 0;
+    let inS = false;
+    let inD = false;
+    let i = open;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (inS) {
+        if (c === "'") {
+          if (text[i + 1] === "'") i += 1;
+          else inS = false;
+        }
+        continue;
+      }
+      if (inD) {
+        if (c === "`") {
+          i += 1;
+          continue;
+        }
+        if (c === '"') inD = false;
+        continue;
+      }
+      if (c === "'") {
+        inS = true;
+        continue;
+      }
+      if (c === '"') {
+        inD = true;
+        continue;
+      }
+      if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    const inner = text.slice(open + 1, i);
+    if (!inner.trim()) continue;
+    const cwd = cwdBefore(cds, m.index);
+    const anchors = anchorsOf(cwd);
+    const tokens = tokensOf(stripComments(inner, ctx.tool), false, true);
+    const hit = classifyTokens(tokens, cwd, anchors);
+    if (hit) return hit;
+    if (tokens.some((tok) => isDoubtful(tok, anchors))) doubtful = true;
+  }
+  return { hit: null, doubtful };
+}
+
+// Classement des jetons d'une commande en cible : chemin nomme (variantes
+// incluses), operande relatif au dossier d'un `cd`, forme eclatee
+// `gc (Join-Path $HOME .claude settings.json)`, joker. Partage par le segment
+// d'un verbe et par la lecture .NET `[System.IO.File]::ReadAllText(…)` (#5315).
+// `anchors` est complete ici (segments `.claude` / `.claudish` vus dans les
+// jetons) et relu par l'appelant pour `isDoubtful`.
+function classifyTokens(tokens, cwd, anchors) {
+  for (const tok of tokens) {
+    const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
+    if (segs.includes(".claude")) anchors.add(".claude");
+    if (segs.includes(".claudish")) anchors.add(".claudish");
+  }
+  for (const tok of tokens) {
+    for (const v of variants(tok)) {
+      const hit = classifyPath(v);
+      if (hit) return { hit, doubtful: false };
+    }
+  }
+  // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
+  // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
+  if (cwd) {
+    for (const tok of tokens) {
+      for (const v of variants(tok)) {
+        if (!isRelative(v)) continue;
+        const hit = classifyPath(cwd + "/" + v);
+        if (hit) return { hit, doubtful: false };
+      }
+    }
+  }
+  // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)
+  for (const name of Object.keys(ANCHORED)) {
+    const anchor = ANCHORED[name];
+    if (anchors.has(anchor) && tokens.some((tok) => normalize(tok).toLowerCase() === name)) {
+      return { hit: { kind: kindOf(name), name, typed: "$HOME/" + anchor + "/" + name }, doubtful: false };
+    }
+  }
+  for (const tok of tokens) {
+    const hit = classifyGlob(tok, anchors);
+    if (hit) return { hit, doubtful: false };
+  }
+  return null;
+}
+
 function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   const end = segmentEnd(text, from, bound === undefined ? text.length : bound, cmd, quote0);
   const raw = text.slice(from, end);
@@ -1642,42 +1787,13 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // 14/12 sur ce siege, cmd.exe 10.0.26100 : marqueur imprime). Retire, il
   // laissait la cible hors du scan : exit 0 la ou `main` refuse.
   const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
-  const segTokens = tokensOf(readable(seg), cmd);
-  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd));
+  // #5315, famille 3 : sous PowerShell, la virgule separe les operandes.
+  const psComma = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
+  const segTokens = tokensOf(readable(seg), cmd, psComma);
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd, psComma));
   const anchors = anchorsOf(cwd);
-  for (const tok of tokens) {
-    const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
-    if (segs.includes(".claude")) anchors.add(".claude");
-    if (segs.includes(".claudish")) anchors.add(".claudish");
-  }
-  for (const tok of tokens) {
-    for (const v of variants(tok)) {
-      const hit = classifyPath(v);
-      if (hit) return { hit, doubtful: false };
-    }
-  }
-  // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
-  // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
-  if (cwd) {
-    for (const tok of tokens) {
-      for (const v of variants(tok)) {
-        if (!isRelative(v)) continue;
-        const hit = classifyPath(cwd + "/" + v);
-        if (hit) return { hit, doubtful: false };
-      }
-    }
-  }
-  // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)
-  for (const name of Object.keys(ANCHORED)) {
-    const anchor = ANCHORED[name];
-    if (anchors.has(anchor) && tokens.some((tok) => normalize(tok).toLowerCase() === name)) {
-      return { hit: { kind: kindOf(name), name, typed: "$HOME/" + anchor + "/" + name }, doubtful: false };
-    }
-  }
-  for (const tok of tokens) {
-    const hit = classifyGlob(tok, anchors);
-    if (hit) return { hit, doubtful: false };
-  }
+  const tokenHit = classifyTokens(tokens, cwd, anchors);
+  if (tokenHit) return tokenHit;
   // Le joker `*` de `*>` disparait du segment : le refus qu'il apportait
   // disparait avec. Si l'operande du verbe est DYNAMIQUE (sous-expression,
   // variable, tableau, bloc de script), le segment lit un ensemble CALCULE —
@@ -1720,6 +1836,17 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   ) {
     return {
       hit: { kind: "dynamic-operand", name: "operande dynamique", typed: "" },
+      doubtful: false,
+    };
+  }
+  // #5315, famille 4 : verbe d'affichage PowerShell nourri par un pipeline
+  // dont un etage amont est un fournisseur de fichiers (`Get-ChildItem * |
+  // Get-Content`, `gci | cat`) : le verbe sans operande lit les fichiers que
+  // cet etage enumere — tout le dossier. Les fichiers ne sont pas nommes dans
+  // le texte : refus en dur, comme un operande dynamique.
+  if (ctx && ctx.tool === "PowerShell" && ctx.fileFed && ctx.fileFed[verbIndex]) {
+    return {
+      hit: { kind: "dynamic-operand", name: "verbe alimente par un pipeline", typed: "" },
       doubtful: false,
     };
   }
@@ -1975,12 +2102,18 @@ function scanCommand(command, tool) {
   const text = String(command || "");
   const cds = cdEvents(text, CMD_MENTION_RE.test(text));
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
-  const lex = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
+  // La carte de premier niveau sert au retrait de `*>` ET, depuis #5315, a la
+  // lecture des etages de pipeline (famille 4) : elle est donc calculee aussi
+  // pour une commande PowerShell qui porte un `|`.
+  const lex =
+    tool === "PowerShell" && (text.indexOf("*>") !== -1 || text.indexOf("|") !== -1) ? topLevelMap(text) : null;
   const top = lex ? lex.top : null;
   // La carte « nourri par un pipeline » est calculee UNE FOIS sur toute la
   // commande (mesure 12/12 : le regard arriere etait O(texte) PAR VERBE —
   // 9 187 ms pour 2 000 verbes sur 42 Ko, la ou `main` en mettait 70).
-  const fed = top ? pipeFeedMap(text, top) : null;
+  const feedMap = top ? pipeFeedMap(text, top) : null;
+  const fed = feedMap ? feedMap.fed : null;
+  const fileFed = feedMap ? feedMap.fileFed : null;
   // Une commande qui MENTIONNE cmd (cmd, cmd.exe, ComSpec -- la zone cmd.exe
   // de #5331) garde le TEXTE de ses commentaires dans le scan : dans un
   // argument de cmd.exe, un `#` n'ouvre rien. Le retrait de texte (PR
@@ -1995,6 +2128,7 @@ function scanCommand(command, tool) {
     sub: lex ? lex.sub : null,
     unknownFrom: lex ? lex.unknownFrom : -1,
     fed,
+    fileFed,
     noComments: cmdMention,
   };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
@@ -2027,6 +2161,10 @@ function scanCommand(command, tool) {
   const cmd = scanCmdType(text, cds, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
   if (cmd.doubtful) doubtful = true;
+  // #5315 : lecture .NET hors vocabulaire (`[System.IO.File]::ReadAllText(…)`).
+  const dotnet = scanDotNetReads(text, cds, ctx);
+  if (dotnet.hit) return { hit: dotnet.hit, doubtful: false };
+  if (dotnet.doubtful) doubtful = true;
   return { hit: null, doubtful };
 }
 
