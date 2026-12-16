@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (670 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (694 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -525,6 +525,14 @@ déploie rien.
 
 ## Limites connues (à ne pas découvrir sur un incident)
 
+- **Glob d'étoiles géant et contrat d'erreur** (#5402) : `classifyGlob` construisait une expression
+  régulière depuis l'opérande (`^[^/]*[^/]*…`) ; à ~15 000 étoiles le moteur levait `SyntaxError`,
+  avalée par le `catch` d'entrée du hook -> exit 0 (fail-open ; N = 10 000 refusé, N = 15 000 et
+  50 000 passaient, mesuré 14/12) ; avec un autre opérande (`.env`) le refus partait avant. Le
+  classifieur est désormais un scanner linéaire sans regex (`globMatch`, même langage que le motif
+  d'avant : différentiel 200 000 cas, 0 écart) ; 10 000, 15 000, 50 000 étoiles sont refusés.
+  **Reste** : toute exception non prévue dans le hook est encore avalée en exit 0 (contrat d'erreur
+  historique) — le passer en fail-closed (exit 2) est un arbitrage, hors du correctif.
 - **Sauvegardes hors périmètre** : `settings.json.bak-20261019` porte les mêmes valeurs et passe.
   C'est une décision de première passe (six noms exacts) ; le compteur `UNPARSED` sert à mesurer
   combien de fois ça arrive avant d'étendre.
