@@ -850,6 +850,10 @@ jobs:
           # or a runner change would skip them silently with the step still green.
           python3 -m pip install --quiet pyyaml
           python3 -m unittest discover -s scripts/testing/python
+          # #5274: the throwaway-PG e2e check (run-pg-e2e-check.py + its schtask
+          # installer) is guarded by a stdlib suite in that same discovery --
+          # a green verdict requires EXACTLY 10 passed / 0 failed / 0 pending, so
+          # the "3 suites, all skipped, exit 0" silent mode can never come back.
           # #4161 follow-up: the zoo-profile suite is PYTEST-style (plain test_
           # functions + asserts), so `unittest discover` collects NOTHING from it --
           # a discovery line here would be a silent green void. Invoked explicitly,

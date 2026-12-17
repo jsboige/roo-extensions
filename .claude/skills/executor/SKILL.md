@@ -13,7 +13,7 @@ triggers:
   priority: normal
 metadata:
   author: "Roo Extensions Team"
-  version: "3.10.3"
+  version: "3.11.0"
   compatibility:
     surfaces: ["claude-code"]
     restrictions: "Requiert acces aux MCPs roo-state-manager"
@@ -21,8 +21,8 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.10.3 (Phase 0 pré-vol : `[ENV-MISSING]` — exit 1 quand le `.env` vivant du RSM est absent ou vide, #5218)
-**Precedent:** 3.10.2 (Phase 1 étape 6 : lecture du canal agrégé `fleet-view/last-check.json`, case 19 #3833)
+**Version:** 3.11.0 (Phase 1 étape 7 : lecture du canal e2e PostgreSQL `pg-e2e/last-run.json`, #5274)
+**Precedent:** 3.10.3 (Phase 0 pré-vol : `[ENV-MISSING]` — exit 1 quand le `.env` vivant du RSM est absent ou vide, #5218)
 **Cree:** 2026-03-28
 **MAJ:** 2026-12-09 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
 **Usage:** `/executor`
@@ -114,6 +114,7 @@ Executer en parallele quand possible :
 4. **PRs ouvertes (ANTI-DOUBLE-CLAIM)** : les DEUX depots (#3407) — `gh pr list --state open --limit 50 --json number,title,headRefName --repo jsboige/roo-extensions` puis idem `--repo jsboige/jsboige-mcp-servers`
 5. **Git state** : `git log --oneline -5`
 6. **Canal agrege (case 19, #3833)** : si `~/.roo-state-manager/fleet-view/last-check.json` existe, lire son `verdict` (et `readers.*.error`). `attention` → relayer au dashboard `[WARN]` avec les sieges/machines nommes ; `instrument` → `[WARN]` aussi (rien n'a ete mesure). Producteur : `scripts/diagnostic/run-fleet-view-check.py`, tache planifiee `roo-fleet-view-check`. Fichier absent = tache non installee sur ce siege : le dire, ne rien conclure.
+7. **Canal e2e PostgreSQL (#5274)** : si `~/.roo-state-manager/pg-e2e/last-run.json` existe, lire `verdict`/`exit`/`started_at`. `red` (exit 1) = au moins un test a ECHOUE sur un vrai PG : relayer `[WARN]` avec les titres d'assertions en echec (record `vitest.failures`) ; `instrument` (exit 2) = rien n'a ete mesure : `[WARN]` aussi ; `reporting` (exit 3) = verdict vert mais post non parti : une ligne `[INFO]`. Un record vieux de plus de 48 h = la tache quotidienne n'a pas tire : le dire, ne rien conclure. Fichier absent = tache non installee sur ce siege : le dire. Producteur : `scripts/scheduling/run-pg-e2e-check.py`, tache planifiee `roo-pg-e2e-check` (installateur `install-pg-e2e-check-schtask.ps1`). **Le producteur poste deja sa propre ligne** `[PG-E2E #5274]` sur le dashboard : la relecture sert a ne pas laisser un rouge sans suite, pas a re-poster un doublon quotidien.
 
 **Resume concis (10 lignes max) :**
 ```
