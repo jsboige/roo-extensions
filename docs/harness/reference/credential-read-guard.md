@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (670 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (722 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -712,6 +712,56 @@ déploie rien.
   même, `cd /d <dossier>` perd l'ancre du dossier — `cmd /c "cd /d .claude && type settings.json"`
   lit `.claude\settings.json` et passe. **Issue #5363** (mesures et matrice complète) ; voir
   § « La zone `cmd.exe` » pour ce que la zone couvre.
+- **Verbe coupé par un retour chariot isolé** (#5351) : un retour chariot isolé (`0x0D` sans `0x0A`) n'a
+  pas le même sens dans les deux outils (mesuré 14/12 sur myia-web2, marqueur synthétique, aucun fichier
+  réel lu). **Git Bash 5.3.15 et cmd.exe 10.0.26300 le retirent** : `ca` + CR + `t .env` exécute
+  `cat .env` et **lit le fichier** (contre-épreuve : cible absente, le shell répond
+  `cat: <chemin>: No such file or directory`) ; même lecture quand le CR est dans l'opérande (bash,
+  cmd.exe), dans le `cd` (bash) ou sous `cmd /c "…"`. **PowerShell 5.1 et 7 terminent l'instruction au
+  CR** : `ca` + CR + `t .env` ne lit rien (`ca`, commande inconnue), mais `gc .env` + CR + `x` **lit la
+  cible** (l'instruction s'arrête au CR). La garde ne voyait aucun verbe — `VERB_RE` exige des lettres
+  contiguës et la jointure de #5291 ne recolle que les continuations de ligne : sortie 0, rien au
+  journal. Correctif : **deux lectures**, un refus dès que l'une nomme une cible — le texte brut, où
+  un CR isolé sépare les jetons **et ouvre une instruction** : un verbe qui le SUIT est vu
+  (`Write-Output ok` + CR + `gc .env` est lu par PowerShell 5.1 et 7.7.1 — vérification du 14/12,
+  F1 : sans cette position de verbe, les deux lectures sortaient 0) — et le texte **sans ses CR
+  isolés** (la lecture de Git Bash et de cmd.exe). Le CR d'un CRLF n'est pas isolé : il reste en
+  place.
+  **Différentiel publié** (hook de `main` `dc5385b6` contre hook corrigé, en processus, 14/12) : 85 905 textes sans CR
+  isolé, 0 verdict différent ; 4 936 textes portant un CR isolé, 512 refus conservés, **aucun levé**,
+  312 nouveaux — tous celui du texte sans son CR, tous un verbe d'affichage devant une cible. Sur le
+  corpus CR de la vérification du 14/12 (13 472 textes, `diff.js`) : 2 882 refus conservés, **aucun
+  levé**, 3 831 nouveaux — 3 803 par la lecture sans CR et 28 par la lecture brute (verbe après un
+  CR). **Rouge d'avant** (suite corrigée contre le hook de `main` `dc5385b6`, 14/12) : 35 échecs sur 239. **Mutants
+  tués** : la lecture brute retirée seule, 5 échecs (les formes PowerShell à cible tronquée et le
+  verbe après CR) ; la lecture sans CR retirée, 33 échecs. **Effets assumés, mesurés** : la seconde
+  lecture refuse, sous PowerShell, un verbe ou un opérande coupé par un CR (le shell n'y lit rien —
+  même classe que le jeton coupé par un backtick, #5287) et, sous bash, le verbe dans une chaîne ou
+  un heredoc (déjà refusés sans CR) ; la lecture brute refuse, sous bash, un verbe précédé d'un CR
+  (le CR y est un caractère ordinaire : fail-closed, 28 textes du corpus ci-dessus). **Dépendance** : la forme collée `ca` + CR +
+  `t<cible>` rend, CR retiré, `cat<cible>` — la redirection d'entrée collée au verbe, famille de #5323
+  (0 sur `main`, 2 sur rx#5346) ; la suite n'y exige que la parité avec et sans CR, le refus viendra de
+  la PR qui ferme #5323.
+  **Re-mesure du 17/12, après rebase sur `main` `3d528b47`** (#5315 comprise). La lecture brute est
+  celle de `main` — sa classe de début d'instruction (`VERB_SEP`) porte déjà `\r`, un verbe qui suit un
+  CR y est vu ; la branche n'apporte que la seconde lecture : le corps de `scanCommand` devient
+  `scanCommandText(text, tool)` (la lecture d'UN texte, avec le paramètre `tool` de #5315), jouée sur
+  le texte brut puis sur le texte sans ses CR isolés. **Suite** : 670 → 722 assertions, ALL GREEN ;
+  rouge d'avant (suite de 722 contre le hook de `main`) : 36 échecs. **Mutants tués** : lecture sans
+  CR retirée, 36 échecs (le même ensemble que le rouge d'avant) ; lecture brute retirée seule,
+  6 échecs (les trois cibles tronquées, les deux verbes après CR, et « retour chariot seul entre
+  deux instructions ») ; `LONE_CR_RE` sans le drapeau `g`, 1 échec (l'assertion dédiée).
+  **Différentiel** (en processus, les deux outils) : 5 916 textes sans CR isolé, 0 verdict différent ;
+  27 136 textes à CR isolé, 5 924 refus conservés, **aucun levé**, 7 658 nouveaux — tous le verdict
+  du texte sans son CR ; 210 textes à deux CR, 0 levé ; 0 exception. **Lignes de l'issue**, par
+  l'exécutable réel : 6 sur 7 passent de 0 à 2 sur les trois cibles ; la forme collée reste à 0
+  (dépendance ci-dessus). **Formes `cmd.exe` de po-2024** (17/12 ; lues en vrai shell par PS 7.6.11,
+  PS 5.1 et Git Bash) : `cmd /c "ty` + CR + `pe .env"` et `cmd /c "cd .claude && ty` + CR + `pe
+  settings.json"` passent de 0 sur `main` à 2 — sur la base d'avant le rebase (`dc5385b6`, avant
+  #5315), la seconde sortait 0 : l'ancre du `cd` derrière le guillemet n'y existait pas. Une
+  troisième, `chdir .claude && ty` + CR + `pe settings.json`, rend le verdict de son texte sans CR
+  (0) : `chdir` est l'alias cmd.exe de `cd` et n'entre dans aucune ancre — #5414, hors de ce
+  correctif.
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
