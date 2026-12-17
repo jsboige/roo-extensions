@@ -31,12 +31,38 @@ Describe 'Rebuild legacy build/ fallback, static contract (#5456)' {
     BeforeAll {
         $root = Join-Path $PSScriptRoot '..\..\..'
         $script:rebuildRaw = Get-Content -LiteralPath (Join-Path $root 'scripts\mcp\rebuild-roo-state-manager.ps1') -Raw
+
+        # AST count (review of rx#5459, P3): a Join-Path command with 4+ elements carries a
+        # third positional argument whatever the quoting; PowerShell 5.1 binds two only.
+        function Get-JoinPathThreeArg([string]$Text) {
+            $tokens = $null
+            $parseErrors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($Text, [ref]$tokens, [ref]$parseErrors)
+            @($ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst] -and
+                    $node.GetCommandName() -ieq 'Join-Path' -and
+                    $node.CommandElements.Count -ge 4
+            }, $true) | ForEach-Object { "line $($_.Extent.StartLineNumber): $($_.Extent.Text)" })
+        }
     }
 
     It 'passes no third positional argument to Join-Path (PowerShell 5.1 binds two only)' {
-        $lines = $script:rebuildRaw -split "`r?`n"
-        $threeArg = @($lines | Where-Object { $_ -match 'Join-Path\s+\S+\s+"[^"]+"\s+"[^"]+"' })
-        $threeArg | Should -BeNullOrEmpty
+        Get-JoinPathThreeArg $script:rebuildRaw | Should -BeNullOrEmpty
+    }
+
+    It 'the third-argument guard reads the AST: single-quoted and variable forms are caught too (review of rx#5459, P3)' {
+        $sample = @(
+            "Join-Path `$d 'build' 'index.js'",
+            'Join-Path $d $a $b',
+            'Join-Path (Join-Path $d ''build'') ''index.js'''
+        ) -join "`n"
+
+        $found = @(Get-JoinPathThreeArg $sample)
+
+        $found.Count | Should -Be 2
+        $found[0] | Should -Match "'build' 'index\.js'"
+        $found[1] | Should -Match '\$a \$b'
     }
 
     It 'the legacy fallback nests two Join-Path calls on build and index.js' {
