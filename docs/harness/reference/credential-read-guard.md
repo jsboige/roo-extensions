@@ -219,9 +219,11 @@ comme cmd.exe le lit lui-même :
 douteux, refus par nom), `type^.\env` et `^type\.env` (par nom), `cd /d ".claude" && …` et
 `pushd /d .claude && …` (cmd rejette la syntaxe, l'ancre pose quand même le nom nu).
 
-**Restent non couverts** (mesurés le 14/12, hors du périmètre de l'issue) : `chdir` (`cmd /c
-"chdir .claude && type settings.json"` et `chdir /d` lisent et passent — suivi en issue séparée) ;
-les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd. Deux familles, à ne
+**Restent non couverts** : `chdir` (`cmd /c "chdir .claude && type settings.json"`, `chdir /d`,
+`c^hdir` et `chdir/d` lisent et passent — suivi **#5414**). La revue indépendante du 17/12 rapporte
+également une lecture non refusée lorsque le mot `cmd` est coupé par une continuation avant une chaîne
+`cd /d` (suivi **#5414**), et lorsque le verbe interne est coupé par un retour chariot (suivi **#5351**).
+Les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd. Deux familles, à ne
 pas confondre : **(a)** le séparateur collé au verbe **suivi d'un blanc** (`cat, .env`, `cat; .env`,
 `cat= .env`, `cat^ .env`, `cat/ .env`, et de même `strings`, `head`, `tail`, `less`, `nl` — `more`
 pour le seul circonflexe) **lit** sous cmd.exe et **passe** les trois gardes — 17 faux négatifs
@@ -244,10 +246,10 @@ circonflexe illimité par lettre ; regard**e** sans `, ; =` / sans le point / sa
 sans la condition blanc/séparateur — tué par les seules formes collées devant un chemin ;
 circonflexe non retiré des jetons cmd ; circonflexe retiré hors zone ; `cdEvents` toujours `CD_RE`
 / toujours `CD_CMD_RE` ; `CD_CMD_RE` sans `/d` / sans le guillemet ouvrant ; `scanCommand` sans
-`cmdZone`. **Boîte blanche** (6 pins) : `cdEvents` lit `/d` et le guillemet ouvrant seulement dans
-la zone cmd, le guillemet de fin reste dans le dossier. **Suite** : 647 assertions (119 nouvelles :
-75 refus, 38 contre-épreuves, 6 pins), 77 rouges sur la tête d'avant (74 refus + 3 pins), toutes
-les contre-épreuves vertes des deux côtés. **Différentiel** (corpus A, 13 824 commandes, gardes
+`cmdZone`. **Boîte blanche** (7 pins) : `cdEvents` lit `/d` dans la zone cmd et conserve les
+positions PowerShell, le guillemet de fin reste dans le dossier. **Suite** : 790 assertions (120 nouvelles :
+75 refus, 38 contre-épreuves, 7 pins). La revue indépendante du 17/12 rapporte 71 rouges sur `main`
+`3d528b47` (70 refus et 1 pin), et 670 assertions de `main` vertes sur cette tête. **Différentiel** (corpus A, 13 824 commandes, gardes
 chargées dans un même processus) : 13 824 verdicts identiques, aucun refus nouveau, aucun refus
 levé.
 
