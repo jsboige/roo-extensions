@@ -34,6 +34,15 @@
 #   7. Already armed: the proof line also carries the last fire, compared
 #      with the cadence (an optional sixth slot) -- CronList proves
 #      registration, not firing.
+#   8. The end of the previous conversation is read FIRST, before the
+#      channels (#5475, 2026-12-17, user mandate relayed by po-2023:Maintenance):
+#      by conversation_browser, never the session JSONL (#1785); the list is
+#      filtered by machine and workspace, the reprise session ("current") is
+#      excluded, the view is bounded on the "messageRange" total (it differs
+#      from the list's messageCount, measured 4635 vs 3481), a stale store is
+#      said in the report instead of concluded as "nothing started", the
+#      closing report says whether the previous end was read, and "Ne pas
+#      faire" forbids holding a summary or a [DONE] for the real end.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -82,6 +91,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             # Whitespace folded and bold markers dropped: a clause split by a
             # line wrap or by ** reads the same as when it is written plain.
             $s1n = ($s1 -replace '\s+', ' ') -replace '\*\*', ''
+            $s2n = (($Text.Substring($i2, $i4 - $i2)) -replace '\s+', ' ') -replace '\*\*', ''
             $s5n = (($Text.Substring($i5, $inpf - $i5)) -replace '\s+', ' ') -replace '\*\*', ''
             $npf = $Text.Substring($inpf)
 
@@ -171,6 +181,31 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
                 $findings += 'catch-up: "ce tour est le cycle" is not the reason -- a turn may be unrelated to the cycle'
             }
 
+            # Point 8: the end of the previous conversation is read first, by
+            # conversation_browser, and a stale store is said, not concluded
+            # (#5475, 2026-12-17).
+            if ($s2n -notmatch 'fin de la conversation pr.c.dente, avant les canaux') {
+                $findings += 'previous end: section 2 must read the end of the previous conversation first, before the channels'
+            }
+            if ($s2n -notmatch 'La source est le canal et la fin de la conversation pr.c.dente') {
+                $findings += 'previous end: the channel is not the only source any more -- the end of the previous conversation is'
+            }
+            foreach ($word in @('conversation_browser', 'jamais le JSONL de session', 'action:"current"', 'action:"list"', 'machineId', 'workspacePathMatch:"normalized"', 'action:"view"', 'messageRange', 'du `messageCount` de la liste')) {
+                if (-not $s2n.Contains($word)) { $findings += "previous end: the read is not specified: $word is missing" }
+            }
+            if ($s2n -notmatch 'la fin r.elle n.a pas .t. lue : le dire dans le rapport, ne pas conclure') {
+                $findings += 'previous end: a store whose end is stale must be said in the report, never concluded as "nothing started"'
+            }
+            if ($s2n -notmatch 'il diff.re du `messageCount` de la liste') {
+                $findings += 'previous end: the view bound must be taken from the messageRange total, which differs from the list messageCount'
+            }
+            if ($s5n -notmatch 'fin de la conversation pr.c.dente a .t. lue') {
+                $findings += 'previous end: the closing report must say whether the previous end was read (section 2)'
+            }
+            if ($npf -notmatch 'Tenir un r.sum. .*fin r.elle\*{0,2} de la conversation\s+pr.c.dente') {
+                $findings += '"Ne pas faire": a summary (compaction, handover) or a [DONE] must not be held for the real end of the previous conversation'
+            }
+
             return $findings
         }
 
@@ -212,6 +247,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         ($findings -join "`n") | Should -Match 'case "handed over"'
         ($findings -join "`n") | Should -Match 'deferred tools'
         ($findings -join "`n") | Should -Match 'DONE gate'
+        ($findings -join "`n") | Should -Match 'previous end'
     }
 
     It 'the command of the repo holds the contract (each finding names the clause)' {
@@ -340,5 +376,63 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'already armed: the proof line must carry the last fire'
         $findings | Should -Not -Match 'case "already armed"'
+    }
+
+    It 'MUTANT 20: the previous-end paragraph is dropped (the 2026-12-16 state)' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s)La source est le \*\*canal\*\* et la \*\*fin de la conversation pr.c.dente\*\* . pas la m.moire vive de la\s+session morte\..*?1\. Dashboard workspace' -Put ('La source est le **canal**, pas la memoire vive de la session morte.' + "`r`n`r`n" + '1. Dashboard workspace')
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: section 2 must read the end'
+        $findings | Should -Match 'the read is not specified: conversation_browser'
+        $findings | Should -Not -Match 'case "missing"'
+        $findings | Should -Not -Match 'previous end: the closing report'
+    }
+
+    It 'MUTANT 21: the previous end is read after the channels, not before' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'avant les canaux\*\* \(mandat user' -Put 'apres tous les canaux** (mandat user'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: section 2 must read the end'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 22: the conversation list loses its machine filter' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'workspacePathMatch:"normalized"' -Put 'workspacePathMatch:"exact"'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the read is not specified: workspacePathMatch:"normalized"'
+        $findings | Should -Not -Match 'previous end: section 2'
+    }
+
+    It 'MUTANT 23: the JSONL of the session comes back as the source' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'jamais le JSONL de session' -Put 'ou le JSONL de session'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the read is not specified: jamais le JSONL de session'
+        $findings | Should -Not -Match 'previous end: a store whose end is stale'
+    }
+
+    It 'MUTANT 24: a stale store is concluded instead of said' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire dans le rapport, ne pas conclure' -Put 'conclure qu aucune tache etait en cours'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: a store whose end is stale'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 25: "Ne pas faire" loses the ban on summary-as-real-end' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?m)^- Tenir un r.sum. \([^\r\n]*\r?\n[^\r\n]*\r?\n' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'a summary \(compaction, handover\)'
+        $findings | Should -Not -Match 'previous end: section 2'
+    }
+
+    It 'MUTANT 26: the closing report no longer says whether the end was read' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une ligne dit si la \*\*fin de la conversation pr.c.dente\*\* a .t.\r?\n  lue \(..\), ou pourquoi non\. ' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: the closing report'
+        $findings | Should -Not -Match '"Ne pas faire"'
+    }
+
+    It 'MUTANT 27: the view count is taken from the list, not from messageRange' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'diff.re du `messageCount` de la liste' -Put 'vient du `messageCount` de la liste'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the view bound must be taken from the messageRange total'
+        $findings | Should -Not -Match 'previous end: a store whose end is stale'
     }
 }

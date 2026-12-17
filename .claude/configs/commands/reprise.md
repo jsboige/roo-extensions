@@ -103,7 +103,28 @@ cas, une action chacun :
 
 ## 2. Ce que le cycle précédent laissait à faire
 
-La source est le **canal**, pas la mémoire vive de la session morte.
+La source est le **canal** et la **fin de la conversation précédente** — pas la mémoire vive de la
+session morte.
+
+**D'abord : la fin de la conversation précédente, avant les canaux** (mandat user du 16/12, relayé
+par po-2023:Maintenance). La reprise a lieu dans une conversation neuve ; un résumé (compaction,
+passation) ou un `[DONE]` ne couvre pas la fin réelle. Elle se lit par `conversation_browser`,
+jamais le JSONL de session (#1785) :
+
+- `action:"current"` : l'id de la conversation de reprise — à écarter.
+- `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
+  `lastActivity` : sans filtre de machine la liste est tronquée et la lane n'y est pas (mesuré le
+  17/12). Prendre la plus récente de la lane.
+- `action:"view"` (`view_mode:"single"`, `detail_level:"summary"`, `smart_truncation:true`,
+  `max_output_length` borné) : `messageStart`/`messageEnd` comptent à partir de 0 et se prennent sur
+  le `total` de l'en-tête `messageRange` — il diffère du `messageCount` de la liste (mesuré : 4 635
+  contre 3 481) ; un premier appel à la fin de la liste rend ce `total`, le second lit les dix
+  derniers. `detailLevel` et `startIndex` appartiennent à `summarize` : l'outil les refuse.
+
+Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3. Si le
+dernier message stocké est **antérieur** au dernier post de la lane ou à l'heure du redémarrage, la
+fin réelle n'a pas été lue : le dire dans le rapport, ne pas conclure « rien d'entamé » (#5266 : des
+sessions restent hors du store).
 
 1. Dashboard workspace `section:"all"` : repérer le **dernier message de MA lane**
    (`author.machineId` + `author.workspace` explicites — un post d'une autre lane du même siège
@@ -155,7 +176,8 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 
 - Terminer ce qui était entamé **avant** de rapporter (commit + PR avant tout `[DONE]`).
 - Poster sur le dashboard workspace : ce qui a été **finalisé**, ce qui **reste**, et le **delta
-  d'état** depuis le dernier post. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
+  d'état** depuis le dernier post. Une ligne dit si la **fin de la conversation précédente** a été
+  lue (§2), ou pourquoi non. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
   `gh pr view --json state`).
 - **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
   `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
@@ -172,4 +194,6 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 - Réarmer depuis une session rendue, un worker ou un doublon ; créer le cron d'une autre lane.
 - Poster un `[DONE]` de reprise sans preuve relue.
 - Déduire « rien à faire » d'un canal muet.
+- Tenir un résumé (compaction, passation) ou un `[DONE]` pour la **fin réelle** de la conversation
+  précédente.
 - Poser une question au user : registre.
