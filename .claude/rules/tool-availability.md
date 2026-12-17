@@ -43,3 +43,12 @@ dans `RETIRED_MCP_NAMES` du RSM).
 Déclencher si : MCP critique absent, « tool not found », compte d'outils divergent, MCP retiré détecté.
 **Claude :** STOP → LOG dashboard → DIAG config → FIX → TEST → ESCAL si nécessaire → RESUME.
 **Roo :** STOP → WRITE [CRITICAL] → REPORT → WAIT.
+
+## Outils différés — schéma absent au premier appel (#5337)
+
+Après une compaction (ou tant qu'un outil du jeu différé n'a pas été chargé dans le contexte courant),
+le **premier** appel d'un outil différé échoue avec
+`This tool's input schema was not in your prompt when you called it. The input schema is: {...}`.
+Ce n'est **pas** un rejet des arguments : le schéma n'était pas chargé. Appeler
+`ToolSearch("select:<outil>")`, puis rejouer le même appel — un appel perdu par premier usage d'un
+outil différé et par session.
