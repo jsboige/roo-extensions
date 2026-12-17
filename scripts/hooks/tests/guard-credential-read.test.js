@@ -2211,6 +2211,69 @@ pass("contre-epreuve : ReadAllText sur un fichier benin", "PowerShell", {
   command: "[System.IO.File]::ReadAllText('a.txt')",
 });
 
+// --- revue 6386045218 (po-2024, 17/12) : trois familles fermees, mutants tues -------
+// Mesure du 17/12 (vrai hook, outil Bash) : les trois premieres formes lisaient
+// `.env` sous l'outil Bash (refusees sous l'outil PowerShell) -- la famille 3 y
+// perdait la virgule, la famille 4 le `|` (dans la chaine), la famille G son
+// scan .NET (reserve a l'outil PowerShell). Le corps d'une enveloppe PowerShell
+// est desormais relu avec l'outil PowerShell.
+
+// --- P2-2 : outil Bash, enveloppe PowerShell ---
+deny("Bash : enveloppe PowerShell, liste a virgules", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content .env,x.txt"',
+});
+deny("Bash : enveloppe pwsh, pipeline de fichiers", "Bash", {
+  command: 'pwsh -NoProfile -c "gci | gc"',
+});
+deny("Bash : enveloppe PowerShell, lecture .NET", "Bash", {
+  command: 'powershell -NoProfile -Command "[IO.File]::ReadAllText(\'.env\')"',
+});
+pass("contre-epreuve : enveloppe PowerShell, fichier benin", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content \'x.txt\'"',
+});
+pass("contre-epreuve : enveloppe pwsh, chaine sans lecture", "Bash", {
+  command: 'pwsh -c "Write-Host hello | Select-String -Pattern foo"',
+});
+
+// --- P3-1 : etage fournisseur entre parentheses ou derriere & ---
+deny("PowerShell : pipeline depuis (gci)", "PowerShell", { command: "(gci) | gc" });
+deny("PowerShell : pipeline depuis @(gci)", "PowerShell", { command: "@(gci) | gc" });
+deny("PowerShell : pipeline depuis (Get-ChildItem) | Get-Content", "PowerShell", {
+  command: "(Get-ChildItem) | Get-Content",
+});
+deny('PowerShell : pipeline depuis & "Get-ChildItem"', "PowerShell", {
+  command: '& "Get-ChildItem" | gc',
+});
+deny("PowerShell : pipeline depuis & 'gci'", "PowerShell", { command: "& 'gci' | gc" });
+pass("contre-epreuve : (Get-Date) | Out-Null", "PowerShell", { command: "(Get-Date) | Out-Null" });
+pass("contre-epreuve : (Get-ChildItem) | Measure-Object", "PowerShell", {
+  command: "(Get-ChildItem) | Measure-Object",
+});
+
+// --- P3-2 : mutants survivants (scan .NET, sources, remise a zero du fileFed) -------
+deny("PowerShell : ReadAllText, cible au DEUXIEME appel", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt'); [System.IO.File]::ReadAllText('.env')",
+});
+deny("PowerShell : ReadAllText, cible au TROISIEME appel entre parentheses", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt'); ('b.txt'); [System.IO.File]::ReadAllText('.env')",
+});
+deny("PowerShell : File::ReadLines", "PowerShell", { command: "[IO.File]::ReadLines('.env')" });
+deny("PowerShell : File::ReadAllTextAsync", "PowerShell", {
+  command: "[IO.File]::ReadAllTextAsync('.env')",
+});
+deny("PowerShell : ReadAllText sur un appel .NET imbrique", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText([System.IO.File]::Open('.env'))",
+});
+deny("PowerShell : pipeline depuis Get-Item", "PowerShell", { command: "Get-Item .env | Get-Content" });
+deny("PowerShell : pipeline depuis gi", "PowerShell", { command: "gi .env | gc" });
+deny("PowerShell : pipeline depuis Resolve-Path", "PowerShell", {
+  command: "Resolve-Path .env | Get-Content",
+});
+deny("PowerShell : pipeline depuis rvpa", "PowerShell", { command: "rvpa .env | gc" });
+pass("contre-epreuve : fileFed remis a zero au point-virgule", "PowerShell", {
+  command: "gci * | Out-Null; gc x.txt",
+});
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
@@ -2330,6 +2393,20 @@ timed("#5483, 4000 `-ExecutionPolicy Bypass ` sans -Command (96 Ko)", "Bash", {
 timed("#5483, 2000 programmes entre guillemets sans -Command (96 Ko)", "Bash", {
   command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile '.repeat(2000) + "zzz",
 }, 0, 2000);
+
+// Revue 6386045218 (P2, 17/12) : le scan .NET repartait de chaque appel jusqu'a sa
+// fermante -- O(texte) par appel. Mesure du reviseur sur la tete (`[IO.File]::Open(`
+// x 8 000) : 69 089 ms ; 2 000 : 4 352 ms ; `main` : 1 a 11 ms. Un appel dont le
+// debut precede la fin du dernier scan est saute ; le scan est lineaire.
+timed("PowerShell, 8000 `[IO.File]::Open(` sans lecture (128 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(8000),
+}, 0, 2000);
+timed("PowerShell, 8000 `[IO.File]::Open(` puis cible (128 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(8000) + "'.env'",
+}, 2, 2000);
+timed("PowerShell, 2000 `[IO.File]::Open(` puis cible (32 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(2000) + "'.env'",
+}, 2, 2000);
 
 console.log(
   failures === 0

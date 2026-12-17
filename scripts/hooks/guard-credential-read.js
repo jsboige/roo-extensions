@@ -820,8 +820,13 @@ const CONTINUES_LINE_RE = /[|{(,=]/;
 // lecture de `main`, assertion verte de la suite. L'etage amont est reconnu a
 // sa tete de commande ; le drapeau suit la chaine de pipes jusqu'au verbe.
 // `$x = Get-ChildItem * | Get-Content` : l'affectation fait partie de l'etage.
+// Revue 6386045218 (P3, 17/12) : un etage fournisseur ENVELOPPE lit aussi --
+// `(gci) | gc`, `@(gci) | gc`, `& "Get-ChildItem" | gc` impriment le fichier en
+// shell reel (5.1 et 7.6) et passaient. La tete de l'etage peut etre precede
+// d'une parenthese (ouvrante, eventuellement apres `@`) et le nom entre
+// guillemets derriere `&`.
 const FILE_SOURCE_STAGE_RE =
-  /^\s*(?:(?:\$[\w:{}.]+\s*=\s*))?(?:&\s*)?(?:(?:[\w.-]+[\\/])?)(?:get-childitem|gci|ls|dir|get-item|gi|resolve-path|rvpa)(?![A-Za-z0-9_-])/i;
+  /^\s*(?:(?:\$[\w:{}.]+\s*=\s*))?(?:[(@]\s*)*(?:&\s*["']?)?(?:(?:[\w.-]+[\\/])?)(?:get-childitem|gci|ls|dir|get-item|gi|resolve-path|rvpa)(?![A-Za-z0-9_-])/i;
 function pipeFeedMap(text, top) {
   const n = text.length;
   const fed = new Array(n);
@@ -1657,7 +1662,15 @@ function scanDotNetReads(text, cds, ctx) {
   DOTNET_READ_RE.lastIndex = 0;
   let m;
   let doubtful = false;
+  // Revue 6386045218 (P2, 17/12) : le scan repartait de CHAQUE appel jusqu'a sa
+  // fermante -- O(texte) par appel, quadratique des que les appels s'imbriquent
+  // ou qu'une parenthese reste ouverte (vrai hook, `[IO.File]::Open(` x 8 000 :
+  // 69 089 ms sur la tête, 11 ms sur `main`). Le regex rend l'appel ENGLOBANT
+  // d'abord et son `inner` porte deja les arguments des appels imbriques : un
+  // appel dont le debut precede la fin du dernier scan est saute.
+  let scannedTo = -1;
   while ((m = DOTNET_READ_RE.exec(text)) !== null) {
+    if (m.index < scannedTo) continue;
     const open = m.index + m[0].length - 1; // index de la parenthese ouvrante
     let depth = 0;
     let inS = false;
@@ -1694,6 +1707,7 @@ function scanDotNetReads(text, cds, ctx) {
         if (depth === 0) break;
       }
     }
+    scannedTo = i;
     const inner = text.slice(open + 1, i);
     if (!inner.trim()) continue;
     const cwd = cwdBefore(cds, m.index);
@@ -2096,6 +2110,48 @@ function variants(tok) {
   return out;
 }
 
+// Revue 6386045218 (P2, 17/12) : le corps de chaque enveloppe PowerShell
+// (`powershell … -Command <corps>`, `pwsh … -c <corps>`). Le corps est entre
+// guillemets (ferme par le meme guillemet, `\"`/`''` echappes) ou, a defaut,
+// court jusqu'a la fin de ligne ou au `;`.
+const PS_ENVELOPE_BODY_RE = new RegExp(PS_ENVELOPE, "gi");
+function psEnvelopeBodies(text) {
+  const out = [];
+  PS_ENVELOPE_BODY_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_ENVELOPE_BODY_RE.exec(text)) !== null) {
+    let i = m.index + m[0].length;
+    while (i < text.length && /\s/.test(text[i])) i += 1;
+    const q = text[i];
+    if (q === '"' || q === "'") {
+      let j = i + 1;
+      let body = "";
+      while (j < text.length && text[j] !== q) {
+        if (q === '"' && text[j] === "\\" && text[j + 1] === '"') {
+          body += '"';
+          j += 2;
+          continue;
+        }
+        if (q === "'" && text[j] === "'" && text[j + 1] === "'") {
+          body += "'";
+          j += 2;
+          continue;
+        }
+        body += text[j];
+        j += 1;
+      }
+      out.push(body);
+      PS_ENVELOPE_BODY_RE.lastIndex = j;
+      continue;
+    }
+    let j = i;
+    while (j < text.length && text[j] !== "\n" && text[j] !== "\r" && text[j] !== ";") j += 1;
+    out.push(text.slice(i, j));
+    PS_ENVELOPE_BODY_RE.lastIndex = j;
+  }
+  return out;
+}
+
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command, tool) {
@@ -2165,6 +2221,23 @@ function scanCommand(command, tool) {
   const dotnet = scanDotNetReads(text, cds, ctx);
   if (dotnet.hit) return { hit: dotnet.hit, doubtful: false };
   if (dotnet.doubtful) doubtful = true;
+  // #5315, revue 6386045218 (P2) : sous l'outil Bash, une enveloppe PowerShell
+  // etait lue avec les regles Bash. Mesure du 17/12 (vrai hook, outil Bash) :
+  // `powershell -NoProfile -Command "Get-Content .env,x.txt"` (famille 3 : la
+  // virgule ne separe pas les operandes en Bash), `pwsh -NoProfile -c "gci |
+  // gc"` (famille 4 : le `|` est dans la chaine, l'etage fournisseur n'est pas
+  // vu) et `powershell -NoProfile -Command "[IO.File]::ReadAllText('.env')"`
+  // (famille G : scan .NET reserve a l'outil PowerShell) passaient, refusees
+  // par l'outil PowerShell. Chaque corps est relu avec l'outil PowerShell
+  // (la relecture ne se rejoue pas : le corps n'est plus analyse comme Bash).
+  if (tool !== "PowerShell") {
+    const bodies = psEnvelopeBodies(text);
+    for (let k = 0; k < bodies.length; k++) {
+      const inner = scanCommand(bodies[k], "PowerShell");
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
+  }
   return { hit: null, doubtful };
 }
 
