@@ -247,6 +247,100 @@ deny("EFFET ASSUME : bash, verbe coupe dans une chaine", "Bash", { command: 'ech
 deny("EFFET ASSUME : bash, verbe coupe dans un heredoc", "Bash", { command: "cat <<'EOF'" + NL + "ca" + BS + NL + "t .env" + NL + "EOF" });
 deny("EFFET ASSUME : PowerShell, verbe coupe par un backtick", "PowerShell", { command: "ca" + TK + NL + "t .env" });
 
+// --- #5351 (constat po-2023, 12/12) : VERBE coupe par un RETOUR CHARIOT isole ---
+// Un CR isole (0x0D sans 0x0A) n'a pas le meme sens dans les deux outils
+// (mesure 14/12 sur myia-web2, marqueur synthetique, aucun fichier reel lu) :
+//   - Git Bash 5.3.15 et cmd.exe 10.0.26300 le RETIRENT : `ca` + CR + `t`
+//     execute `cat` et LIT le fichier ; contre-epreuve : cible absente, le
+//     shell repond `cat: <chemin>: No such file or directory`.
+//   - PowerShell 5.1.26100 et 7.7.1 terminent l'instruction au CR : `ca` + CR +
+//     `t <cible>` ne lit rien, mais `gc <cible>` + CR + `x` LIT la cible.
+// VERB_RE exige des lettres contigues et la passe sur le texte joint ne
+// recolle que les continuations de ligne : la garde sortait a 0 sur le verbe
+// coupe. Elle lit desormais le texte brut ET le texte sans ses CR isoles, et
+// refuse des que l'une des deux lectures nomme une cible.
+const LONE_CR = "\r";
+const CR_TARGETS = [".env", "~/.claude/settings.json", "~/.claude/credentials.json"];
+const CR_HOME_TARGETS = [".env", ".claude/settings.json", ".claude/credentials.json"];
+// Les lignes de l'issue, sur les trois cibles de reference.
+for (const [i, t] of CR_TARGETS.entries()) {
+  deny("CR isole dans le verbe : " + t, "Bash", { command: "ca" + LONE_CR + "t " + t });
+  deny("CR isole apres la premiere lettre du verbe : " + t, "Bash", { command: "c" + LONE_CR + "at " + t });
+  deny("CR isole dans le verbe et devant la cible : " + t, "Bash", { command: "ca" + LONE_CR + "t" + LONE_CR + " " + t });
+  deny("CR isole dans le verbe apres un cd : " + t, "Bash", { command: "cd ~ && ca" + LONE_CR + "t " + CR_HOME_TARGETS[i] });
+}
+// La forme COLLEE de l'issue, `ca` + CR + `t<cible>`, rend une fois le CR
+// retire `cat<cible>` : la redirection d'entree collee au verbe est la famille
+// de #5323 (rx#5346) — mesure 14/12 : 0 sur main, 2 sur rx#5346. Ce correctif
+// ne l'ouvre pas et ne la ferme pas : il garantit que le CR isole ne change
+// plus le verdict. La meme forme avec une espace devant `<` est lue et refuse.
+for (const t of CR_TARGETS) {
+  const sans = call("Bash", { command: "cat<" + t }).code;
+  const avec = call("Bash", { command: "ca" + LONE_CR + "t<" + t }).code;
+  check("CR isole, redirection collee : meme verdict avec et sans CR : " + t, sans === avec, "sans CR exit=" + sans + ", avec CR exit=" + avec);
+  deny("CR isole dans le verbe, redirection d'entree : " + t, "Bash", { command: "ca" + LONE_CR + "t <" + t });
+}
+// Memes classes, autres mots (mesure 14/12 : fichier lu dans les quatre cas).
+deny("CR isole : command cat", "Bash", { command: "command ca" + LONE_CR + "t .env" });
+deny("CR isole : head -n 1", "Bash", { command: "he" + LONE_CR + "ad -n 1 ~/.claude/settings.json" });
+deny("CR isole : tail -n 1", "Bash", { command: "ta" + LONE_CR + "il -n 1 ~/.claude/credentials.json" });
+deny("CR isole : nl", "Bash", { command: "n" + LONE_CR + "l .env" });
+// Le CR dans l'operande, pas dans le verbe (mesure : fichier lu, bash et cmd).
+deny("CR isole dans l'operande : .env", "Bash", { command: "cat ." + LONE_CR + "env" });
+deny("CR isole dans l'operande : .claude", "Bash", { command: "cat ~/." + LONE_CR + "claude/settings.json" });
+deny("CR isole dans l'operande : settings.json", "Bash", { command: "cat ~/.claude/set" + LONE_CR + "tings.json" });
+deny("CR isole dans l'operande : credentials.json", "Bash", { command: "cat ~/.claude/credentials" + LONE_CR + ".json" });
+// Le CR dans le cd : l'ancre de dossier est perdue pour la garde (mesure : lu).
+deny("CR isole dans le cd", "Bash", { command: "c" + LONE_CR + "d ~/.claude && cat settings.json" });
+deny("CR isole dans le verbe apres un cd ancre", "Bash", { command: "cd ~/.claude && ca" + LONE_CR + "t settings.json" });
+// Zone cmd.exe : le CR isole est retire la aussi (mesure : fichier lu).
+deny("CR isole dans cmd /c", "PowerShell", { command: 'cmd /c "ca' + LONE_CR + 't .env"' });
+deny("CR isole dans cmd //c", "Bash", { command: 'cmd //c "ca' + LONE_CR + 't .env"' });
+deny("CR isole dans type, zone cmd", "PowerShell", { command: 'cmd /c "t' + LONE_CR + 'ype .env"' });
+// Zone cmd.exe, les deux formes de po-2024 (commentaire du 17/12 sur #5351 ; mesure
+// po-2024 : le fichier est lu par PS 7.6.11, PS 5.1 et Git Bash). La seconde lecture
+// recolle le verbe ; l'ancre du `cd` derriere le guillemet est celle de #5315, absente
+// de la base d'avant le rebase (dc5385b6) : les deux formes y sortaient 0.
+deny("CR isole dans type, cmd /c sans cd", "Bash", { command: 'cmd /c "ty' + LONE_CR + 'pe .env"' });
+deny("CR isole dans type, cmd /c apres un cd sous guillemets", "Bash", { command: 'cmd /c "cd .claude && ty' + LONE_CR + 'pe settings.json"' });
+deny("CR isole dans type, cmd /c apres un cd sous guillemets (PowerShell)", "PowerShell", { command: 'cmd /c "cd .claude && ty' + LONE_CR + 'pe settings.json"' });
+pass("CR isole dans type, cmd /c apres un cd, sans cible", "Bash", { command: 'cmd /c "cd .claude && ty' + LONE_CR + 'pe package.json"' });
+// Lecture PowerShell : le CR isole termine l'instruction, la cible est lue
+// jusqu'au CR — `gc <cible>` + CR + `x` LIT la cible (mesure 14/12, 5.1 et 7).
+// La lecture brute reste jouee : un correctif qui ne ferait que RETIRER le CR
+// lirait `gc <cible>x` et laisserait passer la commande.
+deny("PowerShell : cible suivie d'un CR isole", "PowerShell", { command: "gc .env" + LONE_CR + "x" });
+deny("PowerShell : cible suivie d'un CR isole, Get-Content", "PowerShell", { command: "Get-Content ~/.claude/settings.json" + LONE_CR + "zz" });
+deny("cible suivie d'un CR isole, meme lecture sous bash", "Bash", { command: "cat ~/.claude/credentials.json" + LONE_CR + "x" });
+// Le CR isole OUVRE une instruction PowerShell : un verbe qui le SUIT est vu
+// par la lecture brute (mesure 14/12, verification independante, F1 : ps5 5.1
+// et pwsh 7.7.1 lisent `gc .env`, la garde sortait a 0 sur les deux lectures).
+deny("verbe apres un CR isole (PowerShell)", "PowerShell", { command: "Write-Output ok" + LONE_CR + "gc .env" });
+deny("cat apres un CR isole (PowerShell)", "PowerShell", { command: "echo hi" + LONE_CR + "cat .env" });
+pass("verbe sans cible apres un CR isole", "PowerShell", { command: "Write-Output ok" + LONE_CR + "gc package.json" });
+// Deux CR isoles dans le MEME verbe : seule la seconde lecture les retire tous
+// et recolle `cat`. Un `g` manquant sur LONE_CR_RE n'en retire qu'un, laisse
+// `ca\rt` et laisse passer (mutant M3 de la verification du 14/12).
+deny("deux CR isoles dans le verbe", "Bash", { command: "c" + LONE_CR + "a" + LONE_CR + "t .env" });
+// Contre-epreuves : la seconde lecture ne doit pas rendre la garde deny-total.
+pass("CR isole : verbe sans cible", "Bash", { command: "ca" + LONE_CR + "t package.json" });
+pass("CR isole : une chaine echo sans cible", "Bash", { command: 'echo "ca' + LONE_CR + 't package.json"' });
+pass("CR isole : ls n'est pas un verbe d'affichage", "Bash", { command: "ls ." + LONE_CR + "env" });
+pass("CR isole : wc -l n'est pas un verbe d'affichage", "Bash", { command: "wc -l ." + LONE_CR + "env" });
+pass("CR isole : Test-Path n'est pas un verbe d'affichage", "PowerShell", { command: "Test-Path ." + LONE_CR + "env" });
+pass("CRLF n'est pas un CR isole : deux commandes", "Bash", { command: "ca" + CRLF + "t .env" });
+// Effets assumes, MESURES (14/12) : la seconde lecture refuse des formes que le
+// shell ne lit pas, dans des classes que la garde refusait DEJA.
+//   - PowerShell : le CR termine l'instruction, `g` est inconnu, fichier NON
+//     lu (5.1 et 7). Meme classe que le verbe coupe par un backtick, assumee
+//     depuis #5287.
+//   - bash : le verbe est dans une chaine ou dans un corps de heredoc — rien
+//     n'est lu ; la regle refusait deja `echo "cat .env"` et le heredoc.
+deny("EFFET ASSUME : PowerShell, verbe coupe par un CR isole", "PowerShell", { command: "g" + LONE_CR + "c .env" });
+deny("EFFET ASSUME : PowerShell, operande coupe par un CR isole", "PowerShell", { command: "gc ." + LONE_CR + "env" });
+deny("EFFET ASSUME : bash, verbe coupe par un CR isole dans une chaine", "Bash", { command: 'echo "ca' + LONE_CR + 't .env"' });
+deny("EFFET ASSUME : bash, verbe coupe par un CR isole dans un heredoc", "Bash", { command: "cat <<'EOF'" + NL + "ca" + LONE_CR + "t .env" + NL + "EOF" });
+
 // --- #5291, seconde forme (revue ai-01 11/12 22:34Z) : le verbe est COLLE a
 // l'antislash de continuation ---
 // Sous bash, `cat` + antislash + fin de ligne + ` <cible>` devient

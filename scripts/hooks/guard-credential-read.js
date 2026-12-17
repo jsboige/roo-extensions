@@ -2947,10 +2947,20 @@ function scanPsStdin(text) {
   return { hit: null };
 }
 
-// La commande nomme-t-elle une cible avec un verbe d'affichage ?
+// #5351 : un retour chariot isole (0x0D sans 0x0A) n'a pas le meme sens dans
+// les deux outils que la garde voit (mesure 14/12, marqueur synthetique).
+//   - Git Bash et cmd.exe le RETIRENT : `ca` + CR + `t <cible>` execute
+//     `cat <cible>` et LIT le fichier.
+//   - PowerShell 5.1 et 7 terminent l'instruction au CR : `ca` + CR + `t`
+//     ne lit rien, mais `gc <cible>` + CR + `x` LIT la cible.
+// VERB_RE exige des lettres contigues et la passe sur le texte joint ne
+// recolle que les continuations de ligne : la garde sortait a 0 sur le verbe
+// coupe. Le CR d'un CRLF n'est pas isole : il reste en place.
+const LONE_CR_RE = /\r(?!\n)/g;
+
+// Le texte nomme-t-il une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
-function scanCommand(command, tool, depth) {
-  const text = String(command || "");
+function scanCommandText(text, tool, depth) {
   const d = depth || 0;
   const cds = cdEvents(text, CMD_MENTION_RE.test(text));
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
@@ -3059,6 +3069,24 @@ function scanCommand(command, tool, depth) {
     if (stdinPs.hit) return { hit: stdinPs.hit, doubtful: false };
   }
   return { hit: null, doubtful };
+}
+
+// La commande nomme-t-elle une cible ? Deux lectures du texte, un refus des
+// que l'une nomme une cible (#5351) :
+//   1. le texte brut — le CR isole y separe les jetons ET ouvre une nouvelle
+//      instruction (PowerShell) : un verbe qui SUIT un CR y est vu, comme le
+//      `gc` de `Write-Output ok` + CR + `gc .env` (mesure 14/12, verification
+//      independante, F1 : ps5 et pwsh lisent, la garde passait) ;
+//   2. le texte sans ses CR isoles — la lecture de Git Bash et de cmd.exe, qui
+//      les retirent et recollent les lettres d'un verbe coupe (`ca`+CR+`t`).
+function scanCommand(command, tool, depth) {
+  const raw = String(command || "");
+  const base = scanCommandText(raw, tool, depth);
+  const text = raw.replace(LONE_CR_RE, "");
+  if (text === raw || base.hit) return base;
+  const alt = scanCommandText(text, tool, depth);
+  if (alt.hit) return { hit: alt.hit, doubtful: false };
+  return { hit: null, doubtful: base.doubtful || alt.doubtful };
 }
 
 // --- Journal -----------------------------------------------------------------
