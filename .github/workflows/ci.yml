@@ -1025,6 +1025,14 @@ jobs:
       - name: Run start-claude-worker suite (#3905, static)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/start-claude-worker.Tests.ps1 -CI
+      # #5463: worker-artifact-provenance.Tests.ps1 replays a submodule PR the run pushed,
+      # reverted by the REAL phantom-pointer guard, through Get-DeliveredArtifacts on temporary
+      # git repositories — the worker's own `cmd /c` git idiom. unit-pester's ubuntu runner
+      # replays that idiom through a sh shim; this windows-latest step runs it with cmd.exe
+      # itself, as the fleet does.
+      - name: Run worker-artifact-provenance suite (#5463)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-artifact-provenance.Tests.ps1 -CI
       - name: Run eval-harness verdict classifier suite (#2609)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/claude/eval-harness-verdicts.Tests.ps1 -CI
