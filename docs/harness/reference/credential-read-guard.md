@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (936 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1020 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -126,6 +126,56 @@ liste ne précède le verbe et qu'aucun caractère de tête (séparateur, parent
 `Write-Host "type .env"`, `Write-Host 'then type .env'` et `Write-Host 'x; type .env'` sont refusés
 alors que le shell n'affiche que du texte.
 
+## Programmes externes sous `cmd.exe` : séparateur collé puis blanc (#5418)
+
+La zone `cmd.exe` (section suivante) ne relisait que `type`. Pour un **programme externe** de la
+liste — `cat`, `strings`, `head`, `tail`, `less`, `more`, `nl` —, un séparateur **collé** au nom du
+programme et **suivi d'un blanc** termine le mot du programme : cmd.exe le lance, il reçoit un
+opérande propre et **lit**. La regarde du verbe ne voit rien (le séparateur collé n'y est pas) : 17
+faux négatifs sur `main`, mesurés par `po-2023` le 14/12 en vrai shell (marqueurs synthétiques), et
+les mêmes sur la tête de rx#5413 (qui porte le verbe interne, #5363).
+
+- **Déclencheur** : la même mention de `cmd` que la zone. Le programme en position de commande,
+  avec ou sans préfixe de chemin, avec ou sans `.exe`/`.com`.
+- **Refusé** (`cat` pour l'exemple, même chose pour les six autres) : `cat, .env`, `cat; .env`,
+  `cat= .env`, `cat^ .env`, `cat/ .env`, et plusieurs séparateurs collés — `cat,, .env`, `cat=,
+  .env`, `cat,^ .env`, `cat^, .env` (mesure du 17/12). Sous Git Bash, **hors guillemets**, l'antislash
+  de bash remet le séparateur à cmd.exe : `cmd //c cat\; .env`, `cat\, .env`, `cat\^ .env`,
+  `cat\= .env`, `cat\/ .env` lisent.
+- **Le point-virgule ne compte que là où il parvient à cmd.exe** : dans un guillemet du shell
+  extérieur — collé au programme (`cmd /c "cat; .env"`) ou ouvert plus tôt (`cmd /c "cmd /c cat;
+  .env"`) — ou derrière l'antislash de bash. Hors guillemets, il coupe le shell extérieur et rien
+  n'est lu : `cmd /c cat; echo .env` passe.
+- **Passe, sur mesure** (rien n'est lu) : le séparateur collé **sans** blanc (`cat,.env`,
+  `cat^.env`) ; `cat// .env` (cmd.exe cherche le programme `cat\`) ; l'antislash **entre**
+  guillemets (`cmd //c "cat\; .env"` : l'antislash parvient à cmd.exe, programme `cat\`) ; hors de
+  la zone (`cat, .env` sans mention de `cmd`) ; un composant de chemin nommé `cat/`.
+- **Refusés par nom, sans lecture mesurée** : `more, .env` (accès refusé au fichier « , »,
+  po-2023), `cat^^ .env` (programme `cat^`), `cat\; .env` sous PowerShell (l'antislash y est livré
+  tel quel : non lu *supposé*).
+- **`cat/ .env`** : lu sur `po-2023`, **non lu** sur `po-2026` le 17/12 — refusé, pour le siège où
+  il lit.
+- **Non couvert** : `c^at, .env` lit (circonflexe **dans** le mot du programme, mesuré le 17/12) ;
+  la règle cherche le programme littéral — c'est #5416.
+
+**Mesure** (`po-2026`, 17/12, cmd.exe 10.0.26300, marqueurs synthétiques, Git Bash, Windows
+PowerShell 5.1, PowerShell 7.6 ; sous PowerShell, le programme est donné par son chemin complet) :
+29 formes jouées, 18 lisent, 11 ne lisent rien. **Sonde** (72 formes par le vrai hook) : `main`
+`3d528b47f` rend 44 écarts, le correctif aucun. **Suite** : 754 assertions (84 nouvelles : 46
+refus, 26 passages, 12 bornes de temps), 52 rouges sur `main` (46 refus, 6 bornes de lecture), les
+26 passages verts des deux côtés.
+
+**Mutation** (15 mutants joués sur une copie, tous **tués**) : le point-virgule du shell extérieur
+pris pour celui de cmd.exe (3 contre-épreuves) ; l'antislash pris entre guillemets (3) ; la barre
+acceptée deux fois (`cat//`, 1) ; l'index joint non rejoué dans le texte brut (1, « cd lu sur
+l'index brut ») ; la borne de segment retirée (1, le seul chronométré `2000 cat, a.txt (` : 6,5 s
+sans borne) ; la zone lue sans mention de `cmd` (7) ; le balayage jamais appelé (52) ; la liste
+sans `nl` (1) ; pas de préfixe de chemin (1) ; pas de suffixe `.exe` (1) ; l'antislash jamais vu
+(5) ; le dossier du `cd` lu sur l'index joint (1) ; le point-virgule décidé sans l'état de
+guillemets (5) ; cet état lu au début du match au lieu du séparateur (2, « cmd imbriqué ») ; le
+segment lu sur l'index joint (2). **Temps** (ce siège, 17/12, 3 passages, meilleur–pire) : hook
+corrigé 78–155 ms sur 2 000 à 8 000 programmes, `main` 61–89 ms, sans borne 6 456 ms à 2 000 et
+23 682 ms à 4 000 (×4 par doublement) — la borne rend la charge linéaire (0,10 à 0,12 s à 4 000).
 
 ## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 

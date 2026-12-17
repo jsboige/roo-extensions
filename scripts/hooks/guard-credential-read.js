@@ -530,6 +530,46 @@ const CMD_TYPE_RE = new RegExp(
   String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*((?:\^?t)(?:\^?y)(?:\^?p)(?:\^?e)(?:\.exe)?)(?=[\s"'\\\`(|),;=]|\.(?![\\/])|\^(?![\w^])|[+\[\]](?=[\s,;=])|$)`,
   "gi"
 );
+// #5418 : la zone cmd.exe, pour les programmes EXTERNES de la liste. Un
+// SEPARATEUR COLLE au nom du programme et suivi d'un blanc termine le mot du
+// programme pour cmd.exe : le programme recoit un operande propre et LIT
+// (`cat, .env`, `cat; .env`, `cat= .env`, `cat^ .env`, `cat/ .env`). La regarde
+// de VERB_HEAD ne voit pas ce verbe (le separateur colle n'y est pas) et la
+// zone ne relisait que `type` : 17 faux negatifs sur `main`, mesure po-2023 du
+// 14/12 en vrai shell (marqueurs synthetiques), reproduits sur le hook.
+// Re-mesure po-2026 du 17/12, meme methode, cmd.exe 10.0.26300 :
+//   lus      `cat,, x`, `cat=, x`, `cat,^ x`, `cat^, x` ; sous Git Bash hors
+//            guillemets `cat\; x`, `cat\, x`, `cat\^ x`, `cat\= x`, `cat\/ x`
+//            (l'antislash est celui de bash : cmd.exe recoit le separateur) ;
+//            `cmd /c "cmd /c cat; x"` (point-virgule entre les guillemets d'un
+//            cmd imbrique) ; `c^at, x` -- circonflexe DANS le mot du programme,
+//            #5416 : hors de cette regle, qui cherche le programme litteral.
+//   non lus  `cat// x` (cmd.exe cherche le programme `cat\`), `cat^^ x`
+//            (`cat^`), `cat\; x` et `cat\/ x` ENTRE guillemets (l'antislash
+//            parvient a cmd.exe : programme `cat\`), `cat; x` HORS guillemets
+//            (le point-virgule coupe le shell exterieur, bash comme
+//            PowerShell). `cat/ x` : lu sur po-2023, non lu sur po-2026.
+//   Refuses quand meme, par nom (commandes invalides) : `cat^^ x`, `more, x`
+//   (acces refuse au fichier `,`, mesure po-2023), `cat\; x` sous PowerShell
+//   (l'antislash y est livre tel quel : non lu SUPPOSE, non mesure).
+// Sans le blanc (`cat,.env`, `cat^.env`), le separateur reste dans l'operande
+// et RIEN n'est lu (mesures 13/12 et 14/12) : hors regle.
+// Groupes : 1 = prefixe de chemin du programme, 2 = programme, 3 = `.exe` /
+// `.com`, 4 = antislash d'echappement du shell, 5 = separateur et blancs.
+// L'enveloppe est celle de CMD_TYPE_RE, recopiee a dessein : cette expression
+// n'est pas modifiee ici, pour laisser rx#5413 (qui la reecrit) fusionner sans
+// conflit.
+const CMD_EXT_HEAD = String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*`;
+const CMD_EXT_RE = new RegExp(
+  CMD_EXT_HEAD +
+    "(" +
+    String.raw`(?:[\w.:+~-]*[\\/])*` +
+    ")" +
+    "((?:cat|strings|head|tail|less|more|nl))" +
+    "((?:\\.exe|\\.com)?)" +
+    "(\\\\)?((?:[,;=^]+|/)\\s+)",
+  "gi"
+);
 
 // `VERB_RE` n'est pas l'expression mais son enveloppe : `exec` ne rend QUE les
 // correspondances de verbe. Une correspondance de saut est consommee et passee.
@@ -1966,6 +2006,91 @@ function scanCmdType(text, cds, ctx) {
   return { hit: null, doubtful };
 }
 
+// #5418 : la meme zone, pour les programmes EXTERNES de la liste suivis d'un
+// separateur colle et d'un blanc (CMD_EXT_RE). Calquee sur scanCmdType : le
+// segment du programme se lit depuis la fin du blanc, avec les separateurs de
+// cmd.exe, depuis la position BRUTE du programme, et le guillemet qui ouvrait
+// l'argument de cmd (quote0).
+// Deux decisions que le separateur laisse au shell EXTERIEUR, pas a cmd.exe :
+// - le point-virgule colle, HORS des guillemets du shell exterieur, coupe ce
+//   shell : le programme ne recoit pas la suite, rien n'est lu (mesure 17/12,
+//   bash et PowerShell). Il n'est pris que dans un guillemet -- colle au
+//   programme (`cmd /c "cat; x"`) ou ouvert plus tot (`cmd /c "cmd /c cat; x"`,
+//   lu) -- ou derriere un antislash de bash (`cat\; x`).
+// - l'antislash colle au separateur n'est un echappement que hors guillemets
+//   de bash : `cat\; x` y lit ; entre guillemets il parvient a cmd.exe, qui
+//   cherche le programme `cat\` (mesure 17/12 : non lu).
+// Le segment d'un programme s'arrete au programme suivant : meme raison que
+// la passe principale (cf. scanCommand) -- O(texte) par programme sinon.
+function scanCmdExternal(text, cds, ctx) {
+  const { joined, map } = joinContinuations(text);
+  const rawZone = CMD_MENTION_RE.test(text);
+  const joinedZone = joined !== text && CMD_MENTION_RE.test(joined);
+  if (!rawZone && !joinedZone) return { hit: null, doubtful: false };
+  let doubtful = false;
+  const run = (source, raw) => {
+    const matches = [];
+    CMD_EXT_RE.lastIndex = 0;
+    let m;
+    while ((m = CMD_EXT_RE.exec(source)) !== null) matches.push(m);
+    // Le guillemet du shell exterieur encore ouvert a un index du TEXTE BRUT,
+    // lu depuis le debut du texte (comme segmentEnd le ferme : antislash ou
+    // backtick dans un guillemet double). Les index croissent d'un programme
+    // au suivant : l'etat n'avance qu'une fois par passe.
+    let qi = 0;
+    let quote = null;
+    const outerQuoteAt = (index) => {
+      const stop = index === undefined ? 0 : Math.min(index, text.length);
+      while (qi < stop) {
+        const c = text[qi];
+        qi += 1;
+        if (quote === '"') {
+          if (c === "\\" || c === "`") qi += 1; // \" (bash), `" (PowerShell)
+          else if (c === '"') quote = null;
+        } else if (quote === "'") {
+          if (c === "'") quote = null;
+        } else if (c === '"' || c === "'") quote = c;
+        else if (c === "\\" || c === "`") qi += 1;
+      }
+      return quote;
+    };
+    for (let i = 0; i < matches.length; i++) {
+      const mm = matches[i];
+      const prefix = mm[1];
+      const program = mm[2];
+      const suffix = mm[3];
+      const escaped = mm[4] === "\\";
+      const sep = mm[5];
+      const body = prefix.length + program.length + suffix.length + sep.length + (escaped ? 1 : 0);
+      // Ce que la regle a consomme AVANT le prefixe du programme.
+      const before = mm[0].slice(0, mm[0].length - body);
+      const start = raw ? mm.index : map[mm.index];
+      const last = raw ? mm.index + mm[0].length - 1 : map[mm.index + mm[0].length - 1];
+      const sepStart = raw ? mm.index + mm[0].length - sep.length : map[mm.index + mm[0].length - sep.length];
+      if (start === undefined || last === undefined) continue;
+      const quote0 = openerOf(before);
+      const outer = quote0 !== null ? quote0 : outerQuoteAt(sepStart);
+      if (escaped && outer !== null) continue;
+      if (!escaped && sep.indexOf(";") !== -1 && outer === null) continue;
+      const next = i + 1 < matches.length ? matches[i + 1].index : undefined;
+      const bound = next === undefined ? undefined : raw ? next : map[next];
+      const res = scanSegment(text, last + 1, cwdBefore(cds, start), ctx, start, bound, true, quote0);
+      if (res.hit) return res.hit;
+      if (res.doubtful) doubtful = true;
+    }
+    return null;
+  };
+  if (rawZone) {
+    const hit = run(text, true);
+    if (hit) return { hit, doubtful: false };
+  }
+  if (joinedZone) {
+    const hit = run(joined, false);
+    if (hit) return { hit, doubtful: false };
+  }
+  return { hit: null, doubtful };
+}
+
 // Le guillemet qui ouvrait l'argument du verbe : la position de commande en
 // accepte un, et la regle l'a consomme. Null quand le verbe n'est pas entre
 // guillemets. `before` : ce que la regle a consomme avant le verbe (sa regarde
@@ -2217,6 +2342,10 @@ function scanCommand(command, tool) {
   const cmd = scanCmdType(text, cds, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
   if (cmd.doubtful) doubtful = true;
+  // #5418 : zone cmd.exe -- programme externe suivi d'un separateur colle.
+  const ext = scanCmdExternal(text, cds, ctx);
+  if (ext.hit) return { hit: ext.hit, doubtful: false };
+  if (ext.doubtful) doubtful = true;
   // #5315 : lecture .NET hors vocabulaire (`[System.IO.File]::ReadAllText(…)`).
   const dotnet = scanDotNetReads(text, cds, ctx);
   if (dotnet.hit) return { hit: dotnet.hit, doubtful: false };
