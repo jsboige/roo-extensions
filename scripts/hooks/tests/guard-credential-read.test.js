@@ -1851,6 +1851,9 @@ deny("#5483 (a)+(b)+(c) together, PowerShell", "PowerShell", {
 pass("#5483 counter-proof (b) quoted program, quoted body x.txt, Bash", "Bash", {
   command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -Command "Get-Content x.txt"',
 });
+pass("#5483 counter-proof (b) quoted program behind &, quoted body x.txt, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "Get-Content x.txt"',
+});
 // The verdicts of `main` are kept: a switch it read without a value is still
 // read without one, `-c` and `-command` included.
 deny("#5483 verdict of main kept: -Command -c", "PowerShell", { command: "powershell -Command -c type .env" });
