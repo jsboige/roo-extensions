@@ -874,6 +874,15 @@ déploie rien.
   - **L'acceptation de #5483 demande deux fusions** : les familles 3 (liste à virgules), 4 (verbe
     alimenté par un pipeline) et G (lecture .NET) sont reprises par la relecture du corps de la PR
     #5470 (#5315). Sur `main` seul, les cinq formes du tableau de l'issue passent encore (exit 0).
+  - **Ce que les deux fusions ne ferment pas (#5486)** — mesuré le 17/12 sur les hooks de `main`, de
+    la tête de #5470 (`4328e55db`) et de cette branche, même charge. Sous l'outil `PowerShell`,
+    `powershell -NoProfile -Command "gci <dossier> | gc"` (verbe alimenté par un pipeline, corps
+    cité) rend exit 0 sur les trois ; sous `Bash`, exit 0 sur `main` et ici, exit 2 sur la tête de
+    #5470 — sa relecture du corps ne tourne pas sous `PowerShell`. Après les deux fusions, les
+    formes de la famille 4 restent donc à exit 0 sous l'outil `PowerShell`. Rendent aussi exit 0
+    sous les deux outils, sur `main` comme ici : `-Com` et `-Comm`, le jeton `--%` après un
+    interrupteur (`powershell -NoProfile --% -Command type .env`), et le même verbe alimenté par
+    un pipeline derrière `-CommandWithArgs`.
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
