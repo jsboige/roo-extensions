@@ -1774,8 +1774,70 @@ function variants(tok) {
 
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
+// #5331, volet block-comment (17/12) : `<# ... #>` est un commentaire de BLOC
+// sous PowerShell, blanc pour l'analyseur. Le corps de `scanCommand` ne le
+// voyait pas comme separateur de position de commande : les 5 formes du volet
+// (mesurees en shell reel par le reviseur du 12/12) passaient sur la tete
+// 4328e55db (`type .env` seul est refuse) : `<# c #> type .env`,
+// `<# #>type .env`, `if ($true) { } <# c #> type .env`,
+// `foreach($x in 1){}<#c#>type .env`, `<# c #> Get-Content .env |
+// Measure-Object -Line`. Un bloc FERME hors chaine est remplace par des
+// espaces (longueur conservee : les index des autres regles ne bougent pas) :
+// c'est ce que le commentaire EST pour l'analyseur, et le texte autour
+// (`^` ou un separateur, puis `\s*`) fait le reste. Une premiere passe a un
+// `\n` de remplacement cassait `Get-Content <# x #> .env` (PB01) : une fin de
+// ligne entre le verbe et son operande ferme le segment. Un bloc non ferme
+// reste tel quel (le texte reste dans le scan, fail closed) ; un `<#` dans une
+// chaine n'est pas un commentaire et reste.
+function neutralizePsBlockComments(text) {
+  let out = "";
+  let i = 0;
+  const n = text.length;
+  let q = "";
+  while (i < n) {
+    const c = text[i];
+    if (q) {
+      out += c;
+      if (q === '"' && c === "`" && i + 1 < n) {
+        out += text[i + 1];
+        i += 2;
+        continue;
+      }
+      if (c === q) {
+        if (text[i + 1] === q) {
+          out += q;
+          i += 2;
+          continue;
+        }
+        q = "";
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      q = c;
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (c === "<" && text[i + 1] === "#") {
+      const close = text.indexOf("#>", i + 2);
+      if (close !== -1) {
+        out += " ".repeat(close + 2 - i);
+        i = close + 2;
+        continue;
+      }
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
 function scanCommand(command, tool) {
-  const text = String(command || "");
+  const raw = String(command || "");
+  const text =
+    tool === "PowerShell" && raw.indexOf("<#") !== -1 ? neutralizePsBlockComments(raw) : raw;
   const cds = cdEvents(text);
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
   const lex = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;

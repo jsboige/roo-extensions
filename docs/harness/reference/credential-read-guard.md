@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (670 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (679 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -757,6 +757,16 @@ déploie rien.
 
     La troisième forme `call` de cette ligne, `cmd.exe /c 'call type .env'` sous Git Bash, est
     refusée alors que `cmd` ne lit rien : les guillemets simples lui sont transmis tels quels.
+
+    **Volet « commentaire de bloc PowerShell » fermé le 17/12** (volet `block-comment` de #5331) :
+    les 5 formes de la ligne `<# c #> type .env` passaient encore sur la tête 4328e55db (mesure
+    du 17/12, vrai hook : 5/5 exit 0 ; `type .env` seul est refusé). Un bloc **fermé** hors chaîne
+    est neutralisé en espaces avant l'analyse (longueur conservée) : `<# c #> type .env`,
+    `<# #>type .env`, `if ($true) { } <# c #> type .env`, `foreach($x in 1){}<#c#>type .env`,
+    `<# c #> Get-Content .env | Measure-Object -Line` et le bloc multiligne sont refusés ;
+    `Get-Content <# x #> .env` (PB01) reste refusé et `Get-Content <# .env #> package.json`,
+    `Get-ChildItem <# z #>`, `Write-Output '<# x #>'`, `Get-Date <# type .env #>` passent.
+    9 assertions ajoutées (670 → 679). Un bloc **non fermé** reste tel quel (fail closed, PB02).
 
     L'option **à argument** d'une enveloppe listée est de cette famille (revue indépendante de la PR
     #5329, 12/12) : `nice -n 10 cat .env`, `timeout -s KILL 5 cat .env`, `command -p cat .env` et

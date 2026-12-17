@@ -1007,6 +1007,27 @@ deny("PowerShell : commentaire de bloc puis cible (PB01)", "PowerShell", { comma
 deny("PowerShell : bloc non ferme, le texte reste dans le scan (PB02)", "PowerShell", { command: "Get-Content <# x .env" });
 pass("PowerShell : le TEXTE du bloc n'est pas de la commande (contre-epreuve)", "PowerShell", { command: "Get-Content <# .env #> package.json" });
 
+// #5331, volet block-comment (17/12) : un commentaire de bloc AVANT le verbe
+// (en position de commande) lisait le fichier et passait -- 5 formes mesurees
+// en shell reel (PowerShell 5.1 et 7) par le reviseur du 12/12, 5/5 passaient
+// encore sur la tete 4328e55db. Le bloc ferme hors chaine est neutralise
+// (espaces, longueur conservee) avant l'analyse.
+deny("PowerShell : bloc en tete puis type (H-006)", "PowerShell", { command: "<# c #> type .env" });
+deny("PowerShell : bloc colle au verbe (H-007)", "PowerShell", { command: "<# #>type .env" });
+deny("PowerShell : bloc apres un corps de bloc (T-018)", "PowerShell", { command: "if ($true) { } <# c #> type .env" });
+deny("PowerShell : bloc colle a l'accolade (G-030)", "PowerShell", { command: "foreach($x in 1){}<#c#>type .env" });
+deny("PowerShell : bloc en tete puis pipeline et verbe (H-023)", "PowerShell", {
+  command: "<# c #> Get-Content .env | Measure-Object -Line",
+});
+deny("PowerShell : bloc multiligne avant le verbe", "PowerShell", { command: "<# line1\nline2 #> type .env" });
+pass("contre-epreuve : bloc dans le texte d'une sortie, sans lecture", "PowerShell", {
+  command: "Get-ChildItem <# z #>",
+});
+pass("contre-epreuve : bloc entre guillemets, sans lecture", "PowerShell", { command: "Write-Output '<# x #>'" });
+pass("contre-epreuve : verbe dans le TEXTE du bloc, sans lecture", "PowerShell", {
+  command: "Get-Date <# type .env #>",
+});
+
 // Famille B' — parite de la suite de `$` devant une quote (verification
 // independante du 14/12, cinquieme passe). Bash apparie les `$$` (PID) deux a
 // deux : le dernier `$` d'une suite IMPAIRE ouvre une chaine ANSI-C, une suite
