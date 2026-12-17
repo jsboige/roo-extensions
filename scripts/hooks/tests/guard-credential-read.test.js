@@ -2460,11 +2460,14 @@ pass("#5315 x #5483 counter-proof quoted program, -CommandWithArgs, benign .NET 
 // fichier `,`), `cat^^ .env` (programme `cat^`), `cat\; .env` sous PowerShell
 // (l'antislash y est livre tel quel : non lu SUPPOSE, non mesure).
 // Hors regle, SUR MESURE -- rien n'est lu : colle SANS blanc (`cat,.env`,
-// `cat^.env`), `cat// .env` (cmd.exe cherche le programme `cat\`), l'antislash
-// ENTRE guillemets (`cat\; .env` : l'antislash parvient a cmd.exe, programme
-// `cat\`), le point-virgule HORS des guillemets du shell exterieur (il coupe
-// ce shell, bash comme PowerShell). `cat/ .env` : lu sur po-2023, non lu sur
-// po-2026 -- refuse.
+// `cat^.env`), l'antislash ENTRE guillemets (`cat\; .env` : l'antislash
+// parvient a cmd.exe, programme `cat\`), le point-virgule HORS des guillemets
+// du shell exterieur (il coupe ce shell, bash comme PowerShell). `cat/ .env` :
+// lu sur po-2023, non lu sur po-2026 -- refuse.
+// Revue po-2024 du 17/12 (revue 6386045218) : les barres obliques REPETEES
+// lisent en vrai shell (`cmd //c "cat// .env"`, `cat/// .env`, `head// .env`,
+// `tail/// .env` ; la mesure « non lu » de po-2026 venait de PowerShell, sans
+// `cat` au PATH). Le groupe 5 accepte `[,;=^/]+` : ces formes sont refusees.
 // NON COUVERT, sur mesure : `c^at, .env` lit (circonflexe DANS le mot du
 // programme, po-2026 le 17/12) -- la regle cherche le programme litteral ;
 // c'est #5416.
@@ -2505,6 +2508,13 @@ const CMD_EXT_DENY = [
   ["virgule puis circonflexe", "Bash", "cmd //c " + Q + "cat,^ .env" + Q],
   ["circonflexe puis virgule", "Bash", "cmd //c " + Q + "cat^, .env" + Q],
   ["deux circonflexes -- refuse PAR NOM", "Bash", "cmd //c " + Q + "cat^^ .env" + Q],
+  // Barres obliques repetees (revue po-2024 17/12, revue 6386045218 : lues en
+  // vrai shell, Git Bash, cmd.exe 10.0.26300).
+  ["deux barres obliques", "Bash", "cmd //c " + Q + "cat// .env" + Q],
+  ["trois barres obliques", "Bash", "cmd //c " + Q + "cat/// .env" + Q],
+  ["quatre barres obliques", "Bash", "cmd //c " + Q + "cat//// .env" + Q],
+  ["head, deux barres obliques", "Bash", "cmd //c " + Q + "head// .env" + Q],
+  ["tail, trois barres obliques", "Bash", "cmd //c " + Q + "tail/// .env" + Q],
   // L'antislash de bash (hors guillemets) remet le separateur a cmd.exe
   // (mesure po-2026 17/12 : le fichier est lu).
   ["antislash devant le point-virgule, hors guillemets", "Bash", "cmd //c cat" + BS + "; .env"],
@@ -2533,7 +2543,6 @@ const CMD_EXT_PASS = [
   ["colle sans blanc : cat/.env", "Bash", "cmd //c " + Q + "cat/.env" + Q],
   ["colle sans blanc : head=.env", "Bash", "cmd //c " + Q + "head=.env" + Q],
   ["colle sans blanc : nl,.env", "Bash", "cmd //c " + Q + "nl,.env" + Q],
-  ["deux barres obliques", "Bash", "cmd //c " + Q + "cat// .env" + Q],
   ["hors de cmd : cat, .env (bash)", "Bash", "cat, .env"],
   ["hors de cmd : cat, .env (PowerShell)", "PowerShell", "cat, .env"],
   ["hors de cmd : head= .env (bash)", "Bash", "head= .env"],

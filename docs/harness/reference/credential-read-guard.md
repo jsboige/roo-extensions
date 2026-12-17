@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1020 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1024 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -146,8 +146,14 @@ les mêmes sur la tête de rx#5413 (qui porte le verbe interne, #5363).
   extérieur — collé au programme (`cmd /c "cat; .env"`) ou ouvert plus tôt (`cmd /c "cmd /c cat;
   .env"`) — ou derrière l'antislash de bash. Hors guillemets, il coupe le shell extérieur et rien
   n'est lu : `cmd /c cat; echo .env` passe.
+- **Barres obliques répétées** (revue po-2024 du 17/12, revue 6386045218, cmd.exe 10.0.26300,
+  Git Bash) : `cmd //c "cat// .env"`, `cat/// .env`, `cat//// .env`, `head// .env`, `tail/// .env`
+  **lisent** (la mesure « non lu » de po-2026 venait de PowerShell, où `cat` n'est pas dans le PATH).
+  Le groupe 5 accepte toute suite `[,;=^/]+` : refusés. Sans blanc (`cat//a.txt`), rien n'est lu.
+  Sur-refus assumé : `cmd /c more// .env` sous PowerShell (« Paramètre non valide - // ») entre dans
+  le motif et est refusé.
 - **Passe, sur mesure** (rien n'est lu) : le séparateur collé **sans** blanc (`cat,.env`,
-  `cat^.env`) ; `cat// .env` (cmd.exe cherche le programme `cat\`) ; l'antislash **entre**
+  `cat^.env`) ; l'antislash **entre**
   guillemets (`cmd //c "cat\; .env"` : l'antislash parvient à cmd.exe, programme `cat\`) ; hors de
   la zone (`cat, .env` sans mention de `cmd`) ; un composant de chemin nommé `cat/`.
 - **Refusés par nom, sans lecture mesurée** : `more, .env` (accès refusé au fichier « , »,
@@ -161,13 +167,15 @@ les mêmes sur la tête de rx#5413 (qui porte le verbe interne, #5363).
 **Mesure** (`po-2026`, 17/12, cmd.exe 10.0.26300, marqueurs synthétiques, Git Bash, Windows
 PowerShell 5.1, PowerShell 7.6 ; sous PowerShell, le programme est donné par son chemin complet) :
 29 formes jouées, 18 lisent, 11 ne lisent rien. **Sonde** (72 formes par le vrai hook) : `main`
-`3d528b47f` rend 44 écarts, le correctif aucun. **Suite** : 754 assertions (84 nouvelles : 46
-refus, 26 passages, 12 bornes de temps), 52 rouges sur `main` (46 refus, 6 bornes de lecture), les
-26 passages verts des deux côtés.
+`3d528b47f` rend 44 écarts, le correctif aucun. **Suite** : 758 assertions (88 nouvelles : 51
+refus, 25 passages, 12 bornes de temps — 5 refus de barres obliques répétées ajoutés après la revue
+po-2024 du 17/12), 57 rouges sur `main` (51 refus, 6 bornes de lecture), les
+25 passages verts des deux côtés.
 
 **Mutation** (15 mutants joués sur une copie, tous **tués**) : le point-virgule du shell extérieur
-pris pour celui de cmd.exe (3 contre-épreuves) ; l'antislash pris entre guillemets (3) ; la barre
-acceptée deux fois (`cat//`, 1) ; l'index joint non rejoué dans le texte brut (1, « cd lu sur
+pris pour celui de cmd.exe (3 contre-épreuves) ; l'antislash pris entre guillemets (3) ; les
+barres obliques répétées laissées hors du groupe (`cat//`, 1, ajoutée avec la revue po-2024 du
+17/12) ; l'index joint non rejoué dans le texte brut (1, « cd lu sur
 l'index brut ») ; la borne de segment retirée (1, le seul chronométré `2000 cat, a.txt (` : 6,5 s
 sans borne) ; la zone lue sans mention de `cmd` (7) ; le balayage jamais appelé (52) ; la liste
 sans `nl` (1) ; pas de préfixe de chemin (1) ; pas de suffixe `.exe` (1) ; l'antislash jamais vu

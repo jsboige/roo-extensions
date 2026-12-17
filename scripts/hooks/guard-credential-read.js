@@ -544,11 +544,19 @@ const CMD_TYPE_RE = new RegExp(
 //            `cmd /c "cmd /c cat; x"` (point-virgule entre les guillemets d'un
 //            cmd imbrique) ; `c^at, x` -- circonflexe DANS le mot du programme,
 //            #5416 : hors de cette regle, qui cherche le programme litteral.
-//   non lus  `cat// x` (cmd.exe cherche le programme `cat\`), `cat^^ x`
-//            (`cat^`), `cat\; x` et `cat\/ x` ENTRE guillemets (l'antislash
-//            parvient a cmd.exe : programme `cat\`), `cat; x` HORS guillemets
-//            (le point-virgule coupe le shell exterieur, bash comme
+//   non lus  `cat^^ x` (`cat^`), `cat\; x` et `cat\/ x` ENTRE guillemets
+//            (l'antislash parvient a cmd.exe : programme `cat\`), `cat; x` HORS
+//            guillemets (le point-virgule coupe le shell exterieur, bash comme
 //            PowerShell). `cat/ x` : lu sur po-2023, non lu sur po-2026.
+//   Revue po-2024 du 17/12 (revue 6386045218, cmd.exe 10.0.26300, Git Bash) :
+//   les BARRES OBLIQUES repetees lisent -- `cmd //c "cat// .env"`,
+//   `cat/// .env`, `cat//// .env`, `head// .env`, `tail/// .env` impriment la
+//   sentinelle (la mesure « non lu » de po-2026 venait de PowerShell, ou `cat`
+//   n'est pas dans le PATH). Le groupe 5 accepte donc toute suite de
+//   separateurs `[,;=^/]+` et non plus une barre seule. Sans blanc
+//   (`cat//a.txt`) rien n'est lu : hors regle. Sur-refus assume :
+//   `cmd /c more// .env` sous PowerShell (« Parametre non valide - // ») entre
+//   dans le motif et est refuse.
 //   Refuses quand meme, par nom (commandes invalides) : `cat^^ x`, `more, x`
 //   (acces refuse au fichier `,`, mesure po-2023), `cat\; x` sous PowerShell
 //   (l'antislash y est livre tel quel : non lu SUPPOSE, non mesure).
@@ -567,7 +575,7 @@ const CMD_EXT_RE = new RegExp(
     ")" +
     "((?:cat|strings|head|tail|less|more|nl))" +
     "((?:\\.exe|\\.com)?)" +
-    "(\\\\)?((?:[,;=^]+|/)\\s+)",
+    "(\\\\)?([,;=^/]+\\s+)",
   "gi"
 );
 
