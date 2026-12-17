@@ -1166,6 +1166,14 @@ jobs:
       - name: Run pr-review-and-merge dry-run suite (#5281)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.dryrun.Tests.ps1 -CI
+      # #5464: worker-rescue-delivered-content.Tests.ps1's second block (22 Its, from
+      # line 229) runs the REAL Worker functions through cmd /c on throw-away git
+      # repositories, under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu
+      # runner skips it, and no other job listed the suite. Same pattern as the
+      # #4503/#4754 unit steps above: this windows-latest step is where it runs.
+      - name: Run worker-rescue-delivered-content suite (#5464)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-rescue-delivered-content.Tests.ps1 -CI
       # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
       # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
       # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two
