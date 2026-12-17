@@ -55,11 +55,14 @@ Describe "Worker - garde anti-force sur worktree de submodule SALE" {
         }
 
         It "Ne doit traiter comme SALE que si le status a REUSSI et rend des lignes" {
-            ($script:fnBody -match '\$smWtStatusRc -eq 0 -and \$smWtStatus\.Count -gt 0') | Should -Be $true
+            # #5451 : un status en echec (rc != 0) est refuse avant (jamais lu comme propre),
+            # et le chemin sale (rc = 0) garde son propre test sur la sortie.
+            ($script:fnBody -match '\$smWtStatusRc -ne 0') | Should -Be $true
+            ($script:fnBody -match 'if \(\$smWtStatus\.Count -gt 0\)') | Should -Be $true
         }
 
         It "Doit sauter le worktree sale au lieu de le supprimer" {
-            $guardPos = $script:fnBody.IndexOf('$smWtStatusRc -eq 0 -and')
+            $guardPos = $script:fnBody.IndexOf('if ($smWtStatus.Count -gt 0)')
             $guardPos | Should -BeGreaterThan 0
             $window = $script:fnBody.Substring($guardPos, 420)
             ($window -match 'continue') | Should -Be $true
@@ -69,7 +72,7 @@ Describe "Worker - garde anti-force sur worktree de submodule SALE" {
         It "Doit restaurer ErrorActionPreference sur le chemin du saut" {
             # Le `continue` sort de la boucle sans passer par la restauration
             # placee apres le retrait : elle doit etre dupliquee dans le garde.
-            $guardPos = $script:fnBody.IndexOf('$smWtStatusRc -eq 0 -and')
+            $guardPos = $script:fnBody.IndexOf('if ($smWtStatus.Count -gt 0)')
             $window = $script:fnBody.Substring($guardPos, 420)
             ($window -match '\$ErrorActionPreference = \$prevPref') | Should -Be $true
         }
@@ -88,7 +91,7 @@ Describe "Worker - garde anti-force sur worktree de submodule SALE" {
         It "Le WARN 'Removing' ne doit etre emis qu'APRES le garde" {
             # Sinon le journal annonce une suppression qui n'a pas lieu, et le
             # diagnostic d'un incident futur repart sur une fausse piste.
-            $guardPos  = $script:fnBody.IndexOf('$smWtStatusRc -eq 0 -and')
+            $guardPos  = $script:fnBody.IndexOf('if ($smWtStatusRc -ne 0)')
             $removeLog = $script:fnBody.IndexOf('ORPHAN SUBMODULE WORKTREE (#2123)')
             $guardPos  | Should -BeGreaterThan 0
             $removeLog | Should -BeGreaterThan 0
@@ -106,7 +109,7 @@ Describe "Worker - garde anti-force sur worktree de submodule SALE" {
 
         It "Le saut #2501 (parent vivant) doit rester intact et rester le premier filtre" {
             $skipPos  = $script:fnBody.IndexOf('has valid parent')
-            $guardPos = $script:fnBody.IndexOf('$smWtStatusRc -eq 0 -and')
+            $guardPos = $script:fnBody.IndexOf('if ($smWtStatusRc -ne 0)')
             $skipPos  | Should -BeGreaterThan 0
             $skipPos  | Should -BeLessThan $guardPos
         }

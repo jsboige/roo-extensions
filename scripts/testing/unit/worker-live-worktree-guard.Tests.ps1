@@ -174,6 +174,16 @@ BeforeAll {
             Where-Object { "$_" -match '^worktree\s+(.+)$' } |
             ForEach-Object { $Matches[1] -replace '\\', '/' })
     }
+
+    # #5451 : un index corrompu fait echouer `git status --porcelain` (rc=128) sur l'arbre,
+    # alors que `git worktree remove --force` reussit (mesure git 2.56.1, 17/12). Le mutant
+    # qui lit l'echec comme "propre" detruit donc vraiment l'arbre : le test comportemental
+    # qui exige sa survie rougit.
+    function Set-BrokenWorktreeIndex([string]$WorktreePath) {
+        $gitFile = Join-Path $WorktreePath '.git'
+        $gitdir = ((Get-Content -LiteralPath $gitFile -Raw).Trim() -replace '^gitdir:\s*', '') -replace '/', '\'
+        [System.IO.File]::WriteAllText((Join-Path $gitdir 'index'), 'not a git index (#5451 test)')
+    }
 }
 
 Describe "Worker - gardes #5289 : un arbre verrouille, sale ou en cours d'execution survit" -Tag static {
@@ -262,7 +272,8 @@ Describe "Worker - gardes #5289 : un arbre verrouille, sale ou en cours d'execut
             Confirm-InOrder @(
                 'has valid parent'
                 'if ($smLocked.ContainsKey($normalizedSmWt))'
-                'if ($smWtStatusRc -eq 0 -and'
+                'if ($smWtStatusRc -ne 0)'
+                'if ($smWtStatus.Count -gt 0)'
                 'Get-WorktreeLiveProcesses -Path $smWtPath'
                 'if ($smLiveUsers.Count -gt 0)'
                 'WOULD remove -- report only'
@@ -302,7 +313,7 @@ Describe "Worker - gardes #5289 : un arbre verrouille, sale ou en cours d'execut
         }
 
         It "Doit sauter un worktree imbrique sale, en restaurant ErrorActionPreference" {
-            $window = Get-GuardWindow -From 'if ($wtStatusRc -eq 0 -and' -Before '$wtLiveUsers = @('
+            $window = Get-GuardWindow -From 'if ($wtStatus.Count -gt 0)' -Before '$wtLiveUsers = @('
             ($window -match 'DIRTY nested worktree') | Should -Be $true
             ($window -match '\$ErrorActionPreference = \$prevPref') | Should -Be $true
             Confirm-ContinueStatement $window
@@ -331,7 +342,8 @@ Describe "Worker - gardes #5289 : un arbre verrouille, sale ou en cours d'execut
             Confirm-InOrder @(
                 'NESTED WORKTREE DETECTED (#2123)'
                 'if ($parentLocked.ContainsKey($normalizedWt))'
-                'if ($wtStatusRc -eq 0 -and'
+                'if ($wtStatusRc -ne 0)'
+                'if ($wtStatus.Count -gt 0)'
                 'Get-WorktreeLiveProcesses -Path $wtPath'
                 'if ($wtLiveUsers.Count -gt 0)'
                 'WOULD REMOVE nested worktree'
@@ -410,6 +422,53 @@ Describe "Worker - gardes #5289 : un arbre verrouille, sale ou en cours d'execut
             $calls = [regex]::Matches($script:content, 'Remove-NestedSubmoduleWorktrees -RepoRoot[^\r\n]*')
             $calls.Count | Should -Be 1
             $calls[0].Value | Should -Match '-ReportOnly:\$DryRun\s*$'
+        }
+    }
+
+    Context "Round 3 -- un git status en echec (rc != 0) n'est pas un arbre propre (#5451)" {
+
+        It "Refuse sur rc != 0 dans le registre du parent : WARN nomme, continue, preference restauree" {
+            $window = Get-GuardWindow -From 'if ($wtStatusRc -ne 0)' -Before 'if ($wtStatus.Count -gt 0)'
+            ($window -match "git status failed for '") | Should -Be $true
+            ($window -match '\$wtPath') | Should -Be $true
+            ($window -match '\(rc=\$wtStatusRc\) -- NOT removed') | Should -Be $true
+            ($window -match '\$ErrorActionPreference = \$prevPref') | Should -Be $true
+            Confirm-ContinueStatement $window
+        }
+
+        It "Refuse sur rc != 0 dans le registre du sous-module : WARN nomme, continue, preference restauree" {
+            $window = Get-GuardWindow -From 'if ($smWtStatusRc -ne 0)' -Before 'if ($smWtStatus.Count -gt 0)'
+            ($window -match "git status failed for '") | Should -Be $true
+            ($window -match '\$smWtPath') | Should -Be $true
+            ($window -match '\(rc=\$smWtStatusRc\) -- NOT removed') | Should -Be $true
+            ($window -match '\$ErrorActionPreference = \$prevPref') | Should -Be $true
+            Confirm-ContinueStatement $window
+        }
+
+        It "Le chemin sale (rc = 0, sortie non vide) garde sa garde et son message dans les deux registres" {
+            $wtDirty = Get-GuardWindow -From 'if ($wtStatus.Count -gt 0)' -Before '$wtLiveUsers = @('
+            ($wtDirty -match 'DIRTY nested worktree') | Should -Be $true
+            Confirm-ContinueStatement $wtDirty
+            $smDirty = Get-GuardWindow -From 'if ($smWtStatus.Count -gt 0)' -Before '# #5289 (2/2)'
+            ($smDirty -match 'DIRTY submodule worktree') | Should -Be $true
+            Confirm-ContinueStatement $smDirty
+        }
+
+        It "Les deux refus rc != 0 viennent avant la sonde de processus et le retrait" {
+            Confirm-InOrder @(
+                'if ($wtStatusRc -ne 0)'
+                'git status failed for ''$wtPath'''
+                'if ($wtLiveUsers.Count -gt 0)'
+                'Removing nested worktree (#2123)'
+                'worktree remove --force ""$wtPath""'
+            )
+            Confirm-InOrder @(
+                'if ($smWtStatusRc -ne 0)'
+                'git status failed for ''$smWtPath'''
+                'if ($smLiveUsers.Count -gt 0)'
+                '(parent worktree gone). Removing.'
+                'worktree remove --force ""$smWtPath""'
+            )
         }
     }
 }
@@ -683,6 +742,107 @@ Describe "Worker - gardes #5289 : la fonction sur un depot jetable (Windows seul
             }
             finally {
                 Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $f.Root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    Context "Round 3 -- git status en echec : l'arbre survit (#5451)" {
+
+        It "Registre du parent : un worktree imbrique dont git status echoue (rc != 0) survit" {
+            if (-not $script:HostIsWindows) {
+                Set-ItResult -Skipped -Because 'la fonction retire de vrais worktrees : Windows seulement'
+                return
+            }
+            # #5451 : le garde "sale" etait `rc -eq 0 -and sortie non vide` : un git status
+            # en echec (rc != 0) faisait tomber la condition, l'arbre passait pour propre et
+            # le retrait --force suivait. Mesure git 2.56.1 (17/12) : index corrompu =>
+            # status rc=128, `worktree remove --force` rc=0 -- l'arbre part vraiment.
+            # Le mutant qui remet `-eq 0 -and` fait rougir ce test.
+            $f = New-NestedFixture
+            $rcFail = Join-Path $f.Container 'wt-nested-rcfail'
+            try {
+                Invoke-Git $f.Parent @('worktree', 'add', '--detach', '-q', $rcFail)
+                Set-BrokenWorktreeIndex $rcFail
+                & cmd /c "git -C ""$rcFail"" status --porcelain 2>nul"
+                $LASTEXITCODE | Should -Not -Be 0 -Because 'le decor du test exige un git status en echec'
+
+                $count = Invoke-NestedCleanup -RepoRoot $f.Parent
+                $text = $script:capturedLog -join "`n"
+
+                (Test-Path -LiteralPath $rcFail) | Should -BeTrue -Because 'rc != 0 : l arbre doit survivre'
+                (Test-Path -LiteralPath (Join-Path $rcFail 'README.txt')) | Should -BeTrue
+                ($text | Select-String -Pattern 'git status failed for' -AllMatches).Matches.Count | Should -Be 1
+                ($text -match [regex]::Escape(($rcFail -replace '\\', '/'))) | Should -Be $true
+                ($text -match '\(rc=\d+\) -- NOT removed') | Should -Be $true
+                (Get-WorktreePaths $f.Parent) | Should -Contain ($rcFail -replace '\\', '/')
+                # Non-regression #2123 : les candidats propres partent toujours.
+                (Test-Path -LiteralPath $f.Paths.NestedClean) | Should -BeFalse
+                (Test-Path -LiteralPath $f.Paths.OrphanClean) | Should -BeFalse
+                $count | Should -Be 2
+            }
+            finally {
+                Remove-Item -LiteralPath $f.Root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It "Registre du sous-module : un orphelin dont git status echoue (rc != 0) survit" {
+            if (-not $script:HostIsWindows) {
+                Set-ItResult -Skipped -Because 'la fonction retire de vrais worktrees : Windows seulement'
+                return
+            }
+            $f = New-NestedFixture
+            $rcFail = Join-Path $f.Root 'orphan-rcfail'
+            try {
+                Invoke-Git $f.Sub @('worktree', 'add', '--detach', '-q', $rcFail)
+                Set-BrokenWorktreeIndex $rcFail
+                & cmd /c "git -C ""$rcFail"" status --porcelain 2>nul"
+                $LASTEXITCODE | Should -Not -Be 0 -Because 'le decor du test exige un git status en echec'
+
+                $count = Invoke-NestedCleanup -RepoRoot $f.Parent
+                $text = $script:capturedLog -join "`n"
+
+                (Test-Path -LiteralPath $rcFail) | Should -BeTrue -Because 'rc != 0 : l arbre doit survivre'
+                (Test-Path -LiteralPath (Join-Path $rcFail 'file.txt')) | Should -BeTrue
+                ($text | Select-String -Pattern 'git status failed for' -AllMatches).Matches.Count | Should -Be 1
+                ($text -match [regex]::Escape(($rcFail -replace '\\', '/'))) | Should -Be $true
+                ($text -match '\(rc=\d+\) -- NOT removed') | Should -Be $true
+                (Get-WorktreePaths $f.Sub) | Should -Contain ($rcFail -replace '\\', '/')
+                (Test-Path -LiteralPath $f.Paths.OrphanClean) | Should -BeFalse
+                (Test-Path -LiteralPath $f.Paths.NestedClean) | Should -BeFalse
+                $count | Should -Be 2
+            }
+            finally {
+                Remove-Item -LiteralPath $f.Root -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+
+        It "-ReportOnly nomme l'echec comme les autres refus, dans les deux registres, sans rien toucher" {
+            if (-not $script:HostIsWindows) {
+                Set-ItResult -Skipped -Because 'la fonction retire de vrais worktrees : Windows seulement'
+                return
+            }
+            $f = New-NestedFixture
+            $nestedRcFail = Join-Path $f.Container 'wt-nested-rcfail'
+            $orphanRcFail = Join-Path $f.Root 'orphan-rcfail'
+            try {
+                Invoke-Git $f.Parent @('worktree', 'add', '--detach', '-q', $nestedRcFail)
+                Invoke-Git $f.Sub @('worktree', 'add', '--detach', '-q', $orphanRcFail)
+                Set-BrokenWorktreeIndex $nestedRcFail
+                Set-BrokenWorktreeIndex $orphanRcFail
+
+                $count = Invoke-NestedCleanup -RepoRoot $f.Parent -ReportOnly
+                $text = $script:capturedLog -join "`n"
+
+                $count | Should -Be 0
+                ($text | Select-String -Pattern 'git status failed for' -AllMatches).Matches.Count | Should -Be 2
+                ($text -match [regex]::Escape(($nestedRcFail -replace '\\', '/'))) | Should -Be $true
+                ($text -match [regex]::Escape(($orphanRcFail -replace '\\', '/'))) | Should -Be $true
+                foreach ($p in @($nestedRcFail, $orphanRcFail, $f.Paths.OrphanClean, $f.Paths.NestedClean)) {
+                    (Test-Path -LiteralPath $p) | Should -BeTrue -Because "rapport seul : $p ne doit pas etre touche"
+                }
+            }
+            finally {
                 Remove-Item -LiteralPath $f.Root -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
