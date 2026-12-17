@@ -117,14 +117,19 @@ jamais le JSONL de session (#1785) :
   17/12) et la lane en sort dès qu'une autre machine a plus d'activité. Prendre la plus récente de
   la lane.
 - `action:"view"`, sur `task_id` — avec un souligné ; `taskId` est l'alias de `summarize` et l'outil
-  le refuse — (`view_mode:"single"` : sans lui le mode est `chain`, tout le fil ;
+  le refuse — et sa valeur est le `taskId` rendu par `list` (`claude-d--Dev-roo-extensions--<uuid>`),
+  pas l'UUID nu de la session, qui rend « Task with ID '…' not found in cache » (mesuré le 17/12) —
+  (`view_mode:"single"` : sans lui le mode est `chain`, tout le fil ;
   `detail_level:"summary"`, `smart_truncation:true`, `max_output_length` borné) :
   `messageStart`/`messageEnd` comptent à partir de 0 et se prennent sur le `total` de l'en-tête
   `messageRange` — seul compte qui borne, il diffère du `messageCount` de la liste ; la ligne
   `Messages:` du `view` en est un troisième (mesuré : 4 635 contre 3 481, et 13 / 11 / 11) ; un
   premier appel à la fin de la liste rend ce `total`, le second lit les dix derniers. `detailLevel`
   est refusé par l'outil ; `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence** — la
-  lecture croit être bornée et lit le fil entier : ne jamais les passer à `view`.
+  lecture croit être bornée et lit le fil entier : ne jamais les passer à `view`. `max_output_length`
+  est un plafond dur : trop bas, il coupe la **fin** de la fenêtre (mesuré le 17/12 : 10 messages /
+  1 800 caractères → le dernier message est coupé ; 3 messages / 5 000 → entier) — le relever
+  jusqu'à un dernier message entier, ou réduire la fenêtre ; la fin est ce que la reprise cherche.
 
 Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3. Si le
 dernier message stocké est **antérieur** au dernier post de la lane ou à l'heure du redémarrage, la

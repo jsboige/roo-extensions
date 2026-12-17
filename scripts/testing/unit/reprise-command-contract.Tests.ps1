@@ -43,7 +43,10 @@
 #      total (the only count that bounds: the list's messageCount and the view's
 #      "Messages:" line are two others, measured 4635 vs 3481 and 13/11/11),
 #      detailLevel is refused but startIndex/endIndex are IGNORED SILENTLY
-#      (review 6384919225), a stale store is said in the report instead of
+#      (review 6384919225), task_id takes the taskId returned by list
+#      (prefixed, not the bare session UUID), max_output_length is a hard cap
+#      that cuts the END of the window when too low (review 6386103336),
+#      a stale store is said in the report instead of
 #      concluded as "nothing started", the closing report says whether the
 #      previous end was read, and "Ne pas faire" forbids holding a summary or a
 #      [DONE] for the real end.
@@ -209,6 +212,22 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             }
             if ($s2n -notmatch 'sur `task_id`') {
                 $findings += 'previous end: view takes task_id -- taskId is the summarize alias and the tool refuses it'
+            }
+            # Review 6386103336: the value is the prefixed taskId of list, not
+            # the bare session UUID (measured: "not found in cache").
+            if ($s2n -notmatch 'sa valeur est le `taskId` rendu par `list`') {
+                $findings += 'previous end: task_id takes the taskId returned by list (prefixed), not the bare session UUID'
+            }
+            if ($s2n -notmatch 'pas l.UUID nu de la session') {
+                $findings += 'previous end: the bare session UUID is said to be enough for task_id'
+            }
+            # Review 6386103336: a too-low max_output_length cuts the END of
+            # the window -- the symmetric defect of a read that looks bounded.
+            if ($s2n -notmatch 'trop bas, il coupe la fin de la fen.tre') {
+                $findings += 'previous end: max_output_length is a hard cap that cuts the END of the window when too low'
+            }
+            if ($s2n -notmatch 'le relever jusqu.+un dernier message entier, ou r.duire la fen.tre') {
+                $findings += 'previous end: a cut end is raised to a whole last message, or the window is reduced'
             }
             if ($s2n -notmatch 'messageRange` .\s+seul compte qui borne') {
                 $findings += 'previous end: the messageRange total is the only count that bounds the view -- the list messageCount and the view "Messages:" line are two others'
@@ -507,5 +526,20 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'the measured-wrong sentence'
         $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
+    }
+
+    It 'MUTANT 34: task_id value loses the prefixed taskId of list' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'et sa valeur est le `taskId` rendu par `list` \(`claude-d--Dev-roo-extensions--<uuid>`\),\s+pas l.UUID nu de la session, qui rend ' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'task_id takes the taskId returned by list'
+        $findings | Should -Not -Match 'previous end: view takes task_id'
+    }
+
+    It 'MUTANT 35: the max_output_length cut-end sentence is dropped' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s) `max_output_length`\s+est un plafond dur.*?la reprise cherche\.\s*' -Put ' '
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'cuts the END of the window'
+        $findings | Should -Match 'raised to a whole last message'
+        $findings | Should -Not -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
     }
 }
