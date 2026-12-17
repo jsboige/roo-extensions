@@ -113,13 +113,18 @@ jamais le JSONL de session (#1785) :
 
 - `action:"current"` : l'id de la conversation de reprise — à écarter.
 - `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
-  `lastActivity` : sans filtre de machine la liste est tronquée et la lane n'y est pas (mesuré le
-  17/12). Prendre la plus récente de la lane.
-- `action:"view"` (`view_mode:"single"`, `detail_level:"summary"`, `smart_truncation:true`,
-  `max_output_length` borné) : `messageStart`/`messageEnd` comptent à partir de 0 et se prennent sur
-  le `total` de l'en-tête `messageRange` — il diffère du `messageCount` de la liste (mesuré : 4 635
-  contre 3 481) ; un premier appel à la fin de la liste rend ce `total`, le second lit les dix
-  derniers. `detailLevel` et `startIndex` appartiennent à `summarize` : l'outil les refuse.
+  `lastActivity` : sans filtre de machine la liste est tronquée (`pg_tier.truncated:true`, mesuré le
+  17/12) et la lane en sort dès qu'une autre machine a plus d'activité. Prendre la plus récente de
+  la lane.
+- `action:"view"`, sur `task_id` — avec un souligné ; `taskId` est l'alias de `summarize` et l'outil
+  le refuse — (`view_mode:"single"` : sans lui le mode est `chain`, tout le fil ;
+  `detail_level:"summary"`, `smart_truncation:true`, `max_output_length` borné) :
+  `messageStart`/`messageEnd` comptent à partir de 0 et se prennent sur le `total` de l'en-tête
+  `messageRange` — seul compte qui borne, il diffère du `messageCount` de la liste ; la ligne
+  `Messages:` du `view` en est un troisième (mesuré : 4 635 contre 3 481, et 13 / 11 / 11) ; un
+  premier appel à la fin de la liste rend ce `total`, le second lit les dix derniers. `detailLevel`
+  est refusé par l'outil ; `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence** — la
+  lecture croit être bornée et lit le fil entier : ne jamais les passer à `view`.
 
 Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3. Si le
 dernier message stocké est **antérieur** au dernier post de la lane ou à l'heure du redémarrage, la

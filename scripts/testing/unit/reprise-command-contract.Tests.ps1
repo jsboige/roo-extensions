@@ -37,12 +37,16 @@
 #   8. The end of the previous conversation is read FIRST, before the
 #      channels (#5475, 2026-12-17, user mandate relayed by po-2023:Maintenance):
 #      by conversation_browser, never the session JSONL (#1785); the list is
-#      filtered by machine and workspace, the reprise session ("current") is
-#      excluded, the view is bounded on the "messageRange" total (it differs
-#      from the list's messageCount, measured 4635 vs 3481), a stale store is
-#      said in the report instead of concluded as "nothing started", the
-#      closing report says whether the previous end was read, and "Ne pas
-#      faire" forbids holding a summary or a [DONE] for the real end.
+#      filtered by machine and workspace and is truncated without the machine
+#      filter, the reprise session ("current") is excluded, the view takes
+#      task_id (taskId is the summarize alias), is bounded on the "messageRange"
+#      total (the only count that bounds: the list's messageCount and the view's
+#      "Messages:" line are two others, measured 4635 vs 3481 and 13/11/11),
+#      detailLevel is refused but startIndex/endIndex are IGNORED SILENTLY
+#      (review 6384919225), a stale store is said in the report instead of
+#      concluded as "nothing started", the closing report says whether the
+#      previous end was read, and "Ne pas faire" forbids holding a summary or a
+#      [DONE] for the real end.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -190,8 +194,35 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             if ($s2n -notmatch 'La source est le canal et la fin de la conversation pr.c.dente') {
                 $findings += 'previous end: the channel is not the only source any more -- the end of the previous conversation is'
             }
-            foreach ($word in @('conversation_browser', 'jamais le JSONL de session', 'action:"current"', 'action:"list"', 'machineId', 'workspacePathMatch:"normalized"', 'action:"view"', 'messageRange', 'du `messageCount` de la liste')) {
+            foreach ($word in @('conversation_browser', 'jamais le JSONL de session', 'action:"current"', 'action:"list"', 'workspacePathMatch:"normalized"', 'action:"view"', 'messageRange', 'du `messageCount` de la liste')) {
                 if (-not $s2n.Contains($word)) { $findings += "previous end: the read is not specified: $word is missing" }
+            }
+            # The machine filter has its own clause: "machineId" alone is also
+            # met in "author.machineId" further down section 2, so a mutant of
+            # the list line alone would otherwise change nothing (review
+            # 6384919225, P3).
+            if ($s2n -notmatch 'avec `machineId`, `workspace`') {
+                $findings += 'previous end: the list must be filtered by machineId, workspace and workspacePathMatch -- the machine filter is what keeps the lane in the list'
+            }
+            if ($s2n -notmatch 'sans filtre de machine la liste est tronqu.e ') {
+                $findings += 'previous end: without the machine filter the list is truncated -- said as measured'
+            }
+            if ($s2n -notmatch 'sur `task_id`') {
+                $findings += 'previous end: view takes task_id -- taskId is the summarize alias and the tool refuses it'
+            }
+            if ($s2n -notmatch 'messageRange` .\s+seul compte qui borne') {
+                $findings += 'previous end: the messageRange total is the only count that bounds the view -- the list messageCount and the view "Messages:" line are two others'
+            }
+            # Measured 2026-12-17 (review 6384919225, P2): detailLevel is
+            # refused, startIndex alone raises nothing and the view renders
+            # the whole thread. The first version of this command said "the
+            # tool rejects them": wrong for startIndex, and the dangerous
+            # half -- a bounded-looking read that is not bounded.
+            if ($s2n -notmatch 'startIndex`/`endIndex` \(`summarize`\) sont ignor.s en silence') {
+                $findings += 'previous end: startIndex/endIndex are IGNORED SILENTLY by view, not rejected -- the read must say so'
+            }
+            if ($s2n -match 'outil les refuse') {
+                $findings += 'previous end: "the tool rejects them" is the measured-wrong sentence -- detailLevel is refused, startIndex is ignored silently'
             }
             if ($s2n -notmatch 'la fin r.elle n.a pas .t. lue : le dire dans le rapport, ne pas conclure') {
                 $findings += 'previous end: a store whose end is stale must be said in the report, never concluded as "nothing started"'
@@ -394,7 +425,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings | Should -Not -Match 'the read is not specified'
     }
 
-    It 'MUTANT 22: the conversation list loses its machine filter' {
+    It 'MUTANT 22: the conversation list loses its workspace-path match mode' {
         $mutant = Edit-RepriseText -Text $script:repoText -Find 'workspacePathMatch:"normalized"' -Put 'workspacePathMatch:"exact"'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'the read is not specified: workspacePathMatch:"normalized"'
@@ -434,5 +465,47 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'the view bound must be taken from the messageRange total'
         $findings | Should -Not -Match 'previous end: a store whose end is stale'
+    }
+
+    It 'MUTANT 28: the conversation list loses its machine filter' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'avec `machineId`, `workspace`' -Put 'avec `machine`, `workspace`'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: the list must be filtered by machineId'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 29: view is called with taskId, the summarize alias' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sur `task_id` . avec un soulign. ; `taskId` est l.alias de `summarize` et l.outil\s+le refuse ' -Put 'sur `taskId` '
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: view takes task_id'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 30: the list without the machine filter is said to be complete' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'la liste est tronqu.e ' -Put 'la liste est entiere '
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: without the machine filter the list is truncated'
+        $findings | Should -Not -Match 'the list must be filtered by machineId'
+    }
+
+    It 'MUTANT 31: the messageRange total is said to be one count among others' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'seul compte qui borne' -Put 'un compte parmi trois'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: the messageRange total is the only count that bounds the view'
+        $findings | Should -Not -Match 'the view bound must be taken from the messageRange total'
+    }
+
+    It 'MUTANT 32: startIndex/endIndex are no longer said to be ignored silently' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sont \*\*ignor.s en silence\*\*' -Put 'sont sans effet'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
+        $findings | Should -Not -Match 'measured-wrong sentence'
+    }
+
+    It 'MUTANT 33: the measured-wrong sentence comes back -- "the tool rejects them"' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '`detailLevel`\s+est refus. par\s+l.outil ; `startIndex`/`endIndex` \(`summarize`\) sont \*\*ignor.s en silence\*\*' -Put '`detailLevel` et `startIndex` appartiennent a `summarize` : l outil les refuse ; `endIndex`'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the measured-wrong sentence'
+        $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
     }
 }
