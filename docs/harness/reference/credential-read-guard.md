@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (814 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (862 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -53,7 +53,7 @@ ces positions :
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
-| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `xargs`, `timeout`, `nice`, `nohup` |
+| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483), `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
 Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
@@ -803,7 +803,7 @@ déploie rien.
     | indirection : la cible arrive par une variable, une construction ou l'entrée standard | 24 | `find . -exec cat {} +`, `x=.env; cat "$x"`, `ls .env \| xargs cat` |
     | verbe d'affichage hors liste | 19 | `sed -n '1,$p' .env`, `base64 .env`, `findstr "^" .env` |
     | bash : option à argument, option `--`, enveloppe répétée | 16 | `nice -n 10 cat .env`, `env -- cat .env` |
-    | PowerShell : option à argument avant `-Command` | 13 | `powershell -ExecutionPolicy Bypass -Command type .env` |
+    | PowerShell : option à argument avant `-Command` | 13 | `powershell -ExecutionPolicy Bypass -Command type .env` — repris par #5483 : un interrupteur suivi de sa valeur est lu par l'enveloppe ; la forme d'exemple est refusée (mesure 17/12) |
     | ancre `cd` : autre écriture | 9 | `cd -LiteralPath ~/.claude; type settings.json`, `Push-Location ~/.claude` |
     | script, fichier de commandes, commande encodée, API .NET | 9 | `bash show.sh`, `powershell -File show.ps1`, `-EncodedCommand` |
     | orthographe du verbe ou de la cible | 9 | `cat [.e]nv`, `c\at .env`, `cat<.env` |
@@ -841,6 +841,39 @@ déploie rien.
 - **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège
   câblé, **mesurée** à ~77–82 ms de médiane (N=30, payload réel, démarrage `node` inclus) ; payée
   par appel, seulement après déploiement.
+- **Enveloppe PowerShell : écritures reconnues, écritures non reconnues (#5483)** — mesuré le 17/12
+  sur `myia-po-2026` (Windows PowerShell 5.1.26100, pwsh 7.6.11, vrai hook, outils `Bash` et
+  `PowerShell`, fixture de synthèse). L'enveloppe change un verdict quand le verbe suit l'interrupteur
+  terminal **sans guillemet ni séparateur** : il n'est alors vu que par elle. Derrière un guillemet, le
+  verbe était déjà vu (un guillemet porte une chaîne d'enveloppes, cf. plus haut), enveloppe reconnue
+  ou non.
+  - **Reconnues depuis #5483** — trois écritures qui laissaient une lecture par son nom à exit 0 et
+    qui **lisent** le fichier (`powershell -NoProfile -ExecutionPolicy Bypass -Command Get-Content
+    <cible>` : sortie 0 sur `main`, refusé depuis) : (a) un interrupteur suivi de sa valeur,
+    `-ExecutionPolicy Bypass`, `-WindowStyle Hidden`, plusieurs compris, la valeur citée aussi ;
+    `-WorkingDirectory <dossier>` est du même mécanisme (pwsh 7 exécute le corps dans ce dossier ;
+    5.1 ignore l'interrupteur et l'exécute dans le dossier de l'appelant) ; (b) un programme entre
+    guillemets, avec ou sans son chemin — `"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile
+    -Command gc <cible>` sous bash (guillemets doubles ou simples), `& "…\pwsh.exe" -NoProfile
+    -Command gc <cible>` sous l'outil `PowerShell` ; (c) l'interrupteur `-CommandWithArgs` et son
+    alias `-CWA`.
+  - **`-File` ne prend pas de valeur** : après `-File <script>`, tout est argument du script et rien
+    n'est relu — `powershell -ExecutionPolicy Bypass -File s.ps1 -Command gc .env` passe (mesure
+    17/12 : le script seul tourne). Les verdicts de `main` sont conservés, ses sur-refus compris
+    (`powershell -Command -c type .env`).
+  - **Sur-refus assumé** : `pwsh -CommandWithArgs gc <cible>` à jetons nus — pwsh 7.6.11 ne lie aucun
+    argument (« Path » obligatoire manquant), rien n'est lu ; la lecture réelle prend **un** argument
+    cité, `pwsh -CommandWithArgs "gc <cible>"`, qu'un guillemet refusait déjà.
+  - **Non reconnues** : la valeur collée `-ExecutionPolicy:Bypass` (aucun des deux moteurs ne
+    l'analyse : rien n'est lu) ; les abréviations de l'interrupteur terminal — `-Com`, accepté par
+    les deux moteurs, **lit** et passe (écart mesuré le 17/12, hors de ce changement). Une abréviation
+    d'un interrupteur à valeur (`-Ex Bypass`) est lue comme lui : refusée.
+  - **Zone `cmd.exe`** : `CMD_TYPE_RE` garde sa propre lecture de l'enveloppe (`-command` seul, sans
+    valeur) ; `powershell -ExecutionPolicy Bypass -Command cmd /c type\;.env` passe — lecture réelle
+    **non établie** sur ce siège le 17/12.
+  - **L'acceptation de #5483 demande deux fusions** : les familles 3 (liste à virgules), 4 (verbe
+    alimenté par un pipeline) et G (lecture .NET) sont reprises par la relecture du corps de la PR
+    #5470 (#5315). Sur `main` seul, les cinq formes du tableau de l'issue passent encore (exit 0).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
