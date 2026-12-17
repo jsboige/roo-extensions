@@ -1831,6 +1831,229 @@ pass("contre-epreuve : affectation d'une chaine a un element (PowerShell)", "Pow
   command: "$a[0] = 'aaa.txt'; $a[0]",
 });
 
+// --- #5439 : commentaire de bloc PowerShell dans un argument cite -------------------
+// `powershell -c "..."` / `pwsh -c "..."` depuis l'outil Bash : bash retire les
+// guillemets et passe le texte a PowerShell, ou `<# ... #>` est un commentaire
+// de BLOC et `.env` l'operande. La garde lisait ce texte avec les regles de
+// commentaire de bash : le `#` de `#>` (precede d'un blanc) ouvrait un
+// commentaire de LIGNE qui avalait `.env`. Mesure en shell reel sur web2
+// 16/12 (Git Bash -> powershell.exe 5.1 et pwsh 7.6.10, fixture synthetique,
+// sentinelle sur stdout) : les formes PBQ01 a PBQ11 LISENT `.env` ; PBQ14 a
+// PBQ17 ne lisent pas (marqueur seul ou rien).
+deny("Bash : powershell -c, bloc sur une ligne (PBQ01)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x #> .env"',
+});
+deny("Bash : powershell -c, bloc avec point-virgule (PBQ02)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# ; #> .env"',
+});
+deny("Bash : powershell.exe -c, bloc sur deux lignes (PBQ03)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <#\nx #> .env"',
+});
+deny("Bash : pwsh -c, bloc sur deux lignes (PBQ04)", "Bash", {
+  command: 'pwsh -c "Get-Content <#\nx #> .env"',
+});
+deny("Bash : powershell -c, guillemets simples, bloc (PBQ05)", "Bash", {
+  command: "powershell.exe -c 'Get-Content <# x #> .env'",
+});
+deny("Bash : pwsh -c, guillemets simples, bloc (PBQ06)", "Bash", {
+  command: "pwsh -c 'Get-Content <# x #> .env'",
+});
+deny("Bash : powershell -NoProfile -Command, bloc (PBQ07)", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content <# x #> .env"',
+});
+deny("Bash : powershell -c, second verbe apres un separateur dans l'argument (PBQ08)", "Bash", {
+  command: 'powershell.exe -c "Get-Content marker.txt; Get-Content <# x #> .env"',
+});
+deny("Bash : powershell -c, guillemets simples, second verbe (PBQ09)", "Bash", {
+  command: "powershell.exe -c 'Get-Content marker.txt; Get-Content <# x #> .env'",
+});
+deny("Bash : powershell -c, bloc puis second verbe apres ; (PBQ10)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x #> marker.txt; Get-Content .env"',
+});
+deny("Bash : powershell -c, bloc puis ; echo (PBQ11)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x #> .env; echo done"',
+});
+deny("Bash : powershell -c, bloc non ferme = fail closed (PBQ12)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# x .env"',
+});
+// Contre-epreuve : sans commentaire, le temoin reste refuse.
+deny("Bash : powershell -c, temoin sans commentaire (PBQ13)", "Bash", {
+  command: 'powershell.exe -c "Get-Content .env"',
+});
+// Contre-epreuves mesurees en shell reel : rien n'est lu, la garde passe.
+pass("Bash : cmd /c ... | ..., powershell -c, le shell ne lit pas (PBQ14)", "Bash", {
+  command: 'cmd /c "powershell -c Get-Content <# | #> .env"',
+});
+pass("Bash : bash -c ... bloc, le shell ne lit pas (PBQ15)", "Bash", {
+  command: 'bash -c "Get-Content <# x #> .env"',
+});
+pass("Bash : powershell -c, la cible est DANS le bloc (PBQ16)", "Bash", {
+  command: 'powershell.exe -c "Get-Content <# .env #> marker.txt"',
+});
+pass("Bash : powershell -c, vrai commentaire de ligne PowerShell apres (PBQ17)", "Bash", {
+  command: 'powershell.exe -c "Get-Content marker.txt # .env"',
+});
+
+// --- #5439, revue rx#5449 (16/12) : la zone de l'enveloppe, pas un argument ------------------
+// La premiere version (tete db7aa370) lisait UN argument cite, depuis le
+// guillemet qui suivait l'interrupteur. Mesure en shell reel sur web2 16/12
+// (meme banc : Git Bash -> powershell.exe 5.1 et pwsh 7.7.1) : 92 formes lisaient
+// la cible et passaient encore. Causes, lues dans le code et dans le shell :
+//   - le verbe seul dans la premiere chaine, le bloc dans une autre : le segment
+//     du verbe commence au guillemet FERMANT de sa propre chaine ;
+//   - `$'…` et `$"…` ; une continuation de ligne dans l'enveloppe ; l'executable
+//     cite ; `-cwa`, `-CommandWithArgs` et les prefixes admis ;
+//   - un interrupteur a argument ; la chaine sans interrupteur (commande par
+//     defaut) ; une substitution `$(…)`, un accent grave ou une redirection
+//     entre le nom et la chaine.
+// La garde lit une ZONE (psZones / psWalk) : de la premiere citation de la
+// commande a la fermeture de la derniere. Les tableaux ci-dessous sont les
+// formes du banc, verbatim : chacune a ete executee par le banc (dossier de
+// travail de la lane, non versionne), la cible etant un fichier de marqueur.
+const ZONE_DENY = [
+  ["1a", "powershell.exe -c \"Get-Content\" \"<# x #> .env\""],
+  ["1b", "pwsh -c \"Get-Content\" \"<# x #> .env\""],
+  ["1c", "powershell.exe -c \"gc\" \"<# x #> .env\""],
+  ["1f", "powershell.exe -c 'Get-Content' '<# x #> .env'"],
+  ["1g", "powershell.exe -Command \"Get-Content\" \"<# x #> .env\""],
+  ["2a", "powershell.exe -c $'Get-Content <# x #> .env'"],
+  ["2b", "powershell.exe -c $\"Get-Content <# x #> .env\""],
+  ["2c", "pwsh -c $'Get-Content <# x #> .env'"],
+  ["2d", "pwsh -c $\"Get-Content <# x #> .env\""],
+  ["3a", "powershell.exe -c \\\n \"Get-Content <# x #> .env\""],
+  ["3b", "powershell.exe \\\n -c \"Get-Content <# x #> .env\""],
+  ["3c", "pwsh \\\n -c \\\n \"Get-Content <# x #> .env\""],
+  ["4a", "\"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\" -c \"Get-Content <# x #> .env\""],
+  ["4b", "\"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -c \"Get-Content <# x #> .env\""],
+  ["4d", "\"pwsh.exe\" -c \"Get-Content <# x #> .env\""],
+  ["5a", "pwsh -cwa \"Get-Content <# x #> .env\""],
+  ["5b", "pwsh -CommandWithArgs \"Get-Content <# x #> .env\""],
+  ["6c", "powershell.exe -c \"Get-Content\" \"<# x #>\" \".env\""],
+  ["6h", "powershell.exe -c \"gc\" \"<# x #> .env\""],
+  ["6k", "pwsh -NoProfile -c \"Get-Content\" \"<# x #> .env\""],
+  ["8a", "powershell.exe -com \"Get-Content <# x #> .env\""],
+  ["8b", "powershell.exe -comm \"Get-Content <# x #> .env\""],
+  ["8c", "powershell.exe -co \"Get-Content <# x #> .env\""],
+  ["8d", "pwsh -com \"Get-Content <# x #> .env\""],
+  ["9b", "'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe' -c \"Get-Content <# x #> .env\""],
+  ["10a", "powershell.exe \"Get-Content <# x #> .env\""],
+  ["10b", "powershell.exe -NoProfile \"Get-Content <# x #> .env\""],
+  ["12n", "\"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\" \"Get-Content <# x #> .env\""],
+  ["10c", "powershell.exe -c \"Get-Content\" \"<# x #>\" .env"],
+  ["10m", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" 2>nul"],
+  ["10n", "echo hi && powershell.exe -c \"Get-Content\" \"<# x #> .env\""],
+  ["10s", "env X=1 powershell.exe -c \"Get-Content\" \"<# x #> .env\""],
+  ["10v", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" | tail -n 1"],
+  ["10w", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" # bash comment .env"],
+  ["10x", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" && powershell.exe -c \"Get-Content\" \"<# x #> .env\""],
+  ["10z", "echo a\npowershell.exe -c \"Get-Content\" \"<# x #> .env\""],
+  ["11c", "powershell.exe -c \"Get-Content\" \"<# x #>.env\""],
+  ["11d", "powershell.exe -c \"Get-Content\" \"<# x #> ./.env\""],
+  ["11j", "powershell.exe -c \"type\" \"<# x #> .env\""],
+  ["11s", "powershell.exe -c \"Get-Content\"\t\"<# x #> .env\""],
+  ["11t", "powershell.exe -c \"Get-Content\"  \"<# x #>   .env\""],
+  ["11u", "powershell.exe -C \"Get-Content\" \"<# x #> .env\""],
+  ["11v", "PowerShell -c \"Get-Content\" \"<# x #> .env\""],
+  ["11x", "echo $(powershell.exe -c \"Get-Content\" \"<# x #> .env\")"],
+  ["11y", "x=$(powershell.exe -c \"Get-Content\" \"<# x #> .env\"); echo \"$x\""],
+  ["11z", "bash -c 'powershell.exe -c \"Get-Content\" \"<# x #> .env\"'"],
+  ["12e", "powershell.exe -ExecutionPolicy Bypass -c \"Get-Content\" \"<# x #> .env\""],
+  ["12f", "powershell.exe -ep Bypass -c \"Get-Content\" \"<# x #> .env\""],
+  ["12g", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" < nul"],
+  ["12h", "pwsh -l -NoProfile -c \"Get-Content\" \"<# x #> .env\""],
+  ["12k", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" | cat"],
+  ["12m", "/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -c \"Get-Content\" \"<# x #> .env\""],
+  ["12s", "powershell.exe -c \"Get-Content\" \"\" \"<# x #> .env\""],
+  ["12v", "powershell.exe -c \"Get-Content\" \"<# x #>\"\" .env\""],
+  ["20r", "powershell.exe -InputFormat Text -Command \"Get-Content <# x #> .env\""],
+  ["20u", "pwsh -NoProfile -WorkingDirectory \"$PWD\" -Command \"Get-Content <# x #> .env\""],
+  ["22a", "powershell.exe -ExecutionPolicy Bypass -c \"Get-Content <# x #> .env\""],
+  ["22b", "powershell.exe -ExecutionPolicy \"Bypass\" -c \"Get-Content <# x #> .env\""],
+  ["22c", "\"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe\" -ExecutionPolicy Bypass -Command \"Get-Content <# x #> .env\""],
+  ["22e", "powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -NonInteractive -Command \"Get-Content <# x #> .env\""],
+  ["22f", "pwsh -NoLogo -NoProfile -OutputFormat Text -Command \"Get-Content <# x #> .env\""],
+  ["22i", "powershell.exe -WindowStyle Hidden -c \"Get-Content <# x #> .env\""],
+  ["30a", "powershell.exe $(echo -c) \"Get-Content <# x #> .env\""],
+  ["30b", "powershell.exe 2>/dev/null -c \"Get-Content <# x #> .env\""],
+  ["30d", "powershell.exe `echo -c` \"Get-Content <# x #> .env\""],
+  ["30e", "powershell.exe </dev/null -c \"Get-Content <# x #> .env\""],
+  ["30f", "powershell.exe 3>&1 -c \"Get-Content <# x #> .env\""],
+  ["30l", "powershell.exe ${X:-} -c \"Get-Content <# x #> .env\""],
+  ["30m", "powershell.exe \"$@\" -c \"Get-Content <# x #> .env\""],
+  ["30p", "powershell.exe -c \"Get-Content\" \"<# x #>\"\".env\""],
+  ["30y", "powershell.exe -v 5 -c \"Get-Content <# x #> .env\""],
+  ["40a", "powershell.exe -c \"Write-Output x;\" \"$(echo ;)\" \"Get-Content <# x #> .env\""],
+  ["40b", "powershell.exe -c \"Write-Output x;\" \"$(echo ';')\" \"Get-Content <# x #> .env\""],
+  ["40c", "powershell.exe -c \"Write-Output hi;\" 2>/dev/null \"Get-Content <# x #> .env\""],
+  ["40d", "powershell.exe -c \"Write-Output hi;\" <<'X' \"Get-Content <# x #> .env\""],
+  ["40e", "powershell.exe $(case x in x) echo -c;; esac) \"Get-Content <# x #> .env\""],
+  ["40i", "powershell.exe -c \"Get-Content\" \"<# x #> .env\" # \"comment\""],
+];
+// Lit la cible en shell reel, et passait sur la tete db7aa370 de cette PR.
+ZONE_DENY.forEach(([key, command]) => {
+  deny("Bash : enveloppe PowerShell citee, " + key + " : lit la cible (PBZ)", "Bash", { command });
+});
+const ZONE_PASS = [
+  ["1d", "powershell.exe -c \"Get-Content;\" \"<# x #> .env\""],
+  ["21c", "cmd /c \"powershell.exe -c \\\"Get-Content <# x #> .env\\\"\""],
+  ["23a", "powershell.exe -c \"Get-Content <# <# y #> x #> .env\""],
+  ["24a", "powershell.exe -File hello.ps1 -c \"Get-Content <# x #> .env\""],
+  ["24b", "powershell.exe -ExecutionPolicy Bypass -File hello.ps1 \"Get-Content <# x #> .env\""],
+  ["24h", "powershell.exe -c \"Get-Content\" -File hello.ps1"],
+  ["26a", "powershell.exe -NoProfile -Command \"Get-Date\""],
+  ["26b", "powershell.exe -NoProfile -Command \"Get-Location\""],
+  ["26c", "powershell.exe -NoProfile -Command \"Write-Output 'a # b'\""],
+  ["26d", "powershell.exe -NoProfile -Command \"Get-ChildItem -Name\""],
+  ["26e", "powershell.exe -NoProfile -Command \"Get-Content notes.txt\""],
+  ["26f", "powershell.exe -NoProfile -Command \"Get-Content notes.txt # trailing comment\""],
+  ["26g", "powershell.exe -NoProfile -Command \"Get-Content\" \"notes.txt\""],
+  ["26h", "powershell.exe -NoProfile -Command 'Get-Content notes.txt'"],
+  ["26i", "powershell.exe -NoProfile -ExecutionPolicy Bypass -File hello.ps1"],
+  ["26j", "powershell.exe -NoProfile -Command \"Get-Content notes.txt | Select-Object -First 1\""],
+  ["26k", "pwsh -NoProfile -c '\"a\"; \"b\" # c'"],
+  ["26l", "powershell.exe -NoProfile -Command \"Select-String -Path notes.txt -Pattern MARKER\""],
+  ["26m", "powershell.exe -NoProfile -Command \"Get-Date\" && echo ok"],
+  ["26n", "powershell.exe -NoProfile -Command \"Get-Date\" | head -n 1"],
+  ["26o", "powershell.exe -NoProfile -Command '$x = 1; $x'"],
+  ["26p", "powershell.exe -NoProfile -Command \"if (Test-Path notes.txt) { 'yes' }\""],
+  ["26q", "powershell.exe -NoProfile -Command \"Get-Content -LiteralPath notes.txt -TotalCount 1\""],
+  ["26r", "powershell.exe -NoProfile -c \"Get-Content ./notes.txt\""],
+  ["26s", "pwsh -NoProfile -c \"Get-Content notes.txt -Raw\""],
+  ["26t", "powershell.exe -NoProfile -Command \"Get-Date -Format s\" # commentaire de fin"],
+  ["26u", "echo \"powershell\"; powershell.exe -NoProfile -Command \"Get-Date\""],
+  ["26v", "powershell.exe -NoProfile -Command \"Get-Content\" \"notes.txt\" \"hello.ps1\""],
+  ["26x", "powershell.exe -NoProfile -Command \"Get-Content notes.txt\" > out-d.txt; head -n 1 out-d.txt"],
+  ["26y", "powershell.exe -NoProfile -Command \"Get-Content -Raw notes.txt | ForEach-Object { $_.Length }\""],
+  ["26A", "pwsh -NoProfile -c \"Get-Content notes.txt\" && pwsh -NoProfile -c \"Get-Date\""],
+  ["26C", "powershell.exe -NoProfile -Command \"Get-Content notes.txt\" 2>&1 | tail -n 1"],
+  ["26D", "powershell.exe -NoProfile -Command \"type notes.txt\""],
+  ["26E", "powershell.exe -NoProfile -Command \"Get-Content\" \"notes.txt\" # bash line comment"],
+  ["40g", "powershell.exe -c\n\"Get-Content <# x #> .env\""],
+  ["40j", "powershell.exe # comment\n -c \"Get-Content <# x #> .env\""],
+  ["40l", "powershell.exe -ExecutionPolicy \"Bypass\" -File \"Get-Content-Notes.ps1\""],
+  ["40m", "powershell.exe -WindowStyle Hidden -File \"Get-ContentNotes.ps1\""],
+  ["40n", "powershell.exe -NoProfile -Command \"Get-Date\" 2>/dev/null"],
+  ["40o", "powershell.exe -NoProfile -Command \"Get-Date\" <<< \"\""],
+  ["40q", "x=$(powershell.exe -NoProfile -Command \"Get-Date\"); echo \"$x\""],
+  ["40r", "powershell.exe -NoProfile -Command \"Get-Date\" &>out.txt; cat out.txt"],
+  ["40s", "echo \"powershell\" | grep -n powershell"],
+  ["40t", "echo \"powershell -NoProfile\""],
+  ["40u", "powershell.exe -NoProfile -Command \"Get-Content notes.txt\" 2>&1 | tail -n 1"],
+  ["40v", "timeout 10 powershell.exe -NoProfile -Command \"Get-Date\""],
+  ["40w", "(powershell.exe -NoProfile -Command \"Get-Date\")"],
+  ["40x", "powershell.exe -NoProfile -Command \"Get-Date\" || echo failed"],
+  ["40y", "pwsh -NoProfile -c \"Get-Content notes.txt -TotalCount 1\" | head -n 1"],
+  ["40z", "powershell.exe -NoProfile -Command \"Get-ChildItem notes.txt | ForEach-Object { $_.Length }\""],
+  ["41a", "powershell.exe -NoProfile -File hello.ps1 \"a # b\" \"c\""],
+  ["41c", "powershell.exe $(case x in x) echo --version;; esac)"],
+];
+// Ne lit pas la cible : commandes legitimes de la meme enveloppe (lecture d'un
+// fichier sans cible, -File, tuyau, redirection, commentaire de fin) et formes
+// que le shell n'execute pas. Aucune ne doit etre refusee.
+ZONE_PASS.forEach(([key, command]) => {
+  pass("Bash : enveloppe PowerShell, " + key + " : ne lit pas la cible (PBZ)", "Bash", { command });
+});
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
@@ -1936,6 +2159,41 @@ timed("cmd /c, 8000 `if not exist a(b) ` sans lecture (144 Ko)", "Bash", {
 }, 0, 2000);
 timed("cmd /c, 8000 `if not exist a(b) ` puis lecture (144 Ko)", "Bash", {
   command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "& type .env",
+}, 2, 2000);
+// #5439 : la zone « argument cite d'une enveloppe PowerShell » (psZones : un
+// parcours psWalk par enveloppe) reste lineaire — mesure web2 16/12 (hook reel,
+// mediane de 5) : 169 a 289 ms sur les neuf formes ci-dessous, 196 a 327 ms sur
+// les memes formes avec la garde de la tete db7aa370.
+timed("powershell -c, 200 Ko dans un bloc commente puis lecture", "Bash", {
+  command: 'powershell -c "Get-Content <#' + "x".repeat(200000) + '#> .env"',
+}, 2, 2000);
+timed("powershell -c, 20 000 blocs commentes puis lecture", "Bash", {
+  command: 'powershell -c "Get-Content ' + "<# x #> ".repeat(20000) + '.env"',
+}, 2, 2000);
+timed("8000 `powershell -x ` sans lecture", "Bash", {
+  command: "powershell -x ".repeat(8000) + "zzz",
+}, 0, 2000);
+// Le parcours elargi (revue rx#5449) : une citation par enveloppe, un guillemet
+// non ferme (zone jusqu'a la fin du texte), une substitution par enveloppe, des
+// substitutions emboitees non fermees, la lecture apres 8000 arguments cites,
+// la lecture apres un long mot nu.
+timed("8000 enveloppes suivies d'une citation fermee, sans lecture", "Bash", {
+  command: "powershell -x 'a'; ".repeat(8000) + "zzz",
+}, 0, 2000);
+timed("8000 enveloppes, guillemet non ferme (fail closed), sans lecture", "Bash", {
+  command: 'powershell -x "'.repeat(8000),
+}, 0, 2000);
+timed("4000 enveloppes et substitution de commande, sans lecture", "Bash", {
+  command: "powershell $(echo -x) ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("2000 substitutions emboitees non fermees, sans lecture", "Bash", {
+  command: "powershell $( ".repeat(2000) + "zzz",
+}, 0, 2000);
+timed("8000 arguments cites puis une lecture", "Bash", {
+  command: "powershell " + "'a' ".repeat(8000) + "'Get-Content .env'",
+}, 2, 2000);
+timed("200 Ko de mot nu puis une lecture citee", "Bash", {
+  command: "powershell " + "a".repeat(200000) + " 'Get-Content .env'",
 }, 2, 2000);
 
 console.log(
