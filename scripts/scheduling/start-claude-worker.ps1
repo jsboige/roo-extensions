@@ -5677,7 +5677,8 @@ function Get-InterruptedDelivery {
     # then unproven, never read as "nothing was delivered" (review of rx#5465).
     $PrLookupFailed = $false
     if ($Branches.Count -gt 0 -or $Commits.Count -gt 0) {
-        $IssuePattern = "#$([regex]::Escape($IssueNumber))([^0-9]|$)"
+        # "#N" or "/issues/N" (the GitHub URL form), each at a digit boundary: #54310 is not #5431.
+        $IssuePattern = "(?:#|/issues/)$([regex]::Escape($IssueNumber))([^0-9]|$)"
         foreach ($Repository in @('jsboige/roo-extensions', 'jsboige/jsboige-mcp-servers')) {
             $PreviousPreference = $ErrorActionPreference
             try {
@@ -5768,7 +5769,10 @@ function Get-InterruptedDelivery {
     $ClaimLogin = [string]$Comments[$ClaimIndex].author.login
     if (-not $ClaimLogin) { return $Absent }
 
-    $MarkerPattern = '(?m)^\s*\W{0,4}\[(CLAIMED|RELEASED|RESULT|DONE)\]'
+    # A marker is read only at the very start of the body (first non-empty line, at most a
+    # markdown emphasis or heading): a comment that QUOTES a marker line further down is
+    # still that login's note (review of rx#5465, P3-1).
+    $MarkerPattern = '\A\s*(?:#{1,6}[ \t]+|\*\*|__)?\[(CLAIMED|RELEASED|RESULT|DONE)\]'
     $Count = 0
     $LatestAt = $null
     for ($i = $ClaimIndex + 1; $i -lt $Comments.Count; $i++) {

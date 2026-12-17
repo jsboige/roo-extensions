@@ -323,6 +323,16 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             (Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider (New-PrProvider (Copy-Pr @{ Title = 'perf(rsm): cut the cold start (roo-extensions #54310)'; Body = '' }))) | Should -BeNullOrEmpty
         }
 
+        It "takes a PR whose body names the issue by its GitHub URL (/issues/5431), not /issues/54310 (review of rx#5465, P3-2)" {
+            $urlPr = Copy-Pr @{ Title = 'perf(rsm): cut the cold start'; Body = 'Fixes https://github.com/jsboige/jsboige-mcp-servers/issues/5431' }
+            $evidence = Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider (New-PrProvider $urlPr)
+            $evidence.Kind | Should -Be 'pull_request'
+            $evidence.Number | Should -Be 2219
+
+            $otherPr = Copy-Pr @{ Title = 'perf(rsm): cut the cold start'; Body = 'Fixes https://github.com/jsboige/jsboige-mcp-servers/issues/54310' }
+            (Get-Evidence @{ Branches = @($script:pr2219.HeadRefName); Commits = @() } -PrListProvider (New-PrProvider $otherPr)) | Should -BeNullOrEmpty
+        }
+
         It "takes a PR of the parent repository when its head is the parent worktree's own branch" {
             $parentPr = Copy-Pr @{ HeadRefName = 'wt/5431-pg-inbox' }
             $provider = {
@@ -442,6 +452,22 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             $thread = { param($issueNumber) return @($script:claim5431, $done) }
 
             (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+            foreach ($head in @('**[RESULT] myia-ai-01:roo-extensions: FAIL**', "## [RELEASED] by claude on myia-ai-01:roo-extensions", "`n`n[DONE] myia-ai-01:roo-extensions -- done")) {
+                $marker = New-Comment 'jsboige' $head '2026-12-15T20:21:00Z'
+                $thread = { param($issueNumber) return @($script:claim5431, $marker) }.GetNewClosure()
+                (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty -Because "marker at the head: $head"
+            }
+        }
+
+        It "counts a delivery comment that QUOTES a marker line in its body (review of rx#5465, P3-1)" {
+            # A report that cites a quoted line "> [RESULT] ..." is still the agent's note, not a marker.
+            $quoting = New-Comment 'jsboige' "Delivered on the submodule branch; the launcher said:`n> [RESULT] myia-ai-01:roo-extensions: FAIL - no actionable result produced" '2026-12-15T20:21:00Z'
+            $thread = { param($issueNumber) return @($script:claim5431, $quoting) }
+
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread
+            $evidence.Kind | Should -Be 'comment'
+            $evidence.Count | Should -Be 1
+            $evidence.LatestAt | Should -Be '2026-12-15T20:21:00Z'
         }
 
         It "does not open the window on another lane's claim, nor without a lane" {
