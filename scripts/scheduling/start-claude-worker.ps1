@@ -1908,6 +1908,69 @@ function Mark-TaskAsComplete {
 # TODO #5 - Wait State Management
 # =============================================================================
 
+function Get-WaitResumeForms {
+    <#
+    .SYNOPSIS
+    Liste UNIQUE des formes de resumeWhen que le worker sait lire (#5422).
+
+    .DESCRIPTION
+    Save-WaitState (écriture) et Test-WaitStateReady (lecture) passent toutes
+    deux par Resolve-WaitResumeForm, qui ne connaît que cette liste : une forme
+    ajoutée ici est reconnue aux deux bouts. Avant #5422, Test-WaitStateReady
+    portait seul ses regex et Save-WaitState écrivait resumeWhen tel quel — une
+    valeur en prose (github-5266, 09/12) tombait dans la branche default et
+    n'était jamais prête avant le nettoyage à 7 jours.
+
+    .OUTPUTS
+    Tableau de @{ Kind = branche de Test-WaitStateReady ; Token = forme montrée
+    à l'agent ; Pattern = regex appliquée à la valeur normalisée }. L'ordre fait
+    foi : la première forme qui correspond gagne.
+    #>
+    return @(
+        # `[:_]*` : la normalisation tourne « timeout_hours: 5 » en « timeout_hours:_5 ».
+        @{ Kind = 'timeout';          Token = 'timeout_hours:N';   Pattern = 'timeout_hours[:_]*(\d+)' }
+        @{ Kind = 'user_approval';    Token = 'user_approval';     Pattern = 'user_approval' }
+        @{ Kind = 'roosync_response'; Token = 'roosync_response';  Pattern = 'roosync_response' }
+        @{ Kind = 'github';           Token = 'github_decision';   Pattern = 'github_decision' }
+        @{ Kind = 'github';           Token = 'github_status';     Pattern = 'github_status' }
+        @{ Kind = 'github';           Token = 'github_comment';    Pattern = 'github_comment' }
+        @{ Kind = 'dashboard';        Token = 'intercom_message';  Pattern = 'intercom_message' }
+        @{ Kind = 'dashboard';        Token = 'dashboard_message'; Pattern = 'dashboard_message' }
+    )
+}
+
+function Resolve-WaitResumeForm {
+    <#
+    .SYNOPSIS
+    Reconnaît la forme d'une condition resumeWhen — ou ne la reconnaît pas.
+
+    .DESCRIPTION
+    Normalise la valeur (minuscules, suites de blancs et d'underscores réduites
+    à un underscore) puis applique les formes de Get-WaitResumeForms dans
+    l'ordre. Seul lecteur de la liste : ni Save-WaitState ni Test-WaitStateReady
+    ne gardent de regex de leur côté (#5422).
+
+    .OUTPUTS
+    @{ Kind = branche de Test-WaitStateReady ; Hours = durée en heures, forme
+    timeout seulement } quand la forme est reconnue ; $null sinon. Ne lève rien :
+    les deux appelants tiennent leur état dans un try/catch.
+    #>
+    param([string]$ResumeWhen)
+
+    $Normalized = $ResumeWhen.ToLower() -replace '[_\s]+', '_'
+    foreach ($Form in (Get-WaitResumeForms)) {
+        if ($Normalized -notmatch $Form.Pattern) { continue }
+        if ($Form.Kind -eq 'timeout') {
+            # Une durée que le worker ne peut pas comparer n'est pas une forme lisible.
+            $Hours = 0
+            if (-not [int]::TryParse($Matches[1], [ref]$Hours)) { continue }
+            return @{ Kind = $Form.Kind; Hours = $Hours }
+        }
+        return @{ Kind = $Form.Kind }
+    }
+    return $null
+}
+
 function Save-WaitState {
     <#
     .SYNOPSIS
@@ -1932,13 +1995,29 @@ function Save-WaitState {
             Write-Log "Répertoire wait-states créé"
         }
 
+        # #5422 : Test-WaitStateReady ne lit que les formes de Get-WaitResumeForms.
+        # Toute autre valeur — prose, ou « Non spécifié » quand le bloc de statut
+        # n'a pas de RESUME_WHEN — n'était jamais prête avant le nettoyage à 7 j.
+        # Forme illisible : on écrit un timeout borné et on garde le texte
+        # d'origine dans reason.
+        $ResumeWhen = $WaitState.resumeWhen
+        $Reason = $WaitState.reason
+        if (-not (Resolve-WaitResumeForm -ResumeWhen $ResumeWhen)) {
+            $OriginalResumeWhen = [string]$ResumeWhen
+            $ResumeWhen = 'timeout_hours:6'
+            $Note = "resumeWhen d'origine, illisible pour le worker et remplacé par $ResumeWhen : $OriginalResumeWhen"
+            $Reason = if ($Reason) { "$Reason | $Note" } else { $Note }
+            $AcceptedForms = (Get-WaitResumeForms | ForEach-Object { $_.Token }) -join ', '
+            Write-Log ("⚠️ resumeWhen illisible pour '{0}' : {1} → {2} (formes acceptées : {3})" -f $TaskId, $OriginalResumeWhen, $ResumeWhen, $AcceptedForms) "WARN"
+        }
+
         # Construire objet d'état complet
         $StateObject = @{
             taskId = $TaskId
             timestamp = (Get-Date).ToUniversalTime().ToString("o")
-            reason = $WaitState.reason
+            reason = $Reason
             waitFor = $WaitState.waitFor
-            resumeWhen = $WaitState.resumeWhen
+            resumeWhen = $ResumeWhen
             context = @{
                 mode = $WaitState.mode
                 model = $WaitState.model
@@ -1954,7 +2033,7 @@ function Save-WaitState {
 
         Write-Log "✅ Wait state sauvegardé: $StateFile"
         Write-Log "  → Attend: $($WaitState.waitFor)"
-        Write-Log "  → Reprendra: $($WaitState.resumeWhen)"
+        Write-Log "  → Reprendra: $ResumeWhen"
     }
     catch {
         Write-Log "Erreur sauvegarde wait state: $_" "ERROR"
@@ -2098,13 +2177,16 @@ function Test-WaitStateReady {
             }
         }
 
-        # Vérifier condition resumeWhen
-        $ResumeCondition = $State.resumeWhen.ToLower() -replace '[_\s]+', '_'
+        # Vérifier condition resumeWhen — par la liste UNIQUE de formes (#5422).
+        # Une valeur sans forme reconnue a été écrite avant #5422 (ou à la main)
+        # et garde le comportement d'origine : jamais prête, nettoyée à 7 jours.
+        $Form = Resolve-WaitResumeForm -ResumeWhen $State.resumeWhen
+        $Kind = if ($Form) { $Form.Kind } else { 'unknown' }
         $Ready = $false
 
-        switch -Regex ($ResumeCondition) {
-            "timeout_hours:?\s*(\d+)" {
-                $TimeoutHours = [int]$Matches[1]
+        switch ($Kind) {
+            'timeout' {
+                $TimeoutHours = $Form.Hours
                 Write-Log "  Vérification timeout ($TimeoutHours heures)..."
                 if ($WaitAge.TotalHours -ge $TimeoutHours) {
                     Write-Log "  Timeout expiré ($([math]::Round($WaitAge.TotalHours))h >= ${TimeoutHours}h) - signal de reprise candidate (un timeout ne vaut pas autorisation)"
@@ -2114,7 +2196,7 @@ function Test-WaitStateReady {
                     Write-Log "  ⏳ Timeout pas encore atteint ($([math]::Round($WaitAge.TotalHours,1))h / ${TimeoutHours}h)"
                 }
             }
-            "user_approval|user approval" {
+            'user_approval' {
                 Write-Log "  Vérification user approval (Dashboard + GitHub)..."
                 if (Test-UserApproval -TaskId $TaskId -WaitState $State) {
                     Write-Log "  Forme d'approbation détectée (heuristique) - signal de reprise candidate (à confirmer, un commentaire ne vaut pas autorisation)"
@@ -2122,7 +2204,7 @@ function Test-WaitStateReady {
                     break
                 }
             }
-            "roosync_response|roosync response" {
+            'roosync_response' {
                 Write-Log "  Vérification RooSync response (inbox)..."
                 if (Test-RooSyncResponse -TaskId $TaskId -WaitState $State) {
                     Write-Log "  RooSync response détectée - signal de reprise candidate (à confirmer)"
@@ -2130,7 +2212,7 @@ function Test-WaitStateReady {
                     break
                 }
             }
-            "github_decision|github decision|github_status|github status|github_comment|github comment" {
+            'github' {
                 Write-Log "  Vérification GitHub decision/comment (issue status)..."
                 if (Test-GitHubDecision -TaskId $TaskId -WaitState $State) {
                     Write-Log "  GitHub decision/comment détectée - signal de reprise candidate (à confirmer, un commentaire ne vaut pas autorisation)"
@@ -2138,7 +2220,7 @@ function Test-WaitStateReady {
                     break
                 }
             }
-            "intercom_message|intercom message|dashboard_message|dashboard message" {
+            'dashboard' {
                 Write-Log "  Vérification Dashboard message..."
                 if (Test-DashboardMessage -TaskId $TaskId -WaitState $State) {
                     Write-Log "  Dashboard message détecté - signal de reprise candidate (à confirmer)"
