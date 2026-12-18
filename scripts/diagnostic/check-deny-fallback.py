@@ -26,7 +26,10 @@ canonique unique (DENY_FALLBACK_MAP ci-dessous) :
 
 Sorties par entree mappee :
     NOT-REQUIRED            aucun notebook dans le workspace
-    INERT                   outil non deny sur ce siege (le workspace decide)
+    UNMEASURED              parcours du workspace en echec (chemin absent, acces
+                            refuse) : besoin non mesure, exit 1 -- jamais lu comme
+                            zero notebook ; les autres entrees restent mesurees
+    INERT                 outil non deny sur ce siege (le workspace decide)
     OK                      deny + repli configure + handshake + >=1 outil
     DENY-WITHOUT-FALLBACK   deny + aucune config du serveur  -> incident po-2027
     FALLBACK-DISABLED-SEAT  deny + config mais disabledMcpServers du siege
@@ -385,7 +388,12 @@ def load_decisions(source, machine, workspace):
 
 
 def notebook_count_bounded(workspace):
-    """Retourne 0 ou 1 (au moins un) ; une erreur de parcours reste une erreur."""
+    """Retourne 0 ou 1 (au moins un) ; une erreur de parcours leve OSError.
+
+    Sans onerror, os.walk avale l'echec du parcours (chemin absent, acces
+    refuse) et rend zero fichier : la sonde conclurait NOT-REQUIRED sur un
+    workspace qu'elle n'a pas lu. run_check rattrape OSError en UNMEASURED.
+    """
     def fail(exc):
         raise exc
 
@@ -440,9 +448,17 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
         records.append(record)
 
         if tool == "NotebookEdit":
-            count = notebook_count_bounded(workspace)
-            record["notebooks"] = "0" if count == 0 else ">=1"
             record["workspace"] = str(workspace)
+            try:
+                count = notebook_count_bounded(workspace)
+            except OSError as exc:
+                record["status"] = "unmeasured"
+                record["detail"] = (
+                    f"parcours de {workspace} en echec ({exc.__class__.__name__}: {exc}) "
+                    f"— besoin en notebooks non mesure, jamais lu comme zero notebook"
+                )
+                continue
+            record["notebooks"] = "0" if count == 0 else ">=1"
             if count == 0:
                 record["status"] = "not-required"
                 record["detail"] = f"0 .ipynb sous {workspace}"
@@ -499,7 +515,7 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
             r["decision"] = applicable[r["tool"]]
 
     exit_code = EXIT_CLEAN
-    if any(r.get("status") == "error" for r in records):
+    if any(r.get("status") in {"error", "unmeasured"} for r in records):
         exit_code = EXIT_ERROR
     elif any(r.get("status") in FINDING_STATUSES for r in records):
         exit_code = EXIT_FINDINGS
@@ -508,6 +524,7 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
 
 STATUS_LABEL = {
     "not-required": "NOT-REQUIRED",
+    "unmeasured": "UNMEASURED",
     "inert": "INERT",
     "ok": "OK",
     "missing-config": "DENY-WITHOUT-FALLBACK",
@@ -605,7 +622,8 @@ def selftest():
             print(f"  [OK] {name}")
 
     def want_code(status):
-        return {"inert": EXIT_CLEAN, "ok": EXIT_CLEAN, "not-required": EXIT_CLEAN}.get(status, EXIT_FINDINGS)
+        return {"inert": EXIT_CLEAN, "ok": EXIT_CLEAN, "not-required": EXIT_CLEAN,
+                "unmeasured": EXIT_ERROR}.get(status, EXIT_FINDINGS)
 
     # A. deny + .mcp.json canonique (sans drapeau) + serveur fake -> OK
     _write_settings(tmp / "stA.json", ["NotebookEdit"])
@@ -809,6 +827,18 @@ def selftest():
         failures.append("un notebook: action ou compte absent")
     (ws / "test.ipynb").unlink()
 
+    # Parcours en echec (rx#5508 revue P2) : un chemin absent n'est jamais zero
+    # notebook. Sans onerror, os.walk rend zero fichier et ce cas lirait NOT-REQUIRED/0.
+    absent = tmp / "absent_ws"
+    rec, code = run_check(str(absent), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, decisions=[])
+    expect("parcours en echec (chemin absent)", rec, code, "unmeasured")
+    text = report_text(rec)
+    if "[UNMEASURED]" not in text or "NOT-REQUIRED" in text or "[ACTION]" in text:
+        failures.append(f"parcours en echec: rapport attendu UNMEASURED sans action: {text!r}")
+    if absent.exists():
+        failures.append("parcours en echec: la sonde a cree le chemin absent")
+
     # Cleanup : fichiers nommes, pas de rmtree sauvage.
     for name in ("stA.json", "fake_mcp_server.py", "dead_server.py", "decisions_bad.json"):
         (tmp / name).unlink(missing_ok=True)
@@ -824,7 +854,7 @@ def selftest():
         for f in failures:
             print(f"  {f}")
         return EXIT_ERROR
-    print("[SELFTEST] PASS (24 scenarios: zero/exclusions/decision/one plus ok/flag-ignore/missing/spec/disable-seat/"
+    print("[SELFTEST] PASS (25 scenarios: zero/exclusions/decision/one/walk-failure plus ok/flag-ignore/missing/spec/disable-seat/"
           "disable-other-form/foreign-disable/local-other-form/inert/dead/other-deny/"
           "no-decision/decision/decision-deaf/decision-other-seat/decisions-unreadable/"
           "decision-entry-invalid/decisions-absent)")
