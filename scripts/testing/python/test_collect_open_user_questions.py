@@ -4172,6 +4172,60 @@ class QuestionText(unittest.TestCase):
         [lane] = self.data(path)["lanes"]
         self.assertNotIn("unattached_probes", lane)
 
+    def test_a_foreign_line_without_the_form_of_a_title_does_not_cut(self):
+        # Borne du cas (i), mesurée le 18/12 : seul un TITRE arrête le texte.
+        # Une ligne étrangère sans forme de titre (une phrase finissant par
+        # deux points) ne coupe pas — une sonde écrite dessous reste dans le
+        # texte de la question qui précède, et n'est pas comptée. C'est le
+        # sens sûr (la question ne peut que perdre une sonde), et la règle
+        # d'écriture de la page d'usage le couvre : rien entre une question
+        # et sa sonde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- **Q1** (3 j, x) — premiere question
+Pour memoire, sans objet pour le registre :
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"].splitlines(), [
+            "- **Q1** (3 j, x) — premiere question",
+            "Pour memoire, sans objet pour le registre :",
+            "- pr:owner/repo#12 merged",
+        ])
+        self.assertNotIn("unattached_probes", lane)
+
+    def test_a_probe_under_a_table_is_attached_to_the_last_row_and_not_counted(
+            self):
+        # Borne mesurée le 18/12 : une sonde écrite sous un tableau entre
+        # dans le texte de la dernière rangée — elle est rattachée, donc
+        # non comptée — et l'action `user_questions` du RSM ne donne à la
+        # grammaire que la rangée : la sonde n'y est pas lue. Une question
+        # posée en tableau ne porte pas de sonde (page d'usage).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+| Q (âge) | Demandé |
+|---|---|
+| **Q4** (49 j) | a / b |
+| **Q5** (2 j) | a / b |
+
+pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        questions = lane["questions"]
+        self.assertEqual([q["qid"] for q in questions], ["Q4", "Q5"])
+        self.assertEqual(questions[0]["question_text"],
+                         "| **Q4** (49 j) | a / b |")
+        self.assertEqual(questions[1]["question_text"].splitlines(), [
+            "| **Q5** (2 j) | a / b |",
+            "pr:owner/repo#12 merged",
+        ])
+        self.assertNotIn("unattached_probes", lane)
+
     def test_a_paragraph_question_keeps_its_line_in_the_reading_order(self):
         # #5104 volet 5 + #5295 : le paragraphe est lu APRÈS la boucle des
         # lignes ; il se replace à sa ligne, sinon `question_text` (qui court
