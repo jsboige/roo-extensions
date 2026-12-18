@@ -155,6 +155,19 @@ La seule mesure qui tranche est celle de la **réponse faillie elle-même** : re
 - **Limite primaire** : wording « API rate limit already exceeded for user ID … », **aucun** `Retry-After`, en-têtes `X-RateLimit-*` autoritaires.
 - **Limite secondaire** : wording « You have exceeded a secondary rate limit », `Retry-After` présent — respecter sa valeur.
 
+#### Lire un message de quota — table de décision (#5337)
+
+Le message brut nomme rarement le bucket ; le texte exact suffit pourtant à trancher (sans réseau) :
+
+| Message | Bucket / type | Reset | Décision |
+|---|---|---|---|
+| `GraphQL: API rate limit already exceeded for user ID …` | **primaire**, bucket **GraphQL** (`gh issue list`, `gh pr list\|view --json`, `gh pr checks`) | aucun `Retry-After` ; `X-RateLimit-Reset` sur la réponse faillie (`--include`) | basculer les lectures en REST (`scripts/common/gh-issues.ps1`, `gh-pull-requests.ps1`, 0 pt GraphQL) ; re-sonder la commande réelle (RÈGLE 3) |
+| `You have exceeded a secondary rate limit` | **secondaire** | `Retry-After` présent | respecter `Retry-After` |
+| `API rate limit exceeded for …` (sans préfixe `GraphQL:`) | **primaire**, bucket **REST `core`** | `X-RateLimit-Reset` sur la réponse faillie | basculer les lectures en GraphQL (`gh issue list`, `gh pr list\|view --json` — usages ponctuels, RÈGLE 1 : autre bucket, autre plafond) ou attendre le reset ; re-sonder la commande réelle (RÈGLE 3) |
+
+Un `gh api rate_limit` appelé dans la minute suivante rend une **autre cellule** (RÈGLE 2) : un
+`remaining` élevé ne contredit pas l'échec et ne dit pas quand retenter.
+
 ### RÈGLE 3 — La guérison se constate par sonde, jamais par horloge
 
 Le reset affiché est celui d'UNE cellule : le reset de l'autre peut être ~18 min plus loin. « Attendre le reset affiché » ne suffit pas — re-sonder la commande réelle (avec `--include`) jusqu'à ce qu'elle passe.

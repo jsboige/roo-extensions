@@ -130,11 +130,12 @@ on:
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
-      # twenty-eight Pester suites — most execute the REAL scripts as powershell.exe
+      # thirty Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
-      # Count re-derived from the job's own steps (#3321): it said "seven" for
-      # four suites longer than the job did.
+      # Count re-derived from the job's own `Run ... suite` steps (#3321): it said
+      # "seven" for four suites longer than the job did. Re-counted 16/12/2026
+      # (#5452): 30 steps, the 29th (#5257) having landed without a bump.
       - 'scripts/roosync/migrate-roosync-storage.ps1'
       - 'scripts/roosync/migrate-roosync-storage.Tests.ps1'
       - 'scripts/maintenance/maintenance-workflow.ps1'
@@ -207,6 +208,13 @@ on:
       # touching the guarded script must re-run the job that pins it (the suite
       # itself is already covered by 'scripts/testing/unit/**').
       - 'scripts/roosync/generate-mcp-dashboard.ps1'
+      # #5452: rebuild-roo-state-manager.dryrun.Tests.ps1 drives the REAL rebuild
+      # script as a powershell.exe 5.1 child on a $TestDrive bench (witness
+      # build-out, recording Sync-AlwaysAllow stub, npm.cmd stub). Same gap as
+      # every entry above: a main push touching the script must re-run the job
+      # that pins -DryRun over the whole pipeline and the hashtable splat (the
+      # suite itself is already covered by 'scripts/testing/unit/**').
+      - 'scripts/mcp/rebuild-roo-state-manager.ps1'
       # Same gap again, on the script that deploys the global harness: its two
       # copies diverged for three months (rules block added to one on 26/05,
       # never to the other) and the amputated one reported "Done." while
@@ -1158,6 +1166,14 @@ jobs:
       - name: Run pr-review-and-merge dry-run suite (#5281)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.dryrun.Tests.ps1 -CI
+      # #5464: worker-rescue-delivered-content.Tests.ps1's second block (22 Its, from
+      # line 229) runs the REAL Worker functions through cmd /c on throw-away git
+      # repositories, under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu
+      # runner skips it, and no other job listed the suite. Same pattern as the
+      # #4503/#4754 unit steps above: this windows-latest step is where it runs.
+      - name: Run worker-rescue-delivered-content suite (#5464)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-rescue-delivered-content.Tests.ps1 -CI
       # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
       # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
       # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two
@@ -1167,6 +1183,16 @@ jobs:
       - name: Run generate-mcp-dashboard-output-dir suite (#5257)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/generate-mcp-dashboard-output-dir.Tests.ps1 -CI
+      # #5452: rebuild-roo-state-manager.ps1 -DryRun rebuilt and republished for
+      # real (steps 1-3 read the switch at step 4 only), and its step 4 array
+      # splat handed "-DryRun" to -ReferenceFile. The suite drives the REAL
+      # script as a powershell.exe 5.1 child on a $TestDrive bench (witness
+      # build-out, recording Sync-AlwaysAllow stub, npm.cmd stub); unit-pester's
+      # ubuntu runner skips the whole Describe. Same pattern as the #5281/#5257
+      # unit steps above: this windows-latest step is where the suite runs.
+      - name: Run rebuild-roo-state-manager dry-run suite (#5452)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
       # #5450: worker-interrupted-delivery.Tests.ps1's last five Its run the REAL
       # phantom-pointer guard (cmd /c) on a parent repository with a submodule,
       # under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu runner

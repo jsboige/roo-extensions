@@ -652,16 +652,21 @@ def scan_prose_counts(wt):
             if not p.endswith(PROSE_COUNT_SKIP_SUFFIXES)}
 
 
+def density_directory(path):
+    """Keep density grains within a directory; delivery still groups by subseries."""
+    directory = path.rsplit("/", 1)[0]
+    prefix = "MyIA.AI.Notebooks/"
+    return directory[len(prefix):] if directory.startswith(prefix) else directory
+
+
 # Un contrat = un detecteur, son payload de mission et son axe de regroupement
 # (index du segment de chemin qui definit le domaine/famille d'une fournee).
 # 15719 : md-table, domaine = parts[1] (GenAI, QuantConnect...) ;
 # 16472 : hierarchie markdown, famille = parts[2] (Audio, Image...) — le
 # contrat exige "une famille/serie par fournee" ;
-# 13410 : densite pedagogique, domaine = parts[1] — l'unite est le notebook
-# sous le seuil, la regle de taille est PROPRE au contrat (dispatch ai-01
-# 18/09 : "ne pas forcer #13410 dans le moule findings — ça produirait des
-# grains vides ou monstrueux") : grain = 1-2 notebooks, conforme au
-# 1,67 fichier/PR mesure sur les 61 PRs ouvertes ;
+# 13410 : densite pedagogique, regroupement par dossier pour eviter les
+# grains composites ; 1-2 notebooks par grain, sans garantir qu'un dossier
+# constitue une sous-serie complete ni qu'un grain constitue une PR ;
 # 17712 : citations "Tell c." hors .ipynb/docs/.claude — l'axe n'est PAS un
 # segment de chemin mais une famille metier (family_fn) : une PR par famille
 # (modalites ai-01 26/09), floor=1 car la famille est l'unite, comme le
@@ -683,7 +688,7 @@ CONTRACTS = {
     16472: {"scan": scan_md_hierarchy, "payload": PAYLOAD_HINT, "group": 2,
             "branch_prefix": "wt/mistral-hint-"},
     13410: {"scan": scan_pedagogy_density, "payload": PAYLOAD_DENSITY,
-            "group": 1, "floor": 1, "max_files": 2,
+            "family_fn": density_directory, "floor": 1, "max_files": 2,
             # ROUVERT cote source le 2026-10-07 (frozen_campaigns.py :
             # "#13410 est ROUVERT par decision user (07/10)" ; l'umbrella
             # #11601 reste seul gele). Le drapeau `frozen` porte ici du 25/09

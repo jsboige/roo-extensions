@@ -162,7 +162,9 @@ const KNOWN_TOOLS = {
         'system_info',
         'start_notebook_async',
         'execute_notebook_sync',
-        'read_cells'
+        'read_cells',
+        'normalize_notebook_newlines',
+        'normalize_papermill_paths'
     ]
 };
 
