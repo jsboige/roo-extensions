@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (814 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (830 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -149,6 +149,30 @@ est mentionné.
 - **Enveloppe** : `/c`, `/k`, et la forme `//c` de Git Bash (MSYS retire une barre oblique ; cmd.exe
   n'accepte pas `//c` nativement). `cmd /k type .env` et `cmd //c type .env` — lus par le shell,
   passés par `main` — sont refusés depuis cette règle.
+- **Circonflexe dans le mot d'un programme externe** (#5416, mesuré 14/12 sur `myia-web2` :
+  cmd.exe 10.0.26100, PowerShell 5.1 et Git Bash, marqueurs synthétiques) : cmd.exe retire le
+  circonflexe **avant** de résoudre le programme — `c^at`, `ca^t`, `c^a^t` lancent `cat` ;
+  `mo^re`, `m^o^r^e` lancent `more` —, **même entre guillemets**. Le mot n'est plus reconnu par
+  `VERB_RE` : les dix formes mesurées lisaient le fichier et sortaient à 0 sur `main` (et encore
+  sur la tête de rx#5413, qui ne traite que le verbe interne `type`). Dans la zone cmd,
+  `scanCmdCaret` relit les programmes **externes** de la liste avec un circonflexe par lettre au
+  plus (`(?:\^?c)(?:\^?a)(?:\^?t)`…, `.exe`/`.com` en option), en position de commande, avec
+  l'enveloppe de `CMD_TYPE_RE` recopiée. **Un circonflexe par lettre** : `c^^at` (deux collés) est
+  un circonflexe littéral, le programme `c^at` n'existe pas, rien n'est lu et la garde passe.
+  Hors de cmd, `c^at` et `mo^re` ne lisent rien (« command not found » / « not recognized ») : la
+  règle reste dans la zone. **Suite** : 830 assertions (16 nouvelles : 10 refus, 6 contre-épreuves ;
+  les 814 de `main` avec #5363 restent vertes) ; le même fichier de test contre la garde de `main`
+  donne 10 rouges / 830, exactement les dix refus ajoutés. **Mutants** (2 joués sur une copie) :
+  retirer l'appel à `scanCmdCaret` → tué par les 10 assertions de refus ; circonflexe illimité par
+  lettre (`\^*`) → tué par les deux contre-épreuves `c^^at` (et retour arrière sur les textes
+  longs : suite interrompue) ; regarde acceptant `^` → équivalent (un verbe sans circonflexe est
+  sauté, déjà vu par la passe principale).
+  **Différentiel** (garde d'`origin/main` après fusion de #5413 — `3323d3e4` — et tête de la PR,
+  chargées dans un même processus, outils `PowerShell` et `Bash`) : corpus de référence, 13 461
+  commandes — 0 refus nouveau, 0 refus levé (2 355 refus inchangés sous PowerShell, 2 398 sous
+  Bash) ; corpus famille #5416, 4 316 commandes — 2 112 refus nouveaux par outil, tous dans la
+  zone cmd, tous sur un programme externe (0 hors mention `cmd`, 0 `type`, 0 double circonflexe),
+  0 refus levé ; 160 refus inchangés (formes `type` déjà couvertes par #5413).
 - **Un `#` n'y ouvre rien, une duplication de flux n'y ferme rien** (merge de #5339 dans la PR #5308 ;
   mesure 14/12 sur `myia-web2`, cmd.exe 10.0.26100, marqueurs synthétiques) : le retrait du texte des
   commentaires (§ « Ce qui passe ») avait été appliqué dans la zone. Il y lisait un `#` comme un
