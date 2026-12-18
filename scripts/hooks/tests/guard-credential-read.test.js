@@ -2144,6 +2144,136 @@ gm("*".repeat(50000), ".env");
 const globMs = Math.round(Number(process.hrtime.bigint() - tGlob0) / 1e6);
 check("globMatch 50 000 etoiles sous 500 ms", globMs < 500, "ms=" + globMs);
 
+// --- #5315 (suite) : familles 3, 4 et G (PR #5329 restait sur 1, 2, A-F, H) --------
+// Les formes de lecture ci-dessous ont ete mesurees en shell reel par web2
+// (PowerShell 5.1.26100 et 7.7.0, fixtures sentinelles, 11-12/12 : issue #5315).
+// Temoin rouge : sur `main` (3d528b47f), le garde rendait exit 0 sur chacune
+// (sauf les formes deja refusees par une autre branche, mentionnees).
+
+// --- famille 3 : liste a virgules (PowerShell, la virgule est l'operateur de tableau)
+deny("PowerShell : liste a virgules, cible en premier", "PowerShell", { command: "Get-Content .env,x.txt" });
+deny("PowerShell : liste a virgules, cible en second", "PowerShell", { command: "Get-Content x.txt,.env" });
+deny("PowerShell : liste a virgules, settings.json", "PowerShell", {
+  command: "Get-Content .claude/settings.json,x.txt",
+});
+deny("PowerShell : liste a virgules de trois elements", "PowerShell", { command: "Get-Content x,y,.env" });
+deny("PowerShell : liste a virgules, alias gc", "PowerShell", { command: "gc foo.txt,.env" });
+deny("PowerShell : liste a virgules, alias type", "PowerShell", { command: "type x.txt,.env" });
+pass("contre-epreuve : liste a virgules sans cible", "PowerShell", { command: "Get-Content x.txt,y.txt" });
+pass("contre-epreuve : virgule dans un nom entre guillemets (jetons benins)", "PowerShell", {
+  command: 'Get-Content "a,b.txt"',
+});
+pass("contre-epreuve : virgule en bash n'est pas un separateur d'operande", "Bash", { command: "cat x.txt,y.txt" });
+
+// --- famille 4 : verbe d'affichage alimente par un pipeline de fichiers (PowerShell)
+deny("PowerShell : Get-ChildItem * | Get-Content", "PowerShell", { command: "Get-ChildItem * | Get-Content" });
+deny("PowerShell : gci | cat", "PowerShell", { command: "gci | cat" });
+deny("PowerShell : Get-ChildItem | gc", "PowerShell", { command: "Get-ChildItem | gc" });
+deny("PowerShell : Get-ChildItem -Force | Get-Content", "PowerShell", {
+  command: "Get-ChildItem -Force | Get-Content",
+});
+deny("PowerShell : dir | type", "PowerShell", { command: "dir | type" });
+deny("PowerShell : chaine de trois etages finissant au verbe", "PowerShell", {
+  command: "Get-ChildItem * | Where-Object { $_.Length -gt 0 } | Get-Content",
+});
+deny("PowerShell : pipeline continue a la ligne apres |", "PowerShell", { command: "Get-ChildItem * |\nGet-Content" });
+deny("PowerShell : affectation puis pipeline de fichiers", "PowerShell", {
+  command: "$x = Get-ChildItem * | Get-Content",
+});
+pass("contre-epreuve : upstream texte (Write-Output) | cat", "PowerShell", { command: "Write-Output hi | cat" });
+pass("contre-epreuve : upstream processus | Select-String", "PowerShell", { command: "Get-Process | Select-String foo" });
+pass("contre-epreuve : bash ls | cat n'imprime que des noms", "Bash", { command: "ls | cat" });
+
+// --- famille G : lecture .NET hors vocabulaire (reelle sous PowerShell 5.1 et 7)
+deny("PowerShell : File::ReadAllText", "PowerShell", { command: "[System.IO.File]::ReadAllText('.env')" });
+deny("PowerShell : File::ReadAllBytes, chemin complet", "PowerShell", {
+  command: "[System.IO.File]::ReadAllBytes('C:\\x\\.env')",
+});
+deny("PowerShell : File::ReadAllLines sur settings.json", "PowerShell", {
+  command: "[System.IO.File]::ReadAllLines('.claude/settings.json')",
+});
+deny("PowerShell : alias de namespace IO.File, OpenRead", "PowerShell", { command: "[IO.File]::OpenRead('.env')" });
+deny("PowerShell : File::OpenText", "PowerShell", { command: "[System.IO.File]::OpenText('.env')" });
+deny("PowerShell : ReadAllText d'une forme eclatee Join-Path", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText((Join-Path $HOME '.claude' 'settings.json'))",
+});
+deny("PowerShell : ReadAllText relatif apres cd d'ancre", "PowerShell", {
+  command: "cd ~/.claude; [System.IO.File]::ReadAllText('settings.json')",
+});
+deny("PowerShell : ReadAllText, deuxieme appel d'une ligne", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('.env'); [System.IO.File]::ReadAllText('a.txt')",
+});
+pass("contre-epreuve : File::Exists ne lit rien", "PowerShell", { command: "[System.IO.File]::Exists('.env')" });
+pass("contre-epreuve : File::WriteAllText n'affiche rien", "PowerShell", {
+  command: "[System.IO.File]::WriteAllText('out.txt','x')",
+});
+pass("contre-epreuve : ReadAllText sur un fichier benin", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt')",
+});
+
+// --- revue 6386045218 (po-2024, 17/12) : trois familles fermees, mutants tues -------
+// Mesure du 17/12 (vrai hook, outil Bash) : les trois premieres formes lisaient
+// `.env` sous l'outil Bash (refusees sous l'outil PowerShell) -- la famille 3 y
+// perdait la virgule, la famille 4 le `|` (dans la chaine), la famille G son
+// scan .NET (reserve a l'outil PowerShell). Le corps d'une enveloppe PowerShell
+// est desormais relu avec l'outil PowerShell.
+
+// --- P2-2 : outil Bash, enveloppe PowerShell ---
+deny("Bash : enveloppe PowerShell, liste a virgules", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content .env,x.txt"',
+});
+deny("Bash : enveloppe pwsh, pipeline de fichiers", "Bash", {
+  command: 'pwsh -NoProfile -c "gci | gc"',
+});
+deny("Bash : enveloppe PowerShell, lecture .NET", "Bash", {
+  command: 'powershell -NoProfile -Command "[IO.File]::ReadAllText(\'.env\')"',
+});
+pass("contre-epreuve : enveloppe PowerShell, fichier benin", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content \'x.txt\'"',
+});
+pass("contre-epreuve : enveloppe pwsh, chaine sans lecture", "Bash", {
+  command: 'pwsh -c "Write-Host hello | Select-String -Pattern foo"',
+});
+
+// --- P3-1 : etage fournisseur entre parentheses ou derriere & ---
+deny("PowerShell : pipeline depuis (gci)", "PowerShell", { command: "(gci) | gc" });
+deny("PowerShell : pipeline depuis @(gci)", "PowerShell", { command: "@(gci) | gc" });
+deny("PowerShell : pipeline depuis (Get-ChildItem) | Get-Content", "PowerShell", {
+  command: "(Get-ChildItem) | Get-Content",
+});
+deny('PowerShell : pipeline depuis & "Get-ChildItem"', "PowerShell", {
+  command: '& "Get-ChildItem" | gc',
+});
+deny("PowerShell : pipeline depuis & 'gci'", "PowerShell", { command: "& 'gci' | gc" });
+pass("contre-epreuve : (Get-Date) | Out-Null", "PowerShell", { command: "(Get-Date) | Out-Null" });
+pass("contre-epreuve : (Get-ChildItem) | Measure-Object", "PowerShell", {
+  command: "(Get-ChildItem) | Measure-Object",
+});
+
+// --- P3-2 : mutants survivants (scan .NET, sources, remise a zero du fileFed) -------
+deny("PowerShell : ReadAllText, cible au DEUXIEME appel", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt'); [System.IO.File]::ReadAllText('.env')",
+});
+deny("PowerShell : ReadAllText, cible au TROISIEME appel entre parentheses", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt'); ('b.txt'); [System.IO.File]::ReadAllText('.env')",
+});
+deny("PowerShell : File::ReadLines", "PowerShell", { command: "[IO.File]::ReadLines('.env')" });
+deny("PowerShell : File::ReadAllTextAsync", "PowerShell", {
+  command: "[IO.File]::ReadAllTextAsync('.env')",
+});
+deny("PowerShell : ReadAllText sur un appel .NET imbrique", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText([System.IO.File]::Open('.env'))",
+});
+deny("PowerShell : pipeline depuis Get-Item", "PowerShell", { command: "Get-Item .env | Get-Content" });
+deny("PowerShell : pipeline depuis gi", "PowerShell", { command: "gi .env | gc" });
+deny("PowerShell : pipeline depuis Resolve-Path", "PowerShell", {
+  command: "Resolve-Path .env | Get-Content",
+});
+deny("PowerShell : pipeline depuis rvpa", "PowerShell", { command: "rvpa .env | gc" });
+pass("contre-epreuve : fileFed remis a zero au point-virgule", "PowerShell", {
+  command: "gci * | Out-Null; gc x.txt",
+});
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
@@ -2263,6 +2393,54 @@ timed("#5483, 4000 `-ExecutionPolicy Bypass ` sans -Command (96 Ko)", "Bash", {
 timed("#5483, 2000 programmes entre guillemets sans -Command (96 Ko)", "Bash", {
   command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile '.repeat(2000) + "zzz",
 }, 0, 2000);
+
+// Revue 6386045218 (P2, 17/12) : le scan .NET repartait de chaque appel jusqu'a sa
+// fermante -- O(texte) par appel. Mesure du reviseur sur la tete (`[IO.File]::Open(`
+// x 8 000) : 69 089 ms ; 2 000 : 4 352 ms ; `main` : 1 a 11 ms. Un appel dont le
+// debut precede la fin du dernier scan est saute ; le scan est lineaire.
+timed("PowerShell, 8000 `[IO.File]::Open(` sans lecture (128 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(8000),
+}, 0, 2000);
+timed("PowerShell, 8000 `[IO.File]::Open(` puis cible (128 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(8000) + "'.env'",
+}, 2, 2000);
+timed("PowerShell, 2000 `[IO.File]::Open(` puis cible (32 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(2000) + "'.env'",
+}, 2, 2000);
+
+// Union of #5483 and #5315 (rebase onto main 47654d9c): the envelope forms #5483
+// taught the guard (`-CommandWithArgs`, a quoted program, a switch followed by its
+// value) now carry the bodies #5315 reads (comma operands, .NET reads, a wrapped
+// provider stage). Measured on this seat, 18/12: each form below passed on `main`
+// alone; the Bash ones passed on the #5315 head alone too (no #5483 in it). None
+// passes once both are in -- pinned here because neither suite reads the other's.
+for (const tool of ["Bash", "PowerShell"]) {
+  deny("#5315 x #5483 -CommandWithArgs, comma operands, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content .env,x.txt\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, .NET read, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"[IO.File]::ReadAllText('.env')\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, wrapped provider stage, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"(gci) | gc .env\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, pipeline-fed verb, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-ChildItem | Get-Content .env\"",
+  });
+  deny("#5315 x #5483 switch with a value, then -CommandWithArgs, comma operands, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -CommandWithArgs \"Get-Content .env,x.txt\"",
+  });
+  pass("#5315 x #5483 counter-proof -CommandWithArgs, benign comma operands, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content a.txt,b.txt\"",
+  });
+}
+// A quoted program: the envelope is read behind it as well.
+deny("#5315 x #5483 quoted program, -CommandWithArgs, .NET open, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::Open(\'.env\',\'Open\',\'Read\')"',
+});
+pass("#5315 x #5483 counter-proof quoted program, -CommandWithArgs, benign .NET read, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::ReadAllText(\'a.txt\')"',
+});
 
 console.log(
   failures === 0
