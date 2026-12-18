@@ -25,7 +25,11 @@ canonique unique (DENY_FALLBACK_MAP ci-dessous) :
      sans aucun champ du harnais, posee par un script, est inerte.
 
 Sorties par entree mappee :
-    INERT                   outil non deny sur ce siege (le workspace decide)
+    NOT-REQUIRED            aucun notebook dans le workspace
+    UNMEASURED              parcours du workspace en echec (chemin absent, acces
+                            refuse) : besoin non mesure, exit 1 -- jamais lu comme
+                            zero notebook ; les autres entrees restent mesurees
+    INERT                 outil non deny sur ce siege (le workspace decide)
     OK                      deny + repli configure + handshake + >=1 outil
     DENY-WITHOUT-FALLBACK   deny + aucune config du serveur  -> incident po-2027
     FALLBACK-DISABLED-SEAT  deny + config mais disabledMcpServers du siege
@@ -383,6 +387,24 @@ def load_decisions(source, machine, workspace):
     return found, warning
 
 
+def notebook_count_bounded(workspace):
+    """Retourne 0 ou 1 (au moins un) ; une erreur de parcours leve OSError.
+
+    Sans onerror, os.walk avale l'echec du parcours (chemin absent, acces
+    refuse) et rend zero fichier : la sonde conclurait NOT-REQUIRED sur un
+    workspace qu'elle n'a pas lu. run_check rattrape OSError en UNMEASURED.
+    """
+    def fail(exc):
+        raise exc
+
+    for root, dirs, files in os.walk(workspace, onerror=fail):
+        dirs[:] = [d for d in dirs if d not in {".git", "node_modules", ".tmp"}
+                   and not (Path(root).name == ".claude" and d == "worktrees")]
+        if any(name.endswith(".ipynb") for name in files):
+            return 1
+    return 0
+
+
 def run_check(workspace, timeout, settings_override=None, user_config_override=None, decisions=None):
     """Retourne (records, exit_code). Lecture seule hors handshake (spawn du repli).
 
@@ -424,6 +446,23 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
         server = spec["mcp_server"]
         record = {"tool": tool, "mcp_server": server, "rule": spec["rule"]}
         records.append(record)
+
+        if tool == "NotebookEdit":
+            record["workspace"] = str(workspace)
+            try:
+                count = notebook_count_bounded(workspace)
+            except OSError as exc:
+                record["status"] = "unmeasured"
+                record["detail"] = (
+                    f"parcours de {workspace} en echec ({exc.__class__.__name__}: {exc}) "
+                    f"— besoin en notebooks non mesure, jamais lu comme zero notebook"
+                )
+                continue
+            record["notebooks"] = "0" if count == 0 else ">=1"
+            if count == 0:
+                record["status"] = "not-required"
+                record["detail"] = f"0 .ipynb sous {workspace}"
+                continue
 
         if not tool_is_denied(entries, tool):
             record["status"] = "inert"
@@ -476,7 +515,7 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
             r["decision"] = applicable[r["tool"]]
 
     exit_code = EXIT_CLEAN
-    if any(r.get("status") == "error" for r in records):
+    if any(r.get("status") in {"error", "unmeasured"} for r in records):
         exit_code = EXIT_ERROR
     elif any(r.get("status") in FINDING_STATUSES for r in records):
         exit_code = EXIT_FINDINGS
@@ -484,6 +523,8 @@ def run_check(workspace, timeout, settings_override=None, user_config_override=N
 
 
 STATUS_LABEL = {
+    "not-required": "NOT-REQUIRED",
+    "unmeasured": "UNMEASURED",
     "inert": "INERT",
     "ok": "OK",
     "missing-config": "DENY-WITHOUT-FALLBACK",
@@ -500,6 +541,8 @@ def report(records, as_json):
     for r in records:
         label = STATUS_LABEL.get(r["status"], r["status"].upper())
         print(f"[{label}] {r['tool']} deny -> {r['mcp_server']}: {r['detail']}")
+        if r.get("notebooks") == ">=1":
+            print(f"    >=1 .ipynb sous {r['workspace']}")
         if r.get("source"):
             print(f"    source: {r['source']}")
         if r.get("flag_ignored"):
@@ -556,6 +599,7 @@ def selftest():
     tmp = Path(tempfile.mkdtemp(prefix="check-deny-fallback-selftest-"))
     ws = tmp / "ws"
     ws.mkdir()
+    (ws / "test.ipynb").write_text("{}", encoding="utf-8")
     fake = tmp / "fake_mcp_server.py"
     fake.write_text(FAKE_SERVER, encoding="utf-8")
     dead = tmp / "dead_server.py"
@@ -578,7 +622,8 @@ def selftest():
             print(f"  [OK] {name}")
 
     def want_code(status):
-        return {"inert": EXIT_CLEAN, "ok": EXIT_CLEAN}.get(status, EXIT_FINDINGS)
+        return {"inert": EXIT_CLEAN, "ok": EXIT_CLEAN, "not-required": EXIT_CLEAN,
+                "unmeasured": EXIT_ERROR}.get(status, EXIT_FINDINGS)
 
     # A. deny + .mcp.json canonique (sans drapeau) + serveur fake -> OK
     _write_settings(tmp / "stA.json", ["NotebookEdit"])
@@ -754,6 +799,46 @@ def selftest():
     if "[WARN]" in text or "[DECIDED]" in text or "[ACTION]" not in text:
         failures.append(f"L: fichier absent attendu conduite d'origine sans [WARN]: {text!r}")
 
+    # Zero notebook : chaque repertoire exclu est teste individuellement.
+    (ws / "test.ipynb").unlink()
+    excluded = [ws / ".git", ws / "node_modules", ws / ".tmp", ws / ".claude" / "worktrees"]
+    for directory in excluded:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "ignored.ipynb").write_text("{}", encoding="utf-8")
+        rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"],
+                              user_config_override={}, decisions=[])
+        expect(f"zero notebook, exclusion {directory.name}", rec, code, "not-required")
+        text = report_text(rec)
+        if f"0 .ipynb sous {ws}" not in text or "[ACTION]" in text:
+            failures.append(f"zero: compte ou rapport incorrect: {text!r}")
+        (directory / "ignored.ipynb").unlink()
+        directory.rmdir()
+    (ws / ".claude").rmdir()
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, decisions=[decision(here)])
+    expect("zero notebook avec decision", rec, code, "not-required")
+    if notebook(rec).get("decision") or "[DECIDED]" in report_text(rec):
+        failures.append("zero: NOT-REQUIRED doit primer sur la decision")
+    (ws / "test.ipynb").write_text("{}", encoding="utf-8")
+    rec, code = run_check(str(ws), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, decisions=[])
+    expect("un notebook sans config", rec, code, "missing-config")
+    if "[ACTION]" not in report_text(rec) or ">=1 .ipynb" not in report_text(rec):
+        failures.append("un notebook: action ou compte absent")
+    (ws / "test.ipynb").unlink()
+
+    # Parcours en echec (rx#5508 revue P2) : un chemin absent n'est jamais zero
+    # notebook. Sans onerror, os.walk rend zero fichier et ce cas lirait NOT-REQUIRED/0.
+    absent = tmp / "absent_ws"
+    rec, code = run_check(str(absent), 15.0, settings_override=["NotebookEdit"],
+                          user_config_override={}, decisions=[])
+    expect("parcours en echec (chemin absent)", rec, code, "unmeasured")
+    text = report_text(rec)
+    if "[UNMEASURED]" not in text or "NOT-REQUIRED" in text or "[ACTION]" in text:
+        failures.append(f"parcours en echec: rapport attendu UNMEASURED sans action: {text!r}")
+    if absent.exists():
+        failures.append("parcours en echec: la sonde a cree le chemin absent")
+
     # Cleanup : fichiers nommes, pas de rmtree sauvage.
     for name in ("stA.json", "fake_mcp_server.py", "dead_server.py", "decisions_bad.json"):
         (tmp / name).unlink(missing_ok=True)
@@ -769,7 +854,7 @@ def selftest():
         for f in failures:
             print(f"  {f}")
         return EXIT_ERROR
-    print("[SELFTEST] PASS (18 scenarios: ok/flag-ignore/missing/spec/disable-seat/"
+    print("[SELFTEST] PASS (25 scenarios: zero/exclusions/decision/one/walk-failure plus ok/flag-ignore/missing/spec/disable-seat/"
           "disable-other-form/foreign-disable/local-other-form/inert/dead/other-deny/"
           "no-decision/decision/decision-deaf/decision-other-seat/decisions-unreadable/"
           "decision-entry-invalid/decisions-absent)")
