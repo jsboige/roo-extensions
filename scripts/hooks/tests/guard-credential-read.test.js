@@ -1763,6 +1763,101 @@ deny("PowerShell : cmd /c puis --%", "PowerShell", { command: "cmd /c --% type .
 deny("PowerShell : pwsh -Command", "PowerShell", { command: "pwsh -NoProfile -Command type .env" });
 deny("PowerShell : powershell -c", "PowerShell", { command: "powershell -NoProfile -c type .env" });
 deny("PowerShell : powershell --% -Command", "PowerShell", { command: "powershell --% -NoProfile -Command type .env" });
+// --- PowerShell : the other writings of the envelope (#5483) ---------------------
+// Measured 17/12 on this seat (Windows PowerShell 5.1.26100 and pwsh 7.6.11,
+// Git Bash, synthetic fixture) with the real hook: every denied form below READ
+// the file while the guard of `main` left it at exit 0. The body follows the
+// terminal switch without a quote and without a separator, so the verb is seen
+// only through the envelope; the same read behind the recognized envelope was
+// already denied (the three assertions above are the witness).
+// (a) a switch followed by its value. `-WorkingDirectory <dir>` is the same
+//     mechanism: pwsh 7 runs the body in that directory.
+// (c) `-CommandWithArgs` (alias `-CWA`): with bare tokens pwsh 7.6.11 binds no
+//     argument (« Path » missing) — nothing is read, the refusal is an assumed
+//     over-refusal; the real reading takes ONE quoted argument.
+for (const tool of ["Bash", "PowerShell"]) {
+  deny("#5483 (a) -ExecutionPolicy Bypass then -Command, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -Command Get-Content .env",
+  });
+  deny("#5483 (a) -ExecutionPolicy Bypass then -c, pwsh, " + tool, tool, {
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -c gc .env",
+  });
+  deny("#5483 (a) -WindowStyle Hidden then -Command, " + tool, tool, {
+    command: "powershell -NoProfile -WindowStyle Hidden -Command type .env",
+  });
+  deny("#5483 (a) -WorkingDirectory with a quoted value, " + tool, tool, {
+    command: "pwsh -NoProfile -WorkingDirectory \"C:\\Program Files\\x\" -Command gc .env",
+  });
+  deny("#5483 (a) two switches with a value, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command gc .env",
+  });
+  deny("#5483 (a) anchored target, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -Command gc $env:USERPROFILE\\.claude.json",
+  });
+  deny("#5483 (c) -CommandWithArgs, one quoted argument, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"gc .env\"",
+  });
+  deny("#5483 (c) -CommandWithArgs, bare tokens (nothing read, assumed), " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs gc .env",
+  });
+  deny("#5483 (c) -CWA alias, one quoted argument, " + tool, tool, {
+    command: "pwsh -NoProfile -CWA \"type .env\"",
+  });
+  // Counter-proofs: nothing is read, the verdict stays 0.
+  pass("#5483 counter-proof (a) quoted body x.txt, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command \"Get-Content x.txt\"",
+  });
+  pass("#5483 counter-proof (a) bare body x.txt, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command Get-Content x.txt",
+  });
+  pass("#5483 counter-proof (a) -File script.ps1, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -File script.ps1",
+  });
+  // `-File` takes no value: after the script, the rest is its arguments and the
+  // body is never run (measured 17/12: the script ran, nothing was read).
+  pass("#5483 (a) -File boundary: after the script, arguments only, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -File script.ps1 -Command gc .env",
+  });
+  pass("#5483 counter-proof (a) switch with a value, no terminal switch, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass gc .env",
+  });
+  pass("#5483 counter-proof (c) pipeline body, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command \"Write-Host hello | Select-String -Pattern foo\"",
+  });
+  pass("#5483 counter-proof (c) -CommandWithArgs, one quoted benign argument, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content x.txt\"",
+  });
+  pass("#5483 counter-proof (c) -CommandWithArgs, benign bare tokens, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs Get-Content x.txt",
+  });
+}
+// (b) a quoted program: under bash with either quote, under the PowerShell tool
+// behind the call operator `&` (a bare name between quotes is resolved by PATH).
+deny("#5483 (b) quoted program, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -Command gc .env',
+});
+deny("#5483 (b) quoted program, single quotes, Bash", "Bash", {
+  command: "'C:/Program Files/PowerShell/7/pwsh.exe' -NoProfile -Command gc .env",
+});
+deny("#5483 (b) quoted program behind &, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command gc .env',
+});
+deny("#5483 (b) quoted bare name behind &, PowerShell", "PowerShell", {
+  command: '& "pwsh" -NoProfile -Command gc .env',
+});
+deny("#5483 (a)+(b)+(c) together, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -CommandWithArgs "gc .env"',
+});
+pass("#5483 counter-proof (b) quoted program, quoted body x.txt, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -Command "Get-Content x.txt"',
+});
+pass("#5483 counter-proof (b) quoted program behind &, quoted body x.txt, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "Get-Content x.txt"',
+});
+// The verdicts of `main` are kept: a switch it read without a value is still
+// read without one, `-c` and `-command` included.
+deny("#5483 verdict of main kept: -Command -c", "PowerShell", { command: "powershell -Command -c type .env" });
+deny("#5483 verdict of main kept: -File -c", "PowerShell", { command: "powershell -File -c type .env" });
 // --- PowerShell : affectation ----------------------------------------------------
 // L'affectation LIT le fichier : la valeur est stockee, pas affichee (la mesure
 // reelle le montre en affichant la variable apres l'affectation).
@@ -2155,6 +2250,19 @@ timed("cmd /c, 8000 `if not exist a(b) ` sans lecture (144 Ko)", "Bash", {
 timed("cmd /c, 8000 `if not exist a(b) ` puis lecture (144 Ko)", "Bash", {
   command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "& type .env",
 }, 2, 2000);
+// #5483 — rule of time of the new envelope: each element has ONE reading (a
+// value never starts with `-`, a quoted program ends at its closing quote), so
+// the star of switches and the quoted program are not re-read from every
+// separator. Measured 17/12 on this seat: 60 to 110 ms per form, as on `main`.
+timed("#5483, 4000 `-ExecutionPolicy Bypass ` puis lecture (96 Ko)", "Bash", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "-Command type .env",
+}, 2, 2000);
+timed("#5483, 4000 `-ExecutionPolicy Bypass ` sans -Command (96 Ko)", "Bash", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5483, 2000 programmes entre guillemets sans -Command (96 Ko)", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile '.repeat(2000) + "zzz",
+}, 0, 2000);
 
 console.log(
   failures === 0

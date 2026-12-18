@@ -309,8 +309,66 @@ const CMD_CHAIN =
   "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])" +
   "(?:" + CMD_WS + CMD_QUOTED + "|" + CMD_QUOTED + "|" + CMD_SEP + CMD_SWITCH_AFTER + ")";
 
-// Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
-const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
+// A PowerShell envelope: `powershell`, `pwsh`, `-c`, `-command`, `--%`.
+//
+// #5483 — three writings the envelope did not read (measured 17/12 on this
+// seat, Windows PowerShell 5.1.26100 and pwsh 7.6.11, real hook, Bash and
+// PowerShell tools, synthetic fixture). The body was not re-read, and a read
+// by name was left at exit 0 where the recognized envelope denies:
+//   (a) a switch followed by its value: `powershell -NoProfile
+//       -ExecutionPolicy Bypass -Command gc <target>` — the forms of the
+//       « option a argument avant -Command » family (12/12 review).
+//       `-WorkingDirectory <dir>` is the same mechanism (pwsh 7 runs the body
+//       in that directory; 5.1 ignores the switch and runs in the caller's).
+//   (b) a quoted program: `"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile
+//       -Command gc <target>` (single quotes under bash too; under the
+//       PowerShell tool, behind the call operator `&`).
+//   (c) the `-CommandWithArgs` switch (alias `-CWA`, pwsh 7.4+). With bare
+//       tokens pwsh 7.6.11 binds no argument (« Path » missing): nothing is
+//       read, and the refusal is an assumed over-refusal — the body sits at
+//       the same place as under `-Command`. Its real reading takes ONE quoted
+//       argument, `pwsh -CommandWithArgs "gc <target>"`, which a quote
+//       already denied.
+//
+// Not recognized (measured, documented): the attached value
+// `-ExecutionPolicy:Bypass` (neither engine parses it: nothing is read), the
+// switch abbreviations `-Ex Bypass` and `-Com` (both READ), and the cmd.exe
+// zone (CMD_TYPE_RE), which keeps its own narrower reading of the envelope.
+//
+// RULE OF TIME. Each element has ONE reading: a value is a quoted string or a
+// token that does not start with `-`, so `-NoProfile -Command` is never read
+// as « switch + value »; the quoted program ends at the first closing quote;
+// the alternatives are told apart by their first characters. Dropping the
+// value of a switch fails at once (the value is never a switch), so the star
+// of switches is not re-read from every separator.
+//
+// `-File` (its unambiguous prefixes included) is a switch WITHOUT a value:
+// after `-File <script>` everything is the script's arguments, never a body
+// to re-read (measured 17/12: `powershell -ExecutionPolicy Bypass -File
+// s.ps1 -Command gc a.txt` runs the script and reads nothing). A `-File`
+// taking a value would have made that line a denial.
+//
+// The verdicts of `main` are kept: the switches it read without a value are
+// still read without one, `-c` and `-command` included (`powershell -Command
+// -c type .env` is denied as before).
+
+// The `-File` family, every unambiguous prefix included.
+const PS_FILE_SWITCH = "-(?:f|fi|fil|file)(?![\\w])";
+// The value of a switch: a quoted string, or a token that does not start with
+// `-` — never a switch, never the terminal switch.
+const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
+// The switches before the terminal one. A `-File` prefix takes no value.
+const PS_SWITCH =
+  "(?:-(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + PS_VALUE + "))?\\s+|" +
+  PS_FILE_SWITCH +
+  "\\s+)*";
+// The program: bare (the pattern is not anchored, a full path without a
+// space already carries it) or quoted, with or without its path.
+const PS_PROGRAM =
+  "(?:\"[^\"\\r\\n]*(?:powershell|pwsh)(?:\\.exe)?\"|'[^'\\r\\n]*(?:powershell|pwsh)(?:\\.exe)?'|(?:powershell|pwsh)(?:\\.exe)?)";
+// The terminal switch: `-Command`, `-c`, `-CommandWithArgs`, `-CWA`.
+const PS_ENVELOPE =
+  PS_PROGRAM + "\\s+(?:--%\\s+)?" + PS_SWITCH + "-(?:commandwithargs|command|cwa|c)(?![\\w])\\s+";
 
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
