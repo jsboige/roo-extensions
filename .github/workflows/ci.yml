@@ -1190,6 +1190,16 @@ jobs:
       - name: Run worker-rescue-delivered-content suite (#5464)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-rescue-delivered-content.Tests.ps1 -CI
+      # #5386 point 3: worker-submodule-preservation.Tests.ps1's behavioural block
+      # replays the REAL Reset-PhantomSubmodulePointers through cmd /c on throw-away
+      # git repositories, under -Skip:($env:OS -ne 'Windows_NT'). Same pattern as the
+      # #5464 step above: this windows-latest step is where it runs.
+      # Review 18/12 (rx#5495, P3-4): unit-pester's ubuntu runner plays the static
+      # pins ONLY - it skips the whole behavioural block. This step is the only one
+      # that executes it; removing it leaves that block unrun anywhere, green CI.
+      - name: Run worker-submodule-preservation suite (#5386)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-submodule-preservation.Tests.ps1 -CI
       # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
       # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
       # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two
