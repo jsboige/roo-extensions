@@ -1137,6 +1137,16 @@ jobs:
       - name: Run worker-worktree-junction-guard suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-worktree-junction-guard.Tests.ps1 -CI
+      # #5289 (rx#5405 round 2): the #2123/#5289 worktree guards of the worker. Its six
+      # behavioural Its carry -Skip:($env:OS -ne 'Windows_NT'): two drive the Win32_Process
+      # probe, four drive the REAL Remove-NestedSubmoduleWorktrees on a throwaway parent
+      # repo with a local submodule (locked, dirty, in-use and kept trees must survive the
+      # forced removal and the container sweep; -ReportOnly must touch nothing).
+      # unit-pester's ubuntu runner skipped them without executing one assertion. Same
+      # pattern as the unit/ steps above: this is where the suite actually runs.
+      - name: Run worker-live-worktree-guard suite (#5289)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-live-worktree-guard.Tests.ps1 -CI
       - name: Run agent-worktree-isolation suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/agent-worktree-isolation.Tests.ps1 -CI
