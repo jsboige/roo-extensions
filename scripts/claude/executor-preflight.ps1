@@ -250,7 +250,12 @@ try {
 
         # 1. Parent checkout state at stake
         $dryParentTop = ((Read-DryGit $RepoRoot 'rev-parse --show-toplevel') -join ' ').Trim()
-        $dryParentStatus = @(Read-DryGit $RepoRoot 'status --porcelain')
+        # --no-optional-locks on both status reads (review myia-ai-01, 18/12 20:52Z):
+        # a plain `status --porcelain` refreshes the index stat data and writes the
+        # index back when a tracked file was touched without a change. Measured
+        # 18/12 on a throwaway repository (git 2.55.0.windows.5, PowerShell 7 and
+        # 5.1): index rewritten by the plain form, untouched by this one.
+        $dryParentStatus = @(Read-DryGit $RepoRoot '--no-optional-locks status --porcelain')
         $dryParentTracked = @($dryParentStatus | Where-Object { $_ -notmatch '^\?\?' })
         $dryParentUntracked = @($dryParentStatus | Where-Object { $_ -match '^\?\?' })
         Write-Host ("[executor-preflight][DRY-RUN] parent: {0} tracked change(s), {1} untracked entry(ies)." -f $dryParentTracked.Count, $dryParentUntracked.Count)
@@ -287,6 +292,16 @@ try {
         $dryBring = ((Read-DryGit $RepoRoot "rev-list --count $dryHead..$dryTarget") -join ' ').Trim()
         $dryLocalOnly = ((Read-DryGit $RepoRoot "rev-list --count $dryTarget..$dryHead") -join ' ').Trim()
         Write-Host ("[executor-preflight][DRY-RUN] the pull would bring {0} commit(s) to HEAD and leave {1} local-only commit(s) (a pull merges when the local branch has its own commits; --no-rebase)." -f $dryBring, $dryLocalOnly)
+        # A preview exits 0 on the rest of its checks; with local-only commits the
+        # real run is not the fast-forward that message suggests (review
+        # myia-ai-01, 18/12 20:52Z): said here, in so many words.
+        if ($dryLocalOnly -match '^[1-9]\d*$') {
+            if ($dryBring -match '^[1-9]\d*$') {
+                Write-Host ("[executor-preflight][DRY-RUN] main holds {0} commit(s) that origin lacks and lacks {1}: the real run (pull --no-rebase --autostash) would MERGE them into main -- a merge commit on main, or a conflict the pre-flight reports after it. The preview exits on its other checks only." -f $dryLocalOnly, $dryBring)
+            } else {
+                Write-Host ("[executor-preflight][DRY-RUN] main holds {0} commit(s) that origin lacks and lacks none: the real pull would bring nothing (already up to date)." -f $dryLocalOnly)
+            }
+        }
 
         # 3. What submodule materialization would do with mcps/internal, against the gitlink
         # the pull would bring (the tree of $dryTarget, not of HEAD).
@@ -311,7 +326,7 @@ try {
             } else {
                 Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD {0} differs from that gitlink: the update would check out {1}." -f $drySubHead, $dryGitlink)
             }
-            $drySubStatus = @(Read-DryGit $drySubPath 'status --porcelain')
+            $drySubStatus = @(Read-DryGit $drySubPath '--no-optional-locks status --porcelain')
             $drySubTracked = @($drySubStatus | Where-Object { $_ -notmatch '^\?\?' })
             $drySubUntracked = @($drySubStatus | Where-Object { $_ -match '^\?\?' })
             Write-Host ("[executor-preflight][DRY-RUN] mcps/internal worktree: {0} tracked change(s), {1} untracked entry(ies)." -f $drySubTracked.Count, $drySubUntracked.Count)
@@ -354,6 +369,15 @@ try {
             # the real submodule); a collapsed directory is listed before its own files
             # (a/ then a/b), so one report per directory, not one per file under it.
             $dryIgnoredDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            # A collapsed directory that hit nothing and sits where the target tree
+            # has a directory: nothing is known yet about the files INSIDE it. The
+            # listing gave `sub/` alone, a target directory at the same path is no
+            # collision for the directory, and a target file `sub/s.txt` went
+            # unseen -- the preview said clean while the checkout replaces the
+            # ignored file (point of po-2023 18/12 20:11Z, review myia-ai-01
+            # 20:52Z). Only these subtrees are expanded; the --directory speed-up
+            # stays everywhere else.
+            $dryCollapsed = [System.Collections.Generic.List[string]]::new()
             foreach ($p in (Read-DryGit $drySubPath '-c core.quotepath=false ls-files --others -i --exclude-standard --directory')) {
                 if (-not $p) { continue }
                 $isDir = $p.EndsWith('/')
@@ -369,10 +393,25 @@ try {
                 if ($hit) {
                     $dryIgnoredHits += $hit
                     if ($isDir) { [void]$dryIgnoredDirs.Add($name) }
+                } elseif ($isDir -and $dryTargetDirs.Contains($name)) {
+                    $dryCollapsed.Add($name)
+                }
+            }
+            foreach ($dir in $dryCollapsed) {
+                foreach ($p in (Read-DryGit $drySubPath "-c core.quotepath=false ls-files --others -i --exclude-standard -- ""$dir/""")) {
+                    if (-not $p) { continue }
+                    $hit = Get-DryCollision -Path $p -TargetFiles $dryTargetFiles -TargetDirs $dryTargetDirs -Kind 'ignored file'
+                    if ($hit) { $dryIgnoredHits += $hit }
                 }
             }
             $dryRewritten = @(Read-DryGit $drySubPath "-c core.quotepath=false diff --name-only $drySubHead $dryGitlink")
-            foreach ($p in (Read-DryGit $drySubPath '-c core.quotepath=false diff --name-only HEAD')) {
+            # diff-index, not diff: `git diff --name-only HEAD` compares the worktree and
+            # refreshes the index stat data, writing .git/index back -- measured 18/12 on
+            # throwaway repositories (git 2.55.0.windows.5): stale stat data, index
+            # rewritten by `diff --name-only HEAD` even under --no-optional-locks;
+            # `diff-index --name-only HEAD` leaves it byte-identical and returns the same
+            # names on 9 of 10 states (only a staged rename lists both names, a superset).
+            foreach ($p in (Read-DryGit $drySubPath '-c core.quotepath=false diff-index --name-only HEAD')) {
                 if ($p -and ($dryRewritten -contains $p)) { $dryCollisions += "$p (local tracked change; the checkout rewrites this path)" }
             }
             if ($dryCollisions.Count -gt 0) {

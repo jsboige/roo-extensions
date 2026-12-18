@@ -67,6 +67,7 @@ Ne pas lire `messages/inbox` directement : l'énumération DriveFS peut prendre 
 
 ```powershell
 # Transaction atomique : pull + gitlink + build frais. Ne pas poursuivre sur exit 1 ou 10.
+# Worktree sale ou doute sur ce que le pull va toucher : ajouter -DryRun (aperçu lecture seule, aucune écriture) avant de lancer la vraie exécution -- détail dans le skill executor.
 powershell.exe -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1
 if ($LASTEXITCODE -eq 10) { throw "Restart VS Code requis avant de reprendre /executor" }
 if ($LASTEXITCODE -ne 0) { throw "Pré-vol executor bloqué : fraîcheur build non garantie" }

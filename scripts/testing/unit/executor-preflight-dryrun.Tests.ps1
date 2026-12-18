@@ -35,8 +35,10 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
     BeforeAll {
         $preflightPath = Join-Path $PSScriptRoot '..\..\..\scripts\claude\executor-preflight.ps1'
         $skillPath = Join-Path $PSScriptRoot '..\..\..\.claude\skills\executor\SKILL.md'
+        $commandPath = Join-Path $PSScriptRoot '..\..\..\.claude\commands\executor.md'
         $preflight = Get-Content $preflightPath -Raw
         $skill = Get-Content $skillPath -Raw
+        $command = Get-Content $commandPath -Raw
         $psExe = (Get-Process -Id $PID).Path
 
         $errors = $null
@@ -58,8 +60,10 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
         #                         rewrites s.txt
         #   -FetchUpstream      : A ran `git fetch origin` (remote tip known locally)
         #   -FetchSubmodule     : A's submodule ran `git fetch origin` (target commit known)
+        #   -LocalCommit        : A's main holds one commit origin lacks (diverged: the
+        #                         real pull would merge, not fast-forward)
         function New-DryRunRepo {
-            param([string]$Root, [switch]$WithSubmodule, [switch]$AdvanceSubmodule, [switch]$FetchUpstream, [switch]$FetchSubmodule)
+            param([string]$Root, [switch]$WithSubmodule, [switch]$AdvanceSubmodule, [switch]$FetchUpstream, [switch]$FetchSubmodule, [switch]$LocalCommit)
             # Every fixture call goes through here. A call's output never reaches the output
             # stream of New-DryRunRepo, which returns the path of A and nothing else
             # (`git submodule update --init` prints to stdout), and a failed call fails the
@@ -123,6 +127,11 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             # dirty worktree: one tracked edit, one untracked file.
             Set-Content -Path (Join-Path $a 'f.txt') -Value 'local edit'
             Set-Content -Path (Join-Path $a 'untracked.txt') -Value 'keep me'
+            if ($LocalCommit) {
+                Set-Content -Path (Join-Path $a 'local.txt') -Value 'local only'
+                Invoke-FixtureGit -C $a add local.txt
+                Invoke-FixtureGit -C $a commit -qm 'local only'
+            }
             # No submodule recursion, as in the real pre-flight (fetch --recurse-submodules=no):
             # the default on-demand recursion would also fetch the submodule's new commit.
             if ($FetchUpstream) { Invoke-FixtureGit -c fetch.recurseSubmodules=no -C $a fetch -q origin }
@@ -204,7 +213,8 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $gate.Value | Should -Match 'exit 1'
             $block.Value | Should -Match 'Read-DryGit \$RepoRoot[^\r\n]*status --porcelain'
             $block.Value | Should -Match 'Read-DryGit \$drySubPath[^\r\n]*ls-files --others --exclude-standard'
-            $block.Value | Should -Match 'Read-DryGit \$drySubPath[^\r\n]*diff --name-only'
+            $block.Value | Should -Match 'Read-DryGit \$drySubPath[^\r\n]*diff --name-only \$drySubHead \$dryGitlink'
+            $block.Value | Should -Match 'Read-DryGit \$drySubPath[^\r\n]*diff-index --name-only HEAD'
         }
 
         It 'classifies ignored files like untracked ones and reads every ref that may hold the submodule commits' {
@@ -215,10 +225,30 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $block.Value | Should -Match 'for-each-ref --contains \$drySubHead'
             $block.Value | Should -Not -Match 'branch -r --contains'
             $block.Value | Should -Not -Match 'no remote branch contains'
+            # A collapsed ignored directory that hit nothing is expanded when the
+            # target tree has a directory there, and its files are classified one by
+            # one (review myia-ai-01, 18/12 20:52Z).
+            $block.Value | Should -Match '\$isDir -and \$dryTargetDirs\.Contains\(\$name\)'
+            $block.Value | Should -Match 'ls-files --others -i --exclude-standard -- ""\$dir/"""'
+            $block.Value | Should -Match 'Get-DryCollision -Path \$p -TargetFiles \$dryTargetFiles -TargetDirs \$dryTargetDirs -Kind ''ignored file'''
         }
 
-        It 'documents -DryRun in the executor skill' {
+        It 'reads no status with an optional lock and no worktree diff that writes the index, and documents -DryRun in the executor skill and command' {
+            # Measured 18/12 (git 2.55.0.windows.5, PowerShell 7 and 5.1, throwaway
+            # repository): `status --porcelain` rewrites .git/index when a tracked
+            # file was touched without a change; `--no-optional-locks status` does not.
+            # `diff --name-only HEAD` rewrites it too (even under --no-optional-locks);
+            # `diff-index --name-only HEAD` does not -- same names on 9 of 10 states,
+            # a staged rename lists both names (a superset).
+            $block = [regex]::Match($preflight, '(?s)if \(\$DryRun\) \{.*?exit 0')
+            $statusReads = @(($block.Value -split '\r?\n') | Where-Object { $_ -match 'Read-DryGit \$\w+[^\r\n|]*status --porcelain' -and $_ -notmatch '^\s*#' })
+            $statusReads.Count | Should -Be 2
+            foreach ($c in $statusReads) { $c | Should -Match "'--no-optional-locks status --porcelain'" }
+            $block.Value | Should -Not -Match "Read-DryGit \`$\w+ 'status --porcelain'"
+            $block.Value | Should -Match "Read-DryGit \`$drySubPath '-c core\.quotepath=false diff-index --name-only HEAD'"
+            $block.Value | Should -Not -Match "Read-DryGit \`$\w+ '-c core\.quotepath=false diff --name-only HEAD'"
             $skill | Should -Match '-DryRun'
+            $command | Should -Match '-DryRun'
         }
     }
 
@@ -534,6 +564,84 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $text | Should -Match 'overwrite: left-behind\.tmp \(ignored directory; a file of the target tree has this path\)'
             $text | Should -Not -Match 'overwrite: left-behind\.tmp/inner'
             Test-Path (Join-Path $sub 'left-behind.tmp/inner.txt') | Should -BeTrue
+        }
+
+        It 'stops on an ignored file under a collapsed ignored directory that the target tree also holds as a directory (exit 1)' {
+            # Review myia-ai-01 (18/12 20:52Z), point of po-2023 (20:11Z): once the
+            # whole directory is ignored, --directory lists `sub/` alone; a target
+            # directory at the same path is no collision for the directory, and
+            # nothing had looked inside -- the preview said clean (exit 0) while the
+            # checkout replaces the ignored `sub/s.txt`.
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            $sub = Join-Path $a 'mcps/internal'
+            $gitDir = (& git -C $sub rev-parse --absolute-git-dir).Trim()
+            Add-Content -Path (Join-Path $gitDir 'info/exclude') -Value 'sub/'
+            New-Item -ItemType Directory -Path (Join-Path $sub 'sub') -Force | Out-Null
+            Set-Content -Path (Join-Path $sub 'sub/s.txt') -Value 'my ignored file'
+            Set-Content -Path (Join-Path $sub 'sub/own.log') -Value 'ignored content'
+            # The premise, read on the runner: the directory is collapsed to one line.
+            @(& git -C $sub ls-files --others -i --exclude-standard --directory).Count | Should -Be 1
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match '1 ignored path\(s\) the checkout of [0-9a-f]{40} would overwrite or delete without stopping'
+            $text | Should -Match 'overwrite: sub/s\.txt \(ignored file; a file of the target tree has this path\)'
+            $text | Should -Not -Match 'overwrite: sub/own\.log'
+            $text | Should -Not -Match 'overwrite: sub \('
+            $text | Should -Not -Match 'preview complete'
+            (Get-Content -Path (Join-Path $sub 'sub/s.txt') -Raw).Trim() | Should -BeExactly 'my ignored file'
+
+            # The premise, measured on the runner: git does not stop, it replaces the
+            # nested file and leaves its ignored neighbour alone.
+            $target = ((& git -C $a ls-tree origin/main mcps/internal) -split '\s+')[2]
+            & git -C $sub checkout -q $target 2>$null
+            $LASTEXITCODE | Should -Be 0
+            (Get-Content -Path (Join-Path $sub 'sub/s.txt') -Raw).Trim() | Should -BeExactly 'in a directory'
+            (Get-Content -Path (Join-Path $sub 'sub/own.log') -Raw).Trim() | Should -BeExactly 'ignored content'
+        }
+
+        It 'leaves both indexes byte-identical when their stat data is stale' {
+            # Review myia-ai-01 (18/12 20:52Z): a plain `status --porcelain` refreshes
+            # the index and writes it back. A tracked file touched without a change
+            # makes the stale data; the preview must still write nothing.
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
+            $sub = Join-Path $a 'mcps/internal'
+            $subGitDir = (& git -C $sub rev-parse --absolute-git-dir).Trim()
+            (Get-Item (Join-Path $a '.gitmodules')).LastWriteTime = (Get-Date).AddSeconds(5)
+            (Get-Item (Join-Path $sub 's.txt')).LastWriteTime = (Get-Date).AddSeconds(5)
+            $parentIndexBefore = (Get-FileHash -Path (Join-Path $a '.git/index') -Algorithm SHA256).Hash
+            $subIndexBefore = (Get-FileHash -Path (Join-Path $subGitDir 'index') -Algorithm SHA256).Hash
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'mcps/internal worktree: 0 tracked change\(s\), 0 untracked entry\(ies\)'
+            (Get-FileHash -Path (Join-Path $a '.git/index') -Algorithm SHA256).Hash | Should -BeExactly $parentIndexBefore
+            (Get-FileHash -Path (Join-Path $subGitDir 'index') -Algorithm SHA256).Hash | Should -BeExactly $subIndexBefore
+
+            # The premise, measured on the runner: the plain form does rewrite the
+            # submodule index on the same stale data.
+            (Get-Item (Join-Path $sub 's.txt')).LastWriteTime = (Get-Date).AddSeconds(10)
+            & cmd /c "git -C ""$sub"" status --porcelain 2>nul" | Out-Null
+            (Get-FileHash -Path (Join-Path $subGitDir 'index') -Algorithm SHA256).Hash | Should -Not -BeExactly $subIndexBefore
+        }
+
+        It 'says the real pull would merge when main holds local-only commits (exit 0)' {
+            # Review myia-ai-01 (18/12 20:52Z): with local-only commits the preview
+            # exits 0 while the real `pull --no-rebase` merges into main. Said in the
+            # output; the exit code stays.
+            $a = New-DryRunRepo -Root $script:root -FetchUpstream -LocalCommit
+            $headBefore = (& git -C $a rev-parse HEAD).Trim()
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'the pull would bring 1 commit\(s\) to HEAD and leave 1 local-only'
+            $text | Should -Match 'main holds 1 commit\(s\) that origin lacks and lacks 1: the real run \(pull --no-rebase --autostash\) would MERGE them into main'
+            $text | Should -Match 'preview complete; no write performed'
+            (& git -C $a rev-parse HEAD).Trim() | Should -BeExactly $headBefore
+            @(& git -C $a rev-list --count origin/main..HEAD).Count | Should -Be 1
         }
 
         It 'keeps the main-branch precondition (exit 1 off main)' {
