@@ -2006,6 +2006,49 @@ pass("contre-epreuve : affectation d'une chaine a un element (PowerShell)", "Pow
   command: "$a[0] = 'aaa.txt'; $a[0]",
 });
 
+// --- #5402 : un glob d'etoiles geant ne fait plus planter le classifieur ------------
+// Constat web2 du 14/12 : `classifyGlob` construisait `new RegExp("^[^/]*[^/]*…")`
+// depuis l'operande ; a ~15 000 etoiles le moteur levait `SyntaxError: Invalid
+// regular expression`, avalee par le `catch` d'entree du hook -> exit 0
+// (fail-open). Mesure sur `main` : N = 10 000 refuse, N = 15 000 et 50 000 -> exit 0.
+// Le classifieur est maintenant un scanner lineaire sans regex (globMatch).
+deny("glob geant : 10 000 etoiles", "Bash", { command: "cat " + "*".repeat(10000) });
+deny("glob geant : 15 000 etoiles (crash sur main)", "Bash", { command: "cat " + "*".repeat(15000) });
+deny("glob geant : 50 000 etoiles (crash sur main)", "Bash", { command: "cat " + "*".repeat(50000) });
+deny("glob geant : 15 000 etoiles puis suffixe non cible", "Bash", { command: "cat " + "*".repeat(15000) + ".env" });
+pass("contre-epreuve : 15 000 etoiles suivies de x n'atteint aucune cible", "Bash", {
+  command: "cat " + "*".repeat(15000) + "x",
+});
+// Equivalence du scanner avec le motif regex d'avant (memes verdicts sur les cas
+// de bord : etoiles multiples, ?, casse, nom canonique long).
+const gm = typeof GUARD.globMatch === "function" ? GUARD.globMatch : () => false;
+for (const [pat, name, want] of [
+  ["*", ".env", true],
+  ["***", ".env", true],
+  ["*.json", ".claude.json", true],
+  ["*", "credentials.json", true],
+  ["?env", ".env", true],
+  ["??env", ".env", false],
+  ["d??a.txt", "data.txt", true],
+  ["?env", "x.env", false],
+  ["*env", ".env", true],
+  [".e*", ".env", true],
+  ["a*b", "ab", true],
+  ["a*b", "axxb", true],
+  ["a*b", "axx", false],
+  ["*.JSON", ".claude.json", true],
+  ["*x", ".env", false],
+  ["*".repeat(15000), ".env", true],
+  ["*".repeat(15000) + "x", ".env", false],
+  ["?".repeat(80), ".env", false],
+]) {
+  check("globMatch(" + (pat.length > 12 ? pat.slice(0, 6) + "…" + pat.length : pat) + ", " + name + ") = " + want, gm(pat, name) === want);
+}
+const tGlob0 = process.hrtime.bigint();
+gm("*".repeat(50000), ".env");
+const globMs = Math.round(Number(process.hrtime.bigint() - tGlob0) / 1e6);
+check("globMatch 50 000 etoiles sous 500 ms", globMs < 500, "ms=" + globMs);
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un

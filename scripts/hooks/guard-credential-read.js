@@ -1075,6 +1075,46 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Joker contre un nom canonique, sans expression reguliere (#5402) : un
+// operande de 15 000 etoiles faisait lever `SyntaxError: Invalid regular
+// expression` a `new RegExp("^[^/]*[^/]*…")`, avalee par le `catch` d'entree du
+// hook -> exit 0 (fail-open). Le scanners lineaire a deux pointeurs ne compile
+// rien : `*` avale zero a plusieurs caracteres, `?` en avale un, le reste est
+// compare sans la casse (les `\` sont deja normalises en `/` par `normalize`).
+// Les runs d'etoiles se sautent d'un coup, donc un motif de N etoiles coute
+// O(N + |nom|) — le nom canonique fait moins de 20 caracteres.
+function globMatch(pattern, name) {
+  const pat = String(pattern).toLowerCase();
+  const str = String(name).toLowerCase();
+  let p = 0;
+  let s = 0;
+  let star = -1;
+  let mark = 0;
+  while (s < str.length) {
+    if (p < pat.length && pat[p] === "*") {
+      // avaler toute la suite d'etoiles : `***` == `*`
+      while (p < pat.length && pat[p] === "*") p += 1;
+      star = p;
+      mark = s;
+      continue;
+    }
+    if (p < pat.length && (pat[p] === "?" || pat[p] === str[s])) {
+      p += 1;
+      s += 1;
+      continue;
+    }
+    if (star !== -1) {
+      p = star;
+      mark += 1;
+      s = mark;
+      continue;
+    }
+    return false;
+  }
+  while (p < pat.length && pat[p] === "*") p += 1;
+  return p === pat.length;
+}
+
 // Un joker est une cible s'il peut atteindre un nom canonique dans son dossier.
 // Conservateur : `cat *.json` est refuse aussi bien que `cat .env*` — un faux
 // positif coute une reecriture, un faux negatif coute une cle dans les captures.
@@ -1086,9 +1126,8 @@ function classifyGlob(raw, anchors) {
   const canon = GLOB_CANON.slice();
   if (dirSegs.includes(".claude") || anchors.has(".claude")) canon.push("settings.json");
   if (dirSegs.includes(".claudish") || anchors.has(".claudish")) canon.push("config.json");
-  const re = new RegExp("^" + escapeRegExp(parts.base).replace(/\\\*/g, "[^/]*").replace(/\\\?/g, "[^/]") + "$", "i");
   for (const name of canon) {
-    if (re.test(name)) return { kind: "glob", name, typed: String(raw || "") };
+    if (globMatch(parts.base, name)) return { kind: "glob", name, typed: String(raw || "") };
   }
   return null;
 }
@@ -2185,7 +2224,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
