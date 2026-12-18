@@ -6,8 +6,15 @@
     dry run before acting on a dirty worktree, and the pre-flight had none -- a
     clone with untracked files in mcps/internal could neither preview what the
     pull / submodule update would touch nor proceed. -DryRun previews the envelope
-    (both worktree states, fetch/pull preview, submodule HEAD versus gitlink,
-    helper presence) and writes nothing.
+    and writes nothing.
+
+    Review po-2023 (18/12 14:54Z): the target of the submodule update is the
+    gitlink the REMOTE main declares (the pull moves HEAD there), not the one HEAD
+    declares while the parent is behind; untracked files that the target tree also
+    holds make git refuse the checkout; and a failed read of the remote is not a
+    clean preview. The preview reads the remote tip, names the post-pull gitlink,
+    checks collisions against the target tree and exits 1 on anything it cannot
+    settle.
 #>
 
 Describe 'Executor pre-flight dry run (-DryRun)' {
@@ -22,46 +29,87 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
         [System.Management.Automation.Language.Parser]::ParseFile($preflightPath, [ref]$null, [ref]$errors)
         $script:parseErrors = @($errors).Count
 
+        function Invoke-DryRun {
+            param([string]$Repo)
+            $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File $preflightPath -RepoRoot $Repo -DryRun 2>&1 | ForEach-Object { "$_" })
+            $script:dryCode = $LASTEXITCODE
+            return ($out -join "`n")
+        }
+
+        # origin.git <- A (the clone under preview) ; B clones origin.git and advances it
+        # AFTER A pushed, so A is behind on purpose.
+        #   -WithSubmodule      : mcps/internal is a populated submodule at the base commit
+        #   -AdvanceSubmodule   : the upstream commit also moves the gitlink to a submodule
+        #                         commit that adds left-behind.tmp and rewrites s.txt
+        #   -FetchUpstream      : A ran `git fetch origin` (remote tip known locally)
+        #   -FetchSubmodule     : A's submodule ran `git fetch origin` (target commit known)
         function New-DryRunRepo {
-            param([string]$Root, [switch]$WithSubmodule)
+            param([string]$Root, [switch]$WithSubmodule, [switch]$AdvanceSubmodule, [switch]$FetchUpstream, [switch]$FetchSubmodule)
+            # Every fixture call goes through here. A call's output never reaches the output
+            # stream of New-DryRunRepo, which returns the path of A and nothing else
+            # (`git submodule update --init` prints to stdout), and a failed call fails the
+            # test instead of leaving a wrong repository behind.
+            function Invoke-FixtureGit {
+                & git @args *> $null
+                if ($LASTEXITCODE -ne 0) { throw "fixture git $($args -join ' ') failed (exit $LASTEXITCODE)" }
+            }
             $bare = Join-Path $Root 'origin.git'
             $a = Join-Path $Root 'A'
             $b = Join-Path $Root 'B'
-            & git init -q --bare --initial-branch=main $bare 2>$null
-            & git init -q --initial-branch=main $a 2>$null
-            & git -C $a config user.email 't@t'
-            & git -C $a config user.name 't'
+            Invoke-FixtureGit init -q --bare --initial-branch=main $bare
+            Invoke-FixtureGit init -q --initial-branch=main $a
+            Invoke-FixtureGit -C $a config user.email 't@t'
+            Invoke-FixtureGit -C $a config user.name 't'
             Set-Content -Path (Join-Path $a 'f.txt') -Value 'base'
-            & git -C $a add f.txt
-            & git -C $a commit -qm base
-            & git -C $a remote add origin $bare
-            & git -C $a push -q -u origin main 2>$null
+            Invoke-FixtureGit -C $a add f.txt
+            Invoke-FixtureGit -C $a commit -qm base
+            Invoke-FixtureGit -C $a remote add origin $bare
+            $subBare = Join-Path $Root 'sub.git'
+            $subSrc = Join-Path $Root 'subsrc'
             if ($WithSubmodule) {
-                $subBare = Join-Path $Root 'sub.git'
-                $subSrc = Join-Path $Root 'subsrc'
-                & git init -q --bare --initial-branch=main $subBare 2>$null
-                & git init -q --initial-branch=main $subSrc 2>$null
-                & git -C $subSrc config user.email 't@t'
-                & git -C $subSrc config user.name 't'
+                Invoke-FixtureGit init -q --bare --initial-branch=main $subBare
+                Invoke-FixtureGit init -q --initial-branch=main $subSrc
+                Invoke-FixtureGit -C $subSrc config user.email 't@t'
+                Invoke-FixtureGit -C $subSrc config user.name 't'
                 Set-Content -Path (Join-Path $subSrc 's.txt') -Value 'sub base'
-                & git -C $subSrc add s.txt
-                & git -C $subSrc commit -qm 'sub base'
-                & git -C $subSrc remote add origin $subBare
-                & git -C $subSrc push -q -u origin main 2>$null
-                & git -c protocol.file.allow=always -C $a submodule add $subBare 'mcps/internal' 2>$null
-                & git -C $a commit -qm 'add submodule' 2>$null
+                Invoke-FixtureGit -C $subSrc add s.txt
+                Invoke-FixtureGit -C $subSrc commit -qm 'sub base'
+                Invoke-FixtureGit -C $subSrc remote add origin $subBare
+                Invoke-FixtureGit -C $subSrc push -q -u origin main
+                Invoke-FixtureGit -c protocol.file.allow=always -C $a submodule add $subBare 'mcps/internal'
+                Invoke-FixtureGit -C $a commit -qm 'add submodule'
             }
-            # upstream advances AFTER $a pushed: $a's origin/main ref is stale on purpose.
-            & git clone -q $bare $b 2>$null
-            & git -C $b config user.email 't@t'
-            & git -C $b config user.name 't'
+            Invoke-FixtureGit -C $a push -q -u origin main
+
+            Invoke-FixtureGit clone -q $bare $b
+            Invoke-FixtureGit -C $b config user.email 't@t'
+            Invoke-FixtureGit -C $b config user.name 't'
+            if ($AdvanceSubmodule) {
+                Set-Content -Path (Join-Path $subSrc 's.txt') -Value 'sub v2'
+                Set-Content -Path (Join-Path $subSrc 'left-behind.tmp') -Value 'upstream file'
+                Invoke-FixtureGit -C $subSrc add s.txt left-behind.tmp
+                Invoke-FixtureGit -C $subSrc commit -qm 'sub v2'
+                Invoke-FixtureGit -C $subSrc push -q origin main
+                $subB = Join-Path $b 'mcps/internal'
+                Invoke-FixtureGit -c protocol.file.allow=always -C $b submodule update --init mcps/internal
+                $newSub = (& git -C $subSrc rev-parse HEAD).Trim()
+                Invoke-FixtureGit -C $subB fetch -q origin
+                Invoke-FixtureGit -C $subB checkout -q $newSub
+                Invoke-FixtureGit -C $b add mcps/internal
+                Invoke-FixtureGit -C $b commit -qm 'bump submodule'
+            }
             Set-Content -Path (Join-Path $b 'upstream.txt') -Value 'upstream'
-            & git -C $b add upstream.txt
-            & git -C $b commit -qm upstream
-            & git -C $b push -q origin main 2>$null
+            Invoke-FixtureGit -C $b add upstream.txt
+            Invoke-FixtureGit -C $b commit -qm upstream
+            Invoke-FixtureGit -C $b push -q origin main
+
             # dirty worktree: one tracked edit, one untracked file.
             Set-Content -Path (Join-Path $a 'f.txt') -Value 'local edit'
             Set-Content -Path (Join-Path $a 'untracked.txt') -Value 'keep me'
+            # No submodule recursion, as in the real pre-flight (fetch --recurse-submodules=no):
+            # the default on-demand recursion would also fetch the submodule's new commit.
+            if ($FetchUpstream) { Invoke-FixtureGit -c fetch.recurseSubmodules=no -C $a fetch -q origin }
+            if ($FetchSubmodule) { Invoke-FixtureGit -C (Join-Path $a 'mcps/internal') fetch -q origin }
             return $a
         }
     }
@@ -90,7 +138,38 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $block.Value | Should -Not -Match 'Invoke-GitChecked'
             $block.Value | Should -Not -Match 'Clear-BlockageState|Update-BlockageState'
             $block.Value | Should -Not -Match 'ensure-build-fresh\.ps1"" -RepoRoot'
+            # A git CALL, not a git word: comment prose ("gitlink the submodule update
+            # targets") and a message string are not calls. Covers `git -C <path> <verb>`,
+            # the cmd /c "git -C ""$RepoRoot"" <verb>" form and a bare `git <verb>`.
+            $code = (($block.Value -split '\r?\n') | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+            $code | Should -Not -Match '(?<![A-Za-z])git(\.exe)?[""]*\s+(-C\s+""?[\$\w\.\-\/:]+""?\s+)?(pull|checkout|reset|stash|merge|rebase|submodule\s+update)\b'
+            # #3731 class: no PS-level git call in the preview. Under Windows PowerShell 5.1
+            # `2>$null` makes a stderr line terminating, and the behaviour tests run on the
+            # host that runs them: on PowerShell 7 that regression is invisible. Every read
+            # goes through Invoke-DryGit or the cmd.exe layer, and the helper never
+            # receives a verb that writes.
+            $code | Should -Not -Match '&\s*git\b'
+            $code | Should -Not -Match '2>\$null'
+            $code | Should -Not -Match 'Invoke-DryGit\b[^\r\n|]*\b(pull|checkout|reset|stash|merge|rebase|submodule\s+update)\b'
             $block.Value | Should -Match 'exit 0'
+        }
+
+        It 'keeps an aborted preview away from the blockage state file' {
+            # The outer catch is the last one of the script.
+            $catch = $preflight.Substring($preflight.LastIndexOf('} catch {'))
+            $guard = [regex]::Match($catch, '(?s)if \(\$DryRun\) \{(.*?)\}\s*(?=\S)')
+            $guard.Success | Should -BeTrue
+            $guard.Groups[1].Value | Should -Match 'preview aborted \(exit 1\)'
+            $guard.Groups[1].Value | Should -Match 'exit 1\s*$'
+            $guard.Groups[1].Value | Should -Not -Match 'BlockageState'
+            $catch.IndexOf('if ($DryRun) {') | Should -BeLessThan $catch.IndexOf('Clear-BlockageState')
+        }
+
+        It 'targets the gitlink the remote tip declares, read without fetching' {
+            $block = [regex]::Match($preflight, '(?s)if \(\$DryRun\) \{.*?exit 0')
+            $block.Value | Should -Match 'ls-remote --exit-code origin refs/heads/main'
+            $block.Value | Should -Match 'ls-tree \$dryTarget mcps/internal'
+            $block.Value | Should -Match 'ls-files --others --exclude-standard'
         }
 
         It 'documents -DryRun in the executor skill' {
@@ -107,26 +186,24 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             if (Test-Path $script:root) { Remove-Item -Recurse -Force $script:root -ErrorAction SilentlyContinue }
         }
 
-        It 'previews pull, lists the dirty entries and writes nothing (parent only)' {
-            $a = New-DryRunRepo -Root $script:root
+        It 'previews the pull against remote main, lists the dirty entries and writes nothing (parent only)' {
+            $a = New-DryRunRepo -Root $script:root -FetchUpstream
             $headBefore = (& git -C $a rev-parse HEAD).Trim()
             $originBefore = (& git -C $a rev-parse origin/main).Trim()
+            $remote = (& git -C $a ls-remote origin refs/heads/main) -split '\s+'
 
-            $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File $preflightPath -RepoRoot $a -DryRun 2>&1 | ForEach-Object { "$_" })
-            $code = $LASTEXITCODE
-            $text = $out -join "`n"
+            $text = Invoke-DryRun -Repo $a
 
-            $code | Should -Be 0
+            $script:dryCode | Should -Be 0 -Because $text
             $text | Should -Match '\[executor-preflight\]\[DRY-RUN\] Preview only'
             $text | Should -Match 'parent: 1 tracked change\(s\), 1 untracked entry\(ies\)'
             $text | Should -Match 'parent-entry: .*untracked\.txt'
-            $text | Should -Match 'fetch preview'
-            $text | Should -Match 'main\s+-> origin/main'
-            # The --dry-run moves no ref: the distance is against the LAST-FETCHED origin/main.
-            $text | Should -Match 'against the LAST-FETCHED origin/main .*local-only commits 0, commits it holds ahead of HEAD 0'
-            $text | Should -Match 'mcps/internal is not a populated submodule'
+            $text | Should -Match ("remote main is " + $remote[0])
+            $text | Should -Match 'the pull would bring 1 commit\(s\) to HEAD and leave 0 local-only'
+            $text | Should -Match 'not a populated submodule and remote main declares no gitlink'
+            $text | Should -Match 'preview complete; no write performed'
 
-            # Nothing moved: same HEAD, same (stale) origin/main ref, same dirty tree, no stash.
+            # Nothing moved: same HEAD, same origin/main, same dirty tree, no stash.
             (& git -C $a rev-parse HEAD).Trim() | Should -BeExactly $headBefore
             (& git -C $a rev-parse origin/main).Trim() | Should -BeExactly $originBefore
             (Get-Content -Path (Join-Path $a 'f.txt') -Raw).Trim() | Should -BeExactly 'local edit'
@@ -134,53 +211,151 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             @(& git -C $a stash list).Count | Should -Be 0
         }
 
+        It 'stops with an unknown post-pull target when the parent is behind and nothing was fetched (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root
+            $headBefore = (& git -C $a rev-parse HEAD).Trim()
+            $originBefore = (& git -C $a rev-parse origin/main).Trim()
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'is not in the local repository'
+            $text | Should -Match 'git fetch origin'
+            $text | Should -Match 'post-pull target UNKNOWN'
+            $text | Should -Not -Match 'preview complete'
+            (& git -C $a rev-parse HEAD).Trim() | Should -BeExactly $headBefore
+            (& git -C $a rev-parse origin/main).Trim() | Should -BeExactly $originBefore
+        }
+
+        It 'stops when remote main cannot be read (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -FetchUpstream
+            & git -C $a remote set-url origin (Join-Path $script:root 'missing.git')
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'remote main unreadable \(git ls-remote exit \d+\)'
+            $text | Should -Match 'pull outcome UNKNOWN'
+        }
+
         It 'reports the submodule state and its untracked entries without touching it' {
-            $a = New-DryRunRepo -Root $script:root -WithSubmodule
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
             $sub = Join-Path $a 'mcps/internal'
             $subHeadBefore = (& git -C $sub rev-parse HEAD).Trim()
             Set-Content -Path (Join-Path $sub 'left-behind.tmp') -Value 'local work'
 
-            $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File $preflightPath -RepoRoot $a -DryRun 2>&1 | ForEach-Object { "$_" })
-            $code = $LASTEXITCODE
-            $text = $out -join "`n"
+            $text = Invoke-DryRun -Repo $a
 
-            $code | Should -Be 0
-            $text | Should -Match 'mcps/internal HEAD [0-9a-f]{40} already matches the parent gitlink'
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'mcps/internal HEAD [0-9a-f]{40} already matches the gitlink remote main declares'
             $text | Should -Match 'mcps/internal worktree: 0 tracked change\(s\), 1 untracked entry\(ies\)'
             $text | Should -Match 'submodule-entry: \?\? left-behind\.tmp'
+            $text | Should -Match 'no untracked file and no local tracked change collides with the tree of'
+            $text | Should -Match 'preview complete; no write performed'
 
             (& git -C $sub rev-parse HEAD).Trim() | Should -BeExactly $subHeadBefore
             Test-Path (Join-Path $sub 'left-behind.tmp') | Should -BeTrue
         }
 
-        It 'names a submodule HEAD that differs from the parent gitlink' {
-            $a = New-DryRunRepo -Root $script:root -WithSubmodule
+        It 'names the post-pull gitlink and stops on an untracked file the checkout would refuse (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            $sub = Join-Path $a 'mcps/internal'
+            $subHeadBefore = (& git -C $sub rev-parse HEAD).Trim()
+            $headGitlink = ((& git -C $a ls-tree HEAD mcps/internal) -split '\s+')[2]
+            $remoteGitlink = ((& git -C $a ls-tree origin/main mcps/internal) -split '\s+')[2]
+            Set-Content -Path (Join-Path $sub 'left-behind.tmp') -Value 'my own file'
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match ("parent HEAD declares {0}, remote main declares {1} -- the update would check out {1}\." -f $headGitlink, $remoteGitlink)
+            $text | Should -Match ("mcps/internal HEAD {0} differs from that gitlink: the update would check out {1}\." -f $subHeadBefore, $remoteGitlink)
+            $text | Should -Match '1 path\(s\) the checkout of [0-9a-f]{40} would refuse'
+            $text | Should -Match 'collision: left-behind\.tmp \(untracked file; a file of the target tree has this path\)'
+            $text | Should -Match 'the real run would stop on the submodule update'
+            $text | Should -Not -Match 'preview complete'
+
+            (& git -C $sub rev-parse HEAD).Trim() | Should -BeExactly $subHeadBefore
+            (Get-Content -Path (Join-Path $sub 'left-behind.tmp') -Raw).Trim() | Should -BeExactly 'my own file'
+        }
+
+        It 'previews clean when the untracked file has no counterpart in the target tree (exit 0)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            Set-Content -Path (Join-Path $a 'mcps/internal/mine.tmp') -Value 'mine'
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'differs from that gitlink: the update would check out'
+            $text | Should -Match 'no untracked file and no local tracked change collides with the tree of'
+        }
+
+        It 'names a local tracked change on a path the checkout rewrites (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            $sub = Join-Path $a 'mcps/internal'
+            Set-Content -Path (Join-Path $sub 's.txt') -Value 'local edit'
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'collision: s\.txt \(local tracked change; the checkout rewrites this path\)'
+            (Get-Content -Path (Join-Path $sub 's.txt') -Raw).Trim() | Should -BeExactly 'local edit'
+        }
+
+        It 'collision check is unknown when the target submodule commit is not local (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'is not in the local submodule repository'
+            $text | Should -Match 'git -C mcps/internal fetch origin'
+            $text | Should -Match 'collision check UNKNOWN'
+        }
+
+        It 'a submodule HEAD holding commits no remote branch contains stops the preview (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
             $sub = Join-Path $a 'mcps/internal'
             & git -C $sub config user.email 't@t'
             & git -C $sub config user.name 't'
             Set-Content -Path (Join-Path $sub 's2.txt') -Value 'ahead'
             & git -C $sub add s2.txt
             & git -C $sub commit -qm 'ahead of gitlink' 2>$null
-            & git -C $sub rev-parse HEAD | Out-Null
             $subHead = (& git -C $sub rev-parse HEAD).Trim()
 
-            $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File $preflightPath -RepoRoot $a -DryRun 2>&1 | ForEach-Object { "$_" })
-            $LASTEXITCODE | Should -Be 0
-            $text = $out -join "`n"
-            $text | Should -Match "differs from the parent gitlink [0-9a-f]{40}: the update would check out"
-            $text | Should -Match ("mcps/internal HEAD " + [regex]::Escape($subHead))
-            # Nothing moved.
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match ("mcps/internal HEAD {0} differs from that gitlink: the update would check out" -f $subHead)
+            $text | Should -Match 'holds 1 commit\(s\) not in the target tree and no remote branch contains them'
             (& git -C $sub rev-parse HEAD).Trim() | Should -BeExactly $subHead
+        }
+
+        It 'a submodule HEAD whose extra commits a remote branch contains previews clean (exit 0)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
+            $sub = Join-Path $a 'mcps/internal'
+            & git -C $sub config user.email 't@t'
+            & git -C $sub config user.name 't'
+            Set-Content -Path (Join-Path $sub 's2.txt') -Value 'ahead'
+            & git -C $sub add s2.txt
+            & git -C $sub commit -qm 'ahead of gitlink' 2>$null
+            & git -C $sub push -q origin HEAD:refs/heads/wt/ahead 2>$null
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'holds 1 commit\(s\) not in the target tree; a remote branch contains them \(origin/wt/ahead\)'
+            $text | Should -Match 'preview complete; no write performed'
         }
 
         It 'keeps the main-branch precondition (exit 1 off main)' {
             $a = New-DryRunRepo -Root $script:root
             & git -C $a checkout -q -b feature 2>$null
 
-            $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File $preflightPath -RepoRoot $a -DryRun 2>&1 | ForEach-Object { "$_" })
-            $code = $LASTEXITCODE
-            $code | Should -Be 1
-            ($out -join "`n") | Should -Match 'must run from main'
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'must run from main'
         }
     }
 }
