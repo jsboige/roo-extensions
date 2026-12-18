@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (694 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (814 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -190,19 +190,68 @@ tête 1 108, correctif 856, tous de la famille #5363 ou des commandes externes. 
 texte brut, par la seule assertion qui l'épingle (ce mutant déplace 1 432 verdicts d'une famille
 cmd de 168 168 commandes) — et 1 équivalent, mesuré (0 verdict différent sur 181 992 commandes).
 
-**Non couvert — issue #5363** (mesuré le 13/12, annoncé à la revue) : les séparateurs collés au
-verbe **sans** antislash (`type,.env`, `type;.env`, `type=.env`, `type^.env`, `type.env`,
-`type+ .env`), un circonflexe **dans le mot du verbe** (`t^ype\<chemin>`, `ty^pe\<chemin>`,
-`typ^e\<chemin>` : cmd.exe le retire avant de reconnaître sa commande, et le fichier est lu depuis
-PowerShell 5.1, PowerShell 7 et Git Bash) et `cd /d <dossier>` (l'ancre du dossier est perdue)
-lisent sous cmd.exe et passent encore sur les trois gardes — les 11 faux négatifs de l'oracle
-pour les séparateurs et `cd /d`, le circonflexe mesuré après la revue ; hors de cmd.exe, les
-formes de `type` ne lisent rien. De même pour les commandes **externes** quand les outils de Git
-sont dans le `PATH` de cmd : le séparateur collé (`cat,.env`, `cat;.env`, `cat=.env`,
-`cat^.env`, `cat/.env`, et de même `strings`, `head`, `tail`, `less`, `nl` — `more` pour le seul
-circonflexe) lit sous cmd.exe et passe sur les trois gardes — mesuré par cmd.exe sur 2 940
-textes, 13/12. Avec un blanc (`strings .env`, `head .env`), ces commandes sont refusées par les
-trois gardes ; hors de cmd.exe, non mesuré pour ces commandes.
+**Issue #5363 — couverte le 14/12** (ce siège, cmd.exe 10.0.26300, PowerShell 5.1 et 7, Git Bash,
+marqueurs synthétiques ; oracle en vrai shell : 184 lignes, 84 lisent, la garde en refuse 82 — les 2
+restantes sont `chdir`, voir plus bas ; 0 refus levé). Dans la zone `cmd.exe`, le verbe se reconnaît
+comme cmd.exe le lit lui-même :
+
+- **Séparateurs collés au verbe, sans antislash** : `type,.env`, `type;.env`, `type=.env` lisent, de
+  même `type,\<chemin>` depuis la racine du lecteur. Le **point** colle aussi mais reste dans
+  l'opérande (`type.env` lit `.env`, `type.claude.json` lit `.claude.json`, `type.a.txt` cherche
+  `.a.txt`) ; `+`, `[` et `]` ne séparent que suivis d'un blanc ou d'un séparateur (`type+ .env`,
+  `type+,credentials.json`, `type[=credentials.json`, `type]=.env` lisent ; collés à l'opérande,
+  fichier introuvable). Sans guillemets, PowerShell et Git Bash passent le mot collé tel quel à cmd
+  (`cmd /c type,.env` lit) — sauf le `;`, celui du shell extérieur (rien n'est lu).
+- **Circonflexe** : cmd.exe le retire avant de reconnaître sa commande — `t^ype`, `ty^pe`, `typ^e`,
+  `t^y^p^e`, `^type`, `^t^ype` lisent, un par lettre au plus ; collé au verbe, il disparaît devant un
+  séparateur ou un blanc (`type^.env`, `type^;.env`, `type^ .env`) mais soude devant une lettre
+  (`type^credentials.json` : commande inconnue). Deux circonflexes avant une lettre sont un
+  circonflexe littéral (`t^^ype`, `^^type` : commande inconnue). Hors de la zone, le circonflexe
+  n'est pas retiré (`cat ^.env` ne lit rien).
+- **Ancres `cd`** : le commutateur `/d` (et `/D`) de `cd`, et le `cd` collé au guillemet ouvrant de
+  l'argument cité de cmd (`cmd /c "cd .claude && type settings.json"`), gardent l'ancre ; ils ne sont
+  lus que dans une commande qui mentionne cmd (`cd /d .claude; type settings.json` sous PowerShell
+  échoue sur le second argument, rien n'est lu). Le guillemet de **fin** reste dans le dossier
+  (`.claude"` : pas une ancre) — `cmd /c "cd .claude"; type settings.json` ne lit rien.
+
+**Refus nouveaux sur des commandes qui ne lisent rien sur ce siège** (7 lignes de l'oracle, même
+écriture que la forme qui lit) : `type,\\<chemin UNC>` (chemin réseau ici), `type.env.local` (nom
+douteux, refus par nom), `type^.\env` et `^type\.env` (par nom), `cd /d ".claude" && …` et
+`pushd /d .claude && …` (cmd rejette la syntaxe, l'ancre pose quand même le nom nu).
+
+**Restent non couverts** : `chdir` (`cmd /c "chdir .claude && type settings.json"`, `chdir /d`,
+`c^hdir` et `chdir/d` lisent et passent — suivi **#5414**). La revue indépendante du 17/12 rapporte
+également une lecture non refusée lorsque le mot `cmd` est coupé par une continuation avant une chaîne
+`cd /d` (suivi **#5414**), et lorsque le verbe interne est coupé par un retour chariot (suivi **#5351**).
+Les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd. Deux familles, à ne
+pas confondre : **(a)** le séparateur collé au verbe **suivi d'un blanc** (`cat, .env`, `cat; .env`,
+`cat= .env`, `cat^ .env`, `cat/ .env`, et de même `strings`, `head`, `tail`, `less`, `nl` — `more`
+pour le seul circonflexe) **lit** sous cmd.exe et **passe** les trois gardes — 17 faux négatifs
+identiques sur `main` et sur cette tête, mesurés le 14/12 (oracle du 13/12 concordant : `cat,
+.env`=LIT) ; suivi en **#5418**. **(b)** Le même séparateur collé **sans blanc** (`cat,.env`,
+`more^.env`, `cat/.env`…) **ne lit rien** : le programme reçoit `,.env`, ou le nom de commande est
+soudé (`more.env` : commande inconnue) — re-mesuré le 14/12, 18 lignes Git Bash et PowerShell ;
+la phrase antérieure de ce paragraphe citait (b) comme lisant, c'était (a) qui lisait. Avec un
+blanc **et sans séparateur** (`strings .env`, `head .env`), ces commandes sont refusées par les
+trois gardes. Un circonflexe **dans** le mot du programme (`c^at .env`, `mo^re .env`) lit et passe
+sur les trois gardes — **#5416**. Le `(` collé (`cat( .env`) est déjà refusé. Hors de cmd.exe, non
+mesuré pour ces commandes.
+L'écriture `cmd /c "type> .env"` tronque `.env` à 0 octet : c'est une écriture, hors du contrat de
+la garde (affichage).
+
+**Mutation** (#5363, 17 mutants joués sur une copie, tous **tués**) : verbe sans circonflexe ;
+circonflexe en tête accepté deux fois — tué par les seules contre-épreuves `^^type` / `^^t^ype` ;
+circonflexe illimité par lettre ; regard**e** sans `, ; =` / sans le point / sans `^` / sans
+`+ [ ]` ; point sans la garde antislash ; circonflexe en regarde sans la garde lettre ; `+ [ ]`
+sans la condition blanc/séparateur — tué par les seules formes collées devant un chemin ;
+circonflexe non retiré des jetons cmd ; circonflexe retiré hors zone ; `cdEvents` toujours `CD_RE`
+/ toujours `CD_CMD_RE` ; `CD_CMD_RE` sans `/d` / sans le guillemet ouvrant ; `scanCommand` sans
+`cmdZone`. **Boîte blanche** (7 pins) : `cdEvents` lit `/d` dans la zone cmd et conserve les
+positions PowerShell, le guillemet de fin reste dans le dossier. **Suite** : 790 assertions (120 nouvelles :
+75 refus, 38 contre-épreuves, 7 pins). La revue indépendante du 17/12 rapporte 71 rouges sur `main`
+`3d528b47` (70 refus et 1 pin), et 670 assertions de `main` vertes sur cette tête. **Différentiel** (corpus A, 13 824 commandes, gardes
+chargées dans un même processus) : 13 824 verdicts identiques, aucun refus nouveau, aucun refus
+levé.
 
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
@@ -715,11 +764,12 @@ déploie rien.
   bash et passe, même famille que `c\at .env`).
 - **Séparateurs collés au verbe interne sous `cmd.exe`** (mesuré 13/12, cmd.exe 10.0.26300, ce
   siège, marqueurs synthétiques) : `type,.env`, `type;.env`, `type=.env`, `type^.env`, `type.env`,
-  `type+ .env` **lisent** le fichier sous cmd.exe et **passent** la garde (les trois gardes : exit
-  0) ; hors de cmd.exe, rien n'est lu (PowerShell 5.1 et 7, Git Bash : mesuré le même jour). De
-  même, `cd /d <dossier>` perd l'ancre du dossier — `cmd /c "cd /d .claude && type settings.json"`
-  lit `.claude\settings.json` et passe. **Issue #5363** (mesures et matrice complète) ; voir
-  § « La zone `cmd.exe` » pour ce que la zone couvre.
+  `type+ .env` **lisaient** le fichier sous cmd.exe et **passaient** la garde (les trois gardes :
+  exit 0) ; hors de cmd.exe, rien n'est lu (PowerShell 5.1 et 7, Git Bash : mesuré le même jour).
+  De même, `cd /d <dossier>` perdait l'ancre du dossier — `cmd /c "cd /d .claude && type
+  settings.json"` lit `.claude\settings.json` et passait. **Couvert par #5363** (14/12) : voir
+  § « La zone `cmd.exe` » pour la règle et la mesure ; restent non couverts `chdir` et les
+  commandes externes (séparateur + blanc : #5418 ; circonflexe dans le mot du programme : #5416).
 - **Chemins avec segments** (revue ai-01 03/12) : `.` et `..` internes sont repliés **avant** la
   découpe — `~/.claude/./settings.json` et `~/.claude/x/../settings.json` sont refusés. Un `cd
   <dossier ancré> && cat <nom nu>` reporte le **dossier** du `cd` sur le segment du verbe (forme la
