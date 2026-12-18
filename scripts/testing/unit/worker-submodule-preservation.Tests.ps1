@@ -24,6 +24,19 @@
 # [SUBMODULE_PRESERVED] appendix must redden this file - checked by single-site
 # mutation on the PR branch (scratch copies, the test file beside them).
 #
+# Review 18/12 (rx#5495, 1 P2 + 4 P3) pinned here:
+# - P2: `status.showUntrackedFiles=no` (repo or global) must not turn a dirty
+#   submodule into a clean one - `--untracked-files=normal` is passed explicitly;
+# - P3-1/P3-2: git advice on STDERR with exit 0 neither refuses a clean submodule
+#   nor hides work (STDERR goes to its own file); a non-porcelain STDOUT line
+#   still refuses - through a `git.cmd` shim first on PATH, the real call path;
+# - P3-3: two refused submodules in one run are BOTH named (verdict, appendix,
+#   report, marker) - `$script:PhantomRefusals` keeps every refusal of the run;
+# - P3-4: the behavioural block and the helper truth table run on Windows only
+#   (cmd /c is the fleet path). The ubuntu step of the CI plays the static pins
+#   only: the windows-latest step is the one that executes the real functions
+#   and must stay (ci.yml, step worker-submodule-preservation).
+#
 # Usage:
 #   pwsh -NoProfile -Command "Invoke-Pester -Path ./scripts/testing/unit/worker-submodule-preservation.Tests.ps1 -Output Detailed"
 
@@ -49,6 +62,7 @@ BeforeAll {
     $script:fnResetText    = Get-FnText 'Reset-PhantomSubmodulePointers'
     $script:fnLocalWorkText = Get-FnText 'Get-SubmoduleLocalWork'
     $script:fnNoteText     = Get-FnText 'Get-PhantomRefusalNote'
+    $script:fnTaggedText   = Get-FnText 'Get-TaggedRefusals'
     $script:fnMarkAst      = Get-FnAst 'Mark-TaskAsComplete'
     $script:fnMarkText     = Get-FnText 'Mark-TaskAsComplete'
     $script:fnReportText   = Get-FnText 'Report-Results'
@@ -167,6 +181,48 @@ Describe "Worker - la remise-en-place refuse un submodule qui porte du travail l
         It "Le helper reste lisible par PowerShell 5.1 (ni ?? ni ??= dans les deux fonctions)" {
             ($script:fnLocalWorkText -notmatch '\?\?') | Should -Be $true
             ($script:fnNoteText -notmatch '\?\?') | Should -Be $true
+            ($script:fnTaggedText -notmatch '\?\?') | Should -Be $true
+        }
+    }
+
+    Context "Revue du 18/12 (rx#5495) - ce que la lecture d'etat doit garantir" {
+
+        It "P2 : l'option untracked est passee explicitement (status.showUntrackedFiles=no ne vide pas un statut sale)" {
+            ($script:fnLocalWorkText -match 'status --porcelain --untracked-files=normal') | Should -Be $true
+        }
+
+        It "P3-1 : stderr est separee du flux porcelain (jamais de 2>&1 dans le helper), et surfacee" {
+            ($script:fnLocalWorkText -match '2> ""\$ErrFile""') | Should -Be $true
+            # Commentaires exclus : ils citent justement la fusion interdite.
+            $helperCode = (@($script:fnLocalWorkText -split "`n" | Where-Object { $_.Trim() -notmatch '^#' }) -join "`n")
+            ($helperCode -notmatch '2>&1') | Should -Be $true
+            ($script:fnLocalWorkText -match 'GetTempFileName') | Should -Be $true
+            ($script:fnLocalWorkText -match 'Warning = \$FirstErr') | Should -Be $true
+            ($script:fnResetText -match 'git status advice \(#5386 point 3\)') | Should -Be $true
+        }
+
+        It "P3-2 : la jambe 'ligne non porcelain sur stdout' est presente (refus, pas local-work)" {
+            ($script:fnLocalWorkText -match 'if \(\$Malformed\.Count -gt 0\) \{') | Should -Be $true
+            ($script:fnLocalWorkText -match 'non-porcelain line: ') | Should -Be $true
+        }
+
+        It "P3-3 : les deux sites de refus alimentent la liste du run ; le marqueur la persiste" {
+            $appendSites = [regex]::Matches($script:fnResetText, [regex]::Escape('$script:PhantomRefusals = @($script:PhantomRefusals | Where-Object { $_ }) + $script:PhantomRescueRefused'))
+            $appendSites.Count | Should -Be 2
+            ($script:fnSaveText -match 'Refusals = \$RefusalItems') | Should -Be $true
+            ($script:fnSaveText -match 'Reason = \[string\]\$Ref\.Reason') | Should -Be $true
+            # Chaque refus entre dans la liste AVANT le marqueur qui la persiste.
+            $firstSite = $script:fnResetText.IndexOf('$script:PhantomRefusals = @(')
+            $firstSave = $script:fnResetText.IndexOf('Save-PhantomRescueMarker -Ref')
+            $firstSite | Should -BeGreaterThan 0
+            $firstSave | Should -BeGreaterThan $firstSite
+        }
+
+        It "P3-3 : verdict, annexe et rapport enumerent les refus raison-etiquetes du run" {
+            ($script:fnMarkText -match 'remise-en-place refused for \$\(\$RunRefusals\.Count\) submodules') | Should -Be $true
+            ($script:fnMarkText -match 'remise-en-place REFUSED for \$\(\$PreservedRefusals\.Count\) submodules') | Should -Be $true
+            ($script:fnReportText -match 'Get-TaggedRefusals -Flag \$script:PhantomRescueRefused') | Should -Be $true
+            ($script:fnTaggedText -match '\$script:PhantomRefusals \| Where-Object \{ \$_ -and \[string\]\$_\.Reason \}') | Should -Be $true
         }
     }
 
@@ -194,7 +250,7 @@ Describe "Worker - la remise-en-place refuse un submodule qui porte du travail l
         }
 
         It "La ligne de verrou est etendue au refus raison-etiquete (meme avec une PR livree)" {
-            ($script:fnMarkText -match '\$HoldLock -or \$script:RecoveryBranchName -or \(\$script:PhantomRescueRefused -and \[string\]\$script:PhantomRescueRefused\.Reason\)') | Should -Be $true
+            ($script:fnMarkText -match '\$HoldLock -or \$script:RecoveryBranchName -or \(\$script:PhantomRescueRefused -and \(@\(Get-TaggedRefusals -Flag \$script:PhantomRescueRefused\)\.Count -gt 0\)\)') | Should -Be $true
         }
 
         It "Le rapport de run porte le bloc de refus, apres le bloc de sauvetage" {
@@ -224,6 +280,7 @@ Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 poi
     BeforeAll {
         Invoke-Expression $script:fnSha8Text
         Invoke-Expression $script:fnNoteText
+        Invoke-Expression $script:fnTaggedText
 
         # Rejoue la chaine de verdict + annexe + ligne de verrou avec des entrees figees.
         # Une function definie ici n'est visible que de ce Describe et de ses Contexts :
@@ -233,7 +290,8 @@ Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 poi
             param(
                 [bool]$Success,
                 [string]$PrUrl = $null,
-                $PhantomRefused = $null
+                $PhantomRefused = $null,
+                [object[]]$Refusals = @()
             )
             $MachineId = 'myia-test:roo-extensions'
             $HoldLock = $false
@@ -241,6 +299,9 @@ Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 poi
             $DeliveredArtifacts = @()
             $DeliveryReconciled = $true
             $script:PhantomRescueRefused = $PhantomRefused
+            # Defaut : le run n'a enregistre que le refus porte par le flag.
+            $script:PhantomRefusals = @($Refusals | Where-Object { $_ })
+            if ($script:PhantomRefusals.Count -eq 0) { $script:PhantomRefusals = @($PhantomRefused | Where-Object { $_ }) }
             $script:RescuedSubmoduleBranches = @()
             $script:RecoveryBranchName = $null
             . ([scriptblock]::Create($script:verdictIf.Extent.Text))
@@ -264,6 +325,18 @@ Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 poi
             Commit = '32a66000aaaabbbbccccddddeeeeffff00001111'
             Path = 'mcps/internal'; WorktreePath = 'D:\Dev\throwaway-wt'
         }
+        # Revue 18/12 (P3-3) : un deuxieme sous-module refuse dans le meme run, et un
+        # refus de push #3944 sur un autre sous-module (sans raison etiquettee).
+        $script:SecondDirtyRefusal = [PSCustomObject]@{
+            Reason = 'state-unreadable'; Branch = ''; Commit = ''
+            Path = 'mcps/other'; WorktreePath = 'D:\Dev\throwaway-wt'
+            Detail = 'non-porcelain line: locale noise'; EntryCount = 1
+        }
+        $script:OtherLegacyRefusal = [PSCustomObject]@{
+            Branch = 'worker-rescue/github-9998-20261218-000000'
+            Commit = '22a66000aaaabbbbccccddddeeeeffff00002222'
+            Path = 'roo-code'; WorktreePath = 'D:\Dev\throwaway-wt'
+        }
     }
 
     Context "Extraction" {
@@ -275,13 +348,77 @@ Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 poi
         }
     }
 
+    Context "Plusieurs refus dans un meme run (revue 18/12, P3-3) : aucun ne survit seulement dans le journal" {
+
+        It "Deux sous-modules sales => le verdict et l'annexe nomment TOUS les deux, verrou tenu" {
+            $r = Invoke-Verdict -Success $true -PhantomRefused $script:SecondDirtyRefusal -Refusals @($script:DirtyRefusal, $script:SecondDirtyRefusal)
+            $r.Body | Should -Match 'BLOCKED'
+            $r.Body | Should -Match 'remise-en-place refused for 2 submodules'
+            $r.Body | Should -Match "'mcps/internal' \(local-work\), 'mcps/other' \(state-unreadable\)"
+            $r.Body | Should -Match 'no refused submodule was reset and nothing was pushed for it'
+            $r.Body | Should -Match '\[SUBMODULE_PRESERVED\] #5386 point 3 — remise-en-place REFUSED for 2 submodules'
+            $r.Body | Should -Match "- submodule 'mcps/internal' carries local-work \(2 uncommitted entries"
+            $r.Body | Should -Match "- submodule 'mcps/other' carries state-unreadable \(non-porcelain line: locale noise\)"
+            $r.Body | Should -Match '\[CLAIMED\] myia-test:roo-extensions -- held'
+            $r.HoldLock | Should -Be $true
+        }
+
+        It "Refus de push #3944 apres un sous-module sale => les DEUX sont nommes (le #3944 avec sa branche et son commit), l'annexe garde le sale, verrou tenu" {
+            $r = Invoke-Verdict -Success $true -PhantomRefused $script:LegacyRefusal -Refusals @($script:SecondDirtyRefusal, $script:LegacyRefusal)
+            $r.Body | Should -Match "BLOCKED — remise-en-place refused for 2 submodules: 'mcps/other' \(state-unreadable\), 'mcps/internal' \(rescue push refused — branch 'worker-rescue/github-9999-20261218-000000' exists LOCALLY ONLY, commit 32a66000\)"
+            $r.Body | Should -Match '\(#5386, #3944\)'
+            # Le texte #3944 tout seul reste celui du cas #3944 pur (test plus bas) : ici il
+            # serait faux, il ne nommerait qu'un des deux sous-modules refuses.
+            $r.Body | Should -Not -Match 'BLOCKED — submodule work NOT preserved remotely'
+            $r.Body | Should -Match '\[SUBMODULE_PRESERVED\] #5386 point 3 — remise-en-place REFUSED: submodule ''mcps/other'' carries state-unreadable'
+            $r.HoldLock | Should -Be $true
+        }
+
+        It "Un de chaque sorte, sale en dernier => les deux sont nommes dans le verdict" {
+            $r = Invoke-Verdict -Success $true -PhantomRefused $script:DirtyRefusal -Refusals @($script:OtherLegacyRefusal, $script:DirtyRefusal)
+            $r.Body | Should -Match 'remise-en-place refused for 2 submodules'
+            $r.Body | Should -Match "'roo-code' \(rescue push refused — branch 'worker-rescue/github-9998-20261218-000000' exists LOCALLY ONLY, commit 22a66000\), 'mcps/internal' \(local-work\)"
+            $r.Body | Should -Match '\(#5386, #3944\)'
+        }
+
+        It "PR livree + deux sous-modules sales => PASS, annexe a deux lignes, verrou tenu quand meme" {
+            $r = Invoke-Verdict -Success $true -PrUrl 'https://example.test/pull/1' -PhantomRefused $script:SecondDirtyRefusal -Refusals @($script:DirtyRefusal, $script:SecondDirtyRefusal)
+            $r.Body | Should -Match 'PASS — PR created: https://example\.test/pull/1'
+            $r.Body | Should -Match 'remise-en-place REFUSED for 2 submodules'
+            $r.Body | Should -Match "submodule 'mcps/internal'"
+            $r.Body | Should -Match "submodule 'mcps/other'"
+            $r.Body | Should -Match '\[CLAIMED\] myia-test:roo-extensions -- held'
+            $r.HoldLock | Should -Be $false
+        }
+
+        It "PR livree + refus #3944 en dernier apres un sous-module sale => l'annexe et le verrou tiennent (l'ancienne ligne de verrou les perdait)" {
+            $r = Invoke-Verdict -Success $true -PrUrl 'https://example.test/pull/1' -PhantomRefused $script:LegacyRefusal -Refusals @($script:DirtyRefusal, $script:LegacyRefusal)
+            $r.Body | Should -Match '\[SUBMODULE_PRESERVED\] #5386 point 3'
+            $r.Body | Should -Match '\[CLAIMED\] myia-test:roo-extensions -- held'
+        }
+
+        It "Get-TaggedRefusals : la liste du run, repli sur le flag, vide pour un refus #3944 seul" {
+            $script:PhantomRefusals = @($script:DirtyRefusal, $script:LegacyRefusal, $script:SecondDirtyRefusal)
+            $t = @(Get-TaggedRefusals -Flag $script:LegacyRefusal)
+            $t.Count | Should -Be 2
+            ($t.Path -join ',') | Should -Be 'mcps/internal,mcps/other'
+            $script:PhantomRefusals = @()
+            $t = @(Get-TaggedRefusals -Flag $script:DirtyRefusal)
+            $t.Count | Should -Be 1
+            $t[0].Path | Should -Be 'mcps/internal'
+            $t = @(Get-TaggedRefusals -Flag $script:LegacyRefusal)
+            $t.Count | Should -Be 0
+            $script:PhantomRefusals = @()
+        }
+    }
+
     Context "Sans PR : BLOCKED, verrou tenu" {
 
         It "Travail local => BLOCKED raison-cite, annexe [SUBMODULE_PRESERVED], verrou tenu" {
             $r = Invoke-Verdict -Success $true -PhantomRefused $script:DirtyRefusal
             $r.Body | Should -Match 'BLOCKED'
             $r.Body | Should -Match "remise-en-place of submodule 'mcps/internal' REFUSED \(local-work\)"
-            $r.Body | Should -Match 'nothing was reset, nothing was pushed'
+            $r.Body | Should -Match 'its pointer was not reset and nothing was pushed for it'
             $r.Body | Should -Match '\[SUBMODULE_PRESERVED\] #5386 point 3'
             $r.Body | Should -Match 'uncommitted entries'
             $r.Body | Should -Match 'worktree kept UNTOUCHED at D:\\Dev\\throwaway-wt'
@@ -406,7 +543,9 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
         # le depot parent, son submodule mcps/internal enregistre sur base2 ; <Nom>/wt : un
         # worktree LIE du parent (fichier .git - la vraie forme de production, celle qui porte
         # le marqueur), submodule initialise en HEAD detache sur base2.
-        function New-PreservationFixture([string]$Name) {
+        # -SecondSubmodule : un deuxieme submodule mcps/other (meme origin) - le cas de la
+        # revue 18/12 (P3-3) : deux sous-modules refuses dans le meme run.
+        function New-PreservationFixture([string]$Name, [switch]$SecondSubmodule) {
             $root     = Join-Path $script:Sandbox $Name
             $remote   = Join-Path $root 'remote.git'
             $parentOrigin = Join-Path $root 'parent-origin.git'
@@ -436,6 +575,10 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
             Invoke-Git $parent @('push', '--quiet', 'origin', 'main') | Out-Null
             Invoke-Git $parent @('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--name', 'internal', $remote, 'mcps/internal') | Out-Null
             Invoke-Git $parent @('commit', '--quiet', '-m', 'add submodule') | Out-Null
+            if ($SecondSubmodule) {
+                Invoke-Git $parent @('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--name', 'other', $remote, 'mcps/other') | Out-Null
+                Invoke-Git $parent @('commit', '--quiet', '-m', 'add second submodule') | Out-Null
+            }
             Invoke-Git $parent @('push', '--quiet', 'origin', 'main') | Out-Null
             # Worktree lie du parent : le submodule y est init (HEAD detache, la vraie forme).
             Invoke-Git $parent @('worktree', 'add', '--quiet', '-b', 'wt/x', $wt) | Out-Null
@@ -443,6 +586,7 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
             return [pscustomobject]@{
                 Remote = $remote; ParentOrigin = $parentOrigin; Seed = $seed
                 Parent = $parent; Wt = $wt; Sub = (Join-Path $wt 'mcps/internal')
+                Sub2 = (Join-Path $wt 'mcps/other')
                 Base1 = $script:base1; Base2 = $base2
             }
         }
@@ -455,8 +599,52 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
             $script:LogLines.Clear()
             $script:RescuedSubmoduleBranches = @()
             $script:PhantomRescueRefused = $null
+            $script:PhantomRefusals = @()
             $script:Task = [pscustomobject]@{ id = 'github-5386' }
         }
+
+        # Un faux `git` en tete de PATH : le script appelle `cmd /c "git ..."` (le chemin de
+        # la flotte), cmd resout donc le shim avant le vrai git. {{GIT}} dans le corps est
+        # remplace par le chemin du vrai git.exe : le shim parle EN PLUS du vrai git, ou a sa
+        # place quand le corps ne l'appelle pas (un git casse).
+        function Invoke-WithGitShim([scriptblock]$Script, [string]$Body) {
+            $realGit = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+            $shimDir = Join-Path $script:Sandbox ("shim-" + [guid]::NewGuid().Guid.Substring(0, 8))
+            New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+            $bodyLines = @(($Body -replace '\{\{GIT\}\}', $realGit) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            $lines = @('@echo off') + $bodyLines + @('exit /b 0')
+            [System.IO.File]::WriteAllText((Join-Path $shimDir 'git.cmd'), (($lines) -join "`r`n") + "`r`n", (New-Object System.Text.ASCIIEncoding))
+            $prevPath = $env:PATH
+            try {
+                $env:PATH = "$shimDir;$prevPath"
+                & $Script
+            } finally {
+                $env:PATH = $prevPath
+            }
+        }
+
+        # GIT_TRACE=1 : le vrai git ecrit ses lignes `trace:` sur STDERR, sortie 0 - un conseil
+        # git a sortie 0 sans shim (revue 18/12, P3-1). Les AUTRES appels git du script sont
+        # en `2>&1` : la variable n'entoure donc QUE l'appel du helper.
+        function Invoke-WithGitTrace([scriptblock]$Script) {
+            $prev = $env:GIT_TRACE
+            try {
+                $env:GIT_TRACE = '1'
+                & $Script
+            } finally {
+                $env:GIT_TRACE = $prev
+            }
+        }
+
+        # Corps du shim qui ne parle qu'a l'appel status du helper (le seul a passer
+        # --untracked-files=normal) : une ligne sur STDERR, puis le vrai git. La
+        # redirection en TETE de commande : `echo texte 1>&2` emporte l'espace final.
+        $script:AdviceShim = @'
+echo %* | findstr /C:"--untracked-files=normal" >nul
+if not errorlevel 1 >&2 echo warning: synthetic advice from a shimmed git
+"{{GIT}}" %*
+exit /b %ERRORLEVEL%
+'@
     }
 
     AfterAll {
@@ -493,6 +681,86 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
             $state.Refuse | Should -Be $true
             $state.Reason | Should -Be 'state-unreadable'
         }
+
+        # ---- Revue du 18/12 (rx#5495) : deux lectures qui n'en etaient pas ----
+
+        It "P2 : non suivi seul + status.showUntrackedFiles=no dans la config du depot => local-work, compte 1" {
+            $Fx = New-PreservationFixture 'helper-untracked-hidden-repo'
+            Invoke-Git $Fx.Sub @('config', 'status.showUntrackedFiles', 'no') | Out-Null
+            Set-RepoText $Fx.Sub 'untracked.txt' "never added, hidden by the repo config`n"
+            # Precondition : l'appel nu (celui d'avant la revue) ne voit RIEN sur cet arbre.
+            (@(Invoke-Git $Fx.Sub @('status', '--porcelain')) | Where-Object { $_.Trim() }).Count | Should -Be 0
+
+            $state = Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub
+
+            $state.Refuse | Should -Be $true
+            $state.Reason | Should -Be 'local-work'
+            $state.EntryCount | Should -Be 1
+            $state.Warning | Should -Be ''
+        }
+
+        It "P2 : idem par la config GLOBALE (status.showUntrackedFiles=no dans GIT_CONFIG_GLOBAL) => local-work, compte 1" {
+            $Fx = New-PreservationFixture 'helper-untracked-hidden-global'
+            $hidden = Join-Path $script:Sandbox 'status-untracked-no.gitconfig'
+            [System.IO.File]::WriteAllText($hidden, "[status]`n`tshowUntrackedFiles = no`n")
+            Set-RepoText $Fx.Sub 'untracked.txt' "never added, hidden by the global config`n"
+            $prev = $env:GIT_CONFIG_GLOBAL
+            try {
+                $env:GIT_CONFIG_GLOBAL = $hidden
+                (@(Invoke-Git $Fx.Sub @('status', '--porcelain')) | Where-Object { $_.Trim() }).Count | Should -Be 0
+                $state = Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub
+            } finally {
+                $env:GIT_CONFIG_GLOBAL = $prev
+            }
+
+            $state.Refuse | Should -Be $true
+            $state.Reason | Should -Be 'local-work'
+            $state.EntryCount | Should -Be 1
+        }
+
+        It "P3-1 : conseil git sur STDERR a sortie 0 (GIT_TRACE=1), depot PROPRE => pas de refus ; Warning porte la ligne" {
+            $Fx = New-PreservationFixture 'helper-advice-clean'
+
+            $state = Invoke-WithGitTrace { Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub }
+
+            $state.Refuse | Should -Be $false
+            $state.EntryCount | Should -Be 0
+            # Mesure : la ligne GIT_TRACE n'est pas ancree - "HH:MM:SS.ffffffff fic.c:266 trace: …".
+            $state.Warning | Should -Match 'trace: '
+        }
+
+        It "P3-1 : meme conseil sur un depot SALE => local-work, compte exact (le conseil ne masque aucune entree)" {
+            $Fx = New-PreservationFixture 'helper-advice-dirty'
+            Set-RepoText $Fx.Sub 'base.txt' "modified, not committed`n"
+            Set-RepoText $Fx.Sub 'untracked.txt' "never added`n"
+
+            $state = Invoke-WithGitTrace { Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub }
+
+            $state.Refuse | Should -Be $true
+            $state.Reason | Should -Be 'local-work'
+            $state.EntryCount | Should -Be 2
+            $state.Warning | Should -Match 'trace: '
+        }
+
+        It "P3-1 : conseil sur STDERR pour le seul appel status (shim) => pas de refus, Warning = la ligne mot pour mot" {
+            $Fx = New-PreservationFixture 'helper-advice-shim'
+
+            $state = Invoke-WithGitShim { Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub } $script:AdviceShim
+
+            $state.Refuse | Should -Be $false
+            $state.EntryCount | Should -Be 0
+            $state.Warning | Should -Be 'warning: synthetic advice from a shimmed git'
+        }
+
+        It "P3-2 : une ligne NON porcelain sur STDOUT (git casse : shim git.cmd) => state-unreadable, la ligne est citee" {
+            $Fx = New-PreservationFixture 'helper-non-porcelain'
+
+            $state = Invoke-WithGitShim { Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub } 'echo parasite line on stdout from a broken git'
+
+            $state.Refuse | Should -Be $true
+            $state.Reason | Should -Be 'state-unreadable'
+            $state.Detail | Should -Be 'non-porcelain line: parasite line on stdout from a broken git'
+        }
     }
 
     Context "Pointeur phantom (#1156 v2) - la vraie fonction, le vrai worktree" {
@@ -526,6 +794,10 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
             $marker = Get-Content -LiteralPath $markerPath -Raw | ConvertFrom-Json
             $marker.Reason | Should -Be 'local-work'
             $marker.Path | Should -Be 'mcps/internal'
+            # Un seul refus => une seule entree dans la liste persistee (revue 18/12, P3-3).
+            @($marker.Refusals).Count | Should -Be 1
+            @($marker.Refusals)[0].Path | Should -Be 'mcps/internal'
+            @($marker.Refusals)[0].Reason | Should -Be 'local-work'
             # Lignes de journal : le refus dit, l'erreur d'etat jamais.
             $messages = Get-Messages
             (@($messages | Where-Object { $_ -match 'REFUSED remise-en-place \(#5386 point 3\)' })) | Should -Not -BeNullOrEmpty
@@ -592,6 +864,123 @@ Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)"
             $script:PhantomRescueRefused | Should -BeNullOrEmpty
             $messages = Get-Messages
             (@($messages | Where-Object { $_ -match 'REGRESSION DETECTED \(#1799\)' })) | Should -Not -BeNullOrEmpty
+        }
+    }
+
+    Context "Revue du 18/12 (rx#5495) - la vraie fonction, le vrai worktree" {
+
+        It "P3-1 : conseil git sur STDERR (sortie 0) sur un sous-module PROPRE en tete non poussee => chemin nominal inchange, le conseil est journalise, aucun REFUSED" {
+            $Fx = New-PreservationFixture 'e2e-advice-clean-phantom'
+            $Sub = $Fx.Sub
+            $head = Add-Commit $Sub 'src/unique.txt' "only here`n" 'unique work'
+
+            Reset-RunState
+            $resetPaths = @(Invoke-WithGitShim { Reset-PhantomSubmodulePointers -WorktreePath $Fx.Wt } $script:AdviceShim)
+
+            $resetPaths | Should -Contain 'mcps/internal'
+            (Get-Head $Sub) | Should -Be $Fx.Base2
+            $script:PhantomRescueRefused | Should -BeNullOrEmpty
+            $script:RescuedSubmoduleBranches.Count | Should -Be 1
+            $script:RescuedSubmoduleBranches[0].Commit | Should -Be $head
+            $messages = Get-Messages
+            (@($messages | Where-Object { $_ -match "^git status advice \(#5386 point 3\): submodule 'mcps/internal' - warning: synthetic advice from a shimmed git \(exit 0: not a refusal\)$" })) | Should -Not -BeNullOrEmpty
+            (@($messages | Where-Object { $_ -match 'RESCUE OK \(#3944\)' })) | Should -Not -BeNullOrEmpty
+            (@($messages | Where-Object { $_ -match 'REFUSED' })) | Should -BeNullOrEmpty
+        }
+
+        It "P3-3 : DEUX sous-modules sales en tete non poussee => les DEUX refus sont nommes (liste du run, marqueur), rien reset, rien pousse" {
+            $Fx = New-PreservationFixture 'e2e-two-dirty' -SecondSubmodule
+            $Sub = $Fx.Sub
+            $Sub2 = $Fx.Sub2
+            $head1 = Add-Commit $Sub 'src/first.txt' "first submodule unique work`n" 'unique work 1'
+            $head2 = Add-Commit $Sub2 'src/second.txt' "second submodule unique work`n" 'unique work 2'
+            Set-RepoText $Sub 'base.txt' "UNCOMMITTED WORK 1 - must survive`n"
+            Set-RepoText $Sub2 'base.txt' "UNCOMMITTED WORK 2 - must survive`n"
+            (@(Invoke-Git $Fx.Wt @('status', '--porcelain')) -join "`n") | Should -Match 'M mcps/internal'
+            (@(Invoke-Git $Fx.Wt @('status', '--porcelain')) -join "`n") | Should -Match 'M mcps/other'
+
+            Reset-RunState
+            $resetPaths = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Wt)
+
+            $resetPaths | Should -BeNullOrEmpty
+            (Get-Head $Sub) | Should -Be $head1
+            (Get-Head $Sub2) | Should -Be $head2
+            (Get-Content -LiteralPath (Join-Path $Sub 'base.txt') -Raw) | Should -Be "UNCOMMITTED WORK 1 - must survive`n"
+            (Get-Content -LiteralPath (Join-Path $Sub2 'base.txt') -Raw) | Should -Be "UNCOMMITTED WORK 2 - must survive`n"
+            # La liste du run porte les deux refus, dans l'ordre de lecture ; le flag garde le DERNIER.
+            @($script:PhantomRefusals).Count | Should -Be 2
+            @($script:PhantomRefusals)[0].Path | Should -Be 'mcps/internal'
+            @($script:PhantomRefusals)[0].Reason | Should -Be 'local-work'
+            @($script:PhantomRefusals)[1].Path | Should -Be 'mcps/other'
+            @($script:PhantomRefusals)[1].Reason | Should -Be 'local-work'
+            $script:PhantomRescueRefused.Path | Should -Be 'mcps/other'
+            $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
+            $gitdir = Get-WorktreeGitDirPath -WorktreePath $Fx.Wt
+            $marker = Get-Content -LiteralPath (Join-Path $gitdir 'PHANTOM-RESCUE-REFUSED.json') -Raw | ConvertFrom-Json
+            @($marker.Refusals).Count | Should -Be 2
+            @($marker.Refusals)[0].Path | Should -Be 'mcps/internal'
+            @($marker.Refusals)[0].Reason | Should -Be 'local-work'
+            @($marker.Refusals)[1].Path | Should -Be 'mcps/other'
+            @($marker.Refusals)[1].Reason | Should -Be 'local-work'
+            # Les champs scalaires gardent le dernier refus (lecteurs plus anciens).
+            $marker.Path | Should -Be 'mcps/other'
+            $marker.Reason | Should -Be 'local-work'
+            $messages = Get-Messages
+            (@($messages | Where-Object { $_ -match "REFUSED remise-en-place \(#5386 point 3\): submodule 'mcps/internal'" })).Count | Should -Be 1
+            (@($messages | Where-Object { $_ -match "REFUSED remise-en-place \(#5386 point 3\): submodule 'mcps/other'" })).Count | Should -Be 1
+            (@($messages | Where-Object { $_ -match 'PHANTOM POINTER DETECTED|WORK PRESERVED|RESCUE OK' })) | Should -BeNullOrEmpty
+        }
+
+        It "P3-3 : sous-module sale PUIS refus de push #3944 dans le meme run => les deux refus survivent (liste, marqueur), le flag porte le #3944" {
+            $Fx = New-PreservationFixture 'e2e-dirty-then-push-refused' -SecondSubmodule
+            # origin refuse la branche de sauvetage que ce run va pousser (toute ref contenant "reject").
+            $hooks = Join-Path $Fx.Remote 'hooks'
+            New-Item -ItemType Directory -Path $hooks -Force | Out-Null
+            $hookText = "#!/bin/sh`nwhile read old new ref; do`n  case `"`$ref`" in *reject*) echo `"rejected by test hook`" >&2; exit 1;; esac`ndone`nexit 0`n"
+            [System.IO.File]::WriteAllText((Join-Path $hooks 'pre-receive'), $hookText, (New-Object System.Text.ASCIIEncoding))
+            $Sub = $Fx.Sub
+            $Sub2 = $Fx.Sub2
+            $head1 = Add-Commit $Sub 'src/first.txt' "first submodule unique work`n" 'unique work 1'
+            $head2 = Add-Commit $Sub2 'src/second.txt' "second submodule unique work`n" 'unique work 2'
+            Set-RepoText $Sub 'base.txt' "UNCOMMITTED WORK 1 - must survive`n"
+
+            Reset-RunState
+            $script:Task = [pscustomobject]@{ id = 'github-5386-reject' }
+            $resetPaths = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Wt)
+
+            $resetPaths | Should -BeNullOrEmpty
+            (Get-Head $Sub) | Should -Be $head1
+            (Get-Head $Sub2) | Should -Be $head2
+            (Get-Content -LiteralPath (Join-Path $Sub 'base.txt') -Raw) | Should -Be "UNCOMMITTED WORK 1 - must survive`n"
+            # Le flag garde le DERNIER refus : le push #3944, sans raison etiquete.
+            $script:PhantomRescueRefused.Path | Should -Be 'mcps/other'
+            ([string]$script:PhantomRescueRefused.Reason) | Should -Be ''
+            $rescueBranch = [string]$script:PhantomRescueRefused.Branch
+            $rescueBranch | Should -Match '^worker-rescue/github-5386-reject-\d{8}-\d{6}$'
+            @($script:PhantomRefusals).Count | Should -Be 2
+            @($script:PhantomRefusals)[0].Path | Should -Be 'mcps/internal'
+            @($script:PhantomRefusals)[0].Reason | Should -Be 'local-work'
+            @($script:PhantomRefusals)[1].Path | Should -Be 'mcps/other'
+            ([string]@($script:PhantomRefusals)[1].Reason) | Should -Be ''
+            # La branche de sauvetage existe en LOCAL seulement : le travail commite n'est pas perdu.
+            @(Invoke-Git $Sub2 @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -Be @("refs/heads/$rescueBranch")
+            @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
+            $gitdir = Get-WorktreeGitDirPath -WorktreePath $Fx.Wt
+            $marker = Get-Content -LiteralPath (Join-Path $gitdir 'PHANTOM-RESCUE-REFUSED.json') -Raw | ConvertFrom-Json
+            @($marker.Refusals).Count | Should -Be 2
+            @($marker.Refusals)[0].Path | Should -Be 'mcps/internal'
+            @($marker.Refusals)[0].Reason | Should -Be 'local-work'
+            @($marker.Refusals)[1].Path | Should -Be 'mcps/other'
+            @($marker.Refusals)[1].Reason | Should -Be ''
+            @($marker.Refusals)[1].Branch | Should -Be $rescueBranch
+            $marker.Path | Should -Be 'mcps/other'
+            $marker.Reason | Should -Be ''
+            $marker.Branch | Should -Be $rescueBranch
+            $messages = Get-Messages
+            (@($messages | Where-Object { $_ -match "REFUSED remise-en-place \(#5386 point 3\): submodule 'mcps/internal'" })) | Should -Not -BeNullOrEmpty
+            (@($messages | Where-Object { $_ -match 'REFUSED phantom-pointer revert \(#3944' })) | Should -Not -BeNullOrEmpty
+            (@($messages | Where-Object { $_ -match 'RESCUE OK|Reset-PhantomSubmodulePointers error' })) | Should -BeNullOrEmpty
         }
     }
 }

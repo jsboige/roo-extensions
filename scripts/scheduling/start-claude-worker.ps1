@@ -594,6 +594,11 @@ $script:RescuedSubmoduleBranches = @()
 # is then the ONLY copy of real worker work. The verdict must stay non-PASS and step 8 must
 # keep the worktree, or the branch dies with the worktree's submodule store (reproduces #3944).
 $script:PhantomRescueRefused = $null
+# #5386 point 3 (review 18/12): every refusal of the run, in order. The flag above keeps
+# the LAST one (legacy readers, the hold line); the verdict, the [SUBMODULE_PRESERVED]
+# appendix, the report and the marker read the list - two refused submodules in one run
+# must both stay named, not one in the verdict and the other in the run log only.
+$script:PhantomRefusals = @()
 
 function Test-ClaudeCLI {
     try {
@@ -1828,10 +1833,21 @@ function Mark-TaskAsComplete {
                         # written by older runs carry no Reason and read as the push case.
                         $Ref = $script:PhantomRescueRefused
                         $RefReason = [string]$Ref.Reason
-                        if ($RefReason -eq 'local-work' -or $RefReason -eq 'state-unreadable') {
+                        # Review 18/12 (rx#5495): every refusal of the run, in order. A single
+                        # refusal keeps its verdict word for word; from two on (two submodules,
+                        # or one of each kind) every refused submodule is named.
+                        $RunRefusals = @($script:PhantomRefusals | Where-Object { $_ })
+                        if ($RunRefusals.Count -eq 0) { $RunRefusals = @($Ref) }
+                        if (($RefReason -eq 'local-work' -or $RefReason -eq 'state-unreadable') -and $RunRefusals.Count -eq 1) {
                             # The refusal is detailed once, in [SUBMODULE_PRESERVED] below:
                             # this verdict says what the run did NOT do and what is kept.
-                            $Body = "[RESULT] $MachineId`: BLOCKED — remise-en-place of submodule '$($Ref.Path)' REFUSED ($RefReason) — worktree kept at $($Ref.WorktreePath), nothing was reset, nothing was pushed. See [SUBMODULE_PRESERVED] below. (#5386)"
+                            $Body = "[RESULT] $MachineId`: BLOCKED — remise-en-place of submodule '$($Ref.Path)' REFUSED ($RefReason) — worktree kept at $($Ref.WorktreePath), its pointer was not reset and nothing was pushed for it. See [SUBMODULE_PRESERVED] below. (#5386)"
+                        } elseif ($RunRefusals.Count -gt 1) {
+                            $RefusalItems = @($RunRefusals | ForEach-Object {
+                                if ([string]$_.Reason) { "'$($_.Path)' ($([string]$_.Reason))" }
+                                else { "'$($_.Path)' (rescue push refused — branch '$($_.Branch)' exists LOCALLY ONLY, commit $(Get-Sha8 $_.Commit))" }
+                            }) -join ', '
+                            $Body = "[RESULT] $MachineId`: BLOCKED — remise-en-place refused for $($RunRefusals.Count) submodules: $RefusalItems — worktree kept at $($Ref.WorktreePath); no refused submodule was reset and nothing was pushed for it. Coordinator: inspect and recover before any worktree cleanup. (#5386, #3944)"
                         } else {
                             $Body = "[RESULT] $MachineId`: BLOCKED — submodule work NOT preserved remotely, worktree kept at $($Ref.WorktreePath), commit $(Get-Sha8 $Ref.Commit) — rescue branch '$($Ref.Branch)' exists LOCALLY ONLY (push refused). Coordinator: recover before any worktree cleanup."
                         }
@@ -1884,9 +1900,19 @@ function Mark-TaskAsComplete {
                     # BLOCKED one — a run can deliver a PR (or reconcile artifacts) and still
                     # leave uncommitted submodule work behind, preserved nowhere but the kept
                     # worktree. Same contract as [RECOVERY_BRANCH]/[RESCUE_BRANCH] above.
-                    if ($script:PhantomRescueRefused -and [string]$script:PhantomRescueRefused.Reason) {
-                        $RefP = $script:PhantomRescueRefused
-                        $Body += "`n`n[SUBMODULE_PRESERVED] #5386 point 3 — remise-en-place REFUSED: submodule '$($RefP.Path)' carries $($RefP.Reason) ($($RefP.Detail)); worktree kept UNTOUCHED at $($RefP.WorktreePath), the uncommitted work exists NOWHERE ELSE. Coordinator: inspect before any worktree cleanup."
+                    # Review 18/12: the appendix reads EVERY reason-tagged refusal of the run -
+                    # a push refusal (#3944) recorded after a dirty submodule must not hide it.
+                    if ($script:PhantomRescueRefused) {
+                        $PreservedRefusals = @(Get-TaggedRefusals -Flag $script:PhantomRescueRefused)
+                        if ($PreservedRefusals.Count -eq 1) {
+                            $RefP = $PreservedRefusals[0]
+                            $Body += "`n`n[SUBMODULE_PRESERVED] #5386 point 3 — remise-en-place REFUSED: submodule '$($RefP.Path)' carries $($RefP.Reason) ($($RefP.Detail)); worktree kept UNTOUCHED at $($RefP.WorktreePath), the uncommitted work exists NOWHERE ELSE. Coordinator: inspect before any worktree cleanup."
+                        } elseif ($PreservedRefusals.Count -gt 1) {
+                            $PreservedLines = @($PreservedRefusals | ForEach-Object {
+                                "- submodule '$($_.Path)' carries $($_.Reason) ($($_.Detail)); worktree kept UNTOUCHED at $($_.WorktreePath), the uncommitted work exists NOWHERE ELSE. Coordinator: inspect before any worktree cleanup."
+                            }) -join "`n"
+                            $Body += "`n`n[SUBMODULE_PRESERVED] #5386 point 3 — remise-en-place REFUSED for $($PreservedRefusals.Count) submodules, one line each:`n$PreservedLines"
+                        }
                     }
                     # A [RESULT] line closes the issue lock in check_issue_claim.py (CLOSE_MARKERS),
                     # so a "do not redispatch" verdict used to free the issue for any lane while the
@@ -1895,7 +1921,7 @@ function Mark-TaskAsComplete {
                     # The hold goes stale after the guard's threshold (24h) like any claim.
                     # #5386 point 3: a reason-tagged refusal holds the lock even when a PR was
                     # delivered — the uncommitted submodule work awaits inspection.
-                    if ($HoldLock -or $script:RecoveryBranchName -or ($script:PhantomRescueRefused -and [string]$script:PhantomRescueRefused.Reason)) {
+                    if ($HoldLock -or $script:RecoveryBranchName -or ($script:PhantomRescueRefused -and (@(Get-TaggedRefusals -Flag $script:PhantomRescueRefused).Count -gt 0))) {
                         $Body += "`n`n[CLAIMED] $MachineId -- held: work above awaits recovery/review; do not re-take without asking $MachineId or the coordinator"
                     }
                     # Multiline [RESULT] bodies cannot cross the cmd.exe layer as --body
@@ -2944,11 +2970,21 @@ function Save-PhantomRescueMarker {
             return
         }
         $markerPath = Join-Path $gitdir 'PHANTOM-RESCUE-REFUSED.json'
+        # #5386 point 3 (review 18/12): every refusal of the run, in order - two refused
+        # submodules must both stay named for the next runs. The scalar fields keep the
+        # LAST refusal (older readers).
+        $All = @($script:PhantomRefusals | Where-Object { $_ })
+        if ($All.Count -eq 0) { $All = @($Ref) }
+        $RefusalItems = @($All | ForEach-Object {
+            @{ Path = [string]$_.Path; Reason = [string]$_.Reason; Branch = [string]$_.Branch
+               Commit = [string]$_.Commit; Detail = [string]$_.Detail; EntryCount = [int]$_.EntryCount }
+        })
         # ASCII-safe (sha hex, nom de branche, chemins) : aucun encodage ambigu.
         @{ Branch = [string]$Ref.Branch; Commit = [string]$Ref.Commit; Path = [string]$Ref.Path
            WorktreePath = [string]$Ref.WorktreePath; Reason = [string]$Ref.Reason
+           Refusals = $RefusalItems
            MarkedAt = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK') } |
-            ConvertTo-Json -Compress | Set-Content -LiteralPath $markerPath -Encoding Ascii
+            ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $markerPath -Encoding Ascii
         Write-Log "Phantom-rescue marker persisted (survit au run suivant): $markerPath" "WARN"
     } catch {
         Write-Log "Phantom-rescue marker save failed (non-fatal): $_" "WARN"
@@ -3864,42 +3900,64 @@ function Get-SubmoduleLocalWork {
     #5347) but erases uncommitted tracked changes; the worktree removal that
     follows takes the untracked files too. The state is read BEFORE any reset:
     'local-work' (porcelain entries) and 'state-unreadable' (git failure, or a
-    line on the merged stream that is not porcelain-shaped) both refuse the
-    reset; only a clean, readable status lets the reset paths run as before.
+    STDOUT line that is not porcelain-shaped) both refuse the reset; only a
+    clean, readable status lets the reset paths run as before.
     Fail-safe by construction: anything that is not provably clean refuses.
+
+    Two things are NOT a failed read (review 18/12 on rx#5495):
+    - untracked files hidden by config: `status.showUntrackedFiles=no` (repo or
+      global) empties a bare `status --porcelain` on a dirty tree. The option is
+      passed explicitly: `--untracked-files=normal` wins over both configs and
+      gives the same output as the default.
+    - git advice on STDERR with exit 0 (a warning such as an unreadable excludes
+      file, a trace): the status succeeded. STDERR goes to its own file and is
+      surfaced through Warning - only STDOUT decides, so no advice line can hide
+      an entry, and no advice line refuses a clean submodule.
 
     .OUTPUTS
     PSCustomObject: Refuse (bool), Reason ('' | 'local-work' | 'state-unreadable'),
-    Detail (one ASCII line), EntryCount (int).
+    Detail (one ASCII line), EntryCount (int), Warning ('' | first STDERR line on exit 0).
     #>
     param([string]$SubmodulePath)
 
-    $Out = @(& cmd /c "git -C ""$SubmodulePath"" status --porcelain 2>&1")
+    # STDERR through a file, never `2>&1`: merged into the porcelain stream, a
+    # mere warning would read as a failed status.
+    $ErrFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $Out = @(& cmd /c "git -C ""$SubmodulePath"" status --porcelain --untracked-files=normal 2> ""$ErrFile""")
+        $ErrLines = @()
+        if (Test-Path -LiteralPath $ErrFile) {
+            $ErrLines = @(Get-Content -LiteralPath $ErrFile -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { [string]$_ })
+        }
+    } finally {
+        Remove-Item -LiteralPath $ErrFile -Force -ErrorAction SilentlyContinue
+    }
     $Lines = @($Out | Where-Object { $_ -is [string] -and $_.Trim() })
+    $FirstErr = if ($ErrLines.Count -gt 0) { [string]$ErrLines[0] } else { '' }
     if ($LASTEXITCODE -ne 0) {
-        $First = if ($Lines.Count -gt 0) { [string]$Lines[0] } else { '' }
+        $First = if ($ErrLines.Count -gt 0) { [string]$ErrLines[0] } elseif ($Lines.Count -gt 0) { [string]$Lines[0] } else { '' }
         return [pscustomobject]@{
             Refuse = $true; Reason = 'state-unreadable'
-            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count
+            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count; Warning = ''
         }
     }
     # Porcelain v1 shape: two status columns, one space, then a path. Anything
-    # else on the merged stream (fatal/error/warning, locale noise) means the
-    # read cannot be trusted: refuse rather than guess clean.
+    # else on STDOUT (a message that failed to reach stderr, locale noise) means
+    # the read cannot be trusted: refuse rather than guess clean.
     $Malformed = @($Lines | Where-Object { $_ -notmatch '^[ MADRCUT?!.]{2} ' })
     if ($Malformed.Count -gt 0) {
         return [pscustomobject]@{
             Refuse = $true; Reason = 'state-unreadable'
-            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count
+            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count; Warning = $FirstErr
         }
     }
     if ($Lines.Count -gt 0) {
         return [pscustomobject]@{
             Refuse = $true; Reason = 'local-work'
-            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count
+            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count; Warning = $FirstErr
         }
     }
-    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0 }
+    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0; Warning = $FirstErr }
 }
 
 function Get-PhantomRefusalNote {
@@ -3920,6 +3978,24 @@ function Get-PhantomRefusalNote {
         'state-unreadable' { return "submodule '$($Ref.Path)' state unreadable (nothing reset)" }
         default            { return "rescue branch '$($Ref.Branch)' local only, commit $(Get-Sha8 $Ref.Commit)" }
     }
+}
+
+function Get-TaggedRefusals {
+    <#
+    .SYNOPSIS
+    Reason-tagged refusals of the run (#5386 point 3), in order.
+
+    .DESCRIPTION
+    Review 18/12 (rx#5495): $script:PhantomRescueRefused keeps the LAST refusal only.
+    With two refused submodules in one run, or a push refusal (#3944) recorded after
+    a dirty one, the earlier tagged refusal must stay named in the [SUBMODULE_PRESERVED]
+    appendix, the report and the hold. Falls back to the flag when the list carries no
+    tagged entry (flag set without the list).
+    #>
+    param($Flag)
+    $Tagged = @($script:PhantomRefusals | Where-Object { $_ -and [string]$_.Reason })
+    if ($Tagged.Count -eq 0 -and $Flag -and [string]$Flag.Reason) { $Tagged = @($Flag) }
+    return $Tagged
 }
 
 function Reset-PhantomSubmodulePointers {
@@ -3962,6 +4038,10 @@ function Reset-PhantomSubmodulePointers {
                 # refusal recorded, marker persisted — the run reports BLOCKED and the
                 # worktree survives step 8, GracefulShutdown and the next runs).
                 $LocalWork = Get-SubmoduleLocalWork -SubmodulePath "$WorktreePath/$SubmodulePath"
+                if ($LocalWork.Warning) {
+                    # git advice on stderr with exit 0: the status is trusted, the line is only surfaced.
+                    Write-Log "git status advice (#5386 point 3): submodule '$SubmodulePath' - $($LocalWork.Warning) (exit 0: not a refusal)" "WARN"
+                }
                 if ($LocalWork.Refuse) {
                     Write-Log "REFUSED remise-en-place (#5386 point 3): submodule '$SubmodulePath' $($LocalWork.Reason) ($($LocalWork.Detail)) — pointer left UNTOUCHED, nothing reset, nothing pushed. Coordinator: inspect '$WorktreePath/$SubmodulePath'." "ERROR"
                     $script:PhantomRescueRefused = [pscustomobject]@{
@@ -3973,6 +4053,9 @@ function Reset-PhantomSubmodulePointers {
                         Detail       = $LocalWork.Detail
                         EntryCount   = $LocalWork.EntryCount
                     }
+                    # Every refusal of the run stays named (verdict, appendix, report, marker):
+                    # recorded BEFORE the marker, which persists the whole list.
+                    $script:PhantomRefusals = @($script:PhantomRefusals | Where-Object { $_ }) + $script:PhantomRescueRefused
                     # Same persistence as the refused rescue push (#3944 run 2): the flag
                     # is session memory, the marker makes the NEXT runs keep the worktree
                     # too (Create-Worktree / Reset-WorktreeForMaintenance refuse under it).
@@ -4027,6 +4110,7 @@ function Reset-PhantomSubmodulePointers {
                                     Path         = $SubmodulePath
                                     WorktreePath = $WorktreePath
                                 }
+                                $script:PhantomRefusals = @($script:PhantomRefusals | Where-Object { $_ }) + $script:PhantomRescueRefused
                                 # #3944 run 2 : le flag est mémoire de session — persister
                                 # la décision pour que le run SUIVANT conserve aussi ce worktree.
                                 Save-PhantomRescueMarker -Ref $script:PhantomRescueRefused
@@ -5794,9 +5878,18 @@ $(if ($script:RescuedSubmoduleBranches.Count -gt 0) {
     }) -join "`n"
     "**Travail submodule préservé (#3944, #1156 v2 / web1 29/09) — review requise, ne pas redispatcher :**`n$SubmodRescueLines"
 })
-$(if ($script:PhantomRescueRefused -and [string]$script:PhantomRescueRefused.Reason) {
-    $RefNote = Get-PhantomRefusalNote $script:PhantomRescueRefused
-    "**Remise-en-place submodule REFUSÉE (#5386 point 3) — travail local préservé dans le worktree uniquement, ne pas redispatcher :**`n- ``$($script:PhantomRescueRefused.Path)`` — $RefNote`n- Worktree conservé : ``$($script:PhantomRescueRefused.WorktreePath)``"
+$(if ($script:PhantomRescueRefused) {
+    # Review 18/12: one line per reason-tagged refusal of the run (none survives only in the log).
+    $PreservedReport = @(Get-TaggedRefusals -Flag $script:PhantomRescueRefused)
+    $RefusedLines = @($PreservedReport | ForEach-Object {
+        $RefNote = Get-PhantomRefusalNote $_
+        "- ``$($_.Path)`` — $RefNote`n- Worktree conservé : ``$($_.WorktreePath)``"
+    }) -join "`n"
+    if ($PreservedReport.Count -eq 1) {
+        "**Remise-en-place submodule REFUSÉE (#5386 point 3) — travail local préservé dans le worktree uniquement, ne pas redispatcher :**`n$RefusedLines"
+    } elseif ($PreservedReport.Count -gt 1) {
+        "**Remise-en-place submodule REFUSÉE (#5386 point 3, $($PreservedReport.Count) sous-modules) — travail local préservé dans le worktree uniquement, ne pas redispatcher :**`n$RefusedLines"
+    }
 })
 $GhostHashWarning
 

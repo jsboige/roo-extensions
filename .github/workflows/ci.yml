@@ -1178,6 +1178,9 @@ jobs:
       # replays the REAL Reset-PhantomSubmodulePointers through cmd /c on throw-away
       # git repositories, under -Skip:($env:OS -ne 'Windows_NT'). Same pattern as the
       # #5464 step above: this windows-latest step is where it runs.
+      # Review 18/12 (rx#5495, P3-4): unit-pester's ubuntu runner plays the static
+      # pins ONLY - it skips the whole behavioural block. This step is the only one
+      # that executes it; removing it leaves that block unrun anywhere, green CI.
       - name: Run worker-submodule-preservation suite (#5386)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-submodule-preservation.Tests.ps1 -CI
