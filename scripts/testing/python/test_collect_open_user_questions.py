@@ -4433,6 +4433,94 @@ class Volet6ClosedAfterParenAndNewCount(unittest.TestCase):
         self.assertEqual(lane["question_count_open"], 4)
         self.assertEqual(lane["declaration_notes"], [])
 
+    # --- (A, revue indépendante du 18/12) trois P3 traités ---------------------
+
+    def test_a_noun_in_rait_is_not_a_conditional(self):
+        # Revue indépendante du 18/12 (6404162975) : le suffixe `rait` lisait
+        # un NOM comme un conditionnel, et l'annonce disparaissait. Une phrase
+        # affirmative reste une annonce.
+        for text in (
+                "Suite au retrait d'une question nouvelle (Q1)",
+                "L'extrait d'une question nouvelle (Q1)",
+                "le portrait d'une question nouvelle (Q1)",
+                "l'attrait d'une question nouvelle (Q1)",
+                "l'esprit distrait d'une question nouvelle (Q1)",
+                # un récit à l'imparfait n'est pas un conditionnel
+                "il restait une question nouvelle (Q1)",
+                "la lane comptait une question nouvelle (Q1)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), 1)
+
+    def test_the_conditional_is_read_on_the_verb_stem(self):
+        # Radicaux reconnus : voyelle + r — le 1er groupe (`compterait`),
+        # `suffirait`, `s'agirait` —, voyelle + dr — `prendrait`, `faudrait`,
+        # `vaudrait` —, irréguliers listés (`mettrait`, `pourrait`…), personnes
+        # en -s / -ions. Chaque forme porte un compte « question(s) nouvelle(s) ».
+        for text in (
+                "Il suffirait d'une question nouvelle.",
+                "il faudrait une question nouvelle (Q1)",
+                "la lane en compterait 2 questions nouvelles.",
+                "il s'agirait d'une question nouvelle (Q1)",
+                "la lane mettrait 2 questions nouvelles.",
+                "la lane prendrait 2 questions nouvelles.",
+                "la lane en verrait 2 questions nouvelles.",
+                "il vaudrait une question nouvelle (Q1)",
+                "je reposerais 2 questions nouvelles.",
+                "nous reposerions 2 questions nouvelles.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+        # Un verbe hors liste est lu comme une annonce : la question reste
+        # visible (direction assumée).
+        self.assertEqual(couq.announced_open(
+            "la lane battrait une question nouvelle (Q1)"), 1)
+
+    def test_a_bare_total_is_read_on_the_declaration_line_only(self):
+        # Revue indépendante du 18/12 : un total nu CITÉ dans le corps (« la
+        # note du 09/12 disait … ») est l'état d'un autre jour, pas le total
+        # de l'entrée.
+        self.assertEqual(couq.announced_open(
+            "[ASK-USER] a|ws — 18/12 05:00Z — entrée reposée.\n"
+            "La note du 09/12 disait 3 questions + 2 gestes.\n"
+            "Une question nouvelle (Q1)"), 1)
+        # Mesure du 18/12 (1 650 déclarations) : les 82 totaux nus sont sur la
+        # ligne de déclaration — 80 en première ligne, 2 sous un filet `-----`.
+        for text in (
+                "[ASK-USER] a|ws — 09/12 02:45Z — **3 questions + 2 gestes.**\n"
+                "Entrée reposée : deux questions nouvelles (Google Drive) ; le "
+                "reste est inchangé.",
+                "-----\n[ASK-USER] a|ws — 3 questions + 2 gestes.\n"
+                "Entrée reposée : deux questions nouvelles (a, b).",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+
+    def test_a_still_open_mention_with_its_own_subject_is_not_a_total(self):
+        # Revue indépendante du 18/12 : dans la même phrase, un « reste
+        # ouvert » qui a un SUJET à lui n'est le total de rien.
+        for text, expected in {
+                "Une question nouvelle, le ticket reste ouvert.": 1,
+                "2 questions nouvelles, le ticket est toujours ouvert.": 2,
+                "1 question nouvelle (Q1), le geste reste ouvert.": 1,
+                "1 question nouvelle (Q1), qui reste ouverte.": 1,
+                "2 questions nouvelles, elles restent ouvertes (Q1, Q2).": 2,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), expected)
+        # Les renvois sans sujet restent des totals (forme mesurée : « , 1
+        # toujours ouverte », po-2025:claudish, 11/12).
+        for text in (
+                "Incident Sonnet de la nuit : 2 questions nouvelles, 1 toujours "
+                "ouverte (Terra)",
+                "1 question nouvelle (Q1), le reste reste ouvert.",
+                "1 question nouvelle (Q1), les autres restent ouvertes.",
+                "**1 question nouvelle (Z30)** — reste ouverte",
+                "1 question nouvelle (Q1), Q2 reste ouverte.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+
 
 if __name__ == "__main__":
     unittest.main()
