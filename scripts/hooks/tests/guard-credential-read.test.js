@@ -484,6 +484,35 @@ for (const [name, tool, command] of CMD_ZONE_PASS) {
   pass("zone cmd : " + name, tool, { command });
 }
 
+// --- #5416 : circonflexe dans le mot d'un programme externe (zone cmd.exe) ---
+// Mesure 14/12 (web2, 10.0.26100, marqueurs synthetiques) : cmd.exe retire le
+// circonflexe avant de resoudre le programme (`c^at` = `cat`, `mo^re` = `more`),
+// meme entre guillemets ; les 10 formes lisaient le fichier et sortaient a 0 sur
+// main. Un circonflexe par lettre au plus : `c^^at` (deux colles) est un
+// circonlexe litteral, le programme `c^at` n'existe pas, rien n'est lu et la
+// garde passe. Hors de cmd, rien n'est lu (command not found / not recognized).
+const CMD_CARET_DENY = [
+  ["cmd /c, c^at (PowerShell)", "PowerShell", "cmd /c " + Q + "c^at .env" + Q],
+  ["cmd /c, ca^t (PowerShell)", "PowerShell", "cmd /c " + Q + "ca^t .env" + Q],
+  ["cmd //c, c^at (Git Bash)", "Bash", "cmd //c " + Q + "c^at .env" + Q],
+  ["cmd //c, ca^t (Git Bash)", "Bash", "cmd //c " + Q + "ca^t .env" + Q],
+  ["cmd //c sans guillemets, c^at (Git Bash)", "Bash", "cmd //c c^at .env"],
+  ["cmd //c, c^a^t (un par lettre)", "Bash", "cmd //c " + Q + "c^a^t .env" + Q],
+  ["cmd /c, c^at puis esperluette", "PowerShell", "cmd /c " + Q + "c^at .env & echo done" + Q],
+  ["cmd /c, mo^re (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re .env" + Q],
+  ["cmd //c, mo^re (Git Bash)", "Bash", "cmd //c " + Q + "mo^re .env" + Q],
+  ["cmd /c, m^o^r^e", "PowerShell", "cmd /c " + Q + "m^o^r^e .env" + Q],
+];
+for (const [name, tool, command] of CMD_CARET_DENY) {
+  deny("circonflexe dans le programme : " + name, tool, { command });
+}
+pass("circonflexe dans le programme : c^^at, circonlexe litteral (Git Bash)", "Bash", { command: "cmd //c " + Q + "c^^at .env" + Q });
+pass("circonflexe dans le programme : c^^at, circonlexe litteral (PowerShell)", "PowerShell", { command: "cmd /c " + Q + "c^^at .env" + Q });
+pass("circonflexe dans le programme : hors de la zone cmd (Git Bash)", "Bash", { command: "c^at .env" });
+pass("circonflexe dans le programme : hors de la zone cmd (PowerShell)", "PowerShell", { command: "mo^re .env" });
+pass("circonflexe dans le programme : dans un echo, pas en position de commande", "PowerShell", { command: "cmd /c " + Q + "echo c^at .env" + Q });
+pass("circonflexe dans le programme : cat^ colle sans blanc (#5418)", "PowerShell", { command: "cmd /c " + Q + "cat^.env" + Q });
+
 // --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
 // `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
 // separes par une continuation dans le texte BRUT. AUCUN code de sortie ne

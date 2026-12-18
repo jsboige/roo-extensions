@@ -399,7 +399,29 @@ const VERB_PATTERN = new RegExp(
 const CMD_MENTION_RE = /(?:^|[^\w.])(?:cmd(?:\.exe)?|comspec)(?![\w])/i;
 const CMD_TYPE_RE = new RegExp(
   String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(type(?:\.exe)?)(?=[\s"'\\\`(|)]|$)`,
-
+  "gi"
+);
+// #5416 : le circonflexe DANS le mot d'un programme EXTERNE de la liste, dans la
+// zone cmd.exe. cmd.exe retire le circonflexe avant de resoudre le programme
+// (`c^at` = `cat`, `mo^re` = `more`, meme entre guillemets) ; le mot n'est plus
+// reconnu par VERB_RE et la garde sortait 0. Un circonflexe par lettre au plus :
+// `c^^at` (deux colles) est un circonlexe litteral, le programme `c^at` n'existe
+// pas et rien n'est lu -- ces formes ne matchent pas ce motif.
+// Le prefixe (position de commande + enveloppes) est copie de CMD_TYPE_RE : la
+// ligne de CMD_TYPE_RE est reecrite par rx#5413 (#5363), cette regle ne la
+// touche pas et les deux peuvent fusionner. Le verbe interne `type` reste a
+// #5363 ; ce motif ne porte que les programmes externes.
+const CMD_CARET_VERBS = ["cat", "gc", "sls", "strings", "get-content", "select-string", "head", "tail", "less", "more", "nl"];
+const CMD_CARET_VERB =
+  "(?:" +
+  CMD_CARET_VERBS.map((v) =>
+    Array.from(v)
+      .map((ch) => "\\^?" + ch)
+      .join("")
+  ).join("|") +
+  ")(?:\\.exe|\\.com)?";
+const CMD_CARET_RE = new RegExp(
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(${CMD_CARET_VERB})(?=[\s"'\\\`(|)]|$)`,
   "gi"
 );
 
@@ -1689,6 +1711,62 @@ function scanCmdType(text, cds, ctx) {
   return { hit: null, doubtful };
 }
 
+// #5416 : le circonflexe dans le mot d'un programme externe (zone cmd.exe,
+// meme mention `cmd` que scanCmdType). Un verbe SANS circonflexe est deja vu par
+// la passe principale ou la passe jointe : il est saute ici, pour que cette
+// passe ne change que les formes qu'elle apporte. La position est rejouee dans
+// le texte brut sur la passe jointe, comme dans scanCmdType.
+function scanCmdCaret(text, cds, ctx) {
+  const { joined, map } = joinContinuations(text);
+  const rawZone = CMD_MENTION_RE.test(text);
+  const joinedZone = joined !== text && CMD_MENTION_RE.test(joined);
+  if (!rawZone && !joinedZone) return { hit: null, doubtful: false };
+  let doubtful = false;
+  let m;
+  if (rawZone) {
+    CMD_CARET_RE.lastIndex = 0;
+    while ((m = CMD_CARET_RE.exec(text)) !== null) {
+      if (m[1].indexOf("^") === -1) continue;
+      const before = m[0].slice(0, m[0].length - m[1].length);
+      const res = scanSegment(
+        text,
+        m.index + m[0].length,
+        cwdBefore(cds, m.index),
+        ctx,
+        m.index,
+        undefined,
+        true,
+        openerOf(before)
+      );
+      if (res.hit) return { hit: res.hit, doubtful: false };
+      if (res.doubtful) doubtful = true;
+    }
+  }
+  if (joinedZone) {
+    CMD_CARET_RE.lastIndex = 0;
+    while ((m = CMD_CARET_RE.exec(joined)) !== null) {
+      if (m[1].indexOf("^") === -1) continue;
+      const jend = m.index + m[0].length; // exclu : derniere lettre du verbe
+      const last = map[jend - 1];
+      if (last === undefined) continue;
+      const before = m[0].slice(0, m[0].length - m[1].length);
+      const res = scanSegment(
+        text,
+        last + 1,
+        cwdBefore(cds, map[m.index]),
+        ctx,
+        map[m.index],
+        undefined,
+        true,
+        openerOf(before)
+      );
+      if (res.hit) return { hit: res.hit, doubtful: false };
+      if (res.doubtful) doubtful = true;
+    }
+  }
+  return { hit: null, doubtful };
+}
+
 // Le guillemet qui ouvrait l'argument du verbe : la position de commande en
 // accepte un, et la regle l'a consomme. Null quand le verbe n'est pas entre
 // guillemets. `before` : ce que la regle a consomme avant le verbe (sa regarde
@@ -1868,6 +1946,10 @@ function scanCommand(command, tool) {
   const cmd = scanCmdType(text, cds, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
   if (cmd.doubtful) doubtful = true;
+  // #5416 : circonflexe dans le mot d'un programme externe (zone cmd.exe).
+  const caret = scanCmdCaret(text, cds, ctx);
+  if (caret.hit) return { hit: caret.hit, doubtful: false };
+  if (caret.doubtful) doubtful = true;
   return { hit: null, doubtful };
 }
 
