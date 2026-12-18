@@ -134,8 +134,10 @@ on:
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
       # Count re-derived from the job's own `Run ... suite` steps (#3321): it said
-      # "seven" for four suites longer than the job did. Re-counted 16/12/2026
-      # (#5452): 30 steps, the 29th (#5257) having landed without a bump.
+      # "seven" for four suites longer than the job did. Re-counted 18/12/2026
+      # (#5492): 32 `Run ... suite` steps, the 29th (#5257) having landed without a
+      # bump. The #5492 suite and its guarded script sit under scripts/scheduling/**,
+      # already in this filter.
       - 'scripts/roosync/migrate-roosync-storage.ps1'
       - 'scripts/roosync/migrate-roosync-storage.Tests.ps1'
       - 'scripts/maintenance/maintenance-workflow.ps1'
@@ -1193,6 +1195,19 @@ jobs:
       - name: Run rebuild-roo-state-manager dry-run suite (#5452)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
+      # #5492: start-meta-audit.ps1 ended with an unconditional `=== META-AUDIT SUCCESS ===;
+      # exit 0` — a child dead on a non-zero code (or an exit 0 with no report posted) was
+      # reported as a successful audit; under PS 5.1 the exit code itself read $null because
+      # the process handle was not cached before exit. The suite runs the REAL launcher as a
+      # powershell.exe 5.1 child (the engine the Claude-MetaAudit vbs launcher uses) on a
+      # $TestDrive repo layout with a fake claude .cmd pinned by CLAUDE_META_AUDIT_CLAUDE_BIN:
+      # child exit 5 -> FAILED exit 1 ; exit 0 + append tool_use in THIS session JSONL ->
+      # SUCCESS exit 0 ; exit 0 + other RSM call (or nothing) -> REPORT-UNCONFIRMED exit 3 ;
+      # fresh [FALLBACK] -> SUCCESS ; stale [FALLBACK] -> REPORT-UNCONFIRMED. Same pattern as
+      # the #5281/#5257/#5452 Windows steps above: this windows-latest step is where it runs.
+      - name: Run start-meta-audit verdict suite (#5492)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/start-meta-audit.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead

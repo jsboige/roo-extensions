@@ -54,6 +54,18 @@
           (finding po-2023 c.236 — Test-Path seul + Contains [FALLBACK] accepte un fallback
           périmé d'un cycle précédent comme valide, ce qui masque silencieusement les
           répétitions de panne.)
+    Fix: #5492 — verdict de sortie (Get-MetaAuditVerdict), plus de SUCCESS inconditionnel :
+      (1) code enfant non nul -> === META-AUDIT FAILED (child exit N) ===, exit 1 (le code
+          enfant reste dans le diagnostic) ; le timeout existant reste exit 2. Le handle du
+          processus est cache juste apres le spawn (sous PS 5.1, sans cache, ExitCode
+          se lit $null) ; un code illisible (-1) est un echec, jamais un 0.
+      (2) enfant a 0 SANS preuve de rapport attribuable A CE TIR (append roosync_dashboard
+          tool_use dans le JSONL de CETTE session, ou [FALLBACK] frais de ce run) ->
+          === META-AUDIT REPORT-UNCONFIRMED ===, exit 3. Un appel MCP quelconque, une
+          sortie texte ou un rapport antérieur ne confirment pas le rapport.
+      (3) canal inobservable (JSONL de session non identifie) -> meme verdict non confirme,
+          sans declarer une perte (pas d'alerte RAPPORT DE CYCLE PERDU).
+      Pinned par scripts/scheduling/start-meta-audit.Tests.ps1 (banc Pester isole).
 #>
 
 [CmdletBinding()]
@@ -66,6 +78,10 @@ param(
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Resolve-Path "$ScriptDir\..\.."
+# #5492 bench seam: CLAUDE_META_AUDIT_CLAUDE_BIN pins the child image (the fake claude of
+# scripts/scheduling/start-meta-audit.Tests.ps1). Unset in production, where the candidates
+# below resolve as before; no scheduled task or fleet config ever sets it.
+$ClaudeBinOverride = $env:CLAUDE_META_AUDIT_CLAUDE_BIN
 # #3345 D1: spawn-cwd guard (see path-guards.ps1) — Claude Code refuses its own
 # isolation worktree when the child cwd's drive letter case mismatches git's toplevel.
 . (Join-Path $ScriptDir '..\common\path-guards.ps1')
@@ -127,6 +143,18 @@ function Write-Log {
 }
 
 function Test-ClaudeCLI {
+    # #5492 bench seam: an explicit override is probed alone (no fall-through to the host's
+    # real claude). Unset -> the production resolution below.
+    if (-not [string]::IsNullOrWhiteSpace($ClaudeBinOverride)) {
+        try {
+            $OverrideVersion = & $ClaudeBinOverride --version 2>&1
+            Write-Log "Claude CLI: $OverrideVersion"
+            return $true
+        } catch {
+            Write-Log "Claude CLI sans reponse via ${ClaudeBinOverride}: $_" "WARN"
+            return $false
+        }
+    }
     # Probe a LAUNCHABLE image, not the bare word `claude`: on a seat where the CLI is not on PATH
     # (po-2027, 30/11: "claude n'est pas reconnu", exit 1 in 4 s) the VS Code native binary still
     # exists, and the launch block below already knows how to find it. Same resolution order.
@@ -146,6 +174,58 @@ function Test-ClaudeCLI {
     }
     Write-Log "Claude CLI non disponible: ni binaire natif de l'extension VS Code, ni sur le PATH" "ERROR"
     return $false
+}
+
+function Get-MetaAuditVerdict {
+    # #5492: the launcher's exit verdict, pure (no I/O) so the bench can pin it directly.
+    #   ChildExitCode != 0                              -> CHILD-FAILED,       exit 1
+    #   child 0 + report proof of THIS run              -> SUCCESS,            exit 0
+    #     proof = a roosync_dashboard append tool_use in THIS session's JSONL, or a fresh
+    #     [FALLBACK] file written by this run. Any other RSM call, textual output or an
+    #     earlier report does NOT confirm this run's report.
+    #   child 0 + no proof (channel observed or not)    -> REPORT-UNCONFIRMED, exit 3
+    # The timeout (exit 2) is decided earlier and never reaches this function.
+    param(
+        [int]$ChildExitCode,
+        [int]$ReportAppendCount,
+        [bool]$FallbackFresh,
+        [bool]$ChannelObserved
+    )
+    if ($ChildExitCode -ne 0) {
+        return [pscustomobject]@{
+            Verdict  = 'CHILD-FAILED'
+            ExitCode = 1
+            Banner   = "=== META-AUDIT FAILED (child exit $ChildExitCode) ==="
+            Detail   = "l'enfant a termine sur le code $ChildExitCode - rapport de ce tir non confirme"
+        }
+    }
+    if ($ReportAppendCount -gt 0) {
+        return [pscustomobject]@{
+            Verdict  = 'SUCCESS'
+            ExitCode = 0
+            Banner   = '=== META-AUDIT SUCCESS ==='
+            Detail   = "$ReportAppendCount append(s) roosync_dashboard (tool_use verifie) dans le JSONL de cette session"
+        }
+    }
+    if ($FallbackFresh) {
+        return [pscustomobject]@{
+            Verdict  = 'SUCCESS'
+            ExitCode = 0
+            Banner   = '=== META-AUDIT SUCCESS ==='
+            Detail   = '[FALLBACK] frais de ce run (rapport machine-local uniquement)'
+        }
+    }
+    if ($ChannelObserved) {
+        $Why = "enfant a 0 sans rapport attribuable a ce tir : 0 append roosync_dashboard dans le JSONL de la session, aucun [FALLBACK] frais"
+    } else {
+        $Why = "enfant a 0 ; canal de rapport inobservable (JSONL de session non identifie) - rapport non confirme, perte non declaree"
+    }
+    return [pscustomobject]@{
+        Verdict  = 'REPORT-UNCONFIRMED'
+        ExitCode = 3
+        Banner   = '=== META-AUDIT REPORT-UNCONFIRMED ==='
+        Detail   = $Why
+    }
 }
 
 # =============================================================================
@@ -425,6 +505,8 @@ $StartTime = Get-Date
 $ClaudeCmd = $null
 $LaunchableExt = @('.exe', '.cmd', '.bat', '.com')
 $ClaudeCandidates = @(
+    # #5492 bench seam: only set by the Pester bench (empty in production -> skipped below).
+    $ClaudeBinOverride,
     (Get-ChildItem -Path "$env:USERPROFILE/.vscode/extensions/anthropic.claude-code-*-win32-x64/resources/native-binary/claude.exe" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName,
     (Get-Command claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 )
@@ -474,6 +556,12 @@ try {
         -NoNewWindow `
         -PassThru
 
+    # #5492: cache the process handle BEFORE the child exits. Under Windows PowerShell 5.1
+    # (the engine the Claude-MetaAudit launcher runs under), Start-Process -PassThru loses the
+    # handle when the child exits and $ClaudeProcess.ExitCode then reads $null — measured with
+    # a probe (2026-12-18): no cache -> null; $ClaudeProcess.Handle cached right after the
+    # spawn -> Int32 5. Without this the exit code the verdict rests on was never observed.
+    $ClaudeHandle = $ClaudeProcess.Handle
     $ClaudePid = $ClaudeProcess.Id
     Write-Log "Claude process started (PID: $ClaudePid)"
 
@@ -559,6 +647,11 @@ try {
     }
 
     $ExitCode = $ClaudeProcess.ExitCode
+    if ($null -eq $ExitCode) {
+        # #5492: an unreadable code must never coerce to 0 (SUCCESS). -1 = unknown, non-zero.
+        Write-Log "Exit code enfant illisible (handle non cache ?) — traite comme un echec (code -1)" "WARN"
+        $ExitCode = -1
+    }
     $Duration = (Get-Date) - $StartTime
     Write-Log "Claude termine en $($Duration.TotalMinutes.ToString('F1')) minutes (exit code: $ExitCode)"
 
@@ -572,6 +665,11 @@ try {
     # TEMPORELLE (finding po-2023 c.236 — Test-Path seul + Contains [FALLBACK] acceptait un
     # fallback écrit par un cycle précédent comme valide, masquant les répétitions de panne).
     # Sans fallback frais (écrit par CE run) : alerte ERROR dans le log schtask.
+    # #5492: the fallback freshness is computed ONCE here so the final verdict reads it too.
+    $FallbackFile = Join-Path $RepoRoot ".claude\local\META-INTERCOM-$MachineName.md"
+    $FallbackFresh = (Test-Path $FallbackFile) -and ((Get-Item $FallbackFile).LastWriteTime -ge $StartTime) -and (([string](Get-Content $FallbackFile -Raw -ErrorAction SilentlyContinue)).Contains("[FALLBACK]"))
+    $ChannelObserved = $false
+    $ReportAppendCount = 0
     try {
         $SessionJsonl = $null
         if ($ExpectedJsonl -and (Test-Path $ExpectedJsonl)) {
@@ -595,11 +693,16 @@ try {
         if (-not $SessionJsonl) {
             Write-Log "Post-run #3142: session JSONL non identifiee (UUID $SessionId introuvable et heuristique marqueur muette) — presence check annule" "WARN"
         } else {
+            $ChannelObserved = $true
             # #3575: count REAL invocations, not substring hits. The old Select-String matched
             # the agent's own PROSE about the absent tools (plus the fallback file's Write
             # call and agent-definition snapshots): both no-RSM cycles were declared "OK"
             # (08-25: 8 substring hits, 09-10: 14) while the sessions contained 0 actual
             # mcp__roo-state-manager__ call. Truth = tool_use blocks in assistant messages.
+            # #5492: $ReportAppendCount is the report proof for the verdict: only a
+            # roosync_dashboard tool_use whose input.action is "append" counts. Another
+            # RSM call (search, browse, read) proves RSM was mounted, not that a report
+            # was posted.
             $RsmCallCount = 0
             foreach ($JsonlLine in [System.IO.File]::ReadLines($SessionJsonl.FullName)) {
                 if ($JsonlLine -notlike '*mcp__roo-state-manager__*') { continue }
@@ -609,13 +712,16 @@ try {
                     if ($Block.type -eq 'tool_use' -and $Block.name -like 'mcp__roo-state-manager__*') {
                         $RsmCallCount++
                     }
+                    if ($Block.type -eq 'tool_use' -and $Block.name -eq 'mcp__roo-state-manager__roosync_dashboard' -and
+                        $Block.input -and ($Block.input.PSObject.Properties.Name -contains 'action') -and
+                        ($Block.input.action -eq 'append')) {
+                        $ReportAppendCount++
+                    }
                 }
             }
             if ($RsmCallCount -gt 0) {
-                Write-Log "Post-run #3142: OK — $RsmCallCount appel(s) mcp__roo-state-manager__* (tool_use verifies) dans $($SessionJsonl.Name) (selection UUID)"
+                Write-Log "Post-run #3142: OK — $RsmCallCount appel(s) mcp__roo-state-manager__* (tool_use verifies) dans $($SessionJsonl.Name) (selection UUID); $ReportAppendCount append(s) roosync_dashboard"
             } else {
-                $FallbackFile = Join-Path $RepoRoot ".claude\local\META-INTERCOM-$MachineName.md"
-                $FallbackFresh = (Test-Path $FallbackFile) -and ((Get-Item $FallbackFile).LastWriteTime -ge $StartTime) -and ((Get-Content $FallbackFile -Raw -ErrorAction SilentlyContinue).Contains("[FALLBACK]"))
                 if ($FallbackFresh) {
                     Write-Log "Post-run #3142: RSM ABSENT de la session, [FALLBACK] FRAIS ($(((Get-Item $FallbackFile).LastWriteTime).ToString('o'))) dans META-INTERCOM-$MachineName.md — rapport NON perdu (visible machine-local uniquement)" "WARN"
                 } else {
@@ -664,8 +770,14 @@ try {
         }
     }
 
-    Write-Log "=== META-AUDIT SUCCESS ==="
-    exit 0
+    # #5492: the verdict comes from the child's exit code AND proof of a report of THIS run.
+    # Before, the end of the try block was an unconditional "META-AUDIT SUCCESS" exit 0 — a
+    # child that died on a non-zero code (quota, crash, claude_code_version_too_old) was
+    # reported as a successful audit, and so was an exit 0 whose session posted nothing.
+    $Verdict = Get-MetaAuditVerdict -ChildExitCode $ExitCode -ReportAppendCount $ReportAppendCount -FallbackFresh $FallbackFresh -ChannelObserved $ChannelObserved
+    Write-Log "Verdict: $($Verdict.Verdict) - $($Verdict.Detail) (exit code enfant: $ExitCode)"
+    Write-Log $Verdict.Banner
+    exit $Verdict.ExitCode
 
 } catch {
     $Duration = (Get-Date) - $StartTime
