@@ -147,7 +147,8 @@ if ($DryRun) {
         # submodule on a not-yet-upgraded checkout still emits build/).
         $indexJs = Join-Path $buildDir "index.js"
         if (-not (Test-Path $indexJs)) {
-            $indexJs = Join-Path $mcpDir "build" "index.js"
+            # #5456: PowerShell 5.1 Join-Path takes two positionals - nest the calls.
+            $indexJs = Join-Path (Join-Path $mcpDir "build") "index.js"
         }
         if (Test-Path $indexJs) {
             $size = (Get-Item $indexJs).Length

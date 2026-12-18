@@ -129,6 +129,10 @@ on:
       - 'roo-config/scripts/Sync-AlwaysAllow.ps1'
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
+      # #5456: rebuild-roo-state-manager.legacy-fallback.Tests.ps1 (unit suite)
+      # drives rebuild-roo-state-manager.ps1 as a powershell.exe 5.1 child; the
+      # guarded script must re-trigger the unit-pester job on a main push.
+      - 'scripts/mcp/rebuild-roo-state-manager.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
       # thirty Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
@@ -1222,6 +1226,13 @@ jobs:
       - name: Run rebuild-roo-state-manager dry-run suite (#5452)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
+      # #5456: the legacy build/index.js fallback bench runs the REAL
+      # rebuild-roo-state-manager.ps1 as a powershell.exe 5.1 child (Join-Path
+      # takes two positionals there). unit-pester's ubuntu runner skips the
+      # bench Describe; this windows-latest step is where the suite runs.
+      - name: Run rebuild-roo-state-manager legacy-fallback suite (#5456)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.legacy-fallback.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead
