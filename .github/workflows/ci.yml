@@ -130,12 +130,14 @@ on:
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
-      # thirty Pester suites — most execute the REAL scripts as powershell.exe
+      # thirty-four Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
       # Count re-derived from the job's own `Run ... suite` steps (#3321): it said
       # "seven" for four suites longer than the job did. Re-counted 16/12/2026
       # (#5452): 30 steps, the 29th (#5257) having landed without a bump.
+      # Re-counted 18/12/2026 (#5504): 34 steps -- #5289, #5464 and #5386 landed
+      # since without a bump, then the executor-preflight dry-run suite.
       - 'scripts/roosync/migrate-roosync-storage.ps1'
       - 'scripts/roosync/migrate-roosync-storage.Tests.ps1'
       - 'scripts/maintenance/maintenance-workflow.ps1'
@@ -1219,6 +1221,16 @@ jobs:
       - name: Run rebuild-roo-state-manager dry-run suite (#5452)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
+      # #5504: executor-preflight-dryrun.Tests.ps1 drives the REAL pre-flight preview
+      # (-DryRun) on throw-away git repositories through cmd /c (#3731: the stderr
+      # form the fleet's pre-flight uses). unit-pester's ubuntu runner has no cmd.exe:
+      # the first CI run of rx#5504 went red there with 11 failures, and that runner
+      # now plays the static contract only (the behavioural Context carries
+      # -Skip:($env:OS -ne 'Windows_NT')). Same pattern as the #4503/#4754 unit steps
+      # above: this windows-latest step is where the block runs.
+      - name: Run executor-preflight dry-run suite (#5504)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/executor-preflight-dryrun.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead

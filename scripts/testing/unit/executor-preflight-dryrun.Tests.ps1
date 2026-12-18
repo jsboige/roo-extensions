@@ -15,6 +15,12 @@
     clean preview. The preview reads the remote tip, names the post-pull gitlink,
     checks collisions against the target tree and exits 1 on anything it cannot
     settle.
+
+    Where it runs in CI: the preview reads the branch and every git line through
+    cmd.exe (#3731), which unit-pester's ubuntu runner does not have. That runner
+    plays the static contract and skips the behavioural block; the
+    marshall-scripts-pester job (windows-latest) carries this suite, and its step
+    is where the block runs (#4503/#4754 pattern).
 #>
 
 Describe 'Executor pre-flight dry run (-DryRun)' {
@@ -177,7 +183,14 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
         }
     }
 
-    Context 'behaviour on a throwaway repository' {
+    # Windows only: the pre-flight reads the branch and every git line through cmd.exe
+    # (#3731), which unit-pester's ubuntu runner does not have -- the first CI run of
+    # rx#5504 went red there with 11 failures, every preview aborted. That runner plays
+    # the static contract above and skips this block; the windows-latest step of
+    # marshall-scripts-pester (ci.yml) is where it runs. The condition reads the
+    # environment inline: a variable assigned in BeforeAll is not seen where Pester
+    # evaluates -Skip (measured: the block was then skipped on Windows as well).
+    Context 'behaviour on a throwaway repository' -Skip:($env:OS -ne 'Windows_NT') {
         BeforeEach {
             $script:root = Join-Path ([System.IO.Path]::GetTempPath()) ("preflight-dryrun-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
             New-Item -ItemType Directory -Path $script:root -Force | Out-Null
