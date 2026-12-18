@@ -1,0 +1,15 @@
+{
+  "_comment": "Decisions user deja rendues sur le provisioning d'un repli deny-sans-repli (#5365), lues par check-deny-fallback.py a chaque pre-vol. Une entree ne ferme la demande d'arbitrage que pour la machine + le workspace + l'outil nommes ; answer vaut uniquement \"no\". Le finding de la sonde reste un finding (exit 2) : seule l'action demandee change. Contract et procede d'ajout : docs/harness/reference/deny-fallback-probe.md.",
+  "decisions": [
+    {
+      "machine": "myia-po-2026",
+      "workspace": "roo-extensions",
+      "tool": "NotebookEdit",
+      "answer": "no",
+      "decided_on": "2026-12-06",
+      "question": "Q-2026-11-25-01",
+      "source": "arbitrage en bloc du user du 2026-12-06 (vers 03:45Z, en session myia-ai-01:CoursIA), rapporte par myia-ai-01:CoursIA, pas lu directement par le porteur de la decision ; sources : entree du dashboard global ai01-coursia-user-arbitrage-bloc-20261206T0400Z-p1 (myia-ai-01:CoursIA, 2026-12-06T03:51:40Z, section po-2026:roo-extensions, reponse Q-11-25-01) et DM ai01-coursia-arb-0612-rx2026 (myia-ai-01:CoursIA vers myia-po-2026:roo-extensions)",
+      "scope": "le repli jupyter-papermill n'est pas a provisionner sur ce siege ; l'edition de notebooks reste bloquee, sans contournement, sauf besoin de reparer le MCP"
+    }
+  ]
+}

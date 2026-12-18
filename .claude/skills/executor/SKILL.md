@@ -13,7 +13,7 @@ triggers:
   priority: normal
 metadata:
   author: "Roo Extensions Team"
-  version: "3.10.3"
+  version: "3.10.4"
   compatibility:
     surfaces: ["claude-code"]
     restrictions: "Requiert acces aux MCPs roo-state-manager"
@@ -21,10 +21,10 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.10.3 (Phase 0 pré-vol : `[ENV-MISSING]` — exit 1 quand le `.env` vivant du RSM est absent ou vide, #5218)
-**Precedent:** 3.10.2 (Phase 1 étape 6 : lecture du canal agrégé `fleet-view/last-check.json`, case 19 #3833)
+**Version:** 3.10.4 (Phase 0 relay `[DENY-FALLBACK]` : pas d'entrée registre quand une décision user est consignée pour le siège, #5365)
+**Precedent:** 3.10.3 (Phase 0 pré-vol : `[ENV-MISSING]` — exit 1 quand le `.env` vivant du RSM est absent ou vide, #5218)
 **Cree:** 2026-03-28
-**MAJ:** 2026-12-09 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
+**MAJ:** 2026-12-13 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
 **Usage:** `/executor`
 **Methodologie:** SDDD triple grounding (voir `docs/harness/reference/sddd-conversational-grounding.md`)
 
@@ -62,7 +62,7 @@ Executer une session de travail autonome sur les machines executantes : toutes c
    - **Deploy-lag nudge (#2591)** : si le pré-vol rend `10`, fusionner au rapport `[INFO]` le gitlink activé ; build frais sur disque ≠ hôte MCP qui le sert en mémoire.
    - **Escalade après N=3 formes absorbantes (#3605, spec user 13/09)** : sur exit `10`, le pré-vol émet une de trois banderoles. `[RESTART-REQUIRED]` (répétitions 1-2) : poster **UN** `[ASK]` user (restart full-quit VS Code) et stopper le cycle. `[ESCALATE]` (3ᵉ répétition de la forme absorbante — hôtes vivants précèdent un build que CE run n'a **pas** rebuildé) : poster **UN seul** `[ASK]`, puis stop — ni kill, ni retry automatique. `[SHORT-CYCLE]` (escalade déjà émise) : rapport **1 ligne** — pas de collecte Phase 1, pas de nouveau `[ASK]`. Dès que le pré-vol rend `0` (signature disparue), les cycles reprennent normalement.
    - **Relay `[OAUTH-EXPIRED]` (#3169 option b)** : un exit `0` peut porter le WARN non bloquant `[executor-preflight][OAUTH-EXPIRED]` (vraies erreurs API OAuth-expired dans les 48h — le discriminateur `isApiErrorMessage` exclut les citations). Le relayer sur le dashboard workspace avec le tag `WARN` (compteur + sessions touchées) : le tueur de cadence silencieux n'est visible qu'une fois relayé. Le cycle continue normalement — jamais de STOP sur ce signal.
-   - **Relay `[DENY-FALLBACK]` (#4340)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][DENY-FALLBACK]` (sonde handshake : un outil deny n'a pas de repli répondant sur ce siège). Le relayer sur le dashboard workspace avec le tag `WARN` + une entrée registre `[ASK]` : la capacité touchée (édition notebook si `NotebookEdit` deny) est **BLOQUÉE** — jamais de workaround (bytesplice JSON, `NotebookEdit`). Le provisioning du repli est une décision par workspace (arbitrage user 24/10) ; le cycle continue.
+   - **Relay `[DENY-FALLBACK]` (#4340)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][DENY-FALLBACK]` (sonde handshake : un outil deny n'a pas de repli répondant sur ce siège). Le relayer sur le dashboard workspace avec le tag `WARN` + une entrée registre `[ASK]` — sauf décision user consignée pour ce siège (#5365 : le WARN le dit, la sonde rend `[DECIDED]`) : relayer le `WARN` seul, sans `[ASK]` ni entrée registre, la question est déjà répondue. Dans les deux cas la capacité touchée (édition notebook si `NotebookEdit` deny) est **BLOQUÉE** — jamais de workaround (bytesplice JSON, `NotebookEdit`). Le provisioning du repli est une décision par workspace (arbitrage user 24/10) ; le cycle continue.
    - **Relay `[MANIFEST-DRIFT]` (#4336)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][MANIFEST-DRIFT]` (config MCP vivante ≠ manifeste déclaré `.claude/configs/fleet-manifest.json`). Le relayer sur le dashboard workspace avec le tag `WARN` : un `required` absent ou désactivé pour ce workspace = le siège ne peut pas faire son travail. Réparer la config, ou consigner une override explicite dans le manifeste — jamais de contournement, et jamais réactiver un serveur à l'aveugle (l'emplacement 3 est indexé par le chemin du workspace, #4195). Non bloquant, le cycle continue.
    - **Relay `[RULES-DEPLOY]` (#2368 volet 2)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][RULES-DEPLOY]` (`scripts/diagnostic/check-global-rules.py` : une règle de `.claude/configs/rules/` est absente, périmée ou dupliquée sur ce siège). Le relayer sur le dashboard workspace avec le tag `WARN`, puis déployer : `powershell -ExecutionPolicy Bypass -File .claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Depuis le 09/11 les règles n'ont **plus de copie projet** : un siège non déployé les perd en silence — la sonde est ce qui rend le trou visible. Non bloquant, le cycle continue.
 4. **Win-cli timeout guard** (anti-régression #2333) :
