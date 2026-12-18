@@ -4317,6 +4317,122 @@ class Volet6ClosedAfterParenAndNewCount(unittest.TestCase):
         self.assertTrue(lane["unparsed_format"])
         self.assertEqual(lane["questions"], [])
 
+    # --- (A, revue ai-01 du 18/12) une mention CONDITIONNELLE n'annonce rien --
+
+    def test_a_conditional_mention_is_not_an_announcement(self):
+        # Fixture de la revue (6402489609). Sur `main` : aucune question,
+        # entrée non parsée. Sans la garde, `announced_open` valait 1 : le
+        # conditionnel ouvrait une place et la ligne de suivi remontait comme
+        # demande utilisateur, l'entrée « parsée ».
+        lane = self.lane("[ASK-USER] a|ws — On ne repostera que si une question "
+                         "neuve apparaît.\n\n"
+                         "Piste de suivi. Demandé : (a) ou (b). Sans réponse : "
+                         "rien ne bouge.")
+        self.assertIsNone(lane["announced_open"])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_conditional_forms_do_not_count(self):
+        for text in (
+                "reposera si une question neuve apparaît.",
+                "On ne repostera que si une question neuve apparaît.",
+                "reposée au cas où une question nouvelle apparaîtrait.",
+                "Rien ne change, à moins qu'une question nouvelle ne survienne.",
+                "Pourvu qu'une question nouvelle apparaisse, l'entrée revient.",
+                "Reposté à condition qu'une question nouvelle soit posée.",
+                "L'entrée revient en cas d'une question nouvelle.",
+                "Dans l'hypothèse d'une question nouvelle, l'entrée revient.",
+                "Reposée, le cas échéant, avec une question nouvelle.",
+                "La lane ouvrirait une question nouvelle.",
+                "Il n'y aurait une question nouvelle que sur ta demande.",
+                "Reposée quand une question nouvelle apparaît.",
+                "Reposée dès qu'une question nouvelle apparaît.",
+                "L'entrée revient lorsqu'une question nouvelle est posée.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+        # Et en chiffres, sur la ligne de déclaration : même garde.
+        for text in (
+                "[ASK-USER] a|ws — repostée si 1 question nouvelle apparaît.",
+                "[ASK-USER] a|ws — la lane ouvrirait 2 questions nouvelles.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+
+    def test_assertive_sentences_are_still_announcements(self):
+        # La direction coûteuse : une vraie annonce ne doit pas disparaître.
+        for text, expected in {
+                # `cas` seul n'est pas une condition ; `sauf` annonce celle-là
+                "Dans ce cas, une question nouvelle (Q1)": 1,
+                "sans clôture, sauf une question nouvelle (Q1)": 1,
+                # une condition posée dans une phrase ANTÉRIEURE ne retire rien
+                "S'il le faut, je relance. Une question nouvelle (Q1)": 1,
+                "On ne repostera que si une question neuve apparaît. "
+                "Deux questions nouvelles (Q1, Q2)": 2,
+                "Rien ne change, à moins d'une réponse ; une question nouvelle "
+                "(Q1)": 1,
+                # rien ne se lit APRÈS le compte : un titre porte souvent un « si »
+                "Une question nouvelle (Q1) — faut-il y aller si D: descend ?": 1,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), expected)
+
+    def test_a_conditional_rule_line_does_not_hide_the_announcement_below(self):
+        # Le cas positif du volet, sous une ligne de règle conditionnelle.
+        lane = self.lane("[ASK-USER] a|ws — On ne repostera que si une question "
+                         "neuve apparaît.\n\n"
+                         "**1 question nouvelle (Z31)** — *Ce qui se passe* : "
+                         "le Doc n'est plus régénéré. *Demandé* : accepter la "
+                         "page d'autorisation (oui / plus tard). *Sans réponse* : "
+                         "relevés en lecture seule, Doc figé. *Close quand* : un "
+                         "export DOCX réussit.")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertIn("un export DOCX réussit", lane["questions"][0]["question_text"])
+
+    def test_a_still_open_total_is_read_in_the_announcement_sentence_only(self):
+        # Forme mesurée (po-2025:claudish, 11/12) : le compte « toujours
+        # ouverte » suit le compte de nouvelles DANS la phrase — inchangé.
+        self.assertIsNone(couq.announced_open(
+            "Incident Sonnet de la nuit : 2 questions nouvelles, 1 toujours "
+            "ouverte (Terra)"))
+        # Note de la revue (non bloquant) : un « reste ouvert » d'une phrase
+        # ULTÉRIEURE n'est pas un total — il neutralisait une vraie annonce.
+        self.assertEqual(couq.announced_open(
+            "Une question nouvelle. Le ticket reste ouvert."), 1)
+        self.assertEqual(couq.announced_open(
+            "Une question nouvelle ; le ticket reste ouvert."), 1)
+        self.assertEqual(couq.announced_open(
+            "**1 question nouvelle (Z30)**\nLe ticket reste ouvert."), 1)
+        # L'entrée mesurée (ai-01:LivresAgités, 09/12) : six mots séparent le
+        # total nu du début de la ligne, et « reste ouverte » vit bien plus bas
+        # (Geste 2). Sur cette entrée saine, la borne ci-dessus sans le total
+        # nu lu levait la note « 4 lues pour 2 annoncées ».
+        header = ("[ASK-USER] myia-ai-01:LivresAgités — 09/12 02:45Z — "
+                  "**3 questions + 2 gestes.** Entrée reposée : deux questions "
+                  "nouvelles (Google Drive, mises à jour automatiques) ; le "
+                  "reste est inchangé.")
+        self.assertIsNone(couq.announced_open(header))
+        lane = self.lane(
+            header + "\n\n"
+            "- **Q-Drive — Google Drive rend mon dépôt illisible : que fais-tu "
+            "?** *(nouvelle, forme fermée)*\n\n"
+            "- **Q1. Le message aux clientes — tu l'envoies ?** *(posée le "
+            "03/12, 6 j)*\n\n"
+            "- **Q2. Claudish : quel modèle, quel accès pour la production ?** "
+            "*(posée le 06/12, 3 j)*\n\n"
+            "- **Q4. Les mises à jour automatiques de WordPress : je les laisse "
+            "?** *(nouvelle)*\n\n"
+            "**Geste 2 — approuver le serveur MCP** à l'ouverture de session : "
+            "sans ce clic, une escalade de ma lane reste ouverte.")
+        self.assertIsNone(lane["announced_open"])
+        self.assertEqual(lane["question_count_open"], 4)
+        self.assertEqual(lane["declaration_notes"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
