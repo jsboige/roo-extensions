@@ -2609,6 +2609,44 @@ timed("cmd /c, 2000 `cat, a.txt (` puis une lecture (24 Ko)", "Bash", {
   command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "cat, .env" + Q,
 }, 2, 2000);
 
+// Union of #5418 and #5315/#5483 (rebase onto the rx#5470 head 1b9f45bdc). Under
+// the Bash tool the body of a PowerShell envelope is re-read since #5315, in the
+// forms #5483 taught the guard. A body that carries the cmd.exe zone -- an
+// external program, a glued separator, a blank -- is refused only by the three
+// together: on the raw text the escaped quote hides the program from the zone
+// pass (`cmd /c \"cat^ .env\"`), and without #5418 the re-read body has no rule
+// for an external program.
+// Measured on this seat 18/12 (Git Bash, Windows PowerShell 5.1, PowerShell 7,
+// cmd.exe 10.0.26300, synthetic marker in a disposable directory): each form
+// below prints the marker. A 2,520-form probe (14 programs x 3 operands x 4
+// inner shapes; 8 envelopes under Bash, 7 under PowerShell) on the hooks alone:
+// the forms below pass on `main` 47654d9c2, on the #5315 head 1b9f45bdc and on
+// the #5418 head 17abed8f8; the union refuses 300 forms none of the three
+// refuses, loses none, and all 300 are under Bash in these four envelopes.
+// Pinned here because neither suite reads the other's.
+const PS_BODY_CMD_EXT_ENVELOPES = [
+  ["-Command", (body) => "powershell -NoProfile -Command " + Q + "cmd /c " + BS + Q + body + BS + Q + Q],
+  [
+    "switch with a value, then -Command",
+    (body) => "powershell -NoProfile -ExecutionPolicy Bypass -Command " + Q + "cmd /c " + BS + Q + body + BS + Q + Q,
+  ],
+  [
+    "quoted program, -c",
+    (body) => Q + "C:/Program Files/PowerShell/7/pwsh.exe" + Q + " -NoProfile -c " + Q + "cmd /c " + BS + Q + body + BS + Q + Q,
+  ],
+  ["-CommandWithArgs", (body) => "pwsh -NoProfile -CommandWithArgs " + Q + "cmd /c " + BS + Q + body + BS + Q + Q],
+];
+for (const [envelopeName, envelope] of PS_BODY_CMD_EXT_ENVELOPES) {
+  for (const body of ["cat^ .env", "cat// .env"]) {
+    deny("zone cmd x PowerShell envelope: " + envelopeName + ", " + body + ", Bash", "Bash", {
+      command: envelope(body),
+    });
+  }
+  pass("zone cmd x PowerShell envelope: counter-proof " + envelopeName + ", cat^ a.txt, Bash", "Bash", {
+    command: envelope("cat^ a.txt"),
+  });
+}
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
