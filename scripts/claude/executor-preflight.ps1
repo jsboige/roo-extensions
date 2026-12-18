@@ -16,10 +16,17 @@
     errors (#3169, user arbitration 2026-08-20 option b). A hit emits a non-blocking warning:
     OAuth expiry silently kills the executor cadence, and the pre-flight is where that signal
     becomes visible.
+
+    -DryRun previews the envelope (parent and submodule worktree state, fetch/pull preview,
+    submodule gitlink versus HEAD, freshness helper presence) and writes NOTHING: no tracking
+    ref update, no pull, no submodule checkout, no build, no probe, no blockage state. It is
+    the dry run the UAC & dry-run rule asks for before acting on a dirty worktree (friction
+    po-2023, 18/12: untracked files in mcps/internal, no preview available).
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot
+    [string]$RepoRoot,
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -169,6 +176,73 @@ try {
         } elseif ($diskExit -ne 0) {
             Write-Host "[executor-preflight][DISK-WARN] disk check exit $diskExit (a drive under 15%, or measurement failure) - relay [WARN] on the workspace dashboard and clean own artifacts this cycle. Continuing."
         }
+    }
+
+    # -DryRun (friction po-2023, 18/12 10:11Z): the UAC & dry-run rule requires a dry run
+    # before acting on a dirty worktree, and this script had none. The preview covers the
+    # envelope and writes NOTHING: no fetch-tracking update, no pull, no submodule checkout,
+    # no build, no probe (probes can post), no blockage state. Only read-only git calls
+    # (status, rev-parse, ls-tree, rev-list, fetch --dry-run). A precondition that would
+    # stop the real run (branch not main, repo root missing, disk block) stops the preview
+    # the same way, exit 1; a completed preview exits 0.
+    if ($DryRun) {
+        Write-Host '[executor-preflight][DRY-RUN] Preview only: nothing is written (no pull, no submodule update, no build, no probe, no state file).'
+
+        # 1. Parent checkout state at stake
+        $dryParentTop = ((& git -C $RepoRoot rev-parse --show-toplevel 2>$null) | Out-String).Trim()
+        $dryParentStatus = @(& git -C $RepoRoot status --porcelain 2>$null | ForEach-Object { "$_" })
+        $dryParentTracked = @($dryParentStatus | Where-Object { $_ -notmatch '^\?\?' })
+        $dryParentUntracked = @($dryParentStatus | Where-Object { $_ -match '^\?\?' })
+        Write-Host ("[executor-preflight][DRY-RUN] parent: {0} tracked change(s), {1} untracked entry(ies)." -f $dryParentTracked.Count, $dryParentUntracked.Count)
+        foreach ($line in ($dryParentStatus | Select-Object -First 20)) { Write-Host ("[executor-preflight][DRY-RUN]   parent-entry: " + $line) }
+        if ($dryParentStatus.Count -gt 20) { Write-Host ("[executor-preflight][DRY-RUN]   ... " + ($dryParentStatus.Count - 20) + " more parent entries") }
+
+        # 2. What the synchronization would bring. fetch --dry-run contacts the remote and
+        # moves no tracking ref; the distance below is against the last-fetched origin/main.
+        $dryFetchOutput = @(& cmd /c "git -C ""$RepoRoot"" fetch --dry-run --recurse-submodules=no origin 2>&1" | ForEach-Object { "$_" })
+        $dryFetchExit = $LASTEXITCODE
+        if ($dryFetchExit -eq 0) {
+            Write-Host '[executor-preflight][DRY-RUN] fetch preview (no tracking ref updated):'
+            foreach ($line in $dryFetchOutput) { if ($line) { Write-Host ("[executor-preflight][DRY-RUN]   " + $line) } }
+            $dryCounts = @(& git -C $RepoRoot rev-list --left-right --count HEAD...origin/main 2>$null | ForEach-Object { "$_" })
+            if ($dryCounts.Count -gt 0 -and $dryCounts[0] -match '^(\d+)\s+(\d+)$') {
+                Write-Host ("[executor-preflight][DRY-RUN] against the LAST-FETCHED origin/main (a dry-run updates no ref): local-only commits {0}, commits it holds ahead of HEAD {1}." -f $Matches[1], $Matches[2])
+            }
+        } else {
+            Write-Host ("[executor-preflight][DRY-RUN] fetch preview failed (exit {0}) -- pull outcome UNKNOWN; the real run would stop here." -f $dryFetchExit)
+        }
+
+        # 3. What submodule materialization would do with mcps/internal
+        $drySubPath = Join-Path $RepoRoot 'mcps/internal'
+        $dryGitlink = ((& git -C $RepoRoot ls-tree HEAD mcps/internal 2>$null | ForEach-Object { "$_" }) -split '\s+')[2]
+        $drySubTop = $null
+        if (Test-Path $drySubPath) { $drySubTop = ((& git -C $drySubPath rev-parse --show-toplevel 2>$null) | Out-String).Trim() }
+        if (-not $drySubTop -or $drySubTop -eq $dryParentTop) {
+            if ($dryGitlink) {
+                Write-Host ("[executor-preflight][DRY-RUN] mcps/internal is not a populated submodule: the update would materialize it at gitlink {0}." -f $dryGitlink)
+            } else {
+                Write-Host '[executor-preflight][DRY-RUN] mcps/internal is not a populated submodule and HEAD declares no gitlink for it: the update would do nothing and the real run would stop on the submodule identity check.'
+            }
+        } else {
+            $drySubHead = ((& git -C $drySubPath rev-parse HEAD 2>$null) | Out-String).Trim()
+            if ($drySubHead -eq $dryGitlink) {
+                Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD {0} already matches the parent gitlink." -f $drySubHead)
+            } else {
+                Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD {0} differs from the parent gitlink {1}: the update would check out {1}." -f $drySubHead, $dryGitlink)
+            }
+            $drySubStatus = @(& git -C $drySubPath status --porcelain 2>$null | ForEach-Object { "$_" })
+            $drySubTracked = @($drySubStatus | Where-Object { $_ -notmatch '^\?\?' })
+            $drySubUntracked = @($drySubStatus | Where-Object { $_ -match '^\?\?' })
+            Write-Host ("[executor-preflight][DRY-RUN] mcps/internal worktree: {0} tracked change(s), {1} untracked entry(ies). Untracked files stay in place across a checkout; tracked changes a checkout would overwrite make git refuse." -f $drySubTracked.Count, $drySubUntracked.Count)
+            foreach ($line in ($drySubStatus | Select-Object -First 20)) { Write-Host ("[executor-preflight][DRY-RUN]   submodule-entry: " + $line) }
+            if ($drySubStatus.Count -gt 20) { Write-Host ("[executor-preflight][DRY-RUN]   ... " + ($drySubStatus.Count - 20) + " more submodule entries") }
+        }
+
+        # 4. What the rest of the envelope would run (presence only, nothing invoked)
+        $dryHelper = Join-Path $RepoRoot 'scripts/claude/ensure-build-fresh.ps1'
+        Write-Host ("[executor-preflight][DRY-RUN] freshness helper present: {0}; the real run would invoke it in strict mode after synchronization." -f (Test-Path $dryHelper))
+        Write-Host '[executor-preflight][DRY-RUN] preview complete; no write performed.'
+        exit 0
     }
 
     # No submodule recursion on the all-branch fetch: with the default
