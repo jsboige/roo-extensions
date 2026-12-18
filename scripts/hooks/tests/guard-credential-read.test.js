@@ -2408,6 +2408,40 @@ timed("PowerShell, 2000 `[IO.File]::Open(` puis cible (32 Ko)", "PowerShell", {
   command: "[IO.File]::Open(".repeat(2000) + "'.env'",
 }, 2, 2000);
 
+// Union of #5483 and #5315 (rebase onto main 47654d9c): the envelope forms #5483
+// taught the guard (`-CommandWithArgs`, a quoted program, a switch followed by its
+// value) now carry the bodies #5315 reads (comma operands, .NET reads, a wrapped
+// provider stage). Measured on this seat, 18/12: each form below passed on `main`
+// alone; the Bash ones passed on the #5315 head alone too (no #5483 in it). None
+// passes once both are in -- pinned here because neither suite reads the other's.
+for (const tool of ["Bash", "PowerShell"]) {
+  deny("#5315 x #5483 -CommandWithArgs, comma operands, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content .env,x.txt\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, .NET read, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"[IO.File]::ReadAllText('.env')\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, wrapped provider stage, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"(gci) | gc .env\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, pipeline-fed verb, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-ChildItem | Get-Content .env\"",
+  });
+  deny("#5315 x #5483 switch with a value, then -CommandWithArgs, comma operands, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -CommandWithArgs \"Get-Content .env,x.txt\"",
+  });
+  pass("#5315 x #5483 counter-proof -CommandWithArgs, benign comma operands, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content a.txt,b.txt\"",
+  });
+}
+// A quoted program: the envelope is read behind it as well.
+deny("#5315 x #5483 quoted program, -CommandWithArgs, .NET open, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::Open(\'.env\',\'Open\',\'Read\')"',
+});
+pass("#5315 x #5483 counter-proof quoted program, -CommandWithArgs, benign .NET read, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::ReadAllText(\'a.txt\')"',
+});
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
