@@ -8,8 +8,11 @@
 #   CHILD-FAILED        child exit code != 0                      -> exit 1 (child code kept in the log)
 #   REPORT-UNCONFIRMED  child exit 0, no report proof of THIS run -> exit 3
 #   SUCCESS             child exit 0 + a roosync_dashboard append tool_use in THIS session's
-#                       JSONL, or a fresh [FALLBACK] file written by this run -> exit 0
+#                       JSONL CONFIRMED by its own tool_result (not is_error), or a fresh
+#                       [FALLBACK] file written by this run -> exit 0
 #   (TIMEOUT stays exit 2; it is decided before the verdict and not exercised here.)
+# A tool_use is an attempt: an append whose tool_result says is_error (write refused by the
+# server) or that has no tool_result does not confirm the report -> REPORT-UNCONFIRMED.
 # Measured while building the bench: under PowerShell 5.1 (this bench runs the launcher under
 # that engine) $ClaudeProcess.ExitCode read $null once the child had exited — Start-Process
 # -PassThru without the handle cached loses it — so the exit code was never observed at all.
@@ -23,7 +26,8 @@
 # CLAUDE_META_AUDIT_LOG_DIR are redirected to the case directory and ROOSYNC_SHARED_PATH is
 # cleared, so the run touches no real session data, no shared store, no network, no schtask.
 # The fake child writes the session JSONL at the same UUID path the production script expects
-# ($env:USERPROFILE\.claude\projects\<encoded cwd>\<session-id>.jsonl).
+# ($env:USERPROFILE\.claude\projects\<encoded cwd>\<session-id>.jsonl), or — when the case
+# says so — under another name, so that only the marker heuristic can find the session.
 #
 # Run:  pwsh -File scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/start-meta-audit.Tests.ps1 -CI
 
@@ -52,33 +56,76 @@ if (-not $SessionId) { Write-Output 'fake-claude: missing --session-id'; exit 90
 $Cwd = (Get-Location).Path
 $Encoded = $Cwd.ToLowerInvariant() -replace '\\', '-' -replace ':', '-'
 $ProjectsDir = Join-Path (Join-Path $env:USERPROFILE '.claude\projects') $Encoded
-$JsonlPath = Join-Path $ProjectsDir "$SessionId.jsonl"
 
-function Write-SessionJsonl([string]$ToolName, $InputObject) {
+# -JsonlName: where the fake child writes its session. Anything but "<SessionId>.jsonl"
+# simulates a child that did NOT honour --session-id (the launcher then falls back to the
+# marker heuristic). -Marker puts the textual marker the heuristic looks for in the session.
+function Write-SessionJsonl([string]$ToolName, $InputObject, [string]$ResultKind = 'none', [string]$JsonlName = "$SessionId.jsonl", [switch]$Marker) {
     New-Item -ItemType Directory -Path $ProjectsDir -Force | Out-Null
+    $ToolUseId = 'toolu_bench'
     $Entry = @{
         type = 'assistant'
         message = @{
             role = 'assistant'
             content = @(
-                @{ type = 'text'; text = 'bench fake child message' },
-                @{ type = 'tool_use'; id = 'toolu_bench'; name = $ToolName; input = $InputObject }
+                @{ type = 'text'; text = if ($Marker) { 'META-ANALYSTE Claude Code (bench)' } else { 'bench fake child message' } },
+                @{ type = 'tool_use'; id = $ToolUseId; name = $ToolName; input = $InputObject }
             )
         }
     }
-    $Line = $Entry | ConvertTo-Json -Depth 8 -Compress
-    [System.IO.File]::WriteAllText($JsonlPath, $Line + "`n", [System.Text.UTF8Encoding]::new($false))
+    $Lines = @(($Entry | ConvertTo-Json -Depth 8 -Compress))
+    # ResultKind: 'none' = the tool_use has no tool_result at all (attempt without a
+    # receipt), 'ok' = a user entry carries the tool_result and it is not is_error, 'error' =
+    # the tool_result says is_error (the server refused the write). The receipt line carries
+    # NO tool name, only the tool_use_id — the realistic shape the launcher has to pair.
+    if ($ResultKind -ne 'none') {
+        $Receipt = @{
+            type = 'user'
+            message = @{
+                role = 'user'
+                content = @(
+                    @{
+                        type = 'tool_result'
+                        tool_use_id = $ToolUseId
+                        content = if ($ResultKind -eq 'error') { 'Dashboard write refused (bench)' } else { 'Message ajoute au dashboard (bench)' }
+                        is_error = ($ResultKind -eq 'error')
+                    }
+                )
+            }
+        }
+        $Lines += ($Receipt | ConvertTo-Json -Depth 8 -Compress)
+    }
+    $SessionFile = Join-Path $ProjectsDir $JsonlName
+    [System.IO.File]::WriteAllText($SessionFile, ($Lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
 }
 
 switch ($Mode) {
     'child-exit5-append' {
-        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; content = 'rapport quand meme' }
+        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; content = 'rapport quand meme' } 'ok'
         Write-Output 'fake-claude: failed after posting'
         exit 5
     }
     'append-ok' {
-        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; tags = @('META', 'claude-interactive'); content = 'rapport de ce tir' }
+        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; tags = @('META', 'claude-interactive'); content = 'rapport de ce tir' } 'ok'
         Write-Output 'fake-claude: report posted'
+        exit 0
+    }
+    'append-ok-rogue-session' {
+        # The child ignored --session-id: its session lives under another name, only the
+        # marker heuristic can find it. The report is confirmed there, and the verdict must
+        # SAY that the session was picked by the heuristic (collision risk), not by UUID.
+        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; content = 'rapport de ce tir' } 'ok' -JsonlName "$SessionId-rogue.jsonl" -Marker
+        Write-Output 'fake-claude: report posted in a session that ignored --session-id'
+        exit 0
+    }
+    'append-refused' {
+        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; content = 'rapport refuse par le serveur' } 'error'
+        Write-Output 'fake-claude: append refused by the server, still exit 0'
+        exit 0
+    }
+    'append-no-result' {
+        Write-SessionJsonl 'mcp__roo-state-manager__roosync_dashboard' @{ action = 'append'; type = 'workspace'; content = 'rapport tente sans recu' }
+        Write-Output 'fake-claude: append attempted, no receipt, exit 0'
         exit 0
     }
     'rsm-call-only' {
@@ -140,19 +187,22 @@ switch ($Mode) {
     }
 
     function script:Invoke-MetaAuditBench {
-        param([Parameter(Mandatory)]$Bench, [Parameter(Mandatory)][string]$Mode)
+        # -OverrideBin replaces the pinned fake claude (a non-launchable or failing seam);
+        # -SharedPath points ROOSYNC_SHARED_PATH at a case-local outbox (report witness).
+        param([Parameter(Mandatory)]$Bench, [Parameter(Mandatory)][string]$Mode, [string]$OverrideBin, [string]$SharedPath)
         $Saved = @{}
         foreach ($Name in @('USERPROFILE', 'APPDATA', 'CLAUDE_META_AUDIT_CLAUDE_BIN', 'CLAUDE_META_AUDIT_LOG_DIR', 'ROOSYNC_SHARED_PATH')) {
             $Saved[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
         }
         $OutFile = Join-Path $Bench.CaseDir "launcher-stdout-$Mode.txt"
         $ErrFile = Join-Path $Bench.CaseDir "launcher-stderr-$Mode.txt"
+        $PinnedBin = if ($OverrideBin) { $OverrideBin } else { $Bench.FakeCmd }
         try {
             [Environment]::SetEnvironmentVariable('USERPROFILE', $Bench.Home, 'Process')
             [Environment]::SetEnvironmentVariable('APPDATA', $Bench.AppData, 'Process')
-            [Environment]::SetEnvironmentVariable('CLAUDE_META_AUDIT_CLAUDE_BIN', $Bench.FakeCmd, 'Process')
+            [Environment]::SetEnvironmentVariable('CLAUDE_META_AUDIT_CLAUDE_BIN', $PinnedBin, 'Process')
             [Environment]::SetEnvironmentVariable('CLAUDE_META_AUDIT_LOG_DIR', $Bench.LogDir, 'Process')
-            [Environment]::SetEnvironmentVariable('ROOSYNC_SHARED_PATH', $null, 'Process')
+            [Environment]::SetEnvironmentVariable('ROOSYNC_SHARED_PATH', $SharedPath, 'Process')
             $ArgLine = "-NoProfile -ExecutionPolicy Bypass -File `"$($Bench.Script)`" -Model $Mode"
             $Launcher = Start-Process -FilePath 'powershell.exe' -ArgumentList $ArgLine -WorkingDirectory $Bench.CaseDir -NoNewWindow -PassThru -Wait -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
             $Rc = $Launcher.ExitCode
@@ -189,13 +239,97 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $r.Log | Should -Not -Match 'REPORT-UNCONFIRMED'
     }
 
-    It 'temoin positif: enfant 0 avec un append roosync_dashboard dans le JSONL de CETTE session -> SUCCESS, exit 0' {
+    It 'temoin positif: enfant 0 avec un append roosync_dashboard CONFIRME par son tool_result dans le JSONL de CETTE session -> SUCCESS, exit 0' {
         $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-ok'
         $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok'
         $r.ExitCode | Should -Be 0
         $r.Log | Should -Match 'Verdict: SUCCESS'
-        $r.Log | Should -Match '1 append\(s\) roosync_dashboard'
+        $r.Log | Should -Match '1 append\(s\) roosync_dashboard confirme\(s\) par leur tool_result'
+        $r.Log | Should -Match '\(selection UUID\)'
         $r.Log | Should -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It 'enfant 0, session trouvee par l heuristique (marqueur) et rapport confirme -> SUCCESS, exit 0, et le verdict NOMME la selection heuristique' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-ok-rogue-session'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok-rogue-session'
+        $r.ExitCode | Should -Be 0
+        $r.Log | Should -Match 'fallback heuristique \(marqueur\)'
+        $r.Log | Should -Match '1 append\(s\) roosync_dashboard confirme\(s\) par leur tool_result, 0 refuse\(s\)'
+        $r.Log | Should -Match 'Verdict: SUCCESS - .*\(selection heuristique \(marqueur\)\)'
+        $r.Log | Should -Not -Match 'selection UUID\)'
+        $r.Log | Should -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It 'append TENTE puis REFUSE (tool_result is_error), enfant 0 -> REPORT-UNCONFIRMED, exit 3, jamais SUCCESS' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-refused'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-refused'
+        $r.ExitCode | Should -Be 3
+        $r.Log | Should -Match 'exit code: 0'
+        $r.Log | Should -Match '0 append\(s\) roosync_dashboard confirme\(s\)'
+        $r.Log | Should -Match '1 refuse\(s\)'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
+        $r.Log | Should -Match '1 append\(s\) roosync_dashboard refuse\(s\) par leur tool_result'
+        $r.Log | Should -Match 'tentative sans publication ; 0 confirme\(s\).*\(selection UUID\)'
+        $r.Log | Should -Match '=== META-AUDIT REPORT-UNCONFIRMED ==='
+        $r.Log | Should -Not -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It 'append tente SANS tool_result (tentative coupee), enfant 0 -> REPORT-UNCONFIRMED, exit 3' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-no-result'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-no-result'
+        $r.ExitCode | Should -Be 3
+        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\*'
+        $r.Log | Should -Match '0 append\(s\) roosync_dashboard confirme\(s\)'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
+        $r.Log | Should -Not -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It 'jointure CLAUDE_META_AUDIT_CLAUDE_BIN non lancable (.ps1) -> ABORT exit 1, jamais de repli sur le claude de l hote' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'override-not-launchable'
+        $NotLaunchable = Join-Path (Split-Path $Bench.FakeCmd -Parent) 'fake-claude-override.ps1'
+        [System.IO.File]::WriteAllText($NotLaunchable, "Write-Output 'fake-claude 0.0.0 (bench #5492 override)'`nexit 0`n", [System.Text.UTF8Encoding]::new($false))
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -OverrideBin $NotLaunchable
+        $r.ExitCode | Should -Be 1
+        $r.Log | Should -Match 'Claude CLI: fake-claude 0.0.0'
+        $r.Log | Should -Match 'is set but is not a launchable image'
+        $r.Log | Should -Not -Match 'Claude process started'
+    }
+
+    It 'jointure dont --version sort non nul -> pre-flight refuse (ABORT Claude CLI introuvable), exit 1' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'override-bad-version'
+        $BadVersion = Join-Path (Split-Path $Bench.FakeCmd -Parent) 'fake-claude-badver.cmd'
+        [System.IO.File]::WriteAllText($BadVersion, "@echo off`r`necho fake-claude: broken install`r`nexit /b 1`r`n", [System.Text.UTF8Encoding]::new($false))
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -OverrideBin $BadVersion
+        $r.ExitCode | Should -Be 1
+        $r.Log | Should -Match '--version exit 1'
+        $r.Log | Should -Match 'ABORT: Claude CLI introuvable'
+        $r.Log | Should -Not -Match 'Claude process started'
+    }
+
+    It 'le rapport RooSync sortant porte le verdict: non confirme -> priorite HIGH + ligne Verdict' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-unconfirmed'
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path (Join-Path $Shared 'messages\outbox') -Force | Out-Null
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'dashboard-read-only' -SharedPath $Shared
+        $r.ExitCode | Should -Be 3
+        $ReportFile = Get-ChildItem -LiteralPath (Join-Path $Shared 'messages\outbox') -Filter 'msg-*-meta-audit.json' | Select-Object -First 1
+        $ReportFile | Should -Not -BeNullOrEmpty
+        $Report = Get-Content -LiteralPath $ReportFile.FullName -Raw | ConvertFrom-Json
+        $Report.priority | Should -Be 'HIGH'
+        $Report.body | Should -Match '\*\*Verdict:\*\* REPORT-UNCONFIRMED - === META-AUDIT REPORT-UNCONFIRMED === \(exit code enfant: 0\)'
+    }
+
+    It 'le rapport RooSync sortant porte le verdict: SUCCESS -> priorite LOW (inchangee)' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-success'
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path (Join-Path $Shared 'messages\outbox') -Force | Out-Null
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
+        $r.ExitCode | Should -Be 0
+        $ReportFile = Get-ChildItem -LiteralPath (Join-Path $Shared 'messages\outbox') -Filter 'msg-*-meta-audit.json' | Select-Object -First 1
+        $ReportFile | Should -Not -BeNullOrEmpty
+        $Report = Get-Content -LiteralPath $ReportFile.FullName -Raw | ConvertFrom-Json
+        $Report.priority | Should -Be 'LOW'
+        $Report.body | Should -Match '\*\*Verdict:\*\* SUCCESS - === META-AUDIT SUCCESS ==='
     }
 
     It 'enfant 0 avec un appel MCP qui n est pas un append (roosync_search) -> REPORT-UNCONFIRMED, exit 3' {

@@ -60,9 +60,10 @@
           processus est cache juste apres le spawn (sous PS 5.1, sans cache, ExitCode
           se lit $null) ; un code illisible (-1) est un echec, jamais un 0.
       (2) enfant a 0 SANS preuve de rapport attribuable A CE TIR (append roosync_dashboard
-          tool_use dans le JSONL de CETTE session, ou [FALLBACK] frais de ce run) ->
-          === META-AUDIT REPORT-UNCONFIRMED ===, exit 3. Un appel MCP quelconque, une
-          sortie texte ou un rapport antérieur ne confirment pas le rapport.
+          tool_use dans le JSONL de CETTE session dont le tool_result n'est pas is_error —
+          un append REFUSE est une tentative, pas un rapport —, ou [FALLBACK] frais de ce
+          run) -> === META-AUDIT REPORT-UNCONFIRMED ===, exit 3. Un appel MCP quelconque,
+          une sortie texte ou un rapport antérieur ne confirment pas le rapport.
       (3) canal inobservable (JSONL de session non identifie) -> meme verdict non confirme,
           sans declarer une perte (pas d'alerte RAPPORT DE CYCLE PERDU).
       Pinned par scripts/scheduling/start-meta-audit.Tests.ps1 (banc Pester isole).
@@ -148,7 +149,14 @@ function Test-ClaudeCLI {
     if (-not [string]::IsNullOrWhiteSpace($ClaudeBinOverride)) {
         try {
             $OverrideVersion = & $ClaudeBinOverride --version 2>&1
+            $OverrideRc = $LASTEXITCODE
             Write-Log "Claude CLI: $OverrideVersion"
+            # A probe that EXITS non-zero (while printing an error) is not a usable CLI:
+            # `&` does not throw on a non-zero native exit, so the code has to be read.
+            if ($null -ne $OverrideRc -and $OverrideRc -ne 0) {
+                Write-Log "Claude CLI override ${ClaudeBinOverride}: --version exit $OverrideRc" "WARN"
+                return $false
+            }
             return $true
         } catch {
             Write-Log "Claude CLI sans reponse via ${ClaudeBinOverride}: $_" "WARN"
@@ -166,8 +174,10 @@ function Test-ClaudeCLI {
         if (-not $Probe) { continue }
         try {
             $Version = & $Probe --version 2>&1
+            $ProbeRc = $LASTEXITCODE
             Write-Log "Claude CLI: $Version"
-            return $true
+            if ($null -eq $ProbeRc -or $ProbeRc -eq 0) { return $true }
+            Write-Log "Claude CLI ${Probe}: --version exit $ProbeRc" "WARN"
         } catch {
             Write-Log "Claude CLI sans reponse via ${Probe}: $_" "WARN"
         }
@@ -180,16 +190,22 @@ function Get-MetaAuditVerdict {
     # #5492: the launcher's exit verdict, pure (no I/O) so the bench can pin it directly.
     #   ChildExitCode != 0                              -> CHILD-FAILED,       exit 1
     #   child 0 + report proof of THIS run              -> SUCCESS,            exit 0
-    #     proof = a roosync_dashboard append tool_use in THIS session's JSONL, or a fresh
-    #     [FALLBACK] file written by this run. Any other RSM call, textual output or an
-    #     earlier report does NOT confirm this run's report.
+    #     proof = a roosync_dashboard append tool_use in THIS session's JSONL whose own
+    #     tool_result is not is_error (an append that was REFUSED is an attempt, not a
+    #     published report), or a fresh [FALLBACK] file written by this run. Any other RSM
+    #     call, textual output, an earlier report or an unconfirmed append does NOT confirm
+    #     this run's report.
     #   child 0 + no proof (channel observed or not)    -> REPORT-UNCONFIRMED, exit 3
     # The timeout (exit 2) is decided earlier and never reaches this function.
     param(
         [int]$ChildExitCode,
         [int]$ReportAppendCount,
         [bool]$FallbackFresh,
-        [bool]$ChannelObserved
+        [bool]$ChannelObserved,
+        # appends whose tool_result says is_error (diagnostic of the unconfirmed verdict)
+        [int]$RefusedAppendCount = 0,
+        # how the session JSONL was picked: 'UUID' (--session-id) or 'heuristique (marqueur)'
+        [string]$SessionSelection = 'UUID'
     )
     if ($ChildExitCode -ne 0) {
         return [pscustomobject]@{
@@ -204,7 +220,7 @@ function Get-MetaAuditVerdict {
             Verdict  = 'SUCCESS'
             ExitCode = 0
             Banner   = '=== META-AUDIT SUCCESS ==='
-            Detail   = "$ReportAppendCount append(s) roosync_dashboard (tool_use verifie) dans le JSONL de cette session"
+            Detail   = "$ReportAppendCount append(s) roosync_dashboard confirme(s) par leur tool_result dans le JSONL de la session (selection $SessionSelection)"
         }
     }
     if ($FallbackFresh) {
@@ -216,7 +232,10 @@ function Get-MetaAuditVerdict {
         }
     }
     if ($ChannelObserved) {
-        $Why = "enfant a 0 sans rapport attribuable a ce tir : 0 append roosync_dashboard dans le JSONL de la session, aucun [FALLBACK] frais"
+        $Why = "enfant a 0 sans rapport attribuable a ce tir : 0 append(s) roosync_dashboard confirme(s) dans le JSONL de la session (selection $SessionSelection), aucun [FALLBACK] frais"
+        if ($RefusedAppendCount -gt 0) {
+            $Why = "enfant a 0 sans rapport attribuable a ce tir : $RefusedAppendCount append(s) roosync_dashboard refuse(s) par leur tool_result (is_error) - tentative sans publication ; 0 confirme(s), aucun [FALLBACK] frais (selection $SessionSelection)"
+        }
     } else {
         $Why = "enfant a 0 ; canal de rapport inobservable (JSONL de session non identifie) - rapport non confirme, perte non declaree"
     }
@@ -504,20 +523,30 @@ $StartTime = Get-Date
 # Resolution order mirrors spawn-claude.ps1: VS Code native binary, then the .cmd shim.
 $ClaudeCmd = $null
 $LaunchableExt = @('.exe', '.cmd', '.bat', '.com')
-$ClaudeCandidates = @(
-    # #5492 bench seam: only set by the Pester bench (empty in production -> skipped below).
-    $ClaudeBinOverride,
-    (Get-ChildItem -Path "$env:USERPROFILE/.vscode/extensions/anthropic.claude-code-*-win32-x64/resources/native-binary/claude.exe" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName,
-    (Get-Command claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-)
-foreach ($c in $ClaudeCandidates) {
-    if ($c -and ([System.IO.Path]::GetExtension($c).ToLowerInvariant() -in $LaunchableExt)) { $ClaudeCmd = $c; break }
-}
-if (-not $ClaudeCmd) {
-    $seen = ($ClaudeCandidates | Where-Object { $_ }) -join ', '
-    if (-not $seen) { $seen = '(none)' }
-    Write-Log "ABORT: no launchable 'claude' image found. Start-Process needs .exe/.cmd/.bat — a bare claude.ps1 is NOT launchable. Candidates seen: $seen" "ERROR"
-    exit 1
+if (-not [string]::IsNullOrWhiteSpace($ClaudeBinOverride)) {
+    # #5492 bench seam: only set by the Pester bench (empty in production). The override
+    # PINS the child image: when it is not a launchable image the launcher aborts here —
+    # it never falls through to the host's real claude.
+    if ([System.IO.Path]::GetExtension($ClaudeBinOverride).ToLowerInvariant() -in $LaunchableExt) {
+        $ClaudeCmd = $ClaudeBinOverride
+    } else {
+        Write-Log "ABORT: CLAUDE_META_AUDIT_CLAUDE_BIN=$ClaudeBinOverride is set but is not a launchable image (.exe/.cmd/.bat/.com) - no fallback to the host claude" "ERROR"
+        exit 1
+    }
+} else {
+    $ClaudeCandidates = @(
+        (Get-ChildItem -Path "$env:USERPROFILE/.vscode/extensions/anthropic.claude-code-*-win32-x64/resources/native-binary/claude.exe" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1).FullName,
+        (Get-Command claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    )
+    foreach ($c in $ClaudeCandidates) {
+        if ($c -and ([System.IO.Path]::GetExtension($c).ToLowerInvariant() -in $LaunchableExt)) { $ClaudeCmd = $c; break }
+    }
+    if (-not $ClaudeCmd) {
+        $seen = ($ClaudeCandidates | Where-Object { $_ }) -join ', '
+        if (-not $seen) { $seen = '(none)' }
+        Write-Log "ABORT: no launchable 'claude' image found. Start-Process needs .exe/.cmd/.bat — a bare claude.ps1 is NOT launchable. Candidates seen: $seen" "ERROR"
+        exit 1
+    }
 }
 Write-Log "Claude binary: $ClaudeCmd"
 
@@ -669,11 +698,14 @@ try {
     $FallbackFile = Join-Path $RepoRoot ".claude\local\META-INTERCOM-$MachineName.md"
     $FallbackFresh = (Test-Path $FallbackFile) -and ((Get-Item $FallbackFile).LastWriteTime -ge $StartTime) -and (([string](Get-Content $FallbackFile -Raw -ErrorAction SilentlyContinue)).Contains("[FALLBACK]"))
     $ChannelObserved = $false
+    $JsonlSelection = 'aucune'
     $ReportAppendCount = 0
+    $ReportAppendRefusedCount = 0
     try {
         $SessionJsonl = $null
         if ($ExpectedJsonl -and (Test-Path $ExpectedJsonl)) {
             $SessionJsonl = Get-Item $ExpectedJsonl
+            $JsonlSelection = 'UUID'
         } else {
             # Defensive fallback: if --session-id was not honored (older Claude binary,
             # launchable wrapping the shim, etc.) fall back to the marker heuristic. This
@@ -689,6 +721,7 @@ try {
                 } |
                 Sort-Object LastWriteTime -Descending |
                 Select-Object -First 1
+            if ($SessionJsonl) { $JsonlSelection = 'heuristique (marqueur)' }
         }
         if (-not $SessionJsonl) {
             Write-Log "Post-run #3142: session JSONL non identifiee (UUID $SessionId introuvable et heuristique marqueur muette) — presence check annule" "WARN"
@@ -703,24 +736,47 @@ try {
             # roosync_dashboard tool_use whose input.action is "append" counts. Another
             # RSM call (search, browse, read) proves RSM was mounted, not that a report
             # was posted.
+            # A tool_use is an ATTEMPT. The append counts only once its own tool_result
+            # (user entry, same tool_use_id, written after the assistant entry) is read and
+            # is not is_error: a write refused by the server (dashboard cap, RSM down) while
+            # the child still exits 0 is a common form of the very defect pinned here. A
+            # refused append or one with no result does not confirm the report.
             $RsmCallCount = 0
+            $AppendToolUseIds = New-Object 'System.Collections.Generic.HashSet[string]'
+            $AppendConfirmedIds = New-Object 'System.Collections.Generic.HashSet[string]'
+            $AppendRefusedIds = New-Object 'System.Collections.Generic.HashSet[string]'
             foreach ($JsonlLine in [System.IO.File]::ReadLines($SessionJsonl.FullName)) {
-                if ($JsonlLine -notlike '*mcp__roo-state-manager__*') { continue }
+                if ($JsonlLine -notlike '*mcp__roo-state-manager__*' -and $JsonlLine -notlike '*tool_result*') { continue }
                 try { $Entry = $JsonlLine | ConvertFrom-Json } catch { continue }
-                if ($Entry.type -ne 'assistant') { continue }
-                foreach ($Block in @($Entry.message.content)) {
-                    if ($Block.type -eq 'tool_use' -and $Block.name -like 'mcp__roo-state-manager__*') {
-                        $RsmCallCount++
+                if ($Entry.type -eq 'assistant') {
+                    foreach ($Block in @($Entry.message.content)) {
+                        if ($Block.type -eq 'tool_use' -and $Block.name -like 'mcp__roo-state-manager__*') {
+                            $RsmCallCount++
+                        }
+                        if ($Block.type -eq 'tool_use' -and $Block.name -eq 'mcp__roo-state-manager__roosync_dashboard' -and
+                            $Block.input -and ($Block.input.PSObject.Properties.Name -contains 'action') -and
+                            ($Block.input.action -eq 'append') -and -not [string]::IsNullOrEmpty([string]$Block.id)) {
+                            [void]$AppendToolUseIds.Add([string]$Block.id)
+                        }
                     }
-                    if ($Block.type -eq 'tool_use' -and $Block.name -eq 'mcp__roo-state-manager__roosync_dashboard' -and
-                        $Block.input -and ($Block.input.PSObject.Properties.Name -contains 'action') -and
-                        ($Block.input.action -eq 'append')) {
-                        $ReportAppendCount++
+                } elseif ($Entry.type -eq 'user') {
+                    foreach ($Block in @($Entry.message.content)) {
+                        if ($Block.type -eq 'tool_result' -and $AppendToolUseIds.Contains([string]$Block.tool_use_id)) {
+                            if ($Block.is_error -eq $true) {
+                                [void]$AppendRefusedIds.Add([string]$Block.tool_use_id)
+                            } else {
+                                [void]$AppendConfirmedIds.Add([string]$Block.tool_use_id)
+                            }
+                        }
                     }
                 }
             }
+            foreach ($AppendId in $AppendConfirmedIds) {
+                if (-not $AppendRefusedIds.Contains($AppendId)) { $ReportAppendCount++ }
+            }
+            $ReportAppendRefusedCount = $AppendRefusedIds.Count
             if ($RsmCallCount -gt 0) {
-                Write-Log "Post-run #3142: OK — $RsmCallCount appel(s) mcp__roo-state-manager__* (tool_use verifies) dans $($SessionJsonl.Name) (selection UUID); $ReportAppendCount append(s) roosync_dashboard"
+                Write-Log "Post-run #3142: OK — $RsmCallCount appel(s) mcp__roo-state-manager__* (tool_use verifies) dans $($SessionJsonl.Name) (selection $JsonlSelection); $ReportAppendCount append(s) roosync_dashboard confirme(s) par leur tool_result, $ReportAppendRefusedCount refuse(s)"
             } else {
                 if ($FallbackFresh) {
                     Write-Log "Post-run #3142: RSM ABSENT de la session, [FALLBACK] FRAIS ($(((Get-Item $FallbackFile).LastWriteTime).ToString('o'))) dans META-INTERCOM-$MachineName.md — rapport NON perdu (visible machine-local uniquement)" "WARN"
@@ -743,38 +799,43 @@ try {
         Write-Log "  $line"
     }
 
+    # #5492: the verdict comes from the child's exit code AND proof of a report of THIS run.
+    # Before, the end of the try block was an unconditional "META-AUDIT SUCCESS" exit 0 — a
+    # child that died on a non-zero code (quota, crash, claude_code_version_too_old) was
+    # reported as a successful audit, and so was an exit 0 whose session posted nothing.
+    # It is decided BEFORE the RooSync report below so that the report carries it.
+    $Verdict = Get-MetaAuditVerdict -ChildExitCode $ExitCode -ReportAppendCount $ReportAppendCount -FallbackFresh $FallbackFresh -ChannelObserved $ChannelObserved -RefusedAppendCount $ReportAppendRefusedCount -SessionSelection $JsonlSelection
+
     # Envoyer un rapport RooSync (si ROOSYNC_SHARED_PATH configure)
     $SharedPath = $env:ROOSYNC_SHARED_PATH
     if ($SharedPath) {
         Write-Log "Envoi rapport RooSync..."
         $ReportSubject = "Meta-Audit Report - $MachineName - $Today"
-        $ReportBody = "## Meta-Audit Report`n`n**Machine:** $MachineName`n**Date:** $Today`n**Duration:** $($Duration.TotalMinutes.ToString('F1')) min`n**Model:** $Model`n`n### Output (last 10 lines)`n$(($AllOutputLines | Select-Object -Last 10) -join "`n")"
+        $ReportBody = "## Meta-Audit Report`n`n**Machine:** $MachineName`n**Date:** $Today`n**Duration:** $($Duration.TotalMinutes.ToString('F1')) min`n**Model:** $Model`n**Verdict:** $($Verdict.Verdict) - $($Verdict.Banner) (exit code enfant: $ExitCode)`n`n### Output (last 10 lines)`n$(($AllOutputLines | Select-Object -Last 10) -join "`n")"
 
         # Ecrire le rapport en JSON dans l'outbox
         $OutboxPath = Join-Path $SharedPath "messages\outbox"
         if (Test-Path $OutboxPath) {
             $ReportId = "msg-$(Get-Date -Format 'yyyyMMddTHHmmss')-meta-audit"
+            # A run that FAILED or whose report is UNCONFIRMED must not reach ai-01 looking
+            # like a routine LOW report.
+            $ReportPriority = if ($Verdict.Verdict -eq 'SUCCESS') { 'LOW' } else { 'HIGH' }
             $Report = @{
                 id = $ReportId
                 from = "$MachineName`:roo-extensions"
                 to = "myia-ai-01"
                 subject = $ReportSubject
                 body = $ReportBody
-                priority = "LOW"
+                priority = $ReportPriority
                 timestamp = (Get-Date -Format "o")
                 status = "unread"
             } | ConvertTo-Json -Depth 3
             $ReportFile = Join-Path $OutboxPath "$ReportId.json"
             [System.IO.File]::WriteAllText($ReportFile, $Report, [System.Text.UTF8Encoding]::new($false))
-            Write-Log "Rapport RooSync envoye: $ReportId"
+            Write-Log "Rapport RooSync envoye: $ReportId (verdict $($Verdict.Verdict), priorite $ReportPriority)"
         }
     }
 
-    # #5492: the verdict comes from the child's exit code AND proof of a report of THIS run.
-    # Before, the end of the try block was an unconditional "META-AUDIT SUCCESS" exit 0 — a
-    # child that died on a non-zero code (quota, crash, claude_code_version_too_old) was
-    # reported as a successful audit, and so was an exit 0 whose session posted nothing.
-    $Verdict = Get-MetaAuditVerdict -ChildExitCode $ExitCode -ReportAppendCount $ReportAppendCount -FallbackFresh $FallbackFresh -ChannelObserved $ChannelObserved
     Write-Log "Verdict: $($Verdict.Verdict) - $($Verdict.Detail) (exit code enfant: $ExitCode)"
     Write-Log $Verdict.Banner
     exit $Verdict.ExitCode
