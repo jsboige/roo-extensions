@@ -22,8 +22,9 @@
     dry-run rule asks for before acting on a dirty worktree (friction po-2023, 18/12:
     untracked files in mcps/internal). It reads the remote tip (ls-remote) and previews the
     pull and the submodule update against the gitlink that tip declares; exit 1 when the
-    remote is unreadable, the target is not fetched locally, or the checkout would refuse
-    or strand local work.
+    remote is unreadable, the target is not fetched locally, a read the preview depends on
+    fails, or the checkout would refuse, overwrite or strand local work (untracked,
+    ignored or tracked files).
 #>
 [CmdletBinding()]
 param(
@@ -62,6 +63,45 @@ function Invoke-DryGit {
     $out = @(& cmd /c "git -C ""$root"" $CommandLine 2>nul")
     $script:DryGitExit = $LASTEXITCODE
     return $out
+}
+
+# A read whose result feeds a verdict must be able to say "unknown". With git's stderr
+# dropped at the cmd.exe layer (Invoke-DryGit), a failed read comes back as an empty list,
+# which the preview would read as "nothing to report" (review NanoClaw, 18/12 17:46Z:
+# corrupt index -> `status --porcelain` exits 128 -> "0 tracked change(s)", exit 0). Every
+# dry-run read goes through here; a non-zero exit stops the preview and names the command.
+# The two `cat-file -e` probes keep the raw Invoke-DryGit: "not found" is their expected
+# answer and each names its own remedy.
+function Read-DryGit {
+    param([string]$GitDir, [string]$CommandLine)
+    $out = Invoke-DryGit $GitDir $CommandLine
+    if ($script:DryGitExit -ne 0) {
+        Write-Host ("[executor-preflight][DRY-RUN] git -C {0} {1} failed with exit {2}: what it reads is UNKNOWN, not empty -- the preview drops git's stderr, run that command yourself to read its error. Preview incomplete, exit 1." -f $GitDir, $CommandLine, $script:DryGitExit)
+        exit 1
+    }
+    return $out
+}
+
+# Classifies one local path against the tree the checkout would bring: a file of the target
+# tree at this path, a directory there, or a file where the target has the path of a
+# directory. $Kind names the list in the message ("untracked file", "ignored file",
+# "ignored directory"); -Directory for an entry that is itself a directory (a target
+# directory at the same path is no collision then). Returns the collision line or $null.
+function Get-DryCollision {
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$TargetFiles,
+        [System.Collections.Generic.HashSet[string]]$TargetDirs,
+        [string]$Kind,
+        [switch]$Directory
+    )
+    if ($TargetFiles.Contains($Path)) { return "$Path ($Kind; a file of the target tree has this path)" }
+    if (-not $Directory -and $TargetDirs.Contains($Path)) { return "$Path ($Kind; the target tree has a directory at this path)" }
+    $parts = $Path.Split('/')
+    for ($i = 1; $i -lt $parts.Length; $i++) {
+        if ($TargetFiles.Contains(($parts[0..($i - 1)] -join '/'))) { return "$Path ($Kind; a file of the target tree has the path of its directory)" }
+    }
+    return $null
 }
 
 # The one helper line that explains a failed run (#4918): its first [ERROR] line or, when
@@ -199,18 +239,18 @@ try {
     # rule requires a dry run before acting on a dirty worktree, and this script had none.
     # The preview covers the envelope and writes NOTHING: no fetch-tracking update, no pull,
     # no submodule checkout, no build, no probe (probes can post), no blockage state. Only
-    # read-only git calls (status, rev-parse, ls-tree, ls-remote, cat-file, rev-list). A
-    # precondition that would stop the real run (branch not main, repo root missing, disk
-    # block) stops the preview the same way, exit 1; so does what the preview cannot
-    # settle -- remote main unreadable, post-pull target not fetched locally, collision
-    # check impossible, or a checkout that would refuse, overwrite or strand local work.
-    # A completed preview exits 0.
+    # read-only git calls (status, rev-parse, ls-tree, ls-remote, cat-file, rev-list,
+    # ls-files, diff, for-each-ref). A precondition that would stop the real run (branch not
+    # main, repo root missing, disk block) stops the preview the same way, exit 1; so does
+    # what the preview cannot settle -- remote main unreadable, post-pull target not
+    # fetched locally, a git read that fails, collision check impossible, or a checkout
+    # that would refuse, overwrite or strand local work. A completed preview exits 0.
     if ($DryRun) {
         Write-Host '[executor-preflight][DRY-RUN] Preview only: nothing is written (no pull, no submodule update, no build, no probe, no state file).'
 
         # 1. Parent checkout state at stake
-        $dryParentTop = ((Invoke-DryGit $RepoRoot 'rev-parse --show-toplevel') -join ' ').Trim()
-        $dryParentStatus = @(Invoke-DryGit $RepoRoot 'status --porcelain')
+        $dryParentTop = ((Read-DryGit $RepoRoot 'rev-parse --show-toplevel') -join ' ').Trim()
+        $dryParentStatus = @(Read-DryGit $RepoRoot 'status --porcelain')
         $dryParentTracked = @($dryParentStatus | Where-Object { $_ -notmatch '^\?\?' })
         $dryParentUntracked = @($dryParentStatus | Where-Object { $_ -match '^\?\?' })
         Write-Host ("[executor-preflight][DRY-RUN] parent: {0} tracked change(s), {1} untracked entry(ies)." -f $dryParentTracked.Count, $dryParentUntracked.Count)
@@ -236,7 +276,7 @@ try {
             Write-Host '[executor-preflight][DRY-RUN] pull outcome UNKNOWN -- the real run would stop on its fetch. Preview incomplete, exit 1.'
             exit 1
         }
-        $dryHead = ((Invoke-DryGit $RepoRoot 'rev-parse HEAD') -join ' ').Trim()
+        $dryHead = ((Read-DryGit $RepoRoot 'rev-parse HEAD') -join ' ').Trim()
         Write-Host ("[executor-preflight][DRY-RUN] remote main is {0}; local HEAD is {1}." -f $dryTarget, $dryHead)
         Invoke-DryGit $RepoRoot "cat-file -e ""$dryTarget^{commit}""" | Out-Null
         if ($script:DryGitExit -ne 0) {
@@ -244,20 +284,20 @@ try {
             Write-Host '[executor-preflight][DRY-RUN] post-pull target UNKNOWN -- preview incomplete, exit 1.'
             exit 1
         }
-        $dryBring = ((Invoke-DryGit $RepoRoot "rev-list --count $dryHead..$dryTarget") -join ' ').Trim()
-        $dryLocalOnly = ((Invoke-DryGit $RepoRoot "rev-list --count $dryTarget..$dryHead") -join ' ').Trim()
+        $dryBring = ((Read-DryGit $RepoRoot "rev-list --count $dryHead..$dryTarget") -join ' ').Trim()
+        $dryLocalOnly = ((Read-DryGit $RepoRoot "rev-list --count $dryTarget..$dryHead") -join ' ').Trim()
         Write-Host ("[executor-preflight][DRY-RUN] the pull would bring {0} commit(s) to HEAD and leave {1} local-only commit(s) (a pull merges when the local branch has its own commits; --no-rebase)." -f $dryBring, $dryLocalOnly)
 
         # 3. What submodule materialization would do with mcps/internal, against the gitlink
         # the pull would bring (the tree of $dryTarget, not of HEAD).
         $drySubPath = Join-Path $RepoRoot 'mcps/internal'
-        $dryHeadGitlink = ((Invoke-DryGit $RepoRoot 'ls-tree HEAD mcps/internal') -split '\s+')[2]
-        $dryGitlink = ((Invoke-DryGit $RepoRoot "ls-tree $dryTarget mcps/internal") -split '\s+')[2]
+        $dryHeadGitlink = ((Read-DryGit $RepoRoot 'ls-tree HEAD mcps/internal') -split '\s+')[2]
+        $dryGitlink = ((Read-DryGit $RepoRoot "ls-tree $dryTarget mcps/internal") -split '\s+')[2]
         if ($dryHeadGitlink -ne $dryGitlink) {
             Write-Host ("[executor-preflight][DRY-RUN] mcps/internal gitlink: parent HEAD declares {0}, remote main declares {1} -- the update would check out {1}." -f $dryHeadGitlink, $dryGitlink)
         }
         $drySubTop = $null
-        if (Test-Path $drySubPath) { $drySubTop = ((Invoke-DryGit $drySubPath 'rev-parse --show-toplevel') -join ' ').Trim() }
+        if (Test-Path $drySubPath) { $drySubTop = ((Read-DryGit $drySubPath 'rev-parse --show-toplevel') -join ' ').Trim() }
         if (-not $drySubTop -or $drySubTop -eq $dryParentTop) {
             if ($dryGitlink) {
                 Write-Host ("[executor-preflight][DRY-RUN] mcps/internal is not a populated submodule: the update would materialize it at gitlink {0} (declared by remote main)." -f $dryGitlink)
@@ -265,13 +305,13 @@ try {
                 Write-Host '[executor-preflight][DRY-RUN] mcps/internal is not a populated submodule and remote main declares no gitlink for it: the update would do nothing and the real run would stop on the submodule identity check.'
             }
         } else {
-            $drySubHead = ((Invoke-DryGit $drySubPath 'rev-parse HEAD') -join ' ').Trim()
+            $drySubHead = ((Read-DryGit $drySubPath 'rev-parse HEAD') -join ' ').Trim()
             if ($drySubHead -eq $dryGitlink) {
                 Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD {0} already matches the gitlink remote main declares." -f $drySubHead)
             } else {
                 Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD {0} differs from that gitlink: the update would check out {1}." -f $drySubHead, $dryGitlink)
             }
-            $drySubStatus = @(Invoke-DryGit $drySubPath 'status --porcelain')
+            $drySubStatus = @(Read-DryGit $drySubPath 'status --porcelain')
             $drySubTracked = @($drySubStatus | Where-Object { $_ -notmatch '^\?\?' })
             $drySubUntracked = @($drySubStatus | Where-Object { $_ -match '^\?\?' })
             Write-Host ("[executor-preflight][DRY-RUN] mcps/internal worktree: {0} tracked change(s), {1} untracked entry(ies)." -f $drySubTracked.Count, $drySubUntracked.Count)
@@ -289,31 +329,50 @@ try {
             $dryTargetDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             # core.quotepath=false on every list below: names come raw on both sides, so a
             # non-ASCII path compares equal whatever code page decoded the output.
-            foreach ($p in (Invoke-DryGit $drySubPath "-c core.quotepath=false ls-tree -r --name-only $dryGitlink")) {
+            foreach ($p in (Read-DryGit $drySubPath "-c core.quotepath=false ls-tree -r --name-only $dryGitlink")) {
                 if (-not $p) { continue }
                 [void]$dryTargetFiles.Add($p)
                 $parts = $p.Split('/')
                 for ($i = 1; $i -lt $parts.Length; $i++) { [void]$dryTargetDirs.Add(($parts[0..($i - 1)] -join '/')) }
             }
             $dryCollisions = @()
-            foreach ($p in (Invoke-DryGit $drySubPath '-c core.quotepath=false ls-files --others --exclude-standard')) {
+            $dryIgnoredHits = @()
+            foreach ($p in (Read-DryGit $drySubPath '-c core.quotepath=false ls-files --others --exclude-standard')) {
                 if (-not $p) { continue }
-                if ($dryTargetFiles.Contains($p)) {
-                    $dryCollisions += "$p (untracked file; a file of the target tree has this path)"
-                } elseif ($dryTargetDirs.Contains($p)) {
-                    $dryCollisions += "$p (untracked file; the target tree has a directory at this path)"
-                } else {
-                    $parts = $p.Split('/')
-                    for ($i = 1; $i -lt $parts.Length; $i++) {
-                        if ($dryTargetFiles.Contains(($parts[0..($i - 1)] -join '/'))) {
-                            $dryCollisions += "$p (untracked file; a file of the target tree has the path of its directory)"
-                            break
-                        }
-                    }
+                $hit = Get-DryCollision -Path $p -TargetFiles $dryTargetFiles -TargetDirs $dryTargetDirs -Kind 'untracked file'
+                if ($hit) { $dryCollisions += $hit }
+            }
+            # Ignored files are outside the --exclude-standard list above, and git does not
+            # protect them: a checkout replaces an ignored file or directory that sits at a
+            # path of the target tree and stops for none of them (measured git 2.55, four
+            # shapes: file at a target file path, file at a target directory path, file
+            # under a path the target holds as a file, directory at a target file path; an
+            # ignored file beside an incoming file, not at its path, is left alone). Named
+            # here, and they stop the preview like the untracked ones do: the real run
+            # would not stop (review NanoClaw, 18/12 17:46Z). --directory collapses whole
+            # ignored directories (127 042 listed files -> 75 entries and 9.5 s -> 0.4 s on
+            # the real submodule); a collapsed directory is listed before its own files
+            # (a/ then a/b), so one report per directory, not one per file under it.
+            $dryIgnoredDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+            foreach ($p in (Read-DryGit $drySubPath '-c core.quotepath=false ls-files --others -i --exclude-standard --directory')) {
+                if (-not $p) { continue }
+                $isDir = $p.EndsWith('/')
+                $name = $p.TrimEnd('/')
+                $parts = $name.Split('/')
+                $under = $false
+                for ($i = 1; $i -lt $parts.Length; $i++) {
+                    if ($dryIgnoredDirs.Contains(($parts[0..($i - 1)] -join '/'))) { $under = $true; break }
+                }
+                if ($under) { continue }
+                $kind = if ($isDir) { 'ignored directory' } else { 'ignored file' }
+                $hit = Get-DryCollision -Path $name -TargetFiles $dryTargetFiles -TargetDirs $dryTargetDirs -Kind $kind -Directory:$isDir
+                if ($hit) {
+                    $dryIgnoredHits += $hit
+                    if ($isDir) { [void]$dryIgnoredDirs.Add($name) }
                 }
             }
-            $dryRewritten = @(Invoke-DryGit $drySubPath "-c core.quotepath=false diff --name-only $drySubHead $dryGitlink")
-            foreach ($p in (Invoke-DryGit $drySubPath '-c core.quotepath=false diff --name-only HEAD')) {
+            $dryRewritten = @(Read-DryGit $drySubPath "-c core.quotepath=false diff --name-only $drySubHead $dryGitlink")
+            foreach ($p in (Read-DryGit $drySubPath '-c core.quotepath=false diff --name-only HEAD')) {
                 if ($p -and ($dryRewritten -contains $p)) { $dryCollisions += "$p (local tracked change; the checkout rewrites this path)" }
             }
             if ($dryCollisions.Count -gt 0) {
@@ -323,23 +382,33 @@ try {
                 Write-Host '[executor-preflight][DRY-RUN] the real run would stop on the submodule update with these paths in place -- move or preserve them first. Preview stops here, exit 1.'
                 exit 1
             }
+            if ($dryIgnoredHits.Count -gt 0) {
+                Write-Host ("[executor-preflight][DRY-RUN] mcps/internal: {0} ignored path(s) the checkout of {1} would overwrite or delete without stopping -- git does not protect ignored files:" -f $dryIgnoredHits.Count, $dryGitlink)
+                foreach ($c in ($dryIgnoredHits | Select-Object -First 20)) { Write-Host ("[executor-preflight][DRY-RUN]   overwrite: " + $c) }
+                if ($dryIgnoredHits.Count -gt 20) { Write-Host ("[executor-preflight][DRY-RUN]   ... " + ($dryIgnoredHits.Count - 20) + " more ignored paths") }
+                Write-Host '[executor-preflight][DRY-RUN] the real run would not stop on them: move or preserve them first. Preview stops here, exit 1.'
+                exit 1
+            }
             if ($drySubHead -ne $dryGitlink) {
                 # Commits the submodule HEAD holds beyond the target: the update moves the
-                # detached HEAD back; without a branch that contains them, only the reflog
+                # detached HEAD back; without a ref that contains them, only the reflog
                 # keeps them.
-                $drySubAhead = ((Invoke-DryGit $drySubPath "rev-list --count $dryGitlink..$drySubHead") -join ' ').Trim()
-                # Drop the symbolic `origin/HEAD -> origin/main` line and nothing else: a
-                # branch named wt/ahead contains "head" (-notmatch is case-insensitive).
-                $drySubHolders = @(Invoke-DryGit $drySubPath "branch -r --contains $drySubHead" | Where-Object { $_ -notmatch '->' } | ForEach-Object { $_.Trim() })
+                $drySubAhead = ((Read-DryGit $drySubPath "rev-list --count $dryGitlink..$drySubHead") -join ' ').Trim()
+                # Every ref that contains the commit, not `branch -r`: a local branch or a
+                # tag holds a commit just as a remote branch does, and `branch -r` saw only
+                # the last (review NanoClaw, 18/12 17:46Z: a local branch was refused).
+                # Output is `<sha> <type>` TAB `<refname>`; for-each-ref prints no symbolic
+                # `->` line.
+                $drySubHolders = @(Read-DryGit $drySubPath "for-each-ref --contains $drySubHead" | ForEach-Object { ($_ -split "`t")[-1].Trim() })
                 if ($drySubAhead -match '^[1-9]\d*$' -and $drySubHolders.Count -eq 0) {
-                    Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD holds {0} commit(s) not in the target tree and no remote branch contains them: the update moves the detached HEAD back and they would stay reachable only through the reflog. Push or preserve them first. Preview stops here, exit 1." -f $drySubAhead)
+                    Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD holds {0} commit(s) not in the target tree and no ref (branch, tag or remote) contains them: the update moves the detached HEAD back and they would stay reachable only through the reflog. Push or preserve them first. Preview stops here, exit 1." -f $drySubAhead)
                     exit 1
                 }
                 if ($drySubAhead -match '^[1-9]\d*$') {
-                    Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD holds {0} commit(s) not in the target tree; a remote branch contains them ({1}) -- no work is lost when the update moves HEAD." -f $drySubAhead, $drySubHolders[0])
+                    Write-Host ("[executor-preflight][DRY-RUN] mcps/internal HEAD holds {0} commit(s) not in the target tree; a ref contains them ({1}) -- no work is lost when the update moves HEAD." -f $drySubAhead, $drySubHolders[0])
                 }
             }
-            Write-Host ("[executor-preflight][DRY-RUN] mcps/internal: no untracked file and no local tracked change collides with the tree of {0}." -f $dryGitlink)
+            Write-Host ("[executor-preflight][DRY-RUN] mcps/internal: no untracked file, no ignored file and no local tracked change collides with the tree of {0}." -f $dryGitlink)
         }
 
         # 4. What the rest of the envelope would run (presence only, nothing invoked)

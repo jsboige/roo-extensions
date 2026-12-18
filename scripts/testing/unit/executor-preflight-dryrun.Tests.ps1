@@ -16,6 +16,14 @@
     checks collisions against the target tree and exits 1 on anything it cannot
     settle.
 
+    Review NanoClaw (18/12 17:46Z): a failed git read came back as an empty list and
+    read as "nothing to report" (corrupt index -> status 128 -> exit 0); ignored files
+    at a path of the target tree were declared collision-free while the checkout
+    replaces them silently; and a commit held by a local branch was refused as "no
+    remote branch contains them". Every verdict read is now gated (Read-DryGit),
+    ignored entries are classified like the untracked ones, and the holders come from
+    for-each-ref --contains.
+
     Where it runs in CI: the preview reads the branch and every git line through
     cmd.exe (#3731), which unit-pester's ubuntu runner does not have. That runner
     plays the static contract and skips the behavioural block; the
@@ -46,7 +54,8 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
         # AFTER A pushed, so A is behind on purpose.
         #   -WithSubmodule      : mcps/internal is a populated submodule at the base commit
         #   -AdvanceSubmodule   : the upstream commit also moves the gitlink to a submodule
-        #                         commit that adds left-behind.tmp and rewrites s.txt
+        #                         commit that adds left-behind.tmp and sub/s.txt and
+        #                         rewrites s.txt
         #   -FetchUpstream      : A ran `git fetch origin` (remote tip known locally)
         #   -FetchSubmodule     : A's submodule ran `git fetch origin` (target commit known)
         function New-DryRunRepo {
@@ -93,7 +102,9 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             if ($AdvanceSubmodule) {
                 Set-Content -Path (Join-Path $subSrc 's.txt') -Value 'sub v2'
                 Set-Content -Path (Join-Path $subSrc 'left-behind.tmp') -Value 'upstream file'
-                Invoke-FixtureGit -C $subSrc add s.txt left-behind.tmp
+                New-Item -ItemType Directory -Path (Join-Path $subSrc 'sub') -Force | Out-Null
+                Set-Content -Path (Join-Path $subSrc 'sub/s.txt') -Value 'in a directory'
+                Invoke-FixtureGit -C $subSrc add s.txt left-behind.tmp sub/s.txt
                 Invoke-FixtureGit -C $subSrc commit -qm 'sub v2'
                 Invoke-FixtureGit -C $subSrc push -q origin main
                 $subB = Join-Path $b 'mcps/internal'
@@ -156,7 +167,7 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             # receives a verb that writes.
             $code | Should -Not -Match '&\s*git\b'
             $code | Should -Not -Match '2>\$null'
-            $code | Should -Not -Match 'Invoke-DryGit\b[^\r\n|]*\b(pull|checkout|reset|stash|merge|rebase|submodule\s+update)\b'
+            $code | Should -Not -Match '(Invoke|Read)-DryGit\b[^\r\n|]*\b(pull|checkout|reset|stash|merge|rebase|submodule\s+update)\b'
             $block.Value | Should -Match 'exit 0'
         }
 
@@ -176,6 +187,34 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $block.Value | Should -Match 'ls-remote --exit-code origin refs/heads/main'
             $block.Value | Should -Match 'ls-tree \$dryTarget mcps/internal'
             $block.Value | Should -Match 'ls-files --others --exclude-standard'
+        }
+
+        It 'gates every dry-run read on its exit code and keeps raw Invoke-DryGit for the two probes only' {
+            $block = [regex]::Match($preflight, '(?s)if \(\$DryRun\) \{.*?exit 0')
+            $code = (($block.Value -split '\r?\n') | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+            # A failed read comes back as an empty list (stderr is dropped at cmd.exe) and
+            # would read as "nothing to report" -- review NanoClaw, corrupt index.
+            $rawCalls = @(($code -split '\r?\n') | Where-Object { $_ -match '\bInvoke-DryGit\s+\$' })
+            $rawCalls.Count | Should -Be 2
+            foreach ($c in $rawCalls) { $c | Should -Match 'cat-file -e' }
+            $gate = [regex]::Match($preflight, '(?s)function Read-DryGit \{.*?\r?\n\}')
+            $gate.Success | Should -BeTrue
+            $gate.Value | Should -Match 'Invoke-DryGit \$GitDir \$CommandLine'
+            $gate.Value | Should -Match '\$script:DryGitExit -ne 0'
+            $gate.Value | Should -Match 'exit 1'
+            $block.Value | Should -Match 'Read-DryGit \$RepoRoot[^\r\n]*status --porcelain'
+            $block.Value | Should -Match 'Read-DryGit \$drySubPath[^\r\n]*ls-files --others --exclude-standard'
+            $block.Value | Should -Match 'Read-DryGit \$drySubPath[^\r\n]*diff --name-only'
+        }
+
+        It 'classifies ignored files like untracked ones and reads every ref that may hold the submodule commits' {
+            $block = [regex]::Match($preflight, '(?s)if \(\$DryRun\) \{.*?exit 0')
+            $block.Value | Should -Match 'ls-files --others -i --exclude-standard --directory'
+            $block.Value | Should -Match 'Get-DryCollision -Path \$name -TargetFiles \$dryTargetFiles -TargetDirs \$dryTargetDirs -Kind \$kind -Directory:\$isDir'
+            $block.Value | Should -Match "'ignored directory' \} else \{ 'ignored file' \}"
+            $block.Value | Should -Match 'for-each-ref --contains \$drySubHead'
+            $block.Value | Should -Not -Match 'branch -r --contains'
+            $block.Value | Should -Not -Match 'no remote branch contains'
         }
 
         It 'documents -DryRun in the executor skill' {
@@ -263,7 +302,7 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $text | Should -Match 'mcps/internal HEAD [0-9a-f]{40} already matches the gitlink remote main declares'
             $text | Should -Match 'mcps/internal worktree: 0 tracked change\(s\), 1 untracked entry\(ies\)'
             $text | Should -Match 'submodule-entry: \?\? left-behind\.tmp'
-            $text | Should -Match 'no untracked file and no local tracked change collides with the tree of'
+            $text | Should -Match 'no untracked file, no ignored file and no local tracked change collides with the tree of'
             $text | Should -Match 'preview complete; no write performed'
 
             (& git -C $sub rev-parse HEAD).Trim() | Should -BeExactly $subHeadBefore
@@ -300,7 +339,7 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
 
             $script:dryCode | Should -Be 0 -Because $text
             $text | Should -Match 'differs from that gitlink: the update would check out'
-            $text | Should -Match 'no untracked file and no local tracked change collides with the tree of'
+            $text | Should -Match 'no untracked file, no ignored file and no local tracked change collides with the tree of'
         }
 
         It 'names a local tracked change on a path the checkout rewrites (exit 1)' {
@@ -326,11 +365,14 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $text | Should -Match 'collision check UNKNOWN'
         }
 
-        It 'a submodule HEAD holding commits no remote branch contains stops the preview (exit 1)' {
+        It 'a submodule HEAD holding commits no ref contains stops the preview (exit 1)' {
             $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
             $sub = Join-Path $a 'mcps/internal'
             & git -C $sub config user.email 't@t'
             & git -C $sub config user.name 't'
+            # submodule add leaves the submodule on its local main branch: detach first, so
+            # the new commit is held by no ref at all (a local branch would hold it).
+            & git -C $sub checkout -q --detach 2>$null
             Set-Content -Path (Join-Path $sub 's2.txt') -Value 'ahead'
             & git -C $sub add s2.txt
             & git -C $sub commit -qm 'ahead of gitlink' 2>$null
@@ -340,7 +382,7 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
 
             $script:dryCode | Should -Be 1 -Because $text
             $text | Should -Match ("mcps/internal HEAD {0} differs from that gitlink: the update would check out" -f $subHead)
-            $text | Should -Match 'holds 1 commit\(s\) not in the target tree and no remote branch contains them'
+            $text | Should -Match 'holds 1 commit\(s\) not in the target tree and no ref \(branch, tag or remote\) contains them'
             (& git -C $sub rev-parse HEAD).Trim() | Should -BeExactly $subHead
         }
 
@@ -349,6 +391,7 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $sub = Join-Path $a 'mcps/internal'
             & git -C $sub config user.email 't@t'
             & git -C $sub config user.name 't'
+            & git -C $sub checkout -q --detach 2>$null
             Set-Content -Path (Join-Path $sub 's2.txt') -Value 'ahead'
             & git -C $sub add s2.txt
             & git -C $sub commit -qm 'ahead of gitlink' 2>$null
@@ -357,8 +400,140 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $text = Invoke-DryRun -Repo $a
 
             $script:dryCode | Should -Be 0 -Because $text
-            $text | Should -Match 'holds 1 commit\(s\) not in the target tree; a remote branch contains them \(origin/wt/ahead\)'
+            $text | Should -Match 'holds 1 commit\(s\) not in the target tree; a ref contains them \(refs/remotes/origin/wt/ahead\)'
             $text | Should -Match 'preview complete; no write performed'
+        }
+
+        It 'a submodule HEAD whose extra commits a local branch holds previews clean (exit 0)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
+            $sub = Join-Path $a 'mcps/internal'
+            & git -C $sub config user.email 't@t'
+            & git -C $sub config user.name 't'
+            & git -C $sub checkout -q --detach 2>$null
+            Set-Content -Path (Join-Path $sub 's2.txt') -Value 'ahead'
+            & git -C $sub add s2.txt
+            & git -C $sub commit -qm 'ahead of gitlink' 2>$null
+            $subHead = (& git -C $sub rev-parse HEAD).Trim()
+            & git -C $sub branch keep $subHead 2>$null
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'holds 1 commit\(s\) not in the target tree; a ref contains them \(refs/heads/keep\)'
+            $text | Should -Match 'preview complete; no write performed'
+        }
+
+        It 'a submodule HEAD whose extra commits only a tag holds previews clean (exit 0)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
+            $sub = Join-Path $a 'mcps/internal'
+            & git -C $sub config user.email 't@t'
+            & git -C $sub config user.name 't'
+            & git -C $sub checkout -q --detach 2>$null
+            Set-Content -Path (Join-Path $sub 's2.txt') -Value 'ahead'
+            & git -C $sub add s2.txt
+            & git -C $sub commit -qm 'ahead of gitlink' 2>$null
+            $subHead = (& git -C $sub rev-parse HEAD).Trim()
+            & git -C $sub tag keep-tag $subHead 2>$null
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Match 'holds 1 commit\(s\) not in the target tree; a ref contains them \(refs/tags/keep-tag\)'
+            $text | Should -Match 'preview complete; no write performed'
+        }
+
+        It 'stops with an unknown state when a parent read fails (corrupt index, exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -FetchUpstream
+            $headBefore = (& git -C $a rev-parse HEAD).Trim()
+            [System.IO.File]::WriteAllText((Join-Path $a '.git/index'), 'garbage-not-an-index')
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'git -C .* status --porcelain failed with exit 128: what it reads is UNKNOWN, not empty'
+            $text | Should -Match 'Preview incomplete, exit 1'
+            $text | Should -Not -Match 'parent: \d+ tracked change'
+            $text | Should -Not -Match 'preview complete'
+            (& git -C $a rev-parse HEAD).Trim() | Should -BeExactly $headBefore
+        }
+
+        It 'stops with an unknown state when the submodule index is corrupt (parent status fails, exit 1)' {
+            # Measured: the parent status reads each submodule's state, so a corrupt
+            # submodule index makes the PARENT `status --porcelain` exit 128
+            # ("'git status --porcelain=2' failed in submodule mcps/internal"). The first
+            # gated read is the parent's: the preview stops there and says so.
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -FetchUpstream
+            $sub = Join-Path $a 'mcps/internal'
+            $gitDir = (& git -C $sub rev-parse --absolute-git-dir).Trim()
+            [System.IO.File]::WriteAllText((Join-Path $gitDir 'index'), 'garbage-not-an-index')
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'status --porcelain failed with exit 128: what it reads is UNKNOWN, not empty'
+            $text | Should -Match 'Preview incomplete, exit 1'
+            $text | Should -Not -Match 'parent: \d+ tracked change'
+            $text | Should -Not -Match 'mcps/internal worktree:'
+            $text | Should -Not -Match 'preview complete'
+        }
+
+        It 'stops on an ignored file the checkout would overwrite silently (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            $sub = Join-Path $a 'mcps/internal'
+            $gitDir = (& git -C $sub rev-parse --absolute-git-dir).Trim()
+            Add-Content -Path (Join-Path $gitDir 'info/exclude') -Value 'left-behind.tmp'
+            Set-Content -Path (Join-Path $sub 'left-behind.tmp') -Value 'my ignored file'
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match 'mcps/internal worktree: 0 tracked change\(s\), 0 untracked entry\(ies\)'
+            $text | Should -Match '1 ignored path\(s\) the checkout of [0-9a-f]{40} would overwrite or delete without stopping'
+            $text | Should -Match 'overwrite: left-behind\.tmp \(ignored file; a file of the target tree has this path\)'
+            $text | Should -Match 'the real run would not stop on them'
+            $text | Should -Not -Match 'preview complete'
+            (Get-Content -Path (Join-Path $sub 'left-behind.tmp') -Raw).Trim() | Should -BeExactly 'my ignored file'
+
+            # The premise, measured on the runner and not assumed: git does not stop for the
+            # ignored file, it replaces it.
+            $target = ((& git -C $a ls-tree origin/main mcps/internal) -split '\s+')[2]
+            & git -C $sub checkout -q $target 2>$null
+            $LASTEXITCODE | Should -Be 0
+            (Get-Content -Path (Join-Path $sub 'left-behind.tmp') -Raw).Trim() | Should -BeExactly 'upstream file'
+        }
+
+        It 'previews clean when an ignored directory sits where the target tree has a directory (exit 0)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            $sub = Join-Path $a 'mcps/internal'
+            $gitDir = (& git -C $sub rev-parse --absolute-git-dir).Trim()
+            Add-Content -Path (Join-Path $gitDir 'info/exclude') -Value 'sub/'
+            New-Item -ItemType Directory -Path (Join-Path $sub 'sub') -Force | Out-Null
+            Set-Content -Path (Join-Path $sub 'sub/own.log') -Value 'ignored content'
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 0 -Because $text
+            $text | Should -Not -Match 'ignored path'
+            $text | Should -Match 'no untracked file, no ignored file and no local tracked change collides with the tree of'
+            $text | Should -Match 'preview complete; no write performed'
+            (Get-Content -Path (Join-Path $sub 'sub/own.log') -Raw).Trim() | Should -BeExactly 'ignored content'
+        }
+
+        It 'stops on an ignored directory sitting where the target tree has a file (exit 1)' {
+            $a = New-DryRunRepo -Root $script:root -WithSubmodule -AdvanceSubmodule -FetchUpstream -FetchSubmodule
+            $sub = Join-Path $a 'mcps/internal'
+            $gitDir = (& git -C $sub rev-parse --absolute-git-dir).Trim()
+            Add-Content -Path (Join-Path $gitDir 'info/exclude') -Value 'left-behind.tmp/'
+            New-Item -ItemType Directory -Path (Join-Path $sub 'left-behind.tmp') -Force | Out-Null
+            Set-Content -Path (Join-Path $sub 'left-behind.tmp/inner.txt') -Value 'ignored content'
+
+            $text = Invoke-DryRun -Repo $a
+
+            $script:dryCode | Should -Be 1 -Because $text
+            $text | Should -Match '1 ignored path\(s\) the checkout of'
+            $text | Should -Match 'overwrite: left-behind\.tmp \(ignored directory; a file of the target tree has this path\)'
+            $text | Should -Not -Match 'overwrite: left-behind\.tmp/inner'
+            Test-Path (Join-Path $sub 'left-behind.tmp/inner.txt') | Should -BeTrue
         }
 
         It 'keeps the main-branch precondition (exit 1 off main)' {
