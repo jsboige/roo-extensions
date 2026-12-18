@@ -315,6 +315,102 @@ ANNOUNCED_RE = re.compile(
     r"|autres?\s+ouvert(?:e|es|s))\b", re.I)
 ANNOUNCED_PAREN_RE = re.compile(
     r"questions?\s+ouvert(?:e|es)?\s*\(\s*(?P<n>\d{1,3})\s*\)", re.I)
+# #5104 volet 6 : « N question(s) nouvelle(s) / neuve(s) », lu seulement quand
+# l'entrée ne donne AUCUN compte « ouvert » (announced_open) : une question
+# nouvelle est une question ouverte, et c'est alors le seul compte de l'entrée.
+# Mesuré : `[ASK-USER] myia-ai-01:CoursIA — 15/12 01:02Z — … 1 question
+# nouvelle (Z30) — *Ce qui se passe* : … *Demandé* : …` : le compte n'était
+# pas lu, la question écrite en paragraphe restait hors de la vue (0 lue,
+# entrée « non parsée »). Les mots ZÉRO et le chiffre `0` restent hors du
+# compte (« aucune question nouvelle », « 0 question nouvelle » sans compte
+# ouvert ne disent pas combien restent ouvertes : lire 0 lèverait une note
+# d'écart fausse) ; `pas de question nouvelle` et `sans question nouvelle`
+# n'ont pas de numéral.
+ANNOUNCED_NEW_RE = re.compile(
+    r"(?<![\w-])(?P<quant>\d{1,3}|"
+    + r"|".join(re.escape(w) for w in ANNOUNCED_WORD
+                if ANNOUNCED_WORD[w] >= 1 and w not in ("un", "une"))
+    + r"|une?)\s+questions?\s+(?:nouvelles?|neuves?)\b", re.I)
+# Un compte de nouvelles que suit un compte OUVERT explicite n'est pas le
+# total des ouvertes : « Incident Sonnet de la nuit : 2 questions nouvelles,
+# 1 toujours ouverte (Terra) » (po-2025:claudish, 11/12) — y lire 2 levait une
+# note « 3 lues pour 2 annoncées » sur une entrée saine. La tête d'annonce est
+# alors coupée au premier « toujours / reste(nt) … ouverte(s) » ; sans lui, un
+# compte de nouvelles est bien le compte des ouvertes de l'entrée. Revue ai-01
+# du 18/12 (rx#5429) : ce compte ne se lit que dans la PHRASE du compte de
+# nouvelles (borné par announced_open) — « Une question nouvelle. Le ticket
+# reste ouvert. » annonce 1, le « reste ouvert » d'une phrase ultérieure
+# n'étant le total de rien. Revue indépendante du 18/12 (6404162975) : dans la
+# même phrase, le compte n'est éteint que par un renvoi SANS SUJET (« , 1
+# toujours ouverte », « le reste est ouvert ») ; un « reste ouvert » qui a un
+# sujet à lui n'est le total de rien — « Une question nouvelle, le ticket
+# reste ouvert. » annonce 1.
+ANNOUNCED_STILL_OPEN_RE = re.compile(
+    r"\b(?:toujours|reste(?:nt)?|encore)\b[^.;]{0,60}\bouvert(?:e|es|s)?\b", re.I)
+# Mots qui, entre le compte de nouvelles et le « toujours / reste … ouvert »,
+# n'y introduisent aucun sujet : articles, copules, renvoi au reste.
+STILL_OPEN_LINK_WORDS = frozenset(
+    "autre autres est et encore la le les ne non ou pas plus reste restent "
+    "sont toujours un une".split())
+# Mesuré par l'oracle (corpus 08–15/12) : « **3 questions + 2 gestes.** Entrée
+# reposée : deux questions nouvelles (Google Drive, mises à jour automatiques) ;
+# le reste est inchangé. » (ai-01:LivresAgités, 09/12). Le TOTAL de la lane
+# (« 3 questions ») n'est pas de la forme « N questions ouvertes » : il ne faut
+# pas le remplacer par le compte de nouvelles (2) — les 4 questions lues
+# lèveraient une note d'écart. Ce tour se reconnaît à la forme nominale
+# « N questions + … » sans adjectif, où qu'il soit écrit AVANT le compte de
+# nouvelles ; le compte de nouvelles est alors écarté et la lecture reste
+# celle d'avant. Mesure du 18/12 (revue ai-01 de rx#5429) : dans l'entrée
+# mesurée, six mots séparent le total du début de la ligne (« [ASK-USER] lane
+# — date heure — 3 questions + 2 gestes. ») — une fenêtre de trois mots ne le
+# voyait pas, et l'entrée n'était saine que par le « reste ouverte » d'une
+# phrase ultérieure, que lisait le compte « toujours ouverte ».
+# Revue indépendante du 18/12 (6404162975) : le total nu se lit sur la LIGNE
+# DE DÉCLARATION et elle seule. Mesure du 18/12 (corpus des 15/12 et 18/12,
+# 1 650 déclarations) : 82 totaux nus, tous sur cette ligne (80 en première
+# ligne, 2 sous un filet `-----`), un seul suivi d'un compte de nouvelles ; un
+# total cité dans le corps (« La note du 09/12 disait 3 questions + 2 gestes.
+# ») est l'état d'un autre jour, pas celui de l'entrée.
+ANNOUNCED_BARE_TOTAL_RE = re.compile(r"\d{1,3}\s+questions?\s*\+", re.I)
+# Revue ai-01 du 18/12 (rx#5429, CHANGES_REQUESTED) : une mention CONDITIONNELLE
+# n'annonce rien — « On ne repostera que si une question neuve apparaît. »
+# suivie d'une ligne de suivi « Piste de suivi. Demandé : (a) ou (b). Sans
+# réponse : … » : lue comme un compte (1), elle ouvrait une place et faisait
+# remonter la ligne de suivi comme demande utilisateur, l'entrée « parsée » ;
+# sur `main` elle reste « non parsée », donc visible. La condition se lit dans
+# la PHRASE du compte (bornes `.` `;` `!` `?` et fin de ligne) AVANT lui : posée
+# dans une phrase antérieure, elle ne retire rien à l'annonce qui suit. Sont
+# des conditions : `si` (aussi `sauf si`, `que si`), `au cas où`, `cas
+# échéant`, `à moins que`, `pourvu que`, `à condition que`, `en cas de`,
+# `hypothèse` ; un verbe au conditionnel collé au numéral (« ouvrirait une
+# question nouvelle ») ; un conjonctif temporel collé au numéral (« dès qu'une
+# question nouvelle apparaît »). N'en sont pas : `dans ce cas`, `sauf` (« sauf
+# une question nouvelle » annonce celle-là), ni aucun mot APRÈS le compte — un
+# titre de question porte souvent un « si » ou un point d'interrogation.
+# Revue indépendante du 18/12 (rx#5429, 6404162975) : le conditionnel se
+# reconnaît au RADICAL du verbe, non au suffixe `rait` — « Suite au retrait
+# d'une question nouvelle », « L'extrait d'une question nouvelle », « le
+# portrait d'une question nouvelle » sont des phrases affirmatives ; un nom en
+# `-trait` lu comme un conditionnel effaçait l'annonce. Deux finales de radical
+# ne se rencontrent pas dans un nom : voyelle + r — le 1er groupe (`compterait`),
+# `ouvrirait`, `aurait`, `serait`, `irait`, `suffirait`, `s'agirait`, `dirait`
+# — et voyelle + une lettre facultative + dr — la famille en -dre
+# (`prendrait`, `répondrait`, `craindrait`), qui couvre aussi `viendrait`,
+# `tiendrait`, `faudrait`, `vaudrait`. Seuls les radicaux hors de ces deux
+# finales sont listés (`pourrait`, `devrait`, `mettrait`, `verrait`,
+# `recevrait`, `connaîtrait`…) ; un verbe hors liste (`battrait`) compte comme
+# une annonce — la question reste visible.
+ANNOUNCED_CONDITIONAL_RE = re.compile(
+    r"\b(?:si\b|cas\s+o[ùu]\b|cas\s+[ée]ch[ée]ant\b|hypoth[èe]s\w*|"
+    r"[àa]\s+moins\s+qu(?:e\b|['’])|pourvu\s+qu(?:e\b|['’])|"
+    r"[àa]\s+condition\s+qu(?:e\b|['’])|en\s+cas\s+d(?:e\b|['’]))"
+    r"|(?:quand|lorsqu(?:e|['’])|d[èe]s\s+qu(?:e|['’]))\s*(?:\w+\s+){0,2}?$"
+    r"|(?:\w+[aeiouyàâäéèêëîïôöùûüœ]r|\w+[aeiouyàâäéèêëîïôöùûüœ]\w?dr"
+    r"|pourr|devr|mettr|vivr|suivr|courr|mourr|verr|recevr|a[îi]tr"
+    r"|vaincr|rompr)"
+    r"(?:ais|ait|aient|ions|iez)\s+(?:y|l[ea]|les|d['’])?\s*$",
+    re.I)
+SENTENCE_MARKS = ".;!?\n"
 # L'entrée dit elle-même qu'elle ne reposte pas les autres questions
 # ouvertes : « Cette entrée ne reposte donc pas les 22 autres » (po-2027:CoursIA,
 # 08/12). La dernière entrée d'une lane fait foi : lues dans l'entrée
@@ -576,6 +672,15 @@ PAREN_ANSWERED_RE = re.compile(
 FIELD_TAIL_RE = re.compile(
     r"\b(?:close quand|morte quand|demand[ée]|sans r[ée]ponse|ce qui|reco\b|"
     r"recommandation|gain attendu|[ée]ch[ée]ance|v[ée]rification)\b", re.I)
+# #5104 volet 6 : le Qid et la parenthèse ATTACHÉE, quand le texte soumis
+# commence par eux. La parenthèse d'âge porte parfois un mot de champ
+# (« (ouverte le 12/12, sans réponse depuis 3 j) », po-2028:vllm, 14/12) :
+# FIELD_TAIL_RE coupait le sujet AU MILIEU de la parenthèse et la marque de
+# clôture écrite après elle (« …) est close ») n'était jamais atteinte — la
+# question que l'entrée dit close était rendue OUVERTE. Les chemins qui
+# retirent la tête avant _finish_question (forme à puce, QID_HEAD_RE) ne
+# passent pas par ici et ne changent pas.
+QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+\s*\([^()]*\)")
 ASK_USER_LINE_RE = re.compile(r"^\s*\*{0,2}\[\s*ASK[- ]USER\s*\]\s*", re.I)
 PART_MARKER_RE = re.compile(
     r"^\s*\*\*\[PART\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)\]\*\*\s*$")
@@ -761,7 +866,12 @@ def _carried_paren(text, attached=None):
 def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
-    subject = FIELD_TAIL_RE.split(clean, 1)[0]
+    # #5104 volet 6 : le sujet se lit APRÈS le Qid et sa parenthèse attachée
+    # (QID_PAREN_LEAD_RE) — un mot de champ DANS la parenthèse ne coupe plus
+    # le sujet avant la marque. Sans tête `Qid (…)`, rien ne change.
+    lead = QID_PAREN_LEAD_RE.match(clean)
+    cut = lead.end() if lead else 0
+    subject = clean[:cut] + FIELD_TAIL_RE.split(clean[cut:], 1)[0]
     by_hint = CLOSED_HINT_RE.search(subject)
     by_edge = PAREN_CLOSED_EDGE_RE.search(paren or "")
     by_answer = PAREN_ANSWERED_RE.search(paren or "")
@@ -1073,12 +1183,51 @@ def _plain(text):
     return re.sub(r"[*`]", "", text or "")
 
 
+def _sentence_start(text, index):
+    """Début de la phrase qui contient `index` — bornes : fin de phrase
+    (`.`, `;`, `!`, `?`) et fin de ligne."""
+    return max(text.rfind(mark, 0, index) for mark in SENTENCE_MARKS) + 1
+
+
+def _sentence_end(text, index):
+    """Fin de la phrase qui contient `index` (mêmes bornes)."""
+    ends = [pos for pos in (text.find(mark, index) for mark in SENTENCE_MARKS)
+            if pos >= 0]
+    return min(ends) if ends else len(text)
+
+
+def _declaration_line_range(text):
+    """Bornes (début, fin) de la ligne de déclaration d'un texte : la première
+    ligne d'en-tête `[ASK-USER]`, sinon la première ligne."""
+    lines = text.split("\n")
+    index = next((rank for rank, line in enumerate(lines)
+                  if ASK_USER_LINE_RE.match(line.strip())), 0)
+    start = sum(len(line) + 1 for line in lines[:index])
+    return start, start + len(lines[index])
+
+
+def _still_open_has_subject(between):
+    """Le « toujours / reste … ouvert » a-t-il un sujet à lui ? Un mot d'au
+    moins deux lettres qui ne soit pas un mot de liaison sépare alors le
+    compte de nouvelles du verbe (« , le ticket est ») ; rien, ou des mots de
+    liaison seuls (« , 1 », « le reste ») : c'est un renvoi, le compte est
+    éteint."""
+    return any(word.lower() not in STILL_OPEN_LINK_WORDS
+               for word in re.findall(r"[^\W\d_]{2,}", between))
+
+
 def announced_open(text):
     """Nombre de questions ouvertes que le texte annonce, None s'il n'en
     annonce pas. Maximum des occurrences : « 3 questions personnelles
     ouvertes … Aucune question d'infra ouverte » annonce 3, pas 0. Le compte
     s'écrit en chiffres ou en toutes lettres (« Deux questions ouvertes »,
-    po-2025:Maintenance, 04/12)."""
+    po-2025:Maintenance, 04/12). #5104 volet 6 : à défaut de compte « ouvert »,
+    le compte des questions NOUVELLES en tient lieu (ANNOUNCED_NEW_RE) —
+    seulement alors : un compte « ouvert » explicite reste ce qui fait foi,
+    même devant un compte « nouvelles » plus grand ou conditionnel (« si une
+    question neuve apparaît », myia-web1, 09/12) ; et une mention conditionnelle
+    sans compte « ouvert » n'annonce rien (ANNOUNCED_CONDITIONAL_RE, revue
+    ai-01 du 18/12)."""
     plain = _plain(text)
     counts = [int(m.group("n")) for m in ANNOUNCED_PAREN_RE.finditer(plain)]
     for match in ANNOUNCED_RE.finditer(plain):
@@ -1089,6 +1238,30 @@ def announced_open(text):
             counts.append(int(quant))
         else:
             counts.append(ANNOUNCED_WORD[quant])
+    if not counts:
+        declaration_start, declaration_end = _declaration_line_range(plain)
+        for match in ANNOUNCED_NEW_RE.finditer(plain):
+            if ANNOUNCED_CONDITIONAL_RE.search(
+                    plain[_sentence_start(plain, match.start()):match.start()]):
+                continue  # mention conditionnelle : ce n'est pas une annonce
+            quant = match.group("quant").lower()
+            if quant.isdigit():
+                if int(quant) == 0:
+                    continue  # « 0 question nouvelle » n'est pas un compte ouvert
+                counts.append(int(quant))
+            else:
+                counts.append(ANNOUNCED_WORD[quant])
+            # Un total explicite fait foi : un renvoi « toujours / reste …
+            # ouverte » SANS SUJET qui suit, dans la phrase du compte de
+            # nouvelles, ou un total nu « N questions + … » écrit avant lui sur
+            # la ligne de déclaration.
+            still_open = ANNOUNCED_STILL_OPEN_RE.search(
+                plain, match.end(), _sentence_end(plain, match.end()))
+            bare_total = ANNOUNCED_BARE_TOTAL_RE.search(plain[
+                declaration_start:min(match.start(), declaration_end)])
+            if ((still_open is not None and not _still_open_has_subject(
+                    plain[match.end():still_open.start()])) or bare_total):
+                counts.pop()  # un total explicite existe : il fait foi
     return max(counts) if counts else None
 
 

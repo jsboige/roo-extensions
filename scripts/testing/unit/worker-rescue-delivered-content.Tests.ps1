@@ -48,6 +48,7 @@ BeforeAll {
     # Fenetres = corps des fonctions citees : un marqueur ailleurs dans le worker ne doit pas
     # pouvoir faire passer ces tests.
     $script:fnVerdict  = Get-WorkerFnBody -Content $script:content -Name 'Get-SubmoduleHeadDeliveryVerdict'
+    $script:fnLocalWork = Get-WorkerFnBody -Content $script:content -Name 'Get-SubmoduleLocalWork'
     $script:fnReset    = Get-WorkerFnBody -Content $script:content -Name 'Reset-PhantomSubmodulePointers'
     $script:fnOnRemote = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitOnRemote'
     $script:fnOnRemoteTip = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitPresentOnRemote'
@@ -243,6 +244,10 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
         Invoke-Expression $script:fnVerdict
         Invoke-Expression $script:fnOnRemote
         Invoke-Expression $script:fnOnRemoteTip
+        # #5386 point 3 : fnReset lit l'etat du submodule par ce helper avant tout reset.
+        # Sans lui, la CommandNotFoundException est avalee par le catch de la fonction et
+        # AUCUN reset ne s'execute (scenarios ci-dessous tous rouges).
+        Invoke-Expression $script:fnLocalWork
         Invoke-Expression $script:fnReset
 
         # Depots hermetiques : ni hooks globaux, ni autocrlf / signature herites de la machine.

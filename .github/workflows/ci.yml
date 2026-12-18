@@ -901,7 +901,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (710
+      # #5047: same dead-guard hole -- the guard-credential-read suite (830
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -924,8 +924,9 @@ jobs:
       # verb: cmd.exe reads `type\<path from the drive root>` (same review,
       # cmd.exe zone) --, and in that cmd.exe zone a `#` is an ordinary
       # argument and the ampersand of a stream duplication is not a separator,
-      # so a target after either stays denied (merge of #5339, measured 14/12),
-      # fail-open on
+      # so a target after either stays denied (merge of #5339, measured 14/12);
+      # #5363: in that zone glued separators, caret escape in the verb, `cd /d`
+      # and a cd behind cmd's opening quote --, fail-open on
       # malformed payloads, env rollback, and the names-only projection never
       # emits a value: hostile key, broken JSON, multi-line block, NUL byte;
       # #5315 adds the verb positions, the `cmd` string read up to `call`, and
@@ -1189,6 +1190,16 @@ jobs:
       - name: Run worker-rescue-delivered-content suite (#5464)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-rescue-delivered-content.Tests.ps1 -CI
+      # #5386 point 3: worker-submodule-preservation.Tests.ps1's behavioural block
+      # replays the REAL Reset-PhantomSubmodulePointers through cmd /c on throw-away
+      # git repositories, under -Skip:($env:OS -ne 'Windows_NT'). Same pattern as the
+      # #5464 step above: this windows-latest step is where it runs.
+      # Review 18/12 (rx#5495, P3-4): unit-pester's ubuntu runner plays the static
+      # pins ONLY - it skips the whole behavioural block. This step is the only one
+      # that executes it; removing it leaves that block unrun anywhere, green CI.
+      - name: Run worker-submodule-preservation suite (#5386)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-submodule-preservation.Tests.ps1 -CI
       # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
       # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
       # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two
