@@ -144,8 +144,10 @@ if ($DryRun) {
         # output goes to a log file and the [publish-build] lines are echoed.
         $buildOutput = @(& cmd /c "npm run build 2>&1")
         $buildExit = $LASTEXITCODE
-        $buildLog = Join-Path $env:TEMP ("rebuild-roo-state-manager-build-{0}.log" -f (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))
+        # The path is built inside the try: with TEMP unset or empty, Join-Path
+        # throws, and a log that cannot be written must never fail the rebuild.
         try {
+            $buildLog = Join-Path $env:TEMP ("rebuild-roo-state-manager-build-{0}.log" -f (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))
             [System.IO.File]::WriteAllLines($buildLog, [string[]]$buildOutput, (New-Object System.Text.UTF8Encoding($false)))
             Write-Host "  build log: $buildLog" -ForegroundColor Gray
         } catch {

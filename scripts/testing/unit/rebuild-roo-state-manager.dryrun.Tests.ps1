@@ -36,6 +36,15 @@
       D10 -DryRun never invokes the pre-op guard: its backup belongs to the
           removal, which a dry-run announces only.
 
+    Contract asserted here (#5453):
+      D11 a real build echoes the [publish-build] lift/keep/pruned lines, keeps
+          the rest of the build output out of the console, and writes the whole
+          output to a log under TEMP, UTF-8 without BOM, whose path it prints;
+      D12 a failed build exits 1 with the tail of its output, and step 4 never
+          runs;
+      D13 with TEMP unset the log is skipped, non-fatally: the rebuild still
+          completes (exit 0) - a log that cannot be written never fails it.
+
     Method: a BENCH tree in $TestDrive - scripts/mcp/rebuild-roo-state-manager.ps1
     copied verbatim, a recording scripts/mcp/deploy-preop-guard.ps1 stub carrying
     the REAL Invoke-DeployPreOpGuard signature (the real guard writes its
@@ -200,7 +209,9 @@ function Invoke-DeployPreOpGuard {
             param(
                 [Parameter(Mandatory)][string]$Bench,
                 [string[]]$Switches = @(),
-                [int]$TimeoutMs = 120000
+                [int]$TimeoutMs = 120000,
+                # D13: launch the child with TEMP unset (the log path cannot be built).
+                [switch]$NoTemp
             )
             $tag = [guid]::NewGuid().ToString('N')
             $inFile = Join-Path $TestDrive "stdin-$tag.txt"
@@ -218,7 +229,7 @@ function Invoke-DeployPreOpGuard {
             $benchTemp = Join-Path $Bench 'tmp'
             $null = New-Item -ItemType Directory -Force -Path $benchTemp
             $savedTemp = $env:TEMP
-            $env:TEMP = $benchTemp
+            if ($NoTemp) { Remove-Item -LiteralPath Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $benchTemp }
             try {
                 $proc = Start-Process -FilePath $script:HostExe -WindowStyle Hidden -PassThru -WorkingDirectory $Bench `
                     -ArgumentList $argList `
@@ -419,6 +430,9 @@ function Invoke-DeployPreOpGuard {
         $log = Get-Content -LiteralPath $r.BuildLogs[0].FullName -Raw -Encoding UTF8
         $log | Should -Match 'tsc noise line from the bench stub'
         $log | Should -Match '\[publish-build\] pruned build-cccc0000'
+        # UTF-8 without BOM: Get-Content -Encoding UTF8 tolerates a BOM, so read the bytes
+        $head = [System.IO.File]::ReadAllBytes($r.BuildLogs[0].FullName) | Select-Object -First 3
+        ($head -join ',') | Should -Not -Be '239,187,191'
     }
 
     It 'D12 a failed build exits 1 with the tail of its output, and step 4 never runs (#5453)' {
@@ -432,5 +446,16 @@ function Invoke-DeployPreOpGuard {
         $r.Output | Should -Not -Match '=== Rebuild complete ==='
         $r.Sync | Should -BeNullOrEmpty
         @($r.BuildLogs).Count | Should -Be 1
+    }
+
+    It 'D13 with TEMP unset the build log is skipped and the rebuild still completes (#5453)' {
+        $bench = New-Bench -Root (Join-Path $TestDrive 'd13')
+        $r = Invoke-Rebuild -Bench $bench -NoTemp
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'build log not written \(non-fatal\)'
+        $r.Output | Should -Match '\[publish-build\] lift build-aaaa0000/\.ref-1 pid recycled on the bench'
+        $r.Output | Should -Match '=== Rebuild complete ==='
+        @($r.BuildLogs).Count | Should -Be 0
     }
 }
