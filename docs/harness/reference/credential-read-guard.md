@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1057 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1167 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -53,7 +53,7 @@ ces positions :
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
-| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483), `xargs`, `timeout`, `nice`, `nohup` |
+| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command`), `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
 Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
@@ -1014,24 +1014,73 @@ déploie rien.
     argument (« Path » obligatoire manquant), rien n'est lu ; la lecture réelle prend **un** argument
     cité, `pwsh -CommandWithArgs "gc <cible>"`, qu'un guillemet refusait déjà.
   - **Non reconnues** : la valeur collée `-ExecutionPolicy:Bypass` (aucun des deux moteurs ne
-    l'analyse : rien n'est lu) ; les abréviations de l'interrupteur terminal — `-Com`, accepté par
-    les deux moteurs, **lit** et passe (écart mesuré le 17/12, hors de ce changement). Une abréviation
-    d'un interrupteur à valeur (`-Ex Bypass`) est lue comme lui : refusée.
+    l'analyse : rien n'est lu). Une abréviation d'un interrupteur à valeur (`-Ex Bypass`) est lue
+    comme lui : refusée. Depuis #5486, l'interrupteur terminal accepte aussi les préfixes que les
+    moteurs lient comme `-Command` (`-Co`, `-Com`, `-Comm`…, mesuré le 19/12) ; un préfixe `-CW`
+    erreur sur pwsh et un `-CWA` nu ne lie rien — ni l'un ni l'autre dans l'échelle.
   - **Zone `cmd.exe`** : `CMD_TYPE_RE` garde sa propre lecture de l'enveloppe (`-command` seul, sans
     valeur) ; `powershell -ExecutionPolicy Bypass -Command cmd /c type\;.env` passe — lecture réelle
-    **non établie** sur ce siège le 17/12.
+    **écartée** le 19/12 (les deux moteurs, les deux outils, fixture de synthèse : le `;` coupe le
+    corps dans le PowerShell interne avant que cmd.exe ne le voie, rien n'est lu).
   - **L'acceptation de #5483 demande deux fusions** : les familles 3 (liste à virgules), 4 (verbe
     alimenté par un pipeline) et G (lecture .NET) sont reprises par la relecture du corps de la PR
     #5470 (#5315). Sur `main` seul, les cinq formes du tableau de l'issue passent encore (exit 0).
-  - **Ce que les deux fusions ne ferment pas (#5486)** — mesuré le 17/12 sur les hooks de `main`, de
-    la tête de #5470 (`4328e55db`) et de cette branche, même charge. Sous l'outil `PowerShell`,
-    `powershell -NoProfile -Command "gci <dossier> | gc"` (verbe alimenté par un pipeline, corps
-    cité) rend exit 0 sur les trois ; sous `Bash`, exit 0 sur `main` et ici, exit 2 sur la tête de
-    #5470 — sa relecture du corps ne tourne pas sous `PowerShell`. Après les deux fusions, les
-    formes de la famille 4 restent donc à exit 0 sous l'outil `PowerShell`. Rendent aussi exit 0
-    sous les deux outils, sur `main` comme ici : `-Com` et `-Comm`, le jeton `--%` après un
-    interrupteur (`powershell -NoProfile --% -Command type .env`), et le même verbe alimenté par
-    un pipeline derrière `-CommandWithArgs`.
+  - **Fermées par #5486** — mesuré le 19/12 (vrai hook, moteurs et outils réels, fixture de
+    synthèse) sur `main` — `37b095a2` après fusion de #5470, #5487 et #5479 : chaque forme
+    ci-dessous **lit** le fichier et rendait exit 0. Reconnues depuis : les préfixes de
+    l'interrupteur terminal (`-Co`, `-Com`, `-Comm`…, cf. plus haut) ; le jeton `--%` entre les
+    interrupteurs (`powershell -NoProfile --% -Command type .env` — lit sous l'outil `PowerShell`,
+    refus assumé sous bash où le moteur rejette l'argument, comme la forme après programme le
+    faisait déjà) ; et la **relecture du corps sous l'outil `PowerShell`** — un corps cité est un
+    argument, son `|` n'est pas un séparateur de premier niveau : `powershell -NoProfile -Command
+    "gci <dossier> | gc"` et la variante `-CommandWithArgs` lisaient chaque fichier du dossier. La
+    relecture est consciente de l'outil : sous bash, `\"` échappe un guillemet dans la chaîne ;
+    sous `PowerShell`, le lexer réel ferme la chaîne au premier `"` (mesuré 11/12 : `powershell
+    -NoProfile -Command "cmd /c \"type *>&2\""` ne lit rien — le `*>` est consommé par le lexer
+    externe ; le relire dés-échappé le refuserait à tort).
+  - **Revue de #5486 (P2-2), fermée dans la même PR** — mesuré le 19/12 (même siège, mêmes moteurs,
+    outils et fixture que la puce précédente) : sous l'outil `PowerShell`, `--%` est le jeton d'arrêt
+    d'analyse — le moteur reçoit le reste de la ligne sans lui. La ligne
+    `powershell -ExecutionPolicy --% Bypass -Command type .env` (variantes `-NoProfile`, `pwsh`,
+    `-OutputFormat --% Text`) **lisait** à exit 0, la garde à 0 : le jeton est désormais retiré avant
+    la lecture des enveloppes, sous cet outil seulement. Sous bash la même ligne ne lit rien (le jeton
+    est la valeur de l'interrupteur, la suite est une commande implicite qui échoue) : elle passe
+    toujours. Sous les **deux** outils, l'hôte de 5.1 prend n'importe quel jeton pour valeur d'un
+    interrupteur, un jeton `--…` compris : `powershell -ExecutionPolicy --Bypass -Command type .env`,
+    `--zz`, et le collé `--%Bypass` lisaient à exit 0 — refusés depuis, le jeton est une unité de
+    l'échelle (une lecture par jeton, la règle de temps de #5483 tient).
+    - **Sur-refus assumés, mesurés** (rien n'est lu, l'hôte est en erreur) : un jeton `--…` derrière un
+      interrupteur sans valeur (`powershell -NoProfile --foo -Command type .env`), un `--` nu, la même
+      valeur derrière `pwsh` (erreur d'usage sur 7.6.11) ; sous l'outil `PowerShell` encore, un corps
+      cité passé derrière `--%` — le moteur le transmet comme une chaîne, rien n'est lu, il est refusé
+      comme la ligne sans le jeton.
+    - **Versions moteur de ces deux puces** : Windows PowerShell **5.1.26100** et pwsh **7.6.11**
+      (mesures des 17/12 et 19/12 sur `myia-po-2026`). Les non-lectures plus anciennes citées ici
+      (`\"` puis `*>` dans un corps cité) ont été mesurées le 11/12 sur 5.1 et pwsh **7.7.0**.
+      L'ensemble reconnu / non reconnu dépend du parseur de chaque version : sur une autre version,
+      il se mesure avant d'être tenu pour couvert.
+  - **Revue de #5486, seconde passe (P2-1 et P2-2), fermée dans la même PR** — mesuré le 19/12
+    (même siège, mêmes moteurs, outils et fixture) :
+    - **Un jeton `-%` pour valeur d'un interrupteur.** La première unité `--\S*` ne couvrait que les
+      jetons `--…` ; l'hôte de 5.1 prend aussi `-%`, `-:`, `-.` et le collé `-%zz` pour valeur :
+      `powershell -ExecutionPolicy -% -Command gc <cible>` **lisait** à exit 0 sous les deux outils,
+      la garde à 0. L'unité est désormais tout jeton `-` suivi d'un caractère qui n'est ni un mot ni
+      un espacement (`-(?![\w\s])\S*`), collé ou non — une lecture par jeton, la règle de temps de
+      #5483 tient. Sur-refus assumés, mesurés (rien n'est lu, l'hôte est en erreur) : un `-%` derrière
+      un interrupteur sans valeur (`powershell -NoProfile -% -Command gc <cible>`), la même valeur
+      derrière `pwsh` (erreur d'usage sur 7.6.11).
+    - **Relecture du corps bornée en profondeur.** La relecture tourne sous les deux outils depuis
+      #5486 ; un corps **sans guillemets** court jusqu'au `;` ou à la fin de ligne, donc
+      `powershell -NoProfile -Command Get-Date && ` répété n fois s'auto-emballe n fois et était relu
+      à chaque niveau : 3,7 s à n=1000 sur ce siège (~65 s à n=4000, au-delà du délai de 60 s du
+      hook), contre 1,1 s sur `main`. Elle s'arrête à **3 niveaux** (`PS_REREAD_MAX_DEPTH`) ; un
+      corps qui porte encore une enveloppe au-delà n'est pas relu et compte pour `UNPARSED` — le
+      verdict ne change pas. Mesuré après correctif sur ce siège : 0,12 s à n=1000, 0,24 s à n=4000.
+  - **Commande implicite — constat #5525, ouvert** : sans `-Command`, l'hôte de 5.1 exécute ce qui
+    suit les interrupteurs. `powershell -NoProfile gc <cible>`, `powershell gc <cible>` et
+    `powershell -ExecutionPolicy Bypass gc <cible>` lisent sous les deux outils et passent (mesuré
+    le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
+    attendu dans une PR séparée, après #5522.
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
