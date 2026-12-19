@@ -41,21 +41,17 @@ BeforeAll {
     $nextFn = $script:fnBody.IndexOf("`nfunction ", 1)
     if ($nextFn -gt 0) { $script:fnBody = $script:fnBody.Substring(0, $nextFn) }
 
-    # Fonctions sous test, extraites par AST -- le worker de 6 000+ lignes n'est jamais execute.
+    # Le worker se parse pour son compte d'erreurs (test ci-dessous) -- le worker
+    # de 6 000+ lignes n'est jamais execute.
     $tokens = $null
     $parseErrors = $null
-    $ast = [System.Management.Automation.Language.Parser]::ParseFile($workerScript, [ref]$tokens, [ref]$parseErrors)
+    $null = [System.Management.Automation.Language.Parser]::ParseFile($workerScript, [ref]$tokens, [ref]$parseErrors)
     $script:parseErrorCount = @($parseErrors).Count
-    $script:fnText = @{}
-    foreach ($fnName in 'Get-WorktreeLiveProcesses', 'Remove-WorktreeReparsePoints', 'Remove-NestedSubmoduleWorktrees') {
-        $fnAst = $ast.FindAll({
-                param($node)
-                $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $fnName
-            }, $true) | Select-Object -First 1
-        if ($fnAst) { $script:fnText[$fnName] = $fnAst.Extent.Text }
-    }
-    # La sonde sert telle quelle aux deux cas comportementaux du helper (fin de fichier).
-    . ([scriptblock]::Create($script:fnText['Get-WorktreeLiveProcesses']))
+
+    # La sonde par le chargeur partage des suites worker (#5519) : elle sert telle
+    # quelle aux deux cas comportementaux du helper (fin de fichier), et n'appelle
+    # aucune fonction du worker.
+    $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Get-WorktreeLiveProcesses')
 
     # Fenetre ancoree = un branchement et rien que lui : de son `if` (ancre) a la ligne qui
     # le suit (borne exclue). La fenetre a longueur fixe de la ronde 1 (520 caracteres)
@@ -160,10 +156,12 @@ BeforeAll {
     # La fonction telle qu'elle est dans le worker, son journal capture, aucune ecriture ailleurs.
     function Invoke-NestedCleanup([string]$RepoRoot, [switch]$ReportOnly) {
         $script:capturedLog = New-Object System.Collections.ArrayList
+        # La doublure d'abord : le chargeur accepte un appele du worker deja defini ici.
         function Write-Log { param($Message, $Level) [void]$script:capturedLog.Add("[$Level] $Message") }
-        . ([scriptblock]::Create($script:fnText['Get-WorktreeLiveProcesses']))
-        . ([scriptblock]::Create($script:fnText['Remove-WorktreeReparsePoints']))
-        . ([scriptblock]::Create($script:fnText['Remove-NestedSubmoduleWorktrees']))
+        # Les trois fonctions par le chargeur partage (#5519), dans la portee de
+        # cette fonction : definitions et appels vivent ensemble. Un appele du
+        # worker ni charge ni double fait echouer l'appel en nommant la paire.
+        $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Get-WorktreeLiveProcesses', 'Remove-WorktreeReparsePoints', 'Remove-NestedSubmoduleWorktrees')
         if ($ReportOnly) { return (Remove-NestedSubmoduleWorktrees -RepoRoot $RepoRoot -ReportOnly) }
         return (Remove-NestedSubmoduleWorktrees -RepoRoot $RepoRoot)
     }

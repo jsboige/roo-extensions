@@ -16,9 +16,10 @@
 #     load, only the definitions and its two parameters are new there, and an
 #     $ast/$tokens the suite parsed before the dot-source is left as it was
 #     (review of #5519);
-#   - every worker-* suite that executes functions loaded by name goes through
-#     the loader -- the dot-source itself, and no `Invoke-Expression` left
-#     (closure criterion of #5519).
+#   - every worker-* suite that executes worker functions goes through the
+#     loader -- the dot-source itself, no bare `Invoke-Expression`, and, for the
+#     suites that execute whole functions only, no body built from text either;
+#     and no other worker-* suite loads a body bare (closure criterion of #5519).
 #
 # Platform-neutral: the loader only parses, and the fixture body calls nothing
 # but cmdlets and git --version. Runs in the unit-pester ubuntu job and on the
@@ -150,28 +151,81 @@ Describe 'Import-WorkerFunctions (#5519)' {
 
 Describe 'Import-WorkerFunctions adoption (#5519 closure criterion)' {
 
-    It 'every worker-* suite that executes functions loaded by name goes through the loader' {
-        # The suites that Invoke-Expression worker function bodies (found by
-        # grep on main at the time of #5519). A revert to bare name-list loading
-        # reopens the silent break this file pins.
-        $suites = @(
+    BeforeAll {
+        # Every worker-* suite that executes worker functions, and the bare way
+        # each used to load their bodies (found by grep on main at the time of
+        # #5519 and of its follow-up). A revert to that way reopens the silent
+        # break this file pins.
+        $script:BodyByInvokeExpression = @(
             'worker-artifact-reconciliation.Tests.ps1'
             'worker-gh-rest.Tests.ps1'
             'worker-ghost-hash-digest-exclusion.Tests.ps1'
             'worker-rescue-delivered-content.Tests.ps1'
+            # These two still dot-source `if` statement nodes built from their
+            # text, which is not a function body.
             'worker-submodule-preservation.Tests.ps1'
             'worker-unreconciled-verdict.Tests.ps1'
         )
-        foreach ($suite in $suites) {
-            $path = Join-Path $PSScriptRoot $suite
-            $raw = Get-Content -LiteralPath $path -Raw
+        $script:BodyByScriptblock = @(
+            'worker-dispatch-verdict.Tests.ps1'
+            'worker-live-worktree-guard.Tests.ps1'
+            'worker-own-claim-prompt.Tests.ps1'
+            'worker-resume-claim-guard.Tests.ps1'
+            'worker-resume-prompt.Tests.ps1'
+            'worker-resume-when-forms.Tests.ps1'
+            'worker-roosync-inbox-pg.Tests.ps1'
+            'worker-worktree-junction-guard.Tests.ps1'
+        )
+        $script:AdoptedSuites = @($script:BodyByInvokeExpression) + @($script:BodyByScriptblock)
+
+        # The two bare ways of executing a worker function body, as found in the
+        # family. Comment lines are left out of the reading (suites name the
+        # former way in comments).
+        $script:CodeLines = {
+            param([string]$Path)
+            ((Get-Content -LiteralPath $Path -Raw) -split "`r?`n") |
+                Where-Object { $_ -notmatch '^\s*#' }
+        }
+        $script:BareForms = @(
+            @{ Form = 'Invoke-Expression'; What = 'executes a worker body through Invoke-Expression' }
+            @{ Form = '\.\s+\(\s*\[scriptblock\]::Create\('; What = 'dot-sources a worker body built from text' }
+        )
+    }
+
+    It 'every worker-* suite that executes worker functions goes through the loader' {
+        foreach ($suite in $script:AdoptedSuites) {
+            $raw = Get-Content -LiteralPath (Join-Path $PSScriptRoot $suite) -Raw
             # The dot-source itself: a bare mention of the loader -- in a
             # comment -- satisfies nothing (review of #5519).
-            $raw | Should -Match '\.\s+\(Join-Path\s+\$PSScriptRoot\s+''Import-WorkerFunctions\.ps1''\)' -Because "$suite executes worker functions loaded by name (#5519)"
-            # And no body is loaded by name any more. Comment lines are left
-            # out of the reading (one suite names the former way in a comment).
-            $code = (($raw -split "`r?`n") | Where-Object { $_ -notmatch '^\s*#' }) -join "`n"
+            $raw | Should -Match '\.\s+\(Join-Path\s+\$PSScriptRoot\s+''Import-WorkerFunctions\.ps1''\)' -Because "$suite executes worker functions (#5519)"
+            # And no body is loaded by Invoke-Expression any more.
+            $code = (@(& $script:CodeLines (Join-Path $PSScriptRoot $suite)) -join "`n")
             $code | Should -Not -Match 'Invoke-Expression' -Because "$suite must load worker bodies through the loader only (#5519)"
+        }
+    }
+
+    It 'the suites that execute whole functions only build no body from text' {
+        # Before the follow-up these eight loaded their functions by dot-sourcing
+        # [scriptblock]::Create(<body text>). They execute no statement node, so
+        # that dot-source is a bare load in any shape.
+        foreach ($suite in $script:BodyByScriptblock) {
+            $code = (@(& $script:CodeLines (Join-Path $PSScriptRoot $suite)) -join "`n")
+            $code | Should -Not -Match '\.\s+\(\s*\[scriptblock\]::Create\(' -Because "$suite must load worker bodies through the loader only (#5519)"
+        }
+    }
+
+    It 'no other worker-* suite loads a worker body bare: the list above is the whole family' {
+        # The closed side of the criterion. A new suite that executes a worker
+        # body bare fails here until it goes through the loader and is listed.
+        $others = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'worker-*.Tests.ps1' -File |
+            Where-Object { $script:AdoptedSuites -notcontains $_.Name -and $_.Name -ne 'worker-fn-loader.Tests.ps1' } |
+            Sort-Object Name)
+        $others.Count | Should -BeGreaterThan 0 -Because 'an empty family would make this test vacuous'
+        foreach ($file in $others) {
+            $code = (@(& $script:CodeLines $file.FullName) -join "`n")
+            foreach ($bare in $script:BareForms) {
+                $code | Should -Not -Match $bare.Form -Because "$($file.Name) $($bare.What): load it through Import-WorkerFunctions.ps1 and list it above (#5519)"
+            }
         }
     }
 }
