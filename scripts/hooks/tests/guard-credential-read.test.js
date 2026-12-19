@@ -1897,6 +1897,65 @@ for (const tool of ["Bash", "PowerShell"]) {
     command: "pwsh -NoProfile -CommandWithArgs Get-Content x.txt",
   });
 }
+// --- PowerShell : #5486 — terminal-switch prefixes, --% between the switches ------
+// Measured 19/12 on this seat (Windows PowerShell 5.1.26100 and pwsh 7.6.11,
+// Git Bash and the PowerShell tool, synthetic fixture) with the real engines
+// and the real hook: every denied form below READ the file while the guard of
+// `main` left it at exit 0. Point 3 of the issue (`-Command cmd /c type;.env`)
+// does NOT read under either engine (the `;` splits the body in the inner
+// PowerShell before cmd.exe sees it) — the reading is ruled out, the verdict
+// stays 0.
+for (const tool of ["Bash", "PowerShell"]) {
+  // Prefixes the engines bind as `-Command`.
+  deny("#5486 -Co prefix (reads on 5.1), " + tool, tool, {
+    command: "powershell -NoProfile -Co gc .env",
+  });
+  deny("#5486 -Com prefix, " + tool, tool, {
+    command: "powershell -NoProfile -Com gc .env",
+  });
+  deny("#5486 -Comm prefix, " + tool, tool, {
+    command: "powershell -NoProfile -Comm gc .env",
+  });
+  deny("#5486 -Com prefix, pwsh, " + tool, tool, {
+    command: "pwsh -NoProfile -Com gc .env",
+  });
+  deny("#5486 -Comm prefix, pwsh, " + tool, tool, {
+    command: "pwsh -NoProfile -Comm gc .env",
+  });
+  // `--%` between the switches: reads under the PowerShell tool; under bash the
+  // engine rejects the argument (the assumed over-refusal the form after the
+  // program already carries).
+  deny("#5486 --% between the switches, " + tool, tool, {
+    command: "powershell -NoProfile --% -Command type .env",
+  });
+  deny("#5486 --% between the switches, mid star, " + tool, tool, {
+    command: "powershell -NoProfile --% -ExecutionPolicy Bypass -Command gc .env",
+  });
+  // A quoted body is one argument: its `|` is not a top-level separator, the
+  // supplier stage is invisible to the outer scan. The body is re-read under
+  // both tools (before #5486, only under bash).
+  deny("#5486 (4) quoted pipeline body, " + tool, tool, {
+    command: 'powershell -NoProfile -Command "gci | gc"',
+  });
+  deny("#5486 (4) quoted pipeline body, -CommandWithArgs, " + tool, tool, {
+    command: 'pwsh -NoProfile -CommandWithArgs "gci | gc"',
+  });
+  // Point 3 ruled out (measured 19/12): the `;` splits the body in the inner
+  // PowerShell — nothing is read, the verdict stays 0.
+  pass("#5486 (3) cmd.exe zone behind the envelope reads nothing, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command cmd /c type;.env",
+  });
+  // Counter-proofs: nothing is read, the verdict stays 0.
+  pass("#5486 counter-proof -Co benign body, " + tool, tool, {
+    command: "powershell -NoProfile -Co Get-Content x.txt",
+  });
+  pass("#5486 counter-proof --% benign body, " + tool, tool, {
+    command: "powershell -NoProfile --% -Command Get-Content x.txt",
+  });
+  pass("#5486 counter-proof quoted pipeline body, benign verb, " + tool, tool, {
+    command: 'powershell -NoProfile -Command "gci | Measure-Object"',
+  });
+}
 // (b) a quoted program: under bash with either quote, under the PowerShell tool
 // behind the call operator `&` (a bare name between quotes is resolved by PATH).
 deny("#5483 (b) quoted program, Bash", "Bash", {
@@ -2458,6 +2517,18 @@ timed("#5483, 4000 `-ExecutionPolicy Bypass ` sans -Command (96 Ko)", "Bash", {
 }, 0, 2000);
 timed("#5483, 2000 programmes entre guillemets sans -Command (96 Ko)", "Bash", {
   command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile '.repeat(2000) + "zzz",
+}, 0, 2000);
+// #5486 : la relecture du corps tourne desormais sous l'outil PowerShell —
+// les deux charges de l'enveloppe y sont chronometrees, plus une charge de la
+// relecture elle-meme (2000 corps cites benins, chacun relu).
+timed("#5486, 4000 `-ExecutionPolicy Bypass ` puis lecture, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "-Command type .env",
+}, 2, 2000);
+timed("#5486, 4000 `-ExecutionPolicy Bypass ` sans -Command, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5486, 2000 corps cites benins sous l'outil PowerShell (92 Ko)", "PowerShell", {
+  command: 'powershell -NoProfile -Command "Get-Content x.txt" '.repeat(2000),
 }, 0, 2000);
 
 // Revue 6386045218 (P2, 17/12) : le scan .NET repartait de chaque appel jusqu'a sa

@@ -53,7 +53,7 @@ ces positions :
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
-| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483), `xargs`, `timeout`, `nice`, `nohup` |
+| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… — et un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`), `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
 Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
@@ -1014,24 +1014,30 @@ déploie rien.
     argument (« Path » obligatoire manquant), rien n'est lu ; la lecture réelle prend **un** argument
     cité, `pwsh -CommandWithArgs "gc <cible>"`, qu'un guillemet refusait déjà.
   - **Non reconnues** : la valeur collée `-ExecutionPolicy:Bypass` (aucun des deux moteurs ne
-    l'analyse : rien n'est lu) ; les abréviations de l'interrupteur terminal — `-Com`, accepté par
-    les deux moteurs, **lit** et passe (écart mesuré le 17/12, hors de ce changement). Une abréviation
-    d'un interrupteur à valeur (`-Ex Bypass`) est lue comme lui : refusée.
+    l'analyse : rien n'est lu). Une abréviation d'un interrupteur à valeur (`-Ex Bypass`) est lue
+    comme lui : refusée. Depuis #5486, l'interrupteur terminal accepte aussi les préfixes que les
+    moteurs lient comme `-Command` (`-Co`, `-Com`, `-Comm`…, mesuré le 19/12) ; un préfixe `-CW`
+    erreur sur pwsh et un `-CWA` nu ne lie rien — ni l'un ni l'autre dans l'échelle.
   - **Zone `cmd.exe`** : `CMD_TYPE_RE` garde sa propre lecture de l'enveloppe (`-command` seul, sans
     valeur) ; `powershell -ExecutionPolicy Bypass -Command cmd /c type\;.env` passe — lecture réelle
-    **non établie** sur ce siège le 17/12.
+    **écartée** le 19/12 (les deux moteurs, les deux outils, fixture de synthèse : le `;` coupe le
+    corps dans le PowerShell interne avant que cmd.exe ne le voie, rien n'est lu).
   - **L'acceptation de #5483 demande deux fusions** : les familles 3 (liste à virgules), 4 (verbe
     alimenté par un pipeline) et G (lecture .NET) sont reprises par la relecture du corps de la PR
     #5470 (#5315). Sur `main` seul, les cinq formes du tableau de l'issue passent encore (exit 0).
-  - **Ce que les deux fusions ne ferment pas (#5486)** — mesuré le 17/12 sur les hooks de `main`, de
-    la tête de #5470 (`4328e55db`) et de cette branche, même charge. Sous l'outil `PowerShell`,
-    `powershell -NoProfile -Command "gci <dossier> | gc"` (verbe alimenté par un pipeline, corps
-    cité) rend exit 0 sur les trois ; sous `Bash`, exit 0 sur `main` et ici, exit 2 sur la tête de
-    #5470 — sa relecture du corps ne tourne pas sous `PowerShell`. Après les deux fusions, les
-    formes de la famille 4 restent donc à exit 0 sous l'outil `PowerShell`. Rendent aussi exit 0
-    sous les deux outils, sur `main` comme ici : `-Com` et `-Comm`, le jeton `--%` après un
-    interrupteur (`powershell -NoProfile --% -Command type .env`), et le même verbe alimenté par
-    un pipeline derrière `-CommandWithArgs`.
+  - **Fermées par #5486** — mesuré le 19/12 (vrai hook, moteurs et outils réels, fixture de
+    synthèse) sur `main` — `37b095a2` après fusion de #5470, #5487 et #5479 : chaque forme
+    ci-dessous **lit** le fichier et rendait exit 0. Reconnues depuis : les préfixes de
+    l'interrupteur terminal (`-Co`, `-Com`, `-Comm`…, cf. plus haut) ; le jeton `--%` entre les
+    interrupteurs (`powershell -NoProfile --% -Command type .env` — lit sous l'outil `PowerShell`,
+    refus assumé sous bash où le moteur rejette l'argument, comme la forme après programme le
+    faisait déjà) ; et la **relecture du corps sous l'outil `PowerShell`** — un corps cité est un
+    argument, son `|` n'est pas un séparateur de premier niveau : `powershell -NoProfile -Command
+    "gci <dossier> | gc"` et la variante `-CommandWithArgs` lisaient chaque fichier du dossier. La
+    relecture est consciente de l'outil : sous bash, `\"` échappe un guillemet dans la chaîne ;
+    sous `PowerShell`, le lexer réel ferme la chaîne au premier `"` (mesuré 11/12 : `powershell
+    -NoProfile -Command "cmd /c \"type *>&2\""` ne lit rien — le `*>` est consommé par le lexer
+    externe ; le relire dés-échappé le refuserait à tort).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
