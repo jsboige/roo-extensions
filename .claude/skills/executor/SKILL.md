@@ -13,7 +13,7 @@ triggers:
   priority: normal
 metadata:
   author: "Roo Extensions Team"
-  version: "3.10.4"
+  version: "3.10.5"
   compatibility:
     surfaces: ["claude-code"]
     restrictions: "Requiert acces aux MCPs roo-state-manager"
@@ -21,10 +21,10 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.10.4 (Phase 0 relay `[DENY-FALLBACK]` : pas d'entrée registre quand une décision user est consignée pour le siège, #5365)
-**Precedent:** 3.10.3 (Phase 0 pré-vol : `[ENV-MISSING]` — exit 1 quand le `.env` vivant du RSM est absent ou vide, #5218)
+**Version:** 3.10.5 (aperçu `-DryRun` du pré-vol : lecture seule avant un worktree sale, friction po-2023 18/12, roo-extensions#5504)
+**Precedent:** 3.10.4 (Phase 0 relay `[DENY-FALLBACK]` : pas d'entrée registre quand une décision user est consignée pour le siège, #5365)
 **Cree:** 2026-03-28
-**MAJ:** 2026-12-13 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
+**MAJ:** 2026-12-18 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
 **Usage:** `/executor`
 **Methodologie:** SDDD triple grounding (voir `docs/harness/reference/sddd-conversational-grounding.md`)
 
@@ -56,6 +56,7 @@ Executer une session de travail autonome sur les machines executantes : toutes c
    - Exécuter **une seule commande**, sans séparer le pull du build :
      `powershell.exe -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1`
    - Le script enchaîne `fetch` → `pull origin main` → `submodule update --init mcps/internal` → vérification identité/gitlink → contrôle du `.env` vivant du RSM → `ensure-build-fresh.ps1 -RequireFresh` dans un **nouveau processus** qui charge la version fraîchement tirée.
+   - **Worktree sale ou doute sur ce que le pull va toucher** : ajouter `-DryRun` (aperçu lecture seule, aucune écriture : ni `pull`, ni checkout du sous-module, ni build, ni sonde). Il lit le `main` **distant** (`ls-remote`) et rend l'état du parent et de `mcps/internal` (entrées suivies / non suivies / ignorées), ce que le pull apporterait, le gitlink que ce `main` déclare pour `mcps/internal` (pas celui de HEAD), les fichiers non suivis ou modifiés que le checkout refuserait, les fichiers ignorés qu'il remplacerait sans s'arrêter, et la présence du helper. Exit `0` = aperçu complet sans collision ; exit `1` = une précondition arrêterait le vrai run, **ou** l'aperçu ne peut pas trancher (distant illisible, cible pas encore fetchée, commit du sous-module absent localement, commit locaux qu'aucune réf ne contient, toute lecture git en échec — index illisible p. ex. : un état inconnu n'est jamais lu comme vide) — le remède est écrit sur la ligne. Les mêmes préconditions s'appliquent (branche `main` exigée, disque contrôlé).
    - Exit `0` = parent, submodule et build prêts. Exit `1` = pré-vol bloqué (ligne `[executor-preflight][BLOCKED]` : fraîcheur non garantie, ou `[ENV-MISSING]` ci-dessous) : **STOP & REPAIR**, aucune autre phase. Exit `10` = des hôtes RSM vivants précèdent le build frais sur disque (rebuild courant ou dette persistante) : **STOP et restart VS Code immédiatement** ; le cycle ne reprend qu'après le restart, où le même pré-vol doit rendre `0`.
    - **`[ENV-MISSING]` sur exit `1`** (#5218) : le `.env` vivant du RSM (`mcps/internal/servers/roo-state-manager/.env`) est absent ou vide — tout hôte RSM démarré depuis n'a plus de configuration, les hôtes déjà lancés gardent la leur, la session a donc l'air saine. **STOP & REPAIR** : escalade `[DEGRADED]` (règle `degraded-escalation`), `scripts/mcp/restore-mcp-env.ps1` (sauvegarde locale hors-git) ou re-propagation des secrets, puis relancer le pré-vol ; `[REPAIRED]` avec `scope:` quand il rend `0`. Pas de restauration automatique : une sauvegarde réinstalle les valeurs et identifiants qu'elle contient.
    - **Interdit** : exécuter le pull et le helper comme deux étapes indépendantes. C'est ce qui a permis au cycle po-2025 de tirer #3525, poursuivre sans build, puis gaspiller le reboot suivant sur l'ancien binaire.
