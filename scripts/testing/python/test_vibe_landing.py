@@ -7,6 +7,10 @@ grain worktree (real temporary repository), and the ledger flows with a fake run
 orphans, the WIP and per-grain gates, sub-series batching of #13410, the campaign refusal that
 parks grains and clears on requalification, the lone-notebook wait, the gh identity stop and the
 retry of a batch whose @open failed.
+
+The claim guard is fed its own verdict lines (check_lane_claim.py / lane_claim_verdict.py): an exit
+it does not explain is an instrument failure - never a pass (the issue-mode io/gh error was read as
+'ok' before) - and a NOT_SCOPED campaign is decided by each grain's or batch's own paths.
 """
 
 import datetime as dt
@@ -28,6 +32,19 @@ _SPEC.loader.exec_module(vl)
 UTC = dt.timezone.utc
 T0 = dt.datetime(2026, 12, 19, 12, 0, 0, tzinfo=UTC)
 BASE = 'a' * 40
+
+
+# check_lane_claim.py verdict lines, verbatim from lane_claim_verdict.py / check_lane_claim.py
+BLOCKED_CLAIM = ('\nBLOCKED: another lane holds an active claim on #17636: myia-po-2024:CoursIA (@x).\n'
+                 'Claimed scopes (marker-line excerpts -- #10395 Variante 2):\n  - myia-po-2024:CoursIA: md\n'
+                 'Do not start -- pick another grain, post a scope-narrowing `[CLAIMED] paths: ...`, or wait for release.')
+NOT_SCOPED = ('\nNOT_SCOPED: this call did not pass `--paths` so we cannot prove disjointness on #13410. '
+              'The blockers below may not actually conflict with the files you intend to edit.')
+OPEN_PR_COLLISION = ("\nBLOCKED: OPEN PR(s) of other lanes touch this call's `--paths` on #13410 -- no marker "
+                     "was posted, so the claim record read CLEAR.\n\n  - #31000 lane=myia-po-2024:CoursIA "
+                     "head=wt/x files=[G/e.ipynb] -- title")
+GH_UNMEASURABLE = ('error: gh issue view 13410: GraphQL puis REST tous deux tombes (REST: gh: Not Found (HTTP 404)) '
+                   '-- claim NON MESURABLE, ce n\'est pas un verdict libre')
 
 
 def payload_content(gid, issue, targets, base=BASE):
@@ -60,14 +77,37 @@ class ParserTests(unittest.TestCase):
         v, r = vl.classify_claim(1, '[QUALIFICATION] #13410 carries candidate-delivered\nmore', '')
         self.assertEqual(v, 'campaign')
         self.assertTrue(r.startswith('[QUALIFICATION]'))
-        v, r = vl.classify_claim(1, 'LOCKED (v2): the issue is resolved on main by a MERGED PR #32728\n', '')
+        v, r = vl.classify_claim(1, '', BLOCKED_CLAIM + '\nLOCKED (v2): the issue is resolved on main by a MERGED PR\n')
         self.assertEqual(v, 'campaign')
         self.assertTrue(r.startswith('claim: LOCKED (v2)'))
-        v, _ = vl.classify_claim(2, 'path collision with open PR #31000', '')
-        self.assertEqual(v, 'grain')
         v, r = vl.classify_claim(1, '', 'Traceback: boom')
         self.assertEqual(v, 'instrument')
         self.assertIn('boom', r)
+
+    def test_classify_claim_guard_texts(self):
+        """Every verdict of check_lane_claim.py, in the words it prints (lane_claim_verdict.py)."""
+        cases = [
+            # (rc, stderr, verdict without paths, verdict with paths)
+            (1, BLOCKED_CLAIM, 'campaign', 'grain'),
+            (1, '\nBLOCKED: plafond hebdomadaire atteint\n  #22500 EST l\'EPIC #22500', 'campaign', 'campaign'),
+            (2, NOT_SCOPED, 'scoped', 'grain'),
+            (2, OPEN_PR_COLLISION, 'instrument', 'grain'),
+            (2, GH_UNMEASURABLE, 'instrument', 'instrument'),
+            (2, '\nIMPLICIT_UNMEASURED: la jambe IMPLICIT (#14300) a ete demandee', 'instrument', 'instrument'),
+            (2, '', 'instrument', 'instrument'),
+            (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur A/x.ipynb)', 'campaign', 'grain'),
+        ]
+        for rc, err, bare, scoped in cases:
+            with self.subTest(rc=rc, err=err[:40]):
+                self.assertEqual(vl.classify_claim(rc, '', err)[0], bare)
+                self.assertEqual(vl.classify_claim(rc, '', err, with_paths=True)[0], scoped)
+
+    def test_unmeasured_issue_is_never_ok(self):
+        # regression: an exit 2 in issue mode is the guard's io/gh error; it was read as a path
+        # collision, which qualify() turned into 'ok' - an unmeasured campaign passed the gate
+        verdict, reason = vl.classify_claim(2, '', GH_UNMEASURABLE)
+        self.assertEqual(verdict, 'instrument')
+        self.assertIn('NON MESURABLE', reason)
 
     def test_classify_relay(self):
         self.assertEqual(vl.classify_relay(0, 'x\nPR https://github.com/jsboige/CoursIA/pull/33001\n')[0], 'PR_OPEN')
@@ -299,16 +339,51 @@ class LedgerFlowTests(unittest.TestCase):
 
     def test_gate_grain_path_collision(self):
         self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
-        answers = iter([(0, 'CLEAR', ''), (2, 'path collision with open PR #31000', '')])
-        self.world.claim = None
+        self.claim_answers((0, 'CLEAR', ''), (2, '', OPEN_PR_COLLISION))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
+
+    def claim_answers(self, *answers):
+        """Script the guard: answers in order; the guard command lines land in self.claim_calls."""
+        it = iter(answers)
+        self.claim_calls = []
         orig = self.world.__call__
 
         def runner(cmd, cwd=None, timeout=None, env=None):
             if len(cmd) > 1 and cmd[1].endswith('check_lane_claim.py'):
-                return next(answers)
+                self.claim_calls.append(list(cmd))
+                return next(it)
             return orig(cmd, cwd, timeout, env)
         self.org.run = runner
+
+    def test_gate_unmeasured_issue_fails_closed(self):
+        self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.claim_answers((2, '', GH_UNMEASURABLE))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 1)
+        self.assertNotIn('13410', self.ledger().get('qualification', {}))
+        self.assertIn('GATE INSTRUMENT', self.out.getvalue())
+
+    def test_gate_scoped_issue_decided_by_the_grain_paths(self):
+        self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.claim_answers((2, '', NOT_SCOPED), (0, 'CLEAR', ''))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 0)
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')
+        self.assertEqual(self.claim_calls[1][-2:], ['--paths', 'G/e.ipynb'])
+        # cached 'scoped': the next gate goes straight to the paths, which another lane now holds
+        self.claim_answers((1, '', BLOCKED_CLAIM))
         self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
+        self.assertEqual(len(self.claim_calls), 1)
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # not the whole campaign
+
+    def test_gate_scoped_issue_without_targets_refuses_the_grain(self):
+        self.dispatch('g5-genai-e', '13410', [], T0 - dt.timedelta(minutes=10), committed=False)
+        self.claim_answers((2, '', NOT_SCOPED))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
+        self.assertIn('no target path', self.out.getvalue())
+
+    def test_gate_implicit_occupation_refuses_the_campaign(self):
+        self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.claim_answers((3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur G/e.ipynb)', ''))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 3)
 
     def test_verdict_and_redispatch_history(self):
         self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
@@ -421,6 +496,56 @@ class LedgerFlowTests(unittest.TestCase):
         self.world.claim = (1, '', 'boom')
         self.assertEqual(self.org.cmd_land(), 1)
         self.assertEqual(self.world.relays(), [])
+
+    def claim_by(self, answer):
+        """Script the guard by call: answer(paths or None) -> (rc, out, err)."""
+        self.claim_calls = []
+        orig = self.world.__call__
+
+        def runner(cmd, cwd=None, timeout=None, env=None):
+            if len(cmd) > 1 and cmd[1].endswith('check_lane_claim.py'):
+                self.claim_calls.append(list(cmd))
+                return answer(cmd[cmd.index('--paths') + 1:] if '--paths' in cmd else None)
+            return orig(cmd, cwd, timeout, env)
+        self.org.run = runner
+
+    def test_land_unmeasured_issue_stops(self):
+        # regression: the io/gh error of the guard (exit 2, issue mode) let the campaign land unmeasured
+        self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.claim = (2, '', GH_UNMEASURABLE)
+        self.assertEqual(self.org.cmd_land(), 1)
+        self.assertEqual(self.world.relays(), [])
+        self.assertNotIn('13410', self.ledger().get('qualification', {}))
+        self.assertIn('not measurable', self.out.getvalue())
+
+    def test_land_scoped_campaign_relays_a_clear_batch(self):
+        self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
+        self.claim_by(lambda paths: (0, 'CLEAR', '') if paths else (2, '', NOT_SCOPED))
+        self.assertEqual(self.org.cmd_land(), 0)
+        self.assertEqual(self.claim_calls[-1][-3:], ['--paths', 'GT/a.ipynb', 'GT/b.ipynb'])
+        self.assertTrue(all(e['state'] == 'PR_OPEN' for e in self.ledger()['grains'].values()))
+
+    def test_land_scoped_campaign_holds_a_claimed_batch(self):
+        self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
+        self.claim_by(lambda paths: (1, '', BLOCKED_CLAIM) if paths else (2, '', NOT_SCOPED))
+        self.assertEqual(self.org.cmd_land(), 0)
+        self.assertEqual(self.world.relays(), [])
+        g = self.ledger()['grains']
+        self.assertTrue(all((e['state'], e['verdict']['kind']) == ('HELD', 'collision') for e in g.values()))
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # the campaign stays open
+        self.assertEqual(self.status(), 0)       # a recorded collision is not an orphan
+
+    def test_land_implicit_occupation_parks_the_campaign(self):
+        self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.claim = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
+        self.assertEqual(self.org.cmd_land(), 0)
+        self.assertEqual(self.world.relays(), [])
+        g = self.ledger()['grains']
+        self.assertTrue(all((e['state'], e['verdict']['kind']) == ('HELD', 'campaign') for e in g.values()))
 
     def test_land_gate_failure_recorded(self):
         self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))

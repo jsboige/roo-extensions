@@ -148,24 +148,51 @@ def family_of(gid):
     return m.group(1) if m else 'misc'
 
 
-def classify_claim(rc, out, err):
+def classify_claim(rc, out, err, with_paths=False):
     """check_lane_claim.py result -> (verdict, reason).
 
-    verdict: 'ok' | 'campaign' (the whole issue is refused) | 'grain' (these paths are refused)
-             | 'instrument' (nothing was measured).
+    verdict: 'ok' | 'scoped' (issue mode only: other lanes hold claims this call could not prove
+             disjoint without paths - the grain's own paths decide) | 'campaign' (the whole issue
+             is refused) | 'grain' (these paths are refused) | 'instrument' (nothing was measured).
+
+    The guard's exit codes (its docstring, and lane_claim_verdict.decide_verdict):
+    1 = qualification refusal, LOCKED, BLOCKED claim or EPIC cap - or a `gh` failure;
+    2 = io/gh error, NOT_SCOPED, OPEN-PR collision (with paths), IMPLICIT_UNMEASURED;
+    3 = IMPLICIT (an open PR of another lane holds the issue without a marker).
+    An exit 2 that names none of these is the io/gh error: never a collision, never 'ok'.
     """
     text = f'{out}\n{err}'
     if rc == 0:
         return 'ok', ''
-    qual = re.search(r'^\[QUALIFICATION\][^\n]*', text, re.M)
-    if rc == 1 and qual:
-        return 'campaign', qual.group(0).strip()[:400]
-    if rc == 2:
-        coll = re.search(r'^[^\n]*(?:collision|COLLISION|open PR)[^\n]*', text, re.M)
-        return 'grain', (coll.group(0).strip() if coll else 'open-PR path collision (check_lane_claim exit 2)')[:400]
-    if rc == 1 and re.search(r'^LOCKED|Do not start', text, re.M):
-        line = re.search(r'^(?:LOCKED[^\n]*|[^\n]*Do not start[^\n]*)', text, re.M)
-        return 'campaign', ('claim: ' + line.group(0).strip())[:400]
+
+    def line(pattern):
+        m = re.search(pattern, text, re.M)
+        return m.group(0).strip()[:400] if m else ''
+
+    if rc == 1:
+        qual = line(r'^\[QUALIFICATION\][^\n]*')
+        if qual:
+            return 'campaign', qual
+        locked = line(r'^LOCKED[^\n]*')
+        if locked:
+            return 'campaign', ('claim: ' + locked)[:400]
+        held = line(r'^BLOCKED: another lane holds[^\n]*')
+        if held:
+            return ('grain' if with_paths else 'campaign'), ('claim: ' + held)[:400]
+        cap = line(r'^BLOCKED:[^\n]*')
+        if cap:
+            return 'campaign', ('claim: ' + cap)[:400]
+    elif rc == 2 and not line(r'^IMPLICIT_UNMEASURED[^\n]*'):
+        not_scoped = line(r'^NOT_SCOPED:[^\n]*')
+        if not_scoped:
+            return ('grain' if with_paths else 'scoped'), ('claim: ' + not_scoped)[:400]
+        coll = line(r'^BLOCKED: OPEN PR[^\n]*')
+        if coll and with_paths:
+            return 'grain', coll
+    elif rc == 3:
+        implicit = line(r'^IMPLICIT:[^\n]*')
+        if implicit:
+            return ('grain' if with_paths else 'campaign'), ('claim: ' + implicit)[:400]
     tail = (err.strip() or out.strip()).splitlines()[-1:] or ['(no output)']
     return 'instrument', f'check_lane_claim exit {rc}: {tail[0][:300]}'
 
@@ -547,7 +574,7 @@ class Landing:
         if v.get('head') == head:
             if v.get('state') == 'HELD' and v.get('kind') == 'campaign' and v.get('auto'):
                 q = qual.get(str(e.get('issue'))) or {}
-                if q.get('verdict') == 'ok':
+                if q.get('verdict') in ('ok', 'scoped'):
                     e.pop('verdict', None)      # the campaign qualifies again: back to landable
                     e['state'] = base_state
                     return
@@ -696,7 +723,7 @@ class Landing:
             if paths:
                 cmd += ['--paths', *paths]
             rc, out, err = self.run(cmd, cwd=self.cfg['guard'], timeout=CHECK_TIMEOUT_S)
-        return classify_claim(rc, out, err)
+        return classify_claim(rc, out, err, with_paths=bool(paths))
 
     def record_qualification(self, issue, verdict, reason):
         with self.ledger() as led:
@@ -704,17 +731,18 @@ class Landing:
                                                                'checked': iso(self.now())}
 
     def qualify(self, issue, fresh=False):
-        """Issue-level verdict, cached QUAL_TTL_MIN: ('ok'|'campaign'|'instrument', reason)."""
+        """Issue-level verdict, cached QUAL_TTL_MIN: ('ok'|'scoped'|'campaign'|'instrument', reason).
+
+        'scoped': the issue is open, but other lanes hold claims only the grain's paths can clear.
+        """
         with self.ledger() as led:
             q = dict((led.get('qualification') or {}).get(str(issue)) or {})
         checked = parse_ts(q.get('checked'))
         if not fresh and checked and hours_between(self.now(), checked) * 60 < QUAL_TTL_MIN \
-                and q.get('verdict') in ('ok', 'campaign'):
+                and q.get('verdict') in ('ok', 'scoped', 'campaign'):
             return q['verdict'], q.get('reason') or ''
         verdict, reason = self.claim_check(issue)
-        if verdict == 'grain':
-            verdict = 'ok'      # no paths were given: an exit 2 cannot be the issue's
-        if verdict in ('ok', 'campaign'):
+        if verdict in ('ok', 'scoped', 'campaign'):
             self.record_qualification(issue, verdict, reason)
         return verdict, reason
 
@@ -761,6 +789,10 @@ class Landing:
                 self.say(f'GATE INSTRUMENT #{issue}: {reason}')
                 return 1
             targets = fields.get('targets') or []
+            if verdict == 'scoped' and not targets:
+                self.say(f'GATE GRAIN REFUSED {gid}: #{issue} {reason[:200]} - the grain names no target '
+                         f'path to prove it disjoint')
+                return 5
             if targets:
                 verdict, reason = self.claim_check(issue, targets)
                 if verdict == 'campaign':
@@ -1053,10 +1085,13 @@ class Landing:
                     continue
                 live.append(gid)
             # 2. a campaign that does not qualify parks its grains (no relay, no count)
-            ready = []
+            ready, scoped = [], set()
             for gid in live:
                 issue = str(grains[gid].get('issue') or '')
                 verdict, reason = self.qualify(issue) if issue.isdigit() else ('instrument', 'no campaign issue')
+                if verdict == 'scoped':
+                    scoped.add(issue)   # other lanes hold claims: each relay group's paths decide below
+                    verdict = 'ok'
                 if verdict == 'campaign':
                     self.say(f'  {gid}: HELD campaign #{issue} - {reason[:160]}')
                     if not dry_run:
@@ -1092,6 +1127,22 @@ class Landing:
                                 ent = led['grains'][g]
                                 self._set_verdict(ent, 'HELD', 'batch-wait', why, ent.get('head'))
                     continue
+                if issue in scoped:
+                    verdict, why = self.claim_check(issue, sorted(files))
+                    if verdict == 'instrument':
+                        self.say(f'LAND STOPPED: claim check of #{issue} on {len(files)} file(s) not measurable - {why}')
+                        return 1
+                    if verdict != 'ok':
+                        kind = 'campaign' if verdict == 'campaign' else 'collision'
+                        self.say(f'  {", ".join(members)}: HELD {kind} #{issue} - {why[:160]}')
+                        if not dry_run:
+                            if kind == 'campaign':
+                                self.record_qualification(issue, 'campaign', why)
+                            with self.ledger() as led:
+                                for g in members:
+                                    ent = led['grains'][g]
+                                    self._set_verdict(ent, 'HELD', kind, why, ent.get('head'))
+                        continue
                 if dry_run:
                     self.say(f'  would relay #{issue} {"batch " + label if label else "grain"} '
                              f'({len(files)} file(s)): {", ".join(members)}')
