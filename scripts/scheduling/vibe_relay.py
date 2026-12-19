@@ -459,6 +459,56 @@ def twin_ordinal_gate(base_sha, head_sha):
                     f"{len(own)} attestation(s) added by this head, {len(claims)} open-PR claim(s) read"}
 
 
+CAMPAIGN_NAMES = {'table': 'md-table sweep', 'prose': 'prose-counts', 'density': 'density', 'other': 'campaign'}
+
+
+def campaign_kind(issue, branch=''):
+    """Campaign of a grain: md-table sweep (#15719, wt/mistral-table-*), prose-counts (#17636,
+    wt/mistral-prose-*), density (#13410) or another one. The density wording on every non-table grain
+    titled the #17636 prose-counts grains "densite pedagogique" (19/12)."""
+    if branch.startswith('wt/mistral-table-') or str(issue) == '15719':
+        return 'table'
+    if branch.startswith('wt/mistral-prose-') or str(issue) == '17636':
+        return 'prose'
+    return 'density' if str(issue) == '13410' else 'other'
+
+
+def campaign_text(kind, issue):
+    return {
+        'table': f'sweep des tableaux markdown cassés, organe `scripts/notebook_tools/scan_md_table_syntax.py`, '
+                 f'campagne #{issue}',
+        'prose': f'compteurs quantitatifs en prose (classe `artifact`), organe '
+                 f'`scripts/notebook_tools/check_prose_quantitative_claims.py`, campagne #{issue}',
+        'density': f'campagne densité pédagogique #{issue}',
+    }.get(kind, f'campagne #{issue}')
+
+
+def series_title(kind, issue, label, n_grains, n_files, summary=''):
+    tail = f'{(" -- " + summary) if summary else ""}'
+    return {
+        'table': f'Fix(notebooks,#{issue}): sweep tables markdown {label} -- fournee de {n_grains} grains '
+                 f'({n_files} fichiers){tail}',
+        'prose': f'Docs(notebooks,#{issue}): prose-counts {label} -- fournee de {n_grains} grains ({n_files} fichiers){tail}',
+        'density': f'Docs(notebooks,#{issue}): densite pedagogique {label} -- fournee par sous-serie ({n_files} carnets){tail}',
+    }.get(kind, f'Docs(notebooks,#{issue}): fournee {label} -- {n_grains} grains Vibe ({n_files} fichiers){tail}')
+
+
+def short_names(paths):
+    """Title names: a notebook by its stem, a text file by its directory (README.md alone says nothing)."""
+    return ', '.join(os.path.basename(p)[:-len('.ipynb')] if p.endswith('.ipynb') else
+                     '/'.join(p.replace('\\', '/').split('/')[-2:]) for p in paths)
+
+
+def numstat(text):
+    """{path: (added, removed)} from `git diff --numstat` output."""
+    out = {}
+    for line in text.split('\n'):
+        parts = line.split('\t')
+        if len(parts) == 3 and parts[2].strip():
+            out[parts[2].strip()] = (parts[0], parts[1])
+    return out
+
+
 def series_open(a):
     """Push the series branch and open ONE PR for the whole sub-series (#13410 contract, 2026-11-30: one PR =
     one sub-series, every notebook treated in full once). The grains were committed on that branch by
@@ -516,13 +566,27 @@ def series_open(a):
     paths = [r['path'] for s in sides for r in s['rows']]
     prev = a.prev or last_lane_grain() or 'MED/notebook-python #16706'
     genre = a.genre or genre_for(paths)
-    table_rows = [f'| `{r["path"]}` | `{s["grain"]}` | {r["before"]} | {r["after"]} | {r["added"]} | {r["removed"]} |'
-                  for s in sides for r in s['rows']]
+    kind = campaign_kind(a.issue)
+    per_file = numstat(git('diff', '--numstat', 'origin/main...HEAD').stdout)
+    if kind == 'density':
+        table_rows = [
+            '| carnet | grain | densité avant | densité après | lectures ajoutées | cellules retirées |',
+            '|---|---|---|---|---|---|',
+            *[f'| `{r["path"]}` | `{s["grain"]}` | {r["before"]} | {r["after"]} | {r["added"]} | {r["removed"]} |'
+              for s in sides for r in s['rows']], '',
+            'Le seuil 1 200 est un repère de mesure, pas une cible.']
+        form = (f'C\'est la forme de livraison du contrat de campagne #{a.issue} (30/11 : une PR = une sous-série).')
+    else:
+        table_rows = [
+            '| fichier | grain | lignes ajoutées | lignes retirées |', '|---|---|---|---|',
+            *[f'| `{r["path"]}` | `{s["grain"]}` | {per_file.get(r["path"], ("?", "?"))[0]} | '
+              f'{per_file.get(r["path"], ("?", "?"))[1]} |' for s in sides for r in s['rows']]]
+        form = (f'Campagne : {campaign_text(kind, a.issue)}. Les grains sont groupés par famille parce qu\'une PR de '
+                'moins de 20 lignes de diff n\'ouvre pas seule (règle CoursIA §A bis, décision user du 03/11).')
     grains = [f'- `{s["grain"]}` : base `{s["base"][:10]}`, commit `{s["sha"][:10]}`' for s in sides]
     dropped = [d for s in sides for d in s['dropped']]
     leaks = {k: v for s in sides for k, v in s['leaks'].items()}
-    title = (f'Docs(notebooks,#{a.issue}): densite pedagogique {label} -- fournee par sous-serie '
-             f'({len(paths)} carnets){(" -- " + a.summary) if a.summary else ""}')
+    title = series_title(kind, a.issue, label, len(sides), len(paths), a.summary)
     body = '\n'.join([
         f'Grain: {a.tier}/{genre} — lane {LANE} — prev: {prev}',
         '',
@@ -531,15 +595,11 @@ def series_open(a):
         '## Ce que fait cette PR',
         '',
         f'Fournée par sous-série : un seul relais de {len(sides)} grains {agent_name} de la sous-série `{label}` — '
-        f'{len(paths)} carnet(s), chacun traité en entier une seule fois. C\'est la forme de livraison du contrat de '
-        f'campagne #{a.issue} (30/11 : une PR = une sous-série). Édition **markdown seule** : cellules de code, '
-        'sorties, `execution_count`, identifiants et métadonnées sont identiques à `origin/main` (contrôle '
-        'structurel au relais). Aucune ré-exécution.',
+        f'{len(paths)} fichier(s), chacun traité en entier une seule fois. {form} Édition **markdown seule** : '
+        'cellules de code, sorties, `execution_count`, identifiants et métadonnées sont identiques à `origin/main` '
+        '(contrôle structurel au relais). Aucune ré-exécution.',
         '',
-        '| carnet | grain | densité avant | densité après | lectures ajoutées | cellules retirées |',
-        '|---|---|---|---|---|---|',
-        *table_rows, '',
-        'Le seuil 1 200 est un repère de mesure, pas une cible.',
+        *table_rows,
         '',
         '## Grains relayés',
         '',
@@ -554,8 +614,8 @@ def series_open(a):
             '`detect_solution_leaks.py` : aucun constat HIGH ajouté par ces grains ; constat(s) déjà présent(s) '
             'sur `origin/main` et inchangé(s) en nombre : '
             + ', '.join(f'`{k}` ({v})' for k, v in sorted(leaks.items())) + '.'),
-        '- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais, '
-        'grain par grain).',
+        *(['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais, '
+           'grain par grain).'] if kind == 'density' else []),
         '- `scripts/ci/fast_lane.py --dry-run` sur la tête poussée : aucun garde bloquant en échec.',
         '- `curriculum_qualification.py --check` sur la tête poussée : exit 0.',
         '',
@@ -619,10 +679,11 @@ def main():
     print(f'grain HEAD: {head}\ngrain status:\n{st}')
     # md-table sweep grains (wt/mistral-table-*) belong to #15719, not the density campaign:
     # g31 went out as "densite pedagogique #13410" and had to be relabelled by hand (30/11).
-    table_sweep = git('rev-parse', '--abbrev-ref', 'HEAD', cwd=wt).stdout.strip().startswith('wt/mistral-table-')
-    if table_sweep and a.issue == '13410':
-        a.issue = '15719'
-    print(f'campaign: {"md-table sweep" if table_sweep else "density"} #{a.issue}')
+    kind = campaign_kind(a.issue, git('rev-parse', '--abbrev-ref', 'HEAD', cwd=wt).stdout.strip())
+    table_sweep = kind == 'table'
+    if a.issue == '13410' and kind in ('table', 'prose'):
+        a.issue = {'table': '15719', 'prose': '17636'}[kind]
+    print(f'campaign: {CAMPAIGN_NAMES[kind]} #{a.issue}')
 
     # A grain branch that already merged origin/main (conflict resolved in the grain,
     # g52 2026-11-30) carries main's commits up to that merge: its own change is
@@ -810,6 +871,7 @@ def main():
     # it joins its series' batch. Measured on what is actually relayed (held targets already
     # dropped), not on the raw grain (g26-probas-3 05/12: 9+/1- reached --go before a manual stop).
     ns = git('diff', '--numstat', '--', *keep).stdout.split('\n')
+    per_file = numstat('\n'.join(ns))
     diff_lines = sum(int(x) for l in ns if l.strip() for x in l.split('\t')[:2] if x.isdigit())
     print(f'\n== relayed diff: {diff_lines} lines')
     if diff_lines < 20 and not a.allow_small:
@@ -861,9 +923,13 @@ def main():
     if not series_br:
         git('checkout', '-q', '-b', branch)
     git('add', '-A')
-    names = ', '.join(os.path.basename(p).replace('.ipynb', '') for p in keep)
-    title = (f'Fix(notebooks,#{a.issue}): sweep tables markdown {a.grain} -- {names}' if table_sweep else
-             f'Docs(notebooks,#{a.issue}): densite pedagogique {names}{(" -- " + a.summary) if a.summary else ""}')
+    names = short_names(keep)
+    title = {
+        'table': f'Fix(notebooks,#{a.issue}): sweep tables markdown {a.grain} -- {names}',
+        'prose': f'Docs(notebooks,#{a.issue}): prose-counts {a.grain} -- {names}',
+        'density': f'Docs(notebooks,#{a.issue}): densite pedagogique {names}{(" -- " + a.summary) if a.summary else ""}',
+        'other': f'Docs(notebooks,#{a.issue}): relais Vibe {a.grain} -- {names}',
+    }[kind]
     msg = (f'{title}\n\nRelais du grain {agent_name} {a.grain} (lane {LANE}).\n'
            f'Markdown seul : cellules de code, sorties et metadonnees inchangees.\n\n'
            f'Part of #{a.issue}\n\nLane: {LANE}\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n')
@@ -1014,13 +1080,16 @@ def main():
         ad = af.get('density') if isinstance(af, dict) else af
         i = keep[p][2]
         # text targets (README.md) carry no cell counts: KeyError after the push left g31 PR-less (30/11)
+        plus, minus = per_file.get(p, ('?', '?'))
         if table_sweep:
             rows.append(f'| `{p}` | {md_table_defects(p, main_sha)} | {md_table_defects(p)} | '
                         f'{i.get("removed_md", "n/a")} |')
-        else:
+        elif kind == 'density':
             rows.append(f'| `{p}` | {bd} | {ad} | {i.get("added_md", "n/a")} | {i.get("removed_md", "n/a")} |')
+        else:
+            rows.append(f'| `{p}` | {plus} | {minus} |')
         rowd.append({'path': p, 'before': bd, 'after': ad, 'added': i.get('added_md', 'n/a'),
-                     'removed': i.get('removed_md', 'n/a')})
+                     'removed': i.get('removed_md', 'n/a'), 'lines_added': plus, 'lines_removed': minus})
     if series_br:
         side_dir = os.path.join(STATE, f'series-{a.series}')
         os.makedirs(side_dir, exist_ok=True)
@@ -1033,14 +1102,19 @@ def main():
         print(f'SERIES: grain {a.grain} committed {sha[:10]} on {series_br} '
               f'(head {git("rev-parse", "--short", "HEAD").stdout.strip()}); sidecar {side_f}')
         return 0
+    # computed before the push: an undefined `genre` (and `prev`) here crashed every lone grain after its branch
+    # was pushed, leaving a pushed branch and no PR (g62-quantconnect-4, 19/12). Same rule as series_open.
+    genre = a.genre or genre_for(keep)
+    prev = a.prev or last_lane_grain() or 'MED/notebook-python #16706'
     git('push', '-q', '-u', 'origin', branch)
     dropped = [f'- `{p}` : {v}' for p, v in report if p not in keep]
-    campaign = (['sweep des tableaux markdown cassés, organe `scripts/notebook_tools/scan_md_table_syntax.py`, '
-                 f'campagne #{a.issue}'] if table_sweep else [f'campagne densité pédagogique #{a.issue}'])[0]
-    table = (['| fichier | défauts `scan_md_table_syntax.py` avant | après | cellules markdown modifiées |',
-              '|---|---|---|---|', *rows, ''] if table_sweep else
-             ['| carnet | densité avant | densité après | lectures ajoutées | cellules retirées |',
-              '|---|---|---|---|---|', *rows, '', 'Le seuil 1 200 est un repère de mesure, pas une cible.', ''])
+    campaign = campaign_text(kind, a.issue)
+    table = {
+        'table': ['| fichier | défauts `scan_md_table_syntax.py` avant | après | cellules markdown modifiées |',
+                  '|---|---|---|---|', *rows, ''],
+        'density': ['| carnet | densité avant | densité après | lectures ajoutées | cellules retirées |',
+                    '|---|---|---|---|---|', *rows, '', 'Le seuil 1 200 est un repère de mesure, pas une cible.', ''],
+    }.get(kind, ['| fichier | lignes ajoutées | lignes retirées |', '|---|---|---|', *rows, ''])
     body = '\n'.join([
         f'Grain: {a.tier}/{genre} — lane {LANE} — prev: {prev}',
         '',
@@ -1059,7 +1133,8 @@ def main():
             '`detect_solution_leaks.py` : aucun constat HIGH ajouté par ce grain ; constat(s) déjà présent(s) '
             'sur `origin/main` et inchangé(s) en nombre : '
             + ', '.join(f'`{p.rsplit("/", 1)[-1]}` ({base_leaks[p]})' for p in keep if base_leaks[p]) + '.'),
-        *([] if table_sweep else ['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais).']),
+        *(['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais).']
+          if kind == 'density' else []),
         '- `scripts/ci/fast_lane.py --dry-run` sur le commit poussé : aucun garde bloquant en échec.',
         *(['', '## Cibles du grain non relayées', '', *dropped] if dropped else []),
         '',

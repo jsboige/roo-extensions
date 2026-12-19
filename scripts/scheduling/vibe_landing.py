@@ -30,7 +30,9 @@ sub-series, single-notebook PRs are not approved) lands by batches: each grain i
 local sub-series branch (`vibe_relay.py <grain> --series <label> --go --allow-small`), then the
 batch opens ONE PR (`vibe_relay.py @open --series <label> --go`). A batch touching a single
 notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other campaign lands one PR
-per grain. When the feeder re-dispatched a notebook whose earlier grain never landed, the newest
+per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
+its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
+a sibling instead of opening. When the feeder re-dispatched a notebook whose earlier grain never landed, the newest
 generation wins: an older grain wholly covered is ABANDONED (superseded), a partial overlap relays
 the rest with the shared files excluded.
 
@@ -94,6 +96,7 @@ SERIES_ISSUES = {'13410'}
 MAX_BATCH = 4            # grains per sub-series PR (1-2 notebooks each): a PR a reviewer reads in one go
 MIN_BATCH_FILES = 2      # #13410: a single-notebook PR is not approved
 BATCH_WAIT_H = 24.0      # a lone notebook waits this long for a sibling, then lands alone
+SMALL_DIFF = 20          # CoursIA §A bis (user decision 03/11, Q162 b), the relay's SMALL-DIFF GATE
 TERMINAL = {'NOOP', 'MERGED', 'CLOSED', 'ABANDONED', 'GONE', 'DIVERGED'}
 LANDABLE = {'CHECKPOINT', 'DIRTY'}
 SETTLED = {'MERGED', 'CLOSED', 'GONE', 'DIVERGED', 'ABANDONED'}
@@ -229,12 +232,34 @@ def classify_relay(rc, out):
 
 def gate_kind(reason):
     if reason.startswith('SMALL-DIFF'):
-        return 'small-diff'
+        # the relay lists every failed gate: small-diff only when nothing else refused the grain
+        listed = re.search(r'GATE FAIL[^\[]*\[([^\]]*)\]', reason)
+        others = [x for x in re.findall(r"'([^']*)'", listed.group(1)) if not x.startswith('small-diff:')] \
+            if listed else []
+        return 'notebook' if others else 'small-diff'
     if reason.startswith('FABRICATION'):
         return 'fabrication'
     if 'CI GATE' in reason or 'SERIES GATE' in reason:
         return 'ci'
     return 'notebook'
+
+
+def relay_lines(e):
+    """Diff lines of a grain: the relay's own measure on this head when it ran, else the ledger's estimate
+    (numstat of the grain's files against its base). None when neither is known."""
+    m = e.get('measured') or {}
+    if m.get('head') == e.get('head') and isinstance(m.get('lines'), int):
+        return m['lines']
+    v = e.get('verdict') or {}
+    hit = re.search(r'SMALL-DIFF GATE[^:]*:\s*(\d+)\s*<', v.get('reason') or '') if v.get('kind') == 'gate' else None
+    if hit:
+        return int(hit.group(1))
+    return e.get('lines') if isinstance(e.get('lines'), int) else None
+
+
+def is_small(e):
+    n = relay_lines(e)
+    return n is not None and n < SMALL_DIFF
 
 
 def supersede(grains, todo):
@@ -882,6 +907,8 @@ class Landing:
                 last = parse_ts(e.get('last_attempt')) or parse_ts(v.get('at')) or now
                 if v.get('kind') == 'batch-wait':
                     out.append(gid)      # re-grouped each pass: a sibling may have arrived
+                elif v.get('kind') == 'gate' and v.get('gate') == 'small-diff':
+                    out.append(gid)      # §A bis refused it alone: it rides in its family's batch
                 elif v.get('kind') == 'error' and int(e.get('attempts') or 0) < ERROR_MAX_ATTEMPTS \
                         and hours_between(now, last) >= ERROR_RETRY_H:
                     out.append(gid)
@@ -903,14 +930,18 @@ class Landing:
         return out
 
     def plan_groups(self, grains, ready):
-        """Relay groups: [(issue, family, [gid...])] - one per grain, or sub-series chunks of MAX_BATCH."""
+        """Relay groups: [(issue, family, [gid...])] - one per grain, or sub-series chunks of MAX_BATCH.
+
+        A series campaign always batches. Elsewhere a family (issue, sub-series) batches as soon as one
+        of its grains is under SMALL_DIFF lines: the small grain rides with its siblings (§A bis)."""
+        small = {(str(grains[g]['issue']), family_of(g)) for g in ready if is_small(grains[g])}
         groups, buckets = [], {}
         for gid in ready:
             issue = str(grains[gid]['issue'])
-            if issue not in SERIES_ISSUES:
+            key = (issue, family_of(gid))
+            if issue not in SERIES_ISSUES and key not in small:
                 groups.append((issue, None, [gid]))
                 continue
-            key = (issue, family_of(gid))
             if key not in buckets:
                 buckets[key] = []
                 groups.append((issue, key[1], buckets[key]))
@@ -977,6 +1008,9 @@ class Landing:
             ent['last_attempt'] = iso(self.now())
             ent['attempts'] = int(ent.get('attempts') or 0) + 1
             ent['last_log'] = log
+            measured = re.search(r'^== relayed diff: (\d+) lines', out, re.M)
+            if measured:
+                ent['measured'] = {'head': head, 'lines': int(measured.group(1))}
             if state == 'PR_OPEN':
                 self._record_pr(ent, url, 'land')
             elif state == 'BATCHED' and label:
@@ -1107,6 +1141,7 @@ class Landing:
                     return 1
                 ready.append(gid)
             # 3. relay: series campaigns by sub-series batch (one PR per batch), the others one PR per grain
+            #    unless a grain under SMALL_DIFF puts its family in a batch (§A bis)
             now = self.now()
             stamp = now.strftime('%m%d%H%M')
             for n, (issue, fam, members) in enumerate(self.plan_groups(grains, ready)):
@@ -1116,13 +1151,20 @@ class Landing:
                 if spent():
                     self.say(f'LAND: budget {budget_min} min spent - next pass continues')
                     break
-                label = f'{fam}-{stamp}-{n}' if fam else None
+                # a family batched for one small grain: a lone grain of normal size still lands alone
+                label = f'{fam}-{stamp}-{n}' if fam and (issue in SERIES_ISSUES or len(members) > 1) else None
                 files = {f for g in members for f in grains[g].get('files') or []} - \
                     {f for g in members for f in plan[g]['taken']}
                 oldest = max(self.age_h(grains[g], now) for g in members)
-                if label and len(files) < MIN_BATCH_FILES and oldest < BATCH_WAIT_H:
+                sizes = [relay_lines(grains[g]) for g in members]
+                why = None
+                if fam and None not in sizes and sum(sizes) < SMALL_DIFF:
+                    why = (f'§A bis: {fam} batch of {len(members)} grain(s), {sum(sizes)} diff line(s) < {SMALL_DIFF} '
+                           f'- a PR under {SMALL_DIFF} lines does not open alone; waits for a sibling of its family')
+                elif label and issue in SERIES_ISSUES and len(files) < MIN_BATCH_FILES and oldest < BATCH_WAIT_H:
                     why = (f'sub-series {fam}: {len(files)} notebook(s) < {MIN_BATCH_FILES} - waits for a sibling '
                            f'(lands alone after {BATCH_WAIT_H:g} h, oldest {oldest:.1f} h)')
+                if why:
                     self.say(f'  {", ".join(members)}: HELD batch-wait - {why}')
                     if not dry_run:
                         with self.ledger() as led:

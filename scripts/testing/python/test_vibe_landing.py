@@ -5,8 +5,9 @@ or a recorded verdict.
 Covers the parsers (payload, claim guard, relay output), the supersede rule, the git facts of a
 grain worktree (real temporary repository), and the ledger flows with a fake runner: reconcile,
 orphans, the WIP and per-grain gates, sub-series batching of #13410, the campaign refusal that
-parks grains and clears on requalification, the lone-notebook wait, the gh identity stop and the
-retry of a batch whose @open failed.
+parks grains and clears on requalification, the lone-notebook wait, the §A bis batching of a family
+holding a grain under 20 diff lines (estimated, or measured by the relay's SMALL-DIFF GATE), the gh
+identity stop and the retry of a batch whose @open failed.
 
 The claim guard is fed its own verdict lines (check_lane_claim.py / lane_claim_verdict.py): an exit
 it does not explain is an instrument failure - never a pass (the issue-mode io/gh error was read as
@@ -123,6 +124,21 @@ class ParserTests(unittest.TestCase):
         self.assertEqual((st, kind), ('HELD', 'gate'))
         self.assertEqual(vl.gate_kind(why), 'small-diff')
         self.assertEqual(vl.gate_kind('SERIES GATE FAIL: x'), 'ci')
+        small = "SMALL-DIFF GATE (§A bis): 9 < 20 lines - hold | GATE FAIL (split readings or leaks): "
+        self.assertEqual(vl.gate_kind(small + "['small-diff:9']"), 'small-diff')
+        # a notebook gate refused it too: a batch would not save it
+        self.assertEqual(vl.gate_kind(small + "['A/x.ipynb', 'small-diff:9']"), 'notebook')
+
+    def test_relay_lines_prefers_the_relay_measure_on_the_same_head(self):
+        e = {'head': 'h1', 'lines': 40, 'measured': {'head': 'h1', 'lines': 6}}
+        self.assertEqual(vl.relay_lines(e), 6)
+        e['head'] = 'h2'                         # a new generation: the old measure no longer speaks
+        self.assertEqual(vl.relay_lines(e), 40)
+        held = {'head': 'h1', 'lines': 40, 'verdict': {'kind': 'gate', 'reason': 'SMALL-DIFF GATE (§A bis): 6 < 20 lines'}}
+        self.assertEqual(vl.relay_lines(held), 6)
+        self.assertTrue(vl.is_small({'lines': 19}))
+        self.assertFalse(vl.is_small({'lines': 20}))
+        self.assertFalse(vl.is_small({}))        # unknown size: the relay measures it
         self.assertEqual(vl.classify_relay(1, 'Traceback\nSystemExit: dirty')[:2], ('HELD', 'error'))
 
     def test_supersede(self):
@@ -457,6 +473,67 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(len(relays), 2)
         self.assertTrue(all('--series' not in r for r in relays))
         self.assertEqual(len({e['pr']['number'] for e in self.ledger()['grains'].values()}), 2)
+
+    def test_land_small_grain_rides_in_its_family_batch(self):
+        # §A bis: a grain under 20 lines does not open a PR alone, its family lands as one batch
+        self.dispatch('g1-genai-a', '17636', ['G/a/README.md'], T0 - dt.timedelta(hours=3), lines=6)
+        self.dispatch('g2-genai-b', '17636', ['G/b/README.md'], T0 - dt.timedelta(hours=4), lines=40)
+        self.dispatch('g3-rl-c', '17636', ['R/c/README.md'], T0 - dt.timedelta(hours=3), lines=40)
+        self.org.cmd_land(max_n=5)
+        relays = self.world.relays()
+        genai = [r for r in relays if 'genai' in r[0]]
+        self.assertEqual(len(genai), 2)
+        label = genai[0][genai[0].index('--series') + 1]
+        self.assertTrue(label.startswith('genai-'))
+        self.assertTrue(all('--allow-small' in r and r[r.index('--series') + 1] == label for r in genai))
+        opens = [r for r in relays if r[0] == '@open']
+        self.assertEqual([r[2] for r in opens], [label])
+        self.assertEqual(opens[0][opens[0].index('--issue') + 1], '17636')
+        rl = [r for r in relays if r[0] == 'g3-rl-c'][0]
+        self.assertNotIn('--series', rl)         # a family without a small grain: one PR per grain
+        g = self.ledger()['grains']
+        self.assertEqual(g['g1-genai-a']['pr']['number'], g['g2-genai-b']['pr']['number'])
+        self.assertNotEqual(g['g3-rl-c']['pr']['number'], g['g1-genai-a']['pr']['number'])
+
+    def test_land_lone_small_grain_waits_for_a_sibling(self):
+        self.dispatch('g1-genai-a', '17636', ['G/a/README.md'], T0 - dt.timedelta(hours=30), lines=6)
+        self.org.cmd_land()
+        e = self.ledger()['grains']['g1-genai-a']
+        self.assertEqual((e['state'], e['verdict']['kind']), ('HELD', 'batch-wait'))
+        self.assertIn('§A bis', e['verdict']['reason'])
+        self.assertEqual(self.world.relays(), [])     # never relayed alone, even past BATCH_WAIT_H
+        self.assertEqual(self.status(), 0)            # a recorded wait is not an orphan
+        self.t = T0 + dt.timedelta(hours=1)
+        self.dispatch('g2-genai-b', '17636', ['G/b/README.md'], T0 - dt.timedelta(hours=1), lines=30)
+        self.org.cmd_land()
+        g = self.ledger()['grains']
+        self.assertEqual({g['g1-genai-a']['state'], g['g2-genai-b']['state']}, {'PR_OPEN'})
+        self.assertEqual(len([r for r in self.world.relays() if r[0] == '@open']), 1)
+
+    def test_land_relay_small_diff_refusal_rejoins_a_batch(self):
+        # the ledger estimated 40 lines; the relay measured 6 once its held targets were dropped
+        self.dispatch('g1-genai-a', '17636', ['G/a/README.md'], T0 - dt.timedelta(hours=3), lines=40)
+        self.world.relay['g1-genai-a'] = (4, "\n== relayed diff: 6 lines\nSMALL-DIFF GATE (§A bis): 6 < 20 lines - hold "
+                                              "the grain for its series batch\n\nGATE FAIL (split readings or leaks): "
+                                              "['small-diff:6']\n")
+        self.org.cmd_land()
+        e = self.ledger()['grains']['g1-genai-a']
+        self.assertEqual((e['state'], e['verdict']['kind'], e['verdict']['gate']), ('HELD', 'gate', 'small-diff'))
+        self.assertEqual(e['measured'], {'head': 'h-g1-genai-a', 'lines': 6})
+        del self.world.relay['g1-genai-a']
+        self.dispatch('g2-genai-b', '17636', ['G/b/README.md'], T0 - dt.timedelta(hours=2), lines=40)
+        self.org.cmd_land()
+        g = self.ledger()['grains']
+        self.assertTrue(all(g[x]['state'] == 'PR_OPEN' for x in ('g1-genai-a', 'g2-genai-b')))
+        again = [r for r in self.world.relays() if r[0] == 'g1-genai-a'][-1]
+        self.assertIn('--series', again)
+
+    def test_land_series_batch_under_small_diff_waits(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=30), lines=5)
+        self.org.cmd_land()
+        self.assertEqual(self.world.relays(), [])
+        self.assertTrue(all(e['verdict']['kind'] == 'batch-wait' for e in self.ledger()['grains'].values()))
 
     def test_land_supersedes_older_generation(self):
         self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=30))
