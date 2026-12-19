@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1036 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1057 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -562,6 +562,18 @@ fois ; la borne `PROJECTION_LINES` (400) est signalée quand elle tronque.
 La garde est un hook : elle tient entre l'appel de l'outil et son exécution. Mesures du 12/12 sur le
 siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standard du hook seul.
 
+- **Commentaire de bloc devant le verbe** (#5397, mesure du 16/12 sur `myia-web1`, processus
+  `node` complet, `main` entre parenthèses) : le préfixe de commentaires fermés est borné en
+  **longueur de corps** — 1 024 caractères, et un `<#` à l'intérieur ferme la lecture — et en
+  **nombre** — quatre, comme les enveloppes lues depuis un guillemet. Sans la première borne,
+  `;<#` × N (200 Ko) valait 0,77 à 0,88 s (`main` : 0,22 à 0,26 s) : un `<#` orphelin relisait la
+  fin du texte depuis chaque séparateur. Sans la seconde, `<# a #>` + fin de ligne × N valait
+  4,3 s à 60 Ko, 17 s à 120 Ko et ne rendait aucun verdict en 30 s à 200 Ko (`main` : 0,13 à
+  0,22 s) : la suite d'espacements d'un commentaire absorbe la fin de ligne qui ouvre le suivant.
+  Avec les deux bornes : **0,16 à 0,24 s à 200 Ko** sur les sept familles jouées (`;<#` × N,
+  `"<#` × N, `<# a #>` + fin de ligne × N avec et sans lecture à la fin, `;<#` suivi de 1 027 puis
+  de 4 100 caractères × N, `<# a <# b #>` + fin de ligne × N ; `main` : 0,16 à 0,23 s). Les
+  résidus que ces bornes laissent sont listés plus haut (« Coût mesuré »).
 - **Chaîne `cmd`** (tête `78d83595`, avant le correctif de la revue) : douze `if "a"=="b" ` (154
   octets) valaient 13,4 s, et treize — comme vingt-quatre `if exist "a" ` — ne rendaient pas de
   verdict en 20 s : chaque opérande d'une conditionnelle avait deux lectures possibles dans
@@ -945,6 +957,36 @@ déploie rien.
   - Le `*>` (redirection tous flux) est traité par #5308 : là, le `*` est un mot de la redirection,
     pas un joker de fichier — les deux corrections touchent le même script, le merge se fait dans cet
     ordre.
+- **Commentaire de bloc devant le verbe** (#5397) : un commentaire PowerShell **fermé**
+  (`<# … #>`) peut tenir la **position de commande** avant le verbe — `<# note #> Get-Content .env`
+  et `echo hi; <# c #> Get-Content .env` **lisent le fichier** (mesuré le 14/12 puis le 16/12 en
+  PowerShell 5.1 et 7 — 7.6.10 le 16/12 — : sortie 0, marqueur du `.env` factice imprimé) alors
+  que la garde rendait 0 : le `>` de fermeture n'est pas un séparateur, le verbe n'était jamais en
+  position de commande. La règle tolère donc **de zéro à quatre commentaires fermés** entre le
+  séparateur (ou le début du texte) et la chaîne d'enveloppes, et devant l'ancre `cd`, qui partage
+  la grammaire des positions : `<# c #> cd <dossier .claude> ; Get-Content settings.json` lit
+  aussi le fichier. Elle **ne peut pas ouvrir de passe** : elle n'ajoute que des positions où un
+  verbe était déjà un verbe. **Coût mesuré** (37 formes, 16/12, ce siège, garde de `main` contre
+  garde corrigée) : **12 refus neufs, 0 refus levé**, rien de changé dans les classes bénigne et
+  sans commentaire — **7 formes que le shell lit réellement** (dont multi-lignes, après `;`, deux
+  commentaires, cibles `settings.json` / `.claude.json` / `credentials.json` / `.env`), l'ancre
+  `cd`, **3 chaînes qui citent** un commentaire puis le verbe et la cible (`echo "<# c #> cat
+  .env"`, guillemets simples, affectation) — même classe que `echo 'ne pas faire : cat .env'`,
+  assumée depuis la première passe — et **1 refus en trop, mesuré** : `<# c #>` après `|` devant
+  `Select-String -Path .env` — le shell n'imprime rien (erreur de liaison du pipeline). Les
+  **cinq formes « commentaire de bloc PowerShell » de la revue du 12/12** (tableau ci-dessus,
+  liste dans #5331) sont de cette famille et sont refusées depuis ce correctif. Une chaîne dont
+  le commentaire n'est **pas** en tête (`"note <# c #> Get-Content .env"`) passe : `<#` n'y suit
+  aucun séparateur.
+  - **Effet assumé, hérité** (revue indépendante du 14/12, point P3) : un commentaire qui **cite un
+    séparateur** puis le verbe et la cible est refusé — `<# note ; cat .env #> Write-Output ok`
+    n'imprime que `ok`, la garde refuse (le `;` cité ouvre une position de commande). Le verdict
+    est celui de `main` ; il est épinglé par un test.
+  - **Résidus mesurés, non corrigés** (le shell lit le fichier, la garde passe) : un commentaire
+    d'**plus de 1024 caractères**, un commentaire qui **contient `<#`**, **plus de quatre**
+    commentaires consécutifs — les bornes tenues pour la règle de temps (voir « Temps de
+    réponse »). Chacun a son témoin.
+
 - **Taxe de spawn** : un processus `node` de plus par appel `Read`/`Bash`/`PowerShell` sur un siège
   câblé, **mesurée** à ~77–82 ms de médiane (N=30, payload réel, démarrage `node` inclus) ; payée
   par appel, seulement après déploiement.

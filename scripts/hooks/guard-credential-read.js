@@ -428,11 +428,36 @@ const VERB_ENVELOPE =
 // difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
 const VERB_HEAD =
   String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|\\\s|$)`;
+// Un commentaire de bloc PowerShell FERME (`<# ... #>`) peut tenir la position
+// de commande avant le verbe : `<# note #> Get-Content .env` et
+// `echo hi; <# c #> Get-Content .env` lisent le fichier (mesure 14/12, 5.1 et 7)
+// alors que la garde rendait 0 (#5397 -- le `>` de fermeture n'est pas un
+// separateur). Le prefixe tolere donc de zero a quatre commentaires fermes
+// entre le separateur (ou le debut du texte) et la chaine d'enveloppes.
+// Le prefixe est BORNE, comme le reste de la passe (regle de temps, « La fin »).
+// - Corps TEMPERE : ni `#>` ni `<#` a l'interieur, 1024 caracteres au plus. Un
+//   `<#` a l'interieur ferme la lecture : chaque debut de lecture ne parcourt
+//   que la suite jusqu'au `<#` suivant, et deux lectures ne se recouvrent pas.
+//   Sans cela, un `<#` orphelin relisait la fin du texte DEPUIS CHAQUE
+//   separateur (`;<#` x N, 200 Ko : 0,77 a 0,88 s sur la premiere forme de ce
+//   port ; `main` : 0,22 a 0,26 s ; avec : 0,24 s).
+// - 4 commentaires au plus : un commentaire finit par sa suite d'espacements,
+//   qui absorbe la fin de ligne -- separateur -- qui ouvrirait le suivant. Une
+//   suite non bornee relisait la fin du texte depuis chaque fin de ligne
+//   (`<# a #>` + fin de ligne, x N : 4,3 s a 60 Ko, 17 s a 120 Ko, aucun
+//   verdict en 30 s a 200 Ko ; avec la borne : 0,14 a 0,21 s ; `main` : 0,13 a
+//   0,22 s).
+// Mesure du 16/12 sur ce siege, processus `node` complet. Avec les deux bornes,
+// les familles mesurees tiennent le temps de `main` (0,16 a 0,24 s a 200 Ko).
+// Residus mesures, non corriges : un commentaire de plus de 1024 caracteres, un
+// commentaire qui contient `<#`, plus de quatre commentaires consecutifs.
+// Voir la doc.
+const BLOCK_COMMENT = String.raw`(?:<#(?:(?!#>|<#)[\s\S]){0,1024}#>\s*){0,4}`;
 const VERB_PATTERN = new RegExp(
   // branche 1 : un separateur shell (sans le guillemet), le debut du texte, une
   // affectation de PowerShell ou un `$(`, puis une chaine d'enveloppes et la
   // tete du verbe.
-  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
+  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?${BLOCK_COMMENT}(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
   // branche 2 : un guillemet, puis une chaine d'enveloppes BORNEE (4 au plus),
   // puis la tete du verbe. La chaine est bornee parce qu'un guillemet est un
   // debut de lecture : sans la borne, chaque guillemet relirait la suite de la
@@ -449,7 +474,7 @@ const VERB_PATTERN = new RegExp(
   // par un autre chemin) ; `main` + #5317 les refuse toutes les six.
   // Le nombre d'enveloppes est borne, la lecture depuis un guillemet est donc
   // bornee elle aussi : les familles mesurees restent sous 0,3 s (12/12).
-  String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${VERB_HEAD}` +
+  String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${BLOCK_COMMENT}${VERB_HEAD}` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
@@ -2120,6 +2145,12 @@ function openerOf(before) {
 // Le `cd` porte le meme jeu de positions que le verbe (#5315) : un `cd` dans un
 // bloc (`& { cd ~/.claude; type settings.json }`) ou apres un mot-cle de bash
 // (`then cd ~/.claude`) porte l'ancre, sans quoi la cible relative passait.
+// Un commentaire de bloc PowerShell ferme avant le `cd` tient la meme position
+// (#5397) : `<# c #> cd <dossier .claude> ; Get-Content settings.json` lit le
+// fichier (mesure 16/12, PowerShell 5.1 et 7.6.10, dossier `.claude` de fixture
+// au chemin absolu, marqueur synthetique) alors que l'ancre n'etait pas vue.
+// Le meme prefixe borne (BLOCK_COMMENT) est donc lu ici, entre le separateur et
+// le mot-cle.
 // La derniere branche est un SAUT (aucun groupe capture) : un separateur suivi
 // de sa suite d'espacements, quand aucun `cd` ne suit — meme raison et meme
 // mesure que pour VERB_RE (une suite d'espacements se parcourait une fois par
@@ -2130,7 +2161,7 @@ function openerOf(before) {
 // l'ancre (neuf formes de la revue du 12/12 lisent le fichier et passent).
 // `cdEvents` ignore deja un match sans operand.
 const CD_RE = new RegExp(
-  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*${BLOCK_COMMENT}(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|(?:[${VERB_SEP}]\s*)`,
   "gi"

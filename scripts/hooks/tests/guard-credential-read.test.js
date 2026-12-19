@@ -646,6 +646,72 @@ for (const [name, tool, command] of CMD_GLUED_PASS) {
   pass("zone cmd (5363) : " + name, tool, { command });
 }
 
+// --- #5397 (constat ai-01, 14/12) : verbe precede d'un commentaire de bloc
+// FERME sur la meme instruction ---
+// PowerShell 5.1 et 7 lisent le fichier pour les formes de l'issue (mesures
+// 14/12 et 16/12 sur ce siege, fixtures synthetiques `SENTINEL5397VALUE`,
+// `-File`) ; la garde rendait 0. Le `>` qui ferme le commentaire n'est pas un
+// separateur de la classe. Chaque forme a son temoin rouge ; les contre-
+// epreuves mesurent le cout (un commentaire qui CITE un verbe et une cible ne
+// doit pas refuser).
+deny("commentaire de bloc avant le verbe (debut)", "PowerShell", { command: "<# note #> Get-Content .env" });
+deny("commentaire de bloc apres un separateur", "PowerShell", { command: "echo hi; <# c #> Get-Content .env" });
+deny("commentaire de bloc multi-lignes", "PowerShell", { command: "<# note" + NL + "suite #> Get-Content .env" });
+deny("commentaire de bloc puis gc sur settings", "PowerShell", { command: "<# c #> gc $env:USERPROFILE\\.claude\\settings.json" });
+// Effet assume, MESURE 16/12 (5.1 et 7.6.10) : le verbe est bien en position de
+// commande apres `|`, mais `Select-String -Path` ne lie pas une entree de
+// pipeline en meme temps que son chemin -- le shell n'imprime rien (erreur de
+// liaison). Refus en trop, de la classe « un verbe d'affichage et une cible
+// dans le meme segment » : un refus en trop vaut mieux qu'une lecture non vue.
+deny("EFFET ASSUME : commentaire de bloc apres un pipe", "PowerShell", { command: "Write-Output x | <# c #> Select-String -Path .env -Pattern x" });
+// Contre-epreuves : le prefixe ne doit pas rendre la garde deny-total.
+pass("commentaire de bloc devant une commande benigne", "PowerShell", { command: "<# c #> Write-Output ok" });
+pass("commentaire de bloc devant Test-Path", "PowerShell", { command: "<# c #> Test-Path .env" });
+pass("commentaire de bloc qui CITE le verbe et la cible", "PowerShell", { command: "<# cat .env #> Write-Output ok" });
+pass("commentaire de bloc apres un separateur, commande benigne", "PowerShell", { command: "echo hi; <# cat .env #> Write-Output ok" });
+pass("commentaire de bloc devant un verbe, cible ordinaire", "PowerShell", { command: "<# c #> Get-Content package.json" });
+// Effet assume, MESURE (cout) : une chaine qui porte `<# ... #>` puis un verbe
+// d'affichage et une cible est refusee (le guillemet est un separateur) —
+// meme classe que `echo "cat` + continuation + ` .env"` (#5287) : un refus en
+// trop vaut mieux qu'une lecture non vue.
+deny("EFFET ASSUME : chaine portant un commentaire puis un verbe", "PowerShell", { command: 'echo "<# c #> cat .env"' });
+
+// --- #5397, port sur la structure de `main` (16/12) : l'ancre `cd` -----------
+// Le meme prefixe de commentaires fermes est lu par la grammaire de l'ancre
+// `cd` : sans lui, `<# c #> cd <dossier .claude> ; Get-Content settings.json`
+// lisait le fichier et la garde rendait 0 (meme cause : le `>` de fermeture
+// n'est pas un separateur). Mesure 16/12 en shell reel (5.1 et 7.6.10), dossier
+// `.claude` de fixture au chemin absolu : marqueur synthetique imprime.
+deny("commentaire de bloc avant un cd ancre", "PowerShell", { command: "<# c #> cd ~/.claude; Get-Content settings.json" });
+// Refus assume, HERITE de `main` (revue independante du 14/12, point P3) : un
+// commentaire qui CITE un separateur puis le verbe et la cible est refuse (le
+// separateur cite ouvre une position de commande). Mesure 16/12 : le shell
+// n'imprime que `ok`. Le port ne change pas ce verdict ; il l'epingle pour que
+// la forme soit dite, pas implicite.
+deny("EFFET ASSUME : separateur CITE dans le commentaire", "PowerShell", { command: "<# note ; cat .env #> Write-Output ok" });
+// Residus MESURES (16/12, 5.1 et 7.6.10 : le shell lit le fichier, marqueur
+// imprime) : les bornes du prefixe, tenues pour la regle de temps (revue du
+// 12/12 : un element de chaine ne relit pas la fin du texte depuis chaque
+// separateur). Un residu corrige retourne son temoin.
+// - corps de plus de 1024 caracteres (mesure a 1500 ; temoin a 1100) ;
+// - commentaire qui contient `<#` ;
+// - plus de quatre commentaires consecutifs.
+pass("RESIDU MESURE : commentaire de plus de 1024 caracteres", "PowerShell", { command: "<# " + "x".repeat(1100) + " #> Get-Content .env" });
+pass("RESIDU MESURE : commentaire qui contient <#", "PowerShell", { command: "<# a <# b #> Get-Content .env" });
+pass("RESIDU MESURE : cinq commentaires consecutifs", "PowerShell", { command: "<# a #><# b #><# c #><# d #><# e #> Get-Content .env" });
+// Les cinq formes « commentaire de bloc PowerShell » de la revue independante du
+// 12/12 (#5331) : le shell les lit (V pour quatre, A pour la derniere), elles
+// passaient sur `main` (mesure 16/12) et sont refusees ici.
+for (const [id, command] of [
+  ["T-018", "if ($true) { } <# c #> type .env"],
+  ["G-030", "foreach($x in 1){}<#c#>type .env"],
+  ["H-006", "<# c #> type .env"],
+  ["H-007", "<# #>type .env"],
+  ["H-023", "<# c #> Get-Content .env | Measure-Object -Line"],
+]) {
+  deny("revue #5331 " + id + " : commentaire de bloc avant le verbe", "PowerShell", { command });
+}
+
 // --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
 // `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
 // separes par une continuation dans le texte BRUT. AUCUN code de sortie ne
