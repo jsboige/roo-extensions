@@ -331,9 +331,14 @@ const CMD_CHAIN =
 //       already denied.
 //
 // Not recognized (measured, documented): the attached value
-// `-ExecutionPolicy:Bypass` (neither engine parses it: nothing is read), the
-// switch abbreviations `-Ex Bypass` and `-Com` (both READ), and the cmd.exe
-// zone (CMD_TYPE_RE), which keeps its own narrower reading of the envelope.
+// `-ExecutionPolicy:Bypass` (neither engine parses it: nothing is read) and
+// the cmd.exe zone (CMD_TYPE_RE), which keeps its own narrower reading of the
+// envelope. Since #5486 the terminal switch also accepts the prefixes the
+// engines bind as `-Command` (`-Co`, `-Com`, `-Comm`…); a `-CW` prefix and a
+// bare `-CWA` bind nothing on pwsh and stay out of the ladder.
+// Open, constat #5525: without the terminal switch the host of 5.1 runs an
+// implicit command — `powershell -NoProfile gc <target>` reads under both
+// tools (measured 19/12) and stays at exit 0 here. Its fix is a separate PR.
 //
 // RULE OF TIME. Each element has ONE reading: a value is a quoted string or a
 // token that does not start with `-`, so `-NoProfile -Command` is never read
@@ -357,18 +362,49 @@ const PS_FILE_SWITCH = "-(?:f|fi|fil|file)(?![\\w])";
 // The value of a switch: a quoted string, or a token that does not start with
 // `-` — never a switch, never the terminal switch.
 const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
-// The switches before the terminal one. A `-File` prefix takes no value.
+// The switches before the terminal one. A `-File` prefix takes no value. A
+// `--%` between them (#5486, measured 19/12 on this seat: `powershell
+// -NoProfile --% -Command type <target>` READS under the PowerShell tool —
+// the stop-parsing token hands the rest verbatim to the engine; under bash
+// the engine rejects the argument, the same assumed over-refusal the form
+// after the program already carries) never carries a value: the unit is the
+// token and its spacing.
+//
+// #5486, review of 19/12 (P2-2): the unit is every token that starts with
+// `--`, glued or not. Measured 19/12 on this seat (5.1.26100, pwsh 7.6.11,
+// real engines, synthetic fixture), both tools: `powershell -ExecutionPolicy
+// --Bypass -Command type <target>` READS at exit 0 — the host of 5.1 takes
+// any token as the value of a switch, a `--` token included, where the guard
+// read neither a value (a value never starts with `-`) nor a switch (`-\w`).
+// `--%Bypass` is the same reading. The token stays one unit (never a value):
+// its first two characters tell it apart from a switch, so the star keeps
+// ONE reading. Assumed over-refusals, measured (nothing is read, the host
+// errors): a `--` token behind a switch without a value (`powershell
+// -NoProfile --foo -Command type <target>`), a bare `--`, and the same
+// value behind `pwsh` (usage error on 7.6.11).
+// Two tokens `--% <value>` are NOT that reading: under bash the token is the
+// value and what follows is an implicit command (`powershell -ExecutionPolicy
+// --% Bypass -Command type <target>` errors on `Bypass`, nothing is read);
+// under the PowerShell tool it is the stop-parsing token, read by
+// `psEnvelopeBodies`.
 const PS_SWITCH =
   "(?:-(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + PS_VALUE + "))?\\s+|" +
   PS_FILE_SWITCH +
-  "\\s+)*";
+  "\\s+|--\\S*\\s+)*";
 // The program: bare (the pattern is not anchored, a full path without a
 // space already carries it) or quoted, with or without its path.
 const PS_PROGRAM =
   "(?:\"[^\"\\r\\n]*(?:powershell|pwsh)(?:\\.exe)?\"|'[^'\\r\\n]*(?:powershell|pwsh)(?:\\.exe)?'|(?:powershell|pwsh)(?:\\.exe)?)";
-// The terminal switch: `-Command`, `-c`, `-CommandWithArgs`, `-CWA`.
+// The terminal switch: `-Command`, `-c`, `-CommandWithArgs`, `-CWA` — and the
+// prefixes the engines bind as `-Command` (#5486, measured 19/12 on this
+// seat: `-Co`, `-Com` and `-Comm` READ on Windows PowerShell 5.1.26100; `-Com`
+// and `-Comm` read on pwsh 7.6.11. A `-CW` prefix errors on pwsh and a bare
+// `-CWA` binds no argument: neither is added — the existing `-CWA` entry
+// keeps its assumed over-refusal).
+const PS_TERMINAL =
+  "-(?:commandwithargs|command|com(?:m(?:a(?:n(?:d)?)?)?)?|co|cwa|c)(?![\\w])";
 const PS_ENVELOPE =
-  PS_PROGRAM + "\\s+(?:--%\\s+)?" + PS_SWITCH + "-(?:commandwithargs|command|cwa|c)(?![\\w])\\s+";
+  PS_PROGRAM + "\\s+(?:--%\\s+)?" + PS_SWITCH + PS_TERMINAL + "\\s+";
 
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
@@ -2279,7 +2315,36 @@ function variants(tok) {
 // guillemets (ferme par le meme guillemet, `\"`/`''` echappes) ou, a defaut,
 // court jusqu'a la fin de ligne ou au `;`.
 const PS_ENVELOPE_BODY_RE = new RegExp(PS_ENVELOPE, "gi");
-function psEnvelopeBodies(text) {
+// Le jeton d'arret d'analyse `--%` en tete d'un jeton (collé ou non a sa
+// suite), sous l'outil PowerShell seulement : il est retire, l'espace qui le
+// precede est garde.
+const PS_STOP_TOKEN_RE = /(^|\s)--%/g;
+function psEnvelopeBodies(text, tool) {
+  // The extraction follows the tool's own lexer. Under bash a backslash
+  // escapes a double quote inside the string (`\"`) and the body runs to the
+  // closing quote; the real PowerShell lexer does not honor `\"` — the
+  // string ends at the first `"` and what follows is top level. Measured
+  // 11/12 (rien n'est lu sur 5.1 ni 7.7.0): `powershell -NoProfile
+  // -Command "cmd /c \"type *>&2\""` under the PowerShell tool — the outer
+  // lexer consumes the `*>`; re-reading an unescaped body would deny a
+  // measured benign form (#5486). `''` doubles a single quote under both.
+  const bashQuotes = tool !== "PowerShell";
+  // #5486, review of 19/12 (P2-2). Under the PowerShell tool `--%` is the
+  // stop-parsing token: the tool's lexer stops there and the engine receives
+  // the rest of the line without it. Measured 19/12 on this seat (pwsh
+  // 7.6.11 as the tool, 5.1.26100 and 7.6.11 as the engine, synthetic
+  // fixture): `powershell -ExecutionPolicy --% Bypass -Command type
+  // <target>`, `-NoProfile -ExecutionPolicy --% Bypass -Command gc
+  // <target>`, `-OutputFormat --% Text -Command gc <target>` and the glued
+  // `-ExecutionPolicy --%Bypass -Command type <target>` READ at exit 0 while
+  // the guard stayed at 0 — the switch and its value were two tokens around
+  // one the envelope did not carry. The token is deleted (a `--%` at the
+  // start of a token) before the envelopes are read. Only under this tool:
+  // under bash the token is an argument the engine receives, the text is not
+  // rewritten. A quoted body handed over behind the token is passed by the
+  // engine as a string (nothing is read, measured) and is denied here all
+  // the same: the reading of the same line without the token.
+  if (!bashQuotes && text.indexOf("--%") !== -1) text = text.replace(PS_STOP_TOKEN_RE, "$1");
   const out = [];
   PS_ENVELOPE_BODY_RE.lastIndex = 0;
   let m;
@@ -2291,7 +2356,7 @@ function psEnvelopeBodies(text) {
       let j = i + 1;
       let body = "";
       while (j < text.length && text[j] !== q) {
-        if (q === '"' && text[j] === "\\" && text[j + 1] === '"') {
+        if (bashQuotes && q === '"' && text[j] === "\\" && text[j + 1] === '"') {
           body += '"';
           j += 2;
           continue;
@@ -2397,9 +2462,19 @@ function scanCommand(command, tool) {
   // vu) et `powershell -NoProfile -Command "[IO.File]::ReadAllText('.env')"`
   // (famille G : scan .NET reserve a l'outil PowerShell) passaient, refusees
   // par l'outil PowerShell. Chaque corps est relu avec l'outil PowerShell
-  // (la relecture ne se rejoue pas : le corps n'est plus analyse comme Bash).
-  if (tool !== "PowerShell") {
-    const bodies = psEnvelopeBodies(text);
+  // (la relecture y re-rentre pour une enveloppe PowerShell imbriguee dans
+  // le corps ; elle termine, un corps etant strictement plus court que le
+  // texte qui le porte).
+  // #5486 : sous l'outil PowerShell aussi. Un corps CITE est un argument :
+  // son `|` n'est pas un separateur de premier niveau, l'etage fournisseur
+  // est invisible au scan externe. Mesure du 19/12 (vrai hook, outil
+  // PowerShell, fixture de synthese) : `powershell -NoProfile -Command
+  // "gci <dossier> | gc"` lit chaque fichier du dossier et rendait exit 0 ;
+  // idem derriere `-CommandWithArgs`. La relecture tourne desormais sous les
+  // deux outils — les contre-epreuves (corps cite sans verbe de lecture)
+  // restent a exit 0.
+  {
+    const bodies = psEnvelopeBodies(text, tool);
     for (let k = 0; k < bodies.length; k++) {
       const inner = scanCommand(bodies[k], "PowerShell");
       if (inner.hit) return { hit: inner.hit, doubtful: false };
