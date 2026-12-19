@@ -5830,11 +5830,81 @@ function Get-RealCommitHashes {
     return $hashes
 }
 
+function Get-PullRequestRunTie {
+    <#
+    .SYNOPSIS
+    The evidence tying a pull request to THIS worker run, read from what the run left in its checkouts (#5463).
+    .DESCRIPTION
+    The #3560 pass took a PR as the run's only when its author login equalled `git config user.name`
+    of the worktree. Where the worker posts under another login that can never hold (ai-01: PRs by
+    `jsboige`, commits by `myia-ai-01` — run of 15/12 on #5431, jsboige-mcp-servers#2219) and a run
+    that had delivered read "FAIL — no actionable result produced". Neither tie below depends on who
+    the seat is:
+      head-commit   the PR head is the tip of the local branch of that name, or is — or was (HEAD
+                    reflog) — the commit HEAD is at, in the worktree or its mcps/internal. The reflog
+                    is what survives Reset-PhantomSubmodulePointers: `reset --hard origin/main` moves
+                    the branch the agent was on, the commit it pushed stays in the log.
+      lane-trailer  the PR head is in the local object store and carries the trailer `Lane: <lane>`
+                    of this run — read by git itself, the fleet's lane identity.
+    A remote-tracking ref is deliberately not read: a fetch puts every lane's PR head there.
+    Known limit (rx#5478 review): a foreign PR whose exact head was checked out in this run's worktree
+    during the run (the agent inspecting another lane's PR on the same issue) stays in the HEAD reflog
+    and ties as head-commit; only the issue reference and the run window bound it. Refusing a head
+    signed by another lane would close it, but $ClaimLane comes from the computer name, not verified
+    equal to the Lane trailer on every seat: a mismatch there would bring back the false FAIL this
+    function repairs.
+    .OUTPUTS
+    'head-commit' | 'lane-trailer' | $null (no tie, or nothing readable).
+    #>
+    param(
+        [string[]]$CheckoutPaths = @(),
+        $PullRequest,
+        [string]$ClaimLane = $script:ClaimLane
+    )
+
+    $HeadProperty = if ($PullRequest) { $PullRequest.PSObject.Properties['HeadSha'] } else { $null }
+    $HeadSha = if ($HeadProperty) { ([string]$HeadProperty.Value).Trim().ToLowerInvariant() } else { '' }
+    if ($HeadSha -notmatch '^[0-9a-f]{40}$') { return $null }
+    $HeadRef = "$($PullRequest.HeadRefName)".Trim()
+    # The branch name reaches a cmd.exe command line: only plain ref names are passed through.
+    if ($HeadRef -notmatch '^[A-Za-z0-9._/+-]+$') { $HeadRef = '' }
+
+    foreach ($Path in $CheckoutPaths) {
+        $PreviousPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            if ($HeadRef) {
+                $BranchTip = [string]((& cmd /c "git -C ""$Path"" rev-parse --verify --quiet ""refs/heads/$HeadRef"" 2>nul") | Select-Object -First 1)
+                if ($LASTEXITCODE -eq 0 -and $BranchTip.Trim().ToLowerInvariant() -eq $HeadSha) { return 'head-commit' }
+            }
+            $Head = [string]((& cmd /c "git -C ""$Path"" rev-parse HEAD 2>nul") | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and $Head.Trim().ToLowerInvariant() -eq $HeadSha) { return 'head-commit' }
+            $Reflog = @(& cmd /c "git -C ""$Path"" reflog show HEAD --format=%H 2>nul")
+            if ($LASTEXITCODE -eq 0 -and @($Reflog | Where-Object { $_ -is [string] -and $_.Trim().ToLowerInvariant() -eq $HeadSha }).Count -gt 0) { return 'head-commit' }
+            if ($ClaimLane) {
+                $LaneTrailers = @(& cmd /c "git -C ""$Path"" show -s --format=""%(trailers:key=Lane,valueonly)"" $HeadSha 2>nul")
+                if ($LASTEXITCODE -eq 0 -and @($LaneTrailers | Where-Object { $_ -is [string] -and $_.Trim() -ieq $ClaimLane }).Count -gt 0) { return 'lane-trailer' }
+            }
+        }
+        catch {
+            Write-Log "Artifact reconciliation: run tie unreadable for ${Path}: $_" 'WARN'
+        }
+        finally {
+            $ErrorActionPreference = $PreviousPreference
+        }
+    }
+    return $null
+}
+
 function Get-DeliveredArtifacts {
     <#
     .SYNOPSIS
     Reconciles artifacts that were verifiably delivered during this worker run.
     This pass is read-only and never changes the stream verdict (#3560).
+    .DESCRIPTION
+    A pull request is the run's when it references the issue, was created since the run started,
+    and is tied to the run: by its author and its checked-out branch, or by what the run left in
+    its checkouts (#5463, Get-PullRequestRunTie). The tie that decided is kept on the artefact.
     #>
     param(
         $Task,
@@ -5842,7 +5912,8 @@ function Get-DeliveredArtifacts {
         [string]$WorktreePath,
         [scriptblock]$PrListProvider = $null,
         [string]$ExpectedAuthor = $null,
-        [hashtable]$ExpectedRefsByRepository = $null
+        [hashtable]$ExpectedRefsByRepository = $null,
+        [string]$ClaimLane = $script:ClaimLane
     )
 
     $Artifacts = @()
@@ -5887,7 +5958,17 @@ function Get-DeliveredArtifacts {
         }
     }
 
-    if ($IssueNumber -and $ExpectedAuthor) {
+    # #5463: what the run left is read in its own checkouts — the worktree, and mcps/internal. Both
+    # are read only when they are their own toplevel: `git -C` in a de-registered worktree or an
+    # unpopulated folder climbs to another repository and answers in its name (#3454).
+    $CheckoutPaths = @()
+    if ($WorktreePath -and (Test-WorktreeUsable -WorktreePath $WorktreePath)) {
+        $CheckoutPaths += ([string]$WorktreePath).TrimEnd('\', '/')
+        $RunSubmodulePath = Join-Path $CheckoutPaths[0] 'mcps/internal'
+        if (Test-WorktreeUsable -WorktreePath $RunSubmodulePath) { $CheckoutPaths += $RunSubmodulePath }
+    }
+
+    if ($IssueNumber -and ($ExpectedAuthor -or $CheckoutPaths.Count -gt 0)) {
         $IssuePattern = "#$([regex]::Escape($IssueNumber))([^0-9]|$)"
         $CreatedQualifier = $RunStart.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
         $SearchQuery = "#$IssueNumber in:title,body created:>=$CreatedQualifier"
@@ -5928,14 +6009,27 @@ function Get-DeliveredArtifacts {
                     $PullRequestAuthor = if ($PullRequest.AuthorLogin) { [string]$PullRequest.AuthorLogin } else { $null }
                     $ExpectedRef = [string]$ExpectedRefsByRepository[$Repository]
                     $MatchesRunProvenance = $ExpectedRef -and ("$($PullRequest.HeadRefName)" -eq $ExpectedRef)
-                    if ($ReferencesIssue -and $CreatedAt -ge $RunStart -and $PullRequestAuthor -eq $ExpectedAuthor -and $MatchesRunProvenance) {
-                        $Artifacts += [PSCustomObject]@{
-                            Type = 'pull_request'
-                            Repository = $Repository
-                            Number = [int]$PullRequest.Number
-                            Url = [string]$PullRequest.Url
-                            Ref = [string]$PullRequest.HeadRefName
-                            CreatedAt = $CreatedAt.ToString('o')
+                    if ($ReferencesIssue -and $CreatedAt -ge $RunStart) {
+                        # #5463: the author comparison holds only where the seat's GitHub login is its
+                        # `git config user.name`; elsewhere the tie is what the run left in its checkouts.
+                        $RunTie = $null
+                        if ($ExpectedAuthor -and $PullRequestAuthor -eq $ExpectedAuthor -and $MatchesRunProvenance) {
+                            $RunTie = 'author+branch'
+                        }
+                        elseif ($CheckoutPaths.Count -gt 0) {
+                            $RunTie = Get-PullRequestRunTie -CheckoutPaths $CheckoutPaths -PullRequest $PullRequest -ClaimLane $ClaimLane
+                        }
+                        if ($RunTie) {
+                            Write-Log "Artifact reconciliation (#5463): $Repository#$($PullRequest.Number) tied to the run by $RunTie" 'INFO'
+                            $Artifacts += [PSCustomObject]@{
+                                Type = 'pull_request'
+                                Repository = $Repository
+                                Number = [int]$PullRequest.Number
+                                Url = [string]$PullRequest.Url
+                                Ref = [string]$PullRequest.HeadRefName
+                                CreatedAt = $CreatedAt.ToString('o')
+                                Tie = $RunTie
+                            }
                         }
                     }
                 }
