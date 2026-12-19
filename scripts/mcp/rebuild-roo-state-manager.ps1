@@ -137,9 +137,26 @@ if ($DryRun) {
         Write-Host "  npm install OK" -ForegroundColor Green
 
         Write-Host "[3/4] npm run build..." -ForegroundColor Yellow
-        & cmd /c "npm run build 2>&1" | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "  ERROR: npm run build failed" -ForegroundColor Red
+        # #5453: keep the build output instead of discarding it. publish-build.mjs
+        # reports which vintages it lifts, keeps or prunes ("[publish-build] lift|
+        # keep|pruned ..."); behind `| Out-Null` those lines were lost on this path,
+        # so the retention criterion could not be read after a rebuild. The full
+        # output goes to a log file and the [publish-build] lines are echoed.
+        $buildOutput = @(& cmd /c "npm run build 2>&1")
+        $buildExit = $LASTEXITCODE
+        $buildLog = Join-Path $env:TEMP ("rebuild-roo-state-manager-build-{0}.log" -f (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ'))
+        try {
+            [System.IO.File]::WriteAllLines($buildLog, [string[]]$buildOutput, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Host "  build log: $buildLog" -ForegroundColor Gray
+        } catch {
+            Write-Host "  build log not written (non-fatal): $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+        foreach ($line in $buildOutput) {
+            if ("$line" -match '^\[publish-build\] ') { Write-Host "  $line" -ForegroundColor Gray }
+        }
+        if ($buildExit -ne 0) {
+            Write-Host "  ERROR: npm run build failed (exit $buildExit) - last lines of the build output:" -ForegroundColor Red
+            $buildOutput | Select-Object -Last 20 | ForEach-Object { Write-Host "    $_" -ForegroundColor Red }
             exit 1
         }
 
