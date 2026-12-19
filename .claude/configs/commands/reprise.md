@@ -131,10 +131,13 @@ jamais le JSONL de session (#1785) :
   1 800 caractères → le dernier message est coupé ; 3 messages / 5 000 → entier) — le relever
   jusqu'à un dernier message entier, ou réduire la fenêtre ; la fin est ce que la reprise cherche.
 
-Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3. Si le
-dernier message stocké est **antérieur** au dernier post de la lane ou à l'heure du redémarrage, la
-fin réelle n'a pas été lue : le dire dans le rapport, ne pas conclure « rien d'entamé » (#5266 : des
-sessions restent hors du store).
+Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3 — pour un
+dépôt : le worktree (`git status`), les commits non poussés, la PR de la branche (`gh pr view`). Si
+le dernier message stocké est **antérieur** au dernier post de la lane ou à l'heure du redémarrage,
+la fin réelle n'a pas été lue : le dire dans le rapport, ne pas conclure « rien d'entamé » (#5266 :
+des sessions restent hors du store). Un `list` ou un `view` **en échec** (timeout, `pg_tier`
+incomplet), une conversation **introuvable** : même cas — le dire **avec sa cause**, ne jamais
+conclure « rien d'entamé ».
 
 1. Dashboard workspace `section:"all"` : repérer le **dernier message de MA lane**
    (`author.machineId` + `author.workspace` explicites — un post d'une autre lane du même siège
@@ -187,7 +190,8 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 - Terminer ce qui était entamé **avant** de rapporter (commit + PR avant tout `[DONE]`).
 - Poster sur le dashboard workspace : ce qui a été **finalisé**, ce qui **reste**, et le **delta
   d'état** depuis le dernier post. Une ligne dit si la **fin de la conversation précédente** a été
-  lue (§2), ou pourquoi non. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
+  lue (§2), ou pourquoi non — et, lue, **où la dernière tâche s'était arrêtée** : le dernier geste
+  sans suite, nommé. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
   `gh pr view --json state`).
 - **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
   `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
@@ -206,4 +210,6 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 - Déduire « rien à faire » d'un canal muet.
 - Tenir un résumé (compaction, passation) ou un `[DONE]` pour la **fin réelle** de la conversation
   précédente.
+- Lire une fin **illisible** — outil en échec, conversation absente, store en retard — comme « rien
+  n'était en cours » : la rapporter avec sa cause.
 - Poser une question au user : registre.

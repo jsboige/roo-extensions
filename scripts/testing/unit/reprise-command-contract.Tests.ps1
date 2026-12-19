@@ -50,6 +50,12 @@
 #      concluded as "nothing started", the closing report says whether the
 #      previous end was read, and "Ne pas faire" forbids holding a summary or a
 #      [DONE] for the real end.
+#   9. An unreadable end is reported with its cause, never read as "nothing
+#      was in flight": tool failure (list or view), absent conversation and
+#      stale store alike (#5476, 2026-12-19 -- what rx#5477 left); "Ne pas
+#      faire" forbids that reading; the artifact check names the worktree
+#      status, the unpushed commits and the PR of the branch; the closing
+#      report names where the last task had stopped.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -254,6 +260,22 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             }
             if ($npf -notmatch 'Tenir un r.sum. .*fin r.elle\*{0,2} de la conversation\s+pr.c.dente') {
                 $findings += '"Ne pas faire": a summary (compaction, handover) or a [DONE] must not be held for the real end of the previous conversation'
+            }
+            # #5476: an unreadable end -- tool failure or absent conversation,
+            # not only a stale store -- is said with its cause, never read as
+            # "nothing was in flight"; the artifact check names its tools;
+            # the closing report names where the last task had stopped.
+            if ($s2n -notmatch 'Un `list` ou un `view` en .chec .*?une conversation introuvable : m.me cas . le dire avec sa cause, ne jamais conclure') {
+                $findings += 'previous end: a list or view failure, or an absent conversation, must be said with its cause, never concluded as "nothing started"'
+            }
+            if ($npf -notmatch '(?m)^- Lire une fin \*\*illisible\*\* [^\r\n]*comme . rien\r?\n  n..tait en cours . : la rapporter avec sa cause') {
+                $findings += '"Ne pas faire": an unreadable end (tool failure, absent conversation, stale store) must not be read as "nothing was in flight" -- it is reported with its cause'
+            }
+            if ($s2n -notmatch 'le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\)') {
+                $findings += 'previous end: the artifact check of what was in flight names the worktree status, the unpushed commits and the PR of the branch'
+            }
+            if ($s5n -notmatch 'o. la derni.re t.che s..tait arr.t.e : le dernier geste sans suite, nomm.\.') {
+                $findings += 'previous end: the closing report must name where the last task had stopped (the last gesture without a follow-up)'
             }
 
             return $findings
@@ -473,7 +495,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 26: the closing report no longer says whether the end was read' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une ligne dit si la \*\*fin de la conversation pr.c.dente\*\* a .t.\r?\n  lue \(..\), ou pourquoi non\. ' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une ligne dit si la \*\*fin de la conversation pr.c.dente\*\* a .t.\r?\n  lue \(..\), ou pourquoi non [\s\S]*?sans suite, nomm.\.' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'previous end: the closing report'
         $findings | Should -Not -Match '"Ne pas faire"'
@@ -541,5 +563,38 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings | Should -Match 'cuts the END of the window'
         $findings | Should -Match 'raised to a whole last message'
         $findings | Should -Not -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
+    }
+
+    It 'MUTANT 36: the unreadable-end sentence is dropped (the rx#5477 state)' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Un `list` ou un `view` \*\*en .chec\*\*[\s\S]*?rien d.entam. .\.\s*' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'a list or view failure'
+        $findings | Should -Not -Match 'a store whose end is stale'
+    }
+
+    It 'MUTANT 37: an unreadable end is concluded instead of said with its cause' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire \*\*avec sa cause\*\*, ne jamais\s+conclure' -Put 'conclure qu aucune tache n etait en cours'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'a list or view failure'
+        $findings | Should -Not -Match 'a store whose end is stale'
+    }
+
+    It 'MUTANT 38: "Ne pas faire" loses the ban on reading an unreadable end as empty' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?m)^- Lire une fin \*\*illisible\*\*[^\r\n]*\r?\n[^\r\n]*\r?\n' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'an unreadable end \(tool failure'
+        $findings | Should -Not -Match 'a summary \(compaction'
+    }
+
+    It 'MUTANT 39: the closing report no longer names where the last task stopped' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '\s+. et, lue, \*\*o. la derni.re t.che s..tait arr.t.e\*\* : le dernier geste\s+sans suite, nomm.\.' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'must name where the last task had stopped'
+        $findings | Should -Not -Match 'the closing report must say whether'
+    }
+
+    It 'MUTANT 40: the artifact check loses its named artifacts' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' . pour un\r?\nd.p.t : le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\)' -Put ''
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'names the worktree status'
     }
 }
