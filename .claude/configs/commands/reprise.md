@@ -132,12 +132,12 @@ jamais le JSONL de session (#1785) :
   jusqu'à un dernier message entier, ou réduire la fenêtre ; la fin est ce que la reprise cherche.
 
 Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3 — pour un
-dépôt : le worktree (`git status`), les commits non poussés, la PR de la branche (`gh pr view`). Si
-le dernier message stocké est **antérieur** au dernier post de la lane ou à l'heure du redémarrage,
-la fin réelle n'a pas été lue : le dire dans le rapport, ne pas conclure « rien d'entamé » (#5266 :
-des sessions restent hors du store). Un `list` ou un `view` **en échec** (timeout, `pg_tier`
-incomplet), une conversation **introuvable** : même cas — le dire **avec sa cause**, ne jamais
-conclure « rien d'entamé ».
+dépôt : le worktree (`git status`), les commits non poussés, la PR de la branche (`gh pr view`) et
+le fil de l'issue (`gh issue view --comments`). Si le dernier message stocké est **antérieur** au
+dernier post de la lane ou à l'heure du redémarrage, la fin réelle n'a pas été lue : le dire dans le
+rapport, ne pas conclure « rien d'entamé » (#5266 : des sessions restent hors du store). Un `list`
+ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **introuvable** : même
+cas — le dire **avec sa cause**, ne jamais conclure « rien d'entamé ».
 
 1. Dashboard workspace `section:"all"` : repérer le **dernier message de MA lane**
    (`author.machineId` + `author.workspace` explicites — un post d'une autre lane du même siège

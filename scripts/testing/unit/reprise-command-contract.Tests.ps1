@@ -54,8 +54,8 @@
 #      was in flight": tool failure (list or view), absent conversation and
 #      stale store alike (#5476, 2026-12-19 -- what rx#5477 left); "Ne pas
 #      faire" forbids that reading; the artifact check names the worktree
-#      status, the unpushed commits and the PR of the branch; the closing
-#      report names where the last task had stopped.
+#      status, the unpushed commits, the PR of the branch and the issue
+#      thread; the closing report names where the last task had stopped.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -271,8 +271,8 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             if ($npf -notmatch '(?m)^- Lire une fin \*\*illisible\*\* [^\r\n]*comme . rien\r?\n  n..tait en cours . : la rapporter avec sa cause') {
                 $findings += '"Ne pas faire": an unreadable end (tool failure, absent conversation, stale store) must not be read as "nothing was in flight" -- it is reported with its cause'
             }
-            if ($s2n -notmatch 'le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\)') {
-                $findings += 'previous end: the artifact check of what was in flight names the worktree status, the unpushed commits and the PR of the branch'
+            if ($s2n -notmatch 'le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\) et le fil de l.issue \(`gh issue view --comments`\)') {
+                $findings += 'previous end: the artifact check of what was in flight names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
             }
             if ($s5n -notmatch 'o. la derni.re t.che s..tait arr.t.e : le dernier geste sans suite, nomm.\.') {
                 $findings += 'previous end: the closing report must name where the last task had stopped (the last gesture without a follow-up)'
@@ -481,7 +481,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 24: a stale store is concluded instead of said' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire dans le rapport, ne pas conclure' -Put 'conclure qu aucune tache etait en cours'
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire dans le\s+rapport, ne pas conclure' -Put 'conclure qu aucune tache etait en cours'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'previous end: a store whose end is stale'
         $findings | Should -Not -Match 'the read is not specified'
@@ -570,7 +570,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 36: the unreadable-end sentence is dropped (the rx#5477 state)' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Un `list` ou un `view` \*\*en .chec\*\*[\s\S]*?rien d.entam. .\.\s*' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Un `list`\s+ou un `view` \*\*en .chec\*\*[\s\S]*?rien d.entam. .\.\s*' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'a list or view failure'
         $findings | Should -Not -Match 'a store whose end is stale'
@@ -598,7 +598,16 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 40: the artifact check loses its named artifacts' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' . pour un\r?\nd.p.t : le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\)' -Put ''
-        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'names the worktree status'
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' . pour un\r?\nd.p.t : le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\) et\r?\nle fil de l.issue \(`gh issue view --comments`\)' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
+        $findings | Should -Not -Match 'the closing report'
+    }
+
+    It 'MUTANT 41: the artifact check loses the issue thread only' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' et\r?\nle fil de l.issue \(`gh issue view --comments`\)' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
+        $findings | Should -Not -Match 'the closing report'
     }
 }
