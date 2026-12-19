@@ -45,7 +45,9 @@ $ErrorActionPreference = 'Stop'
 # Mirror the patterns in .github/workflows/pr-negation-autoclose.yml.
 # If you change one, change the other.
 $negationPatterns = @(
-    '\bnot\b',
+    # #5512: a hyphenated identifier NOT-REQUIRED / NOT-FOUND / NOT-APPLICABLE
+    # is not a negation (there is a word boundary between T and '-').
+    '\bnot\b(?!-\w)',
     '\bno\s+longer\b',
     '\bdoes\s+not\b',
     '\bdo\s+not\b',
@@ -364,6 +366,36 @@ Write-Host "`n=== Test 13: createComment wrapped in try/catch (#3636) ===" -Fore
 $wfRaw = Get-Content $wfPath -Raw
 Assert-Equal 'createComment preceded by try and followed by catch' $true `
     ([bool]($wfRaw -match '(?s)try\s*\{[\s\S]{0,2000}createComment[\s\S]{0,2000}\}\s*catch'))
+
+# ============================================================================
+# Test 14: hyphenated NOT-xxx identifiers are not negations (#5512).
+# A status named NOT-REQUIRED (NOT-FOUND, NOT-APPLICABLE...) starts with 'NOT'
+# followed by a hyphen: \bnot\b sees a word boundary between T and '-' and read
+# the status as a negation. Measured on rx#5508: a mutation table row
+# 'Apply decision to NOT-REQUIRED | 1 |' sat within 200 chars of the intended
+# 'Closes #5507' and the guard failed. The pattern excludes a hyphen followed
+# by a word character: \bnot\b(?!-\w) -- while a real negation in the same
+# window still arms.
+# ============================================================================
+Write-Host "`n=== Test 14: hyphenated NOT-xxx identifiers are not negations (#5512) ===" -ForegroundColor Cyan
+
+$body14 = @'
+## Summary
+
+| Mutation | Result |
+|---|---|
+| Apply decision to NOT-REQUIRED | 1 |
+| Apply decision to NOT-APPLICABLE | 0 |
+
+Closes #5507
+'@
+Assert-Equal 'NOT-REQUIRED near an intended Closes does not arm' '' ((Test-ArmingNegation $body14 @(5507)) -join ',')
+
+$body14b = 'Apply decision to NOT-REQUIRED.' + ('x' * 10) + ' Closes #5507'
+Assert-Equal 'NOT-REQUIRED on the same line as Closes does not arm' '' ((Test-ArmingNegation $body14b @(5507)) -join ',')
+
+$body14c = 'NOT-FOUND does not close #5507 - stays open.'
+Assert-Equal 'a hyphenated status does not mask a real negation in the same window' '5507' ((Test-ArmingNegation $body14c @(5507)) -join ',')
 
 # ============================================================================
 Write-Host "`n=== Summary ===" -ForegroundColor Cyan
