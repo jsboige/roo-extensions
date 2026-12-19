@@ -79,6 +79,23 @@ BeforeAll {
     $script:fnOnRemoteTipText = Get-FnText 'Test-SubmoduleCommitPresentOnRemote'
     $script:fnHeadVerdictText = Get-FnText 'Get-SubmoduleHeadDeliveryVerdict'
 
+    # Capteur + chargeur partage (#5519) : les fonctions que les Describes
+    # suivants chargeaient chacun de son cote (Invoke-Expression de
+    # $script:fn*Text) sont desormais definies ICI, au BeforeAll de niveau
+    # fichier. Le chargeur echoue ICI si une fonction chargee appelle une
+    # fonction du worker ni chargee ni captee : l'ancien chargement nom par nom
+    # laissait la CommandNotFoundException avalee par le try/catch de l'appelant
+    # (rx#5478 24/2, rx#5465 51/5). Write-Log est remplace par un capteur AVANT
+    # le chargeur ; Save-PhantomRescueMarker et Get-WorktreeGitDirPath restent
+    # les VRAIES (le marqueur dans le gitdir du worktree est un livrable de la
+    # garde).
+    $script:LogLines = New-Object System.Collections.ArrayList
+    function Write-Log {
+        param([string]$Message, [string]$Level)
+        [void]$script:LogLines.Add([pscustomobject]@{ Level = $Level; Message = $Message })
+    }
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $script:workerScript -Name @('Get-Sha8', 'Get-PhantomRefusalNote', 'Get-TaggedRefusals', 'Get-WorktreeGitDirPath', 'Save-PhantomRescueMarker', 'Test-SubmoduleCommitOnRemote', 'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleHeadDeliveryVerdict', 'Get-SubmoduleLocalWork', 'Reset-PhantomSubmodulePointers')
+
     # Step 8 window: the main script's final cleanup block (not a function).
     $step8Pos = $script:content.IndexOf('# 8. Cleanup worktree')
     $step8End = $script:content.IndexOf('WORKER TERMIN', $step8Pos)
@@ -278,9 +295,8 @@ Describe "Worker - la remise-en-place refuse un submodule qui porte du travail l
 Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 point 3, verdict)" {
 
     BeforeAll {
-        Invoke-Expression $script:fnSha8Text
-        Invoke-Expression $script:fnNoteText
-        Invoke-Expression $script:fnTaggedText
+        # Get-Sha8 / Get-PhantomRefusalNote / Get-TaggedRefusals sont charges au
+        # BeforeAll de niveau fichier par Import-WorkerFunctions (#5519).
 
         # Rejoue la chaine de verdict + annexe + ligne de verrou avec des entrees figees.
         # Une function definie ici n'est visible que de ce Describe et de ses Contexts :
@@ -475,22 +491,11 @@ Describe "Worker - le verdict rend le refus lisible dans tous les cas (#5386 poi
 Describe "Worker - les VRAIES fonctions sur des depots jetables (#5386 point 3)" -Skip:($env:OS -ne 'Windows_NT') {
 
     BeforeAll {
-        # Les fonctions REELLES du worker, chargees depuis son texte. Write-Log est remplace
-        # par un capteur ; Save-PhantomRescueMarker et Get-WorktreeGitDirPath sont les vraies
-        # (le marqueur dans le gitdir du worktree est un livrable de la garde).
-        $script:LogLines = New-Object System.Collections.ArrayList
-        function Write-Log {
-            param([string]$Message, [string]$Level)
-            [void]$script:LogLines.Add([pscustomobject]@{ Level = $Level; Message = $Message })
-        }
-        Invoke-Expression $script:fnSha8Text
-        Invoke-Expression $script:fnGitDirText
-        Invoke-Expression $script:fnSaveMarkerText
-        Invoke-Expression $script:fnOnRemoteText
-        Invoke-Expression $script:fnOnRemoteTipText
-        Invoke-Expression $script:fnHeadVerdictText
-        Invoke-Expression $script:fnLocalWorkText
-        Invoke-Expression $script:fnResetText
+        # Les fonctions REELLES du worker sont chargees au BeforeAll de niveau
+        # fichier par Import-WorkerFunctions (#5519) : Write-Log y est remplace
+        # par un capteur AVANT le chargeur ; Save-PhantomRescueMarker et
+        # Get-WorktreeGitDirPath restent les VRAIES (le marqueur dans le gitdir
+        # du worktree est un livrable de la garde).
 
         # Depots hermetiques : ni hooks globaux, ni autocrlf / signature herites de la machine.
         $script:Sandbox = Join-Path ([System.IO.Path]::GetTempPath()) "g5386-preservation-$([guid]::NewGuid().Guid.Substring(0,8))"

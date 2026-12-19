@@ -23,11 +23,16 @@ BeforeAll {
     $script:ast = [System.Management.Automation.Language.Parser]::ParseFile($script:workerScript, [ref]$tokens, [ref]$script:parseErrors)
     $script:content = Get-Content $script:workerScript -Raw
 
-    $script:fnUsable = $script:ast.FindAll({
-        param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-WorktreeUsable'
-    }, $true) | Select-Object -First 1
-    if ($script:fnUsable) { Invoke-Expression $script:fnUsable.Extent.Text }
+    # Write-Log : stub BEFORE the loader (#5519) -- the loaded functions log, not
+    # the test; the loader sees the stub as a covered callee.
+    function Write-Log { param($Message, $Level) }
+
+    # Shared loader (#5519): replaces the name-by-name loading -- it fails HERE,
+    # at BeforeAll, when a loaded function calls a worker function that is neither
+    # loaded nor stubbed (the old mode broke silently once merged: rx#5478 24/2,
+    # rx#5465 51/5).
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $script:workerScript -Name @('Test-WorktreeUsable')
+    $script:fnUsable = $script:WorkerFns['Test-WorktreeUsable']
 
     $script:fnMark = $script:ast.FindAll({
         param($node)

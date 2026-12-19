@@ -52,6 +52,25 @@ BeforeAll {
     $script:fnReset    = Get-WorkerFnBody -Content $script:content -Name 'Reset-PhantomSubmodulePointers'
     $script:fnOnRemote = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitOnRemote'
     $script:fnOnRemoteTip = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitPresentOnRemote'
+
+    # Capteurs + chargeur partage (#5519) : les VRAIES fonctions du worker sont
+    # definies ICI, au BeforeAll de niveau fichier (portable : la definition ne
+    # depend pas de Windows ; seule l'execution des scenarios reste gatee plus bas).
+    # Le chargeur echoue ICI si une fonction chargee appelle une fonction du worker
+    # ni chargee ni captee : l'ancien chargement nom par nom laissait la
+    # CommandNotFoundException avalee par le try/catch de l'appelant (rx#5478 24/2,
+    # rx#5465 51/5) -- le cas historique de cette suite est #5386 point 3, ou fnReset
+    # lisait l'etat du submodule par un helper absent.
+    $script:LogLines = New-Object System.Collections.ArrayList
+    function Write-Log {
+        param([string]$Message, [string]$Level)
+        [void]$script:LogLines.Add([pscustomobject]@{ Level = $Level; Message = $Message })
+    }
+    function Save-PhantomRescueMarker {
+        param($Ref)
+        [void]$script:LogLines.Add([pscustomobject]@{ Level = 'MARKER'; Message = 'Save-PhantomRescueMarker' })
+    }
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $workerScript -Name @('Get-SubmoduleHeadDeliveryVerdict', 'Get-SubmoduleLocalWork', 'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Test-SubmoduleCommitPresentOnRemote')
 }
 
 Describe "Worker - le verdict par contenu existe et ne decide pas par ascendance (#5347, statique)" {
@@ -230,25 +249,14 @@ Describe "Worker - le verdict par contenu existe et ne decide pas par ascendance
 Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des depots jetables (#5347)" -Skip:($env:OS -ne 'Windows_NT') {
 
     BeforeAll {
-        # Les fonctions REELLES du worker, chargees depuis son texte. Write-Log (et le marqueur
-        # de la branche refusee, non atteint ici) sont remplaces par un capteur.
-        $script:LogLines = New-Object System.Collections.ArrayList
-        function Write-Log {
-            param([string]$Message, [string]$Level)
-            [void]$script:LogLines.Add([pscustomobject]@{ Level = $Level; Message = $Message })
-        }
-        function Save-PhantomRescueMarker {
-            param($Ref)
-            [void]$script:LogLines.Add([pscustomobject]@{ Level = 'MARKER'; Message = 'Save-PhantomRescueMarker' })
-        }
-        Invoke-Expression $script:fnVerdict
-        Invoke-Expression $script:fnOnRemote
-        Invoke-Expression $script:fnOnRemoteTip
-        # #5386 point 3 : fnReset lit l'etat du submodule par ce helper avant tout reset.
-        # Sans lui, la CommandNotFoundException est avalee par le catch de la fonction et
-        # AUCUN reset ne s'execute (scenarios ci-dessous tous rouges).
-        Invoke-Expression $script:fnLocalWork
-        Invoke-Expression $script:fnReset
+        # Les VRAIES fonctions du worker sont chargees au BeforeAll de niveau fichier
+        # par Import-WorkerFunctions (#5519), Write-Log et Save-PhantomRescueMarker y
+        # etant remplaces par des capteurs AVANT le chargeur (le marqueur de la
+        # branche refusee n'est pas atteint ici). #5386 point 3 : fnReset lit l'etat
+        # du submodule par Get-SubmoduleLocalWork avant tout reset -- le chargeur
+        # garantit desormais qu'il est charge (l'ancien mode cassait en silence
+        # sinon : la CommandNotFoundException etait avalee par le catch de la
+        # fonction et AUCUN reset ne s'executait).
 
         # Depots hermetiques : ni hooks globaux, ni autocrlf / signature herites de la machine.
         $script:Sandbox = Join-Path ([System.IO.Path]::GetTempPath()) "g5347-rescue-delivered-$([guid]::NewGuid().Guid.Substring(0,8))"

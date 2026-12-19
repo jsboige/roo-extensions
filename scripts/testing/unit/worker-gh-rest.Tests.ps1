@@ -42,22 +42,17 @@ BeforeAll {
     $script:Ast = [System.Management.Automation.Language.Parser]::ParseFile($script:WorkerPath, [ref]$tokens, [ref]$errors)
     $script:ParseErrors = @($errors)
 
-    # Get-WaitStateIssueNumber (#4953) : Test-GitHubDecision le consulte quand ni le
-    # TaskId ni le waitFor ne portent de "#" -- la forme "github-N" du worker.
-    foreach ($name in @('ConvertTo-UtcDateTime', 'Test-IssueAlreadyProcessed', 'Test-GitHubIssueLock',
-                        'Get-WaitStateIssueNumber',
-                        'Test-UserApproval', 'Test-GitHubDecision', 'Get-StaleReviewers', 'Request-StaleReview')) {
-        $fn = $script:Ast.FindAll({
-            param($node)
-            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                $node.Name -eq $name
-        }, $true) | Select-Object -First 1
-        if ($fn) { Invoke-Expression $fn.Extent.Text }
-        else { throw "fonction $name introuvable dans start-claude-worker.ps1" }
-    }
-
-    # Write-Log : stub (les fonctions extraites journalisent — pas le test).
+    # Write-Log : stub AVANT le chargeur (#5519) -- les fonctions chargees
+    # journalisent, pas le test ; le chargeur voit le stub comme appele couvert.
     function Write-Log { param($Message, $Level) }
+
+    # Chargeur partage (#5519) : remplace le chargement nom par nom -- il echoue
+    # ICI, au BeforeAll, si une fonction chargee appelle une fonction du worker ni
+    # chargee ni stubbee (l'ancien mode cassait en silence une fois fusionne :
+    # rx#5478 24/2, rx#5465 51/5). Get-WaitStateIssueNumber (#4953) :
+    # Test-GitHubDecision le consulte quand ni le TaskId ni le waitFor ne portent
+    # de "#" -- la forme "github-N" du worker.
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $script:WorkerPath -Name @('ConvertTo-UtcDateTime', 'Test-IssueAlreadyProcessed', 'Test-GitHubIssueLock', 'Get-WaitStateIssueNumber', 'Test-UserApproval', 'Test-GitHubDecision', 'Get-StaleReviewers', 'Request-StaleReview')
 
     # ---- Modules réels : c est le câblage qu on teste, pas les modules ----
     . (Join-Path $script:RepoRoot 'scripts/common/gh-issues.ps1')
