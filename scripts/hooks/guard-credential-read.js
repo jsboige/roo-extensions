@@ -371,17 +371,24 @@ const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
 // token and its spacing.
 //
 // #5486, review of 19/12 (P2-2): the unit is every token that starts with
-// `--`, glued or not. Measured 19/12 on this seat (5.1.26100, pwsh 7.6.11,
-// real engines, synthetic fixture), both tools: `powershell -ExecutionPolicy
-// --Bypass -Command type <target>` READS at exit 0 — the host of 5.1 takes
-// any token as the value of a switch, a `--` token included, where the guard
-// read neither a value (a value never starts with `-`) nor a switch (`-\w`).
-// `--%Bypass` is the same reading. The token stays one unit (never a value):
-// its first two characters tell it apart from a switch, so the star keeps
-// ONE reading. Assumed over-refusals, measured (nothing is read, the host
-// errors): a `--` token behind a switch without a value (`powershell
-// -NoProfile --foo -Command type <target>`), a bare `--`, and the same
-// value behind `pwsh` (usage error on 7.6.11).
+// `-` followed by a character that is neither a word character nor
+// whitespace (`-(?![\w\s])\S*`), glued or not. Measured 19/12 on this seat
+// (5.1.26100, pwsh 7.6.11, real engines, synthetic fixture), both tools:
+// `powershell -ExecutionPolicy --Bypass -Command type <target>` READS at
+// exit 0 — the host of 5.1 takes any token as the value of a switch, a `--`
+// token included, where the guard read neither a value (a value never starts
+// with `-`) nor a switch (`-\w`). `--%Bypass` is the same reading. Second
+// pass of the same review: a first unit `--\S*` only covered `--…` tokens;
+// the host takes `-%`, `-:`, `-.` and the glued `-%zz` the same way —
+// `powershell -ExecutionPolicy -% -Command gc <target>` READS at exit 0
+// under both tools while that unit left the guard at 0. The token stays one
+// unit (never a value): its second character tells it apart from a switch,
+// so the star keeps ONE reading. Assumed over-refusals, measured (nothing is
+// read, the host errors): a `--` token behind a switch without a value
+// (`powershell -NoProfile --foo -Command type <target>`), a bare `--`, a `-%`
+// token behind a switch that takes no value (`powershell -NoProfile -%
+// -Command gc <target>`), and the same value behind `pwsh` (usage error on
+// 7.6.11).
 // Two tokens `--% <value>` are NOT that reading: under bash the token is the
 // value and what follows is an implicit command (`powershell -ExecutionPolicy
 // --% Bypass -Command type <target>` errors on `Bypass`, nothing is read);
@@ -390,7 +397,7 @@ const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
 const PS_SWITCH =
   "(?:-(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + PS_VALUE + "))?\\s+|" +
   PS_FILE_SWITCH +
-  "\\s+|--\\S*\\s+)*";
+  "\\s+|-(?![\\w\\s])\\S*\\s+)*";
 // The program: bare (the pattern is not anchored, a full path without a
 // space already carries it) or quoted, with or without its path.
 const PS_PROGRAM =
@@ -2319,6 +2326,15 @@ const PS_ENVELOPE_BODY_RE = new RegExp(PS_ENVELOPE, "gi");
 // suite), sous l'outil PowerShell seulement : il est retire, l'espace qui le
 // precede est garde.
 const PS_STOP_TOKEN_RE = /(^|\s)--%/g;
+// #5486, revue du 19/12 (P2-1) : la relecture du corps tourne desormais sous
+// les deux outils. Un corps SANS guillemets court jusqu'au `;` ou a la fin de
+// ligne : `powershell -NoProfile -Command Get-Date && ` repete n fois forme un
+// corps de n-1 enveloppes, relu a chaque niveau -> quadratique (3,7 s a n=1000
+// et ~65 s a n=4000 sur ce siege, au-dela du timeout de 60 s du hook ;
+// contraire a la RULE OF TIME et a la borne CI 2 s). La relecture est bornee a
+// PS_REREAD_MAX_DEPTH niveaux : au-dela le corps n'est plus relu et le doute
+// est signale (UNPARSED, le verdict ne change pas).
+const PS_REREAD_MAX_DEPTH = 3;
 function psEnvelopeBodies(text, tool) {
   // The extraction follows the tool's own lexer. Under bash a backslash
   // escapes a double quote inside the string (`\"`) and the body runs to the
@@ -2383,8 +2399,9 @@ function psEnvelopeBodies(text, tool) {
 
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
-function scanCommand(command, tool) {
+function scanCommand(command, tool, depth) {
   const text = String(command || "");
+  const d = depth || 0;
   const cds = cdEvents(text, CMD_MENTION_RE.test(text));
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
   // La carte de premier niveau sert au retrait de `*>` ET, depuis #5315, a la
@@ -2463,8 +2480,8 @@ function scanCommand(command, tool) {
   // (famille G : scan .NET reserve a l'outil PowerShell) passaient, refusees
   // par l'outil PowerShell. Chaque corps est relu avec l'outil PowerShell
   // (la relecture y re-rentre pour une enveloppe PowerShell imbriguee dans
-  // le corps ; elle termine, un corps etant strictement plus court que le
-  // texte qui le porte).
+  // le corps ; bornee en profondeur depuis la revue du 19/12 —
+  // PS_REREAD_MAX_DEPTH —, la charge reste lineaire).
   // #5486 : sous l'outil PowerShell aussi. Un corps CITE est un argument :
   // son `|` n'est pas un separateur de premier niveau, l'etage fournisseur
   // est invisible au scan externe. Mesure du 19/12 (vrai hook, outil
@@ -2473,13 +2490,17 @@ function scanCommand(command, tool) {
   // idem derriere `-CommandWithArgs`. La relecture tourne desormais sous les
   // deux outils — les contre-epreuves (corps cite sans verbe de lecture)
   // restent a exit 0.
-  {
+  // #5486, revue du 19/12 (P2-1) : au-dela de PS_REREAD_MAX_DEPTH le corps
+  // n'est plus relu ; s'il reste des enveloppes, le doute est signale.
+  if (d < PS_REREAD_MAX_DEPTH) {
     const bodies = psEnvelopeBodies(text, tool);
     for (let k = 0; k < bodies.length; k++) {
-      const inner = scanCommand(bodies[k], "PowerShell");
+      const inner = scanCommand(bodies[k], "PowerShell", d + 1);
       if (inner.hit) return { hit: inner.hit, doubtful: false };
       if (inner.doubtful) doubtful = true;
     }
+  } else if (psEnvelopeBodies(text, tool).length > 0) {
+    doubtful = true;
   }
   return { hit: null, doubtful };
 }

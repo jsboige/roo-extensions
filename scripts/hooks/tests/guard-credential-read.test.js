@@ -2031,6 +2031,48 @@ deny(
 pass("#5486 (P2-2) quoted pipeline body behind --% reads nothing, bash", "Bash", {
   command: 'powershell -NoProfile -ExecutionPolicy --% Bypass -Command "gci | gc"',
 });
+// --- PowerShell : #5486, revue du 19/12 (P2-2, seconde passe) — l'unite
+// `--\S*` ne couvrait que les jetons `--…` ; 5.1 accepte n'importe quel jeton
+// comme valeur d'un interrupteur ---------------------------------------------
+// Measured 19/12 on this seat (same engines, tools and fixture): the forms
+// below READ the target under both tools while the guard of the #5486 head
+// (`--\S*`) left them at exit 0 — `powershell -ExecutionPolicy -% -Command
+// gc <target>` lit a rc=0, same for `-:`, `-.` and the glued `-%zz`. The unit
+// is now every token that starts with `-` followed by a character that is
+// neither a word character nor whitespace (`-(?![\w\s])\S*`), glued or not.
+const P22_DASH_VALUE = [
+  "powershell -ExecutionPolicy -% -Command gc .env",
+  "powershell -ExecutionPolicy -: -Command gc .env",
+  "powershell -NoProfile -ExecutionPolicy -% -Command type .env",
+  "powershell -ExecutionPolicy -%zz -Command gc .env",
+  "powershell -ExecutionPolicy -. -Command gc .env",
+];
+// Assumed over-refusals, measured: nothing is read, the host errors — the token
+// behind a switch that takes no value (`-NoProfile`), the same value behind
+// `pwsh` (usage error on 7.6.11).
+const P22_DASH_OVERREFUSAL = [
+  "powershell -NoProfile -% -Command gc .env",
+  "pwsh -NoProfile -ExecutionPolicy -% -Command gc .env",
+];
+// Counter-proofs (measured: nothing is read): the verdict stays 0.
+const P22_DASH_COUNTER_PROOF = [
+  "powershell -ExecutionPolicy -% -Command Get-Date",
+  "powershell -ExecutionPolicy -: -Command Get-Date",
+  "powershell -NoProfile -% -Command Get-Date",
+  "powershell -ExecutionPolicy -% -Command type x.txt",
+  "powershell -NoProfile -ExecutionPolicy -% Bypass -File s.ps1",
+];
+for (const tool of ["Bash", "PowerShell"]) {
+  for (const command of P22_DASH_VALUE) {
+    deny("#5486 (P2-2) `-X` token as the value of a switch, " + tool + ": " + command, tool, { command });
+  }
+  for (const command of P22_DASH_OVERREFUSAL) {
+    deny("#5486 (P2-2) assumed over-refusal, nothing is read, " + tool + ": " + command, tool, { command });
+  }
+  for (const command of P22_DASH_COUNTER_PROOF) {
+    pass("#5486 (P2-2) counter-proof, " + tool + ": " + command, tool, { command });
+  }
+}
 // (b) a quoted program: under bash with either quote, under the PowerShell tool
 // behind the call operator `&` (a bare name between quotes is resolved by PATH).
 deny("#5483 (b) quoted program, Bash", "Bash", {
@@ -2622,6 +2664,18 @@ timed("#5486 (P2-2), 4000 `-ExecutionPolicy --% ` sans -Command, outil PowerShel
 }, 0, 2000);
 timed("#5486 (P2-2), 4000 `-ExecutionPolicy --% ` sans -Command, bash (88 Ko)", "Bash", {
   command: "powershell -NoProfile " + "-ExecutionPolicy --% ".repeat(4000) + "zzz",
+}, 0, 2000);
+// #5486 (P2-1) : la relecture du corps rentre desormais sous les deux outils ;
+// un corps SANS guillemets court jusqu'au `;` ou a la fin de ligne — la meme
+// ligne repete n fois s'auto-emballe n fois. Sans borne la relecture etait
+// quadratique : 3,7 s a n=1000 et ~65 s a n=4000 (au-dela du timeout de 60 s
+// du hook). Elle est bornee en profondeur (PS_REREAD_MAX_DEPTH = 3) : la
+// charge reste lineaire (0,2 s a n=4000 mesuree), verdict 0.
+timed("#5486 (P2-1), 2000 `powershell -NoProfile -Command Get-Date && `, bash (86 Ko)", "Bash", {
+  command: "powershell -NoProfile -Command Get-Date && ".repeat(2000),
+}, 0, 2000);
+timed("#5486 (P2-1), 2000 `powershell -NoProfile -Command Get-Date && `, outil PowerShell (86 Ko)", "PowerShell", {
+  command: "powershell -NoProfile -Command Get-Date && ".repeat(2000),
 }, 0, 2000);
 
 // Revue 6386045218 (P2, 17/12) : le scan .NET repartait de chaque appel jusqu'a sa
