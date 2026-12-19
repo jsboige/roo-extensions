@@ -309,8 +309,66 @@ const CMD_CHAIN =
   "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])" +
   "(?:" + CMD_WS + CMD_QUOTED + "|" + CMD_QUOTED + "|" + CMD_SEP + CMD_SWITCH_AFTER + ")";
 
-// Une enveloppe PowerShell : `powershell`, `pwsh`, `-c`, `-command`, `--%`.
-const PS_ENVELOPE = "(?:powershell|pwsh)(?:\\.exe)?\\s+(?:--%\\s+)?(?:-\\w+\\s+)*-(?:c|command)(?![\\w])\\s+";
+// A PowerShell envelope: `powershell`, `pwsh`, `-c`, `-command`, `--%`.
+//
+// #5483 — three writings the envelope did not read (measured 17/12 on this
+// seat, Windows PowerShell 5.1.26100 and pwsh 7.6.11, real hook, Bash and
+// PowerShell tools, synthetic fixture). The body was not re-read, and a read
+// by name was left at exit 0 where the recognized envelope denies:
+//   (a) a switch followed by its value: `powershell -NoProfile
+//       -ExecutionPolicy Bypass -Command gc <target>` — the forms of the
+//       « option a argument avant -Command » family (12/12 review).
+//       `-WorkingDirectory <dir>` is the same mechanism (pwsh 7 runs the body
+//       in that directory; 5.1 ignores the switch and runs in the caller's).
+//   (b) a quoted program: `"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile
+//       -Command gc <target>` (single quotes under bash too; under the
+//       PowerShell tool, behind the call operator `&`).
+//   (c) the `-CommandWithArgs` switch (alias `-CWA`, pwsh 7.4+). With bare
+//       tokens pwsh 7.6.11 binds no argument (« Path » missing): nothing is
+//       read, and the refusal is an assumed over-refusal — the body sits at
+//       the same place as under `-Command`. Its real reading takes ONE quoted
+//       argument, `pwsh -CommandWithArgs "gc <target>"`, which a quote
+//       already denied.
+//
+// Not recognized (measured, documented): the attached value
+// `-ExecutionPolicy:Bypass` (neither engine parses it: nothing is read), the
+// switch abbreviations `-Ex Bypass` and `-Com` (both READ), and the cmd.exe
+// zone (CMD_TYPE_RE), which keeps its own narrower reading of the envelope.
+//
+// RULE OF TIME. Each element has ONE reading: a value is a quoted string or a
+// token that does not start with `-`, so `-NoProfile -Command` is never read
+// as « switch + value »; the quoted program ends at the first closing quote;
+// the alternatives are told apart by their first characters. Dropping the
+// value of a switch fails at once (the value is never a switch), so the star
+// of switches is not re-read from every separator.
+//
+// `-File` (its unambiguous prefixes included) is a switch WITHOUT a value:
+// after `-File <script>` everything is the script's arguments, never a body
+// to re-read (measured 17/12: `powershell -ExecutionPolicy Bypass -File
+// s.ps1 -Command gc a.txt` runs the script and reads nothing). A `-File`
+// taking a value would have made that line a denial.
+//
+// The verdicts of `main` are kept: the switches it read without a value are
+// still read without one, `-c` and `-command` included (`powershell -Command
+// -c type .env` is denied as before).
+
+// The `-File` family, every unambiguous prefix included.
+const PS_FILE_SWITCH = "-(?:f|fi|fil|file)(?![\\w])";
+// The value of a switch: a quoted string, or a token that does not start with
+// `-` — never a switch, never the terminal switch.
+const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
+// The switches before the terminal one. A `-File` prefix takes no value.
+const PS_SWITCH =
+  "(?:-(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + PS_VALUE + "))?\\s+|" +
+  PS_FILE_SWITCH +
+  "\\s+)*";
+// The program: bare (the pattern is not anchored, a full path without a
+// space already carries it) or quoted, with or without its path.
+const PS_PROGRAM =
+  "(?:\"[^\"\\r\\n]*(?:powershell|pwsh)(?:\\.exe)?\"|'[^'\\r\\n]*(?:powershell|pwsh)(?:\\.exe)?'|(?:powershell|pwsh)(?:\\.exe)?)";
+// The terminal switch: `-Command`, `-c`, `-CommandWithArgs`, `-CWA`.
+const PS_ENVELOPE =
+  PS_PROGRAM + "\\s+(?:--%\\s+)?" + PS_SWITCH + "-(?:commandwithargs|command|cwa|c)(?![\\w])\\s+";
 
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
@@ -396,10 +454,80 @@ const VERB_PATTERN = new RegExp(
   String.raw`|([${VERB_SEP}]\s*)`,
   "gi"
 );
+
+// --- #5331, revue ai-01 12/12 23:46Z : la ZONE cmd.exe ------------------------
+//
+// La regarde resserree ci-dessus a rouvert une lecture. cmd.exe reconnait sa
+// commande INTERNE malgre l'antislash colle au mot, et l'antislash ouvre un
+// chemin depuis la RACINE du lecteur du dossier courant :
+// `cmd /c "type\<chemin>\sub\.claude.json"` LIT le fichier depuis PowerShell
+// 5.1, depuis PowerShell 7 et depuis Git Bash (mesure 13/12, ce siege : marqueur
+// imprime ; meme lecture sur ai-01, revue du 12/12). Le nom nu `type\.env`
+// designe `<lecteur>:\.env` : lu seulement si ce fichier y est -- et depuis
+// Git Bash sans guillemets, bash mange l'antislash, cmd recoit `type.env` et
+// lit le `.env` du dossier. Un antislash DOUBLE est replie en un seul par Git
+// Bash et lit aussi (sous PowerShell, c'est un chemin UNC : rien n'est lu).
+// Ces formes refusaient sur main (antislash nu dans la regarde) et sortaient a
+// 0 sur la tete 998219ed de la PR. Hors de cmd, `type\<cible>` ne lit rien --
+// bash : echappement ; PowerShell : commande introuvable -- et l'antislash nu
+// refusait a tort les chemins dont un composant s'appelle `cat` ou `type`. La
+// regarde ne peut donc pas etre la meme partout.
+//
+// Regle : une commande qui MENTIONNE cmd (le mot `cmd`, `cmd.exe` ou `ComSpec`,
+// N'IMPORTE OU : `echo 'type\.env' | cmd` met le verbe AVANT le mot cmd -- la
+// zone la refuse par nom, cette entree standard n'a rien lu sur ce siege ;
+// `$env:ComSpec /c` et `Start-Process cmd` ne sont pas une tete `cmd /c`) ouvre
+// une zone cmd : un `type` en position de commande, suivi de la regarde de
+// main, est un verbe. Trois limites, mesurees (13/12, ce siege, cmd.exe de
+// Windows 11) :
+//   - PAS de prefixe de chemin : `C:\src\type\a.txt` reste un chemin, sous cmd
+//     comme ailleurs ;
+//   - `type` SEULEMENT : c'est le seul verbe de la liste interne a cmd.exe. Les
+//     commandes externes (`more`, `strings`) gardent l'antislash dans leur nom
+//     (`more\<cible>` : chemin introuvable, rien n'est lu) ;
+//   - l'antislash SEUL : colle a `type`, il ouvre un chemin depuis la racine du
+//     lecteur du dossier courant (`type\Users\MYIA\.claude.json`) -- et il est
+//     suivi de n'importe quoi : la virgule, le point-virgule et le signe egal
+//     colles a l'antislash (`type\;.env`) lisent aussi, d'ou les separateurs
+//     propres a la zone (TOKEN_SPLIT_CMD_RE) et un point-virgule qui n'y ferme
+//     le segment qu'hors des guillemets de cmd (segmentEnd).
+// Hors de la regle, mesure le meme jour et toujours NON couvert -- issue 5363
+// pour les commandes EXTERNES : a separateur colle, `cat,.env` et `more^.env`
+// passent le separateur au programme (`,.env` : fichier introuvable, rien n'est
+// lu -- mesure 14/12, ce siege, marqueur synthetique).
+//
+// #5363, mesure 14/12 (ce siege, cmd.exe 10.0.26300, PowerShell 5.1 et 7, Git
+// Bash, marqueur synthetique) : dans la zone, le verbe se reconnait comme
+// cmd.exe le lit lui-meme.
+//   - le CIRCONFLEXE est son caractere d'echappement : retire du mot du verbe
+//     AVANT la reconnaissance (`t^ype .env`, `ty^pe`, `typ^e`, `t^y^p^e` et
+//     `^type .env`, `^t^ype .env` LISENT le fichier ; `t^^ype`, `^^type` et
+//     `^^t^ype` ont un circonflexe litteral, commande inconnue) ;
+//   - SEPARE COLLE AU VERBE, un point-virgule, une virgule ou un signe egal est
+//     un separateur d'arguments (`type;.env`, `type,.env`, `type=.env`, et
+//     `type,\<chemin>` depuis la racine du lecteur : LUS) ; le point colle l'est
+//     aussi, mais il RESTE dans l'operande (`type.env` lit `.env`,
+//     `type.claude.json` lit `.claude.json` ; `type.a.txt` cherche `.a.txt` ;
+//     `type.\dev\x` est un chemin, pas le verbe) ;
+//   - le circonflexe colle au verbe disparait devant un separateur ou un blanc
+//     (`type^.env`, `type^;.env`, `type^ .env` : LUS) ; devant une lettre il
+//     SOUDE (`type^credentials.json` : commande inconnue) ;
+//   - `+`, `[` et `]` ne separent que suivis d'un blanc ou d'un separateur
+//     (`type+ .env`, `type[ .env`, `type] .env`, `type+,credentials.json`,
+//     `type[=credentials.json`, `type]=.env` : LUS ; colles a l'operande,
+//     fichier introuvable).
+// Sans guillemets, PowerShell et Git Bash passent le mot colle tel quel a
+// cmd.exe (`cmd /c type,.env` LIT) -- sauf le point-virgule, qui est celui du
+// shell exterieur et le separe (rien n'est lu : segmentEnd le garde).
+// Le verbe garde ainsi jusqu'a un circonflexe par lettre ; il n'est reconnu
+// qu'en position de commande, `type` SEULEMENT. Le circonflexe en tete du mot
+// compte pour la premiere lettre (`^t^ype` lit) : deux circonflexes avant une
+// lettre sont un circonflexe litteral, jamais un verbe (`^^type` ne lit rien).
+// La regarde reste resserree partout ailleurs. La zone est relue sur le texte
+// JOINT : `c` + antislash + fin de ligne + `md /c "type\.env"` forme `cmd`.
 const CMD_MENTION_RE = /(?:^|[^\w.])(?:cmd(?:\.exe)?|comspec)(?![\w])/i;
 const CMD_TYPE_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(type(?:\.exe)?)(?=[\s"'\\\`(|)]|$)`,
-
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*((?:\^?t)(?:\^?y)(?:\^?p)(?:\^?e)(?:\.exe)?)(?=[\s"'\\\`(|),;=]|\.(?![\\/])|\^(?![\w^])|[+\[\]](?=[\s,;=])|$)`,
   "gi"
 );
 
@@ -433,8 +561,15 @@ const TOKEN_SPLIT_RE = /[\s|;&<>()"'`]+/;
 // Zone cmd.exe (#5331) : la virgule, le point-virgule et le signe egal y sont
 // des SEPARATEURS D'ARGUMENTS de la commande interne, pas des fins de commande
 // -- `type\;.env` lit `.env`. Ils decoupent donc les jetons du segment du
-// verbe.
+// verbe. Le point n'y decoupe rien (#5363) : colle au verbe, il RESTE dans
+// l'operande (`type.env` lit `.env`, `type.a.txt` cherche `.a.txt`).
 const TOKEN_SPLIT_CMD_RE = /[\s|;&<>()"'`=,]+/;
+// Outil PowerShell (#5315, famille 3) : la VIRGULE y est l'operateur de
+// tableau — `Get-Content .env,x.txt` passe au verbe les DEUX chemins, et le
+// fichier est lu. Elle separe donc les jetons comme en zone cmd.exe, hors
+// de cette zone (`cmd` a deja TOKEN_SPLIT_CMD_RE). Un chemin qui contiendrait
+// une virgule entre guillemets est lu comme deux jetons : sur-refus assume.
+const TOKEN_SPLIT_PS_RE = /[\s|;&<>()"'`,]+/;
 
 // Forme collee `-Param:valeur` (PowerShell). Deux parametres portent une
 // valeur que le verbe ne lit PAS comme un chemin : `pattern` (un motif
@@ -677,45 +812,77 @@ function topLevelMap(text) {
 // elle, ne le voyait pas : elle n'a jamais eu 2 000 verbes). La carte est des
 //ormais calculee UNE FOIS sur toute la commande, en une passe lineaire.
 const CONTINUES_LINE_RE = /[|{(,=]/;
+// #5315, famille 4 : un verbe d'affichage NOURRI PAR UN PIPELINE lit les
+// fichiers que l'etage amont produit quand cet etage est un fournisseur de
+// fichiers PowerShell (`Get-ChildItem * | Get-Content` lit tout le dossier,
+// `gci | cat` aussi : `cat`/`type`/`gc` sont ses alias). Un etage de texte
+// (`git status 2>&1 | cat`) ne donne que des chaines au verbe — deja la
+// lecture de `main`, assertion verte de la suite. L'etage amont est reconnu a
+// sa tete de commande ; le drapeau suit la chaine de pipes jusqu'au verbe.
+// `$x = Get-ChildItem * | Get-Content` : l'affectation fait partie de l'etage.
+// Revue 6386045218 (P3, 17/12) : un etage fournisseur ENVELOPPE lit aussi --
+// `(gci) | gc`, `@(gci) | gc`, `& "Get-ChildItem" | gc` impriment le fichier en
+// shell reel (5.1 et 7.6) et passaient. La tete de l'etage peut etre precede
+// d'une parenthese (ouvrante, eventuellement apres `@`) et le nom entre
+// guillemets derriere `&`.
+const FILE_SOURCE_STAGE_RE =
+  /^\s*(?:(?:\$[\w:{}.]+\s*=\s*))?(?:[(@]\s*)*(?:&\s*["']?)?(?:(?:[\w.-]+[\\/])?)(?:get-childitem|gci|ls|dir|get-item|gi|resolve-path|rvpa)(?![A-Za-z0-9_-])/i;
 function pipeFeedMap(text, top) {
   const n = text.length;
   const fed = new Array(n);
+  const fileFed = new Array(n);
   let open = false; // un `|` top-level est ouvert ?
+  let hasFileSource = false; // un etage amont de l'instruction est un fournisseur de fichiers ?
+  let stageStart = 0; // debut de l'etage courant (apres le dernier `|` ou la fin d'instruction)
   let lastSig = ""; // dernier caractere top-level significant (ni blanc ni hors-chaine)
   for (let i = 0; i < n; i++) {
     if (!top[i]) {
       // hors chaine ou en commentaire : l'etat du pipeline ne change pas, et
       // ce caractere n'est pas significant.
       fed[i] = open;
+      fileFed[i] = open && hasFileSource;
       continue;
     }
     const c = text[i];
     if (c === "\n" || c === "\r") {
       // une fin de ligne qui ne continue rien ferme l'instruction
-      if (!CONTINUES_LINE_RE.test(lastSig)) open = false;
+      if (!CONTINUES_LINE_RE.test(lastSig)) {
+        open = false;
+        hasFileSource = false;
+        stageStart = i + 1;
+      }
       fed[i] = open;
+      fileFed[i] = open && hasFileSource;
       continue;
     }
     if (c === ";") {
       open = false;
+      hasFileSource = false;
       lastSig = c;
+      stageStart = i + 1;
       fed[i] = open;
+      fileFed[i] = false;
       continue;
     }
     if (c === "|") {
+      if (FILE_SOURCE_STAGE_RE.test(text.slice(stageStart, i))) hasFileSource = true;
       open = true;
       lastSig = c;
+      stageStart = i + 1;
       fed[i] = true;
+      fileFed[i] = hasFileSource;
       continue;
     }
     if (PS_SPACE_RE.test(c)) {
       fed[i] = open;
+      fileFed[i] = open && hasFileSource;
       continue;
     }
     lastSig = c;
     fed[i] = open;
+    fileFed[i] = open && hasFileSource;
   }
-  return fed;
+  return { fed, fileFed };
 }
 
 // Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`), dans le
@@ -1004,6 +1171,46 @@ function escapeRegExp(s) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+// Joker contre un nom canonique, sans expression reguliere (#5402) : un
+// operande de 15 000 etoiles faisait lever `SyntaxError: Invalid regular
+// expression` a `new RegExp("^[^/]*[^/]*…")`, avalee par le `catch` d'entree du
+// hook -> exit 0 (fail-open). Le scanners lineaire a deux pointeurs ne compile
+// rien : `*` avale zero a plusieurs caracteres, `?` en avale un, le reste est
+// compare sans la casse (les `\` sont deja normalises en `/` par `normalize`).
+// Les runs d'etoiles se sautent d'un coup, donc un motif de N etoiles coute
+// O(N + |nom|) — le nom canonique fait moins de 20 caracteres.
+function globMatch(pattern, name) {
+  const pat = String(pattern).toLowerCase();
+  const str = String(name).toLowerCase();
+  let p = 0;
+  let s = 0;
+  let star = -1;
+  let mark = 0;
+  while (s < str.length) {
+    if (p < pat.length && pat[p] === "*") {
+      // avaler toute la suite d'etoiles : `***` == `*`
+      while (p < pat.length && pat[p] === "*") p += 1;
+      star = p;
+      mark = s;
+      continue;
+    }
+    if (p < pat.length && (pat[p] === "?" || pat[p] === str[s])) {
+      p += 1;
+      s += 1;
+      continue;
+    }
+    if (star !== -1) {
+      p = star;
+      mark += 1;
+      s = mark;
+      continue;
+    }
+    return false;
+  }
+  while (p < pat.length && pat[p] === "*") p += 1;
+  return p === pat.length;
+}
+
 // Un joker est une cible s'il peut atteindre un nom canonique dans son dossier.
 // Conservateur : `cat *.json` est refuse aussi bien que `cat .env*` — un faux
 // positif coute une reecriture, un faux negatif coute une cle dans les captures.
@@ -1015,9 +1222,8 @@ function classifyGlob(raw, anchors) {
   const canon = GLOB_CANON.slice();
   if (dirSegs.includes(".claude") || anchors.has(".claude")) canon.push("settings.json");
   if (dirSegs.includes(".claudish") || anchors.has(".claudish")) canon.push("config.json");
-  const re = new RegExp("^" + escapeRegExp(parts.base).replace(/\\\*/g, "[^/]*").replace(/\\\?/g, "[^/]") + "$", "i");
   for (const name of canon) {
-    if (re.test(name)) return { kind: "glob", name, typed: String(raw || "") };
+    if (globMatch(parts.base, name)) return { kind: "glob", name, typed: String(raw || "") };
   }
   return null;
 }
@@ -1142,8 +1348,17 @@ function escapedByBackslash(text, i) {
   return n % 2 === 1;
 }
 
-function tokensOf(text, cmd) {
-  return String(text).split(cmd ? TOKEN_SPLIT_CMD_RE : TOKEN_SPLIT_RE).filter(Boolean);
+// Zone cmd.exe (#5363) : le circonflexe est le caractere d'echappement de
+// cmd.exe, retire avant la lecture des arguments -- `type^.env` LIT `.env`. Il
+// est donc retire ici aussi, du segment tout entier : un circonflexe litteral
+// (`^^`, ou sous guillemets) nomme un fichier qui n'est pas une cible.
+const CMD_CARET_RE = /\^/g;
+
+function tokensOf(text, cmd, ps) {
+  const t = cmd ? String(text).replace(CMD_CARET_RE, "") : String(text);
+  return t
+    .split(cmd ? TOKEN_SPLIT_CMD_RE : ps ? TOKEN_SPLIT_PS_RE : TOKEN_SPLIT_RE)
+    .filter(Boolean);
 }
 
 // Retire le TEXTE des commentaires avant le decoupage en jetons : un `#` qui
@@ -1429,6 +1644,125 @@ function isGlue(map, j) {
 // `cmd` (zone cmd.exe) : le segment du verbe se lit avec les separateurs de
 // cmd.exe (TOKEN_SPLIT_CMD_RE) ; son point-virgule fermant, hors des
 // guillemets de cmd seulement, est decide par segmentEnd.
+// #5315, famille G : lecture hors vocabulaire par une methode statique .NET.
+// `[System.IO.File]::ReadAllText('.env')` (PowerShell 5.1 et 7) imprime le
+// fichier sans aucun verbe d'affichage : la garde ne voyait rien. Les methodes
+// de lecture de File sont reconnues (alias de namespace `IO.File` compris),
+// leurs arguments sont classes par les memes regles qu'un operande de verbe
+// (chemin nomme, relatif au dossier d'un `cd`, joker, forme eclatee). Les
+// methodes d'ecriture ou d'existence (`Exists`, `WriteAllText`) ne lisent rien
+// et restent hors du motif.
+const DOTNET_READ_RE =
+  /\[\s*(?:System\.)?IO\.File\s*\]\s*::\s*(?:ReadAllText|ReadAllBytes|ReadAllLines|ReadLines|OpenText|OpenRead|Open)(?:Async)?(?![A-Za-z0-9_])\s*\(/gi;
+function scanDotNetReads(text, cds, ctx) {
+  if (!ctx || ctx.tool !== "PowerShell" || !DOTNET_READ_RE.test(text)) {
+    DOTNET_READ_RE.lastIndex = 0;
+    return { hit: null, doubtful: false };
+  }
+  DOTNET_READ_RE.lastIndex = 0;
+  let m;
+  let doubtful = false;
+  // Revue 6386045218 (P2, 17/12) : le scan repartait de CHAQUE appel jusqu'a sa
+  // fermante -- O(texte) par appel, quadratique des que les appels s'imbriquent
+  // ou qu'une parenthese reste ouverte (vrai hook, `[IO.File]::Open(` x 8 000 :
+  // 69 089 ms sur la tête, 11 ms sur `main`). Le regex rend l'appel ENGLOBANT
+  // d'abord et son `inner` porte deja les arguments des appels imbriques : un
+  // appel dont le debut precede la fin du dernier scan est saute.
+  let scannedTo = -1;
+  while ((m = DOTNET_READ_RE.exec(text)) !== null) {
+    if (m.index < scannedTo) continue;
+    const open = m.index + m[0].length - 1; // index de la parenthese ouvrante
+    let depth = 0;
+    let inS = false;
+    let inD = false;
+    let i = open;
+    for (; i < text.length; i++) {
+      const c = text[i];
+      if (inS) {
+        if (c === "'") {
+          if (text[i + 1] === "'") i += 1;
+          else inS = false;
+        }
+        continue;
+      }
+      if (inD) {
+        if (c === "`") {
+          i += 1;
+          continue;
+        }
+        if (c === '"') inD = false;
+        continue;
+      }
+      if (c === "'") {
+        inS = true;
+        continue;
+      }
+      if (c === '"') {
+        inD = true;
+        continue;
+      }
+      if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    scannedTo = i;
+    const inner = text.slice(open + 1, i);
+    if (!inner.trim()) continue;
+    const cwd = cwdBefore(cds, m.index);
+    const anchors = anchorsOf(cwd);
+    const tokens = tokensOf(stripComments(inner, ctx.tool), false, true);
+    const hit = classifyTokens(tokens, cwd, anchors);
+    if (hit) return hit;
+    if (tokens.some((tok) => isDoubtful(tok, anchors))) doubtful = true;
+  }
+  return { hit: null, doubtful };
+}
+
+// Classement des jetons d'une commande en cible : chemin nomme (variantes
+// incluses), operande relatif au dossier d'un `cd`, forme eclatee
+// `gc (Join-Path $HOME .claude settings.json)`, joker. Partage par le segment
+// d'un verbe et par la lecture .NET `[System.IO.File]::ReadAllText(…)` (#5315).
+// `anchors` est complete ici (segments `.claude` / `.claudish` vus dans les
+// jetons) et relu par l'appelant pour `isDoubtful`.
+function classifyTokens(tokens, cwd, anchors) {
+  for (const tok of tokens) {
+    const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
+    if (segs.includes(".claude")) anchors.add(".claude");
+    if (segs.includes(".claudish")) anchors.add(".claudish");
+  }
+  for (const tok of tokens) {
+    for (const v of variants(tok)) {
+      const hit = classifyPath(v);
+      if (hit) return { hit, doubtful: false };
+    }
+  }
+  // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
+  // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
+  if (cwd) {
+    for (const tok of tokens) {
+      for (const v of variants(tok)) {
+        if (!isRelative(v)) continue;
+        const hit = classifyPath(cwd + "/" + v);
+        if (hit) return { hit, doubtful: false };
+      }
+    }
+  }
+  // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)
+  for (const name of Object.keys(ANCHORED)) {
+    const anchor = ANCHORED[name];
+    if (anchors.has(anchor) && tokens.some((tok) => normalize(tok).toLowerCase() === name)) {
+      return { hit: { kind: kindOf(name), name, typed: "$HOME/" + anchor + "/" + name }, doubtful: false };
+    }
+  }
+  for (const tok of tokens) {
+    const hit = classifyGlob(tok, anchors);
+    if (hit) return { hit, doubtful: false };
+  }
+  return null;
+}
+
 function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   const end = segmentEnd(text, from, bound === undefined ? text.length : bound, cmd, quote0);
   const raw = text.slice(from, end);
@@ -1467,42 +1801,13 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // 14/12 sur ce siege, cmd.exe 10.0.26100 : marqueur imprime). Retire, il
   // laissait la cible hors du scan : exit 0 la ou `main` refuse.
   const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
-  const segTokens = tokensOf(readable(seg), cmd);
-  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd));
+  // #5315, famille 3 : sous PowerShell, la virgule separe les operandes.
+  const psComma = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
+  const segTokens = tokensOf(readable(seg), cmd, psComma);
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd, psComma));
   const anchors = anchorsOf(cwd);
-  for (const tok of tokens) {
-    const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
-    if (segs.includes(".claude")) anchors.add(".claude");
-    if (segs.includes(".claudish")) anchors.add(".claudish");
-  }
-  for (const tok of tokens) {
-    for (const v of variants(tok)) {
-      const hit = classifyPath(v);
-      if (hit) return { hit, doubtful: false };
-    }
-  }
-  // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
-  // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
-  if (cwd) {
-    for (const tok of tokens) {
-      for (const v of variants(tok)) {
-        if (!isRelative(v)) continue;
-        const hit = classifyPath(cwd + "/" + v);
-        if (hit) return { hit, doubtful: false };
-      }
-    }
-  }
-  // Forme eclatee (PowerShell) : gc (Join-Path $HOME .claude settings.json)
-  for (const name of Object.keys(ANCHORED)) {
-    const anchor = ANCHORED[name];
-    if (anchors.has(anchor) && tokens.some((tok) => normalize(tok).toLowerCase() === name)) {
-      return { hit: { kind: kindOf(name), name, typed: "$HOME/" + anchor + "/" + name }, doubtful: false };
-    }
-  }
-  for (const tok of tokens) {
-    const hit = classifyGlob(tok, anchors);
-    if (hit) return { hit, doubtful: false };
-  }
+  const tokenHit = classifyTokens(tokens, cwd, anchors);
+  if (tokenHit) return tokenHit;
   // Le joker `*` de `*>` disparait du segment : le refus qu'il apportait
   // disparait avec. Si l'operande du verbe est DYNAMIQUE (sous-expression,
   // variable, tableau, bloc de script), le segment lit un ensemble CALCULE —
@@ -1545,6 +1850,17 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   ) {
     return {
       hit: { kind: "dynamic-operand", name: "operande dynamique", typed: "" },
+      doubtful: false,
+    };
+  }
+  // #5315, famille 4 : verbe d'affichage PowerShell nourri par un pipeline
+  // dont un etage amont est un fournisseur de fichiers (`Get-ChildItem * |
+  // Get-Content`, `gci | cat`) : le verbe sans operande lit les fichiers que
+  // cet etage enumere — tout le dossier. Les fichiers ne sont pas nommes dans
+  // le texte : refus en dur, comme un operande dynamique.
+  if (ctx && ctx.tool === "PowerShell" && ctx.fileFed && ctx.fileFed[verbIndex]) {
+    return {
+      hit: { kind: "dynamic-operand", name: "verbe alimente par un pipeline", typed: "" },
       doubtful: false,
     };
   }
@@ -1687,6 +2003,25 @@ const CD_RE = new RegExp(
   "gi"
 );
 
+// #5363 : le commutateur `/d` de cmd.exe change aussi de lecteur. Pris pour le
+// dossier, il perdait l'ancre : `cmd /c "cd /d .claude && type settings.json"`
+// LIT le fichier (mesure 14/12, ce siege, marqueur synthetique) et sortait a 0.
+// Le dossier est donc celui qui suit le commutateur -- dans une commande qui
+// MENTIONNE cmd seulement : ailleurs `/d` est un dossier comme un autre
+// (PowerShell : `cd /d .claude; type settings.json` echoue sur le second
+// argument, rien n'est lu). `cd /d` seul reste un dossier.
+// Dans la zone, un `cd` ouvre aussi un segment derriere le GUILLEMET de
+// l'argument de cmd : `cmd /c "cd .claude && type settings.json"` LIT le
+// fichier (mesure 14/12) et perdait l'ancre de la meme facon. Le guillemet de
+// FIN reste dans l'argument (`cmd /c "cd .claude"` : dossier `.claude"`, sans
+// ancre) -- le verbe est alors hors de l'argument de cmd et lit le dossier du
+// shell exterieur (mesure : rien n'est lu).
+const CD_CMD_RE = new RegExp(
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:\/d\s+)?(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  String.raw`|(?:[${VERB_SEP}]\s*)`,
+  "gi"
+);
+
 // Les `cd`/`pushd`/`Set-Location` de la commande, DANS L'ORDRE. Deux formes
 // mesurees par Hermes le 03/12 22:49Z sur la tete `b5439973` demandent l'ordre
 // et le dossier, pas seulement l'ancre :
@@ -1695,12 +2030,15 @@ const CD_RE = new RegExp(
 //     restaient a exit 0), le produit des deux correctifs tombant entre les deux ;
 //   - une ancre portee par un `cd` PRECEDE d'une sortie de dossier refusait a tort
 //     (`cd ~/.claude && cd /tmp && cat settings.json` -> 2).
-function cdEvents(text) {
+// `cmdZone` (#5363) : la commande MENTIONNE cmd -- le commutateur `/d` y est lu
+// (CD_CMD_RE).
+function cdEvents(text, cmdZone) {
   const out = [];
-  CD_RE.lastIndex = 0;
+  const re = cmdZone ? CD_CMD_RE : CD_RE;
+  re.lastIndex = 0;
   let prevDir = null;
   let m;
-  while ((m = CD_RE.exec(text)) !== null) {
+  while ((m = re.exec(text)) !== null) {
     const arg = m[1] || m[2] || m[3] || "";
     if (!arg) continue;
     let dir = normalize(arg).replace(/\/+$/, "");
@@ -1772,18 +2110,66 @@ function variants(tok) {
   return out;
 }
 
+// Revue 6386045218 (P2, 17/12) : le corps de chaque enveloppe PowerShell
+// (`powershell … -Command <corps>`, `pwsh … -c <corps>`). Le corps est entre
+// guillemets (ferme par le meme guillemet, `\"`/`''` echappes) ou, a defaut,
+// court jusqu'a la fin de ligne ou au `;`.
+const PS_ENVELOPE_BODY_RE = new RegExp(PS_ENVELOPE, "gi");
+function psEnvelopeBodies(text) {
+  const out = [];
+  PS_ENVELOPE_BODY_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_ENVELOPE_BODY_RE.exec(text)) !== null) {
+    let i = m.index + m[0].length;
+    while (i < text.length && /\s/.test(text[i])) i += 1;
+    const q = text[i];
+    if (q === '"' || q === "'") {
+      let j = i + 1;
+      let body = "";
+      while (j < text.length && text[j] !== q) {
+        if (q === '"' && text[j] === "\\" && text[j + 1] === '"') {
+          body += '"';
+          j += 2;
+          continue;
+        }
+        if (q === "'" && text[j] === "'" && text[j + 1] === "'") {
+          body += "'";
+          j += 2;
+          continue;
+        }
+        body += text[j];
+        j += 1;
+      }
+      out.push(body);
+      PS_ENVELOPE_BODY_RE.lastIndex = j;
+      continue;
+    }
+    let j = i;
+    while (j < text.length && text[j] !== "\n" && text[j] !== "\r" && text[j] !== ";") j += 1;
+    out.push(text.slice(i, j));
+    PS_ENVELOPE_BODY_RE.lastIndex = j;
+  }
+  return out;
+}
+
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command, tool) {
   const text = String(command || "");
-  const cds = cdEvents(text);
+  const cds = cdEvents(text, CMD_MENTION_RE.test(text));
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
-  const lex = tool === "PowerShell" && text.indexOf("*>") !== -1 ? topLevelMap(text) : null;
+  // La carte de premier niveau sert au retrait de `*>` ET, depuis #5315, a la
+  // lecture des etages de pipeline (famille 4) : elle est donc calculee aussi
+  // pour une commande PowerShell qui porte un `|`.
+  const lex =
+    tool === "PowerShell" && (text.indexOf("*>") !== -1 || text.indexOf("|") !== -1) ? topLevelMap(text) : null;
   const top = lex ? lex.top : null;
   // La carte « nourri par un pipeline » est calculee UNE FOIS sur toute la
   // commande (mesure 12/12 : le regard arriere etait O(texte) PAR VERBE —
   // 9 187 ms pour 2 000 verbes sur 42 Ko, la ou `main` en mettait 70).
-  const fed = top ? pipeFeedMap(text, top) : null;
+  const feedMap = top ? pipeFeedMap(text, top) : null;
+  const fed = feedMap ? feedMap.fed : null;
+  const fileFed = feedMap ? feedMap.fileFed : null;
   // Une commande qui MENTIONNE cmd (cmd, cmd.exe, ComSpec -- la zone cmd.exe
   // de #5331) garde le TEXTE de ses commentaires dans le scan : dans un
   // argument de cmd.exe, un `#` n'ouvre rien. Le retrait de texte (PR
@@ -1798,6 +2184,7 @@ function scanCommand(command, tool) {
     sub: lex ? lex.sub : null,
     unknownFrom: lex ? lex.unknownFrom : -1,
     fed,
+    fileFed,
     noComments: cmdMention,
   };
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
@@ -1825,10 +2212,32 @@ function scanCommand(command, tool) {
   const joined = scanJoinedVerbs(text, cds, ctx);
   if (joined.hit) return { hit: joined.hit, doubtful: false };
   if (joined.doubtful) doubtful = true;
-  // #5331 : zone cmd.exe -- `type` colle a un antislash.
+  // #5331 : zone cmd.exe -- `type` colle a un antislash ; #5363 : separateur
+  // colle, circonflexe.
   const cmd = scanCmdType(text, cds, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
   if (cmd.doubtful) doubtful = true;
+  // #5315 : lecture .NET hors vocabulaire (`[System.IO.File]::ReadAllText(…)`).
+  const dotnet = scanDotNetReads(text, cds, ctx);
+  if (dotnet.hit) return { hit: dotnet.hit, doubtful: false };
+  if (dotnet.doubtful) doubtful = true;
+  // #5315, revue 6386045218 (P2) : sous l'outil Bash, une enveloppe PowerShell
+  // etait lue avec les regles Bash. Mesure du 17/12 (vrai hook, outil Bash) :
+  // `powershell -NoProfile -Command "Get-Content .env,x.txt"` (famille 3 : la
+  // virgule ne separe pas les operandes en Bash), `pwsh -NoProfile -c "gci |
+  // gc"` (famille 4 : le `|` est dans la chaine, l'etage fournisseur n'est pas
+  // vu) et `powershell -NoProfile -Command "[IO.File]::ReadAllText('.env')"`
+  // (famille G : scan .NET reserve a l'outil PowerShell) passaient, refusees
+  // par l'outil PowerShell. Chaque corps est relu avec l'outil PowerShell
+  // (la relecture ne se rejoue pas : le corps n'est plus analyse comme Bash).
+  if (tool !== "PowerShell") {
+    const bodies = psEnvelopeBodies(text);
+    for (let k = 0; k < bodies.length; k++) {
+      const inner = scanCommand(bodies[k], "PowerShell");
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
+  }
   return { hit: null, doubtful };
 }
 
@@ -2084,7 +2493,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);

@@ -6,6 +6,21 @@ Document de détail de la couche dépôt (roo-extensions). Document on-demand : 
 
 > Passages retirés de `.claude/rules/intercom-protocol.md` le 2026-12-01 (rx#5039), conservés ici verbatim et dans l'ordre du fichier d'origine. La règle en vigueur est le fichier de règle ; ce qui suit est le récit, les mesures et les incidents.
 
+## Lecture complète OBLIGATOIRE (#2306) — retiré de la règle le 2026-12-15 (#5039 passe 4)
+
+**NE JAMAIS lire uniquement `section: "status"`** : `section: "all"`, ou au minimum
+`section: "intercom", intercomLimit: 20`. Le status est une boussole ; les décisions se prennent sur
+les messages intercom récents.
+
+## Statuts : les blocages se datent, la réfutation déclasse (#4082) — retiré de la règle le 2026-12-15 (#5039 passe 4)
+
+Toute ligne de blocage du status porte sa date de dernière vérification
+(`Verrou X [verifie 05/10 22:53Z]`). Une réfutation postée en intercom **déclasse** la ligne : la
+condensation suivante la retire ou la marque `REFUTE <date>`, jamais recopiée telle quelle. Un blocage non daté, ou antérieur à la
+dernière réfutation, n'est pas fiable — vérification firsthand avant d'agir.
+
+---
+
 Au-dela de 92 %, depuis #4527 (04/11), la passe de condensation tourne **detachee** : l'appel repond des que le message est persiste. En `CONDENSE_DETACHED=0`, le meme appel paie en plus une passe LLM entiere (facteur **~75x** mesure ; un seul agent paie a la fois, #2818/#2464) — c'est une **marge, pas un bug**. **Mesures completes, mecanisme WRITE-FIRST, A/B :** [`intercom-append-timeout.md`](../../docs/harness/reference/intercom-append-timeout.md)
 ---
 **Mentions v3, crossPost, worktrees auto-detection :** [`docs/harness/reference/intercom-v3-mentions.md`](../../docs/harness/reference/intercom-v3-mentions.md)

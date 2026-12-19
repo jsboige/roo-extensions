@@ -594,6 +594,11 @@ $script:RescuedSubmoduleBranches = @()
 # is then the ONLY copy of real worker work. The verdict must stay non-PASS and step 8 must
 # keep the worktree, or the branch dies with the worktree's submodule store (reproduces #3944).
 $script:PhantomRescueRefused = $null
+# #5386 point 3 (review 18/12): every refusal of the run, in order. The flag above keeps
+# the LAST one (legacy readers, the hold line); the verdict, the [SUBMODULE_PRESERVED]
+# appendix, the report and the marker read the list - two refused submodules in one run
+# must both stay named, not one in the verdict and the other in the run log only.
+$script:PhantomRefusals = @()
 
 function Test-ClaudeCLI {
     try {
@@ -1824,8 +1829,28 @@ function Mark-TaskAsComplete {
                     } elseif ($Success -and $script:PhantomRescueRefused) {
                         # #3944 (#1156 v2 / web1 29/09): rescue push refused — the local branch is the
                         # only copy of the work and the parent push was blocked. Never report PASS.
+                        # #5386 point 3 (18/12): same refusal surface, reason-tagged — markers
+                        # written by older runs carry no Reason and read as the push case.
                         $Ref = $script:PhantomRescueRefused
-                        $Body = "[RESULT] $MachineId`: BLOCKED — submodule work NOT preserved remotely, worktree kept at $($Ref.WorktreePath), commit $(Get-Sha8 $Ref.Commit) — rescue branch '$($Ref.Branch)' exists LOCALLY ONLY (push refused). Coordinator: recover before any worktree cleanup."
+                        $RefReason = [string]$Ref.Reason
+                        # Review 18/12 (rx#5495): every refusal of the run, in order. A single
+                        # refusal keeps its verdict word for word; from two on (two submodules,
+                        # or one of each kind) every refused submodule is named.
+                        $RunRefusals = @($script:PhantomRefusals | Where-Object { $_ })
+                        if ($RunRefusals.Count -eq 0) { $RunRefusals = @($Ref) }
+                        if (($RefReason -eq 'local-work' -or $RefReason -eq 'state-unreadable') -and $RunRefusals.Count -eq 1) {
+                            # The refusal is detailed once, in [SUBMODULE_PRESERVED] below:
+                            # this verdict says what the run did NOT do and what is kept.
+                            $Body = "[RESULT] $MachineId`: BLOCKED — remise-en-place of submodule '$($Ref.Path)' REFUSED ($RefReason) — worktree kept at $($Ref.WorktreePath), its pointer was not reset and nothing was pushed for it. See [SUBMODULE_PRESERVED] below. (#5386)"
+                        } elseif ($RunRefusals.Count -gt 1) {
+                            $RefusalItems = @($RunRefusals | ForEach-Object {
+                                if ([string]$_.Reason) { "'$($_.Path)' ($([string]$_.Reason))" }
+                                else { "'$($_.Path)' (rescue push refused — branch '$($_.Branch)' exists LOCALLY ONLY, commit $(Get-Sha8 $_.Commit))" }
+                            }) -join ', '
+                            $Body = "[RESULT] $MachineId`: BLOCKED — remise-en-place refused for $($RunRefusals.Count) submodules: $RefusalItems — worktree kept at $($Ref.WorktreePath); no refused submodule was reset and nothing was pushed for it. Coordinator: inspect and recover before any worktree cleanup. (#5386, #3944)"
+                        } else {
+                            $Body = "[RESULT] $MachineId`: BLOCKED — submodule work NOT preserved remotely, worktree kept at $($Ref.WorktreePath), commit $(Get-Sha8 $Ref.Commit) — rescue branch '$($Ref.Branch)' exists LOCALLY ONLY (push refused). Coordinator: recover before any worktree cleanup."
+                        }
                         $HoldLock = $true
                     } elseif ($Success -and $script:RescuedSubmoduleBranches.Count -gt 0) {
                         # #3944: never claim "no code changes" when submodule work was preserved on a rescue branch.
@@ -1871,12 +1896,32 @@ function Mark-TaskAsComplete {
                         }) -join "`n"
                         $Body += "`n`n[RESCUE_BRANCH] #3944 (#1156 v2 / web1 29/09) phantom-pointer guard preserved real submodule work (pushed to submodule origin) before reverting the pointer. Coordinator: fetch and review/merge manually.`n$SubmodRescueLines"
                     }
+                    # #5386 point 3: the refusal must be visible in EVERY verdict, not only the
+                    # BLOCKED one — a run can deliver a PR (or reconcile artifacts) and still
+                    # leave uncommitted submodule work behind, preserved nowhere but the kept
+                    # worktree. Same contract as [RECOVERY_BRANCH]/[RESCUE_BRANCH] above.
+                    # Review 18/12: the appendix reads EVERY reason-tagged refusal of the run -
+                    # a push refusal (#3944) recorded after a dirty submodule must not hide it.
+                    if ($script:PhantomRescueRefused) {
+                        $PreservedRefusals = @(Get-TaggedRefusals -Flag $script:PhantomRescueRefused)
+                        if ($PreservedRefusals.Count -eq 1) {
+                            $RefP = $PreservedRefusals[0]
+                            $Body += "`n`n[SUBMODULE_PRESERVED] #5386 point 3 — remise-en-place REFUSED: submodule '$($RefP.Path)' carries $($RefP.Reason) ($($RefP.Detail)); worktree kept UNTOUCHED at $($RefP.WorktreePath), the uncommitted work exists NOWHERE ELSE. Coordinator: inspect before any worktree cleanup."
+                        } elseif ($PreservedRefusals.Count -gt 1) {
+                            $PreservedLines = @($PreservedRefusals | ForEach-Object {
+                                "- submodule '$($_.Path)' carries $($_.Reason) ($($_.Detail)); worktree kept UNTOUCHED at $($_.WorktreePath), the uncommitted work exists NOWHERE ELSE. Coordinator: inspect before any worktree cleanup."
+                            }) -join "`n"
+                            $Body += "`n`n[SUBMODULE_PRESERVED] #5386 point 3 — remise-en-place REFUSED for $($PreservedRefusals.Count) submodules, one line each:`n$PreservedLines"
+                        }
+                    }
                     # A [RESULT] line closes the issue lock in check_issue_claim.py (CLOSE_MARKERS),
                     # so a "do not redispatch" verdict used to free the issue for any lane while the
                     # work sat on a branch (#4000, 02/10: web2 claimed over po-2025's rescue). Re-open
                     # it on a LATER line: the reducer applies markers top-to-bottom, last one wins.
                     # The hold goes stale after the guard's threshold (24h) like any claim.
-                    if ($HoldLock -or $script:RecoveryBranchName) {
+                    # #5386 point 3: a reason-tagged refusal holds the lock even when a PR was
+                    # delivered — the uncommitted submodule work awaits inspection.
+                    if ($HoldLock -or $script:RecoveryBranchName -or ($script:PhantomRescueRefused -and (@(Get-TaggedRefusals -Flag $script:PhantomRescueRefused).Count -gt 0))) {
                         $Body += "`n`n[CLAIMED] $MachineId -- held: work above awaits recovery/review; do not re-take without asking $MachineId or the coordinator"
                     }
                     # Multiline [RESULT] bodies cannot cross the cmd.exe layer as --body
@@ -1908,6 +1953,69 @@ function Mark-TaskAsComplete {
 # TODO #5 - Wait State Management
 # =============================================================================
 
+function Get-WaitResumeForms {
+    <#
+    .SYNOPSIS
+    Liste UNIQUE des formes de resumeWhen que le worker sait lire (#5422).
+
+    .DESCRIPTION
+    Save-WaitState (écriture) et Test-WaitStateReady (lecture) passent toutes
+    deux par Resolve-WaitResumeForm, qui ne connaît que cette liste : une forme
+    ajoutée ici est reconnue aux deux bouts. Avant #5422, Test-WaitStateReady
+    portait seul ses regex et Save-WaitState écrivait resumeWhen tel quel — une
+    valeur en prose (github-5266, 09/12) tombait dans la branche default et
+    n'était jamais prête avant le nettoyage à 7 jours.
+
+    .OUTPUTS
+    Tableau de @{ Kind = branche de Test-WaitStateReady ; Token = forme montrée
+    à l'agent ; Pattern = regex appliquée à la valeur normalisée }. L'ordre fait
+    foi : la première forme qui correspond gagne.
+    #>
+    return @(
+        # `[:_]*` : la normalisation tourne « timeout_hours: 5 » en « timeout_hours:_5 ».
+        @{ Kind = 'timeout';          Token = 'timeout_hours:N';   Pattern = 'timeout_hours[:_]*(\d+)' }
+        @{ Kind = 'user_approval';    Token = 'user_approval';     Pattern = 'user_approval' }
+        @{ Kind = 'roosync_response'; Token = 'roosync_response';  Pattern = 'roosync_response' }
+        @{ Kind = 'github';           Token = 'github_decision';   Pattern = 'github_decision' }
+        @{ Kind = 'github';           Token = 'github_status';     Pattern = 'github_status' }
+        @{ Kind = 'github';           Token = 'github_comment';    Pattern = 'github_comment' }
+        @{ Kind = 'dashboard';        Token = 'intercom_message';  Pattern = 'intercom_message' }
+        @{ Kind = 'dashboard';        Token = 'dashboard_message'; Pattern = 'dashboard_message' }
+    )
+}
+
+function Resolve-WaitResumeForm {
+    <#
+    .SYNOPSIS
+    Reconnaît la forme d'une condition resumeWhen — ou ne la reconnaît pas.
+
+    .DESCRIPTION
+    Normalise la valeur (minuscules, suites de blancs et d'underscores réduites
+    à un underscore) puis applique les formes de Get-WaitResumeForms dans
+    l'ordre. Seul lecteur de la liste : ni Save-WaitState ni Test-WaitStateReady
+    ne gardent de regex de leur côté (#5422).
+
+    .OUTPUTS
+    @{ Kind = branche de Test-WaitStateReady ; Hours = durée en heures, forme
+    timeout seulement } quand la forme est reconnue ; $null sinon. Ne lève rien :
+    les deux appelants tiennent leur état dans un try/catch.
+    #>
+    param([string]$ResumeWhen)
+
+    $Normalized = $ResumeWhen.ToLower() -replace '[_\s]+', '_'
+    foreach ($Form in (Get-WaitResumeForms)) {
+        if ($Normalized -notmatch $Form.Pattern) { continue }
+        if ($Form.Kind -eq 'timeout') {
+            # Une durée que le worker ne peut pas comparer n'est pas une forme lisible.
+            $Hours = 0
+            if (-not [int]::TryParse($Matches[1], [ref]$Hours)) { continue }
+            return @{ Kind = $Form.Kind; Hours = $Hours }
+        }
+        return @{ Kind = $Form.Kind }
+    }
+    return $null
+}
+
 function Save-WaitState {
     <#
     .SYNOPSIS
@@ -1932,13 +2040,29 @@ function Save-WaitState {
             Write-Log "Répertoire wait-states créé"
         }
 
+        # #5422 : Test-WaitStateReady ne lit que les formes de Get-WaitResumeForms.
+        # Toute autre valeur — prose, ou « Non spécifié » quand le bloc de statut
+        # n'a pas de RESUME_WHEN — n'était jamais prête avant le nettoyage à 7 j.
+        # Forme illisible : on écrit un timeout borné et on garde le texte
+        # d'origine dans reason.
+        $ResumeWhen = $WaitState.resumeWhen
+        $Reason = $WaitState.reason
+        if (-not (Resolve-WaitResumeForm -ResumeWhen $ResumeWhen)) {
+            $OriginalResumeWhen = [string]$ResumeWhen
+            $ResumeWhen = 'timeout_hours:6'
+            $Note = "resumeWhen d'origine, illisible pour le worker et remplacé par $ResumeWhen : $OriginalResumeWhen"
+            $Reason = if ($Reason) { "$Reason | $Note" } else { $Note }
+            $AcceptedForms = (Get-WaitResumeForms | ForEach-Object { $_.Token }) -join ', '
+            Write-Log ("⚠️ resumeWhen illisible pour '{0}' : {1} → {2} (formes acceptées : {3})" -f $TaskId, $OriginalResumeWhen, $ResumeWhen, $AcceptedForms) "WARN"
+        }
+
         # Construire objet d'état complet
         $StateObject = @{
             taskId = $TaskId
             timestamp = (Get-Date).ToUniversalTime().ToString("o")
-            reason = $WaitState.reason
+            reason = $Reason
             waitFor = $WaitState.waitFor
-            resumeWhen = $WaitState.resumeWhen
+            resumeWhen = $ResumeWhen
             context = @{
                 mode = $WaitState.mode
                 model = $WaitState.model
@@ -1954,7 +2078,7 @@ function Save-WaitState {
 
         Write-Log "✅ Wait state sauvegardé: $StateFile"
         Write-Log "  → Attend: $($WaitState.waitFor)"
-        Write-Log "  → Reprendra: $($WaitState.resumeWhen)"
+        Write-Log "  → Reprendra: $ResumeWhen"
     }
     catch {
         Write-Log "Erreur sauvegarde wait state: $_" "ERROR"
@@ -2098,13 +2222,16 @@ function Test-WaitStateReady {
             }
         }
 
-        # Vérifier condition resumeWhen
-        $ResumeCondition = $State.resumeWhen.ToLower() -replace '[_\s]+', '_'
+        # Vérifier condition resumeWhen — par la liste UNIQUE de formes (#5422).
+        # Une valeur sans forme reconnue a été écrite avant #5422 (ou à la main)
+        # et garde le comportement d'origine : jamais prête, nettoyée à 7 jours.
+        $Form = Resolve-WaitResumeForm -ResumeWhen $State.resumeWhen
+        $Kind = if ($Form) { $Form.Kind } else { 'unknown' }
         $Ready = $false
 
-        switch -Regex ($ResumeCondition) {
-            "timeout_hours:?\s*(\d+)" {
-                $TimeoutHours = [int]$Matches[1]
+        switch ($Kind) {
+            'timeout' {
+                $TimeoutHours = $Form.Hours
                 Write-Log "  Vérification timeout ($TimeoutHours heures)..."
                 if ($WaitAge.TotalHours -ge $TimeoutHours) {
                     Write-Log "  Timeout expiré ($([math]::Round($WaitAge.TotalHours))h >= ${TimeoutHours}h) - signal de reprise candidate (un timeout ne vaut pas autorisation)"
@@ -2114,7 +2241,7 @@ function Test-WaitStateReady {
                     Write-Log "  ⏳ Timeout pas encore atteint ($([math]::Round($WaitAge.TotalHours,1))h / ${TimeoutHours}h)"
                 }
             }
-            "user_approval|user approval" {
+            'user_approval' {
                 Write-Log "  Vérification user approval (Dashboard + GitHub)..."
                 if (Test-UserApproval -TaskId $TaskId -WaitState $State) {
                     Write-Log "  Forme d'approbation détectée (heuristique) - signal de reprise candidate (à confirmer, un commentaire ne vaut pas autorisation)"
@@ -2122,7 +2249,7 @@ function Test-WaitStateReady {
                     break
                 }
             }
-            "roosync_response|roosync response" {
+            'roosync_response' {
                 Write-Log "  Vérification RooSync response (inbox)..."
                 if (Test-RooSyncResponse -TaskId $TaskId -WaitState $State) {
                     Write-Log "  RooSync response détectée - signal de reprise candidate (à confirmer)"
@@ -2130,7 +2257,7 @@ function Test-WaitStateReady {
                     break
                 }
             }
-            "github_decision|github decision|github_status|github status|github_comment|github comment" {
+            'github' {
                 Write-Log "  Vérification GitHub decision/comment (issue status)..."
                 if (Test-GitHubDecision -TaskId $TaskId -WaitState $State) {
                     Write-Log "  GitHub decision/comment détectée - signal de reprise candidate (à confirmer, un commentaire ne vaut pas autorisation)"
@@ -2138,7 +2265,7 @@ function Test-WaitStateReady {
                     break
                 }
             }
-            "intercom_message|intercom message|dashboard_message|dashboard message" {
+            'dashboard' {
                 Write-Log "  Vérification Dashboard message..."
                 if (Test-DashboardMessage -TaskId $TaskId -WaitState $State) {
                     Write-Log "  Dashboard message détecté - signal de reprise candidate (à confirmer)"
@@ -2925,10 +3052,21 @@ function Save-PhantomRescueMarker {
             return
         }
         $markerPath = Join-Path $gitdir 'PHANTOM-RESCUE-REFUSED.json'
+        # #5386 point 3 (review 18/12): every refusal of the run, in order - two refused
+        # submodules must both stay named for the next runs. The scalar fields keep the
+        # LAST refusal (older readers).
+        $All = @($script:PhantomRefusals | Where-Object { $_ })
+        if ($All.Count -eq 0) { $All = @($Ref) }
+        $RefusalItems = @($All | ForEach-Object {
+            @{ Path = [string]$_.Path; Reason = [string]$_.Reason; Branch = [string]$_.Branch
+               Commit = [string]$_.Commit; Detail = [string]$_.Detail; EntryCount = [int]$_.EntryCount }
+        })
         # ASCII-safe (sha hex, nom de branche, chemins) : aucun encodage ambigu.
         @{ Branch = [string]$Ref.Branch; Commit = [string]$Ref.Commit; Path = [string]$Ref.Path
-           WorktreePath = [string]$Ref.WorktreePath; MarkedAt = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK') } |
-            ConvertTo-Json -Compress | Set-Content -LiteralPath $markerPath -Encoding Ascii
+           WorktreePath = [string]$Ref.WorktreePath; Reason = [string]$Ref.Reason
+           Refusals = $RefusalItems
+           MarkedAt = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ssK') } |
+            ConvertTo-Json -Compress -Depth 4 | Set-Content -LiteralPath $markerPath -Encoding Ascii
         Write-Log "Phantom-rescue marker persisted (survit au run suivant): $markerPath" "WARN"
     } catch {
         Write-Log "Phantom-rescue marker save failed (non-fatal): $_" "WARN"
@@ -3649,8 +3787,9 @@ function Invoke-GracefulShutdown {
         # through the shutdown path).
         # Run 2 (review 30/09): le flag est mémoire de session — au run suivant seul le
         # marqueur gitdir témoigne. Get-Sha8 : Commit peut être absent (marqueur relu).
-        $rescueBranch = if ($script:PhantomRescueRefused) { $script:PhantomRescueRefused.Branch } else { 'unknown (persisted marker)' }
-        Write-Log "Phantom-rescue push REFUSED (#3944) — GracefulShutdown CONSERVÉ worktree: $WorktreePath (rescue branch '$rescueBranch' local only, commit $(Get-Sha8 $script:PhantomRescueRefused.Commit))" "WARN"
+        # #5386 point 3: the reason phrase covers both refusal kinds — a dirty/unreadable
+        # refusal (Branch empty, nothing pushed) and the #3944 refused rescue push.
+        Write-Log "Remise-en-place/push REFUSED (#3944/#5386) — GracefulShutdown CONSERVÉ worktree: $WorktreePath ($(Get-PhantomRefusalNote $script:PhantomRescueRefused))" "WARN"
         return
     }
 
@@ -3831,6 +3970,116 @@ function Get-SubmoduleHeadDeliveryVerdict {
     }
 }
 
+function Get-SubmoduleLocalWork {
+    <#
+    .SYNOPSIS
+    Reads whether a submodule working tree carries local (uncommitted) work.
+
+    .DESCRIPTION
+    #5386 point 3 (decision 18/12, comment 7825648792): the remise-en-place of
+    Reset-PhantomSubmodulePointers ends in `reset --hard`, which preserves the
+    committed tip (rescue branch #3944 / already-on-remote #5386 / delivered
+    #5347) but erases uncommitted tracked changes; the worktree removal that
+    follows takes the untracked files too. The state is read BEFORE any reset:
+    'local-work' (porcelain entries) and 'state-unreadable' (git failure, or a
+    STDOUT line that is not porcelain-shaped) both refuse the reset; only a
+    clean, readable status lets the reset paths run as before.
+    Fail-safe by construction: anything that is not provably clean refuses.
+
+    Two things are NOT a failed read (review 18/12 on rx#5495):
+    - untracked files hidden by config: `status.showUntrackedFiles=no` (repo or
+      global) empties a bare `status --porcelain` on a dirty tree. The option is
+      passed explicitly: `--untracked-files=normal` wins over both configs and
+      gives the same output as the default.
+    - git advice on STDERR with exit 0 (a warning such as an unreadable excludes
+      file, a trace): the status succeeded. STDERR goes to its own file and is
+      surfaced through Warning - only STDOUT decides, so no advice line can hide
+      an entry, and no advice line refuses a clean submodule.
+
+    .OUTPUTS
+    PSCustomObject: Refuse (bool), Reason ('' | 'local-work' | 'state-unreadable'),
+    Detail (one ASCII line), EntryCount (int), Warning ('' | first STDERR line on exit 0).
+    #>
+    param([string]$SubmodulePath)
+
+    # STDERR through a file, never `2>&1`: merged into the porcelain stream, a
+    # mere warning would read as a failed status.
+    $ErrFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $Out = @(& cmd /c "git -C ""$SubmodulePath"" status --porcelain --untracked-files=normal 2> ""$ErrFile""")
+        $ErrLines = @()
+        if (Test-Path -LiteralPath $ErrFile) {
+            $ErrLines = @(Get-Content -LiteralPath $ErrFile -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { [string]$_ })
+        }
+    } finally {
+        Remove-Item -LiteralPath $ErrFile -Force -ErrorAction SilentlyContinue
+    }
+    $Lines = @($Out | Where-Object { $_ -is [string] -and $_.Trim() })
+    $FirstErr = if ($ErrLines.Count -gt 0) { [string]$ErrLines[0] } else { '' }
+    if ($LASTEXITCODE -ne 0) {
+        $First = if ($ErrLines.Count -gt 0) { [string]$ErrLines[0] } elseif ($Lines.Count -gt 0) { [string]$Lines[0] } else { '' }
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'state-unreadable'
+            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count; Warning = ''
+        }
+    }
+    # Porcelain v1 shape: two status columns, one space, then a path. Anything
+    # else on STDOUT (a message that failed to reach stderr, locale noise) means
+    # the read cannot be trusted: refuse rather than guess clean.
+    $Malformed = @($Lines | Where-Object { $_ -notmatch '^[ MADRCUT?!.]{2} ' })
+    if ($Malformed.Count -gt 0) {
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'state-unreadable'
+            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count; Warning = $FirstErr
+        }
+    }
+    if ($Lines.Count -gt 0) {
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'local-work'
+            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count; Warning = $FirstErr
+        }
+    }
+    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0; Warning = $FirstErr }
+}
+
+function Get-PhantomRefusalNote {
+    <#
+    .SYNOPSIS
+    One-line reason phrase for a phantom-pointer refusal (log and report sites).
+
+    .DESCRIPTION
+    #3944: rescue push refused — the branch is local only. #5386 point 3:
+    remise-en-place refused on uncommitted local work or an unreadable state —
+    nothing was pushed, nothing was reset. Markers written by older runs carry
+    no Reason and read as the #3944 push case.
+    #>
+    param($Ref)
+    if (-not $Ref) { return 'unknown (persisted marker)' }
+    switch ([string]$Ref.Reason) {
+        'local-work'       { return "submodule '$($Ref.Path)' carries uncommitted local work (nothing reset, nothing pushed)" }
+        'state-unreadable' { return "submodule '$($Ref.Path)' state unreadable (nothing reset)" }
+        default            { return "rescue branch '$($Ref.Branch)' local only, commit $(Get-Sha8 $Ref.Commit)" }
+    }
+}
+
+function Get-TaggedRefusals {
+    <#
+    .SYNOPSIS
+    Reason-tagged refusals of the run (#5386 point 3), in order.
+
+    .DESCRIPTION
+    Review 18/12 (rx#5495): $script:PhantomRescueRefused keeps the LAST refusal only.
+    With two refused submodules in one run, or a push refusal (#3944) recorded after
+    a dirty one, the earlier tagged refusal must stay named in the [SUBMODULE_PRESERVED]
+    appendix, the report and the hold. Falls back to the flag when the list carries no
+    tagged entry (flag set without the list).
+    #>
+    param($Flag)
+    $Tagged = @($script:PhantomRefusals | Where-Object { $_ -and [string]$_.Reason })
+    if ($Tagged.Count -eq 0 -and $Flag -and [string]$Flag.Reason) { $Tagged = @($Flag) }
+    return $Tagged
+}
+
 function Reset-PhantomSubmodulePointers {
     <#
     .SYNOPSIS
@@ -3861,6 +4110,40 @@ function Reset-PhantomSubmodulePointers {
         foreach ($line in $SubmoduleChanges) {
             if ($line -match '^\s*M\s+(\S+)') {
                 $SubmodulePath = $Matches[1]
+                # #5386 point 3 (decision 18/12, comment 7825648792): BOTH reset paths
+                # below (phantom #1156 v2 and regression #1799) end in `reset --hard`.
+                # The committed tip is preserved first (rescue #3944 / on-remote #5386 /
+                # delivered #5347); the uncommitted tracked changes are NOT — `reset --hard`
+                # erases them, and the later worktree removal takes the untracked files.
+                # Read the state BEFORE anything: local work or an unreadable state
+                # refuses the whole remise-en-place (worktree left as-is, reason-tagged
+                # refusal recorded, marker persisted — the run reports BLOCKED and the
+                # worktree survives step 8, GracefulShutdown and the next runs).
+                $LocalWork = Get-SubmoduleLocalWork -SubmodulePath "$WorktreePath/$SubmodulePath"
+                if ($LocalWork.Warning) {
+                    # git advice on stderr with exit 0: the status is trusted, the line is only surfaced.
+                    Write-Log "git status advice (#5386 point 3): submodule '$SubmodulePath' - $($LocalWork.Warning) (exit 0: not a refusal)" "WARN"
+                }
+                if ($LocalWork.Refuse) {
+                    Write-Log "REFUSED remise-en-place (#5386 point 3): submodule '$SubmodulePath' $($LocalWork.Reason) ($($LocalWork.Detail)) — pointer left UNTOUCHED, nothing reset, nothing pushed. Coordinator: inspect '$WorktreePath/$SubmodulePath'." "ERROR"
+                    $script:PhantomRescueRefused = [pscustomobject]@{
+                        Reason       = $LocalWork.Reason
+                        Branch       = ''
+                        Commit       = ''
+                        Path         = $SubmodulePath
+                        WorktreePath = $WorktreePath
+                        Detail       = $LocalWork.Detail
+                        EntryCount   = $LocalWork.EntryCount
+                    }
+                    # Every refusal of the run stays named (verdict, appendix, report, marker):
+                    # recorded BEFORE the marker, which persists the whole list.
+                    $script:PhantomRefusals = @($script:PhantomRefusals | Where-Object { $_ }) + $script:PhantomRescueRefused
+                    # Same persistence as the refused rescue push (#3944 run 2): the flag
+                    # is session memory, the marker makes the NEXT runs keep the worktree
+                    # too (Create-Worktree / Reset-WorktreeForMaintenance refuse under it).
+                    Save-PhantomRescueMarker -Ref $script:PhantomRescueRefused
+                    continue
+                }
                 # Get the new (working tree) HEAD of the submodule
                 $NewHead = ((& cmd /c "git -C ""$WorktreePath/$SubmodulePath"" rev-parse HEAD 2>&1") | Select-Object -First 1).Trim()
                 if ($NewHead -and $NewHead -match '^[a-f0-9]{7,40}$') {
@@ -3909,6 +4192,7 @@ function Reset-PhantomSubmodulePointers {
                                     Path         = $SubmodulePath
                                     WorktreePath = $WorktreePath
                                 }
+                                $script:PhantomRefusals = @($script:PhantomRefusals | Where-Object { $_ }) + $script:PhantomRescueRefused
                                 # #3944 run 2 : le flag est mémoire de session — persister
                                 # la décision pour que le run SUIVANT conserve aussi ce worktree.
                                 Save-PhantomRescueMarker -Ref $script:PhantomRescueRefused
@@ -3963,6 +4247,58 @@ function Reset-PhantomSubmodulePointers {
     return $ResetPaths
 }
 
+function Get-WorktreeLiveProcesses {
+    <#
+    .SYNOPSIS
+    Processes whose command line references this path — the witness that a tree is in use.
+
+    .DESCRIPTION
+    #5289: a submodule worktree can be clean and have no parent worktree yet still be
+    the code a live scheduler/grain is executing from (measured ai-01, 2026-12-10:
+    the nb_coder scheduler ran from D:/Production/nbcoder/harness-04778b19 when the
+    worker removed it; it would have died at its next grain on a missing script).
+    A clean `git status` says nothing about that.
+
+    Windows only (Win32_Process is the only portable-enough source of command lines):
+    on other hosts it returns nothing, so the caller keeps its previous behaviour.
+    Paths are compared with '/' separators, case-insensitively — Windows paths are.
+    Known limit: only processes whose COMMAND LINE contains the path are seen; a process
+    started elsewhere whose cwd is inside the tree is invisible (review rx#5405).
+
+    On a failed scan the list carries a sentinel entry (ProcessId -1, Name 'probe-failed')
+    so the caller refuses the removal instead of reading "nothing found" (#5289 review).
+
+    .OUTPUTS
+    Objects with ProcessId and Name, one per live process referencing the path.
+    #>
+    param([string]$Path)
+
+    $result = @()
+    $hostIsWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or ($PSVersionTable.Platform -eq 'Win32NT')
+    if (-not $hostIsWindows -or -not $Path) { return $result }
+
+    $needle = ($Path -replace '\\', '/').TrimEnd('/')
+    if (-not $needle) { return $result }
+
+    try {
+        foreach ($proc in Get-CimInstance Win32_Process -ErrorAction Stop) {
+            # The worker itself carries the repository path, not the worktree path;
+            # excluding our own pid keeps the check honest without a wider rule.
+            if ($proc.ProcessId -eq $PID) { continue }
+            if (-not $proc.CommandLine) { continue }
+            $cmd = $proc.CommandLine -replace '\\', '/'
+            if ($cmd.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $result += [PSCustomObject]@{ ProcessId = $proc.ProcessId; Name = $proc.Name }
+            }
+        }
+    } catch {
+        # Fail CLOSED: a failed scan must never look like "nothing found". The sentinel
+        # entry makes the caller refuse the removal (rx#5405).
+        $result += [PSCustomObject]@{ ProcessId = -1; Name = 'probe-failed' }
+    }
+    return $result
+}
+
 function Remove-NestedSubmoduleWorktrees {
     <#
     .SYNOPSIS
@@ -3978,10 +4314,19 @@ function Remove-NestedSubmoduleWorktrees {
 
     Called at worker startup to ensure a clean state.
 
+    Since #5289 no removal is forced over a worktree that is locked (`git worktree lock`),
+    dirty, or referenced by a live process — in either registry (parent or submodule).
+    -ReportOnly names the candidates in the log and touches nothing (the worker passes -DryRun).
+
     .OUTPUTS
-    Number of nested worktrees removed.
+    Number of nested worktrees removed (0 in -ReportOnly mode).
     #>
-    param([string]$RepoRoot)
+    param(
+        [string]$RepoRoot,
+        # #5289 (3/3): report-only. No unlink, no removal, no prune, no recursive delete:
+        # each eligible candidate is named in the log. The worker passes its own -DryRun.
+        [switch]$ReportOnly
+    )
 
     $RemovedCount = 0
     try {
@@ -3992,10 +4337,28 @@ function Remove-NestedSubmoduleWorktrees {
 
         if ($SubmodulePaths.Count -eq 0) { return $RemovedCount }
 
-        # List registered worktrees
-        $WorktreeList = @((& cmd /c "git -C ""$RepoRoot"" worktree list --porcelain 2>&1") |
-            Where-Object { $_ -is [string] -and $_ -match '^worktree\s+(.+)$' } |
+        # List registered worktrees.
+        # #5289 (round 2): keep the whole porcelain so a `locked` line on a worktree
+        # registered in THIS repository is read too — the loop below forces those out.
+        $parentPorcelain = @((& cmd /c "git -C ""$RepoRoot"" worktree list --porcelain 2>&1") |
+            Where-Object { $_ -is [string] })
+        $WorktreeList = @($parentPorcelain |
+            Where-Object { $_ -match '^worktree\s+(.+)$' } |
             ForEach-Object { $Matches[1] })
+        $parentLocked = @{}
+        $parentCurrent = $null
+        foreach ($parentLine in $parentPorcelain) {
+            if ($parentLine -match '^worktree\s+(.+)$') { $parentCurrent = $Matches[1]; continue }
+            if ($parentLine -match '^locked\b\s*(.*)$' -and $parentCurrent) {
+                $parentReason = if ($Matches[1]) { $Matches[1] } else { 'no reason given' }
+                $parentLocked[($parentCurrent -replace '\\', '/')] = $parentReason
+            }
+        }
+        # Worktrees -ReportOnly names as candidates. That mode touches nothing, so the
+        # sweep at the end of this function subtracts them from what is still registered:
+        # its report must say of the sweep what the execution would do (#5289 round 2).
+        # The execution keeps no such list — it asks git what is registered (see the sweep).
+        $NamedCandidates = @{}
 
         foreach ($wtPath in $WorktreeList) {
             # Skip the main worktree
@@ -4008,10 +4371,52 @@ function Remove-NestedSubmoduleWorktrees {
                 $normalizedSm = $fullSmPath -replace '\\', '/'
 
                 if ($normalizedWt.StartsWith("$normalizedSm/") -or $normalizedWt.StartsWith("$normalizedSm\")) {
-                    Write-Log "NESTED WORKTREE DETECTED (#2123): '$wtPath' inside submodule '$smPath'. Removing." "WARN"
-                    if (-not (Remove-WorktreeReparsePoints $wtPath)) { continue }
+                    Write-Log "NESTED WORKTREE DETECTED (#2123): '$wtPath' inside submodule '$smPath'." "WARN"
+
+                    # #5289 (round 2): the three guards of the submodule loop below, same order.
+                    # A nested worktree is a defect (#2123), but a locked, dirty or in-use one
+                    # is its owner's to clear: this loop used to force-remove it blind.
+                    if ($parentLocked.ContainsKey($normalizedWt)) {
+                        Write-Log "LOCKED nested worktree '$wtPath' ($($parentLocked[$normalizedWt])) -- NOT removed (#5289)" "WARN"
+                        continue
+                    }
+
                     $prevPref = $ErrorActionPreference
                     $ErrorActionPreference = "Continue"
+                    $wtStatus = @(& cmd /c "git -C ""$wtPath"" status --porcelain 2>nul")
+                    $wtStatusRc = $LASTEXITCODE
+                    if ($wtStatusRc -eq 0 -and $wtStatus.Count -gt 0) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "DIRTY nested worktree '$wtPath' ($($wtStatus.Count) uncommitted change(s)) -- NOT removed, left for its owner" "WARN"
+                        continue
+                    }
+
+                    $wtLiveUsers = @(Get-WorktreeLiveProcesses -Path $wtPath)
+                    if (@($wtLiveUsers | Where-Object { $_.ProcessId -eq -1 }).Count -gt 0) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "process probe failed for nested worktree '$wtPath' -- NOT removed (probe failed, #5289)" "WARN"
+                        continue
+                    }
+                    if ($wtLiveUsers.Count -gt 0) {
+                        $ErrorActionPreference = $prevPref
+                        $wtLiveNames = ($wtLiveUsers | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+                        Write-Log "IN USE nested worktree '$wtPath' (live process: $wtLiveNames) -- NOT removed (#5289)" "WARN"
+                        continue
+                    }
+
+                    if ($ReportOnly) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "WOULD REMOVE nested worktree (#2123): '$wtPath' inside submodule '$smPath' -- report only, nothing was touched (#5289)" "WARN"
+                        $NamedCandidates[$normalizedWt] = $true
+                        continue
+                    }
+
+                    Write-Log "Removing nested worktree (#2123): '$wtPath' (inside submodule '$smPath')." "WARN"
+                    if (-not (Remove-WorktreeReparsePoints $wtPath)) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "Nested worktree NOT removed (a junction could not be unlinked): $wtPath" "WARN"
+                        continue
+                    }
                     & cmd /c "git -C ""$RepoRoot"" worktree remove --force ""$wtPath"" 2>&1" | Out-Null
                     $ErrorActionPreference = $prevPref
 
@@ -4038,10 +4443,23 @@ function Remove-NestedSubmoduleWorktrees {
             $smGitDir = Join-Path $RepoRoot ".git/modules/$smPath"
             if (-not (Test-Path $smGitDir)) { continue }
 
-            # List submodule worktrees using the submodule's git dir
-            $smWorktrees = @((& cmd /c "git --git-dir ""$smGitDir"" worktree list --porcelain 2>&1") |
-                Where-Object { $_ -is [string] -and $_ -match '^worktree\s+(.+)$' } |
+            # List submodule worktrees using the submodule's git dir.
+            # #5289: keep the whole porcelain so `locked` lines (git worktree lock)
+            # are seen too — an owner who locked a tree asked for it to survive.
+            $smPorcelain = @((& cmd /c "git --git-dir ""$smGitDir"" worktree list --porcelain 2>&1") |
+                Where-Object { $_ -is [string] })
+            $smWorktrees = @($smPorcelain |
+                Where-Object { $_ -match '^worktree\s+(.+)$' } |
                 ForEach-Object { $Matches[1] })
+            $smLocked = @{}
+            $smCurrent = $null
+            foreach ($smLine in $smPorcelain) {
+                if ($smLine -match '^worktree\s+(.+)$') { $smCurrent = $Matches[1]; continue }
+                if ($smLine -match '^locked\b\s*(.*)$' -and $smCurrent) {
+                    $smReason = if ($Matches[1]) { $Matches[1] } else { 'no reason given' }
+                    $smLocked[($smCurrent -replace '\\', '/')] = $smReason
+                }
+            }
 
             # Build set of valid parent worktree paths (for orphan detection)
             $ValidParentPaths = @($WorktreeList | ForEach-Object {
@@ -4071,6 +4489,13 @@ function Remove-NestedSubmoduleWorktrees {
                     continue
                 }
 
+                # #5289 (1/2): `git worktree lock` is the explicit protection path an
+                # owner can take for a production tree. Locked ⇒ never an orphan here.
+                if ($smLocked.ContainsKey($normalizedSmWt)) {
+                    Write-Log "LOCKED submodule worktree '$smWtPath' ($($smLocked[$normalizedSmWt])) -- NOT removed (#5289)" "WARN"
+                    continue
+                }
+
                 $prevPref = $ErrorActionPreference
                 $ErrorActionPreference = "Continue"
 
@@ -4095,6 +4520,30 @@ function Remove-NestedSubmoduleWorktrees {
                     continue
                 }
 
+                # #5289 (2/2): a CLEAN tree can still be the code a live process is
+                # executing from — `git status` cannot see that. The measured loss
+                # (ai-01, 2026-12-10) was exactly this: detached tree at the pinned
+                # commit, scheduler running from it, removed in the same second.
+                $smLiveUsers = @(Get-WorktreeLiveProcesses -Path $smWtPath)
+                if (@($smLiveUsers | Where-Object { $_.ProcessId -eq -1 }).Count -gt 0) {
+                    $ErrorActionPreference = $prevPref
+                    Write-Log "process probe failed for submodule worktree '$smWtPath' -- NOT removed (probe failed, #5289)" "WARN"
+                    continue
+                }
+                if ($smLiveUsers.Count -gt 0) {
+                    $ErrorActionPreference = $prevPref
+                    $smLiveNames = ($smLiveUsers | ForEach-Object { "$($_.Name)($($_.ProcessId))" }) -join ', '
+                    Write-Log "IN USE submodule worktree '$smWtPath' (live process: $smLiveNames) -- NOT removed (#5289)" "WARN"
+                    continue
+                }
+
+                if ($ReportOnly) {
+                    $ErrorActionPreference = $prevPref
+                    Write-Log "ORPHAN SUBMODULE WORKTREE (#2123): '$smWtPath' (parent worktree gone). WOULD remove -- report only, nothing was touched (#5289)" "WARN"
+                    $NamedCandidates[$normalizedSmWt] = $true
+                    continue
+                }
+
                 Write-Log "ORPHAN SUBMODULE WORKTREE (#2123): '$smWtPath' (parent worktree gone). Removing." "WARN"
                 if (-not (Remove-WorktreeReparsePoints $smWtPath)) {
                     $ErrorActionPreference = $prevPref
@@ -4114,13 +4563,44 @@ function Remove-NestedSubmoduleWorktrees {
             }
 
             # Clean up leftover directories inside submodule .claude/worktrees/
-            # These are always safe to clean — they should never contain legitimate content
-            # (agents that create worktrees inside submodules are the exact problem #2123 targets).
+            # Only a directory holding NO still-registered worktree is swept (#5289 round 2):
+            # the loops above KEEP locked, dirty, in-use and valid-parent worktrees, and a
+            # recursive Remove-Item descends into them — "always safe to clean" was false
+            # for each of those (review rx#5405). Unregistered leftovers are swept as before.
             $smWtDir = Join-Path $fullSmPath ".claude\worktrees"
-            if ((Test-Path $smWtDir) -and (Remove-WorktreeReparsePoints $smWtDir)) {
-                Write-Log "Cleaning up nested worktree directory: $smWtDir" "INFO"
-                Remove-Item -LiteralPath $smWtDir -Recurse -Force -ErrorAction SilentlyContinue
-                $RemovedCount++
+            if (Test-Path $smWtDir) {
+                # What is still registered is asked to git here, not read off the loops: a
+                # forced removal that failed is no proof that its worktree left the registry,
+                # and a failed listing must not read as "nothing registered here".
+                $sweepParentPorcelain = @((& cmd /c "git -C ""$RepoRoot"" worktree list --porcelain 2>&1") |
+                    Where-Object { $_ -is [string] })
+                $sweepParentRc = $LASTEXITCODE
+                $sweepSmPorcelain = @((& cmd /c "git --git-dir ""$smGitDir"" worktree list --porcelain 2>&1") |
+                    Where-Object { $_ -is [string] })
+                $sweepSmRc = $LASTEXITCODE
+                $normalizedSmWtDir = ($smWtDir -replace '\\', '/') + '/'
+                # -ReportOnly touched nothing: the candidates it named are subtracted, so its
+                # report says of the sweep what the execution would do.
+                $keptUnderDir = @(@($sweepParentPorcelain) + @($sweepSmPorcelain) |
+                    Where-Object { $_ -match '^worktree\s+(.+)$' } |
+                    ForEach-Object { $Matches[1] } |
+                    ForEach-Object { $_ -replace '\\', '/' } |
+                    Where-Object {
+                        $_.StartsWith($normalizedSmWtDir, [System.StringComparison]::OrdinalIgnoreCase) -and
+                        (-not $ReportOnly -or -not $NamedCandidates.ContainsKey($_))
+                    } |
+                    Select-Object -Unique)
+                if ($sweepParentRc -ne 0 -or $sweepSmRc -ne 0) {
+                    Write-Log "Nested worktree directory NOT cleaned '$smWtDir': worktree listing failed (parent rc=$sweepParentRc, submodule rc=$sweepSmRc), cannot tell what is registered under it (#5289)" "WARN"
+                } elseif ($keptUnderDir.Count -gt 0) {
+                    Write-Log "Nested worktree directory NOT cleaned '$smWtDir': $($keptUnderDir.Count) worktree(s) still registered under it ($($keptUnderDir -join ', ')) (#5289)" "WARN"
+                } elseif ($ReportOnly) {
+                    Write-Log "WOULD clean up nested worktree directory -- report only, nothing was touched (#5289): $smWtDir" "WARN"
+                } elseif (Remove-WorktreeReparsePoints $smWtDir) {
+                    Write-Log "Cleaning up nested worktree directory: $smWtDir" "INFO"
+                    Remove-Item -LiteralPath $smWtDir -Recurse -Force -ErrorAction SilentlyContinue
+                    $RemovedCount++
+                }
             }
         }
 
@@ -5770,6 +6250,19 @@ $(if ($script:RescuedSubmoduleBranches.Count -gt 0) {
     }) -join "`n"
     "**Travail submodule préservé (#3944, #1156 v2 / web1 29/09) — review requise, ne pas redispatcher :**`n$SubmodRescueLines"
 })
+$(if ($script:PhantomRescueRefused) {
+    # Review 18/12: one line per reason-tagged refusal of the run (none survives only in the log).
+    $PreservedReport = @(Get-TaggedRefusals -Flag $script:PhantomRescueRefused)
+    $RefusedLines = @($PreservedReport | ForEach-Object {
+        $RefNote = Get-PhantomRefusalNote $_
+        "- ``$($_.Path)`` — $RefNote`n- Worktree conservé : ``$($_.WorktreePath)``"
+    }) -join "`n"
+    if ($PreservedReport.Count -eq 1) {
+        "**Remise-en-place submodule REFUSÉE (#5386 point 3) — travail local préservé dans le worktree uniquement, ne pas redispatcher :**`n$RefusedLines"
+    } elseif ($PreservedReport.Count -gt 1) {
+        "**Remise-en-place submodule REFUSÉE (#5386 point 3, $($PreservedReport.Count) sous-modules) — travail local préservé dans le worktree uniquement, ne pas redispatcher :**`n$RefusedLines"
+    }
+})
 $GhostHashWarning
 
 ### Output
@@ -6073,7 +6566,9 @@ try {
     # causing 100k+ files to leak as "untracked" in the parent repo.
     # ==========================================================================
     try {
-        $NestedCount = Remove-NestedSubmoduleWorktrees -RepoRoot $RepoRoot
+        # -ReportOnly must follow the worker's own -DryRun (measured 23/09, the cleanup above:
+        # a -DryRun probe deleted worktree dirs in EXECUTE mode). #5289 item 3.
+        $NestedCount = Remove-NestedSubmoduleWorktrees -RepoRoot $RepoRoot -ReportOnly:$DryRun
         if ($NestedCount -gt 0) {
             Write-Log "Guard #2123: Cleaned up $NestedCount nested submodule worktree(s)" "WARN"
         }
@@ -6627,7 +7122,7 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
         if ($script:PhantomRescueRefused) {
             # #3944 (#1156 v2 / web1 29/09): the local rescue branch is the ONLY copy of the work.
             # Remove-Worktree would delete the worktree's submodule store — and the branch with it.
-            Write-Log "Phantom-rescue push REFUSED (#3944) — worktree CONSERVÉ pour investigation: $WorktreePath (rescue branch '$($script:PhantomRescueRefused.Branch)' local only, commit $(Get-Sha8 $script:PhantomRescueRefused.Commit))" "WARN"
+            Write-Log "Remise-en-place/push REFUSED (#3944/#5386) — worktree CONSERVÉ pour investigation: $WorktreePath ($(Get-PhantomRefusalNote $script:PhantomRescueRefused))" "WARN"
         } elseif ($PrUrl) {
             Write-Log "PR créée avec succès, suppression du worktree..."
             Remove-Worktree -WorktreePath $WorktreePath

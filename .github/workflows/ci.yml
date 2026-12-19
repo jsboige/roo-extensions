@@ -130,11 +130,12 @@ on:
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
-      # twenty-eight Pester suites — most execute the REAL scripts as powershell.exe
+      # thirty Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
-      # Count re-derived from the job's own steps (#3321): it said "seven" for
-      # four suites longer than the job did.
+      # Count re-derived from the job's own `Run ... suite` steps (#3321): it said
+      # "seven" for four suites longer than the job did. Re-counted 16/12/2026
+      # (#5452): 30 steps, the 29th (#5257) having landed without a bump.
       - 'scripts/roosync/migrate-roosync-storage.ps1'
       - 'scripts/roosync/migrate-roosync-storage.Tests.ps1'
       - 'scripts/maintenance/maintenance-workflow.ps1'
@@ -207,6 +208,13 @@ on:
       # touching the guarded script must re-run the job that pins it (the suite
       # itself is already covered by 'scripts/testing/unit/**').
       - 'scripts/roosync/generate-mcp-dashboard.ps1'
+      # #5452: rebuild-roo-state-manager.dryrun.Tests.ps1 drives the REAL rebuild
+      # script as a powershell.exe 5.1 child on a $TestDrive bench (witness
+      # build-out, recording Sync-AlwaysAllow stub, npm.cmd stub). Same gap as
+      # every entry above: a main push touching the script must re-run the job
+      # that pins -DryRun over the whole pipeline and the hashtable splat (the
+      # suite itself is already covered by 'scripts/testing/unit/**').
+      - 'scripts/mcp/rebuild-roo-state-manager.ps1'
       # Same gap again, on the script that deploys the global harness: its two
       # copies diverged for three months (rules block added to one on 26/05,
       # never to the other) and the amputated one reported "Done." while
@@ -224,6 +232,11 @@ on:
       # scripts/testing/python/ runs its selftest — a change to the probe
       # landing on main must re-run both (same gap as every entry above).
       - 'scripts/diagnostic/check-deny-fallback.py'
+      # #5365: the shipped decisions file is read by the python wrapper's guard
+      # (every entry must load and close a mapped tool) -- a push touching
+      # ONLY that file re-ran nothing, and a broken entry would ask its seat
+      # for a registry entry forever while looking recorded.
+      - 'scripts/diagnostic/deny-fallback-decisions.json'
       # #4937: test_audit_stale_mcp_disables.py drives the #4195 audit; the
       # script alone must re-run it on main pushes (same rule as above).
       - 'scripts/diagnostic/audit-stale-mcp-disables.py'
@@ -888,7 +901,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (670
+      # #5047: same dead-guard hole -- the guard-credential-read suite (936
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -911,12 +924,16 @@ jobs:
       # verb: cmd.exe reads `type\<path from the drive root>` (same review,
       # cmd.exe zone) --, and in that cmd.exe zone a `#` is an ordinary
       # argument and the ampersand of a stream duplication is not a separator,
-      # so a target after either stays denied (merge of #5339, measured 14/12),
-      # fail-open on
+      # so a target after either stays denied (merge of #5339, measured 14/12);
+      # #5363: in that zone glued separators, caret escape in the verb, `cd /d`
+      # and a cd behind cmd's opening quote --, fail-open on
       # malformed payloads, env rollback, and the names-only projection never
       # emits a value: hostile key, broken JSON, multi-line block, NUL byte;
       # #5315 adds the verb positions, the `cmd` string read up to `call`, and
-      # twenty-one inputs of 166 B to 300 KB that must get their verdict under 10 s)
+      # twenty-one inputs of 166 B to 300 KB that must get their verdict under 10 s;
+      # #5483 adds the PowerShell envelope read behind a switch followed by its
+      # value, a quoted program and `-CommandWithArgs`, the arguments of a `-File`
+      # script never a body, and three inputs of 96 KB under 2 s)
       # is pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
       # deps, zero real credential file.
       - name: Run guard-credential-read hook suite (#5047)
@@ -1132,6 +1149,16 @@ jobs:
       - name: Run worker-worktree-junction-guard suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-worktree-junction-guard.Tests.ps1 -CI
+      # #5289 (rx#5405 round 2): the #2123/#5289 worktree guards of the worker. Its six
+      # behavioural Its carry -Skip:($env:OS -ne 'Windows_NT'): two drive the Win32_Process
+      # probe, four drive the REAL Remove-NestedSubmoduleWorktrees on a throwaway parent
+      # repo with a local submodule (locked, dirty, in-use and kept trees must survive the
+      # forced removal and the container sweep; -ReportOnly must touch nothing).
+      # unit-pester's ubuntu runner skipped them without executing one assertion. Same
+      # pattern as the unit/ steps above: this is where the suite actually runs.
+      - name: Run worker-live-worktree-guard suite (#5289)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-live-worktree-guard.Tests.ps1 -CI
       - name: Run agent-worktree-isolation suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/agent-worktree-isolation.Tests.ps1 -CI
@@ -1166,6 +1193,24 @@ jobs:
       - name: Run pr-review-and-merge dry-run suite (#5281)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/pr-review-and-merge.dryrun.Tests.ps1 -CI
+      # #5464: worker-rescue-delivered-content.Tests.ps1's second block (22 Its, from
+      # line 229) runs the REAL Worker functions through cmd /c on throw-away git
+      # repositories, under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu
+      # runner skips it, and no other job listed the suite. Same pattern as the
+      # #4503/#4754 unit steps above: this windows-latest step is where it runs.
+      - name: Run worker-rescue-delivered-content suite (#5464)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-rescue-delivered-content.Tests.ps1 -CI
+      # #5386 point 3: worker-submodule-preservation.Tests.ps1's behavioural block
+      # replays the REAL Reset-PhantomSubmodulePointers through cmd /c on throw-away
+      # git repositories, under -Skip:($env:OS -ne 'Windows_NT'). Same pattern as the
+      # #5464 step above: this windows-latest step is where it runs.
+      # Review 18/12 (rx#5495, P3-4): unit-pester's ubuntu runner plays the static
+      # pins ONLY - it skips the whole behavioural block. This step is the only one
+      # that executes it; removing it leaves that block unrun anywhere, green CI.
+      - name: Run worker-submodule-preservation suite (#5386)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-submodule-preservation.Tests.ps1 -CI
       # #5257: the MCP-report witness drives the REAL generate-mcp-dashboard.ps1
       # as a powershell.exe 5.1 child — default output <repo>/outputs, nothing
       # written under $env:ROOSYNC_SHARED_PATH (an input only), and the two
@@ -1175,6 +1220,16 @@ jobs:
       - name: Run generate-mcp-dashboard-output-dir suite (#5257)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/generate-mcp-dashboard-output-dir.Tests.ps1 -CI
+      # #5452: rebuild-roo-state-manager.ps1 -DryRun rebuilt and republished for
+      # real (steps 1-3 read the switch at step 4 only), and its step 4 array
+      # splat handed "-DryRun" to -ReferenceFile. The suite drives the REAL
+      # script as a powershell.exe 5.1 child on a $TestDrive bench (witness
+      # build-out, recording Sync-AlwaysAllow stub, npm.cmd stub); unit-pester's
+      # ubuntu runner skips the whole Describe. Same pattern as the #5281/#5257
+      # unit steps above: this windows-latest step is where the suite runs.
+      - name: Run rebuild-roo-state-manager dry-run suite (#5452)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead
