@@ -3990,6 +3990,242 @@ class QuestionText(unittest.TestCase):
             "- Sans réponse : rien ne bouge.",
         ])
 
+    # --- roo-extensions #5509, volet 1 : une sonde n'appartient qu'à sa
+    # question (point 4 de ms#2170, décision `myia-ai-01` du 18/12) ---------
+
+    RUBRIC_AFTER_LAST_QUESTION = """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - Demandé : oui / non.
+%s
+- ms#2232 attend sa relecture.
+- pr:owner/repo#12 merged
+"""
+
+    def test_the_last_question_text_stops_at_a_foreign_rubric(self):
+        # Témoin du cas (i) de ms#2170 : les lignes écrites après la dernière
+        # question, sous une rubrique étrangère, ne sont plus rattachées à
+        # cette question — une sonde écrite là ne se lit plus comme la sienne.
+        # Les trois formes de titre mesurées sur le `global` (18/12 : 29
+        # titres dans la queue d'une question, 773 entrées).
+        for rubric in ("**Pour info**", "### Pour info",
+                       "**Pour info (relevé du jour)** :"):
+            with self.subTest(rubric=rubric):
+                path = self.dashboard("global.md",
+                                      self.RUBRIC_AFTER_LAST_QUESTION % rubric)
+                [question] = self.data(path)["lanes"][0]["questions"]
+                self.assertEqual(question["question_text"].splitlines(), [
+                    "- **Q1** (3 j, x) — premiere question",
+                    "- Demandé : oui / non.",
+                ])
+
+    def test_a_rubric_between_two_questions_ends_the_text_there(self):
+        # Même défaut, entre deux questions : la rubrique n'est le texte
+        # d'aucune des deux — le cas (i) n'est pas propre à la dernière.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+**Pour info**
+- pr:owner/repo#12 merged
+- **Q2** (4 j, y) — seconde question
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["question_text"] for q in questions], [
+            "- **Q1** (3 j, x) — premiere question",
+            "- **Q2** (4 j, y) — seconde question",
+        ])
+
+    def test_field_lines_are_not_rubrics(self):
+        # Les lignes de champ du mandat restent dans le texte de leur question
+        # : une puce, une numérotation, un gras suivi de son texte, une fin
+        # par deux points — aucune n'est un titre (mesuré le 18/12 : 47
+        # lignes finissant par deux points dans la queue d'une question, les
+        # champs du mandat presque toutes).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - Ce qui se passe : le hub tourne sur une image du 16/12.
+  1. **Ce qui est demandé** :
+  **Ce qui arrive sans réponse** : rien ne bouge.
+  - Pour info : le registre suit.
+  Faits sans question user (prose du cycle) :
+  - **Une phrase entière en gras.** suivie de sa fin : elle reste un champ.
+""")
+        [question] = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual(question["question_text"].count("\n"), 6)
+
+    def test_a_field_written_as_a_standalone_title_ends_the_text(self):
+        # Un libellé de champ écrit comme un titre (tout en gras, rien
+        # derrière) est lu comme une rubrique : la règle d'écriture dit
+        # « une sonde s'écrit directement sous sa question » (page d'usage).
+        # Une sonde écrite dessous est comptée orpheline, jamais perdue en
+        # silence.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+**Ce qui est demandé**
+- (a) ou (b).
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"],
+                         "- **Q1** (3 j, x) — premiere question")
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+
+    def test_a_probe_under_a_foreign_rubric_is_counted_orphan(self):
+        # La sonde détachée du cas (i) ne disparaît pas : elle est comptée,
+        # et dite dans `warnings` — que l'action `user_questions` du RSM
+        # relaie telle quelle.
+        path = self.dashboard("global.md", self.RUBRIC_AFTER_LAST_QUESTION
+                              % "**Pour info**")
+        data = self.data(path)
+        [lane] = data["lanes"]
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+        [warning] = [w for w in data["warnings"] if "sonde" in w]
+        self.assertEqual(warning, "a|ws : 1 ligne(s) de sonde rattachée(s) à "
+                         "aucune question lue — 1 orpheline(s), 0 perdue(s) "
+                         "d'une question absorbée (entrée du "
+                         "2026-11-17T18:23:00+00:00)")
+
+    def test_a_probe_between_the_declaration_and_the_first_question_is_orphan(
+            self):
+        # Cas (iii) de ms#2170 : une sonde écrite entre la ligne de
+        # déclaration et la première question n'appartient à aucune.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- msg:ask-user-a-ws-20261209 replied
+- **Q1** (3 j, x) — premiere question
+""")
+        [lane] = self.data(path)["lanes"]
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+        self.assertNotIn("msg:ask-user-a-ws-20261209",
+                         lane["questions"][0]["question_text"])
+
+    def test_a_probe_of_a_bullet_absorbed_by_a_table_row_is_counted_lost(self):
+        # Cas (ii) de ms#2170 : la question posée en puce avec sa sonde, puis
+        # reprise en rangée de tableau, ne garde que sa rangée. La sonde de
+        # la puce est comptée perdue — plus jamais sans signal.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q9** (3 j) — un choix
+  - pr:owner/repo#9 merged
+| Q (âge) | Demandé |
+|---|---|
+| **Q9** (3 j) | a / b |
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"], "| **Q9** (3 j) | a / b |")
+        self.assertEqual(lane["unattached_probes"], {"lost": 1, "orphan": 0})
+
+    def test_a_probe_directly_under_its_question_raises_no_signal(self):
+        # La forme mesurée sur le `global` (po-2024:CoursIA, 16/12) : la
+        # sonde ouvre la ligne juste sous sa question, les champs suivent.
+        # Ni clé, ni avertissement : le champ n'existe que sur un écart.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- **Q-SLOT-32501** (0 j) — Où ranger le carnet (issue #32501) ?
+- issue:owner/repo#32501 closed
+- Ce qui se passe : trois carnets annexes existent déjà.
+- Demandé : un choix, (a), (b) ou (c).
+""")
+        data = self.data(path)
+        [lane] = data["lanes"]
+        self.assertNotIn("unattached_probes", lane)
+        self.assertEqual(data["warnings"], [])
+        self.assertEqual(lane["questions"][0]["question_text"].splitlines()[1],
+                         "- issue:owner/repo#32501 closed")
+
+    def test_a_probe_line_outside_the_grammar_is_still_counted(self):
+        # Le signal porte sur la LIGNE, pas sur sa grammaire : `pr:owner#7
+        # merged` est hors grammaire (lu `probe-malformed` par le RSM), la
+        # ligne reste une sonde écrite — et rattachée à personne ici.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- pr:owner#7 merged
+- **Q1** (3 j, x) — premiere question
+""")
+        [lane] = self.data(path)["lanes"]
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+
+    def test_a_closed_entry_raises_no_probe_signal(self):
+        # Une entrée close ne porte aucune question ouverte : une ligne de
+        # sonde qui y traîne ne dit rien, elle n'est pas comptée.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER][CLOS] a|ws — plus aucune question ouverte.
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        self.assertNotIn("unattached_probes", lane)
+
+    def test_a_foreign_line_without_the_form_of_a_title_does_not_cut(self):
+        # Borne du cas (i), mesurée le 18/12 : seul un TITRE arrête le texte.
+        # Une ligne étrangère sans forme de titre (une phrase finissant par
+        # deux points) ne coupe pas — une sonde écrite dessous reste dans le
+        # texte de la question qui précède, et n'est pas comptée. C'est le
+        # sens sûr (la question ne peut que perdre une sonde), et la règle
+        # d'écriture de la page d'usage le couvre : rien entre une question
+        # et sa sonde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- **Q1** (3 j, x) — premiere question
+Pour memoire, sans objet pour le registre :
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"].splitlines(), [
+            "- **Q1** (3 j, x) — premiere question",
+            "Pour memoire, sans objet pour le registre :",
+            "- pr:owner/repo#12 merged",
+        ])
+        self.assertNotIn("unattached_probes", lane)
+
+    def test_a_probe_under_a_table_is_attached_to_the_last_row_and_not_counted(
+            self):
+        # Borne mesurée le 18/12 : une sonde écrite sous un tableau entre
+        # dans le texte de la dernière rangée — elle est rattachée, donc
+        # non comptée — et l'action `user_questions` du RSM ne donne à la
+        # grammaire que la rangée : la sonde n'y est pas lue. Une question
+        # posée en tableau ne porte pas de sonde (page d'usage).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+| Q (âge) | Demandé |
+|---|---|
+| **Q4** (49 j) | a / b |
+| **Q5** (2 j) | a / b |
+
+pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        questions = lane["questions"]
+        self.assertEqual([q["qid"] for q in questions], ["Q4", "Q5"])
+        self.assertEqual(questions[0]["question_text"],
+                         "| **Q4** (49 j) | a / b |")
+        self.assertEqual(questions[1]["question_text"].splitlines(), [
+            "| **Q5** (2 j) | a / b |",
+            "pr:owner/repo#12 merged",
+        ])
+        self.assertNotIn("unattached_probes", lane)
+
     def test_a_paragraph_question_keeps_its_line_in_the_reading_order(self):
         # #5104 volet 5 + #5295 : le paragraphe est lu APRÈS la boucle des
         # lignes ; il se replace à sa ligne, sinon `question_text` (qui court
