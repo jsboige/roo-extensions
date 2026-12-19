@@ -138,10 +138,10 @@
 
 ## Leçons de terrain
 
-> 149 leçons : 138 sorties de la mémoire locale du coordinateur ai-01 le 2026-11-13, chacune relue
-> contre sa fiche d'origine, et 11 tirées de la session du coordinateur du même jour, vérifiées contre
-> l'arbre. Une leçon = la situation qui doit la rappeler, la règle, le cas mesuré. À lire
-> **avant** le geste que le titre du volet nomme.
+> 150 leçons : 138 sorties de la mémoire locale du coordinateur ai-01 le 2026-11-13, chacune relue
+> contre sa fiche d'origine, 11 tirées de la session du coordinateur du même jour, vérifiées contre
+> l'arbre, et 1 de la session du 18/12/2026 (#5491). Une leçon = la situation qui doit la rappeler, la
+> règle, le cas mesuré. À lire **avant** le geste que le titre du volet nomme.
 
 | Document | À lire avant de | Chemin |
 |----------|-----------------|--------|
@@ -150,7 +150,7 @@
 | **GitHub, gh et la CI** (21) | retenter une action `gh`, lire un quota, attendre une file Actions, écrire dans le corps d'une issue ou d'une PR | `field-lessons-github-ci.md` |
 | **Dashboards, messagerie, Drive et moniteurs** (17) | conclure qu'un message est sans réponse, qu'un dashboard est perdu, qu'une alerte appelle une correction | `field-lessons-store-dashboard.md` |
 | **PowerShell, shells et Windows** (24) | écrire un script pour plusieurs machines, croire un code de retour, auditer une panne Windows | `field-lessons-shell-windows.md` |
-| **Coordination de la flotte** (32) | dispatcher ou relancer une lane, tenir un claim, porter une question au user, déclarer un outil nominal, harmoniser un réglage sur la flotte | `field-lessons-coordination.md` |
+| **Coordination de la flotte** (33) | dispatcher ou relancer une lane, tenir un claim, porter une question au user, déclarer un outil nominal, harmoniser un réglage sur la flotte | `field-lessons-coordination.md` |
 
 ## Snapshots & Audits dates
 
