@@ -39,13 +39,13 @@ BeforeAll {
     $script:fn = @{}
     foreach ($name in 'Test-WorktreeUsable', 'Get-PullRequestRunTie', 'Get-DeliveredArtifacts', 'Mark-TaskAsComplete',
             'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Get-SubmoduleHeadDeliveryVerdict',
-            'Test-SubmoduleCommitPresentOnRemote') {
+            'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleLocalWork') {
         $script:fn[$name] = Get-WorkerFn $name
     }
     # The functions under test are loaded from their text, as the worker defines them.
     foreach ($name in 'Test-WorktreeUsable', 'Get-PullRequestRunTie', 'Get-DeliveredArtifacts',
             'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Get-SubmoduleHeadDeliveryVerdict',
-            'Test-SubmoduleCommitPresentOnRemote') {
+            'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleLocalWork') {
         if ($script:fn[$name]) { Invoke-Expression $script:fn[$name].Extent.Text }
     }
 
