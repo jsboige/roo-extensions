@@ -495,9 +495,13 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 26: the closing report no longer says whether the end was read' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une ligne dit si la \*\*fin de la conversation pr.c.dente\*\* a .t.\r?\n  lue \(..\), ou pourquoi non [\s\S]*?sans suite, nomm.\.' -Put ''
+        # Only the "whether read" clause goes: the clause on where the last
+        # task stopped stays. Removing both let the generic assertion pass on
+        # the other rule's finding, and the control proved nothing (19/12).
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une ligne dit si la \*\*fin de la conversation pr.c.dente\*\* a .t.\r?\n  lue \(..\), ou pourquoi non(?= . et, lue, \*\*o. la derni.re t.che s..tait arr.t.e\*\* : le dernier geste)' -Put 'Une ligne dit seulement ceci'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
-        $findings | Should -Match 'previous end: the closing report'
+        $findings | Should -Match 'the closing report must say whether the previous end was read'
+        $findings | Should -Not -Match 'the closing report must name where the last task had stopped'
         $findings | Should -Not -Match '"Ne pas faire"'
     }
 
