@@ -53,7 +53,7 @@ ces positions :
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
-| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… — et un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`), `xargs`, `timeout`, `nice`, `nohup` |
+| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command`), `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
 Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
@@ -1038,6 +1038,32 @@ déploie rien.
     sous `PowerShell`, le lexer réel ferme la chaîne au premier `"` (mesuré 11/12 : `powershell
     -NoProfile -Command "cmd /c \"type *>&2\""` ne lit rien — le `*>` est consommé par le lexer
     externe ; le relire dés-échappé le refuserait à tort).
+  - **Revue de #5486 (P2-2), fermée dans la même PR** — mesuré le 19/12 (même siège, mêmes moteurs,
+    outils et fixture que la puce précédente) : sous l'outil `PowerShell`, `--%` est le jeton d'arrêt
+    d'analyse — le moteur reçoit le reste de la ligne sans lui. La ligne
+    `powershell -ExecutionPolicy --% Bypass -Command type .env` (variantes `-NoProfile`, `pwsh`,
+    `-OutputFormat --% Text`) **lisait** à exit 0, la garde à 0 : le jeton est désormais retiré avant
+    la lecture des enveloppes, sous cet outil seulement. Sous bash la même ligne ne lit rien (le jeton
+    est la valeur de l'interrupteur, la suite est une commande implicite qui échoue) : elle passe
+    toujours. Sous les **deux** outils, l'hôte de 5.1 prend n'importe quel jeton pour valeur d'un
+    interrupteur, un jeton `--…` compris : `powershell -ExecutionPolicy --Bypass -Command type .env`,
+    `--zz`, et le collé `--%Bypass` lisaient à exit 0 — refusés depuis, le jeton est une unité de
+    l'échelle (une lecture par jeton, la règle de temps de #5483 tient).
+    - **Sur-refus assumés, mesurés** (rien n'est lu, l'hôte est en erreur) : un jeton `--…` derrière un
+      interrupteur sans valeur (`powershell -NoProfile --foo -Command type .env`), un `--` nu, la même
+      valeur derrière `pwsh` (erreur d'usage sur 7.6.11) ; sous l'outil `PowerShell` encore, un corps
+      cité passé derrière `--%` — le moteur le transmet comme une chaîne, rien n'est lu, il est refusé
+      comme la ligne sans le jeton.
+    - **Versions moteur de ces deux puces** : Windows PowerShell **5.1.26100** et pwsh **7.6.11**
+      (mesures des 17/12 et 19/12 sur `myia-po-2026`). Les non-lectures plus anciennes citées ici
+      (`\"` puis `*>` dans un corps cité) ont été mesurées le 11/12 sur 5.1 et pwsh **7.7.0**.
+      L'ensemble reconnu / non reconnu dépend du parseur de chaque version : sur une autre version,
+      il se mesure avant d'être tenu pour couvert.
+  - **Commande implicite — constat #5525, ouvert** : sans `-Command`, l'hôte de 5.1 exécute ce qui
+    suit les interrupteurs. `powershell -NoProfile gc <cible>`, `powershell gc <cible>` et
+    `powershell -ExecutionPolicy Bypass gc <cible>` lisent sous les deux outils et passent (mesuré
+    le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
+    attendu dans une PR séparée, après #5522.
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
