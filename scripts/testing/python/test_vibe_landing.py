@@ -91,7 +91,8 @@ class ParserTests(unittest.TestCase):
             (1, BLOCKED_CLAIM, 'campaign', 'grain'),
             (1, '\nBLOCKED: plafond hebdomadaire atteint\n  #22500 EST l\'EPIC #22500', 'campaign', 'campaign'),
             (2, NOT_SCOPED, 'scoped', 'grain'),
-            (2, OPEN_PR_COLLISION, 'instrument', 'grain'),
+            # issue mode measures the lane's own claim scope: an open PR on part of it (#17636, 19/12)
+            (2, OPEN_PR_COLLISION, 'scoped', 'grain'),
             (2, GH_UNMEASURABLE, 'instrument', 'instrument'),
             (2, '\nIMPLICIT_UNMEASURED: la jambe IMPLICIT (#14300) a ete demandee', 'instrument', 'instrument'),
             (2, '', 'instrument', 'instrument'),
@@ -373,6 +374,12 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
         self.assertEqual(len(self.claim_calls), 1)
         self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # not the whole campaign
+
+    def test_gate_open_pr_on_the_claim_scope_is_decided_by_the_grain_paths(self):
+        self.dispatch('g5-genai-e', '17636', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.claim_answers((2, '', OPEN_PR_COLLISION), (0, 'CLEAR', ''))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 0)
+        self.assertEqual(self.ledger()['qualification']['17636']['verdict'], 'scoped')
 
     def test_gate_scoped_issue_without_targets_refuses_the_grain(self):
         self.dispatch('g5-genai-e', '13410', [], T0 - dt.timedelta(minutes=10), committed=False)

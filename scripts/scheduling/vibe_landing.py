@@ -157,7 +157,7 @@ def classify_claim(rc, out, err, with_paths=False):
 
     The guard's exit codes (its docstring, and lane_claim_verdict.decide_verdict):
     1 = qualification refusal, LOCKED, BLOCKED claim or EPIC cap - or a `gh` failure;
-    2 = io/gh error, NOT_SCOPED, OPEN-PR collision (with paths), IMPLICIT_UNMEASURED;
+    2 = io/gh error, NOT_SCOPED, OPEN-PR collision, IMPLICIT_UNMEASURED;
     3 = IMPLICIT (an open PR of another lane holds the issue without a marker).
     An exit 2 that names none of these is the io/gh error: never a collision, never 'ok'.
     """
@@ -186,9 +186,12 @@ def classify_claim(rc, out, err, with_paths=False):
         not_scoped = line(r'^NOT_SCOPED:[^\n]*')
         if not_scoped:
             return ('grain' if with_paths else 'scoped'), ('claim: ' + not_scoped)[:400]
+        # without --paths the guard measures the lane's own claim scope: an open PR of another lane
+        # on some of those files leaves the campaign open, each grain's paths decide (the guard's
+        # batch reducer reads it like NOT_SCOPED, lane_claim_batch.names_a_blocker)
         coll = line(r'^BLOCKED: OPEN PR[^\n]*')
-        if coll and with_paths:
-            return 'grain', coll
+        if coll:
+            return ('grain' if with_paths else 'scoped'), coll
     elif rc == 3:
         implicit = line(r'^IMPLICIT:[^\n]*')
         if implicit:
