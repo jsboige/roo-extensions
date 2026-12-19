@@ -4385,7 +4385,13 @@ function Remove-NestedSubmoduleWorktrees {
                     $ErrorActionPreference = "Continue"
                     $wtStatus = @(& cmd /c "git -C ""$wtPath"" status --porcelain 2>nul")
                     $wtStatusRc = $LASTEXITCODE
-                    if ($wtStatusRc -eq 0 -and $wtStatus.Count -gt 0) {
+                    # #5451: a failed `git status` says nothing about the tree -- read it as "cannot tell", never as "clean".
+                    if ($wtStatusRc -ne 0) {
+                        $ErrorActionPreference = $prevPref
+                        Write-Log "git status failed for '$wtPath' (rc=$wtStatusRc) -- NOT removed" "WARN"
+                        continue
+                    }
+                    if ($wtStatus.Count -gt 0) {
                         $ErrorActionPreference = $prevPref
                         Write-Log "DIRTY nested worktree '$wtPath' ($($wtStatus.Count) uncommitted change(s)) -- NOT removed, left for its owner" "WARN"
                         continue
@@ -4514,7 +4520,13 @@ function Remove-NestedSubmoduleWorktrees {
                 # Un worktree PROPRE reste retire exactement comme avant : aucune regression #2123.
                 $smWtStatus = @(& cmd /c "git -C ""$smWtPath"" status --porcelain 2>nul")
                 $smWtStatusRc = $LASTEXITCODE
-                if ($smWtStatusRc -eq 0 -and $smWtStatus.Count -gt 0) {
+                # #5451: a failed `git status` says nothing about the tree -- read it as "cannot tell", never as "clean".
+                if ($smWtStatusRc -ne 0) {
+                    $ErrorActionPreference = $prevPref
+                    Write-Log "git status failed for '$smWtPath' (rc=$smWtStatusRc) -- NOT removed" "WARN"
+                    continue
+                }
+                if ($smWtStatus.Count -gt 0) {
                     $ErrorActionPreference = $prevPref
                     Write-Log "DIRTY submodule worktree '$smWtPath' ($($smWtStatus.Count) uncommitted change(s)) -- NOT removed, left for its owner" "WARN"
                     continue
