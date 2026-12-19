@@ -2713,6 +2713,62 @@ for (const [envelopeName, envelope] of PS_BODY_CMD_EXT_ENVELOPES) {
   });
 }
 
+// --- #5468 : PowerShell lu sur stdin (pipe ou heredoc) -------------------------
+// Le texte remis a stdin n'est pas un argument de l'enveloppe : scanne comme du
+// bash, le `#` de `#>` dans `<# ... #>` ouvrait un commentaire de ligne qui
+// avalait la cible. Le texte est retrouve (litteral de l'etage qui alimente le
+// `|`, ou corps du heredoc) et scanne avec les regles PowerShell.
+deny("Bash : pipe -> powershell -Command -, bloc commentaire (STDIN01)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | powershell.exe -Command -",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -Command -, bloc commentaire (STDIN02)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -File -, bloc commentaire (STDIN03)", "Bash", {
+  command: "powershell.exe -File - <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+deny("Bash : pipe -> pwsh -Command -, bloc commentaire (STDIN04)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | pwsh -Command -",
+});
+deny("Bash : pipe -> powershell -Command -, bloc avant le verbe (STDIN05)", "Bash", {
+  command: "echo '<# x #> Get-Content .env' | powershell.exe -Command -",
+});
+// Witnesses sans commentaire de bloc : refuses eux aussi.
+deny("Bash : pipe -> powershell -Command -, sans commentaire (STDIN06)", "Bash", {
+  command: "echo 'Get-Content .env' | powershell.exe -Command -",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -Command -, sans commentaire (STDIN07)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nGet-Content .env\nEOF",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -File -, sans commentaire (STDIN08)", "Bash", {
+  command: "powershell.exe -File - <<'EOF'\nGet-Content .env\nEOF",
+});
+// Commandes legitimes pipees a PowerShell (script sans cible de lecture) : acceptees.
+pass("Bash : pipe -> powershell -Command -, script sans cible (STDIN09)", "Bash", {
+  command: "echo 'Write-Host bonjour' | powershell.exe -Command -",
+});
+pass("Bash : pipe -> pwsh -Command -, script sans cible (STDIN10)", "Bash", {
+  command: "echo 'Get-Location' | pwsh -Command -",
+});
+pass("Bash : heredoc <<'EOF' -> powershell -Command -, script sans cible (STDIN11)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nWrite-Host bonjour\nGet-Date\nEOF",
+});
+pass("Bash : heredoc <<'EOF' -> powershell -File -, script sans cible (STDIN12)", "Bash", {
+  command: "powershell.exe -File - <<'EOF'\nWrite-Output 'ok'\nEOF",
+});
+// P3-2 (revue NanoClaw 17/12) : seul l'etage colle au `|` de l'enveloppe est lu.
+// Deux etages, litteral sur l'etage colle : refuse.
+deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage colle au tuyau (STDIN13)", "Bash", {
+  command: "echo bonjour | echo 'Get-Content <# x #> .env' | pwsh -Command -",
+});
+// LIMITE CONNUE (doc, « Pipeline de plus d'un etage ») : le litteral est sur un
+// etage en amont, il n'est pas lu. Ce temoin dit que la limite est assumee, pas
+// oubliee ; il tourne au rouge le jour ou la garde lit les etages en amont --
+// la liste des limites du doc se met a jour dans le meme changement.
+pass("LIMITE CONNUE : Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat | pwsh -Command -",
+});
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

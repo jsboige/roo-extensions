@@ -1033,6 +1033,30 @@ déploie rien.
     interrupteur (`powershell -NoProfile --% -Command type .env`), et le même verbe alimenté par
     un pipeline derrière `-CommandWithArgs`.
 
+### PowerShell lu sur l'entrée standard (#5468)
+
+Depuis l'outil `Bash`, un script PowerShell peut arriver à `powershell`/`pwsh` sur son **entrée
+standard** : `echo '...' | powershell.exe -Command -`, ou un hérédoc `powershell.exe -Command -
+<<'EOF'` (et `-File -`). Ce texte n'est pas un argument de l'enveloppe : la zone lue pour un
+argument quoté n'ouvre rien, et scanné comme du bash le `#` de `#>` dans `<# ... #>` ouvrait un
+commentaire de ligne qui avalait la cible. La garde retrouve le texte remis à stdin — **littéraux
+de l'étage qui alimente le `|`** (`echo`, `printf`, hérédoc de cet étage) ou **corps du hérédoc**
+de la ligne de commande —, en retire les commentaires PowerShell, puis le scanne avec les règles
+PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
+
+- Refusés : les formes du tableau de l'issue #5468 (pipe, hérédoc `-Command -`, hérédoc `-File -`),
+  `pwsh -Command -`, le bloc avant le verbe (`<# x #> Get-Content .env`), et les mêmes **sans**
+  commentaire de bloc. Acceptés : un script pipeé sans cible de lecture (`Write-Host`, `Get-Date`,
+  `Get-Location`), mesurés dans `scripts/hooks/tests/guard-credential-read.test.js` (STDIN01–STDIN12).
+- Non couvert (limites) : la redirection `powershell -Command - < script.ps1` (le texte est dans un
+  fichier), un fichier pipeé (`cat script.ps1 | powershell -Command -`), la here-string `<<<`, et
+  une enveloppe dont le texte stdin n'est ni un littéral ni un hérédoc.
+- **Pipeline de plus d'un étage** (P3-2 de la revue NanoClaw du 17/12 ; mesuré le 19/12 sur l'arbre
+  rebasé, white-box `scanCommand`) : seul l'étage collé au `|` de l'enveloppe est lu. Le même
+  littéral sur l'étage collé au `|` est refusé (STDIN13). `echo 'Get-Content <# x #> .env' | cat |
+  pwsh -Command -` passe (STDIN14) — de même derrière `tee`, un hérédoc ouvert sur le premier
+  étage, trois étages.
+
 ## Mesure à 7 jours (critère d'acceptation 5)
 
 Comparer les compteurs du journal (`DENY` par `file`, `UNPARSED`) entre sièges câblés : c'est ce qui
