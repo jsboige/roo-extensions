@@ -2442,6 +2442,211 @@ pass("#5315 x #5483 counter-proof quoted program, -CommandWithArgs, benign .NET 
   command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::ReadAllText(\'a.txt\')"',
 });
 
+// --- #5418 : zone cmd.exe -- programme EXTERNE suivi d'un separateur colle et d'un blanc ---
+// Un SEPARATEUR COLLE au nom d'un programme externe de la liste, suivi d'un
+// blanc, termine le mot du programme pour cmd.exe : le programme recoit un
+// operande propre et LIT (`cat, .env`, `cat; .env`, `cat= .env`, `cat^ .env`,
+// `cat/ .env`). La regarde de VERB_HEAD ne voyait pas ce verbe (le separateur
+// colle n'y est pas) et la zone ne relisait que `type` : 17 faux negatifs sur
+// `main` (mesure po-2023 du 14/12, vrai shell, marqueur synthetique ; signal
+// de la revue web2 de rx#5413). Ces temoins sont ROUGES sur `main` 3d528b47f
+// et VERTS sur le correctif.
+// Toutes les formes ci-dessous ont ete JOUEES EN VRAI SHELL : po-2023 le
+// 14/12 (Git Bash, PowerShell 5.1 et 7) et po-2026 le 17/12 (Git Bash, Windows
+// PowerShell 5.1, PowerShell 7.6, cmd.exe 10.0.26300, marqueur synthetique --
+// sous PowerShell le programme y est donne par son chemin complet, `cat` n'y
+// etant pas sur le PATH).
+// REFUSEES PAR NOM, sans lecture mesuree : `more, .env` (acces refuse au
+// fichier `,`), `cat^^ .env` (programme `cat^`), `cat\; .env` sous PowerShell
+// (l'antislash y est livre tel quel : non lu SUPPOSE, non mesure).
+// Hors regle, SUR MESURE -- rien n'est lu : colle SANS blanc (`cat,.env`,
+// `cat^.env`), l'antislash ENTRE guillemets (`cat\; .env` : l'antislash
+// parvient a cmd.exe, programme `cat\`), le point-virgule HORS des guillemets
+// du shell exterieur (il coupe ce shell, bash comme PowerShell). `cat/ .env` :
+// lu sur po-2023, non lu sur po-2026 -- refuse.
+// Revue po-2024 du 17/12 (revue 6386045218) : les barres obliques REPETEES
+// lisent en vrai shell (`cmd //c "cat// .env"`, `cat/// .env`, `head// .env`,
+// `tail/// .env` ; la mesure « non lu » de po-2026 venait de PowerShell, sans
+// `cat` au PATH). Le groupe 5 accepte `[,;=^/]+` : ces formes sont refusees.
+// NON COUVERT, sur mesure : `c^at, .env` lit (circonflexe DANS le mot du
+// programme, po-2026 le 17/12) -- la regle cherche le programme litteral ;
+// c'est #5416.
+const CMD_EXT_DENY = [
+  ["programme cat, virgule (temoin de l'issue)", "Bash", "cmd //c " + Q + "cat, .env" + Q],
+  ["programme cat, point-virgule", "Bash", "cmd //c " + Q + "cat; .env" + Q],
+  ["programme cat, signe egal", "Bash", "cmd //c " + Q + "cat= .env" + Q],
+  ["programme cat, circonflexe", "Bash", "cmd //c " + Q + "cat^ .env" + Q],
+  ["programme cat, barre oblique (lu sur po-2023)", "Bash", "cmd //c " + Q + "cat/ .env" + Q],
+  ["programme strings, virgule", "Bash", "cmd //c " + Q + "strings, .env" + Q],
+  ["programme strings, circonflexe", "Bash", "cmd //c " + Q + "strings^ .env" + Q],
+  ["programme head, signe egal", "Bash", "cmd //c " + Q + "head= .env" + Q],
+  ["programme tail, barre oblique (lu sur po-2023)", "Bash", "cmd //c " + Q + "tail/ .env" + Q],
+  ["programme less, point-virgule", "Bash", "cmd //c " + Q + "less; .env" + Q],
+  ["programme nl, circonflexe", "Bash", "cmd //c " + Q + "nl^ .env" + Q],
+  ["programme more, circonflexe", "Bash", "cmd //c " + Q + "more^ .env" + Q],
+  ["programme more, virgule -- refuse PAR NOM", "Bash", "cmd //c " + Q + "more, .env" + Q],
+  ["PowerShell : cat, virgule", "PowerShell", "cmd /c " + Q + "cat, .env" + Q],
+  ["PowerShell : cat, circonflexe", "PowerShell", "cmd /c " + Q + "cat^ .env" + Q],
+  ["PowerShell : strings, virgule", "PowerShell", "cmd /c " + Q + "strings, .env" + Q],
+  ["PowerShell : head, signe egal", "PowerShell", "cmd /c " + Q + "head= .env" + Q],
+  ["PowerShell : more, circonflexe", "PowerShell", "cmd /c " + Q + "more^ .env" + Q],
+  // Autres ecritures de la meme lecture.
+  ["sans guillemets, virgule (PowerShell)", "PowerShell", "cmd /c cat, .env"],
+  ["sans guillemets, circonflexe (Git Bash)", "Bash", "cmd //c cat^ .env"],
+  ["guillemets simples", "PowerShell", "cmd /c 'cat, .env'"],
+  ["prefixe de chemin", "PowerShell", "cmd /c " + Q + "/usr/bin/cat, .env" + Q],
+  ["suffixe .exe", "Bash", "cmd //c " + Q + "cat.exe, .env" + Q],
+  ["casse", "Bash", "CMD //C " + Q + "CAT, .ENV" + Q],
+  ["credentials.json", "Bash", "cmd //c " + Q + "cat^ credentials.json" + Q],
+  ["cible en deuxieme argument", "PowerShell", "cmd /c " + Q + "cat, a.txt .env" + Q],
+  ["apres un tuyau dans l'argument cite", "PowerShell", "cmd /c " + Q + "echo x | more^ .env" + Q],
+  ["cmd.exe /k", "PowerShell", "cmd.exe /k " + Q + "cat= .env" + Q],
+  ["dossier du cd puis lecture", "PowerShell", "cmd /c " + Q + "cd .claude && cat, settings.json" + Q],
+  // Plusieurs separateurs colles (mesure po-2026 17/12).
+  ["deux virgules", "Bash", "cmd //c " + Q + "cat,, .env" + Q],
+  ["signe egal puis virgule", "Bash", "cmd //c " + Q + "cat=, .env" + Q],
+  ["virgule puis circonflexe", "Bash", "cmd //c " + Q + "cat,^ .env" + Q],
+  ["circonflexe puis virgule", "Bash", "cmd //c " + Q + "cat^, .env" + Q],
+  ["deux circonflexes -- refuse PAR NOM", "Bash", "cmd //c " + Q + "cat^^ .env" + Q],
+  // Barres obliques repetees (revue po-2024 17/12, revue 6386045218 : lues en
+  // vrai shell, Git Bash, cmd.exe 10.0.26300).
+  ["deux barres obliques", "Bash", "cmd //c " + Q + "cat// .env" + Q],
+  ["trois barres obliques", "Bash", "cmd //c " + Q + "cat/// .env" + Q],
+  ["quatre barres obliques", "Bash", "cmd //c " + Q + "cat//// .env" + Q],
+  ["head, deux barres obliques", "Bash", "cmd //c " + Q + "head// .env" + Q],
+  ["tail, trois barres obliques", "Bash", "cmd //c " + Q + "tail/// .env" + Q],
+  // L'antislash de bash (hors guillemets) remet le separateur a cmd.exe
+  // (mesure po-2026 17/12 : le fichier est lu).
+  ["antislash devant le point-virgule, hors guillemets", "Bash", "cmd //c cat" + BS + "; .env"],
+  ["antislash devant la virgule, hors guillemets", "Bash", "cmd //c cat" + BS + ", .env"],
+  ["antislash devant le circonflexe, hors guillemets", "Bash", "cmd //c cat" + BS + "^ .env"],
+  ["antislash devant le signe egal, hors guillemets", "Bash", "cmd //c cat" + BS + "= .env"],
+  ["antislash devant la barre, hors guillemets", "Bash", "cmd //c cat" + BS + "/ .env"],
+  ["antislash devant le point-virgule, outil PowerShell -- refuse PAR NOM", "PowerShell", "cmd /c cat" + BS + "; .env"],
+  // Le point-virgule entre les guillemets d'un cmd IMBRIQUE parvient a cmd.exe
+  // (mesure po-2026 17/12, Git Bash, PowerShell 5.1 et 7 : le fichier est lu).
+  ["cmd imbrique, point-virgule entre guillemets (Git Bash)", "Bash", "cmd //c " + Q + "cmd /c cat; .env" + Q],
+  ["cmd imbrique, point-virgule entre guillemets (PowerShell)", "PowerShell", "cmd /c " + Q + "cmd /c cat; .env" + Q],
+  ["cmd imbrique, virgule (PowerShell)", "PowerShell", "cmd /c " + Q + "cmd /c cat, .env" + Q],
+  ["cmd imbrique, apres un tuyau", "PowerShell", "cmd /c " + Q + "cmd /c echo x | more; .env" + Q],
+];
+for (const [name, tool, command] of CMD_EXT_DENY) {
+  deny("zone cmd, programme externe : " + name, tool, { command });
+}
+// Contre-epreuves : rien n'est lu (mesures 13/12, 14/12 et 17/12).
+const CMD_EXT_PASS = [
+  ["colle sans blanc : cat,.env", "Bash", "cmd //c " + Q + "cat,.env" + Q],
+  ["colle sans blanc : cat^.env", "Bash", "cmd //c " + Q + "cat^.env" + Q],
+  ["colle sans blanc : more,.env", "Bash", "cmd //c " + Q + "more,.env" + Q],
+  ["colle sans blanc : cat;.env", "Bash", "cmd //c " + Q + "cat;.env" + Q],
+  ["colle sans blanc : cat=.env", "Bash", "cmd //c " + Q + "cat=.env" + Q],
+  ["colle sans blanc : cat/.env", "Bash", "cmd //c " + Q + "cat/.env" + Q],
+  ["colle sans blanc : head=.env", "Bash", "cmd //c " + Q + "head=.env" + Q],
+  ["colle sans blanc : nl,.env", "Bash", "cmd //c " + Q + "nl,.env" + Q],
+  ["hors de cmd : cat, .env (bash)", "Bash", "cat, .env"],
+  ["hors de cmd : cat, .env (PowerShell)", "PowerShell", "cat, .env"],
+  ["hors de cmd : head= .env (bash)", "Bash", "head= .env"],
+  ["un fichier `.cmd` n'est pas une mention de cmd", "PowerShell", "." + BS + "build.cmd; cat, .env"],
+  ["`Cmdlet` n'est pas une mention de cmd", "PowerShell", "Get-Command -CommandType Cmdlet | Out-Null; cat, .env"],
+  ["pas de cible", "Bash", "cmd //c " + Q + "cat, a.txt" + Q],
+  ["pas un programme de la liste : sort", "Bash", "cmd //c " + Q + "sort, .env" + Q],
+  ["composant de chemin nomme cat, barres obliques", "PowerShell", "cmd /c " + Q + "copy C:/src/cat/ a.txt D:/bk/.env" + Q],
+  ["composant de chemin nomme cat, sans cible", "Bash", "cmd //c " + Q + "copy C:/src/cat/ a.txt D:/bk/x.txt" + Q],
+  // Le point-virgule colle, HORS des guillemets du shell exterieur, est celui
+  // de ce shell : le programme ne recoit pas la suite.
+  ["point-virgule du shell exterieur (Git Bash)", "Bash", "cmd //c cat; echo .env"],
+  ["point-virgule du shell exterieur (PowerShell)", "PowerShell", "cmd /c cat; echo .env"],
+  ["point-virgule du shell apres un argument cite", "PowerShell", "cmd /c " + Q + "echo x" + Q + "; cat; .env"],
+  // L'antislash ENTRE guillemets parvient a cmd.exe : programme `cat\`.
+  ["antislash devant le point-virgule, entre guillemets doubles", "Bash", "cmd //c " + Q + "cat" + BS + "; .env" + Q],
+  ["antislash devant la barre, entre guillemets doubles", "Bash", "cmd //c " + Q + "cat" + BS + "/ .env" + Q],
+  ["antislash devant le point-virgule, entre guillemets simples", "Bash", "cmd //c 'cat" + BS + "; .env'"],
+  ["pas en position de commande : echo less; .env", "Bash", "cmd //c " + Q + "echo less; .env" + Q],
+  ["pas en position de commande : echo head= .env", "PowerShell", "cmd /c " + Q + "echo head= .env" + Q],
+];
+for (const [name, tool, command] of CMD_EXT_PASS) {
+  pass("zone cmd, programme externe : " + name, tool, { command });
+}
+// La position du programme de la passe jointe est rejouee dans le texte BRUT
+// (map) : huit continuations precedent la commande, donc l'index JOINT tombe
+// AVANT le separateur `&&` du texte brut ; le dossier du `cd` se lit sur
+// l'index brut du programme.
+deny(
+  "zone cmd, programme externe : index rejoue dans le texte brut",
+  "Bash",
+  { command: (BS + NL).repeat(8) + "echo x && cmd //c " + Q + "ca" + BS + NL + "t, .env" + Q }
+);
+deny(
+  "zone cmd, programme externe : cd lu sur l'index brut du programme",
+  "Bash",
+  { command: (BS + NL).repeat(8) + "cmd //c " + Q + "echo x && cd .claude && ca" + BS + NL + "t, settings.json" + Q }
+);
+// Le segment d'un programme s'arrete au programme suivant : sans cette borne,
+// chaque programme relisait toute la chaine -- O(texte) par programme.
+timed("cmd /c, 2000 `cat, a.txt | ` sans lecture (20 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt | ".repeat(2000) + "x" + Q,
+}, 0, 2000);
+timed("cmd /c, 2000 `cat, a.txt | ` puis une lecture (20 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt | ".repeat(2000) + "cat, .env" + Q,
+}, 2, 2000);
+// Le point-virgule colle appelle l'etat de guillemets du shell exterieur : il
+// n'avance qu'une fois par passe, il n'est pas relu depuis le debut pour
+// chaque programme.
+timed("cmd /c, 2000 `cat; a.txt | ` sans lecture, hors guillemets (20 Ko)", "Bash", {
+  command: "cmd /c cat; a.txt | ".repeat(2000) + "x",
+}, 0, 2000);
+timed("cmd /c, 2000 `cat; a.txt | ` puis une lecture, dans l'argument cite (20 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat; a.txt | ".repeat(2000) + "cat; .env" + Q,
+}, 2, 2000);
+// La borne compte des qu'une parenthese ouverte ne ferme pas le segment du
+// programme precedent : sans elle, 1000 programmes valaient 1,3 a 1,7 s, 2000
+// valaient 6,5 s et 4000 valaient 23,7 s (mesure 17/12) -- quatre fois par
+// doublement. Avec elle : 0,08 a 0,12 s.
+timed("cmd /c, 2000 `cat, a.txt (` sans lecture (24 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "x" + Q,
+}, 0, 2000);
+timed("cmd /c, 2000 `cat, a.txt (` puis une lecture (24 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "cat, .env" + Q,
+}, 2, 2000);
+
+// Union of #5418 and #5315/#5483 (rebase onto the rx#5470 head 1b9f45bdc). Under
+// the Bash tool the body of a PowerShell envelope is re-read since #5315, in the
+// forms #5483 taught the guard. A body that carries the cmd.exe zone -- an
+// external program, a glued separator, a blank -- is refused only by the three
+// together: on the raw text the escaped quote hides the program from the zone
+// pass (`cmd /c \"cat^ .env\"`), and without #5418 the re-read body has no rule
+// for an external program.
+// Measured on this seat 18/12 (Git Bash, Windows PowerShell 5.1, PowerShell 7,
+// cmd.exe 10.0.26300, synthetic marker in a disposable directory): each form
+// below prints the marker. A 2,520-form probe (14 programs x 3 operands x 4
+// inner shapes; 8 envelopes under Bash, 7 under PowerShell) on the hooks alone:
+// the forms below pass on `main` 47654d9c2, on the #5315 head 1b9f45bdc and on
+// the #5418 head 17abed8f8; the union refuses 300 forms none of the three
+// refuses, loses none, and all 300 are under Bash in these four envelopes.
+// Pinned here because neither suite reads the other's.
+const PS_BODY_CMD_EXT_ENVELOPES = [
+  ["-Command", (body) => "powershell -NoProfile -Command " + Q + "cmd /c " + BS + Q + body + BS + Q + Q],
+  [
+    "switch with a value, then -Command",
+    (body) => "powershell -NoProfile -ExecutionPolicy Bypass -Command " + Q + "cmd /c " + BS + Q + body + BS + Q + Q,
+  ],
+  [
+    "quoted program, -c",
+    (body) => Q + "C:/Program Files/PowerShell/7/pwsh.exe" + Q + " -NoProfile -c " + Q + "cmd /c " + BS + Q + body + BS + Q + Q,
+  ],
+  ["-CommandWithArgs", (body) => "pwsh -NoProfile -CommandWithArgs " + Q + "cmd /c " + BS + Q + body + BS + Q + Q],
+];
+for (const [envelopeName, envelope] of PS_BODY_CMD_EXT_ENVELOPES) {
+  for (const body of ["cat^ .env", "cat// .env"]) {
+    deny("zone cmd x PowerShell envelope: " + envelopeName + ", " + body + ", Bash", "Bash", {
+      command: envelope(body),
+    });
+  }
+  pass("zone cmd x PowerShell envelope: counter-proof " + envelopeName + ", cat^ a.txt, Bash", "Bash", {
+    command: envelope("cat^ a.txt"),
+  });
+}
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
