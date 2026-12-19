@@ -495,6 +495,21 @@ Describe "Worker artifact reconciliation - the tie between a pull request and th
 
             $artifacts.Count | Should -Be 0
         }
+
+        It "a branch name carrying command separators reaches no command line: no tie, nothing written" {
+            # rx#5478 review (NanoClaw P3, web1 MX-1): the plain-ref filter is what keeps HeadRefName
+            # out of the `cmd /c` line, and no case held it. Without the filter this name runs a
+            # second command once the branch read fails: `||` is a separator for cmd.exe and for the
+            # sh shim alike, and the trailing `"x` keeps the quotes balanced in both.
+            $wt = New-SandboxWorktree 'wt-metachar'
+            $Marker = Join-Path $script:Sandbox "injected-$([guid]::NewGuid().Guid.Substring(0,8)).txt"
+            $Pr = New-Pr @{ HeadRefName = "x"" || echo INJECTED > $Marker || rem ""x"; HeadSha = '2222222222222222222222222222222222222222' }
+
+            $tie = Get-PullRequestRunTie -CheckoutPaths @($wt) -PullRequest $Pr -ClaimLane $script:lane
+
+            $tie | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $Marker | Should -BeFalse
+        }
     }
 
     Context "The pass still requires the issue and the run window" {

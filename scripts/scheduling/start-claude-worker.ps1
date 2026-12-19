@@ -5355,6 +5355,12 @@ function Get-PullRequestRunTie {
       lane-trailer  the PR head is in the local object store and carries the trailer `Lane: <lane>`
                     of this run — read by git itself, the fleet's lane identity.
     A remote-tracking ref is deliberately not read: a fetch puts every lane's PR head there.
+    Known limit (rx#5478 review): a foreign PR whose exact head was checked out in this run's worktree
+    during the run (the agent inspecting another lane's PR on the same issue) stays in the HEAD reflog
+    and ties as head-commit; only the issue reference and the run window bound it. Refusing a head
+    signed by another lane would close it, but $ClaimLane comes from the computer name, not verified
+    equal to the Lane trailer on every seat: a mismatch there would bring back the false FAIL this
+    function repairs.
     .OUTPUTS
     'head-commit' | 'lane-trailer' | $null (no tie, or nothing readable).
     #>
