@@ -27,6 +27,10 @@
   "machines": {
     "myia-ai-01": {
       "roles": ["coordinator"],
+      "choices": {
+        "model": "opus[1m]",
+        "env:CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"
+      },
       "verified": "2026-10-29",
       "notes": "verified firsthand (user-scope: jupyter-papermill, playwright, roo-state-manager, searxng, sk-agent). Re-measured 2026-10-29: selftest 11/11, live exit 0, 0 errors, 1 warn — the residual 'qc-mcp' disable under projects[d:/CoursIA], documented and NOT removed (another lane's workspace; inert since qc-mcp is installed nowhere). A second warn seen 2026-10-26 was a false positive on a claude.ai CONNECTOR (present in claudeAiMcpEverConnected, never in mcpServers) — fixed in the verifier that day, the control case kept. Workspace-scoped installs under d:/vllm (roo-state-manager, sk-agent) are location-2 state, not drift. No retired server, no ghost disable path."
     },
