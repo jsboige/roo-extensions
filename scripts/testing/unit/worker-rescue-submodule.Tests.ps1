@@ -146,7 +146,9 @@ Describe "Worker - le revert phantom ne detruit plus le travail submodule (#3944
             $rescuePos | Should -BeGreaterThan 0
             $holdPos | Should -BeGreaterThan $rescuePos
             $writePos | Should -BeGreaterThan $holdPos
-            ($script:fnMark -match 'if \(\$HoldLock -or \$script:RecoveryBranchName\)') | Should -Be $true
+            # #5386 point 3 : la condition est ETENDUE au refus raison-étiqueté (préfixe :
+            # pas de parenthèse fermante après RecoveryBranchName).
+            ($script:fnMark -match 'if \(\$HoldLock -or \$script:RecoveryBranchName') | Should -Be $true
         }
 
         It "Doit porter le bloc de preservation dans le rapport (Report-Results)" {
@@ -271,10 +273,12 @@ Describe "Worker - le revert phantom ne detruit plus le travail submodule (#3944
             # reintroduction n'importe ou doit echouer.
             ($script:content -match 'function Get-Sha8') | Should -Be $true
             ($script:content -notmatch '\.Commit\.Substring') | Should -Be $true
-            # Les 3 sites consommateurs du flag passent par le helper.
+            # Les 3 sites consommateurs du flag passent par le helper. #5386 point 3 :
+            # GracefulShutdown et l'étape 8 passent par Get-PhantomRefusalNote (qui
+            # enveloppe Get-Sha8) — le même noyau null-safe.
             ($script:fnMark.IndexOf('(Get-Sha8 $Ref.Commit)')) | Should -BeGreaterThan 0
-            ($script:fnGraceful.IndexOf('Get-Sha8 $script:PhantomRescueRefused.Commit')) | Should -BeGreaterThan 0
-            ($script:blockStep8.IndexOf('Get-Sha8 $script:PhantomRescueRefused.Commit')) | Should -BeGreaterThan 0
+            ($script:fnGraceful.IndexOf('Get-PhantomRefusalNote $script:PhantomRescueRefused')) | Should -BeGreaterThan 0
+            ($script:blockStep8.IndexOf('Get-PhantomRefusalNote $script:PhantomRescueRefused')) | Should -BeGreaterThan 0
         }
 
         It "Doit logger l'echec du fetch origin main de Create-Worktree (point c, suite #3955)" {
