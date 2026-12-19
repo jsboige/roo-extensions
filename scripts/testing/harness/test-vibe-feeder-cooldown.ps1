@@ -118,6 +118,8 @@ try {
     Copy-Item $srcPath (Join-Path $stage 'scripts/scheduling/vibe-feeder.ps1') -Force
     Set-Content -Path (Join-Path $stage 'scripts/scheduling/refresh-vibe-queue.py') -Value "import sys`nsys.exit(0)`n"
     Set-Content -Path (Join-Path $stage 'scripts/scheduling/start-vibe-worker.ps1') -Value "exit 0`n"
+    # Stub landing organ (#5541): every gate allows (gates: landing-gate harness).
+    Set-Content -Path (Join-Path $stage 'scripts/scheduling/vibe_landing.py') -Value "import sys`nsys.exit(0)`n"
 
     # Self-origin runtime repo: one commit on main, origin = itself.
     $rt = Join-Path $root 'rt'

@@ -747,6 +747,17 @@ jobs:
         shell: bash
         run: pwsh -File scripts/testing/harness/test-vibe-feeder-cooldown.ps1
 
+      # #5541: from 07/12 to 19/12 the feeder dispatched one grain an hour and
+      # no relay PR opened -- nothing turned a run's checkpoint into a PR. The
+      # feeder now consults the landing organ (vibe_landing.py) before paying
+      # for a run: WIP refusal -> NOOP, campaign refusal -> skip its grains,
+      # unlanded work -> skip the grain, organ missing or failing -> no
+      # dispatch. This harness executes the real feeder against a scriptable
+      # organ stub (staged, no gh, no network, no Mistral) and pins each exit.
+      - name: Run vibe feeder landing-gate harness
+        shell: bash
+        run: pwsh -File scripts/testing/harness/test-vibe-feeder-landing-gate.ps1
+
       - name: Run scheduled-task result filter harness
         shell: bash
         run: pwsh -File scripts/testing/harness/test-schtask-result-filter.ps1
