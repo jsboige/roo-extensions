@@ -66,8 +66,9 @@ cas, une action chacun :
    d'abord — `ToolSearch`, requête `select:CronList,CronCreate` — avant de dire « pas d'outil ».
 2. **Doublon** (deux jobs équivalents, ou une schtask qui tire la même lane) → `CronDelete` du
    doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`) : le siège garde
-   le sien, l'autre session cède en lisant son `[REPRISE]`. Ne jamais demander au user de fermer
-   une fenêtre.
+   le sien, l'autre session cède en lisant son `[REPRISE]` — de sa machine **et** de son workspace
+   (`author.machineId`, `author.workspace`) : le dashboard `workspace` est commun aux machines.
+   Ne jamais demander au user de fermer une fenêtre.
 3. **Manquant → créer**, et seulement si les trois conditions tiennent : (a) cette session est
    **le** titulaire de la lane (la conversation interactive que le user rouvre) ; (b) le **prompt
    exact** et la **cadence** de la lane sont connus (1.1) ; (c) `CronList` ne porte pas le cron de
