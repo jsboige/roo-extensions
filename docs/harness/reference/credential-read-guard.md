@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1167 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1239 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -1081,6 +1081,107 @@ déploie rien.
     `powershell -ExecutionPolicy Bypass gc <cible>` lisent sous les deux outils et passent (mesuré
     le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
     attendu dans une PR séparée, après #5522.
+
+### PowerShell lu sur l'entrée standard (#5468)
+
+Depuis l'outil `Bash`, un script PowerShell peut arriver à `powershell`/`pwsh` sur son **entrée
+standard** : `echo '...' | powershell.exe -Command -`, ou un hérédoc `powershell.exe -Command -
+<<'EOF'` (et `-File -`). Ce texte n'est pas un argument de l'enveloppe : la zone lue pour un
+argument quoté n'ouvre rien, et scanné comme du bash le `#` de `#>` dans `<# ... #>` ouvrait un
+commentaire de ligne qui avalait la cible. La garde retrouve le texte remis à stdin — **littéraux
+de l'étage qui alimente le `|`** (`echo`, `printf`, hérédoc de cet étage) ou **corps du hérédoc**
+de la ligne de commande —, en retire les commentaires PowerShell, puis le scanne avec les règles
+PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
+
+- Refusés : les formes du tableau de l'issue #5468 (pipe, hérédoc `-Command -`, hérédoc `-File -`),
+  `pwsh -Command -`, le bloc avant le verbe (`<# x #> Get-Content .env`), et les mêmes **sans**
+  commentaire de bloc. Acceptés : un script pipeé sans cible de lecture (`Write-Host`, `Get-Date`,
+  `Get-Location`), mesurés dans `scripts/hooks/tests/guard-credential-read.test.js` (STDIN01–STDIN12 ;
+  les points suivants portent STDIN13 à STDIN54).
+- Non couvert (limites) : la redirection `powershell -Command - < script.ps1` (le texte est dans un
+  fichier), un fichier pipeé (`cat script.ps1 | powershell -Command -`), la here-string `<<<`, et
+  une enveloppe dont le texte stdin n'est ni un littéral ni un hérédoc. Mesuré le 20/12 (po-2027,
+  vrai hook) : la here-string `<<<` et la substitution de processus `< <(…)` refusent néanmoins, par
+  un autre parcours de la garde — ce scan ne lit ni l'une ni l'autre. Les limites effectives sont
+  listées au dernier point de cette section.
+- **Pipeline de plus d'un étage** (P3-2 de la revue NanoClaw du 17/12 ; mesuré le 19/12 sur l'arbre
+  rebasé, white-box `scanCommand`) : seul l'étage collé au `|` de l'enveloppe est lu. Le même
+  littéral sur l'étage collé au `|` est refusé (STDIN13). `echo 'Get-Content <# x #> .env' | cat |
+  pwsh -Command -` passe (STDIN14) — de même derrière `tee`, un hérédoc ouvert sur le premier
+  étage, trois étages.
+- **Jetons d'une commande lus une fois** (revue ai-01 du 20/12, P1 puis P1-b de la re-revue ;
+  mesuré le 20/12 sur po-2027, vrai hook) : un interrupteur `-Command`/`-File` tranche avec son
+  argument (`-` = stdin ; autre chose = la commande ou le fichier, STDIN26). Sans lecture partagée,
+  chaque nom relisait le reste de la ligne : `"powershell -x ".repeat(8000)` (112 Ko) valait
+  20 719 ms sur ai-01 (1 631 ms sur `main`) et 58 701 ms sur po-2027 (4 768 ms sur `main`). Une
+  borne de 32 jetons par nom fermait ce temps mais se bourrait — 31 `-NoProfile` avant
+  `-Command -` poussaient la paire au-delà (mesure ai-01) ; passaient aussi 20
+  `-ExecutionPolicy Bypass` avant `-File -` et 200 `-NoProfile` (STDIN22 à STDIN25). Elle ne garde
+  plus qu'un nom cité dans un littéral : les jetons d'**une** commande sont lus une fois et partagés
+  par tous les noms qu'elle contient, la décision de chaque nom se lit dans un tableau suffixe (une
+  passe inverse). **Il n'y a plus de seuil.** Mesuré le 20/12 sur po-2027 (vrai hook, médiane de 3
+  passes ; `main` `2417a163` entre parenthèses) : 112 Ko de `powershell -x ` 2,9 s (3,9 s), 128 Ko de
+  `pwsh -NoProfile ` 3,4 s (4,2 s) ; 8 000 étages `echo gc usage | pwsh -c -; ` (216 Ko) 0,75 s
+  (0,27 s), ×1,96 au doublement (432 Ko) ; 8 000 commandes citées `"./pwsh" -NoProfile; ` (168 Ko)
+  0,32 s (0,25 s) ; 4 000 commandes à deux hérédocs (196 Ko) 0,48 s (0,31 s), ×2,01 au doublement
+  (392 Ko) ; un littéral amont de 400 Ko : 0,53 s, ×1,95 au doublement.
+- **Chaque zone lue une fois** (même revue, autres parcours ; mesuré le 20/12 sur po-2027, vrai hook) :
+  l'étage amont était relu depuis le début du texte pour chaque nom, la ligne de commande allait jusqu'à
+  la fin de la ligne, le délimiteur d'un hérédoc était cherché ligne à ligne depuis chaque `<<`, et
+  chaque corps de hérédoc imbriqué était rescanné. `echo a | pwsh -c -; ` × 8 000 (160 Ko) valait
+  9 852 ms et × 16 000 : 34 410 ms (`main` : 301 et 426 ms) ; `pwsh -c - <<EOF` + fin de ligne × 8 000 :
+  4 320 ms et × 16 000 : 15 687 ms (`main` : 293 et 371 ms) ; les hérédocs imbriqués fermés par un
+  seul `EOF` : 228 ms à 100, 838 ms à 400. Le scan d'amont garde son état d'un nom au suivant
+  (curseur), l'opérateur `<<` n'est cherché que dans la commande du nom, le délimiteur est trouvé par
+  un index de lignes, et un corps déjà lu n'est rescanné ni relu comme hérédoc. Sur ces quatre
+  charges : 0,28 s, 0,37 s, 0,42 s et 0,34 s — le temps de `main` (0,26 à 0,45 s).
+- **Hérédoc non fermé** (mesuré le 20/12 sur po-2027) : bash l'exécute avec ce qu'il a lu
+  (avertissement `here-document … delimited by end-of-file`). Le corps est tout le reste du texte, il
+  est refusé (STDIN15) ; les noms qui le suivent sont dans ce corps.
+- **Duplication de flux** : le `&` de `2>&1`, `>&2`, `<&0` et le `&>` de bash ne ferment ni l'étage
+  amont ni la commande de l'enveloppe (STDIN16, STDIN17). Avant cette passe, STDIN16 passait.
+- **Hérédoc d'une autre commande** : le hérédoc lu est celui qui est ouvert sur la commande de
+  l'enveloppe. Ouvert après `;`, `&` ou `|` sur la même ligne, il appartient à l'autre commande —
+  `cat` imprime le texte, `powershell` lit l'entrée standard de l'outil — et il passe (STDIN18,
+  STDIN19), comme sur `main` ; la lecture sur la ligne entière refusait.
+- **Re-revue du 20/12 (ai-01, PR #5469) — bornes fermées avec leurs témoins** (mesuré po-2027, vrai
+  hook ; « commun à `main` » = passait sur `2417a163`) :
+  - **2ᵉ enveloppe collée au premier hérédoc** (P1-a) : `inBody` comparait le *préfixe* du nom — le
+    retour à la ligne qui le précède — à la fin du dernier corps lu ; l'enveloppe suivante était
+    classée « dans le corps » et son hérédoc sauté. Refuse (STDIN21, STDIN21c en CRLF) ; sans bloc
+    commentaire, refusé avant le correctif déjà par le scan bash (STDIN21b).
+  - **Tuyau collé au nom** (P2 ; commun à `main`) : `echo '…' |pwsh -Command -` — l'étage amont était
+    relevé un caractère trop tôt. Refuse (STDIN27).
+  - **Tuyau `|&`** (commun à `main`) : le `&` de `|&` fermait l'étage amont. Refuse (STDIN28) ; sans
+    cible, passe (STDIN29).
+  - **Redirection avant les interrupteurs** (`pwsh 2>&1 -c -`, `pwsh 2>/dev/null -Command -`) : la
+    redirection n'est pas un argument, elle est sautée. Refuse (STDIN30, STDIN30b).
+  - **Arguments nus de l'étage amont** (trouvé en mesurant les limites P3 ; commun à `main`) :
+    `echo` joint ses arguments par des espaces, mais seuls les littéraux de l'étage étaient lus.
+    `echo gc .env | pwsh -c -`, `echo type .env | powershell -Command -` et
+    `echo Get-Content '<# x #>' .env | pwsh -Command -` passaient : `gc`/`type` ne sont pas des verbes
+    d'affichage de bash, et le scan ne lit pas un verbe qui est argument d'un programme. Les
+    arguments de l'étage sont lus **sans son programme** ni ses affectations `NAME=value` (STDIN31 à
+    STDIN36) ; sans cible, passe (STDIN37, STDIN38).
+  - **Nom de programme entre guillemets ou en chemin** (P3) : `"pwsh"`, `"C:/Program Files/…/pwsh.exe"`,
+    `./pwsh`, `/c/Program\ Files/…/pwsh.exe`. Refusent (STDIN40 à STDIN44) ; sans cible ou paire
+    décidée, passent (STDIN45, STDIN46).
+  - **Continuation de ligne** (P3) : `\` en fin de ligne entre `-Command` et `-`, ou après le nom.
+    Refuse (STDIN47, STDIN48) ; sans cible, passe (STDIN49).
+  - **Plusieurs hérédocs sur une commande** (P3) : `pwsh -c - <<'A' <<'B'` — bash lit les deux corps,
+    dans l'ordre de leurs opérateurs ; seul le premier était lu. Refuse (STDIN50) ; sans cible,
+    passe (STDIN51).
+- **Limites mesurées restantes** (#5571 ; po-2027, 20/12, vrai hook ; passent sur `main` comme sur la
+  tête de #5469) : un **groupe** en amont (`{ echo '…'; } | pwsh -Command -`), un **nom ou un littéral
+  porté par une variable** (`P=pwsh; $P -Command -`, `X='…'; echo "$X" | pwsh -Command -`), `eval`,
+  et un **script lu depuis un fichier** (`cat script.ps1 | pwsh -Command -`, `pwsh -Command - <
+  script.ps1`, `pwsh -File script.ps1`). Témoins de passage (nommés `LIMITE CONNUE`) : STDIN52 à
+  STDIN54, et STDIN14 pour le pipeline multi-étage.
+- **Résidu de temps préexistant, hors #5468** (#5571 ; mesuré po-2027 20/12, `main` comme tête) : un
+  nom de programme entre guillemets suivi d'un interrupteur, répété sur une seule commande
+  (`"pwsh" -NoProfile ` × n), est exponentiel dans le scan général (`PS_ENVELOPE` dans `VERB_PATTERN`
+  et `PS_ENVELOPE_BODY_RE`) — n=16 : 191 ms (`main`) / 215 ms (tête), n=18 : 782 / 737 ms (×4 par
+  +2), n=30 ne finit pas en 20 s ; le nom nu ne l'est pas.
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
