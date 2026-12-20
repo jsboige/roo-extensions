@@ -456,9 +456,11 @@ def not_served(record):
 
 
 def served(record):
-    """A search the tool actually served: parsed JSON, not flagged in error, and for
+    """A search the tool executed: parsed JSON, not flagged in error, and for
     ``codebase_search`` a ``success`` status -- a missing or non-string status is undecided and
-    counts as served neither way."""
+    counts as served neither way. A ``roosync_search`` answered by its text fallback
+    (``fallback_used``) still counts as served; the summary reports it in ``by_returned_mode``
+    and ``fallback_true``."""
     result = record["result"]
     if result is None or result["is_error"] or result["parse"] != "json":
         return False
