@@ -2986,13 +2986,13 @@ deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage colle au tuyau (S
 pass("LIMITE CONNUE : Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
   command: "echo 'Get-Content <# x #> .env' | cat | pwsh -Command -",
 });
-// Revue ai-01 20/12 (P1) : le parcours des jetons de scanPsStdin est borne. Sans
-// borne, chaque nom `powershell` relisait le reste de la ligne : cette charge
-// (112 Ko, 8000 noms) valait 20 719 ms sur ai-01 (1 631 ms sur `main`) et
-// 58 701 ms sur po-2027 (4 768 ms sur `main`). Apres la borne : 4,1 a 4,4 s sur
-// po-2027, le temps de `main`. La borne est ici la borne generale (10 s) : sur
-// ce siege `main` depasse deja 2 s sur cette charge.
-timed("8000 `powershell -x ` sans lecture (jetons de scanPsStdin bornes)", "Bash", {
+// Revue ai-01 20/12 (P1) : sans lecture partagee, chaque nom `powershell`
+// relisait le reste de la ligne : cette charge (112 Ko, 8000 noms) valait
+// 20 719 ms sur ai-01 (1 631 ms sur `main`) et 58 701 ms sur po-2027 (4 768 ms
+// sur `main`). Les jetons d'UNE commande sont desormais lus une fois
+// (psTokenRun) : plus de seuil. La borne est ici la borne generale (10 s) :
+// sur ce siege `main` depasse deja 2 s sur cette charge.
+timed("8000 `powershell -x ` sans lecture (jetons d'une commande lus une fois)", "Bash", {
   command: "powershell -x ".repeat(8000) + "zzz",
 }, 0);
 // Meme regle de temps, trois autres parcours (mesures sur po-2027, vrai hook ;
@@ -3047,6 +3047,165 @@ pass("Bash : heredoc de la commande suivante (apres `;`) -> pwsh -Command - (STD
 });
 pass("Bash : heredoc de `cat` apres le tuyau -> pwsh -Command - (STDIN19)", "Bash", {
   command: "pwsh -c - | cat <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+// Re-revue ai-01 du 20/12 sur `6c9c754c` : deux regressions face a `b0bff023`,
+// un trou commun aux deux versions, et quatre trous du meme scan releves en
+// pikant ces bornes (sondes po-2027, vrai hook, 20/12 16:2xZ).
+// P1-a : `inBody` comparait le PREFIXE du nom (ici le retour a la ligne qui le
+// precede) a la fin du dernier corps lu -- une 2e enveloppe collee au 1er
+// heredoc etait classee « dans le corps » : son heredoc etait saute. Le bloc
+// commentaire est la forme de #5468 ; sans lui, le scan bash refuse deja.
+// Avant la correction : STDIN21 et STDIN21c passent.
+deny("Bash : 2e enveloppe collee au 1er heredoc -> pwsh -Command -, bloc commentaire (STDIN21)", "Bash", {
+  command: "pwsh -Command - <<'A'\nWrite-Host one\nA\npwsh -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : 2e enveloppe collee au 1er heredoc, sans bloc commentaire (STDIN21b)", "Bash", {
+  command: "pwsh -Command - <<'A'\nWrite-Host one\nA\npwsh -Command - <<'B'\nGet-Content .env\nB",
+});
+deny("Bash : 2e enveloppe collee au 1er heredoc, fins de ligne CRLF (STDIN21c)", "Bash", {
+  command: "pwsh -Command - <<'A'\r\nWrite-Host one\r\nA\r\npwsh -Command - <<'B'\r\nGet-Content <# x #> .env\r\nB",
+});
+// P1-b : la borne de 32 jetons par nom se bourrait -- 31 interrupteurs avant
+// `-Command -`, sans valeur (-NoProfile) ou avec (-ExecutionPolicy Bypass), et
+// la paire n'etait pas vue ; 200 interrupteurs aussi. Avant : STDIN22 a
+// STDIN25 passent.
+deny("Bash : 31 x -NoProfile avant -Command - heredoc, bloc commentaire (STDIN22)", "Bash", {
+  command: "pwsh" + " -NoProfile".repeat(31) + " -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : pipe -> pwsh + 31 x -NoProfile -Command -, bloc commentaire (STDIN23)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | pwsh" + " -NoProfile".repeat(31) + " -Command -",
+});
+deny("Bash : 20 x -ExecutionPolicy Bypass avant -File - heredoc, bloc commentaire (STDIN24)", "Bash", {
+  command: "powershell" + " -ExecutionPolicy Bypass".repeat(20) + " -File - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : 200 x -NoProfile avant -Command - heredoc, bloc commentaire (STDIN25)", "Bash", {
+  command: "pwsh" + " -NoProfile".repeat(200) + " -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// La paire decidee : un -Command suivi d'autre chose que `-` n'ouvre pas
+// stdin, ce qui suit n'est plus un interrupteur de powershell -- le corps du
+// heredoc n'est pas du texte PowerShell. Passe, comme la tete d'avant.
+pass("Bash : -Command suivi d'une commande, puis -Command - heredoc, bloc commentaire (STDIN26)", "Bash", {
+  command: "pwsh -Command Write-Host -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// P2 : tuyau colle au nom -- l'etage amont etait calcule un caractere trop tot
+// et son litteral n'etait pas lu. Trou des deux versions (`main` passe aussi).
+deny("Bash : tuyau colle au nom |pwsh -Command -, bloc commentaire (STDIN27)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' |pwsh -Command -",
+});
+// Meme famille (le `&` colle au `|` de `|&`, stdout et stderr dans le tuyau,
+// fermait l'etage amont) : trou des deux versions. Avant : STDIN28 passe.
+deny("Bash : tuyau |& -> pwsh -Command -, bloc commentaire (STDIN28)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' |& pwsh -Command -",
+});
+pass("Bash : tuyau |& -> pwsh -c -, script sans cible (STDIN29)", "Bash", {
+  command: "echo 'Write-Host ok' |& pwsh -c -",
+});
+// Une redirection avant les interrupteurs (`pwsh 2>&1 -c -`) coupait la lecture
+// des jetons : la paire n'etait pas vue. Trou releve en pikant cette borne.
+// Avant : STDIN30 passe.
+deny("Bash : `2>&1` avant -c - heredoc, bloc commentaire (STDIN30)", "Bash", {
+  command: "pwsh 2>&1 -c - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : `2>/dev/null` avant -Command - heredoc, bloc commentaire (STDIN30b)", "Bash", {
+  command: "pwsh 2>/dev/null -NoProfile -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// Plus de seuil : les jetons d'UNE commande sont lus une fois (tableau suffixe)
+// et la decision de chaque nom se lit en temps constant. Le bourrage qui
+// rouvrait le parcours quadratique -- 8 000 noms, 160 Ko -- reste au temps de
+// lecture du texte.
+timed("8000 `pwsh -NoProfile ` sans lecture (jetons d'une commande lus une fois)", "Bash", {
+  command: "pwsh -NoProfile ".repeat(8000) + "zzz",
+}, 0);
+timed("8000 `pwsh -NoProfile ` puis lecture sur le dernier", "Bash", {
+  command: "pwsh -NoProfile ".repeat(8000) + "-Command - <<'EOF'\nGet-Content .env\nEOF",
+}, 2, 2000);
+// Limites listees par la re-revue (P3, « a documenter »), mesurees sur po-2027
+// le 20/12 puis fermees, et un trou de la meme famille trouve en les mesurant
+// (vrai hook ; entre parentheses le verdict de la tete `6c9c754c`).
+// A. Arguments NUS de l'etage amont. `echo` joint ses arguments par des
+// espaces, mais seuls ses litteraux etaient lus : `echo gc .env | pwsh -c -`
+// passait (idem) -- sur `main` aussi : `gc`/`type` ne sont pas des verbes
+// d'affichage de bash, et le scan ne lit pas un verbe qui est argument d'un
+// programme. Sont lus desormais les arguments de l'etage, sans son programme.
+deny("Bash : echo gc .env -> pwsh -c -, verbe alias et cible nus (STDIN31)", "Bash", {
+  command: "echo gc .env | pwsh -c -",
+});
+deny("Bash : echo type .env -> powershell -Command -, cible nue (STDIN32)", "Bash", {
+  command: "echo type .env | powershell -Command -",
+});
+deny("Bash : echo Get-Content '<# x #>' .env -> pwsh -Command -, bloc commentaire quote, verbe et cible nus (STDIN33)", "Bash", {
+  command: "echo Get-Content '<# x #>' .env | pwsh -Command -",
+});
+deny("Bash : printf 'Get-Content <# x #> %s' .env -> pwsh -Command -, cible en argument (STDIN34)", "Bash", {
+  command: "printf 'Get-Content <# x #> %s\\n' .env | pwsh -Command -",
+});
+deny("Bash : echo Get-Content '<#' x '#>' .env -> pwsh -c -, bloc commentaire en trois quotes (STDIN35)", "Bash", {
+  command: "echo Get-Content '<#' x '#>' .env | pwsh -c -",
+});
+deny("Bash : echo gc $HOME/.env -> pwsh -c -, cible dans une variable d'environnement (STDIN36)", "Bash", {
+  command: "echo gc \"$HOME/.env\" | pwsh -c -",
+});
+pass("Bash : echo gc usage -> pwsh -c -, pas de cible (STDIN37)", "Bash", {
+  command: "echo gc usage | pwsh -c -",
+});
+pass("Bash : echo Get-Content '<# x #>' a.txt -> pwsh -c -, cible sans credential (STDIN38)", "Bash", {
+  command: "echo Get-Content '<# x #>' a.txt | pwsh -c -",
+});
+// B. Nom entre guillemets ou en chemin : meme binaire, meme entree standard.
+// Avant : STDIN40 a STDIN44 passent.
+deny("Bash : nom entre guillemets -> pwsh -Command - heredoc, bloc commentaire (STDIN40)", "Bash", {
+  command: '"pwsh" -Command - <<\'B\'\nGet-Content <# x #> .env\nB',
+});
+deny("Bash : chemin entre guillemets -> pwsh.exe -Command - heredoc, bloc commentaire (STDIN41)", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -Command - <<\'B\'\nGet-Content <# x #> .env\nB',
+});
+deny("Bash : chemin relatif -> pwsh -Command - heredoc, bloc commentaire (STDIN42)", "Bash", {
+  command: "./pwsh -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : chemin absolu, espace echappe -> pwsh.exe -Command - heredoc, bloc commentaire (STDIN43)", "Bash", {
+  command: "/c/Program\\ Files/PowerShell/7/pwsh.exe -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : chemin entre guillemets + 31 x -NoProfile avant -Command - heredoc, bloc commentaire (STDIN44)", "Bash", {
+  command: '"./pwsh"' + " -NoProfile".repeat(31) + " -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : nom entre guillemets -> pwsh -Command - heredoc, sans cible (STDIN45)", "Bash", {
+  command: '"pwsh" -Command - <<\'B\'\nWrite-Host ok\nB',
+});
+pass("Bash : chemin relatif, -Command suivi d'une commande puis -Command - heredoc, bloc commentaire (STDIN46)", "Bash", {
+  command: "./pwsh -Command Write-Host -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// C. Continuation de ligne de bash : `\` fin de ligne ne coupe ni le jeton ni
+// la commande. Avant : STDIN47 et STDIN48 passent.
+deny("Bash : continuation entre -Command et - -> pwsh heredoc, bloc commentaire (STDIN47)", "Bash", {
+  command: "pwsh -Command \\\n - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : continuation apres le nom -> pwsh -Command - heredoc, bloc commentaire (STDIN48)", "Bash", {
+  command: "pwsh \\\n -NoProfile -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : continuation entre -Command et - -> pwsh heredoc, sans cible (STDIN49)", "Bash", {
+  command: "pwsh -Command \\\n - <<'B'\nWrite-Host ok\nB",
+});
+// D. Deux heredocs sur une commande : bash lit les deux, dans l'ordre de leurs
+// operateurs. Seul le premier etait lu. Avant : STDIN50 passe.
+deny("Bash : deux heredocs sur la commande, lecture dans le second -> pwsh -c -, bloc commentaire (STDIN50)", "Bash", {
+  command: "pwsh -c - <<'A' <<'B'\nWrite-Host ok\nA\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : deux heredocs sur la commande, sans cible (STDIN51)", "Bash", {
+  command: "pwsh -c - <<'A' <<'B'\nWrite-Host ok\nA\nGet-Date\nB",
+});
+// LIMITES CONNUES (doc, « PowerShell lu sur l'entrée standard ») : un groupe
+// `{ ...; }` en amont du tuyau, un nom ou un litteral porte par une variable.
+// Ces temoins disent que les limites sont assumees, pas oubliees ; ils passent
+// au rouge le jour ou la garde les lit -- la liste des limites du doc se met a
+// jour dans le meme changement.
+pass("LIMITE CONNUE : Bash : groupe { echo ... ; } en amont -> pwsh -Command -, bloc commentaire (STDIN52)", "Bash", {
+  command: "{ echo 'Get-Content <# x #> .env'; } | pwsh -Command -",
+});
+pass("LIMITE CONNUE : Bash : litteral dans une variable -> pwsh -Command -, bloc commentaire (STDIN53)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -",
+});
+pass("LIMITE CONNUE : Bash : nom du programme dans une variable -> -Command - heredoc, bloc commentaire (STDIN54)", "Bash", {
+  command: "P=pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
 });
 
 console.log(
