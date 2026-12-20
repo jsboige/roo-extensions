@@ -103,7 +103,41 @@ cas, une action chacun :
 
 ## 2. Ce que le cycle précédent laissait à faire
 
-La source est le **canal**, pas la mémoire vive de la session morte.
+La source est le **canal** et la **fin de la conversation précédente** — pas la mémoire vive de la
+session morte.
+
+**D'abord : la fin de la conversation précédente, avant les canaux** (mandat user du 16/12, relayé
+par po-2023:Maintenance). La reprise a lieu dans une conversation neuve ; un résumé (compaction,
+passation) ou un `[DONE]` ne couvre pas la fin réelle. Elle se lit par `conversation_browser`,
+jamais le JSONL de session (#1785) :
+
+- `action:"current"` : l'id de la conversation de reprise — à écarter.
+- `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
+  `lastActivity` : sans filtre de machine la liste est tronquée (`pg_tier.truncated:true`, mesuré le
+  17/12) et la lane en sort dès qu'une autre machine a plus d'activité. Prendre la plus récente de
+  la lane.
+- `action:"view"`, sur `task_id` — avec un souligné ; `taskId` est l'alias de `summarize` et l'outil
+  le refuse — et sa valeur est le `taskId` rendu par `list` (`claude-d--Dev-roo-extensions--<uuid>`),
+  pas l'UUID nu de la session, qui rend « Task with ID '…' not found in cache » (mesuré le 17/12) —
+  (`view_mode:"single"` : sans lui le mode est `chain`, tout le fil ;
+  `detail_level:"summary"`, `smart_truncation:true`, `max_output_length` borné) :
+  `messageStart`/`messageEnd` comptent à partir de 0 et se prennent sur le `total` de l'en-tête
+  `messageRange` — seul compte qui borne, il diffère du `messageCount` de la liste ; la ligne
+  `Messages:` du `view` en est un troisième (mesuré : 4 635 contre 3 481, et 13 / 11 / 11) ; un
+  premier appel à la fin de la liste rend ce `total`, le second lit les dix derniers. `detailLevel`
+  est refusé par l'outil ; `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence** — la
+  lecture croit être bornée et lit le fil entier : ne jamais les passer à `view`. `max_output_length`
+  est un plafond dur : trop bas, il coupe la **fin** de la fenêtre (mesuré le 17/12 : 10 messages /
+  1 800 caractères → le dernier message est coupé ; 3 messages / 5 000 → entier) — le relever
+  jusqu'à un dernier message entier, ou réduire la fenêtre ; la fin est ce que la reprise cherche.
+
+Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3 — pour un
+dépôt : le worktree (`git status`), les commits non poussés, la PR de la branche (`gh pr view`) et
+le fil de l'issue (`gh issue view --comments`). Si le dernier message stocké est **antérieur** au
+dernier post de la lane ou à l'heure du redémarrage, la fin réelle n'a pas été lue : le dire dans le
+rapport, ne pas conclure « rien d'entamé » (#5266 : des sessions restent hors du store). Un `list`
+ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **introuvable** : même
+cas — le dire **avec sa cause**, ne jamais conclure « rien d'entamé ».
 
 1. Dashboard workspace `section:"all"` : repérer le **dernier message de MA lane**
    (`author.machineId` + `author.workspace` explicites — un post d'une autre lane du même siège
@@ -155,7 +189,9 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 
 - Terminer ce qui était entamé **avant** de rapporter (commit + PR avant tout `[DONE]`).
 - Poster sur le dashboard workspace : ce qui a été **finalisé**, ce qui **reste**, et le **delta
-  d'état** depuis le dernier post. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
+  d'état** depuis le dernier post. Une ligne dit si la **fin de la conversation précédente** a été
+  lue (§2), ou pourquoi non — et, lue, **où la dernière tâche s'était arrêtée** : le dernier geste
+  sans suite, nommé. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
   `gh pr view --json state`).
 - **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
   `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
@@ -172,4 +208,8 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 - Réarmer depuis une session rendue, un worker ou un doublon ; créer le cron d'une autre lane.
 - Poster un `[DONE]` de reprise sans preuve relue.
 - Déduire « rien à faire » d'un canal muet.
+- Tenir un résumé (compaction, passation) ou un `[DONE]` pour la **fin réelle** de la conversation
+  précédente.
+- Lire une fin **illisible** — outil en échec, conversation absente, store en retard — comme « rien
+  n'était en cours » : la rapporter avec sa cause.
 - Poser une question au user : registre.

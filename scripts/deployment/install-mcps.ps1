@@ -569,7 +569,8 @@ if ($installedMcps.Count -eq 0) {
                 "inspect_notebook", "manage_kernel", "execute_on_kernel", "execute_notebook",
                 "list_notebook_files", "get_notebook_info", "get_kernel_status", "cleanup_all_kernels",
                 "start_jupyter_server", "stop_jupyter_server", "manage_async_job", "list_kernels",
-                "system_info", "start_notebook_async", "execute_notebook_sync", "read_cells"
+                "system_info", "start_notebook_async", "execute_notebook_sync", "read_cells",
+                "normalize_notebook_newlines", "normalize_papermill_paths"
             )
             options       = @{ cwd = $jupyterCwd }
         }

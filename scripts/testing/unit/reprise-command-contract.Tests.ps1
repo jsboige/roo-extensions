@@ -34,6 +34,28 @@
 #   7. Already armed: the proof line also carries the last fire, compared
 #      with the cadence (an optional sixth slot) -- CronList proves
 #      registration, not firing.
+#   8. The end of the previous conversation is read FIRST, before the
+#      channels (#5475, 2026-12-17, user mandate relayed by po-2023:Maintenance):
+#      by conversation_browser, never the session JSONL (#1785); the list is
+#      filtered by machine and workspace and is truncated without the machine
+#      filter, the reprise session ("current") is excluded, the view takes
+#      task_id (taskId is the summarize alias), is bounded on the "messageRange"
+#      total (the only count that bounds: the list's messageCount and the view's
+#      "Messages:" line are two others, measured 4635 vs 3481 and 13/11/11),
+#      detailLevel is refused but startIndex/endIndex are IGNORED SILENTLY
+#      (review 6384919225), task_id takes the taskId returned by list
+#      (prefixed, not the bare session UUID), max_output_length is a hard cap
+#      that cuts the END of the window when too low (review 6386103336),
+#      a stale store is said in the report instead of
+#      concluded as "nothing started", the closing report says whether the
+#      previous end was read, and "Ne pas faire" forbids holding a summary or a
+#      [DONE] for the real end.
+#   9. An unreadable end is reported with its cause, never read as "nothing
+#      was in flight": tool failure (list or view), absent conversation and
+#      stale store alike (#5476, 2026-12-19 -- what rx#5477 left); "Ne pas
+#      faire" forbids that reading; the artifact check names the worktree
+#      status, the unpushed commits, the PR of the branch and the issue
+#      thread; the closing report names where the last task had stopped.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -82,6 +104,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             # Whitespace folded and bold markers dropped: a clause split by a
             # line wrap or by ** reads the same as when it is written plain.
             $s1n = ($s1 -replace '\s+', ' ') -replace '\*\*', ''
+            $s2n = (($Text.Substring($i2, $i4 - $i2)) -replace '\s+', ' ') -replace '\*\*', ''
             $s5n = (($Text.Substring($i5, $inpf - $i5)) -replace '\s+', ' ') -replace '\*\*', ''
             $npf = $Text.Substring($inpf)
 
@@ -171,6 +194,90 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
                 $findings += 'catch-up: "ce tour est le cycle" is not the reason -- a turn may be unrelated to the cycle'
             }
 
+            # Point 8: the end of the previous conversation is read first, by
+            # conversation_browser, and a stale store is said, not concluded
+            # (#5475, 2026-12-17).
+            if ($s2n -notmatch 'fin de la conversation pr.c.dente, avant les canaux') {
+                $findings += 'previous end: section 2 must read the end of the previous conversation first, before the channels'
+            }
+            if ($s2n -notmatch 'La source est le canal et la fin de la conversation pr.c.dente') {
+                $findings += 'previous end: the channel is not the only source any more -- the end of the previous conversation is'
+            }
+            foreach ($word in @('conversation_browser', 'jamais le JSONL de session', 'action:"current"', 'action:"list"', 'workspacePathMatch:"normalized"', 'action:"view"', 'messageRange', 'du `messageCount` de la liste')) {
+                if (-not $s2n.Contains($word)) { $findings += "previous end: the read is not specified: $word is missing" }
+            }
+            # The machine filter has its own clause: "machineId" alone is also
+            # met in "author.machineId" further down section 2, so a mutant of
+            # the list line alone would otherwise change nothing (review
+            # 6384919225, P3).
+            if ($s2n -notmatch 'avec `machineId`, `workspace`') {
+                $findings += 'previous end: the list must be filtered by machineId, workspace and workspacePathMatch -- the machine filter is what keeps the lane in the list'
+            }
+            if ($s2n -notmatch 'sans filtre de machine la liste est tronqu.e ') {
+                $findings += 'previous end: without the machine filter the list is truncated -- said as measured'
+            }
+            if ($s2n -notmatch 'sur `task_id`') {
+                $findings += 'previous end: view takes task_id -- taskId is the summarize alias and the tool refuses it'
+            }
+            # Review 6386103336: the value is the prefixed taskId of list, not
+            # the bare session UUID (measured: "not found in cache").
+            if ($s2n -notmatch 'sa valeur est le `taskId` rendu par `list`') {
+                $findings += 'previous end: task_id takes the taskId returned by list (prefixed), not the bare session UUID'
+            }
+            if ($s2n -notmatch 'pas l.UUID nu de la session') {
+                $findings += 'previous end: the bare session UUID is said to be enough for task_id'
+            }
+            # Review 6386103336: a too-low max_output_length cuts the END of
+            # the window -- the symmetric defect of a read that looks bounded.
+            if ($s2n -notmatch 'trop bas, il coupe la fin de la fen.tre') {
+                $findings += 'previous end: max_output_length is a hard cap that cuts the END of the window when too low'
+            }
+            if ($s2n -notmatch 'le relever jusqu.+un dernier message entier, ou r.duire la fen.tre') {
+                $findings += 'previous end: a cut end is raised to a whole last message, or the window is reduced'
+            }
+            if ($s2n -notmatch 'messageRange` .\s+seul compte qui borne') {
+                $findings += 'previous end: the messageRange total is the only count that bounds the view -- the list messageCount and the view "Messages:" line are two others'
+            }
+            # Measured 2026-12-17 (review 6384919225, P2): detailLevel is
+            # refused, startIndex alone raises nothing and the view renders
+            # the whole thread. The first version of this command said "the
+            # tool rejects them": wrong for startIndex, and the dangerous
+            # half -- a bounded-looking read that is not bounded.
+            if ($s2n -notmatch 'startIndex`/`endIndex` \(`summarize`\) sont ignor.s en silence') {
+                $findings += 'previous end: startIndex/endIndex are IGNORED SILENTLY by view, not rejected -- the read must say so'
+            }
+            if ($s2n -match 'outil les refuse') {
+                $findings += 'previous end: "the tool rejects them" is the measured-wrong sentence -- detailLevel is refused, startIndex is ignored silently'
+            }
+            if ($s2n -notmatch 'la fin r.elle n.a pas .t. lue : le dire dans le rapport, ne pas conclure') {
+                $findings += 'previous end: a store whose end is stale must be said in the report, never concluded as "nothing started"'
+            }
+            if ($s2n -notmatch 'il diff.re du `messageCount` de la liste') {
+                $findings += 'previous end: the view bound must be taken from the messageRange total, which differs from the list messageCount'
+            }
+            if ($s5n -notmatch 'fin de la conversation pr.c.dente a .t. lue') {
+                $findings += 'previous end: the closing report must say whether the previous end was read (section 2)'
+            }
+            if ($npf -notmatch 'Tenir un r.sum. .*fin r.elle\*{0,2} de la conversation\s+pr.c.dente') {
+                $findings += '"Ne pas faire": a summary (compaction, handover) or a [DONE] must not be held for the real end of the previous conversation'
+            }
+            # #5476: an unreadable end -- tool failure or absent conversation,
+            # not only a stale store -- is said with its cause, never read as
+            # "nothing was in flight"; the artifact check names its tools;
+            # the closing report names where the last task had stopped.
+            if ($s2n -notmatch 'Un `list` ou un `view` en .chec .*?une conversation introuvable : m.me cas . le dire avec sa cause, ne jamais conclure') {
+                $findings += 'previous end: a list or view failure, or an absent conversation, must be said with its cause, never concluded as "nothing started"'
+            }
+            if ($npf -notmatch '(?m)^- Lire une fin \*\*illisible\*\* [^\r\n]*comme . rien\r?\n  n..tait en cours . : la rapporter avec sa cause') {
+                $findings += '"Ne pas faire": an unreadable end (tool failure, absent conversation, stale store) must not be read as "nothing was in flight" -- it is reported with its cause'
+            }
+            if ($s2n -notmatch 'le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\) et le fil de l.issue \(`gh issue view --comments`\)') {
+                $findings += 'previous end: the artifact check of what was in flight names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
+            }
+            if ($s5n -notmatch 'o. la derni.re t.che s..tait arr.t.e : le dernier geste sans suite, nomm.\.') {
+                $findings += 'previous end: the closing report must name where the last task had stopped (the last gesture without a follow-up)'
+            }
+
             return $findings
         }
 
@@ -212,6 +319,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         ($findings -join "`n") | Should -Match 'case "handed over"'
         ($findings -join "`n") | Should -Match 'deferred tools'
         ($findings -join "`n") | Should -Match 'DONE gate'
+        ($findings -join "`n") | Should -Match 'previous end'
     }
 
     It 'the command of the repo holds the contract (each finding names the clause)' {
@@ -340,5 +448,166 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'already armed: the proof line must carry the last fire'
         $findings | Should -Not -Match 'case "already armed"'
+    }
+
+    It 'MUTANT 20: the previous-end paragraph is dropped (the 2026-12-16 state)' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s)La source est le \*\*canal\*\* et la \*\*fin de la conversation pr.c.dente\*\* . pas la m.moire vive de la\s+session morte\..*?1\. Dashboard workspace' -Put ('La source est le **canal**, pas la memoire vive de la session morte.' + "`r`n`r`n" + '1. Dashboard workspace')
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: section 2 must read the end'
+        $findings | Should -Match 'the read is not specified: conversation_browser'
+        $findings | Should -Not -Match 'case "missing"'
+        $findings | Should -Not -Match 'previous end: the closing report'
+    }
+
+    It 'MUTANT 21: the previous end is read after the channels, not before' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'avant les canaux\*\* \(mandat user' -Put 'apres tous les canaux** (mandat user'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: section 2 must read the end'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 22: the conversation list loses its workspace-path match mode' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'workspacePathMatch:"normalized"' -Put 'workspacePathMatch:"exact"'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the read is not specified: workspacePathMatch:"normalized"'
+        $findings | Should -Not -Match 'previous end: section 2'
+    }
+
+    It 'MUTANT 23: the JSONL of the session comes back as the source' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'jamais le JSONL de session' -Put 'ou le JSONL de session'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the read is not specified: jamais le JSONL de session'
+        $findings | Should -Not -Match 'previous end: a store whose end is stale'
+    }
+
+    It 'MUTANT 24: a stale store is concluded instead of said' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire dans le\s+rapport, ne pas conclure' -Put 'conclure qu aucune tache etait en cours'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: a store whose end is stale'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 25: "Ne pas faire" loses the ban on summary-as-real-end' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?m)^- Tenir un r.sum. \([^\r\n]*\r?\n[^\r\n]*\r?\n' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'a summary \(compaction, handover\)'
+        $findings | Should -Not -Match 'previous end: section 2'
+    }
+
+    It 'MUTANT 26: the closing report no longer says whether the end was read' {
+        # Only the "whether read" clause goes: the clause on where the last
+        # task stopped stays. Removing both let the generic assertion pass on
+        # the other rule's finding, and the control proved nothing (19/12).
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une ligne dit si la \*\*fin de la conversation pr.c.dente\*\* a .t.\r?\n  lue \(..\), ou pourquoi non(?= . et, lue, \*\*o. la derni.re t.che s..tait arr.t.e\*\* : le dernier geste)' -Put 'Une ligne dit seulement ceci'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the closing report must say whether the previous end was read'
+        $findings | Should -Not -Match 'the closing report must name where the last task had stopped'
+        $findings | Should -Not -Match '"Ne pas faire"'
+    }
+
+    It 'MUTANT 27: the view count is taken from the list, not from messageRange' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'diff.re du `messageCount` de la liste' -Put 'vient du `messageCount` de la liste'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the view bound must be taken from the messageRange total'
+        $findings | Should -Not -Match 'previous end: a store whose end is stale'
+    }
+
+    It 'MUTANT 28: the conversation list loses its machine filter' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'avec `machineId`, `workspace`' -Put 'avec `machine`, `workspace`'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: the list must be filtered by machineId'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 29: view is called with taskId, the summarize alias' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sur `task_id` . avec un soulign. ; `taskId` est l.alias de `summarize` et l.outil\s+le refuse ' -Put 'sur `taskId` '
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: view takes task_id'
+        $findings | Should -Not -Match 'the read is not specified'
+    }
+
+    It 'MUTANT 30: the list without the machine filter is said to be complete' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'la liste est tronqu.e ' -Put 'la liste est entiere '
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: without the machine filter the list is truncated'
+        $findings | Should -Not -Match 'the list must be filtered by machineId'
+    }
+
+    It 'MUTANT 31: the messageRange total is said to be one count among others' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'seul compte qui borne' -Put 'un compte parmi trois'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'previous end: the messageRange total is the only count that bounds the view'
+        $findings | Should -Not -Match 'the view bound must be taken from the messageRange total'
+    }
+
+    It 'MUTANT 32: startIndex/endIndex are no longer said to be ignored silently' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sont \*\*ignor.s en silence\*\*' -Put 'sont sans effet'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
+        $findings | Should -Not -Match 'measured-wrong sentence'
+    }
+
+    It 'MUTANT 33: the measured-wrong sentence comes back -- "the tool rejects them"' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '`detailLevel`\s+est refus. par\s+l.outil ; `startIndex`/`endIndex` \(`summarize`\) sont \*\*ignor.s en silence\*\*' -Put '`detailLevel` et `startIndex` appartiennent a `summarize` : l outil les refuse ; `endIndex`'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'the measured-wrong sentence'
+        $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
+    }
+
+    It 'MUTANT 34: task_id value loses the prefixed taskId of list' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'et sa valeur est le `taskId` rendu par `list` \(`claude-d--Dev-roo-extensions--<uuid>`\),\s+pas l.UUID nu de la session, qui rend ' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'task_id takes the taskId returned by list'
+        $findings | Should -Not -Match 'previous end: view takes task_id'
+    }
+
+    It 'MUTANT 35: the max_output_length cut-end sentence is dropped' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s) `max_output_length`\s+est un plafond dur.*?la reprise cherche\.\s*' -Put ' '
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'cuts the END of the window'
+        $findings | Should -Match 'raised to a whole last message'
+        $findings | Should -Not -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
+    }
+
+    It 'MUTANT 36: the unreadable-end sentence is dropped (the rx#5477 state)' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Un `list`\s+ou un `view` \*\*en .chec\*\*[\s\S]*?rien d.entam. .\.\s*' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'a list or view failure'
+        $findings | Should -Not -Match 'a store whose end is stale'
+    }
+
+    It 'MUTANT 37: an unreadable end is concluded instead of said with its cause' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire \*\*avec sa cause\*\*, ne jamais\s+conclure' -Put 'conclure qu aucune tache n etait en cours'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'a list or view failure'
+        $findings | Should -Not -Match 'a store whose end is stale'
+    }
+
+    It 'MUTANT 38: "Ne pas faire" loses the ban on reading an unreadable end as empty' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?m)^- Lire une fin \*\*illisible\*\*[^\r\n]*\r?\n[^\r\n]*\r?\n' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'an unreadable end \(tool failure'
+        $findings | Should -Not -Match 'a summary \(compaction'
+    }
+
+    It 'MUTANT 39: the closing report no longer names where the last task stopped' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '\s+. et, lue, \*\*o. la derni.re t.che s..tait arr.t.e\*\* : le dernier geste\s+sans suite, nomm.\.' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'must name where the last task had stopped'
+        $findings | Should -Not -Match 'the closing report must say whether'
+    }
+
+    It 'MUTANT 40: the artifact check loses its named artifacts' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' . pour un\r?\nd.p.t : le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\) et\r?\nle fil de l.issue \(`gh issue view --comments`\)' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
+        $findings | Should -Not -Match 'the closing report'
+    }
+
+    It 'MUTANT 41: the artifact check loses the issue thread only' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' et\r?\nle fil de l.issue \(`gh issue view --comments`\)' -Put ''
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
+        $findings | Should -Not -Match 'the closing report'
     }
 }
