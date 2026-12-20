@@ -1830,7 +1830,15 @@ function scanDotNetReads(text, cds, ctx) {
     const anchors = anchorsOf(cwd);
     const tokens = tokensOf(stripComments(inner, ctx.tool), false, true);
     const hit = classifyTokens(tokens, cwd, anchors);
-    if (hit) return hit;
+    // #5538 : un refus rendu laissait l'index du motif (drapeau `g`) a la fin
+    // de l'appel refuse ; sur le MEME module, l'appel suivant ratait une lecture
+    // placee avant lui (son `test` partait de cet index). Le vrai hook n'en
+    // voit rien -- un processus par commande ; un differentiel ou un banc en
+    // processus mesurait un trou qui n'existe pas en production.
+    if (hit) {
+      DOTNET_READ_RE.lastIndex = 0;
+      return hit;
+    }
     if (tokens.some((tok) => isDoubtful(tok, anchors))) doubtful = true;
   }
   return { hit: null, doubtful };

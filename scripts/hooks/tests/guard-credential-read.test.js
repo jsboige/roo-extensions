@@ -2516,6 +2516,25 @@ pass("contre-epreuve : fileFed remis a zero au point-virgule", "PowerShell", {
   command: "gci * | Out-Null; gc x.txt",
 });
 
+// --- #5538 : un refus rendu laissait l'index du motif .NET en avance ---------------
+// Boite blanche, EN PROCESSUS : le vrai hook rend un verdict par processus et ne
+// peut pas voir ce defaut. Sur le MEME module, `scanDotNetReads` rendait un refus
+// sans remettre `DOTNET_READ_RE.lastIndex` a zero ; l'appel suivant, dont la
+// lecture etait placee AVANT celle du refus, partait de cet index (`test` avec le
+// drapeau `g`) et rendait `{ hit: null }` (mesure 19/12, myia-web1 ; marqueurs
+// synthetiques). Temoin : deux appels sur le meme module, le second place la
+// lecture en tete du texte. Sur la garde sans la remise a zero, la seconde
+// assertion est rouge et les deux autres vertes.
+{
+  const netRead = "[System.IO.File]::ReadAllText('" + ".env" + "')";
+  const first5538 = GUARD.scanCommand("zzzz ".repeat(100) + netRead, "PowerShell");
+  check("#5538 : meme module, le premier appel refuse", !!first5538.hit, JSON.stringify(first5538));
+  const second5538 = GUARD.scanCommand(netRead, "PowerShell");
+  check("#5538 : meme module, l'appel suivant refuse une lecture placee AVANT", !!second5538.hit, JSON.stringify(second5538));
+  const third5538 = GUARD.scanCommand("[System.IO.File]::ReadAllText('a.txt')", "PowerShell");
+  check("#5538 : contre-epreuve, lecture benigne apres un refus", !third5538.hit, JSON.stringify(third5538));
+}
+
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
 //   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
