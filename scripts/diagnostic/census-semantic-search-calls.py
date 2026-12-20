@@ -6,16 +6,21 @@ transcripts under ``<project>/<uuid>/subagents/``) this script lists each call t
 ``codebase_search`` and to ``roosync_search`` stamped inside ``--since`` .. ``--until``, with what
 the tool returned and what the agent did next in the same turn:
 
-* the call     : timestamp, session, origin (session or sub-agent), turn, tool, requested mode,
-                 input parameters, query profile (language by a stop-word heuristic, keyword count);
+* the call     : timestamp, seat (``--seat``, default the local ``COMPUTERNAME``, else the host
+                 name), session, origin (session or sub-agent), turn, tool, requested mode, input
+                 parameters, query profile (language by a stop-word heuristic, keyword count);
 * the result   : error flag, parse state, returned mode, result count, collection / variant /
                  writer / fallback / recall-budget information, the result items (file paths or
-                 task ids);
-* the follow-up: the next ``--window`` tool calls of the same turn (tool name and target only),
-                 the result items touched afterwards, the number of locating calls;
+                 task ids), the ``codebase_search`` status;
+* the follow-up: the next tool calls of the same turn, up to the next invite -- the whole turn by
+                 default, ``--window N`` bounds them to N (tool name and target only) --, the
+                 result items touched afterwards, the number of locating calls;
 * a proposal   : ``ERREUR`` | ``ILLISIBLE`` | ``SANS-RESULTAT`` | ``ZERO-RESULTAT`` |
                  ``RESULTAT-UTILISE`` | ``AUTRE-CHEMIN`` | ``SANS-SUITE`` -- a proposal only: the
-                 HIT / MISS labels of #5564 are decided on review, then checked against the log;
+                 HIT / MISS labels of #5564 are decided on review, then checked against the log.
+                 ``ERREUR`` covers a call flagged in error and a ``codebase_search`` the tool
+                 answered without a served search (a status other than ``success``: no collection,
+                 unreachable backend), even when rendered with ``isError: false``;
 * the protocol : explicit ``workspace``, ``directory_prefix``, rank of the call among the
                  in-scope (semantic) search calls of its turn.
 
@@ -35,8 +40,9 @@ the result arrives.
 
 Reading limits said by the summary: the calls seen before the first invite of the window sit in
 turn 0 (origin unknown) and are kept out of the count of turns with several search calls; a file
-that cannot be read whole is counted as unreadable, never read as empty; a transcript is selected
-on its modification date, so a restored file with an old modification date is missed.
+that cannot be read whole is counted as unreadable, never read as empty; a record whose timestamp
+is missing or unreadable is skipped and counted (``unreadable timestamps``); a transcript is
+selected on its modification date, so a restored file with an old modification date is missed.
 
 What the script prints by default: counts, and labels of closed categories (a value outside its
 vocabulary is counted as ``other``; a raw string of a transcript or of a tool output is never a
@@ -61,6 +67,7 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 import re
 import statistics
 import sys
@@ -71,7 +78,6 @@ ORGAN = "census-semantic-search-calls"
 ISSUE = 5564
 
 DEFAULT_DAYS = 30
-DEFAULT_WINDOW = 12
 DEFAULT_QUERY_CHARS = 90
 TARGET_CHARS = 110
 VALUE_CHARS = 300
@@ -115,7 +121,13 @@ FOOTER_RE = re.compile(r"\[⏱[^\]]*?(?<![\d.])(\d+(?:\.\d+)?)s\]\s*$")
 ROOSYNC_ACTIONS = (MODE_SEMANTIC, "text", "diagnose", "inconnu")
 TURN_ORIGINS = ("human", "scheduled", "sdk", "task_notification", "peer", "inconnu")
 RETURNED_MODES = (MODE_SEMANTIC, "text", "diagnose")
-CODEBASE_STATUSES = ("success", "collection_not_found", "qdrant_unreachable", "error")
+# codebase_search status: "success", the failure modes of the tool's error classifier
+# (search-error-classifier.ts -- collection_not_found comes back with isError:false,
+# embedding_unreachable with isError:true), and a bare "error" of older outputs
+CODEBASE_STATUSES = ("success", "collection_not_found", "qdrant_unreachable", "error",
+                     "embedding_unreachable", "embedding_timeout", "embedding_endpoint_not_found",
+                     "qdrant_client_failure", "qdrant_proxy_drop", "qdrant_backend_slow",
+                     "qdrant_collection_missing", "auth_failed", "resource_exhausted", "unknown")
 RELEVANCE_LABELS = ("good", "moderate", "low", "marginal", "text-match")
 INDEX_ORIGINS = ("main", "supplement")
 # a free label (a host name, a file kind): one short token, without space nor path separator
@@ -180,6 +192,17 @@ def token(value):
     if value is None:
         return "none"
     return value if isinstance(value, str) and SAFE_TOKEN_RE.match(value) else "other"
+
+
+def seat_token(value):
+    """A seat name read as a short lower-case token; ``None`` when it is not one."""
+    name = value.strip().lower() if isinstance(value, str) else ""
+    return name if SAFE_TOKEN_RE.match(name) else None
+
+
+def default_seat():
+    """The local seat: ``COMPUTERNAME`` (Windows), else the host name, as a plain token."""
+    return seat_token(os.environ.get("COMPUTERNAME") or platform.node() or "")
 
 
 def design_kinds(kinds):
@@ -421,6 +444,35 @@ def outside_prefix(record):
                if isinstance(it.get("path"), str) and not norm(it["path"]).startswith(prefix))
 
 
+def not_served(record):
+    """A ``codebase_search`` the tool answered without a served search: a status other than
+    ``success`` (``collection_not_found`` is rendered with ``isError: false``). A result without a
+    status string is left undecided."""
+    returned = record.get("returned")
+    if record["tool"] != TOOL_CODEBASE or not isinstance(returned, dict):
+        return False
+    status = returned.get("status")
+    return isinstance(status, str) and status != "success"
+
+
+def served(record):
+    """A search the tool actually served: parsed JSON, not flagged in error, and for
+    ``codebase_search`` a ``success`` status -- a missing or non-string status is undecided and
+    counts as served neither way."""
+    result = record["result"]
+    if result is None or result["is_error"] or result["parse"] != "json":
+        return False
+    if record["tool"] == TOOL_CODEBASE:
+        returned = record.get("returned")
+        return isinstance(returned, dict) and returned.get("status") == "success"
+    return True
+
+
+def served_zero(record):
+    """A served search that returned nothing: served, result count 0."""
+    return served(record) and record["n"] == 0
+
+
 def propose(record):
     result = record["result"]
     if result is None:
@@ -429,6 +481,8 @@ def propose(record):
         return P_ERREUR
     if result["parse"] != "json":
         return P_ILLISIBLE
+    if not_served(record):
+        return P_ERREUR
     if record["n"] == 0:
         return P_ZERO
     if record["touched"]:
@@ -459,9 +513,11 @@ def node_signature(entry):
     return entry.get("timestamp"), entry.get("type"), digest
 
 
-def scan_file(path, root, since, until, window, seen_nodes=None, shared=None):
+def scan_file(path, root, since, until, window=None, seen_nodes=None, shared=None, seat=None):
     """Scan one transcript. Returns ``(calls, stats)``.
 
+    ``window`` bounds the tool calls read after each search call of its turn (``None``: the whole
+    turn); ``seat`` is the name stamped on every record.
     ``seen_nodes`` (uuids) is shared by the caller across the files, so a range re-appended into
     another file is counted once; the nodes of a file are committed only when it is read whole.
     ``shared`` carries the tool_use ids and the calls waiting for their result across the files,
@@ -469,7 +525,7 @@ def scan_file(path, root, since, until, window, seen_nodes=None, shared=None):
     its result came is read again when the result arrives."""
     calls = []
     stats = {"rewritten_nodes": 0, "uuid_collisions": 0, "forked_uses": 0, "duplicate_results": 0,
-             "invites": 0, "orphan_results": 0, "legacy_prompts": 0}
+             "invites": 0, "orphan_results": 0, "legacy_prompts": 0, "unreadable_timestamps": 0}
     seen_nodes = set() if seen_nodes is None else seen_nodes
     shared = {} if shared is None else shared
     staged, signatures = set(), shared.setdefault("signatures", {})
@@ -506,7 +562,11 @@ def scan_file(path, root, since, until, window, seen_nodes=None, shared=None):
             if event["kind"] != "search":
                 continue
             record = event["call"]
-            later = events[i + 1 : i + 1 + window]
+            # the whole turn follows by default; a window keeps the N calls that come next.
+            # Whole turn: O(search calls x tool calls of the turn) follow-up views, written to
+            # --out as they are (measured on the po-2026 corpus: 1,901 entries for 54 in-scope
+            # calls, max 157 per call); --window N bounds the cost of a very long turn.
+            later = events[i + 1:] if window is None else events[i + 1 : i + 1 + window]
             # the rank counts the in-scope (semantic) calls of the turn only
             rank += 1 if record["in_scope"] else 0
             record["search_rank_in_turn"] = rank if record["in_scope"] else None
@@ -539,7 +599,11 @@ def scan_file(path, root, since, until, window, seen_nodes=None, shared=None):
                 staged.add(node)
                 signatures[node] = node_signature(entry)
             day = to_date(entry.get("timestamp"))
-            if day is None or not since <= day <= until:
+            if day is None:
+                # no readable stamp: the record cannot be placed in the window -- counted, skipped
+                stats["unreadable_timestamps"] += 1
+                continue
+            if not since <= day <= until:
                 continue
             message = entry.get("message")
             if not isinstance(message, dict):
@@ -592,6 +656,7 @@ def scan_file(path, root, since, until, window, seen_nodes=None, shared=None):
                             "ts": ts,
                             "date": day.isoformat(),
                             "week": "%s-W%02d" % (day.isocalendar()[0], day.isocalendar()[1]),
+                            "seat": seat,
                             "session": session,
                             "origin": "subagent" if sidechain else origin,
                             "turn": state["turn"],
@@ -679,7 +744,7 @@ def select_files(root, projects, since):
 # --------------------------------------------------------------------------- summary
 
 
-def summarize(calls):
+def summarize(calls, seat=None, window=None):
     scoped = [c for c in calls if c["in_scope"]]
     durations = sorted(c["duration_ms"] for c in scoped if isinstance(c["duration_ms"], int))
     footers = sorted(c["result"]["footer_s"] for c in scoped
@@ -702,6 +767,8 @@ def summarize(calls):
         return round(values[min(len(values) - 1, int(len(values) * 0.9))], 1) if values else None
 
     return {
+        "seat": seat,
+        "followup_window": "whole-turn" if window is None else window,
         "calls_total": len(calls),
         "calls_in_scope": len(scoped),
         "sessions": len({c["session"] for c in calls}),
@@ -718,9 +785,12 @@ def summarize(calls):
         "by_returned_mode": dict(Counter(cat((c["returned"] or {}).get("returned_mode"), RETURNED_MODES)
                                          for c in scoped)),
         "errors": sum(1 for c in scoped if c["result"] and c["result"]["is_error"]),
+        "codebase_not_served": sum(1 for c in codebase if not_served(c)),
         "fallback_true": sum(1 for c in scoped if (c["returned"] or {}).get("fallback_used") is True),
-        "zero_result": sum(1 for c in scoped if c["n"] == 0),
-        "zero_with_directory_prefix": sum(1 for c in scoped if c["n"] == 0 and c["directory_prefix"]),
+        # zero result counts the served searches only: an unserved search did not run, a status
+        # that is missing or not a string is served neither way
+        "zero_result": sum(1 for c in scoped if served_zero(c)),
+        "zero_with_directory_prefix": sum(1 for c in scoped if served_zero(c) and c["directory_prefix"]),
         "workspace_explicit": sum(1 for c in scoped if c["workspace_explicit"]),
         "directory_prefix": sum(1 for c in scoped if c["directory_prefix"]),
         "by_query_lang": dict(Counter(c["query_profile"]["lang"] for c in scoped)),
@@ -761,12 +831,16 @@ def summarize(calls):
 
 def print_summary(summary, stats, scope_line):
     print("[%s] #5564 — %s" % (ORGAN, scope_line))
+    print("seat: %s | follow-up read after each search call: %s"
+          % (summary["seat"], "the whole turn" if summary["followup_window"] == "whole-turn"
+             else "%s tool call(s)" % summary["followup_window"]))
     print("files scanned: %s (unreadable: %s) | invites: %s (decided by the text tag: %s) | "
           "rewritten nodes collapsed: %s | uuid collisions: %s | forked tool_use: %s | "
-          "duplicate results: %s | orphan results: %s"
+          "duplicate results: %s | orphan results: %s | unreadable timestamps: %s"
           % (stats["files"], stats["unreadable_files"], stats["invites"], stats["legacy_prompts"],
              stats["rewritten_nodes"], stats["uuid_collisions"],
-             stats["forked_uses"], stats["duplicate_results"], stats["orphan_results"]))
+             stats["forked_uses"], stats["duplicate_results"], stats["orphan_results"],
+             stats["unreadable_timestamps"]))
     print("calls: total %s | in scope (semantic) %s | sessions %s | sub-agent calls %s"
           % (summary["calls_total"], summary["calls_in_scope"], summary["sessions"], summary["subagent_calls"]))
     print("by tool and requested mode: %s" % summary["by_tool_and_mode"])
@@ -774,9 +848,10 @@ def print_summary(summary, stats, scope_line):
     print("proposals (in scope): %s" % summary["by_proposal"])
     for tool, counts in summary["proposal_by_tool"].items():
         print("  %s: %s" % (tool, counts))
-    print("returned mode: %s | fallback true: %s | zero result: %s (with directory_prefix: %s) | errors: %s"
+    print("returned mode: %s | fallback true: %s | zero result: %s (served searches only; with "
+          "directory_prefix: %s) | codebase_search not served: %s | errors: %s"
           % (summary["by_returned_mode"], summary["fallback_true"], summary["zero_result"],
-             summary["zero_with_directory_prefix"], summary["errors"]))
+             summary["zero_with_directory_prefix"], summary["codebase_not_served"], summary["errors"]))
     print("durations: median %s ms, max %s ms | tool footer: median %s s, p90 %s s"
           % (summary["median_duration_ms"], summary["max_duration_ms"],
              summary["median_footer_s"], summary["p90_footer_s"]))
@@ -819,18 +894,21 @@ def print_table(calls, query_chars):
 
 
 STAT_KEYS = ("rewritten_nodes", "uuid_collisions", "forked_uses", "duplicate_results", "invites",
-             "orphan_results", "legacy_prompts")
+             "orphan_results", "legacy_prompts", "unreadable_timestamps")
 
 
-def run(root, projects, since, until, window):
-    """Returns ``(calls, summary, stats)``; ``stats['files']`` is the number of transcripts read."""
+def run(root, projects, since, until, window=None, seat=None):
+    """Returns ``(calls, summary, stats)``; ``stats['files']`` is the number of transcripts read.
+    ``window`` bounds the follow-up read after each search call (``None``: the whole turn, ``0``:
+    none); ``seat`` is stamped on every record (``None``: the local seat)."""
+    seat = default_seat() if seat is None else seat_token(seat)
     files = select_files(root, projects, since)
     calls = []
     stats = {"files": 0, "unreadable_files": 0, **dict.fromkeys(STAT_KEYS, 0)}
     seen_nodes, shared = set(), {}
     for path in files:
         try:
-            found, file_stats = scan_file(path, root, since, until, window, seen_nodes, shared)
+            found, file_stats = scan_file(path, root, since, until, window, seen_nodes, shared, seat)
         except (OSError, ValueError, TypeError, KeyError):
             # a file that could not be read whole is counted, never read as empty
             stats["unreadable_files"] += 1
@@ -840,7 +918,7 @@ def run(root, projects, since, until, window):
         for key in STAT_KEYS:
             stats[key] += file_stats[key]
     calls.sort(key=lambda c: (epoch(c["ts"]), c["session"], c["id"]))
-    return calls, summarize(calls), stats
+    return calls, summarize(calls, seat, window), stats
 
 
 def parse_date(value):
@@ -848,6 +926,13 @@ def parse_date(value):
         return datetime.date.fromisoformat(value)
     except ValueError:
         raise argparse.ArgumentTypeError("date attendue AAAA-MM-JJ : %r" % value)
+
+
+def parse_seat(value):
+    seat = seat_token(value)
+    if seat is None:
+        raise argparse.ArgumentTypeError("nom de siège attendu (lettres, chiffres, « . », « _ », « - ») : %r" % value)
+    return seat
 
 
 def main(argv=None):
@@ -867,8 +952,12 @@ def main(argv=None):
                         help="first stamped day, UTC (default: 30 days ago); a transcript is read only "
                              "if it was modified since that day")
     parser.add_argument("--until", type=parse_date, help="last stamped day, UTC (default: today)")
-    parser.add_argument("--window", type=int, default=DEFAULT_WINDOW,
-                        help="tool calls of the same turn examined after each search call (default %s)" % DEFAULT_WINDOW)
+    parser.add_argument("--window", type=int, default=None,
+                        help="tool calls of the same turn examined after each search call (default: "
+                             "the whole turn; 0 = no follow-up)")
+    parser.add_argument("--seat", type=parse_seat, default=None,
+                        help="seat name stamped on every record and the summary (default: "
+                             "COMPUTERNAME, lower-cased, else the host name)")
     parser.add_argument("--table", action="store_true", help="also print one line per in-scope call (query cut)")
     parser.add_argument("--query-chars", type=int, default=DEFAULT_QUERY_CHARS)
     parser.add_argument("--out", help="directory for calls.jsonl and summary.json: full records (queries, cut "
@@ -887,7 +976,8 @@ def main(argv=None):
         print("[%s] --since is after --until" % ORGAN, file=sys.stderr)
         return EXIT_NOTHING_MEASURED
 
-    calls, summary, stats = run(root, args.project, since, until, max(args.window, 0))
+    window = None if args.window is None else max(args.window, 0)
+    calls, summary, stats = run(root, args.project, since, until, window, args.seat)
     scope_line = "since %s until %s | projects %s" % (since, until, args.project or "*")
     if stats["files"] == 0:
         print("[%s] no transcript selected — nothing measured. %s" % (ORGAN, scope_line), file=sys.stderr)
@@ -902,7 +992,9 @@ def main(argv=None):
             for c in calls:
                 fh.write(json.dumps(c, ensure_ascii=False) + "\n")
         with open(out / "summary.json", "w", encoding="utf-8") as fh:
-            json.dump({"organ": ORGAN, "issue": ISSUE, "scope": scope_line, "window": args.window,
+            json.dump({"organ": ORGAN, "issue": ISSUE, "scope": scope_line,
+                       # "whole-turn" or the --window bound: the default says what it reads
+                       "window": summary["followup_window"],
                        "stats": stats, "summary": summary}, fh, ensure_ascii=False, indent=2)
     return EXIT_MEASURED
 
