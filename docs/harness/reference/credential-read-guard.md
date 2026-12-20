@@ -115,6 +115,13 @@ passait. Seuls `cd`, `pushd`, `Set-Location` et `sl` sont lus, et le premier mot
 pour le dossier : `Push-Location`, `chdir`, `cd --`, `cd -L`, `cd -Path`, `cd -LiteralPath`,
 `Set-Location -Path` ne portent pas l'ancre (résidu mesuré, voir « Bilan de la revue indépendante »).
 
+Le `cd` d'ancre qui **suit un retour chariot seul** porte l'ancre depuis #5315 : `VERB_SEP`, qui
+porte `\r`, sert de classe de début d'instruction à `CD_RE` et `CD_CMD_RE` (#5394). `echo hi` + CR +
+`cd .claude; gc settings.json` lit le fichier sous PowerShell 5.1 comme sous PowerShell 7 et est
+refusé ; deux assertions l'épinglent (refus, contre-épreuve sans lecture). Mesure du 20/12 en
+processus, `main` contre elle-même sans ce `\r` sur 2 784 textes : 720 refus nouveaux, aucun refus
+levé ; les 1 728 textes sans CR isolé gardent leur verdict.
+
 **Ce qui n'est pas une position** : un mot-clé ou un verbe **au milieu** d'une ligne (`echo then cat
 .env`, `echo more .env`), une table ou un nom de variable (`@{type = 1}`, `foreach ($cat in …)`), une
 chaîne qui cite le verbe (`Write-Host 'ne pas faire : type .env'`).

@@ -2122,6 +2122,20 @@ deny("PowerShell : affectation a un element d'indice multiple", "PowerShell", { 
 // utilise `~/.claude`, que la garde resout comme ancre.
 deny("PowerShell : cd d'ancre dans un bloc & { }", "PowerShell", { command: "& { cd ~/.claude; type settings.json }" });
 deny("PowerShell : cd d'ancre dans un bloc if", "PowerShell", { command: "if ($true) { cd ~/.claude; type settings.json }" });
+// --- #5394 : le `cd` d'ancre qui SUIT un retour chariot isole ----------------------
+// `echo hi` + CR + `cd .claude; gc settings.json` : PowerShell 5.1 et 7 lisent le
+// fichier (mesure 14/12, myia-web2, fixture synthetique ; reconfirmee 20/12 sur
+// myia-web1 : 5.1.17763.9479 et 7.6.10) alors que la garde de `main` `dc5385b6`
+// rendait 0 : `CD_RE` ne lisait pas le CR isole comme debut d'instruction et
+// perdait l'ancre du `cd`. Depuis #5315 la classe de debut d'instruction de `CD_RE`
+// et de `CD_CMD_RE` est `VERB_SEP`, qui porte `\r` : la forme est refusee. Mesure
+// 20/12 (myia-web1, en processus, marqueurs synthetiques) : la garde de `main`
+// contre elle-meme sans le `\r` de ces deux classes -- 720 refus nouveaux sur les
+// 960 textes des familles A et B (1 056 a CR isole au total), aucun leve ;
+// 1 728 textes sans CR isole, 0 verdict different. Ces deux assertions epinglent
+// le resultat : sans le `\r`, le refus est rouge.
+deny("PowerShell : cd d'ancre apres un retour chariot isole (#5394)", "PowerShell", { command: "echo hi" + CR + "cd .claude; gc settings.json" });
+pass("contre-epreuve : cd apres un retour chariot isole, sans lecture (#5394)", "PowerShell", { command: "echo hi" + CR + "cd .claude; gc package.json" });
 
 // --- bash : le verbe apres un mot-cle --------------------------------------------
 deny("bash : mot-cle then", "Bash", { command: "if true; then cat .env; fi" });
