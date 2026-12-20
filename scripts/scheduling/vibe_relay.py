@@ -47,6 +47,36 @@ def git(*a, cwd=RELAY, check=True, binary=False):
     return run(['git', *a], cwd=cwd, check=check, binary=binary)
 
 
+def publish_pr(branch, title, body_file):
+    """Publish with a process-local credential selected by login, not the mutable active gh account."""
+    login = os.environ.get('VIBE_GH_LOGIN', 'jsboige')
+    token_result = subprocess.run(['gh', 'auth', 'token', '--hostname', 'github.com', '--user', login],
+                                  capture_output=True, text=True, encoding='utf-8', errors='replace')
+    token = token_result.stdout.strip()
+    if token_result.returncode or not token:
+        raise SystemExit(f'Cannot load GitHub credential for {login}; publication stopped')
+    env = {**os.environ, 'GH_TOKEN': token, 'GIT_TERMINAL_PROMPT': '0', 'GH_PROMPT_DISABLED': '1'}
+    identity = subprocess.run(['gh', 'api', 'user', '--jq', '.login'], env=env, capture_output=True,
+                              text=True, encoding='utf-8', errors='replace')
+    if identity.returncode or identity.stdout.strip() != login:
+        raise SystemExit(f'GitHub credential identity does not match {login}; publication stopped')
+    # Reset generic and host-specific helpers for this process only. The gh helper inherits GH_TOKEN.
+    commands = [
+        ['git', '-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=',
+         '-c', 'credential.https://github.com.helper=!gh auth git-credential',
+         'push', '-q', '-u', 'origin', branch],
+        ['gh', 'pr', 'create', '--repo', REPO, '--base', 'main', '--head', branch,
+         '--title', title, '--body-file', body_file],
+    ]
+    for index, command in enumerate(commands):
+        result = subprocess.run(command, cwd=RELAY, env=env, capture_output=True, text=True,
+                                encoding='utf-8', errors='replace')
+        if result.returncode:
+            # Never include credentials or child output in the failure report.
+            raise SystemExit(f'{"push" if index == 0 else "PR creation after push"} failed (exit {result.returncode})')
+    return result
+
+
 def blob(ref, path):
     p = git('show', f'{ref}:{path}', check=False, binary=True)
     return p.stdout if p.returncode == 0 else None
@@ -423,8 +453,6 @@ def twin_ordinal_gate(base_sha, head_sha):
     claims API does not fail the relay (CI keeps its base gate and says so too), but the line says the layer
     was NOT measured; a crashing or refusing collision tool fails it (nothing is declared green by a mute
     instrument)."""
-    here = os.path.dirname(os.path.abspath(__file__))
-    claims_path = os.path.join(here, 'twin_open_claims.json')
     env = {**os.environ, 'PYTHONUTF8': '1'}
     c = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/twin_open_claims.py', '--repo', REPO,
                         '--json'], cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -442,12 +470,15 @@ def twin_ordinal_gate(base_sha, head_sha):
         if name.endswith('.yaml') and name[:4].isdigit():
             own.append({'pair': os.path.basename(os.path.dirname(path)), 'index': name[:4], 'path': path,
                         'pr': 0, 'status': 'added'})
-    with open(claims_path, 'w', encoding='utf-8') as f:
-        json.dump({'claims': claims + own}, f, ensure_ascii=False)
-    g = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/check_twin_index_collisions.py',
-                        '--base', base_sha, '--head', head_sha, '--in-tree', '--gate', '--json',
-                        '--open-claims', claims_path, '--head-pr', '0'], cwd=RELAY, capture_output=True, text=True,
-                       encoding='utf-8', errors='replace', env=env)
+    # The checker alone consumes this closed, private file; unique per invocation, never in the checkout.
+    with tempfile.TemporaryDirectory(prefix='vibe-twin-claims-') as tmp:
+        claims_path = os.path.join(tmp, 'claims.json')
+        with open(claims_path, 'w', encoding='utf-8') as f:
+            json.dump({'claims': claims + own}, f, ensure_ascii=False)
+        g = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/check_twin_index_collisions.py',
+                            '--base', base_sha, '--head', head_sha, '--in-tree', '--gate', '--json',
+                            '--open-claims', claims_path, '--head-pr', '0'], cwd=RELAY, capture_output=True, text=True,
+                           encoding='utf-8', errors='replace', env=env)
     try:
         data = json.loads(g.stdout)
     except ValueError:
@@ -631,9 +662,7 @@ def series_open(a):
     print(f'variation_tag_required: exit {vt.returncode} {vt.stdout.strip()[-300:]}')
     if vt.returncode != 0:
         raise SystemExit('Grain tag rejected - fix body before PR')
-    git('push', '-q', '-u', 'origin', branch)
-    pr = run(['gh', 'pr', 'create', '--repo', REPO, '--base', 'main', '--head', branch,
-              '--title', title, '--body-file', bf])
+    pr = publish_pr(branch, title, bf)
     url = pr.stdout.strip().splitlines()[-1]
     num = url.rstrip('/').split('/')[-1]
     print(f'PR {url}')
@@ -1106,7 +1135,6 @@ def main():
     # was pushed, leaving a pushed branch and no PR (g62-quantconnect-4, 19/12). Same rule as series_open.
     genre = a.genre or genre_for(keep)
     prev = a.prev or last_lane_grain() or 'MED/notebook-python #16706'
-    git('push', '-q', '-u', 'origin', branch)
     dropped = [f'- `{p}` : {v}' for p, v in report if p not in keep]
     campaign = campaign_text(kind, a.issue)
     table = {
@@ -1150,8 +1178,7 @@ def main():
     print(f'variation_tag_required: exit {vt.returncode} {vt.stdout.strip()[-300:]}')
     if vt.returncode != 0:
         raise SystemExit('Grain tag rejected - fix body before PR')
-    pr = run(['gh', 'pr', 'create', '--repo', REPO, '--base', 'main', '--head', branch,
-              '--title', title, '--body-file', bf])
+    pr = publish_pr(branch, title, bf)
     url = pr.stdout.strip().splitlines()[-1]
     num = url.rstrip('/').split('/')[-1]
     print(f'PR {url}')

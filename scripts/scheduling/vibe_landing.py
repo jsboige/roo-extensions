@@ -962,7 +962,8 @@ class Landing:
 
     def _relay(self, args, name):
         cmd = [sys.executable, self.cfg['relay_script'], *args]
-        env = {**os.environ, 'PYTHONUTF8': '1', 'VIBE_RELAY_STATE': self.cfg['relay_state']}
+        env = {**os.environ, 'PYTHONUTF8': '1', 'VIBE_RELAY_STATE': self.cfg['relay_state'],
+               'VIBE_GH_LOGIN': self.cfg['gh_login']}
         rc, out, err = self.run(cmd, cwd=REPO_ROOT, timeout=RELAY_TIMEOUT_S, env=env)
         log = self.relay_log(name, f'$ {" ".join(cmd)}\nexit {rc}\n\n{out}\n--- stderr ---\n{err}')
         return rc, out + ('\n' + err if rc not in (0, 3, 4) else ''), log
