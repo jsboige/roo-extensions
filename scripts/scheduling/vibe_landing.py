@@ -18,7 +18,9 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   PR_OPEN     a PR carries this head; MERGED / CLOSED once GitHub says so (terminal)
   ABANDONED   recorded verdict: nothing landable, or superseded by a later generation (terminal)
   DIVERGED    the worktree no longer descends from the payload base (reused by a later generation)
-  GONE        worktree or payload missing
+  GONE        payload missing (terminal), or worktree missing (re-read each pass: it may come back)
+  STRANDED    worktree missing while the grain branch holds commits past the payload base: listed
+              by `status` and by every `land` pass (#5558), never silently settled
 
 ORPHAN = a CHECKPOINT or DIRTY grain older than ORPHAN_H with no PR and no verdict on its head, a
 BATCHED grain whose batch did not open within ORPHAN_H, or a HELD error whose retries are spent.
@@ -100,6 +102,7 @@ SMALL_DIFF = 20          # CoursIA §A bis (user decision 03/11, Q162 b), the re
 TERMINAL = {'NOOP', 'MERGED', 'CLOSED', 'ABANDONED', 'GONE', 'DIVERGED'}
 LANDABLE = {'CHECKPOINT', 'DIRTY'}
 SETTLED = {'MERGED', 'CLOSED', 'GONE', 'DIVERGED', 'ABANDONED'}
+WORKTREE_MISSING = 'worktree missing'   # the GONE that is re-read: a moved or pruned path may return
 
 
 # ---------------------------------------------------------------- time and parsing helpers
@@ -129,18 +132,20 @@ def hours_between(later, earlier):
 
 
 def parse_payload(content):
-    """Fields of a feeder payload: issue (first #NNN of the first line), base, worktree, targets."""
+    """Fields of a feeder payload: issue (first #NNN of the first line), base, worktree, branch, targets."""
     text = (content or '').replace('\r\n', '\n')
     first = text.split('\n', 1)[0]
     m_issue = re.search(r'#(\d+)', first)
     m_base = re.search(r'^baseSha:\s*([0-9a-f]{40})', text, re.M)
     m_wt = re.search(r'^worktree:\s*(\S+)', text, re.M)
+    m_branch = re.search(r'^branch:\s*(\S+)', text, re.M)
     m_block = re.search(r'^targetPath:\n((?:- .+(?:\n|$))+)', text, re.M)
     targets = [l[2:].strip() for l in m_block.group(1).splitlines() if l.startswith('- ')] if m_block else []
     return {
         'issue': m_issue.group(1) if m_issue else None,
         'base': m_base.group(1) if m_base else None,
         'worktree': m_wt.group(1) if m_wt else None,
+        'branch': m_branch.group(1) if m_branch else None,
         'targets': targets,
     }
 
@@ -500,6 +505,26 @@ class Landing:
             facts['lines'] = sum(int(x) for l in ns.splitlines() for x in l.split('\t')[:2] if x.isdigit())
         return facts
 
+    def branch_ahead(self, branch, base):
+        """Commits the grain branch holds past its payload base, read in the runtime clone (#5558).
+
+        The worktree is gone, not the branch: the organ never deletes one. None = not measurable
+        (no runtime clone, unknown base, branch absent): the grain stays GONE, re-read next pass.
+        """
+        runtime = self.cfg['runtime']
+        if not branch or not base or not os.path.isdir(runtime):
+            return None
+        rc, out, _ = self.git(runtime, 'rev-list', '--count', f'{base}..refs/heads/{branch}')
+        out = out.strip()
+        return int(out) if rc == 0 and out.isdigit() else None
+
+    def grain_facts(self, e):
+        """Git facts of a grain: its worktree, and its branch when the worktree is missing."""
+        facts = self.read_tree(e['worktree'], e['base'], e.get('targets') or [])
+        if not facts.get('exists') and e.get('branch'):
+            facts = dict(facts, branch_ahead=self.branch_ahead(e['branch'], e['base']))
+        return facts
+
     # ----- reconcile
 
     def reconcile(self, led, refresh_prs=False, only=None):
@@ -531,6 +556,9 @@ class Landing:
                 e['base'] = fields.get('base') or e.get('base')
                 e['worktree'] = fields.get('worktree') or e.get('worktree')
                 e['targets'] = fields.get('targets') or e.get('targets') or []
+            branch = (fields or {}).get('branch') or (queue.get(gid) or {}).get('branch') or e.get('branch')
+            if branch:
+                e['branch'] = branch
             if pfile:
                 e['payload_file'] = pfile
         qual = led.get('qualification') or {}
@@ -539,8 +567,7 @@ class Landing:
         facts = {}
         if need:
             with concurrent.futures.ThreadPoolExecutor(max_workers=TREE_WORKERS) as pool:
-                futs = {gid: pool.submit(self.read_tree, e['worktree'], e['base'], e.get('targets') or [])
-                        for gid, e in need}
+                futs = {gid: pool.submit(self.grain_facts, e) for gid, e in need}
                 facts = {gid: f.result() for gid, f in futs.items()}
         for gid, e in todo:
             self._apply(e, now, qual, facts.get(gid))
@@ -550,6 +577,8 @@ class Landing:
 
     def _settled(self, e, now):
         state = e.get('state')
+        if state == 'GONE' and e.get('note') == WORKTREE_MISSING:
+            return False      # #5558: a missing worktree may return, and its branch may hold the work
         if state in SETTLED:
             return True       # terminal until a new dispatch of the same id opens a new generation
         return state == 'NOOP' and hours_between(now, parse_ts(e.get('dispatched')) or now) > 24
@@ -572,8 +601,13 @@ class Landing:
             e['state'] = 'RUNNING'      # the worker holds its lock
             return
         if not facts.get('exists'):
-            e['state'] = 'GONE'
-            e['note'] = 'worktree missing'
+            ahead = facts.get('branch_ahead')
+            if ahead:
+                e['state'] = 'STRANDED'
+                e['note'] = f'{WORKTREE_MISSING}; branch {e.get("branch")} holds {ahead} commit(s) past the payload base'
+            else:
+                e['state'] = 'GONE'
+                e['note'] = WORKTREE_MISSING
             return
         if facts.get('error'):
             e['state'] = 'HELD'
@@ -660,6 +694,17 @@ class Landing:
                     out.append(gid)
         return out
 
+    def stranded(self, led):
+        """Grains whose worktree is gone while their branch still holds work (#5558)."""
+        return [gid for gid, e in sorted(led['grains'].items()) if e.get('state') == 'STRANDED']
+
+    def say_stranded(self, led, prefix):
+        gids = self.stranded(led)
+        if gids:
+            self.say(f'{prefix}{len(gids)} stranded grain(s) - worktree missing, branch ahead of its base, '
+                     'no PR: ' + ', '.join(f'{g} ({led["grains"][g].get("branch")})' for g in gids))
+        return gids
+
     def summary(self, led):
         counts = {}
         for e in led['grains'].values():
@@ -673,6 +718,7 @@ class Landing:
         now = self.now()
         if as_json:
             self.say(json.dumps({'counts': self.summary(led), 'orphans': orphans,
+                                 'stranded': self.stranded(led),
                                  'qualification': led.get('qualification'), 'batches': led['batches'],
                                  'grains': led['grains']}, ensure_ascii=False, indent=1, sort_keys=True))
             return 2 if orphans else 0
@@ -689,7 +735,7 @@ class Landing:
             self.say(f'  batch {label} #{b.get("issue")}: {b.get("state")}, {len(b.get("grains") or [])} grain(s)'
                      + (f', PR #{pr.get("number")} {pr.get("state") or ""}' if pr else '')
                      + (f' [{v.get("kind")}] {str(v.get("reason"))[:140]}' if b.get('state') == 'HELD' else ''))
-        for st in ('RUNNING', 'CHECKPOINT', 'DIRTY', 'BATCHED', 'HELD', 'PR_OPEN'):
+        for st in ('RUNNING', 'CHECKPOINT', 'DIRTY', 'BATCHED', 'HELD', 'PR_OPEN', 'STRANDED'):
             for gid, e in sorted(led['grains'].items()):
                 if e.get('state') != st:
                     continue
@@ -698,9 +744,11 @@ class Landing:
                 extra = (f' PR #{pr.get("number")} {pr.get("state") or ""}' if st == 'PR_OPEN' else
                          f' [{v.get("kind")}] {str(v.get("reason"))[:160]}' if st == 'HELD' else
                          f' batch {v.get("reason")}' if st == 'BATCHED' else
+                         f' {e.get("note")}' if st == 'STRANDED' else
                          f' +{e.get("lines")} lines, {len(e.get("files") or [])} file(s)')
                 flag = ' ORPHAN' if gid in orphans else ''
                 self.say(f'  {st:<10} {gid} #{e.get("issue")} age {self.age_h(e, now):.1f} h{flag}{extra}')
+        self.say_stranded(led, 'STRANDED: ')
         if orphans:
             self.say(f'ORPHANS: {len(orphans)} grain(s) without PR or verdict for more than {ORPHAN_H:g} h: '
                      + ', '.join(orphans))
@@ -1092,6 +1140,7 @@ class Landing:
                 todo = self.candidates(led)
                 grains = {g: dict(led['grains'][g]) for g in todo}
                 reopen = self.batches_to_open(led)
+                self.say_stranded(led, 'LAND: ')
             self.say(f'LAND: {len(todo)} candidate grain(s), {len(reopen)} batch(es) to open')
             if not dry_run and (todo or reopen):
                 ok, why = self.gh_identity()
