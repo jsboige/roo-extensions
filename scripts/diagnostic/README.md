@@ -139,6 +139,29 @@ python scripts/diagnostic/scan-duplicate-tool-use.py --json
 python scripts/diagnostic/scan-duplicate-tool-use.py --selftest
 ```
 
+### `census-semantic-search-calls.py`
+
+Recensement **lecture seule** des appels réels de recherche sémantique d'un siège (#5564 — bilan rétrospectif demandé par le user le 20/12). Pour chaque appel à `codebase_search` et à `roosync_search` (mode `semantic`) dans `~/.claude/projects/**/*.jsonl` — journaux de sous-agents compris — relève l'appel (date, session, origine du tour, paramètres, profil de la requête), le rendu (erreur, mode rendu, nombre de résultats, collection, variante servie, écrivain, repli, budget de rappel, chemins retournés) et la suite du tour (outils suivants, résultats touchés ensuite).
+
+- **Étendue** : #5564 porte le mode sémantique — tout `codebase_search`, et les `roosync_search` dont l'action est `semantic`. Les autres modes de `roosync_search` sont comptés, pas jugés.
+- **Un tour commence à une invite** : enregistrement « user » qui n'est ni résultat d'outil ni avis machine (méta, notification de tâche, message d'une session paire, écho de shell). Le champ `turnOrigin` du harnais nomme l'origine du prompt (`human`, `scheduled`, `task_notification`, `peer`) ; sans lui (journaux anciens), la première balise du texte décide, et le résumé dit combien d'invites ont été décidées ainsi.
+- **Nœuds réécrits** : même uuid = même enregistrement ré-appendé (artifact de reprise, voir `scan-duplicate-tool-use.py`), réduit à sa première occurrence, fichiers confondus.
+- **Proposition, pas verdict** : `ERREUR` | `ILLISIBLE` | `SANS-RESULTAT` | `ZERO-RESULTAT` | `RESULTAT-UTILISE` | `AUTRE-CHEMIN` | `SANS-SUITE` — les étiquettes HIT / MISS de #5564 se décident en revue, puis se contrôlent contre le journal.
+- **#1785** : défaut = comptes seuls ; `--table` ajoute une ligne par appel du périmètre (requête coupée à `--query-chars`) ; les enregistrements complets vont dans `--out` (`calls.jsonl`, `summary.json`). Rien d'autre d'un transcript n'est imprimé.
+- **Sélection** : `--project` retient les répertoires dont le nom contient la chaîne (répétable ; défaut : tous les projets) ; ne sont lus que les journaux modifiés depuis `--since` (défaut : il y a 30 jours, UTC) et horodatés jusqu'à `--until` (défaut : aujourd'hui).
+- **Exit codes** : `0` mesuré (racine lisible, avec ou sans appels) / `2` rien mesuré (répertoire des projets illisible, ou aucun journal sélectionné).
+
+```powershell
+# Comptes des 30 derniers jours, journaux du projet roo-extensions
+python scripts/diagnostic/census-semantic-search-calls.py --project d--Dev-roo-extensions
+
+# Une ligne par appel du périmètre sémantique (requête coupée à 90 caractères)
+python scripts/diagnostic/census-semantic-search-calls.py --project d--Dev-roo-extensions --table
+
+# Enregistrements complets hors dépôt (calls.jsonl + summary.json)
+python scripts/diagnostic/census-semantic-search-calls.py --project d--Dev-roo-extensions --out D:/Evidence/search-census
+```
+
 ### `audit-stale-mcp-disables.py`
 
 Audit **lecture seule** des désactivations MCP fantômes de `~/.claude.json` (#4195, volet 3). L'emplacement `projects[<workspace>].disabledMcpServers` est indexé par le chemin absolu du workspace : après un déménagement (`C:\dev`→`D:\Dev`), la désactivation ne s'applique plus et le MCP est **réactivé silencieusement** (incident po-2024 09/10 : fenêtre OAuth ouverte sans demande, consigne user « svp ne faites pas ça »). Le résidu est invisible de l'intérieur d'une session.
