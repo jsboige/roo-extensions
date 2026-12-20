@@ -40,7 +40,11 @@ voyage, lien facturé »), jamais une consigne à exécuter les yeux fermés.
 po-2025:claudish : « Si je parle à quelqu'un il devient le siège quelque soit le contexte. »). Elle
 reprend tous les mandats de la lane et arme sans attendre l'ancienne session, même derrière un
 verrou ou un cron ancien. Son premier post `workspace` est `[REPRISE] session=<id8>`
-(`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript `<id>.jsonl`). Un doute sur le rôle ou
+(`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript `<id>.jsonl`), posté **une fois que
+`CronList` montre son cron armé** : ce post fait céder l'ancienne session (1.2), il ne part donc
+jamais avant la preuve du réarmement. Une session rendue (`/handover`) à qui le user tape
+`/reprise` redevient le siège : ce §0 prime sur le cas « session rendue » de 1.7, qui vaut pour
+un `/reprise` venu d'un pair ou d'un dispatch. Un doute sur le rôle ou
 le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : on garde le cron et on
 demande au coordinateur du workspace.
 
@@ -66,9 +70,12 @@ cas, une action chacun :
    d'abord — `ToolSearch`, requête `select:CronList,CronCreate` — avant de dire « pas d'outil ».
 2. **Doublon** (deux jobs équivalents, ou une schtask qui tire la même lane) → `CronDelete` du
    doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`) : le siège garde
-   le sien, l'autre session cède en lisant son `[REPRISE]` — de sa machine **et** de son workspace
-   (`author.machineId`, `author.workspace`) : le dashboard `workspace` est commun aux machines.
-   Ne jamais demander au user de fermer une fenêtre.
+   le sien ; une session cède devant le `[REPRISE]` d'une **autre** session de sa machine **et** de
+   son workspace (`author.machineId`, `author.workspace` : le dashboard `workspace` est commun aux
+   machines), **plus récent que son propre `[REPRISE]`** (à défaut, que son premier post). Après
+   deux reprises le même jour, chacune lit le `[REPRISE]` de l'autre ; seule la plus ancienne en
+   trouve un plus récent que le sien : un seul siège reste, le plus récent. Céder = `CronDelete`
+   de **son** cron, `[HANDOVER]`. Ne jamais demander au user de fermer une fenêtre.
 3. **Manquant → créer**, et seulement si les trois conditions tiennent : (a) cette session est
    **le** titulaire de la lane (la conversation interactive que le user rouvre) ; (b) le **prompt
    exact** et la **cadence** de la lane sont connus (1.1) ; (c) `CronList` ne porte pas le cron de
@@ -94,7 +101,7 @@ cas, une action chacun :
    post :
    - **session rendue** — elle a fait `/handover` : ses crons sont vides **à dessein** et un
      successeur est nommé (`memory/handover-<lane>.md`, `[HANDOVER]`) → ne rien créer ; répondre
-     « session rendue, titulaire = <successeur> » ;
+     « session rendue, titulaire = <successeur> » — sauf `/reprise` tapé par le user (§0) ;
    - **worker** — lancé par une tâche planifiée, un WAKE ou un dispatch, pas la conversation que le
      user rouvre → il ne porte pas la cadence de la lane ; ne rien créer ;
    - **ancienne session** — une autre session de la même lane tient encore un cron : le siège
@@ -224,7 +231,7 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 - Rejouer un cycle complet quand seul un reste manquait.
 - Créer un second cron « au cas où ».
 - Attendre une session qui ne répond pas : une session muette n'est plus le siège.
-- Réarmer depuis une session rendue, un worker ou un doublon ; créer le cron d'une autre lane.
+- Réarmer depuis une session rendue ou un worker ; créer le cron d'une autre lane.
 - Poster un `[DONE]` de reprise sans preuve relue.
 - Déduire « rien à faire » d'un canal muet.
 - Tenir un résumé (compaction, passation) ou un `[DONE]` pour la **fin réelle** de la conversation

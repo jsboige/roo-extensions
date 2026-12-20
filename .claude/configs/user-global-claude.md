@@ -130,6 +130,6 @@ Pas de mémoire entre sessions : écrire les apprentissages dans des fichiers av
 
 ## Split-Brain — un cron double, un seul siège
 
-Un crash qui fige une session sans tuer son processus laisse son cron tirer ; la reprise crée une seconde session. **Le siège est la session de la dernière interaction user** : elle reprend les mandats, arme sans attendre, poste `[REPRISE] session=<id8>` ; l'autre, en le lisant (même machine **et** workspace), cède (`CronDelete` de **son** cron, `[HANDOVER]`). Ne jamais demander à l'owner de fermer une fenêtre ; chaque session publie l'ID de son cron (`CronList`) sur son dashboard.
+Un crash fige une session sans tuer son cron ; la reprise en crée une seconde. **Le siège est la session de la dernière interaction user** : elle reprend les mandats, arme sans attendre puis, `CronList` relu, poste `[REPRISE] session=<id8>` ; une session cède (`CronDelete` de **son** cron, `[HANDOVER]`) devant un `[REPRISE]` de même machine **et** workspace plus récent que le sien (ou son 1er post). Ne jamais demander à l'owner de fermer une fenêtre ; chaque session publie l'ID de son cron (`CronList`) sur son dashboard.
 
 **Aucun cron ni tâche planifiée pour « reprendre » une lane douteuse** — deux tireurs refont le même cycle.
