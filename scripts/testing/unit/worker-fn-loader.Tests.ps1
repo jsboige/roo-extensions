@@ -161,8 +161,10 @@ Describe 'Import-WorkerFunctions adoption (#5519 closure criterion)' {
             'worker-gh-rest.Tests.ps1'
             'worker-ghost-hash-digest-exclusion.Tests.ps1'
             'worker-rescue-delivered-content.Tests.ps1'
-            # These two still dot-source `if` statement nodes built from their
-            # text, which is not a function body.
+            # These three still dot-source `if` statement nodes built from their
+            # text, which is not a function body (provenance executes the
+            # [RESULT] verdict chain at :119 the same way).
+            'worker-artifact-provenance.Tests.ps1'
             'worker-submodule-preservation.Tests.ps1'
             'worker-unreconciled-verdict.Tests.ps1'
         )
@@ -180,7 +182,9 @@ Describe 'Import-WorkerFunctions adoption (#5519 closure criterion)' {
 
         # The two bare ways of executing a worker function body, as found in the
         # family. Comment lines are left out of the reading (suites name the
-        # former way in comments).
+        # former way in comments). Both forms are matched on one line: a body
+        # built with [scriptblock]::Create on one line and dot-sourced on
+        # another is not matched (none in the family today, po-2024 review).
         $script:CodeLines = {
             param([string]$Path)
             ((Get-Content -LiteralPath $Path -Raw) -split "`r?`n") |
