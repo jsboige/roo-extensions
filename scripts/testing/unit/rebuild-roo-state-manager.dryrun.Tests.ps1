@@ -36,6 +36,15 @@
       D10 -DryRun never invokes the pre-op guard: its backup belongs to the
           removal, which a dry-run announces only.
 
+    Contract asserted here (#5453):
+      D11 a real build echoes the [publish-build] lift/keep/pruned lines, keeps
+          the rest of the build output out of the console, and writes the whole
+          output to a log under TEMP, UTF-8 without BOM, whose path it prints;
+      D12 a failed build exits 1 with the tail of its output, and step 4 never
+          runs;
+      D13 with TEMP unset the log is skipped, non-fatally: the rebuild still
+          completes (exit 0) - a log that cannot be written never fails it.
+
     Method: a BENCH tree in $TestDrive - scripts/mcp/rebuild-roo-state-manager.ps1
     copied verbatim, a recording scripts/mcp/deploy-preop-guard.ps1 stub carrying
     the REAL Invoke-DeployPreOpGuard signature (the real guard writes its
@@ -111,7 +120,16 @@ Describe 'Rebuild dry-run on a bench (#5452)' -Skip:(-not $script:IsWindowsHost)
 setlocal
 set "LOG=%~dp0..\npm.log"
 echo %*>>"%LOG%"
+if "%~1"=="run" if "%~2"=="build" if exist "%~dp0..\npm.fail" (
+  echo bench build failure line
+  exit /b 1
+)
 if "%~1"=="run" if "%~2"=="build" (
+  echo tsc noise line from the bench stub
+  echo [publish-build] published build-bench0000
+  echo [publish-build] lift build-aaaa0000/.ref-1 pid recycled on the bench
+  echo [publish-build] keep build-bbbb0000 live wrapper ref
+  echo [publish-build] pruned build-cccc0000
   if not exist "%~dp0..\mcps\internal\servers\roo-state-manager\build-out" mkdir "%~dp0..\mcps\internal\servers\roo-state-manager\build-out"
   > "%~dp0..\mcps\internal\servers\roo-state-manager\build-out\index.js" echo // built by the bench stub npm
 )
@@ -191,7 +209,9 @@ function Invoke-DeployPreOpGuard {
             param(
                 [Parameter(Mandatory)][string]$Bench,
                 [string[]]$Switches = @(),
-                [int]$TimeoutMs = 120000
+                [int]$TimeoutMs = 120000,
+                # D13: launch the child with TEMP unset (the log path cannot be built).
+                [switch]$NoTemp
             )
             $tag = [guid]::NewGuid().ToString('N')
             $inFile = Join-Path $TestDrive "stdin-$tag.txt"
@@ -205,6 +225,11 @@ function Invoke-DeployPreOpGuard {
             # The fake npm must win over the real one for `cmd /c "npm ..."`.
             $savedPath = $env:PATH
             $env:PATH = (Join-Path $Bench 'bin') + [System.IO.Path]::PathSeparator + $savedPath
+            # The build log (#5453) lands under TEMP: keep it inside the bench.
+            $benchTemp = Join-Path $Bench 'tmp'
+            $null = New-Item -ItemType Directory -Force -Path $benchTemp
+            $savedTemp = $env:TEMP
+            if ($NoTemp) { Remove-Item -LiteralPath Env:TEMP -ErrorAction SilentlyContinue } else { $env:TEMP = $benchTemp }
             try {
                 $proc = Start-Process -FilePath $script:HostExe -WindowStyle Hidden -PassThru -WorkingDirectory $Bench `
                     -ArgumentList $argList `
@@ -219,6 +244,7 @@ function Invoke-DeployPreOpGuard {
                 }
             } finally {
                 $env:PATH = $savedPath
+                $env:TEMP = $savedTemp
             }
 
             $mcpDir = Join-Path $Bench 'mcps\internal\servers\roo-state-manager'
@@ -237,6 +263,7 @@ function Invoke-DeployPreOpGuard {
                 WitnessTxt = (Test-Path -LiteralPath (Join-Path $mcpDir 'build-out\witness.txt'))
                 IndexJs    = if (Test-Path -LiteralPath $indexJsPath) { Get-Content -LiteralPath $indexJsPath -Raw } else { $null }
                 BuildOut   = (Join-Path $mcpDir 'build-out')
+                BuildLogs  = @(Get-ChildItem -LiteralPath $benchTemp -Filter 'rebuild-roo-state-manager-build-*.log' -ErrorAction SilentlyContinue)
             }
         }
     }
@@ -385,5 +412,50 @@ function Invoke-DeployPreOpGuard {
         $r.Output | Should -Match '\[dry-run\] Would remove: .* \(pre-op guard backup first\)'
         $r.Output | Should -Not -Match 'pre-op guard desactive'
         $r.WitnessTxt | Should -BeTrue
+    }
+
+    It 'D11 a real build echoes the [publish-build] lift/keep/pruned lines and keeps the full output in a log (#5453)' {
+        $bench = New-Bench -Root (Join-Path $TestDrive 'd11')
+        $r = Invoke-Rebuild -Bench $bench
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match '\[publish-build\] lift build-aaaa0000/\.ref-1 pid recycled on the bench'
+        $r.Output | Should -Match '\[publish-build\] keep build-bbbb0000 live wrapper ref'
+        $r.Output | Should -Match '\[publish-build\] pruned build-cccc0000'
+        # only the [publish-build] lines reach the console, not the rest of the build
+        $r.Output | Should -Not -Match 'tsc noise line from the bench stub'
+        # the whole output is kept, and the log path is printed
+        @($r.BuildLogs).Count | Should -Be 1
+        $r.Output | Should -Match ([regex]::Escape('build log: ' + $r.BuildLogs[0].FullName))
+        $log = Get-Content -LiteralPath $r.BuildLogs[0].FullName -Raw -Encoding UTF8
+        $log | Should -Match 'tsc noise line from the bench stub'
+        $log | Should -Match '\[publish-build\] pruned build-cccc0000'
+        # UTF-8 without BOM: Get-Content -Encoding UTF8 tolerates a BOM, so read the bytes
+        $head = [System.IO.File]::ReadAllBytes($r.BuildLogs[0].FullName) | Select-Object -First 3
+        ($head -join ',') | Should -Not -Be '239,187,191'
+    }
+
+    It 'D12 a failed build exits 1 with the tail of its output, and step 4 never runs (#5453)' {
+        $bench = New-Bench -Root (Join-Path $TestDrive 'd12')
+        [System.IO.File]::WriteAllText((Join-Path $bench 'npm.fail'), '1', (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-Rebuild -Bench $bench
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'ERROR: npm run build failed \(exit 1\)'
+        $r.Output | Should -Match 'bench build failure line'
+        $r.Output | Should -Not -Match '=== Rebuild complete ==='
+        $r.Sync | Should -BeNullOrEmpty
+        @($r.BuildLogs).Count | Should -Be 1
+    }
+
+    It 'D13 with TEMP unset the build log is skipped and the rebuild still completes (#5453)' {
+        $bench = New-Bench -Root (Join-Path $TestDrive 'd13')
+        $r = Invoke-Rebuild -Bench $bench -NoTemp
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'build log not written \(non-fatal\)'
+        $r.Output | Should -Match '\[publish-build\] lift build-aaaa0000/\.ref-1 pid recycled on the bench'
+        $r.Output | Should -Match '=== Rebuild complete ==='
+        @($r.BuildLogs).Count | Should -Be 0
     }
 }

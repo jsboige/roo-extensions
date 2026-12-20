@@ -60,6 +60,20 @@ python scripts/diagnostic/session-view-fleet.py
 python scripts/diagnostic/session-view-fleet.py --json
 ```
 
+### `session-ends.py`
+
+Organe 1 de #5336 : recensement des fins de session, par lane et par siège, sur les transcripts locaux (`~/.claude/projects/*/*.jsonl` — les fichiers de sub-agents ne sont pas des sessions). Pour chaque session : première et dernière inscription, taille, et **cause** quand elle est mesurée — `ouverte` (registre vivant de `session-view.py`), `fermeture-propre` (marqueur de clôture dans la fenêtre lue + aucune invite après + aucun outil de travail après + dernier arrêt `end_turn`), `redemarrage` (boot Windows — event log System 6005 — dans la fenêtre `--boot-window-seconds` après le dernier enregistrement), `indeterminee` (**jamais « coupée »**, comptée à part avec sa raison : `sommet-jumeau` #5266, `fin-figee-store`, `transcript-illisible`, `fenetre-de-lecture-insuffisante`, `siege-sans-transcript`) et `inconnue` (avec la raison du test de clôture échoué). Le sommet jumeau s'évalue depuis le JSON de `scripts/pg/probe-frozen-session-ends.mjs` (`--store-frozen`) : deux lignes d'identité exacte au sommet stocké → `indeterminee/sommet-jumeau` ; `--store-list` (JSON de `conversation_browser list`) liste les sessions des autres sièges. Jamais de contenu de message imprimé — ids, horodatages, noms de workspace, types structurels seulement. Exit `0` mesuré · `2` rien mesuré.
+
+```powershell
+# défauts : transcripts locaux + registre vivant + event log System 6005
+python scripts/diagnostic/session-ends.py
+
+# + fins figées du store (sonde #5266) + sessions des autres sièges
+python scripts/diagnostic/session-ends.py --store-frozen frozen.json --store-list list.json --json report.json
+```
+
+Détail, calibration et angles morts : [session-ends.md](../../docs/harness/reference/session-ends.md) (#5336).
+
 ### `config-view.py`
 
 Étape 4 de #3833 (cases 17-19 de #603) : producteur par siège d'un snapshot **masqué** de la config du siège — `~/.claude.json` (noms des `mcpServers` user-scope uniquement) + `~/.claude/settings.json` (clés env **whitelistées**, permissions, clés d'identité, drapeaux). **La whitelist EST le masque** : aucune valeur hors liste n'est copiée, et un pattern secret-deny (`KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|HEADER|AUTH`) court **après** la whitelist — un élargissement futur de la liste ne peut pas fuiter `ANTHROPIC_CUSTOM_HEADERS` ou `*_API_KEY` (tests : secrets plantés là où une erreur de liste les copierait). `--write` écrase atomiquement `<shared>/config-view/<machine>.json` (machine = `COMPUTERNAME` en minuscules — l'installeur vérifie ce nom contre le manifeste de flotte avant tout enregistrement : un hostname hors manifeste ne serait jamais lu par le lecteur fleet). Canal silencieux : aucun append dashboard.
