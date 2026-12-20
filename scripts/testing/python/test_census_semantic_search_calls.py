@@ -36,7 +36,7 @@ CODEBASE = "mcp__roo-state-manager__codebase_search"
 ROOSYNC = "mcp__roo-state-manager__roosync_search"
 BROWSER = "mcp__roo-state-manager__conversation_browser"
 
-TODAY = datetime.date.today()
+TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 DAY = TODAY - datetime.timedelta(days=1)
 OLD = TODAY - datetime.timedelta(days=40)
 SINCE = TODAY - datetime.timedelta(days=30)
@@ -93,14 +93,14 @@ def meta(when):
                 {"type": "text", "text": "<system-reminder>meta</system-reminder>"}]}}
 
 
-def codebase_output(paths, footer="1.5", relevance="medium", supplement_from=None, design=None):
+def codebase_output(paths, footer="1.5", relevance="good", supplement_from=None, design=None):
     results = []
     for position, p in enumerate(paths):
         item = {"file_path": p, "score": 0.6, "relevance": relevance, "snippet": "s"}
         if supplement_from is not None and position >= supplement_from:
             item["index"] = "supplement"
         results.append(item)
-    obj = {"status": "ok", "query": "x", "workspace": "D:/Dev/x", "workspace_source": "explicit",
+    obj = {"status": "success", "query": "x", "workspace": "D:/Dev/x", "workspace_source": "explicit",
            "collection": "ws-a",
            "collection_variants": [{"name": "ws-a", "points": 400}, {"name": "ws-b", "points": 500}],
            "variant_selection": {"flipped_from_largest": True},
@@ -291,13 +291,15 @@ class CensusTestCase(FixtureTestCase):
         self.assertEqual(self.by_id["r2"]["search_calls_in_turn"], 2)
         self.assertEqual(self.by_id["c3"]["search_rank_in_turn"], 2)
         self.assertEqual(self.by_id["c3"]["search_calls_in_turn"], 2)
-        self.assertEqual(self.by_id["c-text"]["search_rank_in_turn"], 2)
-        self.assertEqual(self.by_id["c-text"]["search_calls_in_turn"], 2)
+        self.assertEqual(self.by_id["c-text"]["search_rank_in_turn"], 1)
+        self.assertEqual(self.by_id["c-text"]["search_calls_in_turn"], 1)
+        self.assertIsNone(self.by_id["r-text"]["search_rank_in_turn"])
         self.assertEqual(self.by_id["c3"]["touched"], ["docs/guide.md"])
         self.assertEqual(self.by_id["c3"]["items_outside_prefix"], 1)
         self.assertEqual([f["tool"] for f in self.by_id["r2"]["followups"]],
                          ["conversation_browser", "codebase_search", "Read"])
         self.assertEqual(self.summary["multi_call_turns"], 1)
+        self.assertEqual(self.summary["calls_before_first_invite"], 1)
 
     def test_result_fields(self):
         call = self.by_id["c1"]
@@ -313,7 +315,7 @@ class CensusTestCase(FixtureTestCase):
         self.assertEqual([it["path"] for it in call["returned"]["items"]],
                          ["scripts/diagnostic/scan.py", "tests/scan.test.ts"])
         self.assertEqual(call["returned"]["items"][1]["index"], "supplement")
-        self.assertEqual(call["returned"]["status"], "ok")
+        self.assertEqual(call["returned"]["status"], "success")
         self.assertIsNone(call["items_outside_prefix"])
         self.assertEqual(call["input"], {"query": "census tool use transcripts", "workspace": "D:/Dev/x",
                                          "limit": 10})
@@ -337,6 +339,7 @@ class CensusTestCase(FixtureTestCase):
 
     def test_rewritten_forked_and_duplicate_records_count_once(self):
         self.assertEqual(self.stats["rewritten_nodes"], 1)
+        self.assertEqual(self.stats["uuid_collisions"], 0)
         self.assertEqual(self.stats["forked_uses"], 1)
         self.assertEqual(self.stats["duplicate_results"], 1)
         self.assertEqual(self.stats["orphan_results"], 1)
@@ -356,9 +359,9 @@ class CensusTestCase(FixtureTestCase):
         self.assertEqual(self.summary["codebase_multi_variant"], 6)
         self.assertEqual(self.summary["codebase_flipped_variant"], 6)
         self.assertEqual(self.summary["codebase_coverage_pending"], 6)
-        self.assertEqual(self.summary["relevance_labels"], {"medium": 6, "text-match": 1})
+        self.assertEqual(self.summary["relevance_labels"], {"good": 6, "text-match": 1})
         self.assertEqual(self.summary["index_origin"], {"main": 6, "supplement": 1})
-        self.assertEqual(self.summary["codebase_status"], {"ok": 6})
+        self.assertEqual(self.summary["codebase_status"], {"success": 6})
         self.assertEqual(self.summary["codebase_text_match_only"], 1)
         self.assertEqual(self.summary["codebase_not_indexed_by_design"], {".ps1": 718, "hidden-dir": 170})
         self.assertEqual(self.summary["directory_prefix_items"], 2)
@@ -372,13 +375,127 @@ class CensusTestCase(FixtureTestCase):
         self.assertEqual(self.summary["directory_prefix"], 2)
         self.assertEqual(self.summary["median_duration_ms"], 1000)
         self.assertEqual(self.summary["p90_footer_s"], 29.0)
-        self.assertEqual(self.summary["by_turn_origin"], {"scheduled": 4, "human": 4, "inconnu": 1, "None": 1})
+        self.assertEqual(self.summary["by_turn_origin"], {"scheduled": 4, "human": 4, "inconnu": 1, "none": 1})
 
     def test_project_filter(self):
         calls, _, _ = census.run(self.root, [], SINCE, TODAY, 12)
         other = {call["id"]: call for call in calls}["c-other"]
         self.assertEqual(other["origin"], "session")
         self.assertEqual(other["proposal"], "AUTRE-CHEMIN")
+
+
+class EdgeCaseTestCase(unittest.TestCase):
+    """Late result, result in a later file, uuid collision, unreadable file, untrusted labels."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="census-edge-")
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def write_project(self, files):
+        for filename, entries in files.items():
+            write(self.root / PROJECT / filename, entries)
+
+    def test_a_late_result_is_read_again(self):
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "human"),
+            assistant(at(DAY, 1), "c-late", CODEBASE, {"query": "late result"}),
+            assistant(at(DAY, 2), "rd-late", "Read", {"file_path": "docs/late.md"}),
+            invite(at(DAY, 3), "human"),
+            result(at(DAY, 4), "c-late", codebase_output(["docs/late.md"])),
+        ]})
+        calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        call = calls[0]
+        self.assertEqual(call["n"], 1)
+        self.assertEqual(call["touched"], ["docs/late.md"])
+        self.assertEqual(call["proposal"], "RESULTAT-UTILISE")
+        self.assertEqual([f["tool"] for f in call["followups"]], ["Read"])
+
+    def test_a_result_written_into_a_later_file_closes_its_call(self):
+        self.write_project({
+            SESSION + ".jsonl": [
+                invite(at(DAY, 0), "human"),
+                assistant(at(DAY, 1), "c-split", CODEBASE, {"query": "split call"}),
+            ],
+            "22222222-0000-0000-0000-000000000000.jsonl": [
+                result(at(DAY, 5), "c-split", codebase_output(["docs/split.md"])),
+            ],
+        })
+        calls, summary, stats = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        self.assertEqual([c["id"] for c in calls], ["c-split"])
+        self.assertEqual(calls[0]["n"], 1)
+        self.assertEqual(calls[0]["proposal"], "SANS-SUITE")
+        self.assertEqual(stats["orphan_results"], 0)
+
+    def test_a_uuid_repeated_with_another_content_is_counted(self):
+        first = assistant(at(DAY, 1), "c-one", CODEBASE, {"query": "first"})
+        second = assistant(at(DAY, 2), "c-two", CODEBASE, {"query": "second"})
+        second["uuid"] = first["uuid"]
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "human"), first, second,
+            result(at(DAY, 3), "c-one", codebase_output(["a.py"])),
+        ]})
+        calls, _, stats = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        self.assertEqual([c["id"] for c in calls], ["c-one"])
+        self.assertEqual(stats["rewritten_nodes"], 1)
+        self.assertEqual(stats["uuid_collisions"], 1)
+
+    def test_a_file_that_cannot_be_read_whole_is_counted(self):
+        self.write_project({SESSION + ".jsonl": [invite(at(DAY, 0), "human")]})
+        (self.root / PROJECT / "33333333-0000-0000-0000-000000000000.jsonl").mkdir()
+        calls, _, stats = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        self.assertEqual(stats["files"], 1)
+        self.assertEqual(stats["unreadable_files"], 1)
+
+    def test_window_zero_leaves_no_follow_up(self):
+        self.write_project({SESSION + ".jsonl": session_lines()})
+        calls, _, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 0)
+        by_id = {c["id"]: c for c in calls}
+        self.assertEqual(by_id["c1"]["followups"], [])
+        self.assertEqual(by_id["c1"]["touched"], [])
+        self.assertEqual(by_id["c1"]["proposal"], "SANS-SUITE")
+
+    def test_summary_keys_never_carry_a_raw_string(self):
+        roosync = json.dumps({
+            "status": "SENTINELSTATUS", "actual_search_mode": "SENTINELMODE",
+            "current_machine": {"results_count": 1, "recall_budget": {}, "authorship_bins": {}},
+            "results": [{"taskId": "t", "task_title": "t", "workspace": "w",
+                         "host_os": "SENTINELHOST/with space", "best_score": 0.7, "chunks": []}],
+        })
+        codebase = json.dumps({
+            "status": "SENTINELSTATUS", "results_count": 1,
+            "results": [{"file_path": "a.py", "score": 0.5, "relevance": "SENTINELREL"}],
+            "not_indexed_by_design": {"kinds": {"/SENTINEL KIND": 3, ".ps1": 718}},
+        })
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "SENTINELORIGIN"),
+            assistant(at(DAY, 1), "r-weird", ROOSYNC, {"action": "semantic", "search_query": "weird labels"}),
+            result(at(DAY, 2), "r-weird", roosync),
+            assistant(at(DAY, 3), "r-unknown-action", ROOSYNC,
+                      {"action": "SENTINELACTION", "search_query": "unknown action"}),
+            result(at(DAY, 4), "r-unknown-action", roosync_output(["t1"], mode="text")),
+            invite(at(DAY, 10), "human"),
+            assistant(at(DAY, 11), "c-weird", CODEBASE, {"query": "weird code labels"}),
+            result(at(DAY, 12), "c-weird", codebase),
+        ]})
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            code = census.main(["--root", str(self.root), "--project", "roo-extensions",
+                                "--since", SINCE.isoformat(), "--until", TODAY.isoformat()])
+        self.assertEqual(code, 0)
+        self.assertNotIn("SENTINEL", printed.getvalue())
+        _, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        self.assertEqual(summary["by_tool_and_mode"],
+                         {"roosync_search:semantic": 1, "roosync_search:other": 1, "codebase_search:semantic": 1})
+        self.assertEqual(summary["by_turn_origin"], {"other": 1, "human": 1})
+        self.assertEqual(summary["by_returned_mode"], {"other": 1, "semantic": 1})
+        self.assertEqual(summary["codebase_status"], {"other": 1})
+        self.assertEqual(summary["relevance_labels"], {"other": 1})
+        self.assertEqual(summary["roosync_result_hosts"], {"other": 1})
+        self.assertEqual(summary["codebase_not_indexed_by_design"], {".ps1": 718, "other": 3})
+        self.assertNotIn("SENTINEL", json.dumps(summary))
 
 
 class CommandLineTestCase(FixtureTestCase):
@@ -430,6 +547,23 @@ class CommandLineTestCase(FixtureTestCase):
         self.assertEqual(code, 2)
         self.assertIn("nothing measured", out)
 
+    def test_exit_2_when_since_is_after_until(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = census.main(["--root", str(self.root), "--project", "roo-extensions",
+                                "--since", TODAY.isoformat(), "--until", SINCE.isoformat()])
+        self.assertEqual(code, 2)
+        self.assertIn("--since is after --until", out.getvalue())
+
+    def test_out_overwrites_the_previous_files(self):
+        out_dir = Path(self._tmp.name) / "out-overwrite"
+        out_dir.mkdir()
+        (out_dir / "calls.jsonl").write_text("stale\n", encoding="utf-8")
+        code, _ = self.run_cli(self.root, "--out", str(out_dir))
+        self.assertEqual(code, 0)
+        lines = (out_dir / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 11)
+
 
 class HelpersTestCase(unittest.TestCase):
 
@@ -473,6 +607,30 @@ class HelpersTestCase(unittest.TestCase):
                          {"lang": "fr", "keywords": 5, "french_stopwords": 2})
         self.assertEqual(census.query_profile("census of the search calls")["lang"], "en")
         self.assertEqual(census.query_profile("")["lang"], "aucun-mot")
+
+    def test_dates_are_read_in_utc(self):
+        self.assertEqual(census.to_date("2026-12-01T23:30:00-02:00"), datetime.date(2026, 12, 2))
+        self.assertEqual(census.to_date("2026-12-01T23:30:00Z"), datetime.date(2026, 12, 1))
+        self.assertEqual(census.to_date("2026-12-01T23:30:00"), datetime.date(2026, 12, 1))
+        self.assertIsNone(census.to_date("not a date"))
+        self.assertIsNone(census.to_date(None))
+        self.assertEqual(census.delta_ms("2026-12-01T23:30:00-02:00", "2026-12-02T01:30:01Z"), 1000)
+
+    def test_malformed_footer_is_not_a_reading(self):
+        obj, footer = census.parse_json_output('{"a": 1}\n[⏱ tool 1..5s]')
+        self.assertEqual(obj, {"a": 1})
+        self.assertIsNone(footer)
+
+    def test_categories_bucket_unknown_values(self):
+        self.assertEqual(census.cat("good", census.RELEVANCE_LABELS), "good")
+        self.assertEqual(census.cat("SENTINEL", census.RELEVANCE_LABELS), "other")
+        self.assertEqual(census.cat(None, census.RELEVANCE_LABELS), "none")
+        self.assertEqual(census.token("myia-po-2026-win32-x64"), "myia-po-2026-win32-x64")
+        self.assertEqual(census.token("C:/Users/secret"), "other")
+        self.assertEqual(census.token(""), "other")
+        self.assertEqual(census.token(None), "none")
+        self.assertEqual(census.design_kinds({".ps1": 718, "/bad key": 3, "x": "n"}),
+                         {".ps1": 718, "other": 3})
 
     def test_cap_keeps_the_head_of_a_long_value(self):
         self.assertEqual(len(census.cap("x" * 1000)), census.VALUE_CHARS + 1)

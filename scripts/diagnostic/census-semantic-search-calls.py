@@ -16,8 +16,8 @@ the tool returned and what the agent did next in the same turn:
 * a proposal   : ``ERREUR`` | ``ILLISIBLE`` | ``SANS-RESULTAT`` | ``ZERO-RESULTAT`` |
                  ``RESULTAT-UTILISE`` | ``AUTRE-CHEMIN`` | ``SANS-SUITE`` -- a proposal only: the
                  HIT / MISS labels of #5564 are decided on review, then checked against the log;
-* the protocol : explicit ``workspace``, ``directory_prefix``, rank of the call among the search
-                 calls of its turn.
+* the protocol : explicit ``workspace``, ``directory_prefix``, rank of the call among the
+                 in-scope (semantic) search calls of its turn.
 
 A turn starts at an invite: a user record that is neither a tool result nor a machine notice
 (meta record, task notification, message of a peer session, shell echo). The harness field
@@ -28,11 +28,22 @@ mode: every ``codebase_search`` call, and the ``roosync_search`` calls whose ``a
 ``semantic``. The other ``roosync_search`` modes are counted, not judged.
 
 Nodes sharing the same uuid are the same record re-written (resume copy artifact, see
-scan-duplicate-tool-use.py): collapsed to their first occurrence, across the scanned files.
+scan-duplicate-tool-use.py): collapsed to their first occurrence, across the scanned files; the
+same uuid with another content is counted as a collision. A tool_use and its tool_result are
+paired across the files, and a call whose turn ended before its result came is read again when
+the result arrives.
 
-What the script prints by default: counts only. ``--table`` adds one line per in-scope call with
-the query cut to ``--query-chars``. The full records go to ``--out`` (``calls.jsonl`` and
-``summary.json``). Nothing else of a transcript is printed.
+Reading limits said by the summary: the calls seen before the first invite of the window sit in
+turn 0 (origin unknown) and are kept out of the count of turns with several search calls; a file
+that cannot be read whole is counted as unreadable, never read as empty; a transcript is selected
+on its modification date, so a restored file with an old modification date is missed.
+
+What the script prints by default: counts, and labels of closed categories (a value outside its
+vocabulary is counted as ``other``; a raw string of a transcript or of a tool output is never a
+key). ``--table`` adds one line per in-scope call with the query cut to ``--query-chars``. The
+full records -- queries, input parameters cut, returned file paths and task titles, the targets
+of the follow-up calls -- go to ``--out`` (``calls.jsonl`` and ``summary.json``, overwritten in
+the given directory). Nothing else of a transcript is printed.
 
 Usage:
     python census-semantic-search-calls.py                                    # counts, last 30 days
@@ -40,13 +51,14 @@ Usage:
     python census-semantic-search-calls.py --out D:/Evidence/search-census     # calls.jsonl + summary.json
 
 Exit codes: 0 measured (a readable root, with or without calls); 2 nothing measured (projects
-directory unreadable, or no transcript selected).
+directory unreadable, no transcript selected, or ``--since`` after ``--until``).
 """
 
 from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -96,7 +108,18 @@ FRENCH_STOPWORDS = frozenset(
 )
 WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ]{2,}")
 ACCENT_RE = re.compile(r"[À-ÖØ-öø-ÿ]")
-FOOTER_RE = re.compile(r"\[⏱[^\]]*?([\d.]+)s\]\s*$")
+FOOTER_RE = re.compile(r"\[⏱[^\]]*?(?<![\d.])(\d+(?:\.\d+)?)s\]\s*$")
+
+# Closed vocabularies of the summary: a value outside its list is counted as ``other`` and never
+# printed as a key -- a raw string of a transcript or of a tool output does not reach the summary.
+ROOSYNC_ACTIONS = (MODE_SEMANTIC, "text", "diagnose", "inconnu")
+TURN_ORIGINS = ("human", "scheduled", "sdk", "task_notification", "peer", "inconnu")
+RETURNED_MODES = (MODE_SEMANTIC, "text", "diagnose")
+CODEBASE_STATUSES = ("success", "collection_not_found", "qdrant_unreachable", "error")
+RELEVANCE_LABELS = ("good", "moderate", "low", "marginal", "text-match")
+INDEX_ORIGINS = ("main", "supplement")
+# a free label (a host name, a file kind): one short token, without space nor path separator
+SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9.][A-Za-z0-9_.-]{0,39}$")
 
 EXIT_MEASURED = 0
 EXIT_NOTHING_MEASURED = 2
@@ -110,25 +133,64 @@ def short_name(name):
     return name.split("__")[-1] if isinstance(name, str) else ""
 
 
-def to_date(value):
-    if not isinstance(value, str) or len(value) < 10:
+def to_datetime(value):
+    """UTC datetime of an ISO-8601 timestamp; a naive timestamp is read as UTC."""
+    if not isinstance(value, str):
         return None
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
     try:
-        return datetime.date.fromisoformat(value[:10])
+        moment = datetime.datetime.fromisoformat(text)
     except ValueError:
         return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=datetime.timezone.utc)
+    return moment.astimezone(datetime.timezone.utc)
+
+
+def to_date(value):
+    """UTC day of a timestamp (``2026-12-01T23:30:00-02:00`` is 2 December in UTC)."""
+    moment = to_datetime(value)
+    return moment.date() if moment is not None else None
+
+
+def epoch(value):
+    """Seconds since the Unix epoch of a timestamp, ``-inf`` without one (sort key)."""
+    moment = to_datetime(value)
+    return moment.timestamp() if moment is not None else float("-inf")
 
 
 def delta_ms(first, second):
-    def epoch(value):
-        try:
-            return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
-        except (ValueError, AttributeError):
-            return None
-    a, b = epoch(first), epoch(second)
+    a, b = to_datetime(first), to_datetime(second)
     if a is None or b is None:
         return None
-    return round((b - a) * 1000)
+    return round((b - a).total_seconds() * 1000)
+
+
+def cat(value, allowed):
+    """Counter key of a closed category: the known label, ``none`` when missing, ``other`` else."""
+    if value is None:
+        return "none"
+    return value if isinstance(value, str) and value in allowed else "other"
+
+
+def token(value):
+    """Counter key of a free category (host name, file kind): a short token, or ``other``."""
+    if value is None:
+        return "none"
+    return value if isinstance(value, str) and SAFE_TOKEN_RE.match(value) else "other"
+
+
+def design_kinds(kinds):
+    """``not_indexed_by_design.kinds`` reduced to integer counts under safe keys."""
+    out = {}
+    if isinstance(kinds, dict):
+        for key, value in list(kinds.items())[:40]:
+            if isinstance(value, int) and not isinstance(value, bool):
+                name = token(key)
+                out[name] = out.get(name, 0) + value
+    return out or None
 
 
 def sub(obj, key):
@@ -164,7 +226,10 @@ def parse_json_output(text):
     footer = None
     match = FOOTER_RE.search(text)
     if match:
-        footer = float(match.group(1))
+        try:
+            footer = float(match.group(1))
+        except ValueError:  # a malformed footer is no reading
+            footer = None
         text = text[: match.start()]
     start = text.find("{")
     if start < 0:
@@ -251,7 +316,7 @@ def summarize_codebase(obj):
         "coverage_pending": obj.get("coverage_pending"),
         "writer": sub(obj, "collection_writer").get("writer"),
         "writer_status": sub(obj, "collection_writer").get("status"),
-        "not_indexed_by_design": sub(design, "kinds") or None,
+        "not_indexed_by_design": design_kinds(sub(design, "kinds")),
         "supplement_hits": sub(obj, "supplement").get("hits"),
         "n": obj.get("results_count"),
         "items": [],
@@ -387,43 +452,68 @@ def locate(path, root):
     return "session", path.stem
 
 
-def scan_file(path, root, since, until, window, seen_nodes=None):
-    """Scan one transcript. Returns ``(calls, stats)``; ``seen_nodes`` (uuids) is shared by the
-    caller across the files, so a range re-appended into another file is counted once."""
+def node_signature(entry):
+    """What a re-written node repeats: its stamp, its type and the hash of its message."""
+    payload = json.dumps(entry.get("message"), sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha1(payload.encode("utf-8", "replace")).hexdigest()
+    return entry.get("timestamp"), entry.get("type"), digest
+
+
+def scan_file(path, root, since, until, window, seen_nodes=None, shared=None):
+    """Scan one transcript. Returns ``(calls, stats)``.
+
+    ``seen_nodes`` (uuids) is shared by the caller across the files, so a range re-appended into
+    another file is counted once; the nodes of a file are committed only when it is read whole.
+    ``shared`` carries the tool_use ids and the calls waiting for their result across the files,
+    so a result written into a later file still closes its call. A call whose turn ended before
+    its result came is read again when the result arrives."""
     calls = []
-    stats = {"rewritten_nodes": 0, "forked_uses": 0, "duplicate_results": 0, "invites": 0,
-             "orphan_results": 0, "legacy_prompts": 0}
+    stats = {"rewritten_nodes": 0, "uuid_collisions": 0, "forked_uses": 0, "duplicate_results": 0,
+             "invites": 0, "orphan_results": 0, "legacy_prompts": 0}
     seen_nodes = set() if seen_nodes is None else seen_nodes
-    known_uses, resolved = set(), set()
-    streams, pending = {}, {}
+    shared = {} if shared is None else shared
+    staged, signatures = set(), shared.setdefault("signatures", {})
+    known_uses = shared.setdefault("known_uses", set())
+    resolved = shared.setdefault("resolved", set())
+    pending = shared.setdefault("pending", {})
+    late = shared.setdefault("late", {})
+    streams = {}
     origin, session = locate(path, root)
 
     def state_of(key):
         state = streams.get(key)
         if state is None:
+            # turn 0: the calls seen before the first invite of the window, origin unknown
             state = {"turn": 0, "origin": None, "events": []}
             streams[key] = state
         return state
 
+    def finalize(record, later):
+        """Follow-up reading and proposal of a search call, given the ``later`` calls of its turn."""
+        record["followups"] = [{"seq": j + 1, **e["view"]} for j, e in enumerate(later)]
+        items = (record.get("returned") or {}).get("items") or []
+        record["touched"] = [
+            it.get("path") or it.get("task") for it in items if any(touches(it, e["match"]) for e in later)
+        ]
+        record["locating_after"] = sum(1 for e in later if e["view"]["tool"] in LOCATING_TOOLS)
+        record["proposal"] = propose(record)
+
     def close_turn(state):
         events = state["events"]
-        n_search = sum(1 for e in events if e["kind"] == "search")
+        n_search = sum(1 for e in events if e["kind"] == "search" and e["call"]["in_scope"])
         rank = 0
         for i, event in enumerate(events):
             if event["kind"] != "search":
                 continue
-            rank += 1
             record = event["call"]
             later = events[i + 1 : i + 1 + window]
-            record["search_rank_in_turn"] = rank
-            record["search_calls_in_turn"] = n_search
-            record["followups"] = [{"seq": j + 1, **e["view"]} for j, e in enumerate(later)]
-            items = (record.get("returned") or {}).get("items") or []
-            record["touched"] = [
-                it.get("path") or it.get("task") for it in items if any(touches(it, e["match"]) for e in later)
-            ]
-            record["locating_after"] = sum(1 for e in later if e["view"]["tool"] in LOCATING_TOOLS)
-            record["proposal"] = propose(record)
+            # the rank counts the in-scope (semantic) calls of the turn only
+            rank += 1 if record["in_scope"] else 0
+            record["search_rank_in_turn"] = rank if record["in_scope"] else None
+            record["search_calls_in_turn"] = n_search if record["in_scope"] else None
+            finalize(record, later)
+            if record["result"] is None:
+                late[record["id"]] = later
         state["events"] = []
 
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -440,10 +530,14 @@ def scan_file(path, root, since, until, window, seen_nodes=None):
                 continue
             node = entry.get("uuid")
             if node:
-                if node in seen_nodes:
+                if node in seen_nodes or node in staged:
                     stats["rewritten_nodes"] += 1
+                    if signatures.get(node) != node_signature(entry):
+                        # same uuid, another content: not a resume copy -- counted, first kept
+                        stats["uuid_collisions"] += 1
                     continue
-                seen_nodes.add(node)
+                staged.add(node)
+                signatures[node] = node_signature(entry)
             day = to_date(entry.get("timestamp"))
             if day is None or not since <= day <= until:
                 continue
@@ -554,9 +648,13 @@ def scan_file(path, root, since, until, window, seen_nodes=None):
                         record["n"] = record["returned"].get("n")
                         if record["tool"] == TOOL_CODEBASE:
                             record["items_outside_prefix"] = outside_prefix(record)
+                    if use_id in late:
+                        # the turn ended before the result came: read the follow-up again
+                        finalize(record, late.pop(use_id))
 
     for state in streams.values():
         close_turn(state)
+    seen_nodes.update(staged)
     return calls, stats
 
 
@@ -592,7 +690,8 @@ def summarize(calls):
     items = [it for c in codebase for it in (c["returned"] or {}).get("items") or []]
     roosync = [c for c in scoped if c["tool"] == TOOL_ROOSYNC]
     roosync_ms = sorted(c["duration_ms"] for c in roosync if isinstance(c["duration_ms"], int))
-    hosts = Counter(str(it.get("host")) for c in roosync for it in (c["returned"] or {}).get("items") or [])
+    hosts = Counter(token(it.get("host")) for c in roosync
+                    for it in (c["returned"] or {}).get("items") or [])
     prefixed = [c for c in scoped if c["directory_prefix"] and isinstance(c.get("items_outside_prefix"), int)]
     prefixed_items = sum(len((c["returned"] or {}).get("items") or []) for c in prefixed)
 
@@ -607,15 +706,17 @@ def summarize(calls):
         "calls_in_scope": len(scoped),
         "sessions": len({c["session"] for c in calls}),
         "subagent_calls": sum(1 for c in calls if c["origin"] == "subagent"),
-        "by_tool_and_mode": dict(Counter("%s:%s" % (c["tool"], c["mode_requested"]) for c in calls)),
+        "by_tool_and_mode": dict(Counter("%s:%s" % (c["tool"], cat(c["mode_requested"], ROOSYNC_ACTIONS))
+                                         for c in calls)),
         "by_week": dict(sorted(Counter(c["week"] for c in scoped).items())),
-        "by_turn_origin": dict(Counter(str(c["turn_origin"]) for c in scoped)),
+        "by_turn_origin": dict(Counter(cat(c["turn_origin"], TURN_ORIGINS) for c in scoped)),
         "by_proposal": ordered(Counter(c["proposal"] for c in scoped), PROPOSALS),
         "proposal_by_tool": {
             tool: ordered(Counter(c["proposal"] for c in scoped if c["tool"] == tool), PROPOSALS)
             for tool in SEARCH_TOOLS
         },
-        "by_returned_mode": dict(Counter(str((c["returned"] or {}).get("returned_mode")) for c in scoped)),
+        "by_returned_mode": dict(Counter(cat((c["returned"] or {}).get("returned_mode"), RETURNED_MODES)
+                                         for c in scoped)),
         "errors": sum(1 for c in scoped if c["result"] and c["result"]["is_error"]),
         "fallback_true": sum(1 for c in scoped if (c["returned"] or {}).get("fallback_used") is True),
         "zero_result": sum(1 for c in scoped if c["n"] == 0),
@@ -630,16 +731,19 @@ def summarize(calls):
         "roosync_max_duration_ms": max(roosync_ms) if roosync_ms else None,
         "median_footer_s": median(footers),
         "p90_footer_s": p90(footers),
-        "relevance_labels": dict(Counter(str(it.get("relevance")) for it in items).most_common()),
-        "index_origin": dict(Counter(str(it.get("index")) for it in items).most_common()),
-        "codebase_status": dict(Counter(str((c["returned"] or {}).get("status"))
+        "relevance_labels": dict(Counter(cat(it.get("relevance"), RELEVANCE_LABELS) for it in items).most_common()),
+        "index_origin": dict(Counter(cat(it.get("index"), INDEX_ORIGINS) for it in items).most_common()),
+        "codebase_status": dict(Counter(cat((c["returned"] or {}).get("status"), CODEBASE_STATUSES)
                                         for c in codebase if c["returned"]).most_common()),
         "codebase_text_match_only": sum(
             1 for c in codebase if (c["returned"] or {}).get("items") and all(
                 it.get("relevance") == "text-match" for it in c["returned"]["items"])),
         "directory_prefix_items": prefixed_items,
         "directory_prefix_items_outside": sum(c["items_outside_prefix"] for c in prefixed),
-        "multi_call_turns": sum(1 for c in scoped if c["search_calls_in_turn"] >= 2 and c["search_rank_in_turn"] == 1),
+        # turn 0 = before the first invite of the window: the turn is not established
+        "calls_before_first_invite": sum(1 for c in scoped if c["turn"] == 0),
+        "multi_call_turns": sum(1 for c in scoped if c["turn"] > 0 and c["search_rank_in_turn"] == 1
+                                and c["search_calls_in_turn"] >= 2),
         "codebase_items": len(items),
         "codebase_test_items": sum(1 for it in items if isinstance(it.get("path"), str) and TEST_FILE_RE.search(it["path"])),
         "codebase_multi_variant": sum(1 for c in codebase if len((c["returned"] or {}).get("collection_variants") or []) > 1),
@@ -657,9 +761,11 @@ def summarize(calls):
 
 def print_summary(summary, stats, scope_line):
     print("[%s] #5564 — %s" % (ORGAN, scope_line))
-    print("files scanned: %s | invites: %s (decided by the text tag: %s) | rewritten nodes collapsed: %s | "
-          "forked tool_use: %s | duplicate results: %s | orphan results: %s"
-          % (stats["files"], stats["invites"], stats["legacy_prompts"], stats["rewritten_nodes"],
+    print("files scanned: %s (unreadable: %s) | invites: %s (decided by the text tag: %s) | "
+          "rewritten nodes collapsed: %s | uuid collisions: %s | forked tool_use: %s | "
+          "duplicate results: %s | orphan results: %s"
+          % (stats["files"], stats["unreadable_files"], stats["invites"], stats["legacy_prompts"],
+             stats["rewritten_nodes"], stats["uuid_collisions"],
              stats["forked_uses"], stats["duplicate_results"], stats["orphan_results"]))
     print("calls: total %s | in scope (semantic) %s | sessions %s | sub-agent calls %s"
           % (summary["calls_total"], summary["calls_in_scope"], summary["sessions"], summary["subagent_calls"]))
@@ -677,7 +783,9 @@ def print_summary(summary, stats, scope_line):
     print("protocol: workspace explicit %s/%s | directory_prefix %s | query language %s | median keywords %s"
           % (summary["workspace_explicit"], summary["calls_in_scope"], summary["directory_prefix"],
              summary["by_query_lang"], summary["median_keywords"]))
-    print("turns with 2+ search calls: %s" % summary["multi_call_turns"])
+    print("turns with 2+ search calls (in scope, after an invite seen): %s | in-scope calls before the "
+          "first invite of the window: %s"
+          % (summary["multi_call_turns"], summary["calls_before_first_invite"]))
     print("codebase_search items: %s, of which test files: %s | relevance labels: %s | index origin: %s"
           % (summary["codebase_items"], summary["codebase_test_items"], summary["relevance_labels"],
              summary["index_origin"]))
@@ -710,27 +818,28 @@ def print_table(calls, query_chars):
 # --------------------------------------------------------------------------- entry point
 
 
-STAT_KEYS = ("rewritten_nodes", "forked_uses", "duplicate_results", "invites", "orphan_results",
-             "legacy_prompts")
+STAT_KEYS = ("rewritten_nodes", "uuid_collisions", "forked_uses", "duplicate_results", "invites",
+             "orphan_results", "legacy_prompts")
 
 
 def run(root, projects, since, until, window):
     """Returns ``(calls, summary, stats)``; ``stats['files']`` is the number of transcripts read."""
     files = select_files(root, projects, since)
     calls = []
-    stats = {"files": 0, "rewritten_nodes": 0, "forked_uses": 0, "duplicate_results": 0, "invites": 0,
-             "orphan_results": 0, "legacy_prompts": 0}
-    seen_nodes = set()
+    stats = {"files": 0, "unreadable_files": 0, **dict.fromkeys(STAT_KEYS, 0)}
+    seen_nodes, shared = set(), {}
     for path in files:
         try:
-            found, file_stats = scan_file(path, root, since, until, window, seen_nodes)
-        except (OSError, ValueError):
+            found, file_stats = scan_file(path, root, since, until, window, seen_nodes, shared)
+        except (OSError, ValueError, TypeError, KeyError):
+            # a file that could not be read whole is counted, never read as empty
+            stats["unreadable_files"] += 1
             continue
         stats["files"] += 1
         calls.extend(found)
         for key in STAT_KEYS:
             stats[key] += file_stats[key]
-    calls.sort(key=lambda c: (c["ts"] or "", c["session"]))
+    calls.sort(key=lambda c: (epoch(c["ts"]), c["session"], c["id"]))
     return calls, summarize(calls), stats
 
 
@@ -754,13 +863,17 @@ def main(argv=None):
                         help="Claude Code projects directory (default ~/.claude/projects)")
     parser.add_argument("--project", action="append", default=[],
                         help="substring of a project directory name; repeatable (default: every project)")
-    parser.add_argument("--since", type=parse_date, help="first stamped day (default: 30 days ago)")
-    parser.add_argument("--until", type=parse_date, help="last stamped day (default: today)")
+    parser.add_argument("--since", type=parse_date,
+                        help="first stamped day, UTC (default: 30 days ago); a transcript is read only "
+                             "if it was modified since that day")
+    parser.add_argument("--until", type=parse_date, help="last stamped day, UTC (default: today)")
     parser.add_argument("--window", type=int, default=DEFAULT_WINDOW,
                         help="tool calls of the same turn examined after each search call (default %s)" % DEFAULT_WINDOW)
     parser.add_argument("--table", action="store_true", help="also print one line per in-scope call (query cut)")
     parser.add_argument("--query-chars", type=int, default=DEFAULT_QUERY_CHARS)
-    parser.add_argument("--out", help="directory for calls.jsonl and summary.json (full records)")
+    parser.add_argument("--out", help="directory for calls.jsonl and summary.json: full records (queries, cut "
+                                      "input parameters, returned paths and task titles, follow-up targets); "
+                                      "both files are overwritten")
     args = parser.parse_args(argv)
 
     root = Path(args.root)
