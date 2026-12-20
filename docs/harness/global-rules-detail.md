@@ -504,7 +504,15 @@ Sur ai-01 (vérifié le 11/10) : pas de `permissions.ask`, pas de `blockReadsOut
 
 ## Split-Brain — un cron double dans la meme instance
 
-**Correction owner du 2026-10-20**, dite en interactif à `ai-01:Argumentum` et escaladée par cette lane (dashboard workspace roo-extensions, 20/10 00:37Z). Verbatim :
+**Correction owner du 2026-12-20 : la session à qui le user parle est le siège.** Rapporté par `myia-po-2025:claudish` (post `global` `po2025-claudish-seat-titular-20261220T1042Z`, message à ai-01 de 10:45Z), après une série de crashs Claude Code suivis de reprises : po-2025:CoursIA et po-2026:CoursIA-3 sont restées bloquées jusqu'à une escalade manuelle du user. Verbatim relayé :
+
+> « Si je parle à quelqu'un il devient le siège quelque soit le contexte. »
+> « les lanes redémarrées à neuf ou en intéraction avec moi doivent reprendre tous les mandats des lanes précédentes, même si ces dernières avaient des locks et des crons pas proprement arrêtés. »
+> « la commande "reprise" doit assurer cette transition douce, avec un organe qui permet facilement de consulter ce que faisait la tâche précédente avant de s'arrêter. [...] souvent, un crash a figé la session précédente dont le cron court toujours. »
+
+Retiré du porteur par cette correction : « l'owner ne démarre jamais plus d'une instance d'une lane par machine » (il redémarre une lane à chaque crash), « l'une cachée et non interactive », et « mécanisme d'apparition non établi » (le mécanisme est connu : un crash fige la session sans tuer son processus, et son cron continue de tirer). Ajouté : le siège est la session de la dernière interaction user ; elle poste `[REPRISE] session=<id8>` et arme sans attendre ; l'autre session cède en le lisant (`CronDelete` de son propre cron, `[HANDOVER]`, rien de neuf commencé). Une session muette n'est pas prouvée morte : elle n'est simplement plus le siège. Côté `/reprise` : étape 0, et l'organe en lecture seule `scripts/seat-takeover.py` de claudish (#1830) à l'étape 2. Un cas réel du défaut corrigé : po-2026:CoursIA-3 a supprimé son propre cron `873f7971` en jugeant que le créneau appartenait à po-2028.
+
+**Correction owner du 2026-10-20** (en partie remplacée par celle du 20/12 ci-dessus), dite en interactif à `ai-01:Argumentum` et escaladée par cette lane (dashboard workspace roo-extensions, 20/10 00:37Z). Verbatim :
 
 > « Ca ne marche pas comme ça (mémorise et escalade pour que tous comprennnent). Je ne démarre jamais plus d'une instance d'une lane sur chaque machine. Quand vous avez 2 sessions actives, c'est qu'un double cron s'est mis en place dans la même instance et l'une des 2 sessions est cachée et non interactive »
 
@@ -520,7 +528,7 @@ La règle du 08/10 supposait **deux instances** (deux fenêtres) d'une même lan
 - Le doublon se supprime (`CronDelete`) **dans la session qui le porte**, annoncé avant le geste. Aucune session n'agit sur le cron d'une autre.
 - Jamais de cron ni de tâche planifiée pour « reprendre » une lane douteuse : deux tireurs refont le même cycle (escalade CoursIA-2, 07/10).
 
-**Mécanisme non établi** : on ne sait pas comment le second cron et la session cachée apparaissent. Cas connus : ai-01:Argumentum le 10/10, po-2023:Argumentum le 19/10 (crons aux minutes :53 et :23).
+**Mécanisme** (établi le 20/12, voir plus haut) : un crash fige la session sans tuer son processus, et son cron continue de tirer à côté de la session de reprise. Cas antérieurs : ai-01:Argumentum le 10/10, po-2023:Argumentum le 19/10 (crons aux minutes :53 et :23).
 
 *Historique : la modalité « demander au user en clôture » (mandat 08/10, rapporté par `po-2025:Maintenance`) est retirée par cette correction.*
 

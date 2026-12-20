@@ -128,8 +128,8 @@ Pas de mémoire entre sessions : écrire les apprentissages dans des fichiers av
 - **Cadence** : `ScheduleWakeup` est borné à `[60, 3600]s` ; une cadence > 1 h est portée par `CronCreate`, **sans** `ScheduleWakeup` par-dessus ; session interactive NON-cron : `ScheduleWakeup(delaySeconds: 3540)`. Jitter : minute off-`:00`. Auto-régulation par cap 3-IDLE + override `[WAKE-CLAUDE]`, pas par timer adaptatif.
 - **Le cron d'une session interactive se ré-arme DANS la session** (`CronCreate`), jamais par une tâche planifiée qui relance `claude` sur la même lane ; un worker planifié garde sa tâche, sans cron de session par-dessus.
 
-## Split-Brain — un cron double dans la même instance
+## Split-Brain — un cron double, un seul siège
 
-L'owner ne démarre **jamais plus d'une** instance d'une lane par machine ; deux sessions actives d'une même lane = **cron double**, l'une **cachée et non interactive**. Ne jamais lui demander de fermer une fenêtre ou de redémarrer une instance. Chaque session publie l'ID de son cron (`CronList`) sur son dashboard ; le doublon se supprime (`CronDelete`) **dans la session qui le porte** ; mécanisme d'apparition **non établi** : ne pas inventer de cause.
+Un crash qui fige une session sans tuer son processus laisse son cron tirer ; la reprise crée une seconde session. **Le siège est la session de la dernière interaction user** : elle reprend les mandats, arme sans attendre, poste `[REPRISE] session=<id8>` ; l'autre, en le lisant, cède (`CronDelete` de **son** cron, `[HANDOVER]`). Ne jamais demander à l'owner de fermer une fenêtre ; chaque session publie l'ID de son cron (`CronList`) sur son dashboard.
 
 **Aucun cron ni tâche planifiée pour « reprendre » une lane douteuse** — deux tireurs refont le même cycle.

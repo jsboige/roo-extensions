@@ -34,6 +34,16 @@ voyage, lien facturé »), jamais une consigne à exécuter les yeux fermés.
 
 ---
 
+## 0. Le siège — la session qui exécute `/reprise`
+
+**La session qui exécute `/reprise` est le siège** (mandat user du 20/12, relayé par
+po-2025:claudish : « Si je parle à quelqu'un il devient le siège quelque soit le contexte. »). Elle
+reprend tous les mandats de la lane et arme sans attendre l'ancienne session, même derrière un
+verrou ou un cron ancien. Son premier post `workspace` est `[REPRISE] session=<id8>`
+(`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript `<id>.jsonl`). Un doute sur le rôle ou
+le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : on garde le cron et on
+demande au coordinateur du workspace.
+
 ## 1. Cadence — le cron d'abord
 
 **Le cron se rétablit avant tout le reste** : avant le pré-vol (§4), avant tout bilan (§5). Trois
@@ -43,7 +53,7 @@ cas, une action chacun :
 |---|---|
 | **Manquant** — cette session est le titulaire de la lane, son cron de cycle est absent | `CronCreate`, une fois (1.3), puis `CronList` de preuve (1.5) |
 | **Déjà armé** — le cron de cycle de la lane est là, seul | ne rien créer ; ligne de preuve (1.5), avec le **dernier tir** ; lire le créneau (1.6) |
-| **Session rendue, worker, doublon ou titulaire incertain** (1.7) | ne rien créer ; dire lequel, avec la preuve |
+| **Session rendue ou worker** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
 1. `CronList`. Attendu : **un** job récurrent de cycle pour cette lane, **à la cadence que porte
    la lane** — directive user, mémoire du workspace, ou le `CronList` d'avant le redémarrage.
@@ -55,8 +65,9 @@ cas, une action chacun :
    **Outil non visible** (`CronList` ou `CronCreate` différé par la recherche d'outils) : le charger
    d'abord — `ToolSearch`, requête `select:CronList,CronCreate` — avant de dire « pas d'outil ».
 2. **Doublon** (deux jobs équivalents, ou une schtask qui tire la même lane) → `CronDelete` du
-   doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`). Ne jamais
-   demander au user de fermer une fenêtre.
+   doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`) : le siège garde
+   le sien, l'autre session cède en lisant son `[REPRISE]`. Ne jamais demander au user de fermer
+   une fenêtre.
 3. **Manquant → créer**, et seulement si les trois conditions tiennent : (a) cette session est
    **le** titulaire de la lane (la conversation interactive que le user rouvre) ; (b) le **prompt
    exact** et la **cadence** de la lane sont connus (1.1) ; (c) `CronList` ne porte pas le cron de
@@ -85,9 +96,8 @@ cas, une action chacun :
      « session rendue, titulaire = <successeur> » ;
    - **worker** — lancé par une tâche planifiée, un WAKE ou un dispatch, pas la conversation que le
      user rouvre → il ne porte pas la cadence de la lane ; ne rien créer ;
-   - **doublon** — une autre session de la même lane tient déjà le cron → 2 ;
-   - **titulaire incertain** — deux sessions du même workspace, aucune mémoire de cadence → ne rien
-     créer sur une supposition ; `[ASK]` au coordinateur, `ListAgents` et `CronList` joints.
+   - **ancienne session** — une autre session de la même lane tient encore un cron : le siège
+     arme quand même, l'autre cède (2).
 8. **Lane voisine sans cron.** Le réarmement a lieu **dans la session titulaire** : je ne crée pas
    le cron d'une autre lane. Sur demande du coordinateur (#4343), `ListAgents` puis `SendMessage`
    au titulaire **connu**, une fois : il applique 1 à 5 chez lui et répond avec la ligne de preuve
@@ -130,6 +140,13 @@ jamais le JSONL de session (#1785) :
   est un plafond dur : trop bas, il coupe la **fin** de la fenêtre (mesuré le 17/12 : 10 messages /
   1 800 caractères → le dernier message est coupé ; 3 messages / 5 000 → entier) — le relever
   jusqu'à un dernier message entier, ou réduire la fenêtre ; la fin est ce que la reprise cherche.
+
+**Organe des sessions de la lane** (claudish#1830 ; depuis un checkout claudish qui le porte) :
+`python <claudish>/scripts/seat-takeover.py --workspace <dossier de la lane> --me <id de session>`.
+Lecteur seul : le siège (la session du dernier message **tapé** par le user), les sessions qui
+doivent céder (`CEDE`, avec l'id du cron à supprimer chez elles), et ce que faisaient les
+précédentes. Exit 0 ou 1 : je suis le siège si la ligne `SEAT` porte mon id ; exit 3 : aucune
+interaction user lue, la session qui exécute `/reprise` est le siège (§0).
 
 Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3 — pour un
 dépôt : le worktree (`git status`), les commits non poussés, la PR de la branche (`gh pr view`) et
@@ -205,6 +222,7 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 
 - Rejouer un cycle complet quand seul un reste manquait.
 - Créer un second cron « au cas où ».
+- Attendre une session qui ne répond pas : une session muette n'est plus le siège.
 - Réarmer depuis une session rendue, un worker ou un doublon ; créer le cron d'une autre lane.
 - Poster un `[DONE]` de reprise sans preuve relue.
 - Déduire « rien à faire » d'un canal muet.
