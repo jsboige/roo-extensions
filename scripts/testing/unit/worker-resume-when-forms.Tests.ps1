@@ -15,7 +15,8 @@
     unreadable value is saved as a bounded timeout, its original text kept in
     reason.
 
-    The REAL functions are extracted from the worker via AST -- no worker
+    The REAL functions are loaded from the worker through the shared loader of
+    the worker suites (Import-WorkerFunctions.ps1, #5519) -- no worker
     dot-source (top-level code, gh, Claude), no real gh/Claude CLI -- and their
     dependencies are stubbed in an isolated temp RepoRoot. Same harness as
     worker-resume-claim-guard.Tests.ps1. Red on main (the list and its reader
@@ -37,6 +38,9 @@ Describe 'Worker wait-state: resumeWhen forms are one list, read at both ends (#
             $script:WorkerScript, [ref]$tokens, [ref]$errors)
         $script:ParseErrors = $errors
 
+        # A text read, for the two static assertions below. Nothing executes what
+        # it returns: the functions under test come from the shared loader,
+        # after the stubs.
         function Get-FnText([string]$Name) {
             $fn = $script:Ast.FindAll({
                 param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -44,14 +48,6 @@ Describe 'Worker wait-state: resumeWhen forms are one list, read at both ends (#
             }, $true) | Select-Object -First 1
             if ($fn) { return $fn.Extent.Text }
             return ''
-        }
-
-        # Dot-source only the functions under test and their two helpers; the
-        # worker's top-level code never runs.
-        $script:Functions = @('Get-WaitResumeForms', 'Resolve-WaitResumeForm', 'Save-WaitState', 'Test-WaitStateReady')
-        foreach ($name in $script:Functions) {
-            $text = Get-FnText $name
-            if ($text) { . ([scriptblock]::Create($text)) }
         }
 
         # Isolated wait-states directory: both functions join
@@ -80,6 +76,13 @@ Describe 'Worker wait-state: resumeWhen forms are one list, read at both ends (#
         function Test-GitHubDecision     { param($TaskId, $WaitState) $script:Consulted.Add('github'); return $script:EventReady }
         function Test-DashboardMessage   { param($TaskId, $WaitState) $script:Consulted.Add('dashboard'); return $script:EventReady }
         function Test-IssueClaimBlocksResume { param([string]$TaskId) return $false }
+
+        # The functions under test and their two helpers, through the shared
+        # loader (#5519) -- AFTER the stubs: the loader accepts a worker callee
+        # that is already defined here, and fails this BeforeAll, naming the
+        # pair, for any other. The worker's top-level code never runs.
+        $script:Functions = @('Get-WaitResumeForms', 'Resolve-WaitResumeForm', 'Save-WaitState', 'Test-WaitStateReady')
+        $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name $script:Functions
 
         # The prose an agent actually wrote in RESUME_WHEN (github-5266, 09/12).
         $script:Prose = 'ms#2139 MERGED, then bump the parent pointer, then re-measure the probe'

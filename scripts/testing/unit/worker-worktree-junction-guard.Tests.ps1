@@ -104,11 +104,11 @@ Describe "Worker - jonctions retirees avant suppression recursive" {
     Context "Comportement (Windows seulement : vraies jonctions)" {
 
         It "Retire les jonctions sans toucher leur cible, meme avec un auto-lien en boucle" -Skip:($env:OS -ne 'Windows_NT') {
-            $tokens = $null; $errs = $null
-            $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:workerScript, [ref]$tokens, [ref]$errs)
-            $fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Remove-WorktreeReparsePoints' }, $true)
+            # La vraie fonction par le chargeur partage (#5519), APRES la doublure :
+            # le chargeur accepte un appele du worker deja defini ici (Write-Log) et
+            # echoue en nommant la paire pour tout autre.
             function Write-Log { param($Message, $Level) }
-            . ([scriptblock]::Create($fn.Extent.Text))
+            $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Remove-WorktreeReparsePoints')
 
             $root = Join-Path ([System.IO.Path]::GetTempPath()) ("junction-guard-" + [guid]::NewGuid().ToString('N'))
             $server = Join-Path $root 'main/server'

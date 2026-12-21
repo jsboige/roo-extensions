@@ -62,7 +62,14 @@
 #      role or the slot never deletes its cron nor turns into [BLOCKED]; a
 #      session that does not answer is no longer the seat. The removed
 #      "titulaire incertain" clause (it made lanes delete their cron or
-#      block) must not come back.
+#      block) must not come back. The [REPRISE] leaves only once CronList
+#      shows the seat cron armed; a handed-over session where the user types
+#      /reprise becomes the seat again (section 0 prevails over 1.7), while a
+#      /reprise that comes from a peer, a WAKE or a dispatch neither arms nor
+#      posts [REPRISE] (web1 review of rx#5556, P3-1).
+#  11. Ceding has an order (web1 review of rx#5556): a session cedes only on
+#      the [REPRISE] of another session that carries its machine AND its
+#      workspace and is newer than its own [REPRISE] (or its first post).
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -177,6 +184,9 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
                 }
                 if ($s0n -notmatch 'Une session rendue \(`/handover`\) . qui le user tape `/reprise` redevient le si.ge') {
                     $findings += 'seat: a handed-over session where the user types /reprise becomes the seat again -- section 0 prevails over 1.7'
+                }
+                if ($s0n -notmatch 'venu d.un pair, d.un WAKE ou d.un dispatch . celui-l. n.arme pas et ne poste pas `\[REPRISE\]`') {
+                    $findings += 'seat: a /reprise from a peer, a WAKE or a dispatch neither arms nor posts [REPRISE]'
                 }
             }
             if ($Text -match 'titulaire incertain') {
@@ -477,6 +487,11 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     It 'MUTANT S8: a handed-over session stays handed over when the user types /reprise' {
         $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une session rendue \(`/handover`\) . qui le user tape\s+`/reprise` redevient le si.ge' -Put 'Une session rendue reste rendue'
         ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'section 0 prevails over 1.7'
+    }
+
+    It 'MUTANT S9: a /reprise from a WAKE or a dispatch may arm again' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'celui-l. n.arme pas et ne poste pas\s+`\[REPRISE\]`' -Put 'celui-la arme aussi'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'neither arms nor posts \[REPRISE\]'
     }
 
     It 'MUTANT 9: the [DONE] gate drops BLOCKED' {
