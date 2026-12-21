@@ -100,7 +100,12 @@ Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindo
   "labels": [],
   "files": [ { "path": "README.md", "additions": 4, "deletions": 1 } ],
   "reviews": [ { "state": "APPROVED" } ],
-  "check_runs": [ { "name": "build-and-test", "status": "completed", "conclusion": "success" } ]
+  "check_runs": [
+    { "name": "build-and-test", "status": "completed", "conclusion": "success" },
+    { "name": "gitleaks", "status": "completed", "conclusion": "success" },
+    { "name": "lane-signature", "status": "completed", "conclusion": "success" },
+    { "name": "guard", "status": "completed", "conclusion": "success" }
+  ]
 }
 '@ | Set-Content -LiteralPath $script:FixturePath -Encoding UTF8
 
@@ -586,5 +591,54 @@ exit $LASTEXITCODE
         # Encoded segment by segment, `/` kept: %25 = `%`, %23 = `#`.
         $lookup[0] | Should -Match '/git/matching-refs/heads/wt/100%25pct%237'
         $lookup[0] | Should -Not -Match '/heads/wt/100%pct#7'
+    }
+
+    # --- #5579 : garde côté fusion (base hors main, gates requises absentes) -------
+
+    It 'a stacked PR (base is not main) is refused and the cause is named (#5579)' {
+        # A stacked PR (base wt/...) used to merge with mergeable_state: clean while
+        # none of the four gates had run on its head. The guard refuses it.
+        $stacked = Join-Path $TestDrive 'pr-999-stacked.json'
+        $raw = (Get-Content -Raw -LiteralPath $script:FixturePath).Replace('"base_ref": "main"', '"base_ref": "wt/5564-search-census"')
+        [System.IO.File]::WriteAllText($stacked, $raw, (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'dry' -StdinText '' -Fixture $stacked
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'STACKED-BASE'
+        $r.Output | Should -Match 'wt/5564-search-census'
+        $r.Output | Should -Match "not 'main'"
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'a head without the required gates is refused and the missing gates are named (#5579)' {
+        # Head carries build-and-test only (gitleaks, lane-signature, guard never ran):
+        # before #5579 the CI step passed on build-and-test alone and the merge went on.
+        $nogates = Join-Path $TestDrive 'pr-999-nogates.json'
+        $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+        $fx.check_runs = @(@{ name = 'build-and-test'; status = 'completed'; conclusion = 'success' })
+        [System.IO.File]::WriteAllText($nogates, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $nogates
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Required gate check-run\(s\) absent'
+        $r.Output | Should -Match 'secret-scan \(gitleaks\)'
+        $r.Output | Should -Match 'lane-signature'
+        $r.Output | Should -Match 'pr-negation-autoclose \(guard\)'
+        $r.Output | Should -Not -Match '  - ci \(build-and-test\)'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'the four gates on a main-based head pass the guard and the merge proceeds (#5579)' {
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8)
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Match 'CI passed'
+        $r.Output | Should -Not -Match 'STACKED-BASE'
+        $r.Output | Should -Not -Match 'Required gate check-run'
+        $r.Merges.Count | Should -Be 1
     }
 }

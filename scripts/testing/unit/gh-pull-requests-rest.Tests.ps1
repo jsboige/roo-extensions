@@ -1038,3 +1038,54 @@ Describe 'StrictMode : les appelants stricts lisent un jq partiel (#4150 lot 7b)
         finally { Set-StrictMode -Off }
     }
 }
+
+Describe 'Get-MissingMergeGates — gates requises sur la tête d''une PR (#5579)' {
+    # #5579 : les quatre gates du parent (ci, secret-scan, lane-signature,
+    # pr-negation-autoclose) n'avaient pas de check-run sur une PR empilée ; ce garde
+    # les exige sur la tête avant fusion. Noms mesurés sur rx#5469 (f1fa6b292).
+    BeforeAll {
+        $script:GateRun = {
+            param($Name)
+            [pscustomobject]@{ Name = $Name; Status = 'COMPLETED'; Conclusion = 'SUCCESS' }
+        }
+    }
+
+    It 'les quatre gates présentes -> aucune absente (noms réels, build-and-test matricé)' {
+        $names = @('build-and-test (20)', 'build-and-test (22)', 'gitleaks', 'lane-signature', 'guard')
+        $checks = @($names | ForEach-Object { & $script:GateRun $_ })
+        @(Get-MissingMergeGates -Repo 'jsboige/roo-extensions' -Checks $checks).Count | Should -Be 0
+    }
+
+    It 'tête sans aucun gate (sync seul) -> les quatre manquent' {
+        $checks = @(& $script:GateRun 'sync')
+        $missing = @(Get-MissingMergeGates -Repo 'jsboige/roo-extensions' -Checks $checks)
+        $missing.Count | Should -Be 4
+        $joined = $missing -join ' | '
+        $joined | Should -Match 'ci \(build-and-test\)'
+        $joined | Should -Match 'secret-scan \(gitleaks\)'
+        $joined | Should -Match 'lane-signature'
+        $joined | Should -Match 'pr-negation-autoclose \(guard\)'
+    }
+
+    It 'un seul gate absent -> seul son libellé manque' {
+        $names = @('build-and-test (20)', 'gitleaks', 'guard')
+        $checks = @($names | ForEach-Object { & $script:GateRun $_ })
+        $missing = @(Get-MissingMergeGates -Repo 'jsboige/roo-extensions' -Checks $checks)
+        $missing.Count | Should -Be 1
+        $missing[0] | Should -Be 'lane-signature'
+    }
+
+    It 'rollup vide -> les quatre manquent (aucune gate n''a tourné)' {
+        @(Get-MissingMergeGates -Repo 'jsboige/roo-extensions' -Checks @()).Count | Should -Be 4
+    }
+
+    It 'sous-dépôt : pas de liste déclarée -> vide (comportement inchangé)' {
+        @(Get-MissingMergeGates -Repo 'jsboige/jsboige-mcp-servers' -Checks @()).Count | Should -Be 0
+    }
+
+    It 'sentinelle : pr-review-and-merge passe par Get-MissingMergeGates et refuse une base hors main' {
+        $pram = Get-Content (Join-Path $script:RepoRoot 'scripts/github/pr-review-and-merge.ps1') -Raw
+        $pram | Should -Match 'Get-MissingMergeGates'
+        $pram | Should -Match "BaseRefName.*-ne 'main'"
+    }
+}

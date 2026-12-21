@@ -416,6 +416,52 @@ function Get-CiMissingRequiredChecks {
     return @($required | Where-Object { $present -notcontains "$_" })
 }
 
+function Get-MissingMergeGates {
+    <#
+    .SYNOPSIS
+        Gates CI requises absentes de la tête d'une PR (#5579, garde côté fusion).
+    .DESCRIPTION
+        #5579 : les quatre gates du dépôt parent (`ci`, `secret-scan`, `lane-signature`,
+        `pr-negation-autoclose`) filtrent `pull_request` sur la base `main`. Une PR
+        empilée (base `wt/**`) ne jouait donc aucune gate et s'affichait pourtant
+        `mergeable_state: clean` — « aucune vérification requise », pas « vérifié ».
+        Le filtre de base est étendu (`branches: [main, 'wt/**']`) et ce garde refuse
+        la fusion si l'une des gates déclarées n'a pas de check-run sur la tête.
+        Les noms sont ceux mesurés sur une tête de PR réelle (rx#5469, `f1fa6b292`) :
+        `build-and-test (<n>)` matricé, `gitleaks` (job de secret-scan),
+        `lane-signature`, `guard` (job de pr-negation-autoclose).
+        Liste déclarée pour jsboige/roo-extensions seulement : un dépôt sans liste
+        rend vide (comportement inchangé pour le sous-dépôt).
+    .OUTPUTS
+        string[] — libellés des gates absentes (vide = toutes présentes, ou dépôt sans liste).
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][AllowEmptyCollection()]$Checks
+    )
+
+    $key = "$Repo".ToLowerInvariant()
+    $gates = @()
+    switch ($key) {
+        'jsboige/roo-extensions' {
+            $gates = @(
+                @{ Label = 'ci (build-and-test)'; Pattern = '^build-and-test' },
+                @{ Label = 'secret-scan (gitleaks)'; Pattern = '^gitleaks$' },
+                @{ Label = 'lane-signature'; Pattern = '^lane-signature$' },
+                @{ Label = 'pr-negation-autoclose (guard)'; Pattern = '^guard$' }
+            )
+        }
+    }
+    if ($gates.Count -eq 0) { return @() }
+
+    $names = @($Checks | ForEach-Object { "$($_.Name)" })
+    $missing = @()
+    foreach ($g in $gates) {
+        if (@($names | Where-Object { $_ -match $g.Pattern }).Count -eq 0) { $missing += $g.Label }
+    }
+    return $missing
+}
+
 function Get-CiRollupGate {
     <#
     .SYNOPSIS
