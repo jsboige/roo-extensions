@@ -494,6 +494,61 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertIn('3 not reachable from origin/main (origin/main stale: fetch the runtime clone)', e['note'])
         self.assertNotIn('no PR', self.out.getvalue())
 
+    def test_refresh_prs_keeps_a_stranded_branch_past_its_merged_pr(self):
+        # review on 4c2d498e: the recorded head is the worktree's last one; a PR merged on it does
+        # not deliver the commits the branch holds past it, through the full refresh_prs pass
+        for final in ('MERGED', 'CLOSED'):
+            with self.subTest(final=final):
+                gid = f'g1-casestudies-{final.lower()}'
+                wt = self.dispatch(gid, '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+                self.open_pr_on_current_head(gid, number=43 if final == 'MERGED' else 44)
+                self.branch_world({'past_base': 3, 'past_pr': 1, 'past_target': 3, 'target_fresh': True,
+                                   'same_content': False, 'files': 1, 'differ': 1})
+                del self.facts[wt]
+                self.world.pr_state[43 if final == 'MERGED' else 44] = final
+                self.org.cmd_status(refresh_prs=True)
+                e = self.ledger()['grains'][gid]
+                self.assertEqual((e['state'], e['pr']['state']), ('STRANDED', final))
+                self.status()
+                e = self.ledger()['grains'][gid]
+                self.assertEqual(e['state'], 'STRANDED')
+                self.assertIn(f'{final} carries an older head, the branch is 1 commit(s) past it', e['note'])
+
+    def test_branch_whose_pr_closed_without_merge_is_measured_not_closed(self):
+        # review on 4c2d498e: past_pr == 0 on a PR closed without merge delivers nothing
+        for gid, bf, state, why in (
+                ('g1-casestudies-a', {'past_base': 1, 'past_pr': 0, 'past_target': 1, 'target_fresh': True,
+                                      'same_content': False, 'files': 1, 'differ': 1},
+                 'STRANDED', 'PR #42 closed without merge carries the branch tip'),
+                ('g2-casestudies-b', {'past_base': 1, 'past_pr': 0, 'past_target': 0},
+                 'GONE', 'every commit is on origin/main')):
+            with self.subTest(gid=gid):
+                wt = self.dispatch(gid, '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+                self.open_pr_on_current_head(gid, state='CLOSED')
+                self.branch_world(bf)
+                del self.facts[wt]
+                self.status()
+                e = self.ledger()['grains'][gid]
+                self.assertEqual(e['state'], state)
+                self.assertIn(why, e['note'])
+
+    def test_lost_worktree_pr_closed_by_refresh_is_remeasured_not_closed(self):
+        # review on 4c2d498e: refresh_prs turned a lost grain carried by its PR into a terminal CLOSED
+        wt = self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.open_pr_on_current_head('g1-casestudies-a')
+        self.branch_world({'past_base': 1, 'past_pr': 0, 'past_target': 1, 'target_fresh': True,
+                           'same_content': False, 'files': 1, 'differ': 1})
+        del self.facts[wt]
+        self.status()
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'PR_OPEN')
+        self.world.pr_state[42] = 'CLOSED'
+        self.org.cmd_status(refresh_prs=True)
+        self.assertNotEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'CLOSED')
+        self.status()
+        e = self.ledger()['grains']['g1-casestudies-a']
+        self.assertEqual(e['state'], 'STRANDED')
+        self.assertIn('PR #42 closed without merge carries the branch tip', e['note'])
+
     def test_branch_delivered_on_main_is_settled_gone(self):
         # review on 72e568b0: base..branch is not what main misses — ancestry, then squash content
         for gid, bf, why in (('g1-casestudies-a', {'past_base': 16, 'past_target': 0}, 'every commit is on'),

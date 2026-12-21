@@ -705,8 +705,10 @@ class Landing:
         branch = e.get('branch')
         if not bf or not bf.get('past_base'):
             return 'GONE', WORKTREE_MISSING            # nothing measurable on the branch: re-read next pass
-        if pr.get('number') and bf.get('past_pr') == 0:
-            return ({'MERGED': 'MERGED', 'CLOSED': 'CLOSED'}.get(pr.get('state'), 'PR_OPEN'),
+        if pr.get('number') and bf.get('past_pr') == 0 and pr.get('state') != 'CLOSED':
+            # a PR closed without merge carries the tip but delivers nothing: its delivery to
+            # origin/main is measured below (review on 4c2d498e)
+            return ('MERGED' if pr.get('state') == 'MERGED' else 'PR_OPEN',
                     f'{WORKTREE_MISSING}; branch {branch} carried by PR #{pr["number"]}')
         if bf.get('past_target') == 0:
             return 'GONE', f'{WORKTREE_MISSING}; branch {branch} delivered: every commit is on origin/main'
@@ -728,6 +730,8 @@ class Landing:
             parts.append('no PR recorded')
         elif bf.get('past_pr') is None:
             parts.append(f'PR #{pr["number"]} recorded, its coverage of the branch not measured')
+        elif bf.get('past_pr') == 0:
+            parts.append(f'PR #{pr["number"]} closed without merge carries the branch tip')
         else:
             parts.append(f'PR #{pr["number"]} {pr.get("state") or ""} carries an older head, the branch is '
                          f'{bf["past_pr"]} commit(s) past it'.replace('  ', ' '))
@@ -752,6 +756,12 @@ class Landing:
             pr['state'] = seen[num]
             pr['checked'] = iso(self.now())
             if pr.get('head') == e.get('head') and pr['state'] in ('MERGED', 'CLOSED'):
+                # #5558 (review on 4c2d498e): the recorded head is the worktree's last one, not the
+                # branch tip. A STRANDED branch, or a lost worktree whose PR closed without merge,
+                # keeps its state: the next pass re-measures it against the new PR state.
+                lost = str(e.get('note') or '').startswith(WORKTREE_MISSING)
+                if e.get('state') == 'STRANDED' or (lost and pr['state'] == 'CLOSED'):
+                    continue
                 e['state'] = pr['state']
         for b in led['batches'].values():
             num = (b.get('pr') or {}).get('number')
