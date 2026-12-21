@@ -3490,6 +3490,198 @@ pass("5573 passe : outil PowerShell, bash -c cat\\ credentials.json (bash ne rec
   command: "bash -c cat\\ credentials.json",
 });
 
+// --- Revue ai-01 6439317288 et NanoClaw 6434772505 (21/12) ------------------
+// Mesures myia-po-2027 21/12 (vrai shell Git Bash 5.3.15, fixture synthetique,
+// marqueur imprime = lecture) : toutes les formes refusees ci-dessous passent
+// sur `main` ; celles marquees "deja" etaient deja refusees sur la tete
+// 5538625e. Accolade ou accent grave ne change pas le mot assemble.
+// F. Accolade reservee, coproc.
+deny("5573 F : { bash -c cat\\ credentials.json ; }", "Bash", {
+  command: "{ bash -c cat\\ credentials.json ; }",
+});
+deny("5573 F : coproc X { bash -c cat\\ credentials.json ; }", "Bash", {
+  command: "coproc X { bash -c cat\\ credentials.json ; }",
+});
+deny("5573 F : coproc { bash -c cat\\ credentials.json ; }", "Bash", {
+  command: "coproc { bash -c cat\\ credentials.json ; }",
+});
+deny("5573 F : coproc bash -c cat\\ credentials.json", "Bash", {
+  command: "coproc bash -c cat\\ credentials.json",
+});
+// G. Enveloppes ajoutees a la liste fermee.
+deny("5573 G : builtin eval cat\\ credentials.json", "Bash", {
+  command: "builtin eval cat\\ credentials.json",
+});
+deny("5573 G : setsid bash -c cat\\ credentials.json", "Bash", {
+  command: "setsid bash -c cat\\ credentials.json",
+});
+deny("5573 G : winpty bash -c cat\\ credentials.json", "Bash", {
+  command: "winpty bash -c cat\\ credentials.json",
+});
+deny("5573 G : busybox sh -c cat\\ credentials.json", "Bash", {
+  command: "busybox sh -c cat\\ credentials.json",
+});
+// H. Substitution de commande entre guillemets doubles, accents graves, ou dans un eval.
+deny("5573 H : echo \"$(bash -c cat\\ credentials.json)\"", "Bash", {
+  command: 'echo "$(bash -c cat\\ credentials.json)"',
+});
+deny("5573 H : echo `bash -c cat\\ credentials.json`", "Bash", {
+  command: "echo `bash -c cat\\ credentials.json`",
+});
+deny("5573 H : eval \"echo `bash -c cat\\ credentials.json`\"", "Bash", {
+  command: 'eval "echo `bash -c cat\\ credentials.json`"',
+});
+deny("5573 H : echo \"$(eval cat\\ credentials.json)\"", "Bash", {
+  command: 'echo "$(eval cat\\ credentials.json)"',
+});
+deny("5573 H : echo `eval cat\\ credentials.json`", "Bash", {
+  command: "echo `eval cat\\ credentials.json`",
+});
+deny("5573 H : X=\"$(bash -c cat\\ credentials.json)\"", "Bash", {
+  command: 'X="$(bash -c cat\\ credentials.json)"',
+});
+deny("5573 H (deja) : eval \"echo $(bash -c cat\\ credentials.json)\"", "Bash", {
+  command: 'eval "echo $(bash -c cat\\ credentials.json)"',
+});
+deny("5573 H (deja) : eval 'echo $(bash -c cat\\ credentials.json)'", "Bash", {
+  command: "eval 'echo $(bash -c cat\\ credentials.json)'",
+});
+// I. Groupe d'options finissant par o (meme boucle que rx#5583).
+deny("5573 I : bash -euo pipefail -c cat\\ credentials.json", "Bash", {
+  command: "bash -euo pipefail -c cat\\ credentials.json",
+});
+deny("5573 I (deja) : bash +o pipefail -c cat\\ credentials.json", "Bash", {
+  command: "bash +o pipefail -c cat\\ credentials.json",
+});
+// J. Un temoin par mutant survivant (revue, point 3).
+deny("5573 J (nodollarq) : cat $\"cred\"\"entials.json\"", "Bash", {
+  command: 'cat $"cred""entials.json"',
+});
+deny("5573 J (nooptarg) : env -u FOO bash -c cat\\ credentials.json", "Bash", {
+  command: "env -u FOO bash -c cat\\ credentials.json",
+});
+deny("5573 J (nolower) : BASH -c cat\\ credentials.json", "Bash", {
+  command: "BASH -c cat\\ credentials.json",
+});
+deny("5573 J (noparen) : (bash -c cat\\ credentials.json)", "Bash", {
+  command: "(bash -c cat\\ credentials.json)",
+});
+deny("5573 J (onlyc) : bash -cx cat\\ credentials.json", "Bash", {
+  command: "bash -cx cat\\ credentials.json",
+});
+deny("5573 J (onlyc) : bash -ce cat\\ credentials.json", "Bash", {
+  command: "bash -ce cat\\ credentials.json",
+});
+deny("5573 J (onlyc) : bash -cl cat\\ credentials.json", "Bash", {
+  command: "bash -cl cat\\ credentials.json",
+});
+deny("5573 J (nodquoteesc) : bash -c \"cat cred\\\"\\\"entials.json\"", "Bash", {
+  command: 'bash -c "cat cred\\"\\"entials.json"',
+});
+// Contre-epreuves des formes ajoutees.
+pass("5573 passe : { bash -c 'echo hi' ; }", "Bash", { command: "{ bash -c 'echo hi' ; }" });
+pass("5573 passe : coproc { bash -c 'echo hi' ; }", "Bash", { command: "coproc { bash -c 'echo hi' ; }" });
+pass("5573 passe : echo { x } (accolade en position d'argument)", "Bash", { command: "echo { x }" });
+pass("5573 passe : accolades collees (echo a{b,c} | xargs -I{} echo {})", "Bash", {
+  command: "echo a{b,c} | xargs -I{} echo {}",
+});
+pass("5573 passe : echo \"$(bash -c 'echo hi')\"", "Bash", { command: 'echo "$(bash -c \'echo hi\')"' });
+pass("5573 passe : echo `bash -c 'ls credentials.json'`", "Bash", { command: "echo `bash -c 'ls credentials.json'`" });
+pass("5573 passe : echo \"$(cat probes.txt)\"", "Bash", { command: 'echo "$(cat probes.txt)"' });
+pass("5573 passe : echo \"$(ls credentials.json)\"", "Bash", { command: 'echo "$(ls credentials.json)"' });
+pass("5573 passe : builtin eval 'echo hi'", "Bash", { command: "builtin eval 'echo hi'" });
+pass("5573 passe : builtin eval 'ls credentials.json'", "Bash", { command: "builtin eval 'ls credentials.json'" });
+pass("5573 passe : setsid bash -c 'echo hi'", "Bash", { command: "setsid bash -c 'echo hi'" });
+pass("5573 passe : echo \"$(echo hi)\"", "Bash", { command: 'echo "$(echo hi)"' });
+pass("5573 passe : echo \"$(cat <<'EOF' … EOF)\" benin", "Bash", {
+  command: 'echo "$(cat <<\'EOF\'\necho hi\nEOF\n)"',
+});
+// LIMITE CONNUE : programme hote de shell hors de la liste fermee.
+pass("LIMITE CONNUE : Bash : docker run --rm alpine bash -c cat\\ credentials.json (programme hote)", "Bash", {
+  command: "docker run --rm alpine bash -c cat\\ credentials.json",
+});
+pass("LIMITE CONNUE : Bash : echo \"$('\\x62'ash -c cat\\ credentials.json)\" (corps $'…' non decode dans une substitution)", "Bash", {
+  command: "echo \"$('\\x62'ash -c cat\\ credentials.json)\"",
+});
+// Sur-refus assumes : le texte d'un message passe par une substitution est relu.
+deny("5573 sur-refus assume : echo \"$(cat <<'EOF' … bash -c cat\\ credentials.json … EOF)\"", "Bash", {
+  command: 'echo "$(cat <<\'EOF\'\nbash -c cat\\ credentials.json\nEOF\n)"',
+});
+deny("5573 sur-refus assume : git commit -m \"$(cat <<'EOF' … EOF)\"", "Bash", {
+  command: 'git commit -m "$(cat <<\'EOF\'\nbash -c cat\\ credentials.json\nEOF\n)"',
+});
+// K. Enveloppe argumentee d'un programme ordinaire (echo imprime ; eval recolle ses
+// arguments avec des blancs : `bash -c cat C` lit l'entree standard) -- rien n'est lu
+// en vrai shell (Git Bash 5.3.15, fixtures synthetiques). La tete 5538625e refusait
+// `echo sudo bash -c cat\ C` et `eval sudo bash -c cat\ C` : sur-refus leves ici.
+// Contre `main`, aucun refus n'est leve : ces formes y passaient deja.
+pass("5573 K : echo sudo bash -c cat\\ credentials.json (echo imprime)", "Bash", {
+  command: "echo sudo bash -c cat\\ credentials.json",
+});
+pass("5573 K : echo setsid bash -c cat\\ credentials.json (echo imprime)", "Bash", {
+  command: "echo setsid bash -c cat\\ credentials.json",
+});
+pass("5573 K : eval sudo bash -c cat\\ credentials.json (eval recolle : bash -c cat)", "Bash", {
+  command: "eval sudo bash -c cat\\ credentials.json",
+});
+pass("5573 K : eval env bash -c cat\\ credentials.json (idem)", "Bash", {
+  command: "eval env bash -c cat\\ credentials.json",
+});
+pass("5573 K (deja) : coproc X bash -c cat\\ credentials.json (bash(1) : X est la commande)", "Bash", {
+  command: "coproc X bash -c cat\\ credentials.json",
+});
+// La forme citee d'un eval conserve l'antislash : le bash interieur lit le fichier.
+deny("5573 K (deja) : eval \"env bash -c cat\\\\ credentials.json\"", "Bash", {
+  command: 'eval "env bash -c cat\\\\ credentials.json"',
+});
+deny("5573 K : eval builtin eval cat\\ credentials.json (deux eval)", "Bash", {
+  command: "eval builtin eval cat\\ credentials.json",
+});
+deny("5573 K : chaine de 9 mots avant bash (env, affectations, timeout)", "Bash", {
+  command: "env FOO=1 BAR=2 BAZ=3 QUX=4 QUUX=5 timeout --signal=KILL 5 bash -c cat\\ credentials.json",
+});
+deny("5573 K : echo \"$(env bash -c cat\\ credentials.json)\" (substitution)", "Bash", {
+  command: 'echo "$(env bash -c cat\\ credentials.json)"',
+});
+// L. Bornes declarees (passent sur `main` comme sur la tete 5538625e ; lecture reelle
+// mesuree en Git Bash 5.3.15 sur fixture synthetique) : corps `-c` en quoting ANSI-C
+// (NanoClaw P3) ; chaine de plus de 4 corps `-c` imbriques (plafond de relecture :
+// 4 niveaux refuses, 5 passent, et le doute est compte UNPARSED au journal).
+function nestC(body, n) {
+  let s = body;
+  for (let i = 0; i < n; i += 1) {
+    s = 'bash -c "' + s.split(BS).join(BS + BS).split('"').join(BS + '"') + '"';
+  }
+  return s;
+}
+deny("5573 L (deja) : 4 corps -c imbriques, le dernier lit", "Bash", {
+  command: nestC("cat credentials.json", 4),
+});
+pass("LIMITE CONNUE : Bash : bash -c cat$'\\x20'credentials.json (corps -c en quoting ANSI-C)", "Bash", {
+  command: "bash -c cat$'" + BS + "x20'credentials.json",
+});
+pass("LIMITE CONNUE : Bash : 5 corps -c imbriques (plafond de relecture)", "Bash", {
+  command: nestC("cat credentials.json", 5),
+});
+{
+  const unparsedBash = () =>
+    fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").split('"event":"UNPARSED","tool":"Bash"').length - 1 : 0;
+  const before = unparsedBash();
+  const r = call("Bash", { command: nestC("cat credentials.json", 5) });
+  check(
+    "Bash : plafond de relecture = une ligne UNPARSED (doute de parse)",
+    r.code === 0 && unparsedBash() === before + 1,
+    "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
+  );
+}
+// Temps : le test du groupe d'options est lineaire (quadratique avant : 4,7 s a 80 Ko sur ai-01).
+timed("groupe d'options de 80 Ko sans concordance apres bash (5573 T1)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!",
+}, 0, 2000);
+timed("groupe d'options de 80 Ko, puis lecture apres separateur (5573 T2)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!; cat .env",
+}, 2, 2000);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

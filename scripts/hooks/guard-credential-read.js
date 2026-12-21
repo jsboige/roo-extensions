@@ -3006,14 +3006,74 @@ function scanPsStdin(text) {
 // Un mot de bash. `value` = le mot tel que le shell le passe (guillemets et
 // echappements retires), `quoted` = le mot COMMENCE par un guillemet (corps
 // cite), `cmdPos` = debute une commande (debut, ou precede d'un operateur
-// `| & ; ( )` ou d'une fin de ligne).
-function bashWords(text) {
+// `| & ; ( )`, d'une accolade reservee ou d'une fin de ligne).
+// `nested`, s'il est donne, recoit le texte BRUT de chaque substitution de
+// commande que le decoupage ne visitait pas (revue ai-01 6439317288, point 2)
+// : entre guillemets doubles (`"$(…)"`, `` "`…`" ``) ou d'accents graves nus.
+// C'est une commande Bash : `bashBodies` la relit. Simple coup d'oeil : le
+// parcours caractere par caractere et les mots assembles ne changent pas.
+// Chaque ouvrante est visitee une fois au plus par passe (une ouvrante situee
+// DANS une substitution deja relevee est relue par la recursion sur celle-ci),
+// et une ouvrante sans fermante coute le reste du texte : elles sont bornees.
+const BASH_SUBST_SCAN_FAILS = 4;
+function bashSkipQuoted(text, i) {
+  const n = text.length;
+  const q = text[i];
+  let j = i + 1;
+  while (j < n) {
+    if (q !== "'" && text[j] === "\\") { j += 2; continue; }
+    if (text[j] === q) return j + 1;
+    j += 1;
+  }
+  return n;
+}
+// Fermante du `$(` dont la parenthese ouvrante est a `open`, -1 si absente.
+// Une parenthese entre guillemets (simples, doubles, accents graves) ne compte
+// pas ; l'imbrication compte.
+function bashCloseParen(text, open) {
+  const n = text.length;
+  let depth = 1;
+  let i = open + 1;
+  while (i < n) {
+    const c = text[i];
+    if (c === "\\") { i += 2; continue; }
+    if (c === "'" || c === '"' || c === "`") { i = bashSkipQuoted(text, i); continue; }
+    if (c === "(") depth += 1;
+    else if (c === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+    i += 1;
+  }
+  return -1;
+}
+function bashCloseBacktick(text, open) {
+  const n = text.length;
+  let j = open + 1;
+  while (j < n) {
+    if (text[j] === "\\") { j += 2; continue; }
+    if (text[j] === "`") return j;
+    j += 1;
+  }
+  return -1;
+}
+function bashWords(text, nested) {
   const out = [];
   const n = text.length;
   const isOp = (c) => c === "|" || c === "&" || c === ";" || c === "<" || c === ">" || c === "(" || c === ")";
   const isBlank = (c) => c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v";
+  let fails = 0;
+  const closeOf = (open, kind) => {
+    if (fails >= BASH_SUBST_SCAN_FAILS) return -1;
+    const close = kind === "(" ? bashCloseParen(text, open) : bashCloseBacktick(text, open);
+    if (close < 0) fails += 1;
+    return close;
+  };
   let i = 0;
   let cmdPos = true;
+  // Fermante de la derniere substitution d'accents graves relevee (les
+  // guillemets doubles situes dedans sont relus par la recursion).
+  let spanEnd = -1;
   while (i < n) {
     let sawSep = false;
     while (i < n && (isBlank(text[i]) || isOp(text[i]))) {
@@ -3022,6 +3082,26 @@ function bashWords(text) {
     }
     if (i >= n) break;
     if (sawSep) cmdPos = true;
+    // Accolade reservee, mot a elle seule (`{ cmd; }`, `coproc [NOM] { cmd; }`)
+    // : un operateur, pas un mot -- sinon le shell qui la suit n'est pas en
+    // position de programme (revue NanoClaw 6434772505). Collee a autre chose
+    // (`{a,b}`, `xargs -I{}`), ou argument (`echo { x }`), c'est un mot.
+    if (
+      (text[i] === "{" || text[i] === "}") &&
+      (i + 1 >= n || isBlank(text[i + 1]) || isOp(text[i + 1]))
+    ) {
+      const p1 = out.length ? out[out.length - 1] : null;
+      const p2 = out.length > 1 ? out[out.length - 2] : null;
+      const opens =
+        text[i] === "}" ||
+        cmdPos ||
+        (p1 !== null && (p1.value === "coproc" || (p2 !== null && p2.value === "coproc" && !p1.cmdPos)));
+      if (opens) {
+        i += 1;
+        cmdPos = true;
+        continue;
+      }
+    }
     const start = i;
     const quoted = text[i] === "'" || text[i] === '"';
     let value = "";
@@ -3035,12 +3115,25 @@ function bashWords(text) {
         continue;
       }
       if (c === '"') {
+        // Entre guillemets doubles, `$(…)` et `…` restent des substitutions de
+        // commande. Relevees (`nested`) quand elles ne sont pas deja couvertes
+        // par un accent grave releve ; sinon la recursion le fait.
+        const dn = i > spanEnd ? nested : null;
         let j = i + 1;
+        let dEnd = -1;
         while (j < n && text[j] !== '"') {
           if (text[j] === "\\" && j + 1 < n) {
             const d = text[j + 1];
             if (d === "\n") { j += 2; continue; }
             if (d === "$" || d === "`" || d === '"' || d === "\\") { value += d; j += 2; continue; }
+          }
+          if (dn && j > dEnd) {
+            const dollar = text[j] === "$" && text[j + 1] === "(";
+            const close = dollar || text[j] === "`" ? closeOf(j + (dollar ? 1 : 0), dollar ? "(" : "`") : -1;
+            if (close > j) {
+              dn.push(text.slice(j + (dollar ? 2 : 1), close));
+              dEnd = close;
+            }
           }
           value += text[j];
           j += 1;
@@ -3069,6 +3162,15 @@ function bashWords(text) {
         continue;
       }
       if (c === "$" && text[i + 1] === '"') { i += 1; continue; }
+      // Accent grave nu : ouverture d'une substitution de commande. La fermante
+      // n'est cherchee qu'hors d'une substitution deja relevee.
+      if (c === "`" && nested && i > spanEnd) {
+        const close = closeOf(i, "`");
+        if (close > i) {
+          nested.push(text.slice(i + 1, close));
+          spanEnd = close;
+        }
+      }
       if (isBlank(c) || isOp(c)) break;
       value += c;
       i += 1;
@@ -3082,36 +3184,53 @@ function bashWords(text) {
 // #5573 B : corps NU d'un `bash|sh|zsh|dash|ksh ... -c <mot>` et mots d'un
 // `eval`. Rend les corps a relire comme commande Bash.
 const BASH_SHELL_PROGS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+// Liste fermee d'enveloppes : `builtin eval`, `setsid`/`winpty`/`busybox`
+// (revue NanoClaw 6434772505) y entrent ; un programme hote de shell hors
+// liste (`docker run --rm alpine bash -c …`, `ssh`, `watch`…) reste un
+// residuel declare (doc, LIMITE CONNUE).
 const BASH_WRAPPERS = new Set([
   "env", "sudo", "command", "exec", "nohup", "time", "timeout", "nice", "xargs",
-  "then", "do", "else", "elif", "if", "while", "until", "!",
+  "then", "do", "else", "elif", "if", "while", "until", "!", "coproc", "builtin",
+  "setsid", "winpty", "busybox",
 ]);
 // Le mot k est-il en position de programme ? Debut de commande, ou chaine
 // d'enveloppes/affectations devant lui (`env FOO=1 bash`, `timeout 5 bash`,
 // `sudo -u root bash`). Un mot argument d'un programme ordinaire est exclu
-// (`echo bash -c ...` n'extrait rien).
+// (`echo bash -c ...` n'extrait rien) -- y compris derriere une enveloppe
+// (`echo sudo bash -c ...` : echo imprime, il n'execute rien).
 function bashCommandWord(words, k) {
   if (words[k].cmdPos) return true;
   const isAssign = (v) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(v);
+  let sawWrapper = false;
   for (let j = k - 1, step = 0; j >= 0 && step < 8; j -= 1, step += 1) {
     const v = words[j].value;
+    const wrapper = BASH_WRAPPERS.has(v.toLowerCase());
     if (words[j].cmdPos) {
       // debut de commande : affectation ou enveloppe seulement ouvrent la
       // position de programme (`FOO=1 bash`, `env bash`) ; un programme
       // ordinaire non (`echo bash` = argument de echo)
-      return BASH_WRAPPERS.has(v.toLowerCase()) || isAssign(v);
+      return wrapper || isAssign(v);
     }
     if (isAssign(v)) continue;
-    if (BASH_WRAPPERS.has(v.toLowerCase())) return true;
+    if (wrapper) { sawWrapper = true; continue; }
     if (v.charAt(0) === "-" || /^\d+(?:\.\d+)?[smhd]?$/.test(v)) continue;
     if (j > 0 && words[j - 1].value.charAt(0) === "-" && !words[j - 1].quoted) continue;
+    // Pas de cas `coproc NOM ...` ici : bash(1) refuse le NOM devant une
+    // commande simple (`coproc X bash -c ...` execute X) ; le NOM n'existe
+    // que devant une commande composee (`coproc X { ...; }`, vu par `{`).
     return false;
   }
-  return false;
+  // Chaine plus longue que la borne (8 mots) : une enveloppe vue suffit, comme
+  // avant la revue du 21/12.
+  return sawWrapper;
 }
-function bashBodies(text) {
+// Profondeur de recursion des substitutions de commande relevees par bashWords
+// (`"$( … "$( … )" … )"`). Au-dela, la substitution n'est plus relue.
+const BASH_SUBST_MAX_DEPTH = 4;
+function bashBodies(text, level) {
   const out = [];
-  const words = bashWords(text);
+  const nested = [];
+  const words = bashWords(text, nested);
   for (let k = 0; k < words.length; k++) {
     const w = words[k];
     if (!bashCommandWord(words, k)) continue;
@@ -3126,7 +3245,9 @@ function bashBodies(text) {
     for (let j = k + 1, step = 0; j < words.length && step < 12; step += 1) {
       const ow = words[j];
       if (ow.cmdPos) break;
-      if (!ow.quoted && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(ow.value)) {
+      // Lineaire : `^-[a-zA-Z]*c[a-zA-Z]*$` etait quadratique sur un mot long
+      // sans concordance (`-ccc…c!` : 4,7 s a 80 Ko sur ai-01).
+      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) {
         const bw = words[j + 1];
         // Corps NU ou CITE : `bw.value` est deja le mot que le bash exterieur
         // passe (guillemets et echappements retires). Un corps cite qui porte
@@ -3136,9 +3257,21 @@ function bashBodies(text) {
         if (bw && !bw.cmdPos) out.push(bw.value);
         break;
       }
-      if (!ow.quoted && /^[-+][oO]$/.test(ow.value)) { j += 2; continue; }
-      if (!ow.quoted && ow.value.charAt(0) === "-") { j += 1; continue; }
+      // Groupe finissant par `o`/`O` (`-euo pipefail`, `-eo pipefail`) ou `+o` :
+      // l'option prend le mot suivant comme valeur (relecture rx#5583, revue
+      // 6439390897 -- meme boucle, corps nu ici).
+      if (!ow.quoted && /^[-+][a-zA-Z]*[oO]$/.test(ow.value)) { j += 2; continue; }
+      if (!ow.quoted && (ow.value.charAt(0) === "-" || ow.value.charAt(0) === "+")) { j += 1; continue; }
       break;
+    }
+  }
+  // Substitutions de commande relevees (`"$(bash -c …)"`, `` echo `bash -c …` ``,
+  // variantes `eval`) : leur texte est une commande Bash, relue de meme.
+  if ((level || 0) < BASH_SUBST_MAX_DEPTH) {
+    for (let k = 0; k < nested.length; k++) {
+      if (!nested[k]) continue;
+      const inner = bashBodies(nested[k], (level || 0) + 1);
+      for (let q = 0; q < inner.length; q++) out.push(inner[q]);
     }
   }
   return out;
@@ -3259,13 +3392,17 @@ function scanCommand(command, tool, depth) {
   // le bash exterieur retire les echappements, le shell interieur relit le mot
   // comme une commande -- relu avec les regles Bash. Borne en profondeur comme
   // les enveloppes PowerShell ; le corps est plus court, chaque niveau descend.
+  // Au-dela de la borne, un corps qui reste est signale comme doute (revue
+  // ai-01 6439317288, mineur : parite avec la branche PowerShell ci-dessus).
   if (tool === "Bash" && d < PS_REREAD_MAX_DEPTH) {
-    const bodies = bashBodies(text);
+    const bodies = bashBodies(text, 0);
     for (let k = 0; k < bodies.length; k++) {
       const inner = scanCommand(bodies[k], "Bash", d + 1);
       if (inner.hit) return { hit: inner.hit, doubtful: false };
       if (inner.doubtful) doubtful = true;
     }
+  } else if (tool === "Bash" && bashBodies(text, 0).length > 0) {
+    doubtful = true;
   }
   return { hit: null, doubtful };
 }

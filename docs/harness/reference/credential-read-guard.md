@@ -1202,44 +1202,94 @@ Bash 5.3.15, noms synthétiques ; re-mesure 21/12 : marqueur imprimé = lecture)
 
 Remède, additif et borné à l'outil `Bash` :
 
-- `bashWords(texte)` : les mots tels que bash les assemble — guillemets retirés, fragments
+- `bashWords(texte, nested)` : les mots tels que bash les assemble — guillemets retirés, fragments
   adjacents collés, `\x` hors guillemets → `x`, `\` + fin de ligne retiré, `$'…'` gardé tel quel ;
   `scanSegment` ajoute ces mots aux jetons du segment (recollage), sans toucher au découpage
-  existant.
-- `bashBodies(texte)` : le corps de `bash|sh|zsh|dash|ksh … -c <mot>` (nu ou cité — `bw.value` est
-  le mot que le bash extérieur passe, guillemets et échappements retirés) et les mots d'un `eval`
-  sont relus comme commande Bash (`scanCommand(…, "Bash")`), borné en profondeur
+  existant. Le second paramètre, optionnel, reçoit le texte des substitutions de commande relevées
+  (`nested`, voir revue du 21/12).
+- `bashBodies(texte, niveau)` : le corps de `bash|sh|zsh|dash|ksh … -c <mot>` (nu ou cité —
+  `bw.value` est le mot que le bash extérieur passe, guillemets et échappements retirés) et les mots
+  d'un `eval` sont relus comme commande Bash (`scanCommand(…, "Bash")`), borné en profondeur
   (`PS_REREAD_MAX_DEPTH`). Enveloppes reconnues devant le shell (`env`, `sudo`, `timeout 5 …`,
   `FOO=1`, `!`, `then`…), options (`-lc`, `-e -c`, `-o pipefail -c`, `-O extglob -c`, `--norc -c`),
   chemins (`/usr/bin/bash`, `bash.exe`). `echo bash -c …` n'extrait rien.
 
-- **Refusés** : 21 formes de la famille A (dont cibles `.env`, `~/.claude.json`, `settings.json`,
-  `~/.claudish/config.json`, verbes `head`/`tail`, collage à travers une continuation de ligne) et
-  22 formes de la famille B (dont `bash -c "cat cred\"entials.json\""` et
-  `bash -c "cat \"cred\"\"entials.json\""`, corps cités à guillemets échappés qui lisent en vrai
-  shell, et un sur-refus assumé ci-dessous) et 16 formes enveloppes/options/chemins ; 31
-  contre-épreuves passent (autre nom collé `probe"s.txt"`, `echo`, `ls -la`, `grep -l`,
-  `bash -c cat\\ x`, `bash -c echo\ hi`, `bash -c cat\ probes.txt`, `bash -c "echo hi"`, `bash -c
-  "ls credentials.json"`, `git commit -m 'bash -c cat\ .env'`, outil `PowerShell`
-  `Get-Content "credential""s.json"` — en PowerShell `""` est un guillemet échappé, pas un collage —
-  et `bash -c cat\ credentials.json` sous l'outil PowerShell, où bash ne reçoit pas ce corps).
-  Témoins : `scripts/hooks/tests/guard-credential-read.test.js`, section `#5573` (59 deny, 31 pass).
-- **Sur-refus assumé** : `bash -c "cat cred\"entials.json"` (guillemet non fermé : le bash intérieur
+- **Refusés** : famille A (segments collés : cibles `.env`, `~/.claude.json`, `settings.json`,
+  `~/.claudish/config.json`, verbes `head`/`tail`, collage à travers une continuation de ligne) ;
+  famille B (corps `-c` nus, corps cités à guillemets échappés — `bash -c "cat cred\"entials.json\""`,
+  `bash -c "cat \"cred\"\"entials.json\""` — qui lisent en vrai shell) ; enveloppes, options et
+  chemins ; et les familles de la revue du 21/12 ci-dessous. Contre-épreuves : autre nom collé
+  (`probe"s.txt"`), `echo`, `ls -la`, `grep -l`, `bash -c cat\\ x`, `bash -c echo\ hi`,
+  `bash -c cat\ probes.txt`, `bash -c "echo hi"`, `bash -c "ls credentials.json"`,
+  `git commit -m 'bash -c cat\ .env'`, outil `PowerShell` `Get-Content "credential""s.json"` — en
+  PowerShell `""` est un guillemet échappé, pas un collage — et `bash -c cat\ credentials.json`
+  sous l'outil PowerShell, où bash ne reçoit pas ce corps. Témoins :
+  `scripts/hooks/tests/guard-credential-read.test.js`, section `#5573`.
+- **Sur-refus assumés** : `bash -c "cat cred\"entials.json"` (guillemet non fermé : le bash intérieur
   s'arrête sur une erreur de syntaxe et ne lit rien) est refusé — la relecture ne simule pas
-  l'erreur de syntaxe du shell intérieur. `$'…'` aux échappements non décodés reste un résidu (le
-  contenu est gardé littéralement).
+  l'erreur de syntaxe du shell intérieur. De même une substitution qui porte le TEXTE d'un hérédoc
+  contenant une forme refusée (`echo "$(cat <<'EOF' … bash -c cat\ credentials.json … EOF)"`) : le
+  bash n'y relit pas l'hérédoc comme une commande. `$'…'` aux échappements non décodés reste un
+  résidu (le contenu est gardé littéralement).
+- **Revue du 21/12** (ai-01 `6439317288`, NanoClaw `6434772505`) — passe additive, périmètre `Bash`
+  inchangé :
+  - **Accolades et `coproc`** : `{` ou `}` mot à elle seule (`{ bash -c …; }`, `coproc [NOM] { …; }`)
+    est un opérateur en position de commande ou après `coproc [NOM]` ; collée (`{a,b}`,
+    `xargs -I{}`) ou argument (`echo { x }`), c'est un mot. `( … )` séparait déjà.
+  - **Enveloppes** : `builtin`, `setsid`, `winpty`, `busybox` rejoignent la liste fermée
+    `BASH_WRAPPERS` (`builtin eval …`, `setsid bash -c …`, `winpty bash -c …`, `busybox sh -c …`).
+  - **Chaîne d'enveloppes** : la chaîne doit remonter, en 8 mots au plus, à une enveloppe ou une
+    affectation en position de commande. Une enveloppe placée en argument d'un programme ordinaire
+    n'ouvre rien : `echo sudo bash -c cat\ …` et `eval sudo bash -c cat\ …` passent — `echo`
+    imprime, `eval` recolle ses arguments avec des blancs —, comme sur `main` (la tête de PR les
+    refusait). `coproc X bash -c …` passe aussi : bash(1) prend `X` pour la commande.
+  - **Substitutions de commande** : `"$( … )"`, `` `…` `` (entre guillemets doubles ou nus) et le
+    corps d'un `eval` qui en porte une (`eval "echo $(bash -c …)"`) sont relevés par `bashWords`
+    et relus comme commande Bash, bornés à 4 niveaux (`BASH_SUBST_MAX_DEPTH`) ; au plafond de
+    relecture, la présence d'un corps `-c` pose un doute (`doubtful`, journal `UNPARSED`, jamais un
+    refus). Un appariement de parenthèse ou d'accent grave qui échoue est abandonné après 4
+    tentatives (`BASH_SUBST_SCAN_FAILS`) : coût linéaire.
+  - **Groupe d'options** : `bash -euo pipefail -c …`, `-eo pipefail`, `+o pipefail` — une option
+    finissant par `o`/`O` consomme le mot suivant comme valeur, comme le shell, `+o`/`+O` compris.
+  - **Test du `-c` linéaire** : `^-[a-zA-Z]+$` puis présence d'un `c` remplace
+    `^-[a-zA-Z]*c[a-zA-Z]*$`, quadratique sur un mot long sans concordance (bloqueur de la
+    revue : 4,7 s à 80 Ko sur ai-01, 14,3 s sur po-2027 sous la forme en étoile).
+  - **Témoins de mutants** : `cat $"cred""entials.json"`, `env -u FOO bash -c cat\ …`,
+    `BASH -c cat\ …`, `(bash -c cat\ …)`, `bash -cx cat\ …`, `bash -c "cat cred\"\"entials.json"`
+    — un par mutant de la revue (`nodollarq`, `nooptarg`, `nolower`, `noparen`, `onlyc`,
+    `nodquoteesc`), chacun vérifié retournant la suite complète rouge sur son témoin.
+  - **Temps** : `bash -` + 80 000 `c` + `!` (groupe d'options sans concordance) sous 2 000 ms, seul
+    puis suivi de `; cat .env` (refusé).
+  - **Limites déclarées** : un shell lancé par un programme hôte hors liste (`docker run --rm
+    alpine bash -c …`, `ssh`, `watch`) passe ; `$'…'` dans une substitution
+    (`echo "$($'\x62'ash -c cat\ credentials.json)"`) ou comme corps `-c` en quoting ANSI-C
+    (`bash -c cat$'\x20'credentials.json`) aussi ; une chaîne de plus de 4 corps `-c` imbriqués
+    (`bash -c "bash -c \"…\""` × 5, qui lit en vrai shell) passe — 4 niveaux sont refusés, et au
+    plafond la présence d'un corps `-c` pose `doubtful` (journal `UNPARSED`). Ces formes passent
+    sur `main` comme sur la tête 5538625e ; témoins `LIMITE CONNUE`.
 - **Différentiel** (po-2027, 21/12, garde `main` `dbcc83a2` vs tête #5573, in-process) : référentiel
   de 15 043 commandes Bash — 0 refus levé, 4 nouveaux refus tous sur des chaînes aléatoires
   (« untagged » : un `eval` qui recolle des mots, un antislash échappant un blanc ou un antislash
   final), aucun sur la grammaire réaliste ; 12 nouveaux doutes (`UNPARSED` au journal, non
   bloquants). Corpus « collage » (8 624 commandes) : 4 392 nouveaux refus, tous des cibles collées
   étiquetées, 0 autre. Corpus « corps `-c` » (4 636) : 2 544 nouveaux refus, tous des cibles, 0
-  autre. Outil PowerShell sur les quatre corpus : 0 écart (newHit 0, lifted 0). Suite entière verte
-  (90 témoins ajoutés : 59 refus, 31 contre-épreuves) ; le compte d'assertions se lit dans la sortie
-  de la suite.
+  autre. Outil PowerShell sur les quatre corpus : 0 écart (newHit 0, lifted 0). Suite entière verte ;
+  le compte se lit dans la sortie de la suite.
+- **Différentiel de la revue** (po-2027, 21/12, in-process ; `main` `03f05776`, tête de PR
+  `5538625e`, travail) : mêmes corpus — contre `main`, 0 refus levé, référentiel identique à la tête
+  (4 refus sur chaînes aléatoires, 12 doutes) ; contre la tête de PR, 0 refus levé sur ces corpus.
+  Corpus de la revue (700 commandes) : contre `main`, 355 refus nouveaux, tous des cibles ou des
+  lectures mesurées en vrai shell (familles F, W, S, O, Q ; `echo hi; <enveloppe> …`,
+  `eval "<enveloppe> …"`, `eval builtin eval …`) sauf 2 sur-refus assumés (hérédoc texte) ; contre
+  la tête de PR, 170 refus nouveaux de même nature et **96 refus levés** — tous des formes
+  `echo <enveloppe> bash -c cat\ …` ou `eval <enveloppe> bash -c cat\ …`, qui ne lisent rien
+  (`echo` imprime ; `eval` recolle ses arguments avec des blancs : `bash -c cat` lit l'entrée
+  standard — aucun marqueur imprimé, Git Bash 5.3.15) et passaient déjà sur `main`. Outil
+  PowerShell : 0 écart sur tous les corpus.
 - **Résiduels** : corps `-c` porté par une variable (`X='cat …'; bash -c "$X"`), nom du shell porté
   par une variable (`P=bash; $P -c …`), script lu depuis un fichier (`bash script.sh`), `$'…'` non
-  décodé — hors de cette passe (#5571).
+  décodé, shell lancé par un programme hôte hors liste (`docker run …`) — hors de cette passe
+  (#5573).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
