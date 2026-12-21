@@ -113,6 +113,8 @@ jobs:
             //   - 'no longer'
             //   - 'stays open' / 'remain open' / 'remains open'
             //   - 'is the deliverable' (c. #3232)
+            //   - isn't / won't / will not / cannot / can't, and 'never' +
+            //     closing keyword (#5527)
             // Closing keywords (verbatim from GitHub docs).
             const negationPatterns = [
               // #5512: \bnot\b alone read a status such as NOT-REQUIRED
@@ -128,7 +130,16 @@ jobs:
               /\bdon'?t\b/i,
               /\bstays?\s+open\b/i,
               /\bremains?\s+open\b/i,
-              /\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b/i
+              /\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b/i,
+              // #5527: forms of negation carrying no standalone 'not' token
+              // (isn't, won't, cannot, can't) or needing a closing keyword
+              // after 'never'. Bare 'never' stays out: 3 corpus windows
+              // would newly arm (all affirmative uses, measured 19/12).
+              /\bisn'?t\b/i,
+              /\bwon'?t\b/i,
+              /\bwill\s+not\b/i,
+              /\bcan(?:not|'t)\b/i,
+              /\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolv(?:e[sd])?)\b/i
             ];
 
             const closingKeywords = [

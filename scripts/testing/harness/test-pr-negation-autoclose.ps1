@@ -55,7 +55,16 @@ $negationPatterns = @(
     "\bdon'?t\b",
     '\bstays?\s+open\b',
     '\bremains?\s+open\b',
-    '\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b'
+    '\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b',
+    # #5527: forms of negation carrying no standalone 'not' token (isn't,
+    # won't, cannot, can't) or needing a closing keyword after 'never'.
+    # Bare 'never' stays out: 3 corpus windows would newly arm (all
+    # affirmative uses, measured 19/12).
+    "\bisn'?t\b",
+    "\bwon'?t\b",
+    '\bwill\s+not\b',
+    "\bcan(?:not|'t)\b",
+    '\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolv(?:e[sd])?)\b'
 )
 $closingKeywords = @(
     '\bclose[sd]?\b',
@@ -89,7 +98,10 @@ function Remove-CodeSpans([string]$s) {
 }
 
 function Test-ArmingNegation {
-    param([string]$Body, [int[]]$ClosingRefs)
+    param([string]$Body, [int[]]$ClosingRefs, [string[]]$Patterns)
+    # #5527: -Patterns lets a test withhold one pattern (the mutant form the
+    # issue asks for: a withheld pattern must stop its phrase from arming).
+    if (-not $PSBoundParameters.ContainsKey('Patterns')) { $Patterns = $negationPatterns }
     $hits = @()
     foreach ($m in [regex]::Matches($Body, $refRe)) {
         $n = [int]$m.Groups[1].Value
@@ -98,7 +110,7 @@ function Test-ArmingNegation {
         $end   = [Math]::Min($Body.Length, $m.Index + $m.Length + 200)
         $window = Remove-CodeSpans $Body.Substring($start, $end - $start)
         $hasNeg  = $false
-        foreach ($p in $negationPatterns) { if ($window -match $p) { $hasNeg  = $true; break } }
+        foreach ($p in $Patterns) { if ($window -match $p) { $hasNeg  = $true; break } }
         $hasClos = $false
         foreach ($p in $closingKeywords) { if ($window -match $p) { $hasClos = $true; break } }
         if ($hasNeg -and $hasClos) { $hits += $n }
@@ -396,6 +408,77 @@ Assert-Equal 'NOT-REQUIRED on the same line as Closes does not arm' '' ((Test-Ar
 
 $body14c = 'NOT-FOUND does not close #5507 - stays open.'
 Assert-Equal 'a hyphenated status does not mask a real negation in the same window' '5507' ((Test-ArmingNegation $body14c @(5507)) -join ',')
+
+# ============================================================================
+# Test 15: the negation forms that carry no standalone 'not' token (#5527).
+# The four table phrases of the issue, plus the 'will not' and "can't"
+# variants. Control: bare 'never' in an affirmative sentence stays out --
+# 3 corpus windows would newly arm with bare never (all affirmative uses,
+# measured 19/12).
+# ============================================================================
+Write-Host "`n=== Test 15: contractions and 'never <closing keyword>' arm (#5527) ===" -ForegroundColor Cyan
+
+$body15a = "This PR only adds logging. The cause isn't fixed #5507 by this change."
+Assert-Equal "isn't fixed arms #5507" '5507' ((Test-ArmingNegation $body15a @(5507)) -join ',')
+
+$body15b = "Logging only. This won't fix #5507."
+Assert-Equal "won't fix arms #5507" '5507' ((Test-ArmingNegation $body15b @(5507)) -join ',')
+
+$body15c = "Without the kernel option the notebook cannot be fixed #5507."
+Assert-Equal 'cannot be fixed arms #5507' '5507' ((Test-ArmingNegation $body15c @(5507)) -join ',')
+
+$body15d = "Instrumentation only. It never resolves #5507."
+Assert-Equal 'never resolves arms #5507' '5507' ((Test-ArmingNegation $body15d @(5507)) -join ',')
+
+$body15e = "Logging only. This will not fix #5507."
+Assert-Equal 'will not fix arms #5507' '5507' ((Test-ArmingNegation $body15e @(5507)) -join ',')
+
+$body15f = "It can't fix #5507 on its own."
+Assert-Equal "can't fix arms #5507" '5507' ((Test-ArmingNegation $body15f @(5507)) -join ',')
+
+$body15g = 'The job was never paid twice. Closes #5507'
+Assert-Equal 'bare never (affirmative) does not arm' '' ((Test-ArmingNegation $body15g @(5507)) -join ',')
+
+# ============================================================================
+# Test 16: each added #5527 pattern is pinned by an assertion that arms only
+# through it -- withholding the pattern from the list must stop its phrase
+# from arming (the mutant the issue's acceptance criteria describes). The
+# workflow's negationPatterns array must also equal this harness's list,
+# element for element, so dropping a pattern on either side turns red.
+# ============================================================================
+Write-Host "`n=== Test 16: each added pattern is individually pinned (#5527) ===" -ForegroundColor Cyan
+
+$pins = @(
+    @{ Name = "isn't";                   Pattern = "\bisn'?t\b";                                   Body = $body15a },
+    @{ Name = "won't";                   Pattern = "\bwon'?t\b";                                   Body = $body15b },
+    @{ Name = 'cannot / can''t';         Pattern = "\bcan(?:not|'t)\b";                            Body = $body15c },
+    @{ Name = 'never + closing keyword'; Pattern = '\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolv(?:e[sd])?)\b'; Body = $body15d }
+)
+foreach ($pin in $pins) {
+    $kept = @($negationPatterns | Where-Object { $_ -ne $pin.Pattern })
+    $without = (Test-ArmingNegation -Body $pin.Body -ClosingRefs @(5507) -Patterns $kept) -join ','
+    Assert-Equal ("withholding the {0} pattern stops the phrase arming" -f $pin.Name) '' $without
+}
+
+# List parity, workflow <-> harness (the mirror header says: change one, change
+# the other). \bwill\s+not\b is subsumed by \bnot\b(?!-\w) for every phrase
+# tried (kept per the issue's list; its own pin is this parity check).
+$wfRaw16 = Get-Content $wfPath -Raw
+$mBlock16 = [regex]::Match($wfRaw16, '(?s)const negationPatterns\s*=\s*\[(.*?)\];')
+$jsPatterns = @()
+if ($mBlock16.Success) {
+    foreach ($line in ($mBlock16.Groups[1].Value -split "`r?`n")) {
+        $t = $line.Trim()
+        if ($t -eq '' -or $t.StartsWith('//')) { continue }
+        $mm = [regex]::Match($t, '^/(.+)/([a-z]*)\s*,?\s*$')
+        if ($mm.Success) { $jsPatterns += $mm.Groups[1].Value }
+    }
+}
+Assert-Equal 'workflow negationPatterns block found' $true $mBlock16.Success
+Assert-Equal 'workflow and harness pattern lists have the same length' $negationPatterns.Count $jsPatterns.Count
+for ($i = 0; $i -lt [Math]::Min($negationPatterns.Count, $jsPatterns.Count); $i++) {
+    Assert-Equal ("pattern $i identical in workflow and harness") $negationPatterns[$i] $jsPatterns[$i]
+}
 
 # ============================================================================
 Write-Host "`n=== Summary ===" -ForegroundColor Cyan
