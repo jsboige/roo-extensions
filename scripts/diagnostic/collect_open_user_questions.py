@@ -146,6 +146,7 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
@@ -163,6 +164,7 @@ def resolve_mirror_dashboards_dir(env=None):
 _HERE = Path(__file__).resolve().parent
 
 
+@lru_cache(maxsize=1)
 def _load_store_reader():
     """Primitives de lecture store du lecteur d'escalades (#4517/#4519) :
     transport MCP `call_dashboard_tool`, parse JSON `entries_from_store_json`,

@@ -3585,6 +3585,7 @@ def _load_transport():
     return _stalls_module().call_dashboard_tool
 
 
+@lru_cache(maxsize=1)
 def _stalls_module():
     """detect-approval-stalls.py charge comme module (importlib : le nom du
     fichier porte un tiret)."""
