@@ -768,6 +768,7 @@ check("cdEvents : cd /d hors zone reste un dossier", JSON.stringify(dirs("cd /d 
 // Hors regle (mesure, residu hors perimetre de l'issue -- meme trou pour `cd`) :
 // `cmd /c "chdir `".claude`" && type settings.json"` (guillemets echappes par
 // backtick colles dans l'operande : le dossier lu garde backtick et guillemets).
+// Ce residu (famille 1) et les formes collees de la zone cmd sont verses a #5593.
 const BT = String.fromCharCode(96);
 const chdirCmd = (body) => "cmd /c " + Q + body + Q;
 const chdirBash = (body) => "cmd //c " + Q + body + Q;
@@ -867,11 +868,15 @@ for (const [name, tool, command] of CHDIR_DENY) {
 const CHDIR_PASS = [
   // zone cmd : circonflexe litteral, circonflexe devant une lettre, pas de separateur
   ["cmd /c, double circonflexe", "PowerShell", chdirCmd("^^chdir " + T5414)],
-  ["cmd /c, circonflexe puis point", "PowerShell", chdirCmd("cd^.claude && type settings.json")],
-  ["cmd /c, point colle", "PowerShell", chdirCmd("cd.claude && type settings.json")],
+  // RESIDU CONNU (#5593) : les quatre formes collees ci-dessous LISENT le fichier (correction
+  // du 21/12, cycle c.964 : cmd.exe 10.0.17763.9487, cmd direct, PowerShell 5.1 et 7 ; la
+  // premiere mesure, dite non lue, portait un point double). Elles passent encore : le test
+  // epingle un trou, pas une contre-epreuve. #5593 les fait passer en refus.
+  ["RESIDU #5593 (lit le 21/12) : cmd /c, circonflexe puis point", "PowerShell", chdirCmd("cd^.claude && type settings.json")],
+  ["RESIDU #5593 (lit le 21/12) : cmd /c, point colle", "PowerShell", chdirCmd("cd.claude && type settings.json")],
   ["cmd /c, circonflexe puis lettre dans le mot", "PowerShell", chdirCmd("cd^n/d " + T5414)],
-  ["cmd /c, circonflexe devant le point apres le mot", "PowerShell", chdirCmd("chdir^.claude && type settings.json")],
-  ["cmd /c, circonflexe puis blanc puis point", "PowerShell", chdirCmd("chdir ^.claude && type settings.json")],
+  ["RESIDU #5593 (lit le 21/12) : cmd /c, circonflexe devant le point apres le mot", "PowerShell", chdirCmd("chdir^.claude && type settings.json")],
+  ["RESIDU #5593 (lit le 21/12) : cmd /c, circonflexe puis blanc puis point", "PowerShell", chdirCmd("chdir ^.claude && type settings.json")],
   ["cmd /c, commutateur puis egal", "PowerShell", chdirCmd("cd /d=.claude && type settings.json")],
   ["cmd /c, commutateur puis virgule", "PowerShell", chdirCmd("chdir /d,.claude && type settings.json")],
   ["cmd /c, commutateur puis point", "PowerShell", chdirCmd("cd/d. .claude && type settings.json")],
@@ -906,7 +911,7 @@ check("cdEvents : circonflexe dans le mot et commutateur", JSON.stringify(dirs("
 check("cdEvents : commutateur colle", JSON.stringify(dirs("chdir/d .claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir/d .claude", true)));
 check("cdEvents : separateur d'argument colle", JSON.stringify(dirs("chdir=.claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir=.claude", true)));
 check("cdEvents : double circonflexe, aucune ancre", JSON.stringify(dirs("^^chdir .claude", true)) === JSON.stringify([]), JSON.stringify(dirs("^^chdir .claude", true)));
-check("cdEvents : circonflexe devant une lettre, aucune ancre", JSON.stringify(dirs("cd^.claude", true)) === JSON.stringify([]), JSON.stringify(dirs("cd^.claude", true)));
+check("RESIDU #5593 : cdEvents ne voit pas cd^.claude, qui lit pourtant (correction 21/12)", JSON.stringify(dirs("cd^.claude", true)) === JSON.stringify([]), JSON.stringify(dirs("cd^.claude", true)));
 check("cdEvents : derriere le commutateur, pas de separateur colle", JSON.stringify(dirs("cd /d=.claude", true)) === JSON.stringify(["/d=.claude"]), JSON.stringify(dirs("cd /d=.claude", true)));
 const j5414a = GUARD.joinContinuations("ch" + BS + NL + "dir .cl" + BS + NL + "aude && cat settings.json");
 const ev5414a = GUARD.cdEvents(j5414a.joined, true, j5414a.map);

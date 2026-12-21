@@ -333,13 +333,18 @@ commutateur `/d`.
 - **Commutateur et séparateurs collés** : `chdir/d`, `cd/d`, `chdir=.claude`, `chdir,.claude`,
   `chdir;.claude`, `chdir= .claude`, `chdir ^= .claude`, `chdir ^, .claude`, `chdir ^; .claude` —
   la virgule, le point-virgule et le signe égal sont séparateurs d'arguments de la commande
-  interne, comme pour `type`. **Mesurés non lus sur cmd.exe 10.0.17763** (ce siège, 21/12),
-  restent hors règle : `^^chdir`, `cd^n/d .claude` (circonflexe littéral ou commande inconnue),
-  `cd /d=.claude`, `chdir /d,.claude`, `cd/d. .claude` (derrière le commutateur, seuls des blancs
-  séparent l'opérande). Les quatre formes collées `cd^.claude`, `cd.claude`, `chdir^.claude`,
-  `chdir ^.claude` **ne lisent rien sur cmd.exe 10.0.17763** (mesure de ce correctif) mais
-  **lisent sur cmd.exe 10.0.26300** (mesure ai-01, 21/12 ~20:00Z) : leur verdict dépend de la
-  version de cmd.exe, la suite les épingle encore en passage, et leur refus est versé à **#5593**.
+  interne, comme pour `type`. **Mesurés non lus sur cmd.exe 10.0.17763.9487** (ce siège, 21/12,
+  20:59Z), restent hors règle : `^^chdir`, `cd^n/d .claude` (circonflexe littéral ou commande
+  inconnue), `cd /d=.claude`, `chdir /d,.claude`, `cd/d. .claude`, `chdir /d..claude`, `cd
+  /d^claude` (derrière le commutateur, seuls des blancs séparent l'opérande). **Correction du
+  21/12 (cycle c.964, 20:55Z)** : les quatre formes collées `cd^.claude`, `cd.claude`,
+  `chdir^.claude`, `chdir ^.claude` **lisent le fichier sur cmd.exe 10.0.17763.9487** (ce siège :
+  cmd direct, PowerShell 5.1 et 7, marqueur seul imprimé) comme sur cmd.exe 10.0.26300 (mesure
+  ai-01, 21/12 ~20:00Z). La première mesure, dite « non lue » sur ce siège, portait par erreur un
+  point double (`cd^..claude`, `cd..claude`) : le verdict ne dépend PAS de la version. La suite
+  les épingle encore en passage — contre-épreuve fausse, signalée comme telle dans le test ;
+  leur refus, avec celui du circonflexe dans l'opérande et du commutateur `/d` collé, est porté
+  par **#5593**.
 - **Hors zone** : `chdir` est un alias PowerShell de `Set-Location` — `chdir .claude; type
   settings.json`, `chdir .claude; Get-Content settings.json`, `chdir $env:USERPROFILE\.claude; gc
   settings.json` lisent (5.1 et 7) et portent désormais l'ancre. Sous bash `chdir` n'existe pas : la

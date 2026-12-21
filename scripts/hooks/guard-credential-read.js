@@ -2286,11 +2286,16 @@ const CD_RE = new RegExp(
 //     de la commande interne : `chdir=.claude`, `chdir,.claude`, `chdir;.claude`,
 //     `chdir= .claude`, `chdir ^= .claude`.
 // Ne lisent RIEN (mesure, memes shells) et restent hors regle : `^^chdir`
-// (circonflexe litteral, commande inconnue) ; `cd^.claude`, `cd.claude`,
-// `cd^n/d .claude` (un circonflexe devant une lettre SOUDE : commande
-// inconnue) ; `cd /d=.claude`, `chdir /d,.claude`, `chdir /d.D` (derriere le
-// commutateur, seuls des blancs separent le dossier -- il est alors pris
-// depuis `/d`, sans ancre).
+// (circonflexe litteral, commande inconnue) ; `cd^n/d .claude` (un circonflexe
+// devant une lettre SOUDE : commande inconnue) ; `cd /d=.claude`,
+// `chdir /d,.claude`, `chdir /d.D` (derriere le commutateur, seuls des blancs
+// separent le dossier -- il est alors pris depuis `/d`, sans ancre).
+// CORRECTION du 21/12 (cycle c.964, cmd.exe 10.0.17763.9487, cmd direct,
+// PowerShell 5.1 et 7) : `cd^.claude`, `cd.claude`, `chdir^.claude` et
+// `chdir ^.claude` LISENT le fichier. La mesure dite « non lue » de ce siège
+// portait un point double (`cd^..claude`). Ces quatre formes sortent donc a 0
+// ici : residu connu, eponge par #5593 (separateur facultatif, circonflexe de
+// l'operande retire), pas un effet de bord de #5414.
 // `set-location` et `sl` restent lus dans la zone, comme avant.
 const cmdWord = (word) => word.split("").map((letter) => "\\^?" + letter).join("");
 // Separateurs d'arguments de cmd.exe, ou un circonflexe suivi de l'un d'eux ou
