@@ -406,7 +406,20 @@ const psFileSwitch = (p) => p + "(?:f|fi|fil|file)(?![\\w])";
 // value, so `"pwsh" -NoProfile ` repeated on one command had two ways per
 // switch to take the next `"pwsh"` as a value — exponential backtracking in
 // PS_ENVELOPE (n=18: 782 ms on po-2027, 20/12; n=30 did not finish in 20 s).
-const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^" + PS_SP + "\"'-]" + PS_TOKEN;
+// A token that OPENS with a quote is still a value, whatever is glued behind
+// its closing quote (review of 21/12, P1): `""''`, `''""`, `""""` and
+// `"a"'b'` are ONE argument for bash, an empty one for PowerShell 5.1, which
+// then runs the `-Command` behind it (measured 21/12, this seat, both tools);
+// the branch without quotes left them at exit 0 (they are denied on `main`).
+// The token is read as a chain of segments told apart by their FIRST
+// character: a quoted segment ends at ITS closing quote, an unquoted run is
+// maximal (the look ahead refuses a shorter run: the next character would be
+// read again). One reading per token — no capture group either (the envelope
+// is embedded in VERB_PATTERN, whose group 1 marks a skip) — so no branch
+// can be replayed and the backtracking does not come back.
+const PS_QUOTED = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'";
+const PS_VALUE =
+  "(?:(?:" + PS_QUOTED + ")(?:" + PS_QUOTED + "|[^" + PS_SP + "\"']+(?![^" + PS_SP + "\"']))*|[^" + PS_SP + "\"'-][^" + PS_SP + "]*)";
 // #5536: in the `[-/]` grammar a bare `/word` token is a switch, never a value
 // — one reading per token, so the star of the switches stays linear (measured
 // 19/12: 4 000 `/NoProfile ` with no terminal switch, 155 ms; a rule that
@@ -3663,10 +3676,11 @@ function heredocBody(text, abs, m, ix, fromAbs) {
 
 // Etat du scan amont (voir pipeStage) : position lue, guillemet ouvert, debut
 // de l'etage, dernier tuyau isole, profondeur de groupe `{ ...; }` / sous-shell
-// `( ... )` ouverte (#5571), et la chaine des etages du pipeline courant (pour
-// remonter les relais `cat`/`tee`).
+// `( ... )` ouverte (#5571), la chaine des etages du pipeline courant (pour
+// remonter les relais `cat`/`tee`) et, par groupe ouvert, l'etat du pipeline
+// exterieur mis de cote (revue du 21/12).
 function pipeStageState() {
-  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [] };
+  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [], stack: [] };
 }
 
 // `{` ou `(` qui ouvre un groupe ou un sous-shell : `{` est un mot a lui seul
@@ -3717,28 +3731,46 @@ function pipeStage(text, nameIdx, st) {
     }
     if (c === "'" || c === '"') { st.q = c; st.i += 1; continue; }
     if (c === "\\") { st.i += 2; continue; }
-    // Groupe `{ ...; }` / sous-shell `( ... )` (#5571) : le `;`, le `|` et les
-    // fins de ligne interieurs restent dans le meme etage.
+    // Groupe `{ ...; }` / sous-shell `( ... )` (#5571) : le groupe ouvert met
+    // de cote l'etat du pipeline courant et en ouvre un autre. Ses separateurs
+    // et son `|` decoupent DANS le groupe ; le groupe ferme rend l'etat mis
+    // de cote — il est un seul etage du pipeline exterieur (`{ echo '…'; } |
+    // pwsh -Command -`). Un `|` interieur n'etait pas un tuyau : `( echo '…' |
+    // pwsh -Command - )` passait, refuse sur `main` (revue du 21/12).
     if (c === "{" || c === "(") {
-      if (opensGroup(text, st.i)) { st.depth += 1; st.i += 1; continue; }
+      if (opensGroup(text, st.i)) {
+        st.stack.push({ stageStart: st.stageStart, upStart: st.upStart, upEnd: st.upEnd, chain: st.chain });
+        st.depth += 1;
+        st.upStart = -1;
+        st.upEnd = -1;
+        st.chain = [];
+        st.i += 1;
+        continue;
+      }
     } else if (c === "}" || c === ")") {
-      if (st.depth > 0 && closesGroup(text, st.i)) { st.depth -= 1; st.i += 1; continue; }
+      if (st.depth > 0 && closesGroup(text, st.i)) {
+        const outer = st.stack.pop();
+        st.depth -= 1;
+        st.stageStart = outer.stageStart;
+        st.upStart = outer.upStart;
+        st.upEnd = outer.upEnd;
+        st.chain = outer.chain;
+        st.i += 1;
+        continue;
+      }
     }
     if (c === "\n" || c === ";" || (c === "&" && !isRedirectAmp(text, st.i))) {
-      if (st.depth === 0) {
-        st.stageStart = st.i + 1;
-        st.upStart = -1;
-        st.chain.length = 0;
-      }
+      st.stageStart = st.i + 1;
+      st.upStart = -1;
+      st.chain = [];
       st.i += 1;
       continue;
     }
     if (c === "|") {
-      if (st.depth > 0) { st.i += 1; continue; }
       if (text[st.i + 1] === "|") {
         st.stageStart = st.i + 2;
         st.upStart = -1;
-        st.chain.length = 0;
+        st.chain = [];
         st.i += 2;
         continue;
       }

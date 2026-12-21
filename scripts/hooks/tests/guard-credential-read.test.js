@@ -4720,6 +4720,146 @@ pass("Bash : cat avec entree redirigee, pas un relais (STDIN78)", "Bash", {
 pass("Bash : transformateur tr entre le tuyau et pwsh, pas un relais (STDIN79)", "Bash", {
   command: "echo 'Get-Content <# x #> .env' | cat | tr a b | pwsh -Command -",
 });
+// Revue ai-01 du 21/12 (P1) : un jeton de valeur qui OUVRE sur un guillemet
+// reste une valeur, quel que soit le collage derriere sa fermeture.
+// Mesure 21/12 sur ce siege (Git Bash, Windows PowerShell 5.1, fixture
+// synthetique) : `""''` et `''""` sont UN argument vide pour bash comme pour
+// 5.1, qui execute le `-Command` derriere. Ces formes LISAIENT sous les deux
+// outils et passaient a 0 sur la tete precedente (la branche mot nu de
+// PS_VALUE refusait un guillemet en tete) ; refusees sur `main`. `""""` lit
+// sous bash seul : sous l'outil PowerShell, c'est un guillemet comme valeur
+// (rien n'est lu). `"a"'b'` et `'a'"b"` : `ab` comme valeur, rien n'est lu
+// des deux cotes -- refus supposes, le verdict de `main`. Le jeton se lit en
+// segments distincts par leur PREMIER caractere, un mot nu maximal : une
+// lecture par jeton, pas de groupe capturant (temoins de temps en G).
+const P1_ADJACENT_READS = [
+  'powershell -NoProfile ""\'\' -Command gc .env',
+  "powershell -NoProfile ''\"\" -Command gc .env",
+  'powershell.exe -NoProfile ""\'\' -c gc .env',
+];
+const P1_ADJACENT_BASH_ONLY = ['powershell -NoProfile """" -Command gc .env'];
+const P1_ADJACENT_OVERREFUSAL = [
+  'powershell -NoProfile "a"\'b\' -Command gc .env',
+  "pwsh -NoProfile 'a'\"b\" -Command gc .env",
+];
+const P1_ADJACENT_COUNTER_PROOF = [
+  'powershell -NoProfile ""\'\' -Command Get-Date',
+  'powershell -NoProfile ""\'\' -Command gc x.txt',
+  'powershell -NoProfile "a"\'b\' -Command gc x.txt',
+];
+for (const tool of ["Bash", "PowerShell"]) {
+  for (const command of P1_ADJACENT_READS) {
+    deny("#5571 (P1, review 21/12) adjacent quote segments before -Command, reads, " + tool + ": " + command, tool, {
+      command,
+    });
+  }
+  // `""""` : un argument vide sous bash (lecture) ; sous l'outil PowerShell un
+  // guillemet comme valeur (rien n'est lu) -- refuse des deux cotes, comme sur
+  // `main`.
+  for (const command of P1_ADJACENT_BASH_ONLY) {
+    deny(
+      "#5571 (P1, review 21/12) four double quotes before -Command, " +
+        (tool === "Bash" ? "reads" : "assumed over-refusal under the PowerShell tool") +
+        ", " +
+        tool +
+        ": " +
+        command,
+      tool,
+      { command }
+    );
+  }
+  for (const command of P1_ADJACENT_OVERREFUSAL) {
+    deny("#5571 (P1, review 21/12) assumed over-refusal, nothing is read, verdict of main, " + tool + ": " + command, tool, {
+      command,
+    });
+  }
+  for (const command of P1_ADJACENT_COUNTER_PROOF) {
+    pass("#5571 (P1, review 21/12) counter-proof, " + tool + ": " + command, tool, { command });
+  }
+}
+// Revue du 21/12 — regression trouvee en mesurant : un tuyau DANS un groupe ou
+// un sous-shell n'etait pas un tuyau (le `|` interieur etait saute
+// avec le `;`). `( echo '...' | pwsh -Command - )` LIT (mesure 21/12, vrai
+// bash, fixture synthetique) : refuse sur `main`, passait sur la tete. Les
+// formes avec `eval` lisaient aussi et passaient sur `main` comme sur la
+// tete. Un groupe ouvert met de cote l'etat du pipeline exterieur.
+deny("Bash : sous-shell ( echo ... | pwsh -Command - ), bloc commentaire (STDIN80)", "Bash", {
+  command: "( echo 'Get-Content <# x #> .env' | pwsh -Command - )",
+});
+deny("Bash : sous-shell ( echo ... | eval 'pwsh -Command -' ), bloc commentaire (STDIN81)", "Bash", {
+  command: "( echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -' )",
+});
+deny("Bash : groupe { echo ... | eval 'pwsh -Command -' ; }, bloc commentaire (STDIN82)", "Bash", {
+  command: "{ echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -' ; }",
+});
+deny("Bash : sous-shell ( heredoc | eval 'pwsh -Command -' ), bloc commentaire (STDIN83)", "Bash", {
+  command: "( cat <<'B' | eval 'pwsh -Command -'\nGet-Content <# x #> .env\nB\n)",
+});
+deny("Bash : apres && , sous-shell ( echo ... | eval 'pwsh -Command -' ), bloc commentaire (STDIN84)", "Bash", {
+  command: "true && ( echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -' )",
+});
+pass("Bash : sous-shell ( echo ... | pwsh -Command - ), sans cible (STDIN85)", "Bash", {
+  command: "( echo 'Write-Host ok' | pwsh -Command - )",
+});
+pass("Bash : sous-shell ( echo ... | eval 'pwsh -Command -' ), sans cible (STDIN86)", "Bash", {
+  command: "( echo 'Write-Host ok' | eval 'pwsh -Command -' )",
+});
+pass("Bash : groupe { echo ... | eval 'pwsh -Command -' ; }, sans cible (STDIN87)", "Bash", {
+  command: "{ echo 'Write-Host ok' | eval 'pwsh -Command -' ; }",
+});
+// Revue ai-01 du 21/12 (P2) : cinq mutants survivaient — la suite restait
+// verte alors que la forme basculait de refuse a passe. Un temoin par mutant
+// (chacun verifie rouge sous son mutant). Lecture reelle mesuree le 21/12
+// (vrai bash, fixture synthetique), sauf mention contraire.
+deny("Bash : export X='litteral' -> echo \"$X\" | pwsh -Command -, bloc commentaire (STDIN88)", "Bash", {
+  command: "export X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -",
+});
+pass("Bash : export X='litteral' -> echo \"$X\" | pwsh -Command -, sans cible (STDIN89)", "Bash", {
+  command: "export X='Write-Host ok'; echo \"$X\" | pwsh -Command -",
+});
+deny("Bash : P=pwsh.exe -> $P -Command - heredoc, bloc commentaire (STDIN90)", "Bash", {
+  command: "P=pwsh.exe; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : P=pwsh.exe -> $P -Command - heredoc, sans cible (STDIN91)", "Bash", {
+  command: "P=pwsh.exe; $P -Command - <<'B'\nWrite-Host ok\nB",
+});
+// Relais `cat` avec `-` ou une option : STDIN92 et STDIN93 lisent ; STDIN94
+// (`cat -A`) marque chaque fin de ligne d'un `$` — rien n'est lu (mesure),
+// refus suppose.
+deny("Bash : relais cat - -> pwsh -Command -, bloc commentaire (STDIN92)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat - | pwsh -Command -",
+});
+deny("Bash : relais cat -v -> pwsh -Command -, bloc commentaire (STDIN93)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat -v | pwsh -Command -",
+});
+deny("Bash : relais cat -A -> pwsh -Command -, refus suppose, bloc commentaire (STDIN94)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat -A | pwsh -Command -",
+});
+pass("Bash : relais cat - -> pwsh -Command -, sans cible (STDIN95)", "Bash", {
+  command: "echo 'Write-Host ok' | cat - | pwsh -Command -",
+});
+pass("Bash : relais cat -A -> pwsh -Command -, sans cible (STDIN96)", "Bash", {
+  command: "echo 'Write-Host ok' | cat -A | pwsh -Command -",
+});
+deny("Bash : sous-shell ( eval 'pwsh -Command -' -> heredoc, bloc commentaire (STDIN97)", "Bash", {
+  command: "( eval 'pwsh -Command -' <<'B'\nGet-Content <# x #> .env\nB\n)",
+});
+pass("Bash : sous-shell ( eval 'pwsh -Command -' -> heredoc, sans cible (STDIN98)", "Bash", {
+  command: "( eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB\n)",
+});
+// `eval` dans un `eval` : la recursion (`PS_EVAL_MAX_DEPTH`) n'avait aucun temoin.
+deny("Bash : eval dans un eval -> pipe -> pwsh -Command -, bloc commentaire (STDIN99)", "Bash", {
+  command: "eval \"eval 'echo \\\"Get-Content <# x #> .env\\\" | pwsh -Command -'\"",
+});
+pass("Bash : eval dans un eval -> pipe -> pwsh -Command -, sans cible (STDIN100)", "Bash", {
+  command: "eval \"eval 'echo \\\"Write-Host ok\\\" | pwsh -Command -'\"",
+});
+deny("Bash : eval dans un eval -> heredoc, bloc commentaire (STDIN101)", "Bash", {
+  command: "eval \"eval 'pwsh -Command -' <<'B'\nGet-Content <# x #> .env\nB\"",
+});
+pass("Bash : eval dans un eval -> heredoc, sans cible (STDIN102)", "Bash", {
+  command: "eval \"eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB\"",
+});
 // G. Temps (#5571) : `"pwsh" -NoProfile ` repete sur une commande n'est plus
 // exponentiel (PS_VALUE : la branche mot nu matchait aussi une valeur quotee,
 // deux facons par interrupteur -> n=18 782 ms sur po-2027, n=30 sans fin en
@@ -4732,6 +4872,24 @@ timed("18 `\"pwsh\" -NoProfile ` puis -Command gc .env : refuse, sous la borne",
 }, 2);
 timed("4000 etages `cat | ` sans lecture -> pwsh -Command - : remontee bornee", "Bash", {
   command: "cat | ".repeat(4000) + "pwsh -Command -",
+}, 0);
+// Revue du 21/12 (P1) : un jeton de valeur qui ouvre sur un guillemet est lu
+// en segments, une lecture par jeton. Mesure 21/12 sur po-2027 (vrai hook,
+// demarrage compris) : 0,46 a 1,1 s par forme.
+timed("2000 `\"pwsh\" -NoProfile ` sur une commande (31 Ko), sans lecture", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(2000),
+}, 0);
+timed("2000 `\"pwsh\" -NoProfile ` puis -Command gc .env : refuse, sous la borne", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(2000) + "-Command gc .env",
+}, 2);
+timed("20000 segments `\"\"''` comme valeur (80 Ko) puis -Command gc .env : refuse", "Bash", {
+  command: "powershell -NoProfile " + "\"''".repeat(20000) + " -Command gc .env",
+}, 2);
+timed("20000 segments `\"\"''` comme valeur (80 Ko), sans interrupteur terminal", "Bash", {
+  command: "powershell -NoProfile " + "\"''".repeat(20000),
+}, 0);
+timed("20000 segments `'a'\"b\"` comme valeur (120 Ko), sans interrupteur terminal", "Bash", {
+  command: "powershell -NoProfile " + "'a'\"b\"".repeat(20000),
 }, 0);
 
 // --- #5573 : Git Bash -- segments quotes colles, corps -c/eval --------------
