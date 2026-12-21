@@ -25,7 +25,7 @@ Describe 'Worker artifact reconciliation (#3560)' {
         # chargee appelle une fonction du worker ni chargee ni stubbee -- l'ancien
         # chargement par nom laissait la CommandNotFoundException avalee par le
         # try/catch de l'appelant (rx#5478 24/2, rx#5465 51/5 une fois fusionnees).
-        $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $scriptPath -Name @('Get-DeliveredArtifacts')
+        $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $scriptPath -Name @('Get-DeliveredArtifacts', 'Get-PullRequestRunTie', 'Test-WorktreeUsable')
         $fn = $script:WorkerFns['Get-DeliveredArtifacts']
 
         $script:observedSearches = @()

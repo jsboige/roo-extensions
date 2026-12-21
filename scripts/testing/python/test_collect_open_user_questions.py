@@ -4758,5 +4758,369 @@ class Volet6ClosedAfterParenAndNewCount(unittest.TestCase):
                 self.assertIsNone(couq.announced_open(text))
 
 
+class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
+    """#5104 volet 7 — une entrée « non parsée » et cinq écarts annoncées/lues
+    mesurés sur la vue vivante du 20/12.
+
+    (1) La déclaration sous un TITRE ATX (`## [ASK-USER] <lane> — <sujet>, …`)
+       et le numéro de champ entre parenthèses (`**(1) Ce qui se passe.**`) :
+       la question que le titre porte restait « non parsée ». Le titre d'une
+       vue consolidée (plusieurs blocs de champs) et un titre qui s'ouvre sur
+       une marque de clôture ne deviennent pas une question pour autant.
+
+    (2) Les items que la lane range sous une rubrique « Répondues », et la
+       réponse datée en tête d'un Qid (`Q34 — répondue le 15/12`), sont lus
+       closes : la question répondie comptait ouverte — d'où quatre des cinq
+       écarts « N lues pour M annoncées ». Le cinquième (2 annoncées, 1 lue)
+       vient de l'entrée : un item opaque pour deux questions personnelles,
+       que l'organe ne déplie pas — l'écart reste rendu."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths):
+        argv = []
+        for path in paths or (self.dashboard("global.md", ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def lane(self, text, tags="[tags: ASK-USER]"):
+        return self.data(self.dashboard(
+            "global.md", "### [2026-11-17T18:23:00.000Z] a|ws\n" + tags
+            + "\n\n" + text))["lanes"][0]
+
+    @staticmethod
+    def states(lane):
+        return [(question["qid"], question["state"]) for question in lane["questions"]]
+
+    # --- (1) la déclaration titrée et le numéro entre parenthèses -----------
+
+    def test_parenthesised_field_numbers_let_the_title_question_be_read(self):
+        # Trois graphies mesurées le 20/12 (`global` 30 j : 28 lignes, 5
+        # entrées) : le numéro seul, autour du gras, dans le gras. La première
+        # est l'unique entrée « non parsée » de la vue vivante du 20/12
+        # (myia-po-2023:CoursIA-2, 14/12).
+        for first, second in (
+                ("**(1) Ce qui se passe.**", "**(2) Ce qui est demandé.**"),
+                ("(1) **Ce qui se passe** :", "(2) **Ce qui est demandé** :"),
+                ("(1) Ce qui se passe :", "(2) Ce qui est demandé :")):
+            with self.subTest(first=first):
+                lane = self.lane(
+                    "[ASK-USER] a|ws — #12 : la forme demandée entre en conflit "
+                    "avec une garde\n\n"
+                    + first + " Une migration déplace un registre ; une garde "
+                    "du dépôt l'interdit.\n\n"
+                    + second + " Choisir :\n\n"
+                    "- a) relever la borne ;\n"
+                    "- b) accepter un résultat partiel ;\n"
+                    "- c) autre chose.\n\n"
+                    "**(3) Ce qui arrive sans réponse.** La PR reste rouge.\n"
+                    "**(4) Ce que la lane recommande.** a).\n"
+                    "**(5) Échéance.** Aucune.\n\n"
+                    "*Comment vérifier qu'elle est morte* : une réponse (a/b/c) "
+                    "sur ce fil.")
+                self.assertFalse(lane["unparsed_format"])
+                self.assertEqual(lane["question_count_open"], 1)
+                [question] = lane["questions"]
+                self.assertTrue(question["qid"].startswith("~a|ws"))
+                self.assertEqual(question["state"], "open")
+                self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_field_number_in_parentheses_is_still_a_field(self):
+        # Le numéro entre parenthèses ne fait pas de la ligne une question :
+        # elle coupait le texte de la question précédente comme un champ.
+        self.assertTrue(couq.FIELD_LABEL_RE.match("(1) Ce qui se passe : un fait"))
+        self.assertTrue(couq.FIELD_LABEL_RE.match("**(2) Ce qui est demandé.** oui"))
+        self.assertTrue(couq.FIELD_LABEL_RE.match("- (3) Sans réponse. Rien ne bouge."))
+        # Gardes : une question numérotée entre parenthèses reste une question.
+        self.assertFalse(couq.FIELD_LABEL_RE.match("(1) Q4 (2 j) — un sujet"))
+        self.assertFalse(couq.FIELD_LABEL_RE.match("1. Q4 : un sujet ?"))
+
+    def test_the_atx_declaration_carries_its_title_question(self):
+        # myia-po-2028:CoursIA-2, 16/12 — `## [ASK-USER] …` : sous un titre, le
+        # jeton n'était jamais la déclaration, avec ou sans le tag.
+        for tags in ("[tags: ASK-USER]", "[tags: ASK]", "[tags: ask-user, info]"):
+            with self.subTest(tags=tags):
+                lane = self.lane(
+                    "## [ASK-USER] a|ws — un sujet, 17/11 ~01:05Z, ouverte "
+                    "depuis 0 j.\n\n"
+                    "**Ce qui se passe.** Un document manque au gisement.\n"
+                    "**Ce qui est demandé.** Le déposer, ou répondre « laisser ».\n"
+                    "**Ce qui arrive sans réponse.** La mention reste.\n"
+                    "**Recommandation.** Déposer si tu y as accès.\n"
+                    "**Échéance.** Aucune ; close quand le document est présent.",
+                    tags=tags)
+                self.assertFalse(lane["unparsed_format"])
+                [question] = lane["questions"]
+                self.assertTrue(question["qid"].startswith("~a|ws"))
+                self.assertEqual(question["state"], "open")
+                self.assertEqual(question["age_days"], 0)
+                self.assertEqual(lane["declaration_notes"], [])
+
+    def test_question_kind_reads_the_token_under_an_atx_title(self):
+        def kind(body, tags=()):
+            return couq.question_kind({"body": body, "tags": set(tags)})
+
+        self.assertEqual(kind("## [ASK-USER] a|ws — 1 question ouverte"), "question")
+        self.assertEqual(kind("### [ASK USER] a|ws — 1 question ouverte"), "question")
+        self.assertEqual(kind("### [ASK-USER][CLOS] a|ws — 0 question ouverte"),
+                         "closure")
+        # Un second jeton entre crochets reste une sonnerie, un cross-post.
+        self.assertIsNone(kind("### [ASK-USER][URGENT] a|ws — sonnerie", ("ask-user",)))
+        # Le chemin du tag garde sa lecture : sous un titre, `[ASK]` en
+        # premier jeton n'était un en-tête pour aucune garde (ai-01:vllm,
+        # 15/12, 6 questions) — retirer le `#` de la tête les lui faisait
+        # rencontrer, et l'entrée disparaissait.
+        self.assertEqual(kind("### [ASK][ASK-USER] a|ws — questions ouvertes au user",
+                              ("ask", "ask-user")), "question")
+
+    def test_an_atx_closure_is_read_as_a_closure(self):
+        lane = self.lane("### [ASK-USER][CLOS] a|ws — 0 question ouverte "
+                         "(17/11 15:12Z)", tags="[tags: ASK]")
+        self.assertEqual(lane["status"], "closed")
+        self.assertEqual(lane["closure"], "token")
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_a_consolidated_view_title_is_not_a_question(self):
+        # myia-po-2027:roo-extensions, 29/11 — sept questions en blocs de
+        # champs que l'organe ne lit pas : le titre lu « une question portée
+        # par le titre » leur faisait perdre le signal « non parsé ».
+        lane = self.lane(
+            "# [ASK-USER] Vue consolidée des questions ouvertes — a|ws\n\n"
+            "### 1. Premier sujet : (a) ou (b) ?\n"
+            "- **Ce qui se passe :** un fait.\n"
+            "- **Ce qui est demandé :** (a) garder ; (b) un autre nom.\n\n"
+            "### 2. Second sujet : oui ou non ?\n"
+            "- **Ce qui se passe :** un autre fait.\n"
+            "- **Ce qui est demandé :** oui/non.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_a_title_opening_on_a_closure_mark_is_not_a_question(self):
+        # myia-po-2023:vllm, 06/12 — « Q1-A close (…) — reste Q1-B : … » : lu
+        # comme UNE question close, il masquait Q1-B, qui reste posée.
+        lane = self.lane(
+            "## [ASK-USER] Q1-A close (décision régie : (b)) — reste Q1-B : "
+            "le point qui fait échouer une tâche sur deux\n\n"
+            "**1. Ce qui se passe.** Un fait mesuré.\n"
+            "**2. Ce qui est demandé.** Une option : (1) changer de modèle ; "
+            "(2) rendre de la mémoire à la machine ; (3) ne rien changer.\n"
+            "**3. Sans réponse.** Les tâches continuent d'échouer.\n"
+            "**4. Ce que recommande cette lane.** (1).\n"
+            "**5. Échéance et critère de mort.** Close quand l'option est écrite.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+
+    def test_a_title_over_two_field_blocks_is_not_a_question_either(self):
+        # Mesuré en posant la garde : le chemin hérité du volet 3 lisait de
+        # même l'en-tête d'une vue à deux questions (23/11 et 15/12) comme une
+        # question de titre — une lecture fausse, désormais « non parsé ».
+        lane = self.lane(
+            "[ASK-USER] a|ws, 17/11 09:10Z. Ce sont les questions ouvertes de "
+            "la lane.\n\n"
+            "**Z30 (ouverte, 8 h) — premier sujet.**\n"
+            "- *Ce qui se passe :* un fait.\n"
+            "- *Demandé :* oui ou plus tard.\n"
+            "- *Close quand :* un export réussit.\n\n"
+            "**Z31 (nouvelle) — second sujet**\n"
+            "- *Ce qui se passe :* un autre fait.\n"
+            "- *Demandé :* (a) tu fusionnes ; (b) on relit mercredi.\n"
+            "- *Close quand :* la fusion est faite.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+
+    # --- (2) la rubrique « Répondues » ---------------------------------------
+
+    ANSWERED_ENTRY = ("## [ASK-USER] a|ws — 0 question ouverte (17/11 15:12Z)\n\n"
+                      "**Ouvertes : aucune.**\n\n")
+
+    def test_items_under_an_answered_rubric_are_read_closed(self):
+        # myia-ai-01:Argumentum, 18/12 — « déclare 0 question ouverte, 1 lue ».
+        # Les graphies mesurées le 20/12 (`global` 30 j : 17 rubriques).
+        for rubric in ("**Répondues :**", "**Répondues** :", "### Répondues",
+                       "### Répondue", "**Répondues le 17/11** :",
+                       "**Répondues** (relevé c1, relayées par la coordination, "
+                       "17/11) :", "**Repondues, et ce qu'il en est fait :**",
+                       "**Répondues, travail restant côté flotte — rien à faire "
+                       "de votre côté**"):
+            with self.subTest(rubric=rubric):
+                lane = self.lane(self.ANSWERED_ENTRY + rubric + "\n"
+                                 "- Q1 (2 j) — un sujet : réponse donnée en "
+                                 "direct, la suite est décidée.\n"
+                                 "- Q2 (1 j) — un autre sujet, réponse donnée "
+                                 "aussi.")
+                self.assertEqual(lane["question_count_open"], 0)
+                self.assertEqual(lane["question_count_closed"], 2)
+                self.assertEqual(lane["declaration_notes"], [])
+                # visibles, avec leur âge et leur texte
+                self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                                 [("Q1", 2), ("Q2", 1)])
+
+    def test_the_rubric_stops_at_the_next_rubric(self):
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 22:13Z — 2 questions ouvertes ; 1 répondue "
+            "ce soir (Q1).\n\n"
+            "**Répondues le 17/11** :\n"
+            "- **Q1 — un sujet** : « oui » → fait, relu. Close.\n\n"
+            "**Ouvertes** :\n"
+            "- **Q2** (12 j) — un sujet\n"
+            "- **Q3** (2 j) — un autre")
+        self.assertEqual(self.states(lane), [("Q1", "closed"), ("Q2", "open"),
+                                             ("Q3", "open")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_the_rubric_stops_at_the_first_line_that_is_not_a_list_item(self):
+        # po-2026:Embeddings, 06/12 — « **Geste attendu de toi (Q2) :** … »
+        # sous « Repondues, et ce qu'il en est fait » : le geste du user reste
+        # visible parmi les ouvertes, et l'écart avec le « 0 question ouverte »
+        # de l'entrée reste rendu.
+        lane = self.lane(
+            "**[ASK-USER] a|ws — 0 question ouverte ; les 2 ont été répondues "
+            "le 17/11.** Il reste UN geste de ton côté.\n\n"
+            "**Repondues, et ce qu'il en est fait :**\n"
+            "- **Q1** (3 j) : fait.\n"
+            "- **Q2** (2 j) : rien d'écrit aujourd'hui.\n"
+            "**Geste attendu de toi (Q2) :** dans une fenêtre de l'éditeur, "
+            "panneau des réglages, décocher une option, puis redémarrer.\n\n"
+            "Aucune nouvelle question.")
+        self.assertEqual(self.states(lane),
+                         [("Q1", "closed"), ("Q2", "closed"), ("Q2", "open")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"],
+                         ["déclare 0 question ouverte, 1 question(s) lue(s) — "
+                          "écart à examiner"])
+
+    def test_a_partially_answered_rubric_closes_nothing(self):
+        for rubric in ("**Répondue partiellement :**", "**Répondues en partie :**",
+                       "**Non répondues :**", "**Réponses attendues :**"):
+            with self.subTest(rubric=rubric):
+                lane = self.lane("[ASK-USER] a|ws — 1 question ouverte\n\n"
+                                 + rubric + "\n- Q1 (2 j) — une moitié reste posée.")
+                self.assertEqual(self.states(lane), [("Q1", "open")])
+
+    def test_table_rows_under_an_answered_rubric_are_read_closed(self):
+        lane = self.lane(self.ANSWERED_ENTRY + "**Répondues le 17/11** :\n"
+                         "| **Q1** (2 j) | un sujet : réponse donnée. |\n"
+                         "| **Q2** (1 j) | un autre sujet : réponse donnée. |")
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 2)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_rubric_item_carries_no_tail_guard(self):
+        # po-2024:MyIA, 19/12 — l'entrée annonce elle-même les deux questions
+        # répondues (5 ouvertes) : « Si ce n'est pas ce que tu voulais,
+        # réponds “Q1 b” » est une porte de sortie, pas une question rouverte.
+        # Sur les 15 items basculés du corpus, les 3 qui portent une marque
+        # de la garde de queue (#5228) sont de cette sorte (« chantier ouvert »,
+        # « restent refusés »).
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 22:13Z — **5 questions ouvertes ; 2 "
+            "répondues ce soir (Q1, Q2).**\n\n"
+            "**Répondues le 17/11** :\n"
+            "- **Q1 — un sujet** : « oui » → fait, relu. Close.\n"
+            "- **Q2 — un autre sujet** : lue comme (a) d'après ta consigne du "
+            "jour. Si ce n'est pas ce que tu voulais, réponds « Q2 b » et rien "
+            "ne sera retiré.\n\n"
+            "**Ouvertes** :\n"
+            "- **Q3** (12 j) — un sujet\n"
+            "- **Q4** (2 j) — un autre\n"
+            "- **Q5** (0 j) — un autre\n"
+            "- **Q6** (2 j) — un autre\n"
+            "- **Q7** (0 j) — un autre")
+        self.assertEqual(self.states(lane),
+                         [("Q1", "closed"), ("Q2", "closed"), ("Q3", "open"),
+                          ("Q4", "open"), ("Q5", "open"), ("Q6", "open"),
+                          ("Q7", "open")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    # --- (2) la réponse datée en tête du Qid ---------------------------------
+
+    def test_a_dated_answer_at_the_head_of_the_qid_closes_the_question(self):
+        # myia-po-2023:roo-extensions, 15/12 — 2 lues pour 1 annoncée : l'entrée
+        # dit la question répondue et sortie des ouvertes.
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 : une question ouverte, une réponse reçue.\n\n"
+            "**Q33** (8 j) — un premier sujet. Demandé : lancer le contrôle ou "
+            "répondre « go ». Sans réponse : le cycle continue. Recommandation : "
+            "faire le geste ; pas d'échéance.\n\n"
+            "**Q34 — répondue le 15/11**, par le mainteneur : « accord donné, "
+            "prévoir un geste mutualisé ». La question sort des ouvertes ; le "
+            "geste, lui, reste à préparer avec la lane de coordination.")
+        self.assertEqual(self.states(lane), [("Q33", "open"), ("Q34", "closed")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_dated_answer_in_the_middle_of_the_subject_closes_nothing(self):
+        # Mesuré le 20/12 (`global` 30 j) : les trois autres lignes portant la
+        # forme restent ouvertes — la marque y est en milieu de sujet.
+        for line in ("- **Q1** (3 j) — Geste restant d'une question répondue le "
+                     "06/11 : refaire le contrôle.",
+                     "- **Q2** (2 j) — était déjà répondue le 19/10, rappel "
+                     "seulement.",
+                     "- **Q3** (1 j) — la lane a répondu le 12/11 que le "
+                     "service repartait.",
+                     "- **Q4** (6 j ; répondue le 06/11 « OK ») — un sujet."):
+            with self.subTest(line=line):
+                lane = self.lane("[ASK-USER] a|ws — 17/11\n\n" + line)
+                [question] = lane["questions"]
+                self.assertEqual(question["state"], "open")
+
+    # --- la vue vivante du 20/12 ---------------------------------------------
+
+    def test_the_unparsed_lane_and_the_read_gaps_leave_the_view(self):
+        # Une entrée « non parsée » (la forme (1)) et un écart « 0 annoncée,
+        # N lues » lu par l'organe : plus ni l'un ni l'autre.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK]
+
+[ASK-USER] a|ws — #12 : la forme demandée entre en conflit avec une garde
+
+**(1) Ce qui se passe.** Une migration déplace un registre ; une garde du dépôt l'interdit.
+**(2) Ce qui est demandé.** Choisir : a) relever la borne ; b) accepter un résultat partiel ; c) autre chose.
+**(3) Ce qui arrive sans réponse.** La PR reste rouge.
+**(4) Ce que la lane recommande.** a).
+**(5) Échéance.** Aucune.
+
+*Comment vérifier qu'elle est morte* : une réponse (a/b/c) sur ce fil.
+
+### [2026-11-17T18:20:00.000Z] b|ws
+[tags: ASK-USER]
+
+## [ASK-USER] b|ws — 0 question ouverte (17/11 15:12Z)
+
+**Ouvertes : aucune.**
+
+**Répondues :**
+- Q1 (2 j) — un sujet : réponse donnée en direct.
+- Q2 (1 j) — un autre sujet, réponse donnée aussi.
+
+### [2026-11-17T18:10:00.000Z] c|ws
+[tags: ASK]
+
+## [ASK-USER] c|ws — un sujet, 17/11 ~01:05Z, ouverte depuis 0 j.
+
+**Ce qui se passe.** Un document manque au gisement.
+**Ce qui est demandé.** Le déposer, ou répondre « laisser ».
+**Échéance.** Aucune ; close quand le document est présent.
+""")
+        data = self.data(path)
+        self.assertEqual(data["unparsed_lanes"], [])
+        self.assertEqual(data["declaration_note_lanes"], [])
+        self.assertEqual([(lane["lane"], lane["question_count_open"])
+                          for lane in data["lanes"]],
+                         [("a|ws", 1), ("b|ws", 0), ("c|ws", 1)])
+        self.assertEqual(data["warnings"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

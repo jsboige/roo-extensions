@@ -43,6 +43,11 @@
     Duree bornee de la sortie de rotation ; le gisement revient ensuite au
     pool. Defaut 24. Sert aussi d'horizon memoire des relances comptees.
     Valeur < 1 eteint le mecanisme.
+
+.PARAMETER NoLandingGate
+    Retour arriere de la garde d'atterrissage (#5541) : ni passe `land`
+    detachee, ni `gate --wip`, ni garde par grain. Sans ce switch, aucun
+    dispatch ne part sans l'organe vibe_landing.py (fail closed).
 #>
 [CmdletBinding()]
 param(
@@ -62,7 +67,8 @@ param(
     # Garde d'espace (pression disque D:, demande Maintenance 29/11) : aucune
     # creation d'arbre de grain quand le volume qui le porte a moins de
     # $MinFreeGiB Gio libres. Libre illisible = garde aveugle = tick arrete.
-    [double]$MinFreeGiB = 400
+    [double]$MinFreeGiB = 400,
+    [switch]$NoLandingGate
 )
 $ErrorActionPreference = 'Continue'   # Continue : git ecrit du progres sur stderr (fin de pipe), Stop le transformerait en throw
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -873,8 +879,69 @@ function Invoke-QueueRefresh {
     return $true
 }
 
+# ---------- garde d'atterrissage (organe vibe_landing.py, #5541) ----------
+# Mesure 07/12 -> 19/12 : un grain dispatche par heure, aucune PR de relais
+# ouverte dans CoursIA — rien ne transformait le checkpoint d'un run en PR.
+# L'organe tient un registre par grain et le mene a une PR ou a un verdict
+# consigne. Le feeder : (1) lance `land` en detache a chaque tick ; (2) ne
+# dispatche pas tant que des grains livrables restent sans PR (gate --wip,
+# exit 4) ; (3) ne dispatche pas un grain dont la campagne est refusee
+# (exit 3) ni un grain qui porte encore du travail non livre (exit 5, un
+# re-dispatch remettrait son worktree a zero). Organe absent ou en echec =
+# aucun dispatch : un run paye sans garantie d'atterrissage est le defaut
+# corrige ici. Retour arriere : -NoLandingGate.
+$landingOrgan = Join-Path $scriptDir 'vibe_landing.py'
+function Get-LandingPython {
+    foreach ($n in 'python', 'python3') {
+        $c = Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($c) { return $c.Source }
+    }
+    return $null
+}
+function Invoke-LandingGate {
+    param([string[]]$GateArgs)
+    $py = Get-LandingPython
+    if (-not $py -or -not (Test-Path $landingOrgan)) {
+        Write-FeederLog -Level 'ERROR' -Text ("garde d'atterrissage indisponible (python: {0}, organe present: {1})" -f $py, (Test-Path $landingOrgan))
+        return 1
+    }
+    $out = & $py $landingOrgan gate @GateArgs 2>&1
+    $rc = $LASTEXITCODE
+    foreach ($ln in (@($out) | Select-Object -Last 5)) {
+        if ($ln) { Write-FeederLog -Level 'INFO' -Text ("landing: {0}" -f $ln) }
+    }
+    return $rc
+}
+function Start-LandingPass {
+    $py = Get-LandingPython
+    if (-not $py -or -not (Test-Path $landingOrgan)) {
+        Write-FeederLog -Level 'ERROR' -Text ("passe land non lancee : python ({0}) ou organe absent" -f $py)
+        return
+    }
+    if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
+    $landLog = Join-Path $logDir ("vibe-landing-{0}.log" -f (Get-Date -Format yyyyMMdd))
+    # Detache : une passe land relaie et ouvre des PR (jusqu'a 50 min) ; le
+    # verrou de l'organe (relay/landing.lock) rend un second lancement inerte.
+    $landArgs = @{ FilePath = $py; ArgumentList = @("`"$landingOrgan`"", 'land', '--log', "`"$landLog`"") }
+    if ($env:OS -eq 'Windows_NT') { $landArgs.WindowStyle = 'Hidden' }
+    try {
+        Start-Process @landArgs | Out-Null
+        Write-FeederLog -Level 'INFO' -Text ("passe land DETACHEE lancee (journal {0})" -f $landLog)
+    } catch {
+        Write-FeederLog -Level 'WARN' -Text ("passe land non lancee ({0})" -f $_.Exception.Message)
+    }
+}
+
 # ---------- main ----------
 Write-FeederLog -Level 'INFO' -Text "Vibe-Feeder tick (DryRun=$DryRun)"
+
+# Passe land a CHAQUE tick, avant toute garde de dispatch : l'atterrissage des
+# runs passes ne depend pas de la place libre pour un run neuf.
+if ($NoLandingGate) {
+    Write-FeederLog -Level 'WARN' -Text "garde d'atterrissage DESACTIVEE (-NoLandingGate) : ni passe land, ni gate"
+} elseif (-not $DryRun) {
+    Start-LandingPass
+}
 
 # Burst 3-workers : la saturation se lit sur les locks par-grain VIVANTS. La
 # fenetre 2 min (Test-RunInFlight) ne s'applique qu'en regime mono (0 vivant) —
@@ -905,6 +972,24 @@ if ($vivants -eq 0 -and (Test-RunInFlight)) {
     exit 0
 }
 Write-FeederLog -Level 'INFO' -Text ("burst: {0} vivant(s), budget dispatch {1} grain(s) ce tick" -f $vivants, $Budget)
+
+# Garde WIP : des grains livrables sans PR depuis plus de 2 h (politique
+# coordinateur ai-01:CoursIA 19/12) = on livre avant de payer un run neuf.
+if (-not $NoLandingGate) {
+    $wipRc = Invoke-LandingGate -GateArgs @('--wip')
+    if ($wipRc -eq 4) {
+        Write-FeederLog -Level 'INFO' -Text "NOOP: grains livrables sans PR (gate --wip) — la passe land les livre avant tout dispatch"
+        exit 0
+    }
+    if ($wipRc -ne 0) {
+        Write-FeederLog -Level 'ERROR' -Text ("garde WIP en echec (exit {0}) — aucun dispatch sans organe d'atterrissage" -f $wipRc)
+        exit 1
+    }
+}
+# Verdicts de la garde par grain, valables pour ce tick : une campagne refusee
+# ne coute qu'un appel, quel que soit le nombre de ses grains en file.
+$refusedIssues = @{}
+$gateVerdicts = @{}
 
 # Trois passes max : passe 1 = file telle quelle ; si elle est vide ou
 # integralement SKIP, passe 2 = re-mesure par l'organe puis nouvelle tentative ;
@@ -1002,6 +1087,33 @@ for ($pass = 1; $pass -le 3; $pass++) {
                     Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: cooldown actif jusqu'a {1}Z (relances sans progres de findings)" -f $g.id, $cuDt.ToString('yyyy-MM-ddTHH:mm:ss'))
                     continue
                 }
+            }
+        }
+        # Garde d'atterrissage par grain, AVANT tout effet de bord : un grain
+        # dont le worktree porte encore un checkpoint non livre ne doit ni
+        # etre recale ni passer au balayage de la passe 3 (qui mettrait son
+        # travail de cote, hors de vue de l'organe).
+        if (-not $NoLandingGate) {
+            $gIssue = "$($g.issue)"
+            if ($gIssue -and $refusedIssues.ContainsKey($gIssue)) {
+                continue
+            }
+            if (-not $gateVerdicts.ContainsKey($g.id)) {
+                $gateVerdicts[$g.id] = Invoke-LandingGate -GateArgs @($g.id, '--queue', $QueuePath)
+            }
+            $gRc = $gateVerdicts[$g.id]
+            if ($gRc -eq 3) {
+                $refusedIssues[$gIssue] = $true
+                Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: campagne #{1} refusee (garde d'atterrissage) — ses grains sont sautes ce tick" -f $g.id, $gIssue)
+                continue
+            }
+            if ($gRc -eq 5) {
+                Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: travail non livre ou refus de chemin (garde d'atterrissage)" -f $g.id)
+                continue
+            }
+            if ($gRc -ne 0) {
+                Write-FeederLog -Level 'ERROR' -Text ("garde d'atterrissage en echec sur {0} (exit {1}) — tick arrete, aucun dispatch" -f $g.id, $gRc)
+                exit 1
             }
         }
         # Discriminant de generation (#3755) : si le grain porte un wtHead

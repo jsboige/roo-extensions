@@ -2529,6 +2529,556 @@ function psEnvelopeBodies(text, tool) {
   return out;
 }
 
+// --- #5468 : PowerShell lu sur l'entree standard ------------------------------
+// Depuis l'outil Bash, un script PowerShell peut arriver a `powershell`/`pwsh`
+// sur son ENTREE STANDARD : `echo '...' | powershell.exe -Command -`, ou un
+// heredoc `powershell.exe -Command - <<'EOF' ... EOF` (et `-File -`). Ce texte
+// n'est pas un argument de l'enveloppe : la zone lue pour un argument quoté
+// n'ouvre rien. Scanne comme du bash, le `#` de `#>` dans `<# ... #>` ouvrait
+// un commentaire de LIGNE qui avalait la cible. Ici on retrouve le texte remis
+// a stdin (corps du heredoc, ou litteraux de l'etage qui alimente le `|`) et on
+// le scanne avec les regles PowerShell -- le meme scan que l'outil PowerShell.
+// Sans texte retrouve (fichier redirige, litteral absent), rien n'est ajoute.
+
+// Nom du programme : mot nu (`pwsh`), nom entre guillemets (`"pwsh"`) ou chemin
+// (`./pwsh`, `"C:/Program Files/.../pwsh.exe"`) -- autant de facons pour bash
+// de lancer le meme binaire. Les deux dernieres formes passaient (revue ai-01
+// 20/12, limite listee en P3 ; mesure po-2027 20/12). Le motif porte son
+// prefixe : le caractere qui precede le nom -- blanc, separateur, `(` ou
+// guillemet ouvrant --, ou le chemin qui mene a lui.
+const PS_STDIN_NAME_RE = /(?:^|[\s|;&("])(?:[^\s|;&()"'<>]*[\\/])?(?:powershell|pwsh)(?:\.exe)?(?=[\s|;&)<"]|$)/gi;
+// Jeton qui SE TERMINE par le nom : le nom nu, ou le dernier element d'un chemin.
+const PS_STDIN_NAME_TAIL_RE = /(?:^|[\\/])(?:powershell|pwsh)(?:\.exe)?$/i;
+const PS_CMD_SWITCH_RE = /^-(?:c|co|com|comm|comma|comman|command|commandwithargs|cwa)$/i;
+const PS_FILE_SWITCH_RE = /^-(?:f|fi|fil|file)$/i;
+const HD_OP_RE = /<<(?!<)(-?)\s*(?:'([^']*)'|"([^"]*)"|\\([^\s;|&<>]+)|([^\s;|&<>]+))/;
+
+// Jetons qui suivent le nom dans la ligne : coupes aux separateurs de commande
+// (`\r\n`, `|`, `;`, `&`, `(`, `)`), hors guillemets. Un interrupteur
+// -Command/-File tranche avec son argument : `-` = stdin ; autre chose = la
+// commande ou le fichier, ce qui suit n'est plus un interrupteur de powershell.
+//
+// Temps de lecture LINEAIRE (revue ai-01 20/12, P1 puis P1-b de la re-revue) :
+// les jetons d'UNE commande -- du premier nom au separateur suivant -- sont lus
+// UNE FOIS (psTokenRun) et partages par tous les noms `powershell` qu'elle
+// contient ; la decision de chaque nom se lit dans un tableau suffixe. Sans
+// lecture partagee, chaque nom relisait le reste de la ligne :
+// `"powershell -x ".repeat(8000) + "zzz"` (112 Ko, 8000 noms) valait 20 719 ms
+// sur ai-01 (1 631 ms sur `main`) et 58 701 ms sur po-2027 (4 768 ms sur
+// `main`). Une borne de jetons par nom (premiere mouture) fermait ce temps mais
+// se bourrait : 31 interrupteurs avant `-Command -` poussaient la paire au-dela
+// (mesure ai-01 20/12). Il n'y a plus de seuil ; la borne ne garde qu'un nom
+// qui n'est pas un jeton a lui seul (cite dans un litteral).
+const PS_STDIN_MAX_TOKENS = 32;
+const HD_OP_ALL_RE = new RegExp(HD_OP_RE.source, "g");
+
+// Continuation de ligne de bash : `\` en fin de ligne. Elle ne coupe ni le
+// jeton ni la commande -- `pwsh -Command \<fin de ligne> -` est `-Command -`
+// (revue ai-01 20/12, limite listee en P3 ; mesure po-2027 20/12 : passait).
+// Rend le nombre de caracteres a sauter en `i`, 0 s'il n'y en a pas.
+function lineContinuation(text, i) {
+  if (text[i] !== "\\") return 0;
+  if (text[i + 1] === "\r") return text[i + 2] === "\n" ? 3 : 2;
+  return text[i + 1] === "\n" ? 2 : 0;
+}
+
+// Operateur d'une redirection de bash lue en `i` (`<`, `>`, ou le `&` de `&>`)
+// et son descripteur (`2>&1`, `<&0`, `>&-`) : rend l'offset qui les suit. Une
+// redirection n'est pas un argument : elle ne decide rien. Sa cible -- fichier
+// ou delimiteur -- reste un jeton comme un autre, qui n'est pas un interrupteur.
+function afterRedirectOp(text, i) {
+  if (text[i] === "&") i += 1;
+  while (text[i] === "<" || text[i] === ">") i += 1;
+  if (text[i] === "&") {
+    i += 1;
+    while (/[0-9-]/.test(text[i] || "")) i += 1;
+  }
+  return i;
+}
+
+// Jetons lus a partir de `from`, jusqu'au separateur de commande. `max` > 0 :
+// marche bornee -- au plus `max` jetons, arret des que l'argument d'un
+// interrupteur -Command/-File est lu. `starts` : offset de chaque jeton ;
+// `to` : offset ou la lecture s'arrete.
+function psReadTokens(text, from, max) {
+  const toks = [];
+  const starts = [];
+  let i = from;
+  while (i < text.length) {
+    while (i < text.length && (text[i] === " " || text[i] === "\t")) i++;
+    const lc = lineContinuation(text, i);
+    if (lc) {
+      i += lc;
+      continue;
+    }
+    if (i >= text.length) break;
+    if (text[i] === "<" || text[i] === ">" || (text[i] === "&" && text[i + 1] === ">")) {
+      i = afterRedirectOp(text, i);
+      continue;
+    }
+    if (/[\r\n|;&()]/.test(text[i])) break;
+    const at = i;
+    let tok = "";
+    while (i < text.length && !/[\s|;&()<>]/.test(text[i])) {
+      const inTok = lineContinuation(text, i);
+      if (inTok) {
+        i += inTok;
+        continue;
+      }
+      if (text[i] === '"' || text[i] === "'") {
+        const q = text[i++];
+        while (i < text.length && text[i] !== q) tok += text[i++];
+        if (i < text.length) i++;
+      } else tok += text[i++];
+    }
+    toks.push(tok);
+    starts.push(at);
+    if (!max) continue;
+    if (toks.length >= max) break;
+    const prev = toks[toks.length - 2];
+    if (prev && (PS_CMD_SWITCH_RE.test(prev) || PS_FILE_SWITCH_RE.test(prev))) break;
+  }
+  return { toks, starts, to: i };
+}
+
+// Vrai si les jetons a partir de `k` decident `-` sur l'entree standard.
+function psStdinFrom(toks, k) {
+  for (let i = k; i + 1 < toks.length; i++) {
+    if (PS_CMD_SWITCH_RE.test(toks[i]) || PS_FILE_SWITCH_RE.test(toks[i])) return toks[i + 1] === "-";
+  }
+  return false;
+}
+
+// Nom qui n'est pas un jeton a lui seul : marche bornee.
+function psTokensStdin(text, nameEnd) {
+  return psStdinFrom(psReadTokens(text, nameEnd, PS_STDIN_MAX_TOKENS).toks, 0);
+}
+
+// Jetons de la commande qui suit `from`, lus une fois. `starts` : offset de
+// chaque jeton ; `k` : numero du jeton du dernier nom lu -- les noms arrivent
+// par ordre croissant, il n'avance que. `stdinFrom[k]` : decision de
+// psStdinFrom a partir du jeton k, par une passe inverse -- un interrupteur
+// tranche, tout autre jeton herite de la decision du jeton suivant.
+function psTokenRun(text, from) {
+  const read = psReadTokens(text, from, 0);
+  const n = read.toks.length;
+  const stdinFrom = new Array(n + 1);
+  stdinFrom[n] = false;
+  for (let k = n - 1; k >= 0; k--) {
+    stdinFrom[k] =
+      PS_CMD_SWITCH_RE.test(read.toks[k]) || PS_FILE_SWITCH_RE.test(read.toks[k])
+        ? read.toks[k + 1] === "-"
+        : stdinFrom[k + 1];
+  }
+  return { to: read.to, toks: read.toks, starts: read.starts, k: 0, stdinFrom };
+}
+
+// --- Regle de temps de scanPsStdin (revue ai-01 20/12, P1 et suites mesurees
+// sur po-2027, vrai hook) : chaque nom `powershell` ne lit que SA commande, et
+// chaque zone est lue ou scannee UNE FOIS. ---
+// Sans bornes, quatre formes etaient quadratiques (entre parentheses : le
+// temps de `main` sur la meme charge) :
+//   - `"powershell -x ".repeat(8000)` (112 Ko) : 58 701 ms (4 768 ms) -- les
+//     jetons de la commande du nom, lus une fois (psTokenRun) ;
+//   - `echo a | pwsh -c -; ` x 8000 (160 Ko) : 9 852 ms, x 16 000 : 34 410 ms
+//     (301 et 426 ms) -- pipeStage repartait de 0 et la ligne de commande
+//     allait jusqu'a la fin de la ligne ;
+//   - `pwsh -c - <<EOF` + fin de ligne, x 8000 (128 Ko) : 4 320 ms, x 16 000 :
+//     15 687 ms (293 et 371 ms) -- le delimiteur etait cherche ligne a ligne
+//     depuis CHAQUE `<<` ;
+//   - la meme forme fermee par un seul `EOF` final : le corps de chaque
+//     heredoc imbrique etait rescanne (228 ms a 100, 838 ms a 400).
+// Apres : 279, 374, 415 et 337 ms (255, 445, 256 et 235 ms).
+//
+// Deux trous du meme scan, fermes avec leurs temoins (mesure po-2027 20/12) :
+//   - un heredoc NON FERME est execute par bash avec ce qu'il a lu
+//     (avertissement `delimited by end-of-file`) : son corps est le reste du
+//     texte, il est scanne ;
+//   - le `&` de `2>&1` fermait l'etage amont, dont le litteral n'etait plus
+//     lu : un `&` de duplication de flux ou de redirection `&>` n'est pas un
+//     separateur.
+
+// Empreinte 32 bits (FNV-1a) d'une plage de texte ou d'une chaine. Elle ne
+// decide rien : la ligne trouvee par empreinte est relue et comparee.
+function hashRange(text, from, to) {
+  let h = 0x811c9dc5;
+  for (let i = from; i < to; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h;
+}
+
+// Index des lignes d'un texte, construit UNE FOIS par passe : debut de chaque
+// ligne, et pour chaque empreinte de ligne (nue, ou sans ses tabulations de
+// tete -- la forme lue par `<<-`) la liste triee des numeros de lignes.
+function lineIndex(text) {
+  const starts = [0];
+  const raw = new Map();
+  const tab = new Map();
+  let pos = text.indexOf("\n");
+  while (pos !== -1) {
+    starts.push(pos + 1);
+    pos = text.indexOf("\n", pos + 1);
+  }
+  for (let n = 0; n < starts.length; n++) {
+    const end = lineEnd(text, starts, n);
+    let cut = starts[n];
+    while (cut < end && text[cut] === "\t") cut++;
+    for (const [map, h] of [[raw, hashRange(text, starts[n], end)], [tab, hashRange(text, cut, end)]]) {
+      const list = map.get(h);
+      if (list) list.push(n);
+      else map.set(h, [n]);
+    }
+  }
+  return {
+    starts,
+    // Premiere ligne qui commence apres `abs` (sa fin de ligne est a
+    // `starts[n] - 1`) ; starts.length s'il n'y en a pas.
+    lineAfter(abs) {
+      let lo = 0;
+      let hi = starts.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (starts[mid] <= abs) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    },
+    // Numero de la premiere ligne egale a `delim` (tabulations de tete
+    // retirees si `dash`), de numero >= `from` ; -1 si absente.
+    findLine(delim, from, dash) {
+      const list = (dash ? tab : raw).get(hashRange(delim, 0, delim.length));
+      if (!list) return -1;
+      let lo = 0;
+      let hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (list[mid] < from) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let k = lo; k < list.length; k++) {
+        const n = list[k];
+        let s = starts[n];
+        const end = lineEnd(text, starts, n);
+        if (dash) while (s < end && text[s] === "\t") s++;
+        if (end - s !== delim.length) continue;
+        let same = true;
+        for (let j = 0; j < delim.length && same; j++) {
+          same = text.charCodeAt(s + j) === delim.charCodeAt(j);
+        }
+        if (same) return n;
+      }
+      return -1;
+    },
+  };
+}
+
+// Fin (hors `\r` final) de la ligne `n`.
+function lineEnd(text, starts, n) {
+  let end = n + 1 < starts.length ? starts[n + 1] - 1 : text.length;
+  if (end > starts[n] && text[end - 1] === "\r") end--;
+  return end;
+}
+
+// Corps d'un heredoc `<<DELIM` dont l'operateur est a `abs` : lignes jusqu'a
+// la ligne egale au delimiteur (tabulations de tete retirees pour `<<-`).
+// Sans cette ligne, tout le reste du texte : bash execute un heredoc non
+// ferme avec ce qu'il a lu (avertissement `delimited by end-of-file`, mesure
+// po-2027 20/12). Null sans fin de ligne apres l'operateur. Rend aussi
+// `end` : l'offset qui suit la ligne delimitrice, ou la fin du texte.
+// `fromAbs` : le corps commence au plus tot a cet offset -- celui ou finit
+// le corps d'un heredoc ouvert avant lui sur la meme commande (bash les lit
+// dans l'ordre de leurs operateurs).
+function heredocBody(text, abs, m, ix, fromAbs) {
+  const dash = m[1] === "-";
+  const delim = m[2] || m[3] || m[4] || m[5];
+  if (!delim) return null;
+  let from = ix.lineAfter(abs);
+  if (fromAbs > from) from = ix.lineAfter(fromAbs - 1);
+  if (from >= ix.starts.length) return null;
+  const found = ix.findLine(delim, from, dash);
+  if (found === -1) {
+    return { body: text.slice(ix.starts[from]).replace(/\r\n/g, "\n"), end: text.length };
+  }
+  return {
+    body: text.slice(ix.starts[from], ix.starts[found]).replace(/\r\n/g, "\n"),
+    end: found + 1 < ix.starts.length ? ix.starts[found + 1] : text.length,
+  };
+}
+
+// Etat du scan amont (voir pipeStage) : position lue, guillemet ouvert, debut
+// de l'etage, dernier tuyau isole.
+function pipeStageState() {
+  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1 };
+}
+
+// Un `&` qui n'est pas un separateur de commande : duplication de flux
+// (`2>&1`, `<&0`) ou redirection `&>` de bash.
+function isRedirectAmp(text, i) {
+  const prev = text[i - 1];
+  const next = text[i + 1];
+  return prev === ">" || prev === "<" || (next !== "&" && next === ">");
+}
+
+// Etage qui alimente le `|` avant `nameIdx` (hors guillemets) : dernier `|`
+// isole, debut apres le dernier separateur de commande. Null sans `|`.
+// BORNE : les noms arrivent par ordre croissant, l'amont de chacun est donc
+// lu UNE FOIS -- le scan repart de `st.i`, ou il s'est arrete pour le nom
+// precedent, avec son etat.
+function pipeStage(text, nameIdx, st) {
+  while (st.i < nameIdx) {
+    const c = text[st.i];
+    if (st.q) {
+      if (st.q === '"' && c === "\\") { st.i += 2; continue; }
+      if (c === st.q) st.q = null;
+      st.i += 1;
+      continue;
+    }
+    if (c === "'" || c === '"') { st.q = c; st.i += 1; continue; }
+    if (c === "\\") { st.i += 2; continue; }
+    if (c === "\n" || c === ";" || (c === "&" && !isRedirectAmp(text, st.i))) {
+      st.stageStart = st.i + 1;
+      st.upStart = -1;
+      st.i += 1;
+      continue;
+    }
+    if (c === "|") {
+      if (text[st.i + 1] === "|") {
+        st.stageStart = st.i + 2;
+        st.upStart = -1;
+        st.i += 2;
+        continue;
+      }
+      // `|&` (stdout et stderr dans le tuyau) : le `&` fait partie de
+      // l'operateur, il n'est pas un separateur de commande.
+      st.upStart = st.stageStart;
+      st.upEnd = st.i;
+      st.stageStart = st.i + (text[st.i + 1] === "&" ? 2 : 1);
+      st.i = st.stageStart;
+      continue;
+    }
+    st.i += 1;
+  }
+  return st.upStart < 0 ? null : { start: st.upStart, text: text.slice(st.upStart, st.upEnd) };
+}
+
+// Fin de la commande courante depuis `from` : premier separateur de commande
+// hors guillemets (`;`, `&`, `|`, fin de ligne), sinon la fin du texte.
+function commandEnd(text, from) {
+  let q = null;
+  let i = from;
+  while (i < text.length) {
+    const c = text[i];
+    if (q) {
+      if (q === '"' && c === "\\") { i += 2; continue; }
+      if (c === q) q = null;
+      i += 1;
+      continue;
+    }
+    if (c === "'" || c === '"') { q = c; i += 1; continue; }
+    if (c === "\\") { i += 2; continue; }
+    if (c === "&" && isRedirectAmp(text, i)) { i += 1; continue; }
+    if (c === "\n" || c === "\r" || c === ";" || c === "&" || c === "|") break;
+    i += 1;
+  }
+  return i;
+}
+
+// Operateurs `<<` de la commande courante, situes a ou apres `nameEnd`, dans
+// l'ordre du texte ; un tableau vide s'il n'y en a pas. Plusieurs heredocs
+// peuvent etre ouverts sur une meme commande (`pwsh -c - <<'A' <<'B'`) : bash
+// les lit tous, dans cet ordre (revue ai-01 20/12, limite listee en P3 ;
+// mesure po-2027 20/12 : seul le premier etait lu). La commande est lue UNE
+// FOIS : les operateurs sont cherches au premier nom qui la demande.
+function commandHeredocs(text, cmd, nameEnd) {
+  if (!cmd.ops) {
+    cmd.ops = [];
+    const rest = text.slice(cmd.from, cmd.to);
+    for (const m of rest.matchAll(HD_OP_ALL_RE)) cmd.ops.push({ abs: cmd.from + m.index, m });
+  }
+  const ops = [];
+  for (const op of cmd.ops) if (op.abs >= nameEnd) ops.push(op);
+  return ops;
+}
+
+// Litteraux quotes d'un etage (ce qu'un `echo`/`printf` fournit a stdout).
+function quotedLiterals(seg) {
+  const out = [];
+  let i = 0;
+  while (i < seg.length) {
+    const c = seg[i];
+    if (c === "\\") { i += 2; continue; }
+    if (c === "'" || c === '"') {
+      const q = c;
+      let j = i + 1;
+      let buf = "";
+      while (j < seg.length && seg[j] !== q) {
+        if (q === '"' && seg[j] === "\\" && j + 1 < seg.length) { buf += seg[j + 1]; j += 2; continue; }
+        buf += seg[j++];
+      }
+      if (j >= seg.length) break;
+      out.push(buf);
+      i = j + 1;
+      continue;
+    }
+    i++;
+  }
+  return out;
+}
+
+// Mots d'un etage amont, guillemets retires : ce que `echo`/`printf` impriment.
+// `echo gc .env` ou `echo Get-Content '<# x #>' .env` nourrit PowerShell d'un
+// verbe et d'une cible qu'aucun litteral ne porte a eux deux, et les verbes
+// `gc`/`type` ne sont pas des verbes d'affichage de bash (mesure po-2027
+// 20/12 : passaient sur `main` et sur les deux tetes de la PR). Un verbe qui
+// est ARGUMENT d'un programme n'est pas lu par le scan ; c'est pourquoi
+// l'appelant retire le programme et scanne les arguments seuls.
+function stageWords(seg) {
+  const out = [];
+  let buf = "";
+  let i = 0;
+  while (i < seg.length) {
+    const c = seg[i];
+    if (c === " " || c === "\t") {
+      if (buf) out.push(buf);
+      buf = "";
+      i += 1;
+      continue;
+    }
+    if (c === "\\") {
+      if (i + 1 < seg.length) buf += seg[i + 1];
+      i += 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      i += 1;
+      while (i < seg.length && seg[i] !== q) {
+        if (q === '"' && seg[i] === "\\" && i + 1 < seg.length) {
+          buf += seg[i + 1];
+          i += 2;
+          continue;
+        }
+        buf += seg[i++];
+      }
+      if (i < seg.length) i += 1;
+      continue;
+    }
+    buf += c;
+    i += 1;
+  }
+  if (buf) out.push(buf);
+  return out;
+}
+
+// PowerShell nourri sur stdin dans un texte bash : hit = cible (REFUS).
+function scanPsStdin(text) {
+  if (!/powershell|pwsh/i.test(text)) return { hit: null };
+  // Le texte remis a stdin est du PowerShell : ses commentaires (bloc `<# #>`
+  // et ligne `#`) sont retires AVANT de chercher le verbe -- le verbe ne se
+  // voit pas dans le texte brut quand un commentaire de bloc le precede
+  // (`<# x #> Get-Content .env`).
+  const psScan = (s) => scanCommand(stripComments(s, "PowerShell"), "PowerShell");
+  const up = pipeStageState();
+  // Les noms sont lus par ordre croissant : chaque zone est lue ou scannee UNE
+  // FOIS -- la commande courante (et son operateur `<<`), l'etage amont, le
+  // corps d'un heredoc. `bodyTo` : fin du dernier corps scanne. Un nom situe
+  // avant cette fin est du texte PowerShell : un `<<` n'y est pas un
+  // operateur ; reste a lire, pour lui, l'etage qui l'alimente (un `|` de
+  // PowerShell est un vrai chemin de lecture).
+  let cmd = null;
+  let ix = null;
+  let bodyTo = -1;
+  let stageAt = -1;
+  let run = null;
+  PS_STDIN_NAME_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_STDIN_NAME_RE.exec(text)) !== null) {
+    const nameEnd = m.index + m[0].length;
+    // Debut du nom : le motif porte son prefixe (un caractere, un chemin, un
+    // guillemet ouvrant) ; le nom lui-meme est la suite de lettres et de
+    // points qui finit en `nameEnd`.
+    let nameAt = nameEnd;
+    while (nameAt > 0 && /[A-Za-z.]/.test(text[nameAt - 1])) nameAt--;
+    // Fin du jeton du nom : un guillemet fermant le suit (`"pwsh"`).
+    const tokEnd = text[nameEnd] === '"' ? nameEnd + 1 : nameEnd;
+    // Jetons de la commande, lus une fois : la lecture courante couvre le nom
+    // tant qu'il commence avant l'offset ou elle s'est arretee. Le nom qui
+    // l'ouvre decide sur les jetons qui le suivent (case 0) ; un nom plus loin
+    // dans la commande est un jeton de la lecture, sa decision se lit apres lui.
+    let stdin;
+    if (!run || nameAt >= run.to) {
+      run = psTokenRun(text, tokEnd);
+      stdin = run.stdinFrom[0];
+    } else {
+      while (run.k + 1 < run.toks.length && run.starts[run.k + 1] <= nameAt) run.k += 1;
+      const k = run.k;
+      stdin = PS_STDIN_NAME_TAIL_RE.test(run.toks[k]) ? run.stdinFrom[k + 1] : psTokensStdin(text, tokEnd);
+    }
+    if (!stdin) continue;
+    // Le nom est dans le dernier corps lu s'il commence AVANT sa fin : cette
+    // fin est l'offset qui suit la ligne delimiteur, et une enveloppe qui y
+    // commence est collee a la premiere -- son prefixe (le retour a la ligne)
+    // est un caractere trop tot (revue ai-01 20/12, P1-a).
+    const inBody = nameAt < bodyTo;
+    // 1. corps des heredocs ouverts sur la commande du nom
+    if (!inBody) {
+      if (!cmd || tokEnd > cmd.to) cmd = { to: commandEnd(text, tokEnd), from: tokEnd, ops: null };
+      const ops = commandHeredocs(text, cmd, tokEnd);
+      if (ops.length) {
+        if (!ix) ix = lineIndex(text);
+        // Les corps se suivent : chacun commence ou le precedent finit. Un
+        // corps deja lu (fin avant celle du dernier corps scanne) n'est pas
+        // rescanne.
+        let from = -1;
+        for (const op of ops) {
+          const found = heredocBody(text, op.abs, op.m, ix, from);
+          if (!found) break;
+          from = found.end;
+          if (found.end <= bodyTo) continue;
+          const res = psScan(found.body);
+          if (res.hit) return { hit: res.hit };
+          bodyTo = found.end;
+        }
+        continue;
+      }
+    }
+    // 2. etage qui alimente le `|` : heredoc de cet etage, ou son texte.
+    // Le scan lit jusqu'au caractere qui precede le nom : un `|` colle au nom
+    // (`echo '...' |pwsh -c -`) est ce tuyau (revue ai-01 20/12, P2).
+    const stage = pipeStage(text, nameAt, up);
+    if (!stage || stage.start === stageAt) continue;
+    stageAt = stage.start;
+    const hop = inBody ? null : HD_OP_RE.exec(stage.text);
+    if (hop) {
+      if (!ix) ix = lineIndex(text);
+      const found = heredocBody(text, stage.start + hop.index, hop, ix);
+      if (found) {
+        const res = psScan(found.body);
+        if (res.hit) return { hit: res.hit };
+        bodyTo = found.end;
+      }
+      continue;
+    }
+    for (const lit of quotedLiterals(stage.text)) {
+      if (!lit) continue;
+      const res = psScan(lit);
+      if (res.hit) return { hit: res.hit };
+    }
+    // Les arguments de l'etage sans son programme (ni ses affectations
+    // `NAME=value`) : les mots nus y jouent avec les litteraux.
+    const words = stageWords(stage.text);
+    while (words.length > 1 && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
+    words.shift();
+    if (words.length) {
+      const res = psScan(words.join(" "));
+      if (res.hit) return { hit: res.hit };
+    }
+  }
+  return { hit: null };
+}
+
 // Contexte lexical d'un texte de commande, celui que lit `scanSegment`. Une
 // fonction, deux appelants : la passe principale (texte brut) et la passe
 // #5417 (texte desaccentue), pour que les deux lisent commentaires et
@@ -2645,6 +3195,12 @@ function scanCommand(command, tool, depth) {
     }
   } else if (psEnvelopeBodies(text, tool).length > 0) {
     doubtful = true;
+  }
+  // #5468 : PowerShell lit sur stdin (pipe ou heredoc) -- le texte remis a
+  // stdin est scanne avec les regles PowerShell.
+  if (tool === "Bash") {
+    const stdinPs = scanPsStdin(text);
+    if (stdinPs.hit) return { hit: stdinPs.hit, doubtful: false };
   }
   return { hit: null, doubtful };
 }

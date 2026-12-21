@@ -129,8 +129,12 @@ on:
       - 'roo-config/scripts/Sync-AlwaysAllow.ps1'
       - 'roo-config/mcp/reference-alwaysallow.json'
       - 'scripts/claude/worktree-cleanup.ps1'
+      # #5456: rebuild-roo-state-manager.legacy-fallback.Tests.ps1 (unit suite)
+      # drives rebuild-roo-state-manager.ps1 as a powershell.exe 5.1 child; the
+      # guarded script must re-trigger the unit-pester job on a main push.
+      - 'scripts/mcp/rebuild-roo-state-manager.ps1'
       # Plan Marshall (audit 27/09): the marshall-scripts-pester job below runs
-      # thirty-five Pester suites — most execute the REAL scripts as powershell.exe
+      # thirty-seven Pester suites — most execute the REAL scripts as powershell.exe
       # 5.1 children, and each guarded script AND its suite must re-trigger it
       # on main pushes (same principle as above; #3902/#3903/#3906/#3907/#3908/#3905).
       # Count re-derived from the job's own `Run ... suite` steps (#3321): it said
@@ -141,6 +145,9 @@ on:
       # Re-counted 19/12/2026 (#5492): 35 steps -- the start-meta-audit verdict
       # suite; it and its guarded script sit under scripts/scheduling/**, already
       # in this filter.
+      # Re-counted 20/12/2026 (#5456): 37 steps -- the worker-artifact-provenance
+      # suite (#5463) landed without a bump, then the rebuild-roo-state-manager
+      # legacy-fallback suite.
       - 'scripts/roosync/migrate-roosync-storage.ps1'
       - 'scripts/roosync/migrate-roosync-storage.Tests.ps1'
       - 'scripts/maintenance/maintenance-workflow.ps1'
@@ -427,7 +434,9 @@ on:
       - 'scripts/workspace/**'
       - '.claude/configs/workspace-template/**'
   pull_request:
-    branches: [main]
+    # #5579 : les PR empilees (base wt/**) declenchent aussi la CI — sans ce filtre
+    # etendu, une PR empilee ne jouait aucune gate et s'affichait mergeable_state: clean.
+    branches: [main, 'wt/**']
     # No paths filter — CI always runs on PRs to enable required status checks
   # #3673 (time-bomb du 15/09) : une fixture qui pourrit SUR main sans push
   # (date figee + CLAUDE_SETTINGS_STALE_WARN_DAYS) ne rencontrait aucun CI
@@ -747,6 +756,17 @@ jobs:
         shell: bash
         run: pwsh -File scripts/testing/harness/test-vibe-feeder-cooldown.ps1
 
+      # #5541: from 07/12 to 19/12 the feeder dispatched one grain an hour and
+      # no relay PR opened -- nothing turned a run's checkpoint into a PR. The
+      # feeder now consults the landing organ (vibe_landing.py) before paying
+      # for a run: WIP refusal -> NOOP, campaign refusal -> skip its grains,
+      # unlanded work -> skip the grain, organ missing or failing -> no
+      # dispatch. This harness executes the real feeder against a scriptable
+      # organ stub (staged, no gh, no network, no Mistral) and pins each exit.
+      - name: Run vibe feeder landing-gate harness
+        shell: bash
+        run: pwsh -File scripts/testing/harness/test-vibe-feeder-landing-gate.ps1
+
       - name: Run scheduled-task result filter harness
         shell: bash
         run: pwsh -File scripts/testing/harness/test-schtask-result-filter.ps1
@@ -906,7 +926,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (1210
+      # #5047: same dead-guard hole -- the guard-credential-read suite (its
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -1264,6 +1284,13 @@ jobs:
       - name: Run start-meta-audit verdict suite (#5492)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/start-meta-audit.Tests.ps1 -CI
+      # #5456: the legacy build/index.js fallback bench runs the REAL
+      # rebuild-roo-state-manager.ps1 as a powershell.exe 5.1 child (Join-Path
+      # takes two positionals there). unit-pester's ubuntu runner skips the
+      # bench Describe; this windows-latest step is where the suite runs.
+      - name: Run rebuild-roo-state-manager legacy-fallback suite (#5456)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.legacy-fallback.Tests.ps1 -CI
 
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead
