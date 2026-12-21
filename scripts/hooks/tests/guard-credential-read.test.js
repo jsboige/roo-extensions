@@ -2522,7 +2522,7 @@ pass("contre-epreuve : fileFed remis a zero au point-virgule", "PowerShell", {
 // de BLOC et `.env` l'operande. La garde lisait ce texte avec les regles de
 // commentaire de bash : le `#` de `#>` (precede d'un blanc) ouvrait un
 // commentaire de LIGNE qui avalait `.env`. Mesure en shell reel sur web2
-// 16/12 (Git Bash -> powershell.exe 5.1 et pwsh 7.6.10, fixture synthetique,
+// 16/12 (Git Bash -> powershell.exe 5.1 et pwsh 7.7.1, fixture synthetique,
 // sentinelle sur stdout) : les formes PBQ01 a PBQ11 LISENT `.env` ; PBQ14 a
 // PBQ17 ne lisent pas (marqueur seul ou rien).
 deny("Bash : powershell -c, bloc sur une ligne (PBQ01)", "Bash", {
@@ -3472,6 +3472,26 @@ timed("8000 arguments cites puis une lecture", "Bash", {
 timed("200 Ko de mot nu puis une lecture citee", "Bash", {
   command: "powershell " + "a".repeat(200000) + " 'Get-Content .env'",
 }, 2, 2000);
+// Revues rx#5449 (21/12) : deux couts ajoutes par la branche, mesures par ai-01
+// (20 000 verbes sur 254 Ko : 2 167 ms pour 116 ms sur `main` ; 40 000 `<#` non
+// fermes sur 117 Ko : 3 472 ms pour 81 ms sur `main`). Le test d'interrupteur
+// terminal est fait une fois par texte, pas une fois par `exec` ; la recherche
+// de `#>` retient sa conclusion (-1 : aucune jusqu'a la borne) et ne depasse
+// pas la borne du segment. Mesure web2 21/12, processus node complet :
+// 3 645 -> 453 ms (T1), 5 175 -> 318 ms (T3) ; `main` : 568 et 346 ms.
+timed("20 000 verbes `cat foo.txt; ` (260 Ko) : test terminal une fois par texte", "Bash", {
+  command: "cat foo.txt; ".repeat(20000),
+}, 0, 2000);
+timed("40 000 `<#` non fermes dans une enveloppe (120 Ko)", "Bash", {
+  command: 'powershell -x "cat a.txt ' + "<# ".repeat(40000),
+}, 0, 2000);
+// Facultatif (revue ai-01 du 21/12) : `ctx.psQuotes.some(...)` par segment
+// coutait verbes x zones (8 000 zones et 8 000 verbes : 968 ms en pre-revue,
+// 90 ms sur `main`). Zones triees et fusionnees une fois, recherche
+// dichotomique. Mesure web2 21/12 : 2 501 -> 320 ms, `main` 370 ms.
+timed("8 000 zones PowerShell et 8 000 verbes (256 Ko)", "Bash", {
+  command: "powershell -x 'a'; cat foo.txt; ".repeat(8000),
+}, 0, 2000);
 
 console.log(
   failures === 0

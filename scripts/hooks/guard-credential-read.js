@@ -682,11 +682,21 @@ const CMD_EXT_RE = new RegExp(
 // Meme contrat qu'une expression globale : `lastIndex` se lit et s'ecrit, et
 // un echec de `exec` le remet a zero.
 let verbLastIndex = 0;
+// Regle de temps (revue rx#5449, 21/12) : le test d'interrupteur terminal relit
+// tout le texte. `exec` est rappele pour chaque correspondance du MEME texte
+// (20 000 verbes sur 254 Ko : 2 167 ms sur ai-01, 116 ms sur `main`) : le test
+// est fait une fois par texte, retenu avec le texte qui l'a produit.
+let verbTestedText = null;
+let verbHasTerminal = false;
 const VERB_RE = {
   exec(text) {
     // Regle de temps (revue rx#5449, 21/12) : sans interrupteur terminal dans
     // le texte, PS_ENVELOPE ne peut matcher nulle part (cf. PS_TERMINAL_RE).
-    const re = PS_TERMINAL_RE.test(text) ? VERB_PATTERN : VERB_PATTERN_NO_PS;
+    if (text !== verbTestedText) {
+      verbTestedText = text;
+      verbHasTerminal = PS_TERMINAL_RE.test(text);
+    }
+    const re = verbHasTerminal ? VERB_PATTERN : VERB_PATTERN_NO_PS;
     re.lastIndex = verbLastIndex;
     let m;
     while ((m = re.exec(text)) !== null) {
@@ -1428,6 +1438,7 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
   const stop = limit === undefined ? command.length : Math.min(limit, command.length);
+  let psClose = -2; // cf. #5439 ci-dessous : -2 rien mesure, -1 aucune fermeture jusqu'a stop
   for (let i = from; i < stop; i++) {
     const c = command[i];
     // Dans le guillemet qui ouvrait l'argument de cmd : il se ferme au
@@ -1450,10 +1461,19 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
     // lisent `.env` (mesure shell reel, 5.1 et 7). Bloc non ferme (ou ferme
     // apres la borne) : rien n'est saute, le texte reste dans le scan (fail
     // closed, comme stripComments).
+    // Regle de temps (revue rx#5449, 21/12) : `psClose` retient la premiere
+    // fermeture `#>` trouvee (-1 : aucune jusqu'a `stop`). Un `<#` suivant la
+    // reutilise ; la recherche ne depasse pas `stop` (une fermeture a la borne
+    // ou au-dela ne fait rien sauter) et chaque recherche soit parcourt une
+    // plage neuve, soit conclut pour de bon : le cout reste lineaire (40 000
+    // `<#` non fermes : 3 472 ms sur ai-01, 81 ms sur `main`).
     if (psBlock && quote === null && c === "<" && command[i + 1] === "#") {
-      const close = command.indexOf("#>", i + 2);
-      if (close !== -1 && close < stop) {
-        i = close + 1;
+      if (psClose !== -1 && psClose < i + 2) {
+        const off = command.slice(i + 2, stop).indexOf("#>");
+        psClose = off === -1 ? -1 : i + 2 + off;
+      }
+      if (psClose !== -1) {
+        i = psClose + 1;
         continue;
       }
     }
@@ -2017,7 +2037,36 @@ function psZones(text) {
       if (a !== undefined && b !== undefined) zones.push([a, b]);
     }
   }
-  return zones;
+  // Regle de temps (revue rx#5449, 21/12) : chaque parcours rend des zones
+  // ascendantes et disjointes, mais les deux listes se concatenent dans un
+  // ordre quelconque. Triees et fusionnees une fois, `inPsZones` repond par
+  // dichotomie. Un balayage lineaire par segment coutait verbes x zones
+  // (8 000 zones et 8 000 verbes : 968 ms, 90 ms sur `main`).
+  zones.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const z of zones) {
+    const last = merged[merged.length - 1];
+    if (last && z[0] <= last[1]) {
+      if (z[1] > last[1]) last[1] = z[1];
+    } else {
+      merged.push([z[0], z[1]]);
+    }
+  }
+  return merged;
+}
+
+// `from` tombe-t-il dans une des zones (triees par debut, disjointes) ?
+function inPsZones(zones, from) {
+  let lo = 0;
+  let hi = zones.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const z = zones[mid];
+    if (from < z[0]) hi = mid - 1;
+    else if (from > z[1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
 }
 
 // Le segment du verbe : ses jetons, ses ancres, ses cibles. isole pour que la
@@ -2151,8 +2200,7 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est. La borne
   // est incluse : le segment d'un verbe seul dans sa chaine commence au
   // guillemet fermant de celle-ci.
-  const psQuoted =
-    ctx && ctx.psQuotes && ctx.psQuotes.some((r) => from >= r[0] && from <= r[1]);
+  const psQuoted = ctx && ctx.psQuotes && inPsZones(ctx.psQuotes, from);
   const end = segmentEnd(
     text,
     from,

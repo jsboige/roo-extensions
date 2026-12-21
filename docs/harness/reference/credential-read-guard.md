@@ -425,7 +425,19 @@ texte, `VERB_RE` lit `VERB_PATTERN_NO_PS` (même source sans l'alternative `PS_E
 groupe de capture) et `psEnvelopeBodies` rend `[]` tout de suite. Mesures après correctif (web2,
 21/12) : 622 ms pour le guillemet non fermé, 291 ms pour `powershell -x ` ; les formes qui lisent
 restent refusées (exit 2) : `powershell -c` + lecture 280 ms, `ExecutionPolicy` × 4 000 + lecture
-287 ms, stdin 304 ms. Suite : 1 403 assertions vertes.
+287 ms, stdin 304 ms. Suite : ALL GREEN.
+
+**Deuxième relecture d'ai-01 (21/12), deux coûts ajoutés par ce test** : il était refait à chaque
+`exec` du même texte, soit verbes × taille (20 000 verbes sur 254 Ko : 2 167 ms pour 116 ms sur
+`main`) ; il est fait **une fois par texte**. Autre coût, dans `segmentEnd` : la recherche de `#>`
+reprenait à chaque `<#` et relisait la fin du texte (40 000 `<#` non fermés sur 117 Ko : 3 472 ms
+pour 81 ms) ; elle ne dépasse plus la borne du segment et retient sa conclusion (une fermeture, ou
+aucune jusqu'à la borne). Même famille, facultatif : l'appartenance d'un segment à une zone
+(`psQuotes`) balayait toutes les zones, soit verbes × zones (8 000 et 8 000 : 968 ms) ; les zones
+sont triées et fusionnées une fois, la recherche est dichotomique. Mesures après correctif (web2,
+processus `node` entier) : 453 ms, 318 ms et 320 ms ; `main` sur les mêmes charges : 568, 346 et
+370 ms. Trois témoins chronométrés bornés à 2 s gardent les trois formes. Suite : ALL GREEN (le
+compte est imprimé par la suite, #5585).
 
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
