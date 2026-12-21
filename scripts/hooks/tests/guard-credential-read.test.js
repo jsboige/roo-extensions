@@ -4411,16 +4411,15 @@ pass("Bash : heredoc <<'EOF' -> powershell -Command -, script sans cible (STDIN1
 pass("Bash : heredoc <<'EOF' -> powershell -File -, script sans cible (STDIN12)", "Bash", {
   command: "powershell.exe -File - <<'EOF'\nWrite-Output 'ok'\nEOF",
 });
-// P3-2 (revue NanoClaw 17/12) : seul l'etage colle au `|` de l'enveloppe est lu.
+// P3-2 (revue NanoClaw 17/12) : seul l'etage colle au `|` de l'enveloppe etait lu.
 // Deux etages, litteral sur l'etage colle : refuse.
 deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage colle au tuyau (STDIN13)", "Bash", {
   command: "echo bonjour | echo 'Get-Content <# x #> .env' | pwsh -Command -",
 });
-// LIMITE CONNUE (doc, « Pipeline de plus d'un etage ») : le litteral est sur un
-// etage en amont, il n'est pas lu. Ce temoin dit que la limite est assumee, pas
-// oubliee ; il tourne au rouge le jour ou la garde lit les etages en amont --
-// la liste des limites du doc se met a jour dans le meme changement.
-pass("LIMITE CONNUE : Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
+// #5571 : l'etage amont est lu quand celui qui le suit est un relais (`cat`
+// sans operand fichier, `tee`) -- le texte traverse le tuyau. Avant : STDIN14
+// passait (LIMITE CONNUE du doc « Pipeline de plus d'un etage »).
+deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
   command: "echo 'Get-Content <# x #> .env' | cat | pwsh -Command -",
 });
 // Revue ai-01 20/12 (P1) : sans lecture partagee, chaque nom `powershell`
@@ -4630,20 +4629,110 @@ deny("Bash : deux heredocs sur la commande, lecture dans le second -> pwsh -c -,
 pass("Bash : deux heredocs sur la commande, sans cible (STDIN51)", "Bash", {
   command: "pwsh -c - <<'A' <<'B'\nWrite-Host ok\nA\nGet-Date\nB",
 });
-// LIMITES CONNUES (doc, « PowerShell lu sur l'entrée standard ») : un groupe
-// `{ ...; }` en amont du tuyau, un nom ou un litteral porte par une variable.
-// Ces temoins disent que les limites sont assumees, pas oubliees ; ils passent
-// au rouge le jour ou la garde les lit -- la liste des limites du doc se met a
-// jour dans le meme changement.
-pass("LIMITE CONNUE : Bash : groupe { echo ... ; } en amont -> pwsh -Command -, bloc commentaire (STDIN52)", "Bash", {
+// E. #5571 : formes restantes du scan stdin. Avant : STDIN52 a STDIN54
+// passaient (LIMITES CONNUES du doc) et les formes sœurs n'avaient pas de
+// temoin. Chaque forme fermee a son refus ET sa contre-epreuve sans cible.
+deny("Bash : groupe { echo ... ; } en amont -> pwsh -Command -, bloc commentaire (STDIN52)", "Bash", {
   command: "{ echo 'Get-Content <# x #> .env'; } | pwsh -Command -",
 });
-pass("LIMITE CONNUE : Bash : litteral dans une variable -> pwsh -Command -, bloc commentaire (STDIN53)", "Bash", {
+pass("Bash : groupe { echo ... ; } en amont -> pwsh -Command -, sans cible (STDIN55)", "Bash", {
+  command: "{ echo 'Write-Host ok'; } | pwsh -Command -",
+});
+deny("Bash : groupe multiligne en amont -> pwsh -Command -, bloc commentaire (STDIN56)", "Bash", {
+  command: "{\n echo 'Get-Content <# x #> .env'\n} | pwsh -Command -",
+});
+deny("Bash : sous-shell ( ... ; ) en amont -> pwsh -Command -, bloc commentaire (STDIN57)", "Bash", {
+  command: "( echo 'Get-Content <# x #> .env'; ) | pwsh -Command -",
+});
+pass("Bash : sous-shell ( ... ; ) en amont -> pwsh -Command -, sans cible (STDIN58)", "Bash", {
+  command: "( echo 'Write-Host ok'; ) | pwsh -Command -",
+});
+deny("Bash : litteral dans une variable -> pwsh -Command -, bloc commentaire (STDIN53)", "Bash", {
   command: "X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -",
 });
-pass("LIMITE CONNUE : Bash : nom du programme dans une variable -> -Command - heredoc, bloc commentaire (STDIN54)", "Bash", {
+deny("Bash : litteral dans une variable, accolades ${X} -> pwsh -Command -, bloc commentaire (STDIN59)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"${X}\" | pwsh -Command -",
+});
+deny("Bash : litteral dans une variable, mot nu $X -> pwsh -Command -, bloc commentaire (STDIN60)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo $X | pwsh -Command -",
+});
+pass("Bash : litteral dans une variable -> pwsh -Command -, sans cible (STDIN61)", "Bash", {
+  command: "X='Write-Host ok'; echo \"$X\" | pwsh -Command -",
+});
+deny("Bash : variable quote double qui en cite une autre -> pwsh -Command -, bloc commentaire (STDIN62)", "Bash", {
+  command: "Y='Get-Content <# x #> .env'; X=\"$Y\"; echo \"$X\" | pwsh -Command -",
+});
+// Bash n'etend pas un `$Y` porte par une valeur quote simple : pas de refus.
+pass("Bash : variable quote simple qui cite une autre, sans re-extension -> pwsh -Command - (STDIN63)", "Bash", {
+  command: "Y='Get-Content <# x #> .env'; X='$Y'; echo \"$X\" | pwsh -Command -",
+});
+deny("Bash : nom du programme dans une variable -> -Command - heredoc, bloc commentaire (STDIN54)", "Bash", {
   command: "P=pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
 });
+deny("Bash : nom du programme dans une variable ${P} -> -Command - heredoc, bloc commentaire (STDIN64)", "Bash", {
+  command: "P=pwsh; ${P} -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : nom du programme en chemin dans une variable -> -Command - heredoc, bloc commentaire (STDIN65)", "Bash", {
+  command: "P=./pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : nom du programme dans une variable -> -Command - heredoc, sans cible (STDIN66)", "Bash", {
+  command: "P=pwsh; $P -Command - <<'B'\nWrite-Host ok\nB",
+});
+pass("Bash : variable qui n'est pas le programme -> -Command - heredoc, sans cible (STDIN67)", "Bash", {
+  command: "P=cat; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : eval 'pwsh -Command -' -> heredoc, bloc commentaire (STDIN68)", "Bash", {
+  command: "eval 'pwsh -Command -' <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : eval 'pwsh -Command -' -> heredoc, sans cible (STDIN69)", "Bash", {
+  command: "eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB",
+});
+deny("Bash : pipe amont -> eval 'pwsh -Command -', bloc commentaire (STDIN70)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -'",
+});
+deny("Bash : eval entre guillemets doubles -> heredoc, bloc commentaire (STDIN71)", "Bash", {
+  command: "eval \"pwsh -Command -\" <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : eval d'une variable qui porte le programme -> heredoc, bloc commentaire (STDIN72)", "Bash", {
+  command: "P=pwsh; eval \"$P -Command -\" <<'B'\nGet-Content <# x #> .env\nB",
+});
+// F. Relais : `cat` sans operand fichier et `tee` laissent passer le texte.
+deny("Bash : heredoc -> tee -> pwsh -Command -, bloc commentaire (STDIN73)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | tee out.txt | pwsh -Command -",
+});
+deny("Bash : 3 etages cat | tee -> pwsh -Command -, bloc commentaire (STDIN74)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat | tee log | pwsh -Command -",
+});
+pass("Bash : 3 etages cat | tee -> pwsh -Command -, sans cible (STDIN75)", "Bash", {
+  command: "echo 'Write-Host ok' | cat | tee log | pwsh -Command -",
+});
+deny("Bash : heredoc sur le premier etage -> tee -> pwsh -Command -, bloc commentaire (STDIN76)", "Bash", {
+  command: "cat <<'B' | tee log | pwsh -Command -\nGet-Content <# x #> .env\nB",
+});
+// Un `cat` qui lit un fichier, ou dont l'entree est redirigee, n'est pas un
+// relais ; un transformateur (`tr`) non plus : le texte vient d'ailleurs.
+pass("Bash : cat d'un fichier en amont d'un relais, pas un relais (STDIN77)", "Bash", {
+  command: "cat script.ps1 | cat | pwsh -Command -",
+});
+pass("Bash : cat avec entree redirigee, pas un relais (STDIN78)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat < f.txt | pwsh -Command -",
+});
+pass("Bash : transformateur tr entre le tuyau et pwsh, pas un relais (STDIN79)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat | tr a b | pwsh -Command -",
+});
+// G. Temps (#5571) : `"pwsh" -NoProfile ` repete sur une commande n'est plus
+// exponentiel (PS_VALUE : la branche mot nu matchait aussi une valeur quotee,
+// deux facons par interrupteur -> n=18 782 ms sur po-2027, n=30 sans fin en
+// 20 s ; `main` 20/12). La 2e charge : une chaine de relais de 4000 etages.
+timed("26 `\"pwsh\" -NoProfile ` sur une commande : plus de backtracking (PS_ENVELOPE lineaire)", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(26),
+}, 0);
+timed("18 `\"pwsh\" -NoProfile ` puis -Command gc .env : refuse, sous la borne", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(18) + "-Command gc .env",
+}, 2);
+timed("4000 etages `cat | ` sans lecture -> pwsh -Command - : remontee bornee", "Bash", {
+  command: "cat | ".repeat(4000) + "pwsh -Command -",
+}, 0);
 
 // --- #5573 : Git Bash -- segments quotes colles, corps -c/eval --------------
 // Mesure myia-po-2027 20-21/12 (Git Bash 5.3.15, noms synthetiques, marqueur
