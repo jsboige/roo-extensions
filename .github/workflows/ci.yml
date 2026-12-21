@@ -924,7 +924,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (1239
+      # #5047: same dead-guard hole -- the guard-credential-read suite (its
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -956,7 +956,9 @@ jobs:
       # twenty-one inputs of 166 B to 300 KB that must get their verdict under 10 s;
       # #5483 adds the PowerShell envelope read behind a switch followed by its
       # value, a quoted program and `-CommandWithArgs`, the arguments of a `-File`
-      # script never a body, and three inputs of 96 KB under 2 s)
+      # script never a body, and three inputs of 96 KB under 2 s; #5573 adds
+      # the Git Bash glued-quoted-segment words and the bare or quoted -c/eval
+      # body re-read)
       # is pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
       # deps, zero real credential file.
       - name: Run guard-credential-read hook suite (#5047)

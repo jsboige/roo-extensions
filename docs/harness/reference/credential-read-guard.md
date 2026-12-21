@@ -1,7 +1,7 @@
 # Hook `guard-credential-read` — refuse l'affichage brut des fichiers de clés (#5047)
 
 **Script :** [`scripts/hooks/guard-credential-read.js`](../../../scripts/hooks/guard-credential-read.js)
-**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (1239 assertions, exécutées en CI — job `scheduling-harness`, `node` pur)
+**Tests :** [`scripts/hooks/tests/guard-credential-read.test.js`](../../../scripts/hooks/tests/guard-credential-read.test.js) (assertions exécutées en CI — job `scheduling-harness`, `node` pur ; le compte se lit dans la sortie de la suite, jamais recopié ici, #5585)
 **Origine :** issue #5047 ; décision user **RX190 du 01/12/2026** (« Ok pour ta reco » sur les six fichiers).
 
 ---
@@ -1182,6 +1182,64 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
   (`"pwsh" -NoProfile ` × n), est exponentiel dans le scan général (`PS_ENVELOPE` dans `VERB_PATTERN`
   et `PS_ENVELOPE_BODY_RE`) — n=16 : 191 ms (`main`) / 215 ms (tête), n=18 : 782 / 737 ms (×4 par
   +2), n=30 ne finit pas en 20 s ; le nom nu ne l'est pas.
+
+## Collage de segments et corps `-c`/`eval` sous Git Bash (#5573)
+
+Sous Git Bash, deux formes lisaient un fichier de clés avec exit 0 (mesure po-2027 du 20/12, Git
+Bash 5.3.15, noms synthétiques ; re-mesure 21/12 : marqueur imprimé = lecture) :
+
+- **A — segments entre guillemets collés au nom** : `cat "credential""s.json"`,
+  `cat cred"entials.json"`, `cat "cred"entials.json`, `cat 'cred'entials.json`,
+  `cat credentials"".json`, `cat credentials\.json`, `cat credential$'s'.json`… Bash recolle des
+  fragments adjacents en UN mot (`credentials.json`) et `cat` lit le fichier. Le découpage en jetons
+  de la garde (`TOKEN_SPLIT_RE`) traitait le guillemet comme un séparateur : le mot vu n'était qu'un
+  fragment (`credential`, `s.json`). Même famille que #5331 côté verbe, ici côté opérande.
+- **B — corps nu de `bash -c` / `eval`** : `bash -c cat\ credentials.json`,
+  `sh -c cat\ credentials.json`, `bash -lc cat\ credentials.json`, `bash -e -c cat\ …`,
+  `bash -o pipefail -c cat\ …`, `eval cat\ credentials.json`, `eval cat credentials.json` : le bash
+  extérieur retire les échappements et passe un seul mot à `-c` (`cat credentials.json`), que le
+  shell intérieur relit — `cat` lit. La garde ne relisait aucun corps `-c` en argument nu.
+
+Remède, additif et borné à l'outil `Bash` :
+
+- `bashWords(texte)` : les mots tels que bash les assemble — guillemets retirés, fragments
+  adjacents collés, `\x` hors guillemets → `x`, `\` + fin de ligne retiré, `$'…'` gardé tel quel ;
+  `scanSegment` ajoute ces mots aux jetons du segment (recollage), sans toucher au découpage
+  existant.
+- `bashBodies(texte)` : le corps de `bash|sh|zsh|dash|ksh … -c <mot>` (nu ou cité — `bw.value` est
+  le mot que le bash extérieur passe, guillemets et échappements retirés) et les mots d'un `eval`
+  sont relus comme commande Bash (`scanCommand(…, "Bash")`), borné en profondeur
+  (`PS_REREAD_MAX_DEPTH`). Enveloppes reconnues devant le shell (`env`, `sudo`, `timeout 5 …`,
+  `FOO=1`, `!`, `then`…), options (`-lc`, `-e -c`, `-o pipefail -c`, `-O extglob -c`, `--norc -c`),
+  chemins (`/usr/bin/bash`, `bash.exe`). `echo bash -c …` n'extrait rien.
+
+- **Refusés** : 21 formes de la famille A (dont cibles `.env`, `~/.claude.json`, `settings.json`,
+  `~/.claudish/config.json`, verbes `head`/`tail`, collage à travers une continuation de ligne) et
+  22 formes de la famille B (dont `bash -c "cat cred\"entials.json\""` et
+  `bash -c "cat \"cred\"\"entials.json\""`, corps cités à guillemets échappés qui lisent en vrai
+  shell, et un sur-refus assumé ci-dessous) et 16 formes enveloppes/options/chemins ; 31
+  contre-épreuves passent (autre nom collé `probe"s.txt"`, `echo`, `ls -la`, `grep -l`,
+  `bash -c cat\\ x`, `bash -c echo\ hi`, `bash -c cat\ probes.txt`, `bash -c "echo hi"`, `bash -c
+  "ls credentials.json"`, `git commit -m 'bash -c cat\ .env'`, outil `PowerShell`
+  `Get-Content "credential""s.json"` — en PowerShell `""` est un guillemet échappé, pas un collage —
+  et `bash -c cat\ credentials.json` sous l'outil PowerShell, où bash ne reçoit pas ce corps).
+  Témoins : `scripts/hooks/tests/guard-credential-read.test.js`, section `#5573` (59 deny, 31 pass).
+- **Sur-refus assumé** : `bash -c "cat cred\"entials.json"` (guillemet non fermé : le bash intérieur
+  s'arrête sur une erreur de syntaxe et ne lit rien) est refusé — la relecture ne simule pas
+  l'erreur de syntaxe du shell intérieur. `$'…'` aux échappements non décodés reste un résidu (le
+  contenu est gardé littéralement).
+- **Différentiel** (po-2027, 21/12, garde `main` `dbcc83a2` vs tête #5573, in-process) : référentiel
+  de 15 043 commandes Bash — 0 refus levé, 4 nouveaux refus tous sur des chaînes aléatoires
+  (« untagged » : un `eval` qui recolle des mots, un antislash échappant un blanc ou un antislash
+  final), aucun sur la grammaire réaliste ; 12 nouveaux doutes (`UNPARSED` au journal, non
+  bloquants). Corpus « collage » (8 624 commandes) : 4 392 nouveaux refus, tous des cibles collées
+  étiquetées, 0 autre. Corpus « corps `-c` » (4 636) : 2 544 nouveaux refus, tous des cibles, 0
+  autre. Outil PowerShell sur les quatre corpus : 0 écart (newHit 0, lifted 0). Suite entière verte
+  (90 témoins ajoutés : 59 refus, 31 contre-épreuves) ; le compte d'assertions se lit dans la sortie
+  de la suite.
+- **Résiduels** : corps `-c` porté par une variable (`X='cat …'; bash -c "$X"`), nom du shell porté
+  par une variable (`P=bash; $P -c …`), script lu depuis un fichier (`bash script.sh`), `$'…'` non
+  décodé — hors de cette passe (#5571).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 

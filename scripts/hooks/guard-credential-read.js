@@ -1919,8 +1919,18 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
   // #5315, famille 3 : sous PowerShell, la virgule separe les operandes.
   const psComma = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
-  const segTokens = tokensOf(readable(seg), cmd, psComma);
+  const segRead = readable(seg);
+  const segTokens = tokensOf(segRead, cmd, psComma);
   const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd, psComma));
+  // #5573 A : sous Git Bash, des segments adjacents colles forment UN mot
+  // (`cat "credential""s.json"`, `cat cred"entials.json"`, `cat 'cred'entials.json`)
+  // -- TOKEN_SPLIT_RE traite le guillemet comme un separateur et ne voyait
+  // qu'un fragment du nom. Les mots assemblees comme bash les ajoutent aux
+  // jetons du segment (passe additive : le decoupage existant reste).
+  if (ctx && ctx.tool === "Bash" && !cmd) {
+    const words = bashWords(segRead);
+    for (let w = 0; w < words.length; w++) if (words[w].value) tokens.push(words[w].value);
+  }
   const anchors = anchorsOf(cwd);
   const tokenHit = classifyTokens(tokens, cwd, anchors);
   if (tokenHit) return tokenHit;
@@ -2947,6 +2957,193 @@ function scanPsStdin(text) {
   return { hit: null };
 }
 
+// --- #5573 : Git Bash -- segments quotes colles, corps -c/eval NU -------------
+//
+// Constat #5573 (mesure myia-po-2027 du 20/12, Git Bash 5.3.15, noms
+// synthetiques ; re-mesure 21/12 : sh/run.out, marqueur imprime = lecture) :
+//
+// A. Bash recolle des segments adjacents en UN mot. `cat "credential""s.json"`,
+//    `cat cred"entials.json"`, `cat "cred"entials.json`, `cat credentials"".json`,
+//    `cat 'cred'entials.json`, `cat cred'entials.json'`, `cat credentials\.json`,
+//    `cat credential$'s'.json` lancent `cat` sur un unique argument
+//    `credentials.json` et LISENT le fichier. Le decoupage en jetons de la
+//    garde (TOKEN_SPLIT_RE) traite le guillemet comme un separateur : le mot
+//    vu n'etait qu'un fragment (`credential`, `s.json`). Meme famille que
+//    #5331 cote VERBE (`ca''t .env`), ici cote OPERANDE.
+//
+// B. Corps NU de `-c`/`eval` : `bash -c cat\ credentials.json`,
+//    `sh -c cat\ credentials.json`, `bash -lc cat\ credentials.json`,
+//    `bash -e -c cat\ credentials.json`, `bash -o pipefail -c cat\ ...`,
+//    `bash -c cat\ 'cred'entials.json`, `bash -c cat\ cred"entials.json"`,
+//    `eval cat\ credentials.json`, `eval cat credentials.json` : le bash
+//    exterieur retire les echappements avant de passer le mot a `-c`
+//    (`cat credentials.json`), que le shell interieur relit -- `cat` LIT.
+//    La garde ne lisait aucun corps `-c` en argument nu (mesure : exit 0).
+//
+// Remede, additif et borne a l'outil Bash :
+//   - `bashWords(text)` : les mots tels que bash les assemble (guillemets
+//     retires, fragments adjacents colles, `\x` hors guillemets -> x,
+//     `\` + fin de ligne retire, `$'...'` ANSI-C garde tel quel) ;
+//   - scanSegment ajoute ces mots aux jetons du segment (recollage) ;
+//   - `bashBodies(text)` : le corps d'un `bash|sh|zsh|dash|ksh ... -c <mot>`
+//     (mot NU : ne COMMENCE pas par un guillemet ; un mot nu suivi de
+//     guillemets colles en fait partie, `cat\ 'probes.txt'`) et les mots d'un
+//     `eval` sont relus comme commande Bash. Un corps entierement cite reste
+//     couvert par la passe VERB_RE sur le guillemet ouvrant (et par la
+//     relecture #5425 quand elle passe).
+//
+// Mesure 21/12 sur ce siege (sh/run.out) : 17 formes A et 15 formes B/E
+// lisent le fichier (marqueur synthetique) ; contre-epreuves : `cat probex"s.txt"`
+// lit un AUTRE nom, `echo "probe""s.txt"` n'imprime que le nom, `bash -c cat\\ x`
+// (antislash double -> corps `cat\`, commande introuvable) et `bash -c echo\ x`
+// ne lisent rien.
+//
+// Sur-refus assume : un mot assemble n'est pas relu selon les substitutions
+// (`$(...)`, variables) -- hors portee ; `$'...'` aux echappements non decodes
+// reste un residu (le contenu est garde litteralement). PowerShell n'est pas
+// touche (sa famille de collage n'est pas mesuree ici).
+
+// Un mot de bash. `value` = le mot tel que le shell le passe (guillemets et
+// echappements retires), `quoted` = le mot COMMENCE par un guillemet (corps
+// cite), `cmdPos` = debute une commande (debut, ou precede d'un operateur
+// `| & ; ( )` ou d'une fin de ligne).
+function bashWords(text) {
+  const out = [];
+  const n = text.length;
+  const isOp = (c) => c === "|" || c === "&" || c === ";" || c === "<" || c === ">" || c === "(" || c === ")";
+  const isBlank = (c) => c === " " || c === "\t" || c === "\r" || c === "\n" || c === "\f" || c === "\v";
+  let i = 0;
+  let cmdPos = true;
+  while (i < n) {
+    let sawSep = false;
+    while (i < n && (isBlank(text[i]) || isOp(text[i]))) {
+      if (text[i] === "\n" || isOp(text[i])) sawSep = true;
+      i += 1;
+    }
+    if (i >= n) break;
+    if (sawSep) cmdPos = true;
+    const start = i;
+    const quoted = text[i] === "'" || text[i] === '"';
+    let value = "";
+    while (i < n) {
+      const c = text[i];
+      if (c === "'") {
+        let j = i + 1;
+        while (j < n && text[j] !== "'") j += 1;
+        value += text.slice(i + 1, j);
+        i = j < n ? j + 1 : n;
+        continue;
+      }
+      if (c === '"') {
+        let j = i + 1;
+        while (j < n && text[j] !== '"') {
+          if (text[j] === "\\" && j + 1 < n) {
+            const d = text[j + 1];
+            if (d === "\n") { j += 2; continue; }
+            if (d === "$" || d === "`" || d === '"' || d === "\\") { value += d; j += 2; continue; }
+          }
+          value += text[j];
+          j += 1;
+        }
+        i = j < n ? j + 1 : n;
+        continue;
+      }
+      if (c === "\\") {
+        if (i + 1 >= n) { i += 1; continue; }
+        const d = text[i + 1];
+        if (d === "\n") { i += 2; continue; }
+        if (d === "\r" && text[i + 2] === "\n") { i += 3; continue; }
+        value += d;
+        i += 2;
+        continue;
+      }
+      if (c === "$" && text[i + 1] === "'") {
+        let j = i + 2;
+        while (j < n) {
+          if (text[j] === "\\") { j += 2; continue; }
+          if (text[j] === "'") break;
+          j += 1;
+        }
+        value += text.slice(i + 2, j);
+        i = j < n ? j + 1 : n;
+        continue;
+      }
+      if (c === "$" && text[i + 1] === '"') { i += 1; continue; }
+      if (isBlank(c) || isOp(c)) break;
+      value += c;
+      i += 1;
+    }
+    if (value) out.push({ start: start, end: i, value: value, quoted: quoted, cmdPos: cmdPos });
+    cmdPos = false;
+  }
+  return out;
+}
+
+// #5573 B : corps NU d'un `bash|sh|zsh|dash|ksh ... -c <mot>` et mots d'un
+// `eval`. Rend les corps a relire comme commande Bash.
+const BASH_SHELL_PROGS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+const BASH_WRAPPERS = new Set([
+  "env", "sudo", "command", "exec", "nohup", "time", "timeout", "nice", "xargs",
+  "then", "do", "else", "elif", "if", "while", "until", "!",
+]);
+// Le mot k est-il en position de programme ? Debut de commande, ou chaine
+// d'enveloppes/affectations devant lui (`env FOO=1 bash`, `timeout 5 bash`,
+// `sudo -u root bash`). Un mot argument d'un programme ordinaire est exclu
+// (`echo bash -c ...` n'extrait rien).
+function bashCommandWord(words, k) {
+  if (words[k].cmdPos) return true;
+  const isAssign = (v) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(v);
+  for (let j = k - 1, step = 0; j >= 0 && step < 8; j -= 1, step += 1) {
+    const v = words[j].value;
+    if (words[j].cmdPos) {
+      // debut de commande : affectation ou enveloppe seulement ouvrent la
+      // position de programme (`FOO=1 bash`, `env bash`) ; un programme
+      // ordinaire non (`echo bash` = argument de echo)
+      return BASH_WRAPPERS.has(v.toLowerCase()) || isAssign(v);
+    }
+    if (isAssign(v)) continue;
+    if (BASH_WRAPPERS.has(v.toLowerCase())) return true;
+    if (v.charAt(0) === "-" || /^\d+(?:\.\d+)?[smhd]?$/.test(v)) continue;
+    if (j > 0 && words[j - 1].value.charAt(0) === "-" && !words[j - 1].quoted) continue;
+    return false;
+  }
+  return false;
+}
+function bashBodies(text) {
+  const out = [];
+  const words = bashWords(text);
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k];
+    if (!bashCommandWord(words, k)) continue;
+    const base = w.value.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
+    if (base === "eval") {
+      const parts = [];
+      for (let j = k + 1; j < words.length && !words[j].cmdPos; j += 1) parts.push(words[j].value);
+      if (parts.length) out.push(parts.join(" "));
+      continue;
+    }
+    if (!BASH_SHELL_PROGS.has(base)) continue;
+    for (let j = k + 1, step = 0; j < words.length && step < 12; step += 1) {
+      const ow = words[j];
+      if (ow.cmdPos) break;
+      if (!ow.quoted && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(ow.value)) {
+        const bw = words[j + 1];
+        // Corps NU ou CITE : `bw.value` est deja le mot que le bash exterieur
+        // passe (guillemets et echappements retires). Un corps cite qui porte
+        // un guillemet echappe rend ainsi le corps INTERIEUR tel quel
+        // (`bash -c "cat cred\"entials.json\""` -> `cat cred"entials.json"`,
+        // lu en vrai shell, q.out Q2/Q5 ; mesure 21/12).
+        if (bw && !bw.cmdPos) out.push(bw.value);
+        break;
+      }
+      if (!ow.quoted && /^[-+][oO]$/.test(ow.value)) { j += 2; continue; }
+      if (!ow.quoted && ow.value.charAt(0) === "-") { j += 1; continue; }
+      break;
+    }
+  }
+  return out;
+}
+
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command, tool, depth) {
@@ -3057,6 +3254,18 @@ function scanCommand(command, tool, depth) {
   if (tool === "Bash") {
     const stdinPs = scanPsStdin(text);
     if (stdinPs.hit) return { hit: stdinPs.hit, doubtful: false };
+  }
+  // #5573 B : sous Git Bash, corps NU d'un `bash -c <mot>` / `eval <mots>` :
+  // le bash exterieur retire les echappements, le shell interieur relit le mot
+  // comme une commande -- relu avec les regles Bash. Borne en profondeur comme
+  // les enveloppes PowerShell ; le corps est plus court, chaque niveau descend.
+  if (tool === "Bash" && d < PS_REREAD_MAX_DEPTH) {
+    const bodies = bashBodies(text);
+    for (let k = 0; k < bodies.length; k++) {
+      const inner = scanCommand(bodies[k], "Bash", d + 1);
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
   }
   return { hit: null, doubtful };
 }

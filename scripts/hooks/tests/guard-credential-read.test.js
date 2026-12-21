@@ -3208,6 +3208,288 @@ pass("LIMITE CONNUE : Bash : nom du programme dans une variable -> -Command - he
   command: "P=pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
 });
 
+// --- #5573 : Git Bash -- segments quotes colles, corps -c/eval --------------
+// Mesure myia-po-2027 20-21/12 (Git Bash 5.3.15, noms synthetiques, marqueur
+// imprime = lecture) : A = Bash recolle des segments adjacents en UN mot
+// (`cat "credential""s.json"` lit `credentials.json`) ; B = le corps de
+// `bash -c` / `eval` est un mot apres retrait des echappements par le bash
+// exterieur (`bash -c cat\ credentials.json`), le shell interieur relit
+// `cat credentials.json` et LIT. Avant : exit 0 sur les deux familles.
+// A. Segments entre guillemets colles au nom.
+deny("5573 A : deux segments doubles colles (cat \"credential\"\"s.json\")", "Bash", {
+  command: 'cat "credential""s.json"',
+});
+deny("5573 A : segment nu + segment double colle (cred\"entials.json\")", "Bash", {
+  command: 'cat cred"entials.json"',
+});
+deny("5573 A : segment double + suffixe nu (\"cred\"entials.json)", "Bash", {
+  command: 'cat "cred"entials.json',
+});
+deny("5573 A : segment vide double au milieu (credentials\"\".json)", "Bash", {
+  command: 'cat credentials"".json',
+});
+deny("5573 A : deux segments simples colles ('cred'entials.json)", "Bash", {
+  command: "cat 'cred'entials.json",
+});
+deny("5573 A : nu + simple + simple (cred'entials.json')", "Bash", {
+  command: "cat cred'entials.json'",
+});
+deny("5573 A : antislash nu (credentials\\.json)", "Bash", {
+  command: "cat credentials\\.json",
+});
+deny("5573 A : chemin du programme (/bin/cat \"cred\"\"entials.json\")", "Bash", {
+  command: '/bin/cat "cred""entials.json"',
+});
+deny("5573 A : segment simple au milieu (cred'entials'.json)", "Bash", {
+  command: "cat cred'entials'.json",
+});
+deny("5573 A : ANSI-C vide (credentials$''.json)", "Bash", {
+  command: "cat credentials$''.json",
+});
+deny("5573 A : ANSI-C une lettre (credential$'s'.json)", "Bash", {
+  command: "cat credential$'s'.json",
+});
+deny("5573 A : segment double au milieu (credential\"s\".json)", "Bash", {
+  command: 'cat credential"s".json',
+});
+deny("5573 A : mixte double/simple (\"cred\"\"entials\"'.json')", "Bash", {
+  command: "cat \"cred\"\"entials\"'.json'",
+});
+deny("5573 A : cible .env collee (\".e\"\"nv\")", "Bash", {
+  command: 'cat ".e""nv"',
+});
+deny("5573 A : cible .env, segment simple (.en'v')", "Bash", {
+  command: "cat .en'v'",
+});
+deny("5573 A : cible .claude.json collee (~/.claude\".json\")", "Bash", {
+  command: 'cat ~/.claude".json"',
+});
+deny("5573 A : cible settings.json collee (~/.claude/\"set\"\"tings.json\")", "Bash", {
+  command: 'cat ~/.claude/"set""tings.json"',
+});
+deny("5573 A : cible config claudish collee (~/.claudish/\"conf\"ig.json)", "Bash", {
+  command: 'cat ~/.claudish/"conf"ig.json',
+});
+deny("5573 A : verbe head, segments doubles colles", "Bash", {
+  command: 'head -1 "cred""entials.json"',
+});
+deny("5573 A : verbe tail, segments doubles colles", "Bash", {
+  command: 'tail -n 1 "cred""entials.json"',
+});
+deny("5573 A : colle a travers une continuation de ligne", "Bash", {
+  command: 'cat "cred"\\\n"entials.json"',
+});
+// B. Corps nu (ou cite avec guillemet echappe) de `bash -c` / `eval`.
+deny("5573 B : bash -c, corps nu echappe (cat\\ credentials.json)", "Bash", {
+  command: "bash -c cat\\ credentials.json",
+});
+deny("5573 B : sh -c, corps nu echappe", "Bash", {
+  command: "sh -c cat\\ credentials.json",
+});
+deny("5573 B : bash -lc, corps nu echappe", "Bash", {
+  command: "bash -lc cat\\ credentials.json",
+});
+deny("5573 B : bash -c, corps nu cible .env", "Bash", {
+  command: "bash -c cat\\ .env",
+});
+deny("5573 B : bash -c, corps nu avec segment double colle", "Bash", {
+  command: 'bash -c cat\\ cred"entials.json"',
+});
+deny("5573 B : eval, corps nu echappe (cat\\ credentials.json)", "Bash", {
+  command: "eval cat\\ credentials.json",
+});
+deny("5573 B : bash -c, corps nu verbe type", "Bash", {
+  command: "bash -c type\\ credentials.json",
+});
+deny("5573 B : bash -e -c, option avant -c", "Bash", {
+  command: "bash -e -c cat\\ credentials.json",
+});
+deny("5573 B : bash -o pipefail -c, option a valeur avant -c", "Bash", {
+  command: "bash -o pipefail -c cat\\ credentials.json",
+});
+deny("5573 B : bash -c, corps nu avec segment simple colle", "Bash", {
+  command: "bash -c cat\\ 'cred'entials.json",
+});
+deny("5573 B : bash -c, corps nu avec segment double vide", "Bash", {
+  command: 'bash -c cat\\ credential""s.json',
+});
+deny("5573 B : bash -c, corps nu entierement simple-quote", "Bash", {
+  command: "bash -c cat\\ 'credentials.json'",
+});
+deny("5573 B : bash -c, corps nu entierement double-quote", "Bash", {
+  command: 'bash -c cat\\ "credentials.json"',
+});
+deny("5573 B : bash -c, corps nu cible .claude.json", "Bash", {
+  command: "bash -c cat\\ ~/.claude.json",
+});
+deny("5573 B : eval, corps nu non echappe (cat .env)", "Bash", {
+  command: "eval cat .env",
+});
+deny("5573 B : eval, corps simple-quote avec segment double colle", "Bash", {
+  command: "eval 'cat cred\"entials.json'",
+});
+deny("5573 B : bash -c, corps simple-quote avec segment double colle", "Bash", {
+  command: "bash -c 'cat cred\"entials.json\"'",
+});
+deny("5573 B : bash -c, corps double-quote a guillemets echappes (cred\\\"entials.json\\\")", "Bash", {
+  command: 'bash -c "cat cred\\"entials.json\\""',
+});
+deny("5573 B : bash -c, corps double-quote a guillemets echappes colles", "Bash", {
+  command: 'bash -c "cat \\"cred\\"\\"entials.json\\""',
+});
+deny("5573 B : bash -c, corps simple-quote contenant un eval", "Bash", {
+  command: "bash -c 'eval cat credentials.json'",
+});
+deny("5573 B : bash -c derriere un tuyau", "Bash", {
+  command: "echo hi | bash -c cat\\ credentials.json",
+});
+deny("5573 B : bash -c, corps double-quote a guillemet non ferme (sur-refus assume : bash interieur en erreur)", "Bash", {
+  command: 'bash -c "cat cred\\"entials.json"',
+});
+// E. Enveloppes, options, chemins du programme.
+deny("5573 E : eval, corps nu non echappe (cat credentials.json)", "Bash", {
+  command: "eval cat credentials.json",
+});
+deny("5573 E : env bash -c", "Bash", {
+  command: "env bash -c cat\\ credentials.json",
+});
+deny("5573 E : timeout 5 bash -c", "Bash", {
+  command: "timeout 5 bash -c cat\\ credentials.json",
+});
+deny("5573 E : apres un point-virgule (echo hi; bash -c ...)", "Bash", {
+  command: "echo hi; bash -c cat\\ credentials.json",
+});
+deny("5573 E : corps nu avec segment ANSI-C (credential$'s'.json)", "Bash", {
+  command: "bash -c cat\\ credential$'s'.json",
+});
+deny("5573 E : corps nu cible settings.json", "Bash", {
+  command: "bash -c cat\\ ~/.claude/settings.json",
+});
+deny("5573 E : chemin absolu du shell (/usr/bin/bash -c)", "Bash", {
+  command: "/usr/bin/bash -c cat\\ credentials.json",
+});
+deny("5573 E : chemin .exe du shell (bash.exe -c)", "Bash", {
+  command: "bash.exe -c cat\\ credentials.json",
+});
+deny("5573 E : sh -lc", "Bash", {
+  command: "sh -lc cat\\ credentials.json",
+});
+deny("5573 E : zsh -c", "Bash", {
+  command: "zsh -c cat\\ credentials.json",
+});
+deny("5573 E : sudo bash -c", "Bash", {
+  command: "sudo bash -c cat\\ credentials.json",
+});
+deny("5573 E : affectation d'environnement FOO=1 bash -c", "Bash", {
+  command: "FOO=1 bash -c cat\\ credentials.json",
+});
+deny("5573 E : bash --norc -c", "Bash", {
+  command: "bash --norc -c cat\\ credentials.json",
+});
+deny("5573 E : bash -O extglob -c", "Bash", {
+  command: "bash -O extglob -c cat\\ credentials.json",
+});
+deny("5573 E : blancs multiples entre -c et le corps", "Bash", {
+  command: "bash -c  cat\\ credentials.json",
+});
+deny("5573 E : corps nu cible .claude/settings.json", "Bash", {
+  command: "bash -c cat\\ .claude/settings.json",
+});
+// Contre-epreuves : formes benignes proches, avant et apres le correctif.
+pass("5573 passe : cat sur un AUTRE nom colle (probe\"s.txt\")", "Bash", {
+  command: 'cat probe"s.txt"',
+});
+pass("5573 passe : cat sur un AUTRE nom colle (\"probe\"\"s.txt\")", "Bash", {
+  command: 'cat "probe""s.txt"',
+});
+pass("5573 passe : cat sur trois fragments benins (\"a\"\"b\"\"c\")", "Bash", {
+  command: 'cat "a""b""c"',
+});
+pass("5573 passe : echo d'un nom colle (n'imprime que le nom)", "Bash", {
+  command: 'echo "credential""s.json"',
+});
+pass("5573 passe : cat \"a\"\"b\"", "Bash", {
+  command: 'cat "a""b"',
+});
+pass("5573 passe : ls d'un nom colle", "Bash", {
+  command: 'ls -la "cred""entials.json"',
+});
+pass("5573 passe : grep -l, motif colle, lit a.txt", "Bash", {
+  command: 'grep -l "cred""entials.json" a.txt',
+});
+pass("5573 passe : cat d'un chemin non cible colle (~/.s\"sh\"/id_rsa)", "Bash", {
+  command: 'cat ~/.s"sh"/id_rsa',
+});
+pass("5573 passe : colle interrompue par une fin de ligne (deux mots)", "Bash", {
+  command: 'cat "cred"\n"entials.json"',
+});
+pass("5573 passe : PowerShell Get-Content \"credential\"\"s.json\" (guillemet echappe, pas de colle)", "PowerShell", {
+  command: 'Get-Content "credential""s.json"',
+});
+pass("5573 passe : bash -c echo\\ hi", "Bash", {
+  command: "bash -c echo\\ hi",
+});
+pass("5573 passe : bash -c ls\\ credentials.json (verbe non d'affichage)", "Bash", {
+  command: "bash -c ls\\ credentials.json",
+});
+pass("5573 passe : bash -c cat\\ probes.txt (autre fichier)", "Bash", {
+  command: "bash -c cat\\ probes.txt",
+});
+pass("5573 passe : bash -c cat\\ probex\"s.txt\" (autre nom colle)", "Bash", {
+  command: 'bash -c cat\\ probex"s.txt"',
+});
+pass("5573 passe : bash -c cat\\ \"probes.txt\"", "Bash", {
+  command: 'bash -c cat\\ "probes.txt"',
+});
+pass("5573 passe : bash -c cat\\\\ credentials.json (corps cat\\, commande introuvable)", "Bash", {
+  command: "bash -c cat\\\\ credentials.json",
+});
+pass("5573 passe : bash -c cat\\-x", "Bash", {
+  command: "bash -c cat\\-x",
+});
+pass("5573 passe : echo bash -c cat\\ credentials.json (argument de echo)", "Bash", {
+  command: "echo bash -c cat\\ credentials.json",
+});
+pass("5573 passe : echo \"bash -c cat\\ credentials.json\"", "Bash", {
+  command: 'echo "bash -c cat\\ credentials.json"',
+});
+pass("5573 passe : git commit -m 'bash -c cat\\ .env' (message)", "Bash", {
+  command: "git commit -m 'bash -c cat\\ .env'",
+});
+pass("5573 passe : bash -c sans corps", "Bash", {
+  command: "bash -c",
+});
+pass("5573 passe : bash -c cat (sans operande)", "Bash", {
+  command: "bash -c cat",
+});
+pass("5573 passe : bash -c ls\\ .env", "Bash", {
+  command: "bash -c ls\\ .env",
+});
+pass("5573 passe : bash -c echo\\ .env", "Bash", {
+  command: "bash -c echo\\ .env",
+});
+pass("5573 passe : bash -c \"echo hi\"", "Bash", {
+  command: 'bash -c "echo hi"',
+});
+pass("5573 passe : bash -c \"cat probes.txt\"", "Bash", {
+  command: 'bash -c "cat probes.txt"',
+});
+pass("5573 passe : bash -c \"ls credentials.json\"", "Bash", {
+  command: 'bash -c "ls credentials.json"',
+});
+pass("5573 passe : bash -c \"git add credentials.json\"", "Bash", {
+  command: 'bash -c "git add credentials.json"',
+});
+pass("5573 passe : bash -c \"echo credentials.json\"", "Bash", {
+  command: 'bash -c "echo credentials.json"',
+});
+pass("5573 passe : bash -c \"wc -l credentials.json\"", "Bash", {
+  command: 'bash -c "wc -l credentials.json"',
+});
+pass("5573 passe : outil PowerShell, bash -c cat\\ credentials.json (bash ne recoit pas ce corps)", "PowerShell", {
+  command: "bash -c cat\\ credentials.json",
+});
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
