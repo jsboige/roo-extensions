@@ -799,6 +799,15 @@ const CHDIR_DENY = [
   ["chdir, circonflexe puis blanc", "PowerShell", chdirCmd("chdir ^ .claude && type settings.json")],
   ["chdir, circonflexe puis egal", "PowerShell", chdirCmd("chdir ^= .claude && type settings.json")],
   ["chdir, circonflexe puis barre du commutateur", "PowerShell", chdirCmd("chdir ^/d " + T5414)],
+  // revue ai-01 du 21/12 : circonflexe DERRIERE la barre du commutateur, separateur
+  // colle derriere un circonflexe, circonflexe en tete sur `cd` (mesures du 21/12,
+  // fixture synthetique, marqueur du dossier cible seul imprime : LIT sous PS 5.1,
+  // pwsh 7 et Git Bash, sortie 0)
+  ["commutateur puis circonflexe", "PowerShell", chdirCmd("cd /d^ " + T5414)],
+  ["commutateur majuscule puis circonflexe", "PowerShell", chdirCmd("chdir /D^ " + T5414)],
+  ["chdir, circonflexe puis virgule", "PowerShell", chdirCmd("chdir ^, " + T5414)],
+  ["chdir, circonflexe puis point-virgule", "PowerShell", chdirCmd("chdir ^; " + T5414)],
+  ["^cd en tete", "PowerShell", chdirCmd("^cd " + T5414)],
   // chemins, programme externe, enchainement
   ["chdir /d chemin absolu", "PowerShell", chdirCmd("chdir /d C:" + BS + "Users" + BS + "x" + BS + ".claude && type settings.json")],
   ["chdir puis programme externe", "PowerShell", chdirCmd("chdir .claude && cat settings.json")],

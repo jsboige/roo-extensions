@@ -326,13 +326,14 @@ marqueurs synthétiques, marqueur seul imprimé ; chaque forme citée « lit » 
 shell et sortait à 0 sur `main` `d0021f7f`). `chdir` est l'alias cmd.exe de `cd`, avec le même
 commutateur `/d`.
 
-- **Mots** : `chdir`, `c^hdir`, `^chdir`, `c^h^d^i^r`, `CHDIR`, `c^d /d`, `p^ushd` — un circonflexe au
-  plus devant chaque lettre, retiré comme pour `type` ; le commutateur `/d` accepte un circonflexe
-  devant sa barre et des blancs derrière (`cd^/d .claude`, `chdir ^/d .claude`, `cd^ /d .claude`,
-  `chdir ^ .claude`).
+- **Mots** : `chdir`, `c^hdir`, `^chdir`, `^cd`, `c^h^d^i^r`, `CHDIR`, `c^d /d`, `p^ushd` — un
+  circonflexe au plus devant chaque lettre, retiré comme pour `type` ; le commutateur `/d` accepte
+  un circonflexe devant sa barre, derrière elle (`cd /d^ .claude`, `chdir /D^ .claude`) et des
+  blancs derrière (`cd^/d .claude`, `chdir ^/d .claude`, `cd^ /d .claude`, `chdir ^ .claude`).
 - **Commutateur et séparateurs collés** : `chdir/d`, `cd/d`, `chdir=.claude`, `chdir,.claude`,
-  `chdir;.claude`, `chdir= .claude`, `chdir ^= .claude` — la virgule, le point-virgule et le signe
-  égal sont séparateurs d'arguments de la commande interne, comme pour `type`. **Ne lisent rien** et
+  `chdir;.claude`, `chdir= .claude`, `chdir ^= .claude`, `chdir ^, .claude`, `chdir ^; .claude` —
+  la virgule, le point-virgule et le signe égal sont séparateurs d'arguments de la commande
+  interne, comme pour `type`. **Ne lisent rien** et
   restent hors règle : `^^chdir`, `cd^.claude`, `cd.claude`, `cd^n/d .claude`, `chdir^.claude`,
   `chdir ^.claude` (circonflexe littéral ou commande inconnue), `cd /d=.claude`, `chdir /d,.claude`,
   `cd/d. .claude` (derrière le commutateur, seuls des blancs séparent l'opérande).
