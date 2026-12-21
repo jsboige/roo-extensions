@@ -51,25 +51,27 @@ $negationPatterns = @(
     '\bno\s+longer\b',
     '\bdoes\s+not\b',
     '\bdo\s+not\b',
-    "\bdoesn'?t\b",
-    "\bdon'?t\b",
+    "\bdoesn['\u2019]?t\b",
+    "\bdon['\u2019]?t\b",
     '\bstays?\s+open\b',
     '\bremains?\s+open\b',
     '\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b',
     # #5527: forms of negation carrying no standalone 'not' token (isn't,
-    # won't, cannot, can't) or needing a closing keyword after 'never'.
-    # Bare 'never' stays out: 3 corpus windows would newly arm (all
-    # affirmative uses, measured 19/12).
-    "\bisn'?t\b",
-    "\bwon'?t\b",
+    # won't, cannot, can't; ASCII ' or U+2019) or needing a closing keyword
+    # after 'never'. Bare 'never' stays out: 5 corpus windows would newly
+    # arm (all affirmative uses; sweep of 500 PRs, measured 20/12).
+    # Review 6433499797: resolv(?:e[sd])? missed bare 'resolve' --
+    # 'resolve[sd]?' pins all three forms.
+    "\bisn['\u2019]?t\b",
+    "\bwon['\u2019]?t\b",
     '\bwill\s+not\b',
-    "\bcan(?:not|'t)\b",
-    '\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolv(?:e[sd])?)\b'
+    "\bcan(?:not|['\u2019]t)\b",
+    '\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b'
 )
 $closingKeywords = @(
     '\bclose[sd]?\b',
     '\bfix(?:e[sd])?\b',
-    '\bresolv(?:e[sd])?\b'
+    '\bresolve[sd]?\b'
 )
 
 # === Reference pattern: #NNNN, 4-digit floor (both live repos number in 4+).
@@ -439,6 +441,35 @@ Assert-Equal "can't fix arms #5507" '5507' ((Test-ArmingNegation $body15f @(5507
 $body15g = 'The job was never paid twice. Closes #5507'
 Assert-Equal 'bare never (affirmative) does not arm' '' ((Test-ArmingNegation $body15g @(5507)) -join ',')
 
+# Review 6433499797 point 1: resolv(?:e[sd])? did not match bare 'resolve'
+# (no word boundary after 'resolv' when 'e' is not followed by s/d).
+# 'resolve[sd]?' pins resolve / resolves / resolved.
+$body15h = "Instrumentation only. This doesn't resolve #5507."
+Assert-Equal "doesn't resolve arms #5507" '5507' ((Test-ArmingNegation $body15h @(5507)) -join ',')
+
+$body15i = "Instrumentation only. It never resolve #5507."
+Assert-Equal 'never resolve arms #5507' '5507' ((Test-ArmingNegation $body15i @(5507)) -join ',')
+
+$neverPin = '\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b'
+foreach ($form in @('resolve', 'resolves', 'resolved')) {
+    Assert-Equal ("closing keyword matches '{0}'" -f $form) $true ([regex]::IsMatch("We $form it", $closingKeywords[2]))
+    Assert-Equal ("never pattern matches 'never {0}'" -f $form) $true ([regex]::IsMatch("never $form", $neverPin))
+}
+
+# Review 6433499797 point 2: contractions typed with the typographic
+# apostrophe U+2019 must arm as well as the ASCII form.
+$ap = [char]0x2019
+$body15j = "This PR only adds logging. The cause isn$($ap)t fixed #5507 by this change."
+Assert-Equal "isn${ap}t (U+2019) fixed arms #5507" '5507' ((Test-ArmingNegation $body15j @(5507)) -join ',')
+$body15k = "Logging only. This won$($ap)t fix #5507."
+Assert-Equal "won${ap}t (U+2019) fix arms #5507" '5507' ((Test-ArmingNegation $body15k @(5507)) -join ',')
+$body15l = "It can$($ap)t fix #5507 on its own."
+Assert-Equal "can${ap}t (U+2019) fix arms #5507" '5507' ((Test-ArmingNegation $body15l @(5507)) -join ',')
+$body15m = "This doesn$($ap)t close #5507."
+Assert-Equal "doesn${ap}t (U+2019) close arms #5507" '5507' ((Test-ArmingNegation $body15m @(5507)) -join ',')
+$body15n = "We don$($ap)t fix #5507 in this change."
+Assert-Equal "don${ap}t (U+2019) fix arms #5507" '5507' ((Test-ArmingNegation $body15n @(5507)) -join ',')
+
 # ============================================================================
 # Test 16: each added #5527 pattern is pinned by an assertion that arms only
 # through it -- withholding the pattern from the list must stop its phrase
@@ -449,10 +480,11 @@ Assert-Equal 'bare never (affirmative) does not arm' '' ((Test-ArmingNegation $b
 Write-Host "`n=== Test 16: each added pattern is individually pinned (#5527) ===" -ForegroundColor Cyan
 
 $pins = @(
-    @{ Name = "isn't";                   Pattern = "\bisn'?t\b";                                   Body = $body15a },
-    @{ Name = "won't";                   Pattern = "\bwon'?t\b";                                   Body = $body15b },
-    @{ Name = 'cannot / can''t';         Pattern = "\bcan(?:not|'t)\b";                            Body = $body15c },
-    @{ Name = 'never + closing keyword'; Pattern = '\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolv(?:e[sd])?)\b'; Body = $body15d }
+    @{ Name = "isn't";                   Pattern = "\bisn['\u2019]?t\b";                          Body = $body15a },
+    @{ Name = "isn't (U+2019)";          Pattern = "\bisn['\u2019]?t\b";                          Body = $body15j },
+    @{ Name = "won't";                   Pattern = "\bwon['\u2019]?t\b";                          Body = $body15b },
+    @{ Name = 'cannot / can''t';         Pattern = "\bcan(?:not|['\u2019]t)\b";                   Body = $body15c },
+    @{ Name = 'never + closing keyword'; Pattern = $neverPin;                                    Body = $body15d }
 )
 foreach ($pin in $pins) {
     $kept = @($negationPatterns | Where-Object { $_ -ne $pin.Pattern })

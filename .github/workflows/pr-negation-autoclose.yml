@@ -126,26 +126,28 @@ jobs:
               /\bno\s+longer\b/i,
               /\bdoes\s+not\b/i,
               /\bdo\s+not\b/i,
-              /\bdoesn'?t\b/i,
-              /\bdon'?t\b/i,
+              /\bdoesn['\u2019]?t\b/i,
+              /\bdon['\u2019]?t\b/i,
               /\bstays?\s+open\b/i,
               /\bremains?\s+open\b/i,
               /\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b/i,
               // #5527: forms of negation carrying no standalone 'not' token
-              // (isn't, won't, cannot, can't) or needing a closing keyword
-              // after 'never'. Bare 'never' stays out: 3 corpus windows
-              // would newly arm (all affirmative uses, measured 19/12).
-              /\bisn'?t\b/i,
-              /\bwon'?t\b/i,
+              // (isn't, won't, cannot, can't; ASCII ' or U+2019) or needing a
+              // closing keyword after 'never'. Bare 'never' stays out: 5
+              // corpus windows would newly arm (all affirmative uses; sweep
+              // of 500 PRs, measured 20/12). Review 6433499797: resolv(?:e[sd])?
+              // missed bare 'resolve' -- 'resolve[sd]?' pins all three forms.
+              /\bisn['\u2019]?t\b/i,
+              /\bwon['\u2019]?t\b/i,
               /\bwill\s+not\b/i,
-              /\bcan(?:not|'t)\b/i,
-              /\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolv(?:e[sd])?)\b/i
+              /\bcan(?:not|['\u2019]t)\b/i,
+              /\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/i
             ];
 
             const closingKeywords = [
               /\bclose[sd]?\b/i,
               /\bfix(?:e[sd])?\b/i,
-              /\bresolv(?:e[sd])?\b/i
+              /\bresolve[sd]?\b/i
             ];
 
             // Tokenize the body by issue reference. For each '#NNNN' that
