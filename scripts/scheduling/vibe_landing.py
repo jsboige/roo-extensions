@@ -558,13 +558,16 @@ class Landing:
             facts['past_target'] = count(f'{target["sha"]}..{tip}')
             facts['target_fresh'] = target.get('fresh')
             if facts['past_target']:
-                rc, names, _ = self.git(runtime, 'diff', '--name-only', base, tip)
-                files = [n.strip() for n in names.splitlines() if n.strip()] if rc == 0 else []
+                # -z: paths verbatim, never quoted by core.quotePath; the two lists are intersected
+                # here, never passed back as pathspecs (review on 53a8de99: a quoted non-ASCII
+                # name matched nothing and the branch read as identical to main).
+                rc, names, _ = self.git(runtime, 'diff', '--name-only', '-z', base, tip)
+                files = {n for n in names.split('\0') if n} if rc == 0 else set()
                 if files:
-                    rc, out, _ = self.git(runtime, 'diff', '--name-only', target['sha'], tip, '--', *files)
+                    rc, out, _ = self.git(runtime, 'diff', '--name-only', '-z', target['sha'], tip)
                     if rc == 0:
                         facts['files'] = len(files)
-                        facts['differ'] = len([n for n in out.splitlines() if n.strip()])
+                        facts['differ'] = len(files & {n for n in out.split('\0') if n})
                         facts['same_content'] = facts['differ'] == 0
         return facts
 

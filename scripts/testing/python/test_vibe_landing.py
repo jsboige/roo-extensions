@@ -257,6 +257,24 @@ class ReadTreeTests(unittest.TestCase):
         gone = vl.Landing({'ledger': os.path.join(self.tmp, 'l.json'), 'runtime': os.path.join(self.tmp, 'nope')})
         self.assertIsNone(gone.branch_facts('wt/vibe-g1', self.base))
 
+    def test_branch_facts_reads_quoted_non_ascii_paths(self):
+        # review on 53a8de99: with core.quotePath=true, `diff --name-only` quotes a non-ASCII name;
+        # passed back as a pathspec it matched nothing, so a branch holding a change main lacks
+        # read as identical to main (a false GONE). Paths are read with -z and intersected here.
+        org = vl.Landing({'ledger': os.path.join(self.tmp, 'l.json'), 'runtime': self.wt})
+        self.g('config', 'core.quotePath', 'true')
+        self.g('checkout', '-q', '-b', 'wt/vibe-main', self.base)
+        self.write('A/x.ipynb', 'base\nreading 2\n')      # main holds the target...
+        self.g('commit', '-q', '-am', 'squash on main')
+        main = self.g('rev-parse', 'HEAD').strip()
+        self.g('checkout', '-q', '-b', 'wt/vibe-q', self.base)
+        self.write('A/x.ipynb', 'base\nreading 2\n')
+        self.write('A/été.md', 'outside the targets\n')   # ...not this non-ASCII file
+        self.g('add', '-A')
+        self.g('commit', '-q', '-m', 'target and a non-ASCII file')
+        f = org.branch_facts('wt/vibe-q', self.base, None, {'sha': main})
+        self.assertEqual((f['past_target'], f['files'], f['differ'], f['same_content']), (1, 2, 1, False))
+
     def test_target_state_reads_origin_main_and_its_freshness(self):
         org = vl.Landing({'ledger': os.path.join(self.tmp, 'l.json'), 'runtime': self.wt})
         self.assertEqual(org.target_state(), {'sha': None, 'fresh': None})
