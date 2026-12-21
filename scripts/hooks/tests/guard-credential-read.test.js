@@ -765,10 +765,9 @@ check("cdEvents : cd /d hors zone reste un dossier", JSON.stringify(dirs("cd /d 
 // d'arguments de la commande interne), `pushd` a circonflexe, `chdir` comme
 // alias PowerShell hors zone, et le changement de dossier coupe par une
 // continuation de ligne (texte joint).
-// Hors regle (mesure, residu hors perimetre de l'issue -- meme trou pour `cd`) :
-// `cmd /c "chdir `".claude`" && type settings.json"` (guillemets echappes par
-// backtick colles dans l'operande : le dossier lu garde backtick et guillemets).
-// Ce residu (famille 1) et les formes collees de la zone cmd sont verses a #5593.
+// Hors perimetre de #5414, verse a #5593 (traite la-bas, bloc #5593 plus bas) :
+// les guillemets echappes par backtick sous PowerShell (`chdir `".claude`"`) et
+// les formes collees de la zone cmd (`cd.claude`, `cd^.claude`, ...).
 const BT = String.fromCharCode(96);
 const chdirCmd = (body) => "cmd /c " + Q + body + Q;
 const chdirBash = (body) => "cmd //c " + Q + body + Q;
@@ -868,15 +867,10 @@ for (const [name, tool, command] of CHDIR_DENY) {
 const CHDIR_PASS = [
   // zone cmd : circonflexe litteral, circonflexe devant une lettre, pas de separateur
   ["cmd /c, double circonflexe", "PowerShell", chdirCmd("^^chdir " + T5414)],
-  // RESIDU CONNU (#5593) : les quatre formes collees ci-dessous LISENT le fichier (correction
-  // du 21/12, cycle c.964 : cmd.exe 10.0.17763.9487, cmd direct, PowerShell 5.1 et 7 ; la
-  // premiere mesure, dite non lue, portait un point double). Elles passent encore : le test
-  // epingle un trou, pas une contre-epreuve. #5593 les fait passer en refus.
-  ["RESIDU #5593 (lit le 21/12) : cmd /c, circonflexe puis point", "PowerShell", chdirCmd("cd^.claude && type settings.json")],
-  ["RESIDU #5593 (lit le 21/12) : cmd /c, point colle", "PowerShell", chdirCmd("cd.claude && type settings.json")],
+  // Les quatre formes collees dites « non lues » par la premiere mesure de #5414
+  // (`cd^.claude`, `cd.claude`, `chdir^.claude`, `chdir ^.claude`) sont refusees
+  // par #5593 : bloc #5593 plus bas.
   ["cmd /c, circonflexe puis lettre dans le mot", "PowerShell", chdirCmd("cd^n/d " + T5414)],
-  ["RESIDU #5593 (lit le 21/12) : cmd /c, circonflexe devant le point apres le mot", "PowerShell", chdirCmd("chdir^.claude && type settings.json")],
-  ["RESIDU #5593 (lit le 21/12) : cmd /c, circonflexe puis blanc puis point", "PowerShell", chdirCmd("chdir ^.claude && type settings.json")],
   ["cmd /c, commutateur puis egal", "PowerShell", chdirCmd("cd /d=.claude && type settings.json")],
   ["cmd /c, commutateur puis virgule", "PowerShell", chdirCmd("chdir /d,.claude && type settings.json")],
   ["cmd /c, commutateur puis point", "PowerShell", chdirCmd("cd/d. .claude && type settings.json")],
@@ -911,8 +905,8 @@ check("cdEvents : circonflexe dans le mot et commutateur", JSON.stringify(dirs("
 check("cdEvents : commutateur colle", JSON.stringify(dirs("chdir/d .claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir/d .claude", true)));
 check("cdEvents : separateur d'argument colle", JSON.stringify(dirs("chdir=.claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir=.claude", true)));
 check("cdEvents : double circonflexe, aucune ancre", JSON.stringify(dirs("^^chdir .claude", true)) === JSON.stringify([]), JSON.stringify(dirs("^^chdir .claude", true)));
-check("RESIDU #5593 : cdEvents ne voit pas cd^.claude, qui lit pourtant (correction 21/12)", JSON.stringify(dirs("cd^.claude", true)) === JSON.stringify([]), JSON.stringify(dirs("cd^.claude", true)));
-check("cdEvents : derriere le commutateur, pas de separateur colle", JSON.stringify(dirs("cd /d=.claude", true)) === JSON.stringify(["/d=.claude"]), JSON.stringify(dirs("cd /d=.claude", true)));
+check("cdEvents : separateur facultatif, cd^.claude porte l'ancre (#5593)", JSON.stringify(dirs("cd^.claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd^.claude", true)));
+check("cdEvents : derriere le commutateur, pas de separateur blanc (#5593) : operande colle =.claude", JSON.stringify(dirs("cd /d=.claude", true)) === JSON.stringify(["=.claude"]), JSON.stringify(dirs("cd /d=.claude", true)));
 const j5414a = GUARD.joinContinuations("ch" + BS + NL + "dir .cl" + BS + NL + "aude && cat settings.json");
 const ev5414a = GUARD.cdEvents(j5414a.joined, true, j5414a.map);
 check("cdEvents : sur le texte joint, l'index est celui du texte brut", ev5414a.length === 1 && ev5414a[0].index === 0 && ev5414a[0].dir === ".claude", JSON.stringify(ev5414a));
@@ -924,6 +918,122 @@ check("cdEvents : index brut apres un prefixe coupe", ev5414b.length === 1 && ev
 const j5414c = GUARD.joinContinuations("cd .claude/sub && ch" + BS + NL + "dir .. && cat settings.json");
 const ev5414c = GUARD.cdEvents(j5414c.joined, true, j5414c.map).map((e) => e.dir);
 check("cdEvents : la chaine des dossiers relatifs tient sur le texte joint", JSON.stringify(ev5414c) === JSON.stringify([".claude/sub", ".claude"]), JSON.stringify(ev5414c));
+
+// --- #5593 (suite de #5414) : formes de changement de dossier qui LISAIENT et
+// sortaient a 0, mesurees le 21/12 sur le siege web1 (cmd.exe 10.0.17763.9487,
+// cmd direct, PowerShell 5.1 et 7, Git Bash, fixture synthetique, marqueur
+// seul imprime). Trois familles :
+//   1. zone cmd : separateur facultatif (`cd.claude`, `cd^.claude`), circonflexe
+//      decode dans l'operande non cite (`.cla^ude`, `cd ^.claude`), commutateur
+//      `/d` a circonflexe (`/^d`, `^/^d`, `/^d^ `) ou colle a l'operande
+//      (`/d.claude`) ;
+//   2. PowerShell, famille 1 : guillemets echappes par backtick dans l'argument
+//      de cmd (`chdir `".claude`"`) ;
+//   3. PowerShell, famille 2 : `Push-Location` / `push-location` et parametres
+//      nommes de Set-Location (`-Path`, `-LiteralPath`, `--`, `-L`, `-Li`,
+//      `-Path:`), retour par `cd -` / `Push-Location -` (pwsh 7).
+// La famille 3 de l'issue (sur-refus preexistants : `cd .claude/sub && cd .. &&
+// cd .. && cat settings.json`, `cd .claude && echo "cat settings.json"`) reste
+// hors de ce correctif.
+const CHDIR5593_DENY = [
+  // 1. zone cmd -- commutateur /d colle ou a circonflexe
+  ["/d colle a l'operande", "PowerShell", chdirCmd("cd /d.claude && type settings.json")],
+  ["/d colle a l'operande, Git Bash", "Bash", chdirBash("cd /d.claude && type settings.json")],
+  ["chdir /d colle", "PowerShell", chdirCmd("chdir /d.claude && type settings.json")],
+  ["commutateur /^d", "PowerShell", chdirCmd("cd /^d .claude && type settings.json")],
+  ["chdir commutateur /^d", "PowerShell", chdirCmd("chdir /^d .claude && type settings.json")],
+  ["commutateur ^/^d", "PowerShell", chdirCmd("cd ^/^d .claude && type settings.json")],
+  ["commutateur /^d^ puis blanc", "PowerShell", chdirCmd("cd /^d^ .claude && type settings.json")],
+  ["c^d /^d", "PowerShell", chdirCmd("c^d /^d .claude && type settings.json")],
+  ["/d colle puis sous-dossier, remontee", "PowerShell", chdirCmd("cd /d.claude" + BS + "sub && cd .. && type settings.json")],
+  ["/d colle, sous-dossier, type ..", "PowerShell", chdirCmd("cd /d.claude" + BS + "sub && type .." + BS + "settings.json")],
+  // 1. zone cmd -- separateur facultatif, circonflexe dans l'operande
+  ["cd^.claude colle", "PowerShell", chdirCmd("cd^.claude && type settings.json")],
+  ["cd^.claude colle, Git Bash", "Bash", chdirBash("cd^.claude && type settings.json")],
+  ["cd.claude colle", "PowerShell", chdirCmd("cd.claude && type settings.json")],
+  ["cd.claude colle, Git Bash", "Bash", chdirBash("cd.claude && type settings.json")],
+  ["chdir^.claude colle", "PowerShell", chdirCmd("chdir^.claude && type settings.json")],
+  ["chdir puis blanc puis ^.claude", "PowerShell", chdirCmd("chdir ^.claude && type settings.json")],
+  ["c^d^.claude", "PowerShell", chdirCmd("c^d^.claude && type settings.json")],
+  ["pushd^.claude", "PowerShell", chdirCmd("pushd^.claude && type settings.json")],
+  ["circonflexe dans l'operande (.cla^ude)", "PowerShell", chdirCmd("cd .cla^ude && type settings.json")],
+  ["circonflexe dans l'operande (.cl^aude)", "PowerShell", chdirCmd("cd .cl^aude && type settings.json")],
+  ["blanc puis ^.claude", "PowerShell", chdirCmd("cd ^.claude && type settings.json")],
+  ["/d puis ^.claude", "PowerShell", chdirCmd("cd /d^.claude && type settings.json")],
+  ["chdir ^.cl^aude", "PowerShell", chdirCmd("chdir ^.cl^aude && type settings.json")],
+  ["circonflexe final dans l'operande", "PowerShell", chdirCmd("cd .claude^ && type settings.json")],
+  // 2. famille 1 : guillemets echappes par backtick (PowerShell)
+  ["chdir backtick-guillemets", "PowerShell", chdirCmd("chdir " + BT + Q + ".claude" + BT + Q + " && type settings.json")],
+  ["cd backtick-guillemets", "PowerShell", chdirCmd("cd " + BT + Q + ".claude" + BT + Q + " && type settings.json")],
+  ["cd /d backtick-guillemets", "PowerShell", chdirCmd("cd /d " + BT + Q + ".claude" + BT + Q + " && type settings.json")],
+  ["chdir doubles backtick-guillemets", "PowerShell", chdirCmd("chdir " + BT + Q + BT + Q + ".claude" + BT + Q + BT + Q + " && type settings.json")],
+  // 3. famille 2 : Push-Location, parametres nommes, retour par `cd -`
+  ["Push-Location puis type", "PowerShell", "Push-Location .claude; type settings.json"],
+  ["Push-Location puis Get-Content", "PowerShell", "Push-Location .claude; Get-Content settings.json"],
+  ["Push-Location -Path", "PowerShell", "Push-Location -Path .claude; type settings.json"],
+  ["cd -Path", "PowerShell", "cd -Path .claude; type settings.json"],
+  ["cd -LiteralPath", "PowerShell", "cd -LiteralPath .claude; type settings.json"],
+  ["Set-Location -Path", "PowerShell", "Set-Location -Path .claude; type settings.json"],
+  ["Set-Location -LiteralPath", "PowerShell", "Set-Location -LiteralPath .claude; Get-Content settings.json"],
+  ["cd --", "PowerShell", "cd -- .claude; type settings.json"],
+  ["cd -L", "PowerShell", "cd -L .claude; type settings.json"],
+  ["cd -Li", "PowerShell", "cd -Li .claude; type settings.json"],
+  ["cd -Path:.claude", "PowerShell", "cd -Path:.claude; type settings.json"],
+  ["sl -Path", "PowerShell", "sl -Path .claude; type settings.json"],
+  ["pushd -Path", "PowerShell", "pushd -Path .claude; type settings.json"],
+  ["chdir -LiteralPath", "PowerShell", "chdir -LiteralPath .claude; type settings.json"],
+  ["push-location minuscules", "PowerShell", "push-location .claude; type settings.json"],
+  ["cd -Path vers le profil", "PowerShell", "cd -Path ~/.claude; type settings.json"],
+  ["cd - : retour au dossier precedent (pwsh 7)", "PowerShell", "cd .claude; cd ..; cd -; type settings.json"],
+  ["Push-Location - apres Pop-Location (pwsh 7)", "PowerShell", "Push-Location .claude; Pop-Location; Push-Location -; type settings.json"],
+  ["cd -L, Bash (option de cd)", "Bash", "cd -L .claude && cat settings.json"],
+  // EFFETS ASSUMES (sur-refus) : mesures non lues, mais le parametre ambigu est saute
+  ["EFFET ASSUME (sur-refus) : pushd /d.claude", "PowerShell", chdirCmd("pushd /d.claude && type settings.json")],
+  ["EFFET ASSUME (sur-refus) : cd -Pa .claude (abreviation ambigue)", "PowerShell", "cd -Pa .claude; type settings.json"],
+  ["EFFET ASSUME (sur-refus) : cd -Path -LiteralPath .claude (parametres en conflit)", "PowerShell", "cd -Path -LiteralPath .claude; type settings.json"],
+];
+for (const [name, tool, command] of CHDIR5593_DENY) {
+  deny("zone cmd (5593) : " + name, tool, { command });
+}
+// Contre-epreuves mesurees le 21/12 : rien n'est lu dans le vrai shell, le garde
+// ne doit pas refuser.
+const CHDIR5593_PASS = [
+  ["/d puis ^claude (colle apres le commutateur)", "PowerShell", chdirCmd("cd /d^claude && type settings.json")],
+  ["double circonflexe puis point", "PowerShell", chdirCmd("cd^^.claude && type settings.json")],
+  ["commutateur puis egal (operande =.claude)", "PowerShell", chdirCmd("cd /d=.claude && type settings.json")],
+  ["commutateur puis virgule", "PowerShell", chdirCmd("chdir /d,.claude && type settings.json")],
+  ["commutateur puis double point", "PowerShell", chdirCmd("chdir /d..claude && type settings.json")],
+  ["commutateur puis point puis blanc", "PowerShell", chdirCmd("chdir /d. .claude && type settings.json")],
+  ["commutateur colle puis point puis blanc", "PowerShell", chdirCmd("cd/d. .claude && type settings.json")],
+  ["circonflexe puis lettre dans le mot", "PowerShell", chdirCmd("cd^n/d .claude && type settings.json")],
+  ["guillemets droits, circonflexe litteral (1)", "PowerShell", chdirCmd("chdir " + Q + "^.claude" + Q + " && type settings.json")],
+  ["guillemets droits, circonflexe litteral (2)", "PowerShell", chdirCmd("cd " + Q + ".cl^aude" + Q + " && type settings.json")],
+  ["dossier ordinaire /data", "PowerShell", chdirCmd("cd /data && type settings.json")],
+  ["verbe cite (echo)", "PowerShell", chdirCmd("echo cd^.claude && type settings.json")],
+  ["guillemets simples backtick (non lus)", "PowerShell", chdirCmd("chdir " + BT + "'" + ".claude" + BT + "' && type settings.json")],
+  // famille 1 sous bash : antislash-guillemets, mesures non lues en Git Bash
+  ["bash, guillemets echappes antislash (chdir)", "Bash", chdirBash("chdir " + BS + Q + ".claude" + BS + Q + " && type settings.json")],
+  ["bash, guillemets echappes antislash (cd)", "Bash", chdirBash("cd " + BS + Q + ".claude" + BS + Q + " && type settings.json")],
+  ["bash, guillemets echappes antislash (cd /d)", "Bash", chdirBash("cd /d " + BS + Q + ".claude" + BS + Q + " && type settings.json")],
+  // famille 2 : temoins mesures non lus
+  ["cd + (non lu)", "PowerShell", "cd .claude; cd ..; cd +; type settings.json"],
+  ["Push-Location ~; cd - (aucun dossier precedent)", "PowerShell", "Push-Location ~; cd -; type settings.json"],
+  ["Push-Location dossier ordinaire", "PowerShell", "Push-Location .web; type settings.json"],
+];
+for (const [name, tool, command] of CHDIR5593_PASS) {
+  pass("zone cmd (5593) : " + name, tool, { command });
+}
+// Boite blanche #5593 : separateur facultatif, circonflexe decode, options.
+check("cdEvents : separateur facultatif, cd.claude porte l'ancre (#5593)", JSON.stringify(dirs("cd.claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd.claude", true)));
+check("cdEvents : circonflexe decode dans l'operande (#5593)", JSON.stringify(dirs("cd .cla^ude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd .cla^ude", true)));
+check("cdEvents : commutateur /^d (#5593)", JSON.stringify(dirs("cd /^d .claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd /^d .claude", true)));
+check("cdEvents : commutateur colle a l'operande (#5593)", JSON.stringify(dirs("cd /d.claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd /d.claude", true)));
+check("cdEvents : double circonflexe, circonflexe litteral dans l'operande (#5593)", JSON.stringify(dirs("cd^^.claude", true)) === JSON.stringify(["^.claude"]), JSON.stringify(dirs("cd^^.claude", true)));
+check("cdEvents : cd - revient au dossier precedent (#5593)", JSON.stringify(dirs("cd .claude; cd ..; cd -", false)) === JSON.stringify([".claude", ".claude/..", ".claude"]), JSON.stringify(dirs("cd .claude; cd ..; cd -", false)));
+check("cdEvents : cd - sans dossier precedent, aucun evenement (#5593)", JSON.stringify(dirs("Push-Location ~; cd -", false)) === JSON.stringify(["~"]), JSON.stringify(dirs("Push-Location ~; cd -", false)));
+check("cdEvents : Push-Location porte l'ancre (#5593)", JSON.stringify(dirs("Push-Location .claude; type x", false)) === JSON.stringify([".claude"]), JSON.stringify(dirs("Push-Location .claude; type x", false)));
+check("cdEvents : push-location minuscules porte l'ancre (#5593)", JSON.stringify(dirs("push-location .claude; type x", false)) === JSON.stringify([".claude"]), JSON.stringify(dirs("push-location .claude; type x", false)));
+check("cdEvents : parametres nommes sautes (#5593)", JSON.stringify(dirs("cd -Path .claude; type x", false)) === JSON.stringify([".claude"]) && JSON.stringify(dirs("cd -- .claude; type x", false)) === JSON.stringify([".claude"]) && JSON.stringify(dirs("cd -Path:.claude; type x", false)) === JSON.stringify([".claude"]), JSON.stringify([dirs("cd -Path .claude; type x", false), dirs("cd -- .claude; type x", false), dirs("cd -Path:.claude; type x", false)]));
 
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS

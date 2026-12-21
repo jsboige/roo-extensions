@@ -419,10 +419,9 @@ commutateur `/d`.
   `chdir^.claude`, `chdir ^.claude` **lisent le fichier sur cmd.exe 10.0.17763.9487** (ce siège :
   cmd direct, PowerShell 5.1 et 7, marqueur seul imprimé) comme sur cmd.exe 10.0.26300 (mesure
   ai-01, 21/12 ~20:00Z). La première mesure, dite « non lue » sur ce siège, portait par erreur un
-  point double (`cd^..claude`, `cd..claude`) : le verdict ne dépend PAS de la version. La suite
-  les épingle encore en passage — contre-épreuve fausse, signalée comme telle dans le test ;
-  leur refus, avec celui du circonflexe dans l'opérande et du commutateur `/d` collé, est porté
-  par **#5593**.
+  point double (`cd^..claude`, `cd..claude`) : le verdict ne dépend PAS de la version.
+  **#5593 les refuse** (avec le circonflexe dans l'opérande et le commutateur `/d` collé ou à
+  circonflexe) — voir la section « #5593 » ci-dessous.
 - **Hors zone** : `chdir` est un alias PowerShell de `Set-Location` — `chdir .claude; type
   settings.json`, `chdir .claude; Get-Content settings.json`, `chdir $env:USERPROFILE\.claude; gc
   settings.json` lisent (5.1 et 7) et portent désormais l'ancre. Sous bash `chdir` n'existe pas : la
@@ -436,12 +435,56 @@ commutateur `/d`.
   inconnue), `ch` + backtick + fin de ligne + `dir` en script `.ps1` (PowerShell n'y lit pas le
   backtick). Une continuation **citée** garde son guillemet dans l'opérande (`.claude'`, sans
   ancre) : `echo 'cd\<NL> .claude' && cat settings.json` passe.
-- **Hors périmètre, mesuré** : ``cmd /c "chdir `".claude`" && type settings.json"`` (guillemets
-  échappés par backtick dans l'opérande) lit sous 5.1 et 7 et reste à 0 — même trou pour `cd`,
-  résidu séparé ; `Push-Location .claude; type settings.json` lit sous 5.1 et 7 et reste à 0 (déjà
-  listé ci-dessus). Sur-refus pré-existants, inchangés par ce correctif : `cd .claude/sub && cd .. &&
-  cd .. && cat settings.json` (la remontée n'est pas repliée dans la chaîne) et un verbe cité
-  derrière une ancre (`cd .claude && echo "cat settings.json"`).
+- **Hors périmètre de #5414, couvert par #5593** : ``cmd /c "chdir `".claude`" && type
+  settings.json"`` (guillemets échappés par backtick dans l'opérande) lit sous 5.1 et 7 et restait
+  à 0 — même trou pour `cd`, `cd /d` et le dossier à guillemets doubles ; `Push-Location .claude;
+  type settings.json` lit sous 5.1 et 7 et restait à 0. Sur-refus pré-existants, inchangés par
+  #5414 et #5593 : `cd .claude/sub && cd .. && cd .. && cat settings.json` (la remontée n'est pas
+  repliée dans la chaîne) et un verbe cité derrière une ancre (`cd .claude && echo "cat
+  settings.json"`).
+
+**Issue #5593 — couverte le 21/12** (suite de #5414 ; ce siège, cmd.exe 10.0.17763.9487, cmd direct,
+PowerShell 5.1 et 7, Git Bash, fixture synthétique, marqueur seul imprimé ; la table de
+10.0.26300 d'ai-01 du 21/12 ~20:00Z concorde). Chaque forme citée « lit » a été mesurée au vrai
+shell et sortait à 0 sur `main` `752d22cc` / sur la tête de #5414.
+
+- **Zone cmd : séparateur facultatif** — `cd.claude`, `cd^.claude`, `chdir^.claude`, `chdir
+  ^.claude`, `c^d^.claude`, `pushd^.claude` (le mot n'est plus confondu avec un mot plus long :
+  `cdd .claude` reste sans ancre).
+- **Zone cmd : circonflexe décodé dans l'opérande non cité** (cmd.exe l'efface devant tout
+  caractère) — `cd .cla^ude`, `cd .cl^aude`, `cd .claude^`, `cd ^.claude`, `cd /d^.claude`,
+  `chdir ^.cl^aude`. Entre guillemets, le circonflexe reste littéral (`chdir "^.claude"`,
+  `cd ".cl^aude"` : non lus, passent).
+- **Zone cmd : commutateur `/d` à circonflexe ou collé** — `/^d`, `^/^d`, `/^d^` suivi d'un blanc
+  et `/d.claude` (sans blanc) lisent : `cd /^d .claude`, `chdir /^d .claude`, `cd ^/^d .claude`, `cd /^d^ .claude`,
+  `c^d /^d .claude`, `cd /d.claude`, `chdir /d.claude`, `cd /d.claude\sub && cd .. && type
+  settings.json`, `cd /d.claude\sub && type ..\settings.json`. Derrière le commutateur, seuls des
+  blancs séparent l'opérande : `cd /d^claude`, `cd^^.claude`, `cd /d=.claude`, `chdir /d,.claude`,
+  `chdir /d..claude`, `chdir /d. .claude`, `cd/d. .claude` demeurent non lus et passent.
+  Sur-refus assumé : `pushd /d.claude` (non lu, refusé comme `pushd /d .claude` l'était déjà).
+- **PowerShell, guillemets échappés par backtick** — sous l'outil PowerShell seulement, chaque
+  `` `" `` est lu comme un guillemet avant la lecture de la zone cmd : ``cmd /c "chdir `".claude`" &&
+  type settings.json"``, ``cmd /c "cd `".claude`" && …``, ``cmd /c "cd /d `".claude`" && …``,
+  ``cmd /c "chdir `"`".claude`"`" && …`` (dossier entre guillemets doubles) lisent et sont
+  refusés. Non lus, passent : ``chdir `'.claude`'`` (guillemet simple) et, sous l'outil Bash,
+  `cmd //c "chdir \".claude\" && …"` (guillemets échappés par antislash).
+- **PowerShell, paramètres nommés et `Push-Location`** — `Push-Location` / `push-location` sont
+  lus comme `cd` ; des paramètres `-mot` (suivis d'un blanc, ou `-mot:` collé) et `--` sont sautés
+  avant l'opérande : `Push-Location .claude; type settings.json`, `Push-Location -Path .claude`,
+  `push-location .claude`, `cd -Path .claude`, `cd -LiteralPath .claude`, `Set-Location -Path
+  .claude`, `Set-Location -LiteralPath .claude; Get-Content settings.json`, `cd -- .claude`, `cd -L
+  .claude`, `cd -Li .claude`, `cd -Path:.claude`, `sl -Path .claude`, `pushd -Path .claude`,
+  `chdir -LiteralPath .claude`, `cd -Path ~/.claude` lisent et sont refusés (sous bash, `cd -L
+  .claude` lisait aussi). Sur-refus assumés (mesurés non lus, paramètre ambigu ou en conflit) :
+  `cd -Pa .claude`, `cd -Path -LiteralPath .claude`.
+- **`cd -` / `Push-Location -` (dossier précédent)** — `cd .claude; cd ..; cd -; type
+  settings.json` lit sous pwsh 7 (non lu sous PowerShell 5.1) ; `Push-Location .claude;
+  Pop-Location; Push-Location -; type settings.json` lit sous pwsh 7. Les deux sont refusés ;
+  `cd .claude; cd ..; cd +; type settings.json` et `Push-Location ~; cd -; type settings.json`
+  (aucun dossier précédent) ne lisent pas et passent.
+- **Hors périmètre (famille 3 de l'issue, sur-refus préexistants)** : `cd .claude/sub && cd .. &&
+  cd .. && cat settings.json` et `cd .claude && echo "cat settings.json"` restent refusés comme
+  avant.
 
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
