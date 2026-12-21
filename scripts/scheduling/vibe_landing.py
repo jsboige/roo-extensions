@@ -18,7 +18,13 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   PR_OPEN     a PR carries this head; MERGED / CLOSED once GitHub says so (terminal)
   ABANDONED   recorded verdict: nothing landable, or superseded by a later generation (terminal)
   DIVERGED    the worktree no longer descends from the payload base (reused by a later generation)
-  GONE        worktree or payload missing
+  GONE        payload missing (terminal); worktree missing with nothing measurable on the branch
+              (re-read each pass: it may come back); or worktree missing with the branch shown
+              delivered on origin/main, by ancestry or by identical content on every file the branch
+              changed (terminal)
+  STRANDED    worktree missing while the grain branch holds commits that neither the recorded PR
+              nor origin/main is shown to carry: listed by `status` and by every `land` pass
+              (#5558), never silently settled; the note says what was measured
 
 ORPHAN = a CHECKPOINT or DIRTY grain older than ORPHAN_H with no PR and no verdict on its head, a
 BATCHED grain whose batch did not open within ORPHAN_H, or a HELD error whose retries are spent.
@@ -100,6 +106,8 @@ SMALL_DIFF = 20          # CoursIA §A bis (user decision 03/11, Q162 b), the re
 TERMINAL = {'NOOP', 'MERGED', 'CLOSED', 'ABANDONED', 'GONE', 'DIVERGED'}
 LANDABLE = {'CHECKPOINT', 'DIRTY'}
 SETTLED = {'MERGED', 'CLOSED', 'GONE', 'DIVERGED', 'ABANDONED'}
+WORKTREE_MISSING = 'worktree missing'   # the GONE that is re-read: a moved or pruned path may return
+TARGET_REF = 'refs/remotes/origin/main'  # the runtime clone's view of the landing target (#5558)
 
 
 # ---------------------------------------------------------------- time and parsing helpers
@@ -129,18 +137,20 @@ def hours_between(later, earlier):
 
 
 def parse_payload(content):
-    """Fields of a feeder payload: issue (first #NNN of the first line), base, worktree, targets."""
+    """Fields of a feeder payload: issue (first #NNN of the first line), base, worktree, branch, targets."""
     text = (content or '').replace('\r\n', '\n')
     first = text.split('\n', 1)[0]
     m_issue = re.search(r'#(\d+)', first)
     m_base = re.search(r'^baseSha:\s*([0-9a-f]{40})', text, re.M)
     m_wt = re.search(r'^worktree:\s*(\S+)', text, re.M)
+    m_branch = re.search(r'^branch:\s*(\S+)', text, re.M)
     m_block = re.search(r'^targetPath:\n((?:- .+(?:\n|$))+)', text, re.M)
     targets = [l[2:].strip() for l in m_block.group(1).splitlines() if l.startswith('- ')] if m_block else []
     return {
         'issue': m_issue.group(1) if m_issue else None,
         'base': m_base.group(1) if m_base else None,
         'worktree': m_wt.group(1) if m_wt else None,
+        'branch': m_branch.group(1) if m_branch else None,
         'targets': targets,
     }
 
@@ -500,6 +510,67 @@ class Landing:
             facts['lines'] = sum(int(x) for l in ns.splitlines() for x in l.split('\t')[:2] if x.isdigit())
         return facts
 
+    def target_state(self):
+        """The runtime clone's origin/main, and whether it still matches the remote (#5558).
+
+        Read once per pass, not per grain. fresh = None when either side is unreadable: a delivery
+        measured against this reference is then reported as unverified, never as fresh.
+        """
+        runtime = self.cfg['runtime']
+        if not os.path.isdir(runtime):
+            return {'sha': None, 'fresh': None}
+        rc, local, _ = self.git(runtime, 'rev-parse', '--verify', '-q', TARGET_REF)
+        local = (local.strip() or None) if rc == 0 else None
+        rc, out, _ = self.git(runtime, 'ls-remote', 'origin', 'refs/heads/main')
+        remote = out.split()[0] if rc == 0 and out.strip() else None
+        return {'sha': local, 'fresh': (local == remote) if local and remote else None}
+
+    def branch_facts(self, branch, base, pr_head=None, target=None):
+        """What a grain branch still holds once its worktree is gone, read in the runtime clone.
+
+        #5558: the worktree is gone, not the branch (the organ deletes neither). `base..tip` alone
+        does not say the work is undelivered (review on 72e568b0): the recorded PR may carry it, or
+        origin/main may already hold it, by ancestry or by a squash merge (identical content).
+        The squash test compares every file the branch changed, not only its targets (review on
+        0245fd9a): a change outside the targets that main lacks keeps the branch STRANDED. A branch
+        that merged origin/main also lists main's files; one main changed since reads as differing,
+        a visible STRANDED, never a silent GONE.
+        None = not measurable (no runtime clone, unknown base, branch absent).
+        """
+        runtime = self.cfg['runtime']
+        if not branch or not base or not os.path.isdir(runtime):
+            return None
+        rc, tip, _ = self.git(runtime, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}^{{commit}}')
+        tip = tip.strip()
+        if rc != 0 or not tip:
+            return None
+
+        def count(rng):
+            rc, out, _ = self.git(runtime, 'rev-list', '--count', rng)
+            return int(out.strip()) if rc == 0 and out.strip().isdigit() else None
+
+        facts = {'tip': tip, 'past_base': count(f'{base}..{tip}')}
+        head = (pr_head or '').rstrip('*')
+        if head:
+            facts['past_pr'] = count(f'{head}..{tip}')
+        target = target or {}
+        if facts['past_base'] and target.get('sha'):
+            facts['past_target'] = count(f'{target["sha"]}..{tip}')
+            facts['target_fresh'] = target.get('fresh')
+            if facts['past_target']:
+                # -z: paths verbatim, never quoted by core.quotePath; the two lists are intersected
+                # here, never passed back as pathspecs (review on 53a8de99: a quoted non-ASCII
+                # name matched nothing and the branch read as identical to main).
+                rc, names, _ = self.git(runtime, 'diff', '--name-only', '-z', base, tip)
+                files = {n for n in names.split('\0') if n} if rc == 0 else set()
+                if files:
+                    rc, out, _ = self.git(runtime, 'diff', '--name-only', '-z', target['sha'], tip)
+                    if rc == 0:
+                        facts['files'] = len(files)
+                        facts['differ'] = len(files & {n for n in out.split('\0') if n})
+                        facts['same_content'] = facts['differ'] == 0
+        return facts
+
     # ----- reconcile
 
     def reconcile(self, led, refresh_prs=False, only=None):
@@ -531,6 +602,9 @@ class Landing:
                 e['base'] = fields.get('base') or e.get('base')
                 e['worktree'] = fields.get('worktree') or e.get('worktree')
                 e['targets'] = fields.get('targets') or e.get('targets') or []
+            branch = (fields or {}).get('branch') or (queue.get(gid) or {}).get('branch') or e.get('branch')
+            if branch:
+                e['branch'] = branch
             if pfile:
                 e['payload_file'] = pfile
         qual = led.get('qualification') or {}
@@ -542,6 +616,16 @@ class Landing:
                 futs = {gid: pool.submit(self.read_tree, e['worktree'], e['base'], e.get('targets') or [])
                         for gid, e in need}
                 facts = {gid: f.result() for gid, f in futs.items()}
+                # #5558: a missing worktree leaves its branch; what it still holds is measured against
+                # the PR head and against origin/main, whose freshness is read once for the pass
+                lost = [(gid, e) for gid, e in need if not facts[gid].get('exists') and e.get('branch')]
+                if lost:
+                    target = self.target_state()
+                    futs = {gid: pool.submit(self.branch_facts, e['branch'], e['base'],
+                                             (e.get('pr') or {}).get('head'), target)
+                            for gid, e in lost}
+                    for gid, f in futs.items():
+                        facts[gid] = dict(facts[gid], branch=f.result())
         for gid, e in todo:
             self._apply(e, now, qual, facts.get(gid))
         if refresh_prs:
@@ -550,6 +634,8 @@ class Landing:
 
     def _settled(self, e, now):
         state = e.get('state')
+        if state == 'GONE' and e.get('note') == WORKTREE_MISSING:
+            return False      # #5558: a missing worktree may return, and its branch may hold the work
         if state in SETTLED:
             return True       # terminal until a new dispatch of the same id opens a new generation
         return state == 'NOOP' and hours_between(now, parse_ts(e.get('dispatched')) or now) > 24
@@ -572,8 +658,7 @@ class Landing:
             e['state'] = 'RUNNING'      # the worker holds its lock
             return
         if not facts.get('exists'):
-            e['state'] = 'GONE'
-            e['note'] = 'worktree missing'
+            e['state'], e['note'] = self._missing_worktree(e, pr, facts.get('branch'))
             return
         if facts.get('error'):
             e['state'] = 'HELD'
@@ -610,6 +695,48 @@ class Landing:
             return
         e['state'] = base_state
 
+    @staticmethod
+    def _missing_worktree(e, pr, bf):
+        """(state, note) of a grain whose worktree is gone, from what its branch still holds (#5558).
+
+        STRANDED says only what was measured: commits not reachable from origin/main may still be
+        delivered by a squash on files main changed since, and a stale origin/main is named as such.
+        """
+        branch = e.get('branch')
+        if not bf or not bf.get('past_base'):
+            return 'GONE', WORKTREE_MISSING            # nothing measurable on the branch: re-read next pass
+        if pr.get('number') and bf.get('past_pr') == 0 and pr.get('state') != 'CLOSED':
+            # a PR closed without merge carries the tip but delivers nothing: its delivery to
+            # origin/main is measured below (review on 4c2d498e)
+            return ('MERGED' if pr.get('state') == 'MERGED' else 'PR_OPEN',
+                    f'{WORKTREE_MISSING}; branch {branch} carried by PR #{pr["number"]}')
+        if bf.get('past_target') == 0:
+            return 'GONE', f'{WORKTREE_MISSING}; branch {branch} delivered: every commit is on origin/main'
+        if bf.get('same_content'):
+            return 'GONE', (f'{WORKTREE_MISSING}; branch {branch} delivered: its {bf.get("files")} file(s) '
+                            'are identical on origin/main (squash merge)')
+        parts = [f'{WORKTREE_MISSING}; branch {branch} holds {bf["past_base"]} commit(s) past the payload base']
+        if bf.get('past_target') is None:
+            parts.append('delivery to origin/main not measured')
+        else:
+            fresh = bf.get('target_fresh')
+            parts.append(f'{bf["past_target"]} not reachable from origin/main'
+                         + ('' if fresh else ' (origin/main stale: fetch the runtime clone)' if fresh is False
+                            else ' (origin/main freshness unverified)'))
+            if 'same_content' in bf:
+                parts.append(f'{bf.get("differ", bf.get("files"))} of its {bf.get("files")} file(s) differ on '
+                             'origin/main (undelivered, or changed on main since)')
+        if not pr.get('number'):
+            parts.append('no PR recorded')
+        elif bf.get('past_pr') is None:
+            parts.append(f'PR #{pr["number"]} recorded, its coverage of the branch not measured')
+        elif bf.get('past_pr') == 0:
+            parts.append(f'PR #{pr["number"]} closed without merge carries the branch tip')
+        else:
+            parts.append(f'PR #{pr["number"]} {pr.get("state") or ""} carries an older head, the branch is '
+                         f'{bf["past_pr"]} commit(s) past it'.replace('  ', ' '))
+        return 'STRANDED', '; '.join(parts)
+
     def refresh_prs(self, led):
         seen = {}
         for e in led['grains'].values():
@@ -629,6 +756,12 @@ class Landing:
             pr['state'] = seen[num]
             pr['checked'] = iso(self.now())
             if pr.get('head') == e.get('head') and pr['state'] in ('MERGED', 'CLOSED'):
+                # #5558 (review on 4c2d498e): the recorded head is the worktree's last one, not the
+                # branch tip. A STRANDED branch, or a lost worktree whose PR closed without merge,
+                # keeps its state: the next pass re-measures it against the new PR state.
+                lost = str(e.get('note') or '').startswith(WORKTREE_MISSING)
+                if e.get('state') == 'STRANDED' or (lost and pr['state'] == 'CLOSED'):
+                    continue
                 e['state'] = pr['state']
         for b in led['batches'].values():
             num = (b.get('pr') or {}).get('number')
@@ -660,6 +793,18 @@ class Landing:
                     out.append(gid)
         return out
 
+    def stranded(self, led):
+        """Grains whose worktree is gone while their branch still holds work (#5558)."""
+        return [gid for gid, e in sorted(led['grains'].items()) if e.get('state') == 'STRANDED']
+
+    def say_stranded(self, led, prefix):
+        gids = self.stranded(led)
+        if gids:
+            self.say(f'{prefix}{len(gids)} stranded grain(s) - worktree missing, branch work not shown on a '
+                     'PR or on origin/main (see each note): '
+                     + ', '.join(f'{g} ({led["grains"][g].get("branch")})' for g in gids))
+        return gids
+
     def summary(self, led):
         counts = {}
         for e in led['grains'].values():
@@ -673,6 +818,7 @@ class Landing:
         now = self.now()
         if as_json:
             self.say(json.dumps({'counts': self.summary(led), 'orphans': orphans,
+                                 'stranded': self.stranded(led),
                                  'qualification': led.get('qualification'), 'batches': led['batches'],
                                  'grains': led['grains']}, ensure_ascii=False, indent=1, sort_keys=True))
             return 2 if orphans else 0
@@ -689,7 +835,7 @@ class Landing:
             self.say(f'  batch {label} #{b.get("issue")}: {b.get("state")}, {len(b.get("grains") or [])} grain(s)'
                      + (f', PR #{pr.get("number")} {pr.get("state") or ""}' if pr else '')
                      + (f' [{v.get("kind")}] {str(v.get("reason"))[:140]}' if b.get('state') == 'HELD' else ''))
-        for st in ('RUNNING', 'CHECKPOINT', 'DIRTY', 'BATCHED', 'HELD', 'PR_OPEN'):
+        for st in ('RUNNING', 'CHECKPOINT', 'DIRTY', 'BATCHED', 'HELD', 'PR_OPEN', 'STRANDED'):
             for gid, e in sorted(led['grains'].items()):
                 if e.get('state') != st:
                     continue
@@ -698,9 +844,11 @@ class Landing:
                 extra = (f' PR #{pr.get("number")} {pr.get("state") or ""}' if st == 'PR_OPEN' else
                          f' [{v.get("kind")}] {str(v.get("reason"))[:160]}' if st == 'HELD' else
                          f' batch {v.get("reason")}' if st == 'BATCHED' else
+                         f' {e.get("note")}' if st == 'STRANDED' else
                          f' +{e.get("lines")} lines, {len(e.get("files") or [])} file(s)')
                 flag = ' ORPHAN' if gid in orphans else ''
                 self.say(f'  {st:<10} {gid} #{e.get("issue")} age {self.age_h(e, now):.1f} h{flag}{extra}')
+        self.say_stranded(led, 'STRANDED: ')
         if orphans:
             self.say(f'ORPHANS: {len(orphans)} grain(s) without PR or verdict for more than {ORPHAN_H:g} h: '
                      + ', '.join(orphans))
@@ -1092,6 +1240,7 @@ class Landing:
                 todo = self.candidates(led)
                 grains = {g: dict(led['grains'][g]) for g in todo}
                 reopen = self.batches_to_open(led)
+                self.say_stranded(led, 'LAND: ')
             self.say(f'LAND: {len(todo)} candidate grain(s), {len(reopen)} batch(es) to open')
             if not dry_run and (todo or reopen):
                 ok, why = self.gh_identity()
