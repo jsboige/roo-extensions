@@ -18,9 +18,12 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   PR_OPEN     a PR carries this head; MERGED / CLOSED once GitHub says so (terminal)
   ABANDONED   recorded verdict: nothing landable, or superseded by a later generation (terminal)
   DIVERGED    the worktree no longer descends from the payload base (reused by a later generation)
-  GONE        payload missing (terminal), or worktree missing (re-read each pass: it may come back)
-  STRANDED    worktree missing while the grain branch holds commits past the payload base: listed
-              by `status` and by every `land` pass (#5558), never silently settled
+  GONE        payload missing (terminal); worktree missing with nothing measurable on the branch
+              (re-read each pass: it may come back); or worktree missing with the branch shown
+              delivered on origin/main, by ancestry or by identical content (terminal)
+  STRANDED    worktree missing while the grain branch holds commits that neither the recorded PR
+              nor origin/main is shown to carry: listed by `status` and by every `land` pass
+              (#5558), never silently settled; the note says what was measured
 
 ORPHAN = a CHECKPOINT or DIRTY grain older than ORPHAN_H with no PR and no verdict on its head, a
 BATCHED grain whose batch did not open within ORPHAN_H, or a HELD error whose retries are spent.
@@ -103,6 +106,7 @@ TERMINAL = {'NOOP', 'MERGED', 'CLOSED', 'ABANDONED', 'GONE', 'DIVERGED'}
 LANDABLE = {'CHECKPOINT', 'DIRTY'}
 SETTLED = {'MERGED', 'CLOSED', 'GONE', 'DIVERGED', 'ABANDONED'}
 WORKTREE_MISSING = 'worktree missing'   # the GONE that is re-read: a moved or pruned path may return
+TARGET_REF = 'refs/remotes/origin/main'  # the runtime clone's view of the landing target (#5558)
 
 
 # ---------------------------------------------------------------- time and parsing helpers
@@ -505,24 +509,60 @@ class Landing:
             facts['lines'] = sum(int(x) for l in ns.splitlines() for x in l.split('\t')[:2] if x.isdigit())
         return facts
 
-    def branch_ahead(self, branch, base):
-        """Commits the grain branch holds past its payload base, read in the runtime clone (#5558).
+    def target_state(self):
+        """The runtime clone's origin/main, and whether it still matches the remote (#5558).
 
-        The worktree is gone, not the branch: the organ never deletes one. None = not measurable
-        (no runtime clone, unknown base, branch absent): the grain stays GONE, re-read next pass.
+        Read once per pass, not per grain. fresh = None when either side is unreadable: a delivery
+        measured against this reference is then reported as unverified, never as fresh.
+        """
+        runtime = self.cfg['runtime']
+        if not os.path.isdir(runtime):
+            return {'sha': None, 'fresh': None}
+        rc, local, _ = self.git(runtime, 'rev-parse', '--verify', '-q', TARGET_REF)
+        local = (local.strip() or None) if rc == 0 else None
+        rc, out, _ = self.git(runtime, 'ls-remote', 'origin', 'refs/heads/main')
+        remote = out.split()[0] if rc == 0 and out.strip() else None
+        return {'sha': local, 'fresh': (local == remote) if local and remote else None}
+
+    def branch_facts(self, branch, base, pr_head=None, targets=(), target=None):
+        """What a grain branch still holds once its worktree is gone, read in the runtime clone.
+
+        #5558: the worktree is gone, not the branch (the organ deletes neither). `base..tip` alone
+        does not say the work is undelivered (review on 72e568b0): the recorded PR may carry it, or
+        origin/main may already hold it, by ancestry or by a squash merge (identical content).
+        None = not measurable (no runtime clone, unknown base, branch absent).
         """
         runtime = self.cfg['runtime']
         if not branch or not base or not os.path.isdir(runtime):
             return None
-        rc, out, _ = self.git(runtime, 'rev-list', '--count', f'{base}..refs/heads/{branch}')
-        out = out.strip()
-        return int(out) if rc == 0 and out.isdigit() else None
+        rc, tip, _ = self.git(runtime, 'rev-parse', '--verify', '-q', f'refs/heads/{branch}^{{commit}}')
+        tip = tip.strip()
+        if rc != 0 or not tip:
+            return None
 
-    def grain_facts(self, e):
-        """Git facts of a grain: its worktree, and its branch when the worktree is missing."""
-        facts = self.read_tree(e['worktree'], e['base'], e.get('targets') or [])
-        if not facts.get('exists') and e.get('branch'):
-            facts = dict(facts, branch_ahead=self.branch_ahead(e['branch'], e['base']))
+        def count(rng):
+            rc, out, _ = self.git(runtime, 'rev-list', '--count', rng)
+            return int(out.strip()) if rc == 0 and out.strip().isdigit() else None
+
+        facts = {'tip': tip, 'past_base': count(f'{base}..{tip}')}
+        head = (pr_head or '').rstrip('*')
+        if head:
+            facts['past_pr'] = count(f'{head}..{tip}')
+        target = target or {}
+        if facts['past_base'] and target.get('sha'):
+            facts['past_target'] = count(f'{target["sha"]}..{tip}')
+            facts['target_fresh'] = target.get('fresh')
+            if facts['past_target']:
+                names = ''
+                for scope in ((['--', *targets] if targets else []), []):
+                    rc, names, _ = self.git(runtime, 'diff', '--name-only', base, tip, *scope)
+                    if rc == 0 and names.strip():
+                        break      # a target renamed on main since the scan: fall back to the whole diff
+                files = [n.strip() for n in names.splitlines() if n.strip()]
+                if files:
+                    rc, _, _ = self.git(runtime, 'diff', '--quiet', target['sha'], tip, '--', *files)
+                    facts['files'] = len(files)
+                    facts['same_content'] = rc == 0
         return facts
 
     # ----- reconcile
@@ -567,8 +607,19 @@ class Landing:
         facts = {}
         if need:
             with concurrent.futures.ThreadPoolExecutor(max_workers=TREE_WORKERS) as pool:
-                futs = {gid: pool.submit(self.grain_facts, e) for gid, e in need}
+                futs = {gid: pool.submit(self.read_tree, e['worktree'], e['base'], e.get('targets') or [])
+                        for gid, e in need}
                 facts = {gid: f.result() for gid, f in futs.items()}
+                # #5558: a missing worktree leaves its branch; what it still holds is measured against
+                # the PR head and against origin/main, whose freshness is read once for the pass
+                lost = [(gid, e) for gid, e in need if not facts[gid].get('exists') and e.get('branch')]
+                if lost:
+                    target = self.target_state()
+                    futs = {gid: pool.submit(self.branch_facts, e['branch'], e['base'],
+                                             (e.get('pr') or {}).get('head'), e.get('targets') or [], target)
+                            for gid, e in lost}
+                    for gid, f in futs.items():
+                        facts[gid] = dict(facts[gid], branch=f.result())
         for gid, e in todo:
             self._apply(e, now, qual, facts.get(gid))
         if refresh_prs:
@@ -601,13 +652,7 @@ class Landing:
             e['state'] = 'RUNNING'      # the worker holds its lock
             return
         if not facts.get('exists'):
-            ahead = facts.get('branch_ahead')
-            if ahead:
-                e['state'] = 'STRANDED'
-                e['note'] = f'{WORKTREE_MISSING}; branch {e.get("branch")} holds {ahead} commit(s) past the payload base'
-            else:
-                e['state'] = 'GONE'
-                e['note'] = WORKTREE_MISSING
+            e['state'], e['note'] = self._missing_worktree(e, pr, facts.get('branch'))
             return
         if facts.get('error'):
             e['state'] = 'HELD'
@@ -643,6 +688,44 @@ class Landing:
             e['state'] = v.get('state', base_state)
             return
         e['state'] = base_state
+
+    @staticmethod
+    def _missing_worktree(e, pr, bf):
+        """(state, note) of a grain whose worktree is gone, from what its branch still holds (#5558).
+
+        STRANDED says only what was measured: commits not reachable from origin/main may still be
+        delivered by a squash on files main changed since, and a stale origin/main is named as such.
+        """
+        branch = e.get('branch')
+        if not bf or not bf.get('past_base'):
+            return 'GONE', WORKTREE_MISSING            # nothing measurable on the branch: re-read next pass
+        if pr.get('number') and bf.get('past_pr') == 0:
+            return ({'MERGED': 'MERGED', 'CLOSED': 'CLOSED'}.get(pr.get('state'), 'PR_OPEN'),
+                    f'{WORKTREE_MISSING}; branch {branch} carried by PR #{pr["number"]}')
+        if bf.get('past_target') == 0:
+            return 'GONE', f'{WORKTREE_MISSING}; branch {branch} delivered: every commit is on origin/main'
+        if bf.get('same_content'):
+            return 'GONE', (f'{WORKTREE_MISSING}; branch {branch} delivered: its {bf.get("files")} file(s) '
+                            'are identical on origin/main (squash merge)')
+        parts = [f'{WORKTREE_MISSING}; branch {branch} holds {bf["past_base"]} commit(s) past the payload base']
+        if bf.get('past_target') is None:
+            parts.append('delivery to origin/main not measured')
+        else:
+            fresh = bf.get('target_fresh')
+            parts.append(f'{bf["past_target"]} not reachable from origin/main'
+                         + ('' if fresh else ' (origin/main stale: fetch the runtime clone)' if fresh is False
+                            else ' (origin/main freshness unverified)'))
+            if 'same_content' in bf:
+                parts.append(f'its {bf.get("files")} file(s) differ on origin/main (undelivered, or changed '
+                             'on main since)')
+        if not pr.get('number'):
+            parts.append('no PR recorded')
+        elif bf.get('past_pr') is None:
+            parts.append(f'PR #{pr["number"]} recorded, its coverage of the branch not measured')
+        else:
+            parts.append(f'PR #{pr["number"]} {pr.get("state") or ""} carries an older head, the branch is '
+                         f'{bf["past_pr"]} commit(s) past it'.replace('  ', ' '))
+        return 'STRANDED', '; '.join(parts)
 
     def refresh_prs(self, led):
         seen = {}
@@ -701,8 +784,9 @@ class Landing:
     def say_stranded(self, led, prefix):
         gids = self.stranded(led)
         if gids:
-            self.say(f'{prefix}{len(gids)} stranded grain(s) - worktree missing, branch ahead of its base, '
-                     'no PR: ' + ', '.join(f'{g} ({led["grains"][g].get("branch")})' for g in gids))
+            self.say(f'{prefix}{len(gids)} stranded grain(s) - worktree missing, branch work not shown on a '
+                     'PR or on origin/main (see each note): '
+                     + ', '.join(f'{g} ({led["grains"][g].get("branch")})' for g in gids))
         return gids
 
     def summary(self, led):

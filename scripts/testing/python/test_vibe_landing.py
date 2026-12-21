@@ -219,22 +219,54 @@ class ReadTreeTests(unittest.TestCase):
     def test_missing_worktree(self):
         self.assertEqual(self.org.read_tree(os.path.join(self.tmp, 'nope'), self.base, []), {'exists': False})
 
-    def test_branch_ahead_of_its_base_in_the_runtime_clone(self):
-        # #5558: the worktree of a grain is gone, its branch stays in the runtime clone
+    def test_branch_facts_in_the_runtime_clone(self):
+        # #5558: the worktree of a grain is gone, its branch stays in the runtime clone. What it holds
+        # is measured against the recorded PR head and against origin/main (review on 72e568b0)
         org = vl.Landing({'ledger': os.path.join(self.tmp, 'l.json'), 'runtime': self.wt})
         self.g('checkout', '-q', '-b', 'wt/vibe-g1')
+        heads = []
         for n in (1, 2):
             self.write('A/x.ipynb', f'base\nreading {n}\n')
             self.g('commit', '-q', '-am', f'checkpoint {n}')
+            heads.append(self.g('rev-parse', 'HEAD').strip())
         self.g('checkout', '-q', '-b', 'wt/vibe-g2', self.base)
-        self.assertEqual(org.branch_ahead('wt/vibe-g1', self.base), 2)
-        self.assertEqual(org.branch_ahead('wt/vibe-g2', self.base), 0)
-        self.assertIsNone(org.branch_ahead('wt/vibe-absent', self.base))
-        self.assertIsNone(org.branch_ahead('wt/vibe-g1', None))
+        self.write('A/x.ipynb', 'base\nreading 2\n')      # a squash of g1: same content, no shared commit
+        self.g('commit', '-q', '-am', 'squash of g1')
+        squash = self.g('rev-parse', 'HEAD').strip()
+        stale = {'sha': self.base, 'fresh': False}
+        f = org.branch_facts('wt/vibe-g1', self.base, heads[0] + '*', ['A/x.ipynb'], stale)
+        self.assertEqual((f['tip'], f['past_base'], f['past_pr'], f['past_target']), (heads[1], 2, 1, 2))
+        self.assertEqual((f['files'], f['same_content'], f['target_fresh']), (1, False, False))
+        self.assertEqual(org.branch_facts('wt/vibe-g1', self.base, target={'sha': heads[1]})['past_target'], 0)
+        f = org.branch_facts('wt/vibe-g1', self.base, None, ['A/x.ipynb'], {'sha': squash, 'fresh': True})
+        self.assertEqual((f['past_target'], f['same_content']), (2, True))
+        self.assertNotIn('past_pr', f)
+        f = org.branch_facts('wt/vibe-g1', self.base, None, ['B/x.ipynb'], {'sha': squash})
+        self.assertEqual((f['files'], f['same_content']), (1, True))      # target renamed: whole diff compared
+        self.assertEqual(org.branch_facts('wt/vibe-g1', self.base, heads[1]),
+                         {'tip': heads[1], 'past_base': 2, 'past_pr': 0})
+        self.assertEqual(org.branch_facts('wt/vibe-g2', squash, target=stale), {'tip': squash, 'past_base': 0})
+        self.assertIsNone(org.branch_facts('wt/vibe-absent', self.base))
+        self.assertIsNone(org.branch_facts('wt/vibe-g1', None))
         gone = vl.Landing({'ledger': os.path.join(self.tmp, 'l.json'), 'runtime': os.path.join(self.tmp, 'nope')})
-        self.assertIsNone(gone.branch_ahead('wt/vibe-g1', self.base))
-        e = {'worktree': os.path.join(self.tmp, 'nope'), 'base': self.base, 'branch': 'wt/vibe-g1'}
-        self.assertEqual(org.grain_facts(e), {'exists': False, 'branch_ahead': 2})
+        self.assertIsNone(gone.branch_facts('wt/vibe-g1', self.base))
+
+    def test_target_state_reads_origin_main_and_its_freshness(self):
+        org = vl.Landing({'ledger': os.path.join(self.tmp, 'l.json'), 'runtime': self.wt})
+        self.assertEqual(org.target_state(), {'sha': None, 'fresh': None})
+        self.g('update-ref', 'refs/remotes/origin/main', self.base)
+        self.assertEqual(org.target_state(), {'sha': self.base, 'fresh': None})      # no readable remote
+        self.g('checkout', '-q', '-b', 'side')
+        self.write('A/x.ipynb', 'side\n')
+        self.g('commit', '-q', '-am', 'side')
+        side = self.g('rev-parse', 'HEAD').strip()
+        remote = os.path.join(self.tmp, 'remote.git')
+        subprocess.run(['git', 'clone', '-q', '--bare', self.wt, remote], check=True, capture_output=True)
+        subprocess.run(['git', '-C', remote, 'update-ref', 'refs/heads/main', self.base], check=True)
+        self.g('remote', 'add', 'origin', remote)
+        self.assertEqual(org.target_state(), {'sha': self.base, 'fresh': True})
+        subprocess.run(['git', '-C', remote, 'update-ref', 'refs/heads/main', side], check=True)
+        self.assertEqual(org.target_state(), {'sha': self.base, 'fresh': False})
 
 
 class FakeWorld:
@@ -330,6 +362,21 @@ class LedgerFlowTests(unittest.TestCase):
     def status(self):
         return self.org.cmd_status()
 
+    def branch_world(self, facts, target=None):
+        """Stub the runtime clone (#5558): every branch answers `facts`; returns the record of asks."""
+        asked = []
+        self.org.target_state = lambda: target or {'sha': 'm' * 40, 'fresh': True}
+        self.org.branch_facts = (lambda branch, base, pr_head, targets, tgt:
+                                 asked.append((branch, base, pr_head, targets)) or dict(facts, tip='t' * 40))
+        return asked
+
+    def open_pr_on_current_head(self, gid, number=42, state='OPEN'):
+        self.status()
+        with self.org.ledger() as led:
+            e = led['grains'][gid]
+            e.update(state='PR_OPEN', pr={'number': number, 'state': state, 'head': e['head']})
+            return e['head']
+
     # reconcile / orphans / gates
     def test_reconcile_states_and_orphans(self):
         self.dispatch('g1-casestudies-a', '13410', ['C/a.ipynb'], T0 - dt.timedelta(hours=1))
@@ -350,15 +397,17 @@ class LedgerFlowTests(unittest.TestCase):
         # #5558: GONE was SETTLED for good, so a branch still holding the grain's commits never
         # reached a PR and left only a ledger line
         wt = self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
-        asked = []
-        self.org.branch_ahead = lambda branch, base: asked.append((branch, base)) or 2
+        asked = self.branch_world({'past_base': 2, 'past_target': 2, 'target_fresh': True, 'files': 1,
+                                   'same_content': False})
         del self.facts[wt]
         self.assertEqual(self.status(), 0)
         e = self.ledger()['grains']['g1-casestudies-a']
         self.assertEqual(e['state'], 'STRANDED')
         self.assertEqual(e['branch'], 'wt/vibe-g1-casestudies-a')
-        self.assertIn('holds 2 commit(s)', e['note'])
-        self.assertEqual(asked, [('wt/vibe-g1-casestudies-a', BASE)])
+        for part in ('holds 2 commit(s) past the payload base', '2 not reachable from origin/main;',
+                     'its 1 file(s) differ on origin/main', 'no PR recorded'):
+            self.assertIn(part, e['note'])
+        self.assertEqual(asked, [('wt/vibe-g1-casestudies-a', BASE, None, ['C/a.ipynb'])])
         self.assertIn('STRANDED: 1 stranded grain(s)', self.out.getvalue())
         self.assertIn('g1-casestudies-a (wt/vibe-g1-casestudies-a)', self.out.getvalue())
         self.status()      # re-read at every pass, never settled
@@ -371,7 +420,7 @@ class LedgerFlowTests(unittest.TestCase):
         # #5558: a transient « worktree missing » does not settle the grain for good
         wt = self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=1))
         facts = self.facts.pop(wt)
-        self.org.branch_ahead = lambda branch, base: 0
+        self.branch_world({'past_base': 0})
         self.status()
         e = self.ledger()['grains']['g1-casestudies-a']
         self.assertEqual((e['state'], e['note']), ('GONE', vl.WORKTREE_MISSING))
@@ -388,6 +437,55 @@ class LedgerFlowTests(unittest.TestCase):
         self.org.read_tree = lambda *a: self.fail('a settled GONE grain was read again')
         self.status()
         self.assertEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'GONE')
+
+    def test_missing_worktree_carried_by_its_open_pr_stays_pr_open(self):
+        # review on 72e568b0: a grain in PR_OPEN whose worktree is gone was STRANDED « no PR »
+        wt = self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        head = self.open_pr_on_current_head('g1-casestudies-a')
+        asked = self.branch_world({'past_base': 1, 'past_pr': 0, 'past_target': 1, 'same_content': False,
+                                   'files': 1})
+        del self.facts[wt]
+        self.status()
+        e = self.ledger()['grains']['g1-casestudies-a']
+        self.assertEqual((e['state'], e['pr']['number']), ('PR_OPEN', 42))
+        self.assertIn('carried by PR #42', e['note'])
+        self.assertEqual(asked[0][2], head)
+        self.assertNotIn('STRANDED', self.out.getvalue())
+        self.assertNotIn('no PR', self.out.getvalue())
+        self.world.pr_state[42] = 'MERGED'
+        self.org.cmd_status(refresh_prs=True)
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'MERGED')
+
+    def test_branch_past_its_pr_head_is_stranded_and_names_the_pr(self):
+        # review on 72e568b0: the branch may have advanced since the PR head, not all of it is covered
+        wt = self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.open_pr_on_current_head('g1-casestudies-a')
+        self.branch_world({'past_base': 3, 'past_pr': 1, 'past_target': 3, 'target_fresh': False,
+                           'same_content': False, 'files': 1})
+        del self.facts[wt]
+        self.status()
+        e = self.ledger()['grains']['g1-casestudies-a']
+        self.assertEqual(e['state'], 'STRANDED')
+        self.assertIn('PR #42 OPEN carries an older head, the branch is 1 commit(s) past it', e['note'])
+        self.assertIn('3 not reachable from origin/main (origin/main stale: fetch the runtime clone)', e['note'])
+        self.assertNotIn('no PR', self.out.getvalue())
+
+    def test_branch_delivered_on_main_is_settled_gone(self):
+        # review on 72e568b0: base..branch is not what main misses — ancestry, then squash content
+        for gid, bf, why in (('g1-casestudies-a', {'past_base': 16, 'past_target': 0}, 'every commit is on'),
+                             ('g2-casestudies-b', {'past_base': 2, 'past_target': 2, 'same_content': True,
+                                                   'files': 2}, 'its 2 file(s) are identical on')):
+            with self.subTest(gid=gid):
+                wt = self.dispatch(gid, '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+                asked = self.branch_world(bf)
+                del self.facts[wt]
+                self.status()
+                e = self.ledger()['grains'][gid]
+                self.assertEqual(e['state'], 'GONE')
+                self.assertIn(why + ' origin/main', e['note'])
+                self.assertNotIn('STRANDED:', self.out.getvalue())
+                self.status()
+                self.assertEqual(len([a for a in asked if a[0] == f'wt/vibe-{gid}']), 1)      # settled
 
     def test_live_worker_is_running(self):
         wt = self.dispatch('g1-casestudies-a', '13410', ['C/a.ipynb'], T0 - dt.timedelta(hours=9))
