@@ -2,6 +2,7 @@
 
 **Créé le** 2026-08-05 — clôture de #3032, sur cadrage utilisateur.
 **Amendé le** 2026-09-16 — sérialisation des actions publiques au sein d'une session.
+**Amendé le** 2026-12-21 — identité épinglée par processus (#5533) : enveloppes `gh-as.sh` / `gh-as.ps1`, organe de mesure `count-gh-auth-switches.py`.
 
 ---
 
@@ -69,6 +70,128 @@ Le correctif est local à l'orchestrateur : il groupe toujours les **lectures** 
 émet les **actions publiques** une par une. Ce n'est ni un verrou de la machine ni une tentative de
 contrôler les autres sessions ; un autre processus peut toujours basculer l'identité, raison pour
 laquelle la garde inline reste obligatoire sur chaque action.
+
+## Identité épinglée par processus (#5533) — `gh-as.sh` / `gh-as.ps1`
+
+La garde inline laisse le problème entier : chaque `gh auth switch` réécrit `hosts.yml` pour tous les
+processus de la machine, et deux sessions qui basculent se marchent dessus (19/12, ai-01 : dépôts
+privés en 404 pendant sept minutes après la bascule d'une session voisine). `gh` (≥ 2.40) sait faire
+mieux : `gh auth token --user X` lit le jeton **stocké** du compte sans changer le compte actif, et
+`GH_TOKEN` ne s'applique qu'au **processus** qui le porte.
+
+### La forme brute
+
+```bash
+token="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --user <compte>)" \
+  && [ "$(GH_TOKEN="$token" gh api user --jq .login)" = "<compte>" ] \
+  && GH_TOKEN="$token" gh pr review N --approve --body-file review.md
+```
+
+Le compte doit être **stocké** sur le siège (`gh auth status` le liste). Jamais de jeton dans un
+`echo`, un log ou une ligne de commande ; `bash -x` est à couper — les enveloppes font `set +x`.
+
+### Les enveloppes — `scripts/github/gh-as.sh` et `scripts/github/gh-as.ps1`
+
+```bash
+bash scripts/github/gh-as.sh <compte> <gh args...>
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/github/gh-as.ps1 `
+    -Account <compte> pr review 5606 --repo jsboige/roo-extensions --approve --body-file "$TEMP/review.md"
+```
+
+Contrat, identique aux deux (24 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
+pwsh 7.6.11 / Pester 5.7.1 et sous powershell.exe 5.1 / Pester 6.2.0 ; 6 mutants tués) :
+
+- la lecture du jeton stocké (`gh auth token --user`) se fait avec `GH_TOKEN` / `GITHUB_TOKEN`
+  **retirés** de l'environnement — un `GH_TOKEN` d'appelant ne fausse pas le compte lu ;
+- l'identité est **assertée** (`GET /user` sous ce jeton) avant toute action : le jeton doit résoudre
+  vers le compte demandé (comparaison insensible à la casse) ;
+- la commande tourne avec `GH_TOKEN` dans l'environnement de **ce seul** processus `gh` ; le compte
+  actif du siège et l'environnement de l'appelant ne bougent pas (restaurés à chaque sortie) ;
+- le jeton ne sort jamais : ni stdout, ni stderr, ni journal. stdout = celui de `gh`, et une seule
+  ligne de trace sur stderr ;
+- refus : `gh auth ...` → **64** avant tout appel (l'enveloppe remplace la bascule, elle ne sert
+  jamais de jeton) ; aucun credential stocké → **2** ; identité non assertable ou différente → **3** ;
+  usage → **64** ; `gh` absent → **127**. Dans tous ces cas rien n'est exécuté. Sinon, code de
+  sortie de `gh`, arguments intacts (espaces compris).
+
+Prérequis : `gh >= 2.40` (multi-comptes, `gh auth token --user`).
+
+### Ce que le point « git » a mesuré (2026-12-21, po-2024)
+
+`git` suit le même `GH_TOKEN` (helper `gh auth git-credential`). Mesuré sur po-2024 depuis un
+répertoire neutre (le `.git/config` du checkout principal porte un `insteadOf` local qui réécrit
+`https://github.com/jsboige/`), matrice à deux identités vivantes : le credential actif `jsboige` et
+le jeton d'installation de l'App de la lane (`coursia-lane-po-2024[bot]`).
+
+| Cas | `GH_TOKEN` | Dépôt | `git ls-remote` |
+|---|---|---|---|
+| A | absent | `jsboige/Maintenance` (privé, hors installation) | **0** (88 têtes) — credential actif |
+| B | jeton App | `jsboige/Maintenance` | **128** `remote: Repository not found.` |
+| C | jeton App | `jsboige/roo-extensions` (dans l'installation) | **0** (29 têtes) |
+| D | jeton `jsboige` | `jsboige/roo-extensions` | 0 |
+| E | jeton `jsboigeEpita` (stocké, mort) | idem | **128** `remote: Invalid username or token` |
+
+Le point git **discrimine** : le même dépôt privé répond 0 sous `jsboige` et 128 sous le jeton de
+l'App. Aucun secret n'a été lu dans la sortie.
+
+Observation (à ne pas « réparer » à l'aveugle) : le compte `jsboigeEpita` a une entrée keyring
+morte (`gh auth status` : « Failed to log in » ; son jeton rend 401 sur `/user`). L'enveloppe le
+refuse en 3 (fail-closed) — comportement attendu. Pas de `gh auth logout` : une entrée stockée ne
+se supprime pas sans preuve.
+
+### L'organe de mesure — `scripts/diagnostic/count-gh-auth-switches.py`
+
+Compte, dans les transcripts Claude Code (`~/.claude/projects/**/*.jsonl`), les occurrences de
+`gh auth <switch|login|logout|token>` et de `gh-as.sh` / `gh-as.ps1` dans les commandes shell
+(`Bash`, `PowerShell`) ; il **distingue l'invocation de la mention** (commentaire, heredoc littéral,
+chaîne citée) et classe l'exposition d'une lecture de jeton : `pinned`, `piped`, `argv`, `echo`,
+`heredoc`, `bare`. Un *finding* = une invocation `switch`/`login`/`logout`, ou une lecture de jeton
+en `echo`/`heredoc`/`bare`. L'organe n'imprime **jamais** le texte d'une commande ni un nom de
+compte : horodatage, type, classe d'exposition, projet, session tronquée, ligne du transcript.
+
+```bash
+python scripts/diagnostic/count-gh-auth-switches.py --since-hours 24        # exit 0 propre, 2 finding(s)
+python scripts/diagnostic/count-gh-auth-switches.py --since-hours 24 --json # rapport complet
+python scripts/diagnostic/count-gh-auth-switches.py --since-hours 0         # tout l'historique
+python scripts/diagnostic/count-gh-auth-switches.py --selftest              # classifieur + transcript factice
+```
+
+Mesures sur po-2024 (2026-12-21 ; test unitaire : `scripts/testing/python/test_count_gh_auth_switches.py`) :
+
+- **24 h** (depuis 2026-12-20T21:04:31Z) : 1 786 fichiers, 7 096 commandes shell, **0 `gh auth
+  switch` invoqué** (0 login, 0 logout ; 20 mentions), 30 lectures de jeton (`pinned` 29, `piped` 1,
+  aucune exposition dangereuse), 5 appels `gh-as` — **RESULT: clean** (199 s).
+- **7 jours** : 0 invocation de `switch` (1 mention), 43 lectures de jeton (`pinned` 41, `piped` 1,
+  `echo` 1), 5 appels `gh-as` ; **1 finding** : lecture de jeton en `echo` par une autre lane
+  (`d--dev-coursia`, 2026-12-14T21:52:31Z, session=645ad256, ligne 40517).
+- **Tout l'historique** : 1 786 fichiers, 514 285 commandes ; 1 255 invocations de `switch` dans
+  1 250 commandes — 83 jours en portent, le dernier le **2026-12-13** (17) ; `d--dev-roo-extensions`
+  en concentre 1 246 (3 lectures de jeton, 5 `gh-as`), `d--dev-coursia` 5. Lectures de jeton :
+  `pinned` 2 855, `argv` 365, `bare` 63, `piped` 20, `echo` 6, `heredoc` 1 ; 1 325 findings.
+
+Le `switch` n'est donc plus invoqué sur po-2024 depuis le 13/12. Côté ai-01, le critère « zéro
+`gh auth switch` depuis les lanes migrées sur 24 h » (volet 3 de #5533) se relève avec cet organe,
+par la méthode de Maintenance.
+
+### État de la migration des règles
+
+Règles, commandes et docs qui citent encore la bascule gardée (relevé du 2026-12-21 ; **rien n'est
+modifié par ce lot** — la bascule gardée reste la règle en vigueur jusqu'à leur migration) :
+
+- instructions à migrer vers la forme épinglée : `.claude/rules/pr-mandatory.md:34`,
+  `.claude/commands/coordinate.md:644,649`, `docs/harness/reference/pr-workflow-guards.md:111-112,135`,
+  `docs/harness/reference/pr-trivial-merge-policy.md:38-39`,
+  `docs/harness/coordinator-specific/scheduled-coordinator.md:211,215`,
+  `docs/harness/HARNESS-OVERVIEW.md:89`, `docs/scheduler/connector-v3-spec.md:32` ;
+- mentions descriptives (aucun geste) : `docs/harness/reference/github-rate-limit-instrument.md:130,141`,
+  `scripts/scheduling/start-claude-worker.ps1:1111` (« jamais de gh auth switch » — déjà conforme) ;
+- hors de ce dépôt : sous-module `mcps/internal` (`nb_coder_driver.py:317`).
+
+`docs/harness/reference/issue-state-block.md:73` utilise déjà la forme brute épinglée. Aucune règle
+globale (`~/.claude/CLAUDE.md`, `~/.claude/rules/`) ne cite la bascule au 2026-12-21 (0 occurrence).
 
 ## Ce qu'on ne fait **pas** — et pourquoi
 
