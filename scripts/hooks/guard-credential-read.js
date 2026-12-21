@@ -3680,7 +3680,28 @@ function heredocBody(text, abs, m, ix, fromAbs) {
 // remonter les relais `cat`/`tee`) et, par groupe ouvert, l'etat du pipeline
 // exterieur mis de cote (revue du 21/12).
 function pipeStageState() {
-  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [], stack: [] };
+  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [], stack: [], inherited: {} };
+}
+
+// Amont herite d'un groupe ouvert, par profondeur : la source que le groupe
+// reçoit de l'exterieur (revue du 21/12). Un separateur ou un `||` DANS le
+// groupe ne coupe pas l'entree (mesure 21/12, vrai bash) : l'amont herite de
+// la profondeur courante est restaure, sans remonter au-dela (`||` d'une
+// liste : la commande suivante n'a plus d'entree). Sans groupe ouvert (ou
+// sans amont herite a ce niveau) : pas d'amont.
+function restoreInherited(st) {
+  if (st.depth > 0) {
+    const inh = st.inherited[st.depth];
+    if (inh) {
+      st.upStart = inh.start;
+      st.upEnd = inh.end;
+      st.chain = inh.chain.slice();
+      return;
+    }
+  }
+  st.upStart = -1;
+  st.upEnd = -1;
+  st.chain = [];
 }
 
 // `{` ou `(` qui ouvre un groupe ou un sous-shell : `{` est un mot a lui seul
@@ -3741,9 +3762,20 @@ function pipeStage(text, nameIdx, st) {
       if (opensGroup(text, st.i)) {
         st.stack.push({ stageStart: st.stageStart, upStart: st.upStart, upEnd: st.upEnd, chain: st.chain });
         st.depth += 1;
-        st.upStart = -1;
-        st.upEnd = -1;
-        st.chain = [];
+        // Revue du 21/12 (6448030280) : un groupe alimente de l'exterieur GARDE
+        // l'amont herite -- `echo '…' | ( pwsh -Command - )` lit (mesure 21/12,
+        // vrai bash ; `main` refusait, la tete passait). La chaine est copiee
+        // pour que les `|` interieurs ne l'ecrasent pas, et l'etage du groupe
+        // commence apres son ouvreur. En bash reel un `;`/`&&`/`||` DANS le
+        // groupe ne coupe pas l'entree : le groupe garde son stdin (mesure
+        // 21/12 : `( echo hi; pwsh -Command - )`, `( true; pwsh -Command - )`,
+        // `( cat /dev/null; pwsh -Command - )` impriment le marqueur ; un `|`
+        // interieur, lui, remplace l'amont par sa source -- `cat -` en relais
+        // remonte la chaine heritee). Un separateur restaure donc l'amont
+        // herite ; le groupe reste un seul etage du pipeline exterieur.
+        st.chain = st.chain.slice();
+        st.inherited[st.depth] = st.upStart >= 0 ? { start: st.upStart, end: st.upEnd, chain: st.chain } : null;
+        st.stageStart = st.i + 1;
         st.i += 1;
         continue;
       }
@@ -3761,16 +3793,14 @@ function pipeStage(text, nameIdx, st) {
     }
     if (c === "\n" || c === ";" || (c === "&" && !isRedirectAmp(text, st.i))) {
       st.stageStart = st.i + 1;
-      st.upStart = -1;
-      st.chain = [];
+      restoreInherited(st);
       st.i += 1;
       continue;
     }
     if (c === "|") {
       if (text[st.i + 1] === "|") {
         st.stageStart = st.i + 2;
-        st.upStart = -1;
-        st.chain = [];
+        restoreInherited(st);
         st.i += 2;
         continue;
       }

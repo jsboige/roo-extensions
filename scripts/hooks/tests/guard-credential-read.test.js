@@ -4860,6 +4860,67 @@ deny("Bash : eval dans un eval -> heredoc, bloc commentaire (STDIN101)", "Bash",
 pass("Bash : eval dans un eval -> heredoc, sans cible (STDIN102)", "Bash", {
   command: "eval \"eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB\"",
 });
+// Revue ai-01 du 21/12 20:24Z (6448030280, CHANGES_REQUESTED) : un groupe ou
+// un sous-shell ALIMENTE de l'exterieur perdait l'etage amont (pipeStage
+// remettait upStart = -1 a l'ouverture) : `echo '...' | ( pwsh -Command - )`
+// passait sur la tete, refuse sur `main` (les deux relus par scanCommand).
+// Correctif : a l'ouverture l'amont herite est garde (chaine copiee) ; seuls
+// un separateur ou un `|` DANS le groupe le coupent. Lecture reelle mesuree
+// par la revue sur ai-01 (echo | ( pwsh -Command - ) imprime le marqueur).
+deny("Bash : sous-shell alimente de l'exterieur -> ( pwsh -Command - ), bloc commentaire (STDIN103)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( pwsh -Command - )",
+});
+deny("Bash : groupe alimente de l'exterieur -> { pwsh -Command - ; }, bloc commentaire (STDIN104)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | { pwsh -Command - ; }",
+});
+deny("Bash : sous-shell alimente -> ( pwsh -c - ), bloc commentaire (STDIN105)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( pwsh -c - )",
+});
+deny("Bash : sous-shell alimente -> ( exec pwsh -Command - ), bloc commentaire (STDIN106)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( exec pwsh -Command - )",
+});
+deny("Bash : sous-shell alimente -> ( timeout 5 pwsh -Command - ), bloc commentaire (STDIN107)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( timeout 5 pwsh -Command - )",
+});
+deny("Bash : sous-shell alimente -> ( pwsh -Command - ) > out.txt, bloc commentaire (STDIN108)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( pwsh -Command - ) > out.txt",
+});
+deny("Bash : apres &&, sous-shell alimente -> ( pwsh -Command - ), bloc commentaire (STDIN109)", "Bash", {
+  command: "true && echo 'Get-Content <# x #> .env' | ( pwsh -Command - )",
+});
+deny("Bash : heredoc -> ( pwsh -Command - ), bloc commentaire (STDIN110)", "Bash", {
+  command: "cat <<'B' | ( pwsh -Command - )\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : sous-shell imbrique alimente -> ( ( pwsh -Command - ) ), bloc commentaire (STDIN111)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( ( pwsh -Command - ) )",
+});
+deny("Bash : sous-shell alimente -> ( eval 'pwsh -Command -' ), bloc commentaire (STDIN112)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( eval 'pwsh -Command -' )",
+});
+// Contre-epreuves de la revue : sans cible passe. Un separateur ou un `|`
+// DANS le groupe NE COUPE PAS l'entree (revue du 21/12 prescrivait le
+// contraire ; mesure 21/12 sur po-2027, vrai bash + pwsh : `( echo hi; pwsh
+// -Command - )`, `( true; pwsh -Command - )`, `( cat /dev/null; pwsh
+// -Command - )`, `( cat - | pwsh -Command - )` impriment le marqueur — le
+// groupe herite son stdin et le consommateur final le lit) : refuse.
+pass("Bash : sous-shell alimente, sans cible (STDIN113)", "Bash", {
+  command: "echo 'Get-Date' | ( pwsh -Command - )",
+});
+pass("Bash : groupe alimente, sans cible (STDIN114)", "Bash", {
+  command: "echo 'Write-Host ok' | { pwsh -Command - ; }",
+});
+deny("Bash : separateur DANS le sous-shell : l'entree du groupe est conservee, mesure (STDIN115)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( echo hi; pwsh -Command - )",
+});
+deny("Bash : `|` interieur avec relais cat - : la source heritee est remontee, mesure (STDIN116)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( cat - | pwsh -Command - )",
+});
+deny("Bash : `&&` dans le sous-shell : l'entree du groupe est conservee, mesure (STDIN117)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( true && pwsh -Command - )",
+});
+pass("Bash : `|` interieur sans relais : la source interieure remplace l'amont (STDIN118)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( echo Write-Host | pwsh -Command - )",
+});
 // G. Temps (#5571) : `"pwsh" -NoProfile ` repete sur une commande n'est plus
 // exponentiel (PS_VALUE : la branche mot nu matchait aussi une valeur quotee,
 // deux facons par interrupteur -> n=18 782 ms sur po-2027, n=30 sans fin en

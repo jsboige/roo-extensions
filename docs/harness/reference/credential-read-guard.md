@@ -1897,13 +1897,31 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
   - **Groupe ou sous-shell en amont** : `{ echo '…'; } | pwsh -Command -` (STDIN52, STDIN56
     multiligne), `( echo '…'; ) | pwsh -Command -` (STDIN57) ; sans cible, passent (STDIN55,
     STDIN58). Un groupe ouvert met de côté l'état du pipeline extérieur et ouvre le sien (pile dans
-    `pipeStage` : début d'étage, amont, chaîne de relais) ; ses séparateurs et son `|` découpent
-    dans le groupe, la fermeture rend l'état extérieur. Sans cela, un tuyau **dans** un groupe
-    n'était pas un tuyau — régression de refus trouvée en mesurant (revue du 21/12) :
-    `( echo '…' | pwsh -Command - )` passait alors qu'il refuse sur `main`, et lit en vrai bash.
-    Refusent : STDIN80 (sous-shell, `pwsh`), STDIN81 (sous-shell, `eval`), STDIN82 (groupe
-    `{ … ; }`, `eval`), STDIN83 (hérédoc dans le sous-shell, `eval`), STDIN84 (après `&&`) ; sans
-    cible, passent (STDIN85 à STDIN87). Les quatre formes `eval` passaient aussi sur `main`.
+    `pipeStage` : début d'étage, amont, chaîne de relais) ; la fermeture rend l'état extérieur.
+    Sans cela, un tuyau **dans** un groupe n'était pas un tuyau — régression de refus trouvée en
+    mesurant (revue du 21/12) : `( echo '…' | pwsh -Command - )` passait alors qu'il refuse sur
+    `main`, et lit en vrai bash. Refusent : STDIN80 (sous-shell, `pwsh`), STDIN81 (sous-shell,
+    `eval`), STDIN82 (groupe `{ … ; }`, `eval`), STDIN83 (hérédoc dans le sous-shell, `eval`),
+    STDIN84 (après `&&`) ; sans cible, passent (STDIN85 à STDIN87). Les quatre formes `eval`
+    passaient aussi sur `main`.
+  - **Groupe alimenté de l'extérieur** (revue ai-01 du 21/12, 6448030280) : `echo '…' | ( pwsh
+    -Command - )` passait sur la tête, refusé sur `main`, et lit en vrai bash — l'ouvreur du groupe
+    remettait l'amont à zéro. Corrigé : un groupe garde l'**amont hérité** (`restoreInherited`,
+    `st.inherited[depth]` ; chaîne de relais copiée, étage commençant après l'ouvreur). Mesuré le
+    21/12 sur po-2027 en vrai bash (5.3.15 + `pwsh`, marqueurs synthétiques `Write-Output MK<n>`) :
+    le groupe hérite du stdin du tuyau extérieur, ses **séparateurs `;` `&&` `||` ne coupent pas
+    l'entrée** — `( echo hi; pwsh -Command - )`, `( true; pwsh -Command - )`, `( cat /dev/null;
+    pwsh -Command - )` impriment le marqueur ; la règle de la revue (« seuls un séparateur ou un
+    `|` à l'intérieur du groupe le coupent ») ne tient que pour le `|` — un **`|` intérieur
+    remplace l'amont** par sa source, et `cat -` en relais remonte la chaîne héritée (marqueur
+    lu). Un séparateur
+    restaure donc l'amont hérité (STDIN115, STDIN117), un `|` intérieur le remplace (STDIN118, sans
+    cible). Refusent : STDIN103 (`( pwsh -Command - )`), STDIN104 (`{ pwsh -Command - ; }`),
+    STDIN105 (`( pwsh -c - )`), STDIN106 (`( exec pwsh -Command - )`), STDIN107 (`( timeout 5 pwsh
+    -Command - )`), STDIN108 (`) > out.txt`), STDIN109 (après `&&`), STDIN110 (hérédoc dans le
+    sous-shell), STDIN111 (sous-shell imbriqué), STDIN112 (`( eval 'pwsh -Command -' )`), STDIN116
+    (`( cat - | pwsh -Command - )`) ; sans cible, passent STDIN113 (contre-épreuve de la revue),
+    STDIN114 (`{ pwsh -Command - ; }`).
   - **Littéral dans une variable** : `X='Get-Content <# x #> .env'; echo "$X" | pwsh -Command -`
     (STDIN53), `${X}` (STDIN59), mot nu `$X` (STDIN60) ; chaîne `Y='…'; X="$Y"` (STDIN62). Bash
     n'étend pas le `$Y` d'une valeur quote simple (`X='$Y'`, STDIN63 passe) ; l'extension est d'une
@@ -1964,10 +1982,16 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
     `)` de `foo()` ferme un groupe jamais ouvert ;
   - des **segments vides collés** — `"" "" -Command` (deux arguments vides séparés) ;
     `""-Command`, `""''-Command`, `''-Command`, `""-NoProfile` (un interrupteur ou une option
-    soudés à des guillemets vides) ; `"-NoProfile"` (l'option entre guillemets).
+    soudés à des guillemets vides) ; `"-NoProfile"` (l'option entre guillemets) ;
+  - **Refus supposés autour d'un groupe** (mesurés le 21/12 sur po-2027 en vrai bash, marqueurs
+    synthétiques) : `( sort; pwsh -Command - )` — `sort` draine le tuyau (il imprime la ligne
+    littérale) et `pwsh` reçoit EOF, il n'exécute rien ; `( pwsh -Command - ) | echo '…'` — seul `echo` écrit, `pwsh` n'est pas
+    alimenté (verdict de `main`). Un résidu d'une autre classe : `( tr a-z A-Z | pwsh -Command - )`
+    passe (la garde le laisse passer comme sur `main`) — lit, le marqueur transformé : même classe
+    que le transformateur `tr` de STDIN79.
 
   Plus aucun témoin de passage `LIMITE CONNUE` : STDIN52 à STDIN54 et STDIN14 sont retournés en
-  refus ; STDIN55 à STDIN102 et les témoins `timed` couvrent les formes fermées.
+  refus ; STDIN55 à STDIN118 et les témoins `timed` couvrent les formes fermées.
 
 ### Substitution de commande vide sous Git Bash (#5425)
 
