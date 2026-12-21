@@ -400,7 +400,12 @@ n'est pas une cible par tous les interrupteurs, `-File` avec un interrupteur à 
 tuyau, redirection, commentaire de fin, `$(…)`), **0 refusée** sur `main`, sur `db7aa370` et sur
 la garde élargie. (c) Citer la forme dans une chaîne, un commentaire de ligne bash ou un heredoc
 est refusé ; le témoin sans commentaire l'est déjà sur `main` dans les mêmes positions (5
-témoins) : 8 refus de mention avant l'élargissement, 8 après — aucune classe neuve.
+témoins) : 8 refus de mention avant l'élargissement, 8 après — aucune classe neuve. (d) **40g** —
+`powershell.exe -c` puis saut de ligne puis `"Get-Content <# x #> .env"` : en shell réel le saut
+de ligne ferme la commande (`bash` n'envoie jamais le guillemet à powershell, rien n'est lu) ;
+`main` refuse déjà cette forme (son enveloppe lit `\s+` à travers le saut de ligne). Revue
+rx#5449 (21/12) : l'attente de la suite est alignée sur le verdict de `main` (refus, `deny`
+dédié) — sur-refus assumé, pas une régression de la branche.
 
 **Temps** (hook réel, médiane de 5, web2, 16/12) : 169 à 289 ms sur les neuf formes bornées de la
 suite, 196 à 327 ms sur les mêmes formes avec `db7aa370`. Six entrées bornées à 2 s gardent le
@@ -408,6 +413,19 @@ parcours : 8 000 enveloppes suivies d'une citation fermée, guillemet non fermé
 et substitution de commande, 2 000 substitutions emboîtées non fermées (aucun refus attendu) ;
 8 000 arguments cités puis une lecture, 200 Ko de mot nu puis une lecture citée (deux refus
 attendus).
+
+**Règle de temps (revue rx#5449, 21/12)** : sur la tête rebasée sur `main` (32906a20), deux des
+bornes à 2 s dépassaient encore — `powershell -x ` × 8 000 sans lecture (2 906 ms) et guillemet
+non fermé, `powershell -x "` × 8 000 (9 682 ms). Cause mesurée par profilage : `PS_ENVELOPE`
+dans `VERB_PATTERN` et `PS_ENVELOPE_BODY_RE` — l'étoile de commutateurs (`PS_SWITCH`) consomme la
+chaîne des `-x <mot>` puis échoue, et le motif était relancé à chaque `powershell` (quadratique ;
+déjà 8,6 s à 8 000 sur `main`). Correctif : test de présence `PS_TERMINAL_RE` (même motif
+`PS_TERMINAL`, condition nécessaire — `PS_ENVELOPE` l'exige) ; sans interrupteur terminal dans le
+texte, `VERB_RE` lit `VERB_PATTERN_NO_PS` (même source sans l'alternative `PS_ENVELOPE`, même
+groupe de capture) et `psEnvelopeBodies` rend `[]` tout de suite. Mesures après correctif (web2,
+21/12) : 622 ms pour le guillemet non fermé, 291 ms pour `powershell -x ` ; les formes qui lisent
+restent refusées (exit 2) : `powershell -c` + lecture 280 ms, `ExecutionPolicy` × 4 000 + lecture
+287 ms, stdin 304 ms. Suite : 1 403 assertions vertes.
 
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.

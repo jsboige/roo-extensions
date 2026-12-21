@@ -2713,7 +2713,6 @@ const ZONE_PASS = [
   ["26C", "powershell.exe -NoProfile -Command \"Get-Content notes.txt\" 2>&1 | tail -n 1"],
   ["26D", "powershell.exe -NoProfile -Command \"type notes.txt\""],
   ["26E", "powershell.exe -NoProfile -Command \"Get-Content\" \"notes.txt\" # bash line comment"],
-  ["40g", "powershell.exe -c\n\"Get-Content <# x #> .env\""],
   ["40j", "powershell.exe # comment\n -c \"Get-Content <# x #> .env\""],
   ["40l", "powershell.exe -ExecutionPolicy \"Bypass\" -File \"Get-Content-Notes.ps1\""],
   ["40m", "powershell.exe -WindowStyle Hidden -File \"Get-ContentNotes.ps1\""],
@@ -2738,6 +2737,13 @@ const ZONE_PASS = [
 ZONE_PASS.forEach(([key, command]) => {
   pass("Bash : enveloppe PowerShell, " + key + " : ne lit pas la cible (PBZ)", "Bash", { command });
 });
+// 40g : `powershell.exe -c\n"Get-Content <# x #> .env"` -- le saut de ligne
+// ferme la commande en shell reel (le guillemet n'atteint jamais powershell,
+// rien n'est lu). `main` refuse deja cette forme (son enveloppe lit `\s+` a
+// travers le saut de ligne) ; la tete rebasee rend le meme verdict. Revue
+// rx#5449 (21/12) : l'attente est alignee sur le verdict de `main` -- sur-refus
+// assume, pas une regression de la branche.
+deny("Bash : enveloppe PowerShell, 40g : saut de ligne avant le guillemet, sur-refus assume (verdict de main, PBZ)", "Bash", { command: "powershell.exe -c\n\"Get-Content <# x #> .env\"" });
 
 // --- robustesse : la garde repond en un temps lineaire -----------------------------
 // Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :

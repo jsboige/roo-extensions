@@ -429,6 +429,24 @@ const VERB_ENVELOPE =
   "|" + CMD_PREFIX +
   "|" + PS_ENVELOPE +
   "|" + BASH_ENVELOPE + ")";
+// Regle de temps (revue rx#5449, 21/12) : un texte sans aucun interrupteur
+// terminal ne peut ouvrir aucune enveloppe PowerShell — le motif PS_ENVELOPE
+// l'exige. Le test de presence est une condition NECESSAIRE : construit sur le
+// motif PS_TERMINAL lui-meme, il ne peut pas manquer une forme que PS_ENVELOPE
+// accepterait. Il eteint deux lectures quadratiques mesurees sur `main`
+// (`powershell -x ` et `powershell -x "` repetes : l'etoile de commutateurs
+// consomme la chaine des `-x <mot>` puis echoue, et le motif etait relance a
+// chaque `powershell` — 8,6 s a 8000 sur `main`, 9,7 s sur la tete rebasee).
+const PS_TERMINAL_RE = new RegExp(PS_TERMINAL, "i");
+// L'enveloppe sans PS_ENVELOPE, pour un texte qui ne porte aucun interrupteur
+// terminal : l'alternative ne peut pas y matcher, la retirer ne change aucun
+// verdict (meme groupe de capture, meme ordre).
+const VERB_ENVELOPE_NO_PS =
+  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  VERB_ASSIGN +
+  "|" + CMD_CHAIN +
+  "|" + CMD_PREFIX +
+  "|" + BASH_ENVELOPE + ")";
 
 // Verbe d'affichage en position de commande : debut, apres un separateur shell,
 // apres une enveloppe (sudo, env, cmd, powershell) ou un mot-cle, ou un prefixe
@@ -496,11 +514,12 @@ const VERB_HEAD =
 // commentaire qui contient `<#`, plus de quatre commentaires consecutifs.
 // Voir la doc.
 const BLOCK_COMMENT = String.raw`(?:<#(?:(?!#>|<#)[\s\S]){0,1024}#>\s*){0,4}`;
-const VERB_PATTERN = new RegExp(
+function verbPatternSource(envelope) {
+  return (
   // branche 1 : un separateur shell (sans le guillemet), le debut du texte, une
   // affectation de PowerShell ou un `$(`, puis une chaine d'enveloppes et la
   // tete du verbe.
-  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?${BLOCK_COMMENT}(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
+  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?${BLOCK_COMMENT}(?:${envelope})*${VERB_HEAD}` +
   // branche 2 : un guillemet, puis une chaine d'enveloppes BORNEE (4 au plus),
   // puis la tete du verbe. La chaine est bornee parce qu'un guillemet est un
   // debut de lecture : sans la borne, chaque guillemet relirait la suite de la
@@ -517,11 +536,16 @@ const VERB_PATTERN = new RegExp(
   // par un autre chemin) ; `main` + #5317 les refuse toutes les six.
   // Le nombre d'enveloppes est borne, la lecture depuis un guillemet est donc
   // bornee elle aussi : les familles mesurees restent sous 0,3 s (12/12).
-  String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${BLOCK_COMMENT}${VERB_HEAD}` +
+  String.raw`|"\s*(?:${envelope}){0,4}${BLOCK_COMMENT}${VERB_HEAD}` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
-  String.raw`|([${VERB_SEP}]\s*)`,
-  "gi"
-);
+  String.raw`|([${VERB_SEP}]\s*)`
+  );
+}
+const VERB_PATTERN = new RegExp(verbPatternSource(VERB_ENVELOPE), "gi");
+// Regle de temps (revue rx#5449, 21/12) : un texte sans interrupteur terminal
+// (cf. PS_TERMINAL_RE) est lu sans l'alternative PS_ENVELOPE, qui ne peut pas y
+// matcher ; meme source, meme groupe de capture (branches 1 et 2).
+const VERB_PATTERN_NO_PS = new RegExp(verbPatternSource(VERB_ENVELOPE_NO_PS), "gi");
 
 // --- #5331, revue ai-01 12/12 23:46Z : la ZONE cmd.exe ------------------------
 //
@@ -657,17 +681,28 @@ const CMD_EXT_RE = new RegExp(
 // alors que `main`, #5317 seule et cette branche seule les passent.
 // Meme contrat qu'une expression globale : `lastIndex` se lit et s'ecrit, et
 // un echec de `exec` le remet a zero.
+let verbLastIndex = 0;
 const VERB_RE = {
   exec(text) {
+    // Regle de temps (revue rx#5449, 21/12) : sans interrupteur terminal dans
+    // le texte, PS_ENVELOPE ne peut matcher nulle part (cf. PS_TERMINAL_RE).
+    const re = PS_TERMINAL_RE.test(text) ? VERB_PATTERN : VERB_PATTERN_NO_PS;
+    re.lastIndex = verbLastIndex;
     let m;
-    while ((m = VERB_PATTERN.exec(text)) !== null) if (m[1] === undefined) return m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1] === undefined) {
+        verbLastIndex = re.lastIndex;
+        return m;
+      }
+    }
+    verbLastIndex = 0;
     return null;
   },
   get lastIndex() {
-    return VERB_PATTERN.lastIndex;
+    return verbLastIndex;
   },
   set lastIndex(value) {
-    VERB_PATTERN.lastIndex = value;
+    verbLastIndex = value;
   },
 };
 
@@ -1965,8 +2000,6 @@ function psZonesOf(text, out) {
     if (walk.first !== -1) out.push([walk.first, walk.last]);
     // chaque enveloppe lit une region disjointe : le parcours reste lineaire
     PS_NAME_RE.lastIndex = Math.max(PS_NAME_RE.lastIndex, Math.min(walk.stop, text.length));
-    // chaque enveloppe lit une region disjointe : le parcours reste lineaire
-    PS_NAME_RE.lastIndex = Math.max(PS_NAME_RE.lastIndex, Math.min(i, text.length));
   }
 }
 
@@ -2612,6 +2645,11 @@ function psEnvelopeBodies(text, tool) {
   // engine as a string (nothing is read, measured) and is denied here all
   // the same: the reading of the same line without the token.
   if (!bashQuotes && text.indexOf("--%") !== -1) text = text.replace(PS_STOP_TOKEN_RE, "$1");
+  // Regle de temps (revue rx#5449, 21/12) : sans interrupteur terminal dans le
+  // texte, PS_ENVELOPE ne peut matcher nulle part (cf. PS_TERMINAL_RE) ; le
+  // motif etait sinon relance a chaque `powershell` d'une chaine
+  // `powershell -x ` x N (2,9 s a 8000 sur ce siege).
+  if (!PS_TERMINAL_RE.test(text)) return [];
   const out = [];
   PS_ENVELOPE_BODY_RE.lastIndex = 0;
   let m;
