@@ -1,6 +1,6 @@
 # PR Obligatoire — Zero Push Direct sur Main
 
-**Version :** 3.7.0 (amincissement #5039) · **Guards (pointer-bump, Roo, trivial auto-merge) :** [pr-workflow-guards.md](../../docs/harness/reference/pr-workflow-guards.md) · [pr-trivial-merge-policy.md](../../docs/harness/reference/pr-trivial-merge-policy.md)
+**Version :** 3.8.0 (forme épinglée `gh-as`, #5533) · **Guards (pointer-bump, Roo, trivial auto-merge) :** [pr-workflow-guards.md](../../docs/harness/reference/pr-workflow-guards.md) · [pr-trivial-merge-policy.md](../../docs/harness/reference/pr-trivial-merge-policy.md)
 
 ---
 
@@ -32,5 +32,7 @@
   `worker/recovery-YYYYMMDD-HHmmss` avant de committer.
 - **Identité `gh`** : la garde va dans la MÊME commande que l'action
   (`gh auth switch --user X && [ "$(gh api user --jq .login)" = "X" ] && <action>`) ; jamais deux
-  actions publiques en parallèle (lectures parallèles OK).
+  actions publiques en parallèle (lectures parallèles OK). Forme épinglée par processus, sans toucher
+  le compte actif du siège : `bash scripts/github/gh-as.sh X <gh args…>` —
+  [`gh-identity-concurrency.md`](../../docs/harness/reference/gh-identity-concurrency.md).
 - **`gh issue close`** n'expose pas `--comment-file` : commenter **puis** fermer.

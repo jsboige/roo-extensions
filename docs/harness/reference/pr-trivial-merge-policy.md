@@ -40,6 +40,8 @@ A chaque cycle 6-12h, phase `trivial-merge` :
 5. Log dashboard avec tag `[TRIVIAL-MERGE]` : PR num, titre, LOC +/-, temps total
 6. Snapshot compact en fin de phase : total mergees, erreurs, PRs ignorees
 
+> **Forme épinglée par processus** (#5533, équivalente) — étapes 3-4 sans réécrire le compte actif du siège : `bash scripts/github/gh-as.sh myia-ai-01 gh pr review <N> --approve --body "LGTM trivial per #1582"`, puis `bash scripts/github/gh-as.sh jsboige gh pr merge <N> --squash --delete-branch` (`scripts/github/gh-as.ps1 -Account <compte> …` sous PowerShell) — voir [`gh-identity-concurrency.md`](gh-identity-concurrency.md).
+
 ### Garde-fous
 
 - **Max 8 trivial-merges par cycle** (#1715, etendu de 5 → 8 le 2026-05-08 apres observation cycles 28-30 ou 5 etait insuffisant pour les merge tours coordinateur). Cap conservateur : pas plus haut sans nouvelle observation.

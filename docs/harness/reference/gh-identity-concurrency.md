@@ -2,7 +2,7 @@
 
 **Créé le** 2026-08-05 — clôture de #3032, sur cadrage utilisateur.
 **Amendé le** 2026-09-16 — sérialisation des actions publiques au sein d'une session.
-**Amendé le** 2026-12-21 — identité épinglée par processus (#5533) : enveloppes `gh-as.sh` / `gh-as.ps1`, organe de mesure `count-gh-auth-switches.py`.
+**Amendé le** 2026-12-21 — identité épinglée par processus (#5533) : enveloppes `gh-as.sh` / `gh-as.ps1`, organe de mesure `count-gh-auth-switches.py` ; les règles et docs qui citent la bascule gardée documentent la forme épinglée.
 
 ---
 
@@ -178,20 +178,26 @@ par la méthode de Maintenance.
 
 ### État de la migration des règles
 
-Règles, commandes et docs qui citent encore la bascule gardée (relevé du 2026-12-21 ; **rien n'est
-modifié par ce lot** — la bascule gardée reste la règle en vigueur jusqu'à leur migration) :
+Depuis le 2026-12-21 (#5533), chaque règle, commande ou doc qui cite la bascule gardée documente
+aussi la forme épinglée comme équivalente :
 
-- instructions à migrer vers la forme épinglée : `.claude/rules/pr-mandatory.md:34`,
-  `.claude/commands/coordinate.md:644,649`, `docs/harness/reference/pr-workflow-guards.md:111-112,135`,
-  `docs/harness/reference/pr-trivial-merge-policy.md:38-39`,
-  `docs/harness/coordinator-specific/scheduled-coordinator.md:211,215`,
-  `docs/harness/HARNESS-OVERVIEW.md:89`, `docs/scheduler/connector-v3-spec.md:32` ;
+- `.claude/rules/pr-mandatory.md` (puce « Identité `gh` ») et `.claude/commands/coordinate.md`
+  (workflow review/merge) — les deux règles, migrées ensemble ;
+- `docs/harness/reference/pr-workflow-guards.md`, `pr-trivial-merge-policy.md`,
+  `docs/harness/coordinator-specific/scheduled-coordinator.md`, `docs/harness/HARNESS-OVERVIEW.md`,
+  `docs/scheduler/connector-v3-spec.md`.
+
+Ce qui **reste** : les gabarits gardent la bascule gardée pour exemple — elle reste valide — et les
+passages archivés mot pour mot de `pr-workflow-guards.md` gardent le texte de l'époque. Chaque lane
+passe à `gh-as` quand elle l'applique ; l'organe dit où il reste des bascules (volet 3 de l'issue).
+
 - mentions descriptives (aucun geste) : `docs/harness/reference/github-rate-limit-instrument.md:130,141`,
   `scripts/scheduling/start-claude-worker.ps1:1111` (« jamais de gh auth switch » — déjà conforme) ;
 - hors de ce dépôt : sous-module `mcps/internal` (`nb_coder_driver.py:317`).
 
 `docs/harness/reference/issue-state-block.md:73` utilise déjà la forme brute épinglée. Aucune règle
-globale (`~/.claude/CLAUDE.md`, `~/.claude/rules/`) ne cite la bascule au 2026-12-21 (0 occurrence).
+globale (`~/.claude/CLAUDE.md`, `~/.claude/rules/`, sources `.claude/configs/`) ne cite la bascule
+au 2026-12-21 (0 occurrence mesurée ; l'issue #5533 l'y voyait — rien à migrer côté global).
 
 ## Ce qu'on ne fait **pas** — et pourquoi
 
