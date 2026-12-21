@@ -127,7 +127,8 @@ param(
     [Parameter(Mandatory)][string]$PrNumber,
     [Parameter(Mandatory)][string]$Mode,
     [ValidateSet('merged', 'failed', 'failed-but-merged', 'exit0-not-merged', 'exit0-reread-fails', 'merged-branch-kept', 'merged-branch-unreadable')]
-    [string]$MergeOutcome = 'merged'
+    [string]$MergeOutcome = 'merged',
+    [switch]$Force
 )
 
 function global:gh {
@@ -220,6 +221,7 @@ $script:Merged = $false
 
 $guardArgs = @{ PrNumber = [int]$PrNumber }
 if ($Mode -eq 'dry') { $guardArgs['DryRun'] = $true }
+if ($Force) { $guardArgs['Force'] = $true }
 # Un garde qui meurt doit sortir en 1, jamais en 0. Le garde est un script AVANCE (bloc
 # param avec attributs) : son exception non rattrapee arrete l'instruction `&` mais pas ce
 # pilote, qui arrivait jusqu'a `exit $LASTEXITCODE` - 0, laisse par le bouchon `gh`. C'est la
@@ -235,7 +237,7 @@ exit $LASTEXITCODE
         # Runs the driver in a child 5.1 process; stdin comes from a file so that an
         # empty file is a TRUE end-of-input (what Claude Code's terminal gives).
         function Invoke-GuardRun {
-            param([string]$Mode, [string]$StdinText, [string]$Fixture = $script:FixturePath, [string]$MergeOutcome = 'merged', [int]$TimeoutMs = 120000)
+            param([string]$Mode, [string]$StdinText, [string]$Fixture = $script:FixturePath, [string]$MergeOutcome = 'merged', [int]$TimeoutMs = 120000, [switch]$Force)
 
             $tag = [guid]::NewGuid().ToString('N')
             $inFile = Join-Path $TestDrive "stdin-$tag.txt"
@@ -251,15 +253,17 @@ exit $LASTEXITCODE
 
             $savedComputer = $env:COMPUTERNAME
             $env:COMPUTERNAME = 'MYIA-AI-01'   # opus tier: the gate is not what is under test
+            $driverArgs = @(
+                '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script:DriverPath + '"'),
+                '-Fixture', ('"' + $Fixture + '"'), '-GhLog', ('"' + $logFile + '"'), '-DashLog', ('"' + $dashLog + '"'),
+                '-McpLog', ('"' + $mcpLogFile + '"'),
+                '-GuardPath', ('"' + $script:GuardPath + '"'), '-PrNumber', '999', '-Mode', $Mode,
+                '-MergeOutcome', $MergeOutcome
+            )
+            if ($Force) { $driverArgs += '-Force' }
             try {
                 $proc = Start-Process -FilePath $script:HostExe -WindowStyle Hidden -PassThru `
-                    -ArgumentList @(
-                        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"' + $script:DriverPath + '"'),
-                        '-Fixture', ('"' + $Fixture + '"'), '-GhLog', ('"' + $logFile + '"'), '-DashLog', ('"' + $dashLog + '"'),
-                        '-McpLog', ('"' + $mcpLogFile + '"'),
-                        '-GuardPath', ('"' + $script:GuardPath + '"'), '-PrNumber', '999', '-Mode', $Mode,
-                        '-MergeOutcome', $MergeOutcome
-                    ) `
+                    -ArgumentList $driverArgs `
                     -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
                 # Handle lu tout de suite (review 6286703746) : quand l'hote Pester est Windows
                 # PowerShell 5.1, `$proc.ExitCode` rend VIDE apres WaitForExit des que les trois
@@ -640,5 +644,77 @@ exit $LASTEXITCODE
         $r.Output | Should -Not -Match 'STACKED-BASE'
         $r.Output | Should -Not -Match 'Required gate check-run'
         $r.Merges.Count | Should -Be 1
+    }
+
+    # --- #5579 revue ai-01 (21/12) : la garde classe Status/Conclusion des gates -----
+
+    It 'a failed gate is refused, named, and not bypassable by -Force (#5579)' {
+        # gitleaks FAILURE with build-and-test green: the presence-only guard let it merge.
+        $failed = Join-Path $TestDrive 'pr-999-failed-gate.json'
+        $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+        $fx.check_runs = @(
+            @{ name = 'build-and-test'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'gitleaks'; status = 'completed'; conclusion = 'failure' },
+            @{ name = 'lane-signature'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'guard'; status = 'completed'; conclusion = 'success' }
+        )
+        [System.IO.File]::WriteAllText($failed, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $failed
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Required gate\(s\) did not pass'
+        $r.Output | Should -Match 'secret-scan \(gitleaks\) \[COMPLETED/FAILURE\]'
+        $r.Output | Should -Not -Match 'CI passed'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+
+        $rf = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $failed -Force
+        $rf.ExitCode | Should -Be 1
+        $rf.Output | Should -Match 'not bypassable by -Force'
+        $rf.Merges.Count | Should -Be 0
+    }
+
+    It 'a pending gate blocks without -Force and follows the -Force rule (#5579)' {
+        $pending = Join-Path $TestDrive 'pr-999-pending-gate.json'
+        $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+        $fx.check_runs = @(
+            @{ name = 'build-and-test'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'gitleaks'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'lane-signature'; status = 'in_progress'; conclusion = $null },
+            @{ name = 'guard'; status = 'completed'; conclusion = 'success' }
+        )
+        [System.IO.File]::WriteAllText($pending, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $pending
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Required gate\(s\) still pending'
+        $r.Output | Should -Match 'lane-signature \[IN_PROGRESS\]'
+        $r.Output | Should -Not -Match 'CI passed'
+        $r.Merges.Count | Should -Be 0
+
+        $rf = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $pending -Force
+        $rf.ExitCode | Should -Be 0
+        $rf.Output | Should -Match 'proceeding with pending gate'
+        $rf.Merges.Count | Should -Be 1
+    }
+
+    It 'a skipped security gate is refused as not verified (#5579)' {
+        $skipped = Join-Path $TestDrive 'pr-999-skipped-gate.json'
+        $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+        $fx.check_runs = @(
+            @{ name = 'build-and-test'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'gitleaks'; status = 'completed'; conclusion = 'skipped' },
+            @{ name = 'lane-signature'; status = 'completed'; conclusion = 'success' },
+            @{ name = 'guard'; status = 'completed'; conclusion = 'success' }
+        )
+        [System.IO.File]::WriteAllText($skipped, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $skipped
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'Required gate\(s\) did not pass'
+        $r.Output | Should -Match 'secret-scan \(gitleaks\) \[COMPLETED/SKIPPED\]'
+        $r.Output | Should -Not -Match 'CI passed'
+        $r.Merges.Count | Should -Be 0
     }
 }

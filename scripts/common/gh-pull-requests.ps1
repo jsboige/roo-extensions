@@ -416,24 +416,39 @@ function Get-CiMissingRequiredChecks {
     return @($required | Where-Object { $present -notcontains "$_" })
 }
 
-function Get-MissingMergeGates {
+function Get-MergeGateVerdict {
     <#
     .SYNOPSIS
-        Gates CI requises absentes de la tête d'une PR (#5579, garde côté fusion).
+        Verdict des gates CI déclarées sur la tête d'une PR (#5579, garde côté fusion) :
+        absentes, en attente, en échec.
     .DESCRIPTION
         #5579 : les quatre gates du dépôt parent (`ci`, `secret-scan`, `lane-signature`,
         `pr-negation-autoclose`) filtrent `pull_request` sur la base `main`. Une PR
         empilée (base `wt/**`) ne jouait donc aucune gate et s'affichait pourtant
         `mergeable_state: clean` — « aucune vérification requise », pas « vérifié ».
         Le filtre de base est étendu (`branches: [main, 'wt/**']`) et ce garde refuse
-        la fusion si l'une des gates déclarées n'a pas de check-run sur la tête.
-        Les noms sont ceux mesurés sur une tête de PR réelle (rx#5469, `f1fa6b292`) :
+        la fusion quand une gate déclarée n'est pas vérifiée sur la tête.
+        Revue ai-01 du 21/12 : la PRÉSENCE ne certifie rien — un `gitleaks` FAILURE ou
+        un `lane-signature` IN_PROGRESS passait une garde qui ne lisait que les noms.
+        Chaque gate est donc classée par Status/Conclusion :
+          - Missing : aucun check-run du motif ;
+          - Pending : QUEUED/IN_PROGRESS (ou statuts legacy PENDING/WAITING/REQUESTED,
+            ou COMPLETED sans conclusion) ;
+          - Failed  : tout le reste qui n'est pas une conclusion de passage — FAILURE,
+            CANCELLED, TIMED_OUT, conclusions inconnues, statut inconnu, et
+            SKIPPED/NEUTRAL des gates sécurité/identité.
+        Liste de passage : `build-and-test` garde celle de Get-CiRollupGate (#4150 lot 5 :
+        SUCCESS/SKIPPED/NEUTRAL) ; `gitleaks`, `lane-signature` et `guard` n'admettent que
+        SUCCESS — un gate SKIPPED n'est pas vérifié (suggestion de la revue ai-01).
+        Noms mesurés sur une tête de PR réelle (rx#5469, `f1fa6b292`) :
         `build-and-test (<n>)` matricé, `gitleaks` (job de secret-scan),
         `lane-signature`, `guard` (job de pr-negation-autoclose).
-        Liste déclarée pour jsboige/roo-extensions seulement : un dépôt sans liste
-        rend vide (comportement inchangé pour le sous-dépôt).
+        Liste déclarée pour jsboige/roo-extensions seulement : un dépôt sans liste rend
+        Declared=$false et des listes vides (comportement inchangé pour le sous-dépôt).
     .OUTPUTS
-        string[] — libellés des gates absentes (vide = toutes présentes, ou dépôt sans liste).
+        @{ Declared = bool; Missing = string[]; Pending = string[]; Failed = string[] }
+        Les entrées Pending/Failed portent le libellé et le statut constaté :
+        "label [STATUS/CONCLUSION]" (ou "[STATUS]" sans conclusion).
     #>
     param(
         [Parameter(Mandatory)][string]$Repo,
@@ -445,22 +460,42 @@ function Get-MissingMergeGates {
     switch ($key) {
         'jsboige/roo-extensions' {
             $gates = @(
-                @{ Label = 'ci (build-and-test)'; Pattern = '^build-and-test' },
-                @{ Label = 'secret-scan (gitleaks)'; Pattern = '^gitleaks$' },
-                @{ Label = 'lane-signature'; Pattern = '^lane-signature$' },
-                @{ Label = 'pr-negation-autoclose (guard)'; Pattern = '^guard$' }
+                @{ Label = 'ci (build-and-test)'; Pattern = '^build-and-test'; Passing = @('SUCCESS', 'SKIPPED', 'NEUTRAL') },
+                @{ Label = 'secret-scan (gitleaks)'; Pattern = '^gitleaks$'; Passing = @('SUCCESS') },
+                @{ Label = 'lane-signature'; Pattern = '^lane-signature$'; Passing = @('SUCCESS') },
+                @{ Label = 'pr-negation-autoclose (guard)'; Pattern = '^guard$'; Passing = @('SUCCESS') }
             )
         }
     }
-    if ($gates.Count -eq 0) { return @() }
+    if ($gates.Count -eq 0) { return @{ Declared = $false; Missing = @(); Pending = @(); Failed = @() } }
 
-    $names = @($Checks | ForEach-Object { "$($_.Name)" })
-    $missing = @()
+    # $pendingStatuses : même source que Get-CiRollupGate (déclarée au-dessus).
+    $missing = @(); $pending = @(); $failed = @()
     foreach ($g in $gates) {
-        if (@($names | Where-Object { $_ -match $g.Pattern }).Count -eq 0) { $missing += $g.Label }
+        $runs = @($Checks | Where-Object { "$($_.Name)" -match $g.Pattern })
+        if ($runs.Count -eq 0) { $missing += $g.Label; continue }
+        foreach ($r in $runs) {
+            $status = "$($r.Status)".ToUpperInvariant()
+            $concl  = "$($r.Conclusion)".ToUpperInvariant()
+            $entry  = if ($concl) { "$($g.Label) [$status/$concl]" } else { "$($g.Label) [$status]" }
+            if ($status -in $pendingStatuses -or ($status -eq 'COMPLETED' -and -not $concl)) {
+                $pending += $entry
+            } elseif ($status -eq 'COMPLETED' -and $g.Passing -contains $concl) {
+                # gate vérifiée : conclusion de passage
+            } else {
+                # FAILURE, CANCELLED, TIMED_OUT, conclusion inconnue, SKIPPED/NEUTRAL
+                # d'une gate sécurité/identité, statut legacy en échec, statut inconnu.
+                $failed += $entry
+            }
+        }
     }
-    return $missing
+    return @{ Declared = $true; Missing = $missing; Pending = $pending; Failed = $failed }
 }
+
+# #4150 lot 6 (INFO ai-01) + #5579 : source UNIQUE de la liste des statuts check-run
+# « en attente » de ce fichier (le test « lot 6 » compte UNE occurrence du littéral).
+# Consommée par Get-CiRollupGate et par Get-MergeGateVerdict.
+$pendingStatuses = @('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
 
 function Get-CiRollupGate {
     <#
@@ -488,9 +523,8 @@ function Get-CiRollupGate {
     #>
     param([Parameter(Mandatory)]$Checks)
 
-    # #4150 lot 6 (INFO ai-01) : la liste des statuts pending existait en DEUX
-    # endroits (ici et dans la clause $failed) — une seule source pour les deux.
-    $pendingStatuses = @('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
+    # #4150 lot 6 (INFO ai-01) + #5579 : la liste des statuts pending vit au-dessus de
+    # cette fonction — source UNIQUE pour $pending, $failed et Get-MergeGateVerdict.
     $failedLegacyStatuses = @('FAILED', 'EXPECTED', 'ERROR', 'FAILURE')
     $knownStatuses = $pendingStatuses + @('COMPLETED') + $failedLegacyStatuses
 

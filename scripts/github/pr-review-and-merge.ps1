@@ -18,8 +18,11 @@
 #
 # #5579 (garde cote fusion) : sort en 1, sans ecriture, quand la base de la PR n'est
 # pas `main` (PR empilee — rebaser sur main d'abord) ou quand l'une des gates requises
-# (ci, secret-scan, lane-signature, pr-negation-autoclose ; Get-MissingMergeGates) n'a
+# (ci, secret-scan, lane-signature, pr-negation-autoclose ; Get-MergeGateVerdict) n'a
 # pas de check-run sur la tete : `clean` sans gate dit « aucune verification requise ».
+# La garde classe aussi Status/Conclusion de chaque gate (revue ai-01, 21/12) : absente,
+# en attente (-Force possible) ou en echec (FAILURE, CANCELLED, TIMED_OUT, conclusion
+# inconnue, SKIPPED d'une gate securite/identite — jamais contourne par -Force).
 
 param(
     [Parameter(Mandatory=$true)]
@@ -292,19 +295,42 @@ if ($ciFailed) {
     exit 1
 }
 
-Write-Host "✓ CI passed" -ForegroundColor Green
+# #5579 (c) — les gates requises doivent avoir tourné sur la tête ET avoir passé : un
+# rollup réduit à build-and-test (ou à `sync` seul, cas d'une PR empilée avant #5579)
+# n'est pas une CI verte — `clean` sans gate veut dire « aucune vérification requise ».
+# Revue ai-01 (21/12) : la présence seule ne certifie rien (un gitleaks FAILURE ou un
+# lane-signature IN_PROGRESS passait une garde qui ne lisait que les noms) — la garde
+# classe donc chaque gate par Status/Conclusion et refuse toutes les familles.
+$gateVerdict = Get-MergeGateVerdict -Repo $Repo -Checks $pr.statusCheckRollup
 
-# #5579 (c) — les gates requises doivent avoir tourné sur la tête : un rollup réduit à
-# build-and-test (ou à `sync` seul, cas d'une PR empilée avant #5579) n'est pas une CI
-# verte — `clean` sans gate veut dire « aucune vérification requise ». Non contournable
-# par -Force : le garde nomme les gates absentes.
-$missingGates = @(Get-MissingMergeGates -Repo $Repo -Checks $pr.statusCheckRollup)
-if ($missingGates.Count -gt 0) {
+if ($gateVerdict.Missing.Count -gt 0) {
     Write-Host "✗ Required gate check-run(s) absent from the PR head — the gates did not run on this head (#5579):" -ForegroundColor Red
-    $missingGates | ForEach-Object { Write-Host "  - $_" -ForegroundColor Gray }
+    $gateVerdict.Missing | ForEach-Object { Write-Host "  - $_" -ForegroundColor Gray }
     Write-Host "Cannot merge: clean without the gates means no check was required, not verified." -ForegroundColor Red
     exit 1
 }
+
+# En échec, annulé, expiré, conclusion inconnue, SKIPPED sur une gate sécurité/identité :
+# refus non contournable par -Force — un gate rouge ou non vérifié n'est pas un passage.
+if ($gateVerdict.Failed.Count -gt 0) {
+    Write-Host "✗ Required gate(s) did not pass on the PR head (#5579):" -ForegroundColor Red
+    $gateVerdict.Failed | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+    Write-Host "Cannot merge: a failed or unverified gate is not a pass (not bypassable by -Force)." -ForegroundColor Red
+    exit 1
+}
+
+# En attente (QUEUED/IN_PROGRESS) : suit la règle -Force existante, comme $ciPending.
+if ($gateVerdict.Pending.Count -gt 0) {
+    Write-Host "✗ Required gate(s) still pending on the PR head (#5579):" -ForegroundColor Yellow
+    $gateVerdict.Pending | ForEach-Object { Write-Host "  - $_" -ForegroundColor Gray }
+    if (!$Force) {
+        Write-Host "Use -Force to merge anyway (not recommended)" -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host "  -Force: proceeding with pending gate(s)" -ForegroundColor Yellow
+}
+
+Write-Host "✓ CI passed" -ForegroundColor Green
 
 # Step 3: sk-agent code review (if >50 LOC)
 if ($pr.additions -gt 50 -or $pr.deletions -gt 50) {
