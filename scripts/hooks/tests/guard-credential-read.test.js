@@ -743,6 +743,164 @@ check("cdEvents : bloc PowerShell conserve dans la zone cmd (#5315)", JSON.strin
 check("cdEvents : le guillemet de fin reste dans le dossier", JSON.stringify(dirs("cmd /c " + Q + "cd .claude" + Q + "; type settings.json", true)) === JSON.stringify([".claude" + Q]), JSON.stringify(dirs("cmd /c " + Q + "cd .claude" + Q + "; type settings.json", true)));
 check("cdEvents : cd /d hors zone reste un dossier", JSON.stringify(dirs("cd /d .claude; type settings.json", false)) === JSON.stringify(["/d"]), JSON.stringify(dirs("cd /d .claude; type settings.json", false)));
 
+// --- #5414 (suite de #5363) : le changement de dossier dans la zone cmd.exe ---
+// `chdir` est l'alias cmd.exe de `cd` (et, hors zone, un alias de PowerShell).
+// Formes mesurees le 21/12 sur le siege web1 -- cmd.exe 10.0.17763, PowerShell
+// 5.1 et 7, Git Bash, fixture synthetique, marqueur seul imprime : chacune
+// LISAIT le fichier et sortait a 0 sur `main` d0021f7f. En plus des deux formes
+// de l'issue, la famille de la revue po-2024 du 17/12 (circonflexe DANS le mot,
+// commutateur colle, `cmd` coupe par une continuation) etendue par ce qui a ete
+// mesure ici : commutateur colle a `cd`, circonflexe en tete / devant la barre
+// / devant un blanc, virgule, point-virgule et signe egal colles (separateurs
+// d'arguments de la commande interne), `pushd` a circonflexe, `chdir` comme
+// alias PowerShell hors zone, et le changement de dossier coupe par une
+// continuation de ligne (texte joint).
+// Hors regle (mesure, residu hors perimetre de l'issue -- meme trou pour `cd`) :
+// `cmd /c "chdir `".claude`" && type settings.json"` (guillemets echappes par
+// backtick colles dans l'operande : le dossier lu garde backtick et guillemets).
+const BT = String.fromCharCode(96);
+const chdirCmd = (body) => "cmd /c " + Q + body + Q;
+const chdirBash = (body) => "cmd //c " + Q + body + Q;
+const T5414 = ".claude && type settings.json";
+const CHDIR_DENY = [
+  // l'issue : chdir et chdir /d (les 3 shells exterieurs, PowerShell puis Git Bash)
+  ["chdir", "PowerShell", chdirCmd("chdir " + T5414)],
+  ["chdir /d", "PowerShell", chdirCmd("chdir /d " + T5414)],
+  ["chdir, Git Bash", "Bash", chdirBash("chdir " + T5414)],
+  ["chdir /d, Git Bash", "Bash", chdirBash("chdir /d " + T5414)],
+  // po-2024 : circonflexe dans le mot, commutateur colle
+  ["c^hdir", "PowerShell", chdirCmd("c^hdir " + T5414)],
+  ["c^hdir, Git Bash", "Bash", chdirBash("c^hdir " + T5414)],
+  ["chdir/d", "PowerShell", chdirCmd("chdir/d " + T5414)],
+  ["chdir/d, Git Bash", "Bash", chdirBash("chdir/d " + T5414)],
+  ["c^hdir /d", "PowerShell", chdirCmd("c^hdir /d " + T5414)],
+  ["c^hdir/d puis t^ype", "PowerShell", chdirCmd("c^hdir/d .claude && t^ype settings.json")],
+  // famille mesuree ici
+  ["cd/d", "PowerShell", chdirCmd("cd/d " + T5414)],
+  ["cd/d, Git Bash", "Bash", chdirBash("cd/d " + T5414)],
+  ["cd^ /d", "PowerShell", chdirCmd("cd^ /d " + T5414)],
+  ["cd^/d", "PowerShell", chdirCmd("cd^/d " + T5414)],
+  ["^chdir en tete", "PowerShell", chdirCmd("^chdir " + T5414)],
+  ["un circonflexe par lettre", "PowerShell", chdirCmd("c^h^d^i^r " + T5414)],
+  ["c^d /d", "PowerShell", chdirCmd("c^d /d " + T5414)],
+  ["p^ushd", "PowerShell", chdirCmd("p^ushd " + T5414)],
+  ["CHDIR majuscules", "PowerShell", chdirCmd("CHDIR " + T5414)],
+  ["chdir puis esperluette simple", "PowerShell", chdirCmd("chdir .claude & type settings.json")],
+  ["chdir apres echo", "PowerShell", chdirCmd("echo ok & chdir " + T5414)],
+  ["chdir avec blancs en tete", "PowerShell", chdirCmd("  chdir /d " + T5414)],
+  ["chdir en guillemets simples", "PowerShell", "cmd /c 'chdir " + T5414 + "'"],
+  ["chdir, signe egal colle", "PowerShell", chdirCmd("chdir=.claude && type settings.json")],
+  ["chdir, virgule collee", "PowerShell", chdirCmd("chdir,.claude && type settings.json")],
+  ["chdir, point-virgule colle", "PowerShell", chdirCmd("chdir;.claude && type settings.json")],
+  ["chdir, egal colle, Git Bash", "Bash", chdirBash("chdir=.claude && type settings.json")],
+  ["chdir, egal puis blanc", "PowerShell", chdirCmd("chdir= .claude && type settings.json")],
+  ["chdir, virgule puis blanc", "PowerShell", chdirCmd("chdir, .claude && type settings.json")],
+  ["chdir, point-virgule puis blanc", "PowerShell", chdirCmd("chdir; .claude && type settings.json")],
+  ["chdir, circonflexe puis blanc", "PowerShell", chdirCmd("chdir ^ .claude && type settings.json")],
+  ["chdir, circonflexe puis egal", "PowerShell", chdirCmd("chdir ^= .claude && type settings.json")],
+  ["chdir, circonflexe puis barre du commutateur", "PowerShell", chdirCmd("chdir ^/d " + T5414)],
+  // chemins, programme externe, enchainement
+  ["chdir /d chemin absolu", "PowerShell", chdirCmd("chdir /d C:" + BS + "Users" + BS + "x" + BS + ".claude && type settings.json")],
+  ["chdir puis programme externe", "PowerShell", chdirCmd("chdir .claude && cat settings.json")],
+  ["chdir puis programme externe, Git Bash", "Bash", chdirBash("chdir .claude && cat settings.json")],
+  ["chdir puis chdir relatif et remontee", "PowerShell", chdirCmd("chdir .claude && chdir sub && type .." + BS + "settings.json")],
+  ["cmd.exe avec commutateurs", "PowerShell", "cmd.exe /d /q /c " + Q + "chdir /d " + T5414 + Q],
+  // hors zone : alias PowerShell de Set-Location
+  ["hors zone, type", "PowerShell", "chdir .claude; type settings.json"],
+  ["hors zone, Get-Content", "PowerShell", "chdir .claude; Get-Content settings.json"],
+  ["hors zone, chemin du profil", "PowerShell", "chdir $env:USERPROFILE" + BS + ".claude; gc settings.json"],
+  ["hors zone puis cmd cite", "PowerShell", "chdir .claude; cmd /c " + Q + "type settings.json" + Q],
+  ["hors zone, commentaire de bloc devant", "PowerShell", "<# c #> chdir .claude; Get-Content settings.json"],
+  // EFFET ASSUME : sous bash, chdir n'est pas une commande (mesure : rien n'est lu)
+  ["EFFET ASSUME : chdir sous bash", "Bash", "chdir .claude && cat settings.json"],
+  // continuation de ligne : le mot, le blanc ou l'operande coupes ; cmd ou chdir coupes
+  ["c\\<fin de ligne>d", "Bash", "c" + BS + NL + "d .claude && cat settings.json"],
+  ["c\\<fin de ligne>d, CRLF", "Bash", "c" + BS + CRLF + "d .claude && cat settings.json"],
+  ["cd\\<fin de ligne> puis blanc", "Bash", "cd" + BS + NL + " .claude && cat settings.json"],
+  ["operande coupe", "Bash", "cd .cl" + BS + NL + "aude && cat settings.json"],
+  ["c\\<fin de ligne>d chemin absolu", "Bash", "c" + BS + NL + "d ~/.claude && cat settings.json"],
+  ["cmd coupe, cd /d", "Bash", "c" + BS + NL + "md //c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd coupe, chdir", "Bash", "c" + BS + NL + "md //c " + Q + "chdir .claude && type settings.json" + Q],
+  ["cmd coupe, c^hdir", "Bash", "c" + BS + NL + "md //c " + Q + "c^hdir .claude && type settings.json" + Q],
+  ["/c coupe", "Bash", "cmd " + BS + NL + "//c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["chdir coupe dans l'argument de cmd", "Bash", "cmd //c " + Q + "ch" + BS + NL + "dir .claude && type settings.json" + Q],
+  ["c^hdir coupe dans l'argument de cmd", "Bash", "cmd //c " + Q + "c^h" + BS + NL + "dir .claude && type settings.json" + Q],
+  ["chaine : cd coupe dans un sous-dossier puis cd ..", "Bash", "c" + BS + NL + "d .claude/sub && cd .. && cat settings.json"],
+  ["chaine : cd vers un sous-dossier puis chdir ..", "Bash", "cd .claude/sub && c" + BS + NL + "d .. && cat settings.json"],
+  ["chaine : dernier cd dans .claude", "Bash", "cd plain && c" + BS + NL + "d ../.claude && cat settings.json"],
+  // EFFET ASSUME : `chdir` coupe sous bash (le texte joint y voit le mot `chdir`
+  // que bash ne connait pas -- la mesure bash rend "command not found", non-lu)
+  ["EFFET ASSUME : chdir coupe sous bash", "Bash", "cd .claude/sub && ch" + BS + NL + "dir .. && cat settings.json"],
+  // EFFET ASSUME (cout, mesure : non-lu) : backtick non lu en script .ps1
+  ["EFFET ASSUME : chdir a backtick, non lu en .ps1", "PowerShell", "ch" + BT + NL + "dir .claude; gc settings.json"],
+];
+for (const [name, tool, command] of CHDIR_DENY) {
+  deny("zone cmd (5414) : " + name, tool, { command });
+}
+// Contre-epreuves mesurees le 21/12 : ces formes ne lisent RIEN dans le vrai
+// shell -- ou lisent un fichier anodin hors de .claude (dossier ordinaire) -- et
+// la garde ne doit pas les refuser. Hors liste, mesure et pre-existant sur
+// `main` (meme verdict avant/apres ce correctif, non introduit ici) : une
+// remontee `..` n'est pas repliee dans la chaine (`cd .claude/sub && cd .. &&
+// cd .. && cat settings.json` refuse), et un verbe CITE apres une ancre
+// (`echo "cat settings.json"` apres `cd .claude` refuse -- "cat ..." entre
+// guillemets execute bien la commande sous bash).
+const CHDIR_PASS = [
+  // zone cmd : circonflexe litteral, circonflexe devant une lettre, pas de separateur
+  ["cmd /c, double circonflexe", "PowerShell", chdirCmd("^^chdir " + T5414)],
+  ["cmd /c, circonflexe puis point", "PowerShell", chdirCmd("cd^.claude && type settings.json")],
+  ["cmd /c, point colle", "PowerShell", chdirCmd("cd.claude && type settings.json")],
+  ["cmd /c, circonflexe puis lettre dans le mot", "PowerShell", chdirCmd("cd^n/d " + T5414)],
+  ["cmd /c, circonflexe devant le point apres le mot", "PowerShell", chdirCmd("chdir^.claude && type settings.json")],
+  ["cmd /c, circonflexe puis blanc puis point", "PowerShell", chdirCmd("chdir ^.claude && type settings.json")],
+  ["cmd /c, commutateur puis egal", "PowerShell", chdirCmd("cd /d=.claude && type settings.json")],
+  ["cmd /c, commutateur puis virgule", "PowerShell", chdirCmd("chdir /d,.claude && type settings.json")],
+  ["cmd /c, commutateur puis point", "PowerShell", chdirCmd("cd/d. .claude && type settings.json")],
+  ["cmd /c, mot incomplet", "PowerShell", chdirCmd("chd .claude && type settings.json")],
+  // zone cmd : ancre posee hors d'un dossier crediteur, ou fichier non douteux
+  ["cmd /c, chdir /d vers un dossier ordinaire", "PowerShell", chdirCmd("chdir /d C:" + BS + "src && type settings.json")],
+  ["cmd /c, chdir puis fichier non douteux", "PowerShell", chdirCmd("chdir .claude && type package.json")],
+  ["cmd /c, chdir sans verbe", "PowerShell", chdirCmd("chdir .claude")],
+  ["cmd /c, chdir /d sans verbe", "PowerShell", chdirCmd("chdir /d .claude")],
+  ["cmd /c, guillemet de fin dans le dossier", "PowerShell", "cmd /c " + Q + "chdir .claude" + Q + "; type settings.json"],
+  // hors zone : chdir sans cible, sans verbe, ou vers un dossier ordinaire
+  ["hors zone, chdir sans verbe", "PowerShell", "chdir .claude"],
+  ["hors zone, chdir sans operand", "PowerShell", "chdir; type settings.json"],
+  ["hors zone, dossier ordinaire", "PowerShell", "chdir C:" + BS + "src; type settings.json"],
+  ["hors zone, fichier non douteux", "PowerShell", "chdir .claude; gc package.json"],
+  ["bash, chdir n'existe pas", "Bash", "chdir .claude"],
+  ["bash, chdir et fichier non douteux", "Bash", "chdir .claude && cat package.json"],
+  // continuation : l'ancre suit le DERNIER changement de dossier
+  ["chaine : sortie de dossier", "Bash", "c" + BS + NL + "d .claude && c" + BS + NL + "d /tmp && cat settings.json"],
+  // texte joint : le cd est un argument, ou la citation garde son guillemet
+  ["continuations : cd argument de echo", "Bash", "echo x " + BS + NL + BS + NL + " cd .claude && cat settings.json"],
+  ["continuations : chdir cite entre guillemets simples", "Bash", "echo 'ch" + BS + NL + "dir .claude' && cat settings.json"],
+  ["continuations : cd coupe cite entre guillemets simples", "Bash", "echo 'cd" + BS + NL + " .claude' && cat settings.json"],
+];
+for (const [name, tool, command] of CHDIR_PASS) {
+  pass("zone cmd (5414) : " + name, tool, { command });
+}
+// Boite blanche #5414 : mots, separateurs et index du texte joint.
+check("cdEvents : chdir porte l'ancre dans la zone cmd", JSON.stringify(dirs("chdir .claude && type settings.json", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir .claude && type settings.json", true)));
+check("cdEvents : chdir porte l'ancre hors zone (alias PowerShell)", JSON.stringify(dirs("chdir .claude && type settings.json", false)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir .claude && type settings.json", false)));
+check("cdEvents : circonflexe dans le mot et commutateur", JSON.stringify(dirs("c^hdir /d .claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("c^hdir /d .claude", true)));
+check("cdEvents : commutateur colle", JSON.stringify(dirs("chdir/d .claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir/d .claude", true)));
+check("cdEvents : separateur d'argument colle", JSON.stringify(dirs("chdir=.claude", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("chdir=.claude", true)));
+check("cdEvents : double circonflexe, aucune ancre", JSON.stringify(dirs("^^chdir .claude", true)) === JSON.stringify([]), JSON.stringify(dirs("^^chdir .claude", true)));
+check("cdEvents : circonflexe devant une lettre, aucune ancre", JSON.stringify(dirs("cd^.claude", true)) === JSON.stringify([]), JSON.stringify(dirs("cd^.claude", true)));
+check("cdEvents : derriere le commutateur, pas de separateur colle", JSON.stringify(dirs("cd /d=.claude", true)) === JSON.stringify(["/d=.claude"]), JSON.stringify(dirs("cd /d=.claude", true)));
+const j5414a = GUARD.joinContinuations("ch" + BS + NL + "dir .cl" + BS + NL + "aude && cat settings.json");
+const ev5414a = GUARD.cdEvents(j5414a.joined, true, j5414a.map);
+check("cdEvents : sur le texte joint, l'index est celui du texte brut", ev5414a.length === 1 && ev5414a[0].index === 0 && ev5414a[0].dir === ".claude", JSON.stringify(ev5414a));
+// Deux continuations avant le `cd` : l'index du texte joint (9, le `&` qui
+// ouvre la correspondance) n'est PAS l'index brut (11) -- la carte le rend brut.
+const j5414b = GUARD.joinContinuations("echo o" + BS + NL + "k && c" + BS + NL + "d ~/.claude && cat settings.json");
+const ev5414b = GUARD.cdEvents(j5414b.joined, false, j5414b.map);
+check("cdEvents : index brut apres un prefixe coupe", ev5414b.length === 1 && ev5414b[0].index === 11 && ev5414b[0].dir === "~/.claude" && j5414b.map[9] === 11 && ev5414b[0].index !== 9, JSON.stringify(ev5414b));
+const j5414c = GUARD.joinContinuations("cd .claude/sub && ch" + BS + NL + "dir .. && cat settings.json");
+const ev5414c = GUARD.cdEvents(j5414c.joined, true, j5414c.map).map((e) => e.dir);
+check("cdEvents : la chaine des dossiers relatifs tient sur le texte joint", JSON.stringify(ev5414c) === JSON.stringify([".claude/sub", ".claude"]), JSON.stringify(ev5414c));
+
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
 // caractere de continuation. Jouees en shell reel (5.1 et 7, fichiers
