@@ -77,6 +77,17 @@
     so the name never reached the API whole and the line read "not verified" for a branch
     the API could have answered about. The `gh` stub refuses a raw `#` or `%` in that path
     (measured 13/12: gh rejects the URL on a bare `%`, and cuts the lookup at `#`).
+
+    Contract asserted here (#5563): before `gh pr merge --delete-branch`, the guard reads
+    `GET /pulls?base=<head branch>&state=open` and refuses while the list is non-empty.
+    `--delete-branch` closes every open PR based on the branch - without merge, and it
+    cannot be reopened (the base of a closed PR is immutable): rx#5466 shut rx#5534 that
+    way on 20/12. The list is read twice - before the tier gate (a dry-run sees the
+    refusal, no answer is asked for a doomed merge) and again just before `gh pr merge` (a
+    PR stacked during the review or the checklist is still seen). An unreadable list
+    refuses: a list not read is not an empty list. -Force does not bypass it. The base
+    name goes encoded in the query string (`#`, `%`): the stub rejects a raw `#`, a bare
+    `%` and an URL without `state=open`.
 #>
 
 $script:IsWindowsHost = ($env:OS -eq 'Windows_NT')
@@ -161,6 +172,21 @@ function global:gh {
             if ($MergeOutcome -eq 'merged-branch-kept' -or -not $script:Merged) { "refs/heads/$($fx.head_ref)" }
             return
         }
+        if ($url -match '/pulls\?') {
+            # #5563 : les PR ouvertes dont la base est la branche de tete. Absente du
+            # fixture = liste VIDE (ce que rend l API quand rien n est empile). Un nom
+            # nu avec # ou % n arrive jamais entier (#5321) ; state=open est exige.
+            if ($fx.stacked_unreadable) { $global:LASTEXITCODE = 1; return }
+            if ($url.Contains('#') -or $url -match '%(?![0-9A-Fa-f]{2})' -or $url -notmatch 'state=open') { $global:LASTEXITCODE = 1; return }
+            $script:StackedReads++
+            $from = 1
+            if ($fx.stacked_from_read) { $from = [int]$fx.stacked_from_read }
+            if ($script:StackedReads -lt $from) { return }
+            foreach ($s in @($fx.stacked_on_head)) {
+                if ($s) { [pscustomobject]@{ number = $s.number; state = $s.state; merged_at = $null; head_ref = $s.head_ref; base_ref = $s.base_ref } | ConvertTo-Json -Compress }
+            }
+            return
+        }
         if ($url -match '/pulls/\d+$') {
             # #5299 : the PR is read again after the merge - the read fails on demand, and
             # a stubbed merge that succeeded is what GitHub then answers: MERGED.
@@ -218,6 +244,7 @@ function global:mcp-call-tool {
 }
 
 $script:Merged = $false
+$script:StackedReads = 0
 
 $guardArgs = @{ PrNumber = [int]$PrNumber }
 if ($Mode -eq 'dry') { $guardArgs['DryRun'] = $true }
@@ -302,6 +329,22 @@ exit $LASTEXITCODE
                 Reports  = @(Get-Content -LiteralPath $dashLog -ErrorAction SilentlyContinue | Where-Object { $_ })
                 McpCalls = $mcpCalls
             }
+        }
+
+        # #5563 : variante du fixture portant des PR empilees sur la branche de tete.
+        # -Rows : @{ number; state; head_ref; base_ref } - -FromRead n : la liste n est
+        # rendue qu a partir de la n-ieme lecture (PR empilee PENDANT la revue) ;
+        # -Unreadable : la lecture echoue (exit 1).
+        function New-StackedFixture {
+            param([string]$Name, [object[]]$Rows = @(), [int]$FromRead = 0, [switch]$Unreadable, [string]$HeadRef = 'wt/fixture')
+            $path = Join-Path $TestDrive $Name
+            $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+            $fx.head_ref = $HeadRef
+            $fx | Add-Member -NotePropertyName stacked_on_head -NotePropertyValue @($Rows)
+            if ($FromRead -gt 0) { $fx | Add-Member -NotePropertyName stacked_from_read -NotePropertyValue $FromRead }
+            if ($Unreadable) { $fx | Add-Member -NotePropertyName stacked_unreadable -NotePropertyValue $true }
+            [System.IO.File]::WriteAllText($path, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+            return $path
         }
     }
 
@@ -716,5 +759,114 @@ exit $LASTEXITCODE
         $r.Output | Should -Match 'secret-scan \(gitleaks\) \[COMPLETED/SKIPPED\]'
         $r.Output | Should -Not -Match 'CI passed'
         $r.Merges.Count | Should -Be 0
+    }
+
+    # --- #5563 : une PR empilée au-dessus — refus de --delete-branch -----------------
+
+    It 'a PR with an open PR stacked on its head branch is refused before the merge, the stacked PR is named, nothing is written (#5563)' {
+        # rx#5466 was merged with --delete-branch: rx#5534, based on its branch, was shut by
+        # GitHub two seconds later - not merged, and impossible to reopen.
+        $above = New-StackedFixture -Name 'pr-999-stacked-above.json' -Rows @(
+            @{ number = 5578; state = 'open'; head_ref = 'wt/5564-census-followups'; base_ref = 'wt/fixture' }
+        )
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $above
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'STACKED-ABOVE'
+        $r.Output | Should -Match "1 open pull request\(s\) list 'wt/fixture' as their base"
+        $r.Output | Should -Match '#5578 \(wt/5564-census-followups\)'
+        $r.Output | Should -Match "Retarget each of them to 'main' first"
+        # Refused before the checklist: no human answer was consumed for a doomed merge.
+        $r.Output | Should -Not -Match 'press Y to approve'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'dry-run refuses the same case: the refusal is read before the merge, not discovered at it (#5563)' {
+        $above = New-StackedFixture -Name 'pr-999-stacked-above-dry.json' -Rows @(
+            @{ number = 5578; state = 'open'; head_ref = 'wt/5564-census-followups'; base_ref = 'wt/fixture' }
+        )
+        $r = Invoke-GuardRun -Mode 'dry' -StdinText '' -Fixture $above
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'STACKED-ABOVE'
+        $r.Output | Should -Match '#5578 \(wt/5564-census-followups\)'
+        $r.Output | Should -Not -Match 'VERDICT \(dry-run\)'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'a PR stacked DURING the review is still refused: the list is read again just before gh pr merge (#5563)' {
+        # First read (before the tier gate): empty. The stacked PR appears afterwards - the
+        # checklist runs, and the read that guards the write refuses.
+        $late = New-StackedFixture -Name 'pr-999-stacked-late.json' -FromRead 2 -Rows @(
+            @{ number = 6001; state = 'open'; head_ref = 'wt/late-child'; base_ref = 'wt/fixture' }
+        )
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $late
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'press Y to approve'
+        $r.Output | Should -Match 'STACKED-ABOVE'
+        $r.Output | Should -Match '#6001 \(wt/late-child\)'
+        @($r.Calls | Where-Object { $_ -match '/pulls\?base=' }).Count | Should -Be 2
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It 'a stacked list that cannot be read is refused, never taken for an empty list (#5563)' {
+        $unreadable = New-StackedFixture -Name 'pr-999-stacked-unreadable.json' -Unreadable
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $unreadable
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'STACKED-ABOVE'
+        $r.Output | Should -Match 'could not be read'
+        $r.Output | Should -Not -Match 'press Y to approve'
+        $r.Merges.Count | Should -Be 0
+        $r.Comments.Count | Should -Be 0
+        $r.Reports.Count | Should -Be 0
+    }
+
+    It '-Force does not bypass the refusal: a shut PR cannot be reopened (#5563)' {
+        $above = New-StackedFixture -Name 'pr-999-stacked-above-force.json' -Rows @(
+            @{ number = 5578; state = 'open'; head_ref = 'wt/5564-census-followups'; base_ref = 'wt/fixture' }
+        )
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $above -Force
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'STACKED-ABOVE'
+        $r.Merges.Count | Should -Be 0
+    }
+
+    It 'a closed PR, or a PR of another base, in the answer is not a stacked PR: the merge proceeds (#5563)' {
+        # The gh CLI can drop a query-string filter (review #4616): the answer is re-read
+        # on the base AND the open state - only an OPEN PR of THIS base is at risk.
+        $noise = New-StackedFixture -Name 'pr-999-stacked-noise.json' -Rows @(
+            @{ number = 9001; state = 'closed'; head_ref = 'wt/old-child'; base_ref = 'wt/fixture' },
+            @{ number = 9002; state = 'open'; head_ref = 'wt/other-child'; base_ref = 'wt/somewhere-else' }
+        )
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $noise
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Not -Match 'STACKED-ABOVE'
+        $r.Merges.Count | Should -Be 1
+    }
+
+    It 'with nothing stacked the list is read under the encoded head name, at both reads, and the merge proceeds (#5563)' {
+        $odd = New-StackedFixture -Name 'pr-999-odd-branch-stacked.json' -HeadRef 'wt/100%pct#7'
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $odd
+
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Not -Match 'STACKED-ABOVE'
+        $r.Merges.Count | Should -Be 1
+        $reads = @($r.Calls | Where-Object { $_ -match '/pulls\?base=' })
+        $reads.Count | Should -Be 2
+        foreach ($read in $reads) {
+            # Encoded: %2F = `/`, %25 = `%`, %23 = `#`.
+            $read | Should -Match '/pulls\?base=wt%2F100%25pct%237&state=open'
+            $read | Should -Not -Match '[#]'
+        }
     }
 }
