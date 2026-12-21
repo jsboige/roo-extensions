@@ -434,7 +434,9 @@ on:
       - 'scripts/workspace/**'
       - '.claude/configs/workspace-template/**'
   pull_request:
-    branches: [main]
+    # #5579 : les PR empilees (base wt/**) declenchent aussi la CI — sans ce filtre
+    # etendu, une PR empilee ne jouait aucune gate et s'affichait mergeable_state: clean.
+    branches: [main, 'wt/**']
     # No paths filter — CI always runs on PRs to enable required status checks
   # #3673 (time-bomb du 15/09) : une fixture qui pourrit SUR main sans push
   # (date figee + CLAUDE_SETTINGS_STALE_WARN_DAYS) ne rencontrait aucun CI
