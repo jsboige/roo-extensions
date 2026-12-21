@@ -6156,7 +6156,9 @@ function Get-RunProvenance {
     The submodule is read from the record left by Reset-PhantomSubmodulePointers when the
     phantom-pointer guard already reverted it (#5386), else from the checkout itself.
     .OUTPUTS
-    @{ Branches = @(); Commits = @() } — read-only; empty when nothing is readable.
+    @{ Branches = @(); Commits = @() } — read-only; empty when nothing is readable. A
+    worktree that can be read answers at least its tip: an empty result means nothing was
+    read, and Get-InterruptedDelivery never reads it as a measured absence (#5605).
     #>
     param([string]$WorktreePath)
 
@@ -6236,6 +6238,10 @@ function Get-InterruptedDelivery {
     listing failed and no evidence was found, the pass says so (Kind 'unverified', Reason)
     instead of returning $null, which the caller would report as the plain
     "FAIL — no actionable result produced" and would release the issue lock on.
+    The run provenance is a source too (#5605): a worktree that can be read answers at
+    least its tip, so no branch and no commit means nothing was read from it. The PR leg
+    has nothing to match on and is not attempted; without evidence in the thread, the
+    pass says so instead of returning $null.
     .OUTPUTS
     $null (every source read, nothing delivered), or
     [pscustomobject]@{ Kind = 'pull_request'; Repository; Number; Url },
@@ -6259,9 +6265,18 @@ function Get-InterruptedDelivery {
     $Commits = @($Provenance['Commits'] | Where-Object { $_ })
     $Unverified = { param([string]$Why) [pscustomobject]@{ Kind = 'unverified'; Reason = $Why } }
 
-    # True as soon as one PR listing could not be read: the absence of a matching PR is
-    # then unproven, never read as "nothing was delivered" (review of rx#5465).
-    $PrLookupFailed = $false
+    # True as soon as the PR source could not be read: the absence of a matching PR is
+    # then unproven, never read as "nothing was delivered" (review of rx#5465). A worktree
+    # that can be read answers at least its tip (Get-RunProvenance): no branch and no
+    # commit means nothing was read from it, and the PR leg - with nothing to match on -
+    # is not attempted (#5605).
+    $ProvenanceUnread = $Branches.Count -eq 0 -and $Commits.Count -eq 0
+    $PrLookupFailed = $ProvenanceUnread
+    $PrUnreadWhy = if ($ProvenanceUnread) {
+        'run provenance unreadable: no branch or commit was read from the worktree'
+    } else {
+        'pull request listing failed'
+    }
     if ($Branches.Count -gt 0 -or $Commits.Count -gt 0) {
         # "#N" or "/issues/N" (the GitHub URL form), each at a digit boundary: #54310 is not #5431.
         $IssuePattern = "(?:#|/issues/)$([regex]::Escape($IssueNumber))([^0-9]|$)"
@@ -6307,7 +6322,7 @@ function Get-InterruptedDelivery {
     }
 
     if (-not $ClaimLane) {
-        if ($PrLookupFailed) { return (& $Unverified 'pull request listing failed (no claim lane to read the issue thread)') }
+        if ($PrLookupFailed) { return (& $Unverified "$PrUnreadWhy (no claim lane to read the issue thread)") }
         return $null
     }
     $CommentLookupFailed = $false
@@ -6335,11 +6350,14 @@ function Get-InterruptedDelivery {
         $ErrorActionPreference = $PreviousPreference
     }
     if ($CommentLookupFailed) {
-        $Why = if ($PrLookupFailed) { 'pull request and issue comment listing failed' } else { 'issue comment listing failed' }
+        $Why = if (-not $PrLookupFailed) { 'issue comment listing failed' }
+               elseif ($ProvenanceUnread) { "$PrUnreadWhy and issue comment listing failed" }
+               else { 'pull request and issue comment listing failed' }
         return (& $Unverified $Why)
     }
-    # From here on every source was read: an empty result is a measured absence.
-    $Absent = if ($PrLookupFailed) { & $Unverified 'pull request listing failed' } else { $null }
+    # From here on the thread was read. An empty result is a measured absence only when
+    # the PR source was read too; otherwise its reason is carried.
+    $Absent = if ($PrLookupFailed) { & $Unverified $PrUnreadWhy } else { $null }
 
     # The window opens at this lane's latest claim (a resumed run works under an earlier
     # run's): "[CLAIMED] by <agent> on <lane> at <timestamp>" (Claim-GitHubIssue), read at

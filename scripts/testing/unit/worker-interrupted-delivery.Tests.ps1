@@ -175,6 +175,11 @@ BeforeAll {
     $script:claim5431 = New-Comment 'jsboige' '[CLAIMED] by claude on myia-ai-01:roo-extensions at 2026-12-15T11:44:38+01:00' '2026-12-15T10:44:39Z'
     $script:progress5431 = New-Comment 'jsboige' '## Progress (Worker claude, myia-ai-01:roo-extensions, 15/12 ~20:30Z) - PR open: jsboige/jsboige-mcp-servers#2219' '2026-12-15T20:21:44Z'
 
+    # Provenance of a run that left a branch of its own which no open PR heads: the PR
+    # source is read and ties nothing — the measured absence the plain FAIL is made of.
+    # An EMPTY provenance is not one (#5605): a readable worktree answers at least its tip.
+    $script:unmatched = @{ Branches = @('wt/untied-run'); Commits = @() }
+
     # Real repositories, in a sandbox of the system temp (git writes read-only objects, which
     # Pester cannot empty from a TestDrive). Hermetic: no inherited hooks, autocrlf or signature.
     $script:Sandbox = Join-Path ([System.IO.Path]::GetTempPath()) "g5450-interrupted-delivery-$([guid]::NewGuid().Guid.Substring(0,8))"
@@ -347,8 +352,11 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             $evidence.Number | Should -Be 2219
         }
 
-        It "reads nothing when the run left no branch and no commit" {
-            (Get-Evidence @{ Branches = @(); Commits = @() } -PrListProvider $null) | Should -BeNullOrEmpty
+        It "reads no PR listing for a run that left no branch and no commit: its provenance was read from nowhere, which is unverified, never a measured absence (#5605)" {
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -PrListProvider $null
+
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -Match 'run provenance unreadable'
             $script:PrSummaryCalls.Count | Should -Be 0
         }
 
@@ -420,17 +428,17 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
         It "does not count a comment of the same login posted BEFORE the claim" {
             $before = New-Comment 'jsboige' 'a note of the same login before the claim' '2026-12-15T09:00:00Z'
             $thread = { param($issueNumber) return @($before, $script:claim5431) }
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
 
             $thread = { param($issueNumber) return @($before, $script:claim5431, $script:progress5431) }
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread).Count | Should -Be 1
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread).Count | Should -Be 1
         }
 
         It "opens the window at the lane's LATEST claim (a resumed run)" {
             $secondClaim = New-Comment 'jsboige' '[CLAIMED] by claude on myia-ai-01:roo-extensions at 2026-12-15T14:00:00+01:00' '2026-12-15T13:00:00Z'
             $thread = { param($issueNumber) return @($script:claim5431, $script:progress5431, $secondClaim) }
 
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
         }
 
         It "does not open the window on a quotation of the claim: a note of the quoter is no evidence of this run (review of rx#5465)" {
@@ -441,7 +449,7 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
                 $quote = New-Comment 'owner' $quoted '2026-12-15T20:30:00Z'
                 $thread = { param($issueNumber) return @($script:claim5431, $quote, $note) }.GetNewClosure()
 
-                (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty -Because "quoted as: $($quoted -replace "`n", '\n')"
+                (Get-Evidence $script:unmatched -IssueCommentsProvider $thread) | Should -BeNullOrEmpty -Because "quoted as: $($quoted -replace "`n", '\n')"
             }
         }
 
@@ -451,11 +459,11 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             $done = New-Comment 'jsboige' '[DONE] myia-ai-01:roo-extensions -- PR https://github.com/jsboige/jsboige-mcp-servers/pull/2219' '2026-12-15T20:21:00Z'
             $thread = { param($issueNumber) return @($script:claim5431, $done) }
 
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
             foreach ($head in @('**[RESULT] myia-ai-01:roo-extensions: FAIL**', "## [RELEASED] by claude on myia-ai-01:roo-extensions", "`n`n[DONE] myia-ai-01:roo-extensions -- done")) {
                 $marker = New-Comment 'jsboige' $head '2026-12-15T20:21:00Z'
                 $thread = { param($issueNumber) return @($script:claim5431, $marker) }.GetNewClosure()
-                (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty -Because "marker at the head: $head"
+                (Get-Evidence $script:unmatched -IssueCommentsProvider $thread) | Should -BeNullOrEmpty -Because "marker at the head: $head"
             }
         }
 
@@ -473,9 +481,9 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
         It "does not open the window on another lane's claim, nor without a lane" {
             $foreignClaim = New-Comment 'jsboige' '[CLAIMED] by claude on myia-po-2025:roo-extensions at 2026-12-15T11:44:38+01:00' '2026-12-15T10:44:39Z'
             $thread = { param($issueNumber) return @($foreignClaim, $script:progress5431) }
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread) | Should -BeNullOrEmpty
 
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider { param($n) return @($script:claim5431, $script:progress5431) } -ClaimLane '') | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider { param($n) return @($script:claim5431, $script:progress5431) } -ClaimLane '') | Should -BeNullOrEmpty
         }
 
         It "without a lane, opens no window even on a malformed claim that carries none" {
@@ -483,12 +491,12 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             # whose comments are then this run's is unknown - no evidence, the plain FAIL stays.
             $laneless = New-Comment 'jsboige' "[CLAIMED] by claude on `nlane left blank" '2026-12-15T10:44:39Z'
             $thread = { param($issueNumber) return @($laneless, $script:progress5431) }
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread -ClaimLane '') | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread -ClaimLane '') | Should -BeNullOrEmpty
         }
 
         It "does not confuse a lane with a lane that extends it" {
             $thread = { param($issueNumber) return @($script:claim5431, $script:progress5431) }
-            (Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread -ClaimLane 'myia-ai-01') | Should -BeNullOrEmpty
+            (Get-Evidence $script:unmatched -IssueCommentsProvider $thread -ClaimLane 'myia-ai-01') | Should -BeNullOrEmpty
         }
     }
 
@@ -523,12 +531,12 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
 
         It "a comment listing in error, or that throws, is reported as unverified and logged" {
             $script:IssueCommentsAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
-            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $null
+            $evidence = Get-Evidence $script:unmatched -IssueCommentsProvider $null
             $evidence.Kind | Should -Be 'unverified'
             $evidence.Reason | Should -Match 'issue comment listing failed'
             $script:IssueCommentsCalls.Count | Should -Be 1
 
-            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider { param($n) throw 'gh api exit 1' }
+            $evidence = Get-Evidence $script:unmatched -IssueCommentsProvider { param($n) throw 'gh api exit 1' }
             $evidence.Kind | Should -Be 'unverified'
             $evidence.Reason | Should -Match 'issue comment listing failed'
             @($script:LogLines | Where-Object { $_.Level -eq 'WARN' -and $_.Message -match 'issue comment lookup failed' }).Count | Should -Be 1
@@ -575,6 +583,72 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             }
             (Invoke-Verdict -Success $true -InterruptedDelivery $evidence).Body | Should -Match 'PASS'
             (Invoke-Verdict -Success $false -DeliveredArtifacts @($artifact) -InterruptedDelivery $evidence).Body | Should -Match 'FAIL . run terminal'
+        }
+    }
+
+    Context "A provenance read from nowhere is never a measured absence (#5605, po-2023 21/12)" {
+
+        It "premise: a worktree that can be read answers at least its tip" {
+            foreach ($path in @($script:wt, $script:repo, $script:wtOther)) {
+                @((Get-RunProvenance -WorktreePath $path).Commits).Count | Should -BeGreaterThan 0 -Because "no tip was read from '$path'"
+            }
+        }
+
+        It "no branch and no commit: the PR leg was not measured, the verdict says so and holds the lock" {
+            $never = { param($repository) throw 'the PR listing must not be attempted' }
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -PrListProvider $never
+
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -BeExactly 'run provenance unreadable: no branch or commit was read from the worktree'
+            @($script:LogLines | Where-Object { $_.Message -match 'PR lookup failed' }).Count | Should -Be 0
+
+            $v = Invoke-Verdict -Success $false -InterruptedDelivery $evidence
+            $v.Body | Should -Match 'could NOT be verified \(run provenance unreadable'
+            $v.Body | Should -Not -Match 'no actionable result produced'
+            $v.HoldLock | Should -Be $true
+        }
+
+        It "the provenance of a worktree that is gone, a provenance never built, no provenance at all: same verdict" {
+            $gone = Get-RunProvenance -WorktreePath (Join-Path $script:Sandbox 'removed-by-the-agent')
+            $index = 0
+            foreach ($provenance in @($gone, @{}, $null)) {
+                $index++
+                $evidence = Get-Evidence $provenance -IssueCommentsProvider $script:noComments
+                $evidence.Kind | Should -Be 'unverified' -Because "provenance #$index"
+                $evidence.Reason | Should -Match 'run provenance unreadable' -Because "provenance #$index"
+            }
+        }
+
+        It "a comment posted since the claim is still evidence: the thread was read, it decides" {
+            $thread = { param($issueNumber) return @($script:claim5431, $script:progress5431) }
+
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider $thread
+
+            $evidence.Kind | Should -Be 'comment'
+            $evidence.Count | Should -Be 1
+        }
+
+        It "an unreadable thread on top names both, and so does the absence of a lane to read it" {
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -IssueCommentsProvider { param($n) throw 'gh api exit 1' }
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -BeExactly 'run provenance unreadable: no branch or commit was read from the worktree and issue comment listing failed'
+
+            $evidence = Get-Evidence @{ Branches = @(); Commits = @() } -ClaimLane '' -IssueCommentsProvider { param($n) throw 'the thread must not be read' }
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -BeExactly 'run provenance unreadable: no branch or commit was read from the worktree (no claim lane to read the issue thread)'
+        }
+
+        It "a PR listing that failed on a run WITH provenance keeps its own reason" {
+            $script:PrSummaryAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
+
+            $evidence = Get-Evidence $script:unmatched -PrListProvider $null
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -BeExactly 'pull request listing failed'
+            $script:PrSummaryCalls.Count | Should -Be 2
+
+            $script:IssueCommentsAnswer = [pscustomobject]@{ Ok = $false; Items = @(); Error = 'gh api exit 1' }
+            $evidence = Get-Evidence $script:unmatched -PrListProvider $null -IssueCommentsProvider $null
+            $evidence.Reason | Should -BeExactly 'pull request and issue comment listing failed'
         }
     }
 
