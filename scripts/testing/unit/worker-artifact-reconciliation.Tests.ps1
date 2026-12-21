@@ -17,17 +17,16 @@ Describe 'Worker artifact reconciliation (#3560)' {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
         $content = Get-Content $scriptPath -Raw
 
-        $fn = $ast.FindAll({
-            param($node)
-            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                $node.Name -eq 'Get-DeliveredArtifacts'
-        }, $true) | Select-Object -First 1
-
-        if ($fn) {
-            Invoke-Expression $fn.Extent.Text
-        }
-
+        # Write-Log : stub AVANT le chargeur (#5519) -- les fonctions chargees
+        # journalisent, pas le test ; le chargeur voit le stub comme appele couvert.
         function Write-Log { param($Message, $Level) }
+
+        # Chargeur partage (#5519) : echoue ICI, au BeforeAll, si une fonction
+        # chargee appelle une fonction du worker ni chargee ni stubbee -- l'ancien
+        # chargement par nom laissait la CommandNotFoundException avalee par le
+        # try/catch de l'appelant (rx#5478 24/2, rx#5465 51/5 une fois fusionnees).
+        $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $scriptPath -Name @('Get-DeliveredArtifacts', 'Get-PullRequestRunTie', 'Test-WorktreeUsable')
+        $fn = $script:WorkerFns['Get-DeliveredArtifacts']
 
         $script:observedSearches = @()
         $script:prListProvider = {

@@ -208,7 +208,13 @@ class Analysis(unittest.TestCase):
         self.assertEqual(" ".join(g8a.split()), " ".join(mine.split()))
 
     def test_scratch_guard(self):
-        self.assertRaises(SystemExit, measure.ensure_scratch, PKG / "corpus.json")
+        # #5554: the refused path must not hang on where the checkout lives. A
+        # worktree under <repo>/.tmp/ carries a ".tmp" part in PKG itself, which
+        # ensure_scratch accepts by design. Build a path no scratch rule covers:
+        # under the filesystem root, without a ".tmp" part, outside the temp dir.
+        outside = Path(Path(tempfile.gettempdir()).resolve().anchor, "g8b-not-scratch", "corpus.json")
+        self.assertNotIn(".tmp", outside.parts)
+        self.assertRaises(SystemExit, measure.ensure_scratch, outside)
         with tempfile.TemporaryDirectory() as d:
             self.assertTrue(str(measure.ensure_scratch(Path(d) / "x.json")).lower().startswith(
                 str(Path(d).resolve()).lower()))

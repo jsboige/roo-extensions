@@ -715,7 +715,7 @@ Describe "Worker - the phantom guard records the tip it reverts: the replay end 
 
     BeforeAll {
         # The guard and every function it calls, loaded from the worker's text.
-        foreach ($name in 'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleHeadDeliveryVerdict') {
+        foreach ($name in 'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleHeadDeliveryVerdict', 'Get-SubmoduleLocalWork') {
             $f = Get-WorkerFn $name
             if ($f) { Invoke-Expression $f.Extent.Text } else { Write-Host "MISSING $name" }
         }

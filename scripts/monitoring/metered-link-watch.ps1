@@ -22,6 +22,16 @@
     there the probe throws and the run exits 2, BEFORE any classification --
     there is no degraded fallback to -MeteredProfiles.
 
+    An ALERT travels over two independent channels. Channel 1 is the [WARN]
+    append on the global dashboard. Channel 2 is a HIGH RooSync message to the
+    seat's Maintenance lane (<machine>:Maintenance, from
+    <machine>:roo-extensions) through send-roosync-message.mjs. The second
+    channel exists because a global [WARN] can be buried within minutes: on
+    2026-12-19 the 20:47:13Z alert was already the 7th entry from the end of
+    the global dashboard -- six messages had been posted in under 15 minutes
+    (Maintenance#180). A failure of one channel does not stop the other, and
+    LastAlertEpoch advances when at least one of them exited 0.
+
 .PARAMETER ThresholdMB
     Volume (Rx + Tx) since the previous sample that triggers the alert.
 
@@ -46,6 +56,32 @@
     install with a bare `schtasks /create`: Task Scheduler's defaults (no start
     on battery, stop on switch to battery, no catch-up of a missed run) make
     this watch blind away from mains power (measured 2026-11-25 on po-2027).
+
+    State file -- the read contract of Maintenance's tick (Maintenance#180):
+      path    %LOCALAPPDATA%\roo-extensions\metered-link-watch.json by default;
+              -StatePath overrides it. JSON, UTF-8 without BOM, one object.
+              Written at the end of every run that got a sample, QUIET and
+              BASELINE included. A missing or unparsable file means "no sample
+              yet".
+      fields  Epoch               Unix seconds (UTC) of the sample
+              AdapterId           identity of the followed adapter; two samples
+                                  are compared only when AdapterId is the same
+              Adapter             adapter name as Windows reports it ('Wi-Fi', ...)
+              AdapterDescription  Windows adapter description
+              Profile             internet profile name (the Wi-Fi SSID)
+              CostType            Windows cost: Fixed | Variable | Unrestricted | Unknown
+              Roaming, ApproachingLimit, OverLimit   Windows qualification flags
+              CountersAvailable   $false = adapter counters unreadable this run;
+                                  RxBytes/TxBytes are 0 and are NOT a measurement
+              RxBytes, TxBytes    raw adapter counters (cumulative since the
+                                  adapter started; they restart at zero on a
+                                  reboot or a reconnect, which re-baselines the
+                                  watch and makes that one run BASELINE, delta 0)
+              LastAlertEpoch      Unix seconds of the last ALERT whose delivery
+                                  succeeded (at least one channel exited 0);
+                                  null or 0 when no alert was ever delivered
+      Fields are additive: new ones may appear; the names and meanings above
+      are stable for readers. See docs/harness/reference/metered-link-watch.md.
 #>
 param(
     [int]$ThresholdMB = 500,
@@ -119,6 +155,96 @@ function Get-WatchVerdict {
     return 'ALERT'
 }
 
+function New-WatchAlert {
+    <#
+    .SYNOPSIS
+        Both deliveries of one ALERT: the dashboard [WARN] and the RooSync DM.
+    .DESCRIPTION
+        One measurement, two channels (Maintenance#180, 19/12): the [WARN]
+        append on the global dashboard, and a HIGH RooSync message to the seat's
+        Maintenance lane so the alert cannot be buried under other global
+        traffic. Both carry the same wording.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$Machine,
+        [Parameter(Mandatory = $true)][int]$Mb,
+        [Parameter(Mandatory = $true)][double]$Minutes,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][string]$Adapter,
+        [Parameter(Mandatory = $true)][string]$CostType
+    )
+    $content = "[WARN] Metered link: $Machine pulled $Mb MB in $Minutes min over '$Profile' " +
+        "(adapter $Adapter, Windows cost $CostType). Raw adapter counters: WSL, Docker and CI-runner " +
+        "traffic included, which Windows data usage does not show. Pause CI runners, indexing and syncs while on this link."
+    [pscustomobject]@{
+        Content         = $content
+        RooSyncFrom     = "$($Machine):roo-extensions"
+        RooSyncTo       = "$($Machine):Maintenance"
+        RooSyncSubject  = "metered-link ALERT: $Machine pulled $Mb MB in $Minutes min over '$Profile'"
+        RooSyncBody     = $content
+        RooSyncPriority = 'HIGH'
+        RooSyncTags     = @('metered-link', 'alert')
+    }
+}
+
+function Send-WatchAlert {
+    <#
+    .SYNOPSIS
+        Delivers one ALERT over both channels; says whether at least one accepted it.
+    .DESCRIPTION
+        Channel 1 posts the [WARN] on the global dashboard (rsm-dashboard-append.mjs);
+        channel 2 sends the HIGH RooSync message to the seat's Maintenance lane
+        (send-roosync-message.mjs). The two channels are independent: a failure
+        of one does not stop the other. Delivered is $true as soon as one channel
+        exited 0 -- the caller advances LastAlertEpoch on it and only on it.
+
+        -Invoke is the seam the Pester suite stubs: it receives the script path
+        and its arguments and returns the exit code. The default runs node and
+        sends what node printed to the host, so the caller reads one int back.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)] $Alert,
+        [Parameter(Mandatory = $true)][string]$Machine,
+        [Parameter(Mandatory = $true)][string]$MessageId,
+        [Parameter(Mandatory = $true)][string]$DashboardScript,
+        [Parameter(Mandatory = $true)][string]$RooSyncScript,
+        [scriptblock]$Invoke = {
+            param([string]$Script, [string[]]$Arguments)
+            & node $Script @Arguments | ForEach-Object { Write-Host $_ }
+            return $LASTEXITCODE
+        }
+    )
+    $dashboardArgs = @('--machine', $Machine, '--dashboard', 'global', '--message-id', $MessageId,
+        '--author-workspace', 'roo-extensions', '--content', $Alert.Content)
+    $rooSyncArgs = @('--from', $Alert.RooSyncFrom, '--to', $Alert.RooSyncTo, '--subject', $Alert.RooSyncSubject,
+        '--body', $Alert.RooSyncBody, '--priority', $Alert.RooSyncPriority, '--tags', ($Alert.RooSyncTags -join ','))
+
+    $dashboardExit = -1
+    $dashboardError = ''
+    try {
+        $dashboardExit = [int](& $Invoke $DashboardScript $dashboardArgs)
+    } catch {
+        $dashboardError = $_.Exception.Message
+    }
+    $rooSyncExit = -1
+    $rooSyncError = ''
+    try {
+        $rooSyncExit = [int](& $Invoke $RooSyncScript $rooSyncArgs)
+    } catch {
+        $rooSyncError = $_.Exception.Message
+    }
+
+    [pscustomobject]@{
+        DashboardExit  = $dashboardExit
+        RooSyncExit    = $rooSyncExit
+        Delivered      = ($dashboardExit -eq 0 -or $rooSyncExit -eq 0)
+        DashboardError = $dashboardError
+        RooSyncError   = $rooSyncError
+    }
+}
+
 function Get-InternetLinkSample {
     # The profile read is shared with test-link-billed.ps1 (link-qualification.ps1),
     # so the watch and the CI gate qualify a link the same way.
@@ -171,14 +297,22 @@ if ($sample.CountersAvailable -eq $false) {
 
 if ($verdict -eq 'ALERT' -and -not $NoAlert) {
     $machine = if ($env:ROOSYNC_MACHINE_ID) { $env:ROOSYNC_MACHINE_ID.ToLowerInvariant() } else { $env:COMPUTERNAME.ToLowerInvariant() }
-    $content = "[WARN] Metered link: $machine pulled $mb MB in $($delta.Minutes) min over '$($sample.Profile)' " +
-        "(adapter $($sample.Adapter), Windows cost $($sample.CostType)). Raw adapter counters: WSL, Docker and CI-runner " +
-        "traffic included, which Windows data usage does not show. Pause CI runners, indexing and syncs while on this link."
+    $alert = New-WatchAlert -Machine $machine -Mb $mb -Minutes $delta.Minutes -Profile $sample.Profile `
+        -Adapter $sample.Adapter -CostType $sample.CostType
     $rsmRoot = if ($env:RSM_SERVER_ROOT) { $env:RSM_SERVER_ROOT } else { Join-Path $PSScriptRoot '..\..\mcps\internal\servers\roo-state-manager' }
-    $cli = [System.IO.Path]::GetFullPath((Join-Path $rsmRoot 'scripts\rsm-dashboard-append.mjs'))
     $msgId = "$($machine):metered-watch:" + [DateTime]::UtcNow.ToString('yyyyMMddTHHmm')
-    & node $cli --machine $machine --dashboard global --message-id $msgId --author-workspace roo-extensions --content $content
-    if ($LASTEXITCODE -eq 0) { $lastAlert = $sample.Epoch } else { Write-Output "[metered-link-watch] dashboard post failed (exit $LASTEXITCODE)" }
+    $delivery = Send-WatchAlert -Alert $alert -Machine $machine -MessageId $msgId `
+        -DashboardScript ([System.IO.Path]::GetFullPath((Join-Path $rsmRoot 'scripts\rsm-dashboard-append.mjs'))) `
+        -RooSyncScript ([System.IO.Path]::GetFullPath((Join-Path $rsmRoot 'scripts\send-roosync-message.mjs')))
+    if ($delivery.DashboardExit -ne 0) {
+        $why = if ($delivery.DashboardError) { " -- $($delivery.DashboardError)" } else { '' }
+        Write-Output "[metered-link-watch] dashboard post failed (exit $($delivery.DashboardExit))$why"
+    }
+    if ($delivery.RooSyncExit -ne 0) {
+        $why = if ($delivery.RooSyncError) { " -- $($delivery.RooSyncError)" } else { '' }
+        Write-Output "[metered-link-watch] RooSync notification failed (exit $($delivery.RooSyncExit))$why"
+    }
+    if ($delivery.Delivered) { $lastAlert = $sample.Epoch }
 }
 
 $sample | Add-Member -NotePropertyName LastAlertEpoch -NotePropertyValue $lastAlert -Force

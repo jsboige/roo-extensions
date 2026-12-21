@@ -34,7 +34,8 @@ name: PR Negation Auto-Close Guard
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
-    branches: [main]
+    # #5579 : PR empilee (base wt/**) -> la gate tourne aussi sur sa tete.
+    branches: [main, 'wt/**']
 
 permissions:
   # The guidance comment posts to /issues/N/comments, but the resource behind
@@ -113,23 +114,41 @@ jobs:
             //   - 'no longer'
             //   - 'stays open' / 'remain open' / 'remains open'
             //   - 'is the deliverable' (c. #3232)
+            //   - isn't / won't / will not / cannot / can't, and 'never' +
+            //     closing keyword (#5527)
             // Closing keywords (verbatim from GitHub docs).
             const negationPatterns = [
-              /\bnot\b/i,
+              // #5512: \bnot\b alone read a status such as NOT-REQUIRED
+              // (NOT-FOUND, NOT-APPLICABLE...) as a negation -- there is a
+              // word boundary between 'T' and '-'. The lookahead keeps a
+              // hyphenated NOT-xxx identifier out while 'not' in prose
+              // ('does not close #N') still matches.
+              /\bnot\b(?!-\w)/i,
               /\bno\s+longer\b/i,
               /\bdoes\s+not\b/i,
               /\bdo\s+not\b/i,
-              /\bdoesn'?t\b/i,
-              /\bdon'?t\b/i,
+              /\bdoesn['\u2019]?t\b/i,
+              /\bdon['\u2019]?t\b/i,
               /\bstays?\s+open\b/i,
               /\bremains?\s+open\b/i,
-              /\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b/i
+              /\b(study|draft|proposal|investigation)\s+is\s+the\s+deliverable\b/i,
+              // #5527: forms of negation carrying no standalone 'not' token
+              // (isn't, won't, cannot, can't; ASCII ' or U+2019) or needing a
+              // closing keyword after 'never'. Bare 'never' stays out: 5
+              // corpus windows would newly arm (all affirmative uses; sweep
+              // of 500 PRs, measured 20/12). Review 6433499797: resolv(?:e[sd])?
+              // missed bare 'resolve' -- 'resolve[sd]?' pins all three forms.
+              /\bisn['\u2019]?t\b/i,
+              /\bwon['\u2019]?t\b/i,
+              /\bwill\s+not\b/i,
+              /\bcan(?:not|['\u2019]t)\b/i,
+              /\bnever\s+(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/i
             ];
 
             const closingKeywords = [
               /\bclose[sd]?\b/i,
               /\bfix(?:e[sd])?\b/i,
-              /\bresolv(?:e[sd])?\b/i
+              /\bresolve[sd]?\b/i
             ];
 
             // Tokenize the body by issue reference. For each '#NNNN' that

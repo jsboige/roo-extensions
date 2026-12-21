@@ -26,7 +26,8 @@ name: Lane Signature
 
 on:
   pull_request:
-    branches: [main]
+    # #5579 : PR empilee (base wt/**) -> la gate tourne aussi sur sa tete.
+    branches: [main, 'wt/**']
   workflow_dispatch:
 
 permissions:
