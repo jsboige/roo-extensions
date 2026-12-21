@@ -1,6 +1,6 @@
 # Détection deny-sans-repli — sonde handshake au démarrage
 
-**Version :** 1.0.0 · **Issue :** #4340 (STOP&REPAIR, mandat user 2026-10-24) · **MAJ :** 2026-10-24
+**Version :** 1.1.0 · **Issue :** #4340 (STOP&REPAIR, mandat user 2026-10-24) · #5365 (décision user consignée) · **MAJ :** 2026-12-13
 
 ---
 
@@ -50,15 +50,38 @@ La carte des replis (`DENY_FALLBACK_MAP` dans le script) démarre à une entrée
 
 ### Conduite sur finding
 
-- La capacité touchée (édition notebook) est **BLOQUÉE** — jamais de workaround : pas de bytesplice JSON du `.ipynb`, pas de `NotebookEdit`, quelle que soit la pression.
-- Ouvrir/entretenir une **entrée registre** + relayer `[WARN]`/`[ASK]` sur le dashboard workspace.
+- La capacité touchée (édition notebook) est **BLOQUÉE** — jamais de workaround : pas de bytesplice JSON du `.ipynb`, pas de `NotebookEdit`, quelle que soit la pression. Vrai dans les deux cas ci-dessous.
+- **Sans décision consignée pour le siège** : ouvrir/entretenir une **entrée registre** + relayer `[WARN]`/`[ASK]` sur le dashboard workspace (la sonde rend `[ACTION] … ouvrir une entree registre`).
+- **Avec décision consignée** (section suivante) : relayer `[WARN]` seul — la question est répondue, une entrée `[ASK]` neuve contournerait la règle du registre (« reposée seulement sur changement »).
 - Le provisioning du repli est une **décision par workspace** (point 4) — pas un geste flotte-wide automatique.
+
+### Décision user consignée (#5365)
+
+Une question répondue ne se repose pas. Quand le user a déjà tranché le provisioning pour un siège, la sonde **ne réclame plus d'entrée registre** : son rapport se termine par `[DECIDED] … aucune question ouverte, pas d'entree registre a ouvrir (#5365)` au lieu de `[ACTION] … ouvrir une entree registre`, et le WARN du pré-vol ne demande que le relais `[WARN]`.
+
+| Ce qui change | Ce qui ne change pas |
+|---|---|
+| La dernière ligne du rapport (`[DECIDED]` au lieu de `[ACTION]`) et le texte du WARN du pré-vol | Le statut (`DENY-WITHOUT-FALLBACK` ou autre), l'exit **2**, la ligne `[FINDINGS]`, la capacité **BLOQUÉE** — la sonde ne passe jamais verte par cette voie |
+
+Les décisions vivent dans un petit fichier versionné à côté de la sonde, [`scripts/diagnostic/deny-fallback-decisions.json`](../../../scripts/diagnostic/deny-fallback-decisions.json), lu à chaque pré-vol. Une entrée :
+
+```json
+{ "machine": "<siege>", "workspace": "<nom-du-dossier>", "tool": "NotebookEdit",
+  "answer": "no", "decided_on": "<AAAA-MM-JJ>", "question": "<identifiant>",
+  "source": "<d'ou vient la decision>", "scope": "<ce qu'elle couvre>" }
+```
+
+- **Clé** : `machine` (nom de l'hôte, casse indifférente) + `workspace` (nom du dossier) + `tool` (un outil de `DENY_FALLBACK_MAP`). Une décision ne vaut que pour ce triplet : elle couvre **tout finding de cet outil** sur ce siège (sans config, désactivé, muet), jamais un autre siège ni un autre workspace du même siège.
+- **Contrat** : six champs obligatoires (`machine`, `workspace`, `tool`, `answer`, `decided_on`, `question`) ; `answer` vaut `no` uniquement — la seule réponse qui ferme la demande (« le repli n'est pas à provisionner ici »). `source` et `scope` disent d'où vient la décision et ce qu'elle couvre ; une décision rapportée par une tierce lane s'y qualifie comme telle.
+- **Fermeture par défaut** : fichier absent = conduite d'origine (demande d'arbitrage), sans avertissement ; fichier illisible = **aucune** décision appliquée + `[WARN]` dans le rapport ; entrée de forme inattendue = entrée ignorée + `[WARN]`. L'exit ne bouge jamais — un avertissement ne remplace pas un finding.
+- **Retirer ou retourner une décision** = éditer le fichier par PR ; à la fusion, le siège concerné redemande l'arbitrage au pré-vol suivant.
+- **Résidu connu** : la règle globale `harnais-tightening.md` §2 (déployée dans `~/.claude/rules/`) dit encore « + entrée registre » sans exception. Couche globale, déploiement flotte : signalée au coordinateur, hors du périmètre de #5365.
 
 ## Intégration au démarrage
 
 | Siège | Mécanisme | Posture |
 |---|---|---|
-| Lane executor (`/executor`) | `scripts/claude/executor-preflight.ps1` invoque la sonde chaque pré-vol | `[DENY-FALLBACK]` **WARN non bloquant** (posture #3169) : le cycle continue, le signal reste visible à chaque pré-vol ; relay dashboard + registre instruit par le skill/command executor |
+| Lane executor (`/executor`) | `scripts/claude/executor-preflight.ps1` invoque la sonde chaque pré-vol | `[DENY-FALLBACK]` **WARN non bloquant** (posture #3169) : le cycle continue, le signal reste visible à chaque pré-vol ; relay dashboard + registre instruit par le skill/command executor ; **sans `[ASK]` ni entrée registre quand la sonde rend `[DECIDED]`** (décision consignée, #5365) |
 | Session interactive | règle `harnais-tightening.md` §2 (déployée globale) : lancer la sonde en début de session sur siège deny | finding = capacité bloquée + registre |
 
 Le WARN-never-block du pré-vol est un choix : la posture bloquante s'applique à la **capacité** (édition notebook), pas au cycle — un lane non-Jupyter (roo-extensions) ne doit pas mourir à chaque pré-vol pour un repli qu'elle n'utilise pas ; le standing WARN rend l'écart impossible à rater sans tuer la cadence.
@@ -92,10 +115,10 @@ python <roo-extensions>/scripts/diagnostic/check-deny-fallback.py --workspace <w
 
 | Suite | Ce qu'elle garde | Job CI |
 |---|---|---|
-| `--selftest` (dans le script) | 11 scénarios avec handshake réel contre un fake serveur MCP : ok / drapeau-ignoré / sans-config / deny-forme-spec / disabled-seat / disabled-seat-autre-graphie / entrée-étrangère-ignorée / scope-local-autre-graphie / inert / serveur-mort / autre-deny | via wrapper |
-| `scripts/testing/python/test_check_deny_fallback.py` | selftest passe + surface CLI | statique (`unittest discover`) |
-| `scripts/testing/unit/executor-preflight-deny-fallback.Tests.ps1` | câblage pré-vol : invocation `--workspace`, contrat exit 2, WARN jamais bloquant, relay skill+command | unit-pester |
+| `--selftest` (dans le script) | 18 scénarios avec handshake réel contre un fake serveur MCP : ok / drapeau-ignoré / sans-config / deny-forme-spec / disabled-seat / disabled-seat-autre-graphie / entrée-étrangère-ignorée / scope-local-autre-graphie / inert / serveur-mort / autre-deny ; #5365 : sans-décision (conduite d'origine) / décision consignée / décision + finding muet / décision d'un autre siège ou workspace / fichier de décisions illisible / entrée invalide / fichier absent | via wrapper |
+| `scripts/testing/python/test_check_deny_fallback.py` | selftest passe + surface CLI + le fichier de décisions livré se charge et ne ferme que des outils de la carte | statique (`unittest discover`) |
+| `scripts/testing/unit/executor-preflight-deny-fallback.Tests.ps1` | câblage pré-vol : invocation `--workspace`, contrat exit 2, WARN jamais bloquant, relay skill+command ; #5365 : WARN sans `[ASK]` sur `[DECIDED]`, exception portée par le skill et la commande, fichier de décisions nommé par la sonde | unit-pester |
 
 ---
 
-**Principe condensé** : *« Le repli désigné par une règle se vérifie par handshake au démarrage — un drapeau ne prouve rien, une réponse initialize oui. Deny sans repli = capacité bloquée, jamais de workaround. »*
+**Principe condensé** : *« Le repli désigné par une règle se vérifie par handshake au démarrage — un drapeau ne prouve rien, une réponse initialize oui. Deny sans repli = capacité bloquée, jamais de workaround. Une décision consignée retire la demande, jamais le finding. »*

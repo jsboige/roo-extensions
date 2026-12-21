@@ -25,6 +25,7 @@ import io
 import os
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -41,7 +42,11 @@ def _load():
 
 
 cde = _load()
-NOW = "2026-11-03T09:00:00Z"
+# Exactement 2 cycles apres un post de 01:00Z, derive du defaut de l'organe
+# (meme convention que test_check_degraded_escalations.py, #5444).
+NOW = (datetime(2026, 11, 3, 1, tzinfo=timezone.utc)
+       + timedelta(hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
+       ).strftime("%Y-%m-%dT%H:%M:%SZ")
 PREFIX = "[organ]"
 
 

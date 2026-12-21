@@ -132,6 +132,9 @@ try {
     # Stub worker: the dispatch path runs Start-Process on this file; it must
     # exit immediately (no Mistral work, no payload side effects).
     Set-Content -Path (Join-Path $stage 'scripts/scheduling/start-vibe-worker.ps1') -Value "exit 0`n"
+    # Stub landing organ (#5541): every gate allows, land does nothing. The
+    # gates themselves are exercised by test-vibe-feeder-landing-gate.ps1.
+    Set-Content -Path (Join-Path $stage 'scripts/scheduling/vibe_landing.py') -Value "import sys`nsys.exit(0)`n"
 
     # Self-origin runtime repo: base0 -> g2 work -> base1 on main; g2 lives on
     # a side branch so it stays a non-ancestor orphan for g-T.

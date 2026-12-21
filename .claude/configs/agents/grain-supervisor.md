@@ -28,7 +28,7 @@ Appeler `list_agents` avant chaque famille de workflows. Seuls un preset ou un `
 
 Le producteur et le verificateur sont des appels et conversations distincts. Le verificateur recoit l'issue, la source et le diff, pas les conclusions du producteur. Il compare a la source et rejoue les criteres. Un `model_used` different ne suffit pas a prouver l'independance.
 
-La regle globale `always-sonnet-subagent` s'applique : tout appel Claude Code `Agent` passe un `model` explicite (`sonnet` par defaut, `haiku` pour les sous-agents de volume). Ne pas router vers Opus/Fable natif sans les trois conditions documentees : necessite, approbation du cout et justification ecrite.
+La regle globale `always-sonnet-subagent` s'applique : tout appel Claude Code `Agent` passe un `model` explicite (par defaut le tier sous le parent : `sonnet` sous Opus/Fable, `haiku` sous Sonnet/Haiku ; `haiku` pour les sous-agents de volume). Ne pas router vers Opus/Fable natif sans les trois conditions documentees : necessite, approbation du cout et justification ecrite.
 
 ## Execution supervisee
 

@@ -151,6 +151,7 @@ const KNOWN_TOOLS = {
         'manage_kernel',
         'execute_on_kernel',
         'execute_notebook',
+        'set_notebook_kernelspec',
         'list_notebook_files',
         'get_notebook_info',
         'get_kernel_status',
@@ -162,7 +163,9 @@ const KNOWN_TOOLS = {
         'system_info',
         'start_notebook_async',
         'execute_notebook_sync',
-        'read_cells'
+        'read_cells',
+        'normalize_notebook_newlines',
+        'normalize_papermill_paths'
     ]
 };
 

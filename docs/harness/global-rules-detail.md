@@ -776,10 +776,11 @@ La règle (UTF-8 sans BOM, dates UTC, pièges PS 5.1, build WSL borné) vit dans
 
 ## Always-Sonnet Sub-Agent — le vecteur d'héritage
 
-La règle (tout appel `Agent` fixe `model` ; `sonnet` par défaut ; exception opus/fable à trois conditions) vit dans `rules/always-sonnet-subagent.md`. Récit retiré à la passe 2 :
+La règle (tout appel `Agent` fixe `model` ; par défaut le tier sous le parent ; exception opus/fable à trois conditions) vit dans `rules/always-sonnet-subagent.md`. Récit retiré à la passe 2 :
 
 - Incident 2026-08-10 : 8 sub-agents `claude-opus-5` en 12 s sur `myia-po-2024`, tous routés vers native **par héritage du modèle parent** ; le proxy ne les bloque pas, la règle ferme le vecteur côté client.
 - Q-37 a (consigne user du 29/10) : le volume va au rôle haiku ; le motif de l'exception, l'héritage, ne change pas.
+- Consigne user du 20/12 (~00:05Z, session `myia-po-2025:claudish`, rapportée verbatim par cette lane) : « Globalement, les lanes sous Sonnet devraient utiliser des sous-agents sous Haiku, c'est le sens des choses ». Le défaut « `sonnet` » est **remplacé** par « le tier sous le parent » (Opus/Fable -> `sonnet`, Sonnet ou Haiku -> `haiku`). Mesure qui l'a motivée (registre du hub, 19/12 18:00-24:00Z) : aucun sous-agent haiku sous un parent Sonnet. Le rôle haiku n'est pas servi par le même fournisseur partout (swift local, Luna, MiniMax selon le siège) : la bascule déplace la charge vers ces fournisseurs, suivie côté hub.
 - Sans `model`, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic.
 
 ---

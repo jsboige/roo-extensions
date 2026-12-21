@@ -41,8 +41,8 @@ la cadence du job `/coordinate`, et ne pas aligner l'une sur l'autre.
 
 - **Minute `:23`.** Les exécuteurs tirent à `:41`. Aux heures communes, les 18 minutes d'écart
   évitent un tir groupé sur l'API. On ne « corrige » pas `:23` vers `:41`.
-- **Le coordinateur seul.** Les exécuteurs sont à 4 h depuis les mandats user des 15-17/08/2026 ;
-  l'asymétrie est voulue.
+- **Le coordinateur seul.** Les exécuteurs sont à 5 h depuis le mandat user du 15/12/2026 (4 h
+  depuis les mandats des 15-17/08 auparavant) ; l'asymétrie est voulue.
 - **Cron, pas `ScheduleWakeup`.** `ScheduleWakeup` est borné à une heure : il ne peut pas porter un
   cycle de plusieurs heures.
 - **Pas de timer adaptatif.** L'urgence passe par `[WAKE-CLAUDE]`, pas par un intervalle qui varie
@@ -69,6 +69,7 @@ la cadence du job `/coordinate`, et ne pas aligner l'une sur l'autre.
 | 2026-11-07 | 6 h | directive user : « Bonjour, réarme un cron de coordination de 6h stp ». Entrée dans le dépôt le 13/11 seulement |
 | 2026-11-22 | 8 h | directive user : ralentir un peu la cadence sous Opus (crédits hebdomadaires) en continuant d'alimenter les workers ; postes Sonnet non concernés. Entrée dans le dépôt le 30/11 seulement |
 | 2026-12-13 | 12 h | directive user : « Est-ce que tu peux ralentir ton cron de moitié, tout en t'assurant que les lanes sont bien occupées et que toutes les issues avancent entre tes sessions ? ». La moitié exacte (16 h) ne divise pas 24 ; 12 h est la valeur valide la plus proche. Contrepartie : files de lanes d'au moins deux intervalles, et aucune PR prête laissée en attente du coordinateur d'un cycle à l'autre |
+| 2026-12-15 | 10 h | mandat user rapporté par myia-po-2025:claudish (entrée `po2025-claudish-cadences-crons-mandat-user-20261215T1812Z` du dashboard `global`) : « Peut passer à 10h ». 10 ne divise pas 24 : trois tirs par jour, deux pas de 10 h et un pas court de 4 h qui franchit minuit — la forme que fixe le mandat. La clause « le pas divise 24 » de la garde, posée par le coordinateur le 13/11 (#4676) et non par le user, est retirée avec ce changement. Même mandat : exécuteurs roo-extensions à 5 h |
 
 Avant le 03/09/2026 : 3 h uniforme pour toute la flotte (14/07), puis séparation par fournisseur
 le 20/07 (coordinateur ralenti, exécuteurs accélérés). La valeur du coordinateur entre le 20/07 et

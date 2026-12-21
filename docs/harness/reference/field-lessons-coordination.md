@@ -84,6 +84,35 @@ coordinateur de ce jour-là, et ont été vérifiées le jour même contre l'arb
   texte ajoute la comparaison avec le filtre du worker et ses deux écarts (`harness-change`, issues
   assignées).
 
+### Une pause datée ne tient une issue hors du picker que si elle porte `deferred`
+<!-- src: #5491, session 18/12/2026 -->
+- **Quand :** un arbitrage met une issue en pause explicite et datée (réexamen à une date, condition
+  de reprise écrite en commentaire), ou on cherche pourquoi une issue en pause reste tirable.
+- **Règle :** le picker ne lit que les labels : `pick_idle_grain.py` écarte `deferred` (avec
+  `needs-approval`, `blocked-on-gate`, `frozen`) de toute urne (`GATED_LABELS`, l. 110), et le filtre
+  du worker planifié de même (`start-claude-worker.ps1:1311`). Un commentaire ne tient donc rien
+  hors du tirage. À l'arbitrage, poser
+  `deferred` dans la même passe que le commentaire de pause, et le retirer à la reprise effective,
+  sans laisser l'issue sans label (une issue sans label sort des urnes et compte dans
+  `unlabelled_open`). Pour une pause déjà écrite en commentaire, relire la condition réelle dans le
+  fil avant de poser le label ; une pause dont la date de réexamen est passée sans acte est une
+  attente d'arbitrage à signaler, pas une pause reconduite en silence. Une pause portée par un
+  sous-volet d'Epic (#3833, #4149, #3188) n'étiquette pas l'Epic entier.
+- **Cas mesuré :** 17/12 20:59Z, constat de la lane po-2024 (#5491) : `pick_idle_grain.py --dry-run
+  --json` rendait #5124 (`bug` + `claude-only` depuis l'arbitrage du 05/12, qui avait retiré
+  `needs-approval`) comme `PICK`, `skipped: false`, alors que l'issue portait une pause datée en
+  commentaire. Le 18/12 00:08Z le label `deferred` est posé ; rejeu de `bucketize_items` sur l'item
+  REST réel : #5124 hors des trois urnes, et de retour dans `grain` quand on retire `deferred` en
+  mémoire seul (200 tirages complets sur toute l'urne, aucun ne sert #5124). Même geste le 18/12 sur les pauses datées
+  encore en vigueur trouvées au balayage des 84 issues tirables (grain + umbrella) : #5362 (pause
+  jusqu'à la relecture du tir réel du 20/12) et #2245 (revue du coordinateur le 19/12) ; #2404
+  (pause datée du 07/12, réexamen dû le 10/12 sans acte) est portée `deferred` comme attente
+  d'arbitrage.
+- **Déjà dans le dépôt :** la leçon précédente (les deux sélecteurs n'écartent pas les mêmes
+  issues) et [leçons GitHub/CI](field-lessons-github-ci.md) « Retirer le seul label d'une issue la
+  déplace dans les deux sélecteurs » — ce texte ajoute la pause datée et le geste de label qui la
+  rend visible au picker.
+
 ### Un avis d'inactivité inter-sessions marque une fin de tour, pas une lane inactive
 <!-- src: feedback_cross_session_idle_is_turn_boundary -->
 - **Quand :** le harnais émet un « cross-session idle notice » sur une session voisine, et qu'on

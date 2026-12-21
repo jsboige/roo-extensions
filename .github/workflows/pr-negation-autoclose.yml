@@ -115,7 +115,12 @@ jobs:
             //   - 'is the deliverable' (c. #3232)
             // Closing keywords (verbatim from GitHub docs).
             const negationPatterns = [
-              /\bnot\b/i,
+              // #5512: \bnot\b alone read a status such as NOT-REQUIRED
+              // (NOT-FOUND, NOT-APPLICABLE...) as a negation -- there is a
+              // word boundary between 'T' and '-'. The lookahead keeps a
+              // hyphenated NOT-xxx identifier out while 'not' in prose
+              // ('does not close #N') still matches.
+              /\bnot\b(?!-\w)/i,
               /\bno\s+longer\b/i,
               /\bdoes\s+not\b/i,
               /\bdo\s+not\b/i,

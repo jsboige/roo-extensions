@@ -39,6 +39,7 @@ Stdlib `unittest` seulement : `unittest discover -s scripts/testing/python`
 tourne en CI sur ubuntu.
 """
 
+import importlib.util
 import json
 import math
 import os
@@ -46,12 +47,27 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SCRIPT = (Path(__file__).resolve().parents[2] / "diagnostic"
           / "check-degraded-escalations.py")
 
-NOW = "2026-11-03T09:00:00Z"
+
+def _organ_defaults():
+    """L'organe charge sans etre execute : l'entree `run_cli` est sous __main__."""
+    spec = importlib.util.spec_from_file_location("cde_witness_defaults", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_CDE = _organ_defaults()
+# Exactement 2 cycles apres un post de 01:00Z, derive du defaut de l'organe
+# (meme convention que test_check_degraded_escalations.py, #5444).
+NOW = (datetime(2026, 11, 3, 1, tzinfo=timezone.utc)
+       + timedelta(hours=_CDE.DEFAULT_CYCLES * _CDE.DEFAULT_CYCLE_HOURS)
+       ).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 # Tailles du tampon de stdout de l'enfant, en octets (fixées par le driver).
 # 8192 : défaut de Python 3.13, la taille des sièges qui ont mesuré le
@@ -123,7 +139,7 @@ class WitnessLine(unittest.TestCase):
         self.driver.write_text(DRIVER, encoding="utf-8")
 
     def dashboard(self, lanes=1):
-        """`lanes` escalades ÉCHUES : postées 9 h avant NOW, échéance à +8 h."""
+        """`lanes` escalades ÉCHUES : postées à 00:00Z, NOW = leur échéance + 1 h."""
         entries = []
         for index in range(lanes):
             lane = "a|ws" if lanes == 1 else f"lane{index:03d}|ws"

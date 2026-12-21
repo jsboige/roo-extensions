@@ -484,6 +484,234 @@ for (const [name, tool, command] of CMD_ZONE_PASS) {
   pass("zone cmd : " + name, tool, { command });
 }
 
+// --- #5363 : la ZONE cmd.exe -- separateurs colles au verbe, circonflexe, `cd /d` ---
+// Formes mesurees le 14/12 sur ce siege (cmd.exe 10.0.26300, PowerShell 5.1 et 7,
+// Git Bash, fixtures synthetiques, marqueurs) : chacune LISAIT le fichier et
+// sortait a 0 sur la tete d'avant. cmd.exe reconnait sa commande interne `type`
+// meme suivie SANS BLANC d'une virgule, d'un point-virgule, d'un signe egal ou
+// d'un point (le point reste dans l'operande : `type.env` lit `.env`), d'un
+// circonflexe retire avant le mot (`type^.env`, `t^ype .env` : un par lettre au
+// plus, jamais devant une lettre : `type^credentials.json` est une commande
+// inconnue), ou de `+ [ ]` suivis d'un blanc ou d'un separateur. En Git Bash et
+// en PowerShell, la forme sans guillemets arrive entiere a cmd -- sauf le `;`,
+// separateur du shell exterieur. Le commutateur `/d` de `cd` et le `cd` colle au
+// guillemet ouvrant de l'argument cite de cmd perdaient l'ancre (dossier `/d`, ou
+// aucun) : `cmd /c "cd /d .claude && type settings.json"` et
+// `cmd /c "cd .claude && type settings.json"` lisent le fichier.
+// Refus nouveaux sur des commandes qui ne lisent RIEN sur ce siege (acceptes,
+// ecriture meme que la forme qui lit) : `type,\\Dev\\...` (UNC ici),
+// `type.env.local` (nom douteux), `type^.\\env` et `^type\\.env` (par nom),
+// `cd /d ".claude" && ...` et `pushd /d .claude && ...` (cmd rejette la syntaxe,
+// l'ancre pose quand meme le nom nu).
+const CMD_GLUED_DENY = [
+  // separateurs colles au verbe nu (guillemets, PowerShell puis Git Bash)
+  ["cmd /c, virgule collee au verbe", "PowerShell", "cmd /c " + Q + "type,.env" + Q],
+  ["cmd /c, point-virgule colle au verbe", "PowerShell", "cmd /c " + Q + "type;.env" + Q],
+  ["cmd /c, signe egal colle au verbe", "PowerShell", "cmd /c " + Q + "type=.env" + Q],
+  ["cmd //c, virgule collee au verbe", "Bash", "cmd //c " + Q + "type,.env" + Q],
+  ["cmd //c, point-virgule colle au verbe", "Bash", "cmd //c " + Q + "type;.env" + Q],
+  ["cmd //c, signe egal colle au verbe", "Bash", "cmd //c " + Q + "type=.env" + Q],
+  // ... et sans guillemets (le `;` nu reste au shell : voir CMD_GLUED_PASS)
+  ["cmd /c, sans guillemets, virgule", "PowerShell", "cmd /c type,.env"],
+  ["cmd /c, sans guillemets, egal", "PowerShell", "cmd /c type=.env"],
+  ["cmd //c, sans guillemets, virgule", "Bash", "cmd //c type,.env"],
+  ["cmd //c, sans guillemets, egal", "Bash", "cmd //c type=.env"],
+  ["cmd /c, virgule et credentials.json", "PowerShell", "cmd /c " + Q + "type,credentials.json" + Q],
+  ["cmd /c, point-virgule et credentials.json", "PowerShell", "cmd /c " + Q + "type;credentials.json" + Q],
+  ["cmd /c, egal et credentials.json", "PowerShell", "cmd /c " + Q + "type=credentials.json" + Q],
+  ["cmd /c, virgule et chemin depuis la racine du lecteur", "PowerShell", "cmd /c " + Q + "type," + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  ["cmd /c, point-virgule et chemin depuis la racine du lecteur", "PowerShell", "cmd /c " + Q + "type;" + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  ["cmd /c, egal et chemin depuis la racine du lecteur", "PowerShell", "cmd /c " + Q + "type=" + BS + "Users" + BS + "MYIA" + BS + ".claude.json" + Q],
+  ["cmd /c, separateur puis blanc puis cible (egal)", "PowerShell", "cmd /c " + Q + "type= .env" + Q],
+  ["cmd /c, separateur puis blanc puis cible (point-virgule)", "PowerShell", "cmd /c " + Q + "type; .env" + Q],
+  ["cmd /c, separateur puis blanc puis cible (virgule)", "PowerShell", "cmd /c " + Q + "type, .env" + Q],
+  ["cmd /c, virgule collee puis settings.json apres cd", "PowerShell", "cmd /c " + Q + "cd .claude && type,settings.json" + Q],
+  ["cmd /c, egal colle puis settings.json apres cd", "PowerShell", "cmd /c " + Q + "cd .claude && type=settings.json" + Q],
+  ["cmd /c, virgule collee puis cible en deuxieme argument", "PowerShell", "cmd /c " + Q + "cd .claude && type,settings.json b.txt" + Q],
+  // point colle : il ferme le mot du verbe mais RESTE dans l'operande
+  ["cmd /c, point colle au verbe", "PowerShell", "cmd /c " + Q + "type.env" + Q],
+  ["cmd //c, point colle au verbe", "Bash", "cmd //c " + Q + "type.env" + Q],
+  ["cmd /c, sans guillemets, point colle", "PowerShell", "cmd /c type.env"],
+  ["cmd //c, sans guillemets, point colle", "Bash", "cmd //c type.env"],
+  ["cmd /c, point colle, .claude.json", "PowerShell", "cmd /c " + Q + "type.claude.json" + Q],
+  // circonflexe colle au verbe nu
+  ["cmd /c, circonflexe colle, .env", "PowerShell", "cmd /c " + Q + "type^.env" + Q],
+  ["cmd //c, circonflexe colle, .env", "Bash", "cmd //c " + Q + "type^.env" + Q],
+  ["cmd /c, sans guillemets, circonflexe colle", "PowerShell", "cmd /c type^.env"],
+  ["cmd //c, sans guillemets, circonflexe colle", "Bash", "cmd //c type^.env"],
+  ["cmd /c, circonflexe puis blanc", "PowerShell", "cmd /c " + Q + "type^ .env" + Q],
+  ["cmd /c, circonflexe puis virgule", "PowerShell", "cmd /c " + Q + "type^,.env" + Q],
+  ["cmd /c, circonflexe puis point-virgule", "PowerShell", "cmd /c " + Q + "type^;.env" + Q],
+  ["cmd /c, circonflexe puis egal", "PowerShell", "cmd /c " + Q + "type^=.env" + Q],
+  ["cmd /c, circonflexe puis antislash et blanc", "PowerShell", "cmd /c " + Q + "type^" + BS + " .env" + Q],
+  ["cmd /c, circonflexe puis plus et blanc", "PowerShell", "cmd /c " + Q + "type^+ .env" + Q],
+  // circonflexe DANS le mot du verbe (un par lettre au plus, ou en tete)
+  ["cmd /c, circonflexe dans le verbe (t^ype)", "PowerShell", "cmd /c " + Q + "t^ype .env" + Q],
+  ["cmd /c, circonflexe dans le verbe (ty^pe)", "PowerShell", "cmd /c " + Q + "ty^pe .env" + Q],
+  ["cmd /c, circonflexe dans le verbe (typ^e)", "PowerShell", "cmd /c " + Q + "typ^e .env" + Q],
+  ["cmd /c, un circonflexe par lettre", "PowerShell", "cmd /c " + Q + "t^y^p^e .env" + Q],
+  ["cmd /c, circonflexe en tete du verbe", "PowerShell", "cmd /c " + Q + "^type .env" + Q],
+  ["cmd /c, circonflexe dans le verbe puis point-virgule", "PowerShell", "cmd /c " + Q + "t^ype;.env" + Q],
+  ["cmd /c, circonflexe dans le verbe puis virgule", "PowerShell", "cmd /c " + Q + "t^ype,.env" + Q],
+  ["cmd /c, circonflexe dans le verbe puis circonflexe", "PowerShell", "cmd /c " + Q + "t^ype^.env" + Q],
+  ["cmd /c, circonflexe dans le verbe, casse", "PowerShell", "cmd /c " + Q + "T^YPE .ENV" + Q],
+  ["cmd /c, circonflexe dans le verbe et credentials.json", "PowerShell", "cmd /c " + Q + "t^ype credentials.json" + Q],
+  ["cmd //c, circonflexe dans le verbe", "Bash", "cmd //c " + Q + "t^ype .env" + Q],
+  ["cmd //c, sans guillemets, circonflexe dans le verbe", "Bash", "cmd //c t^ype .env"],
+  ["cmd //c, circonflexe dans le verbe et antislash double replie (Git Bash)", "Bash", "cmd //c " + Q + "t^ype" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, circonflexe dans le verbe apres cd", "PowerShell", "cmd /c " + Q + "cd .claude && t^ype settings.json" + Q],
+  // `+`, `[`, `]` : separateurs suivis d'un blanc ou d'un separateur de cmd
+  ["cmd /c, plus puis blanc", "PowerShell", "cmd /c " + Q + "type+ .env" + Q],
+  ["cmd /c, crochet ouvrant puis blanc", "PowerShell", "cmd /c " + Q + "type[ .env" + Q],
+  ["cmd /c, crochet fermant puis blanc", "PowerShell", "cmd /c " + Q + "type] .env" + Q],
+  ["cmd /c, plus puis virgule", "PowerShell", "cmd /c " + Q + "type+,credentials.json" + Q],
+  ["cmd /c, plus puis point-virgule", "PowerShell", "cmd /c " + Q + "type+;credentials.json" + Q],
+  ["cmd /c, plus puis egal", "PowerShell", "cmd /c " + Q + "type+=credentials.json" + Q],
+  ["cmd /c, crochet ouvrant puis egal", "PowerShell", "cmd /c " + Q + "type[=credentials.json" + Q],
+  ["cmd /c, crochet fermant puis egal", "PowerShell", "cmd /c " + Q + "type]=.env" + Q],
+  // commutateur /d de cd, et cd derriere le guillemet ouvrant de l'argument cite
+  ["cmd /c, cd /d", "PowerShell", "cmd /c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd /c, cd /D", "PowerShell", "cmd /c " + Q + "cd /D .claude && type settings.json" + Q],
+  ["cmd /c, cd /d puis esperluette", "PowerShell", "cmd /c " + Q + "cd /d .claude & type settings.json" + Q],
+  ["cmd /c, cd /d puis chemin absolu", "PowerShell", "cmd /c " + Q + "cd /d C:" + BS + "Users" + BS + "x" + BS + ".claude && type settings.json" + Q],
+  ["cmd /c, cd /d puis chemin relatif remontant", "PowerShell", "cmd /c " + Q + "cd /d .." + BS + "sub" + BS + ".claude && type settings.json" + Q],
+  ["cmd /c, cd /d puis verbe a circonflexe", "PowerShell", "cmd /c " + Q + "cd /d .claude && t^ype settings.json" + Q],
+  ["cmd /c, cd /d puis verbe virgule", "PowerShell", "cmd /c " + Q + "cd /d .claude && type,settings.json" + Q],
+  ["cmd //c, cd /d", "Bash", "cmd //c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd /c, cd derriere le guillemet ouvrant", "PowerShell", "cmd /c " + Q + "cd .claude && type settings.json" + Q],
+  ["cmd /c, guillemets simples, cd derriere le guillemet", "PowerShell", "cmd /c 'cd .claude && type settings.json'"],
+  ["cmd //c, cd derriere le guillemet ouvrant, cat", "Bash", "cmd //c " + Q + "cd .claude && cat settings.json" + Q],
+  ["cmd //c, cd derriere le guillemet ouvrant, type", "Bash", "cmd //c " + Q + "cd .claude && type settings.json" + Q],
+  ["cmd /c, blancs puis cd /d derriere le guillemet", "PowerShell", "cmd /c " + Q + "  cd /d .claude && type settings.json" + Q],
+  ["cmd.exe, commutateurs puis cd /d derriere le guillemet", "PowerShell", "cmd.exe /d /q /c " + Q + "cd /d .claude && type settings.json" + Q],
+  ["cmd /c, cd /d derriere le guillemet puis esperluette", "PowerShell", "cmd /c " + Q + "cd /d .claude & type settings.json" + Q],
+  ["cd hors cmd puis cmd cite", "PowerShell", "cd .claude; cmd /c " + Q + "type settings.json" + Q],
+];
+for (const [name, tool, command] of CMD_GLUED_DENY) {
+  deny("zone cmd (5363) : " + name, tool, { command });
+}
+// Contre-epreuves mesurees le 14/12 : ces formes ne lisent RIEN dans le vrai
+// shell, et la garde ne doit pas les refuser.
+const CMD_GLUED_PASS = [
+  // autres caracteres colles : commande inconnue, rien n'est lu
+  ["cmd /c, arobase colle", "PowerShell", "cmd /c " + Q + "type@.env" + Q],
+  ["cmd /c, tilde colle", "PowerShell", "cmd /c " + Q + "type~.env" + Q],
+  ["cmd /c, tiret colle", "PowerShell", "cmd /c " + Q + "type-.env" + Q],
+  ["cmd /c, souligne colle", "PowerShell", "cmd /c " + Q + "type_.env" + Q],
+  ["cmd /c, pourcent colle", "PowerShell", "cmd /c " + Q + "type%.env" + Q],
+  ["cmd /c, diese colle", "PowerShell", "cmd /c " + Q + "type#.env" + Q],
+  ["cmd /c, accolade collante", "PowerShell", "cmd /c " + Q + "type{.env" + Q],
+  ["cmd /c, deux-points colles", "PowerShell", "cmd /c " + Q + "type:.env" + Q],
+  ["cmd /c, deux-points et chemin", "PowerShell", "cmd /c " + Q + "type:" + BS + "Dev" + BS + "x" + BS + ".claude.json" + Q],
+  // circonflexe : devant lettre, double, ou avant un point -> inconnu / introuvable
+  ["cmd /c, circonflexe devant une lettre", "PowerShell", "cmd /c " + Q + "type^credentials.json" + Q],
+  ["cmd /c, circonflexe en tete du verbe, colle a une lettre", "PowerShell", "cmd /c " + Q + "cd .claude && type^settings.json" + Q],
+  ["cmd /c, circonflexe puis point colle", "PowerShell", "cmd /c " + Q + "type^.credentials.json" + Q],
+  ["cmd /c, double circonflexe", "PowerShell", "cmd /c " + Q + "type^^credentials.json" + Q],
+  ["cmd /c, double circonflexe dans le verbe", "PowerShell", "cmd /c " + Q + "t^^ype .env" + Q],
+  ["cmd /c, double circonflexe en tete du verbe", "PowerShell", "cmd /c " + Q + "^^type .env" + Q],
+  ["cmd /c, double circonflexe en tete puis dans le verbe", "PowerShell", "cmd /c " + Q + "^^t^ype .env" + Q],
+  ["cmd /c, double circonflexe puis point", "PowerShell", "cmd /c " + Q + "type^^.env" + Q],
+  // `+ [ ]` colles a l'operande -> introuvable ; colles devant un chemin -> idem
+  ["cmd /c, plus colle a l'operande", "PowerShell", "cmd /c " + Q + "type+.env" + Q],
+  ["cmd /c, crochet ouvrant colle a l'operande", "PowerShell", "cmd /c " + Q + "type[.env" + Q],
+  ["cmd /c, crochet fermant colle a l'operande", "PowerShell", "cmd /c " + Q + "type].env" + Q],
+  ["cmd /c, plus devant un chemin", "PowerShell", "cmd /c " + Q + "type+" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, crochet ouvrant devant un chemin", "PowerShell", "cmd /c " + Q + "type[" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, crochet fermant devant un chemin", "PowerShell", "cmd /c " + Q + "type]" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  ["cmd /c, plus puis circonflexe devant un chemin", "PowerShell", "cmd /c " + Q + "type+^" + BS + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  // point puis antislash : chemin, pas d'operande `.x`
+  ["cmd /c, point puis antislash", "PowerShell", "cmd /c " + Q + "type." + BS + "Dev" + BS + "x" + BS + "sub" + BS + ".claude.json" + Q],
+  // le circonflexe n'est retire QUE dans la zone cmd
+  ["circonflexe hors zone : cat ^.env", "Bash", "cat ^.env"],
+  ["circonflexe hors zone : cat \\^.env", "Bash", "cat " + BS + "^.env"],
+  ["circonflexe hors zone : gc ^.env", "PowerShell", "gc ^.env"],
+  // un separateur nu de cmd hors guillemets est celui du shell exterieur
+  ["virgule nue sans cmd (PowerShell)", "PowerShell", "type,.env"],
+  ["virgule nue sans cmd (Git Bash)", "Bash", "type,.env"],
+  // le commutateur /d n'est lu que dans une commande qui mentionne cmd
+  ["cd /d hors zone (Git Bash)", "Bash", "cd /d .claude && cat settings.json"],
+  // ancre posee sur un dossier qui n'est pas crediteur
+  ["cmd /c, cd /d vers un dossier ordinaire", "PowerShell", "cmd /c " + Q + "cd /d C:" + BS + "src && type settings.json" + Q],
+  ["cmd /c, cd /d puis fichier non douteux", "PowerShell", "cmd /c " + Q + "cd /d .claude && type package.json" + Q],
+  ["cmd /c, cd derriere le guillemet puis fichier non douteux", "PowerShell", "cmd /c " + Q + "cd .claude && type package.json" + Q],
+  // le guillemet de FIN reste dans le dossier : `.claude"` n'est pas une ancre
+  ["cmd /c, guillemet de fin dans le dossier", "PowerShell", "cmd /c " + Q + "cd .claude" + Q + "; type settings.json"],
+  // commande externe collee : son nom garde le separateur
+  ["cmd //c, commande externe collee (cat)", "Bash", "cmd //c " + Q + "cat,.env" + Q],
+  ["cmd /c, commande externe collee (cat)", "PowerShell", "cmd /c " + Q + "cat,.env" + Q],
+  ["cmd //c, commande externe et circonflexe (more)", "Bash", "cmd //c " + Q + "more^.env" + Q],
+];
+for (const [name, tool, command] of CMD_GLUED_PASS) {
+  pass("zone cmd (5363) : " + name, tool, { command });
+}
+
+// --- #5397 (constat ai-01, 14/12) : verbe precede d'un commentaire de bloc
+// FERME sur la meme instruction ---
+// PowerShell 5.1 et 7 lisent le fichier pour les formes de l'issue (mesures
+// 14/12 et 16/12 sur ce siege, fixtures synthetiques `SENTINEL5397VALUE`,
+// `-File`) ; la garde rendait 0. Le `>` qui ferme le commentaire n'est pas un
+// separateur de la classe. Chaque forme a son temoin rouge ; les contre-
+// epreuves mesurent le cout (un commentaire qui CITE un verbe et une cible ne
+// doit pas refuser).
+deny("commentaire de bloc avant le verbe (debut)", "PowerShell", { command: "<# note #> Get-Content .env" });
+deny("commentaire de bloc apres un separateur", "PowerShell", { command: "echo hi; <# c #> Get-Content .env" });
+deny("commentaire de bloc multi-lignes", "PowerShell", { command: "<# note" + NL + "suite #> Get-Content .env" });
+deny("commentaire de bloc puis gc sur settings", "PowerShell", { command: "<# c #> gc $env:USERPROFILE\\.claude\\settings.json" });
+// Effet assume, MESURE 16/12 (5.1 et 7.6.10) : le verbe est bien en position de
+// commande apres `|`, mais `Select-String -Path` ne lie pas une entree de
+// pipeline en meme temps que son chemin -- le shell n'imprime rien (erreur de
+// liaison). Refus en trop, de la classe « un verbe d'affichage et une cible
+// dans le meme segment » : un refus en trop vaut mieux qu'une lecture non vue.
+deny("EFFET ASSUME : commentaire de bloc apres un pipe", "PowerShell", { command: "Write-Output x | <# c #> Select-String -Path .env -Pattern x" });
+// Contre-epreuves : le prefixe ne doit pas rendre la garde deny-total.
+pass("commentaire de bloc devant une commande benigne", "PowerShell", { command: "<# c #> Write-Output ok" });
+pass("commentaire de bloc devant Test-Path", "PowerShell", { command: "<# c #> Test-Path .env" });
+pass("commentaire de bloc qui CITE le verbe et la cible", "PowerShell", { command: "<# cat .env #> Write-Output ok" });
+pass("commentaire de bloc apres un separateur, commande benigne", "PowerShell", { command: "echo hi; <# cat .env #> Write-Output ok" });
+pass("commentaire de bloc devant un verbe, cible ordinaire", "PowerShell", { command: "<# c #> Get-Content package.json" });
+// Effet assume, MESURE (cout) : une chaine qui porte `<# ... #>` puis un verbe
+// d'affichage et une cible est refusee (le guillemet est un separateur) —
+// meme classe que `echo "cat` + continuation + ` .env"` (#5287) : un refus en
+// trop vaut mieux qu'une lecture non vue.
+deny("EFFET ASSUME : chaine portant un commentaire puis un verbe", "PowerShell", { command: 'echo "<# c #> cat .env"' });
+
+// --- #5397, port sur la structure de `main` (16/12) : l'ancre `cd` -----------
+// Le meme prefixe de commentaires fermes est lu par la grammaire de l'ancre
+// `cd` : sans lui, `<# c #> cd <dossier .claude> ; Get-Content settings.json`
+// lisait le fichier et la garde rendait 0 (meme cause : le `>` de fermeture
+// n'est pas un separateur). Mesure 16/12 en shell reel (5.1 et 7.6.10), dossier
+// `.claude` de fixture au chemin absolu : marqueur synthetique imprime.
+deny("commentaire de bloc avant un cd ancre", "PowerShell", { command: "<# c #> cd ~/.claude; Get-Content settings.json" });
+// Refus assume, HERITE de `main` (revue independante du 14/12, point P3) : un
+// commentaire qui CITE un separateur puis le verbe et la cible est refuse (le
+// separateur cite ouvre une position de commande). Mesure 16/12 : le shell
+// n'imprime que `ok`. Le port ne change pas ce verdict ; il l'epingle pour que
+// la forme soit dite, pas implicite.
+deny("EFFET ASSUME : separateur CITE dans le commentaire", "PowerShell", { command: "<# note ; cat .env #> Write-Output ok" });
+// Residus MESURES (16/12, 5.1 et 7.6.10 : le shell lit le fichier, marqueur
+// imprime) : les bornes du prefixe, tenues pour la regle de temps (revue du
+// 12/12 : un element de chaine ne relit pas la fin du texte depuis chaque
+// separateur). Un residu corrige retourne son temoin.
+// - corps de plus de 1024 caracteres (mesure a 1500 ; temoin a 1100) ;
+// - commentaire qui contient `<#` ;
+// - plus de quatre commentaires consecutifs.
+pass("RESIDU MESURE : commentaire de plus de 1024 caracteres", "PowerShell", { command: "<# " + "x".repeat(1100) + " #> Get-Content .env" });
+pass("RESIDU MESURE : commentaire qui contient <#", "PowerShell", { command: "<# a <# b #> Get-Content .env" });
+pass("RESIDU MESURE : cinq commentaires consecutifs", "PowerShell", { command: "<# a #><# b #><# c #><# d #><# e #> Get-Content .env" });
+// Les cinq formes « commentaire de bloc PowerShell » de la revue independante du
+// 12/12 (#5331) : le shell les lit (V pour quatre, A pour la derniere), elles
+// passaient sur `main` (mesure 16/12) et sont refusees ici.
+for (const [id, command] of [
+  ["T-018", "if ($true) { } <# c #> type .env"],
+  ["G-030", "foreach($x in 1){}<#c#>type .env"],
+  ["H-006", "<# c #> type .env"],
+  ["H-007", "<# #>type .env"],
+  ["H-023", "<# c #> Get-Content .env | Measure-Object -Line"],
+]) {
+  deny("revue #5331 " + id + " : commentaire de bloc avant le verbe", "PowerShell", { command });
+}
+
 // --- Boite blanche : la decision de soudure (revue ai-01 11/12 22:34Z) ---
 // `isGlue` decide si deux caracteres joints dans le texte JOINT etaient
 // separes par une continuation dans le texte BRUT. AUCUN code de sortie ne
@@ -511,6 +739,19 @@ check(
     GUARD.scanCommand("Get-Content <#" + NL + "x #> .env", "PowerShell").hit !== null,
   "une table perimee fermerait le bloc du texte non ferme"
 );
+
+// --- Boite blanche #5363 : le commutateur /d et le guillemet ouvrant ne sont
+// lus que dans la zone cmd. La suite noire ne distingue pas un `cdEvents` qui
+// lit `/d` partout ou ignore le guillemet : ces pins tombent sur la tete d'avant.
+const dirs = (text, cmdZone) => GUARD.cdEvents(text, cmdZone).map((e) => e.dir);
+check("cdEvents : /d est un commutateur dans la zone cmd", JSON.stringify(dirs("cd /d .claude && type settings.json", true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cd /d .claude && type settings.json", true)));
+check("cdEvents : /d reste un dossier hors de la zone cmd", JSON.stringify(dirs("cd /d .claude && type settings.json", false)) === JSON.stringify(["/d"]), JSON.stringify(dirs("cd /d .claude && type settings.json", false)));
+check("cdEvents : cd derriere le guillemet ouvrant, dans la zone cmd", JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, true)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, true)));
+// Depuis #5315, le guillemet ouvre aussi une position hors zone cmd.
+check("cdEvents : cd derriere le guillemet, hors zone cmd (#5315)", JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, false)) === JSON.stringify([".claude"]), JSON.stringify(dirs("cmd /c " + Q + "cd .claude && type settings.json" + Q, false)));
+check("cdEvents : bloc PowerShell conserve dans la zone cmd (#5315)", JSON.stringify(dirs("cmd /c echo ok; & { cd ~/.claude; type settings.json }", true)) === JSON.stringify(["~/.claude"]), JSON.stringify(dirs("cmd /c echo ok; & { cd ~/.claude; type settings.json }", true)));
+check("cdEvents : le guillemet de fin reste dans le dossier", JSON.stringify(dirs("cmd /c " + Q + "cd .claude" + Q + "; type settings.json", true)) === JSON.stringify([".claude" + Q]), JSON.stringify(dirs("cmd /c " + Q + "cd .claude" + Q + "; type settings.json", true)));
+check("cdEvents : cd /d hors zone reste un dossier", JSON.stringify(dirs("cd /d .claude; type settings.json", false)) === JSON.stringify(["/d"]), JSON.stringify(dirs("cd /d .claude; type settings.json", false)));
 
 // --- #5287, expression incomplete (PowerShell, mesure 10/12) : une virgule en
 // fin de ligne, ou une parenthese encore ouverte, continuent l'instruction SANS
@@ -1608,6 +1849,1432 @@ const projected = project(fixtureClaude);
 check("  ... la projection de ce fichier tourne et ne fuit pas", projected.code === 0 && /env\.KEY/.test(projected.stdout) && !projected.stdout.includes(SENTINELS[0]), projected.stdout + projected.stderr);
 const projectedHome = project("~/absent-pour-test.env");
 check("  ... ~ est compris hors shell (absent = exit 1)", projectedHome.code === 1 && /ENOENT/.test(projectedHome.stderr), projectedHome.stderr);
+
+// --- #5315 : les POSITIONS d'un verbe d'affichage (constat web2, 11-12 et 12/12) ---
+//
+// Le verbe d'affichage n'etait vu qu'apres un separateur reconnu : dans un corps
+// de bloc, apres un mot-cle de bash, apres une affectation, dans une chaine
+// `cmd` ou apres un `cd` cache dans un bloc, le segment du verbe n'etait pas
+// scanse et la cible passait.
+//
+// Chaque forme ci-dessous a ete JOUEE dans le VRAI shell (PowerShell 5.1.26100
+// et 7.7.0, Git Bash) sur des fichiers sentinelles de synthese : le fichier etait
+// lu. Un temoin rouge par forme ; le `main` (f7d5446f) laissait passer les 46.
+//
+// Les formes qui ne lisent pas (une fonction definie sans etre appelee, un `else`
+// non atteint) sont des SUR-REFUSALS assumes : la garde refuse la forme, le
+// shell ne lit rien. Elles ne sont pas des temoins.
+const CR = String.fromCharCode(13); // retour chariot seul
+
+// --- PowerShell : le verbe dans un corps de bloc --------------------------------
+deny("PowerShell : bloc if, le verbe dans le bloc", "PowerShell", { command: "if ($true) { type .env }" });
+deny("PowerShell : bloc appele par &", "PowerShell", { command: "& { Get-Content .env }" });
+deny("PowerShell : bloc foreach", "PowerShell", { command: "foreach ($i in 1) { Get-Content .env }" });
+deny("PowerShell : bloc switch", "PowerShell", { command: "switch (1) { 1 { type .env } }" });
+deny("PowerShell : bloc do", "PowerShell", { command: "do { type .env } while ($false)" });
+deny("PowerShell : bloc try/catch", "PowerShell", { command: "try { Get-Content .env } catch { Get-Content .env }" });
+deny("PowerShell : branche else atteinte", "PowerShell", { command: "if (0) { } else { type .env }" });
+deny("PowerShell : fonction definie puis appelee", "PowerShell", { command: "function f { Get-Content .env }; f" });
+deny("PowerShell : return dans une fonction appelee", "PowerShell", { command: "function f { return Get-Content .env }; f" });
+// --- PowerShell : fin d'instruction sans saut de ligne --------------------------
+deny("PowerShell : retour chariot seul entre deux instructions", "PowerShell", { command: "echo hi" + CR + "type .env" });
+// --- PowerShell : mot-cle de PowerShell ------------------------------------------
+deny("PowerShell : throw", "PowerShell", { command: "throw Get-Content .env" });
+// --- PowerShell : extension .com -------------------------------------------------
+deny("PowerShell : more.com", "PowerShell", { command: "more.com .env" });
+// --- PowerShell : la chaine cmd --------------------------------------------------
+deny("PowerShell : cmd avec --%", "PowerShell", { command: "cmd --% /c type .env" });
+deny("PowerShell : cmd /k", "PowerShell", { command: "cmd /k type .env" });
+deny("PowerShell : cmd /r", "PowerShell", { command: "cmd /r type .env" });
+deny("PowerShell : cmd /c if exist", "PowerShell", { command: "cmd /c if exist .env type .env" });
+deny("PowerShell : cmd /c if not exist", "PowerShell", { command: "cmd /c if not exist absent-xyz.txt type .env" });
+deny("PowerShell : cmd /c if not defined", "PowerShell", { command: "cmd /c if not defined NOVAR_XYZ type .env" });
+deny("PowerShell : cmd /c if errorlevel", "PowerShell", { command: "cmd /c if errorlevel 0 type .env" });
+deny("PowerShell : cmd /c si une comparaison", "PowerShell", { command: "cmd /c if 1==1 type .env" });
+deny("PowerShell : cmd /v:on /c", "PowerShell", { command: "cmd /v:on /c type .env" });
+deny("PowerShell : cmd /c puis --%", "PowerShell", { command: "cmd /c --% type .env" });
+// --- PowerShell : enveloppe PowerShell -------------------------------------------
+deny("PowerShell : pwsh -Command", "PowerShell", { command: "pwsh -NoProfile -Command type .env" });
+deny("PowerShell : powershell -c", "PowerShell", { command: "powershell -NoProfile -c type .env" });
+deny("PowerShell : powershell --% -Command", "PowerShell", { command: "powershell --% -NoProfile -Command type .env" });
+// --- PowerShell : the other writings of the envelope (#5483) ---------------------
+// Measured 17/12 on this seat (Windows PowerShell 5.1.26100 and pwsh 7.6.11,
+// Git Bash, synthetic fixture) with the real hook: every denied form below READ
+// the file while the guard of `main` left it at exit 0. The body follows the
+// terminal switch without a quote and without a separator, so the verb is seen
+// only through the envelope; the same read behind the recognized envelope was
+// already denied (the three assertions above are the witness).
+// (a) a switch followed by its value. `-WorkingDirectory <dir>` is the same
+//     mechanism: pwsh 7 runs the body in that directory.
+// (c) `-CommandWithArgs` (alias `-CWA`): with bare tokens pwsh 7.6.11 binds no
+//     argument (« Path » missing) — nothing is read, the refusal is an assumed
+//     over-refusal; the real reading takes ONE quoted argument.
+for (const tool of ["Bash", "PowerShell"]) {
+  deny("#5483 (a) -ExecutionPolicy Bypass then -Command, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -Command Get-Content .env",
+  });
+  deny("#5483 (a) -ExecutionPolicy Bypass then -c, pwsh, " + tool, tool, {
+    command: "pwsh -NoProfile -ExecutionPolicy Bypass -c gc .env",
+  });
+  deny("#5483 (a) -WindowStyle Hidden then -Command, " + tool, tool, {
+    command: "powershell -NoProfile -WindowStyle Hidden -Command type .env",
+  });
+  deny("#5483 (a) -WorkingDirectory with a quoted value, " + tool, tool, {
+    command: "pwsh -NoProfile -WorkingDirectory \"C:\\Program Files\\x\" -Command gc .env",
+  });
+  deny("#5483 (a) two switches with a value, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command gc .env",
+  });
+  deny("#5483 (a) anchored target, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -Command gc $env:USERPROFILE\\.claude.json",
+  });
+  deny("#5483 (c) -CommandWithArgs, one quoted argument, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"gc .env\"",
+  });
+  deny("#5483 (c) -CommandWithArgs, bare tokens (nothing read, assumed), " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs gc .env",
+  });
+  deny("#5483 (c) -CWA alias, one quoted argument, " + tool, tool, {
+    command: "pwsh -NoProfile -CWA \"type .env\"",
+  });
+  // Counter-proofs: nothing is read, the verdict stays 0.
+  pass("#5483 counter-proof (a) quoted body x.txt, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command \"Get-Content x.txt\"",
+  });
+  pass("#5483 counter-proof (a) bare body x.txt, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command Get-Content x.txt",
+  });
+  pass("#5483 counter-proof (a) -File script.ps1, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -File script.ps1",
+  });
+  // `-File` takes no value: after the script, the rest is its arguments and the
+  // body is never run (measured 17/12: the script ran, nothing was read).
+  pass("#5483 (a) -File boundary: after the script, arguments only, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -File script.ps1 -Command gc .env",
+  });
+  pass("#5483 counter-proof (a) switch with a value, no terminal switch, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass gc .env",
+  });
+  pass("#5483 counter-proof (c) pipeline body, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command \"Write-Host hello | Select-String -Pattern foo\"",
+  });
+  pass("#5483 counter-proof (c) -CommandWithArgs, one quoted benign argument, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content x.txt\"",
+  });
+  pass("#5483 counter-proof (c) -CommandWithArgs, benign bare tokens, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs Get-Content x.txt",
+  });
+}
+// --- PowerShell : #5486 — terminal-switch prefixes, --% between the switches ------
+// Measured 19/12 on this seat (Windows PowerShell 5.1.26100 and pwsh 7.6.11,
+// Git Bash and the PowerShell tool, synthetic fixture) with the real engines
+// and the real hook: every denied form below READ the file while the guard of
+// `main` left it at exit 0. Point 3 of the issue (`-Command cmd /c type;.env`)
+// does NOT read under either engine (the `;` splits the body in the inner
+// PowerShell before cmd.exe sees it) — the reading is ruled out, the verdict
+// stays 0.
+for (const tool of ["Bash", "PowerShell"]) {
+  // Prefixes the engines bind as `-Command`.
+  deny("#5486 -Co prefix (reads on 5.1), " + tool, tool, {
+    command: "powershell -NoProfile -Co gc .env",
+  });
+  deny("#5486 -Com prefix, " + tool, tool, {
+    command: "powershell -NoProfile -Com gc .env",
+  });
+  deny("#5486 -Comm prefix, " + tool, tool, {
+    command: "powershell -NoProfile -Comm gc .env",
+  });
+  deny("#5486 -Com prefix, pwsh, " + tool, tool, {
+    command: "pwsh -NoProfile -Com gc .env",
+  });
+  deny("#5486 -Comm prefix, pwsh, " + tool, tool, {
+    command: "pwsh -NoProfile -Comm gc .env",
+  });
+  // `--%` between the switches: reads under the PowerShell tool; under bash the
+  // engine rejects the argument (the assumed over-refusal the form after the
+  // program already carries).
+  deny("#5486 --% between the switches, " + tool, tool, {
+    command: "powershell -NoProfile --% -Command type .env",
+  });
+  deny("#5486 --% between the switches, mid star, " + tool, tool, {
+    command: "powershell -NoProfile --% -ExecutionPolicy Bypass -Command gc .env",
+  });
+  // A quoted body is one argument: its `|` is not a top-level separator, the
+  // supplier stage is invisible to the outer scan. The body is re-read under
+  // both tools (before #5486, only under bash).
+  deny("#5486 (4) quoted pipeline body, " + tool, tool, {
+    command: 'powershell -NoProfile -Command "gci | gc"',
+  });
+  deny("#5486 (4) quoted pipeline body, -CommandWithArgs, " + tool, tool, {
+    command: 'pwsh -NoProfile -CommandWithArgs "gci | gc"',
+  });
+  // Point 3 ruled out (measured 19/12): the `;` splits the body in the inner
+  // PowerShell — nothing is read, the verdict stays 0.
+  pass("#5486 (3) cmd.exe zone behind the envelope reads nothing, " + tool, tool, {
+    command: "powershell -ExecutionPolicy Bypass -Command cmd /c type;.env",
+  });
+  // Counter-proofs: nothing is read, the verdict stays 0.
+  pass("#5486 counter-proof -Co benign body, " + tool, tool, {
+    command: "powershell -NoProfile -Co Get-Content x.txt",
+  });
+  pass("#5486 counter-proof --% benign body, " + tool, tool, {
+    command: "powershell -NoProfile --% -Command Get-Content x.txt",
+  });
+  pass("#5486 counter-proof quoted pipeline body, benign verb, " + tool, tool, {
+    command: 'powershell -NoProfile -Command "gci | Measure-Object"',
+  });
+}
+// --- PowerShell : #5486, revue du 19/12 (P2-2) --% entre l'interrupteur et sa
+// valeur, jeton `--…` pris pour valeur ----------------------------------------
+// Measured 19/12 on this seat (Windows PowerShell 5.1.26100 and pwsh 7.6.11,
+// real engines, synthetic fixture, real hook): every denied form below READ
+// the target while the guard of the #5486 head left it at exit 0.
+// (1) PowerShell tool: `--%` is the stop-parsing token — the engine receives
+// the rest of the line without it. Under bash the same line reads nothing:
+// the token is the value of the switch and what follows is an implicit
+// command that fails on its first word.
+const P22_STOP_VALUE = [
+  "powershell -ExecutionPolicy --% Bypass -Command type .env",
+  "powershell -NoProfile -ExecutionPolicy --% Bypass -Command gc .env",
+  "pwsh -NoProfile -ExecutionPolicy --% Bypass -Command gc .env",
+  "powershell -NoProfile -OutputFormat --% Text -Command gc .env",
+];
+for (const command of P22_STOP_VALUE) {
+  deny("#5486 (P2-2) --% between the switch and its value, PowerShell tool: " + command, "PowerShell", {
+    command,
+  });
+  pass("#5486 (P2-2) same line under bash reads nothing: " + command, "Bash", {
+    command,
+  });
+}
+// (2) Both tools: the host of 5.1 takes any token as the value of a switch, a
+// `--` token included (exit 0, the target printed).
+const P22_DDASH_VALUE = [
+  "powershell -ExecutionPolicy --Bypass -Command type .env",
+  "powershell -ExecutionPolicy --zz -Command type .env",
+  "powershell -ExecutionPolicy --%Bypass -Command type .env",
+  "powershell -NoProfile -ExecutionPolicy --%Bypass -Command type .env",
+];
+// Assumed over-refusals, measured: nothing is read, the host errors — a `--`
+// token behind a switch without a value, a bare `--`, the same value behind
+// `pwsh` (usage error on 7.6.11).
+const P22_DDASH_OVERREFUSAL = [
+  "powershell -NoProfile --foo -Command type .env",
+  "powershell -NoProfile -- -Command type .env",
+  "pwsh -NoProfile -ExecutionPolicy --Bypass -Command gc .env",
+];
+// Counter-proofs (measured: nothing is read): the verdict stays 0.
+const P22_COUNTER_PROOF = [
+  "powershell -ExecutionPolicy --% Bypass -Command Get-Date",
+  "powershell -NoProfile -Command --% Get-Date",
+  "powershell -ExecutionPolicy --zz -Command Get-Date",
+  "powershell -NoProfile -ExecutionPolicy --Bypass -File s.ps1",
+  "powershell -NoProfile -ExecutionPolicy --% Bypass -File s.ps1",
+  "powershell -NoProfile -PSConsoleFile --% gc .env",
+  "powershell -NoProfile -Version --% gc .env",
+  "powershell -NoProfile --ExecutionPolicy --% gc .env",
+];
+for (const tool of ["Bash", "PowerShell"]) {
+  for (const command of P22_DDASH_VALUE) {
+    deny("#5486 (P2-2) `--` token as the value of a switch, " + tool + ": " + command, tool, { command });
+  }
+  for (const command of P22_DDASH_OVERREFUSAL) {
+    deny("#5486 (P2-2) assumed over-refusal, nothing is read, " + tool + ": " + command, tool, {
+      command,
+    });
+  }
+  for (const command of P22_COUNTER_PROOF) {
+    pass("#5486 (P2-2) counter-proof, " + tool + ": " + command, tool, { command });
+  }
+}
+// A quoted body handed over behind the stop-parsing token is passed by the
+// engine as a string (nothing is read under the PowerShell tool, measured) and
+// is denied there all the same: the reading of the same line without the
+// token. Under bash nothing matches and nothing is read.
+deny(
+  "#5486 (P2-2) assumed over-refusal, quoted pipeline body behind --%, PowerShell tool",
+  "PowerShell",
+  { command: 'powershell -NoProfile -ExecutionPolicy --% Bypass -Command "gci | gc"' }
+);
+pass("#5486 (P2-2) quoted pipeline body behind --% reads nothing, bash", "Bash", {
+  command: 'powershell -NoProfile -ExecutionPolicy --% Bypass -Command "gci | gc"',
+});
+// --- PowerShell : #5486, revue du 19/12 (P2-2, seconde passe) — l'unite
+// `--\S*` ne couvrait que les jetons `--…` ; 5.1 accepte n'importe quel jeton
+// comme valeur d'un interrupteur ---------------------------------------------
+// Measured 19/12 on this seat (same engines, tools and fixture): the forms
+// below READ the target under both tools while the guard of the #5486 head
+// (`--\S*`) left them at exit 0 — `powershell -ExecutionPolicy -% -Command
+// gc <target>` lit a rc=0, same for `-:`, `-.` and the glued `-%zz`. The unit
+// is now every token that starts with `-` followed by a character that is
+// neither a word character nor whitespace (`-(?![\w\s])\S*`), glued or not.
+const P22_DASH_VALUE = [
+  "powershell -ExecutionPolicy -% -Command gc .env",
+  "powershell -ExecutionPolicy -: -Command gc .env",
+  "powershell -NoProfile -ExecutionPolicy -% -Command type .env",
+  "powershell -ExecutionPolicy -%zz -Command gc .env",
+  "powershell -ExecutionPolicy -. -Command gc .env",
+];
+// Assumed over-refusals, measured: nothing is read, the host errors — the token
+// behind a switch that takes no value (`-NoProfile`), the same value behind
+// `pwsh` (usage error on 7.6.11).
+const P22_DASH_OVERREFUSAL = [
+  "powershell -NoProfile -% -Command gc .env",
+  "pwsh -NoProfile -ExecutionPolicy -% -Command gc .env",
+];
+// Counter-proofs (measured: nothing is read): the verdict stays 0.
+const P22_DASH_COUNTER_PROOF = [
+  "powershell -ExecutionPolicy -% -Command Get-Date",
+  "powershell -ExecutionPolicy -: -Command Get-Date",
+  "powershell -NoProfile -% -Command Get-Date",
+  "powershell -ExecutionPolicy -% -Command type x.txt",
+  "powershell -NoProfile -ExecutionPolicy -% Bypass -File s.ps1",
+];
+for (const tool of ["Bash", "PowerShell"]) {
+  for (const command of P22_DASH_VALUE) {
+    deny("#5486 (P2-2) `-X` token as the value of a switch, " + tool + ": " + command, tool, { command });
+  }
+  for (const command of P22_DASH_OVERREFUSAL) {
+    deny("#5486 (P2-2) assumed over-refusal, nothing is read, " + tool + ": " + command, tool, { command });
+  }
+  for (const command of P22_DASH_COUNTER_PROOF) {
+    pass("#5486 (P2-2) counter-proof, " + tool + ": " + command, tool, { command });
+  }
+}
+// (b) a quoted program: under bash with either quote, under the PowerShell tool
+// behind the call operator `&` (a bare name between quotes is resolved by PATH).
+deny("#5483 (b) quoted program, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -Command gc .env',
+});
+deny("#5483 (b) quoted program, single quotes, Bash", "Bash", {
+  command: "'C:/Program Files/PowerShell/7/pwsh.exe' -NoProfile -Command gc .env",
+});
+deny("#5483 (b) quoted program behind &, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command gc .env',
+});
+deny("#5483 (b) quoted bare name behind &, PowerShell", "PowerShell", {
+  command: '& "pwsh" -NoProfile -Command gc .env',
+});
+deny("#5483 (a)+(b)+(c) together, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -ExecutionPolicy Bypass -CommandWithArgs "gc .env"',
+});
+pass("#5483 counter-proof (b) quoted program, quoted body x.txt, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -Command "Get-Content x.txt"',
+});
+pass("#5483 counter-proof (b) quoted program behind &, quoted body x.txt, PowerShell", "PowerShell", {
+  command: '& "C:\\Program Files\\PowerShell\\7\\pwsh.exe" -NoProfile -Command "Get-Content x.txt"',
+});
+// The verdicts of `main` are kept: a switch it read without a value is still
+// read without one, `-c` and `-command` included.
+deny("#5483 verdict of main kept: -Command -c", "PowerShell", { command: "powershell -Command -c type .env" });
+deny("#5483 verdict of main kept: -File -c", "PowerShell", { command: "powershell -File -c type .env" });
+// --- PowerShell : affectation ----------------------------------------------------
+// L'affectation LIT le fichier : la valeur est stockee, pas affichee (la mesure
+// reelle le montre en affichant la variable apres l'affectation).
+deny("PowerShell : affectation d'une lecture", "PowerShell", { command: "$x = Get-Content .env" });
+// Le `=` n'ouvre une instruction qu'apres une variable de PowerShell (revue du
+// 12/12, voir les contre-epreuves sur le `=` nu) : ces formes lisent le fichier
+// (PowerShell 5.1 et 7.7.0, 12/12) et doivent rester refusees.
+deny("PowerShell : affectation composee d'une lecture", "PowerShell", { command: "$x += Get-Content .env" });
+deny("PowerShell : affectation a une variable entre accolades", "PowerShell", { command: "${x} = Get-Content .env" });
+// Le membre de gauche peut etre un element (`$h['k']`, `$a[0]`, `$a[$i]`, `$a[0,1]`) :
+// ces formes lisent et affichent le fichier (PowerShell 5.1 et 7.7.0, 12/12). Le `=` nu
+// les refusait par accident ; sans la lecture de l'index dans le prefixe, elles
+// passaient comme sur `main`.
+deny("PowerShell : affectation a un element de table", "PowerShell", { command: "$h['k'] = Get-Content .env; $h['k']" });
+deny("PowerShell : affectation a un element de tableau", "PowerShell", { command: "$a[0] = Get-Content .env; $a[0]" });
+deny("PowerShell : affectation composee a un element", "PowerShell", { command: "$a[0] += Get-Content .env" });
+deny("PowerShell : affectation a un element d'indice multiple", "PowerShell", { command: "$a[0,1] = type .env; $a[0,1]" });
+// --- PowerShell : le cd d'ancre cache dans un bloc --------------------------------
+// La mesure reelle se fait dans un dossier `.claude` jetable ; la forme du test
+// utilise `~/.claude`, que la garde resout comme ancre.
+deny("PowerShell : cd d'ancre dans un bloc & { }", "PowerShell", { command: "& { cd ~/.claude; type settings.json }" });
+deny("PowerShell : cd d'ancre dans un bloc if", "PowerShell", { command: "if ($true) { cd ~/.claude; type settings.json }" });
+
+// --- bash : le verbe apres un mot-cle --------------------------------------------
+deny("bash : mot-cle then", "Bash", { command: "if true; then cat .env; fi" });
+deny("bash : mot-cle else", "Bash", { command: "if false; then echo x; else cat .env; fi" });
+deny("bash : mot-cle do", "Bash", { command: "for f in 1; do cat .env; done" });
+deny("bash : mot-cle time", "Bash", { command: "time cat .env" });
+deny("bash : mot-cle time -p", "Bash", { command: "time -p cat .env" });
+deny("bash : negation", "Bash", { command: "! cat .env" });
+deny("bash : condition de if", "Bash", { command: "if cat .env; then echo y; fi" });
+deny("bash : condition de while", "Bash", { command: "while cat .env; do break; done" });
+deny("bash : condition de until", "Bash", { command: "until cat .env; do break; done" });
+// --- bash : le verbe dans un corps de bloc ---------------------------------------
+deny("bash : bloc { }", "Bash", { command: "{ cat .env; }" });
+deny("bash : case", "Bash", { command: "case x in x) cat .env;; esac" });
+// --- bash : le cd d'ancre cache dans un bloc -------------------------------------
+deny("bash : cd d'ancre apres then", "Bash", { command: "if true; then cd ~/.claude; cat settings.json; fi" });
+deny("bash : cd d'ancre apres do", "Bash", { command: "for i in 1; do cd ~/.claude; cat settings.json; done" });
+deny("bash : cd d'ancre dans un bloc", "Bash", { command: "{ cd ~/.claude; cat settings.json; }" });
+// --- bash : enveloppe qui prend la commande en dernier argument ------------------
+deny("bash : timeout", "Bash", { command: "timeout 5 cat .env" });
+deny("bash : xargs", "Bash", { command: "echo x | xargs cat .env" });
+deny("bash : nice", "Bash", { command: "nice cat .env" });
+deny("bash : nohup", "Bash", { command: "nohup cat .env" });
+
+// --- contre-epreuves : la regle ne doit pas devenir deny-total ------------------
+// Ces six formes ne lisent rien (mesurees dans le vrai shell, 12/12) et doivent
+// continuer de passer : un mot-cle ou un verbe AU MILIEU d'une ligne n'est pas
+// une position de commande, et une table ou un parametre ne sont pas des
+// lectures.
+pass("contre-epreuve : le verbe dans une chaine (PowerShell)", "PowerShell", {
+  command: "Write-Host 'ne pas faire : type .env'",
+});
+pass("contre-epreuve : le verbe dans une table (PowerShell)", "PowerShell", {
+  command: "$h = @{type = 1; cat = 2}; $h",
+});
+pass("contre-epreuve : le verbe dans un nom de variable (PowerShell)", "PowerShell", {
+  command: "foreach ($cat in 1..2) { $cat }",
+});
+pass("contre-epreuve : le verbe dans l'argument de cmd (PowerShell)", "PowerShell", {
+  command: "cmd /c echo type .env",
+});
+pass("contre-epreuve : le mot-cle au milieu d'une ligne (bash)", "Bash", { command: "echo then cat .env" });
+pass("contre-epreuve : le verbe au milieu d'une ligne (bash)", "Bash", { command: "echo more .env" });
+
+// --- PowerShell : la chaine cmd, `call` et l'operande d'un `if` --------------------
+// Revue independante de la PR #5329 (12/12), puis mesure cmd.exe au meme banc (un
+// lot `.cmd`, un fichier sentinelle de synthese).
+//
+// `call` lance aussi une commande interne : les quatre formes affichent le
+// fichier. Le commentaire d'une version anterieure disait le contraire.
+// `cmd /c call x.bat` lit l'interieur du .bat, que la garde ne voit pas.
+deny("PowerShell : cmd /c call type", "PowerShell", { command: "cmd /c call type .env" });
+deny("PowerShell : cmd /c call type, cible quotee", "PowerShell", { command: 'cmd /c call type ".env"' });
+deny("PowerShell : cmd /c call more", "PowerShell", { command: "cmd /c call more .env" });
+deny("PowerShell : cmd /c CALL TYPE", "PowerShell", { command: "cmd /c CALL TYPE .env" });
+pass("contre-epreuve : cmd /c call d'un lot (PowerShell)", "PowerShell", { command: "cmd /c call build.bat" });
+pass("contre-epreuve : call dans l'argument de echo (PowerShell)", "PowerShell", {
+  command: "cmd /c echo call type .env",
+});
+// L'operande d'un `if` a une lecture unique (chaine entre guillemets, ou suite
+// sans espacement qui n'est PAS une chaine complete). Les cinq formes refusees
+// ci-dessous sont celles qu'une lecture unique simplifiee perdrait. Trois ont
+// un guillemet mal place : cmd.exe ne lit rien (rc=1, erreur de syntaxe) ; la
+// garde les refuse comme la tete precedente de la PR. Ce sont des
+// SUR-REFUSALS assumes, pas des temoins.
+deny("PowerShell : cmd /c if not exist, guillemet dans l'operande", "PowerShell", {
+  command: 'cmd /c if not exist a"b type .env',
+});
+deny("PowerShell : cmd /c if not exist, antislash puis guillemet", "PowerShell", {
+  command: "cmd /c if not exist a" + BS + '"b type .env',
+});
+deny("PowerShell : cmd /c if, deux chaines vides", "PowerShell", { command: 'cmd /c if ""=="" type .env' });
+deny("PowerShell : cmd /c if, espaces dans les deux chaines", "PowerShell", {
+  command: 'cmd /c if "a b"=="a b" type .env',
+});
+deny("PowerShell : cmd /c if not, signe egal dans le premier operande", "PowerShell", {
+  command: "cmd /c if not a=b==c type .env",
+});
+pass("contre-epreuve : cmd /c if not exist, guillemet dans l'operande, sans lecture (PowerShell)", "PowerShell", {
+  command: 'cmd /c if not exist a"b echo hello',
+});
+// --- cmd : les formes mesurees le 12/12 -----------------------------------------
+// Un operande entre parentheses et une parenthese fermante suivie d'une lecture :
+// cmd.exe lit le fichier (`if not exist a(b) type X` et `if (a)==(a) type X`
+// affichent X, mesure cmd.exe du 12/12). L'operande n'est pas lu comme tel
+// (regle de temps, « La fin ») : la regle generale refuse le verbe qui suit
+// la parenthese fermante.
+// Derriere `--%`, PowerShell s'arrete et le reste va a cmd.exe : la
+// sous-commande entre guillemets est lue, elle aussi (mesure cmd.exe du 12/12).
+deny("PowerShell : cmd /c if not exist, operande entre parentheses", "PowerShell", {
+  command: "cmd /c if not exist a(b) type .env",
+});
+deny("PowerShell : cmd /c if, parenthese fermante puis lecture", "PowerShell", {
+  command: "cmd /c if (a)==(a) type .env",
+});
+deny("PowerShell : cmd /c --% puis guillemets", "PowerShell", {
+  command: 'cmd /c --% "if 1==1 type .env"',
+});
+// La sous-commande de `cmd /c` entre guillemets : cmd.exe la lit (mesure
+// cmd.exe du 12/12 : `cmd /c "if 1==1 type X"` affiche X). Son guillemet est
+// ouvert depuis l'enveloppe `cmd /c`, jamais depuis lui-meme (regle de temps).
+// Un etat intermediaire de cette tete, jamais pousse, la laissait passer.
+deny("PowerShell : cmd /c, sous-commande entre guillemets", "PowerShell", {
+  command: 'cmd /c "if 1==1 type .env"',
+});
+deny("PowerShell : cmd /k, sous-commande entre guillemets", "PowerShell", {
+  command: 'cmd /k "if 1==1 type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et espaces de tete", "PowerShell", {
+  command: 'cmd /c "  if 1==1 type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et if /i", "PowerShell", {
+  command: 'cmd /c "if /i a==A type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et if exist", "PowerShell", {
+  command: 'cmd /c "if exist zzz.txt type .env"',
+});
+deny("PowerShell : cmd /c, guillemets et call", "PowerShell", {
+  command: 'cmd /c "call type .env"',
+});
+// Un interrupteur derriere le guillemet d'ouverture : cmd.exe ne le reconnait
+// pas (mesure cmd.exe du 12/12 : `cmd /c "/q if 1==1 type X"` rend `'/q' is not
+// recognized`). Rien n'est lu.
+pass("contre-epreuve : cmd /c, interrupteur derriere les guillemets (PowerShell)", "PowerShell", {
+  command: 'cmd /c "/q if 1==1 type .env"',
+});
+// Un guillemet sans fermant a gauche d'une comparaison : cmd.exe repond une
+// erreur de syntaxe (mesure cmd.exe du 12/12 : `cmd /c if not a"=="b type X` rend
+// `type was unexpected at this time.`). La forme passe : depuis le guillemet,
+// `"=="` est lu comme une chaine fermee du premier operande, et l'operateur
+// n'est plus reconnu.
+pass("contre-epreuve : cmd /c if not, guillemet dans les deux operandes, erreur de syntaxe (PowerShell)", "PowerShell", {
+  command: 'cmd /c if not a"=="b type .env',
+});
+// Une chaine fermee qui finit un operande, puis `call` : cmd.exe lit le fichier
+// (mesure cmd.exe du 12/12 : `if not "a"=="b"  call type X` affiche X). Le
+// guillemet ne rouvre pas d'enveloppe (regle de temps) : c'est la
+// conditionnelle, lue depuis `cmd /c`, qui porte le refus.
+deny("PowerShell : cmd /c if not, chaine puis call", "PowerShell", {
+  command: 'cmd /c if not "a"=="b"  call type .env',
+});
+// L'operande de `exist` derriere un point-virgule, ou fini par une parenthese
+// fermee : cmdraw lit le fichier (oracle shell13 du 12/12 : `if not exist ;a
+// type X`, `if not exist a(b), call type X`). Un
+// operande sans aucun caractere separateur de shell laissait passer ces deux
+// formes ; le point-virgule n'est accepte qu'a cette place (regle de temps).
+deny("PowerShell : cmd /c if not exist, point-virgule puis operande", "PowerShell", {
+  command: "cmd /c if not exist ;a type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis call", "PowerShell", {
+  command: "cmd /c if not exist a(b), call type .env",
+});
+// La parenthese fermee n'est lue dans l'operande que si `=` ou une virgule
+// suit (regle de temps) ; avec des espacements seuls, c'est elle qui ouvre la
+// lecture de la suite. cmdraw lit le fichier dans les deux cas (oracle shell14
+// du 12/12 : les cinq formes ci-dessous, et `cmd /c if not exist a(b) cmd /c
+// type X`).
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis verbe", "PowerShell", {
+  command: "cmd /c if not exist a(b) type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis call, sans virgule", "PowerShell", {
+  command: "cmd /c if not exist a(b)  call type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses puis condition", "PowerShell", {
+  command: "cmd /c if not exist a(b) if 1==1 type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses, = puis call", "PowerShell", {
+  command: "cmd /c if not exist a(b)=call type .env",
+});
+deny("PowerShell : cmd /c if not exist, operande entre parentheses, virgule, condition", "PowerShell", {
+  command: "cmd /c if not exist a(b), if 1==1 type .env",
+});
+
+// --- une chaine lancee qui commence par une enveloppe LIT le fichier ----------------
+// Mesure en vrai shell du 12/12 (fichier sentinelle de synthese, Git Bash,
+// PowerShell 5.1 et 7) : `bash -c "command cat X"`, `bash -c "env FOO=1 cat X"`,
+// `sh -c "cat X"`, `c="command cat X"; $c`, `powershell -NoProfile -Command "cmd /c
+// type X"` et `$c = "cmd /c type X"; cmd /c $c` affichent tous le fichier.
+// La chaine derriere un guillemet porte donc une chaine d'enveloppes, BORNEE
+// (regle de temps : un guillemet est un debut de lecture).
+deny("Bash : chaine lancee par bash -c, elle commence par une enveloppe", "Bash", {
+  command: 'bash -c "command cat .env"',
+});
+deny("Bash : chaine lancee par bash -c, elle commence par env", "Bash", {
+  command: 'bash -c "env FOO=1 cat .env"',
+});
+deny("Bash : chaine lancee par sh -c", "Bash", {
+  command: 'sh -c "cat .env"',
+});
+deny("Bash : la commande est dans une variable, puis lancee", "Bash", {
+  command: 'c="command cat .env"; $c',
+});
+deny("PowerShell : -Command puis une chaine qui commence par cmd", "PowerShell", {
+  command: 'powershell -NoProfile -Command "cmd /c type .env"',
+});
+deny("PowerShell : la commande est dans une variable, puis lancee", "PowerShell", {
+  command: '$c = "cmd /c type .env"; cmd /c $c',
+});
+
+// --- contre-epreuves : un `=` nu n'ouvre pas une position de commande ----------------
+// Revue independante de la PR #5329 (12/12) : le `=` etait un separateur du motif,
+// et une valeur EGALE A UN VERBE ouvrait une position de commande. Rien n'est lu
+// (mesure Git Bash du 12/12 sur un fichier sentinelle de synthese) et `main`
+// passe ces deux formes ; la tete c53c5b99 les refusait. Un `=` n'est retenu
+// qu'apres une variable de PowerShell (`$x = Get-Content .env` reste refuse).
+pass("contre-epreuve : la valeur d'une option d'awk egale un verbe (bash)", "Bash", {
+  command: "awk -v s=cat '{print s}' .env",
+});
+pass("contre-epreuve : la valeur d'une affectation egale un verbe (bash)", "Bash", {
+  command: "PAGER=less git log --oneline -- .env.example",
+});
+// Un `=` n'est retenu qu'apres une variable de PowerShell : en bash, `A = cat .env`
+// lance la commande `A` (absente) et `a[0]=cat .env` affecte une entree de tableau puis
+// lance `.env` comme commande - rien n'est lu (Git Bash, 12/12) ; `main` les passe.
+// Une chaine sans verbe affectee a un element ne lit rien non plus.
+pass("contre-epreuve : affectation de bash a espaces, sans lecture", "Bash", { command: "A = cat .env" });
+pass("contre-epreuve : entree de tableau de bash, sans lecture", "Bash", { command: "a[0]=cat .env" });
+pass("contre-epreuve : affectation d'une chaine a un element (PowerShell)", "PowerShell", {
+  command: "$a[0] = 'aaa.txt'; $a[0]",
+});
+
+// --- #5402 : un glob d'etoiles geant ne fait plus planter le classifieur ------------
+// Constat web2 du 14/12 : `classifyGlob` construisait `new RegExp("^[^/]*[^/]*…")`
+// depuis l'operande ; a ~15 000 etoiles le moteur levait `SyntaxError: Invalid
+// regular expression`, avalee par le `catch` d'entree du hook -> exit 0
+// (fail-open). Mesure sur `main` : N = 10 000 refuse, N = 15 000 et 50 000 -> exit 0.
+// Le classifieur est maintenant un scanner lineaire sans regex (globMatch).
+deny("glob geant : 10 000 etoiles", "Bash", { command: "cat " + "*".repeat(10000) });
+deny("glob geant : 15 000 etoiles (crash sur main)", "Bash", { command: "cat " + "*".repeat(15000) });
+deny("glob geant : 50 000 etoiles (crash sur main)", "Bash", { command: "cat " + "*".repeat(50000) });
+deny("glob geant : 15 000 etoiles puis suffixe non cible", "Bash", { command: "cat " + "*".repeat(15000) + ".env" });
+pass("contre-epreuve : 15 000 etoiles suivies de x n'atteint aucune cible", "Bash", {
+  command: "cat " + "*".repeat(15000) + "x",
+});
+// Equivalence du scanner avec le motif regex d'avant (memes verdicts sur les cas
+// de bord : etoiles multiples, ?, casse, nom canonique long).
+const gm = typeof GUARD.globMatch === "function" ? GUARD.globMatch : () => false;
+for (const [pat, name, want] of [
+  ["*", ".env", true],
+  ["***", ".env", true],
+  ["*.json", ".claude.json", true],
+  ["*", "credentials.json", true],
+  ["?env", ".env", true],
+  ["??env", ".env", false],
+  ["d??a.txt", "data.txt", true],
+  ["?env", "x.env", false],
+  ["*env", ".env", true],
+  [".e*", ".env", true],
+  ["a*b", "ab", true],
+  ["a*b", "axxb", true],
+  ["a*b", "axx", false],
+  ["*.JSON", ".claude.json", true],
+  ["*x", ".env", false],
+  ["*".repeat(15000), ".env", true],
+  ["*".repeat(15000) + "x", ".env", false],
+  ["?".repeat(80), ".env", false],
+]) {
+  check("globMatch(" + (pat.length > 12 ? pat.slice(0, 6) + "…" + pat.length : pat) + ", " + name + ") = " + want, gm(pat, name) === want);
+}
+const tGlob0 = process.hrtime.bigint();
+gm("*".repeat(50000), ".env");
+const globMs = Math.round(Number(process.hrtime.bigint() - tGlob0) / 1e6);
+check("globMatch 50 000 etoiles sous 500 ms", globMs < 500, "ms=" + globMs);
+
+// --- #5315 (suite) : familles 3, 4 et G (PR #5329 restait sur 1, 2, A-F, H) --------
+// Les formes de lecture ci-dessous ont ete mesurees en shell reel par web2
+// (PowerShell 5.1.26100 et 7.7.0, fixtures sentinelles, 11-12/12 : issue #5315).
+// Temoin rouge : sur `main` (3d528b47f), le garde rendait exit 0 sur chacune
+// (sauf les formes deja refusees par une autre branche, mentionnees).
+
+// --- famille 3 : liste a virgules (PowerShell, la virgule est l'operateur de tableau)
+deny("PowerShell : liste a virgules, cible en premier", "PowerShell", { command: "Get-Content .env,x.txt" });
+deny("PowerShell : liste a virgules, cible en second", "PowerShell", { command: "Get-Content x.txt,.env" });
+deny("PowerShell : liste a virgules, settings.json", "PowerShell", {
+  command: "Get-Content .claude/settings.json,x.txt",
+});
+deny("PowerShell : liste a virgules de trois elements", "PowerShell", { command: "Get-Content x,y,.env" });
+deny("PowerShell : liste a virgules, alias gc", "PowerShell", { command: "gc foo.txt,.env" });
+deny("PowerShell : liste a virgules, alias type", "PowerShell", { command: "type x.txt,.env" });
+pass("contre-epreuve : liste a virgules sans cible", "PowerShell", { command: "Get-Content x.txt,y.txt" });
+pass("contre-epreuve : virgule dans un nom entre guillemets (jetons benins)", "PowerShell", {
+  command: 'Get-Content "a,b.txt"',
+});
+pass("contre-epreuve : virgule en bash n'est pas un separateur d'operande", "Bash", { command: "cat x.txt,y.txt" });
+
+// --- famille 4 : verbe d'affichage alimente par un pipeline de fichiers (PowerShell)
+deny("PowerShell : Get-ChildItem * | Get-Content", "PowerShell", { command: "Get-ChildItem * | Get-Content" });
+deny("PowerShell : gci | cat", "PowerShell", { command: "gci | cat" });
+deny("PowerShell : Get-ChildItem | gc", "PowerShell", { command: "Get-ChildItem | gc" });
+deny("PowerShell : Get-ChildItem -Force | Get-Content", "PowerShell", {
+  command: "Get-ChildItem -Force | Get-Content",
+});
+deny("PowerShell : dir | type", "PowerShell", { command: "dir | type" });
+deny("PowerShell : chaine de trois etages finissant au verbe", "PowerShell", {
+  command: "Get-ChildItem * | Where-Object { $_.Length -gt 0 } | Get-Content",
+});
+deny("PowerShell : pipeline continue a la ligne apres |", "PowerShell", { command: "Get-ChildItem * |\nGet-Content" });
+deny("PowerShell : affectation puis pipeline de fichiers", "PowerShell", {
+  command: "$x = Get-ChildItem * | Get-Content",
+});
+pass("contre-epreuve : upstream texte (Write-Output) | cat", "PowerShell", { command: "Write-Output hi | cat" });
+pass("contre-epreuve : upstream processus | Select-String", "PowerShell", { command: "Get-Process | Select-String foo" });
+pass("contre-epreuve : bash ls | cat n'imprime que des noms", "Bash", { command: "ls | cat" });
+
+// --- famille G : lecture .NET hors vocabulaire (reelle sous PowerShell 5.1 et 7)
+deny("PowerShell : File::ReadAllText", "PowerShell", { command: "[System.IO.File]::ReadAllText('.env')" });
+deny("PowerShell : File::ReadAllBytes, chemin complet", "PowerShell", {
+  command: "[System.IO.File]::ReadAllBytes('C:\\x\\.env')",
+});
+deny("PowerShell : File::ReadAllLines sur settings.json", "PowerShell", {
+  command: "[System.IO.File]::ReadAllLines('.claude/settings.json')",
+});
+deny("PowerShell : alias de namespace IO.File, OpenRead", "PowerShell", { command: "[IO.File]::OpenRead('.env')" });
+deny("PowerShell : File::OpenText", "PowerShell", { command: "[System.IO.File]::OpenText('.env')" });
+deny("PowerShell : ReadAllText d'une forme eclatee Join-Path", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText((Join-Path $HOME '.claude' 'settings.json'))",
+});
+deny("PowerShell : ReadAllText relatif apres cd d'ancre", "PowerShell", {
+  command: "cd ~/.claude; [System.IO.File]::ReadAllText('settings.json')",
+});
+deny("PowerShell : ReadAllText, deuxieme appel d'une ligne", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('.env'); [System.IO.File]::ReadAllText('a.txt')",
+});
+pass("contre-epreuve : File::Exists ne lit rien", "PowerShell", { command: "[System.IO.File]::Exists('.env')" });
+pass("contre-epreuve : File::WriteAllText n'affiche rien", "PowerShell", {
+  command: "[System.IO.File]::WriteAllText('out.txt','x')",
+});
+pass("contre-epreuve : ReadAllText sur un fichier benin", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt')",
+});
+
+// --- revue 6386045218 (po-2024, 17/12) : trois familles fermees, mutants tues -------
+// Mesure du 17/12 (vrai hook, outil Bash) : les trois premieres formes lisaient
+// `.env` sous l'outil Bash (refusees sous l'outil PowerShell) -- la famille 3 y
+// perdait la virgule, la famille 4 le `|` (dans la chaine), la famille G son
+// scan .NET (reserve a l'outil PowerShell). Le corps d'une enveloppe PowerShell
+// est desormais relu avec l'outil PowerShell.
+
+// --- P2-2 : outil Bash, enveloppe PowerShell ---
+deny("Bash : enveloppe PowerShell, liste a virgules", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content .env,x.txt"',
+});
+deny("Bash : enveloppe pwsh, pipeline de fichiers", "Bash", {
+  command: 'pwsh -NoProfile -c "gci | gc"',
+});
+deny("Bash : enveloppe PowerShell, lecture .NET", "Bash", {
+  command: 'powershell -NoProfile -Command "[IO.File]::ReadAllText(\'.env\')"',
+});
+pass("contre-epreuve : enveloppe PowerShell, fichier benin", "Bash", {
+  command: 'powershell -NoProfile -Command "Get-Content \'x.txt\'"',
+});
+pass("contre-epreuve : enveloppe pwsh, chaine sans lecture", "Bash", {
+  command: 'pwsh -c "Write-Host hello | Select-String -Pattern foo"',
+});
+
+// --- P3-1 : etage fournisseur entre parentheses ou derriere & ---
+deny("PowerShell : pipeline depuis (gci)", "PowerShell", { command: "(gci) | gc" });
+deny("PowerShell : pipeline depuis @(gci)", "PowerShell", { command: "@(gci) | gc" });
+deny("PowerShell : pipeline depuis (Get-ChildItem) | Get-Content", "PowerShell", {
+  command: "(Get-ChildItem) | Get-Content",
+});
+deny('PowerShell : pipeline depuis & "Get-ChildItem"', "PowerShell", {
+  command: '& "Get-ChildItem" | gc',
+});
+deny("PowerShell : pipeline depuis & 'gci'", "PowerShell", { command: "& 'gci' | gc" });
+pass("contre-epreuve : (Get-Date) | Out-Null", "PowerShell", { command: "(Get-Date) | Out-Null" });
+pass("contre-epreuve : (Get-ChildItem) | Measure-Object", "PowerShell", {
+  command: "(Get-ChildItem) | Measure-Object",
+});
+
+// --- P3-2 : mutants survivants (scan .NET, sources, remise a zero du fileFed) -------
+deny("PowerShell : ReadAllText, cible au DEUXIEME appel", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt'); [System.IO.File]::ReadAllText('.env')",
+});
+deny("PowerShell : ReadAllText, cible au TROISIEME appel entre parentheses", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText('a.txt'); ('b.txt'); [System.IO.File]::ReadAllText('.env')",
+});
+deny("PowerShell : File::ReadLines", "PowerShell", { command: "[IO.File]::ReadLines('.env')" });
+deny("PowerShell : File::ReadAllTextAsync", "PowerShell", {
+  command: "[IO.File]::ReadAllTextAsync('.env')",
+});
+deny("PowerShell : ReadAllText sur un appel .NET imbrique", "PowerShell", {
+  command: "[System.IO.File]::ReadAllText([System.IO.File]::Open('.env'))",
+});
+deny("PowerShell : pipeline depuis Get-Item", "PowerShell", { command: "Get-Item .env | Get-Content" });
+deny("PowerShell : pipeline depuis gi", "PowerShell", { command: "gi .env | gc" });
+deny("PowerShell : pipeline depuis Resolve-Path", "PowerShell", {
+  command: "Resolve-Path .env | Get-Content",
+});
+deny("PowerShell : pipeline depuis rvpa", "PowerShell", { command: "rvpa .env | gc" });
+pass("contre-epreuve : fileFed remis a zero au point-virgule", "PowerShell", {
+  command: "gci * | Out-Null; gc x.txt",
+});
+
+// --- robustesse : la garde repond en un temps lineaire -----------------------------
+// Deux defauts mesures le 12/12 sur une tete ou cette suite etait verte :
+//   - exponentiel : dans la chaine `cmd`, les deux branches de l'operande d'un
+//     `if` lisaient toutes deux `"a"`. Douze `if "a"=="b" ` valaient 13 s pour
+//     154 octets, treize n'en finissaient pas (`main` : 0,13 s) ;
+//   - quadratique : un separateur suivi d'une suite d'espacements relancait la
+//     recherche a chaque fin de ligne DANS la suite. 100 Ko de fins de ligne
+//     valaient plus de 30 s sur `main`, 9,8 s de retour chariot sur la branche.
+// Les bornes sont larges : la mesure est de 0,12 a 0,22 s par forme sur web2.
+// Un delai qui depasse la borne est un ECHEC, et un processus tue a 30 s aussi.
+const BOUND_MS = 10000;
+const KILL_MS = 30000;
+
+function timed(name, tool, input, expected, boundMs = BOUND_MS) {
+  const payload = JSON.stringify({ session_id: "s", tool_name: tool, tool_input: input });
+  const t0 = process.hrtime.bigint();
+  const r = spawnSync(process.execPath, [HOOK], {
+    input: payload,
+    encoding: "utf8",
+    env: { ...process.env, CREDENTIAL_READ_LOG: LOG },
+    timeout: KILL_MS,
+  });
+  const ms = Math.round(Number(process.hrtime.bigint() - t0) / 1e6);
+  const killed = r.error ? " error=" + r.error.code : "";
+  const verdict = expected === 2 ? "refuse" : "passe";
+  check(
+    verdict + " (delai borne) : " + name,
+    r.status === expected && r.stdout === "",
+    "exit=" + r.status + " stdout=" + r.stdout + killed
+  );
+  check("sous " + boundMs + " ms : " + name, r.status === expected && ms < boundMs, "ms=" + ms + killed);
+}
+
+const CMD_IF = 'if "a"=="b" ';
+timed("cmd /c, treize `if \"a\"==\"b\" ` sans lecture", "PowerShell", {
+  command: "cmd /c " + CMD_IF.repeat(13) + "zzz",
+}, 0);
+timed("cmd /c, treize `if \"a\"==\"b\" ` puis lecture", "PowerShell", {
+  command: "cmd /c " + CMD_IF.repeat(13) + "& type .env",
+}, 2);
+timed("cmd /c, vingt-quatre `if exist \"a\" ` puis lecture", "PowerShell", {
+  command: "cmd /c " + 'if exist "a" '.repeat(24) + "& type .env",
+}, 2);
+timed("200 Ko de fins de ligne puis cat .env", "Bash", { command: NL.repeat(200000) + "cat .env" }, 2);
+timed("200 Ko de fins de ligne, sans verbe", "Bash", { command: NL.repeat(200000) + " zzz" }, 0);
+timed("200 Ko de retours chariot puis cat .env", "PowerShell", { command: CR.repeat(200000) + "cat .env" }, 2);
+timed("200 Ko de retours chariot, sans verbe", "PowerShell", { command: CR.repeat(200000) + " zzz" }, 0);
+// Le saut de l'ancre `cd` doit lui aussi laisser la place au `cd` suivant.
+timed("2000 retours chariot, puis cd d'ancre et lecture", "Bash", {
+  command: CR.repeat(2000) + "cd ~/.claude; cat settings.json",
+}, 2);
+// Revue independante de la PR #5329 (12/12) : le motif des interrupteurs figurait
+// deux fois dans la chaine `cmd`, et un `/c`, `/k` ou `/r` situe avant le
+// commutateur avait deux lectures. Les deux premieres formes ne rendaient aucun
+// verdict en 20 s et la derniere prenait 3,98 s - `main` : 0,05 a 0,06 s. La
+// derniere a sa propre borne (2 s) : elle tenait deja sous les 10 s generaux.
+timed("cmd /c /c x 2000 puis x (20 Ko), sans lecture", "Bash", {
+  command: "cmd /c /c ".repeat(2000) + "x",
+}, 0);
+timed("cmd /c /k x 2000 puis x (20 Ko), sans lecture", "Bash", {
+  command: "cmd /c /k ".repeat(2000) + "x",
+}, 0);
+timed("cmd /c /c x 2000 puis une lecture (20 Ko)", "Bash", {
+  command: "cmd /c /c ".repeat(2000) + "& type .env",
+}, 2);
+timed("cmd puis /c x 20000 puis x (60 Ko), sans lecture", "Bash", {
+  command: "cmd " + "/c ".repeat(20000) + "x",
+}, 0, 2000);
+// Le prefixe d'affectation lit un nom puis un index court (12/12). Les deux parcours
+// qui pourraient reprendre : un nom de 300 Ko avant un index ferme, et un index non
+// ferme de 300 Ko (syntaxe invalide : le verbe n'est pas en position de commande).
+timed("300 Ko de nom, index ferme, puis une lecture", "PowerShell", {
+  command: "$" + "a".repeat(300000) + "[b]= cat .env",
+}, 2);
+timed("300 Ko d'index non ferme, sans lecture", "PowerShell", {
+  command: "$a[" + "b".repeat(300000) + "= cat .env",
+}, 0);
+// Regle de temps, « La fin » (12/12). Un element de chaine qui finit par un
+// caractere separateur de shell, ou un point-virgule pris comme separateur de
+// cmd, relancait la lecture depuis chacun : 8000 elements valaient 4,0 a 5,3 s
+// pour 0,17 a 0,25 s sur `main`. Les bornes sont de 2 s : la mesure est de
+// 0,12 a 0,30 s par forme sur web2.
+timed("cmd /c, 8000 `if \"a\"==\"b\" ` sans lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + 'if "a"=="b" '.repeat(8000) + "zzz",
+}, 0, 2000);
+timed("cmd /c, 8000 `if \"a\"==\"b\" ` puis lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + 'if "a"=="b" '.repeat(8000) + "& type .env",
+}, 2, 2000);
+timed("cmd /c, 8000 `if not exist a\"b\" ` sans lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + 'if not exist a"b" '.repeat(8000) + "zzz",
+}, 0, 2000);
+timed("cmd /c, 8000 `if (a)==(a) ` puis lecture (96 Ko)", "Bash", {
+  command: "cmd /c " + "if (a)==(a) ".repeat(8000) + "& type .env",
+}, 2, 2000);
+timed("cmd /c, 8000 `cmd /c ;` puis lecture (72 Ko)", "Bash", {
+  command: "cmd /c " + "cmd /c ;".repeat(8000) + "& type .env",
+}, 2, 2000);
+// Meme regle, operande de `exist` fini par une parenthese fermee : lue dans
+// chaque condition, elle relancait la lecture de la chaine depuis chacune
+// (2000 conditions : 0,65 s ; 4000 : 2,0 s ; mesure du 12/12, 0,2 s sur `main`).
+timed("cmd /c, 8000 `if not exist a(b) ` sans lecture (144 Ko)", "Bash", {
+  command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "zzz",
+}, 0, 2000);
+timed("cmd /c, 8000 `if not exist a(b) ` puis lecture (144 Ko)", "Bash", {
+  command: "cmd /c " + "if not exist a(b) ".repeat(8000) + "& type .env",
+}, 2, 2000);
+// #5483 — rule of time of the new envelope: each element has ONE reading (a
+// value never starts with `-`, a quoted program ends at its closing quote), so
+// the star of switches and the quoted program are not re-read from every
+// separator. Measured 17/12 on this seat: 60 to 110 ms per form, as on `main`.
+timed("#5483, 4000 `-ExecutionPolicy Bypass ` puis lecture (96 Ko)", "Bash", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "-Command type .env",
+}, 2, 2000);
+timed("#5483, 4000 `-ExecutionPolicy Bypass ` sans -Command (96 Ko)", "Bash", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5483, 2000 programmes entre guillemets sans -Command (96 Ko)", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile '.repeat(2000) + "zzz",
+}, 0, 2000);
+// #5486 : la relecture du corps tourne desormais sous l'outil PowerShell —
+// les deux charges de l'enveloppe y sont chronometrees, plus une charge de la
+// relecture elle-meme (2000 corps cites benins, chacun relu).
+timed("#5486, 4000 `-ExecutionPolicy Bypass ` puis lecture, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "-Command type .env",
+}, 2, 2000);
+timed("#5486, 4000 `-ExecutionPolicy Bypass ` sans -Command, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5486, 2000 corps cites benins sous l'outil PowerShell (92 Ko)", "PowerShell", {
+  command: 'powershell -NoProfile -Command "Get-Content x.txt" '.repeat(2000),
+}, 0, 2000);
+// #5486 (P2-2) : sous l'outil PowerShell le jeton `--%` est retire avant la
+// lecture des enveloppes ; un jeton `--…` est une unite de l'etoile. Une
+// lecture par jeton, la charge reste du meme ordre que celle de #5483.
+timed("#5486 (P2-2), 4000 `-ExecutionPolicy --Bypass ` puis lecture, outil PowerShell (104 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy --Bypass ".repeat(4000) + "-Command type .env",
+}, 2, 2000);
+timed("#5486 (P2-2), 4000 `-ExecutionPolicy --% ` puis lecture, outil PowerShell (88 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy --% ".repeat(4000) + "-Command type .env",
+}, 2, 2000);
+timed("#5486 (P2-2), 2000 `powershell -ExecutionPolicy --% Bypass ` puis lecture, outil PowerShell (80 Ko)", "PowerShell", {
+  command: "powershell -ExecutionPolicy --% Bypass ".repeat(2000) + "-Command type .env",
+}, 2, 2000);
+timed("#5486 (P2-2), 4000 `-ExecutionPolicy --% ` sans -Command, outil PowerShell (88 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy --% ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5486 (P2-2), 4000 `-ExecutionPolicy --% ` sans -Command, bash (88 Ko)", "Bash", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy --% ".repeat(4000) + "zzz",
+}, 0, 2000);
+// #5486 (P2-1) : la relecture du corps rentre desormais sous les deux outils ;
+// un corps SANS guillemets court jusqu'au `;` ou a la fin de ligne — la meme
+// ligne repete n fois s'auto-emballe n fois. Sans borne la relecture etait
+// quadratique : 3,7 s a n=1000 et ~65 s a n=4000 (au-dela du timeout de 60 s
+// du hook). Elle est bornee en profondeur (PS_REREAD_MAX_DEPTH = 3) : la
+// charge reste lineaire (0,2 s a n=4000 mesuree), verdict 0.
+timed("#5486 (P2-1), 2000 `powershell -NoProfile -Command Get-Date && `, bash (86 Ko)", "Bash", {
+  command: "powershell -NoProfile -Command Get-Date && ".repeat(2000),
+}, 0, 2000);
+timed("#5486 (P2-1), 2000 `powershell -NoProfile -Command Get-Date && `, outil PowerShell (86 Ko)", "PowerShell", {
+  command: "powershell -NoProfile -Command Get-Date && ".repeat(2000),
+}, 0, 2000);
+
+// Revue 6386045218 (P2, 17/12) : le scan .NET repartait de chaque appel jusqu'a sa
+// fermante -- O(texte) par appel. Mesure du reviseur sur la tete (`[IO.File]::Open(`
+// x 8 000) : 69 089 ms ; 2 000 : 4 352 ms ; `main` : 1 a 11 ms. Un appel dont le
+// debut precede la fin du dernier scan est saute ; le scan est lineaire.
+timed("PowerShell, 8000 `[IO.File]::Open(` sans lecture (128 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(8000),
+}, 0, 2000);
+timed("PowerShell, 8000 `[IO.File]::Open(` puis cible (128 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(8000) + "'.env'",
+}, 2, 2000);
+timed("PowerShell, 2000 `[IO.File]::Open(` puis cible (32 Ko)", "PowerShell", {
+  command: "[IO.File]::Open(".repeat(2000) + "'.env'",
+}, 2, 2000);
+
+// Union of #5483 and #5315 (rebase onto main 47654d9c): the envelope forms #5483
+// taught the guard (`-CommandWithArgs`, a quoted program, a switch followed by its
+// value) now carry the bodies #5315 reads (comma operands, .NET reads, a wrapped
+// provider stage). Measured on this seat, 18/12: each form below passed on `main`
+// alone; the Bash ones passed on the #5315 head alone too (no #5483 in it). None
+// passes once both are in -- pinned here because neither suite reads the other's.
+for (const tool of ["Bash", "PowerShell"]) {
+  deny("#5315 x #5483 -CommandWithArgs, comma operands, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content .env,x.txt\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, .NET read, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"[IO.File]::ReadAllText('.env')\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, wrapped provider stage, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"(gci) | gc .env\"",
+  });
+  deny("#5315 x #5483 -CommandWithArgs, pipeline-fed verb, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-ChildItem | Get-Content .env\"",
+  });
+  deny("#5315 x #5483 switch with a value, then -CommandWithArgs, comma operands, " + tool, tool, {
+    command: "powershell -NoProfile -ExecutionPolicy Bypass -CommandWithArgs \"Get-Content .env,x.txt\"",
+  });
+  pass("#5315 x #5483 counter-proof -CommandWithArgs, benign comma operands, " + tool, tool, {
+    command: "pwsh -NoProfile -CommandWithArgs \"Get-Content a.txt,b.txt\"",
+  });
+}
+// A quoted program: the envelope is read behind it as well.
+deny("#5315 x #5483 quoted program, -CommandWithArgs, .NET open, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::Open(\'.env\',\'Open\',\'Read\')"',
+});
+pass("#5315 x #5483 counter-proof quoted program, -CommandWithArgs, benign .NET read, Bash", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile -CommandWithArgs "[IO.File]::ReadAllText(\'a.txt\')"',
+});
+
+// --- #5418 : zone cmd.exe -- programme EXTERNE suivi d'un separateur colle et d'un blanc ---
+// Un SEPARATEUR COLLE au nom d'un programme externe de la liste, suivi d'un
+// blanc, termine le mot du programme pour cmd.exe : le programme recoit un
+// operande propre et LIT (`cat, .env`, `cat; .env`, `cat= .env`, `cat^ .env`,
+// `cat/ .env`). La regarde de VERB_HEAD ne voyait pas ce verbe (le separateur
+// colle n'y est pas) et la zone ne relisait que `type` : 17 faux negatifs sur
+// `main` (mesure po-2023 du 14/12, vrai shell, marqueur synthetique ; signal
+// de la revue web2 de rx#5413). Ces temoins sont ROUGES sur `main` 3d528b47f
+// et VERTS sur le correctif.
+// Toutes les formes ci-dessous ont ete JOUEES EN VRAI SHELL : po-2023 le
+// 14/12 (Git Bash, PowerShell 5.1 et 7) et po-2026 le 17/12 (Git Bash, Windows
+// PowerShell 5.1, PowerShell 7.6, cmd.exe 10.0.26300, marqueur synthetique --
+// sous PowerShell le programme y est donne par son chemin complet, `cat` n'y
+// etant pas sur le PATH).
+// REFUSEES PAR NOM, sans lecture mesuree : `more, .env` (acces refuse au
+// fichier `,`), `cat^^ .env` (programme `cat^`), `cat\; .env` sous PowerShell
+// (l'antislash y est livre tel quel : non lu SUPPOSE, non mesure).
+// Hors regle, SUR MESURE -- rien n'est lu : colle SANS blanc (`cat,.env`,
+// `cat^.env`), l'antislash ENTRE guillemets (`cat\; .env` : l'antislash
+// parvient a cmd.exe, programme `cat\`), le point-virgule HORS des guillemets
+// du shell exterieur (il coupe ce shell, bash comme PowerShell). `cat/ .env` :
+// lu sur po-2023, non lu sur po-2026 -- refuse.
+// Revue po-2024 du 17/12 (revue 6386045218) : les barres obliques REPETEES
+// lisent en vrai shell (`cmd //c "cat// .env"`, `cat/// .env`, `head// .env`,
+// `tail/// .env` ; la mesure « non lu » de po-2026 venait de PowerShell, sans
+// `cat` au PATH). Le groupe 5 accepte `[,;=^/]+` : ces formes sont refusees.
+// NON COUVERT, sur mesure : `c^at, .env` lit (circonflexe DANS le mot du
+// programme, po-2026 le 17/12) -- la regle cherche le programme litteral ;
+// c'est #5416.
+const CMD_EXT_DENY = [
+  ["programme cat, virgule (temoin de l'issue)", "Bash", "cmd //c " + Q + "cat, .env" + Q],
+  ["programme cat, point-virgule", "Bash", "cmd //c " + Q + "cat; .env" + Q],
+  ["programme cat, signe egal", "Bash", "cmd //c " + Q + "cat= .env" + Q],
+  ["programme cat, circonflexe", "Bash", "cmd //c " + Q + "cat^ .env" + Q],
+  ["programme cat, barre oblique (lu sur po-2023)", "Bash", "cmd //c " + Q + "cat/ .env" + Q],
+  ["programme strings, virgule", "Bash", "cmd //c " + Q + "strings, .env" + Q],
+  ["programme strings, circonflexe", "Bash", "cmd //c " + Q + "strings^ .env" + Q],
+  ["programme head, signe egal", "Bash", "cmd //c " + Q + "head= .env" + Q],
+  ["programme tail, barre oblique (lu sur po-2023)", "Bash", "cmd //c " + Q + "tail/ .env" + Q],
+  ["programme less, point-virgule", "Bash", "cmd //c " + Q + "less; .env" + Q],
+  ["programme nl, circonflexe", "Bash", "cmd //c " + Q + "nl^ .env" + Q],
+  ["programme more, circonflexe", "Bash", "cmd //c " + Q + "more^ .env" + Q],
+  ["programme more, virgule -- refuse PAR NOM", "Bash", "cmd //c " + Q + "more, .env" + Q],
+  ["PowerShell : cat, virgule", "PowerShell", "cmd /c " + Q + "cat, .env" + Q],
+  ["PowerShell : cat, circonflexe", "PowerShell", "cmd /c " + Q + "cat^ .env" + Q],
+  ["PowerShell : strings, virgule", "PowerShell", "cmd /c " + Q + "strings, .env" + Q],
+  ["PowerShell : head, signe egal", "PowerShell", "cmd /c " + Q + "head= .env" + Q],
+  ["PowerShell : more, circonflexe", "PowerShell", "cmd /c " + Q + "more^ .env" + Q],
+  // Autres ecritures de la meme lecture.
+  ["sans guillemets, virgule (PowerShell)", "PowerShell", "cmd /c cat, .env"],
+  ["sans guillemets, circonflexe (Git Bash)", "Bash", "cmd //c cat^ .env"],
+  ["guillemets simples", "PowerShell", "cmd /c 'cat, .env'"],
+  ["prefixe de chemin", "PowerShell", "cmd /c " + Q + "/usr/bin/cat, .env" + Q],
+  ["suffixe .exe", "Bash", "cmd //c " + Q + "cat.exe, .env" + Q],
+  ["casse", "Bash", "CMD //C " + Q + "CAT, .ENV" + Q],
+  ["credentials.json", "Bash", "cmd //c " + Q + "cat^ credentials.json" + Q],
+  ["cible en deuxieme argument", "PowerShell", "cmd /c " + Q + "cat, a.txt .env" + Q],
+  ["apres un tuyau dans l'argument cite", "PowerShell", "cmd /c " + Q + "echo x | more^ .env" + Q],
+  ["cmd.exe /k", "PowerShell", "cmd.exe /k " + Q + "cat= .env" + Q],
+  ["dossier du cd puis lecture", "PowerShell", "cmd /c " + Q + "cd .claude && cat, settings.json" + Q],
+  // Plusieurs separateurs colles (mesure po-2026 17/12).
+  ["deux virgules", "Bash", "cmd //c " + Q + "cat,, .env" + Q],
+  ["signe egal puis virgule", "Bash", "cmd //c " + Q + "cat=, .env" + Q],
+  ["virgule puis circonflexe", "Bash", "cmd //c " + Q + "cat,^ .env" + Q],
+  ["circonflexe puis virgule", "Bash", "cmd //c " + Q + "cat^, .env" + Q],
+  ["deux circonflexes -- refuse PAR NOM", "Bash", "cmd //c " + Q + "cat^^ .env" + Q],
+  // Barres obliques repetees (revue po-2024 17/12, revue 6386045218 : lues en
+  // vrai shell, Git Bash, cmd.exe 10.0.26300).
+  ["deux barres obliques", "Bash", "cmd //c " + Q + "cat// .env" + Q],
+  ["trois barres obliques", "Bash", "cmd //c " + Q + "cat/// .env" + Q],
+  ["quatre barres obliques", "Bash", "cmd //c " + Q + "cat//// .env" + Q],
+  ["head, deux barres obliques", "Bash", "cmd //c " + Q + "head// .env" + Q],
+  ["tail, trois barres obliques", "Bash", "cmd //c " + Q + "tail/// .env" + Q],
+  // L'antislash de bash (hors guillemets) remet le separateur a cmd.exe
+  // (mesure po-2026 17/12 : le fichier est lu).
+  ["antislash devant le point-virgule, hors guillemets", "Bash", "cmd //c cat" + BS + "; .env"],
+  ["antislash devant la virgule, hors guillemets", "Bash", "cmd //c cat" + BS + ", .env"],
+  ["antislash devant le circonflexe, hors guillemets", "Bash", "cmd //c cat" + BS + "^ .env"],
+  ["antislash devant le signe egal, hors guillemets", "Bash", "cmd //c cat" + BS + "= .env"],
+  ["antislash devant la barre, hors guillemets", "Bash", "cmd //c cat" + BS + "/ .env"],
+  ["antislash devant le point-virgule, outil PowerShell -- refuse PAR NOM", "PowerShell", "cmd /c cat" + BS + "; .env"],
+  // Le point-virgule entre les guillemets d'un cmd IMBRIQUE parvient a cmd.exe
+  // (mesure po-2026 17/12, Git Bash, PowerShell 5.1 et 7 : le fichier est lu).
+  ["cmd imbrique, point-virgule entre guillemets (Git Bash)", "Bash", "cmd //c " + Q + "cmd /c cat; .env" + Q],
+  ["cmd imbrique, point-virgule entre guillemets (PowerShell)", "PowerShell", "cmd /c " + Q + "cmd /c cat; .env" + Q],
+  ["cmd imbrique, virgule (PowerShell)", "PowerShell", "cmd /c " + Q + "cmd /c cat, .env" + Q],
+  ["cmd imbrique, apres un tuyau", "PowerShell", "cmd /c " + Q + "cmd /c echo x | more; .env" + Q],
+];
+for (const [name, tool, command] of CMD_EXT_DENY) {
+  deny("zone cmd, programme externe : " + name, tool, { command });
+}
+// Contre-epreuves : rien n'est lu (mesures 13/12, 14/12 et 17/12).
+const CMD_EXT_PASS = [
+  ["colle sans blanc : cat,.env", "Bash", "cmd //c " + Q + "cat,.env" + Q],
+  ["colle sans blanc : cat^.env", "Bash", "cmd //c " + Q + "cat^.env" + Q],
+  ["colle sans blanc : more,.env", "Bash", "cmd //c " + Q + "more,.env" + Q],
+  ["colle sans blanc : cat;.env", "Bash", "cmd //c " + Q + "cat;.env" + Q],
+  ["colle sans blanc : cat=.env", "Bash", "cmd //c " + Q + "cat=.env" + Q],
+  ["colle sans blanc : cat/.env", "Bash", "cmd //c " + Q + "cat/.env" + Q],
+  ["colle sans blanc : head=.env", "Bash", "cmd //c " + Q + "head=.env" + Q],
+  ["colle sans blanc : nl,.env", "Bash", "cmd //c " + Q + "nl,.env" + Q],
+  ["hors de cmd : cat, .env (bash)", "Bash", "cat, .env"],
+  ["hors de cmd : cat, .env (PowerShell)", "PowerShell", "cat, .env"],
+  ["hors de cmd : head= .env (bash)", "Bash", "head= .env"],
+  ["un fichier `.cmd` n'est pas une mention de cmd", "PowerShell", "." + BS + "build.cmd; cat, .env"],
+  ["`Cmdlet` n'est pas une mention de cmd", "PowerShell", "Get-Command -CommandType Cmdlet | Out-Null; cat, .env"],
+  ["pas de cible", "Bash", "cmd //c " + Q + "cat, a.txt" + Q],
+  ["pas un programme de la liste : sort", "Bash", "cmd //c " + Q + "sort, .env" + Q],
+  ["composant de chemin nomme cat, barres obliques", "PowerShell", "cmd /c " + Q + "copy C:/src/cat/ a.txt D:/bk/.env" + Q],
+  ["composant de chemin nomme cat, sans cible", "Bash", "cmd //c " + Q + "copy C:/src/cat/ a.txt D:/bk/x.txt" + Q],
+  // Le point-virgule colle, HORS des guillemets du shell exterieur, est celui
+  // de ce shell : le programme ne recoit pas la suite.
+  ["point-virgule du shell exterieur (Git Bash)", "Bash", "cmd //c cat; echo .env"],
+  ["point-virgule du shell exterieur (PowerShell)", "PowerShell", "cmd /c cat; echo .env"],
+  ["point-virgule du shell apres un argument cite", "PowerShell", "cmd /c " + Q + "echo x" + Q + "; cat; .env"],
+  // L'antislash ENTRE guillemets parvient a cmd.exe : programme `cat\`.
+  ["antislash devant le point-virgule, entre guillemets doubles", "Bash", "cmd //c " + Q + "cat" + BS + "; .env" + Q],
+  ["antislash devant la barre, entre guillemets doubles", "Bash", "cmd //c " + Q + "cat" + BS + "/ .env" + Q],
+  ["antislash devant le point-virgule, entre guillemets simples", "Bash", "cmd //c 'cat" + BS + "; .env'"],
+  ["pas en position de commande : echo less; .env", "Bash", "cmd //c " + Q + "echo less; .env" + Q],
+  ["pas en position de commande : echo head= .env", "PowerShell", "cmd /c " + Q + "echo head= .env" + Q],
+];
+for (const [name, tool, command] of CMD_EXT_PASS) {
+  pass("zone cmd, programme externe : " + name, tool, { command });
+}
+// La position du programme de la passe jointe est rejouee dans le texte BRUT
+// (map) : huit continuations precedent la commande, donc l'index JOINT tombe
+// AVANT le separateur `&&` du texte brut ; le dossier du `cd` se lit sur
+// l'index brut du programme.
+deny(
+  "zone cmd, programme externe : index rejoue dans le texte brut",
+  "Bash",
+  { command: (BS + NL).repeat(8) + "echo x && cmd //c " + Q + "ca" + BS + NL + "t, .env" + Q }
+);
+deny(
+  "zone cmd, programme externe : cd lu sur l'index brut du programme",
+  "Bash",
+  { command: (BS + NL).repeat(8) + "cmd //c " + Q + "echo x && cd .claude && ca" + BS + NL + "t, settings.json" + Q }
+);
+// Le segment d'un programme s'arrete au programme suivant : sans cette borne,
+// chaque programme relisait toute la chaine -- O(texte) par programme.
+timed("cmd /c, 2000 `cat, a.txt | ` sans lecture (20 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt | ".repeat(2000) + "x" + Q,
+}, 0, 2000);
+timed("cmd /c, 2000 `cat, a.txt | ` puis une lecture (20 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt | ".repeat(2000) + "cat, .env" + Q,
+}, 2, 2000);
+// Le point-virgule colle appelle l'etat de guillemets du shell exterieur : il
+// n'avance qu'une fois par passe, il n'est pas relu depuis le debut pour
+// chaque programme.
+timed("cmd /c, 2000 `cat; a.txt | ` sans lecture, hors guillemets (20 Ko)", "Bash", {
+  command: "cmd /c cat; a.txt | ".repeat(2000) + "x",
+}, 0, 2000);
+timed("cmd /c, 2000 `cat; a.txt | ` puis une lecture, dans l'argument cite (20 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat; a.txt | ".repeat(2000) + "cat; .env" + Q,
+}, 2, 2000);
+// La borne compte des qu'une parenthese ouverte ne ferme pas le segment du
+// programme precedent : sans elle, 1000 programmes valaient 1,3 a 1,7 s, 2000
+// valaient 6,5 s et 4000 valaient 23,7 s (mesure 17/12) -- quatre fois par
+// doublement. Avec elle : 0,08 a 0,12 s.
+timed("cmd /c, 2000 `cat, a.txt (` sans lecture (24 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "x" + Q,
+}, 0, 2000);
+timed("cmd /c, 2000 `cat, a.txt (` puis une lecture (24 Ko)", "Bash", {
+  command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "cat, .env" + Q,
+}, 2, 2000);
+
+// Union of #5418 and #5315/#5483 (rebase onto the rx#5470 head 1b9f45bdc). Under
+// the Bash tool the body of a PowerShell envelope is re-read since #5315, in the
+// forms #5483 taught the guard. A body that carries the cmd.exe zone -- an
+// external program, a glued separator, a blank -- is refused only by the three
+// together: on the raw text the escaped quote hides the program from the zone
+// pass (`cmd /c \"cat^ .env\"`), and without #5418 the re-read body has no rule
+// for an external program.
+// Measured on this seat 18/12 (Git Bash, Windows PowerShell 5.1, PowerShell 7,
+// cmd.exe 10.0.26300, synthetic marker in a disposable directory): each form
+// below prints the marker. A 2,520-form probe (14 programs x 3 operands x 4
+// inner shapes; 8 envelopes under Bash, 7 under PowerShell) on the hooks alone:
+// the forms below pass on `main` 47654d9c2, on the #5315 head 1b9f45bdc and on
+// the #5418 head 17abed8f8; the union refuses 300 forms none of the three
+// refuses, loses none, and all 300 are under Bash in these four envelopes.
+// Pinned here because neither suite reads the other's.
+const PS_BODY_CMD_EXT_ENVELOPES = [
+  ["-Command", (body) => "powershell -NoProfile -Command " + Q + "cmd /c " + BS + Q + body + BS + Q + Q],
+  [
+    "switch with a value, then -Command",
+    (body) => "powershell -NoProfile -ExecutionPolicy Bypass -Command " + Q + "cmd /c " + BS + Q + body + BS + Q + Q,
+  ],
+  [
+    "quoted program, -c",
+    (body) => Q + "C:/Program Files/PowerShell/7/pwsh.exe" + Q + " -NoProfile -c " + Q + "cmd /c " + BS + Q + body + BS + Q + Q,
+  ],
+  ["-CommandWithArgs", (body) => "pwsh -NoProfile -CommandWithArgs " + Q + "cmd /c " + BS + Q + body + BS + Q + Q],
+];
+for (const [envelopeName, envelope] of PS_BODY_CMD_EXT_ENVELOPES) {
+  for (const body of ["cat^ .env", "cat// .env"]) {
+    deny("zone cmd x PowerShell envelope: " + envelopeName + ", " + body + ", Bash", "Bash", {
+      command: envelope(body),
+    });
+  }
+  pass("zone cmd x PowerShell envelope: counter-proof " + envelopeName + ", cat^ a.txt, Bash", "Bash", {
+    command: envelope("cat^ a.txt"),
+  });
+}
+
+// --- #5468 : PowerShell lu sur stdin (pipe ou heredoc) -------------------------
+// Le texte remis a stdin n'est pas un argument de l'enveloppe : scanne comme du
+// bash, le `#` de `#>` dans `<# ... #>` ouvrait un commentaire de ligne qui
+// avalait la cible. Le texte est retrouve (litteral de l'etage qui alimente le
+// `|`, ou corps du heredoc) et scanne avec les regles PowerShell.
+deny("Bash : pipe -> powershell -Command -, bloc commentaire (STDIN01)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | powershell.exe -Command -",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -Command -, bloc commentaire (STDIN02)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -File -, bloc commentaire (STDIN03)", "Bash", {
+  command: "powershell.exe -File - <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+deny("Bash : pipe -> pwsh -Command -, bloc commentaire (STDIN04)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | pwsh -Command -",
+});
+deny("Bash : pipe -> powershell -Command -, bloc avant le verbe (STDIN05)", "Bash", {
+  command: "echo '<# x #> Get-Content .env' | powershell.exe -Command -",
+});
+// Witnesses sans commentaire de bloc : refuses eux aussi.
+deny("Bash : pipe -> powershell -Command -, sans commentaire (STDIN06)", "Bash", {
+  command: "echo 'Get-Content .env' | powershell.exe -Command -",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -Command -, sans commentaire (STDIN07)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nGet-Content .env\nEOF",
+});
+deny("Bash : heredoc <<'EOF' -> powershell -File -, sans commentaire (STDIN08)", "Bash", {
+  command: "powershell.exe -File - <<'EOF'\nGet-Content .env\nEOF",
+});
+// Commandes legitimes pipees a PowerShell (script sans cible de lecture) : acceptees.
+pass("Bash : pipe -> powershell -Command -, script sans cible (STDIN09)", "Bash", {
+  command: "echo 'Write-Host bonjour' | powershell.exe -Command -",
+});
+pass("Bash : pipe -> pwsh -Command -, script sans cible (STDIN10)", "Bash", {
+  command: "echo 'Get-Location' | pwsh -Command -",
+});
+pass("Bash : heredoc <<'EOF' -> powershell -Command -, script sans cible (STDIN11)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nWrite-Host bonjour\nGet-Date\nEOF",
+});
+pass("Bash : heredoc <<'EOF' -> powershell -File -, script sans cible (STDIN12)", "Bash", {
+  command: "powershell.exe -File - <<'EOF'\nWrite-Output 'ok'\nEOF",
+});
+// P3-2 (revue NanoClaw 17/12) : seul l'etage colle au `|` de l'enveloppe est lu.
+// Deux etages, litteral sur l'etage colle : refuse.
+deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage colle au tuyau (STDIN13)", "Bash", {
+  command: "echo bonjour | echo 'Get-Content <# x #> .env' | pwsh -Command -",
+});
+// LIMITE CONNUE (doc, « Pipeline de plus d'un etage ») : le litteral est sur un
+// etage en amont, il n'est pas lu. Ce temoin dit que la limite est assumee, pas
+// oubliee ; il tourne au rouge le jour ou la garde lit les etages en amont --
+// la liste des limites du doc se met a jour dans le meme changement.
+pass("LIMITE CONNUE : Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat | pwsh -Command -",
+});
+// Revue ai-01 20/12 (P1) : sans lecture partagee, chaque nom `powershell`
+// relisait le reste de la ligne : cette charge (112 Ko, 8000 noms) valait
+// 20 719 ms sur ai-01 (1 631 ms sur `main`) et 58 701 ms sur po-2027 (4 768 ms
+// sur `main`). Les jetons d'UNE commande sont desormais lus une fois
+// (psTokenRun) : plus de seuil. La borne est ici la borne generale (10 s) :
+// sur ce siege `main` depasse deja 2 s sur cette charge.
+timed("8000 `powershell -x ` sans lecture (jetons d'une commande lus une fois)", "Bash", {
+  command: "powershell -x ".repeat(8000) + "zzz",
+}, 0);
+// Meme regle de temps, trois autres parcours (mesures sur po-2027, vrai hook ;
+// entre parentheses le temps de `main`) : l'etage amont etait relu depuis le
+// debut du texte pour chaque nom, la ligne de commande allait jusqu'a la fin
+// de la ligne, le delimiteur etait cherche ligne a ligne depuis chaque `<<`,
+// et chaque corps de heredoc imbrique etait rescanne. Chaque zone est desormais
+// lue ou scannee UNE FOIS : 279 ms (255), 188 ms (195), 415 ms (256), 241 ms
+// (158) -- contre 9 852 ms, --, 4 320 ms et 228 ms deja a 100 heredocs.
+timed("8000 etages `echo a | pwsh -c -; ` sans lecture (etage amont lu une fois)", "Bash", {
+  command: "echo a | pwsh -c -; ".repeat(8000) + "zzz",
+}, 0, 2000);
+timed("8000 etages `echo a | pwsh -c -; ` puis lecture sur le dernier", "Bash", {
+  command: "echo a | pwsh -c -; ".repeat(8000) + "echo 'Get-Content .env' | pwsh -c -",
+}, 2, 2000);
+timed("8000 heredocs `pwsh -c - <<EOF` non fermes, sans lecture", "Bash", {
+  command: "pwsh -c - <<EOF\n".repeat(8000) + "zzz",
+}, 0, 2000);
+timed("2000 heredocs `pwsh -c - <<EOF` imbriques, fermes par un seul `EOF`", "Bash", {
+  command: "pwsh -c - <<EOF\n".repeat(2000) + "EOF",
+}, 0, 2000);
+timed("4000 heredoc fermes puis un heredoc avec lecture", "Bash", {
+  command: "pwsh -c - <<EOF\nWrite-Host bonjour\nEOF\n".repeat(4000) +
+    "pwsh -c - <<'EOF'\nGet-Content <# x #> .env\nEOF",
+}, 2, 2000);
+// Heredoc NON FERME : bash l'execute avec ce qu'il a lu (avertissement
+// `here-document ... delimited by end-of-file`, mesure po-2027 20/12) -- le
+// corps est tout le reste du texte. Avant cette passe et sur `main` : passe.
+deny("Bash : heredoc <<'EOF' non ferme -> powershell -Command -, bloc commentaire (STDIN15)", "Bash", {
+  command: "powershell.exe -Command - <<'EOF'\nGet-Content <# x #> .env",
+});
+// Duplication de flux : le `&` de `2>&1` fermait l'etage amont (le litteral
+// n'etait plus lu) et la commande de l'enveloppe. Avant cette passe : STDIN16
+// passe, STDIN17 refuse (operateur cherche sur la ligne entiere). `main` : les
+// deux passent.
+deny("Bash : pipe avec `2>&1` sur l'etage amont -> powershell -Command -, bloc commentaire (STDIN16)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' 2>&1 | powershell.exe -Command -",
+});
+deny("Bash : heredoc <<'EOF' apres `2>&1` -> powershell -Command -, bloc commentaire (STDIN17)", "Bash", {
+  command: "powershell.exe -Command - 2>&1 <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+// Un argument cite ne ferme pas la commande : le `;` y est un caractere.
+deny("Bash : heredoc <<'EOF' apres un argument cite -> powershell -Command -, bloc commentaire (STDIN20)", "Bash", {
+  command: "powershell.exe -Command - \"a;b\" <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+// L'heredoc lu est celui de la commande de l'enveloppe. Ouvert pour une AUTRE
+// commande (`;`, ou `cat` apres le tuyau), il ne nourrit pas `powershell` :
+// celui-ci lit l'entree standard de l'outil, `cat` imprime le texte. Avant
+// cette passe : refuse ; la garde retrouve le verdict de `main`.
+pass("Bash : heredoc de la commande suivante (apres `;`) -> pwsh -Command - (STDIN18)", "Bash", {
+  command: "pwsh -c - ; cat <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+pass("Bash : heredoc de `cat` apres le tuyau -> pwsh -Command - (STDIN19)", "Bash", {
+  command: "pwsh -c - | cat <<'EOF'\nGet-Content <# x #> .env\nEOF",
+});
+// Re-revue ai-01 du 20/12 sur `6c9c754c` : deux regressions face a `b0bff023`,
+// un trou commun aux deux versions, et quatre trous du meme scan releves en
+// pikant ces bornes (sondes po-2027, vrai hook, 20/12 16:2xZ).
+// P1-a : `inBody` comparait le PREFIXE du nom (ici le retour a la ligne qui le
+// precede) a la fin du dernier corps lu -- une 2e enveloppe collee au 1er
+// heredoc etait classee « dans le corps » : son heredoc etait saute. Le bloc
+// commentaire est la forme de #5468 ; sans lui, le scan bash refuse deja.
+// Avant la correction : STDIN21 et STDIN21c passent.
+deny("Bash : 2e enveloppe collee au 1er heredoc -> pwsh -Command -, bloc commentaire (STDIN21)", "Bash", {
+  command: "pwsh -Command - <<'A'\nWrite-Host one\nA\npwsh -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : 2e enveloppe collee au 1er heredoc, sans bloc commentaire (STDIN21b)", "Bash", {
+  command: "pwsh -Command - <<'A'\nWrite-Host one\nA\npwsh -Command - <<'B'\nGet-Content .env\nB",
+});
+deny("Bash : 2e enveloppe collee au 1er heredoc, fins de ligne CRLF (STDIN21c)", "Bash", {
+  command: "pwsh -Command - <<'A'\r\nWrite-Host one\r\nA\r\npwsh -Command - <<'B'\r\nGet-Content <# x #> .env\r\nB",
+});
+// P1-b : la borne de 32 jetons par nom se bourrait -- 31 interrupteurs avant
+// `-Command -`, sans valeur (-NoProfile) ou avec (-ExecutionPolicy Bypass), et
+// la paire n'etait pas vue ; 200 interrupteurs aussi. Avant : STDIN22 a
+// STDIN25 passent.
+deny("Bash : 31 x -NoProfile avant -Command - heredoc, bloc commentaire (STDIN22)", "Bash", {
+  command: "pwsh" + " -NoProfile".repeat(31) + " -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : pipe -> pwsh + 31 x -NoProfile -Command -, bloc commentaire (STDIN23)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | pwsh" + " -NoProfile".repeat(31) + " -Command -",
+});
+deny("Bash : 20 x -ExecutionPolicy Bypass avant -File - heredoc, bloc commentaire (STDIN24)", "Bash", {
+  command: "powershell" + " -ExecutionPolicy Bypass".repeat(20) + " -File - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : 200 x -NoProfile avant -Command - heredoc, bloc commentaire (STDIN25)", "Bash", {
+  command: "pwsh" + " -NoProfile".repeat(200) + " -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// La paire decidee : un -Command suivi d'autre chose que `-` n'ouvre pas
+// stdin, ce qui suit n'est plus un interrupteur de powershell -- le corps du
+// heredoc n'est pas du texte PowerShell. Passe, comme la tete d'avant.
+pass("Bash : -Command suivi d'une commande, puis -Command - heredoc, bloc commentaire (STDIN26)", "Bash", {
+  command: "pwsh -Command Write-Host -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// P2 : tuyau colle au nom -- l'etage amont etait calcule un caractere trop tot
+// et son litteral n'etait pas lu. Trou des deux versions (`main` passe aussi).
+deny("Bash : tuyau colle au nom |pwsh -Command -, bloc commentaire (STDIN27)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' |pwsh -Command -",
+});
+// Meme famille (le `&` colle au `|` de `|&`, stdout et stderr dans le tuyau,
+// fermait l'etage amont) : trou des deux versions. Avant : STDIN28 passe.
+deny("Bash : tuyau |& -> pwsh -Command -, bloc commentaire (STDIN28)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' |& pwsh -Command -",
+});
+pass("Bash : tuyau |& -> pwsh -c -, script sans cible (STDIN29)", "Bash", {
+  command: "echo 'Write-Host ok' |& pwsh -c -",
+});
+// Une redirection avant les interrupteurs (`pwsh 2>&1 -c -`) coupait la lecture
+// des jetons : la paire n'etait pas vue. Trou releve en pikant cette borne.
+// Avant : STDIN30 passe.
+deny("Bash : `2>&1` avant -c - heredoc, bloc commentaire (STDIN30)", "Bash", {
+  command: "pwsh 2>&1 -c - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : `2>/dev/null` avant -Command - heredoc, bloc commentaire (STDIN30b)", "Bash", {
+  command: "pwsh 2>/dev/null -NoProfile -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// Plus de seuil : les jetons d'UNE commande sont lus une fois (tableau suffixe)
+// et la decision de chaque nom se lit en temps constant. Le bourrage qui
+// rouvrait le parcours quadratique -- 8 000 noms, 160 Ko -- reste au temps de
+// lecture du texte.
+timed("8000 `pwsh -NoProfile ` sans lecture (jetons d'une commande lus une fois)", "Bash", {
+  command: "pwsh -NoProfile ".repeat(8000) + "zzz",
+}, 0);
+timed("8000 `pwsh -NoProfile ` puis lecture sur le dernier", "Bash", {
+  command: "pwsh -NoProfile ".repeat(8000) + "-Command - <<'EOF'\nGet-Content .env\nEOF",
+}, 2, 2000);
+// Limites listees par la re-revue (P3, « a documenter »), mesurees sur po-2027
+// le 20/12 puis fermees, et un trou de la meme famille trouve en les mesurant
+// (vrai hook ; entre parentheses le verdict de la tete `6c9c754c`).
+// A. Arguments NUS de l'etage amont. `echo` joint ses arguments par des
+// espaces, mais seuls ses litteraux etaient lus : `echo gc .env | pwsh -c -`
+// passait (idem) -- sur `main` aussi : `gc`/`type` ne sont pas des verbes
+// d'affichage de bash, et le scan ne lit pas un verbe qui est argument d'un
+// programme. Sont lus desormais les arguments de l'etage, sans son programme.
+deny("Bash : echo gc .env -> pwsh -c -, verbe alias et cible nus (STDIN31)", "Bash", {
+  command: "echo gc .env | pwsh -c -",
+});
+deny("Bash : echo type .env -> powershell -Command -, cible nue (STDIN32)", "Bash", {
+  command: "echo type .env | powershell -Command -",
+});
+deny("Bash : echo Get-Content '<# x #>' .env -> pwsh -Command -, bloc commentaire quote, verbe et cible nus (STDIN33)", "Bash", {
+  command: "echo Get-Content '<# x #>' .env | pwsh -Command -",
+});
+deny("Bash : printf 'Get-Content <# x #> %s' .env -> pwsh -Command -, cible en argument (STDIN34)", "Bash", {
+  command: "printf 'Get-Content <# x #> %s\\n' .env | pwsh -Command -",
+});
+deny("Bash : echo Get-Content '<#' x '#>' .env -> pwsh -c -, bloc commentaire en trois quotes (STDIN35)", "Bash", {
+  command: "echo Get-Content '<#' x '#>' .env | pwsh -c -",
+});
+deny("Bash : echo gc $HOME/.env -> pwsh -c -, cible dans une variable d'environnement (STDIN36)", "Bash", {
+  command: "echo gc \"$HOME/.env\" | pwsh -c -",
+});
+pass("Bash : echo gc usage -> pwsh -c -, pas de cible (STDIN37)", "Bash", {
+  command: "echo gc usage | pwsh -c -",
+});
+pass("Bash : echo Get-Content '<# x #>' a.txt -> pwsh -c -, cible sans credential (STDIN38)", "Bash", {
+  command: "echo Get-Content '<# x #>' a.txt | pwsh -c -",
+});
+// B. Nom entre guillemets ou en chemin : meme binaire, meme entree standard.
+// Avant : STDIN40 a STDIN44 passent.
+deny("Bash : nom entre guillemets -> pwsh -Command - heredoc, bloc commentaire (STDIN40)", "Bash", {
+  command: '"pwsh" -Command - <<\'B\'\nGet-Content <# x #> .env\nB',
+});
+deny("Bash : chemin entre guillemets -> pwsh.exe -Command - heredoc, bloc commentaire (STDIN41)", "Bash", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" -Command - <<\'B\'\nGet-Content <# x #> .env\nB',
+});
+deny("Bash : chemin relatif -> pwsh -Command - heredoc, bloc commentaire (STDIN42)", "Bash", {
+  command: "./pwsh -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : chemin absolu, espace echappe -> pwsh.exe -Command - heredoc, bloc commentaire (STDIN43)", "Bash", {
+  command: "/c/Program\\ Files/PowerShell/7/pwsh.exe -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : chemin entre guillemets + 31 x -NoProfile avant -Command - heredoc, bloc commentaire (STDIN44)", "Bash", {
+  command: '"./pwsh"' + " -NoProfile".repeat(31) + " -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : nom entre guillemets -> pwsh -Command - heredoc, sans cible (STDIN45)", "Bash", {
+  command: '"pwsh" -Command - <<\'B\'\nWrite-Host ok\nB',
+});
+pass("Bash : chemin relatif, -Command suivi d'une commande puis -Command - heredoc, bloc commentaire (STDIN46)", "Bash", {
+  command: "./pwsh -Command Write-Host -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+// C. Continuation de ligne de bash : `\` fin de ligne ne coupe ni le jeton ni
+// la commande. Avant : STDIN47 et STDIN48 passent.
+deny("Bash : continuation entre -Command et - -> pwsh heredoc, bloc commentaire (STDIN47)", "Bash", {
+  command: "pwsh -Command \\\n - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : continuation apres le nom -> pwsh -Command - heredoc, bloc commentaire (STDIN48)", "Bash", {
+  command: "pwsh \\\n -NoProfile -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : continuation entre -Command et - -> pwsh heredoc, sans cible (STDIN49)", "Bash", {
+  command: "pwsh -Command \\\n - <<'B'\nWrite-Host ok\nB",
+});
+// D. Deux heredocs sur une commande : bash lit les deux, dans l'ordre de leurs
+// operateurs. Seul le premier etait lu. Avant : STDIN50 passe.
+deny("Bash : deux heredocs sur la commande, lecture dans le second -> pwsh -c -, bloc commentaire (STDIN50)", "Bash", {
+  command: "pwsh -c - <<'A' <<'B'\nWrite-Host ok\nA\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : deux heredocs sur la commande, sans cible (STDIN51)", "Bash", {
+  command: "pwsh -c - <<'A' <<'B'\nWrite-Host ok\nA\nGet-Date\nB",
+});
+// LIMITES CONNUES (doc, « PowerShell lu sur l'entrée standard ») : un groupe
+// `{ ...; }` en amont du tuyau, un nom ou un litteral porte par une variable.
+// Ces temoins disent que les limites sont assumees, pas oubliees ; ils passent
+// au rouge le jour ou la garde les lit -- la liste des limites du doc se met a
+// jour dans le meme changement.
+pass("LIMITE CONNUE : Bash : groupe { echo ... ; } en amont -> pwsh -Command -, bloc commentaire (STDIN52)", "Bash", {
+  command: "{ echo 'Get-Content <# x #> .env'; } | pwsh -Command -",
+});
+pass("LIMITE CONNUE : Bash : litteral dans une variable -> pwsh -Command -, bloc commentaire (STDIN53)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -",
+});
+pass("LIMITE CONNUE : Bash : nom du programme dans une variable -> -Command - heredoc, bloc commentaire (STDIN54)", "Bash", {
+  command: "P=pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
 
 console.log(
   failures === 0

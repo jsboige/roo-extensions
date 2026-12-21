@@ -83,8 +83,16 @@ Assert-That "une valeur heritee plus grande est preservee (affectation depuis en
 # --- 3. Compteur post-run : tool_use reels, pas des sous-chaines -------------
 Assert-That "le post-run parse les blocs tool_use (compteur d'appels reels)" `
     ($Text -match "\`$Block\.type -eq 'tool_use'" -and $Text -match "\`$Block\.name -like 'mcp__roo-state-manager__\*'")
+# #5492 (revue, P2) : le balayage lit aussi les entrees `user` (un tool_result est le recu
+# d'un append). Le COMPTEUR d'appels reste borne aux messages assistant : son increment doit
+# tenir entre la branche `assistant` et la branche `user` qui la suit.
+$AssistantBranch = @($Lines | Select-String -Pattern "if \(\`$Entry\.type -eq 'assistant'\) \{")
+$UserBranch = @($Lines | Select-String -Pattern "\} elseif \(\`$Entry\.type -eq 'user'\) \{")
+$CounterLine = @($Lines | Select-String -Pattern '^\s*\$RsmCallCount\+\+')
 Assert-That "le compteur borne aux messages assistant (prose/snapshots exclus)" `
-    ($Text -match "\`$Entry\.type -ne 'assistant'")
+    ($AssistantBranch.Count -eq 1 -and $UserBranch.Count -eq 1 -and $CounterLine.Count -eq 1 -and `
+        $AssistantBranch[0].LineNumber -lt $CounterLine[0].LineNumber -and `
+        $CounterLine[0].LineNumber -lt $UserBranch[0].LineNumber)
 
 # Review #3648: la premiere version de ce pattern portait un backtick parasite avant
 # $SessionJsonl — en single-quoted PS le backtick est un literal et $ une ancre

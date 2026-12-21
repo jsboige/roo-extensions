@@ -71,6 +71,17 @@ autres ouvertes ») ou qu'elle dit ne pas reposter (« ne reposte donc pas les
 déclaration lue à moitié se voit au lieu de se taire. L'organe ne statue pas :
 il rend l'écart, daté ; l'entrée de la lane reste l'état.
 
+Volet 7 (#5104, `global` 30 j au 20/12, 3 448 déclarations) : la déclaration
+se lit aussi sous un titre ATX (`## [ASK-USER] <lane> — …`, 106 d'entre
+elles) et le numéro d'un champ peut être entre parenthèses (`(1) Ce qui se
+passe :`) — la question que le titre porte y restait « non parsée ». Un
+titre qui s'ouvre sur une marque de clôture, ou qui couvre plusieurs blocs de
+champs, n'est pas une question : c'est l'en-tête d'une vue consolidée, et
+l'entrée reste « non parsée ». Les items de liste que la lane range sous une
+rubrique « Répondues », et la réponse datée en tête d'un Qid (`Q34 —
+répondue le 15/12`), sont lus closes : la question répondie comptait ouverte,
+et l'écart « N lues pour M annoncées » venait de l'organe.
+
     python collect_open_user_questions.py                 # bloc markdown
     python collect_open_user_questions.py --json          # même matière en JSON
     python collect_open_user_questions.py --dashboard-file f.md   # fixture/test
@@ -315,6 +326,102 @@ ANNOUNCED_RE = re.compile(
     r"|autres?\s+ouvert(?:e|es|s))\b", re.I)
 ANNOUNCED_PAREN_RE = re.compile(
     r"questions?\s+ouvert(?:e|es)?\s*\(\s*(?P<n>\d{1,3})\s*\)", re.I)
+# #5104 volet 6 : « N question(s) nouvelle(s) / neuve(s) », lu seulement quand
+# l'entrée ne donne AUCUN compte « ouvert » (announced_open) : une question
+# nouvelle est une question ouverte, et c'est alors le seul compte de l'entrée.
+# Mesuré : `[ASK-USER] myia-ai-01:CoursIA — 15/12 01:02Z — … 1 question
+# nouvelle (Z30) — *Ce qui se passe* : … *Demandé* : …` : le compte n'était
+# pas lu, la question écrite en paragraphe restait hors de la vue (0 lue,
+# entrée « non parsée »). Les mots ZÉRO et le chiffre `0` restent hors du
+# compte (« aucune question nouvelle », « 0 question nouvelle » sans compte
+# ouvert ne disent pas combien restent ouvertes : lire 0 lèverait une note
+# d'écart fausse) ; `pas de question nouvelle` et `sans question nouvelle`
+# n'ont pas de numéral.
+ANNOUNCED_NEW_RE = re.compile(
+    r"(?<![\w-])(?P<quant>\d{1,3}|"
+    + r"|".join(re.escape(w) for w in ANNOUNCED_WORD
+                if ANNOUNCED_WORD[w] >= 1 and w not in ("un", "une"))
+    + r"|une?)\s+questions?\s+(?:nouvelles?|neuves?)\b", re.I)
+# Un compte de nouvelles que suit un compte OUVERT explicite n'est pas le
+# total des ouvertes : « Incident Sonnet de la nuit : 2 questions nouvelles,
+# 1 toujours ouverte (Terra) » (po-2025:claudish, 11/12) — y lire 2 levait une
+# note « 3 lues pour 2 annoncées » sur une entrée saine. La tête d'annonce est
+# alors coupée au premier « toujours / reste(nt) … ouverte(s) » ; sans lui, un
+# compte de nouvelles est bien le compte des ouvertes de l'entrée. Revue ai-01
+# du 18/12 (rx#5429) : ce compte ne se lit que dans la PHRASE du compte de
+# nouvelles (borné par announced_open) — « Une question nouvelle. Le ticket
+# reste ouvert. » annonce 1, le « reste ouvert » d'une phrase ultérieure
+# n'étant le total de rien. Revue indépendante du 18/12 (6404162975) : dans la
+# même phrase, le compte n'est éteint que par un renvoi SANS SUJET (« , 1
+# toujours ouverte », « le reste est ouvert ») ; un « reste ouvert » qui a un
+# sujet à lui n'est le total de rien — « Une question nouvelle, le ticket
+# reste ouvert. » annonce 1.
+ANNOUNCED_STILL_OPEN_RE = re.compile(
+    r"\b(?:toujours|reste(?:nt)?|encore)\b[^.;]{0,60}\bouvert(?:e|es|s)?\b", re.I)
+# Mots qui, entre le compte de nouvelles et le « toujours / reste … ouvert »,
+# n'y introduisent aucun sujet : articles, copules, renvoi au reste.
+STILL_OPEN_LINK_WORDS = frozenset(
+    "autre autres est et encore la le les ne non ou pas plus reste restent "
+    "sont toujours un une".split())
+# Mesuré par l'oracle (corpus 08–15/12) : « **3 questions + 2 gestes.** Entrée
+# reposée : deux questions nouvelles (Google Drive, mises à jour automatiques) ;
+# le reste est inchangé. » (ai-01:LivresAgités, 09/12). Le TOTAL de la lane
+# (« 3 questions ») n'est pas de la forme « N questions ouvertes » : il ne faut
+# pas le remplacer par le compte de nouvelles (2) — les 4 questions lues
+# lèveraient une note d'écart. Ce tour se reconnaît à la forme nominale
+# « N questions + … » sans adjectif, où qu'il soit écrit AVANT le compte de
+# nouvelles ; le compte de nouvelles est alors écarté et la lecture reste
+# celle d'avant. Mesure du 18/12 (revue ai-01 de rx#5429) : dans l'entrée
+# mesurée, six mots séparent le total du début de la ligne (« [ASK-USER] lane
+# — date heure — 3 questions + 2 gestes. ») — une fenêtre de trois mots ne le
+# voyait pas, et l'entrée n'était saine que par le « reste ouverte » d'une
+# phrase ultérieure, que lisait le compte « toujours ouverte ».
+# Revue indépendante du 18/12 (6404162975) : le total nu se lit sur la LIGNE
+# DE DÉCLARATION et elle seule. Mesure du 18/12 (corpus des 15/12 et 18/12,
+# 1 650 déclarations) : 82 totaux nus, tous sur cette ligne (80 en première
+# ligne, 2 sous un filet `-----`), un seul suivi d'un compte de nouvelles ; un
+# total cité dans le corps (« La note du 09/12 disait 3 questions + 2 gestes.
+# ») est l'état d'un autre jour, pas celui de l'entrée.
+ANNOUNCED_BARE_TOTAL_RE = re.compile(r"\d{1,3}\s+questions?\s*\+", re.I)
+# Revue ai-01 du 18/12 (rx#5429, CHANGES_REQUESTED) : une mention CONDITIONNELLE
+# n'annonce rien — « On ne repostera que si une question neuve apparaît. »
+# suivie d'une ligne de suivi « Piste de suivi. Demandé : (a) ou (b). Sans
+# réponse : … » : lue comme un compte (1), elle ouvrait une place et faisait
+# remonter la ligne de suivi comme demande utilisateur, l'entrée « parsée » ;
+# sur `main` elle reste « non parsée », donc visible. La condition se lit dans
+# la PHRASE du compte (bornes `.` `;` `!` `?` et fin de ligne) AVANT lui : posée
+# dans une phrase antérieure, elle ne retire rien à l'annonce qui suit. Sont
+# des conditions : `si` (aussi `sauf si`, `que si`), `au cas où`, `cas
+# échéant`, `à moins que`, `pourvu que`, `à condition que`, `en cas de`,
+# `hypothèse` ; un verbe au conditionnel collé au numéral (« ouvrirait une
+# question nouvelle ») ; un conjonctif temporel collé au numéral (« dès qu'une
+# question nouvelle apparaît »). N'en sont pas : `dans ce cas`, `sauf` (« sauf
+# une question nouvelle » annonce celle-là), ni aucun mot APRÈS le compte — un
+# titre de question porte souvent un « si » ou un point d'interrogation.
+# Revue indépendante du 18/12 (rx#5429, 6404162975) : le conditionnel se
+# reconnaît au RADICAL du verbe, non au suffixe `rait` — « Suite au retrait
+# d'une question nouvelle », « L'extrait d'une question nouvelle », « le
+# portrait d'une question nouvelle » sont des phrases affirmatives ; un nom en
+# `-trait` lu comme un conditionnel effaçait l'annonce. Deux finales de radical
+# ne se rencontrent pas dans un nom : voyelle + r — le 1er groupe (`compterait`),
+# `ouvrirait`, `aurait`, `serait`, `irait`, `suffirait`, `s'agirait`, `dirait`
+# — et voyelle + une lettre facultative + dr — la famille en -dre
+# (`prendrait`, `répondrait`, `craindrait`), qui couvre aussi `viendrait`,
+# `tiendrait`, `faudrait`, `vaudrait`. Seuls les radicaux hors de ces deux
+# finales sont listés (`pourrait`, `devrait`, `mettrait`, `verrait`,
+# `recevrait`, `connaîtrait`…) ; un verbe hors liste (`battrait`) compte comme
+# une annonce — la question reste visible.
+ANNOUNCED_CONDITIONAL_RE = re.compile(
+    r"\b(?:si\b|cas\s+o[ùu]\b|cas\s+[ée]ch[ée]ant\b|hypoth[èe]s\w*|"
+    r"[àa]\s+moins\s+qu(?:e\b|['’])|pourvu\s+qu(?:e\b|['’])|"
+    r"[àa]\s+condition\s+qu(?:e\b|['’])|en\s+cas\s+d(?:e\b|['’]))"
+    r"|(?:quand|lorsqu(?:e|['’])|d[èe]s\s+qu(?:e|['’]))\s*(?:\w+\s+){0,2}?$"
+    r"|(?:\w+[aeiouyàâäéèêëîïôöùûüœ]r|\w+[aeiouyàâäéèêëîïôöùûüœ]\w?dr"
+    r"|pourr|devr|mettr|vivr|suivr|courr|mourr|verr|recevr|a[îi]tr"
+    r"|vaincr|rompr)"
+    r"(?:ais|ait|aient|ions|iez)\s+(?:y|l[ea]|les|d['’])?\s*$",
+    re.I)
+SENTENCE_MARKS = ".;!?\n"
 # L'entrée dit elle-même qu'elle ne reposte pas les autres questions
 # ouvertes : « Cette entrée ne reposte donc pas les 22 autres » (po-2027:CoursIA,
 # 08/12). La dernière entrée d'une lane fait foi : lues dans l'entrée
@@ -428,8 +535,20 @@ FORMAT_NOTE_RE = re.compile(
 #     est passé » (sans réfléchi), « Recommandé », « Mort », « Clôture »,
 #     « Comment cette question meurt », « Comment la savoir morte » (10/12 :
 #     85 lignes du corpus portent l'un d'eux en tête, toutes des champs).
+#   - #5104 volet 7 : le NUMÉRO peut être entre parenthèses (`(1) Ce qui se
+#     passe : …`, po-2024:roo-extensions 04/12 ; `(1) **Ce qui se passe** :`,
+#     po-2028:CoursIA-2 06/12 ; `**(1) Ce qui se passe.**`, po-2023:CoursIA-2
+#     14/12 — mesuré le 20/12 sur le `global` 30 j : 28 lignes, 5 entrées,
+#     aucune lue comme champ). La question que le titre porte (volet 3, les
+#     champs en dessous quand aucune question n'est listée) restait « non
+#     parsée » pour cette seule ponctuation.
+# Le préfixe (puce ou titre, numéro de liste, gras) est partagé avec les
+# champs d'OUVERTURE de bloc ci-dessous : un préfixe recopié dériverait en
+# silence.
+FIELD_LINE_PREFIX = (r"^\s*(?:[-*]\s+|#{1,6}\s+)?"
+                     r"(?:\*{0,2}\(?\d{1,3}[.)]\s+)?\*{0,2}")
 FIELD_LABEL_RE = re.compile(
-    r"^\s*(?:[-*]\s+|#{1,6}\s+)?(?:\*{0,2}\d{1,3}[.)]\s+)?\*{0,2}(?:"
+    FIELD_LINE_PREFIX + r"(?:"
     r"ce qui (?:se passe|s['’]est pass[ée]|est pass[ée]|a [ée]t[ée] pass[ée]|est attendu|est demand[ée]|arrive)|"
     r"ce que\s+(?:(?:je|la lane|tu|vous)\s+)?(?:te |vous )?recommande|"
     r"comment (?:savoir|v[ée]rifier|cette question meurt|la savoir morte)|crit[èe]re de mort|"
@@ -438,6 +557,25 @@ FIELD_LABEL_RE = re.compile(
     r"d[ée]tail|lane\b|ordre\b|en pause\b|d[ée]j[àa] r[ée]pondue|qui porte quoi|"
     r"[ée]tat de cette lane|gain attendu|fait [àa] conna[îi]tre|action\b|"
     r"effet de bord|closes? cit[ée]es?)", re.I)
+# Champs qui OUVRENT un bloc du mandat : il y en a un seul de chaque sorte par
+# question. Sous un titre qui ne liste aucune question, un seul bloc décrit LA
+# question que le titre porte (#5104 volet 3) ; plusieurs décrivent plusieurs
+# questions, et le titre est l'en-tête d'une vue consolidée. Mesuré le 20/12
+# (volet 7, `global` 30 j, le titre ATX `# [ASK-USER] Vue consolidée des
+# questions ouvertes — …` devenant une déclaration lue) : po-2027:roo-
+# extensions 29/11, quatre puis trois blocs en deux PART, sept questions que
+# l'organe ne lit pas — lues « une question portée par le titre », l'entrée
+# perdait son signal « non parsé ». Deux sortes suffisent : le récit (« ce
+# qui se passe ») et la demande, le plus grand compte fait foi. La garde vaut
+# pour toute déclaration : le chemin hérité du volet 3 lisait de même
+# l'en-tête d'une vue à deux questions (po-2024:CoursIA-3 23/11, ai-01:CoursIA
+# 15/12 — une question de titre pour deux questions non lues) ; ces deux
+# entrées du journal passent de cette lecture à « non parsé ».
+FIELD_BLOCK_OPENER_RES = (
+    re.compile(FIELD_LINE_PREFIX + r"ce qui (?:se passe|s['’]est pass[ée]|"
+               r"est pass[ée]|a [ée]t[ée] pass[ée])", re.I),
+    re.compile(FIELD_LINE_PREFIX + r"(?:ce qui est demand[ée]|demand[ée])", re.I),
+)
 # Une question citée close : `Q89 — close le 07/12`, `Q87 fermée le 06/12`.
 # Pas de cue « répondu » : « po-2028 a répondu que son GPU est pris » dit qui a
 # parlé, pas que la question est close (mesuré : Q2 de qdrant, ouverte).
@@ -470,10 +608,22 @@ COPULA_BEFORE_MARK = r"(?:(?:a été|est|reste)\s+)?"
 # #5247 : la citation doit être NON VIDE — `Q42 répondue « »` ne répond rien,
 # elle laisse la question ouverte (constat po-2024, 09/12).
 ANSWERED_MARK = r"\br[ée]pondue\b\s*«\s*[^»\s][^»]*»"
+# #5104 volet 7 : la réponse DATÉE, collée à l'id en tête — `**Q-po2023-34 —
+# répondue le 15/12**, par le mainteneur, … La question sort des ouvertes`
+# (myia-po-2023:roo-extensions, 15/12). Sans citation, la marque ci-dessus ne
+# la lit pas : la question que l'entrée dit répondie comptait ouverte (2 lues
+# pour 1 annoncée). La DATE est exigée, comme pour `close le 15/12` — « a
+# répondu que… » dit qui a parlé, pas que la question est close. Mesuré le
+# 20/12 sur le `global` 30 j : une seule question bascule ; les trois autres
+# lignes qui portent la forme restent ouvertes, la marque y est en milieu de
+# sujet (« Geste restant d'une question répondue le 06/12 : … », ai-01:hermes-
+# agent, deux lignes ; « était déjà répondue le 19/11 », ai-01:Maintenance).
+ANSWERED_DATED_MARK = r"\br[ée]pondu(?:e|es)?\s+le\s+\d{1,2}/\d{1,2}\b"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
     + COPULA_BEFORE_MARK +
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b|"
+    + ANSWERED_DATED_MARK + r"|"
     + ANSWERED_MARK + r")", re.I)
 # #5228, garde de queue (revue CHANGES_REQUESTED d'ai-01, 08/12) : la marque
 # `répondue « … »` fermait la question QUELLE QUE SOIT la suite de la ligne.
@@ -576,7 +726,24 @@ PAREN_ANSWERED_RE = re.compile(
 FIELD_TAIL_RE = re.compile(
     r"\b(?:close quand|morte quand|demand[ée]|sans r[ée]ponse|ce qui|reco\b|"
     r"recommandation|gain attendu|[ée]ch[ée]ance|v[ée]rification)\b", re.I)
-ASK_USER_LINE_RE = re.compile(r"^\s*\*{0,2}\[\s*ASK[- ]USER\s*\]\s*", re.I)
+# #5104 volet 6 : le Qid et la parenthèse ATTACHÉE, quand le texte soumis
+# commence par eux. La parenthèse d'âge porte parfois un mot de champ
+# (« (ouverte le 12/12, sans réponse depuis 3 j) », po-2028:vllm, 14/12) :
+# FIELD_TAIL_RE coupait le sujet AU MILIEU de la parenthèse et la marque de
+# clôture écrite après elle (« …) est close ») n'était jamais atteinte — la
+# question que l'entrée dit close était rendue OUVERTE. Les chemins qui
+# retirent la tête avant _finish_question (forme à puce, QID_HEAD_RE) ne
+# passent pas par ici et ne changent pas.
+QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+\s*\([^()]*\)")
+# #5104 volet 7 : le jeton se lit aussi sous un titre ATX (`## [ASK-USER] <lane>
+# — <sujet>, <date>, ouverte depuis 0 j.`, po-2028:CoursIA-2 16/12). Mesuré le
+# 20/12 sur le `global` 30 j (3 448 déclarations) : 106 portent le jeton sous
+# `#`…`######`. Sans le préfixe, la ligne n'était jamais la déclaration : la
+# question que le titre porte (volet 3, `declaration_carries_the_question`), la
+# clôture en prose du titre (volet 3, `prose_closure`) et le compte des
+# nouvelles borné à la déclaration (volet 6) ne s'y lisaient pas — l'entrée
+# restait « non parsée » dès qu'elle titrait avec `## `.
+ASK_USER_LINE_RE = re.compile(r"^\s*(?:#{1,6}\s+)?\*{0,2}\[\s*ASK[- ]USER\s*\]\s*", re.I)
 PART_MARKER_RE = re.compile(
     r"^\s*\*\*\[PART\s+(?P<n>\d+)\s*/\s*(?P<total>\d+)\]\*\*\s*$")
 # Index (dans `lines`, la liste réduite de `read_declaration`) de la ligne qui
@@ -584,6 +751,58 @@ PART_MARKER_RE = re.compile(
 # `attach_question_text` ; la sortie porte `question_text`, jamais cet index.
 QUESTION_LINE_KEY = "_question_line"
 FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# Un TITRE : la ligne où le texte d'une question s'arrête (roo-extensions
+# #5509, volet 1 — point 4 de ms#2170). Un titre de rubrique (`### Répondues`,
+# `**Pour info**`, `**Répondues** (relevé c0357) :`) ouvre une section qui
+# n'est le texte d'aucune question. Sont des titres, mesuré le 18/12 sur le
+# `global` (vue vivante + journal 7 j + blocs épinglés, 774 déclarations,
+# 2 241 questions : 30 questions raccourcies, 163 lignes, 0 sonde détachée)
+# : un titre ATX et une ligne tenue tout entière dans UN seul gras, suivie au
+# plus d'une parenthèse et d'une ponctuation finale. Ne sont PAS des titres :
+# une ligne numérotée ou en puce, un gras suivi de son texte, une ligne
+# finissant par deux points (mesure d'avant la règle : 47 lignes finissant
+# par deux points dans la suite d'une question, les champs du mandat presque
+# toutes — `1. **Ce qui est demandé** :`, `- Ce qui est demandé :`). Aucune
+# exception sur le libellé : un libellé de champ écrit comme un titre
+# (`**Ce qui est demandé**`, une lane) coupe aussi — le sens sûr, une
+# question ne peut que PERDRE une sonde (INDÉTERMINÉE, comptée), jamais
+# prendre celle d'une autre.
+RUBRIC_TITLE_RE = re.compile(
+    r"^(?:#{1,6}\s+\S.*"
+    r"|\*\*[^*]+\*\*\s*(?:\(.*\))?\s*[:.;,—–-]*)\s*$")
+# La rubrique des questions RÉPONDUES (#5104 volet 7) : un titre dont le texte,
+# dépouillé de ses marqueurs, s'ouvre sur « répondue(s) » — `**Répondues :**`,
+# `**Répondues le 19/12** :`, `**Répondues** (relevé c0357, relayées par
+# ai-01, 15/12) :`, `### Répondue`, `**Repondues, et ce qu'il en est fait :**`
+# (sans accent). Les items de LISTE posés dessous (puce, numéro, rangée de
+# tableau) sont lus CLOSES : la lane les a rangés sous cette rubrique, et la
+# question répondie comptait ouverte — mesuré le 20/12 sur le `global` 30 j :
+# 17 rubriques, 15 questions basculent (les 17 autres portaient déjà leur
+# marque de clôture en tête), dont trois écarts restés sur la vue vivante
+# (Argumentum 1 lue pour 0 annoncée, MyIA 7 pour 5, po-2025:CoursIA 6 pour 4).
+# La section s'arrête au premier titre venu (`**Ouvertes** :` rouvre la liste
+# des ouvertes) ET à la première ligne qui n'est pas un item de liste : la
+# question répondie dont il RESTE un geste pour le user reste visible parmi
+# les ouvertes — réel : « **Geste attendu de toi (Q-P2026-2) :** … »,
+# po-2026:Embeddings 06/12, sous « **Repondues, et ce qu'il en est fait :** ».
+# « Répondue partiellement » n'ouvre pas la section (même sens sûr que la
+# marque citée, #5228). L'état se lit après `parse_question_line` : l'item
+# reste visible, avec son âge et son texte, compté close.
+# PAS de garde de queue (#5228) sur l'item de rubrique : la rubrique est la
+# déclaration de la lane, et le texte de l'item décrit souvent un travail
+# RESTANT, pas une demande au user. Mesuré sur les 15 items : trois portent
+# une marque de la garde, tous trois à tort rouverts — « chantier ouvert ;
+# inventaire en cours » (po-2026:Embeddings 06/12), « 143 restent refusés »
+# (po-2025:CoursIA 15/12), « Si ce n'est pas ce que tu voulais, réponds
+# "Q8 b" » (po-2024:MyIA 19/12, qui annonce lui-même Q16 et Q8 répondues).
+ANSWERED_RUBRIC_RE = re.compile(
+    r"r[ée]pondu(?:e|es)?s?\b(?!\s+(?:partiel|en\s+partie))", re.I)
+LISTED_LINE_RE = re.compile(r"^(?:[-*+]\s+|\d{1,3}[.)]\s+|\|)")
+# Une LIGNE DE SONDE : mêmes préfixes et mêmes marques de tête que la seule
+# grammaire des sondes (RSM `user-question-death-probe.ts`, `parseDeathProbe`)
+# — derrière aucun ou plusieurs marqueurs `- `/`* `/`> `. L'organe ne lit pas
+# la sonde : il compte celles qui ne se rattachent à aucune question lue.
+PROBE_PREFIXES = ("pr:", "issue:", "file:", "msg:", "label:")
 # Le premier token d'une entrée qui n'est PAS une question au user : un
 # cross-post taggé `ask-user` masquait l'entrée réelle de sa lane (#5104).
 # Deux formes, parce qu'elles ne se lisent pas avec la même casse :
@@ -681,8 +900,14 @@ def question_kind(entry):
     (`[Q18]`) reste une question, et `[PART n/N]` appartient à la déclaration
     fragmentée de la lane — le rejeter faisait disparaître l'entrée entière
     (revue ai-01 du 08/12, mesuré).
+
+    #5104 volet 7 : les deux premiers chemins lisent le jeton aussi sous un
+    titre ATX (`## [ASK-USER] <lane> — …`, `### [ASK-USER] …` — mesuré le
+    20/12 : 106 déclarations sur 3 448). Sans le tag `ask-user`, l'entrée
+    titrée n'était reconnue par aucun chemin, et son `[CLOS]` non plus.
     """
-    head = declaration_text(entry["body"]).lstrip().lstrip("*").lstrip()
+    text = declaration_text(entry["body"]).lstrip()
+    head = text.lstrip("#*").lstrip()
     if CLOS_HEADER_RE.match(head):
         return "closure"
     match = ASK_USER_HEADER_RE.match(head)
@@ -693,8 +918,13 @@ def question_kind(entry):
             if not QID_TOKEN_RE.search(token) and not re.match(r"^PART\b", token, re.I):
                 return None
         return "question"
-    if ASK_USER_TAG in entry["tags"] and not OTHER_HEADER_RE.match(head) \
-            and not LEGACY_HEADER_RE.match(head):
+    # Le chemin du tag garde la tête SANS le `#` (lecture inchangée) :
+    # `### [ASK][ASK-USER] <lane> — questions ouvertes au user` (ai-01:vllm,
+    # 15/12, 6 questions) n'y est reconnu que par le tag — `[ASK]` en premier
+    # jeton est un en-tête pour les deux gardes, que le `#` de tête lui cache.
+    tagged = text.lstrip("*").lstrip()
+    if ASK_USER_TAG in entry["tags"] and not OTHER_HEADER_RE.match(tagged) \
+            and not LEGACY_HEADER_RE.match(tagged):
         return "question"
     return None
 
@@ -761,7 +991,12 @@ def _carried_paren(text, attached=None):
 def _finish_question(qid, age, text, paren=None):
     clean = re.sub(r"\*+", "", text or "").strip()
     clean = clean.lstrip(":—-| ").strip()
-    subject = FIELD_TAIL_RE.split(clean, 1)[0]
+    # #5104 volet 6 : le sujet se lit APRÈS le Qid et sa parenthèse attachée
+    # (QID_PAREN_LEAD_RE) — un mot de champ DANS la parenthèse ne coupe plus
+    # le sujet avant la marque. Sans tête `Qid (…)`, rien ne change.
+    lead = QID_PAREN_LEAD_RE.match(clean)
+    cut = lead.end() if lead else 0
+    subject = clean[:cut] + FIELD_TAIL_RE.split(clean[cut:], 1)[0]
     by_hint = CLOSED_HINT_RE.search(subject)
     by_edge = PAREN_CLOSED_EDGE_RE.search(paren or "")
     by_answer = PAREN_ANSWERED_RE.search(paren or "")
@@ -1073,12 +1308,51 @@ def _plain(text):
     return re.sub(r"[*`]", "", text or "")
 
 
+def _sentence_start(text, index):
+    """Début de la phrase qui contient `index` — bornes : fin de phrase
+    (`.`, `;`, `!`, `?`) et fin de ligne."""
+    return max(text.rfind(mark, 0, index) for mark in SENTENCE_MARKS) + 1
+
+
+def _sentence_end(text, index):
+    """Fin de la phrase qui contient `index` (mêmes bornes)."""
+    ends = [pos for pos in (text.find(mark, index) for mark in SENTENCE_MARKS)
+            if pos >= 0]
+    return min(ends) if ends else len(text)
+
+
+def _declaration_line_range(text):
+    """Bornes (début, fin) de la ligne de déclaration d'un texte : la première
+    ligne d'en-tête `[ASK-USER]`, sinon la première ligne."""
+    lines = text.split("\n")
+    index = next((rank for rank, line in enumerate(lines)
+                  if ASK_USER_LINE_RE.match(line.strip())), 0)
+    start = sum(len(line) + 1 for line in lines[:index])
+    return start, start + len(lines[index])
+
+
+def _still_open_has_subject(between):
+    """Le « toujours / reste … ouvert » a-t-il un sujet à lui ? Un mot d'au
+    moins deux lettres qui ne soit pas un mot de liaison sépare alors le
+    compte de nouvelles du verbe (« , le ticket est ») ; rien, ou des mots de
+    liaison seuls (« , 1 », « le reste ») : c'est un renvoi, le compte est
+    éteint."""
+    return any(word.lower() not in STILL_OPEN_LINK_WORDS
+               for word in re.findall(r"[^\W\d_]{2,}", between))
+
+
 def announced_open(text):
     """Nombre de questions ouvertes que le texte annonce, None s'il n'en
     annonce pas. Maximum des occurrences : « 3 questions personnelles
     ouvertes … Aucune question d'infra ouverte » annonce 3, pas 0. Le compte
     s'écrit en chiffres ou en toutes lettres (« Deux questions ouvertes »,
-    po-2025:Maintenance, 04/12)."""
+    po-2025:Maintenance, 04/12). #5104 volet 6 : à défaut de compte « ouvert »,
+    le compte des questions NOUVELLES en tient lieu (ANNOUNCED_NEW_RE) —
+    seulement alors : un compte « ouvert » explicite reste ce qui fait foi,
+    même devant un compte « nouvelles » plus grand ou conditionnel (« si une
+    question neuve apparaît », myia-web1, 09/12) ; et une mention conditionnelle
+    sans compte « ouvert » n'annonce rien (ANNOUNCED_CONDITIONAL_RE, revue
+    ai-01 du 18/12)."""
     plain = _plain(text)
     counts = [int(m.group("n")) for m in ANNOUNCED_PAREN_RE.finditer(plain)]
     for match in ANNOUNCED_RE.finditer(plain):
@@ -1089,6 +1363,30 @@ def announced_open(text):
             counts.append(int(quant))
         else:
             counts.append(ANNOUNCED_WORD[quant])
+    if not counts:
+        declaration_start, declaration_end = _declaration_line_range(plain)
+        for match in ANNOUNCED_NEW_RE.finditer(plain):
+            if ANNOUNCED_CONDITIONAL_RE.search(
+                    plain[_sentence_start(plain, match.start()):match.start()]):
+                continue  # mention conditionnelle : ce n'est pas une annonce
+            quant = match.group("quant").lower()
+            if quant.isdigit():
+                if int(quant) == 0:
+                    continue  # « 0 question nouvelle » n'est pas un compte ouvert
+                counts.append(int(quant))
+            else:
+                counts.append(ANNOUNCED_WORD[quant])
+            # Un total explicite fait foi : un renvoi « toujours / reste …
+            # ouverte » SANS SUJET qui suit, dans la phrase du compte de
+            # nouvelles, ou un total nu « N questions + … » écrit avant lui sur
+            # la ligne de déclaration.
+            still_open = ANNOUNCED_STILL_OPEN_RE.search(
+                plain, match.end(), _sentence_end(plain, match.end()))
+            bare_total = ANNOUNCED_BARE_TOTAL_RE.search(plain[
+                declaration_start:min(match.start(), declaration_end)])
+            if ((still_open is not None and not _still_open_has_subject(
+                    plain[match.end():still_open.start()])) or bare_total):
+                counts.pop()  # un total explicite existe : il fait foi
     return max(counts) if counts else None
 
 
@@ -1152,10 +1450,33 @@ def declaration_carries_the_question(line, listed, lines):
         return _finish_question(_carried_title(remainder), age_in(remainder),
                                 remainder, paren=_carried_paren(remainder))
     others = [other for other in lines if not ASK_USER_LINE_RE.match(other)]
-    if any(mandate_families(other) for other in others if FIELD_LABEL_RE.match(other)):
-        return _finish_question(_carried_title(remainder), age_in(remainder),
-                                remainder, paren=_carried_paren(remainder))
+    # #5104 volet 7, deux gardes sur ce troisième chemin — le titre sous
+    # titreur ATX (`## [ASK-USER] …`) y entre désormais, et le corpus du `global`
+    # 30 j y a montré les deux lectures fausses qu'il faut refuser :
+    #   - UN SEUL bloc de champs : plusieurs blocs décrivent plusieurs
+    #     questions, le titre est l'en-tête d'une vue consolidée
+    #     (`FIELD_BLOCK_OPENER_RES`) ;
+    #   - un titre qui s'ouvre sur une marque de clôture parle d'une AUTRE
+    #     question (« Q17-A close (décision régie : (b)) — reste Q17-B : … »,
+    #     po-2023:vllm 06/12) : lu close, il masquait la question ouverte que
+    #     l'entrée porte. L'entrée reste ce qu'elle était sans ce chemin —
+    #     « non parsée », donc visible.
+    fields = [other for other in others if FIELD_LABEL_RE.match(other)]
+    if (any(mandate_families(field) for field in fields)
+            and field_blocks(others) <= 1):
+        question = _finish_question(_carried_title(remainder),
+                                    age_in(remainder), remainder,
+                                    paren=_carried_paren(remainder))
+        return None if question["state"] == "closed" else question
     return None
+
+
+def field_blocks(lines):
+    """Nombre de blocs du mandat d'une entrée : le plus grand nombre de lignes
+    qui portent un même champ d'OUVERTURE (`FIELD_BLOCK_OPENER_RES`) — il y en
+    a un de chaque sorte par question."""
+    return max((sum(1 for line in lines if pattern.match(line))
+                for pattern in FIELD_BLOCK_OPENER_RES), default=0)
 
 
 def _paragraph_age(text):
@@ -1380,14 +1701,18 @@ def read_declaration(body):
     """Lecture d'une entrée-déclaration (#5104, volet 3).
 
     Rend {"questions", "unparsed", "announced_open", "not_reposted",
-    "prose_closure", "notes"}. `announced_open` = compte de questions
-    ouvertes que l'entrée annonce (None si elle n'en annonce pas) ;
-    `not_reposted` = nombre d'autres questions que l'entrée dit ne pas
-    reposter ; `notes` = ce que le compte lu doit rendre visible : moins de
-    questions lues que l'annoncé (lecture partielle ou questions non
-    listées), ou davantage (sur-lecture à examiner), ou une entrée qui
+    "prose_closure", "notes", "unattached_probes"}. `announced_open` =
+    compte de questions ouvertes que l'entrée annonce (None si elle n'en
+    annonce pas) ; `not_reposted` = nombre d'autres questions que l'entrée
+    dit ne pas reposter ; `notes` = ce que le compte lu doit rendre visible :
+    moins de questions lues que l'annoncé (lecture partielle ou questions
+    non listées), ou davantage (sur-lecture à examiner), ou une entrée qui
     déclare zéro question tout en portant une demande. L'organe ne statue
     pas : il rend l'écart daté.
+
+    `unattached_probes` (#5509, volet 1) = {"lost", "orphan"} quand une
+    ligne de sonde de l'entrée ne se rattache à aucune question lue, None
+    sinon — `unattached_probes()`.
     """
     lines = []
     saw_content = False
@@ -1405,6 +1730,10 @@ def read_declaration(body):
             continue
         saw_content = True
         lines.append(stripped)
+
+    # Rubrique « Répondues » (#5104, volet 7) : les items de liste lus dans la
+    # seconde passe, sous cette rubrique, sont comptés closes.
+    answered = answered_items(lines)
 
     listed = []
     for line in lines:
@@ -1437,11 +1766,13 @@ def read_declaration(body):
         row = parse_table_row(line)
         if row:
             for found in row:
+                close_under_rubric(found, index, answered)
                 found[QUESTION_LINE_KEY] = index
                 questions.append((False, True, found))
             continue
         found = parse_question_line(line)
         if found:
+            close_under_rubric(found, index, answered)
             found[QUESTION_LINE_KEY] = index
             questions.append((False, False, found))
 
@@ -1477,6 +1808,7 @@ def read_declaration(body):
                    if q.get("state") == "closed"}
     closed_off_table = {q["qid"] for _on, from_table, q in questions
                         if not from_table and q.get("state") == "closed"}
+    read_before_dedup = [q for _on, _ft, q in questions]
     questions = [q for on_declaration, from_table, q in questions
                  # une rangée OUVERTE s'efface devant toute clôture du même
                  # Qid écrite ailleurs — hors tableau, ou sur une autre rangée
@@ -1506,9 +1838,19 @@ def read_declaration(body):
     # du 08/12, F1 — la ligne de déclaration portait une question et
     # `questions = []` l'effaçait).
     closure = prose_closure(lines, listed, questions, announced)
-    if closure:
+    # Une sonde écrite sous une question que la dé-duplication a absorbée
+    # (cas (ii) de ms#2170 : la puce reprise en rangée de tableau) est comptée
+    # perdue — la question qui reste ne la porte pas. Lu AVANT que
+    # `attach_question_text` ne retire l'index de ligne.
+    kept = {id(q) for q in questions}
+    dropped_starts = [q[QUESTION_LINE_KEY] for q in read_before_dedup
+                      if id(q) not in kept]
+    unattached = None
+    if not closure:
+        unattached = unattached_probes(questions, dropped_starts, lines)
+        attach_question_text(questions, lines)
+    else:
         questions = []
-    attach_question_text(questions, lines)
     carries_demand = any(
         DEMAND_FIELD_RE.match(line)
         or (ASK_USER_LINE_RE.match(line)
@@ -1540,7 +1882,112 @@ def read_declaration(body):
     unparsed = saw_content and not questions and not closure
     return {"questions": questions, "unparsed": unparsed,
             "announced_open": announced, "not_reposted": not_reposted,
-            "prose_closure": closure, "notes": notes}
+            "prose_closure": closure, "notes": notes,
+            "unattached_probes": unattached}
+
+
+def is_rubric_title(line):
+    """Un titre (`RUBRIC_TITLE_RE`) : la ligne où s'arrête le texte d'une
+    question. La ligne qui POSE la question n'est jamais sa propre borne."""
+    return RUBRIC_TITLE_RE.match(line.strip()) is not None
+
+
+def is_answered_rubric(line):
+    """Le titre ouvre la section des questions RÉPONDUES (#5104, volet 7) :
+    `**Répondues :**`, `### Répondue`, `**Répondues le 19/12** :` — voir
+    `ANSWERED_RUBRIC_RE`."""
+    if not is_rubric_title(line):
+        return False
+    plain = re.sub(r"[*#`]", "", line).strip()
+    return ANSWERED_RUBRIC_RE.match(plain) is not None
+
+
+def answered_items(lines):
+    """Indices (dans `lines`) des items de liste posés sous une rubrique de
+    questions RÉPONDUES (#5104, volet 7).
+
+    La rubrique gouverne les items de liste qui la suivent directement ; elle
+    s'arrête au premier titre (`**Ouvertes** :` rouvre la liste des ouvertes)
+    et à la première ligne qui n'est pas un item de liste — un titre en gras
+    suivi de son texte reste une question à part entière, lue par les règles
+    ordinaires. Les lignes réduites de `read_declaration` ne portent ni vide
+    ni métadonnée : les indices sont ceux des deux passes de lecture.
+    """
+    indices = set()
+    inside = False
+    for index, line in enumerate(lines):
+        if ASK_USER_LINE_RE.match(line):
+            inside = False
+        elif is_rubric_title(line):
+            inside = is_answered_rubric(line)
+        elif inside and LISTED_LINE_RE.match(line):
+            indices.add(index)
+        else:
+            inside = False
+    return indices
+
+
+def close_under_rubric(question, index, answered):
+    """Un item lu sous la rubrique « Répondues » est compté close ; il reste
+    visible avec son âge et son texte."""
+    if index in answered:
+        question["state"] = "closed"
+    return question
+
+
+def probe_line(line):
+    """Une ligne de sonde écrite : un préfixe de sonde (`PROBE_PREFIXES`) en
+    tête, derrière aucun ou plusieurs marqueurs — la reconnaissance de LIGNE
+    du RSM, sans en lire la grammaire : `pr:owner#7` compte comme
+    `pr:owner/repo#7 merged`."""
+    line = line.strip()
+    while line.startswith("> ") or line.startswith("- ") or line.startswith("* "):
+        line = line[2:].strip()
+    return line.startswith(PROBE_PREFIXES)
+
+
+def text_end(lines, start, later_starts):
+    """Index de la première ligne qui n'est plus le texte de la question posée
+    en `lines[start]` : le premier titre rencontré, sinon la question suivante,
+    sinon la fin de l'entrée."""
+    end = next((later for later in later_starts
+                if later is not None and later > start), len(lines))
+    for index in range(start + 1, end):
+        if is_rubric_title(lines[index]):
+            return index
+    return end
+
+
+def unattached_probes(questions, dropped_starts, lines):
+    """Les lignes de sonde rattachées à aucune question lue (#5509, volet 1).
+
+    Rend None si toute ligne de sonde de l'entrée se rattache à une question
+    lue — et s'il n'y en a aucune. Sinon {"lost": n, "orphan": m} :
+    `orphan` = une sonde sans question avant elle (cas (iii) de ms#2170),
+    ou séparée de la question qui la précède par un titre de rubrique (cas
+    (i)) ; `lost` = une sonde écrite sous une question lue puis absorbée par
+    la dé-duplication, à qui elle n'appartenait pas (cas (ii)). À lire avant
+    `attach_question_text`, qui retire l'index de ligne des questions.
+    """
+    probes = [index for index, line in enumerate(lines) if probe_line(line)]
+    if not probes:
+        return None
+    starts = [q[QUESTION_LINE_KEY] for q in questions
+              if q.get(QUESTION_LINE_KEY) is not None]
+    dropped = [start for start in dropped_starts if start is not None]
+    lost = orphan = 0
+    for index in probes:
+        owner = max((start for start in starts + dropped if start < index),
+                    default=None)
+        if (owner is None
+                or any(is_rubric_title(lines[between])
+                       for between in range(owner + 1, index))):
+            orphan += 1
+        elif owner not in starts:
+            # La ligne qui précède ne porte plus aucune question lue — une
+            # question de la même ligne (rangée, groupe) la retient.
+            lost += 1
+    return {"lost": lost, "orphan": orphan} if lost or orphan else None
 
 
 def attach_question_text(questions, lines):
@@ -1548,24 +1995,25 @@ def attach_question_text(questions, lines):
 
     Le texte d'une question, tel que CE parseur la délimite : la ligne qui la
     pose, puis toutes celles qui la suivent jusqu'à la ligne de la question
-    suivante — la fin de l'entrée pour la dernière. Deux questions portées par
-    une même ligne de tableau (un groupe) partagent cette ligne seule.
+    suivante, au premier titre rencontré (`is_rubric_title`, #5509), ou à la
+    fin de l'entrée pour la dernière. Deux questions portées par une même
+    ligne de tableau (un groupe) partagent cette ligne seule.
 
     L'organe ne lit aucune sonde : il rend le texte brut pour que l'action
     `user_questions` du RSM y applique la seule grammaire des sondes (décision
-    `myia-ai-01` du 12/12 — un parseur par grammaire). Le texte est celui que
-    le parseur a LU : lignes réduites, sans les lignes de métadonnées ni
-    l'intérieur d'un clauseau de code. Une question sans index de ligne n'a
-    pas de texte — le champ est alors absent, jamais fabriqué.
+    `myia-ai-01` du 12/12 — un parseur par grammaire). Il compte seulement les
+    lignes de sonde rattachées à personne (`unattached_probes`). Le texte est
+    celui que le parseur a LU : lignes réduites, sans les lignes de
+    métadonnées ni l'intérieur d'un clauseau de code. Une question sans index
+    de ligne n'a pas de texte — le champ est alors absent, jamais fabriqué.
     """
     starts = [q.pop(QUESTION_LINE_KEY, None) for q in questions]
     for position, q in enumerate(questions):
         start = starts[position]
         if start is None:
             continue
-        end = next((later for later in starts[position + 1:]
-                    if later is not None and later > start), len(lines))
-        q["question_text"] = "\n".join(lines[start:end])
+        q["question_text"] = "\n".join(
+            lines[start:text_end(lines, start, starts[position + 1:])])
 
 
 def part_marker(body):
@@ -2030,6 +2478,20 @@ def collect(boards, now, journal=None):
                           unparsed_format=unparsed, status="open", closure=None,
                           announced_open=reading["announced_open"],
                           declaration_notes=notes))
+        unattached = reading["unattached_probes"]
+        if unattached:
+            # Une ligne de sonde rattachée à aucune question lue (#5509) : la
+            # question qu'elle prétendait fermer reste SANS sonde — l'action
+            # `user_questions` du RSM la rend INDÉTERMINÉE et relaie cette
+            # ligne telle quelle. Le compte dit laquelle, l'écart ne se perd
+            # pas en silence (cas (ii) et (iii) de ms#2170).
+            lanes[-1]["unattached_probes"] = unattached
+            warnings.append(
+                f"{lane} : {unattached['lost'] + unattached['orphan']} "
+                "ligne(s) de sonde rattachée(s) à aucune question lue — "
+                f"{unattached['orphan']} orpheline(s), {unattached['lost']} "
+                "perdue(s) d'une question absorbée (entrée du "
+                f"{entry['ts'].isoformat()})")
         if unparsed:
             warnings.append(f"{lane} : entrée du {entry['ts'].isoformat()} "
                             "annonce des questions, aucune ligne reconnue")

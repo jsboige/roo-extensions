@@ -165,12 +165,16 @@ class TestPlanGrouping(unittest.TestCase):
             "MyIA.AI.Notebooks/GenAI/Audio/c.ipynb": ["density=700/1200"],
             "MyIA.AI.Notebooks/QuantConnect/q.ipynb": ["density=600/1200"],
         }
-        bins = rvq.plan(free, group_idx=1, floor=1, max_files=2)
+        free["MyIA.AI.Notebooks/GenAI/Image/d.ipynb"] = ["density=500/1200"]
+        c = rvq.CONTRACTS[13410]
+        bins = rvq.plan(free, floor=c["floor"], max_files=c["max_files"],
+                        group_fn=c["family_fn"])
         served = [p for _, ch in bins for p in ch]
         self.assertEqual(sorted(served), sorted(free))  # aucun residu perdu
         for _, ch in bins:
             self.assertGreaterEqual(len(ch), 1)
             self.assertLessEqual(len(ch), 2, "grain densite > 2 notebooks")
+            self.assertEqual(len({p.rsplit("/", 1)[0] for p in ch}), 1)
 
 
 class TestPlanFamine(unittest.TestCase):

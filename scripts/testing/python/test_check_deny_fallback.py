@@ -11,9 +11,13 @@ reason, not a code reason. The selftest itself performs a REAL stdio
 handshake against an in-process fake MCP server: it covers ok / flag-inert /
 missing-config / spec-form-deny / disabled-seat (exact key and another spelling
 of the path) / foreign project entry ignored (#4481) / local scope under another
-spelling / inert / deaf / other-deny.
+spelling / inert / deaf / other-deny; and, for #5365, the recorded-decision
+path: no decision keeps the original conduct, a decision recorded for the seat
+closes the ask (finding and exit unchanged), a decision of another seat or
+workspace is ignored, an unreadable decisions file applies no decision.
 """
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -23,6 +27,16 @@ import unittest
 
 _SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                        "..", "..", "diagnostic", "check-deny-fallback.py")
+_DECISIONS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         "..", "..", "diagnostic", "deny-fallback-decisions.json")
+
+
+def _load_probe():
+    """The probe is a hyphenated script name: importable by path only."""
+    spec = importlib.util.spec_from_file_location("check_deny_fallback", _SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class CheckDenyFallbackSelftest(unittest.TestCase):
@@ -42,6 +56,27 @@ class CheckDenyFallbackSelftest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         for flag in ("--workspace", "--timeout", "--json", "--selftest"):
             self.assertIn(flag, proc.stdout)
+
+
+class CheckDenyFallbackDecisions(unittest.TestCase):
+
+    def test_shipped_decisions_load_and_close_only_mapped_tools(self):
+        # #5365: the shipped decisions are what stops the probe from asking a
+        # seat again for an arbitration the user already gave. They are read at
+        # every pre-flight: an entry that does not load, or that names a tool
+        # outside DENY_FALLBACK_MAP, would ask that seat forever while looking
+        # recorded.
+        probe = _load_probe()
+        entries = probe.load_json(_DECISIONS)["decisions"]
+        self.assertTrue(entries, "the shipped decisions file carries no entry")
+        for entry in entries:
+            self.assertEqual(entry["answer"], "no", entry)
+            self.assertIn(entry["tool"], probe.DENY_FALLBACK_MAP, entry)
+            found, warning = probe.load_decisions(None, entry["machine"], entry["workspace"])
+            self.assertIsNone(warning)
+            self.assertEqual(found, {entry["tool"]: entry})
+        found, warning = probe.load_decisions(None, "no-such-seat", "no-such-workspace")
+        self.assertEqual((found, warning), ({}, None))
 
 
 if __name__ == "__main__":
