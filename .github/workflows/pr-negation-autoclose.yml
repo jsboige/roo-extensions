@@ -34,7 +34,8 @@ name: PR Negation Auto-Close Guard
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
-    branches: [main]
+    # #5579 : PR empilee (base wt/**) -> la gate tourne aussi sur sa tete.
+    branches: [main, 'wt/**']
 
 permissions:
   # The guidance comment posts to /issues/N/comments, but the resource behind

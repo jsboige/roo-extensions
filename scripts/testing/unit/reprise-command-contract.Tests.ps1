@@ -20,8 +20,8 @@
 #      - missing: one CronCreate under three conditions, then CronList as
 #        the proof;
 #      - already armed: nothing is created;
-#      - handed-over session (plus worker, duplicate, uncertain holder):
-#        nothing is created.
+#      - handed-over session (plus worker): nothing is created; a duplicate
+#        is deleted by the session that is not the seat (see point 10).
 #   4. What the call fixes (expression, prompt, recurring, holder session),
 #      then the proof line with its five fields (id, expression, prompt,
 #      seul, next fire) -- "Cinq champs" names the proof line only -- and the
@@ -56,6 +56,13 @@
 #      faire" forbids that reading; the artifact check names the worktree
 #      status, the unpushed commits, the PR of the branch and the issue
 #      thread; the closing report names where the last task had stopped.
+#  10. Section 0 comes first: the session that runs /reprise is the seat
+#      (user mandate 2026-12-20, relayed by po-2025:claudish, #4343). Its
+#      first workspace post is "[REPRISE] session=<id8>"; a doubt about the
+#      role or the slot never deletes its cron nor turns into [BLOCKED]; a
+#      session that does not answer is no longer the seat. The removed
+#      "titulaire incertain" clause (it made lanes delete their cron or
+#      block) must not come back.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -91,6 +98,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             param([string]$Text)
 
             $findings = @()
+            $i0 = $Text.IndexOf('## 0. ')
             $i1 = $Text.IndexOf('## 1. ')
             $i2 = $Text.IndexOf('## 2. ')
             $i4 = $Text.IndexOf('## 4. ')
@@ -131,8 +139,51 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             if (-not $s1n.Contains('seulement si les trois conditions')) {
                 $findings += 'the creation is unconditional: it must hold only under the three conditions (holder session, known prompt and cadence, cron absent)'
             }
-            foreach ($word in @('/handover', 'worker', 'doublon', 'titulaire incertain')) {
+            # A duplicate (an old session still holding a cron) is no longer a
+            # session that must not re-arm: the seat arms, the old one cedes.
+            foreach ($word in @('/handover', 'worker')) {
                 if (-not $s1.Contains($word)) { $findings += "session that must not re-arm is not named: $word" }
+            }
+
+            # Point 11: ceding has an order (web1 review of rx#5556). Without
+            # "newer than its own [REPRISE]", two resumes on the same day make
+            # each other cede and the lane loses both crons.
+            if ($s1n -notmatch 'plus r.cent que son propre `\[REPRISE\]` \(. d.faut, que son premier post\)') {
+                $findings += 'cede order: a session cedes only on a [REPRISE] of another session newer than its own [REPRISE] (or its first post)'
+            }
+            if (-not $s1n.Contains('author.machineId') -or -not $s1n.Contains('author.workspace')) {
+                $findings += 'cede order: the [REPRISE] that makes a session cede must carry its machine AND its workspace'
+            }
+
+            # Point 10: section 0, the seat (user mandate 2026-12-20, #4343).
+            if ($i0 -lt 0 -or $i0 -gt $i1) {
+                $findings += 'seat: section 0 must exist and come before section 1 -- the session that runs /reprise is the seat'
+            } else {
+                $s0n = (($Text.Substring($i0, $i1 - $i0)) -replace '\s+', ' ') -replace '\*\*', ''
+                if ($s0n -notmatch 'La session qui ex.cute `/reprise` est le si.ge') {
+                    $findings += 'seat: section 0 must say that the session that runs /reprise is the seat'
+                }
+                if (-not $s0n.Contains('[REPRISE] session=<id8>')) {
+                    $findings += 'seat: the first workspace post of the seat must be [REPRISE] session=<id8>'
+                }
+                if ($s0n -notmatch 'ne fait jamais supprimer son cron ni passer en `\[BLOCKED\]`') {
+                    $findings += 'seat: a doubt about the role or the slot must never delete the cron nor turn into [BLOCKED]'
+                }
+                # The [REPRISE] is what makes the old session cede: it must not
+                # leave before the seat's cron is proven, or a failed CronCreate
+                # plus a cede leaves the lane with no cron.
+                if ($s0n -notmatch 'post. une fois que `CronList` montre son cron arm.') {
+                    $findings += 'seat: the [REPRISE] is posted only once CronList shows the seat cron armed'
+                }
+                if ($s0n -notmatch 'Une session rendue \(`/handover`\) . qui le user tape `/reprise` redevient le si.ge') {
+                    $findings += 'seat: a handed-over session where the user types /reprise becomes the seat again -- section 0 prevails over 1.7'
+                }
+            }
+            if ($Text -match 'titulaire incertain') {
+                $findings += 'seat: the removed "titulaire incertain" clause is back -- it made lanes delete their cron or block'
+            }
+            if ($npf -notmatch 'une session muette n.est plus le si.ge') {
+                $findings += '"Ne pas faire": waiting for a session that does not answer -- a silent session is no longer the seat'
             }
 
             # Point 4: what the call fixes, then the proof line and the [DONE] gate.
@@ -170,7 +221,12 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
                 $findings += 'DONE gate: no cron id means [BLOCKED], never a [DONE]'
             }
             if (-not $npf.Contains('session rendue') -or $npf -notmatch 'cron d.une autre lane') {
-                $findings += '"Ne pas faire": must forbid re-arming from a handed-over session, a worker or a duplicate, and creating the cron of another lane'
+                $findings += '"Ne pas faire": must forbid re-arming from a handed-over session or a worker, and creating the cron of another lane'
+            }
+            # 1.7 makes the seat arm while an old session still holds a cron;
+            # a ban on re-arming "from a duplicate" would read as the opposite.
+            if ($npf -match '(?m)^- R.armer depuis[^\r\n]*doublon') {
+                $findings += '"Ne pas faire": must not forbid re-arming from a "doublon" -- the seat arms even when an old session still holds a cron (1.7)'
             }
 
             # Point 5: a neighbouring lane is re-armed by its own holder.
@@ -381,6 +437,46 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     It 'MUTANT 8: the [DONE] gate drops the id and the next fire' {
         $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'id \+ prochain\s+tir' -Put 'id'
         ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'DONE gate: the closing report must require'
+    }
+
+    It 'MUTANT S1: section 0 is dropped (the seat rule is gone)' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find '## 0. ' -Put '### Le siege '
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'seat: section 0 must exist'
+    }
+
+    It 'MUTANT S2: the [REPRISE] tag leaves section 0' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find '`[REPRISE] session=<id8>`' -Put 'un message'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'seat: the first workspace post'
+    }
+
+    It 'MUTANT S3: the uncertain-holder clause comes back' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?m)^(\| \*\*Session rendue ou worker\*\*)' -Put '| **Session rendue, worker, doublon ou titulaire incertain**'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'titulaire incertain'
+    }
+
+    It 'MUTANT S4: a doubt may delete the cron again' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'ne fait jamais supprimer son cron ni passer en' -Put 'peut faire supprimer son cron ou passer en'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'seat: a doubt about the role'
+    }
+
+    It 'MUTANT S5: ceding loses its order (newer than its own [REPRISE])' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '\*\*plus r.cent que son propre `\[REPRISE\]`\*\*' -Put 'quel qu il soit'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'cede order: a session cedes only on a \[REPRISE\] of another session newer'
+    }
+
+    It 'MUTANT S6: "Ne pas faire" forbids re-arming from a duplicate again' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?m)^- R(.)armer depuis une session rendue ou un worker ;' -Put '- R$1armer depuis une session rendue, un worker ou un doublon ;'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'must not forbid re-arming from a "doublon"'
+    }
+
+    It 'MUTANT S7: the [REPRISE] leaves before the seat cron is proven' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'post(.) \*\*une fois que\s+`CronList` montre son cron arm.\*\*' -Put 'post$1 aussit$1t'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'seat: the \[REPRISE\] is posted only once CronList'
+    }
+
+    It 'MUTANT S8: a handed-over session stays handed over when the user types /reprise' {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'Une session rendue \(`/handover`\) . qui le user tape\s+`/reprise` redevient le si.ge' -Put 'Une session rendue reste rendue'
+        ((Get-RepriseContractFindings -Text $mutant) -join "`n") | Should -Match 'section 0 prevails over 1.7'
     }
 
     It 'MUTANT 9: the [DONE] gate drops BLOCKED' {
