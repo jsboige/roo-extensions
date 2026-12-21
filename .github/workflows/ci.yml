@@ -597,6 +597,9 @@ jobs:
   # directory argument is not expanded by the runner at all, it tries to execute
   # the directory and fails (measured 25/10: `node --test tests/monitoring/`
   # => pass 0 / fail 1, same file passed 4/4 by explicit path).
+  # tests/pg/*.test.mjs (the #5195 credential-row probe witness, rx#5595) is
+  # collected by the same job for the same reason: a root .mjs suite nothing
+  # runs is documentation, not a guard. It needs no store and no driver.
   monitoring-tests:
     runs-on: ubuntu-latest
     steps:
@@ -606,9 +609,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run monitoring node:test suites
+      - name: Run monitoring and pg node:test suites
         shell: bash
-        run: node --test "tests/monitoring/**/*.test.mjs"
+        run: node --test "tests/monitoring/**/*.test.mjs" "tests/pg/**/*.test.mjs"
 
   # Static scheduling-harness (#2985): test-escalation.ps1 is a pure in-memory
   # harness (368 lines, 46 assertions, no network/Docker/schtask/disk writes) that
