@@ -3154,8 +3154,9 @@ function matchDollarParen(text, from) {
 // substitue) : il est relu apres defait des echappements que bash resout
 // dans une chaine double (`\$`, `` \` ``, `\"`, `\\`).
 // Les options avant `-c` sont sautees (`-l`, `-e`, `-x`, `-lc`, `-o pipefail`,
-// `--norc`) ; le programme est cherche en position de mot (debut, separateur,
-// ou enveloppe `env`/`timeout`/`xargs`/`sudo` puisque seul le mot compte).
+// `-euo pipefail` (groupe finissant par `o`), `+o pipefail`, `--norc`) ; le
+// programme est cherche en position de mot (debut, separateur, ou enveloppe
+// `env`/`timeout`/`xargs`/`sudo` puisque seul le mot compte).
 // Residu mesure, hors de cette fonction : le corps NON CITE
 // (`bash -c cat\ credentials.json`), et le script pipe a bash sans `-c`
 // (`echo "…" | bash`, Z08), qui ne porte pas de `-c`.
@@ -3192,20 +3193,24 @@ function bashCodeBodies(text) {
   let m;
   while ((m = progs.exec(text)) !== null) {
     let i = skipSpaces(m.index + m[0].length);
-    for (let step = 0; step < 10 && i < n && text[i] === "-"; step++) {
+    for (let step = 0; step < 10 && i < n && (text[i] === "-" || text[i] === "+"); step++) {
       let j = i;
       while (j < n && !/\s/.test(text[j])) j += 1;
       const opt = text.slice(i, j);
       j = skipSpaces(j);
-      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(opt)) {
+      // Lineaire a dessein : `^-[a-zA-Z]*c[a-zA-Z]*$` est quadratique sur un
+      // mot long sans concordance (`-ccc…c!`), et cette passe tourne sur
+      // chaque commande Bash.
+      if (/^-[a-zA-Z]+$/.test(opt) && opt.includes("c")) {
         if (text[j] === "'" || text[j] === '"') {
           const r = readBody(j);
           if (r.body !== null) out.push(r.body);
         }
         break;
       }
-      if (/^-[oO]$|^\+o$/.test(opt)) {
-        // option qui prend la valeur en argument separe : `-o pipefail`
+      if (/^[-+][a-zA-Z]*[oO]$/.test(opt)) {
+        // option qui prend la valeur en argument separe : `-o pipefail`,
+        // `-euo pipefail` (groupe finissant par `o`), `+o pipefail`
         let k = j;
         while (k < n && !/\s/.test(text[k])) k += 1;
         i = skipSpaces(k);

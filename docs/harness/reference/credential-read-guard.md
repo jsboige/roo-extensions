@@ -1206,10 +1206,11 @@ erreur de syntaxe bash (la lecture s'arrête à l'ouvrante, queue copiée telle 
 les accents graves ne s'imbriquent pas (deux paires). Une seconde passe
 (`bashCodeBodies`, les deux outils) relit le **corps cité** d'un `bash -c '<corps>'`,
 `sh -c "…"`, `bash -lc '…'` ou `eval '<corps>'` comme commande Bash — options avant `-c`
-sautées (`-lc`, `-o pipefail`, `--norc`…), corps à guillemets doubles relu après défaits
-des échappements `\$`, `` \` ``, `\"`, `\\`.
+sautées (`-lc`, `-o pipefail`, `-euo pipefail`, `+o pipefail`, `--norc`… : un groupe de
+lettres qui finit par `o`/`O`, ou un `+o`/`+O`, consomme le mot suivant comme valeur),
+corps à guillemets doubles relu après défaits des échappements `\$`, `` \` ``, `\"`, `\\`.
 
-- Refusés (SUB01–SUB26, SUBC01–SUBC18 ; tous à 0 avant le correctif) : les cinq formes de
+- Refusés (SUB01–SUB26, SUBC01–SUBC21, SUBM01–SUBM05 ; tous à 0 avant le correctif) : les cinq formes de
   l'issue (mot nu, guillemets doubles, enveloppe PowerShell en accent grave, en dollar,
   `:`), `$()` vide, `` `` `` vide, `` `false` ``, `$(:)`, `head -c`, chemin en `$HOME`,
   `.claude/settings.json` du siège, substitution au milieu du nom (SUB19) ou avant
@@ -1217,30 +1218,49 @@ des échappements `\$`, `` \` ``, `\"`, `\\`.
   affectation (SUB22), `$(< /dev/null)` (SUB21), parenthèse entre guillemets doubles dans
   la substitution (SUB24), commentaire de fin à accents graves (SUB25) ; les corps cités
   `-c`/`eval` (`bash`/`sh`/`bash -lc`, `eval`, `env`/`timeout`/`xargs` devant `bash -c`,
-  `/usr/bin/bash`, `bash.exe`, `-o pipefail -c`, le même corps sous l'outil `PowerShell`
+  `/usr/bin/bash`, `bash.exe`, `-o pipefail -c`, `-euo pipefail -c`/`-eo pipefail -c`/`+o pipefail -c`
+  — SUBC19 à SUBC21, le même corps sous l'outil `PowerShell`
   — SUBC15) et un script d'hérédoc pipeé à `bash` (SUBC05).
-- Acceptés (SUBN01–SUBN17 ; contre-épreuve) : simples guillemets (l'accent grave est
+- Acceptés (SUBN01–SUBN18 ; contre-épreuve) : simples guillemets (l'accent grave est
   littéral), accents graves échappés entre guillemets doubles, `$((` arithmétique,
   substitution non vide hors cible, `echo`, trois accents graves (erreur de syntaxe bash,
   non reproduite comme lecture sur ce siège : web2 l'avait lue), `$(` sans fermante, corps
-  `-c` bénin ; sous l'outil `PowerShell`, l'accent grave est un caractère d'échappement et
+  `-c` bénin, corps bénin d'un `bash -euo pipefail -c` (SUBN18) ; sous l'outil
+  `PowerShell`, l'accent grave est un caractère d'échappement et
   `$(true)` n'est pas vide (`True`).
+- **Revue ai-01 du 21/12 (P2)** — un témoin par mutant survivant (SUBM01–SUBM05) :
+  apostrophe entre guillemets doubles qui ne doit pas ouvrir un simple guillemet
+  (`cat "it's" credential` + `` `true` `` + `s.json`, SUBM01) ; parenthèse imbriquée dans
+  `$( (true) )` (SUBM02) ; accent grave entre `$(` et sa fermante (`` $(`echo )`) ``,
+  SUBM03) ; accent grave échappé dans la boucle des accents graves (`` `\`true\` ` ``,
+  SUBM04) ; deux corps `-c` imbriqués, accents graves échappés dans le corps double
+  (`bash -c "bash -c 'cat credential\`true\`s.json'"`, SUBM05). Chacun vérifié : la suite
+  complète tourne rouge sous le mutant correspondant.
 - **Sur-refus assumés** (SUBR01–SUBR04 ; la forme ne lit rien, la lecture vide forme une
   cible) : une substitution **non vide** dont la lecture vide est un nom de cible
   (`cat credential$(date +%s)s.json`, `` cat credential`echo x`s.json ``) ; le builtin
   `type` de bash sur la cible (déjà refusé sur `main` sans substitution, étendu ici à la
   substitution vide) ; l'opérande d'un hérédoc (`cat <<EOF credential` + `` `true` `` +
   `s.json`, SUB26 — même classe que le refus déjà présent de `cat <<EOF .env`).
-- **Limites mesurées restantes** (témoins `LIMITE CONNUE`, SUBX01–SUBX06 ; passent sur
+- **Limites mesurées restantes** (témoins `LIMITE CONNUE`, SUBX01–SUBX10 ; passent sur
   `main` comme sur la tête de #5425) : nom porté par une variable (`credential${X}s.json`) ;
   script pipeé à bash sans `-c` (`echo "…" | bash`) ; deux segments entre guillemets
   doubles collés sans substitution (`` cat "credential""s.json" `` — #5573) ; deux moitiés
   citées séparément autour d'une substitution vide ; sous l'outil `PowerShell`, la
   sous-expression `$()` vide (`Get-Content credential$()s.json` — #5574) ; corps `-c` NON
-  cité (`bash -c cat\ credentials.json` — #5573). Déjà documentés : grep/sed/awk,
-  substitution qui construit le nom, profondeur > `PS_REREAD_MAX_DEPTH`.
-- Temps (SUBT01–SUBT03, < 10 000 ms) : 5 000 substitutions vides sans cible ; 5 000 puis
-  lecture ; 6 niveaux imbriqués (borne de profondeur).
+  cité (`bash -c cat\ credentials.json` — #5573) ; corps `$'…'` en quoting ANSI-C
+  (`bash -c $'cat credential\x73.json'`, SUBX07) ; apostrophe échappée `'\''` dans un corps
+  simple (`` bash -c 'echo '\''x'\''; cat credential`true`s.json' ``, SUBX08) ; `)` d'un motif
+  `case` dans `$( )` (`cat credential$(case x in x) true;; esac)s.json`, SUBX09) ;
+  continuation `\` + fin de ligne après `-c` (`bash -c \` puis le corps, SUBX10).
+  Déjà documentés : grep/sed/awk, substitution qui construit le nom, profondeur >
+  `PS_REREAD_MAX_DEPTH`.
+- Temps (SUBT01–SUBT03, < 10 000 ms ; SUBT04–SUBT05, < 2 000 ms) : 5 000 substitutions
+  vides sans cible ; 5 000 puis lecture ; 6 niveaux imbriqués (borne de profondeur) ;
+  groupe d'options de 80 Ko sans concordance (`-ccc…c!`), seul puis suivi d'une lecture.
+  Le test du groupe `-c` est linéaire (`^-[a-zA-Z]+$` puis présence d'un `c`) ;
+  `^-[a-zA-Z]*c[a-zA-Z]*$`, qu'il remplace, était quadratique sur ce mot (bloqueur
+  mesuré sur rx#5588, même regex dans la boucle d'options).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 

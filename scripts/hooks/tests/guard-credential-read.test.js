@@ -3358,6 +3358,15 @@ deny("Bash : eval, accents graves echappes dans le corps double (SUBC17)", "Bash
 deny("Bash : bash.exe -c (SUBC18)", "Bash", {
   command: "bash.exe -c 'cat credential`true`s.json'",
 });
+deny("Bash : bash -euo pipefail -c, groupe finissant par o (SUBC19)", "Bash", {
+  command: "bash -euo pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -eo pipefail -c, groupe finissant par o (SUBC20)", "Bash", {
+  command: "bash -eo pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash +o pipefail -c (SUBC21)", "Bash", {
+  command: "bash +o pipefail -c 'cat credential`true`s.json'",
+});
 // C. Contre-epreuves : rien lu en vrai shell, la garde doit rester a 0.
 pass("Bash : simples guillemets, l'accent grave est litteral (SUBN01)", "Bash", {
   command: "cat 'credential`true`s.json'",
@@ -3413,6 +3422,25 @@ pass("PowerShell : l'accent grave est un caractere d'echappement (SUBN16)", "Pow
 pass("PowerShell : $(true) n'est pas vide (True) (SUBN17)", "PowerShell", {
   command: "Get-Content credential$(true)s.json",
 });
+pass("Bash : bash -euo pipefail -c, corps benin (SUBN18)", "Bash", {
+  command: "bash -euo pipefail -c 'echo hi'",
+});
+// Revue ai-01 du 21/12 (P2) : un temoin par mutant survivant du correctif #5425.
+deny("Bash : apostrophe entre guillemets doubles, substitution vide (SUBM01)", "Bash", {
+  command: "cat \"it's\" credential`true`s.json",
+});
+deny("Bash : parenthese imbriquee dans la substitution (SUBM02)", "Bash", {
+  command: "cat credential$( (true) )s.json",
+});
+deny("Bash : accent grave entre $( et sa fermante (SUBM03)", "Bash", {
+  command: "cat credential$(`echo )`)s.json",
+});
+deny("Bash : accent grave echappe dans la boucle des accents graves (SUBM04)", "Bash", {
+  command: "cat credential`" + BS + "`true" + BS + "``s.json",
+});
+deny("Bash : deux corps bash -c imbriques, accents graves echappes dans le corps double (SUBM05)", "Bash", {
+  command: "bash -c \"bash -c 'cat credential" + BS + "`true" + BS + "`s.json'\"",
+});
 // D. LIMITES CONNUES (doc, « Substitution vide sous Git Bash ») : temoins qui
 // passent au rouge le jour ou la garde les lit.
 pass("LIMITE CONNUE : Bash : nom porte par une variable ${X} (SUBX01)", "Bash", {
@@ -3432,6 +3460,19 @@ pass("LIMITE CONNUE : PowerShell : sous-expression $() vide entre les deux moiti
 });
 pass("LIMITE CONNUE : Bash : corps -c NON cite, espace echappe (SUBX06)", "Bash", {
   command: "bash -c cat" + BS + " credentials.json",
+});
+// Revue ai-01 du 21/12 (P3) : quatre familles hors correctif, mesurees en lecture reelle.
+pass("LIMITE CONNUE : Bash : corps -c en quoting ANSI-C $'...' (SUBX07)", "Bash", {
+  command: "bash -c $'cat credential" + BS + "x73.json'",
+});
+pass("LIMITE CONNUE : Bash : apostrophe echappee \\' dans un corps simple (SUBX08)", "Bash", {
+  command: "bash -c 'echo '" + BS + "''x'" + BS + "''; cat credential`true`s.json'",
+});
+pass("LIMITE CONNUE : Bash : parenthese d'un motif case dans $() (SUBX09)", "Bash", {
+  command: "cat credential$(case x in x) true;; esac)s.json",
+});
+pass("LIMITE CONNUE : Bash : continuation \\ + fin de ligne apres -c (SUBX10)", "Bash", {
+  command: "bash -c " + BS + NL + "'cat credential`true`s.json'",
 });
 // E. Sur-refus assumes : la forme ne lit rien (bash ouvre un AUTRE nom), la
 // lecture vide forme la cible. Meme classe que le refus deja present de
@@ -3487,6 +3528,15 @@ timed("5000 substitutions vides, sans cible, puis lecture (SUBT02)", "Bash", {
 timed("6 niveaux de substitutions imbriquees, borne de profondeur (SUBT03)", "Bash", {
   command: "cat x" + "$(".repeat(6) + "true" + ")".repeat(6) + "y",
 }, 0);
+// Revue ai-01 du 21/12 (bloqueur signale sur rx#5588, regex identique dans la
+// boucle d'options) : `^-[a-zA-Z]*c[a-zA-Z]*$` etait quadratique sur un mot
+// long sans concordance (`-ccc…c!` : 4,7 s a 80 Ko sur ai-01).
+timed("groupe d'options de 80 Ko sans concordance apres bash (SUBT04)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!",
+}, 0, 2000);
+timed("groupe d'options de 80 Ko, puis lecture apres separateur (SUBT05)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!; cat .env",
+}, 2, 2000);
 
 console.log(
   failures === 0
