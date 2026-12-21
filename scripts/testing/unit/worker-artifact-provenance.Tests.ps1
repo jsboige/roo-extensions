@@ -42,13 +42,6 @@ BeforeAll {
             'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleLocalWork') {
         $script:fn[$name] = Get-WorkerFn $name
     }
-    # The functions under test are loaded from their text, as the worker defines them.
-    foreach ($name in 'Test-WorktreeUsable', 'Get-PullRequestRunTie', 'Get-DeliveredArtifacts',
-            'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Get-SubmoduleHeadDeliveryVerdict',
-            'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleLocalWork') {
-        if ($script:fn[$name]) { Invoke-Expression $script:fn[$name].Extent.Text }
-    }
-
     # The [RESULT] verdict chain: the if-statement whose first condition is `$Success -and $PrUrl`.
     $script:verdictIf = $null
     if ($script:fn['Mark-TaskAsComplete']) {
@@ -68,9 +61,20 @@ BeforeAll {
         }
     }
 
+    # The stubs the worker functions call, defined BEFORE the loader (#5519): its callee check
+    # reads what is defined at the dot-source. No test here exercises a phantom-guard refusal,
+    # so Save-PhantomRescueMarker only has to exist.
     $script:LogLines = @()
     function Write-Log { param($Message, $Level) $script:LogLines += [pscustomobject]@{ Level = "$Level"; Message = "$Message" } }
     function Get-Sha8([string]$Sha) { if ($Sha) { $Sha.Substring(0, [Math]::Min(8, $Sha.Length)) } else { '' } }
+    function Save-PhantomRescueMarker { param($Ref) }
+
+    # The functions under test are defined by the shared loader (#5519): it fails here, at
+    # BeforeAll, when a loaded function calls a worker function neither loaded nor stubbed.
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $script:workerScript -Name @(
+        'Test-WorktreeUsable', 'Get-PullRequestRunTie', 'Get-DeliveredArtifacts',
+        'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Get-SubmoduleHeadDeliveryVerdict',
+        'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleLocalWork')
 
     # The measured facts of the run (issue #5431 thread, PR jsboige/jsboige-mcp-servers#2219, API of 17/12).
     # `id` is what the phantom guard names a rescue branch after; PowerShell does not distinguish

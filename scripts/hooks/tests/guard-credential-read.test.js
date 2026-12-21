@@ -729,6 +729,16 @@ for (let j = 1; j < glued.map.length; j++) if (GUARD.isGlue(glued.map, j)) glueA
 check("soudure : vrai au seul caractere qui suit la continuation", glueAt.length === 1 && glueAt[0] === 2, JSON.stringify(glueAt));
 const plain = GUARD.joinContinuations("cat .env");
 check("soudure : aucune soudure sans continuation", plain.map.every((v, j) => j === 0 || v === plain.map[j - 1] + 1));
+// #5396 : la table des fermetures de bloc est memoisee par TEXTE. La suite
+// noire ne peut pas voir une table perimee (un processus par commande) :
+// `scanCommand`, exporte, vit dans le meme processus et enchaine les textes.
+check(
+  "memo des blocs : la table d'un texte ne sert pas au suivant",
+  GUARD.scanCommand("Get-Content <#" + NL + "x #> .env", "PowerShell").hit !== null &&
+    GUARD.scanCommand("Get-Content <# x" + NL + ".env", "PowerShell").hit === null &&
+    GUARD.scanCommand("Get-Content <#" + NL + "x #> .env", "PowerShell").hit !== null,
+  "une table perimee fermerait le bloc du texte non ferme"
+);
 
 // --- Boite blanche #5363 : le commutateur /d et le guillemet ouvrant ne sont
 // lus que dans la zone cmd. La suite noire ne distingue pas un `cdEvents` qui
@@ -927,6 +937,64 @@ pass("parenthese fermee avant la fin de ligne, cible dans l'instruction suivante
 pass("substitution de processus sur la ligne du verbe", "Bash", { command: "cat <(echo x)" });
 // Effet assume, mesure : sous bash une virgule ne continue rien (deux commandes).
 deny("EFFET ASSUME : bash, virgule en fin de ligne", "Bash", { command: "cat a.txt," + NL + ".env" });
+
+// --- #5396 (constat web2, 14/12) : commentaire de bloc PowerShell ----------
+// Pour le lexer PowerShell, un commentaire est un blanc : la fin de ligne --
+// ou le `|`, le `;`, le `&` -- qu'il contient ne termine pas l'instruction.
+// `Get-Content <#` + fin de ligne + `x #> .env` LIT le fichier et sortait a 0 :
+// le segment du verbe se fermait a cette fin de ligne, et la cible n'etait
+// plus l'operande d'aucun verbe. Joue en shell reel le 14/12 (PowerShell
+// 5.1.26100 et 7.6.11, commande passee par -EncodedCommand et par script,
+// fichier inoffensif) : lu pour les temoins de refus, non lu pour les
+// contre-epreuves. Le bloc se ferme au PREMIER `#>` : les commentaires de
+// bloc ne s'imbriquent pas (`Get-Content <# a <# b #> c #> .env` lit `c`).
+deny("bloc de commentaire sur deux lignes (PowerShell)", "PowerShell", { command: "Get-Content <#" + NL + "x #> .env" });
+deny("bloc de commentaire sur deux lignes, CRLF", "PowerShell", { command: "Get-Content <#" + CRLF + "x #> .env" });
+deny("bloc ferme en tete de la ligne suivante", "PowerShell", { command: "gc <# x" + NL + "#> .env" });
+deny("bloc de commentaire de trois lignes", "PowerShell", { command: "Get-Content <#" + NL + "line 1" + NL + "line 2" + NL + "#> .env" });
+deny("bloc multi-ligne sur settings.json", "PowerShell", { command: "gc <#" + NL + "x #> ~/.claude/settings.json" });
+deny("bloc multi-ligne apres un nom de parametre", "PowerShell", { command: "Get-Content -Path <#" + NL + "x #> .env" });
+deny("parametre nomme apres le bloc multi-ligne", "PowerShell", { command: "Get-Content <#" + NL + "x #> -Path .env" });
+deny("bloc vide sur deux lignes", "PowerShell", { command: "Get-Content <#" + NL + "#> .env" });
+deny("apostrophe dans le bloc multi-ligne", "PowerShell", { command: "Get-Content <# it's" + NL + "x #> .env" });
+// Un separateur DANS le bloc : commentaire, il ne finit pas le segment. Les
+// trois formes mono-lignes lisaient le fichier en exit 0 (mesure 14/12).
+deny("bloc mono-ligne ferme (verdict d'avant, inchange)", "PowerShell", { command: "Get-Content <# x #> .env" });
+deny("tuyau dans le bloc", "PowerShell", { command: "Get-Content <# | #> .env" });
+deny("point-virgule dans le bloc", "PowerShell", { command: "Get-Content <# ; #> .env" });
+deny("esperluette dans le bloc", "PowerShell", { command: "Get-Content <# & #> .env" });
+deny("tuyau dans un bloc multi-ligne", "PowerShell", { command: "Get-Content <#" + NL + "a | b #> .env" });
+// Contre-epreuves : la regle ne doit pas rendre la garde deny-total.
+//   - un bloc qui ne se ferme pas : PowerShell n'execute rien apres lui
+//     (erreur d'analyse), et la regle n'y change rien ;
+//   - le bloc ferme, la fin de ligne qui le SUIT termine l'instruction : la
+//     cible est une commande a part, pas un operande ;
+//   - pas d'imbrication : le premier `#>` ferme, la fin de ligne suivante
+//     termine l'instruction ;
+//   - un `<#` entre guillemets est une chaine, pas un commentaire.
+pass("bloc non ferme : rien n'est lu", "PowerShell", { command: "Get-Content <# x" + NL + ".env" });
+pass("bloc non ferme, CRLF", "PowerShell", { command: "Get-Content <# x" + CRLF + ".env" });
+pass("bloc ferme PUIS fin de ligne : deux instructions", "PowerShell", { command: "Get-Content <#" + NL + "x #>" + NL + ".env" });
+pass("pas d'imbrication : le premier #> ferme le bloc", "PowerShell", { command: "Get-Content <# a <# b #>" + NL + "c #> .env" });
+pass("bloc multi-ligne sur un fichier ordinaire", "PowerShell", { command: "Get-Content <#" + NL + "x #> package.json" });
+pass("bloc dans une chaine quotee : pas un commentaire", "PowerShell", { command: "Get-Content '<#'" + NL + "package.json #> .env" });
+// Depuis la fusion de `main` (rx#5308, retrait du texte des commentaires),
+// deux familles que la regle refusait en trop PASSENT, ce que le shell
+// confirme (il ne lit rien) :
+//   - bash : `#` colle derriere `<` ouvre un commentaire de ligne, la commande
+//     echoue (Git Bash 5.2.37 : syntax error near unexpected token ; 0
+//     lecture sur 1 456 formes, mesure 14/12) ;
+//   - PowerShell : un nom de cible ecrit DANS le bloc n'est pas un operande.
+// Effets assumes, MESURES (14/12), toujours refuses : sous PowerShell, un `(`
+// ou une apostrophe
+//     dans le bloc quand la cible ouvre l'instruction SUIVANTE -- la regle
+//     « parenthese ouverte / guillemet non ferme », assumee depuis #5287,
+//     lit maintenant jusqu'a cette ligne.
+pass("bash, bloc de commentaire sur deux lignes : la commande echoue, rien n'est lu", "Bash", { command: "cat <#" + NL + "x #> .env" });
+pass("bash, tuyau dans le bloc : la commande echoue, rien n'est lu", "Bash", { command: "cat <# | #> .env" });
+pass("PowerShell, nom de cible ecrit dans le bloc multi-ligne : commentaire, pas un operande", "PowerShell", { command: "Get-Content <#" + NL + "note : .env #> package.json" });
+deny("EFFET ASSUME : PowerShell, apostrophe dans le bloc puis cible en tete de l'instruction suivante", "PowerShell", { command: "Get-Content <#" + NL + "it's #>" + NL + ".env" });
+deny("EFFET ASSUME : PowerShell, parenthese dans le bloc puis cible en tete de l'instruction suivante", "PowerShell", { command: "Get-Content <#" + NL + "( #>" + NL + ".env" });
 
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 

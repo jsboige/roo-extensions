@@ -53,6 +53,14 @@
 #     $Name) -- PowerShell binds the parameters of a dot-sourced script in the
 #     caller's scope. A suite that uses either name for something else renames
 #     its own variable.
+#   - WHERE to dot-source it: wherever the definitions must live. Measured on
+#     powershell.exe 5.1 and pwsh 7, Windows seat (follow-up of #5519): a file,
+#     Describe or Context BeforeAll, a scriptblock, a function, an It block. The
+#     definitions land in the scope of the dot-source and die with it.
+#   - STUBS come BEFORE the dot-source (the callee check reads what is defined at
+#     that moment), and a callee a suite shadows on purpose still goes in -Name:
+#     load the real one, then define the stub AFTER the dot-source. The same body
+#     under another name: Set-Item Function:<alias> ${function:<name>}.
 #
 # Portability: powershell.exe 5.1 (fleet seats) and pwsh 7 (CI ubuntu and
 # windows runners) -- Parser::ParseFile only, no Windows dependency.

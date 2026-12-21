@@ -1382,6 +1382,40 @@ const CONTINUATION_RE = new RegExp("[" + escapeRegExp(CONTINUATION_CHARS) + "]\\
 // fichier en exit 0. Meme remede, meme garantie : le segment ne fait que
 // s'etendre. Sous bash une virgule ne continue rien (deux commandes, refusees
 // a tort -- effet assume).
+// Commentaire de bloc PowerShell (#5396, constat web2 14/12) : pour le lexer, un
+// commentaire est un blanc. La fin de ligne -- ou le `|`, `;`, `&` -- qu'il
+// contient ne termine donc pas l'instruction : `Get-Content <#` + fin de ligne +
+// `x #> .env` LIT le fichier (mesure 14/12 sur ce siege, PowerShell 5.1.26100
+// et 7.6.11, commande passee par -EncodedCommand et par script). Le segment du
+// verbe se fermait a cette fin de ligne, et la cible n'etait plus l'operande
+// d'aucun verbe : exit 0.
+//
+// Regle : a l'interieur d'un bloc qui se FERME plus loin dans le texte, ni une
+// fin de ligne ni un separateur ne termine le segment. Tout le reste de la
+// lecture (guillemets, parentheses, virgule, continuations) est inchange : le
+// segment ne fait que s'etendre, il ne peut pas ouvrir de passe. Le bloc se
+// ferme au PREMIER `#>` : les commentaires de bloc ne s'imbriquent pas (mesure
+// 14/12, les deux moteurs : `Get-Content <# a <# b #> c #> .env` lit `c`).
+// Un bloc qui ne se ferme pas n'ouvre rien : PowerShell n'execute rien apres
+// lui (erreur d'analyse, mesure 14/12), la lecture est celle d'avant
+// (`Get-Content <# x` + fin de ligne + `.env` : rien n'est lu, exit 0).
+// Sous bash, `#` colle derriere `<` ouvre un commentaire de ligne et la
+// commande echoue (mesure 14/12, Git Bash 5.2.37) : refus en trop assumes.
+//
+// Pour chaque position d'un texte, l'index du premier `#>` a partir de cette
+// position (-1 s'il n'y en a pas) : une passe arriere, UNE fois par texte, a la
+// premiere rencontre d'un `<#` -- un texte sans bloc ne paie rien.
+let BLOCK_MEMO = { text: null, next: null };
+function blockClosers(text) {
+  if (BLOCK_MEMO.text !== text) {
+    const n = text.length;
+    const next = new Int32Array(n + 1).fill(-1);
+    for (let p = n - 2; p >= 0; p--) next[p] = text[p] === "#" && text[p + 1] === ">" ? p : next[p + 1];
+    BLOCK_MEMO = { text, next };
+  }
+  return BLOCK_MEMO.next;
+}
+
 // `cmd` (zone cmd.exe) : le point-virgule n'y ferme le segment que s'il est au
 // DEHORS des guillemets de l'argument de cmd ET sans antislash devant. Entre ces
 // guillemets, ou echappe par bash, il est a cmd.exe -- separateur d'arguments
@@ -1393,6 +1427,7 @@ function segmentEnd(command, from, limit, cmd, quote0) {
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
   const stop = limit === undefined ? command.length : Math.min(limit, command.length);
+  let blockEnd = -1; // fin (exclue) du commentaire de bloc ouvert
   for (let i = from; i < stop; i++) {
     const c = command[i];
     // Dans le guillemet qui ouvrait l'argument de cmd : il se ferme au
@@ -1430,8 +1465,15 @@ function segmentEnd(command, from, limit, cmd, quote0) {
       quote = c;
       continue;
     }
+    // `<#` hors guillemets, hors d'un bloc deja ouvert : le bloc va jusqu'au premier `#>` qui suit.
+    if (c === "<" && command[i + 1] === "#" && i >= blockEnd) {
+      const close = blockClosers(command)[i + 2];
+      if (close !== -1) blockEnd = close + 2;
+    }
     if (c === "(") parens += 1;
     else if (c === ")" && parens > 0) parens -= 1;
+    // Dans le bloc : ni la fin de ligne ni un separateur ne terminent le segment.
+    if (i < blockEnd) continue;
     if (c === "\n") {
       // `\` ou backtick juste avant la fin de ligne (CRLF compris) : la ligne continue.
       const k = command[i - 1] === "\r" ? i - 2 : i - 1;

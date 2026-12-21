@@ -618,6 +618,12 @@ ANSWERED_MARK = r"\br[ée]pondue\b\s*«\s*[^»\s][^»]*»"
 # lignes qui portent la forme restent ouvertes, la marque y est en milieu de
 # sujet (« Geste restant d'une question répondue le 06/12 : … », ai-01:hermes-
 # agent, deux lignes ; « était déjà répondue le 19/11 », ai-01:Maintenance).
+# PAS de garde de queue (#5228/#5247) sur cette marque (#5565, P3 de la revue
+# pré-merge de rx#5553) : la garde ne joue que sur la réponse CITÉE
+# (`ANSWERED_HEAD_RE`) ; une réponse datée PARTIELLE en tête du Qid ferme donc
+# la question. La réutiliser n'est pas gratuit : la seule fermeture réelle du
+# corpus porte « reste à préparer » en queue, que `\breste\b` rouvrirait.
+# Épinglé par `test_a_dated_answer_at_the_head_has_no_tail_guard`.
 ANSWERED_DATED_MARK = r"\br[ée]pondu(?:e|es)?\s+le\s+\d{1,2}/\d{1,2}\b"
 CLOSED_HINT_RE = re.compile(
     r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
@@ -786,8 +792,9 @@ RUBRIC_TITLE_RE = re.compile(
 # les ouvertes — réel : « **Geste attendu de toi (Q-P2026-2) :** … »,
 # po-2026:Embeddings 06/12, sous « **Repondues, et ce qu'il en est fait :** ».
 # « Répondue partiellement » n'ouvre pas la section (même sens sûr que la
-# marque citée, #5228). L'état se lit après `parse_question_line` : l'item
-# reste visible, avec son âge et son texte, compté close.
+# marque citée, #5228). L'état se lit après `parse_question_line` ET après la
+# dé-duplication (#5565 : lue avant, la rubrique effaçait une rangée ouverte
+# du même Qid) : l'item reste visible, avec son âge et son texte, compté close.
 # PAS de garde de queue (#5228) sur l'item de rubrique : la rubrique est la
 # déclaration de la lane, et le texte de l'item décrit souvent un travail
 # RESTANT, pas une demande au user. Mesuré sur les 15 items : trois portent
@@ -899,7 +906,11 @@ def question_kind(entry):
     `[ASK-USER][CLOS…]` est déjà traité plus haut, un jeton d'identifiant
     (`[Q18]`) reste une question, et `[PART n/N]` appartient à la déclaration
     fragmentée de la lane — le rejeter faisait disparaître l'entrée entière
-    (revue ai-01 du 08/12, mesuré).
+    (revue ai-01 du 08/12, mesuré). Conséquence du volet 7 (#5565, P3) : sous
+    un titre ATX, un anneau tagué `ask-user` (`### [ASK-USER][DEGRADED-
+    ESCALATION] …`) n'est plus une déclaration — avant, le chemin du tag le
+    lisait « question » ; la lane retombe sur son entrée de registre, l'anneau
+    ne la masque plus (`test_a_tagged_atx_ring_is_not_a_declaration`).
 
     #5104 volet 7 : les deux premiers chemins lisent le jeton aussi sous un
     titre ATX (`## [ASK-USER] <lane> — …`, `### [ASK-USER] …` — mesuré le
@@ -1732,7 +1743,8 @@ def read_declaration(body):
         lines.append(stripped)
 
     # Rubrique « Répondues » (#5104, volet 7) : les items de liste lus dans la
-    # seconde passe, sous cette rubrique, sont comptés closes.
+    # seconde passe, sous cette rubrique, sont comptés closes — la clôture est
+    # appliquée APRÈS la dé-duplication (#5565, P2) : voir plus bas.
     answered = answered_items(lines)
 
     listed = []
@@ -1766,13 +1778,11 @@ def read_declaration(body):
         row = parse_table_row(line)
         if row:
             for found in row:
-                close_under_rubric(found, index, answered)
                 found[QUESTION_LINE_KEY] = index
                 questions.append((False, True, found))
             continue
         found = parse_question_line(line)
         if found:
-            close_under_rubric(found, index, answered)
             found[QUESTION_LINE_KEY] = index
             questions.append((False, False, found))
 
@@ -1821,6 +1831,19 @@ def read_declaration(body):
                  # la déclaration ne fait qu'annoncer une question listée
                  and not (on_declaration and q["qid"] in listed_qids
                           and q["qid"] not in table_qids)]
+
+    # La rubrique « Répondues » ferme APRÈS la dé-duplication (#5565, P2 de la
+    # revue pré-merge de rx#5553) : lue avant, la clôture de rubrique entrait
+    # dans `closed_off_table` / `closed_qids` et EFFAÇAIT une rangée OUVERTE
+    # du même Qid — l'entrée annonçait « 1 question ouverte », l'organe en
+    # lisait 0 (sonde : rangée `**Q1**` ouverte + item `- **Q1**` sous
+    # « Répondues »). Elle ne participe donc plus à la dé-duplication : devant
+    # une rangée, l'item de rubrique est une mention comme une autre et la
+    # rangée reste ; une rangée close par la rubrique n'efface pas non plus
+    # une autre rangée ouverte du même Qid (les deux restent, comme hors
+    # tableau). Appliquée ici, elle voit les questions qui ont survécu.
+    for found in questions:
+        close_under_rubric(found, found[QUESTION_LINE_KEY], answered)
 
     plain = "\n".join(lines)
     announced = announced_open(plain)
