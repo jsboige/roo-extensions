@@ -138,6 +138,28 @@ test('boxVerdict: unmeasured is never TENU; TENU names the one shape (review poi
 // The probe takes RSM_SERVER_DIR for its .env and loads `pg` from that dir:
 // a temp dir with a synthetic .env, a rows file and a Pool stub is enough to
 // run the real entry point. Synthetic strings only.
+// The stub answers by the predicate the SQL text carries: `ILIKE '%p%'` keeps
+// the rows containing p in any case, `LIKE '%p%'` the exact case only, any
+// other text nothing. The case of the SQL pre-filter is thereby a witnessed
+// behaviour and not a string of the query: a mixed-case row reaches the probe
+// only through ILIKE, which reads it in any case, as ROW_FORM (/gi) does
+// (rx#5595, P3 of review 6443957071).
+const PG_STUB = `
+const { readFileSync } = require('node:fs');
+exports.Pool = class {
+  query(sql) {
+    const m = /\\b(ILIKE|LIKE)\\s+'%([^%']+)%'/.exec(String(sql));
+    const text = (r) => (typeof r.content === 'string' ? r.content : '');
+    const anyCase = m && /^ilike$/i.test(m[1]);
+    const hit = !m ? null
+      : (r) => (anyCase ? text(r).toLowerCase().includes(m[2].toLowerCase()) : text(r).includes(m[2]));
+    const rows = hit ? JSON.parse(readFileSync(process.env.PROBE_ROWS, 'utf8')).filter(hit) : [];
+    return Promise.resolve({ rows });
+  }
+  end() { return Promise.resolve(); }
+};
+`;
+
 function runProbe(urlLine, rows) {
   const dir = mkdtempSync(join(tmpdir(), 'probe-cred-rows-'));
   try {
@@ -145,9 +167,7 @@ function runProbe(urlLine, rows) {
     writeFileSync(join(dir, 'package.json'), '{}');
     writeFileSync(join(dir, '.env'), `UNIFIED_STORE_PG_URL=${urlLine}\n`);
     writeFileSync(join(dir, 'rows.json'), JSON.stringify(rows));
-    writeFileSync(join(dir, 'node_modules', 'pg', 'index.js'),
-      "const { readFileSync } = require('node:fs');\n"
-      + 'exports.Pool = class { query() { return Promise.resolve({ rows: JSON.parse(readFileSync(process.env.PROBE_ROWS, "utf8")) }); } end() { return Promise.resolve(); } };\n');
+    writeFileSync(join(dir, 'node_modules', 'pg', 'index.js'), PG_STUB);
     const env = { ...process.env, RSM_SERVER_DIR: dir, PROBE_ROWS: join(dir, 'rows.json') };
     delete env.UNIFIED_STORE_PG_URL;
     const run = spawnSync(process.execPath, [PROBE], { env, encoding: 'utf8' });
@@ -173,4 +193,12 @@ test('CLI: measured, the verdict names the shape and no credential text is print
   assert.equal(run.out.includes('Synth-Pass-1'), false);
   assert.equal(run.out.includes('Other-Pass-2'), false);
   assert.equal(run.out.includes('alice:'), false);
+});
+
+test('CLI: a mixed-case row is counted — the SQL pre-filter reads any case, as ROW_FORM does (rx#5595 P3)', () => {
+  const mixedCase = `${SHAPE.split('=')[0].toLowerCase()}=POSTGRES://${LIVE.slice('postgres://'.length)}`;
+  const run = runProbe(LIVE, [row('live-upper', LIVE_ROW), row('live-mixed-case', mixedCase)]);
+  assert.equal(run.status, 0);
+  // 1 is what a case-sensitive pre-filter (LIKE) reads: the row never reaches the probe.
+  assert.match(run.out, /2 ligne\(s\) à URL vivante — NON tenu/);
 });
