@@ -324,14 +324,25 @@ function ConvertFrom-RestReviews {
 function ConvertFrom-RestCheckRun {
     # REST rend status/conclusion MINUSCULES (completed/success — mesuré sur #4620) ;
     # gh rend la forme MAJUSCULE (COMPLETED/SUCCESS) que les consommateurs comparent.
+    # `id` et `started_at` (#5579, revue 6433551996) départagent les runs homonymes :
+    # le rollup REST rend un run par check suite — une suite remplacée par un `edited`
+    # laisse l'ancien run à côté du nouveau, avec le même Name (mesuré sur rx#5582).
     param([Parameter(Mandatory)]$Run)
 
     $conclusion = $null
     if ($Run.conclusion) { $conclusion = "$($Run.conclusion)".ToUpperInvariant() }
+    $id = $null
+    $idProp = $Run.PSObject.Properties['id']
+    if ($idProp -and $null -ne $idProp.Value -and "$($idProp.Value)" -ne '') { $id = [int64]$idProp.Value }
+    $startedAt = $null
+    $startedProp = $Run.PSObject.Properties['started_at']
+    if ($startedProp -and $startedProp.Value) { $startedAt = "$($startedProp.Value)" }
     [pscustomobject]@{
         Name       = $Run.name
         Status     = "$($Run.status)".ToUpperInvariant()
         Conclusion = $conclusion
+        Id         = $id
+        StartedAt  = $startedAt
     }
 }
 
@@ -443,6 +454,11 @@ function Get-MergeGateVerdict {
         Noms mesurés sur une tête de PR réelle (rx#5469, `f1fa6b292`) :
         `build-and-test (<n>)` matricé, `gitleaks` (job de secret-scan),
         `lane-signature`, `guard` (job de pr-negation-autoclose).
+        Revue ai-01 6433551996 : le rollup REST rend un run par check suite, pas un
+        par nom (un `edited` remplace la suite et laisse l'ancien run à côté du
+        nouveau — mesuré sur rx#5582 : `guard` CANCELLED + `guard` SUCCESS). Seul le
+        run le PLUS RÉCENT par Name est classé : id (entier croissant) quand les
+        deux en portent un, sinon started_at, sinon la dernière entrée du rollup.
         Liste déclarée pour jsboige/roo-extensions seulement : un dépôt sans liste rend
         Declared=$false et des listes vides (comportement inchangé pour le sous-dépôt).
     .OUTPUTS
@@ -469,10 +485,38 @@ function Get-MergeGateVerdict {
     }
     if ($gates.Count -eq 0) { return @{ Declared = $false; Missing = @(); Pending = @(); Failed = @() } }
 
+    # Un run par check suite, pas un par nom (revue 6433551996) : ne garder que le
+    # plus récent par Name — id croissant, sinon started_at, sinon dernière entrée.
+    $latestByName = @{}
+    foreach ($c in @($Checks)) {
+        $n = "$($c.Name)"
+        if (-not $latestByName.ContainsKey($n)) { $latestByName[$n] = $c; continue }
+        $p = $latestByName[$n]
+        # $pRunId : PAS $pId — PowerShell est insensible à la casse, `$pId` est le
+        # PID automatique en lecture seule (SessionStateUnauthorizedAccessException).
+        $cIdProp = $c.PSObject.Properties['Id']; $pIdProp = $p.PSObject.Properties['Id']
+        $cRunId = if ($cIdProp -and $null -ne $cIdProp.Value -and "$($cIdProp.Value)" -ne '') { [int64]$cIdProp.Value } else { $null }
+        $pRunId = if ($pIdProp -and $null -ne $pIdProp.Value -and "$($pIdProp.Value)" -ne '') { [int64]$pIdProp.Value } else { $null }
+        if ($null -ne $cRunId -and $null -ne $pRunId) {
+            if ($cRunId -gt $pRunId) { $latestByName[$n] = $c }
+            continue
+        }
+        $cTsProp = $c.PSObject.Properties['StartedAt']; $pTsProp = $p.PSObject.Properties['StartedAt']
+        $cTs = $null; $pTs = $null
+        if ($cTsProp -and $cTsProp.Value) { try { $cTs = [DateTimeOffset]::Parse("$($cTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $cTs = $null } }
+        if ($pTsProp -and $pTsProp.Value) { try { $pTs = [DateTimeOffset]::Parse("$($pTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $pTs = $null } }
+        if ($null -ne $cTs -and $null -ne $pTs) {
+            if ($cTs -gt $pTs) { $latestByName[$n] = $c }
+            continue
+        }
+        $latestByName[$n] = $c
+    }
+    $latestRuns = @($latestByName.Values)
+
     # $pendingStatuses : même source que Get-CiRollupGate (déclarée au-dessus).
     $missing = @(); $pending = @(); $failed = @()
     foreach ($g in $gates) {
-        $runs = @($Checks | Where-Object { "$($_.Name)" -match $g.Pattern })
+        $runs = @($latestRuns | Where-Object { "$($_.Name)" -match $g.Pattern })
         if ($runs.Count -eq 0) { $missing += $g.Label; continue }
         foreach ($r in $runs) {
             $status = "$($r.Status)".ToUpperInvariant()
@@ -577,7 +621,7 @@ function Get-PullRequestDetail {
         Title, Body, Author @{login}, Mergeable (peut être null), Additions,
         Deletions, HeadRefName, BaseRefName, Files @{path, additions, deletions}[]
         (`path` = parité gh ; REST l'appelle `filename`), Labels string[], HeadSha,
-        ReviewDecision, StatusCheckRollup @{Name, Status, Conclusion}[] MAJUSCULES.
+        ReviewDecision, StatusCheckRollup @{Name, Status, Conclusion, Id, StartedAt}[] MAJUSCULES.
         Tout échec d'appel (PR, fichiers, revues, check-runs) -> Ok = $false :
         les champs obtenus servent tous un branchement consommateur, un détail
         partiel serait une décision prise sur données fausses.
@@ -605,7 +649,9 @@ function Get-PullRequestDetail {
     $decisionR = Get-PullRequestReviewDecision -Repo $Repo -Number $Number
     if (-not $decisionR.Ok) { return [pscustomobject]@{ Ok = $false; Item = $null; Error = $decisionR.Error } }
 
-    $runsR = Invoke-GhApiJsonPaged -Url "repos/$Repo/commits/$($pr.head_sha)/check-runs" -Jq '.check_runs[] | {name: .name, status: .status, conclusion: .conclusion}'
+    # id + started_at (#5579, revue 6433551996) : Get-MergeGateVerdict ne classe que le
+    # run le plus récent par Name — cf. `ConvertFrom-RestCheckRun`.
+    $runsR = Invoke-GhApiJsonPaged -Url "repos/$Repo/commits/$($pr.head_sha)/check-runs" -Jq '.check_runs[] | {id: .id, name: .name, status: .status, conclusion: .conclusion, started_at: .started_at}'
     if (-not $runsR.Ok) { return [pscustomobject]@{ Ok = $false; Item = $null; Error = "check-runs: $($runsR.Error)" } }
     $rollup = @($runsR.Lines | ForEach-Object { $_ | ConvertFrom-Json } | ForEach-Object { ConvertFrom-RestCheckRun -Run $_ })
 

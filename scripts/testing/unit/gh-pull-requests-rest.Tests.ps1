@@ -1045,10 +1045,12 @@ Describe 'Get-MergeGateVerdict — gates requises sur la tête d''une PR (#5579)
     # les exige sur la tête avant fusion. Noms mesurés sur rx#5469 (f1fa6b292).
     # Revue ai-01 (21/12) : la garde classe aussi Status/Conclusion — la présence seule
     # ne certifie rien (gitleaks FAILURE, lane-signature IN_PROGRESS passaient).
+    # Revue 6433551996 (21/12) : le rollup REST rend un run par check suite — seul le
+    # run le plus récent par Name est classé (id, sinon started_at, sinon ordre).
     BeforeAll {
         $script:GateRun = {
-            param($Name, $Status = 'COMPLETED', $Conclusion = 'SUCCESS')
-            [pscustomobject]@{ Name = $Name; Status = $Status; Conclusion = $Conclusion }
+            param($Name, $Status = 'COMPLETED', $Conclusion = 'SUCCESS', $Id = $null, $StartedAt = $null)
+            [pscustomobject]@{ Name = $Name; Status = $Status; Conclusion = $Conclusion; Id = $Id; StartedAt = $StartedAt }
         }
         $script:AllGates = @('build-and-test (20)', 'build-and-test (22)', 'gitleaks', 'lane-signature', 'guard')
     }
@@ -1151,6 +1153,60 @@ Describe 'Get-MergeGateVerdict — gates requises sur la tête d''une PR (#5579)
         $v2 = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $odd
         @($v2.Failed).Count | Should -Be 1
         $v2.Failed[0] | Should -Match 'gitleaks.*WEIRD_STATUS'
+    }
+
+    # Revue ai-01 6433551996 : le rollup REST rend un run par check suite. Un `edited`
+    # laisse l'ancien run à côté du nouveau, même Name (mesuré sur rx#5582 : `guard`
+    # COMPLETED/CANCELLED de la suite retirée + `guard` SUCCESS du run courant).
+    It 'runs homonymes — CANCELLED puis SUCCESS (id croissant) : la gate passe' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'CANCELLED' -Id 101) +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -Id 102)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Missing).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
+        @($v.Failed).Count  | Should -Be 0
+    }
+
+    It 'runs homonymes — SUCCESS puis FAILURE : la gate échoue sur le run le plus récent' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -Id 201) +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'FAILURE' -Id 202)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 1
+        $v.Failed[0] | Should -Be 'pr-negation-autoclose (guard) [COMPLETED/FAILURE]'
+    }
+
+    It 'runs homonymes — SUCCESS puis QUEUED : Pending (l''ancien vert ne couvre pas le re-run en attente)' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -Id 301) +
+                  @(& $script:GateRun 'guard' 'QUEUED' $null -Id 302)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 1
+        $v.Pending[0] | Should -Be 'pr-negation-autoclose (guard) [QUEUED]'
+    }
+
+    It 'run CANCELLED seul (sans plus récent) : Failed (fail-closed)' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'CANCELLED' -Id 401)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 1
+        $v.Failed[0] | Should -Be 'pr-negation-autoclose (guard) [COMPLETED/CANCELLED]'
+    }
+
+    It 'runs homonymes sans id : started_at départage (CANCELLED 00:40Z puis SUCCESS 00:50Z -> passe)' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'CANCELLED' -StartedAt '2026-12-21T00:40:00Z') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -StartedAt '2026-12-21T00:50:00Z')
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
     }
 
     It 'sentinelle : pr-review-and-merge passe par Get-MergeGateVerdict et refuse une base hors main' {
