@@ -216,6 +216,43 @@ est mentionné.
 - **Enveloppe** : `/c`, `/k`, et la forme `//c` de Git Bash (MSYS retire une barre oblique ; cmd.exe
   n'accepte pas `//c` nativement). `cmd /k type .env` et `cmd //c type .env` — lus par le shell,
   passés par `main` — sont refusés depuis cette règle.
+- **Circonflexe dans le mot d'un programme externe** (#5416, mesuré 14/12 sur `myia-web2` :
+  cmd.exe 10.0.26100, PowerShell 5.1 et Git Bash, marqueurs synthétiques) : cmd.exe retire le
+  circonflexe **avant** de résoudre le programme — `c^at`, `ca^t`, `c^a^t` lancent `cat` ;
+  `mo^re`, `m^o^r^e` lancent `more` —, **même entre guillemets**. Le mot n'est plus reconnu par
+  `VERB_RE` : les dix formes mesurées lisaient le fichier et sortaient à 0 sur `main` (et encore
+  sur la tête de rx#5413, qui ne traite que le verbe interne `type`). Dans la zone cmd,
+  `scanCmdCaret` relit les programmes **externes** de la liste avec un circonflexe par lettre au
+  plus (`(?:\^?c)(?:\^?a)(?:\^?t)`…, `.exe`/`.com` en option), en position de commande, avec
+  l'enveloppe de `CMD_TYPE_RE` recopiée. **Un circonflexe par lettre** : `c^^at` (deux collés) est
+  un circonflexe littéral, le programme `c^at` n'existe pas, rien n'est lu et la garde passe.
+  Hors de cmd, `c^at` et `mo^re` ne lisent rien (« command not found » / « not recognized ») : la
+  règle reste dans la zone. **Séparateurs collés (P2 de la revue du 20/12,
+  clusterManager/NanoClaw)** : la regarde accepte la famille de #5418 — `[,;=^/]+` suivi d'un
+  blanc — après le verbe ; mesure po-2027 du 21/12 (cmd.exe 10.0.26100, PowerShell 5.1, Git
+  Bash, fixtures synthétiques) : `c^at, x`, `c^at^ x`, `c^at; x` (entre guillemets), `c^at= x`,
+  `c^at/ x`, `c^at,, x`, `ca^t, x`, `c^a^t, x` et, sous Git Bash hors guillemets, `c^at\, x`
+  lisent le fichier — cet antislash était déjà pris par la classe d'origine, où `\` figure ;
+  `c^at; x` hors guillemets sous Git Bash ne le lit pas (le `;` coupe bash) et la garde le
+  laisse passer. Sur-refus assumés : `mo^re, x`
+  (more.com échoue sur `,` sur po-2027, rien n'est lu) est refusé ; les verbes PowerShell de la
+  liste (`gc`, `sls`, `get-content`, `select-string`) sont aussi refusés avec circonflexe en zone
+  cmd — aucun n'est un programme externe, refus sans effet mesuré. **Suite** : verte sur la tête
+  (27 refus, 9 contre-épreuves ajoutés ; les assertions de `main` restent vertes) ; le même
+  fichier de test contre la garde de `main` (`dbcc83a2`) donne 27 rouges, exactement les
+  vingt-sept refus ajoutés. **Mutants** (4 joués sur une copie de la tête) : retirer l'appel à
+  `scanCmdCaret` → tué par les seules assertions de refus ajoutées ; circonflexe illimité par
+  lettre (`\^*`) → tué par les quatre contre-épreuves `c^^at` et `c^^at,` ; regarde d'avant P2,
+  sans la famille → tué par les seize refus à séparateur collé (`c^at\, x` reste pris par la
+  classe d'origine) ; famille réduite à `^` seul → tué par les quatorze refus à `,` `;` `=` `/`
+  `,,`.
+  **Différentiel** (garde d'`origin/main` `dbcc83a2` et tête de la PR, chargées dans un même
+  processus, outils `PowerShell` et `Bash`) : corpus de référence, 13 464 commandes — 0 refus
+  nouveau, 0 refus levé (2 406 refus inchangés sous PowerShell, 2 440 sous Bash) ; corpus famille
+  #5416, 4 316 commandes — 2 112 refus nouveaux par outil, tous dans la zone cmd, tous sur un
+  programme externe (0 hors mention `cmd`), 0 refus levé, 160 refus inchangés (formes `type` déjà
+  couvertes par #5413) ; corpus P2 séparateurs collés, 1 152 commandes — 1 098 refus nouveaux par
+  outil, 0 hors mention `cmd`, 0 refus levé.
 - **Un `#` n'y ouvre rien, une duplication de flux n'y ferme rien** (merge de #5339 dans la PR #5308 ;
   mesure 14/12 sur `myia-web2`, cmd.exe 10.0.26100, marqueurs synthétiques) : le retrait du texte des
   commentaires (§ « Ce qui passe ») avait été appliqué dans la zone. Il y lisait un `#` comme un
