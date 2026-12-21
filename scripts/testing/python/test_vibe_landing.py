@@ -233,16 +233,22 @@ class ReadTreeTests(unittest.TestCase):
         self.write('A/x.ipynb', 'base\nreading 2\n')      # a squash of g1: same content, no shared commit
         self.g('commit', '-q', '-am', 'squash of g1')
         squash = self.g('rev-parse', 'HEAD').strip()
+        self.g('checkout', '-q', '-b', 'wt/vibe-g3', self.base)
+        self.write('A/x.ipynb', 'base\nreading 2\n')      # the target, as on the squash...
+        self.write('A/y.md', 'outside the targets\n')     # ...plus a change main does not hold
+        self.g('add', '-A')
+        self.g('commit', '-q', '-m', 'target and non-target')
         stale = {'sha': self.base, 'fresh': False}
-        f = org.branch_facts('wt/vibe-g1', self.base, heads[0] + '*', ['A/x.ipynb'], stale)
+        f = org.branch_facts('wt/vibe-g1', self.base, heads[0] + '*', stale)
         self.assertEqual((f['tip'], f['past_base'], f['past_pr'], f['past_target']), (heads[1], 2, 1, 2))
-        self.assertEqual((f['files'], f['same_content'], f['target_fresh']), (1, False, False))
+        self.assertEqual((f['files'], f['differ'], f['same_content'], f['target_fresh']), (1, 1, False, False))
         self.assertEqual(org.branch_facts('wt/vibe-g1', self.base, target={'sha': heads[1]})['past_target'], 0)
-        f = org.branch_facts('wt/vibe-g1', self.base, None, ['A/x.ipynb'], {'sha': squash, 'fresh': True})
+        f = org.branch_facts('wt/vibe-g1', self.base, None, {'sha': squash, 'fresh': True})
         self.assertEqual((f['past_target'], f['same_content']), (2, True))
         self.assertNotIn('past_pr', f)
-        f = org.branch_facts('wt/vibe-g1', self.base, None, ['B/x.ipynb'], {'sha': squash})
-        self.assertEqual((f['files'], f['same_content']), (1, True))      # target renamed: whole diff compared
+        # review on 0245fd9a: every file the branch changed is compared, not only its targets
+        f = org.branch_facts('wt/vibe-g3', self.base, None, {'sha': squash})
+        self.assertEqual((f['past_target'], f['files'], f['differ'], f['same_content']), (1, 2, 1, False))
         self.assertEqual(org.branch_facts('wt/vibe-g1', self.base, heads[1]),
                          {'tip': heads[1], 'past_base': 2, 'past_pr': 0})
         self.assertEqual(org.branch_facts('wt/vibe-g2', squash, target=stale), {'tip': squash, 'past_base': 0})
@@ -366,8 +372,8 @@ class LedgerFlowTests(unittest.TestCase):
         """Stub the runtime clone (#5558): every branch answers `facts`; returns the record of asks."""
         asked = []
         self.org.target_state = lambda: target or {'sha': 'm' * 40, 'fresh': True}
-        self.org.branch_facts = (lambda branch, base, pr_head, targets, tgt:
-                                 asked.append((branch, base, pr_head, targets)) or dict(facts, tip='t' * 40))
+        self.org.branch_facts = (lambda branch, base, pr_head, tgt:
+                                 asked.append((branch, base, pr_head)) or dict(facts, tip='t' * 40))
         return asked
 
     def open_pr_on_current_head(self, gid, number=42, state='OPEN'):
@@ -398,16 +404,16 @@ class LedgerFlowTests(unittest.TestCase):
         # reached a PR and left only a ledger line
         wt = self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
         asked = self.branch_world({'past_base': 2, 'past_target': 2, 'target_fresh': True, 'files': 1,
-                                   'same_content': False})
+                                   'differ': 1, 'same_content': False})
         del self.facts[wt]
         self.assertEqual(self.status(), 0)
         e = self.ledger()['grains']['g1-casestudies-a']
         self.assertEqual(e['state'], 'STRANDED')
         self.assertEqual(e['branch'], 'wt/vibe-g1-casestudies-a')
         for part in ('holds 2 commit(s) past the payload base', '2 not reachable from origin/main;',
-                     'its 1 file(s) differ on origin/main', 'no PR recorded'):
+                     '1 of its 1 file(s) differ on origin/main', 'no PR recorded'):
             self.assertIn(part, e['note'])
-        self.assertEqual(asked, [('wt/vibe-g1-casestudies-a', BASE, None, ['C/a.ipynb'])])
+        self.assertEqual(asked, [('wt/vibe-g1-casestudies-a', BASE, None)])
         self.assertIn('STRANDED: 1 stranded grain(s)', self.out.getvalue())
         self.assertIn('g1-casestudies-a (wt/vibe-g1-casestudies-a)', self.out.getvalue())
         self.status()      # re-read at every pass, never settled

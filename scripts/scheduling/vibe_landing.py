@@ -20,7 +20,8 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   DIVERGED    the worktree no longer descends from the payload base (reused by a later generation)
   GONE        payload missing (terminal); worktree missing with nothing measurable on the branch
               (re-read each pass: it may come back); or worktree missing with the branch shown
-              delivered on origin/main, by ancestry or by identical content (terminal)
+              delivered on origin/main, by ancestry or by identical content on every file the branch
+              changed (terminal)
   STRANDED    worktree missing while the grain branch holds commits that neither the recorded PR
               nor origin/main is shown to carry: listed by `status` and by every `land` pass
               (#5558), never silently settled; the note says what was measured
@@ -524,12 +525,16 @@ class Landing:
         remote = out.split()[0] if rc == 0 and out.strip() else None
         return {'sha': local, 'fresh': (local == remote) if local and remote else None}
 
-    def branch_facts(self, branch, base, pr_head=None, targets=(), target=None):
+    def branch_facts(self, branch, base, pr_head=None, target=None):
         """What a grain branch still holds once its worktree is gone, read in the runtime clone.
 
         #5558: the worktree is gone, not the branch (the organ deletes neither). `base..tip` alone
         does not say the work is undelivered (review on 72e568b0): the recorded PR may carry it, or
         origin/main may already hold it, by ancestry or by a squash merge (identical content).
+        The squash test compares every file the branch changed, not only its targets (review on
+        0245fd9a): a change outside the targets that main lacks keeps the branch STRANDED. A branch
+        that merged origin/main also lists main's files; one main changed since reads as differing,
+        a visible STRANDED, never a silent GONE.
         None = not measurable (no runtime clone, unknown base, branch absent).
         """
         runtime = self.cfg['runtime']
@@ -553,16 +558,14 @@ class Landing:
             facts['past_target'] = count(f'{target["sha"]}..{tip}')
             facts['target_fresh'] = target.get('fresh')
             if facts['past_target']:
-                names = ''
-                for scope in ((['--', *targets] if targets else []), []):
-                    rc, names, _ = self.git(runtime, 'diff', '--name-only', base, tip, *scope)
-                    if rc == 0 and names.strip():
-                        break      # a target renamed on main since the scan: fall back to the whole diff
-                files = [n.strip() for n in names.splitlines() if n.strip()]
+                rc, names, _ = self.git(runtime, 'diff', '--name-only', base, tip)
+                files = [n.strip() for n in names.splitlines() if n.strip()] if rc == 0 else []
                 if files:
-                    rc, _, _ = self.git(runtime, 'diff', '--quiet', target['sha'], tip, '--', *files)
-                    facts['files'] = len(files)
-                    facts['same_content'] = rc == 0
+                    rc, out, _ = self.git(runtime, 'diff', '--name-only', target['sha'], tip, '--', *files)
+                    if rc == 0:
+                        facts['files'] = len(files)
+                        facts['differ'] = len([n for n in out.splitlines() if n.strip()])
+                        facts['same_content'] = facts['differ'] == 0
         return facts
 
     # ----- reconcile
@@ -616,7 +619,7 @@ class Landing:
                 if lost:
                     target = self.target_state()
                     futs = {gid: pool.submit(self.branch_facts, e['branch'], e['base'],
-                                             (e.get('pr') or {}).get('head'), e.get('targets') or [], target)
+                                             (e.get('pr') or {}).get('head'), target)
                             for gid, e in lost}
                     for gid, f in futs.items():
                         facts[gid] = dict(facts[gid], branch=f.result())
@@ -716,8 +719,8 @@ class Landing:
                          + ('' if fresh else ' (origin/main stale: fetch the runtime clone)' if fresh is False
                             else ' (origin/main freshness unverified)'))
             if 'same_content' in bf:
-                parts.append(f'its {bf.get("files")} file(s) differ on origin/main (undelivered, or changed '
-                             'on main since)')
+                parts.append(f'{bf.get("differ", bf.get("files"))} of its {bf.get("files")} file(s) differ on '
+                             'origin/main (undelivered, or changed on main since)')
         if not pr.get('number'):
             parts.append('no PR recorded')
         elif bf.get('past_pr') is None:
