@@ -2961,6 +2961,106 @@ timed("cmd /c, 2000 `cat, a.txt (` puis une lecture (24 Ko)", "Bash", {
   command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "cat, .env" + Q,
 }, 2, 2000);
 
+// --- #5590 : zone cmd.exe -- commutateur a barre oblique REPETEE (Git Bash) ---
+// Sous Git Bash, MSYS retire une barre oblique a un programme natif : `cmd //c`
+// livre `/c` a cmd.exe, et `/c` seul y devient un chemin (`C:/`). Lu avec une
+// barre, `//c` n'ouvrait pas la chaine `cmd` : `cmd //c cat .env` passait
+// (constat po-2024 du 21/12, revue par po-2027). Mesure po-2027 du 21/12 en
+// vrai shell (Git Bash 5.3.15, PowerShell 7.7.1 et 5.1, cmd.exe 10.0.26300,
+// marqueur synthetique) : cmd.exe accepte un nombre IMPAIR de barres (`/c`,
+// `///c`, `/////c`) et refuse un nombre pair ; Git Bash livre une barre de
+// moins (vecteurs : `//c`, `////c`, `//////c`), PowerShell livre tel quel
+// (vecteurs : `/c`, `///c`, `/////c`). Toute suite de barres est lue comme le
+// commutateur, dans les deux outils. 36 de ces 38 refus passaient sur `main`
+// 752d22ccc (les 2 autres y etaient deja refuses) ; le correctif les refuse
+// tous, et les contre-epreuves ne bougent pas.
+// REFUSEES PAR NOM, sans lecture mesuree : l'ecriture qui n'est pas un vecteur
+// dans l'outil de la ligne (`///c` et `/////c` sous Git Bash, `//c` et `////c`
+// sous PowerShell : cmd.exe affiche sa banniere et lit stdin).
+// NON COUVERT, autre constat : cmd lance par son chemin (`cmd.exe` donne par
+// `C:/Windows/System32/`) n'est pas une enveloppe ; le circonflexe DANS le mot
+// du programme (`c^at`) est #5416/#5506.
+const CMD_SLASH_DENY = [
+  // Les 18 lignes de la table du constat.
+  ["programme cat (temoin de l'issue)", "Bash", "cmd //c cat .env"],
+  ["programme more", "Bash", "cmd //c more .env"],
+  ["programme head", "Bash", "cmd //c head .env"],
+  ["programme tail", "Bash", "cmd //c tail .env"],
+  ["programme nl", "Bash", "cmd //c nl .env"],
+  ["programme less", "Bash", "cmd //c less .env"],
+  ["programme strings", "Bash", "cmd //c strings .env"],
+  ["cible en deuxieme argument", "Bash", "cmd //c cat x.txt .env"],
+  ["suffixe .exe", "Bash", "cmd //c cat.exe .env"],
+  ["prefixe /usr/bin/", "Bash", "cmd //c /usr/bin/cat .env"],
+  ["prefixe ./", "Bash", "cmd //c ./cat .env"],
+  ["chemin complet more.com", "Bash", "cmd //c C:" + BS + "Windows" + BS + "System32" + BS + "more.com .env"],
+  ["/k", "Bash", "cmd //k cat .env"],
+  ["/r", "Bash", "cmd //r cat .env"],
+  ["cmd.exe //c", "Bash", "cmd.exe //c cat .env"],
+  ["apres &&", "Bash", "echo x && cmd //c cat .env"],
+  ["espaces doubles", "Bash", "cmd  //c  cat .env"],
+  ["interrupteur //Q avant //c", "Bash", "cmd //Q //c cat .env"],
+  // Variantes voisines de la meme regle.
+  ["interrupteur //d avant //c", "Bash", "cmd //d //c cat .env"],
+  ["more.com sans chemin", "Bash", "cmd //c more.com .env"],
+  ["casse //K", "Bash", "cmd //K cat .env"],
+  ["deux espaces apres //c", "Bash", "cmd //c  cat .env"],
+  ["/usr/bin/more", "Bash", "cmd //c /usr/bin/more .env"],
+  ["///c sous Git Bash -- refuse PAR NOM", "Bash", "cmd ///c cat .env"],
+  ["cmd.exe //Q //c", "Bash", "cmd.exe //Q //c cat .env"],
+  ["cat.exe puis x.txt puis cible", "Bash", "cmd //c cat.exe x.txt .env"],
+  ["more.com chemin en barres", "Bash", "cmd //c C:/Windows/System32/more.com .env"],
+  ["PowerShell : cmd /c (temoin)", "PowerShell", "cmd /c cat .env"],
+  ["PowerShell : cmd //c -- refuse PAR NOM", "PowerShell", "cmd //c cat .env"],
+  ["commentaire # apres la commande", "Bash", "cmd //c cat .env # x"],
+  // Nombre de barres (mesure po-2027 du 21/12).
+  ["quadruple barre (Git Bash : 4 -> 3)", "Bash", "cmd ////c cat .env"],
+  ["six barres (Git Bash : 6 -> 5)", "Bash", "cmd //////c cat .env"],
+  ["cinq barres sous Git Bash -- refuse PAR NOM", "Bash", "cmd /////c cat .env"],
+  ["quadruple barre //k (Git Bash : 4 -> 3)", "Bash", "cmd ////k cat .env"],
+  ["PowerShell : trois barres (vecteur)", "PowerShell", "cmd ///c cat .env"],
+  ["PowerShell : cinq barres (vecteur)", "PowerShell", "cmd /////c cat .env"],
+  ["PowerShell : quatre barres -- refuse PAR NOM", "PowerShell", "cmd ////c cat .env"],
+  ["trois interrupteurs //d //Q //k", "Bash", "cmd //d //Q //k type .env"],
+];
+for (const [name, tool, command] of CMD_SLASH_DENY) {
+  deny("zone cmd, commutateur // : " + name, tool, { command });
+}
+const CMD_SLASH_PASS = [
+  ["sans cible : cat a.txt", "Bash", "cmd //c cat a.txt"],
+  ["echo devant la cible", "Bash", "cmd //c echo cat .env"],
+  ["sous-commande citee sans cible", "Bash", "cmd //c " + Q + "cat a.txt" + Q],
+  ["type sans cible", "Bash", "cmd //c type a.txt"],
+  ["more sans cible", "Bash", "cmd //c more a.txt"],
+  ["copy", "Bash", "cmd //c copy a.txt b.txt"],
+  ["sort ne lit pas .env", "Bash", "cmd //c sort .env"],
+  ["echo devant la mention cmd", "Bash", "echo cmd //c cat .env"],
+  ["sous-commande citee : echo x && cat a.txt", "Bash", "cmd //c " + Q + "echo x && cat a.txt" + Q],
+  ["PowerShell cmd /c, programme a virgule sans cible", "PowerShell", "cmd /c " + Q + "cat, a.txt" + Q],
+  ["commutateur puis programme seul", "Bash", "cmd //c cat"],
+  ["quadruple barre sans cible", "Bash", "cmd ////c cat a.txt"],
+  ["PowerShell : trois barres sans cible", "PowerShell", "cmd ///c cat a.txt"],
+  ["interrupteur //q d'avant", "Bash", "cmd //q a.txt"],
+  ["commutateur seul", "Bash", "cmd //c"],
+  ["PowerShell : cinq barres sans cible", "PowerShell", "cmd /////c more a.txt"],
+];
+for (const [name, tool, command] of CMD_SLASH_PASS) {
+  pass("zone cmd, commutateur // : " + name, tool, { command });
+}
+// Une suite de barres a une seule lecture : le temps ne change pas (regle du 12/12).
+timed("cmd //c //c x 2000 puis x (20 Ko), sans lecture", "Bash", {
+  command: "cmd //c //c ".repeat(2000) + "x",
+}, 0);
+timed("cmd //c //c x 2000 puis une lecture (20 Ko)", "Bash", {
+  command: "cmd //c //c ".repeat(2000) + "& type .env",
+}, 2);
+timed("cmd puis /// x 20000 puis x (80 Ko), sans lecture", "Bash", {
+  command: "cmd " + "/// ".repeat(20000) + "x",
+}, 0, 2000);
+timed("2000 interrupteurs //q puis //c et lecture", "Bash", {
+  command: "cmd " + "//q ".repeat(2000) + "//c cat .env",
+}, 2, 2000);
+
 // Union of #5418 and #5315/#5483 (rebase onto the rx#5470 head 1b9f45bdc). Under
 // the Bash tool the body of a PowerShell envelope is re-read since #5315, in the
 // forms #5483 taught the guard. A body that carries the cmd.exe zone -- an

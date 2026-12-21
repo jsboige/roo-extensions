@@ -185,6 +185,82 @@ segment lu sur l'index joint (2). **Temps** (ce siège, 17/12, 3 passages, meill
 corrigé 78–155 ms sur 2 000 à 8 000 programmes, `main` 61–89 ms, sans borne 6 456 ms à 2 000 et
 23 682 ms à 4 000 (×4 par doublement) — la borne rend la charge linéaire (0,10 à 0,12 s à 4 000).
 
+## Programmes externes sous `cmd.exe` : commutateur à barres obliques répétées (#5590)
+
+Sous Git Bash, MSYS retire **une** barre oblique d'un argument qui en porte plusieurs devant un
+programme natif : `cmd //c …` livre `/c` à cmd.exe. La chaîne `cmd` de #5418 lisait le commutateur
+avec une seule barre (`\/`) : `cmd //c` ne l'ouvrait pas, et un **programme externe** derrière `//c`
+passait — `cmd //c cat .env`, `cmd //c more .env`, `cmd //c head .env`… (constat `po-2024` du 21/12
+sur `main` `752d22ccc`). Le `type` interne restait couvert par la zone `cmd.exe` (section suivante :
+toute commande qui mentionne `cmd`), pas les programmes externes de #5418.
+
+- **Déclencheur** : la même chaîne `cmd` que #5418. Change la lecture des barres obliques, aux
+  **deux** endroits qui lisent un commutateur : le commutateur terminal (`\/+(?:c|k|r)`) et chaque
+  interrupteur d'avant (`CMD_SWITCH`, `\/+` au lieu de `\/`). La regarde négative `(?![ckr]\s)` et
+  le `[a-z]+` qui suit gardent une seule lecture : une suite de barres n'est prise ni pour `/c`,
+  `/k`, `/r` ni pour le début d'un autre interrupteur.
+- **Mesure** (`po-2027`, 21/12, cmd.exe 10.0.26300, Git Bash 5.3.15, PowerShell 7.7.1 et Windows
+  PowerShell 5.1, marqueur synthétique) : cmd.exe accepte un nombre **impair** de barres (`/c`,
+  `///c`, `/////c`, `///////c` exécutent) et refuse un nombre **pair** (bannière interactive, puis
+  lecture de l'entrée standard). Git Bash livre **une barre de moins** (`//c` → `/c`, `////c` →
+  `///c`, `//////c` → `/////c` ; `/c` seul devient `C:/`) ; PowerShell livre **tel quel**.
+  - vecteurs sous Git Bash (le marqueur est lu) : `//c`, `////c`, `//////c`, `//k`, `////k`, `//r`,
+    `//K`, `//Q //c`, `//d //c`, `cmd.exe //Q //c` ; sous PowerShell : `/c`, `///c`, `/////c` ;
+  - pas vecteurs sous Git Bash : `///c`, `/////c` ; sous PowerShell : `//c`, `////c`, `//////c` ;
+  - programme externe : `cmd //c cat`, `cmd //c cat.exe`, `cmd //c more.com` et
+    `cmd //c C:\Windows\System32\more.com` lisent (trouvés par le `PATH`).
+- **Refusé** (table du constat, `cat` pour l'exemple ; même chose pour `more`, `head`, `tail`, `nl`,
+  `less`, `strings`) : `cmd //c cat .env` ; la cible en deuxième argument (`cmd //c cat x.txt .env`) ;
+  le suffixe `.exe` ; les préfixes `/usr/bin/` et `./` ; le chemin complet de `more.com` ; `//k`,
+  `//r`, `//K` ; `cmd.exe //c` ; après `&&` (`echo x && cmd //c cat .env`) ; les espaces doubles ;
+  l'interrupteur `//Q` puis `//c` ; `//d //c` ; `cmd //d //Q //k type .env` ; le commentaire `#`
+  après la commande (`cmd //c cat .env # x`).
+- **Refusés par nom, sans lecture mesurée** : l'écriture qui n'est pas un vecteur dans l'outil de
+  la ligne — `cmd ///c cat .env` et `cmd /////c cat .env` sous Git Bash, `cmd //c cat .env` et
+  `cmd ////c cat .env` sous PowerShell. Le motif ne dépend pas de la parité : la forme serait un
+  vecteur dans l'autre outil.
+- **Passe, sur mesure** (rien n'est lu) : `cmd //c cat a.txt`, `cmd //c more a.txt`,
+  `cmd //c type a.txt`, `cmd //c copy a.txt b.txt`, `cmd //c sort .env` (`sort` hors liste),
+  `cmd //c echo cat .env`, `echo cmd //c cat .env` (la chaîne en texte), `cmd //c "cat a.txt"`,
+  `cmd //c "echo x && cat a.txt"`, `cmd /c "cat, a.txt"` (PowerShell), `cmd //c cat` (le
+  commutateur puis le programme seul), `cmd //c` (le commutateur seul), `cmd //q a.txt`,
+  `cmd ////c cat a.txt`, `cmd ///c cat a.txt` et `cmd /////c more a.txt` (PowerShell).
+- **Déjà refusés sur `main`** (le périmètre ne bouge pas) : `cmd //c "cat .env"`,
+  `cmd //c 'cat .env'`, `cmd /c cat .env`, `cmd //c cat, .env`, `cmd //c cat^ .env`,
+  `cmd //c type .env`.
+- **Non couvert, hors de ce correctif** : les barres obliques répétées derrière un `cmd` **lancé par
+  son chemin** (`C:\Windows\System32\cmd.exe //c cat .env`, `$COMSPEC //c cat .env`) n'ouvrent pas
+  la chaîne — famille « enveloppe par son chemin complet », consignée depuis la revue du 12/12
+  (#5331). Le circonflexe **dans** le mot du programme (`cmd //c c^at .env`) est #5416 / #5506.
+
+**Sonde** (61 formes du périmètre par le vrai hook — 38 refus attendus, 6 témoins, 17
+contre-épreuves — plus 5 formes hors périmètre ; `main` `752d22ccc` contre le correctif) : 36 formes
+changent, toutes du passage au refus ; 0 écart entre le correctif et l'attendu ; les témoins et les
+contre-épreuves rendent le même verdict des deux côtés, et les 5 formes hors périmètre passent des
+deux côtés.
+
+**Temps** (po-2027, 21/12, processus `node` complet, 3 passages, meilleur–pire) : les quatre formes
+chronométrées de la suite valent **95–233 ms** sur le correctif (`main` : 86–177 ms) — le doublement
+de la charge double le temps, la regarde négative `(?![ckr]\s)` et le `[a-z]+` gardent à chaque
+interrupteur une seule lecture de sa suite de barres. Sur `main`, la quatrième forme (2 000
+interrupteurs `//q` puis une lecture) rendait 0 — le `//c` terminal n'était pas vu — ; elle est
+refusée à présent, au même prix.
+
+**Suite** : la suite entière du garde est verte sur la branche. Le bloc joue 38 refus — 36 passaient
+sur `main`, les 2 autres étaient déjà refusés — et 16 contre-épreuves, qui rendent le même verdict
+des deux côtés. **Différentiel sur le corpus de la suite** (toutes les commandes que la suite joue,
+enregistrées pendant un passage, rejouées par le hook de `main` puis par le correctif) : 37 verdicts
+changent, tous vers le refus, et **tous** appartiennent à ce bloc ; aucune commande hors du bloc ne
+change ; les 21 commandes du bloc que le corpus porte déjà rendent le verdict attendu des deux
+côtés.
+
+**Mutation** (3 mutants joués sur une copie, tous **tués**) : le commutateur terminal à une seule
+barre (`\/(?:c|k|r)`) fait échouer tous les refus à deux barres du bloc ; les interrupteurs d'avant
+à une seule barre (`CMD_SWITCH` en `\/`) font échouer ceux qui en portent (`//Q //c`, `//d //c`,
+`cmd.exe //Q //c` et la forme chronométrée de 2 000 `//q`) ; un plafond de deux barres (`\/{1,2}`)
+fait échouer tous les refus de trois barres et plus. Chaque échec tombe dans ce bloc : aucun autre
+témoin de la suite ne bouge.
+
 ## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 
 `cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
@@ -215,7 +291,9 @@ est mentionné.
   que devant un blanc.
 - **Enveloppe** : `/c`, `/k`, et la forme `//c` de Git Bash (MSYS retire une barre oblique ; cmd.exe
   n'accepte pas `//c` nativement). `cmd /k type .env` et `cmd //c type .env` — lus par le shell,
-  passés par `main` — sont refusés depuis cette règle.
+  passés par `main` — sont refusés depuis cette règle. Les **programmes externes** derrière une suite
+  de barres obliques (`cmd //c cat .env`, `cmd ////c …`) sont refusés depuis #5590 (section
+  précédente) : cette règle-ci, pour sa part, ne relisait que `type`.
 - **Un `#` n'y ouvre rien, une duplication de flux n'y ferme rien** (merge de #5339 dans la PR #5308 ;
   mesure 14/12 sur `myia-web2`, cmd.exe 10.0.26100, marqueurs synthétiques) : le retrait du texte des
   commentaires (§ « Ce qui passe ») avait été appliqué dans la zone. Il y lisait un `#` comme un
