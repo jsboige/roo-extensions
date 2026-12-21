@@ -86,3 +86,124 @@ Describe "Get-WatchVerdict" {
         Get-WatchVerdict -Metered $true -Delta $heavy -ThresholdBytes 500MB -LastAlertEpoch 10000 -NowEpoch (10000 + 60 * 60) -CooldownMinutes 60 | Should -Be 'ALERT'
     }
 }
+
+Describe "New-WatchAlert" {
+    BeforeAll {
+        $script:newAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 620 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed'
+    }
+    It "Keeps the dashboard WARN wording" {
+        $script:newAlert.Content | Should -Match "^\[WARN\] Metered link: myia-po-2027 pulled 620 MB in 15 min over 'Jesse hotspot'"
+        $script:newAlert.Content | Should -Match 'adapter Wi-Fi, Windows cost Fixed'
+    }
+    It "Addresses the RooSync DM to the seat's Maintenance lane, from roo-extensions" {
+        $script:newAlert.RooSyncTo | Should -Be 'myia-po-2027:Maintenance'
+        $script:newAlert.RooSyncFrom | Should -Be 'myia-po-2027:roo-extensions'
+        $script:newAlert.RooSyncPriority | Should -Be 'HIGH'
+    }
+    It "Carries the measurement in the RooSync subject and body" {
+        $script:newAlert.RooSyncSubject | Should -Match '620 MB in 15 min'
+        $script:newAlert.RooSyncSubject | Should -Match 'Jesse hotspot'
+        $script:newAlert.RooSyncBody | Should -Be $script:newAlert.Content
+        $script:newAlert.RooSyncTags | Should -Contain 'metered-link'
+    }
+}
+
+Describe "Send-WatchAlert" {
+    BeforeAll {
+        $script:sendAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 620 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed'
+        function Invoke-SendAlertForTest {
+            param([scriptblock]$Invoke)
+            Send-WatchAlert -Alert $script:sendAlert -Machine 'myia-po-2027' -MessageId 'myia-po-2027:metered-watch:20261220T0100' `
+                -DashboardScript 'C:\rsm\scripts\rsm-dashboard-append.mjs' -RooSyncScript 'C:\rsm\scripts\send-roosync-message.mjs' -Invoke $Invoke
+        }
+        function Get-ArgValue {
+            param([string[]]$Arguments, [string]$Name)
+            $i = [Array]::IndexOf($Arguments, $Name)
+            if ($i -lt 0 -or ($i + 1) -ge $Arguments.Count) { return $null }
+            return $Arguments[$i + 1]
+        }
+    }
+    It "Calls both channels and counts the alert delivered when both accept" {
+        $calls = New-Object System.Collections.ArrayList
+        $invoke = {
+            param([string]$Script, [string[]]$Arguments)
+            [void]$calls.Add([pscustomobject]@{ Script = $Script; Arguments = $Arguments })
+            return 0
+        }
+        $r = Invoke-SendAlertForTest -Invoke $invoke
+        $r.Delivered | Should -BeTrue
+        $calls.Count | Should -Be 2
+        $calls[0].Script | Should -Be 'C:\rsm\scripts\rsm-dashboard-append.mjs'
+        $calls[1].Script | Should -Be 'C:\rsm\scripts\send-roosync-message.mjs'
+    }
+    It "Passes the dashboard CLI its usual arguments" {
+        $calls = New-Object System.Collections.ArrayList
+        $invoke = { param([string]$Script, [string[]]$Arguments) [void]$calls.Add($Arguments); return 0 }
+        $null = Invoke-SendAlertForTest -Invoke $invoke
+        $dash = $calls[0]
+        $dash.Count | Should -Be 10
+        (Get-ArgValue $dash '--machine') | Should -Be 'myia-po-2027'
+        (Get-ArgValue $dash '--dashboard') | Should -Be 'global'
+        (Get-ArgValue $dash '--message-id') | Should -Be 'myia-po-2027:metered-watch:20261220T0100'
+        (Get-ArgValue $dash '--author-workspace') | Should -Be 'roo-extensions'
+        (Get-ArgValue $dash '--content') | Should -Be $script:sendAlert.Content
+    }
+    It "Passes the RooSync CLI the HIGH DM addressed to the seat's Maintenance lane" {
+        $calls = New-Object System.Collections.ArrayList
+        $invoke = { param([string]$Script, [string[]]$Arguments) [void]$calls.Add($Arguments); return 0 }
+        $null = Invoke-SendAlertForTest -Invoke $invoke
+        $dm = $calls[1]
+        (Get-ArgValue $dm '--from') | Should -Be 'myia-po-2027:roo-extensions'
+        (Get-ArgValue $dm '--to') | Should -Be 'myia-po-2027:Maintenance'
+        (Get-ArgValue $dm '--priority') | Should -Be 'HIGH'
+        (Get-ArgValue $dm '--tags') | Should -Be 'metered-link,alert'
+        (Get-ArgValue $dm '--subject') | Should -Match '620 MB'
+        (Get-ArgValue $dm '--body') | Should -Match 'Jesse hotspot'
+    }
+    It "Still sends the DM when the dashboard post fails, and counts the alert delivered" {
+        $calls = New-Object System.Collections.ArrayList
+        $invoke = {
+            param([string]$Script, [string[]]$Arguments)
+            [void]$calls.Add([pscustomobject]@{ Script = $Script; Arguments = $Arguments })
+            if ($Script -like '*send-roosync-message.mjs') { return 0 }
+            return 1
+        }
+        $r = Invoke-SendAlertForTest -Invoke $invoke
+        $calls.Count | Should -Be 2
+        $r.DashboardExit | Should -Be 1
+        $r.RooSyncExit | Should -Be 0
+        $r.Delivered | Should -BeTrue
+    }
+    It "Still posts the dashboard entry when the DM fails, and counts the alert delivered" {
+        $calls = New-Object System.Collections.ArrayList
+        $invoke = {
+            param([string]$Script, [string[]]$Arguments)
+            [void]$calls.Add([pscustomobject]@{ Script = $Script; Arguments = $Arguments })
+            if ($Script -like '*send-roosync-message.mjs') { return 1 }
+            return 0
+        }
+        $r = Invoke-SendAlertForTest -Invoke $invoke
+        $calls.Count | Should -Be 2
+        $r.RooSyncExit | Should -Be 1
+        $r.Delivered | Should -BeTrue
+    }
+    It "Counts nothing delivered when both channels fail" {
+        $invoke = { param([string]$Script, [string[]]$Arguments) return 1 }
+        $r = Invoke-SendAlertForTest -Invoke $invoke
+        $r.Delivered | Should -BeFalse
+    }
+    It "A channel that throws does not stop the other" {
+        $calls = New-Object System.Collections.ArrayList
+        $invoke = {
+            param([string]$Script, [string[]]$Arguments)
+            [void]$calls.Add([pscustomobject]@{ Script = $Script; Arguments = $Arguments })
+            if ($Script -like '*rsm-dashboard-append.mjs') { throw 'node not found' }
+            return 0
+        }
+        $r = Invoke-SendAlertForTest -Invoke $invoke
+        $calls.Count | Should -Be 2
+        $r.DashboardExit | Should -Be -1
+        $r.DashboardError | Should -Match 'node not found'
+        $r.Delivered | Should -BeTrue
+    }
+}

@@ -34,6 +34,20 @@ voyage, lien facturé »), jamais une consigne à exécuter les yeux fermés.
 
 ---
 
+## 0. Le siège — la session qui exécute `/reprise`
+
+**La session qui exécute `/reprise` est le siège** (mandat user du 20/12, relayé par
+po-2025:claudish : « Si je parle à quelqu'un il devient le siège quelque soit le contexte. »). Elle
+reprend tous les mandats de la lane et arme sans attendre l'ancienne session, même derrière un
+verrou ou un cron ancien. Son premier post `workspace` est `[REPRISE] session=<id8>`
+(`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript `<id>.jsonl`), posté **une fois que
+`CronList` montre son cron armé** : ce post fait céder l'ancienne session (1.2), il ne part donc
+jamais avant la preuve du réarmement. Une session rendue (`/handover`) à qui le user tape
+`/reprise` redevient le siège : ce §0 prime sur le cas « session rendue » de 1.7, qui vaut pour
+un `/reprise` venu d'un pair ou d'un dispatch. Un doute sur le rôle ou
+le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : on garde le cron et on
+demande au coordinateur du workspace.
+
 ## 1. Cadence — le cron d'abord
 
 **Le cron se rétablit avant tout le reste** : avant le pré-vol (§4), avant tout bilan (§5). Trois
@@ -43,20 +57,25 @@ cas, une action chacun :
 |---|---|
 | **Manquant** — cette session est le titulaire de la lane, son cron de cycle est absent | `CronCreate`, une fois (1.3), puis `CronList` de preuve (1.5) |
 | **Déjà armé** — le cron de cycle de la lane est là, seul | ne rien créer ; ligne de preuve (1.5), avec le **dernier tir** ; lire le créneau (1.6) |
-| **Session rendue, worker, doublon ou titulaire incertain** (1.7) | ne rien créer ; dire lequel, avec la preuve |
+| **Session rendue ou worker** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
 1. `CronList`. Attendu : **un** job récurrent de cycle pour cette lane, **à la cadence que porte
    la lane** — directive user, mémoire du workspace, ou le `CronList` d'avant le redémarrage.
-   `41 */4` n'est que le **défaut** des exécuteurs z.ai (une lane peut tenir `41 */5` par
-   directive) ; pour ai-01, la ligne `CronCreate` fait foi dans `.claude/commands/coordinate.md`
+   `41 */5` n'est que le **défaut** des exécuteurs roo-extensions (mandat user du 15/12 ; une
+   autre lane tient la cadence de sa propre directive) ; pour ai-01, la ligne `CronCreate` fait foi dans `.claude/commands/coordinate.md`
    — fichier **projet** de roo-extensions, non déployé dans `~/.claude/commands/` : hors d'un
    checkout de ce dépôt ce renvoi ne résout pas, et il n'y a rien à y lire — c'est le cron du
    coordinateur qu'il porte, pas celui de la lane qui reprend. Ne la recopier ni ici ni ailleurs.
    **Outil non visible** (`CronList` ou `CronCreate` différé par la recherche d'outils) : le charger
    d'abord — `ToolSearch`, requête `select:CronList,CronCreate` — avant de dire « pas d'outil ».
 2. **Doublon** (deux jobs équivalents, ou une schtask qui tire la même lane) → `CronDelete` du
-   doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`). Ne jamais
-   demander au user de fermer une fenêtre.
+   doublon **dans la session qui le porte** (split-brain, `~/.claude/CLAUDE.md`) : le siège garde
+   le sien ; une session cède devant le `[REPRISE]` d'une **autre** session de sa machine **et** de
+   son workspace (`author.machineId`, `author.workspace` : le dashboard `workspace` est commun aux
+   machines), **plus récent que son propre `[REPRISE]`** (à défaut, que son premier post). Après
+   deux reprises le même jour, chacune lit le `[REPRISE]` de l'autre ; seule la plus ancienne en
+   trouve un plus récent que le sien : un seul siège reste, le plus récent. Céder = `CronDelete`
+   de **son** cron, `[HANDOVER]`. Ne jamais demander au user de fermer une fenêtre.
 3. **Manquant → créer**, et seulement si les trois conditions tiennent : (a) cette session est
    **le** titulaire de la lane (la conversation interactive que le user rouvre) ; (b) le **prompt
    exact** et la **cadence** de la lane sont connus (1.1) ; (c) `CronList` ne porte pas le cron de
@@ -82,12 +101,11 @@ cas, une action chacun :
    post :
    - **session rendue** — elle a fait `/handover` : ses crons sont vides **à dessein** et un
      successeur est nommé (`memory/handover-<lane>.md`, `[HANDOVER]`) → ne rien créer ; répondre
-     « session rendue, titulaire = <successeur> » ;
+     « session rendue, titulaire = <successeur> » — sauf `/reprise` tapé par le user (§0) ;
    - **worker** — lancé par une tâche planifiée, un WAKE ou un dispatch, pas la conversation que le
      user rouvre → il ne porte pas la cadence de la lane ; ne rien créer ;
-   - **doublon** — une autre session de la même lane tient déjà le cron → 2 ;
-   - **titulaire incertain** — deux sessions du même workspace, aucune mémoire de cadence → ne rien
-     créer sur une supposition ; `[ASK]` au coordinateur, `ListAgents` et `CronList` joints.
+   - **ancienne session** — une autre session de la même lane tient encore un cron : le siège
+     arme quand même, l'autre cède (2).
 8. **Lane voisine sans cron.** Le réarmement a lieu **dans la session titulaire** : je ne crée pas
    le cron d'une autre lane. Sur demande du coordinateur (#4343), `ListAgents` puis `SendMessage`
    au titulaire **connu**, une fois : il applique 1 à 5 chez lui et répond avec la ligne de preuve
@@ -103,7 +121,48 @@ cas, une action chacun :
 
 ## 2. Ce que le cycle précédent laissait à faire
 
-La source est le **canal**, pas la mémoire vive de la session morte.
+La source est le **canal** et la **fin de la conversation précédente** — pas la mémoire vive de la
+session morte.
+
+**D'abord : la fin de la conversation précédente, avant les canaux** (mandat user du 16/12, relayé
+par po-2023:Maintenance). La reprise a lieu dans une conversation neuve ; un résumé (compaction,
+passation) ou un `[DONE]` ne couvre pas la fin réelle. Elle se lit par `conversation_browser`,
+jamais le JSONL de session (#1785) :
+
+- `action:"current"` : l'id de la conversation de reprise — à écarter.
+- `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
+  `lastActivity` : sans filtre de machine la liste est tronquée (`pg_tier.truncated:true`, mesuré le
+  17/12) et la lane en sort dès qu'une autre machine a plus d'activité. Prendre la plus récente de
+  la lane.
+- `action:"view"`, sur `task_id` — avec un souligné ; `taskId` est l'alias de `summarize` et l'outil
+  le refuse — et sa valeur est le `taskId` rendu par `list` (`claude-d--Dev-roo-extensions--<uuid>`),
+  pas l'UUID nu de la session, qui rend « Task with ID '…' not found in cache » (mesuré le 17/12) —
+  (`view_mode:"single"` : sans lui le mode est `chain`, tout le fil ;
+  `detail_level:"summary"`, `smart_truncation:true`, `max_output_length` borné) :
+  `messageStart`/`messageEnd` comptent à partir de 0 et se prennent sur le `total` de l'en-tête
+  `messageRange` — seul compte qui borne, il diffère du `messageCount` de la liste ; la ligne
+  `Messages:` du `view` en est un troisième (mesuré : 4 635 contre 3 481, et 13 / 11 / 11) ; un
+  premier appel à la fin de la liste rend ce `total`, le second lit les dix derniers. `detailLevel`
+  est refusé par l'outil ; `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence** — la
+  lecture croit être bornée et lit le fil entier : ne jamais les passer à `view`. `max_output_length`
+  est un plafond dur : trop bas, il coupe la **fin** de la fenêtre (mesuré le 17/12 : 10 messages /
+  1 800 caractères → le dernier message est coupé ; 3 messages / 5 000 → entier) — le relever
+  jusqu'à un dernier message entier, ou réduire la fenêtre ; la fin est ce que la reprise cherche.
+
+**Organe des sessions de la lane** (claudish#1830 ; depuis un checkout claudish qui le porte) :
+`python <claudish>/scripts/seat-takeover.py --workspace <dossier de la lane> --me <id de session>`.
+Lecteur seul : le siège (la session du dernier message **tapé** par le user), les sessions qui
+doivent céder (`CEDE`, avec l'id du cron à supprimer chez elles), et ce que faisaient les
+précédentes. Exit 0 ou 1 : je suis le siège si la ligne `SEAT` porte mon id ; exit 3 : aucune
+interaction user lue, la session qui exécute `/reprise` est le siège (§0).
+
+Ce qui y est **entamé et pas fini** rejoint la liste ci-dessous, son artefact vérifié au 3 — pour un
+dépôt : le worktree (`git status`), les commits non poussés, la PR de la branche (`gh pr view`) et
+le fil de l'issue (`gh issue view --comments`). Si le dernier message stocké est **antérieur** au
+dernier post de la lane ou à l'heure du redémarrage, la fin réelle n'a pas été lue : le dire dans le
+rapport, ne pas conclure « rien d'entamé » (#5266 : des sessions restent hors du store). Un `list`
+ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **introuvable** : même
+cas — le dire **avec sa cause**, ne jamais conclure « rien d'entamé ».
 
 1. Dashboard workspace `section:"all"` : repérer le **dernier message de MA lane**
    (`author.machineId` + `author.workspace` explicites — un post d'une autre lane du même siège
@@ -155,7 +214,9 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 
 - Terminer ce qui était entamé **avant** de rapporter (commit + PR avant tout `[DONE]`).
 - Poster sur le dashboard workspace : ce qui a été **finalisé**, ce qui **reste**, et le **delta
-  d'état** depuis le dernier post. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
+  d'état** depuis le dernier post. Une ligne dit si la **fin de la conversation précédente** a été
+  lue (§2), ou pourquoi non — et, lue, **où la dernière tâche s'était arrêtée** : le dernier geste
+  sans suite, nommé. Preuves vérifiées à l'instant du rapport (`git cat-file -e`,
   `gh pr view --json state`).
 - **Zéro question bloquante** : une question va à l'entrée `ASK-USER` de la lane sur le dashboard
   `global` (le registre, mandat user 05/12), repostée sur changement, questions ouvertes seulement.
@@ -169,7 +230,12 @@ Le point qui intéresse l'agent : ce qui a changé **depuis son dernier post**.
 
 - Rejouer un cycle complet quand seul un reste manquait.
 - Créer un second cron « au cas où ».
-- Réarmer depuis une session rendue, un worker ou un doublon ; créer le cron d'une autre lane.
+- Attendre une session qui ne répond pas : une session muette n'est plus le siège.
+- Réarmer depuis une session rendue ou un worker ; créer le cron d'une autre lane.
 - Poster un `[DONE]` de reprise sans preuve relue.
 - Déduire « rien à faire » d'un canal muet.
+- Tenir un résumé (compaction, passation) ou un `[DONE]` pour la **fin réelle** de la conversation
+  précédente.
+- Lire une fin **illisible** — outil en échec, conversation absente, store en retard — comme « rien
+  n'était en cours » : la rapporter avec sa cause.
 - Poser une question au user : registre.

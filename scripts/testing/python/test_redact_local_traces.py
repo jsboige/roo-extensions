@@ -257,9 +257,11 @@ class OrganTestCase(unittest.TestCase):
                 self.assertNotIn(ALPHA, trace.read_text())
 
     def test_review_live_configs_are_not_rewritten(self):
+        # Sources de cles nommees (garde #5047 et configurations de services) : un
+        # `.json` sous ~/.claude* qui n'en est pas une est une trace (#5361).
         names = [".mcp.json", "mcp_settings.json", "prod.env", ".credentials.json",
                  ".netrc", "kubeconfig", "secrets.json", ".docker/config.json",
-                 ".ssh/id_ed25519", "appsettings.Production.json", ".claude/other.json"]
+                 ".ssh/id_ed25519", "appsettings.Production.json"]
         for name in names:
             with self.subTest(name=name):
                 target = self.write(self.corpus / name, ALPHA)
@@ -505,26 +507,46 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(self.entry(manifest, inner / "free.txt")["status"], "redacted")
         self.assertEqual(self.entry(manifest, outer / "free.txt")["status"], "redacted")
 
-    def test_live_key_files_are_refused_and_backups_are_redacted(self):
+    def test_live_key_files_and_their_backups_are_refused(self):
+        # Une sauvegarde de trousseau restaure la source : memes valeurs, aucun
+        # lecteur. La caviarder detruirait le point de restauration sans retirer
+        # le secret (#5361).
         live = [".env", ".env.production", ".claude.json", "credentials.json",
                 ".claude/settings.json", ".claudish/config.json"]
         backups = [".env.bak-20261019", ".env~", ".claude/settings.json.bak-20261019",
                    ".claude.json.backup"]
         for rel in live + backups:
             self.write(self.corpus / rel, f"ENTRY={ALPHA}\n")
+        # une sauvegarde qui ne restaure aucune source de cles reste une trace
+        trace_backup = self.write(self.corpus / "notes.txt.bak", FILLER * 2 + ALPHA)
 
         code, _, _, manifest = self.apply(self.corpus)
 
         self.assertEqual(code, 5)
         self.assert_coherent(manifest, "apply")
-        for rel in live:
+        for rel in live + backups:
             entry = self.entry(manifest, self.corpus / rel)
             self.assertEqual(entry["status"], "refused", rel)
             self.assertIn("fichier de cles vivant", entry["reason"])
             self.assertTrue(contains((self.corpus / rel).read_bytes(), VALUES), rel)
-        for rel in backups:
-            self.assertEqual(self.entry(manifest, self.corpus / rel)["status"], "redacted", rel)
-            self.assertFalse(contains((self.corpus / rel).read_bytes(), VALUES), rel)
+        self.assertEqual(self.entry(manifest, trace_backup)["status"], "redacted")
+        self.assertFalse(contains(trace_backup.read_bytes(), VALUES))
+
+    def test_a_session_json_under_claude_is_measurable(self):
+        session = self.write(self.corpus / ".claude" / "sessions" / "s1.json",
+                             json.dumps({"token": ALPHA}) + "\n")
+        plugin = self.write(self.corpus / ".claude" / "plugins" / "p.json",
+                            json.dumps({"name": BRAVO}) + "\n")
+
+        code, _, _, manifest = self.apply(self.corpus)
+
+        self.assertEqual(code, 0)
+        self.assert_coherent(manifest, "apply")
+        for path in (session, plugin):
+            self.assertEqual(self.entry(manifest, path)["status"], "redacted", path)
+            self.assertFalse(contains(path.read_bytes(), VALUES), path)
+        self.assertEqual(json.loads(session.read_text(encoding="utf-8")),
+                         {"token": "[REDACTED:DEMO_KEY_ALPHA]"})
 
     def test_the_keyring_itself_is_never_a_target(self):
         source = self.write(self.corpus / "source-keys.txt", f"DEMO_KEY_ALPHA={ALPHA}\n")
@@ -873,6 +895,51 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(trace.read_bytes().decode("utf-8"),
                          FILLER * 2 + "[REDACTED:REDACT_ORGAN_DEMO]\n")
 
+    def test_a_dsn_and_a_webhook_url_are_masked_by_default(self):
+        # noms standard du RSM : aucun KEY/TOKEN dans le nom, retenus par defaut ;
+        # le mot de passe d'un DSN est cherche aussi seul (#5361)
+        password = _synth("dsn-pass", 24)
+        hook_token = _synth("hook-token", 24)
+        dsn = f"postgres://store:{password}@db.example.invalid:5432/store"
+        hook = f"https://hooks.example.invalid/services/{hook_token}"
+        keyring = self.write(self.tmp / "rsm.env",
+                             f"UNIFIED_STORE_PG_URL={dsn}\n"
+                             f"NOTIFICATION_WEBHOOK_URL={hook}\n")
+        full = self.write(self.corpus / "full.log", FILLER * 2 + f"{dsn}\nhook={hook}\n")
+        bare = self.write(self.corpus / "bare.log", FILLER * 2 + f"mdp={password}\n")
+
+        code, out, err, manifest = self.apply(self.corpus, keyring=keyring)
+
+        self.assertEqual(code, 0, err)
+        self.assert_coherent(manifest, "apply")
+        for path in (full, bare):
+            self.assertEqual(self.entry(manifest, path)["status"], "redacted", path)
+            self.assertFalse(contains(path.read_bytes(), (password, hook_token)), path)
+        self.assertNotIn(password, out + err)
+        self.assertNotIn(hook_token, out + err)
+        dumped = json.dumps(manifest)
+        self.assertNotIn(password, dumped)
+        self.assertNotIn(hook_token, dumped)
+        names = manifest["secret_names"]
+        self.assertIn("UNIFIED_STORE_PG_URL", names)
+        self.assertIn("NOTIFICATION_WEBHOOK_URL", names)
+        self.assertIn("UNIFIED_STORE_PG_URL[password]", names)
+
+    def test_url_parts_are_derived_with_from_env(self):
+        password = _synth("env-pass", 24)
+        token = _synth("env-token", 24)
+        dsn = f"postgres://store:{password}@db.example.invalid:5432/store?token={token}"
+        trace = self.write(self.corpus / "env.log", FILLER * 2 + f"{password}\n{token}\n")
+
+        code, _, err, manifest = self.apply(
+            self.corpus, more=("--from-env", "DEMO_DSN"), env={"DEMO_DSN": dsn})
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.entry(manifest, trace)["status"], "redacted")
+        self.assertFalse(contains(trace.read_bytes(), (password, token)))
+        self.assertIn("DEMO_DSN[password]", manifest["secret_names"])
+        self.assertIn("DEMO_DSN[token]", manifest["secret_names"])
+
     def test_a_value_contained_in_a_mask_is_refused(self):
         keyring = self.write(self.tmp / "mask-keyring.env", "DEMO_KEY_TRAP=REDACTED\n")
         protected = self.write(self.corpus / "trace.log", FILLER * 2 + "REDACTED\n")
@@ -996,12 +1063,27 @@ class OrganTestCase(unittest.TestCase):
     def test_is_live_key_file(self):
         tmp = Path(self.tmp.name)
         live = [".env", ".ENV", ".env.production", ".claude.json", "credentials.json",
-                ".claude/settings.json", ".claudish/config.json"]
+                ".claude/settings.json", ".claude/settings.local.json",
+                ".claudish/config.json",
+                # sauvegardes d'une source de cles : memes valeurs, aucun lecteur
+                ".env.bak-20261019", ".env~", ".claude.json.backup",
+                ".claude/settings.json.bak-x"]
         for rel in live:
             self.assertTrue(rlt.is_live_key_file(tmp / rel), rel)
-        for rel in [".env.bak-20261019", ".env~",
-                    "config.json", ".claude/settings.json.bak-x", "env.md"]:
+        # ni une configuration vivante, ni la sauvegarde de l'une : une trace
+        for rel in ["config.json", "env.md", ".claude/sessions/abc.json",
+                    ".claude/plugins/p.json", ".claude/state/x.json", "notes.json.bak"]:
             self.assertFalse(rlt.is_live_key_file(tmp / rel), rel)
+
+    def test_url_secret_parts(self):
+        self.assertEqual(rlt.url_secret_parts("postgres://u:p4ssw0rd-x@h:5432/db"),
+                         [("password", "p4ssw0rd-x")])
+        parts = rlt.url_secret_parts("https://h/x?token=tok12345&page=2")
+        self.assertIn(("token", "tok12345"), parts)
+        self.assertNotIn("page", [tag for tag, _ in parts])
+        # la forme URL-decodee d'un mot de passe est cherchable en clair
+        self.assertIn(("password", "p@ss"), rlt.url_secret_parts("https://u:p%40ss@h/"))
+        self.assertEqual(rlt.url_secret_parts("pas une url"), [])
 
     def test_ordered_secrets_longest_first(self):
         # BRAVO (34) est la plus longue ; ALPHA (28) en est un prefixe ; CHARLIE (28)

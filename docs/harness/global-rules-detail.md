@@ -200,7 +200,7 @@ Le user arbitre **par pull, pas par push**. Une question posée en plein cycle l
 
 Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelés par lane, **personne ne voit l'ensemble des questions ouvertes**. Forme (a) arbitrée (dispatch c.22bis, doc + règle, pas de code) : chaque lane append **une entrée consolidée** (forme d'origine : en fin de session ; depuis #5051 et le mandat du 05/12 : sur changement, donc dès qu'une question naît) taguée `ASK-USER` sur le dashboard **`global`** — questions ouvertes uniquement, format 5 points ci-dessous, **une seule vue par lane** (pas une entrée par question). *(Depuis le mandat du 05/12, l'entrée globale **est** le registre : il n'y a plus de registre local dont elle serait la vue — voir « Emplacement canonique » ci-dessous.)* **Zéro question ouverte = pas d'entrée** — le canal reste silencieux quand il n'y a rien à arbitrer.
 
-**Postée seulement sur changement (#5051, décision user du 01/12/2026, option a).** Recensement du 30/11 : les entrées `ASK`/`ASK-USER` du `global` sont passées de 11,5 à 35,3 par jour en trois semaines, souvent pour reposter un ensemble inchangé (une lane a reposté les mêmes 10 questions trois fois en une heure). La lane reposte donc son entrée seulement quand l'ensemble ouvert change : question nouvelle ou close, question qui franchit un seuil d'âge de 7, 14 ou 30 jours, **ou entrée précédente condensée**. Ce dernier déclencheur vient de l'organe `collect_open_user_questions.py` : depuis le volet 2 de #5104 il lit **la vue vivante ET le journal archivé** du `global` — une entrée condensée reste donc visible par l'organe, et la seule lecture du `global` vivant ne suffit plus à la voir. La lecture du `global` à chaque cycle sert de contrôle : si la dernière entrée `ASK-USER` de la lane n'y figure plus, la lane la reposte.
+**Postée seulement sur changement (#5051, décision user du 01/12/2026, option a).** Recensement du 30/11 : les entrées `ASK`/`ASK-USER` du `global` sont passées de 11,5 à 35,3 par jour en trois semaines, souvent pour reposter un ensemble inchangé (une lane a reposté les mêmes 10 questions trois fois en une heure). La lane reposte donc son entrée seulement quand l'ensemble ouvert change : question nouvelle ou close, question qui franchit un seuil d'âge de 7, 14 ou 30 jours, **ou entrée précédente condensée**. Ce dernier déclencheur vient de l'organe `collect_open_user_questions.py` : depuis le volet 2 de #5104 il lit **la vue vivante ET le journal archivé** du `global` — une entrée condensée reste donc visible par l'organe, et la seule lecture du `global` vivant ne suffit plus à la voir. Depuis #5148 il lit en plus **les blocs épinglés** du `global` (un bloc par lane, écrit par son propriétaire, que la condensation ne réécrit ni n'archive) : un registre rangé là reste lisible par l'organe, et la déclaration la plus récente des trois lectures l'emporte, par lane. La lecture du `global` à chaque cycle sert de contrôle : si la dernière entrée `ASK-USER` de la lane n'y figure plus, la lane la reposte.
 
 ### Emplacement canonique et format
 
@@ -208,7 +208,7 @@ Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelé
 |---|---|
 | Emplacement | dashboard **`global`**, une entrée par lane taguée `ASK-USER` (mandat user 05/12) |
 | Mise à jour | reposte de l'entrée entière **sur changement** seulement (règles #5051 ci-dessus) ; une réponse user y est marquée close (date, par quoi) |
-| Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane ; formes lues et signal des lectures partielles : [`scripts/diagnostic/README.md`](../../../scripts/diagnostic/README.md) |
+| Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane — lue dans la vue vivante, le journal archivé **et les blocs épinglés** du `global` (#5148, un bloc par lane, que la condensation ne réécrit pas) ; formes lues et signal des lectures partielles : [`scripts/diagnostic/README.md`](../../../scripts/diagnostic/README.md) |
 | Ancien fichier `user-question-registry.md` | gelé en **historique** dans la mémoire de la lane ; il pointe vers le global et ne porte plus d'état |
 
 La dernière entrée `ASK-USER` d'une lane **remplace** les précédentes : une correction courte postée sous ce tag devient l'entrée lue et masque toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se poste donc en reprenant l'entrée entière. Fermer la dernière question ouverte = poster une entrée qui la marque close et n'en liste plus d'ouverte ; ensuite, plus d'entrée tant qu'aucune question ne naît (une entrée postée ne se modifie pas sur place).
@@ -504,7 +504,17 @@ Sur ai-01 (vérifié le 11/10) : pas de `permissions.ask`, pas de `blockReadsOut
 
 ## Split-Brain — un cron double dans la meme instance
 
-**Correction owner du 2026-10-20**, dite en interactif à `ai-01:Argumentum` et escaladée par cette lane (dashboard workspace roo-extensions, 20/10 00:37Z). Verbatim :
+*(Titre conservé pour l'ancre que cite le porteur ; depuis la correction du 20/12, le cas est une session figée par un crash dont le cron tire encore, à côté de la session de reprise.)*
+
+**Correction owner du 2026-12-20 : la session à qui le user parle est le siège.** Rapporté par `myia-po-2025:claudish` (post `global` `po2025-claudish-seat-titular-20261220T1042Z`, message à ai-01 de 10:45Z), après une série de crashs Claude Code suivis de reprises : po-2025:CoursIA et po-2026:CoursIA-3 sont restées bloquées jusqu'à une escalade manuelle du user. Verbatim relayé :
+
+> « Si je parle à quelqu'un il devient le siège quelque soit le contexte. »
+> « les lanes redémarrées à neuf ou en intéraction avec moi doivent reprendre tous les mandats des lanes précédentes, même si ces dernières avaient des locks et des crons pas proprement arrêtés. »
+> « la commande "reprise" doit assurer cette transition douce, avec un organe qui permet facilement de consulter ce que faisait la tâche précédente avant de s'arrêter. [...] souvent, un crash a figé la session précédente dont le cron court toujours. »
+
+Retiré du porteur par cette correction : « l'owner ne démarre jamais plus d'une instance d'une lane par machine » (il redémarre une lane à chaque crash), « l'une cachée et non interactive », et « mécanisme d'apparition non établi » (le mécanisme est rapporté par le user, verbatim ci-dessus : un crash fige la session sans tuer son processus, et son cron continue de tirer). Ajouté : le siège est la session de la dernière interaction user ; elle arme sans attendre, puis poste `[REPRISE] session=<id8>` **une fois que `CronList` montre son cron armé** — ce post est le seul déclencheur d'une cession, donc un `CronCreate` en échec chez le siège n'en provoque aucune et la lane ne reste jamais sans cron (ordre repris de claudish#1830, commit `59bc87d6f`). Une session cède (`CronDelete` de son propre cron, `[HANDOVER]`, rien de neuf commencé) devant le `[REPRISE]` d'une **autre** session, à deux conditions : il porte sa machine **et** son workspace (`author.machineId`, `author.workspace`) — le dashboard `workspace` est commun aux machines, et un `[REPRISE]` de po-2028:CoursIA-3 ne fait pas céder po-2026:CoursIA-3 (précision de po-2025:claudish, 20/12 11:00Z) ; et il est **plus récent que son propre `[REPRISE]`** (à défaut, que son premier post). Sans cette seconde condition, deux reprises le même jour se font céder l'une l'autre et la lane perd ses deux crons (revue web1 de rx#5556, 20/12 14:08Z) ; avec elle, seule la plus ancienne trouve un `[REPRISE]` plus récent que le sien. « Plus récent que son dernier post » ne suffit pas : une session dont le cycle enjambe le nouveau `[REPRISE]` poste après lui et ne céderait jamais (po-2025:claudish, même PR). Une session ne supprime jamais que **son** cron : lecture de « les autres doivent s'éteindre et te laisser la place » (verbatim user relayé par po-2025:CoursIA, `global` 20/12 10:26Z), retenue par roo-extensions sans question au registre parce que la preuve du réarmement du siège précède toujours la cession. Une session muette n'est pas prouvée morte : elle n'est simplement plus le siège. Côté `/reprise` : étape 0, et l'organe en lecture seule `scripts/seat-takeover.py` de claudish (#1830) à l'étape 2. Un cas réel du défaut corrigé : po-2026:CoursIA-3 a supprimé son propre cron `873f7971` en jugeant que le créneau appartenait à po-2028.
+
+**Correction owner du 2026-10-20** (en partie remplacée par celle du 20/12 ci-dessus), dite en interactif à `ai-01:Argumentum` et escaladée par cette lane (dashboard workspace roo-extensions, 20/10 00:37Z). Verbatim :
 
 > « Ca ne marche pas comme ça (mémorise et escalade pour que tous comprennnent). Je ne démarre jamais plus d'une instance d'une lane sur chaque machine. Quand vous avez 2 sessions actives, c'est qu'un double cron s'est mis en place dans la même instance et l'une des 2 sessions est cachée et non interactive »
 
@@ -520,7 +530,7 @@ La règle du 08/10 supposait **deux instances** (deux fenêtres) d'une même lan
 - Le doublon se supprime (`CronDelete`) **dans la session qui le porte**, annoncé avant le geste. Aucune session n'agit sur le cron d'une autre.
 - Jamais de cron ni de tâche planifiée pour « reprendre » une lane douteuse : deux tireurs refont le même cycle (escalade CoursIA-2, 07/10).
 
-**Mécanisme non établi** : on ne sait pas comment le second cron et la session cachée apparaissent. Cas connus : ai-01:Argumentum le 10/10, po-2023:Argumentum le 19/10 (crons aux minutes :53 et :23).
+**Mécanisme** (rapporté par le user le 20/12, verbatim plus haut ; aucune mesure citée ici) : un crash fige la session sans tuer son processus, et son cron continue de tirer à côté de la session de reprise. Cas antérieurs : ai-01:Argumentum le 10/10, po-2023:Argumentum le 19/10 (crons aux minutes :53 et :23).
 
 *Historique : la modalité « demander au user en clôture » (mandat 08/10, rapporté par `po-2025:Maintenance`) est retirée par cette correction.*
 
@@ -753,7 +763,7 @@ Ce qui a été retiré du carrier et reproduit ici parce qu'il n'existait nulle 
 - **MCP Tools** — « Config : `~/.claude.json` section `mcpServers.roo-state-manager` » (devient « `~/.claude.json` ») ; « pas `synthesis` » et la référence `conversation-browser-detailed.md`, retirés à la première tête, sont de retour dans le porteur (réparation 2).
 - **Délégation tier mini** — noms de presets restaurés dans le carrier après revue (`mini-summarizer`, `mini-repo-scan`, `mini-coder-fix`, `mini-web-research`) ; exemple de variante de casse : « `(fp8 ou FP8)` » ; « `subagent_type` inexistant » remplacé par « inerte ».
 - **Multi-Machine Ping-Pong** — rationale retiré : « un sub-agent n'a pas les tools, et un timer cree dans sa session mourrait avec lui » ; idem « les deux tirent au meme cycle ». Restaurés après revue : « il ne cherche pas de substituts » et « un worker planifie garde sa tache, sans cron de session par-dessus ». RooSync inter-machines (`roosync_messages(action:"inbox"|"send")`, choix du canal = échelle Q20) restauré dans la section MCP Tools.
-- **Split-Brain** — rien ne reste retiré après la réparation 2 (« l'une des deux est cachée et non interactive » et « ne pas inventer de cause » sont dans le porteur).
+- **Split-Brain** — après la réparation 2, « l'une des deux est cachée et non interactive » et « ne pas inventer de cause » étaient revenus dans le porteur ; la correction owner du 20/12 les retire de nouveau, avec « l'owner ne démarre jamais plus d'une instance » (voir § Split-Brain).
 
 ### Depuis les règles (passe 2)
 
@@ -776,10 +786,11 @@ La règle (UTF-8 sans BOM, dates UTC, pièges PS 5.1, build WSL borné) vit dans
 
 ## Always-Sonnet Sub-Agent — le vecteur d'héritage
 
-La règle (tout appel `Agent` fixe `model` ; `sonnet` par défaut ; exception opus/fable à trois conditions) vit dans `rules/always-sonnet-subagent.md`. Récit retiré à la passe 2 :
+La règle (tout appel `Agent` fixe `model` ; par défaut le tier sous le parent ; exception opus/fable à trois conditions) vit dans `rules/always-sonnet-subagent.md`. Récit retiré à la passe 2 :
 
 - Incident 2026-08-10 : 8 sub-agents `claude-opus-5` en 12 s sur `myia-po-2024`, tous routés vers native **par héritage du modèle parent** ; le proxy ne les bloque pas, la règle ferme le vecteur côté client.
 - Q-37 a (consigne user du 29/10) : le volume va au rôle haiku ; le motif de l'exception, l'héritage, ne change pas.
+- Consigne user du 20/12 (~00:05Z, session `myia-po-2025:claudish`, rapportée verbatim par cette lane) : « Globalement, les lanes sous Sonnet devraient utiliser des sous-agents sous Haiku, c'est le sens des choses ». Le défaut « `sonnet` » est **remplacé** par « le tier sous le parent » (Opus/Fable -> `sonnet`, Sonnet ou Haiku -> `haiku`). Mesure qui l'a motivée (registre du hub, 19/12 18:00-24:00Z) : aucun sous-agent haiku sous un parent Sonnet. Le rôle haiku n'est pas servi par le même fournisseur partout (swift local, Luna, MiniMax selon le siège) : la bascule déplace la charge vers ces fournisseurs, suivie côté hub.
 - Sans `model`, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic.
 
 ---

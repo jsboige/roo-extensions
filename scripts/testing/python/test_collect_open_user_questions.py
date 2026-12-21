@@ -1716,6 +1716,485 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual(lane["questions"], [])
         self.assertTrue(lane["unparsed_format"])
 
+    # ---- Volet 5 : la question écrite en PARAGRAPHE sous la déclaration ----
+    # Mesure du 13/12 (web1, vue du global) : deux entrées annoncent « 1
+    # question ouverte » et sont lues 0, rendues « non parsées ». La question
+    # tient en un paragraphe placé SOUS la déclaration, ses champs de mandat
+    # en ligne ; ni la déclaration ni une ligne listée ne la portent.
+
+    def test_paragraph_under_the_declaration_is_read(self):
+        # Mesure (po-2025:CoursIA, 12/12 02:20Z) : déclaration d'une ligne,
+        # puis UN paragraphe — sujet en tête, champs en ligne, pas d'âge.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 12/12 — 1 question ouverte, sans réponse depuis moins d'un jour.
+
+Un commit local est prêt ; son identité d'auteur comporte une adresse personnelle. Demande : qui signe le commit. Sans réponse : rien n'est publié. Recommandation : une adresse de lane. Échéance : aucune. Close quand : le commit est signé.
+
+Lane: a|ws
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertNotIn("a|ws", data["declaration_note_lanes"])
+        self.assertEqual(lane["question_count_open"], 1)
+        question = lane["questions"][0]
+        self.assertTrue(question["qid"].startswith("~Un commit local"), question)
+        self.assertEqual(question["state"], "open")
+        # La lane ne porte pas d'âge : rien n'est fabriqué.
+        self.assertIsNone(question["age_days"])
+        md = couq.render_markdown(data)
+        self.assertIn("- âge non porté — Un commit local est prêt", md)
+        self.assertNotIn("non parsée", md)
+
+    def test_paragraph_with_choices_and_a_labelled_age_is_read(self):
+        # Mesure (ai-01:CoursIA, 12/12 18:15Z) : le paragraphe porte un choix
+        # en forme fermée et un âge ÉTIQUETÉ (`Âge : 0 j.`), que `age_in` ne
+        # lit pas (ni préfixe, ni parenthèse).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte, ajoutée au registre vivant.
+
+Z23 — Les sessions cloud ouvrent depuis le 11/12 plus de PR que les lanes locales. Choix : (a) les garder ouvertes ; (b) les fermer. Recommandation : (b). Sans réponse : elles restent ouvertes. Close quand : tu écris (a) ou (b). Âge : 0 j.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertEqual(lane["question_count_open"], 1)
+        question = lane["questions"][0]
+        self.assertTrue(question["qid"].startswith("~Z23"), question)
+        self.assertEqual(question["state"], "open")
+        self.assertEqual(question["age_days"], 0)
+
+    def test_paragraph_age_reads_the_age_in_form_first(self):
+        # Les deux âges écrits : celui que lit `age_in` l'emporte.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Une fenêtre UAC de 10 s, sans réponse depuis 4 j. Demande : une fenêtre. Recommandation : tout de suite. Âge : 9 j.
+""")
+        data = self.data(path)
+        self.assertEqual(data["lanes"][0]["questions"][0]["age_days"], 4)
+
+    def test_paragraph_is_not_read_without_an_announced_count(self):
+        # Garde : sans compte annoncé, la lane ne dit pas ce qui est une
+        # question — le paragraphe n'est pas lu (l'état d'avant le volet).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — relais du coordinateur, pour mémoire.
+
+La question d'hier demandait une fenêtre UAC ; sans réponse le siège serait resté bloqué, et la recommandation en a été donnée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+
+    def test_paragraph_with_a_single_mandate_family_is_not_read(self):
+        # Garde : un seul champ du mandat en ligne, c'est du texte.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte ce cycle.
+
+Une fenêtre UAC de 10 s est nécessaire. Sans réponse : le siège reste bloqué.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 1 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_paragraph_is_not_read_once_the_announced_count_is_listed(self):
+        # Mesure (ai-01:LivresAgités, 13/12) : 4 annoncées, 4 listées, et deux
+        # « gestes » en paragraphe. L'entrée est saine : les paragraphes ne
+        # sont pas lus et aucune note ne se lève — la lecture ÉGALE l'annonce,
+        # la rendre sous « lecture diffère » serait un mot plus fort que la
+        # mesure.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **2 questions ouvertes.**
+
+**Geste 1 — 10 j — le message aux deux voisins.** Trois formulations prêtes. Sans réponse : rien ne part. Close quand : le message est envoyé.
+
+- **Q1** (2 j) — la première
+- **Q2** (3 j) — la seconde
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1", "Q2"])
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertNotIn("a|ws", data["declaration_note_lanes"])
+
+    def test_paragraph_reading_stops_at_the_announced_count(self):
+        # Borne connue : la lane dit une question ouverte et écrit deux
+        # paragraphes de mandat — le premier est lu, le second ne l'est pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Première question. Demande : un avis. Sans réponse : rien ne bouge. Recommandation : (a).
+
+Seconde question. Demande : un second avis. Sans réponse : rien ne bouge. Recommandation : (b).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]],
+                         ["~Première question. Deman"])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_paragraph_reads_a_closure_at_the_edge_of_its_age_parenthesis(self):
+        # #5214, même règle pour le paragraphe : la clôture se lit au bord de
+        # la parenthèse d'âge — `(4 j, close)` ferme, elle n'ouvre pas.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Un commit local est prêt ; son identité d'auteur comporte une adresse personnelle. Demande : qui signe le commit. Sans réponse : rien n'est publié. Recommandation : une adresse de lane (4 j, close).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["questions"][0]["state"], "closed")
+        self.assertEqual(lane["questions"][0]["age_days"], 4)
+        self.assertEqual(lane["question_count_open"], 0)
+        # Une question close n'est pas une question ouverte : l'écart se rend.
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 1 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_a_prose_closure_is_not_reopened_by_a_mandate_paragraph(self):
+        # Garde : une clôture en prose annonce 0 — un paragraphe de mandat ne
+        # rouvre pas ce que l'entrée vient de fermer.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — plus aucune question ouverte au 06/12 (reponses du 05/12).
+
+La question Q1 demandait une fenêtre UAC ; sans réponse le siège serait resté bloqué, et la recommandation en a été appliquée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertEqual(lane["status"], "closed")
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_a_mandate_field_line_is_not_a_paragraph_question(self):
+        # Mesure (po-2026:hermes-agent, 13/12) : le champ `5. *Échéance* :
+        # aucune. *Close quand* : …` porte deux familles — c'est un champ, il
+        # décrit la question listée, il n'en fait pas une seconde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+- **Q1** (0 j) — qui fusionne la PR ?
+
+1. *Ce qui se passe* : la PR ne change que des documents.
+2. *Échéance* : aucune. *Close quand* : la PR est fusionnée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_listed_question_line_is_not_read_again_as_a_paragraph(self):
+        # Garde : une question LISTÉE qui porte ses champs en ligne est une
+        # ligne listée — le paragraphe ne la lit pas une seconde fois.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+- **Q1** (0 j) — qui fusionne la PR ? Sans réponse : elle reste ouverte. Recommandation : (b).
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_table_row_is_not_read_again_as_a_paragraph(self):
+        # Garde : même règle pour la rangée de tableau (volet 4).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+| **Q1** (0 j) | oui/non : qui fusionne la PR ? Sans réponse : elle reste ouverte. Recommandation : (b). |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_the_declaration_line_is_not_read_as_a_paragraph(self):
+        # Garde : une déclaration de bloc qui résume le mandat (deux familles
+        # en ligne) reste une déclaration — elle n'est pas lue comme question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes. Sans réponse : les cycles continuent. Recommandation : répondre aux deux.
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_lowercase_declaration_line_is_not_read_as_a_paragraph(self):
+        # Garde (mutation M10, 13/12) : l'en-tête de service reconnaît
+        # `[ASK-USER]` en majuscules (`OTHER_HEADER_RE`), pas la déclaration en
+        # minuscules — c'est `ASK_USER_LINE_RE` (insensible à la casse) qui la
+        # tient hors du paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ask-user] a|ws — 2 questions ouvertes. Sans réponse : les cycles continuent. Recommandation : répondre aux deux.
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_table_header_is_not_read_as_a_paragraph_question(self):
+        # Garde (revue indépendante du 13/12, C3 ; 4 entrées d'archives
+        # `| # | Ce qui se passe | … |`) : l'en-tête d'un tableau et sa rangée
+        # de séparation sont de la STRUCTURE — pas une question. La rangée de
+        # valeurs, elle, n'est pas une ligne de service ; ici elle ne porte pas
+        # le mandat, elle n'est pas lue non plus.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+| Sujet | Demande | Sans réponse | Recommandation |
+|---|---|---|---|
+| Rotation du mot de passe | oui/non | reste faible | (b) |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 1 question(s) ouverte(s), 0 lue(s)"])
+
+    def test_a_table_row_closing_the_entry_is_read_without_raising(self):
+        # Dernière ligne de l'entrée : `_table_cells(None)` n'a pas de suite —
+        # la rangée ne lève pas (trouvé par le corpus d'archives le 13/12, pas
+        # par la suite) et se lit par le chemin du paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+| Rotation du mot de passe | oui/non | reste faible | Sans réponse : le service reste faible. Recommandation : (b). |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        question = lane["questions"][0]
+        self.assertEqual(question["qid"], "~| Rotation du mot de pas")
+        self.assertTrue(question["excerpt"].startswith("Rotation du mot de passe"))
+        self.assertEqual(question["state"], "open")
+
+    def test_a_table_row_with_two_qids_is_still_read_as_one_paragraph(self):
+        # L'autre bord de la garde d'en-tête (M18) : une rangée de VALEURS
+        # n'est pas de la structure. Refusée par `parse_table_row` (deux Qid),
+        # elle reste la question écrite en paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+| Sujet | Demande | Sans réponse | Recommandation |
+|---|---|---|---|
+| **Q-1** + **Q-2** | 19 j et 51 j | sans réponse, aucune ne redémarre. | Reco : une fenêtre pour les deux. |
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertTrue(lane["questions"][0]["qid"].startswith("~| Q-1 + Q-2"))
+        self.assertEqual(lane["questions"][0]["state"], "open")
+
+    def test_a_line_that_ends_with_a_colon_introduces_it_is_not_a_question(self):
+        # Garde (revue indépendante du 13/12, F3) : une ligne qui finit par
+        # deux points annonce ce qui suit — le corpus en porte une.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+**Les questions, une ligne chacune** (âge, ce qui est demandé, reco) :
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_an_intercom_tag_line_is_not_a_paragraph_question(self):
+        # Garde (revue indépendante du 13/12, C8) : un en-tête intercom
+        # (`[DONE] …`) décrit ce qui est fait, il ne pose pas une question.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+- **Q1** (2 j) — la première
+
+[DONE] Q0 traité : sans réponse du user, la recommandation (b) a été appliquée.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_single_mandate_family_with_a_closed_form_is_read(self):
+        # M19 (revue indépendante du 13/12, C5) : une seule famille
+        # (`sans réponse`) ET une demande en forme fermée (`oui/non`) — la
+        # règle de `carries_inline_mandate`, ici épinglée sur un paragraphe.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+
+Une fenêtre UAC de 10 s est nécessaire : oui/non. Sans réponse : le siège reste bloqué.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(len(lane["questions"]), 1)
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_a_line_held_entirely_in_bold_is_a_title_not_a_question(self):
+        # Garde (revue indépendante du 13/12) : un titre tout en gras annonce
+        # une liste — po-2024:CoursIA 29/10.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+**Ce qui demande une décision simple (oui/non)**
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_line_that_describes_the_registry_format_is_not_a_question(self):
+        # Garde (revue indépendante du 13/12, F3) : la phrase qui DÉCRIT le
+        # format du registre porte les familles du mandat et n'est pas une
+        # question (3 entrées d'archives). Les deux formes, pour que chaque
+        # garde tombe séparément.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+Chaque entrée porte, dans le registre : ce qui est demandé, ce qui arrive sans réponse, la recommandation de la lane et le critère de mort.
+
+Pour chaque question : ce qui est demandé · ma recommandation · ce qui se passe sans réponse.
+
+- **Q1** (2 j) — la première
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 2 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_listed_closed_question_does_not_take_the_paragraph_room(self):
+        # M14 (a) : la borne croit les questions listées OUVERTES — une listée
+        # close n'en consomme pas (ai-01:CoursIA 31/10).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — **1 question ouverte** (Q153 répondue « Go » et sortie).
+
+La méthode est proposée. Demande : un avis sur le mode de dépôt. Sans réponse : rien n'est déposé.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]],
+                         ["Q153", "~La méthode est proposée."])
+        self.assertEqual({q["qid"]: q["state"] for q in lane["questions"]},
+                         {"Q153": "closed", "~La méthode est proposée.": "open"})
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        # La borne, directement : une listée OUVERTE prend la place, une
+        # listée close ne la prend pas, `not_reposted` la retire.
+        lines = ["[ASK-USER] a|ws — 1 question ouverte.",
+                 "La méthode est proposée. Demande : un avis. Sans réponse : rien n'est déposé."]
+        self.assertEqual(couq.paragraph_questions(lines, [{"state": "open"}], 1), [])
+        self.assertEqual(len(couq.paragraph_questions(lines, [{"state": "closed"}], 1)), 1)
+        self.assertEqual(couq.paragraph_questions(lines, [], 1, not_reposted=1), [])
+
+    def test_the_paragraph_room_ignores_the_questions_the_entry_does_not_repost(self):
+        # M14 (b) : l'entrée dit ne pas reposter les autres ouvertes — ces 22
+        # ne sont pas de la place (po-2027:CoursIA 08/12, fixture B14).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 23 questions ouvertes ; cette entrée ne reposte donc pas les 22 autres.
+
+- **Q44** (2 j) — la première
+
+Contexte : sans réponse du user, la recommandation de la lane tient.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q44"])
+        self.assertEqual(lane["declaration_notes"],
+                         ["l'entrée ne reposte pas 22 autre(s) question(s) : 1 lue(s) ici",
+                          "annonce 23 question(s) ouverte(s), 1 lue(s)"])
+
+    def test_a_declaration_that_states_the_closure_leaves_no_paragraph_room(self):
+        # Garde (fixture de revue B13, 13/12) : la déclaration dit « plus
+        # aucune question ouverte ici » ; le compte de 30 vient d'AILLEURS
+        # (l'entrée précédente) — le paragraphe de contexte n'est pas une
+        # question de cette entrée.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — plus aucune question ouverte ici ; les 30 autres ouvertes sont dans l'entrée précédente.
+
+La demande d'hier portait sur une fenêtre UAC ; sans réponse le siège serait resté bloqué, et la recommandation en a été suivie.
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertEqual(lane["questions"], [])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["announced_open"], 30)
+        self.assertEqual(lane["declaration_notes"],
+                         ["annonce 30 question(s) ouverte(s), 0 lue(s)"])
+
     def test_prose_closure_reads_as_closed(self):
         # Mesure (ai-01:Argumentum, 06/12) : « plus aucune question ouverte »
         # sans jeton `[CLOS]` — lu « non parse » avant ce volet.
@@ -2974,6 +3453,483 @@ class JournalView(unittest.TestCase):
         self.assertIn("--journal-max-pages", err.getvalue())
 
 
+class PinnedBlocks(unittest.TestCase):
+    """#5148 — les blocs épinglés du `global` entrent dans la vue des questions.
+
+    Le bloc est vivant par construction (rangée de journal née archivée, que la
+    condensation ne réécrit ni n'archive — ms#2097) : une lane qui y range son
+    registre doit rester lisible, et le registre reste UN SEUL état — le bloc
+    et l'entrée d'intercom d'une même lane ne font pas deux vues (contrainte
+    de web2 du 06/12 : intercom, blocs et hors-global ne dérivent pas en
+    trois listes).
+
+    Aucun réseau ici : les blocs sont construits comme le serveur les sert
+    (`lane`, `machine`, `workspace`, `content`, `updatedAt`) et lus par la
+    primitive partagée `entries_from_messages`.
+    """
+
+    PINNED_NOW = "2026-12-12T20:00:00Z"
+    REGISTRY = "[ASK-USER] a|ws — 1 question\n\n- **Q1** (2 j) — un registre épinglé"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.organ = couq._load_store_reader()
+
+    def block(self, machine, workspace, content, updated_at):
+        """Un bloc, sous la forme que le serveur sert (`toPinnedView`)."""
+        return {"lane": f"{machine}:{workspace}", "machine": machine,
+                "workspace": workspace, "content": content,
+                "updatedAt": updated_at, "bytes": len(content.encode("utf-8")),
+                "stale": False, "ageDays": 0}
+
+    def served(self, blocks):
+        """Le rapport de la lecture, tel que le lecteur le rend."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "action": "read", "key": "global", "type": "global",
+            "pinned": blocks, "pinnedCount": len(blocks)}))
+        self.assertTrue(report["served"], report)
+        return report
+
+    def live_entry(self, ts, lane, body):
+        return {"ts": couq.parse_ts(ts), "lane": lane, "body": body,
+                "id": None, "tags": {"ask-user"}}
+
+    def board(self, entries=(), pinned=None):
+        board = {"path": "global", "type": "global", "entries": list(entries)}
+        if pinned is not None:
+            board["pinned"] = pinned
+        return board
+
+    def view(self, boards):
+        return couq.collect(boards, couq.parse_ts(self.PINNED_NOW))
+
+    # --- le bloc entre dans la vue -----------------------------------------
+
+    def test_a_pinned_block_with_an_ask_user_entry_is_rendered(self):
+        """Le critère de l'issue : un bloc épinglé portant une entrée ASK-USER
+        est rendu par le collecteur avec ses questions."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        lane = data["lanes"][0]
+        self.assertEqual(lane["source"], "pinned")
+        self.assertEqual([q["qid"] for q in lane["questions"]], ["Q1"])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(data["pinned"]["declarations"], 1)
+        self.assertEqual(data["pinned"]["lanes"], 1)
+        text = couq.render_markdown(data)
+        self.assertIn("a|ws (bloc épinglé du", text)
+        self.assertIn("**Q1**", text)
+        self.assertIn("Blocs épinglés du global", text)
+
+    def test_the_block_and_the_entry_of_a_lane_are_one_view(self):
+        """Le bloc plus récent que l'entrée remplace l'entrée — une seule
+        lane, une seule liste."""
+        live = self.live_entry("2026-12-10T10:00:00Z", "a|ws",
+                               "[ASK-USER] a|ws — 1 question\n\n- **Q9** (4 j) — ancienne")
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board([live], report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "pinned")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q1"])
+        self.assertEqual(data["superseded_entries"], 1)
+
+    def test_a_newer_entry_wins_over_an_older_block(self):
+        """La lane a republié après son bloc : c'est l'entrée, plus récente,
+        qui fait l'état."""
+        live = self.live_entry("2026-12-12T19:00:00Z", "a|ws",
+                               "[ASK-USER] a|ws — 1 question\n\n- **Q2** (0 j) — recente")
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board([live], report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "live")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q2"])
+
+    def test_a_block_without_the_ask_user_token_is_not_a_declaration(self):
+        """Un bloc peut porter autre chose qu'un registre (handover, lane
+        arrêtée) : il n'entre pas dans la vue, et le compte le dit — aucun
+        format de bloc n'est imposé."""
+        report = self.served([self.block(
+            "a", "ws", "Handover en attente du user — la lane ne repart pas",
+            "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["lanes"], [])
+        self.assertEqual(data["pinned"]["count"], 1)
+        self.assertEqual(data["pinned"]["declarations"], 0)
+
+    def test_an_unreadable_declaration_is_reported_not_skipped(self):
+        """Un bloc qui annonce des questions sans ligne reconnue reste visible
+        comme « format non parsé » (le même traitement qu'une entrée)."""
+        report = self.served([self.block(
+            "a", "ws", "[ASK-USER] a|ws — 2 questions\n\nDeux questions en texte libre.",
+            "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertTrue(data["lanes"][0]["unparsed_format"])
+        self.assertIn("format non parsé", couq.render_markdown(data))
+
+    def test_a_block_that_cannot_be_read_is_counted_not_skipped(self):
+        """Un bloc sans horodatage ne se lit pas : il est compté, avec son
+        motif — jamais sauté en silence."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "pinned": [
+                {"lane": "a:ws", "machine": "a", "workspace": "ws",
+                 "content": "[ASK-USER] a|ws"}]}))
+        self.assertTrue(report["served"], report)
+        self.assertEqual(report["entries"], [])
+        self.assertEqual(len(report["unread"]), 1)
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["lanes"], [])
+        self.assertTrue(any("bloc épinglé illisible" in w for w in data["warnings"]))
+
+    def unreadable(self, machine):
+        """Un bloc que le lecteur ne peut pas lire : pas d'horodatage."""
+        return {"lane": f"{machine}:ws", "machine": machine, "workspace": "ws",
+                "content": "[ASK-USER] " + machine + "|ws"}
+
+    def pinned_summary(self, data):
+        text = couq.render_markdown(data)
+        return next(line for line in text.splitlines()
+                    if "Blocs épinglés du global" in line)
+
+    def test_an_unreadable_block_shows_its_reason_in_the_markdown(self):
+        """Revue ai-01 de rx#5353 : la ligne de synthèse disait « 1 lu(s),
+        0 retenu(s)… 1 sans jeton ASK-USER » d'un bloc ILLISIBLE — lu alors
+        qu'il ne l'était pas, et sans son motif, qui ne vivait que dans
+        `warnings` (JSON). Le motif se lit sur la ligne."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "pinned": [self.unreadable("a")]}))
+        line = self.pinned_summary(self.view([self.board(pinned=report)]))
+        self.assertIn("0 lu(s)", line)
+        self.assertIn("1 illisible(s), non lu(s) : a:ws : horodatage absent", line)
+        self.assertNotIn("sans jeton ASK-USER", line)
+
+    def test_the_summary_counts_the_unread_apart_from_the_read(self):
+        """Un bloc lu sans registre et un bloc illisible : deux écarts, deux
+        comptes — l'illisible n'entre ni dans « lu(s) » ni dans « sans jeton
+        ASK-USER »."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": True, "pinned": [
+                self.block("a", "ws", "Handover en attente du user",
+                           "2026-12-12T18:00:00.000Z"),
+                self.unreadable("b")]}))
+        line = self.pinned_summary(self.view([self.board(pinned=report)]))
+        self.assertIn("1 lu(s)", line)
+        self.assertIn("1 sans jeton ASK-USER", line)
+        self.assertIn("1 illisible(s), non lu(s) : b:ws : horodatage absent", line)
+
+    # --- la trace du bloc dans le journal -----------------------------------
+
+    def trace(self, ts, lane, body, identifier=None, tags=("PINNED",)):
+        """La rangée de JOURNAL que laisse l'écriture d'un bloc, par la
+        primitive RÉELLE du census, depuis la forme serveur
+        (`writeRooSyncPinnedBlock`, ms#2097) : née archivée, tag `PINNED`,
+        id `<machine>:<workspace>:pinned-<horodatage>-<aléa>`, horodatée à
+        l'instant de l'écriture — celui que la vue épinglée sert pour le bloc.
+        `identifier` donné masque la marque de l'id ; `tags=()` la retire."""
+        machine, workspace = lane.split("|")
+        row = {"timestamp": ts,
+               "author": {"machineId": machine, "workspace": workspace},
+               "content": body, "tags": list(tags)}
+        if identifier is None:
+            stamp = couq.parse_ts(ts).strftime("%Y-%m-%dT%H%M%S")[:16]
+            row["id"] = f"{machine}:{workspace}:pinned-{stamp}-k3f9"
+        elif identifier:
+            row["id"] = identifier
+        return self.organ.census_entries([row])[0]
+
+    def journal(self, entries):
+        return entries, {"key": "global", "days": 7, "served": True,
+                         "count": len(entries), "unserved": []}
+
+    def test_a_block_wins_over_its_own_journal_trace(self):
+        """Cas A (revue ai-01 de rx#5353) : l'écriture du bloc a laissé une
+        rangée de journal au même horodatage. Le census la sert dès que le
+        bloc porte le jeton ASK-USER (balise OU jeton de tête) ; au tri
+        (vivant < bloc < journal, puis `>=` garde la dernière) elle passait
+        devant le bloc : la lane se lisait « journal », `pinned.lanes` à 0."""
+        written = "2026-12-12T18:00:00.000Z"
+        report = self.served([self.block("a", "ws", self.REGISTRY, written)])
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal(
+                                [self.trace(written, "a|ws", self.REGISTRY)]))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "pinned")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q1"])
+        self.assertEqual(data["pinned"]["lanes"], 1)
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+
+    def test_a_rewritten_block_wins_over_both_of_its_traces(self):
+        """Cas B : le bloc a été réécrit — deux rangées de trace, la dernière
+        à l'horodatage de la tête. Même perte, même correctif."""
+        first, head = "2026-12-11T09:00:00.000Z", "2026-12-12T18:00:00.000Z"
+        report = self.served([self.block("a", "ws", self.REGISTRY, head)])
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal([
+                                self.trace(first, "a|ws", self.REGISTRY),
+                                self.trace(head, "a|ws", self.REGISTRY)]))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["a|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "pinned")
+        self.assertEqual(data["pinned"]["lanes"], 1)
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 2)
+
+    def test_a_removed_block_is_not_listed_from_its_journal_trace(self):
+        """Cas C : le propriétaire a retiré son bloc (rangée de tête à
+        contenu vide, que la vue épinglée ne sert pas). La trace de
+        l'ancien bloc restait lisible 7 jours au journal : le registre retiré
+        se lisait encore ouvert. Une déclaration ARCHIVÉE d'une autre lane —
+        une entrée d'intercom, sans marque de trace — reste servie."""
+        report = self.served([])
+        other = self.live_entry("2026-12-12T08:00:00Z", "b|ws",
+                                "[ASK-USER] b|ws — 1 question\n\n- **Q7** (1 j) — archivee")
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal([
+                                self.trace("2026-12-12T18:00:00.000Z", "a|ws",
+                                           self.REGISTRY),
+                                dict(other, id="b:ws:ic-4d10", census=True)]))
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["b|ws"])
+        self.assertEqual(data["lanes"][0]["source"], "journal")
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]], ["Q7"])
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+        self.assertNotIn("a|ws", couq.render_markdown(data))
+
+    def test_each_trace_mark_alone_is_enough(self):
+        """Les deux marques demandées par la revue, chacune suffisante :
+        l'id (`:pinned-`) quand la balise manque, la balise `PINNED` quand
+        l'id ne porte pas la marque."""
+        written = "2026-12-12T18:00:00.000Z"
+        report = self.served([self.block("a", "ws", self.REGISTRY, written)])
+        for label, row in (("id sans balise",
+                            self.trace(written, "a|ws", self.REGISTRY, tags=())),
+                           ("balise sans marque d'id",
+                            self.trace(written, "a|ws", self.REGISTRY,
+                                       identifier="a:ws:ic-7f21"))):
+            with self.subTest(label):
+                data = couq.collect([self.board(pinned=report)],
+                                    couq.parse_ts(self.PINNED_NOW),
+                                    journal=self.journal([row]))
+                self.assertEqual(data["lanes"][0]["source"], "pinned")
+                self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+
+    def test_no_trace_dropped_leaves_the_report_as_it_was(self):
+        """Sans trace, le rapport du journal ne gagne pas la clé : un lecteur
+        ancien de `--json` y trouve ce qu'il y trouvait."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = couq.collect([self.board(pinned=report)],
+                            couq.parse_ts(self.PINNED_NOW), journal=self.journal([]))
+        self.assertNotIn("pinned_traces_dropped", data["journal"])
+
+    def test_an_unserved_pinned_view_no_longer_falls_back_on_a_trace(self):
+        """Limite mesurée du correctif : vue épinglée non servie (PG muet)
+        et journal servi — la trace du bloc ne sert plus de repli. La lane
+        n'est pas dans la vue, et la vue le DIT : le label « blocs épinglés
+        non lus » est en tête du bloc markdown."""
+        unserved = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": False, "pinnedWindow": "timeout"}))
+        data = couq.collect([self.board(pinned=unserved)],
+                            couq.parse_ts(self.PINNED_NOW),
+                            journal=self.journal([self.trace(
+                                "2026-12-12T18:00:00.000Z", "a|ws",
+                                self.REGISTRY)]))
+        self.assertEqual(data["lanes"], [])
+        self.assertFalse(data["pinned"]["served"])
+        self.assertEqual(data["journal"]["pinned_traces_dropped"], 1)
+        self.assertIn("**[BLOCS ÉPINGLÉS NON LUS :", couq.render_markdown(data))
+
+    def census_envelope(self, rows):
+        """Rangées census, forme SERVEUR, telle que `entries_from_messages`
+        les lit."""
+        return {"content": [{"type": "text", "text": json.dumps({
+            "success": True, "action": "census", "key": "global",
+            "type": "global", "messageCount": len(rows),
+            "pgCensusWindow": "complete", "leadingTokens": True,
+            "messages": rows})}]}
+
+    def test_main_keeps_the_block_as_the_state_when_the_journal_holds_its_trace(self):
+        """De bout en bout, par la VRAIE lecture du journal (le census, sa
+        primitive d'entrées) : le transport sert la trace du bloc en forme
+        serveur, `main` rend la lane depuis son bloc."""
+        written = "2026-12-12T18:00:00.000Z"
+        payload = {"success": True, "action": "read", "key": "global",
+                   "type": "global", "pinned": [
+                       {"lane": "a:ws", "machine": "a", "workspace": "ws",
+                        "content": self.REGISTRY, "updatedAt": written}],
+                   "pinnedCount": 1}
+        store_calls = []
+        store = self.store_transport(store_calls, payload)
+
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            if arguments.get("action") == "census":
+                return self.census_envelope([{
+                    "id": "a:ws:pinned-2026-12-12T18000-k3f9",
+                    "timestamp": written,
+                    "author": {"machineId": "a", "workspace": "ws"},
+                    "content": self.REGISTRY, "tags": ["PINNED"]}])
+            return store(arguments, url, bearer, timeout, return_rejected_text)
+
+        real = couq._load_store_reader()
+        self.addCleanup(setattr, couq, "_load_store_reader",
+                        getattr(couq, "_load_store_reader"))
+        couq._load_store_reader = lambda: self.FakeOrgan(real, transport)
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = couq.main(["--now", self.PINNED_NOW])
+        self.assertEqual(code, 0)
+        self.assertEqual(store_calls[0]["action"], "list", store_calls)
+        self.assertIn("a|ws (bloc épinglé du", out.getvalue())
+        self.assertNotIn("a|ws (entrée du", out.getvalue())
+
+    # --- une vue épinglée non servie se dit ---------------------------------
+
+    def test_an_unserved_pinned_view_is_labelled_and_keeps_exit_zero(self):
+        """PG muet, hôte sans moitié PG, hôte antérieur à la section : la vue
+        est étiquetée, le code de sortie ne bouge pas — jamais « aucun bloc »."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": False, "pinnedWindow": "timeout",
+            "message": "PostgreSQL n'a pas répondu (timeout)"}))
+        self.assertFalse(report["served"])
+        self.assertIn("timeout", report["reason"])
+        data = self.view([self.board(pinned=report)])
+        self.assertFalse(data["pinned"]["served"])
+        self.assertTrue(any("blocs épinglés du global non lus" in w
+                            for w in data["warnings"]))
+        text = couq.render_markdown(data)
+        self.assertIn("**[BLOCS ÉPINGLÉS NON LUS :", text)
+
+    def test_a_host_without_the_section_is_not_served_either(self):
+        """Un hôte antérieur à ms#2097 répond `success:false` sans
+        `pinnedWindow` : le motif est dans le message."""
+        report = couq.pinned_from_store_json(self.organ, json.dumps({
+            "success": False,
+            "message": "action=read ne sert que les sections v3"}))
+        self.assertFalse(report["served"])
+        self.assertIn("sections v3", report["reason"])
+
+    def test_no_pinned_block_leaves_the_markdown_unchanged(self):
+        """Une flotte sans bloc (l'état d'aujourd'hui) rend le même markdown
+        qu'avant : la lecture ne change rien quand elle n'a rien à dire."""
+        live = self.live_entry("2026-12-11T18:23:00Z", "a|ws",
+                               "[ASK-USER] a|ws — 1 question\n\n- **Q4** (26 j) — EPIC")
+        without = couq.render_markdown(self.view([self.board([live])]))
+        with_empty = couq.render_markdown(self.view([
+            self.board([live], {"served": True, "reason": None, "entries": [],
+                                "unread": []})]))
+        self.assertEqual(without, with_empty)
+
+    def test_the_file_channels_do_not_read_pinned(self):
+        """Un bloc vit dans le journal PostgreSQL : ni le miroir ni
+        `--dashboard-file` ne le portent (comme le journal)."""
+        path = self.root / "global.md"
+        path.write_text("### [2026-12-11T18:23:00.000Z] a|ws\n[tags: ASK-USER]\n\n"
+                        "- **Q4** (26 j, EPIC) — architecture\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            code = couq.main(["--dashboard-file", str(path), "--now",
+                               self.PINNED_NOW])
+        self.assertEqual(code, 0)
+        self.assertNotIn("ÉPINGLÉS", out.getvalue())
+        self.assertNotIn("ÉPINGLÉS", err.getvalue())
+
+    # --- la lecture du store -----------------------------------------------
+
+    class FakeOrgan:
+        """Le lecteur store réel, avec un transport bouchonné."""
+
+        def __init__(self, real, transport):
+            self._real = real
+            self._transport = transport
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def _load_transport(self):
+            return self._transport
+
+    def store_transport(self, calls, pinned_payload):
+        def transport(arguments, url, bearer, timeout=10.0,
+                      return_rejected_text=False):
+            calls.append(dict(arguments))
+            if arguments.get("action") == "list":
+                text = json.dumps({"success": True,
+                                   "dashboards": [{"key": "global"}]})
+            elif arguments.get("section") == "pinned":
+                text = json.dumps(pinned_payload)
+            else:
+                text = json.dumps({
+                    "success": True, "action": "read", "key": "global",
+                    "type": "global", "messageCount": 1,
+                    "data": {"intercom": {"messages": [{
+                        "id": "m-1", "timestamp": "2026-12-12T19:00:00.000Z",
+                        "author": {"machineId": "b", "workspace": "ws"},
+                        "content": "[ASK-USER] b|ws — 1 question\n\n"
+                                   "- **Q2** (0 j) — intercom",
+                        "tags": ["ASK-USER"]}]}}})
+            return {"content": [{"type": "text", "text": text}]}
+        return transport
+
+    def test_the_store_reads_the_pinned_section_of_the_global(self):
+        """Un appel de plus, sur le même transport, avec l'IDENTIFICATION du
+        `read` vivant (type) et la seule section changée."""
+        calls = []
+        payload = {"success": True, "action": "read", "key": "global",
+                   "type": "global", "pinned": [
+                       {"lane": "a:ws", "machine": "a", "workspace": "ws",
+                        "content": "[ASK-USER] a|ws — 1 question\n\n"
+                                   "- **Q1** (2 j) — un registre épinglé",
+                        "updatedAt": "2026-12-12T18:00:00.000Z"}],
+                   "pinnedCount": 1}
+        real = couq._load_store_reader()
+        for name in ("_load_store_reader",):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq._load_store_reader = lambda: self.FakeOrgan(
+            real, self.store_transport(calls, payload))
+        boards, errors = couq.load_dashboards_from_store("u", "b")
+        self.assertEqual(errors, [])
+        pinned_calls = [c for c in calls if c.get("section") == "pinned"]
+        self.assertEqual(len(pinned_calls), 1, calls)
+        self.assertEqual(pinned_calls[0]["type"], "global")
+        self.assertEqual(pinned_calls[0]["action"], "read")
+        self.assertTrue(boards[0]["pinned"]["served"])
+        self.assertEqual(len(boards[0]["pinned"]["entries"]), 1)
+        self.assertEqual(boards[0]["pinned"]["entries"][0]["lane"], "a|ws")
+        # L'intercom du `global` est toujours lu : les deux lectures coexistent.
+        self.assertEqual([e["lane"] for e in boards[0]["entries"]], ["b|ws"])
+
+    def test_main_renders_a_pinned_block_with_its_questions(self):
+        """Le critère de l'issue, de bout en bout : fixture, aucun MCP."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+
+        def fake_store(url, bearer, timeout=10.0, intercom_limit=500):
+            return [self.board(pinned=report)], []
+
+        def fake_journal(organ, url, bearer, now, days=couq.DEFAULT_JOURNAL_DAYS,
+                         timeout=30.0, max_pages=None, call=None):
+            return [], {"key": "global", "days": days, "served": True,
+                        "count": 0, "unserved": []}
+
+        for name in ("load_dashboards_from_store", "read_global_journal"):
+            self.addCleanup(setattr, couq, name, getattr(couq, name))
+        couq.load_dashboards_from_store = fake_store
+        couq.read_global_journal = fake_journal
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = couq.main(["--now", self.PINNED_NOW])
+        self.assertEqual(code, 0)
+        self.assertIn("a|ws (bloc épinglé du", out.getvalue())
+        self.assertIn("**Q1**", out.getvalue())
+
+
 class QuestionText(unittest.TestCase):
     """roo-extensions #5295 — `question_text` : le texte brut de chaque
     question, tel que le parseur de la déclaration la délimite.
@@ -3032,6 +3988,267 @@ class QuestionText(unittest.TestCase):
             "- **Q1** (3 j, x) — premiere question",
             "- Demandé : oui / non.",
             "- Sans réponse : rien ne bouge.",
+        ])
+
+    # --- roo-extensions #5509, volet 1 : une sonde n'appartient qu'à sa
+    # question (point 4 de ms#2170, décision `myia-ai-01` du 18/12) ---------
+
+    RUBRIC_AFTER_LAST_QUESTION = """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - Demandé : oui / non.
+%s
+- ms#2232 attend sa relecture.
+- pr:owner/repo#12 merged
+"""
+
+    def test_the_last_question_text_stops_at_a_foreign_rubric(self):
+        # Témoin du cas (i) de ms#2170 : les lignes écrites après la dernière
+        # question, sous une rubrique étrangère, ne sont plus rattachées à
+        # cette question — une sonde écrite là ne se lit plus comme la sienne.
+        # Les trois formes de titre mesurées sur le `global` (18/12 : 29
+        # titres dans la queue d'une question, 773 entrées).
+        for rubric in ("**Pour info**", "### Pour info",
+                       "**Pour info (relevé du jour)** :"):
+            with self.subTest(rubric=rubric):
+                path = self.dashboard("global.md",
+                                      self.RUBRIC_AFTER_LAST_QUESTION % rubric)
+                [question] = self.data(path)["lanes"][0]["questions"]
+                self.assertEqual(question["question_text"].splitlines(), [
+                    "- **Q1** (3 j, x) — premiere question",
+                    "- Demandé : oui / non.",
+                ])
+
+    def test_a_rubric_between_two_questions_ends_the_text_there(self):
+        # Même défaut, entre deux questions : la rubrique n'est le texte
+        # d'aucune des deux — le cas (i) n'est pas propre à la dernière.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+**Pour info**
+- pr:owner/repo#12 merged
+- **Q2** (4 j, y) — seconde question
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["question_text"] for q in questions], [
+            "- **Q1** (3 j, x) — premiere question",
+            "- **Q2** (4 j, y) — seconde question",
+        ])
+
+    def test_field_lines_are_not_rubrics(self):
+        # Les lignes de champ du mandat restent dans le texte de leur question
+        # : une puce, une numérotation, un gras suivi de son texte, une fin
+        # par deux points — aucune n'est un titre (mesuré le 18/12 : 47
+        # lignes finissant par deux points dans la queue d'une question, les
+        # champs du mandat presque toutes).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+  - Ce qui se passe : le hub tourne sur une image du 16/12.
+  1. **Ce qui est demandé** :
+  **Ce qui arrive sans réponse** : rien ne bouge.
+  - Pour info : le registre suit.
+  Faits sans question user (prose du cycle) :
+  - **Une phrase entière en gras.** suivie de sa fin : elle reste un champ.
+""")
+        [question] = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual(question["question_text"].count("\n"), 6)
+
+    def test_a_field_written_as_a_standalone_title_ends_the_text(self):
+        # Un libellé de champ écrit comme un titre (tout en gras, rien
+        # derrière) est lu comme une rubrique : la règle d'écriture dit
+        # « une sonde s'écrit directement sous sa question » (page d'usage).
+        # Une sonde écrite dessous est comptée orpheline, jamais perdue en
+        # silence.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q1** (3 j, x) — premiere question
+**Ce qui est demandé**
+- (a) ou (b).
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"],
+                         "- **Q1** (3 j, x) — premiere question")
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+
+    def test_a_probe_under_a_foreign_rubric_is_counted_orphan(self):
+        # La sonde détachée du cas (i) ne disparaît pas : elle est comptée,
+        # et dite dans `warnings` — que l'action `user_questions` du RSM
+        # relaie telle quelle.
+        path = self.dashboard("global.md", self.RUBRIC_AFTER_LAST_QUESTION
+                              % "**Pour info**")
+        data = self.data(path)
+        [lane] = data["lanes"]
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+        [warning] = [w for w in data["warnings"] if "sonde" in w]
+        self.assertEqual(warning, "a|ws : 1 ligne(s) de sonde rattachée(s) à "
+                         "aucune question lue — 1 orpheline(s), 0 perdue(s) "
+                         "d'une question absorbée (entrée du "
+                         "2026-11-17T18:23:00+00:00)")
+
+    def test_a_probe_between_the_declaration_and_the_first_question_is_orphan(
+            self):
+        # Cas (iii) de ms#2170 : une sonde écrite entre la ligne de
+        # déclaration et la première question n'appartient à aucune.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- msg:ask-user-a-ws-20261209 replied
+- **Q1** (3 j, x) — premiere question
+""")
+        [lane] = self.data(path)["lanes"]
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+        self.assertNotIn("msg:ask-user-a-ws-20261209",
+                         lane["questions"][0]["question_text"])
+
+    def test_a_probe_of_a_bullet_absorbed_by_a_table_row_is_counted_lost(self):
+        # Cas (ii) de ms#2170 : la question posée en puce avec sa sonde, puis
+        # reprise en rangée de tableau, ne garde que sa rangée. La sonde de
+        # la puce est comptée perdue — plus jamais sans signal.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q9** (3 j) — un choix
+  - pr:owner/repo#9 merged
+| Q (âge) | Demandé |
+|---|---|
+| **Q9** (3 j) | a / b |
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"], "| **Q9** (3 j) | a / b |")
+        self.assertEqual(lane["unattached_probes"], {"lost": 1, "orphan": 0})
+
+    def test_a_probe_directly_under_its_question_raises_no_signal(self):
+        # La forme mesurée sur le `global` (po-2024:CoursIA, 16/12) : la
+        # sonde ouvre la ligne juste sous sa question, les champs suivent.
+        # Ni clé, ni avertissement : le champ n'existe que sur un écart.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- **Q-SLOT-32501** (0 j) — Où ranger le carnet (issue #32501) ?
+- issue:owner/repo#32501 closed
+- Ce qui se passe : trois carnets annexes existent déjà.
+- Demandé : un choix, (a), (b) ou (c).
+""")
+        data = self.data(path)
+        [lane] = data["lanes"]
+        self.assertNotIn("unattached_probes", lane)
+        self.assertEqual(data["warnings"], [])
+        self.assertEqual(lane["questions"][0]["question_text"].splitlines()[1],
+                         "- issue:owner/repo#32501 closed")
+
+    def test_a_probe_line_outside_the_grammar_is_still_counted(self):
+        # Le signal porte sur la LIGNE, pas sur sa grammaire : `pr:owner#7
+        # merged` est hors grammaire (lu `probe-malformed` par le RSM), la
+        # ligne reste une sonde écrite — et rattachée à personne ici.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- pr:owner#7 merged
+- **Q1** (3 j, x) — premiere question
+""")
+        [lane] = self.data(path)["lanes"]
+        self.assertEqual(lane["unattached_probes"], {"lost": 0, "orphan": 1})
+
+    def test_a_closed_entry_raises_no_probe_signal(self):
+        # Une entrée close ne porte aucune question ouverte : une ligne de
+        # sonde qui y traîne ne dit rien, elle n'est pas comptée.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER][CLOS] a|ws — plus aucune question ouverte.
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        self.assertNotIn("unattached_probes", lane)
+
+    def test_a_foreign_line_without_the_form_of_a_title_does_not_cut(self):
+        # Borne du cas (i), mesurée le 18/12 : seul un TITRE arrête le texte.
+        # Une ligne étrangère sans forme de titre (une phrase finissant par
+        # deux points) ne coupe pas — une sonde écrite dessous reste dans le
+        # texte de la question qui précède, et n'est pas comptée. C'est le
+        # sens sûr (la question ne peut que perdre une sonde), et la règle
+        # d'écriture de la page d'usage le couvre : rien entre une question
+        # et sa sonde.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 1 question ouverte.
+- **Q1** (3 j, x) — premiere question
+Pour memoire, sans objet pour le registre :
+- pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        [question] = lane["questions"]
+        self.assertEqual(question["question_text"].splitlines(), [
+            "- **Q1** (3 j, x) — premiere question",
+            "Pour memoire, sans objet pour le registre :",
+            "- pr:owner/repo#12 merged",
+        ])
+        self.assertNotIn("unattached_probes", lane)
+
+    def test_a_probe_under_a_table_is_attached_to_the_last_row_and_not_counted(
+            self):
+        # Borne mesurée le 18/12 : une sonde écrite sous un tableau entre
+        # dans le texte de la dernière rangée — elle est rattachée, donc
+        # non comptée — et l'action `user_questions` du RSM ne donne à la
+        # grammaire que la rangée : la sonde n'y est pas lue. Une question
+        # posée en tableau ne porte pas de sonde (page d'usage).
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+| Q (âge) | Demandé |
+|---|---|
+| **Q4** (49 j) | a / b |
+| **Q5** (2 j) | a / b |
+
+pr:owner/repo#12 merged
+""")
+        [lane] = self.data(path)["lanes"]
+        questions = lane["questions"]
+        self.assertEqual([q["qid"] for q in questions], ["Q4", "Q5"])
+        self.assertEqual(questions[0]["question_text"],
+                         "| **Q4** (49 j) | a / b |")
+        self.assertEqual(questions[1]["question_text"].splitlines(), [
+            "| **Q5** (2 j) | a / b |",
+            "pr:owner/repo#12 merged",
+        ])
+        self.assertNotIn("unattached_probes", lane)
+
+    def test_a_paragraph_question_keeps_its_line_in_the_reading_order(self):
+        # #5104 volet 5 + #5295 : le paragraphe est lu APRÈS la boucle des
+        # lignes ; il se replace à sa ligne, sinon `question_text` (qui court
+        # jusqu'à l'index suivant) lui donnerait le texte de la question
+        # listée en dessous — et le rendrait après elle dans l'ordre de lecture.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws — 2 questions ouvertes.
+
+Le relais expire. Demande : oui/non. Sans réponse : le service tombe.
+- **Q7** (3 j, x) — seconde question
+  - Demande : a / b.
+""")
+        questions = self.data(path)["lanes"][0]["questions"]
+        self.assertEqual([q["qid"] for q in questions],
+                         ["~Le relais expire. Demand", "Q7"])
+        self.assertEqual(questions[0]["question_text"],
+                         "Le relais expire. Demande : oui/non. "
+                         "Sans réponse : le service tombe.")
+        self.assertEqual(questions[1]["question_text"].splitlines(), [
+            "- **Q7** (3 j, x) — seconde question",
+            "- Demande : a / b.",
         ])
 
     def test_a_probe_line_under_the_question_is_in_its_text(self):
@@ -3152,6 +4369,757 @@ pr:owner/repo#12 merged
         self.assertEqual(code, 0)
         self.assertIn("premiere question", out.getvalue())
         self.assertNotIn("champ-visible-en-json-seulement", out.getvalue())
+
+
+class Volet6ClosedAfterParenAndNewCount(unittest.TestCase):
+    """#5104 volet 6 — deux lectures fausses mesurées sur la vue du 15/12.
+
+    (D) Une question que l'entrée DIT close était rendue OUVERTE
+    (myia-po-2028:vllm, 14/12 23:49Z) : `[ASK-USER] … — **0 question ouverte,
+    1 close.** Entrée retirée : Q-gh-jeton (ouverte le 12/12, sans réponse
+    depuis 3 j) est close — …`. Le mot de champ « sans réponse » vit DANS la
+    parenthèse d'âge : FIELD_TAIL_RE coupait le sujet avant la marque « est
+    close », et la branche `Qid (paren) copula marque` de CLOSED_HINT_RE était
+    morte. La parenthèse attachée au Qid se saute désormais avant la coupe.
+
+    (A) « N question(s) nouvelle(s) » n'était pas un compte annoncé : à défaut
+    de compte « ouvert », `announced_open` rendait None, la lecture des
+    paragraphes (volet 5) s'arrêtait là, et la question restait HORS de la vue
+    (myia-ai-01:CoursIA, 15/12 01:02Z, Z30). Le compte des nouvelles en tient
+    lieu SEULEMENT quand aucun compte « ouvert » n'est écrit, et jamais sous sa
+    forme zéro (« aucune question nouvelle » ne dit pas combien restent
+    ouvertes)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths, name="global.md"):
+        argv = []
+        for path in paths or (self.dashboard(name, ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def lane(self, text):
+        return self.data(self.dashboard("global.md",
+                                        "### [2026-11-17T18:23:00.000Z] a|ws\n"
+                                        "[tags: ASK-USER]\n\n" + text))["lanes"][0]
+
+    # --- (D) la marque de clôture écrite après la parenthèse attachée -------
+
+    def test_the_measured_po2028_entry_is_read_closed(self):
+        lane = self.lane("[ASK-USER] myia-po-2028:vllm — 15/12 ~23:49Z — "
+                         "**0 question ouverte, 1 close.** Entrée retirée : "
+                         "Q-gh-jeton (ouverte le 12/12, sans réponse depuis 3 j) "
+                         "est close — `gh auth status` mesuré ce cycle : compte "
+                         "lu, id rendu. Aucune question nouvelle.")
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 1)
+        [question] = lane["questions"]
+        self.assertEqual(question["qid"], "Q-gh-jeton")
+        self.assertEqual(question["state"], "closed")
+        self.assertEqual(question["age_days"], 3)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_field_word_inside_the_paren_does_not_hide_the_marks(self):
+        cases = {
+            "Q1 (2 j, sans réponse depuis 2 j) est close": "closed",
+            "Q2 (1 j, sans réponse) a été fermée le 06/12": "closed",
+            "Q3 (0 j, sans réponse) est retirée": "closed",
+            "Q4 (0 j, sans réponse) est répondue « OK Go »": "closed",
+            # la garde #5228/#5247 vit dans la suite : une réponse partielle
+            # ne ferme pas, même quand le sujet commence après la parenthèse.
+            "Q5 (0 j, sans réponse) est répondue « OK pour a) » — b) reste posé ?":
+                "open",
+            # les formes négatives ou conditionnelles restent OUVERTES — la
+            # direction coûteuse est la question close lue ouverte, mais une
+            # ouverte qui disparaît de la vue l'est autant.
+            "Q6 (2 j, sans réponse depuis 2 j) n'est pas close": "open",
+            "Q7 (2 j, sans réponse depuis 2 j) reste ouverte": "open",
+            "Q8 (2 j, sans réponse depuis 2 j) semble close": "open",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                lane = self.lane("[ASK-USER] a|ws — entrée retirée : " + text)
+                [question] = lane["questions"]
+                self.assertEqual(question["state"], expected)
+
+    def test_a_text_without_a_leading_qid_paren_is_unchanged(self):
+        # La coupe au premier champ reste ce qu'elle était partout ailleurs.
+        self.assertEqual(couq._finish_question("Q9", None,
+                                               "Q9 — sans réponse depuis 4 j — close quand : "
+                                               "réponse écrite")["state"], "open")
+        self.assertEqual(couq._finish_question("Q10", None,
+                                               "Q10 (12 j, aucun choix fermé) — le choix reste "
+                                               "à trancher")["state"], "open")
+
+    def test_a_bullet_line_with_the_same_shape_still_reads_closed(self):
+        # La forme à puce retire déjà la tête (QID_HEAD_RE) : le volet ne la
+        # change pas, la parenthèse seule portait la marque.
+        lane = self.lane("[ASK-USER] a|ws — une question close.\n\n"
+                         "- **Q11 (3 j, sans réponse depuis 3 j)** est close")
+        self.assertEqual(lane["questions"][0]["state"], "closed")
+
+    # --- (A) « N question(s) nouvelle(s) » : le compte de secours ------------
+
+    def test_the_measured_ai01_paragraph_is_read(self):
+        lane = self.lane("[ASK-USER] myia-ai-01:CoursIA — 15/12 01:05Z — "
+                         "**relevé du registre vivant : 38 réponses "
+                         "enregistrées et relayées aux lanes.**\n\n"
+                         "**1 question nouvelle (Z30)** — *Ce qui se passe* : "
+                         "le Doc n'est plus régénéré. *Demandé* : accepter la "
+                         "page d'autorisation (oui / plus tard). *Sans réponse* : "
+                         "relevés en lecture seule, Doc figé. *Reco* : oui. "
+                         "*Close quand* : un export DOCX réussit.")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 1)
+        [question] = lane["questions"]
+        self.assertEqual(question["state"], "open")
+        self.assertEqual(question["qid"], "~1 question nouvelle (Z30")
+        self.assertIn("un export DOCX réussit", question["question_text"])
+
+    def test_new_counts_in_digits_and_words(self):
+        for text, expected in {
+            "2 questions nouvelles": 2,
+            "1 question nouvelle (Q-SIG)": 1,
+            "une question nouvelle": 1,
+            "deux questions nouvelles": 2,
+            "1 question neuve": 1,
+            "Entrée reposée : 2 questions nouvelles (a, b).": 2,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), expected)
+
+    def test_zero_new_counts_are_not_an_open_count(self):
+        # « aucune question nouvelle » n'annonce pas zéro OUVERTE : lire 0
+        # inventerait une note « déclare 0 question ouverte » sur une entrée
+        # qui n'a rien déclaré de tel.
+        for text in ("aucune question nouvelle",
+                     "Aucune question nouvelle, aucune close.",
+                     "0 question nouvelle",
+                     "aucune question neuve",
+                     "Pas de question nouvelle.",
+                     "Fait neuf, sans question nouvelle."):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+        lane = self.lane("[ASK-USER] a|ws — **1 question ouverte.** Aucune "
+                         "question nouvelle.\n\n"
+                         "- **Q1** (3 j, x) — toujours ouverte")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_an_open_count_still_wins_over_a_new_count(self):
+        # Formes mesurées : « 3 questions + 2 gestes. Entrée reposée : deux
+        # questions nouvelles » (ai-01:LivresAgités, 09/12), « Incident : 2
+        # questions nouvelles, 1 toujours ouverte » (po-2025:claudish, 11/12) :
+        # le compte de nouvelles n'est PAS le total des ouvertes.
+        self.assertEqual(couq.announced_open(
+            "3 questions + 2 gestes. Entrée reposée : deux questions nouvelles "
+            "(Google Drive, mises à jour automatiques)"), None)
+        lane = self.lane("[ASK-USER] a|ws — **1 question ouverte, 2 questions "
+                         "nouvelles.**\n\n- **Q1** (0 j, x) — la nouvelle")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        # Le conditionnel ne compte pas quand un compte ouvert existe.
+        self.assertEqual(couq.announced_open(
+            "2 questions ouvertes ; reposera si une question neuve apparaît."), 2)
+
+    def test_a_new_count_beside_its_listed_questions_does_not_over_read(self):
+        lane = self.lane("[ASK-USER] a|ws — **1 question nouvelle (Q-SIG)** ; "
+                         "le reste inchangé.\n\n"
+                         "- **Q-SIG** (0 j) — la nouvelle. Demandé : (a) ou (b).")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["questions"][0]["qid"], "Q-SIG")
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_zero_new_count_does_not_unlock_a_paragraph(self):
+        # Sans compte « ouvert » et avec « aucune question nouvelle », la
+        # lecture des paragraphes reste arrêtée (comportement d'avant).
+        lane = self.lane("[ASK-USER] a|ws — Aucune question nouvelle.\n\n"
+                         "Texte de suivi. Demandé : (a) ou (b). Sans réponse : "
+                         "rien ne bouge.")
+        self.assertIsNone(lane["announced_open"])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+
+    # --- (A, revue ai-01 du 18/12) une mention CONDITIONNELLE n'annonce rien --
+
+    def test_a_conditional_mention_is_not_an_announcement(self):
+        # Fixture de la revue (6402489609). Sur `main` : aucune question,
+        # entrée non parsée. Sans la garde, `announced_open` valait 1 : le
+        # conditionnel ouvrait une place et la ligne de suivi remontait comme
+        # demande utilisateur, l'entrée « parsée ».
+        lane = self.lane("[ASK-USER] a|ws — On ne repostera que si une question "
+                         "neuve apparaît.\n\n"
+                         "Piste de suivi. Demandé : (a) ou (b). Sans réponse : "
+                         "rien ne bouge.")
+        self.assertIsNone(lane["announced_open"])
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_conditional_forms_do_not_count(self):
+        for text in (
+                "reposera si une question neuve apparaît.",
+                "On ne repostera que si une question neuve apparaît.",
+                "reposée au cas où une question nouvelle apparaîtrait.",
+                "Rien ne change, à moins qu'une question nouvelle ne survienne.",
+                "Pourvu qu'une question nouvelle apparaisse, l'entrée revient.",
+                "Reposté à condition qu'une question nouvelle soit posée.",
+                "L'entrée revient en cas d'une question nouvelle.",
+                "Dans l'hypothèse d'une question nouvelle, l'entrée revient.",
+                "Reposée, le cas échéant, avec une question nouvelle.",
+                "La lane ouvrirait une question nouvelle.",
+                "Il n'y aurait une question nouvelle que sur ta demande.",
+                "Reposée quand une question nouvelle apparaît.",
+                "Reposée dès qu'une question nouvelle apparaît.",
+                "L'entrée revient lorsqu'une question nouvelle est posée.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+        # Et en chiffres, sur la ligne de déclaration : même garde.
+        for text in (
+                "[ASK-USER] a|ws — repostée si 1 question nouvelle apparaît.",
+                "[ASK-USER] a|ws — la lane ouvrirait 2 questions nouvelles.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+
+    def test_assertive_sentences_are_still_announcements(self):
+        # La direction coûteuse : une vraie annonce ne doit pas disparaître.
+        for text, expected in {
+                # `cas` seul n'est pas une condition ; `sauf` annonce celle-là
+                "Dans ce cas, une question nouvelle (Q1)": 1,
+                "sans clôture, sauf une question nouvelle (Q1)": 1,
+                # une condition posée dans une phrase ANTÉRIEURE ne retire rien
+                "S'il le faut, je relance. Une question nouvelle (Q1)": 1,
+                "On ne repostera que si une question neuve apparaît. "
+                "Deux questions nouvelles (Q1, Q2)": 2,
+                "Rien ne change, à moins d'une réponse ; une question nouvelle "
+                "(Q1)": 1,
+                # rien ne se lit APRÈS le compte : un titre porte souvent un « si »
+                "Une question nouvelle (Q1) — faut-il y aller si D: descend ?": 1,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), expected)
+
+    def test_a_conditional_rule_line_does_not_hide_the_announcement_below(self):
+        # Le cas positif du volet, sous une ligne de règle conditionnelle.
+        lane = self.lane("[ASK-USER] a|ws — On ne repostera que si une question "
+                         "neuve apparaît.\n\n"
+                         "**1 question nouvelle (Z31)** — *Ce qui se passe* : "
+                         "le Doc n'est plus régénéré. *Demandé* : accepter la "
+                         "page d'autorisation (oui / plus tard). *Sans réponse* : "
+                         "relevés en lecture seule, Doc figé. *Close quand* : un "
+                         "export DOCX réussit.")
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["questions"][0]["state"], "open")
+        self.assertIn("un export DOCX réussit", lane["questions"][0]["question_text"])
+
+    def test_a_still_open_total_is_read_in_the_announcement_sentence_only(self):
+        # Forme mesurée (po-2025:claudish, 11/12) : le compte « toujours
+        # ouverte » suit le compte de nouvelles DANS la phrase — inchangé.
+        self.assertIsNone(couq.announced_open(
+            "Incident Sonnet de la nuit : 2 questions nouvelles, 1 toujours "
+            "ouverte (Terra)"))
+        # Note de la revue (non bloquant) : un « reste ouvert » d'une phrase
+        # ULTÉRIEURE n'est pas un total — il neutralisait une vraie annonce.
+        self.assertEqual(couq.announced_open(
+            "Une question nouvelle. Le ticket reste ouvert."), 1)
+        self.assertEqual(couq.announced_open(
+            "Une question nouvelle ; le ticket reste ouvert."), 1)
+        self.assertEqual(couq.announced_open(
+            "**1 question nouvelle (Z30)**\nLe ticket reste ouvert."), 1)
+        # L'entrée mesurée (ai-01:LivresAgités, 09/12) : six mots séparent le
+        # total nu du début de la ligne, et « reste ouverte » vit bien plus bas
+        # (Geste 2). Sur cette entrée saine, la borne ci-dessus sans le total
+        # nu lu levait la note « 4 lues pour 2 annoncées ».
+        header = ("[ASK-USER] myia-ai-01:LivresAgités — 09/12 02:45Z — "
+                  "**3 questions + 2 gestes.** Entrée reposée : deux questions "
+                  "nouvelles (Google Drive, mises à jour automatiques) ; le "
+                  "reste est inchangé.")
+        self.assertIsNone(couq.announced_open(header))
+        lane = self.lane(
+            header + "\n\n"
+            "- **Q-Drive — Google Drive rend mon dépôt illisible : que fais-tu "
+            "?** *(nouvelle, forme fermée)*\n\n"
+            "- **Q1. Le message aux clientes — tu l'envoies ?** *(posée le "
+            "03/12, 6 j)*\n\n"
+            "- **Q2. Claudish : quel modèle, quel accès pour la production ?** "
+            "*(posée le 06/12, 3 j)*\n\n"
+            "- **Q4. Les mises à jour automatiques de WordPress : je les laisse "
+            "?** *(nouvelle)*\n\n"
+            "**Geste 2 — approuver le serveur MCP** à l'ouverture de session : "
+            "sans ce clic, une escalade de ma lane reste ouverte.")
+        self.assertIsNone(lane["announced_open"])
+        self.assertEqual(lane["question_count_open"], 4)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    # --- (A, revue indépendante du 18/12) trois P3 traités ---------------------
+
+    def test_a_noun_in_rait_is_not_a_conditional(self):
+        # Revue indépendante du 18/12 (6404162975) : le suffixe `rait` lisait
+        # un NOM comme un conditionnel, et l'annonce disparaissait. Une phrase
+        # affirmative reste une annonce.
+        for text in (
+                "Suite au retrait d'une question nouvelle (Q1)",
+                "L'extrait d'une question nouvelle (Q1)",
+                "le portrait d'une question nouvelle (Q1)",
+                "l'attrait d'une question nouvelle (Q1)",
+                "l'esprit distrait d'une question nouvelle (Q1)",
+                # un récit à l'imparfait n'est pas un conditionnel
+                "il restait une question nouvelle (Q1)",
+                "la lane comptait une question nouvelle (Q1)",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), 1)
+
+    def test_the_conditional_is_read_on_the_verb_stem(self):
+        # Radicaux reconnus : voyelle + r — le 1er groupe (`compterait`),
+        # `suffirait`, `s'agirait` —, voyelle + dr — `prendrait`, `faudrait`,
+        # `vaudrait` —, irréguliers listés (`mettrait`, `pourrait`…), personnes
+        # en -s / -ions. Chaque forme porte un compte « question(s) nouvelle(s) ».
+        for text in (
+                "Il suffirait d'une question nouvelle.",
+                "il faudrait une question nouvelle (Q1)",
+                "la lane en compterait 2 questions nouvelles.",
+                "il s'agirait d'une question nouvelle (Q1)",
+                "la lane mettrait 2 questions nouvelles.",
+                "la lane prendrait 2 questions nouvelles.",
+                "la lane en verrait 2 questions nouvelles.",
+                "il vaudrait une question nouvelle (Q1)",
+                "je reposerais 2 questions nouvelles.",
+                "nous reposerions 2 questions nouvelles.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+        # Un verbe hors liste est lu comme une annonce : la question reste
+        # visible (direction assumée).
+        self.assertEqual(couq.announced_open(
+            "la lane battrait une question nouvelle (Q1)"), 1)
+
+    def test_a_bare_total_is_read_on_the_declaration_line_only(self):
+        # Revue indépendante du 18/12 : un total nu CITÉ dans le corps (« la
+        # note du 09/12 disait … ») est l'état d'un autre jour, pas le total
+        # de l'entrée.
+        self.assertEqual(couq.announced_open(
+            "[ASK-USER] a|ws — 18/12 05:00Z — entrée reposée.\n"
+            "La note du 09/12 disait 3 questions + 2 gestes.\n"
+            "Une question nouvelle (Q1)"), 1)
+        # Mesure du 18/12 (1 650 déclarations) : les 82 totaux nus sont sur la
+        # ligne de déclaration — 80 en première ligne, 2 sous un filet `-----`.
+        for text in (
+                "[ASK-USER] a|ws — 09/12 02:45Z — **3 questions + 2 gestes.**\n"
+                "Entrée reposée : deux questions nouvelles (Google Drive) ; le "
+                "reste est inchangé.",
+                "-----\n[ASK-USER] a|ws — 3 questions + 2 gestes.\n"
+                "Entrée reposée : deux questions nouvelles (a, b).",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+
+    def test_a_still_open_mention_with_its_own_subject_is_not_a_total(self):
+        # Revue indépendante du 18/12 : dans la même phrase, un « reste
+        # ouvert » qui a un SUJET à lui n'est le total de rien.
+        for text, expected in {
+                "Une question nouvelle, le ticket reste ouvert.": 1,
+                "2 questions nouvelles, le ticket est toujours ouvert.": 2,
+                "1 question nouvelle (Q1), le geste reste ouvert.": 1,
+                "1 question nouvelle (Q1), qui reste ouverte.": 1,
+                "2 questions nouvelles, elles restent ouvertes (Q1, Q2).": 2,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(couq.announced_open(text), expected)
+        # Les renvois sans sujet restent des totals (forme mesurée : « , 1
+        # toujours ouverte », po-2025:claudish, 11/12).
+        for text in (
+                "Incident Sonnet de la nuit : 2 questions nouvelles, 1 toujours "
+                "ouverte (Terra)",
+                "1 question nouvelle (Q1), le reste reste ouvert.",
+                "1 question nouvelle (Q1), les autres restent ouvertes.",
+                "**1 question nouvelle (Z30)** — reste ouverte",
+                "1 question nouvelle (Q1), Q2 reste ouverte.",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(couq.announced_open(text))
+
+
+class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
+    """#5104 volet 7 — une entrée « non parsée » et cinq écarts annoncées/lues
+    mesurés sur la vue vivante du 20/12.
+
+    (1) La déclaration sous un TITRE ATX (`## [ASK-USER] <lane> — <sujet>, …`)
+       et le numéro de champ entre parenthèses (`**(1) Ce qui se passe.**`) :
+       la question que le titre porte restait « non parsée ». Le titre d'une
+       vue consolidée (plusieurs blocs de champs) et un titre qui s'ouvre sur
+       une marque de clôture ne deviennent pas une question pour autant.
+
+    (2) Les items que la lane range sous une rubrique « Répondues », et la
+       réponse datée en tête d'un Qid (`Q34 — répondue le 15/12`), sont lus
+       closes : la question répondie comptait ouverte — d'où quatre des cinq
+       écarts « N lues pour M annoncées ». Le cinquième (2 annoncées, 1 lue)
+       vient de l'entrée : un item opaque pour deux questions personnelles,
+       que l'organe ne déplie pas — l'écart reste rendu."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths):
+        argv = []
+        for path in paths or (self.dashboard("global.md", ""),):
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def lane(self, text, tags="[tags: ASK-USER]"):
+        return self.data(self.dashboard(
+            "global.md", "### [2026-11-17T18:23:00.000Z] a|ws\n" + tags
+            + "\n\n" + text))["lanes"][0]
+
+    @staticmethod
+    def states(lane):
+        return [(question["qid"], question["state"]) for question in lane["questions"]]
+
+    # --- (1) la déclaration titrée et le numéro entre parenthèses -----------
+
+    def test_parenthesised_field_numbers_let_the_title_question_be_read(self):
+        # Trois graphies mesurées le 20/12 (`global` 30 j : 28 lignes, 5
+        # entrées) : le numéro seul, autour du gras, dans le gras. La première
+        # est l'unique entrée « non parsée » de la vue vivante du 20/12
+        # (myia-po-2023:CoursIA-2, 14/12).
+        for first, second in (
+                ("**(1) Ce qui se passe.**", "**(2) Ce qui est demandé.**"),
+                ("(1) **Ce qui se passe** :", "(2) **Ce qui est demandé** :"),
+                ("(1) Ce qui se passe :", "(2) Ce qui est demandé :")):
+            with self.subTest(first=first):
+                lane = self.lane(
+                    "[ASK-USER] a|ws — #12 : la forme demandée entre en conflit "
+                    "avec une garde\n\n"
+                    + first + " Une migration déplace un registre ; une garde "
+                    "du dépôt l'interdit.\n\n"
+                    + second + " Choisir :\n\n"
+                    "- a) relever la borne ;\n"
+                    "- b) accepter un résultat partiel ;\n"
+                    "- c) autre chose.\n\n"
+                    "**(3) Ce qui arrive sans réponse.** La PR reste rouge.\n"
+                    "**(4) Ce que la lane recommande.** a).\n"
+                    "**(5) Échéance.** Aucune.\n\n"
+                    "*Comment vérifier qu'elle est morte* : une réponse (a/b/c) "
+                    "sur ce fil.")
+                self.assertFalse(lane["unparsed_format"])
+                self.assertEqual(lane["question_count_open"], 1)
+                [question] = lane["questions"]
+                self.assertTrue(question["qid"].startswith("~a|ws"))
+                self.assertEqual(question["state"], "open")
+                self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_field_number_in_parentheses_is_still_a_field(self):
+        # Le numéro entre parenthèses ne fait pas de la ligne une question :
+        # elle coupait le texte de la question précédente comme un champ.
+        self.assertTrue(couq.FIELD_LABEL_RE.match("(1) Ce qui se passe : un fait"))
+        self.assertTrue(couq.FIELD_LABEL_RE.match("**(2) Ce qui est demandé.** oui"))
+        self.assertTrue(couq.FIELD_LABEL_RE.match("- (3) Sans réponse. Rien ne bouge."))
+        # Gardes : une question numérotée entre parenthèses reste une question.
+        self.assertFalse(couq.FIELD_LABEL_RE.match("(1) Q4 (2 j) — un sujet"))
+        self.assertFalse(couq.FIELD_LABEL_RE.match("1. Q4 : un sujet ?"))
+
+    def test_the_atx_declaration_carries_its_title_question(self):
+        # myia-po-2028:CoursIA-2, 16/12 — `## [ASK-USER] …` : sous un titre, le
+        # jeton n'était jamais la déclaration, avec ou sans le tag.
+        for tags in ("[tags: ASK-USER]", "[tags: ASK]", "[tags: ask-user, info]"):
+            with self.subTest(tags=tags):
+                lane = self.lane(
+                    "## [ASK-USER] a|ws — un sujet, 17/11 ~01:05Z, ouverte "
+                    "depuis 0 j.\n\n"
+                    "**Ce qui se passe.** Un document manque au gisement.\n"
+                    "**Ce qui est demandé.** Le déposer, ou répondre « laisser ».\n"
+                    "**Ce qui arrive sans réponse.** La mention reste.\n"
+                    "**Recommandation.** Déposer si tu y as accès.\n"
+                    "**Échéance.** Aucune ; close quand le document est présent.",
+                    tags=tags)
+                self.assertFalse(lane["unparsed_format"])
+                [question] = lane["questions"]
+                self.assertTrue(question["qid"].startswith("~a|ws"))
+                self.assertEqual(question["state"], "open")
+                self.assertEqual(question["age_days"], 0)
+                self.assertEqual(lane["declaration_notes"], [])
+
+    def test_question_kind_reads_the_token_under_an_atx_title(self):
+        def kind(body, tags=()):
+            return couq.question_kind({"body": body, "tags": set(tags)})
+
+        self.assertEqual(kind("## [ASK-USER] a|ws — 1 question ouverte"), "question")
+        self.assertEqual(kind("### [ASK USER] a|ws — 1 question ouverte"), "question")
+        self.assertEqual(kind("### [ASK-USER][CLOS] a|ws — 0 question ouverte"),
+                         "closure")
+        # Un second jeton entre crochets reste une sonnerie, un cross-post.
+        self.assertIsNone(kind("### [ASK-USER][URGENT] a|ws — sonnerie", ("ask-user",)))
+        # Le chemin du tag garde sa lecture : sous un titre, `[ASK]` en
+        # premier jeton n'était un en-tête pour aucune garde (ai-01:vllm,
+        # 15/12, 6 questions) — retirer le `#` de la tête les lui faisait
+        # rencontrer, et l'entrée disparaissait.
+        self.assertEqual(kind("### [ASK][ASK-USER] a|ws — questions ouvertes au user",
+                              ("ask", "ask-user")), "question")
+
+    def test_an_atx_closure_is_read_as_a_closure(self):
+        lane = self.lane("### [ASK-USER][CLOS] a|ws — 0 question ouverte "
+                         "(17/11 15:12Z)", tags="[tags: ASK]")
+        self.assertEqual(lane["status"], "closed")
+        self.assertEqual(lane["closure"], "token")
+        self.assertFalse(lane["unparsed_format"])
+
+    def test_a_consolidated_view_title_is_not_a_question(self):
+        # myia-po-2027:roo-extensions, 29/11 — sept questions en blocs de
+        # champs que l'organe ne lit pas : le titre lu « une question portée
+        # par le titre » leur faisait perdre le signal « non parsé ».
+        lane = self.lane(
+            "# [ASK-USER] Vue consolidée des questions ouvertes — a|ws\n\n"
+            "### 1. Premier sujet : (a) ou (b) ?\n"
+            "- **Ce qui se passe :** un fait.\n"
+            "- **Ce qui est demandé :** (a) garder ; (b) un autre nom.\n\n"
+            "### 2. Second sujet : oui ou non ?\n"
+            "- **Ce qui se passe :** un autre fait.\n"
+            "- **Ce qui est demandé :** oui/non.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+        self.assertEqual(lane["question_count_open"], 0)
+
+    def test_a_title_opening_on_a_closure_mark_is_not_a_question(self):
+        # myia-po-2023:vllm, 06/12 — « Q1-A close (…) — reste Q1-B : … » : lu
+        # comme UNE question close, il masquait Q1-B, qui reste posée.
+        lane = self.lane(
+            "## [ASK-USER] Q1-A close (décision régie : (b)) — reste Q1-B : "
+            "le point qui fait échouer une tâche sur deux\n\n"
+            "**1. Ce qui se passe.** Un fait mesuré.\n"
+            "**2. Ce qui est demandé.** Une option : (1) changer de modèle ; "
+            "(2) rendre de la mémoire à la machine ; (3) ne rien changer.\n"
+            "**3. Sans réponse.** Les tâches continuent d'échouer.\n"
+            "**4. Ce que recommande cette lane.** (1).\n"
+            "**5. Échéance et critère de mort.** Close quand l'option est écrite.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+
+    def test_a_title_over_two_field_blocks_is_not_a_question_either(self):
+        # Mesuré en posant la garde : le chemin hérité du volet 3 lisait de
+        # même l'en-tête d'une vue à deux questions (23/11 et 15/12) comme une
+        # question de titre — une lecture fausse, désormais « non parsé ».
+        lane = self.lane(
+            "[ASK-USER] a|ws, 17/11 09:10Z. Ce sont les questions ouvertes de "
+            "la lane.\n\n"
+            "**Z30 (ouverte, 8 h) — premier sujet.**\n"
+            "- *Ce qui se passe :* un fait.\n"
+            "- *Demandé :* oui ou plus tard.\n"
+            "- *Close quand :* un export réussit.\n\n"
+            "**Z31 (nouvelle) — second sujet**\n"
+            "- *Ce qui se passe :* un autre fait.\n"
+            "- *Demandé :* (a) tu fusionnes ; (b) on relit mercredi.\n"
+            "- *Close quand :* la fusion est faite.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+
+    # --- (2) la rubrique « Répondues » ---------------------------------------
+
+    ANSWERED_ENTRY = ("## [ASK-USER] a|ws — 0 question ouverte (17/11 15:12Z)\n\n"
+                      "**Ouvertes : aucune.**\n\n")
+
+    def test_items_under_an_answered_rubric_are_read_closed(self):
+        # myia-ai-01:Argumentum, 18/12 — « déclare 0 question ouverte, 1 lue ».
+        # Les graphies mesurées le 20/12 (`global` 30 j : 17 rubriques).
+        for rubric in ("**Répondues :**", "**Répondues** :", "### Répondues",
+                       "### Répondue", "**Répondues le 17/11** :",
+                       "**Répondues** (relevé c1, relayées par la coordination, "
+                       "17/11) :", "**Repondues, et ce qu'il en est fait :**",
+                       "**Répondues, travail restant côté flotte — rien à faire "
+                       "de votre côté**"):
+            with self.subTest(rubric=rubric):
+                lane = self.lane(self.ANSWERED_ENTRY + rubric + "\n"
+                                 "- Q1 (2 j) — un sujet : réponse donnée en "
+                                 "direct, la suite est décidée.\n"
+                                 "- Q2 (1 j) — un autre sujet, réponse donnée "
+                                 "aussi.")
+                self.assertEqual(lane["question_count_open"], 0)
+                self.assertEqual(lane["question_count_closed"], 2)
+                self.assertEqual(lane["declaration_notes"], [])
+                # visibles, avec leur âge et leur texte
+                self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                                 [("Q1", 2), ("Q2", 1)])
+
+    def test_the_rubric_stops_at_the_next_rubric(self):
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 22:13Z — 2 questions ouvertes ; 1 répondue "
+            "ce soir (Q1).\n\n"
+            "**Répondues le 17/11** :\n"
+            "- **Q1 — un sujet** : « oui » → fait, relu. Close.\n\n"
+            "**Ouvertes** :\n"
+            "- **Q2** (12 j) — un sujet\n"
+            "- **Q3** (2 j) — un autre")
+        self.assertEqual(self.states(lane), [("Q1", "closed"), ("Q2", "open"),
+                                             ("Q3", "open")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_the_rubric_stops_at_the_first_line_that_is_not_a_list_item(self):
+        # po-2026:Embeddings, 06/12 — « **Geste attendu de toi (Q2) :** … »
+        # sous « Repondues, et ce qu'il en est fait » : le geste du user reste
+        # visible parmi les ouvertes, et l'écart avec le « 0 question ouverte »
+        # de l'entrée reste rendu.
+        lane = self.lane(
+            "**[ASK-USER] a|ws — 0 question ouverte ; les 2 ont été répondues "
+            "le 17/11.** Il reste UN geste de ton côté.\n\n"
+            "**Repondues, et ce qu'il en est fait :**\n"
+            "- **Q1** (3 j) : fait.\n"
+            "- **Q2** (2 j) : rien d'écrit aujourd'hui.\n"
+            "**Geste attendu de toi (Q2) :** dans une fenêtre de l'éditeur, "
+            "panneau des réglages, décocher une option, puis redémarrer.\n\n"
+            "Aucune nouvelle question.")
+        self.assertEqual(self.states(lane),
+                         [("Q1", "closed"), ("Q2", "closed"), ("Q2", "open")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["declaration_notes"],
+                         ["déclare 0 question ouverte, 1 question(s) lue(s) — "
+                          "écart à examiner"])
+
+    def test_a_partially_answered_rubric_closes_nothing(self):
+        for rubric in ("**Répondue partiellement :**", "**Répondues en partie :**",
+                       "**Non répondues :**", "**Réponses attendues :**"):
+            with self.subTest(rubric=rubric):
+                lane = self.lane("[ASK-USER] a|ws — 1 question ouverte\n\n"
+                                 + rubric + "\n- Q1 (2 j) — une moitié reste posée.")
+                self.assertEqual(self.states(lane), [("Q1", "open")])
+
+    def test_table_rows_under_an_answered_rubric_are_read_closed(self):
+        lane = self.lane(self.ANSWERED_ENTRY + "**Répondues le 17/11** :\n"
+                         "| **Q1** (2 j) | un sujet : réponse donnée. |\n"
+                         "| **Q2** (1 j) | un autre sujet : réponse donnée. |")
+        self.assertEqual(lane["question_count_open"], 0)
+        self.assertEqual(lane["question_count_closed"], 2)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_rubric_item_carries_no_tail_guard(self):
+        # po-2024:MyIA, 19/12 — l'entrée annonce elle-même les deux questions
+        # répondues (5 ouvertes) : « Si ce n'est pas ce que tu voulais,
+        # réponds “Q1 b” » est une porte de sortie, pas une question rouverte.
+        # Sur les 15 items basculés du corpus, les 3 qui portent une marque
+        # de la garde de queue (#5228) sont de cette sorte (« chantier ouvert »,
+        # « restent refusés »).
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 22:13Z — **5 questions ouvertes ; 2 "
+            "répondues ce soir (Q1, Q2).**\n\n"
+            "**Répondues le 17/11** :\n"
+            "- **Q1 — un sujet** : « oui » → fait, relu. Close.\n"
+            "- **Q2 — un autre sujet** : lue comme (a) d'après ta consigne du "
+            "jour. Si ce n'est pas ce que tu voulais, réponds « Q2 b » et rien "
+            "ne sera retiré.\n\n"
+            "**Ouvertes** :\n"
+            "- **Q3** (12 j) — un sujet\n"
+            "- **Q4** (2 j) — un autre\n"
+            "- **Q5** (0 j) — un autre\n"
+            "- **Q6** (2 j) — un autre\n"
+            "- **Q7** (0 j) — un autre")
+        self.assertEqual(self.states(lane),
+                         [("Q1", "closed"), ("Q2", "closed"), ("Q3", "open"),
+                          ("Q4", "open"), ("Q5", "open"), ("Q6", "open"),
+                          ("Q7", "open")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    # --- (2) la réponse datée en tête du Qid ---------------------------------
+
+    def test_a_dated_answer_at_the_head_of_the_qid_closes_the_question(self):
+        # myia-po-2023:roo-extensions, 15/12 — 2 lues pour 1 annoncée : l'entrée
+        # dit la question répondue et sortie des ouvertes.
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 : une question ouverte, une réponse reçue.\n\n"
+            "**Q33** (8 j) — un premier sujet. Demandé : lancer le contrôle ou "
+            "répondre « go ». Sans réponse : le cycle continue. Recommandation : "
+            "faire le geste ; pas d'échéance.\n\n"
+            "**Q34 — répondue le 15/11**, par le mainteneur : « accord donné, "
+            "prévoir un geste mutualisé ». La question sort des ouvertes ; le "
+            "geste, lui, reste à préparer avec la lane de coordination.")
+        self.assertEqual(self.states(lane), [("Q33", "open"), ("Q34", "closed")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_dated_answer_in_the_middle_of_the_subject_closes_nothing(self):
+        # Mesuré le 20/12 (`global` 30 j) : les trois autres lignes portant la
+        # forme restent ouvertes — la marque y est en milieu de sujet.
+        for line in ("- **Q1** (3 j) — Geste restant d'une question répondue le "
+                     "06/11 : refaire le contrôle.",
+                     "- **Q2** (2 j) — était déjà répondue le 19/10, rappel "
+                     "seulement.",
+                     "- **Q3** (1 j) — la lane a répondu le 12/11 que le "
+                     "service repartait.",
+                     "- **Q4** (6 j ; répondue le 06/11 « OK ») — un sujet."):
+            with self.subTest(line=line):
+                lane = self.lane("[ASK-USER] a|ws — 17/11\n\n" + line)
+                [question] = lane["questions"]
+                self.assertEqual(question["state"], "open")
+
+    # --- la vue vivante du 20/12 ---------------------------------------------
+
+    def test_the_unparsed_lane_and_the_read_gaps_leave_the_view(self):
+        # Une entrée « non parsée » (la forme (1)) et un écart « 0 annoncée,
+        # N lues » lu par l'organe : plus ni l'un ni l'autre.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK]
+
+[ASK-USER] a|ws — #12 : la forme demandée entre en conflit avec une garde
+
+**(1) Ce qui se passe.** Une migration déplace un registre ; une garde du dépôt l'interdit.
+**(2) Ce qui est demandé.** Choisir : a) relever la borne ; b) accepter un résultat partiel ; c) autre chose.
+**(3) Ce qui arrive sans réponse.** La PR reste rouge.
+**(4) Ce que la lane recommande.** a).
+**(5) Échéance.** Aucune.
+
+*Comment vérifier qu'elle est morte* : une réponse (a/b/c) sur ce fil.
+
+### [2026-11-17T18:20:00.000Z] b|ws
+[tags: ASK-USER]
+
+## [ASK-USER] b|ws — 0 question ouverte (17/11 15:12Z)
+
+**Ouvertes : aucune.**
+
+**Répondues :**
+- Q1 (2 j) — un sujet : réponse donnée en direct.
+- Q2 (1 j) — un autre sujet, réponse donnée aussi.
+
+### [2026-11-17T18:10:00.000Z] c|ws
+[tags: ASK]
+
+## [ASK-USER] c|ws — un sujet, 17/11 ~01:05Z, ouverte depuis 0 j.
+
+**Ce qui se passe.** Un document manque au gisement.
+**Ce qui est demandé.** Le déposer, ou répondre « laisser ».
+**Échéance.** Aucune ; close quand le document est présent.
+""")
+        data = self.data(path)
+        self.assertEqual(data["unparsed_lanes"], [])
+        self.assertEqual(data["declaration_note_lanes"], [])
+        self.assertEqual([(lane["lane"], lane["question_count_open"])
+                          for lane in data["lanes"]],
+                         [("a|ws", 1), ("b|ws", 0), ("c|ws", 1)])
+        self.assertEqual(data["warnings"], [])
 
 
 if __name__ == "__main__":

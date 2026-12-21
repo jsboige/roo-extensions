@@ -42,22 +42,17 @@ BeforeAll {
     $script:Ast = [System.Management.Automation.Language.Parser]::ParseFile($script:WorkerPath, [ref]$tokens, [ref]$errors)
     $script:ParseErrors = @($errors)
 
-    # Get-WaitStateIssueNumber (#4953) : Test-GitHubDecision le consulte quand ni le
-    # TaskId ni le waitFor ne portent de "#" -- la forme "github-N" du worker.
-    foreach ($name in @('ConvertTo-UtcDateTime', 'Test-IssueAlreadyProcessed', 'Test-GitHubIssueLock',
-                        'Get-WaitStateIssueNumber',
-                        'Test-UserApproval', 'Test-GitHubDecision', 'Get-StaleReviewers', 'Request-StaleReview')) {
-        $fn = $script:Ast.FindAll({
-            param($node)
-            $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                $node.Name -eq $name
-        }, $true) | Select-Object -First 1
-        if ($fn) { Invoke-Expression $fn.Extent.Text }
-        else { throw "fonction $name introuvable dans start-claude-worker.ps1" }
-    }
-
-    # Write-Log : stub (les fonctions extraites journalisent — pas le test).
+    # Write-Log : stub AVANT le chargeur (#5519) -- les fonctions chargees
+    # journalisent, pas le test ; le chargeur voit le stub comme appele couvert.
     function Write-Log { param($Message, $Level) }
+
+    # Chargeur partage (#5519) : remplace le chargement nom par nom -- il echoue
+    # ICI, au BeforeAll, si une fonction chargee appelle une fonction du worker ni
+    # chargee ni stubbee (l'ancien mode cassait en silence une fois fusionne :
+    # rx#5478 24/2, rx#5465 51/5). Get-WaitStateIssueNumber (#4953) :
+    # Test-GitHubDecision le consulte quand ni le TaskId ni le waitFor ne portent
+    # de "#" -- la forme "github-N" du worker.
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $script:WorkerPath -Name @('ConvertTo-UtcDateTime', 'Test-IssueAlreadyProcessed', 'Test-GitHubIssueLock', 'Get-WaitStateIssueNumber', 'Test-UserApproval', 'Test-GitHubDecision', 'Get-StaleReviewers', 'Request-StaleReview')
 
     # ---- Modules réels : c est le câblage qu on teste, pas les modules ----
     . (Join-Path $script:RepoRoot 'scripts/common/gh-issues.ps1')
@@ -504,6 +499,45 @@ Describe 'Test-GitHubDecision (#4980 : la forme francaise de "continue")' {
         try {
             $wait = @{ waitFor = 'a reply from the other lane, then a GO'; timestamp = ((Get-Date).ToUniversalTime().AddHours(-2)).ToString('yyyy-MM-ddTHH:mm:ssZ') }
             Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-507' -WaitState $wait } | Should -BeTrue
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+}
+
+Describe 'Test-GitHubDecision (#5301 : un numero qualifie n est pas une issue de ce depot)' {
+    # Le defaut mesure le 2026-12-11 (worker ai-01, github-5278.json) : le waitFor
+    # commencait par « fusion de ms#2139 par le cycle coordinateur... » et
+    # `#(\d+)` prenait le PREMIER "#chiffres" du texte -- 2139, une issue de
+    # roo-extensions fermee depuis mai -- au lieu du 5278 porte par le TaskId.
+    # Chaque run reprenait sur ce signal faux (04:44Z et 10:44Z).
+
+    It 'waitFor "fusion de ms#2139" : c est l issue 5278 du TaskId qui est lue, jamais 2139' {
+        $detail = '{"number": 5278, "title": "T", "body": "", "state": "closed", "url": "https://github.com/jsboige/roo-extensions/issues/5278", "updatedAt": "2026-12-11T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson ''
+        try {
+            $wait = @{ waitFor = 'fusion de ms#2139 par le cycle coordinateur, puis bump du pointeur parent'; timestamp = '2026-12-11T00:00:00Z' }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-5278' -WaitState $wait } | Should -BeTrue
+            $log = @(Get-CallLog $shim.Log)
+            $log -match '/issues/5278' | Should -Not -BeNullOrEmpty
+            @($log | Where-Object { $_ -match '/issues/2139' }).Count | Should -Be 0
+        }
+        finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+    }
+
+    It 'un "#N" nu apres une ref qualifiee resout toujours -- la semantique #4953 ne bouge pas' {
+        $detail = '{"number": 5278, "title": "T", "body": "", "state": "closed", "url": "https://github.com/jsboige/roo-extensions/issues/5278", "updatedAt": "2026-12-11T10:00:00Z", "labels": [], "assignees": [], "is_pr": false}' + "`n"
+        $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+        $shim = New-WorkerGhShim -Dir $dir -DetailJson $detail -CommentsJson ''
+        try {
+            # ms#2139 est saute, #5278 (premier #N NU) est retenu -- meme quand le
+            # TaskId porte un autre numero.
+            $wait = @{ waitFor = 'ms#2139 est mergee, puis #5278 est fusionnee'; timestamp = '2026-12-11T00:00:00Z' }
+            Invoke-WithShim $shim.Dir { Test-GitHubDecision -TaskId 'github-500' -WaitState $wait } | Should -BeTrue
+            $log = @(Get-CallLog $shim.Log)
+            $log -match '/issues/5278' | Should -Not -BeNullOrEmpty
+            @($log | Where-Object { $_ -match '/issues/2139' }).Count | Should -Be 0
+            @($log | Where-Object { $_ -match '/issues/500' }).Count | Should -Be 0
         }
         finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
     }

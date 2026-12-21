@@ -22,11 +22,10 @@ BeforeAll {
     $script:parseErrors = $null
     $script:ast = [System.Management.Automation.Language.Parser]::ParseFile($script:workerScript, [ref]$tokens, [ref]$script:parseErrors)
 
-    $script:fnMatcher = $script:ast.FindAll({
-        param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-ClaimedCommitHashTokens'
-    }, $true) | Select-Object -First 1
-    if ($script:fnMatcher) { Invoke-Expression $script:fnMatcher.Extent.Text }
+    # Shared loader (#5519): name-by-name loading fails HERE, at BeforeAll, when a
+    # loaded function calls a worker function that is neither loaded nor stubbed.
+    $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -WorkerScriptPath $script:workerScript -Name @('Get-ClaimedCommitHashTokens')
+    $script:fnMatcher = $script:WorkerFns['Get-ClaimedCommitHashTokens']
 
     $script:fnReport = $script:ast.FindAll({
         param($node)
