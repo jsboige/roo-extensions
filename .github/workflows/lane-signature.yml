@@ -52,5 +52,14 @@ jobs:
           # Pas de submodules : la gate du depot fils est portee par le fils.
 
       - name: Verify Lane trailer on PR commits
+        # #5587 : une PR empilee (base wt/**) est jugee sur SES commits -- depuis
+        # la pointe de sa branche de base (github.event.pull_request.base.sha) et
+        # non depuis origin/main, qui lui ajoutait les commits de sa branche
+        # parente. Hors evenement de PR (workflow_dispatch) : pas de base
+        # d'evenement, repli origin/main. Une base inutilisable : repli sur
+        # origin/main, dit sur stderr ; un repli introuvable arrete le pas.
+        env:
+          PR_RANGE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          python3 scripts/git/check_lane_signature.py origin/main..HEAD --since "$ENFORCED_SINCE"
+          BASE="$(python3 scripts/git/pr_range_base.py)"
+          python3 scripts/git/check_lane_signature.py "${BASE}..HEAD" --since "$ENFORCED_SINCE"
