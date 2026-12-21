@@ -52,7 +52,7 @@ hand, nothing printed. The post is best-effort: its failure degrades the run
 to exit 3 but never masks the recorded verdict.
 
 EXIT CODES (also the record's `exit` field):
-    0  green      -- 10/10 tests passed (3 locks + 2 date-window + 5 pinned);
+    0  green      -- all tests passed, with at least 10 tests and no skips;
     1  red        -- the suites ran and at least one test FAILED (a finding);
     2  instrument -- docker/PG/migrations/fixture/startup failed: nothing was
                      measured (never reported as green, nor as a test failure);
@@ -87,8 +87,9 @@ if sys.stdout is not None:
 
 ISSUE = "roo-extensions#5274"
 DEFAULT_IMAGE = "pgvector/pgvector:pg16"
-DEFAULT_PORT = 54329
-EXPECTED_TOTAL = 10
+# 54329 falls in the Windows excluded TCP range observed on po-2028.
+DEFAULT_PORT = 55432
+MINIMUM_TOTAL = 10
 FIXTURE_ROWS = 5500
 TEST_FILES = (
     "src/services/unified-store/__tests__/dashboard-lock-store.e2e.test.ts",
@@ -264,6 +265,19 @@ def parse_vitest_report(path: Path, recorder: Recorder) -> None:
                                       "message": first[0][:300] if first else ""})
 
 
+def classify_vitest(v, minimum=MINIMUM_TOTAL):
+    """Classify a measured tally without treating skips or runner errors as green."""
+    total, passed, failed, pending = (v.get(k) for k in ("total", "passed", "failed", "pending"))
+    if isinstance(failed, int) and failed > 0:
+        return "red", f"{failed} test(s) FAILED on a real PostgreSQL", 1
+    if (all(type(x) is int for x in (total, passed, failed, pending))
+            and total >= minimum and passed == total and failed == 0 and pending == 0
+            and v.get("exit") == 0):
+        return "green", f"{passed}/{total} tests passed against an ephemeral PG", 0
+    return "instrument", (f"unexpected tally: total={total} passed={passed} failed={failed} "
+                          f"pending={pending} exit={v.get('exit')} (minimum {minimum}, no skip tolerated)"), 2
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Daily throwaway-PG run of the three opt-in e2e suites (#5274).")
     # git dir of a worktree: <main>/.git/worktrees/<name> -- parents[2] = main checkout
@@ -274,10 +288,12 @@ def main(argv=None) -> int:
     ap.add_argument("--no-report", action="store_true", help="Write the record only, post nothing.")
     ap.add_argument("--keep-container", action="store_true",
                     help="Debug only: leave the container running. The password is printed to the console, NEVER recorded.")
-    ap.add_argument("--expected-total", type=int, default=EXPECTED_TOTAL,
-                    help="Pin the exact test count (10 = 3 locks + 2 date + 5 pinned). A skipped suite is NOT green.")
+    ap.add_argument("--expected-total", type=int, default=MINIMUM_TOTAL,
+                    help="Minimum number of tests (default 10); skips are never green.")
     ap.add_argument("--pg-url", default=None, help=argparse.SUPPRESS)  # refused on purpose, see below
     args = ap.parse_args(argv)
+    if args.expected_total < MINIMUM_TOTAL:
+        ap.error(f"--expected-total must be at least {MINIMUM_TOTAL}")
 
     if args.pg_url:
         # Throwaway credentials only: this job never points at a real database.
@@ -391,19 +407,7 @@ def main(argv=None) -> int:
             parse_vitest_report(report_path, rec)
 
         v = rec.data["vitest"]
-        if v["failed"] == 0 and v["passed"] == args.expected_total and v["total"] == args.expected_total and v["pending"] == 0:
-            rec.data["verdict"] = "green"
-            rec.data["reason"] = "3 locks + 2 date-window + 5 pinned all passed against an ephemeral PG"
-            exit_code = 0
-        elif (v["failed"] or 0) > 0:
-            rec.data["verdict"] = "red"
-            rec.data["reason"] = "%d test(s) FAILED on a real PostgreSQL -- regression in the PG store path" % v["failed"]
-            exit_code = 1
-        else:
-            rec.data["verdict"] = "instrument"
-            rec.data["reason"] = ("unexpected tally: total=%s passed=%s failed=%s pending=%s (%d expected, no skip tolerated)"
-                                  % (v["total"], v["passed"], v["failed"], v["pending"], args.expected_total))
-            exit_code = 2
+        rec.data["verdict"], rec.data["reason"], exit_code = classify_vitest(v, args.expected_total)
         rec.log("[pg-e2e] verdict=%s total=%s passed=%s failed=%s pending=%s"
                 % (rec.data["verdict"], v["total"], v["passed"], v["failed"], v["pending"]))
     except subprocess.TimeoutExpired as exc:

@@ -12,7 +12,7 @@ cosmetic shape:
   * the reporting path is the fleet's ONE transport (append_dashboard from
     detect-approval-stalls + the organ's bearer resolution), never a second
     hand-rolled MCP client, and never the bearer in a payload;
-  * a green verdict requires EXACTLY 10 passed / 0 failed / 0 pending: a suite
+  * a green verdict requires at least 10 passed / 0 failed / 0 pending: a suite
     that silently skips again must never read as green;
   * the container is destroyed in `finally`, and migrations/fixture failures
     are `instrument` (exit 2), never green and never a fake test failure;
@@ -69,6 +69,11 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertNotIn("--pg-url", proc.stdout)
 
+    def test_default_port_avoids_observed_windows_exclusion(self):
+        # po-2028 excludes 54257–54356; 55432 was exercised with real Docker PG.
+        self.assertEqual(self.mod.DEFAULT_PORT, 55432)
+        self.assertFalse(54257 <= self.mod.DEFAULT_PORT <= 54356)
+
     def test_password_is_random_per_run(self):
         self.assertIn("secrets.token_hex", self.text)
 
@@ -97,14 +102,16 @@ class RunnerContract(unittest.TestCase):
         self.assertIn('"FATAL:" in combined and "shutting down" in combined', self.text)
         self.assertIn("for attempt in range(1, 6):", self.text)
 
-    def test_green_requires_exactly_ten_passed_zero_pending(self):
-        """A skipped suite is NOT green. The tally is compared to the expected
-        count AND pending must be 0 -- this is the assertion that would have
-        caught '3 suites, 2 skipped, exit 0'."""
-        self.assertIn('v["pending"] == 0', self.text)
-        self.assertIn('v["passed"] == args.expected_total', self.text)
-        self.assertIn('v["failed"] == 0', self.text)
-        self.assertEqual(self.mod.EXPECTED_TOTAL, 10)
+    def test_verdict_accepts_growth_and_rejects_missing_or_failed_tests(self):
+        classify = self.mod.classify_vitest
+        v = {"total": 14, "passed": 14, "failed": 0, "pending": 0, "exit": 0}
+        self.assertEqual(classify(v)[0], "green")
+        self.assertIn("14/14", classify(v)[1])
+        self.assertEqual(classify({**v, "total": 9, "passed": 9})[0], "instrument")
+        self.assertEqual(classify({**v, "passed": 13, "failed": 1})[0], "red")
+        self.assertEqual(classify({**v, "pending": 1, "passed": 13})[0], "instrument")
+        self.assertEqual(classify({**v, "exit": 1})[0], "instrument")
+        self.assertEqual(classify({**v, "total": None})[0], "instrument")
 
     def test_all_three_suite_files_are_named(self):
         self.assertEqual(len(self.mod.TEST_FILES), 3)

@@ -9,8 +9,8 @@
 
     which creates an EPHEMERAL PostgreSQL container (throwaway password, bound
     to 127.0.0.1), applies every migration, loads the synthetic conversations
-    fixture, runs the three opt-in e2e suites (3 locks + 2 date-window + 5
-    pinned = 10 tests), destroys the container, overwrites ONE record
+    fixture, runs the three opt-in e2e suites (at least 10 tests, no skips),
+    destroys the container, overwrites ONE record
     (<profile>\.roo-state-manager\pg-e2e\last-run.json) and posts ONE
     [INFO]/[WARN] line on the seat's workspace dashboard.
 
@@ -28,7 +28,7 @@
     registered as a DAILY trigger, so its fire hour follows the seat's clock.
 
     EXIT CODES, as stored in LastTaskResult and in the record's `exit` field:
-    0 green (10/10), 1 red (a real test failure), 2 instrument (nothing was
+    0 green (all passed, at least 10), 1 red (a real test failure), 2 instrument (nothing was
     measured), 3 reporting (verdict recorded but the dashboard post failed).
     A red or instrument run is a FINDING to relay, not a silent green: the
     record and the dashboard line both say which.
@@ -201,7 +201,7 @@ $settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable -MultipleInstances IgnoreNew `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
 
-$description = "Daily throwaway-PostgreSQL e2e check (#5274): run-pg-e2e-check.py creates an ephemeral PG container (throwaway password, 127.0.0.1 only), applies every migration, loads the synthetic conversations fixture, runs the three opt-in suites (3 locks + 2 date-window + 5 pinned = 10 tests), destroys the container, writes ONE record and posts ONE [INFO]/[WARN] line on the seat's workspace dashboard. Exit 0 green / 1 red / 2 instrument / 3 reporting. Never touches pg.myia.io; no seat .env gains ROOSYNC_E2E_PG_URL."
+$description = "Daily throwaway-PostgreSQL e2e check (#5274): run-pg-e2e-check.py creates an ephemeral PG container (throwaway password, 127.0.0.1 only), applies every migration, loads the synthetic conversations fixture, runs the three opt-in suites (at least 10 tests, no skips), destroys the container, writes ONE record and posts ONE [INFO]/[WARN] line on the seat's workspace dashboard. Exit 0 green / 1 red / 2 instrument / 3 reporting. Never touches pg.myia.io; no seat .env gains ROOSYNC_E2E_PG_URL."
 
 # ========================================
 # PREVIEW (affiche dans tous les cas ; -WhatIf n'ecrit RIEN)
