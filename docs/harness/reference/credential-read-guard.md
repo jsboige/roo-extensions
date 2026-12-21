@@ -1082,6 +1082,82 @@ déploie rien.
     le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
     attendu dans une PR séparée, après #5522.
 
+### Sous-expression `$()` possiblement vide dans un nom — outil PowerShell (#5574)
+
+Sous PowerShell, une sous-expression **vide** entre les deux moitiés d'un nom ne sépare pas le mot :
+`Get-Content credential$()s.json` lit `credentials.json` et imprime son contenu. Mesuré le 21/12 sur
+`myia-po-2027`, en shell réel, noms synthétiques (`probe`), Windows PowerShell **5.1.26100.10248** et
+pwsh **7.7.1**, lancés depuis PowerShell comme depuis Git Bash — **les deux moteurs d'accord** :
+lisent `probe$()s.txt`, sa forme entre guillemets doubles, `probe$(<#x#>)s.txt`,
+`probe$($null)s.txt`, `probe$( )s.txt`, les alias `gc` et `type`. La garde sortait 0 : `tokensOf`
+coupe sur `(` et `)` (`TOKEN_SPLIT_PS_RE`), le mot vu est `credential$` + `s.json`. `$(true)` ne
+lit rien quand `true` est introuvable ; lancé depuis Git Bash, `true.exe` est sur le PATH et la
+cible est lue.
+
+La garde ajoute une **seconde lecture** du texte, additive et limitée à l'outil `PowerShell`
+(`psEmptySubView`) : chaque `$(…)` y est traitée comme **possiblement vide** (retirée du texte) ;
+le texte vide est relu par `scanCommand` avec les règles PowerShell. Un corps PowerShell relu
+depuis Bash y rentre par `psEnvelopeBodies` ou `scanPsStdin` (enveloppe `powershell -Command "…"`,
+`pwsh -c '…'`, pipe ou hérédoc vers `-Command -` / `-File -`). La lecture suit la grammaire
+mesurée : guillemets simples = littéral ; guillemets doubles = `$(…)` évaluée ; backtick = échappe
+le caractère suivant (`$(` compris) ; `<# … #>` et `#` en début de jeton sautés hors
+sous-expression ; **dans le corps d'une sous-expression, seules les parenthèses comptent** — une
+quote, un backtick ou un commentaire qui y contiendrait une `)` est une **erreur d'analyse** du
+shell (mesuré : `probe$(Write-Output "a)b")s.txt`, `probe$( 'a)b' )s.txt`, `probe$(<# ) #>)s.txt`,
+`"probe$(`)`)s.txt"`, `probe$(echo ")")s.txt`, `` probe`$()s.txt `` — rien n'est lu) : la
+sous-expression se ferme sur la première `)` non appariée, la queue du texte part telle quelle ;
+une sous-expression non fermée part telle quelle (erreur d'analyse, rien n'est lu).
+
+- Refusés (tous à 0 avant le correctif ; témoins `#5574` du fichier de tests) : les formes de
+  l'issue (`$()`, guillemets doubles, `$(<#x#>)`, `$($null)`, `$( )`, `$( <# rien #> )`, alias
+  `gc` et `type`, `$(true)`), `$()` avant l'extension, deux `$()`, `-Path`, dans un pipe,
+  `.env.local`, `~/.claude$()/settings.json`, `~/.claude$().json`, apostrophe dans un commentaire
+  de ligne ou de bloc en amont ; corps PowerShell relu depuis Bash (enveloppe `-Command "…"`,
+  `pwsh -c '…'`, hérédoc `-File -`, pipe `-Command -`) ; enveloppes `powershell`/`pwsh` imbriquées.
+- **Sur-refus assumés** (la forme ne lit pas la cible, la lecture vide en forme une) : toute
+  sous-expression **non vide** dont le retrait forme un nom de cible — `credential$(Get-Date)s.json`
+  (le shell lit `credential<date>s.json`) ; une sous-expression parenthésée `$((1))` ou citée
+  `$('a')` (le shell lit `credential1s.json`, `credentialas.json`) ; **un mot coupé par un backtick
+  et une fin de ligne** (`credential` + `` ` `` + LF + `s.json`) — le shell ne lit rien (5.1
+  « Caractères non conformes dans le chemin d'accès », 7.7.1 « Impossible de trouver le chemin
+  d'accès », mesuré 21/12), mais `main` refusait déjà les 240 formes cibles sans `$()` ; la lecture
+  vide y ajoute celles avec `$()` : par type de coupure (LF ou CRLF, chiffres identiques)
+  **2 772** formes cibles `PASS→DENY` + 112 `doubtful→DENY`, et 840 `PASS→DOUBT` (exit 0, noms
+  bénins). Vrai hook : `credential`+`` ` ``+LF+`s.json` et CRLF main=2 tête=2 ; les formes avec
+  `$()` main=0 tête=2.
+- **Coupure par fin de ligne seule** (deux instructions) : `Get-Content .env$()` ⏎ `.local` —
+  l'instruction 1 est `Get-Content .env` et **lit la cible** (mesuré 21/12 sur `probe$()` ⏎
+  `Write-Output FIN` → `A-probe FIN`, 5.1 et 7.7.1). `main` doutait (exit 0) ; la tête refuse
+  (hook 2). Différentiel : 56 formes cibles `doubtful→DENY` (`$()` avant la coupure, p. ex.
+  `.env$( )` ⏎ `.local`, `credentials.json$( )` ⏎ `.bak`), `PASS→DENY` 0 — aucune forme qui ne lit
+  rien n'est refusée.
+- **Mutants** (11 mutants de la tête, une règle changée à la fois, suite complète par mutant) :
+  **9 tués** — seconde lecture désactivée ; limite d'outil retirée ; guillemets simples non
+  littéraux ; `$(` en guillemets doubles désactivée ; `)` de sous-expression sans contrôle de
+  profondeur ; corps de sous-expression qui saute `<# … #>` ou qui traite les guillemets doubles
+  comme une chaîne ; commentaire `#` désactivé ; `<# #>` désactivé. **2 survivants équivalents**
+  (backtick ne recopiant qu'un caractère, en contexte code ou en guillemets doubles) : dans les
+  deux lectures le backtick reste dans le texte émis, le jeton coupé au backtick ne forme jamais le
+  nom cible — 0 écart sur 101 896 formes à backtick et `$()` (PowerShell et enveloppes Bash). Les
+  échecs de borne `sous N ms` ne comptent pas comme tués (charge machine partagée).
+- **Hors périmètre** (dit, pas fait) : une sous-expression qui construit le nom
+  (`credential$(echo s).json`) ; la variable (`credential${X}s.json`, `$env:…`, `$var`) ; `@(…)` ;
+  les here-strings.
+- **Différentiel** (en processus, `scanCommand` de `main` `d0021f7f` contre la tête) : aucun refus
+  levé sur aucun corpus (`lifted=0`). Corpus P (93 044 commandes PowerShell à `$()` dans un mot :
+  7 cibles × 6 corps vides, 5 corps non vides, quote simple/backtick, verbes et préfixes) :
+  **28 908** refus neufs = 15 768 sur cible + 13 140 sur-refus (`P-over`) ; 0 sur les témoins
+  (guillemets simples, backtick), les noms bénins, les opérandes et `echo`/commentaire. 5 280
+  `UNPARSED` nouveaux (noms collés contenant `credentials.json`, p. ex. `credentials.json.bak` :
+  `doubtful` seul, exit 0 inchangé). Corpus E (978 enveloppes PowerShell relues depuis Bash) :
+  435 refus neufs, tous sur cible. Corpus Q (9 000 commandes PowerShell aléatoires à `$()`) :
+  2 refus neufs. Corpus R (15 056 commandes réalistes et aléatoires, deux outils) : 2 refus neufs
+  sous PowerShell, sur-refus de grammaire aléatoire (`$(true)` collé). Corpus X (cas des cycles
+  #5425, #5573 et de l'issue) : 9 refus neufs sous Bash, 19 sous PowerShell, tous attendus.
+- Temps : linéaire (meilleur de 3 passes, en processus) ; 2 000 enveloppes citées portant un `$()`
+  (94 Ko) 99 ms contre 41 ms sur `main` (×2,41), 100 000 `$()` (300 Ko) 61 ms contre 55 ms ; 4
+  entrées chronométrées dans le fichier de tests (bornes 2 000 ms / 10 000 ms).
+
 ### PowerShell lu sur l'entrée standard (#5468)
 
 Depuis l'outil `Bash`, un script PowerShell peut arriver à `powershell`/`pwsh` sur son **entrée

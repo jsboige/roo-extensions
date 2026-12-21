@@ -2947,6 +2947,204 @@ function scanPsStdin(text) {
   return { hit: null };
 }
 
+// --- #5574 : PowerShell -- sous-expression $() POSSIBLEMENT VIDE dans un mot --
+//
+// Sous PowerShell (outil `PowerShell` ; Windows PowerShell 5.1.26100.10248 et
+// pwsh 7.7.1, mesure des 20 et 21/12, noms synthetiques), une sous-expression
+// VIDE -- `$()`, `$(<#x#>)`, `$( )`, `$($null)`, `$(true)` -- inseree entre les
+// deux moities d'un nom ne separe pas le mot : `Get-Content credential$()s.json`
+// lit `credentials.json` et imprime son contenu. La garde sortait 0 :
+// `tokensOf` coupe sur `(` et `)` (TOKEN_SPLIT_PS_RE), le mot vu est
+// `credential$` + `s.json`.
+//
+// Remede : une SECONDE LECTURE du texte, additive (meme classe que la lecture
+// « substitution vide » de #5425, cote Bash), limitee a l'outil PowerShell, ou
+// chaque sous-expression `$(...)` est traitee comme POSSIBLEMENT VIDE : elle
+// disparait du texte. Le texte vide est scanne par scanCommand avec les regles
+// PowerShell ; un corps PowerShell relu depuis Bash (enveloppe
+// `powershell -Command "…"`, `pwsh -c '…'`, texte remis sur stdin) y rentre par
+// psEnvelopeBodies ou scanPsStdin.
+//
+// Ce que la lecture respecte (mesure 21/12, les deux moteurs d'accord) :
+//   - guillemets SIMPLES : rien n'y est evalue (`'credential$()s.json'` reste a
+//     0 -- le nom litteral porte `$()` et ne designe pas la cible) ;
+//   - guillemets DOUBLES : `$(...)` y est evalue, donc retire ;
+//   - backtick hors sous-expression : echappe le caractere suivant
+//     (`credential`$()s.json`) : la paire est gardee telle quelle, le `$(` echappe
+//     n'ouvre rien ;
+//   - commentaire de bloc `<# ... #>` et `#` en debut de jeton, HORS d'une
+//     sous-expression : sautes (un `$(` dans un commentaire n'ouvre rien) ;
+//   - DANS le corps d'une sous-expression, SEULES les parentheses comptent :
+//     une quote, un backtick ou un commentaire ne protegent pas une `)` --
+//     mesure : `Get-Content probe$(Write-Output "a)b")s.txt`,
+//     `probe$( 'a)b' )s.txt`, `probe$(<# ) #>)s.txt` et `"probe$(`)`)s.txt"` sont
+//     des erreurs d'analyse PowerShell (rien n'est lu) : la sous-expression se
+//     ferme sur la premiere `)` non appariee, la vue laisse la queue du texte
+//     telle quelle -- le mot ne se recolle pas, la garde passe, comme le shell ;
+//   - sous-expression NON FERMEE (ou dont le corps ne se referme pas) : erreur
+//     d'analyse PowerShell, rien n'est lu ; la queue du texte part telle quelle
+//     (comme #5425).
+//
+// Sur-refus assumes (la forme ne lit pas la cible, la lecture vide en forme une) :
+//   - une sous-expression NON vide dont le retrait forme un nom de cible :
+//     `Get-Content credential$(Get-Date)s.json` -> `credentials.json` refuse
+//     alors que le shell ouvre `credential<date>s.json` (absent) ; c'est la
+//     classe « possiblement vide » demandee par l'issue ;
+//   - une sous-expression parenthesee `$((1))` ou imbriquee `$($(1))` : retiree
+//     elle aussi (le shell lit `credential1s.json`).
+// Le corps n'est pas evalue : `$(true)` est une COMMANDE `true` -- trouvee
+// depuis Git Bash (`true.exe` sur le PATH), qui lit la cible ; introuvable
+// ailleurs, qui ne lit rien.
+//
+// Hors perimetre (dit, pas fait) : une sous-expression qui CONSTRUIT le nom
+// (`Get-Content credential$(echo s).json`) ; la variable (`credential${X}s.json`,
+// `$env:...`, `$var`) ; `@(...)` ; les here-strings `@"…"@` / `@'…'@` (leur
+// quote est lue comme une chaine ordinaire).
+//
+// Retourne { text, changed } : `text` est le texte vide (sans les
+// sous-expressions), `changed` dit si au moins une a ete retiree.
+function psEmptySubView(text) {
+  const n = text.length;
+  // Pile de contextes : code (depth = parentheses `(` nues), dquote, squote,
+  // sub (corps de `$(` : depth seul). `skip` = 1 tant qu'un `$(` est en cours
+  // de retrait : rien n'est ajoute a la sortie.
+  const stack = [{ kind: "code", depth: 0 }];
+  let out = "";
+  let changed = false;
+  let skip = 0;
+  let openAt = -1; // offset du `$(` en cours de retrait
+  let i = 0;
+  const push = (s) => {
+    if (skip === 0) out += s;
+  };
+  while (i < n) {
+    const c = text[i];
+    const top = stack[stack.length - 1];
+    if (top.kind === "squote") {
+      // Chaine simple : tout est litteral, `''` est un guillemet echappe.
+      if (c === "'") {
+        if (text[i + 1] === "'") {
+          push("''");
+          i += 2;
+          continue;
+        }
+        stack.pop();
+        push(c);
+        i += 1;
+        continue;
+      }
+      push(c);
+      i += 1;
+      continue;
+    }
+    if (top.kind === "sub") {
+      // Corps de `$(` : seules les parentheses comptent (mesure 21/12).
+      if (c === "(") {
+        top.depth += 1;
+        i += 1;
+        continue;
+      }
+      if (c === ")") {
+        if (top.depth > 0) {
+          top.depth -= 1;
+          i += 1;
+          continue;
+        }
+        stack.pop();
+        skip -= 1;
+        if (skip === 0) changed = true;
+        i += 1;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (top.kind === "dquote") {
+      if (c === "`") {
+        // Backtick : echappe le caractere suivant (`$(` compris).
+        push(text.slice(i, i + 2));
+        i += 2;
+        continue;
+      }
+      if (c === "$" && text[i + 1] === "(") {
+        if (skip === 0) openAt = i;
+        skip += 1;
+        stack.push({ kind: "sub", depth: 0 });
+        i += 2;
+        continue;
+      }
+      if (c === '"') {
+        stack.pop();
+        push(c);
+        i += 1;
+        continue;
+      }
+      push(c);
+      i += 1;
+      continue;
+    }
+    // Contexte de code.
+    if (c === "`") {
+      push(text.slice(i, i + 2));
+      i += 2;
+      continue;
+    }
+    if (c === "<" && text[i + 1] === "#") {
+      const end = text.indexOf("#>", i + 2);
+      const to = end === -1 ? n : end + 2;
+      push(text.slice(i, to));
+      i = to;
+      continue;
+    }
+    if (c === "#" && top.depth === 0 && (i === 0 || /[\s;|&({]/.test(text[i - 1]))) {
+      // Commentaire de ligne : saute jusqu'a la fin de ligne (non consommee).
+      let j = i;
+      while (j < n && text[j] !== "\n" && text[j] !== "\r") j += 1;
+      push(text.slice(i, j));
+      i = j;
+      continue;
+    }
+    if (c === "'") {
+      stack.push({ kind: "squote" });
+      push(c);
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      stack.push({ kind: "dquote" });
+      push(c);
+      i += 1;
+      continue;
+    }
+    if (c === "$" && text[i + 1] === "(") {
+      if (skip === 0) openAt = i;
+      skip += 1;
+      stack.push({ kind: "sub", depth: 0 });
+      i += 2;
+      continue;
+    }
+    if (c === "(") {
+      top.depth += 1;
+      push(c);
+      i += 1;
+      continue;
+    }
+    if (c === ")") {
+      if (top.depth > 0) top.depth -= 1;
+      push(c);
+      i += 1;
+      continue;
+    }
+    push(c);
+    i += 1;
+  }
+  if (skip > 0) {
+    // Sous-expression non fermee : la queue du texte part telle quelle.
+    out += text.slice(openAt);
+  }
+  return { text: out, changed: changed };
+}
+
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command, tool, depth) {
@@ -3057,6 +3255,21 @@ function scanCommand(command, tool, depth) {
   if (tool === "Bash") {
     const stdinPs = scanPsStdin(text);
     if (stdinPs.hit) return { hit: stdinPs.hit, doubtful: false };
+  }
+  // #5574 : sous PowerShell, une sous-expression VIDE entre les deux moities
+  // d'un nom ne separe pas le mot (`Get-Content credential$()s.json` lit
+  // `credentials.json`). Seconde lecture additive, limitee a l'outil
+  // PowerShell : un corps PowerShell relu depuis Bash (enveloppe
+  // `powershell -Command "…"` ou `pwsh -c '…'`) y re-rentre par
+  // psEnvelopeBodies. Bornee par PS_REREAD_MAX_DEPTH (le texte vide est plus
+  // court, chaque niveau descend d'un cran).
+  if (tool === "PowerShell" && d < PS_REREAD_MAX_DEPTH) {
+    const view = psEmptySubView(text);
+    if (view.changed) {
+      const empty = scanCommand(view.text, "PowerShell", d + 1);
+      if (empty.hit) return { hit: empty.hit, doubtful: false };
+      if (empty.doubtful) doubtful = true;
+    }
   }
   return { hit: null, doubtful };
 }
