@@ -1112,6 +1112,47 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'CHECKPOINT'})
         self.assertIn('no second reading', self.out.getvalue())
 
+    def record_review(self, gid, **fields):
+        d = os.path.join(self.tmp, 'relay', 'review')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f'{gid}.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'head': f'h-{gid}', 'files': {}, 'attempts': 1, **fields}, fh)
+
+    def test_a_grain_without_a_usable_reading_ends_up_named(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.review = False
+        self.record_review('g1-gametheory-a')
+        self.record_review('g1-gametheory-b', open={'GT/b.ipynb': 'answer not usable twice'}, attempts=vl.ERROR_MAX_ATTEMPTS - 1)
+        self.org.cmd_land()
+        self.assertEqual(self.ledger()['grains']['g1-gametheory-b']['state'], 'CHECKPOINT')
+        self.record_review('g1-gametheory-b', open={'GT/b.ipynb': 'answer not usable twice'}, attempts=vl.ERROR_MAX_ATTEMPTS)
+        self.org.cmd_land()
+        b = self.ledger()['grains']['g1-gametheory-b']
+        self.assertEqual((b['state'], b['verdict']['kind']), ('HELD', 'content'))
+        self.assertIn('answer not usable twice', self.org.to_repair(self.ledger())['g1-gametheory-b'])
+
+    def test_a_batch_the_reading_leaves_with_one_notebook_waits(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.review = False
+        self.record_review('g1-gametheory-a')
+        self.org.cmd_land()
+        self.assertEqual(self.world.relays(), [])
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'CHECKPOINT'})
+        self.t = T0 + dt.timedelta(hours=vl.BATCH_WAIT_H)          # a lone notebook lands alone after its wait
+        self.org.cmd_land()
+        self.assertEqual([r[0] for r in self.world.relays()], ['g1-gametheory-a', '@open'])
+
+    def test_a_file_left_to_a_later_grain_with_nothing_to_land_is_named(self):
+        self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb', 'C/b.ipynb'], T0 - dt.timedelta(hours=30))
+        self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay['g2-casestudies-new'] = (3, '== per-file verdict\n  C/a.ipynb: unchanged by Vibe\n\nNOTHING_TO_RELAY\n')
+        self.org.cmd_land()
+        led = self.ledger()
+        self.assertEqual(led['grains']['g2-casestudies-new']['state'], 'ABANDONED')
+        self.assertIn('a.ipynb: left to g2-casestudies-new', self.org.to_repair(led)['g1-casestudies-old'])
+
     def test_a_review_of_an_older_head_is_not_a_review(self):
         for nb in ('a', 'b'):
             self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))

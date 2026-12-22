@@ -181,6 +181,39 @@ class PerFilePass(GitFixture):
         _, cells, _ = self.run_relay(OLD)
         self.assertIn('Filler on x3.', cells)
 
+    def test_a_rename_after_the_second_reading_keeps_its_verdicts(self):
+        # second review of #5621: the refused reading went out, and nothing said so
+        self.write(self.grain, OLD, notebook((3, 'Filler on x3.'), (4, 'Good on x4.')))
+        head = self.commit(self.grain, 'grain')
+        self.second_reading(head, OLD, ('Filler on x3.', 'retirer', None), ('Good on x4.', 'ok', None))
+        self.move_directory()
+        self.commit(self.origin, 'move the directory')
+        verdicts, cells, _ = self.run_relay(OLD)
+        self.assertEqual([c for c in cells if ' on x' in c], ['Good on x4.'])
+        self.assertIn("'refused': 1", verdicts[NEW])
+
+    def test_a_notebook_the_review_does_not_hold_is_not_relayed(self):
+        self.write(self.grain, OLD, notebook((4, 'Good on x4.')))
+        self.second_reading(self.commit(self.grain, 'grain'), OLD)
+        path = os.path.join(self.tmp, 'state', 'review', 'g1-x.json')
+        with open(path, encoding='utf-8') as fh:
+            rec = json.load(fh)
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump({**rec, 'files': {}, 'skipped': {OLD: 'not readable'}}, fh)
+        verdicts, _, out = self.run_relay(OLD)
+        self.assertIn('without a second reading while the grain has one (not readable)', verdicts[OLD])
+        self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
+    def test_a_reading_without_a_place_is_not_lost_when_the_rest_is_refused(self):
+        self.write(self.grain, OLD, notebook((2, 'Paid A.'), (2, 'Paid reading B.'), (4, 'Filler on x4.')))
+        head = self.commit(self.grain, 'grain')
+        self.write(self.origin, OLD, notebook((2, 'Short.')))
+        self.commit(self.origin, 'another PR')
+        self.second_reading(head, OLD, ('Filler on x4.', 'retirer', None))
+        _, _, out = self.run_relay(OLD)
+        self.assertEqual(list(landing.lost_files(out)), [OLD])
+        self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
     def test_pr_body_names_the_second_reading(self):
         line = relay.review_line([{'review': {'read': 4, 'corrected': 1, 'refused': 0, 'unread': 0}}, {'review': None},
                                   {'review': {'read': 2, 'corrected': 0, 'refused': 1, 'unread': 1}}])

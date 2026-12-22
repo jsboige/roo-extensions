@@ -94,22 +94,70 @@ class Reading(unittest.TestCase):
         self.answers = ['rien', good]
         self.assertEqual(len(self.reviewer.notebook('base', 'head', 'p', 'p')), 3)
         self.answers = ['rien', 'rien']
-        with self.assertRaises(ValueError):
+        with self.assertRaises(rv.NoAnswer):
             self.reviewer.notebook('base', 'head', 'p', 'p')
 
-    def test_a_grain_is_recorded_whole_or_not_at_all(self):
-        entry = {'base': 'base', 'head': 'head', 'files': ['p', 'lost', 'README.md']}
+    GOOD = answer(('r1', 'ok', None), ('n1', 'retirer', None), ('n2', 'ok', None))
+
+    def grain(self, *names, broken=()):
+        """Notebooks of a grain at their own path; `broken`: the grain changed a code cell there."""
+        for n in names:
+            for r, cells in (('base', MAIN), ('main', MAIN), ('head', GRAIN)):
+                self.blobs[f'{r}:{n}'] = raw(*[code('c1', 'autre') if n in broken and r == 'head' and c['id'] == 'c1' else c
+                                               for c in cells])
+        return {'base': 'base', 'head': 'head', 'files': [*names, 'README.md']}
+
+    def test_a_notebook_that_cannot_be_rebuilt_does_not_block_the_others(self):
+        # second review of #5621: the grain stayed without a verdict, read again at every pass, and stopped the feeder
+        entry = self.grain('a.ipynb', 'b.ipynb', broken=('b.ipynb',))
+        self.answers = [self.GOOD]
         with tempfile.TemporaryDirectory() as state:
-            self.answers = [answer(('r1', 'ok', None), ('n1', 'retirer', None), ('n2', 'ok', None))] * 2
-            with self.assertRaises(ValueError):
-                rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: p.replace('lost', 'lost.ipynb'))
+            line = rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: p)
+            rec = rv.load_review(state, 'g1', 'head')
+        self.assertEqual(rec['files']['a.ipynb']['n1']['verdict'], 'retirer')
+        self.assertEqual(list(rec['skipped']), ['b.ipynb'])
+        self.assertIn('3 reading(s), 2 ok, 0 corriger, 1 retirer; not rebuilt: b.ipynb', line)
+
+    def test_a_derived_translation_and_a_deleted_notebook_are_not_sent(self):
+        entry = self.grain('a_en.ipynb', 'gone.ipynb')
+        with tempfile.TemporaryDirectory() as state:
+            rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: None if p == 'gone.ipynb' else p)
+            self.assertEqual(rv.load_review(state, 'g1', 'head')['files'], {})
+        self.assertEqual(self.asked, [])
+
+    def test_an_unanswered_notebook_leaves_the_grain_unread_and_the_rest_is_not_asked_again(self):
+        entry = self.grain('a.ipynb', 'b.ipynb')
+        with tempfile.TemporaryDirectory() as state:
+            self.answers = [self.GOOD, 'rien', 'rien']
+            rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: p)
             self.assertIsNone(rv.load_review(state, 'g1', 'head'))
-            self.blobs.update({f'{r}:q.ipynb': self.blobs[f'{r}:p'] for r in ('base', 'main', 'head')})
-            line = rv.review_grain(self.reviewer, state, 'g1', {**entry, 'files': ['q.ipynb', 'README.md']}, lambda p: p)
-            self.assertIn('3 reading(s), 2 ok, 0 corriger, 1 retirer', line)
-            self.assertEqual(rv.load_review(state, 'g1', 'head')['files']['q.ipynb']['n1']['verdict'], 'retirer')
+            partial = rv.load_review(state, 'g1', 'head', partial=True)
+            self.assertEqual((list(partial['files']), list(partial['open']), partial['attempts']), (['a.ipynb'], ['b.ipynb'], 1))
+            self.answers = [self.GOOD]
+            rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: p)
+            rec = rv.load_review(state, 'g1', 'head')
+            self.assertEqual((sorted(rec['files']), rec['attempts']), (['a.ipynb', 'b.ipynb'], 2))
+            self.assertEqual(len(self.asked), 4)
             self.assertIsNone(rv.load_review(state, 'g1', 'another-head'))
             self.assertIsNone(rv.load_review(state, 'g1', None))
+
+    def test_verdicts_are_filed_under_the_path_of_the_grain(self):
+        entry = self.grain('old/a.ipynb')
+        self.blobs['main:new/a.ipynb'] = self.blobs.pop('main:old/a.ipynb')
+        self.answers = [self.GOOD]
+        with tempfile.TemporaryDirectory() as state:
+            rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: 'new/a.ipynb')
+            self.assertEqual(list(rv.load_review(state, 'g1', 'head')['files']), ['old/a.ipynb'])
+
+    def test_a_reader_that_is_down_is_no_attempt_of_the_grain(self):
+        entry = self.grain('a.ipynb')
+
+        def down(system, user):
+            raise OSError('connection refused')
+        with tempfile.TemporaryDirectory() as state:
+            with self.assertRaises(OSError):
+                rv.review_grain(rv.Reviewer(self.reviewer.git, down, 'main'), state, 'g1', entry, lambda p: p)
+            self.assertIsNone(rv.load_review(state, 'g1', 'head', partial=True))
 
     def test_an_html_output_is_read_as_its_text(self):
         cell = code('c', 'x', {'output_type': 'display_data', 'data': {
@@ -149,6 +197,24 @@ class Applied(unittest.TestCase):
         cells, info, _ = self.apply(r1='ok', n1='retirer')
         self.assertIn(('n2', 'Passons à la suite.'), cells)
         self.assertEqual(info['unread'], 1)
+
+    def bare(self, cells):
+        return raw(*[{k: v for k, v in c.items() if k != 'id'} for c in cells])
+
+    def test_a_notebook_without_cell_ids_is_judged_reading_by_reading(self):
+        main_nb, new_nb = json.loads(self.bare(MAIN)), json.loads(self.bare(GRAIN))
+        judged = rv.to_judge(main_nb, new_nb)
+        self.assertEqual(judged, [2, 4, 5])
+        keys = [rv.rb.key_of(new_nb['cells'][i]) for i in judged]
+        self.assertEqual(len(set(keys)), 3)
+        ok = {k: {'verdict': 'ok', 'text': None} for k in keys}
+        out, info = rv.rb.apply_review(self.bare(MAIN), self.bare(GRAIN), {
+            **ok, keys[1]: {'verdict': 'corriger', 'text': 'Un tiers.'}})
+        self.assertIn('Un tiers.', [rv.rb.src(c) for c in json.loads(out)['cells']])
+        self.assertEqual(info, {'read': 3, 'corrected': 1, 'refused': 0, 'unread': 0})
+        out, info = rv.rb.apply_review(self.bare(MAIN), self.bare(GRAIN), {**ok, keys[0]: {'verdict': 'retirer', 'text': None}})
+        self.assertIsNone(out)                     # it may stand in the place of one of main's: nothing says so
+        self.assertIn('no id', info['problem'])
 
     def test_a_verdict_never_touches_a_code_cell_nor_what_main_holds(self):
         cells, info, _ = self.apply(c1='retirer', fin='retirer', r1='ok', n1='ok', n2='ok')

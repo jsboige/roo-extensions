@@ -11,7 +11,8 @@ What it does: for each notebook of a grain, the version to relay is rebuilt on o
 would (vibe_rebase), the readings that are not on main are marked in the whole notebook sent to the local
 chat endpoint (vibe_chat_bridge.py), and the verdicts go to <relay state>/review/<grain>.json:
 
-  {"grain", "head", "model", "at", "files": {path: {cell id: {"verdict", "motifs", "text"}}}}
+  {"grain", "head", "model", "at", "attempts", "files": {grain's path: {cell: {"verdict", "motifs", "text"}}},
+   "skipped": {path: why it could not be rebuilt}, "open": {path: why there is no answer yet}}
 
   verdict ok        relayed as written
           corriger  relayed with `text`, the same reading minus or with one sentence rewritten
@@ -88,8 +89,8 @@ def shown_cells(raw):
 
 def to_judge(main_nb, new_nb):
     """Indices of the markdown cells of the version to relay that main does not hold as they are."""
-    held = {c.get('id'): rb.src(c) for c in main_nb['cells']}
-    return [i for i, c in enumerate(new_nb['cells']) if rb.is_md(c) and held.get(c.get('id')) != rb.src(c)]
+    held = {rb.key_of(c): rb.src(c) for c in main_nb['cells']}
+    return [i for i, c in enumerate(new_nb['cells']) if rb.is_md(c) and held.get(rb.key_of(c)) != rb.src(c)]
 
 
 def document(main_nb, new_nb, judged):
@@ -97,15 +98,15 @@ def document(main_nb, new_nb, judged):
 
     Whole, and with the HTML outputs: shown two code cells around each reading, the reader denied an exercise
     that was further down and a package list that was in an HTML output (2026-12-22, some ten verdicts of 107)."""
-    held, doc = {c.get('id'): rb.src(c) for c in main_nb['cells']}, []
+    held, doc = {rb.key_of(c): rb.src(c) for c in main_nb['cells']}, []
     for i, c in enumerate(new_nb['cells']):
         if c['cell_type'] == 'code':
             shown = outputs(c)
             doc.append(f'## Cellule {i} — code\n```\n{clip(rb.src(c), SRC_CAP)}\n```\n'
                        + (f'Sortie :\n```\n{shown}\n```' if shown else 'Sortie : aucune'))
         elif i in judged:
-            was = held.get(c.get('id'))
-            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={c.get("id")}\n{rb.src(c)}' + (
+            was = held.get(rb.key_of(c))
+            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={rb.key_of(c)}\n{rb.src(c)}' + (
                 '\n(version actuelle du dépôt, pour comparaison)\n> ' + was.replace('\n', '\n> ')
                 if was is not None else ''))
         else:
@@ -147,32 +148,40 @@ def parse(answer, texts, known=''):
     return got
 
 
+class NotRebuilt(Exception):
+    """The version to relay cannot be rebuilt: the relay meets the same obstacle and gives its verdict on it."""
+
+
+class NoAnswer(Exception):
+    """The reader answered, twice, nothing usable on this notebook."""
+
+
 class Reviewer:
     def __init__(self, git, ask, ref):
         self.git, self.ask, self.ref = git, ask, ref     # git(*args) -> (rc, bytes); ask(system, user) -> text
 
     def notebook(self, base, head, path, now):
-        """One notebook of a grain -> {cell id: verdict}; {} when nothing of it would be relayed."""
+        """One notebook of a grain -> {reading: verdict}; {} when nothing of it would be relayed."""
         blobs = [self.git('show', f'{ref}:{p}') for ref, p in ((base, path), (self.ref, now), (head, path))]
         if any(rc for rc, _ in blobs):
-            raise ValueError(f'{path}: base, main or grain version not readable')
+            raise NotRebuilt('base, main or grain version not readable')
         merged, info = rb.merge_notebook(*(b for _, b in blobs))
         if merged is None:
-            raise ValueError(f'{path}: {info["problem"]}')
+            raise NotRebuilt(info['problem'])
         main_nb, new_nb = json.loads(blobs[1][1]), json.loads(merged)
         judged = to_judge(main_nb, new_nb)
         if not judged:
             return {}
-        texts = {new_nb['cells'][i].get('id'): rb.src(new_nb['cells'][i]) for i in judged}
+        texts = {rb.key_of(new_nb['cells'][i]): rb.src(new_nb['cells'][i]) for i in judged}
         doc = document(main_nb, new_nb, set(judged))
-        user = f'Carnet : {now}\nLectures à juger : {", ".join(map(str, texts))}\n\n{doc}'
+        user = f'Carnet : {now}\nLectures à juger : {", ".join(texts)}\n\n{doc}'
         why = None
         for _ in range(2):
             try:
                 return parse(self.ask(SYSTEM, user), texts, doc)
             except ValueError as e:      # json.JSONDecodeError included
                 why = e
-        raise ValueError(f'{now}: answer not usable twice: {why}')
+        raise NoAnswer(f'answer not usable twice: {why}')
 
 
 def endpoint(port, timeout=1500):
@@ -190,26 +199,38 @@ def review_path(state, gid):
     return os.path.join(state, 'review', f'{gid}.json')
 
 
-def load_review(state, gid, head):
-    """The review of a grain made on this very head, or None."""
+def load_review(state, gid, head, partial=False):
+    """The review of a grain made on this very head, or None. `partial`: also one that still has notebooks
+    without an answer (`open`), which the landing does not accept."""
     try:
         with open(review_path(state, gid), encoding='utf-8') as fh:
             rec = json.load(fh)
     except (OSError, ValueError):
         return None
-    return rec if head and rec.get('head') == head else None
+    return rec if head and rec.get('head') == head and (partial or not rec.get('open')) else None
 
 
-def review_grain(reviewer, state, gid, entry, resolve):
-    """Review every notebook of a grain and record it -> one line for the log. A notebook that cannot be read
-    leaves the grain without a review: half a review would relay the other half unread."""
-    files = {}
+def review_grain(reviewer, state, gid, entry, resolve, again=False):
+    """Review every notebook of a grain and record it -> one line for the log.
+
+    Verdicts are filed under the grain's own path, which does not move when main renames the notebook. A
+    notebook that cannot be rebuilt is named and left to the relay's own verdict. One the reader gave no
+    usable answer on stays `open`: the review counts for nothing yet, what is read is not asked again."""
+    before = {} if again else load_review(state, gid, entry['head'], partial=True) or {}
+    files, skipped, open_ = dict(before.get('files') or {}), {}, {}
     for path in entry.get('files') or []:
         now = resolve(path)
-        if now and now.endswith('.ipynb'):
-            files[now] = reviewer.notebook(entry['base'], entry['head'], path, now)
-    rec = {'grain': gid, 'head': entry['head'], 'model': MODEL,
-           'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'files': files}
+        if path in files or not now or not now.endswith('.ipynb') or now.endswith('_en.ipynb'):
+            continue
+        try:
+            files[path] = reviewer.notebook(entry['base'], entry['head'], path, now)
+        except NotRebuilt as e:
+            skipped[path] = str(e)
+        except NoAnswer as e:
+            open_[path] = str(e)
+    rec = {'grain': gid, 'head': entry['head'], 'model': MODEL, 'attempts': int(before.get('attempts') or 0) + 1,
+           'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'files': files,
+           'skipped': skipped, 'open': open_}
     dest = review_path(state, gid)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     tmp = f'{dest}.{os.getpid()}.tmp'
@@ -217,7 +238,10 @@ def review_grain(reviewer, state, gid, entry, resolve):
         json.dump(rec, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, dest)
     vs = [c['verdict'] for f in files.values() for c in f.values()]
-    return f'{gid}: {len(vs)} reading(s), ' + ', '.join(f'{vs.count(v)} {v}' for v in VERDICTS)
+    line = f'{gid}: {len(vs)} reading(s), ' + ', '.join(f'{vs.count(v)} {v}' for v in VERDICTS)
+    for name, some in (('not rebuilt', skipped), ('NO USABLE ANSWER', open_)):
+        line += ''.join(f'; {name}: {p.rsplit("/", 1)[-1]} ({why[:200]})' for p, why in some.items())
+    return line
 
 
 def main(argv=None):
@@ -226,7 +250,7 @@ def main(argv=None):
     ap.add_argument('grain', nargs='*', help='default: every grain of a series campaign that waits for its PR')
     ap.add_argument('--port', type=int, default=8391)
     ap.add_argument('--parallel', type=int, default=2)
-    ap.add_argument('--again', action='store_true', help='also the grains already reviewed on their head')
+    ap.add_argument('--again', action='store_true', help='review anew what is already reviewed on its head')
     ap.add_argument('--ledger')
     a = ap.parse_args(argv)
     org = landing.Landing({'ledger': a.ledger} if a.ledger else None)
@@ -245,12 +269,12 @@ def main(argv=None):
     print(f'{len(todo)} grain(s) to review', flush=True)
     failed = 0
     with cf.ThreadPoolExecutor(a.parallel) as pool:
-        futs = {pool.submit(review_grain, rev, state, g, grains[g], lambda p: moves.resolve(p)[0]): g
+        futs = {pool.submit(review_grain, rev, state, g, grains[g], lambda p: moves.resolve(p)[0], a.again): g
                 for g in todo if g in grains}
         for f in cf.as_completed(futs):
             try:
                 print(f.result(), flush=True)
-            except Exception as e:  # noqa: BLE001 - one grain without a review stays unlanded, the others go on
+            except Exception as e:  # noqa: BLE001 - the endpoint is down or out of plan: no fault of the grain
                 failed += 1
                 print(f'{futs[f]}: NOT REVIEWED - {type(e).__name__}: {str(e)[:300]}', flush=True)
     return 1 if failed else 0

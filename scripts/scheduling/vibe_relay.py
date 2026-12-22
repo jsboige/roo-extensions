@@ -916,13 +916,16 @@ def main():
                     continue
                 new_b = m.stdout
                 report.append((path, 'origin/main moved: 3-way merged cleanly'))
-        judged = ((review or {}).get('files') or {}).get(path)
+        judged = ((review or {}).get('files') or {}).get(src)       # filed under the grain's path: main's may move
         reading = None
         if judged is not None and path.endswith('.ipynb'):
             new_b, reading = vibe_rebase.apply_review(main_b, new_b, judged)
+            if new_b is None:
+                report.append((path, f'INVALID: {reading["problem"]}'))
+                continue
             report.append((path, f'second reading applied ({reading})'))
             if vibe_review.shown_cells(new_b) == vibe_review.shown_cells(main_b):
-                report.append((path, 'nothing left after the second reading - skip'))
+                report.append((path, f"nothing left after the second reading ({{'unplaced': {unplaced}}}) - skip"))
                 continue
         if path in held:
             report.append((path, f'held by open PR {held[path]} - skip'))
@@ -965,6 +968,10 @@ def main():
                 probs = [f'not strict UTF-8: {e}']
         if probs:
             report.append((path, f'INVALID: {probs}'))
+            continue
+        if review and judged is None and path.endswith('.ipynb'):
+            why = (review.get('skipped') or {}).get(src) or 'not in the review'
+            report.append((path, f'without a second reading while the grain has one ({why}) - skip'))
             continue
         new_b = info.pop('bytes', new_b)
         if left:

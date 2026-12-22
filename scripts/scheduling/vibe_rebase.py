@@ -13,6 +13,7 @@ Nothing here writes to git. `git` is injected: `git(*args) -> (returncode, stdou
 """
 import collections
 import difflib
+import hashlib
 import json
 
 MAX_HOPS = 5
@@ -84,6 +85,11 @@ class Moves:
 def src(cell):
     s = cell.get('source') or ''
     return ''.join(s) if isinstance(s, list) else s
+
+
+def key_of(cell):
+    """What names a reading in a review: its id, or its text in the notebooks whose cells have none."""
+    return cell.get('id') or 'text-' + hashlib.sha1(src(cell).encode('utf-8')).hexdigest()[:10]
 
 
 def is_md(cell):
@@ -214,25 +220,28 @@ def merge_cells(base_nb, main_nb, grain_nb):
 
 
 def apply_review(main_b, new_b, judged):
-    """The verdicts of a second reading applied to the notebook to relay -> (bytes, info).
+    """The verdicts of a second reading applied to the notebook to relay -> (bytes or None, info).
 
-    judged: {cell id: {'verdict', 'text'}} (vibe_review.py). Only the readings main does not hold are
-    concerned. A reading without a verdict is kept and counted `unread`."""
+    judged: {key_of(cell): {'verdict', 'text'}} (vibe_review.py). Only the readings main does not hold are
+    concerned. A reading without a verdict is kept and counted `unread`. None: a reading is refused in a
+    notebook without cell ids, where nothing tells whether it replaced one of main's."""
     main, new = (json.loads(b.decode('utf-8')) for b in (main_b, new_b))
-    held = {c.get('id'): c for c in main['cells']}
+    held = {key_of(c): c for c in main['cells']}
     info, cells = {'read': 0, 'corrected': 0, 'refused': 0, 'unread': 0}, []
     for cell in new['cells']:
-        was = held.get(cell.get('id'))
+        was = held.get(key_of(cell))
         if not is_md(cell) or (was is not None and src(was) == src(cell)):
             cells.append(cell)
             continue
-        j = judged.get(cell.get('id'))
+        j = judged.get(key_of(cell))
         if j is None:
             info['unread'] += 1
         else:
             info['read'] += 1
             if j['verdict'] == 'retirer':
                 info['refused'] += 1
+                if not cell.get('id'):
+                    return None, {'problem': 'a reading is refused and the cells have no id to put main\'s back'}
                 cell = was
             elif j['verdict'] == 'corriger':
                 info['corrected'] += 1

@@ -45,7 +45,9 @@ notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other cam
 per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
 its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
 a sibling instead of opening. A campaign opens at most DAILY_PRS PRs a day, and each of its grains
-is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched.
+is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. Grains that
+wait for the cap or for their reading still count as orphans: the feeder dispatches nothing new while
+paid work is waiting, on purpose.
 
 When the feeder re-dispatched a notebook whose earlier grain never landed, the newest generation
 wins: an older grain wholly covered is HELD (covered) until the later one is merged, then ABANDONED
@@ -863,6 +865,12 @@ class Landing:
                      + ', '.join(f'{g} ({led["grains"][g].get("branch")})' for g in gids))
         return gids
 
+    @staticmethod
+    def never_lands(e):
+        """A grain whose files nobody will deliver: its PR was closed, its tree is gone, or it had nothing."""
+        return e.get('state') in ('CLOSED', 'GONE', 'DIVERGED') or (
+            e.get('state') == 'ABANDONED' and (e.get('verdict') or {}).get('kind') == 'nothing')
+
     def to_repair(self, led):
         """{grain: reason}: paid work the relay refused on its content, which no retry fixes."""
         out = {}
@@ -874,8 +882,7 @@ class Landing:
             elif e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED'):
                 lost = dict(e.get('dropped') or {})
                 for p, owners in (e.get('left_to') or {}).items():
-                    states = [str((led['grains'].get(o) or {}).get('state')) for o in owners]
-                    if not {*states} - {'CLOSED', 'GONE', 'DIVERGED'}:
+                    if all(self.never_lands(led['grains'].get(o) or {}) for o in owners):
                         lost[p] = f'left to {", ".join(owners)}, never merged'
                 if lost:
                     out[gid] = 'left out of its PR: ' + '; '.join(
@@ -1220,8 +1227,8 @@ class Landing:
     def second_reading(self, gids, grains):
         """The grains of a campaign batch whose readings another model has read on their head.
 
-        The reviews missing are made here, by the local endpoint; when it does not answer, the grains wait
-        untouched: nothing of a campaign opens unread."""
+        The reviews missing are made here, by the local endpoint; when it is down, the grains wait untouched:
+        nothing of a campaign opens unread. A grain it gave no usable answer on, pass after pass, is named."""
         def missing():
             return [g for g in gids if not vibe_review.load_review(self.cfg['relay_state'], g, grains[g].get('head'))]
         todo = missing()
@@ -1234,6 +1241,14 @@ class Landing:
             unread = missing()
             if unread:
                 self.say(f'  {", ".join(unread)}: waits, no second reading (exit {rc}, log {log})')
+            for g in unread:
+                rec = vibe_review.load_review(self.cfg['relay_state'], g, grains[g].get('head'), partial=True)
+                if rec and int(rec.get('attempts') or 0) >= ERROR_MAX_ATTEMPTS:
+                    why = (f'no usable second reading in {rec["attempts"]} attempts (vibe_review.py {g} --again): '
+                           + '; '.join(f'{p.rsplit("/", 1)[-1]}: {w}' for p, w in rec['open'].items())[:400])
+                    self.say(f'  {g}: HELD [content] {why}')
+                    with self.ledger() as led:
+                        self._set_verdict(led['grains'][g], 'HELD', 'content', why, grains[g].get('head'))
             return [g for g in gids if g not in unread]
         return list(gids)
 
@@ -1488,7 +1503,13 @@ class Landing:
                              f'({len(files)} file(s)): {", ".join(members)}')
                     continue
                 if issue in SERIES_ISSUES:
-                    members = self.second_reading(members, grains)
+                    read = self.second_reading(members, grains)
+                    left = {f for g in read for f in grains[g].get('files') or []} - \
+                        {f for g in read for f in plan[g]['taken']}
+                    if len(read) < len(members) and len(left) < MIN_BATCH_FILES and oldest < BATCH_WAIT_H:
+                        self.say(f'  {", ".join(read) or fam}: waits, {len(left)} notebook(s) read < {MIN_BATCH_FILES}')
+                        continue
+                    members = read
                 batched = 0
                 for gid in members:
                     p = plan[gid]
