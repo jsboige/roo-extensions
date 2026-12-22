@@ -990,6 +990,14 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/user-words-journal.test.js
 
+      # #5616: the transcript-comparison helpers of the frozen-end probe
+      # (scripts/pg/transcript-compare.mjs: row-count classification, file-state
+      # cache key, in-flight vs stable gaps) are pure functions — zero dep,
+      # synthetic records only, no store, no transcript, no RSM build.
+      - name: Run transcript-compare probe suite (#5616)
+        shell: bash
+        run: node scripts/pg/transcript-compare.test.mjs
+
       # #1357 AC#1: the mcp-proxy template's TBXark hop timeout must stay a
       # JSON NUMBER. The deployed image decodes it into a Go time.Duration
       # (nanoseconds); #3083 shipped the string form "5m", which makes the
