@@ -1122,13 +1122,15 @@ déploie rien.
     alors que la garde rendait 0 — et avec elles l'échelle de l'interrupteur terminal (`/Com`,
     `/Comm`, `/co`, `/C`, `/COMMAND`, `/CommandWithArgs`, `/CWA`), les interrupteurs précédents en
     `/` ou mixtes (`/NoProfile /Command`, `/ExecutionPolicy Bypass /Command`, `/NoProfile
-    -Command`, `-NoProfile /Command`), `/c type <cible>` et `--% /Command`. Depuis : la relecture
-    du corps lit une seconde grammaire d'enveloppe, `[-/]`, sous l'outil `PowerShell` seulement.
-    - **Sous bash rien ne change** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et x64 sous
-      pwsh) : les mêmes lignes passent, un chemin qui commence par `/` n'est jamais un interrupteur.
+    -Command`, `-NoProfile /Command`), `/c type <cible>` et `--% /Command`. Depuis #5536 : la relecture
+    du corps lit une seconde grammaire d'enveloppe, `[-/]`. **Depuis #5603, sous les deux outils**
+    (voir le point suivant).
+    - **Sous bash, la ligne nue ne lit rien** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et
+      x64 sous pwsh) ; depuis #5603 elle est refusée quand même (sur-refus assumé, fail-closed).
     - **Le parcours principal garde la grammaire `-`** : un verbe qui suit un interrupteur en `/`
       sans guillemet ni séparateur est vu par la seule relecture du corps — le chemin que #5483 a
-      ouvert pour l'enveloppe.
+      ouvert pour l'enveloppe. Un chemin qui commence par `/` hors enveloppe n'est jamais un
+      interrupteur (`cat /usr/share/doc/README` passe sous bash).
     - **Une valeur n'y commence jamais par `/mot` nu, `-`, `"` ni `'`** — une lecture par jeton.
       Un `/mot` nu est un interrupteur : 4 000 `/NoProfile ` sans interrupteur terminal se lisent
       en 0,16 s (charge utile 44 Ko) ; la règle qui prend le suivant pour valeur est tuée à 30 s.
@@ -1150,6 +1152,55 @@ déploie rien.
       remplacée par `[-/]` (6 : les non-lectures sous bash) ; une valeur pouvant commencer par un
       guillemet ou `-` (3 : la non-lecture du 11/12 et la charge `--%` de #5486) ; un `/mot` nu
       pris pour valeur (3 : la même non-lecture et la charge `/NoProfile`).
+  - **Deux fermetures de la même grammaire — #5603** (revues de rx#5543 : NanoClaw `6431558557`,
+    myia-web2 `6443663860`, rejouées sur `myia-po-2026` les 21 et 22/12 ; vrai hook, JSON sur
+    stdin ; vrais moteurs Windows PowerShell 5.1.26100 et pwsh 7.6.11 ; fixture de synthèse).
+    - **Famille 1 — la grammaire `[-/]` de la relecture vaut sous les deux outils** (sortie (b) de
+      l'issue). Sous bash la ligne nue échoue (MSYS), mais **neuf lignes qui coupent cette
+      réécriture lisent à exit 0** alors que la garde rendait 0 : `MSYS_NO_PATHCONV=1 powershell
+      /Command gc <cible>` et ses variantes `pwsh`, `/c`, `/NoProfile /Command`, `type`, `/Com`,
+      `MSYS2_ARG_CONV_EXCL='*' powershell /Command gc <cible>`, `cmd //c "powershell /Command gc
+      <cible>"`, `bash -c "export MSYS_NO_PATHCONV=1; powershell /Command gc <cible>"`. Les mêmes
+      en `-Command` étaient déjà refusées. Le prix, mesuré : la suite non modifiée sur le hook
+      corrigé ne bascule **que sur les 6 assertions** `S5536_BASH_READS_NOTHING` (les lignes nues,
+      qui échouent déjà à rc=1), et sur aucune autre ; les bornes de temps restent vertes.
+    - **Famille 2 — U+0085 (NEL) est un séparateur de l'enveloppe, pour `-` comme pour `/`** :
+      JavaScript `\s` ne couvre pas U+0085, les deux moteurs si. Mesuré le 22/12, matrice complète
+      (outer `powershell.exe` puis `pwsh` lançant l'hôte, comme l'outil) : NEL sépare **le
+      commutateur de son corps**, **le programme de ses interrupteurs**, **un interrupteur du
+      suivant** et **un interrupteur de sa valeur** — l'hôte **lit** à exit 0 dans chacune de ces
+      places, la garde rendait 0. Une seule classe d'espace (`PS_SP = \s + U+0085`) sert les
+      jetons, les regarde, les séparateurs et le saut qui précède un corps entre guillemets.
+      U+2028/U+2029 sont déjà dans `\s` : témoins seulement (ils passaient sous bash pour la forme
+      `/` avant la famille 1).
+    - **Contre-épreuves** (rien n'est lu, verdict 0 maintenu) : un corps qui ne lit pas de cible
+      derrière NEL (`powershell /Command<NEL>Get-Date`, `-Command<NEL>Get-Content x.txt`) ; la forme
+      à deux points `/Command:<NEL>gc <cible>` (les moteurs rendent rc=1) ; les enveloppes `[-/]`
+      dont le corps est bénin sous bash (`MSYS_NO_PATHCONV=1 powershell /Command Get-Date`, …).
+      Le sur-refus des lignes nues sous bash est assumé et dit dans le test.
+    - **Deux mutants, un par fermeture** (copies du vrai hook sous `.tmp`, suite entière) :
+      relecture revenue à `-` sous bash (les 9 lignes de la famille 1 repassent) ; `PS_SP` sans
+      U+0085 (les témoins NEL à corps nu repassent — un corps entre guillemets est refusé par les
+      guillemets eux-mêmes, #5486, et reste un témoin `deny` de la suite). Chaque ancre du mutant
+      est assertée présente dans la source du hook : un renommage ne peut pas laisser un « mutant »
+      intact. Pas de mutant du saut de `psEnvelopeBodies` : la classe de séparation terminale de
+      l'enveloppe consomme déjà tout le blanc, le saut n'est qu'un relais — un mutant qui le
+      revient à `\s` rend 2 sur `/Command<NEL>"gc <cible>"` sous l'outil `PowerShell` (mesuré
+      22/12), donc rien à tuer là.
+    - **Temps** : la charge `powershell /NoProfile ` répétée (nom de programme compris, 44 Ko)
+      coûte sous bash, sur ce hook, ce que `main` paie déjà sous l'outil PowerShell pour la même
+      charge (5 tours, médiane ; surcoût hors démarrage ~85 ms) : à n=1000 / 2000 / 4000,
+      122 / 224 / 541 ms contre 120 / 219 / 454 ms sur `main` outil PowerShell — le surcoût
+      quadruple quand n double des deux côtés, non-linéarité déjà portée par la grammaire `[-/]`
+      de #5536 (une valeur peut être un mot nu : `powershell` est la valeur de `/NoProfile`,
+      l'étoile des interrupteurs repart de chaque programme). `main` sous bash restait à
+      101 / 105 / 120 ms (sa relecture en `-` ne voit pas `/NoProfile`) ; la relecture en `-` sur
+      `powershell /NoProfile ` simple n'est pas touchée (85 → 92 ms à n=4000, 7 tours alternés).
+      La charge `1000 valeurs NEL` sous bash, que la base rendait sans refus (7/7 tours), rend 2
+      (0/7 tours hors verdict attendu).
+    - **#5525 reste ouvert** : les six écritures sans interrupteur terminal (commande implicite de
+      l'hôte de 5.1) ont été re-mesurées à verdict 0 le 22/12 sur le hook de `main` comme sur
+      celui-ci — les deux chantiers sont indépendants.
 
 ### PowerShell lu sur l'entrée standard (#5468)
 

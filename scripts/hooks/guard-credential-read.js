@@ -357,12 +357,28 @@ const CMD_CHAIN =
 // still read without one, `-c` and `-command` included (`powershell -Command
 // -c type .env` is denied as before).
 
+// #5603: the space of the envelope's grammar is JavaScript `\s` PLUS U+0085
+// (NEL), for `-` as for `/`. Measured 22/12 on this seat through the REAL
+// engines (outer powershell.exe 5.1.26100 and pwsh 7.6.11 launching the host,
+// synthetic fixture): NEL separates the switch from its body, the program
+// from its switches, a switch from the next one and a switch from its value —
+// the host READ at exit 0 in every one of those places while the guard stayed
+// at 0, because `\s` excludes U+0085. ONE class for the whole grammar: the
+// tokens, the lookaheads, the separators and the skip of psEnvelopeBodies, so
+// a writing is never read two ways. U+2028/U+2029 (LS/PS) are in `\s`
+// already: witnesses only. `VERB_SEP` keeps `\s`: under bash NEL is neither
+// a separator nor a statement end, and this grammar is local to the envelope.
+const PS_SP = "\\s\\u0085";
+const PS_SP_PLUS = "[" + PS_SP + "]+";
+const PS_TOKEN = "[^" + PS_SP + "]*";
+
 // The `-File` family, every unambiguous prefix included. `p` is the switch
-// prefix: `-` under both tools, `[-/]` under the PowerShell tool (#5536).
+// prefix: `-` in the main scan under both tools, `[-/]` in the re-read of the
+// body (#5536, #5603).
 const psFileSwitch = (p) => p + "(?:f|fi|fil|file)(?![\\w])";
 // The value of a switch: a quoted string, or a token that does not start with
 // `-` — never a switch, never the terminal switch.
-const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
+const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^" + PS_SP + "-]" + PS_TOKEN;
 // #5536: in the `[-/]` grammar a bare `/word` token is a switch, never a value
 // — one reading per token, so the star of the switches stays linear (measured
 // 19/12: 4 000 `/NoProfile ` with no terminal switch, 155 ms; a rule that
@@ -378,7 +394,7 @@ const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
 // first, and the suite's load of 4 000 `-ExecutionPolicy --% ` is killed at
 // 30 s by a rule that allows it.
 const PS_VALUE_SLASH =
-  "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|(?!/\\w+(?:\\s|$))[^\\s\"'-][^\\s]*";
+  "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"'-]" + PS_TOKEN;
 // The switches before the terminal one. A `-File` prefix takes no value. A
 // `--%` between them (#5486, measured 19/12 on this seat: `powershell
 // -NoProfile --% -Command type <target>` READS under the PowerShell tool —
@@ -412,9 +428,9 @@ const PS_VALUE_SLASH =
 // under the PowerShell tool it is the stop-parsing token, read by
 // `psEnvelopeBodies`.
 const psSwitch = (p, value) =>
-  "(?:" + p + "(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + value + "))?\\s+|" +
+  "(?:" + p + "(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:" + PS_SP_PLUS + "(?!--)(?:" + value + "))?" + PS_SP_PLUS + "|" +
   psFileSwitch(p) +
-  "\\s+|-(?![\\w\\s])\\S*\\s+)*";
+  PS_SP_PLUS + "|-(?![\\w\\s])" + PS_TOKEN + PS_SP_PLUS + ")*";
 // The program: bare (the pattern is not anchored, a full path without a
 // space already carries it) or quoted, with or without its path.
 const PS_PROGRAM =
@@ -428,7 +444,7 @@ const PS_PROGRAM =
 const psTerminal = (p) =>
   p + "(?:commandwithargs|command|com(?:m(?:a(?:n(?:d)?)?)?)?|co|cwa|c)(?![\\w])";
 const psEnvelope = (p, value) =>
-  PS_PROGRAM + "\\s+(?:--%\\s+)?" + psSwitch(p, value) + psTerminal(p) + "\\s+";
+  PS_PROGRAM + PS_SP_PLUS + "(?:--%" + PS_SP_PLUS + ")?" + psSwitch(p, value) + psTerminal(p) + PS_SP_PLUS;
 // #5536 (measured 19/12 on this seat, same engines, tools and fixture): under
 // the PowerShell tool the host binds a switch written with a SLASH —
 // `powershell /Command type <target>`, `powershell -NoProfile /c gc <target>`
@@ -2402,10 +2418,11 @@ function variants(tok) {
 // (`powershell … -Command <corps>`, `pwsh … -c <corps>`). Le corps est entre
 // guillemets (ferme par le meme guillemet, `\"`/`''` echappes) ou, a defaut,
 // court jusqu'a la fin de ligne ou au `;`.
-// #5536 : une expression par grammaire d'enveloppe PowerShell ; celle de
-// l'outil PowerShell connait aussi le prefixe `/`.
+// #5536 : la grammaire `[-/]` (celle de l'outil PowerShell) connait aussi le
+// prefixe `/`. #5603 : c'est la SEULE expression de la relecture, sous les
+// deux outils (familie 1, voir psEnvelopeBodies) — l'entree `dash` n'a plus
+// de lecteur.
 const PS_BODY_RES = {
-  dash: new RegExp(PS_GRAMMARS.dash.envelope, "gi"),
   slash: new RegExp(PS_GRAMMARS.slash.envelope, "gi"),
 };
 // Le jeton d'arret d'analyse `--%` en tete d'un jeton (collé ou non a sa
@@ -2447,13 +2464,26 @@ function psEnvelopeBodies(text, tool) {
   // engine as a string (nothing is read, measured) and is denied here all
   // the same: the reading of the same line without the token.
   if (!bashQuotes && text.indexOf("--%") !== -1) text = text.replace(PS_STOP_TOKEN_RE, "$1");
-  const re = bashQuotes ? PS_BODY_RES.dash : PS_BODY_RES.slash;
+  // #5603 family 1 (option (b) of the issue): the body re-read uses the `[-/]`
+  // grammar under BOTH tools. Under bash MSYS rewrites `/Command` into a path
+  // and the engine errors, but the line can cut that rewrite — measured 21/12
+  // on this seat and by myia-web2 (real Git Bash + engines, synthetic fixture):
+  // `MSYS_NO_PATHCONV=1 powershell /Command gc <fx>`, the `pwsh`/`/c`/`/Com`/
+  // `/NoProfile`/`type` variants, `MSYS2_ARG_CONV_EXCL='*' …`, `cmd //c
+  // "powershell /Command gc <fx>"` and `bash -c "export MSYS_NO_PATHCONV=1; …"`
+  // all READ at exit 0 while the guard stayed at 0. Fail-closed: the bare
+  // writings are over-refused too (they fail at rc=1 under MSYS anyway) — the
+  // six S5536_BASH_READS_NOTHING assertions move to deny by design. Only the
+  // body re-read changes: the main scan keeps the `-` grammar under bash, so a
+  // bare `/path` outside an envelope stays a path. Quoting still follows the
+  // tool (`bashQuotes`).
+  const re = PS_BODY_RES.slash;
   const out = [];
   re.lastIndex = 0;
   let m;
   while ((m = re.exec(text)) !== null) {
     let i = m.index + m[0].length;
-    while (i < text.length && /\s/.test(text[i])) i += 1;
+    while (i < text.length && /[\s\u0085]/.test(text[i])) i += 1;
     const q = text[i];
     if (q === '"' || q === "'") {
       let j = i + 1;

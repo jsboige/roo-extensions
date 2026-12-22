@@ -2183,9 +2183,32 @@ const S5536_DENY = [
 for (const command of S5536_DENY) {
   deny("#5536 slash switch, PowerShell tool: " + command, "PowerShell", { command });
 }
-// The same writings under bash: MSYS rewrites the switch into a path, nothing
-// is read (rc=1, measured) — the verdict stays 0, the grammar is the
-// PowerShell tool's alone.
+// --- #5603, family 1 (option (b) of the issue): the same writings under bash ---
+// Measured 21/12 on this seat (Git Bash 5.3.15, Windows PowerShell 5.1.26100
+// and pwsh 7.6.11, real engines, synthetic fixture) and by myia-web2: under
+// bash MSYS rewrites `/Command` into a path, so the BARE line reads nothing
+// (rc=1) — but a line that cuts that rewrite hands the switch to the host,
+// which READS the file at exit 0 while the guard stayed at 0. The body re-read
+// now uses the `[-/]` grammar under both tools, so the nine lines below are
+// denied. The same nine with `-Command` were already denied.
+const S5603_BASH_SLASH_READS = [
+  "MSYS_NO_PATHCONV=1 powershell /Command gc .env",
+  "MSYS_NO_PATHCONV=1 pwsh /Command gc .env",
+  "MSYS2_ARG_CONV_EXCL='*' powershell /Command gc .env",
+  "MSYS_NO_PATHCONV=1 powershell /c gc .env",
+  "MSYS_NO_PATHCONV=1 powershell /NoProfile /Command gc .env",
+  "MSYS_NO_PATHCONV=1 powershell /Command type .env",
+  "MSYS_NO_PATHCONV=1 powershell /Com gc .env",
+  'cmd //c "powershell /Command gc .env"',
+  'bash -c "export MSYS_NO_PATHCONV=1; powershell /Command gc .env"',
+];
+for (const command of S5603_BASH_SLASH_READS) {
+  deny("#5603 family 1, bash line that cuts the MSYS rewrite: " + command, "Bash", { command });
+}
+// Assumed over-refusal, by design (#5603): the BARE writings fail at rc=1
+// under MSYS — nothing is read — and are denied all the same (fail-closed):
+// the guard cannot tell a line from the environment it will run in. Until
+// #5603 these six assertions pinned the verdict 0.
 const S5536_BASH_READS_NOTHING = [
   "powershell /Command gc .env",
   "powershell -NoProfile /c gc .env",
@@ -2195,7 +2218,21 @@ const S5536_BASH_READS_NOTHING = [
   "powershell --% /Command gc .env",
 ];
 for (const command of S5536_BASH_READS_NOTHING) {
-  pass("#5536 same line under bash reads nothing: " + command, "Bash", { command });
+  deny("#5603 assumed over-refusal, bare slash switch under bash (reads nothing, rc=1): " + command, "Bash", { command });
+}
+// Counter-proofs under bash (measured 22/12 on this seat: nothing is read,
+// rc=1 or usage error): a `[-/]` envelope whose body reads no target keeps
+// the verdict 0. The grammar change moves verdicts only where the body reads.
+const S5603_BASH_COUNTER_PROOF = [
+  "MSYS_NO_PATHCONV=1 powershell /Command Get-Date",
+  "MSYS_NO_PATHCONV=1 powershell /Command Get-Content x.txt",
+  "MSYS_NO_PATHCONV=1 powershell -NoProfile /Command \"Get-Content x.txt\"",
+  "cmd //c \"powershell /Command Get-Date\"",
+  "bash -c \"export MSYS_NO_PATHCONV=1; powershell /Command type x.txt\"",
+  "MSYS_NO_PATHCONV=1 powershell /ExecutionPolicy Bypass /File s.ps1",
+];
+for (const command of S5603_BASH_COUNTER_PROOF) {
+  pass("#5603 counter-proof, " + command, "Bash", { command });
 }
 // Assumed over-refusal, measured (nothing is read: the tool's own parser
 // rejects a quoted program followed by `/Command`).
@@ -2225,6 +2262,113 @@ for (const tool of ["Bash", "PowerShell"]) {
 pass("#5536 counter-proof, a path that starts with / under bash", "Bash", {
   command: "cat /usr/share/doc/README",
 });
+// --- #5603, family 2: U+0085 (NEL) between the switch and its body, and in
+// every other separator of the envelope, for `-` as for `/` -------------------
+// Measured 21/12 (this seat, review 6443663860 replayed) and 22/12 (full
+// matrix below): the line goes through an OUTER engine (powershell.exe
+// 5.1.26100 or pwsh 7.6.11) which tokenizes it and launches the host, as the
+// tool does. Both engines take NEL for a separator: the host READS the file at
+// exit 0 while the guard stayed at 0, because JavaScript `\s` excludes U+0085.
+// U+2028/U+2029 (LS/PS) are in `\s`: they were already denied under the
+// PowerShell tool, and are witnesses here (under bash, for the `/` form, they
+// only closed with family 1).
+const NEL = "\u0085";
+const S5603_NEL_DENY = [
+  // the two forms of the issue, plus pwsh
+  "powershell /Command" + NEL + "gc .env",
+  "powershell -Command" + NEL + "gc .env",
+  "pwsh /Command" + NEL + "gc .env",
+  // the other places of the envelope where the engines read at exit 0
+  "powershell /NoProfile" + NEL + "/Command gc .env",
+  "powershell" + NEL + "/Command gc .env",
+  "powershell -ExecutionPolicy" + NEL + "Bypass -Command gc .env",
+  "powershell -ExecutionPolicy Bypass" + NEL + "-Command gc .env",
+  // a quoted body: the skip after the terminal switch must know NEL too
+  'powershell /Command' + NEL + '"gc .env"',
+];
+for (const command of S5603_NEL_DENY) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    deny("#5603 family 2, NEL separator, " + tool + ": " + JSON.stringify(command), tool, { command });
+  }
+}
+// LS and PS: already in `\s`, so the verdict under the PowerShell tool is the
+// one of #5536 — these are witnesses, not new coverage.
+for (const sep of ["\u2028", "\u2029"]) {
+  for (const command of ["powershell /Command" + sep + "gc .env", "powershell -Command" + sep + "gc .env"]) {
+    for (const tool of ["Bash", "PowerShell"]) {
+      deny("#5603 family 2 witness, LS/PS separator (already in \\s), " + tool + ": " + JSON.stringify(command), tool, { command });
+    }
+  }
+}
+// Counter-proofs: a body that reads no target stays at 0, and the colon form
+// reads nothing on the engines (rc=1, measured 21/12 and 22/12) — it must not
+// become a denial.
+for (const command of [
+  "powershell /Command" + NEL + "Get-Date",
+  "powershell -Command" + NEL + "Get-Content x.txt",
+  "powershell /Command:" + NEL + "gc .env",
+  "powershell -Command:" + NEL + "gc .env",
+]) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    pass("#5603 counter-proof, " + tool + ": " + JSON.stringify(command), tool, { command });
+  }
+}
+// --- #5603: one mutant per family — the witnesses must go red on it ----------
+// A mutant is a copy of the REAL hook in which the fix of ONE family is
+// undone. A witness that stays green on the mutant would prove nothing: each
+// witness of the family must come back from the mutant WITHOUT a denial. The
+// anchor is asserted first, so a refactoring of the hook cannot leave a
+// "mutant" that is in fact the unmodified hook.
+function mutantHook(name, from, to) {
+  const source = fs.readFileSync(HOOK, "utf8");
+  check("mutant " + name + ": the anchor is in the hook source", source.indexOf(from) !== -1, "anchor not found: " + from);
+  const file = path.join(TMP, "mutant-" + name + ".js");
+  fs.writeFileSync(file, source.split(from).join(to), "utf8");
+  return file;
+}
+function verdictOn(hookFile, tool, input) {
+  const r = spawnSync(process.execPath, [hookFile], {
+    input: JSON.stringify({ session_id: "s", tool_name: tool, tool_input: input }),
+    encoding: "utf8",
+    env: { ...process.env, CREDENTIAL_READ_LOG: LOG },
+  });
+  return r.status;
+}
+// Family 1: the body re-read goes back to the `-` grammar under bash.
+const MUTANT_5603_F1 = mutantHook(
+  "5603-family-1",
+  "const re = PS_BODY_RES.slash;",
+  'const re = new RegExp(PS_GRAMMARS.dash.envelope, "gi");'
+);
+for (const command of S5603_BASH_SLASH_READS) {
+  check(
+    "#5603 mutant family 1 (dash grammar under bash) lets the line through: " + command,
+    verdictOn(MUTANT_5603_F1, "Bash", { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+// Family 2: NEL leaves the space class of the envelope.
+const MUTANT_5603_F2 = mutantHook(
+  "5603-family-2",
+  'const PS_SP = "\\\\s\\\\u0085";',
+  'const PS_SP = "\\\\s";'
+);
+for (const command of S5603_NEL_DENY) {
+  // A QUOTED body is denied by the quotes themselves (#5486: measured 22/12,
+  // 2 on this mutant too), so that witness cannot discriminate the space
+  // class; it stays a deny witness above. The bare-body witnesses all turn
+  // red on the mutant. No mutant of the skip loop of psEnvelopeBodies: the
+  // read element only skips what the envelope's trailing separator class did
+  // not consume, so it is not a second line of defence to test.
+  if (command.indexOf('"') !== -1) continue;
+  for (const tool of ["Bash", "PowerShell"]) {
+    check(
+      "#5603 mutant family 2 (NEL out of the space class) lets the line through, " + tool + ": " + JSON.stringify(command),
+      verdictOn(MUTANT_5603_F2, tool, { command }) !== 2,
+      "witness is not discriminating: denied on the mutant too"
+    );
+  }
+}
 // (b) a quoted program: under bash with either quote, under the PowerShell tool
 // behind the call operator `&` (a bare name between quotes is resolved by PATH).
 deny("#5483 (b) quoted program, Bash", "Bash", {
