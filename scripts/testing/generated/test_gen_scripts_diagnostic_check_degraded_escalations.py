@@ -95,9 +95,10 @@ def test_holder_of_this_seat_with_a_dead_pid_is_dead(monkeypatch):
 
 
 def test_holder_of_another_seat_is_not_dead_and_its_pid_is_not_probed(monkeypatch):
+    monkeypatch.setenv("COMPUTERNAME", "local-seat")
     calls = []
     monkeypatch.setattr(mod, "_pid_alive", lambda pid: calls.append(pid) or False)
-    holder = {"seat": "seat"}
+    holder = {"pid": 2, "seat": "remote-seat"}
     assert mod._holder_is_dead(holder) is False
     assert calls == []
 
