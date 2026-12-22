@@ -95,6 +95,32 @@ class CiGuards(unittest.TestCase):
         self.assertGreater(relay.ci_guards(('g1', 'g2'))[0].returncode, 0)
 
 
+class Fetch(unittest.TestCase):
+    """The clone is shared: another producer fetching at the same moment must not cost a grain."""
+    LOCK = "error: cannot lock ref 'refs/remotes/origin/main': is at 9e81 but expected 8ad6\n"
+
+    def fetch(self, *replies):
+        with mock.patch.object(relay.subprocess, 'run', side_effect=replies) as run, \
+                mock.patch.object(relay.time, 'sleep'):
+            try:
+                return relay.git('fetch', '-q', 'origin', 'main').returncode, run.call_count
+            except SystemExit as ex:
+                return str(ex), run.call_count
+
+    def test_a_ref_locked_by_another_fetch_is_tried_again(self):
+        self.assertEqual(self.fetch(result(code=1, stderr=self.LOCK), result()), (0, 2))
+
+    def test_a_ref_that_stays_locked_stops_the_relay(self):
+        said, calls = self.fetch(*[result(code=1, stderr=self.LOCK)] * 4)
+        self.assertIn('cannot lock ref', said)
+        self.assertEqual(calls, 4)
+
+    def test_any_other_failure_stops_at_once(self):
+        said, calls = self.fetch(result(code=128, stderr='fatal: unable to access'))
+        self.assertIn('unable to access', said)
+        self.assertEqual(calls, 1)
+
+
 class TwinClaims(unittest.TestCase):
     @mock.patch.object(relay, 'git')
     @mock.patch.object(relay.subprocess, 'run')

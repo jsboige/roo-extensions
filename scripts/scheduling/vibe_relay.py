@@ -48,6 +48,19 @@ def run(args, cwd=RELAY, check=True, inp=None, binary=False):
 
 
 def git(*a, cwd=RELAY, check=True, binary=False):
+    if a[0] == 'fetch':
+        # the clone is shared with the seat's other producers: two fetches of the same ref at the same moment, and
+        # git refuses the second ("cannot lock ref ... is at X but expected Y") although the ref is now up to date
+        for _ in range(3):
+            p = run(['git', *a], cwd=cwd, check=False)
+            if p.returncode == 0 or 'cannot lock ref' not in p.stderr:
+                break
+            time.sleep(2)
+        else:
+            return run(['git', *a], cwd=cwd, check=check, binary=binary)
+        if check and p.returncode != 0:
+            raise SystemExit(f'FAIL git {" ".join(a)}\n{p.stderr[-2000:]}')
+        return p
     return run(['git', *a], cwd=cwd, check=check, binary=binary)
 
 
