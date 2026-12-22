@@ -214,6 +214,15 @@ on:
       - 'scripts/deployment/configure-sk-agent-http-client.ps1'
       - 'scripts/deployment/install-sk-agent-daemon-schtask.ps1'
       - 'scripts/deployment/sk-agent-daemon.Tests.ps1'
+      # #5634: service-schtask-priority.Tests.ps1 (rx#5635) reads the syntax tree
+      # of five installers that start a service and pins their -Priority 4. Two
+      # of the five match no path above ('scripts/mcp-watchdog/**' and
+      # 'scripts/deployment/install-sk-agent-daemon-schtask.ps1' cover the other
+      # three), so a push changing only them would re-run nothing — including a
+      # change that drops the -Priority the suite pins. The suite itself is
+      # already covered by 'scripts/testing/unit/**'.
+      - 'scripts/infra/mcp-proxy-host/**'
+      - 'scripts/infra/install-docker-autostart.ps1'
       # #5257: the marshall-scripts job below carries the MCP-report witness
       # (generate-mcp-dashboard-output-dir.Tests.ps1 drives the REAL generator as
       # a powershell.exe 5.1 child). Same gap as every entry above: a main push
