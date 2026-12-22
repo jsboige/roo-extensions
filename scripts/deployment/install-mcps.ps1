@@ -566,7 +566,8 @@ if ($installedMcps.Count -eq 0) {
             description   = "Serveur MCP Python/Papermill pour operations Jupyter Notebook (environnement Conda isole mcp-jupyter)"
             alwaysAllow   = @(
                 "read_notebook", "write_notebook", "create_notebook", "add_cell", "remove_cell", "update_cell",
-                "inspect_notebook", "manage_kernel", "execute_on_kernel", "execute_notebook", "set_notebook_kernelspec",
+                "inspect_notebook", "manage_kernel", "execute_on_kernel", "execute_notebook",
+                "set_notebook_coursia_id", "set_notebook_kernelspec",
                 "list_notebook_files", "get_notebook_info", "get_kernel_status", "cleanup_all_kernels",
                 "start_jupyter_server", "stop_jupyter_server", "manage_async_job", "list_kernels",
                 "system_info", "start_notebook_async", "execute_notebook_sync", "read_cells",
