@@ -1232,6 +1232,43 @@ déploie rien.
     `powershell -ExecutionPolicy Bypass gc <cible>` lisent sous les deux outils et passent (mesuré
     le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
     attendu dans une PR séparée, après #5522.
+  - **Interrupteur en barre oblique sous l'outil `PowerShell` — #5536** — l'hôte accepte les deux
+    préfixes, `-` et `/` ; la grammaire de l'enveloppe ne connaissait que `-`. Mesuré le 19/12 sur
+    `myia-po-2026` (Windows PowerShell 5.1.26100, pwsh 7.6.11, fixture de synthèse ; outil
+    `PowerShell` joué par `pwsh -NoProfile -Command`, outil `Bash` par gitbash `-c` ; les trois
+    écritures de l'issue mesurées une seconde fois par le coordinateur) : `powershell /Command gc
+    <cible>`, `powershell -NoProfile /c gc <cible>`, `pwsh /Command gc <cible>` **lisent** à exit 0
+    alors que la garde rendait 0 — et avec elles l'échelle de l'interrupteur terminal (`/Com`,
+    `/Comm`, `/co`, `/C`, `/COMMAND`, `/CommandWithArgs`, `/CWA`), les interrupteurs précédents en
+    `/` ou mixtes (`/NoProfile /Command`, `/ExecutionPolicy Bypass /Command`, `/NoProfile
+    -Command`, `-NoProfile /Command`), `/c type <cible>` et `--% /Command`. Depuis : la relecture
+    du corps lit une seconde grammaire d'enveloppe, `[-/]`, sous l'outil `PowerShell` seulement.
+    - **Sous bash rien ne change** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et x64 sous
+      pwsh) : les mêmes lignes passent, un chemin qui commence par `/` n'est jamais un interrupteur.
+    - **Le parcours principal garde la grammaire `-`** : un verbe qui suit un interrupteur en `/`
+      sans guillemet ni séparateur est vu par la seule relecture du corps — le chemin que #5483 a
+      ouvert pour l'enveloppe.
+    - **Une valeur n'y commence jamais par `/mot` nu, `-`, `"` ni `'`** — une lecture par jeton.
+      Un `/mot` nu est un interrupteur : 4 000 `/NoProfile ` sans interrupteur terminal se lisent
+      en 0,16 s (charge utile 44 Ko) ; la règle qui prend le suivant pour valeur est tuée à 30 s.
+      Le `-` initial reste exclu comme sous la grammaire `-` — sous l'outil `PowerShell` le jeton
+      `--%` est retiré avant la lecture, et la règle qui l'admet tue à 30 s la charge de #5486
+      (4 000 `-ExecutionPolicy --% `). Le guillemet initial est exclu pour le verdict : sinon
+      `-Command "cmd ` se lit « interrupteur + valeur », le `/c` de `cmd` ferme l'enveloppe sur un
+      corps que le moteur ne reçoit pas, et la non-lecture mesurée le 11/12 (`powershell
+      -NoProfile -Command "cmd /c \"type *>&2\""` sous l'outil `PowerShell`) était refusée —
+      trouvée par la suite, pas par le banc. Une valeur qui commence par `/` garde toute autre
+      forme (`/x/some/path`, `/x:y`).
+    - **Charge après correctif** (même siège, 3 passages) : 0,18 à 0,22 s sur 96 Ko (4 000
+      `/ExecutionPolicy Bypass `, avec puis sans `/Command`), 0,15 à 0,16 s sur 44 Ko, 0,25 à
+      0,28 s sur 106 Ko (2 000 corps cités bénins).
+    - **Sur-refus assumé, mesuré** (rien n'est lu : l'analyseur de l'outil rejette la ligne) : un
+      programme entre guillemets suivi de `/Command`.
+    - **Cinq mutants, tous tués** (copies sous `.tmp`, suite entière) : la grammaire `[-/]`
+      remplacée par `-` (27 échecs) ; la relecture indifférente à l'outil (27) ; la grammaire `-`
+      remplacée par `[-/]` (6 : les non-lectures sous bash) ; une valeur pouvant commencer par un
+      guillemet ou `-` (3 : la non-lecture du 11/12 et la charge `--%` de #5486) ; un `/mot` nu
+      pris pour valeur (3 : la même non-lecture et la charge `/NoProfile`).
 
 ### PowerShell lu sur l'entrée standard (#5468)
 

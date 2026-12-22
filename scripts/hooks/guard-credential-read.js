@@ -357,11 +357,28 @@ const CMD_CHAIN =
 // still read without one, `-c` and `-command` included (`powershell -Command
 // -c type .env` is denied as before).
 
-// The `-File` family, every unambiguous prefix included.
-const PS_FILE_SWITCH = "-(?:f|fi|fil|file)(?![\\w])";
+// The `-File` family, every unambiguous prefix included. `p` is the switch
+// prefix: `-` under both tools, `[-/]` under the PowerShell tool (#5536).
+const psFileSwitch = (p) => p + "(?:f|fi|fil|file)(?![\\w])";
 // The value of a switch: a quoted string, or a token that does not start with
 // `-` — never a switch, never the terminal switch.
 const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
+// #5536: in the `[-/]` grammar a bare `/word` token is a switch, never a value
+// — one reading per token, so the star of the switches stays linear (measured
+// 19/12: 4 000 `/NoProfile ` with no terminal switch, 155 ms; a rule that
+// takes the next switch for a value is killed at 30 s by the suite). A value
+// that starts with `/` keeps any other shape (`/x/some/path`, `/x:y`) and
+// stays a value, as under the `-` grammar. An unquoted value never starts
+// with a quote either (measured 19/12, the suite's `cmd /c \"type *>&2\"`
+// behind -Command): otherwise `-Command "cmd ` read as a switch and its
+// value, `cmd`'s own `/c` closed the envelope on a body the engine never
+// receives, and the re-read denied a form that reads nothing. The leading `-`
+// stays excluded, as under the `-` grammar: a switch is never the value of
+// the one before it — under the PowerShell tool the stop token is deleted
+// first, and the suite's load of 4 000 `-ExecutionPolicy --% ` is killed at
+// 30 s by a rule that allows it.
+const PS_VALUE_SLASH =
+  "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|(?!/\\w+(?:\\s|$))[^\\s\"'-][^\\s]*";
 // The switches before the terminal one. A `-File` prefix takes no value. A
 // `--%` between them (#5486, measured 19/12 on this seat: `powershell
 // -NoProfile --% -Command type <target>` READS under the PowerShell tool —
@@ -394,9 +411,9 @@ const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s-][^\\s]*";
 // --% Bypass -Command type <target>` errors on `Bypass`, nothing is read);
 // under the PowerShell tool it is the stop-parsing token, read by
 // `psEnvelopeBodies`.
-const PS_SWITCH =
-  "(?:-(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + PS_VALUE + "))?\\s+|" +
-  PS_FILE_SWITCH +
+const psSwitch = (p, value) =>
+  "(?:" + p + "(?!(?:f|fi|fil|file)(?![\\w]))\\w+(?:\\s+(?!--)(?:" + value + "))?\\s+|" +
+  psFileSwitch(p) +
   "\\s+|-(?![\\w\\s])\\S*\\s+)*";
 // The program: bare (the pattern is not anchored, a full path without a
 // space already carries it) or quoted, with or without its path.
@@ -408,10 +425,30 @@ const PS_PROGRAM =
 // and `-Comm` read on pwsh 7.6.11. A `-CW` prefix errors on pwsh and a bare
 // `-CWA` binds no argument: neither is added — the existing `-CWA` entry
 // keeps its assumed over-refusal).
-const PS_TERMINAL =
-  "-(?:commandwithargs|command|com(?:m(?:a(?:n(?:d)?)?)?)?|co|cwa|c)(?![\\w])";
-const PS_ENVELOPE =
-  PS_PROGRAM + "\\s+(?:--%\\s+)?" + PS_SWITCH + PS_TERMINAL + "\\s+";
+const psTerminal = (p) =>
+  p + "(?:commandwithargs|command|com(?:m(?:a(?:n(?:d)?)?)?)?|co|cwa|c)(?![\\w])";
+const psEnvelope = (p, value) =>
+  PS_PROGRAM + "\\s+(?:--%\\s+)?" + psSwitch(p, value) + psTerminal(p) + "\\s+";
+// #5536 (measured 19/12 on this seat, same engines, tools and fixture): under
+// the PowerShell tool the host binds a switch written with a SLASH —
+// `powershell /Command type <target>`, `powershell -NoProfile /c gc <target>`
+// and `pwsh /Command gc <target>` READ at exit 0, so do the prefixes `/Com`
+// and `/co`, the switches before the terminal one (`/NoProfile /Command`,
+// `/ExecutionPolicy Bypass /Command`, `/NoProfile -Command`, `-NoProfile
+// /Command`) and `--% /Command` — while the guard stayed at 0: its grammar
+// knew the prefix `-` alone. Under bash MSYS rewrites `/Command` into a path,
+// the engine errors, nothing is read (rc=1): the reading is the PowerShell
+// tool's. The grammar is built from the switch prefix, twice: `-` under both
+// tools, `[-/]` under the PowerShell tool only. The verdicts of the `-`
+// grammar are kept there: a `/word` token read as the value of a switch
+// before (`-WorkingDirectory /x -Command type <target>`) is a switch now,
+// the envelope is recognized either way. Assumed over-refusal, measured
+// (nothing is read, the tool's own parser rejects the line): a quoted
+// program followed by `/Command`.
+const PS_GRAMMARS = {
+  dash: { envelope: psEnvelope("-", PS_VALUE) },
+  slash: { envelope: psEnvelope("[-/]", PS_VALUE_SLASH) },
+};
 
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
@@ -422,25 +459,35 @@ const BASH_ENVELOPE =
 // Une enveloppe : un programme qui lance la commande. `env` est suivi de ses
 // affectations par la chaine elle-meme (pas de quantification imbriquee : une
 // commande `env A=1 A=1 …` ne doit pas faire exploser le backtracking).
+// Le parcours principal garde la grammaire `-` sous les deux outils (#5536) :
+// la grammaire `[-/]` ne sert qu'a la relecture du corps, elle seule la lit.
 const VERB_ENVELOPE =
   "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
   VERB_ASSIGN +
   "|" + CMD_CHAIN +
   "|" + CMD_PREFIX +
-  "|" + PS_ENVELOPE +
+  "|" + PS_GRAMMARS.dash.envelope +
   "|" + BASH_ENVELOPE + ")";
 // Regle de temps (revue rx#5449, 21/12) : un texte sans aucun interrupteur
-// terminal ne peut ouvrir aucune enveloppe PowerShell — le motif PS_ENVELOPE
-// l'exige. Le test de presence est une condition NECESSAIRE : construit sur le
-// motif PS_TERMINAL lui-meme, il ne peut pas manquer une forme que PS_ENVELOPE
-// accepterait. Il eteint deux lectures quadratiques mesurees sur `main`
-// (`powershell -x ` et `powershell -x "` repetes : l'etoile de commutateurs
-// consomme la chaine des `-x <mot>` puis echoue, et le motif etait relance a
-// chaque `powershell` — 8,6 s a 8000 sur `main`, 9,7 s sur la tete rebasee).
-const PS_TERMINAL_RE = new RegExp(PS_TERMINAL, "i");
-// L'enveloppe sans PS_ENVELOPE, pour un texte qui ne porte aucun interrupteur
-// terminal : l'alternative ne peut pas y matcher, la retirer ne change aucun
-// verdict (meme groupe de capture, meme ordre).
+// terminal ne peut ouvrir aucune enveloppe PowerShell — le motif de l'enveloppe
+// (`PS_GRAMMARS.dash.envelope`) l'exige. Le test de presence est une condition
+// NECESSAIRE : construit sur le motif de l'interrupteur terminal lui-meme
+// (`psTerminal`, prefixe de la grammaire), il ne peut pas manquer une forme que
+// l'enveloppe accepterait. Il eteint deux lectures quadratiques mesurees sur
+// `main` (`powershell -x ` et `powershell -x "` repetes : l'etoile de
+// commutateurs consomme la chaine des `-x <mot>` puis echoue, et le motif etait
+// relance a chaque `powershell` — 8,6 s a 8000 sur `main`, 9,7 s sur la tete
+// rebasee). Le parcours principal garde la grammaire `-` sous les deux outils
+// (#5536) : c'est son interrupteur terminal qui est teste ici.
+const PS_TERMINAL_RE = new RegExp(psTerminal("-"), "i");
+// La meme pour la grammaire `[-/]`, que la relecture du corps emploie sous
+// l'outil PowerShell (#5536) : son interrupteur terminal lit aussi `/Command`,
+// que celui de la grammaire `-` ne voit pas — tester celui-la sur un texte
+// qui ne porte que la forme `/` laisserait passer l'enveloppe sans la relire.
+const PS_SLASH_TERMINAL_RE = new RegExp(psTerminal("[-/]"), "i");
+// L'enveloppe sans l'alternative PowerShell, pour un texte qui ne porte aucun
+// interrupteur terminal : l'alternative ne peut pas y matcher, la retirer ne
+// change aucun verdict (meme groupe de capture, meme ordre).
 const VERB_ENVELOPE_NO_PS =
   "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
   VERB_ASSIGN +
@@ -2695,7 +2742,12 @@ function variants(tok) {
 // (`powershell … -Command <corps>`, `pwsh … -c <corps>`). Le corps est entre
 // guillemets (ferme par le meme guillemet, `\"`/`''` echappes) ou, a defaut,
 // court jusqu'a la fin de ligne ou au `;`.
-const PS_ENVELOPE_BODY_RE = new RegExp(PS_ENVELOPE, "gi");
+// #5536 : une expression par grammaire d'enveloppe PowerShell ; celle de
+// l'outil PowerShell connait aussi le prefixe `/`.
+const PS_BODY_RES = {
+  dash: new RegExp(PS_GRAMMARS.dash.envelope, "gi"),
+  slash: new RegExp(PS_GRAMMARS.slash.envelope, "gi"),
+};
 // Le jeton d'arret d'analyse `--%` en tete d'un jeton (collé ou non a sa
 // suite), sous l'outil PowerShell seulement : il est retire, l'espace qui le
 // precede est garde.
@@ -2735,15 +2787,19 @@ function psEnvelopeBodies(text, tool) {
   // engine as a string (nothing is read, measured) and is denied here all
   // the same: the reading of the same line without the token.
   if (!bashQuotes && text.indexOf("--%") !== -1) text = text.replace(PS_STOP_TOKEN_RE, "$1");
+  const re = bashQuotes ? PS_BODY_RES.dash : PS_BODY_RES.slash;
   // Regle de temps (revue rx#5449, 21/12) : sans interrupteur terminal dans le
-  // texte, PS_ENVELOPE ne peut matcher nulle part (cf. PS_TERMINAL_RE) ; le
+  // texte, l'enveloppe ne peut matcher nulle part (cf. PS_TERMINAL_RE) ; le
   // motif etait sinon relance a chaque `powershell` d'une chaine
-  // `powershell -x ` x N (2,9 s a 8000 sur ce siege).
-  if (!PS_TERMINAL_RE.test(text)) return [];
+  // `powershell -x ` x N (2,9 s a 8000 sur ce siege). #5536 : le test suit la
+  // grammaire relue — le terminal `[-/]` de la grammaire slash, le terminal `-`
+  // de la grammaire dash.
+  const terminalRe = bashQuotes ? PS_TERMINAL_RE : PS_SLASH_TERMINAL_RE;
+  if (!terminalRe.test(text)) return [];
   const out = [];
-  PS_ENVELOPE_BODY_RE.lastIndex = 0;
+  re.lastIndex = 0;
   let m;
-  while ((m = PS_ENVELOPE_BODY_RE.exec(text)) !== null) {
+  while ((m = re.exec(text)) !== null) {
     let i = m.index + m[0].length;
     while (i < text.length && /\s/.test(text[i])) i += 1;
     const q = text[i];
@@ -2765,13 +2821,13 @@ function psEnvelopeBodies(text, tool) {
         j += 1;
       }
       out.push(body);
-      PS_ENVELOPE_BODY_RE.lastIndex = j;
+      re.lastIndex = j;
       continue;
     }
     let j = i;
     while (j < text.length && text[j] !== "\n" && text[j] !== "\r" && text[j] !== ";") j += 1;
     out.push(text.slice(i, j));
-    PS_ENVELOPE_BODY_RE.lastIndex = j;
+    re.lastIndex = j;
   }
   return out;
 }
