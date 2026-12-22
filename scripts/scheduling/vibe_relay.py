@@ -540,6 +540,27 @@ def twin_ordinal_gate(base_sha, head_sha):
                     f"{len(own)} attestation(s) added by this head, {len(claims)} open-PR claim(s) read"}
 
 
+# The full fast lane is a hundred guards and several minutes. In a sub-series batch it runs once, on the series
+# head, in @open; per grain only the guards a markdown relay has ever failed are replayed (92 replays read on
+# 2026-12-22), so that the refused grain is the one that leaves the branch. A name CoursIA renames selects nothing
+# here: @open still runs it.
+GRAIN_GUARDS = ('twin-parity-guard', 'prose-counts', 'Split-reading ratchet (base vs PR)',
+                'Rust conformance (grandeurs-pivots vs jumeaux)')
+
+
+def ci_guards(only=()):
+    """The CI's own guards on the head of the relay worktree, all of them or `only` -> (run, failed names)."""
+    runs = [subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
+                            '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO,
+                            *(['--only', name] if name else [])],
+                           cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           env={**os.environ, 'PYTHONUTF8': '1'}) for name in only or ('',)]
+    out = '\n'.join(r.stdout or '' for r in runs)
+    fl = subprocess.CompletedProcess(runs[0].args, max(abs(r.returncode) for r in runs), out,
+                                     '\n'.join(r.stderr or '' for r in runs))
+    return fl, re.findall(r"check-run ['\"](.+?)['\"] -> failure", out)
+
+
 CAMPAIGN_NAMES = {'table': 'md-table sweep', 'prose': 'prose-counts', 'density': 'density', 'other': 'campaign'}
 
 
@@ -619,11 +640,7 @@ def series_open(a):
     ns = git('diff', '--numstat', 'origin/main...HEAD').stdout.split('\n')
     diff_lines = sum(int(x) for l in ns if l.strip() for x in l.split('\t')[:2] if x.isdigit())
     print(f'series {label}: {len(sides)} grains, head {head[:10]}, {diff_lines} diff lines against origin/main')
-    fl = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
-                         '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO],
-                        cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                        env={**os.environ, 'PYTHONUTF8': '1'})
-    failed = re.findall(r"check-run ['\"](.+?)['\"] -> failure", fl.stdout)
+    fl, failed = ci_guards()
     print(f'fast_lane --dry-run (CI guards, series head): exit {fl.returncode}; failures {failed}')
     cq = run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/curriculum_qualification.py',
               '--check'], check=False)
@@ -1047,11 +1064,7 @@ def main():
     sha = git('rev-parse', 'HEAD').stdout.strip()
     # the CI's own guards, replayed locally before any push: a red PR costs a CI slot and a review
     def guards():
-        fl = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
-                             '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO],
-                            cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                            env={**os.environ, 'PYTHONUTF8': '1'})
-        failed = re.findall(r"check-run ['\"](.+?)['\"] -> failure", fl.stdout)
+        fl, failed = ci_guards(GRAIN_GUARDS if series_br else ())
         print(f'fast_lane --dry-run (CI guards): exit {fl.returncode}; failures {failed}')
         return fl, failed
     fl, failed = guards()

@@ -69,6 +69,32 @@ class Publication(unittest.TestCase):
         self.assertNotIn('dummy-token', str(ex.exception))
 
 
+class CiGuards(unittest.TestCase):
+    """The CI's own guards replayed before a push: all of them on a head to push, a few on a grain of a batch."""
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_whole_lane_is_one_run_without_selector(self, run):
+        run.return_value = result("[x] check-run 'a guard' -> success\n")
+        fl, failed = relay.ci_guards()
+        self.assertEqual((fl.returncode, failed, run.call_count), (0, [], 1))
+        self.assertNotIn('--only', run.call_args.args[0])
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_a_selection_runs_each_guard_and_keeps_every_failure(self, run):
+        run.side_effect = [result("check-run 'g1' -> failure\n", 'e1', 1), result("check-run 'g2' -> success\n"),
+                           result('', 'Traceback', -9)]
+        fl, failed = relay.ci_guards(('g1', 'g2', 'g3'))
+        self.assertEqual([c.args[0][-2:] for c in run.call_args_list], [['--only', n] for n in ('g1', 'g2', 'g3')])
+        self.assertEqual(failed, ['g1'])
+        self.assertNotEqual(fl.returncode, 0)
+        self.assertIn('Traceback', fl.stderr)
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_a_guard_that_dies_without_a_verdict_is_a_failure(self, run):
+        run.side_effect = [result(), result('', 'killed', -9)]
+        self.assertGreater(relay.ci_guards(('g1', 'g2'))[0].returncode, 0)
+
+
 class TwinClaims(unittest.TestCase):
     @mock.patch.object(relay, 'git')
     @mock.patch.object(relay.subprocess, 'run')
