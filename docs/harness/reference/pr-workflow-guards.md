@@ -94,6 +94,13 @@ approuvé **sur la tête courante**, faire sa passe indépendante en **COMMENT**
 aux deux cas où il déplace quelque chose : (1) ma review est la première qualifiante, (2) la branch
 protection exige une seconde review.
 
+**La forme épinglée par processus** (#5533) tient la garde d'identité — assertée par `GET /user`,
+refus sinon, avant d'agir — sans réécrire le compte actif du siège, donc sans conflit `gh` entre
+lanes : `bash scripts/github/gh-as.sh <compte> <gh args…>` (`scripts/github/gh-as.ps1 -Account
+<compte> …` sous PowerShell). Les bascules restantes se comptent avec
+`scripts/diagnostic/count-gh-auth-switches.py`. Les passages archivés plus bas gardent la forme
+qu'ils avaient lors de leur retrait — [`gh-identity-concurrency.md`](gh-identity-concurrency.md).
+
 ---
 
 **Règle canonique :** [`.claude/rules/pr-mandatory.md`](../../../.claude/rules/pr-mandatory.md)

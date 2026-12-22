@@ -30,6 +30,8 @@ Exit codes:
   4  PROMPT_ERROR         (auth or server error — see stderr)
   5  PROMPT_TIMEOUT
   6  BAD_ARGS / NO_EXE
+  7  AGENT_EXITED         (agent process gone before it answered)
+  8  MODEL_MISMATCH       (--model asked, another model served: prompt NOT sent)
 """
 
 import argparse
@@ -199,6 +201,20 @@ def resolve_session_cwd(cli_cwd: str, prompt_text: str) -> str:
     return cli_cwd
 
 
+def model_config(session_result):
+    """`(id, current, offered)` of the session's model option, or None.
+
+    `session/new` returns `configOptions`, one entry of which describes the model.
+    None means the client declares no such option: unknown, not wrong.
+    """
+    for opt in (session_result or {}).get("configOptions") or []:
+        if isinstance(opt, dict) and opt.get("id") == "model":
+            offered = [o.get("value") for o in opt.get("options") or []
+                       if isinstance(o, dict) and o.get("value")]
+            return opt["id"], opt.get("currentValue"), offered
+    return None
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Drive Mistral Vibe headless via ACP")
     ap.add_argument("--exe", default="", help="Path to vibe-acp.exe (auto-discovered if empty)")
@@ -208,6 +224,9 @@ def main() -> int:
     ap.add_argument("--wake", action="store_true",
                     help="Take the prompt from VIBE_WAKE_PAYLOAD (set by start-vibe-worker.ps1 on a [WAKE-VIBE])")
     ap.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT, help="Prompt budget in seconds")
+    ap.add_argument("--model", default="",
+                    help="Model id to pin for this session; another served model ends the run "
+                         "before the prompt is sent (exit 8)")
     ap.add_argument("--dry-run", action="store_true", help="Print the invocation, do not run")
     args = ap.parse_args()
 
@@ -254,8 +273,16 @@ def main() -> int:
         print(f"DRY-RUN exe={exe}")
         print(f"DRY-RUN cwd={session_cwd}")
         print(f"DRY-RUN timeout={args.timeout}s")
+        print(f"DRY-RUN model={args.model or '(client default)'}")
         print(f"DRY-RUN prompt ({len(prompt_text)} chars): {prompt_text[:200]}")
         return 0
+
+    # The client resolves an unknown or renamed `active_model` to its default with
+    # a mere notice, so the pin goes through the environment AND is checked against
+    # what session/new declares, below.
+    child_env = dict(os.environ)
+    if args.model:
+        child_env["VIBE_ACTIVE_MODEL"] = args.model
 
     proc = subprocess.Popen(
         [exe],
@@ -265,6 +292,7 @@ def main() -> int:
         text=True,
         encoding="utf-8",
         cwd=session_cwd,
+        env=child_env,
     )
     lines = queue.Queue()
     # Always read this through list(): the stderr_reader thread below can outlive
@@ -501,7 +529,25 @@ def main() -> int:
         proc.kill()
         return 3
     session_id = sess["result"].get("sessionId", "?")
-    print(f"session: {session_id} mode={sess['result'].get('modes', {}).get('currentModeId', '?')}")
+    declared = model_config(sess["result"])
+    served = declared[1] if declared else None
+    if args.model and declared and served != args.model:
+        # Second chance before giving up: ask the open session for the model.
+        send({"jsonrpc": "2.0", "id": 5, "method": "session/set_config_option",
+              "params": {"sessionId": session_id, "configId": declared[0],
+                         "value": args.model}})
+        changed, _ = recv_response(5, 30)
+        refreshed = model_config((changed or {}).get("result"))
+        served = refreshed[1] if refreshed else served
+    print(f"session: {session_id} mode={sess['result'].get('modes', {}).get('currentModeId', '?')} "
+          f"model={served or 'undeclared'}")
+    if args.model and declared and served != args.model:
+        # A run on the wrong generation spends the plan for nothing: stop here,
+        # before the first prompt token.
+        print(f"MODEL_MISMATCH: asked {args.model}, served {served} "
+              f"(offered: {', '.join(declared[2]) or 'none'})", file=sys.stderr)
+        proc.kill()
+        return 8
 
     t_prompt = time.time()
     send({
@@ -574,6 +620,7 @@ def main() -> int:
     cost = (last_usage or {}).get("cost") or {}
     print(f"PROMPT_OK elapsed={elapsed:.1f}s stop={resp['result'].get('stopReason')} "
           f"tokens_in={usage.get('inputTokens')} tokens_out={usage.get('outputTokens')} "
+          f"cached={usage.get('cachedReadTokens')} model={served or 'undeclared'} "
           f"cost={cost.get('amount')} {cost.get('currency')}{verdict_extra}")
     answer = "".join(final_text).strip()
     if answer:

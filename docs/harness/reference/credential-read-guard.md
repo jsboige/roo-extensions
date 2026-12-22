@@ -185,6 +185,82 @@ segment lu sur l'index joint (2). **Temps** (ce siège, 17/12, 3 passages, meill
 corrigé 78–155 ms sur 2 000 à 8 000 programmes, `main` 61–89 ms, sans borne 6 456 ms à 2 000 et
 23 682 ms à 4 000 (×4 par doublement) — la borne rend la charge linéaire (0,10 à 0,12 s à 4 000).
 
+## Programmes externes sous `cmd.exe` : commutateur à barres obliques répétées (#5590)
+
+Sous Git Bash, MSYS retire **une** barre oblique d'un argument qui en porte plusieurs devant un
+programme natif : `cmd //c …` livre `/c` à cmd.exe. La chaîne `cmd` de #5418 lisait le commutateur
+avec une seule barre (`\/`) : `cmd //c` ne l'ouvrait pas, et un **programme externe** derrière `//c`
+passait — `cmd //c cat .env`, `cmd //c more .env`, `cmd //c head .env`… (constat `po-2024` du 21/12
+sur `main` `752d22ccc`). Le `type` interne restait couvert par la zone `cmd.exe` (section suivante :
+toute commande qui mentionne `cmd`), pas les programmes externes de #5418.
+
+- **Déclencheur** : la même chaîne `cmd` que #5418. Change la lecture des barres obliques, aux
+  **deux** endroits qui lisent un commutateur : le commutateur terminal (`\/+(?:c|k|r)`) et chaque
+  interrupteur d'avant (`CMD_SWITCH`, `\/+` au lieu de `\/`). La regarde négative `(?![ckr]\s)` et
+  le `[a-z]+` qui suit gardent une seule lecture : une suite de barres n'est prise ni pour `/c`,
+  `/k`, `/r` ni pour le début d'un autre interrupteur.
+- **Mesure** (`po-2027`, 21/12, cmd.exe 10.0.26300, Git Bash 5.3.15, PowerShell 7.7.1 et Windows
+  PowerShell 5.1, marqueur synthétique) : cmd.exe accepte un nombre **impair** de barres (`/c`,
+  `///c`, `/////c`, `///////c` exécutent) et refuse un nombre **pair** (bannière interactive, puis
+  lecture de l'entrée standard). Git Bash livre **une barre de moins** (`//c` → `/c`, `////c` →
+  `///c`, `//////c` → `/////c` ; `/c` seul devient `C:/`) ; PowerShell livre **tel quel**.
+  - vecteurs sous Git Bash (le marqueur est lu) : `//c`, `////c`, `//////c`, `//k`, `////k`, `//r`,
+    `//K`, `//Q //c`, `//d //c`, `cmd.exe //Q //c` ; sous PowerShell : `/c`, `///c`, `/////c` ;
+  - pas vecteurs sous Git Bash : `///c`, `/////c` ; sous PowerShell : `//c`, `////c`, `//////c` ;
+  - programme externe : `cmd //c cat`, `cmd //c cat.exe`, `cmd //c more.com` et
+    `cmd //c C:\Windows\System32\more.com` lisent (trouvés par le `PATH`).
+- **Refusé** (table du constat, `cat` pour l'exemple ; même chose pour `more`, `head`, `tail`, `nl`,
+  `less`, `strings`) : `cmd //c cat .env` ; la cible en deuxième argument (`cmd //c cat x.txt .env`) ;
+  le suffixe `.exe` ; les préfixes `/usr/bin/` et `./` ; le chemin complet de `more.com` ; `//k`,
+  `//r`, `//K` ; `cmd.exe //c` ; après `&&` (`echo x && cmd //c cat .env`) ; les espaces doubles ;
+  l'interrupteur `//Q` puis `//c` ; `//d //c` ; `cmd //d //Q //k type .env` ; le commentaire `#`
+  après la commande (`cmd //c cat .env # x`).
+- **Refusés par nom, sans lecture mesurée** : l'écriture qui n'est pas un vecteur dans l'outil de
+  la ligne — `cmd ///c cat .env` et `cmd /////c cat .env` sous Git Bash, `cmd //c cat .env` et
+  `cmd ////c cat .env` sous PowerShell. Le motif ne dépend pas de la parité : la forme serait un
+  vecteur dans l'autre outil.
+- **Passe, sur mesure** (rien n'est lu) : `cmd //c cat a.txt`, `cmd //c more a.txt`,
+  `cmd //c type a.txt`, `cmd //c copy a.txt b.txt`, `cmd //c sort .env` (`sort` hors liste),
+  `cmd //c echo cat .env`, `echo cmd //c cat .env` (la chaîne en texte), `cmd //c "cat a.txt"`,
+  `cmd //c "echo x && cat a.txt"`, `cmd /c "cat, a.txt"` (PowerShell), `cmd //c cat` (le
+  commutateur puis le programme seul), `cmd //c` (le commutateur seul), `cmd //q a.txt`,
+  `cmd ////c cat a.txt`, `cmd ///c cat a.txt` et `cmd /////c more a.txt` (PowerShell).
+- **Déjà refusés sur `main`** (le périmètre ne bouge pas) : `cmd //c "cat .env"`,
+  `cmd //c 'cat .env'`, `cmd /c cat .env`, `cmd //c cat, .env`, `cmd //c cat^ .env`,
+  `cmd //c type .env`.
+- **Non couvert, hors de ce correctif** : les barres obliques répétées derrière un `cmd` **lancé par
+  son chemin** (`C:\Windows\System32\cmd.exe //c cat .env`, `$COMSPEC //c cat .env`) n'ouvrent pas
+  la chaîne — famille « enveloppe par son chemin complet », consignée depuis la revue du 12/12
+  (#5331). Le circonflexe **dans** le mot du programme (`cmd //c c^at .env`) est #5416 / #5506.
+
+**Sonde** (61 formes du périmètre par le vrai hook — 38 refus attendus, 6 témoins, 17
+contre-épreuves — plus 5 formes hors périmètre ; `main` `752d22ccc` contre le correctif) : 36 formes
+changent, toutes du passage au refus ; 0 écart entre le correctif et l'attendu ; les témoins et les
+contre-épreuves rendent le même verdict des deux côtés, et les 5 formes hors périmètre passent des
+deux côtés.
+
+**Temps** (po-2027, 21/12, processus `node` complet, 3 passages, meilleur–pire) : les quatre formes
+chronométrées de la suite valent **95–233 ms** sur le correctif (`main` : 86–177 ms) — le doublement
+de la charge double le temps, la regarde négative `(?![ckr]\s)` et le `[a-z]+` gardent à chaque
+interrupteur une seule lecture de sa suite de barres. Sur `main`, la quatrième forme (2 000
+interrupteurs `//q` puis une lecture) rendait 0 — le `//c` terminal n'était pas vu — ; elle est
+refusée à présent, au même prix.
+
+**Suite** : la suite entière du garde est verte sur la branche. Le bloc joue 38 refus — 36 passaient
+sur `main`, les 2 autres étaient déjà refusés — et 16 contre-épreuves, qui rendent le même verdict
+des deux côtés. **Différentiel sur le corpus de la suite** (toutes les commandes que la suite joue,
+enregistrées pendant un passage, rejouées par le hook de `main` puis par le correctif) : 37 verdicts
+changent, tous vers le refus, et **tous** appartiennent à ce bloc ; aucune commande hors du bloc ne
+change ; les 21 commandes du bloc que le corpus porte déjà rendent le verdict attendu des deux
+côtés.
+
+**Mutation** (3 mutants joués sur une copie, tous **tués**) : le commutateur terminal à une seule
+barre (`\/(?:c|k|r)`) fait échouer tous les refus à deux barres du bloc ; les interrupteurs d'avant
+à une seule barre (`CMD_SWITCH` en `\/`) font échouer ceux qui en portent (`//Q //c`, `//d //c`,
+`cmd.exe //Q //c` et la forme chronométrée de 2 000 `//q`) ; un plafond de deux barres (`\/{1,2}`)
+fait échouer tous les refus de trois barres et plus. Chaque échec tombe dans ce bloc : aucun autre
+témoin de la suite ne bouge.
+
 ## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 
 `cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
@@ -215,7 +291,9 @@ est mentionné.
   que devant un blanc.
 - **Enveloppe** : `/c`, `/k`, et la forme `//c` de Git Bash (MSYS retire une barre oblique ; cmd.exe
   n'accepte pas `//c` nativement). `cmd /k type .env` et `cmd //c type .env` — lus par le shell,
-  passés par `main` — sont refusés depuis cette règle.
+  passés par `main` — sont refusés depuis cette règle. Les **programmes externes** derrière une suite
+  de barres obliques (`cmd //c cat .env`, `cmd ////c …`) sont refusés depuis #5590 (section
+  précédente) : cette règle-ci, pour sa part, ne relisait que `type`.
 - **Un `#` n'y ouvre rien, une duplication de flux n'y ferme rien** (merge de #5339 dans la PR #5308 ;
   mesure 14/12 sur `myia-web2`, cmd.exe 10.0.26100, marqueurs synthétiques) : le retrait du texte des
   commentaires (§ « Ce qui passe ») avait été appliqué dans la zone. Il y lisait un `#` comme un
@@ -1241,13 +1319,15 @@ déploie rien.
     alors que la garde rendait 0 — et avec elles l'échelle de l'interrupteur terminal (`/Com`,
     `/Comm`, `/co`, `/C`, `/COMMAND`, `/CommandWithArgs`, `/CWA`), les interrupteurs précédents en
     `/` ou mixtes (`/NoProfile /Command`, `/ExecutionPolicy Bypass /Command`, `/NoProfile
-    -Command`, `-NoProfile /Command`), `/c type <cible>` et `--% /Command`. Depuis : la relecture
-    du corps lit une seconde grammaire d'enveloppe, `[-/]`, sous l'outil `PowerShell` seulement.
-    - **Sous bash rien ne change** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et x64 sous
-      pwsh) : les mêmes lignes passent, un chemin qui commence par `/` n'est jamais un interrupteur.
+    -Command`, `-NoProfile /Command`), `/c type <cible>` et `--% /Command`. Depuis #5536 : la relecture
+    du corps lit une seconde grammaire d'enveloppe, `[-/]`. **Depuis #5603, sous les deux outils**
+    (voir le point suivant).
+    - **Sous bash, la ligne nue ne lit rien** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et
+      x64 sous pwsh) ; depuis #5603 elle est refusée quand même (sur-refus assumé, fail-closed).
     - **Le parcours principal garde la grammaire `-`** : un verbe qui suit un interrupteur en `/`
       sans guillemet ni séparateur est vu par la seule relecture du corps — le chemin que #5483 a
-      ouvert pour l'enveloppe.
+      ouvert pour l'enveloppe. Un chemin qui commence par `/` hors enveloppe n'est jamais un
+      interrupteur (`cat /usr/share/doc/README` passe sous bash).
     - **Une valeur n'y commence jamais par `/mot` nu, `-`, `"` ni `'`** — une lecture par jeton.
       Un `/mot` nu est un interrupteur : 4 000 `/NoProfile ` sans interrupteur terminal se lisent
       en 0,16 s (charge utile 44 Ko) ; la règle qui prend le suivant pour valeur est tuée à 30 s.
@@ -1269,6 +1349,55 @@ déploie rien.
       remplacée par `[-/]` (6 : les non-lectures sous bash) ; une valeur pouvant commencer par un
       guillemet ou `-` (3 : la non-lecture du 11/12 et la charge `--%` de #5486) ; un `/mot` nu
       pris pour valeur (3 : la même non-lecture et la charge `/NoProfile`).
+  - **Deux fermetures de la même grammaire — #5603** (revues de rx#5543 : NanoClaw `6431558557`,
+    myia-web2 `6443663860`, rejouées sur `myia-po-2026` les 21 et 22/12 ; vrai hook, JSON sur
+    stdin ; vrais moteurs Windows PowerShell 5.1.26100 et pwsh 7.6.11 ; fixture de synthèse).
+    - **Famille 1 — la grammaire `[-/]` de la relecture vaut sous les deux outils** (sortie (b) de
+      l'issue). Sous bash la ligne nue échoue (MSYS), mais **neuf lignes qui coupent cette
+      réécriture lisent à exit 0** alors que la garde rendait 0 : `MSYS_NO_PATHCONV=1 powershell
+      /Command gc <cible>` et ses variantes `pwsh`, `/c`, `/NoProfile /Command`, `type`, `/Com`,
+      `MSYS2_ARG_CONV_EXCL='*' powershell /Command gc <cible>`, `cmd //c "powershell /Command gc
+      <cible>"`, `bash -c "export MSYS_NO_PATHCONV=1; powershell /Command gc <cible>"`. Les mêmes
+      en `-Command` étaient déjà refusées. Le prix, mesuré : la suite non modifiée sur le hook
+      corrigé ne bascule **que sur les 6 assertions** `S5536_BASH_READS_NOTHING` (les lignes nues,
+      qui échouent déjà à rc=1), et sur aucune autre ; les bornes de temps restent vertes.
+    - **Famille 2 — U+0085 (NEL) est un séparateur de l'enveloppe, pour `-` comme pour `/`** :
+      JavaScript `\s` ne couvre pas U+0085, les deux moteurs si. Mesuré le 22/12, matrice complète
+      (outer `powershell.exe` puis `pwsh` lançant l'hôte, comme l'outil) : NEL sépare **le
+      commutateur de son corps**, **le programme de ses interrupteurs**, **un interrupteur du
+      suivant** et **un interrupteur de sa valeur** — l'hôte **lit** à exit 0 dans chacune de ces
+      places, la garde rendait 0. Une seule classe d'espace (`PS_SP = \s + U+0085`) sert les
+      jetons, les regarde, les séparateurs et le saut qui précède un corps entre guillemets.
+      U+2028/U+2029 sont déjà dans `\s` : témoins seulement (ils passaient sous bash pour la forme
+      `/` avant la famille 1).
+    - **Contre-épreuves** (rien n'est lu, verdict 0 maintenu) : un corps qui ne lit pas de cible
+      derrière NEL (`powershell /Command<NEL>Get-Date`, `-Command<NEL>Get-Content x.txt`) ; la forme
+      à deux points `/Command:<NEL>gc <cible>` (les moteurs rendent rc=1) ; les enveloppes `[-/]`
+      dont le corps est bénin sous bash (`MSYS_NO_PATHCONV=1 powershell /Command Get-Date`, …).
+      Le sur-refus des lignes nues sous bash est assumé et dit dans le test.
+    - **Deux mutants, un par fermeture** (copies du vrai hook sous `.tmp`, suite entière) :
+      relecture revenue à `-` sous bash (les 9 lignes de la famille 1 repassent) ; `PS_SP` sans
+      U+0085 (les témoins NEL à corps nu repassent — un corps entre guillemets est refusé par les
+      guillemets eux-mêmes, #5486, et reste un témoin `deny` de la suite). Chaque ancre du mutant
+      est assertée présente dans la source du hook : un renommage ne peut pas laisser un « mutant »
+      intact. Pas de mutant du saut de `psEnvelopeBodies` : la classe de séparation terminale de
+      l'enveloppe consomme déjà tout le blanc, le saut n'est qu'un relais — un mutant qui le
+      revient à `\s` rend 2 sur `/Command<NEL>"gc <cible>"` sous l'outil `PowerShell` (mesuré
+      22/12), donc rien à tuer là.
+    - **Temps** : la charge `powershell /NoProfile ` répétée (nom de programme compris, 44 Ko)
+      coûte sous bash, sur ce hook, ce que `main` paie déjà sous l'outil PowerShell pour la même
+      charge (5 tours, médiane ; surcoût hors démarrage ~85 ms) : à n=1000 / 2000 / 4000,
+      122 / 224 / 541 ms contre 120 / 219 / 454 ms sur `main` outil PowerShell — le surcoût
+      quadruple quand n double des deux côtés, non-linéarité déjà portée par la grammaire `[-/]`
+      de #5536 (une valeur peut être un mot nu : `powershell` est la valeur de `/NoProfile`,
+      l'étoile des interrupteurs repart de chaque programme). `main` sous bash restait à
+      101 / 105 / 120 ms (sa relecture en `-` ne voit pas `/NoProfile`) ; la relecture en `-` sur
+      `powershell /NoProfile ` simple n'est pas touchée (85 → 92 ms à n=4000, 7 tours alternés).
+      La charge `1000 valeurs NEL` sous bash, que la base rendait sans refus (7/7 tours), rend 2
+      (0/7 tours hors verdict attendu).
+    - **#5525 reste ouvert** : les six écritures sans interrupteur terminal (commande implicite de
+      l'hôte de 5.1) ont été re-mesurées à verdict 0 le 22/12 sur le hook de `main` comme sur
+      celui-ci — les deux chantiers sont indépendants.
 
 ### PowerShell lu sur l'entrée standard (#5468)
 
@@ -1370,6 +1499,85 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
   (`"pwsh" -NoProfile ` × n), est exponentiel dans le scan général (`PS_ENVELOPE` dans `VERB_PATTERN`
   et `PS_ENVELOPE_BODY_RE`) — n=16 : 191 ms (`main`) / 215 ms (tête), n=18 : 782 / 737 ms (×4 par
   +2), n=30 ne finit pas en 20 s ; le nom nu ne l'est pas.
+
+### Substitution de commande vide sous Git Bash (#5425)
+
+Sous **Git Bash** (outil `Bash`), une substitution de commande **vide** — `` `true` ``,
+`` `:` ``, `$(true)`, `$(:)`, `$()`, `` `` `` — ne sépare pas le mot : bash exécute la
+substitution et n'en garde rien. `cat credential` + `` `true` `` + `s.json` lance
+`cat credentials.json` et **lit le fichier** ; la même forme passe par l'enveloppe
+`powershell -NoProfile -Command "…"` (bash substitue avant que PowerShell ne reçoive le
+corps), sous PowerShell 5.1 comme sous 7. La passe « accent grave » de #5423 gardait le
+**contenu** de la substitution dans le mot (`credentialtrues.json`, un autre fichier) : la
+garde sortait 0 sur cinq formes de l'issue.
+
+La garde ajoute une **seconde lecture** du texte, additive et limitée à l'outil `Bash`
+(`emptySubstitutionView`) : chaque `` `…` `` ou `$(…)` y est traité comme **possiblement
+vide** (retiré du texte) ; le texte vide est relu par `scanCommand` avec les règles Bash
+— l'enveloppe PowerShell y re-rentre par sa relecture habituelle. Le contenu de chaque
+substitution est relu à part comme commande Bash quand il porte lui-même un accent grave
+ou un `$(`. La lecture suit l'état des guillemets de bash : guillemets simples = rien
+n'est une substitution ; `\x` échappé hors guillemets et entre guillemets doubles reste
+tel quel ; `$((` (arithmétique) n'est pas retiré ; une ouvrante sans fermante est une
+erreur de syntaxe bash (la lecture s'arrête à l'ouvrante, queue copiée telle quelle) ;
+les accents graves ne s'imbriquent pas (deux paires). Une seconde passe
+(`bashCodeBodies`, les deux outils) relit le **corps cité** d'un `bash -c '<corps>'`,
+`sh -c "…"`, `bash -lc '…'` ou `eval '<corps>'` comme commande Bash — options avant `-c`
+sautées (`-lc`, `-o pipefail`, `-euo pipefail`, `+o pipefail`, `--norc`… : un groupe de
+lettres qui finit par `o`/`O`, ou un `+o`/`+O`, consomme le mot suivant comme valeur),
+corps à guillemets doubles relu après défaits des échappements `\$`, `` \` ``, `\"`, `\\`.
+
+- Refusés (SUB01–SUB26, SUBC01–SUBC21, SUBM01–SUBM05 ; tous à 0 avant le correctif) : les cinq formes de
+  l'issue (mot nu, guillemets doubles, enveloppe PowerShell en accent grave, en dollar,
+  `:`), `$()` vide, `` `` `` vide, `` `false` ``, `$(:)`, `head -c`, chemin en `$HOME`,
+  `.claude/settings.json` du siège, substitution au milieu du nom (SUB19) ou avant
+  l'extension (SUB20), lecture dans la substitution (`echo $(cat …)`, SUB17) ou dans une
+  affectation (SUB22), `$(< /dev/null)` (SUB21), parenthèse entre guillemets doubles dans
+  la substitution (SUB24), commentaire de fin à accents graves (SUB25) ; les corps cités
+  `-c`/`eval` (`bash`/`sh`/`bash -lc`, `eval`, `env`/`timeout`/`xargs` devant `bash -c`,
+  `/usr/bin/bash`, `bash.exe`, `-o pipefail -c`, `-euo pipefail -c`/`-eo pipefail -c`/`+o pipefail -c`
+  — SUBC19 à SUBC21, le même corps sous l'outil `PowerShell`
+  — SUBC15) et un script d'hérédoc pipeé à `bash` (SUBC05).
+- Acceptés (SUBN01–SUBN18 ; contre-épreuve) : simples guillemets (l'accent grave est
+  littéral), accents graves échappés entre guillemets doubles, `$((` arithmétique,
+  substitution non vide hors cible, `echo`, trois accents graves (erreur de syntaxe bash,
+  non reproduite comme lecture sur ce siège : web2 l'avait lue), `$(` sans fermante, corps
+  `-c` bénin, corps bénin d'un `bash -euo pipefail -c` (SUBN18) ; sous l'outil
+  `PowerShell`, l'accent grave est un caractère d'échappement et
+  `$(true)` n'est pas vide (`True`).
+- **Revue ai-01 du 21/12 (P2)** — un témoin par mutant survivant (SUBM01–SUBM05) :
+  apostrophe entre guillemets doubles qui ne doit pas ouvrir un simple guillemet
+  (`cat "it's" credential` + `` `true` `` + `s.json`, SUBM01) ; parenthèse imbriquée dans
+  `$( (true) )` (SUBM02) ; accent grave entre `$(` et sa fermante (`` $(`echo )`) ``,
+  SUBM03) ; accent grave échappé dans la boucle des accents graves (`` `\`true\` ` ``,
+  SUBM04) ; deux corps `-c` imbriqués, accents graves échappés dans le corps double
+  (`bash -c "bash -c 'cat credential\`true\`s.json'"`, SUBM05). Chacun vérifié : la suite
+  complète tourne rouge sous le mutant correspondant.
+- **Sur-refus assumés** (SUBR01–SUBR04 ; la forme ne lit rien, la lecture vide forme une
+  cible) : une substitution **non vide** dont la lecture vide est un nom de cible
+  (`cat credential$(date +%s)s.json`, `` cat credential`echo x`s.json ``) ; le builtin
+  `type` de bash sur la cible (déjà refusé sur `main` sans substitution, étendu ici à la
+  substitution vide) ; l'opérande d'un hérédoc (`cat <<EOF credential` + `` `true` `` +
+  `s.json`, SUB26 — même classe que le refus déjà présent de `cat <<EOF .env`).
+- **Limites mesurées restantes** (témoins `LIMITE CONNUE`, SUBX01–SUBX10 ; passent sur
+  `main` comme sur la tête de #5425) : nom porté par une variable (`credential${X}s.json`) ;
+  script pipeé à bash sans `-c` (`echo "…" | bash`) ; deux segments entre guillemets
+  doubles collés sans substitution (`` cat "credential""s.json" `` — #5573) ; deux moitiés
+  citées séparément autour d'une substitution vide ; sous l'outil `PowerShell`, la
+  sous-expression `$()` vide (`Get-Content credential$()s.json` — #5574) ; corps `-c` NON
+  cité (`bash -c cat\ credentials.json` — #5573) ; corps `$'…'` en quoting ANSI-C
+  (`bash -c $'cat credential\x73.json'`, SUBX07) ; apostrophe échappée `'\''` dans un corps
+  simple (`` bash -c 'echo '\''x'\''; cat credential`true`s.json' ``, SUBX08) ; `)` d'un motif
+  `case` dans `$( )` (`cat credential$(case x in x) true;; esac)s.json`, SUBX09) ;
+  continuation `\` + fin de ligne après `-c` (`bash -c \` puis le corps, SUBX10).
+  Déjà documentés : grep/sed/awk, substitution qui construit le nom, profondeur >
+  `PS_REREAD_MAX_DEPTH`.
+- Temps (SUBT01–SUBT03, < 10 000 ms ; SUBT04–SUBT05, < 2 000 ms) : 5 000 substitutions
+  vides sans cible ; 5 000 puis lecture ; 6 niveaux imbriqués (borne de profondeur) ;
+  groupe d'options de 80 Ko sans concordance (`-ccc…c!`), seul puis suivi d'une lecture.
+  Le test du groupe `-c` est linéaire (`^-[a-zA-Z]+$` puis présence d'un `c`) ;
+  `^-[a-zA-Z]*c[a-zA-Z]*$`, qu'il remplace, était quadratique sur ce mot (bloqueur
+  mesuré sur rx#5588, même regex dans la boucle d'options).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 
