@@ -1648,6 +1648,16 @@ déploie rien.
     (voir le point suivant).
     - **Sous bash, la ligne nue ne lit rien** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et
       x64 sous pwsh) ; depuis #5603 elle est refusée quand même (sur-refus assumé, fail-closed).
+    - **Fusion avec #5571 (22/12, rx#5598)** : les guillemets adjacents de #5571 (P1 de la revue
+      du 21/12) sont portés sous la grammaire slash aussi — `PS_VALUE_SLASH` garde le garde `/word`
+      de #5536 sur les runs non quotés et prend la chaîne de segments quotés de #5571 pour les jetons
+      qui ouvrent sur un guillemet ; les deux prennent la classe d'espace de #5603 (`PS_SP`,
+      U+0085 inclus). Mesuré le 22/12 sur `myia-po-2027` (moteur 5.1.26100.9949 lancé
+      depuis pwsh 7.7.1, marqueurs synthétiques) : `""''`, `''""` et `-NoProfile ""''` devant
+      `-Command` ou `/Command` **lisent** (exit 0) alors que `main` (9963fc06) laissait ces 3 formes
+      passer ; `""""` et `"a"'b'` sous slash ne lisent pas (un CommandNotFound et un ParserError
+      « terminateur manquant » mesurés) — refus supposés, verdict de `main`. Sous l'outil Bash,
+      MSYS réécrit `/NoProfile` en chemin : rien ne se lit (classe #5536).
     - **Le parcours principal garde la grammaire `-`** : un verbe qui suit un interrupteur en `/`
       sans guillemet ni séparateur est vu par la seule relecture du corps — le chemin que #5483 a
       ouvert pour l'enveloppe. Un chemin qui commence par `/` hors enveloppe n'est jamais un

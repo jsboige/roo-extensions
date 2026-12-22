@@ -434,8 +434,15 @@ const PS_VALUE =
 // the one before it — under the PowerShell tool the stop token is deleted
 // first, and the suite's load of 4 000 `-ExecutionPolicy --% ` is killed at
 // 30 s by a rule that allows it.
+// Merge with #5571 (22/12): the quoted-segment chain of PS_VALUE is kept
+// HERE too — a token that opens with a quote is a value whatever is glued
+// behind its closing quote, under the slash grammar as under the dash one —
+// and #5536's `/word` switch guard is carried on the UNQUOTED run only, so a
+// quoted segment never trips it. Both halves stay one-reading-per-token; the
+// space class is #5603's `PS_SP` (U+0085 included), as in `PS_VALUE`.
 const PS_VALUE_SLASH =
-  "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"'-]" + PS_TOKEN;
+  "(?:(?:" + PS_QUOTED + ")(?:" + PS_QUOTED + "|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"']+(?![^" + PS_SP + "\"']))*" +
+  "|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"'-][^" + PS_SP + "]*)";
 // The switches before the terminal one. A `-File` prefix takes no value. A
 // `--%` between them (#5486, measured 19/12 on this seat: `powershell
 // -NoProfile --% -Command type <target>` READS under the PowerShell tool —

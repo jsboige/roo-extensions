@@ -4747,6 +4747,41 @@ const P1_ADJACENT_COUNTER_PROOF = [
   'powershell -NoProfile ""\'\' -Command gc x.txt',
   'powershell -NoProfile "a"\'b\' -Command gc x.txt',
 ];
+// Merge with #5536 (22/12, rx#5543) : la grammaire SLASH (`/NoProfile`,
+// `/Command`) du PowerShell tool LIT un jeton de valeur qui ouvre sur un
+// guillemet avec des segments colles derriere — mesure 22/12 sur ce siege,
+// moteur 5.1.26100.9949 lance depuis pwsh 7.7.1, marqueurs synthetiques :
+// `""''`, `''""` et `-NoProfile ""''` devant `-Command` ou `/Command`
+// impriment le marqueur (exit 0) ; `main` (9963fc06) laissait ces 3 formes a
+// 0. `""""` et `"a"'b'` sous slash : le moteur N'EXECUTE PAS le `-Command`
+// (un CommandNotFound mesure, un ParserError « terminateur manquant » mesure)
+// -- refus supposes, verdict de `main`. Sous l'outil Bash, MSYS reecrit
+// `/NoProfile` en chemin : le moteur echoue, rien ne se lit (classe #5536) —
+// PAS de temoin deny Bash pour les formes slash, la garde de `main` passe
+// deja sous Bash et le merge ne doit pas l'y refuser.
+const P1_ADJACENT_SLASH_PS_READS = [
+  'powershell /NoProfile ""\'\' -Command gc .env',
+  "powershell /NoProfile ''\"\" -Command gc .env",
+  'powershell -NoProfile ""\'\' /Command gc .env',
+];
+const P1_ADJACENT_SLASH_PS_OVERREFUSAL = [
+  'powershell /NoProfile """" -Command gc .env',
+  'powershell /NoProfile "a"\'b\' -Command gc .env',
+];
+const P1_ADJACENT_SLASH_COUNTER_PROOF = [
+  'powershell /NoProfile ""\'\' -Command Get-Date',
+  'powershell /NoProfile ""\'\' -Command gc x.txt',
+  'powershell /NoProfile "a"\'b\' -Command gc x.txt',
+];
+// Rebase du 22/12 sur main 66ffef3d (#5603) : sous l'outil Bash la relecture du
+// corps lit desormais la grammaire slash aussi, et la ligne slash y est
+// refusee quand meme (sur-refus assume, fail-closed — la mesure MSYS ne lit
+// rien). Ces deux formes y sont donc deny comme sous l'outil PowerShell ;
+// sur main avant #5603 (9963fc06) elles passaient sous Bash.
+const P1_ADJACENT_SLASH_BASH_DENY = [
+  'powershell /NoProfile ""\'\' -Command gc .env',
+  'powershell -NoProfile ""\'\' /Command gc .env',
+];
 for (const tool of ["Bash", "PowerShell"]) {
   for (const command of P1_ADJACENT_READS) {
     deny("#5571 (P1, review 21/12) adjacent quote segments before -Command, reads, " + tool + ": " + command, tool, {
@@ -4776,6 +4811,29 @@ for (const tool of ["Bash", "PowerShell"]) {
   for (const command of P1_ADJACENT_COUNTER_PROOF) {
     pass("#5571 (P1, review 21/12) counter-proof, " + tool + ": " + command, tool, { command });
   }
+}
+// Merge avec #5536 (22/12) : les formes slash ci-dessus, outil PowerShell
+// (quand le merge a ete fait, avant #5603 ; sous Bash, voir plus bas).
+for (const command of P1_ADJACENT_SLASH_PS_READS) {
+  deny("#5571x5536 merge 22/12 adjacent quote segments behind a slash switch, reads (PS tool): " + command, "PowerShell", {
+    command,
+  });
+}
+for (const command of P1_ADJACENT_SLASH_PS_OVERREFUSAL) {
+  deny("#5571x5536 merge 22/12 adjacent quote segments behind a slash switch, assumed over-refusal (PS tool): " + command, "PowerShell", {
+    command,
+  });
+}
+for (const command of P1_ADJACENT_SLASH_COUNTER_PROOF) {
+  pass("#5571x5536 merge 22/12 counter-proof (PS tool): " + command, "PowerShell", { command });
+}
+for (const command of P1_ADJACENT_SLASH_BASH_DENY) {
+  deny(
+    "#5571x5536 merge rebased on #5603: slash switch line refused under Bash too (assumed over-refusal, MSYS reads nothing): " +
+      command,
+    "Bash",
+    { command }
+  );
 }
 // Revue du 21/12 — regression trouvee en mesurant : un tuyau DANS un groupe ou
 // un sous-shell n'etait pas un tuyau (le `|` interieur etait saute
