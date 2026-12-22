@@ -4884,6 +4884,24 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
         self.assertEqual(kind("### [ASK][ASK-USER] a|ws — questions ouvertes au user",
                               ("ask", "ask-user")), "question")
 
+    def test_a_tagged_atx_ring_is_not_a_declaration(self):
+        # #5565 (P3, revue pré-merge de rx#5553) : le volet 7 a rendu un anneau
+        # ATX tagué `ask-user` (`### [ASK-USER][DEGRADED-ESCALATION] …`) non
+        # déclaration — avant, le chemin du tag le lisait « question ». La lane
+        # retombe alors sur son entrée de registre : l'anneau ne la masque plus.
+        ring = ("### [ASK-USER][DEGRADED-ESCALATION] a|ws — sonnerie d'escalade "
+                "(17/11)\n\n"
+                "Un service est dégradé ; rien à demander au user.")
+        self.assertIsNone(couq.question_kind(
+            {"body": "[tags: ASK-USER]\n\n" + ring, "tags": {"ask-user"}}))
+        self.assertIsNone(couq.question_kind({"body": ring, "tags": set()}))
+        # Seul anneau de l'entrée : la lane n'apparaît pas comme question.
+        lane_data = self.data(self.dashboard(
+            "global.md", "### [2026-11-17T18:23:00.000Z] a|ws\n"
+            "[tags: ASK-USER]\n\n" + ring))
+        self.assertEqual(lane_data["lanes"], [])
+        self.assertEqual(lane_data["unparsed_lanes"], [])
+
     def test_an_atx_closure_is_read_as_a_closure(self):
         lane = self.lane("### [ASK-USER][CLOS] a|ws — 0 question ouverte "
                          "(17/11 15:12Z)", tags="[tags: ASK]")
@@ -4939,6 +4957,28 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
             "- *Close quand :* la fusion est faite.")
         self.assertTrue(lane["unparsed_format"])
         self.assertEqual(lane["questions"], [])
+
+    def test_two_demand_opener_lines_refuse_the_title_question(self):
+        # #5565 (P3, revue pré-merge de rx#5553) : `field_blocks` compte les
+        # lignes ouvertes par « demandé » — « Ce qui est demandé : » ET
+        # « Demandé en clair : » = deux blocs, le titre n'est plus une
+        # question : l'entrée est « non parsée ». Sens sûr, épinglé ici.
+        lane = self.lane(
+            "## [ASK-USER] a|ws — un sujet à trancher\n\n"
+            "**Ce qui se passe.** Un fait.\n"
+            "**Ce qui est demandé.** Répondre oui ou non.\n"
+            "**Demandé en clair :** oui = on garde, non = on retire.\n"
+            "**Échéance.** Aucune.")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(lane["questions"], [])
+        # Un seul bloc : la question du titre est lue.
+        lane = self.lane(
+            "## [ASK-USER] a|ws — un sujet à trancher\n\n"
+            "**Ce qui se passe.** Un fait.\n"
+            "**Ce qui est demandé.** Répondre oui ou non.\n"
+            "**Échéance.** Aucune.")
+        self.assertFalse(lane["unparsed_format"])
+        self.assertEqual(lane["question_count_open"], 1)
 
     # --- (2) la rubrique « Répondues » ---------------------------------------
 
@@ -5009,6 +5049,39 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
                                  + rubric + "\n- Q1 (2 j) — une moitié reste posée.")
                 self.assertEqual(self.states(lane), [("Q1", "open")])
 
+    def test_the_rubric_matcher_reads_any_heading_that_starts_with_answered(self):
+        # #5565 (P3, revue pré-merge de rx#5553) : le matcher est « commence
+        # par répond » moins `partiel|en partie` — « Répondues ou non : » ouvre
+        # la rubrique et ferme ses items jusqu'au titre suivant. Limite connue,
+        # épinglée : la rubrique reste la déclaration de la lane.
+        lane = self.lane(
+            "## [ASK-USER] a|ws — 0 question ouverte\n\n"
+            "**Répondues ou non :**\n"
+            "- Q1 (2 j) — un sujet dont la réponse reste à vérifier.")
+        self.assertEqual(self.states(lane), [("Q1", "closed")])
+
+    def test_nested_sub_bullets_under_the_rubric_are_closed_too(self):
+        # #5565 (P3) : les items de liste IMBRIQUÉS sous la rubrique sont des
+        # items comme les autres (`LISTED_LINE_RE`) — une sous-question encore
+        # ouverte posée sous un item répondu est lue close jusqu'au titre
+        # suivant. Épinglé : limite connue, à trancher au cas par cas.
+        lane = self.lane(
+            "## [ASK-USER] a|ws — 0 question ouverte\n\n"
+            "**Répondues :**\n"
+            "- Q1 (2 j) — répondue en direct.\n"
+            "  - Q2 (1 j) — une sous-question restée ouverte ?")
+        self.assertEqual(self.states(lane), [("Q1", "closed"), ("Q2", "closed")])
+        # Le titre suivant referme la rubrique : la puce qui suit reste ouverte.
+        lane = self.lane(
+            "## [ASK-USER] a|ws — 0 question ouverte\n\n"
+            "**Répondues :**\n"
+            "- Q1 (2 j) — répondue en direct.\n"
+            "  - Q2 (1 j) — sous-question.\n\n"
+            "**Ouvertes** :\n"
+            "- Q3 (1 j) — une vraie ouverte.")
+        self.assertEqual(self.states(lane),
+                         [("Q1", "closed"), ("Q2", "closed"), ("Q3", "open")])
+
     def test_table_rows_under_an_answered_rubric_are_read_closed(self):
         lane = self.lane(self.ANSWERED_ENTRY + "**Répondues le 17/11** :\n"
                          "| **Q1** (2 j) | un sujet : réponse donnée. |\n"
@@ -5044,6 +5117,45 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
                           ("Q7", "open")])
         self.assertEqual(lane["declaration_notes"], [])
 
+    def test_a_rubric_item_does_not_erase_an_open_row_of_the_same_qid(self):
+        # #5565 (P2, revue pré-merge de rx#5553) : la clôture de rubrique
+        # passait AVANT la dé-duplication — lue close, l'item de rubrique
+        # entrait dans `closed_off_table` et effaçait la rangée OUVERTE du
+        # même Qid : l'entrée annonçait « 1 question ouverte », l'organe en
+        # lisait 0. La clôture de rubrique passe désormais APRÈS la
+        # dé-duplication : devant la rangée, l'item est une mention comme une
+        # autre, la rangée reste et garde son état.
+        # La rubrique suit le tableau : une rubrique placée AVANT le tableau
+        # gouverne les rangées (elles sont des items de liste sous elle,
+        # `test_table_rows_under_an_answered_rubric_are_read_closed`).
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 : 1 question ouverte ; 1 répondue "
+            "(ancien volet).\n\n"
+            "| Qid | Âge | Sujet |\n"
+            "|---|---|---|\n"
+            "| **Q1** (2 j) | 2 j | un sujet encore ouvert : répondre oui/non. |\n\n"
+            "**Répondues le 17/11** :\n"
+            "- **Q1** (3 j) — l'ancien volet : réponse donnée en direct.")
+        self.assertEqual(self.states(lane), [("Q1", "open")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["question_count_closed"], 0)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_rubric_row_does_not_erase_an_open_row_of_the_same_qid(self):
+        # Même défaut, rangée des deux côtés : la rangée close par la rubrique
+        # n'efface plus la rangée ouverte du même Qid — les deux restent, comme
+        # les deux lectures hors tableau qui coexistent déjà.
+        lane = self.lane(
+            "[ASK-USER] a|ws — 17/11 : 1 question ouverte.\n\n"
+            "| Qid | Âge | Sujet |\n"
+            "|---|---|---|\n"
+            "| **Q1** (2 j) | 2 j | un sujet encore ouvert. |\n\n"
+            "**Répondues le 17/11** :\n"
+            "| **Q1** (3 j) | 3 j | l'ancien volet : réponse donnée. |")
+        self.assertEqual(self.states(lane), [("Q1", "open"), ("Q1", "closed")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["question_count_closed"], 1)
+
     # --- (2) la réponse datée en tête du Qid ---------------------------------
 
     def test_a_dated_answer_at_the_head_of_the_qid_closes_the_question(self):
@@ -5059,6 +5171,27 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
             "geste, lui, reste à préparer avec la lane de coordination.")
         self.assertEqual(self.states(lane), [("Q33", "open"), ("Q34", "closed")])
         self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_dated_answer_at_the_head_has_no_tail_guard(self):
+        # #5565 (P3, revue pré-merge de rx#5553) : la réponse datée en tête du
+        # Qid ferme la question QUELLE QUE SOIT la suite — pas de garde de
+        # queue (#5228/#5247), qui ne joue que sur la réponse CITÉE. La
+        # réutiliser n'est pas gratuit : la seule fermeture réelle du corpus
+        # (Q34, test précédent) porte « reste à préparer » en queue, que le
+        # `\breste\b` de ANSWERED_TAIL_DEMAND_RE rouvrirait. Sens accepté : une
+        # réponse datée en tête = la lane dit la question répondue ; une
+        # réponse partielle se dit en milieu de sujet (test suivant, reste
+        # ouverte).
+        for line in (
+                "**Q34 — répondue le 15/11**, en partie : il reste à préparer "
+                "le geste.",
+                "**Q2 (3 j) — répondue le 15/11** : reste ouvert le volet b).",
+                "**Q3 — répondue le 15/11** si le user confirme la relance.",
+                "**Q4 — répondue le 15/11** — la décision est annulée."):
+            with self.subTest(line=line):
+                lane = self.lane("[ASK-USER] a|ws — 17/11\n\n" + line)
+                [question] = lane["questions"]
+                self.assertEqual(question["state"], "closed")
 
     def test_a_dated_answer_in_the_middle_of_the_subject_closes_nothing(self):
         # Mesuré le 20/12 (`global` 30 j) : les trois autres lignes portant la

@@ -889,6 +889,38 @@ déploie rien.
   settings.json"` lit `.claude\settings.json` et passait. **Couvert par #5363** (14/12) : voir
   § « La zone `cmd.exe` » pour la règle et la mesure ; restent non couverts `chdir` et les
   commandes externes (séparateur + blanc : #5418 ; circonflexe dans le mot du programme : #5416).
+- **Commentaire de bloc PowerShell** (#5396, constat web2 14/12) : pour le lexer, un commentaire est un
+  blanc — ni la fin de ligne ni le `|` / `;` / `&` qu'il contient ne termine l'instruction.
+  `Get-Content <#` + fin de ligne + `x #> .env` **lit** le fichier (mesuré 14/12, PowerShell 5.1.26100 et
+  7.6.11, par `-EncodedCommand` et par script) et la garde sortait à 0. Le segment du verbe traverse
+  désormais un bloc **qui se ferme plus loin**, et un `|`/`;`/`&` dans le bloc ne le termine plus non plus
+  (les trois formes mono-lignes `Get-Content <# | #> .env`, `<# ; #>`, `<# & #>` lisaient aussi et
+  sortaient à 0). Le bloc se ferme au **premier** `#>` : les commentaires de bloc **ne s'imbriquent pas**
+  (mesuré, les deux moteurs : `Get-Content <# a <# b #> c #> .env` lit `c`) ; un bloc **non fermé**
+  n'ouvre rien — PowerShell n'exécute rien après lui (erreur d'analyse) et la lecture reste celle d'avant
+  (`Get-Content <# x` + fin de ligne + `.env` : rien n'est lu, exit 0). Guillemets, parenthèses, virgule et
+  continuations gardent leur lecture : le segment **ne fait que s'étendre**, il ne peut pas lever un refus.
+  Différentiel `main` vs correctif sur 13 104 textes générés à `<#` (deux outils, 13 textes de bloc,
+  7 structures, 2 positions, 3 cibles, LF/CRLF) : **0 refus levé**, 2 064 nouveaux refus — 1 824 portent
+  sur la cible réelle (bloc fermé sur plusieurs lignes, ou séparateur dans un bloc mono-ligne), 96 sur un
+  nom de cible écrit dans le commentaire, 144 effets assumés (ci-dessous). Oracle en shell réel sur le
+  sous-ensemble PowerShell (910 formes × 2 moteurs, fixtures synthétiques, 0 timeout) : 585 formes lues
+  par le moteur, **195 laissées passer par `main` et fermées par le correctif**, **0 forme lue que la
+  garde laisse passer** ; 15 refus en trop (effets assumés). Les deux moteurs rendent les **mêmes 910**
+  verdicts de lecture. Git Bash 5.2.37 : 0 lecture sur 1 456 formes (`#` collé derrière `<` y ouvre un
+  commentaire de ligne et la commande échoue). **Depuis la fusion de `main`** (rx#5308, retrait du texte des
+  commentaires), les formes bash à `<#` et un nom de cible **écrit dans** le bloc sous PowerShell
+  **passent** : le shell n'y lit rien. **Effet assumé, mesuré**, toujours refusé : un `(` ou une apostrophe dans le bloc suivi
+  d'une cible en **tête de l'instruction suivante** est refusé par la règle « parenthèse ouverte /
+  guillemet non fermé » déjà assumée depuis #5287. **Mutation** (7 mutants) : correctif retiré, fermeture
+  imbriquée, bloc non fermé étendu à la fin, séparateur ou fin de ligne terminant encore le segment dans
+  le bloc, bloc sans fin, mémoïsation jamais rafraîchie — **7/7 tués** ; le dernier n'est tuable que par
+  une assertion de **boîte blanche** (la suite noire lance un processus par commande et ne peut pas voir
+  une table périmée).
+- **Verbe précédé d'un commentaire de bloc** (#5397, voisin de #5315, mesuré 14/12) : `<# note #>
+  Get-Content .env` et `echo hi; <# c #> Get-Content .env` **lisent** le fichier et sortent à 0 —
+  `VERB_RE` n'accepte un verbe qu'après un séparateur de sa classe, dont le `>` du fermeur ne fait pas
+  partie. Hors du périmètre de #5396 (positions de verbe), constat ouvert dans #5397.
 - **Verbe coupé par un retour chariot isolé** (#5351) : un retour chariot isolé (`0x0D` sans `0x0A`) n'a
   pas le même sens dans les deux outils (mesuré 14/12 sur myia-web2, marqueur synthétique, aucun fichier
   réel lu). **Git Bash 5.3.15 et cmd.exe 10.0.26300 le retirent** : `ca` + CR + `t .env` exécute
@@ -1151,6 +1183,43 @@ déploie rien.
     `powershell -ExecutionPolicy Bypass gc <cible>` lisent sous les deux outils et passent (mesuré
     le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
     attendu dans une PR séparée, après #5522.
+  - **Interrupteur en barre oblique sous l'outil `PowerShell` — #5536** — l'hôte accepte les deux
+    préfixes, `-` et `/` ; la grammaire de l'enveloppe ne connaissait que `-`. Mesuré le 19/12 sur
+    `myia-po-2026` (Windows PowerShell 5.1.26100, pwsh 7.6.11, fixture de synthèse ; outil
+    `PowerShell` joué par `pwsh -NoProfile -Command`, outil `Bash` par gitbash `-c` ; les trois
+    écritures de l'issue mesurées une seconde fois par le coordinateur) : `powershell /Command gc
+    <cible>`, `powershell -NoProfile /c gc <cible>`, `pwsh /Command gc <cible>` **lisent** à exit 0
+    alors que la garde rendait 0 — et avec elles l'échelle de l'interrupteur terminal (`/Com`,
+    `/Comm`, `/co`, `/C`, `/COMMAND`, `/CommandWithArgs`, `/CWA`), les interrupteurs précédents en
+    `/` ou mixtes (`/NoProfile /Command`, `/ExecutionPolicy Bypass /Command`, `/NoProfile
+    -Command`, `-NoProfile /Command`), `/c type <cible>` et `--% /Command`. Depuis : la relecture
+    du corps lit une seconde grammaire d'enveloppe, `[-/]`, sous l'outil `PowerShell` seulement.
+    - **Sous bash rien ne change** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et x64 sous
+      pwsh) : les mêmes lignes passent, un chemin qui commence par `/` n'est jamais un interrupteur.
+    - **Le parcours principal garde la grammaire `-`** : un verbe qui suit un interrupteur en `/`
+      sans guillemet ni séparateur est vu par la seule relecture du corps — le chemin que #5483 a
+      ouvert pour l'enveloppe.
+    - **Une valeur n'y commence jamais par `/mot` nu, `-`, `"` ni `'`** — une lecture par jeton.
+      Un `/mot` nu est un interrupteur : 4 000 `/NoProfile ` sans interrupteur terminal se lisent
+      en 0,16 s (charge utile 44 Ko) ; la règle qui prend le suivant pour valeur est tuée à 30 s.
+      Le `-` initial reste exclu comme sous la grammaire `-` — sous l'outil `PowerShell` le jeton
+      `--%` est retiré avant la lecture, et la règle qui l'admet tue à 30 s la charge de #5486
+      (4 000 `-ExecutionPolicy --% `). Le guillemet initial est exclu pour le verdict : sinon
+      `-Command "cmd ` se lit « interrupteur + valeur », le `/c` de `cmd` ferme l'enveloppe sur un
+      corps que le moteur ne reçoit pas, et la non-lecture mesurée le 11/12 (`powershell
+      -NoProfile -Command "cmd /c \"type *>&2\""` sous l'outil `PowerShell`) était refusée —
+      trouvée par la suite, pas par le banc. Une valeur qui commence par `/` garde toute autre
+      forme (`/x/some/path`, `/x:y`).
+    - **Charge après correctif** (même siège, 3 passages) : 0,18 à 0,22 s sur 96 Ko (4 000
+      `/ExecutionPolicy Bypass `, avec puis sans `/Command`), 0,15 à 0,16 s sur 44 Ko, 0,25 à
+      0,28 s sur 106 Ko (2 000 corps cités bénins).
+    - **Sur-refus assumé, mesuré** (rien n'est lu : l'analyseur de l'outil rejette la ligne) : un
+      programme entre guillemets suivi de `/Command`.
+    - **Cinq mutants, tous tués** (copies sous `.tmp`, suite entière) : la grammaire `[-/]`
+      remplacée par `-` (27 échecs) ; la relecture indifférente à l'outil (27) ; la grammaire `-`
+      remplacée par `[-/]` (6 : les non-lectures sous bash) ; une valeur pouvant commencer par un
+      guillemet ou `-` (3 : la non-lecture du 11/12 et la charge `--%` de #5486) ; un `/mot` nu
+      pris pour valeur (3 : la même non-lecture et la charge `/NoProfile`).
 
 ### PowerShell lu sur l'entrée standard (#5468)
 

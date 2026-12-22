@@ -424,6 +424,9 @@ on:
       # check_gitlinks_pushed.py (#4098 guard): its suite lives in
       # scripts/testing/python/ (covered above); the guarded source re-triggers it.
       - 'scripts/git/check_gitlinks_pushed.py'
+      # pr_range_base.py (#5587): its suite lives in scripts/testing/python/
+      # (covered above); the guarded source re-triggers it.
+      - 'scripts/git/pr_range_base.py'
       # #5156: redact-local-traces.py — its suite lives in scripts/testing/python/
       # (covered above); the guarded source re-triggers it.
       - 'scripts/security/**'
@@ -472,8 +475,15 @@ jobs:
 
       - name: Check if mcps/internal changed
         id: changed
+        # #5587 : diff a trois points depuis la pointe de la branche de BASE de
+        # la PR (github.event.pull_request.base.sha). Sur une PR empilee (base
+        # wt/**), origin/main...HEAD portait aussi les changements de sa branche
+        # parente et validait un pointeur que la PR n'avait pas touche.
+        env:
+          PR_RANGE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only origin/main...HEAD | grep -q '^mcps/internal$'; then
+          BASE="$(python3 scripts/git/pr_range_base.py)"
+          if git diff --name-only "${BASE}...HEAD" | grep -q '^mcps/internal$'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -958,7 +968,14 @@ jobs:
       # twenty-one inputs of 166 B to 300 KB that must get their verdict under 10 s;
       # #5483 adds the PowerShell envelope read behind a switch followed by its
       # value, a quoted program and `-CommandWithArgs`, the arguments of a `-File`
-      # script never a body, and three inputs of 96 KB under 2 s)
+      # script never a body, and three inputs of 96 KB under 2 s;
+      # #5396: a PowerShell block comment closing on a later line, or hiding a
+      # separator, is refused, an unclosed one still passes;
+      # #5536 adds the PowerShell switches written with a slash (`/Command`,
+      # `/c`, `/Com`, `/co`, the switches before the terminal one) under the
+      # PowerShell tool: denied when the body reads, passed under bash where
+      # MSYS rewrites the switch into a path, and four inputs of 44 KB to
+      # 106 KB under 2 s)
       # is pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
       # deps, zero real credential file.
       - name: Run guard-credential-read hook suite (#5047)

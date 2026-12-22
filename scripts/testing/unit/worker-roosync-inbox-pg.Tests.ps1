@@ -18,8 +18,9 @@
         chaque cycle (6 servis en 30 h, ai-01). Aucune erreur CLI ne doit
         faire échouer le run : WARN et poursuite.
 
-    Les fonctions sont extraites du worker via AST (pas de dot-source du
-    script entier — convention worker-resume-prompt.Tests.ps1). Le seam
+    Les fonctions sont chargées du worker par le chargeur partagé des suites
+    worker (Import-WorkerFunctions.ps1, #5519 ; pas de dot-source du script
+    entier — convention worker-resume-prompt.Tests.ps1). Le seam
     Get-RooSyncInboxMessages est stubbé pour les tests d'aiguillage, puis
     testé POUR VRAI avec un faux `node` sur PATH (node.cmd sous Windows,
     script sh + shim `cmd` sous Linux CI — l'invocation du helper passe
@@ -53,32 +54,29 @@ Describe 'Worker inbox PG-first (B14 #4131)' {
         $script:WorkerScript = Join-Path $projectRoot 'scripts/scheduling/start-claude-worker.ps1'
         $script:Content = Get-Content $script:WorkerScript -Raw
 
-        # --- Parse + extraction AST (convention worker-resume-prompt) ---
+        # --- Parse du worker : le test de syntaxe de ce fichier lit les erreurs ---
         $tokens = $null; $errors = $null
-        $script:Ast = [System.Management.Automation.Language.Parser]::ParseFile(
-            $script:WorkerScript, [ref]$tokens, [ref]$errors)
+        $null = [System.Management.Automation.Language.Parser]::ParseFile($script:WorkerScript, [ref]$tokens, [ref]$errors)
         $script:ParseErrors = $errors
 
-        foreach ($name in @('Get-RooSyncInboxMessages', 'Get-RooSyncTask', 'Test-RooSyncResponse', 'ConvertTo-UtcDateTime')) {
-            $fn = $script:Ast.FindAll({
-                param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                          $n.Name -eq $name
-            }, $true) | Select-Object -First 1
-            if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
-        }
-
-        # Stub du logger attendu dans le scope appelant (convention heartbeat).
+        # Stub du logger attendu dans le scope appelant (convention heartbeat) --
+        # AVANT le chargement : les fonctions du worker journalisent par Write-Log.
         function global:Write-Log {
             param([string]$Message, [string]$Level = "INFO")
             $script:CapturedLogs += $Message
         }
         $script:CapturedLogs = @()
 
-        # $RepoRoot : resolu dynamiquement par le helper extrait.
+        # $RepoRoot : resolu dynamiquement par les fonctions chargees.
         $RepoRoot = $projectRoot
 
-        # --- Stub du seam CLI : defini APRES l'extraction, la remplace dans
-        # ce scope ; le contexte "vrai helper" re-extrait la version reelle
+        # --- Les quatre fonctions du worker par le chargeur partage (#5519) : le
+        # script entier n'est jamais dot-source, et un appele du worker ni charge
+        # ni defini ici fait echouer le BeforeAll en nommant la paire. ---
+        $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Get-RooSyncInboxMessages', 'Get-RooSyncTask', 'Test-RooSyncResponse', 'ConvertTo-UtcDateTime')
+
+        # --- Stub du seam CLI : defini APRES le chargement, la remplace dans
+        # ce scope ; le contexte "vrai helper" recharge la version reelle
         # dans son propre BeforeAll (scopage Pester : elle y fait ombre).
         function Get-RooSyncInboxMessages {
             param([string]$MachineId)
@@ -238,13 +236,9 @@ Describe 'Worker inbox PG-first (B14 #4131)' {
     Context 'Get-RooSyncInboxMessages (vrai helper, faux node sur PATH)' {
 
         BeforeAll {
-            # Re-extraction du VRAI helper dans ce scope : elle fait ombre au
-            # stub du Describe pour les tests de ce contexte.
-            $fn = $script:Ast.FindAll({
-                param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                          $n.Name -eq 'Get-RooSyncInboxMessages'
-            }, $true) | Select-Object -First 1
-            . ([scriptblock]::Create($fn.Extent.Text))
+            # Le VRAI helper dans ce scope, par le chargeur partage (#5519) : il
+            # fait ombre au stub du Describe pour les tests de ce contexte.
+            $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Get-RooSyncInboxMessages')
 
             # Faux node cross-plateforme : node.cmd (Windows, resolu par cmd.exe
             # via PATHEXT) + node sh (Linux CI). Le discriminant de plateforme
@@ -371,13 +365,12 @@ Describe 'Worker inbox PG-first (B14 #4131)' {
     Context 'Mark-TaskAsComplete : branche PG (B17, vrai appel CLI via faux node)' {
 
         BeforeAll {
-            # Re-extraction de la VRAIE fonction dans ce scope (elle fait ombre
-            # au stub du Describe pour les tests de ce contexte).
-            $fn = $script:Ast.FindAll({
-                param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                          $n.Name -eq 'Mark-TaskAsComplete'
-            }, $true) | Select-Object -First 1
-            . ([scriptblock]::Create($fn.Extent.Text))
+            # La VRAIE fonction dans ce scope, par le chargeur partage (#5519)
+            # (elle fait ombre au stub du Describe pour les tests de ce contexte).
+            # Get-Sha8 et Get-TaggedRefusals sont ses appeles du worker de la
+            # branche "github" : charges pour que le chargement couvre tous ses
+            # appeles, jamais executes par ces tests (source "roosync" seulement).
+            $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Mark-TaskAsComplete', 'Get-Sha8', 'Get-TaggedRefusals')
 
             # Même fake-node cross-plateforme que le contexte Get-RooSyncInboxMessages,
             # + capture d'argv : le faux node écrit ses arguments dans $script:ArgvFile
