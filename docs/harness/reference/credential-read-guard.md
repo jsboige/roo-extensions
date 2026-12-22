@@ -890,6 +890,13 @@ déploie rien.
   (`Get-Content $f`, `$f | Get-Content` — cf. « Opérande dynamique sans `*>` ») ; les autres lectures
   .NET hors `[IO.File]::<méthode>(…)` (`[System.IO.FileInfo]`, `StreamReader`) ; une virgule dans un
   nom de fichier entre guillemets sous PowerShell est découpée en deux jetons (sur-refus assumé).
+- **Index du motif .NET après un refus** (#5538) : `DOTNET_READ_RE` porte le drapeau `g` ; un appel
+  qui rendait un refus laissait son `lastIndex` en fin de texte. Dans le **même processus** (banc
+  en processus, différentiel), l'appel suivant dont la lecture .NET était placée avant celle du
+  refus ratait la sienne (`{ hit: null }`, mesuré le 19/12, marqueurs synthétiques). Le hook réel
+  rend un verdict par processus et n'en voit rien ; le refus remet désormais `lastIndex` à zéro.
+  Témoin : trois assertions en processus (#5538), dont une seule rouge sur la garde sans la remise
+  à zéro.
 - **Retrait coupé dans le doute** : après une construction que le scan ne sait pas lire (un `#` après
   `=`, `>`, `)` ou `}`, un guillemet typographique, `--%`), un `*>` de premier niveau plus loin garde
   la lecture d'avant cette modification (refusé). Effet assumé : le refus est celui que la garde
