@@ -31,17 +31,11 @@ BeforeAll {
     $script:WorkerContent = Get-Content $workerScript -Raw
 
     # Revue rx#5180 : le vrai module est gardé pour être rappelé depuis la doublure
-    # qui lève. Get-GitHubTask est extrait du worker par AST — le script entier ne
-    # se charge pas en test (journal, ~/.claude.json, appels gh).
+    # qui lève. Get-GitHubTask est chargé du worker par le chargeur partagé des
+    # suites worker (Import-WorkerFunctions.ps1, #5519), dans la doublure
+    # ci-dessous et après ses stubs — le script entier ne se charge pas en test
+    # (journal, ~/.claude.json, appels gh).
     $script:RealGetIssueCommentVerdict = ${function:Get-IssueCommentVerdict}
-    $parseTokens = $null
-    $parseErrors = $null
-    $workerAst = [System.Management.Automation.Language.Parser]::ParseFile($workerScript, [ref]$parseTokens, [ref]$parseErrors)
-    $getTaskFunction = $workerAst.Find({
-        param($node)
-        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-GitHubTask'
-    }, $true)
-    $script:GetGitHubTaskDefinition = $getTaskFunction.Extent.Text
     $script:ClaimLane = 'myia-web2:roo-extensions'
 
     $script:NewTestIssue = {
@@ -85,7 +79,10 @@ BeforeAll {
         }
         function Build-GitHubPrompt { param($IssueNumber, $Title, $Body, $OwnClaimLane) 'PROMPT' }
 
-        . ([scriptblock]::Create($script:GetGitHubTaskDefinition))
+        # Le VRAI Get-GitHubTask, par le chargeur partagé (#5519), une fois toutes
+        # ses dépendances remplacées par les doublures ci-dessus : un appelé du
+        # worker ni chargé ni doublé fait échouer le chargement en nommant la paire.
+        $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Get-GitHubTask')
         $script:Task = Get-GitHubTask -AgentType 'claude' -MachineId 'myia-web2'
         return @($script:Captured)
     }

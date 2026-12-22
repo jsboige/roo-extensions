@@ -295,7 +295,7 @@ Deux mécaniques possédaient l'exigence :
 
 ### Surfaces de garde (forme gitleaks, #3685)
 
-1. **CI systématique** : `lane-signature.yml` sur chaque PR — plage `origin/main..HEAD`, commits non-merge uniquement. L'artifact squash-merge (créé par le merger, sans trailer) est hors périmètre par construction : la signature vit sur les commits de contribution, le squash la référence par son numéro.
+1. **CI systématique** : `lane-signature.yml` sur chaque PR — plage `<base de la PR>..HEAD` : la pointe de sa branche de base (`github.event.pull_request.base.sha`, résolue par `scripts/git/pr_range_base.py` ; `origin/main` hors PR), donc les seuls commits de la PR, empilée ou non (#5587) ; commits non-merge uniquement. L'artifact squash-merge (créé par le merger, sans trailer) est hors périmètre par construction : la signature vit sur les commits de contribution, le squash la référence par son numéro.
 2. **Pre-commit `commit-msg`** (opt-in par machine) : `pre-commit install --hook-type commit-msg` — refuse le commit au plus tôt, avant création de l'objet.
 3. **Manuel** : `python scripts/git/check_lane_signature.py [--repo <chemin>] [plage]` avant tout push, depuis n'importe quel checkout — `--repo` vise un autre checkout ou worktree (#5241) ; passé en argument positionnel, un chemin est lu comme une révision et git refuse.
 
