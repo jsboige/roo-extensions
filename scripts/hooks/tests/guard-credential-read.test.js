@@ -893,6 +893,21 @@ check(
   "une table perimee fermerait le bloc du texte non ferme"
 );
 
+// --- Boite blanche #5417 : stripEscapeBackticks ---------------------------
+// Le retrait de l'accent grave d'echappement est epingle sur la fonction
+// exportee : un mutant qui retirerait ce traitement (ou supprimerait le
+// caractere suivant au lieu de le garder) change ces resultats. L'accent grave
+// de continuation (suivi d'une fin de ligne) doit rester en place.
+const stripTick = GUARD.stripEscapeBackticks("Get-Cont" + TK + "ent x");
+check("desaccentuation : l'accent grave d'echappement disparait, la lettre est gardee", stripTick.stripped === "Get-Content x", JSON.stringify(stripTick.stripped));
+const stripCont = GUARD.stripEscapeBackticks("Get-Content " + TK + NL + " x");
+check("desaccentuation : l'accent grave de continuation reste en place", stripCont.stripped === "Get-Content " + TK + NL + " x", JSON.stringify(stripCont.stripped));
+const stripNone = GUARD.stripEscapeBackticks("Get-Content x");
+check("desaccentuation : texte sans accent grave inchange", stripNone.stripped === "Get-Content x" && stripNone.map.every((v, j) => v === j));
+const stripQuote = GUARD.stripEscapeBackticks("G" + TK + "c x -Delimiter \"a" + TK + "\"b\"");
+check("desaccentuation : l'accent grave devant un guillemet reste en place", stripQuote.stripped === "Gc x -Delimiter \"a" + TK + "\"b\"", JSON.stringify(stripQuote.stripped));
+// Un mutant qui desactiverait la passe entiere est tue par les refus noirs
+// ci-dessous (Get-Cont`ent, G`et-Content, g`c, Select-Stri`ng, la forme quotee).
 // --- Boite blanche #5363 : le commutateur /d et le guillemet ouvrant ne sont
 // lus que dans la zone cmd. La suite noire ne distingue pas un `cdEvents` qui
 // lit `/d` partout ou ignore le guillemet : ces pins tombent sur la tete d'avant.
@@ -1263,6 +1278,110 @@ pass("bash, tuyau dans le bloc : la commande echoue, rien n'est lu", "Bash", { c
 pass("PowerShell, nom de cible ecrit dans le bloc multi-ligne : commentaire, pas un operande", "PowerShell", { command: "Get-Content <#" + NL + "note : .env #> package.json" });
 deny("EFFET ASSUME : PowerShell, apostrophe dans le bloc puis cible en tete de l'instruction suivante", "PowerShell", { command: "Get-Content <#" + NL + "it's #>" + NL + ".env" });
 deny("EFFET ASSUME : PowerShell, parenthese dans le bloc puis cible en tete de l'instruction suivante", "PowerShell", { command: "Get-Content <#" + NL + "( #>" + NL + ".env" });
+
+// --- #5417 (constat web2, 14/12) : accent grave DANS le nom d'une applet ---
+// Sous Windows PowerShell 5.1, l'accent grave est le caractere d'echappement :
+// le caractere qui le suit est pris litteralement et l'accent grave disparait du
+// nom resolu. `Get-Cont` + accent grave + `ent` lance `Get-Content` et LIT le
+// fichier (mesure 14/12, myia-web2, PowerShell 5.1, marqueur synthetique : 4
+// formes lues, garde a 0 sur les quatre tetes en file). Sous PowerShell 7 les
+// memes textes sont rejetes avant lecture (l'accent grave + `e` y code Echap).
+// La passe #5417 retire l'accent grave d'echappement (jamais celui de
+// continuation) et rejoue la detection de verbe.
+deny("accent grave : Get-Cont`ent (cible claude.json)", "PowerShell", { command: "Get-Cont" + TK + "ent ~/.claude.json" });
+deny("accent grave : G`et-Content (settings)", "PowerShell", { command: "G" + TK + "et-Content ~/.claude/settings.json" });
+deny("accent grave : g`c (.env)", "PowerShell", { command: "g" + TK + "c .env" });
+deny("accent grave : Select-Stri`ng -Path", "PowerShell", { command: "Select-Stri" + TK + "ng -Path .env -Pattern x" });
+deny("accent grave : powershell -Command quote depuis Bash", "Bash", { command: "powershell -NoProfile -Command 'Get-Cont" + TK + "ent ~/.claude.json'" });
+deny("accent grave : apres un cd ancre", "PowerShell", { command: "Set-Location ~/.claude; Get-Cont" + TK + "ent settings.json" });
+deny("accent grave : cible suffixee .env.*", "PowerShell", { command: "Get-Cont" + TK + "ent .env.production" });
+deny("accent grave : verbe cat deguise", "PowerShell", { command: "c" + TK + "at credentials.json" });
+deny("accent grave : plusieurs accents dans le nom", "PowerShell", { command: "G" + TK + "et-C" + TK + "ontent ~/.claude.json" });
+// Contre-epreuves : la passe ne doit pas devenir deny-total ni inventer un verbe.
+pass("accent grave : applet INCONNUE qui porte un accent grave ne lit rien", "PowerShell", { command: "Get-ChildIt" + TK + "em ~/.claude.json" });
+pass("accent grave : verbe deguise sur un fichier ordinaire", "PowerShell", { command: "Get-Cont" + TK + "ent package.json" });
+pass("accent grave : pas un verbe d'affichage (Test-Path deguise)", "PowerShell", { command: "Test-Pa" + TK + "th ~/.claude.json" });
+// La forme tuyau transmet la cible par le pipeline. Depuis #5470 (verbes
+// nourris par un pipeline), `main` refuse la forme INTACTE equivalente
+// (`dynamic-operand`) ; la forme deguisee rend le meme verdict : parite.
+deny("accent grave : tuyau, cible passee par le pipeline (parite intact, #5470)", "PowerShell", { command: "Get-ChildIt" + TK + "em ~/.claude/settings.json | Get-Cont" + TK + "ent" });
+// La continuation de ligne (accent grave + fin de ligne) reste traitee par sa
+// passe dediee (#5287/#5291) : un accent grave en fin de ligne n'est pas un
+// echappement de nom et ne casse pas le decoupage.
+deny("accent grave : continuation de ligne toujours refusee", "PowerShell", { command: "Get-Content " + TK + NL + "  ~/.claude.json" });
+
+// Revue po-2023 du 15/12 (rx#5420, tete ecc991d5) : la passe lisait le texte
+// desaccentue SANS contexte lexical -- `.env` dans un commentaire devenait une
+// cible et le `*` de `*>` un joker de lecture (deux sur-refus que `main` n'a
+// pas). Le texte desaccentue se lit maintenant avec le contexte calcule sur
+// lui (`lexicalContext`) et la borne du verbe suivant.
+pass("accent grave : `.env` dans un COMMENTAIRE n'est pas une cible", "PowerShell", { command: "Get-Cont" + TK + "ent package.json # .env" });
+pass("accent grave : `*>` est une redirection, pas un joker de lecture", "PowerShell", { command: "Get-Cont" + TK + "ent package.json *> output.log" });
+deny("accent grave : cible reelle suivie d'un commentaire", "PowerShell", { command: "Get-Cont" + TK + "ent .env # note" });
+deny("accent grave : cible reelle sous `*>`", "PowerShell", { command: "Get-Cont" + TK + "ent .env *> output.log" });
+// Revues po-2023 et web1 du 16/12 (rx#5420, tete aaf8cb9d) : un accent grave
+// devant un guillemet, dans une chaine, n'est pas un echappement de nom. Le
+// retirer fermait la chaine trop tot : le `.env` du commentaire devenait une
+// cible et le `*` de `*>` un joker. L'accent grave y reste ; une vraie lecture
+// apres la chaine reste refusee.
+pass("accent grave : guillemet echappe dans une chaine, commentaire", "PowerShell", { command: "Get-Cont" + TK + "ent package.json -Delimiter \"hello" + TK + "\"world\" # .env" });
+pass("accent grave : guillemet echappe dans une chaine, redirection *>", "PowerShell", { command: "Get-Cont" + TK + "ent package.json -Delimiter \"hello" + TK + "\"world\" *> output.log" });
+deny("accent grave : guillemet echappe dans une chaine, puis vraie lecture", "PowerShell", { command: "Get-Cont" + TK + "ent package.json -Delimiter \"hello" + TK + "\"world\"; Get-Cont" + TK + "ent .env" });
+// Parite : sur chaque forme, le verbe deguise rend le verdict du verbe intact
+// (meme commande, accent grave retire). Les enveloppes d'interpreteur et la
+// zone cmd.exe comprises : la passe n'en change aucune.
+const TICK_PARITY = [
+  ["commentaire PowerShell", "PowerShell", "Get-Cont" + TK + "ent package.json # .env"],
+  ["redirection *>", "PowerShell", "Get-Cont" + TK + "ent package.json *> output.log"],
+  ["redirection *> sur cible", "PowerShell", "Get-Cont" + TK + "ent .env *> output.log"],
+  ["commentaire Bash, enveloppe powershell", "Bash", "powershell -NoProfile -Command 'Get-Cont" + TK + "ent package.json' # .env"],
+  ["enveloppe powershell, cible", "Bash", "powershell -NoProfile -Command 'Get-Cont" + TK + "ent ~/.claude.json'"],
+  ["zone cmd.exe, diese argument", "PowerShell", "cmd /c \"echo x\"; Get-Cont" + TK + "ent a.txt # .env"],
+  ["deux verbes, le second deguise", "PowerShell", "Get-Content a.txt; Get-Cont" + TK + "ent b.txt # .env"],
+];
+for (const [label, tool, disguised] of TICK_PARITY) {
+  const intact = disguised.split(TK).join("");
+  const d = !!GUARD.scanCommand(disguised, tool).hit;
+  const i = !!GUARD.scanCommand(intact, tool).hit;
+  check("accent grave, parite avec le verbe intact : " + label, d === i, "deguise=" + d + " intact=" + i);
+}
+// Le contexte se calcule sur le texte DESACCENTUE, pas sur le texte brut :
+// chaque accent retire decale les positions d'un cran. Ici dix accents avant
+// une chaine entre apostrophes : lue avec la carte du texte brut, la position
+// du `*` de `*>` tombe dans la chaine, le `*` redevient un joker et la forme
+// est refusee alors que la forme intacte passe (mesure 16/12 sur la mutation).
+{
+  const spelled = "G" + TK + "e" + TK + "t" + TK + "-" + TK + "C" + TK + "o" + TK + "n" + TK + "t" + TK + "e" + TK + "n" + TK + "t";
+  pass("accent grave : dix accents puis 'chaine' *> fichier (contexte du texte lu)", "PowerShell", { command: spelled + " 'package.json' *> output.log" });
+  pass("accent grave : dix accents puis \"chaine\" *> fichier (contexte du texte lu)", "PowerShell", { command: spelled + " \"a long quoted name.json\" *> output.log" });
+  deny("accent grave : dix accents puis cible sous *>", "PowerShell", { command: spelled + " .env *> output.log" });
+}
+// Borne : le segment d'un verbe deguise s'arrete au verbe suivant du texte
+// lu ; sans elle chaque verbe relisait toute la suite (croissance
+// quadratique signalee par la revue). Forme sans `;` : un `;` borne deja le
+// segment de lui-meme, la borne ne se voit que sur une suite sans fin
+// d'instruction. 2 000 verbes deguises entre parentheses : 36 ms avec la
+// borne, 9 659 ms sans (mesure 16/12 sur ce siege).
+{
+  const many = ("(Get-Cont" + TK + "ent a.txt) x ").repeat(2000);
+  const t0 = Date.now();
+  const res = GUARD.scanCommand(many, "PowerShell");
+  const ms = Date.now() - t0;
+  check("accent grave : 2 000 verbes deguises sans `;` en moins de 3 s, aucun refus", ms < 3000 && !res.hit, ms + " ms");
+}
+// Revue web1 du 16/12 (rx#5420, tete 5f38b857) : le `cd` aussi peut etre
+// deguise. La passe lisait le verbe sur le texte desaccentue mais le dossier
+// de travail sur le texte BRUT, ou le `cd` deguise n'existe pas : l'ancre
+// `~/.claude` manquait et le nom nu passait. Le dossier se lit maintenant
+// aussi sur le texte desaccentue -- verbe deguise ou intact.
+deny("accent grave : cd deguise puis verbe deguise (nom nu)", "PowerShell", { command: "c" + TK + "d ~/.claude; Get-Cont" + TK + "ent settings.json" });
+deny("accent grave : cd intact puis verbe deguise (forme equivalente)", "PowerShell", { command: "cd ~/.claude; Get-Cont" + TK + "ent settings.json" });
+deny("accent grave : cd deguise puis verbe INTACT (nom nu)", "PowerShell", { command: "c" + TK + "d ~/.claude; Get-Content settings.json" });
+deny("accent grave : accent dans l'argument du cd (nom nu)", "PowerShell", { command: "cd ~/.cl" + TK + "aude; Get-Content settings.json" });
+deny("accent grave : Set-Location deguise puis cat (nom nu)", "PowerShell", { command: "Set-Locat" + TK + "ion ~/.claude; cat settings.json" });
+// Contre-epreuves : un `cd` deguise vers un dossier ordinaire n'ancre rien.
+pass("accent grave : cd deguise vers un dossier ordinaire, verbe deguise", "PowerShell", { command: "c" + TK + "d ~/projets; Get-Cont" + TK + "ent settings.json" });
+pass("accent grave : cd deguise vers un dossier ordinaire, verbe intact", "PowerShell", { command: "c" + TK + "d ~/projets; Get-Content settings.json" });
 
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 

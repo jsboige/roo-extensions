@@ -269,6 +269,88 @@ barre (`\/(?:c|k|r)`) fait échouer tous les refus à deux barres du bloc ; les 
 fait échouer tous les refus de trois barres et plus. Chaque échec tombe dans ce bloc : aucun autre
 témoin de la suite ne bouge.
 
+## Accent grave dans le nom d'une applet (constat web2 14/12, #5417)
+
+Sous **Windows PowerShell 5.1**, l'accent grave est le caractère d'échappement : le caractère qui le
+suit est pris littéralement et l'accent grave **disparaît du nom résolu**. Écrit à l'intérieur du nom
+d'une applet de lecture, il déguise le verbe pour la garde sans changer la commande pour le shell :
+`Get-Cont` + accent grave + `ent <cible>` lance `Get-Content` et **lit** le fichier.
+
+- **Déclencheur** : un `` ` `` suivi d'un caractère autre qu'une fin de ligne, dans le nom de
+  l'applet. La passe retire cet accent grave d'échappement (le caractère suivant est conservé) et
+  rejoue la détection de verbe. Un `` ` `` suivi d'une fin de ligne est une **continuation**
+  (#5287/#5291), pas un échappement de nom : il est laissé en place pour sa passe dédiée.
+- **Verbe** : tout verbe de la liste (`Get-Content`, `gc`, `cat`, `Select-String`, …), avec une ou
+  plusieurs accents graves dans le nom (`G` + `` ` `` + `et-C` + `` ` `` + `ontent`).
+- **Position** : y compris après une enveloppe `powershell -NoProfile -Command '…'` (route `Bash`)
+  et après un `Set-Location <dossier ancré>`.
+- **Effets assumés** : quand le **verbe** est déguisé, son opérande est lu sur le texte désaccentué :
+  une cible déguisée elle aussi (`~/.clau` + accent grave + `de.json`) y est refusée (sur-refus).
+  Quand le verbe est **intact** sous un dossier de travail inchangé, la passe ne s'applique pas : un
+  accent grave dans la seule **cible**
+  (`Get-Content credential` + accent grave + `s.json`, que PowerShell 5.1 lit) **n'est pas couvert**
+  — trou préexistant, suivi par **#5423**. La forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
+  **parité avec la forme intacte** : depuis #5470 (verbe alimenté par pipeline), `main` refuse la
+  forme intacte (`dynamic-operand`), et la forme déguisée est refusée de même (mesuré le 20/12, les
+  deux gardes chargées dans un même processus). L'accent grave n'ouvre aucun trou nouveau.
+
+**Mesuré** (14/12, myia-web2, Windows Server 2025, PowerShell 5.1, marqueur synthétique) : 4 formes
+lisaient le fichier et passaient la garde (exit 0) sur les quatre têtes en file (`main` `c18c3c4a`,
+rx#5413, rx#5308, rx#5391) — `Get-Cont`ent, `G`et-Content, la forme `powershell -Command` quotée
+depuis Git Bash, et `Get-ChildIt`em | Get-Cont`ent. Sous PowerShell 7 les mêmes textes sont rejetés
+avant toute lecture (l'accent grave + `e` y code le caractère Échap : le nom reste déguisé, commande
+inconnue). Le correctif refuse les formes dont la cible est un opérande direct du verbe déguisé.
+**Contre-épreuves** (le refus ne devient pas total) : une applet **inconnue** qui porte un accent
+grave et ne lit rien (`Get-ChildIt`em <cible>`) reste à 0 ; un verbe déguisé sur un fichier ordinaire
+passe ; `Test-Pa`th` n'est pas un verbe d'affichage. **Différentiel** (1 728 commandes : 12 verbes ×
+4 suites × 9 cibles/fichiers ordinaires × formes intacte/déguisée × 2 outils, les deux gardes chargées
+dans un même processus) : 1 152 verdicts identiques, **0 refus levé**, 576 refus nouveaux — **tous**
+de la famille ciblée (verbe déguisé par `` ` `` sur une vraie cible), **aucun refus nouveau étranger**.
+
+**Contexte lexical du texte lu** (revue po-2023 du 15/12 sur `ecc991d5`) : la passe lisait le texte
+désaccentué **sans** contexte lexical — un `.env` dans un commentaire y devenait une cible et le `*`
+de `*>` un joker de lecture, deux sur-refus que `main` n'a pas. Le texte désaccentué se lit
+maintenant avec **son** contexte (`lexicalContext`, la même fonction que la passe principale, calculée
+sur le texte désaccentué : chaque accent grave retiré décale les positions d'un cran, la carte du
+texte brut tomberait à côté). Sur chaque forme épinglée, le verbe déguisé rend le **verdict du verbe
+intact** (commentaire, `*>`, enveloppe `powershell -Command`, zone `cmd.exe`, deux verbes).
+
+**Borne** : le segment d'un verbe déguisé s'arrête au **verbe suivant** du texte lu, comme dans la
+passe principale ; sans elle chaque verbe relisait toute la suite (croissance quadratique signalée
+par la même revue). Mesure 16/12 sur ai-01 : 2 000 verbes déguisés entre parenthèses, sans `;`,
+36 ms avec la borne, 9 659 ms sans.
+
+**`cd` déguisé** (revue web1 du 16/12 sur `5f38b857`) : la passe lisait le verbe sur le texte
+désaccentué mais le dossier de travail sur le texte **brut**, où un `cd` déguisé n'existe pas —
+`c` + accent grave + `d ~/.claude; Get-Cont` + accent grave + `ent settings.json` passait, l'ancre
+`~/.claude` manquait et le nom nu n'était pas classé. Le dossier se lit maintenant **aussi** sur le
+texte désaccentué (`cdEvents` rejoué sur le texte lu), pour un verbe déguisé comme pour un verbe
+intact dont le dossier change : `c` + accent grave + `d ~/.claude; Get-Content settings.json`, un
+accent grave dans l'argument du `cd` (`cd ~/.cl` + accent grave + `aude`) et `Set-Locat` + accent
+grave + `ion` sont refusés. Les `cd` du texte brut restent consultés pour le verbe déguisé : l'union
+des deux dossiers ne fait que sur-refuser. Contre-épreuve : un `cd` déguisé vers un dossier ordinaire
+n'ancre rien et le nom nu passe.
+
+**Guillemet échappé** (revues po-2023 et web1 du 16/12 sur `aaf8cb9d`) : la passe retirait aussi
+l'accent grave placé devant un guillemet, à l'intérieur d'une chaîne. Sous PowerShell 5.1, `` `" ``
+y est un guillemet littéral et la chaîne reste **une** chaîne ; le texte désaccentué fermait la
+chaîne trop tôt, si bien que le `.env` d'un commentaire devenait une cible et le `*` de `*>` un
+joker : `Get-Cont` + accent grave + `ent package.json -Delimiter "hello` + accent grave + `"world"`
+suivi de `# .env`, ou de `*> output.log`, était refusé alors que `main` le laissait passer.
+L'accent grave suivi d'un guillemet (double ou simple) ou d'un autre accent grave **reste en
+place** : ce n'est pas un échappement de nom, puisqu'un nom d'applet ne contient aucun de ces
+caractères. Les deux formes passent ; une vraie lecture après la chaîne reste refusée. Mutation
+(20/12) : sans cette règle, 3 assertions rouges (les deux contre-épreuves et la boîte blanche
+`stripEscapeBackticks`).
+
+**Mutation** (16/12, six mutants, chacun tué) : passe neutralisée (`scanBacktickVerbs` → no-op,
+16 assertions rouges) ; contexte lexical retiré (8) ; contexte calculé sur le texte **brut** au lieu
+du texte lu (2 — dix accents graves avant une chaîne puis `*>`) ; borne retirée (1, le test de temps
+sans `;`) ; filtre « verbe réellement déguisé » retiré (3) ; dossier de travail lu sur le seul texte **brut**
+(4 — les quatre formes à `cd` déguisé ci-dessus). Le retrait de l'échappement est épinglé en
+boîte blanche sur `stripEscapeBackticks` (l'accent grave d'échappement disparaît, la lettre est
+gardée ; l'accent grave de continuation reste en place).
+
 ## La zone `cmd.exe` (revue ai-01 12/12 23:46Z, #5331)
 
 `cmd.exe` reconnaît sa commande **interne** `type` même quand l'antislash est collé au mot :
