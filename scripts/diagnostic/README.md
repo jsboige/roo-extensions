@@ -394,14 +394,14 @@ Exit codes : 0 aucune contradiction / 2 findings / 1 erreur d'instrument.
 
 - **COMPTE** — le compte du siège existe-t-il ? (`GET /users/{login}`) ; 404 = « pas utilisable comme identité », pas « jamais créé » (un compte suspendu répond 404 aussi).
 - **DROITS** — le compte a-t-il `push`/`admin` sur les deux dépôts ? Lu **une fois par dépôt** depuis les drapeaux `permissions` explicites de chaque collaborateur — pas une requête par siège, et pas de dépendance à la sémantique « au moins » du filtre `permission=`.
-- **APP** — l'App GitHub par lane (`coursia-lane-<machine>`) existe-t-elle sous ce slug ? Une colonne, pas un verdict : l'**installation** d'une App sur un dépôt n'est pas lisible avec un jeton de compte (`GET /user/installations` → 403), donc la colonne dit « l'App sous ce slug n'existe pas », jamais « aucune App n'existe ».
+- **APP** — l'App GitHub du siège (`coursia-lane-<machine>`) est-elle installée sur les dépôts exigés ? Une colonne, pas un verdict. **Au siège local seulement** : sonde `gh api installation/repositories?per_page=100 --jq .repositories[].full_name` sous le jeton de l'App du siège, via le helper CoursIA `gh_seat_config.py run` (chemin `--seat-config`, env `GH_SEAT_CONFIG`, sinon le voisin `../CoursIA/scripts/ci/gh_seat_config.py`) → `installe:2/2` (dépôts exigés présents). Les autres sièges portent `non-mesure` : l'installation d'une App ne se lit pas depuis un autre siège. `non-mesure` couvre aussi helper ou jeton absent (un trou, pas un état) ; `illisible` = sonde lancée et en échec (le siège n'est alors pas `pret`). Plus de `GET /apps/{slug}` : il répond 404 pour une App **privée** (mesuré le 22/12 : 404 pour les 9 slugs `coursia-lane-*`, dont `coursia-lane-po-2024` qui agit sur le dépôt) et ne prouvait donc aucune absence. Recette (clé, commandes, limites) : [`docs/harness/reference/gh-seat-app-recipe.md`](../../docs/harness/reference/gh-seat-app-recipe.md).
 - **IDENTITE** — le siège local est-il connecté sous son propre compte (`GET /user`) ? Identité **ambiante** du harnais qui lance l'organe : sur un siège qui pose plusieurs identités elle dépend de la session, et elle n'est mesurable que sur le siège local (les autres portent `n/a`).
 
 Le quota est lu dans les **en-têtes des réponses qui ont servi les appels** (`X-RateLimit-*`), jamais dans `gh api rate_limit` : l'endpoint REST rend une seule cellule, parfois différente de celle qui sert la requête suivante (mesuré le 08/11 : deux cellules à fenêtres indépendantes, ancres ~17,7 min d'écart). `--probe` ajoute la cellule GraphQL (1 point, sonde minimale).
 
 Verdicts par siège : `pret` (compte + droits, et identité propre pour le siège local) · `geste-user` (compte absent ou droits manquants — la décision n'est pas encore exécutée pour ce siège) · `lane` (compte et droits là, mais identité active différente : à la lane de se connecter) · `illisible` (une colonne n'a pas pu être lue — pas de réponse, ou 403/429/5xx : échec de mesure, pas un état).
 
-Exit fail-closed : `0` tous les sièges prêts · `1` au moins un siège non prêt (geste user ou lane) ou une colonne illisible · `2` l'instrument ne peut pas mesurer (`gh` absent ou non authentifié, manifeste illisible, roster vide, siège local sans nom : ni `COMPUTERNAME` ni nom d'hôte). Le siège local est nommé par `COMPUTERNAME`, sinon par le premier label du nom d'hôte ; s'il n'est pas parmi les sièges mesurés (nom d'hôte hors roster), aucune identité n'est comparée et l'organe le dit (stderr, `localSeatMeasured: false` dans le JSON). Coût : **21 appels REST** en mode flotte (9 sièges), 5 sur un siège seul — **0 point GraphQL** sauf `--probe`. À réserver au coordinateur, pas à chaque lane à chaque cycle.
+Exit fail-closed : `0` tous les sièges prêts · `1` au moins un siège non prêt (geste user ou lane) ou une colonne illisible · `2` l'instrument ne peut pas mesurer (`gh` absent ou non authentifié, manifeste illisible, roster vide, siège local sans nom : ni `COMPUTERNAME` ni nom d'hôte). Le siège local est nommé par `COMPUTERNAME`, sinon par le premier label du nom d'hôte ; s'il n'est pas parmi les sièges mesurés (nom d'hôte hors roster), aucune identité n'est comparée et l'organe le dit (stderr, `localSeatMeasured: false` dans le JSON). Coût : **13 appels REST** en mode flotte (9 sièges : 2 listes de collaborateurs, 9 `GET /users`, 1 identité, 1 sonde d'installation), 5 sur un siège seul — **0 point GraphQL** sauf `--probe`. À réserver au coordinateur, pas à chaque lane à chaque cycle.
 
 ```bash
 # Le siege local
@@ -410,11 +410,11 @@ python scripts/diagnostic/check-gh-seat-identity.py
 # La flotte (manifeste de flotte), avec la cellule GraphQL et un journal JSONL
 python scripts/diagnostic/check-gh-seat-identity.py --fleet --probe --log .tmp/gh-seat-identity.jsonl
 
-# Un roster explicite, sans les Apps, sortie machine-readable
+# Un roster explicite, sans la sonde d'App, sortie machine-readable
 python scripts/diagnostic/check-gh-seat-identity.py --machines myia-po-2024,myia-po-2025 --no-app --json
 ```
 
-Tests : `scripts/testing/python/test_check_gh_seat_identity.py` (43 tests, `gh` simulé sur la rampe unique — aucun réseau, aucun jeton). Doctrine et mesures d'origine : [`docs/harness/reference/github-cli.md`](../../docs/harness/reference/github-cli.md) § « Quota GraphQL ».
+Tests : `scripts/testing/python/test_check_gh_seat_identity.py` (52 tests, `gh` et le wrapper de siège simulés sur les deux rampes — aucun réseau, aucun jeton). Doctrine et mesures d'origine : [`docs/harness/reference/github-cli.md`](../../docs/harness/reference/github-cli.md) § « Quota GraphQL » ; recette de l'App de siège : [`docs/harness/reference/gh-seat-app-recipe.md`](../../docs/harness/reference/gh-seat-app-recipe.md).
 
 ## Sondes d'indexation sémantique
 

@@ -11,13 +11,17 @@ Pour chaque siege, l'instrument mesure en REST seul (0 point GraphQL) :
 
   COMPTE   -- le compte GitHub du siege existe-t-il ?      GET /users/{login}
   DROITS   -- a-t-il `push` ou `admin` sur les depots ?    GET /repos/.../collaborators
-  APP      -- l'App GitHub par lane existe-t-elle ?         GET /apps/{slug}
+  APP      -- l'App du siege est-elle installee sur les    GET /installation/repositories
+              depots exiges ? (siege LOCAL seulement, sous  le jeton d'App du siege
+              le jeton de SON App ; les autres sieges       (gh_seat_config.py run,
+              portent `non-mesure`)                          helper CoursIA)
   IDENTITE -- ce siege est-il connecte sous SON compte ?   GET /user  (siege local)
 
 Les droits se lisent UNE fois par depot (drapeaux `permissions` explicites de
-chaque collaborateur), pas une fois par siege. Cout : 3 appels + 1 par siege
-(5 sur un siege seul, 21 en mode flotte sur 9 sieges) — a reserver au
-coordinateur, pas a chaque lane a chaque cycle.
+chaque collaborateur), pas une fois par siege. Cout : 2 appels collaborateurs
++ 1 par siege + 1 identite + 1 sonde d'installation au siege local (5 sur un
+siege seul, 13 en mode flotte sur 9 sieges) — a reserver au coordinateur, pas
+a chaque lane a chaque cycle.
 
 Sur demande, le quota de l'identite qui a servi les appels est lu dans les
 EN-TETES des reponses elles-memes (X-RateLimit-*) — jamais dans
@@ -55,12 +59,22 @@ Limites (mesurees le 04/12/2026, `jsboige` comme identite) :
   - `GET /users/{login}` repond 404 pour un compte suspendu ou signale
     comme spam autant que pour un compte jamais cree : 404 veut dire « pas
     utilisable comme identite », pas « jamais cree ».
-  - `GET /apps/{slug}` ne sait pas enumerer les apps d'un proprietaire, et
-    `GET /user/installations` exige un jeton d'App (403 sous un jeton de
-    compte) : la colonne APP dit « l'App sous ce slug n'existe pas », jamais
-    « aucune App n'existe ».
-  - l'INSTALLATION d'une App sur un depot n'est pas mesurable avec un jeton de
-    compte : la colonne montre l'App, pas son installation.
+  - `GET /apps/{slug}` repond 404 pour une App PRIVEE (mesure du 22/12/2026 :
+    404 pour les 9 slugs `coursia-lane-*` alors que `coursia-lane-po-2024`
+    agit sur le depot) et `GET /user/installations` exige un jeton d'App (403
+    sous un jeton de compte) : la colonne APP ne pose plus cette question.
+    Le siege local se mesure avec le jeton de SON App — helper de siege
+    CoursIA, `gh_seat_config.py run -- gh api installation/repositories`
+    (recette : docs/harness/reference/gh-seat-app-recipe.md ; chemin par
+    `--seat-config`, env `GH_SEAT_CONFIG`, puis le voisin
+    `<parent du depot>/CoursIA/scripts/ci/gh_seat_config.py`). Les autres
+    sieges portent `non-mesure` : personne ne lit l'installation d'une App
+    depuis un autre siege. `non-mesure` couvre aussi l'absence de helper ou
+    de jeton au siege local — un trou, pas un etat ; `illisible` reste un
+    echec de la sonde (helper present, reponse non nulle).
+  - la sonde ne lit qu'une page (`per_page=100`) de
+    `installation/repositories` : une App installee sur plus de 100 depots
+    verrait les depots au-dela de la page 1 comptes absents.
   - l'identite active est celle du harnais qui lance l'organe (celle qu'un
     `gh` sans `GH_TOKEN` explicite utilise) ; sur un siege qui pose plusieurs
     identites elle depend donc de la session. Elle ne se mesure que sur le
@@ -84,7 +98,8 @@ _REPO_ROOT = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", ".."))
 DEFAULT_MANIFEST = os.path.join(_REPO_ROOT, ".claude", "configs", "fleet-manifest.json")
 
 DEFAULT_REPOS = ("jsboige/roo-extensions", "jsboige/jsboige-mcp-servers")
-DEFAULT_APP_SLUG_TEMPLATE = "coursia-lane-{seat}"
+SEAT_CONFIG_ENV = "GH_SEAT_CONFIG"
+SEAT_CONFIG_RELATIVE = os.path.join("CoursIA", "scripts", "ci", "gh_seat_config.py")
 PER_PAGE = 100
 
 GH_UNRUNNABLE = -1
@@ -102,6 +117,8 @@ VERDICT_ILLISIBLE = "illisible"
 ACCOUNT_EXISTS = "existe"
 ACCOUNT_ABSENT = "absent"
 UNREADABLE = "illisible"
+APP_IGNORED = "ignore"
+APP_NOT_MEASURED = "non-mesure"
 
 
 # ---------------------------------------------------------------------------
@@ -177,6 +194,45 @@ def gh_identity():
     return login or None
 
 
+def seat_app_exec(helper, args):
+    """Run `gh` under the LOCAL seat App through CoursIA's seat wrapper.
+
+    The wrapper (``gh_seat_config.py run -- <cmd>``) mints the installation
+    token from the seat's key and puts it in the child's environment only:
+    this organ never sees, prints or stores the token. Returns
+    ``(returncode, stdout, stderr)``; the wrapper answers 2 when no token
+    exists for the seat App (REFUS), `gh`'s own code otherwise.
+    """
+    try:
+        proc = subprocess.run(
+            [sys.executable, helper, "run", "--", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+    except OSError as err:
+        return GH_UNRUNNABLE, "", "seat wrapper could not be launched: %s" % err
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def resolve_seat_config(explicit=None):
+    """Path of CoursIA's ``gh_seat_config.py``, or ``None`` when not located.
+
+    Order: ``--seat-config``, then env ``GH_SEAT_CONFIG``, then the sibling
+    checkout ``<parent of repo>/CoursIA/scripts/ci/gh_seat_config.py``. A path
+    given explicitly (or by env) but missing stays missing — it is never
+    silently replaced by the default.
+    """
+    chosen = (explicit or os.environ.get(SEAT_CONFIG_ENV) or "").strip()
+    if chosen:
+        return chosen if os.path.isfile(chosen) else None
+    sibling = os.path.join(
+        os.path.dirname(_REPO_ROOT), SEAT_CONFIG_RELATIVE
+    )
+    return sibling if os.path.isfile(sibling) else None
+
+
 # ---------------------------------------------------------------------------
 # Per-seat measures
 # ---------------------------------------------------------------------------
@@ -229,17 +285,35 @@ def write_holders(repo):
         page += 1
 
 
-def measure_app(slug):
-    """``existe`` / ``absent`` / ``illisible``."""
-    status, _, _ = gh_api("apps/%s" % slug)
-    if status == 200:
-        return "existe"
-    if status == 404:
-        return "absent"
-    return UNREADABLE
+def measure_app_installation(helper, repos):
+    """Local seat App installation: ``(cell, listed)``.
+
+    Runs ``gh api installation/repositories?per_page=100 --jq ...`` under the
+    seat's own installation token (via the CoursIA wrapper). There is no
+    fallback to ``GET /apps/{slug}``: a private App answers 404 there, so that
+    call never proves absence (measured 22/12/2026). ``non-mesure`` when no
+    helper or no token exists on this seat — a gap, not a state;
+    ``illisible`` when the probe ran and failed.
+    """
+    if helper is None:
+        return APP_NOT_MEASURED, None
+    code, out, _ = seat_app_exec(
+        helper,
+        ["gh", "api", "installation/repositories?per_page=%d" % PER_PAGE,
+         "--jq", ".repositories[].full_name"],
+    )
+    if code == 2:
+        # CoursIA wrapper REFUS: no installation token for the seat App.
+        return APP_NOT_MEASURED, None
+    if code != 0:
+        return UNREADABLE, None
+    listed = sorted({line.strip() for line in out.splitlines() if line.strip()})
+    listed_lower = {name.lower() for name in listed}
+    wanted = {repo.lower() for repo in repos}
+    return "installe:%d/%d" % (len(wanted & listed_lower), len(wanted)), listed
 
 
-def measure_seat(seat, holders, app_slug, with_app=True):
+def measure_seat(seat, holders, app_cell, app_repos=None):
     """Measure one seat against the write holders of each repository."""
     account, headers = measure_account(seat)
     rights = 0
@@ -254,7 +328,8 @@ def measure_seat(seat, holders, app_slug, with_app=True):
         "seat": seat,
         "compte": account,
         "droits": droits,
-        "app": measure_app(app_slug) if with_app else "ignore",
+        "app": app_cell,
+        "appRepos": app_repos,
         "accountExists": account == ACCOUNT_EXISTS,
         "rightsCount": rights,
         "rightsTotal": len(holders),
@@ -278,8 +353,8 @@ def resolve_local_seat():
 def seat_verdict(seat_row, identity_login=None):
     """``pret`` / ``geste-user`` / ``lane`` / ``illisible`` (see module doc)."""
     # Any unreadable column is a failed measurement (module doc, exit 1),
-    # the App column included: an App lookup answered 403/429/5xx is not
-    # "absent", and a seat whose App could not be read is not "pret".
+    # the App probe included: a probe that ran and failed is not "non-mesure",
+    # and a seat whose App probe is unreadable is not "pret".
     if (seat_row["compte"] == UNREADABLE or seat_row["droits"] == UNREADABLE
             or seat_row.get("app") == UNREADABLE):
         return VERDICT_ILLISIBLE
@@ -400,12 +475,12 @@ def load_roster(manifest_path, machines_arg):
 
 def render_table(rows):
     """One line per seat: the measured facts and the verdict."""
-    header = "%-16s %-9s %-9s %-9s %-10s %s" % (
+    header = "%-16s %-9s %-9s %-12s %-10s %s" % (
         "SEAT", "COMPTE", "DROITS", "APP", "IDENTITE", "VERDICT"
     )
     lines = [header, "-" * len(header)]
     for row in rows:
-        lines.append("%-16s %-9s %-9s %-9s %-10s %s" % (
+        lines.append("%-16s %-9s %-9s %-12s %-10s %s" % (
             row["seat"], row["compte"], row["droits"], row["app"],
             row["identite"], row["verdict"],
         ))
@@ -455,10 +530,12 @@ def build_parser():
     parser.add_argument("--manifest", default=DEFAULT_MANIFEST)
     parser.add_argument("--repos", default=",".join(DEFAULT_REPOS),
                         help="depots ou le droit d'ecriture est exige")
-    parser.add_argument("--app-slug-template", default=DEFAULT_APP_SLUG_TEMPLATE,
-                        help="slug d'App par siege (defaut : %(default)s)")
+    parser.add_argument("--seat-config", default=None,
+                        help="chemin de gh_seat_config.py (defaut : env %s, puis "
+                             "<parent du depot>/CoursIA/scripts/ci/gh_seat_config.py)"
+                             % SEAT_CONFIG_ENV)
     parser.add_argument("--no-app", action="store_true",
-                        help="ne pas interroger les Apps")
+                        help="ne pas sonder l'installation de l'App du siege")
     parser.add_argument("--probe", action="store_true",
                         help="lire aussi la cellule GraphQL (1 point)")
     parser.add_argument("--log", default=None,
@@ -513,11 +590,25 @@ def main(argv=None):
 
     holders = [write_holders(repo) for repo in repos]
     with_app = not args.no_app
+    local_app_cell, local_app_repos = APP_NOT_MEASURED, None
+    if with_app and local_measured:
+        helper = resolve_seat_config(args.seat_config)
+        if helper is None:
+            print("note: seat App probe not measured (gh_seat_config.py not "
+                  "found; pass --seat-config or set %s)" % SEAT_CONFIG_ENV,
+                  file=sys.stderr)
+        else:
+            local_app_cell, local_app_repos = measure_app_installation(helper, repos)
     rows = []
     for seat in seats:
-        row = measure_seat(seat, holders, args.app_slug_template.format(seat=seat),
-                           with_app=with_app)
         is_local = bool(local_seat) and seat == local_seat
+        if not with_app:
+            app_cell, app_repos = APP_IGNORED, None
+        elif is_local:
+            app_cell, app_repos = local_app_cell, local_app_repos
+        else:
+            app_cell, app_repos = APP_NOT_MEASURED, None
+        row = measure_seat(seat, holders, app_cell, app_repos)
         row["identite"] = "n/a"
         if is_local:
             row["identite"] = (
