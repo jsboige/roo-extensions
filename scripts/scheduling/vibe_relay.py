@@ -6,8 +6,9 @@ Default = dry-run: measures and validates, prints a review sheet, writes nothing
 
 Source of truth for the grain: %TEMP%/vibe-feeder-payload-<grain>.json (baseSha, targetPath,
 worktree). The edited files are read from the grain worktree; they are re-based on origin/main
-(3-way merge-file when main moved), files held by an open PR are dropped, and every gate the
-CoursIA CI runs on a relay is replayed locally before the PR exists.
+(vibe_rebase.py: a notebook moved since the base is followed to its current path, and merged cell by
+cell when main changed it too), files held by an open PR are dropped, and every gate the CoursIA CI
+runs on a relay is replayed locally before the PR exists.
 """
 import argparse
 import collections
@@ -21,6 +22,9 @@ import sys
 import tempfile
 import time
 import uuid
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vibe_rebase  # noqa: E402  (sibling module: the tests load this file by path)
 
 RUNTIME = 'D:/dev/CoursIA-vibe-runtime'
 RELAY = 'D:/dev/CoursIA-vibe/_relay'
@@ -320,6 +324,9 @@ def review_sheet(path, main_b, new_b):
 
 
 UNSEEN_TOTAL = {}
+# verdict of a notebook with nothing left to add: main already carries a reading at each edited place, or
+# changed the code the reading was about. Read by vibe_landing.classify_relay as "nothing lost".
+COVERED = 'every edited place already covered or changed on origin/main'
 
 
 def md_table_defects(path, ref=None):
@@ -365,16 +372,45 @@ def density(path):
     return f'? (not in density report)'
 
 
+GH_FILES_CAP = 100      # `gh pr list --json files` stops there without a word (11 open PRs on 2026-12-22)
+GH_PR_LIMIT = 1000
+
+
+def pr_paths(number, head):
+    """Every path a PR touches, read from git: exact on any size (#33150: 168 files, gh listed 100; the REST
+    listing itself stops at 3000). Renames count on both sides. Kept per head sha under STATE."""
+    memo = os.path.join(STATE, 'pr-paths', f'{head}.json')
+    if os.path.exists(memo):
+        with open(memo, encoding='utf-8') as fh:
+            return json.load(fh)
+    git('fetch', '-q', '--no-tags', 'origin', f'pull/{number}/head')
+    out = git('diff', '--name-only', '--no-renames', '-z', 'origin/main...FETCH_HEAD').stdout
+    paths = [p for p in out.split('\0') if p]
+    if len(paths) < GH_FILES_CAP:
+        raise SystemExit(f'PR #{number}: git reads {len(paths)} files where gh listed {GH_FILES_CAP} - stop (fail-closed)')
+    if git('rev-parse', 'FETCH_HEAD').stdout.strip() == head:
+        os.makedirs(os.path.dirname(memo), exist_ok=True)
+        with open(memo, 'w', encoding='utf-8') as fh:
+            json.dump(paths, fh)
+    return paths
+
+
 def open_pr_files():
     env = dict(os.environ)
-    p = subprocess.run(['gh', 'pr', 'list', '--repo', REPO, '--state', 'open', '--limit', '400',
-                        '--json', 'number,files'], capture_output=True, text=True, encoding='utf-8', env=env)
+    p = subprocess.run(['gh', 'pr', 'list', '--repo', REPO, '--state', 'open', '--limit', str(GH_PR_LIMIT),
+                        '--json', 'number,headRefOid,files'], capture_output=True, text=True, encoding='utf-8', env=env)
     if p.returncode != 0:
         raise SystemExit(f'FAIL gh pr list: {p.stderr[-500:]}')
+    prs = json.loads(p.stdout)
+    if len(prs) >= GH_PR_LIMIT:
+        raise SystemExit(f'gh pr list returned {len(prs)} PRs, its limit: the list may be truncated - stop (fail-closed)')
     held = collections.defaultdict(list)
-    for pr in json.loads(p.stdout):
-        for f in pr.get('files') or []:
-            held[f['path']].append(pr['number'])
+    for pr in prs:
+        paths = [f['path'] for f in pr.get('files') or []]
+        if len(paths) >= GH_FILES_CAP:
+            paths = pr_paths(pr['number'], pr['headRefOid'])
+        for path in paths:
+            held[path].append(pr['number'])
     return held
 
 
@@ -401,18 +437,32 @@ def pinned_spec(path):
     return _PINNED.get(path)
 
 
-def twin_holds(wt, path, held):
+_TWINS = None
+
+
+def twin_pairs():
+    """{slug: [twin paths]} of the twin registry at origin/main. The grain worktree carries the registry of
+    its base: a pair moved since is registered there under paths nobody holds any more."""
+    global _TWINS
+    if _TWINS is None:
+        out = git('grep', '-E', r'^\s*(python|csharp):', 'origin/main', '--',
+                  ':(glob)scripts/notebook_tools/twin_pairs.d/*.yaml', check=False).stdout
+        _TWINS = {}
+        for line in out.splitlines():
+            m = re.match(r'origin/main:.*/([^/:]+)\.yaml:\s*(?:python|csharp):\s*(\S+)', line)
+            if m and not m.group(1).startswith('_'):
+                _TWINS.setdefault(m.group(1), []).append(m.group(2))
+        if not _TWINS:
+            raise SystemExit('twin registry unreadable at origin/main - stop (fail-closed)')
+    return _TWINS
+
+
+def twin_holds(path, held):
     """Open PRs that touch the twin pair of `path` (its other twin or its attestation dir)."""
-    regdir = os.path.join(wt, 'scripts/notebook_tools/twin_pairs.d')
     prs = set()
-    for fn in os.listdir(regdir):
-        if not fn.endswith('.yaml') or fn.startswith('_'):
-            continue
-        txt = open(os.path.join(regdir, fn), encoding='utf-8').read()
-        twins = re.findall(r'^\s*(?:python|csharp):\s*(\S+)', txt, re.M)
+    for slug, twins in twin_pairs().items():
         if path not in twins:
             continue
-        slug = fn[:-5]
         for f, nums in held.items():
             if f.startswith(f'scripts/notebook_tools/twin_pairs.d/{slug}/') or (f in twins and f != path):
                 prs.update(nums)
@@ -756,28 +806,54 @@ def main():
     targets = resolved
 
     held = open_pr_files()
+    moves = vibe_rebase.Moves(lambda *c: (lambda r: (r.returncode, r.stdout))(git(*c, check=False)))
     keep, report = {}, []
-    for path in targets:
-        if path in a.exclude:
+    for src in targets:
+        # `src` is where the grain edited the file, `path` where origin/main keeps it today (22/12: 64 files
+        # of 47 finished grains had moved and were dropped as "gone from origin/main")
+        path, moved_by = moves.resolve(src)
+        if path is None:
+            report.append((src, 'deleted from origin/main (no rename recorded) - skip'))
+            continue
+        if src in a.exclude or path in a.exclude:
             report.append((path, a.exclude_note or 'excluded by --exclude'))
             continue
-        fp = os.path.join(wt, path)
+        fp = os.path.join(wt, src)
         if not os.path.exists(fp):
             report.append((path, 'missing in grain worktree'))
             continue
+        if path in keep:
+            report.append((src, f'INVALID: two targets of the grain are now the same file {path}'))
+            continue
+        left = 0
+        if moved_by:
+            report.append((path, f'moved on origin/main from {src} ({", ".join(c[:10] for c in moved_by)})'))
         new_b = open(fp, 'rb').read()
-        base_b, main_b = blob(stale_base.get(path, base), path), blob('origin/main', path)
+        base_b, main_b = blob(stale_base.get(src, base), src), blob('origin/main', path)
         # papermill writes CRLF on Windows while git stores LF: without this, every line
         # differs and merge-file reports a conflict on a clean merge (g30, 30/11).
         if b'\r\n' in new_b and base_b is not None and b'\r\n' not in base_b:
             new_b = new_b.replace(b'\r\n', b'\n')
         if main_b is None:
-            report.append((path, 'gone from origin/main (moved/renamed) - skip'))
+            report.append((path, 'unreadable at origin/main - skip'))
             continue
         if base_b is not None and new_b == base_b:
             report.append((path, 'unchanged by Vibe'))
             continue
-        if base_b is not None and base_b != main_b:
+        if base_b is not None and base_b != main_b and path.endswith('.ipynb'):
+            # cell by cell: a line merge conflicts as soon as both sides insert at the same place, and
+            # one such place dropped every other reading of the notebook
+            merged, mi = vibe_rebase.merge_notebook(base_b, main_b, new_b)
+            if merged is None:
+                report.append((path, f'INVALID: {mi["problem"]}'))
+                continue
+            left = mi['main_wins'] + mi['code_changed']
+            if not mi['added'] + mi['edited'] + mi['removed']:
+                report.append((path, f'{COVERED} ({mi})' if left else 'unchanged by Vibe'))
+                continue
+            new_b = merged
+            report.append((path, f'origin/main moved: merged cell by cell ({mi})'))
+        elif base_b is not None and base_b != main_b:
             with tempfile.TemporaryDirectory() as td:
                 fo, fb, ft = (os.path.join(td, n) for n in ('ours', 'base', 'theirs'))
                 for f, b in ((fo, main_b), (fb, base_b), (ft, new_b)):
@@ -799,7 +875,7 @@ def main():
         # Twin pair already attested by an open PR (28/11, rlpt-00 #29221/#29224): each PR
         # attests the other twin's OLD content, so the second one to merge turns parity red
         # (measured: base=OK head=DRIFT). Hold the file until that PR merges.
-        tw = twin_holds(wt, path, held)
+        tw = twin_holds(path, held)
         if tw:
             report.append((path, f'twin pair held by open PR {tw} - hold until it merges'))
             continue
@@ -831,6 +907,8 @@ def main():
             report.append((path, f'INVALID: {probs}'))
             continue
         new_b = info.pop('bytes', new_b)
+        if left:
+            info['left_to_main'] = left
         keep[path] = (main_b, new_b, info)
         report.append((path, f'OK {info}'))
     print('\n== per-file verdict')

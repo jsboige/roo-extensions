@@ -1,0 +1,314 @@
+"""The relay's per-file pass on real git trees: origin/main moved or enriched a notebook since the grain (#5541).
+
+The pass runs through main() in dry-run mode; the CoursIA tools that follow it are not in the fixture, so the
+first of them stops the run once the per-file verdict is printed."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHED = os.path.join(HERE, '..', '..', 'scheduling')
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f'{name}_moved', os.path.join(SCHED, f'{name}.py'))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+relay, landing = load('vibe_relay'), load('vibe_landing')
+OLD, NEW = 'MyIA.AI.Notebooks/IC/Crypto/C-01.ipynb', 'MyIA.AI.Notebooks/IC/02-Crypto/C-01.ipynb'
+TWIN_OLD, TWIN_NEW = OLD.replace('C-01', 'C-01-CSharp'), NEW.replace('C-01', 'C-01-CSharp')
+README = 'MyIA.AI.Notebooks/IC/README.md'
+REG = 'scripts/notebook_tools/twin_pairs.d/c-01.yaml'
+PIN = 'scripts/notebook_tools/rust_conformance.d/other.yaml'
+
+
+def cell(kind, text, cid):
+    c = {'cell_type': kind, 'id': cid, 'metadata': {}, 'source': text.splitlines(keepends=True)}
+    return {**c, 'execution_count': 1, 'outputs': []} if kind == 'code' else c
+
+
+def notebook(*extra):
+    """Four code cells; `extra` = (after which one, text) readings."""
+    cells = [cell('markdown', '# Title\n\n' + 'Some long enough introduction. ' * 20, 'top')]
+    for i in range(1, 5):
+        cells.append(cell('code', f'x{i} = {i}\nprint(x{i})', f'code{i}'))
+        cells += [cell('markdown', text, f'md{i}{n}{len(text)}') for n, (at, text) in enumerate(extra) if at == i]
+    return json.dumps({'cells': cells, 'metadata': {}, 'nbformat': 4, 'nbformat_minor': 5},
+                      indent=1, ensure_ascii=False) + '\n'
+
+
+class Stop(Exception):
+    pass
+
+
+@unittest.skipUnless(shutil.which('git'), 'git required')
+class GitFixture(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.origin, self.relay_wt, self.grain = (os.path.join(self.tmp, n) for n in ('origin', 'relay', 'grain'))
+        os.makedirs(self.origin)
+        self.g(self.origin, 'init', '-q', '-b', 'main')
+        for path, text in ((OLD, notebook()), (TWIN_OLD, notebook().replace('Title', 'Titre')), (README, 'a\nb\nc\n'),
+                           (REG, f'pair: c-01\nmembers:\n  python: {OLD}\n  csharp: {TWIN_OLD}\n'),
+                           (PIN, '  rust: MyIA.AI.Notebooks/X/other.ipynb\n')):
+            self.write(self.origin, path, text)
+        self.base = self.commit(self.origin, 'base')
+        for wt in (self.relay_wt, self.grain):
+            self.g(self.tmp, 'clone', '-q', '-c', 'core.autocrlf=false', self.origin, wt)
+        self.held = {}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def g(self, cwd, *args):
+        r = subprocess.run(['git', '-C', cwd, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t',
+                            '-c', 'core.autocrlf=false', *args], capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def write(self, wt, rel, text):
+        path = os.path.join(wt, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8', newline='\n') as fh:
+            fh.write(text)
+
+    def commit(self, wt, msg):
+        self.g(wt, 'add', '-A')
+        self.g(wt, 'commit', '-q', '-m', msg)
+        return self.g(wt, 'rev-parse', 'HEAD').strip()
+
+    def runner(self, real):
+        # main() binds RELAY as run()'s default cwd at import: route it to the fixture
+        def run(args, cwd=None, **kw):
+            return real(args, cwd=self.relay_wt if cwd in (None, 'D:/dev/CoursIA-vibe/_relay') else cwd, **kw)
+        return run
+
+
+class PerFilePass(GitFixture):
+    def move_directory(self):
+        os.makedirs(os.path.join(self.origin, os.path.dirname(os.path.dirname(NEW))), exist_ok=True)
+        self.g(self.origin, 'mv', os.path.dirname(OLD), os.path.dirname(NEW))
+        with open(os.path.join(self.origin, REG), encoding='utf-8') as fh:
+            reg = fh.read()
+        self.write(self.origin, REG, reg.replace('/Crypto/', '/02-Crypto/'))
+
+    def run_relay(self, *targets, args=()):
+        """main() in dry-run -> (per-file verdicts, {path: relayed cell sources}, raw output)."""
+        payload = os.path.join(self.tmp, 'payload.json')
+        block = ''.join(f'- {t}\n' for t in targets)
+        with open(payload, 'w', encoding='utf-8') as fh:
+            json.dump({'content': f'baseSha: {self.base}\nworktree: {self.grain}\ntargetPath:\n{block}\n'}, fh)
+        keep, out = {}, io.StringIO()
+
+        def stop(path):
+            raise Stop
+
+        real_validate = relay.validate
+
+        def validate(main_b, new_b):
+            probs, info = real_validate(main_b, new_b)
+            keep['nb'] = [''.join(c['source']) for c in json.loads(info.get('bytes', new_b))['cells']]
+            return probs, info
+        relay._PINNED = relay._TWINS = None
+        with mock.patch.object(relay, 'RELAY', self.relay_wt), \
+                mock.patch.object(relay, 'run', self.runner(relay.run)), \
+                mock.patch.object(relay, 'open_pr_files', lambda: self.held), \
+                mock.patch.object(relay, 'density', stop), mock.patch.object(relay, 'validate', validate), \
+                mock.patch.object(sys, 'argv', ['vibe_relay.py', 'g1-x', '--payload-file', payload, *args]), \
+                contextlib.redirect_stdout(out):
+            try:
+                self.rc = relay.main()
+            except Stop:
+                self.rc = 'relayed'
+        return landing.per_file(out.getvalue()), keep.get('nb'), out.getvalue()
+
+    def test_moved_notebook_is_relayed_at_its_current_path(self):
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        self.move_directory()
+        sha = self.commit(self.origin, 'move the directory')
+        verdicts, cells, out = self.run_relay(OLD)
+        self.assertEqual(self.rc, 'relayed')
+        self.assertEqual(list(verdicts), [NEW])
+        self.assertTrue(verdicts[NEW].startswith('OK '), verdicts)
+        self.assertIn(f'{NEW}: moved on origin/main from {OLD} ({sha[:10]})', out)
+        self.assertIn('Reading of x2.', cells)
+        self.assertEqual(landing.lost_files(out), {})
+
+    def test_shared_place_keeps_the_other_readings(self):
+        self.write(self.grain, OLD, notebook((2, 'Grain on x2.'), (4, 'Grain on x4.')))
+        self.commit(self.grain, 'grain')
+        self.write(self.origin, OLD, notebook((2, 'Main on x2.')))
+        self.commit(self.origin, 'another PR')
+        verdicts, cells, _ = self.run_relay(OLD)
+        self.assertEqual(self.rc, 'relayed')
+        self.assertIn("'left_to_main': 1", verdicts[OLD])
+        self.assertIn('Main on x2.', cells)
+        self.assertIn('Grain on x4.', cells)
+        self.assertNotIn('Grain on x2.', cells)
+
+    def test_moved_and_enriched_notebook_merges_against_its_old_base(self):
+        self.write(self.grain, OLD, notebook((2, 'Grain on x2.'), (4, 'Grain on x4.')))
+        self.commit(self.grain, 'grain')
+        self.move_directory()
+        self.commit(self.origin, 'move the directory')
+        self.write(self.origin, NEW, notebook((2, 'Main on x2.')))
+        self.commit(self.origin, 'another PR')
+        verdicts, cells, _ = self.run_relay(OLD)
+        self.assertIn("'left_to_main': 1", verdicts[NEW])
+        self.assertEqual([c for c in cells if ' on x' in c], ['Main on x2.', 'Grain on x4.'])
+
+    def test_every_place_covered_loses_nothing(self):
+        self.write(self.grain, OLD, notebook((2, 'Grain on x2.')))
+        self.commit(self.grain, 'grain')
+        self.write(self.origin, OLD, notebook((2, 'Main on x2.')))
+        self.commit(self.origin, 'another PR')
+        verdicts, _, out = self.run_relay(OLD)
+        self.assertEqual(self.rc, 3)
+        self.assertTrue(verdicts[OLD].startswith(relay.COVERED))
+        self.assertEqual(landing.classify_relay(3, out)[:2], ('ABANDONED', 'nothing'))
+
+    def test_deleted_notebook_is_named_and_kept_for_repair(self):
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        self.g(self.origin, 'rm', '-q', OLD)
+        self.commit(self.origin, 'delete')
+        verdicts, _, out = self.run_relay(OLD)
+        self.assertEqual(verdicts, {OLD: 'deleted from origin/main (no rename recorded) - skip'})
+        self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
+    def test_holds_and_exclusions_use_the_current_path(self):
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        self.move_directory()
+        self.commit(self.origin, 'move the directory')
+        self.held = {NEW: [7]}
+        self.assertIn('held by open PR [7]', self.run_relay(OLD)[0][NEW])
+        self.held = {TWIN_NEW: [8]}                # the pair is registered under its new paths on main
+        self.assertIn('twin pair held by open PR [8]', self.run_relay(OLD)[0][NEW])
+        self.held = {}
+        for named in (OLD, NEW):
+            verdicts, _, out = self.run_relay(OLD, args=('--exclude', named, '--exclude-note', 'superseded by g9'))
+            self.assertEqual((self.rc, verdicts), (3, {NEW: 'superseded by g9'}))
+            self.assertEqual(landing.classify_relay(3, out)[:2], ('ABANDONED', 'nothing'))
+
+    def test_two_targets_become_one_file(self):
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.write(self.grain, NEW, notebook((3, 'Reading of x3.')))
+        self.commit(self.grain, 'grain')
+        self.move_directory()
+        self.commit(self.origin, 'move the directory')
+        for targets, named in (((OLD, NEW), NEW), ((NEW, OLD), OLD)):
+            _, cells, out = self.run_relay(*targets)
+            self.assertEqual(self.rc, 'relayed')         # one of the two goes, the other one is not silent
+            self.assertIn(named, landing.lost_files(out))
+            self.assertIn('two targets of the grain are now the same file', landing.lost_files(out)[named])
+
+    def test_text_target_still_merges_by_line(self):
+        self.write(self.grain, README, 'a\nb\nc\nd\ne\nf\ngrain\n')
+        self.commit(self.grain, 'grain')
+        self.write(self.origin, README, 'main\na\nb\nc\n')
+        self.commit(self.origin, 'other edit')
+        verdicts, _, out = self.run_relay(README)
+        self.assertIn('3-way merged cleanly', out)
+        self.assertTrue(verdicts[README].startswith('OK '))
+        self.write(self.origin, README, 'main\na\nb\nc\nmain too\n')
+        self.commit(self.origin, 'conflicting edit')
+        verdicts, _, out = self.run_relay(README)
+        self.assertIn('3-way merge conflicts', verdicts[README])
+        self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
+    def test_unreadable_twin_registry_stops_the_relay(self):
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        self.g(self.origin, 'rm', '-q', REG)
+        self.commit(self.origin, 'no registry')
+        with self.assertRaises(SystemExit) as ex:
+            self.run_relay(OLD)
+        self.assertIn('fail-closed', str(ex.exception))
+
+
+class OpenPrFiles(GitFixture):
+    """`gh pr list --json files` stops at 100 files per PR: a longer PR is read from git (#5541)."""
+    PR, SMALL = 7, 8
+
+    def setUp(self):
+        super().setUp()
+        self.g(self.origin, 'checkout', '-q', '-b', 'big')
+        for i in range(120):
+            self.write(self.origin, f'docs/f{i:03}.md', f'{i}\n')
+        self.g(self.origin, 'mv', OLD, OLD.replace('C-01', 'C-02'))
+        self.head = self.commit(self.origin, 'big')
+        self.g(self.origin, 'update-ref', f'refs/pull/{self.PR}/head', self.head)
+        self.g(self.origin, 'checkout', '-q', 'main')
+        self.write(self.origin, 'docs/later.md', 'main moved on\n')
+        self.commit(self.origin, 'later')
+        self.g(self.relay_wt, 'fetch', '-q', 'origin')
+        self.listed = 100
+        self.state = os.path.join(self.tmp, 'state')
+
+    def read(self):
+        """open_pr_files() with gh answering `listed` files for the long PR -> {path: [PR numbers]}."""
+        listed = [{'path': f'docs/f{i:03}.md'} for i in range(self.listed)]
+        prs = json.dumps([{'number': self.PR, 'headRefOid': self.head, 'files': listed},
+                          {'number': self.SMALL, 'headRefOid': 'b' * 40,
+                           'files': [{'path': 'docs/f000.md'}, {'path': README}]}])
+        real, self.git_calls = subprocess.run, 0
+
+        def run(args, **options):
+            if args[0] == 'gh':
+                return subprocess.CompletedProcess(args, 0, prs, '')
+            self.git_calls += 1
+            return real(args, **options)
+        with mock.patch.object(relay, 'run', self.runner(relay.run)), \
+                mock.patch.object(relay, 'STATE', self.state), mock.patch.object(relay.subprocess, 'run', run):
+            return dict(relay.open_pr_files())
+
+    def test_long_pr_is_read_whole_with_both_ends_of_a_rename(self):
+        held = self.read()
+        self.assertEqual(held['docs/f119.md'], [self.PR])
+        self.assertEqual(held['docs/f000.md'], [self.PR, self.SMALL])
+        self.assertEqual((held[OLD], held[OLD.replace('C-01', 'C-02')]), ([self.PR], [self.PR]))
+        self.assertNotIn('docs/later.md', held)
+
+    def test_long_pr_is_read_once_per_head(self):
+        first = self.read()
+        self.assertGreater(self.git_calls, 0)
+        self.assertEqual(self.read(), first)
+        self.assertEqual(self.git_calls, 0)
+
+    def test_a_head_pushed_meanwhile_is_not_filed_under_the_listed_one(self):
+        self.head = 'c' * 40
+        self.assertEqual(self.read()['docs/f119.md'], [self.PR])
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'pr-paths', f'{self.head}.json')))
+
+    def test_git_reading_less_than_gh_stops(self):
+        self.g(self.origin, 'update-ref', f'refs/pull/{self.PR}/head', self.base)
+        with self.assertRaises(SystemExit) as ex:
+            self.read()
+        self.assertIn('fail-closed', str(ex.exception))
+
+    def test_short_pr_needs_no_git(self):
+        self.listed = 99
+        self.assertNotIn('docs/f119.md', self.read())
+        self.assertEqual(self.git_calls, 0)
+
+    def test_a_full_list_of_prs_stops(self):
+        with mock.patch.object(relay, 'GH_PR_LIMIT', 2), self.assertRaises(SystemExit) as ex:
+            self.read()
+        self.assertIn('may be truncated', str(ex.exception))
+
+
+if __name__ == '__main__':
+    unittest.main()
