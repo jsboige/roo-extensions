@@ -122,6 +122,7 @@ class PerFilePass(GitFixture):
             return probs, info
         relay._PINNED = relay._TWINS = None
         with mock.patch.object(relay, 'RELAY', self.relay_wt), \
+                mock.patch.object(relay, 'STATE', os.path.join(self.tmp, 'state')), \
                 mock.patch.object(relay, 'run', self.runner(relay.run)), \
                 mock.patch.object(relay, 'open_pr_files', lambda: self.held), \
                 mock.patch.object(relay, 'density', stop), mock.patch.object(relay, 'validate', validate), \
@@ -145,6 +146,46 @@ class PerFilePass(GitFixture):
         self.assertIn(f'{NEW}: moved on origin/main from {OLD} ({sha[:10]})', out)
         self.assertIn('Reading of x2.', cells)
         self.assertEqual(landing.lost_files(out), {})
+
+    def second_reading(self, head, path, *verdicts):
+        """Record a review of the grain: (text of the reading, verdict, corrected text)."""
+        with open(os.path.join(self.grain, path), encoding='utf-8') as fh:
+            ids = {''.join(c['source']): c['id'] for c in json.load(fh)['cells']}
+        d = os.path.join(self.tmp, 'state', 'review')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, 'g1-x.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'head': head, 'model': 'm', 'at': 't', 'files': {
+                path: {ids[t]: {'verdict': v, 'text': new} for t, v, new in verdicts}}}, fh)
+
+    def test_second_reading_corrects_and_leaves_out(self):
+        self.write(self.grain, OLD, notebook((2, 'False on x2.'), (3, 'Filler on x3.'), (4, 'Good on x4.')))
+        head = self.commit(self.grain, 'grain')
+        self.second_reading(head, OLD, ('False on x2.', 'corriger', 'True on x2.'), ('Filler on x3.', 'retirer', None),
+                            ('Good on x4.', 'ok', None))
+        verdicts, cells, _ = self.run_relay(OLD)
+        self.assertEqual(self.rc, 'relayed')
+        self.assertEqual([c for c in cells if ' on x' in c], ['True on x2.', 'Good on x4.'])
+        self.assertIn("'review': {'read': 3, 'corrected': 1, 'refused': 1, 'unread': 0}", verdicts[OLD])
+
+    def test_nothing_left_after_the_second_reading_is_not_a_loss(self):
+        self.write(self.grain, OLD, notebook((3, 'Filler on x3.')))
+        self.second_reading(self.commit(self.grain, 'grain'), OLD, ('Filler on x3.', 'retirer', None))
+        _, _, out = self.run_relay(OLD)
+        self.assertEqual(self.rc, 3)
+        self.assertEqual(landing.classify_relay(3, out)[:2], ('ABANDONED', 'nothing'))
+
+    def test_a_review_of_another_head_changes_nothing(self):
+        self.write(self.grain, OLD, notebook((3, 'Filler on x3.')))
+        self.commit(self.grain, 'grain')
+        self.second_reading('0' * 40, OLD, ('Filler on x3.', 'retirer', None))
+        _, cells, _ = self.run_relay(OLD)
+        self.assertIn('Filler on x3.', cells)
+
+    def test_pr_body_names_the_second_reading(self):
+        line = relay.review_line([{'review': {'read': 4, 'corrected': 1, 'refused': 0, 'unread': 0}}, {'review': None},
+                                  {'review': {'read': 2, 'corrected': 0, 'refused': 1, 'unread': 1}}])
+        self.assertIn('6 relue(s), 1 corrigée(s), 1 écartée(s), 1 non relue(s).', line[0])
+        self.assertEqual(relay.review_line([{'review': None}]), [])
 
     def test_shared_place_keeps_the_other_readings(self):
         self.write(self.grain, OLD, notebook((2, 'Grain on x2.'), (4, 'Grain on x4.')))

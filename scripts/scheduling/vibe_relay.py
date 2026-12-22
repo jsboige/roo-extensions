@@ -25,6 +25,7 @@ import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import vibe_rebase  # noqa: E402  (sibling module: the tests load this file by path)
+import vibe_review  # noqa: E402
 
 RUNTIME = 'D:/dev/CoursIA-vibe-runtime'
 RELAY = 'D:/dev/CoursIA-vibe/_relay'
@@ -574,6 +575,17 @@ def ci_guards(only=()):
     return fl, re.findall(r"check-run ['\"](.+?)['\"] -> failure", out)
 
 
+def review_line(rows):
+    """The PR body's line on the second reading, over the notebooks that had one."""
+    done = [r['review'] for r in rows if r.get('review')]
+    if not done:
+        return []
+    n = {k: sum(d[k] for d in done) for k in ('read', 'corrected', 'refused', 'unread')}
+    return ['- Seconde lecture avant ouverture, par un modèle qui n\'a pas écrit ces textes (Mistral 5 Flash), '
+            f'chaque lecture face au code et aux sorties : {n["read"]} relue(s), {n["corrected"]} corrigée(s), '
+            f'{n["refused"]} écartée(s)' + (f', {n["unread"]} non relue(s)' if n['unread'] else '') + '.']
+
+
 CAMPAIGN_NAMES = {'table': 'md-table sweep', 'prose': 'prose-counts', 'density': 'density', 'other': 'campaign'}
 
 
@@ -727,6 +739,7 @@ def series_open(a):
             + ', '.join(f'`{k}` ({v})' for k, v in sorted(leaks.items())) + '.'),
         *(['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais, '
            'grain par grain).'] if kind == 'density' else []),
+        *review_line([r for s in sides for r in s['rows']]),
         '- `scripts/ci/fast_lane.py --dry-run` sur la tête poussée : aucun garde bloquant en échec.',
         '- `curriculum_qualification.py --check` sur la tête poussée : exit 0.',
         '',
@@ -793,6 +806,9 @@ def main():
     if a.issue == '13410' and kind in ('table', 'prose'):
         a.issue = {'table': '15719', 'prose': '17636'}[kind]
     print(f'campaign: {CAMPAIGN_NAMES[kind]} #{a.issue}')
+    review = vibe_review.load_review(STATE, a.grain, git('rev-parse', 'HEAD', cwd=wt).stdout.strip())
+    if review:
+        print(f'second reading of {review["at"]} by {review["model"]} on this head')
 
     # A grain branch that already merged origin/main (conflict resolved in the grain,
     # g52 2026-11-30) carries main's commits up to that merge: its own change is
@@ -894,6 +910,14 @@ def main():
                     continue
                 new_b = m.stdout
                 report.append((path, 'origin/main moved: 3-way merged cleanly'))
+        judged = ((review or {}).get('files') or {}).get(path)
+        reading = None
+        if judged is not None and path.endswith('.ipynb'):
+            new_b, reading = vibe_rebase.apply_review(main_b, new_b, judged)
+            report.append((path, f'second reading applied ({reading})'))
+            if vibe_review.shown_cells(new_b) == vibe_review.shown_cells(main_b):
+                report.append((path, 'nothing left after the second reading - skip'))
+                continue
         if path in held:
             report.append((path, f'held by open PR {held[path]} - skip'))
             continue
@@ -939,6 +963,8 @@ def main():
         new_b = info.pop('bytes', new_b)
         if left:
             info['left_to_main'] = left
+        if reading:
+            info['review'] = reading
         keep[path] = (main_b, new_b, info)
         report.append((path, f'OK {info}'))
     print('\n== per-file verdict')
@@ -1222,7 +1248,8 @@ def main():
         else:
             rows.append(f'| `{p}` | {plus} | {minus} |')
         rowd.append({'path': p, 'before': bd, 'after': ad, 'added': i.get('added_md', 'n/a'),
-                     'removed': i.get('removed_md', 'n/a'), 'lines_added': plus, 'lines_removed': minus})
+                     'removed': i.get('removed_md', 'n/a'), 'lines_added': plus, 'lines_removed': minus,
+                     'review': i.get('review')})
     if series_br:
         side_dir = os.path.join(STATE, f'series-{a.series}')
         os.makedirs(side_dir, exist_ok=True)
@@ -1267,6 +1294,7 @@ def main():
             + ', '.join(f'`{p.rsplit("/", 1)[-1]}` ({base_leaks[p]})' for p in keep if base_leaks[p]) + '.'),
         *(['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais).']
           if kind == 'density' else []),
+        *review_line(rowd),
         '- `scripts/ci/fast_lane.py --dry-run` sur le commit poussé : aucun garde bloquant en échec.',
         *(['', '## Cibles du grain non relayées', '', *dropped] if dropped else []),
         '',

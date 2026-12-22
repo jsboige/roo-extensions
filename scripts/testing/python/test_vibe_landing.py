@@ -341,6 +341,7 @@ class FakeWorld:
         self.pr_state = {}
         self.next_pr = 33000
         self.renamed = {}        # old path -> path on origin/main (the runtime clone's history)
+        self.review = True       # the second reader answers
 
     def __call__(self, cmd, cwd=None, timeout=None, env=None):
         self.calls.append(list(cmd))
@@ -356,6 +357,8 @@ class FakeWorld:
             return 0, json.dumps({'state': self.pr_state.get(int(cmd[3]), 'OPEN')}), ''
         if len(cmd) > 1 and cmd[1].endswith('check_lane_claim.py'):
             return self.claim
+        if len(cmd) > 1 and cmd[1].endswith('vibe_review.py'):
+            return self.write_reviews(cmd, env) if self.review else (1, '', 'connection refused')
         if len(cmd) > 1 and cmd[1].endswith('vibe_relay.py'):
             args = cmd[2:]
             if args[0] == '@open':
@@ -375,6 +378,19 @@ class FakeWorld:
             self.next_pr += 1
             return 0, f'PR https://github.com/jsboige/CoursIA/pull/{self.next_pr}\n', ''
         return 0, '', ''
+
+    def write_reviews(self, cmd, env):
+        with open(cmd[cmd.index('--ledger') + 1], encoding='utf-8') as fh:
+            grains = json.load(fh)['grains']
+        d = os.path.join(env['VIBE_RELAY_STATE'], 'review')
+        os.makedirs(d, exist_ok=True)
+        for gid in cmd[2:cmd.index('--ledger')]:
+            with open(os.path.join(d, f'{gid}.json'), 'w', encoding='utf-8') as fh:
+                json.dump({'grain': gid, 'head': grains[gid]['head'], 'model': 'm', 'at': 't', 'files': {}}, fh)
+        return 0, '', ''
+
+    def reviews(self):
+        return [c[2:c.index('--ledger')] for c in self.calls if len(c) > 1 and c[1].endswith('vibe_review.py')]
 
     def relays(self):
         return [c[2:] for c in self.calls if len(c) > 1 and c[1].endswith('vibe_relay.py')]
@@ -1058,6 +1074,35 @@ class LedgerFlowTests(unittest.TestCase):
     def test_daily_cap_follows_the_coordinator_dates(self):
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-25T23:00:00Z')), 10)
+
+    def test_a_campaign_grain_is_read_a_second_time_before_its_batch(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g1-casestudies-z', '17636', ['C/z.ipynb'], T0 - dt.timedelta(hours=1))
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews(), [['g1-gametheory-a', 'g1-gametheory-b']])   # the campaign's only
+        order = [c[1].rsplit(os.sep, 1)[-1].rsplit('/', 1)[-1] for c in self.world.calls if len(c) > 1]
+        self.assertLess(order.index('vibe_review.py'), order.index('vibe_relay.py'))
+
+    def test_a_grain_nobody_could_read_again_waits_untouched(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.review = False
+        self.org.cmd_land()
+        self.assertEqual(self.world.relays(), [])
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'CHECKPOINT'})
+        self.assertIn('no second reading', self.out.getvalue())
+
+    def test_a_review_of_an_older_head_is_not_a_review(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        d = os.path.join(self.tmp, 'relay', 'review')
+        os.makedirs(d)
+        for nb, head in (('a', 'h-g1-gametheory-a'), ('b', 'before-its-last-commit')):
+            with open(os.path.join(d, f'g1-gametheory-{nb}.json'), 'w', encoding='utf-8') as fh:
+                json.dump({'head': head, 'files': {}}, fh)
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews(), [['g1-gametheory-b']])
 
     def test_land_respects_max_prs(self):
         for i in range(4):

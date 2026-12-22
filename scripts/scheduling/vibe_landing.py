@@ -80,6 +80,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import vibe_rebase  # noqa: E402  (sibling module: the tests load this file by path)
+import vibe_review  # noqa: E402
 
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(REPO_ROOT, 'outputs', 'vibe')
@@ -95,6 +96,7 @@ DEFAULTS = {
     'runtime': 'D:/dev/CoursIA-vibe-runtime',
     'guard': 'D:/dev/CoursIA-vibe/_guard',
     'relay_script': os.path.join(HERE, 'vibe_relay.py'),
+    'review_script': os.path.join(HERE, 'vibe_review.py'),
     'lane': 'myia-po-2025:CoursIA',
     'repo': 'jsboige/CoursIA',
     'gh_login': 'jsboige',
@@ -107,6 +109,8 @@ QUAL_TTL_MIN = 30        # check_lane_claim costs 10-120 s: one qualification pe
 GUARD_REFRESH_MIN = 10
 CHECK_TIMEOUT_S = 300
 RELAY_TIMEOUT_S = 2400
+REVIEW_TIMEOUT_S = 7200  # a batch of eight grains, some 15 notebooks at 1-5 min each, two at a time
+LEDGER_WAIT_S = 1800     # a live holder re-reads some 300 trees: over 5 min on a loaded seat stopped a landing pass
 ERROR_RETRY_H = 2.0
 ERROR_MAX_ATTEMPTS = 3
 COLLISION_RETRY_H = 6.0  # also the retry delay of a batch whose @open failed a gate
@@ -235,6 +239,7 @@ def classify_claim(rc, out, err, with_paths=False):
 
 # per-file relay verdicts that lose nothing: any other one leaves paid work behind
 NOTHING_LOST = ('OK ', 'unchanged by Vibe', 'excluded by', 'superseded by', 'every edited place already covered',
+                'nothing left after the second reading',
                 'derived translation (_en)')
 
 
@@ -439,7 +444,7 @@ class Landing:
 
     @contextlib.contextmanager
     def ledger(self):
-        with self._file_lock(self.cfg['ledger']):
+        with self._file_lock(self.cfg['ledger'], wait_s=LEDGER_WAIT_S):
             led = self._load()
             yield led
             self._save(led)
@@ -1201,6 +1206,26 @@ class Landing:
         log = self.relay_log(name, f'$ {" ".join(cmd)}\nexit {rc}\n\n{out}\n--- stderr ---\n{err}')
         return rc, out + ('\n' + err if rc not in (0, 3, 4) else ''), log
 
+    def second_reading(self, gids, grains):
+        """The grains of a campaign batch whose readings another model has read on their head.
+
+        The reviews missing are made here, by the local endpoint; when it does not answer, the grains wait
+        untouched: nothing of a campaign opens unread."""
+        def missing():
+            return [g for g in gids if not vibe_review.load_review(self.cfg['relay_state'], g, grains[g].get('head'))]
+        todo = missing()
+        if todo:
+            self.say(f'  second reading of {", ".join(todo)} ...')
+            rc, out, err = self.run([sys.executable, self.cfg['review_script'], *todo, '--ledger', self.cfg['ledger']],
+                                    cwd=REPO_ROOT, timeout=REVIEW_TIMEOUT_S,
+                                    env={**os.environ, 'PYTHONUTF8': '1', 'VIBE_RELAY_STATE': self.cfg['relay_state']})
+            log = self.relay_log('review', f'exit {rc}\n\n{out}\n--- stderr ---\n{err}')
+            unread = missing()
+            if unread:
+                self.say(f'  {", ".join(unread)}: waits, no second reading (exit {rc}, log {log})')
+            return [g for g in gids if g not in unread]
+        return list(gids)
+
     def _set_verdict(self, e, state, kind, why, head):
         e['verdict'] = {'state': state, 'kind': kind, 'reason': why, 'at': iso(self.now()), 'head': head,
                         'auto': True}
@@ -1444,6 +1469,8 @@ class Landing:
                     self.say(f'  would relay #{issue} {"batch " + label if label else "grain"} '
                              f'({len(files)} file(s)): {", ".join(members)}')
                     continue
+                if issue in SERIES_ISSUES:
+                    members = self.second_reading(members, grains)
                 batched = 0
                 for gid in members:
                     p = plan[gid]

@@ -208,6 +208,37 @@ def merge_cells(base_nb, main_nb, grain_nb):
     return {**main_nb, 'cells': cells}, info
 
 
+def apply_review(main_b, new_b, judged):
+    """The verdicts of a second reading applied to the notebook to relay -> (bytes, info).
+
+    judged: {cell id: {'verdict', 'text'}} (vibe_review.py). Only the readings main does not hold are
+    concerned. A reading without a verdict is kept and counted `unread`."""
+    main, new = (json.loads(b.decode('utf-8')) for b in (main_b, new_b))
+    held = {c.get('id'): c for c in main['cells']}
+    info, cells = {'read': 0, 'corrected': 0, 'refused': 0, 'unread': 0}, []
+    for cell in new['cells']:
+        was = held.get(cell.get('id'))
+        if not is_md(cell) or (was is not None and src(was) == src(cell)):
+            cells.append(cell)
+            continue
+        j = judged.get(cell.get('id'))
+        if j is None:
+            info['unread'] += 1
+        else:
+            info['read'] += 1
+            if j['verdict'] == 'retirer':
+                info['refused'] += 1
+                cell = was
+            elif j['verdict'] == 'corriger':
+                info['corrected'] += 1
+                cell = {**cell, 'source': j['text'].splitlines(keepends=True)}
+        if cell is not None:
+            cells.append(cell)
+    if not info['corrected'] + info['refused']:
+        return new_b, info
+    return (json.dumps({**new, 'cells': cells}, indent=1, ensure_ascii=False) + '\n').encode('utf-8'), info
+
+
 def merge_notebook(base_b, main_b, grain_b):
     """merge_cells on the raw bytes of the three versions -> (bytes or None, info)."""
     try:

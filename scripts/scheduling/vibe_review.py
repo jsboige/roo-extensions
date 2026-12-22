@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Second reading of the readings a Vibe grain adds, before its PR opens (roo-extensions #5541).
+
+Why: the reviewer of the campaign refuses a number absent from the outputs, a comparison the code does not
+make, and filler (ai01-c0396-vibe-rust-13410, 2026-12-22). The relay's own gate only sees numbers. Here a
+model that did not write them reads each added or changed reading against the code and the outputs around
+it. First 23 readings of the backlog: 19 accepted, 4 corrected, the 4 corrections confirmed by hand (a
+truncated sentence, a cause the notebook does not establish, two false statements).
+
+What it does: for each notebook of a grain, the version to relay is rebuilt on origin/main as the relay
+would (vibe_rebase), the readings that are not on main are sent with their neighbourhood to the local
+chat endpoint (vibe_chat_bridge.py), and the verdicts go to <relay state>/review/<grain>.json:
+
+  {"grain", "head", "model", "at", "files": {path: {cell id: {"verdict", "motifs", "text"}}}}
+
+  verdict ok        relayed as written
+          corriger  relayed with `text`, the same reading minus or with one sentence rewritten
+          retirer   not relayed; an edited cell keeps main's version
+
+The relay applies a review only on the grain's head it was made on. Nothing here writes to a repository.
+
+Usage
+  python scripts/scheduling/vibe_review.py [grain ...] [--port 8391] [--parallel 2] [--again]
+"""
+import argparse
+import concurrent.futures as cf
+import datetime as dt
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+import vibe_rebase as rb  # noqa: E402
+
+MODEL = 'mistral-5-0-flash'
+VERDICTS = ('ok', 'corriger', 'retirer')
+OUT_CAP, SRC_CAP, NEAR_CAP = 3500, 6000, 1500
+SYSTEM = """Tu es relecteur pour un dépôt de cours. On ajoute à des carnets Jupyter déjà exécutés des « lectures » : des cellules de texte placées après une sortie, qui disent ce que cette sortie montre. Tu relis chaque lecture face au code et aux sorties fournis. Tu es exigeant et factuel ; tu ne complimentes pas.
+
+Motifs de refus, et seulement ceux-là :
+- "nombre" : un nombre qui ne figure ni dans les sorties, ni dans le code, ni dans le texte voisin, et qui ne s'en déduit pas par un calcul simple (différence, rapport, arrondi, pourcentage). Refais le calcul avant de refuser.
+- "comparaison" : une comparaison, une cause ou une généralisation que ni le code ni la sortie n'établissent.
+- "faux" : une affirmation contredite par le code, la sortie ou une connaissance sûre du domaine.
+- "remplissage" : une phrase qui n'apprend rien sur le résultat (transition, paraphrase du code, « cette cellule prépare la suite », mise en garde évidente).
+- "doublon" : la lecture répète une lecture voisine déjà présente.
+
+Une lecture juste, même modeste, est acceptée. N'invente pas de défaut. Une réserve de style n'est pas un motif.
+
+Réponds par un seul objet JSON, sans texte autour :
+{"cellules":[{"id":"<id>","verdict":"ok"|"corriger"|"retirer","motifs":[{"motif":"nombre|comparaison|faux|remplissage|doublon","citation":"<extrait exact de la lecture>","explication":"<une phrase, avec la valeur ou la ligne qui le prouve>"}],"texte_corrige":"<la lecture entière corrigée, sinon null>"}]}
+"corriger" : le défaut est limité à une phrase ; donne alors "texte_corrige", identique à l'original sauf la phrase en cause (réécrite ou supprimée). "retirer" : la lecture entière est à rejeter."""
+
+
+def outputs(cell, cap=OUT_CAP):
+    """What the reader sees under a code cell: text, and the fact that a figure is there."""
+    out = []
+    for o in cell.get('outputs') or []:
+        o = rb.joined(o)
+        if o.get('output_type') == 'stream':
+            out.append(o.get('text') or '')
+        elif o.get('output_type') == 'error':
+            out.append(f"{o.get('ename')}: {o.get('evalue')}")
+        else:
+            data = o.get('data') or {}
+            out.append(data.get('text/plain') or '')
+            out += [f'<figure {k}>' for k in data if k.startswith('image/')][:1]
+    s = '\n'.join(x for x in out if x)
+    return s if len(s) <= cap else s[:cap * 2 // 3] + '\n[… coupé …]\n' + s[-cap // 3:]
+
+
+def clip(s, cap):
+    return s if len(s) <= cap else s[:cap] + '\n[… coupé …]'
+
+
+def shown_cells(raw):
+    """(type, text) of every cell: two versions with the same list show the reader the same notebook."""
+    return [(c.get('cell_type'), rb.src(c)) for c in json.loads(raw)['cells']]
+
+
+def to_judge(main_nb, new_nb):
+    """Indices of the markdown cells of the version to relay that main does not hold as they are."""
+    held = {c.get('id'): rb.src(c) for c in main_nb['cells']}
+    return [i for i, c in enumerate(new_nb['cells']) if rb.is_md(c) and held.get(c.get('id')) != rb.src(c)]
+
+
+def document(main_nb, new_nb, judged):
+    """The readings to judge, each with the two code cells above it and what follows."""
+    held, cells = {c.get('id'): rb.src(c) for c in main_nb['cells']}, new_nb['cells']
+    keep = set()
+    for i in judged:
+        keep.add(i)
+        codes = 0
+        for j in range(i - 1, max(-1, i - 9), -1):
+            keep.add(j)
+            codes += cells[j]['cell_type'] == 'code'
+            if codes == 2:
+                break
+        keep |= {j for j in (i + 1, i + 2) if j < len(cells)}
+    doc, last = [], -1
+    for i in sorted(keep):
+        c = cells[i]
+        if i != last + 1:
+            doc.append('[…]')
+        last = i
+        if c['cell_type'] == 'code':
+            doc.append(f'## Cellule {i} — code\n```\n{clip(rb.src(c), SRC_CAP)}\n```\nSortie :\n```\n{outputs(c)}\n```')
+        elif i in judged:
+            was = held.get(c.get('id'))
+            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={c.get("id")}\n{clip(rb.src(c), SRC_CAP)}' + (
+                '\n(version actuelle du dépôt, pour comparaison)\n> ' + was.replace('\n', '\n> ')
+                if was is not None else ''))
+        else:
+            doc.append(f'## Cellule {i} — texte déjà présent\n{clip(rb.src(c), NEAR_CAP)}')
+    return '\n\n'.join(doc)
+
+
+def parse(answer, texts):
+    """{cell id: {verdict, motifs, text}} of an answer that judges every reading of `texts`, else ValueError."""
+    m = re.search(r'\{.*\}', answer, re.S)
+    found = {str(c.get('id')): c for c in json.loads(m.group(0))['cellules']} if m else {}
+    got = {}
+    for cid in texts:
+        c = found.get(str(cid))
+        if c is None or c.get('verdict') not in VERDICTS:
+            raise ValueError(f'no verdict for the reading {cid}')
+        text = c.get('texte_corrige') if c['verdict'] == 'corriger' else None
+        if c['verdict'] == 'corriger' and not (text or '').strip():
+            raise ValueError(f'the reading {cid} is to correct and no text is given')
+        got[cid] = {'verdict': c['verdict'], 'motifs': c.get('motifs') or [], 'text': text}
+    return got
+
+
+class Reviewer:
+    def __init__(self, git, ask, ref):
+        self.git, self.ask, self.ref = git, ask, ref     # git(*args) -> (rc, bytes); ask(system, user) -> text
+
+    def notebook(self, base, head, path, now):
+        """One notebook of a grain -> {cell id: verdict}; {} when nothing of it would be relayed."""
+        blobs = [self.git('show', f'{ref}:{p}') for ref, p in ((base, path), (self.ref, now), (head, path))]
+        if any(rc for rc, _ in blobs):
+            raise ValueError(f'{path}: base, main or grain version not readable')
+        merged, info = rb.merge_notebook(*(b for _, b in blobs))
+        if merged is None:
+            raise ValueError(f'{path}: {info["problem"]}')
+        main_nb, new_nb = json.loads(blobs[1][1]), json.loads(merged)
+        judged = to_judge(main_nb, new_nb)
+        if not judged:
+            return {}
+        texts = {new_nb['cells'][i].get('id'): rb.src(new_nb['cells'][i]) for i in judged}
+        user = (f'Carnet : {now}\nLectures à juger : {", ".join(map(str, texts))}\n\n'
+                + document(main_nb, new_nb, set(judged)))
+        why = None
+        for _ in range(2):
+            try:
+                return parse(self.ask(SYSTEM, user), texts)
+            except ValueError as e:      # json.JSONDecodeError included
+                why = e
+        raise ValueError(f'{now}: answer not usable twice: {why}')
+
+
+def endpoint(port, timeout=1500):
+    def ask(system, user):
+        body = json.dumps({'model': MODEL, 'messages': [{'role': 'system', 'content': system},
+                                                        {'role': 'user', 'content': user}]}).encode('utf-8')
+        req = urllib.request.Request(f'http://127.0.0.1:{port}/v1/chat/completions', body,
+                                     {'Content-Type': 'application/json'})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.load(r)['choices'][0]['message']['content']
+    return ask
+
+
+def review_path(state, gid):
+    return os.path.join(state, 'review', f'{gid}.json')
+
+
+def load_review(state, gid, head):
+    """The review of a grain made on this very head, or None."""
+    try:
+        with open(review_path(state, gid), encoding='utf-8') as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return rec if head and rec.get('head') == head else None
+
+
+def review_grain(reviewer, state, gid, entry, resolve):
+    """Review every notebook of a grain and record it -> one line for the log. A notebook that cannot be read
+    leaves the grain without a review: half a review would relay the other half unread."""
+    files = {}
+    for path in entry.get('files') or []:
+        now = resolve(path)
+        if now and now.endswith('.ipynb'):
+            files[now] = reviewer.notebook(entry['base'], entry['head'], path, now)
+    rec = {'grain': gid, 'head': entry['head'], 'model': MODEL,
+           'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'), 'files': files}
+    dest = review_path(state, gid)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = f'{dest}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(rec, fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, dest)
+    vs = [c['verdict'] for f in files.values() for c in f.values()]
+    return f'{gid}: {len(vs)} reading(s), ' + ', '.join(f'{vs.count(v)} {v}' for v in VERDICTS)
+
+
+def main(argv=None):
+    import vibe_landing as landing     # the ledger, the queue of grains to land and the runtime clone
+    ap = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
+    ap.add_argument('grain', nargs='*', help='default: every grain of a series campaign that waits for its PR')
+    ap.add_argument('--port', type=int, default=8391)
+    ap.add_argument('--parallel', type=int, default=2)
+    ap.add_argument('--again', action='store_true', help='also the grains already reviewed on their head')
+    ap.add_argument('--ledger')
+    a = ap.parse_args(argv)
+    org = landing.Landing({'ledger': a.ledger} if a.ledger else None)
+    state, runtime = org.cfg['relay_state'], org.cfg['runtime']
+    with open(org.cfg['ledger'], encoding='utf-8-sig') as fh:
+        grains = json.load(fh)['grains']
+    todo = a.grain or [g for g, e in grains.items() if e.get('state') in landing.LANDABLE | {'HELD'}
+                       and str(e.get('issue')) in landing.SERIES_ISSUES]
+    todo = [g for g in todo if a.again or not load_review(state, g, (grains.get(g) or {}).get('head'))]
+
+    def git(*args):
+        p = subprocess.run(['git', '-C', runtime, *args], capture_output=True)
+        return p.returncode, p.stdout
+    moves = rb.Moves(lambda *c: org.git(runtime, *c)[:2], landing.TARGET_REF)
+    rev = Reviewer(git, endpoint(a.port), landing.TARGET_REF)
+    print(f'{len(todo)} grain(s) to review', flush=True)
+    failed = 0
+    with cf.ThreadPoolExecutor(a.parallel) as pool:
+        futs = {pool.submit(review_grain, rev, state, g, grains[g], lambda p: moves.resolve(p)[0]): g
+                for g in todo if g in grains}
+        for f in cf.as_completed(futs):
+            try:
+                print(f.result(), flush=True)
+            except Exception as e:  # noqa: BLE001 - one grain without a review stays unlanded, the others go on
+                failed += 1
+                print(f'{futs[f]}: NOT REVIEWED - {type(e).__name__}: {str(e)[:300]}', flush=True)
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
