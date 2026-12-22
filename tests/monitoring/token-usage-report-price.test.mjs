@@ -24,6 +24,15 @@ test('current 5-5 model ids are priced from their own rows (#4348)', () => {
     assert.notDeepEqual(getPrice('claude-sonnet-5-5'), { input: 3.00, output: 15.00 });
 });
 
+test('5-6 model ids are priced from their own rows', () => {
+    assert.deepEqual(getPrice('claude-opus-5-6'),       { input: 4.00, output: 20.00 });
+    assert.deepEqual(getPrice('claude-sonnet-5-6'),     { input: 2.00, output: 10.00 });
+    assert.deepEqual(getPrice('claude-opus-5-6[1m]'),   { input: 4.00, output: 20.00 });
+    // a bare role name does not say which version was served: it stays unpriced
+    assert.equal(getPrice('claude-opus[1m]'), null);
+    assert.equal(getPrice('claude-sonnet'), null);
+});
+
 test('trailing [...] suffix (e.g. [1m]) is stripped before lookup', () => {
     assert.deepEqual(getPrice('claude-haiku-5-5[1m]'), { input: 0.10, output: 0.50 });
     assert.deepEqual(getPrice('claude-opus-5-5[1m]'),  { input: 4.00, output: 20.00 });

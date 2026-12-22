@@ -650,7 +650,8 @@ Describe 'classify-machine-usability (#4327)' {
             $fixture = Join-Path $script:FixtureDir 'po2028-20261023.json'
             $res = Invoke-Classifier -Arguments @('-ReplayFile', $fixture, '-CredentialFile', $missing, '-NoAlert', '-Json')
             $res.ExitCode | Should -Be 3 -Because 'a classifier told to run with a credential it cannot load must not fall back to running without one'
-            $res.Output | Should -Match 'CredentialFile not found'
+            # Windows PowerShell wraps error text at the console width, inside the phrase when the path is long (#5622).
+            ($res.Output -replace '\s+', ' ') | Should -Match 'CredentialFile not found'
         }
 
         It 'exits 3 on a credential file that is not a PSCredential' {
@@ -659,7 +660,8 @@ Describe 'classify-machine-usability (#4327)' {
             $fixture = Join-Path $script:FixtureDir 'po2028-20261023.json'
             $res = Invoke-Classifier -Arguments @('-ReplayFile', $fixture, '-CredentialFile', $bad, '-NoAlert', '-Json')
             $res.ExitCode | Should -Be 3
-            $res.Output | Should -Match 'does not contain a PSCredential'
+            # Windows PowerShell wraps error text at the console width, inside the phrase when the path is long (#5622).
+            ($res.Output -replace '\s+', ' ') | Should -Match 'does not contain a PSCredential'
         }
     }
 

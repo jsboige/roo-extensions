@@ -48,14 +48,15 @@ $RefEnv = [ordered]@{
   # c'est le "role Fable" avec ses failovers »). claudish lit le role dans le nom et sert la cible
   # de son profil : la version suit le hub, aucun settings ne bouge. Cet id n'existe PAS chez
   # Anthropic en direct (404) — il n'est valide que derriere claudish, ce que sont toutes les
-  # entrees de $BaseUrlTable. Ne pas y remettre de version.
+  # entrees de $BaseUrlTable. Ne pas y remettre de version. Opus et Sonnet suivent la meme regle
+  # depuis la sortie des 5.6 (ordre user 21/12/2026) ; Haiku reste versionne.
   'ANTHROPIC_DEFAULT_FABLE_MODEL'                   = 'claude-fable[1m]'
   'ANTHROPIC_DEFAULT_FABLE_MODEL_NAME'              = 'Fable'
   'ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION'       = 'Rôle Fable — modèle décidé par claudish (Anthropic natif, bascule en cascade si plan épuisé)'
-  'ANTHROPIC_DEFAULT_OPUS_MODEL'                    = 'claude-opus-5-5[1m]'
+  'ANTHROPIC_DEFAULT_OPUS_MODEL'                    = 'claude-opus[1m]'
   'ANTHROPIC_DEFAULT_OPUS_MODEL_NAME'               = 'Opus'
   'ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION'        = 'Rôle Opus — modèle décidé par claudish (Anthropic natif, bascule en cascade si plan épuisé)'
-  'ANTHROPIC_DEFAULT_SONNET_MODEL'                  = 'claude-sonnet-5-5[1m]'
+  'ANTHROPIC_DEFAULT_SONNET_MODEL'                  = 'claude-sonnet[1m]'
   'ANTHROPIC_DEFAULT_SONNET_MODEL_NAME'             = 'Sonnet'
   'ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION'      = 'Rôle Sonnet — modèle décidé par claudish (bascule budget selon les quotas)'
   'ANTHROPIC_DEFAULT_HAIKU_MODEL'                   = 'claude-haiku-5-5[1m]'
@@ -67,6 +68,8 @@ $RefEnv = [ordered]@{
   'API_TIMEOUT_MS'                                  = '600000'
   'MCP_TOOL_TIMEOUT'                                = '900000'
   'CLAUDE_CODE_MAX_CONTEXT_TOKENS'                  = '1000000'
+  # Sans cette cle, un nom de role plafonne la sortie a 32000 tokens (mesure po-2025, 21/12/2026).
+  'CLAUDE_CODE_MAX_OUTPUT_TOKENS'                   = '128000'
   'CLAUDE_CODE_AUTO_COMPACT_WINDOW'                 = '280000'
   'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'                 = '95'
 }

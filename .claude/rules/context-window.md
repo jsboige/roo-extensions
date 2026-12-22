@@ -25,12 +25,12 @@ jamais dangereuse** pour la compaction tokenique : aucun plancher/plafond sur
 
 Un ID sans suffixe `[1m]` est clampé au contexte catalogué ; les deux doivent être cohérents **par machine** :
 ```json
-"ANTHROPIC_DEFAULT_OPUS_MODEL":   "claude-opus-5-5[1m]",
-"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5[1m]",
+"ANTHROPIC_DEFAULT_OPUS_MODEL":   "claude-opus[1m]",
+"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet[1m]",
 "ANTHROPIC_DEFAULT_HAIKU_MODEL":  "claude-haiku-5-5[1m]"
 ```
-Jamais `claude-haiku-4-5-20251001` : Claude Code le traite en Haiku 4.5 et masque le réglage d'effort
-(mesuré sur 8 687/8 687 requêtes du 23/10). Le suffixe vit **hors dépôt** : aucune PR ne le corrige.
+Opus et Sonnet : **nom de rôle**, le hub choisit la version (réglages associés : doc détaillée).
+Jamais `claude-haiku-4-5-20251001` (Haiku 4.5, effort masqué). Le suffixe vit **hors dépôt**.
 
 ## La fenêtre est VOLONTAIREMENT sous le contexte
 
