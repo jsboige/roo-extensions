@@ -619,6 +619,33 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
             }
         }
 
+        It "a worktree that is gone: the log names the path, the reason names the absence (review of rx#5608)" {
+            $missing = Join-Path $script:Sandbox 'removed-by-the-agent'
+            $script:LogLines = @()
+
+            $provenance = Get-RunProvenance -WorktreePath $missing
+
+            $provenance['Unread'] | Should -BeExactly 'worktree gone'
+            $logged = @($script:LogLines | Where-Object { $_.Message -match 'run provenance unreadable, worktree gone or no longer its own repository' })
+            $logged.Count | Should -Be 1
+            $logged[0].Level | Should -Be 'WARN'
+            $logged[0].Message | Should -Match ([regex]::Escape($missing))
+
+            $evidence = Get-Evidence $provenance -IssueCommentsProvider $script:noComments
+            $evidence.Kind | Should -Be 'unverified'
+            $evidence.Reason | Should -BeExactly 'run provenance unreadable: no branch or commit was read from the worktree (worktree gone)'
+
+            $v = Invoke-Verdict -Success $false -InterruptedDelivery $evidence
+            $v.Body | Should -Match 'could NOT be verified \(run provenance unreadable.*worktree gone\)'
+            $v.HoldLock | Should -Be $true
+        }
+
+        It "a readable worktree leaves no absence reason behind" {
+            $provenance = Get-RunProvenance -WorktreePath $script:wt
+            @($provenance.Commits).Count | Should -BeGreaterThan 0
+            $provenance.ContainsKey('Unread') | Should -Be $false
+        }
+
         It "a comment posted since the claim is still evidence: the thread was read, it decides" {
             $thread = { param($issueNumber) return @($script:claim5431, $script:progress5431) }
 
