@@ -112,7 +112,10 @@ ERROR_MAX_ATTEMPTS = 3
 COLLISION_RETRY_H = 6.0  # also the retry delay of a batch whose @open failed a gate
 TREE_WORKERS = 8         # read-only git reads on distinct worktrees (sequential: 99 s on 286 grains)
 SERIES_ISSUES = {'13410'}
-MAX_BATCH = 4            # grains per sub-series PR (1-2 notebooks each): a PR a reviewer reads in one go
+MAX_BATCH = 8            # grains per sub-series PR (1-2 notebooks each): half the CI runs of batches of 4
+# PRs of a series campaign per UTC day: CoursIA's CI queue is the bottleneck, not the review
+# (ai01-c0396-vibe-rust-13410, 2026-12-22: six until Friday 25/12 evening, then ten)
+DAILY_PRS = (('2026-12-25T23:00:00Z', 6), (None, 10))
 MIN_BATCH_FILES = 2      # #13410: a single-notebook PR is not approved
 BATCH_WAIT_H = 24.0      # a lone notebook waits this long for a sibling, then lands alone
 SMALL_DIFF = 20          # CoursIA §A bis (user decision 03/11, Q162 b), the relay's SMALL-DIFF GATE
@@ -139,6 +142,10 @@ def parse_ts(value):
     sign = 1 if tz[0] == '+' else -1
     hh, mm = int(tz[1:3]), int(tz[-2:])
     return (base - sign * dt.timedelta(hours=hh, minutes=mm)).replace(tzinfo=UTC)
+
+
+def daily_cap(now):
+    return next(n for until, n in DAILY_PRS if until is None or now < parse_ts(until))
 
 
 def iso(t):
@@ -1147,6 +1154,14 @@ class Landing:
                     out.append(label)
         return out
 
+    def daily_room(self):
+        """PRs a series campaign may still open today (UTC)."""
+        now = self.now()
+        with self.ledger() as led:
+            today = [b for b in led['batches'].values() if str(b.get('issue')) in SERIES_ISSUES
+                     and str((b.get('pr') or {}).get('at') or '')[:10] == iso(now)[:10]]
+        return daily_cap(now) - len(today)
+
     def plan_groups(self, grains, ready):
         """Relay groups: [(issue, family, [gid...])] - one per grain, or sub-series chunks of MAX_BATCH.
 
@@ -1316,6 +1331,7 @@ class Landing:
                 landed = [g for g, e in led['grains'].items() if e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED')]
                 grains = {g: dict(led['grains'][g]) for g in [*todo, *landed]}
                 reopen = self.batches_to_open(led)
+                series = {k for k, b in led['batches'].items() if str(b.get('issue')) in SERIES_ISSUES}
                 self.say_stranded(led, 'LAND: ')
             self.say(f'LAND: {len(todo)} candidate grain(s), {len(reopen)} batch(es) to open')
             if not dry_run and (todo or reopen):
@@ -1329,6 +1345,9 @@ class Landing:
                     break
                 if dry_run:
                     self.say(f'  batch {label}: would open')
+                    continue
+                if label in series and self.daily_room() <= 0:
+                    self.say(f'  batch {label}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
                     continue
                 st = self.open_batch(label)
                 opened += st == 'PR_OPEN'
@@ -1418,6 +1437,9 @@ class Landing:
                                     ent = led['grains'][g]
                                     self._set_verdict(ent, 'HELD', kind, why, ent.get('head'))
                         continue
+                if not dry_run and issue in SERIES_ISSUES and self.daily_room() <= 0:
+                    self.say(f'  #{issue} {fam}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
+                    continue
                 if dry_run:
                     self.say(f'  would relay #{issue} {"batch " + label if label else "grain"} '
                              f'({len(files)} file(s)): {", ".join(members)}')

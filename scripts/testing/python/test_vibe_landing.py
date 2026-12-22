@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
     "vibe_landing",
@@ -721,13 +722,13 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.status(), 0)
 
     def test_land_batches_split_by_family_and_size(self):
-        for i in range(5):
+        for i in range(vl.MAX_BATCH + 1):
             self.dispatch(f'g{i + 1}-genai-{i}', '13410', [f'G/{i}.ipynb'], T0 - dt.timedelta(hours=3 + i))
-        self.dispatch('g9-rl-x', '13410', ['R/x.ipynb', 'R/y.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g19-rl-x', '13410', ['R/x.ipynb', 'R/y.ipynb'], T0 - dt.timedelta(hours=3))
         self.org.cmd_land(max_n=5)
         opens = [r for r in self.world.relays() if r[0] == '@open']
         labels = sorted(r[2] for r in opens)
-        self.assertEqual(len(opens), 2)          # genai chunk of 4 + rl (2 notebooks); the 5th genai waits
+        self.assertEqual(len(opens), 2)          # a full genai batch + rl (2 notebooks); the last genai waits
         self.assertTrue(any(l.startswith('rl-') for l in labels))
         held = [g for g, e in self.ledger()['grains'].items() if e['state'] == 'HELD']
         self.assertEqual(len(held), 1)
@@ -1023,6 +1024,40 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertTrue(all(e['state'] == 'PR_OPEN' for e in led['grains'].values()))
         grain_relays = [r for r in self.world.relays() if r[0] != '@open']
         self.assertEqual(len(grain_relays), 2)   # the grains were not relayed twice
+
+    def test_land_opens_no_more_campaign_prs_than_the_day_allows(self):
+        for fam in 'abc':
+            self.dispatch(f'g1-{fam}{fam}-x', '13410', [f'{fam}/x.ipynb', f'{fam}/y.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g1-casestudies-z', '17636', ['C/z.ipynb'], T0 - dt.timedelta(hours=1))
+        with mock.patch.object(vl, 'DAILY_PRS', ((None, 2),)):
+            self.org.cmd_land(max_n=9)
+            opens = [r for r in self.world.relays() if r[0] == '@open']
+            self.assertEqual(len(opens), 2)
+            led = self.ledger()['grains']
+            self.assertEqual(led['g1-casestudies-z']['state'], 'PR_OPEN')      # the cap is the campaign's, not everyone's
+            waiting = [g for g, e in led.items() if e['state'] == 'CHECKPOINT']
+            self.assertEqual(len(waiting), 1)                                  # untouched: no relay, no verdict
+            self.assertIn('already opened today', self.out.getvalue())
+            self.org.cmd_land(max_n=9)
+            self.assertEqual(len([r for r in self.world.relays() if r[0] == '@open']), 2)
+            self.t = T0 + dt.timedelta(days=1)
+            self.org.cmd_land(max_n=9)
+        self.assertEqual(self.ledger()['grains'][waiting[0]]['state'], 'PR_OPEN')
+
+    def test_a_batch_left_by_an_earlier_pass_waits_for_the_day_too(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.open['gametheory-'] = (4, 'SERIES GATE FAIL: wt/vibe-relay-series-x kept local\n')
+        self.org.cmd_land()
+        self.world.open.clear()
+        self.t = T0 + dt.timedelta(hours=vl.COLLISION_RETRY_H + 0.1)
+        with mock.patch.object(vl, 'DAILY_PRS', ((None, 0),)):
+            self.org.cmd_land()
+        self.assertEqual([b['state'] for b in self.ledger()['batches'].values()], ['HELD'])
+
+    def test_daily_cap_follows_the_coordinator_dates(self):
+        self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
+        self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-25T23:00:00Z')), 10)
 
     def test_land_respects_max_prs(self):
         for i in range(4):
