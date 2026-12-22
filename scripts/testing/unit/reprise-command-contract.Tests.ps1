@@ -70,6 +70,11 @@
 #  11. Ceding has an order (web1 review of rx#5556): a session cedes only on
 #      the [REPRISE] of another session that carries its machine AND its
 #      workspace and is newer than its own [REPRISE] (or its first post).
+#  12. Size ceiling (#5632, 2026-12-22): 9000 characters, line endings
+#      counted as one. Claude Code re-injects the whole body of a command
+#      after every compaction of the session that ran it. Provenance,
+#      measurements and mandates live in
+#      docs/harness/reference/reprise-command.md, which the command names.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -347,6 +352,18 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             return $findings
         }
 
+        # Point 12: the size of the command, line endings counted as one so a
+        # CRLF checkout and an LF one give the same number.
+        $script:sizeCeiling = 9000
+        function Get-RepriseSizeFinding {
+            param([string]$Text)
+
+            $size = $Text.Replace("`r`n", "`n").Length
+            if ($size -gt $script:sizeCeiling) {
+                return "size: $size characters, ceiling $($script:sizeCeiling) -- move provenance and measurements to docs/harness/reference/reprise-command.md instead of raising the ceiling"
+            }
+        }
+
         # One edit of the command, for a mutant control. Refuses an edit that
         # changes nothing: a "mutant" equal to the original would pass or
         # fail for the original's reasons, and the control would prove
@@ -397,6 +414,24 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     It 'line endings do not change the verdict: a CRLF copy of the command is reported the same' {
         $crlf = $script:repoText.Replace("`r`n", "`n").Replace("`n", "`r`n")
         ((Get-RepriseContractFindings -Text $crlf) -join "`n") | Should -BeNullOrEmpty
+    }
+
+    It 'the command stays under its size ceiling (it is re-injected after every compaction)' {
+        Get-RepriseSizeFinding -Text $script:repoText | Should -BeNullOrEmpty
+    }
+
+    It 'the size counts characters, not line endings: a CRLF copy gives the same verdict at the ceiling' {
+        $line = ('x' * 99) + "`n"
+        $atCeiling = $line * 90
+        $atCeiling.Length | Should -Be $script:sizeCeiling
+        Get-RepriseSizeFinding -Text $atCeiling | Should -BeNullOrEmpty
+        Get-RepriseSizeFinding -Text $atCeiling.Replace("`n", "`r`n") | Should -BeNullOrEmpty
+        Get-RepriseSizeFinding -Text ($atCeiling + 'x') | Should -Match '^size: 9001 characters'
+    }
+
+    It 'the reference that carries the provenance exists and the command names it' {
+        $script:repoText.Contains('docs/harness/reference/reprise-command.md') | Should -BeTrue
+        Test-Path (Join-Path $script:repoRoot 'docs/harness/reference/reprise-command.md') | Should -BeTrue
     }
 
     It 'the mutant helper refuses an edit that changes nothing' {
@@ -562,7 +597,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 20: the previous-end paragraph is dropped (the 2026-12-16 state)' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s)La source est le \*\*canal\*\* et la \*\*fin de la conversation pr.c.dente\*\* . pas la m.moire vive de la\s+session morte\..*?1\. Dashboard workspace' -Put ('La source est le **canal**, pas la memoire vive de la session morte.' + "`r`n`r`n" + '1. Dashboard workspace')
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s)La source est le \*\*canal\*\* et la \*\*fin de la conversation pr.c.dente\*\*\..*?1\. Dashboard workspace' -Put ('La source est le **canal**, pas la memoire vive de la session morte.' + "`r`n`r`n" + '1. Dashboard workspace')
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'previous end: section 2 must read the end'
         $findings | Should -Match 'the read is not specified: conversation_browser'
@@ -571,7 +606,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 21: the previous end is read after the channels, not before' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'avant les canaux\*\* \(mandat user' -Put 'apres tous les canaux** (mandat user'
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'conversation pr.c.dente, avant les canaux\*\*' -Put 'conversation precedente, apres tous les canaux**'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'previous end: section 2 must read the end'
         $findings | Should -Not -Match 'the read is not specified'
@@ -631,7 +666,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 29: view is called with taskId, the summarize alias' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sur `task_id` . avec un soulign. ; `taskId` est l.alias de `summarize` et l.outil\s+le refuse ' -Put 'sur `taskId` '
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sur `task_id` \(`taskId` est refus.\)' -Put 'sur `taskId`'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'previous end: view takes task_id'
         $findings | Should -Not -Match 'the read is not specified'
@@ -659,21 +694,21 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 33: the measured-wrong sentence comes back -- "the tool rejects them"' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '`detailLevel`\s+est refus. par\s+l.outil ; `startIndex`/`endIndex` \(`summarize`\) sont \*\*ignor.s en silence\*\*' -Put '`detailLevel` et `startIndex` appartiennent a `summarize` : l outil les refuse ; `endIndex`'
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '`startIndex`/`endIndex` \(`summarize`\) sont\s+\*\*ignor.s en silence\*\*' -Put '`detailLevel` et `startIndex` appartiennent a `summarize` : l outil les refuse ; `endIndex`'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'the measured-wrong sentence'
         $findings | Should -Match 'startIndex/endIndex are IGNORED SILENTLY by view'
     }
 
     It 'MUTANT 34: task_id value loses the prefixed taskId of list' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'et sa valeur est le `taskId` rendu par `list` \(`claude-d--Dev-roo-extensions--<uuid>`\),\s+pas l.UUID nu de la session, qui rend ' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sa valeur est le `taskId` rendu par `list`\s+\(`claude-d--Dev-roo-extensions--<uuid>`\), pas l.UUID nu de la session\.' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'task_id takes the taskId returned by list'
         $findings | Should -Not -Match 'previous end: view takes task_id'
     }
 
     It 'MUTANT 35: the max_output_length cut-end sentence is dropped' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '(?s) `max_output_length`\s+est un plafond dur.*?la reprise cherche\.\s*' -Put ' '
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '\s+`max_output_length` trop bas, il coupe[^.]*r.duire la fen.tre\.' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'cuts the END of the window'
         $findings | Should -Match 'raised to a whole last message'
@@ -688,7 +723,7 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 37: an unreadable end is concluded instead of said with its cause' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire \*\*avec sa cause\*\*, ne jamais\s+conclure' -Put 'conclure qu aucune tache n etait en cours'
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'le dire\s+\*\*avec sa cause\*\*, ne jamais\s+conclure' -Put 'conclure qu aucune tache n etait en cours'
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'a list or view failure'
         $findings | Should -Not -Match 'a store whose end is stale'
@@ -709,14 +744,14 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 40: the artifact check loses its named artifacts' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' . pour un\r?\nd.p.t : le worktree \(`git status`\), les commits non pouss.s, la PR de la branche \(`gh pr view`\) et\r?\nle fil de l.issue \(`gh issue view --comments`\)' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' : le worktree \(`git status`\),\s+les commits non pouss.s, la PR de la branche \(`gh pr view`\) et\s+le fil de l.issue\s+\(`gh issue view --comments`\)' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
         $findings | Should -Not -Match 'the closing report'
     }
 
     It 'MUTANT 41: the artifact check loses the issue thread only' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' et\r?\nle fil de l.issue \(`gh issue view --comments`\)' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find ' et\s+le fil de l.issue\s+\(`gh issue view --comments`\)' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
         $findings | Should -Not -Match 'the closing report'
