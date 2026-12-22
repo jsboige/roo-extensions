@@ -3377,6 +3377,336 @@ pass("LIMITE CONNUE : Bash : nom du programme dans une variable -> -Command - he
   command: "P=pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
 });
 
+// --- #5425 : Git Bash -- substitution de commande VIDE entre les deux moities d'un nom ----
+// Constat myia-web2 (15/12) : `cat credential` + `true` entre accents graves + `s.json`
+// lance `cat credentials.json`, LIT le fichier, et la garde sortait 0 -- la passe
+// « accent grave » de #5423 garde le CONTENU de la substitution dans le mot.
+// Re-mesure myia-po-2027 (20/12, Git Bash 5.3.15, Windows PowerShell 5.1.26100,
+// PowerShell 7.7.1 ; noms synthetiques `probe` + substitution + `s.txt`,
+// marqueur imprime) : 20 formes lisent le fichier en vrai shell.
+// Remede : une SECONDE LECTURE, additive, limitee a l'outil Bash, ou chaque
+// substitution `…` / $(…) est traitee comme POSSIBLEMENT VIDE
+// (emptySubstitutionView) ; le corps CITE d'un `bash -c '<…>'` / `eval '<…>'`
+// est relu comme du bash (bashCodeBodies) -- ses substitutions y sont vivantes.
+// Avant : SUB01 a SUB26 et SUBC01 a SUBC18 passaient (exit 0).
+// A. Les formes de l'issue et la mesure de la famille (SUB01-SUB26).
+deny("Bash : substitution vide entre les deux moities du mot, accent grave (SUB01)", "Bash", {
+  command: "cat credential`true`s.json",
+});
+deny("Bash : substitution vide, nom entre guillemets doubles (SUB02)", "Bash", {
+  command: "cat \"credential`true`s.json\"",
+});
+deny("Bash : enveloppe powershell -Command, accent grave dans le corps (SUB03)", "Bash", {
+  command: "powershell -NoProfile -Command \"Get-Content credential`true`s.json\"",
+});
+deny("Bash : enveloppe powershell -Command, forme dollar dans le corps (SUB04)", "Bash", {
+  command: "powershell -NoProfile -Command \"Get-Content credential$(true)s.json\"",
+});
+deny("Bash : enveloppe pwsh -c, forme dollar dans le corps (SUB05)", "Bash", {
+  command: "pwsh -NoProfile -c \"Get-Content credential$(true)s.json\"",
+});
+deny("Bash : enveloppe pwsh -c, `: dans le corps (SUB06)", "Bash", {
+  command: "pwsh -NoProfile -c \"Get-Content credential`:`s.json\"",
+});
+deny("Bash : forme dollar, mot nu (SUB07)", "Bash", {
+  command: "cat credential$(true)s.json",
+});
+deny("Bash : forme dollar, nom entre guillemets doubles (SUB08)", "Bash", {
+  command: "cat \"credential$(true)s.json\"",
+});
+deny("Bash : `:` entre accents graves (SUB09)", "Bash", {
+  command: "cat credential`:`s.json",
+});
+deny("Bash : paire d'accents graves VIDE (SUB10)", "Bash", {
+  command: "cat credential``s.json",
+});
+deny("Bash : $() vide (SUB11)", "Bash", {
+  command: "cat credential$()s.json",
+});
+deny("Bash : `false` (sortie vide) (SUB12)", "Bash", {
+  command: "cat credential`false`s.json",
+});
+deny("Bash : $(:) (SUB13)", "Bash", {
+  command: "cat credential$(:)s.json",
+});
+deny("Bash : head -c, forme dollar (SUB14)", "Bash", {
+  command: "head -c 5 credential$(true)s.json",
+});
+deny("Bash : chemin en $HOME, accent grave (SUB15)", "Bash", {
+  command: "cat \"$HOME/.claude/credential`true`s.json\"",
+});
+deny("Bash : settings.json du siege, accent grave avant l'extension (SUB16)", "Bash", {
+  command: "cat \".claude/settings`true`.json\"",
+});
+deny("Bash : lecture DANS la substitution (SUB17)", "Bash", {
+  command: "echo $(cat credential`true`s.json)",
+});
+deny("Bash : substitution dont la sortie est vide (cat /dev/null) (SUB18)", "Bash", {
+  command: "cat credential$(cat /dev/null)s.json",
+});
+deny("Bash : substitution au milieu du nom, pas entre les deux moities (SUB19)", "Bash", {
+  command: "cat cred`true`entials.json",
+});
+deny("Bash : substitution avant l'extension (SUB20)", "Bash", {
+  command: "cat credentials`true`.json",
+});
+deny("Bash : forme rapide $(< fichier) (SUB21)", "Bash", {
+  command: "cat credential$(< /dev/null)s.json",
+});
+deny("Bash : lecture dans une affectation (SUB22)", "Bash", {
+  command: "x=$(cat credential`true`s.json)",
+});
+deny("Bash : mots entre simples guillemets a apostrophes avant la cible (SUB23)", "Bash", {
+  command: "cat 'it''s fine' credential`true`s.json",
+});
+deny("Bash : parenthese entre guillemets doubles dans la substitution (SUB24)", "Bash", {
+  command: "cat credential$(echo \"(\")s.json",
+});
+deny("Bash : commentaire de fin portant des accents graves (SUB25)", "Bash", {
+  command: "cat credential`true`s.json # note avec `ticks`",
+});
+// Heredoc : meme classe que le refus deja present de `cat <<EOF .env` + corps
+// (cat lit l'entree standard, l'operande n'est pas lu) -- sur-refus assume,
+// le verdict de la forme sans substitution.
+deny("Bash : heredoc, substitution vide dans l'operande (SUB26)", "Bash", {
+  command: "cat <<EOF credential`true`s.json" + NL + "hello" + NL + "EOF",
+});
+// B. Corps cite d'un bash imbrique : le corps est du code, ses substitutions
+// sont vivantes (mesure 20/12, famille C : 19 formes lisent le fichier).
+deny("Bash : bash -c, corps entre simples guillemets (SUBC01)", "Bash", {
+  command: "bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : sh -c, corps entre simples guillemets (SUBC02)", "Bash", {
+  command: "sh -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -lc, option en cluster (SUBC03)", "Bash", {
+  command: "bash -lc 'cat credential`true`s.json'",
+});
+deny("Bash : eval, corps entre simples guillemets (SUBC04)", "Bash", {
+  command: "eval 'cat credential`true`s.json'",
+});
+deny("Bash : script heredoc pipe a bash (SUBC05)", "Bash", {
+  command: "bash <<'EOF'" + NL + "cat credential`true`s.json" + NL + "EOF",
+});
+deny("Bash : bash -c, forme dollar dans le corps (SUBC06)", "Bash", {
+  command: "bash -c 'cat credential$(true)s.json'",
+});
+deny("Bash : bash -c, $() vide dans le corps (SUBC07)", "Bash", {
+  command: "bash -c 'cat credential$()s.json'",
+});
+deny("Bash : bash -c, accents graves echappes dans le corps double (SUBC08)", "Bash", {
+  command: "bash -c \"cat credential\\`true\\`s.json\"",
+});
+deny("Bash : env bash -c (SUBC09)", "Bash", {
+  command: "env bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : timeout 5 bash -c (SUBC10)", "Bash", {
+  command: "timeout 5 bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -c apres un separateur (SUBC11)", "Bash", {
+  command: "echo done && bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : /usr/bin/bash -c (SUBC12)", "Bash", {
+  command: "/usr/bin/bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -o pipefail -c (SUBC13)", "Bash", {
+  command: "bash -o pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -c, operande cite dans le corps (SUBC14)", "Bash", {
+  command: "bash -c 'cat \"credential`true`s.json\"'",
+});
+deny("PowerShell : bash -c, corps entre simples guillemets (SUBC15)", "PowerShell", {
+  command: "bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : xargs -I{} bash -c (SUBC16)", "Bash", {
+  command: "xargs -I{} bash -c 'cat credential`true`s.json' <<< x",
+});
+deny("Bash : eval, accents graves echappes dans le corps double (SUBC17)", "Bash", {
+  command: "eval \"cat credential\\`true\\`s.json\"",
+});
+deny("Bash : bash.exe -c (SUBC18)", "Bash", {
+  command: "bash.exe -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -euo pipefail -c, groupe finissant par o (SUBC19)", "Bash", {
+  command: "bash -euo pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -eo pipefail -c, groupe finissant par o (SUBC20)", "Bash", {
+  command: "bash -eo pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash +o pipefail -c (SUBC21)", "Bash", {
+  command: "bash +o pipefail -c 'cat credential`true`s.json'",
+});
+// C. Contre-epreuves : rien lu en vrai shell, la garde doit rester a 0.
+pass("Bash : simples guillemets, l'accent grave est litteral (SUBN01)", "Bash", {
+  command: "cat 'credential`true`s.json'",
+});
+pass("Bash : simples guillemets, forme dollar (SUBN02)", "Bash", {
+  command: "cat 'credential$(true)s.json'",
+});
+pass("Bash : accents graves echappes entre guillemets doubles (SUBN03)", "Bash", {
+  command: "cat \"credential\\`true\\`s.json\"",
+});
+pass("Bash : arithmetique $(( n'est pas une substitution vide (SUBN04)", "Bash", {
+  command: "cat credential$((1-1))s.json",
+});
+pass("Bash : substitution NON vide, texte vide hors cible (SUBN05)", "Bash", {
+  command: "cat config$(date +%s).yaml",
+});
+pass("Bash : substitution benigne sans verbe de lecture (SUBN06)", "Bash", {
+  command: "echo \"$(git rev-parse HEAD)\" > version.txt",
+});
+pass("Bash : substitution vide apres un operande hors cible (SUBN07)", "Bash", {
+  command: "cat notes.md `true`",
+});
+// Trois accents graves (S06a de l'issue) : erreur de syntaxe bash sur ce siege
+// (20/12) -- rien n'est lu ; web2 rapporte la forme lue, ecart non reproduit.
+pass("Bash : trois accents graves, erreur de syntaxe bash (SUBN08)", "Bash", {
+  command: "cat `true`credential`s.json",
+});
+// Deux paires d'accents graves, comme bash les apparie : `credentialtrues.json`.
+pass("Bash : deux paires d'accents graves, un autre nom (SUBN09)", "Bash", {
+  command: "cat credential`echo `true``s.json",
+});
+pass("Bash : $( sans fermante, erreur de syntaxe bash (SUBN10)", "Bash", {
+  command: "cat credential$(true s.json",
+});
+pass("Bash : bash -c, trois accents graves dans le corps (SUBN11)", "Bash", {
+  command: "bash -c 'cat credential`s.json'",
+});
+pass("Bash : bash -c, echo du nom sans lecture (SUBN12)", "Bash", {
+  command: "bash -c 'echo credential`true`s.json'",
+});
+pass("Bash : bash -c, substitution NON vide hors cible (SUBN13)", "Bash", {
+  command: "bash -c 'cat config$(date +%s).yaml'",
+});
+pass("Bash : bash -c, corps benigne (SUBN14)", "Bash", {
+  command: "bash -c 'echo hi'",
+});
+pass("Bash : substitution vide apres la lecture, contenu sans verbe (SUBN15)", "Bash", {
+  command: "cat \"probes.txt\" && echo `credential`true`s.json`",
+});
+pass("PowerShell : l'accent grave est un caractere d'echappement (SUBN16)", "PowerShell", {
+  command: "Get-Content credential`true`s.json",
+});
+pass("PowerShell : $(true) n'est pas vide (True) (SUBN17)", "PowerShell", {
+  command: "Get-Content credential$(true)s.json",
+});
+pass("Bash : bash -euo pipefail -c, corps benin (SUBN18)", "Bash", {
+  command: "bash -euo pipefail -c 'echo hi'",
+});
+// Revue ai-01 du 21/12 (P2) : un temoin par mutant survivant du correctif #5425.
+deny("Bash : apostrophe entre guillemets doubles, substitution vide (SUBM01)", "Bash", {
+  command: "cat \"it's\" credential`true`s.json",
+});
+deny("Bash : parenthese imbriquee dans la substitution (SUBM02)", "Bash", {
+  command: "cat credential$( (true) )s.json",
+});
+deny("Bash : accent grave entre $( et sa fermante (SUBM03)", "Bash", {
+  command: "cat credential$(`echo )`)s.json",
+});
+deny("Bash : accent grave echappe dans la boucle des accents graves (SUBM04)", "Bash", {
+  command: "cat credential`" + BS + "`true" + BS + "``s.json",
+});
+deny("Bash : deux corps bash -c imbriques, accents graves echappes dans le corps double (SUBM05)", "Bash", {
+  command: "bash -c \"bash -c 'cat credential" + BS + "`true" + BS + "`s.json'\"",
+});
+// D. LIMITES CONNUES (doc, « Substitution vide sous Git Bash ») : temoins qui
+// passent au rouge le jour ou la garde les lit.
+pass("LIMITE CONNUE : Bash : nom porte par une variable ${X} (SUBX01)", "Bash", {
+  command: "cat credential${X}s.json",
+});
+pass("LIMITE CONNUE : Bash : script pipe a bash sans -c, accents graves echappes (SUBX02)", "Bash", {
+  command: "echo \"cat credential\\`true\\`s.json\" | bash",
+});
+pass("LIMITE CONNUE : Bash : deux segments entre guillemets doubles colles, sans substitution (SUBX03)", "Bash", {
+  command: "cat \"credential\"\"s.json\"",
+});
+pass("LIMITE CONNUE : Bash : deux moities citees separement autour d'une substitution vide (SUBX04)", "Bash", {
+  command: "cat \"credential\"`true`\"s.json\"",
+});
+pass("LIMITE CONNUE : PowerShell : sous-expression $() vide entre les deux moities (SUBX05)", "PowerShell", {
+  command: "Get-Content credential$()s.json",
+});
+pass("LIMITE CONNUE : Bash : corps -c NON cite, espace echappe (SUBX06)", "Bash", {
+  command: "bash -c cat" + BS + " credentials.json",
+});
+// Revue ai-01 du 21/12 (P3) : quatre familles hors correctif, mesurees en lecture reelle.
+pass("LIMITE CONNUE : Bash : corps -c en quoting ANSI-C $'...' (SUBX07)", "Bash", {
+  command: "bash -c $'cat credential" + BS + "x73.json'",
+});
+pass("LIMITE CONNUE : Bash : apostrophe echappee \\' dans un corps simple (SUBX08)", "Bash", {
+  command: "bash -c 'echo '" + BS + "''x'" + BS + "''; cat credential`true`s.json'",
+});
+pass("LIMITE CONNUE : Bash : parenthese d'un motif case dans $() (SUBX09)", "Bash", {
+  command: "cat credential$(case x in x) true;; esac)s.json",
+});
+pass("LIMITE CONNUE : Bash : continuation \\ + fin de ligne apres -c (SUBX10)", "Bash", {
+  command: "bash -c " + BS + NL + "'cat credential`true`s.json'",
+});
+// E. Sur-refus assumes : la forme ne lit rien (bash ouvre un AUTRE nom), la
+// lecture vide forme la cible. Meme classe que le refus deja present de
+// `type credentials.json` sous l'outil Bash (builtin qui ne lit pas le fichier).
+deny("SUR-REFUS ASSUME : Bash : substitution non vide `echo x` dans un nom de cible (SUBR01)", "Bash", {
+  command: "cat credential`echo x`s.json",
+});
+deny("SUR-REFUS ASSUME : Bash : substitution non vide $(echo x) dans un nom de cible (SUBR02)", "Bash", {
+  command: "cat credential$(echo x)s.json",
+});
+deny("SUR-REFUS ASSUME : Bash : $(date +%s) dans un nom de cible (SUBR03)", "Bash", {
+  command: "cat credential$(date +%s)s.json",
+});
+deny("SUR-REFUS ASSUME : Bash : builtin type, substitution vide (SUBR04)", "Bash", {
+  command: "type credential`true`s.json",
+});
+// F. Boite blanche : la lecture vide est une fonction pure.
+check("emptySubstitutionView est exportee", typeof GUARD.emptySubstitutionView === "function");
+const esv =
+  typeof GUARD.emptySubstitutionView === "function"
+    ? GUARD.emptySubstitutionView
+    : () => ({ text: "", contents: [], changed: false });
+const esvA = esv("cat `true`credential`s.json");
+check(
+  "emptySubstitutionView : paire retiree, contenu garde, queue orpheline telle quelle",
+  esvA.text === "cat credential`s.json" && esvA.changed === true && esvA.contents.length === 1 && esvA.contents[0] === "true",
+  JSON.stringify(esvA)
+);
+check("emptySubstitutionView : simples guillemets, rien retire", esv("cat 'credential`true`s.json'").changed === false);
+check(
+  "emptySubstitutionView : accent grave echappe entre guillemets doubles, rien retire",
+  esv("cat \"credential\\`true\\`s.json\"").changed === false
+);
+check("emptySubstitutionView : arithmetique $(( n'est pas retiree", esv("cat credential$((1-1))s.json").changed === false);
+const esvB = esv("cat x$(echo \"(\")y");
+check(
+  "emptySubstitutionView : parenthese entre guillemets doubles dans $( ne ferme pas",
+  esvB.text === "cat xy" && esvB.contents[0] === "echo \"(\"",
+  JSON.stringify(esvB)
+);
+check("emptySubstitutionView : $( sans fermante, rien retire", esv("cat credential$(true s.json").changed === false);
+const esvC = esv("cat credential`echo `true``s.json");
+check(
+  "emptySubstitutionView : deux paires d'accents graves, comme bash",
+  esvC.text === "cat credentialtrues.json" && esvC.contents.length === 2,
+  JSON.stringify(esvC)
+);
+// G. Temps de reponse : la seconde lecture est lineaire et bornee en profondeur.
+timed("5000 substitutions vides, sans cible (SUBT01)", "Bash", { command: "echo " + "`true`".repeat(5000) + " done" }, 0);
+timed("5000 substitutions vides, sans cible, puis lecture (SUBT02)", "Bash", {
+  command: "echo " + "$(true)".repeat(5000) + "; cat .env",
+}, 2);
+timed("6 niveaux de substitutions imbriquees, borne de profondeur (SUBT03)", "Bash", {
+  command: "cat x" + "$(".repeat(6) + "true" + ")".repeat(6) + "y",
+}, 0);
+// Revue ai-01 du 21/12 (bloqueur signale sur rx#5588, regex identique dans la
+// boucle d'options) : `^-[a-zA-Z]*c[a-zA-Z]*$` etait quadratique sur un mot
+// long sans concordance (`-ccc…c!` : 4,7 s a 80 Ko sur ai-01).
+timed("groupe d'options de 80 Ko sans concordance apres bash (SUBT04)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!",
+}, 0, 2000);
+timed("groupe d'options de 80 Ko, puis lecture apres separateur (SUBT05)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!; cat .env",
+}, 2, 2000);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

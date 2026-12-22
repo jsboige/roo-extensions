@@ -3034,6 +3034,287 @@ function scanPsStdin(text) {
   return { hit: null };
 }
 
+// --- #5425 : Git Bash -- substitution de commande VIDE entre les deux moities
+// d'un mot -------------------------------------------------------------------
+//
+// Sous Git Bash (outil `Bash`), une substitution de commande VIDE -- `` `true` ``,
+// `` `:` ``, `$(true)`, `$(:)`, `$()`, `` `` `` -- ne separe pas le mot : bash
+// execute la substitution et n'en garde rien. `cat credential` + `` `true` `` +
+// `s.json` lance `cat credentials.json` et LIT le fichier ; la meme forme passe
+// par l'enveloppe `powershell -NoProfile -Command "..."` (guillemets doubles
+// cote bash : bash substitue AVANT que PowerShell ne recoive le corps).
+//
+// Constat #5425 (myia-web2, 15/12) ; re-mesure myia-po-2027 le 20/12 (Git Bash
+// 5.3.15, PowerShell 5.1 et pwsh 7, noms synthetiques) : 20 formes lisent le
+// fichier -- les 5 formes a 0 de l'issue (mot nu, guillemets doubles, enveloppe
+// PowerShell en backtick, en dollar, `:`), `$()` vide, `` `` `` vide, `false`,
+// `:`, `head`, chemin en `"$PWD/..."`, moities citees separement, substitution
+// imbriquee. Sur les trois tetes (main 2417a163, rx#5469 f1fa6b29, rx#5426
+// d43cd7f9) les 5 formes de l'issue sortent a 0 (S06a en DOUBT sur rx#5426) :
+// la passe `stripEscapeBackticks` de #5423 garde le CONTENU de la substitution
+// dans le nom (`credentialtrues.json`, un autre fichier).
+//
+// Remede : une SECONDE LECTURE du texte, additive (comme scanJoinedVerbs),
+// limitee a l'outil Bash, ou chaque substitution de commande -- `` `...` `` ou
+// `$(...)` -- est traitee comme POSSIBLEMENT VIDE : elle disparait du texte.
+// Le texte vide est scanne par scanCommand avec les regles Bash -- l'enveloppe
+// PowerShell re-rentre donc dans sa relecture habituelle (tool PowerShell), le
+// stdin PowerShell (#5468) aussi. Le CONTENU de chaque substitution est scanne
+// a part comme commande Bash (bash l'execute) quand il porte lui-meme un accent
+// grave ou un `$(` ; un contenu sans substitution est deja lu par la passe brute.
+//
+// Ce que la lecture respecte (etat des guillemets de bash) :
+//   - guillemets SIMPLES : rien n'est une substitution (`'credential`true`s.json'`
+//     reste a 0 -- mesure : le shell ouvre un autre fichier) ;
+//   - antislash : hors guillemets une paire `\x` est gardee telle quelle
+//     (`\`true\`credentials.json` reste inchange) ; entre guillemets doubles
+//     aussi (`"credential\`true\`s.json"` -- bash passe un accent grave
+//     litterel a cat, rien n'est lu) ;
+//   - `$((` (arithmetique) n'est PAS vide : il n'est pas retire ;
+//   - une substitution sans fermante (`` ` `` orpheline, `$(` non ferme) : bash
+//     rend une erreur de syntaxe et ne lit rien ; la lecture s'arrete a
+//     l'ouvrante (la queue du texte part telle quelle). Mesure po-2027 : S06a de
+//     l'issue (3 accents graves, `` cat `true`credential`s.json ``) est une
+//     erreur de syntaxe ici (web2 l'avait lu -- forme a 4 accents graves ?) ;
+//   - les backticks ne s'imbriquent pas : `` `a`b`c` `` = deux paires (la
+//     premiere `` `a` ``, la deuxieme `` `c` ``), comme bash.
+//
+// Sur-refus assumes (la forme ne lit rien, la lecture vide forme une cible) :
+//   - une substitution NON vide dont la lecture vide est un nom de cible :
+//     `cat credential$(date +%s)s.json` -> `credentials.json` refuse alors que
+//     bash ouvre `credential<horodatage>s.json` (rien) ; c'est la classe
+//     « possiblement vide » demandee par l'issue, bornee aux substitutions
+//     situees DANS un nom de cible ;
+//   - le corps d'un heredoc n'est pas un argument : `cat <<EOF credential` +
+//     `` `true` `` + `s.json EOF` est lu comme le texte vide et refuse (meme
+//     classe que le refus de `cat <<EOF .env EOF` sur `main`, s'il existe).
+//
+// Hors perimetre (dit, pas fait) : une substitution qui CONSTRUIT le nom
+// (`cat credential$(echo s).json` -> `credentials.json`) ; la forme a variable
+// (`credential${X}s.json`) ; `bash -c '...'` (le corps entre simples guillemets
+// n'est pas relit comme commande Bash par la garde -- mesure 20/12 : lu par le
+// vrai shell, exit 0 ; famille distincte, dite sur l'issue).
+//
+// Retourne { text, contents, changed } : `text` est le texte vide (sans les
+// substitutions), `contents` leur contenu brut (pour la lecture des commandes
+// qu'elles executent), `changed` dit si une substitution a ete retiree.
+function emptySubstitutionView(text) {
+  let out = "";
+  let changed = false;
+  const contents = [];
+  const n = text.length;
+  let i = 0;
+  let single = false;
+  let dbl = false;
+  while (i < n) {
+    const c = text[i];
+    if (single) {
+      out += c;
+      if (c === "'") single = false;
+      i += 1;
+      continue;
+    }
+    if (c === "\\") {
+      out += c;
+      if (i + 1 < n) {
+        out += text[i + 1];
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    if (c === "'" && !dbl) {
+      single = true;
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      dbl = !dbl;
+      out += c;
+      i += 1;
+      continue;
+    }
+    if (c === "`") {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (text[j] === "`") break;
+        j += 1;
+      }
+      if (j >= n) {
+        out += text.slice(i);
+        i = n;
+        break;
+      }
+      contents.push(text.slice(i + 1, j));
+      changed = true;
+      i = j + 1;
+      continue;
+    }
+    if (c === "$" && text[i + 1] === "(" && text[i + 2] !== "(") {
+      const close = matchDollarParen(text, i + 2);
+      if (close === -1) {
+        out += text.slice(i);
+        i = n;
+        break;
+      }
+      contents.push(text.slice(i + 2, close));
+      changed = true;
+      i = close + 1;
+      continue;
+    }
+    out += c;
+    i += 1;
+  }
+  return { text: out, contents: contents, changed: changed };
+}
+
+// Fin de `$( ... )` : `from` est l'index du caractere qui suit `$(`. Une
+// parenthese entre guillemets doubles, entre simples guillemets ou echappee
+// par un antislash ne compte pas ; une substitution par accent grave dans le
+// corps est sautee jusqu'a sa fermante. Rend l'index de la `)` fermante, ou -1.
+function matchDollarParen(text, from) {
+  let depth = 1;
+  let single = false;
+  let dbl = false;
+  const n = text.length;
+  let i = from;
+  while (i < n) {
+    const c = text[i];
+    if (single) {
+      if (c === "'") single = false;
+      i += 1;
+      continue;
+    }
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === "`") {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (text[j] === "`") break;
+        j += 1;
+      }
+      if (j >= n) return -1;
+      i = j + 1;
+      continue;
+    }
+    if (c === "'" && !dbl) {
+      single = true;
+      i += 1;
+      continue;
+    }
+    if (c === '"') {
+      dbl = !dbl;
+      i += 1;
+      continue;
+    }
+    if (!dbl) {
+      if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+// #5425 : corps CITE d'une commande bash imbriquee -- `bash -c '<corps>'`,
+// `sh -c "…"`, `bash -lc '…'`, `eval '<corps>'`. Le corps est du CODE que
+// bash execute : ses substitutions sont vivantes (mesure 20/12, Git Bash
+// 5.3.15, noms synthetiques : 20 formes lisent le fichier, famille C de
+// run2.out). Un corps a simples guillemets part tel quel ; un corps a
+// guillemets doubles a deja ete substitue par le bash exterieur, SAUF les
+// accents graves echappes (`\`` devient `` ` ``, puis le bash interieur
+// substitue) : il est relu apres defait des echappements que bash resout
+// dans une chaine double (`\$`, `` \` ``, `\"`, `\\`).
+// Les options avant `-c` sont sautees (`-l`, `-e`, `-x`, `-lc`, `-o pipefail`,
+// `-euo pipefail` (groupe finissant par `o`), `+o pipefail`, `--norc`) ; le
+// programme est cherche en position de mot (debut, separateur, ou enveloppe
+// `env`/`timeout`/`xargs`/`sudo` puisque seul le mot compte).
+// Residu mesure, hors de cette fonction : le corps NON CITE
+// (`bash -c cat\ credentials.json`), et le script pipe a bash sans `-c`
+// (`echo "…" | bash`, Z08), qui ne porte pas de `-c`.
+function bashCodeBodies(text) {
+  const out = [];
+  const n = text.length;
+  const skipSpaces = (i) => {
+    while (i < n && /\s/.test(text[i])) i += 1;
+    return i;
+  };
+  const readBody = (j) => {
+    const q = text[j];
+    let k = j + 1;
+    let body = "";
+    if (q === "'") {
+      while (k < n && text[k] !== "'") k += 1;
+      if (k >= n) return { body: null, next: j };
+      return { body: text.slice(j + 1, k), next: k + 1 };
+    }
+    while (k < n && text[k] !== '"') {
+      if (text[k] === "\\" && k + 1 < n && "$`\"\\".indexOf(text[k + 1]) !== -1) {
+        body += text[k + 1];
+        k += 2;
+        continue;
+      }
+      body += text[k];
+      k += 1;
+    }
+    if (k >= n) return { body: null, next: j };
+    return { body: body, next: k + 1 };
+  };
+  // Programmes bash en position de mot.
+  const progs = /(?:^|[\s;&|(`$])(?:[\w.\-]*[\/\\])*(?:bash|sh|zsh|dash|ksh)(?:\.exe)?(?=\s)/g;
+  let m;
+  while ((m = progs.exec(text)) !== null) {
+    let i = skipSpaces(m.index + m[0].length);
+    for (let step = 0; step < 10 && i < n && (text[i] === "-" || text[i] === "+"); step++) {
+      let j = i;
+      while (j < n && !/\s/.test(text[j])) j += 1;
+      const opt = text.slice(i, j);
+      j = skipSpaces(j);
+      // Lineaire a dessein : `^-[a-zA-Z]*c[a-zA-Z]*$` est quadratique sur un
+      // mot long sans concordance (`-ccc…c!`), et cette passe tourne sur
+      // chaque commande Bash.
+      if (/^-[a-zA-Z]+$/.test(opt) && opt.includes("c")) {
+        if (text[j] === "'" || text[j] === '"') {
+          const r = readBody(j);
+          if (r.body !== null) out.push(r.body);
+        }
+        break;
+      }
+      if (/^[-+][a-zA-Z]*[oO]$/.test(opt)) {
+        // option qui prend la valeur en argument separe : `-o pipefail`,
+        // `-euo pipefail` (groupe finissant par `o`), `+o pipefail`
+        let k = j;
+        while (k < n && !/\s/.test(text[k])) k += 1;
+        i = skipSpaces(k);
+        continue;
+      }
+      i = j;
+    }
+  }
+  // `eval '<corps>'` / `eval "<corps>"` : eval est un mot-cle de bash.
+  const evals = /(?:^|[\s;&|(`$])eval\s+(?=['"])/g;
+  while ((m = evals.exec(text)) !== null) {
+    const r = readBody(m.index + m[0].length);
+    if (r.body !== null) out.push(r.body);
+  }
+  return out;
+}
+
 // La commande nomme-t-elle une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommand(command, tool, depth) {
@@ -3144,6 +3425,42 @@ function scanCommand(command, tool, depth) {
   if (tool === "Bash") {
     const stdinPs = scanPsStdin(text);
     if (stdinPs.hit) return { hit: stdinPs.hit, doubtful: false };
+  }
+  // #5425 : sous Git Bash, une substitution de commande VIDE entre les deux
+  // moities d'un nom ne separe pas le mot (20 formes mesurees le 20/12).
+  // Seconde lecture, additive, limitee a l'outil Bash : chaque substitution
+  // est traitee comme possiblement vide. Bornee en profondeur (partagee avec
+  // la relecture des enveloppes) ; le texte vide est plus court, chaque
+  // niveau descend d'un cran. Le contenu de chaque substitution est relu a
+  // part quand il porte lui-meme une substitution (bash l'execute).
+  if (tool === "Bash" && d < PS_REREAD_MAX_DEPTH) {
+    const view = emptySubstitutionView(text);
+    if (view.changed) {
+      const empty = scanCommand(view.text, "Bash", d + 1);
+      if (empty.hit) return { hit: empty.hit, doubtful: false };
+      if (empty.doubtful) doubtful = true;
+      const seen = new Set();
+      for (let k = 0; k < view.contents.length; k++) {
+        const body = view.contents[k];
+        if (body.indexOf("`") === -1 && body.indexOf("$(") === -1) continue;
+        if (seen.has(body)) continue;
+        seen.add(body);
+        const inner = scanCommand(body, "Bash", d + 1);
+        if (inner.hit) return { hit: inner.hit, doubtful: false };
+        if (inner.doubtful) doubtful = true;
+      }
+    }
+  }
+  // #5425, famille C : corps cite d'un `bash -c '<…>'` / `eval '<…>'` (les
+  // deux outils : le corps est du bash dans les deux cas). Relu avec les
+  // regles Bash -- la lecture « substitution possiblement vide » y rentre.
+  if (d < PS_REREAD_MAX_DEPTH) {
+    const codeBodies = bashCodeBodies(text);
+    for (let k = 0; k < codeBodies.length; k++) {
+      const inner = scanCommand(codeBodies[k], "Bash", d + 1);
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
   }
   return { hit: null, doubtful };
 }
@@ -3400,7 +3717,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
