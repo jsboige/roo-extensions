@@ -1841,12 +1841,14 @@ corps à guillemets doubles relu après défaits des échappements `\$`, `` \` `
   `type` de bash sur la cible (déjà refusé sur `main` sans substitution, étendu ici à la
   substitution vide) ; l'opérande d'un hérédoc (`cat <<EOF credential` + `` `true` `` +
   `s.json`, SUB26 — même classe que le refus déjà présent de `cat <<EOF .env`).
-- **Limites mesurées restantes** (témoins `LIMITE CONNUE`, SUBX01/02/05/07/09 ; passent sur
+- **Limites mesurées restantes** (témoins `LIMITE CONNUE`, SUBX01/02/07/09 ; passent sur
   `main` comme sur la tête de #5425) : nom porté par une variable (`credential${X}s.json`) ;
-  script pipeé à bash sans `-c` (`echo "…" | bash`) ; sous l'outil `PowerShell`, la
-  sous-expression `$()` vide (`Get-Content credential$()s.json` — #5574) ; corps `$'…'` en
+  script pipeé à bash sans `-c` (`echo "…" | bash`) ; corps `$'…'` en
   quoting ANSI-C (`bash -c $'cat credential\x73.json'`, SUBX07) ; `)` d'un motif `case` dans
   `$( )` (`cat credential$(case x in x) true;; esac)s.json`, SUBX09).
+- **Limite fermée par #5574** : sous l'outil `PowerShell`, la sous-expression `$()` vide
+  (`Get-Content credential$()s.json`, SUBX05). Le témoin SUBN17 (`credential$(true)s.json`)
+  passe lui aussi de `pass` à `deny` : `$(true)` appelle la commande `true`, qui ne rend rien.
 - **Cinq limites lues sur la tête fusionnée rx#5588** (#5573 + #5425) — leurs témoins passent
   de `pass` à `deny` : deux segments entre guillemets doubles collés sans substitution
   (`` cat "credential""s.json" ``, SUBX03) et corps `-c` NON cité

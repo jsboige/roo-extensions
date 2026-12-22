@@ -1382,6 +1382,14 @@ deny("accent grave : Set-Location deguise puis cat (nom nu)", "PowerShell", { co
 // Contre-epreuves : un `cd` deguise vers un dossier ordinaire n'ancre rien.
 pass("accent grave : cd deguise vers un dossier ordinaire, verbe deguise", "PowerShell", { command: "c" + TK + "d ~/projets; Get-Cont" + TK + "ent settings.json" });
 pass("accent grave : cd deguise vers un dossier ordinaire, verbe intact", "PowerShell", { command: "c" + TK + "d ~/projets; Get-Content settings.json" });
+// Fusion #5414 + #5417 : la passe sur le texte desaccentue lit les `cd` comme la
+// passe principale (texte JOINT). Lus sans la jointure, un `cd` coupe par une
+// continuation etait perdu, le dossier restait `~/.claude` et ces trois commandes,
+// qui lisent ailleurs, etaient refusees : un accent grave quelconque dans la
+// commande suffisait a le declencher.
+pass("accent grave : cd de sortie coupe par une continuation, verbe intact (Bash)", "Bash", { command: "cd ~/.claude && c" + BS + NL + "d /tmp && cat settings.json; echo " + TK + "date" + TK });
+pass("accent grave : dossier du cd de sortie sur la ligne suivante (PowerShell)", "PowerShell", { command: "cd ~/.claude; cd " + TK + NL + "$env:TEMP; Get-Content settings.json; Write-Output a" + TK + "b" });
+pass("accent grave : cd de sortie coupe, verbe intact (PowerShell)", "PowerShell", { command: "cd ~/.claude; c" + TK + NL + "d C:/x; Get-Content settings.json; echo a" + TK + "b" });
 
 // --- Bash / PowerShell : verbe d'affichage sur une cible ---
 
@@ -4103,9 +4111,10 @@ pass("#5574 : PowerShell, pas de verbe d'affichage (git commit -m)", "PowerShell
 pass("#5574 : PowerShell, cible en commentaire", "PowerShell", { command: "Get-Content probes.txt # gc credential$()s.json" });
 pass("#5574 : PowerShell, variable dans des guillemets doubles (hors périmètre)", "PowerShell", { command: 'Get-Content "probe$env:NOSUCHVARs.txt"' });
 pass("#5574 : Bash, pwsh -c '...' sans cible", "Bash", { command: "pwsh -c 'Get-Content probe$()s.txt'" });
-// La lecture est limitée à l'outil PowerShell : sous Bash, une substitution NON
-// vide n'est pas retirée (`cat "credential$(echo X)s.json"` lit `credentialXs.json`).
-pass("#5574 : Bash, substitution non vide hors lecture PowerShell", "Bash", { command: 'cat "credential$(echo X)s.json"' });
+// La lecture de #5574 est limitée à l'outil PowerShell. Sous Bash, celle de #5425
+// traite aussi une substitution NON vide comme possiblement vide :
+// `cat "credential$(echo X)s.json"` lit `credentialXs.json`, sur-refus assumé.
+deny("#5425 SUR-REFUS : Bash, substitution non vide entre les deux moitiés", "Bash", { command: 'cat "credential$(echo X)s.json"' });
 // F. Dans le corps d'une sous-expression, une quote, un backtick ou un
 // commentaire ne protège pas une `)` : erreurs d'analyse dans le shell, rien
 // n'est lu. La garde laisse passer ce que le shell ne peut pas exécuter.
@@ -5087,7 +5096,10 @@ pass("Bash : substitution vide apres la lecture, contenu sans verbe (SUBN15)", "
 pass("PowerShell : l'accent grave est un caractere d'echappement (SUBN16)", "PowerShell", {
   command: "Get-Content credential`true`s.json",
 });
-pass("PowerShell : $(true) n'est pas vide (True) (SUBN17)", "PowerShell", {
+// SUBN17 passait de `pass` a `deny` avec #5574 : `$(true)` n'est pas le booleen
+// `$true` mais la COMMANDE `true`, qui ne rend rien. Lance depuis Git Bash,
+// `true.exe` est sur le PATH et la cible est lue (mesure 21/12, #5574).
+deny("PowerShell : $(true) est une commande, possiblement vide (SUBN17, #5574)", "PowerShell", {
   command: "Get-Content credential$(true)s.json",
 });
 pass("Bash : bash -euo pipefail -c, corps benin (SUBN18)", "Bash", {
@@ -5127,7 +5139,8 @@ deny("Bash : deux segments entre guillemets doubles colles, sans substitution (S
 deny("Bash : deux moities citees separement autour d'une substitution vide (SUBX04)", "Bash", {
   command: "cat \"credential\"`true`\"s.json\"",
 });
-pass("LIMITE CONNUE : PowerShell : sous-expression $() vide entre les deux moities (SUBX05)", "PowerShell", {
+// Limite connue de #5425, fermee par #5574.
+deny("PowerShell : sous-expression $() vide entre les deux moities (SUBX05, #5574)", "PowerShell", {
   command: "Get-Content credential$()s.json",
 });
 deny("Bash : corps -c NON cite, espace echappe (SUBX06)", "Bash", {
