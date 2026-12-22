@@ -23,6 +23,11 @@
 # La garde classe aussi Status/Conclusion de chaque gate (revue ai-01, 21/12) : absente,
 # en attente (-Force possible) ou en echec (FAILURE, CANCELLED, TIMED_OUT, conclusion
 # inconnue, SKIPPED d'une gate securite/identite — jamais contourne par -Force).
+#
+# #5563 (garde cote fusion) : sort en 1, sans ecriture, tant qu'une PR ouverte liste la
+# branche de tete de cette PR comme sa base (Get-PullRequestsBasedOn ; liste illisible =
+# refus) — `--delete-branch` la fermerait sans fusion et sans reouverture possible.
+# Jamais contourne par -Force. Lue avant le tier-gate et relue juste avant gh pr merge.
 
 param(
     [Parameter(Mandatory=$true)]
@@ -146,6 +151,33 @@ function Get-MachineTier {
     return 'glm'
 }
 
+function Assert-NothingStackedAbove {
+    # #5563 : une PR empilée AU-DESSUS de celle-ci (base = cette branche de tête) est
+    # FERMÉE par GitHub dès que `--delete-branch` supprime sa base — sans fusion, et sans
+    # réouverture possible (la base d'une PR fermée est immuable : rx#5466 -> rx#5534,
+    # 20/12). Tant que `GET /pulls?base=<branche>&state=open` rend une PR, la fusion
+    # (qui porte toujours --delete-branch) est refusée sans écriture. Liste illisible =
+    # refus : une liste qu'on n'a pas lue n'est pas une liste vide. Jamais contournée par
+    # -Force : la PR fermée ne se rouvre pas.
+    # Appelée DEUX fois : avant le tier-gate (visible en dry-run, sur tout tier, et aucune
+    # réponse n'est demandée pour une fusion vouée au refus) puis à l'instant de
+    # l'écriture — une PR empilée pendant la revue ou la checklist est vue par la seconde.
+    param([Parameter(Mandatory)][string]$HeadRef)
+
+    $stacked = Get-PullRequestsBasedOn -Repo $Repo -Base $HeadRef
+    if (-not $stacked.Ok) {
+        Write-Host "✗ STACKED-ABOVE: open pull requests based on '$HeadRef' could not be read ($($stacked.Error)) — refusing to merge with --delete-branch (#5563)" -ForegroundColor Red
+        Write-Host "  Nothing was written. Read the list again before merging." -ForegroundColor Yellow
+        exit 1
+    }
+    $items = @($stacked.Items)
+    if ($items.Count -eq 0) { return }
+    Write-Host "✗ STACKED-ABOVE: $($items.Count) open pull request(s) list '$HeadRef' as their base — refusing to merge with --delete-branch (#5563):" -ForegroundColor Red
+    foreach ($s in $items) { Write-Host "  - #$($s.Number) ($($s.HeadRefName))" -ForegroundColor Gray }
+    Write-Host "  Retarget each of them to 'main' first (merge this PR after); rebase the stacked branch on main after the retarget, never before." -ForegroundColor Yellow
+    exit 1
+}
+
 # Log header
 Write-Host "`n=== PR Review and Merge ===" -ForegroundColor Cyan
 Write-Host "PR #$PrNumber in $Repo" -ForegroundColor Cyan
@@ -179,6 +211,12 @@ if ("$($pr.BaseRefName)" -ne 'main') {
     Write-Host "  Rebase the branch on main and push; the CI gates run on the new head." -ForegroundColor Yellow
     exit 1
 }
+
+# #5563 — garde côté fusion, PR empilée AU-DESSUS : la suppression de cette branche
+# fermerait chaque PR ouverte qui la prend pour base (voir Assert-NothingStackedAbove).
+# Lue ici, avant le tier-gate : le refus est visible en dry-run et sur tout tier ; elle
+# est relue à l'instant de l'écriture (Step 5).
+Assert-NothingStackedAbove -HeadRef "$($pr.HeadRefName)"
 
 Write-Host "  Title: $($pr.title)" -ForegroundColor Gray
 Write-Host "  Author: $($pr.author.login)" -ForegroundColor Gray
@@ -534,6 +572,10 @@ if ($skippedChecks) {
 Write-Host "`n[Step 5] Merging PR..." -ForegroundColor Cyan
 
 if (!$DryRun) {
+    # #5563 : relue à l'instant de l'écriture — une PR empilée pendant la revue ou la
+    # checklist est encore vue avant que --delete-branch ne ferme la sienne.
+    Assert-NothingStackedAbove -HeadRef "$($pr.HeadRefName)"
+
     # Squash merge
     # #5299 : le code de retour et la sortie de gh sont LUS. Un echec de `gh pr merge`
     # disait « PR merged », exit 0, et un [DONE] au dashboard (mesure 11/12, 5.1 et 7.7).
