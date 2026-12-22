@@ -101,6 +101,7 @@ DEFAULT_REPOS = ("jsboige/roo-extensions", "jsboige/jsboige-mcp-servers")
 SEAT_CONFIG_ENV = "GH_SEAT_CONFIG"
 SEAT_CONFIG_RELATIVE = os.path.join("CoursIA", "scripts", "ci", "gh_seat_config.py")
 PER_PAGE = 100
+SEAT_APP_TIMEOUT = 60  # seconds; a wrapper that hangs is an unreadable column, never a hung organ
 
 GH_UNRUNNABLE = -1
 _STATUS_RE = re.compile(r"^HTTP/\S+\s+(\d{3})")
@@ -201,7 +202,9 @@ def seat_app_exec(helper, args):
     token from the seat's key and puts it in the child's environment only:
     this organ never sees, prints or stores the token. Returns
     ``(returncode, stdout, stderr)``; the wrapper answers 2 when no token
-    exists for the seat App (REFUS), `gh`'s own code otherwise.
+    exists for the seat App (REFUS), `gh`'s own code otherwise. A wrapper
+    that does not answer within ``SEAT_APP_TIMEOUT`` seconds is reported as
+    unrunnable: the caller reads it as ``illisible``, not as a measured seat.
     """
     try:
         proc = subprocess.run(
@@ -210,9 +213,13 @@ def seat_app_exec(helper, args):
             text=True,
             encoding="utf-8",
             errors="replace",
+            timeout=SEAT_APP_TIMEOUT,
         )
     except OSError as err:
         return GH_UNRUNNABLE, "", "seat wrapper could not be launched: %s" % err
+    except subprocess.TimeoutExpired:
+        return (GH_UNRUNNABLE, "",
+                "seat wrapper did not answer within %s s" % SEAT_APP_TIMEOUT)
     return proc.returncode, proc.stdout, proc.stderr
 
 

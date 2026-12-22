@@ -712,6 +712,24 @@ class ParsingTest(unittest.TestCase):
         self.assertEqual(code, organ.GH_UNRUNNABLE)
         self.assertIn("seat wrapper could not be launched", err)
 
+    def test_seat_app_exec_bounds_the_wrapper_with_a_timeout(self):
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="", stderr="")) as run:
+            organ.seat_app_exec(FAKE_HELPER, ["gh", "api", "x"])
+        self.assertEqual(run.call_args.kwargs.get("timeout"), organ.SEAT_APP_TIMEOUT)
+
+    def test_seat_app_exec_hung_wrapper_is_illisible_not_a_hung_organ(self):
+        # A wrapper that never answers is an unreadable column: the seat is
+        # not "pret", and the organ does not hang with it (rx#5619 review).
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(
+                cmd="gh_seat_config.py run", timeout=organ.SEAT_APP_TIMEOUT)):
+            code, out, err = organ.seat_app_exec(FAKE_HELPER, ["gh", "api", "x"])
+            cell, listed = organ.measure_app_installation(FAKE_HELPER, [REPO_A, REPO_B])
+        self.assertEqual(code, organ.GH_UNRUNNABLE)
+        self.assertEqual(out, "")
+        self.assertIn("did not answer within", err)
+        self.assertEqual((cell, listed), (organ.UNREADABLE, None))
+
     def test_resolve_seat_config_explicit_beats_env_and_missing_explicit_stays_none(self):
         with tempfile.TemporaryDirectory() as tmp:
             explicit = os.path.join(tmp, "explicit.py")

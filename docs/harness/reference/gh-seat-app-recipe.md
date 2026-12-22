@@ -51,9 +51,12 @@ python <CoursIA>/scripts/ci/gh_seat_config.py run -- git push <remote> <branche>
   du helper : aucun jeton pour l'App du siège (PEM et coffre absents).
 - `--as-account <compte>` ouvre un chemin **nommé** vers le jeton d'un compte de la machine
   (trousseau) — jamais pris par défaut.
-- Pour les outils qui appellent `gh` eux-mêmes (`check_issue_claim.py`, etc.), le jeton se pose
-  dans l'environnement de la seule commande :
-  `GH_TOKEN="$(python -c 'import sys; sys.path.insert(0,"<CoursIA>/scripts/ci"); import gh_identity; print(gh_identity.lecture_token(repo="jsboige/roo-extensions") or "")')" <commande>`.
+- Pour les outils qui appellent `gh` eux-mêmes, passer par le même `run` : il échoue (code 2) sans
+  jeton, au lieu de laisser `gh` retomber sur le compte ambiant.
+  `python <CoursIA>/scripts/ci/gh_seat_config.py run -- python scripts/github/check_issue_claim.py <N>`
+  Ne pas poser `GH_TOKEN` à la main avec `… or ""` : un `GH_TOKEN` **vide** vaut « absent » pour
+  `gh`, qui repart sous le compte ambiant sans message (mesuré sur ai-01 le 22/12 : `GH_TOKEN="" gh api
+  user --jq .login` imprime `jsboige`).
 - `gh api` n'accepte pas `--repo` ; les autres commandes `gh` le prennent (toujours l'expliciter).
 
 ### Sonde de l'organe `check-gh-seat-identity.py`
@@ -63,9 +66,12 @@ Depuis le 22/12 la colonne **APP** ne pose plus `GET /apps/{slug}` (voir Limites
 (`gh api installation/repositories?per_page=100 --jq .repositories[].full_name` via le wrapper) et
 compte les dépôts exigés présents (`installe:2/2`) ; les autres sièges portent `non-mesure`.
 Le helper est cherché dans cet ordre : `--seat-config <chemin>`, env `GH_SEAT_CONFIG`, puis le
-voisin `<parent du dépôt>/CoursIA/scripts/ci/gh_seat_config.py`. Helper ou jeton absent →
-`non-mesure` (un trou, pas un état) ; helper présent mais sonde en échec → `illisible` (le siège
-n'est alors pas `pret`). `--no-app` saute la sonde (`ignore`).
+voisin `<parent du dépôt>/CoursIA/scripts/ci/gh_seat_config.py`. **Depuis un worktree**
+(`<dépôt>/.claude/worktrees/<nom>`), ce voisin n'existe pas : la colonne APP rend `non-mesure` et
+une note sur stderr le dit ; pour la mesurer, donner `--seat-config` ou `GH_SEAT_CONFIG`. Helper
+ou jeton absent → `non-mesure` (un trou, pas un état) ; helper présent mais sonde en échec, ou
+sans réponse sous 60 s → `illisible` (le siège n'est alors pas `pret`). `--no-app` saute la sonde
+(`ignore`).
 
 ## Limites connues (mesurées le 22/12/2026)
 
@@ -90,8 +96,9 @@ n'est alors pas `pret`). `--no-app` saute la sonde (`ignore`).
   slug.
 - **Coût :** chaque `run` refait la forge d'un jeton (appels API signés JWT, cf.
   `github_app_token.py` : résolution de l'installation puis création du jeton) ; pour un lot
-  d'appels, préférer `GH_TOKEN=…` posé une fois pour la commande qui enchaîne les appels plutôt
-  qu'un `run` par appel.
+  d'appels, préférer **un seul** `run -- bash -c '<commande 1>; <commande 2>'` qui enchaîne les
+  appels, plutôt qu'un `run` par appel — et non un `GH_TOKEN=…` posé à la main, qui rend à `gh` le
+  repli silencieux sur le compte ambiant quand le jeton manque.
 - Le helper appartient à CoursIA : une lane qui constate un manque (clé absente, slug faux) le
   signale sur le dashboard ; elle ne modifie pas le dépôt d'autrui.
 
