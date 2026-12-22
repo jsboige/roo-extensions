@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Second reading of a Vibe grain (vibe_review.py) and its effect on the notebook to relay (#5541). No network."""
 import importlib.util
+import io
 import json
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHED = os.path.join(HERE, '..', '..', 'scheduling')
@@ -141,6 +143,48 @@ class Reading(unittest.TestCase):
             self.assertEqual(len(self.asked), 4)
             self.assertIsNone(rv.load_review(state, 'g1', 'another-head'))
             self.assertIsNone(rv.load_review(state, 'g1', None))
+
+    def test_an_answer_of_another_shape_is_an_attempt_that_is_recorded(self):
+        # review of 6af706ca: anything but a ValueError skipped the second try and left no record at all
+        def cells(**change):
+            return json.dumps({'cellules': [{'id': i, 'verdict': 'corriger', 'motifs': [], 'texte_corrige': 'Bon.', **change}
+                                            for i in ('r1', 'n1', 'n2')]})
+        rv.parse(cells(), {'r1': 'Bon.', 'n1': 'Bon.', 'n2': 'Bon.'})       # the shape the variations below break
+        shapes = {
+            'no list': '{"verdicts": []}', 'null': '{"cellules": null}', 'text': '{"cellules": "ok"}',
+            'object': '{"cellules": {"r1": "ok"}}', 'items': '{"cellules": ["r1", null]}',
+            'verdict': cells(verdict=['ok']), 'text not a string': cells(texte_corrige=['Bon.']),
+            'text a number': cells(texte_corrige=42), 'grounds': cells(motifs='nombre'), 'ground': cells(motifs=['nombre']),
+            'surrogate': cells(texte_corrige='Bon \ud800.'), 'surrogate in a ground': cells(motifs=[{'citation': '\ud800'}]),
+            'no text': None, 'parts': [{'type': 'text', 'text': '{}'}]}
+        for name, shape in shapes.items():
+            with self.subTest(shape=name), tempfile.TemporaryDirectory() as state:
+                entry = self.grain('a.ipynb', 'b.ipynb')
+                self.asked.clear()
+                self.answers = [shape, shape, self.GOOD]
+                rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: p)
+                self.assertEqual(len(self.asked), 3)                         # asked once more, then the next notebook
+                self.assertIsNone(rv.load_review(state, 'g1', 'head'))
+                rec = rv.load_review(state, 'g1', 'head', partial=True)
+                self.assertEqual((list(rec['open']), list(rec['files']), rec['attempts']), (['a.ipynb'], ['b.ipynb'], 1))
+                self.assertIn('answer not usable twice', rec['open']['a.ipynb'])
+
+    def test_a_reply_without_a_message_is_an_unusable_answer(self):
+        for reply in ({'error': 'x'}, {'choices': []}, {'choices': None}, [], {'choices': [{'message': None}]}):
+            with self.subTest(reply=reply), \
+                    mock.patch.object(rv.urllib.request, 'urlopen', lambda *a, **k: io.BytesIO(json.dumps(reply).encode())), \
+                    self.assertRaises(ValueError):
+                rv.endpoint(1)('s', 'u')
+
+    def test_a_grain_with_uncommitted_edits_is_not_reviewed(self):
+        entry = {**self.grain('a.ipynb'), 'head': 'head*'}
+        with tempfile.TemporaryDirectory() as state:
+            self.assertIn('uncommitted edits', rv.review_grain(self.reviewer, state, 'g1', entry, lambda p: p))
+            self.assertEqual((self.asked, os.listdir(state)), ([], []))
+            os.makedirs(os.path.join(state, 'review'))              # written by the version before: worth nothing
+            with open(rv.review_path(state, 'g1'), 'w', encoding='utf-8') as fh:
+                json.dump({'head': 'head*', 'files': {}, 'skipped': {'a.ipynb': 'not readable'}}, fh)
+            self.assertIsNone(rv.load_review(state, 'g1', 'head*'))
 
     def test_verdicts_are_filed_under_the_path_of_the_grain(self):
         entry = self.grain('old/a.ipynb')

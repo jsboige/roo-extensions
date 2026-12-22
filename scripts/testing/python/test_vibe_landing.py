@@ -1132,6 +1132,31 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual((b['state'], b['verdict']['kind']), ('HELD', 'content'))
         self.assertIn('answer not usable twice', self.org.to_repair(self.ledger())['g1-gametheory-b'])
 
+    def test_a_campaign_grain_with_uncommitted_edits_waits_for_its_commit(self):
+        wt = [self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+              for nb in ('a', 'b', 'c')][1]
+        self.facts[wt]['dirty'] = ['GT/b.ipynb']
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews(), [['g1-gametheory-a', 'g1-gametheory-c']])
+        self.assertEqual([r[0] for r in self.world.relays()], ['g1-gametheory-a', 'g1-gametheory-c', '@open'])
+        led = self.ledger()
+        self.assertEqual((led['grains']['g1-gametheory-b']['state'], led['grains']['g1-gametheory-b']['verdict']['kind']),
+                         ('HELD', 'content'))
+        self.assertIn('uncommitted edits', self.org.to_repair(led)['g1-gametheory-b'])
+        self.facts[wt].update(dirty=[], head='committed')               # its new head is read, then relayed
+        self.t = T0 + dt.timedelta(hours=vl.BATCH_WAIT_H)
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews()[1:], [['g1-gametheory-b']])
+        self.assertEqual([r[0] for r in self.world.relays()][3:], ['g1-gametheory-b', '@open'])
+
+    def test_only_the_reviewed_campaign_asks_the_relay_for_a_review(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g1-casestudies-z', '17636', ['C/z.ipynb'], T0 - dt.timedelta(hours=1))
+        self.org.cmd_land()
+        self.assertEqual({r[0]: '--reviewed' in r for r in self.world.relays()},
+                         {'g1-gametheory-a': True, 'g1-gametheory-b': True, '@open': False, 'g1-casestudies-z': False})
+
     def test_a_batch_the_reading_leaves_with_one_notebook_waits(self):
         for nb in ('a', 'b'):
             self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))

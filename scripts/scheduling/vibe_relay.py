@@ -788,6 +788,8 @@ def main():
                     help='relay under 20 diff lines (grouped batch payload only, §A bis)')
     ap.add_argument('--allow-unseen-numbers', action='store_true',
                     help='do not gate on numbers absent from the notebook corpus (manual review done)')
+    ap.add_argument('--reviewed', action='store_true',
+                    help='leave out any notebook without a second reading (vibe_review.py) of the grain head')
     ap.add_argument('--series', help='sub-series label (#13410 contract, 2026-11-30: one PR = one sub-series). '
                                      'With a grain: commit it on the series branch, no push, no PR. '
                                      'With grain "@open": push the series branch and open the sub-series PR')
@@ -884,6 +886,12 @@ def main():
         # differs and merge-file reports a conflict on a clean merge (g30, 30/11).
         if b'\r\n' in new_b and base_b is not None and b'\r\n' not in base_b:
             new_b = new_b.replace(b'\r\n', b'\n')
+        if (review or a.reviewed) and path.endswith('.ipynb'):
+            # the review read the commit, the relay takes the file: they must be the same notebook
+            done = git('show', f'HEAD:{src}', cwd=wt, check=False, binary=True)
+            if done.returncode or done.stdout.replace(b'\r\n', b'\n') != new_b.replace(b'\r\n', b'\n'):
+                report.append((path, 'edited since the commit the second reading is made on - skip'))
+                continue
         if main_b is None:
             report.append((path, 'unreadable at origin/main - skip'))
             continue
@@ -969,9 +977,9 @@ def main():
         if probs:
             report.append((path, f'INVALID: {probs}'))
             continue
-        if review and judged is None and path.endswith('.ipynb'):
-            why = (review.get('skipped') or {}).get(src) or 'not in the review'
-            report.append((path, f'without a second reading while the grain has one ({why}) - skip'))
+        if (review or a.reviewed) and judged is None and path.endswith('.ipynb'):
+            why = ((review.get('skipped') or {}).get(src) or 'not in the review') if review else 'no review of this head'
+            report.append((path, f'without a second reading ({why}) - skip'))
             continue
         new_b = info.pop('bytes', new_b)
         if left:

@@ -11,7 +11,7 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   RUNNING     the worker holds its per-grain lock, or the dispatch is younger than the run window
   NOOP        the run ended without touching the targets (terminal)
   CHECKPOINT  HEAD moved past the payload base: to land
-  DIRTY       uncommitted edits on the base: to land
+  DIRTY       uncommitted edits on the base: to land, except in a campaign read a second time
   BATCHED     committed on a local sub-series branch, the batch PR is not open yet
   HELD        a recorded reason the grain does not land now (gate, content, campaign, collision,
               batch-wait, error, manual)
@@ -45,7 +45,8 @@ notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other cam
 per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
 its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
 a sibling instead of opening. A campaign opens at most DAILY_PRS PRs a day, and each of its grains
-is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. Grains that
+is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. What is read
+is a commit, so a grain with uncommitted edits is HELD, TO REPAIR, until they are committed. Grains that
 wait for the cap or for their reading still count as orphans: the feeder dispatches nothing new while
 paid work is waiting, on purpose.
 
@@ -1228,7 +1229,16 @@ class Landing:
         """The grains of a campaign batch whose readings another model has read on their head.
 
         The reviews missing are made here, by the local endpoint; when it is down, the grains wait untouched:
-        nothing of a campaign opens unread. A grain it gave no usable answer on, pass after pass, is named."""
+        nothing of a campaign opens unread. A grain it gave no usable answer on, pass after pass, is named, and
+        so is one with uncommitted edits: a review is bound to a commit, which does not hold them."""
+        loose = [g for g in gids if vibe_review.uncommitted(grains[g].get('head'))]
+        for g in loose:
+            why = 'uncommitted edits in its worktree, the second reading reads a commit: commit them or drop them'
+            self.say(f'  {g}: HELD [content] {why}')
+            with self.ledger() as led:
+                self._set_verdict(led['grains'][g], 'HELD', 'content', why, grains[g].get('head'))
+        gids = [g for g in gids if g not in loose]
+
         def missing():
             return [g for g in gids if not vibe_review.load_review(self.cfg['relay_state'], g, grains[g].get('head'))]
         todo = missing()
@@ -1285,6 +1295,8 @@ class Landing:
         if exclude:
             args += ['--exclude', *exclude, '--exclude-note',
                      f'superseded by the later generation {", ".join(owners or [])}']
+        if str(issue) in SERIES_ISSUES:
+            args.append('--reviewed')                         # the relay refuses what no review of its head covers
         if head and e.get('numbers_checked') == head:
             args.append('--allow-unseen-numbers')             # checked by hand on this very head
         self.say(f'  {gid}: relaying head {str(head)[:12]}{" into batch " + label if label else ""} ...')

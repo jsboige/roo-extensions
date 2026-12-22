@@ -201,8 +201,41 @@ class PerFilePass(GitFixture):
         with open(path, 'w', encoding='utf-8') as fh:
             json.dump({**rec, 'files': {}, 'skipped': {OLD: 'not readable'}}, fh)
         verdicts, _, out = self.run_relay(OLD)
-        self.assertIn('without a second reading while the grain has one (not readable)', verdicts[OLD])
+        self.assertIn('without a second reading (not readable)', verdicts[OLD])
         self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
+    def test_a_notebook_edited_after_its_review_is_not_relayed(self):
+        # review of 6af706ca: the reader reads the commit, the relay took the file
+        self.write(self.grain, OLD, notebook((4, 'Good on x4.')))
+        self.second_reading(self.commit(self.grain, 'grain'), OLD, ('Good on x4.', 'ok', None))
+        self.assertEqual(self.run_relay(OLD, args=('--reviewed',))[1][-1], 'Good on x4.')
+        self.write(self.grain, OLD, notebook((3, 'Nobody read this.'), (4, 'Good on x4.')))
+        for args in ((), ('--reviewed',)):
+            with self.subTest(args=args):
+                verdicts, cells, out = self.run_relay(OLD, args=args)
+                self.assertIsNone(cells)
+                self.assertIn('edited since the commit', verdicts[OLD])
+                self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+        self.commit(self.grain, 'the edit, committed: a new head, with no review of its own')
+        verdicts, cells, out = self.run_relay(OLD, args=('--reviewed',))
+        self.assertIn('without a second reading (no review of this head)', verdicts[OLD])
+        self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
+    def test_line_endings_are_not_an_edit(self):
+        def rewrite(newline):
+            with open(os.path.join(self.grain, OLD), 'w', encoding='utf-8', newline=newline) as fh:
+                fh.write(notebook((4, 'Good on x4.')))
+        for committed, on_disk in (('\n', '\r\n'), ('\r\n', '\r\n')):
+            with self.subTest(committed=committed, on_disk=on_disk):
+                rewrite(committed)
+                self.second_reading(self.commit(self.grain, 'grain'), OLD, ('Good on x4.', 'ok', None))
+                rewrite(on_disk)
+                self.assertTrue(self.run_relay(OLD, args=('--reviewed',))[0][OLD].startswith('OK '))
+
+    def test_a_grain_outside_a_reviewed_campaign_still_lands_its_uncommitted_work(self):
+        self.write(self.grain, OLD, notebook((4, 'Good on x4.')))
+        _, cells, _ = self.run_relay(OLD)
+        self.assertIn('Good on x4.', cells)
 
     def test_a_reading_without_a_place_is_not_lost_when_the_rest_is_refused(self):
         self.write(self.grain, OLD, notebook((2, 'Paid A.'), (2, 'Paid reading B.'), (4, 'Filler on x4.')))

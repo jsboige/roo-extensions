@@ -18,7 +18,8 @@ chat endpoint (vibe_chat_bridge.py), and the verdicts go to <relay state>/review
           corriger  relayed with `text`, the same reading minus or with one sentence rewritten
           retirer   not relayed; an edited cell keeps main's version
 
-The relay applies a review only on the grain's head it was made on. Nothing here writes to a repository.
+The relay applies a review only on the grain's head it was made on, and to the notebook as that head holds it.
+What is read is a commit: a grain with uncommitted edits is not reviewed. Nothing here writes to a repository.
 
 Usage
   python scripts/scheduling/vibe_review.py [grain ...] [--port 8391] [--parallel 2] [--again]
@@ -130,21 +131,31 @@ def flaw(was, text, known=''):
 
 
 def parse(answer, texts, known=''):
-    """{cell id: {verdict, motifs, text}} of an answer that judges every reading of `texts`, else ValueError."""
-    m = re.search(r'\{.*\}', answer, re.S)
-    found = {str(c.get('id')): c for c in json.loads(m.group(0))['cellules']} if m else {}
+    """{cell id: {verdict, motifs, text}} of an answer that judges every reading of `texts`, else ValueError.
+
+    Any other shape is a ValueError too: only that one is asked again, then recorded as no answer."""
+    m = re.search(r'\{.*\}', answer, re.S) if isinstance(answer, str) else None
+    told = json.loads(m.group(0)) if m else {}
+    cells = told.get('cellules')
+    if not isinstance(cells, list) or not all(isinstance(c, dict) for c in cells):
+        raise ValueError('no list of verdicts in the answer')
+    json.dumps(told, ensure_ascii=False).encode('utf-8')      # a lone surrogate could not be recorded
+    found = {str(c.get('id')): c for c in cells}
     got = {}
     for cid in texts:
         c = found.get(str(cid))
         if c is None or c.get('verdict') not in VERDICTS:
             raise ValueError(f'no verdict for the reading {cid}')
         text = c.get('texte_corrige') if c['verdict'] == 'corriger' else None
-        if c['verdict'] == 'corriger' and not (text or '').strip():
+        if c['verdict'] == 'corriger' and not (isinstance(text, str) and text.strip()):
             raise ValueError(f'the reading {cid} is to correct and no text is given')
+        motifs = c.get('motifs') or []
+        if not isinstance(motifs, list) or not all(isinstance(x, dict) for x in motifs):
+            raise ValueError(f'the grounds given for the reading {cid} are not a list')
         wrong = flaw(texts[cid], text, known) if text else None
         if wrong:
             raise ValueError(f'the corrected reading {cid} is not usable: {wrong}')
-        got[cid] = {'verdict': c['verdict'], 'motifs': c.get('motifs') or [], 'text': text}
+        got[cid] = {'verdict': c['verdict'], 'motifs': motifs, 'text': text}
     return got
 
 
@@ -191,7 +202,11 @@ def endpoint(port, timeout=1500):
         req = urllib.request.Request(f'http://127.0.0.1:{port}/v1/chat/completions', body,
                                      {'Content-Type': 'application/json'})
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.load(r)['choices'][0]['message']['content']
+            reply = json.load(r)
+        try:
+            return reply['choices'][0]['message']['content']
+        except (KeyError, IndexError, TypeError):
+            raise ValueError('the endpoint answered without a message') from None
     return ask
 
 
@@ -199,9 +214,16 @@ def review_path(state, gid):
     return os.path.join(state, 'review', f'{gid}.json')
 
 
+def uncommitted(head):
+    """The ledger writes `<commit>*` for a grain edited since that commit: nothing names what it holds."""
+    return str(head or '').endswith('*')
+
+
 def load_review(state, gid, head, partial=False):
     """The review of a grain made on this very head, or None. `partial`: also one that still has notebooks
     without an answer (`open`), which the landing does not accept."""
+    if uncommitted(head):
+        return None
     try:
         with open(review_path(state, gid), encoding='utf-8') as fh:
             rec = json.load(fh)
@@ -216,6 +238,8 @@ def review_grain(reviewer, state, gid, entry, resolve, again=False):
     Verdicts are filed under the grain's own path, which does not move when main renames the notebook. A
     notebook that cannot be rebuilt is named and left to the relay's own verdict. One the reader gave no
     usable answer on stays `open`: the review counts for nothing yet, what is read is not asked again."""
+    if uncommitted(entry['head']):
+        return f'{gid}: NOT REVIEWED - uncommitted edits in its worktree'
     before = {} if again else load_review(state, gid, entry['head'], partial=True) or {}
     files, skipped, open_ = dict(before.get('files') or {}), {}, {}
     for path in entry.get('files') or []:
