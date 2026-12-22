@@ -574,6 +574,32 @@ const VERB_ENVELOPE =
   "|" + CMD_PREFIX +
   "|" + PS_GRAMMARS.dash.envelope +
   "|" + BASH_ENVELOPE + ")";
+// Regle de temps (revue rx#5449, 21/12) : un texte sans aucun interrupteur
+// terminal ne peut ouvrir aucune enveloppe PowerShell — le motif de l'enveloppe
+// (`PS_GRAMMARS.dash.envelope`) l'exige. Le test de presence est une condition
+// NECESSAIRE : construit sur le motif de l'interrupteur terminal lui-meme
+// (`psTerminal`, prefixe de la grammaire), il ne peut pas manquer une forme que
+// l'enveloppe accepterait. Il eteint deux lectures quadratiques mesurees sur
+// `main` (`powershell -x ` et `powershell -x "` repetes : l'etoile de
+// commutateurs consomme la chaine des `-x <mot>` puis echoue, et le motif etait
+// relance a chaque `powershell` — 8,6 s a 8000 sur `main`, 9,7 s sur la tete
+// rebasee). Le parcours principal garde la grammaire `-` sous les deux outils
+// (#5536) : c'est son interrupteur terminal qui est teste ici.
+const PS_TERMINAL_RE = new RegExp(psTerminal("-"), "i");
+// La meme pour la grammaire `[-/]`, que la relecture du corps emploie sous
+// l'outil PowerShell (#5536) : son interrupteur terminal lit aussi `/Command`,
+// que celui de la grammaire `-` ne voit pas — tester celui-la sur un texte
+// qui ne porte que la forme `/` laisserait passer l'enveloppe sans la relire.
+const PS_SLASH_TERMINAL_RE = new RegExp(psTerminal("[-/]"), "i");
+// L'enveloppe sans l'alternative PowerShell, pour un texte qui ne porte aucun
+// interrupteur terminal : l'alternative ne peut pas y matcher, la retirer ne
+// change aucun verdict (meme groupe de capture, meme ordre).
+const VERB_ENVELOPE_NO_PS =
+  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  VERB_ASSIGN +
+  "|" + CMD_CHAIN +
+  "|" + CMD_PREFIX +
+  "|" + BASH_ENVELOPE + ")";
 
 // Verbe d'affichage en position de commande : debut, apres un separateur shell,
 // apres une enveloppe (sudo, env, cmd, powershell) ou un mot-cle, ou un prefixe
@@ -641,11 +667,12 @@ const VERB_HEAD =
 // commentaire qui contient `<#`, plus de quatre commentaires consecutifs.
 // Voir la doc.
 const BLOCK_COMMENT = String.raw`(?:<#(?:(?!#>|<#)[\s\S]){0,1024}#>\s*){0,4}`;
-const VERB_PATTERN = new RegExp(
+function verbPatternSource(envelope) {
+  return (
   // branche 1 : un separateur shell (sans le guillemet), le debut du texte, une
   // affectation de PowerShell ou un `$(`, puis une chaine d'enveloppes et la
   // tete du verbe.
-  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?${BLOCK_COMMENT}(?:${VERB_ENVELOPE})*${VERB_HEAD}` +
+  String.raw`(?:^|[${VERB_SEP_NOQUOTE}]|\$\(|${PS_ASSIGN})\s*(?:&\s*)?${BLOCK_COMMENT}(?:${envelope})*${VERB_HEAD}` +
   // branche 2 : un guillemet, puis une chaine d'enveloppes BORNEE (4 au plus),
   // puis la tete du verbe. La chaine est bornee parce qu'un guillemet est un
   // debut de lecture : sans la borne, chaque guillemet relirait la suite de la
@@ -662,11 +689,16 @@ const VERB_PATTERN = new RegExp(
   // par un autre chemin) ; `main` + #5317 les refuse toutes les six.
   // Le nombre d'enveloppes est borne, la lecture depuis un guillemet est donc
   // bornee elle aussi : les familles mesurees restent sous 0,3 s (12/12).
-  String.raw`|"\s*(?:${VERB_ENVELOPE}){0,4}${BLOCK_COMMENT}${VERB_HEAD}` +
+  String.raw`|"\s*(?:${envelope}){0,4}${BLOCK_COMMENT}${VERB_HEAD}` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
-  String.raw`|([${VERB_SEP}]\s*)`,
-  "gi"
-);
+  String.raw`|([${VERB_SEP}]\s*)`
+  );
+}
+const VERB_PATTERN = new RegExp(verbPatternSource(VERB_ENVELOPE), "gi");
+// Regle de temps (revue rx#5449, 21/12) : un texte sans interrupteur terminal
+// (cf. PS_TERMINAL_RE) est lu sans l'alternative PS_ENVELOPE, qui ne peut pas y
+// matcher ; meme source, meme groupe de capture (branches 1 et 2).
+const VERB_PATTERN_NO_PS = new RegExp(verbPatternSource(VERB_ENVELOPE_NO_PS), "gi");
 
 // --- #5331, revue ai-01 12/12 23:46Z : la ZONE cmd.exe ------------------------
 //
@@ -837,17 +869,38 @@ const CMD_CARET_VERB_RE = new RegExp(
 // alors que `main`, #5317 seule et cette branche seule les passent.
 // Meme contrat qu'une expression globale : `lastIndex` se lit et s'ecrit, et
 // un echec de `exec` le remet a zero.
+let verbLastIndex = 0;
+// Regle de temps (revue rx#5449, 21/12) : le test d'interrupteur terminal relit
+// tout le texte. `exec` est rappele pour chaque correspondance du MEME texte
+// (20 000 verbes sur 254 Ko : 2 167 ms sur ai-01, 116 ms sur `main`) : le test
+// est fait une fois par texte, retenu avec le texte qui l'a produit.
+let verbTestedText = null;
+let verbHasTerminal = false;
 const VERB_RE = {
   exec(text) {
+    // Regle de temps (revue rx#5449, 21/12) : sans interrupteur terminal dans
+    // le texte, PS_ENVELOPE ne peut matcher nulle part (cf. PS_TERMINAL_RE).
+    if (text !== verbTestedText) {
+      verbTestedText = text;
+      verbHasTerminal = PS_TERMINAL_RE.test(text);
+    }
+    const re = verbHasTerminal ? VERB_PATTERN : VERB_PATTERN_NO_PS;
+    re.lastIndex = verbLastIndex;
     let m;
-    while ((m = VERB_PATTERN.exec(text)) !== null) if (m[1] === undefined) return m;
+    while ((m = re.exec(text)) !== null) {
+      if (m[1] === undefined) {
+        verbLastIndex = re.lastIndex;
+        return m;
+      }
+    }
+    verbLastIndex = 0;
     return null;
   },
   get lastIndex() {
-    return VERB_PATTERN.lastIndex;
+    return verbLastIndex;
   },
   set lastIndex(value) {
-    VERB_PATTERN.lastIndex = value;
+    verbLastIndex = value;
   },
 };
 
@@ -1602,11 +1655,12 @@ function blockClosers(text) {
 // de la commande interne -- et la cible est lue (`type\;.env`). Ailleurs il
 // ferme toujours. `quote0` : le guillemet qui ouvrait l'argument du verbe, deja
 // consomme par la regle de la zone (null sinon).
-function segmentEnd(command, from, limit, cmd, quote0) {
+function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
   let quote = quote0 || null;
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
   const stop = limit === undefined ? command.length : Math.min(limit, command.length);
+  let psClose = -2; // cf. #5439 ci-dessous : -2 rien mesure, -1 aucune fermeture jusqu'a stop
   let blockEnd = -1; // fin (exclue) du commentaire de bloc ouvert
   for (let i = from; i < stop; i++) {
     const c = command[i];
@@ -1622,6 +1676,29 @@ function segmentEnd(command, from, limit, cmd, quote0) {
         inOpener = false;
       }
       continue;
+    }
+    // #5439 : dans l'argument cite d'une enveloppe PowerShell (psBlock), un
+    // commentaire de BLOC `<# ... #>` est du texte mort pour PowerShell : un
+    // `;`, un `|`, un `&` ou une fin de ligne qui s'y trouve ne ferme donc pas
+    // le segment — `Get-Content <# ; #> .env` et la forme sur deux lignes
+    // lisent `.env` (mesure shell reel, 5.1 et 7). Bloc non ferme (ou ferme
+    // apres la borne) : rien n'est saute, le texte reste dans le scan (fail
+    // closed, comme stripComments).
+    // Regle de temps (revue rx#5449, 21/12) : `psClose` retient la premiere
+    // fermeture `#>` trouvee (-1 : aucune jusqu'a `stop`). Un `<#` suivant la
+    // reutilise ; la recherche ne depasse pas `stop` (une fermeture a la borne
+    // ou au-dela ne fait rien sauter) et chaque recherche soit parcourt une
+    // plage neuve, soit conclut pour de bon : le cout reste lineaire (40 000
+    // `<#` non fermes : 3 472 ms sur ai-01, 81 ms sur `main`).
+    if (psBlock && quote === null && c === "<" && command[i + 1] === "#") {
+      if (psClose !== -1 && psClose < i + 2) {
+        const off = command.slice(i + 2, stop).indexOf("#>");
+        psClose = off === -1 ? -1 : i + 2 + off;
+      }
+      if (psClose !== -1) {
+        i = psClose + 1;
+        continue;
+      }
     }
     if (quote === "'") {
       if (c === "'") {
@@ -1976,6 +2053,252 @@ function isGlue(map, j) {
   return j > 0 && map[j] !== map[j - 1] + 1;
 }
 
+// #5439 : l'argument cite d'une enveloppe PowerShell, lu depuis l'outil Bash.
+// Depuis Git Bash, `powershell -c "Get-Content <# x #> .env"` retire les
+// guillemets et passe le texte a PowerShell, qui lit `<# ... #>` comme un
+// commentaire de BLOC et `.env` comme l'operande. Le scan du segment lisait ce
+// texte avec les regles de commentaire de BASH : le `#` de `#>` (precede d'un
+// blanc) ouvrait un commentaire de LIGNE qui avalait `.env` — 5 formes lues
+// passaient (mesure web1 15/12, reproduite sur web2 16/12 ; meme forme en
+// guillemets simples). Sous `bash -c`, le lexer reste bash : rien ne change.
+// Quand une enveloppe `powershell`/`pwsh ... -c|-command` ouvre un argument
+// cite (guillemets doubles ou simples), le texte de cet argument est du code
+// PowerShell : les commentaires s'y lisent avec les regles de PowerShell
+// (stripComments(..., "PowerShell") : bloc `<# ... #>`, backtick d'echappement).
+// Le guillemet fermant se cherche comme le fait bash, shell qui lance
+// l'enveloppe : `\` echappe le caractere suivant entre guillemets doubles
+// (\\" ferme, \\\" ne ferme pas) ; entre guillemets simples, tout est litteral.
+//
+// Une ZONE, pas un argument a la fois : de la premiere citation de la commande
+// a la fermeture de sa derniere citation. La premiere version lisait UN
+// argument cite, depuis le guillemet qui suivait l'interrupteur, et le segment
+// d'un verbe n'y entrait que s'il commencait AVANT cette fermeture. Mesure en
+// shell reel sur web2 (16/12, Git Bash -> powershell.exe 5.1 et pwsh 7.7.1,
+// fixture synthetique) : 54 formes lisaient la cible et passaient.
+//   - le verbe seul dans la premiere chaine, le bloc dans une autre
+//     (`-c "Get-Content" "<# x #> .env"`) : le segment du verbe commence au
+//     guillemet FERMANT de sa propre chaine ;
+//   - une cible citee apres le bloc (`-c "Get-Content" "<# x #>" ".env"`) ;
+//   - `$'…'` et `$"…"` : le `$` est entre l'interrupteur et le guillemet ;
+//   - une continuation de ligne dans l'enveloppe (`-c \` + fin de ligne) : les
+//     plages etaient lues sur le texte brut, le verbe trouve sur le texte joint ;
+//   - l'executable cite (`"<chemin>/powershell.exe" -c "…"`) : un guillemet
+//     suit le nom ;
+//   - `-cwa`, `-CommandWithArgs`, et les prefixes admis (`-co`, `-com`,
+//     `-comm`) : absents du motif ;
+//   - un interrupteur a argument (`-ExecutionPolicy Bypass -c "…"`) ;
+//   - sans interrupteur : la chaine est la commande par defaut
+//     (`powershell.exe "Get-Content <# x #> .env"`).
+//   - une substitution de commande, un accent grave ou une redirection entre
+//     le nom et la commande (`2>/dev/null -c "…"`, `$(echo -c) "…"`) : le
+//     parcours s'arretait sur ce caractere (5 formes, mesure du meme jour).
+// La zone est donc lue par un parcours (psWalk) : le nom, son guillemet
+// fermant, puis jusqu'a la premiere citation — c'est la commande, que `-c…`
+// l'annonce ou non — les interrupteurs (un mot nu qui suit l'un d'eux est son
+// argument), les substitutions de commande, les redirections et leur cible,
+// les continuations de ligne. Un interrupteur `-f…` (`-File` et ses prefixes)
+// annonce un chemin de script : la commande n'est plus lue, l'enveloppe
+// n'ouvre rien. Ce qui n'est pas cite reste a bash (un `<#` nu y est une
+// redirection) : la zone finit a la fermeture de la derniere citation, avant
+// la fin de la commande bash (separateur, parenthese, commentaire de ligne,
+// fin de ligne). Une citation ou une substitution non fermee : la zone va
+// jusqu'a la fin du texte (fail closed).
+// La zone est lue aussi sur le texte JOINT (continuations retirees) et
+// repliquee dans le texte brut.
+const PS_NAME_RE = /(?:powershell|pwsh)(?:\.exe)?(?![\w])/gi;
+
+// Fin d'une citation, comme la lit bash : l'antislash echappe le caractere
+// suivant (`\"` ne ferme pas), sauf entre guillemets simples ; `$'…'` et `$"…"`
+// portent le meme antislash. -1 : guillemet non ferme.
+function psQuoteEnd(text, i) {
+  const dollar = text[i] === "$";
+  const q = text[i + (dollar ? 1 : 0)];
+  let k = i + (dollar ? 2 : 1);
+  while (k < text.length && text[k] !== q) k += (q !== "'" || dollar) && text[k] === "\\" ? 2 : 1;
+  return k < text.length ? k + 1 : -1;
+}
+
+// Fin d'une substitution de commande bash : `$(` … `)` (imbriquee) ou un accent
+// grave ouvert ; les citations a l'interieur sont sautees. -1 : non fermee.
+function psSubstEnd(text, i) {
+  if (text[i] === "`") {
+    let k = i + 1;
+    while (k < text.length && text[k] !== "`") k += text[k] === "\\" ? 2 : 1;
+    return k < text.length ? k + 1 : -1;
+  }
+  let depth = 0;
+  let k = i;
+  while (k < text.length) {
+    const c = text[k];
+    if (c === "\\") {
+      k += 2;
+    } else if (c === "'" || c === '"') {
+      const e = psQuoteEnd(text, k);
+      if (e === -1) return -1;
+      k = e;
+    } else {
+      if (c === "$" && text[k + 1] === "(") {
+        depth += 1;
+        k += 1;
+      } else if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) return k + 1;
+      }
+      k += 1;
+    }
+  }
+  return -1;
+}
+
+// Fin d'une redirection et de sa cible : `2>/dev/null`, `< nul`, `3>&1`,
+// `&>f`, `<<< s`, `<<'EOF'` (l'operateur, puis un descripteur ou un mot).
+// -1 : operateur non reconnu.
+function psRedirectEnd(text, i) {
+  const m = /^(?:[0-9]*[<>]|&>)/.exec(text.slice(i, i + 5));
+  if (m === null) return -1;
+  let k = i + m[0].length;
+  while (text[k] === ">" || text[k] === "<" || text[k] === "&") k += 1;
+  if (text[k - 1] === "&" && /[0-9-]/.test(text[k] || "")) return k + 1;
+  while (text[k] === " " || text[k] === "\t") k += 1;
+  if (text[k] === '"' || text[k] === "'" || (text[k] === "$" && (text[k + 1] === '"' || text[k + 1] === "'"))) {
+    return psQuoteEnd(text, k);
+  }
+  let j = k;
+  while (j < text.length && !/[\s"'`;|&<>()]/.test(text[j])) j += 1;
+  return j;
+}
+
+// Parcours d'une commande bash simple, depuis la fin du nom de l'enveloppe
+// jusqu'a la sienne : separateur, parenthese, commentaire de ligne, fin de
+// ligne. Rend `first` : la premiere citation, ou la premiere substitution de
+// commande (`$(…)`, accents graves) si elle vient avant — la zone y commence ;
+// `last` : la fermeture de la derniere citation ; `stop` : ou reprendre la
+// recherche du nom suivant. Une substitution ou une citation non fermee : la
+// zone va jusqu'a la fin du texte (fail closed). Un mot nu qui suit un
+// interrupteur est son argument (`-ExecutionPolicy Bypass`).
+function psWalk(text, i) {
+  let first = -1;
+  let last = -1;
+  const wide = () => {
+    const nl = text.slice(first).search(/[\n\r]/);
+    return nl === -1 ? text.length - 1 : first + nl - 1;
+  };
+  while (i < text.length) {
+    const c = text[i];
+    if (/\s/.test(c)) {
+      if (c === "\n" || c === "\r") break;
+      i += 1;
+      continue;
+    }
+    // une continuation de ligne dans l'enveloppe (`powershell.exe \` + fin de ligne)
+    if (c === "\\" && (text[i + 1] === "\r" || text[i + 1] === "\n")) {
+      i += text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+      continue;
+    }
+    if ((c === "$" && text[i + 1] === "(") || c === "`") {
+      if (first === -1) first = i;
+      const k = psSubstEnd(text, i);
+      if (k === -1) return { first, last: text.length - 1, stop: text.length };
+      i = k;
+      continue;
+    }
+    if (
+      c === "<" ||
+      c === ">" ||
+      (c === "&" && text[i + 1] === ">") ||
+      (/[0-9]/.test(c) && /^[0-9]*[<>]/.test(text.slice(i, i + 4)))
+    ) {
+      const k = psRedirectEnd(text, i);
+      if (k === -1) return { first, last: first === -1 ? -1 : text.length - 1, stop: text.length };
+      i = k;
+      continue;
+    }
+    if (c === '"' || c === "'" || (c === "$" && (text[i + 1] === '"' || text[i + 1] === "'"))) {
+      const k = psQuoteEnd(text, i);
+      if (k === -1) return { first: first === -1 ? i : first, last: text.length - 1, stop: text.length };
+      if (first === -1) first = i;
+      last = k - 1;
+      i = k;
+      continue;
+    }
+    if (c === "#" && /\s/.test(text[i - 1])) break;
+    if (first === -1 && c === "-" && /[A-Za-z]/.test(text[i + 1] || "")) {
+      if (text[i + 1].toLowerCase() === "f") break; // -File : un script, pas une commande
+      let j = i + 1;
+      while (j < text.length && /\w/.test(text[j])) j += 1;
+      i = j;
+      continue;
+    }
+    // un mot nu : l'argument d'un interrupteur, ou un fragment de chemin
+    let j = i;
+    while (j < text.length && !/[\s"'`;|&<>()]/.test(text[j])) j += 1;
+    if (j === i) break;
+    i = j;
+  }
+  return { first, last: last === -1 && first !== -1 ? wide() : last, stop: i };
+}
+
+function psZonesOf(text, out) {
+  PS_NAME_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_NAME_RE.exec(text)) !== null) {
+    let i = m.index + m[0].length;
+    if (text[i] === '"' || text[i] === "'") i += 1; // guillemet fermant du chemin cite
+    if (!/\s/.test(text[i])) continue;
+    const walk = psWalk(text, i);
+    if (walk.first !== -1) out.push([walk.first, walk.last]);
+    // chaque enveloppe lit une region disjointe : le parcours reste lineaire
+    PS_NAME_RE.lastIndex = Math.max(PS_NAME_RE.lastIndex, Math.min(walk.stop, text.length));
+  }
+}
+
+function psZones(text) {
+  const zones = [];
+  psZonesOf(text, zones);
+  CONTINUATION_RE.lastIndex = 0;
+  if (CONTINUATION_RE.test(text)) {
+    const { joined, map } = joinContinuations(text);
+    const joinedZones = [];
+    psZonesOf(joined, joinedZones);
+    for (const z of joinedZones) {
+      const a = map[z[0]];
+      const b = map[Math.min(z[1], map.length - 1)];
+      if (a !== undefined && b !== undefined) zones.push([a, b]);
+    }
+  }
+  // Regle de temps (revue rx#5449, 21/12) : chaque parcours rend des zones
+  // ascendantes et disjointes, mais les deux listes se concatenent dans un
+  // ordre quelconque. Triees et fusionnees une fois, `inPsZones` repond par
+  // dichotomie. Un balayage lineaire par segment coutait verbes x zones
+  // (8 000 zones et 8 000 verbes : 968 ms, 90 ms sur `main`).
+  zones.sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const z of zones) {
+    const last = merged[merged.length - 1];
+    if (last && z[0] <= last[1]) {
+      if (z[1] > last[1]) last[1] = z[1];
+    } else {
+      merged.push([z[0], z[1]]);
+    }
+  }
+  return merged;
+}
+
+// `from` tombe-t-il dans une des zones (triees par debut, disjointes) ?
+function inPsZones(zones, from) {
+  let lo = 0;
+  let hi = zones.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const z = zones[mid];
+    if (from < z[0]) hi = mid - 1;
+    else if (from > z[1]) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
 // Le segment du verbe : ses jetons, ses ancres, ses cibles. isole pour que la
 // passe sur le texte brut et la passe sur le texte joint(#5291) partagent la
 // meme lecture.
@@ -2110,7 +2433,20 @@ function classifyTokens(tokens, cwd, anchors) {
 }
 
 function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
-  const end = segmentEnd(text, from, bound === undefined ? text.length : bound, cmd, quote0);
+  // #5439 : le debut du segment (`from`) suit toujours le verbe matche, y
+  // compris quand le motif part du guillemet ouvrant (branche 2 de
+  // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est. La borne
+  // est incluse : le segment d'un verbe seul dans sa chaine commence au
+  // guillemet fermant de celle-ci.
+  const psQuoted = ctx && ctx.psQuotes && inPsZones(ctx.psQuotes, from);
+  const end = segmentEnd(
+    text,
+    from,
+    bound === undefined ? text.length : bound,
+    cmd,
+    quote0,
+    psQuoted
+  );
   const raw = text.slice(from, end);
   // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
   // PowerShell, et la ou PowerShell est le lexer (cf. topLevelMap). Le
@@ -2146,7 +2482,11 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   // PowerShell 5.1, et `cmd //c "type a.txt # .env"` depuis Git Bash (mesure
   // 14/12 sur ce siege, cmd.exe 10.0.26100 : marqueur imprime). Retire, il
   // laissait la cible hors du scan : exit 0 la ou `main` refuse.
-  const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, ctx.tool) : s);
+  // #5439 : dans l'argument cite d'une enveloppe PowerShell ouverte sous un
+  // autre outil (Bash), PowerShell est le lexer — les commentaires s'y lisent
+  // avec ses regles (bloc `<# ... #>`, cf. psQuoted calcule plus haut).
+  const commentTool = psQuoted ? "PowerShell" : ctx && ctx.tool;
+  const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, commentTool) : s);
   // #5315, famille 3 : sous PowerShell, la virgule separe les operandes.
   const psComma = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
   const segRead = readable(seg);
@@ -2918,6 +3258,10 @@ function variants(tok) {
 // saute (ce texte est deja relu comme corps, ou n'est pas du tout un corps).
 const PS_BODY_EXPLICIT_RE = new RegExp(PS_GRAMMARS.slash.envelope, "gi");
 const PS_BODY_IMPLICIT_RE = new RegExp(psImplicitEnvelope("[-/]", PS_VALUE_SLASH), "gi");
+// #5538 : apres `-File <script>`, tout est argument du script, rien n'est relu.
+// L'etoile implicite s'arrete sur le nom du script : quand `-File` est le
+// dernier interrupteur consomme, ce qui suit n'est pas une commande.
+const PS_IMPLICIT_FILE_RE = new RegExp("[" + PS_SP + "]" + psFileSwitch("[-/]") + PS_SP_PLUS + "$", "i");
 // Le jeton d'arret d'analyse `--%` en tete d'un jeton (collé ou non a sa
 // suite), sous l'outil PowerShell seulement : il est retire, l'espace qui le
 // precede est garde.
@@ -2977,6 +3321,7 @@ function psEnvelopeBodies(text, tool) {
     let m;
     while ((m = re.exec(text)) !== null) {
       if (!explicit) {
+        if (PS_IMPLICIT_FILE_RE.test(m[0])) continue;
         let skipTo = -1;
         for (let s = 0; s < spans.length; s++) {
           if (m.index >= spans[s][0] && m.index < spans[s][1]) {
@@ -3022,7 +3367,14 @@ function psEnvelopeBodies(text, tool) {
     }
   };
   // Les corps explicites d'abord (verdicts de `main`), l'implicite ensuite.
-  collect(PS_BODY_EXPLICIT_RE, true);
+  // Regle de temps (revue rx#5449, 21/12, #5603) : sans interrupteur terminal
+  // dans le texte, l'enveloppe EXPLICITE ne peut matcher nulle part (cf.
+  // PS_SLASH_TERMINAL_RE) ; le motif etait sinon relance a chaque `powershell`
+  // d'une chaine `powershell -x ` x N (2,9 s a 8000 sur ce siege). #5603 : la
+  // relecture emploie la grammaire `[-/]` sous les DEUX outils — c'est son
+  // interrupteur terminal a elle qui est teste ici. La passe implicite (#5525)
+  // lit des enveloppes SANS interrupteur terminal : elle court toujours.
+  if (PS_SLASH_TERMINAL_RE.test(text)) collect(PS_BODY_EXPLICIT_RE, true);
   collect(PS_BODY_IMPLICIT_RE, false);
   return out;
 }
@@ -4410,6 +4762,10 @@ function lexicalContext(text, tool) {
     fed,
     fileFed,
     noComments: cmdMention,
+    // #5439 : zone des arguments cites d'une enveloppe PowerShell ouverte sous
+    // un autre outil (Bash) — le lexer y est PowerShell (cf. psZones).
+    psQuotes:
+      tool !== "PowerShell" && /(?:powershell|pwsh)/i.test(text) ? psZones(text) : null,
   };
 }
 

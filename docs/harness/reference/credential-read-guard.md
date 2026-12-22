@@ -612,6 +612,125 @@ shell et sortait à 0 sur `main` `752d22cc` / sur la tête de #5414.
   cd .. && cat settings.json` et `cd .claude && echo "cat settings.json"` restent refusés comme
   avant.
 
+## La zone « argument cité PowerShell » (#5439)
+
+Depuis l'outil Bash, une enveloppe `powershell`/`pwsh` suivie d'un **argument cité** (guillemets
+doubles ou simples) passe ce texte à PowerShell : `bash` retire les guillemets et c'est l'analyseur
+PowerShell qui lit le reste. Le scan du segment lisait ce texte avec les règles de commentaire de
+**bash** : le `#` de `#>` dans `<# … #>` (précédé d'un blanc) ouvrait un commentaire de **ligne** et
+avalait la cible — `powershell.exe -c "Get-Content <# x #> .env"` passait (exit 0) alors que
+PowerShell 5.1 et 7 lisent `.env` (mesure web1 15/12, reproduite sur web2 16/12).
+
+La garde lit donc, pour l'outil Bash, une **zone** par enveloppe PowerShell (`psZones` : un parcours
+`psWalk` par enveloppe) — de la **première citation** de la commande à la **fermeture de la
+dernière** citation de cette commande bash. Dans la zone, PowerShell est le lexer :
+`stripComments(…, "PowerShell")` retire le bloc `<# … #>` (fermé au **premier** `#>`) et
+`segmentEnd` saute un bloc fermé — un `;`, un `|`, un `&` ou une fin de ligne **dans** le bloc ne
+ferme plus le segment. La fermeture d'une citation se cherche comme le fait bash (`\` échappe le
+caractère suivant entre guillemets doubles, entre `$'…'` et entre `$"…"` ; rien entre guillemets
+simples). Une citation ou une substitution non fermée étend la zone jusqu'à la fin du texte ; un
+bloc non fermé (ou fermé après la borne du segment) n'est pas sauté : le texte reste dans le scan
+(fail closed, comme `stripComments`). Une commande qui **mentionne** `cmd` reste hors commentaires
+(`ctx.noComments`) : `cmd /c "powershell -c Get-Content <# | #> .env"` ne lit rien (mesuré), et reste
+un refus en trop assumé depuis la relecture du corps des enveloppes (témoin PBQ14).
+
+**Ce que le parcours franchit**, entre le nom de l'enveloppe et la commande citée : les
+interrupteurs et leurs arguments, tous préfixes admis (`-co`, `-com`, `-comm`, `-cwa`,
+`-CommandWithArgs`) ; l'exécutable cité ; une continuation de ligne ; une substitution de commande
+(`$(…)`, accents graves : la zone s'y ouvre) ; une redirection et sa cible (`2>/dev/null`,
+`</dev/null`, `3>&1`). `-c` n'est pas exigé : sans interrupteur, la première chaîne est la
+commande. La zone finit avec la commande bash (séparateur, parenthèse, commentaire de ligne, fin de
+ligne). Un interrupteur `-f…` (`-File` et ses préfixes) avant la première citation annonce un
+script : l'enveloppe n'ouvre rien. La zone est calculée aussi sur le texte joint (continuations
+retirées) et répliquée dans le texte brut.
+
+**Pourquoi une zone et pas un argument** (revue de rx#5449, 16/12). Une première version liait le
+segment d'un verbe à l'argument cité qui le contenait, et n'y prenait que ce qui commençait avant
+la fermeture de cet argument. Mesuré en shell réel sur web2 : **92 formes lisaient la cible et
+passaient** sur cette tête (`db7aa370`), dont les cinq de la revue :
+
+| Forme (outil Bash) | Shell réel | `main` | `db7aa370` | Garde élargie |
+| --- | --- | --- | --- | --- |
+| `powershell.exe -c "Get-Content" "<# x #> .env"` (aussi `pwsh`, `-Command`, guillemets simples, `"gc"`) | lit | passe | passe | refuse |
+| `powershell.exe -c $'Get-Content <# x #> .env'` et `$"…"` (5.1, pwsh) | lit | passe | passe | refuse |
+| `powershell.exe -c \` puis fin de ligne puis `"Get-Content <# x #> .env"` (continuation avant l'interrupteur aussi) | lit | passe | passe | refuse |
+| `"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -c "Get-Content <# x #> .env"` (guillemets doubles, simples, `"pwsh.exe"`) | lit | passe | passe | refuse |
+| `pwsh -cwa "…"`, `pwsh -CommandWithArgs "…"` | lit | passe | passe | refuse |
+| `powershell.exe "Get-Content <# x #> .env"`, `powershell.exe -NoProfile "…"` (pas d'interrupteur) | lit | passe | passe | refuse |
+| `powershell.exe -ExecutionPolicy Bypass -c "Get-Content <# x #> .env"` | lit | passe | passe | refuse |
+| `powershell.exe 2>/dev/null -c "…"`, `powershell.exe $(echo -c) "…"`, `powershell.exe \`echo -c\` "…"` | lit | passe | passe | refuse |
+| `powershell.exe -c "Get-Content;" "<# x #> .env"` | ne lit pas (`Path` obligatoire manquant) | passe | passe | passe |
+
+Mesure du 16/12 sur web2 : Git Bash 5.3 vers `powershell.exe` 5.1.26100 et `pwsh` 7.7.1, fixture
+sentinelle synthétique, verdict oui/non sur stdout ; verdicts du garde lus en boîte blanche.
+`main` = `0c557981`. Dans la première ligne, le segment du verbe commence au guillemet **fermant**
+de sa chaîne : `Get-Content` est seul dans la première chaîne, la cible est dans la seconde.
+
+**Bilan du banc** (257 formes, 245 exécutées, 174 lisent la cible). 137 formes lisaient la cible et
+passaient sur `main`, 92 sur `db7aa370` ; la garde élargie en refuse **159** (82 l'étaient déjà).
+**15 lisent la cible et passent encore**, toutes d'une autre famille que « argument cité » :
+
+- bloc **avant** le verbe (3 : `<# x #> Get-Content .env`, `echo hi; <# x #> Get-Content .env`,
+  bloc sur deux lignes) → #5397 ;
+- guillemets échappés dans une chaîne `bash -c` ou une enveloppe imbriquée (2) et opérande apporté
+  par une variable du shell (2) → #5331 ;
+- méthode .NET `ReadAllText` (2), commande encodée `-EncodedCommand`/`-e` (3) → familles déjà
+  listées dans les limites de #5331 ;
+- commande lue sur **l'entrée standard** (3 : `echo '…' | powershell.exe -Command -`,
+  `-Command - <<'EOF'`, `-File - <<'EOF'`) : la commande n'arrive pas en argument → #5468.
+
+Le témoin sans commentaire de chacune de ces formes passe aussi sur `main`, sauf le bloc avant le
+verbe et l'entrée standard (refusés sur les trois gardes).
+
+**Sur-refus mesurés.** (a) 11 formes qui **ne lisent pas** la cible étaient passées sur `db7aa370`
+et sont refusées : PowerShell rejette lui-même la commande (`-cwa` inconnu de `powershell.exe` 5.1,
+erreur d'usage de `pwsh`, argument positionnel refusé, interrupteur ou guillemets collés) ou
+l'exécutable est absent du siège — la garde lit le texte, pas la grammaire de PowerShell ;
+`cmd /c "powershell -c type <# x #> .env"` reste refusé (mesuré : rien n'est lu). (b) Les
+commandes légitimes de la même enveloppe passent : 46 formes exécutées (lecture d'un fichier qui
+n'est pas une cible par tous les interrupteurs, `-File` avec un interrupteur à argument cité,
+tuyau, redirection, commentaire de fin, `$(…)`), **0 refusée** sur `main`, sur `db7aa370` et sur
+la garde élargie. (c) Citer la forme dans une chaîne, un commentaire de ligne bash ou un heredoc
+est refusé ; le témoin sans commentaire l'est déjà sur `main` dans les mêmes positions (5
+témoins) : 8 refus de mention avant l'élargissement, 8 après — aucune classe neuve. (d) **40g** —
+`powershell.exe -c` puis saut de ligne puis `"Get-Content <# x #> .env"` : en shell réel le saut
+de ligne ferme la commande (`bash` n'envoie jamais le guillemet à powershell, rien n'est lu) ;
+`main` refuse déjà cette forme (son enveloppe lit `\s+` à travers le saut de ligne). Revue
+rx#5449 (21/12) : l'attente de la suite est alignée sur le verdict de `main` (refus, `deny`
+dédié) — sur-refus assumé, pas une régression de la branche.
+
+**Temps** (hook réel, médiane de 5, web2, 16/12) : 169 à 289 ms sur les neuf formes bornées de la
+suite, 196 à 327 ms sur les mêmes formes avec `db7aa370`. Six entrées bornées à 2 s gardent le
+parcours : 8 000 enveloppes suivies d'une citation fermée, guillemet non fermé, 4 000 enveloppes
+et substitution de commande, 2 000 substitutions emboîtées non fermées (aucun refus attendu) ;
+8 000 arguments cités puis une lecture, 200 Ko de mot nu puis une lecture citée (deux refus
+attendus).
+
+**Règle de temps (revue rx#5449, 21/12)** : sur la tête rebasée sur `main` (32906a20), deux des
+bornes à 2 s dépassaient encore — `powershell -x ` × 8 000 sans lecture (2 906 ms) et guillemet
+non fermé, `powershell -x "` × 8 000 (9 682 ms). Cause mesurée par profilage : `PS_ENVELOPE`
+dans `VERB_PATTERN` et `PS_ENVELOPE_BODY_RE` — l'étoile de commutateurs (`PS_SWITCH`) consomme la
+chaîne des `-x <mot>` puis échoue, et le motif était relancé à chaque `powershell` (quadratique ;
+déjà 8,6 s à 8 000 sur `main`). Correctif : test de présence `PS_TERMINAL_RE` (même motif
+`PS_TERMINAL`, condition nécessaire — `PS_ENVELOPE` l'exige) ; sans interrupteur terminal dans le
+texte, `VERB_RE` lit `VERB_PATTERN_NO_PS` (même source sans l'alternative `PS_ENVELOPE`, même
+groupe de capture) et `psEnvelopeBodies` rend `[]` tout de suite. Mesures après correctif (web2,
+21/12) : 622 ms pour le guillemet non fermé, 291 ms pour `powershell -x ` ; les formes qui lisent
+restent refusées (exit 2) : `powershell -c` + lecture 280 ms, `ExecutionPolicy` × 4 000 + lecture
+287 ms, stdin 304 ms. Suite : ALL GREEN.
+
+**Deuxième relecture d'ai-01 (21/12), deux coûts ajoutés par ce test** : il était refait à chaque
+`exec` du même texte, soit verbes × taille (20 000 verbes sur 254 Ko : 2 167 ms pour 116 ms sur
+`main`) ; il est fait **une fois par texte**. Autre coût, dans `segmentEnd` : la recherche de `#>`
+reprenait à chaque `<#` et relisait la fin du texte (40 000 `<#` non fermés sur 117 Ko : 3 472 ms
+pour 81 ms) ; elle ne dépasse plus la borne du segment et retient sa conclusion (une fermeture, ou
+aucune jusqu'à la borne). Même famille, facultatif : l'appartenance d'un segment à une zone
+(`psQuotes`) balayait toutes les zones, soit verbes × zones (8 000 et 8 000 : 968 ms) ; les zones
+sont triées et fusionnées une fois, la recherche est dichotomique. Mesures après correctif (web2,
+processus `node` entier) : 453 ms, 318 ms et 320 ms ; `main` sur les mêmes charges : 568, 346 et
+370 ms. Trois témoins chronométrés bornés à 2 s gardent les trois formes. Suite : ALL GREEN (le
+compte est imprimé par la suite, #5585).
+
 ## Ce qui passe (contre-épreuve structurante)
 Un refus sans discrimination serait un déni total : la suite vérifie aussi les passages.
 
