@@ -336,6 +336,16 @@ on:
       # questions are still open. The daily schedule (43 2 * * *) would find such a
       # regression within a day; this entry finds it at the moment it lands.
       - 'scripts/diagnostic/collect_open_user_questions.py'
+      # Same gap, closed in the PR that creates the organ (#5533, po-2024):
+      # count-gh-auth-switches.py is the before/after instrument of the per-process gh
+      # identity (how many `gh auth switch` commands ran in a window, how tokens were
+      # read) and its wrapper is scripts/testing/python/test_count_gh_auth_switches.py
+      # -- re-run only by a change to scripts/testing/python/**. A push touching ONLY
+      # the organ re-ran nothing, and that organ is what decides whether the switch
+      # criterion of #5533 is met. gh-as.sh and gh-as.ps1 (the pinned form the organ's
+      # doc points to) are guarded by scripts/testing/unit/gh-as.Tests.ps1, already
+      # covered by 'scripts/testing/unit/**' and 'scripts/github/**' in this same list.
+      - 'scripts/diagnostic/count-gh-auth-switches.py'
       - '.claude/configs/scripts/**'
       - 'scripts/maintenance/cleanup-orphan-worktrees.ps1'
       - 'scripts/maintenance/cleanup-agent-orphan-worktrees.ps1'
