@@ -2308,12 +2308,16 @@ function openerOf(before) {
 // mesure que pour VERB_RE (une suite d'espacements se parcourait une fois par
 // caractere qui peut ouvrir une commande).
 // Residu mesure : seul le mot `cd` est lu, et son premier mot suivant est pris
-// pour le dossier. `Push-Location`, `chdir`, `cd --`, `cd -L`, `cd -Path`,
+// pour le dossier. `Push-Location`, `cd --`, `cd -L`, `cd -Path`,
 // `cd -LiteralPath` et `Set-Location -Path ~/.claude` ne portent donc pas
 // l'ancre (neuf formes de la revue du 12/12 lisent le fichier et passent).
+// `chdir` en est sorti (#5414) : c'est un alias de PowerShell, comme `cd` et
+// `sl` (mesure 21/12 sur ce siege, 5.1 et 7 : `chdir .claude; type
+// settings.json` LIT). Sous bash ce n'est pas une commande : rien n'est lu,
+// sur-refus assume.
 // `cdEvents` ignore deja un match sans operand.
 const CD_RE = new RegExp(
-  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*${BLOCK_COMMENT}(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*${BLOCK_COMMENT}(?:${VERB_KEYWORD}\s+)?(?:cd|chdir|pushd|set-location|sl)(?:\.exe)?\s+(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
   // branche de saut : voir le commentaire au-dessus (String.raw : `\s` reste `\s`)
   String.raw`|(?:[${VERB_SEP}]\s*)`,
   "gi"
@@ -2332,8 +2336,43 @@ const CD_RE = new RegExp(
 // FIN reste dans l'argument (`cmd /c "cd .claude"` : dossier `.claude"`, sans
 // ancre) -- le verbe est alors hors de l'argument de cmd et lit le dossier du
 // shell exterieur (mesure : rien n'est lu).
+//
+// #5414 : dans la zone, le mot du changement de dossier se lit comme cmd.exe
+// le lit lui-meme (mesure 21/12 sur ce siege -- cmd.exe 10.0.17763,
+// PowerShell 5.1 et 7, Git Bash, fixture synthetique, marqueur seul imprime).
+// Chacune de ces formes LIT le fichier et sortait a 0 :
+//   - `chdir`, alias cmd.exe de `cd`, avec le meme commutateur : `chdir
+//     .claude`, `chdir /d .claude` (l'issue) ;
+//   - le commutateur COLLE au mot : `chdir/d .claude`, `cd/d .claude` ;
+//   - un CIRCONFLEXE avant une lettre du mot, ou en tete : `c^hdir .claude`,
+//     `^chdir .claude`, `c^h^d^i^r .claude`, `c^d /d .claude`, `p^ushd
+//     .claude` ; devant la barre du commutateur : `cd^/d .claude`,
+//     `chdir ^/d .claude` ; devant un blanc : `cd^ /d .claude`,
+//     `chdir ^ .claude` ;
+//   - la virgule, le point-virgule et le signe egal, separateurs d'arguments
+//     de la commande interne : `chdir=.claude`, `chdir,.claude`, `chdir;.claude`,
+//     `chdir= .claude`, `chdir ^= .claude`.
+// Ne lisent RIEN (mesure, memes shells) et restent hors regle : `^^chdir`
+// (circonflexe litteral, commande inconnue) ; `cd^n/d .claude` (un circonflexe
+// devant une lettre SOUDE : commande inconnue) ; `cd /d=.claude`,
+// `chdir /d,.claude`, `chdir /d.D` (derriere le commutateur, seuls des blancs
+// separent le dossier -- il est alors pris depuis `/d`, sans ancre).
+// CORRECTION du 21/12 (cycle c.964, cmd.exe 10.0.17763.9487, cmd direct,
+// PowerShell 5.1 et 7) : `cd^.claude`, `cd.claude`, `chdir^.claude` et
+// `chdir ^.claude` LISENT le fichier. La mesure dite « non lue » de ce siège
+// portait un point double (`cd^..claude`). Ces quatre formes sortent donc a 0
+// ici : residu connu, eponge par #5593 (separateur facultatif, circonflexe de
+// l'operande retire), pas un effet de bord de #5414.
+// `set-location` et `sl` restent lus dans la zone, comme avant.
+const cmdWord = (word) => word.split("").map((letter) => "\\^?" + letter).join("");
+// Separateurs d'arguments de cmd.exe, ou un circonflexe suivi de l'un d'eux ou
+// de la barre du commutateur.
+const CD_CMD_SEP = String.raw`(?:[\s,;=]|\^(?=[\s,;=/]))+`;
+// Le commutateur `/d` : au plus un circonflexe devant lui, et des blancs
+// derriere (ou un circonflexe suivi d'un blanc).
+const CD_CMD_SWITCH = String.raw`\^?\/d(?:\s|\^(?=\s))+`;
 const CD_CMD_RE = new RegExp(
-  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:cd|pushd|set-location|sl)(?:\.exe)?\s+(?:\/d\s+)?(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
+  String.raw`(?:(?:^|[${VERB_SEP}]|\$\(|${PS_ASSIGN})\s*(?:${VERB_KEYWORD}\s+)?(?:${cmdWord("chdir")}|${cmdWord("cd")}|${cmdWord("pushd")}|set-location|sl)(?:\.exe)?(?:${CD_CMD_SEP}(?:${CD_CMD_SWITCH})?|${CD_CMD_SWITCH})(?:"([^"]*)"|'([^']*)'|([^\s|;&<>()]+)))` +
   String.raw`|(?:[${VERB_SEP}]\s*)`,
   "gi"
 );
@@ -2348,7 +2387,9 @@ const CD_CMD_RE = new RegExp(
 //     (`cd ~/.claude && cd /tmp && cat settings.json` -> 2).
 // `cmdZone` (#5363) : la commande MENTIONNE cmd -- le commutateur `/d` y est lu
 // (CD_CMD_RE).
-function cdEvents(text, cmdZone) {
+// `map` (#5414) : la carte du texte JOINT (joinContinuations). Quand elle est
+// donnee, `text` est ce texte joint et l'index rendu est celui du texte BRUT.
+function cdEvents(text, cmdZone, map) {
   const out = [];
   const re = cmdZone ? CD_CMD_RE : CD_RE;
   re.lastIndex = 0;
@@ -2364,10 +2405,31 @@ function cdEvents(text, cmdZone) {
     // dernier `cd` (`..`, sans ancre) et la garde laissait passer, sans ligne
     // UNPARSED (revue ai-01 08:02Z sur la tete 18636b46).
     if (prevDir !== null && isRelative(dir)) dir = normalize(prevDir + "/" + dir).replace(/\/+$/, "");
-    out.push({ index: m.index, dir });
+    out.push({ index: map ? map[m.index] : m.index, dir });
     prevDir = dir;
   }
   return out;
+}
+
+// #5414 : les changements de dossier se lisent sur le texte JOINT des que la
+// commande porte une continuation de ligne -- meme principe que scanJoinedVerbs
+// pour le verbe. Le texte joint voit TOUS les `cd`, intacts ou coupes, et tient
+// la chaine des dossiers relatifs d'un seul tenant ; l'index rendu est celui du
+// texte brut. Mesure 21/12 en Git Bash (fixture synthetique) -- LISENT :
+//   - `c` + antislash + fin de ligne + `d .claude && cat settings.json`,
+//   - `cd` + antislash + fin de ligne + ` .claude && cat settings.json`,
+//   - `cd .cl` + antislash + fin de ligne + `aude && cat settings.json`,
+//   - `cmd //c "ch` + antislash + fin de ligne + `dir .claude && type
+//     settings.json"`.
+// Une continuation CITEE dans une chaine garde son guillemet dans l'operande
+// (`.claude'`, sans ancre) : `echo 'cd` + antislash + fin de ligne + `
+// .claude' && cat settings.json` passe (mesure : rien n'est lu). Couts
+// assumes (mesure : rien n'est lu) : `ch` + antislash + fin de ligne + `dir
+// ..` sous bash, ou le meme mot coupe par un backtick en script PowerShell --
+// le texte joint y voit un `chdir` que le shell ne lance pas.
+function cdAnchors(text, cmdZone) {
+  const { joined, map } = joinContinuations(text);
+  return joined === text ? cdEvents(text, cmdZone) : cdEvents(joined, cmdZone, map);
 }
 
 // Le dossier de travail effectif AVANT le verbe : le DERNIER `cd` qui le
@@ -3362,7 +3424,12 @@ function bashCodeBodies(text) {
 function scanCommand(command, tool, depth) {
   const text = String(command || "");
   const d = depth || 0;
-  const cds = cdEvents(text, CMD_MENTION_RE.test(text));
+  // La mention de cmd et les changements de dossier se lisent l'un et l'autre
+  // sur le texte brut OU joint (#5414) : `c` + antislash + fin de ligne + `md
+  // //c "cd /d .claude && type settings.json"` lit le fichier (Git Bash).
+  const cmdMention =
+    CMD_MENTION_RE.test(text) || CMD_MENTION_RE.test(joinContinuations(text).joined);
+  const cds = cdAnchors(text, cmdMention);
   // Calcule seulement s'il y a un `*>` a lire : rien a retirer sinon.
   // La carte de premier niveau sert au retrait de `*>` ET, depuis #5315, a la
   // lecture des etages de pipeline (famille 4) : elle est donc calculee aussi
@@ -3382,8 +3449,6 @@ function scanCommand(command, tool, depth) {
   // #5047) y laissait passer une lecture reelle que `main` refuse (mesure
   // 14/12 sur ce siege : PowerShell 5.1, `cmd /c "type a.txt # .env"`,
   // marqueur imprime). Sur-refus assume, le verdict de `main`.
-  const cmdMention =
-    CMD_MENTION_RE.test(text) || CMD_MENTION_RE.test(joinContinuations(text).joined);
   const ctx = {
     tool,
     top,
