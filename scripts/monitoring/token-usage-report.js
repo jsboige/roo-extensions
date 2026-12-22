@@ -30,6 +30,9 @@ const PRICING = {
     // · https://www.anthropic.com/claude-sonnet-5-5 · https://www.anthropic.com/claude-haiku-5-5
     // Consolidated table: https://platform.claude.com/docs/en/about-claude/pricing
     'claude-opus-5-5':             { input:  4.00, output: 20.00 },
+    // 5.6 (read 2026-12-22 on the consolidated table): same list prices as 5.5
+    'claude-opus-5-6':             { input:  4.00, output: 20.00 },
+    'claude-sonnet-5-6':           { input:  2.00, output: 10.00 },
     'claude-sonnet-5-5':           { input:  2.00, output: 10.00 },
     'claude-haiku-5-5':            { input:  0.10, output:  0.50 },
     // z.ai / GLM — list prices per 1M tokens USD:

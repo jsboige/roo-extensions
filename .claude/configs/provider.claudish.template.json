@@ -3,7 +3,7 @@
   "model": "opus",
   "env": {
     "ANTHROPIC_BASE_URL": "https://models.myia.io",
-    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus[1m]",
     "ANTHROPIC_DEFAULT_SONNET_MODEL": "glm-5.2",
     "ANTHROPIC_DEFAULT_HAIKU_MODEL": "qwen3.6-35b-a3b",
     "ANTHROPIC_DEFAULT_SONNET_MODEL_NAME": "GLM-5.2 (z.ai)",
@@ -13,6 +13,7 @@
     "API_TIMEOUT_MS": "3000000",
     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "90",
     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000",
+    "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "128000",
     "ANTHROPIC_CUSTOM_HEADERS": "X-Claudish-Machine: MACHINE_NAME_PLACEHOLDER\nx-proxy-key: CLAUDISH_PROXY_KEY_PLACEHOLDER"
   },
   "removeEnv": [
@@ -21,7 +22,7 @@
   ],
   "description": "Claudish hybrid proxy — Opus via Anthropic, Sonnet via z.ai, Haiku via vLLM",
   "modelMapping": {
-    "opus": "Claude Opus 5.5 (Anthropic Max)",
+    "opus": "Claude Opus role (Anthropic Max) — version set by the hub",
     "sonnet": "GLM-5.2 (z.ai coding plan)",
     "haiku": "Qwen3.6-35B-A3B (vLLM local)"
   },
