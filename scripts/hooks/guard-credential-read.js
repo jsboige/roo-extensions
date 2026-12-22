@@ -348,9 +348,21 @@ const CMD_CHAIN =
 // envelope. Since #5486 the terminal switch also accepts the prefixes the
 // engines bind as `-Command` (`-Co`, `-Com`, `-Comm`…); a `-CW` prefix and a
 // bare `-CWA` bind nothing on pwsh and stay out of the ladder.
-// Open, constat #5525: without the terminal switch the host of 5.1 runs an
-// implicit command — `powershell -NoProfile gc <target>` reads under both
-// tools (measured 19/12) and stays at exit 0 here. Its fix is a separate PR.
+// Closed, constat #5525: without the terminal switch the host of 5.1 runs an
+// implicit command — `powershell -NoProfile gc <target>`, `powershell gc
+// <target>` and `powershell -ExecutionPolicy Bypass gc <target>` read under
+// both tools (measured 19/12 and 22/12), and under bash `powershell -NoProfile
+// -ExecutionPolicy --% gc <target>` also reads. The implicit variant below is
+// the envelope WITHOUT a terminal switch: the program of Windows PowerShell
+// only (`pwsh -NoProfile gc <target>` is a usage error on 7.6.11, nothing
+// read), a star of switches in TWO classes — without a value, with a value
+// (`psImplicitSwitch`, below) — then the first word of the implicit command:
+// the rest of the line is the body, re-read by psEnvelopeBodies (after the
+// explicit bodies: two passes, see PS_BODY_EXPLICIT_RE). Under the
+// PowerShell tool `--%` is deleted before the
+// envelopes are read (#5486): `-ExecutionPolicy --% gc <target>` reads `gc`
+// as the VALUE of the switch and leaves `<target>` as the body — nothing is
+// read there, exit 0 kept (measured 22/12).
 //
 // RULE OF TIME. Each element has ONE reading: a value is a quoted string or a
 // token that does not start with `-`, so `-NoProfile -Command` is never read
@@ -477,6 +489,72 @@ const PS_GRAMMARS = {
   dash: { envelope: psEnvelope("-", PS_VALUE) },
   slash: { envelope: psEnvelope("[-/]", PS_VALUE_SLASH) },
 };
+// #5525: the envelope WITHOUT a terminal switch — the implicit command of the
+// host of Windows PowerShell 5.1 (`powershell -NoProfile gc <target>` runs
+// `gc <target>`). pwsh 7.6.11 stops on a usage error for the same line
+// (`pwsh -NoProfile gc <target>`: nothing read, witness), so the program is
+// the host of 5.1 only. The body starts at the first word the star did not
+// consume (`psEnvelopeBodies` reads the rest of the line, or the quoted
+// string, from there). Under the PowerShell tool `--%` is deleted before the
+// envelopes are read (#5486): `powershell -NoProfile -ExecutionPolicy --% gc
+// <target>` becomes `… -ExecutionPolicy  gc <target>`, `gc` is the value of
+// the switch and `<target>` is the body — nothing is read (measured), exit 0
+// kept. Under bash `--%` is kept, the star stops on it and `gc <target>` is
+// the body — denied.
+const PS_PROGRAM_IMPLICIT =
+  "(?:\"[^\"\\r\\n]*powershell(?:\\.exe)?\"|'[^'\\r\\n]*powershell(?:\\.exe)?'|powershell(?:\\.exe)?)";
+// The switches the host of 5.1 binds before its implicit command, in TWO
+// classes, because it reads the token that follows a switch differently in
+// each (measured 22/12 on this seat, 5.1.26100, synthetic fixture): a switch
+// WITHOUT a value (`-NoProfile`, `-NoLogo`, `-NonInteractive`, `-NoExit`,
+// `-Sta`, `-Mta`) leaves the next token to the implicit command —
+// `powershell -NoProfile gc <target>` runs `gc <target>`; a switch WITH a
+// value (`-ExecutionPolicy`, `-WindowStyle`, `-InputFormat`, `-OutputFormat`,
+// `-ConfigurationName`) takes the next token as its value —
+// `powershell -ExecutionPolicy Bypass gc <target>` runs `gc <target>`, while
+// `powershell -NoProfile -ExecutionPolicy gc <target>` reads nothing (`gc` is
+// the value, `<target>` the command: witness). The star of `psSwitch` could
+// not be reused as is: it lets ANY switch take the next token as a value,
+// which would eat `gc` in `powershell -NoProfile gc <target>` (measured: that
+// line read while this star left the guard at 0). The prefixes the host binds
+// are in the ladder (`-NoP`, `-NoLo`, `-NoEx`, `-Ex`, `-Exec`, `-W`, `-I`,
+// `-O`… measured); `-Non` and `-Conf` are not bound by the host (the token
+// becomes the implicit command, which errors, nothing read) and ARE bound
+// here — assumed over-refusal, fail-closed. `-PSConsoleFile` and `-Version`
+// are bound at the first position only: after a switch the host treats the
+// token as the implicit command (`-NoProfile -PSConsoleFile …` errors « not
+// recognized as a cmdlet », measured) — they stay out of the star, the body
+// starts on the token and reads nothing. `-EncodedCommand` runs its own
+// command (the host errors on anything after it, measured) — out of the
+// star. `-Help` / `-?` print the help, nothing is read — out of the star.
+// `-File` keeps its own meaning (`psFileSwitch`, no value): after
+// `-File <script>` the rest is the script's arguments, never a body
+// (witness `powershell -ExecutionPolicy Bypass -File s.ps1 -Command gc
+// <target>` passes: body `s.ps1 -Command gc <target>`, no verb in command
+// position). A `--…` token keeps its unit (`-(?![\w\s])\S*`, #5486): the
+// host of 5.1 takes it as the value of a switch in front of it
+// (`powershell -ExecutionPolicy --% gc <target>` under bash reads `gc
+// <target>` once the token is consumed as the value).
+// A ladder of prefixes of `w`: "noprofile" ->
+// n(?:o(?:p(?:r(?:o(?:f(?:i(?:l(?:e)?)?)?)?)?)?)? — one reading per token.
+const psLadder = (w) => {
+  let s = w[w.length - 1] + "?";
+  for (let i = w.length - 2; i >= 0; i--) s = w[i] + "(?:" + s + ")?";
+  return s;
+};
+const PS_IMPLICIT_NO_VALUE = ["noprofile", "nologo", "noexit", "noninteractive", "sta", "mta"]
+  .map(psLadder)
+  .join("|");
+const PS_IMPLICIT_VALUE = ["executionpolicy", "windowstyle", "inputformat", "outputformat", "configurationname"]
+  .map(psLadder)
+  .join("|");
+const psImplicitSwitch = (p, value) =>
+  "(?:" +
+  p + "(?:" + PS_IMPLICIT_NO_VALUE + ")(?![\\w])" + PS_SP_PLUS + "|" +
+  p + "(?:" + PS_IMPLICIT_VALUE + ")(?![\\w])(?:" + PS_SP_PLUS + "(?!--)(?:" + value + "))?" + PS_SP_PLUS + "|" +
+  psFileSwitch(p) + PS_SP_PLUS + "|" +
+  "-(?![\\w\\s])" + PS_TOKEN + PS_SP_PLUS + ")*";
+const psImplicitEnvelope = (p, value) => PS_PROGRAM_IMPLICIT + PS_SP_PLUS + psImplicitSwitch(p, value);
 
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
@@ -2434,9 +2512,19 @@ function variants(tok) {
 // prefixe `/`. #5603 : c'est la SEULE expression de la relecture, sous les
 // deux outils (familie 1, voir psEnvelopeBodies) — l'entree `dash` n'a plus
 // de lecteur.
-const PS_BODY_RES = {
-  slash: new RegExp(PS_GRAMMARS.slash.envelope, "gi"),
-};
+// #5525 : la relecture lit aussi l'enveloppe SANS interrupteur terminal
+// (`psImplicitEnvelope`, programme powershell seulement). DEUX expressions,
+// l'EXPLICITE lue en PREMIER — pas une alternance : dans une seule expression,
+// l'implicite gagne a la position 0 sur une ligne qui porte pourtant une
+// enveloppe explicite plus loin (`powershell -ExecutionPolicy --% Bypass ` x
+// 2000 + `-Command type .env`, outil PowerShell : l'implicite avale la fin de
+// ligne comme corps, la relecture y descend un segment par niveau et la borne
+// PS_REREAD_MAX_DEPTH laisse la lecture a exit 0). En deux passes, les corps
+// explicites sont rendus d'abord (verdicts de `main` inchanges) ; un corps
+// implicite dont le depart tombe dans l'empan d'une enveloppe explicite est
+// saute (ce texte est deja relu comme corps, ou n'est pas du tout un corps).
+const PS_BODY_EXPLICIT_RE = new RegExp(PS_GRAMMARS.slash.envelope, "gi");
+const PS_BODY_IMPLICIT_RE = new RegExp(psImplicitEnvelope("[-/]", PS_VALUE_SLASH), "gi");
 // Le jeton d'arret d'analyse `--%` en tete d'un jeton (collé ou non a sa
 // suite), sous l'outil PowerShell seulement : il est retire, l'espace qui le
 // precede est garde.
@@ -2489,40 +2577,60 @@ function psEnvelopeBodies(text, tool) {
   // body re-read changes: the main scan keeps the `-` grammar under bash, so a
   // bare `/path` outside an envelope stays a path. Quoting still follows the
   // tool (`bashQuotes`).
-  const re = PS_BODY_RES.slash;
   const out = [];
-  re.lastIndex = 0;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    let i = m.index + m[0].length;
-    while (i < text.length && /[\s\u0085]/.test(text[i])) i += 1;
-    const q = text[i];
-    if (q === '"' || q === "'") {
-      let j = i + 1;
-      let body = "";
-      while (j < text.length && text[j] !== q) {
-        if (bashQuotes && q === '"' && text[j] === "\\" && text[j + 1] === '"') {
-          body += '"';
-          j += 2;
+  const spans = [];
+  const collect = (re, explicit) => {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (!explicit) {
+        let skipTo = -1;
+        for (let s = 0; s < spans.length; s++) {
+          if (m.index >= spans[s][0] && m.index < spans[s][1]) {
+            skipTo = spans[s][1];
+            break;
+          }
+        }
+        if (skipTo !== -1) {
+          re.lastIndex = skipTo;
           continue;
         }
-        if (q === "'" && text[j] === "'" && text[j + 1] === "'") {
-          body += "'";
-          j += 2;
-          continue;
-        }
-        body += text[j];
-        j += 1;
       }
-      out.push(body);
+      let i = m.index + m[0].length;
+      while (i < text.length && /[\s\u0085]/.test(text[i])) i += 1;
+      const q = text[i];
+      if (q === '"' || q === "'") {
+        let j = i + 1;
+        let body = "";
+        while (j < text.length && text[j] !== q) {
+          if (bashQuotes && q === '"' && text[j] === "\\" && text[j + 1] === '"') {
+            body += '"';
+            j += 2;
+            continue;
+          }
+          if (q === "'" && text[j] === "'" && text[j + 1] === "'") {
+            body += "'";
+            j += 2;
+            continue;
+          }
+          body += text[j];
+          j += 1;
+        }
+        out.push(body);
+        re.lastIndex = j;
+        if (explicit) spans.push([m.index, j]);
+        continue;
+      }
+      let j = i;
+      while (j < text.length && text[j] !== "\n" && text[j] !== "\r" && text[j] !== ";") j += 1;
+      out.push(text.slice(i, j));
       re.lastIndex = j;
-      continue;
+      if (explicit) spans.push([m.index, j]);
     }
-    let j = i;
-    while (j < text.length && text[j] !== "\n" && text[j] !== "\r" && text[j] !== ";") j += 1;
-    out.push(text.slice(i, j));
-    re.lastIndex = j;
-  }
+  };
+  // Les corps explicites d'abord (verdicts de `main`), l'implicite ensuite.
+  collect(PS_BODY_EXPLICIT_RE, true);
+  collect(PS_BODY_IMPLICIT_RE, false);
   return out;
 }
 

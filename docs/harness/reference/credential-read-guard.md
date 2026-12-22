@@ -53,7 +53,7 @@ ces positions :
 | après un mot-clé de bash | `then`, `else`, `elif`, `do`, `if`, `while`, `until`, `time` (avec ses options : `time -p cat .env`) |
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
-| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command`), `xargs`, `timeout`, `nice`, `nohup` |
+| après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command` ; depuis #5525, l'enveloppe **sans interrupteur terminal** — la commande implicite de l'hôte de 5.1 : `powershell -NoProfile gc .env`, `powershell gc .env`, `powershell -ExecutionPolicy Bypass gc .env`, et sous bash `powershell -NoProfile -ExecutionPolicy --% gc .env`), `xargs`, `timeout`, `nice`, `nohup` |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
 Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
@@ -1186,11 +1186,43 @@ déploie rien.
       hook), contre 1,1 s sur `main`. Elle s'arrête à **3 niveaux** (`PS_REREAD_MAX_DEPTH`) ; un
       corps qui porte encore une enveloppe au-delà n'est pas relu et compte pour `UNPARSED` — le
       verdict ne change pas. Mesuré après correctif sur ce siège : 0,12 s à n=1000, 0,24 s à n=4000.
-  - **Commande implicite — constat #5525, ouvert** : sans `-Command`, l'hôte de 5.1 exécute ce qui
-    suit les interrupteurs. `powershell -NoProfile gc <cible>`, `powershell gc <cible>` et
-    `powershell -ExecutionPolicy Bypass gc <cible>` lisent sous les deux outils et passent (mesuré
-    le 19/12) ; sous bash, `powershell -NoProfile -ExecutionPolicy --% gc <cible>` aussi. Correctif
-    attendu dans une PR séparée, après #5522.
+  - **Commande implicite — #5525, fermé** : sans interrupteur terminal (`-Command`), l'hôte de
+    Windows PowerShell 5.1 exécute ce qui suit les interrupteurs. La garde reconnaît désormais
+    l'enveloppe **sans interrupteur terminal** (`psImplicitEnvelope`, programme `powershell`
+    seulement — `pwsh 7.6.11` s'arrête sur une erreur d'usage, rien n'est lu, témoin) : le
+    programme, l'étoile des interrupteurs et de leurs valeurs, puis le premier mot de la commande
+    implicite — le reste de la ligne est relu comme un corps (`psEnvelopeBodies`), **après** les
+    corps des enveloppes explicites (deux passes : une alternance dans une seule expression
+    laissait l'implicite gagner à la position 0 sur une ligne qui porte un `-Command` plus loin).
+    Les six écritures de l'issue rendent exit 2 sous l'outil où elles lisent : `powershell
+    -NoProfile gc <cible>`, `powershell gc <cible>` et `powershell -ExecutionPolicy Bypass gc
+    <cible>` sous les **deux** outils ; sous **bash seulement** `powershell -NoProfile
+    -ExecutionPolicy --% gc <cible>`, `powershell -ExecutionPolicy --% gc <cible>` et `powershell
+    -NoProfile -ExecutionPolicy --% type <cible>`. Sous l'outil `PowerShell`, `--%` est retiré avant
+    la lecture des enveloppes (#5486) : `-ExecutionPolicy  gc <cible>` lit `gc` comme valeur de
+    l'interrupteur et `<cible>` comme corps — rien n'est lu, exit 0 gardé (mesuré 22/12).
+    - **Deux classes d'interrupteurs, mesurées le 22/12 (5.1.26100, fixture de synthèse)** : un
+      interrupteur **sans valeur** (`-NoProfile`, `-NoLogo`, `-NonInteractive`, `-NoExit`, `-Sta`,
+      `-Mta`) laisse le jeton suivant à la commande implicite — `powershell -NoProfile gc <cible>`
+      lit ; un interrupteur **avec valeur** (`-ExecutionPolicy`, `-WindowStyle`, `-InputFormat`,
+      `-OutputFormat`, `-ConfigurationName`) prend le jeton suivant comme valeur — `powershell
+      -ExecutionPolicy Bypass gc <cible>` lit, `powershell -NoProfile -ExecutionPolicy gc <cible>`
+      ne lit rien (`gc` est la valeur, `<cible>` la commande : témoin à 0). L'étoile de `psSwitch`
+      ne pouvait pas être reprise telle quelle : elle laissait `-NoProfile` prendre `gc` pour
+      valeur.
+    - **Témoins à 0** : `pwsh -NoProfile gc <cible>` (erreur d'usage, deux outils) ; `powershell
+      -NoProfile -ExecutionPolicy gc <cible>` ; `powershell -ExecutionPolicy Bypass -File s.ps1
+      -Command gc a.txt` (le reste est les arguments du script). `-PSConsoleFile` et `-Version` ne
+      sont liés qu'en première position : après un interrupteur, l'hôte les prend pour la commande
+      implicite et erre (`not recognized as a cmdlet`, mesuré) — hors de l'étoile, rien n'est lu.
+      `-EncodedCommand` court sa propre commande et `-Help`/`-?` impriment l'aide : hors de
+      l'étoile.
+    - **Sur-refus assumés, fail-closed** : les préfixes que l'hôte ne lie pas (`-Non`, `-Conf`,
+      mesurés en erreur « not recognized as a cmdlet », rien lu) sont liés par la garde ; `powershell
+      -NoProfile --ExecutionPolicy --% gc <cible>` (l'hôte erre sur le jeton `--`, rien lu) rend
+      exit 2 sous les deux outils.
+    - **Temps** : la relecture lit un corps par jeton, comme avant ; les charges de #5483 (4 000
+      interrupteurs sans interrupteur terminal, 95 Ko) restent sous 30 ms.
   - **Interrupteur en barre oblique sous l'outil `PowerShell` — #5536** — l'hôte accepte les deux
     préfixes, `-` et `/` ; la grammaire de l'enveloppe ne connaissait que `-`. Mesuré le 19/12 sur
     `myia-po-2026` (Windows PowerShell 5.1.26100, pwsh 7.6.11, fixture de synthèse ; outil
@@ -1276,9 +1308,10 @@ déploie rien.
       `powershell /NoProfile ` simple n'est pas touchée (85 → 92 ms à n=4000, 7 tours alternés).
       La charge `1000 valeurs NEL` sous bash, que la base rendait sans refus (7/7 tours), rend 2
       (0/7 tours hors verdict attendu).
-    - **#5525 reste ouvert** : les six écritures sans interrupteur terminal (commande implicite de
-      l'hôte de 5.1) ont été re-mesurées à verdict 0 le 22/12 sur le hook de `main` comme sur
-      celui-ci — les deux chantiers sont indépendants.
+    - **#5525 est fermé par la PR suivante** : les six écritures sans interrupteur terminal (commande
+      implicite de l'hôte de 5.1) ont été re-mesurées à verdict 0 le 22/12 sur le hook de `main`
+      comme sur celui-ci — les deux chantiers sont indépendants ; la PR #5525 les fait rendre
+      exit 2 (voir le point « Commande implicite — #5525, fermé »).
 
 ### PowerShell lu sur l'entrée standard (#5468)
 

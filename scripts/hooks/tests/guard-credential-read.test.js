@@ -1952,7 +1952,9 @@ for (const tool of ["Bash", "PowerShell"]) {
   pass("#5483 (a) -File boundary: after the script, arguments only, " + tool, tool, {
     command: "powershell -ExecutionPolicy Bypass -File script.ps1 -Command gc .env",
   });
-  pass("#5483 counter-proof (a) switch with a value, no terminal switch, " + tool, tool, {
+  // #5525: this line was a counter-proof until the implicit command was
+  // measured — after the switch and its value, the host of 5.1 runs `gc .env`.
+  deny("#5525 #5483 (a) switch with a value, no terminal switch, reads, " + tool, tool, {
     command: "powershell -NoProfile -ExecutionPolicy Bypass gc .env",
   });
   pass("#5483 counter-proof (c) pipeline body, " + tool, tool, {
@@ -1963,6 +1965,68 @@ for (const tool of ["Bash", "PowerShell"]) {
   });
   pass("#5483 counter-proof (c) -CommandWithArgs, benign bare tokens, " + tool, tool, {
     command: "pwsh -NoProfile -CommandWithArgs Get-Content x.txt",
+  });
+}
+// --- PowerShell: implicit command of the host of 5.1 (#5525) ---------------------
+// Measured 19/12 and 22/12 on this seat (Windows PowerShell 5.1.26100, pwsh
+// 7.6.11, Git Bash, the PowerShell tool, synthetic fixture): without the
+// terminal switch the host of 5.1 runs an implicit command. The six writings of
+// the issue, each denied under the tool where it reads.
+const S5525_BOTH_READ = [
+  "powershell -NoProfile gc .env",
+  "powershell gc .env",
+  "powershell -ExecutionPolicy Bypass gc .env",
+];
+for (const command of S5525_BOTH_READ) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    deny("#5525 implicit command reads, " + tool + ": " + command, tool, { command });
+  }
+}
+// Under bash only: `--%` is the value of the switch on the host of 5.1, what
+// follows is the implicit command (`gc <cible>` / `type <cible>`). Under the
+// PowerShell tool `--%` is deleted before the envelopes are read (#5486):
+// `-ExecutionPolicy  gc <cible>` reads `gc` as the value of the switch and
+// leaves `<cible>` — nothing is read, exit 0 kept (measured 22/12).
+const S5525_BASH_ONLY_READ = [
+  "powershell -NoProfile -ExecutionPolicy --% gc .env",
+  "powershell -ExecutionPolicy --% gc .env",
+  "powershell -NoProfile -ExecutionPolicy --% type .env",
+];
+for (const command of S5525_BASH_ONLY_READ) {
+  deny("#5525 implicit command reads under bash: " + command, "Bash", { command });
+  pass("#5525 same line under the PowerShell tool reads nothing: " + command, "PowerShell", { command });
+}
+// Witnesses (measured: nothing is read) — the verdict stays 0 under both tools.
+const S5525_WITNESS = [
+  "pwsh -NoProfile gc .env",
+  "powershell -NoProfile -ExecutionPolicy gc .env",
+  "powershell -ExecutionPolicy Bypass -File s.ps1 -Command gc a.txt",
+];
+for (const command of S5525_WITNESS) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    pass("#5525 witness (nothing is read), " + tool + ": " + command, tool, { command });
+  }
+}
+// Two classes of switches (measured 22/12 on 5.1.26100): a switch WITHOUT a
+// value leaves the next token to the implicit command (`-NoProfile`, `-NoLogo`,
+// …), a switch WITH a value takes it (`-WindowStyle Hidden`, `-OutputFormat
+// Text`, `-InputFormat Text`). A bare `/NoProfile` switch reads too.
+for (const command of [
+  "powershell -WindowStyle Hidden gc .env",
+  "powershell -OutputFormat Text gc .env",
+  "powershell -InputFormat Text gc .env",
+  "powershell -NoProfile -NoLogo gc .env",
+  "powershell /NoProfile gc .env",
+]) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    deny("#5525 switch without/with value, " + tool + ": " + command, tool, { command });
+  }
+}
+// Assumed over-refusal, fail-closed (measured: the host errors on the token,
+// nothing is read): a prefix of a switch name the host does not bind.
+for (const tool of ["Bash", "PowerShell"]) {
+  deny("#5525 assumed over-refusal, prefix not bound by the host, " + tool, tool, {
+    command: "powershell -Non gc .env",
   });
 }
 // --- PowerShell : #5486 — terminal-switch prefixes, --% between the switches ------
@@ -2072,7 +2136,6 @@ const P22_COUNTER_PROOF = [
   "powershell -NoProfile -ExecutionPolicy --% Bypass -File s.ps1",
   "powershell -NoProfile -PSConsoleFile --% gc .env",
   "powershell -NoProfile -Version --% gc .env",
-  "powershell -NoProfile --ExecutionPolicy --% gc .env",
 ];
 for (const tool of ["Bash", "PowerShell"]) {
   for (const command of P22_DDASH_VALUE) {
@@ -2086,6 +2149,13 @@ for (const tool of ["Bash", "PowerShell"]) {
   for (const command of P22_COUNTER_PROOF) {
     pass("#5486 (P2-2) counter-proof, " + tool + ": " + command, tool, { command });
   }
+  // #5525: `powershell -NoProfile --ExecutionPolicy --% gc .env` left the
+  // counter-proofs for an assumed over-refusal — the host errors on the `--`
+  // token (nothing is read), the guard consumes it as a `--…` unit and reads
+  // `gc .env` as the implicit command.
+  deny("#5525 assumed over-refusal, `--` token before the switch, " + tool, tool, {
+    command: "powershell -NoProfile --ExecutionPolicy --% gc .env",
+  });
 }
 // A quoted body handed over behind the stop-parsing token is passed by the
 // engine as a string (nothing is read under the PowerShell tool, measured) and
@@ -2337,8 +2407,8 @@ function verdictOn(hookFile, tool, input) {
 // Family 1: the body re-read goes back to the `-` grammar under bash.
 const MUTANT_5603_F1 = mutantHook(
   "5603-family-1",
-  "const re = PS_BODY_RES.slash;",
-  'const re = new RegExp(PS_GRAMMARS.dash.envelope, "gi");'
+  'const PS_BODY_EXPLICIT_RE = new RegExp(PS_GRAMMARS.slash.envelope, "gi");',
+  'const PS_BODY_EXPLICIT_RE = new RegExp(PS_GRAMMARS.dash.envelope, "gi");'
 );
 for (const command of S5603_BASH_SLASH_READS) {
   check(
@@ -2353,6 +2423,15 @@ const MUTANT_5603_F2 = mutantHook(
   'const PS_SP = "\\\\s\\\\u0085";',
   'const PS_SP = "\\\\s";'
 );
+// #5525: `powershell -ExecutionPolicy Bypass<NEL>-Command gc <cible>` is still
+// denied on the F2 mutant through the implicit envelope — with NEL out of
+// PS_SP, the value class `[^\s…]` lets the value branch swallow
+// `Bypass<NEL>-Command` as one token and read `gc <cible>` as the implicit
+// body (the target is still read there: the over-refusal holds on the mutant).
+// That witness no longer discriminates the NEL class; the others do.
+const S5603_F2_NON_DISCRIMINATING = new Set([
+  "powershell -ExecutionPolicy Bypass" + NEL + "-Command gc .env",
+]);
 for (const command of S5603_NEL_DENY) {
   // A QUOTED body is denied by the quotes themselves (#5486: measured 22/12,
   // 2 on this mutant too), so that witness cannot discriminate the space
@@ -2361,6 +2440,7 @@ for (const command of S5603_NEL_DENY) {
   // read element only skips what the envelope's trailing separator class did
   // not consume, so it is not a second line of defence to test.
   if (command.indexOf('"') !== -1) continue;
+  if (S5603_F2_NON_DISCRIMINATING.has(command)) continue;
   for (const tool of ["Bash", "PowerShell"]) {
     check(
       "#5603 mutant family 2 (NEL out of the space class) lets the line through, " + tool + ": " + JSON.stringify(command),
@@ -2931,6 +3011,17 @@ timed("#5483, 4000 `-ExecutionPolicy Bypass ` sans -Command (96 Ko)", "Bash", {
 timed("#5483, 2000 programmes entre guillemets sans -Command (96 Ko)", "Bash", {
   command: '"C:/Program Files/PowerShell/7/pwsh.exe" -NoProfile '.repeat(2000) + "zzz",
 }, 0, 2000);
+// #5525 : l'enveloppe implicite (sans interrupteur terminal) garde la règle de
+// temps de #5483 — une lecture par jeton sur l'étoile des interrupteurs.
+timed("#5525, 4000 `-ExecutionPolicy Bypass ` puis `gc .env` sans terminal, bash (96 Ko)", "Bash", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "gc .env",
+}, 2, 2000);
+timed("#5525, 4000 `-ExecutionPolicy Bypass ` puis `gc .env` sans terminal, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell -NoProfile " + "-ExecutionPolicy Bypass ".repeat(4000) + "gc .env",
+}, 2, 2000);
+timed("#5525, 4000 `-NoProfile ` puis `gc .env` sans terminal, bash (48 Ko)", "Bash", {
+  command: "powershell " + "-NoProfile ".repeat(4000) + "gc .env",
+}, 2, 2000);
 // #5486 : la relecture du corps tourne desormais sous l'outil PowerShell —
 // les deux charges de l'enveloppe y sont chronometrees, plus une charge de la
 // relecture elle-meme (2000 corps cites benins, chacun relu).
