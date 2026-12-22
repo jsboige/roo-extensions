@@ -50,11 +50,6 @@ BeforeAll {
             'Mark-TaskAsComplete', 'Report-Results', 'Reset-PhantomSubmodulePointers') {
         $script:fn[$name] = Get-WorkerFn $name
     }
-    # The functions under test are loaded from their text, as the worker defines them.
-    foreach ($name in 'Test-WorktreeUsable', 'Get-RunProvenance', 'Get-InterruptedDelivery', 'Get-DeliveredArtifacts') {
-        if ($script:fn[$name]) { Invoke-Expression $script:fn[$name].Extent.Text }
-    }
-
     # The [RESULT] verdict chain: the if-statement whose first condition is `$Success -and $PrUrl`.
     $script:verdictIf = $null
     if ($script:fn['Mark-TaskAsComplete']) {
@@ -98,6 +93,12 @@ BeforeAll {
         $script:IssueCommentsCalls += [pscustomobject]@{ Repo = $Repo; Number = $Number }
         return $script:IssueCommentsAnswer
     }
+
+    # The functions under test go through the shared loader (#5519), after the stubs above:
+    # its callee check reads what is defined at that moment.
+    $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @(
+        'Test-WorktreeUsable', 'Get-RunProvenance', 'Get-InterruptedDelivery', 'Get-DeliveredArtifacts',
+        'Get-PullRequestRunTie')
 
     # Runs the extracted verdict chain with the given inputs and returns what it decided.
     function Invoke-Verdict {
@@ -714,11 +715,10 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
 Describe "Worker - the phantom guard records the tip it reverts: the replay end to end on a real submodule (#5450)" -Skip:($env:OS -ne 'Windows_NT') {
 
     BeforeAll {
-        # The guard and every function it calls, loaded from the worker's text.
-        foreach ($name in 'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Test-SubmoduleCommitPresentOnRemote', 'Get-SubmoduleHeadDeliveryVerdict', 'Get-SubmoduleLocalWork') {
-            $f = Get-WorkerFn $name
-            if ($f) { Invoke-Expression $f.Extent.Text } else { Write-Host "MISSING $name" }
-        }
+        # The guard and every function it calls, through the shared loader (#5519).
+        $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @(
+            'Reset-PhantomSubmodulePointers', 'Test-SubmoduleCommitOnRemote', 'Test-SubmoduleCommitPresentOnRemote',
+            'Get-SubmoduleHeadDeliveryVerdict', 'Get-SubmoduleLocalWork')
 
         # Hermetic repositories: the sandbox and the isolated git config are those of the
         # BeforeAll of the file.
