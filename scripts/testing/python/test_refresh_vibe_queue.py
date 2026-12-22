@@ -633,86 +633,109 @@ class TestTellcContract(unittest.TestCase):
         self.assertNotIn("b/x.py", {p for _, ch in bins for p in ch})
 
 
-class TestOpenPrsGraphqlRestFallback(unittest.TestCase):
+def listed_pr(number, ref, title="t", sha=None):
+    """One entry of GET /pulls, reduced to the fields the organ reads."""
+    return {"number": number, "title": title, "head": {"ref": ref, "sha": sha or "%040x" % number}}
+
+
+class TestOpenPrs(unittest.TestCase):
     """Mesure 17/10 11:10Z : pool GraphQL flotte epuise ~1 h -> `gh pr list
     --json` leve SystemExit -> organ exit 1, file non rafraichie (famine
-    artificielle pendant la fenetre). La bascule GraphQL->REST est livree en
-    secours ici ; lot 7b (#4150) : REST devient le chemin UNIQUE — ces tests
-    gardent le contrat (meme collecte) et la fail-closed."""
+    artificielle pendant la fenetre). Liste par REST, fichiers par git : ces
+    tests gardent la collecte exacte et la fail-closed."""
 
-    def _fake_sh_factory(self, calls):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = os.path.join(tmp.name, "state", "open-pr-paths.json")
+        patch = mock.patch.object(rvq, "PR_PATHS_CACHE", self.cache)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _run(self, pages, diffs=None, fetch=""):
+        """open_prs over a fake gh/git; diffs: {pr number: changed paths or exception}."""
+        self.calls = []
+        by_sha = {p["head"]["sha"]: diffs[p["number"]]
+                  for page in pages for p in page if diffs and p["number"] in diffs}
+
         def fake_sh(cmd, cwd=None, check=True):
-            calls.append(" ".join(cmd))
-            if cmd[1] == "pr":
-                raise SystemExit("commande echouee: gh pr list\nGraphQL: rate limit")
-            if "/pulls?" in cmd[-1]:
-                # 1 page courte : 2 PRs ouvertes, une seule matche #15719.
-                return json.dumps([
-                    {"number": 11, "title": "fix(x,#15719): table", "head": {"ref": "wt/keep"}},
-                    {"number": 12, "title": "chore: hors contrat", "head": {"ref": "wt/other"}},
-                ])
-            if "/files" in cmd[-1]:
-                assert "/pulls/11/" in cmd[-1], "fichiers requis pour la PR contrat seule"
-                # Shape REELLE de GET /pulls/{n}/files : cle "filename" (pas
-                # "path" — forme GraphQL). Le mock initial fabulait "path" et
-                # verrouillait la fantaisie (KeyError prouve en live, #4239).
-                return json.dumps([{
-                    "additions": 3, "changes": 3, "deletions": 0,
-                    "filename": "MyIA.AI.Notebooks\\GenAI\\Audio\\a.ipynb",
-                    "sha": "abc", "status": "modified"}])
-            raise AssertionError("appel inattendu: %s" % cmd)
-        return fake_sh
+            self.calls.append(cmd)
+            if cmd[:2] == ["gh", "api"] and "/pulls?state=open" in cmd[2]:
+                return json.dumps(pages[int(cmd[2].rsplit("=", 1)[1]) - 1])
+            answer = fetch if "fetch" in cmd else by_sha[cmd[-1].rsplit("...", 1)[1]]
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer if isinstance(answer, str) else "".join(p + "\0" for p in answer)
+        with mock.patch.object(rvq, "sh", fake_sh):
+            return rvq.open_prs("example/repo", "C:/clone")
 
-    def test_malformed_pr_listing_fails_closed(self):
-        for response in ('{}', '[{}]', '[null]', '[{"number":1,"title":"x","head":{}}]'):
-            with self.subTest(response=response), mock.patch.object(rvq, 'sh', return_value=response):
-                with self.assertRaises(ValueError):
-                    rvq.open_prs('example/repo', [123])
+    def _diffed(self):
+        return [c[-1] for c in self.calls if "diff" in c]
 
-    def test_malformed_pr_files_refuse_partial_deconfliction(self):
-        listing = json.dumps([{'number': 1, 'title': 'fix #123', 'head': {'ref': 'wt/g'}}])
-        for response in ('{}', '[null]', '[{}]', '[{"filename":""}]'):
-            with self.subTest(response=response), mock.patch.object(rvq, 'sh', side_effect=[listing, response]):
-                with self.assertRaises(ValueError):
-                    rvq.open_prs('example/repo', [123])
-
-    def test_graphql_pool_exhausted_falls_back_to_rest(self):
-        """REST unique (lot 7b) : la collecte rend les memes tuples que
-        l'ancien chemin GraphQL — fichiers de la PR contrat seule, branches
-        de TOUTES les PRs ouvertes."""
-        calls = []
-        with mock.patch.object(rvq, "sh", self._fake_sh_factory(calls)):
-            held, branches = rvq.open_prs("jsboige/CoursIA", [15719])
-        self.assertEqual(held, {"MyIA.AI.Notebooks/GenAI/Audio/a.ipynb": 11})
+    def test_every_open_pr_holds_its_files_whatever_its_title(self):
+        held, branches = self._run(
+            [[listed_pr(11, "wt/keep", "fix(x,#15719): table"),
+              listed_pr(12, "wt/other", "chore: hors contrat")]],
+            {11: ["MyIA.AI.Notebooks/GenAI/\u00e9t\u00e9 1.ipynb"], 12: ["outside/contract.md"]})
+        self.assertEqual(held, {"MyIA.AI.Notebooks/GenAI/\u00e9t\u00e9 1.ipynb": 11,
+                                "outside/contract.md": 12})
         self.assertEqual(branches, {"wt/keep", "wt/other"})
-        self.assertTrue(any("/pulls?" in c for c in calls), "liste REST attendue")
-        self.assertTrue(any("/pulls/11/" in c and "/files" in c for c in calls),
-                        "fichiers de la PR contrat attendus")
-        self.assertFalse(any("/pulls/12/" in c for c in calls),
-                          "pas de requete fichiers pour une PR hors contrat")
+        self.assertEqual([c[2] for c in self.calls if c[0] == "gh"],
+                         ["repos/example/repo/pulls?state=open&per_page=100&page=1"],
+                         "un appel par page, aucun par PR, jamais GraphQL")
 
-    def test_graphql_healthy_path_unchanged(self):
-        """Chemin REST healthy (lot 7b : le GraphQL n'est PLUS jamais appele)
-        — le mock repond la forme REST (head.ref, filename via /files)."""
-        def rest(cmd, cwd=None, check=True):
-            if "/pulls?" in cmd[-1]:
-                return json.dumps([
-                    {"number": 21, "title": "fix(#16472)", "head": {"ref": "wt/g"}},
-                ])
-            if "/files" in cmd[-1]:
-                return json.dumps([{"filename": "n/b.ipynb"}])
-            raise AssertionError("appel inattendu: %s" % cmd)
-        with mock.patch.object(rvq, "sh", rest):
-            held, branches = rvq.open_prs("jsboige/CoursIA", [16472])
-        self.assertEqual(held, {"n/b.ipynb": 21})
-        self.assertEqual(branches, {"wt/g"})
+    def test_later_listing_pages_and_huge_prs_are_read_whole(self):
+        """#32023 (8527 fichiers) : GET /pulls/N/files s'arrete a 3000."""
+        first = [listed_pr(n, "b%d" % n) for n in range(1, 101)]
+        diffs = {n: ["one/%d.md" % n] for n in range(1, 101)}
+        diffs[101] = ["d/%d.yaml" % i for i in range(8527)]
+        held, branches = self._run([first, [listed_pr(101, "huge")]], diffs)
+        self.assertEqual(len(held), 100 + 8527)
+        self.assertEqual(held["d/8526.yaml"], 101)
+        self.assertIn("huge", branches)
 
-    def test_rest_failure_still_raises_fail_closed(self):
-        def boom(cmd, cwd=None, check=True):
-            raise SystemExit("commande echouee: %s" % cmd[0])
-        with mock.patch.object(rvq, "sh", boom):
-            with self.assertRaises(SystemExit):
-                rvq.open_prs("jsboige/CoursIA", [15719])
+    def test_the_diff_counts_both_sides_of_a_rename_against_a_fresh_main(self):
+        self._run([[listed_pr(1, "a")]], {1: ["x.md"]})
+        fetch, diff = self.calls[1:]
+        self.assertEqual(fetch[-3:], ["origin", "main", "%040x" % 1])
+        self.assertIn("--no-write-fetch-head", fetch)
+        self.assertIn("--no-renames", diff)
+        self.assertEqual(diff[-1], "origin/main...%040x" % 1)
+
+    def test_malformed_listing_fails_closed(self):
+        no_sha = listed_pr(1, "wt/g")
+        del no_sha["head"]["sha"]
+        for page in ({}, [{}], [None], [no_sha], [listed_pr(1, "")],
+                     [listed_pr("1", "wt/g", sha="a" * 40)]):
+            with self.subTest(page=page), self.assertRaises(ValueError), \
+                    mock.patch.object(rvq, "sh", return_value=json.dumps(page)):
+                rvq.open_prs("example/repo", "C:/clone")
+
+    def test_an_unreadable_pr_fails_closed(self):
+        prs = [[listed_pr(1, "a"), listed_pr(2, "b")]]
+        with self.assertRaises(SystemExit):
+            self._run(prs, {1: ["one.md"], 2: SystemExit("bad object")})
+        with self.assertRaises(SystemExit):
+            self._run(prs, {1: ["one.md"], 2: ["two.md"]}, fetch=SystemExit("no route"))
+
+    def test_only_a_moved_head_is_read_again_and_a_closed_pr_is_forgotten(self):
+        self._run([[listed_pr(1, "a"), listed_pr(2, "b"), listed_pr(3, "c")]],
+                  {1: ["one.md"], 2: ["two.md"], 3: []})
+        held, _ = self._run([[listed_pr(1, "a", sha="f" * 40), listed_pr(3, "c")]], {1: ["moved.md"]})
+        self.assertEqual(held, {"moved.md": 1})
+        self.assertEqual(self._diffed(), ["origin/main..." + "f" * 40])
+        self.assertEqual(rvq._read_pr_paths(), {"f" * 40: ["moved.md"], "%040x" % 3: []})
+        self._run([[listed_pr(1, "a", sha="f" * 40), listed_pr(3, "c")]])
+        self.assertEqual([c[0] for c in self.calls], ["gh"])
+
+    def test_a_damaged_cache_is_read_again(self):
+        for text in ("{", "[]", json.dumps({"%040x" % 1: [None]})):
+            os.makedirs(os.path.dirname(self.cache), exist_ok=True)
+            with io.open(self.cache, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            with self.subTest(text=text):
+                held, _ = self._run([[listed_pr(1, "a")]], {1: ["one.md"]})
+                self.assertEqual(held, {"one.md": 1})
 
 
 class TestDefaultQueueAnchoring(unittest.TestCase):
@@ -766,23 +789,22 @@ class TestPrintConflicts(unittest.TestCase):
         def fake_sh(cmd, cwd=None, check=True):
             line = " ".join(cmd)
             seen.append(line)
-            # Lot 7b (#4150) : open_prs est REST unique — liste paginee (1
-            # page courte), puis /files des PRs dont le titre cite l'umbrella.
+            # Lot 7b (#4150) : liste REST (1 page courte), fichiers par git.
             if line.startswith("gh pr list"):
                 raise AssertionError("la jambe GraphQL ne doit plus exister (lot 7b)")
             if "/pulls?" in line:
                 return json.dumps([
-                    {"number": 21032,
-                     "title": "chore(translations,#19241): mlnet re-cle",
-                     "head": {"ref": "wt/mistral-trad-g1"}},
-                    {"number": 21155,
-                     "title": "chore(translations,#19241): lot search",
-                     "head": {"ref": "wt/mistral-trad-g2-trad-search"}},
+                    listed_pr(21032, "wt/mistral-trad-g1",
+                              "chore(translations,#19241): mlnet re-cle"),
+                    listed_pr(21155, "wt/mistral-trad-g2-trad-search",
+                              "chore(translations,#19241): lot search"),
                 ])
-            if "/pulls/21032/files" in line:
-                return json.dumps([{"filename": "translations\\mlnet\\mlnet.csv"}])
-            if "/pulls/21155/files" in line:
-                return json.dumps([{"filename": "translations/search/search.csv"}])
+            if line.startswith("git -C ") and " fetch " in line:
+                return ""
+            if line.endswith("origin/main...%040x" % 21032):
+                return "translations/mlnet/mlnet.csv\0"
+            if line.endswith("origin/main...%040x" % 21155):
+                return "translations/search/search.csv\0"
             if "/comments?" in line:
                 return json.dumps([
                     {"body": "[CLAIMED-AMEND] fournee\npaths:\n"
@@ -794,6 +816,11 @@ class TestPrintConflicts(unittest.TestCase):
 
     def test_exports_union_conflict_set_and_exits_before_scan(self):
         seen = []
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cache = mock.patch.object(rvq, "PR_PATHS_CACHE", os.path.join(tmp.name, "paths.json"))
+        cache.start()
+        self.addCleanup(cache.stop)
         old_sh, old_argv = rvq.sh, sys.argv
         rvq.sh = self._fake_sh(seen)
         sys.argv = ["refresh-vibe-queue.py", "--print-conflicts",
@@ -812,8 +839,7 @@ class TestPrintConflicts(unittest.TestCase):
         self.assertIn("MyIA.AI.Notebooks/GenAI/Audio/a.ipynb", out["claims"])
         # Les branches ouvertes aussi : un semis ne doit pas bruler un nom vif
         self.assertIn("wt/mistral-trad-g1", out["branches"])
-        # Union d'office : 1 liste REST + 1 fetch comments par contrat actif
-        # (le /files des PRs de contrat vient en sus, par PR matchee).
+        # Union d'office : 1 liste REST + 1 fetch comments par contrat actif.
         expected_issues = sorted(set([19241]) | set(rvq.default_issues()))
         self.assertEqual(sum(1 for c in seen if "/pulls?" in c), 1)
         self.assertEqual(
