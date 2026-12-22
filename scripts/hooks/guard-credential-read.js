@@ -180,7 +180,19 @@ const VERB_ASSIGN = "\\w+=\\S*\\s+";
 // `"cmd "` puis `"/c "` x 20000 (60 Ko) prenait 3,98 s, contre 0,06 s sur
 // `main` (revue independante du 12/12). Avant le commutateur, `/c` n'est jamais
 // un interrupteur. Le langage reconnu est le meme, seul le temps change.
-const CMD_SWITCH = "(?:\\/(?![ckr]\\s)[a-z]+(?::\\w+)?\\s+)*";
+// #5590 : la barre oblique REPETEE est celle du commutateur lui-meme. Sous Git
+// Bash, MSYS retire une barre a un programme natif : `cmd //c` livre `/c` a
+// cmd.exe, et `/c` seul devient un chemin. Lu avec une barre, `//c` n'ouvrait
+// pas la chaine `cmd` : `cmd //c cat .env` passait (constat po-2024 du 21/12).
+// Mesure du 21/12 (po-2027, cmd.exe 10.0.26300, marqueur synthetique) : cmd.exe
+// accepte un nombre IMPAIR de barres (`/c`, `///c`, `/////c`) et refuse un
+// nombre pair ; Git Bash livre une barre de moins (vecteurs : nombre pair),
+// PowerShell livre tel quel (vecteurs : nombre impair). Toute suite de barres
+// est donc lue comme le commutateur, dans les deux outils : l'ecriture qui
+// n'est pas un vecteur dans un outil y est refusee PAR NOM (cmd.exe affiche sa
+// banniere et lit stdin). Une suite n'a qu'une lecture : l'etoile d'avant ne
+// prend ni `/c`, `/k`, `/r` (regarde negative) ni une 2e barre (`[a-z]+`).
+const CMD_SWITCH = "(?:\\/+(?![ckr]\\s)[a-z]+(?::\\w+)?\\s+)*";
 // Interrupteurs d'APRES le commutateur : tous, suivis d'espacements sans fin
 // de ligne.
 const CMD_SWITCH_AFTER = "(?:\\/[a-z]+(?::\\w+)?[^\\S\\r\\n]+)*";
@@ -306,7 +318,7 @@ const CMD_PREFIX =
 // lui, cmd.exe ne reconnait pas un interrupteur (`cmd /c "/q if 1==1 type X"`
 // rend `'/q' is not recognized`, mesure du 12/12).
 const CMD_CHAIN =
-  "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/(?:c|k|r)(?![\\w])" +
+  "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/+(?:c|k|r)(?![\\w])" +
   "(?:" + CMD_WS + CMD_QUOTED + "|" + CMD_QUOTED + "|" + CMD_SEP + CMD_SWITCH_AFTER + ")";
 
 // A PowerShell envelope: `powershell`, `pwsh`, `-c`, `-command`, `--%`.
