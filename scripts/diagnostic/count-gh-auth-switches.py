@@ -29,14 +29,24 @@ MENTION (documentation written through a heredoc, a commit message, an echo).
 Token reads (`gh auth token`) that execute get an exposure class:
     pinned  — captured for one process: `GH_TOKEN=$(gh auth token -u X) gh ...`,
               `export GH_TOKEN=$(...)`, `$tok = gh auth token ...`, `$env:X = ...`
-    piped   — stdout goes to a pipe, or to /dev/null or $null
+    piped   — stdout goes to a pipe that does not write the token, or to /dev/null or $null
     argv    — substituted into the argument list of another command
               (`curl -H "Authorization: token $(gh auth token)"`): a command
               substitution, as the issue allows; reported, not a finding
-    echo    — displayed or written: echo/printf/Write-Host/tee, `>` to a file
+    echo    — displayed or written: echo/printf/Write-Host, `| tee`, `>` to a file
     heredoc — substituted inside an unquoted heredoc body (ends in a file, a body)
     bare    — `gh auth token` is the command: the token reaches the tool result, i.e.
               the transcript
+
+Invocation envelopes recognised statically (`_WRAPPER_RE`): sudo/doas/command/exec/nohup/
+time/timeout, env, `sh -c`, `pwsh -Command`, eval, `ssh host …`, `docker exec …`,
+xargs, `&`/`!`, leading `if`/`then`. Out of reach of a static classifier, and therefore
+limits (never read as proof of absence): indirection through a script file (`bash x.sh`
+that runs a switch inside), an interpreter one-liner (`python -c "subprocess.run([...])"`),
+a variable holding `gh auth`. The organ only measures `gh auth …` occurrences; an
+exposure through `echo "$GH_TOKEN"` / `printenv` / `env` is another class, not counted.
+An unreadable file or an unparsable line that mentions tool_use makes the verdict
+`incomplete` (exit 3): the count is then a lower bound, never `clean`.
 
 Usage:
     python count-gh-auth-switches.py                          # last 24 h of ~/.claude/projects
@@ -49,7 +59,8 @@ Usage:
     python count-gh-auth-switches.py --selftest               # synthetic fixture validation
 
 Exit codes: 0 = no finding, 2 = findings (a switch/login/logout invocation, or a token
-read exposed as echo/heredoc/bare), 1 = error.
+read exposed as echo/heredoc/bare), 3 = incomplete (a file or a tool_use line could not
+be read; the count is a lower bound), 1 = error.
 """
 
 import argparse
@@ -64,6 +75,7 @@ from pathlib import Path
 EXIT_CLEAN = 0
 EXIT_ERROR = 1
 EXIT_FINDINGS = 2
+EXIT_INCOMPLETE = 3
 
 DEFAULT_TOOLS = ("Bash", "PowerShell")
 COMMAND_KEYS = ("command", "script", "cmd")
@@ -89,6 +101,10 @@ _WRAPPER_RE = re.compile(
       | env(?:\s+-{1,2}[\w-]+(?:\s+[\w./\\-]+)?)*\s+
       | (?:ba|z|da|k)?sh(?:\.exe)?\s+-\w*c\w*\s+
       | (?:pwsh|powershell)(?:\.exe)?\s+(?:-\w+\s+)*-(?:Command|EncodedCommand|c|e)\s+
+      | eval\s+
+      | ssh(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+\S+\s+
+      | docker(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+exec(?:\s+-{1,2}\S+(?:\s+\S+)?)*\s+\S+\s+
+      | xargs(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+
     )""",
     re.IGNORECASE | re.VERBOSE)
 _ASSIGNMENTS_ONLY_RE = re.compile(
@@ -223,10 +239,25 @@ def _first_word(text):
 
 
 def _direct_exposure(command, end):
-    """The read is the command: what collects its stdout -- a pipe, a redirect, nothing."""
+    """The read is the command: what collects its stdout -- a pipe, a redirect, nothing.
+
+    A pipe whose target writes or displays the stream (`| tee file`, `| Out-File x`,
+    `| Set-Content x`, any stage of the pipeline) is an echo exposure: the token lands
+    on disk or in the transcript. A pipe to /dev/null or $null is piped like a redirect.
+    """
     rest = command[end:]
     cut = _SEG_SPLIT_RE.search(rest)
     if cut and cut.group(0) == "|":
+        stage = rest[cut.end():]
+        while True:
+            piece = _SEG_SPLIT_RE.split(stage, 1)[0]
+            if _first_word(_strip_wrappers(piece)) in ECHO_COMMANDS:
+                return "echo"
+            following = _SEG_SPLIT_RE.search(stage)
+            if following and following.group(0) == "|":
+                stage = stage[following.end():]
+                continue
+            break
         return "piped"
     tail = rest[:cut.start()] if cut else rest
     redirect = _STDOUT_REDIRECT_RE.search(tail)
@@ -298,7 +329,8 @@ def scan_file(path, tools, since_dt=None, seen_ids=None):
     if own_ids:
         seen_ids = set()
     records = []
-    stats = {"tool_use_lines": 0, "commands": 0, "duplicates": 0, "no_ts": 0}
+    stats = {"tool_use_lines": 0, "commands": 0, "duplicates": 0, "no_ts": 0,
+             "unparseable_lines": 0}
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for lineno, line in enumerate(fh, 1):
             if '"tool_use"' not in line:
@@ -307,6 +339,7 @@ def scan_file(path, tools, since_dt=None, seen_ids=None):
             try:
                 entry = json.loads(line)
             except ValueError:
+                stats["unparseable_lines"] += 1
                 continue
             if not isinstance(entry, dict):
                 continue
@@ -368,6 +401,7 @@ def scan_target(target, tools, since_hours=None, project=None, as_json=False, to
         "root": str(root), "files": 0, "tool_use_lines": 0, "commands": 0,
         "duplicates": 0, "no_ts": 0, "commands_with_gh_auth": 0,
         "commands_with_switch": 0, "commands_with_mutating": 0, "gh_as_commands": 0,
+        "unreadable_files": 0, "unparseable_lines": 0,
         "by_kind": {kind: 0 for kind in KINDS},
         "invocations": {kind: 0 for kind in KINDS},
         "token_reads": {name: 0 for name in TOKEN_CLASSES},
@@ -385,10 +419,12 @@ def scan_target(target, tools, since_hours=None, project=None, as_json=False, to
         try:
             records, stats = scan_file(path, tools, since_dt, seen_ids)
         except OSError as err:
+            report["unreadable_files"] += 1
             print("ERROR reading %s: %s" % (path, err), file=sys.stderr)
             continue
         report["files"] += 1
-        for key in ("tool_use_lines", "commands", "duplicates", "no_ts"):
+        for key in ("tool_use_lines", "commands", "duplicates", "no_ts",
+                    "unparseable_lines"):
             report[key] += stats[key]
         key = normalize_project(name)
         bucket = report["by_project"].setdefault(
@@ -433,6 +469,7 @@ def scan_target(target, tools, since_hours=None, project=None, as_json=False, to
     findings.sort(key=lambda f: (f["ts"] or "", f["session"], f["line"]), reverse=True)
     report["findings"] = len(findings)
     report["mentions"] = sum(report["by_kind"].values()) - sum(report["invocations"].values())
+    report["incomplete"] = bool(report["unreadable_files"] or report["unparseable_lines"])
     report["elapsed_s"] = round(time.monotonic() - started, 1)
     report["since_hours"] = since_hours if since_dt else None
     report["since"] = since_dt.strftime("%Y-%m-%dT%H:%M:%SZ") if since_dt else None
@@ -448,7 +485,7 @@ def scan_target(target, tools, since_hours=None, project=None, as_json=False, to
 def selftest():
     """Synthetic fixtures pin the classifier, the dedupe, the time window and the exit
     contract. Every assertion is a behaviour a seat reads in the report."""
-    from contextlib import redirect_stdout
+    from contextlib import redirect_stderr, redirect_stdout
     # -- classifier ---------------------------------------------------------
     def subs(command):
         return [(o["sub"], o["invocation"], o["exposure"]) for o in analyze_command(command)]
@@ -499,8 +536,21 @@ def selftest():
         [("token", True, "piped"), ("login", True, None)]
     assert subs("gh auth token --user a > $null") == [("token", True, "piped")]
     assert subs("gh auth token --user a > tok.txt") == [("token", True, "echo")]
+    assert subs("gh auth token --user a | tee /tmp/tok") == [("token", True, "echo")]
+    assert subs("gh auth token --user a | base64 | tee /tmp/tok") == [("token", True, "echo")]
+    assert subs("gh auth token --user a | Tee-Object -FilePath tok.txt") == \
+        [("token", True, "echo")]
     assert subs("gh auth status; echo 'the token is never printed'") == [("status", True, None)]
     assert subs("echo gh auth token --user a") == [("token", False, None)]
+    # envelopes that run the command they carry: eval, ssh host, docker exec, xargs
+    assert subs('eval "gh auth switch --user a"') == [("switch", True, None)]
+    assert subs("ssh host gh auth switch --user a") == [("switch", True, None)]
+    assert subs("ssh -p 22 -o StrictHostKeyChecking=no host gh auth login") == \
+        [("login", True, None)]
+    assert subs("docker exec -it c gh auth switch --user a") == [("switch", True, None)]
+    assert subs("docker exec -e TOK=1 --user root c gh auth login") == \
+        [("login", True, None)]
+    assert subs("printf 'a\\n' | xargs gh auth switch --user a") == [("switch", True, None)]
 
     # -- transcript walk ----------------------------------------------------
     def node(uuid, ts, tool, tid, name, command):
@@ -564,11 +614,46 @@ def selftest():
         code, text = run("--project", "other")
         assert code == EXIT_CLEAN and "clean" in text, text
 
+    # what could not be read must never read as clean: an unparsable tool_use line or an
+    # unreadable file yields the distinct `incomplete` verdict (exit 3)
+    with tempfile.TemporaryDirectory() as tmp:
+        seat = Path(tmp) / "projects"
+        (seat / "d--Dev-incomplete").mkdir(parents=True)
+        (seat / "d--Dev-incomplete" / "s.jsonl").write_text(
+            '{"type":"assistant","message":{"content":[{"type":"tool_use"\n',
+            encoding="utf-8")
+        (seat / "d--Dev-mixed").mkdir(parents=True)
+        (seat / "d--Dev-mixed" / "s.jsonl").write_text(
+            node("u1", now, "command", "t1", "Bash", "gh auth switch --user a") + "\n"
+            + '{"type":"assistant","message":{"content":[{"type":"tool_use"\n',
+            encoding="utf-8")
+        (seat / "d--Dev-unreadable").mkdir(parents=True)
+        (seat / "d--Dev-unreadable" / "dir.jsonl").mkdir()
+
+        def run2(*extra):
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = main(["--root", str(seat), *extra])
+            return code, out.getvalue()
+
+        code, text = run2("--project", "incomplete")
+        assert code == EXIT_INCOMPLETE and "RESULT: incomplete" in text, (code, text)
+        assert "RESULT: clean" not in text, text
+        code, text = run2("--project", "mixed")
+        assert code == EXIT_FINDINGS and "INCOMPLETE: 0 unreadable file(s), 1 unparsable" in text, \
+            (code, text)
+        code, text = run2("--project", "unreadable")
+        assert code == EXIT_INCOMPLETE and "1 unreadable file(s)" in text, (code, text)
+        code, payload = run2("--json", "--project", "incomplete")
+        assert json.loads(payload)["report"]["incomplete"] is True, payload
+
     print("selftest OK: guarded switch, wrappers and sub-shells count as invocations;")
     print("             heredocs, echoes and messages are mentions; token reads split")
-    print("             into pinned / piped / argv / echo / heredoc / bare; resume copies")
-    print("             count once; the window and --project filter hold; no command")
-    print("             text reaches the output.")
+    print("             into pinned / piped / argv / echo / heredoc / bare (| tee is")
+    print("             echo); eval, ssh, docker exec and xargs count as envelopes;")
+    print("             resume copies count once; the window and --project filter hold;")
+    print("             an unreadable file or line gives the incomplete verdict (exit 3);")
+    print("             no command text reaches the output.")
     return EXIT_CLEAN
 
 
@@ -641,16 +726,28 @@ def main(argv=None):
                 "%s=%d" % (name, v["switch"] + v["login"] + v["logout"])
                 for name, v in ranked if v["switch"] + v["login"] + v["logout"]))
         total = report["findings"]
+        unread = report["unreadable_files"] + report["unparseable_lines"]
         if total:
             affected = report["invocations"]["switch"] + report["invocations"]["login"] \
                 + report["invocations"]["logout"]
+            suffix = ""
+            if report["incomplete"]:
+                suffix = (" -- INCOMPLETE: %d unreadable file(s), %d unparsable line(s); "
+                          "the count is a lower bound" % (
+                              report["unreadable_files"], report["unparseable_lines"]))
             print("RESULT: %d finding(s) -- %d switch/login/logout invocation(s), "
-                  "%d exposed token read(s)" % (total, affected, total - affected))
+                  "%d exposed token read(s)%s" % (total, affected, total - affected, suffix))
+        elif report["incomplete"]:
+            print("RESULT: incomplete -- %d unreadable file(s), %d unparsable tool_use "
+                  "line(s): the window could not be fully read, so it is not clean"
+                  % (report["unreadable_files"], report["unparseable_lines"]))
         else:
             print("RESULT: clean -- no switch/login/logout invocation and no exposed "
                   "token read in the window")
 
-    return EXIT_FINDINGS if report["findings"] else EXIT_CLEAN
+    if report["findings"]:
+        return EXIT_FINDINGS
+    return EXIT_INCOMPLETE if report["incomplete"] else EXIT_CLEAN
 
 
 if __name__ == "__main__":

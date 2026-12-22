@@ -16,13 +16,21 @@
 # Contract:
 #   - the token lives in one shell variable and in the environment of the one gh process:
 #     never printed, never logged, never on a command line (tracing is turned off);
-#   - `gh auth ...` is refused here (exit 64): the wrapper replaces the switch, it never
-#     serves a token;
+#   - `gh auth ...` is refused here (exit 64), also after leading global options
+#     (`--hostname x`, `--hostname=x`, `-R x`, `--repo x`, `--`): the wrapper replaces
+#     the switch, it never serves a token;
+#   - an account name outside the GitHub login alphabet is refused (exit 64) before
+#     any call and before it reaches a message;
 #   - no stored credential for the account: exit 2, nothing run;
 #   - the identity cannot be asserted, or is not the asked account: exit 3, nothing run;
 #   - gh not found: exit 127.
 #   Anything else is gh's own exit code. Stdout is gh's stdout; the single trace line
-#   goes to stderr. The seat's active account and the caller's environment are untouched.
+#   goes to stderr. The seat's active account and the caller's environment are untouched;
+#   the one gh process runs with GH_TOKEN only (GITHUB_TOKEN is removed).
+#
+# Limits: the identity is asserted against github.com and GH_HOST is not neutralised
+# (the final command inherits it); `gh auth token --user` is case-sensitive (the exact
+# stored spelling is required, e.g. ALICE does not find alice).
 #
 # Needs gh >= 2.40 (multi-account: `gh auth token --user`). PowerShell sessions use the
 # sibling gh-as.ps1, same contract.
@@ -45,7 +53,28 @@ refuse() {
 account="$1"
 shift
 
-case "$1" in
+# GitHub logins: letters, digits, hyphens, optional [bot] suffix. Anything else (empty,
+# option, space, newline, command substitution) is refused before the name reaches gh
+# or a message.
+[[ "$account" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] \
+    || refuse 64 "the account name is not a GitHub login; nothing was run"
+
+# Skip the global options gh accepts before the command word, so `auth` cannot hide
+# behind one (`--hostname x`, `--hostname=x`, `-R x`, `--repo x`, `--`).
+probe=("$@")
+index=0
+while [ "$index" -lt "${#probe[@]}" ]; do
+    arg="${probe[$index]}"
+    case "$arg" in
+        --) index=$((index + 1)) ;;
+        --hostname|--repo|-R) index=$((index + 2)) ;;
+        --hostname=*|--repo=*|-R=*) index=$((index + 1)) ;;
+        -*) index=$((index + 1)) ;;
+        *) break ;;
+    esac
+done
+verb="${probe[$index]:-}"
+case "${verb,,}" in
     auth)
         refuse 64 "\`gh auth ...\` does not go through gh-as: it replaces the switch and never serves a token; nothing was run"
         ;;
@@ -59,13 +88,13 @@ token="$(env -u GH_TOKEN -u GITHUB_TOKEN gh auth token --user "$account" 2>/dev/
 
 [ -n "$token" ] || refuse 2 "no stored credential for account '$account' (gh auth token read nothing); nothing was run"
 
-login="$(GH_TOKEN="$token" gh api user --jq .login 2>/dev/null)" \
+login="$(GH_TOKEN="$token" env -u GITHUB_TOKEN gh api user --jq .login 2>/dev/null)" \
     || refuse 3 "the identity of account '$account' could not be asserted (gh api user exit $?); nothing was run"
 
 # GitHub logins are case-insensitive.
 [ "${login,,}" = "${account,,}" ] \
     || refuse 3 "the stored token of '$account' resolves to '$login'; nothing was run"
 
-echo "[gh-as] gh $1 as $account (identity asserted by GET /user; the seat's active account is untouched)" >&2
+echo "[gh-as] gh $verb as $account (identity asserted by GET /user; the seat's active account is untouched)" >&2
 
-GH_TOKEN="$token" exec gh "$@"
+GH_TOKEN="$token" exec env -u GITHUB_TOKEN gh "$@"

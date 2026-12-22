@@ -15,14 +15,22 @@
     Contract:
       - the token lives in one variable and in the environment of the one gh process:
         never printed, never logged, never on a command line;
-      - `gh auth ...` is refused here (exit 64): the wrapper replaces the switch, it
-        never serves a token;
+      - `gh auth ...` is refused here (exit 64), also after leading global options
+        (`--hostname x`, `--hostname=x`, `-R x`, `--repo x`, `--`): the wrapper replaces
+        the switch, it never serves a token;
+      - an account name outside the GitHub login alphabet is refused (exit 64) before
+        any call and before it reaches a message;
       - no stored credential for the account: exit 2, nothing run;
       - the identity cannot be asserted, or is not the asked account: exit 3, nothing run;
       - gh not found: exit 127.
     Anything else is gh's own exit code. Stdout is gh's stdout; the single trace line
     goes to stderr. The seat's active account and the caller's environment are
-    untouched (GH_TOKEN and GITHUB_TOKEN are restored on every exit).
+    untouched (GH_TOKEN and GITHUB_TOKEN are restored on every exit); the one gh process
+    runs with GH_TOKEN only (GITHUB_TOKEN is removed).
+
+    Limits: the identity is asserted against github.com and GH_HOST is not neutralised
+    (the final command inherits it); `gh auth token --user` is case-sensitive (the exact
+    stored spelling is required, e.g. ALICE does not find alice).
 
     Needs gh >= 2.40 (multi-account: `gh auth token --user`). Bash sessions use the
     sibling gh-as.sh, same contract.
@@ -72,7 +80,26 @@ if (-not $Account -or $ghArgs.Count -eq 0) {
     Refuse 64 'an account and a gh command are both required; nothing was run.'
 }
 
-if ("$($ghArgs[0])" -ieq 'auth') {
+# GitHub logins: letters, digits, hyphens, optional [bot] suffix. Anything else (empty,
+# option, space, newline, command substitution) is refused before the name reaches gh
+# or a message.
+if ($Account -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$') {
+    Refuse 64 'the account name is not a GitHub login; nothing was run.'
+}
+
+# Skip the global options gh accepts before the command word, so `auth` cannot hide
+# behind one (`--hostname x`, `--hostname=x`, `-R x`, `--repo x`, `--`).
+$probe = 0
+while ($probe -lt $ghArgs.Count) {
+    $arg = "$($ghArgs[$probe])"
+    if ($arg -ceq '--') { $probe += 1; continue }
+    if ($arg -in @('--hostname', '--repo', '-R')) { $probe += 2; continue }
+    if ($arg -match '^(--hostname|--repo|-R)=') { $probe += 1; continue }
+    if ($arg.StartsWith('-')) { $probe += 1; continue }
+    break
+}
+$verb = if ($probe -lt $ghArgs.Count) { "$($ghArgs[$probe])" } else { '' }
+if ($verb -ieq 'auth') {
     Refuse 64 "`gh auth ...` does not go through gh-as: it replaces the switch and never serves a token; nothing was run."
 }
 
@@ -98,6 +125,7 @@ if ($tokenExit -ne 0 -or -not $token) {
 
 try {
     [Environment]::SetEnvironmentVariable('GH_TOKEN', $token, 'Process')
+    [Environment]::SetEnvironmentVariable('GITHUB_TOKEN', $null, 'Process')
     $loginLines = @(& gh api user --jq .login 2>$null)
     $loginExit = $LASTEXITCODE
 }
@@ -112,11 +140,12 @@ if (-not [string]::Equals($login, $Account, [StringComparison]::OrdinalIgnoreCas
     Refuse 3 "the stored token of '$Account' resolves to '$login'; nothing was run."
 }
 
-[Console]::Error.WriteLine("[gh-as] gh $($ghArgs[0]) as $Account (identity asserted by GET /user; the seat's active account is untouched)")
+[Console]::Error.WriteLine("[gh-as] gh $verb as $Account (identity asserted by GET /user; the seat's active account is untouched)")
 
 $code = 1
 try {
     [Environment]::SetEnvironmentVariable('GH_TOKEN', $token, 'Process')
+    [Environment]::SetEnvironmentVariable('GITHUB_TOKEN', $null, 'Process')
     & gh @ghArgs
     $code = $LASTEXITCODE
 }

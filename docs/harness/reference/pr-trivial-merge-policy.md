@@ -40,7 +40,7 @@ A chaque cycle 6-12h, phase `trivial-merge` :
 5. Log dashboard avec tag `[TRIVIAL-MERGE]` : PR num, titre, LOC +/-, temps total
 6. Snapshot compact en fin de phase : total mergees, erreurs, PRs ignorees
 
-> **Forme épinglée par processus** (#5533, équivalente) — étapes 3-4 sans réécrire le compte actif du siège : `bash scripts/github/gh-as.sh myia-ai-01 gh pr review <N> --approve --body "LGTM trivial per #1582"`, puis `bash scripts/github/gh-as.sh jsboige gh pr merge <N> --squash --delete-branch` (`scripts/github/gh-as.ps1 -Account <compte> …` sous PowerShell) — voir [`gh-identity-concurrency.md`](gh-identity-concurrency.md).
+> **Forme épinglée par processus** (#5533, équivalente) — étapes 3-4 sans réécrire le compte actif du siège : `bash scripts/github/gh-as.sh myia-ai-01 pr review <N> --approve --body "LGTM trivial per #1582"`, puis `bash scripts/github/gh-as.sh jsboige pr merge <N> --squash --delete-branch` (`scripts/github/gh-as.ps1 -Account <compte> …` sous PowerShell) — voir [`gh-identity-concurrency.md`](gh-identity-concurrency.md).
 
 ### Garde-fous
 

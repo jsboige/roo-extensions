@@ -92,12 +92,13 @@ BeforeAll {
     }
     $script:BashExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
-    $script:Tokens = @('tok_alice_FAKE_0001', 'tok_bob_FAKE_0002', 'tok_eve_FAKE_0003', 'tok_dud_FAKE_0004')
+    $script:Tokens = @('tok_alice_FAKE_0001', 'tok_bob_FAKE_0002', 'tok_eve_FAKE_0003', 'tok_dud_FAKE_0004', 'tok_bot_FAKE_0005')
     $script:AccountsText = @(
         'alice|tok_alice_FAKE_0001|alice'
         'bob|tok_bob_FAKE_0002|bob'
         'eve|tok_eve_FAKE_0003|mallory'
         'dud|tok_dud_FAKE_0004|'
+        'coursia-lane[bot]|tok_bot_FAKE_0005|coursia-lane[bot]'
     ) -join "`n"
     $script:CreatedDirs = @()
 
@@ -124,6 +125,7 @@ foreach ($line in Get-Content -LiteralPath (Join-Path $dir 'accounts.txt')) {
 }
 $argv = @($args | ForEach-Object { "$_" })
 $envState = if ([string]::IsNullOrEmpty($env:GH_TOKEN)) { 'unset' } else { 'set' }
+$githubEnvState = if ([string]::IsNullOrEmpty($env:GITHUB_TOKEN)) { 'unset' } else { 'set' }
 function Get-Login([string]$tok) {
     if (-not $tok) { return '' }
     foreach ($k in @($accounts.Keys)) { if ($accounts[$k].token -eq $tok) { return [string]$accounts[$k].login } }
@@ -156,7 +158,7 @@ if ($argv.Count -ge 2 -and $argv[0] -eq 'api' -and $argv[1] -eq 'user') {
 $login = Get-Login $env:GH_TOKEN
 if (-not $login) { $login = 'none' }
 $joined = $argv -join '|'
-Add-Log "CALL exec gh_token=$envState login=$login args=$joined"
+Add-Log "CALL exec gh_token=$envState github_token_env=$githubEnvState login=$login args=$joined"
 Write-Output "OUT token=$login args=$joined"
 if ($argv.Count -ge 1 -and $argv[0] -eq 'fail') { exit 7 }
 exit 0
@@ -173,6 +175,8 @@ LOG="$DIR/calls.log"
 ACCOUNTS="$DIR/accounts.txt"
 envstate=unset
 if [ -n "${GH_TOKEN:-}" ]; then envstate=set; fi
+githubenv=unset
+if [ -n "${GITHUB_TOKEN:-}" ]; then githubenv=set; fi
 login_of_token() {
     [ -n "$1" ] || return 0
     while IFS='|' read -r name tok login; do
@@ -212,7 +216,7 @@ fi
 login=$(login_of_token "${GH_TOKEN:-}")
 if [ -z "$login" ]; then login=none; fi
 joined=$(IFS='|'; printf '%s' "$*")
-printf 'CALL exec gh_token=%s login=%s args=%s\n' "$envstate" "$login" "$joined" >> "$LOG"
+printf 'CALL exec gh_token=%s github_token_env=%s login=%s args=%s\n' "$envstate" "$githubenv" "$login" "$joined" >> "$LOG"
 printf 'OUT token=%s args=%s\n' "$login" "$joined"
 if [ "$#" -ge 1 ] && [ "$1" = "fail" ]; then exit 7; fi
 exit 0
@@ -342,7 +346,7 @@ Describe 'gh-as.ps1 - PowerShell wrapper' {
         $lines.Count | Should -Be 3
         $lines[0] | Should -BeExactly 'CALL auth-token user=alice gh_token_env=unset'
         $lines[1] | Should -BeExactly 'CALL api-user gh_token_env=set'
-        $lines[2] | Should -BeExactly 'CALL exec gh_token=set login=alice args=pr|view|5606'
+        $lines[2] | Should -BeExactly 'CALL exec gh_token=set github_token_env=unset login=alice args=pr|view|5606'
         Assert-NoLeak -Text ($r.Stdout + "`n" + $r.Stderr) -LogPath $bin.Log
     }
 
@@ -350,7 +354,7 @@ Describe 'gh-as.ps1 - PowerShell wrapper' {
         $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsPs1 -Account 'alice' -GhArgs @('pr', 'comment', '1', '--body', 'hello world') }
         $r.Code | Should -Be 0
         $r.Out | Should -Match 'OUT token=alice args=pr\|comment\|1\|--body\|hello world'
-        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set login=alice args=pr\|comment\|1\|--body\|hello world'
+        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice args=pr\|comment\|1\|--body\|hello world'
     }
 
     It 'propagates gh exit code (7) after the trace and the identity assertion' {
@@ -358,7 +362,7 @@ Describe 'gh-as.ps1 - PowerShell wrapper' {
         $r.Code | Should -Be 7
         $r.Out | Should -Match 'OUT token=alice args=fail\|7'
         $r.Out | Should -Match '\[gh-as\] gh fail as alice'
-        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set login=alice args=fail\|7'
+        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice args=fail\|7'
     }
 
     It 'refuses the auth subcommand with 64 before any gh call, never serving a token' {
@@ -370,6 +374,43 @@ Describe 'gh-as.ps1 - PowerShell wrapper' {
         $r2.Code | Should -Be 64
         Test-Path -LiteralPath $bin.Log | Should -BeFalse
         $r2.Out | Should -Not -Match 'tok_'
+    }
+
+    It 'refuses auth behind leading global options with 64 before any gh call' {
+        foreach ($g in @(
+            @('--hostname', 'github.com', 'auth', 'status'),
+            @('--hostname=github.com', 'auth', 'token', '--user', 'bob'),
+            @('-R', 'x', 'auth', 'status'),
+            @('--repo', 'x', 'auth', 'login')
+        )) {
+            $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsPs1 -Account 'alice' -GhArgs $g }
+            $r.Code | Should -Be 64
+            $r.Out | Should -Match 'does not go through gh-as'
+        }
+        Test-Path -LiteralPath $bin.Log | Should -BeFalse
+    }
+
+    It 'passes leading global options through to gh for a non-auth command' {
+        $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsPs1 -Account 'alice' -GhArgs @('--hostname', 'github.com', 'pr', 'view', '1') }
+        $r.Code | Should -Be 0
+        $r.Out | Should -Match 'OUT token=alice args=--hostname\|github.com\|pr\|view\|1'
+        $r.Out | Should -Match '\[gh-as\] gh pr as alice'
+    }
+
+    It 'rejects an account name outside the GitHub login alphabet with 64 before any gh call' {
+        foreach ($bad in @('alice bob', '$(id)', 'alice;id')) {
+            $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsPs1 -Account $bad -GhArgs @('pr', 'view', '1') }
+            $r.Code | Should -Be 64
+            $r.Out | Should -Match 'not a GitHub login'
+        }
+        Test-Path -LiteralPath $bin.Log | Should -BeFalse
+    }
+
+    It 'accepts the [bot] suffix in an account name' {
+        $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsPs1 -Account 'coursia-lane[bot]' -GhArgs @('pr', 'view', '1') }
+        $r.Code | Should -Be 0
+        $r.Out | Should -Match 'OUT token=coursia-lane\[bot\] args=pr\|view\|1'
+        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=coursia-lane\[bot\] args=pr\|view\|1'
     }
 
     It 'no stored credential: exit 2, nothing run beyond the token read' {
@@ -435,7 +476,7 @@ Write-Output ("DRIVER_GITHUB_TOKEN=" + $env:GITHUB_TOKEN)
         $r.Out | Should -Match 'OUT token=alice args=pr\|view\|5606'
         $lines = @(Get-Content -LiteralPath $bin.Log)
         $lines[0] | Should -BeExactly 'CALL auth-token user=alice gh_token_env=unset'
-        $lines[2] | Should -BeExactly 'CALL exec gh_token=set login=alice args=pr|view|5606'
+        $lines[2] | Should -BeExactly 'CALL exec gh_token=set github_token_env=unset login=alice args=pr|view|5606'
         Assert-NoLeak -Text $r.Out -LogPath $bin.Log
     }
 
@@ -472,7 +513,7 @@ Describe 'gh-as.sh - Bash wrapper' -Skip:(-not $haveBash) {
         $lines.Count | Should -Be 3
         $lines[0] | Should -BeExactly 'CALL auth-token user=alice gh_token_env=unset'
         $lines[1] | Should -BeExactly 'CALL api-user gh_token_env=set'
-        $lines[2] | Should -BeExactly 'CALL exec gh_token=set login=alice args=pr|view|5606'
+        $lines[2] | Should -BeExactly 'CALL exec gh_token=set github_token_env=unset login=alice args=pr|view|5606'
         Assert-NoLeak -Text ($r.Stdout + "`n" + $r.Stderr) -LogPath $bin.Log
     }
 
@@ -480,7 +521,7 @@ Describe 'gh-as.sh - Bash wrapper' -Skip:(-not $haveBash) {
         $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsSh -Account 'alice' -GhArgs @('pr', 'comment', '1', '--body', 'hello world') }
         $r.Code | Should -Be 0
         $r.Out | Should -Match 'OUT token=alice args=pr\|comment\|1\|--body\|hello world'
-        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set login=alice args=pr\|comment\|1\|--body\|hello world'
+        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice args=pr\|comment\|1\|--body\|hello world'
     }
 
     It 'propagates gh exit code (7) after the trace and the identity assertion' {
@@ -488,7 +529,7 @@ Describe 'gh-as.sh - Bash wrapper' -Skip:(-not $haveBash) {
         $r.Code | Should -Be 7
         $r.Out | Should -Match 'OUT token=alice args=fail\|7'
         $r.Out | Should -Match '\[gh-as\] gh fail as alice'
-        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set login=alice args=fail\|7'
+        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice args=fail\|7'
     }
 
     It 'refuses the auth subcommand with 64 before any gh call, never serving a token' {
@@ -500,6 +541,43 @@ Describe 'gh-as.sh - Bash wrapper' -Skip:(-not $haveBash) {
         $r2.Code | Should -Be 64
         Test-Path -LiteralPath $bin.Log | Should -BeFalse
         $r2.Out | Should -Not -Match 'tok_'
+    }
+
+    It 'refuses auth behind leading global options with 64 before any gh call' {
+        foreach ($g in @(
+            @('--hostname', 'github.com', 'auth', 'status'),
+            @('--hostname=github.com', 'auth', 'token', '--user', 'bob'),
+            @('-R', 'x', 'auth', 'status'),
+            @('--repo', 'x', 'auth', 'login')
+        )) {
+            $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsSh -Account 'alice' -GhArgs $g }
+            $r.Code | Should -Be 64
+            $r.Out | Should -Match 'does not go through gh-as'
+        }
+        Test-Path -LiteralPath $bin.Log | Should -BeFalse
+    }
+
+    It 'passes leading global options through to gh for a non-auth command' {
+        $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsSh -Account 'alice' -GhArgs @('--hostname', 'github.com', 'pr', 'view', '1') }
+        $r.Code | Should -Be 0
+        $r.Out | Should -Match 'OUT token=alice args=--hostname\|github.com\|pr\|view\|1'
+        $r.Out | Should -Match '\[gh-as\] gh pr as alice'
+    }
+
+    It 'rejects an account name outside the GitHub login alphabet with 64 before any gh call' {
+        foreach ($bad in @('alice bob', '$(id)', 'alice;id')) {
+            $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsSh -Account $bad -GhArgs @('pr', 'view', '1') }
+            $r.Code | Should -Be 64
+            $r.Out | Should -Match 'not a GitHub login'
+        }
+        Test-Path -LiteralPath $bin.Log | Should -BeFalse
+    }
+
+    It 'accepts the [bot] suffix in an account name' {
+        $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-GhAsSh -Account 'coursia-lane[bot]' -GhArgs @('pr', 'view', '1') }
+        $r.Code | Should -Be 0
+        $r.Out | Should -Match 'OUT token=coursia-lane\[bot\] args=pr\|view\|1'
+        (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=coursia-lane\[bot\] args=pr\|view\|1'
     }
 
     It 'no stored credential: exit 2, nothing run beyond the token read' {
@@ -565,7 +643,7 @@ echo "DRIVER_GITHUB_TOKEN=$GITHUB_TOKEN"
         $r.Out | Should -Match 'OUT token=alice args=pr\|view\|5606'
         $lines = @(Get-Content -LiteralPath $bin.Log)
         $lines[0] | Should -BeExactly 'CALL auth-token user=alice gh_token_env=unset'
-        $lines[2] | Should -BeExactly 'CALL exec gh_token=set login=alice args=pr|view|5606'
+        $lines[2] | Should -BeExactly 'CALL exec gh_token=set github_token_env=unset login=alice args=pr|view|5606'
         Assert-NoLeak -Text $r.Out -LogPath $bin.Log
     }
 
@@ -585,5 +663,29 @@ echo "DRIVER_GITHUB_TOKEN=$GITHUB_TOKEN"
         $log = Get-CallLog $bin.Log
         $log | Should -Not -Match 'FORBIDDEN'
         $log | Should -Not -Match 'auth (switch|login|logout)'
+    }
+}
+
+Describe 'published gh-as examples (#5533 review)' {
+    # The wrapper already runs gh: published examples must not add a second `gh` word
+    # (`gh-as.sh <compte> gh pr ...` fails with unknown command "gh" for "gh").
+    It 'never shows gh-as invoked with a second gh word' {
+        $files = @(
+            '.claude/commands/coordinate.md'
+            '.claude/rules/pr-mandatory.md'
+            'docs/harness/HARNESS-OVERVIEW.md'
+            'docs/harness/coordinator-specific/scheduled-coordinator.md'
+            'docs/harness/reference/gh-identity-concurrency.md'
+            'docs/harness/reference/pr-trivial-merge-policy.md'
+            'docs/harness/reference/pr-workflow-guards.md'
+            'docs/scheduler/connector-v3-spec.md'
+        )
+        $pattern = 'gh-as\.(?:sh|ps1)(?:\s+-Account)?\s+\S+\s+gh\s+(?:pr|api|issue|auth|repo|release|workflow|label|run|search)\b'
+        foreach ($rel in $files) {
+            $path = Join-Path $script:RepoRoot $rel
+            $text = [IO.File]::ReadAllText($path)
+            $hits = @([regex]::Matches($text, $pattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase) | ForEach-Object { "$rel :: $($_.Value)" })
+            $hits | Should -BeNullOrEmpty
+        }
     }
 }

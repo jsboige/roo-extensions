@@ -216,7 +216,7 @@ gh auth switch --user jsboige
 gh pr merge <N> --repo <repo> --squash --delete-branch
 ```
 
-> **Forme épinglée par processus** (#5533, équivalente) : `scripts/github/gh-as.ps1 -Account myia-ai-01 gh pr review <N> --repo <repo> --approve --body "LGTM trivial per #1582 (pattern: <matched-regex>)"`, puis `scripts/github/gh-as.ps1 -Account jsboige gh pr merge <N> --repo <repo> --squash --delete-branch` (`bash scripts/github/gh-as.sh <compte> …` sous bash) — même garde, sans réécrire le compte actif du siège : [`gh-identity-concurrency.md`](../reference/gh-identity-concurrency.md).
+> **Forme épinglée par processus** (#5533, équivalente) : `scripts/github/gh-as.ps1 -Account myia-ai-01 pr review <N> --repo <repo> --approve --body "LGTM trivial per #1582 (pattern: <matched-regex>)"`, puis `scripts/github/gh-as.ps1 -Account jsboige pr merge <N> --repo <repo> --squash --delete-branch` (`bash scripts/github/gh-as.sh <compte> …` sous bash) — même garde, sans réécrire le compte actif du siège : [`gh-identity-concurrency.md`](../reference/gh-identity-concurrency.md).
 
 **Max 8 trivial-merges per cycle** (blast radius cap ; étendu de 5 → 8 le 2026-05-08, #1715 — voir `docs/harness/reference/pr-trivial-merge-policy.md`).
 

@@ -68,8 +68,11 @@ humain.
 
 Le correctif est local à l'orchestrateur : il groupe toujours les **lectures** indépendantes, mais
 émet les **actions publiques** une par une. Ce n'est ni un verrou de la machine ni une tentative de
-contrôler les autres sessions ; un autre processus peut toujours basculer l'identité, raison pour
-laquelle la garde inline reste obligatoire sur chaque action.
+contrôler les autres sessions ; un autre processus peut toujours basculer l'identité : chaque action
+publique porte donc la garde — inline (`gh auth switch --user X && [ … ] && <action>`) ou déléguée à
+l'enveloppe `gh-as` ci-dessous, **à préférer** : elle asserte l'identité sous `GH_TOKEN` du seul
+processus `gh` qu'elle lance, sans réécrire `hosts.yml` pour les autres lanes. La bascule gardée
+reste valable.
 
 ## Identité épinglée par processus (#5533) — `gh-as.sh` / `gh-as.ps1`
 
@@ -101,21 +104,38 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/github/gh-as.ps1 `
     -Account <compte> pr review 5606 --repo jsboige/roo-extensions --approve --body-file "$TEMP/review.md"
 ```
 
-Contrat, identique aux deux (24 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
+Contrat, identique aux deux (33 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
 pwsh 7.6.11 / Pester 5.7.1 et sous powershell.exe 5.1 / Pester 6.2.0 ; 6 mutants tués) :
 
+- le compte doit être un login GitHub plausible (`[A-Za-z0-9][A-Za-z0-9-]*`, suffixe `[bot]` admis) :
+  tout autre nom est refusé **64** avant tout appel, et n'atteint jamais un message ;
 - la lecture du jeton stocké (`gh auth token --user`) se fait avec `GH_TOKEN` / `GITHUB_TOKEN`
   **retirés** de l'environnement — un `GH_TOKEN` d'appelant ne fausse pas le compte lu ;
 - l'identité est **assertée** (`GET /user` sous ce jeton) avant toute action : le jeton doit résoudre
   vers le compte demandé (comparaison insensible à la casse) ;
-- la commande tourne avec `GH_TOKEN` dans l'environnement de **ce seul** processus `gh` ; le compte
-  actif du siège et l'environnement de l'appelant ne bougent pas (restaurés à chaque sortie) ;
+- la commande tourne avec `GH_TOKEN` dans l'environnement de **ce seul** processus `gh`
+  (`GITHUB_TOKEN` retiré) ; le compte actif du siège et l'environnement de l'appelant ne bougent pas
+  (restaurés à chaque sortie) ;
 - le jeton ne sort jamais : ni stdout, ni stderr, ni journal. stdout = celui de `gh`, et une seule
   ligne de trace sur stderr ;
-- refus : `gh auth ...` → **64** avant tout appel (l'enveloppe remplace la bascule, elle ne sert
-  jamais de jeton) ; aucun credential stocké → **2** ; identité non assertable ou différente → **3** ;
-  usage → **64** ; `gh` absent → **127**. Dans tous ces cas rien n'est exécuté. Sinon, code de
-  sortie de `gh`, arguments intacts (espaces compris).
+- refus : `gh auth ...` → **64** avant tout appel, **même précédé d'une option globale** (`--hostname
+  x`, `--hostname=x`, `-R x`, `--repo x`, `--` : les options globales sont sautées avant de lire le
+  verbe ; l'enveloppe remplace la bascule, elle ne sert jamais de jeton) ; aucun credential stocké →
+  **2** ; identité non assertable ou différente → **3** ; usage → **64** ; `gh` absent → **127**.
+  Dans tous ces cas rien n'est exécuté. Sinon, code de sortie de `gh`, arguments intacts (espaces
+  compris).
+
+**Coût API** : chaque appel ajoute une requête authentifiée `GET /user` (l'assertion d'identité) sur
+le quota du compte épinglé — jusqu'à deux requêtes pour une commande qui n'en ferait qu'une ; c'est
+aussi le prix de la garde inline. La forme épinglée sert les **actions publiques** (revue, merge,
+commentaire, push) ; pour une **boucle de lectures**, elle est superflue : lire le jeton une fois
+(`gh auth token --user X`, jamais affiché) ou rester sous le compte actif quand c'est le bon et que
+personne ne bascule.
+
+**Limites (mesurées)** : l'assertion d'identité vise `github.com` et `GH_HOST` n'est pas neutralisé
+(la commande finale hérite de `GH_HOST`) ; `gh auth token --user` est sensible à la casse — la
+graphie exacte du compte stocké est exigée (`ALICE` ne trouve pas `alice`), même si la comparaison
+d'identité est, elle, insensible à la casse.
 
 Prérequis : `gh >= 2.40` (multi-comptes, `gh auth token --user`).
 
@@ -149,8 +169,21 @@ Compte, dans les transcripts Claude Code (`~/.claude/projects/**/*.jsonl`), les 
 (`Bash`, `PowerShell`) ; il **distingue l'invocation de la mention** (commentaire, heredoc littéral,
 chaîne citée) et classe l'exposition d'une lecture de jeton : `pinned`, `piped`, `argv`, `echo`,
 `heredoc`, `bare`. Un *finding* = une invocation `switch`/`login`/`logout`, ou une lecture de jeton
-en `echo`/`heredoc`/`bare`. L'organe n'imprime **jamais** le texte d'une commande ni un nom de
-compte : horodatage, type, classe d'exposition, projet, session tronquée, ligne du transcript.
+en `echo`/`heredoc`/`bare` — `echo` couvre `| tee fichier` (et `Tee-Object` / `Out-File`), pas
+seulement `>` et `echo` ; un pipe vers `/dev/null` ou `$null` reste `piped`. L'organe n'imprime
+**jamais** le texte d'une commande ni un nom de compte : horodatage, type, classe d'exposition,
+projet, session tronquée, ligne du transcript.
+
+Enveloppes reconnues (une invocation en position de commande après `sudo`, `env`, `nohup`, `time`,
+`timeout`, `sh -c`, `pwsh -Command`, `eval`, `ssh hôte …`, `docker exec …`, `xargs`, `&`, `!`, un
+`if`/`then` de tête). **Limites** : une indirection par fichier (`bash x.sh` qui contient la
+bascule), un one-liner d'interpréteur (`python -c "subprocess.run([...])"`) et une variable qui
+porte `gh auth` échappent au classifieur statique ; l'organe ne mesure que `gh auth …` — une
+exposition par `echo "$GH_TOKEN"`, `printenv` ou `env` est une autre classe, non comptée. La
+fréquence réelle de ces formes est inconnue : l'organe ne mesure pas son propre angle mort.
+Un fichier illisible ou une ligne contenant `tool_use` non parsable donne un verdict distinct :
+`RESULT: incomplete` (**exit 3**) — le compte est alors une borne inférieure, jamais `clean`.
+Sorties : `0` propre, `2` finding(s), `3` incomplet, `1` erreur.
 
 ```bash
 python scripts/diagnostic/count-gh-auth-switches.py --since-hours 24        # exit 0 propre, 2 finding(s)
@@ -172,6 +205,21 @@ Mesures sur po-2024 (2026-12-21 ; test unitaire : `scripts/testing/python/test_c
   en concentre 1 246 (3 lectures de jeton, 5 `gh-as`), `d--dev-coursia` 5. Lectures de jeton :
   `pinned` 2 855, `argv` 365, `bare` 63, `piped` 20, `echo` 6, `heredoc` 1 ; 1 325 findings.
 
+Re-mesure **2026-12-22** (même organe, classifieur étendu de cette revue ; fenêtres décalées) :
+
+- **24 h** (depuis 2026-12-21T01:48:10Z, 174 s) : 1 787 fichiers, 6 950 commandes shell, **0 `gh
+  auth switch` invoqué** (7 mentions), 31 lectures (`pinned` 29, `piped` 1, `bare` 1), 11 appels
+  `gh-as` — **1 finding** : la sonde `gh auth token --user alice` de ma propre session
+  (2026-12-21T21:20:56Z, `d--dev-roo-extensions`, session=69a55c10, ligne 4903), lancée sous un
+  faux `gh` shim (aucun jeton réel lu) ; classée `bare` à raison — sa sortie n'est pas redirigée ;
+- **7 jours** (depuis 2026-12-15T01:54:30Z) : 0 invocation de `switch`, 43 lectures (`pinned` 41,
+  `piped` 1, `bare` 1), 11 appels `gh-as` ; **1 finding** = la même sonde `bare` — le finding
+  `echo` du 14/12 (`d--dev-coursia`) est sorti de la fenêtre ;
+- **Tout l'historique** (133 s) : 1 787 fichiers, 515 705 commandes ; 1 255 invocations de `switch`
+  dans 1 250 commandes ; lectures `pinned` 2 855, `argv` 365, `bare` 64, `piped` 20, `echo` 6,
+  `heredoc` 1 ; 1 326 findings (+1 : la sonde `bare`). Aucune reclassification `piped` → `echo` en
+  historique : le classifieur étendu ne change pas les chiffres du 21/12.
+
 Le `switch` n'est donc plus invoqué sur po-2024 depuis le 13/12. Côté ai-01, le critère « zéro
 `gh auth switch` depuis les lanes migrées sur 24 h » (volet 3 de #5533) se relève avec cet organe,
 par la méthode de Maintenance.
@@ -187,9 +235,10 @@ aussi la forme épinglée comme équivalente :
   `docs/harness/coordinator-specific/scheduled-coordinator.md`, `docs/harness/HARNESS-OVERVIEW.md`,
   `docs/scheduler/connector-v3-spec.md`.
 
-Ce qui **reste** : les gabarits gardent la bascule gardée pour exemple — elle reste valide — et les
-passages archivés mot pour mot de `pr-workflow-guards.md` gardent le texte de l'époque. Chaque lane
-passe à `gh-as` quand elle l'applique ; l'organe dit où il reste des bascules (volet 3 de l'issue).
+Ce qui **reste** : la préférence va à la forme épinglée ; les gabarits gardent la bascule gardée pour
+exemple — elle reste valable — et les passages archivés mot pour mot de `pr-workflow-guards.md`
+gardent le texte de l'époque. Chaque lane passe à `gh-as` quand elle l'applique ; l'organe dit où il
+reste des bascules (volet 3 de l'issue).
 
 - mentions descriptives (aucun geste) : `docs/harness/reference/github-rate-limit-instrument.md:130,141`,
   `scripts/scheduling/start-claude-worker.ps1:1111` (« jamais de gh auth switch » — déjà conforme) ;

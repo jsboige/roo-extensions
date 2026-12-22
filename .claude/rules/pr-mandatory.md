@@ -32,7 +32,7 @@
   `worker/recovery-YYYYMMDD-HHmmss` avant de committer.
 - **Identité `gh`** : la garde va dans la MÊME commande que l'action
   (`gh auth switch --user X && [ "$(gh api user --jq .login)" = "X" ] && <action>`) ; jamais deux
-  actions publiques en parallèle (lectures parallèles OK). Forme épinglée par processus, sans toucher
-  le compte actif du siège : `bash scripts/github/gh-as.sh X <gh args…>` —
-  [`gh-identity-concurrency.md`](../../docs/harness/reference/gh-identity-concurrency.md).
+  actions publiques en parallèle (lectures parallèles OK). **Préférer** la forme épinglée :
+  `bash scripts/github/gh-as.sh X <gh args…>`, sans toucher le compte actif ; la bascule gardée
+  reste valable — [`gh-identity-concurrency.md`](../../docs/harness/reference/gh-identity-concurrency.md).
 - **`gh issue close`** n'expose pas `--comment-file` : commenter **puis** fermer.

@@ -657,8 +657,8 @@ Une bascule seule sur sa ligne, suivie de l'action sur la suivante, laisse un au
 
 **Forme épinglée par processus** (#5533, équivalente) : `bash scripts/github/gh-as.sh <compte> <gh args…>`, depuis un checkout roo-extensions (`scripts/github/gh-as.ps1 -Account <compte> …` sous PowerShell), lit le jeton stocké du compte, asserte l'identité par `GET /user` et refuse sinon (exit 2 ou 3, rien n'est exécuté), sans réécrire le compte actif du siège pour les autres lanes :
 ```bash
-bash scripts/github/gh-as.sh jsboige gh pr review N --repo OWNER/REPO --approve --body-file "$TEMP/review-N.md"
-bash scripts/github/gh-as.sh myia-ai-01 gh pr merge N --repo OWNER/REPO --squash --delete-branch --match-head-commit <SHA 40 car.>
+bash scripts/github/gh-as.sh jsboige pr review N --repo OWNER/REPO --approve --body-file "$TEMP/review-N.md"
+bash scripts/github/gh-as.sh myia-ai-01 pr merge N --repo OWNER/REPO --squash --delete-branch --match-head-commit <SHA 40 car.>
 ```
 
 **RED FLAGS (STOP immédiat)** :

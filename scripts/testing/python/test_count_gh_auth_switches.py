@@ -91,6 +91,20 @@ class ClassifierTest(unittest.TestCase):
         self.assertEqual(_occurrences("gh auth refresh -h github.com -s admin:org"),
                          [("refresh", True, None)])
 
+    def test_envelopes_that_run_the_command_they_carry(self):
+        self.assertEqual(_occurrences('eval "gh auth switch --user a"'),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences("ssh host gh auth switch --user a"),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences("ssh -p 22 -o StrictHostKeyChecking=no host gh auth login"),
+                         [("login", True, None)])
+        self.assertEqual(_occurrences("docker exec -it c gh auth switch --user a"),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences("docker exec -e TOK=1 --user root c gh auth login"),
+                         [("login", True, None)])
+        self.assertEqual(_occurrences("printf 'x\\n' | xargs gh auth switch --user a"),
+                         [("switch", True, None)])
+
 
 class TokenExposureTest(unittest.TestCase):
     """Executed token reads carry an exposure class; only echo/heredoc/bare exit 2."""
@@ -135,6 +149,14 @@ class TokenExposureTest(unittest.TestCase):
         self.assertEqual(
             _occurrences("cat <<EOF > /tmp/x\nGH_TOKEN=$(gh auth token --user a) gh api user\nEOF"),
             [("token", True, "heredoc")])
+
+    def test_tee_pipeline_is_an_echo_exposure(self):
+        self.assertEqual(_occurrences("gh auth token --user a | tee /tmp/tok"),
+                         [("token", True, "echo")])
+        self.assertEqual(_occurrences("gh auth token --user a | base64 | tee tok.txt"),
+                         [("token", True, "echo")])
+        self.assertEqual(_occurrences("gh auth token --user a | Tee-Object -FilePath tok.txt"),
+                         [("token", True, "echo")])
 
     def test_token_text_is_not_a_read(self):
         self.assertEqual(_occurrences("echo gh auth token --user a"), [("token", False, None)])
@@ -266,6 +288,36 @@ class TranscriptWalkTest(unittest.TestCase):
             code = organ.main(["--file", str(clean)])
         self.assertEqual(code, organ.EXIT_CLEAN)
         self.assertIn("RESULT: clean", out.getvalue())
+
+    def test_incomplete_verdict_when_something_could_not_be_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "projects"
+            (root / "d--Dev-broken").mkdir(parents=True)
+            (root / "d--Dev-broken" / "s.jsonl").write_text(
+                '{"type":"assistant","message":{"content":[{"type":"tool_use"\n',
+                encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = organ.main(["--root", str(root)])
+            self.assertEqual(code, organ.EXIT_INCOMPLETE)
+            self.assertIn("RESULT: incomplete", out.getvalue())
+            self.assertNotIn("RESULT: clean", out.getvalue())
+            # a directory matched by the *.jsonl glob is an unreadable file: same verdict
+            (root / "d--Dev-dir.jsonl").mkdir()
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = organ.main(["--root", str(root)])
+            self.assertEqual(code, organ.EXIT_INCOMPLETE)
+            self.assertIn("1 unreadable file(s)", out.getvalue())
+            # findings plus unreadable part: exit 2, and the verdict says lower bound
+            (root / "d--Dev-broken" / "ok.jsonl").write_text(
+                _node(_dt(1), "command", "t1", "Bash", "gh auth switch --user a", "u1") + "\n",
+                encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out), redirect_stderr(io.StringIO()):
+                code = organ.main(["--root", str(root)])
+            self.assertEqual(code, organ.EXIT_FINDINGS)
+            self.assertIn("INCOMPLETE:", out.getvalue())
 
 
 if __name__ == "__main__":
