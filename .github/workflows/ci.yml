@@ -970,9 +970,14 @@ jobs:
       # value, a quoted program and `-CommandWithArgs`, the arguments of a `-File`
       # script never a body, and three inputs of 96 KB under 2 s;
       # #5396: a PowerShell block comment closing on a later line, or hiding a
-      # separator, is refused, an unclosed one still passes; #5573 adds the
-      # Git Bash glued-quoted-segment words and the bare or quoted -c/eval
-      # body re-read)
+      # separator, is refused, an unclosed one still passes;
+      # #5536 adds the PowerShell switches written with a slash (`/Command`,
+      # `/c`, `/Com`, `/co`, the switches before the terminal one) under the
+      # PowerShell tool: denied when the body reads, passed under bash where
+      # MSYS rewrites the switch into a path, and four inputs of 44 KB to
+      # 106 KB under 2 s;
+      # #5573 adds the Git Bash glued-quoted-segment words and the bare or
+      # quoted -c/eval body re-read)
       # is pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
       # deps, zero real credential file.
       - name: Run guard-credential-read hook suite (#5047)
