@@ -67,6 +67,14 @@ Clients concernes : nanoclaw Bot, eventuels scripts Roo/Claude pointant sur l'an
 - **Trigger** : at-logon, restart 5x, ExecutionTimeLimit zero, Interactive logon
 - **Installation** : `powershell -ExecutionPolicy Bypass -File D:\Tools\mcp-proxy-sparfenyuk\install-schtask.ps1` (admin requis)
 
+### Priorite disque de la tache (22/12/2026, #5634)
+
+Le Planificateur donne la priorite **7** a une tache qui n'en demande pas d'autre : le proxy et tous ses enfants lisent alors le disque en **basse priorite**, et `start /normal` ne la releve pas. Mesure sur ai-01 disque charge : `mcp-proxy` demarre en 2 a 11 s en priorite normale, jamais en moins de 45 s en basse (5 essais sur 5). Le port 9091 restait donc ferme plusieurs minutes apres un demarrage.
+
+- **Correctif** : `-Priority 4` dans les installeurs de services ; test `scripts/testing/unit/service-schtask-priority.Tests.ps1`. Une tache deja installee garde sa priorite jusqu'a sa reinstallation (fenetre elevee).
+- **Contournement en service sur ai-01** : `run-proxy.cmd` se relance par `normal-io.exe` (source `normal-io.cs`, meme dossier, hors depot). Ce programme remet les priorites disque, memoire et processeur a la normale, puis lance la commande recue. **A retirer** quand `MCP-Proxy-RSM` est relue a la priorite 4.
+- **Relire la priorite** : `(Get-ScheduledTask -TaskName 'MCP-Proxy-RSM').Settings.Priority`.
+
 ## Statut migration (2026-04-13)
 
 - [x] PR sparfenyuk #187 ouverte (Bearer auth, 6 tests)
