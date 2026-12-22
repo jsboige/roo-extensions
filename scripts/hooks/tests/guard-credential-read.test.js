@@ -3750,6 +3750,109 @@ for (const [envelopeName, envelope] of PS_BODY_CMD_EXT_ENVELOPES) {
   });
 }
 
+// --- #5574 : PowerShell -- sous-expression `$()` possiblement VIDE dans un mot --
+// `Get-Content credential$()s.json` lit `credentials.json` : dans un argument,
+// un `$()` vide est remplacé par rien et les deux moitiés du nom se recollent.
+// Le découpage en jetons de la garde coupe sur `(` et `)` : il ne voit qu'un
+// fragment et laisse passer. Remède : seconde lecture additive, limitée à
+// l'outil PowerShell (un corps PowerShell relu depuis Bash y rentre par
+// psEnvelopeBodies ou scanPsStdin), où toute sous-expression `$( ... )` est
+// retirée comme si elle pouvait rendre le vide.
+//
+// Ce que la lecture respecte (mesure réelle du 21/12, Windows PowerShell
+// 5.1.26100.10248 et pwsh 7.7.1, noms synthétiques) :
+//   - simples quotes : littérales ; doubles quotes : la sous-expression est évaluée ;
+//   - backtick : échappe le caractère suivant, hors sous-expression ;
+//   - `<# #>` et `#` : inertes hors sous-expression ;
+//   - DANS le corps d'une sous-expression, seules les parenthèses comptent :
+//     une quote, un backtick ou un commentaire n'y protège pas une `)`. Les
+//     formes qui s'y risquent sont des erreurs d'analyse dans le shell (rien
+//     n'est lu) : la garde ne recolle pas ce qu'elles auraient produit ;
+//   - sous-expression non fermée : la queue reste telle quelle.
+//
+// SUR-REFUS ASSUMÉS (le shell lit un AUTRE nom) : toute substitution non vide
+// qui participe au nom -- `credential$(Get-Date)s.json` lit
+// `credential<date>s.json`, `credential$((1))s.json` lit `credential1s.json`.
+// La garde n'évalue pas le corps : un corps qui ne rend rien dépend de la
+// machine (`$(true)` : commande `true`, trouvée depuis Git Bash où `true.exe`
+// est sur le PATH, introuvable ailleurs).
+// Avant ce changement, tous les « refuse » de cette section passaient.
+// A. Les formes de l'issue.
+deny("#5574 : PowerShell, Get-Content credential$()s.json", "PowerShell", { command: "Get-Content credential$()s.json" });
+deny("#5574 : PowerShell, nom entre guillemets doubles", "PowerShell", { command: 'Get-Content "credential$()s.json"' });
+deny("#5574 : PowerShell, corps = commentaire de bloc", "PowerShell", { command: "Get-Content credential$(<#x#>)s.json" });
+deny("#5574 : PowerShell, corps = $null", "PowerShell", { command: "Get-Content credential$($null)s.json" });
+deny("#5574 : PowerShell, corps = blancs", "PowerShell", { command: "Get-Content credential$(   )s.json" });
+deny("#5574 : PowerShell, corps = commentaire seul", "PowerShell", { command: "Get-Content credential$( <# rien #> )s.json" });
+deny("#5574 : PowerShell, alias gc", "PowerShell", { command: "gc credential$()s.json" });
+deny("#5574 : PowerShell, alias type", "PowerShell", { command: "type credential$()s.json" });
+deny("#5574 : PowerShell, corps = true", "PowerShell", { command: "Get-Content credential$(true)s.json" });
+// B. Autres points de coupure, autres cibles, autres positions.
+deny("#5574 : PowerShell, $() avant l'extension", "PowerShell", { command: "Get-Content credentials$().json" });
+deny("#5574 : PowerShell, deux $()", "PowerShell", { command: "Get-Content cre$()dential$()s.json" });
+deny("#5574 : PowerShell, paramètre -Path", "PowerShell", { command: "Get-Content -Path credential$()s.json -Raw" });
+deny("#5574 : PowerShell, dans un pipe", "PowerShell", { command: "cd $HOME; gc credential$()s.json | Select-Object -First 5" });
+deny("#5574 : PowerShell, .env.local", "PowerShell", { command: "Get-Content .env$().local" });
+deny("#5574 : PowerShell, settings.json du siège", "PowerShell", { command: "Get-Content ~/.claude$()/settings.json" });
+deny("#5574 : PowerShell, ~/.claude.json", "PowerShell", { command: "Get-Content ~/.claude$().json" });
+// Un commentaire en amont ne doit pas ouvrir une quote qui masquerait le `$()`.
+deny("#5574 : PowerShell, apostrophe dans un commentaire de ligne en amont", "PowerShell", {
+  command: "# c'est un commentaire\nGet-Content credential$()s.json",
+});
+deny("#5574 : PowerShell, apostrophe dans un commentaire de bloc en amont", "PowerShell", {
+  command: "Get-Content <# c'est une note #> credential$()s.json",
+});
+// C. Le corps PowerShell relu depuis Bash (enveloppe ou texte remis sur stdin).
+deny("#5574 : Bash, powershell -Command \"...\"", "Bash", { command: 'powershell -NoProfile -Command "Get-Content credential$()s.json"' });
+deny("#5574 : Bash, pwsh -c '...'", "Bash", { command: "pwsh -c 'Get-Content credential$()s.json'" });
+deny("#5574 : Bash, heredoc -> powershell -File -", "Bash", {
+  command: "powershell.exe -ExecutionPolicy Bypass -File - <<'EOF'\nGet-Content credential$()s.json\nEOF",
+});
+deny("#5574 : Bash, pipe -> pwsh -Command -", "Bash", { command: "echo 'Get-Content credential$()s.json' | pwsh -Command -" });
+deny("#5574 : PowerShell, enveloppe powershell imbriquée", "PowerShell", {
+  command: 'powershell -NoProfile -Command "Get-Content credential$()s.json"',
+});
+deny("#5574 : PowerShell, enveloppe pwsh simple quotes imbriquée", "PowerShell", {
+  command: "pwsh -NoProfile -c 'Get-Content credential$()s.json'",
+});
+// D. SUR-REFUS ASSUMÉS : la substitution n'est pas vide, le shell lit un AUTRE nom.
+deny("#5574 SUR-REFUS : PowerShell, corps = Get-Date", "PowerShell", { command: "Get-Content credential$(Get-Date)s.json" });
+deny("#5574 SUR-REFUS : PowerShell, corps = (1)", "PowerShell", { command: "Get-Content credential$((1))s.json" });
+deny("#5574 SUR-REFUS : PowerShell, corps = 'a'", "PowerShell", { command: 'Get-Content "credential$(\'a\')s.json"' });
+// E. Témoins : rien à refuser, le shell lui-même ne lit pas la cible.
+pass("#5574 : PowerShell, simples quotes (nom littéral)", "PowerShell", { command: "Get-Content 'credential$()s.json'" });
+pass("#5574 : PowerShell, backtick avant le dollar (erreur d'analyse du shell)", "PowerShell", { command: "Get-Content credential" + TK + "$()s.json" });
+pass("#5574 : PowerShell, guillemets doubles, backtick avant le dollar", "PowerShell", { command: 'Get-Content "credential' + TK + '$()s.json"' });
+pass("#5574 : PowerShell, nom bénin", "PowerShell", { command: "Get-Content probe$()s.txt" });
+pass("#5574 : PowerShell, substitution non vide, nom bénin", "PowerShell", { command: "Get-Content probe$(Get-Date)s.txt" });
+pass("#5574 : PowerShell, sous-expression non fermée", "PowerShell", { command: "Get-Content credential$(s.json" });
+pass("#5574 : PowerShell, pas de verbe d'affichage (Write-Output)", "PowerShell", { command: 'Write-Output "credential$()s.json"' });
+pass("#5574 : PowerShell, pas de verbe d'affichage (git commit -m)", "PowerShell", { command: 'git commit -m "credential$()s.json"' });
+pass("#5574 : PowerShell, cible en commentaire", "PowerShell", { command: "Get-Content probes.txt # gc credential$()s.json" });
+pass("#5574 : PowerShell, variable dans des guillemets doubles (hors périmètre)", "PowerShell", { command: 'Get-Content "probe$env:NOSUCHVARs.txt"' });
+pass("#5574 : Bash, pwsh -c '...' sans cible", "Bash", { command: "pwsh -c 'Get-Content probe$()s.txt'" });
+// La lecture est limitée à l'outil PowerShell : sous Bash, une substitution NON
+// vide n'est pas retirée (`cat "credential$(echo X)s.json"` lit `credentialXs.json`).
+pass("#5574 : Bash, substitution non vide hors lecture PowerShell", "Bash", { command: 'cat "credential$(echo X)s.json"' });
+// F. Dans le corps d'une sous-expression, une quote, un backtick ou un
+// commentaire ne protège pas une `)` : erreurs d'analyse dans le shell, rien
+// n'est lu. La garde laisse passer ce que le shell ne peut pas exécuter.
+pass("#5574 : erreur d'analyse, quote avant une parenthèse", "PowerShell", { command: 'Get-Content credential$(Write-Output "a)b")s.json' });
+pass("#5574 : erreur d'analyse, quote d'un echo", "PowerShell", { command: 'Get-Content credential$(echo ")")s.json' });
+pass("#5574 : erreur d'analyse, parenthèse d'un commentaire de bloc", "PowerShell", { command: "Get-Content credential$(<# ) #>)s.json" });
+pass("#5574 : erreur d'analyse, backtick avant une parenthèse", "PowerShell", { command: 'Get-Content "credential$(' + TK + ')`)s.json"' });
+pass("#5574 : erreur d'analyse, parenthèse d'un commentaire de ligne", "PowerShell", { command: "Get-Content credential$(\n# c )\n)s.json" });
+// G. Durée bornée : la seconde lecture est linéaire et ne relit que le texte
+// rendu différent.
+timed("#5574, 4000 `Get-Content a$()b.txt; ` puis lecture (90 Ko)", "PowerShell", {
+  command: "Get-Content a$()b.txt; ".repeat(4000) + "Get-Content credential$()s.json",
+}, 2, 2000);
+timed("#5574, 4000 `Get-Content a$()b.txt; ` sans lecture (90 Ko)", "PowerShell", {
+  command: "Get-Content a$()b.txt; ".repeat(4000),
+}, 0, 2000);
+timed("#5574, 100000 `$()` sans lecture (300 Ko)", "PowerShell", { command: "$()".repeat(100000) + " zzz" }, 0, 2000);
+timed("#5574, 4000 `$(` non fermés (8 Ko), sans lecture", "PowerShell", { command: "$(".repeat(4000) }, 0);
+
 // --- #5468 : PowerShell lu sur stdin (pipe ou heredoc) -------------------------
 // Le texte remis a stdin n'est pas un argument de l'enveloppe : scanne comme du
 // bash, le `#` de `#>` dans `<# ... #>` ouvrait un commentaire de ligne qui
