@@ -87,6 +87,7 @@ class Reading(unittest.TestCase):
         self.assertIn('print(1/3)', user)
         self.assertIn('0.333', user)
         self.assertIn('texte déjà présent\nFin.', user)
+        self.assertIn('# Titre', user)                                 # the whole notebook, not a window
 
     def test_an_unusable_answer_is_asked_once_more_then_the_grain_stays_unread(self):
         good = answer(('r1', 'ok', None), ('n1', 'ok', None), ('n2', 'ok', None))
@@ -109,6 +110,12 @@ class Reading(unittest.TestCase):
             self.assertEqual(rv.load_review(state, 'g1', 'head')['files']['q.ipynb']['n1']['verdict'], 'retirer')
             self.assertIsNone(rv.load_review(state, 'g1', 'another-head'))
             self.assertIsNone(rv.load_review(state, 'g1', None))
+
+    def test_an_html_output_is_read_as_its_text(self):
+        cell = code('c', 'x', {'output_type': 'display_data', 'data': {
+            'text/html': ['<style>p{}</style><div><strong>Installed Packages</strong>', '<ul><li>A&amp;B, 1.0</li></ul></div>']}},
+                    {'output_type': 'execute_result', 'data': {'text/plain': ['42']}})
+        self.assertEqual(rv.outputs(cell), 'Installed Packages A&B, 1.0\n42')
 
     def test_figures_and_long_outputs_are_named_not_dumped(self):
         cell = code('c', 'plot()', {'output_type': 'display_data', 'data': {'image/png': 'iVBOR' * 900, 'text/plain': '<Figure>'}},

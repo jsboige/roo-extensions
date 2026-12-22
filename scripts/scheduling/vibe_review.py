@@ -8,7 +8,7 @@ it. First 23 readings of the backlog: 19 accepted, 4 corrected, the 4 correction
 truncated sentence, a cause the notebook does not establish, two false statements).
 
 What it does: for each notebook of a grain, the version to relay is rebuilt on origin/main as the relay
-would (vibe_rebase), the readings that are not on main are sent with their neighbourhood to the local
+would (vibe_rebase), the readings that are not on main are marked in the whole notebook sent to the local
 chat endpoint (vibe_chat_bridge.py), and the verdicts go to <relay state>/review/<grain>.json:
 
   {"grain", "head", "model", "at", "files": {path: {cell id: {"verdict", "motifs", "text"}}}}
@@ -25,6 +25,7 @@ Usage
 import argparse
 import concurrent.futures as cf
 import datetime as dt
+import html
 import json
 import os
 import re
@@ -39,8 +40,8 @@ import vibe_rebase as rb  # noqa: E402
 
 MODEL = 'mistral-5-0-flash'
 VERDICTS = ('ok', 'corriger', 'retirer')
-OUT_CAP, SRC_CAP, NEAR_CAP = 3500, 6000, 1500
-SYSTEM = """Tu es relecteur pour un dépôt de cours. On ajoute à des carnets Jupyter déjà exécutés des « lectures » : des cellules de texte placées après une sortie, qui disent ce que cette sortie montre. Tu relis chaque lecture face au code et aux sorties fournis. Tu es exigeant et factuel ; tu ne complimentes pas.
+OUT_CAP, SRC_CAP = 4000, 8000
+SYSTEM = """Tu es relecteur pour un dépôt de cours. On ajoute à des carnets Jupyter déjà exécutés des « lectures » : des cellules de texte placées après une sortie, qui disent ce que cette sortie montre. Le carnet entier t'est donné. Tu relis chaque lecture face à son code et à ses sorties. Tu es exigeant et factuel ; tu ne complimentes pas.
 
 Motifs de refus, et seulement ceux-là :
 - "nombre" : un nombre qui ne figure ni dans les sorties, ni dans le code, ni dans le texte voisin, et qui ne s'en déduit pas par un calcul simple (différence, rapport, arrondi, pourcentage). Refais le calcul avant de refuser.
@@ -50,6 +51,7 @@ Motifs de refus, et seulement ceux-là :
 - "doublon" : la lecture répète une lecture voisine déjà présente.
 
 Une lecture juste, même modeste, est acceptée. N'invente pas de défaut. Une réserve de style n'est pas un motif.
+Avant d'écrire qu'une chose n'existe pas dans le carnet (un exercice, une section, une valeur), parcours toutes les cellules : une seule qui la porte suffit. Un passage marqué « coupé » n'est pas une absence, une figure non plus. Une citation d'article ou une date de publication se juge sur la vraisemblance : signale-la seulement si tu sais qu'elle est fausse.
 
 Réponds par un seul objet JSON, sans texte autour :
 {"cellules":[{"id":"<id>","verdict":"ok"|"corriger"|"retirer","motifs":[{"motif":"nombre|comparaison|faux|remplissage|doublon","citation":"<extrait exact de la lecture>","explication":"<une phrase, avec la valeur ou la ligne qui le prouve>"}],"texte_corrige":"<la lecture entière corrigée, sinon null>"}]}
@@ -67,7 +69,9 @@ def outputs(cell, cap=OUT_CAP):
             out.append(f"{o.get('ename')}: {o.get('evalue')}")
         else:
             data = o.get('data') or {}
-            out.append(data.get('text/plain') or '')
+            page = re.sub(r'<(style|script)\b.*?</\1>|<!--.*?-->', '', data.get('text/html') or '', flags=re.S | re.I)
+            page = re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', page))).strip()
+            out.append(page or data.get('text/markdown') or data.get('text/plain') or '')
             out += [f'<figure {k}>' for k in data if k.startswith('image/')][:1]
     s = '\n'.join(x for x in out if x)
     return s if len(s) <= cap else s[:cap * 2 // 3] + '\n[… coupé …]\n' + s[-cap // 3:]
@@ -89,33 +93,23 @@ def to_judge(main_nb, new_nb):
 
 
 def document(main_nb, new_nb, judged):
-    """The readings to judge, each with the two code cells above it and what follows."""
-    held, cells = {c.get('id'): rb.src(c) for c in main_nb['cells']}, new_nb['cells']
-    keep = set()
-    for i in judged:
-        keep.add(i)
-        codes = 0
-        for j in range(i - 1, max(-1, i - 9), -1):
-            keep.add(j)
-            codes += cells[j]['cell_type'] == 'code'
-            if codes == 2:
-                break
-        keep |= {j for j in (i + 1, i + 2) if j < len(cells)}
-    doc, last = [], -1
-    for i in sorted(keep):
-        c = cells[i]
-        if i != last + 1:
-            doc.append('[…]')
-        last = i
+    """The whole notebook, the readings to judge marked.
+
+    Whole, and with the HTML outputs: shown two code cells around each reading, the reader denied an exercise
+    that was further down and a package list that was in an HTML output (2026-12-22, some ten verdicts of 107)."""
+    held, doc = {c.get('id'): rb.src(c) for c in main_nb['cells']}, []
+    for i, c in enumerate(new_nb['cells']):
         if c['cell_type'] == 'code':
-            doc.append(f'## Cellule {i} — code\n```\n{clip(rb.src(c), SRC_CAP)}\n```\nSortie :\n```\n{outputs(c)}\n```')
+            shown = outputs(c)
+            doc.append(f'## Cellule {i} — code\n```\n{clip(rb.src(c), SRC_CAP)}\n```\n'
+                       + (f'Sortie :\n```\n{shown}\n```' if shown else 'Sortie : aucune'))
         elif i in judged:
             was = held.get(c.get('id'))
-            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={c.get("id")}\n{clip(rb.src(c), SRC_CAP)}' + (
+            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={c.get("id")}\n{rb.src(c)}' + (
                 '\n(version actuelle du dépôt, pour comparaison)\n> ' + was.replace('\n', '\n> ')
                 if was is not None else ''))
         else:
-            doc.append(f'## Cellule {i} — texte déjà présent\n{clip(rb.src(c), NEAR_CAP)}')
+            doc.append(f'## Cellule {i} — texte déjà présent\n{clip(rb.src(c), SRC_CAP)}')
     return '\n\n'.join(doc)
 
 
