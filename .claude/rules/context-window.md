@@ -29,9 +29,9 @@ Un ID sans suffixe `[1m]` est clampé au contexte catalogué ; les deux doivent 
 "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet[1m]",
 "ANTHROPIC_DEFAULT_HAIKU_MODEL":  "claude-haiku-5-5[1m]"
 ```
-Opus et Sonnet portent un **nom de rôle** : le hub choisit la version (en direct chez Anthropic, il
-faut l'ID versionné). Un nom de rôle exige `CLAUDE_CODE_MAX_OUTPUT_TOKENS="128000"` (sinon 32 000) et sa
-propre entrée `modelSettings` (sinon l'effort réglé ne s'applique pas).
+Opus et Sonnet portent un **nom de rôle** : le hub choisit la version (en direct chez Anthropic :
+ID versionné). Il exige `CLAUDE_CODE_MAX_OUTPUT_TOKENS="128000"` (sinon 32 000) et sa propre entrée
+`modelSettings` (sinon l'effort réglé ne s'applique pas).
 Jamais `claude-haiku-4-5-20251001` : Claude Code le traite en Haiku 4.5 et masque le réglage d'effort
 (mesuré sur 8 687/8 687 requêtes du 23/10). Le suffixe vit **hors dépôt** : aucune PR ne le corrige.
 
