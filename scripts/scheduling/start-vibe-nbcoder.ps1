@@ -99,6 +99,8 @@ $seatAgent = "$repo/mcps/internal/servers/sk-agent"     # the venv and the confi
 $env:NBCODER_SK_PY = "$seatAgent/venv/Scripts/python.exe"
 $env:NBCODER_SK_CONFIG = "$seatAgent/sk_agent_config.json"
 $env:PYTHONUTF8 = '1'
+# a Rust kernel answers in 40 s and more on a loaded seat; the papermill server gives up at 30 by default
+$env:PAPERMILL_MCP_KERNEL_START_TIMEOUT = '180'
 $schedArgs = @('-X', 'utf8', $harness, '--queue', $queue, '--state-dir', $StateDir, '--repo', $CoursIA,
     '--lane', $Lane, '--claim', '--claim-late', '--max-stage', '5', '--agent', $Agent, '--verifier-agent', $VerifierAgent,
     '--gate-mode', 'off', '--max-active', $MaxActive, '--max-launch', $MaxLaunch, '--fresh-worktree',
