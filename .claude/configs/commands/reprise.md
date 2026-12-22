@@ -31,7 +31,7 @@ demander au coordinateur.
 
 1. `CronList`. Attendu : **un** job de cycle, **à la cadence que porte la lane** (directive user,
    mémoire, `CronList` d'avant). Défaut des exécuteurs roo-extensions : `41 */5` ; ai-01 : ligne
-   `CronCreate` de `.claude/commands/coordinate.md`. **Outil non visible** : `ToolSearch`,
+   `CronCreate` de `.claude/commands/coordinate.md`, ne pas la recopier. **Outil non visible** : `ToolSearch`,
    `select:CronList,CronCreate`.
 2. **Doublon** (deux jobs, ou une schtask sur la même lane) → `CronDelete` **dans la session qui le
    porte** : le siège garde le sien. Une session cède devant le `[REPRISE]` d'une **autre** session de
@@ -58,7 +58,7 @@ demander au coordinateur.
 8. **Lane voisine sans cron** : à la demande du coordinateur, `ListAgents` puis `SendMessage` au
    titulaire **connu**, une fois ; il applique 1 à 5 et répond par la ligne de preuve.
    Pas de `[WAKE-CLAUDE]`, pas de nouvelle session.
-9. Créneau manqué → **one-shot de rattrapage dans cette session**, annoncé (`[INFO]`).
+9. Créneau manqué → **one-shot de rattrapage dans cette session**, annoncé (`[INFO]`) et dit au user.
    **Pas de rattrapage quand un tour est en cours** : le harnais **met en file ce tir et le délivre à
    la fin du tour**, un one-shot lancé pendant le tour **doublerait ce tir**. Contrôle
    **à la fin du tour** : vérifier que le tir mis en file est bien arrivé.
@@ -73,19 +73,19 @@ jamais le JSONL de session :
 - `action:"current"` : la conversation de reprise — à écarter.
 - `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
   `lastActivity` (sans filtre de machine la liste est tronquée et la lane en sort) : la plus récente.
-- `action:"view"`, sur `task_id` (`taskId` est refusé) ; sa valeur est le `taskId` rendu par `list`
-  (`claude-d--Dev-roo-extensions--<uuid>`), pas l'UUID nu de la session. `view_mode:"single"`,
-  `detail_level:"summary"`, `smart_truncation:true`. `messageStart`/`messageEnd` partent de 0 et se
-  prennent sur le `total` de `messageRange` — seul compte qui borne, il diffère du `messageCount` de la liste :
-  un appel rend ce `total`, le second lit les dix derniers. `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence**.
-  `max_output_length` trop bas, il coupe la **fin** de la fenêtre : le relever jusqu'à un dernier
-  message entier, ou réduire la fenêtre.
+- `action:"view"`, sur `task_id` (`taskId` est refusé) ; sa valeur est le `taskId` rendu par `list`,
+  pas l'UUID nu de la session. `view_mode:"single"`, `detail_level:"summary"`,
+  `smart_truncation:true`, `max_output_length` borné (5 000) — trop bas, il coupe la **fin** de la
+  fenêtre : le relever jusqu'à un dernier message entier, ou réduire la fenêtre.
+  `messageStart`/`messageEnd` partent de 0 et se prennent sur le `total` de `messageRange` —
+  seul compte qui borne, il diffère du `messageCount` de la liste : un appel rend ce `total`, le second
+  lit les dix derniers. `startIndex`/`endIndex` (`summarize`) sont **ignorés en silence**.
 
 Ce qui y est **entamé et pas fini** rejoint la liste, artefact vérifié : le worktree (`git status`),
 les commits non poussés, la PR de la branche (`gh pr view`) et le fil de l'issue
 (`gh issue view --comments`). Dernier message **antérieur** au dernier post de la lane ou au
 redémarrage : la fin réelle n'a pas été lue : le dire dans le rapport, ne pas conclure. Un `list`
-ou un `view` **en échec** (timeout), une conversation **introuvable** : même cas — le dire
+ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **introuvable** : même cas — le dire
 **avec sa cause**, ne jamais conclure « rien d'entamé ».
 
 `python <claudish>/scripts/seat-takeover.py --workspace <dossier> --me <id de session>` nomme le siège

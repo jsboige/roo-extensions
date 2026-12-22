@@ -306,6 +306,20 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             if ($s2n -notmatch 'le relever jusqu.+un dernier message entier, ou r.duire la fen.tre') {
                 $findings += 'previous end: a cut end is raised to a whole last message, or the window is reduced'
             }
+            # Review 6464161516 (PR #5633): four gestures or bans that the
+            # shortening had moved to the reference page only.
+            if ($s2n -notmatch '`max_output_length` born. \(5 000\)') {
+                $findings += 'previous end: view is not told to bound max_output_length -- the served default is 100000 characters'
+            }
+            if ($s2n -notmatch 'en .chec \(timeout, `pg_tier` incomplet\)') {
+                $findings += 'previous end: a partial list (pg_tier) is not named as a failed read'
+            }
+            if ($s1n -notmatch 'annonc. \(`\[INFO\]`\) et dit au user') {
+                $findings += 'catch-up: the one-shot is announced on the dashboard but the user is not told'
+            }
+            if ($s1n -notmatch 'coordinate\.md`, ne pas la recopier') {
+                $findings += 'cadence: the ai-01 CronCreate line is pointed at without the ban on copying it'
+            }
             if ($s2n -notmatch 'messageRange` .\s+seul compte qui borne') {
                 $findings += 'previous end: the messageRange total is the only count that bounds the view -- the list messageCount and the view "Messages:" line are two others'
             }
@@ -701,14 +715,14 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
     }
 
     It 'MUTANT 34: task_id value loses the prefixed taskId of list' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sa valeur est le `taskId` rendu par `list`\s+\(`claude-d--Dev-roo-extensions--<uuid>`\), pas l.UUID nu de la session\.' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find 'sa valeur est le `taskId` rendu par `list`,\s+pas l.UUID nu de la session\.' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'task_id takes the taskId returned by list'
         $findings | Should -Not -Match 'previous end: view takes task_id'
     }
 
     It 'MUTANT 35: the max_output_length cut-end sentence is dropped' {
-        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '\s+`max_output_length` trop bas, il coupe[^.]*r.duire la fen.tre\.' -Put ''
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find '\s+. trop bas, il coupe[^.]*r.duire la fen.tre\.' -Put ''
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'cuts the END of the window'
         $findings | Should -Match 'raised to a whole last message'
@@ -755,5 +769,17 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
         $findings | Should -Not -Match 'the closing report'
+    }
+
+    It 'MUTANT <N>: <Clause> leaves the command (review 6464161516)' -ForEach @(
+        @{ N = 42; Clause = 'the bound on max_output_length'; Find = '`max_output_length` born. \(5 000\)'; Expected = 'not told to bound max_output_length' }
+        @{ N = 43; Clause = 'the partial list'; Find = ', `pg_tier` incomplet'; Expected = 'a partial list \(pg_tier\) is not named' }
+        @{ N = 44; Clause = 'telling the user'; Find = ' et dit au user'; Expected = 'the user is not told' }
+        @{ N = 45; Clause = 'the ban on copying the ai-01 line'; Find = ', ne pas la recopier'; Expected = 'without the ban on copying it' }
+    ) {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find $Find -Put ''
+        $findings = @(Get-RepriseContractFindings -Text $mutant)
+        $findings.Count | Should -Be 1 -Because ($findings -join '; ')
+        $findings[0] | Should -Match $Expected
     }
 }

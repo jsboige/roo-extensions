@@ -111,7 +111,7 @@ ne se lit jamais directement (#1785).
 |---|---|
 | Sans filtre de machine, `list` est tronquée et la lane en sort dès qu'une autre machine est plus active | `pg_tier.truncated:true`, 17/12 |
 | `view` prend `task_id`, avec un souligné ; `taskId` est l'alias de `summarize` et l'outil le refuse. `detailLevel` est refusé aussi | revue 6384919225 |
-| L'UUID nu de la session ne suffit pas : `Task with ID '…' not found in cache` | 17/12, revue 6386103336 |
+| L'UUID nu de la session ne suffit pas (la valeur a la forme `claude-d--Dev-roo-extensions--<uuid>`) : `Task with ID '…' not found in cache` | 17/12, revue 6386103336 |
 | Sans `view_mode:"single"`, le mode est `chain` : tout le fil | 17/12 |
 | Trois compteurs différents : `total` de `messageRange`, `messageCount` de la liste, ligne `Messages:` du `view` | 4 635 contre 3 481 ; 13 / 11 / 11 |
 | `startIndex`/`endIndex` sont ignorés en silence : la lecture croit être bornée et rend le fil entier. Ne jamais les passer à `view` | revue 6384919225 |
