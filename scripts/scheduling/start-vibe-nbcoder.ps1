@@ -23,6 +23,7 @@
 [CmdletBinding()]
 param(
     [string]$RepoRoot = "$PSScriptRoot/../..",   # the checkout that holds the harness and outputs/
+    [string]$McpRoot,       # checkout of jsboige-mcp-servers whose nb_coder runs; default: the submodule
     [string]$StateDir,
     [string]$CoursIA = 'D:/dev/CoursIA-vibe-runtime',
     [string]$WorktreeRoot = 'D:/dev/CoursIA-vibe/_nb',
@@ -41,7 +42,8 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path $RepoRoot).Path -replace '\\', '/'
 if (-not $StateDir) { $StateDir = "$repo/outputs/vibe/nbcoder" }
 $bridgeDir = "$repo/outputs/vibe/bridge"
-$harness = "$repo/mcps/internal/servers/sk-agent/harness/nb_coder/nb_coder_scheduler.py"
+if (-not $McpRoot) { $McpRoot = "$repo/mcps/internal" }
+$harness = "$McpRoot/servers/sk-agent/harness/nb_coder/nb_coder_scheduler.py"
 $queue = "$StateDir/queue.jsonl"
 $null = New-Item -ItemType Directory -Force $StateDir, $bridgeDir, $WorktreeRoot
 $log = "$StateDir/tick-$([DateTime]::UtcNow.ToString('yyyyMMdd')).log"
@@ -93,6 +95,9 @@ if ($usage -match 'plan:\s*(\d+)\s*%') {
 # 3. one reconciliation pass
 $env:NBCODER_LANE = $Lane
 $env:NBCODER_GH_USER = $GhUser
+$seatAgent = "$repo/mcps/internal/servers/sk-agent"     # the venv and the config of the seat, whatever tree the harness is in
+$env:NBCODER_SK_PY = "$seatAgent/venv/Scripts/python.exe"
+$env:NBCODER_SK_CONFIG = "$seatAgent/sk_agent_config.json"
 $env:PYTHONUTF8 = '1'
 $schedArgs = @('-X', 'utf8', $harness, '--queue', $queue, '--state-dir', $StateDir, '--repo', $CoursIA,
     '--lane', $Lane, '--claim', '--claim-late', '--max-stage', '5', '--agent', $Agent, '--verifier-agent', $VerifierAgent,

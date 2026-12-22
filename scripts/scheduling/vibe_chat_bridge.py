@@ -48,6 +48,8 @@ DEFAULT_PORT = 8391
 DEFAULT_TIME_LIMIT_S = 1400
 # A tool call is refused by the client, then the model answers: that needs a few turns.
 MAX_TURNS = 4
+INFRA = "infrastructure_failure"      # the client's own name for a run that never reached the model
+INFRA_PAUSE_S = 5
 # The client keeps advertising its core tools even when they are filtered out (measured on
 # 3.2.7 with `--disabled-tools '*'`): the instruction is what keeps a run to one turn.
 NO_TOOL_RULE = ("Aucun outil n'est utilisable dans cette session. N'appelle jamais d'outil : "
@@ -194,7 +196,7 @@ class VibeRunner:
 
 def check_run(run: dict, model: str) -> None:
     """Raise unless the run is an answer of the requested model."""
-    if run["model"] != model:
+    if run["model"] != model and (run["model"] or run["outcome"] == "finished"):
         raise BridgeError(502, "model_mismatch",
                           f"asked for {model}, the client ran {run['model']}")
     detail = f"{run['outcome']} / {run['stop_reason']} / {run['error']} / {run['stderr']}"
@@ -249,6 +251,14 @@ class Bridge:
             with self._slots:
                 t0 = time.monotonic()
                 run = self.runner.run(system, prompt, model, session, resume)
+                if run["outcome"] == INFRA and not run["usage"]:
+                    # the client stopped before any model turn (two clients starting on a new home, measured
+                    # 2026-12-22): nothing was spent, one more try in a session of its own
+                    entry["infra_retry"] = True
+                    time.sleep(INFRA_PAUSE_S)
+                    session = entry["session"] = str(uuid.uuid4())
+                    entry["resumed"], prompt = False, transcript(turns)
+                    run = self.runner.run(system, prompt, model, session, False)
             check_run(run, model)
         except BridgeError as exc:
             failure = exc.kind

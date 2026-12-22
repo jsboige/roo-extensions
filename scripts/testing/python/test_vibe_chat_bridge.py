@@ -41,6 +41,10 @@ call = {"argv": a, "env": sorted(os.environ),
         "system": open(opt("--system-prompt-file"), encoding="utf-8").read()}
 with open(os.path.join(home, "calls.jsonl"), "a", encoding="utf-8") as fh:
     fh.write(json.dumps(call) + "\\n")
+if sc.get("infra_first") and sum(1 for _ in open(os.path.join(home, "calls.jsonl"), encoding="utf-8")) <= sc["infra_first"]:
+    json.dump({"outcome": "infrastructure_failure", "error": "session store busy"},
+              open(os.path.join(opt("--output-dir"), "export.json"), "w", encoding="utf-8"))
+    sys.exit(1)
 time.sleep(sc.get("sleep", 0))
 if sc.get("stderr"):
     sys.stderr.write(sc["stderr"])
@@ -185,6 +189,26 @@ class Refusals(BridgeCase):
                 self.play(**scenario)
                 self.refused(status, kind, self.ask(("user", "a")))
                 self.assertEqual(self.lines()[-1]["failure"], kind)
+
+    def test_a_run_that_never_reached_the_model_is_tried_once_more(self):
+        with mock.patch.object(br, "INFRA_PAUSE_S", 0):
+            self.play(infra_first=1)
+            self.assertEqual(self.ask(("user", "a"))[0], 200)
+            first, second = self.calls()
+            self.assertNotEqual(*(c["argv"][c["argv"].index("--session-id") + 1] for c in (first, second)))
+            self.assertTrue(self.lines()[0]["infra_retry"])
+            self.play(infra_first=9)
+            self.refused(502, "run_failed", self.ask(("user", "b")))       # named as it is, not as another model
+            self.assertEqual(len(self.calls()), 4)
+
+    def test_a_resumed_session_lost_to_the_client_restarts_with_its_history(self):
+        with mock.patch.object(br, "INFRA_PAUSE_S", 0):
+            self.ask(("user", "a"))
+            self.play(infra_first=2)
+            self.assertEqual(self.ask(("user", "a"), ("assistant", "réponse"), ("user", "b"))[0], 200)
+        self.assertEqual(self.calls()[1]["prompt"], "b")
+        self.assertNotIn("--resume", self.calls()[2]["argv"])
+        self.assertIn("### UTILISATEUR\na", self.calls()[2]["prompt"])
 
     def test_a_failed_run_is_not_a_history_to_resume(self):
         self.play(outcome="failed", error="boom", text="demi-réponse")
