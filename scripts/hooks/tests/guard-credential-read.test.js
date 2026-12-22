@@ -5514,6 +5514,88 @@ timed("groupe d'options de 80 Ko, puis lecture apres separateur (SUBT05)", "Bash
   command: "bash -" + "c".repeat(80000) + "!; cat .env",
 }, 2, 2000);
 
+// --- #5589 (rx#5506) : circonflexe dans le SUFFIXE d'un programme externe ---
+// Mesure po-2024 du 21/12 (cmd.exe 10.0.26100.9949, PowerShell 5.1, Git Bash,
+// fixture synthetique, aucun fichier de cles lu) : cmd.exe retire le
+// circonflexe dans TOUT le mot du programme, suffixe compris -- `more.^com`,
+// `mo^re.^com`, `mo^re.^com^ `, `cat.e^xe`, `cat.^exe`, `c^at.^exe` lisent le
+// fichier, la garde sortait 0 sur `main` comme sur la tete de rx#5506. Repro
+// sur ce siege le 22/12 (vrai hook, outil PowerShell et Bash) : 9 lignes
+// LU / 0, les 6 formes distinctes. `mo^re.^.com` (→ `more..com`, programme
+// inconnu) et `mo^^re.^com` (→ `mo^re.com`) ne lisent rien : contre-epreuves.
+const S5589_SUFFIX_DENY = [
+  ["cmd /c, mo^re.^com (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re.^com .env" + Q],
+  ["cmd /c, more.^com (PowerShell)", "PowerShell", "cmd /c " + Q + "more.^com .env" + Q],
+  ["cmd /c, mo^re.^com^ (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re.^com^ .env" + Q],
+  ["cmd //c, mo^re.^com (Git Bash)", "Bash", "cmd //c " + Q + "mo^re.^com .env" + Q],
+  ["cmd //c, more.^com (Git Bash)", "Bash", "cmd //c " + Q + "more.^com .env" + Q],
+  ["cmd //c, mo^re.^com^ (Git Bash)", "Bash", "cmd //c " + Q + "mo^re.^com^ .env" + Q],
+  ["cmd //c, cat.e^xe (Git Bash)", "Bash", "cmd //c " + Q + "cat.e^xe .env" + Q],
+  ["cmd //c, cat.^exe (Git Bash)", "Bash", "cmd //c " + Q + "cat.^exe .env" + Q],
+  ["cmd //c, c^at.^exe (Git Bash)", "Bash", "cmd //c " + Q + "c^at.^exe .env" + Q],
+];
+for (const [name, tool, command] of S5589_SUFFIX_DENY) {
+  deny("circonflexe dans le suffixe : " + name, tool, { command });
+}
+// Temoin deja refuse par #5416 (verbe a circonflexe, suffixe nu) : conserve.
+deny("circonflexe dans le suffixe : mo^re^ nu (temoin #5416)", "PowerShell", { command: "cmd /c " + Q + "mo^re^ .env" + Q });
+pass("circonflexe dans le suffixe : mo^re.^.com ne lit rien (PowerShell)", "PowerShell", { command: "cmd /c " + Q + "mo^re.^.com .env" + Q });
+pass("circonflexe dans le suffixe : mo^^re.^com ne lit rien (Git Bash)", "Bash", { command: "cmd //c " + Q + "mo^^re.^com .env" + Q });
+pass("circonflexe dans le suffixe : dans un echo, pas en position de commande", "PowerShell", { command: "cmd /c " + Q + "echo more.^com .env" + Q });
+pass("circonflexe dans le suffixe : cible ordinaire (package.json)", "PowerShell", { command: "cmd /c " + Q + "more.^com package.json" + Q });
+// --- #5589 commentaire ai-01 (22/12 20:07Z) : accent grave du cd x zone cmd ---
+// Chaque coupure est lue seule (l'accent grave du `cd`, rx#5420 ; le circonflexe
+// du verbe de la zone cmd, #5416) ; leur combinaison ne l'etait pas : les
+// passes de la zone cmd lisaient le dossier de travail sur le texte brut, ou le
+// `cd` deguise n'existe pas. Les deux premieres lignes refusaient deja sur le
+// train rx#5642 (epinglees ici) ; les deux suivantes passaient (mesure 22/12
+// par ai-01, repro sur ce siege, outil PowerShell).
+deny("combinaison cd accent grave + cmd circonflexe : cd nu, c^at", "PowerShell", { command: "cd .claude; cmd /c " + Q + "c^at settings.json" + Q });
+deny("combinaison cd accent grave + cmd circonflexe : c`d, type nu", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "type settings.json" + Q });
+deny("combinaison cd accent grave + cmd circonflexe : c`d, c^at", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "c^at settings.json" + Q });
+deny("combinaison cd accent grave + cmd circonflexe : c`d, t^ype", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "t^ype settings.json" + Q });
+// Meme famille, mesuree le 22/12 : separateur colle (#5418), suffixe (#5589).
+deny("combinaison : c`d, cat, (separateur colle)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "cat, settings.json" + Q });
+deny("combinaison : c`d, c^at, (circonflexe + separateur colle)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "c^at, settings.json" + Q });
+deny("combinaison : c`d, more.^com (suffixe)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "more.^com settings.json" + Q });
+deny("combinaison : c`d, mo^re.^com (suffixe)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "mo^re.^com settings.json" + Q });
+deny("combinaison : cd nu, t^ype (temoin, refuse sur le train)", "PowerShell", { command: "cd .claude; cmd /c " + Q + "t^ype settings.json" + Q });
+// Contre-epreuves : dossier ordinaire, cible non ancre, verbe non lu.
+pass("combinaison : cd deguise vers un dossier ordinaire", "PowerShell", { command: "c" + TK + "d ~/projets; cmd /c " + Q + "c^at settings.json" + Q });
+pass("combinaison : cible non ancre (package.json)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "c^at package.json" + Q });
+pass("combinaison : echo, pas une position de commande", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "echo c^at settings.json" + Q });
+pass("combinaison : sans lecture", "PowerShell", { command: "c" + TK + "d .claude; echo ok" });
+// Mutants : chacun retire UN correctif ; ses temoins doivent repasser a 0.
+const MUTANT_5589_SUFFIX = mutantHook(
+  "5589-caret-suffix",
+  '" + CMD_CARET_SUFFIX + ")?"',
+  '"(?:\\\\.exe|\\\\.com)?"'
+);
+for (const [name, tool, command] of S5589_SUFFIX_DENY) {
+  check(
+    "#5589 mutant suffix (litteral .exe/.com) lets the line through: " + name,
+    verdictOn(MUTANT_5589_SUFFIX, tool, { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+const MUTANT_5589_CD = mutantHook(
+  "5589-cd-stripped",
+  "const cdsCmd = cds.concat(cdAnchorsStripped(text, tool));",
+  "const cdsCmd = cds;"
+);
+for (const command of [
+  "c" + TK + "d .claude; cmd /c " + Q + "c^at settings.json" + Q,
+  "c" + TK + "d .claude; cmd /c " + Q + "t^ype settings.json" + Q,
+  "c" + TK + "d .claude; cmd /c " + Q + "cat, settings.json" + Q,
+  "c" + TK + "d .claude; cmd /c " + Q + "more.^com settings.json" + Q,
+]) {
+  check(
+    "#5589 mutant cd (union accent grave retiree) lets the line through: " + command,
+    verdictOn(MUTANT_5589_CD, "PowerShell", { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

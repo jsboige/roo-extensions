@@ -845,6 +845,16 @@ const CMD_EXT_RE = new RegExp(
 // exterieur (CONTRAIREMENT a CMD_EXT_RE, qui lit ce guillemet) et `mo^re, x`
 // est refuse alors que more.com echoue sur `,` sur ce siege. `c^^at, x` ne lit
 // rien (programme `c^at`) et ne matche pas ce motif.
+// #5589 (rx#5506) : cmd.exe retire le circonflexe dans TOUT le mot du
+// programme, SUFFIXE compris (`more.^com`, `mo^re.^com`, `mo^re.^com^ `,
+// `cat.e^xe`, `cat.^exe`, `c^at.^exe`) -- mesure po-2024 du 21/12, cmd.exe
+// 10.0.26100, routes PowerShell et Git Bash : le fichier est lu, la garde
+// sortait 0 (le suffixe etait litteral dans ce motif et le verbe nu saute par
+// le filtre `indexOf("^")` ci-dessous). Un circonflexe par lettre au plus dans
+// le suffixe, JAMAIS devant le point : `mo^re.^.com` devient `more..com`
+// (programme inconnu) et `mo^^re.^com` devient `mo^re.com` -- ni l'un ni
+// l'autre ne lit, et aucun ne matche ce motif.
+const CMD_CARET_SUFFIX = String.raw`\.(?:\^?e)(?:\^?x)(?:\^?e)|\.(?:\^?c)(?:\^?o)(?:\^?m)`;
 const CMD_CARET_VERBS = ["cat", "gc", "sls", "strings", "get-content", "select-string", "head", "tail", "less", "more", "nl"];
 const CMD_CARET_VERB =
   "(?:" +
@@ -853,7 +863,7 @@ const CMD_CARET_VERB =
       .map((ch) => "\\^?" + ch)
       .join("")
   ).join("|") +
-  ")(?:\\.exe|\\.com)?";
+  ")(?:" + CMD_CARET_SUFFIX + ")?";
 const CMD_CARET_VERB_RE = new RegExp(
   String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(${CMD_CARET_VERB})(?=[\s"'\\\`(|)]|[,;=^/]+\s+|$)`,
   "gi"
@@ -3181,6 +3191,26 @@ function cdAnchors(text, cmdZone, ps) {
   return joined === text ? cdEvents(text, cmdZone) : cdEvents(joined, cmdZone, map);
 }
 
+// #5589 : les passes de la zone cmd.exe (ci-dessous) lisent le dossier de
+// travail sur le texte brut et le texte joint (cdAnchors). Elles doivent AUSSI
+// consulter celui du texte dont les accents graves d'echappement sont retires
+// -- scanBacktickVerbs le fait pour les verbes nus (`c`d .claude; cmd /c "type
+// settings.json"` lit et refusait deja), pas pour les verbes de la zone cmd
+// (`c`d .claude; cmd /c "c^at settings.json"`, `t^ype`, `cat,` : LISENT, mesures
+// 22/12 par ai-01 et repro du 22/12 sur ce siege, outil PowerShell). Les index
+// rendus sont ceux du texte brut (carte de stripEscapeBackticks). Additif,
+// meme convention que scanBacktickVerbs : l'union ne fait que sur-refuser.
+function cdAnchorsStripped(text, tool) {
+  if (text.indexOf("`") === -1) return [];
+  const { stripped, map } = stripEscapeBackticks(text);
+  if (stripped === text) return [];
+  const ctxS = lexicalContext(stripped, tool);
+  return cdAnchors(stripped, ctxS.noComments, tool === "PowerShell").map((ev) => ({
+    index: map[ev.index] === undefined ? ev.index : map[ev.index],
+    dir: ev.dir,
+  }));
+}
+
 // Le dossier de travail effectif AVANT le verbe : le DERNIER `cd` qui le
 // precede. `null` = aucun — le nom nu n'est alors ancre par rien.
 function cwdBefore(events, verbIndex) {
@@ -4790,6 +4820,9 @@ function scanCommandText(text, tool, depth) {
   // //c "cd /d .claude && type settings.json"` lit le fichier (Git Bash). La
   // mention de cmd est celle du contexte lexical (`noComments`).
   const cds = cdAnchors(text, ctx.noComments, tool === "PowerShell");
+  // #5589 : la zone cmd.exe consulte aussi le dossier du texte dont les accents
+  // graves d'echappement sont retires (``c`d .claude; cmd /c "c^at settings.json"``).
+  const cdsCmd = cds.concat(cdAnchorsStripped(text, tool));
   // Les segments sont bornes par le verbe SUIVANT : le segment d'un verbe ne
   // peut pas depasser le debut du suivant. Sans cette borne, une ligne qui
   // enchaine beaucoup de verbes (`(cat foo.txt) x (cat foo.txt) x ...`,
@@ -4821,15 +4854,15 @@ function scanCommandText(text, tool, depth) {
   if (tick.doubtful) doubtful = true;
   // #5331 : zone cmd.exe -- `type` colle a un antislash ; #5363 : separateur
   // colle, circonflexe.
-  const cmd = scanCmdType(text, cds, ctx);
+  const cmd = scanCmdType(text, cdsCmd, ctx);
   if (cmd.hit) return { hit: cmd.hit, doubtful: false };
   if (cmd.doubtful) doubtful = true;
   // #5416 : circonflexe dans le mot d'un programme externe (zone cmd.exe).
-  const caret = scanCmdCaret(text, cds, ctx);
+  const caret = scanCmdCaret(text, cdsCmd, ctx);
   if (caret.hit) return { hit: caret.hit, doubtful: false };
   if (caret.doubtful) doubtful = true;
   // #5418 : zone cmd.exe -- programme externe suivi d'un separateur colle.
-  const ext = scanCmdExternal(text, cds, ctx);
+  const ext = scanCmdExternal(text, cdsCmd, ctx);
   if (ext.hit) return { hit: ext.hit, doubtful: false };
   if (ext.doubtful) doubtful = true;
   // #5315 : lecture .NET hors vocabulaire (`[System.IO.File]::ReadAllText(…)`).
