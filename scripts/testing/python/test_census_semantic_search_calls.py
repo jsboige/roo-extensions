@@ -582,9 +582,12 @@ class EdgeCaseTestCase(unittest.TestCase):
         ]})
         calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
         by_id = {c["id"]: c for c in calls}
-        # undecided: neither ERREUR nor a served zero
-        self.assertEqual(by_id["c-nostatus"]["proposal"], "ZERO-RESULTAT")
-        self.assertEqual(by_id["c-badstatus"]["proposal"], "ZERO-RESULTAT")
+        # undecided: neither ERREUR nor a served zero -- the proposal follows served()
+        # (ai-01 review of rx#5578, P2: a missing status still came out ZERO-RESULTAT)
+        self.assertFalse(census.served(by_id["c-nostatus"]))
+        self.assertEqual(by_id["c-nostatus"]["proposal"], "INDECIS")
+        self.assertEqual(by_id["c-badstatus"]["proposal"], "INDECIS")
+        self.assertEqual(summary["by_proposal"], {"INDECIS": 2, "ZERO-RESULTAT": 1})
         self.assertEqual(summary["codebase_not_served"], 0)
         self.assertEqual(summary["zero_result"], 1)
         self.assertEqual(summary["codebase_status"], {"none": 1, "other": 1})

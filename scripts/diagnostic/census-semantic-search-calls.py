@@ -15,12 +15,14 @@ the tool returned and what the agent did next in the same turn:
 * the follow-up: the next tool calls of the same turn, up to the next invite -- the whole turn by
                  default, ``--window N`` bounds them to N (tool name and target only) --, the
                  result items touched afterwards, the number of locating calls;
-* a proposal   : ``ERREUR`` | ``ILLISIBLE`` | ``SANS-RESULTAT`` | ``ZERO-RESULTAT`` |
+* a proposal   : ``ERREUR`` | ``ILLISIBLE`` | ``SANS-RESULTAT`` | ``INDECIS`` | ``ZERO-RESULTAT`` |
                  ``RESULTAT-UTILISE`` | ``AUTRE-CHEMIN`` | ``SANS-SUITE`` -- a proposal only: the
                  HIT / MISS labels of #5564 are decided on review, then checked against the log.
                  ``ERREUR`` covers a call flagged in error and a ``codebase_search`` the tool
                  answered without a served search (a status other than ``success``: no collection,
-                 unreachable backend), even when rendered with ``isError: false``;
+                 unreachable backend), even when rendered with ``isError: false``. ``INDECIS`` is a
+                 ``codebase_search`` whose status is missing or not a string: the proposal follows
+                 ``served()``, which counts it neither as served nor as an error;
 * the protocol : explicit ``workspace``, ``directory_prefix``, rank of the call among the
                  in-scope (semantic) search calls of its turn.
 
@@ -91,11 +93,13 @@ MODE_SEMANTIC = "semantic"
 P_ERREUR = "ERREUR"
 P_ILLISIBLE = "ILLISIBLE"
 P_SANS_RESULTAT = "SANS-RESULTAT"
+P_INDECIS = "INDECIS"
 P_ZERO = "ZERO-RESULTAT"
 P_RESULTAT_UTILISE = "RESULTAT-UTILISE"
 P_AUTRE_CHEMIN = "AUTRE-CHEMIN"
 P_SANS_SUITE = "SANS-SUITE"
-PROPOSALS = (P_ERREUR, P_ILLISIBLE, P_SANS_RESULTAT, P_ZERO, P_RESULTAT_UTILISE, P_AUTRE_CHEMIN, P_SANS_SUITE)
+PROPOSALS = (P_ERREUR, P_ILLISIBLE, P_SANS_RESULTAT, P_INDECIS, P_ZERO, P_RESULTAT_UTILISE, P_AUTRE_CHEMIN,
+             P_SANS_SUITE)
 
 FILE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit")
 LOCATING_TOOLS = ("Read", "Grep", "Glob", "Bash", "PowerShell", "Agent", "Task", "WebFetch", "WebSearch",
@@ -485,6 +489,10 @@ def propose(record):
         return P_ILLISIBLE
     if not_served(record):
         return P_ERREUR
+    # a codebase_search whose status is missing or not a string is undecided; served() counts it
+    # neither way, so the proposal must not call it a served zero (ai-01 review of rx#5578, P2)
+    if not served(record):
+        return P_INDECIS
     if record["n"] == 0:
         return P_ZERO
     if record["touched"]:
