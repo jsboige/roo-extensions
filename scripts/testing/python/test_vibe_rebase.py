@@ -145,6 +145,24 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(got, ['# T', 'x = 1', 'old', 'y = 2', 'main reads y', 'z = 3', 'grain reads z'])
         self.assertEqual(info, {'added': 1, 'main_wins': 1})
 
+    def test_more_readings_than_main_received_at_the_place_are_counted_apart(self):
+        # review of #5621: one short line of main covered two paid readings, filed as "nothing lost"
+        got, info = self.merge(self.with_cells((4, md('one short line', 'm1'))),
+                               self.with_cells((4, md('paid A', 'g1')), (4, md('paid B', 'g2'))))
+        self.assertEqual(got, ['# T', 'x = 1', 'old', 'y = 2', 'one short line', 'z = 3'])
+        self.assertEqual(info, {'main_wins': 1, 'unplaced': 1})
+
+    def test_a_code_cell_of_main_does_not_take_the_place_of_a_reading(self):
+        got, info = self.merge(self.with_cells((4, code('w = 9', '9', 'm1'))), self.with_cells((4, md('y is 2', 'g1'))))
+        self.assertEqual(got, ['# T', 'x = 1', 'old', 'y = 2', 'y is 2', 'w = 9', 'z = 3'])
+        self.assertEqual(info, {'added': 1})
+
+    def test_two_cells_swapped_and_edited_keep_the_order_of_the_grain(self):
+        base = nb(code('x = 1', '1', 'b'), md('A', 'a1'), md('B', 'b1'), code('y = 2', '2', 'd'))
+        grain = nb(base['cells'][0], md('B2', 'b1'), md('A2', 'a1'), base['cells'][3])
+        got, _ = self.merge(base, grain, base=base)
+        self.assertEqual(got, ['x = 1', 'B2', 'A2', 'y = 2'])
+
     def test_reading_of_an_output_main_changed_is_dropped(self):
         main = json.loads(json.dumps(BASE))
         main['cells'][3]['outputs'][0]['text'] = '2.5'
@@ -176,7 +194,7 @@ class MergeTests(unittest.TestCase):
     def test_edited_reading_main_changed_too_or_whose_output_moved(self):
         got, info = self.merge(self.with_cells(at2='main version'), self.with_cells(at2='grain version'))
         self.assertIn('main version', got)
-        self.assertEqual(info, {'main_wins': 1})
+        self.assertEqual(info, {'unplaced': 1})          # two texts for one cell: nobody has compared them
         main = json.loads(json.dumps(BASE))
         main['cells'][1]['outputs'][0]['text'] = '1.5'
         got, info = self.merge(main, self.with_cells(at2='x is 1'))

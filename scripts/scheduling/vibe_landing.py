@@ -16,7 +16,7 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   HELD        a recorded reason the grain does not land now (gate, content, campaign, collision,
               batch-wait, error, manual)
   PR_OPEN     a PR carries this head; MERGED / CLOSED once GitHub says so (terminal)
-  ABANDONED   recorded verdict: nothing landable, or superseded by a later generation (terminal)
+  ABANDONED   recorded verdict: nothing landable, or superseded by a later generation that merged (terminal)
   DIVERGED    the worktree no longer descends from the payload base (reused by a later generation)
   GONE        payload missing (terminal); worktree missing with nothing measurable on the branch
               (re-read each pass: it may come back); or worktree missing with the branch shown
@@ -44,9 +44,13 @@ batch opens ONE PR (`vibe_relay.py @open --series <label> --go`). A batch touchi
 notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other campaign lands one PR
 per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
 its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
-a sibling instead of opening. When the feeder re-dispatched a notebook whose earlier grain never landed, the newest
-generation wins: an older grain wholly covered is ABANDONED (superseded), a partial overlap relays
-the rest with the shared files excluded. Files are compared at their current path on origin/main
+a sibling instead of opening. A campaign opens at most DAILY_PRS PRs a day, and each of its grains
+is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched.
+
+When the feeder re-dispatched a notebook whose earlier grain never landed, the newest generation
+wins: an older grain wholly covered is HELD (covered) until the later one is merged, then ABANDONED
+(superseded); its later one closed without merge, it is landable again. A partial overlap relays the
+rest with the shared files excluded. Files are compared at their current path on origin/main
 (vibe_rebase.Moves), and a later generation that already landed counts too.
 
 Commands (each reconciles the ledger first):
@@ -259,7 +263,8 @@ def per_file(out):
 
 def lost_files(out):
     """{path: verdict} of the grain's files the relay left out although Vibe had changed them."""
-    return {p: v[:300] for p, v in per_file(out).items() if not v.startswith(NOTHING_LOST)}
+    return {p: v[:300] for p, v in per_file(out).items()
+            if not v.startswith(NOTHING_LOST) or re.search(r"'unplaced': [1-9]", v)}
 
 
 def classify_relay(rc, out):
@@ -866,9 +871,15 @@ class Landing:
             if e.get('state') == 'HELD' and (v.get('kind') == 'content' or (
                     v.get('kind') == 'gate' and v.get('gate') != 'small-diff')):
                 out[gid] = str(v.get('reason'))
-            elif e.get('dropped') and e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED'):
-                out[gid] = 'left out of its PR: ' + '; '.join(
-                    f'{p.rsplit("/", 1)[-1]}: {why}' for p, why in sorted(e['dropped'].items()))
+            elif e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED'):
+                lost = dict(e.get('dropped') or {})
+                for p, owners in (e.get('left_to') or {}).items():
+                    states = [str((led['grains'].get(o) or {}).get('state')) for o in owners]
+                    if not {*states} - {'CLOSED', 'GONE', 'DIVERGED'}:
+                        lost[p] = f'left to {", ".join(owners)}, never merged'
+                if lost:
+                    out[gid] = 'left out of its PR: ' + '; '.join(
+                        f'{p.rsplit("/", 1)[-1]}: {why}' for p, why in sorted(lost.items()))
         return out
 
     def say_to_repair(self, led, prefix):
@@ -1135,8 +1146,8 @@ class Landing:
             elif st == 'HELD':
                 v = e.get('verdict') or {}
                 last = parse_ts(e.get('last_attempt')) or parse_ts(v.get('at')) or now
-                if v.get('kind') == 'batch-wait':
-                    out.append(gid)      # re-grouped each pass: a sibling may have arrived
+                if v.get('kind') in ('batch-wait', 'covered'):
+                    out.append(gid)      # re-read each pass: a sibling may have arrived, the later PR may be closed
                 elif v.get('kind') == 'gate' and v.get('gate') == 'small-diff':
                     out.append(gid)      # §A bis refused it alone: it rides in its family's batch
                 elif v.get('kind') == 'error' and int(e.get('attempts') or 0) < ERROR_MAX_ATTEMPTS \
@@ -1273,8 +1284,11 @@ class Landing:
             if measured:
                 ent['measured'] = {'head': head, 'lines': int(measured.group(1))}
             ent.pop('dropped', None)
+            ent.pop('left_to', None)
             if state in ('PR_OPEN', 'BATCHED') and lost_files(out):
                 ent['dropped'] = lost_files(out)
+            if state in ('PR_OPEN', 'BATCHED') and exclude:
+                ent['left_to'] = {p: list(owners or []) for p in exclude}
             if state == 'PR_OPEN':
                 self._record_pr(ent, url, 'land')
             elif state == 'BATCHED' and label:
@@ -1387,12 +1401,16 @@ class Landing:
             for gid in todo:
                 p = plan[gid]
                 if p['by']:
-                    why = f'superseded by the later generation {p["by"]}: {", ".join(p["taken"])}'
-                    self.say(f'  {gid}: ABANDONED {why}')
+                    # closed for good only by a merged PR: an open one may still be closed, a candidate refused
+                    open_ = [o for o in p['owners'] if grains[o].get('state') != 'MERGED']
+                    state, kind = ('HELD', 'covered') if open_ else ('ABANDONED', 'superseded')
+                    why = (f'covered by the later generation {", ".join(open_)}, not merged yet' if open_ else
+                           f'superseded by the later generation {p["by"]}') + f': {", ".join(p["taken"])}'
+                    self.say(f'  {gid}: {state} {why}')
                     if not dry_run:
                         with self.ledger() as led:
                             ent = led['grains'][gid]
-                            self._set_verdict(ent, 'ABANDONED', 'superseded', why, ent.get('head'))
+                            self._set_verdict(ent, state, kind, why, ent.get('head'))
                     continue
                 live.append(gid)
             # 2. a campaign that does not qualify parks its grains (no relay, no count)

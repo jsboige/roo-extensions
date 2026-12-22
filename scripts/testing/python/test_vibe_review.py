@@ -56,6 +56,14 @@ class Answers(unittest.TestCase):
             with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
                 rv.parse(bad, self.TEXTS)
 
+    def test_a_correction_that_brings_its_own_defect_is_refused(self):
+        texts = {'a': 'Le carnet établit le fait, par deux exercices.'}
+        for bad in ('Le carnet établ le fait, par deux exercices.', 'Le carnet établit le fait (voir cellule 10).'):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                rv.parse(answer(('a', 'corriger', bad)), texts)
+        good = 'Le carnet établit le fait, par un exercice.'
+        self.assertEqual(rv.parse(answer(('a', 'corriger', good)), texts, 'Un exercice.')['a']['text'], good)
+
     def test_a_text_offered_with_an_ok_is_not_applied(self):
         self.assertIsNone(rv.parse(answer(('a', 'ok', 'réécrit'), ('b', 'ok', None)), self.TEXTS)['a']['text'])
 

@@ -220,6 +220,26 @@ class PerFilePass(GitFixture):
         self.assertTrue(verdicts[OLD].startswith(relay.COVERED))
         self.assertEqual(landing.classify_relay(3, out)[:2], ('ABANDONED', 'nothing'))
 
+    def test_reading_without_a_place_on_main_is_kept_for_repair(self):
+        self.write(self.grain, OLD, notebook((2, 'Paid A.'), (2, 'Paid reading B.')))
+        self.commit(self.grain, 'grain')
+        self.write(self.origin, OLD, notebook((2, 'Short.')))
+        self.commit(self.origin, 'another PR')
+        verdicts, _, out = self.run_relay(OLD)
+        self.assertTrue(verdicts[OLD].startswith('1 reading(s) without a place'), verdicts)
+        self.assertEqual(landing.classify_relay(self.rc, out)[:2], ('HELD', 'content'))
+
+    def test_reading_without_a_place_is_named_when_the_rest_lands(self):
+        self.write(self.grain, OLD, notebook((2, 'Paid A.'), (2, 'Paid reading B.'), (4, 'Grain on x4.')))
+        self.commit(self.grain, 'grain')
+        self.write(self.origin, OLD, notebook((2, 'Short.')))
+        self.commit(self.origin, 'another PR')
+        verdicts, cells, out = self.run_relay(OLD)
+        self.assertEqual(self.rc, 'relayed')
+        self.assertIn('Grain on x4.', cells)
+        self.assertIn("'unplaced': 1", verdicts[OLD])
+        self.assertEqual(list(landing.lost_files(out)), [OLD])
+
     def test_deleted_notebook_is_named_and_kept_for_repair(self):
         self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
         self.commit(self.grain, 'grain')
@@ -328,6 +348,14 @@ class OpenPrFiles(GitFixture):
         self.assertGreater(self.git_calls, 0)
         self.assertEqual(self.read(), first)
         self.assertEqual(self.git_calls, 0)
+
+    def test_a_new_head_is_read_again(self):
+        self.read()
+        self.g(self.origin, 'checkout', '-q', 'big')
+        self.write(self.origin, 'docs/added-later.md', 'x\n')
+        self.head = self.commit(self.origin, 'second push')
+        self.g(self.origin, 'update-ref', f'refs/pull/{self.PR}/head', self.head)
+        self.assertEqual(self.read()['docs/added-later.md'], [self.PR])
 
     def test_a_head_pushed_meanwhile_is_not_filed_under_the_listed_one(self):
         self.head = 'c' * 40

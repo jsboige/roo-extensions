@@ -38,10 +38,16 @@ REPO = 'jsboige/CoursIA'
 MOJIBAKE = ('Ã©', 'Ã¨', 'Ã ', 'â€™', 'â€œ', 'Ã§', 'Ãª', '\ufffd')
 
 
-def run(args, cwd=RELAY, check=True, inp=None, binary=False):
-    p = subprocess.run(args, cwd=cwd, input=inp, capture_output=True,
-                       text=not binary, encoding=None if binary else 'utf-8',
-                       errors=None if binary else 'replace')
+FETCH_TIMEOUT_S = 600     # a relay started by hand has no other bound than this one
+
+
+def run(args, cwd=RELAY, check=True, inp=None, binary=False, timeout=None):
+    try:
+        p = subprocess.run(args, cwd=cwd, input=inp, capture_output=True, timeout=timeout,
+                           text=not binary, encoding=None if binary else 'utf-8',
+                           errors=None if binary else 'replace')
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f'FAIL {" ".join(args)}\nno end after {timeout} s') from None
     if check and p.returncode != 0:
         err = p.stderr if not binary else p.stderr.decode('utf-8', 'replace')
         raise SystemExit(f'FAIL {" ".join(args)}\n{err[-2000:]}')
@@ -52,13 +58,11 @@ def git(*a, cwd=RELAY, check=True, binary=False):
     if a[0] == 'fetch':
         # the clone is shared with the seat's other producers: two fetches of the same ref at the same moment, and
         # git refuses the second ("cannot lock ref ... is at X but expected Y") although the ref is now up to date
-        for _ in range(3):
-            p = run(['git', *a], cwd=cwd, check=False)
+        for _ in range(4):
+            p = run(['git', *a], cwd=cwd, check=False, timeout=FETCH_TIMEOUT_S)
             if p.returncode == 0 or 'cannot lock ref' not in p.stderr:
                 break
             time.sleep(2)
-        else:
-            return run(['git', *a], cwd=cwd, check=check, binary=binary)
         if check and p.returncode != 0:
             raise SystemExit(f'FAIL git {" ".join(a)}\n{p.stderr[-2000:]}')
         return p
@@ -871,7 +875,7 @@ def main():
         if path in keep:
             report.append((src, f'INVALID: two targets of the grain are now the same file {path}'))
             continue
-        left = 0
+        left = unplaced = 0
         if moved_by:
             report.append((path, f'moved on origin/main from {src} ({", ".join(c[:10] for c in moved_by)})'))
         new_b = open(fp, 'rb').read()
@@ -893,9 +897,11 @@ def main():
             if merged is None:
                 report.append((path, f'INVALID: {mi["problem"]}'))
                 continue
-            left = mi['main_wins'] + mi['code_changed']
+            unplaced = mi['unplaced']
+            left = mi['main_wins'] + mi['code_changed'] + unplaced
             if not mi['added'] + mi['edited'] + mi['removed']:
-                report.append((path, f'{COVERED} ({mi})' if left else 'unchanged by Vibe'))
+                report.append((path, f'{unplaced} reading(s) without a place on origin/main ({mi})' if unplaced
+                               else f'{COVERED} ({mi})' if left else 'unchanged by Vibe'))
                 continue
             new_b = merged
             report.append((path, f'origin/main moved: merged cell by cell ({mi})'))
@@ -963,6 +969,8 @@ def main():
         new_b = info.pop('bytes', new_b)
         if left:
             info['left_to_main'] = left
+        if unplaced:
+            info['unplaced'] = unplaced
         if reading:
             info['review'] = reading
         keep[path] = (main_b, new_b, info)

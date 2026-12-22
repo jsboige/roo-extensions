@@ -837,10 +837,23 @@ class LedgerFlowTests(unittest.TestCase):
         self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
         self.org.cmd_land()
         g = self.ledger()['grains']
-        self.assertEqual(g['g1-casestudies-old']['state'], 'ABANDONED')
-        self.assertEqual(g['g1-casestudies-old']['verdict']['kind'], 'superseded')
+        self.assertEqual((g['g1-casestudies-old']['state'], g['g1-casestudies-old']['verdict']['kind']), ('HELD', 'covered'))
         self.assertEqual(g['g2-casestudies-new']['state'], 'PR_OPEN')
         self.assertEqual([r[0] for r in self.world.relays()], ['g2-casestudies-new'])
+        self.world.pr_state[g['g2-casestudies-new']['pr']['number']] = 'MERGED'
+        self.org.cmd_land()
+        old = self.ledger()['grains']['g1-casestudies-old']
+        self.assertEqual((old['state'], old['verdict']['kind']), ('ABANDONED', 'superseded'))
+
+    def test_older_generation_comes_back_when_the_later_pr_is_closed(self):
+        # review of #5621: abandoned on an open PR, the older paid grain never came back
+        self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=30))
+        self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.org.cmd_land()
+        self.world.pr_state[self.ledger()['grains']['g2-casestudies-new']['pr']['number']] = 'CLOSED'
+        self.org.cmd_land()
+        self.assertEqual([r[0] for r in self.world.relays()], ['g2-casestudies-new', 'g1-casestudies-old'])
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-old']['state'], 'PR_OPEN')
 
     def test_land_partial_overlap_excludes_shared_file(self):
         self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb', 'C/b.ipynb'], T0 - dt.timedelta(hours=30))
@@ -849,6 +862,11 @@ class LedgerFlowTests(unittest.TestCase):
         old = [r for r in self.world.relays() if r[0] == 'g1-casestudies-old'][0]
         self.assertEqual(old[old.index('--exclude') + 1], 'C/a.ipynb')
         self.assertIn('g2-casestudies-new', old[old.index('--exclude-note') + 1])
+        self.assertEqual(self.org.to_repair(self.ledger()), {})
+        self.world.pr_state[self.ledger()['grains']['g2-casestudies-new']['pr']['number']] = 'CLOSED'
+        self.org.cmd_land()
+        self.assertIn('a.ipynb: left to g2-casestudies-new, never merged',
+                      self.org.to_repair(self.ledger())['g1-casestudies-old'])
 
     def test_land_compares_generations_at_their_current_path(self):
         # the older grain knew the notebook under the directory main has renamed since
@@ -858,7 +876,7 @@ class LedgerFlowTests(unittest.TestCase):
         self.org.cmd_land()
         g = self.ledger()['grains']
         self.assertEqual((g['g1-casestudies-old']['state'], g['g1-casestudies-old']['verdict']['kind']),
-                         ('ABANDONED', 'superseded'))
+                         ('HELD', 'covered'))
         self.assertEqual([r[0] for r in self.world.relays()], ['g2-casestudies-new'])
         self.assertEqual(g['g1-casestudies-old']['files'], ['Old/a.ipynb'])      # the ledger keeps the grain's own path
 
@@ -868,7 +886,8 @@ class LedgerFlowTests(unittest.TestCase):
         self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=30))
         self.org.cmd_land()
         g = self.ledger()['grains']
-        self.assertEqual((g['g2-casestudies-new']['state'], g['g1-casestudies-old']['state']), ('PR_OPEN', 'ABANDONED'))
+        self.assertEqual((g['g2-casestudies-new']['state'], g['g1-casestudies-old']['state']), ('PR_OPEN', 'HELD'))
+        self.assertEqual(self.status(), 0)       # a grain that waits behind an open PR is not an orphan
         self.assertEqual(len(self.world.relays()), 1)
 
     def test_content_refusal_is_named_until_reopened(self):

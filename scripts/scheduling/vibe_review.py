@@ -53,7 +53,7 @@ Une lecture juste, même modeste, est acceptée. N'invente pas de défaut. Une r
 
 Réponds par un seul objet JSON, sans texte autour :
 {"cellules":[{"id":"<id>","verdict":"ok"|"corriger"|"retirer","motifs":[{"motif":"nombre|comparaison|faux|remplissage|doublon","citation":"<extrait exact de la lecture>","explication":"<une phrase, avec la valeur ou la ligne qui le prouve>"}],"texte_corrige":"<la lecture entière corrigée, sinon null>"}]}
-"corriger" : le défaut est limité à une phrase ; donne alors "texte_corrige", identique à l'original sauf la phrase en cause (réécrite ou supprimée). "retirer" : la lecture entière est à rejeter."""
+"corriger" : le défaut est limité à une phrase ; donne alors "texte_corrige", identique à l'original sauf la phrase en cause (réécrite ou supprimée), sans jamais désigner une cellule par son numéro. "retirer" : la lecture entière est à rejeter."""
 
 
 def outputs(cell, cap=OUT_CAP):
@@ -119,7 +119,22 @@ def document(main_nb, new_nb, judged):
     return '\n\n'.join(doc)
 
 
-def parse(answer, texts):
+def flaw(was, text, known=''):
+    """What a corrected reading must not bring in, or None. Measured on the first 24 corrections: one word cut
+    short ("établ" for "établit") and one reference to a cell number, which the next insertion makes false."""
+    words = re.compile(r'[^\W\d_]{3,}')
+    before, after = set(words.findall(was)), set(words.findall(text))
+    near = set(words.findall(known))
+    for w in sorted(after - before - near):
+        if any(0 < len(o) - len(w) <= 3 and o.startswith(w) for o in before - after):
+            return f'the word "{w}" is cut short'
+    for ref in re.findall(r'cellules?\s+\d+', text, re.I):
+        if ref not in was:
+            return f'it refers to "{ref}" by its number'
+    return None
+
+
+def parse(answer, texts, known=''):
     """{cell id: {verdict, motifs, text}} of an answer that judges every reading of `texts`, else ValueError."""
     m = re.search(r'\{.*\}', answer, re.S)
     found = {str(c.get('id')): c for c in json.loads(m.group(0))['cellules']} if m else {}
@@ -131,6 +146,9 @@ def parse(answer, texts):
         text = c.get('texte_corrige') if c['verdict'] == 'corriger' else None
         if c['verdict'] == 'corriger' and not (text or '').strip():
             raise ValueError(f'the reading {cid} is to correct and no text is given')
+        wrong = flaw(texts[cid], text, known) if text else None
+        if wrong:
+            raise ValueError(f'the corrected reading {cid} is not usable: {wrong}')
         got[cid] = {'verdict': c['verdict'], 'motifs': c.get('motifs') or [], 'text': text}
     return got
 
@@ -152,12 +170,12 @@ class Reviewer:
         if not judged:
             return {}
         texts = {new_nb['cells'][i].get('id'): rb.src(new_nb['cells'][i]) for i in judged}
-        user = (f'Carnet : {now}\nLectures à juger : {", ".join(map(str, texts))}\n\n'
-                + document(main_nb, new_nb, set(judged)))
+        doc = document(main_nb, new_nb, set(judged))
+        user = f'Carnet : {now}\nLectures à juger : {", ".join(map(str, texts))}\n\n{doc}'
         why = None
         for _ in range(2):
             try:
-                return parse(self.ask(SYSTEM, user), texts)
+                return parse(self.ask(SYSTEM, user), texts, doc)
             except ValueError as e:      # json.JSONDecodeError included
                 why = e
         raise ValueError(f'{now}: answer not usable twice: {why}')

@@ -115,6 +115,13 @@ class Fetch(unittest.TestCase):
         self.assertIn('cannot lock ref', said)
         self.assertEqual(calls, 4)
 
+    def test_a_fetch_without_end_stops_the_relay(self):
+        def run(args, **options):
+            raise subprocess.TimeoutExpired(args, options['timeout'])
+        with mock.patch.object(relay.subprocess, 'run', run), self.assertRaises(SystemExit) as ex:
+            relay.git('fetch', '-q', 'origin', 'main')
+        self.assertIn(f'no end after {relay.FETCH_TIMEOUT_S} s', str(ex.exception))
+
     def test_any_other_failure_stops_at_once(self):
         said, calls = self.fetch(result(code=128, stderr='fatal: unable to access'))
         self.assertIn('unable to access', said)

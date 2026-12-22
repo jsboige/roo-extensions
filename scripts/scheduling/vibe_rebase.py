@@ -11,6 +11,7 @@ base, and origin/main moves under it in two ways the relay used to answer by dro
 
 Nothing here writes to git. `git` is injected: `git(*args) -> (returncode, stdout)`.
 """
+import collections
 import difflib
 import json
 
@@ -149,17 +150,22 @@ def merge_cells(base_nb, main_nb, grain_nb):
     The grain may only add, edit or remove markdown cells: a changed code cell returns (None, problem).
     info counts what was carried and what main keeps:
       added / edited / removed   the grain's edits present in the result
-      main_wins                  the same place already received a cell on main, or main changed the cell too
+      main_wins                  the same place already received as many cells on main, or main removed the place
+      unplaced                   readings the grain has beyond what main received at that place, and cells both
+                                 sides edited: main wins there too, but nothing on main stands for them
       code_changed               the reading follows a code cell whose source or outputs main changed since:
                                  it describes a result the reader no longer sees
     """
     base, main, grain = base_nb['cells'], main_nb['cells'], grain_nb['cells']
-    info = {'added': 0, 'edited': 0, 'removed': 0, 'main_wins': 0, 'code_changed': 0}
+    info = {'added': 0, 'edited': 0, 'removed': 0, 'main_wins': 0, 'unplaced': 0, 'code_changed': 0}
     if [joined(c) for c in base if not is_md(c)] != [joined(c) for c in grain if not is_md(c)]:
         return None, {'problem': 'the grain changed code/raw cells'}
     m_same, m_changed, _, m_inserted = edits(base, main)
     g_same, g_changed, g_removed, g_inserted = edits(base, grain)
-    taken = {gap for gap, j in m_inserted if is_md(main[j])}
+    taken = collections.Counter(gap for gap, j in m_inserted if is_md(main[j]))
+    for gap, n in collections.Counter(gap for gap, _ in g_inserted if gap in taken).items():
+        info['main_wins'] += min(n, taken[gap])
+        info['unplaced'] += max(0, n - taken[gap])
 
     def anchor_moved(gap):
         """The code cell a reading at `gap` follows is not the one the grain read."""
@@ -171,7 +177,6 @@ def merge_cells(base_nb, main_nb, grain_nb):
     after, replace, drop = {}, {}, set()      # keyed by main index; -1 = before the first cell
     for gap, j in g_inserted:
         if gap in taken:
-            info['main_wins'] += 1
             continue
         if anchor_moved(gap):
             info['code_changed'] += 1
@@ -192,7 +197,7 @@ def merge_cells(base_nb, main_nb, grain_nb):
             replace[m_same[i]] = grain[j]
             info['edited'] += 1
         else:
-            info['main_wins'] += 1
+            info['unplaced' if i in m_changed else 'main_wins'] += 1
     for i in g_removed:
         if i in m_same:
             drop.add(m_same[i])
