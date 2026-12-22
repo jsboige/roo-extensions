@@ -116,6 +116,14 @@ place ; le seul organe qui le pose est la config machine. C'est cette absence d'
 fait retirer la phrase de la règle auto-chargée (claudish#445) : la mesure est ici, l'impératif
 (cohérence ID/fenêtre par machine) reste dans la règle.
 
+**Noms de rôle (22/12/2026).** `claude-opus[1m]` et `claude-sonnet[1m]` laissent le hub choisir la
+version servie ; en direct chez Anthropic, il faut un ID versionné. Un nom de rôle demande deux
+réglages de plus dans `settings.json` : `CLAUDE_CODE_MAX_OUTPUT_TOKENS="128000"` (sinon Claude Code
+retient 32 000) et sa propre entrée `modelSettings` (sinon l'effort réglé ne s'applique pas).
+
+**`claude-haiku-4-5-20251001` est exclu** : Claude Code le traite en Haiku 4.5 et masque le réglage
+d'effort (mesuré sur 8 687/8 687 requêtes du 23/10).
+
 ## Machine neuve : déployer AVANT le premier spawn
 
 Le plancher #502 ne vit plus que dans `deploy-claude-mcp-settings.ps1` — les scripts de spawn ne le
