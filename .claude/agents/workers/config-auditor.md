@@ -1,6 +1,6 @@
 ---
 name: config-auditor
-description: Agent pour auditer les configurations (MCP, modes, scheduler) et rapporter les incohérences. Compare les configs entre machines, vérifie la cohérence des alwaysAllow, et identifie les dérives.
+description: Audit des configurations (MCP, modes, scheduler) — rapporte les incohérences, compare les configs entre machines, vérifie les alwaysAllow, identifie les dérives.
 tools: Read, Grep, Glob, Bash
 model: haiku
 ---
