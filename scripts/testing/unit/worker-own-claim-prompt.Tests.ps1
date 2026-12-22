@@ -6,20 +6,24 @@
 # se met en WAIT derriere son propre verrou (wait-state github-2191.json), et le
 # verrou dort 24 h en bloquant les autres lanes.
 #
-# Ces tests EXECUTENT Build-GitHubPrompt (extrait par AST du script reel) au lieu de
+# Ces tests EXECUTENT Build-GitHubPrompt, charge du script reel par le chargeur
+# partage des suites worker (Import-WorkerFunctions.ps1, #5519), au lieu de
 # chercher du texte dans le source. Pester v5, job `unit-pester` (#3216).
 
 BeforeAll {
     $projectRoot = (Resolve-Path -Path "$PSScriptRoot/../../..").Path
     $script:workerScript = Join-Path $projectRoot "scripts/scheduling/start-claude-worker.ps1"
 
+    # Build-GitHubPrompt par le chargeur partage (#5519) : le chargement echoue
+    # ici, en nommant la paire appelant -> appele, si la fonction appelle une
+    # fonction du worker que la suite n'a pas chargee. Le resultat est affecte :
+    # un resultat non affecte fuirait dans le pipeline du BeforeAll.
+    $null = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Build-GitHubPrompt')
+
+    # L'appel de Build-GitHubPrompt se lit dans l'AST du worker ENTIER : le
+    # chargeur ne rend que les fonctions chargees.
     $tokens = $null; $errors = $null
     $script:ast = [System.Management.Automation.Language.Parser]::ParseFile($script:workerScript, [ref]$tokens, [ref]$errors)
-    $fn = $script:ast.Find({ param($n)
-            $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Build-GitHubPrompt'
-        }, $true)
-    if (-not $fn) { throw "Build-GitHubPrompt introuvable dans $script:workerScript" }
-    . ([scriptblock]::Create($fn.Extent.Text))
 
     # Build-GitHubPrompt lit $env:COMPUTERNAME (absent sous Linux).
     if (-not $env:COMPUTERNAME) { $env:COMPUTERNAME = 'TEST-HOST' }

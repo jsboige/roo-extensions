@@ -424,6 +424,9 @@ on:
       # check_gitlinks_pushed.py (#4098 guard): its suite lives in
       # scripts/testing/python/ (covered above); the guarded source re-triggers it.
       - 'scripts/git/check_gitlinks_pushed.py'
+      # pr_range_base.py (#5587): its suite lives in scripts/testing/python/
+      # (covered above); the guarded source re-triggers it.
+      - 'scripts/git/pr_range_base.py'
       # #5156: redact-local-traces.py — its suite lives in scripts/testing/python/
       # (covered above); the guarded source re-triggers it.
       - 'scripts/security/**'
@@ -434,7 +437,9 @@ on:
       - 'scripts/workspace/**'
       - '.claude/configs/workspace-template/**'
   pull_request:
-    branches: [main]
+    # #5579 : les PR empilees (base wt/**) declenchent aussi la CI — sans ce filtre
+    # etendu, une PR empilee ne jouait aucune gate et s'affichait mergeable_state: clean.
+    branches: [main, 'wt/**']
     # No paths filter — CI always runs on PRs to enable required status checks
   # #3673 (time-bomb du 15/09) : une fixture qui pourrit SUR main sans push
   # (date figee + CLAUDE_SETTINGS_STALE_WARN_DAYS) ne rencontrait aucun CI
@@ -470,8 +475,15 @@ jobs:
 
       - name: Check if mcps/internal changed
         id: changed
+        # #5587 : diff a trois points depuis la pointe de la branche de BASE de
+        # la PR (github.event.pull_request.base.sha). Sur une PR empilee (base
+        # wt/**), origin/main...HEAD portait aussi les changements de sa branche
+        # parente et validait un pointeur que la PR n'avait pas touche.
+        env:
+          PR_RANGE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          if git diff --name-only origin/main...HEAD | grep -q '^mcps/internal$'; then
+          BASE="$(python3 scripts/git/pr_range_base.py)"
+          if git diff --name-only "${BASE}...HEAD" | grep -q '^mcps/internal$'; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
@@ -924,7 +936,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-agent-isolation.test.js
 
-      # #5047: same dead-guard hole -- the guard-credential-read suite (1239
+      # #5047: same dead-guard hole -- the guard-credential-read suite (its
       # assertions: the six credential files deny under Read and under the
       # display verbs, near-miss benign forms pass -- Test-Path, a target in
       # another segment, a backup outside the six names, a top-level `*>`
@@ -956,7 +968,9 @@ jobs:
       # twenty-one inputs of 166 B to 300 KB that must get their verdict under 10 s;
       # #5483 adds the PowerShell envelope read behind a switch followed by its
       # value, a quoted program and `-CommandWithArgs`, the arguments of a `-File`
-      # script never a body, and three inputs of 96 KB under 2 s)
+      # script never a body, and three inputs of 96 KB under 2 s;
+      # #5396: a PowerShell block comment closing on a later line, or hiding a
+      # separator, is refused, an unclosed one still passes)
       # is pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
       # deps, zero real credential file.
       - name: Run guard-credential-read hook suite (#5047)

@@ -44,7 +44,8 @@ verrou ou un cron ancien. Son premier post `workspace` est `[REPRISE] session=<i
 `CronList` montre son cron armé** : ce post fait céder l'ancienne session (1.2), il ne part donc
 jamais avant la preuve du réarmement. Une session rendue (`/handover`) à qui le user tape
 `/reprise` redevient le siège : ce §0 prime sur le cas « session rendue » de 1.7, qui vaut pour
-un `/reprise` venu d'un pair ou d'un dispatch. Un doute sur le rôle ou
+un `/reprise` venu d'un pair, d'un WAKE ou d'un dispatch — celui-là n'arme pas et ne poste pas
+`[REPRISE]`. Un doute sur le rôle ou
 le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : on garde le cron et on
 demande au coordinateur du workspace.
 
