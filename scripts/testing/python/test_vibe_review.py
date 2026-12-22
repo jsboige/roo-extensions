@@ -83,7 +83,8 @@ class Reading(unittest.TestCase):
         user = self.asked[0]
         self.assertIn('Lectures à juger : r1, n1, n2', user)
         self.assertIn('LECTURE À JUGER, id=n1', user)
-        self.assertIn('> La sortie vaut 42.', user)                    # the version of the repository, for an edited cell
+        # the version of the repository, for an edited cell: before the reading, never inside it
+        self.assertIn('à ne pas juger)\nLa sortie vaut 42.\n\n## Cellule 2 — LECTURE À JUGER, id=r1\nLa sortie vaut 42, soit', user)
         self.assertIn('print(1/3)', user)
         self.assertIn('0.333', user)
         self.assertIn('texte déjà présent\nFin.', user)

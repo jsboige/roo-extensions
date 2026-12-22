@@ -106,9 +106,9 @@ def document(main_nb, new_nb, judged):
                        + (f'Sortie :\n```\n{shown}\n```' if shown else 'Sortie : aucune'))
         elif i in judged:
             was = held.get(rb.key_of(c))
-            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={rb.key_of(c)}\n{rb.src(c)}' + (
-                '\n(version actuelle du dépôt, pour comparaison)\n> ' + was.replace('\n', '\n> ')
-                if was is not None else ''))
+            if was is not None:        # a section of its own: quoted after the reading, it was judged as part of it
+                doc.append(f'## Cellule {i} — texte que cette lecture remplace (pour mémoire, à ne pas juger)\n{was}')
+            doc.append(f'## Cellule {i} — LECTURE À JUGER, id={rb.key_of(c)}\n{rb.src(c)}')
         else:
             doc.append(f'## Cellule {i} — texte déjà présent\n{clip(rb.src(c), SRC_CAP)}')
     return '\n\n'.join(doc)
