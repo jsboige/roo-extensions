@@ -2141,6 +2141,90 @@ for (const tool of ["Bash", "PowerShell"]) {
     pass("#5486 (P2-2) counter-proof, " + tool + ": " + command, tool, { command });
   }
 }
+// --- PowerShell : #5536 — a switch written with a SLASH (`/Command`, `/c`)
+// under the PowerShell tool ----------------------------------------------------
+// Measured 19/12 on this seat (Windows PowerShell 5.1.26100 and pwsh 7.6.11,
+// Git Bash and the PowerShell tool, real engines, synthetic fixture, real
+// hook): under the PowerShell tool every form below READ the file while the
+// guard of the rx#5522 head (`6b47f9c08`) left it at exit 0 — the host binds
+// a switch written with a slash, `/Com` and `/co` included. Under bash MSYS
+// rewrites `/Command` into a path, the engine errors, nothing is read (rc=1):
+// the grammar `[-/]` is the PowerShell tool's alone. A bare `/word` is a
+// switch there, never a value; a value that starts with `/` keeps any other
+// shape (`/x/some/path`) and stays a value, as with `-`.
+const S5536_DENY = [
+  "powershell /Command gc .env",
+  "powershell -NoProfile /c gc .env",
+  "pwsh /Command gc .env",
+  "powershell /Com gc .env",
+  "powershell /co gc .env",
+  "powershell /Comm gc .env",
+  "powershell /Co gc .env",
+  "powershell /C gc .env",
+  "powershell /COMMAND gc .env",
+  "pwsh /c gc .env",
+  "pwsh /Co gc .env",
+  "pwsh /Com gc .env",
+  "powershell /c type .env",
+  "powershell /NoProfile /Command gc .env",
+  "powershell -NoProfile /Command gc .env",
+  "powershell /ExecutionPolicy Bypass /Command gc .env",
+  "powershell -NoProfile /ExecutionPolicy Bypass -Command gc .env",
+  "powershell --% /Command gc .env",
+  "powershell -NoProfile --% /Command gc .env",
+  "powershell /NoProfile /Command \"gc .env\"",
+  "powershell /ExecutionPolicy Bypass /Command \"gci | gc\"",
+  "pwsh /CommandWithArgs \"gci | gc\"",
+  "powershell /Command gc .env,x.txt",
+  "powershell /Command \"[IO.File]::ReadAllText('.env')\"",
+  "powershell /NoProfile /Command gc /d/x/.env",
+  "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe /Command gc .env",
+];
+for (const command of S5536_DENY) {
+  deny("#5536 slash switch, PowerShell tool: " + command, "PowerShell", { command });
+}
+// The same writings under bash: MSYS rewrites the switch into a path, nothing
+// is read (rc=1, measured) — the verdict stays 0, the grammar is the
+// PowerShell tool's alone.
+const S5536_BASH_READS_NOTHING = [
+  "powershell /Command gc .env",
+  "powershell -NoProfile /c gc .env",
+  "pwsh /Command gc .env",
+  "powershell /Com gc .env",
+  "powershell /co gc .env",
+  "powershell --% /Command gc .env",
+];
+for (const command of S5536_BASH_READS_NOTHING) {
+  pass("#5536 same line under bash reads nothing: " + command, "Bash", { command });
+}
+// Assumed over-refusal, measured (nothing is read: the tool's own parser
+// rejects a quoted program followed by `/Command`).
+deny("#5536 assumed over-refusal, quoted program followed by /Command, PowerShell tool", "PowerShell", {
+  command: '"C:/Program Files/PowerShell/7/pwsh.exe" /Command gc .env',
+});
+// Counter-proofs, both tools (measured: nothing is read): the verdict stays 0.
+const S5536_COUNTER_PROOF = [
+  "powershell /Command Get-Date",
+  "powershell /c Get-Date",
+  "pwsh /Command Get-Date",
+  "powershell /Command Get-Content x.txt",
+  "powershell /Command \"Get-Content x.txt\"",
+  "powershell /NoProfile /Command Get-Content x.txt",
+  "pwsh /CommandWithArgs Get-Date",
+  "powershell /ExecutionPolicy Bypass /File s.ps1",
+  "powershell -WorkingDirectory /x -Command Get-Date",
+  "powershell -WorkingDirectory /x/some/path -Command Get-Date",
+  "powershell /WorkingDirectory \"C:/x\" /Command Get-Date",
+];
+for (const tool of ["Bash", "PowerShell"]) {
+  for (const command of S5536_COUNTER_PROOF) {
+    pass("#5536 counter-proof, " + tool + ": " + command, tool, { command });
+  }
+}
+// A path that starts with `/` is never a switch.
+pass("#5536 counter-proof, a path that starts with / under bash", "Bash", {
+  command: "cat /usr/share/doc/README",
+});
 // (b) a quoted program: under bash with either quote, under the PowerShell tool
 // behind the call operator `&` (a bare name between quotes is resolved by PATH).
 deny("#5483 (b) quoted program, Bash", "Bash", {
@@ -2744,6 +2828,23 @@ timed("#5486 (P2-1), 2000 `powershell -NoProfile -Command Get-Date && `, bash (8
 }, 0, 2000);
 timed("#5486 (P2-1), 2000 `powershell -NoProfile -Command Get-Date && `, outil PowerShell (86 Ko)", "PowerShell", {
   command: "powershell -NoProfile -Command Get-Date && ".repeat(2000),
+}, 0, 2000);
+// #5536 : la grammaire `[-/]` de l'outil PowerShell porte les deux charges de
+// l'enveloppe, écrites en barre oblique — plus une charge d'interrupteurs nus
+// `/NoProfile` : un `/word` nu n'y est jamais une valeur, une lecture par
+// jeton (sinon chaque interrupteur peut prendre le suivant pour valeur, et
+// le nombre de lectures croît comme 2^n).
+timed("#5536, 4000 `/ExecutionPolicy Bypass ` puis lecture, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell /NoProfile " + "/ExecutionPolicy Bypass ".repeat(4000) + "/Command type .env",
+}, 2, 2000);
+timed("#5536, 4000 `/ExecutionPolicy Bypass ` sans /Command, outil PowerShell (96 Ko)", "PowerShell", {
+  command: "powershell /NoProfile " + "/ExecutionPolicy Bypass ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5536, 4000 `/NoProfile ` sans /Command, outil PowerShell (44 Ko)", "PowerShell", {
+  command: "pwsh " + "/NoProfile ".repeat(4000) + "zzz",
+}, 0, 2000);
+timed("#5536, 2000 corps cités bénins en barre oblique sous l'outil PowerShell (106 Ko)", "PowerShell", {
+  command: 'powershell /NoProfile /Command "Get-Content x.txt" '.repeat(2000),
 }, 0, 2000);
 
 // Revue 6386045218 (P2, 17/12) : le scan .NET repartait de chaque appel jusqu'a sa
