@@ -29,7 +29,11 @@ bearer: 401. The daemon binds loopback only and fails closed without `ROOSYNC_HT
 
 **GitHub identity:** all lanes share gh accounts whose tokens live in machine-global
 `hosts.yml` — any public `gh` action carries the identity guard **in the same command**
-(`gh auth switch --user X && [ "$(gh api user --jq .login)" = "X" ] && <action>`, #3032).
+(`gh auth switch --user X && [ "$(gh api user --jq .login)" = "X" ] && <action>`, #3032). Since
+#5533 the per-process form holds the same guard without rewriting the active account the other
+lanes share: `bash scripts/github/gh-as.sh X <gh args…>` (`scripts/github/gh-as.ps1 -Account X …`)
+reads the stored token, asserts the identity by `GET /user` and refuses (exit 2 or 3) before
+anything runs — [`gh-identity-concurrency.md`](../harness/reference/gh-identity-concurrency.md).
 
 ## 2. Inbox — unified read model
 

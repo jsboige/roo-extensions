@@ -2183,9 +2183,32 @@ const S5536_DENY = [
 for (const command of S5536_DENY) {
   deny("#5536 slash switch, PowerShell tool: " + command, "PowerShell", { command });
 }
-// The same writings under bash: MSYS rewrites the switch into a path, nothing
-// is read (rc=1, measured) — the verdict stays 0, the grammar is the
-// PowerShell tool's alone.
+// --- #5603, family 1 (option (b) of the issue): the same writings under bash ---
+// Measured 21/12 on this seat (Git Bash 5.3.15, Windows PowerShell 5.1.26100
+// and pwsh 7.6.11, real engines, synthetic fixture) and by myia-web2: under
+// bash MSYS rewrites `/Command` into a path, so the BARE line reads nothing
+// (rc=1) — but a line that cuts that rewrite hands the switch to the host,
+// which READS the file at exit 0 while the guard stayed at 0. The body re-read
+// now uses the `[-/]` grammar under both tools, so the nine lines below are
+// denied. The same nine with `-Command` were already denied.
+const S5603_BASH_SLASH_READS = [
+  "MSYS_NO_PATHCONV=1 powershell /Command gc .env",
+  "MSYS_NO_PATHCONV=1 pwsh /Command gc .env",
+  "MSYS2_ARG_CONV_EXCL='*' powershell /Command gc .env",
+  "MSYS_NO_PATHCONV=1 powershell /c gc .env",
+  "MSYS_NO_PATHCONV=1 powershell /NoProfile /Command gc .env",
+  "MSYS_NO_PATHCONV=1 powershell /Command type .env",
+  "MSYS_NO_PATHCONV=1 powershell /Com gc .env",
+  'cmd //c "powershell /Command gc .env"',
+  'bash -c "export MSYS_NO_PATHCONV=1; powershell /Command gc .env"',
+];
+for (const command of S5603_BASH_SLASH_READS) {
+  deny("#5603 family 1, bash line that cuts the MSYS rewrite: " + command, "Bash", { command });
+}
+// Assumed over-refusal, by design (#5603): the BARE writings fail at rc=1
+// under MSYS — nothing is read — and are denied all the same (fail-closed):
+// the guard cannot tell a line from the environment it will run in. Until
+// #5603 these six assertions pinned the verdict 0.
 const S5536_BASH_READS_NOTHING = [
   "powershell /Command gc .env",
   "powershell -NoProfile /c gc .env",
@@ -2195,7 +2218,21 @@ const S5536_BASH_READS_NOTHING = [
   "powershell --% /Command gc .env",
 ];
 for (const command of S5536_BASH_READS_NOTHING) {
-  pass("#5536 same line under bash reads nothing: " + command, "Bash", { command });
+  deny("#5603 assumed over-refusal, bare slash switch under bash (reads nothing, rc=1): " + command, "Bash", { command });
+}
+// Counter-proofs under bash (measured 22/12 on this seat: nothing is read,
+// rc=1 or usage error): a `[-/]` envelope whose body reads no target keeps
+// the verdict 0. The grammar change moves verdicts only where the body reads.
+const S5603_BASH_COUNTER_PROOF = [
+  "MSYS_NO_PATHCONV=1 powershell /Command Get-Date",
+  "MSYS_NO_PATHCONV=1 powershell /Command Get-Content x.txt",
+  "MSYS_NO_PATHCONV=1 powershell -NoProfile /Command \"Get-Content x.txt\"",
+  "cmd //c \"powershell /Command Get-Date\"",
+  "bash -c \"export MSYS_NO_PATHCONV=1; powershell /Command type x.txt\"",
+  "MSYS_NO_PATHCONV=1 powershell /ExecutionPolicy Bypass /File s.ps1",
+];
+for (const command of S5603_BASH_COUNTER_PROOF) {
+  pass("#5603 counter-proof, " + command, "Bash", { command });
 }
 // Assumed over-refusal, measured (nothing is read: the tool's own parser
 // rejects a quoted program followed by `/Command`).
@@ -2225,6 +2262,113 @@ for (const tool of ["Bash", "PowerShell"]) {
 pass("#5536 counter-proof, a path that starts with / under bash", "Bash", {
   command: "cat /usr/share/doc/README",
 });
+// --- #5603, family 2: U+0085 (NEL) between the switch and its body, and in
+// every other separator of the envelope, for `-` as for `/` -------------------
+// Measured 21/12 (this seat, review 6443663860 replayed) and 22/12 (full
+// matrix below): the line goes through an OUTER engine (powershell.exe
+// 5.1.26100 or pwsh 7.6.11) which tokenizes it and launches the host, as the
+// tool does. Both engines take NEL for a separator: the host READS the file at
+// exit 0 while the guard stayed at 0, because JavaScript `\s` excludes U+0085.
+// U+2028/U+2029 (LS/PS) are in `\s`: they were already denied under the
+// PowerShell tool, and are witnesses here (under bash, for the `/` form, they
+// only closed with family 1).
+const NEL = "\u0085";
+const S5603_NEL_DENY = [
+  // the two forms of the issue, plus pwsh
+  "powershell /Command" + NEL + "gc .env",
+  "powershell -Command" + NEL + "gc .env",
+  "pwsh /Command" + NEL + "gc .env",
+  // the other places of the envelope where the engines read at exit 0
+  "powershell /NoProfile" + NEL + "/Command gc .env",
+  "powershell" + NEL + "/Command gc .env",
+  "powershell -ExecutionPolicy" + NEL + "Bypass -Command gc .env",
+  "powershell -ExecutionPolicy Bypass" + NEL + "-Command gc .env",
+  // a quoted body: the skip after the terminal switch must know NEL too
+  'powershell /Command' + NEL + '"gc .env"',
+];
+for (const command of S5603_NEL_DENY) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    deny("#5603 family 2, NEL separator, " + tool + ": " + JSON.stringify(command), tool, { command });
+  }
+}
+// LS and PS: already in `\s`, so the verdict under the PowerShell tool is the
+// one of #5536 — these are witnesses, not new coverage.
+for (const sep of ["\u2028", "\u2029"]) {
+  for (const command of ["powershell /Command" + sep + "gc .env", "powershell -Command" + sep + "gc .env"]) {
+    for (const tool of ["Bash", "PowerShell"]) {
+      deny("#5603 family 2 witness, LS/PS separator (already in \\s), " + tool + ": " + JSON.stringify(command), tool, { command });
+    }
+  }
+}
+// Counter-proofs: a body that reads no target stays at 0, and the colon form
+// reads nothing on the engines (rc=1, measured 21/12 and 22/12) — it must not
+// become a denial.
+for (const command of [
+  "powershell /Command" + NEL + "Get-Date",
+  "powershell -Command" + NEL + "Get-Content x.txt",
+  "powershell /Command:" + NEL + "gc .env",
+  "powershell -Command:" + NEL + "gc .env",
+]) {
+  for (const tool of ["Bash", "PowerShell"]) {
+    pass("#5603 counter-proof, " + tool + ": " + JSON.stringify(command), tool, { command });
+  }
+}
+// --- #5603: one mutant per family — the witnesses must go red on it ----------
+// A mutant is a copy of the REAL hook in which the fix of ONE family is
+// undone. A witness that stays green on the mutant would prove nothing: each
+// witness of the family must come back from the mutant WITHOUT a denial. The
+// anchor is asserted first, so a refactoring of the hook cannot leave a
+// "mutant" that is in fact the unmodified hook.
+function mutantHook(name, from, to) {
+  const source = fs.readFileSync(HOOK, "utf8");
+  check("mutant " + name + ": the anchor is in the hook source", source.indexOf(from) !== -1, "anchor not found: " + from);
+  const file = path.join(TMP, "mutant-" + name + ".js");
+  fs.writeFileSync(file, source.split(from).join(to), "utf8");
+  return file;
+}
+function verdictOn(hookFile, tool, input) {
+  const r = spawnSync(process.execPath, [hookFile], {
+    input: JSON.stringify({ session_id: "s", tool_name: tool, tool_input: input }),
+    encoding: "utf8",
+    env: { ...process.env, CREDENTIAL_READ_LOG: LOG },
+  });
+  return r.status;
+}
+// Family 1: the body re-read goes back to the `-` grammar under bash.
+const MUTANT_5603_F1 = mutantHook(
+  "5603-family-1",
+  "const re = PS_BODY_RES.slash;",
+  'const re = new RegExp(PS_GRAMMARS.dash.envelope, "gi");'
+);
+for (const command of S5603_BASH_SLASH_READS) {
+  check(
+    "#5603 mutant family 1 (dash grammar under bash) lets the line through: " + command,
+    verdictOn(MUTANT_5603_F1, "Bash", { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+// Family 2: NEL leaves the space class of the envelope.
+const MUTANT_5603_F2 = mutantHook(
+  "5603-family-2",
+  'const PS_SP = "\\\\s\\\\u0085";',
+  'const PS_SP = "\\\\s";'
+);
+for (const command of S5603_NEL_DENY) {
+  // A QUOTED body is denied by the quotes themselves (#5486: measured 22/12,
+  // 2 on this mutant too), so that witness cannot discriminate the space
+  // class; it stays a deny witness above. The bare-body witnesses all turn
+  // red on the mutant. No mutant of the skip loop of psEnvelopeBodies: the
+  // read element only skips what the envelope's trailing separator class did
+  // not consume, so it is not a second line of defence to test.
+  if (command.indexOf('"') !== -1) continue;
+  for (const tool of ["Bash", "PowerShell"]) {
+    check(
+      "#5603 mutant family 2 (NEL out of the space class) lets the line through, " + tool + ": " + JSON.stringify(command),
+      verdictOn(MUTANT_5603_F2, tool, { command }) !== 2,
+      "witness is not discriminating: denied on the mutant too"
+    );
+  }
+}
 // (b) a quoted program: under bash with either quote, under the PowerShell tool
 // behind the call operator `&` (a bare name between quotes is resolved by PATH).
 deny("#5483 (b) quoted program, Bash", "Bash", {
@@ -3062,6 +3206,106 @@ timed("cmd /c, 2000 `cat, a.txt (` puis une lecture (24 Ko)", "Bash", {
   command: "cmd /c " + Q + "cat, a.txt (".repeat(2000) + "cat, .env" + Q,
 }, 2, 2000);
 
+// --- #5590 : zone cmd.exe -- commutateur a barre oblique REPETEE (Git Bash) ---
+// Sous Git Bash, MSYS retire une barre oblique a un programme natif : `cmd //c`
+// livre `/c` a cmd.exe, et `/c` seul y devient un chemin (`C:/`). Lu avec une
+// barre, `//c` n'ouvrait pas la chaine `cmd` : `cmd //c cat .env` passait
+// (constat po-2024 du 21/12, revue par po-2027). Mesure po-2027 du 21/12 en
+// vrai shell (Git Bash 5.3.15, PowerShell 7.7.1 et 5.1, cmd.exe 10.0.26300,
+// marqueur synthetique) : cmd.exe accepte un nombre IMPAIR de barres (`/c`,
+// `///c`, `/////c`) et refuse un nombre pair ; Git Bash livre une barre de
+// moins (vecteurs : `//c`, `////c`, `//////c`), PowerShell livre tel quel
+// (vecteurs : `/c`, `///c`, `/////c`). Toute suite de barres est lue comme le
+// commutateur, dans les deux outils. 36 de ces 38 refus passaient sur `main`
+// 752d22ccc (les 2 autres y etaient deja refuses) ; le correctif les refuse
+// tous, et les contre-epreuves ne bougent pas.
+// REFUSEES PAR NOM, sans lecture mesuree : l'ecriture qui n'est pas un vecteur
+// dans l'outil de la ligne (`///c` et `/////c` sous Git Bash, `//c` et `////c`
+// sous PowerShell : cmd.exe affiche sa banniere et lit stdin).
+// NON COUVERT, autre constat : cmd lance par son chemin (`cmd.exe` donne par
+// `C:/Windows/System32/`) n'est pas une enveloppe ; le circonflexe DANS le mot
+// du programme (`c^at`) est #5416/#5506.
+const CMD_SLASH_DENY = [
+  // Les 18 lignes de la table du constat.
+  ["programme cat (temoin de l'issue)", "Bash", "cmd //c cat .env"],
+  ["programme more", "Bash", "cmd //c more .env"],
+  ["programme head", "Bash", "cmd //c head .env"],
+  ["programme tail", "Bash", "cmd //c tail .env"],
+  ["programme nl", "Bash", "cmd //c nl .env"],
+  ["programme less", "Bash", "cmd //c less .env"],
+  ["programme strings", "Bash", "cmd //c strings .env"],
+  ["cible en deuxieme argument", "Bash", "cmd //c cat x.txt .env"],
+  ["suffixe .exe", "Bash", "cmd //c cat.exe .env"],
+  ["prefixe /usr/bin/", "Bash", "cmd //c /usr/bin/cat .env"],
+  ["prefixe ./", "Bash", "cmd //c ./cat .env"],
+  ["chemin complet more.com", "Bash", "cmd //c C:" + BS + "Windows" + BS + "System32" + BS + "more.com .env"],
+  ["/k", "Bash", "cmd //k cat .env"],
+  ["/r", "Bash", "cmd //r cat .env"],
+  ["cmd.exe //c", "Bash", "cmd.exe //c cat .env"],
+  ["apres &&", "Bash", "echo x && cmd //c cat .env"],
+  ["espaces doubles", "Bash", "cmd  //c  cat .env"],
+  ["interrupteur //Q avant //c", "Bash", "cmd //Q //c cat .env"],
+  // Variantes voisines de la meme regle.
+  ["interrupteur //d avant //c", "Bash", "cmd //d //c cat .env"],
+  ["more.com sans chemin", "Bash", "cmd //c more.com .env"],
+  ["casse //K", "Bash", "cmd //K cat .env"],
+  ["deux espaces apres //c", "Bash", "cmd //c  cat .env"],
+  ["/usr/bin/more", "Bash", "cmd //c /usr/bin/more .env"],
+  ["///c sous Git Bash -- refuse PAR NOM", "Bash", "cmd ///c cat .env"],
+  ["cmd.exe //Q //c", "Bash", "cmd.exe //Q //c cat .env"],
+  ["cat.exe puis x.txt puis cible", "Bash", "cmd //c cat.exe x.txt .env"],
+  ["more.com chemin en barres", "Bash", "cmd //c C:/Windows/System32/more.com .env"],
+  ["PowerShell : cmd /c (temoin)", "PowerShell", "cmd /c cat .env"],
+  ["PowerShell : cmd //c -- refuse PAR NOM", "PowerShell", "cmd //c cat .env"],
+  ["commentaire # apres la commande", "Bash", "cmd //c cat .env # x"],
+  // Nombre de barres (mesure po-2027 du 21/12).
+  ["quadruple barre (Git Bash : 4 -> 3)", "Bash", "cmd ////c cat .env"],
+  ["six barres (Git Bash : 6 -> 5)", "Bash", "cmd //////c cat .env"],
+  ["cinq barres sous Git Bash -- refuse PAR NOM", "Bash", "cmd /////c cat .env"],
+  ["quadruple barre //k (Git Bash : 4 -> 3)", "Bash", "cmd ////k cat .env"],
+  ["PowerShell : trois barres (vecteur)", "PowerShell", "cmd ///c cat .env"],
+  ["PowerShell : cinq barres (vecteur)", "PowerShell", "cmd /////c cat .env"],
+  ["PowerShell : quatre barres -- refuse PAR NOM", "PowerShell", "cmd ////c cat .env"],
+  ["trois interrupteurs //d //Q //k", "Bash", "cmd //d //Q //k type .env"],
+];
+for (const [name, tool, command] of CMD_SLASH_DENY) {
+  deny("zone cmd, commutateur // : " + name, tool, { command });
+}
+const CMD_SLASH_PASS = [
+  ["sans cible : cat a.txt", "Bash", "cmd //c cat a.txt"],
+  ["echo devant la cible", "Bash", "cmd //c echo cat .env"],
+  ["sous-commande citee sans cible", "Bash", "cmd //c " + Q + "cat a.txt" + Q],
+  ["type sans cible", "Bash", "cmd //c type a.txt"],
+  ["more sans cible", "Bash", "cmd //c more a.txt"],
+  ["copy", "Bash", "cmd //c copy a.txt b.txt"],
+  ["sort ne lit pas .env", "Bash", "cmd //c sort .env"],
+  ["echo devant la mention cmd", "Bash", "echo cmd //c cat .env"],
+  ["sous-commande citee : echo x && cat a.txt", "Bash", "cmd //c " + Q + "echo x && cat a.txt" + Q],
+  ["PowerShell cmd /c, programme a virgule sans cible", "PowerShell", "cmd /c " + Q + "cat, a.txt" + Q],
+  ["commutateur puis programme seul", "Bash", "cmd //c cat"],
+  ["quadruple barre sans cible", "Bash", "cmd ////c cat a.txt"],
+  ["PowerShell : trois barres sans cible", "PowerShell", "cmd ///c cat a.txt"],
+  ["interrupteur //q d'avant", "Bash", "cmd //q a.txt"],
+  ["commutateur seul", "Bash", "cmd //c"],
+  ["PowerShell : cinq barres sans cible", "PowerShell", "cmd /////c more a.txt"],
+];
+for (const [name, tool, command] of CMD_SLASH_PASS) {
+  pass("zone cmd, commutateur // : " + name, tool, { command });
+}
+// Une suite de barres a une seule lecture : le temps ne change pas (regle du 12/12).
+timed("cmd //c //c x 2000 puis x (20 Ko), sans lecture", "Bash", {
+  command: "cmd //c //c ".repeat(2000) + "x",
+}, 0);
+timed("cmd //c //c x 2000 puis une lecture (20 Ko)", "Bash", {
+  command: "cmd //c //c ".repeat(2000) + "& type .env",
+}, 2);
+timed("cmd puis /// x 20000 puis x (80 Ko), sans lecture", "Bash", {
+  command: "cmd " + "/// ".repeat(20000) + "x",
+}, 0, 2000);
+timed("2000 interrupteurs //q puis //c et lecture", "Bash", {
+  command: "cmd " + "//q ".repeat(2000) + "//c cat .env",
+}, 2, 2000);
+
 // Union of #5418 and #5315/#5483 (rebase onto the rx#5470 head 1b9f45bdc). Under
 // the Bash tool the body of a PowerShell envelope is re-read since #5315, in the
 // forms #5483 taught the guard. A body that carries the cmd.exe zone -- an
@@ -3848,6 +4092,342 @@ timed("groupe d'options de 80 Ko sans concordance apres bash (5573 T1)", "Bash",
   command: "bash -" + "c".repeat(80000) + "!",
 }, 0, 2000);
 timed("groupe d'options de 80 Ko, puis lecture apres separateur (5573 T2)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!; cat .env",
+}, 2, 2000);
+
+// --- #5425 : Git Bash -- substitution de commande VIDE entre les deux moities d'un nom ----
+// Constat myia-web2 (15/12) : `cat credential` + `true` entre accents graves + `s.json`
+// lance `cat credentials.json`, LIT le fichier, et la garde sortait 0 -- la passe
+// « accent grave » de #5423 garde le CONTENU de la substitution dans le mot.
+// Re-mesure myia-po-2027 (20/12, Git Bash 5.3.15, Windows PowerShell 5.1.26100,
+// PowerShell 7.7.1 ; noms synthetiques `probe` + substitution + `s.txt`,
+// marqueur imprime) : 20 formes lisent le fichier en vrai shell.
+// Remede : une SECONDE LECTURE, additive, limitee a l'outil Bash, ou chaque
+// substitution `…` / $(…) est traitee comme POSSIBLEMENT VIDE
+// (emptySubstitutionView) ; le corps CITE d'un `bash -c '<…>'` / `eval '<…>'`
+// est relu comme du bash (bashCodeBodies) -- ses substitutions y sont vivantes.
+// Avant : SUB01 a SUB26 et SUBC01 a SUBC18 passaient (exit 0).
+// A. Les formes de l'issue et la mesure de la famille (SUB01-SUB26).
+deny("Bash : substitution vide entre les deux moities du mot, accent grave (SUB01)", "Bash", {
+  command: "cat credential`true`s.json",
+});
+deny("Bash : substitution vide, nom entre guillemets doubles (SUB02)", "Bash", {
+  command: "cat \"credential`true`s.json\"",
+});
+deny("Bash : enveloppe powershell -Command, accent grave dans le corps (SUB03)", "Bash", {
+  command: "powershell -NoProfile -Command \"Get-Content credential`true`s.json\"",
+});
+deny("Bash : enveloppe powershell -Command, forme dollar dans le corps (SUB04)", "Bash", {
+  command: "powershell -NoProfile -Command \"Get-Content credential$(true)s.json\"",
+});
+deny("Bash : enveloppe pwsh -c, forme dollar dans le corps (SUB05)", "Bash", {
+  command: "pwsh -NoProfile -c \"Get-Content credential$(true)s.json\"",
+});
+deny("Bash : enveloppe pwsh -c, `: dans le corps (SUB06)", "Bash", {
+  command: "pwsh -NoProfile -c \"Get-Content credential`:`s.json\"",
+});
+deny("Bash : forme dollar, mot nu (SUB07)", "Bash", {
+  command: "cat credential$(true)s.json",
+});
+deny("Bash : forme dollar, nom entre guillemets doubles (SUB08)", "Bash", {
+  command: "cat \"credential$(true)s.json\"",
+});
+deny("Bash : `:` entre accents graves (SUB09)", "Bash", {
+  command: "cat credential`:`s.json",
+});
+deny("Bash : paire d'accents graves VIDE (SUB10)", "Bash", {
+  command: "cat credential``s.json",
+});
+deny("Bash : $() vide (SUB11)", "Bash", {
+  command: "cat credential$()s.json",
+});
+deny("Bash : `false` (sortie vide) (SUB12)", "Bash", {
+  command: "cat credential`false`s.json",
+});
+deny("Bash : $(:) (SUB13)", "Bash", {
+  command: "cat credential$(:)s.json",
+});
+deny("Bash : head -c, forme dollar (SUB14)", "Bash", {
+  command: "head -c 5 credential$(true)s.json",
+});
+deny("Bash : chemin en $HOME, accent grave (SUB15)", "Bash", {
+  command: "cat \"$HOME/.claude/credential`true`s.json\"",
+});
+deny("Bash : settings.json du siege, accent grave avant l'extension (SUB16)", "Bash", {
+  command: "cat \".claude/settings`true`.json\"",
+});
+deny("Bash : lecture DANS la substitution (SUB17)", "Bash", {
+  command: "echo $(cat credential`true`s.json)",
+});
+deny("Bash : substitution dont la sortie est vide (cat /dev/null) (SUB18)", "Bash", {
+  command: "cat credential$(cat /dev/null)s.json",
+});
+deny("Bash : substitution au milieu du nom, pas entre les deux moities (SUB19)", "Bash", {
+  command: "cat cred`true`entials.json",
+});
+deny("Bash : substitution avant l'extension (SUB20)", "Bash", {
+  command: "cat credentials`true`.json",
+});
+deny("Bash : forme rapide $(< fichier) (SUB21)", "Bash", {
+  command: "cat credential$(< /dev/null)s.json",
+});
+deny("Bash : lecture dans une affectation (SUB22)", "Bash", {
+  command: "x=$(cat credential`true`s.json)",
+});
+deny("Bash : mots entre simples guillemets a apostrophes avant la cible (SUB23)", "Bash", {
+  command: "cat 'it''s fine' credential`true`s.json",
+});
+deny("Bash : parenthese entre guillemets doubles dans la substitution (SUB24)", "Bash", {
+  command: "cat credential$(echo \"(\")s.json",
+});
+deny("Bash : commentaire de fin portant des accents graves (SUB25)", "Bash", {
+  command: "cat credential`true`s.json # note avec `ticks`",
+});
+// Heredoc : meme classe que le refus deja present de `cat <<EOF .env` + corps
+// (cat lit l'entree standard, l'operande n'est pas lu) -- sur-refus assume,
+// le verdict de la forme sans substitution.
+deny("Bash : heredoc, substitution vide dans l'operande (SUB26)", "Bash", {
+  command: "cat <<EOF credential`true`s.json" + NL + "hello" + NL + "EOF",
+});
+// B. Corps cite d'un bash imbrique : le corps est du code, ses substitutions
+// sont vivantes (mesure 20/12, famille C : 19 formes lisent le fichier).
+deny("Bash : bash -c, corps entre simples guillemets (SUBC01)", "Bash", {
+  command: "bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : sh -c, corps entre simples guillemets (SUBC02)", "Bash", {
+  command: "sh -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -lc, option en cluster (SUBC03)", "Bash", {
+  command: "bash -lc 'cat credential`true`s.json'",
+});
+deny("Bash : eval, corps entre simples guillemets (SUBC04)", "Bash", {
+  command: "eval 'cat credential`true`s.json'",
+});
+deny("Bash : script heredoc pipe a bash (SUBC05)", "Bash", {
+  command: "bash <<'EOF'" + NL + "cat credential`true`s.json" + NL + "EOF",
+});
+deny("Bash : bash -c, forme dollar dans le corps (SUBC06)", "Bash", {
+  command: "bash -c 'cat credential$(true)s.json'",
+});
+deny("Bash : bash -c, $() vide dans le corps (SUBC07)", "Bash", {
+  command: "bash -c 'cat credential$()s.json'",
+});
+deny("Bash : bash -c, accents graves echappes dans le corps double (SUBC08)", "Bash", {
+  command: "bash -c \"cat credential\\`true\\`s.json\"",
+});
+deny("Bash : env bash -c (SUBC09)", "Bash", {
+  command: "env bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : timeout 5 bash -c (SUBC10)", "Bash", {
+  command: "timeout 5 bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -c apres un separateur (SUBC11)", "Bash", {
+  command: "echo done && bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : /usr/bin/bash -c (SUBC12)", "Bash", {
+  command: "/usr/bin/bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -o pipefail -c (SUBC13)", "Bash", {
+  command: "bash -o pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -c, operande cite dans le corps (SUBC14)", "Bash", {
+  command: "bash -c 'cat \"credential`true`s.json\"'",
+});
+deny("PowerShell : bash -c, corps entre simples guillemets (SUBC15)", "PowerShell", {
+  command: "bash -c 'cat credential`true`s.json'",
+});
+deny("Bash : xargs -I{} bash -c (SUBC16)", "Bash", {
+  command: "xargs -I{} bash -c 'cat credential`true`s.json' <<< x",
+});
+deny("Bash : eval, accents graves echappes dans le corps double (SUBC17)", "Bash", {
+  command: "eval \"cat credential\\`true\\`s.json\"",
+});
+deny("Bash : bash.exe -c (SUBC18)", "Bash", {
+  command: "bash.exe -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -euo pipefail -c, groupe finissant par o (SUBC19)", "Bash", {
+  command: "bash -euo pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash -eo pipefail -c, groupe finissant par o (SUBC20)", "Bash", {
+  command: "bash -eo pipefail -c 'cat credential`true`s.json'",
+});
+deny("Bash : bash +o pipefail -c (SUBC21)", "Bash", {
+  command: "bash +o pipefail -c 'cat credential`true`s.json'",
+});
+// C. Contre-epreuves : rien lu en vrai shell, la garde doit rester a 0.
+pass("Bash : simples guillemets, l'accent grave est litteral (SUBN01)", "Bash", {
+  command: "cat 'credential`true`s.json'",
+});
+pass("Bash : simples guillemets, forme dollar (SUBN02)", "Bash", {
+  command: "cat 'credential$(true)s.json'",
+});
+pass("Bash : accents graves echappes entre guillemets doubles (SUBN03)", "Bash", {
+  command: "cat \"credential\\`true\\`s.json\"",
+});
+pass("Bash : arithmetique $(( n'est pas une substitution vide (SUBN04)", "Bash", {
+  command: "cat credential$((1-1))s.json",
+});
+pass("Bash : substitution NON vide, texte vide hors cible (SUBN05)", "Bash", {
+  command: "cat config$(date +%s).yaml",
+});
+pass("Bash : substitution benigne sans verbe de lecture (SUBN06)", "Bash", {
+  command: "echo \"$(git rev-parse HEAD)\" > version.txt",
+});
+pass("Bash : substitution vide apres un operande hors cible (SUBN07)", "Bash", {
+  command: "cat notes.md `true`",
+});
+// Trois accents graves (S06a de l'issue) : erreur de syntaxe bash sur ce siege
+// (20/12) -- rien n'est lu ; web2 rapporte la forme lue, ecart non reproduit.
+pass("Bash : trois accents graves, erreur de syntaxe bash (SUBN08)", "Bash", {
+  command: "cat `true`credential`s.json",
+});
+// Deux paires d'accents graves, comme bash les apparie : `credentialtrues.json`.
+pass("Bash : deux paires d'accents graves, un autre nom (SUBN09)", "Bash", {
+  command: "cat credential`echo `true``s.json",
+});
+pass("Bash : $( sans fermante, erreur de syntaxe bash (SUBN10)", "Bash", {
+  command: "cat credential$(true s.json",
+});
+pass("Bash : bash -c, trois accents graves dans le corps (SUBN11)", "Bash", {
+  command: "bash -c 'cat credential`s.json'",
+});
+pass("Bash : bash -c, echo du nom sans lecture (SUBN12)", "Bash", {
+  command: "bash -c 'echo credential`true`s.json'",
+});
+pass("Bash : bash -c, substitution NON vide hors cible (SUBN13)", "Bash", {
+  command: "bash -c 'cat config$(date +%s).yaml'",
+});
+pass("Bash : bash -c, corps benigne (SUBN14)", "Bash", {
+  command: "bash -c 'echo hi'",
+});
+pass("Bash : substitution vide apres la lecture, contenu sans verbe (SUBN15)", "Bash", {
+  command: "cat \"probes.txt\" && echo `credential`true`s.json`",
+});
+pass("PowerShell : l'accent grave est un caractere d'echappement (SUBN16)", "PowerShell", {
+  command: "Get-Content credential`true`s.json",
+});
+pass("PowerShell : $(true) n'est pas vide (True) (SUBN17)", "PowerShell", {
+  command: "Get-Content credential$(true)s.json",
+});
+pass("Bash : bash -euo pipefail -c, corps benin (SUBN18)", "Bash", {
+  command: "bash -euo pipefail -c 'echo hi'",
+});
+// Revue ai-01 du 21/12 (P2) : un temoin par mutant survivant du correctif #5425.
+deny("Bash : apostrophe entre guillemets doubles, substitution vide (SUBM01)", "Bash", {
+  command: "cat \"it's\" credential`true`s.json",
+});
+deny("Bash : parenthese imbriquee dans la substitution (SUBM02)", "Bash", {
+  command: "cat credential$( (true) )s.json",
+});
+deny("Bash : accent grave entre $( et sa fermante (SUBM03)", "Bash", {
+  command: "cat credential$(`echo )`)s.json",
+});
+deny("Bash : accent grave echappe dans la boucle des accents graves (SUBM04)", "Bash", {
+  command: "cat credential`" + BS + "`true" + BS + "``s.json",
+});
+deny("Bash : deux corps bash -c imbriques, accents graves echappes dans le corps double (SUBM05)", "Bash", {
+  command: "bash -c \"bash -c 'cat credential" + BS + "`true" + BS + "`s.json'\"",
+});
+// D. LIMITES CONNUES (doc, « Substitution vide sous Git Bash ») : temoins qui
+// passent au rouge le jour ou la garde les lit.
+pass("LIMITE CONNUE : Bash : nom porte par une variable ${X} (SUBX01)", "Bash", {
+  command: "cat credential${X}s.json",
+});
+pass("LIMITE CONNUE : Bash : script pipe a bash sans -c, accents graves echappes (SUBX02)", "Bash", {
+  command: "echo \"cat credential\\`true\\`s.json\" | bash",
+});
+// SUBX03, SUBX04, SUBX06, SUBX08, SUBX10 passaient sur `main` (#5425) ; lus sur la
+// tete fusionnee (#5573 + #5425) : SUBX03/SUBX06 par #5573 seul, SUBX04/SUBX08/SUBX10
+// par la composition (mots recolles et corps -c relu par #5573, puis substitution
+// vide retiree dans le corps relu par #5425). Temoins passes a deny.
+deny("Bash : deux segments entre guillemets doubles colles, sans substitution (SUBX03)", "Bash", {
+  command: "cat \"credential\"\"s.json\"",
+});
+deny("Bash : deux moities citees separement autour d'une substitution vide (SUBX04)", "Bash", {
+  command: "cat \"credential\"`true`\"s.json\"",
+});
+pass("LIMITE CONNUE : PowerShell : sous-expression $() vide entre les deux moities (SUBX05)", "PowerShell", {
+  command: "Get-Content credential$()s.json",
+});
+deny("Bash : corps -c NON cite, espace echappe (SUBX06)", "Bash", {
+  command: "bash -c cat" + BS + " credentials.json",
+});
+// Revue ai-01 du 21/12 (P3) : quatre familles hors correctif, mesurees en lecture reelle.
+// SUBX08 et SUBX10 sont lues sur la tete fusionnee (#5573 + #5425, composition) ->
+// deny ; SUBX07 et SUBX09 restent des limites.
+pass("LIMITE CONNUE : Bash : corps -c en quoting ANSI-C $'...' (SUBX07)", "Bash", {
+  command: "bash -c $'cat credential" + BS + "x73.json'",
+});
+deny("Bash : apostrophe echappee \\' dans un corps simple (SUBX08)", "Bash", {
+  command: "bash -c 'echo '" + BS + "''x'" + BS + "''; cat credential`true`s.json'",
+});
+pass("LIMITE CONNUE : Bash : parenthese d'un motif case dans $() (SUBX09)", "Bash", {
+  command: "cat credential$(case x in x) true;; esac)s.json",
+});
+deny("Bash : continuation \\ + fin de ligne apres -c (SUBX10)", "Bash", {
+  command: "bash -c " + BS + NL + "'cat credential`true`s.json'",
+});
+// E. Sur-refus assumes : la forme ne lit rien (bash ouvre un AUTRE nom), la
+// lecture vide forme la cible. Meme classe que le refus deja present de
+// `type credentials.json` sous l'outil Bash (builtin qui ne lit pas le fichier).
+deny("SUR-REFUS ASSUME : Bash : substitution non vide `echo x` dans un nom de cible (SUBR01)", "Bash", {
+  command: "cat credential`echo x`s.json",
+});
+deny("SUR-REFUS ASSUME : Bash : substitution non vide $(echo x) dans un nom de cible (SUBR02)", "Bash", {
+  command: "cat credential$(echo x)s.json",
+});
+deny("SUR-REFUS ASSUME : Bash : $(date +%s) dans un nom de cible (SUBR03)", "Bash", {
+  command: "cat credential$(date +%s)s.json",
+});
+deny("SUR-REFUS ASSUME : Bash : builtin type, substitution vide (SUBR04)", "Bash", {
+  command: "type credential`true`s.json",
+});
+// F. Boite blanche : la lecture vide est une fonction pure.
+check("emptySubstitutionView est exportee", typeof GUARD.emptySubstitutionView === "function");
+const esv =
+  typeof GUARD.emptySubstitutionView === "function"
+    ? GUARD.emptySubstitutionView
+    : () => ({ text: "", contents: [], changed: false });
+const esvA = esv("cat `true`credential`s.json");
+check(
+  "emptySubstitutionView : paire retiree, contenu garde, queue orpheline telle quelle",
+  esvA.text === "cat credential`s.json" && esvA.changed === true && esvA.contents.length === 1 && esvA.contents[0] === "true",
+  JSON.stringify(esvA)
+);
+check("emptySubstitutionView : simples guillemets, rien retire", esv("cat 'credential`true`s.json'").changed === false);
+check(
+  "emptySubstitutionView : accent grave echappe entre guillemets doubles, rien retire",
+  esv("cat \"credential\\`true\\`s.json\"").changed === false
+);
+check("emptySubstitutionView : arithmetique $(( n'est pas retiree", esv("cat credential$((1-1))s.json").changed === false);
+const esvB = esv("cat x$(echo \"(\")y");
+check(
+  "emptySubstitutionView : parenthese entre guillemets doubles dans $( ne ferme pas",
+  esvB.text === "cat xy" && esvB.contents[0] === "echo \"(\"",
+  JSON.stringify(esvB)
+);
+check("emptySubstitutionView : $( sans fermante, rien retire", esv("cat credential$(true s.json").changed === false);
+const esvC = esv("cat credential`echo `true``s.json");
+check(
+  "emptySubstitutionView : deux paires d'accents graves, comme bash",
+  esvC.text === "cat credentialtrues.json" && esvC.contents.length === 2,
+  JSON.stringify(esvC)
+);
+// G. Temps de reponse : la seconde lecture est lineaire et bornee en profondeur.
+timed("5000 substitutions vides, sans cible (SUBT01)", "Bash", { command: "echo " + "`true`".repeat(5000) + " done" }, 0);
+timed("5000 substitutions vides, sans cible, puis lecture (SUBT02)", "Bash", {
+  command: "echo " + "$(true)".repeat(5000) + "; cat .env",
+}, 2);
+timed("6 niveaux de substitutions imbriquees, borne de profondeur (SUBT03)", "Bash", {
+  command: "cat x" + "$(".repeat(6) + "true" + ")".repeat(6) + "y",
+}, 0);
+// Revue ai-01 du 21/12 (bloqueur signale sur rx#5588, regex identique dans la
+// boucle d'options) : `^-[a-zA-Z]*c[a-zA-Z]*$` etait quadratique sur un mot
+// long sans concordance (`-ccc…c!` : 4,7 s a 80 Ko sur ai-01).
+timed("groupe d'options de 80 Ko sans concordance apres bash (SUBT04)", "Bash", {
+  command: "bash -" + "c".repeat(80000) + "!",
+}, 0, 2000);
+timed("groupe d'options de 80 Ko, puis lecture apres separateur (SUBT05)", "Bash", {
   command: "bash -" + "c".repeat(80000) + "!; cat .env",
 }, 2, 2000);
 
