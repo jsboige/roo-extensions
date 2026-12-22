@@ -111,9 +111,10 @@ est refusé. `cmd /c call x.bat` lit l'intérieur du `.bat`, que la garde ne voi
 
 Le `cd` d'ancre est reconnu dans les **mêmes** positions : `then cd ~/.claude`, `do cd ~/.claude`, un
 `cd` dans un corps de bloc (`& { cd ~/.claude; … }`) portent l'ancre, sans quoi la cible relative
-passait. Seuls `cd`, `pushd`, `Set-Location` et `sl` sont lus, et le premier mot qui les suit est pris
-pour le dossier : `Push-Location`, `chdir`, `cd --`, `cd -L`, `cd -Path`, `cd -LiteralPath`,
-`Set-Location -Path` ne portent pas l'ancre (résidu mesuré, voir « Bilan de la revue indépendante »).
+passait. Les mots lus sont `cd`, `chdir` (alias cmd.exe et alias PowerShell, #5414), `pushd`,
+`Set-Location` et `sl`, et le premier mot qui les suit est pris pour le dossier : `Push-Location`,
+`cd --`, `cd -L`, `cd -Path`, `cd -LiteralPath`, `Set-Location -Path` ne portent pas l'ancre (résidu
+mesuré, voir « Bilan de la revue indépendante »).
 
 **Ce qui n'est pas une position** : un mot-clé ou un verbe **au milieu** d'une ligne (`echo then cat
 .env`, `echo more .env`), une table ou un nom de variable (`@{type = 1}`, `foreach ($cat in …)`), une
@@ -364,10 +365,10 @@ comme cmd.exe le lit lui-même :
 douteux, refus par nom), `type^.\env` et `^type\.env` (par nom), `cd /d ".claude" && …` et
 `pushd /d .claude && …` (cmd rejette la syntaxe, l'ancre pose quand même le nom nu).
 
-**Restent non couverts** : `chdir` (`cmd /c "chdir .claude && type settings.json"`, `chdir /d`,
-`c^hdir` et `chdir/d` lisent et passent — suivi **#5414**). La revue indépendante du 17/12 rapporte
-également une lecture non refusée lorsque le mot `cmd` est coupé par une continuation avant une chaîne
-`cd /d` (suivi **#5414**), et lorsque le verbe interne est coupé par un retour chariot (suivi **#5351**).
+**Couverts par #5414** (21/12) : `chdir` (`cmd /c "chdir .claude && type settings.json"`, `chdir /d`,
+`c^hdir`, `chdir/d`) et la lecture non refusée lorsque le mot `cmd` est coupé par une continuation
+avant une chaîne `cd /d` — voir la section « #5414 » ci-dessous. **Reste non couvert** : le verbe
+interne coupé par un retour chariot (suivi **#5351**).
 Les commandes **externes** quand les outils de Git sont dans le `PATH` de cmd. Deux familles, à ne
 pas confondre : **(a)** le séparateur collé au verbe **suivi d'un blanc** (`cat, .env`, `cat; .env`,
 `cat= .env`, `cat^ .env`, `cat/ .env`, et de même `strings`, `head`, `tail`, `less`, `nl` — `more`
@@ -397,6 +398,50 @@ positions PowerShell, le guillemet de fin reste dans le dossier. **Suite** : 790
 `3d528b47` (70 refus et 1 pin), et 670 assertions de `main` vertes sur cette tête. **Différentiel** (corpus A, 13 824 commandes, gardes
 chargées dans un même processus) : 13 824 verdicts identiques, aucun refus nouveau, aucun refus
 levé.
+
+**Issue #5414 — couverte le 21/12** (ce siège, cmd.exe 10.0.17763, PowerShell 5.1 et 7, Git Bash,
+marqueurs synthétiques, marqueur seul imprimé ; chaque forme citée « lit » a été mesurée au vrai
+shell et sortait à 0 sur `main` `d0021f7f`). `chdir` est l'alias cmd.exe de `cd`, avec le même
+commutateur `/d`.
+
+- **Mots** : `chdir`, `c^hdir`, `^chdir`, `^cd`, `c^h^d^i^r`, `CHDIR`, `c^d /d`, `p^ushd` — un
+  circonflexe au plus devant chaque lettre, retiré comme pour `type` ; le commutateur `/d` accepte
+  un circonflexe devant sa barre, derrière elle (`cd /d^ .claude`, `chdir /D^ .claude`) et des
+  blancs derrière (`cd^/d .claude`, `chdir ^/d .claude`, `cd^ /d .claude`, `chdir ^ .claude`).
+- **Commutateur et séparateurs collés** : `chdir/d`, `cd/d`, `chdir=.claude`, `chdir,.claude`,
+  `chdir;.claude`, `chdir= .claude`, `chdir ^= .claude`, `chdir ^, .claude`, `chdir ^; .claude` —
+  la virgule, le point-virgule et le signe égal sont séparateurs d'arguments de la commande
+  interne, comme pour `type`. **Mesurés non lus sur cmd.exe 10.0.17763.9487** (ce siège, 21/12,
+  20:59Z), restent hors règle : `^^chdir`, `cd^n/d .claude` (circonflexe littéral ou commande
+  inconnue), `cd /d=.claude`, `chdir /d,.claude`, `cd/d. .claude`, `chdir /d..claude`, `cd
+  /d^claude` (derrière le commutateur, seuls des blancs séparent l'opérande). **Correction du
+  21/12 (cycle c.964, 20:55Z)** : les quatre formes collées `cd^.claude`, `cd.claude`,
+  `chdir^.claude`, `chdir ^.claude` **lisent le fichier sur cmd.exe 10.0.17763.9487** (ce siège :
+  cmd direct, PowerShell 5.1 et 7, marqueur seul imprimé) comme sur cmd.exe 10.0.26300 (mesure
+  ai-01, 21/12 ~20:00Z). La première mesure, dite « non lue » sur ce siège, portait par erreur un
+  point double (`cd^..claude`, `cd..claude`) : le verdict ne dépend PAS de la version. La suite
+  les épingle encore en passage — contre-épreuve fausse, signalée comme telle dans le test ;
+  leur refus, avec celui du circonflexe dans l'opérande et du commutateur `/d` collé, est porté
+  par **#5593**.
+- **Hors zone** : `chdir` est un alias PowerShell de `Set-Location` — `chdir .claude; type
+  settings.json`, `chdir .claude; Get-Content settings.json`, `chdir $env:USERPROFILE\.claude; gc
+  settings.json` lisent (5.1 et 7) et portent désormais l'ancre. Sous bash `chdir` n'existe pas : la
+  forme `chdir .claude && cat settings.json` devient un **sur-refus assumé** (rien n'est lu).
+- **Continuations de ligne** : les changements de dossier se lisent aussi sur le texte joint
+  (`cdAnchors`, même principe que `scanJoinedVerbs` de #5291 ; l'index rendu est celui du texte brut,
+  la chaîne des dossiers relatifs tient sur le texte joint). Lisent (Git Bash) : `c` + antislash +
+  fin de ligne + `d .claude && cat settings.json`, `cd` + continuation + un blanc + `.claude`, `cd .cl` +
+  continuation + `aude`, `cmd` ou `chdir` coupés dans l'argument de `cmd //c`, `c` + continuation +
+  `md //c "cd /d …"`. Sur-refus assumés (mesurés, non lus) : `ch\<NL>dir ..` sous bash (commande
+  inconnue), `ch` + backtick + fin de ligne + `dir` en script `.ps1` (PowerShell n'y lit pas le
+  backtick). Une continuation **citée** garde son guillemet dans l'opérande (`.claude'`, sans
+  ancre) : `echo 'cd\<NL> .claude' && cat settings.json` passe.
+- **Hors périmètre, mesuré** : ``cmd /c "chdir `".claude`" && type settings.json"`` (guillemets
+  échappés par backtick dans l'opérande) lit sous 5.1 et 7 et reste à 0 — même trou pour `cd`,
+  résidu séparé ; `Push-Location .claude; type settings.json` lit sous 5.1 et 7 et reste à 0 (déjà
+  listé ci-dessus). Sur-refus pré-existants, inchangés par ce correctif : `cd .claude/sub && cd .. &&
+  cd .. && cat settings.json` (la remontée n'est pas repliée dans la chaîne) et un verbe cité
+  derrière une ancre (`cd .claude && echo "cat settings.json"`).
 
 ## La zone « argument cité PowerShell » (#5439)
 
@@ -1084,8 +1129,9 @@ déploie rien.
   exit 0) ; hors de cmd.exe, rien n'est lu (PowerShell 5.1 et 7, Git Bash : mesuré le même jour).
   De même, `cd /d <dossier>` perdait l'ancre du dossier — `cmd /c "cd /d .claude && type
   settings.json"` lit `.claude\settings.json` et passait. **Couvert par #5363** (14/12) : voir
-  § « La zone `cmd.exe` » pour la règle et la mesure ; restent non couverts `chdir` et les
-  commandes externes (séparateur + blanc : #5418 ; circonflexe dans le mot du programme : #5416).
+  § « La zone `cmd.exe` » pour la règle et la mesure ; `chdir` est couvert par #5414 (21/12) ;
+  restent non couverts les commandes externes (séparateur + blanc : #5418 ; circonflexe dans le
+  mot du programme : #5416).
 - **Commentaire de bloc PowerShell** (#5396, constat web2 14/12) : pour le lexer, un commentaire est un
   blanc — ni la fin de ligne ni le `|` / `;` / `&` qu'il contient ne termine l'instruction.
   `Get-Content <#` + fin de ligne + `x #> .env` **lit** le fichier (mesuré 14/12, PowerShell 5.1.26100 et
