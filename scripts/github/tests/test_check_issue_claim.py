@@ -108,6 +108,15 @@ class TestExtractLane(unittest.TestCase):
             "myia-po-2026:CoursIA-2",
         )
 
+    def test_accented_workspace_is_read_whole(self):
+        # #5383 : `LivresAgités` se lisait `LivresAgit` -- la lane prenait son
+        # propre claim pour celui d'une autre.
+        lane = "myia-ai-01:LivresAgités"
+        self.assertEqual(extract_lane(f"[CLAIMED] {lane} -- work"), lane)
+        state = reduce_claims([comment(f"[CLAIMED] {lane} -- work", T0)])
+        blocking, _, notes = classify(state, lane, 24.0, now=T0 + timedelta(hours=2))
+        self.assertEqual((blocking, len(notes)), ([], 1))
+
     def test_colon_without_workspace_token_is_machine_only(self):
         # "myia-po-2026: 12:00" (horodatage en prose) : le ':' non suivi d'un
         # token workspace ne fabrique pas une lane fantôme.
