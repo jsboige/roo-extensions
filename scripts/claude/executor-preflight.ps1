@@ -149,10 +149,21 @@ function Get-LiveMcpEnvState {
     return 'present'
 }
 
+# #3605: absorbing-form streak state (machine-local, outside the repo).
+. (Join-Path $PSScriptRoot '..\common\executor-blockage-state.ps1')
+# Bounded trace scan helper (Test-JsonlTailForPattern) -- see scripts/common.
+. (Join-Path $PSScriptRoot '..\common\jsonl-tail-scan.ps1')
+# #5484: login expiry read ahead of the stop, one field by name (Get-ClaudeLoginExpiry,
+# Format-ClaudeLoginExpiry) and the #5484 message added to the #3169 trace pattern.
+. (Join-Path $PSScriptRoot '..\common\claude-login-expiry.ps1')
 # #3169: a real API auth error carries isApiErrorMessage":true on the same JSONL
 # line as the OAuth message; dashboard quotes of the string do not (measured
 # 2026-08-27: 28 raw hits = 26 citations + 2 real errors). Both orders covered.
-$script:oauthExpiryPattern = 'OAuth session expired.*isApiErrorMessage":true|isApiErrorMessage":true.*OAuth session expired'
+# #5484 adds the message of the two stops this issue measures. The #3169 base
+# stays declared under the same variable name, on its own line: the existing
+# suite extracts it there, and New-OAuthExpiryPattern composes it at runtime.
+$script:oauthExpiryBasePattern = 'OAuth session expired.*isApiErrorMessage":true|isApiErrorMessage":true.*OAuth session expired'
+$script:oauthExpiryPattern = New-OAuthExpiryPattern -BasePattern $script:oauthExpiryBasePattern
 
 function Find-OAuthExpirySignal {
     param([int]$MaxAgeHours = 48)
@@ -565,6 +576,16 @@ try {
         }
         throw "ensure-build-fresh.ps1 could not guarantee freshness (exit $freshExit)."
     }
+
+    # #5484: two stops this issue measures carry ANOTHER message than #3169's, and
+    # none was announced — the login expiry date was in the file all along. One
+    # field is read, as a date; WARN under 7 days, never blocking, no other field.
+    $loginExpiry = Get-ClaudeLoginExpiry
+    $loginExpiryLines = Format-ClaudeLoginExpiry -Probe $loginExpiry
+    foreach ($line in $loginExpiryLines) {
+        if ($line -match '\[LOGIN-EXPIRY\]') { Write-Warning $line } else { Write-Host $line }
+    }
+    $script:loginExpiryWarned = ($loginExpiry.state -ne 'dated' -or $loginExpiry.daysLeft -lt $script:claudeLoginExpiryWarnDays)
 
     # #3169 option (b): WARN, never a blocking exit — the executor cycle continues,
     # the silent cadence killer just becomes visible at every pre-flight.

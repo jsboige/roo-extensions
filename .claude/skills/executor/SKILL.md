@@ -21,7 +21,7 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.11.0 (corps aminci sous le plafond d'attachement de 20 000 car. — #5627 : recits, mesures, historiques et rationaux deplaces verbatim dans [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md))
+**Version:** 3.11.1 (#5484 : relais du WARN `[LOGIN-EXPIRY]` du pré-vol — date d'expiration de la connexion Claude lue en amont)
 **Precedent:** 3.10.6 (Phase 1 : `--limit 100` plafonne la liste — total `search/issues` et pages REST au-delà, roo-extensions#5568)
 **Cree:** 2026-03-28 · **MAJ:** 2026-12-22 · **Usage:** `/executor`
 
@@ -51,7 +51,7 @@ Session de travail autonome sur les machines executantes : toutes celles de `.cl
    - **Doute ou worktree sale** : `-DryRun` (lecture seule ; exit `0` apercu sans collision, exit `1` precondition ou indecidable — jamais « vide » par defaut).
    - **`[ENV-MISSING]` sur exit `1`** (#5218) : `.env` vivant du RSM (`mcps/internal/servers/roo-state-manager/.env`) absent ou vide → `[DEGRADED]`, remede `scripts/mcp/restore-mcp-env.ps1` (sauvegarde locale hors-git) ou re-propagation des secrets, relancer ; `[REPAIRED]` avec `scope:` quand il rend `0`. Pas de restauration automatique.
    - **Exit `10`** : fusionner `[INFO]` gitlink active (#2591) ; escalade apres N=3 formes absorbantes (#3605) : `[RESTART-REQUIRED]` (repetitions 1-2) → **UN** `[ASK]` user (restart full-quit VS Code) + stop · `[ESCALATE]` (3e repetition) → **UN seul** `[ASK]` + stop (ni kill ni retry) · `[SHORT-CYCLE]` (escalade deja emise) → rapport **1 ligne**, pas de Phase 1, pas d'`[ASK]`. Pre-vol a `0` → les cycles reprennent.
-   - **WARN d'un exit `0` — non bloquants, relayer sur dashboard workspace tag `WARN`** : `[OAUTH-EXPIRED]` (#3169, compteur + sessions) · `[DENY-FALLBACK]` (#4340) : relayer + entree registre `[ASK]` — sauf décision user consignée pour ce siège (#5365 : le `WARN` le dit, la sonde rend `[DECIDED]`) : relayer le `WARN` seul, sans `[ASK]` ni entrée registre. Capacite **BLOQUEE** (ex. edition notebook si `NotebookEdit` deny), jamais de workaround ; le cycle continue. · `[MANIFEST-DRIFT]` (#4336, reparer ou override manifeste, jamais reactiver a l'aveugle #4195) · `[RULES-DEPLOY]` (#2368, `Deploy-GlobalConfig.ps1 -Target rules`).
+   - **WARN d'un exit `0` — non bloquants, relayer sur dashboard workspace tag `WARN`** : `[OAUTH-EXPIRED]` (#3169, compteur + sessions) · `[LOGIN-EXPIRY]` (#5484 : relayer date + jours restants, jamais de bloquant — `/login` = user) · `[DENY-FALLBACK]` (#4340) : relayer + entree registre `[ASK]` — sauf décision user consignée pour ce siège (#5365 : le `WARN` le dit, la sonde rend `[DECIDED]`) : relayer le `WARN` seul, sans `[ASK]` ni entrée registre. Capacite **BLOQUEE** (ex. edition notebook si `NotebookEdit` deny), jamais de workaround ; le cycle continue. · `[MANIFEST-DRIFT]` (#4336, reparer ou override manifeste, jamais reactiver a l'aveugle #4195) · `[RULES-DEPLOY]` (#2368, `Deploy-GlobalConfig.ps1 -Target rules`).
 4. **Win-cli timeout guard** (#2333) : `powershell.exe -ExecutionPolicy Bypass -File scripts/infra/harmonize-win-cli-timeouts.ps1` — idempotent ; `-Fix` si `commandTimeout < 600` ; `[WARN]` si corrige.
 5. **Cron re-arm — a VOTRE cadence** (#2539 ; 5h executeurs, mandat user 2026-12-15 ; **cron INTERACTIF primaire, schtask interdite**, arbitrage user 2026-08-18) : `CronList` ; **executors z.ai (po-2023/24/25/26, web1)**, `41 */5` :
    `CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)`

@@ -25,9 +25,14 @@ Describe 'Executor pre-flight OAuth expiry detection (#3169)' {
         [System.Management.Automation.Language.Parser]::ParseFile($preflightPath, [ref]$null, [ref]$errors)
 
         # Extract the discriminator regex from the production script so the test
-        # drifts with the code instead of re-declaring it.
-        $patternMatch = [regex]::Match($preflight, "\`$script:oauthExpiryPattern = '([^']+)'")
-        $extractedPattern = $patternMatch.Groups[1].Value
+        # drifts with the code instead of re-declaring it. #5484: the #3169 base
+        # keeps its own variable; the served pattern is the base composed by
+        # New-OAuthExpiryPattern (scripts/common/claude-login-expiry.ps1), which
+        # adds the message of the two stops this issue measures.
+        $patternMatch = [regex]::Match($preflight, "\`$script:oauthExpiryBasePattern = '([^']+)'")
+        $helperPath = Join-Path $PSScriptRoot '..\..\..\scripts\common\claude-login-expiry.ps1'
+        . $helperPath
+        $extractedPattern = New-OAuthExpiryPattern -BasePattern $patternMatch.Groups[1].Value
 
         # Line shapes taken from real web1 traces (session 1356264f, 2026-08-26):
         # the error text sits in content[].text, isApiErrorMessage":true flags the
