@@ -401,8 +401,25 @@ const PS_TOKEN = "[^" + PS_SP + "]*";
 // body (#5536, #5603).
 const psFileSwitch = (p) => p + "(?:f|fi|fil|file)(?![\\w])";
 // The value of a switch: a quoted string, or a token that does not start with
-// `-` — never a switch, never the terminal switch.
-const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^" + PS_SP + "-]" + PS_TOKEN;
+// `-` — never a switch, never the terminal switch. The bare-token branch
+// excludes a leading quote (#5571): with `[^\s-]` it also matched a quoted
+// value, so `"pwsh" -NoProfile ` repeated on one command had two ways per
+// switch to take the next `"pwsh"` as a value — exponential backtracking in
+// PS_ENVELOPE (n=18: 782 ms on po-2027, 20/12; n=30 did not finish in 20 s).
+// A token that OPENS with a quote is still a value, whatever is glued behind
+// its closing quote (review of 21/12, P1): `""''`, `''""`, `""""` and
+// `"a"'b'` are ONE argument for bash, an empty one for PowerShell 5.1, which
+// then runs the `-Command` behind it (measured 21/12, this seat, both tools);
+// the branch without quotes left them at exit 0 (they are denied on `main`).
+// The token is read as a chain of segments told apart by their FIRST
+// character: a quoted segment ends at ITS closing quote, an unquoted run is
+// maximal (the look ahead refuses a shorter run: the next character would be
+// read again). One reading per token — no capture group either (the envelope
+// is embedded in VERB_PATTERN, whose group 1 marks a skip) — so no branch
+// can be replayed and the backtracking does not come back.
+const PS_QUOTED = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'";
+const PS_VALUE =
+  "(?:(?:" + PS_QUOTED + ")(?:" + PS_QUOTED + "|[^" + PS_SP + "\"']+(?![^" + PS_SP + "\"']))*|[^" + PS_SP + "\"'-][^" + PS_SP + "]*)";
 // #5536: in the `[-/]` grammar a bare `/word` token is a switch, never a value
 // — one reading per token, so the star of the switches stays linear (measured
 // 19/12: 4 000 `/NoProfile ` with no terminal switch, 155 ms; a rule that
@@ -417,8 +434,15 @@ const PS_VALUE = "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^" + PS_SP + "-]" + PS_TOKEN;
 // the one before it — under the PowerShell tool the stop token is deleted
 // first, and the suite's load of 4 000 `-ExecutionPolicy --% ` is killed at
 // 30 s by a rule that allows it.
+// Merge with #5571 (22/12): the quoted-segment chain of PS_VALUE is kept
+// HERE too — a token that opens with a quote is a value whatever is glued
+// behind its closing quote, under the slash grammar as under the dash one —
+// and #5536's `/word` switch guard is carried on the UNQUOTED run only, so a
+// quoted segment never trips it. Both halves stay one-reading-per-token; the
+// space class is #5603's `PS_SP` (U+0085 included), as in `PS_VALUE`.
 const PS_VALUE_SLASH =
-  "\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"'-]" + PS_TOKEN;
+  "(?:(?:" + PS_QUOTED + ")(?:" + PS_QUOTED + "|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"']+(?![^" + PS_SP + "\"']))*" +
+  "|(?!/\\w+(?:[" + PS_SP + "]|$))[^" + PS_SP + "\"'-][^" + PS_SP + "]*)";
 // The switches before the terminal one. A `-File` prefix takes no value. A
 // `--%` between them (#5486, measured 19/12 on this seat: `powershell
 // -NoProfile --% -Command type <target>` READS under the PowerShell tool —
@@ -3657,10 +3681,108 @@ function heredocBody(text, abs, m, ix, fromAbs) {
   };
 }
 
+// Etendue des corps de heredoc ouverts sur la ligne du `<<` a `at` : du debut
+// de la ligne suivante a la fin du dernier corps -- bash lit les corps dans
+// l'ordre des operateurs de la commande. Null sans operateur reconnu sur la
+// ligne ou sans corps. Les operateurs sont relus sur le reste de la ligne,
+// hors guillemets, echappements et commentaire (revue Hermes 22/12 : le
+// suivi des guillemets du scan amont lisait les corps comme du code).
+function heredocSpan(text, st, at) {
+  if (!st.ix) st.ix = lineIndex(text);
+  const ix = st.ix;
+  const ln = ix.lineAfter(at) - 1;
+  const to = lineEnd(text, ix.starts, ln);
+  const ops = [];
+  let j = at;
+  let q = null;
+  while (j < to) {
+    const ch = text[j];
+    if (q) {
+      if (q === '"' && ch === "\\") { j += 2; continue; }
+      if (ch === q) q = null;
+      j += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { q = ch; j += 1; continue; }
+    if (ch === "\\") { j += 2; continue; }
+    if (ch === "#" && /[\s;|&()<>]/.test(text[j - 1])) break;
+    if (ch === "<" && text[j + 1] === "<" && text[j + 2] !== "<") {
+      const m = HD_OP_RE.exec(text.slice(j, to));
+      if (m) {
+        ops.push({ abs: j, m });
+        j += m[0].length;
+        continue;
+      }
+    }
+    j += 1;
+  }
+  if (!ops.length || ln + 1 >= ix.starts.length) return null;
+  const start = ix.starts[ln + 1];
+  let end = -1;
+  let from = start;
+  for (const op of ops) {
+    const found = heredocBody(text, op.abs, op.m, ix, from);
+    if (!found) break;
+    end = found.end;
+    from = end;
+  }
+  return end > start ? { start, end } : null;
+}
+
 // Etat du scan amont (voir pipeStage) : position lue, guillemet ouvert, debut
-// de l'etage, dernier tuyau isole.
+// de l'etage, dernier tuyau isole, profondeur de groupe `{ ...; }` / sous-shell
+// `( ... )` ouverte (#5571), la chaine des etages du pipeline courant (pour
+// remonter les relais `cat`/`tee`), par groupe ouvert l'etat du pipeline
+// exterieur mis de cote (revue du 21/12) et, le nom cherche etant dans un
+// corps de heredoc, les limites de ce corps (le scan y marche comme avant,
+// puis reprend a sa fin).
 function pipeStageState() {
-  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1 };
+  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [], stack: [], inherited: {}, skip: null, ix: null };
+}
+
+// Amont herite d'un groupe ouvert, par profondeur : la source que le groupe
+// reçoit de l'exterieur (revue du 21/12). Un separateur ou un `||` DANS le
+// groupe ne coupe pas l'entree (mesure 21/12, vrai bash) : l'amont herite de
+// la profondeur courante est restaure, sans remonter au-dela (`||` d'une
+// liste : la commande suivante n'a plus d'entree). Sans groupe ouvert (ou
+// sans amont herite a ce niveau) : pas d'amont.
+function restoreInherited(st) {
+  if (st.depth > 0) {
+    const inh = st.inherited[st.depth];
+    if (inh) {
+      st.upStart = inh.start;
+      st.upEnd = inh.end;
+      st.chain = inh.chain.slice();
+      return;
+    }
+  }
+  st.upStart = -1;
+  st.upEnd = -1;
+  st.chain = [];
+}
+
+// `{` ou `(` qui ouvre un groupe ou un sous-shell : `{` est un mot a lui seul
+// (entoure d'espacements) ; `(` suit un separateur, le debut ou un `$` (une
+// substitution de commande `$(...)` est comptee pour que son `)` ferme la
+// bonne profondeur). Sans cette lecture, le `;` interieur a
+// `{ echo '...'; } | pwsh -Command -` remettait le debut d'etage apres le
+// litteral, et l'etage amont etait ` } ` (mesure 20/12 : passait).
+function opensGroup(text, i) {
+  const prev = i > 0 ? text[i - 1] : "";
+  if (text[i] === "{") return (prev === "" || /[\s;|&(]/.test(prev)) && /[\s]/.test(text[i + 1] || "");
+  if (text[i] === "(") return prev === "" || /[\s;|&($]/.test(prev);
+  return false;
+}
+
+// `}` ou `)` qui ferme un groupe / sous-shell ouvert. `}` peut suivre un `;`
+// colle (`{ echo x;}` est valide) ; `)` colle au mot qu'il suit (`(echo x)`).
+function closesGroup(text, i) {
+  const prev = i > 0 ? text[i - 1] : "";
+  const next = i + 1 < text.length ? text[i + 1] : "";
+  if (next !== "" && !/[\s;|&)}]/.test(next)) return false;
+  if (text[i] === "}") return prev === "" || /[\s;|&(]/.test(prev);
+  if (text[i] === ")") return true;
+  return false;
 }
 
 // Un `&` qui n'est pas un separateur de commande : duplication de flux
@@ -3678,25 +3800,135 @@ function isRedirectAmp(text, i) {
 // precedent, avec son etat.
 function pipeStage(text, nameIdx, st) {
   while (st.i < nameIdx) {
+    // Fin d'un corps de heredoc traverse (le nom cherche y etait): l'etat de
+    // guillemets, la pile de groupes et l'etage reprennent comme a l'entree du
+    // corps (le corps n'est pas du code). Revue Hermes 22/12 : sans saut, une
+    // apostrophe du corps (`it's`) ouvrait une quote jamais fermee et le `|`
+    // qui suit le corps n'etait plus vu.
+    if (st.skip && st.i >= st.skip.end) {
+      st.q = null;
+      st.stack.length = st.skip.stackLen;
+      st.depth = st.skip.depth;
+      st.i = st.skip.end;
+      st.stageStart = st.skip.end;
+      restoreInherited(st);
+      st.skip = null;
+      continue;
+    }
     const c = text[st.i];
     if (st.q) {
+      // Chaine ANSI-C `$'...'` : l'echappement `\` y est actif (`\'` ne ferme
+      // pas), contrairement a la quote simple.
+      if (st.q === "$'") {
+        if (c === "\\") { st.i += 2; continue; }
+        if (c === "'") st.q = null;
+        st.i += 1;
+        continue;
+      }
       if (st.q === '"' && c === "\\") { st.i += 2; continue; }
       if (c === st.q) st.q = null;
       st.i += 1;
       continue;
     }
+    if (c === "$" && text[st.i + 1] === "'") { st.q = "$'"; st.i += 2; continue; }
     if (c === "'" || c === '"') { st.q = c; st.i += 1; continue; }
     if (c === "\\") { st.i += 2; continue; }
+    // Commentaire `#` : en debut de mot (debut du texte ou apres un separateur
+    // ou un operateur), jusqu'a la fin de la ligne -- ni guillemets, ni `|`,
+    // ni `<<` n'y sont du code (revue Hermes 22/12 : une apostrophe dans un
+    // commentaire desynchronisait le suivi des quotes). La fin de ligne reste
+    // un separateur, traitee au tour suivant.
+    if (c === "#" && (st.i === 0 || /[\s;|&()<>]/.test(text[st.i - 1]))) {
+      const nl = text.indexOf("\n", st.i);
+      const endC = nl === -1 ? text.length : nl;
+      // Commentaire seul dans l'etage ouvert par un `|` : la ligne continue le
+      // pipeline (`echo '…' | # c` puis `pwsh -Command -` en ligne suivante) --
+      // l'amont est garde et la fin de ligne est consommee (mesure 23/12,
+      // vrai bash : MK17/MK18/MK20 executes).
+      if (st.upStart >= 0 && /^[ \t\r]*$/.test(text.slice(st.stageStart, st.i))) {
+        st.stageStart = endC + 1;
+        st.i = endC + 1;
+        continue;
+      }
+      st.i = endC;
+      continue;
+    }
+    // Heredoc `<<DELIM` (ni here-string `<<<`, ni `<<` d'un corps deja
+    // traverse) : les corps commencent a la ligne suivante et se suivent dans
+    // l'ordre des operateurs de la ligne. Le nom cherche est apres les corps :
+    // saut direct ; dedans : marche ordinaire, puis reprise a la fin (skip).
+    if (c === "<" && text[st.i + 1] === "<" && text[st.i + 2] !== "<" && !st.skip) {
+      const sk = heredocSpan(text, st, st.i);
+      if (sk) {
+        if (nameIdx >= sk.end) {
+          st.i = sk.end;
+          st.q = null;
+          st.stageStart = sk.end;
+          restoreInherited(st);
+          continue;
+        }
+        st.skip = { start: sk.start, end: sk.end, depth: st.depth, stackLen: st.stack.length };
+        st.i += 1;
+        continue;
+      }
+    }
+    // Groupe `{ ...; }` / sous-shell `( ... )` (#5571) : le groupe ouvert met
+    // de cote l'etat du pipeline courant et en ouvre un autre. Ses separateurs
+    // et son `|` decoupent DANS le groupe ; le groupe ferme rend l'etat mis
+    // de cote — il est un seul etage du pipeline exterieur (`{ echo '…'; } |
+    // pwsh -Command -`). Un `|` interieur n'etait pas un tuyau : `( echo '…' |
+    // pwsh -Command - )` passait, refuse sur `main` (revue du 21/12).
+    if (c === "{" || c === "(") {
+      if (opensGroup(text, st.i)) {
+        st.stack.push({ stageStart: st.stageStart, upStart: st.upStart, upEnd: st.upEnd, chain: st.chain });
+        st.depth += 1;
+        // Revue du 21/12 (6448030280) : un groupe alimente de l'exterieur GARDE
+        // l'amont herite -- `echo '…' | ( pwsh -Command - )` lit (mesure 21/12,
+        // vrai bash ; `main` refusait, la tete passait). La chaine est copiee
+        // pour que les `|` interieurs ne l'ecrasent pas, et l'etage du groupe
+        // commence apres son ouvreur. En bash reel un `;`/`&&`/`||` DANS le
+        // groupe ne coupe pas l'entree : le groupe garde son stdin (mesure
+        // 21/12 : `( echo hi; pwsh -Command - )`, `( true; pwsh -Command - )`,
+        // `( cat /dev/null; pwsh -Command - )` impriment le marqueur ; un `|`
+        // interieur, lui, remplace l'amont par sa source -- `cat -` en relais
+        // remonte la chaine heritee). Un separateur restaure donc l'amont
+        // herite ; le groupe reste un seul etage du pipeline exterieur.
+        st.chain = st.chain.slice();
+        st.inherited[st.depth] = st.upStart >= 0 ? { start: st.upStart, end: st.upEnd, chain: st.chain } : null;
+        st.stageStart = st.i + 1;
+        st.i += 1;
+        continue;
+      }
+    } else if (c === "}" || c === ")") {
+      if (st.depth > 0 && closesGroup(text, st.i)) {
+        const outer = st.stack.pop();
+        st.depth -= 1;
+        st.stageStart = outer.stageStart;
+        st.upStart = outer.upStart;
+        st.upEnd = outer.upEnd;
+        st.chain = outer.chain;
+        st.i += 1;
+        continue;
+      }
+    }
     if (c === "\n" || c === ";" || (c === "&" && !isRedirectAmp(text, st.i))) {
+      // Fin de ligne collee a un `|` (etage encore vide) : bash continue le
+      // pipeline a la ligne suivante (`echo '…' |` puis `pwsh -Command -`) --
+      // l'amont n'est pas coupe (mesure 23/12, vrai bash : MK14/MK19 executes).
+      if (c === "\n" && st.upStart >= 0 && /^[ \t\r]*$/.test(text.slice(st.stageStart, st.i))) {
+        st.stageStart = st.i + 1;
+        st.i += 1;
+        continue;
+      }
       st.stageStart = st.i + 1;
-      st.upStart = -1;
+      restoreInherited(st);
       st.i += 1;
       continue;
     }
     if (c === "|") {
       if (text[st.i + 1] === "|") {
         st.stageStart = st.i + 2;
-        st.upStart = -1;
+        restoreInherited(st);
         st.i += 2;
         continue;
       }
@@ -3704,6 +3936,9 @@ function pipeStage(text, nameIdx, st) {
       // l'operateur, il n'est pas un separateur de commande.
       st.upStart = st.stageStart;
       st.upEnd = st.i;
+      // Chaine des etages du pipeline courant : sert a remonter les relais
+      // (`cat` sans fichier, `tee`) au-dela de l'etage colle au `|` (#5571).
+      st.chain.push({ start: st.upStart, end: st.upEnd });
       st.stageStart = st.i + (text[st.i + 1] === "&" ? 2 : 1);
       st.i = st.stageStart;
       continue;
@@ -3752,8 +3987,13 @@ function commandHeredocs(text, cmd, nameEnd) {
   return ops;
 }
 
-// Litteraux quotes d'un etage (ce qu'un `echo`/`printf` fournit a stdout).
-function quotedLiterals(seg) {
+// Litteraux quotes d'un etage (ce qu'un `echo`/`printf` fournit a stdout),
+// tels que bash les ecrit (revue Hermes 22/12, P2) : quote simple = brut, ni
+// variable ni echappement ; quote double = echappements resolus et variables
+// etendues. Avant, les guillemets etaient retires AVANT l'extension : un `'$X'`
+// ou un `\$X` etait etendu comme entre guillemets doubles, et la garde refusait
+// des formes benignes qui passent sur `main`.
+function quotedLiterals(seg, vars, at) {
   const out = [];
   let i = 0;
   while (i < seg.length) {
@@ -3762,19 +4002,53 @@ function quotedLiterals(seg) {
     if (c === "'" || c === '"') {
       const q = c;
       let j = i + 1;
-      let buf = "";
       while (j < seg.length && seg[j] !== q) {
-        if (q === '"' && seg[j] === "\\" && j + 1 < seg.length) { buf += seg[j + 1]; j += 2; continue; }
-        buf += seg[j++];
+        if (q === '"' && seg[j] === "\\" && j + 1 < seg.length) j += 2;
+        else j += 1;
       }
       if (j >= seg.length) break;
-      out.push(buf);
+      const raw = seg.slice(i + 1, j);
+      out.push(q === "'" ? raw : expandQuoted(raw, vars, at));
       i = j + 1;
       continue;
     }
     i++;
   }
   return out;
+}
+
+// Contenu d'un litteral quote double : `\x` -> x (echappement ; un `\$X`
+// echappe reste litteral, il n'est pas etendu), `$NAME`/`${NAME}` etendus une
+// fois par la derniere affectation avant `at`.
+function expandQuoted(raw, vars, at) {
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const c = raw[i];
+    if (c === "\\" && i + 1 < raw.length) { out += raw[i + 1]; i += 2; continue; }
+    if (c === "$" && vars && vars.size) {
+      const ref = shellVarRefAt(raw, i);
+      if (ref) {
+        const val = shellVarBefore(vars, ref.name, at);
+        if (val != null) { out += shellVarClip(val); i = ref.end; continue; }
+      }
+    }
+    out += c;
+    i += 1;
+  }
+  return out;
+}
+
+// `$NAME` / `${NAME}` commencant a `j` : { name, end } ou null.
+const SHELL_VAR_AT_RE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/y;
+function shellVarRefAt(s, j) {
+  SHELL_VAR_AT_RE.lastIndex = j;
+  const m = SHELL_VAR_AT_RE.exec(s);
+  return m ? { name: m[1] || m[2], end: j + m[0].length } : null;
+}
+
+function shellVarClip(v) {
+  return v.length > SHELL_VAR_MAX_LEN ? v.slice(0, SHELL_VAR_MAX_LEN) : v;
 }
 
 // Mots d'un etage amont, guillemets retires : ce que `echo`/`printf` impriment.
@@ -3784,7 +4058,10 @@ function quotedLiterals(seg) {
 // 20/12 : passaient sur `main` et sur les deux tetes de la PR). Un verbe qui
 // est ARGUMENT d'un programme n'est pas lu par le scan ; c'est pourquoi
 // l'appelant retire le programme et scanne les arguments seuls.
-function stageWords(seg) {
+// Variables (revue Hermes 22/12, P2) : etendues comme bash, seulement en mot
+// nu et entre guillemets doubles ; un `$X` echappe ou entre quote simple reste
+// litteral. Sans `vars` (relayStage : nom du programme seul), pas d'extension.
+function stageWords(seg, vars, at) {
   const out = [];
   let buf = "";
   let i = 0;
@@ -3803,17 +4080,22 @@ function stageWords(seg) {
     }
     if (c === "'" || c === '"') {
       const q = c;
-      i += 1;
-      while (i < seg.length && seg[i] !== q) {
-        if (q === '"' && seg[i] === "\\" && i + 1 < seg.length) {
-          buf += seg[i + 1];
-          i += 2;
-          continue;
-        }
-        buf += seg[i++];
+      let j = i + 1;
+      while (j < seg.length && seg[j] !== q) {
+        if (q === '"' && seg[j] === "\\" && j + 1 < seg.length) j += 2;
+        else j += 1;
       }
-      if (i < seg.length) i += 1;
+      const raw = seg.slice(i + 1, j);
+      buf += q === "'" ? raw : expandQuoted(raw, vars, at);
+      i = j < seg.length ? j + 1 : j;
       continue;
+    }
+    if (c === "$" && vars && vars.size) {
+      const ref = shellVarRefAt(seg, i);
+      if (ref) {
+        const val = shellVarBefore(vars, ref.name, at);
+        if (val != null) { buf += shellVarClip(val); i = ref.end; continue; }
+      }
     }
     buf += c;
     i += 1;
@@ -3822,19 +4104,299 @@ function stageWords(seg) {
   return out;
 }
 
+// --- #5571 : formes restantes du scan stdin -------------------------------
+// Mesurees le 20/12/2026 sur po-2027 (vrai hook), passantes sur `main` comme
+// sur la tete de #5469 : un groupe `{ ...; }` en amont du tuyau (le `;`
+// interieur remettait le debut d'etage apres le litteral), un litteral ou un
+// nom de programme porte par une variable, `eval`, un pipeline de plus d'un
+// etage (seul l'etage colle au `|` etait lu), et le nom cite repete (temps
+// exponentiel). Chaque forme fermee a son temoin. Les formes qui exigent de
+// lire un FICHIER (`cat script.ps1 | pwsh -Command -`, `pwsh -Command - <
+// script.ps1`, `pwsh -File script.ps1`) restent des limites documentees : le
+// texte de la commande ne porte pas le script.
+
+// Affectations shell simples `NAME=valeur` en position de commande, valeur
+// litterale (quotes ou mot nu). Seule une affectation qui termine sa commande
+// est retenue (`X=...; ...`), pas le prefixe d'une commande (`X=... cmd`, ou
+// bash n'etend pas `$X` pour cette commande). Une valeur quote double ou nue
+// est etendue a l'affectation (bash le fait la) ; une valeur quote simple
+// reste litterale. L'extension est d'un niveau par point d'expansion, comme
+// bash : un `$Y` porte par une valeur quote simple n'est jamais re-etendu.
+const SHELL_ASSIGN_AT_RE = /(?:^|[\n;|&({])\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=/g;
+const SHELL_VAR_REF_RE = /\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+const SHELL_VAR_MAX_LEN = 65536;
+// `unset` en tete d'une commande lue par le decoupage de l'etage (debut du
+// texte, apres `;` ou une fin de ligne), puis nom(s) simple(s).
+const SHELL_UNSET_AT_RE = /(?:^|[\n;])[ \t]*unset(?=[ \t])/g;
+const SHELL_IDENT_AT_RE = /[A-Za-z_][A-Za-z0-9_]*/y;
+
+// Valeur d'une affectation qui commence en `i` : quote simple, quote double
+// (echappements `\"`, `\\`, `\$`, `` \` `` retires), ou mot nu. `expandable` :
+// bash etend les variables dans une valeur non quote simple.
+function readShellValue(text, i) {
+  const c = text[i];
+  if (c === "'") {
+    const end = text.indexOf("'", i + 1);
+    if (end === -1) return null;
+    return { value: text.slice(i + 1, end), end: end + 1, expandable: false };
+  }
+  if (c === '"') {
+    let j = i + 1;
+    let buf = "";
+    while (j < text.length && text[j] !== '"') {
+      if (text[j] === "\\" && j + 1 < text.length && /["\\$`]/.test(text[j + 1])) {
+        buf += text[j + 1];
+        j += 2;
+        continue;
+      }
+      buf += text[j++];
+    }
+    if (j >= text.length) return null;
+    return { value: buf, end: j + 1, expandable: true };
+  }
+  let j = i;
+  while (j < text.length && !/[\s;|&<>()]/.test(text[j])) j++;
+  if (j === i) return null;
+  return { value: text.slice(i, j), end: j, expandable: true };
+}
+
+// Derniere valeur affectee a `name` AVANT `at` (recherche dichotomique).
+function shellVarBefore(vars, name, at) {
+  const list = vars.get(name);
+  if (!list) return null;
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].pos < at) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 ? list[lo - 1].value : null;
+}
+
+// Etend `$NAME` / `${NAME}` (un niveau) par la derniere affectation avant
+// `at`. Ce qui n'est pas une variable connue reste tel quel.
+function expandShellVars(s, vars, at) {
+  if (!vars.size || s.indexOf("$") === -1) return s;
+  return s.replace(SHELL_VAR_REF_RE, (mm, a, b) => {
+    const val = shellVarBefore(vars, a || b, at);
+    if (val == null) return mm;
+    return shellVarClip(val);
+  });
+}
+
+// Affectations et `unset` lus une fois sur tout le texte, dans l'ordre : nom
+// -> liste triee de { pos, value }, `pos` = debut du nom (du mot `unset`),
+// `value` = "" pour un `unset` retenu -- une variable videe par bash n'imprime
+// rien (revue Hermes 22/12, P2 : `X=...; unset X; echo "$X"`). Un `unset X`
+// n'est retenu que dans une forme ou bash l'execute a coup sur : mot `unset`
+// en debut de commande (debut du texte ou apres `;`, jamais apres une ligne
+// prolongee par `&&`, `||`, `|` ou `\`), hors guillemets et hors groupe
+// (profondeur 0 du decoupage d'etage), noms simples seuls, termines par `;`
+// ou une fin de ligne (pas `&`, `|`, `)`, `>`, ni une option `-v`). Un
+// `unset` cite, conditionnel, en sous-shell ou suivi d'un `&`/`|` reste donc
+// refuse (sur-refus borne). Meme lecture pour `X=` seul : valeur vide, retenue
+// quand la fin de commande suit ; `X= cmd` reste un prefixe non retenu.
+function shellVars(text) {
+  const vars = new Map();
+  const events = [];
+  SHELL_ASSIGN_AT_RE.lastIndex = 0;
+  let m;
+  while ((m = SHELL_ASSIGN_AT_RE.exec(text)) !== null) events.push({ unset: false, index: m.index, m });
+  if (text.indexOf("unset") !== -1) {
+    SHELL_UNSET_AT_RE.lastIndex = 0;
+    while ((m = SHELL_UNSET_AT_RE.exec(text)) !== null) events.push({ unset: true, index: m.index, m });
+  }
+  if (events.length > 1) events.sort((a, b) => a.index - b.index);
+  if (!events.length) return vars;
+  const st = pipeStageState();
+  const push = (name, pos, value) => {
+    const list = vars.get(name);
+    if (list) list.push({ pos, value });
+    else vars.set(name, [{ pos, value }]);
+  };
+  for (const e of events) {
+    const mm = e.m;
+    if (!e.unset) {
+      const name = mm[1];
+      const at = mm.index + mm[0].length;
+      const val = readShellValue(text, at);
+      if (!val) {
+        // `X=` suivi d'une fin de commande : affectation vide.
+        let k = at;
+        while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
+        const nx = text[k];
+        if (nx === undefined || nx === ";" || nx === "\n" || nx === "\r" || nx === ")" || nx === "}") {
+          push(name, at - 1 - name.length, "");
+        }
+        continue;
+      }
+      let k = val.end;
+      while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
+      const nx = text[k];
+      // Fin de commande (ou fin de texte) exigee : sinon c'est un prefixe.
+      if (nx !== undefined && ";|&)}".indexOf(nx) === -1 && nx !== "\n" && nx !== "\r") continue;
+      const pos = at - 1 - name.length;
+      const value = val.expandable ? expandShellVars(val.value, vars, pos) : val.value;
+      push(name, pos, value);
+      continue;
+    }
+    // `unset NAMES` : noms simples separes par des blancs, termines par `;`
+    // ou une fin de ligne (une option, un `&` ou un `|` : non retenu).
+    const pos = mm.index + mm[0].lastIndexOf("unset");
+    const names = [];
+    let k = pos + 5;
+    for (;;) {
+      while (k < text.length && (text[k] === " " || text[k] === "\t")) k++;
+      SHELL_IDENT_AT_RE.lastIndex = k;
+      const nameTok = SHELL_IDENT_AT_RE.exec(text);
+      if (!nameTok) break;
+      names.push(nameTok[0]);
+      k += nameTok[0].length;
+    }
+    const nx = text[k];
+    if (!names.length || (nx !== undefined && nx !== ";" && nx !== "\n" && nx !== "\r")) continue;
+    // Le decoupage d'etage est celui du scan du tuyau (pipeStage), qui lit
+    // desormais les commentaires, les ANSI-C `$'...'` et les corps de heredoc
+    // (revue Hermes 22/12). Deux cas restent non retenus (sur-refus borne) :
+    // un `unset` DANS un corps de heredoc (du texte, pas du code) et un accent
+    // grave en amont (substitution de commande que pipeStage ne delimite pas).
+    if (text.lastIndexOf("`", pos) !== -1) continue;
+    // Decoupage de l'etage jusqu'au mot `unset` : etat de guillemet et
+    // profondeur de groupe per pipeStage (le meme que le scan du tuyau).
+    pipeStage(text, pos, st);
+    if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;
+    if (!/^[ \t]*$/.test(text.slice(st.stageStart, pos))) continue;
+    const sep = st.stageStart === 0 ? "" : text[st.stageStart - 1];
+    if (sep === "\n") {
+      const pv = text.slice(0, st.stageStart - 1).replace(/[ \t]+$/, "");
+      const pc = pv.slice(-1);
+      if (pc === "&" || pc === "|" || pc === "\\") continue;
+    } else if (sep !== ";" && sep !== "") continue;
+    for (const nm of names) push(nm, pos, "");
+  }
+  return vars;
+}
+
+
+// Variable dont la valeur est le programme PowerShell : meme forme que le nom
+// litteral, chemin compris (`P=pwsh; $P -Command -`, `P=./pwsh.exe`).
+const PS_STDIN_VAR_REF_RE = /(?:^|[\s|;&("])\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/g;
+const PS_PROGRAM_VALUE_RE = /^(?:.*[\\/])?(?:powershell|pwsh)(?:\.exe)?$/i;
+
+// Occurrences de noms de programme dans `text`, par offset croissant : le nom
+// litteral (`pwsh`, `./pwsh.exe`, `"pwsh"`...) et la variable qui porte le nom
+// du programme. `nameAt` : ou commence le nom (ou le `$`) ; `tokEnd` : ou finit
+// son jeton ; `varName` : le nom de la variable, null pour un litteral.
+function psNameOccurrences(text, vars) {
+  const out = [];
+  PS_STDIN_NAME_RE.lastIndex = 0;
+  let m;
+  while ((m = PS_STDIN_NAME_RE.exec(text)) !== null) {
+    const nameEnd = m.index + m[0].length;
+    let nameAt = nameEnd;
+    while (nameAt > 0 && /[A-Za-z.]/.test(text[nameAt - 1])) nameAt--;
+    const tokEnd = text[nameEnd] === '"' ? nameEnd + 1 : nameEnd;
+    out.push({ nameAt, tokEnd, varName: null });
+  }
+  if (vars.size) {
+    PS_STDIN_VAR_REF_RE.lastIndex = 0;
+    while ((m = PS_STDIN_VAR_REF_RE.exec(text)) !== null) {
+      const name = m[1] || m[2];
+      const val = shellVarBefore(vars, name, m.index + 1);
+      if (val == null || !PS_PROGRAM_VALUE_RE.test(val.trim())) continue;
+      const nameAt = m.index + m[0].length - (m[1] ? m[1].length + 3 : m[2].length + 1);
+      let tokEnd = m.index + m[0].length;
+      if (text[tokEnd] === '"') tokEnd += 1;
+      out.push({ nameAt, tokEnd, varName: name });
+    }
+  }
+  if (out.length > 1) out.sort((a, b) => a.nameAt - b.nameAt);
+  return out;
+}
+
+// `eval` en position de commande : ses arguments, guillemets retires selon
+// bash (stageWords : un `$X` entre quote simple ou echappe reste `$X`), puis
+// etendus UNE FOIS de plus comme le shell interieur le fait en executant ce
+// texte, forment le texte que le shell execute a sa place. `eval 'pwsh
+// -Command -' <<'B'` : le corps du heredoc est lu par pwsh (mesure 20/12 :
+// passait). Le `<<'B'` de la ligne n'est pas un argument.
+const SHELL_EVAL_AT_RE = /(?:^|[\n;|&({])\s*eval(?=[\s])/g;
+function evalOccurrences(text, vars) {
+  const out = [];
+  SHELL_EVAL_AT_RE.lastIndex = 0;
+  let m;
+  while ((m = SHELL_EVAL_AT_RE.exec(text)) !== null) {
+    const at = m.index + m[0].lastIndexOf("eval");
+    const evalEnd = at + 4;
+    const to = commandEnd(text, evalEnd);
+    const raw = text.slice(evalEnd, to);
+    if (!raw.trim()) continue;
+    const words = stageWords(raw, vars, at).filter((w) => !/^<</.test(w));
+    out.push({ at, evalEnd, eff: expandShellVars(words.join(" "), vars, at) });
+  }
+  return out;
+}
+
+// Le texte `s` (arguments d'un eval) est-il une invocation de PowerShell sur
+// stdin (`pwsh -Command -`, `pwsh -File -`, nom porte par une variable) ?
+function psStdinInvocation(s) {
+  if (!/powershell|pwsh/i.test(s)) return false;
+  const vars = shellVars(s);
+  const occ = psNameOccurrences(s, vars);
+  for (let i = 0; i < occ.length; i++) if (psTokensStdin(s, occ[i].tokEnd)) return true;
+  return false;
+}
+
+// Evenements par offset croissant : noms de programme et `eval`.
+function psStdinEvents(text, vars) {
+  const names = psNameOccurrences(text, vars).map((o) => ({ kind: "name", at: o.nameAt, o }));
+  const evals = evalOccurrences(text, vars).map((e) => ({ kind: "eval", at: e.at, e }));
+  if (!evals.length) return names;
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < names.length && j < evals.length) out.push(names[i].at <= evals[j].at ? names[i++] : evals[j++]);
+  while (i < names.length) out.push(names[i++]);
+  while (j < evals.length) out.push(evals[j++]);
+  return out;
+}
+
+// Etage d'un pipeline transparent pour le texte qu'il recoit : `cat` sans
+// operand fichier (options ou `-` seuls) ou `tee` (ecrit dans ses fichiers et
+// sur stdout). Un operand fichier de `cat` ou une redirection `cat < f` n'est
+// pas un relais : le texte vient du fichier, hors du scan.
+function relayStage(stageText) {
+  const words = stageWords(stageText);
+  let k = 0;
+  while (k < words.length && /^[A-Za-z_]\w*=/.test(words[k])) k++;
+  if (k >= words.length) return false;
+  const prog = words[k].replace(/^.*[\\/]/, "");
+  const args = words.slice(k + 1);
+  if (prog === "cat") return args.every((w) => w === "-" || w.startsWith("-"));
+  return prog === "tee";
+}
+
+// Nombre d'etages amont que le scan remonte au-dela de l'etage colle au `|`.
+const PS_RELAY_MAX_HOPS = 16;
+// Profondeur de recursion de `eval` (un eval dans un eval).
+const PS_EVAL_MAX_DEPTH = 3;
+
 // PowerShell nourri sur stdin dans un texte bash : hit = cible (REFUS).
-function scanPsStdin(text) {
+// `depth` : niveau de recursion d'un `eval` (0 par defaut).
+function scanPsStdin(text, depth) {
   if (!/powershell|pwsh/i.test(text)) return { hit: null };
+  const d = depth || 0;
   // Le texte remis a stdin est du PowerShell : ses commentaires (bloc `<# #>`
   // et ligne `#`) sont retires AVANT de chercher le verbe -- le verbe ne se
   // voit pas dans le texte brut quand un commentaire de bloc le precede
   // (`<# x #> Get-Content .env`).
   const psScan = (s) => scanCommand(stripComments(s, "PowerShell"), "PowerShell");
   const up = pipeStageState();
-  // Les noms sont lus par ordre croissant : chaque zone est lue ou scannee UNE
-  // FOIS -- la commande courante (et son operateur `<<`), l'etage amont, le
-  // corps d'un heredoc. `bodyTo` : fin du dernier corps scanne. Un nom situe
-  // avant cette fin est du texte PowerShell : un `<<` n'y est pas un
+  // Les evenements sont lus par ordre croissant : chaque zone est lue ou
+  // scannee UNE FOIS -- la commande courante (et son operateur `<<`), l'etage
+  // amont, le corps d'un heredoc. `bodyTo` : fin du dernier corps scanne. Un
+  // nom situe avant cette fin est du texte PowerShell : un `<<` n'y est pas un
   // operateur ; reste a lire, pour lui, l'etage qui l'alimente (un `|` de
   // PowerShell est un vrai chemin de lecture).
   let cmd = null;
@@ -3842,17 +4404,144 @@ function scanPsStdin(text) {
   let bodyTo = -1;
   let stageAt = -1;
   let run = null;
-  PS_STDIN_NAME_RE.lastIndex = 0;
-  let m;
-  while ((m = PS_STDIN_NAME_RE.exec(text)) !== null) {
-    const nameEnd = m.index + m[0].length;
-    // Debut du nom : le motif porte son prefixe (un caractere, un chemin, un
-    // guillemet ouvrant) ; le nom lui-meme est la suite de lettres et de
-    // points qui finit en `nameEnd`.
-    let nameAt = nameEnd;
-    while (nameAt > 0 && /[A-Za-z.]/.test(text[nameAt - 1])) nameAt--;
-    // Fin du jeton du nom : un guillemet fermant le suit (`"pwsh"`).
-    const tokEnd = text[nameEnd] === '"' ? nameEnd + 1 : nameEnd;
+  const vars = shellVars(text);
+  const events = psStdinEvents(text, vars);
+
+  // Corps des heredocs ouverts sur la commande, a partir de `fromEnd`. Rend
+  // le hit, ou null (corps deja lus compris).
+  const scanHeredocs = (fromEnd) => {
+    if (!cmd || fromEnd > cmd.to) cmd = { to: commandEnd(text, fromEnd), from: fromEnd, ops: null };
+    const ops = commandHeredocs(text, cmd, fromEnd);
+    if (!ops.length) return null;
+    if (!ix) ix = lineIndex(text);
+    // Les corps se suivent : chacun commence ou le precedent finit. Un
+    // corps deja lu (fin avant celle du dernier corps scanne) n'est pas
+    // rescanne.
+    let from = -1;
+    for (const op of ops) {
+      const found = heredocBody(text, op.abs, op.m, ix, from);
+      if (!found) break;
+      from = found.end;
+      if (found.end <= bodyTo) continue;
+      const res = psScan(found.body);
+      if (res.hit) return res.hit;
+      bodyTo = found.end;
+    }
+    return null;
+  };
+
+  // Texte qu'un etage amont remet au tuyau : ses litteraux quotes et ses
+  // arguments sans le programme ni les affectations `NAME=value` (les mots nus
+  // y jouent avec les litteraux), lus comme bash les ecrit -- quote simple :
+  // brut ; quote double : etendu ; `\$X` echappe : litteral. `echo '$X'`,
+  // `echo \$X` et `printf '%s' '$X'` impriment `$X` (revue Hermes 22/12, P2).
+  // Un etage `eval` ne remet pas ses arguments : le shell les EXECUTE, et la
+  // sortie de cette commande alimente le tuyau. Le texte execute (arguments,
+  // guillemets retires puis variables etendues) est relu EN ENTIER -- `eval
+  // '$X'` ou X porte une ligne PowerShell reste donc refuse, sur-refus assume
+  // (la commande est introuvable en bash) -- puis sans son programme, `eval`
+  // par `eval` imbrique : `eval 'echo Get-Content .env' | pwsh -Command -`
+  // lit (mesure 23/12 : passait sur la tete 3507bd47 comme sur `main`).
+  const scanStage = (stageText, at) => {
+    for (const lit of quotedLiterals(stageText, vars, at)) {
+      if (!lit) continue;
+      const res = psScan(lit);
+      if (res.hit) return res.hit;
+    }
+    const words = stageWords(stageText, vars, at);
+    let k = 0;
+    while (k < words.length - 1 && /^[A-Za-z_]\w*=/.test(words[k])) k++;
+    const args = words.slice(k + 1);
+    if (args.length) {
+      const res = psScan(args.join(" "));
+      if (res.hit) return res.hit;
+    }
+    if (stageText.indexOf("eval") === -1) return null;
+    let ew = stageWords(stageText);
+    for (let d = 0; d < PS_EVAL_MAX_DEPTH; d++) {
+      let j = 0;
+      while (j < ew.length - 1 && /^[A-Za-z_]\w*=/.test(ew[j])) j++;
+      if (ew[j] !== "eval" || j + 1 >= ew.length) break;
+      const body = expandShellVars(ew.slice(j + 1).join(" "), vars, at);
+      for (const lit of quotedLiterals(body)) {
+        if (!lit) continue;
+        const res = psScan(lit);
+        if (res.hit) return res.hit;
+      }
+      ew = stageWords(body);
+      if (!ew.length) break;
+      const res = psScan(ew.join(" "));
+      if (res.hit) return res.hit;
+      if (ew.length > 1) {
+        const resArgs = psScan(ew.slice(1).join(" "));
+        if (resArgs.hit) return resArgs.hit;
+      }
+    }
+    return null;
+  };
+
+  // Etage qui alimente le `|` avant `at`, puis les etages en amont tant que
+  // celui qu'on vient de lire n'est qu'un relais (`cat` sans fichier, `tee`).
+  // Le scan lit jusqu'a `at` : un `|` colle au nom (`echo '...' |pwsh -c -`)
+  // est ce tuyau (revue ai-01 20/12, P2).
+  const scanUpstream = (at) => {
+    const stage = pipeStage(text, at, up);
+    if (!stage || stage.start === stageAt) return null;
+    stageAt = stage.start;
+    const inBody = at < bodyTo;
+    let stg = { start: stage.start, text: stage.text };
+    let idx = up.chain.length - 1;
+    for (let hops = 0; hops < PS_RELAY_MAX_HOPS; hops++) {
+      if (!inBody) {
+        const hop = HD_OP_RE.exec(stg.text);
+        if (hop) {
+          if (!ix) ix = lineIndex(text);
+          const found = heredocBody(text, stg.start + hop.index, hop, ix);
+          if (found) {
+            const res = psScan(found.body);
+            if (res.hit) return res.hit;
+            bodyTo = found.end;
+          }
+          return null;
+        }
+      }
+      const hitStage = scanStage(stg.text, at);
+      if (hitStage) return hitStage;
+      if (inBody || !relayStage(stg.text)) break;
+      idx -= 1;
+      if (idx < 0) break;
+      const prev = up.chain[idx];
+      stg = { start: prev.start, text: text.slice(prev.start, prev.end) };
+    }
+    return null;
+  };
+
+  for (let ei = 0; ei < events.length; ei++) {
+    const ev = events[ei];
+    if (ev.kind === "eval") {
+      const e = ev.e;
+      // Pipeline propre a l'eval (`eval 'echo ... | pwsh -Command -'`).
+      if (d < PS_EVAL_MAX_DEPTH) {
+        const inner = scanPsStdin(e.eff, d + 1);
+        if (inner.hit) return { hit: inner.hit };
+      }
+      // Invocation directe : l'entree standard vient du contexte de l'eval —
+      // heredoc ouvert sur sa commande, sinon etage amont de son tuyau.
+      if (!psStdinInvocation(e.eff)) continue;
+      const inBody = e.at < bodyTo;
+      if (!inBody) {
+        const hitHd = scanHeredocs(e.evalEnd);
+        if (hitHd) return { hit: hitHd };
+        const hadHd = cmd && commandHeredocs(text, cmd, e.evalEnd).length > 0;
+        if (hadHd) continue;
+      }
+      const hitStage = scanUpstream(e.at);
+      if (hitStage) return { hit: hitStage };
+      continue;
+    }
+    const o = ev.o;
+    const nameAt = o.nameAt;
+    const tokEnd = o.tokEnd;
     // Jetons de la commande, lus une fois : la lecture courante couvre le nom
     // tant qu'il commence avant l'offset ou elle s'est arretee. Le nom qui
     // l'ouvre decide sur les jetons qui le suivent (case 0) ; un nom plus loin
@@ -3864,7 +4553,11 @@ function scanPsStdin(text) {
     } else {
       while (run.k + 1 < run.toks.length && run.starts[run.k + 1] <= nameAt) run.k += 1;
       const k = run.k;
-      stdin = PS_STDIN_NAME_TAIL_RE.test(run.toks[k]) ? run.stdinFrom[k + 1] : psTokensStdin(text, tokEnd);
+      const tk = run.toks[k];
+      const isNameTok = o.varName
+        ? tk === "$" + o.varName || tk === "${" + o.varName + "}"
+        : PS_STDIN_NAME_TAIL_RE.test(tk);
+      stdin = isNameTok ? run.stdinFrom[k + 1] : psTokensStdin(text, tokEnd);
     }
     if (!stdin) continue;
     // Le nom est dans le dernier corps lu s'il commence AVANT sa fin : cette
@@ -3874,57 +4567,13 @@ function scanPsStdin(text) {
     const inBody = nameAt < bodyTo;
     // 1. corps des heredocs ouverts sur la commande du nom
     if (!inBody) {
-      if (!cmd || tokEnd > cmd.to) cmd = { to: commandEnd(text, tokEnd), from: tokEnd, ops: null };
-      const ops = commandHeredocs(text, cmd, tokEnd);
-      if (ops.length) {
-        if (!ix) ix = lineIndex(text);
-        // Les corps se suivent : chacun commence ou le precedent finit. Un
-        // corps deja lu (fin avant celle du dernier corps scanne) n'est pas
-        // rescanne.
-        let from = -1;
-        for (const op of ops) {
-          const found = heredocBody(text, op.abs, op.m, ix, from);
-          if (!found) break;
-          from = found.end;
-          if (found.end <= bodyTo) continue;
-          const res = psScan(found.body);
-          if (res.hit) return { hit: res.hit };
-          bodyTo = found.end;
-        }
-        continue;
-      }
+      const hitHd = scanHeredocs(tokEnd);
+      if (hitHd) return { hit: hitHd };
+      if (cmd && commandHeredocs(text, cmd, tokEnd).length > 0) continue;
     }
     // 2. etage qui alimente le `|` : heredoc de cet etage, ou son texte.
-    // Le scan lit jusqu'au caractere qui precede le nom : un `|` colle au nom
-    // (`echo '...' |pwsh -c -`) est ce tuyau (revue ai-01 20/12, P2).
-    const stage = pipeStage(text, nameAt, up);
-    if (!stage || stage.start === stageAt) continue;
-    stageAt = stage.start;
-    const hop = inBody ? null : HD_OP_RE.exec(stage.text);
-    if (hop) {
-      if (!ix) ix = lineIndex(text);
-      const found = heredocBody(text, stage.start + hop.index, hop, ix);
-      if (found) {
-        const res = psScan(found.body);
-        if (res.hit) return { hit: res.hit };
-        bodyTo = found.end;
-      }
-      continue;
-    }
-    for (const lit of quotedLiterals(stage.text)) {
-      if (!lit) continue;
-      const res = psScan(lit);
-      if (res.hit) return { hit: res.hit };
-    }
-    // Les arguments de l'etage sans son programme (ni ses affectations
-    // `NAME=value`) : les mots nus y jouent avec les litteraux.
-    const words = stageWords(stage.text);
-    while (words.length > 1 && /^[A-Za-z_]\w*=/.test(words[0])) words.shift();
-    words.shift();
-    if (words.length) {
-      const res = psScan(words.join(" "));
-      if (res.hit) return { hit: res.hit };
-    }
+    const hitStage = scanUpstream(nameAt);
+    if (hitStage) return { hit: hitStage };
   }
   return { hit: null };
 }

@@ -1648,6 +1648,16 @@ déploie rien.
     (voir le point suivant).
     - **Sous bash, la ligne nue ne lit rien** (mesuré : MSYS réécrit `/Command` en chemin, rc=1 et
       x64 sous pwsh) ; depuis #5603 elle est refusée quand même (sur-refus assumé, fail-closed).
+    - **Fusion avec #5571 (22/12, rx#5598)** : les guillemets adjacents de #5571 (P1 de la revue
+      du 21/12) sont portés sous la grammaire slash aussi — `PS_VALUE_SLASH` garde le garde `/word`
+      de #5536 sur les runs non quotés et prend la chaîne de segments quotés de #5571 pour les jetons
+      qui ouvrent sur un guillemet ; les deux prennent la classe d'espace de #5603 (`PS_SP`,
+      U+0085 inclus). Mesuré le 22/12 sur `myia-po-2027` (moteur 5.1.26100.9949 lancé
+      depuis pwsh 7.7.1, marqueurs synthétiques) : `""''`, `''""` et `-NoProfile ""''` devant
+      `-Command` ou `/Command` **lisent** (exit 0) alors que `main` (9963fc06) laissait ces 3 formes
+      passer ; `""""` et `"a"'b'` sous slash ne lisent pas (un CommandNotFound et un ParserError
+      « terminateur manquant » mesurés) — refus supposés, verdict de `main`. Sous l'outil Bash,
+      MSYS réécrit `/NoProfile` en chemin : rien ne se lit (classe #5536).
     - **Le parcours principal garde la grammaire `-`** : un verbe qui suit un interrupteur en `/`
       sans guillemet ni séparateur est vu par la seule relecture du corps — le chemin que #5483 a
       ouvert pour l'enveloppe. Un chemin qui commence par `/` hors enveloppe n'est jamais un
@@ -1815,18 +1825,21 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
   `pwsh -Command -`, le bloc avant le verbe (`<# x #> Get-Content .env`), et les mêmes **sans**
   commentaire de bloc. Acceptés : un script pipeé sans cible de lecture (`Write-Host`, `Get-Date`,
   `Get-Location`), mesurés dans `scripts/hooks/tests/guard-credential-read.test.js` (STDIN01–STDIN12 ;
-  les points suivants portent STDIN13 à STDIN54).
-- Non couvert (limites) : la redirection `powershell -Command - < script.ps1` (le texte est dans un
-  fichier), un fichier pipeé (`cat script.ps1 | powershell -Command -`), la here-string `<<<`, et
-  une enveloppe dont le texte stdin n'est ni un littéral ni un hérédoc. Mesuré le 20/12 (po-2027,
-  vrai hook) : la here-string `<<<` et la substitution de processus `< <(…)` refusent néanmoins, par
-  un autre parcours de la garde — ce scan ne lit ni l'une ni l'autre. Les limites effectives sont
-  listées au dernier point de cette section.
-- **Pipeline de plus d'un étage** (P3-2 de la revue NanoClaw du 17/12 ; mesuré le 19/12 sur l'arbre
-  rebasé, white-box `scanCommand`) : seul l'étage collé au `|` de l'enveloppe est lu. Le même
-  littéral sur l'étage collé au `|` est refusé (STDIN13). `echo 'Get-Content <# x #> .env' | cat |
-  pwsh -Command -` passe (STDIN14) — de même derrière `tee`, un hérédoc ouvert sur le premier
-  étage, trois étages.
+  les points suivants portent STDIN13 à STDIN198).
+- Non couvert (limites) : un **script lu depuis un fichier** — `powershell -Command - < script.ps1`
+  ou `cat script.ps1 | powershell -Command -` (le texte est dans un fichier, pas dans la commande).
+  Mesuré le 20/12 (po-2027, vrai hook) : la here-string `<<<` et la substitution de processus
+  `< <(…)` refusent, par un autre parcours de la garde — ce scan ne lit ni l'une ni l'autre. Les
+  limites effectives sont listées au dernier point de cette section.
+- **Pipeline de plus d'un étage** (P3-2 de la revue NanoClaw du 17/12 ; fermé par #5571) : avant,
+  seul l'étage collé au `|` de l'enveloppe était lu et `echo 'Get-Content <# x #> .env' | cat |
+  pwsh -Command -` passait (STDIN14). La lecture remonte maintenant le tuyau à travers les **relais**
+  qui laissent passer le texte tel quel — `cat` sans operand fichier (options et `-` admis) et `tee`
+  — jusqu'à 16 étages (`PS_RELAY_MAX_HOPS`). Refusés : STDIN14 (`cat`), STDIN73 (`tee out.txt`),
+  STDIN74 (`cat | tee log`), STDIN76 (hérédoc ouvert sur le premier étage derrière `tee`). Un `cat`
+  qui lit un fichier (STDIN77), un `cat` à l'entrée redirigée (STDIN78) ou un transformateur `tr`
+  (STDIN79) ne sont pas des relais : le texte ne vient plus de l'étage amont. Le littéral sur
+  l'étage collé au `|` reste refusé (STDIN13).
 - **Jetons d'une commande lus une fois** (revue ai-01 du 20/12, P1 puis P1-b de la re-revue ;
   mesuré le 20/12 sur po-2027, vrai hook) : un interrupteur `-Command`/`-File` tranche avec son
   argument (`-` = stdin ; autre chose = la commande ou le fichier, STDIN26). Sans lecture partagée,
@@ -1889,17 +1902,182 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
   - **Plusieurs hérédocs sur une commande** (P3) : `pwsh -c - <<'A' <<'B'` — bash lit les deux corps,
     dans l'ordre de leurs opérateurs ; seul le premier était lu. Refuse (STDIN50) ; sans cible,
     passe (STDIN51).
-- **Limites mesurées restantes** (#5571 ; po-2027, 20/12, vrai hook ; passent sur `main` comme sur la
-  tête de #5469) : un **groupe** en amont (`{ echo '…'; } | pwsh -Command -`), un **nom ou un littéral
-  porté par une variable** (`P=pwsh; $P -Command -`, `X='…'; echo "$X" | pwsh -Command -`), `eval`,
-  et un **script lu depuis un fichier** (`cat script.ps1 | pwsh -Command -`, `pwsh -Command - <
-  script.ps1`, `pwsh -File script.ps1`). Témoins de passage (nommés `LIMITE CONNUE`) : STDIN52 à
-  STDIN54, et STDIN14 pour le pipeline multi-étage.
-- **Résidu de temps préexistant, hors #5468** (#5571 ; mesuré po-2027 20/12, `main` comme tête) : un
-  nom de programme entre guillemets suivi d'un interrupteur, répété sur une seule commande
-  (`"pwsh" -NoProfile ` × n), est exponentiel dans le scan général (`PS_ENVELOPE` dans `VERB_PATTERN`
-  et `PS_ENVELOPE_BODY_RE`) — n=16 : 191 ms (`main`) / 215 ms (tête), n=18 : 782 / 737 ms (×4 par
-  +2), n=30 ne finit pas en 20 s ; le nom nu ne l'est pas.
+- **Formes restantes lues par #5571** (po-2027, 20/12, vrai hook ; passaient sur `main` comme sur
+  la tête de #5469) :
+  - **Groupe ou sous-shell en amont** : `{ echo '…'; } | pwsh -Command -` (STDIN52, STDIN56
+    multiligne), `( echo '…'; ) | pwsh -Command -` (STDIN57) ; sans cible, passent (STDIN55,
+    STDIN58). Un groupe ouvert met de côté l'état du pipeline extérieur et ouvre le sien (pile dans
+    `pipeStage` : début d'étage, amont, chaîne de relais) ; la fermeture rend l'état extérieur.
+    Sans cela, un tuyau **dans** un groupe n'était pas un tuyau — régression de refus trouvée en
+    mesurant (revue du 21/12) : `( echo '…' | pwsh -Command - )` passait alors qu'il refuse sur
+    `main`, et lit en vrai bash. Refusent : STDIN80 (sous-shell, `pwsh`), STDIN81 (sous-shell,
+    `eval`), STDIN82 (groupe `{ … ; }`, `eval`), STDIN83 (hérédoc dans le sous-shell, `eval`),
+    STDIN84 (après `&&`) ; sans cible, passent (STDIN85 à STDIN87). Les quatre formes `eval`
+    passaient aussi sur `main`.
+  - **Groupe alimenté de l'extérieur** (revue ai-01 du 21/12, 6448030280) : `echo '…' | ( pwsh
+    -Command - )` passait sur la tête, refusé sur `main`, et lit en vrai bash — l'ouvreur du groupe
+    remettait l'amont à zéro. Corrigé : un groupe garde l'**amont hérité** (`restoreInherited`,
+    `st.inherited[depth]` ; chaîne de relais copiée, étage commençant après l'ouvreur). Mesuré le
+    21/12 sur po-2027 en vrai bash (5.3.15 + `pwsh`, marqueurs synthétiques `Write-Output MK<n>`) :
+    le groupe hérite du stdin du tuyau extérieur, ses **séparateurs `;` `&&` `||` ne coupent pas
+    l'entrée** — `( echo hi; pwsh -Command - )`, `( true; pwsh -Command - )`, `( cat /dev/null;
+    pwsh -Command - )` impriment le marqueur ; la règle de la revue (« seuls un séparateur ou un
+    `|` à l'intérieur du groupe le coupent ») ne tient que pour le `|` — un **`|` intérieur
+    remplace l'amont** par sa source, et `cat -` en relais remonte la chaîne héritée (marqueur
+    lu). Un séparateur
+    restaure donc l'amont hérité (STDIN115, STDIN117), un `|` intérieur le remplace (STDIN118, sans
+    cible). Refusent : STDIN103 (`( pwsh -Command - )`), STDIN104 (`{ pwsh -Command - ; }`),
+    STDIN105 (`( pwsh -c - )`), STDIN106 (`( exec pwsh -Command - )`), STDIN107 (`( timeout 5 pwsh
+    -Command - )`), STDIN108 (`) > out.txt`), STDIN109 (après `&&`), STDIN110 (hérédoc dans le
+    sous-shell), STDIN111 (sous-shell imbriqué), STDIN112 (`( eval 'pwsh -Command -' )`), STDIN116
+    (`( cat - | pwsh -Command - )`) ; sans cible, passent STDIN113 (contre-épreuve de la revue),
+    STDIN114 (`{ pwsh -Command - ; }`).
+  - **Littéral dans une variable** : `X='Get-Content <# x #> .env'; echo "$X" | pwsh -Command -`
+    (STDIN53), `${X}` (STDIN59), mot nu `$X` (STDIN60) ; chaîne `Y='…'; X="$Y"` (STDIN62). Bash
+    n'étend pas le `$Y` d'une valeur quote simple (`X='$Y'`, STDIN63 passe) ; l'extension est d'une
+    passe à l'assignation ; sans cible, passe (STDIN61). La collecte suit le shell : `export
+    NAME=…` admis, affectation au milieu d'une commande ignorée, valeur plafonnée (65 536 octets).
+  - **Revue Hermes du 22/12 (6468556338, P2) — littéral porté par une variable** : la lecture des
+    mots de l'étage amont retirait les guillemets **avant** d'étendre les variables : `echo '$X'`
+    (STDIN119), `echo \$X` (STDIN120), `printf '%s' '$X'` (STDIN121), `echo '"$X"'` (STDIN122),
+    `echo '${X}'` (STDIN123) étaient refusés à tort (ils passent sur `main`). La lecture des mots
+    suit maintenant bash (`stageWords`, `quotedLiterals`) : quote simple = brut, quote double =
+    étendue, `\$X` = littéral ; mesure 23/12 sur po-2027, vrai bash + pwsh, marqueurs synthétiques
+    : aucun de ces passages n'imprime de marqueur. Un `echo a $X` n'est pas un trou : bash en
+    fait **une** ligne `a <valeur>` (commande `a` pour PowerShell) — il passe. **Variable
+    vidée** : `unset X` (STDIN124, STDIN126, STDIN128) et `X=` (STDIN125) ne livrent rien ; un
+    `unset` n'est retenu qu'en début de commande de niveau 0, terminé par `;` ou une fin de ligne,
+    sans option (ni cité, ni conditionnel, ni en sous-shell `( … )` ou groupe `{ … }`, ni suivi de
+    `&`/`|`). Un `unset` qui ne s'applique pas garde le refus : re-affectation (STDIN138),
+    sous-shell `( unset X )` et `( true; unset X )` (STDIN139, STDIN140), pipeline `unset X | cat`
+    (STDIN141), `unset` cité (STDIN142), posé après l'usage (STDIN143), dans un hérédoc
+    (STDIN144), dans une chaîne multiligne (STDIN145), `export X` (STDIN146). Refus **supposés**
+    (la forme ne livre rien en vrai bash, le texte ne tranche pas) : `eval '$X'` (STDIN147,
+    STDIN148 — la valeur est du code shell pour l'`eval`), `unset X &&` (STDIN149), `unset -v X`
+    (STDIN150), `eval 'unset X'` (STDIN151), `{ unset X; }` (STDIN152, STDIN156), fonction
+    (STDIN153), `unset X #` (STDIN154), `echo "'$X'"` (STDIN155, verdict de `main` sur la chaîne
+    livrée), `( X='…' ); echo "$X"` (STDIN198 : l'affectation d'un sous-shell n'atteint pas le
+    parent, verdict de `main` — revue ai-01 du 23/12, 6471908260 : les autres formes qu'elle
+    listait comme refus supposés — `echo '$X'`, `echo \$X`, `printf '%s' '$X'`, `unset X; echo
+    "$X"` — sont corrigées ici et passent, STDIN119 à STDIN124). Un mutant par famille (copie du hook, un remplacement exact : mots étirés, `unset`,
+    affectation vide, texte d'`eval`, `eval` par variable, profondeur, terminateur, option,
+    hérédoc) : chacun change de verdict sur chaque témoin listé (STDIN121, `printf`, n'est pas
+    discriminant pour le mutant « mots » — le format `%s` reste en tête et masque le verbe).
+  - **Texte exécuté par un `eval` amont** : `eval 'echo <littéral>' | pwsh -Command -` (STDIN135),
+    `eval 'eval "echo …"'` (STDIN136), `X='echo …'; eval '$X'` (STDIN134) et `eval '$P -Command -'`
+    en quote simple (STDIN137) **lisent** (mesure 23/12, vrai bash + pwsh, marqueurs) et passaient
+    sur `main` comme sur la tête 3507bd47. Le texte exécuté est relu une passe de plus (mots puis
+    extension des variables) ; sans cible, passe (STDIN131 à STDIN133).
+  - **Guillemets de `pipeStage` — commentaire, corps de hérédoc, chaîne ANSI-C** (trouvé en
+    auditant la revue Hermes du 22/12 ; commun à `main` et à la tête 3507bd47 ; mesure 23/12,
+    vrai bash + pwsh, marqueurs synthétiques) : le scan amont lisait comme du code ce qui n'en est
+    pas — un commentaire `#`, le corps d'un hérédoc, une chaîne ANSI-C `$'…'`. Une apostrophe
+    dans un commentaire (`echo a # it's`, STDIN167), un corps (`it's`, STDIN169, STDIN171 à
+    STDIN173, STDIN183) ou une quote échappée (`$'a\'b'`, STDIN170) ouvrait une quote jamais
+    fermée : le `|` qui suit n'était plus vu, l'étage amont perdu. `pipeStage` saute désormais le
+    commentaire jusqu'à la fin de ligne, tient la quote ANSI-C (l'échappement `\` y est actif), et
+    pour `<<DELIM` (ni here-string `<<<`, ni `<<` d'un corps déjà traversé) calcule l'étendue des
+    corps (`heredocSpan` : lignes qui suivent la ligne de l'opérateur, corps enchaînés dans
+    l'ordre des opérateurs, `<<-` à tabulations) — saut direct si le nom cherché est après, marche
+    ordinaire puis reprise à la fin sinon (`st.skip`, qui règle aussi STDIN179 et STDIN184 : corps
+    à apostrophe, puis un second `pwsh` après). Un **tuyau en fin de ligne** continue le pipeline
+    (`echo '…' |` puis `pwsh -Command -` en ligne suivante) : mesuré 23/12, vrai bash — MK14,
+    MK17 à MK20 exécutés pour STDIN174, STDIN175, STDIN176, STDIN177, STDIN178 — la fin de ligne
+    d'un étage encore vide après `|` ne coupe plus l'amont. Refusent : STDIN167 à STDIN187 ; sans
+    cible, passent STDIN192 à STDIN196 ; un hérédoc non fermé avale le reste comme corps (STDIN191,
+    mesure : MK26 non imprimé). Le garde brut `<<`/`$'` de `shellVars` (un `unset` placé après eux
+    n'était pas retenu) est retiré : `unset` est retenu après un ANSI-C (STDIN188), un corps de
+    hérédoc (STDIN189) ou un commentaire contenant `<<` (STDIN190) — mesure : MK22 à MK25 non
+    imprimés — et un `unset` DANS le corps reste ignoré (STDIN144, drapeau `st.skip`). Mutants :
+    commentaire, ANSI-C, hérédoc, reprise (`skip`), continuation de ligne (`cont`, `comCont`),
+    `st.skip` du garde d'`unset` (`skipGuard` → STDIN144), garde brut réintégré (`rawGuard` →
+    STDIN188 à STDIN190) — chacun change le verdict de ses témoins.
+  - **Nom du programme dans une variable** : `P=pwsh; $P -Command - <<'B'` (STDIN54), `${P}`
+    (STDIN64), chemin `P=./pwsh` (STDIN65) ; la valeur doit être `powershell`/`pwsh` (± `.exe`,
+    chemin admis) ; `P=cat` (STDIN67) et sans cible (STDIN66) passent.
+  - **`eval`** : `eval 'pwsh -Command -' <<'B'` (STDIN68), guillemets doubles (STDIN71), variable
+    dans les arguments (`P=pwsh; eval "$P -Command -"`, STDIN72), pipe amont (`… | eval 'pwsh
+    -Command -'`, STDIN70) ; sans cible, passe (STDIN69). La ligne ré-analysée par `eval` est
+    rescannée jusqu'à 3 profondeurs (`PS_EVAL_MAX_DEPTH`).
+  - **Résidu de temps de l'issue, corrigé ici** : `"pwsh" -NoProfile ` répété sur une commande était
+    exponentiel — la branche « mot nu » de `PS_VALUE` matchait aussi une valeur quotée, deux façons
+    par interrupteur dans `PS_ENVELOPE` : en isolation, n=16 : 191 ms (`main`) / 215 ms (tête),
+    n=18 : 782 / 737 ms (×4 par +2), n=30 ne finissait pas en 20 s. Vrai hook mesuré le 21/12 sur
+    po-2027 (démarrage de node compris, ~300 ms) : n=26 : 333 ms, n=30 : 295 ms, n=18 puis
+    `-Command gc .env` : 398 ms et refus ; `main` : n=16 463 ms, n=18 1 277 ms, n=30 tué à 5 s.
+    En isolation : regex seule, n=20 : 374 ms (`main`) / 0,0 ms (corrigée) ; corrigée à 4 000
+    répétitions : 1,06 s, quadratique comme le nom nu. Une chaîne de 4 000 relais `cat | ` devant
+    `pwsh -Command -` rend 309 ms (vrai hook, démarrage compris ; remontée bornée à 16 sauts).
+    Témoins `timed`.
+  - **Revue ai-01 du 21/12 — P1, régression de refus sur la valeur** (mesuré le 21/12 sur po-2027 :
+    vrai hook, Git Bash et Windows PowerShell 5.1 sur une fixture synthétique). La première
+    correction excluait tout jeton ouvert par un guillemet de la valeur : `powershell -NoProfile
+    ""'' -Command gc .env` (idem `''""`, `""""`, `powershell.exe … -c`, `"a"'b'`, `'a'"b"`)
+    passait — refusé sur `main` — et **lisait** sous les deux outils (`""""` sous bash seul).
+    `PS_VALUE` lit maintenant le jeton en **segments** dont le premier caractère est distinct : un
+    jeton qui ouvre sur un guillemet est un segment quoté, suivi de segments quotés ou de mots nus
+    maximaux ; un jeton nu est un seul mot. Une lecture par jeton, et **aucun groupe capturant**
+    (le groupe 1 de `VERB_PATTERN` marque un saut) : le retour en arrière ne revient pas. Un jeton
+    ouvert par un guillemet reste une **valeur** (il ne commence jamais par `-`), quel que soit le
+    collage derrière son guillemet de fermeture. Refusent sous les deux outils : les six formes ;
+    sans cible ou paire décidée par un autre interrupteur (`-Command Get-Date`, `-Command gc
+    x.txt`), passent. `""""` sous l'outil PowerShell et `"a"'b'`/`'a'"b"` des deux côtés ne lisent
+    rien en vrai : refus supposés, verdict de `main`. Temps (vrai hook, démarrage compris) : 2 000
+    `"pwsh" -NoProfile ` : 1,1 s ; valeur de 20 000 segments `""''` (80 Ko) : 0,55 à 0,72 s ;
+    `'a'"b"` × 20 000 (120 Ko) : 0,43 à 0,63 s ; `"a"b'c'` × 40 000 (160 Ko) : 0,66 s. Témoins
+    `timed`.
+  - **Revue ai-01 du 21/12 — P2, cinq mutants survivants** (un témoin de refus chacun ; chaque
+    mutant est une copie du hook avec un seul remplacement exact) : `export` retiré de
+    `SHELL_ASSIGN_AT_RE` → STDIN88 ; `(?:\.exe)?` retiré de `PS_PROGRAM_VALUE_RE` → STDIN90 ;
+    relais `cat` restreint de `relayStage` → STDIN92 (`cat -`) et STDIN93 (`cat -v`) ; `(` retiré
+    du préfixe de `SHELL_EVAL_AT_RE` → STDIN97 ; `PS_EVAL_MAX_DEPTH` à 0 → STDIN99 et STDIN101
+    (`eval` dans un `eval`, tuyau puis hérédoc). STDIN94 (`cat -A`) est un **refus supposé** : en
+    vrai bash, `$` en fin de ligne casse l'instruction. Sans cible, passent (STDIN89, STDIN91,
+    STDIN95, STDIN96, STDIN98, STDIN100, STDIN102). Chaque mutant rejoué contre la suite complète
+    de la branche l'a tournée **rouge** en nommant son témoin ; de même pour le mutant de la pile
+    de `pipeStage` (« saut du `|` intérieur rétabli ») → STDIN80 à STDIN84 rouges.
+- **Limites mesurées restantes** (#5571 ; revue du 21/12, P3, et mesures du 21/12 sur po-2027 en vrai
+  bash — ces formes **lisent** et passent sur `main` comme sur la branche) :
+  - un **script lu depuis un fichier** — `cat script.ps1 | pwsh -Command -`,
+    `pwsh -Command - < script.ps1`, `pwsh -File script.ps1` : le texte n'est pas dans la commande
+    appelée et le hook ne lit que `tool_name`/`tool_input` ;
+  - le **nom du programme quote simple** — `'pwsh' -Command -` derrière un tuyau (le nom est exclu
+    par `PS_STDIN_NAME_RE`) ;
+  - une **définition de fonction avant le tuyau** — `foo() { …; }; foo | pwsh -Command -` : la
+    `)` de `foo()` ferme un groupe jamais ouvert ;
+  - des **segments vides collés** — `"" "" -Command` (deux arguments vides séparés) ;
+    `""-Command`, `""''-Command`, `''-Command`, `""-NoProfile` (un interrupteur ou une option
+    soudés à des guillemets vides) ; `"-NoProfile"` (l'option entre guillemets) ;
+  - **Refus supposés autour d'un groupe** (mesurés le 21/12 sur po-2027 en vrai bash, marqueurs
+    synthétiques) : `( sort; pwsh -Command - )` — `sort` draine le tuyau (il imprime la ligne
+    littérale) et `pwsh` reçoit EOF, il n'exécute rien ; `( pwsh -Command - ) | echo '…'` — seul `echo` écrit, `pwsh` n'est pas
+    alimenté (verdict de `main`). Un résidu d'une autre classe : `( tr a-z A-Z | pwsh -Command - )`
+    passe (la garde le laisse passer comme sur `main`) — lit, le marqueur transformé : même classe
+    que le transformateur `tr` de STDIN79.
+  - **Profondeur d'`eval`** (revue Hermes du 22/12, P3) : `PS_EVAL_MAX_DEPTH = 3` — une chaîne
+    de `eval` à guillemets doubles (échappements doublés à chaque niveau) autour de
+    `eval '$P -Command -' <<'B'` (STDIN166) est refusée à 1–3 niveaux et **passe à 4** (mesure
+    23/12 en vrai bash : le marqueur atteint pwsh aux profondeurs 2 et 4 ; passe aussi sur
+    `main`). Borne assumée de la récursion.
+  - **Expansion de paramètre `${X…}`** (mesure 23/12 sur po-2027, vrai bash + pwsh, marqueurs ;
+    passe sur `main`, la base et la tête) : `${X:-z}`, `${X-z}`, `${X:=z}`, `${X/a/b}`, `${X^}`
+    livrent la valeur de `X` (le marqueur atteint pwsh) et passent — STDIN158, STDIN159 ;
+    `${!N}` (indirect) aussi — STDIN160 ; `${P:-y}` comme nom de programme fait tourner pwsh —
+    STDIN161. Seule la forme `${NAME}` est lue comme référence (`SHELL_VAR_AT_RE`,
+    `SHELL_VAR_REF_RE`, `PS_STDIN_VAR_REF_RE`). Ne lisent pas, ne sont pas des trous : `${X:+z}`
+    (rend `z`), `${#X}` (la longueur), `${X@Q}` (la forme quotée), `${X:1}` (tranche au milieu du
+    verbe).
+  - **Modèle de mots de l'étage d'affichage** (mesure 23/12 ; passe sur `main`, la base et la
+    tête) : `echo -e 'a\n' $X` (STDIN162), `echo $'a\n' $X` (STDIN164),
+    `echo $'a\nGet-Content <# x #> .env'` (STDIN165 — échappements interprétés par bash, pas par
+    la lecture des mots) et `printf '%s\n' $X` (STDIN163 — le format reste en tête des mots,
+    masque le verbe) lisent la cible et passent. `echo -e 'Get-Content\n.env'` ne lit pas
+    (`Get-Content` seul puis `.env`). `echo a $X` n'est pas un trou : bash en fait **une** ligne
+    `a <valeur>`.
+
+  Les témoins de passage `LIMITE CONNUE` restants sont les limites mesurées ci-dessus (STDIN158 à
+  STDIN166) ; STDIN52 à STDIN54 et STDIN14, anciennes limites, sont retournés en refus ; STDIN55 à
+  STDIN156, STDIN167 à STDIN197 et les témoins `timed` couvrent les formes fermées.
 
 ### Substitution de commande vide sous Git Bash (#5425)
 
