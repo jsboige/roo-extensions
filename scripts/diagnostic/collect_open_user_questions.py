@@ -9,7 +9,8 @@ cet organe RECONSTRUIT la vue transverse depuis les dashboards servis par le **s
 PG** (autorité depuis #4131 G-DASH), en lecture seule, sans muter quoi que ce
 soit. Le miroir G: n'est qu'un export dérivé : il reste un canal de rejeu
 **explicitement dégradé** (`--mirror`, ou repli automatique quand le store est
-illisible — la sortie est alors étiquetée) :
+illisible — la sortie est alors étiquetée, et l'exit code est 1 : le miroir
+n'est pas une mesure, #5384) :
 
   - **vue global** : pour chaque lane, la **dernière** entrée ASK-USER du
     dashboard global (une entrée plus ancienne de la même lane est remplacée
@@ -494,8 +495,13 @@ MANDATE_FAMILIES = (
 CLOSED_FORM_ASK_RE = re.compile(
     r"\boui\s*/\s*non\b|\boui\s+ou\s+non\b|\bchoix\s+\([a-c]\)|\([a-c]\)\s+ou\s+\([a-c]\)",
     re.I)
+# #5384 (seconde PR, 23/12, revue NanoClaw de rx#5667) : même BORNE que
+# AGE_TAIL_RE — quatre chiffres au plus avant l'unité. `(115029d, close)` en
+# tête de parenthèse se lisait 115 029 jours ; une durée réelle ne dépasse
+# pas quatre chiffres, au-delà c'est un identifiant (SHA court) ou un chiffre
+# faux.
 AGE_RE = re.compile(
-    r"^\s*(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+    r"^\s*(?P<n>\d{1,4}(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # L'âge vit souvent APRÈS la date dans la même parenthèse : `(posée le 07/12
 # vers 15:20Z, sans réponse depuis 0 j)`, `(votre Concern du 04/12, sans
 # réponse depuis 3 j)`. Sans ce repli la question était lue sans âge (#5104).
@@ -515,9 +521,12 @@ AGE_TAIL_RE = re.compile(
 # 08/12 sur 2 798 parenthèses (store + journal 60 j, 3 349 rangées). Sans le
 # groupe décimal, le repli attrapait le chiffre de queue — `0,7 j` se lisait 7,
 # `2,3 j` : 3, un âge faux dans l'arbitrage utilisateur (#5214).
+# #5384 (seconde PR, 23/12) : même borne que AGE_RE et AGE_TAIL_RE —
+# `sans réponse depuis 115029d` se lisait 115 029 jours (revue NanoClaw de
+# rx#5667).
 AGE_ANYWHERE_RE = re.compile(
     r"(?:sans\s+r[ée]ponse\s+depuis|depuis|pos[ée]e\s+il\s+y\s+a)\s*"
-    r"(?P<n>\d+(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
+    r"(?P<n>\d{1,4}(?:[.,]\d+)?)\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # L'âge ÉTIQUETÉ d'un paragraphe (`Âge : 0 j.`, ai-01:CoursIA 12/12) : `age_in`
 # ne lit qu'un préfixe ou une parenthèse, pas un libellé (#5104, volet 5).
 PARAGRAPH_AGE_RE = re.compile(
@@ -961,6 +970,44 @@ def _age_value(raw):
     return int(float(raw.replace(",", ".")))
 
 
+# #5384 (seconde PR, 23/12 — décision user du 23/12, #5057) : une lane garde
+# UNE entrée fixe et écrit `**Q-<nom>** (23/12) …` — la date tient lieu d'âge,
+# personne ne réécrit l'entrée pour la rafraîchir. Lue seule, la parenthèse ne
+# donnait aucun âge (`age_days: null`), et une durée écrite plus loin dans le
+# texte de la question prenait sa place (« 3 j »). Une `(dd/mm)` directement
+# après l'identifiant DONNE donc l'âge, et l'emporte sur toute durée de la
+# ligne. Année : l'occurrence la plus récente qui n'est pas dans l'avenir (le
+# 02/01, `23/12` a 10 jours) ; une date d'au plus un jour dans le futur lit 0
+# (heure locale de la lane, UTC+1 chez ai-01). Limite assumée : une date
+# d'échéance écrite juste après l'identifiant se lirait comme la date de pose
+# de l'an dernier — la forme n'est pas faite pour une échéance.
+QID_DATE_RE = re.compile(r"^\s*(?P<d>\d{1,2})\s*/\s*(?P<m>\d{1,2})\s*$")
+
+
+def date_age(paren, now):
+    """`(23/12)` -> âge en jours à `now` ; None si la parenthèse n'est pas une
+    date seule, ou si `now` manque. Jour calendaire, comme `age_days_since`
+    (`.days` d'un delta) : la date est prise à minuit UTC."""
+    if now is None:
+        return None
+    match = QID_DATE_RE.match(paren or "")
+    if not match:
+        return None
+    day, month = int(match.group("d")), int(match.group("m"))
+    if not (1 <= month <= 12 and 1 <= day <= 31):
+        return None
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    for year in (now.year, now.year - 1):
+        try:
+            posed = datetime(year, month, day, tzinfo=timezone.utc)
+        except ValueError:
+            continue  # 29/02 d'une année non bissextile, 31/04 : pas une date
+        if (posed - now).total_seconds() <= 86400:
+            return max(0, (now - posed).days)
+    return None
+
+
 def parse_age_days(paren):
     """`(26 j, EPIC #x)` -> 26. `(3 days)`, `(15d)` tolérés. Sinon None.
 
@@ -1085,7 +1132,7 @@ def parse_declaration_line(line):
     return None
 
 
-def parse_question_line(line):
+def parse_question_line(line, now=None):
     """{qid, age_days, excerpt, state} pour une ligne-question, sinon None.
 
     Formes éprouvées sur le corpus (#5104) : Qid en tête (canonique,
@@ -1117,6 +1164,10 @@ def parse_question_line(line):
             # seule fenêtre UAC**`) : il n'en pose aucune.
             return None
         age = parse_age_days(paren) if paren else None
+        if age is None:
+            # #5384 : `(dd/mm)` juste après l'identifiant donne l'âge et
+            # l'emporte sur toute durée écrite plus loin dans la ligne.
+            age = date_age(paren, now)
         return _finish_question(match.group("qid"), age, rest, paren=paren)
     match = NUM_BOLD_RE.match(line)
     if match:
@@ -1235,7 +1286,7 @@ def _is_table_header(line, following):
             and _is_table_separator(_table_cells(following) or []))
 
 
-def parse_table_row(line):
+def parse_table_row(line, now=None):
     """Questions portées par une LIGNE DE TABLEAU (#5104, volet 4). Liste.
 
     Deux formes mesurées sur le `global` :
@@ -1282,8 +1333,13 @@ def parse_table_row(line):
         # `**Q63** (close)`, `**Q64** (close le 10/12)` rouvraient une
         # question close, la première cellule n'entrant pas dans le sujet.
         head = QID_HEAD_RE.match(first)
-        paren = _carried_paren(first, head.group("paren") if head else None)
+        head_paren = head.group("paren") if head else None
+        paren = _carried_paren(first, head_paren)
         age = parse_age_days(paren) if paren else None
+        if age is None:
+            # #5384 : la `(dd/mm)` attachée au Qid de la première cellule
+            # donne l'âge, comme sur la forme à puce.
+            age = date_age(head_paren, now)
         if age is None:
             age_cell = next((c for c in cells[1:]
                              if TABLE_AGE_CELL_RE.match(_plain(c))), None)
@@ -1307,7 +1363,7 @@ def parse_table_row(line):
     return []
 
 
-def parse_questions(body):
+def parse_questions(body, now=None):
     """Questions listées dans une entrée consolidée (#5104 : formes multiples).
 
     Rend (questions, unparsed). `questions` : [{qid, age_days, excerpt,
@@ -1320,7 +1376,7 @@ def parse_questions(body):
     La lecture elle-même est `read_declaration` (volet 3), qui rend aussi le
     compte annoncé et la clôture en prose ; ce tuple est le contrat d'origine.
     """
-    reading = read_declaration(body)
+    reading = read_declaration(body, now)
     return reading["questions"], reading["unparsed"]
 
 
@@ -1719,8 +1775,11 @@ def closure_citation(line):
     return question
 
 
-def read_declaration(body):
+def read_declaration(body, now=None):
     """Lecture d'une entrée-déclaration (#5104, volet 3).
+
+    `now` (datetime) sert au seul âge lu sur une DATE (#5384 : `**Q-<nom>**
+    (23/12)`) ; sans lui, la lecture est inchangée.
 
     Rend {"questions", "unparsed", "announced_open", "not_reposted",
     "prose_closure", "notes", "unattached_probes"}. `announced_open` =
@@ -1762,11 +1821,11 @@ def read_declaration(body):
     for line in lines:
         if ASK_USER_LINE_RE.match(line):
             continue
-        row = parse_table_row(line)
+        row = parse_table_row(line, now)
         if row:
             listed.extend(row)
             continue
-        found = parse_question_line(line)
+        found = parse_question_line(line, now)
         if found:
             listed.append(found)
 
@@ -1786,13 +1845,13 @@ def read_declaration(body):
         # Volet 4 : la ligne de tableau d'abord — une ligne `| Qid | … |`
         # ne peut plus tomber dans les formes de `parse_question_line` (le
         # `|` de tête bloque chacune), la passe table est purement additive.
-        row = parse_table_row(line)
+        row = parse_table_row(line, now)
         if row:
             for found in row:
                 found[QUESTION_LINE_KEY] = index
                 questions.append((False, True, found))
             continue
-        found = parse_question_line(line)
+        found = parse_question_line(line, now)
         if found:
             found[QUESTION_LINE_KEY] = index
             questions.append((False, False, found))
@@ -2495,7 +2554,7 @@ def collect(boards, now, journal=None):
                               status="closed", closure="token",
                               announced_open=None, declaration_notes=[]))
             continue
-        reading = read_declaration(entry["body"])
+        reading = read_declaration(entry["body"], now)
         if reading["prose_closure"]:
             lanes.append(dict(common, questions=[], question_count_open=0,
                               question_count_closed=0, unparsed_format=False,
@@ -2804,7 +2863,8 @@ def main(argv=None):
     parser.add_argument("--mirror", action="store_true",
                         help="forcer la lecture du miroir G: au lieu du store PG — "
                              "canal de rejeu DEGRADE (export derive, sans marqueur de "
-                             "vétusté) ; la sortie est etiquetee")
+                             "vétusté) ; la sortie est etiquetee et l'exit code "
+                             "est 1 (lire le miroir n'est pas une mesure)")
     parser.add_argument("--env-file", default=None,
                         help="fichier CLE=valeur lu pour le bearer "
                              "(defaut : la variable ORGAN_ENV_FILE, qui porte le "
@@ -2926,6 +2986,13 @@ def main(argv=None):
             print(f"[SOURCE DEGRADEE : {degraded_source} — la vue peut etre "
                   "stale ou incomplete]", file=sys.stderr)
         print(render_markdown(data))
+    if degraded_source:
+        # #5384 (ai-01, 23/12) : lire le miroir n'est PAS une mesure — le
+        # collecteur rendait 0 et une lane concluait « registre vide » sur un
+        # export dérivé. Même convention que l'organe des escalades (« mesure
+        # DÉGRADÉE → sortie 1 quoi qu'il lise ») : la vue reste servie sur
+        # stdout, étiquetée, mais l'exit code dit qu'on ne conclut pas.
+        return 1
     return 0
 
 

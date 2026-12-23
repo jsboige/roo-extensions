@@ -355,10 +355,11 @@ Deux questions en texte libre sans format Qxx.
     # --- review #4826 : rendu dégradé étiqueté DANS le bloc stdout ----------
 
     def test_mirror_degraded_label_heads_markdown_block(self):
-        """--mirror rend 0, mais la sortie markdown porte en TÊTE du bloc
-        stdout le label **[SOURCE DÉGRADÉE : <raison>]** (règle 4
-        degraded-escalation : une sortie dégradée ne se rapporte jamais comme
-        un résultat normal). Rouge si la ligne disparaît de render_markdown."""
+        """--mirror rend 1 (#5384 : lire le miroir n'est pas une mesure, ai-01
+        23/12), mais la sortie markdown porte en TÊTE du bloc stdout le label
+        **[SOURCE DÉGRADÉE : <raison>]** (règle 4 degraded-escalation : une
+        sortie dégradée ne se rapporte jamais comme un résultat normal). Rouge
+        si la ligne disparaît de render_markdown."""
         self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -368,7 +369,7 @@ Deux questions en texte libre sans format Qxx.
                 contextlib.redirect_stderr(io.StringIO()):
             code = couq.main(["--mirror", "--dashboards-dir",
                               str(self.root), "--now", NOW])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertTrue(
             out.getvalue().startswith("**[SOURCE DÉGRADÉE : miroir G:"),
             msg="le label dégradé doit être la première ligne du bloc stdout")
@@ -376,8 +377,9 @@ Deux questions en texte libre sans format Qxx.
                       "peut etre stale/vide)]**", out.getvalue())
 
     def test_store_fallback_degraded_label_heads_markdown_block(self):
-        """Store PG injoignable + miroir présent : repli à 0 dégradé — le bloc
-        stdout porte aussi le label (deuxième chemin dégradé, raison distincte)."""
+        """Store PG injoignable + miroir présent : repli à 1 dégradé (#5384) —
+        le bloc stdout porte aussi le label (deuxième chemin dégradé, raison
+        distincte)."""
         self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
 [tags: ASK-USER]
 
@@ -392,7 +394,7 @@ Deux questions en texte libre sans format Qxx.
                     contextlib.redirect_stderr(io.StringIO()):
                 code = couq.main(["--dashboards-dir",
                                   str(self.root), "--now", NOW])
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
             self.assertTrue(
                 out.getvalue().startswith("**[SOURCE DÉGRADÉE : miroir G:"),
                 msg="le label dégradé doit être la première ligne du bloc stdout")
@@ -478,8 +480,8 @@ Deux questions en texte libre sans format Qxx.
 
     def test_mirror_default_reads_shared_path_env(self):
         """Acceptation #5252 : siege sans G: (DEFAULT_SHARED inexistant) et
-        $ROOSYNC_SHARED_PATH regle => --mirror rend la vue DEGRADEE (exit 0
-        + degraded_source), plus le 2 sans JSON."""
+        $ROOSYNC_SHARED_PATH regle => --mirror rend la vue DEGRADEE (exit 1
+        + degraded_source depuis #5384), plus le 2 sans JSON."""
         shared = self.shared_mirror()
         original = couq.DEFAULT_SHARED
         couq.DEFAULT_SHARED = self.root / "no-G"
@@ -491,14 +493,14 @@ Deux questions en texte libre sans format Qxx.
                 code = couq.main(["--mirror", "--json", "--now", NOW])
         finally:
             couq.DEFAULT_SHARED = original
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         data = json.loads(out.getvalue())
         self.assertEqual(data["degraded_source"],
                          "miroir G: (export derive, peut etre stale/vide)")
 
     def test_store_fallback_reads_shared_path_env(self):
         """Le constat exact de #5252 : store illisible → le repli miroir
-        resout par la variable et rend 0 degrade, au lieu de 2."""
+        resout par la variable et rend 1 degrade (#5384), au lieu de 2."""
         shared = self.shared_mirror()
         def fake_store(url, bearer, timeout=10.0, intercom_limit=500):
             return [], ["store injoignable (test)"]
@@ -515,10 +517,45 @@ Deux questions en texte libre sans format Qxx.
         finally:
             couq.load_dashboards_from_store = original_store
             couq.DEFAULT_SHARED = original_shared
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         data = json.loads(out.getvalue())
         self.assertEqual(data["degraded_source"],
                          "miroir G: (repli — store PG illisible)")
+
+    def test_a_degraded_mirror_read_is_exit_one_and_keeps_the_labelled_view(self):
+        """#5384 (ai-01, 23/12) : lire le miroir n'est pas une mesure. Les deux
+        chemins dégradés rendent 1 — la vue reste SERVIE, étiquetée, sur
+        stdout ; en --json le JSON reste pur (degraded_source dans le JSON,
+        ligne stderr en markdown). Un store sain rend 0
+        (test_main_reads_the_journal_by_default)."""
+        self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q4** (26 j, EPIC) — architecture
+""")
+        def fake_store(url, bearer, timeout=10.0, intercom_limit=500):
+            return [], ["store injoignable (test)"]
+        original = couq.load_dashboards_from_store
+        couq.load_dashboards_from_store = fake_store
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                code = couq.main(["--dashboards-dir", str(self.root),
+                                  "--now", NOW])
+        finally:
+            couq.load_dashboards_from_store = original
+        self.assertEqual(code, 1)
+        self.assertIn("Q4", out.getvalue())
+        self.assertTrue(out.getvalue().startswith(
+            "**[SOURCE DÉGRADÉE : miroir G:"))
+        self.assertIn("DEGRADE", err.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as out2, \
+                contextlib.redirect_stderr(io.StringIO()):
+            code2 = couq.main(["--mirror", "--json", "--dashboards-dir",
+                               str(self.root), "--now", NOW])
+        self.assertEqual(code2, 1)
+        self.assertEqual(json.loads(out2.getvalue())["degraded_source"],
+                         "miroir G: (export derive, peut etre stale/vide)")
 
     # --- #4907 : meme resolution du bearer que l'organe des escalades -------
     # Valeurs FAUSSES seulement. Le pointeur ORGAN_ENV_FILE porte un CHEMIN,
@@ -1195,6 +1232,80 @@ class WrittenFormatsAndClosures(unittest.TestCase):
         self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
                          [("Q110", 3), ("Q111", 2), ("Q112", 4), ("Q113", 10)])
         self.assertEqual(lane["question_count_open"], 4)
+
+    def test_the_head_and_anywhere_age_expressions_are_bounded_too(self):
+        # #5384, seconde PR (ai-01, 23/12) : rx#5667 a borné AGE_TAIL_RE seul.
+        # AGE_RE (tête de parenthèse) et AGE_ANYWHERE_RE (`depuis …`) lisaient
+        # encore `115029d` — 115 029 jours (revue NanoClaw de rx#5667). Même
+        # borne : quatre chiffres au plus avant l'unité. Les formes réelles
+        # restent lues.
+        self.assertIsNone(couq.parse_age_days("115029d, close"))
+        self.assertIsNone(couq.age_in("sans réponse depuis 115029d"))
+        self.assertIsNone(couq.age_in("depuis 12345 j"))
+        self.assertEqual(couq.parse_age_days("4 j, EPIC"), 4)
+        self.assertEqual(couq.age_in("sans réponse depuis 2,3 j"), 2)
+        self.assertEqual(couq.age_in("posée il y a 10 days"), 10)
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q120** (115029d, close) — SHA court en tête de parenthèse.
+- **Q121** — #158, sans réponse depuis 115029d : SHA court après « depuis ».
+- **Q122** (4 j) — forme réelle, en tête de parenthèse.
+- **Q123** — relance, sans réponse depuis 2,3 j (forme réelle après « depuis »).
+- **Q124** — posée il y a 10 days (forme réelle, unité anglaise).
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                         [("Q120", None), ("Q121", None), ("Q122", 4),
+                          ("Q123", 2), ("Q124", 10)])
+
+    def test_tail_forms_pin_the_decimal_group_and_the_right_boundary(self):
+        # #5384, seconde PR, point 2 (ai-01, 23/12) : sans ces quatre formes,
+        # retirer le groupe décimal d'AGE_TAIL_RE (`2,3 j` -> 3) ou son `\b`
+        # de droite (`3d5` -> 3) laissait la suite verte.
+        self.assertEqual(couq.parse_age_days("posée le 01/12, 2,3 j"), 2)
+        self.assertEqual(couq.parse_age_days("posée le 01/12, 3d"), 3)
+        self.assertIsNone(couq.parse_age_days("vu le 04/12, 3d5"))
+        self.assertIsNone(couq.parse_age_days("sha 1d75cdf"))
+
+    def test_date_age_reads_a_calendar_day_without_a_year(self):
+        # #5384, point 3 : `(dd/mm)` sans année — l'occurrence la plus récente
+        # qui n'est pas dans l'avenir ; un jour d'avance au plus lit 0 (heure
+        # locale de la lane). Ni `now`, ni date valide, ni date SEULE : rien.
+        now = couq.parse_ts("2027-01-02T06:00:00Z")
+        self.assertEqual(couq.date_age("23/12", now), 10)
+        self.assertEqual(couq.date_age(" 2/1 ", now), 0)
+        self.assertEqual(couq.date_age("03/01", now), 0)
+        self.assertIsNone(couq.date_age("29/02", couq.parse_ts("2026-03-01T06:00:00Z")))
+        self.assertEqual(couq.date_age("29/02", couq.parse_ts("2028-03-01T06:00:00Z")), 1)
+        self.assertIsNone(couq.date_age("32/13", now))
+        self.assertIsNone(couq.date_age("31/04", now))
+        self.assertIsNone(couq.date_age("23/12", None))
+        self.assertIsNone(couq.date_age("23/12, close", now))
+        self.assertIsNone(couq.date_age("3 j", now))
+
+    def test_a_date_right_after_the_qid_gives_the_age_and_wins(self):
+        # #5384, point 3 (décision user du 23/12, #5057) : une lane garde une
+        # entrée fixe et écrit `**Q-<nom>** (23/12) …`. La date donne l'âge et
+        # l'emporte sur toute durée écrite plus loin dans la ligne (Q-rouge) ;
+        # sans elle, la question était lue sans âge. NOW = 2026-11-18T06:00Z.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q-jaune** (17/11) — posée hier, texte sans durée.
+- **Q-rouge** (16/11) — relance : sans réponse depuis 3 j (la date gagne).
+- **Q-vert** (18/11) — posée aujourd'hui.
+- **Q-bleu** (02/01) — posée en début d'année (année déduite).
+- **Q-gris** (32/13) — pas une date : sans réponse depuis 4 j.
+| **Q-blanc** (15/11) | demande | suite |
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual({q["qid"]: q["age_days"] for q in lane["questions"]},
+                         {"Q-jaune": 1, "Q-rouge": 2, "Q-vert": 0,
+                          "Q-bleu": 320, "Q-gris": 4, "Q-blanc": 3})
+        # Sans `now` (appel direct d'origine), la lecture est inchangée.
+        question = couq.parse_question_line("- **Q-jaune** (17/11) — posée hier.")
+        self.assertIsNone(question["age_days"])
 
     def test_a_decimal_age_with_a_closure_is_read_closed(self):
         # Les deux lectures se rejoignent : avant le groupe décimal,
