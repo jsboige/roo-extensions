@@ -390,10 +390,10 @@ on:
       # and b3cc4dc7 each landed on main touching one docs/harness file and
       # started no CI run. The same job holds other readers of docs/:
       # coordinator-cadence-single-source scans every .md under docs/
-      # recursively, and eight more suites read docs/ files by literal path.
-      # Cost, measured over 60 days and 784 first-parent commits: 73 pushes
-      # that started nothing would start CI (56 docs-only), about one a day
-      # on top of the 678 that already do.
+      # recursively, and at least eight more suites read docs/ files by
+      # literal path. Cost over 60 days and 784 first-parent commits, measured:
+      # 73 pushes that started nothing would start CI (56 docs-only), about
+      # one a day on top of the 678 that already do.
       - 'docs/**'
       # Seventh instance of the same gap, and the first one closed in the same
       # PR that creates the guard: Get-MachineInventory.hide-secret-args.Tests.ps1
