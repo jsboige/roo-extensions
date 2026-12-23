@@ -1825,7 +1825,7 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
   `pwsh -Command -`, le bloc avant le verbe (`<# x #> Get-Content .env`), et les mêmes **sans**
   commentaire de bloc. Acceptés : un script pipeé sans cible de lecture (`Write-Host`, `Get-Date`,
   `Get-Location`), mesurés dans `scripts/hooks/tests/guard-credential-read.test.js` (STDIN01–STDIN12 ;
-  les points suivants portent STDIN13 à STDIN102).
+  les points suivants portent STDIN13 à STDIN198).
 - Non couvert (limites) : un **script lu depuis un fichier** — `powershell -Command - < script.ps1`
   ou `cat script.ps1 | powershell -Command -` (le texte est dans un fichier, pas dans la commande).
   Mesuré le 20/12 (po-2027, vrai hook) : la here-string `<<<` et la substitution de processus
@@ -1956,7 +1956,10 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
     STDIN148 — la valeur est du code shell pour l'`eval`), `unset X &&` (STDIN149), `unset -v X`
     (STDIN150), `eval 'unset X'` (STDIN151), `{ unset X; }` (STDIN152, STDIN156), fonction
     (STDIN153), `unset X #` (STDIN154), `echo "'$X'"` (STDIN155, verdict de `main` sur la chaîne
-    livrée). Un mutant par famille (copie du hook, un remplacement exact : mots étirés, `unset`,
+    livrée), `( X='…' ); echo "$X"` (STDIN198 : l'affectation d'un sous-shell n'atteint pas le
+    parent, verdict de `main` — revue ai-01 du 23/12, 6471908260 : les autres formes qu'elle
+    listait comme refus supposés — `echo '$X'`, `echo \$X`, `printf '%s' '$X'`, `unset X; echo
+    "$X"` — sont corrigées ici et passent, STDIN119 à STDIN124). Un mutant par famille (copie du hook, un remplacement exact : mots étirés, `unset`,
     affectation vide, texte d'`eval`, `eval` par variable, profondeur, terminateur, option,
     hérédoc) : chacun change de verdict sur chaque témoin listé (STDIN121, `printf`, n'est pas
     discriminant pour le mutant « mots » — le format `%s` reste en tête et masque le verbe).

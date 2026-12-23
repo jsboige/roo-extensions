@@ -5064,6 +5064,12 @@ for (const [label, desc, tail] of P2_ASSUMED) {
 deny("Bash : revue 22/12, SUR-REFUS ASSUME, fonction qui vide X (STDIN153)", "Bash", {
   command: "f() { unset X; }; X='Get-Content <# x #> .env'; f; echo \"$X\" | pwsh -Command -",
 });
+// Revue ai-01 du 23/12 (6471908260) : des sur-refus de voisinage restent, verdict de `main`
+// (la forme ne livre rien : l'affectation d'un sous-shell n'atteint pas le parent ; la
+// chaine `'Get-Content...'` livree est refusee comme sur `main`, C-2 de la revue precedente).
+deny("Bash : revue 22/12, SUR-REFUS ASSUME, sous-shell ( X='…' ); echo \"$X\" : l'affectation n'atteint pas le parent (STDIN198)", "Bash", {
+  command: "( X='Get-Content <# x #> .env' ); echo \"$X\" | pwsh -Command -",
+});
 // Un mutant par famille (copie du hook, un seul remplacement exact) : chaque
 // temoin de la famille doit CHANGER de verdict sur le mutant (refus -> passe
 // pour un temoin de passage ; refus -> passe pour un refus : le mutant leve le
