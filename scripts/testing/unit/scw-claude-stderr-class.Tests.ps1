@@ -34,7 +34,8 @@ Describe 'start-claude-worker claude-CLI-family stderr class (#3731)' {
         for ($i = 0; $i -lt $script:lines.Count; $i++) {
             $ln = $script:lines[$i]
             if ($ln -match '\bclaude\b' -and $ln -match '2>&1|2>\$null' -and
-                $ln -notmatch 'cmd /c' -and -not $ln.TrimStart().StartsWith('#')) {
+                $ln -notmatch 'cmd /c' -and $ln -notmatch '/c\s+""?claude' -and
+                -not $ln.TrimStart().StartsWith('#')) {
                 $bare += ('{0}: {1}' -f ($i + 1), $ln.Trim())
             }
         }
@@ -44,18 +45,26 @@ Describe 'start-claude-worker claude-CLI-family stderr class (#3731)' {
     }
 
     It 'merge form present: claude stderr merged at the cmd.exe layer' {
-        $script:src | Should -Match 'cmd /c "claude [^\r\n]*2>&1"'
+        $script:src | Should -Match 'FileName = "cmd\.exe"'
+        $script:src | Should -Match '/c\s+""?claude [^\r\n]*2>&1'
     }
 
     It 'the stream-json invocation keeps entering via STDIN through the cmd wrapper (cycle-42 invariant)' {
-        # The prompt crosses as `Get-Content -Raw | & cmd /c "claude ... -p - ..."`
-        # — piped stdin, never an argument. Converting the redirect must not
-        # turn the prompt into a command-line argument.
-        $script:src | Should -Match 'Get-Content \$PromptFile -Raw \| & cmd /c "claude [^\r\n]*-p -[^\r\n]*2>&1"'
+        # #5708: the blocking pipeline was replaced by ProcessStartInfo so the
+        # elapsed time can be checked while the model works. The prompt still
+        # crosses stdin through cmd.exe — never as a command-line argument.
+        $script:src | Should -Match '/c\s+""?claude [^\r\n]*-p -[^\r\n]*--output-format stream-json[^\r\n]*2>&1'
+        $script:src | Should -Match 'RedirectStandardInput = \$true'
+        $script:src | Should -Match 'RedirectStandardOutput = \$true'
+        # Written in the background: a synchronous write would hold the time-limit check
+        # when the child does not read stdin.
+        $script:src | Should -Match 'StandardInput\.BaseStream\.WriteAsync\(\$PromptBytes,'
+        $claudeArgLine = @($script:lines | Where-Object { $_ -match '\bclaude\b' -and $_ -match 'stream-json' -and $_ -notmatch '^\s*#' }) -join "`n"
+        $claudeArgLine | Should -Not -Match '\$PromptFile'
     }
 
     It 'the model token stays a bare argument inside the cmd string (no quoting drift)' {
-        $script:src | Should -Match 'cmd /c "claude [^\r\n]*--model \$ModelToUse[ "]'
+        $script:src | Should -Match '/c\s+""?claude [^\r\n]*--model \$ModelToUse[ "]'
     }
 
     It 'the converted file parses cleanly under the running engine' {

@@ -140,8 +140,11 @@ Describe "Worker - le revert phantom ne detruit plus le travail submodule (#3944
             # « ne pas redispatcher » (BLOCKED, rescue, FAIL avec artefacts, et les trois
             # INTERRUPTED de #5450, dont « livraison non verifiee » de la revue de rx#5465)
             # le rouvrent par une ligne [CLAIMED] posee APRES le bloc [RESCUE_BRANCH]
-            # (dernier marqueur gagne).
-            ([regex]::Matches($script:fnMark, '\$HoldLock = \$true')).Count | Should -Be 6
+            # (dernier marqueur gagne). #5708 adds five holds for the time-limit
+            # verdict branches (no record, stop failed, preservation error,
+            # preserved unfinished work, unknown state); the no-change branch
+            # releases instead.
+            ([regex]::Matches($script:fnMark, '\$HoldLock = \$true')).Count | Should -Be 11
             $rescuePos = $script:fnMark.IndexOf('[RESCUE_BRANCH] #3944')
             $holdPos = $script:fnMark.IndexOf('[CLAIMED] $MachineId -- held')
             $writePos = $script:fnMark.IndexOf('$ResultBodyFile = Join-Path')
