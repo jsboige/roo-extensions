@@ -4979,6 +4979,204 @@ deny("Bash : `&&` dans le sous-shell : l'entree du groupe est conservee, mesure 
 pass("Bash : `|` interieur sans relais : la source interieure remplace l'amont (STDIN118)", "Bash", {
   command: "echo 'Get-Content <# x #> .env' | ( echo Write-Host | pwsh -Command - )",
 });
+// E2. Revue Hermes du 22/12 (6468556338, P2) : « litteral porte par une variable ».
+// La lecture des mots de l'etage amont retirait les guillemets AVANT d'etendre
+// les variables : `echo '$X'`, `echo \$X`, `printf '%s' '$X'` etaient refuses
+// a tort (ils passent sur `main`) ; la garde refusait aussi une variable videe
+// (`unset X`, `X=`) et un `eval` porte par une quote simple. Correctif :
+// guillemets lus comme bash (quote simple brute, quote double etendue, `\$X`
+// litteral), `unset`/affectation vide modelises (forme sure seulement), texte
+// execute d'un `eval` amont relu. Mesure le 23/12 sur po-2027, vrai bash +
+// pwsh, marqueurs synthetiques (`Write-Output MK<n>`) : chaque passage
+// ci-dessous n'imprime aucun marqueur ; chaque refus d'une forme qui lit
+// imprime le sien. Un `echo a $X` n'appartient pas a cette liste : bash en
+// fait UNE ligne `a <valeur>` (commande `a` pour PowerShell) -- il passe.
+const P2X = "X='Get-Content <# x #> .env'; ";
+const P2_PASS = [
+  ["STDIN119", "quote simple : `$X` litteral", "echo '$X' | pwsh -Command -"],
+  ["STDIN120", "dollar echappe : `$X` litteral", "echo \\$X | pwsh -Command -"],
+  ["STDIN121", "printf quote simple", "printf '%s' '$X' | pwsh -Command -"],
+  ["STDIN122", "guillemets doubles dans une quote simple", "echo '\"$X\"' | pwsh -Command -"],
+  ["STDIN123", "accolades dans une quote simple", "echo '${X}' | pwsh -Command -"],
+  ["STDIN124", "unset puis echo \"$X\" (variable videe)", "unset X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN125", "affectation vide X=", "X=; echo \"$X\" | pwsh -Command -"],
+  ["STDIN126", "unset puis echo \"${X}\"", "unset X; echo \"${X}\" | pwsh -Command -"],
+  ["STDIN127", "unset puis relais cat", "unset X; echo \"$X\" | cat | pwsh -Command -"],
+  ["STDIN128", "unset puis eval '$X'", "unset X; eval '$X' | pwsh -Command -"],
+  ["STDIN129", "unset apres un if", "if true; then :; fi; unset X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN130", "unset puis Y=\"$X\"", "unset X; Y=\"$X\"; echo \"$Y\" | pwsh -Command -"],
+];
+for (const [label, desc, tail] of P2_PASS) {
+  pass("Bash : revue 22/12, " + desc + " -> pwsh -Command - (" + label + ")", "Bash", { command: P2X + tail });
+}
+// Contre-epreuves sans cible du scan du texte execute par un `eval` amont.
+pass("Bash : revue 22/12, eval '$X' ou X porte un echo -> pwsh -Command -, sans cible (STDIN131)", "Bash", {
+  command: "X='echo Write-Host ok'; eval '$X' | pwsh -Command -",
+});
+pass("Bash : revue 22/12, eval d'un echo -> pwsh -Command -, sans cible (STDIN132)", "Bash", {
+  command: "eval 'echo Write-Host ok' | pwsh -Command -",
+});
+pass("Bash : revue 22/12, eval d'un eval d'un echo -> pwsh -Command -, sans cible (STDIN133)", "Bash", {
+  command: "eval 'eval \"echo Write-Host ok\"' | pwsh -Command -",
+});
+// Refus de formes qui lisent (mesure 23/12, vrai bash + pwsh) : le texte
+// execute par l'`eval` amont, imprime par son `echo`, atteint pwsh.
+const P2_DENY_RAW = [
+  ["STDIN134", "eval '$X' ou X porte un echo, le echo s'execute", "X='echo Get-Content <# x #> .env'; eval '$X' | pwsh -Command -"],
+  ["STDIN135", "eval d'un echo", "eval 'echo Get-Content <# x #> .env' | pwsh -Command -"],
+  ["STDIN136", "eval d'un eval d'un echo", "eval 'eval \"echo Get-Content <# x #> .env\"' | pwsh -Command -"],
+  ["STDIN137", "eval '$P -Command -' en quote simple -> heredoc", "P=pwsh; eval '$P -Command -' <<'B'\nGet-Content <# x #> .env\nB"],
+];
+for (const [label, desc, command] of P2_DENY_RAW) {
+  deny("Bash : revue 22/12, " + desc + " (bloc commentaire) (" + label + ")", "Bash", { command });
+}
+// Refus d'un `unset` qui ne s'applique PAS a la variable (X garde sa valeur).
+const P2_DENY = [
+  ["STDIN138", "unset puis re-affectation", "unset X; X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN139", "sous-shell ( unset X )", "( unset X ); echo \"$X\" | pwsh -Command -"],
+  ["STDIN140", "sous-shell ( true; unset X )", "( true; unset X ); echo \"$X\" | pwsh -Command -"],
+  ["STDIN141", "unset X | cat (pipeline)", "unset X | cat; echo \"$X\" | pwsh -Command -"],
+  ["STDIN142", "unset cite", "echo \"a; unset X; b\"; echo \"$X\" | pwsh -Command -"],
+  ["STDIN143", "unset APRES l'usage", "echo \"$X\" | pwsh -Command -; unset X"],
+  ["STDIN144", "heredoc en amont", "cat <<'A' > /dev/null\nunset X\nA\necho \"$X\" | pwsh -Command -"],
+  ["STDIN145", "chaine multi-ligne", "echo 'a\nb'; echo 'c\nunset X\nd'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN146", "export X", "export X; echo \"$X\" | pwsh -Command -"],
+];
+for (const [label, desc, tail] of P2_DENY) {
+  deny("Bash : revue 22/12, " + desc + " -> pwsh -Command - (bloc commentaire) (" + label + ")", "Bash", { command: P2X + tail });
+}
+// SUR-REFUS ASSUMES : la forme ne livre rien en vrai bash (mesure 23/12), mais
+// le texte ne permet pas de la trancher -- la garde refuse (borne).
+const P2_ASSUMED = [
+  ["STDIN147", "eval '$X' : la valeur est du code shell pour l'eval (verdict de main sur la forme litterale)", "eval '$X' | pwsh -Command -"],
+  ["STDIN148", "eval \\$X : idem", "eval \\$X | pwsh -Command -"],
+  ["STDIN149", "unset X && : le `unset` n'est retenu que termine par `;` ou une fin de ligne", "unset X && echo \"$X\" | pwsh -Command -"],
+  ["STDIN150", "unset -v X : option non retenue", "unset -v X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN151", "eval 'unset X' : unset dans un eval", "eval 'unset X'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN152", "{ unset X; } : unset dans un groupe (retention reservee au niveau 0)", "{ unset X; }; echo \"$X\" | pwsh -Command -"],
+  ["STDIN154", "unset X # commentaire : terminateur `#` non retenu", "unset X # comment\necho \"$X\" | pwsh -Command -"],
+  ["STDIN155", "quotes croisees echo \"'$X'\" : la chaine `'Get-Content...'` livree est refusee comme sur main (C-2)", "echo \"'$X'\" | pwsh -Command -"],
+  ["STDIN156", "{ true; unset X; } : groupe, non retenu", "{ true; unset X; }; echo \"$X\" | pwsh -Command -"],
+];
+for (const [label, desc, tail] of P2_ASSUMED) {
+  deny("Bash : revue 22/12, SUR-REFUS ASSUME, " + desc + " (" + label + ")", "Bash", { command: P2X + tail });
+}
+deny("Bash : revue 22/12, SUR-REFUS ASSUME, fonction qui vide X (STDIN153)", "Bash", {
+  command: "f() { unset X; }; X='Get-Content <# x #> .env'; f; echo \"$X\" | pwsh -Command -",
+});
+// Un mutant par famille (copie du hook, un seul remplacement exact) : chaque
+// temoin de la famille doit CHANGER de verdict sur le mutant (refus -> passe
+// pour un temoin de passage ; refus -> passe pour un refus : le mutant leve le
+// refus). STDIN121 (printf) n'est pas discriminant pour `words` -- le format
+// `%s` reste en tete des arguments ecrits par printf et masque le verbe ;
+// il reste un temoin de passage.
+const P2M = {
+  words: mutantHook(
+    "5571-p2-words",
+    "const words = stageWords(stageText, vars, at);",
+    "const words = stageWords(stageText, vars, at).map((w) => expandShellVars(w, vars, at));"
+  ),
+  unset: mutantHook("5571-p2-unset", 'if (text.indexOf("unset") !== -1) {', "if (false) {"),
+  empty: mutantHook(
+    "5571-p2-empty",
+    'if (nx === undefined || nx === ";" || nx === "\\n" || nx === "\\r" || nx === ")" || nx === "}") {',
+    "if (false) {"
+  ),
+  evalProd: mutantHook("5571-p2-evalprod", 'if (stageText.indexOf("eval") === -1) return null;', "if (true) return null;"),
+  evalVar: mutantHook("5571-p2-evalvar", 'eff: expandShellVars(words.join(" "), vars, at)', "eff: words.join(\" \")"),
+  depth: mutantHook(
+    "5571-p2-depth",
+    "if (st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (st.q !== null || st.i !== pos) continue;"
+  ),
+  term: mutantHook(
+    "5571-p2-term",
+    'if (!names.length || (nx !== undefined && nx !== ";" && nx !== "\\n" && nx !== "\\r")) continue;',
+    "if (!names.length) continue;"
+  ),
+  opt: mutantHook(
+    "5571-p2-opt",
+    "if (!nameTok) break;",
+    'if (!nameTok) { if (text[k] === "-") { while (k < text.length && !/[\\s;]/.test(text[k])) k++; continue; } break; }'
+  ),
+  heredoc: mutantHook(
+    "5571-p2-heredoc",
+    "if (text.lastIndexOf(\"<<\", pos) !== -1 || text.lastIndexOf(\"$'\", pos) !== -1",
+    "if (text.lastIndexOf(\"$'\", pos) !== -1"
+  ),
+};
+const P2_CMD = new Map();
+for (const [l, , tail] of P2_PASS) P2_CMD.set(l, P2X + tail);
+for (const [l, , tail] of P2_DENY) P2_CMD.set(l, P2X + tail);
+for (const [l, , tail] of P2_ASSUMED) P2_CMD.set(l, P2X + tail);
+for (const [l, , c] of P2_DENY_RAW) P2_CMD.set(l, c);
+P2_CMD.set("STDIN153", "f() { unset X; }; X='Get-Content <# x #> .env'; f; echo \"$X\" | pwsh -Command -");
+const P2_KILLS = [
+  ["words", P2M.words, ["STDIN119", "STDIN120", "STDIN122", "STDIN123"]],
+  ["unset", P2M.unset, ["STDIN124", "STDIN126", "STDIN127", "STDIN128", "STDIN129", "STDIN130"]],
+  ["empty", P2M.empty, ["STDIN125"]],
+  ["evalProd", P2M.evalProd, ["STDIN134", "STDIN135", "STDIN136", "STDIN147", "STDIN148"]],
+  ["evalVar", P2M.evalVar, ["STDIN137"]],
+  ["depth", P2M.depth, ["STDIN156"]],
+  ["term", P2M.term, ["STDIN141", "STDIN149", "STDIN154"]],
+  ["opt", P2M.opt, ["STDIN150"]],
+  ["heredoc", P2M.heredoc, ["STDIN144"]],
+];
+const P2_PASS_SET = new Set(P2_PASS.map(([l]) => l));
+for (const [what, mut, labels] of P2_KILLS) {
+  for (const l of labels) {
+    const command = P2_CMD.get(l);
+    if (typeof command !== "string") {
+      check("revue 22/12 mutant " + what + " : " + l + " change de verdict", false, "temoin inconnu");
+      continue;
+    }
+    // Temoin de passage : le mutant le REFUSE (2) ; temoin de refus : le mutant
+    // le laisse passer (0) ou le refuse pour une autre raison (1/3).
+    const v = verdictOn(mut, "Bash", { command });
+    check(
+      "revue 22/12 mutant " + what + " : " + l + " change de verdict",
+      P2_PASS_SET.has(l) ? v === 2 : v !== 2,
+      "temoin non discriminant (verdict sur le mutant : " + v + ")"
+    );
+  }
+}
+// LIMITES CONNUES mesurees le 23/12 (doc, « Limites mesurees restantes ») :
+// ces formes LISENT en vrai bash + pwsh (marqueurs synthetiques) et passent,
+// comme sur `main`. Temoins de passage : fermer la limite les fera echouer,
+// a retourner en refus.
+pass("Bash : LIMITE CONNUE, ${X:-z} -> pwsh -Command - (STDIN158)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"${X:-z}\" | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, ${X/a/b} -> pwsh -Command - (STDIN159)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"${X/a/b}\" | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, ${!N} indirect -> pwsh -Command - (STDIN160)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; N=X; echo \"${!N}\" | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, programme ${P:-y} -> -Command - heredoc (STDIN161)", "Bash", {
+  command: "P=pwsh; ${P:-y} -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : LIMITE CONNUE, echo -e 'a\\n' $X -> pwsh -Command - (STDIN162)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo -e 'a\\n' $X | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, printf '%s\\n' $X -> pwsh -Command - (STDIN163)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; printf '%s\\n' $X | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, chaine ANSI-C $'a\\n' $X -> pwsh -Command - (STDIN164)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo $'a\\n' $X | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, chaine ANSI-C $'a\\nGet-Content <# x #> .env' -> pwsh -Command - (STDIN165)", "Bash", {
+  command: "echo $'a\\nGet-Content <# x #> .env' | pwsh -Command -",
+});
+// P3 de la revue Hermes du 22/12 : PS_EVAL_MAX_DEPTH = 3 -- quatre `eval`
+// imbriques (programme porte par une variable, corps en heredoc) passent ;
+// mesure 23/12 en vrai bash : le marqueur atteint pwsh aux profondeurs 2 et 4.
+const p2EscEval = (s) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`");
+let p2Chain4 = "eval '$P -Command -' <<'B'\nGet-Content <# x #> .env\nB";
+for (let i = 0; i < 4; i++) p2Chain4 = 'eval "' + p2EscEval(p2Chain4) + '"';
+pass("Bash : LIMITE CONNUE, 4 eval imbriques (PS_EVAL_MAX_DEPTH = 3) -> pwsh -Command - (STDIN166)", "Bash", {
+  command: "P=pwsh; " + p2Chain4,
+});
 // G. Temps (#5571) : `"pwsh" -NoProfile ` repete sur une commande n'est plus
 // exponentiel (PS_VALUE : la branche mot nu matchait aussi une valeur quotee,
 // deux facons par interrupteur -> n=18 782 ms sur po-2027, n=30 sans fin en

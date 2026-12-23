@@ -1937,6 +1937,34 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
     n'étend pas le `$Y` d'une valeur quote simple (`X='$Y'`, STDIN63 passe) ; l'extension est d'une
     passe à l'assignation ; sans cible, passe (STDIN61). La collecte suit le shell : `export
     NAME=…` admis, affectation au milieu d'une commande ignorée, valeur plafonnée (65 536 octets).
+  - **Revue Hermes du 22/12 (6468556338, P2) — littéral porté par une variable** : la lecture des
+    mots de l'étage amont retirait les guillemets **avant** d'étendre les variables : `echo '$X'`
+    (STDIN119), `echo \$X` (STDIN120), `printf '%s' '$X'` (STDIN121), `echo '"$X"'` (STDIN122),
+    `echo '${X}'` (STDIN123) étaient refusés à tort (ils passent sur `main`). La lecture des mots
+    suit maintenant bash (`stageWords`, `quotedLiterals`) : quote simple = brut, quote double =
+    étendue, `\$X` = littéral ; mesure 23/12 sur po-2027, vrai bash + pwsh, marqueurs synthétiques
+    : aucun de ces passages n'imprime de marqueur. Un `echo a $X` n'est pas un trou : bash en
+    fait **une** ligne `a <valeur>` (commande `a` pour PowerShell) — il passe. **Variable
+    vidée** : `unset X` (STDIN124, STDIN126, STDIN128) et `X=` (STDIN125) ne livrent rien ; un
+    `unset` n'est retenu qu'en début de commande de niveau 0, terminé par `;` ou une fin de ligne,
+    sans option (ni cité, ni conditionnel, ni en sous-shell `( … )` ou groupe `{ … }`, ni suivi de
+    `&`/`|`). Un `unset` qui ne s'applique pas garde le refus : re-affectation (STDIN138),
+    sous-shell `( unset X )` et `( true; unset X )` (STDIN139, STDIN140), pipeline `unset X | cat`
+    (STDIN141), `unset` cité (STDIN142), posé après l'usage (STDIN143), dans un hérédoc
+    (STDIN144), dans une chaîne multiligne (STDIN145), `export X` (STDIN146). Refus **supposés**
+    (la forme ne livre rien en vrai bash, le texte ne tranche pas) : `eval '$X'` (STDIN147,
+    STDIN148 — la valeur est du code shell pour l'`eval`), `unset X &&` (STDIN149), `unset -v X`
+    (STDIN150), `eval 'unset X'` (STDIN151), `{ unset X; }` (STDIN152, STDIN156), fonction
+    (STDIN153), `unset X #` (STDIN154), `echo "'$X'"` (STDIN155, verdict de `main` sur la chaîne
+    livrée). Un mutant par famille (copie du hook, un remplacement exact : mots étirés, `unset`,
+    affectation vide, texte d'`eval`, `eval` par variable, profondeur, terminateur, option,
+    hérédoc) : chacun change de verdict sur chaque témoin listé (STDIN121, `printf`, n'est pas
+    discriminant pour le mutant « mots » — le format `%s` reste en tête et masque le verbe).
+  - **Texte exécuté par un `eval` amont** : `eval 'echo <littéral>' | pwsh -Command -` (STDIN135),
+    `eval 'eval "echo …"'` (STDIN136), `X='echo …'; eval '$X'` (STDIN134) et `eval '$P -Command -'`
+    en quote simple (STDIN137) **lisent** (mesure 23/12, vrai bash + pwsh, marqueurs) et passaient
+    sur `main` comme sur la tête 3507bd47. Le texte exécuté est relu une passe de plus (mots puis
+    extension des variables) ; sans cible, passe (STDIN131 à STDIN133).
   - **Nom du programme dans une variable** : `P=pwsh; $P -Command - <<'B'` (STDIN54), `${P}`
     (STDIN64), chemin `P=./pwsh` (STDIN65) ; la valeur doit être `powershell`/`pwsh` (± `.exe`,
     chemin admis) ; `P=cat` (STDIN67) et sans cible (STDIN66) passent.
@@ -1999,9 +2027,30 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
     alimenté (verdict de `main`). Un résidu d'une autre classe : `( tr a-z A-Z | pwsh -Command - )`
     passe (la garde le laisse passer comme sur `main`) — lit, le marqueur transformé : même classe
     que le transformateur `tr` de STDIN79.
+  - **Profondeur d'`eval`** (revue Hermes du 22/12, P3) : `PS_EVAL_MAX_DEPTH = 3` — une chaîne
+    de `eval` à guillemets doubles (échappements doublés à chaque niveau) autour de
+    `eval '$P -Command -' <<'B'` (STDIN166) est refusée à 1–3 niveaux et **passe à 4** (mesure
+    23/12 en vrai bash : le marqueur atteint pwsh aux profondeurs 2 et 4 ; passe aussi sur
+    `main`). Borne assumée de la récursion.
+  - **Expansion de paramètre `${X…}`** (mesure 23/12 sur po-2027, vrai bash + pwsh, marqueurs ;
+    passe sur `main`, la base et la tête) : `${X:-z}`, `${X-z}`, `${X:=z}`, `${X/a/b}`, `${X^}`
+    livrent la valeur de `X` (le marqueur atteint pwsh) et passent — STDIN158, STDIN159 ;
+    `${!N}` (indirect) aussi — STDIN160 ; `${P:-y}` comme nom de programme fait tourner pwsh —
+    STDIN161. Seule la forme `${NAME}` est lue comme référence (`SHELL_VAR_AT_RE`,
+    `SHELL_VAR_REF_RE`, `PS_STDIN_VAR_REF_RE`). Ne lisent pas, ne sont pas des trous : `${X:+z}`
+    (rend `z`), `${#X}` (la longueur), `${X@Q}` (la forme quotée), `${X:1}` (tranche au milieu du
+    verbe).
+  - **Modèle de mots de l'étage d'affichage** (mesure 23/12 ; passe sur `main`, la base et la
+    tête) : `echo -e 'a\n' $X` (STDIN162), `echo $'a\n' $X` (STDIN164),
+    `echo $'a\nGet-Content <# x #> .env'` (STDIN165 — échappements interprétés par bash, pas par
+    la lecture des mots) et `printf '%s\n' $X` (STDIN163 — le format reste en tête des mots,
+    masque le verbe) lisent la cible et passent. `echo -e 'Get-Content\n.env'` ne lit pas
+    (`Get-Content` seul puis `.env`). `echo a $X` n'est pas un trou : bash en fait **une** ligne
+    `a <valeur>`.
 
-  Plus aucun témoin de passage `LIMITE CONNUE` : STDIN52 à STDIN54 et STDIN14 sont retournés en
-  refus ; STDIN55 à STDIN118 et les témoins `timed` couvrent les formes fermées.
+  Les témoins de passage `LIMITE CONNUE` restants sont les limites mesurées ci-dessus (STDIN158 à
+  STDIN166) ; STDIN52 à STDIN54 et STDIN14, anciennes limites, sont retournés en refus ; STDIN55 à
+  STDIN156 et les témoins `timed` couvrent les formes fermées.
 
 ### Substitution de commande vide sous Git Bash (#5425)
 
