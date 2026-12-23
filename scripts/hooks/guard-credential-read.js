@@ -5815,7 +5815,7 @@ const DOCKER_ENV_PROGS = new Set(["env", "printenv"]);
 const DOCKER_TOP_WORDS = new Set(["inspect", "container", "image", "compose", "exec"]);
 const DOCKER_COMPOSE_WORDS = new Set(["config", "exec", "run"]);
 const DOCKER_GLOBAL_VALUE = new Set([
-  "-c", "--context", "--config", "-l", "--log-level", "--host", "--tlscacert",
+  "-c", "--context", "--config", "-l", "--log-level", "-H", "--host", "--tlscacert",
   "--tlscert", "--tlskey", "--root", "--runroot", "--connection", "--url",
   "--identity", "--storage-driver", "--tmpdir", "--runtime", "--network-cmd-path",
   "--conmon", "--hooks-dir", "--db-backend", "--registries-conf", "--imagestore",
@@ -5906,7 +5906,9 @@ function dockerSkipOpts(words, from, valueSet, boolSet) {
     if (v === "--") { j += 1; break; }
     if (v.length < 2 || v.charAt(0) !== "-") break;
     if (v.indexOf("=") !== -1) { j += 1; continue; }
-    const lv = v.toLowerCase();
+    // #5511 (2e PR) : la casse des options COURTES compte (`-H` hote != `-h`
+    // aide chez docker) ; seules les longues sont comparees en minuscules.
+    const lv = v.charAt(1) === "-" ? v.toLowerCase() : v;
     if (valueSet.has(lv)) { j += 2; continue; }
     if (boolSet.has(lv)) { j += 1; continue; }
     if (v.charAt(1) !== "-" && v.length > 2 && dockerShortCluster(v, valueSet, boolSet)) { j += 1; continue; }
@@ -5927,6 +5929,141 @@ function dockerShortCluster(v, valueSet, boolSet) {
     return false;
   }
   return true;
+}
+
+// --- #5511 (2e PR) : enveloppes wsl/ssh, redirection vers l'oubli -------------
+// `wsl -d Ubuntu -- docker inspect X` et `ssh hote 'docker inspect X'` font
+// sortir l'environnement par le meme chemin que `docker inspect` : le corps
+// enveloppe est relu par `scanContainerEnv` (borne en profondeur). La commande
+// `docker -H … inspect X` (option globale avant la commande) est traitee par
+// `DOCKER_GLOBAL_VALUE` + la casse exacte des options courtes ci-dessus.
+// `docker inspect X >/dev/null 2>&1` n'affiche rien (idiome de test d'existence):
+// admis quand stdout ET stderr de l'etage finissent dans le vide.
+const DOCKER_WSL_VALUE = /^(?:-d|-u|--distribution|--user|--cd|--shell-type)$/i;
+const DOCKER_SSH_VALUE = new Set([
+  "-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i", "-J", "-L", "-l",
+  "-m", "-O", "-o", "-p", "-Q", "-R", "-S", "-W", "-w", "-P",
+]);
+// Mots de `wsl` qui suivent ses options : la commande enveloppee.
+function dockerWslTail(rest) {
+  let j = 0;
+  while (j < rest.length) {
+    const v = rest[j].value;
+    if (v === "--" || v === "-e" || v === "--exec") { j += 1; break; }
+    if (v.length > 1 && v.charAt(0) === "-") {
+      if (v.indexOf("=") !== -1) { j += 1; continue; }
+      if (DOCKER_WSL_VALUE.test(v)) { j += 2; continue; }
+      j += 1;
+      continue;
+    }
+    break;
+  }
+  return rest.slice(j);
+}
+// Mots de `ssh` qui suivent la destination : la commande distante.
+function dockerSshTail(rest) {
+  let j = 0;
+  while (j < rest.length) {
+    const v = rest[j].value;
+    if (v === "--") { j += 1; break; }
+    if (v.length > 1 && v.charAt(0) === "-") {
+      if (v.indexOf("=") !== -1) { j += 1; continue; }
+      if (DOCKER_SSH_VALUE.has(v)) { j += 2; continue; }
+      j += 1;
+      continue;
+    }
+    break;
+  }
+  if (j >= rest.length) return [];
+  return rest.slice(j + 1);
+}
+// Corps enveloppe : la tranche brute de l'etage a partir de la commande
+// (guillemets et redirections conserves) ; une commande entiere entre
+// guillemets (`ssh hote 'docker inspect X'`) est de-cotee par le shell local
+// puis relue par le shell distant : sa VALEUR est la ligne de commande.
+function dockerWrapBody(tail, text, rawEnd) {
+  if (tail.length === 1 && tail[0].quoted) return tail[0].value + text.slice(tail[0].end, rawEnd);
+  return text.slice(tail[0].start, rawEnd);
+}
+// Fin brute de l'etage (operateur de controle exclu, redirections comprises).
+// `stages[s+1]` commence apres l'operateur ; le blanc entre le dernier mot de
+// l'etage et le premier mot suivant est relu hors operateurs de redirection.
+function dockerStageRawEnd(text, words, stages, s) {
+  const next = stages[s + 1];
+  if (!next || !next.words.length) return text.length;
+  const first = next.words[0];
+  const prev = words[first.idx - 1];
+  if (!prev) return first.w.start;
+  const gap = text.slice(prev.end, first.w.start);
+  for (let i = 0; i < gap.length; i += 1) {
+    DOCKER_GAP_REDIR_RE.lastIndex = i;
+    const m = DOCKER_GAP_REDIR_RE.exec(gap);
+    if (m && m.index === i && m[0].length > 0) { i += m[0].length - 1; continue; }
+    if (/[|;&()\r\n]/.test(gap.charAt(i))) return prev.end + i;
+  }
+  return first.w.start;
+}
+const DOCKER_REDIR_RE = /(?:(\d+)?(>>|>\||>&|>)|(&>>|&>))/y;
+const DOCKER_REDIR_TARGET_RE = /^[ \t]*("[^"]*"|'[^']*'|`[^`]*`|[^\s;|&()<>]+)/;
+// stdout et stderr de l'etage finissent-ils dans le vide (/dev/null, $null) ?
+// Simulation gauche-droite des redirections : `> /dev/null` (fd 1), `2>/dev/null`
+// (fd 2), `&>/dev/null` (les deux), `2>&1` (dup de fd 1 COURANT : apres
+// `> /dev/null`, stderr passe dans le vide ; avant, non). Les `>` d'un mot cite
+// (gabarit) ne comptent pas.
+function dockerStageDiscardsOutput(text, words, stages, s, stageStart, rawEnd) {
+  const st = stages[s];
+  if (!st.words.length) return false;
+  const start = stageStart;
+  const quoted = [];
+  for (let k = 0; k < words.length; k += 1) {
+    const w = words[k];
+    if (w.start < start) continue;
+    if (w.start >= rawEnd) break;
+    if (w.quoted) quoted.push([w.start - start, Math.min(w.end, rawEnd) - start]);
+  }
+  const region = text.slice(start, rawEnd);
+  let f1 = "other";
+  let f2 = "other";
+  let i = 0;
+  while (i < region.length) {
+    let skipTo = -1;
+    for (let q = 0; q < quoted.length; q += 1) {
+      if (i >= quoted[q][0] && i < quoted[q][1]) { skipTo = quoted[q][1]; break; }
+    }
+    if (skipTo > i) { i = skipTo; continue; }
+    DOCKER_REDIR_RE.lastIndex = i;
+    const m = DOCKER_REDIR_RE.exec(region);
+    if (!m || m.index !== i) { i += 1; continue; }
+    const both = m[3] !== undefined;
+    const op = both ? m[3] : m[2];
+    let p = i + m[0].length;
+    const tm = DOCKER_REDIR_TARGET_RE.exec(region.slice(p));
+    if (!tm) break;
+    p += tm[0].length;
+    const target = tm[1].replace(/^["'`]|["'`]$/g, "");
+    const isNull = target === "/dev/null" || target === "$null" || target === "nul" || target === "NUL";
+    if (both) {
+      f1 = isNull ? "null" : "other";
+      f2 = isNull ? "null" : "other";
+    } else if (op === ">&") {
+      const fd = m[1] || "1";
+      if (/^\d+$/.test(target)) {
+        const src = target === "1" ? f1 : target === "2" ? f2 : "other";
+        if (fd === "1") f1 = src; else if (fd === "2") f2 = src;
+      } else if (fd === "1") {
+        f1 = isNull ? "null" : "other";
+        f2 = isNull ? "null" : "other";
+      } else if (fd === "2") {
+        f2 = isNull ? "null" : "other";
+      }
+    } else {
+      const fd = m[1] || "1";
+      if (fd === "1") f1 = isNull ? "null" : "other";
+      else if (fd === "2") f2 = isNull ? "null" : "other";
+    }
+    i = p;
+  }
+  return f1 === "null" && f2 === "null";
 }
 
 function dockerTopParse(argv) {
@@ -6377,16 +6514,19 @@ function scanContainerEnv(text, tool, d) {
   for (let s = 0; s < stages.length; s += 1) {
     const st = stages[s];
     const stageEnd = st.words.length ? st.words[st.words.length - 1].w.end : 0;
+    const stageStart = st.words.length ? st.words[0].w.start : 0;
+    const rawEnd = st.words.length ? dockerStageRawEnd(text, words, stages, s) : 0;
     for (let t = 0; t < st.words.length; t += 1) {
       const item = st.words[t];
       const base = dockerBaseName(item.w.value);
       const isDocker = DOCKER_PROGRAM_RE.test(base);
       const isCmd = base === "cmd";
-      if (!isDocker && !isCmd) continue;
+      const isWrap = base === "wsl" || base === "ssh";
+      if (!isDocker && !isCmd && !isWrap) continue;
       let pos = t === 0;
       if (!pos) {
         const verdict = bashCommandWord(words, item.idx);
-        if (verdict === "doubt") { if (isDocker) doubtful = true; continue; }
+        if (verdict === "doubt") { if (isDocker || isWrap) doubtful = true; continue; }
         pos = verdict === true || (tool === "PowerShell" && dockerPsAssign(words, item.idx));
       }
       if (!pos) continue;
@@ -6400,8 +6540,32 @@ function scanContainerEnv(text, tool, d) {
         }
         continue;
       }
+      if (isWrap) {
+        if ((d || 0) >= PS_REREAD_MAX_DEPTH) { doubtful = true; continue; }
+        const rest = st.words.slice(t + 1).map((it) => it.w);
+        const tail = base === "wsl" ? dockerWslTail(rest) : dockerSshTail(rest);
+        if (!tail.length) continue;
+        const body = dockerWrapBody(tail, text, rawEnd);
+        if (/(?:docker|podman)/i.test(body)) {
+          const inner = scanContainerEnv(body, tool, (d || 0) + 1);
+          if (inner.hit) return { hit: inner.hit, doubtful: false };
+          if (inner.doubtful) doubtful = true;
+        }
+        // Le shell distant relit lui-meme un `bash -c <mot>` /
+        // `sh -c <mot>` : `ssh hote 'bash -c "docker inspect c1"'`. Meme
+        // relecture bornee que la passe Bash de `scanCommand`.
+        const innerBodies = bashBodies(body, 0);
+        if (innerBodies.doubt) doubtful = true;
+        for (let k = 0; k < innerBodies.length; k += 1) {
+          const innerCmd = scanCommand(innerBodies[k], "Bash", (d || 0) + 1);
+          if (innerCmd.hit) return { hit: innerCmd.hit, doubtful: false };
+          if (innerCmd.doubtful) doubtful = true;
+        }
+        continue;
+      }
       let res = dockerStageVerdict(base, st, t, text, stageEnd, d);
       if (res && res.cutable && dockerCutFollows(text, words, stages, s)) res = null;
+      if (res && dockerStageDiscardsOutput(text, words, stages, s, stageStart, rawEnd)) res = null;
       if (res) return { hit: res, doubtful: false };
     }
   }
