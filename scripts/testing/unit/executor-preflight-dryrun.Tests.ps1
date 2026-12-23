@@ -651,7 +651,8 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $text = Invoke-DryRun -Repo $a
 
             $script:dryCode | Should -Be 1 -Because $text
-            $text | Should -Match 'must run from main'
+            # Windows PowerShell wraps error text at the console width, inside the phrase when the path is long (#5622).
+            ($text -replace '\s+', ' ') | Should -Match 'must run from main'
         }
     }
 }
