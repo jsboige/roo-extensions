@@ -620,6 +620,13 @@ $env:LEAN_NUM_THREADS = 8; (Get-Process -Id $PID).PriorityClass = 'BelowNormal';
 - **La priorité basse se transmet** aux processus enfants et petits-enfants (mesuré : `BelowNormal` au deuxième niveau, et sur les `lean` d'un vrai `lake build`) : les services résidents gardent leur part de processeur. Les deux formes rendent le code de retour de la commande.
 - **Pas de `cmd /c start /wait /belownormal …`** : mesuré le 23/12, un enfant qui rend 5 revient en 0 — un build raté passe pour réussi — et la variante avec titre vide (`start ""`) ne rend pas la main depuis Git Bash.
 - **`/affinity` ne suffit pas** : le masque se transmet, mais un processus compte toujours tous les cœurs (32 vus avec un masque de 8) et en lance autant.
+- **Sonde ou calcul hors `lake`** (modèle, jeu de données ou gros corpus chargé en mémoire, #5428) : un lanceur borné existe déjà dans le dépôt CoursIA, avec ses tests.
+
+  ```bash
+  python <CoursIA>/scripts/ci/run_guarded.py --limit-gib 24 --reserve-gib 4 --job-memory-limit-gib 24 --log <journal> -- python <sonde>.py
+  ```
+
+  `--job-memory-limit-gib` est la borne ferme : au-delà, l'allocation échoue. Mesuré sur ai-01 le 23/12 avec une allocation de 2 Gio : `MemoryError` et code 1 sous une borne de 1 Gio, code 0 sous une borne de 3 Gio. Le lanceur tue aussi la sonde si la session qui l'a lancée meurt.
 
 ---
 
