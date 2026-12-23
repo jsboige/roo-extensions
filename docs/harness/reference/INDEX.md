@@ -155,6 +155,10 @@
 | **PowerShell, shells et Windows** (24) | écrire un script pour plusieurs machines, croire un code de retour, auditer une panne Windows | `field-lessons-shell-windows.md` |
 | **Coordination de la flotte** (33) | dispatcher ou relancer une lane, tenir un claim, porter une question au user, déclarer un outil nominal, harmoniser un réglage sur la flotte | `field-lessons-coordination.md` |
 
+**Pour un autre dépôt :** [`ci-checks-to-borrow.md`](ci-checks-to-borrow.md) — sept succès de CI qui ne prouvaient
+rien (tests sautés partout, liste incomplète, verdict mal lu, essai à blanc qui écrit…), chacun avec sa preuve,
+sa règle testable et un contrôle à lancer chez soi (#5480).
+
 ## Snapshots & Audits dates
 
 > Documents figes a une date donnee — utiles comme reference historique, NON maintenus a jour.
