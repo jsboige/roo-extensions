@@ -368,6 +368,26 @@ class TestIdempotence(unittest.TestCase):
             self.assertEqual(result.status, "skipped")
             self.assertEqual(result.reason, "already-backfilled")
 
+    def test_archive_replayed_by_the_server_is_left_alone(self):
+        """#5015 : le serveur garde fallbackTruncation:true et ecrit summaryReplayedAt.
+
+        Sans ce skip, le script remplacerait le resume rejoue par un second.
+        """
+        text = SAMPLE_FALLBACK.replace(
+            "circuitBreakerOpen: true",
+            "circuitBreakerOpen: true\nsummaryReplayedAt: '2026-12-23T08:00:00.000Z'"
+        )
+        self.assertNotEqual(text, SAMPLE_FALLBACK)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            archive_path = Path(tmpdir) / "test-fallback.md"
+            archive_path.write_bytes(text.encode("utf-8"))
+            loaded = load_archive(archive_path)
+            self.assertEqual(loaded.skipped_reason, "already-backfilled")
+
+            result = backfill_one(loaded, llm_config=None, dry_run=False)
+            self.assertEqual(result.status, "skipped")
+            self.assertEqual(archive_path.read_bytes(), text.encode("utf-8"))
+
 
 class TestLoadArchiveFiltering(unittest.TestCase):
     """Verifie la classification au chargement (skip reasons)."""
