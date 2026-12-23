@@ -21,7 +21,8 @@ try {
   const input = JSON.parse(fs.readFileSync(0, 'utf8'));
   if (input.source === 'compact') {
     if (typeof input.session_id !== 'string' || !input.session_id.trim()) throw new Error('missing session');
-    const limit = envInt('CONDENSATION_LOOP_MAX', 4);
+    // 0 = count, never instruct. A summary rate shows work, not a full session (maintainer, 23/12, #5307).
+    const limit = envInt('CONDENSATION_LOOP_MAX', 0);
     const windowMin = envInt('CONDENSATION_LOOP_WINDOW_MIN', 60);
     const dir = path.join(os.tmpdir(), 'condensation-loop');
     const id = crypto.createHash('sha256').update(input.session_id).digest('hex');
@@ -46,7 +47,7 @@ try {
     fs.renameSync(temp, state);
     fs.appendFileSync(log, JSON.stringify({ ts: new Date(now).toISOString(), session_id: input.session_id, cwd: input.cwd, count, limit, instructed }) + '\n');
     if (instructed) {
-      const message = `Cette session a été résumée ${count} fois en ${windowMin} minutes (limite ${limit}, décision du mainteneur du 23/12, #5307). Ne prends aucun nouveau travail. Lance /handover maintenant : écris la passation, commit et push le travail utile, supprime le cron de cette session et poste [HANDOVER] en précisant l'arrêt sur boucle de condensation et le nombre ${count}. Pour que la lane ne reste pas éteinte, termine ce post par une ligne « [WAKE-CLAUDE] <machine>:<workspace> » : une session fraîche reprend. Une session lancée par un worker planifié ou par un [WAKE-CLAUDE] ne pose pas cette ligne : elle écrit le reste sur son issue et termine. Puis arrête-toi. Si la passation est déjà écrite, arrête-toi simplement.`;
+      const message = `Cette session a été résumée ${count} fois en ${windowMin} minutes (limite ${limit} posée sur ce poste, #5307). Ne prends aucun nouveau travail. Lance /handover maintenant : écris la passation, commit et push le travail utile, supprime le cron de cette session et poste [HANDOVER] en précisant l'arrêt sur boucle de condensation et le nombre ${count}. Pour que la lane ne reste pas éteinte, termine ce post par une ligne « [WAKE-CLAUDE] <machine>:<workspace> » : une session fraîche reprend. Une session lancée par un worker planifié ou par un [WAKE-CLAUDE] ne pose pas cette ligne : elle écrit le reste sur son issue et termine. Puis arrête-toi. Si la passation est déjà écrite, arrête-toi simplement.`;
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: message } }));
     }
   }

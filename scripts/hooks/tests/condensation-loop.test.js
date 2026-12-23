@@ -18,7 +18,7 @@ function check(name, condition) {
 function call(payload, extra = {}) {
   return spawnSync(process.execPath, [hook], { input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, TMP: temp, TEMP: temp, TMPDIR: temp, CONDENSATION_LOOP_LOG: log, ...extra } });
 }
-function compact(id, extra) { return call({ session_id: id, cwd: '/example', source: 'compact' }, extra); }
+function compact(id, extra) { return call({ session_id: id, cwd: '/example', source: 'compact' }, { CONDENSATION_LOOP_MAX: '4', ...extra }); }
 function state(id) { return path.join(dir, crypto.createHash('sha256').update(id).digest('hex') + '.json'); }
 function readLog() { return fs.readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse); }
 for (const source of ['startup', 'resume', 'clear']) {
@@ -42,6 +42,9 @@ compact('other');
 check('sessions remain separate', readLog().at(-1).count === 1);
 const zero = Array.from({ length: 6 }, () => compact('zero', { CONDENSATION_LOOP_MAX: '0' }));
 check('zero counts but never instructs', zero.every(r => !r.stdout && r.status === 0) && readLog().at(-1).count === 6 && readLog().at(-1).limit === 0);
+// undefined removes the variable from the child's environment: this is the seat that set nothing.
+const unset = Array.from({ length: 12 }, () => compact('unset', { CONDENSATION_LOOP_MAX: undefined }));
+check('without a limit a very active session is never stopped', unset.every(r => !r.stdout && r.status === 0) && readLog().at(-1).count === 12 && readLog().at(-1).limit === 0);
 for (const [name, payload] of [['bad JSON', '{'], ['missing session', { source: 'compact' }]]) {
   const r = call(payload);
   check(name + ' fails open', r.status === 0 && !r.stdout && !r.stderr);
@@ -56,7 +59,7 @@ check('unwritable log fails open', unwritable.status === 0 && !unwritable.stdout
 const hostile = '../../escape\\outside';
 compact(hostile);
 check('path characters cannot escape state folder', fs.existsSync(state(hostile)) && !fs.existsSync(path.join(temp, 'escape')));
-const invalid = Array.from({ length: 4 }, () => compact('invalid', { CONDENSATION_LOOP_MAX: '1x' }));
-check('invalid limit uses default', invalid.every(r => !r.stdout) && readLog().at(-1).limit === 4);
+const invalid = Array.from({ length: 6 }, () => compact('invalid', { CONDENSATION_LOOP_MAX: '1x' }));
+check('invalid limit uses default', invalid.every(r => !r.stdout) && readLog().at(-1).limit === 0);
 console.log(`${checks - failures}/${checks} checks passed`);
 process.exitCode = failures ? 1 : 0;
