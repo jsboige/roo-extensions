@@ -1444,15 +1444,8 @@ jobs:
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/audit/grade-test-assertions.Tests.ps1 -CI
 
-      # #5661: NUnit results of the Pester steps above, for the pester-census job.
-      - name: Upload Pester results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pester-results-${{ github.job }}
-          path: outputs/ci/pester
-          retention-days: 7
-          if-no-files-found: warn
+      # Negative witness W2 (#5661) - throwaway branch wt/5661-witness-w2, never merged:
+      # the "Upload Pester results" step of unit-pester is removed on purpose.
 
   # Inventory drift guard (#3410): docs/sk-agent/AGENT_INVENTORY.md and the
   # deployment guide carry agent/model/MCP counts that are derived from
