@@ -377,6 +377,9 @@ on:
       # production script's siblings re-runs nothing. scripts/scheduling/**
       # already covers the production script itself.
       - 'scripts/testing/python/**'
+      # Pytest suites written by a local model and kept by execution, run by the
+      # same step.
+      - 'scripts/testing/generated/**'
       # #4161 follow-up (ai-01 review): roo-config/scripts/test_sync_zoo_provider_profiles.py
       # -- pytest cases over sync-zoo-provider-profiles.py -- ran NOWHERE in CI: it sits
       # outside both dirs the two `unittest discover` lines walk, and no workflow invoked
@@ -934,6 +937,7 @@ jobs:
           # no runner image contract for it, so the install has to be in the step.
           python3 -m pip install --quiet pytest
           python3 -m pytest roo-config/scripts/test_sync_zoo_provider_profiles.py -q
+          python3 -m pytest scripts/testing/generated -q
 
       # #3724 (suite #4179): the echo-loop-counter disjoncteur shipped with a
       # green suite (20 assertions, 6 cases) that no CI job executed -- the
