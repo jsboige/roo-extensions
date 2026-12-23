@@ -279,8 +279,9 @@ fichier ; la garde sortait 0 sur `main` `dbcc83a2` comme sur la tête de rx#5506
 0 » (6 formes distinctes). `more` est `C:\Windows\System32\more.com` (tout Windows) ; `cat` n'est
 résolu que là où `Git\usr\bin` est dans le PATH (route Git Bash).
 
-- **Règle** : `CMD_CARET_SUFFIX` (`\.(?:\^?e)(?:\^?x)(?:\^?e)|\.(?:\^?c)(?:\^?o)(?:\^?m)`) — un
-  circonflexe par lettre au plus dans le suffixe, **jamais devant le point**. Le filtre
+- **Règle** : `CMD_CARET_SUFFIX` (`\^?\.(?:\^?e)(?:\^?x)(?:\^?e)|\^?\.(?:\^?c)(?:\^?o)(?:\^?m)`) — un
+  circonflexe par lettre au plus, **devant le point compris** : `more^.com <fichier>` lit vraiment
+  le fichier sous cmd.exe (revue ai-01 du 23/12, rx#5654, mesure sur ai-01). Le filtre
   `indexOf("^")` de `scanCmdCaret` porte sur le verbe et son suffixe : `more.^com` (verbe nu) n'est
   plus sauté. `mo^re.^.com` devient `more..com` (programme inconnu) et `mo^^re.^com` devient
   `mo^re.com` : rien n'est lu, aucun des deux ne matche le motif (contre-épreuves).
@@ -306,10 +307,12 @@ résolu que là où `Git\usr\bin` est dans le PATH (route Git Bash).
   `66ffef3d` → refusés sur la tête ; `cd .claude; cmd /c "t^ype settings.json"` refusait déjà.
   Contre-épreuves (0 des deux côtés) : ``c`d ~/projets`` (dossier ordinaire), cible non ancrée
   (`package.json`), `echo c^at settings.json` dans `cmd /c`, ``c`d .claude; echo ok``.
-- **Témoins** : 9 refus « suffixe » + 1 témoin #5416 conservé + 4 contre-épreuves ; 9 refus
+- **Témoins** : 9 refus « suffixe » + 7 refus « circonflexe devant le point » (rx#5654 : `more^.com`,
+  `cat^.exe`, `mo^re^.com`, `more^.c^om`, `cat^.e^xe`, routes PowerShell et Git Bash) + 1 témoin
+  #5416 conservé + 4 contre-épreuves ; 9 refus
   « combinaison » (4 du commentaire, 4 de la famille, 1 déjà refusé) + 4 contre-épreuves ; 2 mutants
-  (`5589-caret-suffix` — suffixe littéral `.exe`/`.com` — tué par les 9 témoins suffixe ;
-  `5589-cd-stripped` — `cdsCmd = cds` — tué par 4 témoins combinaison).
+  (`5589-caret-suffix` — suffixe littéral `.exe`/`.com`, chargé (exit 0) — tué par les 16 témoins
+  suffixe ; `5589-cd-stripped` — `cdsCmd = cds` — tué par 4 témoins combinaison).
 ## Guillemets dans le mot d'un verbe ou d'un opérande, et NEL entre les deux (#5591)
 
 Deux écritures encore lues par un shell réel passaient la garde. **Dans le mot** : sous PowerShell, un
@@ -453,10 +456,12 @@ d'une applet de lecture, il déguise le verbe pour la garde sans changer la comm
   et après un `Set-Location <dossier ancré>`.
 - **Effets assumés** : quand le **verbe** est déguisé, son opérande est lu sur le texte désaccentué :
   une cible déguisée elle aussi (`~/.clau` + accent grave + `de.json`) y est refusée (sur-refus).
-  Quand le verbe est **intact** sous un dossier de travail inchangé, la passe ne s'applique pas : un
-  accent grave dans la seule **cible**
-  (`Get-Content credential` + accent grave + `s.json`, que PowerShell 5.1 lit) **n'est pas couvert**
-  — trou préexistant, suivi par **#5423**. La forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
+  Quand le verbe est **intact** sous un dossier de travail inchangé, cette passe ne s'applique pas :
+  un accent grave dans la seule **cible** (`Get-Content credential` + accent grave + `s.json`, que
+  PowerShell 5.1 lit) est couvert depuis **#5423** (train n°2, rx#5426) par `tokenLines` dans
+  `scanSegment` — les jetons du segment sont relus sur le texte désaccentué, la lecture des
+  guillemets, commentaires et flux restant celle du texte brut ; un antislash juste devant l'accent
+  grave disparaît avec lui (route Bash → PowerShell en guillemets doubles). La forme tuyau (`Get-ChildIt`em <cible> | Get-Cont`ent`) reste en
   **parité avec la forme intacte** : depuis #5470 (verbe alimenté par pipeline), `main` refuse la
   forme intacte (`dynamic-operand`), et la forme déguisée est refusée de même (mesuré le 20/12, les
   deux gardes chargées dans un même processus). L'accent grave n'ouvre aucun trou nouveau.
@@ -2459,6 +2464,35 @@ Remède, additif et borné à l'outil `Bash` :
   (SUBX08), continuation `\` + fin de ligne après `-c` (SUBX10) : le corps `-c` relu ici passe par
   la seconde lecture « substitution vide » de #5425. Leurs témoins `LIMITE CONNUE` sont passés à
   `deny` (voir plus haut, « Substitution de commande vide sous Git Bash »).
+
+## Train n°2 (23/12) : rejeu de rx#5426, rx#5346, corrections rx#5654
+
+- **rx#5654 (revue ai-01 du 23/12)** : `more^.com <fichier>` lit vraiment le fichier sous cmd.exe
+  (mesure ai-01). `CMD_CARET_SUFFIX` accepte `\^?` devant le point ; 7 témoins « circonflexe devant
+  le point » (`more^.com`, `cat^.exe`, `more^.c^om`, `mo^re^.com`, `cat^.e^xe`, routes PowerShell et
+  Git Bash) ; contre-épreuves `mo^re.^.com` et `mo^^re.^com` inchangées (0). Le mutant
+  `5589-caret-suffix` se charge (`node --check`) et doit rendre **0** sur ses 16 témoins ; le mutant
+  `5589-cd-stripped` est passé au même standard (`=== 0`).
+- **rx#5426 (#5423, accent grave dans la cible)** : `tokenLines` dans `scanSegment` relit les jetons
+  du segment sur le texte désaccentué (seulement si un `` ` `` reste, et **outil PowerShell
+  seulement** : sous Bash l'accent grave ouvre une substitution de commande, il n'échappe pas un
+  nom ; un corps PowerShell ouvert depuis Bash arrive avec `tool === "PowerShell"`), et
+  `stripEscapeBackticks` retire l'antislash juste devant un accent grave retiré. Rejeu po-2027
+  (23/12) sur le garde réuni, forme exécutable : 54 sondes, 3 écarts après port, tous des
+  effets-assumés Bash/double accent que le train laisse **passer** (rien n'est lu en vrai shell :
+  simple guillemet = nom littéral à backtick inexistant, accent grave non apparié = erreur de
+  syntaxe bash, accent grave double = littéral sous PowerShell 5.1) ; la première version, sans le
+  filtre d'outil, faisait rougir deux témoins `pass` de #5425 (SUBN08, SUBN11). La route
+  `Bash → powershell -Command '…'` reste refusée (corps lu comme PowerShell). `#5417` (verbe
+  déguisé) était déjà couvert. **Autre delta** : les deux formes tuyau passent à **deny** par
+  parité #5470. Compte du bloc #5423 : 26 refus + 10 passes (dont 3 deltas) + 4 vérifications
+  boîte blanche.
+- **rx#5346 (#5323)** : rejeu po-2027 (23/12) sur le garde réuni, 31 sondes : famille 1 (cd coupé par
+  une continuation, 8 refus + 2 contre-épreuves) et famille 3 (échelle de temps 16→64 antislashs,
+  < 1 ms) **déjà couvertes** ; famille 2 (redirection d'entrée collée) **ouverte**. Correctif :
+  `<` dans la regarde de `VERB_HEAD` (`cat<.env`, `cat< .env`, `cat</tmp/x/.env`, `head<.env`,
+  `type<.env` PowerShell, `ca` + `\` + LF + `t<.env`). 7 refus + 2 contre-épreuves + `cat>.env` (passe)
+  + effet-assumé PowerShell + échelle de temps #5323 (5 témoins). Après correctif : 31/31.
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 

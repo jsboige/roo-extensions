@@ -664,8 +664,15 @@ const VERB_ENVELOPE_NO_PS =
 // la passe sur le texte joint le sautait (verbe intact). L'antislash est donc
 // dans la regarde ; l'espace qui suit la fin de ligne reste ce qui fait la
 // difference entre `cat <cible>` (lu) et `cat<cible>` (commande inexistante).
+// Le `<` COLLE (#5323, rx#5346) : `cat<cible` et `cat< cible` sont un verbe
+// suivi d'une redirection d'entree -- sous bash, `cat<.env` lit le fichier
+// (le nom devient son entree standard) ; la redirection collee n'etait pas
+// dans la regarde, le verbe n'etait donc pas vu et la cible passait (mesure
+// 12/12 sur ce siege : exit 0 pour `cat<.env`, `cat< .env`, `cat</tmp/x/.env`).
+// Effet assume : sous PowerShell, `<` est un operateur reserve (erreur de
+// syntaxe, rien n'est lu) -- la garde refuse la forme quand meme (rx#5346).
 const VERB_HEAD =
-  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(|)]|\\\s|$)`;
+  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(<|)]|\\\s|$)`;
 // Un commentaire de bloc PowerShell FERME (`<# ... #>`) peut tenir la position
 // de commande avant le verbe : `<# note #> Get-Content .env` et
 // `echo hi; <# c #> Get-Content .env` lisent le fichier (mesure 14/12, 5.1 et 7)
@@ -874,11 +881,12 @@ const CMD_EXT_RE = new RegExp(
 // `cat.e^xe`, `cat.^exe`, `c^at.^exe`) -- mesure po-2024 du 21/12, cmd.exe
 // 10.0.26100, routes PowerShell et Git Bash : le fichier est lu, la garde
 // sortait 0 (le suffixe etait litteral dans ce motif et le verbe nu saute par
-// le filtre `indexOf("^")` ci-dessous). Un circonflexe par lettre au plus dans
-// le suffixe, JAMAIS devant le point : `mo^re.^.com` devient `more..com`
-// (programme inconnu) et `mo^^re.^com` devient `mo^re.com` -- ni l'un ni
-// l'autre ne lit, et aucun ne matche ce motif.
-const CMD_CARET_SUFFIX = String.raw`\.(?:\^?e)(?:\^?x)(?:\^?e)|\.(?:\^?c)(?:\^?o)(?:\^?m)`;
+// le filtre `indexOf("^")` ci-dessous). Le circonflexe peut aussi preceder le
+// point : `more^.com` lit vraiment le fichier sous cmd.exe (mesure ai-01 du
+// 23/12, rx#5654). Un circonflexe par lettre au plus, devant le point compris :
+// `mo^re.^.com` devient `more..com` (programme inconnu) et `mo^^re.^com`
+// devient `mo^re.com` -- ni l'un ni l'autre ne lit, et aucun ne matche ce motif.
+const CMD_CARET_SUFFIX = String.raw`\^?\.(?:\^?e)(?:\^?x)(?:\^?e)|\^?\.(?:\^?c)(?:\^?o)(?:\^?m)`;
 const CMD_CARET_VERBS = ["cat", "gc", "sls", "strings", "get-content", "select-string", "head", "tail", "less", "more", "nl"];
 const CMD_CARET_VERB =
   "(?:" +
@@ -2523,9 +2531,29 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
   const readable = (s) => (ctx && !ctx.noComments ? stripComments(s, commentTool) : s);
   // #5315, famille 3 : sous PowerShell, la virgule separe les operandes.
   const psComma = Boolean(ctx && ctx.tool === "PowerShell" && !cmd);
+  // #5423 (rx#5426) : les JETONS du segment sont relus sur le texte dont les
+  // accents graves d'echappement sont retires (PowerShell 5.1 : `credential` +
+  // accent grave + `s.json` lit `credentials.json`), seulement s'il en reste
+  // un -- sans accent grave, la relecture serait identique a la premiere. La
+  // lecture des guillemets, des commentaires et des flux reste celle du texte
+  // BRUT (`` `" `` y est un guillemet echappe, `` `$ `` un dollar echappe) :
+  // seuls les NOMS sont recolles, la detection de verbe n'est pas rejouee.
+  // Outil PowerShell SEULEMENT : sous Bash l'accent grave OUVRE une
+  // substitution de commande (passe #5425), il n'echappe pas un nom -- le
+  // retirer recollerait des noms que bash ne forme pas (`cat credential`s.json`
+  // est une erreur de syntaxe, rien n'est lu). Un corps PowerShell ouvert
+  // depuis Bash (powershell -Command '…') arrive ici avec tool === "PowerShell".
+  const tokenLines = (s) => {
+    const line = readable(s);
+    const out = tokensOf(line, cmd, psComma);
+    if (line.indexOf("`") === -1 || !ctx || ctx.tool !== "PowerShell") return out;
+    const bare = stripEscapeBackticks(line).stripped;
+    if (bare === line) return out;
+    return out.concat(tokensOf(bare, cmd, psComma));
+  };
   const segRead = readable(seg);
-  const segTokens = tokensOf(segRead, cmd, psComma);
-  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokensOf(readable(segJoined), cmd, psComma));
+  const segTokens = tokenLines(seg);
+  const tokens = segJoined === seg ? segTokens : segTokens.concat(tokenLines(segJoined));
   // #5573 A : sous Git Bash, des segments adjacents colles forment UN mot
   // (`cat "credential""s.json"`, `cat cred"entials.json"`, `cat 'cred'entials.json`)
   // -- TOKEN_SPLIT_RE traite le guillemet comme un separateur et ne voyait
@@ -2635,7 +2663,8 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
 //   - quand le verbe est INTACT, cette passe ne s'applique pas (filtre
 //     `disguised` ci-dessous) : un accent grave dans la seule CIBLE
 //     (`Get-Content credential` + accent grave + `s.json`, que PowerShell 5.1
-//     lit) n'est PAS couvert. Trou preexistant, suivi par #5423 ;
+//     lit) est couvert depuis #5423 (rx#5426) par `tokenLines` dans
+//     `scanSegment`, qui relit les jetons du segment sur le texte desaccentue ;
 //   - sous Git Bash, un `` ` `` ouvre une substitution de commande : le retrait
 //     peut former un verbe que bash ne forme pas. C'est un sur-refus assume et
 //     borne (il faut deja un `` ` `` colle dans le mot du verbe) -- la
@@ -2668,6 +2697,16 @@ function stripEscapeBackticks(text) {
         map.push(i);
         out += c;
         continue;
+      }
+      // #5423 (rx#5426) : un antislash JUSTE DEVANT l'accent grave disparait
+      // avec lui. Depuis Git Bash, entre guillemets doubles, bash retire
+      // l'antislash et PowerShell recoit l'accent grave ("Get-Content
+      // credential\" + accent grave + "s.json" lit `credentials.json`). La
+      // passe ne suit pas l'etat des guillemets de bash : le meme texte entre
+      // simples guillemets est refuse sans rien lire (sur-refus assume).
+      if (out.endsWith("\\")) {
+        out = out.slice(0, -1);
+        map.pop();
       }
       // Echappement : l'accent grave disparait, le caractere suivant est garde.
       continue;
@@ -2719,7 +2758,7 @@ function scanBacktickVerbs(text, cds, tool) {
     const bound = i + 1 < matches.length ? matches[i + 1].index : stripped.length;
     // L'operande est lu sur le texte DESACCENTUE (sur-refus assume pour une
     // cible deguisee). Verbe intact + cible deguisee sous un dossier
-    // inchange : non couvert (#5423).
+    // inchange : couvert par `tokenLines` (#5423, rx#5426).
     const res = scanSegment(stripped, jend, cwdRead, ctx, jstart, bound);
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;

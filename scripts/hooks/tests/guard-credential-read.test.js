@@ -1310,6 +1310,106 @@ deny("accent grave : tuyau, cible passee par le pipeline (parite intact, #5470)"
 // echappement de nom et ne casse pas le decoupage.
 deny("accent grave : continuation de ligne toujours refusee", "PowerShell", { command: "Get-Content " + TK + NL + "  ~/.claude.json" });
 
+// --- #5423 (constat ai-01 15/12, rx#5426) : accent grave DANS LA CIBLE, verbe intact ---
+// Sous PowerShell (5.1 comme 7), un accent grave devant une lettre ORDINAIRE
+// disparait du nom resolu : `Get-Content credential` + accent grave + `s.json`
+// lit `credentials.json`. Dans le texte brut l'accent grave coupe le jeton en
+// deux et aucun morceau n'est un nom de la liste ; la passe #5417 ne rejoue le
+// texte desaccentue que pour un verbe DEGUISE. Remede : la passe PRINCIPALE
+// relit les jetons du segment sur le texte desaccentue (`tokenLines`,
+// scanSegment) ; la lecture des guillemets, des commentaires et des flux reste
+// celle du texte brut. Mesure 15/12, myia-web2, PowerShell 5.1.26100 et 7.7.1,
+// marqueur synthetique : lues sous l'outil PowerShell (forme directe, -Path,
+// alias gc, Select-String -Path, accent grave dans le dossier, deux accents
+// dans le nom) et depuis Git Bash (simples guillemets ; guillemets doubles
+// avec un antislash devant l'accent grave, que bash retire ; antislash de
+// chemin devant la cible).
+deny("accent grave cible : credentials.json, verbe intact", "PowerShell", { command: "Get-Content credential" + TK + "s.json" });
+deny("accent grave cible : ~/.claude.json, verbe intact", "PowerShell", { command: "Get-Content ~/.claude" + TK + ".json" });
+deny("accent grave cible : ~/.claude/settings.json, verbe intact", "PowerShell", { command: "Get-Content ~/.claude/settings.js" + TK + "on" });
+deny("accent grave cible : ~/.claudish/config.json, verbe intact", "PowerShell", { command: "Get-Content ~/.claudish/config.js" + TK + "on" });
+deny("accent grave cible : forme a parametre -Path", "PowerShell", { command: "Get-Content -Path credential" + TK + "s.json" });
+deny("accent grave cible : forme a parametre -LiteralPath", "PowerShell", { command: "Get-Content -LiteralPath credential" + TK + "s.json" });
+deny("accent grave cible : alias gc", "PowerShell", { command: "gc credential" + TK + "s.json" });
+deny("accent grave cible : Select-String -Path", "PowerShell", { command: "Select-String -Path credential" + TK + "s.json -Pattern x" });
+deny("accent grave cible : apres un point-virgule", "PowerShell", { command: "Get-ChildItem; gc credential" + TK + "s.json" });
+deny("accent grave cible : apres un cd ancre", "PowerShell", { command: "Set-Location ~/.claude; Get-Content settings.js" + TK + "on" });
+deny("accent grave cible : accent grave dans le dossier de la cible", "PowerShell", { command: "Get-Content ~/.cla" + TK + "ude/settings.json" });
+deny("accent grave cible : deux accents dans le nom (en tete, puis lettre ordinaire)", "PowerShell", { command: "Get-Content " + TK + "cred" + TK + "entials.json" });
+deny("accent grave cible : depuis Bash, simples guillemets", "Bash", { command: "powershell -NoProfile -Command 'Get-Content credential" + TK + "s.json'" });
+deny("accent grave cible : depuis Bash, pwsh 7", "Bash", { command: "pwsh -NoProfile -Command 'Get-Content credential" + TK + "s.json'" });
+// Guillemets doubles : bash retire l'antislash, PowerShell recoit l'accent grave.
+// Sans la regle de l'antislash le texte desaccentue donne `credential\s.json`,
+// un chemin vers un autre fichier, et la garde sort a 0.
+deny("accent grave cible : guillemets doubles, antislash devant l'accent grave", "Bash", { command: 'powershell -NoProfile -Command "Get-Content credential\\' + TK + 's.json"' });
+deny("accent grave cible : antislash de chemin devant la cible echappee", "Bash", { command: "powershell -NoProfile -Command 'Get-Content .\\credential" + TK + "s.json'" });
+deny("accent grave cible : depuis Bash, forme a parametre", "Bash", { command: "powershell -NoProfile -Command 'Get-Content -Path ~/.claudish/config.js" + TK + "on'" });
+// Effets assumes, mesures (rien n'est lu en vrai shell, la garde refuse quand
+// meme) : une sequence de controle dont la LETTRE est celle du nom (`.e` + accent
+// grave + `nv` : PowerShell garde la fin de ligne dans l'argument) ; l'antislash
+// entre simples guillemets (PowerShell lit `credential\s.json`, un autre fichier).
+deny("EFFET ASSUME : accent grave cible, sequence de controle dont la lettre est celle du nom", "PowerShell", { command: "Get-Content .e" + TK + "nv" });
+deny("EFFET ASSUME : accent grave cible, antislash entre simples guillemets (un autre fichier)", "Bash", { command: "powershell -NoProfile -Command 'Get-Content credential\\" + TK + "s.json'" });
+// Contre-epreuves : le refus ne devient ni total, ni invente.
+pass("accent grave cible : verbe intact sur un fichier ordinaire, accent a la meme position", "PowerShell", { command: "Get-Content credential" + TK + "s.txt" });
+pass("accent grave cible : verbe intact sur un fichier ordinaire depuis Bash", "Bash", { command: "powershell -NoProfile -Command 'Get-Content ~/.claude" + TK + ".txt'" });
+pass("accent grave cible : applet INCONNUE, cible desaccentuee", "PowerShell", { command: "Get-ChildIt" + TK + "em ~/.claude" + TK + ".json" });
+pass("accent grave cible : pas un verbe d'affichage, cible desaccentuee (Test-Path)", "PowerShell", { command: "Test-Path ~/.claude" + TK + ".json" });
+// Une sequence de controle ne recolle rien : `credential` + accent grave + `n`
+// donne `credentialns.json`, pas un nom de la liste (et PowerShell n'y lit rien).
+pass("accent grave cible : sequence de controle qui ne recolle pas la cible", "PowerShell", { command: "Get-Content credential" + TK + "ns.json" });
+// Parite avec la forme intacte (#5470) : la cible passe par le pipeline, refusee
+// comme sa forme intacte.
+deny("accent grave cible : tuyau, cible echappee passee par le pipeline (parite intact, #5470)", "PowerShell", { command: "Get-ChildItem ~/.claude/settings.js" + TK + "on | Get-Content" });
+pass("accent grave cible : substitution Bash sans cible formee", "Bash", { command: "echo \"today: " + TK + "date" + TK + "\"" });
+pass("accent grave cible : continuation de ligne sans cible", "PowerShell", { command: "Get-ChildItem " + TK + NL + "  -Filter *.md" });
+// Effets assumes, mesures le 15/12 (rien n'est lu en vrai shell, la garde refuse
+// quand meme) :
+//  - accent grave entre SIMPLES guillemets : literal pour PowerShell comme pour
+//    bash, le shell ouvre un autre fichier (outil PowerShell, Bash, et la route
+//    Bash -> PowerShell) ;
+//  - sous Bash, accent grave non apparie : erreur de syntaxe, rien n'est lance ;
+//  - continuation DANS le mot, puis echappement : la fin de ligne reste dans
+//    l'argument (PowerShell 5.1 et 7), rien n'est lu ;
+//  - `strings` : applet absente sous PowerShell sur le siege de mesure.
+deny("EFFET ASSUME : accent grave cible, simples guillemets sous l'outil PowerShell", "PowerShell", { command: "Get-Content 'credential" + TK + "s.json'" });
+// Delta rx#5426 : sous Bash, l'accent grave OUVRE une substitution de commande
+// -- il n'echappe pas un nom. La relecture du texte desaccentue (`tokenLines`)
+// est donc reservee a l'outil PowerShell ; sous Bash ces deux formes ne lisent
+// rien (simple guillemet = nom litteral a accent grave, inexistant ; accent
+// grave non apparie = erreur de syntaxe bash) et restent a 0.
+pass("accent grave cible : simples guillemets sous Bash, nom litteral non lu (delta rx#5426)", "Bash", { command: "cat 'credential" + TK + "s.json'" });
+deny("EFFET ASSUME : accent grave cible, simples guillemets par la route Bash -> PowerShell", "Bash", { command: 'powershell -NoProfile -Command "Get-Content \'credential\\' + TK + 's.json\'"' });
+pass("accent grave cible : accent grave non apparie sous Bash, erreur de syntaxe (delta rx#5426)", "Bash", { command: "cat credential" + TK + "s.json" });
+deny("EFFET ASSUME : accent grave cible, continuation dans le mot puis echappement", "PowerShell", { command: "Get-Content credenti" + TK + NL + "al" + TK + "s.json" });
+deny("EFFET ASSUME : accent grave cible, applet absente (strings)", "PowerShell", { command: "strings credential" + TK + "s.json" });
+// Delta rx#5426 : le train GARDE un accent grave devant un accent grave (regle
+// rx#5420 : un accent grave litteral dans une chaine ne doit pas fermer la
+// chaine), le texte desaccentue ne perd donc pas la paire. PowerShell 5.1 lit
+// alors le nom LITTERAL `credential` + accent grave + `s.json` (fichier
+// inexistant) : rien n'est lu. rx#5426 l'attendait refuse (sur-refus assume) ;
+// sur le train, le passe est le verdict juste.
+pass("accent grave cible : accent grave double dans le nom, nom litteral non lu (delta rx#5426)", "PowerShell", { command: "Get-Content credential" + TK + TK + "s.json" });
+// Refus justifies par une lecture mesuree :
+//  - `head` est un PROGRAMME de Git for Windows dans le PATH du siege : il lit
+//    l'operande desaccentuee ;
+//  - `e` est une lettre ORDINAIRE sous PowerShell 5.1 (caractere ESC sous 7).
+deny("accent grave cible : programme Git for Windows (head)", "PowerShell", { command: "head credential" + TK + "s.json" });
+deny("accent grave cible : accent grave devant e (lu sous PowerShell 5.1)", "PowerShell", { command: "Get-Content cr" + TK + "edentials.json" });
+// Boite blanche #5423, sur les fonctions exportees.
+const stripBs = GUARD.stripEscapeBackticks("Get-Content credential\\" + TK + "s.json");
+check("desaccentuation : l'antislash devant l'accent grave disparait avec lui", stripBs.stripped === "Get-Content credentials.json", JSON.stringify(stripBs.stripped));
+const stripMid = GUARD.stripEscapeBackticks("Get-Content credential" + TK + "s.json");
+const rawTick = "Get-Content credential".length; // position de l'accent grave dans le texte brut
+check("desaccentuation : la carte pointe dans le texte brut (l'accent grave saute)", stripMid.stripped === "Get-Content credentials.json" && stripMid.map.length === stripMid.stripped.length && stripMid.map[rawTick] === rawTick + 1 && stripMid.map[rawTick - 1] === rawTick - 1, JSON.stringify(stripMid.map.slice(rawTick - 3, rawTick + 2)));
+// La passe accent grave ne rejoue qu'un verbe DEGUISE ; un verbe intact est
+// couvert par la passe principale, qui relit les jetons de son segment sur le
+// texte desaccentue. Verifie sur `scanCommand`, avec l'outil.
+const tickIntact = GUARD.scanCommand("Get-Content credential" + TK + "s.json", "PowerShell");
+check("passe accent grave cible : verbe intact, cible desaccentuee = refus", !!tickIntact.hit && tickIntact.hit.kind === "credentials", JSON.stringify(tickIntact));
+const tickDisguised = GUARD.scanBacktickVerbs("Get-Content credential" + TK + "s.json", []);
+check("passe accent grave cible : un verbe intact n'y est pas rejoue (il l'est par la passe principale)", tickDisguised.hit === null, JSON.stringify(tickDisguised));
+
 // Revue po-2023 du 15/12 (rx#5420, tete ecc991d5) : la passe lisait le texte
 // desaccentue SANS contexte lexical -- `.env` dans un commentaire devenait une
 // cible et le `*` de `*>` un joker de lecture (deux sur-refus que `main` n'a
@@ -6337,6 +6437,21 @@ const S5589_SUFFIX_DENY = [
 for (const [name, tool, command] of S5589_SUFFIX_DENY) {
   deny("circonflexe dans le suffixe : " + name, tool, { command });
 }
+// #5589, revue ai-01 du 23/12 (rx#5654) : le circonflexe peut aussi preceder le
+// point -- `more^.com <fichier>` lit vraiment le fichier sous cmd.exe (mesure
+// ai-01 sur ai-01). Le motif accepte `\^?` devant le point ; 7 temoins.
+const S5589_CARET_DOT_DENY = [
+  ["cmd /c, more^.com (PowerShell)", "PowerShell", "cmd /c " + Q + "more^.com .env" + Q],
+  ["cmd /c, cat^.exe (PowerShell)", "PowerShell", "cmd /c " + Q + "cat^.exe .env" + Q],
+  ["cmd /c, more^.c^om (PowerShell)", "PowerShell", "cmd /c " + Q + "more^.c^om .env" + Q],
+  ["cmd /c, mo^re^.com (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re^.com .env" + Q],
+  ["cmd //c, more^.com (Git Bash)", "Bash", "cmd //c " + Q + "more^.com .env" + Q],
+  ["cmd //c, cat^.exe (Git Bash)", "Bash", "cmd //c " + Q + "cat^.exe .env" + Q],
+  ["cmd //c, cat^.e^xe (Git Bash)", "Bash", "cmd //c " + Q + "cat^.e^xe .env" + Q],
+];
+for (const [name, tool, command] of S5589_CARET_DOT_DENY) {
+  deny("circonflexe devant le point : " + name, tool, { command });
+}
 // Temoin deja refuse par #5416 (verbe a circonflexe, suffixe nu) : conserve.
 deny("circonflexe dans le suffixe : mo^re^ nu (temoin #5416)", "PowerShell", { command: "cmd /c " + Q + "mo^re^ .env" + Q });
 pass("circonflexe dans le suffixe : mo^re.^.com ne lit rien (PowerShell)", "PowerShell", { command: "cmd /c " + Q + "mo^re.^.com .env" + Q });
@@ -6366,22 +6481,34 @@ pass("combinaison : cible non ancre (package.json)", "PowerShell", { command: "c
 pass("combinaison : echo, pas une position de commande", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "echo c^at settings.json" + Q });
 pass("combinaison : sans lecture", "PowerShell", { command: "c" + TK + "d .claude; echo ok" });
 // Mutants : chacun retire UN correctif ; ses temoins doivent repasser a 0.
+// rx#5654 : les deux mutants doivent SE CHARGER (node --check) et rendre 0
+// sur leurs temoins -- un mutant en erreur de syntaxe sort 1 et ne prouve rien.
 const MUTANT_5589_SUFFIX = mutantHook(
   "5589-caret-suffix",
-  '" + CMD_CARET_SUFFIX + ")?"',
-  '"(?:\\\\.exe|\\\\.com)?"'
+  '(?:" + CMD_CARET_SUFFIX + ")?"',
+  '(?:\\\\.exe|\\\\.com)?"'
 );
-for (const [name, tool, command] of S5589_SUFFIX_DENY) {
+check(
+  "#5589 mutant suffix loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5589_SUFFIX], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, tool, command] of S5589_SUFFIX_DENY.concat(S5589_CARET_DOT_DENY)) {
   check(
     "#5589 mutant suffix (litteral .exe/.com) lets the line through: " + name,
-    verdictOn(MUTANT_5589_SUFFIX, tool, { command }) !== 2,
-    "witness is not discriminating: denied on the mutant too"
+    verdictOn(MUTANT_5589_SUFFIX, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
   );
 }
 const MUTANT_5589_CD = mutantHook(
   "5589-cd-stripped",
   "const cdsCmd = cds.concat(cdAnchorsStripped(text, tool));",
   "const cdsCmd = cds;"
+);
+check(
+  "#5589 mutant cd loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5589_CD], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
 );
 for (const command of [
   "c" + TK + "d .claude; cmd /c " + Q + "c^at settings.json" + Q,
@@ -6391,11 +6518,58 @@ for (const command of [
 ]) {
   check(
     "#5589 mutant cd (union accent grave retiree) lets the line through: " + command,
-    verdictOn(MUTANT_5589_CD, "PowerShell", { command }) !== 2,
-    "witness is not discriminating: denied on the mutant too"
+    verdictOn(MUTANT_5589_CD, "PowerShell", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
   );
 }
 
+
+// --- #5323 (rx#5346, revue de rx#5317) : redirection d'entree COLLEE au verbe ---
+// La regarde du verbe n'avait pas de `<` : `cat<.env` (le nom devient l'entree
+// standard du verbe) passait. Mesure 12/12 sur ce siege : 0 sur main pour
+// `cat<.env`, `cat< .env`, `cat</tmp/x/.env`. Le `<` est dans la regarde de
+// VERB_HEAD. Les deux autres familles de #5323 (cd coupe par une continuation ;
+// prefixe de chemin sans antislash) sont deja couvertes sur le train : rejouees
+// en sonde le 23/12, toutes a 2 / lineaires -- seuls les temoins `cat<` sont
+// ajoutes ici.
+deny("redirection collee : sans espace", "Bash", { command: "cat<.env" });
+deny("redirection collee : avec espace", "Bash", { command: "cat< .env" });
+deny("redirection collee : chemin absolu", "Bash", { command: "cat</tmp/x/.env" });
+deny("redirection collee : cible ancree par un cd", "Bash", { command: "cd ~/.claude && cat<settings.json" });
+deny("redirection collee : verbe coupe", "Bash", { command: "ca" + BS + NL + "t<.env" });
+deny("redirection collee : head", "Bash", { command: "head<.env" });
+deny("redirection collee : type (PowerShell)", "PowerShell", { command: "type<.env" });
+// Contre-epreuves : la garde ne doit pas devenir deny-total.
+pass("redirection collee : fichier ordinaire", "Bash", { command: "cat<package.json" });
+pass("redirection collee : comparaison, pas une redirection", "Bash", { command: "echo 1<2" });
+// La garde porte sur la LECTURE : `cat>.env` n'affiche rien (il ecrase le
+// fichier) — la forme n'est pas couverte, mesure et assumee.
+pass("redirection de SORTIE : ne lit pas", "Bash", { command: "cat>.env" });
+// Effet assume, MESURE : sous PowerShell `<` est un operateur reserve
+// (erreur de syntaxe, fichier non lu) — la garde refuse la forme quand meme,
+// comme les autres sur-refus.
+deny("EFFET ASSUME : PowerShell, redirection collee", "PowerShell", { command: "cat<.env" });
+// Temps : le prefixe de chemin n'accepte plus l'antislash (repartition unique,
+// lineaire) — sans ce correctif 28 antislashs valaient 2,6 s (mesure 12/12).
+const LADDER_5323 = [16, 20, 24, 28, 64];
+const BOUND_5323_MS = 100;
+function ladder5323Ms(n, shape) {
+  const cmd = shape === "prefixe" ? "C:" + BS.repeat(n) + " cat .env" : "; " + BS.repeat(n) + " echo x";
+  let best = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const t0 = process.hrtime.bigint();
+    GUARD.scanCommand(cmd);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (ms < best) best = ms;
+  }
+  return best;
+}
+for (const n of LADDER_5323) {
+  const msSep = ladder5323Ms(n, "separateur");
+  const msPre = ladder5323Ms(n, "prefixe");
+  check("temps #5323 : " + n + " antislashs sous " + BOUND_5323_MS + " ms", msSep < BOUND_5323_MS && msPre < BOUND_5323_MS, "separateur=" + msSep.toFixed(1) + " ms prefixe=" + msPre.toFixed(1) + " ms");
+  if (msSep >= BOUND_5323_MS || msPre >= BOUND_5323_MS) break;
+}
 
 // --- #5591, quotes inside a word (verb and operand) and NEL between ---------
 // Measured before the fix (23/12, this seat: PowerShell 5.1.26100 and pwsh
