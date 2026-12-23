@@ -740,7 +740,9 @@ Describe "Worker - a run cut by an API error after pushing its work is not 'no a
     Context "Wiring" {
 
         It "runs the pass only for a run classified FAILURE on an API error, with no PR and nothing reconciled" {
-            $script:content | Should -Match 'if \(-not \$Result\.success -and \$Result\.apiErrorInOutput -and -not \$PrUrl -and \$DeliveredArtifacts\.Count -eq 0\) \{\s*\$InterruptedDelivery = Get-InterruptedDelivery '
+            # #5708: a run stopped by the time limit is reported by the timeout
+            # branch, never read as an API-error delivery.
+            $script:content | Should -Match 'if \(-not \$Result\.success -and -not \$Result\.timeLimitHit -and \$Result\.apiErrorInOutput -and -not \$PrUrl -and \$DeliveredArtifacts\.Count -eq 0\) \{\s*\$InterruptedDelivery = Get-InterruptedDelivery '
         }
 
         It "feeds the evidence to both terminal outputs, after the reconciliation" {
