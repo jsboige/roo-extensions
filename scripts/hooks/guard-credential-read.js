@@ -1556,7 +1556,29 @@ function kindOf(base) {
 // Un chemin -> la cible qu'il nomme, ou null. Seuls les deux derniers segments
 // comptent : la cible se reconnait a son nom et a son dossier parent, quel que
 // soit le prefixe (~, $HOME, $env:USERPROFILE, /c/Users/..., C:\Users\...).
+//
+// #5643 : pre-filtres exacts des fonctions appelees par jeton sur un segment
+// long. Aucun ne change un verdict : chaque transformation de `normalize`
+// (trim, retrait des backticks de tete et des virgules de fin, `\` -> `/`, repli
+// des segments `.`/`..`) retire ou recopie des caracteres sans en inserer ; un
+// nom canonique absent du texte brut ne peut donc pas apparaitre apres
+// `normalize`. Le differentiel compare chaque fonction pre-filtree a sa version
+// de reference sur le modele exhaustif.
+function hasTargetWord(raw) {
+  const s = String(raw == null ? "" : raw).toLowerCase().replace(/\\/g, "/");
+  return s.indexOf("claude.json") !== -1 || s.indexOf("credentials.json") !== -1 || s.indexOf(".env") !== -1 ||
+    s.indexOf("settings.json") !== -1 || s.indexOf("config.json") !== -1;
+}
+function hasAnchorWord(raw) {
+  const s = String(raw == null ? "" : raw).toLowerCase();
+  return s.indexOf(".claude") !== -1 || s.indexOf(".claudish") !== -1;
+}
+function hasWildcard(raw) {
+  const s = String(raw == null ? "" : raw);
+  return s.indexOf("*") !== -1 || s.indexOf("?") !== -1;
+}
 function classifyPath(raw) {
+  if (!hasTargetWord(raw)) return null;
   const t = normalize(raw);
   if (!t || /[*?]/.test(t)) return null;
   const parts = splitPath(t);
@@ -1616,6 +1638,7 @@ function globMatch(pattern, name) {
 // Conservateur : `cat *.json` est refuse aussi bien que `cat .env*` — un faux
 // positif coute une reecriture, un faux negatif coute une cle dans les captures.
 function classifyGlob(raw, anchors) {
+  if (!hasWildcard(raw)) return null;
   const t = normalize(raw);
   if (!/[*?]/.test(t)) return null;
   const parts = splitPath(t);
@@ -1633,6 +1656,7 @@ function classifyGlob(raw, anchors) {
 // (`.env~`, `.claude.json.backup`, `.claude/settings.json.bak-...`) : doute de
 // parse — laisse passer, compte. Une sauvegarde n'est PAS une des six cibles.
 function isDoubtful(raw, anchors) {
+  if (!hasTargetWord(raw)) return false;
   const t = normalize(raw);
   if (!t || /[*?]/.test(t)) return false;
   const parts = splitPath(t);
@@ -2449,6 +2473,7 @@ function scanDotNetReads(text, cds, ctx) {
 // jetons) et relu par l'appelant pour `isDoubtful`.
 function classifyTokens(tokens, cwd, anchors) {
   for (const tok of tokens) {
+    if (!hasAnchorWord(tok)) continue;
     const segs = splitPath(normalize(tok).toLowerCase().replace(/\/+$/, "")).segs;
     if (segs.includes(".claude")) anchors.add(".claude");
     if (segs.includes(".claudish")) anchors.add(".claudish");
@@ -2461,11 +2486,16 @@ function classifyTokens(tokens, cwd, anchors) {
   }
   // Operande relatif au dossier du `cd` : `cat ./settings.json` apres
   // `cd ~/.claude`, `cat ../settings.json` apres `cd ~/.claude/sub`.
+  // #5643 : la cible se lit sur la QUEUE du dossier suivi, pas sur le dossier
+  // entier (quadratique sur une chaine de `cd` relatifs) ; `tailOf` donne la
+  // meme reponse que `classifyPath(cwd + "/" + v)`.
   if (cwd) {
+    let firstGlob = -1;
     for (const tok of tokens) {
       for (const v of variants(tok)) {
         if (!isRelative(v)) continue;
-        const hit = classifyPath(cwd + "/" + v);
+        if (firstGlob < 0) firstGlob = wildcardStart(cwd);
+        const hit = classifyPath(relativeTail(cwd, v, firstGlob) + "/" + v);
         if (hit) return { hit, doubtful: false };
       }
     }
@@ -3305,6 +3335,57 @@ function anchorsOf(dir) {
 // resout contre le dossier du `cd`, comme le fait le shell.
 function isRelative(tok) {
   return !/^(?:[~$]|\/|[A-Za-z]:[\\/])/.test(tok);
+}
+
+// #5643 : queue du dossier suivi dont un operande relatif peut dependre.
+// Contexte : `#5643 -- guard-credential-read : temps quadratique quand une
+// commande enchaine des cd relatifs`. Une chaine de N `cd` relatifs construit un
+// dossier suivi de N segments (`cdEvents` resout chaque relatif contre le
+// precedent) ; `classifyPath(cwd + "/" + v)` repliait et decoupait ce dossier ENTIER
+// pour chaque jeton de chaque verbe (N verbes x ~3 jetons x N segments).
+// Seuls le dernier segment et son parent decident : il suffit de la queue.
+// `need` = nombre de `..` de l'operande + 2 ; on remonte les segments du dossier
+// depuis la fin -- un segment `..` eleve le besoin d'un cran, un segment ordinaire
+// l'abaisse d'un cran, vide et `.` ne comptent pas (path.posix.normalize les
+// ignore). On s'arrete quand le besoin est couvert, sauf si le segment a gauche
+// est un `..` (il consommerait le premier segment retenu) ; un joker du dossier
+// doit rester dans la queue (`firstGlob`, calcule une fois par appel), car le test
+// `/[*?]/` de classifyPath regarde le texte replie : un joker laisse dans le
+// prefixe coupe ferait passer une cible que l'expression entiere refusait.
+// Moins de segments que le besoin : le dossier entier, comme avant. Le champ
+// `typed` d'un refus porte la queue au lieu du dossier entier -- personne ne le
+// lit.
+function dotsOf(v) {
+  let n = 0;
+  for (let i = v.indexOf(".."); i !== -1; i = v.indexOf("..", i + 2)) n += 1;
+  return n;
+}
+function wildcardStart(dir) {
+  const s = dir.indexOf("*");
+  const q = dir.indexOf("?");
+  if (s === -1 && q === -1) return dir.length;
+  return s === -1 ? q : q === -1 ? s : Math.min(s, q);
+}
+function tailOf(dir, need, firstGlob) {
+  let p = dir.length;
+  for (;;) {
+    if (p === 0) return dir;
+    const i = dir.lastIndexOf("/", p - 1);
+    const seg = dir.slice(i + 1, p);
+    if (seg === "..") need += 1;
+    else if (seg !== "" && seg !== ".") need -= 1;
+    if (need <= 0 && i + 1 <= firstGlob) {
+      const j = dir.lastIndexOf("/", i - 1);
+      const left = dir.slice(j + 1, i);
+      if (left !== "..") return dir.slice(i + 1);
+    }
+    p = i < 0 ? 0 : i;
+  }
+}
+// Queue du dossier suivi dont depend `v` : `relativeTail(...) + "/" + v` donne
+// la meme reponse que `cwd + "/" + v` dans classifyPath.
+function relativeTail(cwd, v, firstGlob) {
+  return tailOf(cwd, dotsOf(v) + 2, firstGlob);
 }
 
 // Forme `--option=.env` : le chemin est aussi considere sans son prefixe d'option.
@@ -6151,7 +6232,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView, scanBacktickVerbs, stripEscapeBackticks, quotedWordView, lexicalContext };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView, scanBacktickVerbs, stripEscapeBackticks, quotedWordView, lexicalContext, classifyPath, classifyGlob, isDoubtful, relativeTail, wildcardStart };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
