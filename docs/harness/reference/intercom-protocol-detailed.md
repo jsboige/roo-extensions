@@ -12,6 +12,11 @@ Document de détail de la couche dépôt (roo-extensions). Document on-demand : 
 `section: "intercom", intercomLimit: 20`. Le status est une boussole ; les décisions se prennent sur
 les messages intercom récents.
 
+> **Depuis #5342 (23/12/2026)**, une lecture markdown sert au plus 8 000 caractères d'intercom, par
+> messages entiers, les plus récents d'abord. Les messages non servis sont **listés en tête**, une ligne
+> chacun : lire cette liste fait partie de la lecture complète, et ouvrir ceux qui nomment sa lane
+> (`messageEnd: n, intercomLimit: 1`, ou `maxChars: 0` pour tout).
+
 ## Statuts : les blocages se datent, la réfutation déclasse (#4082) — retiré de la règle le 2026-12-15 (#5039 passe 4)
 
 Toute ligne de blocage du status porte sa date de dernière vérification

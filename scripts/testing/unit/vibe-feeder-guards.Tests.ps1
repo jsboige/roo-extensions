@@ -581,6 +581,9 @@ Describe "Vibe feeder - gardes du drainer (review #3518)" {
             # Un read sur une autre section/canal ne pourrait jamais y voir
             # le message qui vient d'etre poste.
             ($content -match "section = 'intercom'; intercomLimit = 12") | Should -Be $true
+            # #5342 : une lecture markdown sert 8 000 caracteres par defaut. Le
+            # marqueur d'un message non servi serait lu comme « non livre ».
+            ($content -match "intercomLimit = 12; maxChars = 0") | Should -Be $true
         }
 
         It "le post est un tag NON ROUTABLE [VIBE-DISPATCH] (visibilite seule)" {
