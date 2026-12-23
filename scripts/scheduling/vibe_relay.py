@@ -6,8 +6,9 @@ Default = dry-run: measures and validates, prints a review sheet, writes nothing
 
 Source of truth for the grain: %TEMP%/vibe-feeder-payload-<grain>.json (baseSha, targetPath,
 worktree). The edited files are read from the grain worktree; they are re-based on origin/main
-(3-way merge-file when main moved), files held by an open PR are dropped, and every gate the
-CoursIA CI runs on a relay is replayed locally before the PR exists.
+(vibe_rebase.py: a notebook moved since the base is followed to its current path, and merged cell by
+cell when main changed it too), files held by an open PR are dropped, and every gate the CoursIA CI
+runs on a relay is replayed locally before the PR exists.
 """
 import argparse
 import collections
@@ -22,6 +23,10 @@ import tempfile
 import time
 import uuid
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import vibe_rebase  # noqa: E402  (sibling module: the tests load this file by path)
+import vibe_review  # noqa: E402
+
 RUNTIME = 'D:/dev/CoursIA-vibe-runtime'
 RELAY = 'D:/dev/CoursIA-vibe/_relay'
 AUDIT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'vibe_twin_audit.py')
@@ -33,10 +38,16 @@ REPO = 'jsboige/CoursIA'
 MOJIBAKE = ('Ã©', 'Ã¨', 'Ã ', 'â€™', 'â€œ', 'Ã§', 'Ãª', '\ufffd')
 
 
-def run(args, cwd=RELAY, check=True, inp=None, binary=False):
-    p = subprocess.run(args, cwd=cwd, input=inp, capture_output=True,
-                       text=not binary, encoding=None if binary else 'utf-8',
-                       errors=None if binary else 'replace')
+FETCH_TIMEOUT_S = 600     # a relay started by hand has no other bound than this one
+
+
+def run(args, cwd=RELAY, check=True, inp=None, binary=False, timeout=None):
+    try:
+        p = subprocess.run(args, cwd=cwd, input=inp, capture_output=True, timeout=timeout,
+                           text=not binary, encoding=None if binary else 'utf-8',
+                           errors=None if binary else 'replace')
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f'FAIL {" ".join(args)}\nno end after {timeout} s') from None
     if check and p.returncode != 0:
         err = p.stderr if not binary else p.stderr.decode('utf-8', 'replace')
         raise SystemExit(f'FAIL {" ".join(args)}\n{err[-2000:]}')
@@ -44,6 +55,17 @@ def run(args, cwd=RELAY, check=True, inp=None, binary=False):
 
 
 def git(*a, cwd=RELAY, check=True, binary=False):
+    if a[0] == 'fetch':
+        # the clone is shared with the seat's other producers: two fetches of the same ref at the same moment, and
+        # git refuses the second ("cannot lock ref ... is at X but expected Y") although the ref is now up to date
+        for _ in range(4):
+            p = run(['git', *a], cwd=cwd, check=False, timeout=FETCH_TIMEOUT_S)
+            if p.returncode == 0 or 'cannot lock ref' not in p.stderr:
+                break
+            time.sleep(2)
+        if check and p.returncode != 0:
+            raise SystemExit(f'FAIL git {" ".join(a)}\n{p.stderr[-2000:]}')
+        return p
     return run(['git', *a], cwd=cwd, check=check, binary=binary)
 
 
@@ -320,6 +342,9 @@ def review_sheet(path, main_b, new_b):
 
 
 UNSEEN_TOTAL = {}
+# verdict of a notebook with nothing left to add: main already carries a reading at each edited place, or
+# changed the code the reading was about. Read by vibe_landing.classify_relay as "nothing lost".
+COVERED = 'every edited place already covered or changed on origin/main'
 
 
 def md_table_defects(path, ref=None):
@@ -365,16 +390,45 @@ def density(path):
     return f'? (not in density report)'
 
 
+GH_FILES_CAP = 100      # `gh pr list --json files` stops there without a word (11 open PRs on 2026-12-22)
+GH_PR_LIMIT = 1000
+
+
+def pr_paths(number, head):
+    """Every path a PR touches, read from git: exact on any size (#33150: 168 files, gh listed 100; the REST
+    listing itself stops at 3000). Renames count on both sides. Kept per head sha under STATE."""
+    memo = os.path.join(STATE, 'pr-paths', f'{head}.json')
+    if os.path.exists(memo):
+        with open(memo, encoding='utf-8') as fh:
+            return json.load(fh)
+    git('fetch', '-q', '--no-tags', 'origin', f'pull/{number}/head')
+    out = git('diff', '--name-only', '--no-renames', '-z', 'origin/main...FETCH_HEAD').stdout
+    paths = [p for p in out.split('\0') if p]
+    if len(paths) < GH_FILES_CAP:
+        raise SystemExit(f'PR #{number}: git reads {len(paths)} files where gh listed {GH_FILES_CAP} - stop (fail-closed)')
+    if git('rev-parse', 'FETCH_HEAD').stdout.strip() == head:
+        os.makedirs(os.path.dirname(memo), exist_ok=True)
+        with open(memo, 'w', encoding='utf-8') as fh:
+            json.dump(paths, fh)
+    return paths
+
+
 def open_pr_files():
     env = dict(os.environ)
-    p = subprocess.run(['gh', 'pr', 'list', '--repo', REPO, '--state', 'open', '--limit', '400',
-                        '--json', 'number,files'], capture_output=True, text=True, encoding='utf-8', env=env)
+    p = subprocess.run(['gh', 'pr', 'list', '--repo', REPO, '--state', 'open', '--limit', str(GH_PR_LIMIT),
+                        '--json', 'number,headRefOid,files'], capture_output=True, text=True, encoding='utf-8', env=env)
     if p.returncode != 0:
         raise SystemExit(f'FAIL gh pr list: {p.stderr[-500:]}')
+    prs = json.loads(p.stdout)
+    if len(prs) >= GH_PR_LIMIT:
+        raise SystemExit(f'gh pr list returned {len(prs)} PRs, its limit: the list may be truncated - stop (fail-closed)')
     held = collections.defaultdict(list)
-    for pr in json.loads(p.stdout):
-        for f in pr.get('files') or []:
-            held[f['path']].append(pr['number'])
+    for pr in prs:
+        paths = [f['path'] for f in pr.get('files') or []]
+        if len(paths) >= GH_FILES_CAP:
+            paths = pr_paths(pr['number'], pr['headRefOid'])
+        for path in paths:
+            held[path].append(pr['number'])
     return held
 
 
@@ -401,18 +455,32 @@ def pinned_spec(path):
     return _PINNED.get(path)
 
 
-def twin_holds(wt, path, held):
+_TWINS = None
+
+
+def twin_pairs():
+    """{slug: [twin paths]} of the twin registry at origin/main. The grain worktree carries the registry of
+    its base: a pair moved since is registered there under paths nobody holds any more."""
+    global _TWINS
+    if _TWINS is None:
+        out = git('grep', '-E', r'^\s*(python|csharp):', 'origin/main', '--',
+                  ':(glob)scripts/notebook_tools/twin_pairs.d/*.yaml', check=False).stdout
+        _TWINS = {}
+        for line in out.splitlines():
+            m = re.match(r'origin/main:.*/([^/:]+)\.yaml:\s*(?:python|csharp):\s*(\S+)', line)
+            if m and not m.group(1).startswith('_'):
+                _TWINS.setdefault(m.group(1), []).append(m.group(2))
+        if not _TWINS:
+            raise SystemExit('twin registry unreadable at origin/main - stop (fail-closed)')
+    return _TWINS
+
+
+def twin_holds(path, held):
     """Open PRs that touch the twin pair of `path` (its other twin or its attestation dir)."""
-    regdir = os.path.join(wt, 'scripts/notebook_tools/twin_pairs.d')
     prs = set()
-    for fn in os.listdir(regdir):
-        if not fn.endswith('.yaml') or fn.startswith('_'):
-            continue
-        txt = open(os.path.join(regdir, fn), encoding='utf-8').read()
-        twins = re.findall(r'^\s*(?:python|csharp):\s*(\S+)', txt, re.M)
+    for slug, twins in twin_pairs().items():
         if path not in twins:
             continue
-        slug = fn[:-5]
         for f, nums in held.items():
             if f.startswith(f'scripts/notebook_tools/twin_pairs.d/{slug}/') or (f in twins and f != path):
                 prs.update(nums)
@@ -488,6 +556,38 @@ def twin_ordinal_gate(base_sha, head_sha):
     return {'fail': bool(data.get('gate_fail')) or g.returncode != 0, 'reasons': reasons,
             'line': f"exit {g.returncode}, gate_fail={bool(data.get('gate_fail'))}, {len(reasons)} collision(s), "
                     f"{len(own)} attestation(s) added by this head, {len(claims)} open-PR claim(s) read"}
+
+
+# The full fast lane is a hundred guards and several minutes. In a sub-series batch it runs once, on the series
+# head, in @open; per grain only the guards a markdown relay has ever failed are replayed (92 replays read on
+# 2026-12-22), so that the refused grain is the one that leaves the branch. A name CoursIA renames selects nothing
+# here: @open still runs it.
+GRAIN_GUARDS = ('twin-parity-guard', 'prose-counts', 'Split-reading ratchet (base vs PR)',
+                'Rust conformance (grandeurs-pivots vs jumeaux)', 'No markdown content loss in changed notebooks')
+
+
+def ci_guards(only=()):
+    """The CI's own guards on the head of the relay worktree, all of them or `only` -> (run, failed names)."""
+    runs = [subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
+                            '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO,
+                            *(['--only', name] if name else [])],
+                           cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           env={**os.environ, 'PYTHONUTF8': '1'}) for name in only or ('',)]
+    out = '\n'.join(r.stdout or '' for r in runs)
+    fl = subprocess.CompletedProcess(runs[0].args, max(abs(r.returncode) for r in runs), out,
+                                     '\n'.join(r.stderr or '' for r in runs))
+    return fl, re.findall(r"check-run ['\"](.+?)['\"] -> failure", out)
+
+
+def review_line(rows):
+    """The PR body's line on the second reading, over the notebooks that had one."""
+    done = [r['review'] for r in rows if r.get('review')]
+    if not done:
+        return []
+    n = {k: sum(d[k] for d in done) for k in ('read', 'corrected', 'refused', 'unread')}
+    return ['- Seconde lecture avant ouverture, par un modèle qui n\'a pas écrit ces textes (Mistral 5 Flash), '
+            f'chaque lecture face au code et aux sorties : {n["read"]} relue(s), {n["corrected"]} corrigée(s), '
+            f'{n["refused"]} écartée(s)' + (f', {n["unread"]} non relue(s)' if n['unread'] else '') + '.']
 
 
 CAMPAIGN_NAMES = {'table': 'md-table sweep', 'prose': 'prose-counts', 'density': 'density', 'other': 'campaign'}
@@ -569,11 +669,7 @@ def series_open(a):
     ns = git('diff', '--numstat', 'origin/main...HEAD').stdout.split('\n')
     diff_lines = sum(int(x) for l in ns if l.strip() for x in l.split('\t')[:2] if x.isdigit())
     print(f'series {label}: {len(sides)} grains, head {head[:10]}, {diff_lines} diff lines against origin/main')
-    fl = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
-                         '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO],
-                        cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                        env={**os.environ, 'PYTHONUTF8': '1'})
-    failed = re.findall(r"check-run ['\"](.+?)['\"] -> failure", fl.stdout)
+    fl, failed = ci_guards()
     print(f'fast_lane --dry-run (CI guards, series head): exit {fl.returncode}; failures {failed}')
     cq = run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/curriculum_qualification.py',
               '--check'], check=False)
@@ -647,6 +743,7 @@ def series_open(a):
             + ', '.join(f'`{k}` ({v})' for k, v in sorted(leaks.items())) + '.'),
         *(['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais, '
            'grain par grain).'] if kind == 'density' else []),
+        *review_line([r for s in sides for r in s['rows']]),
         '- `scripts/ci/fast_lane.py --dry-run` sur la tête poussée : aucun garde bloquant en échec.',
         '- `curriculum_qualification.py --check` sur la tête poussée : exit 0.',
         '',
@@ -691,6 +788,8 @@ def main():
                     help='relay under 20 diff lines (grouped batch payload only, §A bis)')
     ap.add_argument('--allow-unseen-numbers', action='store_true',
                     help='do not gate on numbers absent from the notebook corpus (manual review done)')
+    ap.add_argument('--reviewed', action='store_true',
+                    help='leave out any notebook without a second reading (vibe_review.py) of the grain head')
     ap.add_argument('--series', help='sub-series label (#13410 contract, 2026-11-30: one PR = one sub-series). '
                                      'With a grain: commit it on the series branch, no push, no PR. '
                                      'With grain "@open": push the series branch and open the sub-series PR')
@@ -713,6 +812,9 @@ def main():
     if a.issue == '13410' and kind in ('table', 'prose'):
         a.issue = {'table': '15719', 'prose': '17636'}[kind]
     print(f'campaign: {CAMPAIGN_NAMES[kind]} #{a.issue}')
+    review = vibe_review.load_review(STATE, a.grain, git('rev-parse', 'HEAD', cwd=wt).stdout.strip())
+    if review:
+        print(f'second reading of {review["at"]} by {review["model"]} on this head')
 
     # A grain branch that already merged origin/main (conflict resolved in the grain,
     # g52 2026-11-30) carries main's commits up to that merge: its own change is
@@ -756,28 +858,62 @@ def main():
     targets = resolved
 
     held = open_pr_files()
+    moves = vibe_rebase.Moves(lambda *c: (lambda r: (r.returncode, r.stdout))(git(*c, check=False)))
     keep, report = {}, []
-    for path in targets:
-        if path in a.exclude:
+    for src in targets:
+        # `src` is where the grain edited the file, `path` where origin/main keeps it today (22/12: 64 files
+        # of 47 finished grains had moved and were dropped as "gone from origin/main")
+        path, moved_by = moves.resolve(src)
+        if path is None:
+            report.append((src, 'deleted from origin/main (no rename recorded) - skip'))
+            continue
+        if src in a.exclude or path in a.exclude:
             report.append((path, a.exclude_note or 'excluded by --exclude'))
             continue
-        fp = os.path.join(wt, path)
+        fp = os.path.join(wt, src)
         if not os.path.exists(fp):
             report.append((path, 'missing in grain worktree'))
             continue
+        if path in keep:
+            report.append((src, f'INVALID: two targets of the grain are now the same file {path}'))
+            continue
+        left = unplaced = 0
+        if moved_by:
+            report.append((path, f'moved on origin/main from {src} ({", ".join(c[:10] for c in moved_by)})'))
         new_b = open(fp, 'rb').read()
-        base_b, main_b = blob(stale_base.get(path, base), path), blob('origin/main', path)
+        base_b, main_b = blob(stale_base.get(src, base), src), blob('origin/main', path)
         # papermill writes CRLF on Windows while git stores LF: without this, every line
         # differs and merge-file reports a conflict on a clean merge (g30, 30/11).
         if b'\r\n' in new_b and base_b is not None and b'\r\n' not in base_b:
             new_b = new_b.replace(b'\r\n', b'\n')
+        if (review or a.reviewed) and path.endswith('.ipynb'):
+            # the review read the commit, the relay takes the file: they must be the same notebook
+            done = git('show', f'HEAD:{src}', cwd=wt, check=False, binary=True)
+            if done.returncode or done.stdout.replace(b'\r\n', b'\n') != new_b.replace(b'\r\n', b'\n'):
+                report.append((path, 'edited since the commit the second reading is made on - skip'))
+                continue
         if main_b is None:
-            report.append((path, 'gone from origin/main (moved/renamed) - skip'))
+            report.append((path, 'unreadable at origin/main - skip'))
             continue
         if base_b is not None and new_b == base_b:
             report.append((path, 'unchanged by Vibe'))
             continue
-        if base_b is not None and base_b != main_b:
+        if base_b is not None and base_b != main_b and path.endswith('.ipynb'):
+            # cell by cell: a line merge conflicts as soon as both sides insert at the same place, and
+            # one such place dropped every other reading of the notebook
+            merged, mi = vibe_rebase.merge_notebook(base_b, main_b, new_b)
+            if merged is None:
+                report.append((path, f'INVALID: {mi["problem"]}'))
+                continue
+            unplaced = mi['unplaced']
+            left = mi['main_wins'] + mi['code_changed'] + unplaced
+            if not mi['added'] + mi['edited'] + mi['removed']:
+                report.append((path, f'{unplaced} reading(s) without a place on origin/main ({mi})' if unplaced
+                               else f'{COVERED} ({mi})' if left else 'unchanged by Vibe'))
+                continue
+            new_b = merged
+            report.append((path, f'origin/main moved: merged cell by cell ({mi})'))
+        elif base_b is not None and base_b != main_b:
             with tempfile.TemporaryDirectory() as td:
                 fo, fb, ft = (os.path.join(td, n) for n in ('ours', 'base', 'theirs'))
                 for f, b in ((fo, main_b), (fb, base_b), (ft, new_b)):
@@ -788,6 +924,17 @@ def main():
                     continue
                 new_b = m.stdout
                 report.append((path, 'origin/main moved: 3-way merged cleanly'))
+        judged = ((review or {}).get('files') or {}).get(src)       # filed under the grain's path: main's may move
+        reading = None
+        if judged is not None and path.endswith('.ipynb'):
+            new_b, reading = vibe_rebase.apply_review(main_b, new_b, judged)
+            if new_b is None:
+                report.append((path, f'INVALID: {reading["problem"]}'))
+                continue
+            report.append((path, f'second reading applied ({reading})'))
+            if vibe_review.shown_cells(new_b) == vibe_review.shown_cells(main_b):
+                report.append((path, f"nothing left after the second reading ({{'unplaced': {unplaced}}}) - skip"))
+                continue
         if path in held:
             report.append((path, f'held by open PR {held[path]} - skip'))
             continue
@@ -799,7 +946,7 @@ def main():
         # Twin pair already attested by an open PR (28/11, rlpt-00 #29221/#29224): each PR
         # attests the other twin's OLD content, so the second one to merge turns parity red
         # (measured: base=OK head=DRIFT). Hold the file until that PR merges.
-        tw = twin_holds(wt, path, held)
+        tw = twin_holds(path, held)
         if tw:
             report.append((path, f'twin pair held by open PR {tw} - hold until it merges'))
             continue
@@ -830,7 +977,17 @@ def main():
         if probs:
             report.append((path, f'INVALID: {probs}'))
             continue
+        if (review or a.reviewed) and judged is None and path.endswith('.ipynb'):
+            why = ((review.get('skipped') or {}).get(src) or 'not in the review') if review else 'no review of this head'
+            report.append((path, f'without a second reading ({why}) - skip'))
+            continue
         new_b = info.pop('bytes', new_b)
+        if left:
+            info['left_to_main'] = left
+        if unplaced:
+            info['unplaced'] = unplaced
+        if reading:
+            info['review'] = reading
         keep[path] = (main_b, new_b, info)
         report.append((path, f'OK {info}'))
     print('\n== per-file verdict')
@@ -969,11 +1126,7 @@ def main():
     sha = git('rev-parse', 'HEAD').stdout.strip()
     # the CI's own guards, replayed locally before any push: a red PR costs a CI slot and a review
     def guards():
-        fl = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
-                             '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO],
-                            cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                            env={**os.environ, 'PYTHONUTF8': '1'})
-        failed = re.findall(r"check-run ['\"](.+?)['\"] -> failure", fl.stdout)
+        fl, failed = ci_guards(GRAIN_GUARDS if series_br else ())
         print(f'fast_lane --dry-run (CI guards): exit {fl.returncode}; failures {failed}')
         return fl, failed
     fl, failed = guards()
@@ -1118,7 +1271,8 @@ def main():
         else:
             rows.append(f'| `{p}` | {plus} | {minus} |')
         rowd.append({'path': p, 'before': bd, 'after': ad, 'added': i.get('added_md', 'n/a'),
-                     'removed': i.get('removed_md', 'n/a'), 'lines_added': plus, 'lines_removed': minus})
+                     'removed': i.get('removed_md', 'n/a'), 'lines_added': plus, 'lines_removed': minus,
+                     'review': i.get('review')})
     if series_br:
         side_dir = os.path.join(STATE, f'series-{a.series}')
         os.makedirs(side_dir, exist_ok=True)
@@ -1163,6 +1317,7 @@ def main():
             + ', '.join(f'`{p.rsplit("/", 1)[-1]}` ({base_leaks[p]})' for p in keep if base_leaks[p]) + '.'),
         *(['- Chiffres des lectures confrontés aux sorties commitées du carnet (feuille de revue du relais).']
           if kind == 'density' else []),
+        *review_line(rowd),
         '- `scripts/ci/fast_lane.py --dry-run` sur le commit poussé : aucun garde bloquant en échec.',
         *(['', '## Cibles du grain non relayées', '', *dropped] if dropped else []),
         '',

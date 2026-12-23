@@ -69,6 +69,65 @@ class Publication(unittest.TestCase):
         self.assertNotIn('dummy-token', str(ex.exception))
 
 
+class CiGuards(unittest.TestCase):
+    """The CI's own guards replayed before a push: all of them on a head to push, a few on a grain of a batch."""
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_whole_lane_is_one_run_without_selector(self, run):
+        run.return_value = result("[x] check-run 'a guard' -> success\n")
+        fl, failed = relay.ci_guards()
+        self.assertEqual((fl.returncode, failed, run.call_count), (0, [], 1))
+        self.assertNotIn('--only', run.call_args.args[0])
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_a_selection_runs_each_guard_and_keeps_every_failure(self, run):
+        run.side_effect = [result("check-run 'g1' -> failure\n", 'e1', 1), result("check-run 'g2' -> success\n"),
+                           result('', 'Traceback', -9)]
+        fl, failed = relay.ci_guards(('g1', 'g2', 'g3'))
+        self.assertEqual([c.args[0][-2:] for c in run.call_args_list], [['--only', n] for n in ('g1', 'g2', 'g3')])
+        self.assertEqual(failed, ['g1'])
+        self.assertNotEqual(fl.returncode, 0)
+        self.assertIn('Traceback', fl.stderr)
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_a_guard_that_dies_without_a_verdict_is_a_failure(self, run):
+        run.side_effect = [result(), result('', 'killed', -9)]
+        self.assertGreater(relay.ci_guards(('g1', 'g2'))[0].returncode, 0)
+
+
+class Fetch(unittest.TestCase):
+    """The clone is shared: another producer fetching at the same moment must not cost a grain."""
+    LOCK = "error: cannot lock ref 'refs/remotes/origin/main': is at 9e81 but expected 8ad6\n"
+
+    def fetch(self, *replies):
+        with mock.patch.object(relay.subprocess, 'run', side_effect=replies) as run, \
+                mock.patch.object(relay.time, 'sleep'):
+            try:
+                return relay.git('fetch', '-q', 'origin', 'main').returncode, run.call_count
+            except SystemExit as ex:
+                return str(ex), run.call_count
+
+    def test_a_ref_locked_by_another_fetch_is_tried_again(self):
+        self.assertEqual(self.fetch(result(code=1, stderr=self.LOCK), result()), (0, 2))
+
+    def test_a_ref_that_stays_locked_stops_the_relay(self):
+        said, calls = self.fetch(*[result(code=1, stderr=self.LOCK)] * 4)
+        self.assertIn('cannot lock ref', said)
+        self.assertEqual(calls, 4)
+
+    def test_a_fetch_without_end_stops_the_relay(self):
+        def run(args, **options):
+            raise subprocess.TimeoutExpired(args, options['timeout'])
+        with mock.patch.object(relay.subprocess, 'run', run), self.assertRaises(SystemExit) as ex:
+            relay.git('fetch', '-q', 'origin', 'main')
+        self.assertIn(f'no end after {relay.FETCH_TIMEOUT_S} s', str(ex.exception))
+
+    def test_any_other_failure_stops_at_once(self):
+        said, calls = self.fetch(result(code=128, stderr='fatal: unable to access'))
+        self.assertIn('unable to access', said)
+        self.assertEqual(calls, 1)
+
+
 class TwinClaims(unittest.TestCase):
     @mock.patch.object(relay, 'git')
     @mock.patch.object(relay.subprocess, 'run')
