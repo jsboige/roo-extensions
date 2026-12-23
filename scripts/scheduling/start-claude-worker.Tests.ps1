@@ -1061,8 +1061,11 @@ try { $null = Enable-GhWorkerGuard; 'MARK|inert|enabled' } catch { "MARK|inert|t
     It 'tells Git Bash from another bash by what --version says, and counts no other program as it' {
         if (-not $script:canRun5206) { Set-ItResult -Skipped -Because 'powershell.exe 5.1 absent'; return }
         # The texts are inputs for the reading: the first is what Git's build printed on
-        # 2026-12-09, the others are shapes of GNU triplets and of launcher messages, no
-        # build at hand printed them.
+        # 2026-12-09; the pc-cygwin shape is what Git's own bash 5.3 printed on web2 on
+        # 2026-12-23 (#5661: a Cygwin bash prints the same text, so it stays "not Git's
+        # build" for Test-GitBashVersion and the build is confirmed by uname -s below);
+        # the rest are shapes of GNU triplets and of launcher messages, no build at hand
+        # printed them.
         $out = Invoke-Guard5206 @'
 foreach ($text in @(
     'GNU bash, version 5.2.37(1)-release (x86_64-pc-msys)',
@@ -1086,6 +1089,10 @@ if (Test-GitBashBuild (Join-Path $env:SystemRoot 'System32\whoami.exe')) { 'MARK
 $gitBash = '{BASH}'
 if ($gitBash) {
     if (Test-GitBashBuild $gitBash) { 'MARK|real-git|OK' } else { "MARK|real-git|WRONG|$gitBash" }
+    # The probe the pc-cygwin reading rests on: Git's own bash answers uname -s with an
+    # MSYS runtime (MINGW64_NT-... on web2, 2026-12-23), where a Cygwin bash says CYGWIN_NT-...
+    $uname = & $gitBash -c 'uname -s' 2>$null
+    if ("$uname" -match '^\s*(MINGW|MSYS)') { 'MARK|git-uname|OK' } else { "MARK|git-uname|WRONG|$uname" }
 }
 else { 'MARK|real-git|absent' }
 '@
@@ -1093,7 +1100,11 @@ else { 'MARK|real-git|absent' }
         foreach ($mark in @('git-text', 'other-text', 'no-file', 'not-exe', 'not-bash')) {
             $out | Should -Match "MARK\|$mark\|OK"
         }
-        if ($script:bash5206) { $out | Should -Match 'MARK\|real-git\|OK' } else { $out | Should -Match 'MARK\|real-git\|absent' }
+        if ($script:bash5206) {
+            $out | Should -Match 'MARK\|real-git\|OK'
+            $out | Should -Match 'MARK\|git-uname\|OK'
+        }
+        else { $out | Should -Match 'MARK\|real-git\|absent' }
     }
 
     It 'the self-test finds its bash with the launcher''s finder, never the first bash.exe on PATH' {

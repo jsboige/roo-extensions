@@ -326,42 +326,60 @@ function Disable-GhWorkerGuard {
 }
 
 function Test-GitBashVersion {
-    # Says whether a text printed by `bash --version` is Git's build of bash. Git for Windows
-    # names its triplet there: `GNU bash, version 5.2.37(1)-release (x86_64-pc-msys)` (measured
-    # 2026-12-09). A Linux build names `pc-linux-gnu` and Cygwin's `pc-cygwin`; those two are
-    # read from GNU's naming, not measured on this seat, which has no WSL launcher. `mingw` is
-    # read as Git's build too, so that a MinGW build is not taken for a stranger; none was at
-    # hand to measure that reading. An empty text is not Git's build either.
+    # Says whether a text printed by `bash --version` names an MSYS-family runtime, the one
+    # Git for Windows builds bash for: `GNU bash, version 5.2.37(1)-release (x86_64-pc-msys)`
+    # (measured 2026-12-09). A Linux build names `pc-linux-gnu`. `mingw` is read as Git's
+    # build too, so that a MinGW build is not taken for a stranger; none was at hand to
+    # measure that reading. An empty text is not Git's build either. `pc-cygwin` is NOT Git's
+    # build on this text alone: Git for Windows 2.55/2.56 ship bash 5.3, which prints the
+    # Cygwin triplet `(x86_64-pc-cygwin)` just as a Cygwin bash does (measured on web2
+    # 2026-12-23 on Git's bin\bash.exe, #5661). Test-GitBashBuild tells those two apart by
+    # asking the shell's own `uname -s`.
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
     return ($Text -match '\bpc-(msys|mingw)')
 }
 
 function Test-GitBashBuild {
-    # Says whether a file is Git's build of bash: `--version` must run (exit 0) and say so
-    # (Test-GitBashVersion). Anything else is $false: a missing file, a program that cannot be
-    # started, one that does not answer in 30 s, or one whose text does not say Git's build.
+    # Says whether a file is Git's build of bash. `--version` must run (exit 0) and name an
+    # MSYS-family runtime (Test-GitBashVersion). When that text is the Cygwin triplet that
+    # Git's own bash 5.3 prints (#5661), the text cannot tell it from a Cygwin bash, so the
+    # shell itself is asked: `uname -s` must name an MSYS runtime -- MINGW* (measured on
+    # web2 2026-12-23: MINGW64_NT-10.0-26100) or MSYS*; a Cygwin bash says CYGWIN_NT-*.
+    # Anything else is $false: a missing file, a program that cannot be started, one that
+    # does not answer in 30 s, or one whose text does not say Git's build.
     param([Parameter(Mandatory = $true)][string]$File)
     if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { return $false }
-    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $startInfo.FileName = $File
-    $startInfo.Arguments = '--version'
-    $startInfo.UseShellExecute = $false
-    $startInfo.RedirectStandardOutput = $true
-    $startInfo.RedirectStandardError = $true
-    $startInfo.CreateNoWindow = $true
-    try {
-        $proc = [System.Diagnostics.Process]::Start($startInfo)
-        $errTask = $proc.StandardError.ReadToEndAsync()
-        $outTask = $proc.StandardOutput.ReadToEndAsync()
-        if (-not $proc.WaitForExit(30000)) {
-            try { $proc.Kill() } catch { }
-            return $false
+    # Runs the candidate and returns its exit code and output, or $null with no answer.
+    $run = {
+        param([string]$Arguments)
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $File
+        $startInfo.Arguments = $Arguments
+        $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $startInfo.CreateNoWindow = $true
+        try {
+            $proc = [System.Diagnostics.Process]::Start($startInfo)
+            $errTask = $proc.StandardError.ReadToEndAsync()
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            if (-not $proc.WaitForExit(30000)) {
+                try { $proc.Kill() } catch { }
+                return $null
+            }
+            return @{ Code = $proc.ExitCode; Text = ($outTask.Result + $errTask.Result) }
         }
-        return (($proc.ExitCode -eq 0) -and (Test-GitBashVersion ($outTask.Result + $errTask.Result)))
+        catch {
+            return $null
+        }
     }
-    catch {
-        return $false
-    }
+    $version = & $run '--version'
+    if (-not $version -or $version.Code -ne 0) { return $false }
+    $text = $version.Text
+    if (Test-GitBashVersion $text) { return $true }
+    if ($text -notmatch '\bpc-cygwin\b') { return $false }
+    $uname = & $run '-c "uname -s"'
+    return [bool]($uname -and $uname.Code -eq 0 -and ($uname.Text -match '(?m)^\s*(MINGW|MSYS)'))
 }
 
 function Find-GitBash {

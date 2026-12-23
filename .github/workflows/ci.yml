@@ -83,6 +83,10 @@ on:
       - 'scripts/diagnostic/measure-gdrive-write-freeze.Tests.ps1'
       - 'tests/Pester/start-vibe-worker.Invoke-IdleQueuePick.tests.ps1'
       - 'scripts/testing/run-pester-tests.ps1'
+      # #5661: the end-of-CI census of tests skipped everywhere and its exemptions file;
+      # a direct main push touching either must re-run the census that reads them.
+      - 'scripts/testing/census-pester-skipped.ps1'
+      - 'scripts/testing/pester-skip-exemptions.txt'
       # #833: the audit-grader Pester fixture below runs the REAL
       # grade-test-assertions.cjs against hand-counted fixtures; the grader and
       # its fixture must re-trigger it on main pushes (same principle as above).
@@ -656,16 +660,11 @@ jobs:
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/claim-lock.Tests.ps1 -CI
 
-      # #4097 (ai-01 review follow-up): the pre-delete guard
-      # (check_scheduled_task_safe_to_delete) decides whether a scheduled task
-      # gets DELETED. Same profile as claim-lock above: the lib under test is
-      # pure (synthetic objects, no real task touched), and the E2E block
-      # self-skips when Register-ScheduledTask is unavailable (this runner).
-      # Without this step the fixture would run nowhere and rot silently
-      # (#2985 / #3798 precedent).
-      - name: Run task-delete guard Pester fixture
-        shell: pwsh
-        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/check_scheduled_task_safe_to_delete.Tests.ps1 -CI
+      # #4097's task-delete guard fixture (check_scheduled_task_safe_to_delete)
+      # moved to marshall-scripts-pester (#5661): its E2E cases need
+      # Register-ScheduledTask, absent from this ubuntu runner, so two of its
+      # tests skipped here and ran in no Windows job at all. windows-latest runs
+      # the whole suite (22 tests, measured on web2 2026-12-23).
 
       # #4766 follow-up: the copilot dispatcher fixture ran nowhere, so the #4641
       # REST migration (11/11) left 3 of its assertions false for 5 days unseen.
@@ -1020,6 +1019,16 @@ jobs:
         shell: bash
         run: pwsh -File scripts/testing/harness/test-mcp-proxy-template-timeout.ps1
 
+      # #5661: NUnit results of the Pester steps above, for the pester-census job.
+      - name: Upload Pester results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results-${{ github.job }}
+          path: outputs/ci/pester
+          retention-days: 7
+          if-no-files-found: warn
+
   # #3834 (follow-up deferred from #3835): test-rotate-scheduling-logs.ps1
   # exercises the REAL rotate script through powershell.exe — Windows
   # PowerShell 5.1, an explicit acceptance criterion (the fleet runs 5.1,
@@ -1065,6 +1074,52 @@ jobs:
       - name: Install Pester
         shell: pwsh
         run: Install-Module Pester -Force -Scope CurrentUser
+      # #5661: these ten unit suites ran only on the ubuntu unit-pester runner, where
+      # their Windows-only cases -Skip themselves (Windows_NT guard, Register-ScheduledTask,
+      # cmd.exe), and the task-delete guard's E2E cases ran only in scheduling-harness
+      # (ubuntu, no Register-ScheduledTask): 27 tests never executed in ANY job. This
+      # windows-latest job is where they run (all green locally on web2 2026-12-23, 0
+      # skipped; the three suites ai-01 could not run stayed green on its seat too).
+      # The end-of-CI pester-census job names any test still skipped everywhere and not
+      # declared in scripts/testing/pester-skip-exemptions.txt.
+      - name: Run backup-claude-transcripts suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/backup-claude-transcripts.Tests.ps1 -CI
+      - name: Run deploy-preop-guard suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/deploy-preop-guard.Tests.ps1 -CI
+      - name: Run deploy-claude-mcp-settings win-cli suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/deploy-claude-mcp-settings.win-cli.Tests.ps1 -CI
+      - name: Run deploy-claude-mcp-settings case-keys suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/deploy-claude-mcp-settings.case-keys.Tests.ps1 -CI
+      - name: Run gdrivefs-watchdog suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/gdrivefs-watchdog.Tests.ps1 -CI
+      - name: Run worker-unreconciled-verdict suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-unreconciled-verdict.Tests.ps1 -CI
+      - name: Run cleanup-mcp-zombies stdio-minage suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/cleanup-mcp-zombies.stdio-minage.Tests.ps1 -CI
+      - name: Run deploy-mcp-runtime-launchers suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/deploy-mcp-runtime-launchers.Tests.ps1 -CI
+      - name: Run set-mcp-env-var suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/set-mcp-env-var.Tests.ps1 -CI
+      - name: Run vibe-feeder-guards suite
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/vibe-feeder-guards.Tests.ps1 -CI
+      # #4097: the pre-delete guard (check_scheduled_task_safe_to_delete) decides whether a
+      # scheduled task gets DELETED. Its lib cases are pure (synthetic objects, no real task
+      # touched); the E2E block registers two throwaway user-level tasks and removes them in
+      # AfterAll, which needs Windows (Register-ScheduledTask). Moved here from
+      # scheduling-harness (#5661): on ubuntu its two E2E cases skipped everywhere.
+      - name: Run task-delete guard Pester fixture (#4097)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/scheduling/check_scheduled_task_safe_to_delete.Tests.ps1 -CI
       - name: Run migrate-roosync-storage suite (#3902)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/roosync/migrate-roosync-storage.Tests.ps1 -CI
@@ -1319,6 +1374,16 @@ jobs:
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.legacy-fallback.Tests.ps1 -CI
 
+      # #5661: NUnit results of the Pester steps above, for the pester-census job.
+      - name: Upload Pester results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results-${{ github.job }}
+          path: outputs/ci/pester
+          retention-days: 7
+          if-no-files-found: warn
+
   # Unit Pester suite (#3216): scripts/testing/unit/ held 12 Pester files /
   # ~200 assertions that no CI executed. Two had gone silently red while dead
   # (deploy-modes: its target was archived 2025-12; worktree-husk: retry
@@ -1371,6 +1436,16 @@ jobs:
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/audit/grade-test-assertions.Tests.ps1 -CI
 
+      # #5661: NUnit results of the Pester steps above, for the pester-census job.
+      - name: Upload Pester results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results-${{ github.job }}
+          path: outputs/ci/pester
+          retention-days: 7
+          if-no-files-found: warn
+
   # Inventory drift guard (#3410): docs/sk-agent/AGENT_INVENTORY.md and the
   # deployment guide carry agent/model/MCP counts that are derived from
   # mcps/internal/servers/sk-agent/sk_agent_config.template.json. They had
@@ -1395,3 +1470,33 @@ jobs:
           python3 mcps/internal/servers/sk-agent/generate_inventory.py --check \
             --doc-path docs/sk-agent/AGENT_INVENTORY.md \
             --deployment-doc docs/services/sk-agent-deployment.md
+
+  # #5661: a Pester test skipped in EVERY job that reports it is invisible in green CI (30
+  # on 2026-12-23: 27 never executed anywhere, 3 skipped in their own job). Each Pester job
+  # uploads its NUnit results (pester-results-<job>, written by run-pester-tests.ps1); this
+  # job derives the expected jobs from THIS file (every job whose lines invoke
+  # run-pester-tests.ps1) and fails when:
+  #   - a test skipped in every job that reported it is not declared in
+  #     scripts/testing/pester-skip-exemptions.txt (one line per exemption, with a reason);
+  #   - an expected job left no result (artifact missing or empty);
+  #   - there is no result at all.
+  # A declared exemption that no longer matches a skipped test is a warning only.
+  # A new job that invokes run-pester-tests.ps1 must be added to `needs` below so this job
+  # waits for its artifact; its absence is red (the expected job list is derived), and the
+  # census names the job it is missing.
+  pester-census:
+    runs-on: ubuntu-latest
+    needs: [scheduling-harness, marshall-scripts-pester, unit-pester]
+    if: always()
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Download Pester results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pester-results-*
+          path: pester-artifacts
+      - name: Census of tests skipped in every job
+        shell: pwsh
+        run: ./scripts/testing/census-pester-skipped.ps1 -ArtifactsDir pester-artifacts -WorkflowFile .github/workflows/ci.yml -ExemptionsFile scripts/testing/pester-skip-exemptions.txt
+
