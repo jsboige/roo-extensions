@@ -607,6 +607,12 @@ $script:PhantomRescueRefused = $null
 # must both stay named, not one in the verdict and the other in the run log only.
 $script:PhantomRefusals = @()
 
+# #5450: submodule branch and tip recorded by Reset-PhantomSubmodulePointers right before
+# it reverts the checkout to origin/main — the tip the run pushed (the head of its own
+# open PR) is no longer readable from the working tree afterwards. Read by
+# Get-RunProvenance for the interrupted-delivery pass.
+$script:RevertedSubmoduleTips = @()
+
 function Test-ClaudeCLI {
     try {
         $Version = (& cmd /c "claude --version 2>&1") | Select-Object -First 1
@@ -1756,6 +1762,9 @@ function Mark-TaskAsComplete {
         # False when the worktree was gone before reconciliation (Test-WorktreeUsable):
         # a success then cannot be reported as a measured no-change run.
         [bool]$DeliveryReconciled = $true,
+        # #5450 : travail poussé par un run classé FAILURE sur une erreur API alors que la
+        # réconciliation #3560 n'a rien reconnu (Get-InterruptedDelivery) — $null sinon.
+        [object]$InterruptedDelivery = $null,
         # B17 (#4131) : identité lecteur du worker pour le mark-read PG — même
         # forme bare-machine que la lecture (Get-RooSyncInboxMessages), pour
         # écrire la MÊME per-reader state qui servait le [TASK].
@@ -1886,6 +1895,24 @@ function Mark-TaskAsComplete {
                         })
                         $ArtifactSummary = @($ArtifactParts | Select-Object -Unique) -join ', '
                         $Body = "[RESULT] $MachineId`: FAIL — run terminal en échec, mais artefacts livrés et vérifiés: $ArtifactSummary — ne pas redispatcher (#3560)"
+                        $HoldLock = $true
+                    } elseif ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'pull_request') {
+                        # #5450: cut by an API error AFTER pushing its work — the agent opened its
+                        # PR itself. "no actionable result produced" sent the coordinator
+                        # redispatching a delivered run (15/12, #5431). Still never PASS.
+                        $Body = "[RESULT] $MachineId`: INTERRUPTED — run classified FAILURE on an API error in the output; work pushed by this run: PR #$($InterruptedDelivery.Number) $($InterruptedDelivery.Url) ($($InterruptedDelivery.Repository)) — review it before any redispatch (#5450)"
+                        $HoldLock = $true
+                    } elseif ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'comment') {
+                        # #5450: no PR tied to this run, but comments on the issue since the claim,
+                        # by the login that posted it: what was delivered is to be read, not
+                        # presumed empty.
+                        $Body = "[RESULT] $MachineId`: INTERRUPTED — run classified FAILURE on an API error in the output; $($InterruptedDelivery.Count) comment(s) posted on this issue since the claim by the login that posted it (last $($InterruptedDelivery.LatestAt)) — read what was delivered before any redispatch (#5450)"
+                        $HoldLock = $true
+                    } elseif ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'unverified') {
+                        # #5450 (review of rx#5465): a lookup error is not a proof that nothing was
+                        # delivered. Never the plain "no actionable result produced", and the lock
+                        # stays held: the coordinator reads the run instead of redispatching it.
+                        $Body = "[RESULT] $MachineId`: INTERRUPTED — run classified FAILURE on an API error in the output; delivery could NOT be verified ($($InterruptedDelivery.Reason)) — an unreadable source is not a proof that nothing was delivered; check the run before any redispatch (#5450)"
                         $HoldLock = $true
                     } else {
                         $Body = "[RESULT] $MachineId`: FAIL — no actionable result produced"
@@ -4242,6 +4269,34 @@ function Reset-PhantomSubmodulePointers {
                                 Verdict = 'Delivered'
                             }
                         }
+                        # #5450: remember what the run leaves here before the revert. The tip
+                        # pushed by the run (the head of the PR it opened itself) cannot be
+                        # read from this checkout afterwards; the interrupted-delivery pass
+                        # needs it to tie that PR to this run.
+                        # Best effort, and it must never keep the revert below from running
+                        # (review of rx#5465): `git submodule update` leaves a DETACHED checkout,
+                        # which has no branch name (git prints nothing), and the pointer reset
+                        # is what keeps the auto-commit free of a phantom submodule commit.
+                        # A detached tip is recorded with an empty branch: its commit is the provenance.
+                        $TipBranch = ''
+                        try {
+                            $TipBranch = [string]((& cmd /c "git -C ""$WorktreePath/$SubmodulePath"" branch --show-current 2>nul") | Select-Object -First 1)
+                            if ($null -eq $TipBranch) { $TipBranch = '' }
+                            $TipBranch = $TipBranch.Trim()
+                        } catch {
+                            Write-Log "REVERTED TIP (#5450): branch name of submodule '$SubmodulePath' not read: $_" "WARN"
+                            $TipBranch = ''
+                        }
+                        try {
+                            $RecordedTips = @($script:RevertedSubmoduleTips | Where-Object { $_ })
+                            $script:RevertedSubmoduleTips = $RecordedTips + [pscustomobject]@{
+                                Path   = $SubmodulePath
+                                Branch = $TipBranch
+                                Commit = $NewHead
+                            }
+                        } catch {
+                            Write-Log "REVERTED TIP (#5450): tip of submodule '$SubmodulePath' not recorded (the revert runs all the same): $_" "WARN"
+                        }
                         # Reset submodule to origin/main (discard local commit — preserved above if real work)
                         & cmd /c "git -C ""$WorktreePath/$SubmodulePath"" reset --hard origin/main 2>&1" | Out-Null
                         $ResetPaths += $SubmodulePath
@@ -5336,6 +5391,55 @@ Generated by Claude Worker on $($env:COMPUTERNAME) at $(Get-Date -Format o)
     }
 }
 
+# --- #5646: the raw event log of an iteration never decides the outcome of the session ------
+# Add-Content reopened the file for every stream event; when another process held it at that
+# instant, the write threw under $ErrorActionPreference = "Stop", the stream stopped being read
+# while the claude session went on to its normal end, and the run was reported as failed without
+# its final message (5 runs on myia-ai-01 between 29/11 and 22/12). The file is now opened ONCE
+# per iteration and shared for reading and writing; a line that cannot be written is counted.
+function Open-IterationLog {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $log = @{ Path = $Path; Writer = $null; LostLines = 0; FirstError = $null }
+    try {
+        # .NET resolves a relative path against the process directory, not Push-Location's.
+        $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $stream = [System.IO.FileStream]::new($fullPath, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite)
+        $log.Writer = [System.IO.StreamWriter]::new($stream, [System.Text.UTF8Encoding]::new($false))
+        $log.Writer.AutoFlush = $true
+    } catch {
+        $log.FirstError = $_.Exception.Message
+    }
+    return $log
+}
+
+function Write-IterationLogLine {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Log,
+        [AllowEmptyString()][string]$Line
+    )
+
+    try {
+        if ($null -eq $Log.Writer) { $Log.LostLines++; return }
+        $Log.Writer.WriteLine($Line)
+    } catch {
+        $Log.LostLines++
+        if (-not $Log.FirstError) { $Log.FirstError = $_.Exception.Message }
+    }
+}
+
+function Close-IterationLog {
+    param([Parameter(Mandatory = $true)][hashtable]$Log)
+
+    if ($null -ne $Log.Writer) {
+        try { $Log.Writer.Dispose() } catch { if (-not $Log.FirstError) { $Log.FirstError = $_.Exception.Message } }
+        $Log.Writer = $null
+    }
+    if ($Log.FirstError) {
+        Write-Log "Journal d'iteration incomplet ($($Log.LostLines) ligne(s) non ecrite(s)) : $($Log.Path) -- $($Log.FirstError)" "WARN"
+    }
+}
+
 function Invoke-Claude {
     param(
         [string]$ModeId,
@@ -5449,6 +5553,7 @@ function Invoke-Claude {
             # BUG FIX (Cycle 42): Pipe prompt from file to avoid PowerShell argument splitting.
             $IterationOutputFile = Join-Path $LogDir "worker-iter-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$CurrentIteration.log"
             Write-Log "Output streaming (stream-json --verbose) vers: $IterationOutputFile"
+            $IterationLog = Open-IterationLog -Path $IterationOutputFile
             try {
                 $FinalResultText = ""
                 $CurrentToolName = $null
@@ -5460,7 +5565,7 @@ function Invoke-Claude {
                 Get-Content $PromptFile -Raw | & cmd /c "claude --dangerously-skip-permissions --model $ModelToUse -p - --output-format stream-json --verbose --include-partial-messages 2>&1" | ForEach-Object {
                     $rawLine = $_.ToString()
                     # Raw JSON events to iteration-specific log (audit/debug)
-                    Add-Content -Path $IterationOutputFile -Value $rawLine
+                    Write-IterationLogLine -Log $IterationLog -Line $rawLine
                     try {
                         $evt = $rawLine | ConvertFrom-Json -ErrorAction Stop
                         if ($evt.type -eq "stream_event" -and $evt.event) {
@@ -5553,6 +5658,9 @@ function Invoke-Claude {
                     $Continue = $false
                     break
                 }
+            }
+            finally {
+                Close-IterationLog -Log $IterationLog
             }
 
             # VERIFY: Parser signaux explicites de l'agent
@@ -6113,6 +6221,271 @@ function Get-DeliveredArtifacts {
     return @($Artifacts)
 }
 
+function Get-RunProvenance {
+    <#
+    .SYNOPSIS
+    Branch names and tip commits this run left in its worktree — parent and submodule.
+    .DESCRIPTION
+    #5450: what ties a pull request to THIS run when its author cannot. The #3560 pass
+    compares the PR author with `git config user.name`; on the coordinator's seat the
+    worker posts under a GitHub login that holds another value (run of 15/12 on #5431:
+    PR opened in the submodule repo, verdict "FAIL — no actionable result produced").
+    A checkout on main/master contributes no BRANCH name (its tip still does), and so does a
+    detached submodule checkout, which is what `git submodule update` leaves (review of rx#5465).
+    The submodule is read from the record left by Reset-PhantomSubmodulePointers when the
+    phantom-pointer guard already reverted it (#5386), else from the checkout itself.
+    .OUTPUTS
+    @{ Branches = @(); Commits = @() } — read-only; empty when nothing is readable; plus
+    Unread = 'worktree gone' when the worktree is. The premise Get-InterruptedDelivery
+    rests on (#5605): a worktree that can be read answers at least its tip, as a SHA-1
+    commit id of 40 hexadecimal characters (the form `rev-parse HEAD` prints on a SHA-1
+    repository). Two exceptions leave it empty although readable, and both are then
+    reported unverified, never as a measured absence: a SHA-256 repository (64
+    characters, not retained) and an unborn HEAD (no commit yet).
+    #>
+    param([string]$WorktreePath)
+
+    $Branches = @()
+    $Commits = @()
+    # Why nothing can be read from the worktree, when that is known (#5605, review of
+    # rx#5608): returned as `Unread`, so the pass names it in its reason.
+    $Unread = ''
+    try {
+        # A trailing separator before the closing quote breaks the argument once cmd hands the
+        # line to git: the reads answer nothing and the provenance silently comes out empty
+        # (review of rx#5465). Strip it first, as Test-WorktreeUsable does.
+        $WorktreePath = ([string]$WorktreePath).TrimEnd('\', '/')
+        if (-not $WorktreePath) { return @{ Branches = @(); Commits = @() } }
+        if (Test-WorktreeUsable -WorktreePath $WorktreePath) {
+            # stderr discarded at the cmd.exe layer (#3731): PS sees strings only, under any EAP.
+            $Read = {
+                param([string]$Path, [string]$Arguments)
+                [string]((& cmd /c "git -C ""$Path"" $Arguments 2>nul") | Select-Object -First 1)
+            }
+            $Checkouts = @(
+                [pscustomobject]@{
+                    Branch = & $Read $WorktreePath 'branch --show-current'
+                    Commit = & $Read $WorktreePath 'rev-parse HEAD'
+                }
+            )
+            # The guard's record first: it was written while the submodule was there, right
+            # before the revert. Without a record, the checkout is read — and it answers for
+            # itself only when it is its own toplevel: an unpopulated folder lets `git -C`
+            # climb to the parent repository (#3454).
+            $Recorded = @($script:RevertedSubmoduleTips | Where-Object { $_ -and $_.Path -eq 'mcps/internal' })
+            $SubmodulePath = Join-Path $WorktreePath 'mcps/internal'
+            if ($Recorded.Count -gt 0) {
+                $Checkouts += @($Recorded | ForEach-Object {
+                    [pscustomobject]@{ Branch = $_.Branch; Commit = $_.Commit }
+                })
+            } elseif (Test-Path -LiteralPath $SubmodulePath) {
+                $ParentTop = & $Read $WorktreePath 'rev-parse --show-toplevel'
+                $SubmoduleTop = & $Read $SubmodulePath 'rev-parse --show-toplevel'
+                if ($SubmoduleTop -and $SubmoduleTop -ne $ParentTop) {
+                    $Checkouts += [pscustomobject]@{
+                        Branch = & $Read $SubmodulePath 'branch --show-current'
+                        Commit = & $Read $SubmodulePath 'rev-parse HEAD'
+                    }
+                }
+            }
+            foreach ($Checkout in $Checkouts) {
+                # The default branch is no name of this run (nothing is pushed under it), but
+                # its tip can be: an agent that committed on the branch it found checked out
+                # pushes that tip under the PR's head ref, without ever naming it locally.
+                $Branch = ([string]$Checkout.Branch).Trim()
+                if ($Branch -and $Branch -notin @('main', 'master')) { $Branches += $Branch }
+                $Commit = ([string]$Checkout.Commit).Trim()
+                if ($Commit -match '^[0-9a-f]{40}$') { $Commits += $Commit }
+            }
+        } else {
+            # #5605 (review of rx#5608): gone, or de-registered so that `git -C` climbs
+            # to the main checkout. Logged with the path: the pass holds the issue lock
+            # on an empty provenance, and the coordinator needs a trail to check.
+            $Unread = 'worktree gone'
+            Write-Log "Interrupted delivery: run provenance unreadable, worktree gone or no longer its own repository: $WorktreePath" 'WARN'
+        }
+    }
+    catch {
+        Write-Log "Interrupted delivery: run provenance unreadable for ${WorktreePath}: $_" 'WARN'
+    }
+    $Provenance = @{ Branches = @($Branches | Select-Object -Unique); Commits = @($Commits | Select-Object -Unique) }
+    if ($Unread) { $Provenance['Unread'] = $Unread }
+    return $Provenance
+}
+
+function Get-InterruptedDelivery {
+    <#
+    .SYNOPSIS
+    Work that a run classified FAILURE on an API error still pushed (#5450).
+    .DESCRIPTION
+    Read-only fallback for the run the #3560 reconciliation recognised nothing from.
+    Run of 15/12 on #5431 (myia-ai-01): the agent pushed its submodule branch and opened
+    its PR there, its last turn was cut by an API error, the launcher posted
+    "FAIL — no actionable result produced" — and the coordinator read a run to redispatch.
+    Evidence, strongest first:
+      1. an OPEN pull request in either repository, created since the run started, that
+         references the issue and whose head branch — or head commit — is one this run
+         left in its worktree: pushed by this run, read WITHOUT the PR author;
+      2. else a comment posted on the issue after this lane's claim by the login that
+         posted the claim, other than a claim/release/result marker.
+    An unreadable source is never read as proof of absence (review of rx#5465): when a
+    listing failed and no evidence was found, the pass says so (Kind 'unverified', Reason)
+    instead of returning $null, which the caller would report as the plain
+    "FAIL — no actionable result produced" and would release the issue lock on.
+    The run provenance is a source too (#5605): a worktree that can be read answers at
+    least its tip, so no branch and no commit means nothing was read from it. The PR leg
+    has nothing to match on and is not attempted; without evidence in the thread, the
+    pass says so instead of returning $null.
+    .OUTPUTS
+    $null (every source read, nothing delivered), or
+    [pscustomobject]@{ Kind = 'pull_request'; Repository; Number; Url },
+    [pscustomobject]@{ Kind = 'comment'; Count; LatestAt }, or
+    [pscustomobject]@{ Kind = 'unverified'; Reason }.
+    #>
+    param(
+        $Task,
+        [DateTime]$RunStartUtc,
+        [hashtable]$Provenance,
+        [string]$ClaimLane,
+        [scriptblock]$PrListProvider = $null,
+        [scriptblock]$IssueCommentsProvider = $null
+    )
+
+    $IssueNumber = if ($Task -and $Task.issueNumber) { [string]$Task.issueNumber } else { $null }
+    if (-not $IssueNumber) { return $null }
+    $RunStart = $RunStartUtc.ToUniversalTime()
+    if (-not $Provenance) { $Provenance = @{} }
+    $Branches = @($Provenance['Branches'] | Where-Object { $_ })
+    $Commits = @($Provenance['Commits'] | Where-Object { $_ })
+    $Unverified = { param([string]$Why) [pscustomobject]@{ Kind = 'unverified'; Reason = $Why } }
+
+    # True as soon as the PR source could not be read: the absence of a matching PR is
+    # then unproven, never read as "nothing was delivered" (review of rx#5465). A worktree
+    # that can be read answers at least its tip (Get-RunProvenance): no branch and no
+    # commit means nothing was read from it, and the PR leg - with nothing to match on -
+    # is not attempted (#5605).
+    $ProvenanceUnread = $Branches.Count -eq 0 -and $Commits.Count -eq 0
+    $PrLookupFailed = $ProvenanceUnread
+    $PrUnreadWhy = if ($ProvenanceUnread) {
+        # #5605 (review of rx#5608): the reason names why, when the provenance read
+        # knows it (Get-RunProvenance: `Unread`).
+        'run provenance unreadable: no branch or commit was read from the worktree' +
+            $(if ($Provenance['Unread']) { " ($($Provenance['Unread']))" } else { '' })
+    } else {
+        'pull request listing failed'
+    }
+    if ($Branches.Count -gt 0 -or $Commits.Count -gt 0) {
+        # "#N" or "/issues/N" (the GitHub URL form), each at a digit boundary: #54310 is not #5431.
+        $IssuePattern = "(?:#|/issues/)$([regex]::Escape($IssueNumber))([^0-9]|$)"
+        foreach ($Repository in @('jsboige/roo-extensions', 'jsboige/jsboige-mcp-servers')) {
+            $PreviousPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                if ($PrListProvider) {
+                    $PullRequests = @(& $PrListProvider $Repository | Where-Object { $null -ne $_ })
+                } else {
+                    # Open pull requests created since the run started (the listing stops at
+                    # $RunStart), bodies included for the issue reference.
+                    $prListResult = Get-PullRequestSummary -Repo $Repository -State open -IncludeBody -CreatedSince $RunStart
+                    if (-not $prListResult.Ok) { $PrLookupFailed = $true; continue }
+                    $PullRequests = @($prListResult.Items)
+                }
+                foreach ($PullRequest in $PullRequests) {
+                    $CreatedAt = [DateTime]::Parse(
+                        [string]$PullRequest.CreatedAt,
+                        [System.Globalization.CultureInfo]::InvariantCulture,
+                        [System.Globalization.DateTimeStyles]::RoundtripKind
+                    ).ToUniversalTime()
+                    $ReferencesIssue = ("$($PullRequest.Title)" -match $IssuePattern) -or ("$($PullRequest.Body)" -match $IssuePattern)
+                    $HeadIsFromThisRun = ("$($PullRequest.HeadRefName)" -in $Branches) -or ("$($PullRequest.HeadSha)" -in $Commits)
+                    if ("$($PullRequest.State)" -eq 'OPEN' -and $CreatedAt -ge $RunStart -and $ReferencesIssue -and $HeadIsFromThisRun) {
+                        return [pscustomobject]@{
+                            Kind       = 'pull_request'
+                            Repository = $Repository
+                            Number     = [int]$PullRequest.Number
+                            Url        = [string]$PullRequest.Url
+                        }
+                    }
+                }
+            }
+            catch {
+                $PrLookupFailed = $true
+                Write-Log "Interrupted delivery: PR lookup failed for $Repository`: $_" 'WARN'
+            }
+            finally {
+                $ErrorActionPreference = $PreviousPreference
+            }
+        }
+    }
+
+    if (-not $ClaimLane) {
+        if ($PrLookupFailed) { return (& $Unverified "$PrUnreadWhy (no claim lane to read the issue thread)") }
+        return $null
+    }
+    $CommentLookupFailed = $false
+    $PreviousPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        if ($IssueCommentsProvider) {
+            $Comments = @(& $IssueCommentsProvider $IssueNumber | Where-Object { $null -ne $_ })
+        } else {
+            $commentsResult = Get-IssueComments -Repo 'jsboige/roo-extensions' -Number ([int]$IssueNumber)
+            if (-not $commentsResult.Ok) {
+                $CommentLookupFailed = $true
+                $Comments = @()
+            } else {
+                $Comments = @($commentsResult.Items)
+            }
+        }
+    }
+    catch {
+        $CommentLookupFailed = $true
+        $Comments = @()
+        Write-Log "Interrupted delivery: issue comment lookup failed for #$IssueNumber`: $_" 'WARN'
+    }
+    finally {
+        $ErrorActionPreference = $PreviousPreference
+    }
+    if ($CommentLookupFailed) {
+        $Why = if (-not $PrLookupFailed) { 'issue comment listing failed' }
+               elseif ($ProvenanceUnread) { "$PrUnreadWhy and issue comment listing failed" }
+               else { 'pull request and issue comment listing failed' }
+        return (& $Unverified $Why)
+    }
+    # From here on the thread was read. An empty result is a measured absence only when
+    # the PR source was read too; otherwise its reason is carried.
+    $Absent = if ($PrLookupFailed) { & $Unverified $PrUnreadWhy } else { $null }
+
+    # The window opens at this lane's latest claim (a resumed run works under an earlier
+    # run's): "[CLAIMED] by <agent> on <lane> at <timestamp>" (Claim-GitHubIssue), read at
+    # the very start of a comment's body. A comment that QUOTES a claim (GitHub writes
+    # "> [CLAIMED] by …") is not one: it would open the window under the quoter's login
+    # (review of rx#5465).
+    $ClaimPattern = '\A\[CLAIMED\]\s+by\s+\S+\s+on\s+' + [regex]::Escape($ClaimLane) + '(?=\s|$)'
+    $ClaimIndex = -1
+    for ($i = 0; $i -lt $Comments.Count; $i++) {
+        if ("$($Comments[$i].body)" -match $ClaimPattern) { $ClaimIndex = $i }
+    }
+    if ($ClaimIndex -lt 0) { return $Absent }
+    $ClaimLogin = [string]$Comments[$ClaimIndex].author.login
+    if (-not $ClaimLogin) { return $Absent }
+
+    # A marker is read only at the very start of the body (first non-empty line, at most a
+    # markdown emphasis or heading): a comment that QUOTES a marker line further down is
+    # still that login's note (review of rx#5465, P3-1).
+    $MarkerPattern = '\A\s*(?:#{1,6}[ \t]+|\*\*|__)?\[(CLAIMED|RELEASED|RESULT|DONE)\]'
+    $Count = 0
+    $LatestAt = $null
+    for ($i = $ClaimIndex + 1; $i -lt $Comments.Count; $i++) {
+        if ([string]$Comments[$i].author.login -ne $ClaimLogin) { continue }
+        if ("$($Comments[$i].body)" -match $MarkerPattern) { continue }
+        $Count++
+        $LatestAt = [string]$Comments[$i].createdAt
+    }
+    if ($Count -eq 0) { return $Absent }
+    return [pscustomobject]@{ Kind = 'comment'; Count = $Count; LatestAt = $LatestAt }
+}
+
 function Test-WorktreeUsable {
     <#
     .SYNOPSIS
@@ -6202,7 +6575,7 @@ function Get-ClaimedCommitHashTokens {
 }
 
 function Report-Results {
-    param($Task, $Result, [string]$FinalMode, [string]$WorktreePath = $null, [array]$DeliveredArtifacts = @())
+    param($Task, $Result, [string]$FinalMode, [string]$WorktreePath = $null, [array]$DeliveredArtifacts = @(), [object]$InterruptedDelivery = $null)
 
     Write-Log "Rapport des résultats au coordinateur..."
 
@@ -6281,6 +6654,15 @@ $(if ($DeliveredArtifacts.Count -gt 0) {
         else { "- Branche distante ``$($_.Ref)`` commit ``$($_.Commit)`` ($($_.CreatedAt))" }
     }) -join "`n"
     "**Livraison vérifiée (réconciliation #3560) — ne pas redispatcher :**`n$ArtifactLines"
+})
+$(if ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'pull_request') {
+    "**Run interrompu (erreur API) mais travail poussé par ce run (#5450) — à vérifier avant tout redispatch :**`n- PR #$($InterruptedDelivery.Number) $($InterruptedDelivery.Url) ($($InterruptedDelivery.Repository))"
+})
+$(if ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'comment') {
+    "**Run interrompu (erreur API) ; $($InterruptedDelivery.Count) commentaire(s) sur l'issue depuis le claim, par le login qui l'a posé (#5450) — lire ce qui a été livré avant tout redispatch.**"
+})
+$(if ($InterruptedDelivery -and $InterruptedDelivery.Kind -eq 'unverified') {
+    "**Run interrompu (erreur API) ; livraison NON vérifiée ($($InterruptedDelivery.Reason)) (#5450) — une erreur de lecture n'est pas une preuve qu'aucune livraison n'a eu lieu ; vérifier avant tout redispatch.**"
 })
 $(if ($script:RescuedSubmoduleBranches.Count -gt 0) {
     $SubmodRescueLines = @($script:RescuedSubmoduleBranches | ForEach-Object {
@@ -7151,13 +7533,26 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
     # leaves Result.success and the process exit code unchanged.
     $DeliveredArtifacts = Get-DeliveredArtifacts -Task $Task -RunStartUtc $script:ScriptStartTime.ToUniversalTime() -WorktreePath $WorktreePath
 
+    # 6d-bis (#5450): a run cut by an API error may still have pushed its work itself — the
+    # agent opens its own PR when this launcher's PR step sees no parent change (the
+    # submodule pointer it moved was reverted by the phantom guard). The pass above ties a
+    # PR to the run through its AUTHOR; where the worker's GitHub login differs from
+    # `git config user.name` it recognises nothing and the issue then reads "no actionable
+    # result produced" (15/12, #5431). Read-only, and `Result.success` and the process exit
+    # code are unchanged; the issue verdict becomes INTERRUPTED and the issue lock is held
+    # (Report-Results, Mark-TaskAsComplete).
+    $InterruptedDelivery = $null
+    if (-not $Result.success -and $Result.apiErrorInOutput -and -not $PrUrl -and $DeliveredArtifacts.Count -eq 0) {
+        $InterruptedDelivery = Get-InterruptedDelivery -Task $Task -RunStartUtc $script:ScriptStartTime.ToUniversalTime() -Provenance (Get-RunProvenance -WorktreePath $WorktreePath) -ClaimLane $script:ClaimLane
+    }
+
     # 6e. Report only after reconciliation, so a stream failure cannot hide a PR or
     # remote branch that was verifiably delivered during this run.
-    Report-Results -Task $Task -Result $Result -FinalMode $SelectedMode -WorktreePath $WorktreePath -DeliveredArtifacts $DeliveredArtifacts
+    Report-Results -Task $Task -Result $Result -FinalMode $SelectedMode -WorktreePath $WorktreePath -DeliveredArtifacts $DeliveredArtifacts -InterruptedDelivery $InterruptedDelivery
 
     # 7. Marquer tâche comme complétée (RooSync, GitHub, ou rien si fallback)
     # Pass PR URL and success status for accountability (#1213)
-    Mark-TaskAsComplete -Task $Task -PrUrl $PrUrl -Success $Result.success -DeliveredArtifacts $DeliveredArtifacts -DeliveryReconciled (Test-WorktreeUsable -WorktreePath $WorktreePath)
+    Mark-TaskAsComplete -Task $Task -PrUrl $PrUrl -Success $Result.success -DeliveredArtifacts $DeliveredArtifacts -InterruptedDelivery $InterruptedDelivery -DeliveryReconciled (Test-WorktreeUsable -WorktreePath $WorktreePath)
 
     # 8. Cleanup worktree SEULEMENT après push+PR confirmés
     # Si PR créée avec succès, on peut supprimer le worktree (branch existe sur origin)

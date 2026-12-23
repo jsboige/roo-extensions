@@ -173,9 +173,12 @@ CLOSE_MARKERS = {"RELEASED", "RESULT", "DONE", "CANCELLED", "ABANDONED", "DELIVE
 # from the marker LINE (first match), not the whole body -- a repair comment
 # may quote another lane's marker in prose below its own. The machine part is
 # lowercased; the workspace keeps its written case (display only -- every
-# comparison is case-insensitive).
+# comparison is case-insensitive). The workspace accepts letters of any alphabet, as
+# check_lane_signature.py does (#5383): cut at the first accent, `LivresAgités` read as
+# `LivresAgit` and the lane took its own claim for another lane's.
 LANE_RE = re.compile(
-    r"\b(?P<machine>myia-(?:ai|po|web)[a-z0-9-]*)(?::(?P<workspace>[A-Za-z0-9._-]+))?",
+    r"\b(?P<machine>myia-(?:ai|po|web)[a-z0-9-]*)"
+    r"(?::(?P<workspace>(?:[^\W\d_]|[0-9._-])+))?",
     re.IGNORECASE,
 )
 

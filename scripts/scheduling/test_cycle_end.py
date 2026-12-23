@@ -199,6 +199,54 @@ def list_approved_without_pr(issues_by_repo: dict, prs_by_repo: dict) -> list:
     return result
 
 
+# D5 - propositions en attente d'une decision (#5480) : les meta-analystes posent
+# `needs-approval` sur chaque proposition et les workers planifies la sautent. Sans
+# cette ligne personne ne les voyait : 53 dormaient le 23/12.
+PROPOSAL_LABEL = "needs-approval"
+PROPOSAL_MIN_AGE_DAYS = 3
+
+
+def list_waiting_proposals(issues_by_repo: dict, now=None) -> list:
+    """
+    Issues ouvertes `needs-approval` depuis >= 3 j, les plus anciennes d'abord.
+
+    Une autre porte (deferred, blocked-on-gate, frozen) = deja decidee, exclue.
+    Meme collecte REST que le backlog (0 appel supplementaire).
+    """
+    now = now or datetime.now(timezone.utc)
+    result = []
+    for repo, issues in issues_by_repo.items():
+        for issue in issues:
+            labels = issue_labels(issue)
+            if PROPOSAL_LABEL not in labels or labels & (GATED_LABELS - {PROPOSAL_LABEL}):
+                continue
+            age = (now - _parse_ts(issue["createdAt"])).days
+            if age < PROPOSAL_MIN_AGE_DAYS:
+                continue
+            result.append({
+                "repo": repo,
+                "number": issue["number"],
+                "title": issue.get("title", ""),
+                "age_days": age,
+                "harness_change": "harness-change" in labels,
+            })
+    result.sort(key=lambda r: (-r["age_days"], r["repo"], r["number"]))
+    return result
+
+
+def format_proposals_block(rows: list, stamp: str) -> str:
+    lines = [f"### Propositions sans decision depuis >= {PROPOSAL_MIN_AGE_DAYS} j (auto, {stamp}) — {len(rows)}"]
+    for harness, label in ((False, "sans `harness-change`"),
+                           (True, "`harness-change`, approbation du user requise")):
+        group = [r for r in rows if r["harness_change"] is harness]
+        if group:
+            lines.append(f"- {label} ({len(group)}) : " + ", ".join(
+                f"{r['repo'].split('/')[-1]}#{r['number']} ({r['age_days']} j)" for r in group))
+    if not rows:
+        lines.append("- aucune")
+    return "\n".join(lines)
+
+
 # D4 - organe anti-endormissement (escalade user 19/10 23:34Z, Maintenance#121) :
 # un chantier ouvert depuis >= 30 j doit porter une decision DATEE (GO date,
 # obstacle nomme, abandon propose) et bouger. La mesure remplace un registre
@@ -395,7 +443,8 @@ def main() -> int:
                         help="#3381 D3 : emet en plus un bloc markdown pret a poster "
                              "dans la section status du dashboard (issues approved sans PR), "
                              "plus D4 : chantiers ouverts >= 30 j, signales sans decision "
-                             "datee ou dormants > 14 j.")
+                             "datee ou dormants > 14 j, "
+                             "plus D5 : propositions needs-approval sans decision depuis >= 3 j.")
     args = parser.parse_args()
 
     # Etape 1-2 : collecte fail-closed - toute panne instrument rend ERROR
@@ -403,6 +452,7 @@ def main() -> int:
     # alimente backlog, couverture D3 et ouvertes de la fenetre (#4150 lot 4b).
     errors = []
     approved_no_pr = None
+    proposals = None
     prs_by_repo = None
     try:
         prs_by_repo = {}
@@ -413,6 +463,7 @@ def main() -> int:
             prs_by_repo[repo] = prs
         backlog = count_actionnable_backlog(issues_by_repo)
         approved_no_pr = list_approved_without_pr(issues_by_repo, prs_by_repo)
+        proposals = list_waiting_proposals(issues_by_repo)
     except GhCommandError as e:
         errors.append(e)
         backlog = None
@@ -461,6 +512,7 @@ def main() -> int:
         "backlog_grain": backlog,
         "prs_delivered_fleet": delivered,
         "approved_no_pr": approved_no_pr,
+        "waiting_proposals": proposals,
         "since_hours": args.since_hours,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -474,6 +526,7 @@ def main() -> int:
         print(f"  Fenetre                : {args.since_hours}h")
         if approved_no_pr is not None:
             print(f"  Approved sans PR (D3)  : {len(approved_no_pr)}")
+            print(f"  Propositions (D5)      : {len(proposals)}")
 
     if args.status_block:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -487,6 +540,8 @@ def main() -> int:
                 repo_short = item["repo"].split("/")[-1]
                 lines.append(f"- {repo_short}#{item['number']} — {item['title']}")
             print("\n".join(lines))
+        # Toute panne de collecte est sortie en ERROR plus haut : la liste est la.
+        print(format_proposals_block(proposals, stamp))
         # D4 : chaque ligne signalee recoit, dans le cycle, une ligne datee sur son
         # issue (GO date, obstacle avec preuve, ou abandon propose au user).
         try:

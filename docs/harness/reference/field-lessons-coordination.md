@@ -541,9 +541,11 @@ coordinateur de ce jour-là, et ont été vérifiées le jour même contre l'arb
   venue après : l'état désactivé d'ai-01 s'y est recopié par la synchronisation des réglages
   VS Code (mesuré sur deux sièges, #4025), et le user a confirmé le 08/11/2026 que cet arrêt est
   voulu pour l'instant.
-- **Déjà dans le dépôt :** `.claude/commands/coordinate.md` (section Qdrant : `ws-*` vides,
-  cause d'environnement) — ce texte ajoute le fait d'unique écrivain et la décision de
-  décommission ; l'état décrit dans la commande est antérieur.
+- **Mis à jour le 23/12/2026 :** l'index de code répond et il est écrit. `codebase_search` sur
+  roo-extensions rend des résultats, avec `collection_writer: myia-web2:roo-extensions` daté du jour
+  même. Le « gelé » ci-dessus décrit l'état d'octobre. La section Qdrant de `coordinate.md`
+  (« `ws-*` toutes vides »), fausse depuis, a été retirée (#5627). L'interdiction de réactiver Zoo
+  tient toujours.
 
 ### Un `index` délégué sur une tâche saine est un no-op silencieux — demander `repair:"headless"`
 <!-- src: reference_delegated_index_on_healthy_task_is_a_noop -->

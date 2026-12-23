@@ -1,9 +1,7 @@
 # Global Claude Code Instructions (Machine-Level)
 
-**Applies to:** ALL projects on this machine.
 **Source:** `.claude/configs/user-global-claude.md` in roo-extensions repo
-**Deploy:** `~/.claude/CLAUDE.md` (local, not in git, all workspaces)
-**Update:** Edit source in roo-extensions, commit+push, each machine pulls+copies
+**Deploy:** `~/.claude/CLAUDE.md` (local, all workspaces) ; update = edit the source, then each machine pulls+copies
 **Détail :** [`global-rules-detail.md`](../../docs/harness/global-rules-detail.md), section homonyme.
 
 ---
@@ -20,7 +18,7 @@ Une ligne de prompt/règle qui cause un mauvais comportement : **la supprimer d'
 
 - **Langue :** User = français ; code/commits/docs = anglais OK ; INTERCOM = français.
 - **Scope workspace :** rester dans SON workspace ; ignorer les dispatchs d'autres workspaces.
-- **Infra d'un autre workspace : se demande, ne s'applique pas** — seul le propriétaire modifie `.env`/`docker-compose`/conteneur partagé ; ailleurs on **demande** sur son dashboard, même quand le geste paraît évident. **Une panne n'est pas une modification** : réparation **sans GO**, propriétaire prévenu au même cycle. Geste à **conséquences notables** (destructif, irréversible, coupe un service partagé, engage un humain, dépense) : escalade `global` + `machine` + `crossPost`, jamais en question bloquante.
+- **Infra d'un autre workspace : se demande, ne s'applique pas** — seul le propriétaire modifie `.env`/`docker-compose`/conteneur partagé ; ailleurs on **demande** sur son dashboard, même quand le geste paraît évident. **Une panne n'est pas une modification** : réparation **sans GO**, propriétaire prévenu au même cycle. Geste à **conséquences notables** (destructif, irréversible, arrêt définitif d'un service, engage un humain, dépense) : escalade `global` + `machine` + `crossPost`, jamais en question bloquante. **Coupure courte** : sans GO, annoncée avant, gêne mitigée.
 - **Sécurité :** jamais de suppression sans preuve de préservation ; pas de secrets dans les commits ; préférer le réversible.
 
 ## Git
@@ -46,7 +44,7 @@ Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer 
 
 ## Harnais serré
 
-Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`, harnais maigre : zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement. Règle : `rules/harnais-tightening.md`.
+Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`, harnais maigre : zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement.
 
 ## Harness Amplification Control
 
@@ -58,13 +56,13 @@ Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`
 
 ## User Arbitration — Questions au registre, pas au fil
 
-**Le registre, pas le fil** : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une entrée `ASK-USER` par lane, plus de registre dans les mémoires.
+**Le registre, pas le fil** : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une **entrée fixe** `ASK-USER` par lane, son bloc épinglé (`update`, `section:"pinned"`), jamais dans les mémoires.
 
-1. Question -> **immédiatement** au registre, jamais dans le fil ; l'entrée est la **restitution en bloc** des ouvertes, le rapport final y renvoie. Repostée **seulement sur changement** (question nouvelle ou close, seuil d'âge 7/14/30 j, entrée condensée) ; **zéro question ouverte = pas d'entrée**. Champs obligatoires : **attendu du user**, **comment verifier qu'elle est morte**, **conséquence sans réponse**, **âge**.
+1. Question -> **immédiatement** au registre, jamais dans le fil ; l'entrée est la **restitution en bloc** des ouvertes, le rapport final y renvoie. Réécrite **sur changement** ; **zéro question ouverte = bloc vidé** (`content:""`) ; tableau plein -> un message `ASK-USER`. Une ligne `**Q-<nom>**` par question : **attendu du user**, **comment verifier qu'elle est morte**, **conséquence sans réponse**, **date**.
 2. Répondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues ») ; sans réponse elle **survit aux reprises de cron** — relire le `global` au **cycle suivant**, sans se re-poster dans le fil. Posée **hors du global** (dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant** ; présentée à l'owner -> renvoyer aussi vers la vue `global`.
 3. Plan demandant validation : **scratchpad** (`$TEMP`) ; on rend le **chemin** du scratchpad, jamais le plan recopié dans le fil.
 
-**Câblage : le tag signale, le registre porte l'état** entre deux sessions — une seule liste, jamais deux qui dérivent. **Format (user 25/09)** : phrases simples, sans jargon non expliqué — (1) ce qui se passe ; (2) ce qui est demandé (oui/non, a/b/c) ; (3) ce qui arrive sans réponse ; (4) ce que la lane recommande ; (5) l'échéance s'il y en a une. Des chiffres seulement s'ils aident à décider ; **jamais un mot plus fort que ce qui a été mesuré.** Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
+**Câblage : le tag signale, le registre porte l'état** entre deux sessions — une seule liste. **Format (user 25/09)** : phrases simples, sans jargon non expliqué — (1) ce qui se passe ; (2) ce qui est demandé (oui/non, a/b/c) ; (3) ce qui arrive sans réponse ; (4) ce que la lane recommande ; (5) l'échéance s'il y en a une. Des chiffres seulement s'ils aident à décider ; **jamais un mot plus fort que ce qui a été mesuré.** Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
 
 ### Quand le user engage la conversation — réponses intermédiaires
 
@@ -76,7 +74,7 @@ Quand **le user** ouvre un échange : lui donner de quoi réagir **tôt** — te
 - **PS 5.1** : `Join-Path` = 2 args (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` absent -> `$null` silencieux — durée : `[Diagnostics.Stopwatch]::StartNew()`, boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`, jamais `[Environment]::TickCount` (Int32).
 - **`Get-Date -Format u`** = heure LOCALE suffixée « Z » -> `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
 - **Fins de ligne** : `core.autocrlf`/`.gitattributes` ; Bash et Docker sont sensibles au CRLF.
-- **Build lourd en VM WSL (`lake build`, `lean`) = scope borné, toujours** : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
+- **Build lourd (`lake build`, `lean`) = borné, toujours.** WSL : `wsl -d Ubuntu -u root -- systemd-run --unit=<nom> --wait --pipe --collect -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> LEAN_NUM_THREADS=<n> bash -lc '...'` ; l'unité survit à l'appelant -> `systemctl stop <nom>`. Windows natif (Git Bash) : `LEAN_NUM_THREADS=<n> nice -n 10 lake build`, n ≤ cœurs/4. OOM : le journal noyau tranche, pas `free`.
 
 ## MCP Tools
 
@@ -112,7 +110,7 @@ Croiser **Technique** (code = vérité : Read/Grep/Glob/Git), **Conversationnel*
 
 **Réflexe entropie** (début de session ou tâche longue) : un balayage >100 items utile mais jamais fait **et** qu'aucun outil déterministe ne fait seul -> lancer EN ARRIÈRE-PLAN `mini-sweeper`/`mini-fanout-extractor`, continuer SA tâche, valider la liste en fin de session.
 
-**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement ; `comm`+grep prouve la **précision**, **pas la complétude** — clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt. **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt ; **directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique -> oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used` ; `gh` (quota partagé) : appels bulk uniquement. Mesures : [détail](../../docs/harness/global-rules-detail.md#delegation-tier-mini--les-mesures).
+**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement ; `comm`+grep prouve la **précision**, **pas la complétude** — clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt. **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt ; **directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique -> oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used` ; `gh` (quota partagé) : appels bulk uniquement.
 
 ## Knowledge Preservation
 

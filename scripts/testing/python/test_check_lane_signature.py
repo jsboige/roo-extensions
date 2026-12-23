@@ -16,6 +16,9 @@ Cases:
   - BAD_FORMAT         : Lane: po-204 (no myia- prefix) -> exit 1.
   - UNKNOWN_MACHINE    : Lane: myia-zz-99:x -> machine absent from the real
                          fleet-manifest -> exit 1.
+  - UNICODE_WORKSPACE  : Lane: myia-ai-01:LivresAgités -> exit 0 in both modes
+                         (#5383); Unicode in the MACHINE part stays refused;
+                         blank workspace / space / second ':' refused.
   - COMMIT_MSG_OK      : message FILE (commit-msg hook mode) with trailer ->
                          exit 0, template comment lines ignored.
   - COMMIT_MSG_MISSING : message file without trailer -> exit 1.
@@ -173,6 +176,44 @@ class LaneSignatureGuardTest(unittest.TestCase):
         rc, _, err = run_guard(self.fx.work, self.fx.range())
         self.assertEqual(rc, 1)
         self.assertIn("fleet-manifest", err)
+
+    # #5383: the workspace part accepts letters of any alphabet -- `LivresAgités`
+    # is a real workspace name the guard used to refuse. The machine stays ASCII.
+    def test_unicode_workspace_accepted_in_both_modes(self):
+        raw = "accented workspace\n\nLane: myia-ai-01:LivresAgités\n"
+        self.fx.commit_on_new_branch("unicode-ws", raw)
+        rc_ci, err_ci, rc_hook, err_hook = both_modes(self.fx, raw)
+        self.assertEqual(rc_hook, rc_ci, err_hook + err_ci)
+        self.assertEqual(rc_ci, 0, err_ci)
+
+    def test_unicode_workspace_keeps_digits_dot_underscore_dash(self):
+        # The rest of the workspace alphabet is unchanged: ASCII digits, `_`,
+        # `.` and `-` stay accepted next to Unicode letters.
+        raw = "mixed workspace\n\nLane: myia-ai-01:Livres_Agités-2.v1\n"
+        self.fx.commit_on_new_branch("mixed-ws", raw)
+        rc, _, err = run_guard(self.fx.work, self.fx.range())
+        self.assertEqual(rc, 0, err)
+
+    def test_unicode_machine_refused_in_both_modes(self):
+        raw = "accented machine\n\nLane: myia-aï-01:roo-extensions\n"
+        self.fx.commit_on_new_branch("unicode-machine", raw)
+        rc_ci, err_ci, rc_hook, err_hook = both_modes(self.fx, raw)
+        self.assertEqual(rc_hook, rc_ci, err_hook + err_ci)
+        self.assertEqual(rc_ci, 1, err_ci)
+        self.assertIn("UNSIGNED", err_ci)
+
+    def test_workspace_refuses_blank_space_and_second_colon(self):
+        # A blank workspace, a space inside it and a second ':' are not a
+        # workspace: both modes refuse (the message differs, the verdict not).
+        cases = ["myia-ai-01:", "myia-ai-01:Livres Agités", "myia-ai-01:Livres:Agités"]
+        for i, lane in enumerate(cases):
+            with self.subTest(lane=lane):
+                raw = f"bad workspace\n\nLane: {lane}\n"
+                self.fx.commit_on_new_branch(f"bad-ws-{i}", raw)
+                rc_ci, err_ci, rc_hook, err_hook = both_modes(self.fx, raw)
+                self.assertEqual(rc_hook, rc_ci, err_hook + err_ci)
+                self.assertEqual(rc_ci, 1, err_ci)
+                self.assertIn("UNSIGNED", err_ci)
 
     def test_commit_msg_mode_ok_with_template_comments(self):
         msgfile = Path(self.fx.dir) / "COMMIT_EDITMSG"

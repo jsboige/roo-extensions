@@ -112,6 +112,14 @@
             "command": "node \"<<repo>>/scripts/hooks/user-words-journal.js\""
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<<repo>>/scripts/hooks/condensation-loop.js\""
+          }
+        ]
       }
     ]
   },

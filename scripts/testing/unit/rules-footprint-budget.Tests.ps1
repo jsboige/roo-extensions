@@ -91,6 +91,12 @@
 #     lecture a la livraison ») intacts ; `no-deletion-without-proof.md` NON touché (ligne
 #     rouge du protocole de fusion). Mesure : règles 34950 car / 35713 o, CLAUDE.md 5037 car,
 #     couche dépôt 39987 car (cible 40000 tenue).
+#   2026-12-22, #5628 : plafond du LISTING skills/agents POSÉ à 8100 octets normalisés (46
+#     descriptions des six arbres agents/skills/commands, projet et sources déployées).
+#     Autre surface payée, même discipline : le listing est ré-attaché à la première requête
+#     après chaque coupe. Premier amincissement des descriptions, 10256 -> 8047. Garde
+#     jointe : aucune description coupée par un commentaire YAML (` #` dans un scalaire
+#     non quoté) — trois l'étaient, le chargeur n'envoie au modèle que ce qui précède le `#`.
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -140,5 +146,116 @@ Describe "Rules footprint budget (#2368)" {
     It "rules dir compte 20 fichiers (chaque fichier auto-charge paie son contexte ; volet 2 : 22 -> 20)" {
         $rulesDir = Join-Path $projectRoot ".claude/rules"
         (Get-ChildItem -Path $rulesDir -Filter *.md -File).Count | Should -Be 20
+    }
+}
+
+Describe "Listing footprint budget (#5628)" {
+
+    # Le listing des skills et agents est ré-attaché à la première requête après chaque
+    # coupe : chaque description d'entrée est payée là, par chaque lane. Sont comptées les
+    # valeurs `description:` des six arbres qui portent une entrée du listing (agents,
+    # skills et commands du projet, et leurs sources déployées). Une entrée sans front
+    # matter (libellé tiré du titre) n'est pas comptée.
+    # Seconde garde : une description coupée par un commentaire YAML (` #` dans un
+    # scalaire non quoté). Le 22/12, `github-tracker`, `issue-triager` et le skill
+    # `github-status` s'arrêtaient à « Project » dans le listing, sans que le front matter
+    # soit invalide.
+
+    BeforeAll {
+        $script:listingTrees = @(
+            '.claude/agents', '.claude/configs/agents',
+            '.claude/skills', '.claude/configs/skills',
+            '.claude/commands', '.claude/configs/commands'
+        )
+
+        function Get-ListingDescriptions {
+            # Texts : hashtable <chemin relatif> -> <contenu du fichier>.
+            # Rend Total (octets UTF-8 LF-normalisés des valeurs `description:`), Count
+            # (valeurs lues) et Cut (fichiers dont la description est coupée par un commentaire).
+            param([System.Collections.IDictionary]$Texts)
+            $total = 0
+            $count = 0
+            $cut = @()
+            foreach ($rel in $Texts.Keys) {
+                $text = ([string]$Texts[$rel]).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
+                $m = [regex]::Match($text, '(?s)\A---\n(.*?)\n---(?:\n|\z)')
+                if (-not $m.Success) { continue }
+                $lines = $m.Groups[1].Value.Split("`n")
+                for ($i = 0; $i -lt $lines.Length; $i++) {
+                    if ($lines[$i] -notmatch '^description:') { continue }
+                    $count++
+                    $value = $lines[$i].Substring('description:'.Length)
+                    $chunk = $value
+                    # un scalaire replié porte sa valeur sur les lignes indentées suivantes
+                    while ($i + 1 -lt $lines.Length -and $lines[$i + 1] -match '^\s') {
+                        $i++
+                        $chunk += "`n" + $lines[$i]
+                    }
+                    $total += [System.Text.Encoding]::UTF8.GetByteCount($chunk)
+                    # quoté ou en bloc : le `#` y est littéral, il n'y a pas de coupe.
+                    # Un scalaire non quoté peut porter la coupe sur une ligne de suite.
+                    if ($value -notmatch '^\s*["''>|]' -and $chunk -match '\s#') { $cut += [string]$rel }
+                }
+            }
+            [pscustomobject]@{ Total = $total; Count = $count; Cut = $cut }
+        }
+
+        function Read-ListingTexts {
+            $texts = @{}
+            foreach ($tree in $script:listingTrees) {
+                $dir = Join-Path $projectRoot $tree
+                if (-not (Test-Path -Path $dir)) { continue }
+                foreach ($file in Get-ChildItem -Path $dir -Filter *.md -File -Recurse) {
+                    $rel = $file.FullName.Substring($projectRoot.Length + 1).Replace('\', '/')
+                    $texts[$rel] = [System.IO.File]::ReadAllText($file.FullName)
+                }
+            }
+            $texts
+        }
+
+        $listingScan = Get-ListingDescriptions -Texts (Read-ListingTexts)
+    }
+
+    # Pester traite un nom de test contenant `<` puis `>` comme un gabarit de données :
+    # ne pas y mêler `<=` et `->`.
+    It "le balayage n'est pas muet : il lit les 46 descriptions du listing du depot" {
+        $listingScan.Count | Should -Be 46
+    }
+
+    It "listing skills/agents <= 8100 octets normalises #5628 (plafond pose, abaisse de 10256)" {
+        $listingScan.Total | Should -BeLessOrEqual 8100
+    }
+
+    It "aucune description n'est coupee par un commentaire YAML — 3 l'etaient le 22/12 (github-tracker, issue-triager, github-status)" {
+        $listingScan.Cut | Should -HaveCount 0
+    }
+
+    It "MUTANT — un scalaire non quote coupe par un commentaire est signale, sur sa premiere ligne ou une ligne de suite ; une valeur quotee ou un bloc ne l'est pas" {
+        $texts = @{
+            'a/plain.md'      = "---`ndescription: Suivi du Project #67, statut des taches.`nname: a`n---`ncorps"
+            'b/quoted.md'     = "---`ndescription: ""Suivi du Project #67, statut.""`n---`ncorps"
+            'c/folded.md'     = "---`ndescription: >`n  Project #67, statut`n---`ncorps"
+            'd/multiline.md'  = "---`ndescription: statut du Project`n  numero 67 # suite perdue`nname: d`n---`ncorps"
+        }
+        $scan = Get-ListingDescriptions -Texts $texts
+        (($scan.Cut | Sort-Object) -join ',') | Should -Be 'a/plain.md,d/multiline.md'
+        $scan.Count | Should -Be 4
+    }
+
+    It "MUTANT — un fichier sans front matter, un BOM ou un checkout CRLF ne rendent pas le balayage muet" {
+        $lf = "---`ndescription: texte`n---`ncorps"
+        $crlf = "---`r`ndescription: texte`r`n---`r`ncorps"
+        $texts = @{
+            'a/none.md'   = "# Titre`ndescription: pas un front matter"
+            'b/bom.md'    = ([string][char]0xFEFF) + $lf
+            'c/crlf.md'   = $crlf
+            'd/folded.md' = "---`ndescription: >`n  ligne un`n  ligne deux`nname: d`n---`n"
+        }
+        $scan = Get-ListingDescriptions -Texts $texts
+        # a/none.md n'a pas de front matter : il n'est pas compté, les trois autres le sont
+        $scan.Count | Should -Be 3
+        # 6 + 6 + 26 octets : les lignes de suite du scalaire replié sont comptées
+        $scan.Total | Should -Be 38
+        $scan.Cut | Should -HaveCount 0
     }
 }

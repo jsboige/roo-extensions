@@ -11,12 +11,12 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   RUNNING     the worker holds its per-grain lock, or the dispatch is younger than the run window
   NOOP        the run ended without touching the targets (terminal)
   CHECKPOINT  HEAD moved past the payload base: to land
-  DIRTY       uncommitted edits on the base: to land
+  DIRTY       uncommitted edits on the base: to land, except in a campaign read a second time
   BATCHED     committed on a local sub-series branch, the batch PR is not open yet
-  HELD        a recorded reason the grain does not land now (gate, campaign, collision, batch-wait,
-              error, manual)
+  HELD        a recorded reason the grain does not land now (gate, content, campaign, collision,
+              batch-wait, error, manual)
   PR_OPEN     a PR carries this head; MERGED / CLOSED once GitHub says so (terminal)
-  ABANDONED   recorded verdict: nothing landable, or superseded by a later generation (terminal)
+  ABANDONED   recorded verdict: nothing landable, or superseded by a later generation that merged (terminal)
   DIVERGED    the worktree no longer descends from the payload base (reused by a later generation)
   GONE        payload missing (terminal); worktree missing with nothing measurable on the branch
               (re-read each pass: it may come back); or worktree missing with the branch shown
@@ -25,6 +25,12 @@ This organ keeps one ledger entry per dispatched grain and drives it to a termin
   STRANDED    worktree missing while the grain branch holds commits that neither the recorded PR
               nor origin/main is shown to carry: listed by `status` and by every `land` pass
               (#5558), never silently settled; the note says what was measured
+
+TO REPAIR = paid work the relay refused on its content: a HELD gate or `content` verdict, or a file
+dropped from a grain that landed without it. No retry fixes it, so `status` and every `land` pass name
+it until a repaired head, a verdict or `verdict --state reopen` settles it. ABANDONED/nothing is kept
+for a relay that lost nothing (2026-12-22: nine finished grains had been abandoned because main had
+renamed their directory).
 
 ORPHAN = a CHECKPOINT or DIRTY grain older than ORPHAN_H with no PR and no verdict on its head, a
 BATCHED grain whose batch did not open within ORPHAN_H, or a HELD error whose retries are spent.
@@ -38,16 +44,27 @@ batch opens ONE PR (`vibe_relay.py @open --series <label> --go`). A batch touchi
 notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other campaign lands one PR
 per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
 its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
-a sibling instead of opening. When the feeder re-dispatched a notebook whose earlier grain never landed, the newest
-generation wins: an older grain wholly covered is ABANDONED (superseded), a partial overlap relays
-the rest with the shared files excluded.
+a sibling instead of opening. A campaign opens at most DAILY_PRS PRs a day, and each of its grains
+is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. What is read
+is a commit, so a grain with uncommitted edits is HELD, TO REPAIR, until they are committed. Grains that
+wait for the cap or for their reading still count as orphans: the feeder dispatches nothing new while
+paid work is waiting, on purpose.
+
+When the feeder re-dispatched a notebook whose earlier grain never landed, the newest generation
+wins: an older grain wholly covered is HELD (covered) until the later one is merged, then ABANDONED
+(superseded); its later one closed without merge, it is landable again. A partial overlap relays the
+rest with the shared files excluded. Files are compared at their current path on origin/main
+(vibe_rebase.Moves), and a later generation that already landed counts too.
 
 Commands (each reconciles the ledger first):
   status [--json] [--prs]             exit 0, or 2 when orphans exist
   gate --wip [--wip-limit N]          exit 0, or 4 when orphans >= N (default 2)
   gate <grain> [--queue Q]            before dispatch: exit 0 allow, 3 campaign refused,
                                       5 grain refused, 1 instrument failure (fail closed)
-  verdict <grain> --state held|abandoned|pr [--reason R] [--pr N|URL]
+  verdict <grain> --state held|abandoned|pr|reopen [--reason R] [--pr N|URL] [--numbers-checked]
+                                      reopen drops the recorded verdict: the grain is landable again;
+                                      --numbers-checked: every number the fabrication gate named was
+                                      checked by hand on this head (the reason says how)
   land [--max N] [--budget-min M] [--dry-run]
 
 The ledger (outputs/vibe/landing-ledger.json, gitignored) is owned by this organ; the feeder
@@ -68,6 +85,10 @@ import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import vibe_rebase  # noqa: E402  (sibling module: the tests load this file by path)
+import vibe_review  # noqa: E402
+
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 OUT = os.path.join(REPO_ROOT, 'outputs', 'vibe')
 UTC = dt.timezone.utc
@@ -82,6 +103,7 @@ DEFAULTS = {
     'runtime': 'D:/dev/CoursIA-vibe-runtime',
     'guard': 'D:/dev/CoursIA-vibe/_guard',
     'relay_script': os.path.join(HERE, 'vibe_relay.py'),
+    'review_script': os.path.join(HERE, 'vibe_review.py'),
     'lane': 'myia-po-2025:CoursIA',
     'repo': 'jsboige/CoursIA',
     'gh_login': 'jsboige',
@@ -94,12 +116,17 @@ QUAL_TTL_MIN = 30        # check_lane_claim costs 10-120 s: one qualification pe
 GUARD_REFRESH_MIN = 10
 CHECK_TIMEOUT_S = 300
 RELAY_TIMEOUT_S = 2400
+REVIEW_TIMEOUT_S = 7200  # a batch of eight grains, some 15 notebooks at 1-5 min each, two at a time
+LEDGER_WAIT_S = 1800     # a live holder re-reads some 300 trees: over 5 min on a loaded seat stopped a landing pass
 ERROR_RETRY_H = 2.0
 ERROR_MAX_ATTEMPTS = 3
 COLLISION_RETRY_H = 6.0  # also the retry delay of a batch whose @open failed a gate
 TREE_WORKERS = 8         # read-only git reads on distinct worktrees (sequential: 99 s on 286 grains)
 SERIES_ISSUES = {'13410'}
-MAX_BATCH = 4            # grains per sub-series PR (1-2 notebooks each): a PR a reviewer reads in one go
+MAX_BATCH = 8            # grains per sub-series PR (1-2 notebooks each): half the CI runs of batches of 4
+# PRs of a series campaign per UTC day: CoursIA's CI queue is the bottleneck, not the review
+# (ai01-c0396-vibe-rust-13410, 2026-12-22: six until Friday 25/12 evening, then ten)
+DAILY_PRS = (('2026-12-25T23:00:00Z', 6), (None, 10))
 MIN_BATCH_FILES = 2      # #13410: a single-notebook PR is not approved
 BATCH_WAIT_H = 24.0      # a lone notebook waits this long for a sibling, then lands alone
 SMALL_DIFF = 20          # CoursIA §A bis (user decision 03/11, Q162 b), the relay's SMALL-DIFF GATE
@@ -126,6 +153,10 @@ def parse_ts(value):
     sign = 1 if tz[0] == '+' else -1
     hh, mm = int(tz[1:3]), int(tz[-2:])
     return (base - sign * dt.timedelta(hours=hh, minutes=mm)).replace(tzinfo=UTC)
+
+
+def daily_cap(now):
+    return next(n for until, n in DAILY_PRS if until is None or now < parse_ts(until))
 
 
 def iso(t):
@@ -213,11 +244,38 @@ def classify_claim(rc, out, err, with_paths=False):
     return 'instrument', f'check_lane_claim exit {rc}: {tail[0][:300]}'
 
 
+# per-file relay verdicts that lose nothing: any other one leaves paid work behind
+NOTHING_LOST = ('OK ', 'unchanged by Vibe', 'excluded by', 'superseded by', 'every edited place already covered',
+                'nothing left after the second reading',
+                'derived translation (_en)')
+
+
+def per_file(out):
+    """{path: final verdict} of the relay's per-file block. A path may carry informational lines first
+    (moved, merged cell by cell): the last one is the verdict."""
+    verdicts = {}
+    if '== per-file verdict' not in out:
+        return verdicts
+    for line in out.split('== per-file verdict', 1)[1].splitlines()[1:]:
+        m = re.match(r'  (\S.*?): (.+)$', line)
+        if not m:
+            break
+        verdicts[m.group(1)] = m.group(2)
+    return verdicts
+
+
+def lost_files(out):
+    """{path: verdict} of the grain's files the relay left out although Vibe had changed them."""
+    return {p: v[:300] for p, v in per_file(out).items()
+            if not v.startswith(NOTHING_LOST) or re.search(r"'unplaced': [1-9]", v)}
+
+
 def classify_relay(rc, out):
     """vibe_relay.py result -> (state, kind, reason, pr_url).
 
     PR_OPEN (a PR line), BATCHED (committed on a sub-series branch, `SERIES:` line), ABANDONED
-    (nothing to relay), HELD (collision with an open PR, gate failure, or error).
+    (nothing to relay and nothing lost), HELD (collision with an open PR, content the relay refused,
+    gate failure, or error).
     """
     pr = re.findall(r'^PR (https://github\.com/\S+/pull/\d+)\s*$', out, re.M)
     if rc == 0:
@@ -227,11 +285,12 @@ def classify_relay(rc, out):
             return 'BATCHED', None, '', None
         return 'HELD', 'error', 'relay exit 0 without a PR or SERIES line', None
     if rc == 3:
-        verdicts = re.findall(r'^  (\S+): (.+)$', out.split('== per-file verdict', 1)[-1], re.M)
-        held = [f'{p}: {v}' for p, v in verdicts if 'held by open PR' in v]
-        reasons = '; '.join(f'{p.rsplit("/", 1)[-1]}: {v}' for p, v in verdicts)[:600] or 'NOTHING_TO_RELAY'
-        if held:
+        verdicts = per_file(out)
+        reasons = '; '.join(f'{p.rsplit("/", 1)[-1]}: {v}' for p, v in verdicts.items())[:600] or 'NOTHING_TO_RELAY'
+        if any('held by open PR' in v for v in verdicts.values()):
             return 'HELD', 'collision', reasons, None
+        if lost_files(out) or not verdicts:
+            return 'HELD', 'content', reasons, None
         return 'ABANDONED', 'nothing', reasons, None
     if rc == 4:
         gates = re.findall(r'^(?:SMALL-DIFF GATE|FABRICATION GATE|GATE FAIL|CI GATE FAIL|SERIES GATE FAIL)[^\n]*', out, re.M)
@@ -272,17 +331,19 @@ def is_small(e):
     return n is not None and n < SMALL_DIFF
 
 
-def supersede(grains, todo):
+def supersede(grains, todo, landed=()):
     """Newest generation wins on a file: {gid: {'by': newer|None, 'taken': [...], 'owners': [...]}}.
 
     The feeder re-dispatches a notebook whose earlier grain never landed; landing both would stack
     two generations of reading cells. A grain all of whose changed files belong to a newer
     candidate is superseded; on a partial overlap the shared files are excluded from its relay.
+    `landed` names the grains already carried by a PR: a later one owns the files it did land.
     """
     owner = {}
-    for gid in sorted(todo, key=lambda g: (grains[g].get('dispatched') or '', g)):
+    for gid in sorted({*todo, *landed}, key=lambda g: (grains[g].get('dispatched') or '', g)):
         for p in grains[gid].get('files') or []:
-            owner[p] = gid
+            if gid in todo or p not in (grains[gid].get('dropped') or {}):
+                owner[p] = gid
     plan = {}
     for gid in todo:
         files = grains[gid].get('files') or []
@@ -391,7 +452,7 @@ class Landing:
 
     @contextlib.contextmanager
     def ledger(self):
-        with self._file_lock(self.cfg['ledger']):
+        with self._file_lock(self.cfg['ledger'], wait_s=LEDGER_WAIT_S):
             led = self._load()
             yield led
             self._save(led)
@@ -805,6 +866,38 @@ class Landing:
                      + ', '.join(f'{g} ({led["grains"][g].get("branch")})' for g in gids))
         return gids
 
+    @staticmethod
+    def never_lands(e):
+        """A grain whose files nobody will deliver: its PR was closed, its tree is gone, or it had nothing."""
+        return e.get('state') in ('CLOSED', 'GONE', 'DIVERGED') or (
+            e.get('state') == 'ABANDONED' and (e.get('verdict') or {}).get('kind') == 'nothing')
+
+    def to_repair(self, led):
+        """{grain: reason}: paid work the relay refused on its content, which no retry fixes."""
+        out = {}
+        for gid, e in sorted(led['grains'].items()):
+            v = e.get('verdict') or {}
+            if e.get('state') == 'HELD' and (v.get('kind') == 'content' or (
+                    v.get('kind') == 'gate' and v.get('gate') != 'small-diff')):
+                out[gid] = str(v.get('reason'))
+            elif e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED'):
+                lost = dict(e.get('dropped') or {})
+                for p, owners in (e.get('left_to') or {}).items():
+                    if all(self.never_lands(led['grains'].get(o) or {}) for o in owners):
+                        lost[p] = f'left to {", ".join(owners)}, never merged'
+                if lost:
+                    out[gid] = 'left out of its PR: ' + '; '.join(
+                        f'{p.rsplit("/", 1)[-1]}: {why}' for p, why in sorted(lost.items()))
+        return out
+
+    def say_to_repair(self, led, prefix):
+        found = self.to_repair(led)
+        if found:
+            self.say(f'{prefix}{len(found)} grain(s) TO REPAIR - paid work the relay refused on its content:')
+            for gid, why in found.items():
+                self.say(f'    {gid}: {why[:220]}')
+        return found
+
     def summary(self, led):
         counts = {}
         for e in led['grains'].values():
@@ -818,7 +911,7 @@ class Landing:
         now = self.now()
         if as_json:
             self.say(json.dumps({'counts': self.summary(led), 'orphans': orphans,
-                                 'stranded': self.stranded(led),
+                                 'stranded': self.stranded(led), 'to_repair': self.to_repair(led),
                                  'qualification': led.get('qualification'), 'batches': led['batches'],
                                  'grains': led['grains']}, ensure_ascii=False, indent=1, sort_keys=True))
             return 2 if orphans else 0
@@ -849,6 +942,7 @@ class Landing:
                 flag = ' ORPHAN' if gid in orphans else ''
                 self.say(f'  {st:<10} {gid} #{e.get("issue")} age {self.age_h(e, now):.1f} h{flag}{extra}')
         self.say_stranded(led, 'STRANDED: ')
+        self.say_to_repair(led, 'REPAIR: ')
         if orphans:
             self.say(f'ORPHANS: {len(orphans)} grain(s) without PR or verdict for more than {ORPHAN_H:g} h: '
                      + ', '.join(orphans))
@@ -989,7 +1083,7 @@ class Landing:
 
     # ----- verdicts
 
-    def cmd_verdict(self, gid, state, reason='', pr=None):
+    def cmd_verdict(self, gid, state, reason='', pr=None, numbers_checked=False):
         with self.ledger() as led:
             self.reconcile(led, only=gid)
             e = led['grains'].get(gid)
@@ -1006,10 +1100,17 @@ class Landing:
                 e['pr'] = {'number': num, 'url': f'https://github.com/{self.cfg["repo"]}/pull/{num}',
                            'at': now, 'head': e.get('head'), 'state': 'OPEN', 'by': 'manual'}
                 e['state'] = 'PR_OPEN'
+            elif not reason:
+                self.say('--reason required')
+                return 1
+            elif state == 'reopen':
+                # an instrument defect wrote the verdict, or the work was repaired: measure the grain again
+                e['reopened'] = {'at': now, 'reason': reason, 'was': e.pop('verdict', None), 'state': e.get('state')}
+                e['state'], e['attempts'] = 'RUNNING', 0
+                self.reconcile(led, only=gid)
+                if numbers_checked:
+                    e['numbers_checked'] = e.get('head')
             else:
-                if not reason:
-                    self.say('--reason required')
-                    return 1
                 st = state.upper()
                 e['verdict'] = {'state': st, 'kind': 'manual', 'reason': reason, 'at': now, 'head': e.get('head')}
                 e['state'] = st
@@ -1053,8 +1154,8 @@ class Landing:
             elif st == 'HELD':
                 v = e.get('verdict') or {}
                 last = parse_ts(e.get('last_attempt')) or parse_ts(v.get('at')) or now
-                if v.get('kind') == 'batch-wait':
-                    out.append(gid)      # re-grouped each pass: a sibling may have arrived
+                if v.get('kind') in ('batch-wait', 'covered'):
+                    out.append(gid)      # re-read each pass: a sibling may have arrived, the later PR may be closed
                 elif v.get('kind') == 'gate' and v.get('gate') == 'small-diff':
                     out.append(gid)      # §A bis refused it alone: it rides in its family's batch
                 elif v.get('kind') == 'error' and int(e.get('attempts') or 0) < ERROR_MAX_ATTEMPTS \
@@ -1076,6 +1177,14 @@ class Landing:
                 if hours_between(now, last) >= COLLISION_RETRY_H:
                     out.append(label)
         return out
+
+    def daily_room(self):
+        """PRs a series campaign may still open today (UTC)."""
+        now = self.now()
+        with self.ledger() as led:
+            today = [b for b in led['batches'].values() if str(b.get('issue')) in SERIES_ISSUES
+                     and str((b.get('pr') or {}).get('at') or '')[:10] == iso(now)[:10]]
+        return daily_cap(now) - len(today)
 
     def plan_groups(self, grains, ready):
         """Relay groups: [(issue, family, [gid...])] - one per grain, or sub-series chunks of MAX_BATCH.
@@ -1116,6 +1225,43 @@ class Landing:
         log = self.relay_log(name, f'$ {" ".join(cmd)}\nexit {rc}\n\n{out}\n--- stderr ---\n{err}')
         return rc, out + ('\n' + err if rc not in (0, 3, 4) else ''), log
 
+    def second_reading(self, gids, grains):
+        """The grains of a campaign batch whose readings another model has read on their head.
+
+        The reviews missing are made here, by the local endpoint; when it is down, the grains wait untouched:
+        nothing of a campaign opens unread. A grain it gave no usable answer on, pass after pass, is named, and
+        so is one with uncommitted edits: a review is bound to a commit, which does not hold them."""
+        loose = [g for g in gids if vibe_review.uncommitted(grains[g].get('head'))]
+        for g in loose:
+            why = 'uncommitted edits in its worktree, the second reading reads a commit: commit them or drop them'
+            self.say(f'  {g}: HELD [content] {why}')
+            with self.ledger() as led:
+                self._set_verdict(led['grains'][g], 'HELD', 'content', why, grains[g].get('head'))
+        gids = [g for g in gids if g not in loose]
+
+        def missing():
+            return [g for g in gids if not vibe_review.load_review(self.cfg['relay_state'], g, grains[g].get('head'))]
+        todo = missing()
+        if todo:
+            self.say(f'  second reading of {", ".join(todo)} ...')
+            rc, out, err = self.run([sys.executable, self.cfg['review_script'], *todo, '--ledger', self.cfg['ledger']],
+                                    cwd=REPO_ROOT, timeout=REVIEW_TIMEOUT_S,
+                                    env={**os.environ, 'PYTHONUTF8': '1', 'VIBE_RELAY_STATE': self.cfg['relay_state']})
+            log = self.relay_log('review', f'exit {rc}\n\n{out}\n--- stderr ---\n{err}')
+            unread = missing()
+            if unread:
+                self.say(f'  {", ".join(unread)}: waits, no second reading (exit {rc}, log {log})')
+            for g in unread:
+                rec = vibe_review.load_review(self.cfg['relay_state'], g, grains[g].get('head'), partial=True)
+                if rec and int(rec.get('attempts') or 0) >= ERROR_MAX_ATTEMPTS:
+                    why = (f'no usable second reading in {rec["attempts"]} attempts (vibe_review.py {g} --again): '
+                           + '; '.join(f'{p.rsplit("/", 1)[-1]}: {w}' for p, w in rec['open'].items())[:400])
+                    self.say(f'  {g}: HELD [content] {why}')
+                    with self.ledger() as led:
+                        self._set_verdict(led['grains'][g], 'HELD', 'content', why, grains[g].get('head'))
+            return [g for g in gids if g not in unread]
+        return list(gids)
+
     def _set_verdict(self, e, state, kind, why, head):
         e['verdict'] = {'state': state, 'kind': kind, 'reason': why, 'at': iso(self.now()), 'head': head,
                         'auto': True}
@@ -1149,6 +1295,10 @@ class Landing:
         if exclude:
             args += ['--exclude', *exclude, '--exclude-note',
                      f'superseded by the later generation {", ".join(owners or [])}']
+        if str(issue) in SERIES_ISSUES:
+            args.append('--reviewed')                         # the relay refuses what no review of its head covers
+        if head and e.get('numbers_checked') == head:
+            args.append('--allow-unseen-numbers')             # checked by hand on this very head
         self.say(f'  {gid}: relaying head {str(head)[:12]}{" into batch " + label if label else ""} ...')
         rc, out, log = self._relay(args, gid)
         state, kind, why, url = classify_relay(rc, out)
@@ -1160,6 +1310,12 @@ class Landing:
             measured = re.search(r'^== relayed diff: (\d+) lines', out, re.M)
             if measured:
                 ent['measured'] = {'head': head, 'lines': int(measured.group(1))}
+            ent.pop('dropped', None)
+            ent.pop('left_to', None)
+            if state in ('PR_OPEN', 'BATCHED') and lost_files(out):
+                ent['dropped'] = lost_files(out)
+            if state in ('PR_OPEN', 'BATCHED') and exclude:
+                ent['left_to'] = {p: list(owners or []) for p in exclude}
             if state == 'PR_OPEN':
                 self._record_pr(ent, url, 'land')
             elif state == 'BATCHED' and label:
@@ -1238,8 +1394,10 @@ class Landing:
                     self.reconcile(led)
             with self.ledger() as led:
                 todo = self.candidates(led)
-                grains = {g: dict(led['grains'][g]) for g in todo}
+                landed = [g for g, e in led['grains'].items() if e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED')]
+                grains = {g: dict(led['grains'][g]) for g in [*todo, *landed]}
                 reopen = self.batches_to_open(led)
+                series = {k for k, b in led['batches'].items() if str(b.get('issue')) in SERIES_ISSUES}
                 self.say_stranded(led, 'LAND: ')
             self.say(f'LAND: {len(todo)} candidate grain(s), {len(reopen)} batch(es) to open')
             if not dry_run and (todo or reopen):
@@ -1254,21 +1412,32 @@ class Landing:
                 if dry_run:
                     self.say(f'  batch {label}: would open')
                     continue
+                if label in series and self.daily_room() <= 0:
+                    self.say(f'  batch {label}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
+                    continue
                 st = self.open_batch(label)
                 opened += st == 'PR_OPEN'
                 held += st != 'PR_OPEN'
-            # 1. the newest generation of a notebook wins
-            plan = supersede(grains, todo)
+            # 1. the newest generation of a notebook wins, whatever path each generation knew it under
+            moves = vibe_rebase.Moves(lambda *c: self.git(self.cfg['runtime'], *c)[:2], TARGET_REF)
+            for e in grains.values():
+                e['files'] = [moves.resolve(p)[0] or p for p in e.get('files') or []]
+                e['dropped'] = {moves.resolve(p)[0] or p: why for p, why in (e.get('dropped') or {}).items()}
+            plan = supersede(grains, todo, landed)
             live = []
             for gid in todo:
                 p = plan[gid]
                 if p['by']:
-                    why = f'superseded by the later generation {p["by"]}: {", ".join(p["taken"])}'
-                    self.say(f'  {gid}: ABANDONED {why}')
+                    # closed for good only by a merged PR: an open one may still be closed, a candidate refused
+                    open_ = [o for o in p['owners'] if grains[o].get('state') != 'MERGED']
+                    state, kind = ('HELD', 'covered') if open_ else ('ABANDONED', 'superseded')
+                    why = (f'covered by the later generation {", ".join(open_)}, not merged yet' if open_ else
+                           f'superseded by the later generation {p["by"]}') + f': {", ".join(p["taken"])}'
+                    self.say(f'  {gid}: {state} {why}')
                     if not dry_run:
                         with self.ledger() as led:
                             ent = led['grains'][gid]
-                            self._set_verdict(ent, 'ABANDONED', 'superseded', why, ent.get('head'))
+                            self._set_verdict(ent, state, kind, why, ent.get('head'))
                     continue
                 live.append(gid)
             # 2. a campaign that does not qualify parks its grains (no relay, no count)
@@ -1338,10 +1507,21 @@ class Landing:
                                     ent = led['grains'][g]
                                     self._set_verdict(ent, 'HELD', kind, why, ent.get('head'))
                         continue
+                if not dry_run and issue in SERIES_ISSUES and self.daily_room() <= 0:
+                    self.say(f'  #{issue} {fam}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
+                    continue
                 if dry_run:
                     self.say(f'  would relay #{issue} {"batch " + label if label else "grain"} '
                              f'({len(files)} file(s)): {", ".join(members)}')
                     continue
+                if issue in SERIES_ISSUES:
+                    read = self.second_reading(members, grains)
+                    left = {f for g in read for f in grains[g].get('files') or []} - \
+                        {f for g in read for f in plan[g]['taken']}
+                    if len(read) < len(members) and len(left) < MIN_BATCH_FILES and oldest < BATCH_WAIT_H:
+                        self.say(f'  {", ".join(read) or fam}: waits, {len(left)} notebook(s) read < {MIN_BATCH_FILES}')
+                        continue
+                    members = read
                 batched = 0
                 for gid in members:
                     p = plan[gid]
@@ -1353,6 +1533,8 @@ class Landing:
                     st = self.open_batch(label)
                     opened += st == 'PR_OPEN'
                     held += st != 'PR_OPEN'
+            with self.ledger() as led:
+                self.say_to_repair(led, 'LAND: ')
             self.say(f'LAND: {opened} PR(s) opened, {held} verdict(s) recorded')
         return 0
 
@@ -1370,9 +1552,10 @@ def main(argv=None):
     g.add_argument('--queue')
     v = sub.add_parser('verdict')
     v.add_argument('grain')
-    v.add_argument('--state', required=True, choices=['held', 'abandoned', 'pr'])
+    v.add_argument('--state', required=True, choices=['held', 'abandoned', 'pr', 'reopen'])
     v.add_argument('--reason', default='')
     v.add_argument('--pr')
+    v.add_argument('--numbers-checked', action='store_true')
     la = sub.add_parser('land')
     la.add_argument('--max', type=int, default=3, help='PRs opened per pass')
     la.add_argument('--budget-min', type=int, default=50)
@@ -1402,7 +1585,7 @@ def main(argv=None):
                 ap.error('gate needs a grain or --wip')
             return org.cmd_gate_grain(a.grain, a.queue)
         if a.cmd == 'verdict':
-            return org.cmd_verdict(a.grain, a.state, a.reason, a.pr)
+            return org.cmd_verdict(a.grain, a.state, a.reason, a.pr, a.numbers_checked)
         if a.cmd == 'land':
             return org.cmd_land(a.max, a.budget_min, a.dry_run)
     except RuntimeError as e:

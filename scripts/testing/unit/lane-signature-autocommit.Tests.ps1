@@ -28,7 +28,7 @@ Describe 'Automatic-commit producers carry the Lane: trailer (#4827 3b)' {
         $script:guardSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../git/check_lane_signature.py') -Raw
         # Same regex as the guard (LANE_RE). The exact-line pin below makes any
         # drift of the guard's regex visible here, instead of silently forking.
-        $script:lanePattern = '^myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?$'
+        $script:lanePattern = '^myia-[a-z0-9-]+(?::(?:[^\W\d_]|[0-9._-])+)?$'
     }
 
     It 'worker auto-commit: the cmd commit line carries a Lane: trailer flag' {
@@ -65,7 +65,7 @@ Describe 'Automatic-commit producers carry the Lane: trailer (#4827 3b)' {
     It 'behavioral: the built lane value from an UPPERCASE machine sample passes the guard regex — and the un-lowered form does not' {
         # The guard's regex is pinned first: this test validates against the SAME
         # pattern LANE_RE declares, not against a forked copy.
-        $expectedGuardLine = [regex]::Escape('LANE_RE = re.compile(r"^myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?$")')
+        $expectedGuardLine = [regex]::Escape('LANE_RE = re.compile(rf"^{LANE_PATTERN}$")')
         ($guardSrc -split '\r?\n' | Where-Object { $_ -match '^LANE_RE = ' }) -join '' |
             Should -Match $expectedGuardLine
         $sampleMachine = 'MYIA-PO-2024'

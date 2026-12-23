@@ -477,6 +477,7 @@ jobs:
           # no runner image contract for it, so the install has to be in the step.
           python3 -m pip install --quiet pytest
           python3 -m pytest roo-config/scripts/test_sync_zoo_provider_profiles.py -q
+          python3 -m pytest scripts/testing/generated -q
 
       # #3724 (suite #4179): the echo-loop-counter disjoncteur shipped with a
       # green suite (20 assertions, 6 cases) that no CI job executed -- the
@@ -564,6 +565,14 @@ jobs:
       - name: Run user-words-journal hook suite
         shell: bash
         run: node scripts/hooks/tests/user-words-journal.test.js
+
+      # #5616: the transcript-comparison helpers of the frozen-end probe
+      # (scripts/pg/transcript-compare.mjs: row-count classification, file-state
+      # cache key, in-flight vs stable gaps) are pure functions — zero dep,
+      # synthetic records only, no store, no transcript, no RSM build.
+      - name: Run transcript-compare probe suite (#5616)
+        shell: bash
+        run: node scripts/pg/transcript-compare.test.mjs
 
       # #1357 AC#1: the mcp-proxy template's TBXark hop timeout must stay a
       # JSON NUMBER. The deployed image decodes it into a Go time.Duration
@@ -847,6 +856,14 @@ jobs:
       - name: Run rebuild-roo-state-manager dry-run suite (#5452)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
+      # #5450: worker-interrupted-delivery.Tests.ps1's last five Its run the REAL
+      # phantom-pointer guard (cmd /c) on a parent repository with a submodule,
+      # under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu runner
+      # skips the whole Describe. Same pattern as the #4503/#4754 unit steps
+      # above: this windows-latest step is where the replay actually runs.
+      - name: Run worker-interrupted-delivery suite (#5450)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-interrupted-delivery.Tests.ps1 -CI
       # #5504: executor-preflight-dryrun.Tests.ps1 drives the REAL pre-flight preview
       # (-DryRun) on throw-away git repositories through cmd /c (#3731: the stderr
       # form the fleet's pre-flight uses). unit-pester's ubuntu runner has no cmd.exe:

@@ -1,6 +1,6 @@
 ---
 name: code-explorer
-description: Exploration read-only du codebase. Utilise cet agent pour rechercher du code, comprendre l'architecture, trouver des fichiers, ou analyser la structure du projet.
+description: Exploration read-only du codebase — rechercher du code, comprendre l'architecture, trouver des fichiers.
 tools: Read, Glob, Grep, Bash
 model: haiku
 permissionMode: plan

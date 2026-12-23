@@ -1,5 +1,5 @@
 ---
-description: Clôt proprement la tâche courante de la lane avant un rendez-vous de handover — écrit la passation, ferme le cron de la session, rend la main. L'ouverture reste /reprise.
+description: Clôt la tâche courante de la lane avant un handover — écrit la passation, ferme le cron de la session, rend la main. L'ouverture reste /reprise.
 ---
 
 # /handover — Clôture avant un rendez-vous de handover

@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review open PRs autonomously when idle. Industrialises the PR review fallback pattern for executor machines. Trigger: "/pr-review", "review PRs", "idle review".
+description: Autonomous review of open PRs when idle, the fallback pattern of executor machines. Trigger "/pr-review", "review PRs", "idle review".
 triggers:
   keywords:
     - "review PRs"

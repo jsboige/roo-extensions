@@ -70,7 +70,7 @@ def _session_payload(generated_at):
     }
 
 
-def _config_payload(generated_at, machine, model="sonnet"):
+def _config_payload(generated_at, machine, model="sonnet", effort_level="high"):
     """Machine snapshot shaped like config-view.py --write."""
     return {
         "machine": machine,
@@ -89,6 +89,7 @@ def _config_payload(generated_at, machine, model="sonnet"):
             },
             "model": model,
             "outputStyle": "Proactive",
+            "effortLevel": effort_level,
             "flags": {"disableBundledSkills": True},
         },
     }
@@ -194,7 +195,7 @@ class FleetViewCheckTest(unittest.TestCase):
     def test_drifting_machine_is_named_with_its_keys(self):
         self._all_fresh()
         self._write("config-view", "myia-po-2028",
-                    _config_payload(FRESH_ISO, "myia-po-2028", model="opus"))
+                    _config_payload(FRESH_ISO, "myia-po-2028", effort_level="low"))
         code, _, _ = self._run()
         self.assertEqual(code, 0)
         record = self._record()
@@ -211,7 +212,7 @@ class FleetViewCheckTest(unittest.TestCase):
     def test_split_without_majority_is_recorded_apart_from_drift(self):
         self._all_fresh()
         self._write("config-view", "myia-web2",
-                    _config_payload(FRESH_ISO, "myia-web2", model="haiku"))
+                    _config_payload(FRESH_ISO, "myia-web2", effort_level="low"))
         # Two fresh witnesses disagreeing: no strict majority (review B1, PR #4764).
         os.remove(os.path.join(self.root, "config-view", "myia-po-2028.json"))
         code, _, _ = self._run()

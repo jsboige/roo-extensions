@@ -1,6 +1,6 @@
 ---
 name: sync-checker
-description: Agent pour vérification rapide git/MCP/schtasks. Checke l'état du repo, la disponibilité des MCPs critiques, et le statut des tâches planifiées. Pour diagnostics rapides.
+description: Vérification rapide git/MCP/schtasks — état du repo, disponibilité des MCPs critiques, statut des tâches planifiées. Diagnostics rapides.
 tools: Bash, Read, Grep, Glob, mcp__roo-state-manager__roosync_inventory
 model: haiku
 ---

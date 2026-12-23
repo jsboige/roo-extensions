@@ -434,6 +434,20 @@ if ($LASTEXITCODE -eq 0) { $gitCommonDir = $out }
             @($live['hooks']['PreToolUse']).Count | Should -Be $script:ExpectedPreToolUse
         }
 
+        It "ajoute condensation-loop a un SessionStart deja present sans doublon" {
+            $root = 'C:/dev/roo-extensions'
+            $existing = @($script:canonHooks['SessionStart'] | Where-Object { @($_['hooks'])[0]['command'] -match 'user-words-journal' })
+            $existing.Count | Should -Be 1
+            $live = [ordered]@{ hooks = [ordered]@{ SessionStart = @($existing) } }
+            $actions = [System.Collections.ArrayList]::new()
+            Ensure-FleetHooks -liveHash $live -canonHooks $script:canonHooks -repoRoot $root -actions ([ref]$actions)
+            @($live['hooks']['SessionStart']).Count | Should -Be 2
+            @($actions | Where-Object { $_ -like '*condensation-loop.js*' -and $_ -like 'HOOK-ADDED*' }).Count | Should -Be 1
+            $actions2 = [System.Collections.ArrayList]::new()
+            Ensure-FleetHooks -liveHash $live -canonHooks $script:canonHooks -repoRoot $root -actions ([ref]$actions2)
+            $actions2.Count | Should -Be 0
+        }
+
         It "meme commande sur plusieurs evenements : ajoutee sur CHACUN, puis idempotente" {
             # user-words-journal.js est cable sur Stop, PreCompact et SessionStart.
             # Une signature globale (pre-20/10) le voyait "deja present" apres

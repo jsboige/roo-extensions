@@ -149,3 +149,15 @@ Retirés de la commande le 13/11/2026 parce qu'une autre source fait foi :
 | Source de vérité n° 7, `DASHBOARD.md` | Magasin monolithique hérité ([`roosync-tools-guide.md`](../reference/roosync-tools-guide.md)) ; remplacé par le dashboard workspace |
 | « SUPPRIMER le rapport (pas archiver) » | [`no-deletion-without-proof.md`](../../../.claude/rules/no-deletion-without-proof.md) : fusionner d'abord, preuve citée, retrait ensuite |
 | « L'objectif long terme est de pousser Roo vers de plus en plus de tâches `-complex` » | Ce document, § « Analyse des traces scheduler » : objectif en sommeil depuis la désactivation du scheduler Zoo |
+
+Retirés le 23/12/2026 (#5627), quand la commande est passée sous son plafond de taille. Les procédures
+longues sont dans [`coordinate-command-detailed.md`](coordinate-command-detailed.md) ; ce qui suit n'a
+pas été déplacé, parce que c'était faux ou servi ailleurs :
+
+| Retiré | Pourquoi |
+|---|---|
+| § Qdrant : « les ~74 collections `ws-*` sont TOUTES VIDES (0 pts) » | Faux. Le 23/12, `codebase_search` rend des résultats et nomme l'écrivain de la collection (`myia-web2:roo-extensions`) |
+| Liste sk-agent : 9 outils, 11 agents, 4 conversations, 4 modèles | Périmée : le 23/12, `list_agents` et `list_conversations` en rendent bien plus ; ces deux appels font foi |
+| « Bug connu » de l'auto-détection de `workspace` | Le défaut est décrit et sera corrigé dans #5272 ; d'ici là, la commande garde la règle en une ligne |
+| `gh pr list` sans `--limit` dans le balayage des dettes | Le défaut de `gh` est de 30 PR : au-delà, le balayage en cachait. La commande passe à 100 |
+| Bascule `gh auth switch` comme gabarit de merge | Reste valable, dans le détail ; la commande montre la forme épinglée `gh-as.sh`, préférée par `pr-mandatory.md` |

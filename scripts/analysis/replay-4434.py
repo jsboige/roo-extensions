@@ -731,6 +731,9 @@ def call_primary(system: str, user: str, args, is_vllm: bool) -> dict:
         "tokens_in": usage.get("prompt_tokens"),
         "tokens_out": usage.get("completion_tokens"),
         "latency_s": round(elapsed, 1),
+        # Model named by the response, not the one requested: a fallback
+        # served mid-series changes the arm without saying so (#4434).
+        "served_model": body.get("model"),
     }
 
 
@@ -915,6 +918,7 @@ def main() -> int:
                     "within_5kb": out_bytes <= 5120,
                     "within_20_lines": lines_out <= 20,
                     "finish": r["finish"],
+                    "served_model": r.get("served_model"),
                     "latency_s": r["latency_s"],
                     "tokens_in": r["tokens_in"],
                     "tokens_out": r["tokens_out"],
@@ -931,6 +935,7 @@ def main() -> int:
                     "sections_primary": secs_out,
                     "conservation_primary": f"{len(set(secs_in) & set(secs_out))}/{len(secs_in)}",
                     "finish": r["finish"],
+                    "served_model": r.get("served_model"),
                     "latency_s": r["latency_s"],
                     "tokens_in": r["tokens_in"],
                     "tokens_out": r["tokens_out"],

@@ -1,6 +1,6 @@
 ---
 name: issue-worker
-description: Agent autonome pour exécuter une issue GitHub complète. Lit l'issue, implémente la solution, teste, et poste un commentaire avec le rapport. Pour tâches bien spécifiées avec critères de validation clairs.
+description: Exécute une issue GitHub complète — lit l'issue, implémente, teste, poste le rapport en commentaire. Tâches bien spécifiées, critères de validation clairs.
 tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search
 model: sonnet
 ---
