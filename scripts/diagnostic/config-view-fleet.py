@@ -36,20 +36,28 @@ healthy one). Judged keys:
   the JSON reports it (``summary.denyJudgedBy``): a missing canon is never read
   silently as "no drift";
 * ``permissions.mode``;
-* ``model``, ``outputStyle``, ``effortLevel``;
+* ``outputStyle``, ``effortLevel``;
 * each ``flags`` boolean.
+
+``model`` is observe-only too (#5510, ai-01 decision of 23/12, approved by the
+maintainer): published per seat (``machines[].config.model``) but never
+drift-judged — never a drift, never a split. A seat's ``model`` is set by the
+maintainer (a request or ``/model``), never written by a lane; judged by
+majority, a legitimately different seat read as drift and the automatic repair
+switched it to the fleet role (18/12, 06:53Z→10:07Z). The model identifiers
+(``env:ANTHROPIC_DEFAULT_*_MODEL``) stay judged.
 
 A seat may DECLARE a judged value as its deliberate choice (#5277):
 ``machines.<machine>.choices`` in the fleet manifest maps a judged key
-(``env:KEY``, ``model``, ``outputStyle``, ``effortLevel``,
-``permissions:mode``, ``flag:name``) to the value that seat chose. A seat
-holding its declared value is rendered ``choisi`` and is never blamed as
-drift; it still counts in the consensus, the declared value being a
-legitimate fleet value. A declaration the seat does NOT honour (its actual
-value differs from the declared one) stays DRIFT — a stale declaration
-never blinds the reader. Choices do not waive the ENSURE-list rule on
-``permissions:deny``: a missing canonical entry is drift whatever a seat
-declares.
+(``env:KEY``, ``outputStyle``, ``effortLevel``, ``permissions:mode``,
+``flag:name``) to the value that seat chose. A declared ``model`` is inert
+(#5510: never judged). A seat holding its declared value is rendered
+``choisi`` and is never blamed as drift; it still counts in the consensus,
+the declared value being a legitimate fleet value. A declaration the seat
+does NOT honour (its actual value differs from the declared one) stays DRIFT
+— a stale declaration never blinds the reader. Choices do not waive the
+ENSURE-list rule on ``permissions:deny``: a missing canonical entry is drift
+whatever a seat declares.
 
 A key absent on one machine and present on the others IS drift (absence is a
 value). Roster and freshness threshold behave exactly like session-view-fleet.
@@ -115,6 +123,12 @@ STATE_ILLISIBLE = session_view_fleet.STATE_ILLISIBLE
 # Published but never drift-judged (legitimate per-seat variance).
 OBSERVE_ONLY_ENV_KEYS = frozenset({"ANTHROPIC_BASE_URL"})
 
+# Top-level config keys published per seat but never drift-judged (#5510): a
+# seat's model belongs to the maintainer (a request or /model), never to a
+# lane — so seats legitimately differ. The model identifiers
+# (env:ANTHROPIC_DEFAULT_*_MODEL) stay judged.
+OBSERVE_ONLY_KEYS = frozenset({"model"})
+
 
 # ---------------------------------------------------------------------------
 # One machine's snapshot
@@ -176,7 +190,8 @@ def _judged_values(config):
     """Flatten one snapshot's config into {judged key: hashable value}.
     Absence of a key the OTHER machines hold is produced by the flatten loop
     itself (get with default), so every snapshot votes on every key seen
-    anywhere in the fleet."""
+    anywhere in the fleet. ``OBSERVE_ONLY_KEYS`` (``model``, #5510) stays in
+    the published config but is never a judged key."""
     values = {}
     env = config.get("env")
     if isinstance(env, dict):
@@ -190,7 +205,8 @@ def _judged_values(config):
         deny = permissions.get("deny")
         values["permissions:deny"] = _hashable(tuple(sorted(deny)) if isinstance(deny, list) else deny)
     for key in ("model", "outputStyle", "effortLevel"):
-        values[key] = _hashable(config.get(key))
+        if key not in OBSERVE_ONLY_KEYS:
+            values[key] = _hashable(config.get(key))
     flags = config.get("flags")
     if isinstance(flags, dict):
         for key, value in flags.items():
@@ -219,9 +235,11 @@ NEVER_EXEMPT_KEYS = frozenset({"permissions:deny"})
 def load_machine_choices(path):
     """Per-machine declared choices from the fleet manifest (#5277).
 
-    ``machines.<machine>.choices`` maps a judged key (``env:KEY``, ``model``,
+    ``machines.<machine>.choices`` maps a judged key (``env:KEY``,
     ``outputStyle``, ``effortLevel``, ``permissions:mode``, ``flag:name``) to
-    the value that seat CHOSE — a deliberate value, not a drift. Returns
+    the value that seat CHOSE — a deliberate value, not a drift. A declared
+    ``model`` is inert (#5510: ``model`` is observe-only, never judged).
+    Returns
     ``{machine: {key: hashable value}}``. An unreadable manifest or a
     non-object ``choices`` yields ``{}``: the reader then judges exactly as
     before — no choice is invented and no drift is hidden. Read as
