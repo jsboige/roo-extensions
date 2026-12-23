@@ -28,7 +28,8 @@ garde devient rouge ; il est retiré ensuite.
   affiche « Failed: 0 ».
 - **Preuve.** rx#5464 : 22 tests d'une suite ne tournaient dans aucun job (corrigé par rx#5474). Le même
   recoupement fait sur toute la CI le 23/12 en a trouvé 30 de plus : 211 tests sautés sous Ubuntu, dont
-  184 repris par un autre job (rx#5661).
+  184 repris par un autre job (rx#5661). Essayé ensuite chez claudish, le même contrôle y a trouvé deux
+  groupes de tests réservés à Windows qu'aucun job ne lance (claudish#1918).
 - **Règle testable.** Tout test sauté dans un job est exécuté dans un autre, ou déclaré avec sa raison.
 - **À lancer chez vous.** Lister les totaux sautés, puis chercher où ces tests tournent :
 
@@ -44,7 +45,7 @@ garde devient rouge ; il est retiré ensuite.
 - **Symptôme.** Le workflow nomme les fichiers de test un par un. Un fichier ajouté sans toucher la liste
   n'est jamais lancé, et deux PR qui l'allongent entrent en conflit.
 - **Preuve.** rx#5648 : 145 fichiers listés, 153 sur le disque. Quatre des huit absents étaient de vrais
-  tests unitaires (41 tests), verts mais jamais lancés. Correctif proposé : ms#2354.
+  tests unitaires (41 tests), verts mais jamais lancés (corrigé par ms#2354).
 - **Règle testable.** L'outil de test découvre les fichiers ; on ne nomme que les **exclusions**, une
   raison par ligne. Un garde refuse le retour d'une liste.
 - **À lancer chez vous** (exemple pour pytest) :
@@ -92,7 +93,9 @@ garde devient rouge ; il est retiré ensuite.
   défaut : deux contrôles lisaient aussi les commits de la PR parente (rx#5587, corrigé par rx#5596).
 - **Règle testable.** Avant une fusion, chaque contrôle attendu est **présent** et réussi. Un contrôle
   absent bloque comme un contrôle rouge.
-- **À lancer chez vous.** Une PR qui a bien moins de contrôles que les autres est suspecte :
+- **À lancer chez vous.** Une PR qui a bien moins de contrôles que les autres PR **de même base** est
+  suspecte. Le nombre attendu dépend de la base : chez claudish, 14 vers `main` et 20 vers une branche de
+  version. Une base qui n'a qu'une PR, le cas d'une PR empilée, se compare à `main` :
 
   ```bash
   gh pr list -R <owner>/<repo> --state open --limit 100 --json number,baseRefName,statusCheckRollup \
