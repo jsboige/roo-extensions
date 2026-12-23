@@ -5482,6 +5482,157 @@ function lexicalContext(text, tool) {
 // coupe. Le CR d'un CRLF n'est pas isole : il reste en place.
 const LONE_CR_RE = /\r(?!\n)/g;
 
+// --- #5591 : guillemets DANS un mot (verbe ou operande) -----------------------
+//
+// Mesure (fixture synthetique) : 21/12 sur po-2024 (PowerShell 5.1 via
+// Invoke-Expression, corps de l'issue) ; 23/12 sur web1 (PowerShell 5.1.26100
+// et pwsh 7.6.11, `-Command` et Invoke-Expression ; Git Bash pour le meme
+// ecrit). Ce qu'elle dit :
+//   - PowerShell : un guillemet colle DANS un mot qui commence NU continue ce
+//     mot. `Get-Cont"ent" <cible>`, `g"c"`, `m"o"re`, `cmd /c m'o're <cible>`,
+//     `& g"c" <cible>`, `Get-Content credential""s.json`, `cred"entials".json`,
+//     `.\cred"entials".json`, `.e"nv"` lisent -- la garde restait a 0 :
+//     `VERB_HEAD` ne voit pas le verbe, `TOKEN_SPLIT_PS_RE` coupe le nom en
+//     fragments, et aucun jeton n'est la cible.
+//   - PowerShell : un mot qui COMMENCE par un guillemet n'est pas recolle --
+//     `"Get-Cont"ent" <cible>`, `"c"at <cible>`, `cmd /c "mo"re <cible>`,
+//     `Get-Content "credential"s.json` rendent rc=1. Le nom d'un parametre non
+//     plus : `gc -Pa"th" <cible>` met ce mot a la place de `Path` et la cible
+//     n'a plus de parametre positionnel (rc=1).
+//   - Git Bash : les deux ecrits lisent (`"cat" <cible>`, `"c"at`, `c"a"t`,
+//     `cat"" <cible>`, `'credentials'.json`).
+//   - A travers une enveloppe, le shell interieur recolle : `bash -c "c'a't
+//     <cible>"`, `powershell -Command "Get-Cont'ent' <cible>"`, `pwsh -c
+//     'g"c" <cible>'` lisent (corps relu sous l'outil du shell interieur).
+//
+// Remede : une VUE du texte ou chaque mot colle est remplace par sa VALEUR
+// (celle que le shell forme en retirant les guillemets). Un mot est remplace
+// quand :
+//   - il porte un guillemet APRES son premier caractere : un mot entierement
+//     cite (`"Get-Content"`, `'credential$()s.json'`) n'est pas touche -- la
+//     contre-epreuve de l'issue reste a 0 ;
+//   - sous PowerShell il ne commence PAS par un guillemet (mesure ci-dessus :
+//     ce mot ne lit pas) ; sous Git Bash les deux ecrits sont remplaces ;
+//   - tous ses segments cites sont FERMES dans le mot (un guillemet orphelin
+//     laisse le mot tel quel : `Write-Output "it's fine"` reste intact) ;
+//   - son contenu cite est simple (`\w . : + ~ @ * ? / -`) : ni blanc, ni
+//     separateur, ni `$`, accent grave ou autre guillemet -- une valeur qui
+//     rouvrirait une structure du shell n'est jamais injectee ;
+//   - sa partie nue ne porte ni `$` ni accent grave (substitutions : passes
+//     #5574 et #5425), ni antislash sous Git Bash (la `\c` de bash vaut `c` :
+//     la valeur n'est pas celle du mot). Sous PowerShell l'antislash est un
+//     caractere ordinaire (`.\cred"entials".json` lit).
+// La vue est relue par `scanCommand` avec le MEME outil et la MEME profondeur :
+// un texte sans mot a remplacer n'est pas relu (passe sautee), et la vue n'a
+// plus de mot a remplacer (pas de recursion possible). Passe ADDITIVE : la
+// passe brute garde ses verdicts, celle-ci n'en ajoute que pour des mots que
+// le shell lit comme leur valeur.
+// Effets assumes et residus :
+//   - `m"o"re <cible>` sous Git Bash sur un siege sans `more` (rc=127 ici) est
+//     refuse comme les autres verbes de la liste, regle deja partagee par les
+//     deux outils ;
+//   - refus deja la avant #5591 (passe brute), bien que le shell ne lise pas :
+//     `gc -Pa"th" <cible>`, `gc -Path".env"`, `gc -TotalCount"1" <cible>`,
+//     `Get-Content ""credentials.json` ;
+//   - `Get-Content ~".claude/settings.json"` ne lit pas sur ce siege (chemin
+//     `~.claude\settings.json` : le tilde n'est pas developpe) et passe ;
+//     non mesure hors Windows ;
+//   - un mot nu porteur de `$` ou d'accent grave, un guillemet orphelin, un
+//     contenu cite hors du jeu simple ne sont pas remplaces.
+const QW_DELIM_RE = /[\s|;&(){}<>\r\n,]/;
+const QW_PLAIN_RE = /^[\w.:+~@*?\/-]*$/;
+
+// La vue « mots colles » : { text, changed }. Un mot commence sur un
+// delimiteur (blanc, operateur) ou au debut du texte ; un guillemet y ouvre un
+// segment cite, ferme par le meme guillemet.
+function quotedWordView(text, tool) {
+  if (text.indexOf('"') === -1 && text.indexOf("'") === -1) return { text, changed: false };
+  const ps = tool === "PowerShell";
+  let out = "";
+  let changed = false;
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text[i];
+    if (c === '"' || c === "'" || !QW_DELIM_RE.test(c)) {
+      let j = i;
+      let value = "";
+      let plain = true;
+      let closed = true;
+      while (j < n) {
+        const d = text[j];
+        if (d === '"' || d === "'") {
+          let k = j + 1;
+          while (k < n && text[k] !== d) k++;
+          if (k >= n) {
+            closed = false;
+            j = n;
+            break;
+          }
+          const content = text.slice(j + 1, k);
+          if (!QW_PLAIN_RE.test(content)) plain = false;
+          value += content;
+          j = k + 1;
+          continue;
+        }
+        if (QW_DELIM_RE.test(d)) break;
+        // L'antislash n'echappe rien dans un mot PowerShell (`.\cred"entials".json`
+        // lit) ; dans un mot bash il change la valeur (`\c` vaut `c`).
+        if (d === "$" || d === "`" || (d === "\\" && !ps)) plain = false;
+        value += d;
+        j++;
+      }
+      if (closed && plain && j - i > 2 && !(ps && (c === '"' || c === "'"))) {
+        let interior = false;
+        for (let p = i + 1; p < j - 1; p++) {
+          const ch = text[p];
+          if (ch === '"' || ch === "'") {
+            interior = true;
+            break;
+          }
+        }
+        if (interior && value !== text.slice(i, j)) {
+          out += value;
+          changed = true;
+          i = j;
+          continue;
+        }
+      }
+      out += text.slice(i, j);
+      i = j;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return { text: out, changed };
+}
+
+// --- #5591, commentaire 2 : NEL (U+0085) est un BLANC du lexer PowerShell ------
+//
+// Mesure du 23/12 sur ce siege (5.1.26100 et pwsh 7.6.11, fixture synthetique,
+// `-Command` et Invoke-Expression) : U+0085 n'est pas une fin d'instruction
+// mais un BLANC. LISENT : `gc<NEL><cible>`, `gc <cible><NEL>`, `;<NEL>gc
+// <cible>`, `&<NEL>gc <cible>`, `Get-ChildItem .env |<NEL>gc`, `cmd /c
+// type<NEL><cible>`.
+// Ne lisent pas : `Get-Date<NEL>gc <cible>` (`gc` devient la valeur du
+// parametre `Date`, rc=1), `Write-Output a<NEL>gc <cible>` (trois arguments
+// imprimes), `gc<NEL>x.txt` (pas une cible). La grammaire des verbes
+// partagee par les deux outils n'accepte que `\s` apres le verbe, entre le
+// separateur et le verbe, et dans `TOKEN_SPLIT_PS_RE` : `gc<NEL><cible>`
+// sortait a 0 (le lookahead de `VERB_HEAD`), `gc <cible><NEL>` aussi (jeton
+// `.env\u0085`), `;<NEL>gc <cible>` et le corps `gc<NEL>.env` d'une enveloppe
+// de meme. Sous Git Bash NEL n'est ni un blanc ni une fin d'instruction
+// (`cat<NEL><cible>` : rc=127) : la lecture NEL est limitee a l'outil
+// PowerShell (et aux corps relus comme PowerShell). Remede : une vue ou chaque
+// NEL est ecrit comme le blanc qu'il est (un ESPACE, jamais une fin de
+// ligne), relue par `scanCommand` sous le meme outil. Les caracteres de la
+// vue viennent de `PS_SP` (source unique du blanc PowerShell, hors `\s`) : si
+// `\u0085` en sort (mutant), la vue est vide et ne change rien. `Get-Date<NEL>gc
+// <cible>` y reste a 0, comme `Get-Date gc <cible>`. `VERB_SEP` n'est pas
+// touche : NEL n'y est pas une fin d'instruction.
+const PS_NEL_BLANK_RE = new RegExp("[" + PS_SP.replace("\\s", "") + "]", "g");
+
 // Le texte nomme-t-il une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommandText(text, tool, depth) {
@@ -5524,6 +5675,26 @@ function scanCommandText(text, tool, depth) {
   const tick = scanBacktickVerbs(text, cds, tool);
   if (tick.hit) return { hit: tick.hit, doubtful: false };
   if (tick.doubtful) doubtful = true;
+  // #5591 : guillemets dans le mot d'un verbe ou d'un operande -- la vue des
+  // mots colles est relue avec le meme outil et la meme profondeur (la vue n'a
+  // plus de mot a remplacer : pas de recursion possible).
+  const glue = quotedWordView(text, tool);
+  if (glue.changed) {
+    const glued = scanCommand(glue.text, tool, d);
+    if (glued.hit) return { hit: glued.hit, doubtful: false };
+    if (glued.doubtful) doubtful = true;
+  }
+  // #5591, commentaire 2 : NEL (U+0085), blanc du lexer PowerShell -- vue ou
+  // chaque NEL devient un espace, relue sous l'outil PowerShell (la vue n'a
+  // plus de NEL : pas de recursion possible).
+  if (tool === "PowerShell" && text.indexOf("\u0085") !== -1) {
+    const blanked = text.replace(PS_NEL_BLANK_RE, " ");
+    if (blanked !== text) {
+      const inner = scanCommand(blanked, "PowerShell", d);
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
+  }
   // #5331 : zone cmd.exe -- `type` colle a un antislash ; #5363 : separateur
   // colle, circonflexe.
   const cmd = scanCmdType(text, cdsCmd, ctx);
@@ -5921,7 +6092,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView, scanBacktickVerbs, stripEscapeBackticks, lexicalContext };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView, scanBacktickVerbs, stripEscapeBackticks, quotedWordView, lexicalContext };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
