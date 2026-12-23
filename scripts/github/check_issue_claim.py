@@ -99,7 +99,10 @@ Exit codes: 0 ok / 1 blocked (other machine holds active claim, unowned claim,
 or issue closed) / 2 io-or-gh error, which INCLUDES "the repo could not be
 determined" -- a lookup that failed, or a number that is an issue in neither
 repo / 3 repo ambiguity (#3768: the number is an issue in BOTH repos and --repo
-was not given -- the guard refuses to guess).
+was not given -- the guard refuses to guess) / 65 a claim or a release is
+refused because the active gh account is hidden on GitHub (#5494: GET
+/users/<login> without a token answers 404 -- what it posts is invisible to the
+other lanes; nothing was posted; GH_AS_ALLOW_HIDDEN=1 forces).
 
 Exit 3 is reserved for a question that WAS answered and whose answer is
 ambiguous. A lookup that never happened is an io error (2), not an ambiguity:
@@ -109,6 +112,7 @@ collision that does not exist.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -116,10 +120,19 @@ from pathlib import Path
 import subprocess
 import sys
 from datetime import datetime, timezone
+import urllib.error
+import urllib.parse
+import urllib.request
 
 DEFAULT_REPO = "jsboige/roo-extensions"
 SUBMODULE_REPO = "jsboige/jsboige-mcp-servers"
 KNOWN_REPOS = (DEFAULT_REPO, SUBMODULE_REPO)
+
+# Hidden-account guard (#5494, decision 8003220179).
+HIDDEN_ACCOUNT_EXIT = 65
+USERS_URL = "https://api.github.com/users/{login}"
+DEFAULT_SHOWN_ACCOUNT = "jsboige"
+LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$")
 
 # The ONE failure `gh api` reports that actually means "this number is not here".
 # Every other non-zero exit (403 secondary limit, auth, network) means the lookup
@@ -580,6 +593,106 @@ def run_gh(args, check=True):
     return out
 
 
+# --- hidden-account guard (#5494, decision 8003220179) -----------------------
+# What a HIDDEN gh account posts is invisible to the other lanes: a claim posted
+# under it is a lock nobody sees. Before --claim / --release posts, the active
+# account is asked about with ONE request WITHOUT a token on /users/<login>.
+
+
+def users_url_path(login: str) -> str:
+    """A login as the URL segment of /users/<login>: [ and ] percent-encoded."""
+    return urllib.parse.quote(login, safe="")
+
+
+def _users_status_unauthenticated(login: str) -> str | None:
+    """HTTP status of GET /users/<login> WITHOUT a token, or None if it did not answer.
+
+    200 = GitHub shows the account, 404 = GitHub hides it. No Authorization header
+    is ever set: the question is about the ACCOUNT, and an authenticated request
+    answers about the token. Any failure (no network, bad URL, unreadable answer)
+    is None: the caller then warns and lets the post run.
+    """
+    request = urllib.request.Request(
+        USERS_URL.format(login=users_url_path(login)),
+        headers={"User-Agent": "check-issue-claim", "Accept": "application/vnd.github+json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return str(response.status)
+    except urllib.error.HTTPError as err:
+        return str(err.code)
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def _active_gh_login() -> str | None:
+    """The login GitHub resolves the active gh token to, or None when unreadable."""
+    code, out, _err = _gh_exec(["api", "user", "--jq", ".login"])
+    if code != 0:
+        return None
+    return out.strip() or None
+
+
+def hidden_account_refusal() -> str | None:
+    """The refusal to print on stderr before `HIDDEN_ACCOUNT_EXIT`, or None.
+
+    None means "post": the account is shown, or the question could not be
+    answered (then ONE `warning:` line is already on stderr), or
+    GH_AS_ALLOW_HIDDEN=1 forces. The refusal names an account that is shown when
+    one was measured the same way (GH_AS_SHOWN_ACCOUNT, jsboige by default); a
+    [bot] login gets none named. Check mode is a read and never calls this.
+    """
+    if os.environ.get("GH_AS_ALLOW_HIDDEN") == "1":
+        return None
+    login = _active_gh_login()
+    if not login:
+        print(
+            "warning: could not tell which gh account is active (gh api user failed); "
+            "posting anyway",
+            file=sys.stderr,
+        )
+        return None
+    status = _users_status_unauthenticated(login)
+    if status == "200":
+        return None
+    if status != "404":
+        answered = status or "000"
+        print(
+            f"warning: could not tell whether the active gh account '{login}' is shown on "
+            f"GitHub (GET /users/{users_url_path(login)} without a token answered "
+            f"'{answered}'); posting anyway",
+            file=sys.stderr,
+        )
+        return None
+    message = (
+        f"[check-issue-claim] REFUSED ({HIDDEN_ACCOUNT_EXIT}): the active gh account "
+        f"'{login}' is hidden on GitHub (GET /users/{users_url_path(login)} without a "
+        "token answered 404): what it posts is invisible to the other lanes, so a claim "
+        "posted under it is a lock nobody sees. Nothing was posted."
+    )
+    if login.endswith("[bot]"):
+        # The login is an application: "post under another account" names nothing useful.
+        return f"{message} GH_AS_ALLOW_HIDDEN=1 forces."
+    shown = os.environ.get("GH_AS_SHOWN_ACCOUNT") or DEFAULT_SHOWN_ACCOUNT
+    if not LOGIN_RE.match(shown):
+        return (
+            f"{message} Post under an account that is shown instead (none measured: "
+            "GH_AS_SHOWN_ACCOUNT is not a GitHub login). GH_AS_ALLOW_HIDDEN=1 forces."
+        )
+    if _users_status_unauthenticated(shown) == "200":
+        return (
+            f"{message} Post under an account that is shown instead, e.g. '{shown}' "
+            f"(GET /users/{users_url_path(shown)} without a token answered 200). "
+            "GH_AS_ALLOW_HIDDEN=1 forces."
+        )
+    return (
+        f"{message} Post under an account that is shown instead (none measured: "
+        f"GET /users/{users_url_path(shown)} without a token did not answer 200). "
+        "GH_AS_ALLOW_HIDDEN=1 forces."
+    )
+
+
 def classify_number(number: str, repo: str) -> str:
     """Is `number` an ISSUE, a PULL REQUEST, absent, or UNMEASURED in `repo`?
 
@@ -986,6 +1099,13 @@ def main(argv=None) -> int:
                 else ""
             )
         )
+        # #5494: what a hidden gh account posts is invisible to the other lanes.
+        # Asked only now -- a blocked verdict above keeps its priority, and the
+        # refusal never costs a gh call beyond reading the active login.
+        refusal = hidden_account_refusal()
+        if refusal is not None:
+            print(refusal, file=sys.stderr)
+            return HIDDEN_ACCOUNT_EXIT
         try:
             post_comment(args.issue, args.repo, body)
         except RuntimeError as err:

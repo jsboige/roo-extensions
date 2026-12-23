@@ -22,18 +22,30 @@
         any call and before it reaches a message;
       - no stored credential for the account: exit 2, nothing run;
       - the identity cannot be asserted, or is not the asked account: exit 3, nothing run;
-      - gh not found: exit 127.
-    Anything else is gh's own exit code. Stdout is gh's stdout; the single trace line
-    goes to stderr. The seat's active account and the caller's environment are
-    untouched (GH_TOKEN and GITHUB_TOKEN are restored on every exit); the one gh process
-    runs with GH_TOKEN only (GITHUB_TOKEN is removed).
+      - gh not found: exit 127;
+      - a command that WRITES under an account GitHub hides (#5494): exit 65, nothing run.
+        What a hidden account posts is invisible to the other lanes. Before a write
+        (`issue|pr` with create|comment|close|reopen|edit|review|merge, `api` with a
+        payload or a method other than GET) the account is asked about with ONE request
+        without any token, GET /users/<account>: 404 -> refused, 200 -> the command runs,
+        any other answer (no network included) -> the command runs, with ONE warning
+        line. A read is never refused and never asked about. GH_AS_ALLOW_HIDDEN=1 forces.
+        The refusal names an account that is shown, measured the same way:
+        GH_AS_SHOWN_ACCOUNT, jsboige by default. A [bot] login gets none named.
+    Anything else is gh's own exit code. Stdout is gh's stdout; the trace line (and the
+    one warning line, when there is one) goes to stderr. The seat's active account and
+    the caller's environment are untouched (GH_TOKEN and GITHUB_TOKEN are restored on
+    every exit); the one gh process runs with GH_TOKEN only (GITHUB_TOKEN is removed).
 
     Limits: the identity is asserted against github.com and GH_HOST is not neutralised
     (the final command inherits it); `gh auth token --user` is case-sensitive (the exact
-    stored spelling is required, e.g. ALICE does not find alice).
+    stored spelling is required, e.g. ALICE does not find alice); the request without a
+    token counts against the 60 per hour GitHub grants an IP (a 403 is a warning, never
+    a refusal).
 
-    Needs gh >= 2.40 (multi-account: `gh auth token --user`). Bash sessions use the
-    sibling gh-as.sh, same contract.
+    Needs gh >= 2.40 (multi-account: `gh auth token --user`) and, for the guard, curl on
+    PATH (without it a write runs with the warning). Bash sessions use the sibling
+    gh-as.sh, same contract.
 
 .PARAMETER Account
     The GitHub login the command must run as. The account must be stored in the gh
@@ -73,6 +85,66 @@ $savedGithubToken = [Environment]::GetEnvironmentVariable('GITHUB_TOKEN', 'Proce
 function Restore-CallerEnvironment {
     [Environment]::SetEnvironmentVariable('GH_TOKEN', $script:savedGhToken, 'Process')
     [Environment]::SetEnvironmentVariable('GITHUB_TOKEN', $script:savedGithubToken, 'Process')
+}
+
+# --- hidden-account guard (#5494, decision 8003220179) -----------------------
+# What a HIDDEN account posts is invisible to the other lanes. Before a command that
+# WRITES, GitHub is asked about the account with ONE request without any token.
+
+function ConvertTo-UrlLogin([string]$Login) {
+    # [ and ] are percent-encoded; the rest of the login alphabet is URL-safe.
+    return $Login.Replace('[', '%5B').Replace(']', '%5D')
+}
+
+function Get-UsersStatus([string]$Login) {
+    # HTTP status of GET /users/<login> without a token, or '000' when curl is missing,
+    # fails or answers something else. `-q` comes first: no .curlrc, so no token can
+    # reach the request from a configuration file. GH_TOKEN is never read by curl.
+    # curl is resolved as an application or a script, never as the `curl` alias of
+    # Windows PowerShell 5.1 (Invoke-WebRequest).
+    $curl = Get-Command curl -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $curl) { return '000' }
+    $sink = if ($env:OS -eq 'Windows_NT') { 'NUL' } else { '/dev/null' }
+    $url = "https://api.github.com/users/$(ConvertTo-UrlLogin $Login)"
+    $lines = @()
+    try { $lines = @(& $curl.Source -q -s -o $sink -w '%{http_code}' --connect-timeout 5 --max-time 15 $url 2>$null) }
+    catch { return '000' }
+    $code = if ($lines.Count -gt 0) { "$($lines[-1])".Trim() } else { '' }
+    if ($code -match '^\d{3}$') { return $code }
+    return '000'
+}
+
+function Test-WriteCommand([string[]]$CommandArgs) {
+    # `gh <verb> <args...>` with the global options skipped: does this command write?
+    #   issue|pr + create|comment|close|reopen|edit|review|merge
+    #   api      + a payload (-f, -F, --field, --raw-field, --input) or a method other
+    #              than GET (-X, --method). An explicit GET stays a read, payload or not:
+    #              `gh api -X GET search/issues -f q=...` reads.
+    # Everything else (a read, an extension such as `search`) is not a write.
+    if (-not $CommandArgs -or $CommandArgs.Count -eq 0) { return $false }
+    $verb = "$($CommandArgs[0])"
+    $rest = @($CommandArgs | Select-Object -Skip 1)
+    if ($verb -ieq 'issue' -or $verb -ieq 'pr') {
+        return ($rest.Count -gt 0 -and "$($rest[0])" -iin @('create', 'comment', 'close', 'reopen', 'edit', 'review', 'merge'))
+    }
+    if ($verb -ine 'api') { return $false }
+    $method = ''
+    $payload = $false
+    $i = 0
+    while ($i -lt $rest.Count) {
+        $arg = "$($rest[$i])"
+        if ($arg -ceq '-X' -or $arg -ceq '--method') {
+            if ($i + 1 -lt $rest.Count) { $method = "$($rest[$i + 1])" }
+            $i += 2
+        }
+        elseif ($arg -match '^-X(?<m>.+)$') { $method = $Matches['m']; $i++ }
+        elseif ($arg -match '^--method=(?<m>.+)$') { $method = $Matches['m']; $i++ }
+        elseif ($arg -match '^-[fF](=.*)?$' -or $arg -match '^--(field|raw-field|input)(=.*)?$') { $payload = $true; $i++ }
+        else { $i++ }
+    }
+    $method = $method.TrimStart('=').ToUpperInvariant()
+    if ($method) { return $method -ne 'GET' }
+    return $payload
 }
 
 if (-not $Account -or $ghArgs.Count -eq 0) {
@@ -138,6 +210,33 @@ if ($loginExit -ne 0 -or -not $login) {
 # GitHub logins are case-insensitive.
 if (-not [string]::Equals($login, $Account, [StringComparison]::OrdinalIgnoreCase)) {
     Refuse 3 "the stored token of '$Account' resolves to '$login'; nothing was run."
+}
+
+# Hidden-account guard (#5494): paid only now, when the command would really run.
+# A read never asks. A 404 refuses; any other answer than 200 warns once and runs.
+if ($env:GH_AS_ALLOW_HIDDEN -ne '1' -and (Test-WriteCommand @($ghArgs | Select-Object -Skip $probe))) {
+    $status = Get-UsersStatus $Account
+    if ($status -eq '404') {
+        $reason = "account '$Account' is hidden on GitHub (GET /users/$(ConvertTo-UrlLogin $Account) without a token answered 404): what it posts is invisible to the other lanes, so this write would leave no trace for them; nothing was run"
+        $fallback = if ($env:GH_AS_SHOWN_ACCOUNT) { "$($env:GH_AS_SHOWN_ACCOUNT)" } else { 'jsboige' }
+        if ($Account -match '\[bot\]$') {
+            # The login is an application: "use another account" names nothing useful.
+        }
+        elseif ($fallback -notmatch '^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$') {
+            $reason += '. Use an account that is shown instead (none measured: GH_AS_SHOWN_ACCOUNT is not a GitHub login)'
+        }
+        elseif ((Get-UsersStatus $fallback) -eq '200') {
+            $reason += ". Use an account that is shown instead, e.g. '$fallback' (GET /users/$(ConvertTo-UrlLogin $fallback) without a token answered 200)"
+        }
+        else {
+            $reason += ". Use an account that is shown instead (none measured: GET /users/$(ConvertTo-UrlLogin $fallback) without a token did not answer 200)"
+        }
+        $token = $null
+        Refuse 65 "$reason. GH_AS_ALLOW_HIDDEN=1 forces"
+    }
+    elseif ($status -ne '200') {
+        [Console]::Error.WriteLine("[gh-as] WARNING: could not tell whether account '$Account' is shown on GitHub (GET /users/$(ConvertTo-UrlLogin $Account) without a token answered '$status'); the command runs")
+    }
 }
 
 [Console]::Error.WriteLine("[gh-as] gh $verb as $Account (identity asserted by GET /user; the seat's active account is untouched)")

@@ -3,6 +3,7 @@
 **Créé le** 2026-08-05 — clôture de #3032, sur cadrage utilisateur.
 **Amendé le** 2026-09-16 — sérialisation des actions publiques au sein d'une session.
 **Amendé le** 2026-12-21 — identité épinglée par processus (#5533) : enveloppes `gh-as.sh` / `gh-as.ps1`, organe de mesure `count-gh-auth-switches.py` ; les règles et docs qui citent la bascule gardée documentent la forme épinglée.
+**Amendé le** 2026-12-23 — garde des comptes masqués (#5494) : une écriture sous un compte que GitHub rend invisible est refusée (65).
 
 ---
 
@@ -104,8 +105,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/github/gh-as.ps1 `
     -Account <compte> pr review 5606 --repo jsboige/roo-extensions --approve --body-file "$TEMP/review.md"
 ```
 
-Contrat, identique aux deux (33 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
-pwsh 7.6.11 / Pester 5.7.1 et sous powershell.exe 5.1 / Pester 6.2.0 ; 6 mutants tués) :
+Contrat, identique aux deux (57 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
+pwsh 7.6.11 / Pester 6.1.0 et sous powershell.exe 5.1 / Pester 6.2.0) :
 
 - le compte doit être un login GitHub plausible (`[A-Za-z0-9][A-Za-z0-9-]*`, suffixe `[bot]` admis) :
   tout autre nom est refusé **64** avant tout appel, et n'atteint jamais un message ;
@@ -138,6 +139,50 @@ graphie exacte du compte stocké est exigée (`ALICE` ne trouve pas `alice`), m�
 d'identité est, elle, insensible à la casse.
 
 Prérequis : `gh >= 2.40` (multi-comptes, `gh auth token --user`).
+
+### Garde des comptes masqués (#5494)
+
+Un compte de lane peut être **invisible sur GitHub** : `GET /users/<login>` **sans jeton** répond
+404 (mesuré le 23/12, `myia-po-2024` → `myia-po-2028`, `myia-web2`) alors que `jsboige`,
+`myia-ai-01`, `myia-po-2023`, `MyIA-Web1` répondent 200. Un tel compte **publie sans erreur** —
+`gh-as.sh myia-po-2026 …` sort 0 — mais son commentaire, sa revue ou son claim ne sont visibles
+**que de lui** : trois récidives sur po-2026 avant cette garde. La garde ne tient **aucune liste**
+(de la décision ai-01 du 23/12, commentaire `8003220179`) : elle demande à GitHub, qui sait.
+
+Après l'assertion d'identité, **avant** la commande, **si elle écrit** (`issue|pr` +
+`create|comment|close|reopen|edit|review|merge`, ou `api` avec `-X`/`--method` ≠ GET, ou un payload
+`-f` / `-F` / `--field` / `--raw-field` / `--input`) :
+
+- une requête **sans jeton** `GET https://api.github.com/users/<compte>` (`curl -q` en premier
+  argument : aucun `.curlrc`, donc aucun jeton de configuration ; `[`/`]` percent-encodés) ;
+- **404** → refus **65**, rien n'est exécuté ; le message nomme un compte affiché, mesuré à
+  l'instant par une seconde requête sur `GH_AS_SHOWN_ACCOUNT` (`jsboige` par défaut). Un login
+  `[bot]` n'a **aucun** repli nommé ni seconde requête ;
+- **200** → la commande passe, sans avertissement ;
+- **toute autre réponse, absence de réseau ou de curl comprises** → la commande passe, avec **une**
+  ligne `[gh-as] WARNING` sur stderr. Le garde ne refuse jamais sur un doute : un 403 de quota ne
+  bloque pas une lane ;
+- `GH_AS_ALLOW_HIDDEN=1` (exactement `1`) force, sans aucune requête ;
+- **une lecture n'est jamais refusée ni sondée** : un compte masqué lit encore. Un `-X GET`
+  explicite reste une lecture même avec `-f` (`gh api -X GET search/issues -f q=…`) ;
+  `gh api graphql -f query=…` est une écriture (POST).
+
+La garde **guérit seule** : le jour où GitHub affiche à nouveau le compte, la requête répond 200 et
+l'écriture passe — rien à retirer.
+
+**Coût** : une requête **non authentifiée** par écriture, et une seconde sur le refus d'un compte
+non-bot. Plafond GitHub : **60 requêtes/heure par IP**, partagé entre les sièges du réseau ; au-delà
+la réponse 403 produit l'avertissement, pas un blocage. Pas de cache.
+
+**Hors couverture** (non implémenté, la spécification du 23/12 les laissait de côté) : `pr ready`,
+`pr lock`, `issue lock/unlock`, `label`, `release`, `gist`, `repo edit`, `workflow run`, `project`.
+
+`scripts/github/check_issue_claim.py --claim` et `--release` appliquent la même garde sur le compte
+**actif** de `gh` (`gh api user --jq .login`), **avant** de poster, après le verdict de blocage du
+claim : 404 → **65**, rien n'est posté. Compte illisible ou réponse inattendue → avertissement, le
+post part. `GH_AS_ALLOW_HIDDEN=1` et `GH_AS_SHOWN_ACCOUNT` ont le même sens. Tests :
+`scripts/github/tests/test_check_issue_claim.py` (`TestHiddenAccountGuard`, 14 cas, réponse HTTP
+simulée), 12 cas par enveloppe dans la suite Pester.
 
 ### Ce que le point « git » a mesuré (2026-12-21, po-2024)
 
