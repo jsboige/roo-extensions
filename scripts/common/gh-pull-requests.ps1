@@ -485,7 +485,7 @@ function Get-MergeGateVerdict {
         Liste de passage : `build-and-test` garde celle de Get-CiRollupGate (#4150 lot 5 :
         SUCCESS/SKIPPED/NEUTRAL) ; toutes les autres n'admettent que SUCCESS — une gate
         SKIPPED n'est pas vérifiée (suggestion de la revue ai-01).
-        #5695 : les neuf autres jobs de ci.yml sont des gates aussi.
+        #5695 : les autres jobs de ci.yml sont des gates aussi.
         Noms mesurés sur une tête de PR réelle (rx#5469, `f1fa6b292`) :
         `build-and-test (<n>)` matricé, `gitleaks` (job de secret-scan),
         `lane-signature`, `guard` (job de pr-negation-autoclose).
@@ -522,7 +522,7 @@ function Get-MergeGateVerdict {
             # Un test compare cette liste aux jobs de ci.yml.
             foreach ($job in @('changes', 'check-submodule-pointer', 'monitoring-tests',
                     'scheduling-harness', 'scheduling-rotate-harness', 'marshall-scripts-pester',
-                    'unit-pester', 'sk-agent-inventory', 'pester-census')) {
+                    'marshall-scripts-pester-2', 'unit-pester', 'sk-agent-inventory', 'pester-census')) {
                 $gates += @{ Label = "ci ($job)"; Pattern = "^$job`$"; Passing = @('SUCCESS') }
             }
         }
