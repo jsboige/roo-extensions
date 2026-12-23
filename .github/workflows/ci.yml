@@ -592,7 +592,11 @@ jobs:
       # `/c`, `/Com`, `/co`, the switches before the terminal one) under the
       # PowerShell tool: denied when the body reads, passed under bash where
       # MSYS rewrites the switch into a path, and four inputs of 44 KB to
-      # 106 KB under 2 s)
+      # 106 KB under 2 s;
+      # #5511 adds the docker/podman family (inspect Env, compose config, exec
+      # env): one refusal and one allowed witness per form under Bash and
+      # PowerShell, a reason that depends on the kind only, four mutants and
+      # two time witnesses)
       # is pure node spawnSync of the REAL hook on synthetic fixtures, zero npm
       # deps, zero real credential file.
       - name: Run guard-credential-read hook suite (#5047)
