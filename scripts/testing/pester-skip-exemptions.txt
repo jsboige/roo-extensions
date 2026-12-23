@@ -5,12 +5,18 @@
 # pester-census job goes red naming it. A declaration that matches no skipped test is
 # reported as a stale warning (drop the line when the test starts running).
 #
-# Keep this file ASCII-only (no BOM, no accent): the census reads it on Linux and Windows.
+# UTF-8 without BOM. Keep to ASCII unless a test's full name forces a character (a Describe
+# name can): the census reads this file on Linux and Windows.
 
 # Needs a running WSL distribution. No CI runner has one: the ubuntu job skips the It by
 # OS ($env:OS -ne 'Windows_NT'), the windows job by the missing distro (measured 23/12/2026,
 # #5661). The other four Windows-only Its of the same file do run in marshall-scripts-pester.
 scripts/testing/unit/measure-wsl-commit.Tests.ps1::measure-wsl-commit.ps1 - live run (Windows only).with a running distro: guest counters and one namespace per running distro, VmData self-check clean | needs a running WSL distro; no CI runner has one
+
+# Needs live MCP processes. A Windows seat has them; no CI runner has any (measured
+# 23/12/2026, run 51248637963: sessions=0). Skipped on every CI platform by the test's guard.
+# A test is named by its FULL name: Describe blocks, a dot, then the It.
+scripts/testing/unit/deploy-mcp-runtime-launchers.Tests.ps1::mcp-process-census.ps1 — the BEFORE/AFTER instrument (#4149 F1).runs live and reports per-server counts (live Windows seat only, never on a CI runner) | needs live MCP processes; no CI runner has any
 
 # By design: the guard is exercised by the copied-worktree case, and the checkout of a CI
 # job is not itself a worktree, so the "current checkout IS a worktree" case skips everywhere.
