@@ -69,6 +69,7 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import secrets
 import shutil
 import subprocess
@@ -261,8 +262,16 @@ def parse_vitest_report(path: Path, recorder: Recorder) -> None:
             if a.get("status") == "failed":
                 messages = a.get("failureMessages") or [""]
                 first = recorder.redact(str(messages[0])).splitlines()
+                location = re.search(re.escape(short) + r":(\d+):(\d+)", "\n".join(first))
                 v["failures"].append({"file": short, "title": a.get("title"),
-                                      "message": first[0][:300] if first else ""})
+                                      "message": first[0][:300] if first else "",
+                                      "line": int(location.group(1)) if location else None})
+
+
+def is_transient_pg_startup(returncode, output):
+    return returncode != 0 and "FATAL:" in output and any(
+        state in output for state in ("shutting down", "starting up")
+    )
 
 
 def classify_vitest(v, minimum=MINIMUM_TOTAL):
@@ -353,8 +362,8 @@ def main(argv=None) -> int:
             raise RuntimeError("PostgreSQL never became ready within 60 s")
         # pg_isready answers during the initdb-driven restart window too:
         # measured 23:03Z -- ready OK, then migration 001 died on "FATAL: the
-        # database system is shutting down" 5 s in. So the migrations
-        # themselves retry on a transient FATAL connection failure; a SQL
+        # database system is shutting down" 5 s in; "starting up" was also
+        # observed. Migrations retry on these transient FATAL failures; a SQL
         # error is NEVER retried (that is a finding, not a boot race).
         rec.log("[pg-e2e] pg_isready OK")
 
@@ -368,11 +377,11 @@ def main(argv=None) -> int:
                 combined = rec.redact(decode(r.stdout) + decode(r.stderr))
                 if r.returncode == 0:
                     break
-                transient = r.returncode != 0 and "FATAL:" in combined and "shutting down" in combined
+                transient = is_transient_pg_startup(r.returncode, combined)
                 if not transient or attempt == 5:
                     rec.data["migrations"]["failed"].append(m.name)
                     raise RuntimeError("migration %s failed: %s" % (m.name, combined.strip()))
-                rec.log("[pg-e2e] migration %s: transient shutdown, retry %d/5" % (m.name, attempt))
+                rec.log("[pg-e2e] migration %s: transient startup state, retry %d/5" % (m.name, attempt))
                 time.sleep(3)
             rec.data["migrations"]["applied"] += 1
         rec.log("[pg-e2e] %d migrations applied, 0 failed" % rec.data["migrations"]["applied"])

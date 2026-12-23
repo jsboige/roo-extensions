@@ -94,12 +94,14 @@ class RunnerContract(unittest.TestCase):
         (and its password) running on the seat."""
         self.assertRegex(self.text, r"finally:\s*\n(?:.*\n)*?\s+rm = docker\(\[\"rm\", \"-f\", container\]")
 
-    def test_migrations_retry_only_on_transient_boot_shutdown(self):
-        """Measured 23:03Z: pg_isready answered OK, then migration 001 died on
-        'FATAL: the database system is shutting down' (initdb restart window).
-        The retry must cover THAT signature only -- a SQL error is a finding,
-        not a race."""
-        self.assertIn('"FATAL:" in combined and "shutting down" in combined', self.text)
+    def test_migrations_retry_only_on_transient_boot_state(self):
+        transient = self.mod.is_transient_pg_startup
+        for state in ("shutting down", "starting up"):
+            self.assertTrue(transient(2, f"FATAL:  the database system is {state}"))
+            self.assertTrue(transient(2, f"FATAL: the database system is {state}"))
+            self.assertFalse(transient(0, f"FATAL:  the database system is {state}"))
+        self.assertFalse(transient(2, "ERROR: syntax error in migration"))
+        self.assertFalse(transient(2, "FATAL: password authentication failed"))
         self.assertIn("for attempt in range(1, 6):", self.text)
 
     def test_verdict_accepts_growth_and_rejects_missing_or_failed_tests(self):
@@ -112,6 +114,19 @@ class RunnerContract(unittest.TestCase):
         self.assertEqual(classify({**v, "pending": 1, "passed": 13})[0], "instrument")
         self.assertEqual(classify({**v, "exit": 1})[0], "instrument")
         self.assertEqual(classify({**v, "total": None})[0], "instrument")
+
+    def test_failure_report_preserves_source_line_without_stack(self):
+        from datetime import datetime, timezone
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report.json"
+            path.write_text(json.dumps({"testResults": [{"name": "lock.test.ts",
+                "assertionResults": [{"status": "failed", "title": "lock",
+                    "failureMessages": ["AssertionError: expected 0 to be 1\n at lock.test.ts:298:42"]}]}]}))
+            rec = self.mod.Recorder(Path(tmp) / "record.json", "img", 55432, "c", "m", datetime.now(timezone.utc))
+            self.mod.parse_vitest_report(path, rec)
+            failure = rec.data["vitest"]["failures"][0]
+            self.assertEqual(failure["line"], 298)
+            self.assertEqual(failure["message"], "AssertionError: expected 0 to be 1")
 
     def test_all_three_suite_files_are_named(self):
         self.assertEqual(len(self.mod.TEST_FILES), 3)
