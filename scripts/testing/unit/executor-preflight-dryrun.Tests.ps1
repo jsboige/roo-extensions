@@ -680,7 +680,7 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             }
             New-Item -ItemType Directory -Force "$clone/scripts/claude", "$clone/scripts/common" | Out-Null
             Copy-Item "$scripts/claude/executor-preflight.ps1" "$clone/scripts/claude/"
-            Copy-Item "$scripts/common/executor-blockage-state.ps1", "$scripts/common/jsonl-tail-scan.ps1" "$clone/scripts/common/"
+            Copy-Item "$scripts/common/executor-blockage-state.ps1", "$scripts/common/jsonl-tail-scan.ps1", "$scripts/common/claude-login-expiry.ps1" "$clone/scripts/common/"
 
             function Invoke-From {
                 param([string]$Directory, [string[]]$Extra = @())
