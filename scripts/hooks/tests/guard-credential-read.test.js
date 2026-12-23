@@ -7161,6 +7161,388 @@ check("rx#5643 chaine de cd relatifs puis cible benigne : passe",
 // ~4 s sur web2 (mesure 23/12 : 3842-4078 ms, mediane de 3).
 const CD5643 = 'cmd /c `"chdir `".x`" && type a0.json`";';
 timed("rx#5643 : 800 `cmd /c \"chdir \".x\" && type a0.json\";` (35 Ko), sans cible", "PowerShell", { command: CD5643.repeat(800) }, 0);
+// --- #5511 : docker/podman -- inspect Env, compose config, exec env ----------------------
+// Decision of the maintainer (roo-extensions#5511, comment 7984913059): the guard
+// refuses the docker/podman commands that print a container's environment and gives
+// the allowed form. Each form carries one refusal and one allowed witness under Bash
+// and under PowerShell, read on the words of the line (envelopes, operators,
+// comments, glued quotes). The reason depends on the KIND only: two commands of the
+// same kind get the same text, so the typed command, its container and its template
+// are never echoed.
+// Census of the 23/12 (7 days, RSM store, READ-ONLY): 4770 shell commands naming
+// docker/podman, none refused by the guard of `main`; 37 refused on the complete
+// commands the store keeps (15 `inspect` Env dumps, 17 `exec printenv`, 4 full
+// `compose config`, 1 over-refusal: an unquoted `$(...)` operand, declared). The
+// forms the census showed refused for nothing -- `env -u NAME cmd...`, `env | cut
+// -d= -f1` inside an exec, `.HostConfig.LogConfig.Config`, `compose config --help`
+// -- are the allowed witnesses marked "census". `printenv NAME | cut -d= -f1` stays
+// refused: printenv prints the VALUE alone, the cut protects nothing.
+const D5511_ENV = "{{range .Config.Env}}{{println .}}{{end}}";
+const D5511_REFUSE = [
+  // inspect : no format, or a format that reaches Env, an Env holder, or cannot be read
+  ["inspect sans format", "Bash", "docker inspect c1"],
+  ["container inspect sans format", "Bash", "docker container inspect c1"],
+  ["image inspect sans format", "Bash", "docker image inspect alpine:3.19"],
+  ["podman inspect sans format", "Bash", "podman inspect c1"],
+  ["podman container inspect sans format", "Bash", "podman container inspect c1"],
+  ["format .Config.Env", "Bash", "docker inspect --format '{{.Config.Env}}' c1"],
+  ["--format= json Env", "Bash", "docker inspect --format='{{json .Config.Env}}' c1"],
+  ["-f json Env", "Bash", "docker inspect -f '{{json .Config.Env}}' c1"],
+  ["-f colle sans guillemet", "Bash", "docker inspect -f{{.Config.Env}} c1"],
+  ["-f= json Env", "Bash", "docker inspect -f='{{json .Config.Env}}' c1"],
+  ["format racine", "Bash", "docker inspect --format='{{json .}}' c1"],
+  ["format .Config (porteur racine)", "Bash", "docker inspect --format '{{.Config}}' c1"],
+  ["format ContainerConfig", "Bash", "docker inspect --format '{{json .ContainerConfig}}' c1"],
+  ["format Spec", "Bash", "docker inspect --format '{{json .Spec}}' t1"],
+  ["format ContainerSpec", "Bash", "docker inspect --format '{{json .Spec.TaskTemplate.ContainerSpec}}' t1"],
+  ["format range Env sans cut", "Bash", "docker inspect --format '" + D5511_ENV + "' c1"],
+  ["format declaration puis Env", "Bash", "docker inspect --format '{{range $k, $v := .Config.Env}}{{$k}}={{$v}}{{end}}' c1"],
+  ["-f range declaration", "Bash", "docker inspect -f '{{range $i, $e := .Config.Env}}{{println $e}}{{end}}' c1"],
+  ["Env en condition", "Bash", "docker inspect --format '{{if .Config.Env}}y{{end}}' c1"],
+  ["champ sur puis Env", "Bash", "docker inspect --format '{{.State.Status}}{{.Config.Env}}' c1"],
+  ["with Config puis Env", "Bash", "docker inspect --format '{{with .Config}}{{.Env}}{{end}}' c1"],
+  ["with Config puis point", "Bash", "docker inspect --format '{{with .Config}}{{.}}{{end}}' c1"],
+  ["declaration porteur puis Env", "Bash", "docker inspect --format '{{range $k, $c := .Config}}{{$c.Env}}{{end}}' c1"],
+  ["guillemets doubles", "Bash", "docker inspect --format \"{{.Config.Env}}\" c1"],
+  ["index Config Env", "Bash", 'docker inspect --format \'{{printf "%s" (index .Config "Env")}}\' c1'],
+  ["variable non liee", "Bash", "docker inspect --format '{{$x}}' c1"],
+  ["gabarit non ferme", "Bash", 'docker inspect --format "{{.Config.Env}}" c1'],
+  ["variable du shell dans le gabarit", "Bash", "docker inspect --format '{{.Config.$F}}' c1"],
+  // inspect : the output is NOT cut to the names
+  ["range Env + sort avant cut", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | sort | cut -d= -f1"],
+  ["cut champs 1,2", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1,2"],
+  ["cut champ 2", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f2"],
+  ["cut complement", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1 --complement"],
+  ["cut -c", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -c1-8"],
+  ["cut delim :", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d: -f1"],
+  ["cut avec operande", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1 file.txt"],
+  ["head au lieu de cut", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | head -5"],
+  ["|| n'est pas un pipe", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 || cut -d= -f1"],
+  ["racine + cut", "Bash", "docker inspect --format '{{json .}}' c1 | cut -d= -f1"],
+  ["porteur + cut", "Bash", "docker inspect --format '{{.Config}}' c1 | cut -d= -f1"],
+  ["range Env + split + cut (la valeur detachee du nom)", "Bash", "docker inspect --format '{{range .Config.Env}}{{printf \"%s\\n\" (index (split . \"=\") 1)}}{{end}}' c1 | cut -d= -f1"],
+  ["json Env + printf split + cut", "Bash", "docker inspect --format '{{range $i, $e := (split (json .Config.Env) \"\")}}{{$e}}{{end}}' c1 | cut -d= -f1"],
+  // compose config : full output
+  ["compose config", "Bash", "docker compose config"],
+  ["docker-compose config", "Bash", "docker-compose config"],
+  ["podman compose config", "Bash", "podman compose config"],
+  ["compose -f config", "Bash", "docker compose -f docker-compose.yml config"],
+  ["compose --env-file config", "Bash", "docker compose --env-file .env config"],
+  ["services + environment", "Bash", "docker compose config --services --environment"],
+  ["config --variables", "Bash", "docker compose config --variables"],
+  ["config --hash", "Bash", "docker compose config --hash web"],
+  ["config -o", "Bash", "docker compose config -o out.yml"],
+  ["option inconnue puis config", "Bash", "docker compose --progress plain config"],
+  ["config filtre (census)", "Bash", "docker compose config 2>&1 | Select-String -Pattern 'entrypoint' -Context 0,3"],
+  ["config vers fichier (census)", "Bash", "docker compose -f x.yml --env-file y/.env config > .tmp/out.yml 2> .tmp/out.err"],
+  ["config --format json (census)", "Bash", "docker compose config --format json > .tmp/out.json"],
+  ["PS compose config", "PowerShell", "docker compose config"],
+  ["PS compose config filtree (census)", "PowerShell", "$env:MSYS_NO_PATHCONV=\"1\"; docker compose --env-file \".tmp/compose_check.envs\" -f \"D:/x/y.yml\" config 2>&1 | Select-String -Pattern \"read_only|entrypoint|command:\" -Context 0,3"],
+  // exec : env / printenv
+  ["exec env", "Bash", "docker exec c1 env"],
+  ["exec printenv", "Bash", "docker exec c1 printenv"],
+  ["exec -it env", "Bash", "docker exec -it c1 env"],
+  ["exec -u root printenv PATH", "Bash", "docker exec -u root c1 printenv PATH"],
+  ["amas courts + env", "Bash", "docker exec -uroot -w /app c1 env"],
+  ["exec -e val printenv", "Bash", "docker exec -e FOO=1 c1 printenv"],
+  ["container exec env", "Bash", "docker container exec c1 env"],
+  ["podman exec env", "Bash", "podman exec c1 env"],
+  ["exec sh -c printenv", "Bash", "docker exec c1 sh -c 'printenv'"],
+  ["exec bash -lc printenv", "Bash", "docker exec c1 bash -lc printenv"],
+  ["exec chemin env", "Bash", "docker exec c1 /usr/bin/env"],
+  ["exec env -i", "Bash", "docker exec c1 env -i"],
+  ["exec env puis head", "Bash", "docker exec c1 env | head -1"],
+  ["exec puis echo", "Bash", "docker exec c1 sh -c 'printenv' && echo ok"],
+  ["option inconnue puis env", "Bash", "docker exec --weird-flag c1 env"],
+  ["compose exec env", "Bash", "docker compose exec web env"],
+  ["docker-compose exec printenv", "Bash", "docker-compose exec web printenv"],
+  ["compose run env", "Bash", "docker compose run --rm web env"],
+  ["exec env VAR= sans commande", "Bash", "docker exec c1 env FOO=bar"],
+  ["exec env -u sans commande", "Bash", "docker exec c1 env -u FOO"],
+  ["exec env -u -C sans commande", "Bash", "docker exec c1 env -u FOO -C /tmp"],
+  ["exec env --unset= sans commande", "Bash", "docker exec c1 env --unset=FOO"],
+  ["exec env VAR= printenv", "Bash", "docker exec c1 env FOO=1 printenv"],
+  ["exec env -u printenv", "Bash", "docker exec c1 env -u FOO printenv"],
+  ["exec env -u sh -c env", "Bash", "docker exec c1 env -u FOO sh -c 'env'"],
+  ["exec env -u chemin env", "Bash", "docker exec c1 env -u FOO /usr/bin/env"],
+  ["exec affectation puis env", "Bash", "docker exec c1 FOO=1 env"],
+  ["exec sudo printenv", "Bash", "docker exec c1 sudo -u root printenv"],
+  ["exec sh -c avec cd", "Bash", "docker exec c1 sh -c 'cd /app && printenv'"],
+  ["exec printenv NOM + cut (valeur seule)", "Bash", "docker exec c1 printenv PATH | cut -d= -f1"],
+  ["exec printenv deux noms + cut", "Bash", "docker exec -u root c1 printenv PATH HOME | cut -d= -f1 -s"],
+  ["exec sh -c printenv NOM + cut", "Bash", "docker exec c1 sh -c 'printenv FOO | cut -d= -f1'"],
+  ["option inconnue printenv NOM + cut", "Bash", "docker exec --weird-flag c1 printenv PATH | cut -d= -f1"],
+  ["exec sh -c env sans cut", "Bash", "docker exec c1 sh -c 'env | grep -iE \"CONCURREN|QUEUE\"' 2>&1"],
+  ["exec sh -c env + cut puis printenv", "Bash", "docker exec c1 sh -c 'env | cut -d= -f1; printenv'"],
+  ["PS exec env", "PowerShell", "docker exec c1 env"],
+  // envelopes and positions
+  ["sudo docker inspect", "Bash", "sudo docker inspect c1"],
+  ["apres &&", "Bash", "docker context use default && docker inspect c1"],
+  ["redirect stderr", "Bash", "docker inspect c1 2>/dev/null"],
+  ["redirect stdout", "Bash", "docker inspect c1 >/dev/null"],
+  ["timeout docker", "Bash", "timeout 5 docker inspect c1"],
+  ["bash -c", "Bash", "bash -c 'docker inspect c1'"],
+  ["enveloppe powershell", "Bash", 'powershell -NoProfile -Command "docker inspect c1"'],
+  ["enveloppe cmd citee", "Bash", 'cmd /c "docker inspect c1"'],
+  ["enveloppe cmd nue", "Bash", "cmd /c docker inspect c1"],
+  ["cmd format Env", "Bash", 'cmd /c "docker inspect --format \'{{.Config.Env}}\' c1"'],
+  ["substitution", "Bash", "echo $(docker inspect c1)"],
+  ["accents graves", "Bash", "echo `docker inspect c1`"],
+  ["guillemets coles", "Bash", "d'oc'ker inspect c1"],
+  ["apres point-virgule", "Bash", "docker inspect c1; echo done"],
+  ["arriere-plan", "Bash", "docker inspect c1 & docker ps"],
+  ["sous-shell", "Bash", "(docker inspect c1)"],
+  ["apres ls", "Bash", "ls && docker exec c1 env"],
+  ["xargs docker", "Bash", "xargs docker inspect < ids.txt"],
+  ["PS inspect sans format", "PowerShell", "docker inspect c1"],
+  ["PS format json Env", "PowerShell", "docker inspect --format '{{json .Config.Env}}' c1"],
+  ["PS affectation", "PowerShell", "$x = docker inspect c1"],
+  ["PS affectation typee", "PowerShell", "[string]$x = docker inspect c1"],
+  ["PS call operator", "PowerShell", "& docker inspect c1"],
+  ["PS ForEach-Object", "PowerShell", "docker ps -q | ForEach-Object { docker inspect $_ }"],
+  ["PS deux commandes", "PowerShell", "docker inspect --format \"{{.Config.Env}}\" c1; docker exec c1 printenv"],
+];
+const D5511_PASS = [
+  // inspect : a format that does not reach Env
+  ["champ hors Env", "Bash", "docker inspect --format '{{.State.Status}}' c1"],
+  ["-f PortBindings", "Bash", "docker inspect -f '{{.HostConfig.PortBindings}}' c1"],
+  ["format= Image", "Bash", "docker inspect --format={{.Config.Image}} c1"],
+  ["Image + Running", "Bash", "docker inspect --format '{{.Config.Image}} {{.State.Running}}' c1"],
+  ["Health.Status", "Bash", "docker inspect --format '{{.State.Health.Status}}' c1"],
+  ["map Networks", "Bash", "docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' c1"],
+  ["champ inexistant (docker echoue)", "Bash", "docker inspect --format '{{.Nope}}' c1"],
+  ["gabarit sans action", "Bash", "docker inspect --format 'plain' c1"],
+  ["format sur + redirection", "Bash", "docker inspect --format '{{.State.Status}}' c1 > out.json"],
+  ["LogConfig.Config = options de logs (census)", "Bash", "docker inspect --format '{{.HostConfig.LogConfig.Type}} {{json .HostConfig.LogConfig.Config}}' c1"],
+  ["LogConfig.Config + LogPath (census)", "Bash", "docker inspect --format '{{.Driver}} {{json .HostConfig.LogConfig.Config}} {{.LogPath}}' c1"],
+  ["HostConfig entier (sans Env)", "Bash", "docker inspect --format '{{json .HostConfig}}' c1"],
+  ["Labels (sans Env)", "Bash", "docker inspect --format '{{json .Config.Labels}}' c1"],
+  ["index un label", "Bash", 'docker inspect --format \'{{index .Config.Labels "com.docker.compose.project"}}\' c1'],
+  ["network inspect", "Bash", "docker network inspect n1"],
+  // inspect : the output cut to the names by the NEXT stage
+  ["range Env + cut", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1"],
+  ["cut delim espace", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d '=' -f 1"],
+  ["cut long", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut --delimiter== --fields=1"],
+  ["cut puis sort", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 2>/dev/null | cut -d= -f1 | sort"],
+  ["cut puis fichier", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1 > names.txt"],
+  ["cut -s", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1 -s"],
+  ["cut -s d'abord", "Bash", "docker inspect --format '" + D5511_ENV + "' c1 | cut -s -d= -f1"],
+  // other docker commands
+  ["ps --format", "Bash", "docker ps --format '{{.Names}}'"],
+  ["ps", "Bash", "docker ps -a"],
+  ["compose ps", "Bash", "docker compose ps"],
+  ["compose up", "Bash", "docker compose up -d"],
+  ["compose logs", "Bash", "docker compose logs -f web"],
+  ["build", "Bash", "docker build -t x ."],
+  ["pull", "Bash", "docker pull alpine"],
+  ["run echo", "Bash", "docker run --rm alpine echo ok"],
+  // compose config : names only, or the help
+  ["config --services", "Bash", "docker compose config --services"],
+  ["config --images", "Bash", "docker compose config --images"],
+  ["config --volumes", "Bash", "docker compose config --volumes"],
+  ["config --quiet", "Bash", "docker compose config --quiet"],
+  ["config -q", "Bash", "docker compose config -q"],
+  ["-f x.yml config --services", "Bash", "docker compose -f x.yml config --services"],
+  ["docker-compose config --services", "Bash", "docker-compose config --services"],
+  ["podman compose config --services", "Bash", "podman compose config --services"],
+  ["services puis sort", "Bash", "docker compose config --services | sort"],
+  ["config --help (census)", "Bash", "docker compose config --help 2>&1 | head -40"],
+  ["config -h", "Bash", "docker compose -f x.yml config -h"],
+  // exec : a command that is not an environment dump
+  ["exec whoami", "Bash", "docker exec c1 whoami"],
+  ["exec bash", "Bash", "docker exec -it c1 bash"],
+  ["exec ls", "Bash", "docker exec c1 ls -la /app"],
+  ["exec echo var", "Bash", "docker exec -e FOO=1 c1 sh -c 'echo $FOO'"],
+  ["presence sans valeur", "Bash", "docker exec c1 sh -c '[ -n \"${VAR+x}\" ] && echo y || echo n'"],
+  ["echo env (argument)", "Bash", "docker exec c1 echo env"],
+  ["branche nommee env", "Bash", "docker exec c1 git checkout env"],
+  ["programme qui commence par env", "Bash", "docker exec c1 env-config --check"],
+  ["exec cat", "Bash", "docker exec c1 cat /etc/os-release"],
+  ["exec env + cut", "Bash", "docker exec c1 env | cut -d= -f1"],
+  ["exec env VAR= + commande (census)", "Bash", "docker exec c1 env FOO=bar cmd"],
+  ["exec env -u + commande", "Bash", "docker exec c1 env -u GH_TOKEN gh api user"],
+  ["exec sh -lc env -u (census)", "Bash", "docker exec -u hermes hermes sh -lc 'env -u GH_TOKEN gh api user --jq .login' 2>&1"],
+  ["exec env -u affectation + commande", "Bash", "docker exec c1 env -u FOO HOME=/tmp gh api user"],
+  ["exec env -- commande", "Bash", "docker exec c1 env -- gh api user"],
+  ["exec sh -c env + cut (census)", "Bash", "docker exec c1 sh -c 'env | cut -d= -f1 | grep -iE \"CONCURREN|QUEUE\"' 2>&1"],
+  ["exec printenv sans operande + cut", "Bash", "docker exec c1 printenv | cut -d= -f1"],
+  ["compose exec sh -c echo", "Bash", "docker compose exec web sh -c 'echo ok'"],
+  ["compose run python -V", "Bash", "docker compose run --rm web python -V"],
+  // docker is not a program of the line
+  ["docker en argument", "Bash", "echo docker inspect c1"],
+  ["docker dans un grep", "Bash", "cat notes.md | grep docker"],
+  ["PS commentaire", "PowerShell", "docker ps # comment | docker exec c1 env"],
+  ["bash commentaire", "Bash", "docker ps # docker exec c1 env"],
+  ["commentaire avec pipe", "Bash", "docker inspect --format '{{.State.Status}}' c1 # | cut"],
+  ["docker dans une chaine", "Bash", "Write-Output 'docker inspect c1'"],
+  ["mot seul", "Bash", "echo docker"],
+  ["sans rapport", "Bash", "ls"],
+  // PowerShell tool
+  ["PS champ hors Env", "PowerShell", "docker inspect --format '{{.State.Status}}' c1"],
+  ["PS range Env + cut", "PowerShell", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1"],
+  ["PS config --services", "PowerShell", "docker compose config --services"],
+  ["PS exec whoami", "PowerShell", "docker exec c1 whoami"],
+];
+for (const [name, tool, command] of D5511_REFUSE) deny("#5511 docker " + name, tool, { command });
+for (const [name, tool, command] of D5511_PASS) pass("#5511 docker " + name, tool, { command });
+
+// The reason depends on the kind only: never the typed command, its container, its
+// template -- and nothing of it reaches the journal.
+{
+  const a = deny("#5511 motif : inspect, commande A", "Bash", { command: "docker inspect wtness-a1" });
+  const b = deny("#5511 motif : inspect, commande B", "Bash", { command: "podman container inspect other-b2" });
+  const t = deny("#5511 motif : inspect, gabarit tape", "Bash", { command: "docker inspect --format '{{json .Config.Env}}' wtness-d4" });
+  const c = deny("#5511 motif : compose", "Bash", { command: "docker compose -f wtness-c5.yml config" });
+  const e = deny("#5511 motif : exec", "Bash", { command: "docker exec wtness-e6 printenv PATH" });
+  check("#5511 motif inspect : la famille et la forme permise", /guard-credential-read \(#5047\)/.test(a.stderr) && /docker inspect/.test(a.stderr) && a.stderr.includes("{{.State.Status}}") && a.stderr.includes("cut -s -d= -f1"), JSON.stringify(a.stderr));
+  check("#5511 motif inspect : identique pour deux commandes differentes", a.stderr === b.stderr, JSON.stringify([a.stderr, b.stderr]));
+  check("#5511 motif compose : la famille et la forme permise", /docker compose config/.test(c.stderr) && c.stderr.includes("--services"), JSON.stringify(c.stderr));
+  check("#5511 motif exec : la famille et la forme permise", /docker exec env/.test(e.stderr) && e.stderr.includes("[ -n \"${VAR+x}\" ]"), JSON.stringify(e.stderr));
+  check(
+    "#5511 motif : ni le conteneur tape, ni le gabarit tape, ni la variable demandee",
+    !/wtness-a1|other-b2|wtness-c5|wtness-d4|wtness-e6|json \.Config\.Env|printenv PATH/.test(a.stderr + b.stderr + t.stderr + c.stderr + e.stderr),
+    JSON.stringify([a.stderr, t.stderr, c.stderr, e.stderr])
+  );
+  const journal = fs.readFileSync(LOG, "utf8");
+  check("#5511 journal : ni le conteneur tape ni la commande", !/wtness-a1|other-b2|wtness-c5|wtness-d4|wtness-e6/.test(journal), "a typed operand reached the journal");
+}
+
+// White-box pins: the template classes and the pass itself.
+{
+  const flat = (tpl) => {
+    const v = GUARD.dockerTemplateVerdict(tpl);
+    return ["env", "root", "holder", "unknown"].filter((k) => v[k]).join("+") || "safe";
+  };
+  const T5511 = [
+    ["{{.State.Status}}", "safe"],
+    ["{{.HostConfig.LogConfig.Type}} {{json .HostConfig.LogConfig.Config}}", "safe"],
+    ["{{json .Config.Labels}}", "safe"],
+    ["{{json .HostConfig}}", "safe"],
+    ["{{.Config.Env}}", "env"],
+    ["{{range .Config.Env}}{{println .}}{{end}}", "env"],
+    ["{{json .}}", "root"],
+    ["{{.Config}}", "holder"],
+    ["{{json .Spec.TaskTemplate.ContainerSpec}}", "holder"],
+    ["{{$x}}", "unknown"],
+    ["{{.Config.Env", "unknown"],
+  ];
+  let bad = "";
+  for (const [tpl, want] of T5511) {
+    const got = flat(tpl);
+    if (got !== want && !bad) bad = tpl + " -> " + got + " (wanted " + want + ")";
+  }
+  check("#5511 gabarit : " + T5511.length + " gabarits classes comme attendu", bad === "", bad);
+  const kind = (command, tool) => {
+    const r = GUARD.scanContainerEnv(command, tool || "Bash", 0);
+    return (r.hit ? r.hit.kind + "/" + r.hit.why : "null") + (r.doubtful ? " (doubt)" : "");
+  };
+  check("#5511 scanContainerEnv : inspect sans format", kind("docker inspect c1") === "docker-inspect/no-format", kind("docker inspect c1"));
+  check("#5511 scanContainerEnv : compose config", kind("docker compose config") === "docker-compose-config/full", kind("docker compose config"));
+  check("#5511 scanContainerEnv : exec env", kind("docker exec c1 env") === "docker-exec-env/tail", kind("docker exec c1 env"));
+  check("#5511 scanContainerEnv : hors cible, sans doute", kind("docker ps") === "null" && kind("echo docker inspect c1") === "null" && kind("docker ps", "PowerShell") === "null", "a non-target command is not null");
+}
+
+// Mutants: each witness loses its verdict on the mutant that removes the rule it pins.
+const D5511_PURE = [
+  ["inspect sans format", "Bash", "docker inspect c1"],
+  ["format range Env", "Bash", "docker inspect --format '" + D5511_ENV + "' c1"],
+  ["compose config", "Bash", "docker compose config"],
+  ["exec env", "Bash", "docker exec c1 env"],
+  ["exec printenv", "Bash", "docker exec c1 printenv"],
+  ["PS inspect sans format", "PowerShell", "docker inspect c1"],
+  ["PS compose config", "PowerShell", "docker compose config"],
+  ["PS exec env", "PowerShell", "docker exec c1 env"],
+];
+const MUTANT_5511_OFF = mutantHook(
+  "5511-family-off",
+  "const cenv = scanContainerEnv(text, tool, d);",
+  "const cenv = { hit: null, doubtful: false };"
+);
+check("#5511 mutant family-off loads (node --check)", spawnSync(process.execPath, ["--check", MUTANT_5511_OFF], { encoding: "utf8" }).status === 0, "mutant hook does not parse");
+for (const [name, tool, command] of D5511_PURE) {
+  check(
+    "#5511 mutant family-off laisse passer : " + name,
+    verdictOn(MUTANT_5511_OFF, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// The next stage read as "the names-only cut" whatever it is (the rule of the
+// stage removed): every refusal witness of the cut list loses its verdict.
+const MUTANT_5511_CUT = mutantHook(
+  "5511-cut-any",
+  "  const next = stages[s + 1];\n  if (!next || !next.words.length) return false;",
+  "  const next = stages[s + 1];\n  if (!next || !next.words.length) return false;\n  return true;"
+);
+check("#5511 mutant cut-any loads (node --check)", spawnSync(process.execPath, ["--check", MUTANT_5511_CUT], { encoding: "utf8" }).status === 0, "mutant hook does not parse");
+for (const [name, command] of [
+  ["range Env + sort avant cut", "docker inspect --format '" + D5511_ENV + "' c1 | sort | cut -d= -f1"],
+  ["cut champs 1,2", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1,2"],
+  ["cut champ 2", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f2"],
+  ["cut -c", "docker inspect --format '" + D5511_ENV + "' c1 | cut -c1-8"],
+  ["cut delim :", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d: -f1"],
+  ["head au lieu de cut", "docker inspect --format '" + D5511_ENV + "' c1 | head -5"],
+  ["|| n'est pas un pipe", "docker inspect --format '" + D5511_ENV + "' c1 || cut -d= -f1"],
+]) {
+  check(
+    "#5511 mutant cut-any laisse passer : " + name,
+    verdictOn(MUTANT_5511_CUT, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// `printenv NAME` read as cuttable (the operand rule removed): the value alone
+// would go through the cut.
+const MUTANT_5511_OPERAND = mutantHook("5511-printenv-operand", "cutOk = false;", "cutOk = true;");
+check("#5511 mutant printenv-operand loads (node --check)", spawnSync(process.execPath, ["--check", MUTANT_5511_OPERAND], { encoding: "utf8" }).status === 0, "mutant hook does not parse");
+for (const [name, command] of [
+  ["exec printenv NOM + cut", "docker exec c1 printenv PATH | cut -d= -f1"],
+  ["exec printenv deux noms + cut", "docker exec -u root c1 printenv PATH HOME | cut -d= -f1 -s"],
+]) {
+  check(
+    "#5511 mutant printenv-operand laisse passer : " + name,
+    verdictOn(MUTANT_5511_OPERAND, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// `split` in a template no longer seen: the value detached from its name would go
+// through the cut (`index (split . "=") 1` prints the value alone).
+const MUTANT_5511_SPLIT = mutantHook(
+  "5511-template-split",
+  'if (toks[i].t === "word" && toks[i].v === "split") out.split = true;',
+  "if (false) out.split = true;"
+);
+check("#5511 mutant template-split loads (node --check)", spawnSync(process.execPath, ["--check", MUTANT_5511_SPLIT], { encoding: "utf8" }).status === 0, "mutant hook does not parse");
+check(
+  "#5511 mutant template-split laisse passer : range Env + split + cut",
+  verdictOn(MUTANT_5511_SPLIT, "Bash", {
+    command: "docker inspect --format '{{range .Config.Env}}{{printf \"%s\\n\" (index (split . \"=\") 1)}}{{end}}' c1 | cut -d= -f1",
+  }) === 0,
+  "witness is not discriminating: mutant does not load or still denies it"
+);
+// `env … cmd` read as a dump again (the command operand of env no longer seen):
+// the allowed witnesses of the census lose their verdict -- they pin an
+// allowance, not an oversight.
+const MUTANT_5511_ENVCMD = mutantHook(
+  "5511-env-command",
+  "if (j < words.length && !words[j].cmdPos) dumps = false;",
+  "if (false) dumps = false;"
+);
+check("#5511 mutant env-command loads (node --check)", spawnSync(process.execPath, ["--check", MUTANT_5511_ENVCMD], { encoding: "utf8" }).status === 0, "mutant hook does not parse");
+for (const [name, command] of [
+  ["exec env -u + commande", "docker exec c1 env -u GH_TOKEN gh api user"],
+  ["exec sh -lc env -u", "docker exec -u hermes hermes sh -lc 'env -u GH_TOKEN gh api user --jq .login' 2>&1"],
+]) {
+  check(
+    "#5511 mutant env-command refuse : " + name,
+    verdictOn(MUTANT_5511_ENVCMD, "Bash", { command }) === 2,
+    "witness lost its verdict on the env-command mutant"
+  );
+}
+
+// Time witnesses: the family reads every docker word of the line once. Census of
+// the 23/12: 4770 commands in 1469 ms, max 17.8 ms per command.
+timed("#5511 : 2000 `docker ps; ` puis `docker exec c1 env` (18 Ko)", "Bash", { command: "docker ps; ".repeat(2000) + "docker exec c1 env" }, 2);
+timed("#5511 : 2000 `docker inspect --format '{{.State.Status}}' c1; ` (84 Ko)", "Bash", { command: "docker inspect --format '{{.State.Status}}' c1; ".repeat(2000) }, 0);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

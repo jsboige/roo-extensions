@@ -35,6 +35,10 @@ La casse n'importe pas ; le préfixe du chemin non plus (`~`, `$HOME`, `$env:USE
 **Outils couverts :** `Read` (le chemin), `Bash` et `PowerShell` (un verbe d'affichage dont la cible
 est un opérande de son segment).
 
+> Hors fichiers, une seconde cible depuis #5511 : l'**environnement d'un conteneur** imprimé par
+> `docker`/`podman` (`inspect`, `compose config`, `exec … env|printenv`) — voir la section
+> « Famille docker/podman » en fin de document.
+
 **Verbes :** `cat`, `type`, `Get-Content`, `gc`, `sls`, `Select-String`, `strings` — la liste de
 l'issue — **plus `head`, `tail`, `less`, `more`, `nl`** (ajout de cette lane : ces verbes impriment
 un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot). Sont reconnus : le
@@ -2560,3 +2564,91 @@ dit si la garde a intercepté de vrais affichages et si les sauvegardes doivent 
 La vérification sur un **vrai** fichier de clés se fait au déploiement par le propriétaire du siège,
 **sortie dirigée vers un compteur** (`--project <fichier> | Measure-Object -Line`, jamais affichée) —
 les tests de cette PR ne lisent que des fixtures synthétiques.
+
+## Famille docker/podman — inspect Env, compose config, exec env (#5511)
+
+**Décision :** commentaire du mainteneur 7984913059 sur l'issue #5511 (option a, 23/12) — la garde
+refuse les commandes docker/podman qui impriment l'environnement d'un conteneur et donne la forme
+permise ; elle ne montre jamais une valeur. Portée par `myia-po-2027:roo-extensions`.
+
+**Refusé — trois formes.**
+
+| Forme | Refus quand |
+| --- | --- |
+| `docker inspect`, `docker container inspect`, `podman inspect` (aussi `image inspect`) | pas de `--format`, **ou** gabarit Go qui atteint `Env`, un porteur d'`Env` (`.Config` à la racine, `.ContainerConfig`, `Spec` / `TaskTemplate` / `ContainerSpec`), la racine (`{{json .}}`), ou gabarit non analysable (variable non liée, action non fermée, `$` ou accent grave hors guillemets simples) |
+| `docker compose config`, `docker-compose config`, `podman compose config` | pas d'option « noms seuls » |
+| `docker exec <c> env` ou `printenv` (aussi `compose exec` / `run`, `container exec`) | `env` sans commande à lancer, ou `printenv` |
+
+**Permises.**
+
+- Un gabarit hors `Env` : `{{.State.Status}}`, `{{.HostConfig.PortBindings}}`, `{{.Config.Image}}`,
+  `{{json .Config.Labels}}`, `{{.HostConfig.LogConfig.Config}}` (options du pilote de logs : seul
+  `.Config` **à la racine** est un porteur d'`Env`).
+- `compose config --services|--images|--volumes|--quiet|-q`, et `config --help` (l'aide, pas la
+  configuration).
+- La sortie **coupée aux noms par l'étage `cut` suivant** : `| cut -d= -f1` (`-s` admis, les options
+  sont fermées). Restent refusés : un `sort` ou `head` avant le `cut`, `-f2`, `-f1,2`, `-c1-8`,
+  `-d:`, `--complement`, un opérande fichier, `|| cut`, un gabarit qui `split` la valeur de son nom
+  (`index (split . "=") 1` : la valeur seule sort, le `cut` n'y retire rien), et la racine ou un
+  porteur suivi du `cut` (leur sortie n'est pas au format `NOM=valeur`).
+- Toute commande d'exec qui n'est pas un affichage d'environnement.
+- `env -u NOM cmd …` (aussi `env NOM=v cmd …`, `env -- cmd …`) : `env` règle l'environnement de la
+  commande et n'imprime rien. `env` seul, `env -u NOM` seul, `env NOM=v` seul, `env | …` restent
+  refusés.
+- `env | cut -d= -f1` et `printenv | cut -d= -f1`, y compris dans le corps d'un `sh -c` d'exec.
+
+**`printenv NOM | cut -d= -f1` reste refusé.** `printenv NOM` imprime la valeur seule, sans `NOM=`
+devant : le `cut` à la limite `=` n'y retire rien. Mesure du 23/12 avec le `cut` de Git Bash :
+`printf 'value-without-eq\n' | cut -d= -f1` rend `value-without-eq` ; `printf 'part1=part2\n' | cut
+-d= -f1` rend `part1`. L'étage `cut` n'est admis que sur une sortie au format `NOM=valeur`.
+
+**Le motif** dépend du genre seul (`docker-inspect`, `docker-compose-config`, `docker-exec-env`) :
+première ligne = la garde, la famille et « jamais l'afficher brut » ; puis « A la place : » et les
+formes permises (un champ hors `Env`, les noms seuls par `cut -s -d= -f1`, `--services`, une
+présence `[ -n "${VAR+x}" ]`). La commande tapée, son conteneur et son gabarit ne sont recopiés ni
+dans le motif ni dans le journal (`DENY` porte `publicName` du genre).
+
+**Résidu mesuré du `cut` sur une valeur multi-lignes** (Git Bash, 23/12) : `printf 'A=1\nPEM=line1==\n
+line2\nline3\n' | cut -d= -f1` rend `A`, `PEM`, `line2`, `line3` — les lignes de continuation d'une
+valeur multi-lignes (bloc PEM) passent entières. Avec `-s`, elles sont supprimées (`A`, `PEM`) : le
+motif propose `cut -s -d= -f1`, la garde admet les deux.
+
+**Hors décision — non couverts (résidu déclaré).** `docker run … env`, `docker stack config`,
+`cat /proc/1/environ` dans un exec, l'entrée standard d'un exec (`docker exec -i …`), `iex`
+(PowerShell), un opérande `$(…)` **non cité** d'un inspect (`docker inspect $(docker ps -q)
+--format …` : la parenthèse ferme l'étage sur `$`, l'inspect est refusé sans format même si le
+gabarit est inoffensif — 1 appel en 7 jours), et les réductions en noms propres à PowerShell
+(`… | ForEach-Object { ($_ -split '=')[0] }`), qui ne sont pas l'étage `cut` et restent refusées.
+
+**Lecture.** Sur les mots de `bashWords` (les deux outils) : un mot de programme `docker`/`podman`
+en position de programme — premier mot de l'étage, chaîne d'enveloppes (`sudo`, `env`, `timeout`,
+`xargs`…), une affectation PowerShell `$x =` —, puis les mots de sa commande simple jusqu'au prochain
+opérateur (`| ; & ( )`, fin de ligne ; une redirection ne coupe pas l'étage). Les enveloppes
+(`bash -c`, `powershell -Command`, `cmd /c`, `$(…)`, accents graves, guillemets collés) sont relues
+par les passes existantes. Un doute d'analyse est compté `UNPARSED` et la ligne passe, sauf
+lecture fermée sur un mot `env`/`printenv` douteux (refus).
+
+**Census de 7 jours avant livraison** (23/12, store du RSM, lecture seule, fenêtre
+`2026-12-16T18:40Z` → `2026-12-23T18:40Z`) : **4 770** commandes shell (`Bash`/`PowerShell`) qui
+nomment docker/podman, **0** refusée par la garde de `main`, **37** refusées par la nouvelle famille
+sur les commandes **complètes** — 15 gabarits d'`inspect` qui atteignent `Env`, 17 `exec printenv
+<NOM>`, 4 `compose config` complet, **1 sur-refus** (l'opérande `$(…)` non cité ci-dessus). Le
+census a montré quatre formes refusées à tort ; elles sont permises et portées par des témoins
+marqués « census » dans la suite : `env -u GH_TOKEN … gh api user` (env retire une variable),
+`env | cut -d= -f1` dans un `sh -c` d'exec, `{{json .HostConfig.LogConfig.Config}}`,
+`compose config --help`. Temps, sur le garde final : 4 796 commandes en 1 338 ms, 15,2 ms au plus
+par commande.
+
+**Troncature du store.** Le store coupe une commande longue à ~403 caractères et met `...` au
+milieu : 2 793 des 4 770 commandes ont 395 caractères ou plus (2 750 avec `...` au-delà de 400). Sur
+le texte tronqué, 165 commandes sont refusées — un gabarit coupé n'est pas analysable ; ce nombre
+ne dit rien de la commande réelle, que le store ne garde pas, et n'entre pas dans le compte
+ci-dessus. Le chiffre de 37 porte donc sur les seules commandes lisibles ; le vrai total des 7
+jours est compris entre 37 et 202.
+
+**Suite.** Un refus et un passage par forme, sous `Bash` et sous `PowerShell` (`D5511_REFUSE`,
+`D5511_PASS`) ; le motif (identique pour deux commandes du même genre, sans conteneur ni gabarit
+tapés) ; le journal ; des vérifications en boîte blanche (`dockerTemplateVerdict`,
+`scanContainerEnv`) ; cinq mutants (`5511-family-off`, `5511-cut-any`, `5511-printenv-operand`,
+`5511-template-split`, `5511-env-command`) ; deux témoins de temps (2 000 `docker ps;`,
+2 000 `docker inspect --format`).

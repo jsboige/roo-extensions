@@ -5773,6 +5773,653 @@ function quotedWordView(text, tool) {
 // touche : NEL n'y est pas une fin d'instruction.
 const PS_NEL_BLANK_RE = new RegExp("[" + PS_SP.replace("\\s", "") + "]", "g");
 
+// --- #5511 : famille docker/podman -- inspect Env, compose config, exec env ---
+//
+// Decision du mainteneur (commentaire 7984913059, option a) : la garde refuse
+// les commandes docker/podman qui impriment l'environnement d'un conteneur et
+// donne la forme permise ; le motif ne recopie jamais la commande tapee.
+//   REFUSE : `docker inspect` / `docker container inspect` / `podman inspect`
+//            sans `--format`, ou dont le gabarit atteint `Env` (ou n'est pas
+//            analysable : `$`, accent grave, gabarit non ferme) ;
+//            `docker compose config`, `docker-compose config`, `podman compose
+//            config` sans option qui ne rend que des noms ;
+//            `docker exec <c> env` / `printenv` (et `compose exec|run`).
+//   PERMIS : un gabarit hors Env (`{{.State.Status}}`, `{{.HostConfig.
+//            PortBindings}}`, `{{.Config.Image}}`, `{{.HostConfig.LogConfig.
+//            Config}}` : options du pilote de logs, pas un porteur d'Env ;
+//            seul `.Config` a la racine, `.ContainerConfig`, `Spec` /
+//            `TaskTemplate` / `ContainerSpec` portent Env) ; `compose config
+//            --services|--images|--volumes|--quiet|-q|--help` ; la sortie
+//            coupee aux noms seuls par l'etage `cut` SUIVANT (`| cut -d= -f1`,
+//            regle `dockerCutFollows`, aussi dans le corps d'un exec) ; une
+//            commande quelconque d'exec ; `env -u NAME cmd …` (env retire une
+//            variable pour la commande et n'imprime rien — `env` seul ou
+//            `env | …` reste refuse).
+//
+// Lecture sur les mots de `bashWords` (les deux outils) : un mot de programme
+// docker/podman en position de programme (premier mot de l'etage, chaine
+// d'enveloppes bash, ou affectation PowerShell `$x = `), puis les mots de sa
+// commande simple jusqu'au prochain operateur de controle (`| ; & ( )` ou fin
+// de ligne ; une redirection ne coupe pas l'etage, son operande est ecarte).
+// Mesure du 23/12 (census 7 jours : 4770 commandes docker/podman, dont 2793
+// tronquees par le store a ~403 caracteres ; 37 refusees sur commandes
+// completes : 36 affichages reels, 1 sur-refus) : les formes ci-dessus sont
+// celles que le census a montrees refusees a tort. Residu mesure : l'operande
+// `$(…)` NON cite d'un inspect (`docker inspect $(docker ps -q) --format …`)
+// ferme l'etage sur `$` et l'inspect est refuse en no-format meme si le
+// gabarit est inoffensif (1 appel en 7 jours).
+// Formes hors decision, non couvertes (residu declare, doc) : `docker run …
+// env`, `docker stack config`, `cat /proc/1/environ`, stdin d'exec, `iex`.
+const DOCKER_PROGRAM_RE = /^(?:docker|podman|docker-compose|podman-compose)$/;
+const DOCKER_ENV_PROGS = new Set(["env", "printenv"]);
+const DOCKER_TOP_WORDS = new Set(["inspect", "container", "image", "compose", "exec"]);
+const DOCKER_COMPOSE_WORDS = new Set(["config", "exec", "run"]);
+const DOCKER_GLOBAL_VALUE = new Set([
+  "-c", "--context", "--config", "-l", "--log-level", "--host", "--tlscacert",
+  "--tlscert", "--tlskey", "--root", "--runroot", "--connection", "--url",
+  "--identity", "--storage-driver", "--tmpdir", "--runtime", "--network-cmd-path",
+  "--conmon", "--hooks-dir", "--db-backend", "--registries-conf", "--imagestore",
+  "--volumestore", "--signature-policy", "--storage-opt", "--userns", "--authfile",
+  "--cert-dir", "--cgroup-manager", "--cni-config-dir", "--events-backend",
+  "--infra-command", "--infra-image",
+]);
+const DOCKER_GLOBAL_BOOL = new Set(["-D", "--debug", "--tls", "--tlsverify", "--version", "-v", "--remote", "-r", "--help", "-h"]);
+const DOCKER_COMPOSE_GLOBAL_VALUE = new Set([
+  "-f", "--file", "-p", "--project-name", "--profile", "--env-file",
+  "--project-directory", "-c", "--context", "-H", "--host", "--log-level",
+  "--ansi", "--progress", "--parallel", "--tlscacert", "--tlscert", "--tlskey",
+  "--config", "--root", "--connection", "--url", "--identity", "--storage-driver",
+]);
+const DOCKER_COMPOSE_GLOBAL_BOOL = new Set(["-D", "--debug", "--tls", "--tlsverify", "--version", "-v", "--help", "-h", "--compatibility", "--verbose", "--no-ansi", "--all-resources"]);
+const DOCKER_COMPOSE_NAMES_ONLY = new Set(["--services", "--images", "--volumes", "--quiet", "-q"]);
+const DOCKER_COMPOSE_VALUES_OUT = new Set(["--environment", "--variables"]);
+const DOCKER_EXEC_VALUE = new Set([
+  "-e", "--env", "--env-file", "--env-list", "--env-from-file", "-u", "--user",
+  "-w", "--workdir", "--detach-keys", "--userns", "-h", "--hostname", "--index",
+  "--entrypoint", "--name", "-n", "-p", "--publish", "-v", "--volume",
+  "--cap-add", "--cap-drop", "--label", "--pull", "--platform",
+  "--preserve-envlist", "--preserve-env-list", "--ssh", "--tail",
+]);
+const DOCKER_EXEC_BOOL = new Set([
+  "-d", "--detach", "-i", "--interactive", "-t", "--tty", "--privileged", "--rm",
+  "--no-deps", "--service-ports", "--use-aliases", "--remove-orphans", "--build",
+  "--quiet", "-q", "-T", "--no-tty", "--list", "-l", "--preserve-env",
+  "--systemd", "-s", "--publish-all", "-P", "--no-healthcheck", "--canonical",
+]);
+// Porteurs d'Env cites par leur DERNIER segment, a quelque profondeur que ce
+// soit (un swarm imbrique Spec / TaskTemplate / ContainerSpec). `.Config` ne
+// compte qu'a la racine : `.HostConfig.LogConfig.Config` (options du pilote de
+// logs) est hors Env.
+const DOCKER_HOLDER_KEYS = new Set(["spec", "containerspec", "tasktemplate"]);
+const DOCKER_ROOT_HOLDER_KEYS = new Set(["config", "containerconfig"]);
+const DOCKER_ENV_TOKEN_RE = /(?:^|[\s;|&()'"`])(?:[^\s;|&()'"`]*[\\/])?(?:env|printenv)(?:\.[a-z]+)?(?=$|[\s;|&()'"`])/i;
+// Redirections d'un blanc entre deux mots (`2>&1`, `>`, `>>`, `&>`, `<<-`…).
+const DOCKER_GAP_REDIR_RE = /\d*(?:&>>?|<<<|<<-?|<>|>&\d*|<&\d*|>>?\|?)/g;
+
+function dockerBaseName(value) {
+  const s = String(value).replace(/\\/g, "/");
+  return s.slice(s.lastIndexOf("/") + 1).toLowerCase().replace(/\.(?:exe|com|cmd|bat)$/, "");
+}
+
+// Incidences des mots d'une ligne : etages separes par un operateur de controle
+// (`| ; & ( )`, accolade, fin de ligne) ; l'operande d'une redirection est
+// ecarte (il reste dans l'etage, marque `operand: true` pour le saut).
+function dockerStages(text, words) {
+  const stages = [];
+  let cur = null;
+  let skipOperand = false;
+  let comment = false;
+  for (let j = 0; j < words.length; j += 1) {
+    const w = words[j];
+    if (j === 0) {
+      DOCKER_GAP_REDIR_RE.lastIndex = 0;
+      if (DOCKER_GAP_REDIR_RE.test(text.slice(0, w.start))) skipOperand = true;
+    }
+    if (j > 0) {
+      const gap = text.slice(words[j - 1].end, w.start);
+      if (comment && /[\r\n]/.test(gap)) comment = false;
+      if (!comment) {
+        DOCKER_GAP_REDIR_RE.lastIndex = 0;
+        const hadRedir = DOCKER_GAP_REDIR_RE.test(gap);
+        const rest = gap.replace(DOCKER_GAP_REDIR_RE, "");
+        if (/[|;&()\r\n]/.test(rest)) { cur = null; skipOperand = false; }
+        else if (hadRedir) skipOperand = true;
+      }
+    }
+    if (comment) continue;
+    if (!w.quoted && w.value.charAt(0) === "#") { comment = true; cur = null; skipOperand = false; continue; }
+    if (w.value === "{" || w.value === "}") { cur = null; skipOperand = false; continue; }
+    if (!cur) { cur = { words: [] }; stages.push(cur); }
+    if (skipOperand) { skipOperand = false; continue; }
+    cur.words.push({ w: w, idx: j });
+  }
+  return stages;
+}
+
+// Avance sur les mots-options ; rend le premier mot non-option et le drapeau
+// `unknown` (option hors liste : son eventuel operande n'est pas reconnu).
+function dockerSkipOpts(words, from, valueSet, boolSet) {
+  let j = from;
+  let unknown = false;
+  while (j < words.length) {
+    const v = words[j].value;
+    if (v === "--") { j += 1; break; }
+    if (v.length < 2 || v.charAt(0) !== "-") break;
+    if (v.indexOf("=") !== -1) { j += 1; continue; }
+    const lv = v.toLowerCase();
+    if (valueSet.has(lv)) { j += 2; continue; }
+    if (boolSet.has(lv)) { j += 1; continue; }
+    if (v.charAt(1) !== "-" && v.length > 2 && dockerShortCluster(v, valueSet, boolSet)) { j += 1; continue; }
+    unknown = true;
+    j += 1;
+  }
+  return { j: j, unknown: unknown };
+}
+// Amas de drapeaux courts (`-it`, `-uroot`, `-eFOO=1`) : chaque lettre avant
+// la derniere est un booleen court, la derniere un booleen ou une option a
+// valeur (la valeur est collee).
+function dockerShortCluster(v, valueSet, boolSet) {
+  const chars = v.slice(1);
+  for (let i = 0; i < chars.length; i += 1) {
+    const s = "-" + chars[i];
+    if (boolSet.has(s)) continue;
+    if (i === chars.length - 1 && valueSet.has(s)) return true;
+    return false;
+  }
+  return true;
+}
+
+function dockerTopParse(argv) {
+  const g = dockerSkipOpts(argv, 0, DOCKER_GLOBAL_VALUE, DOCKER_GLOBAL_BOOL);
+  let j = g.j;
+  let v = j < argv.length ? argv[j].value.toLowerCase() : "";
+  // Option globale hors liste : on suppose qu'elle a pris le mot suivant pour
+  // valeur et que le sous-commande est celui d'apres.
+  if (g.unknown && !DOCKER_TOP_WORDS.has(v)) {
+    const g2 = dockerSkipOpts(argv, j + 1, DOCKER_GLOBAL_VALUE, DOCKER_GLOBAL_BOOL);
+    const c = g2.j < argv.length ? argv[g2.j].value.toLowerCase() : "";
+    if (DOCKER_TOP_WORDS.has(c)) { j = g2.j; v = c; }
+  }
+  return { verb: v, rest: argv.slice(j + 1) };
+}
+
+function dockerComposeParse(argv) {
+  const g = dockerSkipOpts(argv, 0, DOCKER_COMPOSE_GLOBAL_VALUE, DOCKER_COMPOSE_GLOBAL_BOOL);
+  let j = g.j;
+  let v = j < argv.length ? argv[j].value.toLowerCase() : "";
+  if (g.unknown && !DOCKER_COMPOSE_WORDS.has(v)) {
+    const g2 = dockerSkipOpts(argv, j + 1, DOCKER_COMPOSE_GLOBAL_VALUE, DOCKER_COMPOSE_GLOBAL_BOOL);
+    const c = g2.j < argv.length ? argv[g2.j].value.toLowerCase() : "";
+    if (DOCKER_COMPOSE_WORDS.has(c)) { j = g2.j; v = c; }
+  }
+  return { verb: v, rest: argv.slice(j + 1) };
+}
+
+// --- gabarit Go d'un `--format` -------------------------------------------------
+// Classes : root (l'objet entier), env (le tableau Env ou sa descendance),
+// holder (un objet qui CONTIENT Env : `.Config` a la racine, ContainerConfig,
+// Spec, TaskTemplate, ContainerSpec), unknown (variable non liee, corps de
+// define). `safe` = hors de ces classes.
+function dockerPathClass(segs) {
+  const low = [];
+  for (let i = 0; i < segs.length; i += 1) {
+    const s = segs[i].toLowerCase();
+    if (s === "env") return "env";
+    low.push(s);
+  }
+  if (!low.length) return "safe";
+  const last = low[low.length - 1];
+  if (DOCKER_HOLDER_KEYS.has(last)) return "holder";
+  if (low.length === 1 && DOCKER_ROOT_HOLDER_KEYS.has(last)) return "holder";
+  return "safe";
+}
+
+// Actions `{{ … }}` (chaines, caracteres bruts et runes sautes) ; `null` =
+// action non fermee.
+function dockerTplActions(tpl) {
+  const out = [];
+  const n = tpl.length;
+  let i = 0;
+  while (i < n) {
+    const open = tpl.indexOf("{{", i);
+    if (open < 0) break;
+    let j = open + 2;
+    let close = -1;
+    while (j < n) {
+      const c = tpl[j];
+      if (c === '"' || c === "`" || c === "'") {
+        const q = c;
+        j += 1;
+        while (j < n && tpl[j] !== q) { if (tpl[j] === "\\") j += 1; j += 1; }
+        if (j >= n) break;
+        j += 1;
+        continue;
+      }
+      if (c === "}" && tpl[j + 1] === "}") { close = j; break; }
+      j += 1;
+    }
+    if (close < 0) { out.push(null); break; }
+    out.push(tpl.slice(open + 2, close));
+    i = close + 2;
+  }
+  return out;
+}
+
+const DOCKER_TPL_TOKEN_RE = /\s+|("(?:[^"\\]|\\.)*"?|`[^`]*`?)|('(?:[^'\\]|\\.)*'?)|(:=|[(),=|])|(\$\.[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*|\$[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*|\$|\.(?=[A-Za-z_])[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*|\.)|(-?[0-9][0-9A-Za-z_.]*)|([A-Za-z_][A-Za-z0-9_]*)|(.)/g;
+
+function dockerTplTokens(src) {
+  const out = [];
+  DOCKER_TPL_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = DOCKER_TPL_TOKEN_RE.exec(src)) !== null) {
+    if (m[0] === "") { DOCKER_TPL_TOKEN_RE.lastIndex += 1; continue; }
+    if (m[1] !== undefined || m[2] !== undefined) { out.push({ t: "str" }); continue; }
+    if (m[3] !== undefined) { out.push({ t: "p", v: m[3] }); continue; }
+    if (m[4] !== undefined) { out.push({ t: "path", v: m[4] }); continue; }
+    if (m[5] !== undefined) { out.push({ t: "num" }); continue; }
+    if (m[6] !== undefined) { out.push({ t: "word", v: m[6] }); continue; }
+    if (m[7] !== undefined) { out.push({ t: "op" }); continue; }
+  }
+  return out;
+}
+
+// Analyse du gabarit : chaque chemin ou variable cite est classe ; un chemin
+// sous la portee d'un `range`/`with` se resout contre la valeur de l'objet de
+// portee (`.`), une variable non liee est `unknown` (refus).
+function dockerTemplateVerdict(tpl) {
+  const out = { env: false, root: false, holder: false, unknown: false, split: false };
+  const mark = (cls) => { if (cls !== "safe") out[cls] = true; };
+  const rank = { safe: 0, root: 1, holder: 2, unknown: 3, env: 4 };
+  const worst = (a, b) => (rank[b] > rank[a] ? b : a);
+  const stack = [{ ctx: "root", vars: new Map() }];
+  const top = () => stack[stack.length - 1];
+  const lookup = (name) => {
+    for (let k = stack.length - 1; k >= 0; k -= 1) {
+      if (stack[k].vars.has(name)) return stack[k].vars.get(name);
+    }
+    return "unknown";
+  };
+  const resolvePath = (v) => {
+    let base;
+    let rest = "";
+    if (v.charAt(0) === "$") {
+      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?(.*)$/.exec(v);
+      rest = m[2];
+      base = m[1] ? lookup("$" + m[1]) : "root";
+    } else {
+      rest = v.slice(1);
+      base = top().ctx;
+    }
+    const segs = rest ? (rest.charAt(0) === "." ? rest.slice(1) : rest).split(".") : [];
+    if (base === "root") return segs.length ? dockerPathClass(segs) : "root";
+    if (base === "safe") return "safe";
+    return base;
+  };
+  // Evalue une suite de jetons a partir de `from` ; reconnait une declaration
+  // `$x [, $y] := pipeline` et lie les variables a la classe du resultat.
+  const evalTokens = (toks, from) => {
+    let i = from;
+    let cls = "safe";
+    const vars = [];
+    while (i < toks.length && toks[i].t === "path" && /^\$[A-Za-z_]/.test(toks[i].v)) {
+      vars.push(toks[i].v.split(".")[0]);
+      i += 1;
+      if (toks[i] && toks[i].t === "p" && toks[i].v === ",") { i += 1; continue; }
+      break;
+    }
+    let decl = false;
+    if (vars.length && toks[i] && toks[i].t === "p" && (toks[i].v === ":=" || toks[i].v === "=")) { decl = true; i += 1; }
+    else if (vars.length) { i = from; vars.length = 0; }
+    for (; i < toks.length; i += 1) {
+      // `split` detache la valeur de son nom (`index (split . "=") 1`) : un
+      // `cut -d= -f1` suivant ne retirerait alors rien.
+      if (toks[i].t === "word" && toks[i].v === "split") out.split = true;
+      if (toks[i].t !== "path") continue;
+      const c = resolvePath(toks[i].v);
+      cls = worst(cls, c);
+      mark(c);
+    }
+    if (decl) {
+      for (let k = 0; k < vars.length; k += 1) top().vars.set(vars[k], cls);
+    }
+    return cls;
+  };
+  const actions = dockerTplActions(tpl);
+  for (let a = 0; a < actions.length; a += 1) {
+    const src = actions[a];
+    if (src === null) { out.unknown = true; break; }
+    const toks = dockerTplTokens(src);
+    if (!toks.length) continue;
+    const kw = toks[0].t === "word" ? toks[0].v : "";
+    if (kw === "end") { if (stack.length > 1) stack.pop(); else out.unknown = true; continue; }
+    if (kw === "else") {
+      if (toks[1] && toks[1].t === "word" && toks[1].v === "if") evalTokens(toks, 2);
+      continue;
+    }
+    if (kw === "range" || kw === "with") {
+      const cls = evalTokens(toks, 1);
+      stack.push({ ctx: cls, vars: new Map() });
+      continue;
+    }
+    if (kw === "if") {
+      evalTokens(toks, 1);
+      stack.push({ ctx: top().ctx, vars: new Map() });
+      continue;
+    }
+    if (kw === "define") { stack.push({ ctx: "unknown", vars: new Map() }); continue; }
+    if (kw === "template") { evalTokens(toks, 2); continue; }
+    if (kw === "block") { stack.push({ ctx: evalTokens(toks, 2), vars: new Map() }); continue; }
+    evalTokens(toks, 0);
+  }
+  return out;
+}
+
+// Le mot `--format` est-il lisible (aucune substitution du shell dedans) ?
+// Un `$` ou un accent grave hors guillemets simples est expanse par bash ou
+// PowerShell : le gabarit recu n'est pas celui qu'on lit.
+function dockerFormatReadable(fw) {
+  const v = fw.value;
+  if (v.indexOf("$") === -1 && v.indexOf("`") === -1) return true;
+  return /^\$?'/.test(fw.raw);
+}
+
+function dockerInspectVerdict(rest, text) {
+  let hasFormat = false;
+  let formatWord = null;
+  for (let j = 0; j < rest.length; j += 1) {
+    const w = rest[j];
+    const v = w.value;
+    if (v === "--format" || v === "-f") {
+      hasFormat = true;
+      const nw = rest[j + 1];
+      formatWord = nw ? { value: nw.value, raw: text.slice(nw.start, nw.end) } : { value: "", raw: "" };
+      j += 1;
+      continue;
+    }
+    if (v.indexOf("--format=") === 0) {
+      hasFormat = true;
+      const rw = text.slice(w.start, w.end);
+      formatWord = { value: v.slice("--format=".length), raw: rw.slice(rw.indexOf("=") + 1) };
+      continue;
+    }
+    if (/^-f./.test(v) && v.indexOf("--") !== 0) {
+      hasFormat = true;
+      const rw = text.slice(w.start, w.end);
+      let raw = rw.slice(2);
+      let val = v.slice(2);
+      if (raw.charAt(0) === "=") { raw = raw.slice(1); val = v.slice(3); }
+      formatWord = { value: val, raw: raw };
+      continue;
+    }
+    if (v === "--type") { j += 1; continue; }
+  }
+  if (!hasFormat) return { kind: "docker-inspect", why: "no-format", cutable: false };
+  if (!dockerFormatReadable(formatWord)) return { kind: "docker-inspect", why: "unreadable", cutable: false };
+  const t = dockerTemplateVerdict(formatWord.value);
+  if (t.env || t.root || t.holder || t.unknown) {
+    const why = t.env ? "format-env" : t.unknown ? "format-unknown" : "format-object";
+    return { kind: "docker-inspect", why: why, cutable: t.env && !(t.root || t.holder || t.unknown || t.split) };
+  }
+  return null;
+}
+
+function dockerComposeConfigVerdict(rest) {
+  let names = false;
+  let out = false;
+  for (let j = 0; j < rest.length; j += 1) {
+    const v = rest[j].value.toLowerCase();
+    if (v === "-h" || v === "--help") return null;
+    if (DOCKER_COMPOSE_NAMES_ONLY.has(v)) names = true;
+    if (DOCKER_COMPOSE_VALUES_OUT.has(v) || /^--(?:environment|variables)=/.test(v)) out = true;
+  }
+  if (names && !out) return null;
+  return { kind: "docker-compose-config", why: out ? "environment" : "full", cutable: false };
+}
+
+// Le texte (commande d'un conteneur, sans le nom du conteneur) AFFICHE-t-il
+// l'environnement ? `printenv`, toujours ; `env` seulement sans commande a
+// lancer (`env`, `env -u NAME`, `env NAME=v`, `env | …` impriment) ;
+// `env -u NAME cmd …` lance la commande et n'imprime rien. La sortie d'un
+// dump `NAME=valeur` taillee par le `cut` suivant est admise (regle
+// `dockerCutFollows`) ; `printenv NOM` n'imprime que la VALEUR seule, un
+// `cut -d= -f1` n'y protegerait rien : jamais admis (cutOk false).
+// Position de programme via `bashCommandWord`, corps de shell relus par
+// `bashBodies` ; au-dela de la borne, position non tranchee : lecture fermee
+// sur le mot. Rend { dump, cutOk }.
+function dockerEnvProgram(text, depth) {
+  const none = { dump: false, cutOk: false };
+  if (!text || !/(?:env|printenv)/i.test(text)) return none;
+  let doubt = false;
+  const words = bashWords(text, null);
+  const stages = dockerStages(text, words);
+  for (let s = 0; s < stages.length; s += 1) {
+    const items = stages[s].words;
+    for (let t = 0; t < items.length; t += 1) {
+      const base = dockerBaseName(items[t].w.value);
+      if (!DOCKER_ENV_PROGS.has(base)) continue;
+      const verdict = bashCommandWord(words, items[t].idx);
+      if (verdict === "doubt") { doubt = true; continue; }
+      if (!verdict) continue;
+      let dumps = true;
+      let cutOk = true;
+      if (base === "env") {
+        // Options et affectations passees, le mot qui suit est-il une commande ?
+        let j = items[t].idx + 1;
+        while (j < words.length) {
+          const v = words[j].value;
+          if (words[j].cmdPos || v === "--") break;
+          if (v.charAt(0) === "-" && v.length > 1) {
+            // Options a valeur separee : -u / -C / -S (et leur forme longue).
+            if (/^(?:-[uCS]|--(?:unset|chdir|split-string))$/i.test(v) && !(words[j + 1] && words[j + 1].cmdPos)) j += 1;
+            j += 1;
+            continue;
+          }
+          if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(v)) { j += 1; continue; }
+          break;
+        }
+        if (j < words.length && !words[j].cmdPos) dumps = false;
+      } else {
+        // `printenv NOM` : la valeur seule sort ; `--` termine les options.
+        let dashdash = false;
+        for (let j = items[t].idx + 1; j < words.length && !words[j].cmdPos; j += 1) {
+          const v = words[j].value;
+          if (dashdash) { cutOk = false; break; }
+          if (v === "--") { dashdash = true; continue; }
+          if (v.charAt(0) === "-" && v.length > 1) continue;
+          cutOk = false;
+          break;
+        }
+      }
+      if (dumps && !(cutOk && dockerCutFollows(text, words, stages, s))) return { dump: true, cutOk: cutOk };
+    }
+  }
+  if ((depth || 0) < PS_REREAD_MAX_DEPTH) {
+    const bodies = bashBodies(text, 0);
+    for (let k = 0; k < bodies.length; k += 1) {
+      const r = dockerEnvProgram(bodies[k], (depth || 0) + 1);
+      if (r.dump) return r;
+    }
+  } else if (bashBodies(text, 0).length > 0) {
+    doubt = true;
+  }
+  if (doubt && DOCKER_ENV_TOKEN_RE.test(text)) return { dump: true, cutOk: false };
+  return none;
+}
+
+// `docker exec …` : options sautees, le premier mot non-option est le
+// conteneur et le texte qui le suit est relu comme une ligne de commande.
+function dockerExecVerdict(rest, text, stageEnd, d) {
+  let j = 0;
+  let unknown = false;
+  while (j < rest.length) {
+    const v = rest[j].value;
+    if (v === "--") { j += 1; break; }
+    if (v.length < 2 || v.charAt(0) !== "-") break;
+    if (v.indexOf("=") !== -1) { j += 1; continue; }
+    const lv = v.toLowerCase();
+    if (DOCKER_EXEC_VALUE.has(lv)) { j += 2; continue; }
+    if (DOCKER_EXEC_BOOL.has(lv)) { j += 1; continue; }
+    if (v.charAt(1) !== "-" && v.length > 2 && dockerShortCluster(v, DOCKER_EXEC_VALUE, DOCKER_EXEC_BOOL)) { j += 1; continue; }
+    unknown = true;
+    j += 1;
+  }
+  if (j >= rest.length) return null;
+  const tail = text.slice(rest[j].end, stageEnd);
+  const env = dockerEnvProgram(tail, d);
+  if (env.dump) return { kind: "docker-exec-env", why: "tail", cutable: env.cutOk };
+  if (unknown && DOCKER_ENV_TOKEN_RE.test(tail)) return { kind: "docker-exec-env", why: "unknown-flag", cutable: false };
+  return null;
+}
+
+// Etage suivant = `cut` qui ne garde que le premier champ (`-d= -f1`, `-s`
+// admis) : la sortie d'un inspect Env ou d'un exec env y perd sa valeur.
+// Regle : l'operateur est un pipe, `cut` est le programme, les seules options
+// sont un delimiteur `=` unique et le champ `1`, aucun operande fichier.
+function dockerCutFollows(text, words, stages, s) {
+  const next = stages[s + 1];
+  if (!next || !next.words.length) return false;
+  // Le blanc se lit entre le mot REEL qui precede `cut` (un operande de
+  // redirection ecarte en fait partie : `2>/dev/null | cut`) et `cut`.
+  const first = next.words[0].w;
+  const prev = words[next.words[0].idx - 1];
+  if (!prev) return false;
+  const gap = text.slice(prev.end, first.start).replace(DOCKER_GAP_REDIR_RE, "").replace(/\s+/g, "");
+  if (gap !== "|" && gap !== "|&") return false;
+  if (dockerBaseName(first.value) !== "cut") return false;
+  let delim = false;
+  let fields = false;
+  for (let j = 1; j < next.words.length; j += 1) {
+    const v = next.words[j].w.value;
+    const lv = v.toLowerCase();
+    const isLong = (name) => lv.indexOf("--") === 0 && lv.length >= 3 && name.indexOf(lv) === 0;
+    if (lv === "-d" || lv === "--delimiter" || isLong("--delimiter")) {
+      const nw = next.words[j + 1];
+      if (!nw || nw.w.value !== "=") return false;
+      delim = true;
+      j += 1;
+      continue;
+    }
+    if (lv.indexOf("-d") === 0 && lv.length > 2) { if (v.slice(2) !== "=") return false; delim = true; continue; }
+    if (lv.indexOf("--delimiter=") === 0) { if (v.slice("--delimiter=".length) !== "=") return false; delim = true; continue; }
+    if (lv === "-f" || lv === "--fields" || isLong("--fields")) {
+      const nw = next.words[j + 1];
+      if (!nw || nw.w.value !== "1") return false;
+      fields = true;
+      j += 1;
+      continue;
+    }
+    if (lv.indexOf("-f") === 0 && lv.length > 2) { if (v.slice(2) !== "1") return false; fields = true; continue; }
+    if (lv.indexOf("--fields=") === 0) { if (v.slice("--fields=".length) !== "1") return false; fields = true; continue; }
+    if (lv === "-s" || lv === "--suppress-empty" || isLong("--suppress-empty")) continue;
+    return false;
+  }
+  return delim && fields;
+}
+
+function dockerStageVerdict(base, st, t, text, stageEnd, d) {
+  let argv = st.words.slice(t + 1).map((it) => it.w);
+  if (base === "docker-compose" || base === "podman-compose") {
+    const c = dockerComposeParse(argv);
+    if (c.verb === "config") return dockerComposeConfigVerdict(c.rest);
+    if (c.verb === "exec" || c.verb === "run") return dockerExecVerdict(c.rest, text, stageEnd, d);
+    return null;
+  }
+  let p = dockerTopParse(argv);
+  if (p.verb === "compose") {
+    const c = dockerComposeParse(p.rest);
+    if (c.verb === "config") return dockerComposeConfigVerdict(c.rest);
+    if (c.verb === "exec" || c.verb === "run") return dockerExecVerdict(c.rest, text, stageEnd, d);
+    return null;
+  }
+  if (p.verb === "exec") return dockerExecVerdict(p.rest, text, stageEnd, d);
+  if (p.verb === "container" || p.verb === "image") {
+    const g = dockerSkipOpts(p.rest, 0, DOCKER_GLOBAL_VALUE, DOCKER_GLOBAL_BOOL);
+    const sub = g.j < p.rest.length ? p.rest[g.j].value.toLowerCase() : "";
+    const rest = p.rest.slice(g.j + 1);
+    if (sub === "inspect") return dockerInspectVerdict(rest, text);
+    if (p.verb === "container" && sub === "exec") return dockerExecVerdict(rest, text, stageEnd, d);
+    return null;
+  }
+  if (p.verb === "inspect") return dockerInspectVerdict(p.rest, text);
+  return null;
+}
+
+// Affectation PowerShell `$x = docker …` (ou `[type]$x = `, `$a = $b = `).
+function dockerPsAssign(words, k) {
+  if (k < 2) return false;
+  if (words[k - 1].value !== "=") return false;
+  return /^(?:\[[^\]]*\])?\$[A-Za-z_]/.test(words[k - 2].value);
+}
+
+// Corps d'un `cmd /c …` / `cmd /k …` : le mot unique tel quel, ou les mots
+// joints par un espace (cmd relit la ligne). Null hors de cette forme.
+function dockerCmdBody(items) {
+  let k = 0;
+  while (k < items.length) {
+    const v = items[k].w.value;
+    if (/^\/[ck]$/i.test(v)) {
+      const rest = items.slice(k + 1);
+      if (!rest.length) return null;
+      return rest.length === 1 ? rest[0].w.value : rest.map((x) => x.w.value).join(" ");
+    }
+    if (/^\/[a-z](?::[^\s]*)?$/i.test(v)) { k += 1; continue; }
+    return null;
+  }
+  return null;
+}
+
+function scanContainerEnv(text, tool, d) {
+  if (!/(?:docker|podman)/i.test(text)) return { hit: null, doubtful: false };
+  let doubtful = false;
+  const nested = [];
+  const words = bashWords(text, nested);
+  const stages = dockerStages(text, words);
+  for (let s = 0; s < stages.length; s += 1) {
+    const st = stages[s];
+    const stageEnd = st.words.length ? st.words[st.words.length - 1].w.end : 0;
+    for (let t = 0; t < st.words.length; t += 1) {
+      const item = st.words[t];
+      const base = dockerBaseName(item.w.value);
+      const isDocker = DOCKER_PROGRAM_RE.test(base);
+      const isCmd = base === "cmd";
+      if (!isDocker && !isCmd) continue;
+      let pos = t === 0;
+      if (!pos) {
+        const verdict = bashCommandWord(words, item.idx);
+        if (verdict === "doubt") { if (isDocker) doubtful = true; continue; }
+        pos = verdict === true || (tool === "PowerShell" && dockerPsAssign(words, item.idx));
+      }
+      if (!pos) continue;
+      if (isCmd) {
+        if (d >= PS_REREAD_MAX_DEPTH) { doubtful = true; continue; }
+        const body = dockerCmdBody(st.words.slice(t + 1));
+        if (body !== null) {
+          const inner = scanCommand(body, "Bash", d + 1);
+          if (inner.hit) return { hit: inner.hit, doubtful: false };
+          if (inner.doubtful) doubtful = true;
+        }
+        continue;
+      }
+      let res = dockerStageVerdict(base, st, t, text, stageEnd, d);
+      if (res && res.cutable && dockerCutFollows(text, words, stages, s)) res = null;
+      if (res) return { hit: res, doubtful: false };
+    }
+  }
+  // Sous l'outil Bash, commande en substitution dans un mot (`"$(docker
+  // inspect c)"`, `` `docker inspect c` ``) : `bashWords` l'a relevee, le mot
+  // qui la porte n'est pas un programme. Relue par cette passe seule, bornee
+  // en profondeur (le corps est plus court).
+  if (tool === "Bash" && nested.length && (d || 0) < PS_REREAD_MAX_DEPTH) {
+    for (let k = 0; k < nested.length; k++) {
+      if (!nested[k] || !/(?:docker|podman)/i.test(nested[k])) continue;
+      const inner = scanContainerEnv(nested[k], "Bash", (d || 0) + 1);
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
+  }
+  return { hit: null, doubtful: doubtful };
+}
+
 // Le texte nomme-t-il une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommandText(text, tool, depth) {
@@ -5852,6 +6499,13 @@ function scanCommandText(text, tool, depth) {
   const dotnet = scanDotNetReads(text, cds, ctx);
   if (dotnet.hit) return { hit: dotnet.hit, doubtful: false };
   if (dotnet.doubtful) doubtful = true;
+  // #5511 : famille docker/podman -- `inspect` sans format ou qui atteint
+  // `Env`, `compose config` complet, `exec <c> env|printenv`. Relue telle
+  // quelle dans chaque corps re-scannne (enveloppe PowerShell, `bash -c`,
+  // substitution, vue des mots colles).
+  const cenv = scanContainerEnv(text, tool, d);
+  if (cenv.hit) return { hit: cenv.hit, doubtful: false };
+  if (cenv.doubtful) doubtful = true;
   // #5315, revue 6386045218 (P2) : sous l'outil Bash, une enveloppe PowerShell
   // etait lue avec les regles Bash. Mesure du 17/12 (vrai hook, outil Bash) :
   // `powershell -NoProfile -Command "Get-Content .env,x.txt"` (famille 3 : la
@@ -6021,6 +6675,13 @@ function publicName(hit) {
       return ".claudish/config.json";
     case "glob":
       return "joker (" + (hit.name === ".env" || hit.name.indexOf(".env.") === 0 ? ".env*" : hit.name) + ")";
+    // #5511 : la famille suffit — ni la commande, ni le gabarit ne sont recopies.
+    case "docker-inspect":
+      return "docker inspect (environnement d'un conteneur)";
+    case "docker-compose-config":
+      return "docker compose config (environnement des services)";
+    case "docker-exec-env":
+      return "docker exec env (environnement d'un conteneur)";
     default:
       return "fichier de cles";
   }
@@ -6038,6 +6699,20 @@ function blockMessage(hit) {
   const lines = [];
   lines.push("guard-credential-read (#5047) : " + what + " " + publicName(hit) + " -- jamais l'afficher brut.");
   lines.push("Un affichage brut passe dans toutes les requetes suivantes et dans les captures du hub.");
+  // #5511 : formes permises de la famille docker — des noms, un champ hors
+  // Env, ou une presence ; jamais une valeur, jamais la commande tapee.
+  if (String(hit.kind).indexOf("docker-") === 0) {
+    lines.push("A la place :");
+    if (hit.kind === "docker-inspect") {
+      lines.push("  docker inspect --format '{{.State.Status}}' <conteneur>        # un champ qui ne touche pas Env");
+      lines.push("  docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' <conteneur> | cut -s -d= -f1   # les NOMS seuls");
+    } else if (hit.kind === "docker-compose-config") {
+      lines.push("  docker compose config --services    # ou --images, --volumes, --quiet : des noms, ou rien");
+    } else {
+      lines.push("  docker exec <conteneur> sh -c '[ -n \"${VAR+x}\" ] && echo definie || echo absente'   # une presence, sans valeur");
+    }
+    return lines.join("\n") + "\n";
+  }
   lines.push("A la place, la projection qui n'imprime que les NOMS de cles, aucune valeur :");
   lines.push('  node "' + hook + '" --project "<chemin du fichier>"');
   if (hit.kind === "dotenv") {
@@ -6232,7 +6907,7 @@ function runHook(d) {
 // epinglee que par un appel direct a la fonction. Le hook ne lit stdin QUE
 // lorsqu'il est le point d'entree : la garde le declenche comme script
 // (`node <chemin du hook>`), ce comportement est inchange.
-module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView, scanBacktickVerbs, stripEscapeBackticks, quotedWordView, lexicalContext, classifyPath, classifyGlob, isDoubtful, relativeTail, wildcardStart };
+module.exports = { joinContinuations, isGlue, scanCommand, scanJoinedVerbs, cwdBefore, cdEvents, globMatch, emptySubstitutionView, scanBacktickVerbs, stripEscapeBackticks, quotedWordView, lexicalContext, classifyPath, classifyGlob, isDoubtful, relativeTail, wildcardStart, scanContainerEnv, dockerTemplateVerdict };
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
