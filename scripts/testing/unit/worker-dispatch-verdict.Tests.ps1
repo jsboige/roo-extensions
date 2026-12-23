@@ -292,4 +292,43 @@ Describe "Verdict de recevabilité d'une issue (#5155)" {
             $last | Should -Match 'Issue #200' -Because $hint
         }
     }
+
+    Context "Reprise après arrêt par la limite de temps (#5708)" {
+
+        It "[RESUME] de la lane porteuse : l'issue n'est PAS écartée, la reprise est possible" {
+            $comments = @(
+                [pscustomobject]@{ body = "[CLAIMED] by claude on myia-web2:roo-extensions at 2026-12-23T20:00:00Z"; ageHours = 2 }
+                [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit`n`n[RESUME] lane=myia-web2:roo-extensions branch=wt/5708-web2-x"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-web2' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $false
+            $v.Eligible | Should -Be $true
+            $v.Notes -join ' ' | Should -Match 'reprise'
+        }
+
+        It "[RESUME] d'une AUTRE lane : l'issue reste écartée (la branche est locale à cette lane)" {
+            $comments = @(
+                [pscustomobject]@{ body = "[CLAIMED] by claude on myia-web2:roo-extensions at 2026-12-23T20:00:00Z"; ageHours = 2 }
+                [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit`n`n[RESUME] lane=myia-web2:roo-extensions branch=wt/5708-web2-x"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-web1' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $true
+            $v.Eligible | Should -Be $false
+        }
+
+        It "sans [RESUME], le comportement d'avant est inchangé : [RESULT] récent écarte l'issue" {
+            $comments = @(
+                [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-web2' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $true
+            $v.Eligible | Should -Be $false
+        }
+    }
 }

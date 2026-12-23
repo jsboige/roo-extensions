@@ -1090,6 +1090,16 @@ function Test-IssueAlreadyProcessed {
 
         $Comments = @($commentsResult.Items | Select-Object -Last 5)
 
+        # #5708: un run arrêté par la limite de temps laisse un marqueur [RESUME]
+        # sur l'issue. La lane qui détient la branche préservée doit pouvoir la
+        # reprendre à son prochain run : le [CLAIMED] du run interrompu (moins de
+        # 6 h) ne doit pas l'en empêcher. Aucune autre lane n'est concernée (le
+        # marqueur porte l'identifiant de la lane et la branche est locale).
+        $Machine = $env:COMPUTERNAME.ToLower()
+        $ResumeForMe = @($Comments | Where-Object {
+            $_ -and "$_" -match '\[RESUME\]' -and "$_" -match [regex]::Escape($Machine)
+        }).Count -gt 0
+
         foreach ($Comment in $Comments) {
             $CreatedAt = ConvertTo-UtcDateTime $Comment.createdAt
             # #2958: unparseable timestamp => age unknown. Treat as RECENT (skip the
@@ -1105,6 +1115,10 @@ function Test-IssueAlreadyProcessed {
             # not "Claimed by claude" — the original pattern (C upper, no bracket) never matched.
             # Without this fix, releasing the locks (item 1+2) removes the last guard.
             if ($Comment.body -match "\[CLAIMED\] by claude" -and $Age.TotalHours -lt 6) {
+                if ($ResumeForMe) {
+                    Write-Log "  Issue #$IssueNumber : claim de la lane porteuse d'un [RESUME] (#5708) — reprise possible, pas de skip" "INFO"
+                    continue
+                }
                 Write-Log "  Issue #$IssueNumber : deja traitee il y a $([Math]::Round($Age.TotalHours, 1))h, skip" "INFO"
                 return $true
             }
@@ -1529,6 +1543,12 @@ function Test-GitHubIssueLock {
 
         $Comments = @($commentsResult.Items | Select-Object -Last 3)
 
+        # #5708: le commentaire de fin de phase d'un run arrêté par la limite de
+        # temps porte [CLAIMED] (claim tenu) ET [RESUME] (reprise par la même
+        # lane). Ce n'est pas un lock concurrent : ce n'est pas le sien qu'il
+        # verrouillerait, il doit pouvoir reprendre l'issue sans attendre.
+        $Machine = $env:COMPUTERNAME.ToLower()
+
         foreach ($Comment in $Comments) {
             $Body = $Comment.body
             # #2958: same ConvertFrom-Json/culture trap — a phantom +722h age made
@@ -1536,6 +1556,11 @@ function Test-GitHubIssueLock {
             $CreatedAt = ConvertTo-UtcDateTime $Comment.createdAt
             if ($null -eq $CreatedAt) { return $true }  # unknown age => assume locked
             $Age = (Get-Date).ToUniversalTime() - $CreatedAt
+
+            if ($Body -match '\[RESUME\]' -and $Body -match [regex]::Escape($Machine)) {
+                Write-Log "  Issue #$IssueNumber : [RESUME] de la lane porteuse — pas de lock (#5708)" "INFO"
+                continue
+            }
 
             # LOCK actif si < 30 minutes (extended from 5min — fix #1005 anti-race condition)
             if (($Body -match "LOCK:" -or $Body -match "\[CLAIMED\]" -or $Body -match "Claimed by") -and $Age.TotalMinutes -lt 30) {
@@ -1883,6 +1908,12 @@ function Mark-TaskAsComplete {
                             $SubText = if ($SubParts.Count -gt 0) { " Submodule work: $($SubParts -join '; ')." } else { "" }
                             $CommitShort = if ($Pres.Commit) { ([string]$Pres.Commit).Substring(0, [Math]::Min(8, ([string]$Pres.Commit).Length)) } else { 'unknown' }
                             $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit — unfinished work committed on branch ``$($Pres.Branch)`` at commit $CommitShort (worktree kept at $($Pres.WorktreePath); local only, not pushed).$SubText What is left: $($Pres.WhatLeft). Next run takes this branch over (#5708)."
+                            # #5708: marqueur de reprise. Sans lui, le [RESULT] ci-dessus
+                            # écarte l'issue 24 h (module issue-dispatch-verdict) et le
+                            # [CLAIMED] du run interrompu la barre 6 h : le prochain run
+                            # ne pourrait jamais reprendre la branche. Le marqueur
+                            # réserve la reprise à CETTE lane (branche locale).
+                            $Body += "`n`n[RESUME] lane=$MachineId branch=$($Pres.Branch) — la prochaine run de cette lane reprend cette branche locale (#5708)"
                             $HoldLock = $true
                         } elseif ($Pres.NoChanges) {
                             $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit — no code changes were preserved; claim released (#5708)"
@@ -4852,6 +4883,7 @@ function Test-WorktreeHasChanges {
                 '\.claude/worktrees/',
                 'outputs/scheduling/',
                 '\.env$',
+                '\.env\.',                                       # #5708: .env.local, .env.production…
                 '\.log$',
                 '^[\?\s][^\s]+[\s]+C$',                           # Empty single-char file "C" (parasite)
                 '^[\?\s][^\s]+[\s]+D$',                           # Empty single-char file "D" (parasite)
@@ -4881,6 +4913,22 @@ function Test-WorktreeHasChanges {
                         if ($fsize -lt 5) { $isNonEssential = $true }
                     }
                 }
+                # #5708 (revue indépendante du 23/12): le commit de préservation
+                # ne doit jamais embarquer un secret. Les fichiers exclus restent
+                # SUR LE DISQUE (rien n'est supprimé) et sont nommés dans le
+                # journal — la reprise les retrouvera dans le worktree.
+                if (-not $isNonEssential -and $Unfinished) {
+                    foreach ($secretPat in @(
+                        '\.env($|\.)', '\.(key|pem|p12|pfx|asc|gpg)$', '(^|/)\.npmrc$',
+                        '(^|/)credentials(\.json)?$', '(^|/)id_(rsa|ed25519|dsa|ecdsa)$'
+                    )) {
+                        if ($line -match $secretPat) {
+                            $isNonEssential = $true
+                            Write-Log "Time-limit preservation: excluded from the [UNFINISHED] commit (secret pattern, file kept on disk): $line" "WARN"
+                            break
+                        }
+                    }
+                }
                 -not $isNonEssential
             })
 
@@ -4904,9 +4952,20 @@ function Test-WorktreeHasChanges {
                 Write-Log "Worktree has $($EssentialChanges.Count) essential uncommitted changes, auto-committing..." "INFO"
                 # Guard #1526: selective add instead of -A to avoid staging parasite files
                 # that slipped through the pattern filter (e.g., tiny <5 byte files)
+                if ($Unfinished) {
+                    # #5708 (revue indépendante du 23/12): le commit de préservation
+                    # ne doit rien reprendre de l'index laissé par le modèle — un
+                    # fichier sensible déjà indexé (ou forcé) partirait avec le
+                    # commit alors que le filtre l'exclut. On vide l'index (reset
+                    # mixed : les fichiers restent sur le disque, rien n'est perdu)
+                    # puis on ne stage que les chemins ESSENTIELS filtrés.
+                    & cmd /c "git reset -q 2>&1" | Out-Null
+                }
                 foreach ($change in $EssentialChanges) {
                     if ($Unfinished) {
                         $filePath = $change -replace '^..\s+', ''
+                        if ($filePath -match ' -> ') { $filePath = ($filePath -split ' -> ')[-1] }
+                        $filePath = $filePath.Trim('"')
                     } else {
                         $filePath = $change -replace '^[^\s]+\s+', ''
                     }
@@ -4918,9 +4977,13 @@ function Test-WorktreeHasChanges {
                 # Guard #1799: Exclude submodule paths — workers should never commit submodule pointer changes.
                 if (-not $Unfinished) {
                     & cmd /c "git add -u -- "":!mcps"" "":!roo-code"" 2>&1" | Out-Null
-                } else {
-                    & cmd /c "git add -u 2>&1" | Out-Null
                 }
+                # #5708: aucun `git add -u` global dans le chemin de préservation :
+                # il reprendrait TOUTE modification suivie, y compris un fichier
+                # sensible que le filtre vient d'écarter. Le stage sélectif
+                # ci-dessus suffit (il couvre les modifications suivies comme
+                # les nouveaux fichiers) et le gitlink du sous-module est
+                # picked up par son chemin.
                 # Two -m flags: git joins them with a blank line, byte-identical to the
                 # previous single multiline -m (which cannot cross the cmd.exe layer).
                 # Lane-signature (#4827 review ai-01 3b, r2): the auto-commit must
@@ -5049,6 +5112,10 @@ function Save-UnfinishedWork {
             '\.shared-state-test-', 'git-archaeology-.*\.md$',
             'debug_.*\.(js|ps1)$', 'demo-test\.ps1$', 'simple-test\.ps1$',
             'test-match\.ps1$', 'final-test\.ps1$', 'regex-test\.txt$',
+            # #5708 (revue indépendante du 23/12): aucun secret dans le commit
+            # de préservation — le fichier reste sur le disque, il n'est pas supprimé.
+            '\.(key|pem|p12|pfx|asc|gpg)$', '(^|/)\.npmrc$',
+            '(^|/)credentials(\.json)?$', '(^|/)id_(rsa|ed25519|dsa|ecdsa)$',
             'mcps/external/win-cli/config/win_cli_config\.json'
         )
         $WorkerMachine = "${env:COMPUTERNAME}".ToLower()
@@ -5098,6 +5165,10 @@ function Save-UnfinishedWork {
 
             $SubBefore = (@(& cmd /c "git -C ""$SubPath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
             if ($SubBefore) { $SubBefore = "$SubBefore".Trim() }
+            # #5708 (revue indépendante du 23/12): le commit de préservation du
+            # sous-module ne doit rien reprendre de l'index laissé par le modèle
+            # (reset mixed : les fichiers restent sur le disque, rien n'est perdu).
+            & cmd /c "git -C ""$SubPath"" reset -q 2>&1" | Out-Null
             foreach ($Line in $Essential) {
                 $RelPath = $Line -replace '^..\s+', ''
                 if ($RelPath -match ' -> ') { $RelPath = ($RelPath -split ' -> ')[-1] }
@@ -5121,6 +5192,21 @@ function Save-UnfinishedWork {
             }
         }
 
+        # #5708 (revue indépendante du 23/12): « la branche est en avance sur
+        # main » ne prouve PAS que le commit [UNFINISHED] a été créé — si le
+        # commit échoue (hook, index verrouillé) sur une branche déjà en avance,
+        # la sauvegarde serait déclarée réussie alors que les modifications
+        # restent non commitées. On mesure donc l'état ESSENTIEL du worktree
+        # AVANT la sauvegarde et on compare HEAD avant/après.
+        $StatusBefore = @(& cmd /c "git -C ""$WorktreePath"" status --porcelain --untracked-files=normal 2>&1" |
+            Where-Object { $_ -is [string] -and $_.Trim() })
+        $EssentialBefore = @($StatusBefore | Where-Object {
+            $line = $_
+            $skip = $false
+            foreach ($pat in $NonEssentialPatterns) { if ($line -match $pat) { $skip = $true; break } }
+            -not $skip
+        })
+
         $ParentHasChanges = Test-WorktreeHasChanges -WorktreePath $WorktreePath -Unfinished
         $AfterHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
         if ($AfterHead) { $AfterHead = "$AfterHead".Trim() }
@@ -5133,6 +5219,8 @@ function Save-UnfinishedWork {
             $Result.Error = (@($SubFailed | ForEach-Object { "$($_.Path): $($_.Error)" }) -join '; ')
         } elseif (@($Result.SubmoduleCommits | Where-Object { $_.Success }).Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
             $Result.Error = 'submodule work committed but parent [UNFINISHED] commit was not created'
+        } elseif ($EssentialBefore.Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
+            $Result.Error = "parent [UNFINISHED] commit was not created ($($EssentialBefore.Count) essential change(s) left uncommitted)"
         } elseif (-not $ParentHasChanges -and @($Result.SubmoduleCommits | Where-Object { $_.Success }).Count -eq 0 -and $StatusAfter.Count -gt 0) {
             $Result.Error = "parent changes left uncommitted ($($StatusAfter.Count) status entries)"
         }
@@ -5901,6 +5989,8 @@ function Invoke-Claude {
                 $LineTask = $null
                 $StreamTimedOut = $false
                 $StopResult = $null
+                $PromptWriter = $null
+                $PromptWriteAsync = $null
                 try {
                     $Psi = New-Object System.Diagnostics.ProcessStartInfo
                     $Psi.FileName = "cmd.exe"
@@ -5914,8 +6004,19 @@ function Invoke-Claude {
                     $ClaudeProcess.StartInfo = $Psi
                     [void]$ClaudeProcess.Start()
                     $PromptText = [System.IO.File]::ReadAllText($PromptFile)
-                    $ClaudeProcess.StandardInput.Write($PromptText)
-                    $ClaudeProcess.StandardInput.Close()
+                    # #5708 (revue indépendante du 23/12): l'écriture du prompt sur
+                    # stdin est BLOQUANTE quand l'enfant ne lit pas stdin et que le
+                    # prompt dépasse la capacité du pipe — la boucle de contrôle de
+                    # la limite n'était jamais atteinte, le run repartait de zéro.
+                    # L'écriture part donc sur un runspace asynchrone et la boucle
+                    # de contrôle démarre immédiatement.
+                    $PromptWriter = [powershell]::Create()
+                    $null = $PromptWriter.AddScript({
+                        param($Writer, $Text)
+                        try { $Writer.Write($Text) } catch { }
+                        try { $Writer.Close() } catch { }
+                    }).AddArgument($ClaudeProcess.StandardInput).AddArgument($PromptText)
+                    $PromptWriteAsync = $PromptWriter.BeginInvoke()
                     $LineTask = $ClaudeProcess.StandardOutput.ReadLineAsync()
                     while ($true) {
                         if ((Get-Date) -ge $EffectiveDeadline) {
@@ -6001,6 +6102,24 @@ function Invoke-Claude {
                         }
                         try { $ClaudeProcess.Dispose() } catch {}
                     }
+                }
+                # #5708: règlement de l'écriture asynchrone du prompt. Attente
+                # BORNÉE (5 s) : si l'enfant n'a rien lu (pipe saturé), on ne
+                # bloque pas la fin du run — le contrôle de la limite a déjà
+                # tourné pendant l'écriture.
+                if ($PromptWriteAsync) {
+                    $PromptWaited = 0
+                    while (-not $PromptWriteAsync.IsCompleted -and $PromptWaited -lt 5000) {
+                        Start-Sleep -Milliseconds 100
+                        $PromptWaited += 100
+                    }
+                    if ($PromptWriteAsync.IsCompleted) {
+                        try { [void]$PromptWriter.EndInvoke($PromptWriteAsync) } catch { }
+                    } else {
+                        Write-Log "Prompt write still pending after 5s (child not reading stdin) — continuing (#5708)" "WARN"
+                    }
+                    try { $PromptWriter.Stop() } catch { }
+                    try { $PromptWriter.Dispose() } catch { }
                 }
                 if ($StreamTimedOut) {
                     $TimedOut = $true
@@ -7047,7 +7166,15 @@ function Report-Results {
     $TimeLimitLines = ""
     if ($Result.timeLimitHit) {
         if ($TimeLimitPreservation) {
-            $TimeLimitLines += "**Limite de temps interne atteinte (#5708) — stopped by the time limit, jamais un succès.** Le processus modèle et ses enfants ont été arrêtés; le script a exécuté sa phase de fin.`n"
+            # #5708 (revue indépendante du 23/12): ne pas AFFIRMER l'arrêt quand il
+            # n'a pas été confirmé — l'affirmation et l'avertissement se
+            # contrediraient dans le même rapport.
+            $StopSentence = if ($Result.timeLimitStopFailed) {
+                "L'arrêt du processus modèle et de ses enfants n'a PAS été confirmé (voir logs); le script a exécuté sa phase de fin."
+            } else {
+                "Le processus modèle et ses enfants ont été arrêtés; le script a exécuté sa phase de fin."
+            }
+            $TimeLimitLines += "**Limite de temps interne atteinte (#5708) — stopped by the time limit, jamais un succès.** $StopSentence`n"
             if ($TimeLimitPreservation.Error) {
                 $TimeLimitLines += "- Préservation EN ÉCHEC: $($TimeLimitPreservation.Error)`n- Worktree conservé: ``$($TimeLimitPreservation.WorktreePath)```n"
             } elseif ($TimeLimitPreservation.Preserved) {

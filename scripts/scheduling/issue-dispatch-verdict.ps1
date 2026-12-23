@@ -83,6 +83,26 @@ function Get-IssueCommentVerdict {
     $dispatchedToMe = $false
     $notes = @()
 
+    # #5708: un run arrêté par la limite interne de temps laisse un marqueur
+    # [RESUME] qui nomme la lane qui détient la branche préservée (branche
+    # LOCALE, jamais poussée). Cette lane doit pouvoir reprendre l'issue à son
+    # prochain run ; aucune autre lane ne doit la prendre (la branche n'existe
+    # que sur ce poste). Le pré-scan est nécessaire : le [CLAIMED] du run
+    # interrompu est PLUS ANCIEN que le [RESULT] de fin de phase, donc une
+    # simple lecture « au fil des commentaires » s'arrêterait sur le claim et
+    # n'atteindrait jamais le marqueur de reprise.
+    $resumeForMe = $false
+    if ($MachineId) {
+        foreach ($comment in @($Comments)) {
+            if ($null -eq $comment) { continue }
+            $body = [string]$comment.body
+            if ($body -match '\[RESUME\]' -and $body -match [regex]::Escape($MachineId)) {
+                $resumeForMe = $true
+                break
+            }
+        }
+    }
+
     foreach ($comment in @($Comments)) {
         if ($null -eq $comment) { continue }
 
@@ -90,6 +110,12 @@ function Get-IssueCommentVerdict {
         $ageHours = $comment.ageHours
 
         if ($body -match "\[RESULT\]") {
+            if ($resumeForMe -and $body -match '\[RESUME\]') {
+                # Verdict d'interruption par la limite de temps : ce n'est pas une
+                # issue traitée, c'est une issue à reprendre par SA lane.
+                $notes += "[RESULT] interruption par la limite de temps (#5708) : reprise réservée à la lane $MachineId, l'issue n'est pas écartée"
+                continue
+            }
             if ($null -ne $ageHours -and $ageHours -gt 24) {
                 $notes += "[RESULT] >24h ($([Math]::Round($ageHours,1))h), n'écarte plus l'issue (#1980 bornage)"
             } else {
@@ -98,6 +124,12 @@ function Get-IssueCommentVerdict {
             }
         }
         elseif ($body -match "\[CLAIMED\]") {
+            if ($resumeForMe -and $MachineId -and $body -match [regex]::Escape($MachineId)) {
+                # Claim de la lane qui détient la reprise : il ne doit pas barrer
+                # la route à cette lane (c'est son propre claim, pas celui d'une autre).
+                $notes += "[CLAIMED] de la lane $MachineId : la reprise (#5708) reste possible"
+                continue
+            }
             if ($null -ne $ageHours -and $ageHours -gt 6) {
                 $notes += "[CLAIMED] >6h ($([Math]::Round($ageHours,1))h), claimant présumé mort (#1980 bornage)"
                 # do not break, do not flag dispatched-to-other — fall through to [DISPATCH] check

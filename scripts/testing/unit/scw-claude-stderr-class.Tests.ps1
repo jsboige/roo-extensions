@@ -56,7 +56,12 @@ Describe 'start-claude-worker claude-CLI-family stderr class (#3731)' {
         $script:src | Should -Match '/c\s+""?claude [^\r\n]*-p -[^\r\n]*--output-format stream-json[^\r\n]*2>&1'
         $script:src | Should -Match 'RedirectStandardInput = \$true'
         $script:src | Should -Match 'RedirectStandardOutput = \$true'
-        $script:src | Should -Match 'StandardInput\.Write\(\$PromptText\)'
+        # #5708 (revue indépendante du 23/12): l'écriture du prompt part sur un
+        # runspace asynchrone — une écriture synchrone bloquerait le contrôle de
+        # la limite quand l'enfant ne lit pas stdin.
+        $script:src | Should -Match 'PromptWriter\.BeginInvoke\(\)'
+        $script:src | Should -Match 'AddArgument\(\$ClaudeProcess\.StandardInput\)'
+        $script:src | Should -Match '\$Writer\.Write\(\$Text\)'
         $claudeArgLine = @($script:lines | Where-Object { $_ -match '\bclaude\b' -and $_ -match 'stream-json' -and $_ -notmatch '^\s*#' }) -join "`n"
         $claudeArgLine | Should -Not -Match '\$PromptFile'
     }

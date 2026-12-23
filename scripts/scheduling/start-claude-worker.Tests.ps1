@@ -1660,4 +1660,74 @@ exit /b 0
         $script:src | Should -Match 'if \(\$script:TimeLimitWorktreePreserved\) \{'
         $script:src | Should -Match 'if \(\$TaskId -match ''\(\?:issue\|github\)-\(\\d\+\)'''
     }
+
+    # --- #5708 follow-up (independent review, 23/12) ---
+
+    It 'a model that never reads stdin cannot freeze the run: the deadline is still enforced' {
+        $dir = Join-Path $script:Sandbox5708 'noread'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $bat = @"
+@echo off
+ping -n 120 127.0.0.1 >nul
+exit /b 0
+"@ -replace "`r?`n", "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $dir 'claude.cmd'), $bat, [System.Text.Encoding]::ASCII)
+        $prevPath = $env:PATH
+        try {
+            $env:PATH = "$dir;$prevPath"
+            $script:Model = 'sonnet'
+            $script:DryRun = $false
+            $script:LogDir = $dir
+            $script:MaxMinutes = 110
+            $script:ScriptStartTime = Get-Date
+            $script:TimeLimitWorktreePreserved = $false
+            $script:IterLogLines = New-Object System.Collections.ArrayList
+            $script:LogLines.Clear()
+            $bigPrompt = ('x' * 200000)
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Claude -ModeId 'code' -Prompt $bigPrompt -WorkingDir $dir -MaxIter 1 -WatchdogDeadline ((Get-Date).AddSeconds(5))
+            $sw.Stop()
+        } finally {
+            $env:PATH = $prevPath
+        }
+        $r.timeLimitHit | Should -BeTrue
+        $r.success | Should -BeFalse
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 30
+        (($script:LogLines | ForEach-Object { "$_" }) -join "`n") | Should -Match 'stopped by the time limit'
+    }
+
+    It 'the [UNFINISHED] commit never carries a secret file, and the secret stays on disk' {
+        $Fx = New-WatchdogFixture5708 'secrets'
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent note left by model`n"
+        Set-RepoText5708 $Fx.Wt 'secret.key' "-----BEGIN PRIVATE KEY-----`n"
+        # The model already indexed the secret before the time limit hit.
+        Invoke-Git5708 $Fx.Wt @('add', '-f', 'secret.key') | Out-Null
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        $script:LogLines.Clear()
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $names = ((Invoke-Git5708 $Fx.Wt @('show', '--name-only', '--format=', 'HEAD')) -join "`n")
+        $names | Should -Not -Match 'secret\.key'
+        $names | Should -Match 'notes\.txt'
+        Test-Path -LiteralPath (Join-Path $Fx.Wt 'secret.key') | Should -BeTrue
+    }
+
+    It 'a preservation commit that fails is reported as an error, never as preserved' {
+        $Fx = New-WatchdogFixture5708 'hookfail'
+        $hooksDir = Join-Path $Fx.Parent '.git/hooks'
+        New-Item -ItemType Directory -Path $hooksDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $hooksDir 'pre-commit'), "#!/bin/sh`nexit 1`n", [System.Text.Encoding]::ASCII)
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent note left by model`n"
+        $beforeParent = Get-Head5708 $Fx.Wt
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        $script:LogLines.Clear()
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeFalse
+        $res.NoChanges | Should -BeFalse
+        $res.Error | Should -Match 'commit was not created'
+        (Get-Head5708 $Fx.Wt) | Should -Be $beforeParent
+    }
 }
