@@ -139,7 +139,10 @@ Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Silent
 $action    = New-ScheduledTaskAction -Execute $binary -Argument "-config `"$configPath`"" -WorkingDirectory $InstallPath
 $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $RunAsUser
 $principal = New-ScheduledTaskPrincipal -UserId $RunAsUser -LogonType Interactive -RunLevel Limited
+# Priority 4: at the default (7) the proxy and its children read the disk at low
+# priority (#5634).
 $settings  = New-ScheduledTaskSettingsSet `
+    -Priority 4 `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `

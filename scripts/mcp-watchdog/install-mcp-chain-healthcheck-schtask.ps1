@@ -103,7 +103,10 @@ $principal = New-ScheduledTaskPrincipal `
 # ExecutionTimeLimit 5 min : un tick = spawn stdio RSM (handshake) + appel d'outil reel
 # borne a 60 s (couche 1b, #5154) + publication conditionnelle (append dashboard peut
 # prendre ~45 s si condensation serveur).
+# Priority 4 : la sonde lance le serveur MCP avec un delai, comme une session ; a la
+# priorite par defaut (7) elle lirait le disque en basse priorite (#5634).
 $settings = New-ScheduledTaskSettingsSet `
+    -Priority 4 `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `

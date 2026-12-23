@@ -75,7 +75,10 @@ $trigStartup.Delay = 'PT30S'
 $trigLogon = New-ScheduledTaskTrigger -AtLogOn -User $userId
 
 # Settings : preserve restart-on-failure behavior
+# Priority 4: at the default (7) the proxy and its children read the disk at low
+# priority, and the port took minutes to open after a boot (#5634).
 $settings = New-ScheduledTaskSettingsSet `
+    -Priority 4 `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) `
