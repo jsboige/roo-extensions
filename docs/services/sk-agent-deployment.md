@@ -320,6 +320,11 @@ cd mcps/internal/servers/sk-agent
 venv/Scripts/pip install -r requirements.txt
 ```
 
+After a pull, `diagnostics` says whether this step is due: `dependencies_unmet` lists each library
+`requirements.txt` declares that the environment lacks or holds too old (`[]` = nothing to do,
+`null` = the file could not be read). Before #5689 a seat without PyMuPDF answered `healthy` and
+failed on every PDF.
+
 ## Environment
 
 | Variable | Value | Source |
