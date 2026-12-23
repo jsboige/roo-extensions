@@ -124,8 +124,10 @@ Describe 'census-pester-skipped.ps1 (#5661)' {
         }
 
         function script:Invoke-Census {
-            param([string]$ArtifactsDir, [string]$WorkflowFile, [string]$ExemptionsFile)
-            $out = & $script:pwsh -NoProfile -File $script:census -ArtifactsDir $ArtifactsDir -WorkflowFile $WorkflowFile -ExemptionsFile $ExemptionsFile 2>&1 | Out-String
+            param([string]$ArtifactsDir, [string]$WorkflowFile, [string]$ExemptionsFile, [string]$NeedsJson = '')
+            $argv = @('-NoProfile', '-File', $script:census, '-ArtifactsDir', $ArtifactsDir, '-WorkflowFile', $WorkflowFile, '-ExemptionsFile', $ExemptionsFile)
+            if ($NeedsJson) { $argv += @('-NeedsJson', $NeedsJson) }
+            $out = & $script:pwsh @argv 2>&1 | Out-String
             return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
         }
     }
@@ -210,6 +212,44 @@ Describe 'census-pester-skipped.ps1 (#5661)' {
         $r.Output | Should -Match '1 declared, 0 failure'
     }
 
+    It 'stays green when the needs context reports every expected job as success' {
+        $fx = New-StandardFixture 'needs-success'
+        $needs = '{"unit-pester":{"result":"success"},"marshall-scripts-pester":{"result":"success"},"scheduling-harness":{"result":"success"}}'
+        $r = Invoke-Census -ArtifactsDir $fx.Root -WorkflowFile $fx.Workflow -ExemptionsFile $fx.Exemptions -NeedsJson $needs
+        $r.ExitCode | Should -Be 0
+        $r.Output | Should -Not -Match 'ended in|absent from needs'
+    }
+
+    It 'names a needed job that did not succeed and stays red, before the skipped-everywhere lines' {
+        $fx = New-StandardFixture 'needs-failure'
+        [IO.File]::WriteAllText($fx.Exemptions, "# nothing declared`n", (New-Object System.Text.UTF8Encoding($false)))
+        $needs = '{"unit-pester":{"result":"success"},"marshall-scripts-pester":{"result":"failure"},"scheduling-harness":{"result":"success"}}'
+        $r = Invoke-Census -ArtifactsDir $fx.Root -WorkflowFile $fx.Workflow -ExemptionsFile $fx.Exemptions -NeedsJson $needs
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match "::error::pester census: job 'marshall-scripts-pester' ended in failure: tests it never reached are listed below as skipped"
+        $stateAt = $r.Output.IndexOf("job 'marshall-scripts-pester' ended in failure")
+        $testAt = $r.Output.IndexOf('::error::pester census: test skipped in every job')
+        $stateAt | Should -BeGreaterThan -1
+        $testAt | Should -BeGreaterThan -1
+        $stateAt | Should -BeLessThan $testAt -Because 'the job state is printed first, the list of unreached tests follows'
+        $r.Output | Should -Not -Match "job 'unit-pester' ended in"
+    }
+
+    It 'names an expected Pester job missing from the needs context' {
+        $fx = New-StandardFixture 'needs-absent'
+        $needs = '{"unit-pester":{"result":"success"},"scheduling-harness":{"result":"success"}}'
+        $r = Invoke-Census -ArtifactsDir $fx.Root -WorkflowFile $fx.Workflow -ExemptionsFile $fx.Exemptions -NeedsJson $needs
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match "::error::pester census: job 'marshall-scripts-pester' runs Pester but is absent from needs"
+    }
+
+    It 'fails when the needs context is not valid JSON' {
+        $fx = New-StandardFixture 'needs-bad-json'
+        $r = Invoke-Census -ArtifactsDir $fx.Root -WorkflowFile $fx.Workflow -ExemptionsFile $fx.Exemptions -NeedsJson '{not json'
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'needs json unreadable \(-NeedsJson\)'
+    }
+
     It 'derives the expected jobs from the real ci.yml: each Pester job uploads its results and is in pester-census needs' {
         $lines = [IO.File]::ReadAllLines($script:ciPath)
         $jobs = @{}
@@ -234,6 +274,7 @@ Describe 'census-pester-skipped.ps1 (#5661)' {
         $censusText = $jobs['pester-census'] -join "`n"
         $censusText | Should -Match 'census-pester-skipped\.ps1'
         $censusText | Should -Match 'pester-skip-exemptions\.txt'
+        $censusText | Should -Match "-NeedsJson\s+'\$\{\{\s*toJSON\(needs\)\s*\}\}'" -Because 'the census receives the needs context to name jobs that did not succeed'
         $needsLine = @($jobs['pester-census'] | Where-Object { $_ -match '^\s+needs:' }) -join ' '
         $needsLine | Should -Not -BeNullOrEmpty -Because 'pester-census needs the Pester jobs to wait for their artifacts'
         foreach ($job in $pesterJobs) {

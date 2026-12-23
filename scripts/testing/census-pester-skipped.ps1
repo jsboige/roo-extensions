@@ -35,13 +35,21 @@
 .PARAMETER ExemptionsFile
     Declared exemptions.
 
+.PARAMETER NeedsJson
+    The CI `needs` context as JSON (`toJSON(needs)`). When given, the state of every
+    expected job is checked: a job that did not succeed (failure, cancelled,
+    skipped) is named first -- the tests it never reached are listed below as
+    "skipped in every job" -- and keeps the census red; an expected job absent
+    from the context is named too.
+
 .EXAMPLE
     pwsh -File scripts/testing/census-pester-skipped.ps1 -ArtifactsDir pester-artifacts -WorkflowFile .github/workflows/ci.yml -ExemptionsFile scripts/testing/pester-skip-exemptions.txt
 #>
 param(
     [Parameter(Mandatory = $true)][string]$ArtifactsDir,
     [Parameter(Mandatory = $true)][string]$WorkflowFile,
-    [Parameter(Mandatory = $true)][string]$ExemptionsFile
+    [Parameter(Mandatory = $true)][string]$ExemptionsFile,
+    [string]$NeedsJson = ''
 )
 $ErrorActionPreference = 'Stop'
 
@@ -133,11 +141,40 @@ function Read-Exemptions {
 
 $failures = New-Object System.Collections.Generic.List[string]
 $warnings = New-Object System.Collections.Generic.List[string]
+$needsResults = @{}
 
 $expectedJobs = @(Get-PesterJobIds -File $WorkflowFile)
 if ($expectedJobs.Count -eq 0) {
     Write-Host "::error::pester census: no job in $WorkflowFile invokes run-pester-tests.ps1 -- nothing to census, the derivation is broken"
     exit 1
+}
+
+# State of the expected jobs when the CI passes its `needs` context. A job that
+# did not succeed explains the skipped-everywhere list that follows (everything
+# after its stop is unreached, not skipped) and keeps the census red: a failed
+# or silent job is never read as "all covered" (review ai-01, 23/12).
+if ($NeedsJson) {
+    try {
+        $needs = $NeedsJson | ConvertFrom-Json
+        foreach ($p in $needs.PSObject.Properties) {
+            $res = ''
+            if ($p.Value -and $p.Value.PSObject.Properties['result']) { $res = [string]$p.Value.result }
+            $needsResults[$p.Name] = $res
+        }
+    }
+    catch {
+        $failures.Add("needs json unreadable (-NeedsJson): $($_.Exception.Message)")
+    }
+    if ($failures.Count -eq 0) {
+        foreach ($job in $expectedJobs) {
+            if (-not $needsResults.ContainsKey($job)) {
+                $failures.Add("job '$job' runs Pester but is absent from needs: add it to the pester-census needs list so its result is checked")
+            }
+            elseif ($needsResults[$job] -ne 'success') {
+                $failures.Add("job '$job' ended in $($needsResults[$job]): tests it never reached are listed below as skipped")
+            }
+        }
+    }
 }
 
 # test key -> @{ Jobs = @{ job = 'skipped' | 'ran' } }
