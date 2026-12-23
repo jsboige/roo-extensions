@@ -67,9 +67,18 @@ roosync_dashboard({
   machineId?: string,      // Default: local machine (ROOSYNC_MACHINE_ID env var)
   workspace?: string,      // Default: local workspace (ROOSYNC_WORKSPACE_ID env var)
   section?: 'status' | 'intercom' | 'all',  // Default: 'all'
-  intercomLimit?: number   // Max messages returned (default: 50)
+  intercomLimit?: number,  // Max messages returned (default: all)
+  maxChars?: number,       // Intercom budget in characters: 8000 by default in markdown, none in json; 0 = no limit
+  messageEnd?: number      // Position (1 = oldest) of the newest message to serve; pages back
 })
 ```
+
+**A markdown read is one page (#5342).** It serves whole messages, starting from the newest, up to
+`maxChars`. When something is left out, the answer says so before `data` (`truncation`), and the
+Intercom section starts with one line per older message: position, time, lane, first line. Read the
+one that matters with `messageEnd: n, intercomLimit: 1`, the previous page with the `messageEnd` given
+in `resume`, or everything with `maxChars: 0`. A `json` read has no default limit, because scripts
+read it.
 
 **Returns:**
 ```typescript

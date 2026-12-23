@@ -802,7 +802,7 @@ function Test-WakeDelivered {
     $readReq = @{ jsonrpc = '2.0'; id = 7; method = 'tools/call'
         params = @{ name = 'roosync_dashboard'; arguments = @{
             action = 'read'; type = 'workspace'; workspace = $Workspace
-            section = 'intercom'; intercomLimit = 12 } } } | ConvertTo-Json -Depth 6 -Compress
+            section = 'intercom'; intercomLimit = 12; maxChars = 0 } } } | ConvertTo-Json -Depth 6 -Compress
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'node'
