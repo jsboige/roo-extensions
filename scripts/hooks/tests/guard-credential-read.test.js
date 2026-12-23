@@ -7103,6 +7103,64 @@ for (const [label, command] of [
     "witness lost its verdict on the depth0 mutant"
   );
 }
+// --- rx#5643 : le dossier suivi se lit par sa queue, pas en entier ------------------
+// Sur `main` (172ebb63), la branche relative repliait `cwd + "/" + v` pour chaque
+// jeton de chaque verbe : une chaine de N `cd` relatifs (dossier suivi de N
+// segments) coutait O(N^2) -- forme mesuree de l'issue, outil PowerShell,
+// 17 Ko a N=400 : 4,0 s sur ai-01, 9,6 s sur web2 ; a N=800 : 16 s / 38 s.
+// `GUARD.relativeTail` rend la meme reponse que l'expression entiere : le
+// differentiel borne passe d'abord, puis les verdicts et le temoin de temps.
+const rel5643 = (cwd, v) => GUARD.relativeTail(cwd, v, GUARD.wildcardStart(cwd));
+const sig5643 = (hit) => (hit ? hit.kind + "|" + hit.name : "null");
+{
+  const SEGS = ["a", ".claude", ".claudish", "..", ".", "", "~", "*"];
+  const VSEG = ["settings.json", "config.json", ".env", ".claude.json", "..", "a", "."];
+  const isRel = (v) => !/^(?:[~$]|\/|[A-Za-z]:[\\/])/.test(v); // copie de isRelative (non exporte)
+  const cwds = [];
+  for (const a of SEGS) { cwds.push(a); for (const b of SEGS) { cwds.push(a + "/" + b); for (const c of SEGS) cwds.push(a + "/" + b + "/" + c); } }
+  const vs = [];
+  for (const a of VSEG) { vs.push(a); for (const b of VSEG) { vs.push(a + "/" + b); for (const c of VSEG) vs.push(a + "/" + b + "/" + c); } }
+  let pairs = 0, bad = "";
+  for (const cwd of cwds) for (const v of vs) {
+    if (!isRel(v)) continue;
+    pairs += 1;
+    const a = sig5643(GUARD.classifyPath(cwd + "/" + v));
+    const b = sig5643(GUARD.classifyPath(rel5643(cwd, v) + "/" + v));
+    if (a !== b && !bad) bad = JSON.stringify({ cwd, v, old: a, neu: b });
+  }
+  let seed = 5643;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const pool = ["a", "b", ".claude", ".claudish", "..", ".", "", "~", "*", "?", "x..y", ".env", "settings.json", "config.json", ".claude.json", "credentials.json", ".env.local"];
+  const gen = (maxLen) => { const n = 1 + Math.floor(rnd() * maxLen); const o = []; for (let i = 0; i < n; i += 1) o.push(pool[Math.floor(rnd() * pool.length)]); return o.join("/"); };
+  for (let i = 0; i < 20000; i += 1) {
+    const cwd = rnd() < 0.1 ? gen(30) : gen(8);
+    const v = gen(4);
+    if (!isRel(v)) continue;
+    pairs += 1;
+    const a = sig5643(GUARD.classifyPath(cwd + "/" + v));
+    const b = sig5643(GUARD.classifyPath(rel5643(cwd, v) + "/" + v));
+    if (a !== b && !bad) bad = JSON.stringify({ cwd, v, old: a, neu: b });
+  }
+  check("rx#5643 differentiel : " + pairs + " couples (cwd, v relatif), meme verdict que cwd + \"/\" + v", bad === "", bad);
+}
+// Verdicts de bout en bout : la chaine longue reste un refus, la benigne passe.
+check("rx#5643 chaine de cd relatifs puis cible relative au dossier suivi : refuse",
+  verdictOn(HOOK, "PowerShell", { command: "cd ~/.claude && cd a && cd b && cd c && cd ../../.. && type settings.json" }) === 2, "not denied");
+check("rx#5643 chaine de cd relatifs puis ../settings.json : refuse",
+  verdictOn(HOOK, "Bash", { command: "cd ~/.claude && cd sub && cd a && cd .. && cat ../settings.json" }) === 2, "not denied");
+check("rx#5643 chaine de cd relatifs vers .claudish puis config.json : refuse",
+  verdictOn(HOOK, "PowerShell", { command: "cd ~/.claudish && cd sub && cd .. && cd sub && type ../config.json" }) === 2, "not denied");
+check("rx#5643 chaine de cd relatifs puis ../.env : refuse",
+  verdictOn(HOOK, "Bash", { command: "cd /tmp/a && cd b && cd c && cd .. && cat ../.env" }) === 2, "not denied");
+check("rx#5643 dossier suivi replie vers la racine relative puis .claude/settings.json : refuse",
+  verdictOn(HOOK, "Bash", { command: "cd a && cd b && cd ../.. && cat .claude/settings.json" }) === 2, "not denied");
+check("rx#5643 chaine de cd relatifs puis cible benigne : passe",
+  verdictOn(HOOK, "PowerShell", { command: "cd /tmp/a && cd b && cd c && cd d && type a0.json" }) === 0, "not passed");
+// Temoin de temps : la forme de l'issue, N = 800. Sur l'ancien code : ~38 s sur
+// web2 (tue a 30 s) et ~16 s sur ai-01, au-dessus de la borne ; sur le corrige :
+// ~4 s sur web2 (mesure 23/12 : 3842-4078 ms, mediane de 3).
+const CD5643 = 'cmd /c `"chdir `".x`" && type a0.json`";';
+timed("rx#5643 : 800 `cmd /c \"chdir \".x\" && type a0.json\";` (35 Ko), sans cible", "PowerShell", { command: CD5643.repeat(800) }, 0);
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

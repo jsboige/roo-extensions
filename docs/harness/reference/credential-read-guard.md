@@ -2543,6 +2543,16 @@ Remède, additif et borné à l'outil `Bash` :
   STDIN116 refusé, mesure 23/12 — et `5571-eval-depth0`) ; effet assumé `echo "cat<.env"` consigné.
   Suite : 3 044 assertions (2 968 + 76).
 
+## Dossier suivi lu par sa queue (#5643, web2 23/12)
+
+- **Symptôme mesuré** (forme de l'issue, outil `PowerShell`, `cmd /c \`"chdir \`.x\`" && type a0.json\`";` répété, 17 671 octets à N=400) : `main` `172ebb63` sur web2, médiane de 3 — N=100 624 ms, N=200 1 919 ms, N=400 9 558 ms, N=800 ~38 s ; mesure ai-01 rapportée dans l'issue : N=400 4,0 s. Quadratique : N `cd` relatifs construisent un dossier suivi de N segments (`cdEvents`), et la branche relative de `classifyTokens` repliait `cwd + "/" + v` pour chaque jeton de chaque verbe (N verbes × ~3 jetons × N segments).
+- **Correctif** : la cible d'un opérande relatif ne dépend que de la **queue** du dossier suivi — `tailOf` remonte depuis la fin, chaque segment ordinaire comble un cran du besoin (`..` de l'opérande + 2), un segment `..` l'élève, et la remontée s'arrête avant un `..` à gauche ou au-delà du premier joker du dossier (`wildcardStart`) ; `relativeTail(cwd, v, firstGlob) + "/" + v` donne la même réponse que `cwd + "/" + v` dans `classifyPath`. S'y ajoutent des pré-filtres exacts (`hasTargetWord` en tête de `classifyPath` et `isDoubtful`, `hasWildcard` en tête de `classifyGlob`, `hasAnchorWord` dans la boucle d'ancres de `classifyTokens`) : les transformations de `normalize` ne créent jamais un nom canonique absent du texte brut. `classifyPath`, `classifyGlob`, `isDoubtful`, `relativeTail`, `wildcardStart` sont exportés pour le différentiel de la suite.
+- **Preuve** : différentiel hors suite sur 8 439 103 couples `(cwd, v relatif)` (modèle exhaustif + 400 000 tirages) — 0 écart de verdict ; différentiel des pré-filtres, 100 968 paires exhaustives + 150 000 aléatoires — 0 écart ; dans la suite, différentiel borné (`rx#5643 differentiel`) et 6 verdicts de bout en bout.
+- **Mesure après correctif** (même forme, médiane de 3, web2) : queue seule — N=400 2 968 ms, N=800 10 735 ms ; avec pré-filtres — N=400 1 324 ms (1 286 / 1 324 / 1 331), N=800 3 842 ms (3 834 / 3 842 / 3 913) (tirage antérieur du même code chaud : 1 216 / 4 078 ms).
+- **Témoin** : `timed` à N=800 (35 271 octets), borne de 10 000 ms de la suite — vert sur le corrigé (3 842 ms web2) ; rouge sur `main` sur web2 (~38 s, tué à 30 000 ms).
+- **Limite connue** : un second terme reste quadratique (sous `cmd`, un `` `" `` ouvre un guillemet PowerShell jamais refermé, chaque segment de `type` court jusqu'à la fin du texte) ; les pré-filtres le réduisent, ne le suppriment pas.
+- **Suite** : 3 053 assertions (3 044 + 9).
+
 ## Mesure à 7 jours (critère d'acceptation 5)
 
 Comparer les compteurs du journal (`DENY` par `file`, `UNPARSED`) entre sièges câblés : c'est ce qui
