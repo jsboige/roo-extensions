@@ -1,8 +1,8 @@
 # Règles de Condensation - Context Window
 
-**Version:** 5.2.0 (décision user du 23/12/2026 : ai-01 300k, toutes les autres machines 240k)
+**Version:** 5.3.0 (#5510 : une lane n'écrit jamais la clé `model` d'un siège)
 **Créé:** 2026-02-21
-**Mis à jour:** 2026-10-21
+**Mis à jour:** 2026-12-23
 **Issues:** #502 (boucle) + #555 (saturation) + #618 (harmonisation) + #736 (boucle po-2023) → historique 75% (#1152) → UNIVERSEL 200k/90 (mandate user 2026-05-25) → **`settings.json` par machine (décision user 2026-08-22 : le clamp universel était un bug)** → **portables 263k (décision user 2026-10-11, #4154)**
 
 > **⚠️ Source canonique :** [`.claude/rules/context-window.md`](../../../.claude/rules/context-window.md) v6.0.0. Ce document en est le **détail**. En cas d'écart, la **règle** gagne.
@@ -62,6 +62,8 @@ Les modèles GLM (Zhipu AI) annoncent **200k tokens** de contexte mais la réali
 `deploy-claude-mcp-settings.ps1` n'écrit la fenêtre que si elle est **absente** ; une fenêtre configurée est préservée. Le pct reste corrigé s'il est `< 90`.
 
 Les sessions interactives lisent settings.json directement ; le changement ne prend effet qu'au **restart** de la session.
+
+**Une lane n'écrit jamais la clé `model` d'un siège** (#5510, décision user du 23/12/2026) : seul le mainteneur la change, par une demande ou par `/model`. `model` reste publié par siège dans la vue de flotte (jamais jugé), les identifiants `ANTHROPIC_DEFAULT_*_MODEL` restant, eux, jugés.
 
 **⚠️ NE JAMAIS utiliser 50%** → Boucle de condensation infinie (#502).
 
