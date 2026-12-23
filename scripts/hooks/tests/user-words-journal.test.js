@@ -339,5 +339,89 @@ run("Stop", { transcript_path: t8 }, { USER_WORDS_JOURNAL: J8, USER_WORDS_STATE:
 const got8 = texts(J8);
 check("ligne a cheval sur des blocs, caractere UTF-8 coupe en frontiere : captureee intacte", got8.join("|") === "ligne d avant|" + want8 + "|ligne d apres", got8.join("|"));
 
+// --- #5516 : balises <ide_...> retirees du texte reinjecte, journal intact ----
+// Cas mesure web2 15/12 : la balise <ide_opened_file> est collee a la parole,
+// reinjectee entiere ; le journal doit garder le texte complet.
+const d9 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj9-"));
+const t9 = path.join(d9, "s.jsonl");
+const J9 = path.join(d9, "memory", "j.jsonl");
+const D9 = path.join(d9, "memory", "j.done.json");
+fs.mkdirSync(path.dirname(J9), { recursive: true });
+const TAGGED =
+  "<ide_opened_file>d:/dev/roo-extensions/CLAUDE.md</ide_opened_file>\nTu pourras lire tes messages\net faire la passation demandee?";
+fs.writeFileSync(
+  J9,
+  JSON.stringify({ ts: now, session_id: "s9", key: "k9", text: TAGGED }) + "\n" +
+    JSON.stringify({ ts: now, session_id: "s9", key: "k9b", text: "<ide_selection>const x = 1;</ide_selection>" }) + "\n"
+);
+const rec9 = (env) => {
+  const rr = spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: "SessionStart", source: "startup", transcript_path: t9 }),
+    encoding: "utf8",
+    env: { ...process.env, USER_WORDS_JOURNAL: J9, USER_WORDS_DONE: D9, ...(env || {}) },
+  });
+  try {
+    return JSON.parse(rr.stdout).hookSpecificOutput.additionalContext;
+  } catch (e) {
+    return "";
+  }
+};
+let ctx9 = rec9();
+check("recall strips <ide_...> tags from the re-injected text", ctx9.includes("Tu pourras lire tes messages") && ctx9.includes("passation demandee?") && ctx9.indexOf("<ide_") < 0, ctx9);
+check("a message that was only editor context is not re-injected", ctx9.indexOf("const x = 1") < 0 && /1 message\(s\)/.test(ctx9), ctx9.slice(0, 220));
+check("the journal itself keeps the full text with the tag", fs.readFileSync(J9, "utf8").includes("<ide_opened_file>d:/dev/roo-extensions/CLAUDE.md</ide_opened_file>"));
+
+// --- #5516 : marquage explicite d'une consigne ponctuelle deja executee ------
+const mark = (args) =>
+  spawnSync(process.execPath, [HOOK, ...args], {
+    encoding: "utf8",
+    env: { ...process.env, USER_WORDS_JOURNAL: "", USER_WORDS_DONE: "" },
+  });
+let mk = mark(["--mark-done", "k9", "--journal", J9, "--date", "2026-12-15", "--session", "9cbed6e4", "--proof", "PR jsboige/roo-extensions#123"]);
+check("--mark-done records an explicit mark, exit 0", mk.status === 0 && /déjà fait le 2026-12-15/.test(mk.stdout), "exit=" + mk.status + " out=" + mk.stdout + " err=" + mk.stderr);
+check("the marks file sits next to the journal", fs.existsSync(D9) && JSON.parse(fs.readFileSync(D9, "utf8")).k9.date === "2026-12-15");
+let mk2 = mark(["--mark-done", "k9", "--journal", J9, "--date", "2026-12-15", "--session", "9cbed6e4", "--proof", "PR jsboige/roo-extensions#123"]);
+check("a second mark of the same key is refused, nothing changed", mk2.status === 1 && /already marked/.test(mk2.stderr), mk2.stderr);
+let mk3 = mark(["--mark-done", "inconnu", "--journal", J9, "--date", "2026-12-15", "--session", "s", "--proof", "x"]);
+check("an unknown key is refused (nothing marked by deduction)", mk3.status === 1 && /not found/.test(mk3.stderr) && !JSON.parse(fs.readFileSync(D9, "utf8")).inconnu, mk3.stderr);
+let mk4 = mark(["--mark-done", "k9", "--journal", J9, "--date", "2026-12-15", "--session", "s"]);
+check("a mark without proof is refused", mk4.status === 1 && /--proof/.test(mk4.stderr), mk4.stderr);
+let mk5 = mark(["--mark-done", "k9b", "--journal", J9, "--date", "15/12/2026", "--session", "s", "--proof", "x"]);
+check("a mark without a YYYY-MM-DD date is refused", mk5.status === 1 && /--date/.test(mk5.stderr), mk5.stderr);
+
+fs.appendFileSync(J9, JSON.stringify({ ts: now, session_id: "s9", key: "k10", text: "consigne encore active" }) + "\n");
+ctx9 = rec9();
+const doneLine = ctx9.split("\n").find((l) => l.startsWith("- déjà fait le"));
+check(
+  "a marked entry is re-injected under « déjà fait le … » with session and proof, on one line",
+  !!doneLine && doneLine.includes("déjà fait le 2026-12-15") && doneLine.includes("session 9cbed6e4") &&
+    doneLine.includes("preuve : PR jsboige/roo-extensions#123") && doneLine.includes("Tu pourras lire tes messages et faire la passation demandee?"),
+  ctx9
+);
+check(
+  "active entries stay ALREADY GIVEN, marked ones sit in their own section",
+  /ALREADY GIVEN/.test(ctx9) && /do NOT replay/.test(ctx9) && ctx9.indexOf(doneLine) > ctx9.indexOf("consigne encore active"),
+  ctx9
+);
+
+// Recall when EVERY entry is marked: none is presented as an instruction to apply.
+const J10 = path.join(d9, "memory", "only.jsonl");
+fs.writeFileSync(J10, JSON.stringify({ ts: now, session_id: "s10", key: "only1", text: "tache ponctuelle" }) + "\n");
+mark(["--mark-done", "only1", "--journal", J10, "--date", "2026-12-16", "--session", "s10", "--proof", "commande: cron supprime"]);
+const rec10 = spawnSync(process.execPath, [HOOK], {
+  input: JSON.stringify({ hook_event_name: "SessionStart", source: "startup", transcript_path: t9 }),
+  encoding: "utf8",
+  env: { ...process.env, USER_WORDS_JOURNAL: J10 },
+});
+let ctx10 = "";
+try {
+  ctx10 = JSON.parse(rec10.stdout).hookSpecificOutput.additionalContext;
+} catch (e) {}
+check(
+  "all-done recall says déjà fait … and never ALREADY GIVEN",
+  ctx10.includes("déjà fait le 2026-12-16") && !/ALREADY GIVEN/.test(ctx10) && /Do NOT replay/.test(ctx10) && ctx10.includes("tache ponctuelle"),
+  ctx10
+);
+
 console.log(failures ? "\n" + failures + " FAIL" : "\nall green");
 process.exit(failures ? 1 : 0);
