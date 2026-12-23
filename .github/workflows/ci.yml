@@ -1533,5 +1533,5 @@ jobs:
           path: pester-artifacts
       - name: Census of tests skipped in every job
         shell: pwsh
-        run: ./scripts/testing/census-pester-skipped.ps1 -ArtifactsDir pester-artifacts -WorkflowFile .github/workflows/ci.yml -ExemptionsFile scripts/testing/pester-skip-exemptions.txt
+        run: ./scripts/testing/census-pester-skipped.ps1 -ArtifactsDir pester-artifacts -WorkflowFile .github/workflows/ci.yml -ExemptionsFile scripts/testing/pester-skip-exemptions.txt -NeedsJson '${{ toJSON(needs) }}'
 
