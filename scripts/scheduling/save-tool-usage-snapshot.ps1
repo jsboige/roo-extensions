@@ -9,7 +9,8 @@
 #     the move to D:\ on ai-01, so logs went to the stale checkout and claude -p ran there;
 #   - success is read from the tool result ("status": "saved"), and a miss is retried after a delay:
 #     on a client timeout the server keeps computing and writes its cache, so a later call is fast;
-#   - the exit code tells the truth: 1 when no attempt saved the snapshot.
+#   - the exit code tells the truth: 1 when no attempt saved the snapshot, 2 when the last attempt
+#     saved only a partial one (#2319 review: "saved-partial" is not "saved").
 
 param(
     [int]$MaxAttempts = 4,
@@ -32,8 +33,12 @@ function Write-SnapLog($msg, $level = "INFO") {
 }
 
 # The tool result travels JSON-escaped inside a stream-json line: \"status\": \"saved\".
-function Test-SnapshotSaved([string[]]$Lines) {
-    foreach ($l in $Lines) { if ($l -match 'status\\?"\s*:\s*\\?"saved') { return $true } }
+# The status is matched with its closing quote: the pattern without one also matched
+# "saved-partial" (ms#2091), which is a measurement, not a success. Only an exact "saved"
+# ends the loop; "saved-partial" is retried and, if it is the last attempt, reported as such.
+function Test-SnapshotStatus([string[]]$Lines, [string]$Status) {
+    $pattern = 'status\\?"\s*:\s*\\?"' + [regex]::Escape($Status) + '\\?"'
+    foreach ($l in $Lines) { if ($l -match $pattern) { return $true } }
     return $false
 }
 
@@ -61,6 +66,7 @@ REASON: [snapshot saved + tool count + file path]
 [System.IO.File]::WriteAllText($PromptFile, $promptContent, (New-Object System.Text.UTF8Encoding($false)))
 
 $saved = $false
+$lastStatus = 'none'
 try {
     Push-Location $RepoRoot
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
@@ -70,12 +76,18 @@ try {
         $output = @(Get-Content $PromptFile -Raw | & $ClaudeCommand --dangerously-skip-permissions --model haiku -p - --output-format stream-json --verbose 2>&1 | ForEach-Object { $_.ToString() })
         $output | ForEach-Object { Add-Content -Path $LogFile -Value $_ -ErrorAction SilentlyContinue }
 
-        if (Test-SnapshotSaved $output) {
+        if (Test-SnapshotStatus $output 'saved') {
             $saved = $true
             Write-SnapLog "Snapshot saved on attempt $attempt"
             break
         }
-        Write-SnapLog "Attempt $attempt did not save the snapshot (no status saved in the tool result)" "WARN"
+        if (Test-SnapshotStatus $output 'saved-partial') {
+            $lastStatus = 'partial'
+            Write-SnapLog "Attempt $attempt saved a PARTIAL snapshot (scan state not fresh); a fresh scan is still wanted, retrying" "WARN"
+        } else {
+            $lastStatus = 'failed'
+            Write-SnapLog "Attempt $attempt did not save the snapshot (no status saved in the tool result)" "WARN"
+        }
         if ($attempt -lt $MaxAttempts) {
             Write-SnapLog "Waiting $RetryDelaySeconds s: the server keeps computing after a client timeout and writes its cache"
             Start-Sleep -Seconds $RetryDelaySeconds
@@ -91,6 +103,10 @@ try {
 }
 
 if (-not $saved) {
+    if ($lastStatus -eq 'partial') {
+        Write-SnapLog "=== Weekly Tool Usage Snapshot PARTIAL: the last attempt saved a partial snapshot (scan not fresh); exit 2, not a success ===" "ERROR"
+        exit 2
+    }
     Write-SnapLog "=== Weekly Tool Usage Snapshot FAILED: no attempt saved the snapshot ===" "ERROR"
     exit 1
 }
