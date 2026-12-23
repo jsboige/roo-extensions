@@ -269,6 +269,48 @@ barre (`\/(?:c|k|r)`) fait échouer tous les refus à deux barres du bloc ; les 
 fait échouer tous les refus de trois barres et plus. Chaque échec tombe dans ce bloc : aucun autre
 témoin de la suite ne bouge.
 
+## Circonflexe dans le suffixe d'un programme externe, et combinaison avec le `cd` accent grave (#5589)
+
+**Constat `po-2024` du 21/12 (rx#5506, hors de ses 10 formes)** : sous `cmd.exe` (10.0.26100.9949,
+Windows PowerShell 5.1, Git Bash 5.2.37, fixture synthétique, aucun fichier de clés lu), le
+circonflexe est retiré **dans tout le mot du programme, suffixe compris** : `more.^com`,
+`mo^re.^com`, `mo^re.^com^ `, `cat.e^xe`, `cat.^exe`, `c^at.^exe` lancent le programme et lisent le
+fichier ; la garde sortait 0 sur `main` `dbcc83a2` comme sur la tête de rx#5506. 9 lignes « LU /
+0 » (6 formes distinctes). `more` est `C:\Windows\System32\more.com` (tout Windows) ; `cat` n'est
+résolu que là où `Git\usr\bin` est dans le PATH (route Git Bash).
+
+- **Règle** : `CMD_CARET_SUFFIX` (`\.(?:\^?e)(?:\^?x)(?:\^?e)|\.(?:\^?c)(?:\^?o)(?:\^?m)`) — un
+  circonflexe par lettre au plus dans le suffixe, **jamais devant le point**. Le filtre
+  `indexOf("^")` de `scanCmdCaret` porte sur le verbe et son suffixe : `more.^com` (verbe nu) n'est
+  plus sauté. `mo^re.^.com` devient `more..com` (programme inconnu) et `mo^^re.^com` devient
+  `mo^re.com` : rien n'est lu, aucun des deux ne matche le motif (contre-épreuves).
+- **Repro `po-2027` du 22/12** (vrai hook, outils PowerShell et Bash) : les 9 formes 0 sur `main`
+  `66ffef3d` → 2 sur la tête ; `mo^re.^.com`, `mo^^re.^com`, `echo more.^com .env` et
+  `more.^com package.json` restent 0 des deux côtés.
+- **Combinaison avec l'accent grave du `cd` (commentaire ai-01 du 22/12 20:07Z, vrai hook, outil
+  PowerShell, `S` = le fichier de réglages de `.claude`)** : chaque coupure est lue seule — l'accent
+  grave du `cd` (rx#5420) et le circonflexe du verbe de la zone cmd (#5416) —, leur combinaison ne
+  l'était pas. `cd .claude; cmd /c "c^at S"` et ``c`d .claude; cmd /c "type S"`` refusaient déjà sur
+  le train rx#5642 (`a1cbe2f4`) ; ``c`d .claude; cmd /c "c^at S"`` et le même avec `t^ype` passaient.
+  **Cause** : les passes de la zone cmd (`scanCmdType`, `scanCmdCaret`, `scanCmdExternal`) lisaient
+  le dossier de travail sur le texte brut et le texte joint (`cdAnchors`) ; le texte débarrassé des
+  accents graves d'échappement (`stripEscapeBackticks`) n'était consulté que par `scanBacktickVerbs`,
+  qui ne voit pas les verbes à circonflexe (`c^at`, `t^ype`). **Remède** :
+  `cdAnchorsStripped(text, tool)` rend les `cd` du texte désaccentué, index ramenés au texte brut, et
+  `cdsCmd = cds.concat(cdAnchorsStripped(text, tool))` est passé aux trois passes. Additif, même
+  convention que `scanBacktickVerbs` (sous Git Bash l'accent grave est une substitution de commande :
+  sur-refus assumé, borné à une commande qui porte déjà accent grave, mention `cmd` et verbe de la
+  zone).
+- **Même famille, mesurée le 22/12 sur ce siège** : ``c`d .claude; cmd /c "cat, settings.json"``,
+  `c^at, settings.json`, `more.^com settings.json`, `mo^re.^com settings.json` passaient sur `main`
+  `66ffef3d` → refusés sur la tête ; `cd .claude; cmd /c "t^ype settings.json"` refusait déjà.
+  Contre-épreuves (0 des deux côtés) : ``c`d ~/projets`` (dossier ordinaire), cible non ancrée
+  (`package.json`), `echo c^at settings.json` dans `cmd /c`, ``c`d .claude; echo ok``.
+- **Témoins** : 9 refus « suffixe » + 1 témoin #5416 conservé + 4 contre-épreuves ; 9 refus
+  « combinaison » (4 du commentaire, 4 de la famille, 1 déjà refusé) + 4 contre-épreuves ; 2 mutants
+  (`5589-caret-suffix` — suffixe littéral `.exe`/`.com` — tué par les 9 témoins suffixe ;
+  `5589-cd-stripped` — `cdsCmd = cds` — tué par 4 témoins combinaison).
+
 ## Accent grave dans le nom d'une applet (constat web2 14/12, #5417)
 
 Sous **Windows PowerShell 5.1**, l'accent grave est le caractère d'échappement : le caractère qui le
@@ -391,7 +433,8 @@ est mentionné.
   `VERB_RE` : les dix formes mesurées lisaient le fichier et sortaient à 0 sur `main` (et encore
   sur la tête de rx#5413, qui ne traite que le verbe interne `type`). Dans la zone cmd,
   `scanCmdCaret` relit les programmes **externes** de la liste avec un circonflexe par lettre au
-  plus (`(?:\^?c)(?:\^?a)(?:\^?t)`…, `.exe`/`.com` en option), en position de commande, avec
+  plus (`(?:\^?c)(?:\^?a)(?:\^?t)`…) et, depuis #5589, un circonflexe par lettre jusque dans le
+  suffixe — voir § « #5589 » ci-dessous, en position de commande, avec
   l'enveloppe de `CMD_TYPE_RE` recopiée. **Un circonflexe par lettre** : `c^^at` (deux collés) est
   un circonflexe littéral, le programme `c^at` n'existe pas, rien n'est lu et la garde passe.
   Hors de cmd, `c^at` et `mo^re` ne lisent rien (« command not found » / « not recognized ») : la
@@ -1307,7 +1350,7 @@ déploie rien.
   settings.json"` lit `.claude\settings.json` et passait. **Couvert par #5363** (14/12) : voir
   § « La zone `cmd.exe` » pour la règle et la mesure ; `chdir` est couvert par #5414 (21/12) ;
   restent non couverts les commandes externes (séparateur + blanc : #5418 ; circonflexe dans le
-  mot du programme : #5416).
+  mot du programme : #5416 ; dans son suffixe : #5589).
 - **Commentaire de bloc PowerShell** (#5396, constat web2 14/12) : pour le lexer, un commentaire est un
   blanc — ni la fin de ligne ni le `|` / `;` / `&` qu'il contient ne termine l'instruction.
   `Get-Content <#` + fin de ligne + `x #> .env` **lit** le fichier (mesuré 14/12, PowerShell 5.1.26100 et
