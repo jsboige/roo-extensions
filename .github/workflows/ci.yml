@@ -93,7 +93,51 @@ jobs:
             exit 1
           fi
 
+  # #5695 - build-and-test replays, at the pinned commit, the suite that the
+  # submodule's own CI already ran on that commit (measured 2026-12-23 on
+  # 80e0594e: 19,585 of its 19,598 tests). What it adds here is the 13 tests of
+  # skepticism-protocol.test.ts, which read two rule files of THIS repo. So a
+  # pull request plays it only when it can change that result; a push on main,
+  # the daily run and a manual run always do. No `paths:` at the workflow level:
+  # it would drop the run entirely and leave the PR with no check at all.
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      rsm: ${{ steps.filter.outputs.rsm }}
+    steps:
+      - name: Can this pull request change the roo-state-manager result?
+        id: filter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          rsm=false
+          if [ "$EVENT" != "pull_request" ]; then
+            rsm=true
+          # A list that is unreadable, partial or empty is not "nothing changed":
+          # run. A rename counts for both names.
+          elif ! files=$(gh api "repos/$REPO/pulls/$PR/files?per_page=100" --paginate --jq '.[] | .filename, (.previous_filename // empty)') || [ -z "$files" ]; then
+            echo "::warning::list of changed files unreadable, build-and-test runs"
+            rsm=true
+          else
+            while IFS= read -r f; do
+              case "$f" in
+                mcps/*|.gitmodules|.github/*) rsm=true ;;
+                .claude/rules/skepticism-protocol.md|.roo/rules/21-skepticism-protocol.md) rsm=true ;;
+              esac
+            done <<< "$files"
+          fi
+          echo "build-and-test needed: $rsm"
+          echo "rsm=$rsm" >> "$GITHUB_OUTPUT"
+
   build-and-test:
+    needs: changes
+    # `!= 'false'`, not `== 'true'`: if `changes` fails, the suite runs.
+    if: ${{ !cancelled() && needs.changes.outputs.rsm != 'false' }}
     runs-on: ubuntu-latest
 
     strategy:
