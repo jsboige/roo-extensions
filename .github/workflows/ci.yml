@@ -1090,6 +1090,14 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+      # #5661: the deploy-claude-mcp-settings suites run the REAL deployer on a fake
+      # seat; it exits 1 when <repo>/mcps/internal/servers/roo-state-manager/
+      # mcp-wrapper.cjs is absent (run 51231354864: 2 failed of 4 with
+      # 'roo-state-manager not found at: D:\a\...\mcps\internal\...\mcp-wrapper.cjs'
+      # on a checkout without submodules). Only this submodule is read — same scoped
+      # checkout as build-and-test / unit-pester (#4376).
+      - name: Checkout mcps/internal submodule only
+        run: git submodule update --init --force --depth=1 --recursive mcps/internal
       - name: Install Pester
         shell: pwsh
         run: Install-Module Pester -Force -Scope CurrentUser
