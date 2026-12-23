@@ -29,6 +29,7 @@ BeforeDiscovery {
         'scripts/deployment/install-sk-agent-daemon-schtask.ps1'
         'scripts/infra/install-docker-autostart.ps1'
         'scripts/mcp-watchdog/install-mcp-chain-healthcheck-schtask.ps1'
+        'scripts/gdrivefs-watchdog/install-gdrivefs-watchdog-schtask.ps1'
     )
 }
 
