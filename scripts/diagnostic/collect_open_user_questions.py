@@ -2918,7 +2918,7 @@ def render_markdown(data):
                 for item in g["lanes"])
             lines.append(f"- **{g['seat']} — {g['label']}** — "
                          f"{g['lane_count']} lane(s) en attente : {lanes_text} — "
-                         f"geste unique qui les ferme : {g['gesture']}.")
+                         f"un seul geste peut suffire : {g['gesture']}.")
         lines.append("")
     if data["lanes"]:
         lines.append("## Vue global consolidée (dernière entrée ASK-USER par lane)")
