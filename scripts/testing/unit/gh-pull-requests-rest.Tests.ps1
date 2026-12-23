@@ -1038,3 +1038,285 @@ Describe 'StrictMode : les appelants stricts lisent un jq partiel (#4150 lot 7b)
         finally { Set-StrictMode -Off }
     }
 }
+
+Describe 'Get-MergeGateVerdict — gates requises sur la tête d''une PR (#5579)' {
+    # #5579 : les quatre gates du parent (ci, secret-scan, lane-signature,
+    # pr-negation-autoclose) n'avaient pas de check-run sur une PR empilée ; ce garde
+    # les exige sur la tête avant fusion. Noms mesurés sur rx#5469 (f1fa6b292).
+    # Revue ai-01 (21/12) : la garde classe aussi Status/Conclusion — la présence seule
+    # ne certifie rien (gitleaks FAILURE, lane-signature IN_PROGRESS passaient).
+    # Revue 6433551996 (21/12) : le rollup REST rend un run par check suite — seul le
+    # run le plus récent par Name est classé (id, sinon started_at, sinon ordre).
+    BeforeAll {
+        $script:GateRun = {
+            param($Name, $Status = 'COMPLETED', $Conclusion = 'SUCCESS', $Id = $null, $StartedAt = $null)
+            [pscustomobject]@{ Name = $Name; Status = $Status; Conclusion = $Conclusion; Id = $Id; StartedAt = $StartedAt }
+        }
+        $script:AllGates = @('build-and-test (20)', 'build-and-test (22)', 'gitleaks', 'lane-signature', 'guard')
+    }
+
+    It 'les quatre gates présentes et vertes -> aucune absente, aucune en attente, aucune en échec' {
+        $checks = @($script:AllGates | ForEach-Object { & $script:GateRun $_ })
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        $v.Declared | Should -BeTrue
+        @($v.Missing).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
+        @($v.Failed).Count | Should -Be 0
+    }
+
+    It 'tête sans aucun gate (sync seul) -> les quatre manquent' {
+        $checks = @(& $script:GateRun 'sync')
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Missing).Count | Should -Be 4
+        $joined = @($v.Missing) -join ' | '
+        $joined | Should -Match 'ci \(build-and-test\)'
+        $joined | Should -Match 'secret-scan \(gitleaks\)'
+        $joined | Should -Match 'lane-signature'
+        $joined | Should -Match 'pr-negation-autoclose \(guard\)'
+        @($v.Failed).Count | Should -Be 0
+    }
+
+    It 'un seul gate absent -> seul son libellé manque' {
+        $names = @('build-and-test (20)', 'gitleaks', 'guard')
+        $checks = @($names | ForEach-Object { & $script:GateRun $_ })
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Missing).Count | Should -Be 1
+        $v.Missing[0] | Should -Be 'lane-signature'
+    }
+
+    It 'rollup vide -> les quatre manquent (aucune gate n''a tourné)' {
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks @()
+        @($v.Missing).Count | Should -Be 4
+    }
+
+    It 'sous-dépôt : pas de liste déclarée -> listes vides (comportement inchangé)' {
+        $v = Get-MergeGateVerdict -Repo 'jsboige/jsboige-mcp-servers' -Checks @()
+        $v.Declared | Should -BeFalse
+        @($v.Missing).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
+        @($v.Failed).Count | Should -Be 0
+    }
+
+    It 'un gate en échec (gitleaks FAILURE) -> Failed, libellé et conclusion nommés' {
+        $checks = @($script:AllGates | ForEach-Object {
+            if ($_ -eq 'gitleaks') { & $script:GateRun $_ 'COMPLETED' 'FAILURE' } else { & $script:GateRun $_ }
+        })
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Missing).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
+        @($v.Failed).Count | Should -Be 1
+        $v.Failed[0] | Should -Be 'secret-scan (gitleaks) [COMPLETED/FAILURE]'
+    }
+
+    It 'un gate encore en cours (lane-signature IN_PROGRESS) -> Pending, pas Failed' {
+        $checks = @($script:AllGates | ForEach-Object {
+            if ($_ -eq 'lane-signature') { & $script:GateRun $_ 'IN_PROGRESS' $null } else { & $script:GateRun $_ }
+        })
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Missing).Count | Should -Be 0
+        @($v.Failed).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 1
+        $v.Pending[0] | Should -Be 'lane-signature [IN_PROGRESS]'
+    }
+
+    It 'un gate SKIPPED (gitleaks, lane-signature) -> Failed (non vérifié) ; build-and-test SKIPPED reste toléré' {
+        $checks = @($script:AllGates | ForEach-Object {
+            if ($_ -eq 'gitleaks' -or $_ -eq 'lane-signature') { & $script:GateRun $_ 'COMPLETED' 'SKIPPED' } else { & $script:GateRun $_ }
+        })
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 2
+        $joined = @($v.Failed) -join ' | '
+        $joined | Should -Match 'secret-scan \(gitleaks\) \[COMPLETED/SKIPPED\]'
+        $joined | Should -Match 'lane-signature \[COMPLETED/SKIPPED\]'
+
+        # Le CI matricé garde la liste de passage de Get-CiRollupGate (#4150 lot 5).
+        $ciSkip = @(& $script:GateRun 'build-and-test (20)' 'COMPLETED' 'SKIPPED') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') + @(& $script:GateRun 'guard')
+        $v2 = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $ciSkip
+        @($v2.Failed).Count | Should -Be 0
+    }
+
+    It 'CANCELLED, TIMED_OUT, conclusion inconnue et statut inconnu -> Failed' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') +
+                  @(& $script:GateRun 'gitleaks' 'COMPLETED' 'CANCELLED') +
+                  @(& $script:GateRun 'lane-signature' 'COMPLETED' 'TIMED_OUT') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'STARTUP_FAILURE')
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 3
+        $joined = @($v.Failed) -join ' | '
+        $joined | Should -Match 'gitleaks.*CANCELLED'
+        $joined | Should -Match 'lane-signature.*TIMED_OUT'
+        $joined | Should -Match 'guard.*STARTUP_FAILURE'
+
+        $odd = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'gitleaks' 'WEIRD_STATUS' 'SUCCESS') +
+               @(& $script:GateRun 'lane-signature') + @(& $script:GateRun 'guard')
+        $v2 = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $odd
+        @($v2.Failed).Count | Should -Be 1
+        $v2.Failed[0] | Should -Match 'gitleaks.*WEIRD_STATUS'
+    }
+
+    # Revue ai-01 6433551996 : le rollup REST rend un run par check suite. Un `edited`
+    # laisse l'ancien run à côté du nouveau, même Name (mesuré sur rx#5582 : `guard`
+    # COMPLETED/CANCELLED de la suite retirée + `guard` SUCCESS du run courant).
+    It 'runs homonymes — CANCELLED puis SUCCESS (id croissant) : la gate passe' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'CANCELLED' -Id 101) +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -Id 102)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Missing).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
+        @($v.Failed).Count  | Should -Be 0
+    }
+
+    It 'runs homonymes — SUCCESS puis FAILURE : la gate échoue sur le run le plus récent' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -Id 201) +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'FAILURE' -Id 202)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 1
+        $v.Failed[0] | Should -Be 'pr-negation-autoclose (guard) [COMPLETED/FAILURE]'
+    }
+
+    It 'runs homonymes — SUCCESS puis QUEUED : Pending (l''ancien vert ne couvre pas le re-run en attente)' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -Id 301) +
+                  @(& $script:GateRun 'guard' 'QUEUED' $null -Id 302)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 1
+        $v.Pending[0] | Should -Be 'pr-negation-autoclose (guard) [QUEUED]'
+    }
+
+    It 'run CANCELLED seul (sans plus récent) : Failed (fail-closed)' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'CANCELLED' -Id 401)
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 1
+        $v.Failed[0] | Should -Be 'pr-negation-autoclose (guard) [COMPLETED/CANCELLED]'
+    }
+
+    It 'runs homonymes sans id : started_at départage (CANCELLED 00:40Z puis SUCCESS 00:50Z -> passe)' {
+        $checks = @(& $script:GateRun 'build-and-test (20)') + @(& $script:GateRun 'build-and-test (22)') +
+                  @(& $script:GateRun 'gitleaks') + @(& $script:GateRun 'lane-signature') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'CANCELLED' -StartedAt '2026-12-21T00:40:00Z') +
+                  @(& $script:GateRun 'guard' 'COMPLETED' 'SUCCESS' -StartedAt '2026-12-21T00:50:00Z')
+        $v = Get-MergeGateVerdict -Repo 'jsboige/roo-extensions' -Checks $checks
+        @($v.Failed).Count | Should -Be 0
+        @($v.Pending).Count | Should -Be 0
+    }
+
+    It 'sentinelle : pr-review-and-merge passe par Get-MergeGateVerdict et refuse une base hors main' {
+        $pram = Get-Content (Join-Path $script:RepoRoot 'scripts/github/pr-review-and-merge.ps1') -Raw
+        $pram | Should -Match 'Get-MergeGateVerdict'
+        $pram | Should -Match 'GateVerdict\.Failed'
+        $pram | Should -Match "BaseRefName.*-ne 'main'"
+    }
+}
+
+Describe 'Get-PullRequestsBasedOn — PR ouvertes empilées sur une base (#5563)' {
+    # #5563 : rx#5466 fusionnée avec --delete-branch a fermé rx#5534, qui la prenait pour
+    # base (20/12 : fermée en 2 s, sans fusion ; réouverture refusée). pr-review-and-merge
+    # lit cette liste avant `gh pr merge --delete-branch` et refuse tant qu'elle n'est pas
+    # vide. Ce que ces tests fixent : forme du module (ConvertFrom-RestPullRequest),
+    # re-filtre sur la base ET l'état ouvert (gh peut manger un filtre de query string,
+    # review #4616), échec ≠ absence, nom encodé (#5321), pagination au-delà de 100 lignes.
+
+    It 'rend les PR ouvertes dont la base est la branche, sous la forme du module' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '[{"number":5578,"state":"open","merged_at":null,"head_ref":"wt/5564-census-followups","base_ref":"wt/5564-search-census"}]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/5564-search-census' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 1
+            $s.Items[0].Number | Should -Be 5578
+            $s.Items[0].HeadRefName | Should -Be 'wt/5564-census-followups'
+            $s.Items[0].State | Should -Be 'OPEN'
+            # Forme encodée (le `/` devient %2F) ; state=open et pagination explicites.
+            $calls = @(Get-CallLog -Log $shim.Log)
+            $calls.Count | Should -Be 1
+            $calls[0] | Should -BeExactly 'api repos/jsboige/roo-extensions/pulls?base=wt%2F5564-search-census&state=open&per_page=100&page=1'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 're-filtre sur la base et l''état ouvert : une autre base ou une PR fermée n''est pas empilée' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '[{"number":1,"state":"open","merged_at":null,"head_ref":"wt/a","base_ref":"wt/other"},{"number":2,"state":"closed","merged_at":"2026-12-20T10:00:00Z","head_ref":"wt/b","base_ref":"wt/wanted"},{"number":3,"state":"closed","merged_at":null,"head_ref":"wt/c","base_ref":"wt/wanted"},{"number":4,"state":"open","merged_at":null,"head_ref":"wt/d","base_ref":"wt/wanted"}]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/wanted' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 1
+            $s.Items[0].Number | Should -Be 4
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'liste vide = ensemble VIDE mesuré (Ok, zéro item), pas un échec' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) -Json '[]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/none' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 0
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'échec ≠ absence : un gh api en erreur rend Ok = $false avec le motif' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '{"message":"Server Error"}' -ExitCode 1
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/x' }
+            $s.Ok | Should -BeFalse
+            @($s.Items).Count | Should -Be 0
+            $s.Error | Should -Match 'exit 1'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'encode le nom de branche dans la query string : # et % nus cassent l''URL (#5321)' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) -Json '[]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/100%pct#7' }
+            $s.Ok | Should -BeTrue
+            $call = @(Get-CallLog -Log $shim.Log)[0]
+            $call | Should -Match 'base=wt%2F100%25pct%237&'
+            $call | Should -Not -Match '[#]'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'pagine : une PR empilée au-delà des 100 premières lignes est lue' {
+        $dir = Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $page1 = (1..100 | ForEach-Object {
+            [pscustomobject]@{ number = $_; state = 'open'; merged_at = $null; head_ref = "wt/other-$_"; base_ref = "wt/other-base-$_" } | ConvertTo-Json -Compress
+        }) -join "`n"
+        $page2 = [pscustomobject]@{ number = 101; state = 'open'; merged_at = $null; head_ref = 'wt/stacked'; base_ref = 'wt/target' } | ConvertTo-Json -Compress
+        $shim = New-GhShimRouted -Dir $dir -PrJson '{}' -ListPage1Json $page1 -ListPage2Json $page2
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/target' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 1
+            $s.Items[0].Number | Should -Be 101
+            @(Get-CallLog -Log $shim.Log).Count | Should -Be 2
+        }
+        finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'sentinelle : pr-review-and-merge lit cette liste, avant le tier-gate et avant gh pr merge (#5563)' {
+        $pram = Get-Content (Join-Path $script:RepoRoot 'scripts/github/pr-review-and-merge.ps1') -Raw
+        $pram | Should -Match 'Get-PullRequestsBasedOn'
+        $pram | Should -Match 'STACKED-ABOVE'
+        # La seconde lecture est dans le bloc de fusion, avant l'appel gh pr merge.
+        ([regex]::Match($pram, '(?s)\[Step 5\] Merging PR.*?Assert-NothingStackedAbove -HeadRef.*?gh pr merge \$PrNumber --repo \$Repo --squash --delete-branch')).Success | Should -BeTrue
+        # La première précède le tier-gate : visible en dry-run, sur tout tier. (Un APPEL,
+        # pas la définition de la fonction, qui est aussi au-dessus.)
+        $first = $pram.IndexOf('Assert-NothingStackedAbove -HeadRef')
+        $tier = $pram.IndexOf('[Tier Gate]')
+        $first | Should -BeGreaterThan 0
+        $first | Should -BeLessThan $tier
+    }
+}

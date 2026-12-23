@@ -18,9 +18,11 @@
     that a comment / timeout is not an authorization and that approval-gated actions
     remain pending.
 
-    These tests extract the REAL functions from the worker via AST — no dot-sourcing of
-    the whole worker (which would run its top-level code and require gh/Claude), no real
-    gh/Claude CLI — and assert:
+    These tests read the REAL functions from the worker via AST, and load the one
+    they execute through the shared loader of the worker suites
+    (Import-WorkerFunctions.ps1, #5519) -- no dot-sourcing of the whole worker
+    (which would run its top-level code and require gh/Claude), no real
+    gh/Claude CLI -- and assert:
       1. context is preserved (reason, waitFor, resumeWhen, context, OriginalPrompt);
       2. no approval authorization is asserted for resumeWhen github_comment / user_approval
          / timeout, while the disclaimer IS present;
@@ -107,17 +109,13 @@ Describe 'Worker resume prompt hardening (#3442)' {
         $script:ParseErrors = $errors
         $script:Tokens = $tokens
 
-        # Extract Build-ResumePrompt via AST and make ONLY that function callable
-        # (no dot-source of the whole worker). It is a pure string builder: no gh, no
-        # Claude, no RepoRoot, no Write-Log — safe to invoke offline.
-        $fnPrompt = $script:Ast.FindAll({
-            param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                      $n.Name -eq 'Build-ResumePrompt'
-        }, $true) | Select-Object -First 1
-        if ($fnPrompt) {
-            . ([scriptblock]::Create($fnPrompt.Extent.Text))
-        }
-        $script:HasBuildResumePrompt = [bool]$fnPrompt
+        # Make ONLY Build-ResumePrompt callable (no dot-source of the whole worker):
+        # the shared loader of the worker suites (Import-WorkerFunctions.ps1, #5519)
+        # fails here, naming the pair, if the function ever calls a worker function
+        # this suite did not load. It is a pure string builder: no gh, no Claude, no
+        # RepoRoot, no Write-Log — safe to invoke offline.
+        $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Build-ResumePrompt')
+        $script:HasBuildResumePrompt = $script:WorkerFns.ContainsKey('Build-ResumePrompt')
 
         $script:WaitStateReadyCode = Get-FunctionCodeFromAst -Ast $script:Ast -Tokens $script:Tokens -Name 'Test-WaitStateReady'
         $script:GitHubDecisionCode = Get-FunctionCodeFromAst -Ast $script:Ast -Tokens $script:Tokens -Name 'Test-GitHubDecision'

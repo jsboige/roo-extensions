@@ -11,10 +11,11 @@
     only knew `intercom_message`, so such a wait-state fell to `default` and
     slept until the 7-day purge.
 
-    These tests extract the REAL Test-WaitStateReady (and the claim verdict
-    helpers) via AST -- no worker dot-source (which would run its top-level
-    code and need gh/Claude), no real gh/Claude CLI -- and stub its
-    dependencies. For Test-WaitStateReady the claim guard is stubbed: the
+    These tests load the REAL Test-WaitStateReady (and the claim verdict helpers)
+    through the shared loader of the worker suites
+    (Import-WorkerFunctions.ps1, #5519) -- no worker dot-source (which would run
+    its top-level code and need gh/Claude), no real gh/Claude CLI -- and stub
+    its dependencies. For Test-WaitStateReady the claim guard is stubbed: the
     contract under test is that it CONSULTS the guard and honours its verdict.
     The real exit-code semantics are tested separately (ConvertTo-ClaimGuardBlocked),
     and the REAL invoker (Test-IssueClaimBlocksResume) is exercised first-hand
@@ -50,6 +51,9 @@ Describe 'Worker resume honours the issue claim (#4953)' {
             $script:WorkerScript, [ref]$tokens, [ref]$errors)
         $script:ParseErrors = $errors
 
+        # A text read, for the static assertion at the end of this file. Nothing
+        # executes what it returns: the functions under test come from the shared
+        # loader, further down.
         function Get-FnText([string]$Name) {
             $fn = $script:Ast.FindAll({
                 param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -58,26 +62,6 @@ Describe 'Worker resume honours the issue claim (#4953)' {
             if ($fn) { return $fn.Extent.Text }
             return ''
         }
-
-        # Dot-source only the pure helpers and the function under test; the
-        # worker's top-level code never runs. Get-WaitResumeForms /
-        # Resolve-WaitResumeForm (#5422) are the helpers Test-WaitStateReady
-        # reads resumeWhen through.
-        foreach ($name in @('Get-WaitStateIssueNumber', 'ConvertTo-ClaimGuardBlocked', 'Get-WaitResumeForms', 'Resolve-WaitResumeForm', 'Test-WaitStateReady')) {
-            $text = Get-FnText $name
-            if ($text) { . ([scriptblock]::Create($text)) }
-        }
-        $script:HasWaitStateReady = [bool](Get-FnText 'Test-WaitStateReady')
-
-        # The REAL claim invoker, under a distinct name: the stub below shadows
-        # it on purpose for Test-WaitStateReady, but the invoker itself has to be
-        # exercised first-hand (review ai-01 on #4955). Only the definition is
-        # renamed; the body is the worker's text, unchanged.
-        $realInvoker = Get-FnText 'Test-IssueClaimBlocksResume'
-        if ($realInvoker) {
-            . ([scriptblock]::Create(($realInvoker -replace '^function Test-IssueClaimBlocksResume', 'function Invoke-RealClaimInvoker')))
-        }
-        $script:HasRealInvoker = [bool]$realInvoker
 
         # Isolated wait-states directory: Test-WaitStateReady reads
         # "$RepoRoot\.claude\scheduler\wait-states\$TaskId.json".
@@ -105,6 +89,24 @@ Describe 'Worker resume honours the issue claim (#4953)' {
         function Test-RooSyncResponse    { param($TaskId, $WaitState) return $false }
         function Test-GitHubDecision     { param($TaskId, $WaitState) return $script:GitHubReady }
         function Test-DashboardMessage    { param($TaskId, $WaitState) return $script:DashboardReady }
+
+        # The function under test, the claim verdict helpers, and the two helpers
+        # it reads resumeWhen through (#5422: Get-WaitResumeForms /
+        # Resolve-WaitResumeForm) -- with the real claim invoker, see next --,
+        # through the shared loader (#5519) and AFTER the stubs: the loader
+        # accepts a worker callee that is already defined here, and fails this
+        # BeforeAll, naming the pair, for any other. The worker's top-level
+        # code never runs.
+        $script:WorkerFns = . (Join-Path $PSScriptRoot 'Import-WorkerFunctions.ps1') -Name @('Get-WaitStateIssueNumber', 'ConvertTo-ClaimGuardBlocked', 'Get-WaitResumeForms', 'Resolve-WaitResumeForm', 'Test-WaitStateReady', 'Test-IssueClaimBlocksResume')
+        $script:HasWaitStateReady = $script:WorkerFns.ContainsKey('Test-WaitStateReady')
+
+        # The REAL claim invoker, under a distinct name: the stub below shadows
+        # it on purpose for Test-WaitStateReady, but the invoker itself has to be
+        # exercised first-hand (review ai-01 on #4955). Only the name differs;
+        # the body is the worker's, as loaded above.
+        Set-Item -Path Function:Invoke-RealClaimInvoker -Value ${function:Test-IssueClaimBlocksResume}
+        $script:HasRealInvoker = $script:WorkerFns.ContainsKey('Test-IssueClaimBlocksResume')
+
         # Stubbed deliberately: the contract is that Resume CONSULTS this guard
         # and honours its verdict. Real exit-code semantics are covered below.
         function Test-IssueClaimBlocksResume { param([string]$TaskId) return $script:ClaimBlocked }

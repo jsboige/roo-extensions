@@ -15,6 +15,19 @@
 # il sort 0. 1 = refus/echec d'une condition evaluee, refus humain (N, confirmation
 # non donnee), ou fusion non confirmee ; 3 = geste humain non confirme (entree fermee
 # ou reponse vide) — rien n'a ete ecrit.
+#
+# #5579 (garde cote fusion) : sort en 1, sans ecriture, quand la base de la PR n'est
+# pas `main` (PR empilee — rebaser sur main d'abord) ou quand l'une des gates requises
+# (ci, secret-scan, lane-signature, pr-negation-autoclose ; Get-MergeGateVerdict) n'a
+# pas de check-run sur la tete : `clean` sans gate dit « aucune verification requise ».
+# La garde classe aussi Status/Conclusion de chaque gate (revue ai-01, 21/12) : absente,
+# en attente (-Force possible) ou en echec (FAILURE, CANCELLED, TIMED_OUT, conclusion
+# inconnue, SKIPPED d'une gate securite/identite — jamais contourne par -Force).
+#
+# #5563 (garde cote fusion) : sort en 1, sans ecriture, tant qu'une PR ouverte liste la
+# branche de tete de cette PR comme sa base (Get-PullRequestsBasedOn ; liste illisible =
+# refus) — `--delete-branch` la fermerait sans fusion et sans reouverture possible.
+# Jamais contourne par -Force. Lue avant le tier-gate et relue juste avant gh pr merge.
 
 param(
     [Parameter(Mandatory=$true)]
@@ -138,6 +151,33 @@ function Get-MachineTier {
     return 'glm'
 }
 
+function Assert-NothingStackedAbove {
+    # #5563 : une PR empilée AU-DESSUS de celle-ci (base = cette branche de tête) est
+    # FERMÉE par GitHub dès que `--delete-branch` supprime sa base — sans fusion, et sans
+    # réouverture possible (la base d'une PR fermée est immuable : rx#5466 -> rx#5534,
+    # 20/12). Tant que `GET /pulls?base=<branche>&state=open` rend une PR, la fusion
+    # (qui porte toujours --delete-branch) est refusée sans écriture. Liste illisible =
+    # refus : une liste qu'on n'a pas lue n'est pas une liste vide. Jamais contournée par
+    # -Force : la PR fermée ne se rouvre pas.
+    # Appelée DEUX fois : avant le tier-gate (visible en dry-run, sur tout tier, et aucune
+    # réponse n'est demandée pour une fusion vouée au refus) puis à l'instant de
+    # l'écriture — une PR empilée pendant la revue ou la checklist est vue par la seconde.
+    param([Parameter(Mandatory)][string]$HeadRef)
+
+    $stacked = Get-PullRequestsBasedOn -Repo $Repo -Base $HeadRef
+    if (-not $stacked.Ok) {
+        Write-Host "✗ STACKED-ABOVE: open pull requests based on '$HeadRef' could not be read ($($stacked.Error)) — refusing to merge with --delete-branch (#5563)" -ForegroundColor Red
+        Write-Host "  Nothing was written. Read the list again before merging." -ForegroundColor Yellow
+        exit 1
+    }
+    $items = @($stacked.Items)
+    if ($items.Count -eq 0) { return }
+    Write-Host "✗ STACKED-ABOVE: $($items.Count) open pull request(s) list '$HeadRef' as their base — refusing to merge with --delete-branch (#5563):" -ForegroundColor Red
+    foreach ($s in $items) { Write-Host "  - #$($s.Number) ($($s.HeadRefName))" -ForegroundColor Gray }
+    Write-Host "  Retarget each of them to 'main' first (merge this PR after); rebase the stacked branch on main after the retarget, never before." -ForegroundColor Yellow
+    exit 1
+}
+
 # Log header
 Write-Host "`n=== PR Review and Merge ===" -ForegroundColor Cyan
 Write-Host "PR #$PrNumber in $Repo" -ForegroundColor Cyan
@@ -161,6 +201,22 @@ if ($pr.state -ne "OPEN") {
     Write-Host "✗ PR is not open (state: $($pr.state))" -ForegroundColor Red
     exit 1
 }
+
+# #5579 (c) — garde côté fusion : une PR dont la base n'est pas main est une PR
+# empilée (ou mal ciblée). Avant #5579, aucune des quatre gates ne tournait sur elle
+# (filtre de base main) et `mergeable_state: clean` disait « aucune vérification requise ».
+# Refus : rebaser la branche sur main puis pousser — les gates tournent sur la nouvelle tête.
+if ("$($pr.BaseRefName)" -ne 'main') {
+    Write-Host "✗ STACKED-BASE: base branch is '$($pr.BaseRefName)', not 'main' — refusing to merge (#5579)" -ForegroundColor Red
+    Write-Host "  Rebase the branch on main and push; the CI gates run on the new head." -ForegroundColor Yellow
+    exit 1
+}
+
+# #5563 — garde côté fusion, PR empilée AU-DESSUS : la suppression de cette branche
+# fermerait chaque PR ouverte qui la prend pour base (voir Assert-NothingStackedAbove).
+# Lue ici, avant le tier-gate : le refus est visible en dry-run et sur tout tier ; elle
+# est relue à l'instant de l'écriture (Step 5).
+Assert-NothingStackedAbove -HeadRef "$($pr.HeadRefName)"
 
 Write-Host "  Title: $($pr.title)" -ForegroundColor Gray
 Write-Host "  Author: $($pr.author.login)" -ForegroundColor Gray
@@ -275,6 +331,41 @@ if ($ciFailed) {
     $ciFailed | ForEach-Object { Write-Host "  - $($_.name): $($_.status)" -ForegroundColor Red }
     Write-Host "Cannot merge. PR author must fix CI issues." -ForegroundColor Red
     exit 1
+}
+
+# #5579 (c) — les gates requises doivent avoir tourné sur la tête ET avoir passé : un
+# rollup réduit à build-and-test (ou à `sync` seul, cas d'une PR empilée avant #5579)
+# n'est pas une CI verte — `clean` sans gate veut dire « aucune vérification requise ».
+# Revue ai-01 (21/12) : la présence seule ne certifie rien (un gitleaks FAILURE ou un
+# lane-signature IN_PROGRESS passait une garde qui ne lisait que les noms) — la garde
+# classe donc chaque gate par Status/Conclusion et refuse toutes les familles.
+$gateVerdict = Get-MergeGateVerdict -Repo $Repo -Checks $pr.statusCheckRollup
+
+if ($gateVerdict.Missing.Count -gt 0) {
+    Write-Host "✗ Required gate check-run(s) absent from the PR head — the gates did not run on this head (#5579):" -ForegroundColor Red
+    $gateVerdict.Missing | ForEach-Object { Write-Host "  - $_" -ForegroundColor Gray }
+    Write-Host "Cannot merge: clean without the gates means no check was required, not verified." -ForegroundColor Red
+    exit 1
+}
+
+# En échec, annulé, expiré, conclusion inconnue, SKIPPED sur une gate sécurité/identité :
+# refus non contournable par -Force — un gate rouge ou non vérifié n'est pas un passage.
+if ($gateVerdict.Failed.Count -gt 0) {
+    Write-Host "✗ Required gate(s) did not pass on the PR head (#5579):" -ForegroundColor Red
+    $gateVerdict.Failed | ForEach-Object { Write-Host "  - $_" -ForegroundColor Red }
+    Write-Host "Cannot merge: a failed or unverified gate is not a pass (not bypassable by -Force)." -ForegroundColor Red
+    exit 1
+}
+
+# En attente (QUEUED/IN_PROGRESS) : suit la règle -Force existante, comme $ciPending.
+if ($gateVerdict.Pending.Count -gt 0) {
+    Write-Host "✗ Required gate(s) still pending on the PR head (#5579):" -ForegroundColor Yellow
+    $gateVerdict.Pending | ForEach-Object { Write-Host "  - $_" -ForegroundColor Gray }
+    if (!$Force) {
+        Write-Host "Use -Force to merge anyway (not recommended)" -ForegroundColor Yellow
+        exit 1
+    }
+    Write-Host "  -Force: proceeding with pending gate(s)" -ForegroundColor Yellow
 }
 
 Write-Host "✓ CI passed" -ForegroundColor Green
@@ -481,6 +572,10 @@ if ($skippedChecks) {
 Write-Host "`n[Step 5] Merging PR..." -ForegroundColor Cyan
 
 if (!$DryRun) {
+    # #5563 : relue à l'instant de l'écriture — une PR empilée pendant la revue ou la
+    # checklist est encore vue avant que --delete-branch ne ferme la sienne.
+    Assert-NothingStackedAbove -HeadRef "$($pr.HeadRefName)"
+
     # Squash merge
     # #5299 : le code de retour et la sortie de gh sont LUS. Un echec de `gh pr merge`
     # disait « PR merged », exit 0, et un [DONE] au dashboard (mesure 11/12, 5.1 et 7.7).

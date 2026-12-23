@@ -248,6 +248,40 @@ function Get-MergedPullRequestHeads {
     return [pscustomobject]@{ Ok = $true; Map = $map; Error = $null }
 }
 
+function Get-PullRequestsBasedOn {
+    <#
+    .SYNOPSIS
+        PR ouvertes dont la base est une branche donnée — lues en REST (#5563).
+    .DESCRIPTION
+        #5563 : supprimer la branche de tête d'une PR ferme chaque PR ouverte qui la prend
+        pour base (rx#5466 fusionnée avec --delete-branch -> rx#5534 fermée en 2 s, sans
+        fusion, réouverture refusée). pr-review-and-merge.ps1 lit cette liste avant
+        `gh pr merge --delete-branch` et refuse tant qu'elle n'est pas vide.
+        Le nom de branche va ENCODÉ dans la query string : `#` ouvre un fragment et `%`
+        casse l'URL (#5321) ; les deux formes, wt/x et wt%2Fx, ont été lues identiques
+        sur l'API réelle le 21/12 (rx#5578 sur wt/5564-search-census).
+        Comme le filtre `head=` de Get-PullRequestSummary (review #4616), la réponse
+        n'est pas prise pour acquise : elle est re-filtrée côté client sur `base.ref` ET
+        sur l'état ouvert — seule une PR OUVERTE de CETTE base est à risque.
+        Échec ≠ absence : un appel en erreur rend Ok = $false ; l'appelant refuse.
+    .OUTPUTS
+        @{ Ok = bool; Items = object[]; Error } — Items sous la forme ConvertFrom-RestPullRequest.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$Base
+    )
+
+    $encoded = [uri]::EscapeDataString($Base)
+    $r = Invoke-GhApiJsonPaged -Url "repos/$Repo/pulls?base=$encoded&state=open" -Jq '.[] | {number: .number, state: .state, merged_at: .merged_at, head_ref: .head.ref, base_ref: .base.ref}'
+    if (-not $r.Ok) { return [pscustomobject]@{ Ok = $false; Items = @(); Error = $r.Error } }
+    $items = @($r.Lines | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { "$($_.base_ref)" -eq $Base -and "$($_.state)" -eq 'open' } |
+        ForEach-Object { ConvertFrom-RestPullRequest -Raw $_ })
+    return [pscustomobject]@{ Ok = $true; Items = $items; Error = $null }
+}
+
 # ============================================================================
 # Lot 3 (#4150) — détail complet d'une PR en REST, forme « gh pr view --json »
 # ============================================================================
@@ -324,14 +358,25 @@ function ConvertFrom-RestReviews {
 function ConvertFrom-RestCheckRun {
     # REST rend status/conclusion MINUSCULES (completed/success — mesuré sur #4620) ;
     # gh rend la forme MAJUSCULE (COMPLETED/SUCCESS) que les consommateurs comparent.
+    # `id` et `started_at` (#5579, revue 6433551996) départagent les runs homonymes :
+    # le rollup REST rend un run par check suite — une suite remplacée par un `edited`
+    # laisse l'ancien run à côté du nouveau, avec le même Name (mesuré sur rx#5582).
     param([Parameter(Mandatory)]$Run)
 
     $conclusion = $null
     if ($Run.conclusion) { $conclusion = "$($Run.conclusion)".ToUpperInvariant() }
+    $id = $null
+    $idProp = $Run.PSObject.Properties['id']
+    if ($idProp -and $null -ne $idProp.Value -and "$($idProp.Value)" -ne '') { $id = [int64]$idProp.Value }
+    $startedAt = $null
+    $startedProp = $Run.PSObject.Properties['started_at']
+    if ($startedProp -and $startedProp.Value) { $startedAt = "$($startedProp.Value)" }
     [pscustomobject]@{
         Name       = $Run.name
         Status     = "$($Run.status)".ToUpperInvariant()
         Conclusion = $conclusion
+        Id         = $id
+        StartedAt  = $startedAt
     }
 }
 
@@ -416,6 +461,120 @@ function Get-CiMissingRequiredChecks {
     return @($required | Where-Object { $present -notcontains "$_" })
 }
 
+function Get-MergeGateVerdict {
+    <#
+    .SYNOPSIS
+        Verdict des gates CI déclarées sur la tête d'une PR (#5579, garde côté fusion) :
+        absentes, en attente, en échec.
+    .DESCRIPTION
+        #5579 : les quatre gates du dépôt parent (`ci`, `secret-scan`, `lane-signature`,
+        `pr-negation-autoclose`) filtrent `pull_request` sur la base `main`. Une PR
+        empilée (base `wt/**`) ne jouait donc aucune gate et s'affichait pourtant
+        `mergeable_state: clean` — « aucune vérification requise », pas « vérifié ».
+        Le filtre de base est étendu (`branches: [main, 'wt/**']`) et ce garde refuse
+        la fusion quand une gate déclarée n'est pas vérifiée sur la tête.
+        Revue ai-01 du 21/12 : la PRÉSENCE ne certifie rien — un `gitleaks` FAILURE ou
+        un `lane-signature` IN_PROGRESS passait une garde qui ne lisait que les noms.
+        Chaque gate est donc classée par Status/Conclusion :
+          - Missing : aucun check-run du motif ;
+          - Pending : QUEUED/IN_PROGRESS (ou statuts legacy PENDING/WAITING/REQUESTED,
+            ou COMPLETED sans conclusion) ;
+          - Failed  : tout le reste qui n'est pas une conclusion de passage — FAILURE,
+            CANCELLED, TIMED_OUT, conclusions inconnues, statut inconnu, et
+            SKIPPED/NEUTRAL des gates sécurité/identité.
+        Liste de passage : `build-and-test` garde celle de Get-CiRollupGate (#4150 lot 5 :
+        SUCCESS/SKIPPED/NEUTRAL) ; `gitleaks`, `lane-signature` et `guard` n'admettent que
+        SUCCESS — un gate SKIPPED n'est pas vérifié (suggestion de la revue ai-01).
+        Noms mesurés sur une tête de PR réelle (rx#5469, `f1fa6b292`) :
+        `build-and-test (<n>)` matricé, `gitleaks` (job de secret-scan),
+        `lane-signature`, `guard` (job de pr-negation-autoclose).
+        Revue ai-01 6433551996 : le rollup REST rend un run par check suite, pas un
+        par nom (un `edited` remplace la suite et laisse l'ancien run à côté du
+        nouveau — mesuré sur rx#5582 : `guard` CANCELLED + `guard` SUCCESS). Seul le
+        run le PLUS RÉCENT par Name est classé : id (entier croissant) quand les
+        deux en portent un, sinon started_at, sinon la dernière entrée du rollup.
+        Liste déclarée pour jsboige/roo-extensions seulement : un dépôt sans liste rend
+        Declared=$false et des listes vides (comportement inchangé pour le sous-dépôt).
+    .OUTPUTS
+        @{ Declared = bool; Missing = string[]; Pending = string[]; Failed = string[] }
+        Les entrées Pending/Failed portent le libellé et le statut constaté :
+        "label [STATUS/CONCLUSION]" (ou "[STATUS]" sans conclusion).
+    #>
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][AllowEmptyCollection()]$Checks
+    )
+
+    $key = "$Repo".ToLowerInvariant()
+    $gates = @()
+    switch ($key) {
+        'jsboige/roo-extensions' {
+            $gates = @(
+                @{ Label = 'ci (build-and-test)'; Pattern = '^build-and-test'; Passing = @('SUCCESS', 'SKIPPED', 'NEUTRAL') },
+                @{ Label = 'secret-scan (gitleaks)'; Pattern = '^gitleaks$'; Passing = @('SUCCESS') },
+                @{ Label = 'lane-signature'; Pattern = '^lane-signature$'; Passing = @('SUCCESS') },
+                @{ Label = 'pr-negation-autoclose (guard)'; Pattern = '^guard$'; Passing = @('SUCCESS') }
+            )
+        }
+    }
+    if ($gates.Count -eq 0) { return @{ Declared = $false; Missing = @(); Pending = @(); Failed = @() } }
+
+    # Un run par check suite, pas un par nom (revue 6433551996) : ne garder que le
+    # plus récent par Name — id croissant, sinon started_at, sinon dernière entrée.
+    $latestByName = @{}
+    foreach ($c in @($Checks)) {
+        $n = "$($c.Name)"
+        if (-not $latestByName.ContainsKey($n)) { $latestByName[$n] = $c; continue }
+        $p = $latestByName[$n]
+        # $pRunId : PAS $pId — PowerShell est insensible à la casse, `$pId` est le
+        # PID automatique en lecture seule (SessionStateUnauthorizedAccessException).
+        $cIdProp = $c.PSObject.Properties['Id']; $pIdProp = $p.PSObject.Properties['Id']
+        $cRunId = if ($cIdProp -and $null -ne $cIdProp.Value -and "$($cIdProp.Value)" -ne '') { [int64]$cIdProp.Value } else { $null }
+        $pRunId = if ($pIdProp -and $null -ne $pIdProp.Value -and "$($pIdProp.Value)" -ne '') { [int64]$pIdProp.Value } else { $null }
+        if ($null -ne $cRunId -and $null -ne $pRunId) {
+            if ($cRunId -gt $pRunId) { $latestByName[$n] = $c }
+            continue
+        }
+        $cTsProp = $c.PSObject.Properties['StartedAt']; $pTsProp = $p.PSObject.Properties['StartedAt']
+        $cTs = $null; $pTs = $null
+        if ($cTsProp -and $cTsProp.Value) { try { $cTs = [DateTimeOffset]::Parse("$($cTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $cTs = $null } }
+        if ($pTsProp -and $pTsProp.Value) { try { $pTs = [DateTimeOffset]::Parse("$($pTsProp.Value)", [Globalization.CultureInfo]::InvariantCulture) } catch { $pTs = $null } }
+        if ($null -ne $cTs -and $null -ne $pTs) {
+            if ($cTs -gt $pTs) { $latestByName[$n] = $c }
+            continue
+        }
+        $latestByName[$n] = $c
+    }
+    $latestRuns = @($latestByName.Values)
+
+    # $pendingStatuses : même source que Get-CiRollupGate (déclarée au-dessus).
+    $missing = @(); $pending = @(); $failed = @()
+    foreach ($g in $gates) {
+        $runs = @($latestRuns | Where-Object { "$($_.Name)" -match $g.Pattern })
+        if ($runs.Count -eq 0) { $missing += $g.Label; continue }
+        foreach ($r in $runs) {
+            $status = "$($r.Status)".ToUpperInvariant()
+            $concl  = "$($r.Conclusion)".ToUpperInvariant()
+            $entry  = if ($concl) { "$($g.Label) [$status/$concl]" } else { "$($g.Label) [$status]" }
+            if ($status -in $pendingStatuses -or ($status -eq 'COMPLETED' -and -not $concl)) {
+                $pending += $entry
+            } elseif ($status -eq 'COMPLETED' -and $g.Passing -contains $concl) {
+                # gate vérifiée : conclusion de passage
+            } else {
+                # FAILURE, CANCELLED, TIMED_OUT, conclusion inconnue, SKIPPED/NEUTRAL
+                # d'une gate sécurité/identité, statut legacy en échec, statut inconnu.
+                $failed += $entry
+            }
+        }
+    }
+    return @{ Declared = $true; Missing = $missing; Pending = $pending; Failed = $failed }
+}
+
+# #4150 lot 6 (INFO ai-01) + #5579 : source UNIQUE de la liste des statuts check-run
+# « en attente » de ce fichier (le test « lot 6 » compte UNE occurrence du littéral).
+# Consommée par Get-CiRollupGate et par Get-MergeGateVerdict.
+$pendingStatuses = @('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
+
 function Get-CiRollupGate {
     <#
     .SYNOPSIS
@@ -442,9 +601,8 @@ function Get-CiRollupGate {
     #>
     param([Parameter(Mandatory)]$Checks)
 
-    # #4150 lot 6 (INFO ai-01) : la liste des statuts pending existait en DEUX
-    # endroits (ici et dans la clause $failed) — une seule source pour les deux.
-    $pendingStatuses = @('QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUESTED')
+    # #4150 lot 6 (INFO ai-01) + #5579 : la liste des statuts pending vit au-dessus de
+    # cette fonction — source UNIQUE pour $pending, $failed et Get-MergeGateVerdict.
     $failedLegacyStatuses = @('FAILED', 'EXPECTED', 'ERROR', 'FAILURE')
     $knownStatuses = $pendingStatuses + @('COMPLETED') + $failedLegacyStatuses
 
@@ -497,7 +655,7 @@ function Get-PullRequestDetail {
         Title, Body, Author @{login}, Mergeable (peut être null), Additions,
         Deletions, HeadRefName, BaseRefName, Files @{path, additions, deletions}[]
         (`path` = parité gh ; REST l'appelle `filename`), Labels string[], HeadSha,
-        ReviewDecision, StatusCheckRollup @{Name, Status, Conclusion}[] MAJUSCULES.
+        ReviewDecision, StatusCheckRollup @{Name, Status, Conclusion, Id, StartedAt}[] MAJUSCULES.
         Tout échec d'appel (PR, fichiers, revues, check-runs) -> Ok = $false :
         les champs obtenus servent tous un branchement consommateur, un détail
         partiel serait une décision prise sur données fausses.
@@ -525,7 +683,9 @@ function Get-PullRequestDetail {
     $decisionR = Get-PullRequestReviewDecision -Repo $Repo -Number $Number
     if (-not $decisionR.Ok) { return [pscustomobject]@{ Ok = $false; Item = $null; Error = $decisionR.Error } }
 
-    $runsR = Invoke-GhApiJsonPaged -Url "repos/$Repo/commits/$($pr.head_sha)/check-runs" -Jq '.check_runs[] | {name: .name, status: .status, conclusion: .conclusion}'
+    # id + started_at (#5579, revue 6433551996) : Get-MergeGateVerdict ne classe que le
+    # run le plus récent par Name — cf. `ConvertFrom-RestCheckRun`.
+    $runsR = Invoke-GhApiJsonPaged -Url "repos/$Repo/commits/$($pr.head_sha)/check-runs" -Jq '.check_runs[] | {id: .id, name: .name, status: .status, conclusion: .conclusion, started_at: .started_at}'
     if (-not $runsR.Ok) { return [pscustomobject]@{ Ok = $false; Item = $null; Error = "check-runs: $($runsR.Error)" } }
     $rollup = @($runsR.Lines | ForEach-Object { $_ | ConvertFrom-Json } | ForEach-Object { ConvertFrom-RestCheckRun -Run $_ })
 

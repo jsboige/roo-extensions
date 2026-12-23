@@ -590,6 +590,13 @@ $script:RecoveryBranchName = $null
 # worker work. Same reporting contract as RecoveryBranchName — the coordinator must see them.
 $script:RescuedSubmoduleBranches = @()
 
+# #5386 point 2: tips SKIPPED without a rescue branch — verdict Delivered (content already
+# on origin/main) or OnRemote (published under a remote ref). Same reporting contract as
+# RescuedSubmoduleBranches for the opposite outcome: nothing is pushed, and the run report
+# and [RESULT] still name the skip (submodule path, tip, verdict) so criterion 1 of #5347
+# ("le sauvetage ne se déclenche plus sur du travail livré") is measured in production.
+$script:SkippedSubmoduleTips = @()
+
 # #3944 (#1156 v2 / web1 29/09): set when a rescue push was REFUSED — the local rescue branch
 # is then the ONLY copy of real worker work. The verdict must stay non-PASS and step 8 must
 # keep the worktree, or the branch dies with the worktree's submodule store (reproduces #3944).
@@ -1895,6 +1902,15 @@ function Mark-TaskAsComplete {
                             "- ``$($_.Branch)``@$(([string]$_.Commit).Substring(0, 8)) in $($_.Path)"
                         }) -join "`n"
                         $Body += "`n`n[RESCUE_BRANCH] #3944 (#1156 v2 / web1 29/09) phantom-pointer guard preserved real submodule work (pushed to submodule origin) before reverting the pointer. Coordinator: fetch and review/merge manually.`n$SubmodRescueLines"
+                    }
+                    # #5386 point 2: a skipped tip (Delivered / OnRemote) pushes nothing; without
+                    # this line the skip exists only in the Worker log and criterion 1 of #5347
+                    # cannot be measured in production. Submodule path, tip, verdict.
+                    if ($script:SkippedSubmoduleTips.Count -gt 0) {
+                        $SubmodSkipLines = @($script:SkippedSubmoduleTips | ForEach-Object {
+                            "- ``$($_.Path)`` @ $(([string]$_.Commit).Substring(0, 8)) — $($_.Verdict)"
+                        }) -join "`n"
+                        $Body += "`n`n[SUBMODULE_SKIPPED] #5386 point 2 — pointe submodule déjà livrée (Delivered = contenu déjà sur origin/main ; OnRemote = déjà publiée sous une réf distante) : rien poussé, pointeur remis sur main.`n$SubmodSkipLines"
                     }
                     # #5386 point 3: the refusal must be visible in EVERY verdict, not only the
                     # BLOCKED one — a run can deliver a PR (or reconcile artifacts) and still
@@ -4210,11 +4226,21 @@ function Reset-PhantomSubmodulePointers {
                             # The tip is already carried by a remote ref (typically the head of an
                             # open PR): nothing to push, nothing to review, no lock to post.
                             Write-Log "TIP ALREADY ON REMOTE (#5386): submodule '$SubmodulePath' HEAD $($NewHead.Substring(0,8)) is published under a remote ref (open PR head) — no rescue branch pushed, no lock. Reverting the pointer." "WARN"
+                            $script:SkippedSubmoduleTips = @($script:SkippedSubmoduleTips) + [pscustomobject]@{
+                                Path    = $SubmodulePath
+                                Commit  = $NewHead
+                                Verdict = 'OnRemote'
+                            }
                         }
                         if ($AlreadyDelivered) {
                             # Distinct from the rescue lines (WORK PRESERVED / RESCUE OK): here nothing
                             # is pushed and nothing is left to review.
                             Write-Log "ALREADY DELIVERED (#5347): submodule '$SubmodulePath' HEAD $($NewHead.Substring(0,8)) carries $AheadCount commit(s) not on origin/main — déjà livré (contenu présent sur origin/main): every file they touch is identical to origin/main. No rescue branch pushed, no review needed; reverting the pointer." "WARN"
+                            $script:SkippedSubmoduleTips = @($script:SkippedSubmoduleTips) + [pscustomobject]@{
+                                Path    = $SubmodulePath
+                                Commit  = $NewHead
+                                Verdict = 'Delivered'
+                            }
                         }
                         # Reset submodule to origin/main (discard local commit — preserved above if real work)
                         & cmd /c "git -C ""$WorktreePath/$SubmodulePath"" reset --hard origin/main 2>&1" | Out-Null
@@ -6261,6 +6287,13 @@ $(if ($script:RescuedSubmoduleBranches.Count -gt 0) {
         "- Branche de sauvetage ``$($_.Branch)`` commit ``$($_.Commit)`` ($($_.Path))"
     }) -join "`n"
     "**Travail submodule préservé (#3944, #1156 v2 / web1 29/09) — review requise, ne pas redispatcher :**`n$SubmodRescueLines"
+})
+$(if ($script:SkippedSubmoduleTips.Count -gt 0) {
+    # #5386 point 2: one line per skipped tip — nothing pushed, pointer back on main.
+    $SkippedTipLines = @($script:SkippedSubmoduleTips | ForEach-Object {
+        "- Pointe submodule ``$($_.Path)`` @ ``$($_.Commit)`` — saut sans sauvetage, verdict $($_.Verdict)"
+    }) -join "`n"
+    "**Pointe submodule déjà livrée (#5386 point 2) — rien poussé, pointeur remis sur main :**`n$SkippedTipLines"
 })
 $(if ($script:PhantomRescueRefused) {
     # Review 18/12: one line per reason-tagged refusal of the run (none survives only in the log).
