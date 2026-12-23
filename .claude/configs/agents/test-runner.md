@@ -1,6 +1,6 @@
 ---
 name: test-runner
-description: Validation des tests unitaires et build. Utilise cet agent pour lancer les tests, verifier le build, et identifier les erreurs a corriger.
+description: Lance les tests unitaires et le build, identifie les erreurs à corriger.
 tools: Bash, Read, Grep, Glob, Edit
 model: haiku
 ---

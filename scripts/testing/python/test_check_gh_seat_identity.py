@@ -2,15 +2,18 @@
 """Tests for check-gh-seat-identity.py (#4150, option b).
 
 unittest style so the static CI job (``python3 -m unittest discover -s
-scripts/testing/python``) picks it up. Everything runs against a fake ``gh``
-patched on the organ's single seam: no network, no token, nothing written
-outside a temp dir.
+scripts/testing/python``) picks it up. Everything runs against fakes patched
+on the organ's two seams (``gh_exec`` for account calls, ``seat_app_exec`` for
+the local seat App probe): no network, no token, nothing written outside a
+temp dir.
 """
 
 import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -27,6 +30,7 @@ _SPEC.loader.exec_module(organ)
 NOW_ISO = "2026-12-04T22:59:49Z"
 REPO_A = "jsboige/roo-extensions"
 REPO_B = "jsboige/jsboige-mcp-servers"
+FAKE_HELPER = "/fake/CoursIA/scripts/ci/gh_seat_config.py"
 
 CORE_HEADERS = {
     "X-RateLimit-Limit": "5000",
@@ -58,20 +62,22 @@ def _collab(login):
 
 
 class FakeGh:
-    """Answers the three shapes of `gh` the organ calls, and records them all."""
+    """Answers the shapes of `gh` the organ calls, and records them all."""
 
-    def __init__(self, identity="jsboige", accounts=None, holders=None, apps=(),
-                 core=None, graphql=None, identity_rc=0, unrunnable=False, app_errors=()):
+    def __init__(self, identity="jsboige", accounts=None, holders=None,
+                 core=None, graphql=None, identity_rc=0, unrunnable=False,
+                 seat_repos=None, seat_app_rc=0):
         self.identity = identity
         self.identity_rc = identity_rc
         self.accounts = dict(accounts or {})
         self.holders = dict(holders or {})
-        self.apps = set(apps)
-        self.app_errors = set(app_errors)
+        self.seat_repos = [REPO_A, REPO_B] if seat_repos is None else list(seat_repos)
+        self.seat_app_rc = seat_app_rc
         self.core = core if core is not None else CORE_HEADERS
         self.graphql = graphql if graphql is not None else GRAPHQL_HEADERS
         self.unrunnable = unrunnable
         self.calls = []
+        self.seat_app_calls = []
 
     # -- helpers ----------------------------------------------------------
 
@@ -105,16 +111,9 @@ class FakeGh:
                 return self._raw(403, self.core, '{"message":"Must have push access"}')
             chunk = listing[(page - 1) * organ.PER_PAGE: page * organ.PER_PAGE]
             return self._raw(200, self.core, json.dumps(chunk))
-        if path.startswith("apps/"):
-            slug = path[len("apps/"):]
-            if slug in self.app_errors:
-                return self._raw(403, RATE_LIMITED_HEADERS,
-                                 '{"message":"API rate limit exceeded"}')
-            status = 200 if slug in self.apps else 404
-            return self._raw(status, self.core, '{"slug":"%s"}' % slug)
         raise AssertionError("unexpected path %r" % path)
 
-    # -- the seam ---------------------------------------------------------
+    # -- the seams --------------------------------------------------------
 
     def __call__(self, args):
         args = list(args)
@@ -134,6 +133,15 @@ class FakeGh:
         if args[:2] == ["api", "-i"]:
             return self._get(args[2])
         raise AssertionError("unexpected gh call %r" % args)
+
+    def seat_app_exec(self, helper, args):
+        """Fake of the CoursIA seat wrapper seam (never runs anything)."""
+        self.seat_app_calls.append((helper, list(args)))
+        if self.seat_app_rc == 2:
+            return 2, "", "REFUS : pas de jeton pour l'App du siege"
+        if self.seat_app_rc != 0:
+            return self.seat_app_rc, "", "gh: HTTP 403 (Resource not accessible)"
+        return 0, "".join(name + "\n" for name in self.seat_repos), ""
 
     # -- assertions helpers -----------------------------------------------
 
@@ -161,10 +169,14 @@ class _Case(unittest.TestCase):
         with open(self.manifest, "w", encoding="utf-8") as handle:
             json.dump({"machines": {name: {} for name in names}}, handle)
 
-    def _run(self, fake, *extra, computername=None, hostname="ci-runner"):
+    def _run(self, fake, *extra, computername=None, hostname="ci-runner",
+             seat_config=FAKE_HELPER):
         out, err = io.StringIO(), io.StringIO()
         env = {"COMPUTERNAME": self.COMPUTERNAME if computername is None else computername}
         with mock.patch.object(organ, "gh_exec", fake), \
+                mock.patch.object(organ, "seat_app_exec", fake.seat_app_exec), \
+                mock.patch.object(organ, "resolve_seat_config",
+                                  return_value=seat_config), \
                 mock.patch.dict(os.environ, env), \
                 mock.patch.object(organ.socket, "gethostname", return_value=hostname), \
                 redirect_stdout(out), redirect_stderr(err):
@@ -191,7 +203,7 @@ class LocalSeatTest(_Case):
         code, out, _ = self._run(fake)
         self.assertEqual(code, 0)
         self.assertEqual(self._row(out, "myia-po-2023")[1:],
-                         ["existe", "2/2", "absent", "propre", "pret"])
+                         ["existe", "2/2", "installe:2/2", "propre", "pret"])
 
     def test_signed_under_the_shared_account_is_a_lane_action(self):
         fake = FakeGh(
@@ -256,16 +268,71 @@ class LocalSeatTest(_Case):
         self.assertEqual(code, 0)
         self.assertIn("2/2", out)
 
-    def test_app_column_reports_the_app_under_the_slug(self):
+    def test_app_column_is_measured_from_the_installation_at_the_local_seat(self):
         fake = FakeGh(
-            identity="jsboige",
+            identity="myia-po-2023",
             accounts={"myia-po-2023": True},
-            holders={REPO_A: [], REPO_B: []},
-            apps={"coursia-lane-myia-po-2023"},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+        )
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._row(out, "myia-po-2023")[3], "installe:2/2")
+        # The App is probed through the seat wrapper, never through
+        # GET /apps/{slug} (404 for a private App — #4150, 22/12).
+        self.assertEqual(len(fake.seat_app_calls), 1)
+        helper, args = fake.seat_app_calls[0]
+        self.assertEqual(helper, FAKE_HELPER)
+        self.assertEqual(args[:3], ["gh", "api", "installation/repositories?per_page=100"])
+        self.assertFalse([p for p in fake.paths() if p.startswith("apps/")])
+
+    def test_app_installation_lists_only_one_of_the_two_required_repos(self):
+        fake = FakeGh(
+            identity="myia-po-2023",
+            accounts={"myia-po-2023": True},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+            seat_repos=[REPO_A, "jsboige/CoursIA"],
+        )
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0)  # the App column is a column, not a verdict
+        self.assertEqual(self._row(out, "myia-po-2023")[3], "installe:1/2")
+
+    def test_app_installation_is_counted_case_insensitively(self):
+        fake = FakeGh(
+            identity="myia-po-2023",
+            accounts={"myia-po-2023": True},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+            seat_repos=[REPO_A.upper(), REPO_B],
         )
         _, out, _ = self._run(fake)
-        self.assertIn("existe    0/2       existe", out)
-        self.assertIn("apps/coursia-lane-myia-po-2023", " ".join(fake.paths()))
+        self.assertEqual(self._row(out, "myia-po-2023")[3], "installe:2/2")
+
+    def test_app_probe_refusal_reads_non_mesure_never_absent(self):
+        # CoursIA wrapper rc 2 = no installation token on this seat. That is a
+        # gap in the measurement, not an "absent" App (private Apps answer 404
+        # to GET /apps/{slug} — the false negative this column used to print).
+        fake = FakeGh(
+            identity="myia-po-2023",
+            accounts={"myia-po-2023": True},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+            seat_app_rc=2,
+        )
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0)
+        row = self._row(out, "myia-po-2023")
+        self.assertEqual(row[3], "non-mesure")
+        self.assertNotIn("absent", row)
+
+    def test_missing_seat_helper_reads_non_mesure_and_says_so(self):
+        fake = FakeGh(
+            identity="myia-po-2023",
+            accounts={"myia-po-2023": True},
+            holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+        )
+        code, out, err = self._run(fake, seat_config=None)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._row(out, "myia-po-2023")[3], "non-mesure")
+        self.assertEqual(fake.seat_app_calls, [])
+        self.assertIn("seat App probe not measured", err)
 
     def test_no_app_skips_the_app_calls(self):
         fake = FakeGh(
@@ -274,8 +341,21 @@ class LocalSeatTest(_Case):
             holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
         )
         _, out, _ = self._run(fake, "--no-app")
+        self.assertEqual(fake.seat_app_calls, [])
         self.assertFalse([p for p in fake.paths() if p.startswith("apps/")])
-        self.assertIn("ignore", out)
+        self.assertEqual(self._row(out, "myia-po-2023")[3], "ignore")
+
+    def test_probe_skipped_when_local_seat_is_not_measured(self):
+        fake = FakeGh(
+            identity="jsboige",
+            accounts={"myia-ai-01": True},
+            holders={REPO_A: [_write("myia-ai-01")], REPO_B: [_write("myia-ai-01")]},
+        )
+        code, out, err = self._run(fake, "--seat", "myia-ai-01")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.seat_app_calls, [])
+        self.assertEqual(self._row(out, "myia-ai-01")[3], "non-mesure")
+        self.assertIn("is not among the measured seats", err)
 
 
 class UnmeasurableTest(_Case):
@@ -316,12 +396,14 @@ class UnmeasurableTest(_Case):
         self.assertEqual(code, 1)
         self.assertIn("illisible", out)
 
-    def test_unreadable_app_lookup_is_illisible_not_ready(self):
+    def test_unreadable_app_probe_is_illisible_not_ready(self):
+        # The helper ran and `gh` failed (403/429/5xx): an unreadable column,
+        # never "non-mesure" and never "pret".
         fake = FakeGh(
             identity="myia-po-2023",
             accounts={"myia-po-2023": True},
             holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
-            app_errors={"coursia-lane-myia-po-2023"},
+            seat_app_rc=1,
         )
         code, out, _ = self._run(fake)
         self.assertEqual(code, 1)
@@ -387,6 +469,8 @@ class FleetTest(_Case):
         self.assertEqual([row.split()[0] for row in rows],
                          ["myia-po-2023", "myia-po-2024", "myia-web1"])
         self.assertEqual(self._row(out, "myia-web1")[4], "n/a")  # remote seat
+        self.assertEqual(self._row(out, "myia-web1")[3], "non-mesure")
+        self.assertEqual(len(fake.seat_app_calls), 1)  # local seat only
         self.assertIn("3 sieges : 2 pret, 1 geste-user (myia-po-2024)", out)
 
     def test_local_seat_identity_is_measured_once_in_fleet_mode(self):
@@ -395,7 +479,8 @@ class FleetTest(_Case):
         code, out, _ = self._run(fake, "--fleet", "--manifest", self.manifest)
         self.assertEqual(code, 1)  # myia-po-2024 still needs its account
         self.assertEqual(self._row(out, "myia-po-2023")[1:],
-                         ["existe", "2/2", "absent", "propre", "pret"])
+                         ["existe", "2/2", "installe:2/2", "propre", "pret"])
+        self.assertEqual(self._row(out, "myia-po-2024")[3], "non-mesure")
 
     def test_host_name_names_the_local_seat_without_computername(self):
         # Linux/WSL/CI: no COMPUTERNAME, the host name's first label is the
@@ -447,8 +532,11 @@ class FleetTest(_Case):
         self._run(fake, "--fleet", "--manifest", self.manifest)
         collab_calls = [p for p in fake.paths() if "/collaborators?" in p]
         self.assertEqual(len(collab_calls), 2)
-        # 3 constant calls + 1 users + 1 app per seat = 11 REST calls, no more.
-        self.assertEqual(len(fake.paths()), 2 + 3 * 2 + 0)
+        # 2 collaborator lists + 1 GET /users per seat = 5 account calls; the
+        # seat App is probed ONCE (local seat only), never GET /apps/{slug}.
+        self.assertEqual(len(fake.paths()), 2 + 3)
+        self.assertEqual(len(fake.seat_app_calls), 1)
+        self.assertFalse([p for p in fake.paths() if p.startswith("apps/")])
         self.assertFalse([p for p in fake.paths() if "/permission" in p])
 
     def test_machines_argument_overrides_the_roster_without_fleet(self):
@@ -602,6 +690,80 @@ class ParsingTest(unittest.TestCase):
             organ, "gh_exec", return_value=(0, "HTTP/2.0 200 OK\n\nnot json", ""),
         ):
             self.assertIsNone(organ.write_holders(REPO_A))
+
+    def test_seat_app_exec_runs_the_coursia_wrapper_form(self):
+        completed = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="jsboige/roo-extensions\n", stderr="")
+        with mock.patch("subprocess.run", return_value=completed) as run:
+            code, out, _ = organ.seat_app_exec(
+                FAKE_HELPER, ["gh", "api", "installation/repositories?per_page=100"])
+        self.assertEqual(code, 0)
+        self.assertIn("jsboige/roo-extensions", out)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv, [sys.executable, FAKE_HELPER, "run", "--", "gh", "api",
+                                "installation/repositories?per_page=100"])
+        # The wrapper -- not the organ -- mints and carries the token; the
+        # organ passes no token in argv nor env to the wrapper call itself.
+        self.assertIsNone(run.call_args.kwargs.get("env"))
+
+    def test_seat_app_exec_unrunnable_wrapper_is_reported_not_raised(self):
+        with mock.patch("subprocess.run", side_effect=OSError("no python")):
+            code, _, err = organ.seat_app_exec(FAKE_HELPER, ["gh", "api", "x"])
+        self.assertEqual(code, organ.GH_UNRUNNABLE)
+        self.assertIn("seat wrapper could not be launched", err)
+
+    def test_seat_app_exec_bounds_the_wrapper_with_a_timeout(self):
+        with mock.patch("subprocess.run", return_value=subprocess.CompletedProcess(
+                args=[], returncode=0, stdout="", stderr="")) as run:
+            organ.seat_app_exec(FAKE_HELPER, ["gh", "api", "x"])
+        self.assertEqual(run.call_args.kwargs.get("timeout"), organ.SEAT_APP_TIMEOUT)
+
+    def test_seat_app_exec_hung_wrapper_is_illisible_not_a_hung_organ(self):
+        # A wrapper that never answers is an unreadable column: the seat is
+        # not "pret", and the organ does not hang with it (rx#5619 review).
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired(
+                cmd="gh_seat_config.py run", timeout=organ.SEAT_APP_TIMEOUT)):
+            code, out, err = organ.seat_app_exec(FAKE_HELPER, ["gh", "api", "x"])
+            cell, listed = organ.measure_app_installation(FAKE_HELPER, [REPO_A, REPO_B])
+        self.assertEqual(code, organ.GH_UNRUNNABLE)
+        self.assertEqual(out, "")
+        self.assertIn("did not answer within", err)
+        self.assertEqual((cell, listed), (organ.UNREADABLE, None))
+
+    def test_resolve_seat_config_explicit_beats_env_and_missing_explicit_stays_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            explicit = os.path.join(tmp, "explicit.py")
+            from_env = os.path.join(tmp, "env.py")
+            for path in (explicit, from_env):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("# stub\n")
+            missing = os.path.join(tmp, "missing.py")
+            with mock.patch.dict(os.environ, {organ.SEAT_CONFIG_ENV: from_env}):
+                self.assertEqual(organ.resolve_seat_config(explicit), explicit)
+                self.assertEqual(organ.resolve_seat_config(), from_env)
+                self.assertIsNone(organ.resolve_seat_config(missing))
+            with mock.patch.dict(os.environ, {organ.SEAT_CONFIG_ENV: missing}):
+                self.assertIsNone(organ.resolve_seat_config())
+
+    def test_resolve_seat_config_falls_back_to_the_sibling_coursia_checkout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "roo-extensions")
+            helper = os.path.join(tmp, "CoursIA", "scripts", "ci", "gh_seat_config.py")
+            os.makedirs(os.path.dirname(helper))
+            os.makedirs(repo)
+            with open(helper, "w", encoding="utf-8") as handle:
+                handle.write("# stub\n")
+            env = {key: value for key, value in os.environ.items()
+                   if key != organ.SEAT_CONFIG_ENV}
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(organ, "_REPO_ROOT", repo):
+                self.assertEqual(os.path.normcase(organ.resolve_seat_config()),
+                                 os.path.normcase(helper))
+            # No sibling checkout -> None, never a guessed absolute path.
+            with mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch.object(organ, "_REPO_ROOT",
+                                      os.path.join(tmp, "elsewhere", "roo-extensions")):
+                self.assertIsNone(organ.resolve_seat_config())
 
 
 if __name__ == "__main__":

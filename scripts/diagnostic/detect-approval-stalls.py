@@ -80,6 +80,7 @@ defaults are the behaviour itself -- no flag to opt in.
 """
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import importlib.util
@@ -89,8 +90,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -749,6 +752,66 @@ def rejected_text_from_result(result):
                    if isinstance(item, dict))
 
 
+_dashboard_connections = threading.local()
+
+
+@contextlib.contextmanager
+def _dashboard_open(req, timeout, retry_stale=False):
+    """Reuse a direct HTTP connection per thread; preserve urllib proxy handling."""
+    parsed = urllib.parse.urlsplit(req.full_url)
+    proxies = urllib.request.getproxies()
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname
+            or (proxies.get(parsed.scheme)
+                and not urllib.request.proxy_bypass(req.host))):
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            yield response
+        return
+    key = (parsed.scheme, parsed.hostname, parsed.port)
+    connections = getattr(_dashboard_connections, "connections", None)
+    if connections is None:
+        connections = _dashboard_connections.connections = {}
+    cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = connections.get(key)
+    if conn is None:
+        conn = connections[key] = cls(parsed.hostname, parsed.port, timeout=timeout)
+    reused = conn.sock is not None
+    conn.timeout = timeout
+    path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+    try:
+        try:
+            if reused:
+                conn.sock.settimeout(timeout)
+            conn.request(req.get_method(), path, body=req.data, headers=dict(req.header_items()))
+            response = conn.getresponse()
+        except (ConnectionError, http.client.RemoteDisconnected):
+            if not (reused and retry_stale):
+                raise
+            # Only initialize may be repeated: tools/call may have written.
+            conn.close()
+            conn = connections[key] = cls(parsed.hostname, parsed.port, timeout=timeout)
+            conn.request(req.get_method(), path, body=req.data, headers=dict(req.header_items()))
+            response = conn.getresponse()
+        if response.status in (301, 302, 303):
+            # Delegate redirects to urllib without re-sending the original POST.
+            req.timeout = timeout
+            redirected = urllib.request.build_opener().error(
+                "http", req, response, response.status, response.reason, response.headers)
+            connections.pop(key, None)
+            conn.close()
+            with redirected:
+                yield redirected
+        else:
+            if response.status >= 300:
+                raise urllib.error.HTTPError(req.full_url, response.status, response.reason,
+                                             response.headers, response)
+            with response:
+                yield response
+    except BaseException:
+        connections.pop(key, None)
+        conn.close()
+        raise
+
+
 def call_dashboard_tool(arguments, url, bearer, timeout=10.0, client="stall-detector",
                         return_rejected_text=False, telemetry=None):
     """One `roosync_dashboard` tools/call over the bots' JSON-RPC path.
@@ -831,7 +894,7 @@ def call_dashboard_tool(arguments, url, bearer, timeout=10.0, client="stall-dete
             req_headers.update(extra)
         req = urllib.request.Request(base, data=body, headers=req_headers, method="POST")
         where["phase"], where["t0"] = phase, time.monotonic()
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _dashboard_open(req, timeout=timeout, retry_stale=phase == "initialize") as resp:
             got = resp.headers
             if read_phase is not None:
                 record_phase(phase, where["t0"])

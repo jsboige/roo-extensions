@@ -146,6 +146,7 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
@@ -163,6 +164,7 @@ def resolve_mirror_dashboards_dir(env=None):
 _HERE = Path(__file__).resolve().parent
 
 
+@lru_cache(maxsize=1)
 def _load_store_reader():
     """Primitives de lecture store du lecteur d'escalades (#4517/#4519) :
     transport MCP `call_dashboard_tool`, parse JSON `entries_from_store_json`,
@@ -498,8 +500,16 @@ AGE_RE = re.compile(
 # vers 15:20Z, sans réponse depuis 0 j)`, `(votre Concern du 04/12, sans
 # réponse depuis 3 j)`. Sans ce repli la question était lue sans âge (#5104).
 # La garde `(?<![A-Za-z0-9/:.])` écarte `07/12`, `15:20Z` et `5.3`.
+# #5384 (ai-01, 23/12) : `#158 (commit local `115029d`)` se lisait 115 029
+# jours. Deux gardes, et les formes réelles restent lues (`4 j`, `2,3 j`,
+# `10 days`, `3d`) :
+#   - le nombre est BORNÉ : quatre chiffres au plus avant l'unité — au-delà
+#     c'est un identifiant, pas un âge ;
+#   - le jeton n'est pas COLLÉ à un caractère hexadécimal : ni lettre ni
+#     chiffre avant (garde de gauche, élargie à `_`), ni après (`\b` refuse
+#     `3d5` : `d` y est suivi d'un chiffre).
 AGE_TAIL_RE = re.compile(
-    r"(?<![A-Za-z0-9/:.：])(?P<n>\d+(?:[.,]\d+)?)"
+    r"(?<![A-Za-z0-9/:.：_])(?P<n>\d{1,4}(?:[.,]\d+)?)"
     r"\s*(?:j\b|d\b|jrs?\b|jours?\b|days?\b)", re.I)
 # La forme décimale (`2,3 j`, `1.0 j`) est réelle : 11 occurrences mesurées le
 # 08/12 sur 2 798 parenthèses (store + journal 60 j, 3 349 rangées). Sans le
@@ -957,7 +967,8 @@ def parse_age_days(paren):
     Repli (#5104) : l'âge n'est pas toujours en tête de parenthèse —
     `(posée le 07/12 vers 15:20Z, sans réponse depuis 0 j)` et
     `(votre Concern du 04/12, sans réponse depuis 3 j)` étaient lus SANS âge.
-    AGE_TAIL_RE écarte les jetons de date (`07/12`, `15:20Z`). La forme
+    AGE_TAIL_RE écarte les jetons de date (`07/12`, `15:20Z`) et les
+    identifiants hexadécimaux (`commit local `115029d``, #5384). La forme
     décimale est lue au plancher (`2,3 j` -> 2, `0,7 j` -> 0), jamais le
     chiffre de queue (#5214, mesuré).
     """

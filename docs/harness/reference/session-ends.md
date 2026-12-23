@@ -65,6 +65,40 @@ est suspendu : la fin stockée de la session **gèle**. L'organe relit le sommet
 - les fins figées **sans transcript local** (147 autres sièges + 9 locales disparues) sont listées
   `indeterminee/fin-figee-store`, sommet non vérifié là.
 
+## Store plus court que la transcription (#5616) — `--transcripts`
+
+La signature « fin figée » ne voit pas tout : une session peut avoir sa fin à jour et des `seq`
+contigus tout en ayant perdu des blocs **au milieu** — le store porte moins de rangées que la
+transcription. `--transcripts` ajoute à la sonde le compte de ces sessions, pour que l'écart soit
+visible sans enquête :
+
+```powershell
+node scripts/pg/probe-frozen-session-ends.mjs --transcripts --json out.json
+node scripts/pg/probe-frozen-session-ends.mjs --transcripts --task <task_id>   # une seule session
+```
+
+- **Ce qui est comparé** : pour chaque transcription Claude locale, le nombre de rangées stockées
+  (`COUNT(*)` de `messages` pour la tâche) contre les rangées que la transcription rend par la
+  paire du heal — `ClaudeStorageDetector.streamSessionChunks` + `mapConversationSliceToRows` du
+  build RSM **servi** (même convention d'identifiant que `heal-frozen-claude-sessions.mjs`). Pas
+  d'équivalent SQL : `conversations.msg_count` est `skeleton.metadata.messageCount`, pas un compte
+  de rangées (mesuré 22/12 : 2 338 contre 32 705 rangées).
+- **Siège local seulement** : les transcriptions vivent sur le siège. Un `--machine` d'un autre
+  siège ou un `--harness` autre que `claude` → « non mesurées » avec la raison
+  (`transcripts.measured = false` dans le JSON). La comparaison ne change jamais le code de sortie
+  de la sonde : elle est un ajout, pas un second verdict.
+- **Classes** : `equal` ; `empty` (0 = 0) ; `longer` (store plus long que la transcription :
+  transcription caviardée, pas un manque) ; `shorter`, scindé par la date d'écriture de la
+  transcription : `shorter_in_flight` (mtime < `--transcript-active-minutes`, défaut 15 — le
+  dual-write est asynchrone, la queue peut encore arriver) et `shorter_stable` (le manque réel,
+  avec `missing_rows_stable`). `unreadable` = flux incomplet, `stat` ou lecture en échec.
+- **Coût et cache** : la première passe lit toutes les transcriptions du siège (mesuré 22/12 sur
+  myia-po-2027 : 313 fichiers, 13,8 Go, ≈ 5 min). Les comptes sont mis en cache par
+  état exact du fichier (taille + mtimeMs) dans `~/.roo-state-manager/probe-transcript-rows-cache.json`
+  (identifiant, taille, mtime, rangées — jamais de contenu), écrit atomiquement ;
+  `--no-transcript-cache` n'écrit ni ne lit rien, `--transcript-cache FILE` change le chemin. Un
+  second passage ne relit que les transcriptions modifiées.
+
 ## Ce que l'organe ne fait jamais
 
 - Ne **jamais** imprimer de contenu de message, d'entrée/sortie d'outil, de chemin complet ou de

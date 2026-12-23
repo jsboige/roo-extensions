@@ -20,6 +20,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPT = (Path(__file__).resolve().parents[3] / "scripts" / "diagnostic"
           / "census-semantic-search-calls.py")
@@ -238,7 +239,9 @@ class FixtureTestCase(unittest.TestCase):
               [invite(at(DAY, 0)), assistant(at(DAY, 1), "c-other", CODEBASE, {"query": "other project"}),
                result(at(DAY, 2), "c-other", codebase_output(["b.py"])),
                assistant(at(DAY, 3), "g9", "Grep", {"pattern": "b"})])
-        cls.calls, cls.summary, cls.stats = census.run(cls.root, ["roo-extensions"], SINCE, TODAY, 12)
+        # window 12: the fixture turns are shorter, the bound is exercised by its own tests
+        cls.calls, cls.summary, cls.stats = census.run(cls.root, ["roo-extensions"], SINCE, TODAY, 12,
+                                                       seat="seat-test")
         cls.by_id = {call["id"]: call for call in cls.calls}
 
     @classmethod
@@ -336,6 +339,11 @@ class CensusTestCase(FixtureTestCase):
         self.assertEqual(self.summary["zero_result"], 1)
         self.assertEqual(self.summary["zero_with_directory_prefix"], 1)
         self.assertEqual(self.summary["fallback_true"], 0)
+        self.assertEqual(self.summary["codebase_not_served"], 0)
+        self.assertEqual(self.stats["unreadable_timestamps"], 0)
+        self.assertEqual({c["seat"] for c in self.calls}, {"seat-test"})
+        self.assertEqual(self.summary["seat"], "seat-test")
+        self.assertEqual(self.summary["followup_window"], 12)
 
     def test_rewritten_forked_and_duplicate_records_count_once(self):
         self.assertEqual(self.stats["rewritten_nodes"], 1)
@@ -399,19 +407,20 @@ class EdgeCaseTestCase(unittest.TestCase):
             write(self.root / PROJECT / filename, entries)
 
     def test_a_late_result_is_read_again(self):
-        self.write_project({SESSION + ".jsonl": [
-            invite(at(DAY, 0), "human"),
-            assistant(at(DAY, 1), "c-late", CODEBASE, {"query": "late result"}),
-            assistant(at(DAY, 2), "rd-late", "Read", {"file_path": "docs/late.md"}),
-            invite(at(DAY, 3), "human"),
-            result(at(DAY, 4), "c-late", codebase_output(["docs/late.md"])),
-        ]})
-        calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        entries = [invite(at(DAY, 0), "human"),
+                   assistant(at(DAY, 1), "c-late", CODEBASE, {"query": "late result"})]
+        entries += [assistant(at(DAY, 2), "gl-%02d" % i, "Grep", {"pattern": "p%d" % i}) for i in range(13)]
+        entries += [assistant(at(DAY, 3), "rd-late", "Read", {"file_path": "docs/late.md"}),
+                    invite(at(DAY, 4), "human"),
+                    result(at(DAY, 5), "c-late", codebase_output(["docs/late.md"]))]
+        self.write_project({SESSION + ".jsonl": entries})
+        # whole turn (default): the Read sits 14 calls after the search, beyond a 12-call window
+        calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
         call = calls[0]
         self.assertEqual(call["n"], 1)
+        self.assertEqual([f["tool"] for f in call["followups"]], ["Grep"] * 13 + ["Read"])
         self.assertEqual(call["touched"], ["docs/late.md"])
         self.assertEqual(call["proposal"], "RESULTAT-UTILISE")
-        self.assertEqual([f["tool"] for f in call["followups"]], ["Read"])
 
     def test_a_result_written_into_a_later_file_closes_its_call(self):
         self.write_project({
@@ -497,6 +506,142 @@ class EdgeCaseTestCase(unittest.TestCase):
         self.assertEqual(summary["codebase_not_indexed_by_design"], {".ps1": 718, "other": 3})
         self.assertNotIn("SENTINEL", json.dumps(summary))
 
+    def test_the_whole_turn_is_read_by_default(self):
+        # the returned item is opened 14 locating calls later: out of reach of a 12-call window
+        entries = [invite(at(DAY, 0), "human"),
+                   assistant(at(DAY, 1), "c-far", CODEBASE, {"query": "far target"}),
+                   result(at(DAY, 2), "c-far", codebase_output(["docs/far.md"]))]
+        entries += [assistant(at(DAY, 3 + i), "step-%02d" % i, "Grep", {"pattern": "p%d" % i})
+                    for i in range(14)]
+        entries.append(assistant(at(DAY, 30), "rd-far", "Read", {"file_path": "docs/far.md"}))
+        self.write_project({SESSION + ".jsonl": entries})
+        calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        self.assertEqual(summary["followup_window"], "whole-turn")
+        self.assertEqual(len(calls[0]["followups"]), 15)
+        self.assertEqual(calls[0]["touched"], ["docs/far.md"])
+        self.assertEqual(calls[0]["proposal"], "RESULTAT-UTILISE")
+        bounded, bounded_summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY, 12)
+        self.assertEqual(bounded_summary["followup_window"], 12)
+        self.assertEqual(len(bounded[0]["followups"]), 12)
+        self.assertEqual(bounded[0]["touched"], [])
+        self.assertEqual(bounded[0]["proposal"], "AUTRE-CHEMIN")
+
+    def test_a_search_the_tool_did_not_serve_is_an_error(self):
+        def output(status):
+            return json.dumps({"status": status, "message": "m", "results_count": 0, "results": []}) + \
+                "\n[⏱ codebase_search 1.2s]"
+
+        self.write_project({SESSION + ".jsonl": [
+            # rendered by the tool with isError: false
+            invite(at(DAY, 0), "human"),
+            assistant(at(DAY, 1), "c-missing", CODEBASE, {"query": "collection gone"}),
+            result(at(DAY, 2), "c-missing", output("collection_not_found")),
+            invite(at(DAY, 10), "human"),
+            assistant(at(DAY, 11), "c-embed", CODEBASE, {"query": "embeddings down"}),
+            result(at(DAY, 12), "c-embed", output("embedding_unreachable"), is_error=True),
+            invite(at(DAY, 20), "human"),
+            assistant(at(DAY, 21), "c-zero", CODEBASE, {"query": "served but empty"}),
+            result(at(DAY, 22), "c-zero", codebase_output([])),
+            invite(at(DAY, 30), "human"),
+            assistant(at(DAY, 31), "r-empty", ROOSYNC, {"action": "semantic", "search_query": "no task"}),
+            result(at(DAY, 32), "r-empty", roosync_output([])),
+            invite(at(DAY, 40), "human"),
+            assistant(at(DAY, 41), "c-nostatus", CODEBASE, {"query": "a status the tool does not name"}),
+            result(at(DAY, 42), "c-nostatus", output("SENTINELSTATUS")),
+        ]})
+        calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        by_id = {c["id"]: c for c in calls}
+        self.assertFalse(by_id["c-missing"]["result"]["is_error"])
+        self.assertEqual(by_id["c-missing"]["proposal"], "ERREUR")
+        self.assertEqual(by_id["c-embed"]["proposal"], "ERREUR")
+        self.assertEqual(by_id["c-nostatus"]["proposal"], "ERREUR")
+        self.assertEqual(by_id["c-zero"]["proposal"], "ZERO-RESULTAT")
+        self.assertEqual(by_id["r-empty"]["proposal"], "ZERO-RESULTAT")
+        self.assertEqual(summary["codebase_not_served"], 3)
+        self.assertEqual(summary["by_proposal"], {"ERREUR": 3, "ZERO-RESULTAT": 2})
+        # the searches that did not run are neither errors of the transport nor zero results
+        self.assertEqual(summary["errors"], 1)
+        self.assertEqual(summary["zero_result"], 2)
+        self.assertEqual(summary["codebase_status"],
+                         {"collection_not_found": 1, "embedding_unreachable": 1, "success": 1, "other": 1})
+        self.assertNotIn("SENTINEL", json.dumps(summary))
+
+    def test_a_response_without_a_success_status_is_not_a_served_zero(self):
+        def output(obj):
+            return json.dumps(obj) + "\n[⏱ codebase_search 0.9s]"
+
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "human"),
+            assistant(at(DAY, 1), "c-nostatus", CODEBASE, {"query": "no status at all"}),
+            result(at(DAY, 2), "c-nostatus", output({"results_count": 0, "results": []})),
+            assistant(at(DAY, 3), "c-badstatus", CODEBASE, {"query": "status is not a string"}),
+            result(at(DAY, 4), "c-badstatus", output({"status": 7, "results_count": 0, "results": []})),
+            invite(at(DAY, 10), "human"),
+            assistant(at(DAY, 11), "r-zero", ROOSYNC, {"action": "semantic", "search_query": "roosync zero"}),
+            result(at(DAY, 12), "r-zero", roosync_output([])),
+        ]})
+        calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        by_id = {c["id"]: c for c in calls}
+        # undecided: neither ERREUR nor a served zero -- the proposal follows served()
+        # (ai-01 review of rx#5578, P2: a missing status still came out ZERO-RESULTAT)
+        self.assertFalse(census.served(by_id["c-nostatus"]))
+        self.assertEqual(by_id["c-nostatus"]["proposal"], "INDECIS")
+        self.assertEqual(by_id["c-badstatus"]["proposal"], "INDECIS")
+        self.assertEqual(summary["by_proposal"], {"INDECIS": 2, "ZERO-RESULTAT": 1})
+        self.assertEqual(summary["codebase_not_served"], 0)
+        self.assertEqual(summary["zero_result"], 1)
+        self.assertEqual(summary["codebase_status"], {"none": 1, "other": 1})
+
+    def test_the_seat_is_the_local_computer_name_by_default(self):
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "human"),
+            assistant(at(DAY, 1), "c-seat", CODEBASE, {"query": "seat"}),
+            result(at(DAY, 2), "c-seat", codebase_output(["a.py"])),
+        ]})
+        with mock.patch.dict(os.environ, {"COMPUTERNAME": "MYIA-PO-2026"}):
+            calls, summary, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+            self.assertEqual(census.default_seat(), "myia-po-2026")
+        self.assertEqual(calls[0]["seat"], "myia-po-2026")
+        self.assertEqual(summary["seat"], "myia-po-2026")
+        # without COMPUTERNAME the host name is read
+        with mock.patch.dict(os.environ, {"COMPUTERNAME": ""}), \
+                mock.patch.object(census.platform, "node", return_value="Host-Example"):
+            self.assertEqual(census.default_seat(), "host-example")
+        # a name that is not a plain short token is not stamped at all
+        with mock.patch.dict(os.environ, {"COMPUTERNAME": "seat with space"}):
+            _, unnamed, _ = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        self.assertIsNone(unnamed["seat"])
+
+    def test_a_record_without_a_readable_timestamp_is_counted(self):
+        def unstamped_call(use_id):
+            entry = assistant(at(DAY, 1), use_id, CODEBASE, {"query": "no timestamp"})
+            del entry["timestamp"]
+            return entry
+
+        misstamped = assistant(at(DAY, 2), "c-misstamped", CODEBASE, {"query": "bad timestamp"})
+        misstamped["timestamp"] = "not a date"
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "human"), unstamped_call("c-unstamped"), misstamped,
+            assistant(at(DAY, 3), "c-dated", CODEBASE, {"query": "dated call"}),
+            result(at(DAY, 4), "c-dated", codebase_output(["a.py"])),
+        ]})
+        calls, _, stats = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        self.assertEqual([c["id"] for c in calls], ["c-dated"])
+        self.assertEqual(stats["unreadable_timestamps"], 2)
+        # the counts of the files are summed
+        self.write_project({"22222222-0000-0000-0000-000000000000.jsonl": [unstamped_call("c-other-file")]})
+        _, _, stats = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        self.assertEqual(stats["files"], 2)
+        self.assertEqual(stats["unreadable_timestamps"], 3)
+        # a dated record outside the window is skipped as before, not counted
+        self.write_project({SESSION + ".jsonl": [
+            invite(at(DAY, 0), "human"),
+            assistant(at(OLD, 0), "c-old", CODEBASE, {"query": "out of window"}),
+            result(at(OLD, 1), "c-old", codebase_output(["old.py"])),
+        ]})
+        _, _, stats = census.run(self.root, ["roo-extensions"], SINCE, TODAY)
+        self.assertEqual(stats["unreadable_timestamps"], 1)
+
 
 class CommandLineTestCase(FixtureTestCase):
 
@@ -512,6 +657,9 @@ class CommandLineTestCase(FixtureTestCase):
         self.assertEqual(code, 0)
         self.assertIn("in scope (semantic) 10", out)
         self.assertIn("RESULTAT-UTILISE", out)
+        self.assertIn("unreadable timestamps: 0", out)
+        self.assertIn("follow-up read after each search call: the whole turn", out)
+        self.assertIn("codebase_search not served: 0", out)
         self.assertNotIn(SENTINEL, out)
         self.assertNotIn("census tool use transcripts", out)
         self.assertNotIn("scan.py", out)
@@ -526,15 +674,41 @@ class CommandLineTestCase(FixtureTestCase):
 
     def test_out_writes_the_full_records(self):
         out_dir = Path(self._tmp.name) / "out"
-        code, _ = self.run_cli(self.root, "--out", str(out_dir))
+        code, _ = self.run_cli(self.root, "--out", str(out_dir), "--seat", "myia-po-2026")
         self.assertEqual(code, 0)
         lines = (out_dir / "calls.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 11)
         self.assertEqual(json.loads(lines[0])["id"], "c1")
+        self.assertEqual({json.loads(line)["seat"] for line in lines}, {"myia-po-2026"})
         written = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(written["issue"], 5564)
         self.assertEqual(written["summary"]["calls_in_scope"], 10)
+        self.assertEqual(written["summary"]["seat"], "myia-po-2026")
+        self.assertEqual(written["summary"]["followup_window"], "whole-turn")
+        self.assertEqual(written["window"], "whole-turn")
+
+    def test_window_bounds_the_follow_up_and_is_written_as_given(self):
+        out_dir = Path(self._tmp.name) / "out-window"
+        code, _ = self.run_cli(self.root, "--out", str(out_dir), "--window", "12")
+        self.assertEqual(code, 0)
+        written = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(written["window"], 12)
+        self.assertEqual(written["summary"]["followup_window"], 12)
+
+    def test_the_default_seat_of_the_cli_is_the_local_computer_name(self):
+        with mock.patch.dict(os.environ, {"COMPUTERNAME": "MYIA-PO-2026"}):
+            code, out = self.run_cli(self.root)
+        self.assertEqual(code, 0)
+        self.assertIn("seat: myia-po-2026", out)
+
+    def test_a_seat_name_that_is_not_a_plain_token_is_refused(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), \
+                self.assertRaises(SystemExit) as raised:
+            census.main(["--root", str(self.root), "--project", "roo-extensions",
+                         "--seat", "seat/with slash"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("nom de siège attendu", out.getvalue())
 
     def test_exit_2_when_nothing_is_measured(self):
         missing = Path(self._tmp.name) / "absent"
@@ -635,6 +809,15 @@ class HelpersTestCase(unittest.TestCase):
     def test_cap_keeps_the_head_of_a_long_value(self):
         self.assertEqual(len(census.cap("x" * 1000)), census.VALUE_CHARS + 1)
         self.assertEqual(census.cap("short"), "short")
+
+    def test_seat_names_are_plain_tokens(self):
+        self.assertEqual(census.seat_token("MYIA-PO-2026"), "myia-po-2026")
+        self.assertEqual(census.seat_token(" seat-x "), "seat-x")
+        self.assertIsNone(census.seat_token("seat with space"))
+        self.assertIsNone(census.seat_token("C:/seat"))
+        self.assertIsNone(census.seat_token(""))
+        self.assertIsNone(census.seat_token(None))
+        self.assertIsNone(census.seat_token("x" * 41))
 
 
 if __name__ == "__main__":

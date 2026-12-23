@@ -72,10 +72,18 @@ function Confirm-C1Failure {
     # CONFIRME : fail-closed, un probe muet ne sauve jamais une instance
     # potentiellement coincee... et ne la tue pas seul pour autant -- le
     # premier echec reste un echec, la question est la confirmation.
+    #
+    # #5634 : un timeout mesure AUSSI l'hote. Le 23/12 (ai-01, CPU a 100 %), les
+    # deux sondes ont expire pendant que G: servait des lectures, et un Drive
+    # vivant a ete tue. $RunWitness (optionnel, meme forme que $RunProbe) pose la
+    # meme question a un disque local : s'il expire aussi, c'est l'hote qui est
+    # lent, pas le montage -> Confirmed=$false, Reason 'host-starved'. Il n'est
+    # consulte que sur un timeout : une erreur rendue est une reponse du montage.
     param(
         [string]$InitialReason,
         [int]$ConfirmSeconds,
-        [scriptblock]$RunProbe
+        [scriptblock]$RunProbe,
+        [scriptblock]$RunWitness
     )
     if ($ConfirmSeconds -le 0) {
         return @{ Confirmed = $true; Reason = 'legacy-single-probe' }
@@ -86,6 +94,12 @@ function Confirm-C1Failure {
     }
     $secondReason = 'probe-invalid'
     if ($second) { $secondReason = [string]$second.Reason }
+    if ($RunWitness -and $secondReason -match 'timeout') {
+        $witness = & $RunWitness $ConfirmSeconds
+        if ($witness -and -not $witness.Live -and $witness.Reason -match 'timeout') {
+            return @{ Confirmed = $false; Reason = "host-starved ($secondReason; witness: $($witness.Reason))" }
+        }
+    }
     return @{ Confirmed = $true; Reason = "confirmed-by-second-probe-${ConfirmSeconds}s ($secondReason)" }
 }
 

@@ -1,4 +1,8 @@
-#!/usr/bin/env bash
+#!/usr/bin/bash
+# Not `#!/usr/bin/env bash`: `env` takes the first bash on PATH, and when that is
+# another program (a WSL launcher, a foreign bash.exe) the shim answers nothing and
+# exits 1 (#5676). Git for Windows always ships /usr/bin/bash, and this shim only
+# runs there.
 # #5206 -- gh shim of the scheduled Worker, Git Bash flavour (cmd runs the gh.cmd
 # file next to this one, PowerShell the gh.ps1 file; decision:
 # gh-worker-guard.ps1, same contract).

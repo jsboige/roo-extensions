@@ -115,10 +115,24 @@ Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindo
     { "name": "build-and-test", "status": "completed", "conclusion": "success" },
     { "name": "gitleaks", "status": "completed", "conclusion": "success" },
     { "name": "lane-signature", "status": "completed", "conclusion": "success" },
-    { "name": "guard", "status": "completed", "conclusion": "success" }
+    { "name": "guard", "status": "completed", "conclusion": "success" },
+    { "name": "changes", "status": "completed", "conclusion": "success" },
+    { "name": "check-submodule-pointer", "status": "completed", "conclusion": "success" },
+    { "name": "monitoring-tests", "status": "completed", "conclusion": "success" },
+    { "name": "scheduling-harness", "status": "completed", "conclusion": "success" },
+    { "name": "scheduling-rotate-harness", "status": "completed", "conclusion": "success" },
+    { "name": "marshall-scripts-pester", "status": "completed", "conclusion": "success" },
+    { "name": "marshall-scripts-pester-2", "status": "completed", "conclusion": "success" },
+    { "name": "unit-pester", "status": "completed", "conclusion": "success" },
+    { "name": "sk-agent-inventory", "status": "completed", "conclusion": "success" },
+    { "name": "pester-census", "status": "completed", "conclusion": "success" }
   ]
 }
 '@ | Set-Content -LiteralPath $script:FixturePath -Encoding UTF8
+        # #5695 : les jobs de ci.yml autres que build-and-test, verts, pour les fixtures
+        # qui remplacent la liste entière.
+        $script:OtherCi = @((Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json).check_runs |
+            Where-Object { $_.name -notin @('build-and-test', 'gitleaks', 'lane-signature', 'guard') })
 
         # #5313 : meme PR, au-dessus du seuil de 50 LOC -> l'etape 3 (revue sk-agent) s'execute.
         $script:BigFixturePath = Join-Path $TestDrive 'pr-999-big.json'
@@ -700,7 +714,7 @@ exit $LASTEXITCODE
             @{ name = 'gitleaks'; status = 'completed'; conclusion = 'failure' },
             @{ name = 'lane-signature'; status = 'completed'; conclusion = 'success' },
             @{ name = 'guard'; status = 'completed'; conclusion = 'success' }
-        )
+        ) + $script:OtherCi
         [System.IO.File]::WriteAllText($failed, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $failed
 
@@ -718,6 +732,32 @@ exit $LASTEXITCODE
         $rf.Merges.Count | Should -Be 0
     }
 
+    It 'a red unit-pester stops the merge although build-and-test is green or skipped (#5695)' -ForEach @(
+        @{ Bat = 'success' }, @{ Bat = 'skipped' }
+    ) {
+        $red = Join-Path $TestDrive "pr-999-red-unit-pester-$Bat.json"
+        $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+        ($fx.check_runs | Where-Object { $_.name -eq 'build-and-test' }).conclusion = $Bat
+        ($fx.check_runs | Where-Object { $_.name -eq 'unit-pester' }).conclusion = 'failure'
+        [System.IO.File]::WriteAllText($red, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $red
+
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match 'ci \(unit-pester\) \[COMPLETED/FAILURE\]'
+        $r.Merges.Count | Should -Be 0
+    }
+
+    It 'a skipped build-and-test with every other job green merges (#5695)' {
+        $skip = Join-Path $TestDrive 'pr-999-skipped-bat.json'
+        $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
+        ($fx.check_runs | Where-Object { $_.name -eq 'build-and-test' }).conclusion = 'skipped'
+        [System.IO.File]::WriteAllText($skip, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
+        $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $skip
+
+        $r.ExitCode | Should -Be 0
+        $r.Merges.Count | Should -Be 1
+    }
+
     It 'a pending gate blocks without -Force and follows the -Force rule (#5579)' {
         $pending = Join-Path $TestDrive 'pr-999-pending-gate.json'
         $fx = Get-Content -Raw -LiteralPath $script:FixturePath -Encoding UTF8 | ConvertFrom-Json
@@ -726,7 +766,7 @@ exit $LASTEXITCODE
             @{ name = 'gitleaks'; status = 'completed'; conclusion = 'success' },
             @{ name = 'lane-signature'; status = 'in_progress'; conclusion = $null },
             @{ name = 'guard'; status = 'completed'; conclusion = 'success' }
-        )
+        ) + $script:OtherCi
         [System.IO.File]::WriteAllText($pending, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $pending
 
@@ -750,7 +790,7 @@ exit $LASTEXITCODE
             @{ name = 'gitleaks'; status = 'completed'; conclusion = 'skipped' },
             @{ name = 'lane-signature'; status = 'completed'; conclusion = 'success' },
             @{ name = 'guard'; status = 'completed'; conclusion = 'success' }
-        )
+        ) + $script:OtherCi
         [System.IO.File]::WriteAllText($skipped, ($fx | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($false)))
         $r = Invoke-GuardRun -Mode 'apply' -StdinText ("y`r`n" * 8) -Fixture $skipped
 

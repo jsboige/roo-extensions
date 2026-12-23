@@ -11,7 +11,13 @@ param (
     [string[]]$Path = @('scripts/testing'),
 
     [Parameter(Mandatory=$false)]
-    [switch]$CI
+    [switch]$CI,
+
+    # #5661 : dossier du résultat NUnit que lit le recensement de fin de CI
+    # (scripts/testing/census-pester-skipped.ps1). Défaut : outputs/ci/pester du
+    # dépôt (outputs/ est ignoré par git, un run local laisse l'arbre propre).
+    [Parameter(Mandatory=$false)]
+    [string]$ResultsDir
 )
 
 try {
@@ -25,6 +31,18 @@ try {
     # Importation du module Pester
     Import-Module Pester -Force
 
+    # #5661 : chaque invocation écrit un résultat NUnit que le recensement de fin
+    # de CI relit (tests sautés partout). Sans fichier, une invocation ne laisse
+    # aucune trace de ses tests sautés ; un job dont le dossier d'artefacts est vide
+    # est refusé par le recensement. Un fichier par invocation : le premier segment
+    # nomme le -Path (le recensement retrouve le fichier de chaque test dedans).
+    if (-not $ResultsDir) {
+        $ResultsDir = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'outputs/ci/pester'
+    }
+    New-Item -ItemType Directory -Path $ResultsDir -Force | Out-Null
+    $slug = (@($Path | ForEach-Object { $_ -replace '[\\/:*?"<>|\s]+', '_' }) -join '+')
+    $resultPath = Join-Path $ResultsDir ('{0}-{1}-{2}.xml' -f $slug, $PID, (Get-Date).ToString('yyyyMMdd-HHmmss-fff'))
+
     # Configuration de Pester en tant que Hashtable.
     # Run.Exit (et pas un hypothétique Run.CI, qui n'existe pas et serait ignoré
     # silencieusement) : toute invocation doit propager les échecs au process.
@@ -36,6 +54,12 @@ try {
         }
         Output = @{
             Verbosity = 'Detailed'
+        }
+        TestResult = @{
+            Enabled = $true
+            OutputFormat = 'NUnitXml'
+            OutputPath = $resultPath
+            TestSuiteName = $slug
         }
     }
 

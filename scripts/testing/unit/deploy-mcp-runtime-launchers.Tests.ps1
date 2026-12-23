@@ -272,7 +272,9 @@ Describe 'mcp-process-census.ps1 — the BEFORE/AFTER instrument (#4149 F1)' {
         }
     }
 
-    It 'runs live and reports per-server counts (Windows seats only — CI runner is ubuntu)' -Skip: ($env:OS -ne 'Windows_NT') {
+    # A CI runner has no live MCP process to count (run 51248637963: sessions=0), so the
+    # live case runs on a Windows seat only; declared in pester-skip-exemptions.txt.
+    It 'runs live and reports per-server counts (live Windows seat only, never on a CI runner)' -Skip: ($env:OS -ne 'Windows_NT' -or $env:GITHUB_ACTIONS -eq 'true') {
         # Assert on the JSON payload, not on captured host text: 5.1->pwsh
         # console capture mangles the first banner line (em-dash encoding),
         # while the JSON file is deterministic.

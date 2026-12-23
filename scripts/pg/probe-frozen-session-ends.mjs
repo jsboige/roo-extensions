@@ -16,23 +16,43 @@
  * SELECT only. Prints counts, dates and task ids — never the connection string
  * nor message content.
  *
+ * #5616 — "store shorter than transcript" (--transcripts): the frozen-end
+ * signature above cannot see it — the end is up to date and the seqs are
+ * contiguous, yet whole blocks are missing in the middle. --transcripts adds,
+ * for THIS seat's Claude sessions (the transcripts live here), the number of
+ * sessions whose stored row count is lower than the rows the heal's own
+ * streamer + mapper read from the transcript (ClaudeStorageDetector
+ * .streamSessionChunks + mapConversationSliceToRows from the served RSM
+ * build — same pair as heal-frozen-claude-sessions.mjs). A transcript written
+ * within --transcript-active-minutes (default 15) is counted apart ("in
+ * flight": the dual-write is asynchronous, its tail may still land). Row
+ * counts are cached per file state (size + mtimeMs) in
+ * ~/.roo-state-manager/probe-transcript-rows-cache.json — task id, size,
+ * mtime, rows only, never content; --no-transcript-cache reads and writes
+ * nothing. Still no store write.
+ *
  * Usage (from a roo-extensions checkout):
  *   node scripts/pg/probe-frozen-session-ends.mjs [--json out.json] [--top N]
  *        [--active-hours H] [--machine myia-ai-01] [--harness claude]
- *        [--task <task_id>]
+ *        [--task <task_id>] [--transcripts] [--transcript-active-minutes N]
+ *        [--transcript-cache FILE] [--no-transcript-cache]
  * RSM_SERVER_DIR overrides the server dir (needed from a worktree: the .env
  * lives in the main checkout).
  *
  * Exit 0 when the store answered. Exit 2 when the probe cannot measure
  * (no URL, no driver, query refused) — "unmeasured", never "nothing frozen".
  * A failing read on the --task path is an unmeasured probe too: exit 2, not a
- * crash.
+ * crash. A --transcripts comparison that cannot run (no RSM build, other
+ * seat's --machine filter) never changes the exit code: it is reported as
+ * "non mesurées" with its reason (transcripts.measured = false in the JSON).
  */
-import { readFile } from 'node:fs/promises';
-import { writeFileSync } from 'node:fs';
+import { readFile, readdir, stat } from 'node:fs/promises';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { summarizeTranscriptComparison, cachedRows } from './transcript-compare.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER_DIR = process.env.RSM_SERVER_DIR
@@ -50,16 +70,34 @@ const ACTIVE_HOURS = Math.max(0, parseFloat(opt('--active-hours') ?? '24'));
 const MACHINE = (opt('--machine') ?? '').trim().toLowerCase() || null;
 const HARNESS = (opt('--harness') ?? '').trim().toLowerCase() || null;
 const TASK = (opt('--task') ?? '').trim() || null;
+const TRANSCRIPTS = flag('--transcripts');
+const NO_TRANSCRIPT_CACHE = flag('--no-transcript-cache');
+const ACTIVE_RAW = opt('--transcript-active-minutes');
+const TRANSCRIPT_ACTIVE_MIN = ACTIVE_RAW === undefined ? 15 : Math.max(0, Number.parseFloat(ACTIVE_RAW) || 0);
+const TRANSCRIPT_CACHE = opt('--transcript-cache');
+const CACHE_PATH = TRANSCRIPT_CACHE ?? join(homedir(), '.roo-state-manager', 'probe-transcript-rows-cache.json');
 if (flag('--help') || flag('-h')) {
   console.log(`Usage: node scripts/pg/probe-frozen-session-ends.mjs [--json out.json] [--top N]
        [--active-hours H] [--machine ID] [--harness claude|roo|zoo] [--task <task_id>]
+       [--transcripts] [--transcript-active-minutes N] [--transcript-cache FILE] [--no-transcript-cache]
 
   --json out.json   Also write the full result (aggregates + frozen list) as JSON.
   --top N           Frozen conversations listed individually, most recent header first (default 12).
   --active-hours H  A conversation is "active" when its header last_ts is younger than H hours (default 24).
   --machine ID      Restrict to one machine id (case-insensitive).
   --harness X       Restrict to one harness.
-  --task <task_id>  Detail one conversation: header fields, row range, last rows (seq, role, ts).`);
+  --task <task_id>  Detail one conversation: header fields, row range, last rows (seq, role, ts).
+
+  --transcripts     #5616 — add the count "store shorter than transcript" for THIS seat's Claude
+                    sessions: per transcript, stored row count vs the rows the heal's own streamer +
+                    mapper read from it (served RSM build). Local seat only: a --machine of another
+                    seat or a --harness other than claude reports "non mesurées". With --task, that
+                    task alone is compared. Streams the transcripts once (large seats take minutes).
+  --transcript-active-minutes N  A transcript written within N minutes is "in flight" (the dual-write
+                    is asynchronous) and counted apart from the stable gaps (default 15).
+  --transcript-cache FILE  Row-count cache, keyed per file state (size + mtimeMs). Default
+                    ~/.roo-state-manager/probe-transcript-rows-cache.json (counts only, never content).
+  --no-transcript-cache  Neither read nor write the cache: every transcript is streamed again.`);
   process.exit(0);
 }
 
@@ -256,6 +294,153 @@ if (TASK) {
   await p2.end().catch(() => {});
 }
 
+// ── #5616 — "store shorter than transcript" (--transcripts) ──
+// Local seat only: the transcripts live here. SELECT on the store + local
+// transcript reads; the only write is the row-count cache (never content).
+async function measureTranscripts() {
+  const localMachine = (process.env.ROOSYNC_MACHINE_ID ?? process.env.COMPUTERNAME ?? 'unknown').toLowerCase();
+  if (MACHINE && MACHINE !== localMachine) {
+    return { measured: false, reason: `filtre --machine ${MACHINE} ≠ siège local ${localMachine} : les transcripts locaux ne sont pas comparés` };
+  }
+  if (HARNESS && HARNESS !== 'claude') {
+    return { measured: false, reason: `filtre --harness ${HARNESS} : la comparaison ne porte que sur les sessions Claude (harness claude)` };
+  }
+  let ClaudeStorageDetector;
+  let mapConversationSliceToRows;
+  let buildDir;
+  try {
+    const { pathToFileURL } = await import('node:url');
+    const { resolveBuildDir } = await import(pathToFileURL(join(SERVER_DIR, 'scripts/lib/resolve-build-dir.mjs')).href);
+    buildDir = resolveBuildDir(SERVER_DIR);
+    ({ ClaudeStorageDetector } = await import(pathToFileURL(join(buildDir, 'utils/claude-storage-detector.js')).href));
+    ({ mapConversationSliceToRows } = await import(pathToFileURL(join(buildDir, 'services/unified-store/dual-write.js')).href));
+  } catch (err) {
+    return { measured: false, reason: `build RSM illisible (${err.code ?? err.message})` };
+  }
+  let locations;
+  try {
+    locations = await ClaudeStorageDetector.detectStorageLocations();
+  } catch (err) {
+    return { measured: false, reason: `transcripts Claude illisibles (${err.code ?? err.message})` };
+  }
+  // Same task id as the heal (heal-frozen-claude-sessions.mjs): claude-<projectDir>--<sessionUuid>.
+  const transcripts = new Map();
+  const seenProjects = new Set();
+  for (const location of locations) {
+    if (!location?.projectPath || seenProjects.has(location.projectPath)) continue;
+    seenProjects.add(location.projectPath);
+    let files;
+    try {
+      files = (await readdir(location.projectPath)).filter((f) => f.endsWith('.jsonl'));
+    } catch {
+      continue; // unreadable project dir
+    }
+    const projectBasename = basename(location.projectPath);
+    for (const file of files) {
+      transcripts.set(`claude-${projectBasename}--${file.replace(/\.jsonl$/, '')}`, join(location.projectPath, file));
+    }
+  }
+  let scope = [...transcripts.keys()];
+  if (TASK) {
+    if (!transcripts.has(TASK)) return { measured: false, reason: `la tâche ${TASK} n a pas de transcript local` };
+    scope = [TASK];
+  }
+
+  // Stored row count for the scoped task ids (own pool, same connect timeout as the others).
+  const storeRows = new Map();
+  const p3 = new pg.Pool({ connectionString: url, max: 1, statement_timeout: 120_000, connectionTimeoutMillis: CONNECT_TIMEOUT_MS });
+  try {
+    const res = await p3.query(
+      `WITH ids AS (SELECT unnest($1::text[]) AS task_id),
+            m AS (SELECT task_id, COUNT(*)::int AS rows FROM messages WHERE task_id = ANY($1::text[]) GROUP BY task_id)
+       SELECT ids.task_id, COALESCE(m.rows, 0)::int AS rows
+         FROM ids LEFT JOIN m ON m.task_id = ids.task_id`, [scope]);
+    for (const row of res.rows) storeRows.set(row.task_id, row.rows);
+  } catch (err) {
+    await p3.end().catch(() => {});
+    return { measured: false, reason: `le store n a pas répondu aux comptes par tâche (${err.code ?? err.message})` };
+  }
+  await p3.end().catch(() => {});
+
+  // Row-count cache: reused only for the exact same file state (size + mtimeMs);
+  // pruned to the transcripts this seat holds.
+  const cacheEnabled = !NO_TRANSCRIPT_CACHE;
+  const cacheEntries = {};
+  if (cacheEnabled) {
+    try {
+      const doc = JSON.parse(readFileSync(CACHE_PATH, 'utf-8'));
+      if (doc && typeof doc === 'object' && doc.entries && typeof doc.entries === 'object') Object.assign(cacheEntries, doc.entries);
+    } catch { /* no cache yet */ }
+  }
+  const nextEntries = {};
+  for (const taskId of transcripts.keys()) {
+    if (cacheEntries[taskId]) nextEntries[taskId] = cacheEntries[taskId];
+  }
+
+  const records = [];
+  for (const taskId of scope) {
+    const file = transcripts.get(taskId);
+    let st;
+    try {
+      st = await stat(file);
+    } catch (err) {
+      records.push({ task_id: taskId, status: 'unreadable', error: err.code ?? err.message });
+      continue;
+    }
+    const hit = cacheEnabled ? cachedRows(cacheEntries, taskId, st.size, st.mtimeMs) : null;
+    if (hit !== null) {
+      records.push({ task_id: taskId, status: 'compared', store_rows: storeRows.get(taskId) ?? 0, transcript_rows: hit, mtime_ms: st.mtimeMs, cached: true });
+      continue;
+    }
+    delete nextEntries[taskId]; // stale entry: recomputed below
+    try {
+      let n = 0;
+      const stream = await ClaudeStorageDetector.streamSessionChunks(file, { chunkEntries: 500 }, (sequence) => {
+        n += mapConversationSliceToRows(taskId, sequence, 0).length;
+      });
+      if (!stream.complete) {
+        records.push({ task_id: taskId, status: 'unreadable', error: 'lecture du transcript incomplète' });
+        continue;
+      }
+      let mtimeMs = st.mtimeMs;
+      if (cacheEnabled) {
+        const st2 = await stat(file);
+        mtimeMs = st2.mtimeMs;
+        // only a file that did not move under the reader is cached
+        if (st2.size === st.size && st2.mtimeMs === st.mtimeMs) nextEntries[taskId] = { size: st.size, mtimeMs: st.mtimeMs, rows: n };
+      }
+      records.push({ task_id: taskId, status: 'compared', store_rows: storeRows.get(taskId) ?? 0, transcript_rows: n, mtime_ms: mtimeMs, cached: false });
+    } catch (err) {
+      records.push({ task_id: taskId, status: 'unreadable', error: err.code ?? err.message });
+    }
+  }
+
+  let cacheNote = null;
+  if (cacheEnabled) {
+    try {
+      mkdirSync(dirname(CACHE_PATH), { recursive: true });
+      const tmp = `${CACHE_PATH}.tmp-${process.pid}`;
+      writeFileSync(tmp, JSON.stringify({ version: 1, updated_at: new Date().toISOString(), entries: nextEntries }));
+      renameSync(tmp, CACHE_PATH);
+    } catch (err) {
+      cacheNote = `cache non écrit (${err.code ?? err.message})`;
+    }
+  }
+  const summary = summarizeTranscriptComparison(records, { activeMinutes: TRANSCRIPT_ACTIVE_MIN, nowMs: Date.now() });
+  return {
+    measured: true,
+    local_machine: localMachine,
+    build: basename(buildDir),
+    active_minutes: TRANSCRIPT_ACTIVE_MIN,
+    cache: cacheEnabled ? CACHE_PATH : null,
+    ...(cacheNote ? { cache_note: cacheNote } : {}),
+    ...(TASK ? { task: TASK } : {}),
+    ...summary,
+  };
+}
+
+const transcriptStats = TRANSCRIPTS ? await measureTranscripts() : null;
+
 const result = {
   probe: 'frozen-session-ends (#5266)',
   measured_at: new Date().toISOString(),
@@ -265,6 +450,7 @@ const result = {
   frozen_count_1h: frozen.length,
   frozen: frozen.slice(0, TOP),
   detail,
+  transcripts: transcriptStats,
 };
 if (jsonOut) writeFileSync(jsonOut, JSON.stringify({ ...result, frozen_all_1h: frozen }, null, 2));
 
@@ -283,6 +469,27 @@ console.log('');
 console.log(`Fin figée > 1 h : ${frozen.length} conversations. Les ${Math.min(TOP, frozen.length)} plus récentes par en-tête :`);
 for (const f of frozen.slice(0, TOP)) {
   console.log(`  ${f.header_last_ts}  ${f.machine_id}/${f.harness}  lag ${pad(f.lag_days, 6)} j  rows ${pad(f.rows, 6)} (max_seq ${f.max_seq}${f.contiguous ? '' : ', TROUS'})  msg_count ${pad(f.msg_count, 6)}  ${f.active ? 'ACTIVE' : '      '}  ${f.task_id}`);
+}
+if (transcriptStats === null) {
+  console.log('');
+  console.log('Transcriptions : non comparées (--transcripts ajoute le compte « store plus court que la transcription »).');
+} else if (!transcriptStats.measured) {
+  console.log('');
+  console.log(`Transcriptions : non mesurées — ${transcriptStats.reason}`);
+} else {
+  const t = transcriptStats;
+  console.log('');
+  console.log(`Transcriptions locales comparées — Claude, siège ${t.local_machine}, build ${t.build} : ${t.files} fichiers ; ${t.compared} comparées (${t.cached} cache, ${t.streamed} lues) ; ${t.unreadable} illisibles`);
+  console.log(`  store plus court que la transcription : ${t.shorter} — ${t.shorter_stable} stables (${t.missing_rows_stable} rangées manquantes) + ${t.shorter_in_flight} en vol (transcript écrit depuis moins de ${t.active_minutes} min, ${t.missing_rows_in_flight} rangées)`);
+  console.log(`  égales ${t.equal} ; vides (0 = 0) ${t.empty} ; store plus long que la transcription (transcript caviardé) ${t.longer}`);
+  if (t.shorter_list.length) {
+    console.log(`  Les ${Math.min(TOP, t.shorter_list.length)} plus courtes (manquantes décroissantes) :`);
+    for (const s of t.shorter_list.slice(0, TOP)) {
+      console.log(`  ${s.task_id}  store ${pad(s.store_rows, 6)}  transcript ${pad(s.transcript_rows, 6)}  manquantes ${pad(s.missing_rows, 6)}  mtime ${new Date(s.transcript_mtime_ms).toISOString()}  ${s.in_flight ? 'EN VOL' : 'stable'}`);
+    }
+  }
+  if (t.unreadable_list.length) console.log(`  illisibles : ${t.unreadable_list.join(', ')}`);
+  if (t.cache_note) console.log(`  ${t.cache_note}`);
 }
 if (detail) {
   console.log('');

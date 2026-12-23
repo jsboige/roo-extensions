@@ -18,6 +18,11 @@ test_split_fleet_no_majority_reported_exit_1, test_two_fresh_disagree_split_repo
 (the 2-seat pilot reproduction) and test_four_fresh_two_two_split: the split is
 reported SANS MAJORITE, drives exit 1, and surfaces as summary.splitKeys in
 --json — never certified healthy.
+
+``model`` is observe-only since #5510: two fresh seats holding different model
+values report nothing (test_model_observe_only_two_seats_differ_exit_0), the
+values stay published per seat, and a declared ``model`` choice is inert
+(test_declared_model_choice_is_inert).
 """
 
 import importlib.util
@@ -41,7 +46,8 @@ FRESH_ISO = "2026-11-15T20:59:00+00:00"
 
 
 def _snapshot(generated_at, env=None, permissions=None, machine="some-machine",
-              model="sonnet", output_style="Proactive", flags=None):
+              model="sonnet", output_style="Proactive", effort_level="high",
+              flags=None):
     """Build a snapshot payload shaped like config-view.py --write."""
     return {
         "machine": machine,
@@ -61,6 +67,7 @@ def _snapshot(generated_at, env=None, permissions=None, machine="some-machine",
             },
             "model": model,
             "outputStyle": output_style,
+            "effortLevel": effort_level,
             "flags": flags if flags is not None else {"disableBundledSkills": True},
         },
     }
@@ -307,15 +314,15 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertIn("PAS de verdict", out)
 
     def test_split_fleet_no_majority_reported_exit_1(self):
-        """3 machines, 3 different model values: no majority -> the split is
-        REPORTED (B1, PR #4764 review) and drives exit 1, not silence."""
-        self._write_state("myia-web1", _snapshot(FRESH_ISO, model="sonnet"))
-        self._write_state("myia-web2", _snapshot(FRESH_ISO, model="opus"))
-        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, model="haiku"))
+        """3 machines, 3 different effortLevel values: no majority -> the split
+        is REPORTED (B1, PR #4764 review) and drives exit 1, not silence."""
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, effort_level="high"))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, effort_level="medium"))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, effort_level="low"))
         code, out, err = self._run()
         self.assertEqual(code, 1)
         self.assertIn("SANS majorite", out)
-        self.assertIn("model", out)  # the split key is named
+        self.assertIn("effortLevel", out)  # the split key is named
         # no machine is blamed: the disagreement has no majority to contradict
         self.assertIn("0 machine(s) en derive sur les autres cles", out)
         self.assertNotIn("1 machine(s) en derive", out)
@@ -324,21 +331,21 @@ class FleetConfigViewTest(unittest.TestCase):
         """B1 reproduction (2-seat pilot): 2 fresh seats disagreeing must NOT
         be certified healthy."""
         self._write_manifest(["myia-web1", "myia-web2"])
-        self._write_state("myia-web1", _snapshot(FRESH_ISO, model="sonnet"))
-        self._write_state("myia-web2", _snapshot(FRESH_ISO, model="opus"))
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, effort_level="high"))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, effort_level="medium"))
         code, out, err = self._run()
         self.assertEqual(code, 1)
         self.assertIn("SANS majorite", out)
-        self.assertIn("model", out)
+        self.assertIn("effortLevel", out)
         # the pre-fix bug: consensus line claimed "0 machine(s) en derive" exit 0
         self.assertNotIn("0 machine(s) en derive,", out)
         # --json: the case-19 consumer field
         code, out_json, err = self._run("--json")
         self.assertEqual(code, 1)
         payload = json.loads(out_json)
-        self.assertEqual(payload["summary"]["splitKeys"], ["model"])
+        self.assertEqual(payload["summary"]["splitKeys"], ["effortLevel"])
         self.assertEqual(payload["summary"]["driftingMachines"], 0)
-        self.assertEqual(len(payload["splits"]["model"]), 2)
+        self.assertEqual(len(payload["splits"]["effortLevel"]), 2)
 
     def test_four_fresh_two_two_split(self):
         """4 fresh seats split 2-2 on one key: reported, no machine blamed."""
@@ -365,23 +372,71 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertIn("env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
         self.assertIn("0 machine(s) en derive sur les autres cles", out)
 
+    # -- model is observe-only (#5510) ----------------------------------------
+
+    def test_model_observe_only_two_seats_differ_exit_0(self):
+        """#5510: two fresh seats holding different ``model`` values report
+        nothing — never a drift, never a split — and each seat's model stays
+        published per seat in the JSON."""
+        self._write_manifest(["myia-web1", "myia-web2"])
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, model="sonnet"))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, model="opus[1m]"))
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("0 machine(s) en derive", out)
+        self.assertNotIn("SANS majorite", out)
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+        self.assertEqual(payload["splits"], {})
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        for name in ("myia-web1", "myia-web2"):
+            self.assertEqual(per_machine[name]["driftKeys"], [])
+            self.assertEqual(per_machine[name]["chosenKeys"], [])
+        # observe-only = published per seat, like ANTHROPIC_BASE_URL
+        self.assertEqual(per_machine["myia-web1"]["config"]["model"], "sonnet")
+        self.assertEqual(per_machine["myia-web2"]["config"]["model"], "opus[1m]")
+
+    def test_declared_model_choice_is_inert(self):
+        """The real manifest declares a ``model`` choice (myia-ai-01,
+        #5277/#5518). #5510 makes ``model`` observe-only: that declaration
+        neither exempts a drift nor renders ``choisi``."""
+        self._write_manifest(
+            ["myia-web1", "myia-web2"],
+            choices={"myia-web2": {"model": "opus[1m]"}},
+        )
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, model="sonnet"))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, model="opus[1m]"))
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertNotIn("choisi:", out)
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out_json)
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-web2"]["chosenKeys"], [])
+        self.assertEqual(per_machine["myia-web2"]["driftKeys"], [])
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+
     # -- declared seat choices (#5277) ----------------------------------------
 
     CHOSEN = {
         "env:CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000",
-        "model": "opus[1m]",
+        "effortLevel": "max",
     }
 
     def _choice_snapshots(self):
         """web1/web2 hold the consensus values; po-2028 holds a different
-        window and model — the measured ai-01 shape of #5277."""
+        window and effort level — the measured ai-01 shape of #5277."""
         self._write_state("myia-web1", _snapshot(FRESH_ISO))
         self._write_state("myia-web2", _snapshot(FRESH_ISO))
         self._write_state(
             "myia-po-2028",
             _snapshot(
                 FRESH_ISO,
-                model="opus[1m]",
+                effort_level="max",
                 env={
                     "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]",
                     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000",
@@ -402,7 +457,7 @@ class FleetConfigViewTest(unittest.TestCase):
         code, out, err = self._run()
         self.assertEqual(code, 0)
         self.assertIn("0 machine(s) en derive", out)
-        self.assertIn("choisi: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
+        self.assertIn("choisi: effortLevel, env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
         code, out_json, err = self._run("--json")
         payload = json.loads(out_json)
         self.assertEqual(payload["summary"]["driftingMachines"], 0)
@@ -411,7 +466,7 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertEqual(per_machine["myia-po-2028"]["driftKeys"], [])
         self.assertEqual(
             per_machine["myia-po-2028"]["chosenKeys"],
-            ["env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", "model"],
+            ["effortLevel", "env:CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
         )
         self.assertEqual(per_machine["myia-web1"]["chosenKeys"], [])
 
@@ -428,16 +483,16 @@ class FleetConfigViewTest(unittest.TestCase):
         per_machine = {m["machine"]: m for m in payload["machines"]}
         self.assertEqual(
             sorted(per_machine["myia-po-2028"]["driftKeys"]),
-            ["env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", "model"],
+            ["effortLevel", "env:CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
         )
         self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], [])
 
     def test_absent_key_with_other_choices_declared_stays_drift(self):
-        """Case 3/3: a declared model choice does not hide a key ABSENT from
-        the snapshot — absence is drift, distinct from the chosen output."""
+        """Case 3/3: a declared effort-level choice does not hide a key ABSENT
+        from the snapshot — absence is drift, distinct from the chosen output."""
         self._write_manifest(
             ["myia-web1", "myia-web2", "myia-po-2028"],
-            choices={"myia-po-2028": {"model": "opus[1m]"}},
+            choices={"myia-po-2028": {"effortLevel": "max"}},
         )
         self._write_state("myia-web1", _snapshot(FRESH_ISO))
         self._write_state("myia-web2", _snapshot(FRESH_ISO))
@@ -445,7 +500,7 @@ class FleetConfigViewTest(unittest.TestCase):
             "myia-po-2028",
             _snapshot(
                 FRESH_ISO,
-                model="opus[1m]",
+                effort_level="max",
                 env={
                     "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]",
                     "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "230000",
@@ -457,20 +512,20 @@ class FleetConfigViewTest(unittest.TestCase):
         code, out, err = self._run()
         self.assertEqual(code, 1)
         self.assertIn("env:ENABLE_TOOL_SEARCH", out)
-        self.assertIn("choisi: model", out)
+        self.assertIn("choisi: effortLevel", out)
         code, out_json, err = self._run("--json")
         payload = json.loads(out_json)
         per_machine = {m["machine"]: m for m in payload["machines"]}
         self.assertEqual(per_machine["myia-po-2028"]["driftKeys"],
                          ["env:ENABLE_TOOL_SEARCH"])
-        self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], ["model"])
+        self.assertEqual(per_machine["myia-po-2028"]["chosenKeys"], ["effortLevel"])
 
     def test_stale_declared_choice_is_drift(self):
         """A declaration the seat no longer honours (actual value differs) is
         DRIFT: a stale declaration must not blind the reader."""
         self._write_manifest(
             ["myia-web1", "myia-web2", "myia-po-2028"],
-            choices={"myia-po-2028": {"model": "sonnet"}},  # seat holds opus[1m]
+            choices={"myia-po-2028": {"effortLevel": "high"}},  # seat holds max
         )
         self._choice_snapshots()
         code, out, err = self._run()
@@ -478,29 +533,29 @@ class FleetConfigViewTest(unittest.TestCase):
         code, out_json, err = self._run("--json")
         payload = json.loads(out_json)
         per_machine = {m["machine"]: m for m in payload["machines"]}
-        self.assertIn("model", per_machine["myia-po-2028"]["driftKeys"])
-        self.assertNotIn("model", per_machine["myia-po-2028"]["chosenKeys"])
+        self.assertIn("effortLevel", per_machine["myia-po-2028"]["driftKeys"])
+        self.assertNotIn("effortLevel", per_machine["myia-po-2028"]["chosenKeys"])
 
     def test_declared_choice_still_counts_in_consensus(self):
-        """A declared seat still votes: web2 declares (and holds) opus[1m],
-        po-2028 holds opus[1m] undeclared -> opus is the majority and the lone
-        sonnet seat drifts; the declaring seat is chosen, never blamed."""
+        """A declared seat still votes: web2 declares (and holds) max,
+        po-2028 holds max undeclared -> max is the majority and the lone
+        high seat drifts; the declaring seat is chosen, never blamed."""
         self._write_manifest(
             ["myia-web1", "myia-web2", "myia-po-2028"],
-            choices={"myia-web2": {"model": "opus[1m]"}},
+            choices={"myia-web2": {"effortLevel": "max"}},
         )
-        self._write_state("myia-web1", _snapshot(FRESH_ISO, model="sonnet"))
-        self._write_state("myia-web2", _snapshot(FRESH_ISO, model="opus[1m]"))
-        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, model="opus[1m]"))
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, effort_level="high"))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, effort_level="max"))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, effort_level="max"))
         code, out, err = self._run()
         self.assertEqual(code, 1)
         self.assertIn("1 machine(s) en derive", out)
         code, out_json, err = self._run("--json")
         payload = json.loads(out_json)
         per_machine = {m["machine"]: m for m in payload["machines"]}
-        self.assertEqual(per_machine["myia-web1"]["driftKeys"], ["model"])
+        self.assertEqual(per_machine["myia-web1"]["driftKeys"], ["effortLevel"])
         self.assertEqual(per_machine["myia-web2"]["driftKeys"], [])
-        self.assertEqual(per_machine["myia-web2"]["chosenKeys"], ["model"])
+        self.assertEqual(per_machine["myia-web2"]["chosenKeys"], ["effortLevel"])
         self.assertEqual(payload["summary"]["splitKeys"], [])
 
     def test_non_object_choices_ignored(self):
@@ -508,7 +563,7 @@ class FleetConfigViewTest(unittest.TestCase):
         judges as before, it neither crashes nor invents a choice."""
         with open(self.manifest, "w", encoding="utf-8") as handle:
             json.dump({"machines": {"myia-web1": {}, "myia-web2": {},
-                                    "myia-po-2028": {"choices": ["model"]}}},
+                                    "myia-po-2028": {"choices": ["effortLevel"]}}},
                       handle)
         self._choice_snapshots()
         code, out, err = self._run()
@@ -568,8 +623,9 @@ class FleetConfigViewTest(unittest.TestCase):
 
     def test_bom_manifest_keeps_declared_choices(self):
         """A manifest re-written by PowerShell 5.1 carries a UTF-8 BOM. It is
-        read as utf-8-sig, like the roster: the declared window and model stay
-        choisi / exit 0 instead of every declaration dropping in silence."""
+        read as utf-8-sig, like the roster: the declared window and effort
+        level stay choisi / exit 0 instead of every declaration dropping in
+        silence."""
         self._write_manifest_bytes(b"\xef\xbb\xbf" + json.dumps({
             "machines": {
                 "myia-web1": {}, "myia-web2": {},
@@ -582,14 +638,14 @@ class FleetConfigViewTest(unittest.TestCase):
         self._choice_snapshots()
         code, out, err = self._run()
         self.assertEqual(code, 0)
-        self.assertIn("choisi: env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
+        self.assertIn("choisi: effortLevel, env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", out)
         code, out_json, err = self._run("--json")
         payload = json.loads(out_json)
         per_machine = {m["machine"]: m for m in payload["machines"]}
         self.assertEqual(per_machine["myia-po-2028"]["driftKeys"], [])
         self.assertEqual(
             per_machine["myia-po-2028"]["chosenKeys"],
-            ["env:CLAUDE_CODE_AUTO_COMPACT_WINDOW", "model"],
+            ["effortLevel", "env:CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
         )
 
     def test_unreadable_manifest_no_choices_reading_unchanged(self):

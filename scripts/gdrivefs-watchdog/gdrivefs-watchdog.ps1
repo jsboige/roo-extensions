@@ -192,6 +192,18 @@ if (-not (Test-Path $LogDir)) {
 $logFile  = Join-Path $LogDir ("watchdog-{0}.log" -f (Get-Date -Format 'yyyyMMdd'))
 $stateFile = Join-Path $LogDir 'watchdog-state.json'
 
+# ---------- own CPU priority (#5634) ----------
+# Task Scheduler starts a task at priority 7 unless told otherwise: this process
+# and its probe jobs then run BelowNormal. Measured on ai-01 (23/12, CPU at
+# 100 %): an EMPTY job takes 3.3 to 14.2 s to start BelowNormal, 0.6 to 1.2 s
+# Normal. The 5 s probe was timing its own wait for a CPU, and a Drive that was
+# serving reads was killed. Raised here, not only in the installer: it needs no
+# elevation, so every seat gets it at its next pull.
+try {
+    $self = [System.Diagnostics.Process]::GetCurrentProcess()
+    if ("$($self.PriorityClass)" -in @('BelowNormal', 'Idle')) { $self.PriorityClass = 'Normal' }
+} catch { }
+
 # ---------- logging ----------
 function Write-Log {
     param([string]$Level, [string]$Message)
@@ -759,8 +771,13 @@ if (-not $binary -or -not (Test-Path $binary)) {
             $confirm = Confirm-C1Failure -InitialReason $mountProbe.Reason -ConfirmSeconds $ConfirmKillProbeSeconds -RunProbe {
                 param($Seconds)
                 Test-GDriveFSMountLive -Path $MountPath -TimeoutSeconds $Seconds
+            } -RunWitness {
+                param($Seconds)
+                Test-GDriveFSMountLive -Path "$env:SystemDrive\" -TimeoutSeconds $Seconds
             }
-            if (-not $confirm.Confirmed) {
+            if ($confirm.Reason -like 'host-starved*') {
+                Write-Log 'WARN' "C1 timed out twice on '$MountPath', and the same probe timed out on the local system drive too ($($confirm.Reason)) — the host is starved, this says nothing about the mount. No kill, no relaunch."
+            } elseif (-not $confirm.Confirmed) {
                 Write-Log 'OK' "C1 failed once ($($mountProbe.Reason)) but the confirm probe recovered ($($confirm.Reason)) — mount busy, not wedged. No kill, no relaunch."
             } else {
                 $needsRelaunch = $true

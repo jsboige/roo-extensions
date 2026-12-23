@@ -409,6 +409,40 @@ class CallPrimaryPayloadParityTest(unittest.TestCase):
         self.assertNotIn("enable_thinking", body)
         self.assertFalse(body["messages"][1]["content"].startswith("/no_think"))
 
+    def test_call_primary_reports_the_model_served(self):
+        """#4434 — the row carries the model named by the response, not the
+        requested alias: a fallback served mid-series changes the arm without
+        saying so."""
+        args = SimpleNamespace(model="deepseek-flash", base_url="https://hub.example/v1",
+                               api_key="k-test", budget=5)
+
+        def fake(req, timeout=None):
+            class _Resp:
+                def read(self):
+                    return json.dumps({
+                        "model": "other-model",
+                        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                    }).encode("utf-8")
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+            return _Resp()
+
+        real_urlopen = self.mod.urllib.request.urlopen
+        self.mod.urllib.request.urlopen = fake
+        try:
+            out = self.mod.call_primary("sys", "user-body", args, True)
+        finally:
+            self.mod.urllib.request.urlopen = real_urlopen
+        self.assertEqual(out["served_model"], "other-model")
+        # the parity fake carries no "model": the field stays None, never the
+        # requested alias
+        self.assertIsNone(self._call(is_vllm=True)["served_model"])
+
 
 class LoadDashboardTsEncodingTest(unittest.TestCase):
     """#4434 instrument defect (po-2027 c.7102517109): the git subprocesses of

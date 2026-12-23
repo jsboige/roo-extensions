@@ -96,6 +96,10 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         if (-not $sevenZipPath) { $sevenZipPath = Join-Path $env:ProgramFiles '7-Zip\7z.exe' }
         $savedProfile = $env:USERPROFILE
         $script:fixtureRoots = New-Object System.Collections.ArrayList
+        # Run-time twin of the discovery-time $freeDrive: a BeforeDiscovery variable does
+        # not reach a test at run time (measured, Pester 5: reads as $null).
+        $freeDrive = @('Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z') |
+            Where-Object { -not (Test-Path "$($_):\") } | Select-Object -First 1
 
         function New-ArchiverFixture {
             param([int]$Cleanup)
@@ -195,9 +199,13 @@ Describe 'purge gardee -- execution reelle sous powershell.exe (Windows + 7z)' -
         Get-Cleanup $fx | Should -Be 30
     }
 
-    It 'hors-site injoignable : sortie 4 et purge ETEINTE, meme si elle etait armee' -Skip:(-not $freeDrive) -ForEach @(@{ Drive = $freeDrive }) {
+    It 'hors-site injoignable : sortie 4 et purge ETEINTE, meme si elle etait armee' -Skip:(-not $freeDrive) {
+        # No -ForEach here: Pester appends the expanded data to the test name -- '(null)'
+        # on Linux, '("Q")' on Windows -- and the Pester census keys a test by that name,
+        # so one test read as two and the Linux name looked "skipped everywhere" (#5661,
+        # run 51248637963). $freeDrive is recomputed in BeforeAll for the run.
         $fx = New-ArchiverFixture -Cleanup 30
-        Invoke-Archiver -Fx $fx -PurgeDays 30 -GDrive "$($Drive):\nope\claude-transcripts" | Should -Be 4
+        Invoke-Archiver -Fx $fx -PurgeDays 30 -GDrive "$($freeDrive):\nope\claude-transcripts" | Should -Be 4
         Get-Cleanup $fx | Should -Be 36500
         (Get-Manifest $fx).purge | Should -Be 'suspended'
         Get-Content -LiteralPath (Join-Path $fx.Archive 'archive.log') -Raw | Should -Match 'purge NOT armed: off-site unreachable'

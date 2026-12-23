@@ -88,6 +88,75 @@ Describe 'Confirm-C1Failure (#4508 rule 1: no kill on a single failed probe)' {
     }
 }
 
+# #5634 -- measured on ai-01, 23/12: both probes of G: timed out at 19:29:58Z and
+# Drive was killed at 19:30:44Z, while another process read 85 files on G: between
+# 19:30:36Z and 19:30:56Z. The probes were waiting for a CPU, not for the mount.
+Describe 'Confirm-C1Failure witness (#5634: a starved host is not a dead mount)' {
+
+    BeforeEach {
+        $script:witnessSeconds = @()
+        $script:deadMount = { param($Seconds) @{ Live = $false; Reason = "mount-probe-timeout-${Seconds}s" } }
+    }
+
+    It 'the witness times out too: NO kill, and the reason names the host' {
+        $r = Confirm-C1Failure -InitialReason 'mount-probe-timeout-5s' -ConfirmSeconds 30 -RunProbe $script:deadMount -RunWitness {
+            param($Seconds)
+            $script:witnessSeconds += $Seconds
+            @{ Live = $false; Reason = "mount-probe-timeout-${Seconds}s" }
+        }
+        $r.Confirmed | Should -BeFalse
+        $r.Reason    | Should -Match '^host-starved'
+        $script:witnessSeconds | Should -Be @(30) -Because 'the witness gets the same bound as the probe it judges'
+    }
+
+    It 'the witness answers: the mount alone is dead, the kill is CONFIRMED' {
+        $r = Confirm-C1Failure -InitialReason 'mount-probe-timeout-5s' -ConfirmSeconds 30 -RunProbe $script:deadMount -RunWitness {
+            param($Seconds)
+            @{ Live = $true; Reason = 'mount-stat+enum-ok' }
+        }
+        $r.Confirmed | Should -BeTrue
+        $r.Reason    | Should -Match 'confirmed-by-second-probe-30s'
+    }
+
+    It 'the mount answered with an ERROR: that is a verdict, the witness is not asked' {
+        $r = Confirm-C1Failure -InitialReason 'mount-probe-error: gone' -ConfirmSeconds 30 -RunProbe {
+            param($Seconds)
+            @{ Live = $false; Reason = 'mount-probe-error: gone' }
+        } -RunWitness {
+            param($Seconds)
+            $script:witnessSeconds += $Seconds
+            @{ Live = $false; Reason = 'mount-probe-timeout-30s' }
+        }
+        $r.Confirmed | Should -BeTrue
+        $script:witnessSeconds.Count | Should -Be 0
+    }
+
+    It 'a mute witness never saves a dead mount (fail-closed)' {
+        $r = Confirm-C1Failure -InitialReason 'mount-probe-timeout-5s' -ConfirmSeconds 30 -RunProbe $script:deadMount -RunWitness { param($Seconds) $null }
+        $r.Confirmed | Should -BeTrue
+    }
+
+    It 'a witness that FAILS without timing out proves nothing about the host: the kill is CONFIRMED' {
+        $r = Confirm-C1Failure -InitialReason 'mount-probe-timeout-5s' -ConfirmSeconds 30 -RunProbe $script:deadMount -RunWitness {
+            param($Seconds)
+            @{ Live = $false; Reason = 'mount-probe-error: access denied' }
+        }
+        $r.Confirmed | Should -BeTrue
+    }
+
+    It 'wiring: the poll passes a witness on the LOCAL drive, and a starved host only logs' {
+        $script:mainText | Should -Match '-RunWitness \{\s+param\(\$Seconds\)\s+Test-GDriveFSMountLive -Path "\$env:SystemDrive\\" -TimeoutSeconds \$Seconds'
+        $script:mainText | Should -Match "if \(\`$confirm\.Reason -like 'host-starved\*'\) \{\s+Write-Log 'WARN'"
+    }
+
+    It 'wiring: the body leaves the below-normal priority BEFORE its first probe' {
+        $raise = $script:mainText.IndexOf(".PriorityClass = 'Normal'")
+        $probe = $script:mainText.IndexOf('function Invoke-BoundedMountProbe')
+        $raise | Should -BeGreaterThan 0
+        $raise | Should -BeLessThan $probe
+    }
+}
+
 Describe 'Invoke-MountWriteProbe (#4508 rule 2: repaired only once a write works)' {
 
     It 'writes, reads back and DELETES a sentinel in a real temp folder' {

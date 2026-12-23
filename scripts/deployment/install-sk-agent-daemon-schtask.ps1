@@ -51,7 +51,8 @@ $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 # 60s delay: let DriveFS/network settle before a cold python+semantic_kernel start.
 $trigger.Delay = 'PT60S'
 # No 3-day default kill: the daemon is meant to live as long as the session fleet.
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+# Priority 4: at the default (7) the daemon would read the disk at low priority (#5634).
+$settings = New-ScheduledTaskSettingsSet -Priority 4 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Days 365)
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 

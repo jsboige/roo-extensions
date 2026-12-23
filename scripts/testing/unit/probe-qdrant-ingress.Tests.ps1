@@ -57,7 +57,10 @@ Describe 'Qdrant public-ingress probe (#4438)' {
 
     Context 'CI wiring' {
         It 'the guarded source re-triggers the unit-pester job on a main push' {
-            $ci | Should -Match 'scripts/diagnostic/probe-qdrant-ingress\.py'
+            # #5664: on.push carries no paths filter, so every push on main runs
+            # the whole CI and the guarded source re-triggers unit-pester.
+            $ci | Should -Not -Match '(?m)^[ \t]+paths:'
+            $ci | Should -Match '(?m)^  push:\r?\n    branches: \[main\]\r?\n'
         }
     }
 

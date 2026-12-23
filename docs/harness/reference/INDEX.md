@@ -29,6 +29,7 @@
 | **Agent Claim Discipline (detailed)** | Incident classes, worker guards (detached HEAD), sanctions | `agent-claim-discipline-detailed.md` |
 | **Tool Availability (detailed)** | Config win-cli canonique, sk-agent, STOP & REPAIR complet, drift searxng (#2224), table 3 emplacements #3137, MCP remote, retires | `tool-availability-detailed.md` |
 | **Commands ↔ Skills (allowlist)** | Parité commands/skills #3381 D9 : paires, orphelins intentionnels, preuve non-perte de portage, recette comm | `commands-skills-pairs.md` |
+| **`/reprise` (provenance)** | Mesures, mandats et incidents derrière la commande de reprise après redémarrage, § par §, et le plafond de 9 000 caractères du corps, réinjecté après chaque condensation (#5632) | `reprise-command.md` |
 | **Issue Closure (detailed)** | Grille marqueurs, test bash, audit /coordinate, historique versions | `issue-closure-detailed.md` |
 | **Bloc d'état d'issue (13/11)** | Bloc daté en tête du corps, entre `<!-- etat:debut -->` et `<!-- etat:fin -->` : Fait / Reste à faire (critère de fin + siège) / Bloqué par / Pour reprendre. Aucune case à cocher dedans, rien de privé, énoncé d'origine inchangé dessous. Outil `scripts/github/apply_issue_state_block.py`, exit 0/1 | `issue-state-block.md` |
 | **INTERCOM v3 Mentions** | Mentions structurees, crossPost, messageId v3, worktrees auto-detection | `intercom-v3-mentions.md` |
@@ -42,6 +43,7 @@
 | **Claude Transcript Archiving (#3294)** | Runbook archivage transcripts Claude Code (schtask ClaudeTranscriptArchive, quotidienne 04:41 — origine : perte de donnees ai-01) | `claude-transcript-archiving.md` |
 | **Zoo Migration Runbook (#2379)** | Migration Roo Code → Zoo Code (#2379/#2381/#2678) — pilote po-2025, profils par machine, MCPs et modes | `zoo-migration-runbook.md` |
 | **Block-placeholder hook (#3367)** | Garde PreToolUse anti envoi-first (Tier 1) — script canonique + câblage settings par groupe | `block-placeholder-hook.md` |
+| **Condensation loop hook (#5307)** | Compte les condensations par session ; ne demande une passation que si le poste pose un seuil | `condensation-loop.md` |
 | **Hook echo-loop-counter (#3724)** | Disjoncteur des boucles de `tool_use` identiques par session : journalise à `ECHO_LOOP_THRESHOLD` (défaut 5), refuse l'appel (exit 2) à `ECHO_LOOP_BREAK_THRESHOLD` (défaut 60, `0` = comptage seul) ; attribue chaque série au modèle servi. Décision user 11/10 : on bloque | `echo-loop-counter.md` |
 | **PDF read guard (#3579)** | Borne les lectures PDF multimodales — 3 budgets distincts (tokens / bytes sérialisés / résultat atomique), procédure text-first, interception PreToolUse VÉRIFIÉE par test reproductible, arbitrage flotte, fenêtre route Sol MESURÉE (900-925k, 12/09) | `pdf-read-guard.md` |
 | **Bash composite guard (#4243)** | Refuse (exit 2 + réécriture) les Bash composées `cd`+`rm` qui gèlent la lane en attente d'approbation silencieuse (2-3 agents/jour) — deny-wide sur la conjunction, fail-open, rollback `BASH_COMPOSITE_GUARD=0` ; avertit sans bloquer (exit 0, `additionalContext`) quand un organe est redirigé dans `tail`/`head` ; suite exécutée en CI | `bash-composite-guard.md` |
@@ -65,6 +67,7 @@
 | **Security (detailed)** | Passages déportés de `security.md` (rx#5039) : secrets, pre-commit, secret scanning, permissions | `security-detailed.md` |
 | **Shell Fallback (detailed)** | Passages déportés de `shell-fallback.md` (rx#5039) : pwsh absent, Roo scheduler, patterns à risque | `shell-fallback-detailed.md` |
 | **Validation (detailed)** | Passages déportés de `validation.md` (rx#5039) : checklist de validation et anti-code spéculatif (#1936) | `validation-detailed.md` |
+| **Executor skill — corps détaillé (#5627)** | Corps verbatim du skill `executor` 3.10.6 déporté hors du `.claude/skills/executor/SKILL.md` aminci (plafond d'attachement de 20 000 car. : 37 733 → 16 847 o) : signaux du pré-vol, picker 3 urnes, catalogue idle I1-I8, cadence de wakeup, postcondition Git | `executor-skill-detailed.md` |
 | **Clean Cycle Exit (#3776)** | Postcondition Git de fin de cycle : clone principal sur la branche par défaut, fast-forward avec l'upstream, index/worktree propres, submodules aux gitlinks. Organe non mutant `scripts/check_clean_cycle_exit.py` (seul effet : rafraîchir la ref de suivi amont ; `--no-fetch` pour s'en passer) + workflow de remédiation (préservation prouvée avant toute mutation). Distinction avec #3147 (stashes existants) | `clean-cycle-exit.md` |
 | **Session-ends (#5336, organe 1)** | Recensement des fins de session par lane/siège : 5 causes (`ouverte`/`fermeture-propre`/`redemarrage`/`indeterminee`/`inconnue`), le sommet jumeau #5266 sort **INDÉTERMINÉE** compté à part (exigence ai-01), fenêtre boot 300 s calibrée, scan arrière borné du sommet stocké (64 MiB) ; jamais de contenu de message imprimé. Calibration 616 transcripts du 20/12 | `session-ends.md` |
 | **Patterns claw-code (#1320)** | State machine `AgentLifecycleState` (action `roosync_diagnose lifecycle`), recovery-before-escalation (action `recovery`), mock parity harness (fs mémoire diffé contre fs réel — CI sans GDrive). Statut pattern par pattern + suivis non adoptés | `claw-code-patterns.md` |
@@ -92,6 +95,7 @@
 | **Scheduler densification** | Seuil : 1 echec en -simple → escalade IMMEDIATE vers -complex | `scheduler-densification.md` |
 | **Scheduler model defaults** | Worker (`start-claude-worker.ps1`) priority chain : Project field → -Model → labels → sonnet | `scheduler-model-defaults.md` |
 | **Pipeline du feeder Vibe** | La chaîne en cinq étapes (`Vibe-Feeder.vbs` → `vibe-feeder.ps1` → file `feeder-queue.json` → `start-vibe-worker.ps1` → `vibe-acp-driver.py`) lue dans le code : paramètres et défauts, gardes de refus (espace disque, `QUEUE_CHANGED`, cooldown), `exit 75` du lock, codes de sortie du pilote, jetons de log. Page produite par un tir Copilot borné, vérifiée affirmation par affirmation contre `scripts/scheduling/` | `vibe-feeder-pipeline.md` |
+| **Vibe producteur de carnets (nb_coder)** | Second canal Vibe : le client officiel servi en local (`vibe_chat_bridge.py`), producteur du harnais nb_coder ; carnet exécuté, contrôlé et vérifié par un autre modèle avant la PR. Passage périodique (`start-vibe-nbcoder.ps1`), état, arrêt, ajout de grains, mesures | `vibe-nbcoder-channel.md` |
 | **Coordinator protocol** | Cycle 6-12h sur ai-01 | `../coordinator-specific/scheduled-coordinator.md` |
 | **Cadence du coordinateur (historique)** | Chaîne datée des décisions user sur le cron `/coordinate` d'ai-01, avec verbatims. L'expression cron **courante** n'y est pas : source unique = ligne canonique de `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence », gardée par `coordinator-cadence-single-source.Tests.ps1` | `coordinator-cadence-history.md` |
 | **Meta-analysis** | Cycle 72h. Triple grounding. Lecture seule | `meta-analysis.md` |
@@ -99,6 +103,7 @@
 | **Meta-analyste (rule)** | Rule slim (role, 7 analyses productives, HARD REJECT). Loaded par `start-meta-audit.ps1` | `../coordinator-specific/meta-analyst-rule.md` |
 | **Meta-analyste (detailed)** | Workflow etapes 0-5, MCP snippets, HARD REJECT, differences Roo | `../coordinator-specific/meta-analyst-detailed.md` |
 | **Cycle du coordinateur (playbook)** | Ce qui justifie les règles de `.claude/commands/coordinate.md` : provenance, paroles du user, mesures, incidents fondateurs (balayage des dettes, chef d'équipe, sortie de tour, self-merge). Ne prescrit rien de plus que la commande | `../coordinator-specific/coordinator-cycle-playbook.md` |
+| **`/coordinate` (procédures détaillées)** | Procédures longues et gabarits retirés du corps de la commande, ré-attaché après chaque condensation (#5627) : audit de config, champs `roo-schedulable`, traces scheduler, santé des environnements, changement de profil, gabarit d'arbitrage, urgences, texte complet du merge auto-écrit. Plafond du corps : `coordinate-command-budget.Tests.ps1` | `../coordinator-specific/coordinate-command-detailed.md` |
 | **Agents inventory** | 20 subagents + 9 skills + 5 commands (Claude Code) | `agents-inventory.md` |
 | **Bots directory** | Hermes (po-2026) + NanoClaw (ai-01), cron coverage 4×/hour, wake-on-demand | `bots-directory.md` |
 | **conversation_browser (guide+detail)** | Point d'entree `list`, actions, detailLevel, summarize_type, anti-patterns | `conversation-browser-detailed.md` |
@@ -153,6 +158,10 @@
 | **Dashboards, messagerie, Drive et moniteurs** (17) | conclure qu'un message est sans réponse, qu'un dashboard est perdu, qu'une alerte appelle une correction | `field-lessons-store-dashboard.md` |
 | **PowerShell, shells et Windows** (24) | écrire un script pour plusieurs machines, croire un code de retour, auditer une panne Windows | `field-lessons-shell-windows.md` |
 | **Coordination de la flotte** (33) | dispatcher ou relancer une lane, tenir un claim, porter une question au user, déclarer un outil nominal, harmoniser un réglage sur la flotte | `field-lessons-coordination.md` |
+
+**Pour un autre dépôt :** [`ci-checks-to-borrow.md`](ci-checks-to-borrow.md) — sept succès de CI qui ne prouvaient
+rien (tests sautés partout, liste incomplète, verdict mal lu, essai à blanc qui écrit…), chacun avec sa preuve,
+sa règle testable et un contrôle à lancer chez soi (#5480).
 
 ## Snapshots & Audits dates
 

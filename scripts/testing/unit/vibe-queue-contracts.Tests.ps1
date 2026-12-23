@@ -80,9 +80,10 @@ Describe 'Vibe queue multi-contrats (#16472, #13410)' {
     }
 
     Context 'Déconfliction (PRs ET claims sans PR — leçon #16472 fournée 1)' {
-        It 'soustrait les fichiers tenus par une PR de tout contrat actif, quel qu il soit' {
-            $refresher | Should -Match 'Cross-contract'
-            $refresher | Should -Match 'any\(p\.search'
+        It 'soustrait les fichiers de toute PR ouverte, sans lire son titre' {
+            # Pin comportemental : TestOpenPrs.test_every_open_pr_holds_its_files_whatever_its_title.
+            $refresher | Should -Match 'held, open_branches = open_prs\(args\.slug, args\.repo\)'
+            $refresher | Should -Not -Match 'any\(p\.search'
         }
 
         It 'parse les commentaires [CLAIMED...] en chemins soustraits de la file' {
@@ -94,7 +95,7 @@ Describe 'Vibe queue multi-contrats (#16472, #13410)' {
         It 'pagine toute la liste PR (couvre le pool >300 sans plafond --limit)' {
             # Lot 7b (#4150) : le `--limit 300` GraphQL est remplacé par des
             # pages REST de 100, jusqu'à la page courte. Pin comportemental :
-            # TestOpenPrsRest.test_second_list_page_is_read prouve la 2e page.
+            # TestOpenPrs.test_later_listing_pages_and_huge_prs_are_read_whole prouve la 2e page.
             $refresher | Should -Match 'pulls\?state=open&per_page=100&page=%d'
             $refresher | Should -Not -Match '"--limit", "300"'
         }
