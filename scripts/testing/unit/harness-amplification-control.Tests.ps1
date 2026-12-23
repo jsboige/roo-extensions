@@ -89,13 +89,10 @@ Describe 'Harness amplification control contract' {
     }
 
     It 'makes every guarded carrier retrigger unit-pester on main pushes' {
-        foreach ($trigger in @(
-            "'.claude/commands/**'",
-            "'.claude/skills/**'",
-            "'.claude/configs/user-global-claude.md'"
-        )) {
-            $ci | Should -Match ([regex]::Escape($trigger))
-        }
+        # #5664: on.push carries no paths filter, so every push on main runs the
+        # whole CI and each guarded carrier retriggers unit-pester by construction.
+        $ci | Should -Not -Match '(?m)^[ \t]+paths:'
+        $ci | Should -Match '(?m)^  push:\r?\n    branches: \[main\]\r?\n'
     }
 
     It 'rejects a reintroduced numeric production quota' {
