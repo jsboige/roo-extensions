@@ -155,7 +155,7 @@ voient que le processus local).
 
 ## Présentation des arbitrages
 
-Les décisions en attente vivent dans l'entrée `ASK-USER` de la lane sur le dashboard `global`,
+Les décisions en attente vivent dans l'entrée `ASK-USER` de la lane (bloc épinglé) sur le dashboard `global`,
 restituées en bloc, jamais posées en cours de cycle ; le rapport final y renvoie. Le user doit pouvoir
 trancher **sans ouvrir GitHub** : pour chaque issue `needs-approval` ou décision en attente, lire le corps
 et donner origine et date, contexte, ce que ça change concrètement, risque si approuvé, risque si rejeté,

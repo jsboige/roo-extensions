@@ -200,20 +200,30 @@ Le user arbitre **par pull, pas par push**. Une question posée en plein cycle l
 
 Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelés par lane, **personne ne voit l'ensemble des questions ouvertes**. Forme (a) arbitrée (dispatch c.22bis, doc + règle, pas de code) : chaque lane append **une entrée consolidée** (forme d'origine : en fin de session ; depuis #5051 et le mandat du 05/12 : sur changement, donc dès qu'une question naît) taguée `ASK-USER` sur le dashboard **`global`** — questions ouvertes uniquement, format 5 points ci-dessous, **une seule vue par lane** (pas une entrée par question). *(Depuis le mandat du 05/12, l'entrée globale **est** le registre : il n'y a plus de registre local dont elle serait la vue — voir « Emplacement canonique » ci-dessous.)* **Zéro question ouverte = pas d'entrée** — le canal reste silencieux quand il n'y a rien à arbitrer.
 
-**Postée seulement sur changement (#5051, décision user du 01/12/2026, option a).** Recensement du 30/11 : les entrées `ASK`/`ASK-USER` du `global` sont passées de 11,5 à 35,3 par jour en trois semaines, souvent pour reposter un ensemble inchangé (une lane a reposté les mêmes 10 questions trois fois en une heure). La lane reposte donc son entrée seulement quand l'ensemble ouvert change : question nouvelle ou close, question qui franchit un seuil d'âge de 7, 14 ou 30 jours, **ou entrée précédente condensée**. Ce dernier déclencheur vient de l'organe `collect_open_user_questions.py` : depuis le volet 2 de #5104 il lit **la vue vivante ET le journal archivé** du `global` — une entrée condensée reste donc visible par l'organe, et la seule lecture du `global` vivant ne suffit plus à la voir. Depuis #5148 il lit en plus **les blocs épinglés** du `global` (un bloc par lane, écrit par son propriétaire, que la condensation ne réécrit ni n'archive) : un registre rangé là reste lisible par l'organe, et la déclaration la plus récente des trois lectures l'emporte, par lane. La lecture du `global` à chaque cycle sert de contrôle : si la dernière entrée `ASK-USER` de la lane n'y figure plus, la lane la reposte.
+**Une entrée fixe par lane : le bloc épinglé (#5057, décision user du 23/12/2026, option a).** Recensement du 21/12 : 3 749 des 4 550 messages étiquetés du `global` en 30 jours étaient des `ASK-USER`, et le tableau se condensait 23 fois par jour. Les lanes repostaient leurs questions, sans rien de neuf, parce que la condensation sortait leur entrée de la vue vivante ; chaque repost rapprochait la condensation suivante. L'entrée de la lane est donc son bloc épinglé (#5148), que la condensation ne réécrit ni n'archive :
+
+    roosync_dashboard(action:"update", type:"global", section:"pinned", author:{machineId, workspace}, content:"[ASK-USER] …")
+
+- Le bloc est **remplacé en entier** à chaque écriture : reprendre toutes les questions ouvertes. On l'écrit quand l'ensemble change (question nouvelle ou close, fait nouveau, recommandation changée), jamais pour le « rafraîchir ».
+- **Une ligne par question**, qui commence par son identifiant en gras : `**Q-<nom>** (<date>) …`. L'organe ne compte que ces lignes : quatre questions écrites avec un simple `#NNN` ont été lues comme une seule (mesuré le 23/12). La date de naissance remplace l'âge : elle ne se met pas à jour.
+- **Plus aucune question ouverte** : `content:""`, le bloc disparaît.
+- **Tableau plein** (l'écriture est refusée, avec le compte d'octets) : un message `ASK-USER` par `append`, comme avant, reposté sur changement seulement ; puis retour au bloc dès qu'il y a de la place.
+- L'organe `collect_open_user_questions.py` lit trois sources : les blocs épinglés, la vue vivante et le journal archivé. La déclaration la plus récente l'emporte, par lane : une entrée condensée reste lue, elle ne se reposte pas pour cette raison.
+
+*Avant* (#5051, décision user du 01/12/2026) : entrée postée au journal, repostée sur changement, à un seuil d'âge de 7, 14 ou 30 jours, ou une fois condensée. Ces deux derniers motifs produisaient la boucle ; ils sont retirés.
 
 ### Emplacement canonique et format
 
 | Élément | Valeur |
 |---|---|
-| Emplacement | dashboard **`global`**, une entrée par lane taguée `ASK-USER` (mandat user 05/12) |
-| Mise à jour | reposte de l'entrée entière **sur changement** seulement (règles #5051 ci-dessus) ; une réponse user y est marquée close (date, par quoi) |
+| Emplacement | dashboard **`global`**, une entrée fixe `ASK-USER` par lane : son bloc épinglé (mandats user 05/12 et 23/12) |
+| Mise à jour | bloc réécrit en entier **sur changement** seulement (#5057 ci-dessus) ; une question répondue sort du bloc, sa clôture (date, par quoi) est dite une fois au journal du `global` |
 | Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane — lue dans la vue vivante, le journal archivé **et les blocs épinglés** du `global` (#5148, un bloc par lane, que la condensation ne réécrit pas) ; formes lues et signal des lectures partielles : [`scripts/diagnostic/README.md`](../../../scripts/diagnostic/README.md) |
 | Ancien fichier `user-question-registry.md` | gelé en **historique** dans la mémoire de la lane ; il pointe vers le global et ne porte plus d'état |
 
-La dernière entrée `ASK-USER` d'une lane **remplace** les précédentes : une correction courte postée sous ce tag devient l'entrée lue et masque toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se poste donc en reprenant l'entrée entière. Fermer la dernière question ouverte = poster une entrée qui la marque close et n'en liste plus d'ouverte ; ensuite, plus d'entrée tant qu'aucune question ne naît (une entrée postée ne se modifie pas sur place).
+La dernière déclaration d'une lane **remplace** les précédentes, quelle que soit sa source : une correction courte postée au journal sous le tag `ASK-USER` devient l'entrée lue et masque le bloc et toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se fait donc dans le bloc ; le message de clôture au journal porte le tag `INFO`, pas `ASK-USER`.
 
-Le mécanisme du point 3 (survie aux reprises de cron) est la lecture du `global` à chaque cycle : la lane y retrouve son entrée **sans la re-poster dans le fil**, et la reposte si la condensation l'a sortie de la vue vivante.
+La survie aux reprises de cron est la lecture du `global` à chaque cycle : la lane y retrouve son bloc **sans le re-poster dans le fil**.
 
 Format d'une entrée — les deux champs marqués OBLIGATOIRES sont le seul anti-pourrissement : sans mécanisme de retrait, une question répondue se re-pose indéfiniment (défaut mesuré des anciennes listes de bloqueurs, qui re-postaient des items morts de cycle en cycle) :
 

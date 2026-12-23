@@ -56,13 +56,13 @@ Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`
 
 ## User Arbitration — Questions au registre, pas au fil
 
-**Le registre, pas le fil** : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une entrée `ASK-USER` par lane, plus de registre dans les mémoires.
+**Le registre, pas le fil** : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une **entrée fixe** `ASK-USER` par lane, son bloc épinglé (`update`, `section:"pinned"`), jamais dans les mémoires.
 
-1. Question -> **immédiatement** au registre, jamais dans le fil ; l'entrée est la **restitution en bloc** des ouvertes, le rapport final y renvoie. Repostée **seulement sur changement** (question nouvelle ou close, seuil d'âge 7/14/30 j, entrée condensée) ; **zéro question ouverte = pas d'entrée**. Champs obligatoires : **attendu du user**, **comment verifier qu'elle est morte**, **conséquence sans réponse**, **âge**.
+1. Question -> **immédiatement** au registre, jamais dans le fil ; l'entrée est la **restitution en bloc** des ouvertes, le rapport final y renvoie. Réécrite **sur changement** ; **zéro question ouverte = bloc vidé** (`content:""`) ; tableau plein -> un message `ASK-USER`. Une ligne `**Q-<nom>**` par question : **attendu du user**, **comment verifier qu'elle est morte**, **conséquence sans réponse**, **date**.
 2. Répondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues ») ; sans réponse elle **survit aux reprises de cron** — relire le `global` au **cycle suivant**, sans se re-poster dans le fil. Posée **hors du global** (dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant** ; présentée à l'owner -> renvoyer aussi vers la vue `global`.
 3. Plan demandant validation : **scratchpad** (`$TEMP`) ; on rend le **chemin** du scratchpad, jamais le plan recopié dans le fil.
 
-**Câblage : le tag signale, le registre porte l'état** entre deux sessions — une seule liste, jamais deux qui dérivent. **Format (user 25/09)** : phrases simples, sans jargon non expliqué — (1) ce qui se passe ; (2) ce qui est demandé (oui/non, a/b/c) ; (3) ce qui arrive sans réponse ; (4) ce que la lane recommande ; (5) l'échéance s'il y en a une. Des chiffres seulement s'ils aident à décider ; **jamais un mot plus fort que ce qui a été mesuré.** Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
+**Câblage : le tag signale, le registre porte l'état** entre deux sessions — une seule liste. **Format (user 25/09)** : phrases simples, sans jargon non expliqué — (1) ce qui se passe ; (2) ce qui est demandé (oui/non, a/b/c) ; (3) ce qui arrive sans réponse ; (4) ce que la lane recommande ; (5) l'échéance s'il y en a une. Des chiffres seulement s'ils aident à décider ; **jamais un mot plus fort que ce qui a été mesuré.** Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
 
 ### Quand le user engage la conversation — réponses intermédiaires
 
