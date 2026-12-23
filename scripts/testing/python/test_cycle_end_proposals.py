@@ -65,8 +65,8 @@ class ProposalsBlock(unittest.TestCase):
             issue(12, 7, "needs-approval", "harness-change")]}, NOW)
         self.assertEqual(tce.format_proposals_block(rows, "T").split("\n"), [
             "### Propositions sans decision depuis >= 3 j (auto, T) — 3",
-            "- a trancher par le coordinateur seul (2) : roo-extensions#10 (9 j), roo-extensions#11 (8 j)",
-            "- `harness-change` (1) : roo-extensions#12 (7 j)",
+            "- sans `harness-change` (2) : roo-extensions#10 (9 j), roo-extensions#11 (8 j)",
+            "- `harness-change`, approbation du user requise (1) : roo-extensions#12 (7 j)",
         ])
 
     def test_empty_is_said(self):

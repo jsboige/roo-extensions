@@ -236,8 +236,8 @@ def list_waiting_proposals(issues_by_repo: dict, now=None) -> list:
 
 def format_proposals_block(rows: list, stamp: str) -> str:
     lines = [f"### Propositions sans decision depuis >= {PROPOSAL_MIN_AGE_DAYS} j (auto, {stamp}) — {len(rows)}"]
-    for harness, label in ((False, "a trancher par le coordinateur seul"),
-                           (True, "`harness-change`")):
+    for harness, label in ((False, "sans `harness-change`"),
+                           (True, "`harness-change`, approbation du user requise")):
         group = [r for r in rows if r["harness_change"] is harness]
         if group:
             lines.append(f"- {label} ({len(group)}) : " + ", ".join(
