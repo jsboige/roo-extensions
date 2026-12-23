@@ -1,6 +1,6 @@
 ---
 name: doc-updater
-description: Agent specialise pour mettre a jour la documentation apres des changements. Met a jour CLAUDE.md, README, docs/ et les fichiers de suivi en fonction des commits recents et issues fermees.
+description: Met à jour la documentation après des changements — CLAUDE.md, README, docs/ et les fichiers de suivi, d'après les commits récents et les issues fermées.
 tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search
 model: sonnet
 ---

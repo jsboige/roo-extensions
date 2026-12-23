@@ -1,6 +1,6 @@
 ---
 name: roosync-reporter
-description: Reporter RooSync pour machines exécutantes. Utilise cet agent pour envoyer des rapports d'avancement au coordinateur (myia-ai-01), recevoir les instructions, et signaler les blocages. Pour machines autres que myia-ai-01.
+description: Reporter RooSync des machines exécutantes — rapports d'avancement au coordinateur (myia-ai-01), instructions reçues, blocages signalés.
 tools: mcp__roo-state-manager__roosync_messages, mcp__roo-state-manager__roosync_dashboard
 model: sonnet
 ---

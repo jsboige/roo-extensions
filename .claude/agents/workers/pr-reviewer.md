@@ -1,6 +1,6 @@
 ---
 name: pr-reviewer
-description: Agent pour reviewer les pull requests avec analyse critique. Vérifie code quality, tests, documentation, et cohérence. Rapporte les problèmes par sévérité. Pour reviews autonomes de PRs.
+description: Review des pull requests avec analyse critique — code quality, tests, documentation, cohérence — problèmes rapportés par sévérité. Reviews autonomes.
 tools: Bash, Read, Grep, Glob
 model: sonnet
 ---

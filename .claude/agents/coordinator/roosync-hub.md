@@ -1,6 +1,6 @@
 ---
 name: roosync-hub
-description: Hub de coordination RooSync pour myia-ai-01. Utilise cet agent pour recevoir les rapports des 5 autres machines, analyser leur avancement, et preparer les instructions a leur envoyer. Specifique au role de coordinateur.
+description: Hub de coordination RooSync du coordinateur myia-ai-01 — reçoit les rapports des autres machines, analyse leur avancement, prépare les instructions à leur envoyer.
 tools: mcp__roo-state-manager__roosync_messages, mcp__roo-state-manager__roosync_dashboard, mcp__roo-state-manager__roosync_inventory
 model: sonnet
 ---
