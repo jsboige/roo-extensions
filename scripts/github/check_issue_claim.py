@@ -621,6 +621,7 @@ def _users_status_unauthenticated(login: str) -> str | None:
         with urllib.request.urlopen(request, timeout=15) as response:
             return str(response.status)
     except urllib.error.HTTPError as err:
+        err.close()  # an HTTPError holds the response: left open, Python >= 3.13 warns on stderr
         return str(err.code)
     except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
         return None

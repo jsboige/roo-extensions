@@ -1773,7 +1773,7 @@ class TestHiddenAccountGuard(unittest.TestCase):
             if answer is None:
                 raise urllib.error.URLError("no network")
             if answer != "200":
-                raise urllib.error.HTTPError(url, int(answer), answer, None, None)
+                raise urllib.error.HTTPError(url, int(answer), answer, None, io.BytesIO())
             response = io.BytesIO(b"{}")
             response.status = 200
             return response
