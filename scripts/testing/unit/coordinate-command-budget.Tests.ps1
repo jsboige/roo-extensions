@@ -33,22 +33,42 @@ Describe 'coordinate command budget (#5627)' {
         $script:ceiling = 19500
         $script:text = [System.IO.File]::ReadAllText((Join-Path $script:repoRoot '.claude/commands/coordinate.md'))
 
-        # Gate name -> literal that carries it.
+        # Gate name -> pattern that carries it, whole clause rather than a word: an
+        # independent reader deleted most of these sentences and a one-word pin did
+        # not see it. Matched on the text with every run of blanks folded to one
+        # space. "." stands for an accented letter, to keep this file ASCII.
         $script:gates = [ordered]@{
-            'clean exit organ'        = 'python scripts/check_clean_cycle_exit.py'
-            'status block organ'      = 'test_cycle_end.py --since-hours 24 --status-block'
-            'escalation organ'        = 'python scripts/diagnostic/check-degraded-escalations.py'
-            'claim lock'              = 'check_issue_claim.py NNN'
-            'delivered PR lookup'     = 'gh pr list --state all'
-            'review by another login' = 'gh-as.sh jsboige pr review N'
-            'merge on the read head'  = '--match-head-commit'
-            'ci is the only lock'     = 'gh pr checks N'
-            'forbidden labels'        = '`harness-change`, `critical`, `security`'
-            'protected paths'         = 'src/services/synthesis/'
-            'workflow red flag'       = '.github/workflows/'
-            'rule red flag'           = '.claude/rules/no-deletion-without-proof.md'
-            'daily merge cap'         = 'Maximum 24 self-merges'
-            'cron re-read'            = 'CronDelete'
+            'stop and repair'         = 'STOP & REPAIR\*\* : roo-state-manager pr.sent en session'
+            'inbox never skipped'     = 'status: "unread"\)` . ne jamais la sauter'
+            'claim lock'              = 'check_issue_claim\.py NNN`, puis `--claim "intention"`\)'
+            'delivered PR lookup'     = 'chercher d''abord une PR d.j. livr.e dans les deux d.p.ts \(`gh pr list --state all`'
+            'harness gate'            = '`harness-change` reste bloqu. jusqu''. validation user\*\*'
+            'clean exit organ'        = 'python scripts/check_clean_cycle_exit\.py` sur le \*\*clone principal\*\*'
+            'status block organ'      = 'python scripts/scheduling/test_cycle_end\.py --since-hours 24 --status-block`'
+            'escalation organ'        = 'python scripts/diagnostic/check-degraded-escalations\.py`\. Exit `2`'
+            'escalation exit 1'       = '`1` . r.parer l''instrument, ne rien conclure'
+            'escalation exit 4'       = '`4` . une autre passe du si.ge tient le verrou : rien n''a .t. mesur.'
+            'no close on empty box'   = '\*\*jamais fermer une issue dont une case est vide\*\*'
+            'cron read twice'         = '`CronList` . DEUX moments de chaque cycle\*\* : au d.but, et . la fin \*\*avant le bilan'
+            'cron at another pace'    = '`CronDelete` d''abord, puis `CronCreate`'
+            'tier gate'               = 'Un si.ge GLM ne merge que les PR \*\*triviales\*\*'
+            'coordinator only'        = '\*\*Seul le coordinateur l''ex.cute\*\*'
+            'worker guard'            = 'gh-worker-guard/` en emp.che le Worker planifi.'
+            'all conditions or stop'  = '\*\*Toutes requises, sinon STOP et demander au user'
+            'ci is the only lock'     = 'CI enti.rement verte \(`gh pr checks N`, seul verrou r.el\)'
+            'forbidden labels'        = 'pas de label `harness-change`, `critical`, `security`'
+            'diff read in full'       = 'diff lu \*\*en entier\*\*, sans secret'
+            'size or review'          = 'diff < 200 LOC, ou review sk-agent faite et acceptable'
+            'protected paths'         = 'hors `src/services/synthesis/` et `src/services/narrative/`'
+            'review by another login' = 'gh-as\.sh jsboige pr review N .* --approve --body-file'
+            'mirror case'             = 'PR de `jsboige` : la premi.re commande passe sous `myia-ai-01`'
+            'merge on the read head'  = 'pr merge N .* --squash --delete-branch --match-head-commit'
+            'one block at a time'     = 'Jamais deux de ces blocs en parall.le'
+            'secret red flag'         = '\*\*RED FLAGS \(STOP imm.diat\)\*\* : `sk-`, `ghp_`, `gho_`, `Bearer `, `BEGIN RSA PRIVATE`'
+            'workflow red flag'       = '`\.github/CODEOWNERS`, `\.github/workflows/`, protection de branche'
+            'rule red flag'           = '`\.claude/rules/security\.md`, `\.claude/rules/no-deletion-without-proof\.md`'
+            'hourly merge cap'        = 'plus de 10 PR auto-merg.es en 1 h'
+            'daily merge cap'         = '\*\*Maximum 24 self-merges par 24 h\*\*'
         }
 
         function Get-CoordinateSizeFinding {
@@ -61,8 +81,8 @@ Describe 'coordinate command budget (#5627)' {
 
         function Get-CoordinateMissingGates {
             param([string]$Text)
-            $flat = $Text.Replace("`r`n", "`n")
-            return @($script:gates.Keys | Where-Object { -not $flat.Contains($script:gates[$_]) })
+            $flat = $Text -replace '\s+', ' '
+            return @($script:gates.Keys | Where-Object { $flat -cnotmatch $script:gates[$_] })
         }
     }
 
@@ -87,11 +107,12 @@ Describe 'coordinate command budget (#5627)' {
         (Get-CoordinateMissingGates -Text $script:text) -join ', ' | Should -BeNullOrEmpty
     }
 
-    It 'MUTANT: a gate moved out of the command is named' {
+    It 'MUTANT: a gate dropped from one place is named, nothing else hides it' {
+        $flat = $script:text -replace '\s+', ' '
         foreach ($gate in $script:gates.Keys) {
-            $mutant = $script:text.Replace($script:gates[$gate], 'see the detail page')
-            $mutant | Should -Not -Be $script:text
-            Get-CoordinateMissingGates -Text $mutant | Should -Contain $gate
+            $first = [regex]::Match($flat, $script:gates[$gate])
+            $mutant = $flat.Remove($first.Index, $first.Length)
+            (Get-CoordinateMissingGates -Text $mutant) -join ', ' | Should -Match ([regex]::Escape($gate))
         }
     }
 }

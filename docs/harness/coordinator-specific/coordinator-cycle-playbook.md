@@ -134,6 +134,19 @@ entièrement verte » est le seul verrou contre un merge sur CI rouge.
 
 ---
 
+## Mandat d'entretien (06/10/2026)
+
+Réponse du user à une question sur #4083 (descriptions de modèles périmées),
+[consignée le jour même](https://github.com/jsboige/roo-extensions/issues/4083#issuecomment-6023016664) :
+« Oui de façon générale, tu peux prendre l'initiative qui lutte contre l'entropie et l'obsolescence, ce
+genre de MAJ est le travail de maintenance nécessaire ».
+
+C'est la seule exception à « `harness-change` reste bloqué jusqu'à validation user ». Lecture du
+coordinateur, soumise au user le 23/12 (`Q-rx-mandat`) : elle couvre ce qui décrit un état révolu ou ne
+marche plus comme écrit (un texte, une liste, un réglage, un script), pas une règle nouvelle, un nouveau
+garde bloquant, ni un changement d'une consigne du user. Une décision prise à ce titre cite le mandat sur
+l'issue ; dans le doute, la question va dans l'entrée `ASK-USER`.
+
 ## Ce que la commande ne recopie plus
 
 Retirés de la commande le 13/11/2026 parce qu'une autre source fait foi :
@@ -158,6 +171,6 @@ pas été déplacé, parce que c'était faux ou servi ailleurs :
 |---|---|
 | § Qdrant : « les ~74 collections `ws-*` sont TOUTES VIDES (0 pts) » | Faux. Le 23/12, `codebase_search` rend des résultats et nomme l'écrivain de la collection (`myia-web2:roo-extensions`) |
 | Liste sk-agent : 9 outils, 11 agents, 4 conversations, 4 modèles | Périmée : le 23/12, `list_agents` et `list_conversations` en rendent bien plus ; ces deux appels font foi |
-| « Bug connu » de l'auto-détection de `workspace` | Le paramètre est maintenant obligatoire dans le schéma de l'outil ; la règle reste dans la commande |
+| « Bug connu » de l'auto-détection de `workspace` | Le défaut est décrit et sera corrigé dans #5272 ; d'ici là, la commande garde la règle en une ligne |
 | `gh pr list` sans `--limit` dans le balayage des dettes | Le défaut de `gh` est de 30 PR : au-delà, le balayage en cachait. La commande passe à 100 |
 | Bascule `gh auth switch` comme gabarit de merge | Reste valable, dans le détail ; la commande montre la forme épinglée `gh-as.sh`, préférée par `pr-mandatory.md` |

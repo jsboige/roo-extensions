@@ -7,7 +7,8 @@ Claude Code ré-attache le corps d'une commande après chaque condensation de la
 La commande faisait 52 482 octets ; elle ne porte plus que les gestes, sous un plafond gardé par
 `scripts/testing/unit/coordinate-command-budget.Tests.ps1`. Ce document porte les procédures longues, les
 gabarits et les gestes propres au scheduler Zoo, désactivé. Les sections citées « mot pour mot » viennent
-de la version du 22/12/2026, liens relatifs adaptés. Si les deux se contredisent, la commande fait foi et
+de la version du 22/12/2026, liens relatifs adaptés ; là où la règle a changé depuis, la ligne renvoie à
+la commande. Si les deux se contredisent, la commande fait foi et
 ce document est à corriger. Les raisons (paroles du user, mesures, incidents) sont dans
 [`coordinator-cycle-playbook.md`](coordinator-cycle-playbook.md).
 
@@ -76,7 +77,7 @@ Quand tu crees ou dispatches une issue `roo-schedulable`, setter OBLIGATOIREMENT
 
 ## Analyse des traces scheduler (mot pour mot)
 
-**QUAND :** A chaque tour de sync ou apres un message INTERCOM de Roo avec tag `[DONE]`. Tant que le scheduler Zoo est desactive (voir Mission), seule l'etape 5 (Claude Worker) est due a chaque cycle ; les autres reprennent sur une instance ou il a ete relance.
+**QUAND :** A chaque tour de sync ou apres un message INTERCOM de Roo avec tag `[DONE]`. Tant que le scheduler Zoo est desactive (décision user du 08/11/2026), seule l'etape 5 (Claude Worker) est due a chaque cycle ; les autres reprennent sur une instance ou il a ete relance.
 
 **OBJECTIF :** Verifier ce que les schedulers (Roo ET Claude Worker) ont fait depuis la derniere verification, ajuster le niveau d'escalade, et reprendre les taches echouees.
 
@@ -268,7 +269,7 @@ EMBEDDING_API_KEY=<a remplacer par la bonne clé>
 
 **10 h, décision user 2026-12-15** (rapportée par myia-po-2025:claudish, entrée `po2025-claudish-cadences-crons-mandat-user-20261215T1812Z` du dashboard `global`) : pour ai-01:roo-extensions, « Peut passer à 10h ». 10 ne divise pas 24 : `*/10` tire à 00:23, 10:23 et 20:23 (heure locale), soit deux pas de 10 h et un pas court de 4 h qui franchit minuit — trois tirs par jour. C'est la forme que fixe le mandat (« Le pas court qui franchit minuit, avec `*/5` ou `*/10`, est normal ») ; deux jobs alternés seraient pris pour un doublon de session (`/reprise` §1.2). La contrepartie est la file des lanes (puce « À chaque réveil » ci-dessous). `ScheduleWakeup` est clampé runtime à `[60, 3600]s` (max 1h) → il ne PEUT PAS porter un cycle multi-heures ; la cadence passe donc par cron. Décisions antérieures et leurs verbatims : [`coordinator-cadence-history.md`](../reference/coordinator-cadence-history.md).
 
-> ⚠️ **Le changement de cadence ne tient que si la ligne canonique change.** La règle #2832 ci-dessous fait ré-armer le cron deux fois par cycle à partir de cette ligne : tant qu'elle cite l'ancienne valeur, la première continuation de contexte restaure silencieusement la cadence précédente. Changer le job vivant sans changer cette ligne ne change rien au-delà de la session courante (mesuré : le 6h du 07/11 est resté hors dépôt jusqu'au 13/11). **Aucun autre fichier ne recopie la valeur** — skills, docs et règles pointent ici ; la garde `scripts/testing/unit/coordinator-cadence-single-source.Tests.ps1` casse la CI si une seconde ligne ou une valeur divergente réapparaît.
+> ⚠️ **Le changement de cadence ne tient que si la ligne canonique change.** La règle #2832 (dans la commande) fait ré-armer le cron deux fois par cycle à partir de cette ligne : tant qu'elle cite l'ancienne valeur, la première continuation de contexte restaure silencieusement la cadence précédente. Changer le job vivant sans changer cette ligne ne change rien au-delà de la session courante (mesuré : le 6h du 07/11 est resté hors dépôt jusqu'au 13/11). **Aucun autre fichier ne recopie la valeur** — skills, docs et règles pointent ici ; la garde `scripts/testing/unit/coordinator-cadence-single-source.Tests.ps1` casse la CI si une seconde ligne ou une valeur divergente réapparaît.
 
 > **Portée : coordinateur seul.** Les lanes exécutrices roo-extensions sont à **5h** (mandat user du 15/12 : « Passons toutes les lanes worker roo-extensions à 5h » ; `/executor`, `.claude/skills/executor/SKILL.md`, `41 */5`). Le coordinateur tire à :23 et les exécuteurs à :41 : les **18 min** d'écart à leurs heures communes évitent le tir groupé sur l'API. **Ne pas « corriger » la minute :23 vers :41.**
 
@@ -307,7 +308,7 @@ EMBEDDING_API_KEY=<a remplacer par la bonne clé>
    ```
 3. Analyser les perspectives (optimist, devil's-advocate, pragmatist, mediator)
 4. Inclure le resume de la deliberation dans le commentaire d'issue avant decision
-5. Decisions avec `harness-change` restent **bloquees** jusqu'a validation utilisateur
+5. Decisions avec `harness-change` : la commande, § « Présentation des arbitrages », fait foi
 
 **Ne PAS utiliser pour :** Taches routinieres, bugs simples, documentation.
 
@@ -385,8 +386,7 @@ bash scripts/github/gh-as.sh myia-ai-01 pr merge N --repo OWNER/REPO --squash --
 - 🔴 Plus de 10 PRs auto-mergées en 1h (pattern d'abus)
 
 **Audit trail OBLIGATOIRE** :
-- Logger chaque self-merge dans MEMORY.md cycle entry
-- Inclure : PR number, justification vigilance, identité utilisée pour approve
+- Quoi noter, et où : la commande, dernier paragraphe de § « Self-Authored PR Merge Protocol »
 
 **Limite quotidienne** : Maximum **24 self-merges/24h** sans validation user (relevé de 12 → 24, mandat user 2026-07-03, régime cron coord périodique + production continue ; pointer-bumps mécaniques). Au-delà → poster `[ASK]` dashboard pour approbation explicite. Les RED FLAGS absolus ci-dessus restent le vrai garde-fou, indépendamment du compte.
 

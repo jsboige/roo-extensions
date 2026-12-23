@@ -49,7 +49,7 @@ plafonnée (#5627). Procédures longues et gabarits :
 ```bash
 for r in roo-extensions jsboige-mcp-servers; do gh pr list --repo jsboige/$r --state open --limit 100 \
   --json number,title,author,reviewDecision,updatedAt,isDraft \
-  --jq '.[]|"#\(.number) \(.author.login) review=\(.reviewDecision // "AUCUNE")\(if .isDraft then " DRAFT" else "" end) maj=\(.updatedAt[0:10]) — \(.title[0:58])"'; done
+  --jq '.[]|"'$r' #\(.number) \(.author.login) review=\(.reviewDecision // "AUCUNE")\(if .isDraft then " DRAFT" else "" end) maj=\(.updatedAt[0:10]) — \(.title[0:58])"'; done
 ```
 
 `AUCUNE`/`REVIEW_REQUIRED` sur la PR d'un autre = dette d'approbation ; `CHANGES_REQUESTED` sur la
@@ -69,7 +69,7 @@ le coordinateur relit les preuves déterminantes, rafraîchit les portes mutable
 `gh issue view <N> --json comments --jq '.comments[-1]|"\(.author.login) \(.createdAt[0:10])"'`
 Si oui, elle est **en attente de moi**.
 
-**4. Ce que j'ai envoyé et que personne n'a pris** : mes `[TASK]` des 72 h sans `[CLAIMED]`, `[DONE]`,
+**4. Ce que j'ai envoyé et que personne n'a pris** (intercom du `workspace`) : mes `[TASK]` des 72 h sans `[CLAIMED]`, `[DONE]`,
 PR ni commentaire en face sont **ma** dette. Une levée de gel n'est pas un dispatch : revoir mes gels à
 chaque cycle, un arrêt sans mandat de reprise est un abandon. Avant de mettre un point au compte du
 user, vérifier que je ne peux pas le faire moi-même.
@@ -124,7 +124,7 @@ gh issue list --repo jsboige/roo-extensions --limit 100 --json number,title,labe
 1. **Compter, puis lire les titres** (sans `--jq length`). Une issue périmée, pour un siège mort ou une
    proposition non validée est du **poison** : la requalifier, la désigner par `[DISPATCH] <siège>`, ou
    la fermer avec preuve.
-2. **Chaque dérive ou correctif vérifié devient une issue** : constat mesuré, critère de fermeture
+2. **Chaque dérive ou correctif vérifié devient une issue** (doublon cherché d'abord) : constat mesuré, critère de fermeture
    testable, labels, champ `Machine` si un siège est requis (vide = n'importe lequel). Un grain
    faisable par Zoo ne porte pas `claude-only`. Champs `Model` / `Execution` / `Deadline` d'une issue
    `roo-schedulable` : détail.
@@ -163,8 +163,9 @@ tranchée.
 
 **Décision d'architecture ou `harness-change`** : brief (contexte, options, contraintes), puis
 `run_conversation(conversation: "deep-think", prompt: "…")`, résumé dans l'issue avant la décision.
-`harness-change` reste **bloqué** jusqu'à validation user, hors corrections de défaut (Fin de session,
-point 5). Ni pour la routine, ni pour un bug simple.
+Ni pour la routine, ni pour un bug simple. **`harness-change` reste bloqué jusqu'à validation user**,
+sauf l'entretien contre l'obsolescence et l'entropie, que couvre son mandat du 06/10
+([playbook](../../docs/harness/coordinator-specific/coordinator-cycle-playbook.md), § « Mandat d'entretien »).
 
 ## Sortie de tour — quand il ne reste que du marginal (#3647)
 
@@ -196,8 +197,8 @@ liste unique dans `docs/harness/global-rules-detail.md` § « Lectures de securi
    coordinateur en est l'**unique auteur**. Chaque chantier ouvert ≥ 30 j (D4) reçoit **dans le cycle**
    une ligne datée sur son issue : GO daté, obstacle nommé avec sa preuve, ou abandon proposé au user.
    Chaque proposition `needs-approval` sans décision depuis 3 jours (D5) : le coordinateur tranche dans
-   le cycle celles sans `harness-change` ; avec ce label, il approuve les corrections de défaut (mandat
-   user du 06/10) et regroupe les autres dans son entrée `ASK-USER`.
+   le cycle celles sans `harness-change` ; avec ce label, il ne tranche que l'entretien couvert par le
+   mandat du 06/10, en le citant, et porte les autres dans son entrée `ASK-USER`.
 6. **Escalades (#4517)** : `python scripts/diagnostic/check-degraded-escalations.py`. Exit `2` sur une
    lecture complète → relancer avec `--ring` ; `1` → réparer l'instrument, ne rien conclure ; `3` n'est
    pas « tout va bien » ; `4` → une autre passe du siège tient le verrou : rien n'a été mesuré, lire sa
@@ -273,7 +274,7 @@ l'exécute** ; `scripts/scheduling/gh-worker-guard/` en empêche le Worker plani
 
 **Toutes requises, sinon STOP et demander au user :** auteur vérifié · CI entièrement verte
 (`gh pr checks N`, seul verrou réel) · pas de label `harness-change`, `critical`, `security` · diff lu
-**en entier**, sans secret · diff < 200 LOC, ou review sk-agent faite et acceptable · hors
+**en entier**, sans secret (grep d'audit : détail) · diff < 200 LOC, ou review sk-agent faite et acceptable · hors
 `src/services/synthesis/` et `src/services/narrative/`.
 
 ```bash
@@ -290,5 +291,5 @@ PR de `jsboige` : la première commande passe sous `myia-ai-01`. Jamais deux de 
 `.claude/rules/no-deletion-without-proof.md` · suppression d'un fichier exporté sans preuve de
 remplacement · plus de 10 PR auto-mergées en 1 h.
 
-**Trace obligatoire** : chaque self-merge dans la mémoire du cycle (n° de PR, justification, identité
+**Trace obligatoire** : chaque self-merge dans la fiche d'état du cycle (n° de PR, justification, identité
 qui a approuvé). **Maximum 24 self-merges par 24 h** (mandat user 2026-07-03) ; au-delà, `[ASK]`.
