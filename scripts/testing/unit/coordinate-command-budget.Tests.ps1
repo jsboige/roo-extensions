@@ -42,7 +42,7 @@ Describe 'coordinate command budget (#5627)' {
             'inbox never skipped'     = 'status: "unread"\)` . ne jamais la sauter'
             'claim lock'              = 'check_issue_claim\.py NNN`, puis `--claim "intention"`\)'
             'delivered PR lookup'     = 'chercher d''abord une PR d.j. livr.e dans les deux d.p.ts \(`gh pr list --state all`'
-            'harness gate'            = '`harness-change` reste bloqu. jusqu''. validation user\*\*'
+            'harness gate'            = '`harness-change` reste bloqu. jusqu''. validation user\*\* : ni GO, ni label retir., ni merge sans elle'
             'clean exit organ'        = 'python scripts/check_clean_cycle_exit\.py` sur le \*\*clone principal\*\*'
             'status block organ'      = 'python scripts/scheduling/test_cycle_end\.py --since-hours 24 --status-block`'
             'escalation organ'        = 'python scripts/diagnostic/check-degraded-escalations\.py`\. Exit `2`'

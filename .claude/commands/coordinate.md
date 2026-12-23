@@ -163,9 +163,8 @@ tranchée.
 
 **Décision d'architecture ou `harness-change`** : brief (contexte, options, contraintes), puis
 `run_conversation(conversation: "deep-think", prompt: "…")`, résumé dans l'issue avant la décision.
-Ni pour la routine, ni pour un bug simple. **`harness-change` reste bloqué jusqu'à validation user**,
-sauf l'entretien contre l'obsolescence et l'entropie, que couvre son mandat du 06/10
-([playbook](../../docs/harness/coordinator-specific/coordinator-cycle-playbook.md), § « Mandat d'entretien »).
+Ni pour la routine, ni pour un bug simple. **`harness-change` reste bloqué jusqu'à validation user** :
+ni GO, ni label retiré, ni merge sans elle.
 
 ## Sortie de tour — quand il ne reste que du marginal (#3647)
 
@@ -196,9 +195,8 @@ liste unique dans `docs/harness/global-rules-detail.md` § « Lectures de securi
    `roosync_dashboard(action: "update", type: "workspace", section: "status", mode: "append")`. Le
    coordinateur en est l'**unique auteur**. Chaque chantier ouvert ≥ 30 j (D4) reçoit **dans le cycle**
    une ligne datée sur son issue : GO daté, obstacle nommé avec sa preuve, ou abandon proposé au user.
-   Chaque proposition `needs-approval` sans décision depuis 3 jours (D5) : le coordinateur tranche dans
-   le cycle celles sans `harness-change` ; avec ce label, il ne tranche que l'entretien couvert par le
-   mandat du 06/10, en le citant, et porte les autres dans son entrée `ASK-USER`.
+   Chaque proposition `needs-approval` sans décision depuis 3 jours (D5) avance dans le cycle ; celles
+   qui portent `harness-change` vont dans l'entrée `ASK-USER`, avec une recommandation.
 6. **Escalades (#4517)** : `python scripts/diagnostic/check-degraded-escalations.py`. Exit `2` sur une
    lecture complète → relancer avec `--ring` ; `1` → réparer l'instrument, ne rien conclure ; `3` n'est
    pas « tout va bien » ; `4` → une autre passe du siège tient le verrou : rien n'a été mesuré, lire sa

@@ -134,19 +134,6 @@ entièrement verte » est le seul verrou contre un merge sur CI rouge.
 
 ---
 
-## Mandat d'entretien (06/10/2026)
-
-Réponse du user à une question sur #4083 (descriptions de modèles périmées),
-[consignée le jour même](https://github.com/jsboige/roo-extensions/issues/4083#issuecomment-6023016664) :
-« Oui de façon générale, tu peux prendre l'initiative qui lutte contre l'entropie et l'obsolescence, ce
-genre de MAJ est le travail de maintenance nécessaire ».
-
-C'est la seule exception à « `harness-change` reste bloqué jusqu'à validation user ». Lecture du
-coordinateur, soumise au user le 23/12 (`Q-rx-mandat`) : elle couvre ce qui décrit un état révolu ou ne
-marche plus comme écrit (un texte, une liste, un réglage, un script), pas une règle nouvelle, un nouveau
-garde bloquant, ni un changement d'une consigne du user. Une décision prise à ce titre cite le mandat sur
-l'issue ; dans le doute, la question va dans l'entrée `ASK-USER`.
-
 ## Ce que la commande ne recopie plus
 
 Retirés de la commande le 13/11/2026 parce qu'une autre source fait foi :
