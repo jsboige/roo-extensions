@@ -153,6 +153,8 @@ on:
       # Re-counted 20/12/2026 (#5456): 37 steps -- the worker-artifact-provenance
       # suite (#5463) landed without a bump, then the rebuild-roo-state-manager
       # legacy-fallback suite.
+      # Re-counted 21/12/2026 (#5450): 38 steps -- the worker-interrupted-delivery
+      # suite.
       - 'scripts/roosync/migrate-roosync-storage.ps1'
       - 'scripts/roosync/migrate-roosync-storage.Tests.ps1'
       - 'scripts/maintenance/maintenance-workflow.ps1'
@@ -1305,6 +1307,14 @@ jobs:
       - name: Run rebuild-roo-state-manager dry-run suite (#5452)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.dryrun.Tests.ps1 -CI
+      # #5450: worker-interrupted-delivery.Tests.ps1's last five Its run the REAL
+      # phantom-pointer guard (cmd /c) on a parent repository with a submodule,
+      # under -Skip:($env:OS -ne 'Windows_NT'); unit-pester's ubuntu runner
+      # skips the whole Describe. Same pattern as the #4503/#4754 unit steps
+      # above: this windows-latest step is where the replay actually runs.
+      - name: Run worker-interrupted-delivery suite (#5450)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-interrupted-delivery.Tests.ps1 -CI
       # #5504: executor-preflight-dryrun.Tests.ps1 drives the REAL pre-flight preview
       # (-DryRun) on throw-away git repositories through cmd /c (#3731: the stderr
       # form the fleet's pre-flight uses). unit-pester's ubuntu runner has no cmd.exe:
