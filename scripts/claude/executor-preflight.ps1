@@ -34,8 +34,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# #5658: the default root is the clone this file belongs to, never the current directory. A
+# session whose directory stayed in a submodule worktree was refused at every cycle, with
+# nothing in the cycle able to change it (po-2025, 22-23/12). Run from any directory:
+#   powershell.exe -ExecutionPolicy Bypass -File <clone>/scripts/claude/executor-preflight.ps1
 if (-not $RepoRoot) {
-    $RepoRoot = (& git rev-parse --show-toplevel 2>$null)
+    $RepoRoot = (& git -C $PSScriptRoot rev-parse --show-toplevel 2>$null)
 }
 if (-not $RepoRoot -or -not (Test-Path (Join-Path $RepoRoot '.git'))) {
     Write-Error '[executor-preflight] Repository root not found.'
@@ -185,13 +189,12 @@ function Find-OAuthExpirySignal {
 . (Join-Path $PSScriptRoot '..\common\jsonl-tail-scan.ps1')
 
 try {
-    # #3605-incident: when the cwd persists in a submodule (CWD inheritance from
-    # a previous Bash session) `git rev-parse --show-toplevel` at line 22-23
-    # silently auto-detects the submodule, then `git branch --show-current`
-    # returns an empty string for detached HEAD. Calling `.Trim()` on null
-    # throws a NullReferenceException with no actionable context. Guard
-    # explicitly: a missing current branch means the RepoRoot resolution was
-    # wrong, not that the user is on a non-main branch.
+    # #3605-incident: `git branch --show-current` returns an empty string for a
+    # detached HEAD, which is what a submodule usually has. Calling `.Trim()` on
+    # null throws a NullReferenceException with no actionable context. Guard
+    # explicitly: a missing current branch means the root is wrong (-RepoRoot
+    # names a submodule) or the clone is detached, not that the user is on a
+    # non-main branch.
     # Merge stderr at the cmd.exe layer (#3731 class): a PS-level `2>&1` under
     # EAP=Stop (global here) lets PS 5.1 mint ErrorRecords from any git stderr
     # chatter (warnings, config advice) and promote it to a terminating
@@ -205,8 +208,8 @@ try {
     $branch = ($branchRaw | Out-String).Trim()
     if ([string]::IsNullOrEmpty($branch)) {
         throw ("Empty current branch at $RepoRoot — likely a detached HEAD, or " +
-               "git rev-parse --show-toplevel resolved to a submodule. Pass " +
-               "-RepoRoot explicitly when calling the pre-flight.")
+               "-RepoRoot names a submodule. Run the pre-flight of the main clone by its " +
+               "full path, without -RepoRoot: it works from any directory (#5658).")
     }
     if ($branch -ne 'main') {
         throw "Executor pre-flight must run from main, not '$branch'."

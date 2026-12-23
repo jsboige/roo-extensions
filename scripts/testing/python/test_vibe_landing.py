@@ -23,6 +23,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 _SPEC = importlib.util.spec_from_file_location(
     "vibe_landing",
@@ -119,8 +120,17 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(vl.classify_relay(0, 'nothing here')[:2], ('HELD', 'error'))
         held = '== per-file verdict\n  A/x.ipynb: held by open PR 31000 - skip\nNOTHING_TO_RELAY\n'
         self.assertEqual(vl.classify_relay(3, held)[:2], ('HELD', 'collision'))
-        nothing = '== per-file verdict\n  A/x.ipynb: INVALID: [mojibake]\nNOTHING_TO_RELAY\n'
-        self.assertEqual(vl.classify_relay(3, nothing)[:2], ('ABANDONED', 'nothing'))
+        # #5541, 22/12: nine finished grains were ABANDONED/nothing because main had moved their directory
+        block = '== per-file verdict\n  A/x.ipynb: {}\nNOTHING_TO_RELAY\n'
+        for lossy in ('INVALID: [mojibake]', 'deleted from origin/main (no rename recorded) - skip',
+                      'origin/main moved and 3-way merge conflicts - skip', 'missing in grain worktree',
+                      'pinned by rust_conformance s.yaml: cell count 3 -> 4 shifts the pins - skip'):
+            self.assertEqual(vl.classify_relay(3, block.format(lossy))[:2], ('HELD', 'content'), lossy)
+        for clean in ('unchanged by Vibe', 'superseded by the later generation g9', 'excluded by --exclude',
+                      'every edited place already covered or changed on origin/main ({})',
+                      'derived translation (_en) parked by #10332 - skip; densify the FR source'):
+            self.assertEqual(vl.classify_relay(3, block.format(clean))[:2], ('ABANDONED', 'nothing'), clean)
+        self.assertEqual(vl.classify_relay(3, 'no verdict block')[:2], ('HELD', 'content'))
         st, kind, why, _ = vl.classify_relay(4, 'SMALL-DIFF GATE (§A bis): 9 < 20 lines - hold\n')
         self.assertEqual((st, kind), ('HELD', 'gate'))
         self.assertEqual(vl.gate_kind(why), 'small-diff')
@@ -129,6 +139,18 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(vl.gate_kind(small + "['small-diff:9']"), 'small-diff')
         # a notebook gate refused it too: a batch would not save it
         self.assertEqual(vl.gate_kind(small + "['A/x.ipynb', 'small-diff:9']"), 'notebook')
+
+    def test_per_file_keeps_the_verdict_not_the_steps_before_it(self):
+        out = ('targets: [x]\n  noise: before the block\n== per-file verdict\n'
+               '  A/x y.ipynb: moved on origin/main from B/x y.ipynb (0123456789)\n'
+               "  A/x y.ipynb: origin/main moved: merged cell by cell ({'added': 2})\n"
+               "  A/x y.ipynb: OK {'added_md': 2}\n"
+               '  A/z.ipynb: held by open PR [7] - skip\n'
+               'series branch wt/s at 0123456\n  A/late.ipynb: INVALID: after the block\n')
+        self.assertEqual(vl.per_file(out), {'A/x y.ipynb': "OK {'added_md': 2}",
+                                            'A/z.ipynb': 'held by open PR [7] - skip'})
+        self.assertEqual(vl.lost_files(out), {'A/z.ipynb': 'held by open PR [7] - skip'})
+        self.assertEqual(vl.per_file('no block'), {})
 
     def test_relay_lines_prefers_the_relay_measure_on_the_same_head(self):
         e = {'head': 'h1', 'lines': 40, 'measured': {'head': 'h1', 'lines': 6}}
@@ -153,6 +175,20 @@ class ParserTests(unittest.TestCase):
         self.assertIsNone(plan['part']['by'])
         self.assertEqual(plan['part']['taken'], ['A/y.ipynb'])
         self.assertEqual(plan['part']['owners'], ['new'])
+
+    def test_supersede_by_a_generation_already_landed(self):
+        grains = {'old': {'dispatched': '2026-12-18T10:00:00Z', 'files': ['A/x.ipynb', 'A/y.ipynb']},
+                  'pr': {'dispatched': '2026-12-19T10:00:00Z', 'files': ['A/x.ipynb', 'A/y.ipynb'],
+                         'dropped': {'A/y.ipynb': 'INVALID: x'}},
+                  'late': {'dispatched': '2026-12-20T10:00:00Z', 'files': ['A/x.ipynb']}}
+        plan = vl.supersede(grains, ['old', 'late'], ['pr'])
+        self.assertEqual(set(plan), {'old', 'late'})
+        self.assertIsNone(plan['late']['by'])                    # newer than the PR: lands on top of it
+        # the PR left A/y.ipynb out: the older grain still owns it
+        self.assertEqual((plan['old']['by'], plan['old']['taken']), (None, ['A/x.ipynb']))
+        grains['pr'].pop('dropped')
+        plan = vl.supersede({g: grains[g] for g in ('old', 'pr')}, ['old'], ['pr'])
+        self.assertEqual(plan['old']['by'], 'pr')
 
 
 @unittest.skipUnless(shutil.which('git'), 'git required')
@@ -304,15 +340,25 @@ class FakeWorld:
         self.open = {}           # label prefix -> (rc, out)
         self.pr_state = {}
         self.next_pr = 33000
+        self.renamed = {}        # old path -> path on origin/main (the runtime clone's history)
+        self.review = True       # the second reader answers
 
     def __call__(self, cmd, cwd=None, timeout=None, env=None):
         self.calls.append(list(cmd))
+        if cmd[0] == 'git' and 'ls-tree' in cmd:
+            return 0, '\0'.join(self.renamed.values()), ''
+        if cmd[0] == 'git' and 'log' in cmd:
+            return 0, 'c' * 40 if cmd[-1] in self.renamed else '', ''
+        if cmd[0] == 'git' and 'show' in cmd:
+            return 0, ''.join(f'R099\0{a}\0{b}\0' for a, b in self.renamed.items()), ''
         if cmd[0] == 'gh' and cmd[1:3] == ['api', 'user']:
             return 0, self.login + '\n', ''
         if cmd[0] == 'gh' and cmd[1:3] == ['pr', 'view']:
             return 0, json.dumps({'state': self.pr_state.get(int(cmd[3]), 'OPEN')}), ''
         if len(cmd) > 1 and cmd[1].endswith('check_lane_claim.py'):
             return self.claim
+        if len(cmd) > 1 and cmd[1].endswith('vibe_review.py'):
+            return self.write_reviews(cmd, env) if self.review else (1, '', 'connection refused')
         if len(cmd) > 1 and cmd[1].endswith('vibe_relay.py'):
             args = cmd[2:]
             if args[0] == '@open':
@@ -332,6 +378,19 @@ class FakeWorld:
             self.next_pr += 1
             return 0, f'PR https://github.com/jsboige/CoursIA/pull/{self.next_pr}\n', ''
         return 0, '', ''
+
+    def write_reviews(self, cmd, env):
+        with open(cmd[cmd.index('--ledger') + 1], encoding='utf-8') as fh:
+            grains = json.load(fh)['grains']
+        d = os.path.join(env['VIBE_RELAY_STATE'], 'review')
+        os.makedirs(d, exist_ok=True)
+        for gid in cmd[2:cmd.index('--ledger')]:
+            with open(os.path.join(d, f'{gid}.json'), 'w', encoding='utf-8') as fh:
+                json.dump({'grain': gid, 'head': grains[gid]['head'], 'model': 'm', 'at': 't', 'files': {}}, fh)
+        return 0, '', ''
+
+    def reviews(self):
+        return [c[2:c.index('--ledger')] for c in self.calls if len(c) > 1 and c[1].endswith('vibe_review.py')]
 
     def relays(self):
         return [c[2:] for c in self.calls if len(c) > 1 and c[1].endswith('vibe_relay.py')]
@@ -679,13 +738,13 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.status(), 0)
 
     def test_land_batches_split_by_family_and_size(self):
-        for i in range(5):
+        for i in range(vl.MAX_BATCH + 1):
             self.dispatch(f'g{i + 1}-genai-{i}', '13410', [f'G/{i}.ipynb'], T0 - dt.timedelta(hours=3 + i))
-        self.dispatch('g9-rl-x', '13410', ['R/x.ipynb', 'R/y.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g19-rl-x', '13410', ['R/x.ipynb', 'R/y.ipynb'], T0 - dt.timedelta(hours=3))
         self.org.cmd_land(max_n=5)
         opens = [r for r in self.world.relays() if r[0] == '@open']
         labels = sorted(r[2] for r in opens)
-        self.assertEqual(len(opens), 2)          # genai chunk of 4 + rl (2 notebooks); the 5th genai waits
+        self.assertEqual(len(opens), 2)          # a full genai batch + rl (2 notebooks); the last genai waits
         self.assertTrue(any(l.startswith('rl-') for l in labels))
         held = [g for g, e in self.ledger()['grains'].items() if e['state'] == 'HELD']
         self.assertEqual(len(held), 1)
@@ -778,10 +837,23 @@ class LedgerFlowTests(unittest.TestCase):
         self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
         self.org.cmd_land()
         g = self.ledger()['grains']
-        self.assertEqual(g['g1-casestudies-old']['state'], 'ABANDONED')
-        self.assertEqual(g['g1-casestudies-old']['verdict']['kind'], 'superseded')
+        self.assertEqual((g['g1-casestudies-old']['state'], g['g1-casestudies-old']['verdict']['kind']), ('HELD', 'covered'))
         self.assertEqual(g['g2-casestudies-new']['state'], 'PR_OPEN')
         self.assertEqual([r[0] for r in self.world.relays()], ['g2-casestudies-new'])
+        self.world.pr_state[g['g2-casestudies-new']['pr']['number']] = 'MERGED'
+        self.org.cmd_land()
+        old = self.ledger()['grains']['g1-casestudies-old']
+        self.assertEqual((old['state'], old['verdict']['kind']), ('ABANDONED', 'superseded'))
+
+    def test_older_generation_comes_back_when_the_later_pr_is_closed(self):
+        # review of #5621: abandoned on an open PR, the older paid grain never came back
+        self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=30))
+        self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.org.cmd_land()
+        self.world.pr_state[self.ledger()['grains']['g2-casestudies-new']['pr']['number']] = 'CLOSED'
+        self.org.cmd_land()
+        self.assertEqual([r[0] for r in self.world.relays()], ['g2-casestudies-new', 'g1-casestudies-old'])
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-old']['state'], 'PR_OPEN')
 
     def test_land_partial_overlap_excludes_shared_file(self):
         self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb', 'C/b.ipynb'], T0 - dt.timedelta(hours=30))
@@ -790,6 +862,96 @@ class LedgerFlowTests(unittest.TestCase):
         old = [r for r in self.world.relays() if r[0] == 'g1-casestudies-old'][0]
         self.assertEqual(old[old.index('--exclude') + 1], 'C/a.ipynb')
         self.assertIn('g2-casestudies-new', old[old.index('--exclude-note') + 1])
+        self.assertEqual(self.org.to_repair(self.ledger()), {})
+        self.world.pr_state[self.ledger()['grains']['g2-casestudies-new']['pr']['number']] = 'CLOSED'
+        self.org.cmd_land()
+        self.assertIn('a.ipynb: left to g2-casestudies-new, never merged',
+                      self.org.to_repair(self.ledger())['g1-casestudies-old'])
+
+    def test_land_compares_generations_at_their_current_path(self):
+        # the older grain knew the notebook under the directory main has renamed since
+        self.dispatch('g1-casestudies-old', '17636', ['Old/a.ipynb'], T0 - dt.timedelta(hours=30))
+        self.dispatch('g2-casestudies-new', '17636', ['New/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.renamed = {'Old/a.ipynb': 'New/a.ipynb'}
+        self.org.cmd_land()
+        g = self.ledger()['grains']
+        self.assertEqual((g['g1-casestudies-old']['state'], g['g1-casestudies-old']['verdict']['kind']),
+                         ('HELD', 'covered'))
+        self.assertEqual([r[0] for r in self.world.relays()], ['g2-casestudies-new'])
+        self.assertEqual(g['g1-casestudies-old']['files'], ['Old/a.ipynb'])      # the ledger keeps the grain's own path
+
+    def test_land_supersedes_by_a_later_generation_already_in_a_pr(self):
+        self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.org.cmd_land()
+        self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=30))
+        self.org.cmd_land()
+        g = self.ledger()['grains']
+        self.assertEqual((g['g2-casestudies-new']['state'], g['g1-casestudies-old']['state']), ('PR_OPEN', 'HELD'))
+        self.assertEqual(self.status(), 0)       # a grain that waits behind an open PR is not an orphan
+        self.assertEqual(len(self.world.relays()), 1)
+
+    def test_content_refusal_is_named_until_reopened(self):
+        self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay['g1-casestudies-a'] = (3, '== per-file verdict\n  C/a.ipynb: INVALID: [math]\nNOTHING_TO_RELAY\n')
+        self.org.cmd_land()
+        e = self.ledger()['grains']['g1-casestudies-a']
+        self.assertEqual((e['state'], e['verdict']['kind']), ('HELD', 'content'))
+        self.assertIn('LAND: 1 grain(s) TO REPAIR', self.out.getvalue())
+        self.t = T0 + dt.timedelta(days=3)          # no retry fixes a content refusal
+        self.org.cmd_land()
+        self.assertEqual(len(self.world.relays()), 1)
+        self.assertEqual(self.status(), 0)
+        self.assertIn('REPAIR: 1 grain(s) TO REPAIR', self.out.getvalue())
+        self.assertIn('g1-casestudies-a: a.ipynb: INVALID: [math]', self.out.getvalue())
+        self.assertEqual(self.org.cmd_verdict('g1-casestudies-a', 'reopen', ''), 1)      # a reason is required
+        self.assertEqual(self.org.cmd_verdict('g1-casestudies-a', 'reopen', 'relay fixed'), 0)
+        e = self.ledger()['grains']['g1-casestudies-a']
+        self.assertEqual((e['state'], e.get('verdict'), e['attempts']), ('CHECKPOINT', None, 0))
+        self.assertEqual((e['reopened']['state'], e['reopened']['was']['kind']), ('HELD', 'content'))
+        del self.world.relay['g1-casestudies-a']
+        self.org.cmd_land()
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'PR_OPEN')
+
+    def test_reopen_an_abandoned_grain(self):
+        # the nine grains the old relay settled as ABANDONED/nothing
+        self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay['g1-casestudies-a'] = (3, '== per-file verdict\n  C/a.ipynb: unchanged by Vibe\nNOTHING_TO_RELAY\n')
+        self.org.cmd_land()
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'ABANDONED')
+        self.assertNotIn('TO REPAIR', self.out.getvalue())
+        self.org.cmd_verdict('g1-casestudies-a', 'reopen', 'instrument defect')
+        self.assertEqual(self.ledger()['grains']['g1-casestudies-a']['state'], 'CHECKPOINT')
+
+    def test_numbers_checked_by_hand_pass_the_gate_on_that_head_only(self):
+        gid = 'g1-casestudies-a'
+        self.dispatch(gid, '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay[gid] = (4, "FABRICATION GATE: numbers absent from the notebook corpus in {'C/a.ipynb': 1}\n")
+        self.org.cmd_land()
+        self.org.cmd_verdict(gid, 'reopen', 'ln 2 = 0.693')
+        self.org.cmd_land()
+        self.org.cmd_verdict(gid, 'reopen', 'ln 2 = 0.693', numbers_checked=True)
+        self.org.cmd_land()
+        with self.org.ledger() as led:
+            led['grains'][gid]['numbers_checked'] = 'another head'
+        self.org.cmd_verdict(gid, 'reopen', 'the grain got a new commit')
+        self.org.cmd_land()
+        calls = [c for c in self.world.relays() if gid in c]
+        self.assertEqual(['--allow-unseen-numbers' in c for c in calls], [False, False, True, False])
+
+    def test_file_left_out_of_a_landed_grain_is_named(self):
+        ok = "== per-file verdict\n  GT/a.ipynb: OK {}\n  GT/x.ipynb: INVALID: [math]\n  GT/y.ipynb: unchanged by Vibe\n\n"
+        self.dispatch('g1-casestudies-a', '17636', ['GT/a.ipynb', 'GT/x.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay['g1-casestudies-a'] = (0, ok + 'PR https://github.com/jsboige/CoursIA/pull/9\n')
+        for i in 'bc':
+            self.dispatch(f'g2-gametheory-{i}', '13410', [f'GT/{i}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay['g2-gametheory-b'] = (0, ok + 'SERIES: grain b committed 0123456789 on wt/x (head 0123456)\n')
+        self.org.cmd_land()
+        g = self.ledger()['grains']
+        for gid in ('g1-casestudies-a', 'g2-gametheory-b'):
+            self.assertEqual((g[gid]['state'], g[gid]['dropped']), ('PR_OPEN', {'GT/x.ipynb': 'INVALID: [math]'}))
+        self.assertNotIn('dropped', g['g2-gametheory-c'])
+        self.assertIn('LAND: 2 grain(s) TO REPAIR', self.out.getvalue())
+        self.assertIn('left out of its PR: x.ipynb: INVALID: [math]', self.out.getvalue())
 
     def test_land_campaign_refused_parks_then_clears(self):
         self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
@@ -897,6 +1059,135 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertTrue(all(e['state'] == 'PR_OPEN' for e in led['grains'].values()))
         grain_relays = [r for r in self.world.relays() if r[0] != '@open']
         self.assertEqual(len(grain_relays), 2)   # the grains were not relayed twice
+
+    def test_land_opens_no_more_campaign_prs_than_the_day_allows(self):
+        for fam in 'abc':
+            self.dispatch(f'g1-{fam}{fam}-x', '13410', [f'{fam}/x.ipynb', f'{fam}/y.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g1-casestudies-z', '17636', ['C/z.ipynb'], T0 - dt.timedelta(hours=1))
+        with mock.patch.object(vl, 'DAILY_PRS', ((None, 2),)):
+            self.org.cmd_land(max_n=9)
+            opens = [r for r in self.world.relays() if r[0] == '@open']
+            self.assertEqual(len(opens), 2)
+            led = self.ledger()['grains']
+            self.assertEqual(led['g1-casestudies-z']['state'], 'PR_OPEN')      # the cap is the campaign's, not everyone's
+            waiting = [g for g, e in led.items() if e['state'] == 'CHECKPOINT']
+            self.assertEqual(len(waiting), 1)                                  # untouched: no relay, no verdict
+            self.assertIn('already opened today', self.out.getvalue())
+            self.org.cmd_land(max_n=9)
+            self.assertEqual(len([r for r in self.world.relays() if r[0] == '@open']), 2)
+            self.t = T0 + dt.timedelta(days=1)
+            self.org.cmd_land(max_n=9)
+        self.assertEqual(self.ledger()['grains'][waiting[0]]['state'], 'PR_OPEN')
+
+    def test_a_batch_left_by_an_earlier_pass_waits_for_the_day_too(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.open['gametheory-'] = (4, 'SERIES GATE FAIL: wt/vibe-relay-series-x kept local\n')
+        self.org.cmd_land()
+        self.world.open.clear()
+        self.t = T0 + dt.timedelta(hours=vl.COLLISION_RETRY_H + 0.1)
+        with mock.patch.object(vl, 'DAILY_PRS', ((None, 0),)):
+            self.org.cmd_land()
+        self.assertEqual([b['state'] for b in self.ledger()['batches'].values()], ['HELD'])
+
+    def test_daily_cap_follows_the_coordinator_dates(self):
+        self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
+        self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-25T23:00:00Z')), 10)
+
+    def test_a_campaign_grain_is_read_a_second_time_before_its_batch(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g1-casestudies-z', '17636', ['C/z.ipynb'], T0 - dt.timedelta(hours=1))
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews(), [['g1-gametheory-a', 'g1-gametheory-b']])   # the campaign's only
+        order = [c[1].rsplit(os.sep, 1)[-1].rsplit('/', 1)[-1] for c in self.world.calls if len(c) > 1]
+        self.assertLess(order.index('vibe_review.py'), order.index('vibe_relay.py'))
+
+    def test_a_grain_nobody_could_read_again_waits_untouched(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.review = False
+        self.org.cmd_land()
+        self.assertEqual(self.world.relays(), [])
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'CHECKPOINT'})
+        self.assertIn('no second reading', self.out.getvalue())
+
+    def record_review(self, gid, **fields):
+        d = os.path.join(self.tmp, 'relay', 'review')
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, f'{gid}.json'), 'w', encoding='utf-8') as fh:
+            json.dump({'head': f'h-{gid}', 'files': {}, 'attempts': 1, **fields}, fh)
+
+    def test_a_grain_without_a_usable_reading_ends_up_named(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.review = False
+        self.record_review('g1-gametheory-a')
+        self.record_review('g1-gametheory-b', open={'GT/b.ipynb': 'answer not usable twice'}, attempts=vl.ERROR_MAX_ATTEMPTS - 1)
+        self.org.cmd_land()
+        self.assertEqual(self.ledger()['grains']['g1-gametheory-b']['state'], 'CHECKPOINT')
+        self.record_review('g1-gametheory-b', open={'GT/b.ipynb': 'answer not usable twice'}, attempts=vl.ERROR_MAX_ATTEMPTS)
+        self.org.cmd_land()
+        b = self.ledger()['grains']['g1-gametheory-b']
+        self.assertEqual((b['state'], b['verdict']['kind']), ('HELD', 'content'))
+        self.assertIn('answer not usable twice', self.org.to_repair(self.ledger())['g1-gametheory-b'])
+
+    def test_a_campaign_grain_with_uncommitted_edits_waits_for_its_commit(self):
+        wt = [self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+              for nb in ('a', 'b', 'c')][1]
+        self.facts[wt]['dirty'] = ['GT/b.ipynb']
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews(), [['g1-gametheory-a', 'g1-gametheory-c']])
+        self.assertEqual([r[0] for r in self.world.relays()], ['g1-gametheory-a', 'g1-gametheory-c', '@open'])
+        led = self.ledger()
+        self.assertEqual((led['grains']['g1-gametheory-b']['state'], led['grains']['g1-gametheory-b']['verdict']['kind']),
+                         ('HELD', 'content'))
+        self.assertIn('uncommitted edits', self.org.to_repair(led)['g1-gametheory-b'])
+        self.facts[wt].update(dirty=[], head='committed')               # its new head is read, then relayed
+        self.t = T0 + dt.timedelta(hours=vl.BATCH_WAIT_H)
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews()[1:], [['g1-gametheory-b']])
+        self.assertEqual([r[0] for r in self.world.relays()][3:], ['g1-gametheory-b', '@open'])
+
+    def test_only_the_reviewed_campaign_asks_the_relay_for_a_review(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g1-casestudies-z', '17636', ['C/z.ipynb'], T0 - dt.timedelta(hours=1))
+        self.org.cmd_land()
+        self.assertEqual({r[0]: '--reviewed' in r for r in self.world.relays()},
+                         {'g1-gametheory-a': True, 'g1-gametheory-b': True, '@open': False, 'g1-casestudies-z': False})
+
+    def test_a_batch_the_reading_leaves_with_one_notebook_waits(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.review = False
+        self.record_review('g1-gametheory-a')
+        self.org.cmd_land()
+        self.assertEqual(self.world.relays(), [])
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'CHECKPOINT'})
+        self.t = T0 + dt.timedelta(hours=vl.BATCH_WAIT_H)          # a lone notebook lands alone after its wait
+        self.org.cmd_land()
+        self.assertEqual([r[0] for r in self.world.relays()], ['g1-gametheory-a', '@open'])
+
+    def test_a_file_left_to_a_later_grain_with_nothing_to_land_is_named(self):
+        self.dispatch('g1-casestudies-old', '17636', ['C/a.ipynb', 'C/b.ipynb'], T0 - dt.timedelta(hours=30))
+        self.dispatch('g2-casestudies-new', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.relay['g2-casestudies-new'] = (3, '== per-file verdict\n  C/a.ipynb: unchanged by Vibe\n\nNOTHING_TO_RELAY\n')
+        self.org.cmd_land()
+        led = self.ledger()
+        self.assertEqual(led['grains']['g2-casestudies-new']['state'], 'ABANDONED')
+        self.assertIn('a.ipynb: left to g2-casestudies-new', self.org.to_repair(led)['g1-casestudies-old'])
+
+    def test_a_review_of_an_older_head_is_not_a_review(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        d = os.path.join(self.tmp, 'relay', 'review')
+        os.makedirs(d)
+        for nb, head in (('a', 'h-g1-gametheory-a'), ('b', 'before-its-last-commit')):
+            with open(os.path.join(d, f'g1-gametheory-{nb}.json'), 'w', encoding='utf-8') as fh:
+                json.dump({'head': head, 'files': {}}, fh)
+        self.org.cmd_land()
+        self.assertEqual(self.world.reviews(), [['g1-gametheory-b']])
 
     def test_land_respects_max_prs(self):
         for i in range(4):

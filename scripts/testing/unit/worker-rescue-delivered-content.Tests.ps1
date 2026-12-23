@@ -14,6 +14,11 @@
 # par `git ls-remote origin` ne déclenche plus rien (Test-SubmoduleCommitPresentOnRemote) ; un
 # ls-remote en échec rend faux et garde le sauvetage (#3944 : ne jamais perdre de travail).
 #
+# #5386 point 2 : quand le verdict dit Delivered (ou OnRemote), le run ne pousse rien et le saut
+# n'existait que dans le journal du Worker. Le rapport du run et le [RESULT] le portent désormais :
+# une ligne par saut (chemin du sous-module, pointe, verdict) — $script:SkippedSubmoduleTips.
+# Sans elle, le critère 1 de #5347 ne se mesure pas en production.
+#
 # Deux étages :
 # - assertions statiques sur le texte du worker — toutes plateformes (le job `unit-pester` de la
 #   CI tourne sous pwsh 7 / ubuntu) ;
@@ -52,6 +57,8 @@ BeforeAll {
     $script:fnReset    = Get-WorkerFnBody -Content $script:content -Name 'Reset-PhantomSubmodulePointers'
     $script:fnOnRemote = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitOnRemote'
     $script:fnOnRemoteTip = Get-WorkerFnBody -Content $script:content -Name 'Test-SubmoduleCommitPresentOnRemote'
+    $script:fnMark   = Get-WorkerFnBody -Content $script:content -Name 'Mark-TaskAsComplete'
+    $script:fnReport = Get-WorkerFnBody -Content $script:content -Name 'Report-Results'
 
     # Capteurs + chargeur partage (#5519) : les VRAIES fonctions du worker sont
     # definies ICI, au BeforeAll de niveau fichier (portable : la definition ne
@@ -242,6 +249,77 @@ Describe "Worker - le verdict par contenu existe et ne decide pas par ascendance
         It "Test-SubmoduleCommitOnRemote doit rester le test d'ascendance (ses deux autres appelants valident un pointeur destine au parent)" {
             ($script:fnOnRemote -match 'merge-base --is-ancestor \$Commit origin/main') | Should -Be $true
             ([regex]::Matches($script:content, 'if \(-not \(Test-SubmoduleCommitOnRemote -SubmodulePath')).Count | Should -Be 3
+        }
+    }
+
+    Context "Le saut est nomme dans le rapport du run et dans le [RESULT] (#5386 point 2)" {
+
+        It "Declare la liste des sauts au niveau script, a cote de RescuedSubmoduleBranches" {
+            ($script:content -match '\$script:SkippedSubmoduleTips = @\(\)') | Should -Be $true
+            $declPos = $script:content.IndexOf('$script:SkippedSubmoduleTips = @()')
+            $rescuedDecl = $script:content.IndexOf('$script:RescuedSubmoduleBranches = @()')
+            $declPos | Should -BeGreaterThan $rescuedDecl
+        }
+
+        It "Alimente la liste dans les DEUX sauts, avec le verdict de chacun (Delivered / OnRemote)" {
+            # Forme @(...) + objet : la liste existe aussi quand la fonction est chargee seule
+            # par une suite qui n'execute pas le haut du script (les tests du Worker).
+            ([regex]::Matches($script:fnReset, '\$script:SkippedSubmoduleTips = @\(\$script:SkippedSubmoduleTips\) \+ \[pscustomobject\]@\{')).Count | Should -Be 2
+            $deliveredPos = $script:fnReset.IndexOf('ALREADY DELIVERED (#5347)')
+            $deliveredBlock = $script:fnReset.Substring($deliveredPos)
+            $nextReset = $deliveredBlock.IndexOf('reset --hard origin/main')
+            if ($nextReset -gt 0) { $deliveredBlock = $deliveredBlock.Substring(0, $nextReset) }
+            ($deliveredBlock -match "Verdict = 'Delivered'") | Should -Be $true
+            $onRemotePos = $script:fnReset.IndexOf('TIP ALREADY ON REMOTE (#5386)')
+            $onRemoteBlock = $script:fnReset.Substring($onRemotePos)
+            $nextReset = $onRemoteBlock.IndexOf('reset --hard origin/main')
+            if ($nextReset -gt 0) { $onRemoteBlock = $onRemoteBlock.Substring(0, $nextReset) }
+            ($onRemoteBlock -match "Verdict = 'OnRemote'") | Should -Be $true
+        }
+
+        It "Le rapport du run porte le bloc des sauts, entre le sauvetage et les refus" {
+            $rescuePos = $script:fnReport.IndexOf('Travail submodule préservé')
+            $skipPos = $script:fnReport.IndexOf('Pointe submodule déjà livrée (#5386 point 2)')
+            $refusedPos = $script:fnReport.IndexOf('Remise-en-place submodule REFUS')
+            $skipPos | Should -BeGreaterThan $rescuePos
+            $refusedPos | Should -BeGreaterThan $skipPos
+            ($script:fnReport -match '\$script:SkippedSubmoduleTips \| ForEach-Object') | Should -Be $true
+        }
+
+        It "Le [RESULT] porte l'annexe [SUBMODULE_SKIPPED], apres [RESCUE_BRANCH] et avant [SUBMODULE_PRESERVED]" {
+            $rescuePos = $script:fnMark.IndexOf('[RESCUE_BRANCH] #3944')
+            $skipPos = $script:fnMark.IndexOf('[SUBMODULE_SKIPPED] #5386 point 2')
+            $appendixPos = $script:fnMark.IndexOf('[SUBMODULE_PRESERVED] #5386 point 3')
+            $skipPos | Should -BeGreaterThan $rescuePos
+            $appendixPos | Should -BeGreaterThan $skipPos
+        }
+
+        It "Rendu du [RESULT] : une ligne par saut, chemin + pointe a 8 + verdict ; rien quand aucun saut" {
+            $tokens = $null; $errs = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($script:fnMark, [ref]$tokens, [ref]$errs)
+            $skipIf = $ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.IfStatementAst] -and
+                    $node.Clauses[0].Item1.Extent.Text -eq '$script:SkippedSubmoduleTips.Count -gt 0'
+            }, $true) | Select-Object -First 1
+            $skipIf | Should -Not -BeNullOrEmpty
+
+            $Body = '[RESULT] myia-test: PASS — completed (no code changes needed)'
+            $script:SkippedSubmoduleTips = @(
+                [pscustomobject]@{ Path = 'mcps/internal'; Commit = 'ffb72301928ee5a5db21a16268d3bff7577b2a6b'; Verdict = 'Delivered' }
+                [pscustomobject]@{ Path = 'roo-code'; Commit = '7f2c875717b440ec11f09f4b8b31860c6b7de3ec'; Verdict = 'OnRemote' }
+            )
+            . ([scriptblock]::Create($skipIf.Extent.Text))
+            $Body | Should -Match '\[SUBMODULE_SKIPPED\] #5386 point 2'
+            $Body | Should -Match '- `mcps/internal` @ ffb72301 — Delivered'
+            $Body | Should -Match '- `roo-code` @ 7f2c8757 — OnRemote'
+            ([regex]::Matches($Body, '(?m)^- `')).Count | Should -Be 2
+
+            # Aucun saut => aucune annexe (le bloc est conditionnel).
+            $Body = '[RESULT] myia-test: PASS — completed (no code changes needed)'
+            $script:SkippedSubmoduleTips = @()
+            . ([scriptblock]::Create($skipIf.Extent.Text))
+            ($Body -match 'SUBMODULE_SKIPPED') | Should -Be $false
         }
     }
 }
@@ -592,6 +670,7 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
         BeforeEach {
             $script:LogLines.Clear()
             $script:RescuedSubmoduleBranches = @()
+            $script:SkippedSubmoduleTips = @()
             $script:Task = [pscustomobject]@{ id = 'github-9999' }
         }
 
@@ -619,6 +698,11 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
             @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
             @(Invoke-Git $Sub @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
             $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            # #5386 point 2 : le saut est consigne pour le rapport (chemin, pointe, verdict)
+            $script:SkippedSubmoduleTips.Count | Should -Be 1
+            $script:SkippedSubmoduleTips[0].Path | Should -Be 'mcps/internal'
+            $script:SkippedSubmoduleTips[0].Commit | Should -Be $head
+            $script:SkippedSubmoduleTips[0].Verdict | Should -Be 'Delivered'
 
             $messages = Get-Messages
             (@($messages | Where-Object { $_ -match 'déjà livré \(contenu présent sur origin/main\)' })).Count | Should -Be 1
@@ -649,6 +733,7 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
             $script:RescuedSubmoduleBranches.Count | Should -Be 1
             $script:RescuedSubmoduleBranches[0].Commit | Should -Be $head
             $script:RescuedSubmoduleBranches[0].Path | Should -Be 'mcps/internal'
+            $script:SkippedSubmoduleTips.Count | Should -Be 0
 
             $messages = Get-Messages
             (@($messages | Where-Object { $_ -match 'WORK PRESERVED \(#3944\)' })).Count | Should -Be 1
@@ -677,6 +762,7 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
             $remoteRescue.Count | Should -Be 1
             $remoteRescue[0] | Should -Match " $head$"
             $script:RescuedSubmoduleBranches.Count | Should -Be 1
+            $script:SkippedSubmoduleTips.Count | Should -Be 0
             (@(Get-Messages | Where-Object { $_ -match 'déjà livré \(contenu présent sur origin/main\)' })).Count | Should -Be 0
             ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
         }
@@ -698,6 +784,11 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
             $resetPaths | Should -Contain 'mcps/internal'
             @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
             $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            # #5386 point 2 : le saut est consigne pour le rapport (chemin, pointe, verdict)
+            $script:SkippedSubmoduleTips.Count | Should -Be 1
+            $script:SkippedSubmoduleTips[0].Path | Should -Be 'mcps/internal'
+            $script:SkippedSubmoduleTips[0].Commit | Should -Be $head
+            $script:SkippedSubmoduleTips[0].Verdict | Should -Be 'OnRemote'
 
             $messages = Get-Messages
             (@($messages | Where-Object { $_ -match 'TIP ALREADY ON REMOTE \(#5386\)' })).Count | Should -Be 1
@@ -719,6 +810,9 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
             @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/heads/worker-rescue')) | Should -BeNullOrEmpty
             @(Invoke-Git $Fx.Remote @('for-each-ref', '--format=%(refname)', 'refs/pull')) | Should -Contain 'refs/pull/9/head'
             $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            $script:SkippedSubmoduleTips.Count | Should -Be 1
+            $script:SkippedSubmoduleTips[0].Commit | Should -Be $head
+            $script:SkippedSubmoduleTips[0].Verdict | Should -Be 'OnRemote'
             (@(Get-Messages | Where-Object { $_ -match 'TIP ALREADY ON REMOTE \(#5386\)' })).Count | Should -Be 1
             ((@(Invoke-Git $Sub @('rev-parse', 'HEAD'))[-1]).Trim()) | Should -Be $main
         }
@@ -734,6 +828,7 @@ Describe "Worker - verdict par contenu : les VRAIES fonctions du worker sur des 
 
             $resetPaths | Should -Not -Contain 'mcps/internal'
             $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            $script:SkippedSubmoduleTips.Count | Should -Be 0
             $messages = Get-Messages
             (@($messages | Where-Object { $_ -match 'REFUSED phantom-pointer revert' })).Count | Should -Be 1
             (@($messages | Where-Object { $_ -match 'WORK PRESERVED \(#3944\)' })).Count | Should -Be 1

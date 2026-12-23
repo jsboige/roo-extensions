@@ -90,6 +90,8 @@ gh auth switch --user <bot> && [ "$(gh api user --jq .login)" = "<bot>" ] && gh 
 ```
 *Origine :* un merge passé sous la mauvaise identité parce que le `switch` avait été fait au tour précédent. **Une vérification faite au tour d'avant ne protège rien.**
 
+**La forme épinglée par processus** (#5533) tient la même garde sans réécrire le compte actif du siège pour les autres lanes : `bash scripts/github/gh-as.sh <compte> <gh args…>` (`scripts/github/gh-as.ps1 -Account <compte> …` sous PowerShell) lit le jeton stocké du compte, asserte l'identité par `GET /user` et refuse sinon, avant d'agir. Les bascules qui restent sur un siège se comptent avec `scripts/diagnostic/count-gh-auth-switches.py` — [`gh-identity-concurrency.md`](reference/gh-identity-concurrency.md).
+
 **Pointeur de sous-module : jamais avant le merge, jamais sans vérifier l'atteignabilité.** Bumper le pointeur parent vers une SHA non mergée produit un pointeur orphelin qui casse `git pull` **sur toute la flotte**, pas seulement chez soi. La séquence est : la PR sous-module est `MERGED` → `rev-parse` → `cat-file -e` → `merge-base --is-ancestor` → `update-index --cacheinfo` → **relire `git ls-files -s`**, parce que `--cacheinfo` ne valide rien.
 
 **Pas de suppression sans preuve de préservation.** « Code mort » est un label dangereux : le code peut être temporairement débranché, appelé dynamiquement, ou être un stub d'implémentation cible. La preuve exigée est explicite — équivalent fonctionnel, migration des imports, tests préservés, `git grep` à zéro résultat. *Origine :* des chaînes de suppression circulaires — A importe B, B est supprimé « consolidé dans C », A n'a alors plus d'importateurs et est supprimé à son tour.

@@ -1,6 +1,6 @@
 ---
 name: validate
-description: Valide que le code compile et que les tests passent. Equivalent rapide d'un CI local. Utilise quand on veut verifier le build et les tests apres des modifications.
+description: Valide que le code compile et que les tests passent — équivalent rapide d'un CI local, après des modifications.
 ---
 
 # Skill : Validate (Build & Tests)

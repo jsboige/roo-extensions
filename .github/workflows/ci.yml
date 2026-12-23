@@ -102,6 +102,11 @@ on:
       # one of them has to re-run it.
       - '.claude/agents/**'
       - '.claude/configs/agents/**'
+      # #5628: rules-footprint-budget.Tests.ps1 (unit suite) guards the listing
+      # footprint too -- the `description:` values of the agent, skill and
+      # command trees above and of the configs-only skills; a main push
+      # changing one of them has to re-run it.
+      - '.claude/configs/skills/**'
       # #622 follow-up: test_issue_picker_selector_parity.py (scripts/testing/python/)
       # guards the picker selectors these workflows carry; .roo/ had no glob here.
       - '.roo/scheduler-workflow-*.md'
@@ -338,6 +343,16 @@ on:
       # questions are still open. The daily schedule (43 2 * * *) would find such a
       # regression within a day; this entry finds it at the moment it lands.
       - 'scripts/diagnostic/collect_open_user_questions.py'
+      # Same gap, closed in the PR that creates the organ (#5533, po-2024):
+      # count-gh-auth-switches.py is the before/after instrument of the per-process gh
+      # identity (how many `gh auth switch` commands ran in a window, how tokens were
+      # read) and its wrapper is scripts/testing/python/test_count_gh_auth_switches.py
+      # -- re-run only by a change to scripts/testing/python/**. A push touching ONLY
+      # the organ re-ran nothing, and that organ is what decides whether the switch
+      # criterion of #5533 is met. gh-as.sh and gh-as.ps1 (the pinned form the organ's
+      # doc points to) are guarded by scripts/testing/unit/gh-as.Tests.ps1, already
+      # covered by 'scripts/testing/unit/**' and 'scripts/github/**' in this same list.
+      - 'scripts/diagnostic/count-gh-auth-switches.py'
       - '.claude/configs/scripts/**'
       - 'scripts/maintenance/cleanup-orphan-worktrees.ps1'
       - 'scripts/maintenance/cleanup-agent-orphan-worktrees.ps1'
@@ -353,6 +368,9 @@ on:
       # production script's siblings re-runs nothing. scripts/scheduling/**
       # already covers the production script itself.
       - 'scripts/testing/python/**'
+      # Pytest suites written by a local model and kept by execution, run by the
+      # same step.
+      - 'scripts/testing/generated/**'
       # #4161 follow-up (ai-01 review): roo-config/scripts/test_sync_zoo_provider_profiles.py
       # -- pytest cases over sync-zoo-provider-profiles.py -- ran NOWHERE in CI: it sits
       # outside both dirs the two `unittest discover` lines walk, and no workflow invoked
@@ -609,6 +627,9 @@ jobs:
   # directory argument is not expanded by the runner at all, it tries to execute
   # the directory and fails (measured 25/10: `node --test tests/monitoring/`
   # => pass 0 / fail 1, same file passed 4/4 by explicit path).
+  # tests/pg/*.test.mjs (the #5195 credential-row probe witness, rx#5595) is
+  # collected by the same job for the same reason: a root .mjs suite nothing
+  # runs is documentation, not a guard. It needs no store and no driver.
   monitoring-tests:
     runs-on: ubuntu-latest
     steps:
@@ -618,9 +639,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run monitoring node:test suites
+      - name: Run monitoring and pg node:test suites
         shell: bash
-        run: node --test "tests/monitoring/**/*.test.mjs"
+        run: node --test "tests/monitoring/**/*.test.mjs" "tests/pg/**/*.test.mjs"
 
   # Static scheduling-harness (#2985): test-escalation.ps1 is a pure in-memory
   # harness (368 lines, 46 assertions, no network/Docker/schtask/disk writes) that
@@ -907,6 +928,7 @@ jobs:
           # no runner image contract for it, so the install has to be in the step.
           python3 -m pip install --quiet pytest
           python3 -m pytest roo-config/scripts/test_sync_zoo_provider_profiles.py -q
+          python3 -m pytest scripts/testing/generated -q
 
       # #3724 (suite #4179): the echo-loop-counter disjoncteur shipped with a
       # green suite (20 assertions, 6 cases) that no CI job executed -- the
@@ -963,7 +985,10 @@ jobs:
       # argument and the ampersand of a stream duplication is not a separator,
       # so a target after either stays denied (merge of #5339, measured 14/12);
       # #5363: in that zone glued separators, caret escape in the verb, `cd /d`
-      # and a cd behind cmd's opening quote --, fail-open on
+      # and a cd behind cmd's opening quote --, #5414: `chdir`, the cd word of
+      # that zone read as cmd.exe reads it (caret in the word, glued `/d`, glued
+      # `, ; =`) and cd events read on the joined text of line continuations --,
+      # fail-open on
       # malformed payloads, env rollback, and the names-only projection never
       # emits a value: hostile key, broken JSON, multi-line block, NUL byte;
       # #5315 adds the verb positions, the `cmd` string read up to `call`, and
@@ -991,6 +1016,14 @@ jobs:
       - name: Run user-words-journal hook suite
         shell: bash
         run: node scripts/hooks/tests/user-words-journal.test.js
+
+      # #5616: the transcript-comparison helpers of the frozen-end probe
+      # (scripts/pg/transcript-compare.mjs: row-count classification, file-state
+      # cache key, in-flight vs stable gaps) are pure functions — zero dep,
+      # synthetic records only, no store, no transcript, no RSM build.
+      - name: Run transcript-compare probe suite (#5616)
+        shell: bash
+        run: node scripts/pg/transcript-compare.test.mjs
 
       # #1357 AC#1: the mcp-proxy template's TBXark hop timeout must stay a
       # JSON NUMBER. The deployed image decodes it into a Go time.Duration

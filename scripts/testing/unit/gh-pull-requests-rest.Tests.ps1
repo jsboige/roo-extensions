@@ -1216,3 +1216,107 @@ Describe 'Get-MergeGateVerdict — gates requises sur la tête d''une PR (#5579)
         $pram | Should -Match "BaseRefName.*-ne 'main'"
     }
 }
+
+Describe 'Get-PullRequestsBasedOn — PR ouvertes empilées sur une base (#5563)' {
+    # #5563 : rx#5466 fusionnée avec --delete-branch a fermé rx#5534, qui la prenait pour
+    # base (20/12 : fermée en 2 s, sans fusion ; réouverture refusée). pr-review-and-merge
+    # lit cette liste avant `gh pr merge --delete-branch` et refuse tant qu'elle n'est pas
+    # vide. Ce que ces tests fixent : forme du module (ConvertFrom-RestPullRequest),
+    # re-filtre sur la base ET l'état ouvert (gh peut manger un filtre de query string,
+    # review #4616), échec ≠ absence, nom encodé (#5321), pagination au-delà de 100 lignes.
+
+    It 'rend les PR ouvertes dont la base est la branche, sous la forme du module' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '[{"number":5578,"state":"open","merged_at":null,"head_ref":"wt/5564-census-followups","base_ref":"wt/5564-search-census"}]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/5564-search-census' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 1
+            $s.Items[0].Number | Should -Be 5578
+            $s.Items[0].HeadRefName | Should -Be 'wt/5564-census-followups'
+            $s.Items[0].State | Should -Be 'OPEN'
+            # Forme encodée (le `/` devient %2F) ; state=open et pagination explicites.
+            $calls = @(Get-CallLog -Log $shim.Log)
+            $calls.Count | Should -Be 1
+            $calls[0] | Should -BeExactly 'api repos/jsboige/roo-extensions/pulls?base=wt%2F5564-search-census&state=open&per_page=100&page=1'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 're-filtre sur la base et l''état ouvert : une autre base ou une PR fermée n''est pas empilée' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '[{"number":1,"state":"open","merged_at":null,"head_ref":"wt/a","base_ref":"wt/other"},{"number":2,"state":"closed","merged_at":"2026-12-20T10:00:00Z","head_ref":"wt/b","base_ref":"wt/wanted"},{"number":3,"state":"closed","merged_at":null,"head_ref":"wt/c","base_ref":"wt/wanted"},{"number":4,"state":"open","merged_at":null,"head_ref":"wt/d","base_ref":"wt/wanted"}]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/wanted' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 1
+            $s.Items[0].Number | Should -Be 4
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'liste vide = ensemble VIDE mesuré (Ok, zéro item), pas un échec' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) -Json '[]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/none' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 0
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'échec ≠ absence : un gh api en erreur rend Ok = $false avec le motif' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) `
+            -Json '{"message":"Server Error"}' -ExitCode 1
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/x' }
+            $s.Ok | Should -BeFalse
+            @($s.Items).Count | Should -Be 0
+            $s.Error | Should -Match 'exit 1'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'encode le nom de branche dans la query string : # et % nus cassent l''URL (#5321)' {
+        $shim = New-GhShim -Dir (Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))) -Json '[]'
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/100%pct#7' }
+            $s.Ok | Should -BeTrue
+            $call = @(Get-CallLog -Log $shim.Log)[0]
+            $call | Should -Match 'base=wt%2F100%25pct%237&'
+            $call | Should -Not -Match '[#]'
+        }
+        finally { Remove-Item $shim.Dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'pagine : une PR empilée au-delà des 100 premières lignes est lue' {
+        $dir = Join-Path $script:TmpRoot ("ghshim-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $page1 = (1..100 | ForEach-Object {
+            [pscustomobject]@{ number = $_; state = 'open'; merged_at = $null; head_ref = "wt/other-$_"; base_ref = "wt/other-base-$_" } | ConvertTo-Json -Compress
+        }) -join "`n"
+        $page2 = [pscustomobject]@{ number = 101; state = 'open'; merged_at = $null; head_ref = 'wt/stacked'; base_ref = 'wt/target' } | ConvertTo-Json -Compress
+        $shim = New-GhShimRouted -Dir $dir -PrJson '{}' -ListPage1Json $page1 -ListPage2Json $page2
+        try {
+            $s = Invoke-WithShim -ShimDir $shim.Dir { Get-PullRequestsBasedOn -Repo jsboige/roo-extensions -Base 'wt/target' }
+            $s.Ok | Should -BeTrue
+            @($s.Items).Count | Should -Be 1
+            $s.Items[0].Number | Should -Be 101
+            @(Get-CallLog -Log $shim.Log).Count | Should -Be 2
+        }
+        finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'sentinelle : pr-review-and-merge lit cette liste, avant le tier-gate et avant gh pr merge (#5563)' {
+        $pram = Get-Content (Join-Path $script:RepoRoot 'scripts/github/pr-review-and-merge.ps1') -Raw
+        $pram | Should -Match 'Get-PullRequestsBasedOn'
+        $pram | Should -Match 'STACKED-ABOVE'
+        # La seconde lecture est dans le bloc de fusion, avant l'appel gh pr merge.
+        ([regex]::Match($pram, '(?s)\[Step 5\] Merging PR.*?Assert-NothingStackedAbove -HeadRef.*?gh pr merge \$PrNumber --repo \$Repo --squash --delete-branch')).Success | Should -BeTrue
+        # La première précède le tier-gate : visible en dry-run, sur tout tier. (Un APPEL,
+        # pas la définition de la fonction, qui est aussi au-dessus.)
+        $first = $pram.IndexOf('Assert-NothingStackedAbove -HeadRef')
+        $tier = $pram.IndexOf('[Tier Gate]')
+        $first | Should -BeGreaterThan 0
+        $first | Should -BeLessThan $tier
+    }
+}

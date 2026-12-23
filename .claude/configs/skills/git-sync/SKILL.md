@@ -1,6 +1,6 @@
 ---
 name: git-sync
-description: Synchronisation Git intelligente avec resolution de conflits manuelle et gestion des submodules. Utilise ce skill pour pull, merger, et maintenir le depot a jour.
+description: Synchronisation Git avec résolution manuelle des conflits et gestion des submodules — pull, merger, maintenir le dépôt à jour.
 ---
 
 # Skill : Git Sync

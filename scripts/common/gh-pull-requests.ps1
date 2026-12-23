@@ -248,6 +248,40 @@ function Get-MergedPullRequestHeads {
     return [pscustomobject]@{ Ok = $true; Map = $map; Error = $null }
 }
 
+function Get-PullRequestsBasedOn {
+    <#
+    .SYNOPSIS
+        PR ouvertes dont la base est une branche donnée — lues en REST (#5563).
+    .DESCRIPTION
+        #5563 : supprimer la branche de tête d'une PR ferme chaque PR ouverte qui la prend
+        pour base (rx#5466 fusionnée avec --delete-branch -> rx#5534 fermée en 2 s, sans
+        fusion, réouverture refusée). pr-review-and-merge.ps1 lit cette liste avant
+        `gh pr merge --delete-branch` et refuse tant qu'elle n'est pas vide.
+        Le nom de branche va ENCODÉ dans la query string : `#` ouvre un fragment et `%`
+        casse l'URL (#5321) ; les deux formes, wt/x et wt%2Fx, ont été lues identiques
+        sur l'API réelle le 21/12 (rx#5578 sur wt/5564-search-census).
+        Comme le filtre `head=` de Get-PullRequestSummary (review #4616), la réponse
+        n'est pas prise pour acquise : elle est re-filtrée côté client sur `base.ref` ET
+        sur l'état ouvert — seule une PR OUVERTE de CETTE base est à risque.
+        Échec ≠ absence : un appel en erreur rend Ok = $false ; l'appelant refuse.
+    .OUTPUTS
+        @{ Ok = bool; Items = object[]; Error } — Items sous la forme ConvertFrom-RestPullRequest.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$Base
+    )
+
+    $encoded = [uri]::EscapeDataString($Base)
+    $r = Invoke-GhApiJsonPaged -Url "repos/$Repo/pulls?base=$encoded&state=open" -Jq '.[] | {number: .number, state: .state, merged_at: .merged_at, head_ref: .head.ref, base_ref: .base.ref}'
+    if (-not $r.Ok) { return [pscustomobject]@{ Ok = $false; Items = @(); Error = $r.Error } }
+    $items = @($r.Lines | ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { "$($_.base_ref)" -eq $Base -and "$($_.state)" -eq 'open' } |
+        ForEach-Object { ConvertFrom-RestPullRequest -Raw $_ })
+    return [pscustomobject]@{ Ok = $true; Items = $items; Error = $null }
+}
+
 # ============================================================================
 # Lot 3 (#4150) — détail complet d'une PR en REST, forme « gh pr view --json »
 # ============================================================================

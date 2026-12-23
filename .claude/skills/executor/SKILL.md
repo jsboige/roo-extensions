@@ -13,7 +13,7 @@ triggers:
   priority: normal
 metadata:
   author: "Roo Extensions Team"
-  version: "3.10.6"
+  version: "3.11.0"
   compatibility:
     surfaces: ["claude-code"]
     restrictions: "Requiert acces aux MCPs roo-state-manager"
@@ -21,22 +21,17 @@ metadata:
 
 # Skill: Executor - Session d'Execution RooSync
 
-**Version:** 3.10.6 (Phase 1 : `--limit 100` plafonne la liste — lire le total `search/issues` et les pages REST au-delà, roo-extensions#5568)
-**Precedent:** 3.10.5 (aperçu `-DryRun` du pré-vol : lecture seule avant un worktree sale, friction po-2023 18/12, roo-extensions#5504)
-**Cree:** 2026-03-28
-**MAJ:** 2026-12-20 — historique : la cadence du coordinateur dans [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md) ; le reste dans `git log -- .claude/skills/executor/SKILL.md`
-**Usage:** `/executor`
-**Methodologie:** SDDD triple grounding (voir `docs/harness/reference/sddd-conversational-grounding.md`)
+**Version:** 3.11.0 (corps aminci sous le plafond d'attachement de 20 000 car. — #5627 : recits, mesures, historiques et rationaux deplaces verbatim dans [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md))
+**Precedent:** 3.10.6 (Phase 1 : `--limit 100` plafonne la liste — total `search/issues` et pages REST au-delà, roo-extensions#5568)
+**Cree:** 2026-03-28 · **MAJ:** 2026-12-22 · **Usage:** `/executor`
 
 ---
 
 ## Objectif
 
-Executer une session de travail autonome sur les machines executantes : toutes celles de `.claude/configs/fleet-manifest.json` sauf le coordinateur `myia-ai-01` (la liste n'est pas recopiee ici — une copie derive).
+Session de travail autonome sur les machines executantes : toutes celles de `.claude/configs/fleet-manifest.json` sauf le coordinateur `myia-ai-01` (la liste n'est pas recopiee ici — une copie derive).
 
-**Canal de coordination PRINCIPAL :** Dashboard workspace (`roosync_dashboard`).
-**Choix du canal :** échelle user des 6 niveaux (Q20, 04/11) — [`user-channel-doctrine.md`](../../../docs/harness/reference/user-channel-doctrine.md).
-**Pas de fichier d'etat local.** La progression est rapportee via le dashboard workspace, pas via un fichier local.
+**Canal de coordination PRINCIPAL :** Dashboard workspace (`roosync_dashboard`). Choix du canal : echelle user Q20 (04/11) — [`user-channel-doctrine.md`](../../../docs/harness/reference/user-channel-doctrine.md). **Pas de fichier d'etat local.** SDDD triple grounding : `docs/harness/reference/sddd-conversational-grounding.md`.
 
 ---
 
@@ -44,61 +39,28 @@ Executer une session de travail autonome sur les machines executantes : toutes c
 
 ### Phase 0 : Pre-flight Check
 
-**Verifier les outils critiques AVANT toute autre action :**
+**Verifier les outils critiques AVANT toute autre action** (reference `.claude/rules/tool-availability.md`). Detail de chaque signal, banderole et relais : [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md) § Phase 0.
 
-1. MCP roo-state-manager disponible (compte d'outils attendu : `.claude/rules/tool-availability.md`) → Si absent, STOP & REPAIR
-2. **[INBOX-GATE] Lecture inbox obligatoire en première action effective** (#3554) :
-   - Appeler `roosync_messages(action:"inbox", status:"unread")` **avant toute commande shell, synchronisation git ou parallélisation**.
-   - Traiter les HIGH/URGENT adressés à cette machine, puis appeler `roosync_messages(action:"mark_read", message_id:"<id>")` pour chacun effectivement traité.
-   - Ne pas scanner `messages/inbox` directement : l'énumération DriveFS peut prendre plusieurs minutes à froid. Le MCP préserve le backend fichier/PG et constitue la source de vérité.
-   - Si l'appel inbox échoue, appliquer STOP & REPAIR ; ne pas poursuivre le cycle en prétendant l'inbox vide.
-3. **Pré-vol transactionnel obligatoire** (#2822/#3489, incident po-2025 08/09) :
-   - Exécuter **une seule commande**, sans séparer le pull du build :
-     `powershell.exe -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1`
-   - Le script enchaîne `fetch` → `pull origin main` → `submodule update --init mcps/internal` → vérification identité/gitlink → contrôle du `.env` vivant du RSM → `ensure-build-fresh.ps1 -RequireFresh` dans un **nouveau processus** qui charge la version fraîchement tirée.
-   - **Worktree sale ou doute sur ce que le pull va toucher** : ajouter `-DryRun` (aperçu lecture seule, aucune écriture : ni `pull`, ni checkout du sous-module, ni build, ni sonde). Il lit le `main` **distant** (`ls-remote`) et rend l'état du parent et de `mcps/internal` (entrées suivies / non suivies / ignorées), ce que le pull apporterait, le gitlink que ce `main` déclare pour `mcps/internal` (pas celui de HEAD), les fichiers non suivis ou modifiés que le checkout refuserait, les fichiers ignorés qu'il remplacerait sans s'arrêter, et la présence du helper. Exit `0` = aperçu complet sans collision ; exit `1` = une précondition arrêterait le vrai run, **ou** l'aperçu ne peut pas trancher (distant illisible, cible pas encore fetchée, commit du sous-module absent localement, commit locaux qu'aucune réf ne contient, toute lecture git en échec — index illisible p. ex. : un état inconnu n'est jamais lu comme vide) — le remède est écrit sur la ligne. Les mêmes préconditions s'appliquent (branche `main` exigée, disque contrôlé).
-   - Exit `0` = parent, submodule et build prêts. Exit `1` = pré-vol bloqué (ligne `[executor-preflight][BLOCKED]` : fraîcheur non garantie, ou `[ENV-MISSING]` ci-dessous) : **STOP & REPAIR**, aucune autre phase. Exit `10` = des hôtes RSM vivants précèdent le build frais sur disque (rebuild courant ou dette persistante) : **STOP et restart VS Code immédiatement** ; le cycle ne reprend qu'après le restart, où le même pré-vol doit rendre `0`.
-   - **`[ENV-MISSING]` sur exit `1`** (#5218) : le `.env` vivant du RSM (`mcps/internal/servers/roo-state-manager/.env`) est absent ou vide — tout hôte RSM démarré depuis n'a plus de configuration, les hôtes déjà lancés gardent la leur, la session a donc l'air saine. **STOP & REPAIR** : escalade `[DEGRADED]` (règle `degraded-escalation`), `scripts/mcp/restore-mcp-env.ps1` (sauvegarde locale hors-git) ou re-propagation des secrets, puis relancer le pré-vol ; `[REPAIRED]` avec `scope:` quand il rend `0`. Pas de restauration automatique : une sauvegarde réinstalle les valeurs et identifiants qu'elle contient.
-   - **Interdit** : exécuter le pull et le helper comme deux étapes indépendantes. C'est ce qui a permis au cycle po-2025 de tirer #3525, poursuivre sans build, puis gaspiller le reboot suivant sur l'ancien binaire.
-   - **Deploy-lag nudge (#2591)** : si le pré-vol rend `10`, fusionner au rapport `[INFO]` le gitlink activé ; build frais sur disque ≠ hôte MCP qui le sert en mémoire.
-   - **Escalade après N=3 formes absorbantes (#3605, spec user 13/09)** : sur exit `10`, le pré-vol émet une de trois banderoles. `[RESTART-REQUIRED]` (répétitions 1-2) : poster **UN** `[ASK]` user (restart full-quit VS Code) et stopper le cycle. `[ESCALATE]` (3ᵉ répétition de la forme absorbante — hôtes vivants précèdent un build que CE run n'a **pas** rebuildé) : poster **UN seul** `[ASK]`, puis stop — ni kill, ni retry automatique. `[SHORT-CYCLE]` (escalade déjà émise) : rapport **1 ligne** — pas de collecte Phase 1, pas de nouveau `[ASK]`. Dès que le pré-vol rend `0` (signature disparue), les cycles reprennent normalement.
-   - **Relay `[OAUTH-EXPIRED]` (#3169 option b)** : un exit `0` peut porter le WARN non bloquant `[executor-preflight][OAUTH-EXPIRED]` (vraies erreurs API OAuth-expired dans les 48h — le discriminateur `isApiErrorMessage` exclut les citations). Le relayer sur le dashboard workspace avec le tag `WARN` (compteur + sessions touchées) : le tueur de cadence silencieux n'est visible qu'une fois relayé. Le cycle continue normalement — jamais de STOP sur ce signal.
-   - **Relay `[DENY-FALLBACK]` (#4340)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][DENY-FALLBACK]` (sonde handshake : un outil deny n'a pas de repli répondant sur ce siège). Le relayer sur le dashboard workspace avec le tag `WARN` + une entrée registre `[ASK]` — sauf décision user consignée pour ce siège (#5365 : le WARN le dit, la sonde rend `[DECIDED]`) : relayer le `WARN` seul, sans `[ASK]` ni entrée registre, la question est déjà répondue. Dans les deux cas la capacité touchée (édition notebook si `NotebookEdit` deny) est **BLOQUÉE** — jamais de workaround (bytesplice JSON, `NotebookEdit`). Le provisioning du repli est une décision par workspace (arbitrage user 24/10) ; le cycle continue.
-   - **Relay `[MANIFEST-DRIFT]` (#4336)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][MANIFEST-DRIFT]` (config MCP vivante ≠ manifeste déclaré `.claude/configs/fleet-manifest.json`). Le relayer sur le dashboard workspace avec le tag `WARN` : un `required` absent ou désactivé pour ce workspace = le siège ne peut pas faire son travail. Réparer la config, ou consigner une override explicite dans le manifeste — jamais de contournement, et jamais réactiver un serveur à l'aveugle (l'emplacement 3 est indexé par le chemin du workspace, #4195). Non bloquant, le cycle continue.
-   - **Relay `[RULES-DEPLOY]` (#2368 volet 2)** : un exit `0` peut aussi porter le WARN non bloquant `[executor-preflight][RULES-DEPLOY]` (`scripts/diagnostic/check-global-rules.py` : une règle de `.claude/configs/rules/` est absente, périmée ou dupliquée sur ce siège). Le relayer sur le dashboard workspace avec le tag `WARN`, puis déployer : `powershell -ExecutionPolicy Bypass -File .claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`. Depuis le 09/11 les règles n'ont **plus de copie projet** : un siège non déployé les perd en silence — la sonde est ce qui rend le trou visible. Non bloquant, le cycle continue.
-4. **Win-cli timeout guard** (anti-régression #2333) :
-   - `powershell.exe -ExecutionPolicy Bypass -File scripts/infra/harmonize-win-cli-timeouts.ps1`
-   - Script idempotent vérifie les 2 niveaux (interne `~/.win-cli-mcp/config.json` + transport `mcp_settings.json`)
-   - Ajouter `-Fix` pour corriger automatiquement si `commandTimeout < 600`
-   - Poster `[WARN]` sur dashboard si corrections appliquées
-6. **Cron re-arm verification — PROVIDER-AWARE** (#2539 ; cadence unifiée 5h, mandat user 2026-12-15 — 4h depuis les mandats des 2026-08-15/17 auparavant ; **arbitrage user 2026-08-18 : cron INTERACTIF primaire, schtask executor-cron interdite**) :
-   - `CronList` — vérifier qu'un job récurrent pour `/executor` existe à la cadence **de VOTRE provider** :
-     - **Executors z.ai** (po-2023/24/25/26, web1) : `*/5` → `CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)` — cadence unifiée 5h (mandat user 2026-12-15 : « Passons toutes les lanes worker roo-extensions à 5h » ; le pas court qui franchit minuit est normal ; l'AUTO-STOP cap #2185 gère les cycles IDLE, pas de timer adaptatif)
-     - **ai-01 (Anthropic, coordinateur)** : cadence et ligne `CronCreate` = **source unique** dans `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » — jamais recopiées ici (une copie périmée restaure silencieusement l'ancienne cadence). Le coord tire à `:23`, les exécuteurs à `:41` : aux **heures communes**, ces **18 min** sont la protection contre un tir groupé sur l'API, **ne pas « corriger » `:23` vers `:41`**.
-   - **Le cron doit vivre dans la session INTERACTIVE** (arbitrage user 2026-08-18, revert #3141, relay web1 c.283 : « je préfère un cron avec lequel je peux interagir quand je passe sur la machine… j'ai besoin de trouver la dernière conversation interactive dans VS Code quand je débarque sur la machine »). Les cycles atterrissent dans LA conversation que l'utilisateur rouvre — jamais dans des sessions headless séparées. Le trade-off « pas de cycles si VS Code fermé » est accepté par le user.
-   - **Schtask résiduelle à SUPPRIMER — mais ARMER D'ABORD, RETIRER ENSUITE** (le rollout #3141/#3161 est rendu interdit par l'arbitrage). Une schtask executor-cron spawn des sessions headless invisibles/indépendantes de la conversation interactive, donc elle doit partir. **L'ordre n'est pas cosmétique** :
-     1. `CronCreate(...)` — armer le cron interactif ;
-     2. `CronList` — **vérifier que le job existe réellement** ;
-     3. seulement alors `Unregister-ScheduledTask -TaskName "Claude-Executor-Cron" -Confirm:$false`.
+1. **MCP roo-state-manager disponible** (compte d'outils attendu : `.claude/rules/tool-availability.md`) → sinon STOP & REPAIR.
+2. **[INBOX-GATE] (#3554)** : `roosync_messages(action:"inbox", status:"unread")` **avant toute commande shell, synchronisation git ou parallélisation** ; traiter les HIGH/URGENT adresses a cette machine puis `roosync_messages(action:"mark_read", message_id:"<id>")` pour chacun. Ne pas scanner `messages/inbox` (DriveFS froid). Appel en echec = STOP & REPAIR — jamais « inbox vide ».
+3. **Pre-vol transactionnel (#2822/#3489) — UNE seule commande**, sans separer le pull du build :
+   `powershell.exe -ExecutionPolicy Bypass -File scripts/claude/executor-preflight.ps1`
+   (enchaine `fetch` → `pull origin main` → `submodule update --init mcps/internal` → identite/gitlink → `.env` vivant du RSM → `ensure-build-fresh.ps1 -RequireFresh`).
+   - **Depuis tout repertoire (#5658)** : chemin complet du script dans le clone principal — une session restee en worktree n'a pas besoin de `cd`.
+   - **Exit `0`** = pret. **Exit `1`** = bloque (`[BLOCKED]` ou `[ENV-MISSING]`) : **STOP & REPAIR**, aucune autre phase. **Exit `10`** = hotes RSM vivants avant le build frais : **STOP et restart VS Code immediatement** ; reprise apres restart, ou le pre-vol doit rendre `0`.
+   - **Doute ou worktree sale** : `-DryRun` (lecture seule ; exit `0` apercu sans collision, exit `1` precondition ou indecidable — jamais « vide » par defaut).
+   - **`[ENV-MISSING]` sur exit `1`** (#5218) : `.env` vivant du RSM (`mcps/internal/servers/roo-state-manager/.env`) absent ou vide → `[DEGRADED]`, remede `scripts/mcp/restore-mcp-env.ps1` (sauvegarde locale hors-git) ou re-propagation des secrets, relancer ; `[REPAIRED]` avec `scope:` quand il rend `0`. Pas de restauration automatique.
+   - **Exit `10`** : fusionner `[INFO]` gitlink active (#2591) ; escalade apres N=3 formes absorbantes (#3605) : `[RESTART-REQUIRED]` (repetitions 1-2) → **UN** `[ASK]` user (restart full-quit VS Code) + stop · `[ESCALATE]` (3e repetition) → **UN seul** `[ASK]` + stop (ni kill ni retry) · `[SHORT-CYCLE]` (escalade deja emise) → rapport **1 ligne**, pas de Phase 1, pas d'`[ASK]`. Pre-vol a `0` → les cycles reprennent.
+   - **WARN d'un exit `0` — non bloquants, relayer sur dashboard workspace tag `WARN`** : `[OAUTH-EXPIRED]` (#3169, compteur + sessions) · `[DENY-FALLBACK]` (#4340) : relayer + entree registre `[ASK]` — sauf décision user consignée pour ce siège (#5365 : le `WARN` le dit, la sonde rend `[DECIDED]`) : relayer le `WARN` seul, sans `[ASK]` ni entrée registre. Capacite **BLOQUEE** (ex. edition notebook si `NotebookEdit` deny), jamais de workaround ; le cycle continue. · `[MANIFEST-DRIFT]` (#4336, reparer ou override manifeste, jamais reactiver a l'aveugle #4195) · `[RULES-DEPLOY]` (#2368, `Deploy-GlobalConfig.ps1 -Target rules`).
+4. **Win-cli timeout guard** (#2333) : `powershell.exe -ExecutionPolicy Bypass -File scripts/infra/harmonize-win-cli-timeouts.ps1` — idempotent ; `-Fix` si `commandTimeout < 600` ; `[WARN]` si corrige.
+5. **Cron re-arm — a VOTRE cadence** (#2539 ; 5h executeurs, mandat user 2026-12-15 ; **cron INTERACTIF primaire, schtask interdite**, arbitrage user 2026-08-18) : `CronList` ; **executors z.ai (po-2023/24/25/26, web1)**, `41 */5` :
+   `CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)`
+   **ai-01** : source unique `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » (jamais recopiee ; `:23` coord / `:41` executeurs, ne pas realigner). Cron dans la **session INTERACTIVE** seulement.
+   - **Schtask residuelle : ARMER D'ABORD, RETIRER ENSUITE** — `CronCreate` → `CronList` (preuve) → `Unregister-ScheduledTask -TaskName "Claude-Executor-Cron" -Confirm:$false`. **`CronCreate` indisponible ou en echec → retirer QUAND MEME** + `[INFO] cadence absente` (zero cadence accepte ; headless interdite).
+   - Absent a votre cadence → rearmer ; residuelle (`*/2`, `*/3`, `*/4`) → `CronDelete` l'ancien **AVANT** `CronCreate` (anti-double-fire). Session-only, 7j : verifier a chaque session ; `[INFO]` si rearmer/retiree.
+6. **Mandats-resultat** (user 16/10) : fichier optionnel `memory/outcome-mandates.md` (per-machine, indexe MEMORY.md ; metrique, instrument, seuil vert, escalade) → mesurer **a chaque cycle** avant Phase 2. **Dégradé** → reprioriser dessus, escalade dashboard **a chaque cycle**, fermeture **uniquement** sur metrique verte ou stand-down user — une reponse d'`ASK` ne ferme jamais.
 
-     **Si `CronCreate` est indisponible ou échoue → retirer la schtask QUAND MÊME**, et poster `[INFO] cadence absente` pour que le trou soit visible. **Zéro cadence est l'état accepté par le user ; une cadence headless est celle qu'il a interdite** — entre les deux, l'arbitrage a déjà tranché. Ne jamais garder `Claude-Executor-Cron` en vie au motif qu'elle vaudrait mieux que rien.
-
-     *Pourquoi cet ordre (2026-08-19)* : la version précédente disait « Unregister **PUIS** `CronCreate` ». En session **interactive**, un `CronCreate` qui échoue après le retrait laisse la machine sans la cadence interactive qu'elle pouvait avoir — perte évitable, et silencieuse. L'inversion supprime ce cas. En session headless, `CronCreate` n'est pas exposé (constat po-2026 le 19/08) et un cron session-only mourrait de toute façon à l'exit : la machine retire sa schtask et reste sans cadence — **c'est conforme à l'arbitrage, pas un incident**.
-
-     La précondition qui compte n'est pas « suis-je interactive ? » mais **« le cron est-il armé et vérifié ? »**. La garde protège la cadence *atteignable* ; elle ne protège jamais la schtask, dont le retrait est inconditionnel.
-   - Si absent à VOTRE cadence → réarmer. **Vérifier la bonne cadence** (`*/5` pour executors z.ai) — un re-arm `*/2`/`*/3`/`*/4` résiduel = cadence superseded.
-   - **Cleanup stale job (anti-double-fire)** : si un job `/executor` existe à la MAUVAISE cadence (ex: `*/4` résiduel de l'ère 4h, ou `*/2` de l'ère 2h-conditionnel), `CronDelete`-le **AVANT** de `CronCreate` le bon — sinon les deux firent (`:41` à 4h + 5h = overlap 0, 20 = double-fire 2×/jour). `CronList` pour lister les IDs, `CronDelete <id>` sur le stale.
-   - Session-only, auto-expire 7j — doit être vérifié/réarmé à chaque session
-   - Poster `[INFO]` si réarmé ou schtask retirée (pour traçabilité)
-7. **Garde mandats-résultat (outcome mandates — escalade user 16/10, po-2025)** :
-   - Un **mandat-résultat** = un RÉSULTAT mesurable confié à la lane (« Mistral Vibe tire ~10 €/j »), pas une tâche. Il vit dans `memory/outcome-mandates.md` de la mémoire per-machine de la lane (indexé dans MEMORY.md) : une entrée par mandat avec **métrique, instrument de mesure, seuil vert, escalade**. Optionnel — une lane sans mandat ne change rien à son cycle.
-   - **À CHAQUE cycle** : si le fichier existe, mesurer chaque mandat **avant la sélection de tâche** (Phase 2).
-   - Si un mandat est **dégradé** : (1) le cycle se **repriorise sur le mandat avant tout dispatch** ; (2) escalade dashboard à **chaque cycle** tant que dégradé — pas une fois ; (3) fermeture **uniquement sur métrique verte ou stand-down user explicite** — **une réponse d'ASK n'est JAMAIS une fermeture de mandat**.
-   - **Incident fondateur (po-2025, 2 mois, 5+ interventions user, dizaines de relances)** : famine Mistral Vibe — régime convenu ~10 €/j, réalité 0,5 €/j puis 0 €/j pendant des jours ; détectée à CHAQUE reprise par le USER, jamais par la lane, parce qu'aucune tâche n'échouait : le harnais traitait des tâches, pas le résultat confié. La garde renverse la charge — c'est la métrique du mandat qui ouvre le cycle, pas le dispatch reçu.
-
-Si un outil critique manque : signaler via dashboard workspace `[CRITICAL]` et STOP.
-
-**Reference :** `.claude/rules/tool-availability.md`
+Si un outil critique manque : dashboard workspace `[CRITICAL]` et STOP.
 
 ---
 
@@ -108,154 +70,59 @@ Executer en parallele quand possible :
 
 1. **RooSync inbox (OBLIGATOIRE, EN PREMIER)** : `roosync_messages(action: "inbox", status: "unread")`
 2. **Dashboard workspace** : `roosync_dashboard(action: "read", type: "workspace", section: "intercom", intercomLimit: 20)`
-3. **GitHub Issues ouvertes** : lire le **total**, puis la liste, et **comparer les deux** :
-   `gh api -X GET search/issues -f q="repo:jsboige/roo-extensions is:issue is:open" --jq .total_count` puis `gh issue list --repo jsboige/roo-extensions --state open --limit 100 --json number,title,labels`
-   - **PIEGE `--limit` (bug #2509, #5568)** : `gh issue list --limit 15` retourne les **15 issues les PLUS RECENTES**, PAS un echantillon representatif. Si les 15 dernieres sont toutes `needs-approval`/meta, l'agent conclut faussement « pool draine, 0 tache » alors que des dizaines d'issues actionnables existent plus bas dans la liste. **TOUJOURS `--limit 100` — c'est un PLANCHER, pas le backlog** : `--limit 100` ne rend jamais plus de 100 items, or le backlog ouvert a depasse ce plafond (194 le 20/12, #5568 ; 16 actionnables invisibles au-dela des 100). **Nombre rendu < total lu ⇒ liste tronquee** (en pratique : nombre rendu == 100, le plafond) : lire les pages REST suivantes `gh api "repos/jsboige/roo-extensions/issues?state=open&per_page=100&page=N"` (ecarter les items portant `pull_request` ; champs REST `updated_at`, `assignees`) ou passer par le picker 3 urnes (REST pagine). **Nombre rendu == total lu ⇒ liste complete** — rien a lire au-dela. Ne jamais rapporter le nombre rendu comme « issues ouvertes ».
-   - **Filtrage actionnable (cote agent, apres recuperation)** : ne retenir que les issues portant un label actionnable — `approved`, `bug`, `investigation` — et **exclure** `needs-approval`, `deferred`, `blocked-on-gate`, `epic`, `frozen` (gel par decision, #3381). Compter ce sous-ensemble filtre, pas la liste brute.
-   - **Conclusion « pool draine » INTERDITE** sans avoir verifie le backlog filtre complet (priorites Phase 2 ci-dessous). Un cycle IDLE ne se justifie que si le sous-ensemble actionnable est reellement vide.
+3. **GitHub Issues ouvertes** — lire le **total** puis la liste, **comparer les deux** : `gh api -X GET search/issues -f q="repo:jsboige/roo-extensions is:issue is:open" --jq .total_count` puis `gh issue list --repo jsboige/roo-extensions --state open --limit 100 --json number,title,labels`.
+   - **PIEGE `--limit`** (#2509, #5568) : `--limit 15` = les 15 PLUS RECENTES. **TOUJOURS `--limit 100`, un PLANCHER pas le backlog** : `rendu < total lu` ⇒ tronquee (en pratique rendu == 100) ⇒ pages REST `gh api "repos/jsboige/roo-extensions/issues?state=open&per_page=100&page=N"` (ecarter `pull_request`) ou picker 3 urnes ; `rendu == total` ⇒ complete. Ne jamais rapporter le rendu comme « issues ouvertes ».
+   - **Actionnables** : `approved`, `bug`, `investigation` ; exclure `needs-approval`, `deferred`, `blocked-on-gate`, `epic`, `frozen`. « Pool draine » INTERDIT sans le backlog filtre complet.
 4. **PRs ouvertes (ANTI-DOUBLE-CLAIM)** : les DEUX depots (#3407) — `gh pr list --state open --limit 50 --json number,title,headRefName --repo jsboige/roo-extensions` puis idem `--repo jsboige/jsboige-mcp-servers`
 5. **Git state** : `git log --oneline -5`
-6. **Canal agrege (case 19, #3833)** : si `~/.roo-state-manager/fleet-view/last-check.json` existe, lire son `verdict` (et `readers.*.error`). `attention` → relayer au dashboard `[WARN]` avec les sieges/machines nommes ; `instrument` → `[WARN]` aussi (rien n'a ete mesure). Producteur : `scripts/diagnostic/run-fleet-view-check.py`, tache planifiee `roo-fleet-view-check`. Fichier absent = tache non installee sur ce siege : le dire, ne rien conclure.
+6. **Canal agrege (case 19, #3833)** : `~/.roo-state-manager/fleet-view/last-check.json` → lire `verdict` (et `readers.*.error`) : `attention` → `[WARN]` dashboard, sieges/machines nommes ; `instrument` → `[WARN]` aussi ; absent = tache non installee, le dire.
 
-**Resume concis (10 lignes max) :**
-```
-Machine: {name} | Git: {hash} | MCPs: {OK/KO}
-RooSync: {Y non-lus} | Dashboard: {X messages recents}
-Issues ouvertes: {Z} | PRs ouvertes: {P} ({branches})
-Taches assignees: {liste courte}
-```
+**Resume concis (10 lignes max)** : `Machine: {name} | Git: {hash} | MCPs: {OK/KO}` · `RooSync: {Y non-lus} | Dashboard: {X recents}` · `Issues ouvertes: {Z} | PRs ouvertes: {P} ({branches})` · `Taches assignees: {liste}`.
 
 ---
 
 ### Phase 2 : Selection de Tache (automatique)
 
-**Algorithme par priorite decroissante :**
+**Priorites decroissantes :** 1. Instructions directes RooSync du coordinateur · 2. Issue GitHub Machine={MA_MACHINE} dans Project #67 · 3. Issue Machine=Any non reclamee · 4. Issue avec TODO detaille sans Machine · 5. Bug ouvert reproductible · 6. Issue "In Progress" sans activite recente · 7. **Catalogue idle tasks** (#1417 ; [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md) § Idle) · 8. **PR review (fallback #1713)** : `/pr-review`.
 
-1. Instructions directes RooSync du coordinateur
-2. Issue GitHub avec Machine={MA_MACHINE} dans Project #67
-3. Issue GitHub avec Machine=Any non reclamee
-4. Issue GitHub avec TODO detaille sans Machine assignee
-5. Bug ouvert reproductible
-6. Issue "In Progress" sans activite recente
-7. **Catalogue idle tasks** (voir ci-dessous — #1417)
-8. **PR review (fallback #1713)** : Lancer `/pr-review` pour reviser les PRs ouvertes en attente
-
-**ANTI-DOUBLE-CLAIM (OBLIGATOIRE avant chaque tache) :**
-
-Avant de travailler sur une issue, verifier qu'aucune PR ouverte ne la couvre deja :
+**ANTI-DOUBLE-CLAIM (OBLIGATOIRE avant chaque tache)** — frontiere de mot sur le numero, les DEUX depots :
 
 ```bash
-# Les DEUX depots — une PR submodule vit dans jsboige/jsboige-mcp-servers,
-# invisible au check single-repo (trou #3407 : #1091 ouverte 26 h, non vue).
-# Frontiere de mot sur le numero : --search GitHub est flou (mesure 05/09 :
-# "#34" ramene des PRs sans rapport) et "#109" matche "#1091" sans elle.
 for R in jsboige/roo-extensions jsboige/jsboige-mcp-servers; do
   gh pr list --repo "$R" --state open --json number,author,title \
     --jq '.[] | select(.title | test("#<issue-number>([^0-9]|$)"))'
 done
 ```
 
-Si une PR existe deja (dans l'un des deux) → **SKIP l'issue** + rapporter `[INFO] Issue #X deja couverte par PR #Y, skip`.
-
-Cross-checker aussi avec les branches wt/ actives : si une branche `wt/*-{issue-keyword}` existe avec une PR ouverte, ne pas dupliquer.
-
-**Si AUCUNE tache disponible (priorites 1-6)** : Executer les idle tasks ci-dessous puis fallback PR review.
-
-> **Garde-fou anti-faux-drain (#2509)** : avant de declarer « aucune tache disponible », confirmer que le **backlog filtre complet** (total `search/issues` lu et toutes les pages couvertes — pages REST au-dela de `--limit 100` ou picker 3 urnes — + labels actionnables, Phase 1 etape 3) a bien ete examine — pas seulement les 15 issues les plus recentes. Les priorites 3-5 (Machine=Any, TODO detaille, bug reproductible) sont quasi toujours servies par ce backlog. Passer aux idle tasks UNIQUEMENT si ce sous-ensemble est genuinement vide.
+PR existante (l'un des deux) → **SKIP** + `[INFO] Issue #X deja couverte par PR #Y, skip`. Cross-checker les branches `wt/*`. **AUCUNE tache (1-6)** : idle tasks puis PR review. **Anti-faux-drain (#2509)** : « aucune tache disponible » exige le backlog filtre complet vu.
 
 #### Picker 3 urnes — option avancee (#3675, ADR 016 ; rework #4103)
 
-Pour les cycles ou le pool est suspecte etire (notamment en executeur isole sans coordinateur frais), preferer le **picker 3 urnes** au bare `gh issue list` :
-
 ```bash
-# Liste ordonnee de K candidats distincts (defaut --top 5), graine derivee machine+creneau UTC
-python scripts/scheduling/pick_idle_grain.py --dry-run --json
-
-# Re-tirage (graine decalee, compat) si le tirage doit etre rejoue
-python scripts/scheduling/pick_idle_grain.py --reroll --json
+python scripts/scheduling/pick_idle_grain.py --dry-run --json   # K candidats, graine machine+creneau UTC
+python scripts/scheduling/pick_idle_grain.py --reroll --json    # re-tirage
 ```
 
-Le picker collecte **une fois par depot en REST** (`gh api repos/{repo}/issues`, pagine — le quota
-GraphQL flotte n'est plus consomme), scanne **les 2 depots** (anti-double-claim #3407), repartit dans
-3 urnes ponderees (`grain` 7 / `umbrella` 2 / `delivered` 1), et rend une **liste ordonnee de K
-candidats tires sans remise** (`--top K`, defaut 5) : **parcours la liste jusqu'au premier candidat
-sans claim** — libelle rendu : `AUCUN CLAIM (activite non mesuree)`. Le tirage lit les claims, jamais
-le dashboard : « sans claim » ne dit rien de l'occupation reelle du grain (#23500). Un candidat
-portant un claim etranger actif (ADR 017, peremption 24 h), une etiquette de lane `myia-*` autre que
-la tienne, ou **une issue deja portee par une PR ouverte** est ecarte, avec la raison rendue dans la
-sortie. Cette derniere exclusion (decision ai-01 du 25/10) lit le **titre** de la
-PR et ses **references de fermeture** de corps (`Closes/Fixes/Resolves #N`) — pas une mention nue :
-mesure du jour, la forme large ecartait #3962 et #2428 que le bump #4353 cite sans les livrer. Tous
-les K pris → elargissement au pool entier ; rien de libre → verdict `ALL_CLAIMED` (exit 0, ni
-IDLE_REAL ni ERROR).
-`IDLE-REAL` reste declenche UNIQUEMENT si toutes les urnes sont vides ; la sortie `--json` rend
-`machine`, `seed`, `slot` (tracabilite du tirage) et `unlabelled_open` (issues prenables sans
-etiquette d'urne — le trou visible pour le coordinateur). **Fail-closed :** toute panne gh (exit
-non-nul, timeout, JSON invalide — collecte OU verification de claim) rend un verdict `ERROR` avec
-**exit 2** — un instrument muet ne declare jamais le pool vide, ni un claim illisible un grain libre ;
-reparer gh puis relancer. Toujours pas de filtre machine par flag (ADR 016) : les exclusions lisent
-des donnees qui existent (claims, etiquettes), la machine vient de `COMPUTERNAME`. Le pre-claim
-`check_issue_claim.py NNN --claim` avant edition reste LA barriere — le picker ne la remplace pas.
-Chaque candidat de la sortie porte son champ `repo` : relire le corps avec `gh issue view NNN --repo
-<candidate.repo>` — un meme numero existe dans les deux depots avec des corps differents (18/10 :
-#92 servi OPEN cote mcp-servers, lu avec le corps ferme « Safari » cote roo-extensions).
-**Detail et rationale :** ADR 016.
-
-#### Catalogue Idle Tasks (#1417)
-
-Quand aucune issue GitHub n'est assignable, executer ces taches productives dans l'ordre :
-
-| # | Tâche | Type | Description | Contraintes |
-|---|-------|------|-------------|-------------|
-| I1 | Worktree/Branch cleanup | ACTIF | Detecter branches `wt/` orphelines >48h (PR merged/closed), nettoyer worktrees | `git worktree list` + `gh pr list` |
-| I2 | Submodule drift check | READ-ONLY | Verifier `mcps/internal` vs dernier commit merged upstream. Signaler si >1 commit behind | Rapport dashboard `[WARN]` si drift |
-| I3 | Heartbeat health patrol | READ-ONLY | `roosync_inventory(type: "machines")` (presence dashboard, inventory ≥ v4.2.0) — relever les machines dans `unknownMachines` (aucune activite dashboard < 8 h ; absence de signal, pas panne confirmee) | Signaler silencieuses `[WARN]` |
-| I4 | Config drift patrol | READ-ONLY | `roosync_compare_config()` entre machines, signaler divergences MCP/modes | Claude only |
-| I5 | Doc freshness check | READ-ONLY | Verifier TOUTE la doc — `docs/`, `.claude/rules/`, `.claude/skills/`, `.roo/`, `roo-config/` — chemins references existent encore | Poster `[FRICTION]` si cassé |
-| I6 | TODO/FIXME audit | READ-ONLY | Scanner `TODO`, `FIXME`, `HACK` dans le code. Recouper avec issues existantes | Creer issue pour non-trackés |
-| I7 | Memory freshness audit | READ-ONLY | Verifier entrées MEMORY.md >30j sans MAJ | Signaler potentiellement obsoletes |
-| I8 | Stale build artifacts | ACTIF | Scanner `build/` pour .js/.d.ts sans .ts source | Sous submodule seulement |
-
-**Regle :** Max 2 idle tasks par cycle. Poster resultat sur dashboard (`[DONE]` ou `[INFO]`). Issue staleness patrol INTERDIT sans arbitrage utilisateur (priorite 6 couvre si issue genuinely stale). Fermeture d'issue INTERDITE sans arbitrage utilisateur (voir `.claude/rules/issue-closure.md`).
+REST pagine, 2 depots, 3 urnes (`grain` 7 / `umbrella` 2 / `delivered` 1), K candidats sans remise (`--top`, defaut 5) : parcourir jusqu'au premier sans claim (libelle `AUCUN CLAIM` = activite non mesuree) ; le tirage lit les claims, jamais le dashboard : « sans claim » ne dit rien de l'occupation reelle du grain (#23500). Ecarte claim etranger actif (ADR 017), etiquette `myia-*` etrangere, issue portee par une PR ouverte (titre + `Closes/Fixes/Resolves #N`). Tout pris → elargissement au pool ; rien de libre → `ALL_CLAIMED` (exit 0). `IDLE-REAL` seulement si toutes les urnes sont vides. **Fail-closed : panne gh → `ERROR` + exit 2**. Pas de filtre machine par flag (ADR 016). Pre-claim `check_issue_claim.py NNN --claim` avant edition = LA barriere. Champ `repo` du candidat : relire `gh issue view NNN --repo <candidate.repo>`. **Detail :** ADR 016.
 
 #### Test de fin de cycle — verifier AVANT de basculer en idle (#3675, ADR 016)
-
-Le vocabulaire d'idle (« backlog draine », « idle honnete ») peut etre contournable par label.
-Avant de basculer sur le catalogue I1-I8, executer le **test de fin de cycle** base sur le RESULTAT :
 
 ```bash
 python scripts/scheduling/test_cycle_end.py --since-hours 24 --json
 ```
 
-- **PASS + backlog_grain=0** : urne grain REELLEMENT vide (0 issue approved/bug/investigation), I1-I8 legitimes.
-- **PASS + prs_delivered_fleet>0** : au moins une PR livree par la flotte dans la fenetre, grain transforme.
-- **FAIL** (exit 1) : backlog grain >0 MAIS 0 livraison. **Echec de methode** — reprendre Phase 2 (relire
-  le picker, prendre un grain reel), NE PAS basculer en I1-I8.
-- **ERROR** (exit 2) : panne instrument gh (fail-closed). Aucun verdict de fond — reparer gh puis relancer.
+- **PASS + backlog_grain=0** : urne grain REELLEMENT vide → idle legitime. **PASS + prs_delivered_fleet>0** : PR livree par la flotte.
+- **FAIL** (exit 1) : backlog grain >0 MAIS 0 livraison — **echec de methode** : reprendre Phase 2, NE PAS basculer en idle. **ERROR** (exit 2) : panne gh — reparer puis relancer.
 
-**Portee FLOTTE assumee :** les PRs comptees sont celles de toute la flotte (l'auteur gh est un
-compte partage, le champ Machine vit dans le Project #67). La conformite de TA lane passe par la
-discipline `[CLAIMED]`/`[DONE]` dashboard, pas par cet instrument. En cas de divergence avec le
-picker, c'est ce test qui fait foi.
-
-Ce test remplace le controle par vocabulaire par un controle par sortie. Il ne supprime pas le cap IDLE 3
-(#2185), il le double d'un garde-fou resultat.
-
-**Qui / Type / Contraintes (legende #1417) :** ce catalogue est le **versant Claude** (ce skill `executor` = agent Claude Code). Toutes les taches I1-I8 sont executables par Claude sauf restriction explicite en colonne *Contraintes* (ex. I4 = `Claude only`). Le **versant Roo** equivalent (patrouilles idle du scheduler) vit dans [`.roo/scheduler-workflow-executor.md`](../../../.roo/scheduler-workflow-executor.md) Option 2 — I2 (submodule drift) et I6 (TODO/FIXME) y sont desormais mirror. *Type* = `ACTIF` (modifie l'etat : commit/cleanup) ou `READ-ONLY` (diagnostic + rapport dashboard seulement).
+**Portee FLOTTE** : PRs comptees = toute la flotte ; la conformite de TA lane passe par `[CLAIMED]`/`[DONE]` dashboard. Ce test fait foi sur le picker. Il double le cap IDLE 3 (#2185). **Catalogue I1-I8 et regles (max 2/cycle ; patrouille d'issues stagnantes INTERDITE sans arbitrage utilisateur ; fermeture d'issue : `issue-closure.md` ; versant Roo) :** [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md) § Idle.
 
 ---
 
 ### Phase 3 : Execution Autonome
 
-Pour chaque tache selectionnee, executer le cycle complet :
+Pour chaque tache : (1) **Investigation** ; (2) **Implementation** ; (3) **Validation** : `npm run build && npx vitest run` (JAMAIS `npm test`) ; (4) **Commit + PR** : worktree → commit → PR (regle PR-mandatory) ; (5) **Rapport** : dashboard workspace `[DONE]` + commentaire GitHub.
 
-1. **Investigation** : Lire le code, comprendre l'architecture
-2. **Implementation** : Ecrire le code, tester incrementalement
-3. **Validation** : `npm run build && npx vitest run` (JAMAIS `npm test`)
-4. **Commit + PR** : Worktree → commit → PR (regle PR-mandatory)
-5. **Rapport** : Dashboard workspace `[DONE]` + commentaire GitHub
-
-**`always-pick-next` reste obligatoire** : si une candidate est bloquee, l'exclure avec `WAIT_FOR` + `RESUME_WHEN`, puis prendre une autre tache actionnable. Le signal de reprise declenche un reexamen ; il n'accorde aucune autorisation.
+**`always-pick-next` reste obligatoire** : candidate bloquee → l'exclure avec `WAIT_FOR` + `RESUME_WHEN`, puis prendre une autre tache actionnable. Le signal de reprise declenche un reexamen ; il n'accorde aucune autorisation.
 
 ---
 
@@ -264,131 +131,74 @@ Pour chaque tache selectionnee, executer le cycle complet :
 ### Canal principal : Dashboard workspace
 
 ```javascript
-// Rapporter progression
-roosync_dashboard(action: "append", type: "workspace", tags: ["DONE", "claude-interactive"], content: "...")
-
-// Rapporter blocage
-roosync_dashboard(action: "append", type: "workspace", tags: ["BLOCKED", "claude-interactive"], content: "...")
-
-// Signaler friction
-roosync_dashboard(action: "append", type: "workspace", tags: ["FRICTION", "claude-interactive"], content: "...")
-
-// Repondre a un [ASK]/[PROPOSAL]/[REQUEST] — notifie l'expediteur via mentions (#1956)
+roosync_dashboard(action: "append", type: "workspace", tags: ["DONE"|"BLOCKED"|"FRICTION", "claude-interactive"], content: "...")
+// Repondre a un [ASK]/[PROPOSAL]/[REQUEST] — notifie l'expediteur (#1956) :
 roosync_dashboard(action: "append", type: "workspace", tags: ["REPLY", "claude-interactive"],
-  mentions: [{ messageId: "<id-du-message-original>" }],
-  content: "...")
-
-// Accuser reception sans reponse substantielle (ACK seul)
-roosync_dashboard(action: "append", type: "workspace", tags: ["ACK", "claude-interactive"],
-  mentions: [{ messageId: "<id-du-message-original>" }],
-  content: "...")
+  mentions: [{ messageId: "<id-du-message-original>" }], content: "...")
 ```
 
-**Regle mentions (#1956 niveau 1) :** Quand tu reponds a un message tagge `[ASK]`/`[PROPOSAL]`/`[REQUEST]` (ou tout message qui attend une reponse), TOUJOURS inclure `mentions: [{ messageId: "..." }]` avec l'id du message original. Cela notifie l'expediteur via RooSync qu'il a une reponse a lire — sans cela, l'expediteur n'a aucun signal et la boucle de coordination se rompt. Detail complet (`userId` vs `messageId` XOR, crossPost, dedup) : [`docs/harness/reference/intercom-v3-mentions.md`](../../../docs/harness/reference/intercom-v3-mentions.md).
-
-### Communication Roo (meme machine)
-
-- Dashboard workspace pour coordination
-- Si MCP dashboard indisponible (GDrive offline) : INTERCOM local comme LAST RESORT (DEPRECATED)
+**Regle mentions (#1956)** : repondre a un `[ASK]`/`[PROPOSAL]`/`[REQUEST]` (ou message attendant une reponse) = TOUJOURS `mentions: [{ messageId: "..." }]` ; sans cela la boucle se rompt. Detail (`userId` vs `messageId` XOR, crossPost, dedup) : [`intercom-v3-mentions.md`](../../../docs/harness/reference/intercom-v3-mentions.md). Si MCP dashboard indisponible uniquement : INTERCOM local (DEPRECATED).
 
 ---
 
 ## Regles Critiques
 
 ### Autonomie maximale
-- **NE PAS** demander "Que dois-je faire ?"
-- **`always-pick-next`** : selectionner une autre tache actionnable lorsqu'une candidate est bloquee ; ne pas retraiter cette candidate avant son `RESUME_WHEN`.
-- L'utilisateur intervient pour : arbitrages, decisions irreversibles
+- **NE PAS** demander "Que dois-je faire ?" — l'utilisateur intervient pour : arbitrages, decisions irreversibles.
+- **`always-pick-next`** : autre tache actionnable si une candidate est bloquee ; ne pas la retraiter avant son `RESUME_WHEN`.
 
 ### Ledger turn-local et observateur unique (#3647)
 
-- Tenir un **ledger turn-local** : `candidate`, `state`, `WAIT_FOR`, `RESUME_WHEN`, `observer`, `evidence`. Aucun nouveau stockage persistant.
-- Avant un sweep speculatif, solder chaque obligation en vol en `done`, `blocked` avec reprise nommee, ou `handed-off` avec destinataire.
-- Reutiliser les lectures du tour ; rafraichir seulement apres mutation pertinente, acteur independant pertinent, ou frontiere de securite. La frontiere de securite est enumeree une fois, pour tous les porteurs : `docs/harness/global-rules-detail.md` § « Lectures de securite (jamais retirees) ».
+- **Ledger turn-local** : `candidate`, `state`, `WAIT_FOR`, `RESUME_WHEN`, `observer`, `evidence`. Aucun stockage persistant nouveau. Avant un sweep speculatif, solder chaque obligation en vol : `done`, `blocked` avec reprise nommee, ou `handed-off` **avec destinataire**.
+- Reutiliser les lectures du tour ; rafraichir seulement apres mutation pertinente, acteur independant pertinent, ou frontiere de securite — enumeree une fois pour tous les porteurs : `docs/harness/global-rules-detail.md` § « Lectures de securite (jamais retirees) ».
 - Une condition asynchrone a **un seul observateur**. Aucun polling parallele si `Monitor`, une tache de fond ou `gh run watch -i 180` notifiera deja ; couvrir `success`, `failure`, `cancelled`, `timeout` et terminaison inattendue.
-- Attribuer d'abord par `session_id`, puis machine ; distinguer `parent_session_id` et `subagent_id` quand disponibles. Machine-only ne prouve pas la cause.
+- Attribuer d'abord par `session_id`, puis machine ; distinguer `parent_session_id` et `subagent_id`. Machine-only ne prouve pas la cause.
 - Messages : **3-5 lignes par defaut**, sauf decision, blocage ou preuve qui exige davantage.
 
 ### Tests
-- `npx vitest run` (JAMAIS `npm test` — bloque en mode watch)
-- Build obligatoire apres toute modification TypeScript
-- Ne JAMAIS committer du code qui ne passe pas les tests
+- `npx vitest run` (JAMAIS `npm test` — watch) ; build obligatoire apres toute modification TypeScript ; ne JAMAIS committer du code qui ne passe pas les tests.
 
-### Wakeup Cycle Cadence — PROVIDER-AWARE (#2203 ; unifiée 5h exécuteurs — mandat user 2026-12-15, 4h depuis les mandats des 2026-08-15/17 auparavant ; arbitrage user 2026-08-18 : cron INTERACTIF primaire)
+### Wakeup Cycle Cadence — PROVIDER-AWARE (#2203)
 
-**Cadence dépend du provider de la machine** (split initial 2026-07-20 : ai-01 Anthropic cher → ralentir ; executors z.ai moins chers → accélérer. **Du 2026-08-15/17 au 2026-12-15, l'utilisateur avait unifié les exécuteurs à 4h**, machine par machine — supersede le 2h-conditionnel ; **5h depuis le mandat du 2026-12-15**). `ScheduleWakeup` est clampé à `[60, 3600]s` → ne PEUT PAS porter un cycle multi-heures.
-
-**Arbitrage user 2026-08-18 (revert #3141)** : le cron vit dans la **session interactive** — les cycles doivent être retrouvables dans la conversation que l'utilisateur rouvre dans VS Code. La schtask `Claude-Executor-Cron` est **interdite** (sessions headless invisibles et indépendantes) ; une résiduelle du rollout #3141/#3161 se supprime puis se remplace par `CronCreate`. Relay web1 c.283 ; appliqué web1/po-2025/po-2024 le 18/08.
+`ScheduleWakeup` est clampe a `[60, 3600]s` → ne PEUT PAS porter un cycle multi-heures ; le cron vit dans la **session interactive** (arbitrage 2026-08-18), la schtask `Claude-Executor-Cron` est **interdite**.
 
 ```
-# Executors roo-extensions — 5h (mandat user 2026-12-15 ; 4h depuis les 15-17/08 auparavant) :
+# Executors roo-extensions — 5h (mandat user 2026-12-15) :
 CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)
 
-# ai-01 coordinateur (Anthropic) : ligne CronCreate canonique dans .claude/commands/coordinate.md
-# (§ « Wakeup Cycle Cadence », source unique — non recopiée ici).
-# minute 23 : hors :00/:30 — aux heures communes avec les exécuteurs (:41), les 18 min d'écart évitent le tir groupé.
-# Ne pas « corriger » :23 vers :41, ne pas décaler l'un pour « aérer » — c'est l'arbitrage.
+# ai-01 coordinateur : ligne canonique dans .claude/commands/coordinate.md § « Wakeup Cycle Cadence »
+# (source unique, non recopiee ici ; minute 23, hors :00/:30).
 ```
 
-| Machine | Provider | Cadence | Condition |
-|---------|----------|---------|-----------|
-| ai-01 (coordinateur) | Anthropic | ligne canonique de `coordinate.md` | Source unique : `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » (décision user datée + verbatim) ; minute `:23` (les exécuteurs sont à `:41`) |
-| po-2023/24/25/26, web1 (executors) | z.ai | **5h** | Mandat user 2026-12-15 (4h unifié par les mandates des 2026-08-15/17, qui supersedaient le 2h-conditionnel 2026-07-20) |
-
-- **Bar de production** : la cadence se mérite par un travail substantiel (fix/PR/review/investigation livrée), PAS par défaut. Si IDLE-storm répété → l'AUTO-STOP cap #2185 gère ; **NE PAS ajuster par timer adaptatif** (l'auto-régulation se fait via AUTO-STOP + WAKE-CLAUDE, pas via timer).
-- **Historique** : 3h-uniforme 2026-07-14 → provider split 2026-07-20 (2h-conditionnel exécuteurs) → **4h unifié 2026-08-15/17** (mandates user directs aux 5 machines : po-2024 c.227 + re-confirmation 17/08, po-2023, po-2025, web1 — cron IDs visibles dans les [DONE] dashboard) → brief schtask rollout #3141/#3161 (17-18/08) → **arbitrage user 2026-08-18 : retour au CronCreate interactif**, schtask executor-cron interdite (motif : continuité conversationnelle dans VS Code). **Exécuteurs à 4h du 15/08 au 15/12, puis 5h (mandat user 2026-12-15).** La cadence du coordinateur ai-01 a sa propre chaîne de décisions user (depuis le 03/09) : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md). **L'asymétrie coordinateur / exécuteurs est l'état voulu — ne pas « réaligner » l'un sur l'autre dans un sens ni dans l'autre ; aux heures communes, la minute (`:23` coord / `:41` exécuteurs) sépare les tirs de 18 min.**
-- **Session-only**, auto-expire 7j. **Phase 0 vérifie** à chaque cycle que le cron est actif à VOTRE cadence provider et le réarme si besoin (#2539).
-- **Cap 3-IDLE** (#2185) → executors z.ai : 3 cycles × 5h = 15h avant AUTO-STOP.
-- **Override urgent : `[WAKE-CLAUDE]`** routé `machine:workspace` (début de ligne, dashboard append). Permet réveil immédiat sans attendre le tick cadence.
-- **NE PAS varier** l'intervalle selon « charge perçue » — l'auto-régulation se fait via AUTO-STOP + WAKE-CLAUDE, pas via timer adaptatif.
-- **NE PAS** ajouter un `ScheduleWakeup` par-dessus — cela réintroduirait un cycle plus court superseded.
+- **L'asymetrie coordinateur / executeurs est l'etat voulu** — ne pas realigner. Historique : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md), [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md).
+- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster par timer adaptatif** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles × 5h = 15h avant AUTO-STOP.
+- **Override urgent : `[WAKE-CLAUDE]`** route `machine:workspace` (debut de ligne, dashboard append). **NE PAS** ajouter un `ScheduleWakeup` par-dessus.
 
 ### Inactivity Cap (#2185)
-- Après **3 cycles consécutifs** sans tâche exécutée (IDLE au sens : aucune investigation/implémentation/validation commencée) → **arrêter la session** (ne PAS appeler `ScheduleWakeup`)
-- Poster `[IDLE] AUTO-STOP` sur le dashboard avec le nombre de cycles
-- La session sera relancée par le prochain `[WAKE-CLAUDE]` du coordinateur ou à la réouverture de VS Code par l'utilisateur (plus de schtask executor-cron — arbitrage 2026-08-18)
-- **Pourquoi :** Incident web1 (37.1 MB, 2417 lignes JSONL, 16+ cycles inactifs générant des messages redondants)
-- Un cycle où une tâche a été ne serait-ce qu'investigée (code lu, commentaire posté) compte comme actif
+- Apres **3 cycles consecutifs** sans tache executee (aucune investigation/implementation/validation commencee) → **arreter la session** (pas de `ScheduleWakeup`), poster `[IDLE] AUTO-STOP` avec le nombre de cycles ; relance par `[WAKE-CLAUDE]` ou reouverture de VS Code. Une tache ne serait-ce qu'investigee compte comme actif.
 
 ### Session Hygiene — Restart Cadence (#2532)
-- Une session **interactive** executor accumule ~30 KB/cycle (mesuré 10,3 MB / 7110 msgs sur 4 jours) → ralentissements MCP + risque de timeout
-- **Redémarrer la session interactive** après **~25 cycles** OU dès que `conversation_browser(action: "current")` rapporte **> 5 MB**
-- Workers **schedulés** (`claude -p`) = process frais par tâche → **non concernés**
-- La lecture dashboard est déjà bornée `section: "intercom", intercomLimit: 20` — **ne PAS descendre sous 20** (plancher #2306). Le levier est le restart, pas `intercomLimit`
+- Session **interactive** : ~30 KB/cycle → **redemarrer** apres **~25 cycles** OU des que `conversation_browser(action: "current")` rapporte **> 5 MB** ; workers `claude -p` non concernes. Lecture dashboard bornee `intercomLimit: 20` — **ne PAS descendre sous 20** (plancher #2306).
 
 ### PR obligatoire
-- Tout changement de code passe par worktree → PR → review → merge
-- Reference : `.claude/rules/pr-mandatory.md`
+- Tout changement : worktree → PR → review → merge. Reference : `.claude/rules/pr-mandatory.md`.
 
 ### Postcondition Git de fin de cycle (#3776)
 
-Avant l'append `[DONE]` final de la session, executer sur le **clone principal** (pas un worktree) :
-
-```bash
-python scripts/check_clean_cycle_exit.py
-```
-
-- **`PASS`** : joindre le verdict au `[DONE]`.
-- **Non-`PASS`** : traiter chaque signal avant de clore — preservation d'abord (archive + manifeste + SHA-256 hors depot), jamais de suppression sans preuve. Procedure : `docs/harness/reference/clean-cycle-exit.md`.
-- **Non applicable** (session sans mutation du depot, lecture seule) : motiver un `[SKIP-CHECK]` explicite dans le `[DONE]`.
-- Les worktrees de PR actifs suivent leur propre protocole (`.claude/rules/worktree-lifecycle.md`) — la postcondition ne les force pas sur `main`.
+Avant l'append `[DONE]` final, sur le **clone principal** (pas un worktree) : `python scripts/check_clean_cycle_exit.py`.
+- **`PASS`** : joindre le verdict au `[DONE]`. **Non-`PASS`** : traiter chaque signal avant de clore — preservation d'abord (archive + manifeste + SHA-256), jamais de suppression sans preuve ; procedure `docs/harness/reference/clean-cycle-exit.md`.
+- **Non applicable** (session sans mutation) : `[SKIP-CHECK]` motive dans le `[DONE]`. Les worktrees de PR actifs suivent `.claude/rules/worktree-lifecycle.md`.
 
 ---
 
 ## Outils Utilises
 
-- **Read/Write/Edit** : Code et fichiers
-- **Bash** : Git, hostname, build, tests
-- **roosync_dashboard** : Coordination cross-machine (CANAL PRINCIPAL)
-- **roosync_messages** : Messages inter-machines (inbox, send, mark_read, archive)
-- **conversation_browser** : Grounding conversationnel SDDD
-- **gh** CLI : Issues, PRs, Project #67
+**Read/Write/Edit** · **Bash** · **roosync_dashboard** (CANAL PRINCIPAL) · **roosync_messages** · **conversation_browser** · **gh** CLI (issues, PRs, Project #67).
 
 ---
 
 ## Invocation
 
 ```bash
-# Session executor
 /executor
 ```

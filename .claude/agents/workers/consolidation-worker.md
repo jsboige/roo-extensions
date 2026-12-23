@@ -1,6 +1,6 @@
 ---
 name: consolidation-worker
-description: Agent specialise pour executer des consolidations CONS-X completes. Integre la checklist de validation obligatoire (comptage avant/apres, retrait deprecated, tests). Connait les patterns de consolidation du projet roo-state-manager.
+description: Consolidations CONS-X complètes avec la checklist de validation obligatoire (comptage avant/après, retrait deprecated, tests). Connaît les patterns de consolidation du projet roo-state-manager.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 ---
