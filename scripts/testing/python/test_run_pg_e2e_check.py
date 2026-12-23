@@ -100,6 +100,10 @@ class RunnerContract(unittest.TestCase):
             self.assertTrue(transient(2, f"FATAL:  the database system is {state}"))
             self.assertTrue(transient(2, f"FATAL: the database system is {state}"))
             self.assertFalse(transient(0, f"FATAL:  the database system is {state}"))
+        missing_socket = 'psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: No such file or directory'
+        self.assertTrue(transient(2, missing_socket))
+        self.assertFalse(transient(0, missing_socket))
+        self.assertFalse(transient(2, 'connection to server on socket "/other" failed: No such file or directory'))
         self.assertFalse(transient(2, "ERROR: syntax error in migration"))
         self.assertFalse(transient(2, "FATAL: password authentication failed"))
         self.assertIn("for attempt in range(1, 6):", self.text)

@@ -269,8 +269,9 @@ def parse_vitest_report(path: Path, recorder: Recorder) -> None:
 
 
 def is_transient_pg_startup(returncode, output):
-    return returncode != 0 and "FATAL:" in output and any(
-        state in output for state in ("shutting down", "starting up")
+    return returncode != 0 and (
+        ("FATAL:" in output and any(state in output for state in ("shutting down", "starting up")))
+        or ('connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: No such file or directory' in output)
     )
 
 
