@@ -97,7 +97,7 @@ Descriptions dérivées de l'en-tête `.SYNOPSIS` de chaque script (source de v�
 | `claude/worktree-cleanup.ps1` | Nettoyage automatisé des worktrees orphelins, des branches locales périmées et des branches distantes mortes (#856, #1076, gardes suppression submodule #2772/#2123) — famille F3 : exécuté par la schtask `Roo-Worktree-Cleanup` (daily 02:00) et les skills debrief/git-sync |
 | `claude/install-worktree-cleanup-scheduled-task.ps1` | Installe (ou retire via `-Remove`) la schtask Windows `Roo-Worktree-Cleanup` (SYSTEM, daily 02:00) qui exécute `worktree-cleanup.ps1 -Force` (#895) — installeur de la famille F3 |
 | `claude/run-eval-harness.ps1` | Exécute `npm run eval:harness` (vitest eval-harness, Qdrant/PG réels) dans le checkout MAIN, parse les verdicts par scénario et poste le résumé sur le dashboard workspace via `claude -p` headless (modèle haiku) — jamais de build (#2609) |
-| `claude/install-eval-harness-scheduled-task.ps1` | Installe (ou retire via `-Remove`) la schtask `Roo-Eval-Harness-2609` (daily 03:37, utilisateur courant, non élevée) qui exécute `run-eval-harness.ps1` sur le checkout MAIN (#2609 Epic V1) |
+| `claude/install-eval-harness-scheduled-task.ps1` | Installe (ou retire via `-Remove`) la schtask `Roo-Eval-Harness-2609` (daily 18:37, utilisateur courant, non élevée) qui exécute `run-eval-harness.ps1` sur le checkout MAIN (#2609 Epic V1) |
 | `claude/worktree-cleanup.Tests.ps1` | Suite Pester 5 des garde-fous de sécurité de `worktree-cleanup.ps1` (9 scénarios : branches non poussées/mergées, dossiers orphelins dirty/vides/sans marqueur, worktree sous-module) — s'exécute en process enfant `powershell.exe` 5.1 sur une copie jetable |
 
 #### Stack worker Mistral Vibe (`scheduling/`, #3202)
