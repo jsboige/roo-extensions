@@ -273,6 +273,8 @@ exit 0
 
             # Faux curl (#5494) : journalise l'URL demandee (jamais un jeton) et repond
             # selon hidden.txt (logins qui repondent 404) et curl.mode (ok | 403 | down).
+            # Jamais `grep -iF` : le grep 3.0 de Git pour Windows s'arrete (134) sur -i avec -F
+            # (mesure sur ai-01, git 2.50.1) ; la casse est pliee par tr.
             $curlTemplate = @'
 #!/bin/sh
 DIR='__DIR__'
@@ -287,7 +289,7 @@ if [ "$mode" = 'down' ]; then exit 6; fi
 if [ "$mode" = '403' ]; then printf '403'; exit 0; fi
 login="${url##*/}"
 login=$(printf '%s' "$login" | sed 's/%5B/[/g; s/%5D/]/g' | tr 'A-Z' 'a-z')
-if [ -f "$DIR/hidden.txt" ] && grep -iFx -- "$login" "$DIR/hidden.txt" >/dev/null 2>&1; then
+if [ -f "$DIR/hidden.txt" ] && tr 'A-Z' 'a-z' < "$DIR/hidden.txt" | grep -Fx -- "$login" >/dev/null 2>&1; then
     printf '404'
 else
     printf '200'
