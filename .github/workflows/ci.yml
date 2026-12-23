@@ -916,6 +916,30 @@ jobs:
       - name: Run mcp-chain-healthcheck suite (#5209 review)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/mcp-chain-healthcheck.Tests.ps1 -CI
+      # #5661: NUnit results of the Pester steps above, for the pester-census job.
+      - name: Upload Pester results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results-${{ github.job }}
+          path: outputs/ci/pester
+          retention-days: 7
+          if-no-files-found: warn
+
+  # #5695: the second half of the suites above. One job ran the 50 of them in a row
+  # (850 to 868 s on 2026-12-23) and set the minimum duration of every PR; the cut
+  # is where the two halves take the same time (413 s and 415 s). A new
+  # suite goes to the shorter of the two jobs.
+  marshall-scripts-pester-2:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Checkout mcps/internal submodule only
+        run: git submodule update --init --force --depth=1 --recursive mcps/internal
+      - name: Install Pester
+        shell: pwsh
+        run: Install-Module Pester -Force -Scope CurrentUser
       # #5085: the orphan-kernel sweep STOPS processes by PID, so its verdict
       # (owner-based, not parent-based) must be pinned by a suite that runs on
       # a Windows host: its children are powershell.exe 5.1, and the installer
@@ -1119,7 +1143,7 @@ jobs:
   # census names the job it is missing.
   pester-census:
     runs-on: ubuntu-latest
-    needs: [scheduling-harness, marshall-scripts-pester, unit-pester]
+    needs: [scheduling-harness, marshall-scripts-pester, marshall-scripts-pester-2, unit-pester]
     if: always()
     steps:
       - name: Checkout repository

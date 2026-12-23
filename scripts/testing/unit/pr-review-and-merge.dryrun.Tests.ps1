@@ -122,6 +122,7 @@ Describe 'Merge guard dry-run without stdin (#5281)' -Skip:(-not $script:IsWindo
     { "name": "scheduling-harness", "status": "completed", "conclusion": "success" },
     { "name": "scheduling-rotate-harness", "status": "completed", "conclusion": "success" },
     { "name": "marshall-scripts-pester", "status": "completed", "conclusion": "success" },
+    { "name": "marshall-scripts-pester-2", "status": "completed", "conclusion": "success" },
     { "name": "unit-pester", "status": "completed", "conclusion": "success" },
     { "name": "sk-agent-inventory", "status": "completed", "conclusion": "success" },
     { "name": "pester-census", "status": "completed", "conclusion": "success" }

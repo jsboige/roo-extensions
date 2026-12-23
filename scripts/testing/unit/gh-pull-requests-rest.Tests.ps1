@@ -1056,7 +1056,7 @@ Describe 'Get-MergeGateVerdict — gates requises sur la tête d''une PR (#5579)
         # #5695 : les autres jobs de ci.yml, verts. Les tests ci-dessous portent sur les
         # quatre gates de #5579 ; ils ajoutent ces jobs pour ne pas les voir absents.
         $script:OtherCiJobs = @('changes', 'check-submodule-pointer', 'monitoring-tests', 'scheduling-harness',
-            'scheduling-rotate-harness', 'marshall-scripts-pester', 'unit-pester', 'sk-agent-inventory', 'pester-census')
+            'scheduling-rotate-harness', 'marshall-scripts-pester', 'marshall-scripts-pester-2', 'unit-pester', 'sk-agent-inventory', 'pester-census')
         $script:OtherCi = @($script:OtherCiJobs | ForEach-Object { & $script:GateRun $_ })
     }
 
@@ -1099,7 +1099,7 @@ Describe 'Get-MergeGateVerdict — gates requises sur la tête d''une PR (#5579)
     It 'job <Job> de ci.yml : rouge -> Failed, sauté -> Failed, en cours -> Pending, absent -> Missing (#5695)' -ForEach @(
         @{ Job = 'changes' }, @{ Job = 'check-submodule-pointer' }, @{ Job = 'monitoring-tests' },
         @{ Job = 'scheduling-harness' }, @{ Job = 'scheduling-rotate-harness' }, @{ Job = 'marshall-scripts-pester' },
-        @{ Job = 'unit-pester' }, @{ Job = 'sk-agent-inventory' }, @{ Job = 'pester-census' }
+        @{ Job = 'marshall-scripts-pester-2' }, @{ Job = 'unit-pester' }, @{ Job = 'sk-agent-inventory' }, @{ Job = 'pester-census' }
     ) {
         $rest = @($script:AllGates | ForEach-Object { & $script:GateRun $_ }) +
                 @($script:OtherCi | Where-Object { $_.Name -ne $Job })
