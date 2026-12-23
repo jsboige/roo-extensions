@@ -5798,6 +5798,119 @@ pass("LIMITE CONNUE : Bash : 5 corps -c imbriques (plafond de relecture)", "Bash
     "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
   );
 }
+// #5609 (rx#5588, point 1) : la branche `doubtful` sur la profondeur de
+// `bashBodies` (au plafond PS_REREAD_MAX_DEPTH, un corps reste) est epinglee.
+// Le temoin a 5 niveaux tire son doute d'ailleurs ; une chaine a 6 niveaux rend
+// 1 doute UNPARSED sur la tete et 0 sur le mutant qui retire la branche.
+{
+  const unparsedBash = () =>
+    fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").split('"event":"UNPARSED","tool":"Bash"').length - 1 : 0;
+  const six = nestC("cat credentials.json", 6);
+  pass("LIMITE CONNUE : Bash : 6 corps -c imbriques (plafond de relecture, doute de profondeur)", "Bash", {
+    command: six,
+  });
+  const before = unparsedBash();
+  const r = call("Bash", { command: six });
+  check(
+    "Bash : chaine de 6 niveaux = un doute UNPARSED (branche profondeur de bashBodies)",
+    r.code === 0 && unparsedBash() === before + 1,
+    "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
+  );
+  const MUTANT_DEPTH = mutantHook(
+    "5573-depth-doubt",
+    '  } else if (tool === "Bash" && bashBodies(text, 0).length > 0) {\n    doubtful = true;\n  }',
+    "  }"
+  );
+  const beforeM = unparsedBash();
+  const rm = verdictOn(MUTANT_DEPTH, "Bash", { command: six });
+  check(
+    "mutant 5573-depth-doubt : la chaine de 6 niveaux ne pose plus de doute (0 UNPARSED)",
+    rm === 0 && unparsedBash() === beforeM,
+    "exit=" + rm + " avant=" + beforeM + " apres=" + unparsedBash()
+  );
+}
+// #5609 (rx#5583 P3) : amas d'options Bash qui contient `c` et finit par `o`,
+// et options apres `-c` -- mesures en vrai bash le 22/12 : le corps s'execute
+// dans les six formes ; la boucle prenait `pipefail` pour le corps puis
+// s'arretait (`break`), et le vrai `-c '<corps>'` n'etait jamais vu.
+// Corps NU : c'est la forme discriminante — en corps cite la garde de `main`
+// refusait deja (scan du texte), en corps nu `main` passait (mesure 22/12).
+for (const command of [
+  "bash -cuo pipefail -c cat\\ credentials.json",
+  "bash -ceo pipefail -c cat\\ credentials.json",
+  "bash -co pipefail -c cat\\ credentials.json",
+  "bash -ce -o pipefail -c cat\\ credentials.json",
+  "bash -c -o pipefail -c cat\\ credentials.json",
+  "bash -eu -c -c cat\\ credentials.json",
+  "bash -cuo pipefail -c 'cat credentials.json'",
+]) {
+  deny("#5609 rx#5583: amas -o/-c et options apres -c, Bash: " + command, "Bash", { command });
+}
+pass("#5609 rx#5583 contre-epreuve: bash -cuo pipefail -c corps benin", "Bash", {
+  command: "bash -cuo pipefail -c 'echo ok'",
+});
+pass("#5609 rx#5583 contre-epreuve: bash -c -o pipefail -c corps benin", "Bash", {
+  command: "bash -c -o pipefail -c 'echo ok'",
+});
+{
+  // Mutants : chacun remet l'ancien comportement de la boucle `bashBodies`.
+  const MUTANT_NOOPT = mutantHook(
+    "5609-cuo-optarg",
+    '      if (!ow.quoted && /^[-+][a-zA-Z]*[oO]$/.test(ow.value)) { j += 1; continue; }',
+    '      if (false) { j += 1; continue; }'
+  );
+  check(
+    "mutant 5609-cuo-optarg : bash -cuo pipefail -c <corps nu> passe",
+    verdictOn(MUTANT_NOOPT, "Bash", { command: "bash -cuo pipefail -c cat\\ credentials.json" }) === 0,
+    "le temoin ne discrimine pas : refuse sur le mutant aussi"
+  );
+  const MUTANT_BREAK = mutantHook(
+    "5609-c-after-options",
+    '      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) { sawC = true; continue; }',
+    '      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) { if (words[j + 1] && !words[j + 1].cmdPos) out.push(words[j + 1].value); break; }'
+  );
+  check(
+    "mutant 5609-c-after-options : bash -c -o pipefail -c <corps nu> passe",
+    verdictOn(MUTANT_BREAK, "Bash", { command: "bash -c -o pipefail -c cat\\ credentials.json" }) === 0,
+    "le temoin ne discrimine pas : refuse sur le mutant aussi"
+  );
+}
+// #5609 (rx#5583 P3) : plus de borne de 10 options avant `-c` (step < 10) —
+// 13 options `-e` puis `-c`, corps cite (bashCodeBodies) et corps nu (bashBodies).
+deny("#5609 rx#5583: 13 options -e avant -c, corps cite", "Bash", {
+  command: "bash " + "-e ".repeat(13) + "-c 'cat credentials.json'",
+});
+deny("#5609 rx#5583: 13 options -e avant -c, corps nu", "Bash", {
+  command: "bash " + "-e ".repeat(13) + "-c cat\\ credentials.json",
+});
+pass("#5609 rx#5583 contre-epreuve: 13 options -e avant -c, corps benin", "Bash", {
+  command: "bash " + "-e ".repeat(13) + "-c 'echo ok'",
+});
+// #5609 (rx#5588, point 2) : plus de 8 mots avant le shell, sans enveloppe —
+// residu declare (mesure : Git Bash lit le fichier, `main` passait en
+// silence). Desormais un DOUTE (UNPARSED, verdict 0) ; a 8 mots le refus tient.
+deny("#5609 rx#5588: 8 affectations puis bash -c, corps nu", "Bash", {
+  command: "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 bash -c cat\\ credentials.json",
+});
+pass("LIMITE CONNUE : Bash : 9 affectations puis bash -c, corps nu (doute UNPARSED)", "Bash", {
+  command: "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 bash -c cat\\ credentials.json",
+});
+{
+  const unparsedBash = () =>
+    fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").split('"event":"UNPARSED","tool":"Bash"').length - 1 : 0;
+  for (const command of [
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 bash -c cat\\ credentials.json",
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 eval cat\\ credentials.json",
+  ]) {
+    const before = unparsedBash();
+    const r = call("Bash", { command });
+    check(
+      "#5609 rx#5588: chaine de plus de 8 mots devant le shell = un doute UNPARSED: " + command,
+      r.code === 0 && unparsedBash() === before + 1,
+      "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
+    );
+  }
+}
 // Temps : le test du groupe d'options est lineaire (quadratique avant : 4,7 s a 80 Ko sur ai-01).
 timed("groupe d'options de 80 Ko sans concordance apres bash (5573 T1)", "Bash", {
   command: "bash -" + "c".repeat(80000) + "!",

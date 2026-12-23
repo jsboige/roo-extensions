@@ -4842,19 +4842,26 @@ function bashCommandWord(words, k) {
     return false;
   }
   // Chaine plus longue que la borne (8 mots) : une enveloppe vue suffit, comme
-  // avant la revue du 21/12.
-  return sawWrapper;
+  // avant la revue du 21/12. Sans enveloppe, la position n'est pas tranchee —
+  // `A=1 … I=9 bash -c 'cat <cible>'` lit en vrai shell (rx#5588, point 2) :
+  // on rend un DOUTE (`"doubt"`), journal `UNPARSED`, sans refus (le verdict ne
+  // change pas, le residu est nomme au journal).
+  if (sawWrapper) return true;
+  return "doubt";
 }
 // Profondeur de recursion des substitutions de commande relevees par bashWords
 // (`"$( … "$( … )" … )"`). Au-dela, la substitution n'est plus relue.
 const BASH_SUBST_MAX_DEPTH = 4;
 function bashBodies(text, level) {
   const out = [];
+  out.doubt = false;
   const nested = [];
   const words = bashWords(text, nested);
   for (let k = 0; k < words.length; k++) {
     const w = words[k];
-    if (!bashCommandWord(words, k)) continue;
+    const verdict = bashCommandWord(words, k);
+    if (verdict === "doubt") { out.doubt = true; continue; }
+    if (!verdict) continue;
     const base = w.value.replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.exe$/, "");
     if (base === "eval") {
       const parts = [];
@@ -4863,26 +4870,35 @@ function bashBodies(text, level) {
       continue;
     }
     if (!BASH_SHELL_PROGS.has(base)) continue;
-    for (let j = k + 1, step = 0; j < words.length && step < 12; step += 1) {
+    // #5609 (rx#5583, P3) : un amas qui contient `c` n'est PAS la fin de la
+    // lecture — bash accepte encore des options apres `-c` (`-c -o pipefail -c
+    // '<corps>'`, `-cuo pipefail -c '<corps>'`, `-eu -c -c '<corps>'`, mesurés
+    // le 22/12 en vrai bash : le corps s'execute). On marque `sawC` et on
+    // continue ; le PREMIER mot qui n'est pas une option est le corps. Le test
+    // `o`/`O` passe AVANT `c` : `-cuo` se termine par `o` et prend le mot
+    // suivant comme valeur (`pipefail`), ce n'etait pas le corps. Plus de
+    // borne de 12 mots : la boucle s'arrete au premier mot de commande ou non
+    // option (cout lineaire, `j` avance de 1 ou 2 a chaque tour).
+    let sawC = false;
+    for (let j = k + 1; j < words.length; j += 1) {
       const ow = words[j];
       if (ow.cmdPos) break;
+      // Groupe finissant par `o`/`O` (`-euo pipefail`, `-eo pipefail`, `-cuo
+      // pipefail`) ou `+o` : l'option prend le mot suivant comme valeur
+      // (relecture rx#5583, revue 6439390897 -- meme boucle, corps nu ici).
+      if (!ow.quoted && /^[-+][a-zA-Z]*[oO]$/.test(ow.value)) { j += 1; continue; }
       // Lineaire : `^-[a-zA-Z]*c[a-zA-Z]*$` etait quadratique sur un mot long
       // sans concordance (`-ccc…c!` : 4,7 s a 80 Ko sur ai-01).
-      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) {
-        const bw = words[j + 1];
-        // Corps NU ou CITE : `bw.value` est deja le mot que le bash exterieur
+      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) { sawC = true; continue; }
+      if (!ow.quoted && (ow.value.charAt(0) === "-" || ow.value.charAt(0) === "+")) continue;
+      if (sawC) {
+        // Corps NU ou CITE : `ow.value` est deja le mot que le bash exterieur
         // passe (guillemets et echappements retires). Un corps cite qui porte
         // un guillemet echappe rend ainsi le corps INTERIEUR tel quel
         // (`bash -c "cat cred\"entials.json\""` -> `cat cred"entials.json"`,
         // lu en vrai shell, q.out Q2/Q5 ; mesure 21/12).
-        if (bw && !bw.cmdPos) out.push(bw.value);
-        break;
+        out.push(ow.value);
       }
-      // Groupe finissant par `o`/`O` (`-euo pipefail`, `-eo pipefail`) ou `+o` :
-      // l'option prend le mot suivant comme valeur (relecture rx#5583, revue
-      // 6439390897 -- meme boucle, corps nu ici).
-      if (!ow.quoted && /^[-+][a-zA-Z]*[oO]$/.test(ow.value)) { j += 2; continue; }
-      if (!ow.quoted && (ow.value.charAt(0) === "-" || ow.value.charAt(0) === "+")) { j += 1; continue; }
       break;
     }
   }
@@ -4892,6 +4908,7 @@ function bashBodies(text, level) {
     for (let k = 0; k < nested.length; k++) {
       if (!nested[k]) continue;
       const inner = bashBodies(nested[k], (level || 0) + 1);
+      if (inner.doubt) out.doubt = true;
       for (let q = 0; q < inner.length; q++) out.push(inner[q]);
     }
   }
@@ -5144,30 +5161,36 @@ function bashCodeBodies(text) {
   let m;
   while ((m = progs.exec(text)) !== null) {
     let i = skipSpaces(m.index + m[0].length);
-    for (let step = 0; step < 10 && i < n && (text[i] === "-" || text[i] === "+"); step++) {
+    // #5609 (rx#5583, P3) : `sawC` au lieu d'un `break` au premier amas qui
+    // contient `c` ; le test `o`/`O` AVANT `c` (`-cuo pipefail -c '<corps>'`
+    // prenait `pipefail` pour le corps puis s'arretait). Plus de borne de 10
+    // options : une longue chaine d'options avant `-c` (`step < 10`, residu
+    // de la revue) etait sautee en silence.
+    let sawC = false;
+    while (i < n && (text[i] === "-" || text[i] === "+")) {
       let j = i;
       while (j < n && !/\s/.test(text[j])) j += 1;
       const opt = text.slice(i, j);
       j = skipSpaces(j);
-      // Lineaire a dessein : `^-[a-zA-Z]*c[a-zA-Z]*$` est quadratique sur un
-      // mot long sans concordance (`-ccc…c!`), et cette passe tourne sur
-      // chaque commande Bash.
-      if (/^-[a-zA-Z]+$/.test(opt) && opt.includes("c")) {
-        if (text[j] === "'" || text[j] === '"') {
-          const r = readBody(j);
-          if (r.body !== null) out.push(r.body);
-        }
-        break;
-      }
+      // Option qui prend la valeur en argument separe : `-o pipefail`,
+      // `-euo pipefail` (groupe finissant par `o`), `-cuo pipefail`,
+      // `+o pipefail`.
       if (/^[-+][a-zA-Z]*[oO]$/.test(opt)) {
-        // option qui prend la valeur en argument separe : `-o pipefail`,
-        // `-euo pipefail` (groupe finissant par `o`), `+o pipefail`
         let k = j;
         while (k < n && !/\s/.test(text[k])) k += 1;
         i = skipSpaces(k);
         continue;
       }
+      // Lineaire a dessein : `^-[a-zA-Z]*c[a-zA-Z]*$` est quadratique sur un
+      // mot long sans concordance (`-ccc…c!`), et cette passe tourne sur
+      // chaque commande Bash.
+      if (/^-[a-zA-Z]+$/.test(opt) && opt.includes("c")) sawC = true;
       i = j;
+    }
+    // Premier mot non-option : le corps cite quand `-c` a ete vu.
+    if (sawC && i < n && (text[i] === "'" || text[i] === '"')) {
+      const r = readBody(i);
+      if (r.body !== null) out.push(r.body);
     }
   }
   // `eval '<corps>'` / `eval "<corps>"` : eval est un mot-cle de bash.
@@ -5530,6 +5553,9 @@ function scanCommandText(text, tool, depth) {
   // ai-01 6439317288, mineur : parite avec la branche PowerShell ci-dessus).
   if (tool === "Bash" && d < PS_REREAD_MAX_DEPTH) {
     const bodies = bashBodies(text, 0);
+    // #5609 (rx#5588 point 2) : chaine de plus de 8 mots devant le shell, sans
+    // enveloppe — la position n'est pas tranchee, doute signale (UNPARSED).
+    if (bodies.doubt) doubtful = true;
     for (let k = 0; k < bodies.length; k++) {
       const inner = scanCommand(bodies[k], "Bash", d + 1);
       if (inner.hit) return { hit: inner.hit, doubtful: false };

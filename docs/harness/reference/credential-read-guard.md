@@ -2225,6 +2225,11 @@ Remède, additif et borné à l'outil `Bash` :
     n'ouvre rien : `echo sudo bash -c cat\ …` et `eval sudo bash -c cat\ …` passent — `echo`
     imprime, `eval` recolle ses arguments avec des blancs —, comme sur `main` (la tête de PR les
     refusait). `coproc X bash -c …` passe aussi : bash(1) prend `X` pour la commande.
+    **Au-delà de 8 mots sans enveloppe** (#5609, rx#5588 point 2) : la position n'est pas tranchée
+    et la commande passe en silence alors que Git Bash lit le fichier (`A=1 … I=9 bash -c cat\
+    credentials.json`) — la tête le laissait déjà passer. Désormais un **doute** est posé
+    (`doubtful`, journal `UNPARSED`, verdict 0) ; à 8 affectations le refus tient, à 9 non
+    (témoin `LIMITE CONNUE` + doute compté).
   - **Substitutions de commande** : `"$( … )"`, `` `…` `` (entre guillemets doubles ou nus) et le
     corps d'un `eval` qui en porte une (`eval "echo $(bash -c …)"`) sont relevés par `bashWords`
     et relus comme commande Bash, bornés à 4 niveaux (`BASH_SUBST_MAX_DEPTH`) ; au plafond de
@@ -2233,6 +2238,12 @@ Remède, additif et borné à l'outil `Bash` :
     tentatives (`BASH_SUBST_SCAN_FAILS`) : coût linéaire.
   - **Groupe d'options** : `bash -euo pipefail -c …`, `-eo pipefail`, `+o pipefail` — une option
     finissant par `o`/`O` consomme le mot suivant comme valeur, comme le shell, `+o`/`+O` compris.
+    **#5609 (rx#5583 point 3)** : l'amas qui contient `c` ne termine plus la lecture, et le test
+    `o`/`O` passe AVANT `c` — `bash -cuo pipefail -c '<corps>'`, `-ceo pipefail -c`, `-co pipefail
+    -c`, `-ce -o pipefail -c`, `-c -o pipefail -c`, `-eu -c -c` (mesurés en vrai bash le 22/12 : le
+    corps s'exécute ; la boucle prenait `pipefail` pour le corps puis s'arrêtait). La borne de 10
+    options avant `-c` (`step < 10`, `bashCodeBodies`) et de 12 mots (`bashBodies`) est retirée :
+    une longue chaîne d'options avant `-c` (`-e` × 13) était sautée en silence.
   - **Test du `-c` linéaire** : `^-[a-zA-Z]+$` puis présence d'un `c` remplace
     `^-[a-zA-Z]*c[a-zA-Z]*$`, quadratique sur un mot long sans concordance (bloqueur de la
     revue : 4,7 s à 80 Ko sur ai-01, 14,3 s sur po-2027 sous la forme en étoile).
@@ -2248,7 +2259,9 @@ Remède, additif et borné à l'outil `Bash` :
     (`bash -c cat$'\x20'credentials.json`) aussi ; une chaîne de plus de 4 corps `-c` imbriqués
     (`bash -c "bash -c \"…\""` × 5, qui lit en vrai shell) passe — 4 niveaux sont refusés, et au
     plafond la présence d'un corps `-c` pose `doubtful` (journal `UNPARSED`). Ces formes passent
-    sur `main` comme sur la tête 5538625e ; témoins `LIMITE CONNUE`.
+    sur `main` comme sur la tête 5538625e ; témoins `LIMITE CONNUE`. La branche `doubtful` sur la
+    profondeur est épinglée par une chaîne à **6 niveaux** (#5609, rx#5588 point 1 : 1 doute
+    `UNPARSED` sur la tête, 0 sur le mutant qui retire la branche).
 - **Différentiel** (po-2027, 21/12, garde `main` `dbcc83a2` vs tête #5573, in-process) : référentiel
   de 15 043 commandes Bash — 0 refus levé, 4 nouveaux refus tous sur des chaînes aléatoires
   (« untagged » : un `eval` qui recolle des mots, un antislash échappant un blanc ou un antislash
