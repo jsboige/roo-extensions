@@ -99,6 +99,7 @@
 | **Meta-analyste (rule)** | Rule slim (role, 7 analyses productives, HARD REJECT). Loaded par `start-meta-audit.ps1` | `../coordinator-specific/meta-analyst-rule.md` |
 | **Meta-analyste (detailed)** | Workflow etapes 0-5, MCP snippets, HARD REJECT, differences Roo | `../coordinator-specific/meta-analyst-detailed.md` |
 | **Cycle du coordinateur (playbook)** | Ce qui justifie les règles de `.claude/commands/coordinate.md` : provenance, paroles du user, mesures, incidents fondateurs (balayage des dettes, chef d'équipe, sortie de tour, self-merge). Ne prescrit rien de plus que la commande | `../coordinator-specific/coordinator-cycle-playbook.md` |
+| **`/coordinate` (procédures détaillées)** | Procédures longues et gabarits retirés du corps de la commande, ré-attaché après chaque condensation (#5627) : audit de config, champs `roo-schedulable`, traces scheduler, santé des environnements, changement de profil, gabarit d'arbitrage, urgences, texte complet du merge auto-écrit. Plafond du corps : `coordinate-command-budget.Tests.ps1` | `../coordinator-specific/coordinate-command-detailed.md` |
 | **Agents inventory** | 20 subagents + 9 skills + 5 commands (Claude Code) | `agents-inventory.md` |
 | **Bots directory** | Hermes (po-2026) + NanoClaw (ai-01), cron coverage 4×/hour, wake-on-demand | `bots-directory.md` |
 | **conversation_browser (guide+detail)** | Point d'entree `list`, actions, detailLevel, summarize_type, anti-patterns | `conversation-browser-detailed.md` |
