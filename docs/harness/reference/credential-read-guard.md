@@ -313,6 +313,26 @@ résolu que là où `Git\usr\bin` est dans le PATH (route Git Bash).
   « combinaison » (4 du commentaire, 4 de la famille, 1 déjà refusé) + 4 contre-épreuves ; 2 mutants
   (`5589-caret-suffix` — suffixe littéral `.exe`/`.com`, chargé (exit 0) — tué par les 16 témoins
   suffixe ; `5589-cd-stripped` — `cdsCmd = cds` — tué par 4 témoins combinaison).
+- **Revue ai-01 du 23/12 (rx#5668, 6472740047) — `<` collé au verbe à circonflexe (#5323 + #5589)** :
+  la regarde de `CMD_CARET_VERB_RE` n'avait pas de `<`, alors que celle de `VERB_HEAD` l'a depuis
+  #5323 : `cmd /c "more<.env"` était refusé, `cmd /c "mo^re<.env"` passait et cmd.exe lit le fichier
+  (le nom collé devient l'entrée standard du programme). Correctif : `<` dans la regarde
+  (`[\s"'\\\`(<|)]`), le segment du verbe commençant sur le `<` s'ouvre comme la redirection collée de
+  #5323. **Repro po-2027** (vrai hook ; cmd.exe 10.0.26100, PowerShell 5.1, pwsh 7, Git Bash, fixture
+  synthétique) : 13 formes 0 sur la tête `ccc02276` → 2 — les 4 de la revue (`mo^re<.env`,
+  `more^.com<.env`, `more.^com<.env`, `c^at^.exe<.env`) sous PowerShell et sous Git Bash (`cmd //c`),
+  plus `c^at<.env`, `c^at^.e^xe<.env`, `mo^re< .env` (des deux outils) et `cmd //c mo^re<.env` nu ;
+  toutes lisent. `c^at^.exe` n'est résolu que là où `Git\usr\bin` est dans le PATH (marqueur imprimé
+  avec le PATH hérité de Git Bash, « n'est pas reconnu » sans). Contre-épreuves (0) : `cmd /c
+  "mo^re<package.json"` et `cmd //c "mo^re<package.json"` (fichier ordinaire, lu), `cmd /c echo
+  mo^re<.env` (`echo` ne lit pas son entrée), `mo^re^<.env` et `c^at^<.env` (le circonflexe devant
+  `<` l'échappe : programme `more<.env` inconnu, rien n'est lu). Mutant `5668-caret-lt` (regarde sans
+  `<`), chargé (`node --check`), tué par les 13 refus.
+- **Effet assumé** (revue du 23/12, accepté) : depuis le `<` dans la regarde de `VERB_HEAD`, un
+  littéral où un verbe est suivi de `<` est refusé — `echo "cat<.env"`, `grep -rn "cat<.env" docs/`
+  (0 sur `main` `d0737ba4`, 2 sur le train `ccc02276` et sur cette correction) : même sur-refus que
+  `echo "cat .env"`, déjà refusé sur `main`. Témoins `SUR-REFUS ASSUME`.
+
 ## Guillemets dans le mot d'un verbe ou d'un opérande, et NEL entre les deux (#5591)
 
 Deux écritures encore lues par un shell réel passaient la garde. **Dans le mot** : sous PowerShell, un
@@ -329,7 +349,8 @@ JavaScript — même famille que #5603, côté corps PowerShell cette fois. Cons
   (celle que le shell forme en retirant les guillemets), relue par `scanCommand` sous le **même**
   outil et la même profondeur. Un mot est remplacé quand il porte un guillemet **après** son premier
   caractère (un mot entièrement cité reste intact), que tous ses segments cités sont fermés, que leur
-  contenu est simple (`\w . : + ~ @ * ? / -` — ni blanc, ni `$`, ni accent grave, ni autre guillemet),
+  contenu est simple (`\w . : + ~ @ * ? / -` — ni blanc, ni `$`, ni accent grave, ni autre guillemet —
+  antislash admis sous PowerShell seulement, revue ai-01 du 23/12 sur rx#5668 : `QW_PLAIN_PS_RE`),
   et que sa partie nue ne porte ni `$` ni accent grave (ni antislash sous Git Bash : la `\c` de bash
   vaut `c`). **Sous PowerShell** un mot qui commence par un guillemet n'est **pas** recollé (mesure
   ci-dessous) ; sous Git Bash les deux écrits le sont. La vue n'a plus de mot à remplacer : pas de
@@ -386,6 +407,23 @@ JavaScript — même famille que #5603, côté corps PowerShell cette fois. Cons
     `cat<NEL>.env` (rc=127), `;<NEL>cat .env` (erreur de syntaxe).
 - **Refusé** : les **93** formes de la classe (72 guillemets, 21 NEL) rendent 2 ; chacune rendait 0 sur
   `main` (`66ffef3d`). Par famille dans la suite : `S5591_GLUE_NEW`, `S5591_NEL_NEW`.
+- **Revue ai-01 du 23/12 (rx#5668, 6472740047) — antislash dans le segment cité** : sous PowerShell
+  l'antislash est un caractère ordinaire **dans un segment cité** aussi. `Get-Content
+  .\.cl"aude\settings.json"` (chemin relatif ou absolu, guillemets doubles ou simples :
+  `gc .\.cl'aude\settings.json'`) et `Get-Content .cl"audish\config.json"` lisent (PowerShell 5.1 et
+  pwsh 7) et passaient sur `main` comme sur la tête `ccc02276` : le segment cité `aude\settings.json`
+  n'était pas simple (`QW_PLAIN_RE` n'a pas d'antislash), le mot restait non recollé ; avec `/` à la
+  place, la tête refusait déjà. Correctif : `QW_PLAIN_PS_RE` admet l'antislash quand `ps` est vrai, et
+  seulement là (dans un mot bash il change la valeur). **Repro po-2027** (vrai hook, PowerShell 5.1,
+  pwsh 7, Git Bash, fixture synthétique) : 6 formes 0 sur la tête → 2 — les 4 de la revue, plus 2 à
+  travers une enveloppe PowerShell ouverte sous l'outil Bash (`powershell -NoProfile -Command
+  'Get-Content .\.cl"aude\settings.json"'` et `pwsh -NoProfile -c '…'` lisent : le corps est relu
+  sous l'outil PowerShell, même correctif). Contre-épreuves (0, inchangées) : `Get-Content
+  .\s"rc\index.js"` (fichier ordinaire, lu), `Test-Path .\.cl"aude\settings.json"` (aucune lecture) ;
+  sous Git Bash le mot à antislash n'est pas recollé (`quotedWordView`), et `cmd //c type
+  .cl"audish\config.json"` comme `cat .cl"audish\config.json"` (qui lit en vrai Git Bash) étaient
+  déjà refusés sur la tête. Mutant `5668-ps-backslash` (antislash hors du jeu simple), chargé
+  (`node --check`), tué par les 6 refus.
 - **Passe, sur mesure** : `"Get-Cont"ent" .env`, `cmd /c "mo"re .env`, `gc -Pa"th" .env`,
   `Get-Content "credential"s.json`, `Get-Content 'credential$()s.json'` (littéral entre guillemets
   simples, contre-épreuve du commentaire 1), `gc ".'+'env"`, `gc<NEL>x.txt`, `Get-Date<NEL>gc .env`,
@@ -2203,8 +2241,12 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
     mutant est une copie du hook avec un seul remplacement exact) : `export` retiré de
     `SHELL_ASSIGN_AT_RE` → STDIN88 ; `(?:\.exe)?` retiré de `PS_PROGRAM_VALUE_RE` → STDIN90 ;
     relais `cat` restreint de `relayStage` → STDIN92 (`cat -`) et STDIN93 (`cat -v`) ; `(` retiré
-    du préfixe de `SHELL_EVAL_AT_RE` → STDIN97 ; `PS_EVAL_MAX_DEPTH` à 0 → STDIN99 et STDIN101
-    (`eval` dans un `eval`, tuyau puis hérédoc). STDIN94 (`cat -A`) est un **refus supposé** : en
+    du préfixe de `SHELL_EVAL_AT_RE` → STDIN97 ; `PS_EVAL_MAX_DEPTH` à 0 → STDIN134, STDIN135 et
+    STDIN136 (le littéral porté par un `eval` amont). **Corrigé le 23/12** (revue ai-01 sur rx#5668) :
+    le texte disait STDIN99 et STDIN101 ; à 0 ces deux-là restent refusés — autre route, les
+    événements `eval` de `scanPsStdin` (mesure po-2027 du 23/12 ; le mutant `5571-eval-depth0` est
+    dans la suite : il laisse passer 134 à 136 et garde 99 et 101). STDIN94 (`cat -A`) est un **refus
+    supposé** : en
     vrai bash, `$` en fin de ligne casse l'instruction. Sans cible, passent (STDIN89, STDIN91,
     STDIN95, STDIN96, STDIN98, STDIN100, STDIN102). Chaque mutant rejoué contre la suite complète
     de la branche l'a tournée **rouge** en nommant son témoin ; de même pour le mutant de la pile
@@ -2493,6 +2535,13 @@ Remède, additif et borné à l'outil `Bash` :
   `<` dans la regarde de `VERB_HEAD` (`cat<.env`, `cat< .env`, `cat</tmp/x/.env`, `head<.env`,
   `type<.env` PowerShell, `ca` + `\` + LF + `t<.env`). 7 refus + 2 contre-épreuves + `cat>.env` (passe)
   + effet-assumé PowerShell + échelle de temps #5323 (5 témoins). Après correctif : 31/31.
+- **Revue ai-01 du 23/12 sur rx#5668 (6472740047)** : deux lectures fermaient le périmètre des issues
+  du train — `<` collé au verbe à circonflexe (§ #5589 ci-dessus) et antislash dans un segment cité
+  sous PowerShell (§ #5591) ; doc corrigée sur le mutant de `PS_EVAL_MAX_DEPTH` ; mutants facultatifs
+  ajoutés (`5668-caret-lt`, `5668-ps-backslash`, `review-6448-group-open` — les 12 témoins
+  STDIN103-112, 115, 116 repassent à 0 dessus ; une variante qui ne vidait pas `chain` laissait
+  STDIN116 refusé, mesure 23/12 — et `5571-eval-depth0`) ; effet assumé `echo "cat<.env"` consigné.
+  Suite : 3 044 assertions (2 968 + 76).
 
 ## Mesure à 7 jours (critère d'acceptation 5)
 

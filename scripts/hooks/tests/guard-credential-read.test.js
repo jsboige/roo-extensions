@@ -6909,6 +6909,200 @@ timed("20 000 NEL puis lecture (S5591T03)", "PowerShell", {
 timed("20 000 NEL, sans lecture (S5591T04)", "PowerShell", {
   command: NEL.repeat(20000) + "zzz",
 }, 0);
+// --- Revue ai-01 du 23/12 (rx#5668, 6472740047) : circonflexe + `<` colle,
+// et antislash dans un segment cite sous PowerShell ---------------------------
+// Mesure sur la tete `ccc02276`, po-2027 le 23/12 (vrai hook ; cmd.exe
+// 10.0.26100, PowerShell 5.1, pwsh 7, Git Bash ; fixture synthetique sous
+// .tmp, marqueur SYNTH-MK57-*) : les 13 formes `R5668_CARET_DENY` et les 6
+// formes `R5668_PS_BACKSLASH_DENY` LISENT le fichier temoin et la garde sortait
+// 0. Apres correctif : refusees.
+//   - cmd.exe : le `<` manquait dans la regarde de `CMD_CARET_VERB_RE` (il est
+//     dans celle de `VERB_HEAD` depuis #5323) : `cmd /c "more<.env"` etait
+//     refuse, `cmd /c "mo^re<.env"` passait. `c^at^.exe` n'est resolu que la ou
+//     `Git\usr\bin` est dans le PATH (marqueur imprime avec le PATH herite de
+//     Git Bash ; « n'est pas reconnu » sans). `mo^re^<.env` / `c^at^<.env` ne
+//     lisent rien : le circonflexe y echappe le `<` (contre-epreuves).
+//   - PowerShell : l'antislash est un caractere ordinaire DANS un segment cite
+//     (`QW_PLAIN_RE` ne l'avait pas) ; avec `/` la tete refusait deja.
+//   - Meme lecture depuis l'outil Bash a travers une enveloppe PowerShell (le
+//     corps est relu sous l'outil PowerShell) : 2 formes.
+const R5668_Q = '"';
+const R5668_CARET_DENY = [
+  ["cmd /c, mo^re< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "mo^re<.env" + R5668_Q],
+  ["cmd /c, more^.com< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "more^.com<.env" + R5668_Q],
+  ["cmd /c, more.^com< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "more.^com<.env" + R5668_Q],
+  ["cmd /c, c^at^.exe< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "c^at^.exe<.env" + R5668_Q],
+  ["cmd /c, c^at< sans suffixe (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "c^at<.env" + R5668_Q],
+  ["cmd /c, c^at^.e^xe< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "c^at^.e^xe<.env" + R5668_Q],
+  ["cmd /c, mo^re< avec espace (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "mo^re< .env" + R5668_Q],
+  ["cmd //c, mo^re< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "mo^re<.env" + R5668_Q],
+  ["cmd //c, more^.com< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "more^.com<.env" + R5668_Q],
+  ["cmd //c, more.^com< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "more.^com<.env" + R5668_Q],
+  ["cmd //c, c^at^.exe< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "c^at^.exe<.env" + R5668_Q],
+  ["cmd //c, mo^re< nu (Git Bash)", "Bash", "cmd //c mo^re<.env"],
+  ["cmd //c, mo^re< avec espace (Git Bash)", "Bash", "cmd //c " + R5668_Q + "mo^re< .env" + R5668_Q],
+];
+for (const [name, tool, command] of R5668_CARET_DENY) {
+  deny("revue rx#5668, circonflexe + < colle : " + name, tool, { command });
+}
+const R5668_PS_BACKSLASH_DENY = [
+  ['Get-Content .\\.cl"aude\\settings.json"', "PowerShell"],
+  ['Get-Content C:\\nope\\.cl"aude\\settings.json"', "PowerShell"],
+  ["gc .\\.cl'aude\\settings.json'", "PowerShell"],
+  ['Get-Content .cl"audish\\config.json"', "PowerShell"],
+  ["powershell -NoProfile -Command 'Get-Content .\\.cl\"aude\\settings.json\"'", "Bash"],
+  ["pwsh -NoProfile -c 'Get-Content .\\.cl\"aude\\settings.json\"'", "Bash"],
+];
+for (const [command, tool] of R5668_PS_BACKSLASH_DENY) {
+  deny("revue rx#5668, antislash dans un segment cite : " + tool + " " + JSON.stringify(command), tool, { command });
+}
+// Contre-epreuves : fichiers ordinaires (lus, hors cible), aucune lecture.
+const R5668_PASS = [
+  ["PowerShell", "cmd /c " + R5668_Q + "mo^re<package.json" + R5668_Q],
+  ["Bash", "cmd //c " + R5668_Q + "mo^re<package.json" + R5668_Q],
+  ["PowerShell", 'Get-Content .\\s"rc\\index.js"'],
+  ["PowerShell", 'Test-Path .\\.cl"aude\\settings.json"'],
+  ["PowerShell", "cmd /c " + R5668_Q + "mo^re^<.env" + R5668_Q],
+  ["PowerShell", "cmd /c " + R5668_Q + "c^at^<.env" + R5668_Q],
+  ["PowerShell", "cmd /c echo mo^re<.env"],
+];
+for (const [tool, command] of R5668_PASS) {
+  pass("revue rx#5668, contre-epreuve : " + tool + " " + JSON.stringify(command), tool, { command });
+}
+// « et seulement là » : sous Bash, cette correction ne recolle pas un mot a
+// antislash — ces deux formes etaient deja refusees sur la tete `ccc02276` (autre
+// passe) et le restent ; `cat .cl"audish\config.json"` lit pourtant en vrai Git
+// Bash (marqueur mesure).
+deny("revue rx#5668, verdict de la tete garde (Bash, cmd) : cmd //c type .cl\"audish\\config.json\"", "Bash", {
+  command: 'cmd //c type .cl"audish\\config.json"',
+});
+deny("revue rx#5668, verdict de la tete garde (Bash, cat) : cat .cl\"audish\\config.json\"", "Bash", {
+  command: 'cat .cl"audish\\config.json"',
+});
+const qwvR5668 = qwv('.cl"audish\\config.json"', "PowerShell");
+check(
+  "revue rx#5668 : quotedWordView recolle l'antislash du segment cite sous PowerShell",
+  qwvR5668.changed === true && qwvR5668.text === ".claudish\\config.json",
+  JSON.stringify(qwvR5668)
+);
+check(
+  "revue rx#5668 : quotedWordView ne recolle pas l'antislash du segment cite sous Git Bash",
+  qwv('.cl"audish\\config.json"', "Bash").changed === false
+);
+// Effet assume accepte par la revue (point b) : la branche 2 de VERB_PATTERN
+// (un guillemet, puis la tete du verbe) voit `cat<` dans un litteral — meme
+// sur-refus que `echo "cat .env"`, refuse sur `main` (d0737ba4, mesure 23/12).
+// Ces deux formes passaient sur `main` ; refusees depuis le `<` de VERB_HEAD
+// (tete ccc02276) et sur cette correction.
+deny("revue rx#5668, SUR-REFUS ASSUME : echo \"cat<.env\" (Bash)", "Bash", { command: 'echo "cat<.env"' });
+deny("revue rx#5668, SUR-REFUS ASSUME : grep -rn \"cat<.env\" docs/ (Bash)", "Bash", {
+  command: 'grep -rn "cat<.env" docs/',
+});
+// Mutants : un par correctif ; chaque temoin de la famille doit repasser a 0.
+const MUTANT_5668_CARET = mutantHook(
+  "5668-caret-lt",
+  "(<|)]|[,;=^/]+\\s+|$)",
+  "(|)]|[,;=^/]+\\s+|$)"
+);
+check(
+  "#5668 mutant caret loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5668_CARET], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, tool, command] of R5668_CARET_DENY) {
+  check(
+    "#5668 mutant caret (regarde sans <) laisse passer : " + name,
+    verdictOn(MUTANT_5668_CARET, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+const MUTANT_5668_BS = mutantHook(
+  "5668-ps-backslash",
+  "const QW_PLAIN_PS_RE = /^[\\w.:+~@*?\\/\\\\-]*$/;",
+  "const QW_PLAIN_PS_RE = /^[\\w.:+~@*?\\/-]*$/;"
+);
+check(
+  "#5668 mutant ps-backslash loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5668_BS], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [command, tool] of R5668_PS_BACKSLASH_DENY) {
+  check(
+    "#5668 mutant ps-backslash (antislash hors du jeu simple) laisse passer : " + tool + " " + JSON.stringify(command),
+    verdictOn(MUTANT_5668_BS, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Facultatif (a) de la revue : la revue 6448030280 demandait un mutant qui remet
+// `upStart = -1` a l'ouverture d'un groupe. Le mutant remet a l'ouverture les
+// trois affectations du code d'avant 66a59190 (`upStart`, `upEnd`, `chain`) :
+// les 12 temoins STDIN103-112, 115, 116 repassent a 0 dessus (12/12 mesures
+// par la revue ; une variante qui ne vidait pas `chain` laissait STDIN116
+// refuse -- mesure 23/12).
+const MUTANT_6448_GROUP = mutantHook(
+  "review-6448-group-open",
+  "st.inherited[st.depth] = st.upStart >= 0 ? { start: st.upStart, end: st.upEnd, chain: st.chain } : null;",
+  "st.upStart = -1; st.upEnd = -1; st.chain = [];"
+);
+check(
+  "revue 6448 mutant group-open loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_6448_GROUP], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+const R6448_X = "Get-Content <# x #> .env";
+const R6448_W = [
+  ["STDIN103", "echo '" + R6448_X + "' | ( pwsh -Command - )"],
+  ["STDIN104", "echo '" + R6448_X + "' | { pwsh -Command - ; }"],
+  ["STDIN105", "echo '" + R6448_X + "' | ( pwsh -c - )"],
+  ["STDIN106", "echo '" + R6448_X + "' | ( exec pwsh -Command - )"],
+  ["STDIN107", "echo '" + R6448_X + "' | ( timeout 5 pwsh -Command - )"],
+  ["STDIN108", "echo '" + R6448_X + "' | ( pwsh -Command - ) > out.txt"],
+  ["STDIN109", "true && echo '" + R6448_X + "' | ( pwsh -Command - )"],
+  ["STDIN110", "cat <<'B' | ( pwsh -Command - )\n" + R6448_X + "\nB"],
+  ["STDIN111", "echo '" + R6448_X + "' | ( ( pwsh -Command - ) )"],
+  ["STDIN112", "echo '" + R6448_X + "' | ( eval 'pwsh -Command -' )"],
+  ["STDIN115", "echo '" + R6448_X + "' | ( echo hi; pwsh -Command - )"],
+  ["STDIN116", "echo '" + R6448_X + "' | ( cat - | pwsh -Command - )"],
+];
+for (const [label, command] of R6448_W) {
+  check(
+    "revue 6448 mutant group-open (upStart remis a -1 a l'ouverture) laisse passer " + label,
+    verdictOn(MUTANT_6448_GROUP, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Revue ai-01, point 3 : la doc disait « PS_EVAL_MAX_DEPTH a 0 -> STDIN99 et
+// STDIN101 ». Mesure po-2027 du 23/12 : avec la constante a 0, STDIN99 et
+// STDIN101 restent refuses (autre route : les evenements `eval` de
+// scanPsStdin) ; ce sont STDIN134, 135 et 136 qui passent. Le mutant fixe la
+// phrase corrigee de la doc.
+const MUTANT_5571_DEPTH0 = mutantHook("5571-eval-depth0", "const PS_EVAL_MAX_DEPTH = 3;", "const PS_EVAL_MAX_DEPTH = 0;");
+check(
+  "revue rx#5668 mutant depth0 loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5571_DEPTH0], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [label, command] of [
+  ["STDIN134", "X='echo Get-Content <# x #> .env'; eval '$X' | pwsh -Command -"],
+  ["STDIN135", "eval 'echo Get-Content <# x #> .env' | pwsh -Command -"],
+  ["STDIN136", 'eval \'eval "echo Get-Content <# x #> .env"\' | pwsh -Command -'],
+]) {
+  check(
+    "revue rx#5668 mutant depth0 laisse passer " + label,
+    verdictOn(MUTANT_5571_DEPTH0, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+for (const [label, command] of [
+  ["STDIN99", 'eval "eval \'echo \\"Get-Content <# x #> .env\\" | pwsh -Command -\'"'],
+  ["STDIN101", 'eval "eval \'pwsh -Command -\' <<\'B\'\nGet-Content <# x #> .env\nB"'],
+]) {
+  check(
+    "revue rx#5668 mutant depth0 : " + label + " reste refuse (autre route)",
+    verdictOn(MUTANT_5571_DEPTH0, "Bash", { command }) === 2,
+    "witness lost its verdict on the depth0 mutant"
+  );
+}
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

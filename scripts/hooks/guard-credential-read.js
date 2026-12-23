@@ -896,8 +896,18 @@ const CMD_CARET_VERB =
       .join("")
   ).join("|") +
   ")(?:" + CMD_CARET_SUFFIX + ")?";
+// Revue ai-01 du 23/12 (rx#5668, 6472740047) : la regarde du verbe a
+// circonflexe n'avait pas de `<`, alors que celle de `VERB_HEAD` l'a (#5323,
+// rx#5346). `cmd /c "mo^re<.env"`, `more^.com<.env`, `more.^com<.env` et
+// `c^at^.exe<.env` lisaient le fichier (cmd.exe : le nom colle devient l'entree
+// standard du programme) et la garde sortait 0, alors que `cmd /c "more<.env"`
+// etait refuse. Mesure ai-01 du 23/12, repro po-2027 le meme jour (cmd.exe
+// 10.0.26100, PowerShell 5.1, pwsh 7, Git Bash, fixture synthetique) : ces
+// 4 formes LU / 0, 13 refus avec les variantes de la suite ; `c^at^.exe` ne
+// lit que la ou `Git\usr\bin` est dans le PATH. Le segment du verbe commence
+// sur le `<` : scanSegment l'ouvre comme la redirection collee de #5323.
 const CMD_CARET_VERB_RE = new RegExp(
-  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(${CMD_CARET_VERB})(?=[\s"'\\\`(|)]|[,;=^/]+\s+|$)`,
+  String.raw`(?:^|[|;&(\n\`"'$]|\$\()\s*(?:&\s*)?(?:(?:sudo|command|exec)\s+|env\s+(?:\w+=\S*\s+)*|\w+=\S*\s+|cmd(?:\.exe)?\s+(?:\/+[a-z]\s+)*\/+[ck]\s+|powershell(?:\.exe)?\s+(?:-\w+\s+)*-command\s+)*(${CMD_CARET_VERB})(?=[\s"'\\\`(<|)]|[,;=^/]+\s+|$)`,
   "gi"
 );
 
@@ -5554,13 +5564,15 @@ const LONE_CR_RE = /\r(?!\n)/g;
 //     ce mot ne lit pas) ; sous Git Bash les deux ecrits sont remplaces ;
 //   - tous ses segments cites sont FERMES dans le mot (un guillemet orphelin
 //     laisse le mot tel quel : `Write-Output "it's fine"` reste intact) ;
-//   - son contenu cite est simple (`\w . : + ~ @ * ? / -`) : ni blanc, ni
+//   - son contenu cite est simple (`\w . : + ~ @ * ? / -`, et l'antislash sous
+//     PowerShell seulement, revue ai-01 du 23/12 sur rx#5668) : ni blanc, ni
 //     separateur, ni `$`, accent grave ou autre guillemet -- une valeur qui
 //     rouvrirait une structure du shell n'est jamais injectee ;
 //   - sa partie nue ne porte ni `$` ni accent grave (substitutions : passes
 //     #5574 et #5425), ni antislash sous Git Bash (la `\c` de bash vaut `c` :
 //     la valeur n'est pas celle du mot). Sous PowerShell l'antislash est un
-//     caractere ordinaire (`.\cred"entials".json` lit).
+//     caractere ordinaire (`.\cred"entials".json` lit), dans le segment cite
+//     comme dans la partie nue.
 // La vue est relue par `scanCommand` avec le MEME outil et la MEME profondeur :
 // un texte sans mot a remplacer n'est pas relu (passe sautee), et la vue n'a
 // plus de mot a remplacer (pas de recursion possible). Passe ADDITIVE : la
@@ -5580,6 +5592,14 @@ const LONE_CR_RE = /\r(?!\n)/g;
 //     contenu cite hors du jeu simple ne sont pas remplaces.
 const QW_DELIM_RE = /[\s|;&(){}<>\r\n,]/;
 const QW_PLAIN_RE = /^[\w.:+~@*?\/-]*$/;
+// Revue ai-01 du 23/12 (rx#5668, 6472740047) : sous PowerShell l'antislash est
+// un caractere ordinaire DANS UN SEGMENT CITE aussi. `.\.cl"aude\settings.json"`
+// (chemin relatif ou absolu, quote simple ou double) et `.cl"audish\config.json"`
+// lisent (PowerShell 5.1 et pwsh 7 ; mesure ai-01, repro po-2027 le 23/12,
+// fixture synthetique) : le segment cite `aude\settings.json` n'etait pas
+// simple, le mot restait non recolle et la cible passait. Sous PowerShell
+// seulement : dans un mot bash un antislash change la valeur.
+const QW_PLAIN_PS_RE = /^[\w.:+~@*?\/\\-]*$/;
 
 // La vue « mots colles » : { text, changed }. Un mot commence sur un
 // delimiteur (blanc, operateur) ou au debut du texte ; un guillemet y ouvre un
@@ -5609,7 +5629,7 @@ function quotedWordView(text, tool) {
             break;
           }
           const content = text.slice(j + 1, k);
-          if (!QW_PLAIN_RE.test(content)) plain = false;
+          if (!(ps ? QW_PLAIN_PS_RE : QW_PLAIN_RE).test(content)) plain = false;
           value += content;
           j = k + 1;
           continue;
