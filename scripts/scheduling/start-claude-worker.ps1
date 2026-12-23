@@ -1094,13 +1094,21 @@ function Test-IssueAlreadyProcessed {
         # sur l'issue. La lane qui détient la branche préservée doit pouvoir la
         # reprendre à son prochain run : le [CLAIMED] du run interrompu (moins de
         # 6 h) ne doit pas l'en empêcher. Aucune autre lane n'est concernée (le
-        # marqueur porte l'identifiant de la lane et la branche est locale).
-        $Machine = $env:COMPUTERNAME.ToLower()
-        $ResumeForMe = @($Comments | Where-Object {
-            $_ -and "$_" -match '\[RESUME\]' -and "$_" -match [regex]::Escape($Machine)
-        }).Count -gt 0
+        # marqueur porte l'identifiant de la lane et la branche est locale), et un
+        # claim posé APRÈS le marqueur tient : une autre session a pris l'issue
+        # (même règle que issue-dispatch-verdict.ps1).
+        $Machine = "${env:COMPUTERNAME}".ToLower()   # empty off Windows (CI): no lane, no marker
+        $ResumeAt = -1
+        if ($Machine) {
+            for ($i = 0; $i -lt $Comments.Count; $i++) {
+                $Body = [string]$Comments[$i].body
+                if ($Body -match '\[RESUME\]' -and $Body -match [regex]::Escape($Machine)) { $ResumeAt = $i }
+            }
+        }
 
+        $Position = -1
         foreach ($Comment in $Comments) {
+            $Position++
             $CreatedAt = ConvertTo-UtcDateTime $Comment.createdAt
             # #2958: unparseable timestamp => age unknown. Treat as RECENT (skip the
             # issue), never as old — the fail-safe direction is "do not re-dispatch".
@@ -1115,7 +1123,7 @@ function Test-IssueAlreadyProcessed {
             # not "Claimed by claude" — the original pattern (C upper, no bracket) never matched.
             # Without this fix, releasing the locks (item 1+2) removes the last guard.
             if ($Comment.body -match "\[CLAIMED\] by claude" -and $Age.TotalHours -lt 6) {
-                if ($ResumeForMe) {
+                if ($Position -lt $ResumeAt -and $Comment.body -match [regex]::Escape($Machine)) {
                     Write-Log "  Issue #$IssueNumber : claim de la lane porteuse d'un [RESUME] (#5708) — reprise possible, pas de skip" "INFO"
                     continue
                 }
@@ -1547,7 +1555,7 @@ function Test-GitHubIssueLock {
         # temps porte [CLAIMED] (claim tenu) ET [RESUME] (reprise par la même
         # lane). Ce n'est pas un lock concurrent : ce n'est pas le sien qu'il
         # verrouillerait, il doit pouvoir reprendre l'issue sans attendre.
-        $Machine = $env:COMPUTERNAME.ToLower()
+        $Machine = "${env:COMPUTERNAME}".ToLower()   # empty off Windows (CI): no lane, no marker
 
         foreach ($Comment in $Comments) {
             $Body = $Comment.body
@@ -1557,7 +1565,7 @@ function Test-GitHubIssueLock {
             if ($null -eq $CreatedAt) { return $true }  # unknown age => assume locked
             $Age = (Get-Date).ToUniversalTime() - $CreatedAt
 
-            if ($Body -match '\[RESUME\]' -and $Body -match [regex]::Escape($Machine)) {
+            if ($Machine -and $Body -match '\[RESUME\]' -and $Body -match [regex]::Escape($Machine)) {
                 Write-Log "  Issue #$IssueNumber : [RESUME] de la lane porteuse — pas de lock (#5708)" "INFO"
                 continue
             }
