@@ -88,12 +88,10 @@ Describe 'User arbitration registry contract' {
     }
 
     It 'makes every guarded path retrigger unit-pester on main pushes' {
-        foreach ($trigger in @(
-            "'.claude/configs/user-global-claude.md'",
-            "'docs/harness/reference/escalation-protocol.md'"
-        )) {
-            $ci | Should -Match ([regex]::Escape($trigger))
-        }
+        # #5664: on.push carries no paths filter, so every push on main runs the
+        # whole CI and each guarded path retriggers unit-pester by construction.
+        $ci | Should -Not -Match '(?m)^[ \t]+paths:'
+        $ci | Should -Match '(?m)^  push:\r?\n    branches: \[main\]\r?\n'
     }
 
     It 'rejects the registry moving back into a per-machine file (mandate 2026-12-05)' {
