@@ -3681,13 +3681,63 @@ function heredocBody(text, abs, m, ix, fromAbs) {
   };
 }
 
+// Etendue des corps de heredoc ouverts sur la ligne du `<<` a `at` : du debut
+// de la ligne suivante a la fin du dernier corps -- bash lit les corps dans
+// l'ordre des operateurs de la commande. Null sans operateur reconnu sur la
+// ligne ou sans corps. Les operateurs sont relus sur le reste de la ligne,
+// hors guillemets, echappements et commentaire (revue Hermes 22/12 : le
+// suivi des guillemets du scan amont lisait les corps comme du code).
+function heredocSpan(text, st, at) {
+  if (!st.ix) st.ix = lineIndex(text);
+  const ix = st.ix;
+  const ln = ix.lineAfter(at) - 1;
+  const to = lineEnd(text, ix.starts, ln);
+  const ops = [];
+  let j = at;
+  let q = null;
+  while (j < to) {
+    const ch = text[j];
+    if (q) {
+      if (q === '"' && ch === "\\") { j += 2; continue; }
+      if (ch === q) q = null;
+      j += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { q = ch; j += 1; continue; }
+    if (ch === "\\") { j += 2; continue; }
+    if (ch === "#" && /[\s;|&()<>]/.test(text[j - 1])) break;
+    if (ch === "<" && text[j + 1] === "<" && text[j + 2] !== "<") {
+      const m = HD_OP_RE.exec(text.slice(j, to));
+      if (m) {
+        ops.push({ abs: j, m });
+        j += m[0].length;
+        continue;
+      }
+    }
+    j += 1;
+  }
+  if (!ops.length || ln + 1 >= ix.starts.length) return null;
+  const start = ix.starts[ln + 1];
+  let end = -1;
+  let from = start;
+  for (const op of ops) {
+    const found = heredocBody(text, op.abs, op.m, ix, from);
+    if (!found) break;
+    end = found.end;
+    from = end;
+  }
+  return end > start ? { start, end } : null;
+}
+
 // Etat du scan amont (voir pipeStage) : position lue, guillemet ouvert, debut
 // de l'etage, dernier tuyau isole, profondeur de groupe `{ ...; }` / sous-shell
 // `( ... )` ouverte (#5571), la chaine des etages du pipeline courant (pour
-// remonter les relais `cat`/`tee`) et, par groupe ouvert, l'etat du pipeline
-// exterieur mis de cote (revue du 21/12).
+// remonter les relais `cat`/`tee`), par groupe ouvert l'etat du pipeline
+// exterieur mis de cote (revue du 21/12) et, le nom cherche etant dans un
+// corps de heredoc, les limites de ce corps (le scan y marche comme avant,
+// puis reprend a sa fin).
 function pipeStageState() {
-  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [], stack: [], inherited: {} };
+  return { i: 0, q: null, stageStart: 0, upStart: -1, upEnd: -1, depth: 0, chain: [], stack: [], inherited: {}, skip: null, ix: null };
 }
 
 // Amont herite d'un groupe ouvert, par profondeur : la source que le groupe
@@ -3750,15 +3800,78 @@ function isRedirectAmp(text, i) {
 // precedent, avec son etat.
 function pipeStage(text, nameIdx, st) {
   while (st.i < nameIdx) {
+    // Fin d'un corps de heredoc traverse (le nom cherche y etait): l'etat de
+    // guillemets, la pile de groupes et l'etage reprennent comme a l'entree du
+    // corps (le corps n'est pas du code). Revue Hermes 22/12 : sans saut, une
+    // apostrophe du corps (`it's`) ouvrait une quote jamais fermee et le `|`
+    // qui suit le corps n'etait plus vu.
+    if (st.skip && st.i >= st.skip.end) {
+      st.q = null;
+      st.stack.length = st.skip.stackLen;
+      st.depth = st.skip.depth;
+      st.i = st.skip.end;
+      st.stageStart = st.skip.end;
+      restoreInherited(st);
+      st.skip = null;
+      continue;
+    }
     const c = text[st.i];
     if (st.q) {
+      // Chaine ANSI-C `$'...'` : l'echappement `\` y est actif (`\'` ne ferme
+      // pas), contrairement a la quote simple.
+      if (st.q === "$'") {
+        if (c === "\\") { st.i += 2; continue; }
+        if (c === "'") st.q = null;
+        st.i += 1;
+        continue;
+      }
       if (st.q === '"' && c === "\\") { st.i += 2; continue; }
       if (c === st.q) st.q = null;
       st.i += 1;
       continue;
     }
+    if (c === "$" && text[st.i + 1] === "'") { st.q = "$'"; st.i += 2; continue; }
     if (c === "'" || c === '"') { st.q = c; st.i += 1; continue; }
     if (c === "\\") { st.i += 2; continue; }
+    // Commentaire `#` : en debut de mot (debut du texte ou apres un separateur
+    // ou un operateur), jusqu'a la fin de la ligne -- ni guillemets, ni `|`,
+    // ni `<<` n'y sont du code (revue Hermes 22/12 : une apostrophe dans un
+    // commentaire desynchronisait le suivi des quotes). La fin de ligne reste
+    // un separateur, traitee au tour suivant.
+    if (c === "#" && (st.i === 0 || /[\s;|&()<>]/.test(text[st.i - 1]))) {
+      const nl = text.indexOf("\n", st.i);
+      const endC = nl === -1 ? text.length : nl;
+      // Commentaire seul dans l'etage ouvert par un `|` : la ligne continue le
+      // pipeline (`echo '…' | # c` puis `pwsh -Command -` en ligne suivante) --
+      // l'amont est garde et la fin de ligne est consommee (mesure 23/12,
+      // vrai bash : MK17/MK18/MK20 executes).
+      if (st.upStart >= 0 && /^[ \t\r]*$/.test(text.slice(st.stageStart, st.i))) {
+        st.stageStart = endC + 1;
+        st.i = endC + 1;
+        continue;
+      }
+      st.i = endC;
+      continue;
+    }
+    // Heredoc `<<DELIM` (ni here-string `<<<`, ni `<<` d'un corps deja
+    // traverse) : les corps commencent a la ligne suivante et se suivent dans
+    // l'ordre des operateurs de la ligne. Le nom cherche est apres les corps :
+    // saut direct ; dedans : marche ordinaire, puis reprise a la fin (skip).
+    if (c === "<" && text[st.i + 1] === "<" && text[st.i + 2] !== "<" && !st.skip) {
+      const sk = heredocSpan(text, st, st.i);
+      if (sk) {
+        if (nameIdx >= sk.end) {
+          st.i = sk.end;
+          st.q = null;
+          st.stageStart = sk.end;
+          restoreInherited(st);
+          continue;
+        }
+        st.skip = { start: sk.start, end: sk.end, depth: st.depth, stackLen: st.stack.length };
+        st.i += 1;
+        continue;
+      }
+    }
     // Groupe `{ ...; }` / sous-shell `( ... )` (#5571) : le groupe ouvert met
     // de cote l'etat du pipeline courant et en ouvre un autre. Ses separateurs
     // et son `|` decoupent DANS le groupe ; le groupe ferme rend l'etat mis
@@ -3799,6 +3912,14 @@ function pipeStage(text, nameIdx, st) {
       }
     }
     if (c === "\n" || c === ";" || (c === "&" && !isRedirectAmp(text, st.i))) {
+      // Fin de ligne collee a un `|` (etage encore vide) : bash continue le
+      // pipeline a la ligne suivante (`echo '…' |` puis `pwsh -Command -`) --
+      // l'amont n'est pas coupe (mesure 23/12, vrai bash : MK14/MK19 executes).
+      if (c === "\n" && st.upStart >= 0 && /^[ \t\r]*$/.test(text.slice(st.stageStart, st.i))) {
+        st.stageStart = st.i + 1;
+        st.i += 1;
+        continue;
+      }
       st.stageStart = st.i + 1;
       restoreInherited(st);
       st.i += 1;
@@ -4135,15 +4256,16 @@ function shellVars(text) {
     }
     const nx = text[k];
     if (!names.length || (nx !== undefined && nx !== ";" && nx !== "\n" && nx !== "\r")) continue;
-    // Le decoupage d'etage est celui du scan du tuyau (pipeStage). Un heredoc,
-    // un ANSI-C `$'...'` (dont pipeStage ne lit pas les echappements) ou un
-    // accent grave en amont peut fausser son etat de guillemets : un `unset`
-    // place apres eux n'est pas retenu (sur-refus borne).
-    if (text.lastIndexOf("<<", pos) !== -1 || text.lastIndexOf("$'", pos) !== -1 || text.lastIndexOf("`", pos) !== -1) continue;
+    // Le decoupage d'etage est celui du scan du tuyau (pipeStage), qui lit
+    // desormais les commentaires, les ANSI-C `$'...'` et les corps de heredoc
+    // (revue Hermes 22/12). Deux cas restent non retenus (sur-refus borne) :
+    // un `unset` DANS un corps de heredoc (du texte, pas du code) et un accent
+    // grave en amont (substitution de commande que pipeStage ne delimite pas).
+    if (text.lastIndexOf("`", pos) !== -1) continue;
     // Decoupage de l'etage jusqu'au mot `unset` : etat de guillemet et
     // profondeur de groupe per pipeStage (le meme que le scan du tuyau).
     pipeStage(text, pos, st);
-    if (st.q !== null || st.i !== pos || st.depth !== 0) continue;
+    if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;
     if (!/^[ \t]*$/.test(text.slice(st.stageStart, pos))) continue;
     const sep = st.stageStart === 0 ? "" : text[st.stageStart - 1];
     if (sep === "\n") {

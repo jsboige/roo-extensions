@@ -5086,8 +5086,8 @@ const P2M = {
   evalVar: mutantHook("5571-p2-evalvar", 'eff: expandShellVars(words.join(" "), vars, at)', "eff: words.join(\" \")"),
   depth: mutantHook(
     "5571-p2-depth",
-    "if (st.q !== null || st.i !== pos || st.depth !== 0) continue;",
-    "if (st.q !== null || st.i !== pos) continue;"
+    "if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (st.skip || st.q !== null || st.i !== pos) continue;"
   ),
   term: mutantHook(
     "5571-p2-term",
@@ -5099,10 +5099,10 @@ const P2M = {
     "if (!nameTok) break;",
     'if (!nameTok) { if (text[k] === "-") { while (k < text.length && !/[\\s;]/.test(text[k])) k++; continue; } break; }'
   ),
-  heredoc: mutantHook(
-    "5571-p2-heredoc",
-    "if (text.lastIndexOf(\"<<\", pos) !== -1 || text.lastIndexOf(\"$'\", pos) !== -1",
-    "if (text.lastIndexOf(\"$'\", pos) !== -1"
+  skipGuard: mutantHook(
+    "5571-p2-skipguard",
+    "if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (st.q !== null || st.i !== pos || st.depth !== 0) continue;"
   ),
 };
 const P2_CMD = new Map();
@@ -5120,7 +5120,9 @@ const P2_KILLS = [
   ["depth", P2M.depth, ["STDIN156"]],
   ["term", P2M.term, ["STDIN141", "STDIN149", "STDIN154"]],
   ["opt", P2M.opt, ["STDIN150"]],
-  ["heredoc", P2M.heredoc, ["STDIN144"]],
+  // STDIN144 : un `unset` dans un corps de heredoc -- sans le drapeau `st.skip`
+  // de pipeStage (pose quand le scan traverse un corps), il serait retenu.
+  ["skipGuard", P2M.skipGuard, ["STDIN144"]],
 ];
 const P2_PASS_SET = new Set(P2_PASS.map(([l]) => l));
 for (const [what, mut, labels] of P2_KILLS) {
@@ -5177,6 +5179,121 @@ for (let i = 0; i < 4; i++) p2Chain4 = 'eval "' + p2EscEval(p2Chain4) + '"';
 pass("Bash : LIMITE CONNUE, 4 eval imbriques (PS_EVAL_MAX_DEPTH = 3) -> pwsh -Command - (STDIN166)", "Bash", {
   command: "P=pwsh; " + p2Chain4,
 });
+// --- Revue Hermes 22/12 : desynchronisation des guillemets de `pipeStage` ----
+// Le scan amont lisait comme du code ce qui n'en est pas -- commentaire `#`,
+// corps de heredoc, chaine ANSI-C `$'...'` -- et une apostrophe y ouvrait une
+// quote jamais fermee : le `|` qui suit n'etait plus vu, l'etage amont perdu.
+// Mesure 23/12, vrai bash + pwsh (marqueurs synthetiques) : chaque refus
+// ci-dessous imprime son marqueur ; les passages n'impriment rien (ou
+// n'executent pas la ligne).
+const WX = "Get-Content <# x #> .env";
+const W_DENY = [
+  ["STDIN167", "commentaire a apostrophe", "echo a # it's\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN168", "commentaire a apostrophe en tete", "# c'est un test\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN169", "corps de heredoc a apostrophe", "cat <<'A' > /dev/null\nit's\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN170", "ANSI-C a quote echappee", "echo $'a\\'b'; echo '" + WX + "' | pwsh -Command -"],
+  ["STDIN171", "heredoc a delimiteur nu", "cat <<A > /dev/null\nit's\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN172", "heredoc <<- a tabulations", "cat <<- 'A' > /dev/null\n\tit's\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN173", "deux heredocs, apostrophe dans le 2e", "cat <<'A' <<'B' > /dev/null\naa\nA\nbb's\nB\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN174", "tuyau en fin de ligne", "echo '" + WX + "' |\npwsh -Command -"],
+  ["STDIN175", "commentaire apres le tuyau", "echo '" + WX + "' | # comment\npwsh -Command -"],
+  ["STDIN176", "commentaire a apostrophe apres le tuyau", "echo '" + WX + "' | # it's\npwsh -Command -"],
+  ["STDIN177", "ligne de commentaire seule apres le tuyau", "echo '" + WX + "' |\n# comment\npwsh -Command -"],
+  ["STDIN178", "ligne vide apres le tuyau", "echo '" + WX + "' |\n\npwsh -Command -"],
+  ["STDIN179", "deux noms, corps a apostrophe puis lecture apres", "cat <<'A' | pwsh -Command -\nWrite-Host it's ok\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN180", "heredoc puis deux tuyaux", "cat <<'A' > /dev/null\nit's\nA\necho '" + WX + "' | cat | pwsh -Command -"],
+  ["STDIN181", "heredoc puis sous-shell", "cat <<'A' > /dev/null\nit's\nA\n( echo '" + WX + "' | pwsh -Command - )"],
+  ["STDIN182", "heredoc dans un groupe", "{ cat <<'A' > /dev/null\nit's\nA\n}\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN183", "heredoc <<- ferme par ligne a tabulations", "cat <<-'A' > /dev/null\n\tit's\n\tA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN184", "corps a apostrophe puis variable apres", "X='" + WX + "'; cat <<'A' | pwsh -Command -\nWrite-Host it's ok\nA\necho \"$X\" | pwsh -Command -"],
+  ["STDIN185", "ANSI-C seul, X non videe", "X='" + WX + "'; echo $'a\\'b'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN186", "heredoc seul, X non videe", "X='" + WX + "'; cat <<'A' > /dev/null\nit's\nA\necho \"$X\" | pwsh -Command -"],
+  ["STDIN187", "heredoc->pwsh, cible dans le corps (controle, refus sur base)", "cat <<'A' | pwsh -Command -\n" + WX + "; it's\nA"],
+];
+for (const [label, desc, command] of W_DENY) {
+  deny("Bash : revue 22/12, guillemets pipeStage, " + desc + " (" + label + ")", "Bash", { command });
+}
+// Passages : benins, ou formes qui n'executent pas la ligne (heredoc non
+// ferme : bash avale le reste comme corps, mesure 23/12 : MK26 non imprime),
+// ou `unset` retenu apres un ANSI-C / un corps de heredoc (le garde brut
+// `<<`/`$'` de shellVars est remplace par la lecture de pipeStage ; mesure
+// 23/12 : MK22 a MK25 non imprimes).
+const W_PASS = [
+  ["STDIN188", "unset apres ANSI-C", "X='" + WX + "'; echo $'a\\'b'; unset X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN189", "unset apres corps de heredoc", "X='" + WX + "'; cat <<'A' > /dev/null\nit's\nA\nunset X\necho \"$X\" | pwsh -Command -"],
+  ["STDIN190", "unset apres commentaire contenant <<", "X='" + WX + "'; echo a # <<\nunset X\necho \"$X\" | pwsh -Command -"],
+  ["STDIN191", "heredoc non ferme puis tuyau (corps, pas execute)", "cat <<'A' > /dev/null\nit's\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN192", "commentaire a apostrophe, cible absente", "echo a # it's\necho 'Write-Host ok' | pwsh -Command -"],
+  ["STDIN193", "heredoc->pwsh, corps a apostrophe benin", "cat <<'A' | pwsh -Command -\nWrite-Host it's ok\nA"],
+  ["STDIN194", "heredoc->pwsh benin (controle)", "cat <<'A' | pwsh -Command -\nWrite-Host ok\nA"],
+  ["STDIN195", "tuyau en fin de ligne, cible absente", "echo 'Write-Host ok' |\npwsh -Command -"],
+  ["STDIN196", "commentaire a apostrophe apres tuyau, cible absente", "echo 'Write-Host ok' | # it's\npwsh -Command -"],
+  ["STDIN197", "unset avant le heredoc (controle)", "X='" + WX + "'; unset X; cat <<'A' > /dev/null\nit's\nA\necho \"$X\" | pwsh -Command -"],
+];
+for (const [label, desc, command] of W_PASS) {
+  pass("Bash : revue 22/12, guillemets pipeStage, " + desc + " (" + label + ")", "Bash", { command });
+}
+const WM = {
+  comment: mutantHook(
+    "5571-w-comment",
+    'if (c === "#" && (st.i === 0 || /[\\s;|&()<>]/.test(text[st.i - 1]))) {',
+    "if (false) {"
+  ),
+  ansic: mutantHook("5571-w-ansic", 'if (c === "$" && text[st.i + 1] === "\'") {', "if (false) {"),
+  heredoc: mutantHook(
+    "5571-w-heredoc",
+    'if (c === "<" && text[st.i + 1] === "<" && text[st.i + 2] !== "<" && !st.skip) {',
+    "if (false) {"
+  ),
+  skip: mutantHook("5571-w-skip", "if (st.skip && st.i >= st.skip.end) {", "if (false) {"),
+  cont: mutantHook(
+    "5571-w-cont",
+    'if (c === "\\n" && st.upStart >= 0 && /^[ \\t\\r]*$/.test(text.slice(st.stageStart, st.i))) {',
+    "if (false) {"
+  ),
+  comCont: mutantHook(
+    "5571-w-comcont",
+    "if (st.upStart >= 0 && /^[ \\t\\r]*$/.test(text.slice(st.stageStart, st.i))) {",
+    "if (false) {"
+  ),
+  rawGuard: mutantHook(
+    "5571-w-rawguard",
+    "if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (text.lastIndexOf(\"<<\", pos) !== -1 || text.lastIndexOf(\"$'\", pos) !== -1 || st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;"
+  ),
+};
+const W_CMD = new Map();
+for (const [l, , c] of W_DENY) W_CMD.set(l, c);
+for (const [l, , c] of W_PASS) W_CMD.set(l, c);
+const W_PASS_SET = new Set(W_PASS.map(([l]) => l));
+const W_KILLS = [
+  ["comment", WM.comment, ["STDIN167", "STDIN168", "STDIN175", "STDIN177"]],
+  ["ansic", WM.ansic, ["STDIN170", "STDIN185"]],
+  [
+    "heredoc",
+    WM.heredoc,
+    ["STDIN169", "STDIN171", "STDIN172", "STDIN173", "STDIN179", "STDIN180", "STDIN181", "STDIN182", "STDIN183", "STDIN184", "STDIN186"],
+  ],
+  ["skip", WM.skip, ["STDIN179", "STDIN184"]],
+  ["cont", WM.cont, ["STDIN174", "STDIN177", "STDIN178"]],
+  ["comCont", WM.comCont, ["STDIN175", "STDIN176", "STDIN177"]],
+  ["rawGuard", WM.rawGuard, ["STDIN188", "STDIN189", "STDIN190"]],
+];
+for (const [what, mut, labels] of W_KILLS) {
+  for (const l of labels) {
+    const command = W_CMD.get(l);
+    if (typeof command !== "string") {
+      check("revue 22/12 W mutant " + what + " : " + l + " change de verdict", false, "temoin inconnu");
+      continue;
+    }
+    const v = verdictOn(mut, "Bash", { command });
+    check(
+      "revue 22/12 W mutant " + what + " : " + l + " change de verdict",
+      W_PASS_SET.has(l) ? v === 2 : v !== 2,
+      "temoin non discriminant (verdict sur le mutant : " + v + ")"
+    );
+  }
+}
 // G. Temps (#5571) : `"pwsh" -NoProfile ` repete sur une commande n'est plus
 // exponentiel (PS_VALUE : la branche mot nu matchait aussi une valeur quotee,
 // deux facons par interrupteur -> n=18 782 ms sur po-2027, n=30 sans fin en

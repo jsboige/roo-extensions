@@ -1965,6 +1965,30 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
     en quote simple (STDIN137) **lisent** (mesure 23/12, vrai bash + pwsh, marqueurs) et passaient
     sur `main` comme sur la tête 3507bd47. Le texte exécuté est relu une passe de plus (mots puis
     extension des variables) ; sans cible, passe (STDIN131 à STDIN133).
+  - **Guillemets de `pipeStage` — commentaire, corps de hérédoc, chaîne ANSI-C** (trouvé en
+    auditant la revue Hermes du 22/12 ; commun à `main` et à la tête 3507bd47 ; mesure 23/12,
+    vrai bash + pwsh, marqueurs synthétiques) : le scan amont lisait comme du code ce qui n'en est
+    pas — un commentaire `#`, le corps d'un hérédoc, une chaîne ANSI-C `$'…'`. Une apostrophe
+    dans un commentaire (`echo a # it's`, STDIN167), un corps (`it's`, STDIN169, STDIN171 à
+    STDIN173, STDIN183) ou une quote échappée (`$'a\'b'`, STDIN170) ouvrait une quote jamais
+    fermée : le `|` qui suit n'était plus vu, l'étage amont perdu. `pipeStage` saute désormais le
+    commentaire jusqu'à la fin de ligne, tient la quote ANSI-C (l'échappement `\` y est actif), et
+    pour `<<DELIM` (ni here-string `<<<`, ni `<<` d'un corps déjà traversé) calcule l'étendue des
+    corps (`heredocSpan` : lignes qui suivent la ligne de l'opérateur, corps enchaînés dans
+    l'ordre des opérateurs, `<<-` à tabulations) — saut direct si le nom cherché est après, marche
+    ordinaire puis reprise à la fin sinon (`st.skip`, qui règle aussi STDIN179 et STDIN184 : corps
+    à apostrophe, puis un second `pwsh` après). Un **tuyau en fin de ligne** continue le pipeline
+    (`echo '…' |` puis `pwsh -Command -` en ligne suivante) : mesuré 23/12, vrai bash — MK14,
+    MK17 à MK20 exécutés pour STDIN174, STDIN175, STDIN176, STDIN177, STDIN178 — la fin de ligne
+    d'un étage encore vide après `|` ne coupe plus l'amont. Refusent : STDIN167 à STDIN187 ; sans
+    cible, passent STDIN192 à STDIN196 ; un hérédoc non fermé avale le reste comme corps (STDIN191,
+    mesure : MK26 non imprimé). Le garde brut `<<`/`$'` de `shellVars` (un `unset` placé après eux
+    n'était pas retenu) est retiré : `unset` est retenu après un ANSI-C (STDIN188), un corps de
+    hérédoc (STDIN189) ou un commentaire contenant `<<` (STDIN190) — mesure : MK22 à MK25 non
+    imprimés — et un `unset` DANS le corps reste ignoré (STDIN144, drapeau `st.skip`). Mutants :
+    commentaire, ANSI-C, hérédoc, reprise (`skip`), continuation de ligne (`cont`, `comCont`),
+    `st.skip` du garde d'`unset` (`skipGuard` → STDIN144), garde brut réintégré (`rawGuard` →
+    STDIN188 à STDIN190) — chacun change le verdict de ses témoins.
   - **Nom du programme dans une variable** : `P=pwsh; $P -Command - <<'B'` (STDIN54), `${P}`
     (STDIN64), chemin `P=./pwsh` (STDIN65) ; la valeur doit être `powershell`/`pwsh` (± `.exe`,
     chemin admis) ; `P=cat` (STDIN67) et sans cible (STDIN66) passent.
@@ -2050,7 +2074,7 @@ PowerShell (`scanCommand(texte, "PowerShell")`). Un hit est un refus.
 
   Les témoins de passage `LIMITE CONNUE` restants sont les limites mesurées ci-dessus (STDIN158 à
   STDIN166) ; STDIN52 à STDIN54 et STDIN14, anciennes limites, sont retournés en refus ; STDIN55 à
-  STDIN156 et les témoins `timed` couvrent les formes fermées.
+  STDIN156, STDIN167 à STDIN197 et les témoins `timed` couvrent les formes fermées.
 
 ### Substitution de commande vide sous Git Bash (#5425)
 
