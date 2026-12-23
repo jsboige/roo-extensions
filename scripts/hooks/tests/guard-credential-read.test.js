@@ -7301,6 +7301,31 @@ const D5511_REFUSE = [
   ["PS call operator", "PowerShell", "& docker inspect c1"],
   ["PS ForEach-Object", "PowerShell", "docker ps -q | ForEach-Object { docker inspect $_ }"],
   ["PS deux commandes", "PowerShell", "docker inspect --format \"{{.Config.Env}}\" c1; docker exec c1 printenv"],
+  // 2e PR #5511 : enveloppes wsl / ssh (le docker distant atteint Env aussi)
+  ["wsl -- docker inspect", "Bash", "wsl -d Ubuntu -- docker inspect c1"],
+  ["wsl docker inspect sans --", "Bash", "wsl docker inspect c1"],
+  ["wsl.exe docker inspect", "Bash", "wsl.exe -d Ubuntu -- docker inspect c1"],
+  ["wsl -u root docker exec printenv", "Bash", "wsl -u root -- docker exec c1 printenv"],
+  ["wsl docker -H inspect", "Bash", "wsl -d Ubuntu -- docker -H tcp://x inspect c1"],
+  ["wsl bash -c cite", "Bash", "wsl -d Ubuntu -- bash -c 'docker inspect c1'"],
+  ["wsl docker compose config", "Bash", "wsl -d Ubuntu -- docker compose config"],
+  ["ssh docker inspect", "Bash", "ssh host docker inspect c1"],
+  ["ssh cite docker inspect", "Bash", "ssh host 'docker inspect c1'"],
+  ["ssh -p -i docker inspect", "Bash", "ssh -p 2222 -i key host docker inspect c1"],
+  ["ssh -o docker exec env", "Bash", "ssh -o StrictHostKeyChecking=no user@host docker exec c1 env"],
+  ["ssh hote accentue", "Bash", "ssh hôte 'docker inspect c1'"],
+  ["ssh bash -c cite", "Bash", "ssh host \"bash -c 'docker inspect c1'\""],
+  ["ssh -J docker exec printenv", "Bash", "ssh -J jump host docker exec c1 printenv"],
+  ["ssh compose config", "Bash", "ssh -p 22 host docker compose config"],
+  // 2e PR #5511 : option -H (hote) avant le verbe, casse des options courtes
+  ["-H inspect", "Bash", "docker -H tcp://host:2375 inspect c1"],
+  ["-H colle", "Bash", "docker -Htcp://host:2375 inspect c1"],
+  ["--host inspect", "Bash", "docker --host tcp://host:2375 inspect c1"],
+  ["--context inspect", "Bash", "docker --context prod inspect c1"],
+  ["-c context inspect", "Bash", "docker -c prod inspect c1"],
+  ["-H container inspect", "Bash", "docker -H tcp://x container inspect c1"],
+  ["sudo docker -H inspect", "Bash", "sudo docker -H tcp://x inspect c1"],
+  ["compose -H config", "Bash", "docker compose -H tcp://x config"],
 ];
 const D5511_PASS = [
   // inspect : a format that does not reach Env
@@ -7382,6 +7407,33 @@ const D5511_PASS = [
   ["PS range Env + cut", "PowerShell", "docker inspect --format '" + D5511_ENV + "' c1 | cut -d= -f1"],
   ["PS config --services", "PowerShell", "docker compose config --services"],
   ["PS exec whoami", "PowerShell", "docker exec c1 whoami"],
+  // 2e PR #5511 : sortie entierement jetee (test d'existence) -- admise
+  ["inspect >/dev/null 2>&1", "Bash", "docker inspect c1 >/dev/null 2>&1"],
+  ["inspect > /dev/null 2>&1", "Bash", "docker inspect c1 > /dev/null 2>&1"],
+  ["inspect 1>/dev/null 2>&1", "Bash", "docker inspect c1 1>/dev/null 2>&1"],
+  ["inspect &>/dev/null", "Bash", "docker inspect c1 &>/dev/null"],
+  ["inspect >$null 2>&1", "Bash", "docker inspect c1 >$null 2>&1"],
+  ["exec env >/dev/null 2>&1", "Bash", "docker exec c1 env >/dev/null 2>&1"],
+  ["compose config >/dev/null 2>&1", "Bash", "docker compose config >/dev/null 2>&1"],
+  // 2e PR #5511 : -H puis verbe inoffensif
+  ["-H inspect format sur", "Bash", "docker -H tcp://x inspect --format '{{.State.Status}}' c1"],
+  ["-H ps", "Bash", "docker -H tcp://x ps"],
+  ["-h aide", "Bash", "docker -h"],
+  // 2e PR #5511 : enveloppes wsl / ssh -- docker inoffensif ou sortie jetee
+  ["wsl docker ps", "Bash", "wsl -d Ubuntu -- docker ps"],
+  ["ssh docker ps", "Bash", "ssh host docker ps"],
+  ["wsl inspect format sur", "Bash", "wsl -d Ubuntu -- docker inspect --format '{{.State.Status}}' c1"],
+  ["ssh inspect >/dev/null 2>&1", "Bash", "ssh host 'docker inspect c1' >/dev/null 2>&1"],
+  ["wsl inspect >/dev/null 2>&1", "Bash", "wsl -d Ubuntu -- docker inspect c1 >/dev/null 2>&1"],
+  ["ssh cat", "Bash", "ssh host cat /etc/os-release"],
+  ["wsl cat", "Bash", "wsl -d Ubuntu -- cat /etc/os-release"],
+  ["echo wsl docker inspect", "Bash", "echo wsl -d Ubuntu -- docker inspect c1"],
+  ["echo ssh docker inspect", "Bash", "echo ssh host docker inspect c1"],
+  ["xargs ssh", "Bash", "xargs ssh host < hosts.txt"],
+  ["wsl --list", "Bash", "wsl --list --verbose"],
+  ["wsl --shutdown", "Bash", "wsl --shutdown"],
+  ["ssh host true", "Bash", "ssh host true"],
+  ["git -C", "Bash", "git -C x status"],
 ];
 for (const [name, tool, command] of D5511_REFUSE) deny("#5511 docker " + name, tool, { command });
 for (const [name, tool, command] of D5511_PASS) pass("#5511 docker " + name, tool, { command });

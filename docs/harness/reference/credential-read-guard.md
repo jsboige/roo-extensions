@@ -2602,6 +2602,31 @@ devant : le `cut` à la limite `=` n'y retire rien. Mesure du 23/12 avec le `cut
 `printf 'value-without-eq\n' | cut -d= -f1` rend `value-without-eq` ; `printf 'part1=part2\n' | cut
 -d= -f1` rend `part1`. L'étage `cut` n'est admis que sur une sortie au format `NOM=valeur`.
 
+**Seconde passe (23/12, même issue) — trois familles mesurées sur la garde déployée.**
+
+- **Enveloppes `wsl` et `ssh`.** Le shell distant relit la commande : `wsl -d Ubuntu -- docker
+  inspect c1`, `wsl docker inspect c1`, `wsl.exe -d Ubuntu -- …`, `ssh host docker inspect c1`,
+  `ssh host 'docker inspect c1'` sont refusés comme le docker direct. Les options à valeur de
+  `ssh` (`-p`, `-i`, `-o`, `-l`, `-J`, `-F`, `-L`…) et de `wsl` (`-d`, `-u`, `--distribution`,
+  `--user`, `--cd`, `--shell-type`) sont sautées jusqu'à l'hôte / `--`, puis le reste de la commande
+  (brut, redirections comprises ; un mot cité seul est relu) repasse par la lecture docker,
+  **et** par la relecture `bash -c` / `sh -c` : `ssh host "bash -c 'docker inspect c1'"` est
+  refusé. Permis : `wsl … -- docker ps`, `ssh host docker ps`, `ssh host cat /etc/os-release`,
+  `wsl --list --verbose`, `echo ssh host docker inspect c1` (docker en argument d'`echo`),
+  `xargs ssh host < hosts.txt`.
+- **Option globale avant le verbe (`-H` hôte).** Les options courtes gardent leur casse (`-H` =
+  hôte, valeur ; `-h` = aide, drapeau) ; seules les longues sont comparées en minuscules.
+  Refusés : `docker -H tcp://x inspect c1`, `-Htcp://x`, `--host tcp://x`, `--context prod`,
+  `-c prod`, `docker -H tcp://x container inspect c1`, `docker compose -H tcp://x config`.
+  Permis : `docker -H tcp://x inspect --format '{{.State.Status}}' c1`, `docker -H tcp://x ps`,
+  `docker -h`.
+- **Sortie entièrement jetée (test d'existence).** Quand les deux flux standard sont redirigés
+  vers le néant — `>/dev/null 2>&1`, `> /dev/null 2>&1`, `1>/dev/null 2>&1`, `&>/dev/null`,
+  `>$null 2>&1` — le verdict docker est levé : `docker inspect c1 >/dev/null 2>&1` passe. Une
+  seule redirection ne suffit pas (`>/dev/null` ou `2>/dev/null` seuls restent refusés : l'autre
+  flux imprime), et l'ordre compte (`2>&1 >/dev/null` garde stderr sur le terminal, donc refusé).
+  La simulation suit les duplications `N>&M` de gauche à droite.
+
 **Le motif** dépend du genre seul (`docker-inspect`, `docker-compose-config`, `docker-exec-env`) :
 première ligne = la garde, la famille et « jamais l'afficher brut » ; puis « A la place : » et les
 formes permises (un champ hors `Env`, les noms seuls par `cut -s -d= -f1`, `--services`, une
@@ -2624,9 +2649,10 @@ gabarit est inoffensif — 1 appel en 7 jours), et les réductions en noms propr
 en position de programme — premier mot de l'étage, chaîne d'enveloppes (`sudo`, `env`, `timeout`,
 `xargs`…), une affectation PowerShell `$x =` —, puis les mots de sa commande simple jusqu'au prochain
 opérateur (`| ; & ( )`, fin de ligne ; une redirection ne coupe pas l'étage). Les enveloppes
-(`bash -c`, `powershell -Command`, `cmd /c`, `$(…)`, accents graves, guillemets collés) sont relues
-par les passes existantes. Un doute d'analyse est compté `UNPARSED` et la ligne passe, sauf
-lecture fermée sur un mot `env`/`printenv` douteux (refus).
+(`bash -c`, `powershell -Command`, `cmd /c`, `wsl`, `ssh`, `$(…)`, accents graves, guillemets
+collés) sont relues par les passes existantes. Un doute d'analyse est compté `UNPARSED` et la
+ligne passe, sauf lecture fermée sur un mot `env`/`printenv` douteux (refus). Un verdict dont
+l'étage jette les deux flux standard vers le néant (`>/dev/null 2>&1`, `&>/dev/null`) est levé.
 
 **Census de 7 jours avant livraison** (23/12, store du RSM, lecture seule, fenêtre
 `2026-12-16T18:40Z` → `2026-12-23T18:40Z`) : **4 770** commandes shell (`Bash`/`PowerShell`) qui
