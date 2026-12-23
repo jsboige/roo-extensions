@@ -136,6 +136,14 @@ Describe 'Confirm-C1Failure witness (#5634: a starved host is not a dead mount)'
         $r.Confirmed | Should -BeTrue
     }
 
+    It 'a witness that FAILS without timing out proves nothing about the host: the kill is CONFIRMED' {
+        $r = Confirm-C1Failure -InitialReason 'mount-probe-timeout-5s' -ConfirmSeconds 30 -RunProbe $script:deadMount -RunWitness {
+            param($Seconds)
+            @{ Live = $false; Reason = 'mount-probe-error: access denied' }
+        }
+        $r.Confirmed | Should -BeTrue
+    }
+
     It 'wiring: the poll passes a witness on the LOCAL drive, and a starved host only logs' {
         $script:mainText | Should -Match '-RunWitness \{\s+param\(\$Seconds\)\s+Test-GDriveFSMountLive -Path "\$env:SystemDrive\\" -TimeoutSeconds \$Seconds'
         $script:mainText | Should -Match "if \(\`$confirm\.Reason -like 'host-starved\*'\) \{\s+Write-Log 'WARN'"

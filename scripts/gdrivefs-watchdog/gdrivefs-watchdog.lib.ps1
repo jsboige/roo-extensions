@@ -96,7 +96,7 @@ function Confirm-C1Failure {
     if ($second) { $secondReason = [string]$second.Reason }
     if ($RunWitness -and $secondReason -match 'timeout') {
         $witness = & $RunWitness $ConfirmSeconds
-        if ($witness -and -not $witness.Live) {
+        if ($witness -and -not $witness.Live -and $witness.Reason -match 'timeout') {
             return @{ Confirmed = $false; Reason = "host-starved ($secondReason; witness: $($witness.Reason))" }
         }
     }
