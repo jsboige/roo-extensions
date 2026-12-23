@@ -1,6 +1,6 @@
 ---
 name: grain-supervisor
-description: Supervise un grain borne de bout en bout dans un worktree dedie, avec workflows sk-agent, verification independante, PR et bilan de cout. A invoquer en arriere-plan par une lane Claude Code qui continue un autre chantier.
+description: Supervise en arrière-plan un grain borné de bout en bout (worktree dédié, workflows sk-agent, vérification indépendante, PR, bilan de coût) pendant que la lane Claude Code continue un autre chantier.
 tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_dashboard, mcp__roo-state-manager__roosync_messages, mcp__sk-agent__list_agents, mcp__sk-agent__diagnostics, mcp__sk-agent__call_agent, mcp__sk-agent__run_conversation
 model: sonnet
 ---

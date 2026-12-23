@@ -1,6 +1,6 @@
 ---
 name: script-runner
-description: Agent pour exécuter des scripts avec gestion d'erreurs et rapport structuré. Lance des scripts npm, PowerShell, ou bash, capture les outputs, et rapporte les résultats. Pour tâches d'exécution isolées.
+description: Lance des scripts npm, PowerShell ou bash, capture les sorties et rapporte les erreurs de façon structurée. Tâches d'exécution isolées.
 tools: Bash, Read, Grep, Glob
 model: haiku
 ---

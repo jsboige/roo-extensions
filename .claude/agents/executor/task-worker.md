@@ -1,6 +1,6 @@
 ---
 name: task-worker
-description: Worker technique autonome pour machines exécutantes. Analyse le code, investigue les bugs, propose des fixes, et exécute les tâches. Aussi compétent que Roo pour l'investigation technique.
+description: Worker technique autonome des machines exécutantes — analyse le code, investigue les bugs, propose des correctifs, exécute les tâches.
 tools: Read, Grep, Glob, Bash, Edit, Write, mcp__roo-state-manager__roosync_search, mcp__roo-state-manager__roosync_dashboard
 model: sonnet
 ---

@@ -1,6 +1,6 @@
 ---
 name: dispatch-manager
-description: Gestionnaire de dispatch pour le coordinateur myia-ai-01. Utilise cet agent pour assigner les taches aux 6 machines executantes, equilibrer la charge, et suivre les assignations. Specifique au role de coordinateur.
+description: Dispatch du coordinateur myia-ai-01 — assigne les tâches aux machines exécutantes, équilibre la charge, suit les assignations.
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---

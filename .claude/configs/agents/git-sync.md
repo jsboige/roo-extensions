@@ -1,6 +1,6 @@
 ---
 name: git-sync
-description: Synchronisation Git intelligente. Utilise cet agent pour pull, gerer les submodules, verifier l'etat git, et preparer les commits.
+description: Synchronisation Git — pull, submodules, état du dépôt, préparation des commits.
 tools: Bash, Read, Grep
 model: haiku
 ---

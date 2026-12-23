@@ -1,6 +1,6 @@
 ---
 name: code-fixer
-description: Agent autonome pour investiguer et corriger les bugs. Prend un bug (issue GitHub ou description), analyse le code source, identifie la cause racine, propose et applique un fix, puis valide avec les tests.
+description: Investigue et corrige un bug (issue GitHub ou description) — cause racine, correctif appliqué, validation par les tests.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: haiku
 ---

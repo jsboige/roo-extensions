@@ -1,6 +1,6 @@
 ---
 name: sync-tour
-description: Tour de synchronisation complet multi-canal et multi-étapes. Utilise ce skill quand l'utilisateur demande un "tour de sync", veut "faire le point", ou demande l'état de la coordination. Exécute toutes les phases de synchronisation, validation, et planification.
+description: Tour de synchronisation complet multi-canal et multi-étapes — quand l'utilisateur demande un "tour de sync", "fait le point" ou demande "l'état de la coordination". Synchronisation, validation, planification.
 triggers:
   keywords:
     - "tour de sync"

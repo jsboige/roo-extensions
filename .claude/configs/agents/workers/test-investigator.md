@@ -1,6 +1,6 @@
 ---
 name: test-investigator
-description: Agent specialise pour investiguer les tests qui echouent ou sont instables. Analyse les erreurs, identifie les causes (test flaky, regression, config), et propose des corrections ciblees.
+description: Investigue les tests qui échouent ou sont instables — erreurs, causes (flaky, régression, config), corrections ciblées.
 tools: Read, Grep, Glob, Bash, Edit
 model: haiku
 ---

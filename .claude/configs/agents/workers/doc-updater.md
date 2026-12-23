@@ -1,6 +1,6 @@
 ---
 name: doc-updater
-description: Agent specialise pour mettre a jour la documentation apres des changements. Met a jour README, CHANGELOG, docs/ et les fichiers de configuration en fonction des commits recents.
+description: Met à jour README, CHANGELOG, docs/ et les fichiers de configuration d'après les commits récents.
 tools: Read, Grep, Glob, Edit, Write, Bash
 model: sonnet
 ---

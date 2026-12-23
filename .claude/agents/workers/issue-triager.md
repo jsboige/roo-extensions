@@ -1,6 +1,6 @@
 ---
 name: issue-triager
-description: Agent pour classifier, prioriser et enrichir les issues GitHub. Analyse les nouvelles issues, suggère labels, assigne les champs Project #67 (Machine, Agent, Model, Execution), et détecte les doublons. Pour tri autonome du backlog.
+description: Classe, priorise et enrichit les issues GitHub — labels, champs du Project 67 (Machine, Agent, Model, Execution), doublons.
 tools: Bash, Read, Grep, Glob
 model: sonnet
 ---

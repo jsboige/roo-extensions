@@ -102,6 +102,11 @@ on:
       # one of them has to re-run it.
       - '.claude/agents/**'
       - '.claude/configs/agents/**'
+      # #5628: rules-footprint-budget.Tests.ps1 (unit suite) guards the listing
+      # footprint too -- the `description:` values of the agent, skill and
+      # command trees above and of the configs-only skills; a main push
+      # changing one of them has to re-run it.
+      - '.claude/configs/skills/**'
       # #622 follow-up: test_issue_picker_selector_parity.py (scripts/testing/python/)
       # guards the picker selectors these workflows carry; .roo/ had no glob here.
       - '.roo/scheduler-workflow-*.md'
