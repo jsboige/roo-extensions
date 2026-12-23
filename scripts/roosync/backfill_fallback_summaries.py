@@ -16,7 +16,8 @@ Ce script re-genere un resume pour ces archives en s'appuyant sur :
 Le script :
   - Scanne `<archive_dir>/*-fallback.md` et detecte `fallbackTruncation: true`
     dans le frontmatter (verifie via PyYAML, pas le nom de fichier seul — cf PR #3031 AC #1).
-  - Skip si `backfilledAt` deja present (idempotent).
+  - Skip si `backfilledAt` deja present (idempotent), ou `summaryReplayedAt` : le
+    serveur MCP a rejoue lui-meme le resume a la passe suivante (#5015).
   - Skip si `archivedAt` > `--max-age-days` (par defaut 30j, cf PR #3031 note de perimetre).
   - Preserve verbatim le contenu des messages (cf PR #3031 AC #2).
   - Remplace le bloc `[FALLBACK TRUNCATION] ...` dans le header par le resume.
@@ -182,8 +183,8 @@ def is_fallback_candidate(archive: ArchiveFile) -> bool:
 
 
 def is_already_backfilled(archive: ArchiveFile) -> bool:
-    """Idempotence : skip si deja backfilled."""
-    return "backfilledAt" in archive.frontmatter
+    """Idempotence : skip si deja resumee, par ce script ou par le serveur (#5015)."""
+    return any(k in archive.frontmatter for k in ("backfilledAt", "summaryReplayedAt"))
 
 
 def within_age_window(archive: ArchiveFile, max_age_days: int) -> bool:
