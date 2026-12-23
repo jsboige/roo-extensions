@@ -1,0 +1,70 @@
+# start-vibe-nbcoder.ps1 (#5541): one tick of the Vibe notebook producer.
+# The real script runs as a child process against a throw-away checkout whose scheduler and
+# client driver are stand-ins that print what they were called with. -DryRun keeps the chat
+# bridge out of it: nothing listens, nothing is started.
+
+BeforeAll {
+    $script:tick = (Resolve-Path "$PSScriptRoot/../../scheduling/start-vibe-nbcoder.ps1").Path
+    $script:shell = (Get-Process -Id $PID).Path
+
+    function New-Checkout([string]$Usage = 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.', [int]$SchedulerExit = 0) {
+        $root = Join-Path ([System.IO.Path]::GetTempPath()) ("nbcoder-tick-" + [guid]::NewGuid().ToString('N'))
+        $harness = "$root/mcps/internal/servers/sk-agent/harness/nb_coder"
+        $null = New-Item -ItemType Directory -Force $harness, "$root/scripts/scheduling", "$root/state", "$root/coursia"
+        Set-Content "$harness/nb_coder_scheduler.py" "import sys`nprint('SCHED', ' '.join(sys.argv[1:]))`nsys.exit($SchedulerExit)"
+        Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" "print('$Usage')"
+        Set-Content "$root/state/queue.jsonl" '{"issue":1,"notebook":"a-Rust.ipynb"}'
+        return $root
+    }
+
+    function Invoke-Tick([string]$Root, [string[]]$More = @()) {
+        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
+            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun @More 2>&1 | Out-String
+        return @{ rc = $LASTEXITCODE; out = $out }
+    }
+}
+
+Describe 'start-vibe-nbcoder' {
+    AfterEach { if ($script:root) { Remove-Item -Recurse -Force $script:root } }
+
+    It 'runs one pass to the PR, with the late claim and an independent verifier' {
+        $script:root = New-Checkout
+        $r = Invoke-Tick $script:root
+        $r.rc | Should -Be 0
+        $r.out | Should -Match 'SCHED .*--claim --claim-late --max-stage 5 .*--verifier-agent critic'
+        $r.out | Should -Match '--detach-drivers --once'
+        $r.out | Should -Not -Match '--stop-file'
+        (Get-ChildItem "$($script:root)/state/tick-*.log").Count | Should -Be 1
+    }
+
+    It 'holds new launches but still runs the pass when <Case>' -ForEach @(
+        @{ Case = 'the STOP file exists'; Usage = 'plan: 10% used'; Stop = $true; More = @(); Why = 'STOP file' }
+        @{ Case = 'the plan is nearly spent'; Usage = 'plan: 97% used'; Stop = $false; More = @(); Why = 'plan used at 97 %' }
+        @{ Case = 'the plan cannot be read'; Usage = 'no answer'; Stop = $false; More = @(); Why = 'plan usage not readable' }
+        @{ Case = 'the disk is short'; Usage = 'plan: 10% used'; Stop = $false; More = @('-MinFreeGB', '99999999'); Why = 'GB free <' }
+    ) {
+        $script:root = New-Checkout -Usage $Usage
+        if ($Stop) { Set-Content "$($script:root)/state/STOP" 'x' }
+        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $script:root `
+            -StateDir "$($script:root)/state" -CoursIA "$($script:root)/coursia" -WorktreeRoot "$($script:root)/wt" -Port 1 -DryRun `
+            @(if ($More) { $More } else { @('-MinFreeGB', '0') }) 2>&1 | Out-String
+        $LASTEXITCODE | Should -Be 0
+        $out | Should -Match ([regex]::Escape($Why))
+        $out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+        Test-Path "$($script:root)/state/HOLD" | Should -BeTrue
+    }
+
+    It 'is blocked, and runs nothing, without a queue' {
+        $script:root = New-Checkout
+        Remove-Item "$($script:root)/state/queue.jsonl"
+        $r = Invoke-Tick $script:root
+        $r.rc | Should -Be 1
+        $r.out | Should -Match 'BLOCKED: missing .*queue.jsonl'
+        $r.out | Should -Not -Match 'SCHED'
+    }
+
+    It 'returns the code of the scheduler' {
+        $script:root = New-Checkout -SchedulerExit 3
+        (Invoke-Tick $script:root).rc | Should -Be 3
+    }
+}
