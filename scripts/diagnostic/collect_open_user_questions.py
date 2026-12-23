@@ -2203,6 +2203,126 @@ def age_days_since(ts, now):
     return max(0, delta.days)
 
 
+# ---------------------------------------------------------------------------
+# Gestes de siège (#5412, option (a) — décision ai-01 du 23/12 07:46Z)
+#
+# Un geste (reconnecter GitHub, donner un clic, poser un secret, ouvrir un
+# créneau de redémarrage, consentir un accès Google) est souvent demandé par
+# PLUSIEURS lanes d'un même siège : un seul geste les ferme toutes. Cette vue
+# regroupe les questions ouvertes par (siège, famille devinée par mots-clés).
+# Lecture seule : le format d'entrée ne change pas, l'heuristique est marquée
+# comme telle. Une question rejoint au plus UNE famille — la première qui
+# matche, les plus spécifiques d'abord (GitHub avant « jeton »).
+# ---------------------------------------------------------------------------
+
+SEAT_GESTURE_FAMILIES = (
+    # Motifs volontairement étroits : un simple « GitHub » ou « clés » dans
+    # le texte n'est pas un geste du user (un dépôt, une URL, des jetons de
+    # contexte, des clés archivées) — la famille demande le geste lui-même.
+    ("github", "identifiants GitHub / git",
+     r"gh auth|gh[- ]as|\bgithub cli\b"
+     r"|reconnecter (?:github|ton compte github|le compte github)"
+     r"|identifiants? (?:github|git)|compte github|jeton github|token github"
+     r"|git (?:credential|push|pull|auth|remote)",
+     "reconnecter l'identité GitHub du siège (ex. `gh auth login`, ou le jeton du siège)"),
+    ("google", "Google / OAuth",
+     r"\boauth\b|consentement google|autorisation google|connexion google"
+     r"|compte google|jeton google|google credential",
+     "un seul consentement Google / OAuth sur le siège"),
+    ("uac", "UAC / clic",
+     r"\buac\b|élévation|\bdouble-clic\b|\bclic (?:à|a) donner\b",
+     "un seul clic UAC sur le siège (les demandes du siège batchées ensemble)"),
+    ("restart", "créneau / redémarrage",
+     r"cr[ée]neau (?:de|pour|d'un) (?:un )?red[ée]marrage"
+     r"|red[ée]marrage (?:de la machine|du si[èe]ge|du poste|de l'h[ôo]te"
+     r"|des h[ôo]tes|planifi[ée]|demand[ée])"
+     r"|red[ée]marrer (?:la machine|le si[èe]ge|le poste|l'h[ôo]te)"
+     r"|\breboot (?:de la machine|du si[èe]ge|planifi[ée])",
+     "un seul créneau de redémarrage du siège"),
+    ("secret", "jeton / clé / secret",
+     r"jetons? d'accès|jeton (?:github|api|du siège|local)|api[ _-]?key"
+     r"|\bcl[ée]s? (?:api|d'accès|du siège|du serveur)|mot de passe"
+     r"|\bpassword\b|\bbearer\b",
+     "poser le secret demandé sur le siège (jeton / clé)"),
+)
+
+
+def seat_of(lane):
+    """Le siège d'une lane : la machine, avant le séparateur (`|` ou `:`).
+
+    Les écritures malformées (`MYIA-PO-2028`, `~myia-po-2028:CoursIA-2`)
+    retombent sur la même clé (casse et `~` ignorés)."""
+    name = str(lane or "").strip().lstrip("~")
+    for sep in ("|", ":"):
+        if sep in name:
+            name = name.split(sep, 1)[0]
+            break
+    return name.strip().lower()
+
+
+NEGATION_BEFORE_RE = re.compile(
+    r"(?:sans|ni|pas d['’]|pas de|aucune?)\s*$", re.I)
+
+
+def gesture_family(text):
+    """(clé, libellé, geste) de la première famille dont un mot-clé matche, ou
+    None. Heuristique assumée : la famille est devinée sur le texte. Un
+    mot-clé nié sur-le-champ (« sans élévation », « pas d'UAC », « aucune
+    élévation ») ne compte pas — sinon une phrase qui dit qu'aucun geste
+    n'a lieu demanderait ce geste."""
+    text = text or ""
+    for key, label, pattern, gesture in SEAT_GESTURE_FAMILIES:
+        for match in re.finditer(pattern, text, re.I):
+            before = text[max(0, match.start() - 12):match.start()]
+            if NEGATION_BEFORE_RE.search(before):
+                continue
+            return key, label, gesture
+    return None
+
+
+def seat_gestures(lanes):
+    """Bloc « gestes de siège » (#5412, option (a)).
+
+    Par (siège, famille), les lanes qui attendent le même geste. Seuls les
+    couples demandés par AU MOINS DEUX lanes sortent : une demande isolée
+    reste dans la section de sa lane, elle n'est pas un geste partagé."""
+    order = {key: i for i, (key, *_rest) in enumerate(SEAT_GESTURE_FAMILIES)}
+    groups = {}
+    for lane in lanes:
+        if lane.get("status") != "open":
+            continue
+        seat = seat_of(lane["lane"])
+        if not seat:
+            continue
+        for q in lane.get("questions") or []:
+            if q.get("state") == "closed":
+                continue
+            found = gesture_family(q.get("question_text") or q.get("excerpt"))
+            if found is None:
+                continue
+            key, label, gesture = found
+            group = groups.setdefault((seat, key),
+                                      {"seat": seat, "family": key,
+                                       "label": label, "gesture": gesture,
+                                       "lanes": {}})
+            group["lanes"].setdefault(lane["lane"], []).append(str(q["qid"]))
+    out = []
+    for (seat, key), group in groups.items():
+        if len(group["lanes"]) < 2:
+            continue
+        out.append({
+            "seat": seat, "family": key, "label": group["label"],
+            "family_source": "keywords-heuristic",
+            "gesture": group["gesture"],
+            "lanes": [{"lane": name, "qids": sorted(qids)}
+                      for name, qids in sorted(group["lanes"].items())],
+            "lane_count": len(group["lanes"]),
+            "question_count": sum(len(q) for q in group["lanes"].values()),
+        })
+    out.sort(key=lambda g: (g["seat"], order[g["family"]]))
+    return out
+
+
 def load_dashboards(paths):
     """(boards, errors). Un fichier illisible ne masque pas les autres —
     mais il est rapporté, et main() rend exit 2 (fail-closed)."""
@@ -2639,6 +2759,7 @@ def collect(boards, now, journal=None):
     data = {"generated_at": now.isoformat(),
             "lanes": lanes, "superseded_entries": superseded,
             "off_global": off_global,
+            "seat_gestures": seat_gestures(lanes),
             "unparsed_lanes": [l["lane"] for l in lanes if l["unparsed_format"]],
             "declaration_note_lanes": [l["lane"] for l in lanes
                                        if l.get("declaration_notes")],
@@ -2782,6 +2903,22 @@ def render_markdown(data):
         lines.append(f"**⚠ {len(data['declaration_note_lanes'])} entrée(s) dont "
                      "la lecture diffère de ce que la lane annonce — "
                      + ", ".join(data["declaration_note_lanes"]) + "**")
+        lines.append("")
+    gestures = data.get("seat_gestures") or []
+    if gestures:
+        # #5412 (a) : un geste demandé par plusieurs lanes d'un même siège —
+        # une ligne par (siège, famille) ; la famille est devinée par
+        # mots-clés, et le dit. Une demande isolée ne sort pas ici.
+        lines.append("## Gestes de siège (heuristique par mots-clés — familles "
+                     "estimées ; l'entrée de chaque lane reste l'état)")
+        lines.append("")
+        for g in gestures:
+            lanes_text = ", ".join(
+                f"`{item['lane']}` ({', '.join(item['qids'])})"
+                for item in g["lanes"])
+            lines.append(f"- **{g['seat']} — {g['label']}** — "
+                         f"{g['lane_count']} lane(s) en attente : {lanes_text} — "
+                         f"un seul geste peut suffire : {g['gesture']}.")
         lines.append("")
     if data["lanes"]:
         lines.append("## Vue global consolidée (dernière entrée ASK-USER par lane)")
