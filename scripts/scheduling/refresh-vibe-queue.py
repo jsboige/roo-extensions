@@ -22,7 +22,7 @@ PR) was unreachable for the grains as scoped.
 This organ re-measures instead of trusting a stored list:
 
   1. scan the fresh base with `scan_md_table_syntax.py --json`;
-  2. subtract every file already held by an OPEN PR on the issue
+  2. subtract every file already held by any OPEN PR
      (deconfliction — a grain must not re-fix what a review is looking at);
   3. group the free findings into contract-sized grains: one domain,
      >= FLOOR findings, <= MAX_FILES files;
@@ -772,80 +772,84 @@ def default_issues():
     return sorted(i for i, c in CONTRACTS.items() if not c.get("frozen"))
 
 
-def open_prs(slug, issues):
-    """(files held by an open PR claiming ANY active contract, open branches).
-
-    Cross-contract: un fichier tenu par une PR reclamant n'importe quel
-    contrat actif est soustrait pour tous — deux PRs sur un meme fichier
-    entrent en conflit quel que soit le contrat qui les a engendrees.
-
-    REST d'abord (lot 7b, #4150 — doctrine #4604) : l'ancien chemin GraphQL
-    (1 appel, champ files inclus) payait le pool GraphQL flotte qui s'epuise
-    par rafales (~1 h, reset horaire — mesure 17/10 11:10Z : organ exit 1,
-    file non rafraichie, famine artificielle pendant la fenetre). La collecte
-    REST (_open_prs_rest) etait deja la jambe de secours, validee en
-    production depuis #4239 ; elle devient le SEUL chemin. Si REST echoue,
-    l'exception remonte — fail-closed preserve : mieux vaut organ exit 1
-    qu'une deconfliction aveugle qui re-semerait des grains en collision.
-    """
-    pats = [re.compile(r"#%d([^0-9]|$)" % i) for i in issues]
-    prs = _open_prs_rest(slug, pats)
-    held, branches = {}, set()
-    for number, head, title, files in prs:
-        branches.add(head)
-        if any(p.search(title) for p in pats):
-            for f in files:
-                held[f] = number
-    return held, branches
+#: Files of the open PRs already read, {head sha: [paths]}. A push changes the key,
+#: so an entry never goes stale; only the PRs still open are written back.
+PR_PATHS_CACHE = os.path.join(_REPO_ROOT, "outputs", "vibe", "open-pr-paths.json")
 
 
-def _open_prs_rest(slug, pats):
-    """Collecte REST pour open_prs (chemin UNIQUE depuis le lot 7b, #4150) :
-    liste paginee + fichiers.
+def open_prs(slug, repo):
+    """Return the files held by any open PR, and all open branches.
 
-    GET /pulls n'expose pas les fichiers — une requete par PR Dont le titre
-    matche un contrat (~35 PRs sur ~200 ouvertes, mesure 17/10) ; les autres
-    ne contribuent que leur branche. per_page=100 partout, arret sur page
-    courte. Retourne les tuples (number, head, title, files).
+    A PR need not name an active contract to occupy a path. Unlike the claim
+    guard's self-lane exclusion, the queue also excludes its own PRs: paths
+    already delivered must not be seeded again while their PR is open.
+
+    The listing comes from REST (doctrine #4604: the fleet's GraphQL pool runs
+    dry for up to an hour), the files from git. GET /pulls/N/files costs one
+    call per PR on a quota the fleet shares (it ran dry on 22/12 in the middle of
+    such a refresh) and stops at 3000 files without a word (#32023 has 8527).
+    Any failure raises: better exit 1 than a queue seeded over open PRs.
     """
     listed, page = [], 1
     while True:
         chunk = json.loads(sh(["gh", "api",
                                "repos/%s/pulls?state=open&per_page=100&page=%d" % (slug, page)]))
-        if not isinstance(chunk, list) or any(
-                not isinstance(p, dict) or not isinstance(p.get("number"), int)
-                or not isinstance(p.get("title"), str)
-                or not isinstance(p.get("head"), dict)
-                or not isinstance(p["head"].get("ref"), str)
-                or not p["head"]["ref"] for p in chunk):
+        if not isinstance(chunk, list) or not all(_is_listed_pr(p) for p in chunk):
             raise ValueError("Invalid open PR listing on page %s" % page)
         listed.extend(chunk)
         if len(chunk) < 100:
             break
         page += 1
-    out = []
-    for p in listed:
-        head = (p.get("head") or {}).get("ref") or ""
-        title = p.get("title") or ""
-        number = p.get("number")
-        files = []
-        if number is not None and any(px.search(title) for px in pats):
-            fpage = 1
-            while True:
-                fchunk = json.loads(sh(["gh", "api", "repos/%s/pulls/%d/files"
-                                        "?per_page=100&page=%d" % (slug, number, fpage)]))
-                if not isinstance(fchunk, list) or any(
-                        not isinstance(f, dict) or not isinstance(f.get("filename"), str)
-                        or not f["filename"] for f in fchunk):
-                    raise ValueError("Invalid files for PR %s page %s" % (number, fpage))
-                # REST renvoie "filename" (pas "path", forme GraphQL —
-                # KeyError prouve en live par Hermes, review #4239).
-                files.extend(f["filename"].replace("\\", "/") for f in fchunk)
-                if len(fchunk) < 100:
-                    break
-                fpage += 1
-        out.append((number, head, title, files))
+    known = _read_pr_paths()
+    paths = {p["head"]["sha"]: known.get(p["head"]["sha"]) for p in listed}
+    paths.update(_changed_files(repo, [sha for sha, files in paths.items() if files is None]))
+    _write_pr_paths(paths)
+    held = {f: p["number"] for p in listed for f in paths[p["head"]["sha"]]}
+    return held, {p["head"]["ref"] for p in listed}
+
+
+def _is_listed_pr(p):
+    head = p.get("head") if isinstance(p, dict) else None
+    return (isinstance(head, dict) and isinstance(p.get("number"), int)
+            and isinstance(head.get("ref"), str) and bool(head["ref"])
+            and re.fullmatch(r"[0-9a-f]{40}", str(head.get("sha"))) is not None)
+
+
+def _changed_files(repo, shas):
+    """{sha: paths changed since it left main}. A rename lists both of its paths; a
+    stacked PR also lists the files of the PR below it, which are held anyway."""
+    # main comes along: compared with an older one, a head that merged main since
+    # would list main's own changes. 200 per fetch stays under the Windows line limit.
+    for i in range(0, len(shas), 200):
+        sh(["git", "-C", repo, "fetch", "-q", "--no-tags", "--no-write-fetch-head",
+            "origin", "main"] + shas[i:i + 200])
+    out = {}
+    for sha in shas:
+        diff = sh(["git", "-C", repo, "diff", "--name-only", "--no-renames", "-z",
+                   "origin/main...%s" % sha])
+        out[sha] = [f for f in diff.split("\0") if f]
     return out
+
+
+def _read_pr_paths():
+    """An absent or damaged cache only costs the reading it would have saved."""
+    try:
+        with io.open(PR_PATHS_CACHE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items()
+            if isinstance(v, list) and all(isinstance(f, str) for f in v)}
+
+
+def _write_pr_paths(paths):
+    os.makedirs(os.path.dirname(PR_PATHS_CACHE), exist_ok=True)
+    tmp = "%s.%d.tmp" % (PR_PATHS_CACHE, os.getpid())
+    with io.open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(paths, fh)
+    os.replace(tmp, PR_PATHS_CACHE)
 
 
 CLAIM_TOKEN = re.compile(r"^[\w ./\\-]+\.(?:ipynb|md)$")
@@ -1493,7 +1497,7 @@ def main():
         # On sort avant le scan : un numero hors CONTRACTS (#19241) doit passer
         # sans KeyError, sans scan-wt, sans ecriture de file.
         issues = sorted(set(issues) | set(default_issues()))
-        held, open_branches = open_prs(args.slug, issues)
+        held, open_branches = open_prs(args.slug, args.repo)
         released = set()
         claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days,
                               expired=released)
@@ -1530,12 +1534,12 @@ def main():
     print("base: %s | contrats: %s" % (base, ", ".join("#%d" % i for i in issues)))
 
     scan_wt = ensure_scan_wt(args.repo, base, args.scan_wt)
-    held, open_branches = open_prs(args.slug, issues)
+    held, open_branches = open_prs(args.slug, args.repo)
     released = set()
     claims = issue_claims(args.slug, issues, max_age_days=args.claim_max_age_days,
                           expired=released)
-    print("deconfliction: %d tenus par une PR ouverte (%s) | %d claims sans PR"
-          % (len(held), ", ".join("#%d" % i for i in issues), len(claims)))
+    print("deconfliction: %d tenus par une PR ouverte | %d claims sans PR (%s)"
+          % (len(held), len(claims), ", ".join("#%d" % i for i in issues)))
     if released:
         # R3 : un claim expire ne libere pas un chemin qu'une PR ouverte tient
         # encore — dire les deux nombres, ne promettre que le second.
