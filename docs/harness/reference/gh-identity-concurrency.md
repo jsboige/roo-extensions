@@ -105,7 +105,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/github/gh-as.ps1 `
     -Account <compte> pr review 5606 --repo jsboige/roo-extensions --approve --body-file "$TEMP/review.md"
 ```
 
-Contrat, identique aux deux (57 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
+Contrat, identique aux deux (59 cas Pester, `scripts/testing/unit/gh-as.Tests.ps1`, verts sous
 pwsh 7.6.11 / Pester 6.1.0 et sous powershell.exe 5.1 / Pester 6.2.0) :
 
 - le compte doit être un login GitHub plausible (`[A-Za-z0-9][A-Za-z0-9-]*`, suffixe `[bot]` admis) :
@@ -165,7 +165,29 @@ Après l'assertion d'identité, **avant** la commande, **si elle écrit** (`issu
 - `GH_AS_ALLOW_HIDDEN=1` (exactement `1`) force, sans aucune requête ;
 - **une lecture n'est jamais refusée ni sondée** : un compte masqué lit encore. Un `-X GET`
   explicite reste une lecture même avec `-f` (`gh api -X GET search/issues -f q=…`) ;
-  `gh api graphql -f query=…` est une écriture (POST).
+  `gh api graphql -f query=…` est une écriture (POST) ;
+- **`--help` / `-h` n'est jamais refusé ni sondé**, sur aucune commande : mesuré sur `gh` 2.90,
+  il imprime l'usage local sans requête, même après `-X POST`.
+
+**Formes d'arguments, mesurées contre le vrai `gh` 2.90** (`gh api --verbose`, sans jeton, méthode
+lue sur la ligne `> METHOD /path`) — c'est ce qui fait la couverture du détecteur, pas l'intuition :
+
+| Forme | Méthode envoyée par `gh` | La garde |
+|---|---|---|
+| `-X POST user` / `-XPOST` / `-X=POST` | `POST` | refus |
+| `-Xget` / `-X=get` | `GET` | passe |
+| `-f body=x` / `-fbody=x` / `-f=body=x` | `POST` | refus |
+| `-F body=x` / `-Fbody=x` / `-F=body=x` | `POST` | refus |
+| `--raw-field body=x`, `--field body=x`, `--raw-field=body=x`, `--field=body=x` | `POST` | refus |
+| `--raw-field GET` | `invalid key: "GET"` (gh refuse avant le réseau) | refus — c'est un **payload**, pas une méthode |
+| `--input=f.json` | ouvre le fichier | refus |
+| `--inputf.json` | `unknown flag: --inputf.json` (gh refuse) | non sondé : aucune écriture possible |
+| `-f` seul | `invalid key: "<mot suivant>"` | refus |
+
+Deux pièges mesurés en corrigeant la revue : un pattern shell `-[fF]?*` exige **trois caractères**
+— il couvre `-fbody=x` mais **plus `-f` seul** (d'où les deux branches `-[fF]` et `-[fF]?*`) ; et
+la forme longue n'accepte **pas** de valeur attachée sans `=`. `bash >= 4` est requis par les
+conversions `${var,,}` / `${var^^}` (macOS livre 3.2).
 
 La garde **guérit seule** : le jour où GitHub affiche à nouveau le compte, la requête répond 200 et
 l'écriture passe — rien à retirer.

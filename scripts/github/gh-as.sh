@@ -38,7 +38,8 @@
 #   the caller's environment are untouched; the one gh process runs with GH_TOKEN only
 #   (GITHUB_TOKEN is removed).
 #
-# Limits: the identity is asserted against github.com and GH_HOST is not neutralised
+# Limits: bash >= 4 (the case conversions `${var,,}` / `${var^^}`; macOS ships 3.2).
+# The identity is asserted against github.com and GH_HOST is not neutralised
 # (the final command inherits it); `gh auth token --user` is case-sensitive (the exact
 # stored spelling is required, e.g. ALICE does not find alice); the request without a
 # token counts against the 60 per hour GitHub grants an IP (a 403 is a warning, never a
@@ -90,9 +91,23 @@ users_status() {
 #   api      + a payload (-f, -F, --field, --raw-field, --input) or a method other
 #              than GET (-X, --method). An explicit GET stays a read, payload or not:
 #              `gh api -X GET search/issues -f q=...` reads.
-# Everything else (a read, an extension such as `search`) is not a write.
+# A short flag keeps its value in every form pflag accepts, measured against the real
+# gh 2.90 (`gh api --verbose`, no token): `-XPOST` and `-X=POST` both send POST, and
+# `-fbody=x`, `-f=body=x` and `-f body=x` all send POST. The payload flags take one
+# argument each, separated or attached; a lone `-f` makes gh reject the next word as
+# its key (`invalid key`), it never silently reads. `--raw-field GET` is a payload,
+# not a method: the only GET that stays a read is the one after -X/--method.
+# Everything else (a read, an extension such as `search`) is not a write. `--help`/`-h`
+# is never a write either, on any command: measured on the real gh 2.90, it prints the
+# local usage without sending a request, even after `-X POST` — so it is not asked about.
 is_write_command() {
     local verb method payload=0
+    local a
+    for a in "$@"; do
+        case "$a" in
+            --help|-h) return 1 ;;
+        esac
+    done
     [ $# -ge 1 ] || return 1
     verb="${1,,}"
     shift
@@ -114,8 +129,8 @@ is_write_command() {
                         ;;
                     -X?*) method="${1:2}"; shift ;;
                     --method=?*) method="${1#--method=}"; shift ;;
-                    -f|-F|--field|--raw-field|--input) payload=1; shift ;;
-                    -[fF]=*|--field=*|--raw-field=*|--input=*) payload=1; shift ;;
+                    -[fF]|--field|--raw-field|--input) payload=1; shift ;;
+                    -[fF]?*|--field=*|--raw-field=*|--input=*) payload=1; shift ;;
                     *) shift ;;
                 esac
             done

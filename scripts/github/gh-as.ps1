@@ -120,8 +120,17 @@ function Test-WriteCommand([string[]]$CommandArgs) {
     #   api      + a payload (-f, -F, --field, --raw-field, --input) or a method other
     #              than GET (-X, --method). An explicit GET stays a read, payload or not:
     #              `gh api -X GET search/issues -f q=...` reads.
-    # Everything else (a read, an extension such as `search`) is not a write.
+    # A short flag keeps its value in every form pflag accepts, measured against the real
+    # gh 2.90 (`gh api --verbose`, no token): `-XPOST` and `-X=POST` both send POST, and
+    # `-fbody=x`, `-f=body=x` and `-f body=x` all send POST. The payload flags take one
+    # argument each, separated or attached; a lone `-f` makes gh reject the next word as
+    # its key (`invalid key`), it never silently reads. `--raw-field GET` is a payload,
+    # not a method: the only GET that stays a read is the one after -X/--method.
+    # Everything else (a read, an extension such as `search`) is not a write. `--help`/`-h`
+    # is never a write either, on any command: measured on the real gh 2.90, it prints the
+    # local usage without sending a request, even after `-X POST` — so it is not asked about.
     if (-not $CommandArgs -or $CommandArgs.Count -eq 0) { return $false }
+    if ($CommandArgs -contains '--help' -or $CommandArgs -contains '-h') { return $false }
     $verb = "$($CommandArgs[0])"
     $rest = @($CommandArgs | Select-Object -Skip 1)
     if ($verb -ieq 'issue' -or $verb -ieq 'pr') {
@@ -139,7 +148,7 @@ function Test-WriteCommand([string[]]$CommandArgs) {
         }
         elseif ($arg -match '^-X(?<m>.+)$') { $method = $Matches['m']; $i++ }
         elseif ($arg -match '^--method=(?<m>.+)$') { $method = $Matches['m']; $i++ }
-        elseif ($arg -match '^-[fF](=.*)?$' -or $arg -match '^--(field|raw-field|input)(=.*)?$') { $payload = $true; $i++ }
+        elseif ($arg -match '^-[fF](.*)$' -or $arg -match '^--(field|raw-field|input)(=.*)?$') { $payload = $true; $i++ }
         else { $i++ }
     }
     $method = $method.TrimStart('=').ToUpperInvariant()

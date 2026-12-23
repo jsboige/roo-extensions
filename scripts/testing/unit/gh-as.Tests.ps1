@@ -929,22 +929,56 @@ Describe 'hidden-account guard (#5494, decision 8003220179)' {
                     @('api', '-X', 'POST', 'repos/o/r/issues'),
                     @('api', '-X', 'DELETE', 'repos/o/r/issues/1/labels'),
                     @('api', '--method', 'PATCH', 'repos/o/r/issues/1'),
-                    @('api', '--method=PUT', 'repos/o/r/issues/1')
+                    @('api', '--method=PUT', 'repos/o/r/issues/1'),
+                    @('api', '-XPOST', 'repos/o/r/issues'),
+                    @('api', '-X=POST', 'repos/o/r/issues'),
+                    @('api', '-XDELETE', 'repos/o/r/issues/1/labels'),
+                    @('api', '--method=PATCH', 'repos/o/r/issues/1'),
+                    @('api', 'repos/o/r/issues/1/comments', '-fbody=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '-Fbody=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '-f=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '-F=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--raw-field=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--field=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--field=body=@x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--raw-field', 'GET'),
+                    @('api', 'repos/o/r/issues', '--input=body.json'),
+                    @('api', 'repos/o/r/issues/1/comments', '-f'),
+                    @('api', 'repos/o/r/issues/1/comments', '-F')
                 )) {
                     $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
-                    $r.Code | Should -Be 65
+                    $r.Code | Should -Be 65 -Because "these args write: $($g -join ' ')"
                 }
                 (Get-CallLog $bin.Log) | Should -Not -Match 'CALL exec'
                 foreach ($g in @(
                     @('api', '-X', 'GET', 'search/issues', '-f', 'q=repo:o/r'),
                     @('api', '--method=GET', 'repos/o/r/issues', '-F', 'state=open'),
                     @('api', '-Xget', 'repos/o/r/issues'),
+                    @('api', '-X=get', 'repos/o/r/issues'),
                     @('api', 'repos/o/r/issues')
                 )) {
                     $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
                     $r.Code | Should -Be 0
                 }
                 (Get-CallLog $bin.Log) | Should -Match 'CALL exec .*args=api\|-X\|GET\|search/issues\|-f\|q=repo:o/r'
+            }
+
+            It 'never refuses --help, on a writing subcommand or on api (it sends nothing)' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                foreach ($g in @(
+                    @('issue', 'create', '--help'), @('pr', 'merge', '--help'), @('pr', 'review', '-h'),
+                    @('issue', 'close', '1', '--help'),
+                    @('api', '--help'), @('api', '-h'),
+                    @('api', 'user', '--help'), @('api', '-X', 'POST', 'user', '--help'),
+                    @('api', '-fbody=x', '--help', 'user')
+                )) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
+                    $r.Code | Should -Be 0 -Because "--help prints the local usage: $($g -join ' ')"
+                    $r.Out | Should -Not -Match 'REFUSED'
+                }
+                # Not one probe: a help request is not asked about at all.
+                Get-ProbeUrls $bin.Dir | Should -BeNullOrEmpty
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec .*args=api\|-X\|POST\|user\|--help'
             }
 
             It 'names the account GH_AS_SHOWN_ACCOUNT gives when it is shown, never one that is not' {
