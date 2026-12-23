@@ -38,7 +38,8 @@ plafonnée (#5627). Procédures longues et gabarits :
    `[FLEET-ALERT]`. INTERCOM local = repli si le MCP dashboard échoue.
 5. **Rapports entrants** : vérifier ce qui surprend AVANT de dispatcher, ne jamais relayer sans
    qualifier `VERIFIE` / `RAPPORTE PAR` ([`skepticism-protocol.md`](../rules/skepticism-protocol.md)).
-6. Dettes → lanes → pool → suivi du Project #67. `/sync-tour` fait un tour complet.
+6. **Tour de sync initial** : lancer `/sync-tour` pour un état des lieux complet.
+7. Dettes → lanes → pool → suivi du Project #67.
 
 **État réel, par priorité :** inbox · `git log` · Project #67 · issues · dashboard workspace.
 
@@ -156,8 +157,9 @@ voient que le processus local).
 
 Les décisions en attente vivent dans l'entrée `ASK-USER` de la lane sur le dashboard `global`,
 restituées en bloc, jamais posées en cours de cycle ; le rapport final y renvoie. Le user doit pouvoir
-trancher **sans ouvrir GitHub** : lire le corps de chaque issue et donner origine et date, contexte, ce
-que ça change concrètement, risque si approuvé, risque si rejeté, recommandation. Format d'écriture :
+trancher **sans ouvrir GitHub** : pour chaque issue `needs-approval` ou décision en attente, lire le corps
+et donner origine et date, contexte, ce que ça change concrètement, risque si approuvé, risque si rejeté,
+recommandation. Format d'écriture :
 global § « User Arbitration » ; gabarit : détail. Une issue différée revient tant qu'elle n'est pas
 tranchée.
 
@@ -195,8 +197,6 @@ liste unique dans `docs/harness/global-rules-detail.md` § « Lectures de securi
    `roosync_dashboard(action: "update", type: "workspace", section: "status", mode: "append")`. Le
    coordinateur en est l'**unique auteur**. Chaque chantier ouvert ≥ 30 j (D4) reçoit **dans le cycle**
    une ligne datée sur son issue : GO daté, obstacle nommé avec sa preuve, ou abandon proposé au user.
-   Chaque proposition `needs-approval` sans décision depuis 3 jours (D5) avance dans le cycle ; celles
-   qui portent `harness-change` vont dans l'entrée `ASK-USER`, avec une recommandation.
 6. **Escalades (#4517)** : `python scripts/diagnostic/check-degraded-escalations.py`. Exit `2` sur une
    lecture complète → relancer avec `--ring` ; `1` → réparer l'instrument, ne rien conclure ; `3` n'est
    pas « tout va bien » ; `4` → une autre passe du siège tient le verrou : rien n'a été mesuré, lire sa
@@ -236,8 +236,7 @@ Exécuteurs : 5 h, minute :41 ; ne pas « corriger » :23 vers :41. Décisions e
 [`coordinator-cadence-history.md`](../../docs/harness/reference/coordinator-cadence-history.md).
 
 - **Changer le job vivant sans changer cette ligne ne dure que la session** : le ré-armement repart
-  d'elle, et aucun autre fichier ne recopie la valeur (garde CI). Une cadence **temporaire** décidée par
-  le user reste hors du dépôt : fiche de mémoire datée et one-shot de retour.
+  d'elle, et aucun autre fichier ne recopie la valeur (garde CI).
 - **À chaque réveil**, deep-queue multi-grains d'au moins **24 h** par machine (deux intervalles
   coordinateur, sans plafond) ; une cadence plus lente se compense par des files plus longues. **Aucune
   PR prête n'attend mon cycle suivant** : merge, CHANGES ou blocage nommé.
@@ -249,9 +248,9 @@ Exécuteurs : 5 h, minute :41 ; ne pas « corriger » :23 vers :41. Décisions e
 
 Le job ne vit que dans la session ; une continuation de contexte peut le perdre sans le dire.
 **`CronList` à DEUX moments de chaque cycle** : au début, et à la fin **avant le bilan**. Absent →
-ré-armer immédiatement avec la ligne canonique et le noter au dashboard. À une autre cadence, sauf
-cadence temporaire du user → `CronDelete` d'abord, puis `CronCreate`. **Le coordinateur ne s'endort
-jamais sans un cron `/coordinate` armé.**
+ré-armer immédiatement avec la ligne canonique et le noter au dashboard. À une autre cadence →
+`CronDelete` d'abord, puis `CronCreate`. **Le coordinateur ne s'endort jamais sans un cron
+`/coordinate` armé.**
 
 ## Review et merge
 
@@ -259,9 +258,9 @@ jamais sans un cron `/coordinate` armé.**
   `review_pr(repo: "OWNER/REPO", pr_number: N, tier: 1)`, résumé en commentaire sous
   `## sk-agent Review` ; problème bloquant → request changes. Paliers et integration tracing :
   [`pr-review-policy.md`](../../docs/harness/coordinator-specific/pr-review-policy.md).
-- **Tier-gate (#2565)** : ai-01 (Opus) a autorité sur toutes les PR. Un siège GLM ne merge que les PR
-  **triviales** ([`pr-trivial-merge-policy.md`](../../docs/harness/reference/pr-trivial-merge-policy.md)) ;
-  sinon STOP et `[ASK]` routé `myia-ai-01`.
+- **Tier-gate (#2565)**, vérifié avant tout merge : ai-01 (Opus) a autorité sur toutes les PR.
+  Un siège GLM ne merge que les PR **triviales**
+  ([`pr-trivial-merge-policy.md`](../../docs/harness/reference/pr-trivial-merge-policy.md)) ; sinon STOP et `[ASK]` routé `myia-ai-01`.
 
 ### Self-Authored PR Merge Protocol
 
@@ -289,5 +288,6 @@ PR de `jsboige` : la première commande passe sous `myia-ai-01`. Jamais deux de 
 `.claude/rules/no-deletion-without-proof.md` · suppression d'un fichier exporté sans preuve de
 remplacement · plus de 10 PR auto-mergées en 1 h.
 
-**Trace obligatoire** : chaque self-merge dans la fiche d'état du cycle (n° de PR, justification, identité
-qui a approuvé). **Maximum 24 self-merges par 24 h** (mandat user 2026-07-03) ; au-delà, `[ASK]`.
+**Trace obligatoire** : chaque self-merge dans l'entrée de cycle de la mémoire (`MEMORY.md` ou la fiche
+qu'il indexe) : n° de PR, justification, identité qui a approuvé. **Maximum 24 self-merges par 24 h**
+(mandat user 2026-07-03) ; au-delà, `[ASK]`.

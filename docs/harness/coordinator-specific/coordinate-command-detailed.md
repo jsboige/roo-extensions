@@ -17,7 +17,7 @@ ce document est à corriger. Les raisons (paroles du user, mesures, incidents) s
 ## Audit de configuration au démarrage (#614)
 
 ```
-Agent(subagent_type="config-auditor", model="sonnet",
+Agent(subagent_type="task-worker", model="sonnet",
       prompt="Auditer la configuration MCP sur cette machine. Verifier : roo-state-manager present
               avec le compte d'outils de .claude/rules/tool-availability.md, aucun MCP retire (meme
               fichier, section Retires). Rapporter les ecarts classes par severite
