@@ -158,7 +158,10 @@ $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest 
 
 # Body is a short poll (~25s incl. the 20s init wait), NOT a long-running wrapper:
 # bound ExecutionTimeLimit (5 min) is enough headroom without leaving a stray proc.
+# Priority 4: at the default (7) the probes run below normal, for the CPU and for the
+# disk, and their timeouts measure the host instead of the mount (#5634).
 $settings = New-ScheduledTaskSettingsSet `
+    -Priority 4 `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -StartWhenAvailable `

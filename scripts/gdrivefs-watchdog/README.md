@@ -220,6 +220,13 @@ Behaviour now (default):
 - **No kill on one probe.** A C1 failure on a live instance is confirmed by a
   second, longer probe (`ConfirmKillProbeSeconds`, default `30`). A probe that
   recovers logs `busy-recovered` and kills nothing.
+- **No kill on a starved host (#5634).** When the second probe also times out, the
+  same probe is run on the local system drive. If that one times out too, the host is
+  slow, not the mount: the watchdog logs `host-starved` and kills nothing. The body
+  also raises itself to normal CPU priority, because Task Scheduler starts it below
+  normal. Measured on ai-01 on 23/12, with the CPU at 100 %: an empty job took 3.3 to
+  14.2 s to start below normal and 0.6 to 1.2 s at normal, so the 5 s probe timed out
+  and a Drive that was serving reads was killed.
 - **`repaired` requires a write.** After a relaunch, the verdict comes from
   `Invoke-MountWriteProbe`: a sentinel is written, read back and deleted in
   `WriteProbeDir` (default `<ROOSYNC_SHARED_PATH>\gdrivefs-watchdog`, a deep
