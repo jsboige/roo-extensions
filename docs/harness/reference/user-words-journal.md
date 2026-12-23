@@ -1,7 +1,7 @@
 # user-words-journal — what the user said survives the session
 
 **Script:** [`scripts/hooks/user-words-journal.js`](../../../scripts/hooks/user-words-journal.js)
-**Tests:** [`scripts/hooks/tests/user-words-journal.test.js`](../../../scripts/hooks/tests/user-words-journal.test.js) (28 assertions, run in CI, static job)
+**Tests:** [`scripts/hooks/tests/user-words-journal.test.js`](../../../scripts/hooks/tests/user-words-journal.test.js) (53 assertions, run in CI, static job)
 **Origin:** user, 20/10/2026.
 - « si tu n'as pris aucune note de tout ce que je t'ai dit entre hier et aujourd'hui, c'est comme si je pissais dans un violon car tu auras tout oublié demain »
 - « un resserrage de harnais pour lutter non pas seulement contre l'entropie, mais aussi sur l'amnésie systémique »
@@ -36,7 +36,27 @@ A typed slash command is kept as `/cmd args` only when it has arguments.
 
 **Files** sit in the workspace's own memory directory, `<dir of transcript_path>/memory/`:
 - `user-words-journal.jsonl`: one line per message, `{ts, session_id, key, text}`;
-- `user-words-journal.state.json`: byte offset per transcript, plus the last 2000 seen keys used for dedup.
+- `user-words-journal.state.json`: byte offset per transcript, plus the last 2000 seen keys used for dedup;
+- `user-words-journal.done.json`: marks of one-off instructions already executed, `{<key>: {date, session, proof}}` (#5516, optional — absent means no mark).
+
+## One-off instructions already executed (#5516)
+
+Measured on web2 (15/12): a one-off request (« faire la passation ») was executed, then re-injected as an active instruction in every new session for 7 days — to lane sessions and to read-only meta-analyst sessions alike. The editor tag `<ide_opened_file>` glued to the user's word was re-injected whole.
+
+**Editor tags.** `<ide_…>` blocks (paired, self-closing, or lone) are stripped from the **re-injected** text only; the journal keeps the full text. A message that was only editor context says nothing and is not re-injected.
+
+**Explicit mark.** The lane that executed the instruction marks its entry — nothing is marked by deduction, nothing is erased:
+
+```bash
+node <repo>/scripts/hooks/user-words-journal.js --mark-done <key> \
+  --journal "%USERPROFILE%\.claude\projects\<hash>\memory\user-words-journal.jsonl" \
+  --date YYYY-MM-DD --session <session id> --proof "<PR | message id | command>"
+```
+
+- `<key>` must exist in the journal (the entry's `key`); `--date` is `YYYY-MM-DD`; `--session` and `--proof` are required. A second mark of the same key is refused; exit 1 on any refusal, with the reason on stderr.
+- The recall re-injects a marked entry under « déjà fait le <date> », one line, in its own section (`Already done … do NOT replay them`), instead of presenting it as an instruction to apply. When every entry is marked, the header says no instruction is left to apply.
+- The user mandate stands: the user's word stays in the journal, is never deleted and stays visible in the recall — only its status changes from "to apply" to "already done, do not replay".
+- Marks file override for tests: `USER_WORDS_DONE` (default: journal path with `.jsonl` → `.done.json`).
 
 **Cost** (measured on a 33 MB transcript): first scan 0.2 s, incremental scans about 0.1 s. Every hook path exits 0, so it never blocks a turn or a session.
 

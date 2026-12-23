@@ -16,12 +16,23 @@
 //       task notifications, skill bodies (isMeta) and compaction summaries
 //       carry no human origin and are never captured.
 //   SessionStart (startup / resume / clear / compact) -> RECALL: re-inject the
-//       last RECALL_DAYS of the journal as additionalContext.
+//       last RECALL_DAYS of the journal as additionalContext. Editor tags
+//       (<ide_...>) are stripped from the RE-INJECTED text only: the journal
+//       keeps the full text (#5516). An entry marked as a one-off instruction
+//       already executed is re-injected under « déjà fait le <date> », one
+//       line, instead of as an instruction to apply (#5516).
+//   --mark-done <key> --journal <file> --date YYYY-MM-DD --session <id>
+//       --proof <text> -> the ONLY way to mark an entry: explicit, by the lane
+//       that executed it, with date, session and proof (PR, message, command).
+//       Nothing is marked by deduction, nothing is erased; marks live in
+//       user-words-journal.done.json next to the journal ({<key>:{date,session,proof}}).
 //
 // Contract:
 //   - stdin : the hook JSON payload (session_id, transcript_path, cwd, hook_event_name)
-//   - stdout: only on SessionStart, the hookSpecificOutput JSON
-//   - exit 0: ALWAYS — a memory hook must never block a turn or a session.
+//   - stdout: only on SessionStart, the hookSpecificOutput JSON (and the
+//       --backfill / --mark-done one-shot replies)
+//   - exit 0: ALWAYS on hook events — a memory hook must never block a turn or
+//       a session. --mark-done exits 1 on a refused mark.
 //   - bounded: the delta is read in 1 MiB blocks up to CAPTURE_MAX_BYTES per
 //       pass (8 MiB), never in one Buffer the size of the delta. An unfinished
 //       tail is re-read by the next pass — a lagging offset costs progress, not
@@ -32,7 +43,8 @@
 // workspace's own memory directory, one JSON line per human message:
 //   {"ts":"...","session_id":"...","key":"<uuid>","text":"..."}
 // State (byte offset per transcript, seen keys): user-words-journal.state.json
-// next to it. Overrides for tests: USER_WORDS_JOURNAL, USER_WORDS_STATE.
+// next to it. Overrides for tests: USER_WORDS_JOURNAL, USER_WORDS_STATE,
+// USER_WORDS_DONE (marks file).
 // The journal stays in the user profile, like the transcripts it copies.
 //
 // Compaction counter (#1997 step 2): PreCompact fires once per compaction, so
@@ -87,7 +99,8 @@ function paths(payload) {
   const journal = process.env.USER_WORDS_JOURNAL || (base && path.join(base, "user-words-journal.jsonl"));
   const state = process.env.USER_WORDS_STATE || (journal && journal.replace(/\.jsonl$/, "") + ".state.json");
   const compactions = process.env.USER_WORDS_COMPACTIONS || (journal && path.join(path.dirname(journal), "compactions.jsonl"));
-  return { journal, state, compactions };
+  const done = process.env.USER_WORDS_DONE || (journal && journal.replace(/\.jsonl$/, "") + ".done.json");
+  return { journal, state, compactions, done };
 }
 
 // One line per PreCompact. Written before the capture, in its own try: a
@@ -279,6 +292,43 @@ function capture(payload, p, maxBytes) {
   return { more: landed < size, advanced: landed > start };
 }
 
+// #5516 — editor tags (`<ide_opened_file>…</ide_opened_file>`, measured
+// 15/12 on web2: the tag was glued to the user's word and re-injected whole).
+// Stripped from the RE-INJECTED text only; the journal keeps the full text.
+// Paired block with its own closing name, self-closing tag, then any lone
+// opening/closing tag left (truncated entry).
+const IDE_TAG_PAIRED_RE = /<ide_([a-z0-9_-]+)(?:\s[^>]*)?>[\s\S]*?<\/ide_\1>/gi;
+const IDE_TAG_SELF_RE = /<ide_[a-z0-9_-]+\b[^>]*\/>/gi;
+const IDE_TAG_LONE_RE = /<\/?ide_[a-z0-9_-]+\b[^>]*>/gi;
+
+function stripIdeTags(text) {
+  return String(text || "")
+    .replace(IDE_TAG_PAIRED_RE, "")
+    .replace(IDE_TAG_SELF_RE, "")
+    .replace(IDE_TAG_LONE_RE, "")
+    .trim();
+}
+
+// One line: whitespace runs (newlines included) collapse to a single space.
+function oneLine(text) {
+  return String(text || "").replace(/\s+/g, " ").trim();
+}
+
+// Marks file ({<key>: {date, session, proof}}): fail-open — an unreadable marks
+// file never kills the recall, it only means "no mark" (#5516).
+function loadDoneMarks(file) {
+  if (!file) return {};
+  try {
+    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+const DONE_PREFIX = "déjà fait le ";
+const DONE_SECTION = "Already done — one-off instructions a lane already executed (déjà fait le …): do NOT replay them, do not ask them again.";
+
 function recall(payload, p) {
   if (!p.journal) return;
   let raw;
@@ -288,12 +338,16 @@ function recall(payload, p) {
     return;
   }
   const cutoff = Date.now() - RECALL_DAYS * 86400000;
+  const marks = loadDoneMarks(p.done);
   const entries = [];
   for (const line of raw.split("\n")) {
     if (!line) continue;
     try {
       const e = JSON.parse(line);
-      if (Date.parse(e.ts) >= cutoff) entries.push(e);
+      if (Date.parse(e.ts) < cutoff) continue;
+      const text = stripIdeTags(e.text);
+      if (!text) continue; // a message that was only editor context says nothing
+      entries.push({ ts: e.ts, text, mark: marks[e.key] || null });
     } catch (err) {
       /* a torn line never kills the recall */
     }
@@ -302,27 +356,127 @@ function recall(payload, p) {
   // Several sessions append to the same journal (and the backfill goes file by
   // file): order by timestamp, not by line.
   entries.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  const stamp = (ts) => "[" + String(ts).slice(0, 16).replace("T", " ") + "Z] ";
+  const activeLine = (e) => "- " + stamp(e.ts) + e.text;
+  const doneLine = (e) =>
+    "- " + DONE_PREFIX + e.mark.date + " — " + stamp(e.ts) + oneLine(e.text) +
+    " (session " + oneLine(e.mark.session) + " ; preuve : " + oneLine(e.mark.proof) + ")";
   // Newest first until the budget is spent, then print oldest -> newest.
   const picked = [];
   let used = 0;
   for (let i = entries.length - 1; i >= 0; i--) {
-    const line = "- [" + String(entries[i].ts).slice(0, 16).replace("T", " ") + "Z] " + entries[i].text;
+    const line = entries[i].mark ? doneLine(entries[i]) : activeLine(entries[i]);
     if (used + line.length > RECALL_MAX_CHARS && picked.length) break;
     picked.unshift(line);
     used += line.length;
   }
   const dropped = entries.length - picked.length;
-  const header =
+  const doneCount = picked.filter((l) => l.startsWith("- " + DONE_PREFIX)).length;
+  const activeCount = picked.length - doneCount;
+  const base =
     "User's own words in this workspace over the last " + RECALL_DAYS + " days " +
     "(automatic journal, verbatim, " + picked.length + " message(s)" +
-    (dropped ? ", " + dropped + " older one(s) beyond the budget in " + p.journal : "") +
-    "). These are instructions ALREADY GIVEN: act on them, never ask them again. " +
-    "Anything that must outlive " + RECALL_DAYS + " days must be promoted into a memory fiche with the verbatim quote.";
+    (dropped ? ", " + dropped + " older one(s) beyond the budget in " + p.journal : "") + "). ";
+  const promote = "Anything that must outlive " + RECALL_DAYS + " days must be promoted into a memory fiche with the verbatim quote.";
+  const header = activeCount > 0
+    ? base +
+      "These are instructions ALREADY GIVEN: act on them, never ask them again. " +
+      (doneCount > 0
+        ? "Entries under « " + DONE_PREFIX + "… » are one-off instructions a lane already executed: they are NOT active instructions — do NOT replay them, do not ask them again. "
+        : "") +
+      promote
+    : base +
+      "Every entry below is listed under « " + DONE_PREFIX + "… »: a one-off instruction a lane already executed. Do NOT replay it; nothing is left to apply. " +
+      promote;
+  const section = picked.filter((l) => !l.startsWith("- " + DONE_PREFIX));
+  const doneLines = picked.filter((l) => l.startsWith("- " + DONE_PREFIX));
+  const body = [];
+  if (section.length) body.push(section.join("\n"));
+  if (doneLines.length) body.push(DONE_SECTION + "\n" + doneLines.join("\n"));
   process.stdout.write(
     JSON.stringify({
-      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: header + "\n" + picked.join("\n") },
+      hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: header + "\n" + body.join("\n") },
     })
   );
+}
+
+// #5516 — explicit marking of an executed one-off instruction. The lane that
+// executed it gives key, date, session and proof (PR, message, command); the
+// hook re-injects it under « déjà fait le <date> ». Nothing is erased, nothing
+// is marked by deduction: the key must exist in the journal and be marked once.
+function parseCliFlags(list) {
+  const flags = {};
+  for (let i = 0; i < list.length; i++) {
+    const a = String(list[i]);
+    if (!a.startsWith("--")) continue;
+    const k = a.slice(2);
+    const next = list[i + 1];
+    if (next !== undefined && !String(next).startsWith("--")) {
+      flags[k] = String(next);
+      i += 1;
+    } else {
+      flags[k] = "";
+    }
+  }
+  return flags;
+}
+
+function markDone(flags) {
+  const fail = (msg) => {
+    process.stderr.write("mark-done failed: " + msg + "\n");
+    process.exitCode = 1;
+  };
+  const key = String(flags["mark-done"] || "").trim();
+  const journal = flags.journal || process.env.USER_WORDS_JOURNAL || "";
+  const date = String(flags.date || "").trim();
+  const session = String(flags.session || "").trim();
+  const proof = String(flags.proof || "").trim();
+  if (!journal) return fail("journal path required (--journal <file> or USER_WORDS_JOURNAL)");
+  if (!key) return fail("key required: --mark-done <key> (the entry's key in the journal)");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + "T00:00:00Z"))) {
+    return fail("--date YYYY-MM-DD required (the date the instruction was executed)");
+  }
+  if (!session) return fail("--session <id> required (the session that executed it)");
+  if (!proof) return fail("--proof <text> required (PR, message id or command)");
+  let raw;
+  try {
+    raw = fs.readFileSync(journal, "utf8");
+  } catch (e) {
+    return fail("journal unreadable: " + journal);
+  }
+  let found = false;
+  for (const line of raw.split("\n")) {
+    if (!line) continue;
+    try {
+      const e = JSON.parse(line);
+      if (e && e.key === key) {
+        found = true;
+        break;
+      }
+    } catch (err) {
+      /* torn line: not the key */
+    }
+  }
+  if (!found) return fail('key "' + key + '" not found in ' + journal + " — nothing marked");
+  const done = flags["done-file"] || process.env.USER_WORDS_DONE || journal.replace(/\.jsonl$/, "") + ".done.json";
+  let marks = {};
+  if (fs.existsSync(done)) {
+    try {
+      marks = JSON.parse(fs.readFileSync(done, "utf8"));
+      if (!marks || typeof marks !== "object" || Array.isArray(marks)) throw new Error("not an object");
+    } catch (e) {
+      return fail("marks file unreadable or malformed: " + done + " — nothing marked");
+    }
+  }
+  if (marks[key]) {
+    return fail('key "' + key + '" is already marked (' + DONE_PREFIX + marks[key].date + ", session " + marks[key].session + ") — nothing changed");
+  }
+  marks[key] = { date, session, proof };
+  fs.mkdirSync(path.dirname(done), { recursive: true });
+  const tmp = done + ".tmp";
+  fs.writeFileSync(tmp, JSON.stringify(marks, null, 2) + "\n", "utf8");
+  fs.renameSync(tmp, done);
+  process.stdout.write("marked " + key + " " + DONE_PREFIX + date + " (session " + session + ", preuve: " + proof + ") in " + done + "\n");
 }
 
 // One-shot at install time: `node user-words-journal.js --backfill <projectDir> [days]`
@@ -363,6 +517,15 @@ function main() {
     }
     return;
   }
+  if (process.argv[2] === "--mark-done") {
+    try {
+      markDone(parseCliFlags(process.argv.slice(2)));
+    } catch (e) {
+      process.stderr.write("mark-done failed: " + e.message + "\n");
+      process.exitCode = 1;
+    }
+    return;
+  }
   let payload;
   try {
     payload = JSON.parse(readStdin() || "{}");
@@ -396,4 +559,5 @@ function main() {
 
 main();
 // exitCode, not exit(): a piped stdout write is async and exit() can drop it.
-process.exitCode = 0;
+// Hook events always exit 0; --mark-done may set 1 on a refused mark.
+if (typeof process.exitCode !== "number") process.exitCode = 0;
