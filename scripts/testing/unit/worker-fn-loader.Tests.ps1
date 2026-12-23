@@ -161,10 +161,11 @@ Describe 'Import-WorkerFunctions adoption (#5519 closure criterion)' {
             'worker-gh-rest.Tests.ps1'
             'worker-ghost-hash-digest-exclusion.Tests.ps1'
             'worker-rescue-delivered-content.Tests.ps1'
-            # These three still dot-source `if` statement nodes built from their
+            # These four still dot-source `if` statement nodes built from their
             # text, which is not a function body (provenance executes the
             # [RESULT] verdict chain at :119 the same way).
             'worker-artifact-provenance.Tests.ps1'
+            'worker-interrupted-delivery.Tests.ps1'
             'worker-submodule-preservation.Tests.ps1'
             'worker-unreconciled-verdict.Tests.ps1'
         )
