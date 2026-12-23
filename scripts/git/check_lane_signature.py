@@ -46,7 +46,7 @@ forme du hook, que git lance a la racine du depot avec `.git/COMMIT_EDITMSG` en
 argument.
 
 Validation d'un lane-id `myia-po-204:roo-extensions` :
-  - format     : ^myia-[a-z0-9-]+(?::(?:[^\W\d_]|[0-9._-])+)?$ (machine, workspace optionnel)
+  - format     : ^myia-[a-z0-9-]+(?::(?:[^\\W\\d_]|[0-9._-])+)?$ (machine, workspace optionnel)
                  machine   : ASCII seule ; workspace (#5383) : lettres Unicode de tout
                  alphabet (ex. LivresAgités), chiffres ASCII, `_`, `.`, `-`
   - machine    : croisee avec .claude/configs/fleet-manifest.json QUAND le fichier
