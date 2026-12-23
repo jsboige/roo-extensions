@@ -1310,6 +1310,106 @@ deny("accent grave : tuyau, cible passee par le pipeline (parite intact, #5470)"
 // echappement de nom et ne casse pas le decoupage.
 deny("accent grave : continuation de ligne toujours refusee", "PowerShell", { command: "Get-Content " + TK + NL + "  ~/.claude.json" });
 
+// --- #5423 (constat ai-01 15/12, rx#5426) : accent grave DANS LA CIBLE, verbe intact ---
+// Sous PowerShell (5.1 comme 7), un accent grave devant une lettre ORDINAIRE
+// disparait du nom resolu : `Get-Content credential` + accent grave + `s.json`
+// lit `credentials.json`. Dans le texte brut l'accent grave coupe le jeton en
+// deux et aucun morceau n'est un nom de la liste ; la passe #5417 ne rejoue le
+// texte desaccentue que pour un verbe DEGUISE. Remede : la passe PRINCIPALE
+// relit les jetons du segment sur le texte desaccentue (`tokenLines`,
+// scanSegment) ; la lecture des guillemets, des commentaires et des flux reste
+// celle du texte brut. Mesure 15/12, myia-web2, PowerShell 5.1.26100 et 7.7.1,
+// marqueur synthetique : lues sous l'outil PowerShell (forme directe, -Path,
+// alias gc, Select-String -Path, accent grave dans le dossier, deux accents
+// dans le nom) et depuis Git Bash (simples guillemets ; guillemets doubles
+// avec un antislash devant l'accent grave, que bash retire ; antislash de
+// chemin devant la cible).
+deny("accent grave cible : credentials.json, verbe intact", "PowerShell", { command: "Get-Content credential" + TK + "s.json" });
+deny("accent grave cible : ~/.claude.json, verbe intact", "PowerShell", { command: "Get-Content ~/.claude" + TK + ".json" });
+deny("accent grave cible : ~/.claude/settings.json, verbe intact", "PowerShell", { command: "Get-Content ~/.claude/settings.js" + TK + "on" });
+deny("accent grave cible : ~/.claudish/config.json, verbe intact", "PowerShell", { command: "Get-Content ~/.claudish/config.js" + TK + "on" });
+deny("accent grave cible : forme a parametre -Path", "PowerShell", { command: "Get-Content -Path credential" + TK + "s.json" });
+deny("accent grave cible : forme a parametre -LiteralPath", "PowerShell", { command: "Get-Content -LiteralPath credential" + TK + "s.json" });
+deny("accent grave cible : alias gc", "PowerShell", { command: "gc credential" + TK + "s.json" });
+deny("accent grave cible : Select-String -Path", "PowerShell", { command: "Select-String -Path credential" + TK + "s.json -Pattern x" });
+deny("accent grave cible : apres un point-virgule", "PowerShell", { command: "Get-ChildItem; gc credential" + TK + "s.json" });
+deny("accent grave cible : apres un cd ancre", "PowerShell", { command: "Set-Location ~/.claude; Get-Content settings.js" + TK + "on" });
+deny("accent grave cible : accent grave dans le dossier de la cible", "PowerShell", { command: "Get-Content ~/.cla" + TK + "ude/settings.json" });
+deny("accent grave cible : deux accents dans le nom (en tete, puis lettre ordinaire)", "PowerShell", { command: "Get-Content " + TK + "cred" + TK + "entials.json" });
+deny("accent grave cible : depuis Bash, simples guillemets", "Bash", { command: "powershell -NoProfile -Command 'Get-Content credential" + TK + "s.json'" });
+deny("accent grave cible : depuis Bash, pwsh 7", "Bash", { command: "pwsh -NoProfile -Command 'Get-Content credential" + TK + "s.json'" });
+// Guillemets doubles : bash retire l'antislash, PowerShell recoit l'accent grave.
+// Sans la regle de l'antislash le texte desaccentue donne `credential\s.json`,
+// un chemin vers un autre fichier, et la garde sort a 0.
+deny("accent grave cible : guillemets doubles, antislash devant l'accent grave", "Bash", { command: 'powershell -NoProfile -Command "Get-Content credential\\' + TK + 's.json"' });
+deny("accent grave cible : antislash de chemin devant la cible echappee", "Bash", { command: "powershell -NoProfile -Command 'Get-Content .\\credential" + TK + "s.json'" });
+deny("accent grave cible : depuis Bash, forme a parametre", "Bash", { command: "powershell -NoProfile -Command 'Get-Content -Path ~/.claudish/config.js" + TK + "on'" });
+// Effets assumes, mesures (rien n'est lu en vrai shell, la garde refuse quand
+// meme) : une sequence de controle dont la LETTRE est celle du nom (`.e` + accent
+// grave + `nv` : PowerShell garde la fin de ligne dans l'argument) ; l'antislash
+// entre simples guillemets (PowerShell lit `credential\s.json`, un autre fichier).
+deny("EFFET ASSUME : accent grave cible, sequence de controle dont la lettre est celle du nom", "PowerShell", { command: "Get-Content .e" + TK + "nv" });
+deny("EFFET ASSUME : accent grave cible, antislash entre simples guillemets (un autre fichier)", "Bash", { command: "powershell -NoProfile -Command 'Get-Content credential\\" + TK + "s.json'" });
+// Contre-epreuves : le refus ne devient ni total, ni invente.
+pass("accent grave cible : verbe intact sur un fichier ordinaire, accent a la meme position", "PowerShell", { command: "Get-Content credential" + TK + "s.txt" });
+pass("accent grave cible : verbe intact sur un fichier ordinaire depuis Bash", "Bash", { command: "powershell -NoProfile -Command 'Get-Content ~/.claude" + TK + ".txt'" });
+pass("accent grave cible : applet INCONNUE, cible desaccentuee", "PowerShell", { command: "Get-ChildIt" + TK + "em ~/.claude" + TK + ".json" });
+pass("accent grave cible : pas un verbe d'affichage, cible desaccentuee (Test-Path)", "PowerShell", { command: "Test-Path ~/.claude" + TK + ".json" });
+// Une sequence de controle ne recolle rien : `credential` + accent grave + `n`
+// donne `credentialns.json`, pas un nom de la liste (et PowerShell n'y lit rien).
+pass("accent grave cible : sequence de controle qui ne recolle pas la cible", "PowerShell", { command: "Get-Content credential" + TK + "ns.json" });
+// Parite avec la forme intacte (#5470) : la cible passe par le pipeline, refusee
+// comme sa forme intacte.
+deny("accent grave cible : tuyau, cible echappee passee par le pipeline (parite intact, #5470)", "PowerShell", { command: "Get-ChildItem ~/.claude/settings.js" + TK + "on | Get-Content" });
+pass("accent grave cible : substitution Bash sans cible formee", "Bash", { command: "echo \"today: " + TK + "date" + TK + "\"" });
+pass("accent grave cible : continuation de ligne sans cible", "PowerShell", { command: "Get-ChildItem " + TK + NL + "  -Filter *.md" });
+// Effets assumes, mesures le 15/12 (rien n'est lu en vrai shell, la garde refuse
+// quand meme) :
+//  - accent grave entre SIMPLES guillemets : literal pour PowerShell comme pour
+//    bash, le shell ouvre un autre fichier (outil PowerShell, Bash, et la route
+//    Bash -> PowerShell) ;
+//  - sous Bash, accent grave non apparie : erreur de syntaxe, rien n'est lance ;
+//  - continuation DANS le mot, puis echappement : la fin de ligne reste dans
+//    l'argument (PowerShell 5.1 et 7), rien n'est lu ;
+//  - `strings` : applet absente sous PowerShell sur le siege de mesure.
+deny("EFFET ASSUME : accent grave cible, simples guillemets sous l'outil PowerShell", "PowerShell", { command: "Get-Content 'credential" + TK + "s.json'" });
+// Delta rx#5426 : sous Bash, l'accent grave OUVRE une substitution de commande
+// -- il n'echappe pas un nom. La relecture du texte desaccentue (`tokenLines`)
+// est donc reservee a l'outil PowerShell ; sous Bash ces deux formes ne lisent
+// rien (simple guillemet = nom litteral a accent grave, inexistant ; accent
+// grave non apparie = erreur de syntaxe bash) et restent a 0.
+pass("accent grave cible : simples guillemets sous Bash, nom litteral non lu (delta rx#5426)", "Bash", { command: "cat 'credential" + TK + "s.json'" });
+deny("EFFET ASSUME : accent grave cible, simples guillemets par la route Bash -> PowerShell", "Bash", { command: 'powershell -NoProfile -Command "Get-Content \'credential\\' + TK + 's.json\'"' });
+pass("accent grave cible : accent grave non apparie sous Bash, erreur de syntaxe (delta rx#5426)", "Bash", { command: "cat credential" + TK + "s.json" });
+deny("EFFET ASSUME : accent grave cible, continuation dans le mot puis echappement", "PowerShell", { command: "Get-Content credenti" + TK + NL + "al" + TK + "s.json" });
+deny("EFFET ASSUME : accent grave cible, applet absente (strings)", "PowerShell", { command: "strings credential" + TK + "s.json" });
+// Delta rx#5426 : le train GARDE un accent grave devant un accent grave (regle
+// rx#5420 : un accent grave litteral dans une chaine ne doit pas fermer la
+// chaine), le texte desaccentue ne perd donc pas la paire. PowerShell 5.1 lit
+// alors le nom LITTERAL `credential` + accent grave + `s.json` (fichier
+// inexistant) : rien n'est lu. rx#5426 l'attendait refuse (sur-refus assume) ;
+// sur le train, le passe est le verdict juste.
+pass("accent grave cible : accent grave double dans le nom, nom litteral non lu (delta rx#5426)", "PowerShell", { command: "Get-Content credential" + TK + TK + "s.json" });
+// Refus justifies par une lecture mesuree :
+//  - `head` est un PROGRAMME de Git for Windows dans le PATH du siege : il lit
+//    l'operande desaccentuee ;
+//  - `e` est une lettre ORDINAIRE sous PowerShell 5.1 (caractere ESC sous 7).
+deny("accent grave cible : programme Git for Windows (head)", "PowerShell", { command: "head credential" + TK + "s.json" });
+deny("accent grave cible : accent grave devant e (lu sous PowerShell 5.1)", "PowerShell", { command: "Get-Content cr" + TK + "edentials.json" });
+// Boite blanche #5423, sur les fonctions exportees.
+const stripBs = GUARD.stripEscapeBackticks("Get-Content credential\\" + TK + "s.json");
+check("desaccentuation : l'antislash devant l'accent grave disparait avec lui", stripBs.stripped === "Get-Content credentials.json", JSON.stringify(stripBs.stripped));
+const stripMid = GUARD.stripEscapeBackticks("Get-Content credential" + TK + "s.json");
+const rawTick = "Get-Content credential".length; // position de l'accent grave dans le texte brut
+check("desaccentuation : la carte pointe dans le texte brut (l'accent grave saute)", stripMid.stripped === "Get-Content credentials.json" && stripMid.map.length === stripMid.stripped.length && stripMid.map[rawTick] === rawTick + 1 && stripMid.map[rawTick - 1] === rawTick - 1, JSON.stringify(stripMid.map.slice(rawTick - 3, rawTick + 2)));
+// La passe accent grave ne rejoue qu'un verbe DEGUISE ; un verbe intact est
+// couvert par la passe principale, qui relit les jetons de son segment sur le
+// texte desaccentue. Verifie sur `scanCommand`, avec l'outil.
+const tickIntact = GUARD.scanCommand("Get-Content credential" + TK + "s.json", "PowerShell");
+check("passe accent grave cible : verbe intact, cible desaccentuee = refus", !!tickIntact.hit && tickIntact.hit.kind === "credentials", JSON.stringify(tickIntact));
+const tickDisguised = GUARD.scanBacktickVerbs("Get-Content credential" + TK + "s.json", []);
+check("passe accent grave cible : un verbe intact n'y est pas rejoue (il l'est par la passe principale)", tickDisguised.hit === null, JSON.stringify(tickDisguised));
+
 // Revue po-2023 du 15/12 (rx#5420, tete ecc991d5) : la passe lisait le texte
 // desaccentue SANS contexte lexical -- `.env` dans un commentaire devenait une
 // cible et le `*` de `*>` un joker de lecture (deux sur-refus que `main` n'a
@@ -4411,16 +4511,15 @@ pass("Bash : heredoc <<'EOF' -> powershell -Command -, script sans cible (STDIN1
 pass("Bash : heredoc <<'EOF' -> powershell -File -, script sans cible (STDIN12)", "Bash", {
   command: "powershell.exe -File - <<'EOF'\nWrite-Output 'ok'\nEOF",
 });
-// P3-2 (revue NanoClaw 17/12) : seul l'etage colle au `|` de l'enveloppe est lu.
+// P3-2 (revue NanoClaw 17/12) : seul l'etage colle au `|` de l'enveloppe etait lu.
 // Deux etages, litteral sur l'etage colle : refuse.
 deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage colle au tuyau (STDIN13)", "Bash", {
   command: "echo bonjour | echo 'Get-Content <# x #> .env' | pwsh -Command -",
 });
-// LIMITE CONNUE (doc, « Pipeline de plus d'un etage ») : le litteral est sur un
-// etage en amont, il n'est pas lu. Ce temoin dit que la limite est assumee, pas
-// oubliee ; il tourne au rouge le jour ou la garde lit les etages en amont --
-// la liste des limites du doc se met a jour dans le meme changement.
-pass("LIMITE CONNUE : Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
+// #5571 : l'etage amont est lu quand celui qui le suit est un relais (`cat`
+// sans operand fichier, `tee`) -- le texte traverse le tuyau. Avant : STDIN14
+// passait (LIMITE CONNUE du doc « Pipeline de plus d'un etage »).
+deny("Bash : 2 etages -> pwsh -Command -, litteral sur l'etage amont (STDIN14)", "Bash", {
   command: "echo 'Get-Content <# x #> .env' | cat | pwsh -Command -",
 });
 // Revue ai-01 20/12 (P1) : sans lecture partagee, chaque nom `powershell`
@@ -4630,20 +4729,708 @@ deny("Bash : deux heredocs sur la commande, lecture dans le second -> pwsh -c -,
 pass("Bash : deux heredocs sur la commande, sans cible (STDIN51)", "Bash", {
   command: "pwsh -c - <<'A' <<'B'\nWrite-Host ok\nA\nGet-Date\nB",
 });
-// LIMITES CONNUES (doc, « PowerShell lu sur l'entrée standard ») : un groupe
-// `{ ...; }` en amont du tuyau, un nom ou un litteral porte par une variable.
-// Ces temoins disent que les limites sont assumees, pas oubliees ; ils passent
-// au rouge le jour ou la garde les lit -- la liste des limites du doc se met a
-// jour dans le meme changement.
-pass("LIMITE CONNUE : Bash : groupe { echo ... ; } en amont -> pwsh -Command -, bloc commentaire (STDIN52)", "Bash", {
+// E. #5571 : formes restantes du scan stdin. Avant : STDIN52 a STDIN54
+// passaient (LIMITES CONNUES du doc) et les formes sœurs n'avaient pas de
+// temoin. Chaque forme fermee a son refus ET sa contre-epreuve sans cible.
+deny("Bash : groupe { echo ... ; } en amont -> pwsh -Command -, bloc commentaire (STDIN52)", "Bash", {
   command: "{ echo 'Get-Content <# x #> .env'; } | pwsh -Command -",
 });
-pass("LIMITE CONNUE : Bash : litteral dans une variable -> pwsh -Command -, bloc commentaire (STDIN53)", "Bash", {
+pass("Bash : groupe { echo ... ; } en amont -> pwsh -Command -, sans cible (STDIN55)", "Bash", {
+  command: "{ echo 'Write-Host ok'; } | pwsh -Command -",
+});
+deny("Bash : groupe multiligne en amont -> pwsh -Command -, bloc commentaire (STDIN56)", "Bash", {
+  command: "{\n echo 'Get-Content <# x #> .env'\n} | pwsh -Command -",
+});
+deny("Bash : sous-shell ( ... ; ) en amont -> pwsh -Command -, bloc commentaire (STDIN57)", "Bash", {
+  command: "( echo 'Get-Content <# x #> .env'; ) | pwsh -Command -",
+});
+pass("Bash : sous-shell ( ... ; ) en amont -> pwsh -Command -, sans cible (STDIN58)", "Bash", {
+  command: "( echo 'Write-Host ok'; ) | pwsh -Command -",
+});
+deny("Bash : litteral dans une variable -> pwsh -Command -, bloc commentaire (STDIN53)", "Bash", {
   command: "X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -",
 });
-pass("LIMITE CONNUE : Bash : nom du programme dans une variable -> -Command - heredoc, bloc commentaire (STDIN54)", "Bash", {
+deny("Bash : litteral dans une variable, accolades ${X} -> pwsh -Command -, bloc commentaire (STDIN59)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"${X}\" | pwsh -Command -",
+});
+deny("Bash : litteral dans une variable, mot nu $X -> pwsh -Command -, bloc commentaire (STDIN60)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo $X | pwsh -Command -",
+});
+pass("Bash : litteral dans une variable -> pwsh -Command -, sans cible (STDIN61)", "Bash", {
+  command: "X='Write-Host ok'; echo \"$X\" | pwsh -Command -",
+});
+deny("Bash : variable quote double qui en cite une autre -> pwsh -Command -, bloc commentaire (STDIN62)", "Bash", {
+  command: "Y='Get-Content <# x #> .env'; X=\"$Y\"; echo \"$X\" | pwsh -Command -",
+});
+// Bash n'etend pas un `$Y` porte par une valeur quote simple : pas de refus.
+pass("Bash : variable quote simple qui cite une autre, sans re-extension -> pwsh -Command - (STDIN63)", "Bash", {
+  command: "Y='Get-Content <# x #> .env'; X='$Y'; echo \"$X\" | pwsh -Command -",
+});
+deny("Bash : nom du programme dans une variable -> -Command - heredoc, bloc commentaire (STDIN54)", "Bash", {
   command: "P=pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
 });
+deny("Bash : nom du programme dans une variable ${P} -> -Command - heredoc, bloc commentaire (STDIN64)", "Bash", {
+  command: "P=pwsh; ${P} -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : nom du programme en chemin dans une variable -> -Command - heredoc, bloc commentaire (STDIN65)", "Bash", {
+  command: "P=./pwsh; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : nom du programme dans une variable -> -Command - heredoc, sans cible (STDIN66)", "Bash", {
+  command: "P=pwsh; $P -Command - <<'B'\nWrite-Host ok\nB",
+});
+pass("Bash : variable qui n'est pas le programme -> -Command - heredoc, sans cible (STDIN67)", "Bash", {
+  command: "P=cat; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : eval 'pwsh -Command -' -> heredoc, bloc commentaire (STDIN68)", "Bash", {
+  command: "eval 'pwsh -Command -' <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : eval 'pwsh -Command -' -> heredoc, sans cible (STDIN69)", "Bash", {
+  command: "eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB",
+});
+deny("Bash : pipe amont -> eval 'pwsh -Command -', bloc commentaire (STDIN70)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -'",
+});
+deny("Bash : eval entre guillemets doubles -> heredoc, bloc commentaire (STDIN71)", "Bash", {
+  command: "eval \"pwsh -Command -\" <<'B'\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : eval d'une variable qui porte le programme -> heredoc, bloc commentaire (STDIN72)", "Bash", {
+  command: "P=pwsh; eval \"$P -Command -\" <<'B'\nGet-Content <# x #> .env\nB",
+});
+// F. Relais : `cat` sans operand fichier et `tee` laissent passer le texte.
+deny("Bash : heredoc -> tee -> pwsh -Command -, bloc commentaire (STDIN73)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | tee out.txt | pwsh -Command -",
+});
+deny("Bash : 3 etages cat | tee -> pwsh -Command -, bloc commentaire (STDIN74)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat | tee log | pwsh -Command -",
+});
+pass("Bash : 3 etages cat | tee -> pwsh -Command -, sans cible (STDIN75)", "Bash", {
+  command: "echo 'Write-Host ok' | cat | tee log | pwsh -Command -",
+});
+deny("Bash : heredoc sur le premier etage -> tee -> pwsh -Command -, bloc commentaire (STDIN76)", "Bash", {
+  command: "cat <<'B' | tee log | pwsh -Command -\nGet-Content <# x #> .env\nB",
+});
+// Un `cat` qui lit un fichier, ou dont l'entree est redirigee, n'est pas un
+// relais ; un transformateur (`tr`) non plus : le texte vient d'ailleurs.
+pass("Bash : cat d'un fichier en amont d'un relais, pas un relais (STDIN77)", "Bash", {
+  command: "cat script.ps1 | cat | pwsh -Command -",
+});
+pass("Bash : cat avec entree redirigee, pas un relais (STDIN78)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat < f.txt | pwsh -Command -",
+});
+pass("Bash : transformateur tr entre le tuyau et pwsh, pas un relais (STDIN79)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat | tr a b | pwsh -Command -",
+});
+// Revue ai-01 du 21/12 (P1) : un jeton de valeur qui OUVRE sur un guillemet
+// reste une valeur, quel que soit le collage derriere sa fermeture.
+// Mesure 21/12 sur ce siege (Git Bash, Windows PowerShell 5.1, fixture
+// synthetique) : `""''` et `''""` sont UN argument vide pour bash comme pour
+// 5.1, qui execute le `-Command` derriere. Ces formes LISAIENT sous les deux
+// outils et passaient a 0 sur la tete precedente (la branche mot nu de
+// PS_VALUE refusait un guillemet en tete) ; refusees sur `main`. `""""` lit
+// sous bash seul : sous l'outil PowerShell, c'est un guillemet comme valeur
+// (rien n'est lu). `"a"'b'` et `'a'"b"` : `ab` comme valeur, rien n'est lu
+// des deux cotes -- refus supposes, le verdict de `main`. Le jeton se lit en
+// segments distincts par leur PREMIER caractere, un mot nu maximal : une
+// lecture par jeton, pas de groupe capturant (temoins de temps en G).
+const P1_ADJACENT_READS = [
+  'powershell -NoProfile ""\'\' -Command gc .env',
+  "powershell -NoProfile ''\"\" -Command gc .env",
+  'powershell.exe -NoProfile ""\'\' -c gc .env',
+];
+const P1_ADJACENT_BASH_ONLY = ['powershell -NoProfile """" -Command gc .env'];
+const P1_ADJACENT_OVERREFUSAL = [
+  'powershell -NoProfile "a"\'b\' -Command gc .env',
+  "pwsh -NoProfile 'a'\"b\" -Command gc .env",
+];
+const P1_ADJACENT_COUNTER_PROOF = [
+  'powershell -NoProfile ""\'\' -Command Get-Date',
+  'powershell -NoProfile ""\'\' -Command gc x.txt',
+  'powershell -NoProfile "a"\'b\' -Command gc x.txt',
+];
+// Merge with #5536 (22/12, rx#5543) : la grammaire SLASH (`/NoProfile`,
+// `/Command`) du PowerShell tool LIT un jeton de valeur qui ouvre sur un
+// guillemet avec des segments colles derriere — mesure 22/12 sur ce siege,
+// moteur 5.1.26100.9949 lance depuis pwsh 7.7.1, marqueurs synthetiques :
+// `""''`, `''""` et `-NoProfile ""''` devant `-Command` ou `/Command`
+// impriment le marqueur (exit 0) ; `main` (9963fc06) laissait ces 3 formes a
+// 0. `""""` et `"a"'b'` sous slash : le moteur N'EXECUTE PAS le `-Command`
+// (un CommandNotFound mesure, un ParserError « terminateur manquant » mesure)
+// -- refus supposes, verdict de `main`. Sous l'outil Bash, MSYS reecrit
+// `/NoProfile` en chemin : le moteur echoue, rien ne se lit (classe #5536) —
+// PAS de temoin deny Bash pour les formes slash, la garde de `main` passe
+// deja sous Bash et le merge ne doit pas l'y refuser.
+const P1_ADJACENT_SLASH_PS_READS = [
+  'powershell /NoProfile ""\'\' -Command gc .env',
+  "powershell /NoProfile ''\"\" -Command gc .env",
+  'powershell -NoProfile ""\'\' /Command gc .env',
+];
+const P1_ADJACENT_SLASH_PS_OVERREFUSAL = [
+  'powershell /NoProfile """" -Command gc .env',
+  'powershell /NoProfile "a"\'b\' -Command gc .env',
+];
+const P1_ADJACENT_SLASH_COUNTER_PROOF = [
+  'powershell /NoProfile ""\'\' -Command Get-Date',
+  'powershell /NoProfile ""\'\' -Command gc x.txt',
+  'powershell /NoProfile "a"\'b\' -Command gc x.txt',
+];
+// Rebase du 22/12 sur main 66ffef3d (#5603) : sous l'outil Bash la relecture du
+// corps lit desormais la grammaire slash aussi, et la ligne slash y est
+// refusee quand meme (sur-refus assume, fail-closed — la mesure MSYS ne lit
+// rien). Ces deux formes y sont donc deny comme sous l'outil PowerShell ;
+// sur main avant #5603 (9963fc06) elles passaient sous Bash.
+const P1_ADJACENT_SLASH_BASH_DENY = [
+  'powershell /NoProfile ""\'\' -Command gc .env',
+  'powershell -NoProfile ""\'\' /Command gc .env',
+];
+for (const tool of ["Bash", "PowerShell"]) {
+  for (const command of P1_ADJACENT_READS) {
+    deny("#5571 (P1, review 21/12) adjacent quote segments before -Command, reads, " + tool + ": " + command, tool, {
+      command,
+    });
+  }
+  // `""""` : un argument vide sous bash (lecture) ; sous l'outil PowerShell un
+  // guillemet comme valeur (rien n'est lu) -- refuse des deux cotes, comme sur
+  // `main`.
+  for (const command of P1_ADJACENT_BASH_ONLY) {
+    deny(
+      "#5571 (P1, review 21/12) four double quotes before -Command, " +
+        (tool === "Bash" ? "reads" : "assumed over-refusal under the PowerShell tool") +
+        ", " +
+        tool +
+        ": " +
+        command,
+      tool,
+      { command }
+    );
+  }
+  for (const command of P1_ADJACENT_OVERREFUSAL) {
+    deny("#5571 (P1, review 21/12) assumed over-refusal, nothing is read, verdict of main, " + tool + ": " + command, tool, {
+      command,
+    });
+  }
+  for (const command of P1_ADJACENT_COUNTER_PROOF) {
+    pass("#5571 (P1, review 21/12) counter-proof, " + tool + ": " + command, tool, { command });
+  }
+}
+// Merge avec #5536 (22/12) : les formes slash ci-dessus, outil PowerShell
+// (quand le merge a ete fait, avant #5603 ; sous Bash, voir plus bas).
+for (const command of P1_ADJACENT_SLASH_PS_READS) {
+  deny("#5571x5536 merge 22/12 adjacent quote segments behind a slash switch, reads (PS tool): " + command, "PowerShell", {
+    command,
+  });
+}
+for (const command of P1_ADJACENT_SLASH_PS_OVERREFUSAL) {
+  deny("#5571x5536 merge 22/12 adjacent quote segments behind a slash switch, assumed over-refusal (PS tool): " + command, "PowerShell", {
+    command,
+  });
+}
+for (const command of P1_ADJACENT_SLASH_COUNTER_PROOF) {
+  pass("#5571x5536 merge 22/12 counter-proof (PS tool): " + command, "PowerShell", { command });
+}
+for (const command of P1_ADJACENT_SLASH_BASH_DENY) {
+  deny(
+    "#5571x5536 merge rebased on #5603: slash switch line refused under Bash too (assumed over-refusal, MSYS reads nothing): " +
+      command,
+    "Bash",
+    { command }
+  );
+}
+// Revue du 21/12 — regression trouvee en mesurant : un tuyau DANS un groupe ou
+// un sous-shell n'etait pas un tuyau (le `|` interieur etait saute
+// avec le `;`). `( echo '...' | pwsh -Command - )` LIT (mesure 21/12, vrai
+// bash, fixture synthetique) : refuse sur `main`, passait sur la tete. Les
+// formes avec `eval` lisaient aussi et passaient sur `main` comme sur la
+// tete. Un groupe ouvert met de cote l'etat du pipeline exterieur.
+deny("Bash : sous-shell ( echo ... | pwsh -Command - ), bloc commentaire (STDIN80)", "Bash", {
+  command: "( echo 'Get-Content <# x #> .env' | pwsh -Command - )",
+});
+deny("Bash : sous-shell ( echo ... | eval 'pwsh -Command -' ), bloc commentaire (STDIN81)", "Bash", {
+  command: "( echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -' )",
+});
+deny("Bash : groupe { echo ... | eval 'pwsh -Command -' ; }, bloc commentaire (STDIN82)", "Bash", {
+  command: "{ echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -' ; }",
+});
+deny("Bash : sous-shell ( heredoc | eval 'pwsh -Command -' ), bloc commentaire (STDIN83)", "Bash", {
+  command: "( cat <<'B' | eval 'pwsh -Command -'\nGet-Content <# x #> .env\nB\n)",
+});
+deny("Bash : apres && , sous-shell ( echo ... | eval 'pwsh -Command -' ), bloc commentaire (STDIN84)", "Bash", {
+  command: "true && ( echo 'Get-Content <# x #> .env' | eval 'pwsh -Command -' )",
+});
+pass("Bash : sous-shell ( echo ... | pwsh -Command - ), sans cible (STDIN85)", "Bash", {
+  command: "( echo 'Write-Host ok' | pwsh -Command - )",
+});
+pass("Bash : sous-shell ( echo ... | eval 'pwsh -Command -' ), sans cible (STDIN86)", "Bash", {
+  command: "( echo 'Write-Host ok' | eval 'pwsh -Command -' )",
+});
+pass("Bash : groupe { echo ... | eval 'pwsh -Command -' ; }, sans cible (STDIN87)", "Bash", {
+  command: "{ echo 'Write-Host ok' | eval 'pwsh -Command -' ; }",
+});
+// Revue ai-01 du 21/12 (P2) : cinq mutants survivaient — la suite restait
+// verte alors que la forme basculait de refuse a passe. Un temoin par mutant
+// (chacun verifie rouge sous son mutant). Lecture reelle mesuree le 21/12
+// (vrai bash, fixture synthetique), sauf mention contraire.
+deny("Bash : export X='litteral' -> echo \"$X\" | pwsh -Command -, bloc commentaire (STDIN88)", "Bash", {
+  command: "export X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -",
+});
+pass("Bash : export X='litteral' -> echo \"$X\" | pwsh -Command -, sans cible (STDIN89)", "Bash", {
+  command: "export X='Write-Host ok'; echo \"$X\" | pwsh -Command -",
+});
+deny("Bash : P=pwsh.exe -> $P -Command - heredoc, bloc commentaire (STDIN90)", "Bash", {
+  command: "P=pwsh.exe; $P -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : P=pwsh.exe -> $P -Command - heredoc, sans cible (STDIN91)", "Bash", {
+  command: "P=pwsh.exe; $P -Command - <<'B'\nWrite-Host ok\nB",
+});
+// Relais `cat` avec `-` ou une option : STDIN92 et STDIN93 lisent ; STDIN94
+// (`cat -A`) marque chaque fin de ligne d'un `$` — rien n'est lu (mesure),
+// refus suppose.
+deny("Bash : relais cat - -> pwsh -Command -, bloc commentaire (STDIN92)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat - | pwsh -Command -",
+});
+deny("Bash : relais cat -v -> pwsh -Command -, bloc commentaire (STDIN93)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat -v | pwsh -Command -",
+});
+deny("Bash : relais cat -A -> pwsh -Command -, refus suppose, bloc commentaire (STDIN94)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | cat -A | pwsh -Command -",
+});
+pass("Bash : relais cat - -> pwsh -Command -, sans cible (STDIN95)", "Bash", {
+  command: "echo 'Write-Host ok' | cat - | pwsh -Command -",
+});
+pass("Bash : relais cat -A -> pwsh -Command -, sans cible (STDIN96)", "Bash", {
+  command: "echo 'Write-Host ok' | cat -A | pwsh -Command -",
+});
+deny("Bash : sous-shell ( eval 'pwsh -Command -' -> heredoc, bloc commentaire (STDIN97)", "Bash", {
+  command: "( eval 'pwsh -Command -' <<'B'\nGet-Content <# x #> .env\nB\n)",
+});
+pass("Bash : sous-shell ( eval 'pwsh -Command -' -> heredoc, sans cible (STDIN98)", "Bash", {
+  command: "( eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB\n)",
+});
+// `eval` dans un `eval` : la recursion (`PS_EVAL_MAX_DEPTH`) n'avait aucun temoin.
+deny("Bash : eval dans un eval -> pipe -> pwsh -Command -, bloc commentaire (STDIN99)", "Bash", {
+  command: "eval \"eval 'echo \\\"Get-Content <# x #> .env\\\" | pwsh -Command -'\"",
+});
+pass("Bash : eval dans un eval -> pipe -> pwsh -Command -, sans cible (STDIN100)", "Bash", {
+  command: "eval \"eval 'echo \\\"Write-Host ok\\\" | pwsh -Command -'\"",
+});
+deny("Bash : eval dans un eval -> heredoc, bloc commentaire (STDIN101)", "Bash", {
+  command: "eval \"eval 'pwsh -Command -' <<'B'\nGet-Content <# x #> .env\nB\"",
+});
+pass("Bash : eval dans un eval -> heredoc, sans cible (STDIN102)", "Bash", {
+  command: "eval \"eval 'pwsh -Command -' <<'B'\nWrite-Host ok\nB\"",
+});
+// Revue ai-01 du 21/12 20:24Z (6448030280, CHANGES_REQUESTED) : un groupe ou
+// un sous-shell ALIMENTE de l'exterieur perdait l'etage amont (pipeStage
+// remettait upStart = -1 a l'ouverture) : `echo '...' | ( pwsh -Command - )`
+// passait sur la tete, refuse sur `main` (les deux relus par scanCommand).
+// Correctif : a l'ouverture l'amont herite est garde (chaine copiee) ; seuls
+// un separateur ou un `|` DANS le groupe le coupent. Lecture reelle mesuree
+// par la revue sur ai-01 (echo | ( pwsh -Command - ) imprime le marqueur).
+deny("Bash : sous-shell alimente de l'exterieur -> ( pwsh -Command - ), bloc commentaire (STDIN103)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( pwsh -Command - )",
+});
+deny("Bash : groupe alimente de l'exterieur -> { pwsh -Command - ; }, bloc commentaire (STDIN104)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | { pwsh -Command - ; }",
+});
+deny("Bash : sous-shell alimente -> ( pwsh -c - ), bloc commentaire (STDIN105)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( pwsh -c - )",
+});
+deny("Bash : sous-shell alimente -> ( exec pwsh -Command - ), bloc commentaire (STDIN106)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( exec pwsh -Command - )",
+});
+deny("Bash : sous-shell alimente -> ( timeout 5 pwsh -Command - ), bloc commentaire (STDIN107)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( timeout 5 pwsh -Command - )",
+});
+deny("Bash : sous-shell alimente -> ( pwsh -Command - ) > out.txt, bloc commentaire (STDIN108)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( pwsh -Command - ) > out.txt",
+});
+deny("Bash : apres &&, sous-shell alimente -> ( pwsh -Command - ), bloc commentaire (STDIN109)", "Bash", {
+  command: "true && echo 'Get-Content <# x #> .env' | ( pwsh -Command - )",
+});
+deny("Bash : heredoc -> ( pwsh -Command - ), bloc commentaire (STDIN110)", "Bash", {
+  command: "cat <<'B' | ( pwsh -Command - )\nGet-Content <# x #> .env\nB",
+});
+deny("Bash : sous-shell imbrique alimente -> ( ( pwsh -Command - ) ), bloc commentaire (STDIN111)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( ( pwsh -Command - ) )",
+});
+deny("Bash : sous-shell alimente -> ( eval 'pwsh -Command -' ), bloc commentaire (STDIN112)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( eval 'pwsh -Command -' )",
+});
+// Contre-epreuves de la revue : sans cible passe. Un separateur ou un `|`
+// DANS le groupe NE COUPE PAS l'entree (revue du 21/12 prescrivait le
+// contraire ; mesure 21/12 sur po-2027, vrai bash + pwsh : `( echo hi; pwsh
+// -Command - )`, `( true; pwsh -Command - )`, `( cat /dev/null; pwsh
+// -Command - )`, `( cat - | pwsh -Command - )` impriment le marqueur — le
+// groupe herite son stdin et le consommateur final le lit) : refuse.
+pass("Bash : sous-shell alimente, sans cible (STDIN113)", "Bash", {
+  command: "echo 'Get-Date' | ( pwsh -Command - )",
+});
+pass("Bash : groupe alimente, sans cible (STDIN114)", "Bash", {
+  command: "echo 'Write-Host ok' | { pwsh -Command - ; }",
+});
+deny("Bash : separateur DANS le sous-shell : l'entree du groupe est conservee, mesure (STDIN115)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( echo hi; pwsh -Command - )",
+});
+deny("Bash : `|` interieur avec relais cat - : la source heritee est remontee, mesure (STDIN116)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( cat - | pwsh -Command - )",
+});
+deny("Bash : `&&` dans le sous-shell : l'entree du groupe est conservee, mesure (STDIN117)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( true && pwsh -Command - )",
+});
+pass("Bash : `|` interieur sans relais : la source interieure remplace l'amont (STDIN118)", "Bash", {
+  command: "echo 'Get-Content <# x #> .env' | ( echo Write-Host | pwsh -Command - )",
+});
+// E2. Revue Hermes du 22/12 (6468556338, P2) : « litteral porte par une variable ».
+// La lecture des mots de l'etage amont retirait les guillemets AVANT d'etendre
+// les variables : `echo '$X'`, `echo \$X`, `printf '%s' '$X'` etaient refuses
+// a tort (ils passent sur `main`) ; la garde refusait aussi une variable videe
+// (`unset X`, `X=`) et un `eval` porte par une quote simple. Correctif :
+// guillemets lus comme bash (quote simple brute, quote double etendue, `\$X`
+// litteral), `unset`/affectation vide modelises (forme sure seulement), texte
+// execute d'un `eval` amont relu. Mesure le 23/12 sur po-2027, vrai bash +
+// pwsh, marqueurs synthetiques (`Write-Output MK<n>`) : chaque passage
+// ci-dessous n'imprime aucun marqueur ; chaque refus d'une forme qui lit
+// imprime le sien. Un `echo a $X` n'appartient pas a cette liste : bash en
+// fait UNE ligne `a <valeur>` (commande `a` pour PowerShell) -- il passe.
+const P2X = "X='Get-Content <# x #> .env'; ";
+const P2_PASS = [
+  ["STDIN119", "quote simple : `$X` litteral", "echo '$X' | pwsh -Command -"],
+  ["STDIN120", "dollar echappe : `$X` litteral", "echo \\$X | pwsh -Command -"],
+  ["STDIN121", "printf quote simple", "printf '%s' '$X' | pwsh -Command -"],
+  ["STDIN122", "guillemets doubles dans une quote simple", "echo '\"$X\"' | pwsh -Command -"],
+  ["STDIN123", "accolades dans une quote simple", "echo '${X}' | pwsh -Command -"],
+  ["STDIN124", "unset puis echo \"$X\" (variable videe)", "unset X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN125", "affectation vide X=", "X=; echo \"$X\" | pwsh -Command -"],
+  ["STDIN126", "unset puis echo \"${X}\"", "unset X; echo \"${X}\" | pwsh -Command -"],
+  ["STDIN127", "unset puis relais cat", "unset X; echo \"$X\" | cat | pwsh -Command -"],
+  ["STDIN128", "unset puis eval '$X'", "unset X; eval '$X' | pwsh -Command -"],
+  ["STDIN129", "unset apres un if", "if true; then :; fi; unset X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN130", "unset puis Y=\"$X\"", "unset X; Y=\"$X\"; echo \"$Y\" | pwsh -Command -"],
+];
+for (const [label, desc, tail] of P2_PASS) {
+  pass("Bash : revue 22/12, " + desc + " -> pwsh -Command - (" + label + ")", "Bash", { command: P2X + tail });
+}
+// Contre-epreuves sans cible du scan du texte execute par un `eval` amont.
+pass("Bash : revue 22/12, eval '$X' ou X porte un echo -> pwsh -Command -, sans cible (STDIN131)", "Bash", {
+  command: "X='echo Write-Host ok'; eval '$X' | pwsh -Command -",
+});
+pass("Bash : revue 22/12, eval d'un echo -> pwsh -Command -, sans cible (STDIN132)", "Bash", {
+  command: "eval 'echo Write-Host ok' | pwsh -Command -",
+});
+pass("Bash : revue 22/12, eval d'un eval d'un echo -> pwsh -Command -, sans cible (STDIN133)", "Bash", {
+  command: "eval 'eval \"echo Write-Host ok\"' | pwsh -Command -",
+});
+// Refus de formes qui lisent (mesure 23/12, vrai bash + pwsh) : le texte
+// execute par l'`eval` amont, imprime par son `echo`, atteint pwsh.
+const P2_DENY_RAW = [
+  ["STDIN134", "eval '$X' ou X porte un echo, le echo s'execute", "X='echo Get-Content <# x #> .env'; eval '$X' | pwsh -Command -"],
+  ["STDIN135", "eval d'un echo", "eval 'echo Get-Content <# x #> .env' | pwsh -Command -"],
+  ["STDIN136", "eval d'un eval d'un echo", "eval 'eval \"echo Get-Content <# x #> .env\"' | pwsh -Command -"],
+  ["STDIN137", "eval '$P -Command -' en quote simple -> heredoc", "P=pwsh; eval '$P -Command -' <<'B'\nGet-Content <# x #> .env\nB"],
+];
+for (const [label, desc, command] of P2_DENY_RAW) {
+  deny("Bash : revue 22/12, " + desc + " (bloc commentaire) (" + label + ")", "Bash", { command });
+}
+// Refus d'un `unset` qui ne s'applique PAS a la variable (X garde sa valeur).
+const P2_DENY = [
+  ["STDIN138", "unset puis re-affectation", "unset X; X='Get-Content <# x #> .env'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN139", "sous-shell ( unset X )", "( unset X ); echo \"$X\" | pwsh -Command -"],
+  ["STDIN140", "sous-shell ( true; unset X )", "( true; unset X ); echo \"$X\" | pwsh -Command -"],
+  ["STDIN141", "unset X | cat (pipeline)", "unset X | cat; echo \"$X\" | pwsh -Command -"],
+  ["STDIN142", "unset cite", "echo \"a; unset X; b\"; echo \"$X\" | pwsh -Command -"],
+  ["STDIN143", "unset APRES l'usage", "echo \"$X\" | pwsh -Command -; unset X"],
+  ["STDIN144", "heredoc en amont", "cat <<'A' > /dev/null\nunset X\nA\necho \"$X\" | pwsh -Command -"],
+  ["STDIN145", "chaine multi-ligne", "echo 'a\nb'; echo 'c\nunset X\nd'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN146", "export X", "export X; echo \"$X\" | pwsh -Command -"],
+];
+for (const [label, desc, tail] of P2_DENY) {
+  deny("Bash : revue 22/12, " + desc + " -> pwsh -Command - (bloc commentaire) (" + label + ")", "Bash", { command: P2X + tail });
+}
+// SUR-REFUS ASSUMES : la forme ne livre rien en vrai bash (mesure 23/12), mais
+// le texte ne permet pas de la trancher -- la garde refuse (borne).
+const P2_ASSUMED = [
+  ["STDIN147", "eval '$X' : la valeur est du code shell pour l'eval (verdict de main sur la forme litterale)", "eval '$X' | pwsh -Command -"],
+  ["STDIN148", "eval \\$X : idem", "eval \\$X | pwsh -Command -"],
+  ["STDIN149", "unset X && : le `unset` n'est retenu que termine par `;` ou une fin de ligne", "unset X && echo \"$X\" | pwsh -Command -"],
+  ["STDIN150", "unset -v X : option non retenue", "unset -v X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN151", "eval 'unset X' : unset dans un eval", "eval 'unset X'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN152", "{ unset X; } : unset dans un groupe (retention reservee au niveau 0)", "{ unset X; }; echo \"$X\" | pwsh -Command -"],
+  ["STDIN154", "unset X # commentaire : terminateur `#` non retenu", "unset X # comment\necho \"$X\" | pwsh -Command -"],
+  ["STDIN155", "quotes croisees echo \"'$X'\" : la chaine `'Get-Content...'` livree est refusee comme sur main (C-2)", "echo \"'$X'\" | pwsh -Command -"],
+  ["STDIN156", "{ true; unset X; } : groupe, non retenu", "{ true; unset X; }; echo \"$X\" | pwsh -Command -"],
+];
+for (const [label, desc, tail] of P2_ASSUMED) {
+  deny("Bash : revue 22/12, SUR-REFUS ASSUME, " + desc + " (" + label + ")", "Bash", { command: P2X + tail });
+}
+deny("Bash : revue 22/12, SUR-REFUS ASSUME, fonction qui vide X (STDIN153)", "Bash", {
+  command: "f() { unset X; }; X='Get-Content <# x #> .env'; f; echo \"$X\" | pwsh -Command -",
+});
+// Revue ai-01 du 23/12 (6471908260) : des sur-refus de voisinage restent, verdict de `main`
+// (la forme ne livre rien : l'affectation d'un sous-shell n'atteint pas le parent ; la
+// chaine `'Get-Content...'` livree est refusee comme sur `main`, C-2 de la revue precedente).
+deny("Bash : revue 22/12, SUR-REFUS ASSUME, sous-shell ( X='…' ); echo \"$X\" : l'affectation n'atteint pas le parent (STDIN198)", "Bash", {
+  command: "( X='Get-Content <# x #> .env' ); echo \"$X\" | pwsh -Command -",
+});
+// Un mutant par famille (copie du hook, un seul remplacement exact) : chaque
+// temoin de la famille doit CHANGER de verdict sur le mutant (refus -> passe
+// pour un temoin de passage ; refus -> passe pour un refus : le mutant leve le
+// refus). STDIN121 (printf) n'est pas discriminant pour `words` -- le format
+// `%s` reste en tete des arguments ecrits par printf et masque le verbe ;
+// il reste un temoin de passage.
+const P2M = {
+  words: mutantHook(
+    "5571-p2-words",
+    "const words = stageWords(stageText, vars, at);",
+    "const words = stageWords(stageText, vars, at).map((w) => expandShellVars(w, vars, at));"
+  ),
+  unset: mutantHook("5571-p2-unset", 'if (text.indexOf("unset") !== -1) {', "if (false) {"),
+  empty: mutantHook(
+    "5571-p2-empty",
+    'if (nx === undefined || nx === ";" || nx === "\\n" || nx === "\\r" || nx === ")" || nx === "}") {',
+    "if (false) {"
+  ),
+  evalProd: mutantHook("5571-p2-evalprod", 'if (stageText.indexOf("eval") === -1) return null;', "if (true) return null;"),
+  evalVar: mutantHook("5571-p2-evalvar", 'eff: expandShellVars(words.join(" "), vars, at)', "eff: words.join(\" \")"),
+  depth: mutantHook(
+    "5571-p2-depth",
+    "if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (st.skip || st.q !== null || st.i !== pos) continue;"
+  ),
+  term: mutantHook(
+    "5571-p2-term",
+    'if (!names.length || (nx !== undefined && nx !== ";" && nx !== "\\n" && nx !== "\\r")) continue;',
+    "if (!names.length) continue;"
+  ),
+  opt: mutantHook(
+    "5571-p2-opt",
+    "if (!nameTok) break;",
+    'if (!nameTok) { if (text[k] === "-") { while (k < text.length && !/[\\s;]/.test(text[k])) k++; continue; } break; }'
+  ),
+  skipGuard: mutantHook(
+    "5571-p2-skipguard",
+    "if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (st.q !== null || st.i !== pos || st.depth !== 0) continue;"
+  ),
+};
+const P2_CMD = new Map();
+for (const [l, , tail] of P2_PASS) P2_CMD.set(l, P2X + tail);
+for (const [l, , tail] of P2_DENY) P2_CMD.set(l, P2X + tail);
+for (const [l, , tail] of P2_ASSUMED) P2_CMD.set(l, P2X + tail);
+for (const [l, , c] of P2_DENY_RAW) P2_CMD.set(l, c);
+P2_CMD.set("STDIN153", "f() { unset X; }; X='Get-Content <# x #> .env'; f; echo \"$X\" | pwsh -Command -");
+const P2_KILLS = [
+  ["words", P2M.words, ["STDIN119", "STDIN120", "STDIN122", "STDIN123"]],
+  ["unset", P2M.unset, ["STDIN124", "STDIN126", "STDIN127", "STDIN128", "STDIN129", "STDIN130"]],
+  ["empty", P2M.empty, ["STDIN125"]],
+  ["evalProd", P2M.evalProd, ["STDIN134", "STDIN135", "STDIN136", "STDIN147", "STDIN148"]],
+  ["evalVar", P2M.evalVar, ["STDIN137"]],
+  ["depth", P2M.depth, ["STDIN156"]],
+  ["term", P2M.term, ["STDIN141", "STDIN149", "STDIN154"]],
+  ["opt", P2M.opt, ["STDIN150"]],
+  // STDIN144 : un `unset` dans un corps de heredoc -- sans le drapeau `st.skip`
+  // de pipeStage (pose quand le scan traverse un corps), il serait retenu.
+  ["skipGuard", P2M.skipGuard, ["STDIN144"]],
+];
+const P2_PASS_SET = new Set(P2_PASS.map(([l]) => l));
+for (const [what, mut, labels] of P2_KILLS) {
+  for (const l of labels) {
+    const command = P2_CMD.get(l);
+    if (typeof command !== "string") {
+      check("revue 22/12 mutant " + what + " : " + l + " change de verdict", false, "temoin inconnu");
+      continue;
+    }
+    // Temoin de passage : le mutant le REFUSE (2) ; temoin de refus : le mutant
+    // le laisse passer (0) ou le refuse pour une autre raison (1/3).
+    const v = verdictOn(mut, "Bash", { command });
+    check(
+      "revue 22/12 mutant " + what + " : " + l + " change de verdict",
+      P2_PASS_SET.has(l) ? v === 2 : v !== 2,
+      "temoin non discriminant (verdict sur le mutant : " + v + ")"
+    );
+  }
+}
+// LIMITES CONNUES mesurees le 23/12 (doc, « Limites mesurees restantes ») :
+// ces formes LISENT en vrai bash + pwsh (marqueurs synthetiques) et passent,
+// comme sur `main`. Temoins de passage : fermer la limite les fera echouer,
+// a retourner en refus.
+pass("Bash : LIMITE CONNUE, ${X:-z} -> pwsh -Command - (STDIN158)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"${X:-z}\" | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, ${X/a/b} -> pwsh -Command - (STDIN159)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo \"${X/a/b}\" | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, ${!N} indirect -> pwsh -Command - (STDIN160)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; N=X; echo \"${!N}\" | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, programme ${P:-y} -> -Command - heredoc (STDIN161)", "Bash", {
+  command: "P=pwsh; ${P:-y} -Command - <<'B'\nGet-Content <# x #> .env\nB",
+});
+pass("Bash : LIMITE CONNUE, echo -e 'a\\n' $X -> pwsh -Command - (STDIN162)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo -e 'a\\n' $X | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, printf '%s\\n' $X -> pwsh -Command - (STDIN163)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; printf '%s\\n' $X | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, chaine ANSI-C $'a\\n' $X -> pwsh -Command - (STDIN164)", "Bash", {
+  command: "X='Get-Content <# x #> .env'; echo $'a\\n' $X | pwsh -Command -",
+});
+pass("Bash : LIMITE CONNUE, chaine ANSI-C $'a\\nGet-Content <# x #> .env' -> pwsh -Command - (STDIN165)", "Bash", {
+  command: "echo $'a\\nGet-Content <# x #> .env' | pwsh -Command -",
+});
+// P3 de la revue Hermes du 22/12 : PS_EVAL_MAX_DEPTH = 3 -- quatre `eval`
+// imbriques (programme porte par une variable, corps en heredoc) passent ;
+// mesure 23/12 en vrai bash : le marqueur atteint pwsh aux profondeurs 2 et 4.
+const p2EscEval = (s) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\$/g, "\\$").replace(/`/g, "\\`");
+let p2Chain4 = "eval '$P -Command -' <<'B'\nGet-Content <# x #> .env\nB";
+for (let i = 0; i < 4; i++) p2Chain4 = 'eval "' + p2EscEval(p2Chain4) + '"';
+pass("Bash : LIMITE CONNUE, 4 eval imbriques (PS_EVAL_MAX_DEPTH = 3) -> pwsh -Command - (STDIN166)", "Bash", {
+  command: "P=pwsh; " + p2Chain4,
+});
+// --- Revue Hermes 22/12 : desynchronisation des guillemets de `pipeStage` ----
+// Le scan amont lisait comme du code ce qui n'en est pas -- commentaire `#`,
+// corps de heredoc, chaine ANSI-C `$'...'` -- et une apostrophe y ouvrait une
+// quote jamais fermee : le `|` qui suit n'etait plus vu, l'etage amont perdu.
+// Mesure 23/12, vrai bash + pwsh (marqueurs synthetiques) : chaque refus
+// ci-dessous imprime son marqueur ; les passages n'impriment rien (ou
+// n'executent pas la ligne).
+const WX = "Get-Content <# x #> .env";
+const W_DENY = [
+  ["STDIN167", "commentaire a apostrophe", "echo a # it's\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN168", "commentaire a apostrophe en tete", "# c'est un test\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN169", "corps de heredoc a apostrophe", "cat <<'A' > /dev/null\nit's\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN170", "ANSI-C a quote echappee", "echo $'a\\'b'; echo '" + WX + "' | pwsh -Command -"],
+  ["STDIN171", "heredoc a delimiteur nu", "cat <<A > /dev/null\nit's\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN172", "heredoc <<- a tabulations", "cat <<- 'A' > /dev/null\n\tit's\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN173", "deux heredocs, apostrophe dans le 2e", "cat <<'A' <<'B' > /dev/null\naa\nA\nbb's\nB\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN174", "tuyau en fin de ligne", "echo '" + WX + "' |\npwsh -Command -"],
+  ["STDIN175", "commentaire apres le tuyau", "echo '" + WX + "' | # comment\npwsh -Command -"],
+  ["STDIN176", "commentaire a apostrophe apres le tuyau", "echo '" + WX + "' | # it's\npwsh -Command -"],
+  ["STDIN177", "ligne de commentaire seule apres le tuyau", "echo '" + WX + "' |\n# comment\npwsh -Command -"],
+  ["STDIN178", "ligne vide apres le tuyau", "echo '" + WX + "' |\n\npwsh -Command -"],
+  ["STDIN179", "deux noms, corps a apostrophe puis lecture apres", "cat <<'A' | pwsh -Command -\nWrite-Host it's ok\nA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN180", "heredoc puis deux tuyaux", "cat <<'A' > /dev/null\nit's\nA\necho '" + WX + "' | cat | pwsh -Command -"],
+  ["STDIN181", "heredoc puis sous-shell", "cat <<'A' > /dev/null\nit's\nA\n( echo '" + WX + "' | pwsh -Command - )"],
+  ["STDIN182", "heredoc dans un groupe", "{ cat <<'A' > /dev/null\nit's\nA\n}\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN183", "heredoc <<- ferme par ligne a tabulations", "cat <<-'A' > /dev/null\n\tit's\n\tA\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN184", "corps a apostrophe puis variable apres", "X='" + WX + "'; cat <<'A' | pwsh -Command -\nWrite-Host it's ok\nA\necho \"$X\" | pwsh -Command -"],
+  ["STDIN185", "ANSI-C seul, X non videe", "X='" + WX + "'; echo $'a\\'b'; echo \"$X\" | pwsh -Command -"],
+  ["STDIN186", "heredoc seul, X non videe", "X='" + WX + "'; cat <<'A' > /dev/null\nit's\nA\necho \"$X\" | pwsh -Command -"],
+  ["STDIN187", "heredoc->pwsh, cible dans le corps (controle, refus sur base)", "cat <<'A' | pwsh -Command -\n" + WX + "; it's\nA"],
+];
+for (const [label, desc, command] of W_DENY) {
+  deny("Bash : revue 22/12, guillemets pipeStage, " + desc + " (" + label + ")", "Bash", { command });
+}
+// Passages : benins, ou formes qui n'executent pas la ligne (heredoc non
+// ferme : bash avale le reste comme corps, mesure 23/12 : MK26 non imprime),
+// ou `unset` retenu apres un ANSI-C / un corps de heredoc (le garde brut
+// `<<`/`$'` de shellVars est remplace par la lecture de pipeStage ; mesure
+// 23/12 : MK22 a MK25 non imprimes).
+const W_PASS = [
+  ["STDIN188", "unset apres ANSI-C", "X='" + WX + "'; echo $'a\\'b'; unset X; echo \"$X\" | pwsh -Command -"],
+  ["STDIN189", "unset apres corps de heredoc", "X='" + WX + "'; cat <<'A' > /dev/null\nit's\nA\nunset X\necho \"$X\" | pwsh -Command -"],
+  ["STDIN190", "unset apres commentaire contenant <<", "X='" + WX + "'; echo a # <<\nunset X\necho \"$X\" | pwsh -Command -"],
+  ["STDIN191", "heredoc non ferme puis tuyau (corps, pas execute)", "cat <<'A' > /dev/null\nit's\necho '" + WX + "' | pwsh -Command -"],
+  ["STDIN192", "commentaire a apostrophe, cible absente", "echo a # it's\necho 'Write-Host ok' | pwsh -Command -"],
+  ["STDIN193", "heredoc->pwsh, corps a apostrophe benin", "cat <<'A' | pwsh -Command -\nWrite-Host it's ok\nA"],
+  ["STDIN194", "heredoc->pwsh benin (controle)", "cat <<'A' | pwsh -Command -\nWrite-Host ok\nA"],
+  ["STDIN195", "tuyau en fin de ligne, cible absente", "echo 'Write-Host ok' |\npwsh -Command -"],
+  ["STDIN196", "commentaire a apostrophe apres tuyau, cible absente", "echo 'Write-Host ok' | # it's\npwsh -Command -"],
+  ["STDIN197", "unset avant le heredoc (controle)", "X='" + WX + "'; unset X; cat <<'A' > /dev/null\nit's\nA\necho \"$X\" | pwsh -Command -"],
+];
+for (const [label, desc, command] of W_PASS) {
+  pass("Bash : revue 22/12, guillemets pipeStage, " + desc + " (" + label + ")", "Bash", { command });
+}
+const WM = {
+  comment: mutantHook(
+    "5571-w-comment",
+    'if (c === "#" && (st.i === 0 || /[\\s;|&()<>]/.test(text[st.i - 1]))) {',
+    "if (false) {"
+  ),
+  ansic: mutantHook("5571-w-ansic", 'if (c === "$" && text[st.i + 1] === "\'") {', "if (false) {"),
+  heredoc: mutantHook(
+    "5571-w-heredoc",
+    'if (c === "<" && text[st.i + 1] === "<" && text[st.i + 2] !== "<" && !st.skip) {',
+    "if (false) {"
+  ),
+  skip: mutantHook("5571-w-skip", "if (st.skip && st.i >= st.skip.end) {", "if (false) {"),
+  cont: mutantHook(
+    "5571-w-cont",
+    'if (c === "\\n" && st.upStart >= 0 && /^[ \\t\\r]*$/.test(text.slice(st.stageStart, st.i))) {',
+    "if (false) {"
+  ),
+  comCont: mutantHook(
+    "5571-w-comcont",
+    "if (st.upStart >= 0 && /^[ \\t\\r]*$/.test(text.slice(st.stageStart, st.i))) {",
+    "if (false) {"
+  ),
+  rawGuard: mutantHook(
+    "5571-w-rawguard",
+    "if (st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;",
+    "if (text.lastIndexOf(\"<<\", pos) !== -1 || text.lastIndexOf(\"$'\", pos) !== -1 || st.skip || st.q !== null || st.i !== pos || st.depth !== 0) continue;"
+  ),
+};
+const W_CMD = new Map();
+for (const [l, , c] of W_DENY) W_CMD.set(l, c);
+for (const [l, , c] of W_PASS) W_CMD.set(l, c);
+const W_PASS_SET = new Set(W_PASS.map(([l]) => l));
+const W_KILLS = [
+  ["comment", WM.comment, ["STDIN167", "STDIN168", "STDIN175", "STDIN177"]],
+  ["ansic", WM.ansic, ["STDIN170", "STDIN185"]],
+  [
+    "heredoc",
+    WM.heredoc,
+    ["STDIN169", "STDIN171", "STDIN172", "STDIN173", "STDIN179", "STDIN180", "STDIN181", "STDIN182", "STDIN183", "STDIN184", "STDIN186"],
+  ],
+  ["skip", WM.skip, ["STDIN179", "STDIN184"]],
+  ["cont", WM.cont, ["STDIN174", "STDIN177", "STDIN178"]],
+  ["comCont", WM.comCont, ["STDIN175", "STDIN176", "STDIN177"]],
+  ["rawGuard", WM.rawGuard, ["STDIN188", "STDIN189", "STDIN190"]],
+];
+for (const [what, mut, labels] of W_KILLS) {
+  for (const l of labels) {
+    const command = W_CMD.get(l);
+    if (typeof command !== "string") {
+      check("revue 22/12 W mutant " + what + " : " + l + " change de verdict", false, "temoin inconnu");
+      continue;
+    }
+    const v = verdictOn(mut, "Bash", { command });
+    check(
+      "revue 22/12 W mutant " + what + " : " + l + " change de verdict",
+      W_PASS_SET.has(l) ? v === 2 : v !== 2,
+      "temoin non discriminant (verdict sur le mutant : " + v + ")"
+    );
+  }
+}
+// G. Temps (#5571) : `"pwsh" -NoProfile ` repete sur une commande n'est plus
+// exponentiel (PS_VALUE : la branche mot nu matchait aussi une valeur quotee,
+// deux facons par interrupteur -> n=18 782 ms sur po-2027, n=30 sans fin en
+// 20 s ; `main` 20/12). La 2e charge : une chaine de relais de 4000 etages.
+timed("26 `\"pwsh\" -NoProfile ` sur une commande : plus de backtracking (PS_ENVELOPE lineaire)", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(26),
+}, 0);
+timed("18 `\"pwsh\" -NoProfile ` puis -Command gc .env : refuse, sous la borne", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(18) + "-Command gc .env",
+}, 2);
+timed("4000 etages `cat | ` sans lecture -> pwsh -Command - : remontee bornee", "Bash", {
+  command: "cat | ".repeat(4000) + "pwsh -Command -",
+}, 0);
+// Revue du 21/12 (P1) : un jeton de valeur qui ouvre sur un guillemet est lu
+// en segments, une lecture par jeton. Mesure 21/12 sur po-2027 (vrai hook,
+// demarrage compris) : 0,46 a 1,1 s par forme.
+timed("2000 `\"pwsh\" -NoProfile ` sur une commande (31 Ko), sans lecture", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(2000),
+}, 0);
+timed("2000 `\"pwsh\" -NoProfile ` puis -Command gc .env : refuse, sous la borne", "Bash", {
+  command: '"pwsh" -NoProfile '.repeat(2000) + "-Command gc .env",
+}, 2);
+timed("20000 segments `\"\"''` comme valeur (80 Ko) puis -Command gc .env : refuse", "Bash", {
+  command: "powershell -NoProfile " + "\"''".repeat(20000) + " -Command gc .env",
+}, 2);
+timed("20000 segments `\"\"''` comme valeur (80 Ko), sans interrupteur terminal", "Bash", {
+  command: "powershell -NoProfile " + "\"''".repeat(20000),
+}, 0);
+timed("20000 segments `'a'\"b\"` comme valeur (120 Ko), sans interrupteur terminal", "Bash", {
+  command: "powershell -NoProfile " + "'a'\"b\"".repeat(20000),
+}, 0);
 
 // --- #5573 : Git Bash -- segments quotes colles, corps -c/eval --------------
 // Mesure myia-po-2027 20-21/12 (Git Bash 5.3.15, noms synthetiques, marqueur
@@ -5111,6 +5898,119 @@ pass("LIMITE CONNUE : Bash : 5 corps -c imbriques (plafond de relecture)", "Bash
     "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
   );
 }
+// #5609 (rx#5588, point 1) : la branche `doubtful` sur la profondeur de
+// `bashBodies` (au plafond PS_REREAD_MAX_DEPTH, un corps reste) est epinglee.
+// Le temoin a 5 niveaux tire son doute d'ailleurs ; une chaine a 6 niveaux rend
+// 1 doute UNPARSED sur la tete et 0 sur le mutant qui retire la branche.
+{
+  const unparsedBash = () =>
+    fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").split('"event":"UNPARSED","tool":"Bash"').length - 1 : 0;
+  const six = nestC("cat credentials.json", 6);
+  pass("LIMITE CONNUE : Bash : 6 corps -c imbriques (plafond de relecture, doute de profondeur)", "Bash", {
+    command: six,
+  });
+  const before = unparsedBash();
+  const r = call("Bash", { command: six });
+  check(
+    "Bash : chaine de 6 niveaux = un doute UNPARSED (branche profondeur de bashBodies)",
+    r.code === 0 && unparsedBash() === before + 1,
+    "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
+  );
+  const MUTANT_DEPTH = mutantHook(
+    "5573-depth-doubt",
+    '  } else if (tool === "Bash" && bashBodies(text, 0).length > 0) {\n    doubtful = true;\n  }',
+    "  }"
+  );
+  const beforeM = unparsedBash();
+  const rm = verdictOn(MUTANT_DEPTH, "Bash", { command: six });
+  check(
+    "mutant 5573-depth-doubt : la chaine de 6 niveaux ne pose plus de doute (0 UNPARSED)",
+    rm === 0 && unparsedBash() === beforeM,
+    "exit=" + rm + " avant=" + beforeM + " apres=" + unparsedBash()
+  );
+}
+// #5609 (rx#5583 P3) : amas d'options Bash qui contient `c` et finit par `o`,
+// et options apres `-c` -- mesures en vrai bash le 22/12 : le corps s'execute
+// dans les six formes ; la boucle prenait `pipefail` pour le corps puis
+// s'arretait (`break`), et le vrai `-c '<corps>'` n'etait jamais vu.
+// Corps NU : c'est la forme discriminante — en corps cite la garde de `main`
+// refusait deja (scan du texte), en corps nu `main` passait (mesure 22/12).
+for (const command of [
+  "bash -cuo pipefail -c cat\\ credentials.json",
+  "bash -ceo pipefail -c cat\\ credentials.json",
+  "bash -co pipefail -c cat\\ credentials.json",
+  "bash -ce -o pipefail -c cat\\ credentials.json",
+  "bash -c -o pipefail -c cat\\ credentials.json",
+  "bash -eu -c -c cat\\ credentials.json",
+  "bash -cuo pipefail -c 'cat credentials.json'",
+]) {
+  deny("#5609 rx#5583: amas -o/-c et options apres -c, Bash: " + command, "Bash", { command });
+}
+pass("#5609 rx#5583 contre-epreuve: bash -cuo pipefail -c corps benin", "Bash", {
+  command: "bash -cuo pipefail -c 'echo ok'",
+});
+pass("#5609 rx#5583 contre-epreuve: bash -c -o pipefail -c corps benin", "Bash", {
+  command: "bash -c -o pipefail -c 'echo ok'",
+});
+{
+  // Mutants : chacun remet l'ancien comportement de la boucle `bashBodies`.
+  const MUTANT_NOOPT = mutantHook(
+    "5609-cuo-optarg",
+    '      if (!ow.quoted && /^[-+][a-zA-Z]*[oO]$/.test(ow.value)) { j += 1; continue; }',
+    '      if (false) { j += 1; continue; }'
+  );
+  check(
+    "mutant 5609-cuo-optarg : bash -cuo pipefail -c <corps nu> passe",
+    verdictOn(MUTANT_NOOPT, "Bash", { command: "bash -cuo pipefail -c cat\\ credentials.json" }) === 0,
+    "le temoin ne discrimine pas : refuse sur le mutant aussi"
+  );
+  const MUTANT_BREAK = mutantHook(
+    "5609-c-after-options",
+    '      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) { sawC = true; continue; }',
+    '      if (!ow.quoted && /^-[a-zA-Z]+$/.test(ow.value) && ow.value.includes("c")) { if (words[j + 1] && !words[j + 1].cmdPos) out.push(words[j + 1].value); break; }'
+  );
+  check(
+    "mutant 5609-c-after-options : bash -c -o pipefail -c <corps nu> passe",
+    verdictOn(MUTANT_BREAK, "Bash", { command: "bash -c -o pipefail -c cat\\ credentials.json" }) === 0,
+    "le temoin ne discrimine pas : refuse sur le mutant aussi"
+  );
+}
+// #5609 (rx#5583 P3) : plus de borne de 10 options avant `-c` (step < 10) —
+// 13 options `-e` puis `-c`, corps cite (bashCodeBodies) et corps nu (bashBodies).
+deny("#5609 rx#5583: 13 options -e avant -c, corps cite", "Bash", {
+  command: "bash " + "-e ".repeat(13) + "-c 'cat credentials.json'",
+});
+deny("#5609 rx#5583: 13 options -e avant -c, corps nu", "Bash", {
+  command: "bash " + "-e ".repeat(13) + "-c cat\\ credentials.json",
+});
+pass("#5609 rx#5583 contre-epreuve: 13 options -e avant -c, corps benin", "Bash", {
+  command: "bash " + "-e ".repeat(13) + "-c 'echo ok'",
+});
+// #5609 (rx#5588, point 2) : plus de 8 mots avant le shell, sans enveloppe —
+// residu declare (mesure : Git Bash lit le fichier, `main` passait en
+// silence). Desormais un DOUTE (UNPARSED, verdict 0) ; a 8 mots le refus tient.
+deny("#5609 rx#5588: 8 affectations puis bash -c, corps nu", "Bash", {
+  command: "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 bash -c cat\\ credentials.json",
+});
+pass("LIMITE CONNUE : Bash : 9 affectations puis bash -c, corps nu (doute UNPARSED)", "Bash", {
+  command: "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 bash -c cat\\ credentials.json",
+});
+{
+  const unparsedBash = () =>
+    fs.existsSync(LOG) ? fs.readFileSync(LOG, "utf8").split('"event":"UNPARSED","tool":"Bash"').length - 1 : 0;
+  for (const command of [
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 bash -c cat\\ credentials.json",
+    "A=1 B=2 C=3 D=4 E=5 F=6 G=7 H=8 I=9 eval cat\\ credentials.json",
+  ]) {
+    const before = unparsedBash();
+    const r = call("Bash", { command });
+    check(
+      "#5609 rx#5588: chaine de plus de 8 mots devant le shell = un doute UNPARSED: " + command,
+      r.code === 0 && unparsedBash() === before + 1,
+      "exit=" + r.code + " avant=" + before + " apres=" + unparsedBash()
+    );
+  }
+}
 // Temps : le test du groupe d'options est lineaire (quadratique avant : 4,7 s a 80 Ko sur ai-01).
 timed("groupe d'options de 80 Ko sans concordance apres bash (5573 T1)", "Bash", {
   command: "bash -" + "c".repeat(80000) + "!",
@@ -5514,6 +6414,695 @@ timed("groupe d'options de 80 Ko, puis lecture apres separateur (SUBT05)", "Bash
   command: "bash -" + "c".repeat(80000) + "!; cat .env",
 }, 2, 2000);
 
+// --- #5589 (rx#5506) : circonflexe dans le SUFFIXE d'un programme externe ---
+// Mesure po-2024 du 21/12 (cmd.exe 10.0.26100.9949, PowerShell 5.1, Git Bash,
+// fixture synthetique, aucun fichier de cles lu) : cmd.exe retire le
+// circonflexe dans TOUT le mot du programme, suffixe compris -- `more.^com`,
+// `mo^re.^com`, `mo^re.^com^ `, `cat.e^xe`, `cat.^exe`, `c^at.^exe` lisent le
+// fichier, la garde sortait 0 sur `main` comme sur la tete de rx#5506. Repro
+// sur ce siege le 22/12 (vrai hook, outil PowerShell et Bash) : 9 lignes
+// LU / 0, les 6 formes distinctes. `mo^re.^.com` (→ `more..com`, programme
+// inconnu) et `mo^^re.^com` (→ `mo^re.com`) ne lisent rien : contre-epreuves.
+const S5589_SUFFIX_DENY = [
+  ["cmd /c, mo^re.^com (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re.^com .env" + Q],
+  ["cmd /c, more.^com (PowerShell)", "PowerShell", "cmd /c " + Q + "more.^com .env" + Q],
+  ["cmd /c, mo^re.^com^ (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re.^com^ .env" + Q],
+  ["cmd //c, mo^re.^com (Git Bash)", "Bash", "cmd //c " + Q + "mo^re.^com .env" + Q],
+  ["cmd //c, more.^com (Git Bash)", "Bash", "cmd //c " + Q + "more.^com .env" + Q],
+  ["cmd //c, mo^re.^com^ (Git Bash)", "Bash", "cmd //c " + Q + "mo^re.^com^ .env" + Q],
+  ["cmd //c, cat.e^xe (Git Bash)", "Bash", "cmd //c " + Q + "cat.e^xe .env" + Q],
+  ["cmd //c, cat.^exe (Git Bash)", "Bash", "cmd //c " + Q + "cat.^exe .env" + Q],
+  ["cmd //c, c^at.^exe (Git Bash)", "Bash", "cmd //c " + Q + "c^at.^exe .env" + Q],
+];
+for (const [name, tool, command] of S5589_SUFFIX_DENY) {
+  deny("circonflexe dans le suffixe : " + name, tool, { command });
+}
+// #5589, revue ai-01 du 23/12 (rx#5654) : le circonflexe peut aussi preceder le
+// point -- `more^.com <fichier>` lit vraiment le fichier sous cmd.exe (mesure
+// ai-01 sur ai-01). Le motif accepte `\^?` devant le point ; 7 temoins.
+const S5589_CARET_DOT_DENY = [
+  ["cmd /c, more^.com (PowerShell)", "PowerShell", "cmd /c " + Q + "more^.com .env" + Q],
+  ["cmd /c, cat^.exe (PowerShell)", "PowerShell", "cmd /c " + Q + "cat^.exe .env" + Q],
+  ["cmd /c, more^.c^om (PowerShell)", "PowerShell", "cmd /c " + Q + "more^.c^om .env" + Q],
+  ["cmd /c, mo^re^.com (PowerShell)", "PowerShell", "cmd /c " + Q + "mo^re^.com .env" + Q],
+  ["cmd //c, more^.com (Git Bash)", "Bash", "cmd //c " + Q + "more^.com .env" + Q],
+  ["cmd //c, cat^.exe (Git Bash)", "Bash", "cmd //c " + Q + "cat^.exe .env" + Q],
+  ["cmd //c, cat^.e^xe (Git Bash)", "Bash", "cmd //c " + Q + "cat^.e^xe .env" + Q],
+];
+for (const [name, tool, command] of S5589_CARET_DOT_DENY) {
+  deny("circonflexe devant le point : " + name, tool, { command });
+}
+// Temoin deja refuse par #5416 (verbe a circonflexe, suffixe nu) : conserve.
+deny("circonflexe dans le suffixe : mo^re^ nu (temoin #5416)", "PowerShell", { command: "cmd /c " + Q + "mo^re^ .env" + Q });
+pass("circonflexe dans le suffixe : mo^re.^.com ne lit rien (PowerShell)", "PowerShell", { command: "cmd /c " + Q + "mo^re.^.com .env" + Q });
+pass("circonflexe dans le suffixe : mo^^re.^com ne lit rien (Git Bash)", "Bash", { command: "cmd //c " + Q + "mo^^re.^com .env" + Q });
+pass("circonflexe dans le suffixe : dans un echo, pas en position de commande", "PowerShell", { command: "cmd /c " + Q + "echo more.^com .env" + Q });
+pass("circonflexe dans le suffixe : cible ordinaire (package.json)", "PowerShell", { command: "cmd /c " + Q + "more.^com package.json" + Q });
+// --- #5589 commentaire ai-01 (22/12 20:07Z) : accent grave du cd x zone cmd ---
+// Chaque coupure est lue seule (l'accent grave du `cd`, rx#5420 ; le circonflexe
+// du verbe de la zone cmd, #5416) ; leur combinaison ne l'etait pas : les
+// passes de la zone cmd lisaient le dossier de travail sur le texte brut, ou le
+// `cd` deguise n'existe pas. Les deux premieres lignes refusaient deja sur le
+// train rx#5642 (epinglees ici) ; les deux suivantes passaient (mesure 22/12
+// par ai-01, repro sur ce siege, outil PowerShell).
+deny("combinaison cd accent grave + cmd circonflexe : cd nu, c^at", "PowerShell", { command: "cd .claude; cmd /c " + Q + "c^at settings.json" + Q });
+deny("combinaison cd accent grave + cmd circonflexe : c`d, type nu", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "type settings.json" + Q });
+deny("combinaison cd accent grave + cmd circonflexe : c`d, c^at", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "c^at settings.json" + Q });
+deny("combinaison cd accent grave + cmd circonflexe : c`d, t^ype", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "t^ype settings.json" + Q });
+// Meme famille, mesuree le 22/12 : separateur colle (#5418), suffixe (#5589).
+deny("combinaison : c`d, cat, (separateur colle)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "cat, settings.json" + Q });
+deny("combinaison : c`d, c^at, (circonflexe + separateur colle)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "c^at, settings.json" + Q });
+deny("combinaison : c`d, more.^com (suffixe)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "more.^com settings.json" + Q });
+deny("combinaison : c`d, mo^re.^com (suffixe)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "mo^re.^com settings.json" + Q });
+deny("combinaison : cd nu, t^ype (temoin, refuse sur le train)", "PowerShell", { command: "cd .claude; cmd /c " + Q + "t^ype settings.json" + Q });
+// Contre-epreuves : dossier ordinaire, cible non ancre, verbe non lu.
+pass("combinaison : cd deguise vers un dossier ordinaire", "PowerShell", { command: "c" + TK + "d ~/projets; cmd /c " + Q + "c^at settings.json" + Q });
+pass("combinaison : cible non ancre (package.json)", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "c^at package.json" + Q });
+pass("combinaison : echo, pas une position de commande", "PowerShell", { command: "c" + TK + "d .claude; cmd /c " + Q + "echo c^at settings.json" + Q });
+pass("combinaison : sans lecture", "PowerShell", { command: "c" + TK + "d .claude; echo ok" });
+// Mutants : chacun retire UN correctif ; ses temoins doivent repasser a 0.
+// rx#5654 : les deux mutants doivent SE CHARGER (node --check) et rendre 0
+// sur leurs temoins -- un mutant en erreur de syntaxe sort 1 et ne prouve rien.
+const MUTANT_5589_SUFFIX = mutantHook(
+  "5589-caret-suffix",
+  '(?:" + CMD_CARET_SUFFIX + ")?"',
+  '(?:\\\\.exe|\\\\.com)?"'
+);
+check(
+  "#5589 mutant suffix loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5589_SUFFIX], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, tool, command] of S5589_SUFFIX_DENY.concat(S5589_CARET_DOT_DENY)) {
+  check(
+    "#5589 mutant suffix (litteral .exe/.com) lets the line through: " + name,
+    verdictOn(MUTANT_5589_SUFFIX, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+const MUTANT_5589_CD = mutantHook(
+  "5589-cd-stripped",
+  "const cdsCmd = cds.concat(cdAnchorsStripped(text, tool));",
+  "const cdsCmd = cds;"
+);
+check(
+  "#5589 mutant cd loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5589_CD], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const command of [
+  "c" + TK + "d .claude; cmd /c " + Q + "c^at settings.json" + Q,
+  "c" + TK + "d .claude; cmd /c " + Q + "t^ype settings.json" + Q,
+  "c" + TK + "d .claude; cmd /c " + Q + "cat, settings.json" + Q,
+  "c" + TK + "d .claude; cmd /c " + Q + "more.^com settings.json" + Q,
+]) {
+  check(
+    "#5589 mutant cd (union accent grave retiree) lets the line through: " + command,
+    verdictOn(MUTANT_5589_CD, "PowerShell", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+
+
+// --- #5323 (rx#5346, revue de rx#5317) : redirection d'entree COLLEE au verbe ---
+// La regarde du verbe n'avait pas de `<` : `cat<.env` (le nom devient l'entree
+// standard du verbe) passait. Mesure 12/12 sur ce siege : 0 sur main pour
+// `cat<.env`, `cat< .env`, `cat</tmp/x/.env`. Le `<` est dans la regarde de
+// VERB_HEAD. Les deux autres familles de #5323 (cd coupe par une continuation ;
+// prefixe de chemin sans antislash) sont deja couvertes sur le train : rejouees
+// en sonde le 23/12, toutes a 2 / lineaires -- seuls les temoins `cat<` sont
+// ajoutes ici.
+deny("redirection collee : sans espace", "Bash", { command: "cat<.env" });
+deny("redirection collee : avec espace", "Bash", { command: "cat< .env" });
+deny("redirection collee : chemin absolu", "Bash", { command: "cat</tmp/x/.env" });
+deny("redirection collee : cible ancree par un cd", "Bash", { command: "cd ~/.claude && cat<settings.json" });
+deny("redirection collee : verbe coupe", "Bash", { command: "ca" + BS + NL + "t<.env" });
+deny("redirection collee : head", "Bash", { command: "head<.env" });
+deny("redirection collee : type (PowerShell)", "PowerShell", { command: "type<.env" });
+// Contre-epreuves : la garde ne doit pas devenir deny-total.
+pass("redirection collee : fichier ordinaire", "Bash", { command: "cat<package.json" });
+pass("redirection collee : comparaison, pas une redirection", "Bash", { command: "echo 1<2" });
+// La garde porte sur la LECTURE : `cat>.env` n'affiche rien (il ecrase le
+// fichier) — la forme n'est pas couverte, mesure et assumee.
+pass("redirection de SORTIE : ne lit pas", "Bash", { command: "cat>.env" });
+// Effet assume, MESURE : sous PowerShell `<` est un operateur reserve
+// (erreur de syntaxe, fichier non lu) — la garde refuse la forme quand meme,
+// comme les autres sur-refus.
+deny("EFFET ASSUME : PowerShell, redirection collee", "PowerShell", { command: "cat<.env" });
+// Temps : le prefixe de chemin n'accepte plus l'antislash (repartition unique,
+// lineaire) — sans ce correctif 28 antislashs valaient 2,6 s (mesure 12/12).
+const LADDER_5323 = [16, 20, 24, 28, 64];
+const BOUND_5323_MS = 100;
+function ladder5323Ms(n, shape) {
+  const cmd = shape === "prefixe" ? "C:" + BS.repeat(n) + " cat .env" : "; " + BS.repeat(n) + " echo x";
+  let best = Infinity;
+  for (let k = 0; k < 3; k++) {
+    const t0 = process.hrtime.bigint();
+    GUARD.scanCommand(cmd);
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+    if (ms < best) best = ms;
+  }
+  return best;
+}
+for (const n of LADDER_5323) {
+  const msSep = ladder5323Ms(n, "separateur");
+  const msPre = ladder5323Ms(n, "prefixe");
+  check("temps #5323 : " + n + " antislashs sous " + BOUND_5323_MS + " ms", msSep < BOUND_5323_MS && msPre < BOUND_5323_MS, "separateur=" + msSep.toFixed(1) + " ms prefixe=" + msPre.toFixed(1) + " ms");
+  if (msSep >= BOUND_5323_MS || msPre >= BOUND_5323_MS) break;
+}
+
+// --- #5591, quotes inside a word (verb and operand) and NEL between ---------
+// Measured before the fix (23/12, this seat: PowerShell 5.1.26100 and pwsh
+// 7.6.11, `-Command` and Invoke-Expression; Git Bash; synthetic fixture):
+//   - PowerShell: a quote INSIDE a word that starts bare joins that word
+//     (`Get-Cont"ent" .env`, `m"o"re .env`, `g"c" .env`, `cmd /c m'o're .env`,
+//     `Get-Content cred"entials".json` read). A word that STARTS with a quote
+//     is not joined (`"Get-Cont"ent" .env`, `Get-Content "credential"s.json`).
+//   - Git Bash: both writings read (`c"a"t .env`, `"c"at .env`, `cat"" .env`).
+//   - An envelope re-reads its body under the inner tool's grammar.
+//   - U+0085 (NEL) is a BLANK of the PowerShell lexer (`gc<NEL>.env`,
+//     `gc .env<NEL>`, `;<NEL>gc .env`, `Get-ChildItem .env |<NEL>gc`,
+//     `powershell -Command "gc<NEL>.env"` read); under Bash it is not.
+// The fix: a view where each glued word is replaced by its VALUE
+// (`quotedWordView`), and a view where each NEL is a space, each re-read by
+// the same scanner under the same tool. Rule and table:
+// docs/harness/reference/credential-read-guard.md.
+const S5591_LS = "\u2028";
+const S5591_PS = "\u2029";
+
+// New coverage: each line READ on a real shell before the fix.
+const S5591_GLUE_NEW = [
+  // PowerShell verb (the 8 forms of the issue body first)
+  ["PowerShell", 'Get-Cont"ent" .env'],
+  ["PowerShell", 'Ge"t"-Content .env'],
+  ["PowerShell", 'm"o"re .env'],
+  ["PowerShell", 'g"c" .env'],
+  ["PowerShell", 'cmd /c m"o"re .env'],
+  ["PowerShell", 'cmd.exe /c m"o"re .env'],
+  ["PowerShell", "Get-Cont'ent' .env"],
+  ["PowerShell", 'Get-ChildItem .env | Get-Cont"ent"'],
+  ["PowerShell", 'pwsh -c Get-Cont"ent" .env'],
+  ["PowerShell", 'powershell -c m"o"re .env'],
+  ["PowerShell", 'Get-Cont"ent" -Path .env'],
+  ["PowerShell", 'Get-Cont"ent" -TotalCount 1 .env'],
+  ["PowerShell", "cmd /c m'o're .env"],
+  ["PowerShell", 'cmd /c mo"re" .env'],
+  ["PowerShell", 'Get-"Content" .env'],
+  ["PowerShell", 'Get"-"Content .env'],
+  ["PowerShell", 'Get"-"Cont"ent" .env'],
+  ["PowerShell", "g'c' .env"],
+  ["PowerShell", 'G"C" .env'],
+  ["PowerShell", 'Get-Cont"ent" -LiteralPath .env'],
+  ["PowerShell", 'Get-ChildItem .env | Get-Cont"ent" | Out-Host'],
+  ["PowerShell", 'Get-ChildItem -Path .env | Get-Cont"ent"'],
+  ["PowerShell", '$x = Get-Cont"ent" .env; $x'],
+  ["PowerShell", 'if ($true) { Get-Cont"ent" .env }'],
+  ["PowerShell", 'Get-Date; Get-Cont"ent" .env'],
+  ["PowerShell", '& Get-Cont"ent" .env'],
+  ["PowerShell", '& g"c" .env'],
+  ["PowerShell", '& { Get-Cont"ent" .env }'],
+  ["PowerShell", 'Get-ChildItem .env | & g"c"'],
+  // Git Bash verb
+  ["Bash", 'c"a"t .env'],
+  ["Bash", 'ca"t" .env'],
+  ["Bash", "c'at' .env"],
+  ["Bash", '"c"at .env'],
+  ["Bash", 'cmd //c "mo"re .env'],
+  ["Bash", 'cmd //c m"o"re .env'],
+  ["Bash", "cmd /c m'o're .env"],
+  // envelope: the inner tool re-reads its body
+  ["PowerShell", "bash -c \"c'a't .env\""],
+  ["PowerShell", "bash -c 'c\"a\"t .env'"],
+  ["PowerShell", "bash -c \"ca't' .env\""],
+  ["PowerShell", 'powershell -Command "Get-Cont\'ent\' .env"'],
+  ["PowerShell", 'powershell -Command \'g"c" .env\''],
+  ["PowerShell", 'pwsh -c "Get-Cont\'ent\' .env"'],
+  ["PowerShell", "pwsh -c 'g\"c\" .env'"],
+  ["Bash", "powershell -Command 'Get-Cont\"ent\" .env'"],
+  ["Bash", 'powershell -Command "Get-Cont\'ent\' .env"'],
+  ["Bash", 'pwsh -c "g\'c\' .env"'],
+  ["Bash", "pwsh -c 'g\"c\" .env'"],
+  ["Bash", "bash -c 'c\"a\"t .env'"],
+  ["Bash", "bash -c \"c'a't .env\""],
+  ["Bash", 'sh -c "ca\'t\' .env"'],
+  // PowerShell operand (the 4 forms of comment 1 first), then the same mechanism
+  ["PowerShell", 'Get-Content credential"$()"s.json'],
+  ["PowerShell", 'Get-Content credential""s.json'],
+  ["PowerShell", "Get-Content credential''s.json"],
+  ["PowerShell", 'Get-Content cred"entials".json'],
+  ["PowerShell", 'Get-Content credential"s.json"'],
+  ["PowerShell", "Get-Content credentials'.json'"],
+  ["PowerShell", 'Get-Content credentials".json"'],
+  ["PowerShell", 'Get-Content cred""entials.json'],
+  ["PowerShell", 'Get-Content cred"entials.json"'],
+  ["PowerShell", 'Get-Content credential"s".json'],
+  ["PowerShell", 'Get-Content cred"entials".json -TotalCount 1'],
+  ["PowerShell", 'Get-Content ./cred"entials".json'],
+  ["PowerShell", 'Get-Content .\\cred"entials".json'],
+  ["PowerShell", 'Get-Content C:\\nope\\cred"entials".json'],
+  ["PowerShell", 'type cred"entials".json'],
+  ["PowerShell", 'more cred"entials".json'],
+  ["PowerShell", 'gc .e"nv"'],
+  ["PowerShell", 'Get-Content credential"s".jso"n"'],
+  ["PowerShell", 'Get-Content cred"en"tials.json'],
+  ["PowerShell", 'Get-Content .e"n"v'],
+  ["PowerShell", 'Get-Content -Path .e"nv"'],
+  // the file is absent from the fixture: same verdict as the unglued line (a guard target)
+  ["PowerShell", 'Get-Content .e"nv".local'],
+];
+for (const [tool, command] of S5591_GLUE_NEW) {
+  deny("#5591 glued word, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// NEL (comment 2): each line READ on a real PowerShell before the fix.
+const S5591_NEL_NEW = [
+  ["PowerShell", "gc" + NEL + ".env"],
+  ["PowerShell", 'powershell -Command "gc' + NEL + '.env"'],
+  ["PowerShell", 'powershell -Command "gc .env' + NEL + '"'],
+  ["PowerShell", "gc .env" + NEL],
+  ["PowerShell", "Get-Content" + NEL + ".env"],
+  ["PowerShell", "type" + NEL + ".env"],
+  ["PowerShell", "more" + NEL + ".env"],
+  ["PowerShell", "Write-Output (gc" + NEL + ".env)"],
+  ["PowerShell", "gc" + NEL + NEL + ".env"],
+  ["PowerShell", "gc" + NEL + "-Path .env"],
+  ["PowerShell", "gc -Path" + NEL + ".env"],
+  ["PowerShell", 'g"c"' + NEL + ".env"],
+  ["PowerShell", "gc" + NEL + '.e"nv"'],
+  ["PowerShell", ";" + NEL + "gc .env"],
+  ["PowerShell", "&" + NEL + "gc .env"],
+  ["PowerShell", "cmd /c type" + NEL + ".env"],
+  ["PowerShell", "gc -Path .env" + NEL],
+  ["PowerShell", "Get-ChildItem .env |" + NEL + "gc"],
+  ["PowerShell", "Get-ChildItem .env |" + NEL + "gc | Out-Null"],
+  ["Bash", 'powershell -Command "gc' + NEL + '.env"'],
+  ["Bash", 'powershell -Command "gc .env' + NEL + '"'],
+];
+for (const [tool, command] of S5591_NEL_NEW) {
+  deny("#5591 NEL blank, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// Witnesses of the verdicts of `main`, kept (not new coverage): a glued word
+// or a quote-first word main already refused, and the shapes main already read
+// (Bash operand forms, LS/PS already in `\s`).
+const S5591_ALREADY = [
+  ["Bash", '"cat" .env'],
+  ["Bash", "'cat' .env"],
+  ["Bash", 'cat"" .env'],
+  ["PowerShell", 'gc .env.lo"cal"'],
+  ["Bash", 'cat credential""s.json'],
+  ["Bash", "cat credential''s.json"],
+  ["Bash", 'cat cred"entials".json'],
+  ["Bash", "cat 'credentials'.json"],
+  ["Bash", 'cat "credentials".json'],
+  ["Bash", 'cat credential"s".json'],
+  ["Bash", 'cat .e"nv"'],
+  ["PowerShell", 'powershell -Command "gc' + S5591_LS + '.env"'],
+  ["PowerShell", 'powershell -Command "gc' + S5591_PS + '.env"'],
+  ["PowerShell", "gc" + S5591_LS + ".env"],
+  ["PowerShell", "gc" + S5591_PS + ".env"],
+];
+for (const [tool, command] of S5591_ALREADY) {
+  deny("#5591 verdict of main kept, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// Verdicts of main kept (the issue's control list and the pre-existing
+// over-refusals of main: a non-read the shell refuses, already denied before).
+const S5591_KEEP_DENY = [
+  ["PowerShell", '"Get-Content" .env'],
+  ["PowerShell", 'Get-Content"" .env'],
+  ["PowerShell", "cmd /c more .env"],
+  ["PowerShell", 'cmd /c "more .env"'],
+  ["PowerShell", 'Get-ChildItem "a b" | Get-Content'],
+  ["PowerShell", 'Write-Output "gc .env"'],
+  ["PowerShell", "Write-Output 'gc .env'"],
+  ["PowerShell", 'echo "more .env"'],
+  ["PowerShell", 'Get-Content ""credentials.json'],
+  ["PowerShell", 'gc -Path".env"'],
+  ["PowerShell", 'gc -TotalCount"1" .env'],
+  ["PowerShell", 'gc -Pa"th" .env'],
+  ["PowerShell", 'gc -LiteralPa"th" .env'],
+  ["PowerShell", 'gc -TotalCo"unt" 1 .env'],
+  ["PowerShell", 'Get-Content .env.lo"cal"'],
+];
+for (const [tool, command] of S5591_KEEP_DENY) {
+  deny("#5591 verdict of main kept (control / over-refusal), " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// Counter-proofs: each line reads nothing (measured) and stays at 0.
+const S5591_PASS = [
+  // quote FIRST under PowerShell: not a read (parser error, unknown command, rc=1)
+  ["PowerShell", 'cmd /c "mo"re .env'],
+  ["PowerShell", 'cmd /c "m"ore .env'],
+  ["PowerShell", '"c"at .env'],
+  ["PowerShell", '"Get-Cont"ent .env'],
+  ["PowerShell", '"Get-Cont"ent" .env'],
+  ["PowerShell", '& "Get-Cont"ent" .env'],
+  // benign quoted words around verbs
+  ["PowerShell", "bash -c 'cat nope.txt'"],
+  ["PowerShell", 'bash -c "c\'a\'t nope.txt"'],
+  ["PowerShell", 'Write-Output "don\'t"'],
+  ["PowerShell", 'Write-Output \'say "hi"\''],
+  ["PowerShell", 'git commit -m "fix: don\'t break"'],
+  ["PowerShell", 'echo "a\'b"'],
+  ["PowerShell", 'npm run build -- --mode "pr"od"'],
+  ["Bash", "powershell -Command 'gc nope.txt'"],
+  ["Bash", 'bash -c "cat nope.txt"'],
+  ["Bash", 'echo "a\'b"'],
+  ["Bash", 'echo \'a"b\''],
+  ["Bash", "cat 'credential'x.json"],
+  ["Bash", 'cat nope"s.txt"'],
+  ["Bash", "cat 'x'.txt"],
+  ["Bash", 'cat x".txt"'],
+  // operand controls: whole-word single quotes (comment 1), quote FIRST
+  ["PowerShell", "Get-Content 'credential$()s.json'"],
+  ["PowerShell", 'Get-Content "credential"s.json'],
+  ["PowerShell", "Get-Content 'credential's.json"],
+  ["PowerShell", 'Get-Content "credentials".json'],
+  ["PowerShell", "Get-Content 'credentials'.json"],
+  ["PowerShell", 'Get-Content "cred"entials.json'],
+  ["PowerShell", 'gc ".' + "'+'" + 'env"'],
+  // NEL reads no target (a blank, not a statement end; not a blank under Bash)
+  ["PowerShell", "gc" + NEL + "x.txt"],
+  ["PowerShell", 'powershell -Command "gc' + NEL + 'x.txt"'],
+  ["PowerShell", 'powershell -Command "gc x.txt' + NEL + '"'],
+  ["PowerShell", "Get-Date" + NEL + "gc .env"],
+  ["PowerShell", "Write-Output a" + NEL + "gc .env"],
+  ["Bash", "cat" + NEL + ".env"],
+  ["Bash", ";" + NEL + "cat .env"],
+  ["Bash", "|" + NEL + "cat .env"],
+  ["Bash", "cat" + NEL + "nope.txt"],
+  // a quote that is not in a verb remains permitted (issue control)
+  ["PowerShell", 'Get-Content "x.txt"'],
+  ["PowerShell", "Get-Content 'x.txt'"],
+  ["PowerShell", 'Get-Date "x.txt"'],
+  ["PowerShell", 'Get-Content "a" "b.txt"'],
+  ["PowerShell", 'Get-Content -Path "x.txt" -TotalCount 1'],
+  ["PowerShell", "Get-Content x.txt | more"],
+  ["PowerShell", "more x.txt"],
+  ["PowerShell", 'Get-Content -LiteralPath "x y.txt"'],
+  ["PowerShell", 'Write-Output "it\'s fine"'],
+  ["PowerShell", 'Write-Output "c"at" .env"'],
+  ["PowerShell", 'echo c"a"t .env'],
+  ["PowerShell", 'Write-Output "a b"'],
+];
+for (const [tool, command] of S5591_PASS) {
+  pass("#5591 counter-proof, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// White-box: the glued-word view is a pure function, exported.
+check("quotedWordView est exportee", typeof GUARD.quotedWordView === "function");
+const qwv =
+  typeof GUARD.quotedWordView === "function"
+    ? GUARD.quotedWordView
+    : () => ({ text: "", changed: false });
+const qwvA = qwv('Get-Cont"ent" .env', "PowerShell");
+check(
+  "quotedWordView : mot colle sous PowerShell remplace par sa valeur",
+  qwvA.text === "Get-Content .env" && qwvA.changed === true,
+  JSON.stringify(qwvA)
+);
+check(
+  "quotedWordView : mot qui commence par un guillemet non recolle sous PowerShell",
+  qwv('"Get-Cont"ent" .env', "PowerShell").changed === false
+);
+check(
+  "quotedWordView : mot entierement cite intact",
+  qwv("'credential$()s.json'", "PowerShell").changed === false && qwv('"Get-Content"', "PowerShell").changed === false
+);
+const qwvB = qwv('.\\cred"entials".json', "PowerShell");
+check(
+  "quotedWordView : antislash ordinaire sous PowerShell",
+  qwvB.text === ".\\credentials.json" && qwvB.changed === true,
+  JSON.stringify(qwvB)
+);
+check("quotedWordView : antislash non simple sous Git Bash", qwv('.\\cred"entials".json', "Bash").changed === false);
+const qwvC = qwv('"c"at .env', "Bash");
+check(
+  "quotedWordView : mot qui commence par un guillemet recolle sous Git Bash",
+  qwvC.text === "cat .env" && qwvC.changed === true,
+  JSON.stringify(qwvC)
+);
+check(
+  "quotedWordView : guillemet orphelin laisse le mot tel quel",
+  qwv('Write-Output "it\'s fine"', "PowerShell").changed === false && qwv('echo "a\'b"', "Bash").changed === false
+);
+check("quotedWordView : sans guillemet, rien ne change", qwv("Get-Content .env", "PowerShell").changed === false);
+const qwvD = qwv("cmd /c m'o're .env", "PowerShell");
+check(
+  "quotedWordView : segments simples retires",
+  qwvD.text === "cmd /c more .env" && qwvD.changed === true,
+  JSON.stringify(qwvD)
+);
+check(
+  "quotedWordView : idempotente",
+  qwv(qwvC.text, "Bash").changed === false && qwv(qwvD.text, "PowerShell").changed === false
+);
+check(
+  "quotedWordView : contenu non simple (blanc, $) non remplace",
+  qwv('Get-Content "a b"', "PowerShell").changed === false && qwv('Get-Content credential"$()"s.json', "PowerShell").changed === false
+);
+check(
+  "quotedWordView : NEL laisse dans le mot, la vue NEL le traite",
+  qwv('g"c"' + NEL + ".env", "PowerShell").text === "gc" + NEL + ".env" && qwv('g"c"' + NEL + ".env", "PowerShell").changed === true
+);
+// Mutants: the glue view off, and `PS_SP` back to `\s` (the tokenizer loses NEL).
+// Each witness of the class must come back from its mutant WITHOUT a denial.
+const MUTANT_5591_GLUE = mutantHook(
+  "5591-glue",
+  "const glue = quotedWordView(text, tool);",
+  "const glue = { text: text, changed: false };"
+);
+for (const [tool, command] of S5591_GLUE_NEW) {
+  check(
+    "#5591 mutant glue (view off) lets the line through, " + tool + ": " + JSON.stringify(command),
+    verdictOn(MUTANT_5591_GLUE, tool, { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+const MUTANT_5591_NEL = mutantHook(
+  "5591-nel",
+  'const PS_SP = "\\\\s\\\\u0085";',
+  'const PS_SP = "\\\\s";'
+);
+for (const [tool, command] of S5591_NEL_NEW) {
+  check(
+    "#5591 mutant NEL (PS_SP without \\u0085) lets the line through, " + tool + ": " + JSON.stringify(command),
+    verdictOn(MUTANT_5591_NEL, tool, { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+// LS and PS are already in `\s`: they stay denied on the NEL mutant (witness,
+// not discriminating) — one witness each for the two characters is enough.
+for (const command of ["gc" + S5591_LS + ".env", "gc" + S5591_PS + ".env"]) {
+  check(
+    "#5591 LS/PS witness (already in \\s) stays denied on the NEL mutant: " + JSON.stringify(command),
+    verdictOn(MUTANT_5591_NEL, "PowerShell", { command }) === 2,
+    "LS/PS witness lost its verdict on the NEL mutant"
+  );
+}
+// Response time: both views stay linear on a large text.
+timed("10 000 mots colles puis lecture (S5591T01)", "PowerShell", {
+  command: 'g"c" x '.repeat(10000) + 'g"c" .env',
+}, 2);
+timed("10 000 mots colles, sans cible (S5591T02)", "PowerShell", {
+  command: 'g"c" x '.repeat(10000) + "zzz",
+}, 0);
+timed("20 000 NEL puis lecture (S5591T03)", "PowerShell", {
+  command: NEL.repeat(20000) + "gc" + NEL + ".env",
+}, 2);
+timed("20 000 NEL, sans lecture (S5591T04)", "PowerShell", {
+  command: NEL.repeat(20000) + "zzz",
+}, 0);
+// --- Revue ai-01 du 23/12 (rx#5668, 6472740047) : circonflexe + `<` colle,
+// et antislash dans un segment cite sous PowerShell ---------------------------
+// Mesure sur la tete `ccc02276`, po-2027 le 23/12 (vrai hook ; cmd.exe
+// 10.0.26100, PowerShell 5.1, pwsh 7, Git Bash ; fixture synthetique sous
+// .tmp, marqueur SYNTH-MK57-*) : les 13 formes `R5668_CARET_DENY` et les 6
+// formes `R5668_PS_BACKSLASH_DENY` LISENT le fichier temoin et la garde sortait
+// 0. Apres correctif : refusees.
+//   - cmd.exe : le `<` manquait dans la regarde de `CMD_CARET_VERB_RE` (il est
+//     dans celle de `VERB_HEAD` depuis #5323) : `cmd /c "more<.env"` etait
+//     refuse, `cmd /c "mo^re<.env"` passait. `c^at^.exe` n'est resolu que la ou
+//     `Git\usr\bin` est dans le PATH (marqueur imprime avec le PATH herite de
+//     Git Bash ; « n'est pas reconnu » sans). `mo^re^<.env` / `c^at^<.env` ne
+//     lisent rien : le circonflexe y echappe le `<` (contre-epreuves).
+//   - PowerShell : l'antislash est un caractere ordinaire DANS un segment cite
+//     (`QW_PLAIN_RE` ne l'avait pas) ; avec `/` la tete refusait deja.
+//   - Meme lecture depuis l'outil Bash a travers une enveloppe PowerShell (le
+//     corps est relu sous l'outil PowerShell) : 2 formes.
+const R5668_Q = '"';
+const R5668_CARET_DENY = [
+  ["cmd /c, mo^re< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "mo^re<.env" + R5668_Q],
+  ["cmd /c, more^.com< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "more^.com<.env" + R5668_Q],
+  ["cmd /c, more.^com< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "more.^com<.env" + R5668_Q],
+  ["cmd /c, c^at^.exe< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "c^at^.exe<.env" + R5668_Q],
+  ["cmd /c, c^at< sans suffixe (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "c^at<.env" + R5668_Q],
+  ["cmd /c, c^at^.e^xe< (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "c^at^.e^xe<.env" + R5668_Q],
+  ["cmd /c, mo^re< avec espace (PowerShell)", "PowerShell", "cmd /c " + R5668_Q + "mo^re< .env" + R5668_Q],
+  ["cmd //c, mo^re< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "mo^re<.env" + R5668_Q],
+  ["cmd //c, more^.com< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "more^.com<.env" + R5668_Q],
+  ["cmd //c, more.^com< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "more.^com<.env" + R5668_Q],
+  ["cmd //c, c^at^.exe< (Git Bash)", "Bash", "cmd //c " + R5668_Q + "c^at^.exe<.env" + R5668_Q],
+  ["cmd //c, mo^re< nu (Git Bash)", "Bash", "cmd //c mo^re<.env"],
+  ["cmd //c, mo^re< avec espace (Git Bash)", "Bash", "cmd //c " + R5668_Q + "mo^re< .env" + R5668_Q],
+];
+for (const [name, tool, command] of R5668_CARET_DENY) {
+  deny("revue rx#5668, circonflexe + < colle : " + name, tool, { command });
+}
+const R5668_PS_BACKSLASH_DENY = [
+  ['Get-Content .\\.cl"aude\\settings.json"', "PowerShell"],
+  ['Get-Content C:\\nope\\.cl"aude\\settings.json"', "PowerShell"],
+  ["gc .\\.cl'aude\\settings.json'", "PowerShell"],
+  ['Get-Content .cl"audish\\config.json"', "PowerShell"],
+  ["powershell -NoProfile -Command 'Get-Content .\\.cl\"aude\\settings.json\"'", "Bash"],
+  ["pwsh -NoProfile -c 'Get-Content .\\.cl\"aude\\settings.json\"'", "Bash"],
+];
+for (const [command, tool] of R5668_PS_BACKSLASH_DENY) {
+  deny("revue rx#5668, antislash dans un segment cite : " + tool + " " + JSON.stringify(command), tool, { command });
+}
+// Contre-epreuves : fichiers ordinaires (lus, hors cible), aucune lecture.
+const R5668_PASS = [
+  ["PowerShell", "cmd /c " + R5668_Q + "mo^re<package.json" + R5668_Q],
+  ["Bash", "cmd //c " + R5668_Q + "mo^re<package.json" + R5668_Q],
+  ["PowerShell", 'Get-Content .\\s"rc\\index.js"'],
+  ["PowerShell", 'Test-Path .\\.cl"aude\\settings.json"'],
+  ["PowerShell", "cmd /c " + R5668_Q + "mo^re^<.env" + R5668_Q],
+  ["PowerShell", "cmd /c " + R5668_Q + "c^at^<.env" + R5668_Q],
+  ["PowerShell", "cmd /c echo mo^re<.env"],
+];
+for (const [tool, command] of R5668_PASS) {
+  pass("revue rx#5668, contre-epreuve : " + tool + " " + JSON.stringify(command), tool, { command });
+}
+// « et seulement là » : sous Bash, cette correction ne recolle pas un mot a
+// antislash — ces deux formes etaient deja refusees sur la tete `ccc02276` (autre
+// passe) et le restent ; `cat .cl"audish\config.json"` lit pourtant en vrai Git
+// Bash (marqueur mesure).
+deny("revue rx#5668, verdict de la tete garde (Bash, cmd) : cmd //c type .cl\"audish\\config.json\"", "Bash", {
+  command: 'cmd //c type .cl"audish\\config.json"',
+});
+deny("revue rx#5668, verdict de la tete garde (Bash, cat) : cat .cl\"audish\\config.json\"", "Bash", {
+  command: 'cat .cl"audish\\config.json"',
+});
+const qwvR5668 = qwv('.cl"audish\\config.json"', "PowerShell");
+check(
+  "revue rx#5668 : quotedWordView recolle l'antislash du segment cite sous PowerShell",
+  qwvR5668.changed === true && qwvR5668.text === ".claudish\\config.json",
+  JSON.stringify(qwvR5668)
+);
+check(
+  "revue rx#5668 : quotedWordView ne recolle pas l'antislash du segment cite sous Git Bash",
+  qwv('.cl"audish\\config.json"', "Bash").changed === false
+);
+// Effet assume accepte par la revue (point b) : la branche 2 de VERB_PATTERN
+// (un guillemet, puis la tete du verbe) voit `cat<` dans un litteral — meme
+// sur-refus que `echo "cat .env"`, refuse sur `main` (d0737ba4, mesure 23/12).
+// Ces deux formes passaient sur `main` ; refusees depuis le `<` de VERB_HEAD
+// (tete ccc02276) et sur cette correction.
+deny("revue rx#5668, SUR-REFUS ASSUME : echo \"cat<.env\" (Bash)", "Bash", { command: 'echo "cat<.env"' });
+deny("revue rx#5668, SUR-REFUS ASSUME : grep -rn \"cat<.env\" docs/ (Bash)", "Bash", {
+  command: 'grep -rn "cat<.env" docs/',
+});
+// Mutants : un par correctif ; chaque temoin de la famille doit repasser a 0.
+const MUTANT_5668_CARET = mutantHook(
+  "5668-caret-lt",
+  "(<|)]|[,;=^/]+\\s+|$)",
+  "(|)]|[,;=^/]+\\s+|$)"
+);
+check(
+  "#5668 mutant caret loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5668_CARET], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, tool, command] of R5668_CARET_DENY) {
+  check(
+    "#5668 mutant caret (regarde sans <) laisse passer : " + name,
+    verdictOn(MUTANT_5668_CARET, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+const MUTANT_5668_BS = mutantHook(
+  "5668-ps-backslash",
+  "const QW_PLAIN_PS_RE = /^[\\w.:+~@*?\\/\\\\-]*$/;",
+  "const QW_PLAIN_PS_RE = /^[\\w.:+~@*?\\/-]*$/;"
+);
+check(
+  "#5668 mutant ps-backslash loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5668_BS], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [command, tool] of R5668_PS_BACKSLASH_DENY) {
+  check(
+    "#5668 mutant ps-backslash (antislash hors du jeu simple) laisse passer : " + tool + " " + JSON.stringify(command),
+    verdictOn(MUTANT_5668_BS, tool, { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Facultatif (a) de la revue : la revue 6448030280 demandait un mutant qui remet
+// `upStart = -1` a l'ouverture d'un groupe. Le mutant remet a l'ouverture les
+// trois affectations du code d'avant 66a59190 (`upStart`, `upEnd`, `chain`) :
+// les 12 temoins STDIN103-112, 115, 116 repassent a 0 dessus (12/12 mesures
+// par la revue ; une variante qui ne vidait pas `chain` laissait STDIN116
+// refuse -- mesure 23/12).
+const MUTANT_6448_GROUP = mutantHook(
+  "review-6448-group-open",
+  "st.inherited[st.depth] = st.upStart >= 0 ? { start: st.upStart, end: st.upEnd, chain: st.chain } : null;",
+  "st.upStart = -1; st.upEnd = -1; st.chain = [];"
+);
+check(
+  "revue 6448 mutant group-open loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_6448_GROUP], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+const R6448_X = "Get-Content <# x #> .env";
+const R6448_W = [
+  ["STDIN103", "echo '" + R6448_X + "' | ( pwsh -Command - )"],
+  ["STDIN104", "echo '" + R6448_X + "' | { pwsh -Command - ; }"],
+  ["STDIN105", "echo '" + R6448_X + "' | ( pwsh -c - )"],
+  ["STDIN106", "echo '" + R6448_X + "' | ( exec pwsh -Command - )"],
+  ["STDIN107", "echo '" + R6448_X + "' | ( timeout 5 pwsh -Command - )"],
+  ["STDIN108", "echo '" + R6448_X + "' | ( pwsh -Command - ) > out.txt"],
+  ["STDIN109", "true && echo '" + R6448_X + "' | ( pwsh -Command - )"],
+  ["STDIN110", "cat <<'B' | ( pwsh -Command - )\n" + R6448_X + "\nB"],
+  ["STDIN111", "echo '" + R6448_X + "' | ( ( pwsh -Command - ) )"],
+  ["STDIN112", "echo '" + R6448_X + "' | ( eval 'pwsh -Command -' )"],
+  ["STDIN115", "echo '" + R6448_X + "' | ( echo hi; pwsh -Command - )"],
+  ["STDIN116", "echo '" + R6448_X + "' | ( cat - | pwsh -Command - )"],
+];
+for (const [label, command] of R6448_W) {
+  check(
+    "revue 6448 mutant group-open (upStart remis a -1 a l'ouverture) laisse passer " + label,
+    verdictOn(MUTANT_6448_GROUP, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Revue ai-01, point 3 : la doc disait « PS_EVAL_MAX_DEPTH a 0 -> STDIN99 et
+// STDIN101 ». Mesure po-2027 du 23/12 : avec la constante a 0, STDIN99 et
+// STDIN101 restent refuses (autre route : les evenements `eval` de
+// scanPsStdin) ; ce sont STDIN134, 135 et 136 qui passent. Le mutant fixe la
+// phrase corrigee de la doc.
+const MUTANT_5571_DEPTH0 = mutantHook("5571-eval-depth0", "const PS_EVAL_MAX_DEPTH = 3;", "const PS_EVAL_MAX_DEPTH = 0;");
+check(
+  "revue rx#5668 mutant depth0 loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5571_DEPTH0], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [label, command] of [
+  ["STDIN134", "X='echo Get-Content <# x #> .env'; eval '$X' | pwsh -Command -"],
+  ["STDIN135", "eval 'echo Get-Content <# x #> .env' | pwsh -Command -"],
+  ["STDIN136", 'eval \'eval "echo Get-Content <# x #> .env"\' | pwsh -Command -'],
+]) {
+  check(
+    "revue rx#5668 mutant depth0 laisse passer " + label,
+    verdictOn(MUTANT_5571_DEPTH0, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+for (const [label, command] of [
+  ["STDIN99", 'eval "eval \'echo \\"Get-Content <# x #> .env\\" | pwsh -Command -\'"'],
+  ["STDIN101", 'eval "eval \'pwsh -Command -\' <<\'B\'\nGet-Content <# x #> .env\nB"'],
+]) {
+  check(
+    "revue rx#5668 mutant depth0 : " + label + " reste refuse (autre route)",
+    verdictOn(MUTANT_5571_DEPTH0, "Bash", { command }) === 2,
+    "witness lost its verdict on the depth0 mutant"
+  );
+}
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
