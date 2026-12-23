@@ -1,9 +1,7 @@
 # Global Claude Code Instructions (Machine-Level)
 
-**Applies to:** ALL projects on this machine.
 **Source:** `.claude/configs/user-global-claude.md` in roo-extensions repo
-**Deploy:** `~/.claude/CLAUDE.md` (local, not in git, all workspaces)
-**Update:** Edit source in roo-extensions, commit+push, each machine pulls+copies
+**Deploy:** `~/.claude/CLAUDE.md` (local, all workspaces) ; update = edit the source, then each machine pulls+copies
 **Détail :** [`global-rules-detail.md`](../../docs/harness/global-rules-detail.md), section homonyme.
 
 ---
@@ -20,7 +18,7 @@ Une ligne de prompt/règle qui cause un mauvais comportement : **la supprimer d'
 
 - **Langue :** User = français ; code/commits/docs = anglais OK ; INTERCOM = français.
 - **Scope workspace :** rester dans SON workspace ; ignorer les dispatchs d'autres workspaces.
-- **Infra d'un autre workspace : se demande, ne s'applique pas** — seul le propriétaire modifie `.env`/`docker-compose`/conteneur partagé ; ailleurs on **demande** sur son dashboard, même quand le geste paraît évident. **Une panne n'est pas une modification** : réparation **sans GO**, propriétaire prévenu au même cycle. Geste à **conséquences notables** (destructif, irréversible, coupe un service partagé, engage un humain, dépense) : escalade `global` + `machine` + `crossPost`, jamais en question bloquante.
+- **Infra d'un autre workspace : se demande, ne s'applique pas** — seul le propriétaire modifie `.env`/`docker-compose`/conteneur partagé ; ailleurs on **demande** sur son dashboard, même quand le geste paraît évident. **Une panne n'est pas une modification** : réparation **sans GO**, propriétaire prévenu au même cycle. Geste à **conséquences notables** (destructif, irréversible, arrêt définitif d'un service, engage un humain, dépense) : escalade `global` + `machine` + `crossPost`, jamais en question bloquante. **Coupure courte** : sans GO, annoncée avant, gêne mitigée.
 - **Sécurité :** jamais de suppression sans preuve de préservation ; pas de secrets dans les commits ; préférer le réversible.
 
 ## Git
@@ -46,7 +44,7 @@ Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer 
 
 ## Harnais serré
 
-Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`, harnais maigre : zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement. Règle : `rules/harnais-tightening.md`.
+Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`, harnais maigre : zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement.
 
 ## Harness Amplification Control
 
@@ -76,7 +74,7 @@ Quand **le user** ouvre un échange : lui donner de quoi réagir **tôt** — te
 - **PS 5.1** : `Join-Path` = 2 args (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` absent -> `$null` silencieux — durée : `[Diagnostics.Stopwatch]::StartNew()`, boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime`, jamais `[Environment]::TickCount` (Int32).
 - **`Get-Date -Format u`** = heure LOCALE suffixée « Z » -> `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
 - **Fins de ligne** : `core.autocrlf`/`.gitattributes` ; Bash et Docker sont sensibles au CRLF.
-- **Build lourd en VM WSL (`lake build`, `lean`) = scope borné, toujours** : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
+- **Build lourd (`lake build`, `lean`) = borné, toujours.** WSL : `wsl -d Ubuntu -u root -- systemd-run --unit=<nom> --wait --pipe --collect -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> LEAN_NUM_THREADS=<n> bash -lc '...'` ; l'unité survit à l'appelant -> `systemctl stop <nom>`. Windows natif (Git Bash) : `LEAN_NUM_THREADS=<n> nice -n 10 lake build`, n ≤ cœurs/4. OOM : le journal noyau tranche, pas `free`.
 
 ## MCP Tools
 
@@ -112,7 +110,7 @@ Croiser **Technique** (code = vérité : Read/Grep/Glob/Git), **Conversationnel*
 
 **Réflexe entropie** (début de session ou tâche longue) : un balayage >100 items utile mais jamais fait **et** qu'aucun outil déterministe ne fait seul -> lancer EN ARRIÈRE-PLAN `mini-sweeper`/`mini-fanout-extractor`, continuer SA tâche, valider la liste en fin de session.
 
-**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement ; `comm`+grep prouve la **précision**, **pas la complétude** — clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt. **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt ; **directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique -> oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used` ; `gh` (quota partagé) : appels bulk uniquement. Mesures : [détail](../../docs/harness/global-rules-detail.md#delegation-tier-mini--les-mesures).
+**Garde-fous** : classe validée = **extraction verbatim**, rappel sur logs réguliers seulement ; `comm`+grep prouve la **précision**, **pas la complétude** — clore par un **grep de rappel indépendant** (`grep -rliE '<marqueurs>'`) et **énumérer les variantes de casse exactes** dans le prompt. **Producteur jamais son propre vérificateur** ; le vérificateur **compare à la SOURCE** (journal ET productions), jamais au prompt ; **directeur/vérificateur d'un tier AU-DESSUS du producteur**, il reçoit la source. **Critère sémantique -> oracle obligatoire** (partition recomptée contre le corpus). **Tout seuil sur la valeur d'un champ (`≥`, `<`, « 3 chiffres ») = regex côté appelant.** Fiable : **étiquetage d'un champ structurel** (`machine=` en préfixe). **Interdit au mini** : comptage/agrégation, verdicts, blocs > 50 lignes par appel, passage de fichiers (texte inline seul). Presets sk-agent : `mini-summarizer|mini-repo-scan|mini-coder-fix|mini-web-research` — **jamais `agent:"frognano-4b"`** ; contrôler `model_used` ; `gh` (quota partagé) : appels bulk uniquement.
 
 ## Knowledge Preservation
 

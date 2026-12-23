@@ -371,7 +371,8 @@ Un hôte MCP (process VS Code / session Claude Code longue durée) charge `build
 **Mandat user (28/10/2026), verbatim** (relayé par Maintenance sur le dashboard `global`, 28/10 20:54Z) : « vous n'avez pas à me demander mon Go pour réparer quelque chose de cassé, pas plus que pour empêcher une machine de mourir d'étouffement comme vous en avez déjà eu le mandat. On ne regarde pas le Titanic foncer dans l'iceberg, on est proactif. L'exception, c'est un geste qui a des conséquences notables que je dois connaître, et qui doit dans ce cas demander une escalade auprès des autres dashboards pour que le message me parvienne. »
 
 - **Cassé, ou récidive connue → réparation immédiate**, avec des logs, sans attendre ni le user ni la lane propriétaire. Ce mandat remplace l'« exception urgence » du 23/09, plus étroite (elle exigeait une flotte à l'arrêt).
-- **Seule exception : un geste à conséquences notables** (destructif, irréversible, coupe un service partagé, engage un humain, dépense). Celui-là garde son escalade, par les dashboards (`global` + `machine` + `crossPost`) pour que le message parvienne au user. Ce n'est jamais une question bloquante : on répare ce qui peut l'être, et l'arbitrage arrive avec le rapport.
+- **Coupure courte et ciblée d'un service** (user, 23/12 : « vous n'avez pas à me demander pour des interruptions temporaires ciblées, à partir du moment où vous êtes capables de les annoncer en amont et mitiger la gène entre vous ») : sans GO, annoncée avant, gêne mitigée.
+- **Seule exception : un geste à conséquences notables** (destructif, irréversible, arrêt définitif d'un service, engage un humain, dépense). Celui-là garde son escalade, par les dashboards (`global` + `machine` + `crossPost`) pour que le message parvienne au user. Ce n'est jamais une question bloquante : on répare ce qui peut l'être, et l'arbitrage arrive avec le rapport.
 - **La règle 1-2 reste vraie pour une modification** (changer une forme voulue, un réglage, une cascade) ; elle ne couvre pas une panne.
 
 ### Pourquoi
@@ -544,7 +545,7 @@ La règle du 08/10 supposait **deux instances** (deux fenêtres) d'une même lan
 
 ---
 
-## Build lourd en VM WSL — scope borne
+## Build lourd — borné, sous WSL comme sous Windows natif
 
 **Mandat user du 29/10 (~00:45, session po-2024:CoursIA, verbatim) :** « Bon ça sera à remonter bien haut dans les gardes de toute la flotte, je ne veux plus jamais que des builds lean nous fassent perdre une machine pendant toute une journée. »
 
@@ -557,22 +558,58 @@ La règle du 08/10 supposait **deux instances** (deux fenêtres) d'une même lan
 **Recette testée** (po-2024:Maintenance, 28/10) :
 
 ```bash
-wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=12G -p MemorySwapMax=4G \
-  --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc 'cd <projet> && lake build'
+wsl -d Ubuntu -u root -- systemd-run --unit=build-<projet> --wait --pipe --collect -q \
+  -p MemoryMax=12G -p MemorySwapMax=4G --uid=<user> --gid=<user> \
+  -- env HOME=/home/<user> LEAN_NUM_THREADS=<n> bash -lc 'cd <projet> && lake build'
 ```
 
-- **Débordement :** il tue le build dans son scope, jamais la VM.
+- **`--unit`, plus `--scope`** (accord user du 23/12 : « OK pour ta reco »). La première recette disait `--scope` ; sur po-2024 la borne n'y tient pas. Mesuré sur ai-01 le 23/12 (systemd 255, noyau WSL2 6.6.87.2, borne 200 Mo, 400 Mo demandés) :
+
+  | Forme | La borne tient | Code de retour |
+  |---|---|---|
+  | `--scope` | oui (tué) | 137 |
+  | `--scope` + `bash -lc` | oui (tué) | 143 |
+  | `--unit --wait --pipe --collect` | oui (`oom-kill`, pic 200,0 Mo) | 1 |
+
+  Un code 3 rendu par la commande revient en 3, un succès en 0, et les deux sorties traversent. `--unit` est donc la seule forme qui tient sur les deux sièges.
+- **L'unité survit à l'appelant.** Tuer le `wsl.exe` qui l'a lancée ne l'arrête pas (mesuré le 23/12 ; un `--scope`, lui, meurt avec l'appelant) : `systemctl stop build-<projet>`. Le répertoire de départ est `/`, d'où le `cd`.
+- **Débordement :** il tue le build dans son unité, jamais la VM.
 - **Les bornes** s'adaptent au siège : 12G/4G est la valeur de po-2024.
-- **Le parallélisme** est bridé (nombre de jobs `lake`, `taskset`) et les reprises sont plafonnées. Un SIGTERM signifie une borne atteinte, pas une panne à relancer en boucle.
+- **Le parallélisme** est bridé par `LEAN_NUM_THREADS` (mesure ci-dessous) et les reprises sont plafonnées. Un SIGTERM signifie une borne atteinte, pas une panne à relancer en boucle.
 - **Les sources sous ext4** plutôt que lues via 9p (fichiers côté Windows) : moins d'allocations noyau.
 
 **Filet côté Maintenance**, posé sur po-2024 et à répliquer sur les sièges WSL qui compilent du Lean :
 - `earlyoom` avec `--prefer ^lean$` ;
 - `lean-oom-bias.service`, qui met `oom_score_adj=1000` sur chaque `lean`.
 
-Ces deux gardes visent `lean` en premier, mais ne remplacent pas le scope borné. Rollback : `systemctl disable --now earlyoom lean-oom-bias`.
+Ces deux gardes visent `lean` en premier, mais ne remplacent pas l'unité bornée. Rollback : `systemctl disable --now earlyoom lean-oom-bias`.
 
 **Mesurer, pas supposer :** `free` ne témoigne pas d'un OOM par swap. Le journal noyau tranche (`journalctl -k`, dumps `Out of memory`).
+
+### Windows natif (#5415, accord user du 23/12)
+
+**Pourquoi.** Deux sièges ont été saturés par un `lake build` lancé hors de WSL, que la règle d'origine ne couvrait pas : po-2024 le 14/12 (15 à 16 `lean`, processeur à 100 % pendant 2 h 30, passerelle d'une autre lane coupée) et po-2026 le 20/12 (20 `lean`, 25,75 Gio privés, mémoire engagée à 98 %, moteur Docker à terre pendant une partie des 6 h).
+
+```bash
+LEAN_NUM_THREADS=8 nice -n 10 lake build        # Git Bash
+```
+
+```powershell
+$env:LEAN_NUM_THREADS = 8; (Get-Process -Id $PID).PriorityClass = 'BelowNormal'; lake build
+```
+
+- **`LEAN_NUM_THREADS` borne le nombre de `lean` simultanés**, donc aussi la mémoire. Mesuré sur ai-01 le 23/12 (Lean 4.35.0, 32 cœurs logiques, projet de 24 modules indépendants qui attendent 4 s) :
+
+  | `LEAN_NUM_THREADS` | `lean` simultanés au plus | Durée |
+  |---|---|---|
+  | absent | 24 (tous) | 35,2 s |
+  | 4 | 4 | 29,9 s |
+  | 2 | 2 | 58,4 s |
+
+  Ces modules ne calculent pas : la durée ne dit rien du coût sur un vrai projet, le nombre de processus oui. Valeur de départ : un quart des cœurs logiques, moins si la mémoire du siège est juste.
+- **La priorité basse se transmet** aux processus enfants et petits-enfants (mesuré : `BelowNormal` au deuxième niveau, et sur les `lean` d'un vrai `lake build`) : les services résidents gardent leur part de processeur. Les deux formes rendent le code de retour de la commande.
+- **Pas de `cmd /c start /wait /belownormal …`** : mesuré le 23/12, un enfant qui rend 5 revient en 0 — un build raté passe pour réussi — et la variante avec titre vide (`start ""`) ne rend pas la main depuis Git Bash.
+- **`/affinity` ne suffit pas** : le masque se transmet, mais un processus compte toujours tous les cœurs (32 vus avec un masque de 8) et en lance autant.
 
 ---
 
@@ -782,7 +819,7 @@ La règle (UTF-8 sans BOM, dates UTC, pièges PS 5.1, build WSL borné) vit dans
 - **PS 5.1** : `Join-Path` n'accepte que 2 arguments (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` est absent et rend `$null` **silencieusement** — durée : `[Diagnostics.Stopwatch]::StartNew()` ; boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime` ; jamais `[Environment]::TickCount` (Int32).
 - **`Get-Date -Format u`** rend l'heure **locale** suffixée « Z », pas l'UTC : `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
 - **Fins de ligne** : `core.autocrlf = true` ou `.gitattributes` ; Bash et Docker sont sensibles au CRLF.
-- **Build lourd WSL** : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
+- **Build lourd** : la commande WSL et la forme Windows vivent dans le harnais global ; mesures et recettes au § « Build lourd — borné » ci-dessus.
 
 ## Always-Sonnet Sub-Agent — le vecteur d'héritage
 

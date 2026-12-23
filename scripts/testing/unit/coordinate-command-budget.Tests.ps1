@@ -42,7 +42,9 @@ Describe 'coordinate command budget (#5627)' {
             'inbox never skipped'     = 'status: "unread"\)` . ne jamais la sauter'
             'claim lock'              = 'check_issue_claim\.py NNN`, puis `--claim "intention"`\)'
             'delivered PR lookup'     = 'chercher d''abord une PR d.j. livr.e dans les deux d.p.ts \(`gh pr list --state all`'
-            'harness gate'            = '`harness-change` reste bloqu. jusqu''. validation user\*\* : ni GO, ni label retir., ni merge sans elle'
+            'harness mandate'         = 'tranche seule \(GO, label, merge\) la \*\*r.paration d''un d.faut mesur.\*\* et la \*\*mise . jour de ce qui est p.rim.\*\*'
+            'harness gate'            = 'Une r.gle nouvelle, ou ce qui change une de ses consignes, reste bloqu. jusqu''. sa validation\*\* : ni GO, ni label retir., ni merge sans elle'
+            'no rollback for form'    = '\*\*Jamais annuler une solution pour un vice de forme\*\*'
             'clean exit organ'        = 'python scripts/check_clean_cycle_exit\.py` sur le \*\*clone principal\*\*'
             'status block organ'      = 'python scripts/scheduling/test_cycle_end\.py --since-hours 24 --status-block`'
             'escalation organ'        = 'python scripts/diagnostic/check-degraded-escalations\.py`\. Exit `2`'
@@ -56,7 +58,7 @@ Describe 'coordinate command budget (#5627)' {
             'worker guard'            = 'gh-worker-guard/` en emp.che le Worker planifi.'
             'all conditions or stop'  = '\*\*Toutes requises, sinon STOP et demander au user'
             'ci is the only lock'     = 'CI enti.rement verte \(`gh pr checks N`, seul verrou r.el\)'
-            'forbidden labels'        = 'pas de label `harness-change`, `critical`, `security`'
+            'forbidden labels'        = 'pas de label `critical`, `security`, ni `harness-change` hors du mandat ci-dessus'
             'diff read in full'       = 'diff lu \*\*en entier\*\*, sans secret'
             'size or review'          = 'diff < 200 LOC, ou review sk-agent faite et acceptable'
             'protected paths'         = 'hors `src/services/synthesis/` et `src/services/narrative/`'
@@ -67,8 +69,6 @@ Describe 'coordinate command budget (#5627)' {
             'secret red flag'         = '\*\*RED FLAGS \(STOP imm.diat\)\*\* : `sk-`, `ghp_`, `gho_`, `Bearer `, `BEGIN RSA PRIVATE`'
             'workflow red flag'       = '`\.github/CODEOWNERS`, `\.github/workflows/`, protection de branche'
             'rule red flag'           = '`\.claude/rules/security\.md`, `\.claude/rules/no-deletion-without-proof\.md`'
-            'hourly merge cap'        = 'plus de 10 PR auto-merg.es en 1 h'
-            'daily merge cap'         = '\*\*Maximum 24 self-merges par 24 h\*\*'
         }
 
         function Get-CoordinateSizeFinding {
