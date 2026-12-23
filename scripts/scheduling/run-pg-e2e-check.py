@@ -141,11 +141,16 @@ class Recorder:
         }
         self._t0 = time.monotonic()
         self._secret = ""
+        self._password = ""
 
     def redact(self, text) -> str:
         s = str(text)
         if self._secret:
             s = s.replace(self._secret, "<redacted-pg-url>")
+        # The password also travels alone, in the `docker run -e` argument: a
+        # timeout prints that argument list, which holds no URL to redact.
+        if self._password:
+            s = s.replace(self._password, "<redacted-pg-password>")
         return s
 
     def log(self, line: str) -> None:
@@ -342,6 +347,7 @@ def main(argv=None) -> int:
         password = secrets.token_hex(18)
         url = "postgres://postgres:%s@127.0.0.1:%d/unified_store" % (password, args.port)
         rec._secret = url
+        rec._password = password
         vitest_env = dict(os.environ)
         vitest_env["ROOSYNC_E2E_PG"] = "1"
         vitest_env["ROOSYNC_E2E_PG_URL"] = url
@@ -433,8 +439,12 @@ def main(argv=None) -> int:
         if args.keep_container and password:
             print("KeepContainer: %s left running; password = %s" % (container, password))
         else:
-            rm = docker(["rm", "-f", container], timeout=120)
-            rec.log("[pg-e2e] container removed (docker rm exit=%s)" % rm.returncode)
+            try:
+                rm = docker(["rm", "-f", container], timeout=120)
+                rec.log("[pg-e2e] container removed (docker rm exit=%s)" % rm.returncode)
+            except (OSError, subprocess.SubprocessError) as exc:
+                # Docker missing or stuck: the record below must still be saved.
+                rec.log("[pg-e2e] container NOT removed: docker rm raised %s" % type(exc).__name__)
         rec.data["exit"] = exit_code
         rec.save()
 

@@ -220,6 +220,46 @@ class RunnerContract(unittest.TestCase):
             self.assertNotIn("SECRET", rec.log_path.read_text(encoding="utf-8"))
             self.assertIn("<redacted-pg-url>", on_disk)
 
+    def _run_main_with(self, fake_run, which):
+        """main() against a faked docker: returns (exit code, record, log text)."""
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as repo:
+            server = Path(repo) / "mcps" / "internal" / "servers" / "roo-state-manager"
+            (server / "node_modules" / "vitest").mkdir(parents=True)
+            (server / "node_modules" / "vitest" / "vitest.mjs").write_text("", encoding="utf-8")
+            (server / "vitest.config.ci.ts").write_text("", encoding="utf-8")
+            out = Path(tmp) / "last-run.json"
+            with unittest.mock.patch.object(self.mod.subprocess, "run", fake_run), \
+                    unittest.mock.patch.object(self.mod.shutil, "which", lambda *_: which):
+                code = self.mod.main(["--no-report", "--out", str(out), "--repo-root", repo])
+            logs = "".join(p.read_text(encoding="utf-8") for p in Path(tmp).rglob("*.log"))
+            return code, json.loads(out.read_text(encoding="utf-8")), logs
+
+    def test_missing_docker_still_leaves_an_instrument_record(self):
+        """`docker rm` in the finally block raises too when docker is missing:
+        without its own guard the run died before saving any record."""
+        def no_docker(argv, **_kw):
+            raise FileNotFoundError("docker")
+        code, record, _logs = self._run_main_with(no_docker, None)
+        self.assertEqual(code, 2)
+        self.assertEqual(record["verdict"], "instrument")
+        self.assertIn("docker CLI not on PATH", record["reason"])
+
+    def test_docker_run_timeout_does_not_publish_the_password(self):
+        """The timeout reason quotes the docker argument list, where the
+        password stands alone, outside any URL."""
+        seen = []
+
+        def slow_docker(argv, **_kw):
+            if argv[1] == "run":
+                seen.extend(a.split("=", 1)[1] for a in argv if a.startswith("POSTGRES_PASSWORD="))
+                raise subprocess.TimeoutExpired(argv, 120)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        code, record, logs = self._run_main_with(slow_docker, "docker")
+        self.assertEqual(code, 2)
+        self.assertEqual(len(seen), 1)
+        self.assertNotIn(seen[0], json.dumps(record) + logs)
+        self.assertIn("<redacted-pg-password>", record["reason"])
+
     def test_record_is_written_atomically(self):
         self.assertIn("os.replace", self.text)
 
