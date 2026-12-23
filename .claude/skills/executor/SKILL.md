@@ -75,7 +75,7 @@ Executer en parallele quand possible :
    - **Actionnables** : `approved`, `bug`, `investigation` ; exclure `needs-approval`, `deferred`, `blocked-on-gate`, `epic`, `frozen`. « Pool draine » INTERDIT sans le backlog filtre complet.
 4. **PRs ouvertes (ANTI-DOUBLE-CLAIM)** : les DEUX depots (#3407) — `gh pr list --state open --limit 50 --json number,title,headRefName --repo jsboige/roo-extensions` puis idem `--repo jsboige/jsboige-mcp-servers`
 5. **Git state** : `git log --oneline -5`
-6. **Canal agrege (case 19, #3833)** : `~/.roo-state-manager/fleet-view/last-check.json` → lire `verdict` (et `readers.*.error`) : `attention` → `[WARN]` dashboard, sieges/machines nommes ; `instrument` → `[WARN]` aussi ; absent = tache non installee, le dire.
+6. **Canal agrege (case 19, #3833)** : `~/.roo-state-manager/fleet-view/last-check.json` → lire `verdict` (et `readers.*.error`) : `attention` → `[WARN]` dashboard, sieges/machines nommes ; `instrument` → `[WARN]` aussi ; absent = tache non installee, le dire. Idem `pg-e2e/last-run.json` (#5274) : `red` ou plus de 48 h → `[WARN]`.
 
 **Resume concis (10 lignes max)** : `Machine: {name} | Git: {hash} | MCPs: {OK/KO}` · `RooSync: {Y non-lus} | Dashboard: {X recents}` · `Issues ouvertes: {Z} | PRs ouvertes: {P} ({branches})` · `Taches assignees: {liste}`.
 
