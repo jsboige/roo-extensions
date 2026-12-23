@@ -115,12 +115,15 @@ Describe 'migrate-roosync-storage.ps1 — integration (child powershell.exe 5.1)
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
         try {
-            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $target -Apply -SourcePath $src -TargetPath $dst 2>&1 | Out-String
+            # Each record as its bare text: Out-String would insert the parent's own
+            # "At line:" block after the first stderr line, inside the sentence when the
+            # child wrapped it there (#5622).
+            $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $target -Apply -SourcePath $src -TargetPath $dst 2>&1 | ForEach-Object { "$_" }) -join ' '
         } finally {
             $ErrorActionPreference = $prevEap
         }
         $LASTEXITCODE | Should -Not -Be 0
-        $out | Should -Match 'existent deja dans la cible'
+        ($out -replace '\s+', ' ') | Should -Match 'existent deja dans la cible'
         # The colliding file is NOT overwritten:
         (Get-Content -LiteralPath (Join-Path $dst 'a.txt') -Raw) | Should -Match 'PRECIOUS-TARGET'
         # The unrelated target file survives untouched:
