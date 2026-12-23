@@ -269,6 +269,132 @@ barre (`\/(?:c|k|r)`) fait échouer tous les refus à deux barres du bloc ; les 
 fait échouer tous les refus de trois barres et plus. Chaque échec tombe dans ce bloc : aucun autre
 témoin de la suite ne bouge.
 
+## Guillemets dans le mot d'un verbe ou d'un opérande, et NEL entre les deux (#5591)
+
+Deux écritures encore lues par un shell réel passaient la garde. **Dans le mot** : sous PowerShell, un
+guillemet **à l'intérieur** d'un mot qui commence nu est retiré par le lexer et le mot continue — le
+verbe ou la cible collés ne sont plus reconnus (`Get-Cont"ent" .env`, `m"o"re .env`, `g"c" .env`,
+`cmd /c m'o're .env`, `Get-Content cred"entials".json`). **Entre les deux** : U+0085 (NEL) est un
+**blanc** du lexer PowerShell (`gc<NEL>.env`, `gc .env<NEL>`, `;<NEL>gc .env`,
+`Get-ChildItem .env |<NEL>gc`, `powershell -Command "gc<NEL>.env"` lisent), absent de `\s` en
+JavaScript — même famille que #5603, côté corps PowerShell cette fois. Constat : corps d'issue
+(po-2024, 21/12) et ses deux commentaires (ai-01, c0374 opérande ; c0376 NEL).
+
+- **Déclencheur (guillemets)** : passe **additive** après la passe brute, avant la zone `cmd.exe` —
+  `quotedWordView(text, tool)` forme une vue où chaque **mot collé** est remplacé par sa **valeur**
+  (celle que le shell forme en retirant les guillemets), relue par `scanCommand` sous le **même**
+  outil et la même profondeur. Un mot est remplacé quand il porte un guillemet **après** son premier
+  caractère (un mot entièrement cité reste intact), que tous ses segments cités sont fermés, que leur
+  contenu est simple (`\w . : + ~ @ * ? / -` — ni blanc, ni `$`, ni accent grave, ni autre guillemet),
+  et que sa partie nue ne porte ni `$` ni accent grave (ni antislash sous Git Bash : la `\c` de bash
+  vaut `c`). **Sous PowerShell** un mot qui commence par un guillemet n'est **pas** recollé (mesure
+  ci-dessous) ; sous Git Bash les deux écrits le sont. La vue n'a plus de mot à remplacer : pas de
+  récursion possible.
+- **Déclencheur (NEL)** : vue où chaque NEL devient un **espace** (jamais une fin d'instruction),
+  relue sous PowerShell ; les caractères viennent de `PS_SP` (source unique du blanc PowerShell, hors
+  `\s`) — un mutant qui remet `PS_SP` à `\s` la rend inerte. Sous Git Bash NEL n'est ni blanc ni fin
+  d'instruction : la vue NEL est limitée à l'outil PowerShell (et aux corps relus comme PowerShell).
+- **Mesure** (web1, 23/12 ; fixture synthétique, marqueur lu, la garde ne lance jamais la commande ;
+  PowerShell 5.1.26100 **et** pwsh 7.6.11, `-Command` et Invoke-Expression ; Git Bash) :
+  - **lisent, PowerShell** : les 8 formes du corps (`Get-Cont"ent" .env`, `Ge"t"-Content .env`,
+    `m"o"re .env`, `g"c" .env`, `cmd /c m"o"re .env`, `cmd.exe /c m"o"re .env`,
+    `Get-Cont'ent' .env`, `Get-ChildItem .env | Get-Cont"ent"`), plus `cmd /c m'o're .env`,
+    `cmd /c mo"re" .env`, `Get-"Content" .env`, `Get"-"Content .env`, `Get"-"Cont"ent" .env`,
+    `g'c' .env`, `G"C" .env`, `& Get-Cont"ent" .env`, `& g"c" .env`, `& { Get-Cont"ent" .env }`,
+    `Get-ChildItem .env | & g"c"`, `$x = Get-Cont"ent" .env; $x`, `if ($true) { Get-Cont"ent" .env }`,
+    `Get-Date; Get-Cont"ent" .env`, `Get-Cont"ent" -Path .env`, `-LiteralPath .env`,
+    `-TotalCount 1 .env`, `Get-ChildItem -Path .env | Get-Cont"ent"`,
+    `Get-ChildItem .env | Get-Cont"ent" | Out-Host`, `pwsh -c Get-Cont"ent" .env`,
+    `powershell -c m"o"re .env` ; côté opérande : `Get-Content credential"$()"s.json`,
+    `credential""s.json`, `credential''s.json`, `cred"entials".json`, `credential"s.json"`,
+    `credentials'.json'`, `cred"entials".json"`, `cred""entials.json`, `cred"entials.json"`,
+    `credential"s".json`, `cred"entials".json -TotalCount 1`, `./cred"entials".json`,
+    `.\cred"entials".json`, `C:\nope\cred"entials".json`, `type cred"entials".json`,
+    `more cred"entials".json`, `gc .e"nv"`, `credential"s".jso"n"`, `cred"en"tials.json`,
+    `.e"n"v`, `-Path .e"nv"`, `.e"nv".local` (absent de la fixture : même verdict que la ligne nue,
+    une cible).
+  - **lisent, Git Bash** : `c"a"t .env`, `ca"t" .env`, `c'at' .env`, `"c"at .env`,
+    `cmd //c "mo"re .env`, `cmd //c m"o"re .env`, `cmd /c m'o're .env` ; côté opérande :
+    `cat credential""s.json`, `cat cred"entials".json`, `cat .e"nv"`.
+  - **lisent, à travers une enveloppe** : `bash -c "c'a't .env"`, `powershell -Command
+    "Get-Cont'ent' .env"`, `pwsh -c 'g"c" .env'`, `pwsh -c "Get-Cont'ent' .env"`,
+    `bash -c 'c"a"t .env'`, `bash -c "ca't' .env"` (outil PowerShell) ;
+    `powershell -Command 'Get-Cont"ent" .env'`, `bash -c 'c"a"t .env'`, `sh -c "ca't' .env"` (outil
+    Bash) — le corps est relu sous la grammaire du shell intérieur.
+  - **lisent, NEL (PowerShell)** : `gc<NEL>.env`, `gc .env<NEL>`, `Get-Content<NEL>.env`,
+    `type<NEL>.env`, `more<NEL>.env`, `Write-Output (gc<NEL>.env)`, `gc<NEL><NEL>.env`,
+    `gc<NEL>-Path .env`, `gc -Path<NEL>.env`, `g"c"<NEL>.env`, `gc<NEL>.e"nv"`, `;<NEL>gc .env`,
+    `&<NEL>gc .env`, `cmd /c type<NEL>.env`, `gc -Path .env<NEL>`, `Get-ChildItem .env |<NEL>gc`,
+    `Get-ChildItem .env |<NEL>gc | Out-Null`, `powershell -Command "gc<NEL>.env"`,
+    `powershell -Command "gc .env<NEL>"` — et sous l'outil Bash, `powershell -Command "gc<NEL>.env"`,
+    `powershell -Command "gc .env<NEL>"`.
+  - **ne lisent pas (PowerShell)** : un mot qui **commence** par un guillemet — `"Get-Cont"ent" .env`,
+    `"Get-Cont"ent .env`, `"c"at .env`, `& "Get-Cont"ent" .env`, `cmd /c "mo"re .env`,
+    `cmd /c "m"ore .env` ; un nom de paramètre collé — `gc -Pa"th" .env` met ce mot à la place de
+    `Path` (rc=1) ; côté opérande : `Get-Content "credential"s.json`, `'credential's.json'`,
+    `"credentials".json`, `'credentials'.json`, `"cred"entials.json` ; `gc -Path".env"` (chemin
+    `-Path.env`), `gc -TotalCount"1" .env` (positionnel `TotalCount1`), `Get-Content ""credentials.json`
+    (Path vide), `gc "" .env`, `gc ".'+'env"` (trois arguments). NEL : `Get-Date<NEL>gc .env` (`gc`
+    lié au paramètre `Date`, rc=1), `Write-Output a<NEL>gc .env` (trois arguments imprimés),
+    `gc<NEL>x.txt` (pas une cible), `gc<NEL>.env<NEL>gc x.txt` ; une nouvelle ligne reste, elle, une
+    fin d'instruction.
+  - **ne lisent pas (Git Bash)** : `m"o"re .env`, `g"c" .env`, `Get-Cont"ent" .env` (rc=127) ;
+    `cat<NEL>.env` (rc=127), `;<NEL>cat .env` (erreur de syntaxe).
+- **Refusé** : les **93** formes de la classe (72 guillemets, 21 NEL) rendent 2 ; chacune rendait 0 sur
+  `main` (`66ffef3d`). Par famille dans la suite : `S5591_GLUE_NEW`, `S5591_NEL_NEW`.
+- **Passe, sur mesure** : `"Get-Cont"ent" .env`, `cmd /c "mo"re .env`, `gc -Pa"th" .env`,
+  `Get-Content "credential"s.json`, `Get-Content 'credential$()s.json'` (littéral entre guillemets
+  simples, contre-épreuve du commentaire 1), `gc ".'+'env"`, `gc<NEL>x.txt`, `Get-Date<NEL>gc .env`,
+  `Write-Output a<NEL>gc .env`, `cat<NEL>.env`, `Write-Output "it's fine"`,
+  `Write-Output "c"at" .env"`, `echo c"a"t .env`, `git commit -m "fix: don't break"`,
+  `npm run build -- --mode "pr"od"`, `echo "a'b"`, `cat 'credential'x.json`, `cat x".txt"`,
+  `cat 'x'.txt`, les 12 formes « une citation qui n'est pas dans un verbe reste permise » de l'issue.
+- **Déjà refusés sur `main`** : les 4 contre-épreuves de l'issue (`"Get-Content" .env`,
+  `Get-Content"" .env`, `cmd /c more .env`, `cmd /c "more .env"`), les formes d'opérande Bash
+  (`cat credential""s.json`, `cat cred"entials".json`, `cat .e"nv"`…), les formes LS/PS
+  (`gc<LS>.env`, `gc<PS>.env`, déjà dans `\s`), et des **sur-refus préexistants** sur des lignes qui ne
+  lisent pas : `Get-Content ""credentials.json`, `gc -Path".env"`, `gc -TotalCount"1" .env`,
+  `gc -Pa"th" .env`, `gc -LiteralPa"th" .env`, `gc -TotalCo"unt" 1 .env`. Inchangés (passe additive) ;
+  constat séparé à ouvrir.
+- **Non couvert, hors de ce correctif** : PowerShell 7 n'était pas mesuré par le constat (mesuré ici
+  sur pwsh 7.6.11 : mêmes lectures que 5.1) ; `cmd /c 'm'o're .env'` ; guillemets dans le mot d'un
+  **programme externe** sous `cmd.exe` hors verbe de lecture ; la même écriture dans un fichier cible
+  (`Get-Content ~".claude/settings.json"` ne lit pas sur Windows — le tilde n'est pas développé ;
+  non mesuré hors Windows) ; un mot nu porteur de `$` ou d'accent grave, un guillemet orphelin, un
+  contenu cité hors du jeu simple ne sont pas remplacés.
+
+**Sonde** (matrice de 172 formes jouées par le vrai hook, payload PreToolUse réel ; `main` `66ffef3d`
+contre le correctif) : 93 formes changent, toutes vers le refus (72 guillemets + 21 NEL), 0 écart
+entre le correctif et l'attendu, 0 refus levé ; les 79 autres rendent le même verdict des deux côtés
+(49 contre-épreuves à 0, 30 formes déjà refusées sur `main` — 15 témoins du verdict de `main` et 15
+formes déjà refusées : Bash opérande, LS/PS, sur-refus préexistants). Cas le plus lent de la matrice :
+254 ms.
+
+**Temps** (web1, 23/12, processus `node` complet, 3 passages, meilleur–pire) : sur les quatre formes
+chronométrées du bloc (10 000 mots collés puis lecture `S5591T01` ; 10 000 mots collés sans cible
+`S5591T02` ; 20 000 NEL puis lecture `S5591T03` ; 20 000 NEL sans lecture `S5591T04`), le correctif
+vaut **138–488 ms** (`main` : 147–451 ms) — les deux vues restent linéaires ; la vue NEL ne coûte
+rien de plus que `main` (138–156 contre 147–158 ; 158–200 contre 154–163), la vue des mots collés
+coûte un balayage de plus (266–286 contre 187–204 ; 440–488 contre 199–451).
+
+**Suite** : la suite entière du garde est verte sur la branche (`ALL GREEN`, le compte se lit dans la
+sortie — jamais recopié ici, #5585 ; les 3 surfaces de compte restent sans copie : `ci.yml`,
+`credential-read-guard.md`, `INDEX.md`). Le bloc ajoute **290 assertions** : 123 refus (93 formes de la
+classe, 30 témoins du verdict de `main`), 49 contre-épreuves, 13 assertions de boîte blanche
+(`quotedWordView`), 95 assertions de mutants (72 + 21 + 2 LS/PS), 2 ancres de mutants et 8 assertions
+de temps (4 formes × 2). **Différentiel sur le corpus de la suite** (2 187 commandes uniques que la
+suite joue, enregistrées pendant un passage, rejouées par le hook de `main` puis par le correctif) :
+95 verdicts changent, **tous vers le refus** — les 93 formes de la matrice et les 2 formes
+chronométrées qui lisent (`S5591T01`, `S5591T03`) ; **aucune commande hors du bloc ne change** ; les
+79 formes du bloc qui rendaient déjà le même verdict des deux côtés le gardent.
+
+**Mutation** (2 mutants joués sur une copie, tous **tués**) : la vue des mots collés retirée
+(`quotedWordView` remplacé par une vue inerte) fait échouer les 72 refus de guillemets du bloc ; 2 des
+21 refus NEL tombent aussi (`g"c"<NEL>.env`, `gc<NEL>.e"nv"` : les deux écritures) et les 19 autres
+restent refusés. `PS_SP` remis à `\s` (le lexer de l'enveloppe et la vue NEL perdent U+0085 — même
+mutant que #5603 family 2) fait échouer les 21 refus NEL du bloc ; les LS/PS restent refusés (déjà
+dans `\s`) ; aucun témoin de guillemets du bloc ne bouge.
+
 ## Accent grave dans le nom d'une applet (constat web2 14/12, #5417)
 
 Sous **Windows PowerShell 5.1**, l'accent grave est le caractère d'échappement : le caractère qui le

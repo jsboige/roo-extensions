@@ -5514,6 +5514,345 @@ timed("groupe d'options de 80 Ko, puis lecture apres separateur (SUBT05)", "Bash
   command: "bash -" + "c".repeat(80000) + "!; cat .env",
 }, 2, 2000);
 
+
+// --- #5591, quotes inside a word (verb and operand) and NEL between ---------
+// Measured before the fix (23/12, this seat: PowerShell 5.1.26100 and pwsh
+// 7.6.11, `-Command` and Invoke-Expression; Git Bash; synthetic fixture):
+//   - PowerShell: a quote INSIDE a word that starts bare joins that word
+//     (`Get-Cont"ent" .env`, `m"o"re .env`, `g"c" .env`, `cmd /c m'o're .env`,
+//     `Get-Content cred"entials".json` read). A word that STARTS with a quote
+//     is not joined (`"Get-Cont"ent" .env`, `Get-Content "credential"s.json`).
+//   - Git Bash: both writings read (`c"a"t .env`, `"c"at .env`, `cat"" .env`).
+//   - An envelope re-reads its body under the inner tool's grammar.
+//   - U+0085 (NEL) is a BLANK of the PowerShell lexer (`gc<NEL>.env`,
+//     `gc .env<NEL>`, `;<NEL>gc .env`, `Get-ChildItem .env |<NEL>gc`,
+//     `powershell -Command "gc<NEL>.env"` read); under Bash it is not.
+// The fix: a view where each glued word is replaced by its VALUE
+// (`quotedWordView`), and a view where each NEL is a space, each re-read by
+// the same scanner under the same tool. Rule and table:
+// docs/harness/reference/credential-read-guard.md.
+const S5591_LS = "\u2028";
+const S5591_PS = "\u2029";
+
+// New coverage: each line READ on a real shell before the fix.
+const S5591_GLUE_NEW = [
+  // PowerShell verb (the 8 forms of the issue body first)
+  ["PowerShell", 'Get-Cont"ent" .env'],
+  ["PowerShell", 'Ge"t"-Content .env'],
+  ["PowerShell", 'm"o"re .env'],
+  ["PowerShell", 'g"c" .env'],
+  ["PowerShell", 'cmd /c m"o"re .env'],
+  ["PowerShell", 'cmd.exe /c m"o"re .env'],
+  ["PowerShell", "Get-Cont'ent' .env"],
+  ["PowerShell", 'Get-ChildItem .env | Get-Cont"ent"'],
+  ["PowerShell", 'pwsh -c Get-Cont"ent" .env'],
+  ["PowerShell", 'powershell -c m"o"re .env'],
+  ["PowerShell", 'Get-Cont"ent" -Path .env'],
+  ["PowerShell", 'Get-Cont"ent" -TotalCount 1 .env'],
+  ["PowerShell", "cmd /c m'o're .env"],
+  ["PowerShell", 'cmd /c mo"re" .env'],
+  ["PowerShell", 'Get-"Content" .env'],
+  ["PowerShell", 'Get"-"Content .env'],
+  ["PowerShell", 'Get"-"Cont"ent" .env'],
+  ["PowerShell", "g'c' .env"],
+  ["PowerShell", 'G"C" .env'],
+  ["PowerShell", 'Get-Cont"ent" -LiteralPath .env'],
+  ["PowerShell", 'Get-ChildItem .env | Get-Cont"ent" | Out-Host'],
+  ["PowerShell", 'Get-ChildItem -Path .env | Get-Cont"ent"'],
+  ["PowerShell", '$x = Get-Cont"ent" .env; $x'],
+  ["PowerShell", 'if ($true) { Get-Cont"ent" .env }'],
+  ["PowerShell", 'Get-Date; Get-Cont"ent" .env'],
+  ["PowerShell", '& Get-Cont"ent" .env'],
+  ["PowerShell", '& g"c" .env'],
+  ["PowerShell", '& { Get-Cont"ent" .env }'],
+  ["PowerShell", 'Get-ChildItem .env | & g"c"'],
+  // Git Bash verb
+  ["Bash", 'c"a"t .env'],
+  ["Bash", 'ca"t" .env'],
+  ["Bash", "c'at' .env"],
+  ["Bash", '"c"at .env'],
+  ["Bash", 'cmd //c "mo"re .env'],
+  ["Bash", 'cmd //c m"o"re .env'],
+  ["Bash", "cmd /c m'o're .env"],
+  // envelope: the inner tool re-reads its body
+  ["PowerShell", "bash -c \"c'a't .env\""],
+  ["PowerShell", "bash -c 'c\"a\"t .env'"],
+  ["PowerShell", "bash -c \"ca't' .env\""],
+  ["PowerShell", 'powershell -Command "Get-Cont\'ent\' .env"'],
+  ["PowerShell", 'powershell -Command \'g"c" .env\''],
+  ["PowerShell", 'pwsh -c "Get-Cont\'ent\' .env"'],
+  ["PowerShell", "pwsh -c 'g\"c\" .env'"],
+  ["Bash", "powershell -Command 'Get-Cont\"ent\" .env'"],
+  ["Bash", 'powershell -Command "Get-Cont\'ent\' .env"'],
+  ["Bash", 'pwsh -c "g\'c\' .env"'],
+  ["Bash", "pwsh -c 'g\"c\" .env'"],
+  ["Bash", "bash -c 'c\"a\"t .env'"],
+  ["Bash", "bash -c \"c'a't .env\""],
+  ["Bash", 'sh -c "ca\'t\' .env"'],
+  // PowerShell operand (the 4 forms of comment 1 first), then the same mechanism
+  ["PowerShell", 'Get-Content credential"$()"s.json'],
+  ["PowerShell", 'Get-Content credential""s.json'],
+  ["PowerShell", "Get-Content credential''s.json"],
+  ["PowerShell", 'Get-Content cred"entials".json'],
+  ["PowerShell", 'Get-Content credential"s.json"'],
+  ["PowerShell", "Get-Content credentials'.json'"],
+  ["PowerShell", 'Get-Content credentials".json"'],
+  ["PowerShell", 'Get-Content cred""entials.json'],
+  ["PowerShell", 'Get-Content cred"entials.json"'],
+  ["PowerShell", 'Get-Content credential"s".json'],
+  ["PowerShell", 'Get-Content cred"entials".json -TotalCount 1'],
+  ["PowerShell", 'Get-Content ./cred"entials".json'],
+  ["PowerShell", 'Get-Content .\\cred"entials".json'],
+  ["PowerShell", 'Get-Content C:\\nope\\cred"entials".json'],
+  ["PowerShell", 'type cred"entials".json'],
+  ["PowerShell", 'more cred"entials".json'],
+  ["PowerShell", 'gc .e"nv"'],
+  ["PowerShell", 'Get-Content credential"s".jso"n"'],
+  ["PowerShell", 'Get-Content cred"en"tials.json'],
+  ["PowerShell", 'Get-Content .e"n"v'],
+  ["PowerShell", 'Get-Content -Path .e"nv"'],
+  // the file is absent from the fixture: same verdict as the unglued line (a guard target)
+  ["PowerShell", 'Get-Content .e"nv".local'],
+];
+for (const [tool, command] of S5591_GLUE_NEW) {
+  deny("#5591 glued word, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// NEL (comment 2): each line READ on a real PowerShell before the fix.
+const S5591_NEL_NEW = [
+  ["PowerShell", "gc" + NEL + ".env"],
+  ["PowerShell", 'powershell -Command "gc' + NEL + '.env"'],
+  ["PowerShell", 'powershell -Command "gc .env' + NEL + '"'],
+  ["PowerShell", "gc .env" + NEL],
+  ["PowerShell", "Get-Content" + NEL + ".env"],
+  ["PowerShell", "type" + NEL + ".env"],
+  ["PowerShell", "more" + NEL + ".env"],
+  ["PowerShell", "Write-Output (gc" + NEL + ".env)"],
+  ["PowerShell", "gc" + NEL + NEL + ".env"],
+  ["PowerShell", "gc" + NEL + "-Path .env"],
+  ["PowerShell", "gc -Path" + NEL + ".env"],
+  ["PowerShell", 'g"c"' + NEL + ".env"],
+  ["PowerShell", "gc" + NEL + '.e"nv"'],
+  ["PowerShell", ";" + NEL + "gc .env"],
+  ["PowerShell", "&" + NEL + "gc .env"],
+  ["PowerShell", "cmd /c type" + NEL + ".env"],
+  ["PowerShell", "gc -Path .env" + NEL],
+  ["PowerShell", "Get-ChildItem .env |" + NEL + "gc"],
+  ["PowerShell", "Get-ChildItem .env |" + NEL + "gc | Out-Null"],
+  ["Bash", 'powershell -Command "gc' + NEL + '.env"'],
+  ["Bash", 'powershell -Command "gc .env' + NEL + '"'],
+];
+for (const [tool, command] of S5591_NEL_NEW) {
+  deny("#5591 NEL blank, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// Witnesses of the verdicts of `main`, kept (not new coverage): a glued word
+// or a quote-first word main already refused, and the shapes main already read
+// (Bash operand forms, LS/PS already in `\s`).
+const S5591_ALREADY = [
+  ["Bash", '"cat" .env'],
+  ["Bash", "'cat' .env"],
+  ["Bash", 'cat"" .env'],
+  ["PowerShell", 'gc .env.lo"cal"'],
+  ["Bash", 'cat credential""s.json'],
+  ["Bash", "cat credential''s.json"],
+  ["Bash", 'cat cred"entials".json'],
+  ["Bash", "cat 'credentials'.json"],
+  ["Bash", 'cat "credentials".json'],
+  ["Bash", 'cat credential"s".json'],
+  ["Bash", 'cat .e"nv"'],
+  ["PowerShell", 'powershell -Command "gc' + S5591_LS + '.env"'],
+  ["PowerShell", 'powershell -Command "gc' + S5591_PS + '.env"'],
+  ["PowerShell", "gc" + S5591_LS + ".env"],
+  ["PowerShell", "gc" + S5591_PS + ".env"],
+];
+for (const [tool, command] of S5591_ALREADY) {
+  deny("#5591 verdict of main kept, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// Verdicts of main kept (the issue's control list and the pre-existing
+// over-refusals of main: a non-read the shell refuses, already denied before).
+const S5591_KEEP_DENY = [
+  ["PowerShell", '"Get-Content" .env'],
+  ["PowerShell", 'Get-Content"" .env'],
+  ["PowerShell", "cmd /c more .env"],
+  ["PowerShell", 'cmd /c "more .env"'],
+  ["PowerShell", 'Get-ChildItem "a b" | Get-Content'],
+  ["PowerShell", 'Write-Output "gc .env"'],
+  ["PowerShell", "Write-Output 'gc .env'"],
+  ["PowerShell", 'echo "more .env"'],
+  ["PowerShell", 'Get-Content ""credentials.json'],
+  ["PowerShell", 'gc -Path".env"'],
+  ["PowerShell", 'gc -TotalCount"1" .env'],
+  ["PowerShell", 'gc -Pa"th" .env'],
+  ["PowerShell", 'gc -LiteralPa"th" .env'],
+  ["PowerShell", 'gc -TotalCo"unt" 1 .env'],
+  ["PowerShell", 'Get-Content .env.lo"cal"'],
+];
+for (const [tool, command] of S5591_KEEP_DENY) {
+  deny("#5591 verdict of main kept (control / over-refusal), " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// Counter-proofs: each line reads nothing (measured) and stays at 0.
+const S5591_PASS = [
+  // quote FIRST under PowerShell: not a read (parser error, unknown command, rc=1)
+  ["PowerShell", 'cmd /c "mo"re .env'],
+  ["PowerShell", 'cmd /c "m"ore .env'],
+  ["PowerShell", '"c"at .env'],
+  ["PowerShell", '"Get-Cont"ent .env'],
+  ["PowerShell", '"Get-Cont"ent" .env'],
+  ["PowerShell", '& "Get-Cont"ent" .env'],
+  // benign quoted words around verbs
+  ["PowerShell", "bash -c 'cat nope.txt'"],
+  ["PowerShell", 'bash -c "c\'a\'t nope.txt"'],
+  ["PowerShell", 'Write-Output "don\'t"'],
+  ["PowerShell", 'Write-Output \'say "hi"\''],
+  ["PowerShell", 'git commit -m "fix: don\'t break"'],
+  ["PowerShell", 'echo "a\'b"'],
+  ["PowerShell", 'npm run build -- --mode "pr"od"'],
+  ["Bash", "powershell -Command 'gc nope.txt'"],
+  ["Bash", 'bash -c "cat nope.txt"'],
+  ["Bash", 'echo "a\'b"'],
+  ["Bash", 'echo \'a"b\''],
+  ["Bash", "cat 'credential'x.json"],
+  ["Bash", 'cat nope"s.txt"'],
+  ["Bash", "cat 'x'.txt"],
+  ["Bash", 'cat x".txt"'],
+  // operand controls: whole-word single quotes (comment 1), quote FIRST
+  ["PowerShell", "Get-Content 'credential$()s.json'"],
+  ["PowerShell", 'Get-Content "credential"s.json'],
+  ["PowerShell", "Get-Content 'credential's.json"],
+  ["PowerShell", 'Get-Content "credentials".json'],
+  ["PowerShell", "Get-Content 'credentials'.json"],
+  ["PowerShell", 'Get-Content "cred"entials.json'],
+  ["PowerShell", 'gc ".' + "'+'" + 'env"'],
+  // NEL reads no target (a blank, not a statement end; not a blank under Bash)
+  ["PowerShell", "gc" + NEL + "x.txt"],
+  ["PowerShell", 'powershell -Command "gc' + NEL + 'x.txt"'],
+  ["PowerShell", 'powershell -Command "gc x.txt' + NEL + '"'],
+  ["PowerShell", "Get-Date" + NEL + "gc .env"],
+  ["PowerShell", "Write-Output a" + NEL + "gc .env"],
+  ["Bash", "cat" + NEL + ".env"],
+  ["Bash", ";" + NEL + "cat .env"],
+  ["Bash", "|" + NEL + "cat .env"],
+  ["Bash", "cat" + NEL + "nope.txt"],
+  // a quote that is not in a verb remains permitted (issue control)
+  ["PowerShell", 'Get-Content "x.txt"'],
+  ["PowerShell", "Get-Content 'x.txt'"],
+  ["PowerShell", 'Get-Date "x.txt"'],
+  ["PowerShell", 'Get-Content "a" "b.txt"'],
+  ["PowerShell", 'Get-Content -Path "x.txt" -TotalCount 1'],
+  ["PowerShell", "Get-Content x.txt | more"],
+  ["PowerShell", "more x.txt"],
+  ["PowerShell", 'Get-Content -LiteralPath "x y.txt"'],
+  ["PowerShell", 'Write-Output "it\'s fine"'],
+  ["PowerShell", 'Write-Output "c"at" .env"'],
+  ["PowerShell", 'echo c"a"t .env'],
+  ["PowerShell", 'Write-Output "a b"'],
+];
+for (const [tool, command] of S5591_PASS) {
+  pass("#5591 counter-proof, " + tool + ": " + JSON.stringify(command), tool, { command });
+}
+// White-box: the glued-word view is a pure function, exported.
+check("quotedWordView est exportee", typeof GUARD.quotedWordView === "function");
+const qwv =
+  typeof GUARD.quotedWordView === "function"
+    ? GUARD.quotedWordView
+    : () => ({ text: "", changed: false });
+const qwvA = qwv('Get-Cont"ent" .env', "PowerShell");
+check(
+  "quotedWordView : mot colle sous PowerShell remplace par sa valeur",
+  qwvA.text === "Get-Content .env" && qwvA.changed === true,
+  JSON.stringify(qwvA)
+);
+check(
+  "quotedWordView : mot qui commence par un guillemet non recolle sous PowerShell",
+  qwv('"Get-Cont"ent" .env', "PowerShell").changed === false
+);
+check(
+  "quotedWordView : mot entierement cite intact",
+  qwv("'credential$()s.json'", "PowerShell").changed === false && qwv('"Get-Content"', "PowerShell").changed === false
+);
+const qwvB = qwv('.\\cred"entials".json', "PowerShell");
+check(
+  "quotedWordView : antislash ordinaire sous PowerShell",
+  qwvB.text === ".\\credentials.json" && qwvB.changed === true,
+  JSON.stringify(qwvB)
+);
+check("quotedWordView : antislash non simple sous Git Bash", qwv('.\\cred"entials".json', "Bash").changed === false);
+const qwvC = qwv('"c"at .env', "Bash");
+check(
+  "quotedWordView : mot qui commence par un guillemet recolle sous Git Bash",
+  qwvC.text === "cat .env" && qwvC.changed === true,
+  JSON.stringify(qwvC)
+);
+check(
+  "quotedWordView : guillemet orphelin laisse le mot tel quel",
+  qwv('Write-Output "it\'s fine"', "PowerShell").changed === false && qwv('echo "a\'b"', "Bash").changed === false
+);
+check("quotedWordView : sans guillemet, rien ne change", qwv("Get-Content .env", "PowerShell").changed === false);
+const qwvD = qwv("cmd /c m'o're .env", "PowerShell");
+check(
+  "quotedWordView : segments simples retires",
+  qwvD.text === "cmd /c more .env" && qwvD.changed === true,
+  JSON.stringify(qwvD)
+);
+check(
+  "quotedWordView : idempotente",
+  qwv(qwvC.text, "Bash").changed === false && qwv(qwvD.text, "PowerShell").changed === false
+);
+check(
+  "quotedWordView : contenu non simple (blanc, $) non remplace",
+  qwv('Get-Content "a b"', "PowerShell").changed === false && qwv('Get-Content credential"$()"s.json', "PowerShell").changed === false
+);
+check(
+  "quotedWordView : NEL laisse dans le mot, la vue NEL le traite",
+  qwv('g"c"' + NEL + ".env", "PowerShell").text === "gc" + NEL + ".env" && qwv('g"c"' + NEL + ".env", "PowerShell").changed === true
+);
+// Mutants: the glue view off, and `PS_SP` back to `\s` (the tokenizer loses NEL).
+// Each witness of the class must come back from its mutant WITHOUT a denial.
+const MUTANT_5591_GLUE = mutantHook(
+  "5591-glue",
+  "const glue = quotedWordView(text, tool);",
+  "const glue = { text: text, changed: false };"
+);
+for (const [tool, command] of S5591_GLUE_NEW) {
+  check(
+    "#5591 mutant glue (view off) lets the line through, " + tool + ": " + JSON.stringify(command),
+    verdictOn(MUTANT_5591_GLUE, tool, { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+const MUTANT_5591_NEL = mutantHook(
+  "5591-nel",
+  'const PS_SP = "\\\\s\\\\u0085";',
+  'const PS_SP = "\\\\s";'
+);
+for (const [tool, command] of S5591_NEL_NEW) {
+  check(
+    "#5591 mutant NEL (PS_SP without \\u0085) lets the line through, " + tool + ": " + JSON.stringify(command),
+    verdictOn(MUTANT_5591_NEL, tool, { command }) !== 2,
+    "witness is not discriminating: denied on the mutant too"
+  );
+}
+// LS and PS are already in `\s`: they stay denied on the NEL mutant (witness,
+// not discriminating) — one witness each for the two characters is enough.
+for (const command of ["gc" + S5591_LS + ".env", "gc" + S5591_PS + ".env"]) {
+  check(
+    "#5591 LS/PS witness (already in \\s) stays denied on the NEL mutant: " + JSON.stringify(command),
+    verdictOn(MUTANT_5591_NEL, "PowerShell", { command }) === 2,
+    "LS/PS witness lost its verdict on the NEL mutant"
+  );
+}
+// Response time: both views stay linear on a large text.
+timed("10 000 mots colles puis lecture (S5591T01)", "PowerShell", {
+  command: 'g"c" x '.repeat(10000) + 'g"c" .env',
+}, 2);
+timed("10 000 mots colles, sans cible (S5591T02)", "PowerShell", {
+  command: 'g"c" x '.repeat(10000) + "zzz",
+}, 0);
+timed("20 000 NEL puis lecture (S5591T03)", "PowerShell", {
+  command: NEL.repeat(20000) + "gc" + NEL + ".env",
+}, 2);
+timed("20 000 NEL, sans lecture (S5591T04)", "PowerShell", {
+  command: NEL.repeat(20000) + "zzz",
+}, 0);
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
