@@ -91,19 +91,18 @@ function Get-IssueCommentVerdict {
     # interrompu est PLUS ANCIEN que le [RESULT] de fin de phase, donc une
     # simple lecture « au fil des commentaires » s'arrêterait sur le claim et
     # n'atteindrait jamais le marqueur de reprise.
-    $resumeForMe = $false
+    $resumeAt = -1   # position of the LAST marker of this lane; comments run oldest first
     if ($MachineId) {
-        foreach ($comment in @($Comments)) {
-            if ($null -eq $comment) { continue }
-            $body = [string]$comment.body
-            if ($body -match '\[RESUME\]' -and $body -match [regex]::Escape($MachineId)) {
-                $resumeForMe = $true
-                break
-            }
+        for ($i = 0; $i -lt @($Comments).Count; $i++) {
+            $body = [string]@($Comments)[$i].body
+            if ($body -match '\[RESUME\]' -and $body -match [regex]::Escape($MachineId)) { $resumeAt = $i }
         }
     }
+    $resumeForMe = $resumeAt -ge 0
 
+    $position = -1
     foreach ($comment in @($Comments)) {
+        $position++
         if ($null -eq $comment) { continue }
 
         $body = [string]$comment.body
@@ -124,9 +123,11 @@ function Get-IssueCommentVerdict {
             }
         }
         elseif ($body -match "\[CLAIMED\]") {
-            if ($resumeForMe -and $MachineId -and $body -match [regex]::Escape($MachineId)) {
+            if ($position -lt $resumeAt -and $body -match [regex]::Escape($MachineId)) {
                 # Claim de la lane qui détient la reprise : il ne doit pas barrer
                 # la route à cette lane (c'est son propre claim, pas celui d'une autre).
+                # Seulement s'il PRÉCÈDE le marqueur : posé après, c'est une autre session
+                # de cette machine (lane interactive) qui a pris l'issue, et il tient.
                 $notes += "[CLAIMED] de la lane $MachineId : la reprise (#5708) reste possible"
                 continue
             }

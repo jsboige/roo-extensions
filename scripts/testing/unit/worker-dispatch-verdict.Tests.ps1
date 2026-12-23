@@ -320,6 +320,19 @@ Describe "Verdict de recevabilité d'une issue (#5155)" {
             $v.Eligible | Should -Be $false
         }
 
+        It "un claim posé APRÈS le [RESUME] sur la même machine tient : une autre session a pris l'issue" {
+            $comments = @(
+                [pscustomobject]@{ body = "[CLAIMED] by claude on myia-ai-01:roo-extensions at 2026-12-23T20:00:00Z"; ageHours = 4 }
+                [pscustomobject]@{ body = "[RESULT] myia-ai-01:roo-extensions: INTERRUPTED — stopped by the time limit`n`n[RESUME] lane=myia-ai-01:roo-extensions branch=wt/5708-ai-x"; ageHours = 3 }
+                [pscustomobject]@{ body = "[CLAIMED] myia-ai-01:roo-extensions -- interactive session takes it"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-ai-01' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $true
+            $v.Eligible | Should -Be $false
+        }
+
         It "sans [RESUME], le comportement d'avant est inchangé : [RESULT] récent écarte l'issue" {
             $comments = @(
                 [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit"; ageHours = 1 }

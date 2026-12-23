@@ -1310,10 +1310,12 @@ Describe 'start-claude-worker.ps1 — #5708 time limit during model execution (b
         $script:LogLines = New-Object System.Collections.ArrayList
         function Write-Log { param([string]$Message, [string]$Level = 'INFO') [void]$script:LogLines.Add("[$Level] $Message") }
 
-        $script:W5708Fns = . (Join-Path $PSScriptRoot '..\testing\unit\Import-WorkerFunctions.ps1') -Name @(
-            'Invoke-Claude', 'Stop-WorkerProcessTree', 'Check-Escalation',
+        # Path given explicitly: on Windows PowerShell 5.1 - the engine that runs the
+        # worker - the helper's default resolves from THIS folder, and nothing loads.
+        $script:W5708Fns = . (Join-Path $PSScriptRoot '..\testing\unit\Import-WorkerFunctions.ps1') -WorkerScriptPath (Join-Path $PSScriptRoot 'start-claude-worker.ps1') -Name @(
+            'Invoke-Claude', 'Stop-WorkerProcessTree', 'Add-WorkerDescendant', 'Get-WorkerTreeSurvivor', 'Check-Escalation',
             'Get-Sha8', 'Get-PhantomRefusalNote', 'Get-TaggedRefusals',
-            'Get-SubmoduleLocalWork',
+            'Get-SubmoduleLocalWork', 'Save-SubmoduleCommittedTip',
             'Test-WorktreeHasChanges', 'Save-UnfinishedWork', 'Find-ExistingWorktree',
             'Mark-TaskAsComplete'
         )
@@ -1586,6 +1588,120 @@ exit /b 0
         $res.SubmoduleCommits.Count | Should -Be 0
         (Get-Head5708 $Fx.Wt) | Should -Be $beforeParent
         (Get-Head5708 $Fx.Sub) | Should -Be $beforeSub
+    }
+
+    It 'the prompt reaches the model as exact UTF-8 and its reply is read as UTF-8, whatever the console code page' {
+        $dir = Join-Path $script:Sandbox5708 'encoding'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $seen = Join-Path $dir 'stdin.bin'
+        # Raw bytes both ways: the fake model must not add an encoding of its own.
+        [System.IO.File]::WriteAllText((Join-Path $dir 'raw.ps1'), @"
+`$m = New-Object System.IO.MemoryStream
+[Console]::OpenStandardInput().CopyTo(`$m)
+[System.IO.File]::WriteAllBytes('$seen', `$m.ToArray())
+`$t = '{"type":"result","subtype":"success","result":"r' + [char]0xE9 + 'ponse ' + [char]0x2705 + '","session_id":"s-enc"}' + "``n"
+`$b = [System.Text.Encoding]::UTF8.GetBytes(`$t)
+`$o = [Console]::OpenStandardOutput(); `$o.Write(`$b, 0, `$b.Length); `$o.Flush()
+"@, (New-Object System.Text.UTF8Encoding($true)))
+        [System.IO.File]::WriteAllText((Join-Path $dir 'claude.cmd'), "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $dir 'raw.ps1')`"`r`n", [System.Text.Encoding]::ASCII)
+        $prompt = 'T' + [char]0xE2 + 'che ' + [char]0x2014 + ' fin ' + [char]0x2705
+        $prevPath = $env:PATH
+        $prevIn = $null; $prevOut = $null
+        try {
+            # The code page of a French Windows console. Without a console (some CI
+            # hosts) it cannot be set: the assertions hold under any code page.
+            try {
+                $prevIn = [Console]::InputEncoding; $prevOut = [Console]::OutputEncoding
+                [Console]::InputEncoding = [System.Text.Encoding]::GetEncoding(850)
+                [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(850)
+            } catch {}
+            $env:PATH = "$dir;$prevPath"
+            $script:Model = 'sonnet'; $script:DryRun = $false; $script:LogDir = $dir
+            $script:MaxMinutes = 110; $script:ScriptStartTime = Get-Date
+            $script:TimeLimitWorktreePreserved = $false
+            $r = Invoke-Claude -ModeId 'code' -Prompt $prompt -WorkingDir $dir -MaxIter 1 -WatchdogDeadline ((Get-Date).AddSeconds(60))
+            $cpAfter = try { [Console]::InputEncoding.CodePage } catch { $null }
+        } finally {
+            $env:PATH = $prevPath
+            if ($prevIn) { try { [Console]::InputEncoding = $prevIn } catch {} }
+            if ($prevOut) { try { [Console]::OutputEncoding = $prevOut } catch {} }
+        }
+        $want = [BitConverter]::ToString([System.Text.Encoding]::UTF8.GetBytes($prompt))
+        [BitConverter]::ToString([System.IO.File]::ReadAllBytes($seen)) | Should -Be $want
+        $r.success | Should -BeTrue
+        $r.output | Should -Match ('r' + [char]0xE9 + 'ponse ' + [char]0x2705)
+        if ($prevIn) { $cpAfter | Should -Be 850 }
+    }
+
+    It 'a process older than the parent it names is not a descendant (reused PID); a younger one is' {
+        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden
+        try {
+            $reused = @{ [int]$PID = (Get-Date).AddMinutes(10) }
+            Add-WorkerDescendant -Known $reused
+            $reused.ContainsKey([int]$p.Id) | Should -BeFalse
+            $real = @{ [int]$PID = (Get-Process -Id $PID).StartTime }
+            Add-WorkerDescendant -Known $real
+            $real.ContainsKey([int]$p.Id) | Should -BeTrue
+            # Same PID, another process: not a survivor of the tree.
+            @(Get-WorkerTreeSurvivor -Known @{ [int]$p.Id = $real[[int]$p.Id] }) | Should -Be @([int]$p.Id)
+            @(Get-WorkerTreeSurvivor -Known @{ [int]$p.Id = (Get-Date).AddHours(-3) }).Count | Should -Be 0
+        } finally { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }
+    }
+
+    It 'work the model committed itself is marked: the next run takes the branch over instead of removing it' {
+        $Fx = New-WatchdogFixture5708 'owncommit'
+        Set-RepoText5708 $Fx.Wt 'half.txt' "first half`n"
+        Invoke-Git5708 $Fx.Wt @('add', '--all') | Out-Null
+        Invoke-Git5708 $Fx.Wt @('commit', '--quiet', '-m', 'fix(x): first half, committed by the model') | Out-Null
+        $own = Get-Head5708 $Fx.Wt
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        # Witness: before the marker, this branch reads as disposable.
+        (Find-ExistingWorktree -TaskId 'github-5708').state | Should -Be 'clean'
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 0
+        $res.Commit | Should -Be (Get-Head5708 $Fx.Wt)
+        ((Invoke-Git5708 $Fx.Wt @('rev-parse', 'HEAD~1')) -join '').Trim() | Should -Be $own
+        @(Invoke-Git5708 $Fx.Wt @('diff', '--name-only', 'HEAD~1', 'HEAD')).Count | Should -Be 0
+        $found = Find-ExistingWorktree -TaskId 'github-5708'
+        $found.state | Should -Be 'resume'
+        $found.unfinished | Should -BeTrue
+
+        # A second stop with nothing new does not pile markers up.
+        $again = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $again.Preserved | Should -BeTrue
+        $again.Commit | Should -Be $res.Commit
+    }
+
+    It 'submodule work the model committed on a detached HEAD gets a branch, and the record names it' {
+        $Fx = New-WatchdogFixture5708 'subowncommit'
+        ((Invoke-Git5708 $Fx.Sub @('branch', '--show-current')) -join '').Trim() | Should -BeNullOrEmpty
+        Set-RepoText5708 $Fx.Sub 'half.txt' "submodule half`n"
+        Invoke-Git5708 $Fx.Sub @('add', '--all') | Out-Null
+        Invoke-Git5708 $Fx.Sub @('commit', '--quiet', '-m', 'fix(x): submodule half, committed by the model') | Out-Null
+        $own = Get-Head5708 $Fx.Sub
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Commit | Should -Be $own
+        $res.SubmoduleCommits[0].Branch | Should -Match '^worker-unfinished/github-5708-'
+        ((Invoke-Git5708 $Fx.Sub @('rev-parse', $res.SubmoduleCommits[0].Branch)) -join '').Trim() | Should -Be $own
+        ((Invoke-Git5708 $Fx.Wt @('rev-parse', 'HEAD:mcps/internal')) -join '').Trim() | Should -Be $own
+        (Find-ExistingWorktree -TaskId 'github-5708').state | Should -Be 'resume'
+
+        # Stopped again with nothing new: the parent already points at that commit.
+        $again = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $again.Error | Should -BeNullOrEmpty
+        $again.Preserved | Should -BeTrue
+        $again.Commit | Should -Be $res.Commit
+        $again.SubmoduleCommits[0].Branch | Should -Be $res.SubmoduleCommits[0].Branch
     }
 
     It 'the issue verdict says stopped by the time limit (never PASS), includes branch/left, and releases or holds as measured' {

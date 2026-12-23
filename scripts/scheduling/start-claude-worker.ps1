@@ -5052,6 +5052,49 @@ function Test-WorktreeHasChanges {
     }
 }
 
+function Save-SubmoduleCommittedTip {
+    <#
+    .SYNOPSIS
+    Names the submodule commits the model made itself before the limit (#5708).
+
+    .DESCRIPTION
+    A worker submodule sits on a detached HEAD: a commit made there hangs on no
+    branch. When the tip holds commits that no remote has, a detached tip (or one
+    on main/master) gets a local worker-unfinished/ branch. Returns the record the
+    issue comment prints, or $null when there is nothing of its own to keep.
+    #>
+    param([string]$SubPath, [string]$SubmodulePath, [string]$TaskSlug)
+
+    $Unpushed = (@(& cmd /c "git -C ""$SubPath"" rev-list --count HEAD --not --remotes 2>&1") | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or "$Unpushed" -notmatch '^\d+$') {
+        return [pscustomobject]@{
+            Path = $SubmodulePath; Branch = ''; Commit = ''; Success = $false
+            Error = "unpushed commits unreadable: $Unpushed"
+        }
+    }
+    if ([int]$Unpushed -eq 0) { return $null }
+
+    $Tip = (@(& cmd /c "git -C ""$SubPath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+    $Tip = "$Tip".Trim()
+    $TipBranch = (@(& cmd /c "git -C ""$SubPath"" branch --show-current 2>&1") | Select-Object -First 1)
+    $TipBranch = "$TipBranch".Trim()
+    if (-not $TipBranch -or $TipBranch -in @('main', 'master')) {
+        $TipBranch = "worker-unfinished/$TaskSlug-$($SubmodulePath -replace '[^A-Za-z0-9._-]', '-')-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        & cmd /c "git -C ""$SubPath"" checkout -b $TipBranch 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{
+                Path = $SubmodulePath; Branch = ''; Commit = $Tip; Success = $false
+                Error = "could not create branch $TipBranch"
+            }
+        }
+    }
+    Write-Log "Time-limit preservation: submodule '$SubmodulePath' holds $Unpushed unpushed commit(s) made by the model, tip $(Get-Sha8 $Tip) on branch '$TipBranch' (local only)" "WARN"
+    return [pscustomobject]@{
+        Path = $SubmodulePath; Branch = $TipBranch; Commit = $Tip; Success = $true; Error = $null
+        ByModel = $true   # not a commit of this end phase: the parent may already point at it
+    }
+}
+
 function Save-UnfinishedWork {
     <#
     .SYNOPSIS
@@ -5060,9 +5103,11 @@ function Save-UnfinishedWork {
     .DESCRIPTION
     Commits uncommitted work in every dirty submodule on a local named branch,
     then commits the parent worktree with an [UNFINISHED] subject (including the
-    updated submodule gitlink). Nothing is pushed. The worktree is left in
-    place for the next run. Returns a result object used by the report and the
-    issue comment.
+    updated submodule gitlink). When the model had already committed everything
+    itself, an empty [UNFINISHED] commit marks the branch: the marker is what
+    keeps the next run from removing the worktree and its commits. Nothing is
+    pushed. The worktree is left in place for the next run. Returns a result
+    object used by the report and the issue comment.
     #>
     param(
         [string]$WorktreePath,
@@ -5126,7 +5171,11 @@ function Save-UnfinishedWork {
             $SubPath = Join-Path $WorktreePath $SubmodulePath
             if (-not (Test-Path -LiteralPath $SubPath)) { continue }
             $LocalWork = Get-SubmoduleLocalWork -SubmodulePath $SubPath
-            if (-not $LocalWork.Refuse) { continue }
+            if (-not $LocalWork.Refuse) {
+                $TipRecord = Save-SubmoduleCommittedTip -SubPath $SubPath -SubmodulePath $SubmodulePath -TaskSlug $TaskSlug
+                if ($TipRecord) { $Result.SubmoduleCommits += $TipRecord }
+                continue
+            }
             if ($LocalWork.Reason -eq 'state-unreadable') {
                 $Result.SubmoduleCommits += [pscustomobject]@{
                     Path = $SubmodulePath; Branch = ''; Commit = ''; Success = $false
@@ -5145,6 +5194,8 @@ function Save-UnfinishedWork {
             })
             if ($Essential.Count -eq 0) {
                 Write-Log "Time-limit preservation: submodule '$SubmodulePath' only non-essential local entries — not committed" "INFO"
+                $TipRecord = Save-SubmoduleCommittedTip -SubPath $SubPath -SubmodulePath $SubmodulePath -TaskSlug $TaskSlug
+                if ($TipRecord) { $Result.SubmoduleCommits += $TipRecord }
                 continue
             }
 
@@ -5210,14 +5261,32 @@ function Save-UnfinishedWork {
         $ParentHasChanges = Test-WorktreeHasChanges -WorktreePath $WorktreePath -Unfinished
         $AfterHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
         if ($AfterHead) { $AfterHead = "$AfterHead".Trim() }
+        if ($AfterHead -and $AfterHead -eq $Result.BeforeCommit -and $EssentialBefore.Count -eq 0) {
+            # The model had committed its work itself: clean status, ordinary subject.
+            # Find-ExistingWorktree reads that as "clean" and Create-Worktree removes
+            # the worktree, submodule commits included. Mark the tip.
+            $OwnCommits = (@(& cmd /c "git -C ""$WorktreePath"" rev-list --count origin/main..HEAD 2>&1") | Select-Object -First 1)
+            $TipSubject = (@(& cmd /c "git -C ""$WorktreePath"" log -1 --format=%s 2>&1") | Select-Object -First 1)
+            if ("$OwnCommits" -match '^[1-9]\d*$' -and "$TipSubject" -notmatch '\[UNFINISHED\]') {
+                & cmd /c "git -C ""$WorktreePath"" commit --allow-empty --only -m ""chore(worker): [UNFINISHED] work committed by the model before the time limit (#5708)"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $WorkerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+                if ($LASTEXITCODE -ne 0) {
+                    $Result.Error = "the model's own commits are on the branch but the [UNFINISHED] marker commit failed: the next run would remove this worktree"
+                } else {
+                    $AfterHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+                    $AfterHead = "$AfterHead".Trim()
+                }
+            }
+        }
         $Result.Commit = [string]$AfterHead
         $StatusAfter = @(& cmd /c "git -C ""$WorktreePath"" status --porcelain --untracked-files=normal 2>&1" |
             Where-Object { $_ -is [string] -and $_.Trim() })
 
         $SubFailed = @($Result.SubmoduleCommits | Where-Object { -not $_.Success })
-        if ($SubFailed.Count -gt 0) {
+        if ($Result.Error) {
+            # marker commit refused: keep that reason
+        } elseif ($SubFailed.Count -gt 0) {
             $Result.Error = (@($SubFailed | ForEach-Object { "$($_.Path): $($_.Error)" }) -join '; ')
-        } elseif (@($Result.SubmoduleCommits | Where-Object { $_.Success }).Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
+        } elseif (@($Result.SubmoduleCommits | Where-Object { $_.Success -and -not $_.ByModel }).Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
             $Result.Error = 'submodule work committed but parent [UNFINISHED] commit was not created'
         } elseif ($EssentialBefore.Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
             $Result.Error = "parent [UNFINISHED] commit was not created ($($EssentialBefore.Count) essential change(s) left uncommitted)"
@@ -5781,6 +5850,55 @@ function Close-IterationLog {
     }
 }
 
+function Add-WorkerDescendant {
+    <#
+    .SYNOPSIS
+    Adds to $Known (PID -> start time) the live descendants of its PIDs (#5708).
+
+    .DESCRIPTION
+    Windows reuses PIDs and never clears ParentProcessId: a process older than the
+    parent it names is not its child, and is left alone.
+    #>
+    param([hashtable]$Known)
+
+    try {
+        $AllProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, CreationDate)
+    } catch {
+        Write-Log "Stop-WorkerProcessTree: descendant snapshot failed: $_" "WARN"
+        return
+    }
+    do {
+        $Changed = $false
+        foreach ($Child in $AllProcs) {
+            $ChildId = [int]$Child.ProcessId
+            $ParentId = [int]$Child.ParentProcessId
+            if ($Known.ContainsKey($ChildId) -or -not $Known.ContainsKey($ParentId)) { continue }
+            if (-not $Child.CreationDate -or $Child.CreationDate -lt $Known[$ParentId].AddSeconds(-1)) { continue }
+            $Known[$ChildId] = $Child.CreationDate
+            $Changed = $true
+        }
+    } while ($Changed)
+}
+
+function Get-WorkerTreeSurvivor {
+    <#
+    .SYNOPSIS
+    PIDs of $Known still held by the same process, not by a later one (#5708).
+    #>
+    param([hashtable]$Known)
+
+    foreach ($KnownId in @($Known.Keys)) {
+        $Alive = Get-Process -Id $KnownId -ErrorAction SilentlyContinue
+        if (-not $Alive) { continue }
+        $StartedAt = $null
+        try { $StartedAt = $Alive.StartTime } catch {}
+        # An unreadable start time counts as alive: never announce a stop on a doubt.
+        if ($StartedAt -and [math]::Abs(($StartedAt - $Known[$KnownId]).TotalSeconds) -gt 1 -and
+            $Known[$KnownId] -ne [datetime]::MinValue) { continue }
+        $KnownId
+    }
+}
+
 function Stop-WorkerProcessTree {
     <#
     .SYNOPSIS
@@ -5798,23 +5916,10 @@ function Stop-WorkerProcessTree {
     $ProcId = $Process.Id
     $Result.ProcessId = $ProcId
 
-    $KnownPids = New-Object System.Collections.ArrayList
-    [void]$KnownPids.Add($ProcId)
-    try {
-        $AllProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId)
-        $Changed = $true
-        while ($Changed) {
-            $Changed = $false
-            foreach ($Child in $AllProcs) {
-                if ($KnownPids -contains [int]$Child.ParentProcessId -and -not ($KnownPids -contains [int]$Child.ProcessId)) {
-                    [void]$KnownPids.Add([int]$Child.ProcessId)
-                    $Changed = $true
-                }
-            }
-        }
-    } catch {
-        Write-Log "Stop-WorkerProcessTree: descendant snapshot failed: $_" "WARN"
-    }
+    # PID -> start time of the root and of every descendant seen so far.
+    $Known = @{}
+    try { $Known[[int]$ProcId] = $Process.StartTime } catch { $Known[[int]$ProcId] = [datetime]::MinValue }
+    Add-WorkerDescendant -Known $Known
 
     try {
         $PrevPref = $ErrorActionPreference
@@ -5828,17 +5933,19 @@ function Stop-WorkerProcessTree {
         $Result.Detail = (@($Out | ForEach-Object { "$_" }) -join ' ').Trim()
         try { [void]$Process.WaitForExit(5000) } catch {}
 
-        # taskkill /T is the primary stop. Check every captured PID and force-stop
-        # only those exact descendants if one survived the race.
-        Start-Sleep -Milliseconds 150
-        foreach ($PidToCheck in @($KnownPids)) {
-            $Alive = Get-Process -Id $PidToCheck -ErrorAction SilentlyContinue
-            if ($Alive) {
+        # taskkill /T is the primary stop. Then look again: a descendant started
+        # after the first snapshot is found through its parent, even a dead one.
+        for ($Pass = 1; $Pass -le 3; $Pass++) {
+            Start-Sleep -Milliseconds 150
+            Add-WorkerDescendant -Known $Known
+            $Survivors = @(Get-WorkerTreeSurvivor -Known $Known)
+            if ($Survivors.Count -eq 0) { break }
+            foreach ($PidToCheck in $Survivors) {
                 try { Stop-Process -Id $PidToCheck -Force -ErrorAction SilentlyContinue } catch {}
             }
         }
         Start-Sleep -Milliseconds 100
-        $Survivors = @($KnownPids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
+        $Survivors = @(Get-WorkerTreeSurvivor -Known $Known)
         $Result.Stopped = ($Survivors.Count -eq 0)
         if (-not $Result.Stopped) {
             $Result.Detail = "$($Result.Detail) | surviving PID(s): $($Survivors -join ',')"
@@ -5989,8 +6096,7 @@ function Invoke-Claude {
                 $LineTask = $null
                 $StreamTimedOut = $false
                 $StopResult = $null
-                $PromptWriter = $null
-                $PromptWriteAsync = $null
+                $PromptTask = $null
                 try {
                     $Psi = New-Object System.Diagnostics.ProcessStartInfo
                     $Psi.FileName = "cmd.exe"
@@ -6000,31 +6106,41 @@ function Invoke-Claude {
                     $Psi.RedirectStandardInput = $true
                     $Psi.RedirectStandardOutput = $true
                     $Psi.CreateNoWindow = $true
+                    # Both pipes are UTF-8 whatever the console code page: by default .NET
+                    # takes the console's (850 on a French seat: the prompt lost its accents
+                    # and the reply was misread). Windows PowerShell 5.1 has no property for
+                    # stdin, and at code page 65001 it opens the pipe with a BOM: a BOM-less
+                    # console encoding for the time of Start() avoids it.
+                    $Psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+                    $PrevInputEncoding = $null
+                    try {
+                        $PrevInputEncoding = [Console]::InputEncoding
+                        [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+                    } catch { $PrevInputEncoding = $null }   # no console: nothing to set
                     $ClaudeProcess = New-Object System.Diagnostics.Process
                     $ClaudeProcess.StartInfo = $Psi
-                    [void]$ClaudeProcess.Start()
-                    $PromptText = [System.IO.File]::ReadAllText($PromptFile)
-                    # #5708 (revue indépendante du 23/12): l'écriture du prompt sur
-                    # stdin est BLOQUANTE quand l'enfant ne lit pas stdin et que le
-                    # prompt dépasse la capacité du pipe — la boucle de contrôle de
-                    # la limite n'était jamais atteinte, le run repartait de zéro.
-                    # L'écriture part donc sur un runspace asynchrone et la boucle
-                    # de contrôle démarre immédiatement.
-                    $PromptWriter = [powershell]::Create()
-                    $null = $PromptWriter.AddScript({
-                        param($Writer, $Text)
-                        try { $Writer.Write($Text) } catch { }
-                        try { $Writer.Close() } catch { }
-                    }).AddArgument($ClaudeProcess.StandardInput).AddArgument($PromptText)
-                    $PromptWriteAsync = $PromptWriter.BeginInvoke()
+                    try {
+                        [void]$ClaudeProcess.Start()
+                    } finally {
+                        if ($PrevInputEncoding) { try { [Console]::InputEncoding = $PrevInputEncoding } catch {} }
+                    }
+                    # Written in the background: a blocking write on a model that does not
+                    # read its input would hold the loop below, and the time limit with it.
+                    $PromptBytes = [System.IO.File]::ReadAllBytes($PromptFile)
+                    $PromptTask = $ClaudeProcess.StandardInput.BaseStream.WriteAsync($PromptBytes, 0, $PromptBytes.Length)
                     $LineTask = $ClaudeProcess.StandardOutput.ReadLineAsync()
                     while ($true) {
+                        if ($PromptTask -and $PromptTask.IsCompleted) {
+                            if ($PromptTask.IsFaulted) { Write-Log "Prompt not fully read by the model process: $($PromptTask.Exception.InnerException.Message)" "WARN" }
+                            $PromptTask = $null
+                            try { $ClaudeProcess.StandardInput.Close() } catch {}   # end of prompt
+                        }
                         if ((Get-Date) -ge $EffectiveDeadline) {
                             $ElapsedText = if ($script:ScriptStartTime) { "$([math]::Round(((Get-Date) - $script:ScriptStartTime).TotalMinutes, 2))min elapsed" } else { "limit reached" }
                             Write-Log "WATCHDOG TIME LIMIT while the model works ($ElapsedText) — stopping process tree PID $($ClaudeProcess.Id) and continuing to the end phase (stopped by the time limit, not success) (#5708)" "WARN"
                             $script:TimeLimitWorktreePreserved = $true
-                            $StopResult = Stop-WorkerProcessTree -Process $ClaudeProcess
                             $StreamTimedOut = $true
+                            $StopResult = Stop-WorkerProcessTree -Process $ClaudeProcess
                             break
                         }
                         if ($LineTask.Wait(100)) {
@@ -6102,24 +6218,6 @@ function Invoke-Claude {
                         }
                         try { $ClaudeProcess.Dispose() } catch {}
                     }
-                }
-                # #5708: règlement de l'écriture asynchrone du prompt. Attente
-                # BORNÉE (5 s) : si l'enfant n'a rien lu (pipe saturé), on ne
-                # bloque pas la fin du run — le contrôle de la limite a déjà
-                # tourné pendant l'écriture.
-                if ($PromptWriteAsync) {
-                    $PromptWaited = 0
-                    while (-not $PromptWriteAsync.IsCompleted -and $PromptWaited -lt 5000) {
-                        Start-Sleep -Milliseconds 100
-                        $PromptWaited += 100
-                    }
-                    if ($PromptWriteAsync.IsCompleted) {
-                        try { [void]$PromptWriter.EndInvoke($PromptWriteAsync) } catch { }
-                    } else {
-                        Write-Log "Prompt write still pending after 5s (child not reading stdin) — continuing (#5708)" "WARN"
-                    }
-                    try { $PromptWriter.Stop() } catch { }
-                    try { $PromptWriter.Dispose() } catch { }
                 }
                 if ($StreamTimedOut) {
                     $TimedOut = $true
