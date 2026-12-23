@@ -1160,6 +1160,42 @@ class WrittenFormatsAndClosures(unittest.TestCase):
                          [("Q70", 2), ("Q86", 0), ("Q81", 1), ("Q17", 1)])
         self.assertEqual(lane["question_count_open"], 4)
 
+    def test_a_hex_commit_token_is_not_an_age(self):
+        # #5384 : l'entrée ASK-USER de ai-01:LivresAgités citait un commit
+        # local — `115029d` se lisait 115 029 jours (5 questions en tête du
+        # tri par âge). L'unité `d` collée à un identifiant hexadécimal n'est
+        # pas un âge : le nombre est borné à quatre chiffres avant l'unité,
+        # et le jeton ne doit être collé à aucun caractère hexadécimal.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q101** (commit local `115029d`) — identifiant entre accents graves.
+- **Q102** — #158, commit local `115029d` : hors parenthèse.
+- **Q103** (posée le 13/12, commit 115029d) — identifiant nu.
+- **Q104** (sha court 976ee55d) — identifiant à lettres hexadécimales.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                         [("Q101", None), ("Q102", None), ("Q103", None),
+                          ("Q104", None)])
+        self.assertEqual(lane["question_count_open"], 4)
+
+    def test_short_glued_and_word_unit_ages_are_still_read(self):
+        # #5384, l'autre moitié de la garde : les formes réelles restent lues
+        # — `3d` collé, `2,3 j` décimal, `4 j` et `10 days` espacés.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+- **Q110** (3d) — âge collé.
+- **Q111** (2,3 j) — âge décimal au plancher.
+- **Q112** (4 j) — âge espacé.
+- **Q113** (10 days) — unité anglaise.
+""")
+        lane = self.data(path)["lanes"][0]
+        self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
+                         [("Q110", 3), ("Q111", 2), ("Q112", 4), ("Q113", 10)])
+        self.assertEqual(lane["question_count_open"], 4)
+
     def test_a_decimal_age_with_a_closure_is_read_closed(self):
         # Les deux lectures se rejoignent : avant le groupe décimal,
         # `(2,5 j, close)` restait OUVERTE avec l'âge 5, et `(1.5 j, close)`
