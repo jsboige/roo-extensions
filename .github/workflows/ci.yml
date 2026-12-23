@@ -384,6 +384,17 @@ on:
       # main changeant le porteur ou la source du garde doit le re-declencher.
       - 'CLAUDE.md'
       - 'scripts/docs/scan-doc-tree-drift.ps1'
+      # #5664: same suite, for what CLAUDE.md points at -- it also asserts
+      # that every docs/ path CLAUDE.md references still exists, and that set
+      # is open, so the entry is the tree and not a list. Measured: ac577e17
+      # and b3cc4dc7 each landed on main touching one docs/harness file and
+      # started no CI run. The same job holds other readers of docs/:
+      # coordinator-cadence-single-source scans every .md under docs/
+      # recursively, and eight more suites read docs/ files by literal path.
+      # Cost, measured over 60 days and 784 first-parent commits: 73 pushes
+      # that started nothing would start CI (56 docs-only), about one a day
+      # on top of the 678 that already do.
+      - 'docs/**'
       # Seventh instance of the same gap, and the first one closed in the same
       # PR that creates the guard: Get-MachineInventory.hide-secret-args.Tests.ps1
       # (unit-pester job) guards scripts/inventory/Get-MachineInventory.ps1 --

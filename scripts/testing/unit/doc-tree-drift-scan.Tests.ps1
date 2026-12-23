@@ -1,7 +1,8 @@
 ﻿# Tests unitaires pour scripts/docs/scan-doc-tree-drift.ps1 (#3673 livrable 5)
 # Drift-scan doc <-> arbre : decomptes #3321, liens markdown CLAUDE.md,
 # chemins backtick (avec allowlist des non-repo intentionnels), parite
-# d'epingle gitleaks pre-commit <-> CI.
+# d'epingle gitleaks pre-commit <-> CI. Plus le declencheur push de la CI
+# (#5664) : la suite exige qu'un push docs/ sur main la relance.
 #
 # Syntaxe Pester v5 — executé en CI par le job unit-pester (#3216) via
 # scripts/testing/run-pester-tests.ps1. Portable pwsh Windows ET Linux :
@@ -172,5 +173,44 @@ Describe "Get-DocTreeDrift - canary live sur ce depot" {
     It "le depot courant est propre (scan complet, exit-equivalent vide)" {
         $d = @(Get-DocTreeDrift -RepoRoot $projectRoot)
         $d | Should -Be @()
+    }
+}
+
+Describe "declencheur push de la CI (#5664)" {
+    # Sur main, la suite ne tourne que si on.push.paths de ci.yml matche le
+    # push. Entrees lues sans parseur YAML, sur les formes du fichier
+    # (litteraux, * et **) ; un parseur complet n'est pas le sujet ici.
+    BeforeAll {
+        $root = (Resolve-Path -Path "$PSScriptRoot/../../..").Path
+        $script:ciText = Get-Content -LiteralPath (Join-Path $root '.github/workflows/ci.yml') -Raw
+
+        function Get-PushPathEntries {
+            param([string]$Text)
+            $block = [regex]::Match($Text, '(?ms)^  push:\r?\n(.*?)^  pull_request:').Groups[1].Value
+            @([regex]::Matches($block, "(?m)^[ \t]+- '([^']+)'") | ForEach-Object { $_.Groups[1].Value })
+        }
+
+        function Test-PushFilterMatches {
+            param([string]$Text, [string]$Path)
+            # Semantique GitHub : ** franchit les /, * non ; la derniere
+            # entree qui matche l'emporte ('!' en tete = exclusion).
+            $matched = $false
+            foreach ($entry in (Get-PushPathEntries -Text $Text)) {
+                $negated = $entry.StartsWith('!')
+                $rx = '^' + [regex]::Escape($entry.TrimStart('!')).Replace('\*\*', '.*').Replace('\*', '[^/]*') + '$'
+                if ($Path -match $rx) { $matched = -not $negated }
+            }
+            return $matched
+        }
+    }
+
+    It "un push limite a docs/harness/reference/wake-claude-listener.md relance la CI" {
+        Test-PushFilterMatches -Text $script:ciText -Path 'docs/harness/reference/wake-claude-listener.md' | Should -BeTrue
+    }
+
+    It "temoin negatif : sans l'entree docs/**, le meme push ne matche aucune entree" {
+        $mutant = [regex]::Replace($script:ciText, "(?m)^[ \t]+- 'docs/\*\*'\r?\n", '')
+        $mutant | Should -Not -Be $script:ciText
+        Test-PushFilterMatches -Text $mutant -Path 'docs/harness/reference/wake-claude-listener.md' | Should -BeFalse
     }
 }
