@@ -155,7 +155,7 @@ voient que le processus local).
 
 ## Présentation des arbitrages
 
-Les décisions en attente vivent dans l'entrée `ASK-USER` de la lane sur le dashboard `global`,
+Les décisions en attente vivent dans l'entrée `ASK-USER` de la lane (bloc épinglé) sur le dashboard `global`,
 restituées en bloc, jamais posées en cours de cycle ; le rapport final y renvoie. Le user doit pouvoir
 trancher **sans ouvrir GitHub** : pour chaque issue `needs-approval` ou décision en attente, lire le corps
 et donner origine et date, contexte, ce que ça change concrètement, risque si approuvé, risque si rejeté,
@@ -165,8 +165,11 @@ tranchée.
 
 **Décision d'architecture ou `harness-change`** : brief (contexte, options, contraintes), puis
 `run_conversation(conversation: "deep-think", prompt: "…")`, résumé dans l'issue avant la décision.
-Ni pour la routine, ni pour un bug simple. **`harness-change` reste bloqué jusqu'à validation user** :
-ni GO, ni label retiré, ni merge sans elle.
+Ni pour la routine, ni pour un bug simple. **`harness-change`, mandat user du 23/12/2026** : la lane
+`myia-ai-01:roo-extensions` tranche seule (GO, label, merge) la **réparation d'un défaut mesuré** et la **mise
+à jour de ce qui est périmé**, puis dit au user ce qui a changé. **Une règle nouvelle, ou ce qui change une
+de ses consignes, reste bloqué jusqu'à sa validation** : ni GO, ni label retiré, ni merge sans elle.
+**Jamais annuler une solution pour un vice de forme** : corriger pour la suite, et le lui dire.
 
 ## Sortie de tour — quand il ne reste que du marginal (#3647)
 
@@ -270,7 +273,7 @@ détail) ; une PR de `jsboige` (session interactive d'ai-01), sous `myia-ai-01`.
 l'exécute** ; `scripts/scheduling/gh-worker-guard/` en empêche le Worker planifié (#5206).
 
 **Toutes requises, sinon STOP et demander au user :** auteur vérifié · CI entièrement verte
-(`gh pr checks N`, seul verrou réel) · pas de label `harness-change`, `critical`, `security` · diff lu
+(`gh pr checks N`, seul verrou réel) · pas de label `critical`, `security`, ni `harness-change` hors du mandat ci-dessus · diff lu
 **en entier**, sans secret (grep d'audit : détail) · diff < 200 LOC, ou review sk-agent faite et acceptable · hors
 `src/services/synthesis/` et `src/services/narrative/`.
 
@@ -286,8 +289,7 @@ PR de `jsboige` : la première commande passe sous `myia-ai-01`. Jamais deux de 
 **RED FLAGS (STOP immédiat)** : `sk-`, `ghp_`, `gho_`, `Bearer `, `BEGIN RSA PRIVATE` dans le diff ·
 `.github/CODEOWNERS`, `.github/workflows/`, protection de branche · `.claude/rules/security.md`,
 `.claude/rules/no-deletion-without-proof.md` · suppression d'un fichier exporté sans preuve de
-remplacement · plus de 10 PR auto-mergées en 1 h.
+remplacement.
 
 **Trace obligatoire** : chaque self-merge dans l'entrée de cycle de la mémoire (`MEMORY.md` ou la fiche
-qu'il indexe) : n° de PR, justification, identité qui a approuvé. **Maximum 24 self-merges par 24 h**
-(mandat user 2026-07-03) ; au-delà, `[ASK]`.
+qu'il indexe) : n° de PR, justification, identité qui a approuvé.

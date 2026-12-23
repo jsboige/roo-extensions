@@ -200,20 +200,30 @@ Le user arbitre **par pull, pas par push**. Une question posée en plein cycle l
 
 Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelés par lane, **personne ne voit l'ensemble des questions ouvertes**. Forme (a) arbitrée (dispatch c.22bis, doc + règle, pas de code) : chaque lane append **une entrée consolidée** (forme d'origine : en fin de session ; depuis #5051 et le mandat du 05/12 : sur changement, donc dès qu'une question naît) taguée `ASK-USER` sur le dashboard **`global`** — questions ouvertes uniquement, format 5 points ci-dessous, **une seule vue par lane** (pas une entrée par question). *(Depuis le mandat du 05/12, l'entrée globale **est** le registre : il n'y a plus de registre local dont elle serait la vue — voir « Emplacement canonique » ci-dessous.)* **Zéro question ouverte = pas d'entrée** — le canal reste silencieux quand il n'y a rien à arbitrer.
 
-**Postée seulement sur changement (#5051, décision user du 01/12/2026, option a).** Recensement du 30/11 : les entrées `ASK`/`ASK-USER` du `global` sont passées de 11,5 à 35,3 par jour en trois semaines, souvent pour reposter un ensemble inchangé (une lane a reposté les mêmes 10 questions trois fois en une heure). La lane reposte donc son entrée seulement quand l'ensemble ouvert change : question nouvelle ou close, question qui franchit un seuil d'âge de 7, 14 ou 30 jours, **ou entrée précédente condensée**. Ce dernier déclencheur vient de l'organe `collect_open_user_questions.py` : depuis le volet 2 de #5104 il lit **la vue vivante ET le journal archivé** du `global` — une entrée condensée reste donc visible par l'organe, et la seule lecture du `global` vivant ne suffit plus à la voir. Depuis #5148 il lit en plus **les blocs épinglés** du `global` (un bloc par lane, écrit par son propriétaire, que la condensation ne réécrit ni n'archive) : un registre rangé là reste lisible par l'organe, et la déclaration la plus récente des trois lectures l'emporte, par lane. La lecture du `global` à chaque cycle sert de contrôle : si la dernière entrée `ASK-USER` de la lane n'y figure plus, la lane la reposte.
+**Une entrée fixe par lane : le bloc épinglé (#5057, décision user du 23/12/2026, option a).** Recensement du 21/12 : 3 749 des 4 550 messages étiquetés du `global` en 30 jours étaient des `ASK-USER`, et le tableau se condensait 23 fois par jour. Les lanes repostaient leurs questions, sans rien de neuf, parce que la condensation sortait leur entrée de la vue vivante ; chaque repost rapprochait la condensation suivante. L'entrée de la lane est donc son bloc épinglé (#5148), que la condensation ne réécrit ni n'archive :
+
+    roosync_dashboard(action:"update", type:"global", section:"pinned", author:{machineId, workspace}, content:"[ASK-USER] …")
+
+- Le bloc est **remplacé en entier** à chaque écriture : reprendre toutes les questions ouvertes. On l'écrit quand l'ensemble change (question nouvelle ou close, fait nouveau, recommandation changée), jamais pour le « rafraîchir ».
+- **Une ligne par question**, qui commence par son identifiant en gras : `**Q-<nom>** (<date>) …`. L'organe ne compte que ces lignes : quatre questions écrites avec un simple `#NNN` ont été lues comme une seule (mesuré le 23/12). La date de naissance remplace l'âge : elle ne se met pas à jour.
+- **Plus aucune question ouverte** : `content:""`, le bloc disparaît.
+- **Tableau plein** (l'écriture est refusée, avec le compte d'octets) : un message `ASK-USER` par `append`, comme avant, reposté sur changement seulement ; puis retour au bloc dès qu'il y a de la place.
+- L'organe `collect_open_user_questions.py` lit trois sources : les blocs épinglés, la vue vivante et le journal archivé. La déclaration la plus récente l'emporte, par lane : une entrée condensée reste lue, elle ne se reposte pas pour cette raison.
+
+*Avant* (#5051, décision user du 01/12/2026) : entrée postée au journal, repostée sur changement, à un seuil d'âge de 7, 14 ou 30 jours, ou une fois condensée. Ces deux derniers motifs produisaient la boucle ; ils sont retirés.
 
 ### Emplacement canonique et format
 
 | Élément | Valeur |
 |---|---|
-| Emplacement | dashboard **`global`**, une entrée par lane taguée `ASK-USER` (mandat user 05/12) |
-| Mise à jour | reposte de l'entrée entière **sur changement** seulement (règles #5051 ci-dessus) ; une réponse user y est marquée close (date, par quoi) |
+| Emplacement | dashboard **`global`**, une entrée fixe `ASK-USER` par lane : son bloc épinglé (mandats user 05/12 et 23/12) |
+| Mise à jour | bloc réécrit en entier **sur changement** seulement (#5057 ci-dessus) ; une question répondue sort du bloc, sa clôture (date, par quoi) est dite une fois au journal du `global` |
 | Vue transverse | `scripts/diagnostic/collect_open_user_questions.py` (lecture seule) : la dernière entrée `ASK-USER` de chaque lane — lue dans la vue vivante, le journal archivé **et les blocs épinglés** du `global` (#5148, un bloc par lane, que la condensation ne réécrit pas) ; formes lues et signal des lectures partielles : [`scripts/diagnostic/README.md`](../../../scripts/diagnostic/README.md) |
 | Ancien fichier `user-question-registry.md` | gelé en **historique** dans la mémoire de la lane ; il pointe vers le global et ne porte plus d'état |
 
-La dernière entrée `ASK-USER` d'une lane **remplace** les précédentes : une correction courte postée sous ce tag devient l'entrée lue et masque toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se poste donc en reprenant l'entrée entière. Fermer la dernière question ouverte = poster une entrée qui la marque close et n'en liste plus d'ouverte ; ensuite, plus d'entrée tant qu'aucune question ne naît (une entrée postée ne se modifie pas sur place).
+La dernière déclaration d'une lane **remplace** les précédentes, quelle que soit sa source : une correction courte postée au journal sous le tag `ASK-USER` devient l'entrée lue et masque le bloc et toutes les autres questions de la lane (mesuré par web2 le 05/12 : `questions: []`, `unparsed_format: true`, réparé par un repost consolidé). Une correction se fait donc dans le bloc ; le message de clôture au journal porte le tag `INFO`, pas `ASK-USER`.
 
-Le mécanisme du point 3 (survie aux reprises de cron) est la lecture du `global` à chaque cycle : la lane y retrouve son entrée **sans la re-poster dans le fil**, et la reposte si la condensation l'a sortie de la vue vivante.
+La survie aux reprises de cron est la lecture du `global` à chaque cycle : la lane y retrouve son bloc **sans le re-poster dans le fil**.
 
 Format d'une entrée — les deux champs marqués OBLIGATOIRES sont le seul anti-pourrissement : sans mécanisme de retrait, une question répondue se re-pose indéfiniment (défaut mesuré des anciennes listes de bloqueurs, qui re-postaient des items morts de cycle en cycle) :
 
@@ -371,7 +381,8 @@ Un hôte MCP (process VS Code / session Claude Code longue durée) charge `build
 **Mandat user (28/10/2026), verbatim** (relayé par Maintenance sur le dashboard `global`, 28/10 20:54Z) : « vous n'avez pas à me demander mon Go pour réparer quelque chose de cassé, pas plus que pour empêcher une machine de mourir d'étouffement comme vous en avez déjà eu le mandat. On ne regarde pas le Titanic foncer dans l'iceberg, on est proactif. L'exception, c'est un geste qui a des conséquences notables que je dois connaître, et qui doit dans ce cas demander une escalade auprès des autres dashboards pour que le message me parvienne. »
 
 - **Cassé, ou récidive connue → réparation immédiate**, avec des logs, sans attendre ni le user ni la lane propriétaire. Ce mandat remplace l'« exception urgence » du 23/09, plus étroite (elle exigeait une flotte à l'arrêt).
-- **Seule exception : un geste à conséquences notables** (destructif, irréversible, coupe un service partagé, engage un humain, dépense). Celui-là garde son escalade, par les dashboards (`global` + `machine` + `crossPost`) pour que le message parvienne au user. Ce n'est jamais une question bloquante : on répare ce qui peut l'être, et l'arbitrage arrive avec le rapport.
+- **Coupure courte et ciblée d'un service** (user, 23/12 : « vous n'avez pas à me demander pour des interruptions temporaires ciblées, à partir du moment où vous êtes capables de les annoncer en amont et mitiger la gène entre vous ») : sans GO, annoncée avant, gêne mitigée.
+- **Seule exception : un geste à conséquences notables** (destructif, irréversible, arrêt définitif d'un service, engage un humain, dépense). Celui-là garde son escalade, par les dashboards (`global` + `machine` + `crossPost`) pour que le message parvienne au user. Ce n'est jamais une question bloquante : on répare ce qui peut l'être, et l'arbitrage arrive avec le rapport.
 - **La règle 1-2 reste vraie pour une modification** (changer une forme voulue, un réglage, une cascade) ; elle ne couvre pas une panne.
 
 ### Pourquoi
@@ -544,7 +555,7 @@ La règle du 08/10 supposait **deux instances** (deux fenêtres) d'une même lan
 
 ---
 
-## Build lourd en VM WSL — scope borne
+## Build lourd — borné, sous WSL comme sous Windows natif
 
 **Mandat user du 29/10 (~00:45, session po-2024:CoursIA, verbatim) :** « Bon ça sera à remonter bien haut dans les gardes de toute la flotte, je ne veux plus jamais que des builds lean nous fassent perdre une machine pendant toute une journée. »
 
@@ -557,22 +568,58 @@ La règle du 08/10 supposait **deux instances** (deux fenêtres) d'une même lan
 **Recette testée** (po-2024:Maintenance, 28/10) :
 
 ```bash
-wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=12G -p MemorySwapMax=4G \
-  --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc 'cd <projet> && lake build'
+wsl -d Ubuntu -u root -- systemd-run --unit=build-<projet> --wait --pipe --collect -q \
+  -p MemoryMax=12G -p MemorySwapMax=4G --uid=<user> --gid=<user> \
+  -- env HOME=/home/<user> LEAN_NUM_THREADS=<n> bash -lc 'cd <projet> && lake build'
 ```
 
-- **Débordement :** il tue le build dans son scope, jamais la VM.
+- **`--unit`, plus `--scope`** (accord user du 23/12 : « OK pour ta reco »). La première recette disait `--scope` ; sur po-2024 la borne n'y tient pas. Mesuré sur ai-01 le 23/12 (systemd 255, noyau WSL2 6.6.87.2, borne 200 Mo, 400 Mo demandés) :
+
+  | Forme | La borne tient | Code de retour |
+  |---|---|---|
+  | `--scope` | oui (tué) | 137 |
+  | `--scope` + `bash -lc` | oui (tué) | 143 |
+  | `--unit --wait --pipe --collect` | oui (`oom-kill`, pic 200,0 Mo) | 1 |
+
+  Un code 3 rendu par la commande revient en 3, un succès en 0, et les deux sorties traversent. `--unit` est donc la seule forme qui tient sur les deux sièges.
+- **L'unité survit à l'appelant.** Tuer le `wsl.exe` qui l'a lancée ne l'arrête pas (mesuré le 23/12 ; un `--scope`, lui, meurt avec l'appelant) : `systemctl stop build-<projet>`. Le répertoire de départ est `/`, d'où le `cd`.
+- **Débordement :** il tue le build dans son unité, jamais la VM.
 - **Les bornes** s'adaptent au siège : 12G/4G est la valeur de po-2024.
-- **Le parallélisme** est bridé (nombre de jobs `lake`, `taskset`) et les reprises sont plafonnées. Un SIGTERM signifie une borne atteinte, pas une panne à relancer en boucle.
+- **Le parallélisme** est bridé par `LEAN_NUM_THREADS` (mesure ci-dessous) et les reprises sont plafonnées. Un SIGTERM signifie une borne atteinte, pas une panne à relancer en boucle.
 - **Les sources sous ext4** plutôt que lues via 9p (fichiers côté Windows) : moins d'allocations noyau.
 
 **Filet côté Maintenance**, posé sur po-2024 et à répliquer sur les sièges WSL qui compilent du Lean :
 - `earlyoom` avec `--prefer ^lean$` ;
 - `lean-oom-bias.service`, qui met `oom_score_adj=1000` sur chaque `lean`.
 
-Ces deux gardes visent `lean` en premier, mais ne remplacent pas le scope borné. Rollback : `systemctl disable --now earlyoom lean-oom-bias`.
+Ces deux gardes visent `lean` en premier, mais ne remplacent pas l'unité bornée. Rollback : `systemctl disable --now earlyoom lean-oom-bias`.
 
 **Mesurer, pas supposer :** `free` ne témoigne pas d'un OOM par swap. Le journal noyau tranche (`journalctl -k`, dumps `Out of memory`).
+
+### Windows natif (#5415, accord user du 23/12)
+
+**Pourquoi.** Deux sièges ont été saturés par un `lake build` lancé hors de WSL, que la règle d'origine ne couvrait pas : po-2024 le 14/12 (15 à 16 `lean`, processeur à 100 % pendant 2 h 30, passerelle d'une autre lane coupée) et po-2026 le 20/12 (20 `lean`, 25,75 Gio privés, mémoire engagée à 98 %, moteur Docker à terre pendant une partie des 6 h).
+
+```bash
+LEAN_NUM_THREADS=8 nice -n 10 lake build        # Git Bash
+```
+
+```powershell
+$env:LEAN_NUM_THREADS = 8; (Get-Process -Id $PID).PriorityClass = 'BelowNormal'; lake build
+```
+
+- **`LEAN_NUM_THREADS` borne le nombre de `lean` simultanés**, donc aussi la mémoire. Mesuré sur ai-01 le 23/12 (Lean 4.35.0, 32 cœurs logiques, projet de 24 modules indépendants qui attendent 4 s) :
+
+  | `LEAN_NUM_THREADS` | `lean` simultanés au plus | Durée |
+  |---|---|---|
+  | absent | 24 (tous) | 35,2 s |
+  | 4 | 4 | 29,9 s |
+  | 2 | 2 | 58,4 s |
+
+  Ces modules ne calculent pas : la durée ne dit rien du coût sur un vrai projet, le nombre de processus oui. Valeur de départ : un quart des cœurs logiques, moins si la mémoire du siège est juste.
+- **La priorité basse se transmet** aux processus enfants et petits-enfants (mesuré : `BelowNormal` au deuxième niveau, et sur les `lean` d'un vrai `lake build`) : les services résidents gardent leur part de processeur. Les deux formes rendent le code de retour de la commande.
+- **Pas de `cmd /c start /wait /belownormal …`** : mesuré le 23/12, un enfant qui rend 5 revient en 0 — un build raté passe pour réussi — et la variante avec titre vide (`start ""`) ne rend pas la main depuis Git Bash.
+- **`/affinity` ne suffit pas** : le masque se transmet, mais un processus compte toujours tous les cœurs (32 vus avec un masque de 8) et en lance autant.
 
 ---
 
@@ -782,7 +829,7 @@ La règle (UTF-8 sans BOM, dates UTC, pièges PS 5.1, build WSL borné) vit dans
 - **PS 5.1** : `Join-Path` n'accepte que 2 arguments (préférer `"$a/b/c"`) ; `[Environment]::TickCount64` est absent et rend `$null` **silencieusement** — durée : `[Diagnostics.Stopwatch]::StartNew()` ; boot : `(Get-CimInstance Win32_OperatingSystem).LastBootUpTime` ; jamais `[Environment]::TickCount` (Int32).
 - **`Get-Date -Format u`** rend l'heure **locale** suffixée « Z », pas l'UTC : `[DateTimeOffset]::UtcNow` ou `(Get-Date).ToUniversalTime()`.
 - **Fins de ligne** : `core.autocrlf = true` ou `.gitattributes` ; Bash et Docker sont sensibles au CRLF.
-- **Build lourd WSL** : `wsl -d Ubuntu -u root -- systemd-run --scope -q -p MemoryMax=<borne> -p MemorySwapMax=<borne> --uid=<user> --gid=<user> -- env HOME=/home/<user> bash -lc '...'`, parallélisme bridé ; `free` ne témoigne pas d'un OOM par swap, le journal noyau tranche.
+- **Build lourd** : la commande WSL et la forme Windows vivent dans le harnais global ; mesures et recettes au § « Build lourd — borné » ci-dessus.
 
 ## Always-Sonnet Sub-Agent — le vecteur d'héritage
 

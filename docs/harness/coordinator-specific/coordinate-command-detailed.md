@@ -337,7 +337,7 @@ approuvé sa propre PR sous `jsboige` (00:03:54Z) puis l'a fusionnée sous `myia
 **Conditions d'application strictes** (TOUTES doivent être vraies) :
 - ✅ PR créée par `myia-ai-01` — ou par `jsboige` dans le cas miroir (vérifier `gh pr view N --json author`)
 - ✅ CI entièrement verte (vérifier `gh pr checks N`) — la protection de `main` n'impose aucun check : cette condition est le seul verrou
-- ✅ PR ne contient PAS de label `harness-change`, `critical`, `security`
+- ✅ PR ne contient PAS de label `critical`, `security`, ni `harness-change` hors du mandat user du 23/12/2026 (la commande, § « Présentation des arbitrages »)
 - ✅ Diff ne contient PAS de secrets, credentials, .env, API keys (audit `gh pr diff N | grep -iE "(api.?key|token|secret|password|BEGIN.*PRIVATE)"`)
 - ✅ Diff < 200 LOC OU sk-agent code-review réalisée et acceptable
 - ✅ PR n'est pas dans répertoires PROTÉGÉS (`src/services/synthesis/`, `src/services/narrative/`)
@@ -383,12 +383,11 @@ bash scripts/github/gh-as.sh myia-ai-01 pr merge N --repo OWNER/REPO --squash --
 - 🔴 Modification de `.github/CODEOWNERS`, `.github/workflows/`, branch protection scripts
 - 🔴 Modification de `.claude/rules/security.md`, `.claude/rules/no-deletion-without-proof.md`
 - 🔴 Suppression de fichiers exportés sans preuve de remplacement
-- 🔴 Plus de 10 PRs auto-mergées en 1h (pattern d'abus)
 
 **Audit trail OBLIGATOIRE** :
 - Quoi noter, et où : la commande, dernier paragraphe de § « Self-Authored PR Merge Protocol »
 
-**Limite quotidienne** : Maximum **24 self-merges/24h** sans validation user (relevé de 12 → 24, mandat user 2026-07-03, régime cron coord périodique + production continue ; pointer-bumps mécaniques). Au-delà → poster `[ASK]` dashboard pour approbation explicite. Les RED FLAGS absolus ci-dessus restent le vrai garde-fou, indépendamment du compte.
+**Plafond de fusions : retiré** (user, 23/12/2026 : « Plus de plafond de merges, cette règle est absurde, CoursIA fusionne 100+ PRs par jour et c'est le dépôt le plus sain »). Il n'y a plus de compte par heure ni par jour. Ce qui garde une fusion : la review approbatrice, la CI verte, la tête relue (`--match-head-commit`) et les RED FLAGS ci-dessus.
 
 ## Consolidation documentaire (mot pour mot)
 
