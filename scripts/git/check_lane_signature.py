@@ -46,7 +46,9 @@ forme du hook, que git lance a la racine du depot avec `.git/COMMIT_EDITMSG` en
 argument.
 
 Validation d'un lane-id `myia-po-204:roo-extensions` :
-  - format     : ^myia-[a-z0-9-]+(:[A-Za-z0-9._-]+)?$ (machine, workspace optionnel)
+  - format     : ^myia-[a-z0-9-]+(?::(?:[^\W\d_]|[0-9._-])+)?$ (machine, workspace optionnel)
+                 machine   : ASCII seule ; workspace (#5383) : lettres Unicode de tout
+                 alphabet (ex. LivresAgités), chiffres ASCII, `_`, `.`, `-`
   - machine    : croisee avec .claude/configs/fleet-manifest.json QUAND le fichier
                  existe dans le depot (roo-extensions) ; format seul sinon (le garde
                  doit rester portable aux depots fils qui adoptent la gate).
@@ -70,8 +72,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-LANE_RE = re.compile(r"^myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?$")
-TRAILER_RE = re.compile(r"^Lane:[ \t]*(myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?)[ \t]*$", re.IGNORECASE)
+# Lane-id `myia-<machine>[:<workspace>]` (#5383). La partie machine reste ASCII
+# (croisee au fleet-manifest). La partie workspace accepte les lettres de tout
+# alphabet — `myia-ai-01:LivresAgités` est un nom de workspace reel —, les
+# chiffres ASCII et `._-`. `[^\W\d_]` = lettre Unicode : `\w` moins les chiffres
+# (`\d`, Nd de tous les alphabets) moins `_`. La forme ecrite est jugee telle
+# quelle : pas de normalisation Unicode.
+_MACHINE = r"myia-[a-z0-9-]+"
+_WORKSPACE = r"(?:[^\W\d_]|[0-9._-])+"
+LANE_PATTERN = rf"{_MACHINE}(?::{_WORKSPACE})?"
+LANE_RE = re.compile(rf"^{LANE_PATTERN}$")
+TRAILER_RE = re.compile(rf"^Lane:[ \t]*({LANE_PATTERN})[ \t]*$", re.IGNORECASE)
 # Diagnostic d'un refus : un `Lane:` ecrit quelque part dans le message, hors du
 # bloc que git lit.
 WRITTEN_LANE_RE = re.compile(r"^[ \t]*lane[ \t]*:", re.IGNORECASE)

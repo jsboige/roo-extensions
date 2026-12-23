@@ -301,11 +301,11 @@ Deux mécaniques possédaient l'exigence :
 
 ### Validation et portabilité
 
-- Format : `^myia-[a-z0-9-]+(?::[A-Za-z0-9._-]+)?$` — machine seule acceptée (une lane par machine signe sans workspace).
+- Format : `^myia-[a-z0-9-]+(?::(?:[^\W\d_]|[0-9._-])+)?$` — machine seule acceptée (une lane par machine signe sans workspace). La partie **machine** reste ASCII (croisée au manifeste) ; la partie **workspace** accepte les lettres de tout alphabet (#5383, `myia-ai-01:LivresAgités`), les chiffres ASCII et `._-` ; la forme écrite est jugée telle quelle (pas de normalisation Unicode).
 - Machine croisée au `.claude/configs/fleet-manifest.json` quand le fichier existe dans le dépôt (roo-extensions) ; **format seul** sinon — le garde reste portable aux dépôts fils qui adoptent la gate sans notre manifeste.
 - `--since <ISO>` (committer date) : amortisseur de rollout — les PR ouvertes avant la garde ne rougissent pas sur leur historique pré-règle. À retirer du workflow quand le backlog pré-règle est vide.
 - **Une seule autorité, git** (#5241) : le hook `commit-msg` demande le bloc de trailers à `git interpret-trailers --parse --no-divider`, la même lecture que `%(trailers:key=Lane)` en CI — les deux modes ne peuvent pas diverger. git ne reconnaît un bloc que si le **dernier paragraphe** du message ne contient que des trailers : une ligne `Refs #N` (ou `---`) collée aux trailers rend le `Lane:` invisible, le hook refuse donc ce que la CI refuserait — en le disant (ligne vide entre le corps et les trailers). Un `Signed-off-by:` dans le bloc est la seule tolérance de git envers une ligne non-trailer, mesurée sur 2.43.0 et 2.50.1.
-- Tests : `scripts/testing/python/test_check_lane_signature.py` (17 cas — vrais dépôts temp, subprocess du vrai script, comme `test_check_gitlinks_pushed.py` ; une table de dix dispositions de message exige le même verdict du hook et de la CI).
+- Tests : `scripts/testing/python/test_check_lane_signature.py` (24 cas — vrais dépôts temp, subprocess du vrai script, comme `test_check_gitlinks_pushed.py` ; une table de dix dispositions de message exige le même verdict du hook et de la CI ; les cas Unicode du workspace sont ceux de #5383).
 
 ---
 
