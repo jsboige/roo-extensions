@@ -145,6 +145,11 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $script:parseErrors | Should -Be 0
         }
 
+        It 'reads the default root from its own folder, not from the current directory (#5658)' {
+            $preflight | Should -Match 'git -C \$PSScriptRoot rev-parse --show-toplevel'
+            $preflight | Should -Not -Match '& git rev-parse --show-toplevel'
+        }
+
         It 'exposes a -DryRun switch' {
             $preflight | Should -Match '\[switch\]\$DryRun'
         }
@@ -653,6 +658,65 @@ Describe 'Executor pre-flight dry run (-DryRun)' {
             $script:dryCode | Should -Be 1 -Because $text
             # Windows PowerShell wraps error text at the console width, inside the phrase when the path is long (#5622).
             ($text -replace '\s+', ' ') | Should -Match 'must run from main'
+        }
+    }
+
+    # #5658: myia-po-2025 lost two cycles on 22-23/12. Its session directory had stayed in a
+    # worktree of mcps/internal, and the default root was read from the current directory:
+    # every run was refused, and nothing in the cycle could change the directory.
+    # The fixture clone is on a branch that is not main, so the script stops at its branch
+    # check, before the disk check and the network. The message names the branch it read,
+    # hence the repository it chose.
+    Context 'finds its own clone from any directory (#5658)' -Skip:($env:OS -ne 'Windows_NT') {
+        BeforeAll {
+            $scripts = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+            $clone = Join-Path $TestDrive 'clone'
+            $other = Join-Path $TestDrive 'other'
+            foreach ($repo in @(@($clone, 'the-clone'), @($other, 'the-directory'))) {
+                & git init -q $repo[0] *> $null
+                & git -C $repo[0] checkout -q -b $repo[1] *> $null
+                & git -C $repo[0] -c user.name=t -c user.email=t@t commit -q --allow-empty -m x *> $null
+                if ($LASTEXITCODE -ne 0) { throw "fixture commit failed in $($repo[0]) (exit $LASTEXITCODE)" }
+            }
+            New-Item -ItemType Directory -Force "$clone/scripts/claude", "$clone/scripts/common" | Out-Null
+            Copy-Item "$scripts/claude/executor-preflight.ps1" "$clone/scripts/claude/"
+            Copy-Item "$scripts/common/executor-blockage-state.ps1", "$scripts/common/jsonl-tail-scan.ps1" "$clone/scripts/common/"
+
+            function Invoke-From {
+                param([string]$Directory, [string[]]$Extra = @())
+                Push-Location $Directory
+                try {
+                    $out = @(& $psExe -NoProfile -ExecutionPolicy Bypass -File "$clone/scripts/claude/executor-preflight.ps1" -DryRun @Extra 2>&1 | ForEach-Object { "$_" })
+                    $script:dryCode = $LASTEXITCODE
+                } finally { Pop-Location }
+                # Both engines wrap an error at the console width; 7.x adds colours and a margin bar
+                return (($out -join ' ') -replace '\x1b\[[\d;]*m', '' -replace '[\s|]+', ' ')
+            }
+        }
+
+        It 'reads its own clone when the current directory is another repository' {
+            $text = Invoke-From $other
+            $script:dryCode | Should -Be 1
+            $text | Should -Match "not 'the-clone'"
+            $text | Should -Not -Match "'the-directory'"
+        }
+
+        It 'reads its own clone when the current directory is no repository at all' {
+            $plain = Join-Path $TestDrive 'plain'
+            New-Item -ItemType Directory -Force $plain | Out-Null
+            Invoke-From $plain | Should -Match "not 'the-clone'"
+        }
+
+        It 'still obeys an explicit -RepoRoot' {
+            Invoke-From $clone @('-RepoRoot', $other) | Should -Match "not 'the-directory'"
+        }
+
+        It 'names the way out when -RepoRoot is detached, as a submodule is' {
+            & git -C $other checkout -q --detach *> $null
+            try {
+                $text = Invoke-From $clone @('-RepoRoot', $other)
+            } finally { & git -C $other checkout -q 'the-directory' *> $null }
+            $text | Should -Match 'full path, without -RepoRoot'
         }
     }
 }
