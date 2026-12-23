@@ -9,6 +9,10 @@
 **La fenêtre de compaction se décide dans `~/.claude/settings.json`, et nulle part ailleurs.** Aucun
 script ne la surcharge à l'exécution ; pas de valeur universelle.
 
+**Une lane n'écrit jamais la clé `model` du `settings.json` d'un siège** (#5510, décision user 23/12/2026) :
+seul le mainteneur la change, par une demande ou par `/model` — `model` reste publié par siège dans la
+vue de flotte (jamais jugé), les identifiants `ANTHROPIC_DEFAULT_*_MODEL` restant, eux, jugés.
+
 ## Le seul invariant : jamais un POURCENTAGE bas
 
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` **≥ 90** — 50 % boucle à l'infini (#502), 70 % sous harnais lourd
