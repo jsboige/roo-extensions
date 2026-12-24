@@ -1028,6 +1028,25 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # the campaign stays open
         self.assertEqual(self.status(), 0)       # a recorded collision is not an orphan
 
+    def test_land_one_occupied_file_holds_its_grain_not_the_batch(self):
+        for nb in ('a', 'b', 'c'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        report = json.dumps({'open_pr_collisions': [{'number': 31000, 'files_intersecting': ['GT/a.ipynb']}]})
+
+        def guard(paths):
+            if not paths:
+                return 2, '', NOT_SCOPED
+            return (2, report, OPEN_PR_COLLISION) if 'GT/a.ipynb' in paths else (0, 'CLEAR', '')
+        self.claim_by(guard)
+        self.assertEqual(self.org.cmd_land(), 0)
+        g = self.ledger()['grains']
+        self.assertEqual((g['g1-gametheory-a']['state'], g['g1-gametheory-a']['verdict']['kind']), ('HELD', 'collision'))
+        self.assertNotIn('HELD', {g['g1-gametheory-b']['state'], g['g1-gametheory-c']['state']})
+        self.assertEqual(self.org.cmd_land(), 0)            # next pass: the two free grains are planned again
+        g = self.ledger()['grains']
+        self.assertEqual({g['g1-gametheory-b']['state'], g['g1-gametheory-c']['state']}, {'PR_OPEN'})
+        self.assertEqual(g['g1-gametheory-a']['state'], 'HELD')
+
     def test_land_implicit_occupation_on_other_files_relays_the_batch(self):
         self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
         self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
