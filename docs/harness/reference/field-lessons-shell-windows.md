@@ -170,7 +170,8 @@ par un outil MCP.
 - **Mécanisme (lu dans Pester 6.x, `Pester.psm1`, `Invoke-InNewScriptScope`) :** le wrapper
   `param ($private:p, $private:d)` est lié à l'état de session de l'**appelant** ; chaque appel
   inline écrit donc dans la portée de l'appel `$p = <dossier du module>/Pester.ScriptScope.ps1` et
-  `$d = @{ ScriptBlock = ... }`. Aucune erreur, exit 0.
+  `$d = @{ ScriptBlock = ... }`. Aucune erreur, exit 0. **Corrigé en Pester 6.3.0** (mesuré le
+  24/12/2026 sur ai-01 : la fuite existe jusqu'à 6.2.0 inclus, 6.3.0 isole la portée).
 - **Règle :** lancer Pester dans un **processus séparé** (`pwsh -NoProfile -File <lanceur>.ps1`),
   jamais `Invoke-Pester` inline dans un wrapper qui réutilise des variables courtes ; écrire les
   fichiers de sortie avec `[IO.File]::WriteAllText`, pas `Out-File -FilePath $varCourte`. Dans le
@@ -182,7 +183,9 @@ par un outil MCP.
   fichier du module Pester installé (`Documents\PowerShell\Modules\Pester\6.1.0`), restauré à la
   main depuis `WindowsPowerShell\Modules`. Reproduit le même jour sur ai-01 sous pwsh 7.6.11 /
   Pester 6.1.0 et powershell.exe 5.1 / Pester 6.2.0 ; le même run lancé en processus fils laisse
-  les variables du parent intactes.
+  les variables du parent intactes. Le 24/12, la CI ubuntu (`Install-Module Pester` sans version
+  épinglée → 6.3.0) a pris le test de mécanisme en défaut : la fuite n'y existe plus — le test
+  suit désormais la version mesurée, le garde reste inconditionnel.
 - **Essayé et rejeté :** un grep texte sur `$p` — il signale le `$p` d'un here-string de fixture
   (`gh-as.Tests.ps1`), qui n'est pas une variable, et ne distingue pas la portée. Le garde passe
   par l'AST : une lecture de `$p`/`$d` **après** l'appel, dans la **même** portée, sans

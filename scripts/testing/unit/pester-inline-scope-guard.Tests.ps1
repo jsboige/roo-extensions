@@ -11,6 +11,13 @@
 # un fichier du module Pester installé) et reproduit sur myia-ai-01 sous
 # pwsh 7.6.11 / Pester 6.1.0 et powershell.exe 5.1 / Pester 6.2.0.
 #
+# Pester 6.3.0 corrige la fuite (mesuré le 24/12/2026 sur myia-ai-01 : sous
+# 6.1.0, 6.2.0 et 6.3.0 successivement, la fuite existe jusqu'à 6.2.0 inclus et
+# 6.3.0 laisse $p et $d intacts, sous pwsh 7.6.11 comme sous powershell.exe 5.1).
+# Le test de mécanisme suit donc la version mesurée sur l'hôte : la CI (ubuntu)
+# installe Pester sans version épinglée, donc la dernière. Le garde, lui, reste
+# inconditionnel — les sièges de la flotte ont encore 6.1.0 et 6.2.0 installés.
+#
 # Le garde est fondé sur l'AST, pas sur le texte : un `$p` dans un here-string de
 # fixture (gh-as.Tests.ps1) ou dans un commentaire n'est pas une variable ; un `$p`
 # lu dans une autre portée n'est pas contaminé. Un grep texte se trompe sur les deux.
@@ -245,11 +252,12 @@ Out-File -FilePath $p
             [System.IO.File]::WriteAllText((Join-Path $script:ReproDir 't.Tests.ps1'), $trivial, [System.Text.UTF8Encoding]::new($false))
         }
 
-        It "Invoke-Pester inline dans le même runspace écrase `$p et `$d de l'appelant" -Skip:(-not $script:HostExe) {
+        It "Invoke-Pester inline : la contamination suit la version de Pester (fuité jusqu'à 6.2.0, corrigée en 6.3.0)" -Skip:(-not $script:HostExe) {
             $inline = @'
 $p = 'my-output.txt'
 $d = 'my-data'
 Import-Module Pester -ErrorAction Stop
+Write-Output "V=$(((Get-Module Pester).Version | Sort-Object -Descending | Select-Object -First 1))"
 Invoke-Pester -Path (Join-Path $PSScriptRoot 't.Tests.ps1') -Output None
 Write-Output "P=$p"
 Write-Output "D=$($d.GetType().Name)"
@@ -258,13 +266,27 @@ Write-Output "D=$($d.GetType().Name)"
             [System.IO.File]::WriteAllText($inlinePath, $inline, [System.Text.UTF8Encoding]::new($false))
             $out = @(& $script:HostExe -NoProfile -NonInteractive -File $inlinePath 2>&1 | ForEach-Object { "$_" })
 
+            $vLine = ($out | Where-Object { $_ -like 'V=*' } | Select-Object -First 1)
             $pLine = ($out | Where-Object { $_ -like 'P=*' } | Select-Object -First 1)
             $dLine = ($out | Where-Object { $_ -like 'D=*' } | Select-Object -First 1)
-            $pLine | Should -BeLike 'P=*Pester.ScriptScope.ps1*'
-            $dLine | Should -Be 'D=Hashtable'
+            $pesterVersion = [version]($vLine -replace '^V=', '')
+
+            if ($pesterVersion -lt [version]'6.3.0') {
+                # Pester fuit la portee de l'appelant : $p devient le chemin du
+                # module, $d la table de donnees.
+                $pLine | Should -BeLike 'P=*Pester.ScriptScope.ps1*'
+                $dLine | Should -Be 'D=Hashtable'
+            } else {
+                # Pester 6.3.0 isole la portee : plus aucune contamination.
+                $pLine | Should -Be 'P=my-output.txt'
+                $dLine | Should -Be 'D=String'
+            }
         }
 
         It "un lanceur en processus fils laisse les variables du parent intactes" -Skip:(-not $script:HostExe) {
+            # Regle valable quelle que soit la version de Pester : l'isolation par
+            # processus reste la defense durable, l'inline n'etant sur que sur
+            # les Pester qui fuient (<= 6.2.0).
             $child = @'
 Import-Module Pester -ErrorAction Stop
 Invoke-Pester -Path (Join-Path $PSScriptRoot 't.Tests.ps1') -Output None

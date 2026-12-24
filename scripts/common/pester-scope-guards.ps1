@@ -16,6 +16,11 @@
     module file (restored by hand). Reproduced on myia-ai-01 the same day on
     both hosts (pwsh 7.6.11 / Pester 6.1.0 and powershell.exe 5.1 / Pester 6.2.0).
 
+    Pester 6.3.0 FIXES the leak (measured 24/12/2026 on myia-ai-01: 6.1.0 and
+    6.2.0 leak, 6.3.0 leaves $p and $d untouched, on both hosts). The guard
+    stays unconditional on purpose: the fleet seats still carry 6.1.0 and 6.2.0
+    installed, and the rule that survives every version is the child process.
+
     The guard is AST-based, not text-based: a `$p` written inside a here-string
     fixture or inside a comment is not a variable, and a `$p` read in another
     scope is not contaminated. A text grep is wrong on both counts.
