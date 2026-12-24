@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Collecte l'inventaire complet de configuration d'une machine Roo
 .DESCRIPTION
@@ -937,9 +937,9 @@ try {
 
     # Common venv locations
     $venvPaths = @(
-        Join-Path $RooExtensionsPath "venv",
-        Join-Path $RooExtensionsPath ".venv",
-        Join-Path $env:USERPROFILE "virtualenvs"
+        (Join-Path $RooExtensionsPath "venv"),
+        (Join-Path $RooExtensionsPath ".venv"),
+        (Join-Path $env:USERPROFILE "virtualenvs")
     )
 
     $venvList = @()
