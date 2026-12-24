@@ -132,10 +132,27 @@ class RunnerContract(unittest.TestCase):
             self.assertEqual(failure["line"], 298)
             self.assertEqual(failure["message"], "AssertionError: expected 0 to be 1")
 
-    def test_all_three_suite_files_are_named(self):
-        self.assertEqual(len(self.mod.TEST_FILES), 3)
-        for name in ("dashboard-lock-store", "pg-list-conversations-date", "roosync-dashboard-pinned"):
-            self.assertTrue(any(name in f for f in self.mod.TEST_FILES), name)
+    def _suite_tree(self, root, names, body="process.env.ROOSYNC_E2E_PG"):
+        folder = Path(root) / "src" / "services" / "x" / "__tests__"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            (folder / name).write_text(body, encoding="utf-8")
+        return folder
+
+    def test_every_opt_in_suite_is_run_including_new_ones(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._suite_tree(tmp, self.mod.REQUIRED_SUITES + ("added-later.e2e.test.ts",))
+            self._suite_tree(tmp, ("no-opt-in.e2e.test.ts",), body="nothing here")
+            found = self.mod.discover_suites(Path(tmp))
+        names = {f.rsplit("/", 1)[1] for f in found}
+        self.assertEqual(names, set(self.mod.REQUIRED_SUITES) | {"added-later.e2e.test.ts"})
+        self.assertTrue(all(f.startswith("src/") for f in found), found)
+
+    def test_a_missing_required_suite_is_not_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._suite_tree(tmp, self.mod.REQUIRED_SUITES[1:])
+            with self.assertRaisesRegex(RuntimeError, self.mod.REQUIRED_SUITES[0]):
+                self.mod.discover_suites(Path(tmp))
 
     def test_reporting_reuses_the_fleet_transport(self):
         """One transport, not two (#4519): the post MUST go through the shared
