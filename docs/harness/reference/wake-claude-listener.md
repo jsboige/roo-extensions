@@ -55,18 +55,22 @@ DÉDIÉ au listener** (jamais l'arbre d'une session interactive), via le niveau 
 
 - **Au démarrage** : un workspace irrésolvable produit `WARN "[ws] No path resolved at startup —
   spawns will be skipped until an entry is added to $WorkspacePathsFile."`
-  ([L1228-1230](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1228)).
+  ([L1267-1269](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1267)).
 - **À chaque réveil non délivrable** : skip **définitif** — une escalade `WARN` **une seule fois**
   par (machine, workspace, message de réveil) sur le dashboard **machine**, avec l'id du message
-  consommé ([L1049-1062](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1049)), puis
+  consommé ([L1075-1105](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1075)), puis
   `lastAck` avancé à ce message : la boucle chaude de re-détection meurt, et le réveil n'est pas
   perdu — il est escaladé avec son id
-  ([L1071-1072](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1071)). La clé de
+  ([L1110-1111](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1110)). La clé de
   dédup vit à côté du `.lastack`, purgée à 7 jours
   ([L380-385](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L380)).
+- **L'expéditeur est prévenu** (#5713) : sous la même clé de dédup, un `[WARN][LISTENER]` part aussi
+  sur le dashboard **workspace** où le réveil a été lu, avec son heure et son auteur. Best-effort,
+  par le CLI seul (pas de repli fichier sur un tableau partagé) : son échec ne change ni
+  l'escalade machine ni l'avance de `lastAck`.
 - Un échec **transitoire** (chemin résolu, spawn échoué) garde le comportement inverse — pas
   d'escalade, `lastAck` **non** avancé
-  ([L1198](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1198)).
+  ([L1237](../../../scripts/dashboard-scheduler/dashboard-listener.ps1#L1237)).
 
 ## Fonctions de routing (référence)
 

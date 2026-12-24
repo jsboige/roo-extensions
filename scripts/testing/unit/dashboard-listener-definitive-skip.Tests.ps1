@@ -201,6 +201,115 @@ Describe 'Listener definitive-skip escalation (#3761 remedies 2+3)' {
         }
     }
 
+    Context 'The sender of an undelivered wake is told (#5713)' {
+        BeforeAll {
+            # The whole processing function runs, on the same AST extraction, with
+            # the dashboard IO stubbed: what is asserted is what gets posted.
+            $functions = $ast.FindAll(
+                { param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] },
+                $true
+            )
+            $required = @('Invoke-ProcessWorkspace', 'Get-LastAck', 'Set-LastAck', 'Get-EscalationKeyFile',
+                'New-EscalationEntry', 'Test-Escalated', 'Add-EscalatedKey', 'Update-DailySkipCount',
+                'Test-ActionableContent', 'Get-WakeTargetMachine', 'Get-WakeTargetWorkspace', 'Get-WakeBotTarget')
+            # Optional so that the tests fail on their assertions, not here, on a
+            # listener that does not tell the sender.
+            $optional = @('New-UndeliveredWakeNotice', 'Send-WorkspaceWakeNotice')
+            foreach ($name in $required + $optional) {
+                $definition = $functions | Where-Object Name -EQ $name | Select-Object -First 1
+                if (-not $definition) {
+                    if ($name -in $optional) { continue }
+                    throw "$name not found in $listenerPath"
+                }
+                Invoke-Expression $definition.Extent.Text
+            }
+
+            function Write-Log { param($level, $msg) }
+            function Resolve-WorkspacePath($ws) { return $null }
+            function Read-DashboardMessages($ws) {
+                return @([pscustomobject]@{
+                        timestamp = '2026-12-23T10:59:11.111Z'
+                        content   = '[WAKE-CLAUDE] myia-po-2026:CoursIA reprends le grain'
+                        author    = [pscustomobject]@{ machineId = 'myia-ai-01'; workspace = 'roo-extensions' }
+                    })
+            }
+            function Write-MachineDashboardMessage($dashboardFile, $machineId, $content) {
+                if ($script:MachinePostFails) { throw 'machine dashboard unavailable' }
+                $script:MachinePosts.Add($content)
+            }
+            function Invoke-RsmCliJson($scriptName, $cliArgs) {
+                $script:CliCalls.Add(@($cliArgs))
+                if ($script:CliFails) { return $null }
+                return [pscustomobject]@{ ok = $true }
+            }
+
+            $script:tagList = @('WAKE-CLAUDE', 'WAKE-HERMES', 'WAKE-NANOCLAW', 'WAKE-VIBE')
+            $script:GitHubRepo = ''
+            $script:DryRun = $false
+            $script:HeartbeatMachineId = 'myia-po-2026'
+            $script:previousMachineId = $env:ROOSYNC_MACHINE_ID
+            $env:ROOSYNC_MACHINE_ID = 'myia-po-2026'
+        }
+        AfterAll {
+            $env:ROOSYNC_MACHINE_ID = $script:previousMachineId
+        }
+        BeforeEach {
+            $script:LockDir = Join-Path $script:Tmp ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $script:LockDir -Force | Out-Null
+            $script:MachineDashboardFile = Join-Path $script:LockDir 'machine.md'
+            $script:WorkspacePathsFile = Join-Path $script:LockDir 'workspace-paths.json'
+            $script:ListenerSkipsFile = Join-Path $script:LockDir 'skips.txt'
+            $script:MachinePosts = [System.Collections.Generic.List[string]]::new()
+            $script:CliCalls = [System.Collections.Generic.List[object]]::new()
+            $script:MachinePostFails = $false
+            $script:CliFails = $false
+        }
+
+        It 'posts on both dashboards, once each, even if the wake is seen twice' {
+            Invoke-ProcessWorkspace 'CoursIA'
+            # lastAck lost: the dedupe key is then the only guard.
+            Remove-Item (Join-Path $script:LockDir 'watcher-CoursIA.lastack')
+            Invoke-ProcessWorkspace 'CoursIA'
+
+            $script:MachinePosts.Count | Should -Be 1
+            $script:CliCalls.Count | Should -Be 1
+            $call = $script:CliCalls[0]
+            $call[[array]::IndexOf($call, '--dashboard') + 1] | Should -Be 'workspace:CoursIA'
+            $call[[array]::IndexOf($call, '--message-id') + 1] |
+                Should -Be 'myia-po-2026:listener:undelivered-2026-12-23T10:59:11.111Z-CoursIA'
+            Get-LastAck 'CoursIA' | Should -Be '2026-12-23T10:59:11.111Z'
+        }
+
+        It 'names the sender and the wake time, and is not itself read as a wake' {
+            Invoke-ProcessWorkspace 'CoursIA'
+            $call = $script:CliCalls[0]
+            $notice = $call[[array]::IndexOf($call, '--content') + 1]
+
+            $notice | Should -BeLike '`[WARN`]`[LISTENER`] @myia-ai-01:roo-extensions :*'
+            $notice | Should -BeLike '*2026-12-23T10:59:11.111Z*'
+            $notice | Should -BeLike '*myia-po-2026:CoursIA*'
+            Test-ActionableContent $notice | Should -BeFalse
+            $notice | Should -Not -Match '(?m)^\[WAKE-'
+        }
+
+        It 'keeps today''s behaviour when the workspace post fails' {
+            $script:CliFails = $true
+            Invoke-ProcessWorkspace 'CoursIA'
+
+            $script:MachinePosts.Count | Should -Be 1
+            Get-LastAck 'CoursIA' | Should -Be '2026-12-23T10:59:11.111Z'
+            [System.IO.File]::ReadAllText($script:ListenerSkipsFile) | Should -Match '\|CoursIA\|1'
+        }
+
+        It 'still tells the sender when the machine post fails' {
+            $script:MachinePostFails = $true
+            Invoke-ProcessWorkspace 'CoursIA'
+
+            $script:CliCalls.Count | Should -Be 1
+            Get-LastAck 'CoursIA' | Should -Be '2026-12-23T10:59:11.111Z'
+        }
+    }
+
     Context 'Fleet health reads the tally — condition 4 wiring' {
         It 'check-all-listeners counts today entries per machine' -Skip:($env:OS -ne 'Windows_NT') {
             $tmpShared = Join-Path $script:Tmp 'shared'
