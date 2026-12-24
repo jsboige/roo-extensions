@@ -205,15 +205,17 @@ Invoke-Pester -Path .\t.Tests.ps1 -Output None
 Out-File -FilePath $p
 '@
             $null = Write-GuardFixture 'walk/bad-root.ps1' $bad
-            $null = Write-GuardFixture 'walk/sub/bad-submodule.ps1' $bad
+            $null = Write-GuardFixture 'walk/vendor/sub/bad-submodule.ps1' $bad
             $null = Write-GuardFixture 'walk/.claude/worktrees/wt-x/bad-worktree.ps1' $bad
             $null = Write-GuardFixture 'walk/.claude/configs/bad-config.ps1' $bad
             $null = Write-GuardFixture 'walk/node_modules/pkg/bad-node.ps1' $bad
             $null = Write-GuardFixture 'walk/outputs/bad-outputs.ps1' $bad
             $null = Write-GuardFixture 'walk/.tmp/bad-tmp.ps1' $bad
+            # Chemin de sous-module a plusieurs segments : le runner POSIX doit
+            # le reconnaitre aussi (c'est la forme reelle, mcps/external/...).
             $gitmodules = @'
 [submodule "sub"]
-	path = sub
+	path = vendor/sub
 '@
             [System.IO.File]::WriteAllText((Join-Path $script:TempRoot 'walk/.gitmodules'), $gitmodules, [System.Text.UTF8Encoding]::new($false))
             $script:WalkFindings = @(Get-PesterInlineScopeFinding -Path (Join-Path $script:TempRoot 'walk'))
@@ -226,7 +228,7 @@ Out-File -FilePath $p
 
         It "ignore le sous-module, le worktree voisin, node_modules, outputs et .tmp" {
             $files = @($script:WalkFindings | ForEach-Object { $_.File })
-            $files | Should -Not -Contain 'sub/bad-submodule.ps1'
+            $files | Should -Not -Contain 'vendor/sub/bad-submodule.ps1'
             $files | Should -Not -Contain '.claude/worktrees/wt-x/bad-worktree.ps1'
             $files | Should -Not -Contain 'node_modules/pkg/bad-node.ps1'
             $files | Should -Not -Contain 'outputs/bad-outputs.ps1'

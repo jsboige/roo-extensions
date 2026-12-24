@@ -129,7 +129,9 @@ function Get-PesterGuardCandidateFile {
     if (Test-Path -LiteralPath $gitmodules) {
         foreach ($line in (Get-Content -LiteralPath $gitmodules -ErrorAction SilentlyContinue)) {
             if ($line -match '^\s*path\s*=\s*(.+?)\s*$') {
-                $submoduleRoots += (Join-Path $rootItem.FullName ($Matches[1] -replace '/', '\'))
+                # Normalized to forward slashes on both hosts: a POSIX runner must
+                # match a submodule path like mcps/external/win-cli/server.
+                $submoduleRoots += ((Join-Path $rootItem.FullName $Matches[1]) -replace '\\', '/')
             }
         }
     }
@@ -143,7 +145,7 @@ function Get-PesterGuardCandidateFile {
             if ($item.PSIsContainer) {
                 if ($excluded -contains $item.Name) { continue }
                 if ($item.Name -eq 'worktrees' -and (Split-Path -Leaf $directory) -eq '.claude') { continue }
-                if ($submoduleRoots -contains $item.FullName) { continue }
+                if ($submoduleRoots -contains ($item.FullName -replace '\\', '/')) { continue }
                 if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { continue }
                 $stack.Push($item.FullName)
                 continue
