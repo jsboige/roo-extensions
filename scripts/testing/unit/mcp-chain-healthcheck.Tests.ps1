@@ -50,6 +50,9 @@ const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const mode = process.env.FAKE_RSM_MODE || 'answer';
 const witness = process.env.FAKE_RSM_WITNESS || '';
+// #5141: the real wrapper prints the vintage it serves on stderr; the probe reads it
+// there to name the child when this build does not expose the child's pid.
+process.stderr.write('[MCP-WRAPPER] Serving vintage: build-0000000000000000\n');
 let buffer = '';
 function send(msg) { process.stdout.write(JSON.stringify(msg) + '\n'); }
 function note(line) { if (witness) { try { fs.appendFileSync(witness, line + '\n'); } catch (e) {} } }
@@ -78,7 +81,13 @@ process.stdin.on('data', (chunk) => {
         // must therefore end the whole tree. The safety exits turn an ignored bound
         // into a failing test instead of an endless one.
         const kidCode = "const fs=require('node:fs');setInterval(()=>{try{fs.appendFileSync(process.env.FAKE_RSM_WITNESS,'kid\\n')}catch(e){}},500);setTimeout(()=>process.exit(0),60000)";
-        spawn(process.execPath, ['-e', kidCode], { stdio: 'ignore', env: process.env, detached: true });
+        const kid = spawn(process.execPath, ['-e', kidCode], { stdio: 'ignore', env: process.env, detached: true });
+        // #5141: the real wrapper prints the CHILD's pid on stderr right after the
+        // spawn; the probe reads it there (no process enumeration on its side) and
+        // names the child process in the WARN. The pid also goes to the witness, so a
+        // test can check that the WARN names THAT child.
+        process.stderr.write('[MCP-WRAPPER] child server pid=' + kid.pid + ' path=' + (process.argv[1] || '') + '\n');
+        note('kidpid:' + kid.pid);
         setInterval(() => note('alive'), 500);
         setTimeout(() => process.exit(0), 60000);
       } else if (mode === 'die') {
@@ -339,7 +348,9 @@ Describe "Healthcheck - couche 1b contre un serveur factice : la vraie couche, e
     # toujours : seul l'appel d'outil change.
     BeforeAll {
         # Seul le CORPS est extrait : le texte reconnu commence par « function NAME { ».
-        foreach ($name in 'Stop-WrapperTree', 'Test-LocalWrapperToolCall') {
+        # #5141 : les deux aides qui nomment l'enfant (stderr du wrapper) voyagent avec
+        # la couche — elle les appelle.
+        foreach ($name in 'Stop-WrapperTree', 'Read-WrapperStderr', 'Get-WrapperChildInfo', 'Test-LocalWrapperToolCall') {
             $m = [regex]::Match($script:hc, "(?ms)^function $name \{(.*?)^\}")
             if (-not $m.Success) { throw "function $name introuvable dans le script sous test" }
             Set-Item "function:script:$name" -Value ([scriptblock]::Create($m.Groups[1].Value))
@@ -361,7 +372,9 @@ Describe "Healthcheck - couche 1b contre un serveur factice : la vraie couche, e
             $r = Test-LocalWrapperToolCall -TimeoutSec $TimeoutSec
             $sw.Stop()
             $seen = @()
-            if (Test-Path -LiteralPath $witness) { $seen = @(Get-Content -LiteralPath $witness | Where-Object { $_ -and $_ -ne 'alive' -and $_ -ne 'kid' }) }
+            # 'kidpid:*' (#5141) temoigne du pid de l'enfant : ce n'est pas une methode
+            # vue par la couche, le temoin du tick le lit a part.
+            if (Test-Path -LiteralPath $witness) { $seen = @(Get-Content -LiteralPath $witness | Where-Object { $_ -and $_ -ne 'alive' -and $_ -ne 'kid' -and $_ -notlike 'kidpid:*' }) }
             [pscustomobject]@{ Ok = $r.Ok; Detail = $r.Detail; ElapsedMs = [int]$sw.ElapsedMilliseconds; Seen = $seen; Witness = $witness }
         }
 
@@ -455,7 +468,7 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
         [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir 'scripts\rsm-dashboard-append.mjs'), $helperJs, [System.Text.UTF8Encoding]::new($false))
 
         function script:Invoke-HealthcheckTick {
-            param([string]$Mode, [int]$ToolCallTimeoutSec, [string]$Name, [switch]$WithoutWrapper)
+            param([string]$Mode, [int]$ToolCallTimeoutSec, [string]$Name, [switch]$WithoutWrapper, [string]$StateFile)
             if ($WithoutWrapper) {
                 # Le wrapper est mis a cote, puis remis en place : le depot factice sert
                 # a nouveau au It suivant.
@@ -463,9 +476,12 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
             }
             try {
                 $env:FAKE_RSM_MODE = $Mode
+                # #5141 : le faux serveur temoigne (pid de l'enfant qu il spawn) — le
+                # WARN doit nommer CET enfant-la.
+                $env:FAKE_RSM_WITNESS = Join-Path $TestDrive "fake-witness-$Name.txt"
                 $env:PROBE_WITNESS = Join-Path $TestDrive "helper-witness-$Name.json"
                 $env:PROBE_HELPER_EXIT = '0'
-                $state = Join-Path $TestDrive 'tick repo with space\outputs\mcp-watchdog\healthcheck-state.json'
+                $state = if ($StateFile) { $StateFile } else { Join-Path $TestDrive 'tick repo with space\outputs\mcp-watchdog\healthcheck-state.json' }
                 $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:fxScriptDir 'mcp-chain-healthcheck.ps1') `
                     -BotEnvFile (Join-Path $TestDrive 'tick repo with space\no-bot.env') -SkipE2E -Scheduled `
                     -StateFile $state -ToolCallTimeoutSec $ToolCallTimeoutSec 2>&1 | Out-String
@@ -475,8 +491,10 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
                 if (Test-Path -LiteralPath $state) { $st = Get-Content -LiteralPath $state -Raw -Encoding utf8 | ConvertFrom-Json }
                 $seen = $null
                 if (Test-Path -LiteralPath $env:PROBE_WITNESS) { $seen = Get-Content -LiteralPath $env:PROBE_WITNESS -Raw -Encoding utf8 | ConvertFrom-Json }
+                $fakeSeen = @()
+                if (Test-Path -LiteralPath $env:FAKE_RSM_WITNESS) { $fakeSeen = @(Get-Content -LiteralPath $env:FAKE_RSM_WITNESS | Where-Object { $_ }) }
                 if ($null -eq $st) { throw "le tick n'a pas ecrit son fichier d'etat : $out" }
-                [pscustomobject]@{ ExitCode = $code; State = $st; Seen = $seen; Output = $out.Trim() }
+                [pscustomobject]@{ ExitCode = $code; State = $st; Seen = $seen; FakeSeen = $fakeSeen; Output = $out.Trim() }
             } finally {
                 if ($WithoutWrapper) {
                     Rename-Item -LiteralPath "$($script:fxWrapperPath).aside" -NewName 'mcp-wrapper.cjs'
@@ -497,7 +515,7 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
     }
 
     AfterAll {
-        foreach ($name in 'FAKE_RSM_MODE', 'PROBE_WITNESS', 'PROBE_HELPER_EXIT') {
+        foreach ($name in 'FAKE_RSM_MODE', 'FAKE_RSM_WITNESS', 'PROBE_WITNESS', 'PROBE_HELPER_EXIT') {
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
     }
@@ -530,13 +548,51 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
         @($rows | Where-Object { $_.status -eq 'FAIL' } | ForEach-Object { $_.layer }) | Should -Be @('1b. Local wrapper tool call')
     }
 
-    It "La note du dashboard machine nomme la couche en panne : [WARN], passage vers RED, « Couches en échec : 1b. Local wrapper tool call »" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+    It "Le PREMIER echec consecutif de la sonde profonde ne publie AUCUNE note : une panne transitoire ne sonne pas (#5141)" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
         Get-TickPair
-        $note = $script:tickRed.Seen.read
-        $note | Should -Not -BeNullOrEmpty -Because "le helper factice n a rien recu : $($script:tickRed.Output)"
+        # Le TICK est ROUGE des le premier echec (#5154 : une panne ne reste pas verte),
+        # mais la NOTE attend : le WARN part au 2e echec consecutif (decision ai-01,
+        # 23/12). L 'echec est trace dans le journal du tick et dans l 'etat.
+        $script:tickRed.ExitCode | Should -Be 1 -Because $script:tickRed.Output
+        $script:tickRed.State.status | Should -Be 'RED'
+        $script:tickRed.State.layer1bStreak | Should -Be 1 -Because "l etat doit porter la serie : $($script:tickRed.State | ConvertTo-Json -Compress)"
+        $script:tickRed.Seen | Should -BeNullOrEmpty -Because "le helper factice a recu une note au 1er echec : $($script:tickRed.Seen.read)"
+    }
+
+    It "Le DEUXIEME echec consecutif publie le WARN, qui NOMME l'enfant (son pid) et compte les echecs (#5141)" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        # Deux ticks sur le MEME fichier d'etat : la serie continue, le WARN part.
+        # C'est le critere de fermeture de #5141 : un enfant qui repond a tools/list et
+        # jamais a tools/call est vu AU SECOND PASSAGE.
+        $state = Join-Path $TestDrive 'tick repo with space\outputs\mcp-watchdog\streak-state.json'
+        # L 'etat est amorcee comme apres des ticks verts (firstRunDone, GREEN) : le
+        # 1er tick tombe alors sur la branche « transition », le 2e sur « ongoing red ».
+        $stateDir = Split-Path $state -Parent
+        if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Path $stateDir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($state, (@{
+            timestamp = ''; status = 'GREEN'; hostOfBus = $false; layers = @()
+            firstRunDone = $true; naReported = $false; lastNoteTs = 0; lastNoteId = ''
+            prevStatus = 'GREEN'; layer1bStreak = 0
+        } | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+
+        $first  = Invoke-HealthcheckTick -Mode 'silent' -ToolCallTimeoutSec 3 -Name 'streak1' -StateFile $state
+        $second = Invoke-HealthcheckTick -Mode 'silent' -ToolCallTimeoutSec 3 -Name 'streak2' -StateFile $state
+
+        $first.ExitCode | Should -Be 1 -Because $first.Output
+        $first.State.layer1bStreak | Should -Be 1
+        $first.Seen | Should -BeNullOrEmpty -Because "une note est partie au 1er echec : $($first.Seen.read)"
+
+        $second.ExitCode | Should -Be 1 -Because $second.Output
+        $second.State.status | Should -Be 'RED'
+        $second.State.layer1bStreak | Should -Be 2
+        $note = $second.Seen.read
+        $note | Should -Not -BeNullOrEmpty -Because "le helper factice n a rien recu : $($second.Output)"
         $note | Should -Match '^\[WARN\] \[mcp-chain-healthcheck\]'
-        $note | Should -Match 'passage GREEN -> RED'
-        $note | Should -Match 'Couches en échec : 1b\. Local wrapper tool call\. Détails : 1b\. Local wrapper tool call = no tools/call response within 3 s'
+        $note | Should -Match 'Couches en échec : 1b\. Local wrapper tool call'
+        # Le WARN nomme l 'ENFANT — et c est celui que le faux serveur a spawn.
+        $kidPid = @($second.FakeSeen | Where-Object { $_ -like 'kidpid:*' } | Select-Object -First 1)
+        $kidPid | Should -Not -BeNullOrEmpty -Because "le faux serveur n a pas temoigne de son enfant : $($second.FakeSeen -join ' ; ')"
+        $note | Should -Match ("child process pid=" + ($kidPid[0] -replace '^kidpid:', ''))
+        $note | Should -Match '2 consecutive failure'
     }
 
     It "Quand la couche 1 echoue, la 1b est N/A : une seule ligne rouge pour une seule cause" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {

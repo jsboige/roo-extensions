@@ -91,7 +91,11 @@ param(
     [string]$RsmServerPath,
 
     # Machine-readable output instead of the [RSM-HEALTH] line.
-    [switch]$Json
+    [switch]$Json,
+
+    # #5141: the file that carries the memory streak (probes above the threshold, in
+    # a row). Default resolved in the body: outputs/ is gitignored and local.
+    [string]$MemoryStreakFile
 )
 
 $ErrorActionPreference = 'Stop'
@@ -184,6 +188,52 @@ function Get-RsmLogMetrics {
     }
 }
 
+# ---------- #5141: the memory streak ----------
+# The max-memory WARN was an isolated observation: one probe above the threshold
+# sounded the same as a seat that has been above it for an hour. The streak counts
+# the probes that stayed above the threshold IN A ROW, and it rides the [RSM-HEALTH]
+# line (maxPrivStreak=N) — that line is what the pre-flight posts as the alert.
+#
+# The state lives in a small JSON file under outputs/ (gitignored, local to the seat).
+# A probe below the threshold resets the streak to zero: the count is about
+# CONSECUTIVE probes, not about the seat's history.
+function Update-MemoryStreak {
+    param(
+        [string]$Path,
+        [bool]$Over,
+        [double]$MaxMB = 0,
+        [double]$ThresholdMB = 0,
+        [datetime]$NowUtc = [datetime]::UtcNow
+    )
+
+    $streak = 0
+    $prev = $null
+    if ($Path -and (Test-Path -LiteralPath $Path)) {
+        try { $prev = Get-Content -LiteralPath $Path -Raw -Encoding utf8 | ConvertFrom-Json } catch { $prev = $null }
+    }
+    if ($Over) {
+        $streak = 1
+        if ($null -ne $prev -and $prev.PSObject.Properties['streak']) { $streak = [int]$prev.streak + 1 }
+    }
+
+    $payload = [pscustomobject]@{
+        streak       = $streak
+        over         = [bool]$Over
+        maxMB        = [int]$MaxMB
+        thresholdMB  = [int]$ThresholdMB
+        lastProbeUtc = $NowUtc.ToUniversalTime().ToString('o')
+    }
+    try {
+        $dir = Split-Path $Path -Parent
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        [System.IO.File]::WriteAllText($Path, ($payload | ConvertTo-Json -Depth 3), [System.Text.UTF8Encoding]::new($false))
+    } catch {
+        # The counter is an enrichment: a state file that cannot be written must not
+        # turn the measurement into an instrument error.
+    }
+    return $streak
+}
+
 function Get-RsmHealthReport {
     <#
         Pure aggregation + verdict. Inputs are already-measured data so the Pester test
@@ -199,6 +249,9 @@ function Get-RsmHealthReport {
         [double]$ConnTimeoutPerHourThreshold = 5,
         [double]$FreeRamWarnPercent = 10,
         [double]$FreeRamWarnFloorMB = 4096,
+        # #5141: how many probes in a row stayed above the memory threshold (0 = the
+        # caller does not track it). It rides the reason and the line.
+        [int]$MaxMemoryStreak = 0,
         $BuildFreshness
     )
 
@@ -246,7 +299,12 @@ function Get-RsmHealthReport {
     $inv = [System.Globalization.CultureInfo]::InvariantCulture
     $reasons = @()
     if ($maxPrivateMB -gt $MaxPrivateMBThreshold) {
-        $reasons += ('max-memory: {0}MB > {1}MB' -f [int]$maxPrivateMB, [int]$MaxPrivateMBThreshold)
+        # #5141: the count of CONSECUTIVE probes above the threshold rides the reason
+        # (and the line): an isolated spike and a seat that never comes back down are
+        # not the same thing, and the alert says which one it is. A report built
+        # without the counter keeps the reason as it was.
+        $streakTxt = if ($MaxMemoryStreak -gt 0) { ' ({0} consecutive probe(s))' -f $MaxMemoryStreak } else { '' }
+        $reasons += ('max-memory: {0}MB > {1}MB{2}' -f [int]$maxPrivateMB, [int]$MaxPrivateMBThreshold, $streakTxt)
     }
     if ($cloudOnlyPerHour -ge $CloudOnlyPerHourThreshold) {
         $reasons += ('cloud-only: {0}/h >= {1}/h' -f `
@@ -294,6 +352,7 @@ function Get-RsmHealthReport {
         ThresholdConnTimeoutPerH = $ConnTimeoutPerHourThreshold
         ThresholdFreeRamPct      = $FreeRamWarnPercent
         ThresholdFreeRamFloorMB  = $FreeRamWarnFloorMB
+        MaxMemoryStreak          = $MaxMemoryStreak
         BuildVerdict             = $(if ($BuildFreshness) { $BuildFreshness.Verdict } else { $null })
         BuildReason              = $(if ($BuildFreshness) { $BuildFreshness.Reason } else { $null })
         BuildLagHours            = $(if ($BuildFreshness) { $BuildFreshness.LagHours } else { $null })
@@ -334,9 +393,17 @@ function Format-RsmHealthLine {
         }
     }
 
+    # #5141: the consecutive-probe counter rides the line (the alert the pre-flight
+    # posts IS this line). Only when the caller tracked it — a report built without
+    # the counter keeps the line byte for byte.
+    $streakSegment = ''
+    if ($Report.PSObject.Properties['MaxMemoryStreak'] -and [int]$Report.MaxMemoryStreak -gt 0) {
+        $streakSegment = ' maxPrivStreak=' + [int]$Report.MaxMemoryStreak
+    }
+
     $line = '[RSM-HEALTH] hosts={0} maxPrivMB={1} totalPrivMB={2} freeRamMB={3} cloudOnly={4} connTimeout={5} pgMedianMs={6} pgSamples={7} window={8}h{9} verdict={10}' -f `
         $Report.HostCount, $Report.MaxPrivateMB, $Report.TotalPrivateMB, $freeRam, $Report.CloudOnly, $Report.ConnectionTimeouts,
-        $median, $Report.PgSamples, ([double]$Report.WindowHours).ToString('0.0', $inv), $buildSegment, $Report.Verdict
+        $median, $Report.PgSamples, ([double]$Report.WindowHours).ToString('0.0', $inv), ($buildSegment + $streakSegment), $Report.Verdict
 
     if ($Report.Reasons -and $Report.Reasons.Count -gt 0) {
         $line += ' (' + ($Report.Reasons -join '; ') + ')'
@@ -654,12 +721,27 @@ if ($MyInvocation.InvocationName -ne '.') {
         # timezone-independent and matches the wall clock the operator lives in.
         $plan = Resolve-RsmLogPlan -LogPath $LogPath -DayStamp $DayStamp -Midnight ($midnight.ToUniversalTime())
 
+        # #5141: the memory streak is measured BEFORE the report (the report writes
+        # the count into the reason and the line). One run of this script = one probe.
+        $hostMetrics = Get-RsmHostMetrics
+        $maxPrivMB = 0
+        if (@($hostMetrics).Count -gt 0) {
+            $maxMeasured = ($hostMetrics | Measure-Object -Property PrivateMB -Maximum).Maximum
+            if ($null -ne $maxMeasured) { $maxPrivMB = [double]$maxMeasured }
+        }
+        if ([string]::IsNullOrEmpty($MemoryStreakFile)) {
+            $MemoryStreakFile = Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'outputs\rsm-health\memory-streak.json'
+        }
+        $memoryStreak = Update-MemoryStreak -Path $MemoryStreakFile -Over ($maxPrivMB -gt $MaxPrivateMBThreshold) `
+            -MaxMB $maxPrivMB -ThresholdMB $MaxPrivateMBThreshold
+
         $report = Get-RsmHealthReport `
-            -Hosts (Get-RsmHostMetrics) `
+            -Hosts $hostMetrics `
             -LogMetrics (Get-RsmLogMetrics -Files $plan.Files -Since $plan.Since) `
             -RamMetrics (Get-RamMetrics) `
             -HoursObserved $hoursObserved `
             -MaxPrivateMBThreshold $MaxPrivateMBThreshold `
+            -MaxMemoryStreak $memoryStreak `
             -CloudOnlyPerHourThreshold $CloudOnlyPerHourThreshold `
             -ConnTimeoutPerHourThreshold $ConnTimeoutPerHourThreshold `
             -FreeRamWarnPercent $FreeRamWarnPercent `
