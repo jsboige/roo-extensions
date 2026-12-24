@@ -60,7 +60,7 @@ Get-ScheduledTask | Where-Object State -ne 'Disabled' | Select-Object TaskName, 
 ## 2. OS baseline (Windows Server 2025) — **non exécuté** (état mesuré 07/09 : TZ `Pacific Standard Time`, 91 règles pare-feu inbound par défaut)
 
 - [ ] Timezone `Romance Standard Time`, NTP actif (`w32tm /query /status`) — **mesuré 07/09 : machine livrée en `Pacific Standard Time`, à corriger**
-- [ ] Windows Update : **politique à reprendre de web1** (l'incident autoreboot est couvert flotte par `disable-windows-update-autoreboot.ps1` — décider si le nouveau web1 l'applique : un serveur public DNN ne redémarre pas à 3h du matin pendant une fenêtre ACME)
+- [ ] Windows Update : **politique à reprendre de web1** (`disable-windows-update-autoreboot.ps1` réduit la plage de redémarrage automatique sans l'empêcher, #5350 — décider si le nouveau web1 l'applique : un serveur public DNN ne redémarre pas à 3h du matin pendant une fenêtre ACME)
 - [ ] Pagefile : système géré (24 Go RAM ⇒ suffisant), disque unique 200 Go
 - [ ] **Canaux d'administration — état actuel : SSH (22) et RDP (3389)**. SSH est le canal **déjà exercé** (ai-01, par clé, depuis le 28/08) — **ne pas fermer le port SSH sans filet de retour** : un second canal d'administration vérifié fonctionnel d'abord. WinRM (5985) : à la parité de web1 — si WinRM HTTPS custom (47001) est en usage pour l'administration distante, le reproduire ; sinon ne pas ouvrir plus que la source
 - [ ] Pare-feu inbound : **resserrer les 91 règles par défaut (mesuré 07/09)** vers **80, 443, 3389, 22** (+ 5985 selon le point ci-dessus). SMB (445/135) de web1 n'a aucune raison d'être exposé publiquement sur la neuve — ne pas le reproduire (surface scannée §5 c.293)
