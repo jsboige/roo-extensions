@@ -455,36 +455,50 @@ def pinned_spec(path):
     return _PINNED.get(path)
 
 
+TWIN_REGISTRY = 'scripts/notebook_tools/twin_pairs.d'
 _TWINS = None
 
 
 def twin_pairs():
-    """{slug: [twin paths]} of the twin registry at origin/main. The grain worktree carries the registry of
-    its base: a pair moved since is registered there under paths nobody holds any more."""
+    """{slug: {'family': name, 'sides': [paths]}} of the twin registry at origin/main. The grain worktree carries
+    the registry of its base: a pair moved since is registered there under paths nobody holds any more.
+
+    Read at any depth: CoursIA#32023 files the pairs under their family and leaves three of the 615 at the root,
+    enough to pass for a registry. Attestations (NNNN-date-lane.yaml) are not pairs."""
     global _TWINS
     if _TWINS is None:
-        out = git('grep', '-E', r'^\s*(python|csharp):', 'origin/main', '--',
-                  ':(glob)scripts/notebook_tools/twin_pairs.d/*.yaml', check=False).stdout
+        out = git('grep', '-E', r'^\s*(family|python|csharp|rust):', 'origin/main', '--',
+                  f':(glob){TWIN_REGISTRY}/**/*.yaml',
+                  f':(exclude,glob){TWIN_REGISTRY}/**/[0-9][0-9][0-9][0-9]-20[0-9][0-9]-*', check=False).stdout
         _TWINS = {}
         for line in out.splitlines():
-            m = re.match(r'origin/main:.*/([^/:]+)\.yaml:\s*(?:python|csharp):\s*(\S+)', line)
+            m = re.match(r'origin/main:.*/([^/:]+)\.yaml:\s*(family|python|csharp|rust):\s*(\S+)', line)
             if m and not m.group(1).startswith('_'):
-                _TWINS.setdefault(m.group(1), []).append(m.group(2))
+                pair = _TWINS.setdefault(m.group(1), {'family': None, 'sides': []})
+                if m.group(2) == 'family':
+                    pair['family'] = m.group(3)
+                else:
+                    pair['sides'].append(m.group(3))
         if not _TWINS:
             raise SystemExit('twin registry unreadable at origin/main - stop (fail-closed)')
     return _TWINS
 
 
 def twin_holds(path, held):
-    """Open PRs that touch the twin pair of `path` (its other twin or its attestation dir)."""
+    """Open PRs that touch the twin pair of `path` (another of its twins or its attestation dir)."""
     prs = set()
-    for slug, twins in twin_pairs().items():
-        if path not in twins:
+    for slug, pair in twin_pairs().items():
+        if path not in pair['sides']:
             continue
         for f, nums in held.items():
-            if f.startswith(f'scripts/notebook_tools/twin_pairs.d/{slug}/') or (f in twins and f != path):
+            if (f.startswith(TWIN_REGISTRY + '/') and f'/{slug}/' in f) or (f in pair['sides'] and f != path):
                 prs.update(nums)
     return sorted(prs)
+
+
+def twin_families(paths):
+    """Families of the twin pairs that hold one of `paths`."""
+    return sorted({p['family'] for p in twin_pairs().values() if p['family'] and set(p['sides']) & set(paths)})
 
 
 def last_lane_grain():
@@ -1089,17 +1103,9 @@ def main():
         return 0 if not gate_fail else 4
 
     # twin parity: re-attest pairs whose content the edit moved
-    families = set()
-    regdir = os.path.join(RELAY, 'scripts/notebook_tools/twin_pairs.d')
-    for fn in os.listdir(regdir):
-        if fn.endswith('.yaml') and not fn.startswith('_'):
-            txt = open(os.path.join(regdir, fn), encoding='utf-8').read()
-            if any(p in txt for p in keep):
-                fm = re.search(r'^\s*family:\s*(\S+)', txt, re.M)
-                if fm:
-                    families.add(fm.group(1))
+    families = twin_families(keep)
     intro = []
-    for fam in sorted(families):
+    for fam in families:
         tp = run([sys.executable, 'scripts/notebook_tools/check_twin_parity.py', '--check', '--per-pair',
                   '--base', 'origin/main', '--family', fam], check=False)
         # statuses carry a hyphen ([DRIFT-INTRO]); \w+ alone missed every one of them (CoursIA #29006)
@@ -1109,7 +1115,7 @@ def main():
         print(f'twin parity {fam}: {tp.stdout.strip().splitlines()[-1] if tp.stdout.strip() else tp.stderr[-300:]}')
     for name in intro:
         run([sys.executable, 'scripts/notebook_tools/check_twin_parity.py', '--update', '--pair', name, '--by', LANE])
-    for fam in sorted(families) if intro else []:
+    for fam in families if intro else []:
         tp = run([sys.executable, 'scripts/notebook_tools/check_twin_parity.py', '--check', '--per-pair',
                   '--base', 'origin/main', '--family', fam], check=False)
         last = tp.stdout.strip().splitlines()[-1] if tp.stdout.strip() else ''
