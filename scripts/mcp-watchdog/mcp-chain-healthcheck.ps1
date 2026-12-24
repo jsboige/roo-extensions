@@ -827,6 +827,12 @@ if ($Scheduled) {
         # pid) et le nombre d'echecs consecutifs.
         $streakTxt = if ($l1bFailed -and $script:layer1bStreak -ge 2) {
             " Sonde profonde : $($script:layer1bStreak) echecs consecutifs — l'enfant est nomme ci-dessus."
+        } elseif ((-not $l1bFailed) -and $prevStreak -gt 0) {
+            # La 1b n echoue plus alors qu une autre couche garde le tick rouge (elle
+            # est verte, ou N/A parce que la couche 1 est tombee) : le tick reste RED,
+            # la note dit que la serie de la sonde profonde est remise a zero — sans
+            # cette ligne, l information n est lisible que par ABSENCE de la couche 1b.
+            " Sonde profonde : plus en echec sur ce passage — serie d echecs remise a zero (etait $prevStreak)."
         } else { '' }
         $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : toujours RED. Couches en échec : $($failures -join ', '). Détails : $failDetails.$streakTxt"
     } elseif (($nowEpoch - $prevNoteTs) -ge ($HeartbeatMinutes * 60)) {

@@ -823,4 +823,17 @@ Describe 'compteur de sondes consecutives au-dessus du seuil memoire (#5141)' {
         ($withoutCounter.Reasons -join '; ') | Should -Match 'max-memory: 2683MB > 1536MB$'
         (Format-RsmHealthLine -Report $withoutCounter) | Should -Not -Match 'maxPrivStreak='
     }
+
+    It 'un run manuel compte comme une sonde : la borne est ecrite sur le parametre (#5141, revue Hermes P3)' {
+        # Un operateur qui lance le script trois fois a la main pour comprendre un
+        # pic voit maxPrivStreak=3 : c est voulu (un run = une sonde), mais ca doit
+        # etre lisible la ou on prend le parametre en main.
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
+        $param = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] }, $true) |
+            Where-Object { $_.Name.VariablePath.UserPath -eq 'MemoryStreakFile' }
+        $param.Count | Should -Be 1
+        $comments = ((Get-Content -LiteralPath $scriptPath -Raw) -split "`r?`n")[(($param[0].Extent.StartLineNumber) - 8)..($param[0].Extent.StartLineNumber)] -join "`n"
+        $comments | Should -Match 'manual'
+        $comments | Should -Match 'throwaway'
+    }
 }

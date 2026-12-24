@@ -95,6 +95,10 @@ param(
 
     # #5141: the file that carries the memory streak (probes above the threshold, in
     # a row). Default resolved in the body: outputs/ is gitignored and local.
+    # One run of this script = one probe, scheduled or not: launching it by hand
+    # three times to inspect a spike advances the streak like three scheduled
+    # probes, and the next [RSM-HEALTH] line reads maxPrivStreak=3. Use a throwaway
+    # -MemoryStreakFile for a manual diagnostic that must not move the counter.
     [string]$MemoryStreakFile
 )
 

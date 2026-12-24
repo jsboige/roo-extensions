@@ -603,6 +603,30 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
         $row.status | Should -Be 'N/A'
         $row.detail | Should -Match '^not tested: layer 1 did not pass \(FAIL: wrapper file missing\)$'
     }
+
+    It "La 1b cesse d echouer pendant qu une autre couche reste rouge : la note DIT que la serie est remise a zero (#5141, revue Hermes P3)" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        # Etat amorce : tick precedent RED, DEUX echecs consecutifs de la sonde
+        # profonde. Ce passage : la couche 1 tombe (wrapper absent) donc la 1b est
+        # N/A et le tick reste RED — la note ne doit plus laisser croire que la
+        # sonde profonde est toujours en echec.
+        $state = Join-Path $TestDrive 'tick repo with space\outputs\mcp-watchdog\recover-state.json'
+        [System.IO.File]::WriteAllText($state, (@{
+            timestamp = ''; status = 'RED'; hostOfBus = $false; layers = @()
+            firstRunDone = $true; naReported = $false; lastNoteTs = 0; lastNoteId = ''
+            prevStatus = 'RED'; layer1bStreak = 2
+        } | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+
+        $c = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'recover' -WithoutWrapper -StateFile $state
+        $c.ExitCode | Should -Be 1 -Because $c.Output
+        $c.State.status | Should -Be 'RED'
+        $c.State.layer1bStreak | Should -Be 0 -Because "la serie est remise a zero : $($c.State | ConvertTo-Json -Compress)"
+        $note = $c.Seen.read
+        $note | Should -Not -BeNullOrEmpty -Because "aucune note recue : $($c.Output)"
+        $note | Should -Match 'toujours RED'
+        $note | Should -Match 'Sonde profonde : plus en echec sur ce passage'
+        $note | Should -Match 'etait 2'
+        $note | Should -Not -Match '2 echecs consecutifs'
+    }
 }
 
 Describe "Healthcheck - publication reelle sous Windows PowerShell 5.1 (moteur de la tache planifiee)" {
