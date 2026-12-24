@@ -237,9 +237,12 @@ def classify_claim(rc, out, err, with_paths=False):
         if coll:
             return ('grain' if with_paths else 'scoped'), coll
     elif rc == 3:
+        # same reading in issue mode: the guard filters IMPLICIT by scope once given --paths, so one
+        # open PR naming a campaign must not refuse the whole of it (#13410, 24/12: 49 grains held
+        # for a PR on RL notebooks, while their own paths measured free)
         implicit = line(r'^IMPLICIT:[^\n]*')
         if implicit:
-            return ('grain' if with_paths else 'campaign'), ('claim: ' + implicit)[:400]
+            return ('grain' if with_paths else 'scoped'), ('claim: ' + implicit)[:400]
     tail = (err.strip() or out.strip()).splitlines()[-1:] or ['(no output)']
     return 'instrument', f'check_lane_claim exit {rc}: {tail[0][:300]}'
 
