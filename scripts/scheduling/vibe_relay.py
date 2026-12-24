@@ -563,7 +563,8 @@ def twin_ordinal_gate(base_sha, head_sha):
 # 2026-12-22), so that the refused grain is the one that leaves the branch. A name CoursIA renames selects nothing
 # here: @open still runs it.
 GRAIN_GUARDS = ('twin-parity-guard', 'prose-counts', 'Split-reading ratchet (base vs PR)',
-                'Rust conformance (grandeurs-pivots vs jumeaux)', 'No markdown content loss in changed notebooks')
+                'Rust conformance (grandeurs-pivots vs jumeaux)', 'No markdown content loss in changed notebooks',
+                'No notebook plan loss in changed notebooks')
 
 
 def ci_guards(only=()):
