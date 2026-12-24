@@ -640,6 +640,12 @@ nomme pas ce message.
     racine) · `OUT-OF-SCOPE` (l'arbre ne déclare pas vitest) · `UNREADABLE` (un
     fichier requis — lockfile, `package.json` — est illisible ou inexploitable :
     aucun verdict).
+*   **Plages déclarées** : les plages **caret** suivent la **sémantique npm**, pas
+    « majeure + 1 » — `^1.2.3` = `>=1.2.3 <2.0.0`, mais `^0.2.3` =
+    `>=0.2.3 <0.3.0` (borne haute sur la **mineure**) et `^0.0.3` =
+    `>=0.0.3 <0.0.4` (borne haute sur le **patch**). Un `vitest` 0.9.0 sous une
+    plage `^0.2.3` déclarée est donc **hors plage** (`UNSATISFIED`), pas
+    conforme (#5748).
 *   **Remède** : reinstaller l'arbre depuis son lockfile (`npm ci` dans ce
     répertoire). L'instrument ne lance jamais npm — un diagnostic qui réécrit
     l'arbre qu'il diagnostique n'est plus un diagnostic.

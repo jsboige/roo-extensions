@@ -251,5 +251,61 @@ class CheckNodeTreeIntegrityUnreadable(unittest.TestCase):
             self.assertNotIn("UNREADABLE", proc.stdout)
 
 
+class CheckNodeTreeIntegrityCaretOnMajorZero(unittest.TestCase):
+    """Le caret sur une MAJEURE 0 ne couvre PAS toute la serie 0.x (#5748).
+
+    npm definit `^0.2.3` comme `>=0.2.3 <0.3.0` (borne haute sur la mineure) et
+    `^0.0.3` comme `>=0.0.3 <0.0.4` (borne haute sur le patch). L'instrument
+    rendait `(major + 1, 0, 0)` pour tout caret : un vitest 0.9.0 sous une plage
+    `^0.2.3` declaree passait, alors qu'il est hors plage.
+    """
+
+    def _module(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("check_node_tree_integrity", _SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_parse_range_caret_on_major_zero(self):
+        parse_range = self._module().parse_range
+        self.assertEqual(parse_range("^0.2.3"), ((0, 2, 3), (0, 3, 0), False))
+        self.assertEqual(parse_range("^0.0.3"), ((0, 0, 3), (0, 0, 4), False))
+        # majeure >= 1 : borne haute sur la majeure (comportement inchange)
+        self.assertEqual(parse_range("^3.2.4"), ((3, 2, 4), (4, 0, 0), False))
+
+    def test_satisfies_caret_on_major_zero(self):
+        satisfies = self._module().satisfies
+        self.assertIs(satisfies("0.2.3", "^0.2.3"), True)
+        self.assertIs(satisfies("0.2.9", "^0.2.3"), True)
+        self.assertIs(satisfies("0.3.0", "^0.2.3"), False)
+        self.assertIs(satisfies("0.9.0", "^0.2.3"), False)
+        self.assertIs(satisfies("1.0.0", "^0.2.3"), False)
+        self.assertIs(satisfies("0.0.3", "^0.0.3"), True)
+        self.assertIs(satisfies("0.0.4", "^0.0.3"), False)
+        # non-regression : majeure >= 1
+        self.assertIs(satisfies("3.2.9", "^3.2.4"), True)
+        self.assertIs(satisfies("4.0.0", "^3.2.4"), False)
+
+    def test_caret_on_major_zero_reports_unsatisfied(self):
+        # un vitest 0.9.0 sous une plage ^0.2.3 declaree doit produire un finding.
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^0.2.3", "0.9.0", "0.9.0", "0.9.0")
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 1,
+                             f"expected a finding:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("UNSATISFIED", proc.stdout)
+
+    def test_caret_on_major_zero_accepts_conforming_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _make_tree(tmp, "", "^0.2.3", "0.2.9", "0.2.9", "0.2.9")
+            proc = subprocess.run([sys.executable, _SCRIPT, "--repo", tmp],
+                                  capture_output=True, text=True, timeout=120)
+            self.assertEqual(proc.returncode, 0,
+                             f"expected no finding:\n{proc.stdout}\n{proc.stderr}")
+            self.assertIn("OK", proc.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
