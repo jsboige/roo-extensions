@@ -31,8 +31,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$guardFile = Join-Path $repoRoot 'scripts\common\pester-scope-guards.ps1'
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path (Join-Path $PSScriptRoot '..') '..')).Path
+$guardFile = Join-Path (Join-Path (Join-Path $repoRoot 'scripts') 'common') 'pester-scope-guards.ps1'
 . $guardFile
 
 $scanPaths = if ($Path) { $Path } else { $repoRoot }
