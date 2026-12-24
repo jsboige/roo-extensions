@@ -4184,6 +4184,14 @@ function Get-SubmoduleLocalWork {
             }
         }
         $Name = if ($SubmoduleName) { $SubmoduleName } else { $SubmodulePath }
+        $StrayEntries = @(Get-ChildItem -LiteralPath $SubmodulePath -Force -ErrorAction Stop)
+        if ($StrayEntries.Count -gt 0) {
+            return [pscustomobject]@{
+                Refuse = $true; Reason = 'state-unreadable'
+                Detail = "submodule '$Name' is not checked out but contains files ($($StrayEntries[0].Name)); nothing read or changed"
+                EntryCount = $StrayEntries.Count; Warning = ''; NotCheckedOut = $false
+            }
+        }
         Write-Log "Submodule '$Name' is not checked out (top-level '$Top'); skipping its state" "INFO"
         return [pscustomobject]@{
             Refuse = $true; Reason = 'not-checked-out'; Detail = 'not checked out'; EntryCount = 0

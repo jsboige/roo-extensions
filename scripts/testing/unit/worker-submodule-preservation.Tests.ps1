@@ -676,6 +676,19 @@ exit /b %ERRORLEVEL%
             @($script:LogLines | Where-Object { $_.Level -eq 'INFO' -and $_.Message -match 'not checked out' }).Count | Should -Be 1
         }
 
+        It "#5755 : un dossier non initialise qui contient des fichiers est illisible, jamais un skip silencieux" {
+            $Fx = New-PreservationFixture 'helper-stray-files-5755'
+            $stray = Join-Path $Fx.Wt 'mcps/stray'
+            Set-RepoText $stray 'unfinished.txt' "work with no submodule checkout`n"
+
+            $state = Get-SubmoduleLocalWork -SubmodulePath $stray
+
+            $state.Refuse | Should -BeTrue
+            $state.NotCheckedOut | Should -BeFalse
+            $state.Reason | Should -Be 'state-unreadable'
+            $state.Detail | Should -Match 'contains files'
+        }
+
         It "Propre => Refuse faux (le chemin nominal reste le chemin nominal)" {
             $Fx = New-PreservationFixture 'helper-clean'
             $state = Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub
