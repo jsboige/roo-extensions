@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Daily throwaway-PostgreSQL run of the three opt-in PG e2e suites (#5274 (a)).
+"""Daily throwaway-PostgreSQL run of the opt-in PG e2e suites (#5274 (a)).
 
 Nothing anywhere set the opt-in: CI skips these suites by design (no PG,
 default-deny #4131) and no scheduled job ran them, so the defect class they
@@ -8,7 +8,7 @@ catch -- a class-42 error on a real PG making every pinned write count as a
 database outage and cutting `append` too (web2 R2 on ms#2097, #5168) -- could
 come back silently. Measured 2026-12-14: `grep -rn ROOSYNC_E2E_PG` over
 .github/workflows/ and scripts/scheduling/ of BOTH repos = 0 hit; outside
-node_modules/build the variable only exists in the three test files.
+node_modules/build the variable then existed in three test files only.
 
 The production PG lives on ai-01 (pg.myia.io, unified-store-ops-runbook.md).
 This run NEVER touches it: the suites run against an EPHEMERAL container that
@@ -17,7 +17,7 @@ this script creates and always destroys:
     docker run --rm (random password, 127.0.0.1 binding only)
       -> apply every migrations/*.sql in order (psql inside the container)
       -> load the synthetic conversations fixture (fixtures/*.sql)
-      -> vitest run --config vitest.config.ci.ts on the THREE suites, with
+      -> vitest run --config vitest.config.ci.ts on EVERY opt-in suite, with
          ROOSYNC_E2E_PG=1 and ROOSYNC_E2E_PG_URL=<the ephemeral URL>
       -> destroy the container in `finally`, ALWAYS
       -> atomically overwrite ONE record (default
@@ -33,6 +33,12 @@ than 0", "expected +0 to be 5000"). The fixture inserts 5 500 synthetic
 conversations (5 200 in 08/2026, 300 in 05/2026, ids prefixed pg-e2e-), so the
 window is served from rows OLDER than the 5 000 newest: exactly the #2428
 bite. It does not reproduce the production corpus and does not need to.
+
+WHICH SUITES. Every `__tests__/*.e2e.test.ts` under src/ that reads
+ROOSYNC_E2E_PG is run: a hand-written list missed the suites added after it
+(dedup, ms#2232; census index, #5382), which nothing else replays. The names
+in REQUIRED_SUITES are a floor -- one of them missing is `instrument`, so a
+renamed suite or a broken search cannot shrink the run in silence.
 
 THROWAWAY CREDENTIALS ONLY (#5274 closure criterion). The password is drawn
 from secrets.token_hex per run, never logged, never written to disk; the
@@ -92,11 +98,24 @@ DEFAULT_IMAGE = "pgvector/pgvector:pg16"
 DEFAULT_PORT = 55432
 MINIMUM_TOTAL = 10
 FIXTURE_ROWS = 5500
-TEST_FILES = (
-    "src/services/unified-store/__tests__/dashboard-lock-store.e2e.test.ts",
-    "src/services/unified-store/__tests__/pg-list-conversations-date.e2e.test.ts",
-    "src/services/unified-store/__tests__/roosync-dashboard-pinned.e2e.test.ts",
+OPT_IN_MARKER = "ROOSYNC_E2E_PG"
+REQUIRED_SUITES = (
+    "dashboard-lock-store.e2e.test.ts",
+    "pg-list-conversations-date.e2e.test.ts",
+    "roosync-dashboard-census-index.e2e.test.ts",
+    "roosync-dashboard-dedup.e2e.test.ts",
+    "roosync-dashboard-pinned.e2e.test.ts",
 )
+
+
+def discover_suites(server: Path) -> list:
+    """Paths (relative to `server`) of every e2e suite behind the PG opt-in."""
+    found = sorted(p for p in (server / "src").glob("**/__tests__/*.e2e.test.ts")
+                   if OPT_IN_MARKER in p.read_text(encoding="utf-8", errors="replace"))
+    missing = sorted(set(REQUIRED_SUITES) - {p.name for p in found})
+    if missing:
+        raise RuntimeError("required PG suite(s) not found: %s" % ", ".join(missing))
+    return [p.relative_to(server).as_posix() for p in found]
 
 
 def _load_module(name: str, path: Path):
@@ -294,7 +313,7 @@ def classify_vitest(v, minimum=MINIMUM_TOTAL):
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Daily throwaway-PG run of the three opt-in e2e suites (#5274).")
+    ap = argparse.ArgumentParser(description="Daily throwaway-PG run of the opt-in e2e suites (#5274).")
     # git dir of a worktree: <main>/.git/worktrees/<name> -- parents[2] = main checkout
     ap.add_argument("--repo-root", default=str(Path(__file__).resolve().parents[2]))
     ap.add_argument("--out", default=str(Path.home() / ".roo-state-manager" / "pg-e2e" / "last-run.json"))
@@ -407,12 +426,13 @@ def main(argv=None) -> int:
             raise RuntimeError("fixture row count unexpected: %s (expected %d)" % (rec.data["fixture_rows"], FIXTURE_ROWS))
         rec.log("[pg-e2e] fixture rows = %d" % rec.data["fixture_rows"])
 
-        rec.log("[pg-e2e] vitest run (3 suites, ci config)")
+        suites = discover_suites(server)
+        rec.log("[pg-e2e] vitest run (%d suites, ci config)" % len(suites))
         with tempfile.TemporaryDirectory(prefix="pg-e2e-") as tmpdir:
             report_path = Path(tmpdir) / "vitest-report.json"
             proc = subprocess.run(
                 ["node", "node_modules/vitest/vitest.mjs", "run", "--config", "vitest.config.ci.ts",
-                 *TEST_FILES, "--reporter=json", "--outputFile=" + str(report_path)],
+                 *suites, "--reporter=json", "--outputFile=" + str(report_path)],
                 cwd=str(server), env=vitest_env, capture_output=True, timeout=900)
             rec.data["vitest"]["exit"] = proc.returncode
             out_text = rec.redact(decode(proc.stdout) + decode(proc.stderr))
