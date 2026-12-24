@@ -58,7 +58,7 @@ rest with the shared files excluded. Files are compared at their current path on
 
 Commands (each reconciles the ledger first):
   status [--json] [--prs]             exit 0, or 2 when orphans exist
-  gate --wip [--wip-limit N]          exit 0, or 4 when orphans >= N (default 2)
+  gate --wip [--wip-limit N]          exit 0, or 4 when orphans >= N (default WIP_LIMIT)
   gate <grain> [--queue Q]            before dispatch: exit 0 allow, 3 campaign refused,
                                       5 grain refused, 1 instrument failure (fail closed)
   verdict <grain> --state held|abandoned|pr|reopen [--reason R] [--pr N|URL] [--numbers-checked]
@@ -112,6 +112,10 @@ DEFAULTS = {
 PAYLOAD_PREFIX = 'vibe-feeder-payload-'
 RUN_GRACE_H = 2.0        # driver timeout 6000 s plus start-up: a run older than this is over
 ORPHAN_H = 2.0           # coordinator policy (ai-01:CoursIA 19/12): no grain more than 2 h without a PR
+# A campaign opens DAILY_PRS PRs a day: once reached, every finished grain waits, so a small limit stops
+# dispatch for good while the relay is healthy. 80 is about three days of dispatch at one grain an hour;
+# the gate still closes when nothing lands for that long.
+WIP_LIMIT = 80
 QUAL_TTL_MIN = 30        # check_lane_claim costs 10-120 s: one qualification per issue per window
 GUARD_REFRESH_MIN = 10
 CHECK_TIMEOUT_S = 300
@@ -1574,7 +1578,7 @@ def main(argv=None):
     g = sub.add_parser('gate')
     g.add_argument('grain', nargs='?')
     g.add_argument('--wip', action='store_true')
-    g.add_argument('--wip-limit', type=int, default=2)
+    g.add_argument('--wip-limit', type=int, default=WIP_LIMIT)
     g.add_argument('--queue')
     v = sub.add_parser('verdict')
     v.add_argument('grain')

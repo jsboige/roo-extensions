@@ -1279,6 +1279,23 @@ class DetachedLogTests(unittest.TestCase):
         self.assertRegex(text, r'--- \d{4}-\d{2}-\d{2}T\S+ land pid \d+')
         self.assertIn('LAND: 1 PR(s) opened', text)
 
+    def test_the_wip_gate_leaves_room_for_the_daily_pr_cap(self):
+        asked = []
+
+        class Fake:
+            def __init__(self, cfg, out=None):
+                pass
+
+            def cmd_gate_wip(self, limit):
+                asked.append(limit)
+                return 0
+        vl.Landing = Fake
+        self.assertEqual(vl.main(['gate', '--wip']), 0)
+        self.assertEqual(vl.main(['gate', '--wip', '--wip-limit', '2']), 0)
+        self.assertEqual(asked, [vl.WIP_LIMIT, 2])
+        # a day of dispatch at one grain an hour must not close the gate while PRs wait for their slot
+        self.assertGreater(vl.WIP_LIMIT, 2 * 24)
+
     def test_crash_leaves_a_traceback_and_exit_1(self):
         def boom(out):
             raise ValueError('relay exploded')
