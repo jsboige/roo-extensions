@@ -2678,3 +2678,67 @@ tapés) ; le journal ; des vérifications en boîte blanche (`dockerTemplateVerd
 `scanContainerEnv`) ; cinq mutants (`5511-family-off`, `5511-cut-any`, `5511-printenv-operand`,
 `5511-template-split`, `5511-env-command`) ; deux témoins de temps (2 000 `docker ps;`,
 2 000 `docker inspect --format`).
+
+## L'état de citation d'un verbe d'affichage, lu depuis l'origine (#5288)
+
+**Le défaut.** Le segment d'un verbe d'affichage est lu DEPUIS le verbe, avec un état de citation
+**à plat** (`quote = null` dans `segmentEnd`). Quand le verbe est *dans* une chaîne, cette parité
+est inversée : le segment ne voit plus les séparateurs (`;`, `|`, fin de ligne) et **déborde sur les
+segments suivants**. Une cible nommée plus loin est alors refusée, alors que rien n'est affiché.
+
+**Trois formes mesurées sur `main` (24/12, refus à tort — exit 2).**
+
+| Forme | Outil | `main` |
+|---|---|---|
+| `"n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; Test-Path .env` | PowerShell | exit 2 |
+| `"n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; copy *.json bak` | PowerShell | exit 2 |
+| `cat x.md 'y` + fin de ligne + `Test-Path .env` | Bash | exit 2 |
+
+**La règle.** L'état de citation au verbe est lu depuis l'**origine** du texte, avec une pile de
+contextes : `code` (avec sa profondeur de parenthèses), chaîne double, chaîne simple. Une `$(`
+(ou `@(`) *dans* une chaîne ouvre un contexte de code ; le `)` qui la ferme rend le contexte
+précédent (la chaîne). Les contextes sont ceux du **lecteur déjà revu** du hook — `stripComments`
+(antislash bash, chaîne ANSI-C `$'…'`, substitution par backtick, `$(` imbriqué, commentaire de
+bloc PowerShell) — qui les enregistre désormais **optionnellement** (3ᵉ argument `record`) : les
+dupliquer ici ouvrirait une divergence entre deux lecteurs de citation.
+
+Trois conséquences :
+
+1. **Le segment du verbe est borné** par la fin de la chaîne qui le contient (`resync` dans
+   `segmentEnd`) : il ne déborde plus sur les segments suivants.
+2. **À cette fin, la parité est re-synchronisée** : le guillemet fermant rend le contexte au
+   niveau code, la suite du texte est lue comme le shell la lit (le `;` qui suit ferme le segment).
+3. **Sous bash, une chaîne jamais fermée rend mort le segment qui la contient** : le shell
+   n'exécute rien (« unexpected EOF »). La coupe ne s'applique qu'à un guillemet qui **commence
+   un mot** : au milieu d'un mot (`cred"entials.json`), le jeton déjà formé reste lisible — le
+   sur-refus assumé de #5573 est conservé.
+
+**Sous PowerShell, la règle 3 ne s'applique pas.** Le jeton d'arrêt de l'analyse `--%` rend le
+texte qui suit **littéral** : une apostrophe n'y est pas une « chaîne non fermée » mais un
+caractère littéral, et le chemin qui suit est réellement lu (`gc --% 'it .env` lit `.env`). Un
+témoin et un mutant pinnent cette exclusion (`5288-cut-powershell`).
+
+**Ce qui ne change pas.** La lecture des jetons : un jeton situé dans une chaîne reste un jeton de
+la commande (`Write-Output "gc .env"` reste refusé, `echo 'ne pas faire : cat .env'` reste permis,
+`cat "a" .env` reste refusé). Les deux sondes à chaîne imbriquée de l'issue restent refusées, et
+les onze contrôles à opérande réel aussi.
+
+**Mesures (24/12).**
+
+- Suite complète `scripts/hooks/tests/guard-credential-read.test.js` : **3 367 assertions, ALL
+  GREEN** (avant correctif : 3 339). Un premier correctif — qui coupait le segment au milieu d'un
+  mot — a fait rougir deux témoins #5573 (« sur-refus assumé ») : c'est la suite qui l'a vu, pas le
+  différentiel. Le témoin du mutant `5288-cut-powershell` ne discriminait pas (apostrophe au milieu
+  d'un mot : pas de coupe, le mutant refusait encore) ; il porte maintenant une coupe réelle
+  (`gc --% 'it .env`), et le garde réel refuse cette lecture.
+- Différentiel `main` contre correctif, **1 870 commandes générées** (11 verbes d'affichage ×
+  5 cibles × 34 formes de citation) : **147 verdicts différents, tous « refus → passe »**, chacun
+  classé — les trois formes de l'issue et leurs variantes (chaîne non fermée sous bash : le shell
+  n'exécute rien ; cible plus loin dans un segment qui n'est pas une lecture). **Aucun « passe →
+  refus ».**
+- Le différentiel est un scratch (`.tmp/`, non versionné) ; ce qui reste dans le dépôt, ce sont les
+  témoins : les trois formes de l'issue, les deux sondes imbriquées, les refus à ne pas laisser
+  passer (lecture après une apostrophe non fermée, après un here-document, après `--%`), et quatre
+  mutants (`5288-resync-off`, `5288-cut-off`, `5288-cut-powershell`, `5288-inert`) qui prouvent que
+  chaque témoin porte bien sa règle.
+

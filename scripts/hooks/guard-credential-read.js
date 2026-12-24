@@ -1731,7 +1731,7 @@ function blockClosers(text) {
 // de la commande interne -- et la cible est lue (`type\;.env`). Ailleurs il
 // ferme toujours. `quote0` : le guillemet qui ouvrait l'argument du verbe, deja
 // consomme par la regle de la zone (null sinon).
-function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
+function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync) {
   let quote = quote0 || null;
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
@@ -1740,6 +1740,19 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
   let blockEnd = -1; // fin (exclue) du commentaire de bloc ouvert
   for (let i = from; i < stop; i++) {
     const c = command[i];
+    // #5288 : fin de la chaine qui CONTENAIT le verbe (contextes enregistres
+    // par stripComments, cf. la section #5288 ci-dessous). Le guillemet
+    // fermant rend le contexte au niveau code : la suite du texte est lue
+    // comme le shell la lit (le `;` qui suit FERME le segment). Sans cette
+    // re-synchronisation, le segment du verbe deborde sur les segments
+    // suivants et refuse une cible qui n'est pas lue.
+    if (resync !== undefined && resync !== null && resync >= 0 && i === resync) {
+      quote = null;
+      inOpener = false;
+      parens = 0;
+      blockEnd = -1;
+      continue;
+    }
     // Dans le guillemet qui ouvrait l'argument de cmd : il se ferme au
     // guillemet suivant, `|` et `&` y separent encore deux commandes de
     // cmd.exe (`"type a.txt & echo .env"`), sauf le `&` d'une redirection de
@@ -1830,6 +1843,52 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock) {
   return stop;
 }
 
+// --- #5288 : l'etat de citation d'un verbe, lu depuis l'ORIGINE -------------
+//
+// Constat mesure (issue #5288, 24/12) : le segment d'un verbe d'affichage est
+// lu DEPUIS le verbe, avec un etat de citation a plat (nulle). Quand le verbe
+// est dans une chaine, la parite est inversee : le segment deborde sur les
+// segments suivants et une cible nommee plus loin est refusee alors que rien
+// n'est affiche. Trois formes mesurees sur `main` (exit 2 a tort) :
+//
+//   "n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; Test-Path .env
+//   "n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; copy *.json bak
+//   cat x.md 'y` + fin de ligne + `Test-Path .env` (Bash)
+//
+// Regle : l'etat de citation au verbe est lu depuis l'origine du texte, avec
+// une PILE de contextes -- `code` (avec sa profondeur de parentheses),
+// chaine double, chaine simple. Une `$(` (ou `@(`) DANS une chaine ouvre un
+// contexte de code ; le `)` qui la ferme rend le contexte precedent (la
+// chaine). Trois consequences :
+//
+//   - le segment du verbe est BORNE par la fin de la chaine qui le contient
+//     (`resync` dans segmentEnd) : il ne peut plus deborder sur les segments
+//     suivants ;
+//   - a cette fin, la parite est RE-SYNCRONISEE (le guillemet fermant rend le
+//     contexte au niveau code) : la suite du texte est lue comme le shell la
+//     lit ;
+//   - sous bash, une chaine NON TERMINEE rend mort le segment qui la contient :
+//     le shell ne l'execute pas (« unexpected EOF »), donc rien n'est lu.
+//
+// Ce qui n'est PAS change : la lecture des jetons. Un jeton situe dans une
+// chaine reste un jeton de la commande (les controles de la suite etablissent
+// que `Write-Output "gc .env"` est refuse sur `main` : il le reste).
+//
+// Les contextes sont ceux de `stripComments` — le LECTEUR deja revu et
+// eprouve du hook (antislash bash, chaine ANSI-C `$'…'`, substitution par
+// backtick, `$(` imbrique, commentaire de bloc PowerShell). Les DUPLIQUER
+// ici ouvrirait une divergence : `stripComments` les enregistre donc
+// OPTIONNELLEMENT (3e argument `record`). Un contexte de chaine y porte
+// { kind, start, end, closed } : `end` = index du caractere qui le ferme,
+// `closed = false` si le texte finit avant.
+
+// La chaine la plus interne encore ouverte (null si le verbe est au niveau
+// code). Les contextes sont empiles dans l'ordre de leur ouverture : la
+// chaine qui contient le verbe est la derniere rencontree en remontant.
+function enclosingString(open) {
+  return open.length ? open[open.length - 1] : null;
+}
+
 // Nombre IMPAIR d'antislashs juste avant l'index : dans bash, `type\;` garde
 // le point-virgule pour cmd.exe (l'antislash est retire), `type\\;` ne le
 // garde pas (l'antislash reste, le point-virgule separe).
@@ -1864,7 +1923,7 @@ function tokensOf(text, cmd, ps) {
 // ligne + `.env` + fin de ligne + `)` lit toujours le fichier. Les quotes sont
 // suivies (`cat "# .env"`, `cat "a\"#b"`) ; un `#` apres autre chose qu'un
 // debut de jeton (une lettre, `$`, `\`) n'ouvre rien et reste dans le jeton.
-function stripComments(segment, tool) {
+function stripComments(segment, tool, record) {
   let out = "";
   // La lecture des guillemets depend du shell pour UN caractere : le backtick.
   // Sous PowerShell, c'est l'echappement (`` `" `` = guillemet litteral) ;
@@ -1884,6 +1943,28 @@ function stripComments(segment, tool) {
   const bash = tool === "Bash";
   const stack = [{ kind: "code", depth: 0 }];
   const cur = () => stack[stack.length - 1];
+  // #5288 : ENREGISTREMENT OPTIONNEL des contextes de CHAINE ({ kind, start,
+  // end, closed }) : `end` = index du caractere qui ferme le contexte ;
+  // `closed = false` si le texte finit avant. Le lecteur de `scanCommandText`
+  // s'en sert pour borner le segment d'un verbe cite (la parite lue depuis
+  // l'origine) et pour reconnaitre une chaine non terminee. Les regles
+  // (antislash bash, ANSI-C, backtick, `$(` imbrique, bloc PowerShell) sont
+  // CELLES de ce lecteur — les dupliquer ici ouvrirait une divergence.
+  const opened = record || null;
+  const pushFrame = (frame, at) => {
+    stack.push(frame);
+    if (opened && frame.kind !== "code") {
+      frame.start = at;
+      opened.push(frame);
+    }
+  };
+  const popFrame = (at) => {
+    const frame = stack.pop();
+    if (opened && frame && frame.kind !== "code" && frame.start !== undefined) {
+      frame.end = at;
+      frame.closed = true;
+    }
+  };
   // Un blanc precede d'un antislash ou d'un backtick n'est pas un separateur :
   // `cat a\ # .env` passe `.env` en argument sous bash (mesure 13/12,
   // verification independante, K01/K11/K14). Un `#` apres un blanc ECHAPPE
@@ -1919,7 +2000,7 @@ function stripComments(segment, tool) {
         i += 1;
         continue;
       }
-      if (c === "'") stack.pop();
+      if (c === "'") popFrame(i);
       continue;
     }
     if (ctx.kind === "squote") {
@@ -1930,7 +2011,7 @@ function stripComments(segment, tool) {
           i += 1;
           continue;
         }
-        stack.pop();
+        popFrame(i);
       }
       continue;
     }
@@ -1946,7 +2027,7 @@ function stripComments(segment, tool) {
         // substitution de commande dont le contenu est du CODE (avec ses
         // propres chaines) jusqu'au ` fermant.
         if (bash) {
-          stack.push({ kind: "code", depth: 0, bt: true });
+          pushFrame({ kind: "code", depth: 0, bt: true }, i);
           continue;
         }
         if (i + 1 < segment.length) out += segment[i + 1];
@@ -1956,10 +2037,10 @@ function stripComments(segment, tool) {
       if (c === "$" && segment[i + 1] === "(") {
         out += segment[i + 1];
         i += 1;
-        stack.push({ kind: "code", depth: 0, sub: true });
+        pushFrame({ kind: "code", depth: 0, sub: true }, i);
         continue;
       }
-      if (c === '"') stack.pop();
+      if (c === '"') popFrame(i);
       continue;
     }
     // Sous bash, l'antislash en contexte de CODE echappe le caractere suivant :
@@ -1995,7 +2076,7 @@ function stripComments(segment, tool) {
       if (dollars % 2 === 1) {
         out += c + segment[i + 1];
         i += 1;
-        stack.push({ kind: "ansic" });
+        pushFrame({ kind: "ansic" }, i);
         continue;
       }
     }
@@ -2005,18 +2086,29 @@ function stripComments(segment, tool) {
       // est borne par ce `, le cadre `$(` reste en sommet de pile, et le ` ferme
       // l'un et l'autre (mesure 14/12).
       const btFrame = stack.map((f) => f.bt === true).lastIndexOf(true);
-      if (btFrame !== -1) stack.length = btFrame;
-      else stack.push({ kind: "code", depth: 0, bt: true });
+      if (btFrame !== -1) {
+        // #5288 : les chaines ouvertes au-dessus du cadre ferment ICI.
+        if (opened) {
+          for (let k = stack.length - 1; k >= btFrame; k -= 1) {
+            const f = stack[k];
+            if (f.kind !== "code") {
+              f.end = i;
+              f.closed = true;
+            }
+          }
+        }
+        stack.length = btFrame;
+      } else pushFrame({ kind: "code", depth: 0, bt: true }, i);
       out += c;
       continue;
     }
     if (c === "'") {
-      stack.push({ kind: "squote" });
+      pushFrame({ kind: "squote" }, i);
       out += c;
       continue;
     }
     if (c === '"') {
-      stack.push({ kind: "dquote" });
+      pushFrame({ kind: "dquote" }, i);
       out += c;
       continue;
     }
@@ -2024,7 +2116,7 @@ function stripComments(segment, tool) {
       out += c;
       out += segment[i + 1];
       i += 1;
-      stack.push({ kind: "code", depth: 0, sub: true });
+      pushFrame({ kind: "code", depth: 0, sub: true }, i);
       continue;
     }
     if (c === "(") {
@@ -2034,7 +2126,7 @@ function stripComments(segment, tool) {
     }
     if (c === ")") {
       if (ctx.depth > 0) ctx.depth -= 1;
-      else if (ctx.sub && !ctx.bt) stack.pop();
+      else if (ctx.sub && !ctx.bt) popFrame(i);
       out += c;
       continue;
     }
@@ -2073,6 +2165,16 @@ function stripComments(segment, tool) {
       continue;
     }
     out += c;
+  }
+  // #5288 : les contextes de chaine encore ouverts a la fin du texte.
+  if (opened) {
+    for (let k = 0; k < stack.length; k += 1) {
+      const f = stack[k];
+      if (f.kind !== "code") {
+        f.end = segment.length - 1;
+        f.closed = false;
+      }
+    }
   }
   return out;
 }
@@ -2514,7 +2616,7 @@ function classifyTokens(tokens, cwd, anchors) {
   return null;
 }
 
-function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
+function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync) {
   // #5439 : le debut du segment (`from`) suit toujours le verbe matche, y
   // compris quand le motif part du guillemet ouvrant (branche 2 de
   // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est. La borne
@@ -2527,7 +2629,8 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0) {
     bound === undefined ? text.length : bound,
     cmd,
     quote0,
-    psQuoted
+    psQuoted,
+    resync
   );
   const raw = text.slice(from, end);
   // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
@@ -6610,11 +6713,64 @@ function scanCommandText(text, tool, depth) {
   let m;
   while ((m = VERB_RE.exec(text)) !== null) matches.push(m);
   let doubtful = false;
+  // #5288 : l'etat de citation au verbe, lu depuis l'ORIGINE du texte. Les
+  // contextes de chaine sont ceux de `stripComments` (le lecteur deja revu du
+  // hook) ; ils sont empiles dans `open` (les verbes sont lus dans l'ordre du
+  // texte : la pile avance avec eux, le cout reste lineaire).
+  const frames = [];
+  stripComments(text, tool, frames);
+  // La premiere chaine NON TERMINEE du texte : sous bash, une chaine non
+  // terminee rend le shell muet (« unexpected EOF ») -- le segment qui la
+  // contient ne lit rien. Sous PowerShell la regle ne s'applique PAS : le
+  // jeton d'arret de l'analyse `--%` rend le texte qui suit LITERAL (le
+  // lecteur de chaines ne le voit pas) ; une apostrophe y serait un faux
+  // « non termine » qui laisserait passer une lecture reelle.
+  let unclosedFrom = -1;
+  for (let k = 0; k < frames.length; k += 1) {
+    if (!frames[k].closed) {
+      const s = frames[k].start;
+      // Le guillemet non termine ouvre-t-il un MOT ? `x.md 'y` : oui (le mot
+      // commence au guillemet) ; `cred"entials.json` : non (le guillemet est
+      // AU MILIEU du mot). Une coupe au milieu d'un mot tronquerait le jeton
+      // deja forme : la coupe ne s'applique qu'a un guillemet qui commence un
+      // mot (le mot reste alors entier, et le segment qui le contient est
+      // mort : bash echoue avant d'executer quoi que ce soit).
+      unclosedFrom = s === 0 || /[\s;|&()<>]/.test(text[s - 1]) ? s : -1;
+      break;
+    }
+  }
+  const open = [];
+  let fp = 0;
   for (let i = 0; i < matches.length; i++) {
     const mm = matches[i];
     const from = mm.index + mm[0].length;
-    const bound = i + 1 < matches.length ? matches[i + 1].index : text.length;
-    const res = scanSegment(text, from, cwdBefore(cds, mm.index), ctx, mm.index, bound);
+    let bound = i + 1 < matches.length ? matches[i + 1].index : text.length;
+    while (open.length && open[open.length - 1].end < from) open.pop();
+    while (fp < frames.length && frames[fp].start < from) {
+      if (frames[fp].end >= from) open.push(frames[fp]);
+      fp += 1;
+    }
+    // La chaine qui contient le verbe (null s'il est au niveau code).
+    const str = enclosingString(open);
+    // Chaine NON TERMINEE contenant le verbe : rien ne s'execute -- le segment
+    // est lu comme avant (fail closed), sans re-synchronisation ni coupe.
+    const inUnclosed = !!(str && !str.closed);
+    // Bash : une chaine non terminee plus loin dans le segment rend ce
+    // segment mort (le shell echoue avant d'executer quoi que ce soit).
+    if (tool === "Bash" && !inUnclosed && unclosedFrom >= from && unclosedFrom < bound) {
+      bound = unclosedFrom;
+    }
+    const res = scanSegment(
+      text,
+      from,
+      cwdBefore(cds, mm.index),
+      ctx,
+      mm.index,
+      bound,
+      false,
+      undefined,
+      !inUnclosed && str ? str.end : undefined
+    );
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;
   }

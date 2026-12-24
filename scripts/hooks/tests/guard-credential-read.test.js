@@ -7595,6 +7595,155 @@ for (const [name, command] of [
 timed("#5511 : 2000 `docker ps; ` puis `docker exec c1 env` (18 Ko)", "Bash", { command: "docker ps; ".repeat(2000) + "docker exec c1 env" }, 2);
 timed("#5511 : 2000 `docker inspect --format '{{.State.Status}}' c1; ` (84 Ko)", "Bash", { command: "docker inspect --format '{{.State.Status}}' c1; ".repeat(2000) }, 0);
 
+// --- #5288: the quote context of a display verb, read from the origin -------
+// A display verb quoted inside a string had its segment read with a FLAT quote
+// state (null): the segment then overran the following segments, and a target
+// named later was refused although nothing is displayed. Three shapes measured
+// on `main` (exit 2, wrongly refused):
+//
+//   "n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; Test-Path .env
+//   "n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; copy *.json bak
+//   cat x.md 'y` + newline + `Test-Path .env` (Bash)
+//
+// The fix: the quote context is read from the ORIGIN of the text (the frames
+// recorded by `stripComments`), the segment is bounded by the end of the string
+// that holds the verb, and the parity is re-synchronised there. Under bash a
+// string that is never closed kills the segment that holds it (the shell does
+// not run it). Under PowerShell that second rule does NOT apply: `--%` stops
+// the parsing and makes the rest literal, so an apostrophe there is not a real
+// "unclosed string" -- the exclusion is pinned by a mutant below.
+
+const NL_5288 = "\n";
+const SUB_5288 = `"n=$(@(Select-String -Path "$T\\a.log" -Pattern 'x').Count)"`;
+
+// The three shapes of the issue: they must PASS.
+pass("#5288 quoted sub-expression, then Test-Path (PS)", "PowerShell", {
+  command: SUB_5288 + "; Test-Path .env",
+});
+pass("#5288 quoted sub-expression, then a glob copy (PS)", "PowerShell", {
+  command: SUB_5288 + "; copy *.json bak",
+});
+pass("#5288 unclosed apostrophe, then Test-Path (Bash)", "Bash", {
+  command: "cat x.md 'y" + NL_5288 + "Test-Path .env",
+});
+
+// The two nested-string probes of the issue: they must STAY refused.
+deny("#5288 nested string, target inside the nested sub-expression (PS)", "PowerShell", {
+  command: `"n=$(@(Select-String -Path $log -Pattern "error|warn" .env).Count)"`,
+});
+deny("#5288 nested string, target inside the nested command (PS)", "PowerShell", {
+  command: `"$(Get-Content "a;b" .env)"`,
+});
+
+// The reads that must NOT pass: the new rule is not a blanket rule.
+deny("#5288 real read after an unclosed apostrophe (Bash)", "Bash", {
+  command: "cat a.md 'y" + NL_5288 + "cat .env",
+});
+deny("#5288 real read after a heredoc (Bash)", "Bash", {
+  command: "cat <<EOF" + NL_5288 + "it's fine" + NL_5288 + "EOF" + NL_5288 + "cat .env",
+});
+deny("#5288 real read after the stop-parsing token (PS)", "PowerShell", {
+  command: "gc --% 'it .env",
+});
+deny("#5288 real read inside a quoted sub-expression (Bash)", "Bash", {
+  command: 'echo "$(cat .env)"',
+});
+
+// Mutants: each witness loses its verdict on the mutant that removes the rule
+// it pins.
+const MUTANT_5288_RESYNC = mutantHook(
+  "5288-resync-off",
+  "if (resync !== undefined && resync !== null && resync >= 0 && i === resync) {",
+  "if (false && resync !== undefined && resync !== null && resync >= 0 && i === resync) {"
+);
+check(
+  "#5288 mutant resync-off loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_RESYNC], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, tool, command] of [
+  ["quoted sub-expression, then Test-Path (PS)", "PowerShell", SUB_5288 + "; Test-Path .env"],
+  ["quoted sub-expression, then a glob copy (PS)", "PowerShell", SUB_5288 + "; copy *.json bak"],
+]) {
+  check(
+    "#5288 mutant resync-off refuse : " + name,
+    verdictOn(MUTANT_5288_RESYNC, tool, { command }) === 2,
+    "witness lost its verdict on the resync-off mutant"
+  );
+}
+const MUTANT_5288_CUT = mutantHook(
+  "5288-cut-off",
+  "      bound = unclosedFrom;",
+  "      bound = bound;"
+);
+check(
+  "#5288 mutant cut-off loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_CUT], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+check(
+  "#5288 mutant cut-off refuse : apostrophe non fermee puis Test-Path (Bash)",
+  verdictOn(MUTANT_5288_CUT, "Bash", { command: "cat x.md 'y" + NL_5288 + "Test-Path .env" }) === 2,
+  "witness lost its verdict on the cut-off mutant"
+);
+// The cut is BASH only: extended to PowerShell it would let a real read pass
+// (`--%` stops the parsing, the apostrophe is literal).
+const MUTANT_5288_PSCUT = mutantHook(
+  "5288-cut-powershell",
+  'if (tool === "Bash" && !inUnclosed && unclosedFrom >= from && unclosedFrom < bound) {',
+  "if (!inUnclosed && unclosedFrom >= from && unclosedFrom < bound) {"
+);
+check(
+  "#5288 mutant cut-powershell loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_PSCUT], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+check(
+  "#5288 mutant cut-powershell laisse passer : arret d'analyse PowerShell",
+  // Le guillemet doit COMMENCER UN MOT : coupe au milieu d'un mot (`it's`),
+  // le jeton resterait entier et le mutant refuserait encore — le témoin ne
+  // distinguerait rien.
+  verdictOn(MUTANT_5288_PSCUT, "PowerShell", { command: "gc --% 'it .env" }) === 0,
+  "witness is not discriminating: mutant does not load or still denies it"
+);
+// Le meme texte sur le garde REEL : la lecture litterale apres `--%` est
+// refusee — c'est ce refus que le mutant ci-dessus perd.
+check(
+  "#5288 reel : arret d'analyse PowerShell -- la lecture litterale est refusee",
+  verdictOn(HOOK, "PowerShell", { command: "gc --% 'it .env" }) === 2,
+  "the real hook stopped refusing the literal read after --%"
+);
+// A verb inside a string that is never closed is NOT inert: the shell fails on
+// the FIRST command, but a LATER one still reads its target.
+const MUTANT_5288_INERT = mutantHook(
+  "5288-inert",
+  "const inUnclosed = !!(str && !str.closed);",
+  "const inUnclosed = !!(str && !str.closed);\n    if (inUnclosed) continue;"
+);
+check(
+  "#5288 mutant inert loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_INERT], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, command] of [
+  ["lecture reelle apres une apostrophe non fermee", "cat a.md 'y" + NL_5288 + "cat .env"],
+  ["lecture reelle apres un here-document", "cat <<EOF" + NL_5288 + "it's fine" + NL_5288 + "EOF" + NL_5288 + "cat .env"],
+]) {
+  check(
+    "#5288 mutant inert laisse passer : " + name,
+    verdictOn(MUTANT_5288_INERT, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+
+// Time witnesses: the frames are read once per text (linear).
+timed("#5288 : 2000 sous-expressions citees puis Test-Path (PS)", "PowerShell", {
+  command: SUB_5288.repeat(2000) + "; Test-Path .env",
+}, 0);
+timed("#5288 : 2000 verbes cites (Bash)", "Bash", {
+  command: 'echo "cat a.txt" '.repeat(2000),
+}, 0);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
