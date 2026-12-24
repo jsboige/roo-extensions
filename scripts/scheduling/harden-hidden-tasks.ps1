@@ -28,6 +28,11 @@
 
     L'action d'origine est sauvegardee en JSON a cote du VBS, ce qui rend -Rollback exact.
 
+    PLAFOND D'EXECUTION (#5176) : le script aligne aussi `ExecutionTimeLimit` de
+    `Claude-MetaAudit` sur 120 min quand il la trouve plus basse (le script de la tache se
+    borne a 110 min). La valeur d'origine est sauvegardee dans `<tache>.limit.json`, aucun
+    autre reglage de la tache ne change. Lane `roo-extensions` seulement.
+
     COROLLAIRE, et c'est un piege : la ligne de commande etant FIGEE dans le VBS, un chemin qui
     bouge apres le durcissement (migration de depot, repointage de tache) laisse un VBS pointant
     dans le vide ALORS QUE l'action de la tache reste parfaitement coherente. Le chemin perime ne
@@ -47,10 +52,10 @@
     d'argument n'est pas jugee : un script peut creer son dossier de sortie a l'execution.
 
 .PARAMETER DryRun
-    N'ecrit rien : affiche le plan (taches concernees, action avant/apres).
+    N'ecrit rien : affiche le plan (taches concernees, action et limite avant/apres).
 
 .PARAMETER Rollback
-    Restaure les actions d'origine depuis les sauvegardes JSON.
+    Restaure les actions et limites d'origine depuis les sauvegardes JSON.
 
 .PARAMETER TaskName
     Restreint le traitement aux taches nommees (accepte plusieurs valeurs). Par defaut, toutes
@@ -394,6 +399,23 @@ $plan = foreach ($t in $all) {
     [PSCustomObject]@{ Task = $t; Action = $action; Backup = $backupPath; Reason = 'harden' }
 }
 
+# Plafond d'execution (#5176) : plan SEPARE du durcissement, car une tache deja durcie sort
+# de $plan alors que sa limite peut rester sous la borne de son script.
+$limitPlan = @(if ($Lane -eq 'roo-extensions') {
+    foreach ($t in $all) {
+        $limitBackup = Join-Path $LauncherDir ("{0}.limit.json" -f ($t.TaskName -replace '[\\/:*?"<>|]', '_'))
+        if ($Rollback) {
+            if (Test-Path $limitBackup) {
+                $orig = Get-Content $limitBackup -Raw | ConvertFrom-Json
+                [PSCustomObject]@{ Task = $t; Backup = $limitBackup; Before = $t.Settings.ExecutionTimeLimit; After = $orig.ExecutionTimeLimit }
+            }
+            continue
+        }
+        $raise = Get-TimeLimitRaise -TaskName $t.TaskName -CurrentLimit $t.Settings.ExecutionTimeLimit
+        if ($raise) { [PSCustomObject]@{ Task = $t; Backup = $limitBackup; Before = $raise.Before; After = $raise.After } }
+    }
+})
+
 if ($skippedForeign.Count -gt 0) {
     Write-Host ("Exclues (deployeur d'une autre lane, {0}) : {1}" -f ($script:LaneForeignMarkers[$Lane] -join '" ou '), ($skippedForeign -join ', ')) -ForegroundColor DarkGray
     Write-Host "  Pour les durcir volontairement : relancer avec -TaskName <nom>" -ForegroundColor DarkGray
@@ -404,7 +426,7 @@ if ($unresolved.Count -gt 0) {
     Write-Host "  Sous-systeme PE illisible ou chemin introuvable : verifier ces taches a la main." -ForegroundColor DarkGray
 }
 
-if (-not $plan) {
+if (-not $plan -and -not $limitPlan) {
     Write-Host "Rien a faire : aucune tache eligible." -ForegroundColor Green
     Write-LauncherAudit -Findings $staleLaunchers -Examined $wsTasks.Count -Read $launchersRead `
         -RootsAudited $rootsAudited -RootUnverified $rootCheckUnverified -CurrentRoot $currentSharedRoot `
@@ -490,6 +512,37 @@ foreach ($item in $plan) {
     }
 }
 
+foreach ($item in $limitPlan) {
+    $t = $item.Task
+    if ($t.Principal.RunLevel -eq 'Highest' -and -not $isElevated) {
+        $needElevation += $t.TaskName
+        continue
+    }
+    if ($DryRun) {
+        Write-Host ("[DRY] {0} (limite d'execution)" -f $t.TaskName) -ForegroundColor Cyan
+        Write-Host ("       avant : ExecutionTimeLimit {0}" -f $item.Before) -ForegroundColor DarkGray
+        Write-Host ("       apres : ExecutionTimeLimit {0}" -f $item.After) -ForegroundColor DarkGray
+        continue
+    }
+    try {
+        if (-not $Rollback -and -not (Test-Path $item.Backup)) {
+            Write-Utf8NoBom -Path $item.Backup -Content (@{ ExecutionTimeLimit = $item.Before } | ConvertTo-Json)
+        }
+        # Seul ExecutionTimeLimit change : l'objet Settings lu sur la tache est rendu tel quel.
+        $settings = $t.Settings
+        $settings.ExecutionTimeLimit = $item.After
+        Set-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Settings $settings | Out-Null
+        if ($Rollback) { Remove-Item $item.Backup -Force }
+        $done += ("{0} (ExecutionTimeLimit {1} -> {2})" -f $t.TaskName, $item.Before, $item.After)
+    } catch {
+        if ($_.Exception.Message -match 'Acc.s refus|Access is denied|UnauthorizedAccess') {
+            $needElevation += $t.TaskName
+        } else {
+            $failed += ("{0} : {1}" -f $t.TaskName, $_.Exception.Message)
+        }
+    }
+}
+
 # --- Rapport -------------------------------------------------------------------------------
 Write-Host ""
 Write-Host "=== harden-hidden-tasks ===" -ForegroundColor Cyan
@@ -503,7 +556,7 @@ if ($failed) { $failed | ForEach-Object { Write-Host ("  FAIL {0}" -f $_) -Foreg
 if ($needElevation) {
     Write-Host ""
     Write-Host "Taches RunLevel=Highest -- necessitent une session elevee :" -ForegroundColor Yellow
-    $needElevation | ForEach-Object { Write-Host ("  - {0}" -f $_) -ForegroundColor Yellow }
+    $needElevation | Select-Object -Unique | ForEach-Object { Write-Host ("  - {0}" -f $_) -ForegroundColor Yellow }
     Write-Host ""
     Write-Host "  Rejouer dans un terminal ADMIN :" -ForegroundColor Yellow
     Write-Host ("  powershell.exe -ExecutionPolicy Bypass -File `"{0}`"" -f $PSCommandPath) -ForegroundColor Yellow

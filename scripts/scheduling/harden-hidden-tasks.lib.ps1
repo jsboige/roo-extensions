@@ -326,6 +326,27 @@ WScript.Quit rc
 "@
 }
 
+# --- Issue #5176 : plafond d'execution du planificateur ------------------------------------
+# Une tache dont le script borne lui-meme sa duree doit avoir une limite de planificateur
+# AU-DESSUS de cette borne : sinon le planificateur declare l'instance terminee (267014)
+# pendant que le script tourne encore, et le code de sortie du script est perdu.
+$script:TaskMinTimeLimit = @{
+    'Claude-MetaAudit' = 'PT2H'    # start-meta-audit.ps1 : $MaxMinutes = 110
+}
+
+function Get-TimeLimitRaise {
+    # $null = rien a faire ; sinon @{ Before ; After } en durees ISO 8601.
+    # 'PT0S' (aucune limite) et une valeur absente (defaut planificateur, 72 h) ne sont
+    # jamais abaisses.
+    param([string]$TaskName, [string]$CurrentLimit)
+    $min = $script:TaskMinTimeLimit[$TaskName]
+    if (-not $min -or [string]::IsNullOrWhiteSpace($CurrentLimit)) { return $null }
+    $current = [System.Xml.XmlConvert]::ToTimeSpan($CurrentLimit)
+    if ($current -eq [TimeSpan]::Zero) { return $null }
+    if ($current -ge [System.Xml.XmlConvert]::ToTimeSpan($min)) { return $null }
+    return @{ Before = $CurrentLimit; After = $min }
+}
+
 # --- Constat #5215 : chemins passes en ARGUMENT ---------------------------------------------
 # L'audit des lanceurs durcis cherchait ses cibles par EXTENSION de fichier (.ps1, .exe...).
 # Un DOSSIER passe en argument (`-ArchiveTo G:\...\.shared-state\archive`) n'en porte pas :
