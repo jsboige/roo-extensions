@@ -69,8 +69,12 @@ class Publication(unittest.TestCase):
         self.assertNotIn('dummy-token', str(ex.exception))
 
 
+@mock.patch.object(relay, 'git', new=mock.Mock(return_value=result('base0\n')))
 class CiGuards(unittest.TestCase):
     """The CI's own guards replayed before a push: all of them on a head to push, a few on a grain of a batch."""
+
+    BLOCKED = '[fast-lane] 2 garde(s) evalue(s), au moins un bloquant en echec\n'
+    WAIVERS = "check-run 'No local-path waiver bodies' -> failure (x)\n"
 
     @mock.patch.object(relay.subprocess, 'run')
     def test_whole_lane_is_one_run_without_selector(self, run):
@@ -78,6 +82,25 @@ class CiGuards(unittest.TestCase):
         fl, failed = relay.ci_guards()
         self.assertEqual((fl.returncode, failed, run.call_count), (0, [], 1))
         self.assertNotIn('--only', run.call_args.args[0])
+        argv = run.call_args.args[0]
+        self.assertEqual(argv[argv.index('--base-sha') + 1], 'base0')
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_a_guard_that_needs_the_pr_does_not_hold_a_head_before_it(self, run):
+        run.return_value = result(self.WAIVERS + self.BLOCKED, '', 1)
+        fl, failed = relay.ci_guards()
+        self.assertEqual((fl.returncode, failed), (0, []))
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_another_failure_beside_it_still_holds_the_head(self, run):
+        run.return_value = result(self.WAIVERS + "check-run 'math-render' -> failure (x)\n" + self.BLOCKED, '', 1)
+        fl, failed = relay.ci_guards()
+        self.assertEqual((fl.returncode, failed), (1, ['math-render']))
+
+    @mock.patch.object(relay.subprocess, 'run')
+    def test_a_lane_that_dies_after_it_is_a_failure(self, run):
+        run.return_value = result(self.WAIVERS, 'Traceback', 1)
+        self.assertEqual(relay.ci_guards()[0].returncode, 1)
 
     @mock.patch.object(relay.subprocess, 'run')
     def test_a_selection_runs_each_guard_and_keeps_every_failure(self, run):
