@@ -808,14 +808,15 @@ try {
 
     # Envoyer un rapport RooSync (si ROOSYNC_SHARED_PATH configure)
     $SharedPath = $env:ROOSYNC_SHARED_PATH
+    $ReportSkippedMarker = ''
     if ($SharedPath) {
-        Write-Log "Envoi rapport RooSync..."
         $ReportSubject = "Meta-Audit Report - $MachineName - $Today"
         $ReportBody = "## Meta-Audit Report`n`n**Machine:** $MachineName`n**Date:** $Today`n**Duration:** $($Duration.TotalMinutes.ToString('F1')) min`n**Model:** $Model`n**Verdict:** $($Verdict.Verdict) - $($Verdict.Banner) (exit code enfant: $ExitCode)`n`n### Output (last 10 lines)`n$(($AllOutputLines | Select-Object -Last 10) -join "`n")"
 
         # Ecrire le rapport en JSON dans l'outbox
         $OutboxPath = Join-Path $SharedPath "messages\outbox"
         if (Test-Path $OutboxPath) {
+            Write-Log "Envoi rapport RooSync..."
             $ReportId = "msg-$(Get-Date -Format 'yyyyMMddTHHmmss')-meta-audit"
             # A run that FAILED or whose report is UNCONFIRMED must not reach ai-01 looking
             # like a routine LOW report.
@@ -835,13 +836,24 @@ try {
             Write-Log "Rapport RooSync envoye: $ReportId (verdict $($Verdict.Verdict), priorite $ReportPriority)"
         } else {
             # #5734 : le saut restait muet (« Envoi rapport RooSync... » puis rien) alors que le
-            # message HIGH d'un verdict non-SUCCESS est destine a ai-01. Le canal effectif reste
-            # le post dashboard ; le verdict et le code de sortie ne changent pas.
-            Write-Log "Rapport RooSync NON envoye: outbox absente ($OutboxPath) — canal effectif: post dashboard workspace (#5734)" "WARN"
+            # message HIGH d'un verdict non-SUCCESS est destine a ai-01. Le texte derive du
+            # verdict (calcule ci-dessus) : il ne nomme un canal que si le verdict le confirme.
+            # ERROR des que le verdict n'est pas SUCCESS — le lanceur journalise deja la perte
+            # d'un rapport en ERROR (post-run #3142). Verdict et code de sortie ne changent pas ;
+            # le marqueur rend le saut visible sur la ligne Verdict.
+            $Missing = if (Test-Path $SharedPath) { "outbox introuvable ($OutboxPath)" } else { "racine partagee absente ($SharedPath)" }
+            if ($Verdict.Verdict -eq 'SUCCESS' -and $ReportAppendCount -gt 0) {
+                Write-Log "Rapport RooSync NON envoye: $Missing — canal effectif: post dashboard workspace (append confirme) (#5734)" "WARN"
+            } elseif ($Verdict.Verdict -eq 'SUCCESS') {
+                Write-Log "Rapport RooSync NON envoye: $Missing — canal de repli: fichier machine-local META-INTERCOM (visible machine-local uniquement) (#5734)" "WARN"
+            } else {
+                Write-Log "Rapport RooSync NON envoye: $Missing — aucun canal confirme (verdict $($Verdict.Verdict)): le message HIGH vers ai-01 n est pas parti (#5734)" "ERROR"
+            }
+            $ReportSkippedMarker = ' [RAPPORT-ROOSYNC-NON-ENVOYE]'
         }
     }
 
-    Write-Log "Verdict: $($Verdict.Verdict) - $($Verdict.Detail) (exit code enfant: $ExitCode)"
+    Write-Log "Verdict: $($Verdict.Verdict) - $($Verdict.Detail) (exit code enfant: $ExitCode)$ReportSkippedMarker"
     Write-Log $Verdict.Banner
     exit $Verdict.ExitCode
 

@@ -316,6 +316,9 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $ReportFile | Should -Not -BeNullOrEmpty
         $Report = Get-Content -LiteralPath $ReportFile.FullName -Raw | ConvertFrom-Json
         $Report.priority | Should -Be 'HIGH'
+        $r.Log | Should -Match 'Envoi rapport RooSync'
+        $r.Log | Should -Match 'Rapport RooSync envoye: .*priorite HIGH'
+        $r.Log | Should -Not -Match 'RAPPORT-ROOSYNC-NON-ENVOYE'
         $Report.body | Should -Match '\*\*Verdict:\*\* REPORT-UNCONFIRMED - === META-AUDIT REPORT-UNCONFIRMED === \(exit code enfant: 0\)'
     }
 
@@ -329,21 +332,70 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $ReportFile | Should -Not -BeNullOrEmpty
         $Report = Get-Content -LiteralPath $ReportFile.FullName -Raw | ConvertFrom-Json
         $Report.priority | Should -Be 'LOW'
+        $r.Log | Should -Match 'Rapport RooSync envoye: .*priorite LOW'
+        $r.Log | Should -Not -Match 'RAPPORT-ROOSYNC-NON-ENVOYE'
         $Report.body | Should -Match '\*\*Verdict:\*\* SUCCESS - === META-AUDIT SUCCESS ==='
     }
 
-    It 'outbox absente (#5734) : le saut est journalise WARN avec le chemin, exit 0 inchange, aucun fichier ecrit' {
+    # #5734 : un saut du rapport RooSync dit ce que le verdict a etabli, rien de plus — la ligne
+    # ne nomme un canal que si le verdict le confirme, et passe en ERROR sinon.
+    It 'outbox absente (#5734), append dashboard confirme : WARN + canal effectif + marqueur, sans annonce Envoi, exit 0 inchange, aucun fichier ecrit' {
         $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent'
         $Shared = Join-Path $Bench.CaseDir 'shared'
         New-Item -ItemType Directory -Path $Shared -Force | Out-Null
         $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
         $r.ExitCode | Should -Be 0
-        $r.Log | Should -Match 'Envoi rapport RooSync'
-        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: outbox absente \('
-        $r.Log | Should -Match 'canal effectif: post dashboard workspace'
+        $r.Log | Should -Not -Match 'Envoi rapport RooSync'
+        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: outbox introuvable \('
+        $r.Log | Should -Match 'canal effectif: post dashboard workspace \(append confirme\)'
         $r.Log | Should -Not -Match 'Rapport RooSync envoye:'
-        $r.Log | Should -Match 'Verdict: SUCCESS'
+        $r.Log | Should -Match 'Verdict: SUCCESS .*\(exit code enfant: 0\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
+        $r.Log | Should -Match '=== META-AUDIT SUCCESS ==='
         @(Get-ChildItem -LiteralPath $Shared -Recurse -Filter 'msg-*-meta-audit.json').Count | Should -Be 0
+    }
+
+    It 'outbox absente (#5734), SUCCESS par [FALLBACK] : WARN + canal de repli machine-local, exit 0 inchange' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent-fallback'
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'fresh-fallback' -SharedPath $Shared
+        $r.ExitCode | Should -Be 0
+        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: outbox introuvable \(.*canal de repli: fichier machine-local META-INTERCOM'
+        $r.Log | Should -Not -Match 'canal effectif'
+        $r.Log | Should -Match 'Verdict: SUCCESS .*\[FALLBACK\] frais de ce run .*\(exit code enfant: 0\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
+    }
+
+    It 'outbox absente (#5734), REPORT-UNCONFIRMED : ERROR "aucun canal confirme", pas de canal effectif annonce, exit 3 inchange' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent-unconfirmed'
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'rsm-call-only' -SharedPath $Shared
+        $r.ExitCode | Should -Be 3
+        $r.Log | Should -Match '\[ERROR\] Rapport RooSync NON envoye: outbox introuvable \(.*aucun canal confirme \(verdict REPORT-UNCONFIRMED\)'
+        $r.Log | Should -Not -Match 'canal effectif'
+        $r.Log | Should -Not -Match '\[WARN\] Rapport RooSync NON envoye'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED .*\(exit code enfant: 0\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
+        $r.Log | Should -Match '=== META-AUDIT REPORT-UNCONFIRMED ==='
+    }
+
+    It 'outbox absente (#5734), CHILD-FAILED : ERROR "aucun canal confirme", exit 1 inchange' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent-child-failed'
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'child-exit5-append' -SharedPath $Shared
+        $r.ExitCode | Should -Be 1
+        $r.Log | Should -Match '\[ERROR\] Rapport RooSync NON envoye: .*aucun canal confirme \(verdict CHILD-FAILED\)'
+        $r.Log | Should -Not -Match 'canal effectif'
+        $r.Log | Should -Match 'Verdict: CHILD-FAILED .*\(exit code enfant: 5\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
+    }
+
+    It 'racine partagee absente (#5734) : le motif nomme la racine, pas l outbox' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'shared-root-absent'
+        $Shared = Join-Path $Bench.CaseDir 'shared-never-created'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
+        $r.ExitCode | Should -Be 0
+        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: racine partagee absente \('
+        $r.Log | Should -Not -Match 'outbox introuvable'
     }
 
     It 'enfant 0 avec un appel MCP qui n est pas un append (roosync_search) -> REPORT-UNCONFIRMED, exit 3' {
