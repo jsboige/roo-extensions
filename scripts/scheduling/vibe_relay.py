@@ -566,17 +566,32 @@ GRAIN_GUARDS = ('twin-parity-guard', 'prose-counts', 'Split-reading ratchet (bas
                 'Rust conformance (grandeurs-pivots vs jumeaux)', 'No markdown content loss in changed notebooks')
 
 
+# Guards that read the pull request itself (its comments): the relay runs before the PR exists, they have no
+# subject and exit 2 on the missing number. CI runs them on the opened PR.
+NEEDS_A_PR = ('No local-path waiver bodies',)
+
+
 def ci_guards(only=()):
     """The CI's own guards on the head of the relay worktree, all of them or `only` -> (run, failed names)."""
+    # --base-sha as CI passes it: without it fast_lane drops every `--base {base_sha}` pair (the guard then
+    # exits on a missing argument, or runs on its default) and skips the delta guards
+    base = git('merge-base', 'origin/main', 'HEAD').stdout.strip()
     runs = [subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
-                            '--base-ref', 'origin/main', '--head-sha', 'HEAD', '--repo', REPO,
+                            '--base-ref', 'origin/main', '--base-sha', base, '--head-sha', 'HEAD', '--repo', REPO,
                             *(['--only', name] if name else [])],
                            cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            env={**os.environ, 'PYTHONUTF8': '1'}) for name in only or ('',)]
-    out = '\n'.join(r.stdout or '' for r in runs)
-    fl = subprocess.CompletedProcess(runs[0].args, max(abs(r.returncode) for r in runs), out,
+    codes, failed = [], []
+    for r in runs:
+        names = re.findall(r"check-run ['\"](.+?)['\"] -> failure", r.stdout or '')
+        kept = [n for n in names if n not in NEEDS_A_PR]
+        # exit 1 with that verdict line = a blocking guard failed; all of them needing a PR, nothing blocks
+        only_pr = r.returncode == 1 and names and not kept and 'au moins un bloquant en echec' in r.stdout
+        codes.append(0 if only_pr else abs(r.returncode))
+        failed += kept
+    fl = subprocess.CompletedProcess(runs[0].args, max(codes), '\n'.join(r.stdout or '' for r in runs),
                                      '\n'.join(r.stderr or '' for r in runs))
-    return fl, re.findall(r"check-run ['\"](.+?)['\"] -> failure", out)
+    return fl, failed
 
 
 def review_line(rows):
