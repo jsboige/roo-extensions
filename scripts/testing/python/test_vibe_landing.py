@@ -99,7 +99,8 @@ class ParserTests(unittest.TestCase):
             (2, GH_UNMEASURABLE, 'instrument', 'instrument'),
             (2, '\nIMPLICIT_UNMEASURED: la jambe IMPLICIT (#14300) a ete demandee', 'instrument', 'instrument'),
             (2, '', 'instrument', 'instrument'),
-            (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur A/x.ipynb)', 'campaign', 'grain'),
+            # an open PR of another lane naming the campaign, on other files (#13410, 24/12)
+            (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur A/x.ipynb)', 'scoped', 'grain'),
         ]
         for rc, err, bare, scoped in cases:
             with self.subTest(rc=rc, err=err[:40]):
@@ -700,10 +701,15 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
         self.assertIn('no target path', self.out.getvalue())
 
-    def test_gate_implicit_occupation_refuses_the_campaign(self):
+    def test_gate_implicit_occupation_is_decided_by_the_grain_paths(self):
         self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
-        self.claim_answers((3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur G/e.ipynb)', ''))
-        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 3)
+        implicit = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
+        self.claim_answers(implicit, (0, 'CLEAR', ''))     # the open PR is on other files
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 0)
+        self.assertEqual(self.claim_calls[1][-2:], ['--paths', 'G/e.ipynb'])
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')
+        self.claim_answers(implicit)                        # cached 'scoped': the paths now cross that PR
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
 
     def test_verdict_and_redispatch_history(self):
         self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
@@ -1022,14 +1028,42 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # the campaign stays open
         self.assertEqual(self.status(), 0)       # a recorded collision is not an orphan
 
-    def test_land_implicit_occupation_parks_the_campaign(self):
+    def test_land_one_occupied_file_holds_its_grain_not_the_batch(self):
+        for nb in ('a', 'b', 'c'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        report = json.dumps({'open_pr_collisions': [{'number': 31000, 'files_intersecting': ['GT/a.ipynb']}]})
+
+        def guard(paths):
+            if not paths:
+                return 2, '', NOT_SCOPED
+            return (2, report, OPEN_PR_COLLISION) if 'GT/a.ipynb' in paths else (0, 'CLEAR', '')
+        self.claim_by(guard)
+        self.assertEqual(self.org.cmd_land(), 0)
+        g = self.ledger()['grains']
+        self.assertEqual((g['g1-gametheory-a']['state'], g['g1-gametheory-a']['verdict']['kind']), ('HELD', 'collision'))
+        self.assertNotIn('HELD', {g['g1-gametheory-b']['state'], g['g1-gametheory-c']['state']})
+        self.assertEqual(self.org.cmd_land(), 0)            # next pass: the two free grains are planned again
+        g = self.ledger()['grains']
+        self.assertEqual({g['g1-gametheory-b']['state'], g['g1-gametheory-c']['state']}, {'PR_OPEN'})
+        self.assertEqual(g['g1-gametheory-a']['state'], 'HELD')
+
+    def test_land_implicit_occupation_on_other_files_relays_the_batch(self):
+        self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
+        implicit = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
+        self.claim_by(lambda paths: (0, 'CLEAR', '') if paths else implicit)
+        self.assertEqual(self.org.cmd_land(), 0)
+        self.assertTrue(all(e['state'] == 'PR_OPEN' for e in self.ledger()['grains'].values()))
+
+    def test_land_implicit_occupation_on_the_batch_files_holds_it(self):
         self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
         self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
         self.world.claim = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
         self.assertEqual(self.org.cmd_land(), 0)
         self.assertEqual(self.world.relays(), [])
         g = self.ledger()['grains']
-        self.assertTrue(all((e['state'], e['verdict']['kind']) == ('HELD', 'campaign') for e in g.values()))
+        self.assertTrue(all((e['state'], e['verdict']['kind']) == ('HELD', 'collision') for e in g.values()))
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # the campaign stays open
 
     def test_land_gate_failure_recorded(self):
         self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))

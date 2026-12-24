@@ -192,6 +192,15 @@ def family_of(gid):
     return m.group(1) if m else 'misc'
 
 
+def occupied_files(out):
+    """Files the guard reports as touched by other lanes' open PRs (`open_pr_collisions` of its JSON report)."""
+    try:
+        report = json.loads(out[out.index('{'):out.rindex('}') + 1])
+        return {f for c in report.get('open_pr_collisions') or [] for f in c.get('files_intersecting') or []}
+    except ValueError:      # no report: nothing is attributed to a file, the whole call keeps its verdict
+        return set()
+
+
 def classify_claim(rc, out, err, with_paths=False):
     """check_lane_claim.py result -> (verdict, reason).
 
@@ -237,9 +246,12 @@ def classify_claim(rc, out, err, with_paths=False):
         if coll:
             return ('grain' if with_paths else 'scoped'), coll
     elif rc == 3:
+        # same reading in issue mode: the guard filters IMPLICIT by scope once given --paths, so one
+        # open PR naming a campaign must not refuse the whole of it (#13410, 24/12: 49 grains held
+        # for a PR on RL notebooks, while their own paths measured free)
         implicit = line(r'^IMPLICIT:[^\n]*')
         if implicit:
-            return ('grain' if with_paths else 'campaign'), ('claim: ' + implicit)[:400]
+            return ('grain' if with_paths else 'scoped'), ('claim: ' + implicit)[:400]
     tail = (err.strip() or out.strip()).splitlines()[-1:] or ['(no output)']
     return 'instrument', f'check_lane_claim exit {rc}: {tail[0][:300]}'
 
@@ -993,6 +1005,7 @@ class Landing:
             if paths:
                 cmd += ['--paths', *paths]
             rc, out, err = self.run(cmd, cwd=self.cfg['guard'], timeout=CHECK_TIMEOUT_S)
+        self.occupied = occupied_files(out)
         return classify_claim(rc, out, err, with_paths=bool(paths))
 
     def record_qualification(self, issue, verdict, reason):
@@ -1496,6 +1509,19 @@ class Landing:
                     if verdict == 'instrument':
                         self.say(f'LAND STOPPED: claim check of #{issue} on {len(files)} file(s) not measurable - {why}')
                         return 1
+                    busy = [g for g in members
+                            if self.occupied & (set(grains[g].get('files') or []) - set(plan[g]['taken']))]
+                    if verdict == 'grain' and busy and len(busy) < len(members):
+                        # one occupied notebook holds its own grain, not its whole batch (#13410, 24/12:
+                        # one canon PR on one file held 8 grains); the others are planned again next pass
+                        self.say(f'  {", ".join(busy)}: HELD collision #{issue} - {why[:160]}')
+                        self.say(f'  {", ".join(g for g in members if g not in busy)}: free, next pass')
+                        if not dry_run:
+                            with self.ledger() as led:
+                                for g in busy:
+                                    ent = led['grains'][g]
+                                    self._set_verdict(ent, 'HELD', 'collision', why, ent.get('head'))
+                        continue
                     if verdict != 'ok':
                         kind = 'campaign' if verdict == 'campaign' else 'collision'
                         self.say(f'  {", ".join(members)}: HELD {kind} #{issue} - {why[:160]}')
