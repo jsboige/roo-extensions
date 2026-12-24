@@ -21,3 +21,10 @@ scripts/testing/unit/deploy-mcp-runtime-launchers.Tests.ps1::mcp-process-census.
 # By design: the guard is exercised by the copied-worktree case, and the checkout of a CI
 # job is not itself a worktree, so the "current checkout IS a worktree" case skips everywhere.
 scripts/testing/unit/classify-machine-usability.Tests.ps1::classify-machine-usability (#4327).RX122 review - etat local d incident, un post par incident, cross-post toujours.refuse aussi depuis le checkout courant quand il EST lui-meme un worktree | guard exercised by the copied-worktree case; a CI checkout is not itself a worktree
+
+# The boundary case skips ITSELF on a live disk: it gives up when the free space of the
+# runner's C: crosses the threshold during the run (or sits exactly on a tenth of a
+# percent). Measured on the windows runner, run 51517452185 (24/12/2026): skipped, so the
+# census saw it skipped in every job that reported it. Declared: the test can only
+# assert the raw/rounded boundary on a drive that holds still.
+scripts/infra/check-disk-free.Tests.ps1::check-disk-free.ps1 (#3900).decides on the RAW free percent, never the rounded display (boundary) | the test skips itself when the runner's C: moves across the threshold during the run; no CI runner holds a drive still enough to keep it
