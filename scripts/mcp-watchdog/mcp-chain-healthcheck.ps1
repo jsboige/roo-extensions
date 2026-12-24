@@ -218,8 +218,10 @@ function Get-WrapperChildInfo {
     $childPid = ''
     $vintage = ''
     if ($StderrText) {
-        $m = [regex]::Match($StderrText, 'child server pid=(\d+)')
-        if ($m.Success) { $childPid = $m.Groups[1].Value }
+        # LAST match: the wrapper prints one line per spawn, and a hot-swap respawns
+        # the child — the last line names the child currently in service.
+        $ms = [regex]::Matches($StderrText, 'child server pid=(\d+)')
+        if ($ms.Count -gt 0) { $childPid = $ms[$ms.Count - 1].Groups[1].Value }
         $m2 = [regex]::Match($StderrText, 'Serving vintage:\s*([^\s(]+)')
         if ($m2.Success) { $vintage = $m2.Groups[1].Value }
     }
