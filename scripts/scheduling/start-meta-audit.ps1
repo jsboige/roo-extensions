@@ -833,6 +833,11 @@ try {
             $ReportFile = Join-Path $OutboxPath "$ReportId.json"
             [System.IO.File]::WriteAllText($ReportFile, $Report, [System.Text.UTF8Encoding]::new($false))
             Write-Log "Rapport RooSync envoye: $ReportId (verdict $($Verdict.Verdict), priorite $ReportPriority)"
+        } else {
+            # #5734 : le saut restait muet (« Envoi rapport RooSync... » puis rien) alors que le
+            # message HIGH d'un verdict non-SUCCESS est destine a ai-01. Le canal effectif reste
+            # le post dashboard ; le verdict et le code de sortie ne changent pas.
+            Write-Log "Rapport RooSync NON envoye: outbox absente ($OutboxPath) — canal effectif: post dashboard workspace (#5734)" "WARN"
         }
     }
 

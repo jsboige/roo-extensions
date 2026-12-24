@@ -332,6 +332,20 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $Report.body | Should -Match '\*\*Verdict:\*\* SUCCESS - === META-AUDIT SUCCESS ==='
     }
 
+    It 'outbox absente (#5734) : le saut est journalise WARN avec le chemin, exit 0 inchange, aucun fichier ecrit' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent'
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
+        $r.ExitCode | Should -Be 0
+        $r.Log | Should -Match 'Envoi rapport RooSync'
+        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: outbox absente \('
+        $r.Log | Should -Match 'canal effectif: post dashboard workspace'
+        $r.Log | Should -Not -Match 'Rapport RooSync envoye:'
+        $r.Log | Should -Match 'Verdict: SUCCESS'
+        @(Get-ChildItem -LiteralPath $Shared -Recurse -Filter 'msg-*-meta-audit.json').Count | Should -Be 0
+    }
+
     It 'enfant 0 avec un appel MCP qui n est pas un append (roosync_search) -> REPORT-UNCONFIRMED, exit 3' {
         $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'rsm-call-only'
         $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'rsm-call-only'
