@@ -2678,3 +2678,67 @@ tapés) ; le journal ; des vérifications en boîte blanche (`dockerTemplateVerd
 `scanContainerEnv`) ; cinq mutants (`5511-family-off`, `5511-cut-any`, `5511-printenv-operand`,
 `5511-template-split`, `5511-env-command`) ; deux témoins de temps (2 000 `docker ps;`,
 2 000 `docker inspect --format`).
+
+## Opérande d'un verbe ouvert par une parenthèse (#5331, volet `paren-operand`)
+
+**Symptôme mesuré.** Commentaire ai-01 du 22/12 (13:53Z, garde `ae081486`) : des formes Python
+ordinaires sont refusées à tort — `x = t.split(nl) ** 2` dans un heredoc vers un fichier, `x =
+len(head) * 2`, `python - <<'E'` + `print(len(nl) * 2)`, `python -c "print(len(nl) * 2)"` ; la
+forme la plus courte refusée est `nl)*`. Reproduit le 24/12 sur `main` `90084b79`, boîte blanche,
+outil `Bash` : les quatre formes sont refusées `glob:.env`. L'origine : le verbe d'affichage est
+pris en position de commande juste après la `(` qui ouvre l'argument, et son segment court
+jusqu'au `*` qui suit la `)` — ce `*` est un joker, et un joker atteint toujours `.env` (famille
+« 70 refus sans lecture » de l'issue). Le verbe y est un **argument** d'une fonction, pas une
+commande : rien n'est lu (mesuré en vrai Git Bash, sentinelle synthétique : aucun marqueur
+imprimé).
+
+**Repère (grammaire bash).** Sous le lexer Bash, un verbe d'affichage écrit juste après une `(` est
+la commande d'un sous-shell ou d'un groupe (`( list )`). Ses opérandes sont **dans** les
+parenthèses ; ce qui suit la `)` ne peut plus être son opérande — un mot placé juste après une `)`
+est une erreur de syntaxe (`(cat) .env` : "syntax error near unexpected token `.env'", mesuré en
+vrai bash). Le segment du verbe est donc **coupé à la `)` qui ferme le groupe** : `parenOperandLimit`
+rend, pour chaque verbe de `scanCommandText`, une borne que `scanSegment`/`segmentEnd`
+consomment ; aucune signature publique ne change.
+
+**Ce qui garde son verdict de `main`** (la coupe est refusée dans ces cas) :
+
+- le lexer n'est **pas Bash** (outil `PowerShell`) : la `( … )` y est une sous-expression
+  d'argument, pas un sous-shell — `gc (gc) .env` lit (témoin refus) ;
+- la **zone `cmd.exe`** (`ctx.noComments`) et une **enveloppe PowerShell citée** (`ctx.psQuotes`) ;
+- un shell **distant ou conteneur** nommé dans le texte (`ssh`, `docker`, `podman`, `wsl`,
+  `psexec`, `winrm`) : le lexer du corps n'y est pas connu ;
+- une parenthèse **imbriquée** : `$(`, `<(`, `>(`, `\(`, ou une `(` précédée d'un guillemet
+  (`x=$(head) * 2` reste refusé) ;
+- une **redirection** dans le texte après le verbe, ou une continuation de ligne juste après la
+  `)` : `(cat) < .env`, `(cat) 0< .env`, `( (cat) ) < .env` **lisent** (mesurés en vrai bash,
+  marqueur imprimé) ; la redirection d'une commande **voisine** aussi — `'f(nl) * 2' | xargs
+  0< .env` : le `xargs` lit, et `main` le refusait par le joker du segment trop long, pas par la
+  redirection. La coupe n'ôte jamais de jetons que `main` analysait encore ;
+- une région entre le verbe et la `)` qui porte un guillemet, un antislash, un `$`, un accent
+  grave, un `;`, un `|`, un `&` ou un saut de ligne : la `)` qui la ferme n'est alors pas celle du
+  groupe.
+
+**Preuve.** Segment coupé = **préfixe** de l'ancien : le garde ne peut que raréfier ses refus.
+Différentiel (hook de `main` contre hook corrigé, corpus généré autour de parenthèses /
+enveloppes / redirections, 6 218 commandes) : **57** verdicts changés, **0** `PASS → REFUS`, et
+**57/57** vérifiées en **vrai bash** avec sentinelle synthétique : aucune n'imprime le marqueur.
+Fuzz borné (graines 5331, 7, 42 ; 2 000 textes chacune, textes bash aléatoires autour des verbes,
+des parenthèses et des redirections) : 481 verdicts `REFUS → PASS` au total, **0** où le shell lit
+le sentinelle (dans la sortie **et** dans les fichiers du dossier scratch — une redirection
+`&> out` y écrit ailleurs que sur stdout), **0** `PASS → REFUS`. Mesure témoin : 15 formes où le
+shell lit (`(cat) < .env`, `(cat) 0< .env`, `( (cat) ) < .env`, `cat <(echo) .env`, …) restent
+refusées avant et après. **Suite** : 61 assertions ajoutées (14 passes + 20 refus + 7 mutants ×
+(ancre + node --check + bascule) + 3 témoins de temps) ; chaque mutant neutralisé fait basculer
+son témoin. **Limites énoncées** : sous l'outil `PowerShell`, `python -c "print(len(nl) * 2)"`
+reste refusé (le lexer n'y est pas Bash) ; `x=$(head) * 2`, `$(nl) * 2`, `ssh h "f(nl) * 2"`
+restent refusés ; un travail ultérieur pourrait regarder le lexer d'un sous-shell **imbriqué**
+hors des cas ci-dessus — hors de ce volet. **Temps** : 2 000 verbes coupés (32 Ko) : 55 ms sur
+po-2027 contre 8 ms sur `main` (qui s'arrêtait au premier verbe) — la coupe lit chaque parenthèse
+une fois, le coût reste linéaire.
+
+**Non pris par ce volet.** Les deux autres familles de l'issue #5331 restent ouvertes : les formes
+de la zone « guillemet » de #5288 (mécanisme différent : la `(` y ouvre une sous-expression citée
+PowerShell) et les refus de formes PowerShell (`Write-Host (head) * 2` sous l'outil PowerShell).
+Le cas `(cat) &> out < .env` est **déjà permis par `main`** : c'est un faux négatif pré-existant
+(mesuré : le marqueur est écrit dans le fichier), hors du volet — le garde ne lit pas les
+redirections de la liste d'un sous-shell ; à porter séparément.

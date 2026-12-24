@@ -6584,6 +6584,107 @@ function scanContainerEnv(text, tool, d) {
   return { hit: null, doubtful: doubtful };
 }
 
+// --- #5331 : l'operande d'un verbe ouvert par une parenthese --------------------
+//
+// Mesure du 22/12 (commentaire ai-01 sur roo-extensions#5331) : des formes
+// Python ordinaires sont refusees a tort -- `t.split(nl) ** 2`, `len(head) *
+// 2`, `print(len(nl) * 2)`. Le verbe d'affichage y est un ARGUMENT de la
+// fonction, pas une commande : rien n'est lu. Le garde, lui, voyait le verbe
+// en position de commande et prenait pour operande ce qui suivait la
+// parenthese qui le ferme -- le `*` de `** 2` devenait un joker, et un joker
+// atteint toujours `.env` (famille « 70 refus sans lecture »).
+//
+// Repere : sous le lexer Bash, un verbe d'affichage suivi immediatement d'une
+// `(` est la commande d'un sous-shell ou d'un groupe (`( list )`). Ses
+// operandes sont DANS les parentheses ; ce qui suit la `)` ne peut plus etre
+// son operande -- un mot place juste apres une `)` est une erreur de syntaxe
+// bash (`(cat) .env` : "syntax error near unexpected token `.env'"). Le
+// segment du verbe est donc coupe a la `)` qui le ferme.
+//
+// Ce qui ne change pas (le segment coupe est un PREFIXE de l'ancien : le
+// garde ne peut que raréfier ses refus, jamais les étendre) :
+//   - le lexer n'est pas Bash (outil PowerShell) : la `( … )` y est une
+//     sous-expression d'argument, pas un sous-shell (`gc (gc) .env` lit) ;
+//   - la zone cmd.exe (`ctx.noComments`) : la parenthese y a un autre sens ;
+//   - une enveloppe PowerShell citee (`ctx.psQuotes`) ;
+//   - une commande distante nommee (ssh, docker, podman, wsl, psexec,
+//     winrm) : le lexer du corps n'est pas connu ;
+//   - une parenthese IMBROQUEE : `$(`, `<(`, `>(`, `\\(`, ou une `(` precedee
+//     d'un guillemet -- le groupe est alors evalue par un autre shell
+//     (`x=$(head) * 2` : la substitution est vivante) ;
+//   - une redirection qui suit la `)` : `(cat) < .env` LIT le fichier. La
+//     coupe est donc refusee des que la `)` est suivie d'une redirection
+//     (`<`, `<<`, `<<<`, `0<` …), d'un `&>` ou d'une continuation de ligne
+//     (`\`) ; et, plus largement, des que le texte porte une redirection
+//     APRES le verbe : le garde de `main` analysait encore, dans le segment
+//     trop long du verbe, la redirection d'une commande voisine --
+//     `'f(nl) * 2' | xargs 0< .env` : le `xargs` LIT, le garde refusait par
+//     le joker, pas par la redirection ;
+//   - une region entre le verbe et la `)` qui porte un guillemet, un
+//     antislash, un `$`, un accent grave, un `;`, un `|`, un `&` ou un
+//     saut de ligne : la `)` qui la ferme n'est alors pas celle du groupe.
+//
+// Ce qui reste refuse (formes mesurees le 22/12, hors de ce volet) :
+//   - `python -c "print(len(nl) * 2)"` DONNE A L'OUTIL POWERSHELL : le
+//     lexer est PowerShell, la coupe ne s'applique pas ;
+//   - `x=$(head) * 2`, `$(nl) * 2` : groupes imbriques, verdict inchange ;
+//   - `ssh h "f(nl) * 2"` : shell distant, lexer inconnu, verdict inchange.
+const PAREN_VERB_EXACT_RE = /^(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)$/i;
+const PAREN_EXE_SUFFIX_RE = /\.(?:exe|com)$/i;
+const PAREN_VERB_WORD_RE = /[\w-]+$/;
+const PAREN_REGION_CHAR_RE = /^[\w \t,.=+\-/%:^~[\]@*?]$/;
+const PAREN_EMBEDDING_RE = /[$<>\\`"']/;
+const PAREN_TAIL_RE = /^[ \t)\]}]*(?:[*+\-/%=,.:;!|^~?(]|$)/;
+const OTHER_SHELL_RE = /(?:^|[^\w.-])(?:ssh|docker|podman|psexec|winrm|wsl)(?![\w])/i;
+
+// Borne le segment d'un verbe ouvert par une `(` : le segment s'arrete a la
+// `)` qui ferme le groupe. Voir la famille plus haut.
+function parenOperandLimit(text, mm, from, bound, ctx, otherShell, lastRedirect) {
+  if (!ctx || ctx.tool !== "Bash") return bound;
+  if (ctx.noComments) return bound; // zone cmd.exe
+  if (ctx.psQuotes) return bound; // enveloppe PowerShell citee
+  if (otherShell) return bound; // shell distant : lexer inconnu
+  const head = mm[0].replace(PAREN_EXE_SUFFIX_RE, "");
+  const wm = PAREN_VERB_WORD_RE.exec(head);
+  if (!wm || !PAREN_VERB_EXACT_RE.test(wm[0])) return bound;
+  const verbStart = mm.index + mm[0].length - wm[0].length;
+  let open = verbStart - 1;
+  while (open >= 0 && (text[open] === " " || text[open] === "\t")) open -= 1;
+  if (open < 0 || text[open] !== "(") return bound;
+  // Une redirection APRES le verbe : la coupe retirerait des jetons que le
+  // garde de `main` analysait encore (le segment d'un verbe s'arrete a la
+  // fin de la commande, pas a la fin du texte).
+  if (lastRedirect > open) return bound;
+  // Une `(` precedee d'un guillemet, d'un `$`, d'un `<`, d'un `>` ou d'un
+  // antislash ouvre un groupe IMBRIQUE : le shell qui l'evalue n'est pas
+  // celui du lexer Bash, la coupe ne s'y applique pas.
+  let j = open - 1;
+  while (j >= 0 && "([{ \t".indexOf(text[j]) !== -1) j -= 1;
+  if (j >= 0 && PAREN_EMBEDDING_RE.test(text[j])) return bound;
+  let depth = 0;
+  for (let i = from; i < bound; i++) {
+    const c = text[i];
+    if (c === ")") {
+      if (depth === 0) {
+        // Ce qui suit la `)` : un mot est une erreur de syntaxe bash, mais
+        // une REDIRECTION (`<`, `<<`, `0<`, `&>`) LIT encore le fichier, et
+        // une continuation de ligne (`\`) peut la cacher -- la coupe est
+        // refusee dans ces deux cas. Les `)`/`]`/`}` qui suivent sont regardes
+        // (le groupe peut etre imbrique : `( (cat) ) < .env` LIT encore).
+        return PAREN_TAIL_RE.test(text.slice(i + 1, bound)) ? i : bound;
+      }
+      depth -= 1;
+      continue;
+    }
+    if (c === "(") {
+      depth += 1;
+      continue;
+    }
+    if (!PAREN_REGION_CHAR_RE.test(c)) return bound;
+  }
+  return bound;
+}
+
 // Le texte nomme-t-il une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommandText(text, tool, depth) {
@@ -6604,17 +6705,40 @@ function scanCommandText(text, tool, depth) {
   // soit 17 s pour 2 000 verbes (mesure 12/12 ; la forme quadratique
   // existait deja sur `main`, ou la meme charge etait refusee tot).
   // La borne ne perd aucun jeton : chaque jeton du texte reste dans le
-  // segment d'un verbe (le sien, ou celui du verbe suivant).
+  // segment d'un verbe (le sien, ou celui du verbe suivant). Seule la coupe
+  // #5331 (verbe ouvert par une `(`) retire des jetons : ceux qui suivent la
+  // `)` qui ferme le groupe -- inertes sous bash (un mot apres une `)` est
+  // une erreur de syntaxe).
   const matches = [];
   VERB_RE.lastIndex = 0;
   let m;
   while ((m = VERB_RE.exec(text)) !== null) matches.push(m);
   let doubtful = false;
+  // #5331 : un shell distant nomme dans le texte change le lexer du corps --
+  // la coupe du segment d'un verbe ouvert par une `(` ne s'y applique pas.
+  // La recherche est faite UNE fois par texte (le cout resterait lineaire).
+  const otherShell = OTHER_SHELL_RE.test(text);
+  // Derniere redirection du texte (-1 : aucune) : la coupe #5331 ne
+  // s'applique pas a un verbe place avant elle.
+  let lastRedirect = -1;
+  for (let k = text.length - 1; k >= 0; k--) {
+    if (text[k] === "<" || text[k] === ">") {
+      lastRedirect = k;
+      break;
+    }
+  }
   for (let i = 0; i < matches.length; i++) {
     const mm = matches[i];
     const from = mm.index + mm[0].length;
     const bound = i + 1 < matches.length ? matches[i + 1].index : text.length;
-    const res = scanSegment(text, from, cwdBefore(cds, mm.index), ctx, mm.index, bound);
+    const res = scanSegment(
+      text,
+      from,
+      cwdBefore(cds, mm.index),
+      ctx,
+      mm.index,
+      parenOperandLimit(text, mm, from, bound, ctx, otherShell, lastRedirect)
+    );
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;
   }
