@@ -45,10 +45,13 @@ notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other cam
 per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
 its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
 a sibling instead of opening. A campaign opens at most DAILY_PRS PRs a day, and each of its grains
-is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. What is read
+is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. The
+coordinator's current limits (open sub-series, PRs a day, 0 = none for now) are read from
+`series-gate.json` beside the ledger (series_gate); a closed sub-series waits, unrelayed. What is read
 is a commit, so a grain with uncommitted edits is HELD, TO REPAIR, until they are committed. Grains that
 wait for the cap or for their reading still count as orphans: the feeder dispatches nothing new while
-paid work is waiting, on purpose.
+paid work is waiting, on purpose. A grain of a closed sub-series does not count in `gate --wip`: nothing
+here can land it, and `status` still names it.
 
 When the feeder re-dispatched a notebook whose earlier grain never landed, the newest generation
 wins: an older grain wholly covered is HELD (covered) until the later one is merged, then ABANDONED
@@ -58,7 +61,7 @@ rest with the shared files excluded. Files are compared at their current path on
 
 Commands (each reconciles the ledger first):
   status [--json] [--prs]             exit 0, or 2 when orphans exist
-  gate --wip [--wip-limit N]          exit 0, or 4 when orphans >= N (default 2)
+  gate --wip [--wip-limit N]          exit 0, or 4 when orphans >= N (default WIP_LIMIT)
   gate <grain> [--queue Q]            before dispatch: exit 0 allow, 3 campaign refused,
                                       5 grain refused, 1 instrument failure (fail closed)
   verdict <grain> --state held|abandoned|pr|reopen [--reason R] [--pr N|URL] [--numbers-checked]
@@ -112,6 +115,10 @@ DEFAULTS = {
 PAYLOAD_PREFIX = 'vibe-feeder-payload-'
 RUN_GRACE_H = 2.0        # driver timeout 6000 s plus start-up: a run older than this is over
 ORPHAN_H = 2.0           # coordinator policy (ai-01:CoursIA 19/12): no grain more than 2 h without a PR
+# A campaign opens DAILY_PRS PRs a day: once reached, every finished grain waits, so a small limit stops
+# dispatch for good while the relay is healthy. 80 is about three days of dispatch at one grain an hour;
+# the gate still closes when nothing lands for that long.
+WIP_LIMIT = 80
 QUAL_TTL_MIN = 30        # check_lane_claim costs 10-120 s: one qualification per issue per window
 GUARD_REFRESH_MIN = 10
 CHECK_TIMEOUT_S = 300
@@ -123,6 +130,7 @@ ERROR_MAX_ATTEMPTS = 3
 COLLISION_RETRY_H = 6.0  # also the retry delay of a batch whose @open failed a gate
 TREE_WORKERS = 8         # read-only git reads on distinct worktrees (sequential: 99 s on 286 grains)
 SERIES_ISSUES = {'13410'}
+SERIES_GATE_FILE = 'series-gate.json'   # beside the ledger: the coordinator's current limits on campaign PRs
 MAX_BATCH = 8            # grains per sub-series PR (1-2 notebooks each): half the CI runs of batches of 4
 # PRs of a series campaign per UTC day: CoursIA's CI queue is the bottleneck, not the review
 # (ai01-c0396-vibe-rust-13410, 2026-12-22: six until Friday 25/12 evening, then ten)
@@ -192,6 +200,15 @@ def family_of(gid):
     return m.group(1) if m else 'misc'
 
 
+def occupied_files(out):
+    """Files the guard reports as touched by other lanes' open PRs (`open_pr_collisions` of its JSON report)."""
+    try:
+        report = json.loads(out[out.index('{'):out.rindex('}') + 1])
+        return {f for c in report.get('open_pr_collisions') or [] for f in c.get('files_intersecting') or []}
+    except ValueError:      # no report: nothing is attributed to a file, the whole call keeps its verdict
+        return set()
+
+
 def classify_claim(rc, out, err, with_paths=False):
     """check_lane_claim.py result -> (verdict, reason).
 
@@ -237,9 +254,12 @@ def classify_claim(rc, out, err, with_paths=False):
         if coll:
             return ('grain' if with_paths else 'scoped'), coll
     elif rc == 3:
+        # same reading in issue mode: the guard filters IMPLICIT by scope once given --paths, so one
+        # open PR naming a campaign must not refuse the whole of it (#13410, 24/12: 49 grains held
+        # for a PR on RL notebooks, while their own paths measured free)
         implicit = line(r'^IMPLICIT:[^\n]*')
         if implicit:
-            return ('grain' if with_paths else 'campaign'), ('claim: ' + implicit)[:400]
+            return ('grain' if with_paths else 'scoped'), ('claim: ' + implicit)[:400]
     tail = (err.strip() or out.strip()).splitlines()[-1:] or ['(no output)']
     return 'instrument', f'check_lane_claim exit {rc}: {tail[0][:300]}'
 
@@ -993,6 +1013,7 @@ class Landing:
             if paths:
                 cmd += ['--paths', *paths]
             rc, out, err = self.run(cmd, cwd=self.cfg['guard'], timeout=CHECK_TIMEOUT_S)
+        self.occupied = occupied_files(out)
         return classify_claim(rc, out, err, with_paths=bool(paths))
 
     def record_qualification(self, issue, verdict, reason):
@@ -1022,12 +1043,17 @@ class Landing:
         with self.ledger() as led:
             self.reconcile(led)
             orphans = self.orphans(led)
+            # no pass can land a grain of a sub-series the coordinator closed, and the series gate
+            # already stops new ones: counting it would end the dispatch of the open sub-series too
+            held = {g for g in orphans if self.series_closed(led['grains'][g].get('issue'), g)}
+        orphans = [g for g in orphans if g not in held]
+        note = f' ({len(held)} more wait on a closed sub-series)' if held else ''
         if len(orphans) >= limit:
             shown = ', '.join(orphans[:30]) + (f' ... (+{len(orphans) - 30})' if len(orphans) > 30 else '')
-            self.say(f'WIP REFUSED: {len(orphans)} orphan(s) >= limit {limit} - land them or record a verdict '
-                     f'before any new dispatch: {shown}')
+            self.say(f'WIP REFUSED: {len(orphans)} orphan(s) >= limit {limit}{note} - land them or record a '
+                     f'verdict before any new dispatch: {shown}')
             return 4
-        self.say(f'WIP OK: {len(orphans)} orphan(s) < limit {limit}')
+        self.say(f'WIP OK: {len(orphans)} orphan(s) < limit {limit}{note}')
         return 0
 
     def cmd_gate_grain(self, gid, queue_path=None):
@@ -1041,6 +1067,10 @@ class Landing:
         if not issue.isdigit():
             self.say(f'GATE INSTRUMENT: grain {gid} carries no campaign issue')
             return 1
+        closed = self.series_closed(issue, gid)
+        if closed:
+            self.say(f'GATE GRAIN REFUSED {gid}: {closed}')
+            return 5
         try:
             with self.ledger() as led:
                 self.reconcile(led, only=gid)
@@ -1178,24 +1208,73 @@ class Landing:
                     out.append(label)
         return out
 
-    def daily_room(self):
-        """PRs a series campaign may still open today (UTC)."""
+    def series_gate(self, issue):
+        """The coordinator's current limits on one campaign's PRs -> (per_day or None, families or None).
+
+        `series-gate.json` beside the ledger, read at each use:
+        {"13410": {"per_day": 2, "families": ["probas"], "why": "..."}}. No file, or no entry for the
+        issue: no limit beyond DAILY_PRS. A file that cannot be read lifts nothing: (0, [])."""
+        path = os.path.join(os.path.dirname(self.cfg['ledger']), SERIES_GATE_FILE)
+        try:
+            with open(path, encoding='utf-8-sig') as fh:
+                entry = json.load(fh).get(str(issue)) or {}
+            per_day, families = entry.get('per_day'), entry.get('families')
+            return (None if per_day is None else int(per_day),
+                    None if families is None else [str(f) for f in families])
+        except FileNotFoundError:
+            return None, None
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            self.say(f'series gate unreadable ({path}: {exc}): no campaign PR opens')
+            return 0, []
+
+    def series_family(self, issue, gid):
+        """family_of(gid), or the longer sub-series the gate names that the grain id starts with.
+
+        g22-ml-apprentissageparrenforcement-posttr is `ml` for family_of; a gate that opens
+        `ml-apprentissageparrenforcement` opens it without opening the rest of ML."""
+        if issue in SERIES_ISSUES:
+            name = re.sub(r'^g\d+-', '', gid or '')
+            for fam in sorted(self.series_gate(issue)[1] or [], key=len, reverse=True):
+                if name == fam or name.startswith(fam + '-'):
+                    return fam
+        return family_of(gid)
+
+    def series_closed(self, issue, gid):
+        """Why the gate closes this grain's sub-series, or None. It bounds dispatch as well as PRs:
+        a grain nobody may deliver is not worth a paid run."""
+        if issue not in SERIES_ISSUES:
+            return None
+        families = self.series_gate(issue)[1]
+        family = self.series_family(issue, gid)
+        if families is None or family in families:
+            return None
+        return f'sub-series {family} is not open ({SERIES_GATE_FILE})'
+
+    def series_wait(self, issue, family):
+        """Why a campaign sub-series may not open a PR now, or None."""
+        per_day, families = self.series_gate(issue)
+        if families is not None and family not in families:
+            return f'sub-series {family} is not open ({SERIES_GATE_FILE})'
         now = self.now()
+        cap = daily_cap(now) if per_day is None else min(daily_cap(now), per_day)
         with self.ledger() as led:
             today = [b for b in led['batches'].values() if str(b.get('issue')) in SERIES_ISSUES
                      and str((b.get('pr') or {}).get('at') or '')[:10] == iso(now)[:10]]
-        return daily_cap(now) - len(today)
+        if len(today) >= cap:
+            return f'{cap} campaign PR(s) already opened today' if cap else f'no campaign PR opens ({SERIES_GATE_FILE})'
+        return None
 
     def plan_groups(self, grains, ready):
         """Relay groups: [(issue, family, [gid...])] - one per grain, or sub-series chunks of MAX_BATCH.
 
         A series campaign always batches. Elsewhere a family (issue, sub-series) batches as soon as one
         of its grains is under SMALL_DIFF lines: the small grain rides with its siblings (§A bis)."""
-        small = {(str(grains[g]['issue']), family_of(g)) for g in ready if is_small(grains[g])}
+        small = {(str(grains[g]['issue']), self.series_family(str(grains[g]['issue']), g))
+                 for g in ready if is_small(grains[g])}
         groups, buckets = [], {}
         for gid in ready:
             issue = str(grains[gid]['issue'])
-            key = (issue, family_of(gid))
+            key = (issue, self.series_family(issue, gid))
             if issue not in SERIES_ISSUES and key not in small:
                 groups.append((issue, None, [gid]))
                 continue
@@ -1321,7 +1400,7 @@ class Landing:
             elif state == 'BATCHED' and label:
                 self._set_verdict(ent, 'BATCHED', 'batch', label, head)
                 b = led['batches'].setdefault(label, {
-                    'issue': issue, 'family': family_of(gid), 'branch': f'wt/vibe-relay-series-{label}',
+                    'issue': issue, 'family': self.series_family(issue, gid), 'branch': f'wt/vibe-relay-series-{label}',
                     'created': iso(self.now()), 'state': 'LOCAL', 'grains': []})
                 if gid not in b['grains']:
                     b['grains'].append(gid)
@@ -1397,7 +1476,8 @@ class Landing:
                 landed = [g for g, e in led['grains'].items() if e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED')]
                 grains = {g: dict(led['grains'][g]) for g in [*todo, *landed]}
                 reopen = self.batches_to_open(led)
-                series = {k for k, b in led['batches'].items() if str(b.get('issue')) in SERIES_ISSUES}
+                series = {k: (str(b.get('issue')), b.get('family')) for k, b in led['batches'].items()
+                          if str(b.get('issue')) in SERIES_ISSUES}
                 self.say_stranded(led, 'LAND: ')
             self.say(f'LAND: {len(todo)} candidate grain(s), {len(reopen)} batch(es) to open')
             if not dry_run and (todo or reopen):
@@ -1409,11 +1489,12 @@ class Landing:
             for label in reopen:
                 if opened >= max_n or spent():
                     break
+                wait = self.series_wait(*series[label]) if label in series else None
+                if wait:
+                    self.say(f'  batch {label}: waits, {wait}')
+                    continue
                 if dry_run:
                     self.say(f'  batch {label}: would open')
-                    continue
-                if label in series and self.daily_room() <= 0:
-                    self.say(f'  batch {label}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
                     continue
                 st = self.open_batch(label)
                 opened += st == 'PR_OPEN'
@@ -1496,6 +1577,19 @@ class Landing:
                     if verdict == 'instrument':
                         self.say(f'LAND STOPPED: claim check of #{issue} on {len(files)} file(s) not measurable - {why}')
                         return 1
+                    busy = [g for g in members
+                            if self.occupied & (set(grains[g].get('files') or []) - set(plan[g]['taken']))]
+                    if verdict == 'grain' and busy and len(busy) < len(members):
+                        # one occupied notebook holds its own grain, not its whole batch (#13410, 24/12:
+                        # one canon PR on one file held 8 grains); the others are planned again next pass
+                        self.say(f'  {", ".join(busy)}: HELD collision #{issue} - {why[:160]}')
+                        self.say(f'  {", ".join(g for g in members if g not in busy)}: free, next pass')
+                        if not dry_run:
+                            with self.ledger() as led:
+                                for g in busy:
+                                    ent = led['grains'][g]
+                                    self._set_verdict(ent, 'HELD', 'collision', why, ent.get('head'))
+                        continue
                     if verdict != 'ok':
                         kind = 'campaign' if verdict == 'campaign' else 'collision'
                         self.say(f'  {", ".join(members)}: HELD {kind} #{issue} - {why[:160]}')
@@ -1507,8 +1601,9 @@ class Landing:
                                     ent = led['grains'][g]
                                     self._set_verdict(ent, 'HELD', kind, why, ent.get('head'))
                         continue
-                if not dry_run and issue in SERIES_ISSUES and self.daily_room() <= 0:
-                    self.say(f'  #{issue} {fam}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
+                wait = self.series_wait(issue, fam) if issue in SERIES_ISSUES else None
+                if wait:
+                    self.say(f'  #{issue} {fam}: waits, {wait}')
                     continue
                 if dry_run:
                     self.say(f'  would relay #{issue} {"batch " + label if label else "grain"} '
@@ -1548,7 +1643,7 @@ def main(argv=None):
     g = sub.add_parser('gate')
     g.add_argument('grain', nargs='?')
     g.add_argument('--wip', action='store_true')
-    g.add_argument('--wip-limit', type=int, default=2)
+    g.add_argument('--wip-limit', type=int, default=WIP_LIMIT)
     g.add_argument('--queue')
     v = sub.add_parser('verdict')
     v.add_argument('grain')

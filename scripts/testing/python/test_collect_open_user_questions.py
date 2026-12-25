@@ -5402,5 +5402,101 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
         self.assertEqual(data["warnings"], [])
 
 
+class SeatGestures(unittest.TestCase):
+    """#5412, option (a) — bloc « gestes de siège ».
+
+    Un geste demandé par plusieurs lanes d'un même siège sort en une ligne
+    (les lanes en attente + l'unique geste qui les ferme toutes) ; une demande
+    isolée n'y sort pas — elle reste dans la section de sa lane. La famille
+    est devinée par mots-clés et la sortie le dit (`family_source`), le format
+    d'entrée ne bouge pas."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def run_main(self, *paths, extra=()):
+        argv = []
+        for path in paths:
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", NOW, *extra])
+        return code, out.getvalue()
+
+    def data(self, *paths):
+        code, out = self.run_main(*paths, extra=("--json",))
+        self.assertEqual(code, 0)
+        return json.loads(out)
+
+    def test_one_seat_gesture_requested_by_two_lanes_is_one_line(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:00:00.000Z] myia-po-2028|CoursIA
+[tags: ASK-USER]
+
+- **Q1** (2 j) — reconnecter GitHub sur le siège : le jeton est invalide
+
+### [2026-11-17T18:05:00.000Z] myia-po-2028|CoursIA-2
+[tags: ASK-USER]
+
+- **Q2** (1 j) — gh auth login refusé sur ce siège
+""")
+        code, out = self.run_main(path)
+        self.assertEqual(code, 0)
+        self.assertIn("## Gestes de siège (heuristique par mots-clés", out)
+        gesture_lines = [line for line in out.splitlines()
+                         if line.startswith("- **myia-po-2028 —")]
+        self.assertEqual(len(gesture_lines), 1)
+        line = gesture_lines[0]
+        self.assertIn("identifiants GitHub / git", line)
+        self.assertIn("2 lane(s)", line)
+        self.assertIn("`myia-po-2028|CoursIA` (Q1)", line)
+        self.assertIn("`myia-po-2028|CoursIA-2` (Q2)", line)
+        self.assertIn("reconnecter l'identité GitHub du siège", line)
+        # La vue consolidée garde ses questions, et la famille GitHub passe
+        # avant « jeton » (Q1 parle d'un jeton).
+        self.assertIn("**Q1**", out)
+        self.assertIn("**Q2**", out)
+        [group] = self.data(path)["seat_gestures"]
+        self.assertEqual((group["seat"], group["family"], group["lane_count"],
+                          group["question_count"]),
+                         ("myia-po-2028", "github", 2, 2))
+        self.assertEqual(group["family_source"], "keywords-heuristic")
+
+    def test_an_isolated_request_is_not_a_seat_gesture(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] myia-po-2028|CoursIA
+[tags: ASK-USER]
+
+- **Q1** (2 j) — donner un clic UAC pour le lanceur
+- **Q2** (1 j) — second clic à donner sur la même machine
+""")
+        code, out = self.run_main(path)
+        self.assertEqual(code, 0)
+        self.assertNotIn("## Gestes de siège", out)
+        self.assertIn("Q1", out)
+        self.assertIn("Q2", out)
+        self.assertEqual(self.data(path)["seat_gestures"], [])
+
+    def test_the_same_gesture_on_two_seats_is_not_grouped(self):
+        path = self.dashboard("global.md", """### [2026-11-17T18:00:00.000Z] myia-po-2027|CoursIA
+[tags: ASK-USER]
+
+- **Q1** (2 j) — reconnecter GitHub sur le siège
+
+### [2026-11-17T18:05:00.000Z] myia-po-2028|CoursIA
+[tags: ASK-USER]
+
+- **Q2** (1 j) — reconnecter GitHub sur le siège
+""")
+        code, out = self.run_main(path)
+        self.assertEqual(code, 0)
+        self.assertNotIn("## Gestes de siège", out)
+        self.assertEqual(self.data(path)["seat_gestures"], [])
+
+
 if __name__ == "__main__":
     unittest.main()

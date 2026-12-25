@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # Pester 5+ tests for Get-WakeTargetMachine function
 # Issue #2117: Machine targeting filter for dashboard-listener WAKE-CLAUDE messages
 

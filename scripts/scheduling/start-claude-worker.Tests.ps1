@@ -1288,3 +1288,630 @@ else { 'MARK|bash|absent' }
         if ($script:bash5206) { $out | Should -Match 'MARK\|bash\|exit=1 refused=True' } else { $out | Should -Match 'MARK\|bash\|absent' }
     }
 }
+
+# --- #5708: the internal time limit is enforced while the model works ---
+# Acceptance: elapsed checked during model execution; past the limit the model
+# process and its children are stopped and the end phase runs; unfinished work
+# is committed on the worktree branch (submodule included) with an issue comment
+# giving branch + what is left; no changes releases the claim; next run takes
+# the branch over; result says "stopped by the time limit", never success.
+Describe 'start-claude-worker.ps1 — #5708 time limit during model execution (behavioral)' {
+    BeforeAll {
+        function Write-Log { param([string]$Message, [string]$Level = 'INFO') }
+        function Enable-GhWorkerGuard { return 'guard-token-5708' }
+        function Disable-GhWorkerGuard { param($Guard) }
+        function Open-IterationLog { param([string]$Path) return [pscustomobject]@{ Path = $Path } }
+        function Write-IterationLogLine { param($Log, [string]$Line) if ($null -ne $script:IterLogLines) { [void]$script:IterLogLines.Add($Line) } }
+        function Close-IterationLog { param($Log) }
+        function ConvertTo-SpawnCwd { param([string]$Path) return $Path }
+        function Reset-PhantomSubmodulePointers { param([string]$WorktreePath) $script:ResetCalled = $true; return @() }
+        function Get-EscalatedModel { param([string]$CurrentModel) return 'opus' }
+
+        $script:LogLines = New-Object System.Collections.ArrayList
+        function Write-Log { param([string]$Message, [string]$Level = 'INFO') [void]$script:LogLines.Add("[$Level] $Message") }
+
+        # Path given explicitly: on Windows PowerShell 5.1 - the engine that runs the
+        # worker - the helper's default resolves from THIS folder, and nothing loads.
+        $script:W5708Fns = . (Join-Path $PSScriptRoot '..\testing\unit\Import-WorkerFunctions.ps1') -WorkerScriptPath (Join-Path $PSScriptRoot 'start-claude-worker.ps1') -Name @(
+            'Invoke-Claude', 'Stop-WorkerProcessTree', 'Add-WorkerDescendant', 'Get-WorkerTreeSurvivor', 'Check-Escalation',
+            'Get-Sha8', 'Get-PhantomRefusalNote', 'Get-TaggedRefusals',
+            'Get-SubmoduleLocalWork', 'Save-SubmoduleCommittedTip',
+            'Test-WorktreeHasChanges', 'Save-UnfinishedWork', 'Find-ExistingWorktree',
+            'Mark-TaskAsComplete'
+        )
+
+        $script:Sandbox5708 = Join-Path ([System.IO.Path]::GetTempPath()) "w5708-$([guid]::NewGuid().Guid.Substring(0,8))"
+        New-Item -ItemType Directory -Path $script:Sandbox5708 -Force | Out-Null
+        $script:EmptyGitConfig5708 = Join-Path $script:Sandbox5708 'empty.gitconfig'
+        [System.IO.File]::WriteAllText($script:EmptyGitConfig5708, '')
+        $script:PrevCfgGlobal5708 = $env:GIT_CONFIG_GLOBAL
+        $script:PrevCfgNoSystem5708 = $env:GIT_CONFIG_NOSYSTEM
+        $env:GIT_CONFIG_GLOBAL = $script:EmptyGitConfig5708
+        $env:GIT_CONFIG_NOSYSTEM = '1'
+
+        function Invoke-Git5708Raw([string]$Repo, [string[]]$GitArgs) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $out = @(& git -C $Repo -c user.email=test@example.com -c user.name=test -c commit.gpgsign=false @GitArgs 2>&1 | ForEach-Object { "$_" })
+                $code = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $prevEap }
+            return [pscustomobject]@{ Code = $code; Out = $out }
+        }
+        function Invoke-Git5708([string]$Repo, [string[]]$GitArgs) {
+            $r = Invoke-Git5708Raw $Repo $GitArgs
+            if ($r.Code -ne 0) { throw "git -C '$Repo' $($GitArgs -join ' ') => exit $($r.Code) : $($r.Out -join ' | ')" }
+            return $r.Out
+        }
+        function Set-RepoText5708([string]$Repo, [string]$RelativePath, [string]$Text) {
+            $full = Join-Path $Repo $RelativePath
+            $dir = Split-Path -Parent $full
+            if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+            [System.IO.File]::WriteAllText($full, $Text, (New-Object System.Text.UTF8Encoding($false)))
+        }
+        function Get-Head5708([string]$Repo) {
+            return (@(Invoke-Git5708 $Repo @('rev-parse', 'HEAD'))[-1]).Trim()
+        }
+        function New-FakeClaude5708([string]$Name, [switch]$Hang) {
+            $dir = Join-Path $script:Sandbox5708 $Name
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            if ($Hang) {
+                $grand = Join-Path $dir 'grand.ps1'
+                $child = Join-Path $dir 'child.ps1'
+                $grandPid = Join-Path $dir 'grand.pid'
+                $childPid = Join-Path $dir 'child.pid'
+                [System.IO.File]::WriteAllText($grand, @"
+`$PID | Set-Content -LiteralPath '$grandPid'
+Start-Sleep -Seconds 120
+"@, (New-Object System.Text.UTF8Encoding($true)))
+                [System.IO.File]::WriteAllText($child, @"
+`$PID | Set-Content -LiteralPath '$childPid'
+`$p = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','$grand') -PassThru -WindowStyle Hidden
+`$p.Id | Set-Content -LiteralPath '$grandPid'
+Start-Sleep -Seconds 120
+"@, (New-Object System.Text.UTF8Encoding($true)))
+                $bat = @"
+@echo off
+more >nul
+echo {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working-5708"}}}
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$child"
+exit /b 0
+"@ -replace "`r?`n", "`r`n"
+            } else {
+                $bat = @"
+@echo off
+more >nul
+echo {"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working-5708"}}}
+echo {"type":"result","subtype":"success","result":"done in time","session_id":"s-5708"}
+exit /b 0
+"@ -replace "`r?`n", "`r`n"
+            }
+            [System.IO.File]::WriteAllText((Join-Path $dir 'claude.cmd'), $bat, [System.Text.Encoding]::ASCII)
+            return $dir
+        }
+        function New-WatchdogFixture5708([string]$Name, [switch]$EmptySubmodule) {
+            $root = Join-Path $script:Sandbox5708 $Name
+            $remote = Join-Path $root 'sub-remote.git'
+            $parentOrigin = Join-Path $root 'parent-origin.git'
+            $seed = Join-Path $root 'seed'
+            $parent = Join-Path $root 'parent'
+            $machine = $env:COMPUTERNAME.ToLower()
+            $wtName = "wt-5708-$machine-test"
+            $wt = Join-Path $parent ".claude/worktrees/$wtName"
+            New-Item -ItemType Directory -Path $remote, $parentOrigin, $seed, $parent -Force | Out-Null
+            Invoke-Git5708 $remote @('init', '--quiet', '--bare', '--initial-branch=main') | Out-Null
+            Invoke-Git5708 $seed @('init', '--quiet', '--initial-branch=main') | Out-Null
+            Set-RepoText5708 $seed 'base.txt' "base`n"
+            Invoke-Git5708 $seed @('add', '--all') | Out-Null
+            Invoke-Git5708 $seed @('commit', '--quiet', '-m', 'base1') | Out-Null
+            Invoke-Git5708 $seed @('remote', 'add', 'origin', $remote) | Out-Null
+            Invoke-Git5708 $seed @('push', '--quiet', 'origin', 'main') | Out-Null
+            Invoke-Git5708 $parentOrigin @('init', '--quiet', '--bare', '--initial-branch=main') | Out-Null
+            Invoke-Git5708 $parent @('init', '--quiet', '--initial-branch=main') | Out-Null
+            Invoke-Git5708 $parent @('config', 'user.email', 'test@example.com') | Out-Null
+            Invoke-Git5708 $parent @('config', 'user.name', 'test') | Out-Null
+            Invoke-Git5708 $parent @('config', 'commit.gpgsign', 'false') | Out-Null
+            Set-RepoText5708 $parent 'README.txt' "parent`n"
+            Set-RepoText5708 $parent '.gitignore' ".claude/worktrees/`n"
+            Invoke-Git5708 $parent @('add', '--all') | Out-Null
+            Invoke-Git5708 $parent @('commit', '--quiet', '-m', 'parent base') | Out-Null
+            Invoke-Git5708 $parent @('remote', 'add', 'origin', $parentOrigin) | Out-Null
+            Invoke-Git5708 $parent @('push', '--quiet', 'origin', 'main') | Out-Null
+            Invoke-Git5708 $parent @('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--name', 'internal', $remote, 'mcps/internal') | Out-Null
+            Invoke-Git5708 $parent @('commit', '--quiet', '-m', 'add submodule') | Out-Null
+            if ($EmptySubmodule) {
+                Invoke-Git5708 $parent @('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--name', 'empty', $remote, 'mcps/empty') | Out-Null
+                Invoke-Git5708 $parent @('commit', '--quiet', '-m', 'add an empty submodule') | Out-Null
+            }
+            Invoke-Git5708 $parent @('push', '--quiet', 'origin', 'main') | Out-Null
+            $branch = "wt/5708-$machine-test"
+            Invoke-Git5708 $parent @('worktree', 'add', '--quiet', '-b', $branch, $wt) | Out-Null
+            Invoke-Git5708 $wt @('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--', 'mcps/internal') | Out-Null
+            $sub = Join-Path $wt 'mcps/internal'
+            Invoke-Git5708 $sub @('config', 'user.email', 'test@example.com') | Out-Null
+            Invoke-Git5708 $sub @('config', 'user.name', 'test') | Out-Null
+            Invoke-Git5708 $sub @('config', 'commit.gpgsign', 'false') | Out-Null
+            return [pscustomobject]@{ Parent = $parent; Wt = $wt; Sub = $sub; Branch = $branch; ParentOrigin = $parentOrigin }
+        }
+    }
+
+    AfterAll {
+        $env:GIT_CONFIG_GLOBAL = $script:PrevCfgGlobal5708
+        $env:GIT_CONFIG_NOSYSTEM = $script:PrevCfgNoSystem5708
+        if ($script:Sandbox5708 -and (Test-Path -LiteralPath $script:Sandbox5708)) {
+            Remove-Item -LiteralPath $script:Sandbox5708 -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'checks elapsed time while the model works, stops the process tree, and reports stopped by the time limit (never success)' {
+        $fake = New-FakeClaude5708 'hang' -Hang
+        $prevPath = $env:PATH
+        $childPidFile = Join-Path $fake 'child.pid'
+        $grandPidFile = Join-Path $fake 'grand.pid'
+        $recorded = @()
+        try {
+            $env:PATH = "$fake;$prevPath"
+            $script:Model = 'sonnet'
+            $script:DryRun = $false
+            $script:LogDir = $fake
+            $script:MaxMinutes = 110
+            $script:ScriptStartTime = Get-Date
+            $script:TimeLimitWorktreePreserved = $false
+            $script:IterLogLines = New-Object System.Collections.ArrayList
+            $script:LogLines.Clear()
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Claude -ModeId 'code' -Prompt 'do the thing' -WorkingDir $fake -MaxIter 2 -WatchdogDeadline ((Get-Date).AddSeconds(4))
+            $sw.Stop()
+        } finally {
+            $env:PATH = $prevPath
+        }
+        try {
+            $r.timeLimitHit | Should -BeTrue
+            $r.success | Should -BeFalse
+            $r.timeLimitStopFailed | Should -BeFalse
+            $sw.Elapsed.TotalSeconds | Should -BeLessThan 20
+            (($script:LogLines | ForEach-Object { "$_" }) -join "`n") | Should -Match 'stopped by the time limit'
+            $r.iterations | Should -Be 1
+            $script:IterLogLines | Should -Contain '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"working-5708"}}}'
+            Test-Path -LiteralPath $childPidFile | Should -BeTrue
+            Test-Path -LiteralPath $grandPidFile | Should -BeTrue
+            $recorded = @((Get-Content -LiteralPath $childPidFile -Raw).Trim(), (Get-Content -LiteralPath $grandPidFile -Raw).Trim()) | ForEach-Object { [int]$_ }
+            $deadline = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $deadline -and @($recorded | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count -gt 0) {
+                Start-Sleep -Milliseconds 100
+            }
+            @($recorded | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }) | Should -BeNullOrEmpty
+        } finally {
+            foreach ($p in $recorded) { try { Stop-Process -Id $p -Force -ErrorAction SilentlyContinue } catch {} }
+        }
+    }
+
+    It 'a run that ends in time is unchanged: success true, output kept, no time-limit flag' {
+        $fake = New-FakeClaude5708 'intime'
+        $prevPath = $env:PATH
+        try {
+            $env:PATH = "$fake;$prevPath"
+            $script:Model = 'sonnet'
+            $script:DryRun = $false
+            $script:LogDir = $fake
+            $script:MaxMinutes = 110
+            $script:ScriptStartTime = Get-Date
+            $script:TimeLimitWorktreePreserved = $false
+            $script:IterLogLines = New-Object System.Collections.ArrayList
+            $script:LogLines.Clear()
+            $r = Invoke-Claude -ModeId 'code' -Prompt 'do the thing' -WorkingDir $fake -MaxIter 1 -WatchdogDeadline ((Get-Date).AddSeconds(30))
+        } finally {
+            $env:PATH = $prevPath
+        }
+        $r.timeLimitHit | Should -BeFalse
+        $r.success | Should -BeTrue
+        $r.streamValid | Should -BeTrue
+        $r.output | Should -Match 'done in time'
+        $r.iterations | Should -Be 1
+    }
+
+    It 'after the time limit, escalation is skipped instead of launching a second model' {
+        $script:LogLines.Clear()
+        $r = Check-Escalation -Result ([pscustomobject]@{
+            success = $false; timeLimitHit = $true; resultSubtype = 'error_during_execution'
+            escalateToModel = $null; emptyResponseCount = 0; apiErrorInOutput = $false
+        }) -CurrentModel 'haiku'
+        $r | Should -BeNullOrEmpty
+        (($script:LogLines | ForEach-Object { "$_" }) -join "`n") | Should -Match 'Time limit reached — skip escalation'
+    }
+
+    It 'preserves uncommitted parent and submodule work on [UNFINISHED] commits; the next run with github-NNNN takes the branch over' {
+        $Fx = New-WatchdogFixture5708 'preserve'
+        $beforeParent = Get-Head5708 $Fx.Wt
+        $beforeSub = Get-Head5708 $Fx.Sub
+        Set-RepoText5708 $Fx.Sub 'base.txt' "changed by the model`n"
+        Set-RepoText5708 $Fx.Sub 'new-file.txt' "new unfinished work`n"
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent note left by model`n"
+
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        $script:ResetCalled = $false
+        $script:RecoveryBranchName = $null
+        $script:PhantomRescueRefused = $null
+        $script:PhantomRefusals = @()
+        $script:RescuedSubmoduleBranches = @()
+        $script:SkippedSubmoduleTips = @()
+        $script:LogLines.Clear()
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.NoChanges | Should -BeFalse
+        $res.Error | Should -BeNullOrEmpty
+        $res.Branch | Should -Be $Fx.Branch
+        $res.Commit | Should -Not -BeNullOrEmpty
+        $res.Commit | Should -Not -Be $beforeParent
+        $script:ResetCalled | Should -BeFalse
+
+        (($script:LogLines | ForEach-Object { "$_" }) -join "`n") | Should -Match 'left as committed locally'
+
+        $subSubject = (Invoke-Git5708 $Fx.Sub @('log', '-1', '--format=%s')) -join "`n"
+        $subSubject | Should -Match '\[UNFINISHED\]'
+        $parentSubject = (Invoke-Git5708 $Fx.Wt @('log', '-1', '--format=%s')) -join "`n"
+        $parentSubject | Should -Match '\[UNFINISHED\]'
+        $subHead = Get-Head5708 $Fx.Sub
+        $subHead | Should -Not -Be $beforeSub
+        $parentHead = Get-Head5708 $Fx.Wt
+        $pointer = ((Invoke-Git5708 $Fx.Wt @('rev-parse', 'HEAD:mcps/internal')) -join '').Trim()
+        $pointer | Should -Be $subHead
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Success | Should -BeTrue
+        $res.SubmoduleCommits[0].Commit | Should -Be $subHead
+        $res.SubmoduleCommits[0].Branch | Should -Not -BeNullOrEmpty
+        $res.SubmoduleCommits[0].Branch | Should -Not -Be 'main'
+        ((Invoke-Git5708 $Fx.Sub @('show', 'HEAD:new-file.txt')) -join "`n") | Should -Match 'new unfinished work'
+        ((Invoke-Git5708 $Fx.Sub @('show', 'HEAD:base.txt')) -join "`n") | Should -Match 'changed by the model'
+        ((Invoke-Git5708 $Fx.Wt @('show', 'HEAD:notes.txt')) -join "`n") | Should -Match 'parent note left by model'
+        $res.WhatLeft | Should -Match 'finish the task on this branch'
+        $res.WorktreePath | Should -Be $Fx.Wt
+
+        $found = Find-ExistingWorktree -TaskId 'github-5708'
+        $found | Should -Not -BeNullOrEmpty
+        $found.state | Should -Be 'resume'
+        $found.hasChanges | Should -BeTrue
+        $found.unfinished | Should -BeTrue
+        $found.branch | Should -Be $Fx.Branch
+        $found.worktreePath | Should -Be $Fx.Wt
+    }
+
+    It 'a run stopped by the time limit with nothing changed reports no changes and releases the claim' {
+        $Fx = New-WatchdogFixture5708 'nochanges'
+        $beforeParent = Get-Head5708 $Fx.Wt
+        $beforeSub = Get-Head5708 $Fx.Sub
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        $script:LogLines.Clear()
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeFalse
+        $res.NoChanges | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 0
+        (Get-Head5708 $Fx.Wt) | Should -Be $beforeParent
+        (Get-Head5708 $Fx.Sub) | Should -Be $beforeSub
+    }
+
+    It 'the prompt reaches the model as exact UTF-8 and its reply is read as UTF-8, whatever the console code page' {
+        $dir = Join-Path $script:Sandbox5708 'encoding'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $seen = Join-Path $dir 'stdin.bin'
+        # Raw bytes both ways: the fake model must not add an encoding of its own.
+        [System.IO.File]::WriteAllText((Join-Path $dir 'raw.ps1'), @"
+`$m = New-Object System.IO.MemoryStream
+[Console]::OpenStandardInput().CopyTo(`$m)
+[System.IO.File]::WriteAllBytes('$seen', `$m.ToArray())
+`$t = '{"type":"result","subtype":"success","result":"r' + [char]0xE9 + 'ponse ' + [char]0x2705 + '","session_id":"s-enc"}' + "``n"
+`$b = [System.Text.Encoding]::UTF8.GetBytes(`$t)
+`$o = [Console]::OpenStandardOutput(); `$o.Write(`$b, 0, `$b.Length); `$o.Flush()
+"@, (New-Object System.Text.UTF8Encoding($true)))
+        [System.IO.File]::WriteAllText((Join-Path $dir 'claude.cmd'), "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $dir 'raw.ps1')`"`r`n", [System.Text.Encoding]::ASCII)
+        $prompt = 'T' + [char]0xE2 + 'che ' + [char]0x2014 + ' fin ' + [char]0x2705
+        $prevPath = $env:PATH
+        $prevIn = $null; $prevOut = $null
+        try {
+            # The code page of a French Windows console. Without a console (some CI
+            # hosts) it cannot be set: the assertions hold under any code page.
+            try {
+                $prevIn = [Console]::InputEncoding; $prevOut = [Console]::OutputEncoding
+                [Console]::InputEncoding = [System.Text.Encoding]::GetEncoding(850)
+                [Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(850)
+            } catch {}
+            $env:PATH = "$dir;$prevPath"
+            $script:Model = 'sonnet'; $script:DryRun = $false; $script:LogDir = $dir
+            $script:MaxMinutes = 110; $script:ScriptStartTime = Get-Date
+            $script:TimeLimitWorktreePreserved = $false
+            $r = Invoke-Claude -ModeId 'code' -Prompt $prompt -WorkingDir $dir -MaxIter 1 -WatchdogDeadline ((Get-Date).AddSeconds(60))
+            $cpAfter = try { [Console]::InputEncoding.CodePage } catch { $null }
+        } finally {
+            $env:PATH = $prevPath
+            if ($prevIn) { try { [Console]::InputEncoding = $prevIn } catch {} }
+            if ($prevOut) { try { [Console]::OutputEncoding = $prevOut } catch {} }
+        }
+        $want = [BitConverter]::ToString([System.Text.Encoding]::UTF8.GetBytes($prompt))
+        [BitConverter]::ToString([System.IO.File]::ReadAllBytes($seen)) | Should -Be $want
+        $r.success | Should -BeTrue
+        $r.output | Should -Match ('r' + [char]0xE9 + 'ponse ' + [char]0x2705)
+        if ($prevIn) { $cpAfter | Should -Be 850 }
+    }
+
+    It 'a process older than the parent it names is not a descendant (reused PID); a younger one is' {
+        $p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', 'Start-Sleep -Seconds 60' -PassThru -WindowStyle Hidden
+        try {
+            $reused = @{ [int]$PID = (Get-Date).AddMinutes(10) }
+            Add-WorkerDescendant -Known $reused
+            $reused.ContainsKey([int]$p.Id) | Should -BeFalse
+            $real = @{ [int]$PID = (Get-Process -Id $PID).StartTime }
+            Add-WorkerDescendant -Known $real
+            $real.ContainsKey([int]$p.Id) | Should -BeTrue
+            # Same PID, another process: not a survivor of the tree.
+            @(Get-WorkerTreeSurvivor -Known @{ [int]$p.Id = $real[[int]$p.Id] }) | Should -Be @([int]$p.Id)
+            @(Get-WorkerTreeSurvivor -Known @{ [int]$p.Id = (Get-Date).AddHours(-3) }).Count | Should -Be 0
+        } finally { try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch {} }
+    }
+
+    It 'work the model committed itself is marked: the next run takes the branch over instead of removing it' {
+        $Fx = New-WatchdogFixture5708 'owncommit'
+        Set-RepoText5708 $Fx.Wt 'half.txt' "first half`n"
+        Invoke-Git5708 $Fx.Wt @('add', '--all') | Out-Null
+        Invoke-Git5708 $Fx.Wt @('commit', '--quiet', '-m', 'fix(x): first half, committed by the model') | Out-Null
+        $own = Get-Head5708 $Fx.Wt
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        # Witness: before the marker, this branch reads as disposable.
+        (Find-ExistingWorktree -TaskId 'github-5708').state | Should -Be 'clean'
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 0
+        $res.Commit | Should -Be (Get-Head5708 $Fx.Wt)
+        ((Invoke-Git5708 $Fx.Wt @('rev-parse', 'HEAD~1')) -join '').Trim() | Should -Be $own
+        @(Invoke-Git5708 $Fx.Wt @('diff', '--name-only', 'HEAD~1', 'HEAD')).Count | Should -Be 0
+        $found = Find-ExistingWorktree -TaskId 'github-5708'
+        $found.state | Should -Be 'resume'
+        $found.unfinished | Should -BeTrue
+
+        # A second stop with nothing new does not pile markers up.
+        $again = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $again.Preserved | Should -BeTrue
+        $again.Commit | Should -Be $res.Commit
+    }
+
+    It 'submodule work the model committed on a detached HEAD gets a branch, and the record names it' {
+        $Fx = New-WatchdogFixture5708 'subowncommit'
+        ((Invoke-Git5708 $Fx.Sub @('branch', '--show-current')) -join '').Trim() | Should -BeNullOrEmpty
+        Set-RepoText5708 $Fx.Sub 'half.txt' "submodule half`n"
+        Invoke-Git5708 $Fx.Sub @('add', '--all') | Out-Null
+        Invoke-Git5708 $Fx.Sub @('commit', '--quiet', '-m', 'fix(x): submodule half, committed by the model') | Out-Null
+        $own = Get-Head5708 $Fx.Sub
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Commit | Should -Be $own
+        $res.SubmoduleCommits[0].Branch | Should -Match '^worker-unfinished/github-5708-'
+        ((Invoke-Git5708 $Fx.Sub @('rev-parse', $res.SubmoduleCommits[0].Branch)) -join '').Trim() | Should -Be $own
+        ((Invoke-Git5708 $Fx.Wt @('rev-parse', 'HEAD:mcps/internal')) -join '').Trim() | Should -Be $own
+        (Find-ExistingWorktree -TaskId 'github-5708').state | Should -Be 'resume'
+
+        # Stopped again with nothing new: the parent already points at that commit.
+        $again = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $again.Error | Should -BeNullOrEmpty
+        $again.Preserved | Should -BeTrue
+        $again.Commit | Should -Be $res.Commit
+        $again.SubmoduleCommits[0].Branch | Should -Be $res.SubmoduleCommits[0].Branch
+    }
+
+    It 'the issue verdict says stopped by the time limit (never PASS), includes branch/left, and releases or holds as measured' {
+        $shimDir = Join-Path $script:Sandbox5708 'ghshim'
+        New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+        $capture = Join-Path $script:Sandbox5708 'gh-body-capture.md'
+        $ghBat = @"
+@echo off
+:loop
+if "%~1"=="" goto done
+if /i "%~1"=="--body-file" (
+  if not "%~2"=="" copy /y "%~2" "%GH_BODY_CAPTURE_5708%" >nul
+)
+shift
+goto loop
+:done
+exit /b 0
+"@ -replace "`r?`n", "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $shimDir 'gh.cmd'), $ghBat, [System.Text.Encoding]::ASCII)
+        $prevPath = $env:PATH
+        $prevCapture = $env:GH_BODY_CAPTURE_5708
+        try {
+            $env:PATH = "$shimDir;$prevPath"
+            $env:GH_BODY_CAPTURE_5708 = $capture
+            $script:ClaimLane = 'myia-web2:roo-extensions'
+            $script:RecoveryBranchName = $null
+            $script:PhantomRescueRefused = $null
+            $script:PhantomRefusals = @()
+            $script:RescuedSubmoduleBranches = @()
+            $script:SkippedSubmoduleTips = @()
+
+            $presNo = [pscustomobject]@{
+                Preserved = $false; NoChanges = $true; Error = $null; StopFailed = $false
+                Branch = ''; Commit = ''; WorktreePath = 'C:\wt'; SubmoduleCommits = @(); WhatLeft = ''
+            }
+            Mark-TaskAsComplete -Task @{ source = 'github'; issueNumber = 9991; id = 'github-5708' } `
+                -Success $false -TimeLimitHit $true -TimeLimitPreservation $presNo
+            $bodyNo = Get-Content -LiteralPath $capture -Raw
+            $bodyNo | Should -Match '\[RESULT\] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit'
+            $bodyNo | Should -Match 'claim released'
+            $bodyNo | Should -Not -Match '\[CLAIMED\]'
+            $bodyNo | Should -Not -Match '\bPASS\b'
+
+            $presYes = [pscustomobject]@{
+                Preserved = $true; NoChanges = $false; Error = $null; StopFailed = $false
+                Branch = 'wt/5708-web2-x'; Commit = 'abcdef1234567890'; WorktreePath = 'C:\wt-x'
+                SubmoduleCommits = @([pscustomobject]@{ Success = $true; Path = 'mcps/internal'; Branch = 'worker-unfinished/x'; Commit = '1234567890abcdef' })
+                WhatLeft = 'finish the task on this branch; the model was stopped mid-work by the time limit'
+            }
+            Mark-TaskAsComplete -Task @{ source = 'github'; issueNumber = 9992; id = 'github-5708' } `
+                -Success $false -TimeLimitHit $true -TimeLimitPreservation $presYes
+            $bodyYes = Get-Content -LiteralPath $capture -Raw
+            $bodyYes | Should -Match 'INTERRUPTED — stopped by the time limit'
+            $bodyYes | Should -Match 'wt/5708-web2-x'
+            $bodyYes | Should -Match 'abcdef12'
+            $bodyYes | Should -Match 'worker-unfinished/x'
+            $bodyYes | Should -Match 'What is left: finish the task on this branch'
+            $bodyYes | Should -Match '\[CLAIMED\] myia-web2:roo-extensions -- held'
+            $bodyYes | Should -Not -Match '\bPASS\b'
+        } finally {
+            $env:PATH = $prevPath
+            if ($null -eq $prevCapture) { Remove-Item Env:GH_BODY_CAPTURE_5708 -ErrorAction SilentlyContinue }
+            else { $env:GH_BODY_CAPTURE_5708 = $prevCapture }
+        }
+    }
+
+    It 'static wiring: never reports success on timeout, guard skips cleanup, report and comment carry the phrase' {
+        $script:src | Should -Match 'timeLimitHit = \$TimedOut'
+        $script:src | Should -Match 'success = \$StreamValid.*?-and \(-not \$TimedOut\)'
+        $script:src | Should -Match 'if \(\$Result\.timeLimitHit\) \{\s*Write-Log "Time limit reached'
+        $script:src | Should -Match 'ARRÊTÉ — stopped by the time limit \(never success\)'
+        $script:src | Should -Match 'if \(\$script:TimeLimitWorktreePreserved\) \{'
+        $script:src | Should -Match 'if \(\$TaskId -match ''\(\?:issue\|github\)-\(\\d\+\)'''
+    }
+
+    # --- #5708 follow-up (independent review, 23/12) ---
+
+    It 'a model that never reads stdin cannot freeze the run: the deadline is still enforced' {
+        $dir = Join-Path $script:Sandbox5708 'noread'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $bat = @"
+@echo off
+ping -n 120 127.0.0.1 >nul
+exit /b 0
+"@ -replace "`r?`n", "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $dir 'claude.cmd'), $bat, [System.Text.Encoding]::ASCII)
+        $prevPath = $env:PATH
+        try {
+            $env:PATH = "$dir;$prevPath"
+            $script:Model = 'sonnet'
+            $script:DryRun = $false
+            $script:LogDir = $dir
+            $script:MaxMinutes = 110
+            $script:ScriptStartTime = Get-Date
+            $script:TimeLimitWorktreePreserved = $false
+            $script:IterLogLines = New-Object System.Collections.ArrayList
+            $script:LogLines.Clear()
+            $bigPrompt = ('x' * 200000)
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $r = Invoke-Claude -ModeId 'code' -Prompt $bigPrompt -WorkingDir $dir -MaxIter 1 -WatchdogDeadline ((Get-Date).AddSeconds(5))
+            $sw.Stop()
+        } finally {
+            $env:PATH = $prevPath
+        }
+        $r.timeLimitHit | Should -BeTrue
+        $r.success | Should -BeFalse
+        $sw.Elapsed.TotalSeconds | Should -BeLessThan 30
+        (($script:LogLines | ForEach-Object { "$_" }) -join "`n") | Should -Match 'stopped by the time limit'
+    }
+
+    It 'the [UNFINISHED] commit never carries a secret file, and the secret stays on disk' {
+        $Fx = New-WatchdogFixture5708 'secrets'
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent note left by model`n"
+        Set-RepoText5708 $Fx.Wt 'secret.key' "-----BEGIN PRIVATE KEY-----`n"
+        # The model already indexed the secret before the time limit hit.
+        Invoke-Git5708 $Fx.Wt @('add', '-f', 'secret.key') | Out-Null
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        $script:LogLines.Clear()
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $names = ((Invoke-Git5708 $Fx.Wt @('show', '--name-only', '--format=', 'HEAD')) -join "`n")
+        $names | Should -Not -Match 'secret\.key'
+        $names | Should -Match 'notes\.txt'
+        Test-Path -LiteralPath (Join-Path $Fx.Wt 'secret.key') | Should -BeTrue
+    }
+
+    # --- #5755: an empty submodule is not the parent repository ---
+
+    It '#5755: an empty submodule is skipped with one INFO line; only the populated one and the parent get commits' {
+        $Fx = New-WatchdogFixture5708 'empty-submodule' -EmptySubmodule
+        $beforeParent = Get-Head5708 $Fx.Wt
+        $beforeSub = Get-Head5708 $Fx.Sub
+        $empty = Join-Path $Fx.Wt 'mcps/empty'
+        Test-Path -LiteralPath $empty | Should -BeTrue
+        (Get-ChildItem -LiteralPath $empty -Force | Measure-Object).Count | Should -Be 0
+        $parentTop = (@(Invoke-Git5708 $Fx.Wt @('rev-parse', '--show-toplevel'))[-1]).Trim()
+        $emptyTop = (@(Invoke-Git5708 $empty @('rev-parse', '--show-toplevel'))[-1]).Trim()
+        $emptyTop | Should -Be $parentTop
+        Set-RepoText5708 $Fx.Sub 'base.txt' "populated submodule unfinished work`n"
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent unfinished work`n"
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5755' }
+        $script:LogLines.Clear()
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Path | Should -Be 'mcps/internal'
+        $res.SubmoduleCommits[0].Success | Should -BeTrue
+        (Get-Head5708 $Fx.Sub) | Should -Not -Be $beforeSub
+        (Get-Head5708 $Fx.Wt) | Should -Not -Be $beforeParent
+        ((Invoke-Git5708 $Fx.Wt @('show', '--name-only', '--format=', 'HEAD')) -join "`n") | Should -Match 'notes\.txt'
+        $infos = @($script:LogLines | Where-Object { $_ -match "^\[INFO\].*mcps/empty.*not checked out" })
+        $infos.Count | Should -Be 1
+        (Get-ChildItem -LiteralPath $empty -Force | Measure-Object).Count | Should -Be 0
+    }
+
+    It '#5755: a populated submodule whose state is unreadable still reports an error (no silent skip)' {
+        $Fx = New-WatchdogFixture5708 'unreadable-submodule'
+        Set-RepoText5708 $Fx.Sub 'base.txt' "uncommitted work`n"
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent work`n"
+        $realGit = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+        $shimDir = Join-Path $script:Sandbox5708 'unreadable-git-shim'
+        New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+        $shim = @"
+@echo off
+echo %* | findstr /C:"status --porcelain" >nul
+if not errorlevel 1 exit /b 128
+"$realGit" %*
+exit /b %ERRORLEVEL%
+"@
+        [System.IO.File]::WriteAllText((Join-Path $shimDir 'git.cmd'), ($shim -replace "`r?`n", "`r`n"), [System.Text.Encoding]::ASCII)
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5755' }
+        $script:LogLines.Clear()
+        $prevPath = $env:PATH
+        try {
+            $env:PATH = "$shimDir;$prevPath"
+            $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        } finally { $env:PATH = $prevPath }
+
+        $res.Preserved | Should -BeFalse
+        $res.Error | Should -Match 'mcps/internal: state unreadable'
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Success | Should -BeFalse
+        @($script:LogLines | Where-Object { $_ -match 'not checked out' }).Count | Should -Be 0
+    }
+
+    It 'a preservation commit that fails is reported as an error, never as preserved' {
+        $Fx = New-WatchdogFixture5708 'hookfail'
+        $hooksDir = Join-Path $Fx.Parent '.git/hooks'
+        New-Item -ItemType Directory -Path $hooksDir -Force | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $hooksDir 'pre-commit'), "#!/bin/sh`nexit 1`n", [System.Text.Encoding]::ASCII)
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent note left by model`n"
+        $beforeParent = Get-Head5708 $Fx.Wt
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5708' }
+        $script:LogLines.Clear()
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        $res.Preserved | Should -BeFalse
+        $res.NoChanges | Should -BeFalse
+        $res.Error | Should -Match 'commit was not created'
+        (Get-Head5708 $Fx.Wt) | Should -Be $beforeParent
+    }
+}

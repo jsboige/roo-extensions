@@ -11,7 +11,9 @@ Ce que cet instrument verifie, par arbre npm du depot (lecture seule, aucun appe
   1. l'arbre INSTALLE est-il reproductible depuis son LOCKFILE ? (`node_modules/vitest` vs
      l'entree `node_modules/vitest` du lockfile qui governe l'arbre)
   2. la version INSTALLEE satisfait-elle la plage DECLAREE du `package.json` ?
-     (`4.1.4` installe sous une plage `^3.2.4` = arbre non reproductible)
+     (`4.1.4` installe sous une plage `^3.2.4` = arbre non reproductible). Les plages caret
+     suivent la SEMANTIQUE npm : `^0.2.3` = `>=0.2.3 <0.3.0` (borne haute sur la mineure),
+     `^0.0.3` = `>=0.0.3 <0.0.4` (borne haute sur le patch).
   3. la PAIRE est-elle coherente ? `vitest` et `@vitest/runner` sortent en version lockstep
      (3.2.4 / 3.2.4, 3.2.7 / 3.2.7) ; un runner resolu dans une autre version que le vitest
      installe est un ECART de l'arbre (les deux copies ne sont alors pas interchangeables).
@@ -134,14 +136,25 @@ def find_up(start, rel):
 
 
 def parse_range(spec):
-    """Plage simple -> (bas, haut_inclusif) ; None si la plage n'est pas triviale (on ne juge pas)."""
+    """Plage simple -> (bas, haut_inclusif) ; None si la plage n'est pas triviale (on ne juge pas).
+
+    Le caret suit la SEMANTIQUE npm, qui n'est pas « majeure + 1 » :
+      ^1.2.3  ->  >=1.2.3 <2.0.0
+      ^0.2.3  ->  >=0.2.3 <0.3.0   (majeure 0 : la borne haute est sur la MINEURE)
+      ^0.0.3  ->  >=0.0.3 <0.0.4   (majeure ET mineure 0 : la borne haute est sur le PATCH)
+    Une borne haute « majeure + 1 » sur une majeure 0 accepterait toute la serie 0.x.
+    """
     if not isinstance(spec, str):
         return None
     spec = spec.strip()
     m = re.match(r"^\^(\d+)\.(\d+)\.(\d+)$", spec)
     if m:
         major, minor, patch = (int(x) for x in m.groups())
-        return (major, minor, patch), (major + 1, 0, 0), False
+        if major == 0:
+            high = (0, 0, patch + 1) if minor == 0 else (0, minor + 1, 0)
+        else:
+            high = (major + 1, 0, 0)
+        return (major, minor, patch), high, False
     m = re.match(r"^~(\d+)\.(\d+)\.(\d+)$", spec)
     if m:
         major, minor, patch = (int(x) for x in m.groups())
@@ -354,6 +367,12 @@ def selftest():
     pair_tree = make_tree("pair-tree", "3.2.7", "3.2.4", "3.2.7", "3.2.7")
     empty_tree = make_tree("empty-tree", None, None, "3.2.4", "^3.2.4")
     scopeless_tree = make_tree("scopeless-tree", "1.0.0", "1.0.0", None, "1.0.0")
+    # caret sur une MAJEURE 0 : npm borne la plage sur la mineure (^0.2.3 -> <0.3.0), pas sur
+    # la majeure. Un 0.9.0 sous « ^0.2.3 » est donc HORS plage (#5748).
+    caret0_ok_tree = make_tree("caret0-ok-tree", "0.2.9", "0.2.9", "0.2.9", "^0.2.3")
+    caret0_bad_tree = make_tree("caret0-bad-tree", "0.9.0", "0.9.0", "0.9.0", "^0.2.3")
+    # ^0.0.x : npm borne sur le PATCH (^0.0.3 -> <0.0.4).
+    caret00_bad_tree = make_tree("caret00-bad-tree", "0.0.4", "0.0.4", "0.0.4", "^0.0.3")
     # lockfile etranger : un enfant sans lockfile propre ne DOIT pas heriter celui d'un parent
     # sans lien de workspaces.
     foreign_tree = make_tree("foreign-tree", "3.2.4", "3.2.4", "9.9.9", "3.2.4")
@@ -373,12 +392,33 @@ def selftest():
         (pair_tree, "PAIR-MISMATCH"),
         (empty_tree, "NO-INSTALL"),
         (scopeless_tree, "OK"),
+        (caret0_ok_tree, "OK"),
+        (caret0_bad_tree, "UNSATISFIED"),
+        (caret00_bad_tree, "UNSATISFIED"),
     ]
     for tree, expected in cases:
         got = check_tree(tree)
         if got["state"] != expected:
             failures.append("%s : attendu %s, obtenu %s (%s)"
                             % (os.path.basename(tree), expected, got["state"], got["detail"]))
+
+    # caret sur majeure 0 : la borne haute suit npm, pas « majeure + 1 » (#5748).
+    caret_cases = [
+        ("0.2.3", "^0.2.3", True),
+        ("0.2.9", "^0.2.3", True),
+        ("0.3.0", "^0.2.3", False),
+        ("0.9.0", "^0.2.3", False),
+        ("1.0.0", "^0.2.3", False),
+        ("0.0.3", "^0.0.3", True),
+        ("0.0.4", "^0.0.3", False),
+        ("3.2.9", "^3.2.4", True),
+        ("4.0.0", "^3.2.4", False),
+    ]
+    for version, spec, expected in caret_cases:
+        got = satisfies(version, spec)
+        if got is not expected:
+            failures.append("satisfies(%r, %r) = %r, attendu %r"
+                            % (version, spec, got, expected))
 
     for bad in (bad_lock_tree, bad_pkg_tree):
         got = check_tree(bad)
@@ -403,8 +443,8 @@ def selftest():
         for f in failures:
             print("ECHEC selftest : %s" % f)
         return 1
-    print("[SELFTEST] PASS — OK (exact + caret) / DRIFT / PAIR-MISMATCH / NO-INSTALL / "
-          "UNREADABLE detectes ; lockfile etranger ecarte")
+    print("[SELFTEST] PASS — OK (exact + caret + caret sur majeure 0) / DRIFT / PAIR-MISMATCH / "
+          "NO-INSTALL / UNREADABLE detectes ; lockfile etranger ecarte")
     return 0
 
 

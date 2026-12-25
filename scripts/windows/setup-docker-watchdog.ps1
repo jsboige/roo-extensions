@@ -83,7 +83,8 @@ try {
     # Test the task immediately
     Write-Host "🔍 Running test check..." -ForegroundColor Yellow
     Start-Sleep -Seconds 2  # Brief delay
-    & $ScriptPath -Verbose
+    # -DryRun: a check made during the installation must not restart Docker or WSL (#5719).
+    & $ScriptPath -DryRun -Verbose
 
     Write-Host "`n✅ Setup completed!" -ForegroundColor Green
     Write-Host "The watchdog will run automatically every $IntervalMinutes minutes." -ForegroundColor Gray

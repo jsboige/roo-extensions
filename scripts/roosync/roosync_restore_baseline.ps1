@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
     Script PowerShell autonome pour restaurer une baseline RooSync depuis un tag Git ou une sauvegarde

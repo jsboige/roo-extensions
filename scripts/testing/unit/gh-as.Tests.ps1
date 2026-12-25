@@ -16,11 +16,27 @@
 #   5. l'environnement de l'appelant est restaure (GH_TOKEN/GITHUB_TOKEN) et la
 #      lecture du credential stocke voit GH_TOKEN vide meme si l'appelant en a un ;
 #   6. aucun `gh auth switch`/`login` n'est jamais appele (le shim le journalise
-#      FORBIDDEN et sort 99).
+#      FORBIDDEN et sort 99) ;
+#   7. garde des comptes masques (#5494) : avant une commande qui ECRIT, une requete
+#      SANS jeton sur /users/<compte> -- 404 -> refus 65, rien n'est execute, le
+#      message nomme un compte affiche ; 200 -> la commande passe sans avertissement ;
+#      toute autre reponse, pas de reseau compris -> la commande passe, avec UNE ligne
+#      d'avertissement ; une lecture n'est jamais refusee ni sonde ; GH_AS_ALLOW_HIDDEN=1
+#      force. Le compte sonde est `hidden` (repond 404 quand Set-ProbeAnswer le liste).
 #
 # Le faux gh journalise `gh_token_env=set|unset` (jamais la valeur du jeton).
 # Accounts : alice -> alice ; eve -> le jeton d'eve resout vers `mallory` (mismatch) ;
-# dud -> jeton que /user refuse (identite non assertable) ; ghost -> aucun credential.
+# dud -> jeton que /user refuse (identite non assertable) ; ghost -> aucun credential ;
+# hidden -> compte sain, masque sur GitHub quand le faux curl le liste.
+# Le faux curl (curl.ps1 sous Windows, script sh sous POSIX) journalise l'URL dans
+# curl.log et repond selon hidden.txt et curl.mode (ok | 403 | down). Il ecrit sa
+# reponse dans le pipeline (Write-Output), jamais [Console]::Write : un ecran direct
+# echappe a la capture. Cote bash, Invoke-WithPath pointe BASH_ENV vers le shim
+# (Git Bash place /mingw64/bin avant le PATH herite ; le chemin y est ecrit en forme
+# MSYS `/c/...`, `C:/...` serait coupe au deux-points).
+# stdout/stderr sont captures par Invoke-SplitCall : cmd.exe sous Windows, sinon la
+# redirection de PowerShell 5.1 reecrit la premiere ligne stderr en error record
+# (CategoryInfo cite le texte -> une ligne d'avertissement se compte deux).
 #
 # Portabilite : tourne sur powershell.exe 5.1 (sieges Windows) et pwsh/ubuntu (CI,
 # job unit-pester). Le faux gh est un gh.ps1 sous Windows (resolu avant tout .exe,
@@ -92,13 +108,14 @@ BeforeAll {
     }
     $script:BashExe = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
 
-    $script:Tokens = @('tok_alice_FAKE_0001', 'tok_bob_FAKE_0002', 'tok_eve_FAKE_0003', 'tok_dud_FAKE_0004', 'tok_bot_FAKE_0005')
+    $script:Tokens = @('tok_alice_FAKE_0001', 'tok_bob_FAKE_0002', 'tok_eve_FAKE_0003', 'tok_dud_FAKE_0004', 'tok_bot_FAKE_0005', 'tok_hidden_FAKE_0006')
     $script:AccountsText = @(
         'alice|tok_alice_FAKE_0001|alice'
         'bob|tok_bob_FAKE_0002|bob'
         'eve|tok_eve_FAKE_0003|mallory'
         'dud|tok_dud_FAKE_0004|'
         'coursia-lane[bot]|tok_bot_FAKE_0005|coursia-lane[bot]'
+        'hidden|tok_hidden_FAKE_0006|hidden'
     ) -join "`n"
     $script:CreatedDirs = @()
 
@@ -164,6 +181,32 @@ if ($argv.Count -ge 1 -and $argv[0] -eq 'fail') { exit 7 }
 exit 0
 '@
             [IO.File]::WriteAllText((Join-Path $dir 'gh.ps1'), $shim, [Text.UTF8Encoding]::new($false))
+
+            # Faux curl (#5494) : l'enveloppe resout `curl` en Application ou
+            # ExternalScript (jamais l'alias Invoke-WebRequest de PowerShell 5.1), donc
+            # un curl.ps1 du repertoire du shim passe avant tout curl.exe du PATH.
+            $curlShim = @'
+$ErrorActionPreference = 'Continue'
+$dir = $PSScriptRoot
+$argv = @($args | ForEach-Object { "$_" })
+$url = $argv | Where-Object { $_ -match '^https://api\.github\.com/users/' } | Select-Object -Last 1
+[IO.File]::AppendAllText((Join-Path $dir 'curl.log'), ('CALL users-probe ' + "$url" + "`n"))
+$modeFile = Join-Path $dir 'curl.mode'
+$mode = if (Test-Path -LiteralPath $modeFile) { "$(Get-Content -LiteralPath $modeFile -Raw)".Trim() } else { 'ok' }
+if ($mode -eq 'down') { exit 6 }
+if ($mode -eq '403') { Write-Output '403'; exit 0 }
+$login = "$url".Substring('https://api.github.com/users/'.Length).Replace('%5B', '[').Replace('%5D', ']')
+$hidden = @()
+$hiddenFile = Join-Path $dir 'hidden.txt'
+if (Test-Path -LiteralPath $hiddenFile) { $hidden = @(Get-Content -LiteralPath $hiddenFile | Where-Object { $_ }) }
+$answer = '200'
+foreach ($h in $hidden) { if ($h -ieq $login) { $answer = '404' } }
+# Write-Output, never [Console]::Write: the wrapper captures what the pipeline
+# yields; a console write goes straight to the handle and the capture is empty.
+Write-Output $answer
+exit 0
+'@
+            [IO.File]::WriteAllText((Join-Path $dir 'curl.ps1'), $curlShim, [Text.UTF8Encoding]::new($false))
         }
         else {
             $template = @'
@@ -227,6 +270,47 @@ exit 0
             [IO.File]::WriteAllText($ghPath, $body, [Text.Encoding]::ASCII)
             if ($script:HostIsWindows) { & $script:BashExe -c "chmod +x '$posixDir/gh'" }
             else { & chmod +x $ghPath }
+
+            # Faux curl (#5494) : journalise l'URL demandee (jamais un jeton) et repond
+            # selon hidden.txt (logins qui repondent 404) et curl.mode (ok | 403 | down).
+            # Jamais `grep -iF` : le grep 3.0 de Git pour Windows s'arrete (134) sur -i avec -F
+            # (mesure sur ai-01, git 2.50.1) ; la casse est pliee par tr.
+            $curlTemplate = @'
+#!/bin/sh
+DIR='__DIR__'
+url=''
+for a in "$@"; do
+    case "$a" in https://api.github.com/users/*) url="$a" ;; esac
+done
+printf 'CALL users-probe %s\n' "$url" >> "$DIR/curl.log"
+mode=ok
+if [ -f "$DIR/curl.mode" ]; then mode=$(cat "$DIR/curl.mode"); fi
+if [ "$mode" = 'down' ]; then exit 6; fi
+if [ "$mode" = '403' ]; then printf '403'; exit 0; fi
+login="${url##*/}"
+login=$(printf '%s' "$login" | sed 's/%5B/[/g; s/%5D/]/g' | tr 'A-Z' 'a-z')
+if [ -f "$DIR/hidden.txt" ] && tr 'A-Z' 'a-z' < "$DIR/hidden.txt" | grep -Fx -- "$login" >/dev/null 2>&1; then
+    printf '404'
+else
+    printf '200'
+fi
+exit 0
+'@
+            $curlPath = Join-Path $dir 'curl'
+            $curlBody = ($curlTemplate.Replace('__DIR__', $posixDir) -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+            [IO.File]::WriteAllText($curlPath, $curlBody, [Text.Encoding]::ASCII)
+            if ($script:HostIsWindows) { & $script:BashExe -c "chmod +x '$posixDir/curl'" }
+            else { & chmod +x $curlPath }
+            # Git Bash puts /mingw64/bin and /usr/bin BEFORE every inherited PATH
+            # (measured on the seat), so PATH alone cannot put the fake curl first.
+            # bash sources $BASH_ENV before a non-interactive script: Invoke-WithPath
+            # points it here for the duration of the call. The directory goes in in
+            # the form bash reads a PATH: `C:/x` would be cut at the colon.
+            $msysDir = $posixDir
+            if ($posixDir -match '^(?<drive>[A-Za-z]):/(?<rest>.*)$') {
+                $msysDir = '/' + $Matches['drive'].ToLowerInvariant() + '/' + $Matches['rest']
+            }
+            [IO.File]::WriteAllText((Join-Path $dir 'bash-env.sh'), "PATH='$msysDir':`"`$PATH`"`n", [Text.Encoding]::ASCII)
         }
         return [pscustomobject]@{ Dir = $dir; Log = (Join-Path $dir 'calls.log') }
     }
@@ -238,16 +322,52 @@ exit 0
     function Invoke-WithPath {
         param([string]$PathValue, [scriptblock]$Body)
         $saved = $env:PATH
+        $savedBashEnv = $env:BASH_ENV
+        $shimDir = ($PathValue -split [IO.Path]::PathSeparator)[0]
+        $bashEnvFile = Join-Path $shimDir 'bash-env.sh'
         try {
             $env:PATH = $PathValue
+            # A sh-only shim carries bash-env.sh (see New-FakeBin): bash sources it
+            # before running the wrapper, putting the fake curl ahead of /mingw64/bin.
+            if (Test-Path -LiteralPath $bashEnvFile) { $env:BASH_ENV = $bashEnvFile }
             & $Body
         }
-        finally { $env:PATH = $saved }
+        finally {
+            $env:PATH = $saved
+            if ($null -eq $savedBashEnv) { Remove-Item -LiteralPath Env:BASH_ENV -ErrorAction SilentlyContinue }
+            else { $env:BASH_ENV = $savedBashEnv }
+        }
     }
 
     function Get-CallLog([string]$LogPath) {
         if (-not (Test-Path -LiteralPath $LogPath)) { return '' }
         return (Get-Content -LiteralPath $LogPath -Raw)
+    }
+
+    # --- garde des comptes masques (#5494) -----------------------------------
+    # Reponse du faux curl : Hidden = logins qui repondent 404 ; Mode = ok | 403 | down.
+    function Set-ProbeAnswer {
+        param([string]$Dir, [string[]]$Hidden = @(), [ValidateSet('ok', '403', 'down')][string]$Mode = 'ok')
+        $lines = if ($Hidden.Count -gt 0) { ($Hidden -join "`n") + "`n" } else { '' }
+        [IO.File]::WriteAllText((Join-Path $Dir 'hidden.txt'), $lines, [Text.Encoding]::ASCII)
+        [IO.File]::WriteAllText((Join-Path $Dir 'curl.mode'), "$Mode`n", [Text.Encoding]::ASCII)
+    }
+
+    # URLs demandees au faux curl, dans l'ordre (vide = aucune requete).
+    function Get-ProbeUrls([string]$Dir) {
+        $path = Join-Path $Dir 'curl.log'
+        if (-not (Test-Path -LiteralPath $path)) { return @() }
+        return @(Get-Content -LiteralPath $path | Where-Object { $_ } | ForEach-Object { $_ -replace '^CALL users-probe ', '' })
+    }
+
+    function Invoke-Wrapper {
+        param([string]$Kind, [string]$Account, [string[]]$GhArgs, [string]$ErrFile)
+        if ($Kind -eq 'ps1') {
+            if ($ErrFile) { return Invoke-GhAsPs1Split -Account $Account -GhArgs $GhArgs -ErrFile $ErrFile }
+            return Invoke-GhAsPs1 -Account $Account -GhArgs $GhArgs
+        }
+        if ($ErrFile) { return Invoke-GhAsShSplit -Account $Account -GhArgs $GhArgs -ErrFile $ErrFile }
+        return Invoke-GhAsSh -Account $Account -GhArgs $GhArgs
     }
 
     # EAP Continue local : sous 5.1 EAP=Stop, le stderr d'un natif redirige est
@@ -263,15 +383,44 @@ exit 0
         return [pscustomobject]@{ Code = $code; Out = ($lines -join "`n") }
     }
 
+    # Runs an executable with stdout and stderr captured in two files, as the text
+    # the program writes. On Windows PowerShell 5.1 a native command's `2> file` is
+    # NOT raw (measured on the seat): the first stderr line comes as a decorated
+    # error record (`bash.exe : <text>`, `+ CategoryInfo` quoting the text,
+    # `+ FullyQualifiedErrorId`), so one warning line read as two. cmd.exe's
+    # redirection does not reword. No argument may carry a double quote, a percent
+    # sign or a newline: the line is quoted for cmd.exe, not escaped.
+    function Invoke-SplitCall {
+        param(
+            [Parameter(Mandatory)][string]$Exe,
+            [string[]]$Arguments = @(),
+            [Parameter(Mandatory)][string]$OutFile,
+            [Parameter(Mandatory)][string]$ErrFile
+        )
+        $ErrorActionPreference = 'Continue'
+        foreach ($item in @($Exe) + @($Arguments) + @($OutFile, $ErrFile)) {
+            if ("$item" -match '["%\r\n]') {
+                throw "Invoke-SplitCall: a double quote, a percent sign or a newline cannot be passed through cmd.exe ('$item')."
+            }
+        }
+        if ($script:HostIsWindows) {
+            $line = (@(@($Exe) + @($Arguments) | ForEach-Object { '"' + "$_" + '"' }) -join ' ') + " 2>`"$ErrFile`" 1>`"$OutFile`""
+            & "$env:SystemRoot\System32\cmd.exe" /d /s /c $line | Out-Null
+            $code = $LASTEXITCODE
+        }
+        else {
+            $null = @(& $Exe @Arguments 2> $ErrFile > $OutFile)
+            $code = $LASTEXITCODE
+        }
+        $stdout = if (Test-Path -LiteralPath $OutFile) { @(Get-Content -LiteralPath $OutFile | ForEach-Object { "$_" }) } else { @() }
+        $stderr = if (Test-Path -LiteralPath $ErrFile) { Get-Content -LiteralPath $ErrFile -Raw } else { '' }
+        return [pscustomobject]@{ Code = $code; Stdout = ($stdout -join "`n"); Stderr = "$stderr" }
+    }
+
     function Invoke-GhAsPs1Split {
         param([string]$Account, [string[]]$GhArgs = @(), [string]$ErrFile)
-        $ErrorActionPreference = 'Continue'
         $all = @('-NoProfile', '-File', $script:GhAsPs1, '-Account', $Account) + $GhArgs
-        $stdout = @(& $script:HostExe @all 2> $ErrFile | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-        $stderr = ''
-        if (Test-Path -LiteralPath $ErrFile) { $stderr = Get-Content -LiteralPath $ErrFile -Raw }
-        return [pscustomobject]@{ Code = $code; Stdout = ($stdout -join "`n"); Stderr = "$stderr" }
+        return Invoke-SplitCall -Exe $script:HostExe -Arguments $all -OutFile "$ErrFile.stdout" -ErrFile $ErrFile
     }
 
     function Invoke-GhAsSh {
@@ -287,13 +436,8 @@ exit 0
 
     function Invoke-GhAsShSplit {
         param([string]$Account, [string[]]$GhArgs = @(), [string]$ErrFile)
-        $ErrorActionPreference = 'Continue'
         $all = @(($script:GhAsSh -replace '\\', '/'), $Account) + $GhArgs
-        $stdout = @(& $script:BashExe @all 2> $ErrFile | ForEach-Object { "$_" })
-        $code = $LASTEXITCODE
-        $stderr = ''
-        if (Test-Path -LiteralPath $ErrFile) { $stderr = Get-Content -LiteralPath $ErrFile -Raw }
-        return [pscustomobject]@{ Code = $code; Stdout = ($stdout -join "`n"); Stderr = "$stderr" }
+        return Invoke-SplitCall -Exe $script:BashExe -Arguments $all -OutFile "$ErrFile.stdout" -ErrFile $ErrFile
     }
 
     function Invoke-ChildScript {
@@ -663,6 +807,219 @@ echo "DRIVER_GITHUB_TOKEN=$GITHUB_TOKEN"
         $log = Get-CallLog $bin.Log
         $log | Should -Not -Match 'FORBIDDEN'
         $log | Should -Not -Match 'auth (switch|login|logout)'
+    }
+}
+
+Describe 'hidden-account guard (#5494, decision 8003220179)' {
+    # What a HIDDEN account posts is invisible to the other lanes. Before a command
+    # that WRITES, each wrapper asks GitHub without a token (GET /users/<account>):
+    # 404 -> refused, 65, nothing run; 200 -> the command runs; any other answer, no
+    # network included -> the command runs, with ONE warning line. A read is never
+    # refused and never asked about.
+    foreach ($kind in @('ps1', 'sh')) {
+        # -Foreach hands the value fixed at discovery to BeforeEach/It/AfterEach at run
+        # time (measured, Pester 6.1): the loop variable itself is empty inside an It.
+        Context "$kind wrapper" -Foreach @{ Kind = $kind } -Skip:($kind -eq 'sh' -and -not $haveBash) {
+            BeforeEach {
+                $bin = New-FakeBin -Kind $Kind
+                Remove-Item -LiteralPath Env:GH_AS_ALLOW_HIDDEN -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath Env:GH_AS_SHOWN_ACCOUNT -ErrorAction SilentlyContinue
+            }
+            AfterEach {
+                Remove-Item -LiteralPath Env:GH_AS_ALLOW_HIDDEN -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath Env:GH_AS_SHOWN_ACCOUNT -ErrorAction SilentlyContinue
+            }
+
+            It 'refuses a write under a hidden account with 65 before gh runs, and names an account that is shown' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs @('pr', 'comment', '1', '--body', 'x') }
+                $r.Code | Should -Be 65
+                $r.Out | Should -Match '\[gh-as\] REFUSED \(65\): account ''hidden'' is hidden on GitHub'
+                $r.Out | Should -Match 'GET /users/hidden without a token answered 404'
+                $r.Out | Should -Match "Use an account that is shown instead, e\.g\. 'jsboige' \(GET /users/jsboige without a token answered 200\)\. GH_AS_ALLOW_HIDDEN=1 forces"
+                # The identity was asserted first (the request is paid only when the
+                # command would really run), then nothing was run.
+                $lines = @(Get-Content -LiteralPath $bin.Log)
+                $lines.Count | Should -Be 2
+                $lines[1] | Should -BeExactly 'CALL api-user gh_token_env=set'
+                (Get-CallLog $bin.Log) | Should -Not -Match 'CALL exec'
+                Get-ProbeUrls $bin.Dir | Should -Be @('https://api.github.com/users/hidden', 'https://api.github.com/users/jsboige')
+                Assert-NoLeak -Text $r.Out -LogPath $bin.Log
+            }
+
+            It 'GH_AS_ALLOW_HIDDEN=1 forces the write: gh runs and no request is made' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) {
+                    $env:GH_AS_ALLOW_HIDDEN = '1'
+                    Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs @('pr', 'comment', '1', '--body', 'x')
+                }
+                $r.Code | Should -Be 0
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=hidden args=pr\|comment\|1\|--body\|x'
+                Get-ProbeUrls $bin.Dir | Should -BeNullOrEmpty
+            }
+
+            It 'a shown account writes with no warning and exactly one request' {
+                $err = Join-Path $bin.Dir 'stderr.txt'
+                Set-ProbeAnswer -Dir $bin.Dir
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'alice' -GhArgs @('pr', 'comment', '1', '--body', 'x') -ErrFile $err }
+                $r.Code | Should -Be 0
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice args=pr\|comment\|1\|--body\|x'
+                $r.Stderr | Should -Not -Match 'WARNING'
+                $r.Stdout | Should -Not -Match '\[gh-as\]'
+                Get-ProbeUrls $bin.Dir | Should -Be @('https://api.github.com/users/alice')
+            }
+
+            It 'any other answer (403) lets the write run, with ONE warning line' {
+                $err = Join-Path $bin.Dir 'stderr.txt'
+                Set-ProbeAnswer -Dir $bin.Dir -Mode '403'
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'alice' -GhArgs @('pr', 'comment', '1', '--body', 'x') -ErrFile $err }
+                $r.Code | Should -Be 0
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice'
+                $warnings = @(($r.Stderr -split "`n") | Where-Object { $_ -match '^\[gh-as\] WARNING:' })
+                $warnings.Count | Should -Be 1
+                $r.Stderr | Should -Match "\[gh-as\] WARNING: could not tell whether account 'alice' is shown on GitHub \(GET /users/alice without a token answered '403'\); the command runs"
+                Assert-NoLeak -Text ($r.Stdout + "`n" + $r.Stderr) -LogPath $bin.Log
+            }
+
+            It 'no network lets the write run, with ONE warning line' {
+                $err = Join-Path $bin.Dir 'stderr.txt'
+                Set-ProbeAnswer -Dir $bin.Dir -Mode 'down'
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'alice' -GhArgs @('pr', 'comment', '1', '--body', 'x') -ErrFile $err }
+                $r.Code | Should -Be 0
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=alice'
+                $warnings = @(($r.Stderr -split "`n") | Where-Object { $_ -match '^\[gh-as\] WARNING:' })
+                $warnings.Count | Should -Be 1
+                $r.Stderr | Should -Match "GET /users/alice without a token answered '000'\); the command runs"
+            }
+
+            It 'a read is never refused and never asked about, even under a hidden account' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                foreach ($g in @(@('pr', 'view', '1'), @('issue', 'list'), @('api', 'user'), @('api', 'repos/o/r/issues'), @('search', 'prs', 'x'))) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
+                    $r.Code | Should -Be 0
+                    $r.Out | Should -Not -Match 'REFUSED'
+                    $r.Out | Should -Not -Match 'WARNING'
+                }
+                Get-ProbeUrls $bin.Dir | Should -BeNullOrEmpty
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec gh_token=set github_token_env=unset login=hidden args=pr\|view\|1'
+            }
+
+            It 'every issue/pr subcommand that writes is refused under a hidden account, before gh runs' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                foreach ($g in @(
+                    @('issue', 'create', '--title', 't'), @('issue', 'comment', '1', '--body', 'x'), @('issue', 'close', '1'),
+                    @('issue', 'reopen', '1'), @('issue', 'edit', '1', '--add-label', 'l'),
+                    @('pr', 'create', '--title', 't'), @('pr', 'comment', '1', '--body', 'x'), @('pr', 'close', '1'),
+                    @('pr', 'reopen', '1'), @('pr', 'edit', '1', '--title', 't'), @('pr', 'review', '1', '--approve'), @('pr', 'merge', '1')
+                )) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
+                    $r.Code | Should -Be 65
+                    $r.Out | Should -Match '\[gh-as\] REFUSED \(65\)'
+                }
+                (Get-CallLog $bin.Log) | Should -Not -Match 'CALL exec'
+            }
+
+            It 'gh api is refused with a payload or a non-GET method, never with -X GET' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                foreach ($g in @(
+                    @('api', 'repos/o/r/issues/1/comments', '-f', 'body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--raw-field', 'body=x'),
+                    @('api', 'repos/o/r/issues', '--input', 'body.json'),
+                    @('api', 'graphql', '-f', 'query=x'),
+                    @('api', '-X', 'POST', 'repos/o/r/issues'),
+                    @('api', '-X', 'DELETE', 'repos/o/r/issues/1/labels'),
+                    @('api', '--method', 'PATCH', 'repos/o/r/issues/1'),
+                    @('api', '--method=PUT', 'repos/o/r/issues/1'),
+                    @('api', '-XPOST', 'repos/o/r/issues'),
+                    @('api', '-X=POST', 'repos/o/r/issues'),
+                    @('api', '-XDELETE', 'repos/o/r/issues/1/labels'),
+                    @('api', '--method=PATCH', 'repos/o/r/issues/1'),
+                    @('api', 'repos/o/r/issues/1/comments', '-fbody=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '-Fbody=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '-f=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '-F=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--raw-field=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--field=body=x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--field=body=@x'),
+                    @('api', 'repos/o/r/issues/1/comments', '--raw-field', 'GET'),
+                    @('api', 'repos/o/r/issues', '--input=body.json'),
+                    @('api', 'repos/o/r/issues/1/comments', '-f'),
+                    @('api', 'repos/o/r/issues/1/comments', '-F')
+                )) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
+                    $r.Code | Should -Be 65 -Because "these args write: $($g -join ' ')"
+                }
+                (Get-CallLog $bin.Log) | Should -Not -Match 'CALL exec'
+                foreach ($g in @(
+                    @('api', '-X', 'GET', 'search/issues', '-f', 'q=repo:o/r'),
+                    @('api', '--method=GET', 'repos/o/r/issues', '-F', 'state=open'),
+                    @('api', '-Xget', 'repos/o/r/issues'),
+                    @('api', '-X=get', 'repos/o/r/issues'),
+                    @('api', 'repos/o/r/issues')
+                )) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
+                    $r.Code | Should -Be 0
+                }
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec .*args=api\|-X\|GET\|search/issues\|-f\|q=repo:o/r'
+            }
+
+            It 'never refuses --help, on a writing subcommand or on api (it sends nothing)' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                foreach ($g in @(
+                    @('issue', 'create', '--help'), @('pr', 'merge', '--help'), @('pr', 'review', '-h'),
+                    @('issue', 'close', '1', '--help'),
+                    @('api', '--help'), @('api', '-h'),
+                    @('api', 'user', '--help'), @('api', '-X', 'POST', 'user', '--help'),
+                    @('api', '-fbody=x', '--help', 'user')
+                )) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs $g }
+                    $r.Code | Should -Be 0 -Because "--help prints the local usage: $($g -join ' ')"
+                    $r.Out | Should -Not -Match 'REFUSED'
+                }
+                # Not one probe: a help request is not asked about at all.
+                Get-ProbeUrls $bin.Dir | Should -BeNullOrEmpty
+                (Get-CallLog $bin.Log) | Should -Match 'CALL exec .*args=api\|-X\|POST\|user\|--help'
+            }
+
+            It 'names the account GH_AS_SHOWN_ACCOUNT gives when it is shown, never one that is not' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden', 'jsboige')
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs @('issue', 'comment', '1', '--body', 'x') }
+                $r.Code | Should -Be 65
+                $r.Out | Should -Match 'Use an account that is shown instead \(none measured: GET /users/jsboige without a token did not answer 200\)\. GH_AS_ALLOW_HIDDEN=1 forces'
+                $r2 = Invoke-WithPath (Get-ShimPath $bin.Dir) {
+                    $env:GH_AS_SHOWN_ACCOUNT = 'bob'
+                    Invoke-Wrapper -Kind $Kind -Account 'hidden' -GhArgs @('issue', 'comment', '1', '--body', 'x')
+                }
+                $r2.Code | Should -Be 65
+                $r2.Out | Should -Match "e\.g\. 'bob' \(GET /users/bob without a token answered 200\)"
+                $r2.Out | Should -Not -Match "'jsboige'"
+                Get-ProbeUrls $bin.Dir | Should -Be @('https://api.github.com/users/hidden', 'https://api.github.com/users/jsboige', 'https://api.github.com/users/hidden', 'https://api.github.com/users/bob')
+            }
+
+            It 'asks about a [bot] login percent-encoded' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('coursia-lane[bot]')
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'coursia-lane[bot]' -GhArgs @('pr', 'comment', '1', '--body', 'x') }
+                $r.Code | Should -Be 65
+                Get-ProbeUrls $bin.Dir | Should -Be @('https://api.github.com/users/coursia-lane%5Bbot%5D')
+            }
+
+            It 'the login comparison is case-insensitive on both sides' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('hidden')
+                $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account 'HIDDEN' -GhArgs @('pr', 'comment', '1', '--body', 'x') }
+                $r.Code | Should -Be 65
+                $r.Out | Should -Match "account 'HIDDEN' is hidden on GitHub"
+                (Get-CallLog $bin.Log) | Should -Not -Match 'CALL exec'
+            }
+
+            It 'asks only after the identity is asserted: a refused identity (2, 3) never reaches the request' {
+                Set-ProbeAnswer -Dir $bin.Dir -Hidden @('eve', 'ghost', 'dud')
+                foreach ($case in @(@('eve', 3), @('dud', 3), @('ghost', 2))) {
+                    $r = Invoke-WithPath (Get-ShimPath $bin.Dir) { Invoke-Wrapper -Kind $Kind -Account $case[0] -GhArgs @('pr', 'comment', '1', '--body', 'x') }
+                    $r.Code | Should -Be $case[1]
+                }
+                Get-ProbeUrls $bin.Dir | Should -BeNullOrEmpty
+            }
+        }
     }
 }
 

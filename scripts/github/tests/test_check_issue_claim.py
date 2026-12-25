@@ -29,6 +29,8 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -762,6 +764,14 @@ class TestLaneIdentityHelpers(unittest.TestCase):
 
 
 class TestMain(unittest.TestCase):
+    def setUp(self):
+        # #5494: --claim / --release ask the hidden-account guard before posting.
+        # The guard has its own tests (TestHiddenAccountGuard); the ledger tests
+        # patch post_comment and must reach neither gh nor the network.
+        guard = patch("check_issue_claim.hidden_account_refusal", return_value=None)
+        guard.start()
+        self.addCleanup(guard.stop)
+
     def _issue(self, comments, state="OPEN"):
         return {"number": 123, "state": state, "comments": comments}
 
@@ -1263,6 +1273,12 @@ class TestUnrunnableGh(unittest.TestCase):
 class TestMainRepoResolution(unittest.TestCase):
     """main() must surface resolve_repo's exit code, not a fixed one."""
 
+    def setUp(self):
+        # #5494: same as TestMain -- the one --claim test here patches post_comment.
+        guard = patch("check_issue_claim.hidden_account_refusal", return_value=None)
+        guard.start()
+        self.addCleanup(guard.stop)
+
     def test_mutation_under_auto_repo_says_which_ticket_it_targets(self):
         stub = gh_stub({DEFAULT_REPO: OK_PR, SUBMODULE_REPO: OK_ISSUE})
         # #4818: --claim now FETCHES the target issue before posting; the gh
@@ -1553,6 +1569,12 @@ class TestClassifyVolet(unittest.TestCase):
 class TestMainVolet(unittest.TestCase):
     """End-to-end reproduction of the #5109 defect and its fix."""
 
+    def setUp(self):
+        # #5494: same as TestMain -- the claim/release tests patch post_comment.
+        guard = patch("check_issue_claim.hidden_account_refusal", return_value=None)
+        guard.start()
+        self.addCleanup(guard.stop)
+
     def _issue(self, comments, state="OPEN"):
         return {"number": 2766, "state": state, "comments": comments}
 
@@ -1696,6 +1718,186 @@ class TestMainVolet(unittest.TestCase):
                 "--volet", "pt 2", "--claim", "x",
             ])
         self.assertEqual(rc, 2)
+
+
+class TestHiddenAccountGuard(unittest.TestCase):
+    """#5494 (decision 8003220179): what a HIDDEN gh account posts is invisible to
+    the other lanes -- a claim posted under it is a lock nobody sees. Before
+    --claim / --release posts, ONE request WITHOUT a token on /users/<active login>:
+
+      - 404                        -> refused, exit 65, nothing posted, and the
+                                     message names an account that is shown;
+      - 200                        -> the post runs, no warning;
+      - any other answer, or none  -> the post runs, with ONE warning line on stderr
+        (403 rate limit, no network, active login unreadable);
+      - GH_AS_ALLOW_HIDDEN=1       -> forces, without any request;
+      - check mode (a read) never asks.
+
+    The HTTP answer is faked at `urllib.request.urlopen` -- the real request
+    object is inspected: no Authorization header, a [bot] suffix percent-encoded.
+    """
+
+    LOGIN = "myia-po-2026"
+    # --agent is always given: the default comes from COMPUTERNAME, which a CI runner
+    # does not name after a fleet machine.
+    AGENT = ["--repo", DEFAULT_REPO, "--agent", "myia-po-2026:roo-extensions"]
+    CLAIM = ["5494", *AGENT, "--claim", "taking the grain"]
+    RELEASE = ["5494", *AGENT, "--release"]
+
+    def setUp(self):
+        os.environ.pop("GH_AS_ALLOW_HIDDEN", None)
+        self.addCleanup(os.environ.pop, "GH_AS_ALLOW_HIDDEN", None)
+        self.issue = {"number": 5494, "state": "OPEN", "comments": []}
+        self.poster = Mock()
+        self.gh_calls = []
+
+    def _run(self, argv, answers, login=LOGIN, gh_code=0):
+        """main(argv) with the active gh login and the HTTP answers faked.
+
+        `answers`: login -> "200" | "403" | ... | None (no answer). A login that
+        is not a key answers 200 (the default of a shown account).
+        Returns (rc, stderr, requests) -- requests = [(url, headers, timeout)].
+        """
+        requests = []
+
+        def fake_gh_exec(args):
+            self.gh_calls.append(list(args))
+            if args[:2] == ["api", "user"]:
+                return (gh_code, login + "\n", "") if gh_code == 0 else (gh_code, "", "gh: x")
+            return (1, "", f"unexpected gh call: {args}")
+
+        def fake_urlopen(request, timeout=None):
+            url = request.full_url
+            requests.append((url, dict(request.header_items()), timeout))
+            answer = answers.get(urllib.parse.unquote(url.rsplit("/", 1)[-1]), "200")
+            if answer is None:
+                raise urllib.error.URLError("no network")
+            if answer != "200":
+                raise urllib.error.HTTPError(url, int(answer), answer, None, io.BytesIO())
+            response = io.BytesIO(b"{}")
+            response.status = 200
+            return response
+
+        err = io.StringIO()
+        with patch("check_issue_claim._gh_exec", fake_gh_exec):
+            with patch("urllib.request.urlopen", fake_urlopen):
+                with patch("check_issue_claim.fetch_issue", return_value=self.issue):
+                    with patch("check_issue_claim.post_comment", self.poster):
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            with contextlib.redirect_stderr(err):
+                                rc = main(argv)
+        return rc, err.getvalue(), requests
+
+    def test_claim_under_a_hidden_account_is_refused_with_65_and_nothing_is_posted(self):
+        rc, err, requests = self._run(self.CLAIM, {self.LOGIN: "404"})
+        self.assertEqual(rc, 65)
+        self.poster.assert_not_called()
+        self.assertIn("REFUSED (65): the active gh account 'myia-po-2026' is hidden", err)
+        self.assertIn("GET /users/myia-po-2026 without a token answered 404", err)
+        self.assertIn("Nothing was posted", err)
+
+    def test_release_under_a_hidden_account_is_refused_the_same_way(self):
+        rc, err, _requests = self._run(self.RELEASE, {self.LOGIN: "404"})
+        self.assertEqual(rc, 65)
+        self.poster.assert_not_called()
+        self.assertIn("REFUSED (65)", err)
+
+    def test_the_refusal_names_an_account_that_is_shown_because_it_was_measured(self):
+        rc, err, requests = self._run(self.CLAIM, {self.LOGIN: "404"})
+        self.assertEqual(rc, 65)
+        self.assertIn(
+            "Post under an account that is shown instead, e.g. 'jsboige' "
+            "(GET /users/jsboige without a token answered 200)", err)
+        self.assertEqual(
+            [url for url, _headers, _timeout in requests],
+            ["https://api.github.com/users/myia-po-2026", "https://api.github.com/users/jsboige"],
+        )
+
+    def test_no_shown_account_measured_the_refusal_says_so_and_names_none(self):
+        rc, err, _requests = self._run(self.CLAIM, {self.LOGIN: "404", "jsboige": "404"})
+        self.assertEqual(rc, 65)
+        self.assertIn("none measured: GET /users/jsboige without a token did not answer 200", err)
+        self.assertNotIn("e.g.", err)
+
+    def test_a_shown_account_posts_with_no_warning_and_one_request(self):
+        rc, err, requests = self._run(self.CLAIM, {self.LOGIN: "200"})
+        self.assertEqual(rc, 0)
+        self.poster.assert_called_once()
+        self.assertEqual(err, "")
+        self.assertEqual([url for url, _h, _t in requests], ["https://api.github.com/users/myia-po-2026"])
+
+    def test_any_other_answer_posts_with_one_warning_line(self):
+        rc, err, _requests = self._run(self.CLAIM, {self.LOGIN: "403"})
+        self.assertEqual(rc, 0)
+        self.poster.assert_called_once()
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("warning:", err)
+        self.assertIn("GET /users/myia-po-2026 without a token answered '403')", err)
+
+    def test_no_answer_posts_with_one_warning_line(self):
+        rc, err, _requests = self._run(self.CLAIM, {self.LOGIN: None})
+        self.assertEqual(rc, 0)
+        self.poster.assert_called_once()
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("warning:", err)
+
+    def test_an_unreadable_active_login_posts_with_one_warning_line_and_no_request(self):
+        rc, err, requests = self._run(self.CLAIM, {self.LOGIN: "404"}, gh_code=1)
+        self.assertEqual(rc, 0)
+        self.poster.assert_called_once()
+        self.assertEqual(err.count("\n"), 1)
+        self.assertIn("warning:", err)
+        self.assertEqual(requests, [])
+
+    def test_the_force_switch_posts_without_any_request(self):
+        os.environ["GH_AS_ALLOW_HIDDEN"] = "1"
+        rc, err, requests = self._run(self.CLAIM, {self.LOGIN: "404"})
+        self.assertEqual(rc, 0)
+        self.poster.assert_called_once()
+        self.assertEqual(requests, [])
+        self.assertEqual(err, "")
+
+    def test_check_mode_never_asks(self):
+        rc, _err, requests = self._run(
+            ["5494", "--repo", DEFAULT_REPO, "--agent", "myia-po-2026"],
+            {self.LOGIN: "404"},
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(requests, [])
+
+    def test_a_blocked_claim_verdict_wins_over_the_guard(self):
+        self.issue = {
+            "number": 5494, "state": "OPEN",
+            "comments": [comment("[CLAIMED] myia-po-2025 -- theirs", T0)],
+        }
+        # The foreign claim is one hour old: at the wall clock it would be stale,
+        # and a stale claim warns instead of blocking.
+        with patch("check_issue_claim.now_utc", return_value=T0 + timedelta(hours=1)):
+            rc, _err, requests = self._run(self.CLAIM, {self.LOGIN: "404"})
+        self.assertEqual(rc, 1)
+        self.poster.assert_not_called()
+        self.assertEqual(requests, [])
+
+    def test_the_request_carries_no_token_and_is_bounded_in_time(self):
+        _rc, _err, requests = self._run(self.CLAIM, {self.LOGIN: "200"})
+        self.assertEqual(len(requests), 1)
+        for _url, headers, timeout in requests:
+            self.assertNotIn("Authorization", headers)
+            self.assertNotIn("Authorization".lower(), [name.lower() for name in headers])
+            self.assertTrue(timeout and timeout > 0)
+
+    def test_a_bot_login_is_asked_percent_encoded(self):
+        rc, _err, requests = self._run(
+            self.CLAIM, {"coursia-lane-po-2026[bot]": "404"}, login="coursia-lane-po-2026[bot]"
+        )
+        self.assertEqual(rc, 65)
+        self.assertEqual(
+            requests[0][0], "https://api.github.com/users/coursia-lane-po-2026%5Bbot%5D"
+        )
+
+    def test_gh_calls_of_a_refused_claim_are_reads_only(self):
+        self._run(self.CLAIM, {self.LOGIN: "404"})
+        self.assertEqual(self.gh_calls, [["api", "user", "--jq", ".login"]])
 
 
 if __name__ == "__main__":

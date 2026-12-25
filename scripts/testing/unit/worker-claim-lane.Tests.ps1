@@ -1,4 +1,4 @@
-# Tests unitaires — identité de lane des marqueurs de claim du worker (#4114, côté producteur)
+﻿# Tests unitaires — identité de lane des marqueurs de claim du worker (#4114, côté producteur)
 #
 # start-claude-worker.ps1 écrit [CLAIMED]/[RELEASED]/[RESULT] machine-seuls depuis
 # l'origine : le garde (check_issue_claim.py, #4114/#4122) les classe LEGACY_CLAIM,

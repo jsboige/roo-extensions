@@ -1,4 +1,4 @@
-# Script de test pour le serveur win-cli
+﻿# Script de test pour le serveur win-cli
 # Teste si les restrictions de chemin ont été levées
 
 Write-Host "Test du serveur win-cli - Verification des restrictions de chemin" -ForegroundColor Cyan

@@ -1,4 +1,4 @@
-# scripts/roosync/production-tests/coordinate-parallel-tests.ps1
+﻿# scripts/roosync/production-tests/coordinate-parallel-tests.ps1
 # Orchestration des tests parallèles de production (Simulation de charge et conflits)
 
 param(

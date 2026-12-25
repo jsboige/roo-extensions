@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 <#
 .SYNOPSIS
     Génération du rapport final de validation pour le serveur Jupyter-Papermill consolidé

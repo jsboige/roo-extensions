@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ARCHIVED — one-shot fix #3323 (2026-08-31)
 #
 # This script previously added 4 missing exports to DiffDetector.ts:

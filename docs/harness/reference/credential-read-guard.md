@@ -2678,3 +2678,191 @@ tapés) ; le journal ; des vérifications en boîte blanche (`dockerTemplateVerd
 `scanContainerEnv`) ; cinq mutants (`5511-family-off`, `5511-cut-any`, `5511-printenv-operand`,
 `5511-template-split`, `5511-env-command`) ; deux témoins de temps (2 000 `docker ps;`,
 2 000 `docker inspect --format`).
+
+## L'état de citation d'un verbe d'affichage, lu depuis l'origine (#5288)
+
+**Le défaut.** Le segment d'un verbe d'affichage est lu DEPUIS le verbe, avec un état de citation
+**à plat** (`quote = null` dans `segmentEnd`). Quand le verbe est *dans* une chaîne, cette parité
+est inversée : le segment ne voit plus les séparateurs (`;`, `|`, fin de ligne) et **déborde sur les
+segments suivants**. Une cible nommée plus loin est alors refusée, alors que rien n'est affiché.
+
+**Trois formes mesurées sur `main` (24/12, refus à tort — exit 2).**
+
+| Forme | Outil | `main` |
+|---|---|---|
+| `"n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; Test-Path .env` | PowerShell | exit 2 |
+| `"n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; copy *.json bak` | PowerShell | exit 2 |
+| `cat x.md 'y` + fin de ligne + `Test-Path .env` | Bash | exit 2 |
+
+**La règle.** L'état de citation au verbe est lu depuis l'**origine** du texte, avec une pile de
+contextes : `code` (avec sa profondeur de parenthèses), chaîne double, chaîne simple. Une `$(`
+(ou `@(`) *dans* une chaîne ouvre un contexte de code ; le `)` qui la ferme rend le contexte
+précédent (la chaîne). Les contextes sont ceux du **lecteur déjà revu** du hook — `stripComments`
+(antislash bash, chaîne ANSI-C `$'…'`, substitution par backtick, `$(` imbriqué, commentaire de
+bloc PowerShell) — qui les enregistre désormais **optionnellement** (3ᵉ argument `record`) : les
+dupliquer ici ouvrirait une divergence entre deux lecteurs de citation.
+
+Trois conséquences :
+
+1. **Le segment du verbe est borné** par la fin de la chaîne qui le contient (`resync` dans
+   `segmentEnd`) : il ne déborde plus sur les segments suivants.
+2. **À cette fin, la parité est re-synchronisée** : le guillemet fermant rend le contexte au
+   niveau code, la suite du texte est lue comme le shell la lit (le `;` qui suit ferme le segment).
+3. **Sous bash, une chaîne jamais fermée rend mort le segment qui la contient** : le shell
+   n'exécute rien (« unexpected EOF »). La coupe ne s'applique qu'à un guillemet qui **commence
+   un mot** : au milieu d'un mot (`cred"entials.json`), le jeton déjà formé reste lisible — le
+   sur-refus assumé de #5573 est conservé.
+
+**Sous PowerShell, la règle 3 ne s'applique pas.** Le jeton d'arrêt de l'analyse `--%` rend le
+texte qui suit **littéral** : une apostrophe n'y est pas une « chaîne non fermée » mais un
+caractère littéral, et le chemin qui suit est réellement lu (`gc --% 'it .env` lit `.env`). Un
+témoin et un mutant pinnent cette exclusion (`5288-cut-powershell`).
+
+**Ce qui ne change pas.** La lecture des jetons : un jeton situé dans une chaîne reste un jeton de
+la commande (`Write-Output "gc .env"` reste refusé, `echo 'ne pas faire : cat .env'` reste permis,
+`cat "a" .env` reste refusé). Les deux sondes à chaîne imbriquée de l'issue restent refusées, et
+les onze contrôles à opérande réel aussi.
+
+**Mesures (24/12).**
+
+- Suite complète `scripts/hooks/tests/guard-credential-read.test.js` : **3 367 assertions, ALL
+  GREEN** (avant correctif : 3 339). Un premier correctif — qui coupait le segment au milieu d'un
+  mot — a fait rougir deux témoins #5573 (« sur-refus assumé ») : c'est la suite qui l'a vu, pas le
+  différentiel. Le témoin du mutant `5288-cut-powershell` ne discriminait pas (apostrophe au milieu
+  d'un mot : pas de coupe, le mutant refusait encore) ; il porte maintenant une coupe réelle
+  (`gc --% 'it .env`), et le garde réel refuse cette lecture.
+- Différentiel `main` contre correctif, **1 870 commandes générées** (11 verbes d'affichage ×
+  5 cibles × 34 formes de citation) : **147 verdicts différents, tous « refus → passe »**, chacun
+  classé — les trois formes de l'issue et leurs variantes (chaîne non fermée sous bash : le shell
+  n'exécute rien ; cible plus loin dans un segment qui n'est pas une lecture). **Aucun « passe →
+  refus ».**
+- Le différentiel est un scratch (`.tmp/`, non versionné) ; ce qui reste dans le dépôt, ce sont les
+  témoins : les trois formes de l'issue, les deux sondes imbriquées, les refus à ne pas laisser
+  passer (lecture après une apostrophe non fermée, après un here-document, après `--%`), et quatre
+  mutants (`5288-resync-off`, `5288-cut-off`, `5288-cut-powershell`, `5288-inert`) qui prouvent que
+  chaque témoin porte bien sa règle.
+
+### Le corps d'un here-document (P1 du 24/12, revues `myia-web2` et `myia-po-2024`)
+
+**Le défaut.** Sous bash, le **corps** d'un here-document est lu **littéralement** : un guillemet
+qui s'y ouvre n'ouvre aucun contexte de citation. Le lecteur enregistrait pourtant le corps comme
+du code ; la « chaîne non fermée » du corps comptait alors dans la coupe de la règle 3, la cible
+nommée **après** le corps disparaissait du segment lu, et une **lecture réelle** passait.
+
+**Témoin bash réel** (po-2027, 25/12, sentinelle synthétique dans un scratch — jamais un vrai
+secret) : dans chacune des formes ci-dessous, bash **lit** la cible (exit 0, marqueur imprimé). Le
+refus est donc requis, et c'est le verdict de `main`.
+
+| Forme (cible `.env`) | `main` | ancien head | head corrigé | bash réel |
+|---|---|---|---|---|
+| `cat $(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, corps `"x` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, délimiteur `<<'EOF'` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, puis `; echo done` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, puis `$(echo y)` | exit 2 | exit 0 | exit 2 | lit (exit 1 sur le `y` sans rapport) |
+| `cat <(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| `cat ${x:-$(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `)} .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| `cat "$(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `)" .env` | exit 2 | exit 0 | exit 2 | lit (exit 1 sur un mot sans rapport) |
+| `cd x && cat $(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| `echo hi; cat $(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+
+**La règle.** Le lecteur **saute le corps** : le saut part de la fin de la ligne de l'opérateur
+(le corps commence à la ligne suivante) et va jusqu'à la fin du dernier corps ouvert sur cette
+ligne. Aucun contexte de citation n'y est donc ouvert, et la coupe de la règle 3 ne s'appuie plus
+sur une chaîne qui n'existe pas — le verdict redevient celui de `main` pour cette famille. La
+substitution qui porte l'opérateur peut être elle-même imbriquée ou citée : `$( )`, `<( )`,
+`${x:-…}` et `"$(…)"` donnent le même verdict (bash parse la commande substituée à part, et son
+corps reste littéral).
+
+Trois garde-fous, tous dans le sens du refus :
+
+1. un `<<` **entre guillemets, hors d'une substitution**, n'est pas un opérateur (le lecteur ne
+   saute rien) — la forme reste celle du § précédent. Dans une **substitution** (`"$(echo <<EOF…)"`),
+   il en est un : le lecteur y est au niveau code de la commande substituée ;
+2. une **ligne poursuivie** (`\` en fin de ligne) n'est pas modélisée : le lecteur s'abstient
+   alors (aucune coupe → le segment est lu en entier, fail closed) ;
+3. au-delà de 256 opérateurs dans un texte, le lecteur s'abstient de même.
+
+**Le témoin.** 15 sondes refusées (les formes ci-dessus, plus les cibles `~/.claude/settings.json`,
+`.env.production`, `*.env`, un opérateur suivi d'un commentaire de ligne, un délimiteur absent),
+cinq autres refusées avant comme après le correctif (lecture séparée après le corps, cible
+avant le corps, corps fermé, deux opérateurs sur la ligne, ligne poursuivie), et deux contrôles qui
+doivent passer (cible non sensible ; `<<` entre guillemets). Le mutant `5288-heredoc-body` (saut
+désactivé) **laisse passer** les 15 sondes : il est le témoin du P1.
+
+**Plusieurs opérateurs sur une ligne** (`<<A <<B`) : le saut part du **premier** corps. Repartir du
+dernier faisait relire les précédents comme du code, et un guillemet seul dans l'un d'eux coupait le
+segment. Relevé ai-01 du 25/12 sur la tête `36a05488` : 534 formes générées, 21 lectures réelles
+refusées par `main` passaient ; 0 après correction. Trois sondes et le mutant `5288-last-body-only`.
+
+## Opérande d'un verbe ouvert par une parenthèse (#5331, volet `paren-operand`)
+
+**Symptôme mesuré.** Commentaire ai-01 du 22/12 (13:53Z, garde `ae081486`) : des formes Python
+ordinaires sont refusées à tort — `x = t.split(nl) ** 2` dans un heredoc vers un fichier, `x =
+len(head) * 2`, `python - <<'E'` + `print(len(nl) * 2)`, `python -c "print(len(nl) * 2)"` ; la
+forme la plus courte refusée est `nl)*`. Reproduit le 24/12 sur `main` `90084b79`, boîte blanche,
+outil `Bash` : les quatre formes sont refusées `glob:.env`. L'origine : le verbe d'affichage est
+pris en position de commande juste après la `(` qui ouvre l'argument, et son segment court
+jusqu'au `*` qui suit la `)` — ce `*` est un joker, et un joker atteint toujours `.env` (famille
+« 70 refus sans lecture » de l'issue). Le verbe y est un **argument** d'une fonction, pas une
+commande : rien n'est lu (mesuré en vrai Git Bash, sentinelle synthétique : aucun marqueur
+imprimé).
+
+**Repère (grammaire bash).** Sous le lexer Bash, un verbe d'affichage écrit juste après une `(` est
+la commande d'un sous-shell ou d'un groupe (`( list )`). Ses opérandes sont **dans** les
+parenthèses ; ce qui suit la `)` ne peut plus être son opérande — un mot placé juste après une `)`
+est une erreur de syntaxe (`(cat) .env` : "syntax error near unexpected token `.env'", mesuré en
+vrai bash). Le segment du verbe est donc **coupé à la `)` qui ferme le groupe** : `parenOperandLimit`
+rend, pour chaque verbe de `scanCommandText`, une borne que `scanSegment`/`segmentEnd`
+consomment ; aucune signature publique ne change.
+
+**Ce qui garde son verdict de `main`** (la coupe est refusée dans ces cas) :
+
+- le lexer n'est **pas Bash** (outil `PowerShell`) : la `( … )` y est une sous-expression
+  d'argument, pas un sous-shell — `gc (gc) .env` lit (témoin refus) ;
+- la **zone `cmd.exe`** (`ctx.noComments`) et une **enveloppe PowerShell citée** (`ctx.psQuotes`) ;
+- un shell **distant ou conteneur** nommé dans le texte (`ssh`, `docker`, `podman`, `wsl`,
+  `psexec`, `winrm`) : le lexer du corps n'y est pas connu ;
+- une parenthèse **imbriquée** : `$(`, `<(`, `>(`, `\(`, ou une `(` précédée d'un guillemet
+  (`x=$(head) * 2` reste refusé) ;
+- une **redirection** dans le texte après le verbe, ou une continuation de ligne juste après la
+  `)` : `(cat) < .env`, `(cat) 0< .env`, `( (cat) ) < .env` **lisent** (mesurés en vrai bash,
+  marqueur imprimé) ; la redirection d'une commande **voisine** aussi — `'f(nl) * 2' | xargs
+  0< .env` : le `xargs` lit, et `main` le refusait par le joker du segment trop long, pas par la
+  redirection. La coupe n'ôte jamais de jetons que `main` analysait encore ;
+- une région entre le verbe et la `)` qui porte un guillemet, un antislash, un `$`, un accent
+  grave, un `;`, un `|`, un `&` ou un saut de ligne : la `)` qui la ferme n'est alors pas celle du
+  groupe.
+
+**Preuve.** Segment coupé = **préfixe** de l'ancien : le garde ne peut que raréfier ses refus.
+Différentiel (hook de `main` contre hook corrigé, corpus généré autour de parenthèses /
+enveloppes / redirections, 6 218 commandes) : **57** verdicts changés, **0** `PASS → REFUS`, et
+**57/57** vérifiées en **vrai bash** avec sentinelle synthétique : aucune n'imprime le marqueur.
+Fuzz borné (graines 5331, 7, 42 ; 2 000 textes chacune, textes bash aléatoires autour des verbes,
+des parenthèses et des redirections) : 481 verdicts `REFUS → PASS` au total, **0** où le shell lit
+le sentinelle (dans la sortie **et** dans les fichiers du dossier scratch — une redirection
+`&> out` y écrit ailleurs que sur stdout), **0** `PASS → REFUS`. Mesure témoin : 15 formes où le
+shell lit (`(cat) < .env`, `(cat) 0< .env`, `( (cat) ) < .env`, `cat <(echo) .env`, …) restent
+refusées avant et après. **Suite** : 61 assertions ajoutées (14 passes + 20 refus + 7 mutants ×
+(ancre + node --check + bascule) + 3 témoins de temps) ; chaque mutant neutralisé fait basculer
+son témoin. **Limites énoncées** : sous l'outil `PowerShell`, `python -c "print(len(nl) * 2)"`
+reste refusé (le lexer n'y est pas Bash) ; `x=$(head) * 2`, `$(nl) * 2`, `ssh h "f(nl) * 2"`
+restent refusés ; un travail ultérieur pourrait regarder le lexer d'un sous-shell **imbriqué**
+hors des cas ci-dessus — hors de ce volet. **Temps** : 2 000 verbes coupés (32 Ko) : 55 ms sur
+po-2027 contre 8 ms sur `main` (qui s'arrêtait au premier verbe) — la coupe lit chaque parenthèse
+une fois, le coût reste linéaire.
+
+**Non pris par ce volet.** Les deux autres familles de l'issue #5331 restent ouvertes : les formes
+de la zone « guillemet » de #5288 (mécanisme différent : la `(` y ouvre une sous-expression citée
+PowerShell) et les refus de formes PowerShell (`Write-Host (head) * 2` sous l'outil PowerShell).
+Le cas `(cat) &> out < .env` est **déjà permis par `main`** : c'est un faux négatif pré-existant
+(mesuré : le marqueur est écrit dans le fichier), hors du volet — le garde ne lit pas les
+redirections de la liste d'un sous-shell ; à porter séparément.
+
+**Cohabitation avec #5288 (fusion des deux volets).** `rx#5744` (#5331) et `rx#5754` (#5288) ont
+touché le même appel de `scanSegment` : la fusion garde les **deux** règles. Les deux coupes ne se
+cumulent pas — la plus resserrée l'emporte — et la coupe #5331 est calculée sur la borne **non
+encore réduite** (sa garde de redirection doit voir la queue entière du segment). Sous une chaîne
+non terminée (#5288), le segment est lu **entier** (fail closed) : la coupe #5331 ne s'y applique
+pas. Les deux familles de témoins (coupe par parenthèse, état de citation) sont rejouées sur la
+tête fusionnée.

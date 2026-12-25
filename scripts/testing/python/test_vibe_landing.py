@@ -99,7 +99,8 @@ class ParserTests(unittest.TestCase):
             (2, GH_UNMEASURABLE, 'instrument', 'instrument'),
             (2, '\nIMPLICIT_UNMEASURED: la jambe IMPLICIT (#14300) a ete demandee', 'instrument', 'instrument'),
             (2, '', 'instrument', 'instrument'),
-            (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur A/x.ipynb)', 'campaign', 'grain'),
+            # an open PR of another lane naming the campaign, on other files (#13410, 24/12)
+            (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur A/x.ipynb)', 'scoped', 'grain'),
         ]
         for rc, err, bare, scoped in cases:
             with self.subTest(rc=rc, err=err[:40]):
@@ -700,10 +701,15 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
         self.assertIn('no target path', self.out.getvalue())
 
-    def test_gate_implicit_occupation_refuses_the_campaign(self):
+    def test_gate_implicit_occupation_is_decided_by_the_grain_paths(self):
         self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
-        self.claim_answers((3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000, sur G/e.ipynb)', ''))
-        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 3)
+        implicit = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
+        self.claim_answers(implicit, (0, 'CLEAR', ''))     # the open PR is on other files
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 0)
+        self.assertEqual(self.claim_calls[1][-2:], ['--paths', 'G/e.ipynb'])
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')
+        self.claim_answers(implicit)                        # cached 'scoped': the paths now cross that PR
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 5)
 
     def test_verdict_and_redispatch_history(self):
         self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
@@ -1022,14 +1028,42 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # the campaign stays open
         self.assertEqual(self.status(), 0)       # a recorded collision is not an orphan
 
-    def test_land_implicit_occupation_parks_the_campaign(self):
+    def test_land_one_occupied_file_holds_its_grain_not_the_batch(self):
+        for nb in ('a', 'b', 'c'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        report = json.dumps({'open_pr_collisions': [{'number': 31000, 'files_intersecting': ['GT/a.ipynb']}]})
+
+        def guard(paths):
+            if not paths:
+                return 2, '', NOT_SCOPED
+            return (2, report, OPEN_PR_COLLISION) if 'GT/a.ipynb' in paths else (0, 'CLEAR', '')
+        self.claim_by(guard)
+        self.assertEqual(self.org.cmd_land(), 0)
+        g = self.ledger()['grains']
+        self.assertEqual((g['g1-gametheory-a']['state'], g['g1-gametheory-a']['verdict']['kind']), ('HELD', 'collision'))
+        self.assertNotIn('HELD', {g['g1-gametheory-b']['state'], g['g1-gametheory-c']['state']})
+        self.assertEqual(self.org.cmd_land(), 0)            # next pass: the two free grains are planned again
+        g = self.ledger()['grains']
+        self.assertEqual({g['g1-gametheory-b']['state'], g['g1-gametheory-c']['state']}, {'PR_OPEN'})
+        self.assertEqual(g['g1-gametheory-a']['state'], 'HELD')
+
+    def test_land_implicit_occupation_on_other_files_relays_the_batch(self):
+        self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
+        self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
+        implicit = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
+        self.claim_by(lambda paths: (0, 'CLEAR', '') if paths else implicit)
+        self.assertEqual(self.org.cmd_land(), 0)
+        self.assertTrue(all(e['state'] == 'PR_OPEN' for e in self.ledger()['grains'].values()))
+
+    def test_land_implicit_occupation_on_the_batch_files_holds_it(self):
         self.dispatch('g1-gametheory-a', '13410', ['GT/a.ipynb'], T0 - dt.timedelta(hours=3))
         self.dispatch('g2-gametheory-b', '13410', ['GT/b.ipynb'], T0 - dt.timedelta(hours=3))
         self.world.claim = (3, '\nIMPLICIT: lane myia-po-2024:CoursIA a une PR ouverte (#31000)', '')
         self.assertEqual(self.org.cmd_land(), 0)
         self.assertEqual(self.world.relays(), [])
         g = self.ledger()['grains']
-        self.assertTrue(all((e['state'], e['verdict']['kind']) == ('HELD', 'campaign') for e in g.values()))
+        self.assertTrue(all((e['state'], e['verdict']['kind']) == ('HELD', 'collision') for e in g.values()))
+        self.assertEqual(self.ledger()['qualification']['13410']['verdict'], 'scoped')   # the campaign stays open
 
     def test_land_gate_failure_recorded(self):
         self.dispatch('g1-casestudies-a', '17636', ['C/a.ipynb'], T0 - dt.timedelta(hours=3))
@@ -1089,6 +1123,76 @@ class LedgerFlowTests(unittest.TestCase):
         with mock.patch.object(vl, 'DAILY_PRS', ((None, 0),)):
             self.org.cmd_land()
         self.assertEqual([b['state'] for b in self.ledger()['batches'].values()], ['HELD'])
+
+    def gate(self, text):
+        path = os.path.join(os.path.dirname(self.org.cfg['ledger']), vl.SERIES_GATE_FILE)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+    def test_the_gate_opens_only_the_named_sub_series_and_no_more_than_its_day(self):
+        for fam in ('probas', 'genai'):
+            for nb in ('a', 'b'):
+                self.dispatch(f'g1-{fam}-{nb}', '13410', [f'{fam}/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.gate(json.dumps({'13410': {'per_day': 2, 'families': ['probas']}}))
+        self.org.cmd_land(max_n=9)
+        states = {g: e['state'] for g, e in self.ledger()['grains'].items()}
+        self.assertEqual({s for g, s in states.items() if 'probas' in g}, {'PR_OPEN'})
+        self.assertEqual({s for g, s in states.items() if 'genai' in g}, {'CHECKPOINT'})   # not even relayed
+        self.assertIn('sub-series genai is not open', self.out.getvalue())
+
+    def test_a_gate_at_zero_or_unreadable_opens_nothing(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-probas-{nb}', '13410', [f'P/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        for text in (json.dumps({'13410': {'per_day': 0}}), '{not json'):
+            self.gate(text)
+            self.org.cmd_land(max_n=9)
+            self.assertEqual(self.world.relays(), [])
+        self.assertIn('series gate unreadable', self.out.getvalue())
+        self.gate(json.dumps({'17636': {'per_day': 0}}))            # another campaign's entry limits nothing here
+        self.org.cmd_land(max_n=9)
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'PR_OPEN'})
+
+    def test_a_closed_sub_series_is_not_dispatched(self):
+        rl, other = 'g2-ml-apprentissageparrenforcement-ppo', 'g3-ml-agentsdonnees-day2'
+        for gid in ('g1-genai-a', rl, other):
+            self.dispatch(gid, '13410', [f'{gid}.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.gate(json.dumps({'13410': {'per_day': 0,
+                                        'families': ['probas', 'ml-apprentissageparrenforcement']}}))
+        self.assertEqual(self.org.cmd_gate_grain('g1-genai-a'), 5)
+        self.assertEqual(self.org.cmd_gate_grain(other), 5)
+        self.assertEqual(self.org.cmd_gate_grain(rl), 0)          # per_day 0 holds the PR, not the work
+        self.assertIn('sub-series genai is not open', self.out.getvalue())
+
+    def test_a_closed_sub_series_does_not_fill_the_wip_limit(self):
+        # 2026-12-25: 54 of 58 orphans were grains of sub-series the coordinator had closed
+        self.dispatch('g1-genai-a', '13410', ['G/a.ipynb'], T0 - dt.timedelta(hours=5))
+        self.dispatch('g2-probas-b', '13410', ['P/b.ipynb'], T0 - dt.timedelta(hours=5))
+        self.gate(json.dumps({'13410': {'per_day': 0, 'families': ['probas']}}))
+        self.assertEqual(self.org.cmd_gate_wip(2), 0)
+        self.assertEqual(self.org.cmd_gate_wip(1), 4)           # the open one still counts
+        self.assertIn('1 more wait on a closed sub-series', self.out.getvalue())
+
+    def test_a_named_sub_series_opens_without_the_rest_of_its_family(self):
+        rl, other = 'g1-ml-apprentissageparrenforcement', 'g2-ml-agentsdonnees'
+        for gid in (rl, other):
+            for nb in ('a', 'b'):
+                self.dispatch(f'{gid}-{nb}', '13410', [f'{gid}/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.gate(json.dumps({'13410': {'per_day': 2, 'families': ['ml-apprentissageparrenforcement']}}))
+        self.org.cmd_land(max_n=9)
+        states = {g: e['state'] for g, e in self.ledger()['grains'].items()}
+        self.assertEqual({s for g, s in states.items() if g.startswith(rl)}, {'PR_OPEN'})
+        self.assertEqual({s for g, s in states.items() if g.startswith(other)}, {'CHECKPOINT'})
+
+    def test_a_dry_run_names_the_batch_the_gate_holds(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.open['gametheory-'] = (4, 'SERIES GATE FAIL: wt/vibe-relay-series-x kept local\n')
+        self.org.cmd_land()
+        self.t = T0 + dt.timedelta(hours=vl.COLLISION_RETRY_H + 0.1)
+        self.gate(json.dumps({'13410': {'families': ['probas']}}))
+        self.org.cmd_land(dry_run=True)
+        self.assertIn(': waits, sub-series gametheory is not open', self.out.getvalue())
+        self.assertNotIn('would open', self.out.getvalue())
 
     def test_daily_cap_follows_the_coordinator_dates(self):
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
@@ -1244,6 +1348,23 @@ class DetachedLogTests(unittest.TestCase):
         text = self.read_log()
         self.assertRegex(text, r'--- \d{4}-\d{2}-\d{2}T\S+ land pid \d+')
         self.assertIn('LAND: 1 PR(s) opened', text)
+
+    def test_the_wip_gate_leaves_room_for_the_daily_pr_cap(self):
+        asked = []
+
+        class Fake:
+            def __init__(self, cfg, out=None):
+                pass
+
+            def cmd_gate_wip(self, limit):
+                asked.append(limit)
+                return 0
+        vl.Landing = Fake
+        self.assertEqual(vl.main(['gate', '--wip']), 0)
+        self.assertEqual(vl.main(['gate', '--wip', '--wip-limit', '2']), 0)
+        self.assertEqual(asked, [vl.WIP_LIMIT, 2])
+        # a day of dispatch at one grain an hour must not close the gate while PRs wait for their slot
+        self.assertGreater(vl.WIP_LIMIT, 2 * 24)
 
     def test_crash_leaves_a_traceback_and_exit_1(self):
         def boom(out):

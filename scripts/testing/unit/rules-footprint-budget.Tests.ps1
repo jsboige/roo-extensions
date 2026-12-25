@@ -1,4 +1,4 @@
-# Budget d'octets du harnais auto-chargé — campagne d'amincissement #2368
+﻿# Budget d'octets du harnais auto-chargé — campagne d'amincissement #2368
 #
 # Invariant testé : la surface payée à CHAQUE conversation (les règles auto-chargées
 # `.claude/rules/*.md` + la source du harnais global `.claude/configs/user-global-claude.md`)

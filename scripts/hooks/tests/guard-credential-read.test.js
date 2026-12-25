@@ -7595,6 +7595,370 @@ for (const [name, command] of [
 timed("#5511 : 2000 `docker ps; ` puis `docker exec c1 env` (18 Ko)", "Bash", { command: "docker ps; ".repeat(2000) + "docker exec c1 env" }, 2);
 timed("#5511 : 2000 `docker inspect --format '{{.State.Status}}' c1; ` (84 Ko)", "Bash", { command: "docker inspect --format '{{.State.Status}}' c1; ".repeat(2000) }, 0);
 
+// --- #5288: the quote context of a display verb, read from the origin -------
+// A display verb quoted inside a string had its segment read with a FLAT quote
+// state (null): the segment then overran the following segments, and a target
+// named later was refused although nothing is displayed. Three shapes measured
+// on `main` (exit 2, wrongly refused):
+//
+//   "n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; Test-Path .env
+//   "n=$(@(Select-String -Path "$T\a.log" -Pattern 'x').Count)"; copy *.json bak
+//   cat x.md 'y` + newline + `Test-Path .env` (Bash)
+//
+// The fix: the quote context is read from the ORIGIN of the text (the frames
+// recorded by `stripComments`), the segment is bounded by the end of the string
+// that holds the verb, and the parity is re-synchronised there. Under bash a
+// string that is never closed kills the segment that holds it (the shell does
+// not run it). Under PowerShell that second rule does NOT apply: `--%` stops
+// the parsing and makes the rest literal, so an apostrophe there is not a real
+// "unclosed string" -- the exclusion is pinned by a mutant below.
+
+const NL_5288 = "\n";
+const SUB_5288 = `"n=$(@(Select-String -Path "$T\\a.log" -Pattern 'x').Count)"`;
+
+// The three shapes of the issue: they must PASS.
+pass("#5288 quoted sub-expression, then Test-Path (PS)", "PowerShell", {
+  command: SUB_5288 + "; Test-Path .env",
+});
+pass("#5288 quoted sub-expression, then a glob copy (PS)", "PowerShell", {
+  command: SUB_5288 + "; copy *.json bak",
+});
+pass("#5288 unclosed apostrophe, then Test-Path (Bash)", "Bash", {
+  command: "cat x.md 'y" + NL_5288 + "Test-Path .env",
+});
+
+// The two nested-string probes of the issue: they must STAY refused.
+deny("#5288 nested string, target inside the nested sub-expression (PS)", "PowerShell", {
+  command: `"n=$(@(Select-String -Path $log -Pattern "error|warn" .env).Count)"`,
+});
+deny("#5288 nested string, target inside the nested command (PS)", "PowerShell", {
+  command: `"$(Get-Content "a;b" .env)"`,
+});
+
+// The reads that must NOT pass: the new rule is not a blanket rule.
+deny("#5288 real read after an unclosed apostrophe (Bash)", "Bash", {
+  command: "cat a.md 'y" + NL_5288 + "cat .env",
+});
+deny("#5288 real read after a heredoc (Bash)", "Bash", {
+  command: "cat <<EOF" + NL_5288 + "it's fine" + NL_5288 + "EOF" + NL_5288 + "cat .env",
+});
+deny("#5288 real read after the stop-parsing token (PS)", "PowerShell", {
+  command: "gc --% 'it .env",
+});
+deny("#5288 real read inside a quoted sub-expression (Bash)", "Bash", {
+  command: 'echo "$(cat .env)"',
+});
+
+// #5288 (P1, revue web2 + po-2024 du 24/12) : le CORPS d'un here-document est
+// lu LITERALEMENT par bash -- un guillemet qui s'y ouvre n'ouvre aucun contexte
+// de chaine. Le lecteur l'enregistrait comme du code : la coupe du segment
+// s'appuyait sur cette fausse chaine non terminee, la cible d'APRES le corps
+// disparaissait du scan, et une lecture REELLE passait (témoin bash : le
+// fichier est lu, exit 0). Le lecteur saute désormais le corps ; le verdict
+// redevient celui de `main` (refus) pour cette famille.
+// Temoin bash réel (po-2027, 25/12, sentinelle synthétique) : la cible est LUE
+// dans chacune des formes ci-dessous -- le refus est donc requis.
+const HD_BODY_5288 = [
+  ["apostrophe dans le corps", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["guillemet double dans le corps", "cat $(echo <<EOF" + NL_5288 + '"x' + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["delimiteur entre quotes", "cat $(echo <<'EOF'" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["commande apres la substitution", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env; echo done"],
+  ["seconde substitution citee", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") $(echo y) .env"],
+  ["substitution de processus", "cat <(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["expansion de parametre", "cat ${x:-$(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ")} .env"],
+  // La substitution peut etre elle-meme entre guillemets doubles : le `<<`
+  // est alors un operateur de la commande substituee (bash la parse a part),
+  // et le corps reste litteral (croix-revue web2 du 24/12, contexte X4).
+  ["substitution entre guillemets doubles", "cat \"$(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ")\" .env"],
+  ["apres cd &&", "cd x && cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["apres ;", "echo hi; cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+];
+// Meme famille, autres cibles et autres formes -- le motif de la cible ne
+// doit pas changer le verdict.
+const HD_BODY_TARGET_5288 = [
+  ["operateur + commentaire de ligne", "cat $(echo hi <<EOF # note" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["delimiteur absent (corps jusqu'a la fin)", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + ") .env"],
+  ["cible settings.json", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") ~/.claude/settings.json"],
+  ["cible .env.production", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env.production"],
+  ["cible *.env", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") *.env"],
+];
+// Plusieurs operateurs sur une ligne : bash lit tous les corps, dans l'ordre.
+// Le guillemet est dans un corps qui n'est PAS le dernier, et il est SEUL :
+// deux se refermeraient l'un l'autre et le temoin ne prouverait rien.
+const HD_BODIES_5288 = [
+  ["deux corps, apostrophe dans le premier", "cat $(echo <<A <<B" + NL_5288 + "'x" + NL_5288 + "A" + NL_5288 + "y" + NL_5288 + "B" + NL_5288 + ") .env"],
+  ["deux corps, guillemet double dans le premier", "cat <(echo <<A <<B" + NL_5288 + '"x' + NL_5288 + "A" + NL_5288 + "y" + NL_5288 + "B" + NL_5288 + ") .env"],
+  ["trois corps, apostrophe dans le deuxieme", "cat $(echo <<A <<B <<C" + NL_5288 + "y" + NL_5288 + "A" + NL_5288 + "'x" + NL_5288 + "B" + NL_5288 + "z" + NL_5288 + "C" + NL_5288 + ") .env"],
+];
+for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288, HD_BODIES_5288)) {
+  deny("#5288 here-doc " + name + " (Bash)", "Bash", { command });
+}
+// Formes de la meme famille, refusees AVANT comme APRES le correctif (le
+// verbe qui lit est APRES le corps, ou la cible est AVANT) : le correctif ne
+// doit rien leur faire perdre.
+for (const [name, command] of [
+  ["lecture separee apres le corps", "cat <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + "cat .env"],
+  ["cible avant le corps", "cat .env <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF"],
+  ["corps ferme", "cat $(echo <<EOF" + NL_5288 + "'x'" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["deux operateurs sur la ligne", "cat $(cat <<A <<B" + NL_5288 + "'x" + NL_5288 + "A" + NL_5288 + "'y" + NL_5288 + "B" + NL_5288 + ") .env"],
+  // Ligne poursuivie : cas non modelise, le lecteur s'abstient (aucune coupe).
+  ["ligne poursuivie par antislash", "cat <<EOF " + BS + NL_5288 + "echo hi" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + "cat .env"],
+]) {
+  deny("#5288 here-doc " + name + " (Bash)", "Bash", { command });
+}
+// Controle (revue web2) : une cible NON sensible doit passer -- un
+// differentiel aux cibles insensibles ne mesure rien.
+pass("#5288 here-doc : cible non sensible (Bash)", "Bash", {
+  command: "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") T.txt",
+});
+// Le `<<` entre guillemets N'EST PAS un operateur : rien a sauter, le texte
+// reste lu comme avant (la chaine non terminee tue le segment, comme en bash
+// reel : « unexpected EOF », rien n'est execute).
+pass("#5288 here-doc : operateur entre guillemets (Bash)", "Bash", {
+  command: 'cat x.md "a <<EOF' + NL_5288 + "Test-Path .env",
+});
+
+// Mutants: each witness loses its verdict on the mutant that removes the rule
+// it pins.
+const MUTANT_5288_RESYNC = mutantHook(
+  "5288-resync-off",
+  "if (resync !== undefined && resync !== null && resync >= 0 && i === resync) {",
+  "if (false && resync !== undefined && resync !== null && resync >= 0 && i === resync) {"
+);
+check(
+  "#5288 mutant resync-off loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_RESYNC], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, tool, command] of [
+  ["quoted sub-expression, then Test-Path (PS)", "PowerShell", SUB_5288 + "; Test-Path .env"],
+  ["quoted sub-expression, then a glob copy (PS)", "PowerShell", SUB_5288 + "; copy *.json bak"],
+]) {
+  check(
+    "#5288 mutant resync-off refuse : " + name,
+    verdictOn(MUTANT_5288_RESYNC, tool, { command }) === 2,
+    "witness lost its verdict on the resync-off mutant"
+  );
+}
+const MUTANT_5288_CUT = mutantHook(
+  "5288-cut-off",
+  "      bound = unclosedFrom;",
+  "      bound = bound;"
+);
+check(
+  "#5288 mutant cut-off loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_CUT], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+check(
+  "#5288 mutant cut-off refuse : apostrophe non fermee puis Test-Path (Bash)",
+  verdictOn(MUTANT_5288_CUT, "Bash", { command: "cat x.md 'y" + NL_5288 + "Test-Path .env" }) === 2,
+  "witness lost its verdict on the cut-off mutant"
+);
+// The cut is BASH only: extended to PowerShell it would let a real read pass
+// (`--%` stops the parsing, the apostrophe is literal).
+const MUTANT_5288_PSCUT = mutantHook(
+  "5288-cut-powershell",
+  'if (tool === "Bash" && !inUnclosed && unclosedFrom >= from && unclosedFrom < bound) {',
+  "if (!inUnclosed && unclosedFrom >= from && unclosedFrom < bound) {"
+);
+check(
+  "#5288 mutant cut-powershell loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_PSCUT], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+check(
+  "#5288 mutant cut-powershell laisse passer : arret d'analyse PowerShell",
+  // Le guillemet doit COMMENCER UN MOT : coupe au milieu d'un mot (`it's`),
+  // le jeton resterait entier et le mutant refuserait encore — le témoin ne
+  // distinguerait rien.
+  verdictOn(MUTANT_5288_PSCUT, "PowerShell", { command: "gc --% 'it .env" }) === 0,
+  "witness is not discriminating: mutant does not load or still denies it"
+);
+// Le meme texte sur le garde REEL : la lecture litterale apres `--%` est
+// refusee — c'est ce refus que le mutant ci-dessus perd.
+check(
+  "#5288 reel : arret d'analyse PowerShell -- la lecture litterale est refusee",
+  verdictOn(HOOK, "PowerShell", { command: "gc --% 'it .env" }) === 2,
+  "the real hook stopped refusing the literal read after --%"
+);
+// A verb inside a string that is never closed is NOT inert: the shell fails on
+// the FIRST command, but a LATER one still reads its target.
+const MUTANT_5288_INERT = mutantHook(
+  "5288-inert",
+  "const inUnclosed = !!(str && !str.closed);",
+  "const inUnclosed = !!(str && !str.closed);\n    if (inUnclosed) continue;"
+);
+check(
+  "#5288 mutant inert loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_INERT], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+// La forme « lecture reelle apres un here-document » a quitte cette liste : le
+// corps d'un here-document n'ouvre plus de contexte de citation (P1 du
+// 24/12), le second `cat` n'est donc plus dans une chaine non fermee et le
+// mutant ne le saute plus. La forme est toujours refusee par le garde reel
+// (temoin `deny` plus haut) et le P1 a son propre mutant.
+for (const [name, command] of [
+  ["lecture reelle apres une apostrophe non fermee", "cat a.md 'y" + NL_5288 + "cat .env"],
+  ["verbe dans une chaine double jamais fermee", 'echo "cat .env'],
+]) {
+  check(
+    "#5288 mutant inert laisse passer : " + name,
+    verdictOn(MUTANT_5288_INERT, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+
+// Le mutant qui desactive le SAUT du corps : le corps redevient du code, la
+// coupe s'appuie sur la fausse chaine non terminee, la cible d'apres le corps
+// disparait du scan -- les sondes passent. C'est le comportement mesure sur
+// l'ancien head (rx#5754, P1 : 9 formes laissaient passer une lecture reelle).
+const MUTANT_5288_HEREDOC = mutantHook(
+  "5288-heredoc-body",
+  "const hd = opened && bash && hdState ? hdState : null;",
+  "const hd = null;"
+);
+check(
+  "#5288 mutant heredoc-body loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_HEREDOC], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288)) {
+  check(
+    "#5288 mutant heredoc-body laisse passer : " + name,
+    verdictOn(MUTANT_5288_HEREDOC, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Le mutant qui repart du DERNIER corps ouvert sur la ligne (etat de 36a05488,
+// releve ai-01 25/12) : les corps precedents redeviennent du code.
+const MUTANT_5288_LASTBODY = mutantHook(
+  "5288-last-body-only",
+  "start: pendingHd ? pendingHd.start : body.start",
+  "start: body.start"
+);
+check(
+  "#5288 mutant last-body-only loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_LASTBODY], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, command] of HD_BODIES_5288) {
+  check(
+    "#5288 mutant last-body-only laisse passer : " + name,
+    verdictOn(MUTANT_5288_LASTBODY, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Time witnesses: the frames are read once per text (linear).
+timed("#5288 : 2000 sous-expressions citees puis Test-Path (PS)", "PowerShell", {
+  command: SUB_5288.repeat(2000) + "; Test-Path .env",
+}, 0);
+timed("#5288 : 2000 verbes cites (Bash)", "Bash", {
+  command: 'echo "cat a.txt" '.repeat(2000),
+}, 0);
+// --- #5331 : l'operande d'un verbe ouvert par une parenthese --------------------
+// Under the Bash lexer, a display verb written right after a `(` is the
+// command of a subshell or of a group. Its operands are INSIDE the
+// parentheses; what follows the closing `)` can no longer be its operand: a
+// word placed right after a `)` is a bash syntax error (`(cat) .env` : "syntax
+// error near unexpected token `.env'"). The guard took for operand everything
+// that followed the parenthesis: the `*` of `** 2` became a joker, and a joker
+// always reaches `.env` (the family "70 refusals without a read").
+// Measured on `main` 90084b79 (white-box, tool Bash), 24/12: the four Python
+// forms of the ai-01 comment of the 22/12 were refused `glob:.env`. Measured in
+// a real shell (Git Bash, synthetic sentinel): none of them prints the marker.
+// The segment of the cut verb is a PREFIX of the old one: the guard can only
+// refuse less. What stays refused keeps its verdict of `main`: the operands
+// inside the parentheses, a redirection after the `)`, an embedded group
+// (`$( )`, `<( )`), the PowerShell lexer, the cmd.exe zone, a remote shell.
+const P5331_PASS = [
+  ["heredoc : x = t.split(nl) ** 2", "cat > a.py <<'EOF'\nx = t.split(nl) ** 2\nEOF"],
+  ["heredoc : x = len(head) * 2", "cat > a.py <<'EOF'\nx = len(head) * 2\nEOF"],
+  ["heredoc : y = (head) * 2", "cat > a.py <<'EOF'\ny = (head) * 2\nEOF"],
+  ["python - sur l'entree standard", "python - <<'E'\nprint(len(nl) * 2)\nE"],
+  ["python -c", 'python -c "print(len(nl) * 2)"'],
+  ["expression seule", "x = t.split(nl) ** 2"],
+  ["appel de fonction", "f(nl) * 2"],
+  ["appel imbrique", "f(g(nl)) * 2"],
+  ["espaces dans la parenthese", "len( head ) * 2"],
+  ["sous-shell apres echo", "echo (head) * 2"],
+  ["chaine entre guillemets simples", "echo 'f(nl) * 2'"],
+  ["chaine entre guillemets doubles", 'echo "f(nl) * 2"'],
+  ["enveloppe bash -c", 'bash -c "f(nl) * 2"'],
+  ["eval", 'eval "f(nl) * 2"'],
+];
+for (const [name, command] of P5331_PASS) {
+  pass("#5331 passe " + name, "Bash", { command });
+}
+const D5331_DENY = [
+  // the operand is inside the parentheses
+  ["cible dans le sous-shell", "Bash", "(cat .env)"],
+  ["cible dans l'appel", "Bash", "cat (cat .env)"],
+  ["joker dans l'appel", "Bash", "cat (nl *.env)"],
+  ["mot apres la parenthese fermee (verdict de main)", "Bash", "cat (echo) .env"],
+  // a redirection after the `)` reads: the cut is refused
+  ["redirection apres la parenthese", "Bash", "(cat) < .env"],
+  ["redirection collee a la parenthese", "Bash", "(cat)<.env"],
+  ["descripteur 0 en entree", "Bash", "(cat) 0<.env"],
+  ["groupe imbrique puis redirection", "Bash", "( (cat) ) < .env"],
+  ["redirection apres le verbe", "Bash", "f(nl) * 2 < .env"],
+  ["redirection de sortie apres le verbe", "Bash", "f(nl) * 2 > out"],
+  ["redirection d'une commande voisine (xargs lit)", "Bash", "'f(nl) * 2' | xargs 0< .env"],
+  // embedded groups: the substitution is alive
+  ["substitution de commande", "Bash", "x=$(head) * 2"],
+  ["substitution de processus", "Bash", "cat <(echo) .env"],
+  // other lexers
+  ["shell distant", "Bash", 'ssh h "f(nl) * 2"'],
+  ["conteneur", "Bash", 'docker exec c sh -c "f(nl) * 2"'],
+  ["enveloppe PowerShell -Command", "Bash", 'powershell -NoProfile -Command "print(len(nl) * 2)"'],
+  ["argument d'une enveloppe PowerShell -File", "Bash", 'powershell -File report.ps1 "print(len(nl) * 2)"'],
+  ["zone cmd.exe", "Bash", 'cmd /c "print(len(nl) * 2)"'],
+  ["outil PowerShell", "PowerShell", 'python -c "print(len(nl) * 2)"'],
+  ["sous-expression PowerShell", "PowerShell", "gc (gc) .env"],
+];
+for (const [name, tool, command] of D5331_DENY) {
+  deny("#5331 reste refuse " + name, tool, { command });
+}
+// Mutants: each guard of the cut, neutralized, must flip one witness -- else
+// the witness pins nothing.
+const M5331 = [
+  // the cut no longer applies: the fixed forms are refused again
+  ["coupe", "return PAREN_TAIL_RE.test(text.slice(i + 1, bound)) ? i : bound;", "return bound;", "Bash", "f(nl) * 2", 2],
+  // an embedded group is cut
+  ["imbrique", "if (j >= 0 && PAREN_EMBEDDING_RE.test(text[j])) return bound;", "if (false) return bound;", "Bash", "x=$(head) * 2", 0],
+  // a redirection written after the verb no longer stops the cut
+  ["redirection", "if (lastRedirect > open) return bound;", "if (false) return bound;", "Bash", "'f(nl) * 2' | xargs 0< .env", 0],
+  // a remote body is cut
+  ["shell-distant", "if (otherShell) return bound; // shell distant : lexer inconnu", "if (false) return bound;", "Bash", 'ssh h "f(nl) * 2"', 0],
+  // a PowerShell argument is cut
+  ["powershell", "if (ctx.psQuotes) return bound; // enveloppe PowerShell citee", "if (false) return bound;", "Bash", 'powershell -File report.ps1 "print(len(nl) * 2)"', 0],
+  // the cmd.exe zone is cut
+  ["cmd", "if (ctx.noComments) return bound; // zone cmd.exe", "if (false) return bound;", "Bash", 'cmd /c "print(len(nl) * 2)"', 0],
+  // the PowerShell lexer is cut
+  ["lexer", 'if (!ctx || ctx.tool !== "Bash") return bound;', "if (!ctx) return bound;", "PowerShell", 'python -c "print(len(nl) * 2)"', 0],
+];
+for (const [name, from, to, tool, command, expected] of M5331) {
+  const file = mutantHook("5331-" + name, from, to);
+  check(
+    "#5331 mutant " + name + " charge (node --check)",
+    spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).status === 0,
+    "mutant hook does not parse"
+  );
+  check(
+    "#5331 mutant " + name + " fait basculer le temoin",
+    verdictOn(file, tool, { command }) === expected,
+    "witness is not discriminating: mutant does not load or keeps the verdict"
+  );
+}
+// Time witnesses: the cut reads each parenthesis once. A chain of 2000 cut
+// verbs (no target) is read to its end instead of stopping at the first one:
+// 55 ms on po-2027 (measure of the 24/12, white-box), against 8 ms on `main`
+// which refused at the first verb.
+timed("#5331 : 2000 x '(cat foo.txt) x ' (32 Ko), sans cible", "Bash", { command: "(cat foo.txt) x ".repeat(2000) }, 0);
+timed("#5331 : 2000 x '(cat foo.txt) * ' (32 Ko), la coupe sur chaque verbe", "Bash", { command: "(cat foo.txt) * ".repeat(2000) }, 0);
+timed("#5331 : 2000 x 'f(nl) * 2' + fin de ligne (20 Ko), la coupe sur chaque verbe", "Bash", { command: "f(nl) * 2\n".repeat(2000) }, 0);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

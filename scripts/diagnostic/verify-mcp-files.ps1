@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ARCHIVED — one-shot verifier #3323 (2026-08-31)
 #
 # This script checked 5 hardcoded MCP file paths:

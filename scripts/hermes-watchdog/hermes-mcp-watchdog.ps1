@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Watchdog for Hermes MCP-remote bridge (auto-restart on ClosedResourceError).
 

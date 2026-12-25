@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Met à jour en masse les configurations des "Modes" MCP dans les fichiers JSON.
 

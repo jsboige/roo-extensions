@@ -26,6 +26,12 @@
 .PARAMETER PerformanceTest
     Exécute les tests de performance sous contraintes
 
+.PARAMETER AllowServiceStop
+    Autorise le scénario "Service_Stop" à ARRÊTER pour de vrai le premier service
+    automatique en cours d'exécution du siège, puis à le redémarrer. Sans ce
+    drapeau, le scénario se contente de nommer le service candidat : un banc ne
+    coupe pas un service de production (#5719).
+
 .EXAMPLE
     .\robustness-tests.ps1 -RunAll
     Exécute tous les tests de robustesse
@@ -43,6 +49,7 @@ param (
     [switch]$SecurityTest,
     [switch]$PerformanceTest,
     [switch]$Continuous,
+    [switch]$AllowServiceStop,
     [int]$IntervalMinutes = 60
 )
 
@@ -829,7 +836,17 @@ function Test-ServiceStopScenario {
         if ($services) {
             $serviceName = $services.Name
             $originalStatus = $services.Status
-            
+
+            # #5719 : sans -AllowServiceStop, aucun service du siege n'est arrete.
+            if (-not $AllowServiceStop) {
+                return @{
+                    Success = $true
+                    RecoveryTime = 0
+                    Message = "Arret de service simule (aucun service arrete)"
+                    Details = "Service candidat: $serviceName (statut $originalStatus) - -AllowServiceStop absent"
+                }
+            }
+
             # Arrêter le service
             Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 5

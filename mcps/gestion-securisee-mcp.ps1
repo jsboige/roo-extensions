@@ -1,4 +1,4 @@
-# Script de Gestion Sécurisée des Configurations MCP
+﻿# Script de Gestion Sécurisée des Configurations MCP
 # Version 1.0 - 28/05/2025
 # Usage: .\gestion-securisee-mcp.ps1 [action] [options]
 

@@ -259,6 +259,48 @@ Describe 'Test-GitHubIssueLock (lot 8 : fenêtre -Last 3, âge < 30 min)' {
     }
 }
 
+Describe 'Marqueur [RESUME] d un run arrêté par la limite de temps (#5708)' {
+    BeforeAll {
+        $script:SavedComputerName = $env:COMPUTERNAME
+        $script:ResumeText = "[RESULT] test-seat:roo-extensions: INTERRUPTED`n`n[RESUME] lane=test-seat:roo-extensions branch=wt/x"
+        function Invoke-Guard {
+            param([string]$ComputerName, [string[]]$Bodies, [object[]]$AgesUtc, [scriptblock]$Guard)
+            $dir = Join-Path $script:TmpRoot ('worker-gh-shim-' + [guid]::NewGuid().ToString('N'))
+            $shim = New-WorkerGhShim -Dir $dir -CommentsJson (New-CommentJson $Bodies $AgesUtc)
+            $env:COMPUTERNAME = $ComputerName
+            try { Invoke-WithShim $shim.Dir $Guard }
+            finally {
+                $env:COMPUTERNAME = $script:SavedComputerName
+                Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    AfterAll { $env:COMPUTERNAME = $script:SavedComputerName }
+
+    It 'la lane du marqueur reprend son issue : son claim plus ancien ne la barre pas' {
+        $claim = '[CLAIMED] by claude on test-seat:roo-extensions'
+        Invoke-Guard 'TEST-SEAT' @($claim, $script:ResumeText) @([timespan]::FromHours(-2), [timespan]::FromHours(-1)) { Test-IssueAlreadyProcessed -IssueNumber 10 } | Should -BeFalse
+        Invoke-Guard 'OTHER-SEAT' @($claim, $script:ResumeText) @([timespan]::FromHours(-2), [timespan]::FromHours(-1)) { Test-IssueAlreadyProcessed -IssueNumber 11 } | Should -BeTrue
+    }
+
+    It 'un claim posé APRÈS le marqueur tient, comme celui d une autre lane' {
+        foreach ($seat in 'test-seat', 'other-seat') {
+            $bodies = @($script:ResumeText, "[CLAIMED] by claude on ${seat}:roo-extensions")
+            Invoke-Guard 'TEST-SEAT' $bodies @([timespan]::FromHours(-2), [timespan]::FromHours(-1)) { Test-IssueAlreadyProcessed -IssueNumber 12 } | Should -BeTrue
+        }
+        $bodies = @('[CLAIMED] by claude on other-seat:roo-extensions', $script:ResumeText)
+        Invoke-Guard 'TEST-SEAT' $bodies @([timespan]::FromHours(-2), [timespan]::FromHours(-1)) { Test-IssueAlreadyProcessed -IssueNumber 13 } | Should -BeTrue
+    }
+
+    It 'le marqueur ne verrouille que les autres lanes ; un siège sans nom n en possède aucun' {
+        $held = @("[CLAIMED] held`n[RESUME] lane=test-seat:roo-extensions branch=wt/x")
+        Invoke-Guard 'TEST-SEAT' $held @(, [timespan]::FromMinutes(-10)) { Test-GitHubIssueLock -IssueNumber 14 } | Should -BeFalse
+        Invoke-Guard 'OTHER-SEAT' $held @(, [timespan]::FromMinutes(-10)) { Test-GitHubIssueLock -IssueNumber 15 } | Should -BeTrue
+        Invoke-Guard '' $held @(, [timespan]::FromMinutes(-10)) { Test-GitHubIssueLock -IssueNumber 16 } | Should -BeTrue
+        Invoke-Guard '' @('[CLAIMED] by claude on x:y') @(, [timespan]::FromHours(-2)) { Test-IssueAlreadyProcessed -IssueNumber 17 } | Should -BeTrue
+    }
+}
+
 Describe 'Test-UserApproval (lot 8 : tous les bodies via module)' {
     It 'un body d approbation -> $true ; rien -> $false ; TaskId sans issue -> ZÉRO appel gh' {
         $ok = New-CommentJson @('looks good, [OK] to proceed') @([timespan]::FromHours(-1))

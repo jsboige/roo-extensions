@@ -1,8 +1,10 @@
-#Requires -RunAsAdministrator
-# Disable Windows Update Auto-Reboot
-# Issue: #1517
-# Applies registry settings to prevent Windows Update from forcing reboots
+# Limit Windows Update Auto-Reboot
+# Issues: #1517, #5350
+# Narrows the hours in which Windows Update may restart the machine. It does NOT prevent
+# restarts: seats carrying these policy values were restarted anyway (#5350).
+# -VerifyOnly reads the current settings, -WhatIf shows the writes; neither needs elevation.
 
+[CmdletBinding(SupportsShouldProcess)]
 param(
     [switch]$VerifyOnly
 )
@@ -21,31 +23,39 @@ if ($VerifyOnly) {
     exit 0
 }
 
-# Require admin
-if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+# Require admin (a dry run writes nothing)
+if (-not $WhatIfPreference -and -not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host "ERROR: Run as Administrator" -ForegroundColor Red
     exit 1
 }
 
+# A dry run prints the same lines as a real run and writes nothing. The cmdlet's own -WhatIf
+# is not enough: the registry provider opens the Policies key for writing before asking.
+function Set-PolicyValue([string]$Path, [string]$Name, [int]$Value) {
+    if ($WhatIfPreference) {
+        Write-Host "[DRY-RUN] $Name = $Value"
+        return
+    }
+    Set-ItemProperty -Path $Path -Name $Name -Value $Value -Type DWord -Force
+    Write-Host "[OK] $Name = $Value"
+}
+
 # Step 1: NoAutoRebootWithLoggedOnUsers
-if (-not (Test-Path $auPath)) {
+if (-not $WhatIfPreference -and -not (Test-Path $auPath)) {
     New-Item -Path $auPath -Force | Out-Null
 }
-Set-ItemProperty -Path $auPath -Name "NoAutoRebootWithLoggedOnUsers" -Value 1 -Type DWord -Force
-Write-Host "[OK] NoAutoRebootWithLoggedOnUsers = 1"
+Set-PolicyValue $auPath "NoAutoRebootWithLoggedOnUsers" 1
 
 # Step 2: AUOptions = 2 (Notify before download)
-Set-ItemProperty -Path $auPath -Name "AUOptions" -Value 2 -Type DWord -Force
-Write-Host "[OK] AUOptions = 2 (Notify before download)"
+Set-PolicyValue $auPath "AUOptions" 2
 
-# Step 3: Active Hours 18:00 - 08:00
-Set-ItemProperty -Path $uxPath -Name "ActiveHoursStart" -Value 18 -Type DWord -Force
-Set-ItemProperty -Path $uxPath -Name "ActiveHoursEnd" -Value 8 -Type DWord -Force
-Write-Host "[OK] ActiveHoursStart = 18, ActiveHoursEnd = 8"
+# Step 3: Active Hours 06:00 - 00:00 (18 h, the widest range Windows accepts), so that the
+# remaining restart window falls at night instead of 08:00-18:00 (#5350)
+Set-PolicyValue $uxPath "ActiveHoursStart" 6
+Set-PolicyValue $uxPath "ActiveHoursEnd" 0
 
 # Step 4: Disable "Always auto-restart at scheduled time"
-Set-ItemProperty -Path $auPath -Name "AlwaysAutoRebootAtScheduledTime" -Value 0 -Type DWord -Force -ErrorAction SilentlyContinue
-Write-Host "[OK] AlwaysAutoRebootAtScheduledTime = 0"
+Set-PolicyValue $auPath "AlwaysAutoRebootAtScheduledTime" 0
 
 # Verification
 Write-Host "`n=== Verification ==="
@@ -68,4 +78,5 @@ Get-WinEvent -LogName System -MaxEvents 500 -ErrorAction SilentlyContinue |
     Select-Object TimeCreated, Id, Message |
     Format-Table -AutoSize -Wrap
 
-Write-Host "Done. Machine $(hostname) protected against auto-reboots." -ForegroundColor Green
+Write-Host "Done. Windows Update may still restart $(hostname) between 00:00 and 06:00 (local time)." -ForegroundColor Yellow
+Write-Host "These settings are no guarantee: Get-MachineInventory.ps1 reports the restarts Windows Update actually started (#5350)."

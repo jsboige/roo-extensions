@@ -1,4 +1,4 @@
-# Script de test de compilation roo-state-manager
+﻿# Script de test de compilation roo-state-manager
 # Vérifie que toutes les corrections TypeScript sont valides
 
 $projectPath = "mcps/internal/servers/roo-state-manager"

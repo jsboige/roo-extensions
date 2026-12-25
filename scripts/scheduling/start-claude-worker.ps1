@@ -596,6 +596,8 @@ $MachineLock = if ($env:COMPUTERNAME) { $env:COMPUTERNAME.ToLower() } else { 'un
 # === Watchdog timer: internal timeout to allow graceful exit before schtask kills us ===
 $script:ScriptStartTime = Get-Date
 $script:MaxMinutes = 110  # 2h schtask limit, 110min internal for graceful exit
+# #5708: a timeout keeps this worktree and its local unfinished commits for the next run.
+$script:TimeLimitWorktreePreserved = $false
 
 # Propager NoFallback en scope script pour accès depuis Get-NextTask
 $script:NoFallbackMode = $NoFallback
@@ -1088,7 +1090,25 @@ function Test-IssueAlreadyProcessed {
 
         $Comments = @($commentsResult.Items | Select-Object -Last 5)
 
+        # #5708: un run arrêté par la limite de temps laisse un marqueur [RESUME]
+        # sur l'issue. La lane qui détient la branche préservée doit pouvoir la
+        # reprendre à son prochain run : le [CLAIMED] du run interrompu (moins de
+        # 6 h) ne doit pas l'en empêcher. Aucune autre lane n'est concernée (le
+        # marqueur porte l'identifiant de la lane et la branche est locale), et un
+        # claim posé APRÈS le marqueur tient : une autre session a pris l'issue
+        # (même règle que issue-dispatch-verdict.ps1).
+        $Machine = "${env:COMPUTERNAME}".ToLower()   # empty off Windows (CI): no lane, no marker
+        $ResumeAt = -1
+        if ($Machine) {
+            for ($i = 0; $i -lt $Comments.Count; $i++) {
+                $Body = [string]$Comments[$i].body
+                if ($Body -match '\[RESUME\]' -and $Body -match [regex]::Escape($Machine)) { $ResumeAt = $i }
+            }
+        }
+
+        $Position = -1
         foreach ($Comment in $Comments) {
+            $Position++
             $CreatedAt = ConvertTo-UtcDateTime $Comment.createdAt
             # #2958: unparseable timestamp => age unknown. Treat as RECENT (skip the
             # issue), never as old — the fail-safe direction is "do not re-dispatch".
@@ -1103,6 +1123,10 @@ function Test-IssueAlreadyProcessed {
             # not "Claimed by claude" — the original pattern (C upper, no bracket) never matched.
             # Without this fix, releasing the locks (item 1+2) removes the last guard.
             if ($Comment.body -match "\[CLAIMED\] by claude" -and $Age.TotalHours -lt 6) {
+                if ($Position -lt $ResumeAt -and $Comment.body -match [regex]::Escape($Machine)) {
+                    Write-Log "  Issue #$IssueNumber : claim de la lane porteuse d'un [RESUME] (#5708) — reprise possible, pas de skip" "INFO"
+                    continue
+                }
                 Write-Log "  Issue #$IssueNumber : deja traitee il y a $([Math]::Round($Age.TotalHours, 1))h, skip" "INFO"
                 return $true
             }
@@ -1527,6 +1551,12 @@ function Test-GitHubIssueLock {
 
         $Comments = @($commentsResult.Items | Select-Object -Last 3)
 
+        # #5708: le commentaire de fin de phase d'un run arrêté par la limite de
+        # temps porte [CLAIMED] (claim tenu) ET [RESUME] (reprise par la même
+        # lane). Ce n'est pas un lock concurrent : ce n'est pas le sien qu'il
+        # verrouillerait, il doit pouvoir reprendre l'issue sans attendre.
+        $Machine = "${env:COMPUTERNAME}".ToLower()   # empty off Windows (CI): no lane, no marker
+
         foreach ($Comment in $Comments) {
             $Body = $Comment.body
             # #2958: same ConvertFrom-Json/culture trap — a phantom +722h age made
@@ -1534,6 +1564,11 @@ function Test-GitHubIssueLock {
             $CreatedAt = ConvertTo-UtcDateTime $Comment.createdAt
             if ($null -eq $CreatedAt) { return $true }  # unknown age => assume locked
             $Age = (Get-Date).ToUniversalTime() - $CreatedAt
+
+            if ($Machine -and $Body -match '\[RESUME\]' -and $Body -match [regex]::Escape($Machine)) {
+                Write-Log "  Issue #$IssueNumber : [RESUME] de la lane porteuse — pas de lock (#5708)" "INFO"
+                continue
+            }
 
             # LOCK actif si < 30 minutes (extended from 5min — fix #1005 anti-race condition)
             if (($Body -match "LOCK:" -or $Body -match "\[CLAIMED\]" -or $Body -match "Claimed by") -and $Age.TotalMinutes -lt 30) {
@@ -1783,6 +1818,9 @@ function Mark-TaskAsComplete {
         # #5450 : travail poussé par un run classé FAILURE sur une erreur API alors que la
         # réconciliation #3560 n'a rien reconnu (Get-InterruptedDelivery) — $null sinon.
         [object]$InterruptedDelivery = $null,
+        # #5708: end-phase verdict for a run stopped by the internal time limit.
+        [bool]$TimeLimitHit = $false,
+        [object]$TimeLimitPreservation = $null,
         # B17 (#4131) : identité lecteur du worker pour le mark-read PG — même
         # forme bare-machine que la lecture (Get-RooSyncInboxMessages), pour
         # écrire la MÊME per-reader state qui servait le [TASK].
@@ -1858,6 +1896,41 @@ function Mark-TaskAsComplete {
                     $MachineId = $script:ClaimLane
                     # Verdicts that say "do not redispatch" must not release the issue lock.
                     $HoldLock = $false
+                    if ($TimeLimitHit) {
+                        # #5708: never PASS. Preserved work holds the lock; a run that
+                        # changed nothing releases it (plain [RESULT], no [CLAIMED]).
+                        $Pres = $TimeLimitPreservation
+                        if (-not $Pres) {
+                            $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit; no preservation record was produced, worktree state could not be measured — inspect before any redispatch (#5708)"
+                            $HoldLock = $true
+                        } elseif ($Pres.StopFailed) {
+                            $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit, but the model process tree could NOT be confirmed stopped; worktree kept at $($Pres.WorktreePath), inspect before any redispatch (#5708)"
+                            $HoldLock = $true
+                        } elseif ($Pres.Error) {
+                            $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit; preserving the work FAILED ($($Pres.Error)); worktree kept at $($Pres.WorktreePath) — coordinator inspect before any cleanup or redispatch (#5708)"
+                            $HoldLock = $true
+                        } elseif ($Pres.Preserved) {
+                            $SubParts = @($Pres.SubmoduleCommits | Where-Object { $_.Success } | ForEach-Object {
+                                "submodule ``$($_.Path)`` branch ``$($_.Branch)`` commit $(([string]$_.Commit).Substring(0, [Math]::Min(8, ([string]$_.Commit).Length)))"
+                            })
+                            $SubText = if ($SubParts.Count -gt 0) { " Submodule work: $($SubParts -join '; ')." } else { "" }
+                            $CommitShort = if ($Pres.Commit) { ([string]$Pres.Commit).Substring(0, [Math]::Min(8, ([string]$Pres.Commit).Length)) } else { 'unknown' }
+                            $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit — unfinished work committed on branch ``$($Pres.Branch)`` at commit $CommitShort (worktree kept at $($Pres.WorktreePath); local only, not pushed).$SubText What is left: $($Pres.WhatLeft). Next run takes this branch over (#5708)."
+                            # #5708: marqueur de reprise. Sans lui, le [RESULT] ci-dessus
+                            # écarte l'issue 24 h (module issue-dispatch-verdict) et le
+                            # [CLAIMED] du run interrompu la barre 6 h : le prochain run
+                            # ne pourrait jamais reprendre la branche. Le marqueur
+                            # réserve la reprise à CETTE lane (branche locale).
+                            $Body += "`n`n[RESUME] lane=$MachineId branch=$($Pres.Branch) — la prochaine run de cette lane reprend cette branche locale (#5708)"
+                            $HoldLock = $true
+                        } elseif ($Pres.NoChanges) {
+                            $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit — no code changes were preserved; claim released (#5708)"
+                            $HoldLock = $false
+                        } else {
+                            $Body = "[RESULT] $MachineId`: INTERRUPTED — stopped by the time limit; preservation state unknown — inspect worktree $($Pres.WorktreePath) before any redispatch (#5708)"
+                            $HoldLock = $true
+                        }
+                    } else {
                     if ($Success -and $PrUrl) {
                         $Body = "[RESULT] $MachineId`: PASS — PR created: $PrUrl"
                     } elseif ($Success -and $script:PhantomRescueRefused) {
@@ -1934,6 +2007,7 @@ function Mark-TaskAsComplete {
                         $HoldLock = $true
                     } else {
                         $Body = "[RESULT] $MachineId`: FAIL — no actionable result produced"
+                    }
                     }
                     # #1666 Phase A2: Recovery branch reporting.
                     # If guard fired and work landed on worker/recovery-* or worker/rescue-*, the coordinator
@@ -2888,7 +2962,7 @@ function Find-ExistingWorktree {
 
     # Chercher les worktrees correspondants à cette machine
     $WorktreePattern = "wt-worker-$Machine-*"
-    if ($TaskId -match 'issue-(\d+)') {
+    if ($TaskId -match '(?:issue|github)-(\d+)') {
         $WorktreePattern = "wt-$($Matches[1])-$Machine-*"
     }
 
@@ -2922,6 +2996,12 @@ function Find-ExistingWorktree {
             # Vérifier s'il y a des changements
             $StatusOutput = & cmd /c "git -C ""$WorktreePath"" status --porcelain 2>&1"
             $HasChanges = $StatusOutput -and "$StatusOutput".Trim().Length -gt 0
+
+            # #5708: an unfinished commit makes a clean status resumable too. Without
+            # this, the next run removes the branch it was asked to continue.
+            $UnfinishedCommit = @((& cmd /c "git -C ""$WorktreePath"" log -1 --format=%s 2>&1") |
+                Where-Object { $_ -is [string] -and $_ -match '\[UNFINISHED\]' }).Count -gt 0
+            $HasChanges = $HasChanges -or $UnfinishedCommit
 
             # Récupérer les derniers commits
             $LogOutput = & cmd /c "git -C ""$WorktreePath"" log --oneline -3 2>&1"
@@ -2960,6 +3040,7 @@ function Find-ExistingWorktree {
                     state = "resume"
                     branch = $Branch
                     hasChanges = $true
+                    unfinished = $UnfinishedCommit
                 }
             } else {
                 Write-Log "ℹ️ Worktree propre (0 changements) - suppression et recréation recommandée"
@@ -3383,7 +3464,7 @@ function Create-Worktree {
 
                 # Ajouter un contexte de continuation au prompt si fourni
                 if ($Task -and $Task.prompt) {
-                    $Task.prompt = "[CONTINUATION FROM PREVIOUS SESSION - Resuming in existing worktree with uncommitted changes]`n`n" + $Task.prompt
+                    $Task.prompt = "[CONTINUATION FROM PREVIOUS SESSION - Resuming in existing worktree on branch '$($ExistingWt.branch)', with existing uncommitted changes or an [UNFINISHED] commit left by a run stopped by the time limit. Inspect git status / git log first and finish that work; do not start again.]`n`n" + $Task.prompt
                 }
             }
 
@@ -3828,6 +3909,13 @@ function Invoke-GracefulShutdown {
 
     Write-Log "🛑 GRACEFUL SHUTDOWN triggered ($Reason)" "WARN"
 
+    # #5708: the time-limit end phase owns preservation and deliberately keeps
+    # the worktree (and its local unfinished commits) for the next run.
+    if ($script:TimeLimitWorktreePreserved) {
+        Write-Log "Time-limit preservation active — GracefulShutdown keeps worktree UNTOUCHED: $WorktreePath (#5708)" "WARN"
+        return
+    }
+
     # Only attempt cleanup if we have a worktree that isn't the repo root
     if (-not $WorktreePath -or $WorktreePath -eq $RepoRoot) {
         Write-Log "No worktree to clean up (working in repo root)" "INFO"
@@ -4058,10 +4146,58 @@ function Get-SubmoduleLocalWork {
       an entry, and no advice line refuses a clean submodule.
 
     .OUTPUTS
-    PSCustomObject: Refuse (bool), Reason ('' | 'local-work' | 'state-unreadable'),
-    Detail (one ASCII line), EntryCount (int), Warning ('' | first STDERR line on exit 0).
+    PSCustomObject: Refuse (bool), Reason ('' | 'local-work' | 'state-unreadable' | 'not-checked-out'),
+    Detail (one ASCII line), EntryCount (int), Warning ('' | first STDERR line on exit 0),
+    NotCheckedOut (bool: the folder resolves to the parent repository, #5755).
     #>
-    param([string]$SubmodulePath)
+    param([string]$SubmodulePath, [string]$SubmoduleName = '')
+
+    # #5755 / submod-pointer-safety Garde 0: an empty submodule folder makes git
+    # walk up and answer for the parent. Never read or mutate that parent as a
+    # submodule; a failed or unrelated top-level remains an error, never a skip.
+    $ErrFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $TopOut = @(& cmd /c "git -C ""$SubmodulePath"" rev-parse --show-toplevel 2> ""$ErrFile""")
+        $TopExit = $LASTEXITCODE
+        $TopErrLines = @(Get-Content -LiteralPath $ErrFile -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { [string]$_ })
+    } finally {
+        Remove-Item -LiteralPath $ErrFile -Force -ErrorAction SilentlyContinue
+    }
+    $TopLines = @($TopOut | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { ([string]$_).Trim() })
+    if ($TopExit -ne 0 -or $TopLines.Count -ne 1) {
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'state-unreadable'
+            Detail = "git rev-parse --show-toplevel exit $TopExit`: $($TopLines + $TopErrLines -join ' | ')"
+            EntryCount = 0; Warning = ''; NotCheckedOut = $false
+        }
+    }
+    $Top = [System.IO.Path]::GetFullPath($TopLines[0]).TrimEnd([char[]]@('\', '/'))
+    $Sub = [System.IO.Path]::GetFullPath($SubmodulePath).TrimEnd([char[]]@('\', '/'))
+    if ($Top -ne $Sub) {
+        $ParentLines = @(& cmd /c "git -C ""$(Split-Path -Parent $SubmodulePath)"" rev-parse --show-toplevel 2>nul" |
+            Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { ([string]$_).Trim() })
+        if ($LASTEXITCODE -ne 0 -or $ParentLines.Count -ne 1 -or $Top -ne [System.IO.Path]::GetFullPath($ParentLines[0]).TrimEnd([char[]]@('\', '/'))) {
+            return [pscustomobject]@{
+                Refuse = $true; Reason = 'state-unreadable'
+                Detail = "git rev-parse --show-toplevel '$Top' is neither the submodule nor its parent"
+                EntryCount = 0; Warning = ''; NotCheckedOut = $false
+            }
+        }
+        $Name = if ($SubmoduleName) { $SubmoduleName } else { $SubmodulePath }
+        $StrayEntries = @(Get-ChildItem -LiteralPath $SubmodulePath -Force -ErrorAction Stop)
+        if ($StrayEntries.Count -gt 0) {
+            return [pscustomobject]@{
+                Refuse = $true; Reason = 'state-unreadable'
+                Detail = "submodule '$Name' is not checked out but contains files ($($StrayEntries[0].Name)); nothing read or changed"
+                EntryCount = $StrayEntries.Count; Warning = ''; NotCheckedOut = $false
+            }
+        }
+        Write-Log "Submodule '$Name' is not checked out (top-level '$Top'); skipping its state" "INFO"
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'not-checked-out'; Detail = 'not checked out'; EntryCount = 0
+            Warning = ''; NotCheckedOut = $true
+        }
+    }
 
     # STDERR through a file, never `2>&1`: merged into the porcelain stream, a
     # mere warning would read as a failed status.
@@ -4081,7 +4217,7 @@ function Get-SubmoduleLocalWork {
         $First = if ($ErrLines.Count -gt 0) { [string]$ErrLines[0] } elseif ($Lines.Count -gt 0) { [string]$Lines[0] } else { '' }
         return [pscustomobject]@{
             Refuse = $true; Reason = 'state-unreadable'
-            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count; Warning = ''
+            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count; Warning = ''; NotCheckedOut = $false
         }
     }
     # Porcelain v1 shape: two status columns, one space, then a path. Anything
@@ -4091,16 +4227,16 @@ function Get-SubmoduleLocalWork {
     if ($Malformed.Count -gt 0) {
         return [pscustomobject]@{
             Refuse = $true; Reason = 'state-unreadable'
-            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count; Warning = $FirstErr
+            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count; Warning = $FirstErr; NotCheckedOut = $false
         }
     }
     if ($Lines.Count -gt 0) {
         return [pscustomobject]@{
             Refuse = $true; Reason = 'local-work'
-            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count; Warning = $FirstErr
+            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count; Warning = $FirstErr; NotCheckedOut = $false
         }
     }
-    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0; Warning = $FirstErr }
+    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0; Warning = $FirstErr; NotCheckedOut = $false }
 }
 
 function Get-PhantomRefusalNote {
@@ -4180,7 +4316,8 @@ function Reset-PhantomSubmodulePointers {
                 # refuses the whole remise-en-place (worktree left as-is, reason-tagged
                 # refusal recorded, marker persisted — the run reports BLOCKED and the
                 # worktree survives step 8, GracefulShutdown and the next runs).
-                $LocalWork = Get-SubmoduleLocalWork -SubmodulePath "$WorktreePath/$SubmodulePath"
+                $LocalWork = Get-SubmoduleLocalWork -SubmodulePath "$WorktreePath/$SubmodulePath" -SubmoduleName $SubmodulePath
+                if ($LocalWork.NotCheckedOut) { continue }
                 if ($LocalWork.Warning) {
                     # git advice on stderr with exit 0: the status is trusted, the line is only surfaced.
                     Write-Log "git status advice (#5386 point 3): submodule '$SubmodulePath' - $($LocalWork.Warning) (exit 0: not a refusal)" "WARN"
@@ -4731,7 +4868,12 @@ function Test-WorktreeHasChanges {
     Checks if the worktree branch has changes relative to main.
     Auto-commits any uncommitted changes before checking.
     #>
-    param([string]$WorktreePath)
+    param(
+        [string]$WorktreePath,
+        # #5708: time-limit preservation. Keep submodule pointers already committed
+        # on their unfinished branches and mark the parent commit [UNFINISHED].
+        [switch]$Unfinished
+    )
 
     try {
         Push-Location $WorktreePath
@@ -4759,9 +4901,14 @@ function Test-WorktreeHasChanges {
         # This prevents side-effect submodule mutations (npm install, tests, lint) from
         # being captured in auto-commits when the submodule commit was never pushed.
         # Addresses the root cause — phantom pointers should never enter git history.
-        $ResetPaths = Reset-PhantomSubmodulePointers -WorktreePath $WorktreePath
-        if ($ResetPaths.Count -gt 0) {
-            Write-Log "Reverted $($ResetPaths.Count) phantom submodule pointer(s) before auto-commit: $($ResetPaths -join ', ')" "INFO"
+        $ResetPaths = @()
+        if (-not $Unfinished) {
+            $ResetPaths = Reset-PhantomSubmodulePointers -WorktreePath $WorktreePath
+            if ($ResetPaths.Count -gt 0) {
+                Write-Log "Reverted $($ResetPaths.Count) phantom submodule pointer(s) before auto-commit: $($ResetPaths -join ', ')" "INFO"
+            }
+        } else {
+            Write-Log "Time-limit preservation: submodule pointers left as committed locally (#5708)" "INFO"
         }
 
         # Guard #1913: Staleness check — refuse auto-commit if branch is far behind origin/main.
@@ -4793,6 +4940,7 @@ function Test-WorktreeHasChanges {
                 '\.claude/worktrees/',
                 'outputs/scheduling/',
                 '\.env$',
+                '\.env\.',                                       # #5708: .env.local, .env.production…
                 '\.log$',
                 '^[\?\s][^\s]+[\s]+C$',                           # Empty single-char file "C" (parasite)
                 '^[\?\s][^\s]+[\s]+D$',                           # Empty single-char file "D" (parasite)
@@ -4822,6 +4970,22 @@ function Test-WorktreeHasChanges {
                         if ($fsize -lt 5) { $isNonEssential = $true }
                     }
                 }
+                # #5708 (revue indépendante du 23/12): le commit de préservation
+                # ne doit jamais embarquer un secret. Les fichiers exclus restent
+                # SUR LE DISQUE (rien n'est supprimé) et sont nommés dans le
+                # journal — la reprise les retrouvera dans le worktree.
+                if (-not $isNonEssential -and $Unfinished) {
+                    foreach ($secretPat in @(
+                        '\.env($|\.)', '\.(key|pem|p12|pfx|asc|gpg)$', '(^|/)\.npmrc$',
+                        '(^|/)credentials(\.json)?$', '(^|/)id_(rsa|ed25519|dsa|ecdsa)$'
+                    )) {
+                        if ($line -match $secretPat) {
+                            $isNonEssential = $true
+                            Write-Log "Time-limit preservation: excluded from the [UNFINISHED] commit (secret pattern, file kept on disk): $line" "WARN"
+                            break
+                        }
+                    }
+                }
                 -not $isNonEssential
             })
 
@@ -4845,15 +5009,38 @@ function Test-WorktreeHasChanges {
                 Write-Log "Worktree has $($EssentialChanges.Count) essential uncommitted changes, auto-committing..." "INFO"
                 # Guard #1526: selective add instead of -A to avoid staging parasite files
                 # that slipped through the pattern filter (e.g., tiny <5 byte files)
+                if ($Unfinished) {
+                    # #5708 (revue indépendante du 23/12): le commit de préservation
+                    # ne doit rien reprendre de l'index laissé par le modèle — un
+                    # fichier sensible déjà indexé (ou forcé) partirait avec le
+                    # commit alors que le filtre l'exclut. On vide l'index (reset
+                    # mixed : les fichiers restent sur le disque, rien n'est perdu)
+                    # puis on ne stage que les chemins ESSENTIELS filtrés.
+                    & cmd /c "git reset -q 2>&1" | Out-Null
+                }
                 foreach ($change in $EssentialChanges) {
-                    $filePath = $change -replace '^[^\s]+\s+', ''
+                    if ($Unfinished) {
+                        $filePath = $change -replace '^..\s+', ''
+                        if ($filePath -match ' -> ') { $filePath = ($filePath -split ' -> ')[-1] }
+                        $filePath = $filePath.Trim('"')
+                    } else {
+                        $filePath = $change -replace '^[^\s]+\s+', ''
+                    }
                     if ($filePath) {
                         & cmd /c "git add ""$filePath"" 2>&1" | Out-Null
                     }
                 }
                 # Also stage any tracked modifications that git add -A would catch
                 # Guard #1799: Exclude submodule paths — workers should never commit submodule pointer changes.
-                & cmd /c "git add -u -- "":!mcps"" "":!roo-code"" 2>&1" | Out-Null
+                if (-not $Unfinished) {
+                    & cmd /c "git add -u -- "":!mcps"" "":!roo-code"" 2>&1" | Out-Null
+                }
+                # #5708: aucun `git add -u` global dans le chemin de préservation :
+                # il reprendrait TOUTE modification suivie, y compris un fichier
+                # sensible que le filtre vient d'écarter. Le stage sélectif
+                # ci-dessus suffit (il couvre les modifications suivies comme
+                # les nouveaux fichiers) et le gitlink du sous-module est
+                # picked up par son chemin.
                 # Two -m flags: git joins them with a blank line, byte-identical to the
                 # previous single multiline -m (which cannot cross the cmd.exe layer).
                 # Lane-signature (#4827 review ai-01 3b, r2): the auto-commit must
@@ -4864,7 +5051,11 @@ function Test-WorktreeHasChanges {
                 # leaf ($RepoRoot) — NOT the worktree leaf, which is a wt-* name.
                 $workerMachine = "${env:COMPUTERNAME}".ToLower()
                 $workerLane = "${workerMachine}:$(Split-Path $RepoRoot -Leaf)"
-                & cmd /c "git commit -m ""chore: Auto-commit uncommitted worker changes"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $workerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+                if ($Unfinished) {
+                    & cmd /c "git commit -m ""chore(worker): [UNFINISHED] work preserved after the time limit (#5708)"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $workerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+                } else {
+                    & cmd /c "git commit -m ""chore: Auto-commit uncommitted worker changes"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $workerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+                }
 
                 # #1666 Phase A2 Guard A2.1: Post-commit verification.
                 # Even with Guard #1613 firing, verify HEAD is now attached AND the commit is reachable
@@ -4915,6 +5106,265 @@ function Test-WorktreeHasChanges {
     }
     finally {
         Pop-Location
+    }
+}
+
+function Save-SubmoduleCommittedTip {
+    <#
+    .SYNOPSIS
+    Names the submodule commits the model made itself before the limit (#5708).
+
+    .DESCRIPTION
+    A worker submodule sits on a detached HEAD: a commit made there hangs on no
+    branch. When the tip holds commits that no remote has, a detached tip (or one
+    on main/master) gets a local worker-unfinished/ branch. Returns the record the
+    issue comment prints, or $null when there is nothing of its own to keep.
+    #>
+    param([string]$SubPath, [string]$SubmodulePath, [string]$TaskSlug)
+
+    $Unpushed = (@(& cmd /c "git -C ""$SubPath"" rev-list --count HEAD --not --remotes 2>&1") | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or "$Unpushed" -notmatch '^\d+$') {
+        return [pscustomobject]@{
+            Path = $SubmodulePath; Branch = ''; Commit = ''; Success = $false
+            Error = "unpushed commits unreadable: $Unpushed"
+        }
+    }
+    if ([int]$Unpushed -eq 0) { return $null }
+
+    $Tip = (@(& cmd /c "git -C ""$SubPath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+    $Tip = "$Tip".Trim()
+    $TipBranch = (@(& cmd /c "git -C ""$SubPath"" branch --show-current 2>&1") | Select-Object -First 1)
+    $TipBranch = "$TipBranch".Trim()
+    if (-not $TipBranch -or $TipBranch -in @('main', 'master')) {
+        $TipBranch = "worker-unfinished/$TaskSlug-$($SubmodulePath -replace '[^A-Za-z0-9._-]', '-')-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+        & cmd /c "git -C ""$SubPath"" checkout -b $TipBranch 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{
+                Path = $SubmodulePath; Branch = ''; Commit = $Tip; Success = $false
+                Error = "could not create branch $TipBranch"
+            }
+        }
+    }
+    Write-Log "Time-limit preservation: submodule '$SubmodulePath' holds $Unpushed unpushed commit(s) made by the model, tip $(Get-Sha8 $Tip) on branch '$TipBranch' (local only)" "WARN"
+    return [pscustomobject]@{
+        Path = $SubmodulePath; Branch = $TipBranch; Commit = $Tip; Success = $true; Error = $null
+        ByModel = $true   # not a commit of this end phase: the parent may already point at it
+    }
+}
+
+function Save-UnfinishedWork {
+    <#
+    .SYNOPSIS
+    End-phase preservation after the internal time limit (#5708).
+
+    .DESCRIPTION
+    Commits uncommitted work in every dirty submodule on a local named branch,
+    then commits the parent worktree with an [UNFINISHED] subject (including the
+    updated submodule gitlink). When the model had already committed everything
+    itself, an empty [UNFINISHED] commit marks the branch: the marker is what
+    keeps the next run from removing the worktree and its commits. Nothing is
+    pushed. The worktree is left in place for the next run. Returns a result
+    object used by the report and the issue comment.
+    #>
+    param(
+        [string]$WorktreePath,
+        $Task,
+        [bool]$StopFailed = $false
+    )
+
+    $Result = @{
+        TimeLimitHit = $true
+        StopFailed = $StopFailed
+        Preserved = $false
+        NoChanges = $false
+        Error = $null
+        Branch = ''
+        Commit = ''
+        BeforeCommit = ''
+        WorktreePath = $WorktreePath
+        SubmoduleCommits = @()
+        WhatLeft = 'finish the task on this branch; the model was stopped mid-work by the time limit'
+    }
+
+    try {
+        if (-not $WorktreePath -or -not (Test-Path -LiteralPath $WorktreePath)) {
+            $Result.Error = 'worktree path missing'
+            return $Result
+        }
+        $PrevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+
+        $ParentBranch = (@(& cmd /c "git -C ""$WorktreePath"" branch --show-current 2>&1") | Select-Object -First 1)
+        if ($ParentBranch) { $ParentBranch = "$ParentBranch".Trim() }
+        $Result.Branch = [string]$ParentBranch
+        $BeforeHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+        $Result.BeforeCommit = if ($BeforeHead) { "$BeforeHead".Trim() } else { '' }
+
+        $SubmodulePaths = @()
+        $GitModules = Join-Path $WorktreePath ".gitmodules"
+        if (Test-Path -LiteralPath $GitModules) {
+            $SubmodulePaths = @((& cmd /c "git -C ""$WorktreePath"" config --file .gitmodules --get-regexp path 2>&1") |
+                Where-Object { $_ -is [string] -and $_ -match '^submodule\.\S+\.path\s+(.+)$' } |
+                ForEach-Object { $Matches[1].Trim() })
+        }
+
+        $NonEssentialPatterns = @(
+            '\.claude/logs/', '\.claude/local/', '\.claude/worktrees/',
+            'outputs/scheduling/', '(^|/)\.env($|\.)', '\.log$',
+            '\.shared-state-test-', 'git-archaeology-.*\.md$',
+            'debug_.*\.(js|ps1)$', 'demo-test\.ps1$', 'simple-test\.ps1$',
+            'test-match\.ps1$', 'final-test\.ps1$', 'regex-test\.txt$',
+            # #5708 (revue indépendante du 23/12): aucun secret dans le commit
+            # de préservation — le fichier reste sur le disque, il n'est pas supprimé.
+            '\.(key|pem|p12|pfx|asc|gpg)$', '(^|/)\.npmrc$',
+            '(^|/)credentials(\.json)?$', '(^|/)id_(rsa|ed25519|dsa|ecdsa)$',
+            'mcps/external/win-cli/config/win_cli_config\.json'
+        )
+        $WorkerMachine = "${env:COMPUTERNAME}".ToLower()
+        $WorkerLane = "${WorkerMachine}:$(Split-Path $RepoRoot -Leaf)"
+        $TaskSlug = if ($Task -and $Task.id) { ([string]$Task.id -replace '[^A-Za-z0-9._-]', '-') } else { 'unknown' }
+
+        foreach ($SubmodulePath in $SubmodulePaths) {
+            $SubPath = Join-Path $WorktreePath $SubmodulePath
+            if (-not (Test-Path -LiteralPath $SubPath)) { continue }
+            $LocalWork = Get-SubmoduleLocalWork -SubmodulePath $SubPath -SubmoduleName $SubmodulePath
+            if ($LocalWork.NotCheckedOut) { continue }
+            if (-not $LocalWork.Refuse) {
+                $TipRecord = Save-SubmoduleCommittedTip -SubPath $SubPath -SubmodulePath $SubmodulePath -TaskSlug $TaskSlug
+                if ($TipRecord) { $Result.SubmoduleCommits += $TipRecord }
+                continue
+            }
+            if ($LocalWork.Reason -eq 'state-unreadable') {
+                $Result.SubmoduleCommits += [pscustomobject]@{
+                    Path = $SubmodulePath; Branch = ''; Commit = ''; Success = $false
+                    Error = "state unreadable: $($LocalWork.Detail)"
+                }
+                continue
+            }
+
+            $SubStatus = @(& cmd /c "git -C ""$SubPath"" status --porcelain --untracked-files=normal 2>&1" |
+                Where-Object { $_ -is [string] -and $_.Trim() })
+            $Essential = @($SubStatus | Where-Object {
+                $line = $_
+                $skip = $false
+                foreach ($pat in $NonEssentialPatterns) { if ($line -match $pat) { $skip = $true; break } }
+                -not $skip
+            })
+            if ($Essential.Count -eq 0) {
+                Write-Log "Time-limit preservation: submodule '$SubmodulePath' only non-essential local entries — not committed" "INFO"
+                $TipRecord = Save-SubmoduleCommittedTip -SubPath $SubPath -SubmodulePath $SubmodulePath -TaskSlug $TaskSlug
+                if ($TipRecord) { $Result.SubmoduleCommits += $TipRecord }
+                continue
+            }
+
+            $SubBranch = (@(& cmd /c "git -C ""$SubPath"" branch --show-current 2>&1") | Select-Object -First 1)
+            if ($SubBranch) { $SubBranch = "$SubBranch".Trim() }
+            if (-not $SubBranch -or $SubBranch -in @('main', 'master')) {
+                $SafePath = ($SubmodulePath -replace '[^A-Za-z0-9._-]', '-')
+                $SubBranch = "worker-unfinished/$TaskSlug-$SafePath-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
+                & cmd /c "git -C ""$SubPath"" checkout -b $SubBranch 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+                if ($LASTEXITCODE -ne 0) {
+                    $Result.SubmoduleCommits += [pscustomobject]@{
+                        Path = $SubmodulePath; Branch = ''; Commit = ''; Success = $false
+                        Error = "could not create branch $SubBranch"
+                    }
+                    continue
+                }
+            }
+
+            $SubBefore = (@(& cmd /c "git -C ""$SubPath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+            if ($SubBefore) { $SubBefore = "$SubBefore".Trim() }
+            # #5708 (revue indépendante du 23/12): le commit de préservation du
+            # sous-module ne doit rien reprendre de l'index laissé par le modèle
+            # (reset mixed : les fichiers restent sur le disque, rien n'est perdu).
+            & cmd /c "git -C ""$SubPath"" reset -q 2>&1" | Out-Null
+            foreach ($Line in $Essential) {
+                $RelPath = $Line -replace '^..\s+', ''
+                if ($RelPath -match ' -> ') { $RelPath = ($RelPath -split ' -> ')[-1] }
+                $RelPath = $RelPath.Trim('"')
+                if (-not $RelPath) { continue }
+                & cmd /c "git -C ""$SubPath"" add -- ""$RelPath"" 2>&1" | Out-Null
+            }
+            & cmd /c "git -C ""$SubPath"" commit -m ""chore(worker): [UNFINISHED] submodule work preserved after the time limit (#5708)"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $WorkerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+            $SubCommitExit = $LASTEXITCODE
+            $SubAfter = (@(& cmd /c "git -C ""$SubPath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+            if ($SubAfter) { $SubAfter = "$SubAfter".Trim() }
+            $SubOk = ($SubCommitExit -eq 0 -and $SubAfter -and $SubAfter -ne $SubBefore)
+            $SubError = $null
+            if (-not $SubOk) { $SubError = "submodule commit failed (exit $SubCommitExit)" }
+            $Result.SubmoduleCommits += [pscustomobject]@{
+                Path = $SubmodulePath; Branch = $SubBranch; Commit = [string]$SubAfter; Success = [bool]$SubOk
+                Error = $SubError
+            }
+            if ($SubOk) {
+                Write-Log "Time-limit preservation: submodule '$SubmodulePath' committed $(Get-Sha8 $SubAfter) on branch '$SubBranch' (local only)" "WARN"
+            }
+        }
+
+        # #5708 (revue indépendante du 23/12): « la branche est en avance sur
+        # main » ne prouve PAS que le commit [UNFINISHED] a été créé — si le
+        # commit échoue (hook, index verrouillé) sur une branche déjà en avance,
+        # la sauvegarde serait déclarée réussie alors que les modifications
+        # restent non commitées. On mesure donc l'état ESSENTIEL du worktree
+        # AVANT la sauvegarde et on compare HEAD avant/après.
+        $StatusBefore = @(& cmd /c "git -C ""$WorktreePath"" status --porcelain --untracked-files=normal 2>&1" |
+            Where-Object { $_ -is [string] -and $_.Trim() })
+        $EssentialBefore = @($StatusBefore | Where-Object {
+            $line = $_
+            $skip = $false
+            foreach ($pat in $NonEssentialPatterns) { if ($line -match $pat) { $skip = $true; break } }
+            -not $skip
+        })
+
+        $ParentHasChanges = Test-WorktreeHasChanges -WorktreePath $WorktreePath -Unfinished
+        $AfterHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+        if ($AfterHead) { $AfterHead = "$AfterHead".Trim() }
+        if ($AfterHead -and $AfterHead -eq $Result.BeforeCommit -and $EssentialBefore.Count -eq 0) {
+            # The model had committed its work itself: clean status, ordinary subject.
+            # Find-ExistingWorktree reads that as "clean" and Create-Worktree removes
+            # the worktree, submodule commits included. Mark the tip.
+            $OwnCommits = (@(& cmd /c "git -C ""$WorktreePath"" rev-list --count origin/main..HEAD 2>&1") | Select-Object -First 1)
+            $TipSubject = (@(& cmd /c "git -C ""$WorktreePath"" log -1 --format=%s 2>&1") | Select-Object -First 1)
+            if ("$OwnCommits" -match '^[1-9]\d*$' -and "$TipSubject" -notmatch '\[UNFINISHED\]') {
+                & cmd /c "git -C ""$WorktreePath"" commit --allow-empty --only -m ""chore(worker): [UNFINISHED] work committed by the model before the time limit (#5708)"" -m ""Co-Authored-By: Claude-Code <noreply@anthropic.com>"" -m ""Lane: $WorkerLane"" 2>&1" | ForEach-Object { Write-Log "$_" "GIT" }
+                if ($LASTEXITCODE -ne 0) {
+                    $Result.Error = "the model's own commits are on the branch but the [UNFINISHED] marker commit failed: the next run would remove this worktree"
+                } else {
+                    $AfterHead = (@(& cmd /c "git -C ""$WorktreePath"" rev-parse HEAD 2>&1") | Select-Object -First 1)
+                    $AfterHead = "$AfterHead".Trim()
+                }
+            }
+        }
+        $Result.Commit = [string]$AfterHead
+        $StatusAfter = @(& cmd /c "git -C ""$WorktreePath"" status --porcelain --untracked-files=normal 2>&1" |
+            Where-Object { $_ -is [string] -and $_.Trim() })
+
+        $SubFailed = @($Result.SubmoduleCommits | Where-Object { -not $_.Success })
+        if ($Result.Error) {
+            # marker commit refused: keep that reason
+        } elseif ($SubFailed.Count -gt 0) {
+            $Result.Error = (@($SubFailed | ForEach-Object { "$($_.Path): $($_.Error)" }) -join '; ')
+        } elseif (@($Result.SubmoduleCommits | Where-Object { $_.Success -and -not $_.ByModel }).Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
+            $Result.Error = 'submodule work committed but parent [UNFINISHED] commit was not created'
+        } elseif ($EssentialBefore.Count -gt 0 -and $AfterHead -eq $Result.BeforeCommit) {
+            $Result.Error = "parent [UNFINISHED] commit was not created ($($EssentialBefore.Count) essential change(s) left uncommitted)"
+        } elseif (-not $ParentHasChanges -and @($Result.SubmoduleCommits | Where-Object { $_.Success }).Count -eq 0 -and $StatusAfter.Count -gt 0) {
+            $Result.Error = "parent changes left uncommitted ($($StatusAfter.Count) status entries)"
+        }
+
+        if (-not $Result.Error) {
+            if ($ParentHasChanges -or @($Result.SubmoduleCommits | Where-Object { $_.Success }).Count -gt 0) {
+                $Result.Preserved = $true
+            } else {
+                $Result.NoChanges = $true
+            }
+        }
+        $ErrorActionPreference = $PrevPref
+        return $Result
+    } catch {
+        $Result.Error = "$_"
+        Write-Log "Save-UnfinishedWork error: $_" "ERROR"
+        return $Result
     }
 }
 
@@ -5458,12 +5908,124 @@ function Close-IterationLog {
     }
 }
 
+function Add-WorkerDescendant {
+    <#
+    .SYNOPSIS
+    Adds to $Known (PID -> start time) the live descendants of its PIDs (#5708).
+
+    .DESCRIPTION
+    Windows reuses PIDs and never clears ParentProcessId: a process older than the
+    parent it names is not its child, and is left alone.
+    #>
+    param([hashtable]$Known)
+
+    try {
+        $AllProcs = @(Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, CreationDate)
+    } catch {
+        Write-Log "Stop-WorkerProcessTree: descendant snapshot failed: $_" "WARN"
+        return
+    }
+    do {
+        $Changed = $false
+        foreach ($Child in $AllProcs) {
+            $ChildId = [int]$Child.ProcessId
+            $ParentId = [int]$Child.ParentProcessId
+            if ($Known.ContainsKey($ChildId) -or -not $Known.ContainsKey($ParentId)) { continue }
+            if (-not $Child.CreationDate -or $Child.CreationDate -lt $Known[$ParentId].AddSeconds(-1)) { continue }
+            $Known[$ChildId] = $Child.CreationDate
+            $Changed = $true
+        }
+    } while ($Changed)
+}
+
+function Get-WorkerTreeSurvivor {
+    <#
+    .SYNOPSIS
+    PIDs of $Known still held by the same process, not by a later one (#5708).
+    #>
+    param([hashtable]$Known)
+
+    foreach ($KnownId in @($Known.Keys)) {
+        $Alive = Get-Process -Id $KnownId -ErrorAction SilentlyContinue
+        if (-not $Alive) { continue }
+        $StartedAt = $null
+        try { $StartedAt = $Alive.StartTime } catch {}
+        # An unreadable start time counts as alive: never announce a stop on a doubt.
+        if ($StartedAt -and [math]::Abs(($StartedAt - $Known[$KnownId]).TotalSeconds) -gt 1 -and
+            $Known[$KnownId] -ne [datetime]::MinValue) { continue }
+        $KnownId
+    }
+}
+
+function Stop-WorkerProcessTree {
+    <#
+    .SYNOPSIS
+    Stops the model process and all of its descendants (#5708).
+    #>
+    param([System.Diagnostics.Process]$Process)
+
+    $Result = @{
+        Stopped = $false
+        ProcessId = 0
+        Detail = ''
+        TaskkillExit = $null
+    }
+    if (-not $Process) { $Result.Detail = 'no process'; return $Result }
+    $ProcId = $Process.Id
+    $Result.ProcessId = $ProcId
+
+    # PID -> start time of the root and of every descendant seen so far.
+    $Known = @{}
+    try { $Known[[int]$ProcId] = $Process.StartTime } catch { $Known[[int]$ProcId] = [datetime]::MinValue }
+    Add-WorkerDescendant -Known $Known
+
+    try {
+        $PrevPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $Out = @(& taskkill /PID $ProcId /T /F 2>&1)
+            $Result.TaskkillExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $PrevPref
+        }
+        $Result.Detail = (@($Out | ForEach-Object { "$_" }) -join ' ').Trim()
+        try { [void]$Process.WaitForExit(5000) } catch {}
+
+        # taskkill /T is the primary stop. Then look again: a descendant started
+        # after the first snapshot is found through its parent, even a dead one.
+        for ($Pass = 1; $Pass -le 3; $Pass++) {
+            Start-Sleep -Milliseconds 150
+            Add-WorkerDescendant -Known $Known
+            $Survivors = @(Get-WorkerTreeSurvivor -Known $Known)
+            if ($Survivors.Count -eq 0) { break }
+            foreach ($PidToCheck in $Survivors) {
+                try { Stop-Process -Id $PidToCheck -Force -ErrorAction SilentlyContinue } catch {}
+            }
+        }
+        Start-Sleep -Milliseconds 100
+        $Survivors = @(Get-WorkerTreeSurvivor -Known $Known)
+        $Result.Stopped = ($Survivors.Count -eq 0)
+        if (-not $Result.Stopped) {
+            $Result.Detail = "$($Result.Detail) | surviving PID(s): $($Survivors -join ',')"
+        }
+    } catch {
+        $Result.Detail = "stop error: $_"
+        try {
+            if (-not $Process.HasExited) { $Process.Kill() }
+            $Result.Stopped = $Process.WaitForExit(3000)
+        } catch {}
+    }
+    return $Result
+}
+
 function Invoke-Claude {
     param(
         [string]$ModeId,
         [string]$Prompt,
         [string]$WorkingDir,
-        [int]$MaxIter
+        [int]$MaxIter,
+        # Test seam (#5708): production uses ScriptStartTime + MaxMinutes.
+        [object]$WatchdogDeadline = $null
     )
 
     Write-Log "Lancement Claude en mode: $ModeId (model: $Model)"
@@ -5559,7 +6121,15 @@ function Invoke-Claude {
         # mandate 2026-06-19: jamais de GC, jamais de suppression).
         $ConsecutiveEmptyResponses = 0
         $EmptyResponseTotal = 0
-
+        $TimedOut = $false
+        $TimeLimitStopFailed = $false
+        $EffectiveDeadline = if ($WatchdogDeadline) {
+            [datetime]$WatchdogDeadline
+        } elseif ($script:ScriptStartTime) {
+            ([datetime]$script:ScriptStartTime).AddMinutes($script:MaxMinutes)
+        } else {
+            (Get-Date).AddMinutes($script:MaxMinutes)
+        }
         while ($Continue -and $CurrentIteration -lt $Iterations) {
             $CurrentIteration++
             Write-Log "Ralph Wiggum - Iteration $CurrentIteration/$Iterations..."
@@ -5580,64 +6150,143 @@ function Invoke-Claude {
                 $ReceivedResultEvent = $false
                 $ResultSubtype = $null  # terminal result subtype (success | error_max_budget_usd | error_during_execution | ...)
                 $AnyContentReceived = $false  # #2578: track whether the stream produced ANY text or tool_use block
-                Get-Content $PromptFile -Raw | & cmd /c "claude --dangerously-skip-permissions --model $ModelToUse -p - --output-format stream-json --verbose --include-partial-messages 2>&1" | ForEach-Object {
-                    $rawLine = $_.ToString()
-                    # Raw JSON events to iteration-specific log (audit/debug)
-                    Write-IterationLogLine -Log $IterationLog -Line $rawLine
+                $ClaudeProcess = $null
+                $LineTask = $null
+                $StreamTimedOut = $false
+                $StopResult = $null
+                $PromptTask = $null
+                try {
+                    $Psi = New-Object System.Diagnostics.ProcessStartInfo
+                    $Psi.FileName = "cmd.exe"
+                    $Psi.Arguments = "/d /s /c ""claude --dangerously-skip-permissions --model $ModelToUse -p - --output-format stream-json --verbose --include-partial-messages 2>&1"""
+                    $Psi.WorkingDirectory = (Get-Location).ProviderPath
+                    $Psi.UseShellExecute = $false
+                    $Psi.RedirectStandardInput = $true
+                    $Psi.RedirectStandardOutput = $true
+                    $Psi.CreateNoWindow = $true
+                    # Both pipes are UTF-8 whatever the console code page: by default .NET
+                    # takes the console's (850 on a French seat: the prompt lost its accents
+                    # and the reply was misread). Windows PowerShell 5.1 has no property for
+                    # stdin, and at code page 65001 it opens the pipe with a BOM: a BOM-less
+                    # console encoding for the time of Start() avoids it.
+                    $Psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
+                    $PrevInputEncoding = $null
                     try {
-                        $evt = $rawLine | ConvertFrom-Json -ErrorAction Stop
-                        if ($evt.type -eq "stream_event" -and $evt.event) {
-                            $inner = $evt.event
-                            if ($inner.type -eq "content_block_start" -and $inner.content_block) {
-                                if ($inner.content_block.type -eq "tool_use") {
-                                    $CurrentToolName = $inner.content_block.name
-                                    $CurrentToolInput = ""
-                                    $AnyContentReceived = $true  # #2578: tool_use counts as content
-                                    Write-Host ""
-                                    Write-Host "  [Tool: $CurrentToolName] " -NoNewline -ForegroundColor Cyan
-                                }
-                            }
-                            elseif ($inner.type -eq "content_block_delta" -and $inner.delta) {
-                                if ($inner.delta.type -eq "text_delta" -and $inner.delta.text) {
-                                    $AnyContentReceived = $true  # #2578: text counts as content
-                                    Write-Host $inner.delta.text -NoNewline
-                                }
-                                elseif ($inner.delta.type -eq "input_json_delta" -and $inner.delta.partial_json) {
-                                    $CurrentToolInput += $inner.delta.partial_json
-                                }
-                            }
-                            elseif ($inner.type -eq "content_block_stop") {
-                                if ($CurrentToolName) {
-                                    # Show truncated tool input for context
-                                    $preview = if ($CurrentToolInput.Length -gt 150) { $CurrentToolInput.Substring(0, 150) + "..." } else { $CurrentToolInput }
-                                    Write-Host $preview -ForegroundColor DarkCyan
-                                    $CurrentToolName = $null
-                                    $CurrentToolInput = ""
-                                }
-                            }
-                        }
-                        elseif ($evt.type -eq "result") {
-                            $ReceivedResultEvent = $true
-                            if ($evt.result) { $FinalResultText = $evt.result }
-                            # HONEST REPORTING 2026-06-12 (mandate user) : `claude -p` émet un event
-                            # `result` avec JSON valide MÊME quand la session a été coupée (budget
-                            # épuisé, erreur d'exécution). Le champ `subtype` distingue une complétion
-                            # réelle (subtype="success") d'une coupure (subtype="error_*"). Sans cette
-                            # détection, une session coupée en plein tool-call (output vide) passait
-                            # pour StreamValid → success → « ✅ SUCCÈS » trompeur. 26 cas en juin.
-                            if ($evt.subtype) { $ResultSubtype = [string]$evt.subtype }
-                            if ($ResultSubtype -and $ResultSubtype -ne "success") {
-                                Write-Log "Session coupée par le gateway — subtype: $ResultSubtype (cost: `$$($evt.total_cost_usd), turns: $($evt.num_turns))" "WARN"
-                            }
-                            Write-Host "`n--- Fin session ($($evt.session_id)) ---" -ForegroundColor DarkGray
-                        }
-                        # Skip assistant/user/system messages (content already streamed via deltas)
+                        $PrevInputEncoding = [Console]::InputEncoding
+                        [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+                    } catch { $PrevInputEncoding = $null }   # no console: nothing to set
+                    $ClaudeProcess = New-Object System.Diagnostics.Process
+                    $ClaudeProcess.StartInfo = $Psi
+                    try {
+                        [void]$ClaudeProcess.Start()
+                    } finally {
+                        if ($PrevInputEncoding) { try { [Console]::InputEncoding = $PrevInputEncoding } catch {} }
                     }
-                    catch {
-                        # Not JSON (stderr, etc.) - display raw
-                        $ParseErrorCount++
-                        Write-Host $rawLine -ForegroundColor Yellow
+                    # Written in the background: a blocking write on a model that does not
+                    # read its input would hold the loop below, and the time limit with it.
+                    $PromptBytes = [System.IO.File]::ReadAllBytes($PromptFile)
+                    $PromptTask = $ClaudeProcess.StandardInput.BaseStream.WriteAsync($PromptBytes, 0, $PromptBytes.Length)
+                    $LineTask = $ClaudeProcess.StandardOutput.ReadLineAsync()
+                    while ($true) {
+                        if ($PromptTask -and $PromptTask.IsCompleted) {
+                            if ($PromptTask.IsFaulted) { Write-Log "Prompt not fully read by the model process: $($PromptTask.Exception.InnerException.Message)" "WARN" }
+                            $PromptTask = $null
+                            try { $ClaudeProcess.StandardInput.Close() } catch {}   # end of prompt
+                        }
+                        if ((Get-Date) -ge $EffectiveDeadline) {
+                            $ElapsedText = if ($script:ScriptStartTime) { "$([math]::Round(((Get-Date) - $script:ScriptStartTime).TotalMinutes, 2))min elapsed" } else { "limit reached" }
+                            Write-Log "WATCHDOG TIME LIMIT while the model works ($ElapsedText) — stopping process tree PID $($ClaudeProcess.Id) and continuing to the end phase (stopped by the time limit, not success) (#5708)" "WARN"
+                            $script:TimeLimitWorktreePreserved = $true
+                            $StreamTimedOut = $true
+                            $StopResult = Stop-WorkerProcessTree -Process $ClaudeProcess
+                            break
+                        }
+                        if ($LineTask.Wait(100)) {
+                            $rawLine = $LineTask.Result
+                            if ($null -eq $rawLine) { break }
+                            # Raw JSON events to iteration-specific log (audit/debug)
+                            Write-IterationLogLine -Log $IterationLog -Line $rawLine
+                            try {
+                                $evt = $rawLine | ConvertFrom-Json -ErrorAction Stop
+                                if ($evt.type -eq "stream_event" -and $evt.event) {
+                                    $inner = $evt.event
+                                    if ($inner.type -eq "content_block_start" -and $inner.content_block) {
+                                        if ($inner.content_block.type -eq "tool_use") {
+                                            $CurrentToolName = $inner.content_block.name
+                                            $CurrentToolInput = ""
+                                            $AnyContentReceived = $true  # #2578: tool_use counts as content
+                                            Write-Host ""
+                                            Write-Host "  [Tool: $CurrentToolName] " -NoNewline -ForegroundColor Cyan
+                                        }
+                                    }
+                                    elseif ($inner.type -eq "content_block_delta" -and $inner.delta) {
+                                        if ($inner.delta.type -eq "text_delta" -and $inner.delta.text) {
+                                            $AnyContentReceived = $true  # #2578: text counts as content
+                                            Write-Host $inner.delta.text -NoNewline
+                                        }
+                                        elseif ($inner.delta.type -eq "input_json_delta" -and $inner.delta.partial_json) {
+                                            $CurrentToolInput += $inner.delta.partial_json
+                                        }
+                                    }
+                                    elseif ($inner.type -eq "content_block_stop") {
+                                        if ($CurrentToolName) {
+                                            # Show truncated tool input for context
+                                            $preview = if ($CurrentToolInput.Length -gt 150) { $CurrentToolInput.Substring(0, 150) + "..." } else { $CurrentToolInput }
+                                            Write-Host $preview -ForegroundColor DarkCyan
+                                            $CurrentToolName = $null
+                                            $CurrentToolInput = ""
+                                        }
+                                    }
+                                }
+                                elseif ($evt.type -eq "result") {
+                                    $ReceivedResultEvent = $true
+                                    if ($evt.result) { $FinalResultText = $evt.result }
+                                    # HONEST REPORTING 2026-06-12 (mandate user) : `claude -p` émet un event
+                                    # `result` avec JSON valide MÊME quand la session a été coupée (budget
+                                    # épuisé, erreur d'exécution). Le champ `subtype` distingue une complétion
+                                    # réelle (subtype="success") d'une coupure (subtype="error_*"). Sans cette
+                                    # détection, une session coupée en plein tool-call (output vide) passait
+                                    # pour StreamValid → success → « ✅ SUCCÈS » trompeur. 26 cas en juin.
+                                    if ($evt.subtype) { $ResultSubtype = [string]$evt.subtype }
+                                    if ($ResultSubtype -and $ResultSubtype -ne "success") {
+                                        Write-Log "Session coupée par le gateway — subtype: $ResultSubtype (cost: `$$($evt.total_cost_usd), turns: $($evt.num_turns))" "WARN"
+                                    }
+                                    Write-Host "`n--- Fin session ($($evt.session_id)) ---" -ForegroundColor DarkGray
+                                }
+                                # Skip assistant/user/system messages (content already streamed via deltas)
+                            }
+                            catch {
+                                # Not JSON (stderr, etc.) - display raw
+                                $ParseErrorCount++
+                                Write-Host $rawLine -ForegroundColor Yellow
+                            }
+                            $LineTask = $ClaudeProcess.StandardOutput.ReadLineAsync()
+                        }
                     }
+                } catch {
+                    if ($StreamTimedOut) {
+                        Write-Log "Time-limit stream cleanup error (non-fatal): $_" "WARN"
+                    } else { throw }
+                } finally {
+                    if ($ClaudeProcess) {
+                        if (-not $StreamTimedOut) {
+                            try {
+                                if (-not $ClaudeProcess.HasExited) { $ClaudeProcess.WaitForExit(1000) | Out-Null }
+                            } catch {}
+                        }
+                        try { $ClaudeProcess.Dispose() } catch {}
+                    }
+                }
+                if ($StreamTimedOut) {
+                    $TimedOut = $true
+                    $TimeLimitStopFailed = -not ($StopResult -and $StopResult.Stopped)
+                    $StopDetail = if ($StopResult) { $StopResult.Detail } else { 'no stop result' }
+                    Write-Log "Iteration $CurrentIteration stopped by the time limit — PID $($StopResult.ProcessId), taskkill exit $($StopResult.TaskkillExit), stopped=$($StopResult.Stopped) $StopDetail" "WARN"
+                    if ($TimeLimitStopFailed) {
+                        Write-Log "WARNING: model process tree could NOT be confirmed stopped — end phase will preserve what it can and hold the issue lock (#5708)" "ERROR"
+                    }
+                    $Continue = $false
+                    break
                 }
                 $IterationOutputs += $FinalResultText
                 Write-Log "Iteration $CurrentIteration terminée (result: $($FinalResultText.Length) chars)"
@@ -5764,7 +6413,11 @@ function Invoke-Claude {
         Pop-Location
         Remove-Item $PromptFile -ErrorAction SilentlyContinue
 
-        Write-Log "Ralph Wiggum terminé - $CurrentIteration iterations utilisées"
+        if ($TimedOut) {
+            Write-Log "Ralph Wiggum stopped by the time limit - $CurrentIteration iteration(s), internal limit $($script:MaxMinutes) min (#5708)" "WARN"
+        } else {
+            Write-Log "Ralph Wiggum terminé - $CurrentIteration iterations utilisées"
+        }
 
         # VALIDATE: Stream integrity check (#1433, refined 2026-05-25 worker-trace investigation)
         # The terminal `result` event ($ReceivedResultEvent) proves the stream completed cleanly;
@@ -5782,7 +6435,7 @@ function Invoke-Claude {
         # truncation gateway rare) reste non-détecté ; le guard ParseErrorCount<5 le couvre majoritairement.
         $ResultCutoff = $ResultSubtype -and ($ResultSubtype -ne "success")
         $StreamValid = ($ParseErrorCount -lt 5) -and $ReceivedResultEvent
-        if (-not $StreamValid) {
+        if (-not $StreamValid -and -not $TimedOut) {
             Write-Log "Stream integrity FAILED — ParseErrors: $ParseErrorCount, ResultEvent: $ReceivedResultEvent, ResultLen: $($FinalResultText.Length)" "ERROR"
         }
         if ($ResultCutoff) {
@@ -5838,7 +6491,9 @@ function Invoke-Claude {
 
         # GATHER CONTEXT: Retourner résultat avec flag escalade ou wait state si nécessaire
         return @{
-            success = $StreamValid -and (-not $ResultCutoff) -and (-not $ApiErrorInOutput) -and (-not $NeedsEscalation) -and ($null -eq $WaitStateData)
+            success = $StreamValid -and (-not $ResultCutoff) -and (-not $ApiErrorInOutput) -and (-not $NeedsEscalation) -and ($null -eq $WaitStateData) -and (-not $TimedOut)
+            timeLimitHit = $TimedOut
+            timeLimitStopFailed = $TimeLimitStopFailed
             needsEscalation = $NeedsEscalation
             escalateToModel = $EscalateToModel
             waitState = $WaitStateData
@@ -5867,6 +6522,12 @@ function Check-Escalation {
         $Result,
         [string]$CurrentModel
     )
+
+    # #5708: the time limit is not a capability failure — never start a second model.
+    if ($Result.timeLimitHit) {
+        Write-Log "Time limit reached — skip escalation (stopped by the time limit, never success)" "WARN"
+        return $null
+    }
 
     # Agent Status protocol: agent explicitly signals escalation need
     # STATUS: escalate / ESCALATE_TO: sonnet|opus
@@ -6593,7 +7254,7 @@ function Get-ClaimedCommitHashTokens {
 }
 
 function Report-Results {
-    param($Task, $Result, [string]$FinalMode, [string]$WorktreePath = $null, [array]$DeliveredArtifacts = @(), [object]$InterruptedDelivery = $null)
+    param($Task, $Result, [string]$FinalMode, [string]$WorktreePath = $null, [array]$DeliveredArtifacts = @(), [object]$InterruptedDelivery = $null, [object]$TimeLimitPreservation = $null)
 
     Write-Log "Rapport des résultats au coordinateur..."
 
@@ -6651,12 +7312,53 @@ function Report-Results {
         }
     }
 
+    $StatusLabel = if ($Result.timeLimitHit) {
+        "⏱️ ARRÊTÉ — stopped by the time limit (never success)"
+    } elseif ($Result.success) {
+        "✅ SUCCÈS"
+    } else {
+        "❌ ÉCHEC"
+    }
+    $TimeLimitLines = ""
+    if ($Result.timeLimitHit) {
+        if ($TimeLimitPreservation) {
+            # #5708 (revue indépendante du 23/12): ne pas AFFIRMER l'arrêt quand il
+            # n'a pas été confirmé — l'affirmation et l'avertissement se
+            # contrediraient dans le même rapport.
+            $StopSentence = if ($Result.timeLimitStopFailed) {
+                "L'arrêt du processus modèle et de ses enfants n'a PAS été confirmé (voir logs); le script a exécuté sa phase de fin."
+            } else {
+                "Le processus modèle et ses enfants ont été arrêtés; le script a exécuté sa phase de fin."
+            }
+            $TimeLimitLines += "**Limite de temps interne atteinte (#5708) — stopped by the time limit, jamais un succès.** $StopSentence`n"
+            if ($TimeLimitPreservation.Error) {
+                $TimeLimitLines += "- Préservation EN ÉCHEC: $($TimeLimitPreservation.Error)`n- Worktree conservé: ``$($TimeLimitPreservation.WorktreePath)```n"
+            } elseif ($TimeLimitPreservation.Preserved) {
+                $TimeLimitLines += "- Travail inachevé commité (local seulement, non poussé): branche ``$($TimeLimitPreservation.Branch)``, commit ``$($TimeLimitPreservation.Commit)``, worktree ``$($TimeLimitPreservation.WorktreePath)```n"
+                foreach ($SubCommit in @($TimeLimitPreservation.SubmoduleCommits)) {
+                    if ($SubCommit.Success) {
+                        $TimeLimitLines += "- Sous-module ``$($SubCommit.Path)``: branche ``$($SubCommit.Branch)``, commit ``$($SubCommit.Commit)```n"
+                    }
+                }
+                $TimeLimitLines += "- Reste à faire: $($TimeLimitPreservation.WhatLeft)`n"
+            } elseif ($TimeLimitPreservation.NoChanges) {
+                $TimeLimitLines += "- Aucun changement à préserver — verrou/claim libéré.`n"
+            }
+        } else {
+            $TimeLimitLines += "**Limite de temps interne atteinte (#5708) — stopped by the time limit, jamais un succès.**`n"
+        }
+        if ($Result.timeLimitStopFailed) {
+            $TimeLimitLines += "- ⚠️ Arrêt du processus non confirmé (voir logs) — verrou maintenu pour inspection.`n"
+        }
+    }
+
     $ReportMessage = @"
 ## Worker Report - $($env:COMPUTERNAME)
 
 **Tâche:** $($Task.id) - $($Task.subject)
 **Mode utilisé:** $FinalMode
-**Statut:** $(if ($Result.success) { "✅ SUCCÈS" } else { "❌ ÉCHEC" })
+**Statut:** $StatusLabel
+$TimeLimitLines
 **Itérations:** $($Result.iterations)
 $(if (-not $Result.streamValid) { "**Stream:** ⚠️ INVALIDE (ParseErrors: $($Result.parseErrorCount))" })
 $(if ($Result.resultSubtype -and $Result.resultSubtype -ne "success") { "**Coupure gateway:** ❌ subtype=$($Result.resultSubtype) (session coupée, output probablement incomplet)" })
@@ -7483,28 +8185,50 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
     }
 
     # 5. Vérifier escalade (model-based: haiku -> sonnet, capped since #2211)
-    $EscalatedModel = Check-Escalation -Result $Result -CurrentModel $Model
+    $TimeLimitPreservation = $null
+    if (-not $Result.timeLimitHit) {
+        $EscalatedModel = Check-Escalation -Result $Result -CurrentModel $Model
 
-    if ($EscalatedModel) {
-        Write-Log "ESCALADE modele: $Model -> $EscalatedModel" "WARN"
+        if ($EscalatedModel) {
+            Write-Log "ESCALADE modele: $Model -> $EscalatedModel" "WARN"
 
-        $OriginalModel = $Model
-        $Model = $EscalatedModel
+            $OriginalModel = $Model
+            $Model = $EscalatedModel
 
-        $Result = Invoke-Claude -ModeId $SelectedMode -Prompt $Task.prompt -WorkingDir $WorktreePath -MaxIter $AdjustedIterations
+            $Result = Invoke-Claude -ModeId $SelectedMode -Prompt $Task.prompt -WorkingDir $WorktreePath -MaxIter $AdjustedIterations
 
-        # Restaurer le modèle original
-        $Model = $OriginalModel
+            # Restaurer le modèle original
+            $Model = $OriginalModel
 
-        # 5b. Vérifier wait state après escalade (TODO #5)
-        if ($Result.waitState) {
-            Write-Log "⏸️ Agent escaladé en attente - Sauvegarde état" "INFO"
-            Save-WaitState -TaskId $Task.id -WaitState $Result.waitState
+            # 5b. Vérifier wait state après escalade (TODO #5)
+            if ($Result.waitState) {
+                Write-Log "⏸️ Agent escaladé en attente - Sauvegarde état" "INFO"
+                Save-WaitState -TaskId $Task.id -WaitState $Result.waitState
 
-            # Fin anticipée
-            Write-Log "=== WORKER EN ATTENTE (après escalade) ==="
-            return
+                # Fin anticipée
+                Write-Log "=== WORKER EN ATTENTE (après escalade) ==="
+                return
+            }
         }
+    }
+
+    # 5c. #5708: time limit reached while the model worked — preserve and continue
+    # the end phase. No second model, no push/PR of an interrupted state.
+    if ($Result.timeLimitHit) {
+        $script:TimeLimitWorktreePreserved = $true
+        Write-Log "Time-limit end phase (#5708): stopped by the time limit — preserving unfinished work locally" "WARN"
+        if ($EffectiveUseWorktree -and $WorktreePath -and ($WorktreePath -ne $RepoRoot)) {
+            $TimeLimitPreservation = Save-UnfinishedWork -WorktreePath $WorktreePath -Task $Task -StopFailed ([bool]$Result.timeLimitStopFailed)
+        } else {
+            $TimeLimitPreservation = @{
+                TimeLimitHit = $true; StopFailed = [bool]$Result.timeLimitStopFailed
+                Preserved = $false; NoChanges = $false
+                Error = 'no worktree branch to preserve'; Branch = ''; Commit = ''
+                WorktreePath = $WorktreePath; SubmoduleCommits = @()
+                WhatLeft = 'no worktree branch available'
+            }
+        }
+        Write-Log "Time-limit preservation: preserved=$($TimeLimitPreservation.Preserved) noChanges=$($TimeLimitPreservation.NoChanges) error=$($TimeLimitPreservation.Error) branch=$($TimeLimitPreservation.Branch) commit=$($TimeLimitPreservation.Commit)" "WARN"
     }
 
     # 6b. Nettoyer wait state si c'était une reprise réussie
@@ -7515,7 +8239,9 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
 
     # 6c. Worktree → PR workflow (#461 Phase 1)
     $PrUrl = $null
-    if ($UseWorktree -and $WorktreePath -ne $RepoRoot) {
+    if ($Result.timeLimitHit) {
+        Write-Log "Time-limit end phase: push/PR skipped — unfinished work stays local on its branch for the next run (#5708)" "INFO"
+    } elseif ($UseWorktree -and $WorktreePath -ne $RepoRoot) {
         $HasChanges = Test-WorktreeHasChanges -WorktreePath $WorktreePath
 
         if ($HasChanges) {
@@ -7560,24 +8286,26 @@ REASON: [rapport d'audit : anomalies detectees, counts d'outils]
     # code are unchanged; the issue verdict becomes INTERRUPTED and the issue lock is held
     # (Report-Results, Mark-TaskAsComplete).
     $InterruptedDelivery = $null
-    if (-not $Result.success -and $Result.apiErrorInOutput -and -not $PrUrl -and $DeliveredArtifacts.Count -eq 0) {
+    if (-not $Result.success -and -not $Result.timeLimitHit -and $Result.apiErrorInOutput -and -not $PrUrl -and $DeliveredArtifacts.Count -eq 0) {
         $InterruptedDelivery = Get-InterruptedDelivery -Task $Task -RunStartUtc $script:ScriptStartTime.ToUniversalTime() -Provenance (Get-RunProvenance -WorktreePath $WorktreePath) -ClaimLane $script:ClaimLane
     }
 
     # 6e. Report only after reconciliation, so a stream failure cannot hide a PR or
     # remote branch that was verifiably delivered during this run.
-    Report-Results -Task $Task -Result $Result -FinalMode $SelectedMode -WorktreePath $WorktreePath -DeliveredArtifacts $DeliveredArtifacts -InterruptedDelivery $InterruptedDelivery
+    Report-Results -Task $Task -Result $Result -FinalMode $SelectedMode -WorktreePath $WorktreePath -DeliveredArtifacts $DeliveredArtifacts -InterruptedDelivery $InterruptedDelivery -TimeLimitPreservation $TimeLimitPreservation
 
     # 7. Marquer tâche comme complétée (RooSync, GitHub, ou rien si fallback)
     # Pass PR URL and success status for accountability (#1213)
-    Mark-TaskAsComplete -Task $Task -PrUrl $PrUrl -Success $Result.success -DeliveredArtifacts $DeliveredArtifacts -InterruptedDelivery $InterruptedDelivery -DeliveryReconciled (Test-WorktreeUsable -WorktreePath $WorktreePath)
+    Mark-TaskAsComplete -Task $Task -PrUrl $PrUrl -Success $Result.success -DeliveredArtifacts $DeliveredArtifacts -InterruptedDelivery $InterruptedDelivery -DeliveryReconciled (Test-WorktreeUsable -WorktreePath $WorktreePath) -TimeLimitHit ([bool]$Result.timeLimitHit) -TimeLimitPreservation $TimeLimitPreservation
 
     # 8. Cleanup worktree SEULEMENT après push+PR confirmés
     # Si PR créée avec succès, on peut supprimer le worktree (branch existe sur origin)
     # Sinon, conserver pour reprise ou investigation manuelle — SAUF si guards #1156/#1423
     # ont déjà détecté qu'il n'y a pas de travail reviewable (dans ce cas, remote déjà nettoyé).
     if ($UseWorktree -and $WorktreePath -ne $RepoRoot) {
-        if ($script:PhantomRescueRefused) {
+        if ($script:TimeLimitWorktreePreserved) {
+            Write-Log "Time-limit preservation (#5708) — worktree CONSERVÉ pour le run suivant: $WorktreePath (branche '$($TimeLimitPreservation.Branch)')" "WARN"
+        } elseif ($script:PhantomRescueRefused) {
             # #3944 (#1156 v2 / web1 29/09): the local rescue branch is the ONLY copy of the work.
             # Remove-Worktree would delete the worktree's submodule store — and the branch with it.
             Write-Log "Remise-en-place/push REFUSED (#3944/#5386) — worktree CONSERVÉ pour investigation: $WorktreePath ($(Get-PhantomRefusalNote $script:PhantomRescueRefused))" "WARN"

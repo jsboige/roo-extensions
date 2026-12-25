@@ -330,6 +330,44 @@ class PerFilePass(GitFixture):
             self.assertEqual((self.rc, verdicts), (3, {NEW: 'superseded by g9'}))
             self.assertEqual(landing.classify_relay(3, out)[:2], ('ABANDONED', 'nothing'))
 
+    def test_a_registry_filed_by_family_locks_the_same_pairs(self):
+        # CoursIA#32023 leaves three pairs at the root: the flat reading found those and went on without the others
+        rust, reg = OLD.replace('C-01', 'C-01-Rust'), relay.TWIN_REGISTRY
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        self.g(self.origin, 'rm', '-q', REG)
+        self.write(self.origin, f'{reg}/_schema.yaml', '  family: doc\n  python: doc.ipynb\n')
+        self.write(self.origin, f'{reg}/left.yaml', '  family: X\n  python: x.ipynb\n  csharp: y.ipynb\n')
+        self.write(self.origin, f'{reg}/IC/Crypto/c-01.yaml',
+                   f'- name: "C 01"\n  family: IC/Crypto\n  python: {OLD}\n  csharp: {TWIN_OLD}\n  rust: {rust}\n')
+        attestation = f'{reg}/IC/Crypto/c-01/0001-2026-11-24-myia-x.yaml'
+        self.write(self.origin, attestation, f'  family: attestation\n  python: {README}\n')
+        self.commit(self.origin, 'file the registry by family')
+        for other in (TWIN_OLD, rust, attestation.replace('0001', '0002'), f'{reg}/c-01/0002-2026-12-22-myia-x.yaml'):
+            with self.subTest(other=other):
+                self.held = {other: [8]}
+                self.assertIn('twin pair held by open PR [8]', self.run_relay(OLD)[0][OLD])
+        self.held = {f'{reg}/IC/Crypto/c-02/0001-2026-12-22-myia-x.yaml': [9], 'x.ipynb': [9]}
+        self.assertTrue(self.run_relay(OLD)[0][OLD].startswith('OK '))
+        self.assertEqual(sorted(relay.twin_pairs()), ['c-01', 'left'])
+        self.assertEqual(relay.twin_families({rust: None, README: None}), ['IC/Crypto'])
+
+    def test_a_layout_migration_holds_no_pair_through_the_registry(self):
+        # CoursIA#32023 moves every pair: its registry files held every twin notebook for 11 days
+        reg = relay.TWIN_REGISTRY
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        moved = {f'{reg}/p-{i}/0001-2026-12-22-myia-x.yaml': [8] for i in range(relay.MIGRATION_PAIRS)}
+        moved[f'{reg}/c-01/0002-2026-12-22-myia-x.yaml'] = [8, 9]
+        self.held = moved
+        self.assertIn('twin pair held by open PR [9]', self.run_relay(OLD)[0][OLD])
+        self.held = {**moved, f'{reg}/c-01/0002-2026-12-22-myia-x.yaml': [8]}
+        self.assertTrue(self.run_relay(OLD)[0][OLD].startswith('OK '))
+        self.held = {**moved, f'{reg}/c-01/0002-2026-12-22-myia-x.yaml': [8], TWIN_OLD: [8]}
+        self.assertIn('twin pair held by open PR [8]', self.run_relay(OLD)[0][OLD])
+        self.held = {f: nums for f, nums in moved.items() if '/p-0/' not in f}     # one pair fewer: not a migration
+        self.assertIn('twin pair held by open PR [8, 9]', self.run_relay(OLD)[0][OLD])
+
     def test_two_targets_become_one_file(self):
         self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
         self.write(self.grain, NEW, notebook((3, 'Reading of x3.')))

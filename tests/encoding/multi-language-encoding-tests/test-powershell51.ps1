@@ -1,4 +1,4 @@
-#!/usr/bin/env powershell.exe
+﻿#!/usr/bin/env powershell.exe
 # ==============================================================================
 # Script: test-powershell51.ps1
 # Description: Tests d'encodage pour PowerShell 5.1 (Windows Legacy)

@@ -1,4 +1,4 @@
-# Diagnostic Git Urgent - 269 notifications à analyser
+﻿# Diagnostic Git Urgent - 269 notifications à analyser
 # ÉTAPE 1: Diagnostic complet sans modification
 
 Write-Host "========================================" -ForegroundColor Red

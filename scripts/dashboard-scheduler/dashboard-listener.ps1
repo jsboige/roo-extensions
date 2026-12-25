@@ -512,6 +512,34 @@ function Write-MachineDashboardMessage($dashboardFile, $machineId, $content) {
     return $msgId
 }
 
+# ========== #5713 : L'EXPEDITEUR D'UN REVEIL ABANDONNE EST PREVENU ==========
+# L'escalade #3761 part sur le tableau de la machine CIBLE, que l'expediteur ne
+# lit pas : il croit avoir relance la lane. Le fait est donc aussi poste une fois
+# sur le tableau workspace de l'expediteur, ou global si absent. Aucune ligne ne
+# commence par un tag de reveil, le listener ne se reveille pas lui-meme.
+
+function New-UndeliveredWakeNotice($targetMachine, $ws, $wakeMsg) {
+    $sender = [string]$wakeMsg.author.machineId
+    if (-not [string]::IsNullOrEmpty($wakeMsg.author.workspace)) { $sender = "${sender}:$($wakeMsg.author.workspace)" }
+    return "[WARN][LISTENER] @$sender : ton réveil de $($wakeMsg.timestamp) n'a pas été délivré sur ${targetMachine}:$ws. " +
+        "Aucun dossier n'y est déclaré pour ce workspace. La lane n'a pas été relancée : lui écrire par l'inbox."
+}
+
+function Send-WorkspaceWakeNotice($machineId, $ws, $content, $wakeTs, $senderWorkspace) {
+    # CLI only: shared dashboards cannot safely be rewritten without a lock.
+    # Hash the complete, length-delimited identity; truncation must not merge wakes.
+    $identity = "{0}:{1}{2}:{3}{4}:{5}" -f $machineId.Length, $machineId, $ws.Length, $ws, $wakeTs.Length, $wakeTs
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    $messageId = "listener:undelivered-$digest"
+    $dashboard = if ([string]::IsNullOrWhiteSpace($senderWorkspace)) { 'global' } else { "workspace:$senderWorkspace" }
+    $cli = Invoke-RsmCliJson "rsm-dashboard-append.mjs" @(
+        '--machine', $machineId, '--dashboard', $dashboard,
+        '--message-id', $messageId, '--author-workspace', 'listener', '--content', $content)
+    return ($null -ne $cli -and $cli.ok -eq $true)
+}
+
 function Update-DailySkipCount($skipsFile, $ws, $dateUtc) {
     # Tally remede 3 : format ligne `date|workspace|count` — UTF-8 no BOM, lisible par
     # fleet health sans le piege UTF-16LE mesure sur le log listener (datapoint po-2027).
@@ -1055,6 +1083,11 @@ function Invoke-ProcessWorkspace($ws) {
                 "- Escalade unique par (machine, workspace, réveil) — ce message ne sera pas reposté."
             if ($DryRun) {
                 Write-Log "DRYRUN" "[$ws] Would escalate on machine dashboard ($MachineDashboardFile): $escContent"
+                try {
+                    Write-Log "DRYRUN" "[$ws] Would tell the sender: $(New-UndeliveredWakeNotice $HeartbeatMachineId $ws $triggerSkipMsg)"
+                } catch {
+                    Write-Log "WARN" "[$ws] Sender notice preview failed (best-effort): $_"
+                }
             } else {
                 Add-EscalatedKey $escKeyFile $escKey 7
                 try {
@@ -1062,6 +1095,18 @@ function Invoke-ProcessWorkspace($ws) {
                     Write-Log "WARN" "[$ws] Definitive skip escalated once on machine dashboard (dedupe key on disk)."
                 } catch {
                     Write-Log "WARN" "[$ws] Escalation post failed (best-effort, tally still counted): $_"
+                }
+                # #5713 : meme cle anti-repetition, try separe — aucun des deux
+                # posts ne conditionne l'autre ni l'avance de lastAck.
+                try {
+                    $notice = New-UndeliveredWakeNotice $HeartbeatMachineId $ws $triggerSkipMsg
+                    if (Send-WorkspaceWakeNotice $HeartbeatMachineId $ws $notice $triggerSkipMsg.timestamp $triggerSkipMsg.author.workspace) {
+                        Write-Log "WARN" "[$ws] Sender told once on the workspace dashboard."
+                    } else {
+                        Write-Log "WARN" "[$ws] Sender notice NOT posted on the workspace dashboard (best-effort)."
+                    }
+                } catch {
+                    Write-Log "WARN" "[$ws] Sender notice post failed (best-effort): $_"
                 }
                 Update-DailySkipCount $ListenerSkipsFile $ws ([DateTime]::UtcNow.ToString('yyyy-MM-dd'))
             }

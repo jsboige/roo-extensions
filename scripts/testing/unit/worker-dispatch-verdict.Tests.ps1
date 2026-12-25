@@ -1,4 +1,4 @@
-# Tests unitaires — verdict de recevabilité d'une issue au vu de ses derniers
+﻿# Tests unitaires — verdict de recevabilité d'une issue au vu de ses derniers
 # commentaires (#5155, producteur : start-claude-worker.ps1)
 #
 # Constat : la boucle de commentaires du worker journalisait « éligible » AU
@@ -290,6 +290,58 @@ Describe "Verdict de recevabilité d'une issue (#5155)" {
             $script:Task.issueNumber | Should -Be 200 -Because $hint
             $last = [string]$captured[$captured.Count - 1]
             $last | Should -Match 'Issue #200' -Because $hint
+        }
+    }
+
+    Context "Reprise après arrêt par la limite de temps (#5708)" {
+
+        It "[RESUME] de la lane porteuse : l'issue n'est PAS écartée, la reprise est possible" {
+            $comments = @(
+                [pscustomobject]@{ body = "[CLAIMED] by claude on myia-web2:roo-extensions at 2026-12-23T20:00:00Z"; ageHours = 2 }
+                [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit`n`n[RESUME] lane=myia-web2:roo-extensions branch=wt/5708-web2-x"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-web2' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $false
+            $v.Eligible | Should -Be $true
+            $v.Notes -join ' ' | Should -Match 'reprise'
+        }
+
+        It "[RESUME] d'une AUTRE lane : l'issue reste écartée (la branche est locale à cette lane)" {
+            $comments = @(
+                [pscustomobject]@{ body = "[CLAIMED] by claude on myia-web2:roo-extensions at 2026-12-23T20:00:00Z"; ageHours = 2 }
+                [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit`n`n[RESUME] lane=myia-web2:roo-extensions branch=wt/5708-web2-x"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-web1' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $true
+            $v.Eligible | Should -Be $false
+        }
+
+        It "un claim posé APRÈS le [RESUME] sur la même machine tient : une autre session a pris l'issue" {
+            $comments = @(
+                [pscustomobject]@{ body = "[CLAIMED] by claude on myia-ai-01:roo-extensions at 2026-12-23T20:00:00Z"; ageHours = 4 }
+                [pscustomobject]@{ body = "[RESULT] myia-ai-01:roo-extensions: INTERRUPTED — stopped by the time limit`n`n[RESUME] lane=myia-ai-01:roo-extensions branch=wt/5708-ai-x"; ageHours = 3 }
+                [pscustomobject]@{ body = "[CLAIMED] myia-ai-01:roo-extensions -- interactive session takes it"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-ai-01' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $true
+            $v.Eligible | Should -Be $false
+        }
+
+        It "sans [RESUME], le comportement d'avant est inchangé : [RESULT] récent écarte l'issue" {
+            $comments = @(
+                [pscustomobject]@{ body = "[RESULT] myia-web2:roo-extensions: INTERRUPTED — stopped by the time limit"; ageHours = 1 }
+            )
+
+            $v = Get-IssueCommentVerdict -Comments $comments -MachineId 'myia-web2' -IssueNumber 5708
+
+            $v.DispatchedToOther | Should -Be $true
+            $v.Eligible | Should -Be $false
         }
     }
 }

@@ -1092,26 +1092,26 @@ class TestMergedBranchesRest(unittest.TestCase):
     def _fake(self, rows):
         def fake(cmd, cwd=None, check=True):
             self.assertIn("state=closed", cmd[-1])
-            self.assertIn("head=wt/g&per_page=100", cmd[-1])
+            self.assertIn("head=jsboige:wt/g&per_page=100", cmd[-1])
             return json.dumps(rows)
         return fake
 
     def test_merged_at_present_delivers_branch(self):
         with mock.patch.object(rvq, "sh", self._fake(
-                [{"number": 1, "merged_at": "2026-11-01T00:00:00Z"}])):
+                [{"number": 1, "merged_at": "2026-11-01T00:00:00Z", "head": {"ref": "wt/g"}}])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              {"wt/g"})
 
     def test_closed_not_merged_does_not_deliver(self):
         with mock.patch.object(rvq, "sh", self._fake(
-                [{"number": 1, "merged_at": None}])):
+                [{"number": 1, "merged_at": None, "head": {"ref": "wt/g"}}])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              set())
 
     def test_newer_closed_pr_does_not_hide_older_merge(self):
         with mock.patch.object(rvq, "sh", self._fake([
-                {"number": 2, "merged_at": None},
-                {"number": 1, "merged_at": "2026-10-01T00:00:00Z"}])):
+                {"number": 2, "merged_at": None, "head": {"ref": "wt/g"}},
+                {"number": 1, "merged_at": "2026-10-01T00:00:00Z", "head": {"ref": "wt/g"}}])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              {"wt/g"})
 
@@ -1119,6 +1119,14 @@ class TestMergedBranchesRest(unittest.TestCase):
         with mock.patch.object(rvq, "sh", self._fake([])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              set())
+
+    def test_rows_of_another_branch_refuse_refresh(self):
+        """GitHub ignores an unqualified head filter and returns every closed PR."""
+        rows = [{"number": 9, "merged_at": "2026-12-01T00:00:00Z",
+                 "head": {"ref": "fix/other"}}]
+        with mock.patch.object(rvq, "sh", self._fake(rows)):
+            with self.assertRaises(ValueError):
+                rvq.merged_branches("jsboige/CoursIA", ["wt/g"])
 
     def test_unreadable_answer_refuses_refresh(self):
         with mock.patch.object(rvq, "sh", return_value="not json"):
@@ -1131,9 +1139,9 @@ class TestMergedBranchesRest(unittest.TestCase):
         def pages(cmd, cwd=None, check=True):
             calls.append(cmd[-1])
             if "page=2" in cmd[-1]:
-                return json.dumps([{"number": 1, "merged_at": "2026-10-01T00:00:00Z"}])
+                return json.dumps([{"number": 1, "merged_at": "2026-10-01T00:00:00Z", "head": {"ref": "wt/g"}}])
             return json.dumps([
-                {"number": i, "merged_at": None} for i in range(2, 102)])
+                {"number": i, "merged_at": None, "head": {"ref": "wt/g"}} for i in range(2, 102)])
 
         with mock.patch.object(rvq, "sh", pages):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
@@ -1149,7 +1157,7 @@ class TestMergedBranchesRest(unittest.TestCase):
                     rvq.merged_branches('jsboige/CoursIA', ['wt/g'])
 
     def test_failed_second_page_refuses_partial_lookup(self):
-        first = json.dumps([{"number": i, "merged_at": None} for i in range(100)])
+        first = json.dumps([{"number": i, "merged_at": None, "head": {"ref": "wt/g"}} for i in range(100)])
         with mock.patch.object(rvq, 'sh', side_effect=[first, '']):
             with self.assertRaises(ValueError):
                 rvq.merged_branches('jsboige/CoursIA', ['wt/g'])
@@ -2086,6 +2094,188 @@ class TestUnderivableTargets(unittest.TestCase):
                 rvq.main()
         self.assertEqual(planned, [{free}])
         self.assertIn('cibles non livrables soustraites: 2 fichier(s)', out.getvalue())
+
+
+LONG = "resultat d'une demonstration, " * 5
+
+
+def code(cid, source="run()", text=LONG, **output):
+    out = output or {"output_type": "stream", "text": [text]}
+    return {"cell_type": "code", "id": cid, "source": [source], "outputs": [out]}
+
+
+def markdown(source):
+    return {"cell_type": "markdown", "source": [source]}
+
+
+class TestUncoveredOutputs(unittest.TestCase):
+    """#13410 (25/12) : 31 des 55 grains en file n'avaient aucune sortie a lire ;
+    le worker y reecrivait des lectures existantes et perdait leurs chiffres."""
+
+    def uncovered(self, *cells):
+        return rvq.uncovered_outputs({"cells": list(cells)})
+
+    def test_output_followed_by_a_section_or_nothing_has_no_reading(self):
+        self.assertEqual(self.uncovered(code("a"), markdown("## Section"), code("b")), ["a", "b"])
+
+    def test_markdown_right_after_is_a_reading(self):
+        self.assertEqual(self.uncovered(code("a"), markdown("**Lecture** : ..."),
+                                        code("b"), markdown("### Ce que montre la table")), [])
+
+    def test_exercises_are_never_listed(self):
+        self.assertEqual(self.uncovered(
+            code("a", source="# Exercice 1 -- a completer"), markdown("## S"),
+            code("b", source="-- Exercice 3 : le lemme"), markdown("## S"),
+            markdown("### Exercice 2 — dispersion"), code("c"), markdown("## S"),
+            code("d"), markdown("### Exercice 4")), ["d"])
+
+    def test_environment_timing_setup_and_errors_are_not_listed(self):
+        self.assertEqual(self.uncovered(
+            code("env", text=".NET 10.0.15 -- bibliotheque standard seule, aucun paquet NuGet, aucun reseau"),
+            markdown("## S"),
+            code("time", text="Sweep termine : 640/640 simulations (32 graines) en 5.1 s (0.01 s/sim, ~0.1 min)"),
+            markdown("## S"),
+            code("setup", text="Helper charge"), markdown("## S"),
+            code("err", output_type="error", ename="E", evalue=LONG, traceback=[])), [])
+
+    def test_a_section_that_discusses_the_output_is_its_reading(self):
+        """25/12, essai g62 : « ## 4. Confronter ... » citait deja les
+        coefficients et le grain a ecrit un doublon."""
+        ols = "OLS bien specifie : T = +0.111 | V = +0.481 | T x V = +2.959 " + LONG
+        self.assertEqual(self.uncovered(
+            code("nums", text=ols),
+            markdown("## 4. Confronter\n\nLa regression donne +0,111 puis +2,959."),
+            code("ref", output_type="display_data", data={"image/png": "xx"}),
+            markdown("## 7. Acte 1\n\nLe tableau et les barres racontent la même chose."),
+            code("one", text=ols), markdown("## 5. Suite\n\nOn repart de 0,111 seul."),
+            code("ex", text=ols), markdown("## Exercice 2 — la sortie +0,111 et +2,959")),
+            ["one", "ex"])
+
+    def test_setup_cells_and_progress_bars_are_not_listed(self):
+        self.assertEqual(self.uncovered(
+            code("imp", source="import dio\nprint(dio.A)",
+                 text="organe charge depuis : Causalite\n  force_fort=1.0, force_faible=0.05, seuil_F_Staiger_Stock=10.0\n"),
+            markdown("## S"),
+            {"cell_type": "code", "id": "fit", "source": ["scm = fit(d)"], "outputs": [
+                # les morceaux stderr commencent par \r et se colleraient a stdout
+                {"output_type": "stream", "name": "stderr",
+                 "text": ["\rFitting node Y: 100%|##########| 3/3 [00:00<00:00, 117it/s]"]},
+                {"output_type": "stream", "name": "stdout",
+                 "text": ["SCM inversible fitte (0.03s) :\n  V ~ distribution empirique | T ~ lineaire"
+                          " + bruit | Y ~ polynomial deg 2 + bruit\n"]}]},
+            markdown("## S"),
+            code("ready", text="Estimateurs prets : moyenne, ecart-type, covariance, correlation,"
+                               " moindres carres, 2SLS partitionne."),
+            markdown("## S"),
+            code("lean", source="-- preambule\nimport Utility.Basic\nopen Utility",
+                 text="import Utility.Basic / open Utility -- echo du REPL, " * 4),
+            markdown("## S"),
+            code("loaded", text="organe charge depuis : Causalite\n  DAG vrai : [('C', 'X'), ('X', 'M'), ('M', 'Y')]\n"
+                                "  alpha PC par defaut : 0.05 | seuil : 0.1\n"),
+            markdown("## S")), [])
+
+    def test_a_figure_needs_a_reading_even_without_text(self):
+        self.assertEqual(self.uncovered(
+            code("fig", output_type="display_data", data={"image/png": "xx"})), ["fig"])
+
+    def test_only_the_last_of_a_run_of_code_cells(self):
+        self.assertEqual(self.uncovered(code("a"), code("b"), markdown("## S")), ["b"])
+
+    def test_stock_keeps_floor_notebooks_and_outputs_to_read(self):
+        with tempfile.TemporaryDirectory() as wt:
+            os.makedirs(os.path.join(wt, "scripts", "notebook_tools"))
+            io.open(os.path.join(wt, "scripts", "notebook_tools", "pedagogy_density.py"), "w").close()
+            os.makedirs(os.path.join(wt, "MyIA.AI.Notebooks", "Probas"))
+            for name, cells in (("gap", [code("x1"), markdown("## S"), code("x2")]),
+                                ("read", [code("y1"), markdown("lecture")]),
+                                ("done", [code("z1"), markdown("lecture")])):
+                with io.open(os.path.join(wt, "MyIA.AI.Notebooks", "Probas", name + ".ipynb"),
+                             "w", encoding="utf-8") as fh:
+                    json.dump({"cells": cells}, fh)
+            entry = lambda n, d: {"path": "MyIA.AI.Notebooks/Probas/%s.ipynb" % n,
+                                  "density": d, "code_cells": 2}
+            # « read » est sous le plancher sans sortie a lire, « gap » au-dessus
+            # avec deux sorties a lire, « done » au-dessus et complet
+            report = {"below_threshold": [entry("read", 900)],
+                      "ok": [entry("gap", 2400), entry("done", 2400)]}
+            with mock.patch.object(rvq, "sh", return_value=json.dumps(report)), \
+                 redirect_stdout(io.StringIO()) as out:
+                found = rvq.scan_pedagogy_density(wt)
+        self.assertEqual(sorted(found), ["MyIA.AI.Notebooks/Probas/gap.ipynb",
+                                         "MyIA.AI.Notebooks/Probas/read.ipynb"])
+        self.assertIn("3 carnets juges, 1 sous le plancher, 2 retenus", out.getvalue())
+        read = found.pop("MyIA.AI.Notebooks/Probas/read.ipynb")
+        self.assertTrue(read[0].startswith(rvq.FLOOR_MARK))
+        self.assertFalse(found["MyIA.AI.Notebooks/Probas/gap.ipynb"][0].startswith(rvq.FLOOR_MARK))
+        self.assertEqual(rvq.uncovered_lines(found), "* gap.ipynb : x1, x2")
+        payload = rvq.CONTRACTS[13410]["payload"].format(
+            gid="g1", base="b", targets="- MyIA.AI.Notebooks/Probas/gap.ipynb",
+            worktree="wt", branch="br", cells=rvq.uncovered_lines(found))
+        self.assertIn("* gap.ipynb : x1, x2", payload)
+        # la liste des cellules n'est pas lue comme une cible
+        self.assertEqual(rvq.payload_paths({"payload": payload}),
+                         {"MyIA.AI.Notebooks/Probas/gap.ipynb"})
+
+
+class TestFloorGrains(unittest.TestCase):
+    """#13410 (25/12) : la file visait les sorties sans lecture de carnets deja
+    au-dessus du plancher et ignorait les carnets sous le plancher dont chaque
+    sortie a une lecture courte."""
+
+    @staticmethod
+    def finding(ids="", floor=True):
+        return [(rvq.FLOOR_MARK if floor else "")
+                + "density=800/1200 cellules=9 sans-lecture=" + ids]
+
+    def test_pinned_floor_notebook_stays_for_an_in_place_rewrite(self):
+        free = {"pinned.ipynb": self.finding(), "other.ipynb": self.finding("a", floor=False)}
+        self.assertEqual(list(rvq.subtract_underivable(
+            free, {"cell_inserts": True}, {"pinned.ipynb", "other.ipynb"})), ["pinned.ipynb"])
+
+    def test_each_floor_notebook_gets_its_own_gesture(self):
+        lines = rvq.floor_lines({"d/add.ipynb": self.finding("a,b"),
+                                 "d/pinned.ipynb": self.finding("c"),
+                                 "d/read.ipynb": self.finding()}, {"d/pinned.ipynb"}).split("\n")
+        self.assertEqual(lines[0], "* add.ipynb : reecriture, et une lecture a ajouter apres : a, b")
+        self.assertIn("pinned.ipynb : reecriture seule, AUCUNE cellule ajoutee", lines[1])
+        self.assertNotIn(" c", lines[1].split("ajoutee")[1])
+        self.assertEqual(lines[2], "* read.ipynb : reecriture seule, aucune cellule ajoutee")
+
+    def test_floor_grains_lead_the_queue_in_dispatch_order(self):
+        base = "MyIA.AI.Notebooks/"
+        stock = {base + "Probas/Causalite/gap.ipynb": self.finding("x1", floor=False),
+                 base + "GameTheory/low.ipynb": self.finding(),
+                 base + "ML/ApprentissageParRenforcement/low.ipynb": self.finding(),
+                 base + "Probas/Fondations/low-a.ipynb": self.finding(),
+                 base + "Probas/Fondations/low-b.ipynb": self.finding()}
+        contract = dict(rvq.CONTRACTS[13410], scan=lambda _: stock, cell_inserts=False)
+        with tempfile.TemporaryDirectory() as payload_dir, \
+                tempfile.TemporaryDirectory() as queue_dir:
+            queue = os.path.join(queue_dir, "feeder-queue.json")
+            with io.open(queue, "w", encoding="utf-8") as fh:
+                fh.write('{"grains": []}')
+            with mock.patch.object(sys, "argv", ["refresh-vibe-queue", "--queue", queue,
+                                                 "--issue", "13410",
+                                                 "--wt-root", os.path.join(queue_dir, "wt")]), \
+                 mock.patch.object(rvq, "CONTRACTS", {13410: contract}), \
+                 mock.patch.object(rvq.tempfile, "gettempdir", return_value=payload_dir), \
+                 mock.patch.object(rvq, "fresh_base", return_value="base"), \
+                 mock.patch.object(rvq, "ensure_scan_wt", return_value=queue_dir), \
+                 mock.patch.object(rvq, "open_prs", return_value=({}, set())), \
+                 mock.patch.object(rvq, "issue_claims", return_value=set()), \
+                 mock.patch.object(rvq, "merged_branches", return_value=set()), \
+                 redirect_stdout(io.StringIO()):
+                rvq.main()
+            with io.open(queue, encoding="utf-8") as fh:
+                grains = json.load(fh)["grains"]
+        targets = [sorted(rvq.payload_paths(g)) for g in grains]
+        # Probas/Causalite/gap is above the floor: no grain, it cannot be delivered
+        self.assertEqual(targets, [[base + "Probas/Fondations/low-a.ipynb"],
+                                   [base + "Probas/Fondations/low-b.ipynb"],
+                                   [base + "ML/ApprentissageParRenforcement/low.ipynb"],
+                                   [base + "GameTheory/low.ipynb"]])
+        self.assertEqual([bool(g.get("plancher")) for g in grains], [True] * 4)
+        self.assertIn("reecrire les lectures", grains[0]["payload"])
 
 
 if __name__ == "__main__":

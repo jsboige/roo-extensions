@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Integration tests for dashboard-listener.ps1 end-to-end flow (#2048 Subtask D).
 

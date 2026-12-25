@@ -31,7 +31,11 @@ Describe 'PS 5.1 parse/encoding class (2026-09-20)' {
         # reads it happily -- reproduced 2026-10-09 by parsing the cp1252-decoded bytes, which
         # yields the reporter's exact error and line. Remedy per this suite's own precedent: BOM.
         $script:zooProfiles = Join-Path $root 'roo-config\scripts\sync-zoo-provider-profiles.ps1'
-        $script:bomTargets = @($script:guardPath, $script:zooProfiles)
+        # #5736: the inventory collector is run by powershell.exe. Without a BOM, the o-e
+        # ligature in one Write-Host closed its string and hundreds of lines of code were read
+        # as text, with no parse error: whole inventory sections were silently not published.
+        $script:inventoryPath = Join-Path $root 'scripts\inventory\Get-MachineInventory.ps1'
+        $script:bomTargets = @($script:guardPath, $script:zooProfiles, $script:inventoryPath)
         # NB (#4139 review): CI parses under pwsh 7 (ubuntu), where '??', ternaries and
         # leading pipes all parse fine — so the parse half below only catches constructs
         # invalid in BOTH engines. The BOM half above is the effective guard for the
@@ -81,6 +85,26 @@ Describe 'PS 5.1 parse/encoding class (2026-09-20)' {
                 }
             }
         }
+    }
+
+    # #5736: without parentheses, the commas turn Join-Path's ChildPath into an array and
+    # the whole Python section of the inventory fails.
+    It 'the inventory venv candidate list evaluates to three paths' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($script:inventoryPath, [ref]$null, [ref]$null)
+        $assign = $ast.Find({ param($n)
+                $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+                $n.Left.Extent.Text -eq '$venvPaths' }, $true)
+        $assign | Should -Not -BeNullOrEmpty
+
+        $RooExtensionsPath = $TestDrive
+        $hadProfile = $env:USERPROFILE
+        $env:USERPROFILE = "$TestDrive"
+        try {
+            $paths = @(& ([scriptblock]::Create($assign.Right.Extent.Text)))
+        } finally {
+            $env:USERPROFILE = $hadProfile
+        }
+        $paths.Count | Should -Be 3
     }
 
     It 'the repaired file parses cleanly under the running engine' {

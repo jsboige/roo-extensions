@@ -14,6 +14,7 @@ BeforeAll {
         Set-Content "$harness/nb_coder_scheduler.py" "import sys`nprint('SCHED', ' '.join(sys.argv[1:]))`nsys.exit($SchedulerExit)"
         Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" "print('$Usage')"
         Set-Content "$root/state/queue.jsonl" '{"issue":1,"notebook":"a-Rust.ipynb"}'
+        git init -q "$root/coursia"
         return $root
     }
 
@@ -22,6 +23,67 @@ BeforeAll {
             -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun @More 2>&1 | Out-String
         return @{ rc = $LASTEXITCODE; out = $out }
     }
+
+    # a real tick: a stand-in answers /health, so no bridge is started
+    function Invoke-RealTick([string]$Root) {
+        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
+            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port $script:port 2>&1 | Out-String
+        return @{ rc = $LASTEXITCODE; out = $out }
+    }
+
+    # makes $Root/coursia a clone one commit behind its origin, and returns the two commits
+    function New-Clone([string]$Root) {
+        $origin = "$Root/origin.git"; $seed = "$Root/seed"; $clone = "$Root/coursia"
+        $who = @('-c', 'user.name=test', '-c', 'user.email=test@example.invalid')
+        Remove-Item -Recurse -Force $clone
+        git init -q --bare $origin
+        git -C $origin symbolic-ref HEAD refs/heads/main
+        git init -q $seed
+        Set-Content "$seed/f.txt" 'one'
+        git -C $seed add f.txt
+        git -C $seed @who commit -q -m one
+        git -C $seed push -q $origin HEAD:refs/heads/main
+        git clone -q $origin $clone
+        Set-Content "$seed/f.txt" 'two'
+        git -C $seed @who commit -q -a -m two
+        git -C $seed push -q $origin HEAD:refs/heads/main
+        return @{ old = (git -C $clone rev-parse HEAD); new = (git -C $seed rev-parse HEAD) }
+    }
+
+    # its own directory, and python -I: nothing lying in the temp folder can shadow a module
+    $script:healthDir = Join-Path ([System.IO.Path]::GetTempPath()) ("nbcoder-health-" + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType Directory $script:healthDir
+    $server = "$script:healthDir/health.py"
+    $portFile = "$script:healthDir/port.txt"
+    Set-Content $server @'
+import http.server, sys
+class Health(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{"status":"ok"}')
+    def log_message(self, *args):
+        pass
+listener = http.server.HTTPServer(('127.0.0.1', 0), Health)
+with open(sys.argv[1], 'w') as out:
+    out.write(str(listener.server_port) + '\n')
+listener.serve_forever()
+'@
+    $script:health = Start-Process -FilePath (Get-Command python).Source -ArgumentList '-I', "`"$server`"", "`"$portFile`"" -PassThru
+    $waited = [Diagnostics.Stopwatch]::StartNew()
+    while (-not ((Get-Content $portFile -Raw -ErrorAction SilentlyContinue) -match '\n') -and $waited.Elapsed.TotalSeconds -lt 30) {
+        Start-Sleep -Milliseconds 100
+    }
+    $script:port = [int](Get-Content $portFile -Raw).Trim()
+}
+
+AfterAll {
+    if ($script:health) {
+        Stop-Process -Id $script:health.Id -Force -ErrorAction SilentlyContinue
+        $null = $script:health.WaitForExit(5000)
+    }
+    if ($script:healthDir) { Remove-Item -Recurse -Force $script:healthDir -ErrorAction SilentlyContinue }
 }
 
 Describe 'start-vibe-nbcoder' {
@@ -66,5 +128,79 @@ Describe 'start-vibe-nbcoder' {
     It 'returns the code of the scheduler' {
         $script:root = New-Checkout -SchedulerExit 3
         (Invoke-Tick $script:root).rc | Should -Be 3
+    }
+
+    It 'moves a clean CoursIA clone to origin/main before the pass, and keeps its branch' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        $r = Invoke-RealTick $script:root
+        $r.rc | Should -Be 0
+        $r.out | Should -Not -Match '--stop-file'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.new
+        git -C "$($script:root)/coursia" rev-parse --abbrev-ref HEAD | Should -Be 'HEAD'
+        git -C "$($script:root)/coursia" rev-parse main | Should -Be $c.old
+    }
+
+    It 'holds new launches and leaves the clone alone when <Case>' -ForEach @(
+        @{ Case = 'it has local changes'; Why = 'has local changes' }
+        @{ Case = 'origin cannot be fetched'; Why = 'cannot fetch origin/main' }
+    ) {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        if ($Case -eq 'it has local changes') { Set-Content "$($script:root)/coursia/f.txt" 'mine' }
+        else { Remove-Item -Recurse -Force "$($script:root)/origin.git" }
+        $r = Invoke-RealTick $script:root
+        $r.rc | Should -Be 0
+        $r.out | Should -Match ([regex]::Escape($Why) + ': \S')   # with what git said
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
+    }
+
+    It 'names the untracked file that stops the clone from moving' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        $seed = "$($script:root)/seed"
+        Set-Content "$seed/g.txt" 'theirs'
+        git -C $seed add g.txt
+        git -C $seed -c user.name=test -c user.email=test@example.invalid commit -q -m three
+        git -C $seed push -q "$($script:root)/origin.git" HEAD:refs/heads/main
+        Set-Content "$($script:root)/coursia/g.txt" 'mine'
+        $r = Invoke-RealTick $script:root
+        $r.out | Should -Match 'cannot move to origin/main: .*g\.txt'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
+        Get-Content "$($script:root)/coursia/g.txt" | Should -Be 'mine'
+    }
+
+    It 'moves a clone whose own refspec leaves main out' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        git -C "$($script:root)/coursia" config remote.origin.fetch '+refs/heads/other:refs/remotes/origin/other'
+        (Invoke-RealTick $script:root).rc | Should -Be 0
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.new
+    }
+
+    It 'holds new launches when the CoursIA path is not a git clone' {
+        $script:root = New-Checkout
+        Remove-Item -Recurse -Force "$($script:root)/coursia/.git"
+        $r = Invoke-Tick $script:root
+        $r.out | Should -Match 'the CoursIA clone is not a git clone'
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+    }
+
+    It 'does not move the clone in a dry run' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        (Invoke-Tick $script:root).out | Should -Match 'DRY-RUN: the CoursIA clone would be moved'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
+    }
+
+    It 'reports in a dry run the local changes that would hold the real tick' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        Set-Content "$($script:root)/coursia/f.txt" 'mine'
+        $out = (Invoke-Tick $script:root).out
+        $out | Should -Match 'HELD \(the CoursIA clone has local changes: M f\.txt'
+        $out | Should -Not -Match 'would be moved'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
     }
 }

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Corrige les problèmes d'encodage (mojibake) dans le contenu des fichiers texte.
 

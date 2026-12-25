@@ -13,7 +13,8 @@ param(
     [int]$MaxWaitMinutes = 5,
     [string]$LogPath = "$env:LOCALAPPDATA\Docker\log\host\monitor.log",
     [string]$WatchdogLogPath = "$PSScriptRoot\..\..\..\claude\logs\docker-watchdog.log",
-    [switch]$Verbose
+    [switch]$Verbose,
+    [switch]$DryRun
 )
 
 # Configuration
@@ -156,6 +157,10 @@ function Test-WSLSwitchHealth {
 
 # Function to restart Docker service
 function Restart-DockerService {
+    if ($DryRun) {
+        Write-WatchdogLog "DRYRUN: Stop-Service/Start-Service com.docker.service NON EXECUTE (DryRun)" "WARN"
+        return $true
+    }
     Write-WatchdogLog "Attempting to restart Docker Desktop service..." "INFO"
 
     try {
@@ -195,6 +200,10 @@ function Restart-DockerService {
 
 # Function to restart HNS service
 function Restart-HNSService {
+    if ($DryRun) {
+        Write-WatchdogLog "DRYRUN: Restart-Service hns NON EXECUTE (DryRun)" "WARN"
+        return $true
+    }
     Write-WatchdogLog "Attempting to restart HNS service..." "INFO"
 
     try {
@@ -209,6 +218,10 @@ function Restart-HNSService {
 
 # Function to attempt WSL shutdown
 function Attempt-WSLShutdown {
+    if ($DryRun) {
+        Write-WatchdogLog "DRYRUN: wsl --shutdown NON EXECUTE (DryRun)" "WARN"
+        return $true
+    }
     Write-WatchdogLog "Attempting WSL shutdown..." "INFO"
 
     try {
@@ -256,7 +269,7 @@ if (-not $switchHealthy) {
         $actionTaken += "HNS service restarted"
 
         # Check if that fixed the issue
-        Start-Sleep -Seconds 10
+        if (-not $DryRun) { Start-Sleep -Seconds 10 }
         if (Test-WSLSwitchHealth) {
             Write-WatchdogLog "WSL switch recovered after HNS restart" "INFO"
         } else {
@@ -265,7 +278,7 @@ if (-not $switchHealthy) {
                 $actionTaken += "WSL shutdown attempted"
 
                 # Restart Docker after WSL shutdown
-                Start-Sleep -Seconds 30
+                if (-not $DryRun) { Start-Sleep -Seconds 30 }
                 if (Restart-DockerService) {
                     $actionTaken += "Docker restarted after WSL shutdown"
                 }
@@ -277,7 +290,10 @@ if (-not $switchHealthy) {
 }
 
 # Log results
-if ($needsAction) {
+if ($needsAction -and $DryRun) {
+    # A dry run did nothing: it neither claims an action nor alerts the dashboard.
+    Write-WatchdogLog "DRYRUN: nothing was done, no alert sent. A real run would have reported: $($actionTaken -join '; ')" "WARN"
+} elseif ($needsAction) {
     Write-WatchdogLog "ACTION TAKEN: $($actionTaken -join '; ')" "ERROR"
     Send-DashboardAlert "Docker/WSL watchdog triggered: $($actionTaken -join '; ')"
 } else {

@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ARCHIVED — cluster 3 build-MCP consolidation #3323 (2026-09-17)
 #
 # This script ran `npm run build` over a hardcoded server list:
