@@ -930,6 +930,15 @@ jobs:
       - name: Run dashboard-listener-definitive-skip suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/dashboard-listener-definitive-skip.Tests.ps1 -CI
+      # #2245 / #4343: the listener's background worker and the boot cycle. Both
+      # start real PowerShell jobs; the boot suite also runs spawn-claude.ps1 and
+      # the listener itself against a fake claude.cmd, which needs Windows.
+      - name: Run dashboard-listener async wake suite (#2245)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path tests/Pester/dashboard-listener.Async.Tests.ps1 -CI
+      - name: Run dashboard-listener boot cycle suite (#4343)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path tests/Pester/dashboard-listener.BootCycle.Tests.ps1 -CI
       - name: Run gdrivefs-watchdog-schtask-fail-loud suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/gdrivefs-watchdog-schtask-fail-loud.Tests.ps1 -CI

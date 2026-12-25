@@ -84,7 +84,14 @@ param(
     # this file and passes the path so we don't have to hand-craft a long
     # multi-line argument across PowerShell quoting layers.
     [Parameter(Mandatory=$true)]
-    [string]$MessagePayloadFile
+    [string]$MessagePayloadFile,
+
+    # #4343: a cycle of the lane started after a reboot, not the answer to a wake message.
+    # The payload content is the lane prompt; the session cannot arm a cron.
+    [switch]$BootCycle,
+
+    # Kill the session as soon as this file exists (boot-cycle stop switch).
+    [string]$StopFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -230,6 +237,24 @@ CONTRAINTES:
 Commence.
 "@
 
+    if ($BootCycle) {
+        $prompt = @"
+La machine a redémarré et aucune session n'est ouverte pour la lane ``$Workspace``. Le dashboard-listener te lance pour UN cycle de cette lane (#4343).
+
+CONSIGNE DE LA LANE:
+$msgContent
+
+RÈGLES DE CE CYCLE:
+- Un seul cycle, puis termine : l'écouteur relancera le suivant à la cadence de la lane.
+- N'arme aucun cron ni réveil (CronCreate et ScheduleWakeup sont désactivés) : le siège de la lane reste la session que le mainteneur ouvrira.
+- Ne poste pas le tag [REPRISE] : il est réservé à la session interactive.
+- Si le dashboard porte un [REPRISE] de cette lane posté depuis le redémarrage, arrête-toi sans rien modifier.
+- Rapporte en fin de cycle sur le dashboard workspace, en disant que c'est un cycle de démarrage.
+
+Commence.
+"@
+    }
+
     # ========== MCP .ENV PRE-FLIGHT (#2772 layer 1a) ==========
     # Remediation #2772 (web1 .env deleted by agent -> MCP DOWN 28h no alarm).
     # PR #2773 (ai-01) delivered the restore-mcp-env.ps1 helper (bootstrap-safe,
@@ -329,6 +354,9 @@ Commence.
     if ($env:DASHBOARD_WATCHER_DEBUG_SPAWN -eq "1") {
         $argList += "--include-partial-messages"
     }
+    if ($BootCycle) {
+        $argList += @("--disallowedTools", "CronCreate,CronDelete,ScheduleWakeup")
+    }
 
     # #2004 Phase 2: Build a merged MCP config (top-level + workspace overrides
     # from $McpConfig.projects[$WorkspacePath]) so the spawned claude -p sees ALL
@@ -403,9 +431,23 @@ Commence.
     $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
     $stderrTask = $proc.StandardError.ReadToEndAsync()
 
-    $timedOut = -not $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
+    $stopped = $false
+    if ([string]::IsNullOrEmpty($StopFile)) {
+        $timedOut = -not $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
+    } else {
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $timedOut = $false
+        while (-not $proc.WaitForExit(2000)) {
+            if (Test-Path -LiteralPath $StopFile) { $stopped = $true; break }
+            if ($clock.Elapsed.TotalMinutes -ge $TimeoutMinutes) { $timedOut = $true; break }
+        }
+    }
 
-    if ($timedOut) {
+    if ($stopped) {
+        Write-Log "WARN" "Stop file present ($StopFile). Killing process tree of $($proc.Id)."
+        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+        $exitCode = 130
+    } elseif ($timedOut) {
         Write-Log "ERROR" "Spawn timed out after ${TimeoutMinutes}min. Killing process $($proc.Id)."
         try { $proc.Kill() } catch { }
         $exitCode = 124  # conventional timeout code
