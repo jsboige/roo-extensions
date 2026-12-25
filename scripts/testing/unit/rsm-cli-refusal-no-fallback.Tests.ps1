@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     #5139 (volet listener-refusal) : un REFUS de la CLI (clé machine non
     canonique) n'est PAS contourné par le repli fichier.
