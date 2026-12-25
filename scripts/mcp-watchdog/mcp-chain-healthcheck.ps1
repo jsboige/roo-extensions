@@ -206,8 +206,10 @@ function Test-LocalWrapper {
 function Read-WrapperStderr {
     param($Task)
     if ($null -eq $Task) { return '' }
-    try { $null = $Task.Wait(3000) } catch { }
-    try { return [string]$Task.Result } catch { return '' }
+    # Reading .Result on a task that is still running waits without bound: a process
+    # that keeps the stderr pipe open would then hang the whole tick.
+    try { if (-not $Task.Wait(3000)) { return '' } } catch { return '' }
+    return [string]$Task.Result
 }
 
 function Get-WrapperChildInfo {

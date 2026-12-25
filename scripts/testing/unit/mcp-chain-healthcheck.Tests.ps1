@@ -436,6 +436,27 @@ Describe "Healthcheck - couche 1b contre un serveur factice : la vraie couche, e
         $r.Detail | Should -Match 'server exited before answering \(exit=7\) tools/call'
         $r.Detail | Should -Not -Match 'no tools/call response within'
     }
+
+    It "Un stderr qui reste ouvert ne bloque pas le tick : la lecture rend la main a sa borne de 3 s (#5141)" -Skip:(-not $nodeAtDiscovery) {
+        # Un processus qui garde le tube ouvert 12 s : sans la borne, la lecture
+        # n'aurait rendu la main qu'a sa mort.
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'node'
+        $psi.Arguments = '-e "setTimeout(function(){},12000)"'
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardError = $true
+        $psi.CreateNoWindow = $true
+        $holder = [System.Diagnostics.Process]::Start($psi)
+        try {
+            $task = $holder.StandardError.ReadToEndAsync()
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            Read-WrapperStderr -Task $task | Should -BeExactly ''
+            $sw.ElapsedMilliseconds | Should -BeGreaterThan 2500 -Because 'la borne a ete attendue'
+            $sw.ElapsedMilliseconds | Should -BeLessThan 8000 -Because 'la borne est de 3 s'
+        } finally {
+            if (-not $holder.HasExited) { $holder.Kill() }
+        }
+    }
 }
 
 Describe "Healthcheck - couche 1b, tick entier : un RSM fige ne reste pas vert (#5154)" {
