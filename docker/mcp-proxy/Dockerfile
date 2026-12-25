@@ -10,7 +10,12 @@
 # Build:  cd docker && docker compose build mcp-proxy --no-cache
 # Result: Single container serving all MCPs via SSE on port 9090
 
-FROM ghcr.io/tbxark/mcp-proxy:latest
+# Base pinned by tag AND digest. A floating `:latest` silently changes the accepted config
+# shape (measured 25/12, #5799): v1.x rejects a numeric duration ("duration must be a string
+# like \"30s\""), v0.43.2 rejects a string one ("cannot unmarshal string into ... of type
+# time.Duration"). The two forms are mutually exclusive, so config.template.json follows the
+# version pinned here.
+FROM ghcr.io/tbxark/mcp-proxy:v1.8.0@sha256:fae31965cc8ce002ef804380d66a7a435a7c4dcc248f402a5ef868ee46254eeb
 
 # Pre-install mcp-searxng at build time.
 # It used to be launched with `npx -y mcp-searxng`, which installs into the shared
