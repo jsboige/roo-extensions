@@ -1455,12 +1455,12 @@ class Landing:
             for label in reopen:
                 if opened >= max_n or spent():
                     break
-                if dry_run:
-                    self.say(f'  batch {label}: would open')
-                    continue
                 wait = self.series_wait(*series[label]) if label in series else None
                 if wait:
                     self.say(f'  batch {label}: waits, {wait}')
+                    continue
+                if dry_run:
+                    self.say(f'  batch {label}: would open')
                     continue
                 st = self.open_batch(label)
                 opened += st == 'PR_OPEN'

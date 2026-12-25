@@ -1152,6 +1152,17 @@ class LedgerFlowTests(unittest.TestCase):
         self.org.cmd_land(max_n=9)
         self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'PR_OPEN'})
 
+    def test_a_dry_run_names_the_batch_the_gate_holds(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.open['gametheory-'] = (4, 'SERIES GATE FAIL: wt/vibe-relay-series-x kept local\n')
+        self.org.cmd_land()
+        self.t = T0 + dt.timedelta(hours=vl.COLLISION_RETRY_H + 0.1)
+        self.gate(json.dumps({'13410': {'families': ['probas']}}))
+        self.org.cmd_land(dry_run=True)
+        self.assertIn(': waits, sub-series gametheory is not open', self.out.getvalue())
+        self.assertNotIn('would open', self.out.getvalue())
+
     def test_daily_cap_follows_the_coordinator_dates(self):
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-25T23:00:00Z')), 10)
