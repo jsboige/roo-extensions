@@ -399,6 +399,25 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertEqual(per_machine["myia-web1"]["config"]["model"], "sonnet")
         self.assertEqual(per_machine["myia-web2"]["config"]["model"], "opus[1m]")
 
+    def test_custom_model_option_is_observe_only(self):
+        """The extra /model entry is the seat's choice: two values, or none,
+        report nothing, and each value stays published."""
+        self._write_manifest(["myia-web1", "myia-web2", "myia-po-2028"])
+        seats = {"myia-web1": "gpt-6.1-sol", "myia-web2": "gpt-6.2-sol", "myia-po-2028": None}
+        for name, option in seats.items():
+            env = {"ENABLE_TOOL_SEARCH": "true"}
+            if option:
+                env["ANTHROPIC_CUSTOM_MODEL_OPTION"] = option
+            self._write_state(name, _snapshot(FRESH_ISO, env=env))
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+        published = {m["machine"]: m["config"]["env"].get("ANTHROPIC_CUSTOM_MODEL_OPTION")
+                     for m in payload["machines"]}
+        self.assertEqual(published, seats)
+
     def test_declared_model_choice_is_inert(self):
         """The real manifest declares a ``model`` choice (myia-ai-01,
         #5277/#5518). #5510 makes ``model`` observe-only: that declaration

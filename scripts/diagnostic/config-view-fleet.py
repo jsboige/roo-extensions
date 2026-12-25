@@ -25,8 +25,10 @@ is reported as ``SANS MAJORITE`` with its value counts — never silently
 skipped (review B1 on PR #4764: a split fleet must not be certified as a
 healthy one). Judged keys:
 
-* every published ``env`` key except the observe-only set (``ANTHROPIC_BASE_URL``
-  is reported per machine but never drift-judged — #4347);
+* every published ``env`` key except the observe-only set, reported per machine
+  but never drift-judged: ``ANTHROPIC_BASE_URL`` (#4347) and
+  ``ANTHROPIC_CUSTOM_MODEL_OPTION``, the extra entry of the ``/model`` menu,
+  which the template and the deployment script both leave to the seat;
 * ``permissions.deny`` — judged by INCLUSION of the canonical ENSURE-list
   (``permissions.deny`` of ``.claude/configs/settings.template.json``, override
   with ``--template``): a seat MISSING a canonical entry drifts, a seat holding
@@ -121,7 +123,7 @@ STATE_ABSENT = session_view_fleet.STATE_ABSENT
 STATE_ILLISIBLE = session_view_fleet.STATE_ILLISIBLE
 
 # Published but never drift-judged (legitimate per-seat variance).
-OBSERVE_ONLY_ENV_KEYS = frozenset({"ANTHROPIC_BASE_URL"})
+OBSERVE_ONLY_ENV_KEYS = frozenset({"ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_MODEL_OPTION"})
 
 # Top-level config keys published per seat but never drift-judged (#5510): a
 # seat's model belongs to the maintainer (a request or /model), never to a
