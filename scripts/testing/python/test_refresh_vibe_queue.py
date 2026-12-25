@@ -2130,6 +2130,33 @@ class TestUncoveredOutputs(unittest.TestCase):
             code("setup", text="Helper charge"), markdown("## S"),
             code("err", output_type="error", ename="E", evalue=LONG, traceback=[])), [])
 
+    def test_a_section_that_discusses_the_output_is_its_reading(self):
+        """25/12, essai g62 : « ## 4. Confronter ... » citait deja les
+        coefficients et le grain a ecrit un doublon."""
+        ols = "OLS bien specifie : T = +0.111 | V = +0.481 | T x V = +2.959 " + LONG
+        self.assertEqual(self.uncovered(
+            code("nums", text=ols),
+            markdown("## 4. Confronter\n\nLa regression donne +0,111 puis +2,959."),
+            code("ref", output_type="display_data", data={"image/png": "xx"}),
+            markdown("## 7. Acte 1\n\nLe tableau et les barres racontent la même chose."),
+            code("one", text=ols), markdown("## 5. Suite\n\nOn repart de 0,111 seul."),
+            code("ex", text=ols), markdown("## Exercice 2 — la sortie +0,111 et +2,959")),
+            ["one", "ex"])
+
+    def test_setup_cells_and_progress_bars_are_not_listed(self):
+        self.assertEqual(self.uncovered(
+            code("imp", source="import dio\nprint(dio.A)",
+                 text="organe charge depuis : Causalite\n  force_fort=1.0, force_faible=0.05, seuil_F_Staiger_Stock=10.0\n"),
+            markdown("## S"),
+            {"cell_type": "code", "id": "fit", "source": ["scm = fit(d)"], "outputs": [
+                # les morceaux stderr commencent par \r et se colleraient a stdout
+                {"output_type": "stream", "name": "stderr",
+                 "text": ["\rFitting node Y: 100%|##########| 3/3 [00:00<00:00, 117it/s]"]},
+                {"output_type": "stream", "name": "stdout",
+                 "text": ["SCM inversible fitte (0.03s) :\n  V ~ distribution empirique | T ~ lineaire"
+                          " + bruit | Y ~ polynomial deg 2 + bruit\n"]}]},
+            markdown("## S")), [])
+
     def test_a_figure_needs_a_reading_even_without_text(self):
         self.assertEqual(self.uncovered(
             code("fig", output_type="display_data", data={"image/png": "xx"})), ["fig"])

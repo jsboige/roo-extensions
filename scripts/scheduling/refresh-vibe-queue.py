@@ -504,18 +504,45 @@ def _repo_relative(path, wt):
 _ENV_OUTPUT = re.compile(r"\s*(\.NET \d|Python \d|rustc \d|Lean \(version)")
 _TIMING = re.compile(r"\d\s*(ms|s|min)\b")
 _EXERCISE_CODE = re.compile(r"(?im)^\s*(#|//|--)\s*(exercice|exercise)|\bTODO\b")
+_PROGRESS = re.compile(r"\d+%\|")
+_IMPORTS = re.compile(r"(?m)^\s*(import|from|using|open|#r)\s")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_REFERS = re.compile(r"(?i)\b(sortie|lecture|tableau|figure|graphique|courbe|histogramme|barres|affich|imprim)")
 
 
 def _first_line(cell):
     return "".join(cell.get("source") or "").lstrip().split("\n", 1)[0]
 
 
+def _numbers(text):
+    """Nombres assez distinctifs (decimaux ou >= 3 chiffres), virgule ramenee au point."""
+    return {n.replace(",", ".") for n in _NUMBER.findall(text)
+            if "," in n or "." in n or len(n) >= 3}
+
+
+def _reads(markdown, output):
+    """La cellule markdown qui suit lit-elle deja la sortie ? Les carnets ouvrent
+    souvent leur lecture par un titre de section (« ## 4. Confronter les
+    coefficients ») : un tel titre vaut lecture si le texte reprend deux nombres
+    de la sortie ou la designe au debut."""
+    head = _first_line(markdown)
+    if "xercice" in head:
+        return False
+    if not re.match(r"#{1,2} ", head):
+        return True
+    body = "".join(markdown.get("source") or "")
+    return len(_numbers(body) & _numbers(output)) >= 2 or bool(_REFERS.search(body[:400]))
+
+
 def _cell_output(cell):
-    """(texte, riche) des sorties commitees ; une erreur ne se lit pas."""
+    """(texte, riche) des sorties commitees ; une erreur ne se lit pas, et le
+    flux stderr (avertissements, barres de progression) n'est pas un resultat."""
     texts, rich = [], False
     for out in cell.get("outputs") or []:
         if out.get("output_type") == "error":
             return "", False
+        if out.get("name") == "stderr":
+            continue
         data = out.get("data") or {}
         if (any(k.startswith("image/") for k in data)
                 or "<table" in "".join(data.get("text/html") or "")):
@@ -529,10 +556,10 @@ def uncovered_outputs(nb):
     """Ids des cellules de code de DEMONSTRATION dont la sortie n'a aucune lecture.
 
     Ecarte les exercices (marqueur dans le code, ou titre « Exercice » juste
-    avant), les sorties d'erreur, d'environnement, de chronometrage seul ou de
-    mise en place (courtes), et les cellules suivies d'une autre cellule de code
-    (la lecture d'une serie va apres la derniere). Une lecture est la cellule
-    markdown qui suit, si elle n'ouvre ni une section (# ou ##) ni un exercice.
+    avant), les sorties d'erreur, d'environnement, de chronometrage seul, de
+    mise en place (courtes, ou courtes d'une cellule d'imports), et les cellules
+    suivies d'une autre cellule de code (la lecture d'une serie va apres la
+    derniere). La lecture est la cellule markdown qui suit, voir `_reads`.
     """
     cells = nb.get("cells") or []
     found = []
@@ -542,22 +569,24 @@ def uncovered_outputs(nb):
         after = cells[i + 1] if i + 1 < len(cells) else {}
         if after.get("cell_type") == "code":
             continue
-        if after.get("cell_type") == "markdown":
-            head = _first_line(after)
-            if not (re.match(r"#{1,2} ", head) or "xercice" in head):
-                continue
-        if _EXERCISE_CODE.search("".join(cell.get("source") or "")):
+        text, rich = _cell_output(cell)
+        if after.get("cell_type") == "markdown" and _reads(after, text):
+            continue
+        source = "".join(cell.get("source") or "")
+        if _EXERCISE_CODE.search(source):
             continue
         before = cells[i - 1] if i else {}
         if before.get("cell_type") == "markdown":
             head = _first_line(before)
             if head.startswith("#") and "xercice" in head:
                 continue
-        text, rich = _cell_output(cell)
         if not rich:
-            lines = [line for line in text.splitlines() if line.strip()]
-            if (len(text.strip()) < 80 or _ENV_OUTPUT.match(text)
-                    or (len(lines) <= 2 and _TIMING.search(text))):
+            lines = [line for line in text.splitlines()
+                     if line.strip() and not _PROGRESS.search(line)]
+            body = "\n".join(lines).strip()
+            short = len(lines) <= 2 and len(body) < 200
+            if (len(body) < 80 or _ENV_OUTPUT.match(body)
+                    or (short and (_TIMING.search(body) or _IMPORTS.search(source)))):
                 continue
         found.append(cell.get("id") or "#%d" % i)
     return found
