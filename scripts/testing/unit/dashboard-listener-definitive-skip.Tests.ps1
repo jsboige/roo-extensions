@@ -274,10 +274,25 @@ Describe 'Listener definitive-skip escalation (#3761 remedies 2+3)' {
             $script:MachinePosts.Count | Should -Be 1
             $script:CliCalls.Count | Should -Be 1
             $call = $script:CliCalls[0]
-            $call[[array]::IndexOf($call, '--dashboard') + 1] | Should -Be 'workspace:CoursIA'
-            $call[[array]::IndexOf($call, '--message-id') + 1] |
-                Should -Be 'myia-po-2026:listener:undelivered-2026-12-23T10:59:11.111Z-CoursIA'
+            $call[[array]::IndexOf($call, '--dashboard') + 1] | Should -Be 'workspace:roo-extensions'
+            $call[[array]::IndexOf($call, '--message-id') + 1] | Should -Match '^listener:undelivered-[0-9a-f]{64}$'
             Get-LastAck 'CoursIA' | Should -Be '2026-12-23T10:59:11.111Z'
+        }
+
+        It 'falls back to global when the sender workspace is missing' {
+            Send-WorkspaceWakeNotice 'myia-po-2026' 'CoursIA' 'notice' '2026-12-23T10:59:11.111Z' '' | Should -BeTrue
+            $call = $script:CliCalls[0]
+            $call[[array]::IndexOf($call, '--dashboard') + 1] | Should -Be 'global'
+        }
+
+        It 'keeps distinct long workspace identities and stable repeat IDs' {
+            $prefix = 'x' * 150
+            Send-WorkspaceWakeNotice 'm' "${prefix}a" 'notice' '2026-12-23T10:59:11.111Z' 'sender' | Out-Null
+            Send-WorkspaceWakeNotice 'm' "${prefix}b" 'notice' '2026-12-23T10:59:11.111Z' 'sender' | Out-Null
+            Send-WorkspaceWakeNotice 'm' "${prefix}a" 'notice' '2026-12-23T10:59:11.111Z' 'sender' | Out-Null
+            $ids = @($script:CliCalls | ForEach-Object { $_[[array]::IndexOf($_, '--message-id') + 1] })
+            $ids[0] | Should -Not -Be $ids[1]
+            $ids[0] | Should -Be $ids[2]
         }
 
         It 'names the sender and the wake time, and is not itself read as a wake' {

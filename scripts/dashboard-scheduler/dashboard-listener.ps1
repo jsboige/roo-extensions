@@ -515,7 +515,7 @@ function Write-MachineDashboardMessage($dashboardFile, $machineId, $content) {
 # ========== #5713 : L'EXPEDITEUR D'UN REVEIL ABANDONNE EST PREVENU ==========
 # L'escalade #3761 part sur le tableau de la machine CIBLE, que l'expediteur ne
 # lit pas : il croit avoir relance la lane. Le fait est donc aussi poste une fois
-# sur le tableau workspace OU LE REVEIL A ETE LU. Aucune ligne du texte ne
+# sur le tableau workspace de l'expediteur, ou global si absent. Aucune ligne ne
 # commence par un tag de reveil, le listener ne se reveille pas lui-meme.
 
 function New-UndeliveredWakeNotice($targetMachine, $ws, $wakeMsg) {
@@ -525,15 +525,17 @@ function New-UndeliveredWakeNotice($targetMachine, $ws, $wakeMsg) {
         "Aucun dossier n'y est déclaré pour ce workspace. La lane n'a pas été relancée : lui écrire par l'inbox."
 }
 
-function Send-WorkspaceWakeNotice($machineId, $ws, $content, $wakeTs) {
-    # CLI seul, SANS repli fichier : un tableau workspace est ecrit par plusieurs
-    # lanes, une reecriture brute hors verrou pourrait effacer leurs messages.
-    # Id stable par reveil : un second post du meme reveil est un no-op cote CLI.
-    # L'horodatage precede le workspace, la coupe a 128 ne peut pas le manger.
-    $messageId = "${machineId}:listener:undelivered-${wakeTs}-$ws" -replace '[^A-Za-z0-9._:-]', '-'
-    if ($messageId.Length -gt 128) { $messageId = $messageId.Substring(0, 128) }
+function Send-WorkspaceWakeNotice($machineId, $ws, $content, $wakeTs, $senderWorkspace) {
+    # CLI only: shared dashboards cannot safely be rewritten without a lock.
+    # Hash the complete, length-delimited identity; truncation must not merge wakes.
+    $identity = "{0}:{1}{2}:{3}{4}:{5}" -f $machineId.Length, $machineId, $ws.Length, $ws, $wakeTs.Length, $wakeTs
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity))).Replace('-', '').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+    $messageId = "listener:undelivered-$digest"
+    $dashboard = if ([string]::IsNullOrWhiteSpace($senderWorkspace)) { 'global' } else { "workspace:$senderWorkspace" }
     $cli = Invoke-RsmCliJson "rsm-dashboard-append.mjs" @(
-        '--machine', $machineId, '--dashboard', "workspace:$ws",
+        '--machine', $machineId, '--dashboard', $dashboard,
         '--message-id', $messageId, '--author-workspace', 'listener', '--content', $content)
     return ($null -ne $cli -and $cli.ok -eq $true)
 }
@@ -1081,7 +1083,11 @@ function Invoke-ProcessWorkspace($ws) {
                 "- Escalade unique par (machine, workspace, réveil) — ce message ne sera pas reposté."
             if ($DryRun) {
                 Write-Log "DRYRUN" "[$ws] Would escalate on machine dashboard ($MachineDashboardFile): $escContent"
-                Write-Log "DRYRUN" "[$ws] Would tell the sender on the workspace dashboard: $(New-UndeliveredWakeNotice $HeartbeatMachineId $ws $triggerSkipMsg)"
+                try {
+                    Write-Log "DRYRUN" "[$ws] Would tell the sender: $(New-UndeliveredWakeNotice $HeartbeatMachineId $ws $triggerSkipMsg)"
+                } catch {
+                    Write-Log "WARN" "[$ws] Sender notice preview failed (best-effort): $_"
+                }
             } else {
                 Add-EscalatedKey $escKeyFile $escKey 7
                 try {
@@ -1094,7 +1100,7 @@ function Invoke-ProcessWorkspace($ws) {
                 # posts ne conditionne l'autre ni l'avance de lastAck.
                 try {
                     $notice = New-UndeliveredWakeNotice $HeartbeatMachineId $ws $triggerSkipMsg
-                    if (Send-WorkspaceWakeNotice $HeartbeatMachineId $ws $notice $triggerSkipMsg.timestamp) {
+                    if (Send-WorkspaceWakeNotice $HeartbeatMachineId $ws $notice $triggerSkipMsg.timestamp $triggerSkipMsg.author.workspace) {
                         Write-Log "WARN" "[$ws] Sender told once on the workspace dashboard."
                     } else {
                         Write-Log "WARN" "[$ws] Sender notice NOT posted on the workspace dashboard (best-effort)."
