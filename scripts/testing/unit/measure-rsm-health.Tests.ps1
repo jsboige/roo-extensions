@@ -780,3 +780,60 @@ Describe 'bloc param du script -- aucun defaut ne lit $PSScriptRoot (PS 5.1 sous
         $fallback[0].Clauses[0].Item2.Extent.Text | Should -Match 'mcps\\internal\\servers\\roo-state-manager'
     }
 }
+
+Describe 'compteur de sondes consecutives au-dessus du seuil memoire (#5141)' {
+    # Le WARN max-memory etait une observation isolee : une sonde au-dessus du seuil
+    # sonnait comme un siege qui l'atteint depuis une heure. Le compteur compte les
+    # sondes CONSECUTIVES au-dessus du seuil, et il ride la ligne [RSM-HEALTH] — la
+    # ligne EST l'alerte que le pre-vol poste.
+
+    It 'le compteur monte sur les sondes consecutives et se remet a zero sous le seuil' {
+        $streakFile = Join-Path $TestDrive 'memory-streak.json'
+
+        (Update-MemoryStreak -Path $streakFile -Over $true -MaxMB 2683 -ThresholdMB 1536) | Should -Be 1
+        (Update-MemoryStreak -Path $streakFile -Over $true -MaxMB 2701 -ThresholdMB 1536) | Should -Be 2
+        # Une sonde SOUS le seuil remet la serie a zero : le compteur compte les
+        # sondes consecutives, pas l histoire du siege.
+        (Update-MemoryStreak -Path $streakFile -Over $false -MaxMB 900 -ThresholdMB 1536) | Should -Be 0
+        # ... et le compteur repart de 1 apres le reset.
+        (Update-MemoryStreak -Path $streakFile -Over $true -MaxMB 2600 -ThresholdMB 1536) | Should -Be 1
+    }
+
+    It 'un fichier d etat illisible ne fait pas echouer la mesure : le compteur repart a 1' {
+        $streakFile = Join-Path $TestDrive 'broken-streak.json'
+        Set-Content -LiteralPath $streakFile -Value '{ pas du json' -Encoding UTF8
+        (Update-MemoryStreak -Path $streakFile -Over $true -MaxMB 2683 -ThresholdMB 1536) | Should -Be 1
+    }
+
+    It 'le compteur ride la raison ET la ligne ; un rapport sans compteur garde la raison d avant' {
+        $hosts = @([pscustomobject]@{ ProcessId = 1; PrivateMB = 2683 })
+        $metrics = [pscustomobject]@{ CloudOnly = 0; ConnectionTimeouts = 0; LogFiles = 1; PgLatencies = @() }
+
+        $withCounter = Get-RsmHealthReport -Hosts $hosts -LogMetrics $metrics -HoursObserved 18 -MaxMemoryStreak 3
+        $withCounter.MaxMemoryStreak | Should -Be 3
+        ($withCounter.Reasons -join '; ') | Should -Match 'max-memory: 2683MB > 1536MB \(3 consecutive probe\(s\)\)'
+
+        $line = Format-RsmHealthLine -Report $withCounter
+        $line | Should -Match 'maxPrivStreak=3'
+        ($line -split "`n").Count | Should -Be 1
+
+        # Sans compteur (les appelants qui ne le suivent pas), la raison et la ligne
+        # restent ce qu elles etaient.
+        $withoutCounter = Get-RsmHealthReport -Hosts $hosts -LogMetrics $metrics -HoursObserved 18
+        ($withoutCounter.Reasons -join '; ') | Should -Match 'max-memory: 2683MB > 1536MB$'
+        (Format-RsmHealthLine -Report $withoutCounter) | Should -Not -Match 'maxPrivStreak='
+    }
+
+    It 'un run manuel compte comme une sonde : la borne est ecrite sur le parametre (#5141, revue Hermes P3)' {
+        # Un operateur qui lance le script trois fois a la main pour comprendre un
+        # pic voit maxPrivStreak=3 : c est voulu (un run = une sonde), mais ca doit
+        # etre lisible la ou on prend le parametre en main.
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$null)
+        $param = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.ParameterAst] }, $true) |
+            Where-Object { $_.Name.VariablePath.UserPath -eq 'MemoryStreakFile' }
+        $param.Count | Should -Be 1
+        $comments = ((Get-Content -LiteralPath $scriptPath -Raw) -split "`r?`n")[(($param[0].Extent.StartLineNumber) - 8)..($param[0].Extent.StartLineNumber)] -join "`n"
+        $comments | Should -Match 'manual'
+        $comments | Should -Match 'throwaway'
+    }
+}
