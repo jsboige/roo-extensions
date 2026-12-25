@@ -1152,6 +1152,28 @@ class LedgerFlowTests(unittest.TestCase):
         self.org.cmd_land(max_n=9)
         self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'PR_OPEN'})
 
+    def test_a_closed_sub_series_is_not_dispatched(self):
+        rl, other = 'g2-ml-apprentissageparrenforcement-ppo', 'g3-ml-agentsdonnees-day2'
+        for gid in ('g1-genai-a', rl, other):
+            self.dispatch(gid, '13410', [f'{gid}.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.gate(json.dumps({'13410': {'per_day': 0,
+                                        'families': ['probas', 'ml-apprentissageparrenforcement']}}))
+        self.assertEqual(self.org.cmd_gate_grain('g1-genai-a'), 5)
+        self.assertEqual(self.org.cmd_gate_grain(other), 5)
+        self.assertEqual(self.org.cmd_gate_grain(rl), 0)          # per_day 0 holds the PR, not the work
+        self.assertIn('sub-series genai is not open', self.out.getvalue())
+
+    def test_a_named_sub_series_opens_without_the_rest_of_its_family(self):
+        rl, other = 'g1-ml-apprentissageparrenforcement', 'g2-ml-agentsdonnees'
+        for gid in (rl, other):
+            for nb in ('a', 'b'):
+                self.dispatch(f'{gid}-{nb}', '13410', [f'{gid}/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.gate(json.dumps({'13410': {'per_day': 2, 'families': ['ml-apprentissageparrenforcement']}}))
+        self.org.cmd_land(max_n=9)
+        states = {g: e['state'] for g, e in self.ledger()['grains'].items()}
+        self.assertEqual({s for g, s in states.items() if g.startswith(rl)}, {'PR_OPEN'})
+        self.assertEqual({s for g, s in states.items() if g.startswith(other)}, {'CHECKPOINT'})
+
     def test_a_dry_run_names_the_batch_the_gate_holds(self):
         for nb in ('a', 'b'):
             self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))

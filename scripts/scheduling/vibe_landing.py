@@ -1061,6 +1061,10 @@ class Landing:
         if not issue.isdigit():
             self.say(f'GATE INSTRUMENT: grain {gid} carries no campaign issue')
             return 1
+        closed = self.series_closed(issue, gid)
+        if closed:
+            self.say(f'GATE GRAIN REFUSED {gid}: {closed}')
+            return 5
         try:
             with self.ledger() as led:
                 self.reconcile(led, only=gid)
@@ -1217,6 +1221,29 @@ class Landing:
             self.say(f'series gate unreadable ({path}: {exc}): no campaign PR opens')
             return 0, []
 
+    def series_family(self, issue, gid):
+        """family_of(gid), or the longer sub-series the gate names that the grain id starts with.
+
+        g22-ml-apprentissageparrenforcement-posttr is `ml` for family_of; a gate that opens
+        `ml-apprentissageparrenforcement` opens it without opening the rest of ML."""
+        if issue in SERIES_ISSUES:
+            name = re.sub(r'^g\d+-', '', gid or '')
+            for fam in sorted(self.series_gate(issue)[1] or [], key=len, reverse=True):
+                if name == fam or name.startswith(fam + '-'):
+                    return fam
+        return family_of(gid)
+
+    def series_closed(self, issue, gid):
+        """Why the gate closes this grain's sub-series, or None. It bounds dispatch as well as PRs:
+        a grain nobody may deliver is not worth a paid run."""
+        if issue not in SERIES_ISSUES:
+            return None
+        families = self.series_gate(issue)[1]
+        family = self.series_family(issue, gid)
+        if families is None or family in families:
+            return None
+        return f'sub-series {family} is not open ({SERIES_GATE_FILE})'
+
     def series_wait(self, issue, family):
         """Why a campaign sub-series may not open a PR now, or None."""
         per_day, families = self.series_gate(issue)
@@ -1236,11 +1263,12 @@ class Landing:
 
         A series campaign always batches. Elsewhere a family (issue, sub-series) batches as soon as one
         of its grains is under SMALL_DIFF lines: the small grain rides with its siblings (§A bis)."""
-        small = {(str(grains[g]['issue']), family_of(g)) for g in ready if is_small(grains[g])}
+        small = {(str(grains[g]['issue']), self.series_family(str(grains[g]['issue']), g))
+                 for g in ready if is_small(grains[g])}
         groups, buckets = [], {}
         for gid in ready:
             issue = str(grains[gid]['issue'])
-            key = (issue, family_of(gid))
+            key = (issue, self.series_family(issue, gid))
             if issue not in SERIES_ISSUES and key not in small:
                 groups.append((issue, None, [gid]))
                 continue
@@ -1366,7 +1394,7 @@ class Landing:
             elif state == 'BATCHED' and label:
                 self._set_verdict(ent, 'BATCHED', 'batch', label, head)
                 b = led['batches'].setdefault(label, {
-                    'issue': issue, 'family': family_of(gid), 'branch': f'wt/vibe-relay-series-{label}',
+                    'issue': issue, 'family': self.series_family(issue, gid), 'branch': f'wt/vibe-relay-series-{label}',
                     'created': iso(self.now()), 'state': 'LOCAL', 'grains': []})
                 if gid not in b['grains']:
                     b['grains'].append(gid)
