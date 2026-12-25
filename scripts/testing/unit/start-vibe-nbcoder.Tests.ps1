@@ -14,6 +14,7 @@ BeforeAll {
         Set-Content "$harness/nb_coder_scheduler.py" "import sys`nprint('SCHED', ' '.join(sys.argv[1:]))`nsys.exit($SchedulerExit)"
         Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" "print('$Usage')"
         Set-Content "$root/state/queue.jsonl" '{"issue":1,"notebook":"a-Rust.ipynb"}'
+        git init -q "$root/coursia"
         return $root
     }
 
@@ -150,15 +151,56 @@ Describe 'start-vibe-nbcoder' {
         else { Remove-Item -Recurse -Force "$($script:root)/origin.git" }
         $r = Invoke-RealTick $script:root
         $r.rc | Should -Be 0
-        $r.out | Should -Match ([regex]::Escape($Why))
+        $r.out | Should -Match ([regex]::Escape($Why) + ': \S')   # with what git said
         $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
         git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
+    }
+
+    It 'names the untracked file that stops the clone from moving' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        $seed = "$($script:root)/seed"
+        Set-Content "$seed/g.txt" 'theirs'
+        git -C $seed add g.txt
+        git -C $seed -c user.name=test -c user.email=test@example.invalid commit -q -m three
+        git -C $seed push -q "$($script:root)/origin.git" HEAD:refs/heads/main
+        Set-Content "$($script:root)/coursia/g.txt" 'mine'
+        $r = Invoke-RealTick $script:root
+        $r.out | Should -Match 'cannot move to origin/main: .*g\.txt'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
+        Get-Content "$($script:root)/coursia/g.txt" | Should -Be 'mine'
+    }
+
+    It 'moves a clone whose own refspec leaves main out' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        git -C "$($script:root)/coursia" config remote.origin.fetch '+refs/heads/other:refs/remotes/origin/other'
+        (Invoke-RealTick $script:root).rc | Should -Be 0
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.new
+    }
+
+    It 'holds new launches when the CoursIA path is not a git clone' {
+        $script:root = New-Checkout
+        Remove-Item -Recurse -Force "$($script:root)/coursia/.git"
+        $r = Invoke-Tick $script:root
+        $r.out | Should -Match 'the CoursIA clone is not a git clone'
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
     }
 
     It 'does not move the clone in a dry run' {
         $script:root = New-Checkout
         $c = New-Clone $script:root
         (Invoke-Tick $script:root).out | Should -Match 'DRY-RUN: the CoursIA clone would be moved'
+        git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
+    }
+
+    It 'reports in a dry run the local changes that would hold the real tick' {
+        $script:root = New-Checkout
+        $c = New-Clone $script:root
+        Set-Content "$($script:root)/coursia/f.txt" 'mine'
+        $out = (Invoke-Tick $script:root).out
+        $out | Should -Match 'HELD \(the CoursIA clone has local changes: M f\.txt'
+        $out | Should -Not -Match 'would be moved'
         git -C "$($script:root)/coursia" rev-parse HEAD | Should -Be $c.old
     }
 }

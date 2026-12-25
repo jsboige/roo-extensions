@@ -27,8 +27,9 @@ d'ouvrir la PR. L'autre canal Vibe, les lectures de la campagne CoursIA#13410, e
    le suivant adopte les grains en vol.
 
 Rien de nouveau n'est lancé si le fichier `STOP` existe, si le disque est sous `-MinFreeGB`, si le pont est muet, si
-le forfait est utilisé à `-MaxPlanPct` % ou plus, ou si le clone ne peut pas être avancé (modifications locales,
-`fetch` ou `switch` en échec). Un forfait **illisible** retient aussi les lancements.
+le forfait est utilisé à `-MaxPlanPct` % ou plus, ou si le clone ne peut pas être avancé (pas un clone git,
+modifications locales, `fetch` ou `checkout` en échec ; le motif reprend ce que git a dit). Un forfait **illisible**
+retient aussi les lancements. `-DryRun` lit l'état du clone sans le déplacer.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.ps1 -DryRun
