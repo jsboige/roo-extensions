@@ -17,6 +17,17 @@
     rsm-dashboard-append.mjs (deterministic, no LLM spawned), at most once per
     -CooldownMinutes.
 
+    The ALERT also names the SOURCE of that volume, read at alert time over the
+    same window (rx#5766): Windows counts a profile's usage in total
+    (GetNetworkUsageAsync) and per application (GetAttributedNetworkUsageAsync),
+    and traffic NATed into a VM is in the total and in no application. When at
+    least half of what Windows counted belongs to no application and a VM host
+    process runs (-VmProcessPattern), the VM is named; when applications account
+    for the window, the largest one is; when neither, nothing is named for the
+    volume. When Windows counted less than half of the adapter volume, or its
+    usage API did not answer, the alert says the source could not be attributed
+    this run instead of guessing.
+
     Run it every 15 minutes from a user scheduled task, under Windows
     PowerShell 5.1. The WinRT connection-cost API does not exist in pwsh 7:
     there the probe throws and the run exits 2, BEFORE any classification --
@@ -44,6 +55,12 @@
     over USB, billed whatever Windows reports: the 2026-10-26 leak ran over
     "SAMSUNG Mobile USB Remote NDIS Network Device", a plain Ethernet link to
     Windows, with no Wi-Fi profile to list.
+
+.PARAMETER VmProcessPattern
+    Regex on process names. A running match is a VM host process, through
+    which traffic NATed into a VM leaves the host: vmmem, vmmemWSL, wsl-pro.
+    The ALERT names it as the source when Windows attributed little of the
+    window to any application.
 
 .PARAMETER NoAlert
     Measure and print the verdict, never post.
@@ -88,6 +105,7 @@ param(
     [int]$CooldownMinutes = 60,
     [string[]]$MeteredProfiles = @(),
     [string]$TetherAdapterPattern = '',
+    [string]$VmProcessPattern = '',
     [string]$StatePath = '',
     [switch]$NoAlert
 )
@@ -105,6 +123,21 @@ if (-not $TetherAdapterPattern) { $TetherAdapterPattern = $script:DefaultTetherA
 # The environment list is parsed by the shared helper, not here: a name typed
 # with a space around it must still match the profile Windows reports.
 if (-not $PSBoundParameters.ContainsKey('MeteredProfiles')) { $MeteredProfiles = Get-MeteredProfiles }
+
+# Processes through which traffic NATed into a VM leaves the host. vmmemWSL is
+# the WSL 2 VM on ai-01 (measured 25/12); po-2027 reports its VM as wsl-pro
+# (Maintenance#696).
+$script:DefaultVmProcessPattern = '^(vmmem.*|wsl-pro)$'
+# The VM is named as the source from this share of what Windows counted in the
+# window. Measured on po-2027 on 25/12: 98 % belongs to no application during a
+# Lean build in WSL (Maintenance#696), under 1 % during the Drive (#695) and
+# Ollama bursts, so half separates the two shapes.
+$script:MeteredVmShareThreshold = 0.5
+# Windows must have counted this share of the adapter volume for its account to
+# be read as covering the window. Below it the usage API is blind or late on
+# the profile (ai-01: 0 counted on a Hyper-V vEthernet carrying gigabytes).
+$script:MeteredUsageCoverageThreshold = 0.5
+if (-not $VmProcessPattern) { $VmProcessPattern = $script:DefaultVmProcessPattern }
 
 function Test-MeteredLink {
     param([string]$CostType, [bool]$Roaming, [bool]$ApproachingLimit, [bool]$OverLimit,
@@ -155,6 +188,206 @@ function Get-WatchVerdict {
     return 'ALERT'
 }
 
+function ConvertTo-MbText {
+    # The unit of the alert: 1MB here is the same 1048576 bytes as in its volume.
+    param([int64]$Bytes)
+    return "$([int64][math]::Round($Bytes / 1MB)) MB"
+}
+
+function Get-ExceptionMessage {
+    # A failed WinRT operation surfaces as an AggregateException whose message
+    # says nothing; the reason is one level down.
+    param($ErrorRecord)
+    $exception = $ErrorRecord.Exception
+    while ($exception.InnerException) { $exception = $exception.InnerException }
+    return $exception.Message
+}
+
+function Get-AttributionLabel {
+    <#
+    .SYNOPSIS
+        The name of an application in a Windows usage row.
+    .DESCRIPTION
+        Windows names a packaged application (AttributionName). A Win32 program
+        has no name, only the path of its executable (AttributionId), and a
+        system service an id such as System\SMB. The leaf of that path without
+        its .exe gives the names the seats' measurements already use: node, gh,
+        code, googledrivefs.
+    #>
+    param($Row)
+    if ($Row.AttributionName) { return "$($Row.AttributionName)" }
+    $leaf = ("$($Row.AttributionId)" -split '\\')[-1]
+    return ($leaf -replace '\.exe$', '')
+}
+
+function Group-UsageByApplication {
+    <#
+    .SYNOPSIS
+        Merges Windows usage rows into one total per application, largest first.
+    #>
+    param([object[]]$Rows = @())
+    $apps = foreach ($group in ($Rows | Where-Object { $_ } | Group-Object { Get-AttributionLabel $_ })) {
+        [pscustomobject]@{
+            Name  = $group.Name
+            Bytes = [int64](($group.Group | ForEach-Object { [int64]$_.BytesReceived + [int64]$_.BytesSent } | Measure-Object -Sum).Sum)
+        }
+    }
+    $sorted = @($apps | Sort-Object Bytes -Descending)
+    [pscustomobject]@{
+        Apps            = $sorted
+        AttributedBytes = [int64](($sorted | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum)
+        TopApp          = if ($sorted.Count -gt 0) { $sorted[0] } else { $null }
+    }
+}
+
+function Get-UsageAttribution {
+    <#
+    .SYNOPSIS
+        What Windows counted on the internet profile over a window: in total, and per application.
+    .DESCRIPTION
+        Two SRUM-backed WinRT calls on the internet profile, Windows PowerShell
+        5.1 only (the type accelerator does not exist in pwsh 7):
+        GetNetworkUsageAsync for the profile total, GetAttributedNetworkUsageAsync
+        per application. Granularity is Total: one row for the window whatever
+        its length (measured equal to the per-minute and per-hour sums on ai-01
+        over 3, 12 and 62 minutes, 25/12).
+
+        Traffic NATed into a VM is in the total and in no application: the
+        difference is what Get-WatchTrafficSource reads. A profile Windows
+        records no usage for answers zero, not an error, so the caller compares
+        the total with the adapter volume before trusting either number.
+
+        ProfileBytes is $null when the total call did not answer; Apps is $null
+        when the per-application call did not answer, and the difference cannot
+        be computed. Error says which call failed. This function never throws:
+        an alert must not be lost because its source could not be read.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][int64]$StartEpoch,
+        [Parameter(Mandatory = $true)][int64]$EndEpoch
+    )
+    $result = [pscustomobject]@{
+        ProfileName = ''; WindowSeconds = [int64]$EndEpoch - $StartEpoch
+        ProfileBytes = $null; Apps = $null; AttributedBytes = 0; TopApp = $null; Error = ''
+    }
+    try {
+        $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+        Add-Type -AssemblyName System.Runtime.WindowsRuntime
+        $profile = [Windows.Networking.Connectivity.NetworkInformation]::GetInternetConnectionProfile()
+        $states = New-Object Windows.Networking.Connectivity.NetworkUsageStates
+        $states.Roaming = [Windows.Networking.Connectivity.TriStates]::DoNotCare
+        $states.Shared = [Windows.Networking.Connectivity.TriStates]::DoNotCare
+    } catch {
+        $result.Error = "Windows usage API unavailable: $(Get-ExceptionMessage $_)"
+        return $result
+    }
+    if (-not $profile) { $result.Error = 'no internet profile'; return $result }
+    $result.ProfileName = "$($profile.ProfileName)"
+    $start = [DateTimeOffset]::FromUnixTimeSeconds($StartEpoch)
+    $end = [DateTimeOffset]::FromUnixTimeSeconds($EndEpoch)
+    $asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+    } | Select-Object -First 1
+    try {
+        $operation = $profile.GetNetworkUsageAsync($start, $end, [Windows.Networking.Connectivity.DataUsageGranularity]::Total, $states)
+        $task = $asTask.MakeGenericMethod([System.Collections.Generic.IReadOnlyList[Windows.Networking.Connectivity.NetworkUsage]]).Invoke($null, @($operation))
+        $null = $task.Wait(10000)
+        if (-not $task.IsCompleted) { throw 'Windows usage API did not answer within 10 s' }
+        $result.ProfileBytes = [int64](($task.Result | ForEach-Object { [int64]$_.BytesReceived + [int64]$_.BytesSent } | Measure-Object -Sum).Sum)
+    } catch {
+        $result.Error = "profile total: $(Get-ExceptionMessage $_)"
+    }
+    try {
+        $operation = $profile.GetAttributedNetworkUsageAsync($start, $end, $states)
+        $task = $asTask.MakeGenericMethod([System.Collections.Generic.IReadOnlyList[Windows.Networking.Connectivity.AttributedNetworkUsage]]).Invoke($null, @($operation))
+        $null = $task.Wait(10000)
+        if (-not $task.IsCompleted) { throw 'Windows usage API did not answer within 10 s' }
+        $grouped = Group-UsageByApplication -Rows @($task.Result)
+        $result.Apps = $grouped.Apps
+        $result.AttributedBytes = $grouped.AttributedBytes
+        $result.TopApp = $grouped.TopApp
+    } catch {
+        $result.Error = ("$($result.Error) per application: $(Get-ExceptionMessage $_)").Trim()
+    }
+    return $result
+}
+
+function Get-VmHostProcess {
+    <#
+    .SYNOPSIS
+        The running VM host processes, through which traffic NATed into a VM leaves the host.
+    #>
+    param([string]$Pattern = $script:DefaultVmProcessPattern)
+    if (-not $Pattern) { return @() }
+    return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $Pattern } |
+        Sort-Object Name, Id | Select-Object Name, Id)
+}
+
+function Get-WatchTrafficSource {
+    <#
+    .SYNOPSIS
+        Names the source of an ALERT volume from what Windows counted in the same window.
+    .DESCRIPTION
+        AdapterBytes is the raw adapter delta the alert carries; Usage is what
+        Get-UsageAttribution read over the same window; VmProcesses what
+        Get-VmHostProcess found running. The verdict, in order:
+          VM            at least -VmShareThreshold of what Windows counted
+                        belongs to no application, and a VM host process runs;
+          UNATTRIBUTED  the same share belongs to no application and no VM host
+                        process runs: nothing is named for it;
+          APP           otherwise the largest Windows application is named;
+          UNMEASURED    Windows counted less than -CoverageThreshold of the
+                        adapter volume, or its usage API did not answer.
+        This bounds a VM's share, it does not measure it: anything Windows
+        counts and attributes to no application (a service, a VM the pattern
+        does not know) is in the difference.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][int64]$AdapterBytes,
+        $Usage,
+        [object[]]$VmProcesses = @(),
+        [double]$VmShareThreshold = $script:MeteredVmShareThreshold,
+        [double]$CoverageThreshold = $script:MeteredUsageCoverageThreshold
+    )
+    $vmText = (@($VmProcesses | Where-Object { $_ } | ForEach-Object { "$($_.Name) pid $($_.Id)" }) -join ', ')
+    $vmClause = if ($vmText) { "VM host process running: $vmText" } else { 'no VM host process running' }
+    $measured = ($Usage -and $null -ne $Usage.PSObject.Properties['ProfileBytes'] -and $null -ne $Usage.ProfileBytes -and
+        $null -ne $Usage.PSObject.Properties['Apps'] -and $null -ne $Usage.Apps)
+    if (-not $measured -or $AdapterBytes -le 0) {
+        $why = if ($Usage -and $Usage.PSObject.Properties['Error'] -and $Usage.Error) { " ($($Usage.Error))" } else { '' }
+        return [pscustomobject]@{ Kind = 'UNMEASURED'; Text = "not attributable this run -- Windows gave no account of the window$why; $vmClause" }
+    }
+    if ($Usage.ProfileBytes -lt $CoverageThreshold * $AdapterBytes) {
+        $text = "not attributable this run -- Windows counted only $(ConvertTo-MbText $Usage.ProfileBytes) of the $(ConvertTo-MbText $AdapterBytes) " +
+            "measured on the adapter in this window; $vmClause"
+        return [pscustomobject]@{ Kind = 'UNMEASURED'; Text = $text }
+    }
+    $gap = [math]::Max([int64]0, [int64]($Usage.ProfileBytes - $Usage.AttributedBytes))
+    $share = if ($Usage.ProfileBytes -gt 0) { [int][math]::Round(100 * $gap / $Usage.ProfileBytes) } else { 0 }
+    $topText = if ($Usage.TopApp) { "$($Usage.TopApp.Name) $(ConvertTo-MbText $Usage.TopApp.Bytes)" } else { 'none' }
+    $totalText = ConvertTo-MbText $Usage.ProfileBytes
+    # Most of the window belongs to no application: a running VM host process
+    # explains it, nothing else is named for it.
+    if ($Usage.ProfileBytes -gt 0 -and $gap -ge $VmShareThreshold * $Usage.ProfileBytes) {
+        if (-not $vmText) {
+            $text = "$(ConvertTo-MbText $gap) of the $totalText Windows counted in this window belongs to no Windows application and no VM host process " +
+                "is running; top Windows application: $topText"
+            return [pscustomobject]@{ Kind = 'UNATTRIBUTED'; Text = $text }
+        }
+        $text = "VM ($vmText) -- $(ConvertTo-MbText $gap) of the $totalText Windows counted in this window belongs to no Windows application " +
+            "($share %); top Windows application: $topText"
+        return [pscustomobject]@{ Kind = 'VM'; Text = $text }
+    }
+    if ($Usage.TopApp) {
+        $text = "Windows application $($Usage.TopApp.Name) -- $(ConvertTo-MbText $Usage.TopApp.Bytes) of the $totalText Windows counted in this window; " +
+            "$(ConvertTo-MbText $gap) belongs to no application ($share %)"
+        return [pscustomobject]@{ Kind = 'APP'; Text = $text }
+    }
+    return [pscustomobject]@{ Kind = 'UNATTRIBUTED'; Text = "$(ConvertTo-MbText $gap) of the $totalText Windows counted in this window belongs to no Windows application; $vmClause" }
+}
+
 function New-WatchAlert {
     <#
     .SYNOPSIS
@@ -163,7 +396,9 @@ function New-WatchAlert {
         One measurement, two channels (Maintenance#180, 19/12): the [WARN]
         append on the global dashboard, and a HIGH RooSync message to the seat's
         Maintenance lane so the alert cannot be buried under other global
-        traffic. Both carry the same wording.
+        traffic. Both carry the same wording, the measured source included
+        (rx#5766): the volume alone never said whether a VM or a Windows
+        application pulled it.
     #>
     [CmdletBinding()]
     param(
@@ -172,11 +407,11 @@ function New-WatchAlert {
         [Parameter(Mandatory = $true)][double]$Minutes,
         [Parameter(Mandatory = $true)][string]$Profile,
         [Parameter(Mandatory = $true)][string]$Adapter,
-        [Parameter(Mandatory = $true)][string]$CostType
+        [Parameter(Mandatory = $true)][string]$CostType,
+        [Parameter(Mandatory = $true)]$Source
     )
     $content = "[WARN] Metered link: $Machine pulled $Mb MB in $Minutes min over '$Profile' " +
-        "(adapter $Adapter, Windows cost $CostType). Raw adapter counters: WSL, Docker and CI-runner " +
-        "traffic included, which Windows data usage does not show. Pause CI runners, indexing and syncs while on this link."
+        "(adapter $Adapter, Windows cost $CostType). Source: $($Source.Text). Pause CI runners, indexing and syncs while on this link."
     [pscustomobject]@{
         Content         = $content
         RooSyncFrom     = "$($Machine):roo-extensions"
@@ -295,10 +530,22 @@ if ($sample.CountersAvailable -eq $false) {
     Write-Output "[metered-link-watch] WARNING adapter counters unreadable for '$($sample.Adapter)' -- volume not measured this run"
 }
 
+if ($verdict -eq 'ALERT') {
+    # The source is read over the alert's own window (ALERT implies a previous
+    # sample). A probe that fails must not cost the alert: the wording then
+    # says the source was not attributable this run.
+    $usage = $null
+    try { $usage = Get-UsageAttribution -StartEpoch ([int64]$state.Epoch) -EndEpoch $sample.Epoch } catch { $usage = [pscustomobject]@{ Error = (Get-ExceptionMessage $_) } }
+    $vmProcesses = @()
+    try { $vmProcesses = @(Get-VmHostProcess -Pattern $VmProcessPattern) } catch { $vmProcesses = @() }
+    $source = Get-WatchTrafficSource -AdapterBytes $delta.Bytes -Usage $usage -VmProcesses $vmProcesses
+    Write-Output "[metered-link-watch] source ($($source.Kind)): $($source.Text)"
+}
+
 if ($verdict -eq 'ALERT' -and -not $NoAlert) {
     $machine = if ($env:ROOSYNC_MACHINE_ID) { $env:ROOSYNC_MACHINE_ID.ToLowerInvariant() } else { $env:COMPUTERNAME.ToLowerInvariant() }
     $alert = New-WatchAlert -Machine $machine -Mb $mb -Minutes $delta.Minutes -Profile $sample.Profile `
-        -Adapter $sample.Adapter -CostType $sample.CostType
+        -Adapter $sample.Adapter -CostType $sample.CostType -Source $source
     $rsmRoot = if ($env:RSM_SERVER_ROOT) { $env:RSM_SERVER_ROOT } else { Join-Path $PSScriptRoot '..\..\mcps\internal\servers\roo-state-manager' }
     $msgId = "$($machine):metered-watch:" + [DateTime]::UtcNow.ToString('yyyyMMddTHHmm')
     $delivery = Send-WatchAlert -Alert $alert -Machine $machine -MessageId $msgId `

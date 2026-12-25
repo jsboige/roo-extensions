@@ -9,6 +9,24 @@ BeforeAll {
     function New-Sample([int64]$epoch, [int64]$rx, [int64]$tx, [string]$id = 'wifi') {
         [pscustomobject]@{ Epoch = $epoch; AdapterId = $id; RxBytes = $rx; TxBytes = $tx }
     }
+    # A usage row as Windows hands it back: a Win32 program has no
+    # AttributionName, only the path of its executable.
+    function New-UsageRow([string]$Id, [int64]$Bytes) {
+        [pscustomobject]@{ AttributionName = ''; AttributionId = $Id; BytesReceived = $Bytes; BytesSent = 0 }
+    }
+    function New-App([string]$Name, [int64]$Mb) { [pscustomobject]@{ Name = $Name; Bytes = $Mb * 1MB } }
+    function New-Usage([int64]$ProfileMb, [object[]]$Apps) {
+        [pscustomobject]@{
+            ProfileBytes = $ProfileMb * 1MB; Apps = @($Apps)
+            AttributedBytes = [int64](($Apps | ForEach-Object { $_.Bytes } | Measure-Object -Sum).Sum)
+            TopApp = if ($Apps) { $Apps[0] } else { $null }; Error = ''
+        }
+    }
+    $script:wslVm = @([pscustomobject]@{ Name = 'vmmemWSL'; Id = 2172 })
+    # po-2027, 25/12 02:34-02:38 local: 1 734 MiB counted by Windows on the
+    # profile, 28.5 MiB attributed to an application (Maintenance#696).
+    $script:leanBuild = New-Usage 1734 @((New-App 'node' 10), (New-App 'com.docker.backend' 10), (New-App 'mstsc' 4), (New-App 'gh' 3), (New-App 'code' 1))
+    $script:driveBurst = New-Usage 600 @((New-App 'googledrivefs' 595))
 }
 
 Describe "Test-MeteredLink" {
@@ -87,13 +105,95 @@ Describe "Get-WatchVerdict" {
     }
 }
 
+Describe "Get-AttributionLabel" {
+    It "Names a packaged application the way Windows does" {
+        Get-AttributionLabel ([pscustomobject]@{ AttributionName = 'Microsoft Edge'; AttributionId = 'Microsoft.MicrosoftEdge_8wekyb3d8bbwe' }) | Should -Be 'Microsoft Edge'
+    }
+    It "Names a Win32 program by its executable: no path, no extension" {
+        Get-AttributionLabel (New-UsageRow '\device\harddiskvolume3\program files\google\drive file stream\130.0.2.0\googledrivefs.exe' 1) | Should -Be 'googledrivefs'
+    }
+    It "Keeps the id of a system service" {
+        Get-AttributionLabel (New-UsageRow 'System\SMB' 1) | Should -Be 'SMB'
+    }
+}
+
+Describe "Group-UsageByApplication" {
+    It "Merges one program Windows listed twice (two versions) and ranks the largest first" {
+        $g = Group-UsageByApplication -Rows @(
+            (New-UsageRow '\program files\github cli\gh.exe' 3MB),
+            (New-UsageRow '\program files\nodejs\node.exe' 6MB),
+            (New-UsageRow '\program files\nodejs\node.exe' 4MB),
+            (New-UsageRow '\program files\google\drive file stream\130.0.2.0\googledrivefs.exe' 700MB)
+        )
+        $g.Apps.Count | Should -Be 3
+        $g.Apps[0].Name | Should -Be 'googledrivefs'
+        ($g.Apps | Where-Object Name -eq 'node').Bytes | Should -Be 10MB
+        $g.AttributedBytes | Should -Be 713MB
+        $g.TopApp.Name | Should -Be 'googledrivefs'
+    }
+    It "Totals nothing and names nothing when Windows attributed nothing" {
+        $g = Group-UsageByApplication
+        $g.AttributedBytes | Should -Be 0
+        $g.TopApp | Should -BeNullOrEmpty
+        $g.Apps.Count | Should -Be 0
+    }
+}
+
+Describe "Get-WatchTrafficSource" {
+    It "Names the VM when Windows counted the window, attributed almost none of it to an application, and a VM host process runs (po-2027, 25/12)" {
+        $s = Get-WatchTrafficSource -AdapterBytes ([int64]1780 * 1MB) -Usage $script:leanBuild -VmProcesses $script:wslVm
+        $s.Kind | Should -Be 'VM'
+        $s.Text | Should -Be 'VM (vmmemWSL pid 2172) -- 1706 MB of the 1734 MB Windows counted in this window belongs to no Windows application (98 %); top Windows application: node 10 MB'
+    }
+    It "Names the largest Windows application when applications account for the window (Drive burst, #695)" {
+        $s = Get-WatchTrafficSource -AdapterBytes ([int64]620 * 1MB) -Usage $script:driveBurst -VmProcesses $script:wslVm
+        $s.Kind | Should -Be 'APP'
+        $s.Text | Should -Be 'Windows application googledrivefs -- 595 MB of the 600 MB Windows counted in this window; 5 MB belongs to no application (1 %)'
+    }
+    It "Says no VM host process explains the volume when the gap is large and none runs" {
+        $s = Get-WatchTrafficSource -AdapterBytes ([int64]1780 * 1MB) -Usage $script:leanBuild
+        $s.Kind | Should -Be 'UNATTRIBUTED'
+        $s.Text | Should -Be '1706 MB of the 1734 MB Windows counted in this window belongs to no Windows application and no VM host process is running; top Windows application: node 10 MB'
+    }
+    It "Names nothing when Windows counted too little of the adapter volume (ai-01, 25/12: 0 counted on a Hyper-V vEthernet)" {
+        $s = Get-WatchTrafficSource -AdapterBytes ([int64]1780 * 1MB) -Usage (New-Usage 0 @()) -VmProcesses $script:wslVm
+        $s.Kind | Should -Be 'UNMEASURED'
+        $s.Text | Should -Be 'not attributable this run -- Windows counted only 0 MB of the 1780 MB measured on the adapter in this window; VM host process running: vmmemWSL pid 2172'
+    }
+    It "Names nothing when the usage API did not answer, and says why" {
+        $failed = [pscustomobject]@{ ProfileBytes = $null; Apps = $null; Error = 'profile total: element not found' }
+        $s = Get-WatchTrafficSource -AdapterBytes ([int64]1780 * 1MB) -Usage $failed -VmProcesses $script:wslVm
+        $s.Kind | Should -Be 'UNMEASURED'
+        $s.Text | Should -Be 'not attributable this run -- Windows gave no account of the window (profile total: element not found); VM host process running: vmmemWSL pid 2172'
+        (Get-WatchTrafficSource -AdapterBytes ([int64]1780 * 1MB) -Usage $null).Text | Should -Match 'no VM host process running$'
+    }
+    It "Names the VM from half of what Windows counted, once Windows counted half of the adapter volume" {
+        (Get-WatchTrafficSource -AdapterBytes 1000MB -Usage (New-Usage 1000 @((New-App 'x' 500))) -VmProcesses $script:wslVm).Kind | Should -Be 'VM'
+        (Get-WatchTrafficSource -AdapterBytes 1000MB -Usage (New-Usage 1000 @((New-App 'x' 501))) -VmProcesses $script:wslVm).Kind | Should -Be 'APP'
+        (Get-WatchTrafficSource -AdapterBytes ([int64]2000 * 1MB) -Usage (New-Usage 1000 @((New-App 'x' 1))) -VmProcesses $script:wslVm).Kind | Should -Be 'VM'
+        (Get-WatchTrafficSource -AdapterBytes ([int64]2001 * 1MB) -Usage (New-Usage 1000 @((New-App 'x' 1))) -VmProcesses $script:wslVm).Kind | Should -Be 'UNMEASURED'
+    }
+}
+
 Describe "New-WatchAlert" {
     BeforeAll {
-        $script:newAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 620 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed'
+        $script:driveSource = Get-WatchTrafficSource -AdapterBytes ([int64]620 * 1MB) -Usage $script:driveBurst -VmProcesses $script:wslVm
+        $script:newAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 620 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed' -Source $script:driveSource
     }
     It "Keeps the dashboard WARN wording" {
         $script:newAlert.Content | Should -Match "^\[WARN\] Metered link: myia-po-2027 pulled 620 MB in 15 min over 'Jesse hotspot'"
         $script:newAlert.Content | Should -Match 'adapter Wi-Fi, Windows cost Fixed'
+    }
+    It "Names the measured source after the link, and no longer explains the raw counters" {
+        $script:newAlert.Content | Should -Match "\(adapter Wi-Fi, Windows cost Fixed\)\. Source: Windows application googledrivefs -- 595 MB of the 600 MB Windows counted in this window; 5 MB belongs to no application \(1 %\)\. Pause CI runners, indexing and syncs while on this link\.$"
+        $script:newAlert.Content | Should -Not -Match 'Raw adapter counters'
+    }
+    It "Names the VM in both channels when the verdict does" {
+        $vmSource = Get-WatchTrafficSource -AdapterBytes ([int64]1780 * 1MB) -Usage $script:leanBuild -VmProcesses $script:wslVm
+        $vmAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 1780 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed' -Source $vmSource
+        $vmAlert.Content | Should -Match "pulled 1780 MB in 15 min over 'Jesse hotspot' \(adapter Wi-Fi, Windows cost Fixed\)\. Source: VM \(vmmemWSL pid 2172\) -- 1706 MB of the 1734 MB Windows counted in this window belongs to no Windows application \(98 %\)"
+        $vmAlert.RooSyncBody | Should -Be $vmAlert.Content
+        $vmAlert.RooSyncSubject | Should -Be "metered-link ALERT: myia-po-2027 pulled 1780 MB in 15 min over 'Jesse hotspot'"
     }
     It "Addresses the RooSync DM to the seat's Maintenance lane, from roo-extensions" {
         $script:newAlert.RooSyncTo | Should -Be 'myia-po-2027:Maintenance'
@@ -110,7 +210,7 @@ Describe "New-WatchAlert" {
 
 Describe "Send-WatchAlert" {
     BeforeAll {
-        $script:sendAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 620 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed'
+        $script:sendAlert = New-WatchAlert -Machine 'myia-po-2027' -Mb 620 -Minutes 15 -Profile 'Jesse hotspot' -Adapter 'Wi-Fi' -CostType 'Fixed' -Source $script:driveSource
         function Invoke-SendAlertForTest {
             param([scriptblock]$Invoke)
             Send-WatchAlert -Alert $script:sendAlert -Machine 'myia-po-2027' -MessageId 'myia-po-2027:metered-watch:20261220T0100' `
