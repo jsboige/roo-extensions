@@ -2790,6 +2790,11 @@ avant le corps, corps fermé, deux opérateurs sur la ligne, ligne poursuivie), 
 doivent passer (cible non sensible ; `<<` entre guillemets). Le mutant `5288-heredoc-body` (saut
 désactivé) **laisse passer** les 15 sondes : il est le témoin du P1.
 
+**Plusieurs opérateurs sur une ligne** (`<<A <<B`) : le saut part du **premier** corps. Repartir du
+dernier faisait relire les précédents comme du code, et un guillemet seul dans l'un d'eux coupait le
+segment. Relevé ai-01 du 25/12 sur la tête `36a05488` : 534 formes générées, 21 lectures réelles
+refusées par `main` passaient ; 0 après correction. Trois sondes et le mutant `5288-last-body-only`.
+
 ## Opérande d'un verbe ouvert par une parenthèse (#5331, volet `paren-operand`)
 
 **Symptôme mesuré.** Commentaire ai-01 du 22/12 (13:53Z, garde `ae081486`) : des formes Python

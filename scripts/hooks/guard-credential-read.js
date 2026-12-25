@@ -2093,7 +2093,9 @@ function stripComments(segment, tool, record, hdState) {
             const body = heredocBody(segment, i, op, ix, hd.lastEnd);
             if (body) {
               hd.lastEnd = body.end;
-              pendingHd = { start: body.start, end: body.end };
+              // Plusieurs operateurs sur la ligne : le saut part du PREMIER corps.
+              // Repartir du dernier faisait relire les precedents comme du code.
+              pendingHd = { start: pendingHd ? pendingHd.start : body.start, end: body.end };
             }
           }
         }

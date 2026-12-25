@@ -7682,7 +7682,15 @@ const HD_BODY_TARGET_5288 = [
   ["cible .env.production", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env.production"],
   ["cible *.env", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") *.env"],
 ];
-for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288)) {
+// Plusieurs operateurs sur une ligne : bash lit tous les corps, dans l'ordre.
+// Le guillemet est dans un corps qui n'est PAS le dernier, et il est SEUL :
+// deux se refermeraient l'un l'autre et le temoin ne prouverait rien.
+const HD_BODIES_5288 = [
+  ["deux corps, apostrophe dans le premier", "cat $(echo <<A <<B" + NL_5288 + "'x" + NL_5288 + "A" + NL_5288 + "y" + NL_5288 + "B" + NL_5288 + ") .env"],
+  ["deux corps, guillemet double dans le premier", "cat <(echo <<A <<B" + NL_5288 + '"x' + NL_5288 + "A" + NL_5288 + "y" + NL_5288 + "B" + NL_5288 + ") .env"],
+  ["trois corps, apostrophe dans le deuxieme", "cat $(echo <<A <<B <<C" + NL_5288 + "y" + NL_5288 + "A" + NL_5288 + "'x" + NL_5288 + "B" + NL_5288 + "z" + NL_5288 + "C" + NL_5288 + ") .env"],
+];
+for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288, HD_BODIES_5288)) {
   deny("#5288 here-doc " + name + " (Bash)", "Bash", { command });
 }
 // Formes de la meme famille, refusees AVANT comme APRES le correctif (le
@@ -7820,6 +7828,25 @@ for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288)) {
   check(
     "#5288 mutant heredoc-body laisse passer : " + name,
     verdictOn(MUTANT_5288_HEREDOC, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
+// Le mutant qui repart du DERNIER corps ouvert sur la ligne (etat de 36a05488,
+// releve ai-01 25/12) : les corps precedents redeviennent du code.
+const MUTANT_5288_LASTBODY = mutantHook(
+  "5288-last-body-only",
+  "start: pendingHd ? pendingHd.start : body.start",
+  "start: body.start"
+);
+check(
+  "#5288 mutant last-body-only loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_LASTBODY], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, command] of HD_BODIES_5288) {
+  check(
+    "#5288 mutant last-body-only laisse passer : " + name,
+    verdictOn(MUTANT_5288_LASTBODY, "Bash", { command }) === 0,
     "witness is not discriminating: mutant does not load or still denies it"
   );
 }
