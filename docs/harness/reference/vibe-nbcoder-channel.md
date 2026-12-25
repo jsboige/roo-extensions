@@ -21,11 +21,15 @@ d'ouvrir la PR. L'autre canal Vibe, les lectures de la campagne CoursIA#13410, e
 
 1. Le pont répond-il sur `/health` ? Sinon il est démarré.
 2. Le passage lit `/usage` (réponse du client, **aucun jeton consommé**) et l'espace disque.
-3. L'ordonnanceur ramasse les grains finis et en lance de nouveaux, détachés. Un passage peut mourir ou sauter :
+3. Le clone CoursIA du producteur (`-CoursIA`) est avancé sur `origin/main`, détaché : l'ordonnanceur y exécute le
+   script de claim et les gardes. Ses branches ne bougent pas.
+4. L'ordonnanceur ramasse les grains finis et en lance de nouveaux, détachés. Un passage peut mourir ou sauter :
    le suivant adopte les grains en vol.
 
-Rien de nouveau n'est lancé si le fichier `STOP` existe, si le disque est sous `-MinFreeGB`, si le pont est muet, ou
-si le forfait est utilisé à `-MaxPlanPct` % ou plus. Un forfait **illisible** retient aussi les lancements.
+Rien de nouveau n'est lancé si le fichier `STOP` existe, si le disque est sous `-MinFreeGB`, si le pont est muet, si
+le forfait est utilisé à `-MaxPlanPct` % ou plus, ou si le clone ne peut pas être avancé (pas un clone git,
+modifications locales, `fetch` ou `checkout` en échec ; le motif reprend ce que git a dit). Un forfait **illisible**
+retient aussi les lancements. `-DryRun` lit l'état du clone sans le déplacer.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.ps1 -DryRun
