@@ -9,9 +9,14 @@
 .PARAMETER Uninstall
     Remove the scheduled task instead of creating it.
 
+.PARAMETER DryRun
+    Print what would happen and change nothing: no task is registered, removed or
+    disabled, and no environment variable is set. Combines with -Uninstall.
+
 .EXAMPLE
     .\install-dashboard-listener-schtask.ps1
     .\install-dashboard-listener-schtask.ps1 -Uninstall
+    .\install-dashboard-listener-schtask.ps1 -DryRun
 
 .NOTES
     Requires admin elevation (RunLevel Highest) for schtasks registration.
@@ -20,7 +25,8 @@
 #>
 
 param(
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$DryRun
 )
 
 $scriptDir = Split-Path $MyInvocation.MyCommand.Path -Parent
@@ -30,7 +36,9 @@ $taskName = "Claude-DashboardListener"
 
 if ($Uninstall) {
     $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    if ($existing) {
+    if ($existing -and $DryRun) {
+        Write-Host "[DRY-RUN] Would remove scheduled task: $taskName"
+    } elseif ($existing) {
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
         Write-Host "Removed scheduled task: $taskName"
     } else {
@@ -46,14 +54,18 @@ if (-not (Test-Path $wrapperScript)) {
 
 # Remove old task if exists
 $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-if ($existing) {
+if ($existing -and $DryRun) {
+    Write-Host "[DRY-RUN] Would remove existing task: $taskName"
+} elseif ($existing) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
     Write-Host "Removed existing task: $taskName"
 }
 
 # Also disable old poll-based watcher if present
 $oldTask = Get-ScheduledTask -TaskName "Claude-DashboardWatcher" -ErrorAction SilentlyContinue
-if ($oldTask -and $oldTask.State -ne "Disabled") {
+if ($oldTask -and $oldTask.State -ne "Disabled" -and $DryRun) {
+    Write-Host "[DRY-RUN] Would disable old Claude-DashboardWatcher task."
+} elseif ($oldTask -and $oldTask.State -ne "Disabled") {
     Disable-ScheduledTask -TaskName "Claude-DashboardWatcher" | Out-Null
     Write-Host "Disabled old Claude-DashboardWatcher task."
 }
@@ -82,7 +94,9 @@ if (-not $sharedPath) {
         "D:\Google Drive\Mon Drive\Synchronisation\RooSync\.shared-state"
     )
     $detected = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($detected) {
+    if ($detected -and $DryRun) {
+        Write-Host "[DRY-RUN] Would set ROOSYNC_SHARED_PATH = $detected (auto-detected, User level)"
+    } elseif ($detected) {
         [System.Environment]::SetEnvironmentVariable('ROOSYNC_SHARED_PATH', $detected, 'User')
         Write-Host "Set ROOSYNC_SHARED_PATH = $detected (auto-detected, User level)"
     } else {
@@ -115,6 +129,14 @@ $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -RunLevel Highest 
 # -MultipleInstances IgnoreNew makes the 15-min repetition a no-op while a wrapper
 # is already alive (so it only ever relaunches a dead one).
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+
+if ($DryRun) {
+    Write-Host "[DRY-RUN] Would register scheduled task: $taskName"
+    Write-Host "  Action:    $($action.Execute) $($action.Arguments)"
+    Write-Host "  Principal: $env:USERNAME (Highest, Interactive) - registration needs an elevated session"
+    Write-Host "[DRY-RUN] Nothing was changed."
+    exit 0
+}
 
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($trigLogon, $trigStartup, $trigRepeat) -Principal $principal -Settings $settings -Description "Dashboard listener #2004 — event-driven spawn on actionable messages (self-healing #2431)" | Out-Null
 

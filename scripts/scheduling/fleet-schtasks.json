@@ -1,0 +1,114 @@
+{
+  "_comment": [
+    "Scheduled tasks that roosync_config apply (target schtasks) may create when they are missing (#5326).",
+    "Key = the task name the installer registers. installer = path relative to the roo-extensions root.",
+    "dryRunArgs = the whole argument list of the dry run; list an installer only after reading that this run changes nothing.",
+    "installArgs = arguments of the real install. An installer without a dry run is not listed."
+  ],
+  "version": 1,
+  "tasks": {
+    "Claude-CheckAllListeners": {
+      "installer": "scripts/dashboard-scheduler/install-check-all-listeners-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "Claude-DashboardListener": {
+      "installer": "scripts/dashboard-scheduler/install-dashboard-listener-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "Claude-ListenerZombieWatchdog": {
+      "installer": "scripts/dashboard-scheduler/install-listener-zombie-watchdog-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "Claude-SkAgent-Daemon": {
+      "installer": "scripts/deployment/install-sk-agent-daemon-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "GDriveFS-Watchdog": {
+      "installer": "scripts/gdrivefs-watchdog/install-gdrivefs-watchdog-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "GDriveFS-Watchdog-FastPoll": {
+      "installer": "scripts/gdrivefs-watchdog/install-gdrivefs-watchdog-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "Claude-InventoryCollector": {
+      "installer": "scripts/inventory/install-inventory-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "MCP-Stdio-Zombie-Cleanup": {
+      "installer": "scripts/maintenance/install-mcp-zombie-cleanup-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "Cleanup-Orphan-Kernels": {
+      "installer": "scripts/maintenance/install-orphan-kernel-cleanup-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-DryRun"],
+      "installArgs": ["-Install"]
+    },
+    "MCP-Chain-Healthcheck": {
+      "installer": "scripts/mcp-watchdog/install-mcp-chain-healthcheck-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "RooMeteredLinkWatch": {
+      "installer": "scripts/monitoring/install-metered-link-watch-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-DryRun"]
+    },
+    "roo-config-view-publisher": {
+      "installer": "scripts/scheduling/install-config-view-publisher-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "roo-fleet-view-check": {
+      "installer": "scripts/scheduling/install-fleet-view-check-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "roo-pg-e2e-check": {
+      "installer": "scripts/scheduling/install-pg-e2e-check-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "roo-rotate-scheduling-logs": {
+      "installer": "scripts/scheduling/install-rotate-scheduling-logs-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "roo-session-view-publisher": {
+      "installer": "scripts/scheduling/install-session-view-publisher-schtask.ps1",
+      "runLevel": "Limited",
+      "requiresElevation": false,
+      "dryRunArgs": ["-WhatIf"]
+    },
+    "roo-save-tool-usage-snapshot": {
+      "installer": "scripts/scheduling/install-tool-usage-snapshot-schtask.ps1",
+      "runLevel": "Highest",
+      "requiresElevation": true,
+      "dryRunArgs": ["-DryRun"]
+    }
+  }
+}
