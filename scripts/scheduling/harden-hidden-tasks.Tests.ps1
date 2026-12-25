@@ -330,3 +330,109 @@ Describe 'harden-hidden-tasks launcher VBS (quoting + failure propagation)' {
         $vbs | Should -Match ([regex]::Escape('sh.Run("""' + $script:spacedExe + '""", 0, True)'))
     }
 }
+
+# --- Issue #5176 : scheduler time limit of Claude-MetaAudit ---------------------------------
+# The end-to-end block runs the REAL script as a powershell.exe 5.1 child in which
+# Get-/Set-ScheduledTask are replaced by a JSON file standing for the task: no scheduled task
+# is read or written (a real Claude-MetaAudit exists on fleet seats).
+
+Describe 'Get-TimeLimitRaise (#5176)' {
+    BeforeAll { . (Join-Path $PSScriptRoot 'harden-hidden-tasks.lib.ps1') }
+
+    It 'raises Claude-MetaAudit from <current> to PT2H' -ForEach @(
+        @{ current = 'PT30M' }, @{ current = 'PT1H50M' }
+    ) {
+        $raise = Get-TimeLimitRaise -TaskName 'Claude-MetaAudit' -CurrentLimit $current
+        $raise.Before | Should -Be $current
+        $raise.After | Should -Be 'PT2H'
+    }
+
+    It 'leaves Claude-MetaAudit alone at <current> (at least 120 min, unlimited or unset)' -ForEach @(
+        @{ current = 'PT2H' }, @{ current = 'PT72H' }, @{ current = 'PT0S' }, @{ current = '' }
+    ) {
+        Get-TimeLimitRaise -TaskName 'Claude-MetaAudit' -CurrentLimit $current | Should -BeNullOrEmpty
+    }
+
+    It 'does not touch another task' {
+        Get-TimeLimitRaise -TaskName 'Claude-Worker' -CurrentLimit 'PT30M' | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'harden-hidden-tasks.ps1 time limit: dry-run, apply, rollback (#5176)' {
+    BeforeAll {
+        $script:onWindows = $env:OS -eq 'Windows_NT'
+        $script:target = Join-Path $PSScriptRoot 'harden-hidden-tasks.ps1'
+        $script:sandbox = Join-Path ([System.IO.Path]::GetTempPath()) ('hht-limit-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $script:sandbox | Out-Null
+        $script:store = Join-Path $script:sandbox 'task.json'
+        $script:backup = Join-Path $script:sandbox 'Claude-MetaAudit.limit.json'
+        Set-Content -Path (Join-Path $script:sandbox 'Claude-MetaAudit.vbs') -Value "' fixture"
+        Set-Content -Path $script:store -Value '{"ExecutionTimeLimit":"PT30M","MultipleInstances":"IgnoreNew"}'
+        $script:wrapper = Join-Path $script:sandbox 'run.ps1'
+        Set-Content -Path $script:wrapper -Value @'
+param([string]$Target, [string]$Sandbox, [string]$Mode)
+$ErrorActionPreference = 'Stop'
+Import-Module ScheduledTasks
+$global:sandbox = $Sandbox
+function global:Get-ScheduledTask {
+    $s = Get-Content (Join-Path $global:sandbox 'task.json') -Raw | ConvertFrom-Json
+    $vbs = Join-Path $global:sandbox 'Claude-MetaAudit.vbs'
+    [PSCustomObject]@{
+        TaskName = 'Claude-MetaAudit'; TaskPath = '\'; State = 'Ready'
+        Actions = @([PSCustomObject]@{ Execute = 'wscript.exe'; Arguments = ('//B //Nologo "{0}"' -f $vbs); WorkingDirectory = $null })
+        Principal = [PSCustomObject]@{ LogonType = 'Interactive'; RunLevel = 'Limited' }
+        Settings = $s
+    }
+}
+function global:Set-ScheduledTask {
+    param($TaskName, $TaskPath, $Action, $Settings)
+    if ($Action) { throw 'the action of a hardened task must not be rewritten' }
+    $Settings | ConvertTo-Json | Set-Content (Join-Path $global:sandbox 'task.json')
+}
+& $Target -LauncherDir $Sandbox -DryRun:($Mode -eq 'dry') -Rollback:($Mode -eq 'rollback')
+'@
+
+        function Invoke-Harden([string]$Mode) {
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:wrapper -Target $script:target -Sandbox $script:sandbox -Mode $Mode 2>&1 | Out-String
+        }
+        function Read-Store { Get-Content $script:store -Raw | ConvertFrom-Json }
+    }
+
+    AfterAll {
+        if ($script:sandbox -and (Test-Path $script:sandbox)) {
+            Remove-Item -LiteralPath $script:sandbox -Recurse -Force
+        }
+    }
+
+    It '-DryRun prints the before/after limit and writes nothing' {
+        if (-not $script:onWindows) { Set-ItResult -Skipped -Because 'Windows host required'; return }
+        $out = Invoke-Harden 'dry'
+        $out | Should -Match 'avant : ExecutionTimeLimit PT30M'
+        $out | Should -Match 'apres : ExecutionTimeLimit PT2H'
+        (Read-Store).ExecutionTimeLimit | Should -Be 'PT30M'
+        Test-Path $script:backup | Should -BeFalse
+    }
+
+    It 'apply raises the limit of an already hardened task, keeps the other settings, saves the original' {
+        if (-not $script:onWindows) { Set-ItResult -Skipped -Because 'Windows host required'; return }
+        $out = Invoke-Harden 'apply'
+        $out | Should -Match 'OK   Claude-MetaAudit \(ExecutionTimeLimit PT30M -> PT2H\)'
+        (Read-Store).ExecutionTimeLimit | Should -Be 'PT2H'
+        (Read-Store).MultipleInstances | Should -Be 'IgnoreNew'
+        (Get-Content $script:backup -Raw | ConvertFrom-Json).ExecutionTimeLimit | Should -Be 'PT30M'
+    }
+
+    It 'a second apply has nothing to do and keeps the original value saved' {
+        if (-not $script:onWindows) { Set-ItResult -Skipped -Because 'Windows host required'; return }
+        $out = Invoke-Harden 'apply'
+        $out | Should -Match 'Rien a faire'
+        (Get-Content $script:backup -Raw | ConvertFrom-Json).ExecutionTimeLimit | Should -Be 'PT30M'
+    }
+
+    It '-Rollback restores the original limit and removes the saved copy' {
+        if (-not $script:onWindows) { Set-ItResult -Skipped -Because 'Windows host required'; return }
+        $null = Invoke-Harden 'rollback'
+        (Read-Store).ExecutionTimeLimit | Should -Be 'PT30M'
+        Test-Path $script:backup | Should -BeFalse
+    }
+}

@@ -7830,6 +7830,107 @@ timed("#5288 : 2000 sous-expressions citees puis Test-Path (PS)", "PowerShell", 
 timed("#5288 : 2000 verbes cites (Bash)", "Bash", {
   command: 'echo "cat a.txt" '.repeat(2000),
 }, 0);
+// --- #5331 : l'operande d'un verbe ouvert par une parenthese --------------------
+// Under the Bash lexer, a display verb written right after a `(` is the
+// command of a subshell or of a group. Its operands are INSIDE the
+// parentheses; what follows the closing `)` can no longer be its operand: a
+// word placed right after a `)` is a bash syntax error (`(cat) .env` : "syntax
+// error near unexpected token `.env'"). The guard took for operand everything
+// that followed the parenthesis: the `*` of `** 2` became a joker, and a joker
+// always reaches `.env` (the family "70 refusals without a read").
+// Measured on `main` 90084b79 (white-box, tool Bash), 24/12: the four Python
+// forms of the ai-01 comment of the 22/12 were refused `glob:.env`. Measured in
+// a real shell (Git Bash, synthetic sentinel): none of them prints the marker.
+// The segment of the cut verb is a PREFIX of the old one: the guard can only
+// refuse less. What stays refused keeps its verdict of `main`: the operands
+// inside the parentheses, a redirection after the `)`, an embedded group
+// (`$( )`, `<( )`), the PowerShell lexer, the cmd.exe zone, a remote shell.
+const P5331_PASS = [
+  ["heredoc : x = t.split(nl) ** 2", "cat > a.py <<'EOF'\nx = t.split(nl) ** 2\nEOF"],
+  ["heredoc : x = len(head) * 2", "cat > a.py <<'EOF'\nx = len(head) * 2\nEOF"],
+  ["heredoc : y = (head) * 2", "cat > a.py <<'EOF'\ny = (head) * 2\nEOF"],
+  ["python - sur l'entree standard", "python - <<'E'\nprint(len(nl) * 2)\nE"],
+  ["python -c", 'python -c "print(len(nl) * 2)"'],
+  ["expression seule", "x = t.split(nl) ** 2"],
+  ["appel de fonction", "f(nl) * 2"],
+  ["appel imbrique", "f(g(nl)) * 2"],
+  ["espaces dans la parenthese", "len( head ) * 2"],
+  ["sous-shell apres echo", "echo (head) * 2"],
+  ["chaine entre guillemets simples", "echo 'f(nl) * 2'"],
+  ["chaine entre guillemets doubles", 'echo "f(nl) * 2"'],
+  ["enveloppe bash -c", 'bash -c "f(nl) * 2"'],
+  ["eval", 'eval "f(nl) * 2"'],
+];
+for (const [name, command] of P5331_PASS) {
+  pass("#5331 passe " + name, "Bash", { command });
+}
+const D5331_DENY = [
+  // the operand is inside the parentheses
+  ["cible dans le sous-shell", "Bash", "(cat .env)"],
+  ["cible dans l'appel", "Bash", "cat (cat .env)"],
+  ["joker dans l'appel", "Bash", "cat (nl *.env)"],
+  ["mot apres la parenthese fermee (verdict de main)", "Bash", "cat (echo) .env"],
+  // a redirection after the `)` reads: the cut is refused
+  ["redirection apres la parenthese", "Bash", "(cat) < .env"],
+  ["redirection collee a la parenthese", "Bash", "(cat)<.env"],
+  ["descripteur 0 en entree", "Bash", "(cat) 0<.env"],
+  ["groupe imbrique puis redirection", "Bash", "( (cat) ) < .env"],
+  ["redirection apres le verbe", "Bash", "f(nl) * 2 < .env"],
+  ["redirection de sortie apres le verbe", "Bash", "f(nl) * 2 > out"],
+  ["redirection d'une commande voisine (xargs lit)", "Bash", "'f(nl) * 2' | xargs 0< .env"],
+  // embedded groups: the substitution is alive
+  ["substitution de commande", "Bash", "x=$(head) * 2"],
+  ["substitution de processus", "Bash", "cat <(echo) .env"],
+  // other lexers
+  ["shell distant", "Bash", 'ssh h "f(nl) * 2"'],
+  ["conteneur", "Bash", 'docker exec c sh -c "f(nl) * 2"'],
+  ["enveloppe PowerShell -Command", "Bash", 'powershell -NoProfile -Command "print(len(nl) * 2)"'],
+  ["argument d'une enveloppe PowerShell -File", "Bash", 'powershell -File report.ps1 "print(len(nl) * 2)"'],
+  ["zone cmd.exe", "Bash", 'cmd /c "print(len(nl) * 2)"'],
+  ["outil PowerShell", "PowerShell", 'python -c "print(len(nl) * 2)"'],
+  ["sous-expression PowerShell", "PowerShell", "gc (gc) .env"],
+];
+for (const [name, tool, command] of D5331_DENY) {
+  deny("#5331 reste refuse " + name, tool, { command });
+}
+// Mutants: each guard of the cut, neutralized, must flip one witness -- else
+// the witness pins nothing.
+const M5331 = [
+  // the cut no longer applies: the fixed forms are refused again
+  ["coupe", "return PAREN_TAIL_RE.test(text.slice(i + 1, bound)) ? i : bound;", "return bound;", "Bash", "f(nl) * 2", 2],
+  // an embedded group is cut
+  ["imbrique", "if (j >= 0 && PAREN_EMBEDDING_RE.test(text[j])) return bound;", "if (false) return bound;", "Bash", "x=$(head) * 2", 0],
+  // a redirection written after the verb no longer stops the cut
+  ["redirection", "if (lastRedirect > open) return bound;", "if (false) return bound;", "Bash", "'f(nl) * 2' | xargs 0< .env", 0],
+  // a remote body is cut
+  ["shell-distant", "if (otherShell) return bound; // shell distant : lexer inconnu", "if (false) return bound;", "Bash", 'ssh h "f(nl) * 2"', 0],
+  // a PowerShell argument is cut
+  ["powershell", "if (ctx.psQuotes) return bound; // enveloppe PowerShell citee", "if (false) return bound;", "Bash", 'powershell -File report.ps1 "print(len(nl) * 2)"', 0],
+  // the cmd.exe zone is cut
+  ["cmd", "if (ctx.noComments) return bound; // zone cmd.exe", "if (false) return bound;", "Bash", 'cmd /c "print(len(nl) * 2)"', 0],
+  // the PowerShell lexer is cut
+  ["lexer", 'if (!ctx || ctx.tool !== "Bash") return bound;', "if (!ctx) return bound;", "PowerShell", 'python -c "print(len(nl) * 2)"', 0],
+];
+for (const [name, from, to, tool, command, expected] of M5331) {
+  const file = mutantHook("5331-" + name, from, to);
+  check(
+    "#5331 mutant " + name + " charge (node --check)",
+    spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).status === 0,
+    "mutant hook does not parse"
+  );
+  check(
+    "#5331 mutant " + name + " fait basculer le temoin",
+    verdictOn(file, tool, { command }) === expected,
+    "witness is not discriminating: mutant does not load or keeps the verdict"
+  );
+}
+// Time witnesses: the cut reads each parenthesis once. A chain of 2000 cut
+// verbs (no target) is read to its end instead of stopping at the first one:
+// 55 ms on po-2027 (measure of the 24/12, white-box), against 8 ms on `main`
+// which refused at the first verb.
+timed("#5331 : 2000 x '(cat foo.txt) x ' (32 Ko), sans cible", "Bash", { command: "(cat foo.txt) x ".repeat(2000) }, 0);
+timed("#5331 : 2000 x '(cat foo.txt) * ' (32 Ko), la coupe sur chaque verbe", "Bash", { command: "(cat foo.txt) * ".repeat(2000) }, 0);
+timed("#5331 : 2000 x 'f(nl) * 2' + fin de ligne (20 Ko), la coupe sur chaque verbe", "Bash", { command: "f(nl) * 2\n".repeat(2000) }, 0);
 
 console.log(
   failures === 0
