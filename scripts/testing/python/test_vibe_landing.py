@@ -1124,6 +1124,34 @@ class LedgerFlowTests(unittest.TestCase):
             self.org.cmd_land()
         self.assertEqual([b['state'] for b in self.ledger()['batches'].values()], ['HELD'])
 
+    def gate(self, text):
+        path = os.path.join(os.path.dirname(self.org.cfg['ledger']), vl.SERIES_GATE_FILE)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+    def test_the_gate_opens_only_the_named_sub_series_and_no_more_than_its_day(self):
+        for fam in ('probas', 'genai'):
+            for nb in ('a', 'b'):
+                self.dispatch(f'g1-{fam}-{nb}', '13410', [f'{fam}/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.gate(json.dumps({'13410': {'per_day': 2, 'families': ['probas']}}))
+        self.org.cmd_land(max_n=9)
+        states = {g: e['state'] for g, e in self.ledger()['grains'].items()}
+        self.assertEqual({s for g, s in states.items() if 'probas' in g}, {'PR_OPEN'})
+        self.assertEqual({s for g, s in states.items() if 'genai' in g}, {'CHECKPOINT'})   # not even relayed
+        self.assertIn('sub-series genai is not open', self.out.getvalue())
+
+    def test_a_gate_at_zero_or_unreadable_opens_nothing(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-probas-{nb}', '13410', [f'P/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        for text in (json.dumps({'13410': {'per_day': 0}}), '{not json'):
+            self.gate(text)
+            self.org.cmd_land(max_n=9)
+            self.assertEqual(self.world.relays(), [])
+        self.assertIn('series gate unreadable', self.out.getvalue())
+        self.gate(json.dumps({'17636': {'per_day': 0}}))            # another campaign's entry limits nothing here
+        self.org.cmd_land(max_n=9)
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'PR_OPEN'})
+
     def test_daily_cap_follows_the_coordinator_dates(self):
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-25T23:00:00Z')), 10)

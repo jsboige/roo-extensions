@@ -45,7 +45,9 @@ notebook waits up to BATCH_WAIT_H for a sibling of its sub-series. Any other cam
 per grain, except a grain under SMALL_DIFF lines (CoursIA §A bis: such a PR does not open alone):
 its family (issue, sub-series) lands as a batch, and a batch still under SMALL_DIFF lines waits for
 a sibling instead of opening. A campaign opens at most DAILY_PRS PRs a day, and each of its grains
-is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. What is read
+is read a second time first (vibe_review.py): nobody to read it, the grain waits untouched. The
+coordinator's current limits (open sub-series, PRs a day, 0 = none for now) are read from
+`series-gate.json` beside the ledger (series_gate); a closed sub-series waits, unrelayed. What is read
 is a commit, so a grain with uncommitted edits is HELD, TO REPAIR, until they are committed. Grains that
 wait for the cap or for their reading still count as orphans: the feeder dispatches nothing new while
 paid work is waiting, on purpose.
@@ -127,6 +129,7 @@ ERROR_MAX_ATTEMPTS = 3
 COLLISION_RETRY_H = 6.0  # also the retry delay of a batch whose @open failed a gate
 TREE_WORKERS = 8         # read-only git reads on distinct worktrees (sequential: 99 s on 286 grains)
 SERIES_ISSUES = {'13410'}
+SERIES_GATE_FILE = 'series-gate.json'   # beside the ledger: the coordinator's current limits on campaign PRs
 MAX_BATCH = 8            # grains per sub-series PR (1-2 notebooks each): half the CI runs of batches of 4
 # PRs of a series campaign per UTC day: CoursIA's CI queue is the bottleneck, not the review
 # (ai01-c0396-vibe-rust-13410, 2026-12-22: six until Friday 25/12 evening, then ten)
@@ -1195,13 +1198,38 @@ class Landing:
                     out.append(label)
         return out
 
-    def daily_room(self):
-        """PRs a series campaign may still open today (UTC)."""
+    def series_gate(self, issue):
+        """The coordinator's current limits on one campaign's PRs -> (per_day or None, families or None).
+
+        `series-gate.json` beside the ledger, read at each use:
+        {"13410": {"per_day": 2, "families": ["probas"], "why": "..."}}. No file, or no entry for the
+        issue: no limit beyond DAILY_PRS. A file that cannot be read lifts nothing: (0, [])."""
+        path = os.path.join(os.path.dirname(self.cfg['ledger']), SERIES_GATE_FILE)
+        try:
+            with open(path, encoding='utf-8-sig') as fh:
+                entry = json.load(fh).get(str(issue)) or {}
+            per_day, families = entry.get('per_day'), entry.get('families')
+            return (None if per_day is None else int(per_day),
+                    None if families is None else [str(f) for f in families])
+        except FileNotFoundError:
+            return None, None
+        except (OSError, ValueError, TypeError, AttributeError) as exc:
+            self.say(f'series gate unreadable ({path}: {exc}): no campaign PR opens')
+            return 0, []
+
+    def series_wait(self, issue, family):
+        """Why a campaign sub-series may not open a PR now, or None."""
+        per_day, families = self.series_gate(issue)
+        if families is not None and family not in families:
+            return f'sub-series {family} is not open ({SERIES_GATE_FILE})'
         now = self.now()
+        cap = daily_cap(now) if per_day is None else min(daily_cap(now), per_day)
         with self.ledger() as led:
             today = [b for b in led['batches'].values() if str(b.get('issue')) in SERIES_ISSUES
                      and str((b.get('pr') or {}).get('at') or '')[:10] == iso(now)[:10]]
-        return daily_cap(now) - len(today)
+        if len(today) >= cap:
+            return f'{cap} campaign PR(s) already opened today' if cap else f'no campaign PR opens ({SERIES_GATE_FILE})'
+        return None
 
     def plan_groups(self, grains, ready):
         """Relay groups: [(issue, family, [gid...])] - one per grain, or sub-series chunks of MAX_BATCH.
@@ -1414,7 +1442,8 @@ class Landing:
                 landed = [g for g, e in led['grains'].items() if e.get('state') in ('BATCHED', 'PR_OPEN', 'MERGED')]
                 grains = {g: dict(led['grains'][g]) for g in [*todo, *landed]}
                 reopen = self.batches_to_open(led)
-                series = {k for k, b in led['batches'].items() if str(b.get('issue')) in SERIES_ISSUES}
+                series = {k: (str(b.get('issue')), b.get('family')) for k, b in led['batches'].items()
+                          if str(b.get('issue')) in SERIES_ISSUES}
                 self.say_stranded(led, 'LAND: ')
             self.say(f'LAND: {len(todo)} candidate grain(s), {len(reopen)} batch(es) to open')
             if not dry_run and (todo or reopen):
@@ -1429,8 +1458,9 @@ class Landing:
                 if dry_run:
                     self.say(f'  batch {label}: would open')
                     continue
-                if label in series and self.daily_room() <= 0:
-                    self.say(f'  batch {label}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
+                wait = self.series_wait(*series[label]) if label in series else None
+                if wait:
+                    self.say(f'  batch {label}: waits, {wait}')
                     continue
                 st = self.open_batch(label)
                 opened += st == 'PR_OPEN'
@@ -1537,8 +1567,9 @@ class Landing:
                                     ent = led['grains'][g]
                                     self._set_verdict(ent, 'HELD', kind, why, ent.get('head'))
                         continue
-                if not dry_run and issue in SERIES_ISSUES and self.daily_room() <= 0:
-                    self.say(f'  #{issue} {fam}: waits, {daily_cap(self.now())} campaign PR(s) already opened today')
+                wait = self.series_wait(issue, fam) if issue in SERIES_ISSUES else None
+                if wait:
+                    self.say(f'  #{issue} {fam}: waits, {wait}')
                     continue
                 if dry_run:
                     self.say(f'  would relay #{issue} {"batch " + label if label else "grain"} '
