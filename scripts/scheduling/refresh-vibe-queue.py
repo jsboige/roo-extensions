@@ -580,6 +580,10 @@ def uncovered_outputs(nb):
         source = "".join(cell.get("source") or "")
         if _EXERCISE_CODE.search(source):
             continue
+        statements = [line for line in source.splitlines()
+                      if line.strip() and not line.lstrip().startswith(("#", "//", "--"))]
+        if statements and all(_IMPORTS.match(line) for line in statements):
+            continue
         before = cells[i - 1] if i else {}
         if before.get("cell_type") == "markdown":
             head = _first_line(before)

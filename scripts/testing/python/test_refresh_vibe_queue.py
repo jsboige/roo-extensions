@@ -2159,6 +2159,9 @@ class TestUncoveredOutputs(unittest.TestCase):
             code("ready", text="Estimateurs prets : moyenne, ecart-type, covariance, correlation,"
                                " moindres carres, 2SLS partitionne."),
             markdown("## S"),
+            code("lean", source="-- preambule\nimport Utility.Basic\nopen Utility",
+                 text="import Utility.Basic / open Utility -- echo du REPL, " * 4),
+            markdown("## S"),
             code("loaded", text="organe charge depuis : Causalite\n  DAG vrai : [('C', 'X'), ('X', 'M'), ('M', 'Y')]\n"
                                 "  alpha PC par defaut : 0.05 | seuil : 0.1\n"),
             markdown("## S")), [])
