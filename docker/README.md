@@ -51,6 +51,11 @@ docker compose up -d
 docker compose logs -f
 
 # Rebuild du relais (apres MAJ de son Dockerfile ou de ses dependances)
+# ATTENTION : la base est epinglee (v1.8.0) et la config live porte les delais en
+# chaines. Si `config.json` est encore en nombres, le relais NE DEMARRE PAS sur la
+# base epinglee ; et si `config.json` est deja en chaines, l'ancienne base le refuse.
+# Les deux gestes sont indissociables : convertir la config PUIS reconstruire, dans
+# le meme changement (#5799).
 docker compose build --no-cache
 docker compose up -d --force-recreate
 
