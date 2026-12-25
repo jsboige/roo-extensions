@@ -50,7 +50,8 @@ coordinator's current limits (open sub-series, PRs a day, 0 = none for now) are 
 `series-gate.json` beside the ledger (series_gate); a closed sub-series waits, unrelayed. What is read
 is a commit, so a grain with uncommitted edits is HELD, TO REPAIR, until they are committed. Grains that
 wait for the cap or for their reading still count as orphans: the feeder dispatches nothing new while
-paid work is waiting, on purpose.
+paid work is waiting, on purpose. A grain of a closed sub-series does not count in `gate --wip`: nothing
+here can land it, and `status` still names it.
 
 When the feeder re-dispatched a notebook whose earlier grain never landed, the newest generation
 wins: an older grain wholly covered is HELD (covered) until the later one is merged, then ABANDONED
@@ -1042,12 +1043,17 @@ class Landing:
         with self.ledger() as led:
             self.reconcile(led)
             orphans = self.orphans(led)
+            # no pass can land a grain of a sub-series the coordinator closed, and the series gate
+            # already stops new ones: counting it would end the dispatch of the open sub-series too
+            held = {g for g in orphans if self.series_closed(led['grains'][g].get('issue'), g)}
+        orphans = [g for g in orphans if g not in held]
+        note = f' ({len(held)} more wait on a closed sub-series)' if held else ''
         if len(orphans) >= limit:
             shown = ', '.join(orphans[:30]) + (f' ... (+{len(orphans) - 30})' if len(orphans) > 30 else '')
-            self.say(f'WIP REFUSED: {len(orphans)} orphan(s) >= limit {limit} - land them or record a verdict '
-                     f'before any new dispatch: {shown}')
+            self.say(f'WIP REFUSED: {len(orphans)} orphan(s) >= limit {limit}{note} - land them or record a '
+                     f'verdict before any new dispatch: {shown}')
             return 4
-        self.say(f'WIP OK: {len(orphans)} orphan(s) < limit {limit}')
+        self.say(f'WIP OK: {len(orphans)} orphan(s) < limit {limit}{note}')
         return 0
 
     def cmd_gate_grain(self, gid, queue_path=None):

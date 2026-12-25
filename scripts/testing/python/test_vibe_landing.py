@@ -1163,6 +1163,15 @@ class LedgerFlowTests(unittest.TestCase):
         self.assertEqual(self.org.cmd_gate_grain(rl), 0)          # per_day 0 holds the PR, not the work
         self.assertIn('sub-series genai is not open', self.out.getvalue())
 
+    def test_a_closed_sub_series_does_not_fill_the_wip_limit(self):
+        # 2026-12-25: 54 of 58 orphans were grains of sub-series the coordinator had closed
+        self.dispatch('g1-genai-a', '13410', ['G/a.ipynb'], T0 - dt.timedelta(hours=5))
+        self.dispatch('g2-probas-b', '13410', ['P/b.ipynb'], T0 - dt.timedelta(hours=5))
+        self.gate(json.dumps({'13410': {'per_day': 0, 'families': ['probas']}}))
+        self.assertEqual(self.org.cmd_gate_wip(2), 0)
+        self.assertEqual(self.org.cmd_gate_wip(1), 4)           # the open one still counts
+        self.assertIn('1 more wait on a closed sub-series', self.out.getvalue())
+
     def test_a_named_sub_series_opens_without_the_rest_of_its_family(self):
         rl, other = 'g1-ml-apprentissageparrenforcement', 'g2-ml-agentsdonnees'
         for gid in (rl, other):
