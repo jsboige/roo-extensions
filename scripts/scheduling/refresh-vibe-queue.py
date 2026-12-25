@@ -338,6 +338,10 @@ si le markdown qui precede ou suit commente deja la sortie, reecrire celui-la.
 Verite avant volume : chaque affirmation se verifie dans le code ou la sortie
 affichee. Une phrase fausse ou inventee est pire qu'une lecture courte. Aucun
 remplissage, aucune phrase qui vaudrait pour n'importe quel carnet.
+Avant le commit, relire chaque lecture phrase par phrase contre le code : une
+cause (« parce que », « d'ou », « si bien que ») doit se lire dans le code, sinon
+enoncer le fait sans cause ; verifier le nom de chaque grandeur (moyenne,
+mediane, quantile, ecart-type) et son unite (par assure, par an, par essai).
 Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
 prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
 tirage non seede. Une simulation non seedee se lit par sa tendance.
