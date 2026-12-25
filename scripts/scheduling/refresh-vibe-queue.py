@@ -892,6 +892,9 @@ CONTRACTS = {
             # l'ordre du dispatch ai-01 c0420 (Probas d'abord, puis ML/RL).
             "floor_payload": PAYLOAD_DENSITY_FLOOR,
             "first": ("Probas", "ML/ApprentissageParRenforcement"),
+            # Une PR = les carnets SOUS LE PLANCHER d'un dossier de serie
+            # (corps #13410) : un run sur un carnet au-dessus n'est pas livrable.
+            "floor_only": True,
             # ROUVERT cote source le 2026-10-07 (frozen_campaigns.py :
             # "#13410 est ROUVERT par decision user (07/10)" ; l'umbrella
             # #11601 reste seul gele). Le drapeau `frozen` porte ici du 25/09
@@ -1821,9 +1824,13 @@ def main():
             continue
         low = {p: f for p, f in free.items()
                if contract.get("floor_payload") and str(f[0]).startswith(FLOOR_MARK)}
+        rest = {p: f for p, f in free.items() if p not in low}
+        if contract.get("floor_only") and rest:
+            print("#%d: %d carnet(s) au-dessus du plancher hors contrat de livraison"
+                  % (issue, len(rest)))
+            rest = {}
         batches = [(low, contract.get("floor_payload"), 1),
-                   ({p: f for p, f in free.items() if p not in low},
-                    contract.get("payload"), contract.get("max_files"))]
+                   (rest, contract.get("payload"), contract.get("max_files"))]
         first = contract.get("first", ())
         rank = lambda name: next((i for i, p in enumerate(first) if name.startswith(p)), len(first))
         for subset, payload, max_files in batches:

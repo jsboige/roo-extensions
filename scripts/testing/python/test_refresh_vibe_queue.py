@@ -2269,15 +2269,13 @@ class TestFloorGrains(unittest.TestCase):
             with io.open(queue, encoding="utf-8") as fh:
                 grains = json.load(fh)["grains"]
         targets = [sorted(rvq.payload_paths(g)) for g in grains]
+        # Probas/Causalite/gap is above the floor: no grain, it cannot be delivered
         self.assertEqual(targets, [[base + "Probas/Fondations/low-a.ipynb"],
                                    [base + "Probas/Fondations/low-b.ipynb"],
                                    [base + "ML/ApprentissageParRenforcement/low.ipynb"],
-                                   [base + "GameTheory/low.ipynb"],
-                                   [base + "Probas/Causalite/gap.ipynb"]])
-        self.assertEqual([bool(g.get("plancher")) for g in grains], [True] * 4 + [False])
+                                   [base + "GameTheory/low.ipynb"]])
+        self.assertEqual([bool(g.get("plancher")) for g in grains], [True] * 4)
         self.assertIn("reecrire les lectures", grains[0]["payload"])
-        self.assertIn("* gap.ipynb : x1", grains[4]["payload"])
-        self.assertNotIn("reecrire les lectures", grains[4]["payload"])
 
 
 if __name__ == "__main__":
