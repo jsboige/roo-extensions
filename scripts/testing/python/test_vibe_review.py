@@ -267,5 +267,21 @@ class Applied(unittest.TestCase):
         self.assertEqual(info['refused'], 0)
 
 
+class Named(unittest.TestCase):
+    def test_a_grain_the_ledger_does_not_hold_yet_is_said_and_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = os.path.join(tmp, 'ledger.json')
+            with open(ledger, 'w', encoding='utf-8') as fh:
+                json.dump({'grains': {}}, fh)
+            org = mock.Mock(cfg={'relay_state': tmp, 'runtime': tmp, 'ledger': ledger})
+            organ = mock.Mock(Landing=lambda cfg: org, TARGET_REF='origin/main')
+            out = io.StringIO()
+            with mock.patch.dict(sys.modules, {'vibe_landing': organ}), mock.patch('sys.stdout', out):
+                code = rv.main(['g9-unknown'])
+        self.assertEqual(code, 1)
+        self.assertIn('g9-unknown: NOT REVIEWED - not in the landing ledger', out.getvalue())
+        self.assertIn('0 grain(s) to review', out.getvalue())
+
+
 if __name__ == '__main__':
     unittest.main()
