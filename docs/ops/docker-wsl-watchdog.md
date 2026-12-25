@@ -33,7 +33,7 @@ When issues are detected, it automatically attempts recovery by:
 - `-LogPath`: Docker log path (auto-detected)
 - `-WatchdogLogPath`: Output log path
 - `-Verbose`: Detailed output
-- `-DryRun`: logs every recovery action as `DRYRUN` and executes none of it (no `Stop-Service`, no HNS restart, no `wsl --shutdown`)
+- `-DryRun`: logs every recovery action as `DRYRUN` and executes none of it (no `Stop-Service`, no HNS restart, no `wsl --shutdown`). The summary says that nothing was done, and no alert is sent
 
 ### 2. Setup Script
 `scripts/windows/setup-docker-watchdog.ps1`

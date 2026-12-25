@@ -269,7 +269,7 @@ if (-not $switchHealthy) {
         $actionTaken += "HNS service restarted"
 
         # Check if that fixed the issue
-        Start-Sleep -Seconds 10
+        if (-not $DryRun) { Start-Sleep -Seconds 10 }
         if (Test-WSLSwitchHealth) {
             Write-WatchdogLog "WSL switch recovered after HNS restart" "INFO"
         } else {
@@ -290,7 +290,10 @@ if (-not $switchHealthy) {
 }
 
 # Log results
-if ($needsAction) {
+if ($needsAction -and $DryRun) {
+    # A dry run did nothing: it neither claims an action nor alerts the dashboard.
+    Write-WatchdogLog "DRYRUN: nothing was done, no alert sent. A real run would have reported: $($actionTaken -join '; ')" "WARN"
+} elseif ($needsAction) {
     Write-WatchdogLog "ACTION TAKEN: $($actionTaken -join '; ')" "ERROR"
     Send-DashboardAlert "Docker/WSL watchdog triggered: $($actionTaken -join '; ')"
 } else {

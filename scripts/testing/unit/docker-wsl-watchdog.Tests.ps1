@@ -180,6 +180,11 @@ Describe 'test-docker-watchdog.ps1 - the bench passes -DryRun (all platforms)' {
         $mutated | Should -Not -Be $benchText -Because 'the bench no longer spells the call this way: update the mutation'
         Test-CallPassesDryRun (Get-BenchCall $mutated) | Should -BeFalse
     }
+
+    It 'the check made by the installer carries -DryRun too' {
+        $setup = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../../windows/setup-docker-watchdog.ps1')
+        Test-CallPassesDryRun (Get-BenchCall $setup) | Should -BeTrue
+    }
 }
 
 Describe 'docker-wsl-watchdog.ps1 - behaviour (Windows, child process with shadowed cuts)' {
@@ -246,6 +251,9 @@ else { & $Watchdog -LogPath $fake -WatchdogLogPath $log }
         $run.Log | Should -Match 'DRYRUN: Restart-Service hns'
         $run.Log | Should -Match 'DRYRUN: wsl --shutdown'
         $run.Log | Should -Not -Match 'Stopping com\.docker\.service|WSL shutdown command executed'
+        # The summary must not claim an action that a dry run did not take.
+        $run.Log | Should -Match 'DRYRUN: nothing was done, no alert sent'
+        $run.Log | Should -Not -MatchExactly 'ACTION TAKEN|ALERT SENT'
     }
 
     It 'control: WITHOUT -DryRun the same run reaches every cutting command (the instrument sees them)' -Skip:(-not $onWindows) {
@@ -255,5 +263,6 @@ else { & $Watchdog -LogPath $fake -WatchdogLogPath $log }
         $run.Calls | Should -Contain 'Start-Service -Name com.docker.service -ErrorAction Stop'
         $run.Calls | Should -Contain 'Restart-Service -Name hns -Force -ErrorAction Stop'
         $run.Calls | Should -Contain 'wsl --shutdown'
+        $run.Log | Should -Match 'ACTION TAKEN: Docker service restarted'
     }
 }
