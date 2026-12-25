@@ -52,15 +52,24 @@ def tool(path, cwd=RELAY):
     interpreter answered exit 2 "can't open file" and every relay of the day was refused with no
     reason in its log. A known path that is no longer there resolves to the ONE tracked file of
     the same name under scripts/. None or several: the path comes back unchanged, the call fails
-    on its own and the line printed here names the cause."""
+    on its own and the line printed here names the cause. Without a checkout there is nothing to
+    resolve against: the path comes back as written, unrecorded."""
+    if not os.path.isdir(cwd):
+        return path
     key = (cwd, path)
     if key not in _TOOLS:
         found = path
         if not os.path.exists(os.path.join(cwd, path)):
             name = os.path.basename(path)
-            ls = subprocess.run(['git', 'ls-files', '--', f':(glob)scripts/**/{name}'], cwd=cwd,
-                                capture_output=True, text=True, encoding='utf-8', errors='replace')
-            same = [l for l in ls.stdout.splitlines() if os.path.basename(l) == name]
+            try:
+                # Popen, not run(): this lookup is the resolver's own, not one of the relay's commands
+                with subprocess.Popen(['git', 'ls-files', '--', f':(glob)scripts/**/{name}'], cwd=cwd,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                      encoding='utf-8', errors='replace') as ls:
+                    listed = ls.communicate()[0]
+            except OSError:
+                listed = ''
+            same = [l for l in listed.splitlines() if os.path.basename(l) == name]
             if len(same) == 1:
                 found = same[0]
                 print(f'tool moved: {path} -> {found}')

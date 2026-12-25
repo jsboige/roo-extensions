@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCHED = os.path.join(HERE, '..', '..', 'scheduling')
@@ -91,6 +92,18 @@ class ToolPathTests(unittest.TestCase):
         self.assertEqual((got, said), (cmd, ''))
         got, _ = self.said(relay.with_tools, [sys.executable, OLD, '--paths', 'scripts/x.ipynb', NEW], self.tmp)
         self.assertEqual(got, [sys.executable, NEW, '--paths', 'scripts/x.ipynb', NEW])
+
+    def test_without_a_checkout_the_path_comes_back_as_written(self):
+        # a CI runner has no relay checkout: nothing to resolve against, nothing raised, nothing said
+        got, said = self.said(relay.tool, OLD, os.path.join(self.tmp, 'absent'))
+        self.assertEqual((got, said), (OLD, ''))
+
+    def test_the_lookup_does_not_spend_a_command_of_the_relay(self):
+        # CI, 25/12: the lookup went through subprocess.run and ate the answer a test had queued for the tool
+        with mock.patch.object(relay.subprocess, 'run') as run:
+            got, _ = self.said(relay.tool, OLD, self.tmp)
+        self.assertEqual(got, NEW)
+        run.assert_not_called()
 
 
 if __name__ == '__main__':
