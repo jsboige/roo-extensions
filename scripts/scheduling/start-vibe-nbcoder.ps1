@@ -10,9 +10,13 @@
     scheduler's state directory, so a tick can die or be skipped without losing a grain: the
     drivers are detached and the next tick adopts them.
 
+    The scheduler runs the claim script and the guards found in the -CoursIA clone, so each tick
+    first moves that clone to origin/main, detached: its branches stay where they are.
+
     A tick launches nothing new when: the STOP file exists, the disk is under -MinFreeGB, the
-    bridge does not answer, or the plan is used at -MaxPlanPct or more. Grains in flight always
-    go on, and the scheduler still collects their results.
+    bridge does not answer, the plan is used at -MaxPlanPct or more, or the clone cannot be moved
+    (local changes, fetch or switch failed). Grains in flight always go on, and the scheduler
+    still collects their results.
 
     Exit codes: 0 = tick done; 1 = a precondition of the seat is broken (see the log);
     otherwise the scheduler's own code.
@@ -59,6 +63,18 @@ function Test-Bridge {
     catch { return $false }
 }
 
+# returns why the clone could not be brought to origin/main, or nothing
+function Update-Clone {
+    $ErrorActionPreference = 'Continue'     # git writes its warnings on stderr
+    $changed = git -C $CoursIA status --porcelain --untracked-files=no
+    if ($LASTEXITCODE) { return 'the CoursIA clone cannot be read' }
+    if ($changed) { return 'the CoursIA clone has local changes' }
+    git -C $CoursIA fetch -q origin main
+    if ($LASTEXITCODE) { return 'the CoursIA clone cannot fetch origin/main' }
+    git -C $CoursIA switch -q --detach origin/main
+    if ($LASTEXITCODE) { return 'the CoursIA clone cannot move to origin/main' }
+}
+
 $python = (Get-Command python -ErrorAction SilentlyContinue).Source
 foreach ($p in @($python, $harness, $queue, $CoursIA)) {
     if (-not $p -or -not (Test-Path $p)) { Write-Tick "BLOCKED: missing $p (python, harness, queue or CoursIA clone)"; exit 1 }
@@ -85,6 +101,13 @@ $drive = (Get-Item $WorktreeRoot).PSDrive
 $freeGB = [math]::Floor($drive.Free / 1GB)
 if ($freeGB -lt $MinFreeGB) { $hold += "disk $($drive.Name): $freeGB GB free < $MinFreeGB" }
 if (-not $DryRun -and -not (Test-Bridge)) { $hold += 'the bridge does not answer' }
+if (Test-Path "$CoursIA/.git") {
+    if ($DryRun) { Write-Tick 'DRY-RUN: the CoursIA clone would be moved to origin/main' }
+    else {
+        $stale = Update-Clone
+        if ($stale) { $hold += $stale }
+    }
+}
 # /usage is answered by the client itself: no model call
 $usage = & $python -X utf8 "$repo/scripts/scheduling/vibe-acp-driver.py" --cwd $CoursIA --prompt '/usage' --timeout 90 2>&1 | Out-String
 if ($usage -match 'plan:\s*(\d+)\s*%') {
