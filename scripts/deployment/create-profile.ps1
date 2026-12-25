@@ -1,4 +1,4 @@
-# Script de création de profils pour les modes personnalisés Roo
+﻿# Script de création de profils pour les modes personnalisés Roo
 # Ce script permet de créer un nouveau profil avec un nom, une description et un modèle par défaut,
 # ainsi que des surcharges pour certains modes spécifiques
 

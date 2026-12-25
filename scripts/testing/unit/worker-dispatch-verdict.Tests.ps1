@@ -1,4 +1,4 @@
-# Tests unitaires — verdict de recevabilité d'une issue au vu de ses derniers
+﻿# Tests unitaires — verdict de recevabilité d'une issue au vu de ses derniers
 # commentaires (#5155, producteur : start-claude-worker.ps1)
 #
 # Constat : la boucle de commentaires du worker journalisait « éligible » AU

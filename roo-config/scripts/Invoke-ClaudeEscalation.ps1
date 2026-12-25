@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Escalade automatiquement vers Claude Code quand Roo est bloqué.
 

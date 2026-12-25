@@ -1,4 +1,4 @@
-# Profil PowerShell 7+ (Core) Standardisé
+﻿# Profil PowerShell 7+ (Core) Standardisé
 # Généré par Roo Code - ID Correction: SYS-003-ENVIRONMENT
 # Date: 2025-10-30
 

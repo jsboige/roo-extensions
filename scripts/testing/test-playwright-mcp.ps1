@@ -1,4 +1,4 @@
-# Script de test pour le MCP Playwright
+﻿# Script de test pour le MCP Playwright
 # Test la connexion et les fonctionnalités de base
 
 Write-Host "🎭 Test du MCP Playwright - $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')" -ForegroundColor Cyan

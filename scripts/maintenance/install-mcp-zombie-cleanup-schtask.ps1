@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Installe la scheduled task 'MCP-Stdio-Zombie-Cleanup' (utilisateur courant, daily 03:15).
 

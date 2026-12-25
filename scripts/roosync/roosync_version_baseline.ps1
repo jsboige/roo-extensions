@@ -1,4 +1,4 @@
-#requires -Version 5.1
+﻿#requires -Version 5.1
 <#
 .SYNOPSIS
     Script PowerShell autonome pour versionner la baseline RooSync avec tags Git

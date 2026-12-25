@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 <#
 .SYNOPSIS
     Sync open GitHub issues to Project #67 (RooSync Multi-Agent Tasks).

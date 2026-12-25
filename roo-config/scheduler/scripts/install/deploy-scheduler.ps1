@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # Script de Déploiement/Désactivation du RooScheduler
 # Version: 1.0.0
 # Description: Configure le scheduler pour la machine locale

@@ -1,4 +1,4 @@
-# Script de test des outils de synchronisation RooSync
+﻿# Script de test des outils de synchronisation RooSync
 # Auteur: Roo AI
 # Date: 2025-10-17
 

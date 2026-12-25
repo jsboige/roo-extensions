@@ -1,4 +1,4 @@
-# Guide interactif pour le déploiement des modes simple et complex sur Windows
+﻿# Guide interactif pour le déploiement des modes simple et complex sur Windows
 # Ce script guide l'utilisateur à travers les étapes de déploiement des modes
 # en appliquant les recommandations du rapport final
 

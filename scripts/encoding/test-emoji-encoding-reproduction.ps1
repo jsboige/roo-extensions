@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ==============================================================================
 # Script: test-emoji-encoding-reproduction.ps1
 # Description: Test de reproduction des problèmes d'encodage d'emojis sur Windows 11

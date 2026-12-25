@@ -1,4 +1,4 @@
-# E2E Tests for RooSync Environment Variables Standardization
+﻿# E2E Tests for RooSync Environment Variables Standardization
 # SDDD Phase 3 - P0-2 Correction
 
 # Configuration de l'environnement avec variables standardisées

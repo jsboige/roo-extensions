@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ==============================================================================
 # Script: test-powershell7.ps1
 # Description: Tests d'encodage pour PowerShell 7+ (Cross-platform)

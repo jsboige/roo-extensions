@@ -1,4 +1,4 @@
-# Unit tests - the phantom-pointer reset refuses a submodule that carries local work (#5386 point 3)
+﻿# Unit tests - the phantom-pointer reset refuses a submodule that carries local work (#5386 point 3)
 #
 # Decision (ai-01, 18/12, issue comment 7825648792): the remise-en-place of
 # Reset-PhantomSubmodulePointers ends in `reset --hard`, which preserves the
