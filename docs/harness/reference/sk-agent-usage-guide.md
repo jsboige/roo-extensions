@@ -50,7 +50,7 @@ Conséquence pratique pour un siège hors LAN : utilisez les agents **swift et o
 
 ## Limites connues (mesurées, #4085)
 
-1. **`ok:true` dans `usage.jsonl` = « une réponse a été rendue », pas « le modèle a réussi ».** web1 a mesuré des appels `ok:true` dont le contenu était `error: OpenAIChatCompletion`. Lisez la réponse, pas le seul indicateur.
+1. **`ok` dans `usage.jsonl`** : depuis ms#2246 (18/12 ; conteneur `:8100` rechargé le 25/12), une réponse qui porte un `error` non vide ou `status: "error"` est journalisée `ok:false` avec son `error` — vérifié sur un délai dépassé réel. Les lignes plus anciennes comptent ces échecs en `ok:true`. `end_conversation` et `install_libreoffice` rendent encore leurs échecs en texte brut, donc `ok:true`. `ok:true` ne dit rien de la **qualité** : lisez la réponse.
 2. **`review_pr(tier=1)` avec un agent surchargé n'injecte pas le diff** (ai-01, 06/10) — et `fast-reviewer` (cloud) a timeout à 240 s. Préférez `call_agent` + diff collé.
 3. **Un agent outillé pour une revue de diff = 240 s de boucle d'outils insuffisantes** (po-2026, 07/10). Le profil utile en pré-review est un agent **sans outils**.
 4. **`owui-qwen3.6-35b` rend une réponse vide** sur un prompt de code moyen (ai-01, 06/10) — à instruire avec la lane vllm avant d'y compter.
