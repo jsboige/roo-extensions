@@ -484,15 +484,34 @@ def twin_pairs():
     return _TWINS
 
 
+MIGRATION_PAIRS = 25
+
+
+def registry_migrations(held):
+    """Open PRs that touch the registry of more than MIGRATION_PAIRS pairs: a change of layout, not work on a pair
+    (CoursIA#32023 moves all of them). main keeps receiving attestations while such a PR is open and its author
+    carries them over, so its registry files hold nothing; its notebooks still do."""
+    touched = collections.defaultdict(set)
+    for f, nums in held.items():
+        if f.startswith(TWIN_REGISTRY + '/'):
+            name = os.path.basename(f)
+            slug = os.path.basename(os.path.dirname(f)) if re.match(r'\d{4}-20', name) else name
+            for n in nums:
+                touched[n].add(slug.removesuffix('.yaml'))
+    return {n for n, slugs in touched.items() if len(slugs) > MIGRATION_PAIRS}
+
+
 def twin_holds(path, held):
     """Open PRs that touch the twin pair of `path` (another of its twins or its attestation dir)."""
-    prs = set()
+    prs, migrations = set(), registry_migrations(held)
     for slug, pair in twin_pairs().items():
         if path not in pair['sides']:
             continue
         for f, nums in held.items():
-            if (f.startswith(TWIN_REGISTRY + '/') and f'/{slug}/' in f) or (f in pair['sides'] and f != path):
+            if f in pair['sides'] and f != path:
                 prs.update(nums)
+            elif f.startswith(TWIN_REGISTRY + '/') and f'/{slug}/' in f:
+                prs.update(set(nums) - migrations)
     return sorted(prs)
 
 

@@ -50,7 +50,11 @@ Describe 'Vibe queue multi-contrats (#16472, #13410)' {
 
         It 'main() passe la taille du contrat à plan() (le moule FLOOR=10 n exprime pas #13410)' {
             $refresher | Should -Match 'floor=contract\.get\("floor"\)'
-            $refresher | Should -Match 'max_files=contract\.get\("max_files"\)'
+            # La taille du contrat vaut pour le lot courant ; les carnets sous le
+            # plancher partent un par grain.
+            $refresher | Should -Match 'contract\.get\("payload"\), contract\.get\("max_files"\)'
+            $refresher | Should -Match 'max_files=max_files,'
+            $refresher | Should -Match '\(low, contract\.get\("floor_payload"\), 1\)'
         }
 
         It 'le payload #13410 porte les garde-fous éditoriaux de l incident 02/09 (30/41 accents détruits)' {

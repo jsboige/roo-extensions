@@ -266,54 +266,106 @@ N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule
 CHECKPOINT-COMMIT obligatoire, puis rapport : scan avant/apres par fichier (0 attendu), FPs documentes (heading + motif), before/after des demotions hors liste curatee, git status, liste des fichiers touches."""
 
 
-PAYLOAD_DENSITY = """[WAKE-VIBE] {gid} (densite #13410, fournee dimensionnee sur re-scan frais)
+PAYLOAD_DENSITY = """[WAKE-VIBE] {gid} (densite #13410, sorties de demonstration sans lecture)
 baseSha: {base}
 targetPath:
 {targets}
 worktree: {worktree}
 branch: {branch}
 
-Mission : combler le deficit de densite pedagogique REEL des notebooks de
-targetPath (mesurable par `python scripts/notebook_tools/pedagogy_density.py
-<fichier>`), en appliquant les regles de REDRESSEMENT
-#17040 (reouverture du 2026-10-07) :
-- AU PLUS UNE cellule markdown de lecture par sortie de code (consolider,
-  JAMAIS empiler) ; la lecture est placee IMMEDIATEMENT apres la cellule de
-  code qu'elle explique.
-- Le seuil 1200 chars est un REPERE de mesure, PAS une cible : ne jamais
-  ajouter de prose de remplissage pour l'atteindre.
-- Une LECTURE ANCREE explique le resultat d'une cellule de code DEMONSTRATION
-  deja executee (output commite), 1-2 phrases, en francais : ce que la sortie
-  SIGNIFIE, pas ce qu'elle est censee montrer. Elle ne recopie pas la sortie,
-  qui est juste au-dessus.
-- Chiffres (tete de #13410, regle C.5) : un nombre se cite seulement s'il ne
-  changera pas a la prochaine re-execution ET si le propos en a besoin
-  (structurel, deterministe ou seede). Jamais en prose : version (« .NET
-  10.0.14 »), empreinte, chemin, temps (« 21 s »), tirage non seede ; dire
-  plutot ce que la valeur montre.
-- Supprimer le remplissage inutile rencontre dans le perimetre (paraphrase
-  de la sortie, doublons, valeurs fabriquees, narration d'exercice).
+Sorties SANS lecture (id de la cellule de code), mesurees sur la base :
+{cells}
 
-GARDE-FOUX EDITORIAUX NON NEGOCIABLES (incident 02/09, 30/41 accents
-detruits) :
-- UTF-8 sans repli ASCII : accents conserves a l'octet pres.
-- `source` conserve en forme liste : JAMAIS re-serialise liste -> chaine.
-- Markdown-only : cellules code, outputs, execution_count, metadata et IDs
-  byte-identiques (aucune re-serialisation generale).
-- AUCUNE re-execution du notebook.
-- Ne JAMAIS narrer la sortie d'une cellule d'EXERCICE (detect_solution_leaks
-  doit rester a 0) : lire les cellules de demonstration, pas celles ou
-  l'eleve doit travailler.
-- Ne JAMAIS fabriquer un chiffre : une lecture s'appuie sur la sortie
-  commitee ou elle n'existe pas.
-- Auto-controle avant commit : `python scripts/notebook_tools/check_split_reading_cells.py <fichier>`
-  doit rendre 0 finding, et `python scripts/notebook_tools/scan_quant_classify.py --notebook <fichier>`
-  avant/apres : comptes MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
+Mission : ajouter exactement une LECTURE ANCREE apres chacune de ces cellules, et
+RIEN d'autre : ne modifier, deplacer ni supprimer aucune cellule existante. Regles
+#17040 : AU PLUS UNE cellule markdown par sortie de code, placee immediatement
+apres elle. Le seuil 1200 (`pedagogy_density.py`) est un repere, PAS une cible.
 
-INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, toute commande GPU, tout fichier hors targetPath, toute ecriture dans D:/dev/CoursIA (le seul lieu d'ecriture est le worktree ci-dessus).
-N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule le budget) : Python io.open uniquement.
+Une lecture ouvre par un titre `### Lecture ...` (le garde de positionnement ne
+voit que les titres), puis 1 a 3 phrases en francais : ce que la sortie SIGNIFIE et
+ce qu'elle ne permet pas de conclure. Lire le code de la cellule d'abord. Elle ne
+recopie pas la sortie.
+Lire aussi le markdown qui PRECEDE et qui SUIT la cellule : s'il dit deja ce que
+la lecture dirait (memes chiffres ou meme constat, meme sous un titre de
+section), ne rien ajouter et le dire dans le rapport : un doublon est pire qu'un
+manque.
+Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
+prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
+tirage non seede. Ne JAMAIS fabriquer un chiffre.
+Cellule d'EXERCICE : ne rien ecrire (detect_solution_leaks reste a 0), meme si
+elle est listee ; le dire dans le rapport.
 
-CHECKPOINT-COMMIT obligatoire, puis rapport : densite et comptes quant avant/apres par fichier (repere 1200, pas une cible), lectures ajoutees (nombre + cellule ancre), git status, liste des fichiers touches."""
+GARDE-FOUX :
+- UTF-8 sans repli ASCII ; `source` en forme liste ; nouvelle cellule : `id`
+  unique, `metadata` vide.
+- `git diff --numstat` : 0 suppression. Un json.dump du fichier entier peut
+  reindenter `metadata.coursia` : inserer le texte est plus sur.
+- AUCUNE re-execution.
+- Auto-controle : `python scripts/notebook_tools/check_split_reading_cells.py
+  <fichier>` (0 finding), et `scan_quant_classify.py --notebook <fichier>` avant et
+  apres : MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
+
+INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, GPU, tout fichier hors
+targetPath, toute ecriture dans D:/dev/CoursIA. Pas d'outil fs/read_file (refuse
+hors sandbox) : Python io.open.
+
+CHECKPOINT-COMMIT obligatoire, puis rapport : lectures ajoutees (id d'ancrage),
+numstat, sortie des controles, cellules listees laissees sans lecture et pourquoi."""
+
+
+PAYLOAD_DENSITY_FLOOR = """[WAKE-VIBE] {gid} (densite #13410, carnet sous le plancher : reecrire les lectures)
+baseSha: {base}
+targetPath:
+{targets}
+worktree: {worktree}
+branch: {branch}
+
+Carnet sous le plancher de densite. Le seuil 1200 (`pedagogy_density.py`) est un
+diagnostic, PAS une cible. Geste par carnet :
+{cells}
+
+Mission : pour chaque cellule markdown qui lit une sortie (le plus souvent titree
+`### Lecture`), lire le code ET la sortie de la cellule au-dessus, puis reecrire
+la lecture si elle paraphrase la sortie ou reste generale. Une bonne lecture dit,
+en 3 a 6 phrases : ce que le resultat signifie pour le probleme pose, par quel
+mecanisme du code il arrive, et ce qu'il ne permet PAS de conclure. Garder chaque
+fait juste deja present. Une lecture deja solide reste telle quelle (le dire dans
+le rapport), comme celle d'une cellule d'initialisation (imports, chargement).
+Une lecture a ajouter (ids listes ci-dessus seulement) est une cellule `### Lecture
+...` placee immediatement apres sa cellule de code, `id` unique, `metadata` vide ;
+si le markdown qui precede ou suit commente deja la sortie, reecrire celui-la.
+
+Verite avant volume : chaque affirmation se verifie dans le code ou la sortie
+affichee. Une phrase fausse ou inventee est pire qu'une lecture courte. Aucun
+remplissage, aucune phrase qui vaudrait pour n'importe quel carnet.
+Avant le commit, relire chaque lecture phrase par phrase contre le code : une
+cause (« parce que », « d'ou », « si bien que ») doit se lire dans le code, sinon
+enoncer le fait sans cause ; verifier le nom de chaque grandeur (moyenne,
+mediane, quantile, ecart-type) et son unite (par assure, par an, par essai).
+Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
+prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
+tirage non seede. Une simulation non seedee se lit par sa tendance.
+Exercices : ne rien ecrire qui donne une solution (detect_solution_leaks a 0).
+
+GARDE-FOUX :
+- Aucune cellule supprimee ni deplacee ; les `id` existants restent identiques ;
+  aucune cellule ajoutee hors des ids listes.
+- Cellules de code et sorties strictement inchangees ; AUCUNE re-execution.
+- Seul le `source` des cellules de lecture change (forme liste, meme indentation
+  JSON que le fichier). Verifier avec `git diff` qu'aucune autre ligne ne bouge
+  (`metadata` comprise) ; sinon remplacer le texte en place.
+- UTF-8 avec accents, sans repli ASCII.
+- Auto-controle : `python scripts/notebook_tools/check_split_reading_cells.py
+  <fichier>` (0 finding), et `scan_quant_classify.py --notebook <fichier>` avant et
+  apres : MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
+
+INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, GPU, tout fichier hors
+targetPath, toute ecriture dans D:/dev/CoursIA. Pas d'outil fs/read_file (refuse
+hors sandbox) : Python io.open.
+
+CHECKPOINT-COMMIT obligatoire, puis rapport : pour chaque lecture reecrite, son
+id, ce qu'elle disait, ce que la reecriture ajoute ; les lectures ajoutees ; les
+lectures laissees et pourquoi ; sortie des controles."""
 
 
 PAYLOAD_TELLC = """[WAKE-VIBE] {gid} (citations #17712, fournee dimensionnee sur re-scan frais)
@@ -507,11 +559,120 @@ def _repo_relative(path, wt):
     return rel
 
 
+#: Sortie qui ne decrit que l'environnement : une lecture n'y serait que remplissage.
+_ENV_OUTPUT = re.compile(r"\s*(\.NET \d|Python \d|rustc \d|Lean \(version)")
+_TIMING = re.compile(r"\d\s*(ms|s|min)\b")
+_EXERCISE_CODE = re.compile(r"(?im)^\s*(#|//|--)\s*(exercice|exercise)|\bTODO\b")
+_PROGRESS = re.compile(r"\d+%\|")
+_IMPORTS = re.compile(r"(?m)^\s*(import|from|using|open|#r)\s")
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_REFERS = re.compile(r"(?i)\b(sortie|lecture|tableau|figure|graphique|courbe|histogramme|barres|affich|imprim)")
+#: Message de mise en place (« organe charge depuis ... », « Estimateurs prets : »).
+_READY = re.compile(r"(?i)^.{0,80}?\b(charg[eé]e?s? depuis|pr[eê]te?s?\s*:|initialis[eé]e?s?\b)")
+
+
+def _first_line(cell):
+    return "".join(cell.get("source") or "").lstrip().split("\n", 1)[0]
+
+
+def _numbers(text):
+    """Nombres assez distinctifs (decimaux ou >= 3 chiffres), virgule ramenee au point."""
+    return {n.replace(",", ".") for n in _NUMBER.findall(text)
+            if "," in n or "." in n or len(n) >= 3}
+
+
+def _reads(markdown, output):
+    """La cellule markdown qui suit lit-elle deja la sortie ? Les carnets ouvrent
+    souvent leur lecture par un titre de section (« ## 4. Confronter les
+    coefficients ») : un tel titre vaut lecture si le texte reprend deux nombres
+    de la sortie ou la designe au debut."""
+    head = _first_line(markdown)
+    if "xercice" in head:
+        return False
+    if not re.match(r"#{1,2} ", head):
+        return True
+    body = "".join(markdown.get("source") or "")
+    return len(_numbers(body) & _numbers(output)) >= 2 or bool(_REFERS.search(body[:400]))
+
+
+def _cell_output(cell):
+    """(texte, riche) des sorties commitees ; une erreur ne se lit pas, et le
+    flux stderr (avertissements, barres de progression) n'est pas un resultat."""
+    texts, rich = [], False
+    for out in cell.get("outputs") or []:
+        if out.get("output_type") == "error":
+            return "", False
+        if out.get("name") == "stderr":
+            continue
+        data = out.get("data") or {}
+        if (any(k.startswith("image/") for k in data)
+                or "<table" in "".join(data.get("text/html") or "")):
+            rich = True
+        text = out.get("text") or data.get("text/plain") or ""
+        texts.append("".join(text))
+    return "".join(texts), rich
+
+
+def uncovered_outputs(nb):
+    """Ids des cellules de code de DEMONSTRATION dont la sortie n'a aucune lecture.
+
+    Ecarte les exercices (marqueur dans le code, ou titre « Exercice » juste
+    avant), les sorties d'erreur, d'environnement, de chronometrage seul, de
+    mise en place (courtes, ou courtes d'une cellule d'imports), et les cellules
+    suivies d'une autre cellule de code (la lecture d'une serie va apres la
+    derniere). La lecture est la cellule markdown qui suit, voir `_reads`.
+    """
+    cells = nb.get("cells") or []
+    found = []
+    for i, cell in enumerate(cells):
+        if cell.get("cell_type") != "code" or not cell.get("outputs"):
+            continue
+        after = cells[i + 1] if i + 1 < len(cells) else {}
+        if after.get("cell_type") == "code":
+            continue
+        text, rich = _cell_output(cell)
+        if after.get("cell_type") == "markdown" and _reads(after, text):
+            continue
+        source = "".join(cell.get("source") or "")
+        if _EXERCISE_CODE.search(source):
+            continue
+        statements = [line for line in source.splitlines()
+                      if line.strip() and not line.lstrip().startswith(("#", "//", "--"))]
+        if statements and all(_IMPORTS.match(line) for line in statements):
+            continue
+        before = cells[i - 1] if i else {}
+        if before.get("cell_type") == "markdown":
+            head = _first_line(before)
+            if head.startswith("#") and "xercice" in head:
+                continue
+        if not rich:
+            lines = [line for line in text.splitlines()
+                     if line.strip() and not _PROGRESS.search(line)]
+            body = "\n".join(lines).strip()
+            short = len(lines) <= 2 and len(body) < 200
+            if (len(body) < 80 or _ENV_OUTPUT.match(body)
+                    or (len(lines) <= 3 and _READY.match(body))
+                    or (short and (_TIMING.search(body) or _IMPORTS.search(source)))):
+                continue
+        found.append(cell.get("id") or "#%d" % i)
+    return found
+
+
+#: Prefixe de finding d'un carnet sous le plancher de densite (#13410).
+FLOOR_MARK = "sous-plancher "
+
+
 def scan_pedagogy_density(wt):
-    """{path: [unite]} ou l'unite du contrat #13410 est le NOTEBOOK sous le
-    seuil — pas un finding denombrable. pedagogy_density.py est advisory par
-    design : sa sortie JSON below_threshold EST le stock ; les exemptions
-    (kinds hors corpus, setup) y sont deja soustraites par le scanner.
+    """{path: [unite]} ou l'unite du contrat #13410 est le NOTEBOOK : sous le
+    plancher de densite (finding prefixe FLOOR_MARK, meme sans sortie a lire),
+    ou portant au moins une sortie sans lecture. La population jugee est tout ce
+    que pedagogy_density.py juge (below_threshold + ok, exemptions deja
+    soustraites). Le corps de l'Epic demande les carnets sous le plancher d'une
+    sous-serie, lectures faibles reecrites (« une sortie a une lecture ») : ne
+    viser que les sorties sans lecture laissait hors file, le 25/12, les carnets
+    sous 1200 dont chaque sortie a deja une lecture courte (Actuariat C#). Les ids
+    des sorties a lire suivent « sans-lecture= » et partent dans le message du
+    worker.
     Sans normalisation, la deconfliction ne soustrait RIEN et le groupement
     met toute la file dans la famille "dev" — mesure 18/09 sur le dry-run
     (333 libres, 0 soustrait).
@@ -520,10 +681,51 @@ def scan_pedagogy_density(wt):
     if not os.path.isfile(script):
         raise SystemExit("detecteur absent: %s" % script)
     data = json.loads(sh([sys.executable, script, "--json"], cwd=wt))
-    return {_repo_relative(v["path"], wt):
-            ["density=%s/%s cellules=%s" % (v.get("density"), v.get("threshold"),
-                                            v.get("code_cells"))]
-            for v in (data.get("below_threshold") or [])}
+    below = data.get("below_threshold") or []
+    judged = below + (data.get("ok") or [])
+    low = {_repo_relative(v["path"], wt) for v in below}
+    found = {}
+    for v in judged:
+        path = _repo_relative(v["path"], wt)
+        with open(os.path.join(wt, path), encoding="utf-8-sig") as fh:
+            ids = uncovered_outputs(json.load(fh))
+        if ids or path in low:
+            found[path] = ["%sdensity=%s/%s cellules=%s sans-lecture=%s"
+                           % (FLOOR_MARK if path in low else "",
+                              v.get("density"), v.get("threshold"),
+                              v.get("code_cells"), ",".join(ids))]
+    print("#13410: %d carnets juges, %d sous le plancher, %d retenus"
+          % (len(judged), len(low), len(found)))
+    return found
+
+
+def uncovered_lines(chunk):
+    """Une ligne « * carnet : ids » par cible, apres le bloc targetPath (les
+    lecteurs de cibles s'arretent a `worktree:`)."""
+    return "\n".join(
+        "* %s : %s" % (path.rsplit("/", 1)[-1],
+                       findings[0].split("sans-lecture=", 1)[1].replace(",", ", "))
+        for path, findings in sorted(chunk.items())
+        if findings and "sans-lecture=" in findings[0])
+
+
+def floor_lines(chunk, pinned):
+    """Le geste par carnet sous le plancher : reecrire, et ajouter seulement aux
+    sorties sans lecture d'un carnet non epingle (un insert decale les indices
+    d'une spec rust_conformance)."""
+    lines = []
+    for path, findings in sorted(chunk.items()):
+        name = path.rsplit("/", 1)[-1]
+        ids = findings[0].split("sans-lecture=", 1)[1]
+        if path in pinned:
+            lines.append("* %s : reecriture seule, AUCUNE cellule ajoutee "
+                         "(carnet epingle par une spec)" % name)
+        elif ids:
+            lines.append("* %s : reecriture, et une lecture a ajouter apres : %s"
+                         % (name, ids.replace(",", ", ")))
+        else:
+            lines.append("* %s : reecriture seule, aucune cellule ajoutee" % name)
+    return "\n".join(lines)
 
 
 def tellc_family(path):
@@ -689,6 +891,14 @@ CONTRACTS = {
             "branch_prefix": "wt/mistral-hint-"},
     13410: {"scan": scan_pedagogy_density, "payload": PAYLOAD_DENSITY,
             "family_fn": density_directory, "floor": 1, "max_files": 2,
+            # Carnets sous le plancher : mission de reecriture, un carnet par
+            # grain, en tete de file. `first` : prefixes de sous-serie dans
+            # l'ordre du dispatch ai-01 c0420 (Probas d'abord, puis ML/RL).
+            "floor_payload": PAYLOAD_DENSITY_FLOOR,
+            "first": ("Probas", "ML/ApprentissageParRenforcement"),
+            # Une PR = les carnets SOUS LE PLANCHER d'un dossier de serie
+            # (corps #13410) : un run sur un carnet au-dessus n'est pas livrable.
+            "floor_only": True,
             # ROUVERT cote source le 2026-10-07 (frozen_campaigns.py :
             # "#13410 est ROUVERT par decision user (07/10)" ; l'umbrella
             # #11601 reste seul gele). Le drapeau `frozen` porte ici du 25/09
@@ -998,7 +1208,13 @@ def merged_branches(slug, branches):
 
     An unreadable lookup aborts refresh: an unknown delivery state must not
     be mistaken for an undelivered branch and used to regenerate work.
+
+    `head` must be `owner:branch`. Without the owner GitHub ignores the filter
+    and answers with every closed PR, so any merged one marked every queued
+    branch delivered (measured 2026-12-25: 291 of 291). Grain branches live in
+    the repo itself; a row for another branch means the filter was not applied.
     """
+    owner = slug.split("/", 1)[0]
     delivered = set()
     for b in sorted(branches):
         # Lot 7b (#4150) : REST par branche — `state=merged` n'existe pas en
@@ -1012,7 +1228,7 @@ def merged_branches(slug, branches):
         page = 1
         while True:
             out = sh(["gh", "api",
-                      "repos/%s/pulls?state=closed&head=%s&per_page=100&page=%d" % (slug, b, page)])
+                      "repos/%s/pulls?state=closed&head=%s:%s&per_page=100&page=%d" % (slug, owner, b, page)])
             try:
                 prs = json.loads(out)
             except ValueError as exc:
@@ -1022,6 +1238,8 @@ def merged_branches(slug, branches):
                     (p["merged_at"] is not None and not isinstance(p["merged_at"], str))
                     for p in prs):
                 raise ValueError("Invalid merged PRs for branch %s page %s" % (b, page))
+            if any((p.get("head") or {}).get("ref") != b for p in prs):
+                raise ValueError("head filter not applied for branch %s page %s" % (b, page))
             if any(p["merged_at"] for p in prs):
                 delivered.add(b)
                 break
@@ -1439,11 +1657,14 @@ def subtract_underivable(free, contract, pinned):
     - carnet de `pinned`, seulement pour un contrat `cell_inserts` : la spec
       rust_conformance epingle des indices de cellule, un insert les decale et
       rougit main apres fusion. Les contrats d'edition en place (tables,
-      hierarchie, citations) ne changent pas le nombre de cellules.
+      hierarchie, citations) ne changent pas le nombre de cellules. Un carnet
+      sous le plancher (FLOOR_MARK) reste : sa mission reecrit sans inserer.
     """
     inserts = contract.get("cell_inserts")
     return {p: f for p, f in free.items()
-            if not p.endswith("_en.ipynb") and not (inserts and p in pinned)}
+            if not p.endswith("_en.ipynb")
+            and not (inserts and p in pinned
+                     and not str(f[0]).startswith(FLOOR_MARK))}
 
 
 def main():
@@ -1605,65 +1826,83 @@ def main():
               % (issue, len(found), len(free)))
         if not free:
             continue
-        planned = plan(free, contract.get("group", 1),
-                       floor=contract.get("floor"),
-                       max_files=contract.get("max_files"),
-                       group_fn=contract.get("family_fn"),
-                       famine=args.famine)
-        for name, ch in sorted(planned, key=lambda x: x[0]):
-            n_planned += 1
-            i = len(grains) + 1
-            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:38]
-            prefix = contract.get("branch_prefix", "wt/mistral-")
-            # Un nom deja porte par une PR ouverte ou livree rend le grain
-            # INDISPATCHABLE : Prepare-Worktree rattache la branche existante
-            # seulement si elle n'a RIEN d'avance, sinon le tick le SKIP a chaque
-            # passage (mesure 25/09 : `g2-residu-petits-domaines` portait la
-            # branche d'une PR du 15/09, deja mergee -> grain neuf jamais parti).
-            # Le generateur connait deja les noms pris : il decale la generation
-            # au lieu d'emettre un nom brule.
-            gid, branch, wt = available_grain_name(
-                i, slug, prefix, args.wt_root, reserved_ids,
-                delivered | queue_branches | reserved_branches, reserved_worktrees)
-            reserved_ids.add(gid)
-            delivered.add(branch)
-            targets = "\n".join("- %s" % p for p, _ in sorted(ch.items()))
-            # Discriminant de generation (#3755) : wtHead part VIDE. Un grain
-            # neuf n'a jamais de worktree ici -- available_grain_name refuse
-            # tout chemin existant (os.path.lexists) -- donc aucune tete a
-            # capturer. Le feeder le renseigne quand il recale le grain sur
-            # une nouvelle base (Update-StaleGrainBase et balayage stale :
-            # wtHead = origin/main) ; tant qu'il est vide, le garde d'eviction
-            # de vibe-feeder.ps1 (`-and $g.wtHead`) ne s'arme pas.
-            # Ceci ne vaut que pour les grains NOUVEAUX : un grain reporte
-            # (keepable) garde son objet tel quel, wtHead rempli compris.
-            # FAMINE_BIN est un grain plan par plan(), pas un nom libre : le
-            # marqueur "famine" porte la provenance jusqu'au relais (note dans
-            # le payload, drapeau lisible dans la file).
-            is_famine = (name == FAMINE_BIN)
-            grains.append({
-                "id": gid, "issue": issue, "baseSha": base, "wtHead": "",
-                "worktree": wt, "branch": branch,
-                "payload": contract["payload"].format(
-                    gid=gid, base=base, targets=targets, worktree=wt, branch=branch)
-                + (FAMINE_PAYLOAD_NOTE if is_famine else ""),
-                **({"famine": True} if is_famine else {}),
-            })
-            n, k = n_findings(ch), len(ch)
-            ok = (n >= contract.get("floor", FLOOR)
-                  and k <= contract.get("max_files", MAX_FILES))
-            print("  %-42s findings=%-3d fichiers=%-3d %s"
-                  % (gid, n, k, "FAMINE" if is_famine else
-                     ("OK" if ok else "HORS CONTRAT")))
-        total += sum(n_findings(ch) for _, ch in planned)
+        low = {p: f for p, f in free.items()
+               if contract.get("floor_payload") and str(f[0]).startswith(FLOOR_MARK)}
+        rest = {p: f for p, f in free.items() if p not in low}
+        if contract.get("floor_only") and rest:
+            print("#%d: %d carnet(s) au-dessus du plancher hors contrat de livraison"
+                  % (issue, len(rest)))
+            rest = {}
+        batches = [(low, contract.get("floor_payload"), 1),
+                   (rest, contract.get("payload"), contract.get("max_files"))]
+        first = contract.get("first", ())
+        rank = lambda name: next((i for i, p in enumerate(first) if name.startswith(p)), len(first))
+        for subset, payload, max_files in batches:
+            if not subset:
+                continue
+            planned = plan(subset, contract.get("group", 1),
+                           floor=contract.get("floor"),
+                           max_files=max_files,
+                           group_fn=contract.get("family_fn"),
+                           famine=args.famine)
+            for name, ch in sorted(planned, key=lambda x: (rank(x[0]), x[0])):
+                n_planned += 1
+                i = len(grains) + 1
+                slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:38]
+                prefix = contract.get("branch_prefix", "wt/mistral-")
+                # Un nom deja porte par une PR ouverte ou livree rend le grain
+                # INDISPATCHABLE : Prepare-Worktree rattache la branche existante
+                # seulement si elle n'a RIEN d'avance, sinon le tick le SKIP a chaque
+                # passage (mesure 25/09 : `g2-residu-petits-domaines` portait la
+                # branche d'une PR du 15/09, deja mergee -> grain neuf jamais parti).
+                # Le generateur connait deja les noms pris : il decale la generation
+                # au lieu d'emettre un nom brule.
+                gid, branch, wt = available_grain_name(
+                    i, slug, prefix, args.wt_root, reserved_ids,
+                    delivered | queue_branches | reserved_branches, reserved_worktrees)
+                reserved_ids.add(gid)
+                delivered.add(branch)
+                targets = "\n".join("- %s" % p for p, _ in sorted(ch.items()))
+                # Discriminant de generation (#3755) : wtHead part VIDE. Un grain
+                # neuf n'a jamais de worktree ici -- available_grain_name refuse
+                # tout chemin existant (os.path.lexists) -- donc aucune tete a
+                # capturer. Le feeder le renseigne quand il recale le grain sur
+                # une nouvelle base (Update-StaleGrainBase et balayage stale :
+                # wtHead = origin/main) ; tant qu'il est vide, le garde d'eviction
+                # de vibe-feeder.ps1 (`-and $g.wtHead`) ne s'arme pas.
+                # Ceci ne vaut que pour les grains NOUVEAUX : un grain reporte
+                # (keepable) garde son objet tel quel, wtHead rempli compris.
+                # FAMINE_BIN est un grain plan par plan(), pas un nom libre : le
+                # marqueur "famine" porte la provenance jusqu'au relais (note dans
+                # le payload, drapeau lisible dans la file).
+                is_famine = (name == FAMINE_BIN)
+                grains.append({
+                    "id": gid, "issue": issue, "baseSha": base, "wtHead": "",
+                    "worktree": wt, "branch": branch,
+                    "payload": payload.format(
+                        gid=gid, base=base, targets=targets, worktree=wt, branch=branch,
+                        cells=(floor_lines(ch, pinned) if subset is low
+                               else uncovered_lines(ch) if "{cells}" in payload else ""))
+                    + (FAMINE_PAYLOAD_NOTE if is_famine else ""),
+                    **({"plancher": True} if subset is low else {}),
+                    **({"famine": True} if is_famine else {}),
+                })
+                n, k = n_findings(ch), len(ch)
+                ok = (n >= contract.get("floor", FLOOR)
+                      and k <= (max_files or MAX_FILES))
+                print("  %-42s findings=%-3d fichiers=%-3d %s"
+                      % (gid, n, k, "FAMINE" if is_famine else
+                         ("OK" if ok else "HORS CONTRAT")))
+            total += sum(n_findings(ch) for _, ch in planned)
     if n_planned == 0:
         print("aucun finding libre — file inchangee")
         return
+    grains.sort(key=lambda g: not g.get("plancher"))  # tri stable
 
     out = {
         "_comment": ("File de travail des grains Mistral Vibe (po-2025). Reconstruite par "
                      "scripts/scheduling/refresh-vibe-queue.py sur re-scan frais de %s : %d unites "
-                     "libres mesurees (findings, ou notebooks sous le seuil pour #13410), %d tenues par "
+                     "libres mesurees (findings ; pour #13410, carnets sous le plancher ou a sorties sans lecture), %d tenues par "
                      "des PR ouvertes et %d claims sans PR (%s), planifiees en %d grain(s) dont la "
                      "taille est propre a chaque contrat. Les grains en vol non livres sont "
                      "conserves tels quels."
