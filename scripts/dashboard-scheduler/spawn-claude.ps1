@@ -242,6 +242,8 @@ Commence.
     # mode (15 RSM tools unavailable). The breadcrumb is what ai-01 / a human
     # needs to act on next.
     try {
+        # #5803: a seat without pwsh still has to run the restore.
+        $psHost = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
         $mcpEnvRelPath = 'mcps/internal/servers/roo-state-manager/.env'
         $mcpEnvPath = Join-Path $RepoRoot $mcpEnvRelPath
         $mcpEnvPresent = $false
@@ -258,7 +260,7 @@ Commence.
             $restoreScript = Join-Path $RepoRoot 'scripts/mcp/restore-mcp-env.ps1'
             $restoreEx = $null
             if (Test-Path -LiteralPath $restoreScript) {
-                & pwsh -NoProfile -ExecutionPolicy Bypass -File $restoreScript
+                & $psHost -NoProfile -ExecutionPolicy Bypass -File $restoreScript
                 $restoreEx = $LASTEXITCODE
             } else {
                 Write-Log "WARN" "restore-mcp-env.ps1 not found at $restoreScript — skipping auto-restore."
@@ -273,7 +275,7 @@ Commence.
                 Write-Log "CRITICAL" "MCP .env absent and restore FAILED (exit=$restoreEx). Spawned Claude session will run in degraded mode (15 RSM tools unavailable)."
                 try {
                     $critMsg = "[CRITICAL] spawn-claude.ps1 pre-flight: MCP .env absent on $env:COMPUTERNAME ($mcpEnvPath) and restore-mcp-env.ps1 exit=$restoreEx. Workspace=$Workspace trigger=$msgTimestamp. Spawned claude -p session will run degraded (15 RSM tools down). Remediation: re-propagate .env from offsite backup or run scripts/mcp/restore-mcp-env.ps1 manually."
-                    & pwsh -NoProfile -ExecutionPolicy Bypass -Command "Add-Content -LiteralPath '$((Join-Path $RepoRoot '.claude/local/INTERCOM-CRITICAL-' + $env:COMPUTERNAME + '.log'))' -Value '[$(Get-Date -Format o)] $critMsg' -Encoding UTF8"
+                    & $psHost -NoProfile -ExecutionPolicy Bypass -Command "Add-Content -LiteralPath '$((Join-Path $RepoRoot '.claude/local/INTERCOM-CRITICAL-' + $env:COMPUTERNAME + '.log'))' -Value '[$(Get-Date -Format o)] $critMsg' -Encoding UTF8"
                 } catch {
                     Write-Log "WARN" "Could not write critical breadcrumb to local log: $_"
                 }
@@ -375,7 +377,16 @@ Commence.
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $claudeExe
-    foreach ($a in $argList) { $psi.ArgumentList.Add($a) }
+    if ($null -ne $psi.ArgumentList) {
+        foreach ($a in $argList) { $psi.ArgumentList.Add($a) }
+    } else {
+        # #5803: Windows PowerShell 5.1 has no ArgumentList. Quote as the Windows command
+        # line is parsed: a run of backslashes is doubled only before a quote.
+        $psi.Arguments = @($argList | ForEach-Object {
+            if ($_ -notmatch '^$|[\s"&|<>^()]') { $_ }
+            else { '"' + ($_ -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
+        }) -join ' '
+    }
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -397,7 +408,10 @@ Commence.
     }
 
     $proc = [System.Diagnostics.Process]::Start($psi)
-    $proc.StandardInput.Write([System.IO.File]::ReadAllText($promptFile))
+    # #5803: the stdin writer encodes with the console code page (850 on a French seat) and
+    # mangles the accents of the prompt, under both engines. Send the file's UTF-8 bytes.
+    $promptBytes = [System.IO.File]::ReadAllBytes($promptFile)
+    $proc.StandardInput.BaseStream.Write($promptBytes, 0, $promptBytes.Length)
     $proc.StandardInput.Close()
 
     $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
