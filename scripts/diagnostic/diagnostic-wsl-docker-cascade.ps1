@@ -321,29 +321,29 @@ $($currentDockerProcesses | Format-Table -AutoSize | Out-String)
 
 ## WSL Status
 
-```
+``````
 $($diagnosticData.WSLRunningDistributions)
-```
+``````
 
 ---
 
 ## Analysis Notes
 
 **CRITICAL INDICATORS:**
-- No Application Error (1000) for Code.exe = `TerminateProcess` kill (not crash)
+- No Application Error (1000) for Code.exe = ``TerminateProcess`` kill (not crash)
 - HTTP Service burst (113/114) = kernel reaping dying processes
 - WSL down post-incident = Hyper-V/Docker cascade failure
 - BITS mode flip = Windows Update/Defender trigger
 
 **NEXT STEPS:**
-1. Check WSL service log: `%USERPROFILE%\AppData\Local\Temp\wslservice.log`
-2. Run Docker Desktop diagnostic: `dd_diag`
+1. Check WSL service log: ``%USERPROFILE%\AppData\Local\Temp\wslservice.log``
+2. Run Docker Desktop diagnostic: ``dd_diag``
 3. Check Windows Update history for incident timeframe
 4. Consider disabling automatic Windows Update during active development
 
 ---
 
-**Full JSON data saved to:** `$outputPath`
+**Full JSON data saved to:** ``$outputPath``
 "@
 
 $report | Out-File -FilePath $reportPath -Encoding UTF8

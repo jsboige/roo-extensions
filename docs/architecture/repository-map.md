@@ -129,7 +129,6 @@ Héberge les outils de maintenance de haut niveau pour le workspace et le dépô
 *   `maintenance-workflow.ps1`: **Orchestrateur interactif**. C'est le point d'entrée principal pour la maintenance manuelle. Il présente un menu qui guide l'opérateur et appelle les scripts spécialisés appropriés pour chaque tâche.
 *   `Invoke-GitMaintenance.ps1`: Outil de nettoyage **spécifique à Git**. Il peut générer des rapports d'état, nettoyer les branches locales déjà fusionnées et supprimer les répertoires vides ou inutiles.
 *   `Invoke-WorkspaceMaintenance.ps1`: Outil de maintenance **spécifique au système de fichiers**. Il nettoie les fichiers temporaires, organise les répertoires en déplaçant les fichiers mal placés, et peut générer de la documentation d'architecture.
-*   `Update-ModeConfiguration.ps1`: Outil pour effectuer des mises à jour en masse sur les fichiers de configuration des modes.
 
 ### `/scripts/mcp/`
 Contient les scripts pour la gestion des serveurs MCP (Multi-Context Platform).

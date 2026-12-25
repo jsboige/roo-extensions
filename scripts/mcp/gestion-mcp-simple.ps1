@@ -15,8 +15,8 @@ param(
 
 # Configuration
 $ConfigPath = Get-McpSettingsPath -Extension RooCode
-$BackupDir = "d:\roo-extensions\mcps\backups"
-$LogFile = "d:\roo-extensions\mcps\mcp-operations.log"
+$BackupDir = "$PSScriptRoot\..\..\mcps\backups"
+$LogFile = "$PSScriptRoot\..\..\mcps\mcp-operations.log"
 
 # Couleurs pour l'affichage
 $Colors = @{
@@ -210,7 +210,6 @@ function Show-MCPStatus {
     catch {
         Write-Log "Erreur lors de l'affichage du statut : $($_.Exception.Message)" "ERROR"
     }
-}
 }
 
 # Fonction d'aide
