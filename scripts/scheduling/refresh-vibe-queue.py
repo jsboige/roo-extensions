@@ -888,9 +888,10 @@ CONTRACTS = {
     13410: {"scan": scan_pedagogy_density, "payload": PAYLOAD_DENSITY,
             "family_fn": density_directory, "floor": 1, "max_files": 2,
             # Carnets sous le plancher : mission de reecriture, un carnet par
-            # grain, en tete de file. `first` : dispatch ai-01 c0420 (Probas
-            # d'abord, puis ML/RL).
-            "floor_payload": PAYLOAD_DENSITY_FLOOR, "first": "Probas",
+            # grain, en tete de file. `first` : prefixes de sous-serie dans
+            # l'ordre du dispatch ai-01 c0420 (Probas d'abord, puis ML/RL).
+            "floor_payload": PAYLOAD_DENSITY_FLOOR,
+            "first": ("Probas", "ML/ApprentissageParRenforcement"),
             # ROUVERT cote source le 2026-10-07 (frozen_campaigns.py :
             # "#13410 est ROUVERT par decision user (07/10)" ; l'umbrella
             # #11601 reste seul gele). Le drapeau `frozen` porte ici du 25/09
@@ -1200,7 +1201,13 @@ def merged_branches(slug, branches):
 
     An unreadable lookup aborts refresh: an unknown delivery state must not
     be mistaken for an undelivered branch and used to regenerate work.
+
+    `head` must be `owner:branch`. Without the owner GitHub ignores the filter
+    and answers with every closed PR, so any merged one marked every queued
+    branch delivered (measured 2026-12-25: 291 of 291). Grain branches live in
+    the repo itself; a row for another branch means the filter was not applied.
     """
+    owner = slug.split("/", 1)[0]
     delivered = set()
     for b in sorted(branches):
         # Lot 7b (#4150) : REST par branche — `state=merged` n'existe pas en
@@ -1214,7 +1221,7 @@ def merged_branches(slug, branches):
         page = 1
         while True:
             out = sh(["gh", "api",
-                      "repos/%s/pulls?state=closed&head=%s&per_page=100&page=%d" % (slug, b, page)])
+                      "repos/%s/pulls?state=closed&head=%s:%s&per_page=100&page=%d" % (slug, owner, b, page)])
             try:
                 prs = json.loads(out)
             except ValueError as exc:
@@ -1224,6 +1231,8 @@ def merged_branches(slug, branches):
                     (p["merged_at"] is not None and not isinstance(p["merged_at"], str))
                     for p in prs):
                 raise ValueError("Invalid merged PRs for branch %s page %s" % (b, page))
+            if any((p.get("head") or {}).get("ref") != b for p in prs):
+                raise ValueError("head filter not applied for branch %s page %s" % (b, page))
             if any(p["merged_at"] for p in prs):
                 delivered.add(b)
                 break
@@ -1815,7 +1824,8 @@ def main():
         batches = [(low, contract.get("floor_payload"), 1),
                    ({p: f for p, f in free.items() if p not in low},
                     contract.get("payload"), contract.get("max_files"))]
-        first = contract.get("first", "")
+        first = contract.get("first", ())
+        rank = lambda name: next((i for i, p in enumerate(first) if name.startswith(p)), len(first))
         for subset, payload, max_files in batches:
             if not subset:
                 continue
@@ -1824,8 +1834,7 @@ def main():
                            max_files=max_files,
                            group_fn=contract.get("family_fn"),
                            famine=args.famine)
-            for name, ch in sorted(planned,
-                                   key=lambda x: (not x[0].startswith(first), x[0])):
+            for name, ch in sorted(planned, key=lambda x: (rank(x[0]), x[0])):
                 n_planned += 1
                 i = len(grains) + 1
                 slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:38]

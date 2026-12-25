@@ -1092,26 +1092,26 @@ class TestMergedBranchesRest(unittest.TestCase):
     def _fake(self, rows):
         def fake(cmd, cwd=None, check=True):
             self.assertIn("state=closed", cmd[-1])
-            self.assertIn("head=wt/g&per_page=100", cmd[-1])
+            self.assertIn("head=jsboige:wt/g&per_page=100", cmd[-1])
             return json.dumps(rows)
         return fake
 
     def test_merged_at_present_delivers_branch(self):
         with mock.patch.object(rvq, "sh", self._fake(
-                [{"number": 1, "merged_at": "2026-11-01T00:00:00Z"}])):
+                [{"number": 1, "merged_at": "2026-11-01T00:00:00Z", "head": {"ref": "wt/g"}}])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              {"wt/g"})
 
     def test_closed_not_merged_does_not_deliver(self):
         with mock.patch.object(rvq, "sh", self._fake(
-                [{"number": 1, "merged_at": None}])):
+                [{"number": 1, "merged_at": None, "head": {"ref": "wt/g"}}])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              set())
 
     def test_newer_closed_pr_does_not_hide_older_merge(self):
         with mock.patch.object(rvq, "sh", self._fake([
-                {"number": 2, "merged_at": None},
-                {"number": 1, "merged_at": "2026-10-01T00:00:00Z"}])):
+                {"number": 2, "merged_at": None, "head": {"ref": "wt/g"}},
+                {"number": 1, "merged_at": "2026-10-01T00:00:00Z", "head": {"ref": "wt/g"}}])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              {"wt/g"})
 
@@ -1119,6 +1119,14 @@ class TestMergedBranchesRest(unittest.TestCase):
         with mock.patch.object(rvq, "sh", self._fake([])):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
                              set())
+
+    def test_rows_of_another_branch_refuse_refresh(self):
+        """GitHub ignores an unqualified head filter and returns every closed PR."""
+        rows = [{"number": 9, "merged_at": "2026-12-01T00:00:00Z",
+                 "head": {"ref": "fix/other"}}]
+        with mock.patch.object(rvq, "sh", self._fake(rows)):
+            with self.assertRaises(ValueError):
+                rvq.merged_branches("jsboige/CoursIA", ["wt/g"])
 
     def test_unreadable_answer_refuses_refresh(self):
         with mock.patch.object(rvq, "sh", return_value="not json"):
@@ -1131,9 +1139,9 @@ class TestMergedBranchesRest(unittest.TestCase):
         def pages(cmd, cwd=None, check=True):
             calls.append(cmd[-1])
             if "page=2" in cmd[-1]:
-                return json.dumps([{"number": 1, "merged_at": "2026-10-01T00:00:00Z"}])
+                return json.dumps([{"number": 1, "merged_at": "2026-10-01T00:00:00Z", "head": {"ref": "wt/g"}}])
             return json.dumps([
-                {"number": i, "merged_at": None} for i in range(2, 102)])
+                {"number": i, "merged_at": None, "head": {"ref": "wt/g"}} for i in range(2, 102)])
 
         with mock.patch.object(rvq, "sh", pages):
             self.assertEqual(rvq.merged_branches("jsboige/CoursIA", ["wt/g"]),
@@ -1149,7 +1157,7 @@ class TestMergedBranchesRest(unittest.TestCase):
                     rvq.merged_branches('jsboige/CoursIA', ['wt/g'])
 
     def test_failed_second_page_refuses_partial_lookup(self):
-        first = json.dumps([{"number": i, "merged_at": None} for i in range(100)])
+        first = json.dumps([{"number": i, "merged_at": None, "head": {"ref": "wt/g"}} for i in range(100)])
         with mock.patch.object(rvq, 'sh', side_effect=[first, '']):
             with self.assertRaises(ValueError):
                 rvq.merged_branches('jsboige/CoursIA', ['wt/g'])
@@ -2233,10 +2241,11 @@ class TestFloorGrains(unittest.TestCase):
         self.assertNotIn(" c", lines[1].split("ajoutee")[1])
         self.assertEqual(lines[2], "* read.ipynb : reecriture seule, aucune cellule ajoutee")
 
-    def test_floor_grains_lead_the_queue_probas_first(self):
+    def test_floor_grains_lead_the_queue_in_dispatch_order(self):
         base = "MyIA.AI.Notebooks/"
         stock = {base + "Probas/Causalite/gap.ipynb": self.finding("x1", floor=False),
-                 base + "ML/RL/low.ipynb": self.finding(),
+                 base + "GameTheory/low.ipynb": self.finding(),
+                 base + "ML/ApprentissageParRenforcement/low.ipynb": self.finding(),
                  base + "Probas/Fondations/low-a.ipynb": self.finding(),
                  base + "Probas/Fondations/low-b.ipynb": self.finding()}
         contract = dict(rvq.CONTRACTS[13410], scan=lambda _: stock, cell_inserts=False)
@@ -2262,12 +2271,13 @@ class TestFloorGrains(unittest.TestCase):
         targets = [sorted(rvq.payload_paths(g)) for g in grains]
         self.assertEqual(targets, [[base + "Probas/Fondations/low-a.ipynb"],
                                    [base + "Probas/Fondations/low-b.ipynb"],
-                                   [base + "ML/RL/low.ipynb"],
+                                   [base + "ML/ApprentissageParRenforcement/low.ipynb"],
+                                   [base + "GameTheory/low.ipynb"],
                                    [base + "Probas/Causalite/gap.ipynb"]])
-        self.assertEqual([bool(g.get("plancher")) for g in grains], [True, True, True, False])
+        self.assertEqual([bool(g.get("plancher")) for g in grains], [True] * 4 + [False])
         self.assertIn("reecrire les lectures", grains[0]["payload"])
-        self.assertIn("* gap.ipynb : x1", grains[3]["payload"])
-        self.assertNotIn("reecrire les lectures", grains[3]["payload"])
+        self.assertIn("* gap.ipynb : x1", grains[4]["payload"])
+        self.assertNotIn("reecrire les lectures", grains[4]["payload"])
 
 
 if __name__ == "__main__":
