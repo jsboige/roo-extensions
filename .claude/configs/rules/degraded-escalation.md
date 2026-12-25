@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.10.0 (cadence 41 6,16) · **Issues :** #4517 · #4746 · #4729 · #4901 · #4990 · #4896 · #5019 · #5444 · **MAJ :** 2026-12-25
+**Version :** 1.10.1 (plafond #5039) · **Issue :** #4517 · **MAJ :** 2026-12-25
 **Règle globale**, déployée par `Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ## Les cinq règles
