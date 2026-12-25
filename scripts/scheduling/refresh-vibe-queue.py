@@ -266,54 +266,47 @@ N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule
 CHECKPOINT-COMMIT obligatoire, puis rapport : scan avant/apres par fichier (0 attendu), FPs documentes (heading + motif), before/after des demotions hors liste curatee, git status, liste des fichiers touches."""
 
 
-PAYLOAD_DENSITY = """[WAKE-VIBE] {gid} (densite #13410, fournee dimensionnee sur re-scan frais)
+PAYLOAD_DENSITY = """[WAKE-VIBE] {gid} (densite #13410, sorties de demonstration sans lecture)
 baseSha: {base}
 targetPath:
 {targets}
 worktree: {worktree}
 branch: {branch}
 
-Mission : combler le deficit de densite pedagogique REEL des notebooks de
-targetPath (mesurable par `python scripts/notebook_tools/pedagogy_density.py
-<fichier>`), en appliquant les regles de REDRESSEMENT
-#17040 (reouverture du 2026-10-07) :
-- AU PLUS UNE cellule markdown de lecture par sortie de code (consolider,
-  JAMAIS empiler) ; la lecture est placee IMMEDIATEMENT apres la cellule de
-  code qu'elle explique.
-- Le seuil 1200 chars est un REPERE de mesure, PAS une cible : ne jamais
-  ajouter de prose de remplissage pour l'atteindre.
-- Une LECTURE ANCREE explique le resultat d'une cellule de code DEMONSTRATION
-  deja executee (output commite), 1-2 phrases, en francais : ce que la sortie
-  SIGNIFIE, pas ce qu'elle est censee montrer. Elle ne recopie pas la sortie,
-  qui est juste au-dessus.
-- Chiffres (tete de #13410, regle C.5) : un nombre se cite seulement s'il ne
-  changera pas a la prochaine re-execution ET si le propos en a besoin
-  (structurel, deterministe ou seede). Jamais en prose : version (« .NET
-  10.0.14 »), empreinte, chemin, temps (« 21 s »), tirage non seede ; dire
-  plutot ce que la valeur montre.
-- Supprimer le remplissage inutile rencontre dans le perimetre (paraphrase
-  de la sortie, doublons, valeurs fabriquees, narration d'exercice).
+Sorties SANS lecture (id de la cellule de code), mesurees sur la base :
+{cells}
 
-GARDE-FOUX EDITORIAUX NON NEGOCIABLES (incident 02/09, 30/41 accents
-detruits) :
-- UTF-8 sans repli ASCII : accents conserves a l'octet pres.
-- `source` conserve en forme liste : JAMAIS re-serialise liste -> chaine.
-- Markdown-only : cellules code, outputs, execution_count, metadata et IDs
-  byte-identiques (aucune re-serialisation generale).
-- AUCUNE re-execution du notebook.
-- Ne JAMAIS narrer la sortie d'une cellule d'EXERCICE (detect_solution_leaks
-  doit rester a 0) : lire les cellules de demonstration, pas celles ou
-  l'eleve doit travailler.
-- Ne JAMAIS fabriquer un chiffre : une lecture s'appuie sur la sortie
-  commitee ou elle n'existe pas.
-- Auto-controle avant commit : `python scripts/notebook_tools/check_split_reading_cells.py <fichier>`
-  doit rendre 0 finding, et `python scripts/notebook_tools/scan_quant_classify.py --notebook <fichier>`
-  avant/apres : comptes MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
+Mission : ajouter exactement une LECTURE ANCREE apres chacune de ces cellules, et
+RIEN d'autre : ne modifier, deplacer ni supprimer aucune cellule existante. Regles
+#17040 : AU PLUS UNE cellule markdown par sortie de code, placee immediatement
+apres elle. Le seuil 1200 (`pedagogy_density.py`) est un repere, PAS une cible.
 
-INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, toute commande GPU, tout fichier hors targetPath, toute ecriture dans D:/dev/CoursIA (le seul lieu d'ecriture est le worktree ci-dessus).
-N'utilise PAS l'outil fs/read_file pour lire/valider (refuse hors sandbox, brule le budget) : Python io.open uniquement.
+Une lecture ouvre par un titre `### Lecture ...` (le garde de positionnement ne
+voit que les titres), puis 1 a 3 phrases en francais : ce que la sortie SIGNIFIE et
+ce qu'elle ne permet pas de conclure. Lire le code de la cellule d'abord. Elle ne
+recopie pas la sortie.
+Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
+prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
+tirage non seede. Ne JAMAIS fabriquer un chiffre.
+Cellule d'EXERCICE : ne rien ecrire (detect_solution_leaks reste a 0), meme si
+elle est listee ; le dire dans le rapport.
 
-CHECKPOINT-COMMIT obligatoire, puis rapport : densite et comptes quant avant/apres par fichier (repere 1200, pas une cible), lectures ajoutees (nombre + cellule ancre), git status, liste des fichiers touches."""
+GARDE-FOUX :
+- UTF-8 sans repli ASCII ; `source` en forme liste ; nouvelle cellule : `id`
+  unique, `metadata` vide.
+- `git diff --numstat` : 0 suppression. Un json.dump du fichier entier peut
+  reindenter `metadata.coursia` : inserer le texte est plus sur.
+- AUCUNE re-execution.
+- Auto-controle : `python scripts/notebook_tools/check_split_reading_cells.py
+  <fichier>` (0 finding), et `scan_quant_classify.py --notebook <fichier>` avant et
+  apres : MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
+
+INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, GPU, tout fichier hors
+targetPath, toute ecriture dans D:/dev/CoursIA. Pas d'outil fs/read_file (refuse
+hors sandbox) : Python io.open.
+
+CHECKPOINT-COMMIT obligatoire, puis rapport : lectures ajoutees (id d'ancrage),
+numstat, sortie des controles, cellules listees laissees sans lecture et pourquoi."""
 
 
 PAYLOAD_TELLC = """[WAKE-VIBE] {gid} (citations #17712, fournee dimensionnee sur re-scan frais)
@@ -507,11 +500,78 @@ def _repo_relative(path, wt):
     return rel
 
 
+#: Sortie qui ne decrit que l'environnement : une lecture n'y serait que remplissage.
+_ENV_OUTPUT = re.compile(r"\s*(\.NET \d|Python \d|rustc \d|Lean \(version)")
+_TIMING = re.compile(r"\d\s*(ms|s|min)\b")
+_EXERCISE_CODE = re.compile(r"(?im)^\s*(#|//|--)\s*(exercice|exercise)|\bTODO\b")
+
+
+def _first_line(cell):
+    return "".join(cell.get("source") or "").lstrip().split("\n", 1)[0]
+
+
+def _cell_output(cell):
+    """(texte, riche) des sorties commitees ; une erreur ne se lit pas."""
+    texts, rich = [], False
+    for out in cell.get("outputs") or []:
+        if out.get("output_type") == "error":
+            return "", False
+        data = out.get("data") or {}
+        if (any(k.startswith("image/") for k in data)
+                or "<table" in "".join(data.get("text/html") or "")):
+            rich = True
+        text = out.get("text") or data.get("text/plain") or ""
+        texts.append("".join(text))
+    return "".join(texts), rich
+
+
+def uncovered_outputs(nb):
+    """Ids des cellules de code de DEMONSTRATION dont la sortie n'a aucune lecture.
+
+    Ecarte les exercices (marqueur dans le code, ou titre « Exercice » juste
+    avant), les sorties d'erreur, d'environnement, de chronometrage seul ou de
+    mise en place (courtes), et les cellules suivies d'une autre cellule de code
+    (la lecture d'une serie va apres la derniere). Une lecture est la cellule
+    markdown qui suit, si elle n'ouvre ni une section (# ou ##) ni un exercice.
+    """
+    cells = nb.get("cells") or []
+    found = []
+    for i, cell in enumerate(cells):
+        if cell.get("cell_type") != "code" or not cell.get("outputs"):
+            continue
+        after = cells[i + 1] if i + 1 < len(cells) else {}
+        if after.get("cell_type") == "code":
+            continue
+        if after.get("cell_type") == "markdown":
+            head = _first_line(after)
+            if not (re.match(r"#{1,2} ", head) or "xercice" in head):
+                continue
+        if _EXERCISE_CODE.search("".join(cell.get("source") or "")):
+            continue
+        before = cells[i - 1] if i else {}
+        if before.get("cell_type") == "markdown":
+            head = _first_line(before)
+            if head.startswith("#") and "xercice" in head:
+                continue
+        text, rich = _cell_output(cell)
+        if not rich:
+            lines = [line for line in text.splitlines() if line.strip()]
+            if (len(text.strip()) < 80 or _ENV_OUTPUT.match(text)
+                    or (len(lines) <= 2 and _TIMING.search(text))):
+                continue
+        found.append(cell.get("id") or "#%d" % i)
+    return found
+
+
 def scan_pedagogy_density(wt):
-    """{path: [unite]} ou l'unite du contrat #13410 est le NOTEBOOK sous le
-    seuil — pas un finding denombrable. pedagogy_density.py est advisory par
-    design : sa sortie JSON below_threshold EST le stock ; les exemptions
-    (kinds hors corpus, setup) y sont deja soustraites par le scanner.
+    """{path: [unite]} ou l'unite du contrat #13410 est le NOTEBOOK portant au
+    moins une sortie sans lecture. La densite n'est qu'un diagnostic (corps de
+    #13410) : la population est tout ce que pedagogy_density.py juge
+    (below_threshold + ok, exemptions deja soustraites). Filtrer sur le seuil
+    excluait toute la serie Probas (25/12 : aucun carnet sous 1200, environ 80
+    sorties sans lecture), et un carnet sous le seuil sans sortie a lire faisait
+    reecrire des lectures existantes, chiffres perdus. Les ids des sorties a
+    lire suivent « sans-lecture= » et partent dans le message du worker.
     Sans normalisation, la deconfliction ne soustrait RIEN et le groupement
     met toute la file dans la famille "dev" — mesure 18/09 sur le dry-run
     (333 libres, 0 soustrait).
@@ -520,10 +580,29 @@ def scan_pedagogy_density(wt):
     if not os.path.isfile(script):
         raise SystemExit("detecteur absent: %s" % script)
     data = json.loads(sh([sys.executable, script, "--json"], cwd=wt))
-    return {_repo_relative(v["path"], wt):
-            ["density=%s/%s cellules=%s" % (v.get("density"), v.get("threshold"),
-                                            v.get("code_cells"))]
-            for v in (data.get("below_threshold") or [])}
+    judged = (data.get("below_threshold") or []) + (data.get("ok") or [])
+    found = {}
+    for v in judged:
+        path = _repo_relative(v["path"], wt)
+        with open(os.path.join(wt, path), encoding="utf-8-sig") as fh:
+            ids = uncovered_outputs(json.load(fh))
+        if ids:
+            found[path] = ["density=%s/%s cellules=%s sans-lecture=%s"
+                           % (v.get("density"), v.get("threshold"),
+                              v.get("code_cells"), ",".join(ids))]
+    print("#13410: %d carnets juges, %d avec au moins une sortie sans lecture"
+          % (len(judged), len(found)))
+    return found
+
+
+def uncovered_lines(chunk):
+    """Une ligne « * carnet : ids » par cible, apres le bloc targetPath (les
+    lecteurs de cibles s'arretent a `worktree:`)."""
+    return "\n".join(
+        "* %s : %s" % (path.rsplit("/", 1)[-1],
+                       findings[0].split("sans-lecture=", 1)[1].replace(",", ", "))
+        for path, findings in sorted(chunk.items())
+        if findings and "sans-lecture=" in findings[0])
 
 
 def tellc_family(path):
@@ -1645,7 +1724,8 @@ def main():
                 "id": gid, "issue": issue, "baseSha": base, "wtHead": "",
                 "worktree": wt, "branch": branch,
                 "payload": contract["payload"].format(
-                    gid=gid, base=base, targets=targets, worktree=wt, branch=branch)
+                    gid=gid, base=base, targets=targets, worktree=wt, branch=branch,
+                    cells=uncovered_lines(ch) if "{cells}" in contract["payload"] else "")
                 + (FAMINE_PAYLOAD_NOTE if is_famine else ""),
                 **({"famine": True} if is_famine else {}),
             })
@@ -1663,7 +1743,7 @@ def main():
     out = {
         "_comment": ("File de travail des grains Mistral Vibe (po-2025). Reconstruite par "
                      "scripts/scheduling/refresh-vibe-queue.py sur re-scan frais de %s : %d unites "
-                     "libres mesurees (findings, ou notebooks sous le seuil pour #13410), %d tenues par "
+                     "libres mesurees (findings, ou notebooks a sorties sans lecture pour #13410), %d tenues par "
                      "des PR ouvertes et %d claims sans PR (%s), planifiees en %d grain(s) dont la "
                      "taille est propre a chaque contrat. Les grains en vol non livres sont "
                      "conserves tels quels."

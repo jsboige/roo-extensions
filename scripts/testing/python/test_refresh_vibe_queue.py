@@ -2088,6 +2088,84 @@ class TestUnderivableTargets(unittest.TestCase):
         self.assertIn('cibles non livrables soustraites: 2 fichier(s)', out.getvalue())
 
 
+LONG = "resultat d'une demonstration, " * 5
+
+
+def code(cid, source="run()", text=LONG, **output):
+    out = output or {"output_type": "stream", "text": [text]}
+    return {"cell_type": "code", "id": cid, "source": [source], "outputs": [out]}
+
+
+def markdown(source):
+    return {"cell_type": "markdown", "source": [source]}
+
+
+class TestUncoveredOutputs(unittest.TestCase):
+    """#13410 (25/12) : 31 des 55 grains en file n'avaient aucune sortie a lire ;
+    le worker y reecrivait des lectures existantes et perdait leurs chiffres."""
+
+    def uncovered(self, *cells):
+        return rvq.uncovered_outputs({"cells": list(cells)})
+
+    def test_output_followed_by_a_section_or_nothing_has_no_reading(self):
+        self.assertEqual(self.uncovered(code("a"), markdown("## Section"), code("b")), ["a", "b"])
+
+    def test_markdown_right_after_is_a_reading(self):
+        self.assertEqual(self.uncovered(code("a"), markdown("**Lecture** : ..."),
+                                        code("b"), markdown("### Ce que montre la table")), [])
+
+    def test_exercises_are_never_listed(self):
+        self.assertEqual(self.uncovered(
+            code("a", source="# Exercice 1 -- a completer"), markdown("## S"),
+            code("b", source="-- Exercice 3 : le lemme"), markdown("## S"),
+            markdown("### Exercice 2 — dispersion"), code("c"), markdown("## S"),
+            code("d"), markdown("### Exercice 4")), ["d"])
+
+    def test_environment_timing_setup_and_errors_are_not_listed(self):
+        self.assertEqual(self.uncovered(
+            code("env", text=".NET 10.0.15 -- bibliotheque standard seule, aucun paquet NuGet, aucun reseau"),
+            markdown("## S"),
+            code("time", text="Sweep termine : 640/640 simulations (32 graines) en 5.1 s (0.01 s/sim, ~0.1 min)"),
+            markdown("## S"),
+            code("setup", text="Helper charge"), markdown("## S"),
+            code("err", output_type="error", ename="E", evalue=LONG, traceback=[])), [])
+
+    def test_a_figure_needs_a_reading_even_without_text(self):
+        self.assertEqual(self.uncovered(
+            code("fig", output_type="display_data", data={"image/png": "xx"})), ["fig"])
+
+    def test_only_the_last_of_a_run_of_code_cells(self):
+        self.assertEqual(self.uncovered(code("a"), code("b"), markdown("## S")), ["b"])
+
+    def test_stock_keeps_only_notebooks_with_something_to_read(self):
+        with tempfile.TemporaryDirectory() as wt:
+            os.makedirs(os.path.join(wt, "scripts", "notebook_tools"))
+            io.open(os.path.join(wt, "scripts", "notebook_tools", "pedagogy_density.py"), "w").close()
+            os.makedirs(os.path.join(wt, "MyIA.AI.Notebooks", "Probas"))
+            for name, cells in (("gap", [code("x1"), markdown("## S"), code("x2")]),
+                                ("read", [code("y1"), markdown("lecture")])):
+                with io.open(os.path.join(wt, "MyIA.AI.Notebooks", "Probas", name + ".ipynb"),
+                             "w", encoding="utf-8") as fh:
+                    json.dump({"cells": cells}, fh)
+            entry = lambda n, d: {"path": "MyIA.AI.Notebooks/Probas/%s.ipynb" % n,
+                                  "density": d, "code_cells": 2}
+            # le carnet a lire est AU-DESSUS du seuil : la densite ne filtre pas
+            report = {"below_threshold": [entry("read", 900)], "ok": [entry("gap", 2400)]}
+            with mock.patch.object(rvq, "sh", return_value=json.dumps(report)), \
+                 redirect_stdout(io.StringIO()) as out:
+                found = rvq.scan_pedagogy_density(wt)
+        self.assertEqual(list(found), ["MyIA.AI.Notebooks/Probas/gap.ipynb"])
+        self.assertIn("2 carnets juges, 1 avec", out.getvalue())
+        self.assertEqual(rvq.uncovered_lines(found), "* gap.ipynb : x1, x2")
+        payload = rvq.CONTRACTS[13410]["payload"].format(
+            gid="g1", base="b", targets="- MyIA.AI.Notebooks/Probas/gap.ipynb",
+            worktree="wt", branch="br", cells=rvq.uncovered_lines(found))
+        self.assertIn("* gap.ipynb : x1, x2", payload)
+        # la liste des cellules n'est pas lue comme une cible
+        self.assertEqual(rvq.payload_paths({"payload": payload}),
+                         {"MyIA.AI.Notebooks/Probas/gap.ipynb"})
+
+
 if __name__ == "__main__":
     unittest.main()
 
