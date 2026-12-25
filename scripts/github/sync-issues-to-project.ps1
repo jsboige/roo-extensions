@@ -55,6 +55,7 @@ $ErrorActionPreference = "Stop"
 
 # Lot 7b (#4150) : lectures d'issues en REST (0 point GraphQL) — doctrine #4604.
 . "$PSScriptRoot\..\common\gh-issues.ps1"
+. "$PSScriptRoot\..\common\gh-project-items.ps1"
 
 # --- Constants ---
 
@@ -162,34 +163,19 @@ function Invoke-GhSafe($cmd) {
 
 Write-Status "Phase 1: Collecting Project #$ProjectNumber items..."
 
-$projectItems = @()
-Write-Host "  Fetching all project items (single call)..."
+Write-Host "  Fetching all project items..."
 
-# Paginate fully: Project #67 has grown past 1000 items (issues + PRs + drafts over the
-# repo lifetime). A low --limit returned only the head and the tail was treated as "missing"
-# every run, then re-added as no-op idempotent item-add calls — an infinite reconcile loop.
-# gh CLI paginates GraphQL under the hood to satisfy the requested limit.
-$ProjectItemListLimit = 10000   # hard ceiling — guard below warns if the project outgrows it
-$cmd = "gh project item-list $ProjectNumber --owner $Owner --format json --limit $ProjectItemListLimit"
-$result = Invoke-GhSafe $cmd
-if (-not $result) {
-    Write-Err "Failed to fetch project items"
+# Every page is read (an unread tail would be treated as "missing", re-added, and its Status
+# reset). The helper fails on an incomplete read, and costs 1 GraphQL point per 100 items where
+# `gh project item-list` exhausted the budget before the second repository (see its header).
+$projectRead = Get-ProjectIssueItem -Owner $Owner -ProjectNumber $ProjectNumber
+if (-not $projectRead.Ok) {
+    Write-Err "Failed to fetch project items: $($projectRead.Error)"
     exit 1
 }
+$projectItems = $projectRead.Items
 
-$json = $result | ConvertFrom-Json
-$projectItems = @(if ($null -ne $json.items) { $json.items } else { @() })
-$totalCount = if ($null -ne $json.totalCount) { $json.totalCount } else { 0 }
-
-Write-Host "  Fetched $($projectItems.Count) items (total: ${totalCount})"
-
-# Guard (#2870 follow-up): gh returns totalCount = the REAL project total regardless of the
-# limit. If the project ever outgrows $ProjectItemListLimit, the tail is silently dropped and
-# the same "missing -> no-op re-add" reconcile loop recurs. Make the failure mode loud instead
-# of silent — raise the limit or switch to offset pagination when this fires.
-if ($totalCount -gt $ProjectItemListLimit) {
-    Write-Warn "Project #$ProjectNumber total ($totalCount) exceeds fetch limit ($ProjectItemListLimit) — tail truncated, 'missing' count will be inflated (pre-fix #2870 bug class). Increase limit or add offset pagination."
-}
+Write-Host "  Fetched $($projectItems.Count) items (total: $($projectRead.Total))"
 
 # Extract the issues already in the project, keyed by REPOSITORY + number.
 #
@@ -202,9 +188,8 @@ if ($totalCount -gt $ProjectItemListLimit) {
 # TODAY. The defect is LATENT, not yet triggered -- which is why it needs a test, not a note.
 $issuesInProject = @{}
 foreach ($item in $projectItems) {
-    $content = $item.content
-    if ($content -and $content.url) {
-        $url = $content.url
+    if ($item.url) {
+        $url = $item.url
         if ($url -match "/([^/]+)/issues/(\d+)$") {
             $issuesInProject["$($Matches[1])#$([int]$Matches[2])"] = $item.id
         }
@@ -236,9 +221,10 @@ Write-Ok "Found $($allIssues.Count) open issues"
 
 Write-Status "Phase 3: Finding issues missing from project..."
 
-$missingIssues = $allIssues | Where-Object {
+# @(): a single missing issue has no .Count under PowerShell 5.1.
+$missingIssues = @($allIssues | Where-Object {
     -not $issuesInProject.ContainsKey("$Repo#$([int]$_.number)")
-} | Sort-Object -Property number -Descending
+} | Sort-Object -Property number -Descending)
 
 Write-Host "  Missing from project: $($missingIssues.Count) issues"
 

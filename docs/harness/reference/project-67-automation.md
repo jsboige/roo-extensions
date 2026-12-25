@@ -53,6 +53,11 @@ gh project item-add PVT_kwHOADA1Xc4BLw3w --owner jsboige \
   --url https://github.com/jsboige/roo-extensions/issues/N
 ```
 
+**Ne pas lire tout le projet avec `gh project item-list`** : il ramène chaque champ de chaque item, et
+deux lectures de suite épuisent le budget GraphQL partagé (`gh api rate_limit` continue d'annoncer des
+points). `Get-ProjectIssueItem` (`scripts/common/gh-project-items.ps1`) ne lit que l'id et l'URL de
+l'issue : 1 point par page de 100, et une lecture incomplète est un échec.
+
 ## Champs du Project #67
 
 | Champ | Field ID | Options |
