@@ -64,6 +64,17 @@ Describe 'Get-WindowsUpdateRestarts (#5350)' -Skip:($env:OS -ne 'Windows_NT') {
         @($r.events[0].Keys | Sort-Object) | Should -Be @('process', 'reasonCode', 'timeUtc')
     }
 
+    It 'counts an event that names the process without a path, and no look-alike name' {
+        Mock Get-WinEvent {
+            New-ShutdownEvent '2026-12-14T02:14:32Z' 'TrustedInstaller.exe' '0x80020003'
+            New-ShutdownEvent '2026-12-13T02:14:32Z' 'NotTrustedInstaller.exe' '0x0'
+            New-ShutdownEvent '2026-12-12T02:14:32Z' 'C:\Tools\MyMoUsoCoreWorker.exe' '0x0'
+        } -ParameterFilter { -not $Oldest }
+        $r = Get-WindowsUpdateRestarts
+        @($r.events).Count | Should -Be 1
+        $r.events[0].process | Should -Be 'TrustedInstaller.exe'
+    }
+
     It 'reports an empty, readable result when the log holds no matching event' {
         Mock Get-WinEvent {
             Write-Error -Message 'No events were found' -ErrorId 'NoMatchingEventsFound' -ErrorAction Stop
