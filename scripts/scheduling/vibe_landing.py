@@ -126,6 +126,7 @@ CHECK_TIMEOUT_S = 300
 RELAY_TIMEOUT_S = 2400
 REVIEW_TIMEOUT_S = 7200  # a batch of eight grains, some 15 notebooks at 1-5 min each, two at a time
 LEDGER_WAIT_S = 1800     # a live holder re-reads some 300 trees: over 5 min on a loaded seat stopped a landing pass
+RELEASE_TRIES = 50          # 0.1 s apart: the release of a lock a waiter is reading
 ERROR_RETRY_H = 2.0
 ERROR_MAX_ATTEMPTS = 3
 COLLISION_RETRY_H = 6.0  # also the retry delay of a batch whose @open failed a gate
@@ -445,11 +446,27 @@ class Landing:
                 if time.time() - t0 > wait_s:
                     raise RuntimeError(f'ledger lock {lock} held by pid {owner or "?"} for {wait_s:.0f} s')
                 time.sleep(0.5)
+            except PermissionError as exc:
+                # Windows refuses the create with EACCES, not EEXIST, while the lock its
+                # holder just removed is still open elsewhere (delete pending). That is
+                # contention: wait like any other waiter instead of failing the caller.
+                if time.time() - t0 > wait_s:
+                    raise RuntimeError(f'ledger lock {lock} refused for {wait_s:.0f} s: {exc}')
+                time.sleep(0.2)
         try:
             yield
         finally:
-            with contextlib.suppress(OSError):
-                os.remove(lock)
+            # A waiter reading the owner pid makes the removal fail on Windows (sharing
+            # violation). Giving up there leaves the lock to a live pid, and every other
+            # process waits its full delay: retry while the reader closes its handle.
+            for _ in range(RELEASE_TRIES):
+                try:
+                    os.remove(lock)
+                    break
+                except FileNotFoundError:
+                    break
+                except OSError:
+                    time.sleep(0.1)
 
     def _load(self):
         path = self.cfg['ledger']

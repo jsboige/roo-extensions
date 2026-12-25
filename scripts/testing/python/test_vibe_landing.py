@@ -1399,5 +1399,59 @@ class DetachedLogTests(unittest.TestCase):
         self.assertEqual(sink.getvalue(), 'still written\n')
 
 
+class FileLockTests(unittest.TestCase):
+    """The lock file is shared by the feeder guard, the landing pass and a hand call: on Windows a
+    waiter and a holder meet on it (seen 25/12: a refused create stopped a feeder tick)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='vl-lock-')
+        self.path = os.path.join(self.tmp, 'guard')
+        self.organ = vl.Landing({'ledger': os.path.join(self.tmp, 'ledger.json')}, out=io.StringIO())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_refused_create_is_contention_not_a_failure(self):
+        real_open, calls = os.open, []
+
+        def flaky(path, flags, *a, **kw):
+            if path.endswith('.lock') and not calls:
+                calls.append(path)
+                raise PermissionError(13, 'Permission denied', path)
+            return real_open(path, flags, *a, **kw)
+
+        with mock.patch.object(vl.os, 'open', flaky), mock.patch.object(vl.time, 'sleep', lambda s: None):
+            with self.organ._file_lock(self.path, wait_s=5):
+                self.assertTrue(os.path.exists(self.path + '.lock'))
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(os.path.exists(self.path + '.lock'))
+
+    def test_a_create_refused_past_the_delay_names_the_refusal(self):
+        def refused(path, flags, *a, **kw):
+            raise PermissionError(13, 'Permission denied', path)
+
+        with mock.patch.object(vl.os, 'open', refused), mock.patch.object(vl.time, 'sleep', lambda s: None):
+            with self.assertRaises(RuntimeError) as ctx:
+                with self.organ._file_lock(self.path, wait_s=-1):
+                    self.fail('the lock was never taken')
+        self.assertIn('refused', str(ctx.exception))
+        self.assertIn('Permission denied', str(ctx.exception))
+
+    def test_release_outlasts_a_removal_refused_while_a_waiter_reads(self):
+        real_remove, refusals = os.remove, []
+
+        def busy(path, *a, **kw):
+            if path.endswith('.lock') and len(refusals) < 3:
+                refusals.append(path)
+                raise PermissionError(13, 'sharing violation', path)
+            return real_remove(path, *a, **kw)
+
+        with mock.patch.object(vl.os, 'remove', busy), mock.patch.object(vl.time, 'sleep', lambda s: None):
+            with self.organ._file_lock(self.path, wait_s=5):
+                pass
+        self.assertEqual(len(refusals), 3)
+        self.assertFalse(os.path.exists(self.path + '.lock'), 'a lock left to a live pid stalls every other process')
+
+
 if __name__ == '__main__':
     unittest.main()
