@@ -15,7 +15,7 @@
 
 ## L'organe
 
-`scripts/diagnostic/check-degraded-escalations.py`, **à chaque cycle**, **depuis la racine d'un checkout roo-extensions** (chemin relatif : **fichier introuvable = mauvais répertoire**) ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1.
+`scripts/diagnostic/check-degraded-escalations.py`, **chaque lane, à chaque cycle**, **depuis la racine d'un checkout roo-extensions** (chemin relatif : **fichier introuvable = mauvais répertoire**) ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1.
 
 Lancement : **arrière-plan**, ≥ **3 600 000 ms**, sortie **fichier**, **sans tube**.
 
