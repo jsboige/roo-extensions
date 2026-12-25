@@ -406,6 +406,39 @@ SCOPED_ID_MIN_CHARS = 8
 # le WARN listait la pose en ISO complet : la forme meme que la lane
 # recopiait. Le motif sert au WARN pour le DIRE.
 SCOPE_WITH_SECONDS_RE = re.compile(r"(?<![0-9:])[0-2][0-9]:[0-5][0-9]:[0-5][0-9]")
+# #5756 : une portee ecrite HORS de sa ligne de marqueur — derriere le jeton
+# (`[REPAIRED] scope: …`) ou dans une phrase — n'est pas lue par
+# `scope_marker_text` : la reparation redevient une declaration de lane et
+# ferme TOUTES les escalades ouvertes de la lane, sans rien dire (cas mesure
+# po-2025:CoursIA 24/12 18:02:05Z : deux escalades fermees, une seule
+# voulue). L'organe le DIT ; la lecture ne change pas. Une valeur est exigee :
+# une prose qui dit « portee » sans valeur n'est pas une portee.
+SCOPE_INLINE_RE = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:scope|port(?:ée|ee))\s*:\s*(?P<value>\S[^\n]*?)\s*$",
+    re.IGNORECASE)
+# #5178 : la forme attendue d'une mesure relevee APRES le geste, une ligne :
+# `mesure a <heure UTC> : <valeur>`. Sa presence ne change rien ; son absence
+# est un avertissement — la fermeture reste acceptee, rien n'est rouvert.
+MESURE_RE = re.compile(
+    r"mesur[ée]\s*[àa]\s*"
+    r"(?P<time>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z)"
+    r"\s*:\s*(?P<value>\S[^\n]*)",
+    re.IGNORECASE)
+# #5016 (c) : les formes qui RESSEMBLENT a une cible de portee sans en etre
+# une — la valeur du marqueur n'est pas vide, elle est mal ecrite.
+SCOPE_BAD_TARGET_RES = (
+    # heure hors bornes : `25:00Z` n'est pas une heure de pose.
+    re.compile(r"(?<![0-9:])(?:2[4-9]|[3-9][0-9]):[0-5][0-9]Z(?![0-9A-Za-z_:])"),
+    # `HH:MM` sans son `Z`.
+    re.compile(r"(?<![0-9:])(?:[01][0-9]|2[0-3]):[0-5][0-9](?![0-9A-Za-z_:])"),
+    # l'instant ISO complet — la forme que la lane recopiait (cas po-2028).
+    re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z"),
+)
+SCOPE_BAD_REF_RE = re.compile(r"(?<![0-9A-Za-z])#[0-9](?![0-9])")
+# Un jeton qui a la FORME d'un messageId : 8 caracteres et plus (meme plancher
+# que `SCOPED_ID_MIN_CHARS`), au moins une lettre ET un chiffre — un mot de
+# prose n'en a pas.
+SCOPE_ID_LIKE_RE = re.compile(r"[A-Za-z0-9_-]{8,}")
 
 
 def scope_form(pose):
@@ -1005,6 +1038,10 @@ def orphan_scope_notices(entries):
     et dit que la cible peut avoir sorti de la fenetre de lecture : un WARN
     ne prouve donc pas que la portee est mal ecrite, il prouve qu'elle ne
     nomme plus rien de lisible.
+
+    #5016 (c) : la ligne nomme LE cas qui s'applique (`scope_case`) — portee
+    vide, cible hors fenetre ou cible mal formee — au lieu de citer les
+    trois a la fois ; la lane sait ce qu'elle doit corriger.
     """
     ordered = sorted(entries, key=lambda e: e["ts"])
     declarations = degraded_declarations(ordered)
@@ -1046,9 +1083,215 @@ def orphan_scope_notices(entries):
             f"scope={value} — aucune escalade lue de la lane ne correspond, "
             f"rien n'est ferme (HH:MMZ = heure de POSE de l'escalade ; "
             f"forme la plus sure : son messageId). "
-            f"Portee vide OU cible sortie de la fenetre de lecture ; "
+            f"Cas : {' ET '.join(scope_case(value))} ; "
             f"escalades lues de la lane : {listed or 'aucune'}")
     return notices
+
+
+def scope_inline_occurrences(body):
+    """(#5756) Occurrences du marqueur `scope:` / `portée:` ecrites HORS de
+    leur ligne — une par occurrence : (le mot et sa valeur, sur la ligne du
+    jeton ?).
+
+    Le marqueur ne se lit que sur une ligne dediee (`SCOPE_MARKER_RE`,
+    indentation <= 3 espaces). Partout ailleurs il n'est pas lu : la portee
+    qu'il porte est IGNOREE, et le `[REPAIRED]` redevient une declaration de
+    lane — il ferme toutes les escalades ouvertes de sa lane. Seul le marqueur
+    SUIVI D'UNE VALEUR est compte : une prose qui dit « portee » sans valeur
+    n'est pas une portee (decision 25/12, troisieme tiret).
+
+    La forme est distinguee : une occurrence SUR LA LIGNE DU JETON
+    (`[REPAIRED] scope: …`) est la forme mesuree du 24/12 — la lane a voulu
+    ecrire sa portee et l'a ecrite derriere le jeton ; une occurrence ailleurs
+    dans le corps est souvent une CITATION (une lane qui explique ce qu'une
+    autre portee faisait). Les deux ne se corrigent pas de la meme facon, donc
+    le compteur les porte separement.
+    """
+    found = []
+    for line in strip_fenced_code_blocks(body).splitlines():
+        if SCOPE_MARKER_RE.match(line):
+            # Ligne de marqueur : elle EST lue ; un second `scope:` dans sa
+            # valeur fait partie de la valeur.
+            continue
+        on_token_line = bool(REPAIRED_RE.search(line))
+        for match in SCOPE_INLINE_RE.finditer(line):
+            found.append((match.group(0).strip(), on_token_line))
+    return found
+
+
+def inline_scope_repairs(entries):
+    """#5756 : [(lane, ts, occurrences)] des `[REPAIRED]` dont le corps porte
+    `scope:` ou `portée:` HORS d'une ligne de marqueur, dans l'ordre du temps.
+
+    Un `[REPAIRED]` crossPoste n'est compte qu'une fois (#4643). Le
+    comportement ne change pas — ce qui ferme aujourd'hui ferme encore — ;
+    le NOMBRE est la mesure qui decidera (b) : une passe le rend.
+    """
+    ordered = sorted(entries, key=lambda e: e["ts"])
+    found = []
+    seen = set()
+    for entry in ordered:
+        if not is_repaired(entry):
+            continue
+        key = (entry["lane"], entry["ts"])
+        if key in seen:
+            continue
+        seen.add(key)
+        occurrences = scope_inline_occurrences(entry["body"])
+        if occurrences:
+            found.append((entry["lane"], entry["ts"], occurrences))
+    return found
+
+
+def inline_notice(lane, moment, occurrence, on_token_line):
+    """(#5756) La ligne « portee ecrite hors de sa ligne » — une par ecriture."""
+    posted = moment.isoformat().replace("+00:00", "Z")
+    where = ("ecrite sur la ligne du jeton" if on_token_line
+             else "ecrite ailleurs dans le corps")
+    return (
+        f"WARN portee ecrite hors de sa ligne : NON LUE, fermeture de "
+        f"lane — [REPAIRED] {lane} {posted} : « {occurrence} » — {where} ; "
+        f"ecrire la portee sur SA LIGNE "
+        f"(`scope: <messageId | #NNNN | HH:MMZ>`, une seule, "
+        f"indentation <= 3 espaces) ; telle quelle, elle est lue comme "
+        f"de la prose et ce [REPAIRED] ferme toute la lane")
+
+
+def inline_notices_for(repairs):
+    """(inline_repairs) -> les lignes « portee ecrite hors de sa ligne »."""
+    return [inline_notice(lane, moment, occurrence, on_token_line)
+            for lane, moment, occurrences in repairs
+            for occurrence, on_token_line in occurrences]
+
+
+def inline_scope_notices(entries):
+    """#5756 : lignes « portee ecrite hors de sa ligne » — une par ecriture.
+
+    Une portee ecrite hors de sa ligne n'est pas lue : le `[REPAIRED]`
+    redevient une declaration de lane et ferme TOUTE la lane. L'organe le
+    DIT, comme il dit le cas inverse (#4990).
+    """
+    return inline_notices_for(inline_scope_repairs(entries))
+
+
+def unmeasured_closures(entries, escalations):
+    """#5178 (a) : [(lane, ts, fermees)] des `[REPAIRED]` qui ont ferme au
+    moins une escalade sans citer de valeur mesuree APRES le geste.
+
+    La mesure attendue est une ligne `mesure a <heure UTC> : <valeur>`
+    (`MESURE_RE`). Avertissement seul : la fermeture reste acceptee, rien
+    n'est rouvert, le code de sortie ne bouge pas.
+    """
+    bodies = {(entry["lane"], entry["ts"]): entry["body"]
+              for entry in entries if is_repaired(entry)}
+    closed = {}
+    for item in escalations:
+        by = item.get("repaired_by")
+        if not by:
+            continue
+        key = (by["lane"], parse_ts(by["posted"]))
+        closed[key] = closed.get(key, 0) + 1
+    found = []
+    for (lane, moment), count in sorted(closed.items(),
+                                        key=lambda pair: (pair[0][1], pair[0][0])):
+        body = bodies.get((lane, moment))
+        # Un `[REPAIRED]` dont le CORPS n'est pas lu (fenetre, archive sortie)
+        # ne dit rien : le compter comme « sans mesure » serait une mesure
+        # d'absence de lecture, pas une absence de mesure. Le compteur et les
+        # lignes portaient donc le meme nombre.
+        if body is None:
+            continue
+        if not MESURE_RE.search(body):
+            found.append((lane, moment, count))
+    return found
+
+
+def measurement_notice(lane, moment, count):
+    """(#5178 (a)) La ligne « fermeture sans mesure »."""
+    return (
+        f"WARN fermeture sans mesure : [REPAIRED] {lane} "
+        f"{moment.isoformat().replace('+00:00', 'Z')} a ferme {count} "
+        f"escalade(s) sans citer de valeur mesuree apres le geste — forme "
+        f"attendue, une ligne : « mesure a <heure UTC> : <valeur> » ; la "
+        f"fermeture reste acceptee, rien n'est rouvert")
+
+
+def measurement_notices_for(unmeasured):
+    """(unmeasured_closures) -> les lignes « fermeture sans mesure »."""
+    return [measurement_notice(lane, moment, count)
+            for lane, moment, count in unmeasured]
+
+
+def measurement_notices(entries, escalations):
+    """#5178 (a) : lignes « fermeture sans mesure » — la lane, l'heure et le
+    nombre d'escalades fermees."""
+    return measurement_notices_for(unmeasured_closures(entries, escalations))
+
+
+def scope_case(value):
+    """#5016 (c) : quel des trois cas s'applique a une portee sans cible.
+
+    Rend la liste des cas qui s'appliquent, dans l'ordre ou la lane doit les
+    lire. `portee vide` : la valeur ne nomme AUCUNE cible. `cible mal formee`
+    : elle contient une forme qui ressemble a une cible sans en etre une.
+    `cible hors fenetre` : elle nomme une cible bien formee, qu'aucune
+    escalade lue de la lane ne porte — la cible a pu sortir de la fenetre.
+    """
+    cases = []
+    if (any(pattern.search(value) for pattern in SCOPE_BAD_TARGET_RES)
+            or SCOPE_WITH_SECONDS_RE.search(value)
+            or SCOPE_BAD_REF_RE.search(value)):
+        cases.append("cible mal formee")
+    named = bool(ISSUE_REF_RE.search(value) or SCOPE_TIME_RE.search(value)
+                 or any(re.search(r"[A-Za-z]", token) and re.search(r"[0-9]", token)
+                        for token in SCOPE_ID_LIKE_RE.findall(value)))
+    if named:
+        cases.append("cible hors fenetre")
+    if not cases:
+        cases.append("portee vide")
+    return cases
+
+
+def lane_filter_identity(text):
+    """Identite d'une lane demandee au filtre `--lane` (#5232).
+
+    Accepte `machine:workspace` et `machine|workspace` et rend la MEME forme
+    que `lane_identity` (`machine|feuille`, insensible a la casse) : la
+    comparaison d'une lane demandee avec les lanes lues passe par UNE seule
+    reduction.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if "|" in raw:
+        machine, workspace = raw.split("|", 1)
+    elif ":" in raw:
+        machine, workspace = raw.split(":", 1)
+    else:
+        return raw.lower()
+    leaf = lane_workspace_leaf(workspace).lower()
+    machine = machine.strip().lower()
+    return f"{machine}|{leaf}" if leaf else machine
+
+
+def lane_summary(entries, escalations):
+    """Resume par lane (#5232) : compte par statut, par lane LUE.
+
+    Toutes les lanes lues y figurent, y compris celles qui n'ont aucune
+    escalade : une lane propre doit avoir sa ligne, sinon la machine qui
+    filtre ne voit pas ce qui la concerne. La cle est l'IDENTITE de lane
+    (`machine|feuille`), comme partout ailleurs — deux formes du meme
+    workspace ne font pas deux lignes.
+    """
+    summary = {}
+    for entry in entries:
+        summary.setdefault(lane_identity(entry["lane"]),
+                           {"overdue": 0, "waiting": 0, "repaired": 0})
+    for item in escalations:
+        row = summary.setdefault(lane_identity(item["lane"]),
+                                 {"overdue": 0, "waiting": 0, "repaired": 0})
+        row[item["status"]] += 1
+    return {lane: summary[lane] for lane in sorted(summary)}
 
 
 def load_entries(paths):
@@ -3919,12 +4162,23 @@ def verdict(escalations):
 
 def report(escalations, code, reason, as_json, stream=None,
            read_telemetry=None, scope_notices=None, window_notices=None,
-           census=None):
+           census=None, inline_repairs=None, unmeasured=None,
+           lane_summary=None):
     # stream resolu a l'APPEL, pas au def : un defaut `stream=sys.stdout` est
     # evalue au chargement du module — un test (ou un appelant) qui redirige
     # sys.stdout ecrirait quand meme dans le vrai stdout (#4729, trouve en
     # testant la telemetrie JSON).
     stream = sys.stdout if stream is None else stream
+    # #5756 / #5178 : les compteurs sont tires des memes listes que les
+    # lignes — un compteur et ses lignes ne peuvent pas diverger.
+    inline_repairs = list(inline_repairs or [])
+    unmeasured = list(unmeasured or [])
+    inline_count = len(inline_repairs)
+    inline_token_count = sum(1 for _, _, occurrences in inline_repairs
+                             if any(on_token for _, on_token in occurrences))
+    unmeasured_count = len(unmeasured)
+    inline_notices = inline_notices_for(inline_repairs)
+    measurement_lines = measurement_notices_for(unmeasured)
     counts = {status: sum(1 for e in escalations if e["status"] == status)
               for status in ("overdue", "waiting", "repaired")}
     if as_json:
@@ -3940,14 +4194,26 @@ def report(escalations, code, reason, as_json, stream=None,
             1 for e in escalations
             if e["status"] == "overdue" and e.get("reader_defect")
             and not e.get("known_defect"))
+        # #5756 / #5178 : les deux compteurs qui decident sur un nombre.
+        totals["inline_scope_repairs"] = inline_count
+        totals["inline_scope_on_token_line"] = inline_token_count
+        totals["closures_without_measurement"] = unmeasured_count
         payload = {"exit": code, "reason": reason, "totals": totals,
                    "escalations": escalations,
                    # #4746 : ce qu'un [REPAIRED] sans portee a ferme.
                    "repair_notices": repair_notices(escalations),
                    # #4990 : les portees qui ne nomment aucune escalade.
                    "scope_notices": list(scope_notices or []),
+                   # #5756 : les portees ecrites hors de leur ligne — non lues.
+                   "inline_scope_notices": inline_notices,
+                   # #5178 : les [REPAIRED] qui ne citent aucune mesure.
+                   "measurement_notices": measurement_lines,
                    # #5002 : les escalades ouvertes qui sortent de la fenetre.
                    "window_exit_notices": list(window_notices or [])}
+        # #5232 : le resume par lane — la machine lit les echeances de
+        # chaque lane, meme quand la sortie ne montre qu'une lane.
+        if lane_summary is not None:
+            payload["lanes"] = lane_summary
         if census is not None:
             # #5002 : le census du journal - servi, ou pourquoi il ne l'est pas.
             payload["census"] = census
@@ -4014,6 +4280,34 @@ def report(escalations, code, reason, as_json, stream=None,
     # #4990 : une portee qui ne nomme rien ne ferme rien — et le dit.
     for notice in scope_notices or []:
         print(notice)
+    # #5756 : une portee ecrite hors de sa ligne n'est pas lue : ce
+    # [REPAIRED] ferme toute la lane. Le comportement ne change pas — l'organe
+    # le dit.
+    for notice in inline_notices:
+        print(notice)
+    # #5178 : un [REPAIRED] qui ne cite aucune mesure d'apres-geste.
+    for notice in measurement_lines:
+        print(notice)
+    # #5232 : la lane qui filtre voit quand meme les echeances des AUTRES —
+    # une ligne, pas la flotte entiere : la regle qui demande a chaque lane de
+    # voir les echeances des autres reste vraie meme en filtrant.
+    if lane_summary is not None:
+        ranked = sorted(((row["overdue"], lane) for lane, row
+                         in lane_summary.items() if row["overdue"]),
+                        reverse=True)
+        total = sum(row["overdue"] for row in lane_summary.values())
+        detail = ", ".join(f"{lane} ({count})" for count, lane in ranked[:10])
+        if len(ranked) > 10:
+            detail += f" (+{len(ranked) - 10} autre(s) lane(s))"
+        print(f"flotte — {total} echeance(s) depassee(s) sur "
+              f"{len(lane_summary)} lane(s) lue(s) ; en retard : "
+              f"{detail or 'aucune'}", flush=True)
+    # #5756 / #5178 : les constats de la passe sur LEUR ligne, avant le
+    # verdict — le verdict reste le dernier mot du rapport (et garde sa
+    # forme : la ligne de temoin de la sonnerie vient apres, elle).
+    print(f"constats — portee-hors-ligne={inline_count} "
+          f"(dont {inline_token_count} sur la ligne du jeton) "
+          f"fermetures-sans-mesure={unmeasured_count}", flush=True)
     # #5149 : meme raison que la branche JSON — tout ce qui s'ecrit sur
     # stderr apres le rapport (lignes `ring:`, `ERROR:`, resume `[organ] fin`)
     # doit le suivre dans un flux fusionne.
@@ -5497,6 +5791,12 @@ def main(argv=None):
     parser.add_argument("--now", default=None, metavar="ISO8601",
                         help="instant de reference (rejeu) ; defaut : maintenant")
     parser.add_argument("--json", action="store_true", help="sortie machine")
+    parser.add_argument("--lane", default=None, metavar="machine:workspace",
+                        help="ne montre que cette lane et ne derive le code de "
+                             "sortie que d'elle (#5232) ; --json porte alors un "
+                             "resume par lane de la flotte ; un nom de lane "
+                             "inconnu rend une erreur d'instrument (sortie 1), "
+                             "jamais un 0 ; sans l'option, rien ne change")
     parser.add_argument("--ring", action="store_true",
                         help="poste la sonnerie ASK-USER sur le dashboard GLOBAL "
                              "(bearer : --ring-bearer, MCP_PROXY_BEARER, puis "
@@ -5692,6 +5992,27 @@ def main(argv=None):
     escalations = collect_escalations(entries, now, cycles=args.cycles,
                                       cycle_hours=args.cycle_hours,
                                       archive_window_hours=args.archive_window_hours)
+    # #5232 : `--lane machine:workspace` — la sortie et le code de sortie ne
+    # derivent que de cette lane. Le resume par lane porte la FLOTTE : la lane
+    # qui se filtre lit encore les echeances des autres. Un nom que RIEN dans
+    # la lecture ne porte est une erreur d'instrument — un 0 serait un faux
+    # « lane propre » sur une lane jamais lue.
+    shown_entries = entries
+    fleet_summary = None
+    lane_target = lane_filter_identity(args.lane) if args.lane else None
+    if lane_target is not None:
+        fleet_summary = lane_summary(entries, escalations)
+        if lane_target not in {lane_identity(entry["lane"]) for entry in entries}:
+            print(f"ERROR: lane inconnue — aucune entree lue ne porte "
+                  f"`{args.lane}` (machine:workspace) ; erreur d'instrument, "
+                  f"pas un 0 : verifier le nom et que le dashboard de cette "
+                  f"lane a ete lu", file=sys.stderr)
+            PROGRESS.summary(extra="sortie 1")
+            return 1
+        shown_entries = [entry for entry in entries
+                         if lane_identity(entry["lane"]) == lane_target]
+        escalations = [item for item in escalations
+                       if lane_identity(item["lane"]) == lane_target]
     code, reason = verdict(escalations)
     # #5002 : une escalade ouverte dont la derniere copie lisible sort de la
     # fenetre cesse d'etre mesuree — sans etat, l'organe ne la retrouve pas.
@@ -5717,9 +6038,12 @@ def main(argv=None):
         print(read_tel.render(), file=sys.stderr)
     report(escalations, code, reason, args.json,
            read_telemetry=read_tel if source == "store" else None,
-           scope_notices=orphan_scope_notices(entries),
+           scope_notices=orphan_scope_notices(shown_entries),
            window_notices=window_notices,
-           census=census_report)
+           census=census_report,
+           inline_repairs=inline_scope_repairs(shown_entries),
+           unmeasured=unmeasured_closures(shown_entries, escalations),
+           lane_summary=fleet_summary)
 
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
