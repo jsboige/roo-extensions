@@ -146,6 +146,14 @@ const p4 = call(agent("D:\\roo-extensions", { subagent_type: "terra", model: "so
 const u4 = rewrite(p4);
 check("terra + model, sans isolation : model retire", p4.code === 0 && u4 && !("model" in u4), p4.stdout);
 
+const p4b = call(agent("d:\\roo-extensions", { subagent_type: "muse", model: "haiku", isolation: "worktree" }));
+const u4b = rewrite(p4b);
+check(
+  "muse (modele local) + model + worktree sous d:\\ : model et isolation retires",
+  p4b.code === 0 && u4b && !("model" in u4b) && !("isolation" in u4b),
+  p4b.stdout
+);
+
 const p5 = call(agent("d:\\roo-extensions", { subagent_type: "terra" }));
 check("terra sans model ni isolation : passe sans reecriture", p5.code === 0 && p5.stdout === "", p5.stdout);
 

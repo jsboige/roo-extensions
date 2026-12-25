@@ -54,13 +54,13 @@
 //   - AGENT_PIN_STRIP=0 : rend aux agents epingles le traitement commun (qui est
 //     desormais la reecriture generique : `model` n'est plus retire a leur place).
 //
-// Agents epingles (#5089 G1c) : `sol`, `terra` et `luna` fixent leur modele dans
+// Agents epingles (#5089 G1c) : `sol`, `terra`, `luna` et `muse` fixent leur modele dans
 // leur definition ; un `model` passe a l'appel l'ecrase. Un parent servi par
 // OpenAI remplit les champs optionnels de l'outil Agent (`model: "sonnet"`, une
 // valeur d'`isolation`) a chaque appel, meme quand on le lui interdit (mesure
 // ai-01 du 04/12, parent `gpt-6-luna`, 2 appels sur 2) : l'appel retombe sur la
 // chaine Sonnet, et sous un lecteur en minuscule la garde le refuse en boucle
-// (~28 essais refuses, aucun abouti). Pour ces trois agents :
+// (~28 essais refuses, aucun abouti). Pour ces agents :
 //   - `model` est retire (toujours) ;
 //   - `isolation` est retiree la ou la garde l'aurait refusee -- la reecriture
 //     que le message de refus prescrit -- et le brief recoit une ligne qui
@@ -80,8 +80,9 @@ const LOWER_DRIVE = /^[a-z]:[\\/]/;
 // Les deux valeurs que prend `isolation` (schema de l'outil Agent) : `remote`
 // est refuse comme `worktree` parce que le client le fait retomber dessus.
 const GUARDED_ISOLATION = ["worktree", "remote"];
-// Agents globaux dont la definition epingle le modele (#5089, rx#5093).
-const PINNED_AGENTS = ["sol", "terra", "luna"];
+// Agents globaux dont la definition epingle le modele (#5089, rx#5093 ; `muse`,
+// modele local servi par claudish, 25/12).
+const PINNED_AGENTS = ["sol", "terra", "luna", "muse"];
 // Note des agents epingles : l'appel vient d'un parent OpenAI, qui n'entend pas
 // une consigne donnee plus haut ; l'interdiction est seche (contrat #5118).
 const NO_WRITE_NOTE =

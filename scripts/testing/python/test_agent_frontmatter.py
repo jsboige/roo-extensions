@@ -15,13 +15,14 @@ Cases, over `.claude/agents/**` (project tree) and `.claude/configs/agents/**`
   - YAML       : every file that opens with `---` has a frontmatter that
                  yaml.safe_load parses into a mapping with `name` and `description`.
   - MODEL      : every such file pins `model:` to an ALLOWED value: the alias
-                 `sonnet` or `haiku`, or a served OpenAI id `cx@gpt-...` (the
-                 named global agents). Anything else fails: premium native roles
+                 `sonnet` or `haiku`, a served OpenAI id `cx@gpt-...`, or the
+                 local id of `muse`, `vllm-myia@swift-1.5-27b` (the named
+                 global agents). Anything else fails: premium native roles
                  (`opus`, `fable`, full `claude-opus-*` ids, `opusplan`),
                  `inherit` (the leak by inheritance the rule exists to close),
                  and typos such as `sonnett`. An unrecognized pin is no pin
                  (review of rx#5097).
-  - RESERVED   : no project agent is named `sol`, `terra` or `luna`. Those names
+  - RESERVED   : no project agent is named `sol`, `terra`, `luna` or `muse`. Those names
                  belong to the global tree; a project agent of the same name would
                  mask the global definition and reopen the leak.
 Files without frontmatter are skipped: Claude Code does not load them as agents.
@@ -49,7 +50,17 @@ PROJECT_TREE = REPO_ROOT / ".claude" / "agents"
 CANONICAL_TREE = REPO_ROOT / ".claude" / "configs" / "agents"
 ALLOWED_ALIASES = {"sonnet", "haiku"}
 SERVED_OPENAI_ID = re.compile(r"cx@gpt-[0-9][0-9A-Za-z.\-]*")
-RESERVED_GLOBAL_NAMES = {"sol", "terra", "luna"}
+# One exact id, not a `vllm-myia@` prefix: a second local model is a decision, not a typo.
+SERVED_LOCAL_IDS = {"vllm-myia@swift-1.5-27b"}
+RESERVED_GLOBAL_NAMES = {"sol", "terra", "luna", "muse"}
+
+
+def _is_allowed_pin(value):
+    return bool(
+        value in ALLOWED_ALIASES
+        or value in SERVED_LOCAL_IDS
+        or SERVED_OPENAI_ID.fullmatch(value)
+    )
 
 
 def _agent_files():
@@ -105,8 +116,8 @@ class AgentFrontmatterTests(unittest.TestCase):
                 self.assertIsInstance(model, str, "model: must be pinned explicitly")
                 value = model.strip()
                 self.assertTrue(
-                    value in ALLOWED_ALIASES or SERVED_OPENAI_ID.fullmatch(value),
-                    f"model: {value!r} is not an allowed pin (sonnet, haiku, cx@gpt-...)",
+                    _is_allowed_pin(value),
+                    f"model: {value!r} is not an allowed pin (sonnet, haiku, cx@gpt-..., vllm-myia@swift-1.5-27b)",
                 )
 
     def test_project_tree_does_not_mask_reserved_global_names(self):
@@ -119,6 +130,20 @@ class AgentFrontmatterTests(unittest.TestCase):
                 if fm is not None:
                     name = str(yaml.safe_load(fm).get("name", "")).lower()
                     self.assertNotIn(name, RESERVED_GLOBAL_NAMES)
+
+
+class AllowedPinTests(unittest.TestCase):
+    """The allowlist itself: green on the pins in use must not mean green on anything."""
+
+    def test_pins_in_use_are_allowed(self):
+        for value in ("sonnet", "haiku", "cx@gpt-6.1-terra", "vllm-myia@swift-1.5-27b"):
+            with self.subTest(value=value):
+                self.assertTrue(_is_allowed_pin(value))
+
+    def test_other_pins_are_refused(self):
+        for value in ("opus", "inherit", "sonnett", "vllm-myia@other", "vllm-myia@swift-1.5-27b-x", "swift-1.5-27b"):
+            with self.subTest(value=value):
+                self.assertFalse(_is_allowed_pin(value))
 
 
 class FrontmatterReaderTests(unittest.TestCase):

@@ -1,6 +1,6 @@
 ---
 name: terra
-description: Généraliste OpenAI GPT-6.1 Terra servi par claudish (classe Sonnet) — implémentation, enquête, correctif multi-fichiers à partir d'un brief complet, sur les crédits OpenAI. Appeler SANS `model`. Si l'appel échoue sur un quota OpenAI, relancer sur `general-purpose` avec le paramètre `model` sur `sonnet`.
+description: Généraliste OpenAI GPT-6.1 Terra servi par claudish (classe Sonnet) — implémentation, enquête, correctif multi-fichiers sur brief complet. Appeler SANS `model`. Quota OpenAI épuisé → `general-purpose`, `model` sur `sonnet`.
 model: cx@gpt-6.1-terra
 tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell
 ---

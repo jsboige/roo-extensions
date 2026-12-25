@@ -23,10 +23,10 @@ Tout le reste passe, sans réécriture : session en majuscule (`D:\`, contrôle 
 
 ## Agents épinglés : en plus, `model` retiré et note sèche (#5089 G1c)
 
-Depuis G1d, la réécriture de `isolation` est commune à tous les agents. Les trois agents épinglés en
+Depuis G1d, la réécriture de `isolation` est commune à tous les agents. Les quatre agents épinglés en
 diffèrent sur deux points seulement.
 
-`sol`, `terra` et `luna` fixent leur modèle dans leur définition, et un `model` passé à l'appel l'écrase
+`sol`, `terra`, `luna` et `muse` fixent leur modèle dans leur définition, et un `model` passé à l'appel l'écrase
 (règle `always-sonnet-subagent` v2.2). La garde réécrit l'appel (`updatedInput` sur stdout,
 `permissionDecision: "allow"`, exit 0) — ce `allow` vaut aussi quand seul `model` est retiré : sur un siège
 où `Agent` demanderait une approbation, la garde décide à sa place. `AGENT_PIN_STRIP=0` les rend au
