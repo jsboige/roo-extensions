@@ -124,7 +124,7 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
         # Fixture: a healthy two-file tree the mutants start from.
         $script:healthy = @{
             '.claude/commands/coordinate.md' = "intro`nCronCreate(cron: `"23 */6 * * *`", prompt: `"/coordinate`", recurring: true)`noutro"
-            '.claude/skills/executor/SKILL.md' = "executors: CronCreate(cron: `"41 */5 * * *`", prompt: `"/executor`", recurring: true)`ncoordinator: see coordinate.md"
+            '.claude/skills/executor/SKILL.md' = "executors: CronCreate(cron: `"41 6,16 * * *`", prompt: `"/executor`", recurring: true)`ncoordinator: see coordinate.md"
         }
     }
 
@@ -148,7 +148,7 @@ Describe 'coordinator cadence - single source of truth (coordinate.md canonical 
         ($drift -join "`n") | Should -BeNullOrEmpty
     }
 
-    It 'the executors cron (41 */5) is not mistaken for a coordinator expression' {
+    It 'the executors cron (41 6,16) is not mistaken for a coordinator expression' {
         $found = Get-CoordinatorCadenceFindings -Texts $script:healthy
         @($found.Creates).Count | Should -Be 1
         @($found.Bares).Count | Should -Be 1

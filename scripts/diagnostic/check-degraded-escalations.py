@@ -79,7 +79,7 @@ Usage :
                                                                #  ORGAN_ENV_FILE (process, puis registre
                                                                #  HKCU\\Environment) / ~/.roo-state-manager/
                                                                #  stall-detector.env — #4901)
-    python check-degraded-escalations.py --cycles 2 --cycle-hours 5
+    python check-degraded-escalations.py --cycles 2 --cycle-hours 12
     python check-degraded-escalations.py --json
     python check-degraded-escalations.py --ring                # poste ASK-USER sur le dashboard global :
                                                                # resume + escalades reparables, un seul
@@ -126,9 +126,10 @@ except ImportError:
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
 DEFAULT_CYCLES = 2
-# #5444 : le cycle suit celui des EXECUTEURS de la flotte (`41 */5`), en un seul
+# #5444 : le cycle suit celui des EXECUTEURS de la flotte (`41 6,16` :
+# deux passes par jour, 10 h puis 14 h d'ecart, 12 h en moyenne), en un seul
 # defaut pour toutes les lanes — argument et prix dans la reference (Defauts).
-DEFAULT_CYCLE_HOURS = 5.0
+DEFAULT_CYCLE_HOURS = 12.0
 # #4643 : fenetre de lecture des archives de condensation (heures). 48 h
 # couvre l'horizon reel d'une escalade saine (2 cycles d'echeance + la
 # re-sonnerie quotidienne de build_ring_id) ; 0 desactive la lecture.
@@ -4036,7 +4037,7 @@ def selftest():
 
 [DEGRADED] jupyter-papermill muet, escalade immediate
 """,
-            "overdue.md": """### [2026-11-02T22:00:00.000Z] myia-c|ws
+            "overdue.md": """### [2026-11-02T08:00:00.000Z] myia-c|ws
 [tags: DEGRADED]
 
 [DEGRADED] MCP sk-agent absent
@@ -4049,7 +4050,7 @@ def selftest():
 
 [REPAIRED] searxng repond, 2 outils
 """,
-            "done-is-not-repair.md": """### [2026-11-02T22:00:00.000Z] myia-e|ws
+            "done-is-not-repair.md": """### [2026-11-02T08:00:00.000Z] myia-e|ws
 
 [DEGRADED] playwright muet
 
@@ -4087,7 +4088,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
             # texte portant deliberement des tokens litteraux comme les anciennes
             # sonneries en contenaient) ne ferme PAS l'escalade de sa lane et
             # n'en OUVRE pas une nouvelle.
-            "self-ring.md": """### [2026-11-02T22:00:00.000Z] myia-h|ws
+            "self-ring.md": """### [2026-11-02T08:00:00.000Z] myia-h|ws
 [tags: DEGRADED]
 
 [DEGRADED] sk-agent absent
@@ -4101,7 +4102,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
             # #4730 : escalade d'un defaut CONNU de l'hote (worktree
             # d'isolation des sous-agents refuse par le harnais, #3345),
             # paraphrasant un post reel. Due comme les autres, rangee a part.
-            "host-defect.md": """### [2026-11-02T22:00:00.000Z] myia-i|ws
+            "host-defect.md": """### [2026-11-02T08:00:00.000Z] myia-i|ws
 
 [DEGRADED] Isolation sous-agent : deux creations de worktree refusees par
 le harnais au motif que Git resoudrait hors isolation
@@ -4145,7 +4146,7 @@ le harnais au motif que Git resoudrait hors isolation
         # L'echeance est derivee du poste, pas declaree par l'agent.
         entries, _ = load_entries([root / "overdue.md"])
         item = collect_escalations(entries, now)[0]
-        assert item["deadline"] == "2026-11-03T08:00:00Z", item  # 02/11 22:00Z + 2 * 5 h
+        assert item["deadline"] == "2026-11-03T08:00:00Z", item  # 02/11 08:00Z + 2 * 12 h
         early = collect_escalations(entries, parse_ts("2026-11-03T07:59:59Z"))[0]
         assert early["status"] == "waiting", early
 
@@ -4287,10 +4288,10 @@ le harnais au motif que Git resoudrait hors isolation
 
         # Fixture : une escalade d'instrument (overdue) + une de service.
         (root / "reader-defect.md").write_text(
-            "### [2026-11-02T22:00:00.000Z] myia-j|ws\n\n"
+            "### [2026-11-02T08:00:00.000Z] myia-j|ws\n\n"
             "[DEGRADED] Instrument check-degraded-escalations.py : rc=1, "
             "lecteur PG non configure dans ce siege\n\n"
-            "### [2026-11-02T22:30:00.000Z] myia-k|ws\n\n"
+            "### [2026-11-02T08:30:00.000Z] myia-k|ws\n\n"
             "[DEGRADED] Pile vLLM injoignable : modeles en 500 depuis 6 h\n",
             encoding="utf-8")
         reader_items = collect_escalations(
@@ -5035,7 +5036,7 @@ le harnais au motif que Git resoudrait hors isolation
 #     confondu avec 0/2/3/1, et imprime qui tient le verrou (pid, siege,
 #     debut, age, --ring, interpreteur) — une trace lisible ;
 #   - le bail expire (defaut 7200 s = 2 h : au-dessus du plafond mural de la
-#     passe d'archives, 3600 s, et sous la cadence cron de 5 h) : un porteur
+#     passe d'archives, 3600 s, et sous un cycle de 12 h) : un porteur
 #     qui meurt en cours de passe ne rend pas l'echeance muette au-dela d'un
 #     cycle, et une passe lente mais vivante n'est pas volee en vol ;
 #   - un porteur du MEME siege dont le PID n'existe plus est perime tout de
@@ -5461,7 +5462,7 @@ def main(argv=None):
     parser.add_argument("--cycle-hours", type=float, default=DEFAULT_CYCLE_HOURS,
                         help=f"duree d'un cycle en heures (defaut {DEFAULT_CYCLE_HOURS:g}, "
                              "cadence des executeurs de la flotte "
-                             f"`41 */{DEFAULT_CYCLE_HOURS:g}`)")
+                             "`41 6,16`)")
     parser.add_argument("--archive-window-hours", type=float,
                         default=DEFAULT_ARCHIVE_WINDOW_HOURS, metavar="HOURS",
                         help=f"fenetre de lecture des archives de condensation "

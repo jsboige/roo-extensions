@@ -41,8 +41,8 @@ la cadence du job `/coordinate`, et ne pas aligner l'une sur l'autre.
 
 - **Minute `:23`.** Les exécuteurs tirent à `:41`. Aux heures communes, les 18 minutes d'écart
   évitent un tir groupé sur l'API. On ne « corrige » pas `:23` vers `:41`.
-- **Le coordinateur seul.** Les exécuteurs sont à 5 h depuis le mandat user du 15/12/2026 (4 h
-  depuis les mandats des 15-17/08 auparavant) ; l'asymétrie est voulue.
+- **Le coordinateur seul.** Les exécuteurs font deux passes par jour depuis le mandat user du
+  24/12/2026 (5 h depuis le 15/12, 4 h depuis les 15-17/08) ; l'asymétrie est voulue.
 - **Cron, pas `ScheduleWakeup`.** `ScheduleWakeup` est borné à une heure : il ne peut pas porter un
   cycle de plusieurs heures.
 - **Pas de timer adaptatif.** L'urgence passe par `[WAKE-CLAUDE]`, pas par un intervalle qui varie

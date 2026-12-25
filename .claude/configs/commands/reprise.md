@@ -30,7 +30,7 @@ demander au coordinateur.
 | **Session rendue ou worker** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
 1. `CronList`. Attendu : **un** job de cycle, **à la cadence que porte la lane** (directive user,
-   mémoire, `CronList` d'avant). Défaut des exécuteurs roo-extensions : `41 */5` ; ai-01 : ligne
+   mémoire, `CronList` d'avant). Défaut des exécuteurs roo-extensions : `41 6,16` ; ai-01 : ligne
    `CronCreate` de `.claude/commands/coordinate.md`, ne pas la recopier. **Outil non visible** : `ToolSearch`,
    `select:CronList,CronCreate`.
 2. **Doublon** (deux jobs, ou une schtask sur la même lane) → `CronDelete` **dans la session qui le

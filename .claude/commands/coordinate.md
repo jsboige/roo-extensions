@@ -235,7 +235,7 @@ CronCreate(cron: "23 */10 * * *", prompt: "/coordinate", recurring: true)
 ```
 
 10 h, décision user du 2026-12-15 : trois tirs par jour, dont un pas court de 4 h à minuit, voulu.
-Exécuteurs : 5 h, minute :41 ; ne pas « corriger » :23 vers :41. Décisions et marche à suivre :
+Exécuteurs : deux passes par jour (06:41 et 16:41) ; ne pas « corriger » :23 vers :41. Décisions et marche à suivre :
 [`coordinator-cadence-history.md`](../../docs/harness/reference/coordinator-cadence-history.md).
 
 - **Changer le job vivant sans changer cette ligne ne dure que la session** : le ré-armement repart
