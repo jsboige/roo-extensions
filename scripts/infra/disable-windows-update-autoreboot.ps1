@@ -51,8 +51,10 @@ Set-PolicyValue $auPath "AUOptions" 2
 
 # Step 3: Active Hours 06:00 - 00:00 (18 h, the widest range Windows accepts), so that the
 # remaining restart window falls at night instead of 08:00-18:00 (#5350)
-Set-PolicyValue $uxPath "ActiveHoursStart" 6
-Set-PolicyValue $uxPath "ActiveHoursEnd" 0
+$activeStart = 6
+$activeEnd = 0
+Set-PolicyValue $uxPath "ActiveHoursStart" $activeStart
+Set-PolicyValue $uxPath "ActiveHoursEnd" $activeEnd
 
 # Step 4: Disable "Always auto-restart at scheduled time"
 Set-PolicyValue $auPath "AlwaysAutoRebootAtScheduledTime" 0
@@ -78,5 +80,7 @@ Get-WinEvent -LogName System -MaxEvents 500 -ErrorAction SilentlyContinue |
     Select-Object TimeCreated, Id, Message |
     Format-Table -AutoSize -Wrap
 
-Write-Host "Done. Windows Update may still restart $(hostname) between 00:00 and 06:00 (local time)." -ForegroundColor Yellow
+# The restart window is what the active hours leave out: from their end to their start.
+$window = "between {0:00}:00 and {1:00}:00" -f $activeEnd, $activeStart
+Write-Host "Done. Windows Update may still restart $(hostname) $window (local time)." -ForegroundColor Yellow
 Write-Host "These settings are no guarantee: Get-MachineInventory.ps1 reports the restarts Windows Update actually started (#5350)."

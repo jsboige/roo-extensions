@@ -1172,8 +1172,11 @@ function Get-WindowsUpdateRestarts {
         }
         $raw = @()
     }
+    # Get-WinEvent rend les plus recents d'abord : events[0] est le dernier redemarrage. Ne pas
+    # ajouter -Oldest a la requete 1074.
     foreach ($evt in $raw) {
-        if ([string]$evt.Properties[0].Value -notmatch '\\(MoUsoCoreWorker|TrustedInstaller)\.exe') { continue }
+        # Chemin complet ou nom seul.
+        if ([string]$evt.Properties[0].Value -notmatch '(?:^|\\)(MoUsoCoreWorker|TrustedInstaller)\.exe') { continue }
         $result.events += @{
             timeUtc = $evt.TimeCreated.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
             process = "$($Matches[1]).exe"
