@@ -1,4 +1,4 @@
-# scripts/roosync/production-tests/coordinate-sequential-tests.ps1
+﻿# scripts/roosync/production-tests/coordinate-sequential-tests.ps1
 # Orchestration des tests séquentiels de production (Machine A -> Machine B)
 
 param(

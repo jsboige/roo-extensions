@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Script PowerShell autonome pour valider un rapport de diff granulaire RooSync
     Version: 1.0.0

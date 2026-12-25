@@ -1,4 +1,4 @@
-# Script de gestion sécurisée des configurations MCP - Version simplifiée
+﻿# Script de gestion sécurisée des configurations MCP - Version simplifiée
 # Auteur: Assistant IA
 # Date: 28/05/2025
 

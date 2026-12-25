@@ -1,4 +1,4 @@
-# sk-agent-daemon.Tests.ps1 - Pester suite for the #4149 F2 seat scripts
+﻿# sk-agent-daemon.Tests.ps1 - Pester suite for the #4149 F2 seat scripts
 #
 # Covers: PS 5.1 parseability of the three scripts, the client-config flip
 # (backup, idempotence, restore, single-element array survival through the

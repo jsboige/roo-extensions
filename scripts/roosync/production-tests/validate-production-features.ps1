@@ -1,4 +1,4 @@
-# scripts/roosync/production-tests/validate-production-features.ps1
+﻿# scripts/roosync/production-tests/validate-production-features.ps1
 # Validation automatisée des 4 fonctionnalités Production-Ready
 
 param(

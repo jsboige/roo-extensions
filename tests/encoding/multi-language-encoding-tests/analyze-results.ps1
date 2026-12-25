@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ==============================================================================
 # Script: analyze-results.ps1
 # Description: Analyse des résultats des tests d'encodage multi-langages

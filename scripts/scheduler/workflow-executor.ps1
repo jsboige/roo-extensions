@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Executor workflow for RooSync non-coordinator machines.
 

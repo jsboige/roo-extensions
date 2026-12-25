@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ARCHIVED — one-shot diagnostic #3323 (2026-08-31)
 #
 # This script was created for issue #2992 investigation

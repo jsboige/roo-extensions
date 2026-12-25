@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Pester tests for Get-WakeTargetMachine and Get-WakeTargetWorkspace (#2240).
 

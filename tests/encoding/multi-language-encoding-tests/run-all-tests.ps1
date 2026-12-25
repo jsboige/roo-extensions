@@ -1,4 +1,4 @@
-#!/usr/bin/env pwsh
+﻿#!/usr/bin/env pwsh
 # ==============================================================================
 # Script: run-all-tests.ps1
 # Description: Script d'exécution automatisée de tous les tests d'encodage

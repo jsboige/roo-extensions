@@ -1,4 +1,4 @@
-# Script de sauvegarde automatique de la configuration MCP
+﻿# Script de sauvegarde automatique de la configuration MCP
 # Utilisation : .\backup-mcp-config.ps1 [restore]
 
 param(

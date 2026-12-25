@@ -1,4 +1,4 @@
-# scripts/roosync/production-tests/compare-test-results.ps1
+﻿# scripts/roosync/production-tests/compare-test-results.ps1
 # Comparaison des résultats de tests (JSON/XML) pour validation de non-régression
 
 param(

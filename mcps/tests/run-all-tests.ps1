@@ -1,4 +1,4 @@
-# Script PowerShell pour exécuter tous les tests des MCPs
+﻿# Script PowerShell pour exécuter tous les tests des MCPs
 # Ce script exécute les tests pour tous les MCPs et génère un rapport global
 
 # Définir les couleurs pour la console
