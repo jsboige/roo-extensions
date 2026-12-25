@@ -285,6 +285,9 @@ Une lecture ouvre par un titre `### Lecture ...` (le garde de positionnement ne
 voit que les titres), puis 1 a 3 phrases en francais : ce que la sortie SIGNIFIE et
 ce qu'elle ne permet pas de conclure. Lire le code de la cellule d'abord. Elle ne
 recopie pas la sortie.
+Lire aussi le markdown qui SUIT la cellule : s'il commente deja cette sortie
+(memes chiffres ou meme constat, meme sous un titre de section), ne rien ajouter
+et le dire dans le rapport : un doublon est pire qu'un manque.
 Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
 prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
 tirage non seede. Ne JAMAIS fabriquer un chiffre.
@@ -508,6 +511,8 @@ _PROGRESS = re.compile(r"\d+%\|")
 _IMPORTS = re.compile(r"(?m)^\s*(import|from|using|open|#r)\s")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _REFERS = re.compile(r"(?i)\b(sortie|lecture|tableau|figure|graphique|courbe|histogramme|barres|affich|imprim)")
+#: Message de mise en place (« organe charge depuis ... », « Estimateurs prets : »).
+_READY = re.compile(r"(?i)^.{0,80}?\b(charg[eé]e?s? depuis|pr[eê]te?s?\s*:|initialis[eé]e?s?\b)")
 
 
 def _first_line(cell):
@@ -586,6 +591,7 @@ def uncovered_outputs(nb):
             body = "\n".join(lines).strip()
             short = len(lines) <= 2 and len(body) < 200
             if (len(body) < 80 or _ENV_OUTPUT.match(body)
+                    or (len(lines) <= 3 and _READY.match(body))
                     or (short and (_TIMING.search(body) or _IMPORTS.search(source)))):
                 continue
         found.append(cell.get("id") or "#%d" % i)

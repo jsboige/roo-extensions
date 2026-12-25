@@ -2155,6 +2155,12 @@ class TestUncoveredOutputs(unittest.TestCase):
                 {"output_type": "stream", "name": "stdout",
                  "text": ["SCM inversible fitte (0.03s) :\n  V ~ distribution empirique | T ~ lineaire"
                           " + bruit | Y ~ polynomial deg 2 + bruit\n"]}]},
+            markdown("## S"),
+            code("ready", text="Estimateurs prets : moyenne, ecart-type, covariance, correlation,"
+                               " moindres carres, 2SLS partitionne."),
+            markdown("## S"),
+            code("loaded", text="organe charge depuis : Causalite\n  DAG vrai : [('C', 'X'), ('X', 'M'), ('M', 'Y')]\n"
+                                "  alpha PC par defaut : 0.05 | seuil : 0.1\n"),
             markdown("## S")), [])
 
     def test_a_figure_needs_a_reading_even_without_text(self):
