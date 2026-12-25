@@ -67,6 +67,14 @@
       (3) canal inobservable (JSONL de session non identifie) -> meme verdict non confirme,
           sans declarer une perte (pas d'alerte RAPPORT DE CYCLE PERDU).
       Pinned par scripts/scheduling/start-meta-audit.Tests.ps1 (banc Pester isole).
+    Fix: #5734 (decision ai-01 2026-12-25) : l'etape `messages\outbox` est retiree. Ce dossier
+      n'existe sur aucun siege (racine partagee identique pour toute la flotte) et rien ne le
+      lit : les messages RooSync vivent en PostgreSQL. La branche part avec le marqueur
+      [RAPPORT-ROOSYNC-NON-ENVOYE] et les trois messages de #5739 qui ne decrivaient que son
+      absence. Un verdict non SUCCESS poste UN [WARN] sur le dashboard workspace DEPUIS le
+      lanceur, via rsm-dashboard-append.mjs (un enfant mort ne peut pas poster pour lui-meme) :
+      verdict, code de sortie enfant, chemin du log. Un post en echec = ligne ERROR, verdict et
+      code de sortie inchanges. SUCCESS ne poste rien : le rapport du tir est deja au dashboard.
 #>
 
 [CmdletBinding()]
@@ -112,7 +120,12 @@ if (-not (Test-Path $LogDir)) {
     New-Item -ItemType Directory -Path $LogDir | Out-Null
 }
 
-$LogFile = Join-Path $LogDir "meta-audit-$(Get-Date -Format 'yyyyMMdd-HHmmss').log"
+# One stamp per run: the log file name and, for a non-SUCCESS verdict, the stable
+# --message-id of the [WARN] the launcher posts (#5734: a re-post of the same id is a no-op).
+$RunStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$LogFile = Join-Path $LogDir "meta-audit-$RunStamp.log"
+# #5734: the workspace dashboard the [WARN] goes to is named after the repository leaf.
+$WorkspaceName = Split-Path -Leaf $RepoRoot.Path
 
 # === Concurrency Guard: skip if another meta-audit is already running ===
 $LockFile = Join-Path $LogDir "meta-audit.lock"
@@ -245,6 +258,72 @@ function Get-MetaAuditVerdict {
         Banner   = '=== META-AUDIT REPORT-UNCONFIRMED ==='
         Detail   = $Why
     }
+}
+
+function Publish-MetaAuditWarn {
+    # #5734 (decision ai-01 2026-12-25): ONE [WARN] on the workspace dashboard for a run whose
+    # verdict is not SUCCESS, posted by the LAUNCHER through rsm-dashboard-append.mjs (the CLI
+    # the pre-flight and the monitors already use) — a child that died cannot post for itself.
+    # Best effort, and that is the contract: every failure is logged ERROR here and returns
+    # $false; the caller changes neither the verdict nor the exit code. $true only when the
+    # CLI answered exit 0.
+    param([Parameter(Mandatory)][string]$Content, [Parameter(Mandatory)][string]$MessageId)
+
+    $CliPath = Join-Path $RepoRoot "mcps\internal\servers\roo-state-manager\scripts\rsm-dashboard-append.mjs"
+    # A launchable image, not the first `node` on PATH: Start-Process cannot run a .ps1 shim
+    # (same resolution rule as the claude image below).
+    $NodeCmd = Get-Command node -All -ErrorAction SilentlyContinue |
+        Where-Object { ([System.IO.Path]::GetExtension($_.Source).ToLowerInvariant() -in @('.exe', '.cmd', '.bat', '.com')) } |
+        Select-Object -First 1
+    if (-not (Test-Path $CliPath)) {
+        Write-Log "Post #5734 NON envoye: CLI introuvable ($CliPath)" "ERROR"
+        return $false
+    }
+    if (-not $NodeCmd) {
+        Write-Log "Post #5734 NON envoye: node introuvable sur le PATH" "ERROR"
+        return $false
+    }
+
+    $NoteFile = Join-Path $LogDir "meta-audit-warn-$RunStamp.txt"
+    $OutFile = Join-Path $LogDir "meta-audit-warn-$RunStamp.out.txt"
+    $ErrFile = Join-Path $LogDir "meta-audit-warn-$RunStamp.err.txt"
+    try {
+        [System.IO.File]::WriteAllText($NoteFile, $Content, [System.Text.UTF8Encoding]::new($false))
+        # The two paths are quoted: Windows PowerShell 5.1 joins -ArgumentList with spaces and
+        # quotes nothing, so a path holding a space would be cut in two. The handle is read
+        # right after the launch (under 5.1 the ExitCode reads $null otherwise, #5492) and the
+        # wait is BOUNDED: a hung CLI must not hold the run past its own verdict.
+        $Proc = Start-Process -FilePath $NodeCmd.Source `
+            -ArgumentList @(('"{0}"' -f $CliPath), '--machine', $MachineName, '--dashboard', "workspace:$WorkspaceName", '--message-id', $MessageId, '--author-workspace', $WorkspaceName, '--content-file', ('"{0}"' -f $NoteFile)) `
+            -NoNewWindow -PassThru -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
+        try { $null = $Proc.Handle } catch { }
+        $TimedOut = -not $Proc.WaitForExit(120000)
+        if ($TimedOut) { try { $Proc.Kill() } catch { } }
+    } catch {
+        Write-Log "Post #5734 NON envoye: lancement du CLI impossible ($($_.Exception.Message))" "ERROR"
+        return $false
+    }
+
+    # A code that could not be read is named: an empty "exit=" would read like a value.
+    $CliExit = 'timeout'
+    if (-not $TimedOut) {
+        $Code = $null
+        try { $Code = $Proc.ExitCode } catch { }
+        if ($null -ne $Code) { $CliExit = "$Code" } else { $CliExit = 'unreadable' }
+    }
+    if ($CliExit -eq '0') {
+        Write-Log "Post #5734: [WARN] poste sur le dashboard workspace:$WorkspaceName (messageId $MessageId)"
+        return $true
+    }
+    $Stderr = ''
+    if (Test-Path $ErrFile) { $Stderr = [string](Get-Content -LiteralPath $ErrFile -Raw -ErrorAction SilentlyContinue) }
+    $Stderr = ($Stderr -replace '\s*\r?\n\s*', ' | ').Trim()
+    if ($Stderr.Length -gt 400) { $Stderr = $Stderr.Substring(0, 400) }
+    # A kept stderr line must never be the place a DSN password survives.
+    $Stderr = $Stderr -replace '(postgres(?:ql)?://[^:/\s]+:)[^@\s]+@', '$1***@'
+    $Why = if ($Stderr) { " - $Stderr" } else { '' }
+    Write-Log "Post #5734 NON envoye: CLI exit $CliExit$Why" "ERROR"
+    return $false
 }
 
 # =============================================================================
@@ -803,57 +882,20 @@ try {
     # Before, the end of the try block was an unconditional "META-AUDIT SUCCESS" exit 0 — a
     # child that died on a non-zero code (quota, crash, claude_code_version_too_old) was
     # reported as a successful audit, and so was an exit 0 whose session posted nothing.
-    # It is decided BEFORE the RooSync report below so that the report carries it.
+    # It is decided BEFORE the [WARN] post below (#5734) so that the post carries it.
     $Verdict = Get-MetaAuditVerdict -ChildExitCode $ExitCode -ReportAppendCount $ReportAppendCount -FallbackFresh $FallbackFresh -ChannelObserved $ChannelObserved -RefusedAppendCount $ReportAppendRefusedCount -SessionSelection $JsonlSelection
 
-    # Envoyer un rapport RooSync (si ROOSYNC_SHARED_PATH configure)
-    $SharedPath = $env:ROOSYNC_SHARED_PATH
-    $ReportSkippedMarker = ''
-    if ($SharedPath) {
-        $ReportSubject = "Meta-Audit Report - $MachineName - $Today"
-        $ReportBody = "## Meta-Audit Report`n`n**Machine:** $MachineName`n**Date:** $Today`n**Duration:** $($Duration.TotalMinutes.ToString('F1')) min`n**Model:** $Model`n**Verdict:** $($Verdict.Verdict) - $($Verdict.Banner) (exit code enfant: $ExitCode)`n`n### Output (last 10 lines)`n$(($AllOutputLines | Select-Object -Last 10) -join "`n")"
-
-        # Ecrire le rapport en JSON dans l'outbox
-        $OutboxPath = Join-Path $SharedPath "messages\outbox"
-        if (Test-Path $OutboxPath) {
-            Write-Log "Envoi rapport RooSync..."
-            $ReportId = "msg-$(Get-Date -Format 'yyyyMMddTHHmmss')-meta-audit"
-            # A run that FAILED or whose report is UNCONFIRMED must not reach ai-01 looking
-            # like a routine LOW report.
-            $ReportPriority = if ($Verdict.Verdict -eq 'SUCCESS') { 'LOW' } else { 'HIGH' }
-            $Report = @{
-                id = $ReportId
-                from = "$MachineName`:roo-extensions"
-                to = "myia-ai-01"
-                subject = $ReportSubject
-                body = $ReportBody
-                priority = $ReportPriority
-                timestamp = (Get-Date -Format "o")
-                status = "unread"
-            } | ConvertTo-Json -Depth 3
-            $ReportFile = Join-Path $OutboxPath "$ReportId.json"
-            [System.IO.File]::WriteAllText($ReportFile, $Report, [System.Text.UTF8Encoding]::new($false))
-            Write-Log "Rapport RooSync envoye: $ReportId (verdict $($Verdict.Verdict), priorite $ReportPriority)"
-        } else {
-            # #5734 : le saut restait muet (« Envoi rapport RooSync... » puis rien) alors que le
-            # message HIGH d'un verdict non-SUCCESS est destine a ai-01. Le texte derive du
-            # verdict (calcule ci-dessus) : il ne nomme un canal que si le verdict le confirme.
-            # ERROR des que le verdict n'est pas SUCCESS — le lanceur journalise deja la perte
-            # d'un rapport en ERROR (post-run #3142). Verdict et code de sortie ne changent pas ;
-            # le marqueur rend le saut visible sur la ligne Verdict.
-            $Missing = if (Test-Path $SharedPath) { "outbox introuvable ($OutboxPath)" } else { "racine partagee absente ($SharedPath)" }
-            if ($Verdict.Verdict -eq 'SUCCESS' -and $ReportAppendCount -gt 0) {
-                Write-Log "Rapport RooSync NON envoye: $Missing — canal effectif: post dashboard workspace (append confirme) (#5734)" "WARN"
-            } elseif ($Verdict.Verdict -eq 'SUCCESS') {
-                Write-Log "Rapport RooSync NON envoye: $Missing — canal de repli: fichier machine-local META-INTERCOM (visible machine-local uniquement) (#5734)" "WARN"
-            } else {
-                Write-Log "Rapport RooSync NON envoye: $Missing — aucun canal confirme (verdict $($Verdict.Verdict)): le message HIGH vers ai-01 n est pas parti (#5734)" "ERROR"
-            }
-            $ReportSkippedMarker = ' [RAPPORT-ROOSYNC-NON-ENVOYE]'
-        }
+    # #5734 (decision ai-01 2026-12-25): a verdict that is not SUCCESS must reach us even when
+    # the child that would have reported it died - the launcher posts ONE [WARN] itself.
+    # SUCCESS posts nothing: the run's report is already on the dashboard. A post that fails
+    # is logged ERROR by Publish-MetaAuditWarn and changes neither the verdict nor the exit code.
+    if ($Verdict.Verdict -ne 'SUCCESS') {
+        $WarnContent = '[WARN] {0}:{1} -- meta-audit: verdict {2} -- child exit code: {3} -- log: {4} -- posted by the launcher (#5734): this run could not report itself.' -f $MachineName, $WorkspaceName, $Verdict.Verdict, $ExitCode, $LogFile
+        $WarnMessageId = 'metaaudit-{0}-{1}' -f ($MachineName -replace '[^A-Za-z0-9._-]', '-'), $RunStamp
+        [void](Publish-MetaAuditWarn -Content $WarnContent -MessageId $WarnMessageId)
     }
 
-    Write-Log "Verdict: $($Verdict.Verdict) - $($Verdict.Detail) (exit code enfant: $ExitCode)$ReportSkippedMarker"
+    Write-Log "Verdict: $($Verdict.Verdict) - $($Verdict.Detail) (exit code enfant: $ExitCode)"
     Write-Log $Verdict.Banner
     exit $Verdict.ExitCode
 
