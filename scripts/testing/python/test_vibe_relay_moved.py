@@ -253,6 +253,13 @@ class PerFilePass(GitFixture):
         self.assertIn('6 relue(s), 1 corrigée(s), 1 écartée(s), 1 non relue(s).', line[0])
         self.assertEqual(relay.review_line([{'review': None}]), [])
 
+    def test_pr_body_counts_every_changed_file(self):
+        nb, twin = 'a/n.ipynb', 'scripts/notebook_tools/twin_pairs.d/pair/0001-x.yaml'
+        self.assertEqual(relay.perimeter_line([nb], [nb]), '1 fichier(s), chacun traité en entier une seule fois.')
+        self.assertEqual(relay.perimeter_line([nb], [nb, twin]),
+                         '2 fichier(s) : 1 traités en entier une seule fois et 1 attestation(s) de parité jumelle.')
+        self.assertTrue(relay.perimeter_line([nb], [nb, twin, 'README.md']).endswith('et 2 autre(s).'))
+
     def test_shared_place_keeps_the_other_readings(self):
         self.write(self.grain, OLD, notebook((2, 'Grain on x2.'), (4, 'Grain on x4.')))
         self.commit(self.grain, 'grain')
