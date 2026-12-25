@@ -1156,6 +1156,39 @@ try {
 }
 
 # ===============================
+# #5350 : redemarrages lances par Windows Update (evenements 1074)
+# Non sensible : heure, processus et code motif ; jamais le compte utilisateur.
+# ===============================
+function Get-WindowsUpdateRestarts {
+    param([int]$Days = 30)
+    $result = @{ windowDays = $Days; readable = $true; events = @() }
+    try {
+        $raw = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 1074; StartTime = (Get-Date).AddDays(-$Days) } -ErrorAction Stop)
+    } catch {
+        # "Aucun evenement" est une reponse ; tout autre echec = journal illisible, jamais un zero.
+        if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            $result.readable = $false
+            $result.error = $_.Exception.Message
+        }
+        $raw = @()
+    }
+    foreach ($evt in $raw) {
+        if ([string]$evt.Properties[0].Value -notmatch '\\(MoUsoCoreWorker|TrustedInstaller)\.exe') { continue }
+        $result.events += @{
+            timeUtc = $evt.TimeCreated.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            process = "$($Matches[1]).exe"
+            reasonCode = [string]$evt.Properties[3].Value
+        }
+    }
+    # Un journal plus court que la fenetre ne prouve pas "aucun redemarrage sur N jours".
+    if ($result.readable) {
+        $oldest = Get-WinEvent -LogName System -MaxEvents 1 -Oldest -ErrorAction SilentlyContinue
+        if ($oldest) { $result.logStartsUtc = $oldest.TimeCreated.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ") }
+    }
+    return $result
+}
+
+# ===============================
 # 18bis. Boot Resilience (NOUVEAU #3975)
 # Non sensible : aucun nom d'utilisateur, aucun secret.
 # Constat fondateur 01/10/2026 : reboot WU po-2025 -> Docker non reparti ->
@@ -1221,6 +1254,21 @@ try {
         $wuBlock.noAutoRebootWithLoggedOnUsers = [int]$wuAu.NoAutoRebootWithLoggedOnUsers
     } else {
         $wuBlock.noAutoRebootWithLoggedOnUsers = $null
+    }
+    # #5350 : la cle seule n'empeche pas les redemarrages ; relever le reste du reglage
+    # (null = valeur absente) et les redemarrages reellement lances.
+    $wuBlock.auOptions = $null
+    if ($wuAu -and $null -ne $wuAu.AUOptions) { $wuBlock.auOptions = [int]$wuAu.AUOptions }
+    $wuUx = Get-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings" -ErrorAction SilentlyContinue
+    $wuBlock.activeHoursStart = $null
+    $wuBlock.activeHoursEnd = $null
+    if ($wuUx -and $null -ne $wuUx.ActiveHoursStart) { $wuBlock.activeHoursStart = [int]$wuUx.ActiveHoursStart }
+    if ($wuUx -and $null -ne $wuUx.ActiveHoursEnd) { $wuBlock.activeHoursEnd = [int]$wuUx.ActiveHoursEnd }
+    $wuBlock.automaticRestarts = Get-WindowsUpdateRestarts -Days 30
+    if (-not $wuBlock.automaticRestarts.readable) {
+        Write-Warning "Journal System illisible : redemarrages Windows Update non mesures"
+    } elseif ($wuBlock.automaticRestarts.events.Count -gt 0) {
+        Write-Warning "Windows Update a redemarre cette machine : $($wuBlock.automaticRestarts.events.Count) evenement(s) 1074 sur 30 jours, dernier $($wuBlock.automaticRestarts.events[0].timeUtc)"
     }
     $bootResilience.windowsUpdate = $wuBlock
 
