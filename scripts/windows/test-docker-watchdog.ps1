@@ -113,7 +113,9 @@ switch ($Scenario) {
 # Run the watchdog with test log
 if (Test-Path $scriptPath) {
     Write-Host "`n🔍 Running watchdog with test scenario..." -ForegroundColor Cyan
-    & $scriptPath -LogPath $testLogPath -Verbose
+    # -DryRun : the bench replaces the data, not the commands. Without it, an elevated
+    # run really stops com.docker.service, restarts hns and runs wsl --shutdown (#5719).
+    & $scriptPath -LogPath $testLogPath -DryRun -Verbose
 } else {
     Write-Error "Watchdog script not found: $scriptPath"
 }

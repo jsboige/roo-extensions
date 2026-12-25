@@ -723,6 +723,20 @@ jobs:
       - name: Run gdrivefs-watchdog suite
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/gdrivefs-watchdog.Tests.ps1 -CI
+      # #5719: the docker-wsl-watchdog suite proves the bench cannot cut the host with a
+      # powershell.exe 5.1 child whose Stop-Service / Restart-Service / wsl are shadowed
+      # recorders; ubuntu's unit-pester skips those two Its by OS. Without this step they
+      # would be skipped in every job and the pester-census would name them.
+      - name: Run docker-wsl-watchdog suite (#5719)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/docker-wsl-watchdog.Tests.ps1 -CI
+      # #5719: the robustness suite's service-stop scenario runs as a powershell.exe 5.1
+      # child whose Stop-Service / Start-Service are shadowed recorders; same reason as
+      # the suite above (ubuntu skips those two Its by OS, and the census names a test
+      # skipped in every job).
+      - name: Run robustness service-stop suite (#5719)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/robustness-tests.service-stop.Tests.ps1 -CI
       - name: Run worker-unreconciled-verdict suite
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-unreconciled-verdict.Tests.ps1 -CI
