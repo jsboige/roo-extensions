@@ -74,6 +74,8 @@ Lecture du verdict :
 
 Le libelle de reparation distingue `port-was-down` (aucun listener) de `status-timeout-port-listening` (le `/status` de 5 s a expire sur un port ouvert).
 
+**Liste d'outils perimee dans le relais (#5757)** : TBXark lit la liste d'outils de chaque backend a son demarrage et sert cette copie jusqu'au redemarrage. Un backend remplace depuis reste servi avec ses anciens noms et parametres, les sondes restant vertes. A chaque passage, le watchdog compare pour `roo-state-manager` et `sk-agent` la liste servie par le relais a celle du backend (noms d'outils, parametres, `required` ; les descriptions sont ignorees). Au **deuxieme** passage differant de suite, il redemarre TBXark **seul** (meme cooldown 10 min que les reparations de route). La ligne `tool-list guard:` du log nomme ce qui differe. Si le redemarrage ne corrige pas, alerte `tool-list-differs-after-restart` sans second redemarrage pour le meme ecart. Etat : `toollist-guard-state.json`. Essai sans rien toucher : `-Mode dry-run -LogDir <dossier jetable>`, deux fois de suite.
+
 **Telemetrie flotte (depuis #3394)** : le watchdog poste sur le **machine dashboard** de l'hote (a travers la chaine qu'il surveille, best-effort, budget borne 8 s/requete) :
 - `WARN` + tag `mcp-chain-watchdog` a chaque reparation/alerte (verdict final inclus) ;
 - `INFO` + tag `mcp-chain-watchdog` en heartbeat toutes les 6 h quand tout est sain.
