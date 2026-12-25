@@ -352,6 +352,22 @@ class PerFilePass(GitFixture):
         self.assertEqual(sorted(relay.twin_pairs()), ['c-01', 'left'])
         self.assertEqual(relay.twin_families({rust: None, README: None}), ['IC/Crypto'])
 
+    def test_a_layout_migration_holds_no_pair_through_the_registry(self):
+        # CoursIA#32023 moves every pair: its registry files held every twin notebook for 11 days
+        reg = relay.TWIN_REGISTRY
+        self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
+        self.commit(self.grain, 'grain')
+        moved = {f'{reg}/p-{i}/0001-2026-12-22-myia-x.yaml': [8] for i in range(relay.MIGRATION_PAIRS)}
+        moved[f'{reg}/c-01/0002-2026-12-22-myia-x.yaml'] = [8, 9]
+        self.held = moved
+        self.assertIn('twin pair held by open PR [9]', self.run_relay(OLD)[0][OLD])
+        self.held = {**moved, f'{reg}/c-01/0002-2026-12-22-myia-x.yaml': [8]}
+        self.assertTrue(self.run_relay(OLD)[0][OLD].startswith('OK '))
+        self.held = {**moved, f'{reg}/c-01/0002-2026-12-22-myia-x.yaml': [8], TWIN_OLD: [8]}
+        self.assertIn('twin pair held by open PR [8]', self.run_relay(OLD)[0][OLD])
+        self.held = {f: nums for f, nums in moved.items() if '/p-0/' not in f}     # one pair fewer: not a migration
+        self.assertIn('twin pair held by open PR [8, 9]', self.run_relay(OLD)[0][OLD])
+
     def test_two_targets_become_one_file(self):
         self.write(self.grain, OLD, notebook((2, 'Reading of x2.')))
         self.write(self.grain, NEW, notebook((3, 'Reading of x3.')))
