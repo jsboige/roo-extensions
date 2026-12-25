@@ -78,7 +78,7 @@ Executer une session de travail autonome sur les machines executantes : toutes c
 6. **Cron re-arm verification — PROVIDER-AWARE** (#2539 ; deux passes par jour, mandat user 2026-12-24 — 5h depuis le 2026-12-15, 4h depuis les 2026-08-15/17 ; **arbitrage user 2026-08-18 : cron INTERACTIF primaire, schtask executor-cron interdite**) :
    - `CronList` — vérifier qu'un job récurrent pour `/executor` existe à la cadence **de VOTRE provider** :
      - **Exécuteurs roo-extensions** : `41 6,16` → `CronCreate(cron: "41 6,16 * * *", prompt: "/executor", recurring: true)` — 06:41 et 16:41, heure de Paris (mandat user 2026-12-24 : la production doit tenir dans les abonnements ; l'AUTO-STOP cap #2185 gère les cycles IDLE, pas de timer adaptatif)
-     - **ai-01 (Anthropic, coordinateur)** : cadence et ligne `CronCreate` = **source unique** dans `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » — jamais recopiées ici (une copie périmée restaure silencieusement l'ancienne cadence). Le coord tire à `:23`, les exécuteurs à `:41` : aux **heures communes**, ces **18 min** sont la protection contre un tir groupé sur l'API, **ne pas « corriger » `:23` vers `:41`**.
+     - **ai-01 (Anthropic, coordinateur)** : cadence et ligne `CronCreate` = **source unique** dans `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » — jamais recopiées ici (une copie périmée restaure silencieusement l'ancienne cadence). Le coord tire à `:23`, les exécuteurs à `:41` : sans heure commune aujourd'hui (0 h, 10 h, 20 h contre 6 h, 16 h), la minute distincte reste la protection contre un tir groupé sur l'API si une cadence change, **ne pas « corriger » `:23` vers `:41`**.
    - **Le cron doit vivre dans la session INTERACTIVE** (arbitrage user 2026-08-18, revert #3141, relay web1 c.283 : « je préfère un cron avec lequel je peux interagir quand je passe sur la machine… j'ai besoin de trouver la dernière conversation interactive dans VS Code quand je débarque sur la machine »). Les cycles atterrissent dans LA conversation que l'utilisateur rouvre — jamais dans des sessions headless séparées. Le trade-off « pas de cycles si VS Code fermé » est accepté par le user.
    - **Schtask résiduelle à SUPPRIMER — mais ARMER D'ABORD, RETIRER ENSUITE** (le rollout #3141/#3161 est rendu interdit par l'arbitrage). Une schtask executor-cron spawn des sessions headless invisibles/indépendantes de la conversation interactive, donc elle doit partir. **L'ordre n'est pas cosmétique** :
      1. `CronCreate(...)` — armer le cron interactif ;
@@ -334,7 +334,7 @@ CronCreate(cron: "41 6,16 * * *", prompt: "/executor", recurring: true)
 
 # ai-01 coordinateur (Anthropic) : ligne CronCreate canonique dans .claude/commands/coordinate.md
 # (§ « Wakeup Cycle Cadence », source unique — non recopiée ici).
-# minute 23 : hors :00/:30 — aux heures communes avec les exécuteurs (:41), les 18 min d'écart évitent le tir groupé.
+# minute 23 : hors :00/:30 et hors du :41 des exécuteurs — jamais de tir groupé, même si une cadence change.
 # Ne pas « corriger » :23 vers :41, ne pas décaler l'un pour « aérer » — c'est l'arbitrage.
 ```
 
