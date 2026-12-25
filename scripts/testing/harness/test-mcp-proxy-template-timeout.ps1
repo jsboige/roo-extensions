@@ -100,12 +100,12 @@ function ConvertFrom-GoDuration {
     param([string]$Text)
     $result = @{ Ok = $false; Ns = 0.0 }
     if ([string]::IsNullOrWhiteSpace($Text)) { return $result }
-    if ($Text -notmatch '^\d+(\.\d+)?(ns|us|µs|ms|s|m|h)((\d+(\.\d+)?(ns|us|µs|ms|s|m|h)))*$') { return $result }
+    if ($Text -notmatch '^\d+(\.\d+)?(ns|us|\u00b5s|ms|s|m|h)((\d+(\.\d+)?(ns|us|\u00b5s|ms|s|m|h)))*$') { return $result }
     $total = 0.0
-    foreach ($m in [regex]::Matches($Text, '(\d+(\.\d+)?)(ns|us|µs|ms|s|m|h)')) {
+    foreach ($m in [regex]::Matches($Text, '(\d+(\.\d+)?)(ns|us|\u00b5s|ms|s|m|h)')) {
         $n = [double]$m.Groups[1].Value
         $unit = $m.Groups[3].Value
-        # 'µs' is written as a code point: a non-ASCII literal in the source
+        # the micro sign is written as a code point: a non-ASCII literal in the source
         # would be misread by Windows PowerShell 5.1 (no BOM -> ANSI).
         $micro = ([string][char]0x00B5) + 's'
         if ($unit -eq 'ns') { $total += $n }
