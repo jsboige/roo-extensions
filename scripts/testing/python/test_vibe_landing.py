@@ -1124,6 +1124,76 @@ class LedgerFlowTests(unittest.TestCase):
             self.org.cmd_land()
         self.assertEqual([b['state'] for b in self.ledger()['batches'].values()], ['HELD'])
 
+    def gate(self, text):
+        path = os.path.join(os.path.dirname(self.org.cfg['ledger']), vl.SERIES_GATE_FILE)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+    def test_the_gate_opens_only_the_named_sub_series_and_no_more_than_its_day(self):
+        for fam in ('probas', 'genai'):
+            for nb in ('a', 'b'):
+                self.dispatch(f'g1-{fam}-{nb}', '13410', [f'{fam}/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.gate(json.dumps({'13410': {'per_day': 2, 'families': ['probas']}}))
+        self.org.cmd_land(max_n=9)
+        states = {g: e['state'] for g, e in self.ledger()['grains'].items()}
+        self.assertEqual({s for g, s in states.items() if 'probas' in g}, {'PR_OPEN'})
+        self.assertEqual({s for g, s in states.items() if 'genai' in g}, {'CHECKPOINT'})   # not even relayed
+        self.assertIn('sub-series genai is not open', self.out.getvalue())
+
+    def test_a_gate_at_zero_or_unreadable_opens_nothing(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-probas-{nb}', '13410', [f'P/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        for text in (json.dumps({'13410': {'per_day': 0}}), '{not json'):
+            self.gate(text)
+            self.org.cmd_land(max_n=9)
+            self.assertEqual(self.world.relays(), [])
+        self.assertIn('series gate unreadable', self.out.getvalue())
+        self.gate(json.dumps({'17636': {'per_day': 0}}))            # another campaign's entry limits nothing here
+        self.org.cmd_land(max_n=9)
+        self.assertEqual({e['state'] for e in self.ledger()['grains'].values()}, {'PR_OPEN'})
+
+    def test_a_closed_sub_series_is_not_dispatched(self):
+        rl, other = 'g2-ml-apprentissageparrenforcement-ppo', 'g3-ml-agentsdonnees-day2'
+        for gid in ('g1-genai-a', rl, other):
+            self.dispatch(gid, '13410', [f'{gid}.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.gate(json.dumps({'13410': {'per_day': 0,
+                                        'families': ['probas', 'ml-apprentissageparrenforcement']}}))
+        self.assertEqual(self.org.cmd_gate_grain('g1-genai-a'), 5)
+        self.assertEqual(self.org.cmd_gate_grain(other), 5)
+        self.assertEqual(self.org.cmd_gate_grain(rl), 0)          # per_day 0 holds the PR, not the work
+        self.assertIn('sub-series genai is not open', self.out.getvalue())
+
+    def test_a_closed_sub_series_does_not_fill_the_wip_limit(self):
+        # 2026-12-25: 54 of 58 orphans were grains of sub-series the coordinator had closed
+        self.dispatch('g1-genai-a', '13410', ['G/a.ipynb'], T0 - dt.timedelta(hours=5))
+        self.dispatch('g2-probas-b', '13410', ['P/b.ipynb'], T0 - dt.timedelta(hours=5))
+        self.gate(json.dumps({'13410': {'per_day': 0, 'families': ['probas']}}))
+        self.assertEqual(self.org.cmd_gate_wip(2), 0)
+        self.assertEqual(self.org.cmd_gate_wip(1), 4)           # the open one still counts
+        self.assertIn('1 more wait on a closed sub-series', self.out.getvalue())
+
+    def test_a_named_sub_series_opens_without_the_rest_of_its_family(self):
+        rl, other = 'g1-ml-apprentissageparrenforcement', 'g2-ml-agentsdonnees'
+        for gid in (rl, other):
+            for nb in ('a', 'b'):
+                self.dispatch(f'{gid}-{nb}', '13410', [f'{gid}/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.gate(json.dumps({'13410': {'per_day': 2, 'families': ['ml-apprentissageparrenforcement']}}))
+        self.org.cmd_land(max_n=9)
+        states = {g: e['state'] for g, e in self.ledger()['grains'].items()}
+        self.assertEqual({s for g, s in states.items() if g.startswith(rl)}, {'PR_OPEN'})
+        self.assertEqual({s for g, s in states.items() if g.startswith(other)}, {'CHECKPOINT'})
+
+    def test_a_dry_run_names_the_batch_the_gate_holds(self):
+        for nb in ('a', 'b'):
+            self.dispatch(f'g1-gametheory-{nb}', '13410', [f'GT/{nb}.ipynb'], T0 - dt.timedelta(hours=3))
+        self.world.open['gametheory-'] = (4, 'SERIES GATE FAIL: wt/vibe-relay-series-x kept local\n')
+        self.org.cmd_land()
+        self.t = T0 + dt.timedelta(hours=vl.COLLISION_RETRY_H + 0.1)
+        self.gate(json.dumps({'13410': {'families': ['probas']}}))
+        self.org.cmd_land(dry_run=True)
+        self.assertIn(': waits, sub-series gametheory is not open', self.out.getvalue())
+        self.assertNotIn('would open', self.out.getvalue())
+
     def test_daily_cap_follows_the_coordinator_dates(self):
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-22T10:00:00Z')), 6)
         self.assertEqual(vl.daily_cap(vl.parse_ts('2026-12-25T23:00:00Z')), 10)
