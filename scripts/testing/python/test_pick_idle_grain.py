@@ -268,5 +268,63 @@ class FreeMeansNoClaimNotIdle(unittest.TestCase):
         self.assertIsNone(entry["reason"])
 
 
+class ZeroWeightUrns(unittest.TestCase):
+    """`--weights` a zero sur des urnes : arret lisible, jamais une division par zero.
+
+    Mesure web1 25/12 (cycle c.980) : `--weights 'grain:0,umbrella:0,delivered:1'`
+    sur un pool ou l'urne delivered s'epuise a la premiere passe. La deuxieme
+    passe (elargissement, k=None) ne trouvait plus que des urnes a poids nul :
+    `total = 0`, puis `weights[...] / total` -> ZeroDivisionError, exit 1,
+    traceback. Un pool non tirable doit se lire comme tel, pas comme une panne.
+    """
+
+    ZERO = {"grain": 0, "umbrella": 0, "delivered": 1}
+
+    def _buckets(self):
+        return {
+            "grain": [_item(1), _item(2)],
+            "umbrella": [_item(3, labels=("epic",), title="Epic: pool")],
+            "delivered": [_item(4, is_pr=True)],
+        }
+
+    def test_draw_stops_instead_of_dividing_by_zero(self):
+        # Mutation guard: removing the `total <= 0` guard turns this red with
+        # ZeroDivisionError.
+        buckets = self._buckets()
+        pool = {name: list(items) for name, items in buckets.items() if items}
+        order = pick.draw_candidates(buckets, self.ZERO, random.Random(1), None, pool=pool)
+        drawn_urns = {urn for urn, _ in order}
+        self.assertEqual(drawn_urns, {"delivered"})
+        # The zero-weight urns are untouched: still in the pool, never drawn.
+        self.assertEqual(sorted(pool), ["grain", "umbrella"])
+
+    def test_a_zero_weight_urn_is_never_drawn(self):
+        order = pick.draw_candidates(self._buckets(), self.ZERO, random.Random(7), None)
+        self.assertEqual([urn for urn, _ in order], ["delivered"])
+
+    def test_all_weights_zero_draws_nothing(self):
+        order = pick.draw_candidates(self._buckets(), {n: 0 for n in self.ZERO},
+                                     random.Random(1), None)
+        self.assertEqual(order, [])
+
+    def test_undrawable_urns_lists_the_zero_weight_urns_left(self):
+        pool = {"grain": [_item(1)], "umbrella": [_item(3)], "delivered": []}
+        self.assertEqual(pick.undrawable_urns(pool, self.ZERO), ["grain", "umbrella"])
+
+    def test_undrawable_urns_empty_while_a_weighted_urn_remains(self):
+        # The draw stopped for lack of `k` or on a claim: a weighted urn is
+        # still drawable, so this is NOT the zero-weight stop.
+        pool = {"grain": [_item(1)], "umbrella": [_item(3)], "delivered": [_item(4)]}
+        self.assertEqual(pick.undrawable_urns(pool, self.ZERO), [])
+
+    def test_undrawable_urns_empty_when_the_pool_is_drained(self):
+        self.assertEqual(pick.undrawable_urns({"grain": [], "delivered": []}, self.ZERO), [])
+
+    def test_default_weights_never_report_an_undrawable_urn(self):
+        # 7/2/1 cannot produce the case: any non-empty urn has a weight > 0.
+        pool = {"grain": [_item(1)], "umbrella": [_item(3)], "delivered": [_item(4)]}
+        self.assertEqual(pick.undrawable_urns(pool, pick.DEFAULT_WEIGHTS), [])
+
+
 if __name__ == "__main__":
     unittest.main()

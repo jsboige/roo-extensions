@@ -193,6 +193,9 @@ PR et ses **references de fermeture** de corps (`Closes/Fixes/Resolves #N`) — 
 mesure du jour, la forme large ecartait #3962 et #2428 que le bump #4353 cite sans les livrer. Tous
 les K pris → elargissement au pool entier ; rien de libre → verdict `ALL_CLAIMED` (exit 0, ni
 IDLE_REAL ni ERROR).
+Verdict `NO_DRAWABLE_URN` (exit 0) : `--weights` a mis a zero TOUTES les urnes restantes — le pool
+n'est ni vide ni sature de claims, il n'est pas tirable ; la sortie JSON rend `zero_weight_urns`
+(les urnes a poids nul). Sans ce verdict, une lane lirait « tout est pris » a tort.
 `IDLE-REAL` reste declenche UNIQUEMENT si toutes les urnes sont vides ; la sortie `--json` rend
 `machine`, `seed`, `slot` (tracabilite du tirage) et `unlabelled_open` (issues prenables sans
 etiquette d'urne — le trou visible pour le coordinateur). **Fail-closed :** toute panne gh (exit

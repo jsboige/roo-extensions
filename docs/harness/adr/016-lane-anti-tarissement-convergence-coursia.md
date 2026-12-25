@@ -57,7 +57,9 @@ Le picker tire dans 3 urnes :
   poids des urnes ; la lane parcourt la liste jusqu'au premier grain libre. Tous les K pris ->
   elargissement au pool entier dans l'ordre du tirage ; rien de libre -> verdict `ALL_CLAIMED`
   (exit 0, liste des ecarts et raisons) — ni `IDLE_REAL` ni `ERROR`.
-- `--weights "grain:7,umbrella:2,delivered:1"` : override.
+- `--weights "grain:7,umbrella:2,delivered:1"` : override. Mis a zero sur TOUTES les urnes
+  restantes, le pool n'est plus tirable : verdict `NO_DRAWABLE_URN` (exit 0, champ
+  `zero_weight_urns`) — distinct d'`ALL_CLAIMED` (pool sature de claims).
 - Collecte **REST** une fois par depot (`gh api repos/{repo}/issues?state=open`, paginee) :
   issues ET PRs dans la meme reponse (une PR y porte la cle `pull_request`), les 3 urnes et le
   compteur `unlabelled_open` servis sans appel supplementaire. Le quota GraphQL, partage par

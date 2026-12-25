@@ -311,6 +311,64 @@ class PickerVerdicts(unittest.TestCase):
             self.assertEqual(call.kwargs.get("errors"), "replace")
 
 
+class PickerZeroWeightUrns(unittest.TestCase):
+    """`--weights` a zero sur des urnes : verdict lisible, jamais ZeroDivisionError.
+
+    Mesure web1 25/12 (c.980) : `--weights 'grain:0,umbrella:0,delivered:1'`
+    sur un pool ou l'urne delivered s'epuise -> le second tirage (elargissement)
+    ne trouve que des urnes a poids nul : `total = 0`, puis `poids / total` ->
+    ZeroDivisionError, exit 1, traceback. Un pool non tirable n'est pas une
+    panne : il a son verdict (`NO_DRAWABLE_URN`), distinct d'`ALL_CLAIMED`
+    (pool sature de claims).
+    """
+
+    ZERO = "grain:0,umbrella:0,delivered:1"
+
+    def test_zero_weights_yield_no_drawable_urn_not_a_crash(self):
+        page = [rest_issue(101, ["approved"]), rest_issue(102, ["epic"])]
+        with mock.patch("subprocess.run", side_effect=[rest_page(page), rest_page([])]), no_claims():
+            code, out = run_main(picker, ["--json", "--weights", self.ZERO])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["verdict"], "NO_DRAWABLE_URN")
+        self.assertIsNone(data["pick"])
+        self.assertEqual(data["zero_weight_urns"], ["grain", "umbrella"])
+
+    def test_a_zero_weight_urn_does_not_block_a_drawable_one(self):
+        # La garde s'arrete sur le POIDS TOTAL nul, pas sur la presence d'une
+        # urne a poids nul : une urne tirable reste tiree.
+        page = [rest_issue(103, ["approved"]), rest_issue(104, ["epic"])]
+        with mock.patch("subprocess.run", side_effect=[rest_page(page), rest_page([])]), no_claims():
+            code, out = run_main(picker, ["--json", "--weights", "grain:0,umbrella:2,delivered:1"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["verdict"], "PICK")
+        self.assertEqual(data["urn"], "umbrella")
+        self.assertEqual(data["pick"]["number"], 104)
+
+    def test_all_claimed_stays_all_claimed_with_default_weights(self):
+        # Non-regression : le verdict `ALL_CLAIMED` (pool sature de claims) ne
+        # doit pas devenir `NO_DRAWABLE_URN` par l'ajout de la garde.
+        page = [rest_issue(71, ["approved"]), rest_issue(72, ["approved"])]
+        claimed = {"state": "OPEN", "comments": [claim_comment("myia-po-2024", hours=2.0)]}
+        with mock.patch("subprocess.run", side_effect=[rest_page(page), rest_page([])]), \
+                mock.patch.object(picker.check_issue_claim, "fetch_issue", return_value=claimed), \
+                mock.patch.dict(os.environ, {"COMPUTERNAME": "MYIA-PO-2027"}):
+            code, out = run_main(picker, ["--json", "--top", "1", "--seed", "5"])
+        self.assertEqual(code, 0)
+        data = json.loads(out)
+        self.assertEqual(data["verdict"], "ALL_CLAIMED")
+        self.assertNotIn("zero_weight_urns", data)
+
+    def test_text_output_reports_the_no_drawable_urn_verdict(self):
+        page = [rest_issue(105, ["approved"])]
+        with mock.patch("subprocess.run", side_effect=[rest_page(page), rest_page([])]), no_claims():
+            code, out = run_main(picker, ["--weights", self.ZERO])
+        self.assertEqual(code, 0)
+        self.assertIn("[NO-DRAWABLE-URN]", out)
+        self.assertNotIn("[ALL-CLAIMED]", out)
+
+
 class TestCycleEndFailClosed(unittest.TestCase):
     def test_gh_error_yields_error_exit2(self):
         exc = subprocess.CalledProcessError(1, ["gh"], stderr="HTTP 403: rate limit")
