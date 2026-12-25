@@ -1057,6 +1057,18 @@ jobs:
       - name: Run rebuild-roo-state-manager legacy-fallback suite (#5456)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rebuild-roo-state-manager.legacy-fallback.Tests.ps1 -CI
+      # #5139 (volet listener-refusal): the refusal detection reads the CLI's
+      # stderr, and Windows PowerShell 5.1 (the engine of part of the fleet)
+      # DECORATES native stderr into an ErrorRecord ("node.exe : <msg>" then
+      # "Au caractere ..."), while pwsh 7 leaves it raw. The suite's last
+      # Context drives the real listener helpers as a powershell.exe 5.1 child
+      # to prove the refusal marker survives that decoration; unit-pester's
+      # ubuntu runner (pwsh 7) skips it - no powershell.exe there. Same pattern
+      # as the #5456/#5492 Windows steps above: this windows-latest step is
+      # where that block runs.
+      - name: Run rsm-cli-refusal no-fallback suite (#5139)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rsm-cli-refusal-no-fallback.Tests.ps1 -CI
 
       # #5661: NUnit results of the Pester steps above, for the pester-census job.
       - name: Upload Pester results

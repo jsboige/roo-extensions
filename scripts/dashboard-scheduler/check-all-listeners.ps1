@@ -429,18 +429,47 @@ function Invoke-RsmCliJson($scriptName, $cliArgs) {
     # Appelle un CLI .mjs du submodule, rend le JSON stdout parsé ou $null
     # (fail-open, repli fichier garanti par le caller). Exit CLI : 0 ok ·
     # 1 échec d'écriture · 2 usage — les deux replient pareil.
+    #
+    # #5139 : une sortie non nulle ET un marqueur de REFUS sur stderr ne vaut
+    # PAS « repli fichier » : le repli est un SECOND écrivain qui recrée la
+    # clé machine que la CLI vient de refuser (machine-ai-01.md pour l'alias
+    # 'ai-01'). Ce cas rend une sentinelle @{ ok=$false; refused=$true;
+    # exitCode; message } : le caller journalise le refus et n'écrit AUCUN
+    # fichier. Toute AUTRE sortie non nulle garde le repli d'aujourd'hui.
     $dir = Get-RsmScriptsDir
     if ($dir -eq "") { return $null }
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($null -eq $node) { return $null }
-    $out = & $node.Source (Join-Path $dir $scriptName) @cliArgs 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        # Write-Host : voir note Get-RsmScriptsDir — le caller assigne le retour
-        # de cette fonction, un Write-Output serait capturé dans sa variable.
-        Write-Host "[FLEET-ALERT] RSM CLI $scriptName exit $LASTEXITCODE (repli fichier)."
-        return $null
+    $errFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $out = & $node.Source (Join-Path $dir $scriptName) @cliArgs 2> $errFile
+        $exit = $LASTEXITCODE
+        if ($exit -ne 0) {
+            # stderr capturé : le message du refus y vit (la CLI l'écrit sur
+            # stderr avant de sortir en 2). PowerShell 5.1 le DÉCORE ("node.exe
+            # : <msg>" puis "Au caractère ..."), PowerShell 7 le laisse brut :
+            # la détection se fait sur le marqueur, la décoration est coupée.
+            $raw = ""
+            try { $raw = [System.IO.File]::ReadAllText($errFile) } catch { $raw = "" }
+            if ($raw -match 'REFUS[^\r\n]{0,8}\(#5139\)') {
+                $keep = @()
+                foreach ($ln in ($raw -split "`r?`n")) {
+                    if ($ln -match '^\s*Au\s+caract' -or $ln -match '^\s*\+\s') { break }
+                    $keep += $ln
+                }
+                $refusal = (($keep -join ' ') -replace '^\s*\S+\s+:\s+', '').Trim()
+                Write-Host "[FLEET-ALERT] RSM CLI $scriptName REFUS (exit $exit) : $refusal"
+                return @{ ok = $false; refused = $true; exitCode = $exit; message = $refusal }
+            }
+            # Write-Host : voir note Get-RsmScriptsDir — le caller assigne le retour
+            # de cette fonction, un Write-Output serait capturé dans sa variable.
+            Write-Host "[FLEET-ALERT] RSM CLI $scriptName exit $exit (repli fichier)."
+            return $null
+        }
+        try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
+    } finally {
+        Remove-Item $errFile -Force -ErrorAction SilentlyContinue
     }
-    try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
 }
 
 # Poste un message sur le dashboard MACHINE du détecteur : CLI du build servi
@@ -462,6 +491,13 @@ function Add-MachineDashboardMessage($machineId, $content) {
         $cli = Invoke-RsmCliJson "rsm-dashboard-append.mjs" @('--machine', $machineId, '--content', $content)
         if ($null -ne $cli -and $cli.ok -eq $true) {
             return @{ posted = $true; via = 'cli'; key = $cli.key; messageId = $cli.messageId; pgSynced = $cli.pgSynced }
+        }
+        if ($null -ne $cli -and $cli.refused -eq $true) {
+            # #5139 : la CLI a REFUSÉ la clé machine (alias non canonique). Le
+            # repli fichier ci-dessous recréerait exactement la clé refusée
+            # (machine-ai-01.md) : rien n'est écrit, le refus est rendu au caller.
+            Write-Host "[FLEET-ALERT] RSM CLI refused the machine dashboard post for '$machineId' - no file fallback (#5139): $($cli.message)"
+            return @{ posted = $false; via = 'none'; refused = $true; error = "RSM CLI refused the key: $($cli.message)" }
         }
         # --- repli fichier (conventions Write-MachineDashboardMessage, inchangées) ---
         $timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
