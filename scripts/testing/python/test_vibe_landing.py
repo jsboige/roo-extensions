@@ -417,6 +417,7 @@ class LedgerFlowTests(unittest.TestCase):
             'relay_state': os.path.join(self.tmp, 'relay'),
             'guard': os.path.join(self.tmp, 'guard'),
             'epoch': '2026-12-07T00:00:00Z',
+            'claim_retry_s': 0,
         }, runner=self.world, now=lambda: self.t, pid_alive_fn=lambda pid: True, out=self.out, clock=lambda: 0.0)
         self.org.read_tree = lambda wt, base, targets: self.facts.get(wt, {'exists': False})
         self.org.refresh_guard = lambda: (True, '')
@@ -672,10 +673,19 @@ class LedgerFlowTests(unittest.TestCase):
 
     def test_gate_unmeasured_issue_fails_closed(self):
         self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
-        self.claim_answers((2, '', GH_UNMEASURABLE))
+        self.claim_answers((2, '', GH_UNMEASURABLE), (2, '', GH_UNMEASURABLE))
         self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 1)
+        self.assertEqual(len(self.claim_calls), 2)          # one retry, then the tick stops
         self.assertNotIn('13410', self.ledger().get('qualification', {}))
         self.assertIn('GATE INSTRUMENT', self.out.getvalue())
+
+    def test_gate_unmeasured_once_is_retried(self):
+        self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
+        self.claim_answers((2, '', GH_UNMEASURABLE), (0, 'CLEAR', ''), (0, 'CLEAR', ''))
+        self.assertEqual(self.org.cmd_gate_grain('g5-genai-e'), 0)
+        self.assertEqual(len(self.claim_calls), 3)          # issue, its retry, the grain's paths
+        self.assertIn('GATE RETRY #13410', self.out.getvalue())
+        self.assertNotIn('GATE INSTRUMENT', self.out.getvalue())
 
     def test_gate_scoped_issue_decided_by_the_grain_paths(self):
         self.dispatch('g5-genai-e', '13410', ['G/e.ipynb'], T0 - dt.timedelta(minutes=10), committed=False)
