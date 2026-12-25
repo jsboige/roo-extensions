@@ -163,6 +163,36 @@ par un outil MCP.
 - **Famille :** même classe qu'une tâche planifiée dont le code de retour masque la mort du
   processus fils — ici le compte était rouge, seul l'exit mentait.
 
+### Un `Invoke-Pester` inline écrit `$p` et `$d` dans la portée de l'appelant
+<!-- src: reference_pester_inline_clobbers_caller_scope -->
+- **Quand :** un lanceur, un wrapper ou une session interactive appelle `Invoke-Pester` dans son
+  propre runspace (pas dans un processus fils) et garde une variable courte `$p` ou `$d`.
+- **Mécanisme (lu dans Pester 6.x, `Pester.psm1`, `Invoke-InNewScriptScope`) :** le wrapper
+  `param ($private:p, $private:d)` est lié à l'état de session de l'**appelant** ; chaque appel
+  inline écrit donc dans la portée de l'appel `$p = <dossier du module>/Pester.ScriptScope.ps1` et
+  `$d = @{ ScriptBlock = ... }`. Aucune erreur, exit 0. **Corrigé en Pester 6.3.0** (mesuré le
+  24/12/2026 sur ai-01 : la fuite existe jusqu'à 6.2.0 inclus, 6.3.0 isole la portée).
+- **Règle :** lancer Pester dans un **processus séparé** (`pwsh -NoProfile -File <lanceur>.ps1`),
+  ou ne jamais relire `$p` / `$d` après un appel inline. Changer de cmdlet ne protège pas :
+  la **valeur** est fausse, `[IO.File]::WriteAllText($p, …)` écrase le même fichier. Dans le
+  dépôt, `scripts/diagnostic/check-pester-inline-scope.ps1` (AST, pas grep) refuse un script qui
+  lit `$p`/`$d` après un appel inline ; testé par
+  `scripts/testing/unit/pester-inline-scope-guard.Tests.ps1` (job `unit-pester`).
+- **Portée de la fuite (mesurée sous 6.2.0) :** les deux variables sont créées **privées** ; une
+  fonction appelée ensuite lit une valeur vide, pas le chemin du module.
+- **Cas mesuré :** 23/12/2026 sur po-2026 (#5723), un lanceur scratch voit `$p` (chemin de sortie)
+  devenir le chemin de `Pester.ScriptScope.ps1` ; le `Out-File -FilePath $p` suivant écrase un
+  fichier du module Pester installé (`Documents\PowerShell\Modules\Pester\6.1.0`), restauré à la
+  main depuis `WindowsPowerShell\Modules`. Reproduit le même jour sur ai-01 sous pwsh 7.6.11 /
+  Pester 6.1.0 et powershell.exe 5.1 / Pester 6.2.0 ; le même run lancé en processus fils laisse
+  les variables du parent intactes. Le 24/12, la CI ubuntu (`Install-Module Pester` sans version
+  épinglée → 6.3.0) a pris le test de mécanisme en défaut : la fuite n'y existe plus — le test
+  suit désormais la version mesurée, le garde reste inconditionnel.
+- **Essayé et rejeté :** un grep texte sur `$p` — il signale le `$p` d'un here-string de fixture
+  (`gh-as.Tests.ps1`), qui n'est pas une variable, et ne distingue pas la portée. Le garde passe
+  par l'AST : une lecture de `$p`/`$d` **après** l'appel, dans la **même** portée, sans
+  réaffectation certaine entre les deux (une affectation sous un `if` ne compte pas).
+
 ### `pkill -f` tue le shell qui le porte quand le motif figure dans sa propre ligne de commande
 <!-- src: reference_pkill_f_matches_its_own_shell -->
 - **Quand :** on chaîne un `pkill -f <motif>` et un contrôle (echo, compte) dans le même `sh -c`.

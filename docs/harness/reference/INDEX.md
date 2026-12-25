@@ -156,7 +156,7 @@
 | **Relire, fermer, tester** (23) | approuver une PR, tenir une dette, fermer une issue, citer « N tests verts » comme preuve | `field-lessons-review-tests.md` |
 | **GitHub, gh et la CI** (21) | retenter une action `gh`, lire un quota, attendre une file Actions, écrire dans le corps d'une issue ou d'une PR | `field-lessons-github-ci.md` |
 | **Dashboards, messagerie, Drive et moniteurs** (17) | conclure qu'un message est sans réponse, qu'un dashboard est perdu, qu'une alerte appelle une correction | `field-lessons-store-dashboard.md` |
-| **PowerShell, shells et Windows** (24) | écrire un script pour plusieurs machines, croire un code de retour, auditer une panne Windows | `field-lessons-shell-windows.md` |
+| **PowerShell, shells et Windows** (25) | écrire un script pour plusieurs machines, croire un code de retour, auditer une panne Windows | `field-lessons-shell-windows.md` |
 | **Coordination de la flotte** (33) | dispatcher ou relancer une lane, tenir un claim, porter une question au user, déclarer un outil nominal, harmoniser un réglage sur la flotte | `field-lessons-coordination.md` |
 
 **Pour un autre dépôt :** [`ci-checks-to-borrow.md`](ci-checks-to-borrow.md) — sept succès de CI qui ne prouvaient
