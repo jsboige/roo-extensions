@@ -1923,7 +1923,7 @@ function tokensOf(text, cmd, ps) {
 // ligne + `.env` + fin de ligne + `)` lit toujours le fichier. Les quotes sont
 // suivies (`cat "# .env"`, `cat "a\"#b"`) ; un `#` apres autre chose qu'un
 // debut de jeton (une lettre, `$`, `\`) n'ouvre rien et reste dans le jeton.
-function stripComments(segment, tool, record) {
+function stripComments(segment, tool, record, hdState) {
   let out = "";
   // La lecture des guillemets depend du shell pour UN caractere : le backtick.
   // Sous PowerShell, c'est l'echappement (`` `" `` = guillemet litteral) ;
@@ -1951,6 +1951,22 @@ function stripComments(segment, tool, record) {
   // (antislash bash, ANSI-C, backtick, `$(` imbrique, bloc PowerShell) sont
   // CELLES de ce lecteur — les dupliquer ici ouvrirait une divergence.
   const opened = record || null;
+  // #5288 (P1, revue web2 + po-2024 du 24/12) : le CORPS d'un heredoc est lu
+  // LITERALEMENT par bash -- un guillemet qui s'y ouvre n'ouvre aucun contexte
+  // de chaine, et le corps ne fait pas partie de la commande. Le lecteur
+  // l'enregistrait comme du code : une chaine NON TERMINEE ouverte dans le
+  // corps tronquait le segment d'un verbe REEL, et la cible d'apres le corps
+  // disparaissait du scan -- une lecture que bash reussit (`cat $(echo <<EOF`
+  // + `'x` + `EOF` + `) .env` : le fichier est lu, mesure en bash reel).
+  // Le lecteur saute donc le corps : plus de faux contexte, et la coupe du
+  // segment redevient celle de `main` pour cette famille. Le saut part de la
+  // FIN de la ligne de l'operateur (le corps commence a la ligne suivante) et
+  // va jusqu'a la fin du dernier corps ouvert sur cette ligne. Il n'agit que
+  // sur l'ENREGISTREMENT des contextes : le texte rendu garde le corps
+  // verbatim, comme bash le lit.
+  const hd = opened && bash && hdState ? hdState : null;
+  // Corps de heredoc en attente de saut (le prochain offset a sauter).
+  let pendingHd = null;
   const pushFrame = (frame, at) => {
     stack.push(frame);
     if (opened && frame.kind !== "code") {
@@ -1992,6 +2008,15 @@ function stripComments(segment, tool, record) {
   };
   for (let i = 0; i < segment.length; i++) {
     const c = segment[i];
+    // #5288 (P1) : le corps d'un heredoc commence a la ligne suivante de
+    // l'operateur. Le lecteur l'atteint ici : il est lu litteralement par
+    // bash, donc aucun contexte de chaine n'y est ouvert.
+    if (pendingHd && i >= pendingHd.start) {
+      out += segment.slice(i, pendingHd.end);
+      i = pendingHd.end - 1;
+      pendingHd = null;
+      continue;
+    }
     const ctx = cur();
     if (ctx.kind === "ansic") {
       out += c;
@@ -2042,6 +2067,37 @@ function stripComments(segment, tool, record) {
       }
       if (c === '"') popFrame(i);
       continue;
+    }
+    // #5288 (P1) : operateur de heredoc (`<<DELIM`, `<<-DELIM`, `<<'DELIM'`).
+    // bash lit le corps litteralement : le lecteur saute ses lignes au lieu de
+    // les lire comme du code (un guillemet du corps n'ouvre aucun contexte).
+    if (hd && c === "<" && segment[i + 1] === "<" && segment[i + 2] !== "<") {
+      hd.ops += 1;
+      if (hd.ops > HD_MAX_OPS) {
+        hd.uncertain = true;
+      } else {
+        if (!hd.ix) hd.ix = lineIndex(segment);
+        const ix = hd.ix;
+        const ln = ix.lineAfter(i) - 1;
+        const to = lineEnd(segment, ix.starts, ln);
+        // Le delimiteur est pris sur la ligne de l'operateur ; le motif doit
+        // matcher ICI, pas plus loin sur la ligne.
+        const op = HD_OP_RE.exec(segment.slice(i, to));
+        if (op && op.index === 0) {
+          if (lineContinues(segment, ix, ln)) {
+            // La commande se poursuit (`\` en fin de ligne) : le corps commence
+            // apres la DERNIERE ligne de la commande. Ce cas n'est pas modelise :
+            // le lecteur s'abstient (aucune coupe) plutot que de deviner.
+            hd.uncertain = true;
+          } else {
+            const body = heredocBody(segment, i, op, ix, hd.lastEnd);
+            if (body) {
+              hd.lastEnd = body.end;
+              pendingHd = { start: body.start, end: body.end };
+            }
+          }
+        }
+      }
     }
     // Sous bash, l'antislash en contexte de CODE echappe le caractere suivant :
     // `cat \"" # x" y .env` lit `.env` (le `#` est DANS la chaine ouverte par
@@ -3708,6 +3764,9 @@ const HD_OP_RE = /<<(?!<)(-?)\s*(?:'([^']*)'|"([^"]*)"|\\([^\s;|&<>]+)|([^\s;|&<
 // qui n'est pas un jeton a lui seul (cite dans un litteral).
 const PS_STDIN_MAX_TOKENS = 32;
 const HD_OP_ALL_RE = new RegExp(HD_OP_RE.source, "g");
+// #5288 (P1) : nombre maximal d'operateurs de heredoc lus par un texte. Au
+// dela, le lecteur s'abstient (aucune coupe) plutot que de deviner.
+const HD_MAX_OPS = 256;
 
 // Continuation de ligne de bash : `\` en fin de ligne. Elle ne coupe ni le
 // jeton ni la commande -- `pwsh -Command \<fin de ligne> -` est `-Command -`
@@ -3918,6 +3977,15 @@ function lineEnd(text, starts, n) {
   return end;
 }
 
+// La ligne `ln` se poursuit-elle (`\` en fin de ligne, nombre IMPAIR
+// d'antislashs) ? La commande logique continue alors sur la ligne suivante.
+function lineContinues(text, ix, ln) {
+  const end = lineEnd(text, ix.starts, ln);
+  let n = 0;
+  for (let k = end - 1; k >= 0 && text[k] === "\\"; k -= 1) n += 1;
+  return n % 2 === 1;
+}
+
 // Corps d'un heredoc `<<DELIM` dont l'operateur est a `abs` : lignes jusqu'a
 // la ligne egale au delimiteur (tabulations de tete retirees pour `<<-`).
 // Sans cette ligne, tout le reste du texte : bash execute un heredoc non
@@ -3936,10 +4004,15 @@ function heredocBody(text, abs, m, ix, fromAbs) {
   if (from >= ix.starts.length) return null;
   const found = ix.findLine(delim, from, dash);
   if (found === -1) {
-    return { body: text.slice(ix.starts[from]).replace(/\r\n/g, "\n"), end: text.length };
+    return {
+      body: text.slice(ix.starts[from]).replace(/\r\n/g, "\n"),
+      start: ix.starts[from],
+      end: text.length,
+    };
   }
   return {
     body: text.slice(ix.starts[from], ix.starts[found]).replace(/\r\n/g, "\n"),
+    start: ix.starts[from],
     end: found + 1 < ix.starts.length ? ix.starts[found + 1] : text.length,
   };
 }
@@ -6718,7 +6791,12 @@ function scanCommandText(text, tool, depth) {
   // hook) ; ils sont empiles dans `open` (les verbes sont lus dans l'ordre du
   // texte : la pile avance avec eux, le cout reste lineaire).
   const frames = [];
-  stripComments(text, tool, frames);
+  // #5288 (P1) : etat de lecture des corps de heredoc (le lecteur les saute :
+  // bash les lit litteralement). `uncertain` = le lecteur n'a pas su modeliser
+  // le cas (ligne poursuivie, trop d'operateurs) : il s'abstient alors, et la
+  // coupe n'a lieu -> le segment est lu en entier (fail closed).
+  const hd = tool === "Bash" ? { ix: null, lastEnd: -1, ops: 0, uncertain: false } : null;
+  stripComments(text, tool, frames, hd);
   // La premiere chaine NON TERMINEE du texte : sous bash, une chaine non
   // terminee rend le shell muet (« unexpected EOF ») -- le segment qui la
   // contient ne lit rien. Sous PowerShell la regle ne s'applique PAS : le
@@ -6726,7 +6804,7 @@ function scanCommandText(text, tool, depth) {
   // lecteur de chaines ne le voit pas) ; une apostrophe y serait un faux
   // « non termine » qui laisserait passer une lecture reelle.
   let unclosedFrom = -1;
-  for (let k = 0; k < frames.length; k += 1) {
+  for (let k = 0; k < frames.length && !(hd && hd.uncertain); k += 1) {
     if (!frames[k].closed) {
       const s = frames[k].start;
       // Le guillemet non termine ouvre-t-il un MOT ? `x.md 'y` : oui (le mot

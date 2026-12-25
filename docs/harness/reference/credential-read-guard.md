@@ -2742,3 +2742,51 @@ les onze contrôles à opérande réel aussi.
   mutants (`5288-resync-off`, `5288-cut-off`, `5288-cut-powershell`, `5288-inert`) qui prouvent que
   chaque témoin porte bien sa règle.
 
+### Le corps d'un here-document (P1 du 24/12, revues `myia-web2` et `myia-po-2024`)
+
+**Le défaut.** Sous bash, le **corps** d'un here-document est lu **littéralement** : un guillemet
+qui s'y ouvre n'ouvre aucun contexte de citation. Le lecteur enregistrait pourtant le corps comme
+du code ; la « chaîne non fermée » du corps comptait alors dans la coupe de la règle 3, la cible
+nommée **après** le corps disparaissait du segment lu, et une **lecture réelle** passait.
+
+**Témoin bash réel** (po-2027, 25/12, sentinelle synthétique dans un scratch — jamais un vrai
+secret) : dans chacune des formes ci-dessous, bash **lit** la cible (exit 0, marqueur imprimé). Le
+refus est donc requis, et c'est le verdict de `main`.
+
+| Forme (cible `.env`) | `main` | ancien head | head corrigé | bash réel |
+|---|---|---|---|---|
+| `cat $(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, corps `"x` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, délimiteur `<<'EOF'` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, puis `; echo done` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| idem, puis `$(echo y)` | exit 2 | exit 0 | exit 2 | lit (exit 1 sur le `y` sans rapport) |
+| `cat <(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| `cat ${x:-$(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `)} .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| `cat "$(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `)" .env` | exit 2 | exit 0 | exit 2 | lit (exit 1 sur un mot sans rapport) |
+| `cd x && cat $(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+| `echo hi; cat $(echo <<EOF` ⏎ `'x` ⏎ `EOF` ⏎ `) .env` | exit 2 | exit 0 | exit 2 | lit (exit 0) |
+
+**La règle.** Le lecteur **saute le corps** : le saut part de la fin de la ligne de l'opérateur
+(le corps commence à la ligne suivante) et va jusqu'à la fin du dernier corps ouvert sur cette
+ligne. Aucun contexte de citation n'y est donc ouvert, et la coupe de la règle 3 ne s'appuie plus
+sur une chaîne qui n'existe pas — le verdict redevient celui de `main` pour cette famille. La
+substitution qui porte l'opérateur peut être elle-même imbriquée ou citée : `$( )`, `<( )`,
+`${x:-…}` et `"$(…)"` donnent le même verdict (bash parse la commande substituée à part, et son
+corps reste littéral).
+
+Trois garde-fous, tous dans le sens du refus :
+
+1. un `<<` **entre guillemets, hors d'une substitution**, n'est pas un opérateur (le lecteur ne
+   saute rien) — la forme reste celle du § précédent. Dans une **substitution** (`"$(echo <<EOF…)"`),
+   il en est un : le lecteur y est au niveau code de la commande substituée ;
+2. une **ligne poursuivie** (`\` en fin de ligne) n'est pas modélisée : le lecteur s'abstient
+   alors (aucune coupe → le segment est lu en entier, fail closed) ;
+3. au-delà de 256 opérateurs dans un texte, le lecteur s'abstient de même.
+
+**Le témoin.** 15 sondes refusées (les formes ci-dessus, plus les cibles `~/.claude/settings.json`,
+`.env.production`, `*.env`, un opérateur suivi d'un commentaire de ligne, un délimiteur absent),
+cinq autres refusées avant comme après le correctif (lecture séparée après le corps, cible
+avant le corps, corps fermé, deux opérateurs sur la ligne, ligne poursuivie), et deux contrôles qui
+doivent passer (cible non sensible ; `<<` entre guillemets). Le mutant `5288-heredoc-body` (saut
+désactivé) **laisse passer** les 15 sondes : il est le témoin du P1.
+

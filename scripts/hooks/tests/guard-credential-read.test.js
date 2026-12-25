@@ -7649,6 +7649,67 @@ deny("#5288 real read inside a quoted sub-expression (Bash)", "Bash", {
   command: 'echo "$(cat .env)"',
 });
 
+// #5288 (P1, revue web2 + po-2024 du 24/12) : le CORPS d'un here-document est
+// lu LITERALEMENT par bash -- un guillemet qui s'y ouvre n'ouvre aucun contexte
+// de chaine. Le lecteur l'enregistrait comme du code : la coupe du segment
+// s'appuyait sur cette fausse chaine non terminee, la cible d'APRES le corps
+// disparaissait du scan, et une lecture REELLE passait (témoin bash : le
+// fichier est lu, exit 0). Le lecteur saute désormais le corps ; le verdict
+// redevient celui de `main` (refus) pour cette famille.
+// Temoin bash réel (po-2027, 25/12, sentinelle synthétique) : la cible est LUE
+// dans chacune des formes ci-dessous -- le refus est donc requis.
+const HD_BODY_5288 = [
+  ["apostrophe dans le corps", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["guillemet double dans le corps", "cat $(echo <<EOF" + NL_5288 + '"x' + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["delimiteur entre quotes", "cat $(echo <<'EOF'" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["commande apres la substitution", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env; echo done"],
+  ["seconde substitution citee", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") $(echo y) .env"],
+  ["substitution de processus", "cat <(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["expansion de parametre", "cat ${x:-$(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ")} .env"],
+  // La substitution peut etre elle-meme entre guillemets doubles : le `<<`
+  // est alors un operateur de la commande substituee (bash la parse a part),
+  // et le corps reste litteral (croix-revue web2 du 24/12, contexte X4).
+  ["substitution entre guillemets doubles", "cat \"$(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ")\" .env"],
+  ["apres cd &&", "cd x && cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["apres ;", "echo hi; cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+];
+// Meme famille, autres cibles et autres formes -- le motif de la cible ne
+// doit pas changer le verdict.
+const HD_BODY_TARGET_5288 = [
+  ["operateur + commentaire de ligne", "cat $(echo hi <<EOF # note" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["delimiteur absent (corps jusqu'a la fin)", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + ") .env"],
+  ["cible settings.json", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") ~/.claude/settings.json"],
+  ["cible .env.production", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") .env.production"],
+  ["cible *.env", "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") *.env"],
+];
+for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288)) {
+  deny("#5288 here-doc " + name + " (Bash)", "Bash", { command });
+}
+// Formes de la meme famille, refusees AVANT comme APRES le correctif (le
+// verbe qui lit est APRES le corps, ou la cible est AVANT) : le correctif ne
+// doit rien leur faire perdre.
+for (const [name, command] of [
+  ["lecture separee apres le corps", "cat <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + "cat .env"],
+  ["cible avant le corps", "cat .env <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF"],
+  ["corps ferme", "cat $(echo <<EOF" + NL_5288 + "'x'" + NL_5288 + "EOF" + NL_5288 + ") .env"],
+  ["deux operateurs sur la ligne", "cat $(cat <<A <<B" + NL_5288 + "'x" + NL_5288 + "A" + NL_5288 + "'y" + NL_5288 + "B" + NL_5288 + ") .env"],
+  // Ligne poursuivie : cas non modelise, le lecteur s'abstient (aucune coupe).
+  ["ligne poursuivie par antislash", "cat <<EOF " + BS + NL_5288 + "echo hi" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + "cat .env"],
+]) {
+  deny("#5288 here-doc " + name + " (Bash)", "Bash", { command });
+}
+// Controle (revue web2) : une cible NON sensible doit passer -- un
+// differentiel aux cibles insensibles ne mesure rien.
+pass("#5288 here-doc : cible non sensible (Bash)", "Bash", {
+  command: "cat $(echo <<EOF" + NL_5288 + "'x" + NL_5288 + "EOF" + NL_5288 + ") T.txt",
+});
+// Le `<<` entre guillemets N'EST PAS un operateur : rien a sauter, le texte
+// reste lu comme avant (la chaine non terminee tue le segment, comme en bash
+// reel : « unexpected EOF », rien n'est execute).
+pass("#5288 here-doc : operateur entre guillemets (Bash)", "Bash", {
+  command: 'cat x.md "a <<EOF' + NL_5288 + "Test-Path .env",
+});
+
 // Mutants: each witness loses its verdict on the mutant that removes the rule
 // it pins.
 const MUTANT_5288_RESYNC = mutantHook(
@@ -7725,9 +7786,14 @@ check(
   spawnSync(process.execPath, ["--check", MUTANT_5288_INERT], { encoding: "utf8" }).status === 0,
   "mutant hook does not parse"
 );
+// La forme « lecture reelle apres un here-document » a quitte cette liste : le
+// corps d'un here-document n'ouvre plus de contexte de citation (P1 du
+// 24/12), le second `cat` n'est donc plus dans une chaine non fermee et le
+// mutant ne le saute plus. La forme est toujours refusee par le garde reel
+// (temoin `deny` plus haut) et le P1 a son propre mutant.
 for (const [name, command] of [
   ["lecture reelle apres une apostrophe non fermee", "cat a.md 'y" + NL_5288 + "cat .env"],
-  ["lecture reelle apres un here-document", "cat <<EOF" + NL_5288 + "it's fine" + NL_5288 + "EOF" + NL_5288 + "cat .env"],
+  ["verbe dans une chaine double jamais fermee", 'echo "cat .env'],
 ]) {
   check(
     "#5288 mutant inert laisse passer : " + name,
@@ -7736,6 +7802,27 @@ for (const [name, command] of [
   );
 }
 
+// Le mutant qui desactive le SAUT du corps : le corps redevient du code, la
+// coupe s'appuie sur la fausse chaine non terminee, la cible d'apres le corps
+// disparait du scan -- les sondes passent. C'est le comportement mesure sur
+// l'ancien head (rx#5754, P1 : 9 formes laissaient passer une lecture reelle).
+const MUTANT_5288_HEREDOC = mutantHook(
+  "5288-heredoc-body",
+  "const hd = opened && bash && hdState ? hdState : null;",
+  "const hd = null;"
+);
+check(
+  "#5288 mutant heredoc-body loads (node --check)",
+  spawnSync(process.execPath, ["--check", MUTANT_5288_HEREDOC], { encoding: "utf8" }).status === 0,
+  "mutant hook does not parse"
+);
+for (const [name, command] of HD_BODY_5288.concat(HD_BODY_TARGET_5288)) {
+  check(
+    "#5288 mutant heredoc-body laisse passer : " + name,
+    verdictOn(MUTANT_5288_HEREDOC, "Bash", { command }) === 0,
+    "witness is not discriminating: mutant does not load or still denies it"
+  );
+}
 // Time witnesses: the frames are read once per text (linear).
 timed("#5288 : 2000 sous-expressions citees puis Test-Path (PS)", "PowerShell", {
   command: SUB_5288.repeat(2000) + "; Test-Path .env",
