@@ -662,6 +662,33 @@ exit /b %ERRORLEVEL%
 
     Context "Get-SubmoduleLocalWork - table de verite" {
 
+        It "#5755 : un dossier submodule vide resout au parent => Refuse + NotCheckedOut, une ligne INFO, aucun geste" {
+            $Fx = New-PreservationFixture 'helper-empty-5755'
+            $empty = Join-Path $Fx.Wt 'mcps/empty'
+            New-Item -ItemType Directory -Path $empty -Force | Out-Null
+            $script:LogLines.Clear()
+
+            $state = Get-SubmoduleLocalWork -SubmodulePath $empty
+
+            $state.Refuse | Should -BeTrue
+            $state.NotCheckedOut | Should -BeTrue
+            $state.Reason | Should -Be 'not-checked-out'
+            @($script:LogLines | Where-Object { $_.Level -eq 'INFO' -and $_.Message -match 'not checked out' }).Count | Should -Be 1
+        }
+
+        It "#5755 : un dossier non initialise qui contient des fichiers est illisible, jamais un skip silencieux" {
+            $Fx = New-PreservationFixture 'helper-stray-files-5755'
+            $stray = Join-Path $Fx.Wt 'mcps/stray'
+            Set-RepoText $stray 'unfinished.txt' "work with no submodule checkout`n"
+
+            $state = Get-SubmoduleLocalWork -SubmodulePath $stray
+
+            $state.Refuse | Should -BeTrue
+            $state.NotCheckedOut | Should -BeFalse
+            $state.Reason | Should -Be 'state-unreadable'
+            $state.Detail | Should -Match 'contains files'
+        }
+
         It "Propre => Refuse faux (le chemin nominal reste le chemin nominal)" {
             $Fx = New-PreservationFixture 'helper-clean'
             $state = Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub
@@ -760,7 +787,17 @@ exit /b %ERRORLEVEL%
         It "P3-2 : une ligne NON porcelain sur STDOUT (git casse : shim git.cmd) => state-unreadable, la ligne est citee" {
             $Fx = New-PreservationFixture 'helper-non-porcelain'
 
-            $state = Invoke-WithGitShim { Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub } 'echo parasite line on stdout from a broken git'
+            $state = Invoke-WithGitShim { Get-SubmoduleLocalWork -SubmodulePath $Fx.Sub } 'echo %* | findstr /C:"--show-toplevel" >nul
+if not errorlevel 1 (
+"{{GIT}}" %*
+exit /b %ERRORLEVEL%
+)
+echo %* | findstr /C:"--untracked-files=normal" >nul
+if errorlevel 1 (
+"{{GIT}}" %*
+exit /b %ERRORLEVEL%
+)
+echo parasite line on stdout from a broken git'
 
             $state.Refuse | Should -Be $true
             $state.Reason | Should -Be 'state-unreadable'
@@ -833,6 +870,24 @@ exit /b %ERRORLEVEL%
     }
 
     Context "Regression #1799 (pointeur en retard) - la vraie fonction, le vrai worktree" {
+
+        It "#5755 : un dossier vide avec pointeur modifie est ignore, sans refus, rescue ni reset" {
+            $Fx = New-PreservationFixture 'e2e-empty-5755' -SecondSubmodule
+            $head = Add-Commit $Fx.Sub2 'unique.txt' "uncommitted pointer work`n" 'unique tip'
+            Invoke-Git $Fx.Wt @('add', '--', 'mcps/other') | Out-Null
+            Invoke-Git $Fx.Wt @('submodule', 'deinit', '--force', 'mcps/other') | Out-Null
+            (@(Invoke-Git $Fx.Wt @('status', '--porcelain')) -join "`n") | Should -Match 'M\s+mcps/other'
+
+            Reset-RunState
+            $resetPaths = @(Reset-PhantomSubmodulePointers -WorktreePath $Fx.Wt)
+
+            $resetPaths | Should -BeNullOrEmpty
+            $script:PhantomRescueRefused | Should -BeNullOrEmpty
+            $script:RescuedSubmoduleBranches.Count | Should -Be 0
+            ((Invoke-Git $Fx.Wt @('rev-parse', ':mcps/other')) -join '').Trim() | Should -Be $head
+            @($script:LogLines | Where-Object { $_.Level -eq 'INFO' -and $_.Message -match 'not checked out' }).Count | Should -Be 1
+            @($script:LogLines | Where-Object { $_.Message -match 'REFUSED|WORK PRESERVED|RESCUE OK' }) | Should -BeNullOrEmpty
+        }
 
         It "Submodule SALE et EN RETARD => REFUS : le reset --hard \$BaseSha n'efface pas le travail non committe" {
             $Fx = New-PreservationFixture 'e2e-dirty-behind'

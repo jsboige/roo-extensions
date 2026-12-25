@@ -1389,7 +1389,7 @@ exit /b 0
             [System.IO.File]::WriteAllText((Join-Path $dir 'claude.cmd'), $bat, [System.Text.Encoding]::ASCII)
             return $dir
         }
-        function New-WatchdogFixture5708([string]$Name) {
+        function New-WatchdogFixture5708([string]$Name, [switch]$EmptySubmodule) {
             $root = Join-Path $script:Sandbox5708 $Name
             $remote = Join-Path $root 'sub-remote.git'
             $parentOrigin = Join-Path $root 'parent-origin.git'
@@ -1419,10 +1419,14 @@ exit /b 0
             Invoke-Git5708 $parent @('push', '--quiet', 'origin', 'main') | Out-Null
             Invoke-Git5708 $parent @('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--name', 'internal', $remote, 'mcps/internal') | Out-Null
             Invoke-Git5708 $parent @('commit', '--quiet', '-m', 'add submodule') | Out-Null
+            if ($EmptySubmodule) {
+                Invoke-Git5708 $parent @('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', '--name', 'empty', $remote, 'mcps/empty') | Out-Null
+                Invoke-Git5708 $parent @('commit', '--quiet', '-m', 'add an empty submodule') | Out-Null
+            }
             Invoke-Git5708 $parent @('push', '--quiet', 'origin', 'main') | Out-Null
             $branch = "wt/5708-$machine-test"
             Invoke-Git5708 $parent @('worktree', 'add', '--quiet', '-b', $branch, $wt) | Out-Null
-            Invoke-Git5708 $wt @('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init') | Out-Null
+            Invoke-Git5708 $wt @('-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '--', 'mcps/internal') | Out-Null
             $sub = Join-Path $wt 'mcps/internal'
             Invoke-Git5708 $sub @('config', 'user.email', 'test@example.com') | Out-Null
             Invoke-Git5708 $sub @('config', 'user.name', 'test') | Out-Null
@@ -1828,6 +1832,70 @@ exit /b 0
         $names | Should -Not -Match 'secret\.key'
         $names | Should -Match 'notes\.txt'
         Test-Path -LiteralPath (Join-Path $Fx.Wt 'secret.key') | Should -BeTrue
+    }
+
+    # --- #5755: an empty submodule is not the parent repository ---
+
+    It '#5755: an empty submodule is skipped with one INFO line; only the populated one and the parent get commits' {
+        $Fx = New-WatchdogFixture5708 'empty-submodule' -EmptySubmodule
+        $beforeParent = Get-Head5708 $Fx.Wt
+        $beforeSub = Get-Head5708 $Fx.Sub
+        $empty = Join-Path $Fx.Wt 'mcps/empty'
+        Test-Path -LiteralPath $empty | Should -BeTrue
+        (Get-ChildItem -LiteralPath $empty -Force | Measure-Object).Count | Should -Be 0
+        $parentTop = (@(Invoke-Git5708 $Fx.Wt @('rev-parse', '--show-toplevel'))[-1]).Trim()
+        $emptyTop = (@(Invoke-Git5708 $empty @('rev-parse', '--show-toplevel'))[-1]).Trim()
+        $emptyTop | Should -Be $parentTop
+        Set-RepoText5708 $Fx.Sub 'base.txt' "populated submodule unfinished work`n"
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent unfinished work`n"
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5755' }
+        $script:LogLines.Clear()
+
+        $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+
+        $res.Preserved | Should -BeTrue
+        $res.Error | Should -BeNullOrEmpty
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Path | Should -Be 'mcps/internal'
+        $res.SubmoduleCommits[0].Success | Should -BeTrue
+        (Get-Head5708 $Fx.Sub) | Should -Not -Be $beforeSub
+        (Get-Head5708 $Fx.Wt) | Should -Not -Be $beforeParent
+        ((Invoke-Git5708 $Fx.Wt @('show', '--name-only', '--format=', 'HEAD')) -join "`n") | Should -Match 'notes\.txt'
+        $infos = @($script:LogLines | Where-Object { $_ -match "^\[INFO\].*mcps/empty.*not checked out" })
+        $infos.Count | Should -Be 1
+        (Get-ChildItem -LiteralPath $empty -Force | Measure-Object).Count | Should -Be 0
+    }
+
+    It '#5755: a populated submodule whose state is unreadable still reports an error (no silent skip)' {
+        $Fx = New-WatchdogFixture5708 'unreadable-submodule'
+        Set-RepoText5708 $Fx.Sub 'base.txt' "uncommitted work`n"
+        Set-RepoText5708 $Fx.Wt 'notes.txt' "parent work`n"
+        $realGit = (Get-Command git.exe -CommandType Application | Select-Object -First 1).Source
+        $shimDir = Join-Path $script:Sandbox5708 'unreadable-git-shim'
+        New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+        $shim = @"
+@echo off
+echo %* | findstr /C:"status --porcelain" >nul
+if not errorlevel 1 exit /b 128
+"$realGit" %*
+exit /b %ERRORLEVEL%
+"@
+        [System.IO.File]::WriteAllText((Join-Path $shimDir 'git.cmd'), ($shim -replace "`r?`n", "`r`n"), [System.Text.Encoding]::ASCII)
+        $script:RepoRoot = $Fx.Parent
+        $script:Task = [pscustomobject]@{ id = 'github-5755' }
+        $script:LogLines.Clear()
+        $prevPath = $env:PATH
+        try {
+            $env:PATH = "$shimDir;$prevPath"
+            $res = Save-UnfinishedWork -WorktreePath $Fx.Wt -Task $script:Task
+        } finally { $env:PATH = $prevPath }
+
+        $res.Preserved | Should -BeFalse
+        $res.Error | Should -Match 'mcps/internal: state unreadable'
+        $res.SubmoduleCommits.Count | Should -Be 1
+        $res.SubmoduleCommits[0].Success | Should -BeFalse
+        @($script:LogLines | Where-Object { $_ -match 'not checked out' }).Count | Should -Be 0
     }
 
     It 'a preservation commit that fails is reported as an error, never as preserved' {

@@ -4146,10 +4146,58 @@ function Get-SubmoduleLocalWork {
       an entry, and no advice line refuses a clean submodule.
 
     .OUTPUTS
-    PSCustomObject: Refuse (bool), Reason ('' | 'local-work' | 'state-unreadable'),
-    Detail (one ASCII line), EntryCount (int), Warning ('' | first STDERR line on exit 0).
+    PSCustomObject: Refuse (bool), Reason ('' | 'local-work' | 'state-unreadable' | 'not-checked-out'),
+    Detail (one ASCII line), EntryCount (int), Warning ('' | first STDERR line on exit 0),
+    NotCheckedOut (bool: the folder resolves to the parent repository, #5755).
     #>
-    param([string]$SubmodulePath)
+    param([string]$SubmodulePath, [string]$SubmoduleName = '')
+
+    # #5755 / submod-pointer-safety Garde 0: an empty submodule folder makes git
+    # walk up and answer for the parent. Never read or mutate that parent as a
+    # submodule; a failed or unrelated top-level remains an error, never a skip.
+    $ErrFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $TopOut = @(& cmd /c "git -C ""$SubmodulePath"" rev-parse --show-toplevel 2> ""$ErrFile""")
+        $TopExit = $LASTEXITCODE
+        $TopErrLines = @(Get-Content -LiteralPath $ErrFile -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { [string]$_ })
+    } finally {
+        Remove-Item -LiteralPath $ErrFile -Force -ErrorAction SilentlyContinue
+    }
+    $TopLines = @($TopOut | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { ([string]$_).Trim() })
+    if ($TopExit -ne 0 -or $TopLines.Count -ne 1) {
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'state-unreadable'
+            Detail = "git rev-parse --show-toplevel exit $TopExit`: $($TopLines + $TopErrLines -join ' | ')"
+            EntryCount = 0; Warning = ''; NotCheckedOut = $false
+        }
+    }
+    $Top = [System.IO.Path]::GetFullPath($TopLines[0]).TrimEnd([char[]]@('\', '/'))
+    $Sub = [System.IO.Path]::GetFullPath($SubmodulePath).TrimEnd([char[]]@('\', '/'))
+    if ($Top -ne $Sub) {
+        $ParentLines = @(& cmd /c "git -C ""$(Split-Path -Parent $SubmodulePath)"" rev-parse --show-toplevel 2>nul" |
+            Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { ([string]$_).Trim() })
+        if ($LASTEXITCODE -ne 0 -or $ParentLines.Count -ne 1 -or $Top -ne [System.IO.Path]::GetFullPath($ParentLines[0]).TrimEnd([char[]]@('\', '/'))) {
+            return [pscustomobject]@{
+                Refuse = $true; Reason = 'state-unreadable'
+                Detail = "git rev-parse --show-toplevel '$Top' is neither the submodule nor its parent"
+                EntryCount = 0; Warning = ''; NotCheckedOut = $false
+            }
+        }
+        $Name = if ($SubmoduleName) { $SubmoduleName } else { $SubmodulePath }
+        $StrayEntries = @(Get-ChildItem -LiteralPath $SubmodulePath -Force -ErrorAction Stop)
+        if ($StrayEntries.Count -gt 0) {
+            return [pscustomobject]@{
+                Refuse = $true; Reason = 'state-unreadable'
+                Detail = "submodule '$Name' is not checked out but contains files ($($StrayEntries[0].Name)); nothing read or changed"
+                EntryCount = $StrayEntries.Count; Warning = ''; NotCheckedOut = $false
+            }
+        }
+        Write-Log "Submodule '$Name' is not checked out (top-level '$Top'); skipping its state" "INFO"
+        return [pscustomobject]@{
+            Refuse = $true; Reason = 'not-checked-out'; Detail = 'not checked out'; EntryCount = 0
+            Warning = ''; NotCheckedOut = $true
+        }
+    }
 
     # STDERR through a file, never `2>&1`: merged into the porcelain stream, a
     # mere warning would read as a failed status.
@@ -4169,7 +4217,7 @@ function Get-SubmoduleLocalWork {
         $First = if ($ErrLines.Count -gt 0) { [string]$ErrLines[0] } elseif ($Lines.Count -gt 0) { [string]$Lines[0] } else { '' }
         return [pscustomobject]@{
             Refuse = $true; Reason = 'state-unreadable'
-            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count; Warning = ''
+            Detail = "git status exit $($LASTEXITCODE): $First"; EntryCount = $Lines.Count; Warning = ''; NotCheckedOut = $false
         }
     }
     # Porcelain v1 shape: two status columns, one space, then a path. Anything
@@ -4179,16 +4227,16 @@ function Get-SubmoduleLocalWork {
     if ($Malformed.Count -gt 0) {
         return [pscustomobject]@{
             Refuse = $true; Reason = 'state-unreadable'
-            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count; Warning = $FirstErr
+            Detail = "non-porcelain line: $([string]$Malformed[0])"; EntryCount = $Lines.Count; Warning = $FirstErr; NotCheckedOut = $false
         }
     }
     if ($Lines.Count -gt 0) {
         return [pscustomobject]@{
             Refuse = $true; Reason = 'local-work'
-            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count; Warning = $FirstErr
+            Detail = "$($Lines.Count) uncommitted entries (staged, modified or untracked)"; EntryCount = $Lines.Count; Warning = $FirstErr; NotCheckedOut = $false
         }
     }
-    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0; Warning = $FirstErr }
+    return [pscustomobject]@{ Refuse = $false; Reason = ''; Detail = 'clean'; EntryCount = 0; Warning = $FirstErr; NotCheckedOut = $false }
 }
 
 function Get-PhantomRefusalNote {
@@ -4268,7 +4316,8 @@ function Reset-PhantomSubmodulePointers {
                 # refuses the whole remise-en-place (worktree left as-is, reason-tagged
                 # refusal recorded, marker persisted — the run reports BLOCKED and the
                 # worktree survives step 8, GracefulShutdown and the next runs).
-                $LocalWork = Get-SubmoduleLocalWork -SubmodulePath "$WorktreePath/$SubmodulePath"
+                $LocalWork = Get-SubmoduleLocalWork -SubmodulePath "$WorktreePath/$SubmodulePath" -SubmoduleName $SubmodulePath
+                if ($LocalWork.NotCheckedOut) { continue }
                 if ($LocalWork.Warning) {
                     # git advice on stderr with exit 0: the status is trusted, the line is only surfaced.
                     Write-Log "git status advice (#5386 point 3): submodule '$SubmodulePath' - $($LocalWork.Warning) (exit 0: not a refusal)" "WARN"
@@ -5178,7 +5227,8 @@ function Save-UnfinishedWork {
         foreach ($SubmodulePath in $SubmodulePaths) {
             $SubPath = Join-Path $WorktreePath $SubmodulePath
             if (-not (Test-Path -LiteralPath $SubPath)) { continue }
-            $LocalWork = Get-SubmoduleLocalWork -SubmodulePath $SubPath
+            $LocalWork = Get-SubmoduleLocalWork -SubmodulePath $SubPath -SubmoduleName $SubmodulePath
+            if ($LocalWork.NotCheckedOut) { continue }
             if (-not $LocalWork.Refuse) {
                 $TipRecord = Save-SubmoduleCommittedTip -SubPath $SubPath -SubmodulePath $SubmodulePath -TaskSlug $TaskSlug
                 if ($TipRecord) { $Result.SubmoduleCommits += $TipRecord }
