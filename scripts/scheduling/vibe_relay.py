@@ -634,8 +634,9 @@ def review_line(rows):
     if not done:
         return []
     n = {k: sum(d[k] for d in done) for k in ('read', 'corrected', 'refused', 'unread')}
-    return ['- Seconde lecture avant ouverture (Mistral 5 Flash, conversation distincte de celle qui a écrit), '
-            f'chaque lecture face au code et aux sorties : {n["read"]} relue(s), {n["corrected"]} corrigée(s), '
+    # No reviewer is named: a record may hold the bridge model's verdicts, then a later reader's corrections.
+    return ['- Relecture avant ouverture, chaque lecture face au code et aux sorties : '
+            f'{n["read"]} relue(s), {n["corrected"]} corrigée(s), '
             f'{n["refused"]} écartée(s)' + (f', {n["unread"]} non relue(s)' if n['unread'] else '') + '.']
 
 
