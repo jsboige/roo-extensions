@@ -95,7 +95,7 @@ porteur). Le verrou vit maintenant **dans l'organe**, versionné et testé
 siège sous `~/.roo-state-manager/locks/` (`$ORGAN_LOCK_DIR` pour le déplacer),
 libération par jeton (on ne supprime que SON verrou), vol atomique d'un bail
 expiré (`os.replace`), bail par défaut de 2 h — au-dessus du plafond mural de
-la passe d'archives (3600 s) et sous la cadence cron de 5 h, donc un porteur
+la passe d'archives (3600 s) et sous un cycle de 12 h, donc un porteur
 mort ne rend pas l'échéance muette au-delà d'un cycle et une passe lente mais
 vivante n'est pas volée en vol.
 La passe écartée sort en **`4`** (busy), jamais `0`, et imprime la trace du
@@ -106,14 +106,16 @@ optionnelle ; `--no-lock` / `ORGAN_LOCK=0` désactivent ; le rejeu
 `parse_args` vivant dans `main`, l'aide était derrière le verrou et un `--help`
 sous verrou tenu rendait `4` au lieu de `0`).
 
-Défauts : **2 cycles × 5 h** = 10 h, la cadence des **exécuteurs** de la flotte
-(`41 */5`, mandat user du 15/12 porté par rx#5440).
+Défauts : **2 cycles × 12 h** = 24 h, la cadence des **exécuteurs** de la flotte
+(`41 6,16`, deux passes par jour, mandat user du 24/12). Les deux écarts, 10 h et
+14 h, font toujours 24 h à eux deux : la deuxième passe tombe donc au plus tard à
+l'échéance.
 
 **#5444 — quel cycle l'organe suit, et pourquoi.** « 2 cycles » promet à la
 lane qui poste que sa **deuxième passe** commencera au plus tard à l'échéance
 (un post déposé au début d'un cycle est dû au moment même où sa deuxième passe
 démarre).
-La lane qui poste peut être sur une autre cadence que 5 h, et l'organe n'a
+La lane qui poste peut être sur une autre cadence, et l'organe n'a
 **aucune source où lire la cadence de chaque lane** : une lane qui la
 déclarerait dans son `[DEGRADED]` borne sa propre échéance ; une table
 lane → heures dérive exactement comme le `4` en dur dérivait — et
@@ -121,12 +123,10 @@ lane → heures dérive exactement comme le `4` en dur dérivait — et
 worker (6 h), qu'une table par lane ne peut même pas distinguer. Le défaut est
 donc **unique**, et c'est celui des exécuteurs : ce sont les lanes qui
 travaillent sans humain entre deux passes, celles dont « deux passes » est la
-mesure ; un défaut à 10 h (le coordinateur) leur laisserait **quatre** passes
-de silence. **Prix dit** : une lane plus lente que 5 h ne tire pas deux passes
-complètes de répit. Pour le coordinateur (10 h), dont une passe couvre
-`[P, P+10 h)`, un post de T dans cette passe arrive à échéance à
-`T+10 h ∈ [P+10 h, P+20 h)` : la sonnerie tombe **pendant sa passe suivante**,
-au plus tôt au moment même où elle commence. La valeur est épinglée par `DefaultCadence`
+mesure. **Prix dit** : depuis le 24/12 la sonnerie part 24 h après le post, contre
+10 h avant ; une lane plus rapide (le coordinateur, trois passes par jour) a donc
+deux ou trois passes avant elle. Une panne qui ne peut pas attendre 24 h se poste
+au `global` tout de suite (règle 1), sans compter sur la sonnerie. La valeur est épinglée par `DefaultCadence`
 (`scripts/testing/python/test_check_degraded_escalations.py`), qui la lit dans
 la ligne `CronCreate` de `/executor` : changer la cadence sans changer l'organe
 rougit, et inversement.
@@ -139,8 +139,8 @@ large sur un siège ne protège aucune lane. Les deux drapeaux servent au rejeu
 
 **Après fusion** : la règle vit hors dépôt (`~/.claude/rules/degraded-escalation.md`) —
 chaque siège fait `git pull` puis `Deploy-GlobalConfig.ps1 -Target rules` ;
-tant que ce n'est pas fait, la règle déployée dit encore « 2 cycles × 4 h »
-quand le code dit 5 h.
+tant que ce n'est pas fait, la règle déployée dit encore « 2 cycles × 5 h »
+quand le code dit 12 h.
 
 **#4672 — le bearer se lit tout seul, et la sortie survit au cp1252.** La
 commande canonique ne demande **aucun sourcing manuel** : l'organe lit

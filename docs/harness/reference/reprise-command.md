@@ -61,8 +61,8 @@ quelque soit le contexte. »
 ## §1 — Cadence
 
 **1.1 — La cadence attendue.** Elle vient de la directive user, de la mémoire du workspace ou du
-`CronList` d'avant le redémarrage. `41 */5` n'est que le défaut des exécuteurs roo-extensions (mandat
-user du 15/12) ; une autre lane tient la cadence de sa propre directive. Pour ai-01, la ligne
+`CronList` d'avant le redémarrage. `41 6,16` n'est que le défaut des exécuteurs roo-extensions (mandat
+user du 24/12) ; une autre lane tient la cadence de sa propre directive. Pour ai-01, la ligne
 `CronCreate` de `.claude/commands/coordinate.md` fait foi. Ce fichier est propre au projet
 roo-extensions et n'est pas déployé dans `~/.claude/commands/` : hors d'un checkout de ce dépôt, le
 renvoi ne résout pas et il n'y a rien à y lire. Il porte le cron du coordinateur, pas celui de la lane
@@ -86,8 +86,8 @@ prompt de cycle dans la session, ou au dernier post de cycle de la lane. Le sixi
 preuve ne vaut que pour le cas « déjà armé ».
 
 **1.6 — Lire `Next run`.** Un retard de 30 min ou moins est le jitter documenté par job. Un `Next run`
-plus **tôt** que 4 h n'est pas une anomalie non plus : une cadence qui ne divise pas 24 h (`41 */5`)
-franchit minuit par un pas court (20:41 → 00:41).
+plus **tôt** que 4 h n'est pas une anomalie non plus : une cadence qui ne divise pas 24 h (`23 */10`)
+franchit minuit par un pas court (20:23 → 00:23).
 
 **1.7 — Les sessions qui ne réarment pas.** Une session qui a fait `/handover` a vidé ses crons **à
 dessein** et a nommé un successeur (`memory/handover-<lane>.md`, `[HANDOVER]`). Un worker, lancé par une

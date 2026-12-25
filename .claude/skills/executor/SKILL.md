@@ -53,11 +53,11 @@ Session de travail autonome sur les machines executantes : toutes celles de `.cl
    - **Exit `10`** : fusionner `[INFO]` gitlink active (#2591) ; escalade apres N=3 formes absorbantes (#3605) : `[RESTART-REQUIRED]` (repetitions 1-2) → **UN** `[ASK]` user (restart full-quit VS Code) + stop · `[ESCALATE]` (3e repetition) → **UN seul** `[ASK]` + stop (ni kill ni retry) · `[SHORT-CYCLE]` (escalade deja emise) → rapport **1 ligne**, pas de Phase 1, pas d'`[ASK]`. Pre-vol a `0` → les cycles reprennent.
    - **WARN d'un exit `0` — non bloquants, relayer sur dashboard workspace tag `WARN`** : `[OAUTH-EXPIRED]` (#3169, compteur + sessions) · `[LOGIN-EXPIRY]` (#5484 : relayer date + jours restants, jamais de bloquant — `/login` = user) · `[DENY-FALLBACK]` (#4340) : relayer + entree registre `[ASK]` — sauf décision user consignée pour ce siège (#5365 : le `WARN` le dit, la sonde rend `[DECIDED]`) : relayer le `WARN` seul, sans `[ASK]` ni entrée registre. Capacite **BLOQUEE** (ex. edition notebook si `NotebookEdit` deny), jamais de workaround ; le cycle continue. · `[MANIFEST-DRIFT]` (#4336, reparer ou override manifeste, jamais reactiver a l'aveugle #4195) · `[RULES-DEPLOY]` (#2368, `Deploy-GlobalConfig.ps1 -Target rules`).
 4. **Win-cli timeout guard** (#2333) : `powershell.exe -ExecutionPolicy Bypass -File scripts/infra/harmonize-win-cli-timeouts.ps1` — idempotent ; `-Fix` si `commandTimeout < 600` ; `[WARN]` si corrige.
-5. **Cron re-arm — a VOTRE cadence** (#2539 ; 5h executeurs, mandat user 2026-12-15 ; **cron INTERACTIF primaire, schtask interdite**, arbitrage user 2026-08-18) : `CronList` ; **executors z.ai (po-2023/24/25/26, web1)**, `41 */5` :
-   `CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)`
+5. **Cron re-arm — a VOTRE cadence** (#2539 ; deux passes par jour, mandat user 2026-12-24 ; **cron INTERACTIF primaire, schtask interdite**, arbitrage user 2026-08-18) : `CronList` ; **executeurs roo-extensions**, `41 6,16` (heure de Paris) :
+   `CronCreate(cron: "41 6,16 * * *", prompt: "/executor", recurring: true)`
    **ai-01** : source unique `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence » (jamais recopiee ; `:23` coord / `:41` executeurs, ne pas realigner). Cron dans la **session INTERACTIVE** seulement.
    - **Schtask residuelle : ARMER D'ABORD, RETIRER ENSUITE** — `CronCreate` → `CronList` (preuve) → `Unregister-ScheduledTask -TaskName "Claude-Executor-Cron" -Confirm:$false`. **`CronCreate` indisponible ou en echec → retirer QUAND MEME** + `[INFO] cadence absente` (zero cadence accepte ; headless interdite).
-   - Absent a votre cadence → rearmer ; residuelle (`*/2`, `*/3`, `*/4`) → `CronDelete` l'ancien **AVANT** `CronCreate` (anti-double-fire). Session-only, 7j : verifier a chaque session ; `[INFO]` si rearmer/retiree.
+   - Absent a votre cadence → rearmer ; residuelle (`*/2` a `*/5`) → `CronDelete` l'ancien **AVANT** `CronCreate` (anti-double-fire). Session-only, 7j : verifier a chaque session ; `[INFO]` si rearmer/retiree.
 6. **Mandats-resultat** (user 16/10) : fichier optionnel `memory/outcome-mandates.md` (per-machine, indexe MEMORY.md ; metrique, instrument, seuil vert, escalade) → mesurer **a chaque cycle** avant Phase 2. **Dégradé** → reprioriser dessus, escalade dashboard **a chaque cycle**, fermeture **uniquement** sur metrique verte ou stand-down user — une reponse d'`ASK` ne ferme jamais.
 
 Si un outil critique manque : dashboard workspace `[CRITICAL]` et STOP.
@@ -163,15 +163,15 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["REPLY", "claude-i
 `ScheduleWakeup` est clampe a `[60, 3600]s` → ne PEUT PAS porter un cycle multi-heures ; le cron vit dans la **session interactive** (arbitrage 2026-08-18), la schtask `Claude-Executor-Cron` est **interdite**.
 
 ```
-# Executors roo-extensions — 5h (mandat user 2026-12-15) :
-CronCreate(cron: "41 */5 * * *", prompt: "/executor", recurring: true)
+# Executors roo-extensions — 06:41 et 16:41 (mandat user 2026-12-24) :
+CronCreate(cron: "41 6,16 * * *", prompt: "/executor", recurring: true)
 
 # ai-01 coordinateur : ligne canonique dans .claude/commands/coordinate.md § « Wakeup Cycle Cadence »
 # (source unique, non recopiee ici ; minute 23, hors :00/:30).
 ```
 
 - **L'asymetrie coordinateur / executeurs est l'etat voulu** — ne pas realigner. Historique : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md), [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md).
-- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster par timer adaptatif** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles × 5h = 15h avant AUTO-STOP.
+- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster par timer adaptatif** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles, 1,5 jour avant AUTO-STOP.
 - **Override urgent : `[WAKE-CLAUDE]`** route `machine:workspace` (debut de ligne, dashboard append). **NE PAS** ajouter un `ScheduleWakeup` par-dessus.
 
 ### Inactivity Cap (#2185)

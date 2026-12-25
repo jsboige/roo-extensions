@@ -229,13 +229,13 @@ liste unique dans `docs/harness/global-rules-detail.md` § « Lectures de securi
 
 ```
 # ai-01 coordinateur (job session-only, auto-expire 30j).
-# minute 23 : hors :00/:30, et hors du :41 des exécuteurs — pas de tir groupé aux heures communes.
+# minute 23 : hors :00/:30, et hors du :41 des exécuteurs — jamais de tir groupé, même si une cadence change.
 CronCreate(cron: "23 */10 * * *", prompt: "/coordinate", recurring: true)
 # NE PAS ré-armer un ScheduleWakeup par-dessus (cron-driven).
 ```
 
 10 h, décision user du 2026-12-15 : trois tirs par jour, dont un pas court de 4 h à minuit, voulu.
-Exécuteurs : 5 h, minute :41 ; ne pas « corriger » :23 vers :41. Décisions et marche à suivre :
+Exécuteurs : deux passes par jour (06:41 et 16:41) ; ne pas « corriger » :23 vers :41. Décisions et marche à suivre :
 [`coordinator-cadence-history.md`](../../docs/harness/reference/coordinator-cadence-history.md).
 
 - **Changer le job vivant sans changer cette ligne ne dure que la session** : le ré-armement repart

@@ -47,6 +47,11 @@ REAL_READ_HKCU = cde.read_hkcu_env_pointer
 NOW = (datetime(2026, 11, 3, 1, tzinfo=timezone.utc)
        + timedelta(hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+# `### [<recent>]` dans une fixture : une demi-heure avant NOW, donc toujours
+# dans le meme jour UTC que NOW (la tranche des sonneries) et dans le cycle
+# courant, quelle que soit la cadence.
+RECENT = (datetime.strptime(NOW, "%Y-%m-%dT%H:%M:%SZ")
+          - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 class EscalationContract(unittest.TestCase):
@@ -74,7 +79,7 @@ class EscalationContract(unittest.TestCase):
 
     def dashboard(self, name, text):
         path = self.root / name
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text.replace("<recent>", RECENT), encoding="utf-8")
         return path
 
     def run_main(self, *paths):
@@ -86,7 +91,7 @@ class EscalationContract(unittest.TestCase):
         return cde.main(argv + ["--now", NOW, "--env-file", ""])
 
     def test_clean_dashboard_is_zero(self):
-        path = self.dashboard("clean.md", """### [2026-11-03T08:00:00.000Z] a|ws
+        path = self.dashboard("clean.md", """### [<recent>] a|ws
 [tags: DONE]
 
 [DONE] rien de degrade
@@ -94,7 +99,7 @@ class EscalationContract(unittest.TestCase):
         self.assertEqual(self.run_main(path), 0)
 
     def test_open_within_deadline_is_three(self):
-        path = self.dashboard("waiting.md", """### [2026-11-03T08:00:00.000Z] a|ws
+        path = self.dashboard("waiting.md", """### [<recent>] a|ws
 
 [DEGRADED] mcp muet
 """)
@@ -252,7 +257,7 @@ class EscalationContract(unittest.TestCase):
         entries, errors = cde.load_entries([path])
         self.assertEqual(errors, [])
         item = cde.collect_escalations(entries, cde.parse_ts(NOW))[0]
-        self.assertEqual(item["deadline"], "2026-11-03T10:00:00Z")  # 00:00Z + 2 * 5 h
+        self.assertEqual(item["deadline"], "2026-11-04T00:00:00Z")  # 00:00Z + 2 * 12 h
 
     def test_cycle_length_is_a_parameter(self):
         path = self.dashboard("cycles.md", """### [2026-11-03T00:00:00.000Z] a|ws
@@ -306,7 +311,7 @@ l'organe doit la compter.
     def test_a_tags_line_alone_declares(self):
         # Temoin positif du point a : la ligne [tags: DEGRADED] des posts de
         # production declare, meme sans token ouvrant le corps.
-        path = self.dashboard("tags-declares.md", """### [2026-11-03T08:00:00.000Z] a|ws
+        path = self.dashboard("tags-declares.md", """### [<recent>] a|ws
 [tags: DEGRADED]
 
 environnement degrade : jupyter-papermill muet depuis le preflight
@@ -325,7 +330,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
 
 [DEGRADED] sk-agent absent
 
-### [2026-11-03T08:30:00.000Z] a|ws
+### [<recent>] a|ws
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
 [ASK-USER][DEGRADED-ESCALATION] 1 escalade(s) non reparee(s). une declaration
@@ -359,7 +364,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         # miroir est lu, son verdict rapporte — mais la mesure est INCOMPLETE,
         # jamais un 0 confiant.
         self.root.joinpath("dashboards").mkdir()
-        self.dashboard("dashboards/clean.md", """### [2026-11-03T08:30:00.000Z] a|ws
+        self.dashboard("dashboards/clean.md", """### [<recent>] a|ws
 [tags: DONE]
 
 [DONE] rien de degrade
@@ -394,7 +399,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
 
 [DEGRADED] mcp muet
 
-### [2026-11-03T08:30:00.000Z] b|ws
+### [<recent>] b|ws
 
 [DONE] rien de degrade
 """)
@@ -413,7 +418,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
 
 [DEGRADED] mcp muet
 
-### [2026-11-03T08:30:00.000Z] b|ws
+### [<recent>] b|ws
 
 [DONE] rien de degrade
 """)
@@ -1119,10 +1124,10 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         return code, calls, err.getvalue()
 
     def test_main_ring_is_muted_when_lane_already_ringed_in_slice(self):
-        # E2E (#4896) : la lane a|ws a deja ete sonnee a 08:00 (meme tranche
-        # que NOW 09:00) — une escalade echue de la meme lane ne doit rien
+        # E2E (#4896) : la lane a|ws a deja ete sonnee une demi-heure avant
+        # NOW (meme tranche) — une escalade echue de la meme lane ne doit rien
         # poster : exit 2, zero appel transport, message explicite.
-        seen = """### [2026-11-03T08:00:00.000Z] a|ws
+        seen = """### [<recent>] a|ws
 [msg: degraded-escalation-abc123def456-1]
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
@@ -1145,7 +1150,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
 
 [DEGRADED] mcp muet
 """)
-        self.dashboard("dashboards/global.md", """### [2026-11-03T08:00:00.000Z] a|ws
+        self.dashboard("dashboards/global.md", """### [<recent>] a|ws
 [msg: degraded-escalation-abc123def456-1]
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
@@ -1185,7 +1190,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
     def test_main_ring_fires_for_a_new_lane(self):
         # E2E contre-temoin : la sonnerie vue couvre b|ws (pas a|ws) — a|ws
         # est NEUVE dans la tranche, elle sonne.
-        seen = """### [2026-11-03T08:00:00.000Z] b|ws
+        seen = """### [<recent>] b|ws
 [msg: degraded-escalation-abc123def456-1]
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
@@ -1212,7 +1217,7 @@ environnement degrade : jupyter-papermill muet depuis le preflight
         # #5041 : un lot sans panne reparable sonne une fois par tranche. Le
         # resume deja lu arrive du miroir, `[msg: ...]` et `[tags: ...]` EN
         # TETE du corps : il est reconnu a son en-tete, rien n'est poste.
-        seen = """### [2026-11-03T08:00:00.000Z] x|ws
+        seen = """### [<recent>] x|ws
 [msg: degraded-escalation-abc123def456-1]
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
@@ -1229,7 +1234,7 @@ Liste complete, extrait par extrait : la sortie de l'organe (pas ce message).
         # Transition : une sonnerie d'AVANT #5041 nommait le range a part
         # sous un en-tete de section. Ces lanes ne comptent pas comme sonnees
         # -- une panne reparable qui survient ensuite sur l'une d'elles sonne.
-        seen = """### [2026-11-03T08:00:00.000Z] x|ws
+        seen = """### [<recent>] x|ws
 [msg: degraded-escalation-abc123def456-1]
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
@@ -1248,7 +1253,7 @@ Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare 
         # dans la tranche pour une panne reparable (depuis reparee) ; il lui
         # reste un defaut connu de l'hote, et AUCUN resume n'a ete poste. Le
         # filtre par lane eteignait ce resume : il part.
-        seen = """### [2026-11-03T08:00:00.000Z] a|ws
+        seen = """### [<recent>] a|ws
 [msg: degraded-escalation-abc123def456-1]
 [tags: ASK-USER, DEGRADED-ESCALATION]
 
@@ -3722,12 +3727,16 @@ class DefaultCadence(unittest.TestCase):
         # CronCreate de /executor (garde : coordinator-cadence-single-source).
         skill = (SCRIPT.parents[2] / ".claude" / "skills" / "executor"
                  / "SKILL.md").read_text(encoding="utf-8")
-        steps = {float(step) for step in re.findall(
-            r'CronCreate\(cron: "41 \*/(\d+) \* \* \*", prompt: "/executor"',
-            skill)}
-        self.assertTrue(steps, "aucune ligne CronCreate /executor dans SKILL.md")
-        self.assertEqual(steps, {cde.DEFAULT_CYCLE_HOURS})
-        self.assertEqual(cde.DEFAULT_CYCLE_HOURS, 5.0)
+        hours = set(re.findall(
+            r'CronCreate\(cron: "41 ([\d,]+) \* \* \*", prompt: "/executor"',
+            skill))
+        self.assertEqual(len(hours), 1, "une seule cadence /executor dans SKILL.md")
+        # Un cycle = 24 h divisees par le nombre de passes du jour. Les ecarts
+        # sont inegaux (10 h puis 14 h), leur somme sur DEUX cycles est toujours
+        # la meme : c'est elle que l'echeance promet.
+        passes = hours.pop().split(",")
+        self.assertEqual(24 / len(passes), cde.DEFAULT_CYCLE_HOURS)
+        self.assertEqual(cde.DEFAULT_CYCLE_HOURS, 12.0)
 
     def test_help_shows_the_default(self):
         out = io.StringIO()
@@ -3741,25 +3750,25 @@ class DefaultCadence(unittest.TestCase):
         # porte sur le texte a blancs normalises.
         help_text = " ".join(out.getvalue().split())
         self.assertIn("--cycle-hours CYCLE_HOURS duree d'un cycle en heures "
-                      "(defaut 5, cadence des executeurs de la flotte `41 */5`)",
+                      "(defaut 12, cadence des executeurs de la flotte `41 6,16`)",
                       help_text)
 
-    def test_replay_rings_at_two_new_cycles_not_at_eight_hours(self):
+    def test_replay_rings_at_two_new_cycles_not_at_ten_hours(self):
         # Critere de fermeture de #5444 : poste a T, l'escalade atteint le 2 a
-        # T + 2 x (cycle par defaut), pas a T + 8 h.
+        # T + 2 x (cycle par defaut), pas a l'echeance de l'ancienne cadence.
         posted = datetime(2026, 12, 15, tzinfo=timezone.utc)
         two_cycles = timedelta(
             hours=cde.DEFAULT_CYCLES * cde.DEFAULT_CYCLE_HOURS)
-        self.assertEqual(two_cycles, timedelta(hours=10))
+        self.assertEqual(two_cycles, timedelta(hours=24))
 
         def at(delta):
             return (posted + delta).strftime("%Y-%m-%dT%H:%M:%SZ")
 
         second = timedelta(seconds=1)
-        # 8 h = deux cycles de l'ANCIENNE cadence : plus une echeance.
-        self.assertEqual(self.replay(at(timedelta(hours=8) - second)), 3)
-        self.assertEqual(self.replay(at(timedelta(hours=8))), 3)
-        self.assertEqual(self.replay(at(timedelta(hours=8) + second)), 3)
+        # 10 h = deux cycles de l'ANCIENNE cadence : plus une echeance.
+        self.assertEqual(self.replay(at(timedelta(hours=10) - second)), 3)
+        self.assertEqual(self.replay(at(timedelta(hours=10))), 3)
+        self.assertEqual(self.replay(at(timedelta(hours=10) + second)), 3)
         # Due des la seconde qui suit deux cycles, pas avant.
         self.assertEqual(self.replay(at(two_cycles - second)), 3)
         self.assertEqual(self.replay(at(two_cycles)), 3)
@@ -3767,7 +3776,7 @@ class DefaultCadence(unittest.TestCase):
 
     def test_mirror_staleness_follows_the_cycle(self):
         # Le seuil du miroir gele est d'UN cycle, du meme defaut : une entree
-        # de 4,5 h etait deja perimee sous 4 h, elle est fraiche sous 5 h.
+        # de 11,5 h etait deja perimee sous 5 h, elle est fraiche sous 12 h.
         now = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
         cycle = timedelta(hours=cde.DEFAULT_CYCLE_HOURS)
         half = timedelta(minutes=30)
@@ -3787,7 +3796,7 @@ class DefaultCadence(unittest.TestCase):
         self.assertEqual(mirror(cycle - half), 0)
         self.assertEqual(mirror(cycle + half), 1)
         # Le drapeau --cycle-hours porte le seuil : a 3 h, 3 h 15 est perimee
-        # et 2 h 45 fraiche (sinon le seuil serait reste a 5 h).
+        # et 2 h 45 fraiche (sinon le seuil serait reste a 12 h).
         three = ("--cycle-hours", "3")
         self.assertEqual(mirror(timedelta(hours=2, minutes=45), *three), 0)
         self.assertEqual(mirror(timedelta(hours=3, minutes=15), *three), 1)
@@ -3824,7 +3833,7 @@ class DefaultCadence(unittest.TestCase):
         self.assertIn(f"défaut 2 × {hours} h", readme)
         self.assertIn(f"--cycle-hours {hours}", organ)
         for text in (organ, reference, readme):
-            self.assertIn(f"sous la cadence cron de {hours} h", text)
+            self.assertIn(f"sous un cycle de {hours} h", text)
 
 
 if __name__ == "__main__":

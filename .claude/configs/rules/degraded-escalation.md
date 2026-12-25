@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.9.0 (#5444) · **Issues :** #4517 · #4746 · #4729 · #4901 · #4990 · #4896 · #5019 · #5444 · **MAJ :** 2026-12-16
+**Version :** 1.10.0 (cadence 41 6,16) · **Issues :** #4517 · #4746 · #4729 · #4901 · #4990 · #4896 · #5019 · #5444 · **MAJ :** 2026-12-25
 **Règle globale**, déployée par `Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ## Les cinq règles
@@ -27,6 +27,6 @@
 
 Exit `1` = panne du **lecteur** (bearer, `store-absent`), distincte du compteur de service (#4729) ; remède `ORGAN_ENV_FILE` = chemin du fichier portant le bearer.
 
-Défauts `2 cycles × 5 h` (la cadence des exécuteurs), surchargeables `--cycles` / `--cycle-hours` ; chaque lane l'exécute dans son cycle ; un `2` n'est pas un log. **Plafond** : l'organe ne voit que les escalades **postées** ; `check-mcp-seats.py` (#4518) mesure la présence réelle des MCP.
+Défauts `2 cycles × 12 h` (deux passes par jour, la cadence des exécuteurs), surchargeables `--cycles` / `--cycle-hours` ; chaque lane l'exécute dans son cycle ; un `2` n'est pas un log. **Plafond** : l'organe ne voit que les escalades **postées** ; `check-mcp-seats.py` (#4518) mesure la présence réelle des MCP.
 
 **Détail :** [`degraded-escalation.md`](../../../docs/harness/reference/degraded-escalation.md).
