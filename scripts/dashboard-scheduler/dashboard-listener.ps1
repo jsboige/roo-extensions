@@ -436,16 +436,46 @@ function Invoke-RsmCliJson($scriptName, $cliArgs) {
     # (fail-open, repli fichier garanti par le caller). Exit CLI : 0 ok ·
     # 1 PG-UNREACHABLE · 2 usage — les deux replient pareil : le listener
     # continue sur son chemin fichier d'origine.
+    #
+    # #5139 : une sortie non nulle ET un marqueur de REFUS sur stderr ne vaut
+    # PAS « repli fichier » : le repli est un SECOND ecrivain qui recree la
+    # cle machine que la CLI vient de refuser (machine-ai-01.md pour l'alias
+    # 'ai-01'). Ce cas rend une sentinelle @{ ok=$false; refused=$true;
+    # exitCode; message } : le caller journalise le refus et n'ecrit AUCUN
+    # fichier. Toute AUTRE sortie non nulle garde le repli d'aujourd'hui —
+    # une escalade ne doit jamais etre perdue sur une panne.
     $dir = Get-RsmScriptsDir
     if ($dir -eq "") { return $null }
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($null -eq $node) { return $null }
-    $out = & $node.Source (Join-Path $dir $scriptName) @cliArgs 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Log "DEBUG" "RSM CLI $scriptName exit $LASTEXITCODE (repli fichier)."
-        return $null
+    $errFile = [System.IO.Path]::GetTempFileName()
+    try {
+        $out = & $node.Source (Join-Path $dir $scriptName) @cliArgs 2> $errFile
+        $exit = $LASTEXITCODE
+        if ($exit -ne 0) {
+            # stderr capture : le message du refus y vit (la CLI l'ecrit sur
+            # stderr avant de sortir en 2). PowerShell 5.1 le DECORE ("node.exe
+            # : <msg>" puis "Au caractere ..."), PowerShell 7 le laisse brut :
+            # la detection se fait sur le marqueur, la decoration est coupee.
+            $raw = ""
+            try { $raw = [System.IO.File]::ReadAllText($errFile) } catch { $raw = "" }
+            if ($raw -match 'REFUS[^\r\n]{0,8}\(#5139\)') {
+                $keep = @()
+                foreach ($ln in ($raw -split "`r?`n")) {
+                    if ($ln -match '^\s*Au\s+caract' -or $ln -match '^\s*\+\s') { break }
+                    $keep += $ln
+                }
+                $refusal = (($keep -join ' ') -replace '^\s*\S+\s+:\s+', '').Trim()
+                Write-Log "WARN" "RSM CLI $scriptName REFUS (exit $exit) : $refusal"
+                return @{ ok = $false; refused = $true; exitCode = $exit; message = $refusal }
+            }
+            Write-Log "DEBUG" "RSM CLI $scriptName exit $exit (repli fichier)."
+            return $null
+        }
+        try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
+    } finally {
+        Remove-Item $errFile -Force -ErrorAction SilentlyContinue
     }
-    try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
 }
 
 # Carte du tick de poll : ws -> ISO du dernier message vivant (site 3), ou $null
@@ -482,6 +512,13 @@ function Write-MachineDashboardMessage($dashboardFile, $machineId, $content) {
     $cli = Invoke-RsmCliJson "rsm-dashboard-append.mjs" @('--machine', $machineId, '--content', $content)
     if ($null -ne $cli -and $cli.ok -eq $true) {
         return [string]$cli.messageId
+    }
+    if ($null -ne $cli -and $cli.refused -eq $true) {
+        # #5139 : la CLI a REFUSE la cle machine (alias non canonique). Le
+        # repli fichier ci-dessous recreerait exactement la cle refusee
+        # (machine-ai-01.md) : on n'ecrit RIEN, le refus est dans le journal.
+        Write-Log "WARN" "RSM CLI a refuse le poste sur le tableau machine '$machineId' (aucun repli fichier, #5139)."
+        return $null
     }
     # --- repli fichier (chemin d'avant le re-cablage, inchange) ---
     $ts = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
@@ -1091,8 +1128,12 @@ function Invoke-ProcessWorkspace($ws) {
             } else {
                 Add-EscalatedKey $escKeyFile $escKey 7
                 try {
-                    Write-MachineDashboardMessage $MachineDashboardFile $HeartbeatMachineId $escContent
-                    Write-Log "WARN" "[$ws] Definitive skip escalated once on machine dashboard (dedupe key on disk)."
+                    $escId = Write-MachineDashboardMessage $MachineDashboardFile $HeartbeatMachineId $escContent
+                    if ($null -eq $escId) {
+                        Write-Log "WARN" "[$ws] Definitive skip NOT posted (RSM CLI refusal - no file fallback, #5139)."
+                    } else {
+                        Write-Log "WARN" "[$ws] Definitive skip escalated once on machine dashboard (dedupe key on disk)."
+                    }
                 } catch {
                     Write-Log "WARN" "[$ws] Escalation post failed (best-effort, tally still counted): $_"
                 }
