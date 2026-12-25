@@ -116,6 +116,34 @@ Out-File -FilePath $p
 
             @($findings | Where-Object { $_.File -eq 'sub/dir/bad.ps1' }).Count | Should -Be 1
         }
+
+        It "signale <Name>" -ForEach @(
+            @{ Name = 'un appel qualifié par le module'; Call = 'Pester\Invoke-Pester -Path .\t.Tests.ps1'; After = 'Out-File -FilePath $p' }
+            @{ Name = 'une lecture de $script:p'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = 'Out-File -FilePath $script:p' }
+            @{ Name = 'une lecture de $global:p'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = 'Out-File -FilePath $global:p' }
+            @{ Name = 'une affectation composée'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = '$p += ".bak"' }
+            @{ Name = 'une affectation sous un if'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = 'if ($Keep) { $p = "a" }; Out-File -FilePath $p' }
+            @{ Name = 'une affectation dans un bloc appelé par &'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = '& { $p = "a" }; Out-File -FilePath $p' }
+            @{ Name = 'une affectation dans un try'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = 'try { Get-X; $p = "a" } catch {}; Out-File -FilePath $p' }
+            @{ Name = 'une variable de boucle lue après la boucle'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = 'foreach ($p in (Get-ChildItem .\none*)) { }; Out-File -FilePath $p' }
+            @{ Name = 'un élément écrit dans la table de Pester'; Call = 'Invoke-Pester -Path .\t.Tests.ps1'; After = '$d["x"] = 1' }
+        ) {
+            $file = Write-GuardFixture 'bad-form.ps1' ('$p = "out.txt"' + "`n" + $Call + "`n" + $After + "`n")
+            @(Get-PesterInlineScopeFinding -Path $file).Count | Should -Be 1
+        }
+
+        It "analyse aussi un module .psm1" {
+            $null = Write-GuardFixture 'mod/bad.psm1' @'
+function Invoke-ModSuite {
+    $p = 'x'
+    Invoke-Pester -Path .\t.Tests.ps1 -Output None
+    Out-File -FilePath $p
+}
+'@
+            $folder = Join-Path $script:TempRoot 'mod'
+            @(Get-PesterInlineScopeFinding -Path $folder).Count | Should -Be 1
+            @(Get-PesterInlineScopeFinding -Path (Join-Path $folder 'bad.psm1')).Count | Should -Be 1
+        }
     }
 
     Context "N'alerte pas à tort" {
@@ -145,7 +173,7 @@ Write-Host 'done'
         It "une variable lue dans une autre portée que l'appel n'est pas contaminée" {
             $file = Write-GuardFixture 'other-scope.ps1' @'
 function Invoke-Suite { Invoke-Pester -Path .\t.Tests.ps1 -Output None }
-function Save-Report { $p = 'r.txt'; Out-File -FilePath $p -InputObject 'x' }
+function Save-Report { Out-File -FilePath $p -InputObject 'x' }
 Invoke-Suite
 Save-Report
 '@
@@ -159,6 +187,17 @@ Invoke-Pester -Path .\t.Tests.ps1 -Output None
 $p = 'after.txt'
 Out-File -FilePath $p -InputObject 'x'
 '@
+            @(Get-PesterInlineScopeFinding -Path $file).Count | Should -Be 0
+        }
+
+        It "n'alerte pas sur <Name>" -ForEach @(
+            @{ Name = 'une réaffectation typée'; After = '[string]$p = "a"; Out-File -FilePath $p' }
+            @{ Name = 'une réaffectation lue dans un bloc plus profond'; After = '$p = "a"; if ($x) { Out-File -FilePath $p }' }
+            @{ Name = 'une variable de boucle lue dans sa boucle'; After = 'foreach ($p in 1..2) { Out-File -FilePath $p }' }
+            @{ Name = 'un paramètre lu dans son bloc'; After = '1..2 | ForEach-Object { param($p) Out-File -FilePath $p }' }
+            @{ Name = 'une variable d''environnement du même nom'; After = 'Write-Output $env:p' }
+        ) {
+            $file = Write-GuardFixture 'good-form.ps1' ('$p = "out.txt"' + "`nInvoke-Pester -Path .\t.Tests.ps1`n" + $After + "`n")
             @(Get-PesterInlineScopeFinding -Path $file).Count | Should -Be 0
         }
 
@@ -333,6 +372,18 @@ Out-File -FilePath $p
             $badOutput = @(& $exe -NoProfile -NonInteractive -File $cli -Path $bad 2>&1 | ForEach-Object { "$_" })
             $LASTEXITCODE | Should -Be 1
             ($badOutput -join "`n") | Should -BeLike '*VIOLATION*cli-bad.ps1*'
+        }
+
+        It "la CLI rend exit 2, jamais OK, quand elle n'a rien analysé" {
+            $cli = Join-Path $projectRoot 'scripts/diagnostic/check-pester-inline-scope.ps1'
+            $text = Write-GuardFixture 'empty/readme.txt' 'x'
+            $exe = if ($script:HostExe) { $script:HostExe } else { 'powershell.exe' }
+
+            foreach ($target in @((Join-Path $script:TempRoot 'does-not-exist'), (Split-Path -Parent $text))) {
+                $output = @(& $exe -NoProfile -NonInteractive -File $cli -Path $target 2>&1 | ForEach-Object { "$_" })
+                $LASTEXITCODE | Should -Be 2
+                ($output -join "`n") | Should -BeLike 'NON MESURE*'
+            }
         }
     }
 }

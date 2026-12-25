@@ -606,6 +606,20 @@ sauvegarder la sortie dans `keys.json` (`[{"key":"workspace-X","lm":"…Z"}]`).
 powershell -ExecutionPolicy Bypass -File scan-dashboards-known-names.ps1 -KeysFile keys.json
 ```
 
+## Pester inline : variables `$p` / `$d` écrasées
+
+### `check-pester-inline-scope.ps1`
+
+Un `Invoke-Pester` appelé dans le script lui-même (Pester ≤ 6.2.0) remplace `$p` et `$d` de l'appelant ;
+un `Out-File -FilePath $p` écrit alors dans le module Pester installé (#5723). L'organe lit l'arbre
+syntaxique des `.ps1` et `.psm1` et nomme les lectures de `$p` / `$d` qui suivent un tel appel.
+Lecture seule. Exit `0` rien, `1` au moins un constat, `2` rien n'a été analysé (chemin introuvable ou sans script).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/diagnostic/check-pester-inline-scope.ps1
+powershell -ExecutionPolicy Bypass -File scripts/diagnostic/check-pester-inline-scope.ps1 -Path <fichier ou dossier>
+```
+
 ## Intégrité des arbres npm (vitest ↔ runner ↔ lockfile)
 
 ### `check-node-tree-integrity.py`

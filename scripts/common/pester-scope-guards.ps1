@@ -26,9 +26,15 @@
     scope is not contaminated. A text grep is wrong on both counts.
 
     Rule per scope (a function, or the script itself): an inline Invoke-Pester
-    call followed by a READ of `$p` / `$d` with no assignment to that variable in
-    between is a finding. An assignment between the call and the read restores
-    the value and neutralises the contamination.
+    call (`Pester\Invoke-Pester` included) followed by a READ of `$p` / `$d`
+    (`$script:p` included) is a finding, unless a write between the two always
+    runs before the read: a plain `=` in a block that holds the read, a loop
+    variable for the body of its loop, a parameter for its own block. `+=`, an
+    assignment under an `if`, or a loop variable read after its loop do not count.
+
+    Limits, not covered: a read placed BEFORE the call in the same loop body; a
+    script that dot-sources a helper which calls Invoke-Pester inline; a command
+    name built dynamically. The child process covers all three.
 
     Usage:
 
@@ -38,8 +44,7 @@
 
     Directory walk: git internals, build outputs, scratch, sibling worktrees,
     reparse points (junctions) and submodule working trees are never entered.
-    Only the files that spell `Invoke-Pester` are parsed (cheap pre-filter); a
-    command name built dynamically escapes the guard.
+    Only the files that spell `Invoke-Pester` are parsed (cheap pre-filter).
     Failure semantics: a file whose AST cannot be parsed is skipped (fail-open,
     like Guard #2351) and reported only with -IncludeUnparsable.
 .NOTES
@@ -50,16 +55,16 @@
 #>
 
 $script:PesterScopeGuardVariables = @('p', 'd')
+$script:PesterScopeGuardExtensions = @('.ps1', '.psm1')
 $script:PesterScopeGuardExcludedDirectoryNames = @('.git', 'node_modules', 'outputs', 'test-outputs', '.tmp', '__pycache__', '.venv')
 
 function Get-PesterAstScope {
     <#
     .SYNOPSIS
         Scope descriptor of an AST node: the nearest enclosing function, else the
-        script itself. Scriptblock literals do NOT open a scope here - a
-        scriptblock reads its enclosing scope dynamically, so attributing its
-        variables to the enclosing scope stays conservative (may over-flag,
-        never under-flags).
+        script itself. Scriptblock literals do NOT open a scope here, so a read
+        inside `& { ... }` is flagged although the leaked variable is private
+        and the block would read an empty one: over-flags, on purpose.
     #>
     [CmdletBinding()]
     param(
@@ -85,32 +90,83 @@ function Get-PesterAstScope {
     }
 }
 
-function Test-PesterVariableWrite {
+function Get-PesterVariableName {
     <#
     .SYNOPSIS
-        True when the variable expression is an assignment target rather than a
-        read. An assignment between an Invoke-Pester call and the read of the
-        same variable neutralises the contamination.
+        Name of a variable without its scope: `$script:p` and `$p` are the same
+        slot at the call site. Empty for another drive (`$env:p`).
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][System.Management.Automation.Language.VariableExpressionAst]$Variable
     )
 
-    $parent = $Variable.Parent
-    if ($parent -is [System.Management.Automation.Language.AssignmentStatementAst]) { return $true }
-    if ($parent -is [System.Management.Automation.Language.IndexExpressionAst] -and
-        $parent.Parent -is [System.Management.Automation.Language.AssignmentStatementAst]) { return $true }
-    if ($parent -is [System.Management.Automation.Language.ForEachStatementAst]) { return $true }
-    if ($parent -is [System.Management.Automation.Language.ParameterAst]) { return $true }
-    if ($parent -is [System.Management.Automation.Language.CatchClauseAst]) { return $true }
-    return $false
+    if (-not $Variable.VariablePath.IsVariable) { return '' }
+    return ($Variable.VariablePath.UserPath -split ':')[-1].ToLowerInvariant()
+}
+
+function Get-PesterVariableWriteBlock {
+    <#
+    .SYNOPSIS
+        The block where a write of the variable is certain once passed, or $null
+        when the expression is a read, or a write that may not have run.
+    .DESCRIPTION
+        A read inside that block, after the write, sees the new value:
+        - `$p = ...` (typed or not): the statement list that holds it;
+        - `foreach ($p in ...)`: the body of the loop, which may never run;
+        - `param($p)`: the block or the function that declares it.
+        `$p += ...` and `$p[0] = ...` start from the leaked value: reads.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][System.Management.Automation.Language.VariableExpressionAst]$Variable
+    )
+
+    $target = $Variable
+    while ($target.Parent -is [System.Management.Automation.Language.AttributedExpressionAst]) { $target = $target.Parent }
+    $parent = $target.Parent
+
+    if ($parent -is [System.Management.Automation.Language.AssignmentStatementAst]) {
+        if ($parent.Operator -ne [System.Management.Automation.Language.TokenKind]::Equals) { return $null }
+        $block = $parent.Parent
+        if ($block -is [System.Management.Automation.Language.StatementBlockAst] -or
+            $block -is [System.Management.Automation.Language.NamedBlockAst]) { return $block }
+        return $null
+    }
+    if ($parent -is [System.Management.Automation.Language.ForEachStatementAst]) { return $parent.Body }
+    if ($parent -is [System.Management.Automation.Language.ParameterAst]) {
+        $block = $parent.Parent
+        while ($block -and $block -isnot [System.Management.Automation.Language.ScriptBlockAst] -and
+            $block -isnot [System.Management.Automation.Language.FunctionDefinitionAst]) { $block = $block.Parent }
+        return $block
+    }
+    return $null
+}
+
+function Test-PesterVariableTarget {
+    <#
+    .SYNOPSIS
+        True when the expression only receives a value (it reads nothing).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][System.Management.Automation.Language.VariableExpressionAst]$Variable
+    )
+
+    $target = $Variable
+    while ($target.Parent -is [System.Management.Automation.Language.AttributedExpressionAst]) { $target = $target.Parent }
+    $parent = $target.Parent
+    if ($parent -is [System.Management.Automation.Language.AssignmentStatementAst]) {
+        return $parent.Operator -eq [System.Management.Automation.Language.TokenKind]::Equals
+    }
+    return $parent -is [System.Management.Automation.Language.ForEachStatementAst] -or
+        $parent -is [System.Management.Automation.Language.ParameterAst]
 }
 
 function Get-PesterGuardCandidateFile {
     <#
     .SYNOPSIS
-        Enumerates the .ps1 files under a root without entering the excluded
+        Enumerates the .ps1 and .psm1 files under a root without entering the excluded
         directories, the sibling worktrees, reparse points or the submodule
         working trees listed in the root's .gitmodules. Emits objects carrying
         the file and its path relative to the root.
@@ -123,7 +179,7 @@ function Get-PesterGuardCandidateFile {
     $rootItem = Get-Item -LiteralPath $Root -Force
     if (-not $rootItem.PSIsContainer) {
         $rel = Split-Path -Leaf $rootItem.FullName
-        if ($rootItem.Extension -ieq '.ps1') {
+        if ($script:PesterScopeGuardExtensions -contains $rootItem.Extension) {
             [pscustomobject]@{ FullName = $rootItem.FullName; Relative = $rel }
         }
         return
@@ -155,7 +211,7 @@ function Get-PesterGuardCandidateFile {
                 $stack.Push($item.FullName)
                 continue
             }
-            if ($item.Extension -ine '.ps1') { continue }
+            if ($script:PesterScopeGuardExtensions -notcontains $item.Extension) { continue }
             [pscustomobject]@{
                 FullName = $item.FullName
                 Relative = $item.FullName.Substring($rootItem.FullName.Length).TrimStart('\', '/') -replace '\\', '/'
@@ -218,14 +274,15 @@ function Get-PesterInlineScopeFinding {
 
         $calls = $ast.FindAll({
                 param($node)
-                $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Invoke-Pester'
+                $node -is [System.Management.Automation.Language.CommandAst] -and
+                ("$($node.GetCommandName())" -split '\\')[-1] -eq 'Invoke-Pester'
             }, $true)
         if (-not $calls -or $calls.Count -eq 0) { continue }
 
         $variables = $ast.FindAll({
                 param($node)
                 $node -is [System.Management.Automation.Language.VariableExpressionAst] -and
-                $guardVariables -contains $node.VariablePath.UserPath.ToLowerInvariant()
+                $guardVariables -contains (Get-PesterVariableName -Variable $node)
             }, $true)
         if (-not $variables -or $variables.Count -eq 0) { continue }
 
@@ -234,23 +291,25 @@ function Get-PesterInlineScopeFinding {
             $reported = @{}
 
             foreach ($variable in $variables) {
-                if (Test-PesterVariableWrite -Variable $variable) { continue }
+                if (Test-PesterVariableTarget -Variable $variable) { continue }
                 if ((Get-PesterAstScope -Ast $variable).Key -ne $callScope.Key) { continue }
                 # The call's own arguments are evaluated before Invoke-Pester runs.
                 if ($variable.Extent.StartOffset -ge $call.Extent.StartOffset -and
                     $variable.Extent.EndOffset -le $call.Extent.EndOffset) { continue }
                 if ($variable.Extent.StartOffset -le $call.Extent.StartOffset) { continue }
 
-                $name = $variable.VariablePath.UserPath
+                $name = Get-PesterVariableName -Variable $variable
                 if ($reported.ContainsKey($name)) { continue }
 
                 $neutralised = $false
                 foreach ($candidate2 in $variables) {
-                    if ($candidate2.VariablePath.UserPath -ne $name) { continue }
-                    if (-not (Test-PesterVariableWrite -Variable $candidate2)) { continue }
-                    if ((Get-PesterAstScope -Ast $candidate2).Key -ne $callScope.Key) { continue }
+                    if ((Get-PesterVariableName -Variable $candidate2) -ne $name) { continue }
                     if ($candidate2.Extent.StartOffset -le $call.Extent.StartOffset) { continue }
                     if ($candidate2.Extent.StartOffset -ge $variable.Extent.StartOffset) { continue }
+                    $block = Get-PesterVariableWriteBlock -Variable $candidate2
+                    if (-not $block) { continue }
+                    if ($variable.Extent.StartOffset -lt $block.Extent.StartOffset -or
+                        $variable.Extent.EndOffset -gt $block.Extent.EndOffset) { continue }
                     $neutralised = $true
                     break
                 }
