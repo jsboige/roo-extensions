@@ -41,7 +41,53 @@ MOJIBAKE = ('Ã©', 'Ã¨', 'Ã ', 'â€™', 'â€œ', 'Ã§', 'Ãª', '\ufff
 FETCH_TIMEOUT_S = 600     # a relay started by hand has no other bound than this one
 
 
+_TOOLS = {}
+
+
+def tool(path, cwd=RELAY):
+    """A CoursIA script by the path this organ knows, resolved against the tree it runs in.
+
+    CoursIA moves its tools into sub-directories by batches (#32982, first batch merged 25/12
+    14:41Z): curriculum_qualification.py and twin_open_claims.py left scripts/notebook_tools/, the
+    interpreter answered exit 2 "can't open file" and every relay of the day was refused with no
+    reason in its log. A known path that is no longer there resolves to the ONE tracked file of
+    the same name under scripts/. None or several: the path comes back unchanged, the call fails
+    on its own and the line printed here names the cause. Without a checkout there is nothing to
+    resolve against: the path comes back as written, unrecorded."""
+    if not os.path.isdir(cwd):
+        return path
+    key = (cwd, path)
+    if key not in _TOOLS:
+        found = path
+        if not os.path.exists(os.path.join(cwd, path)):
+            name = os.path.basename(path)
+            try:
+                # Popen, not run(): this lookup is the resolver's own, not one of the relay's commands
+                with subprocess.Popen(['git', 'ls-files', '--', f':(glob)scripts/**/{name}'], cwd=cwd,
+                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                      encoding='utf-8', errors='replace') as ls:
+                    listed = ls.communicate()[0]
+            except OSError:
+                listed = ''
+            same = [l for l in listed.splitlines() if os.path.basename(l) == name]
+            if len(same) == 1:
+                found = same[0]
+                print(f'tool moved: {path} -> {found}')
+            else:
+                print(f'TOOL NOT FOUND: {path} ({len(same)} tracked file(s) named {name} under scripts/)')
+        _TOOLS[key] = found
+    return _TOOLS[key]
+
+
+def with_tools(args, cwd=RELAY):
+    """The command of a Python tool, its script path resolved; any other command unchanged."""
+    if not args or args[0] != sys.executable:
+        return args
+    return [tool(a, cwd) if re.fullmatch(r'scripts/[\w./-]+\.py', str(a)) else a for a in args]
+
+
 def run(args, cwd=RELAY, check=True, inp=None, binary=False, timeout=None):
+    args = with_tools(args, cwd)
     try:
         p = subprocess.run(args, cwd=cwd, input=inp, capture_output=True, timeout=timeout,
                            text=not binary, encoding=None if binary else 'utf-8',
@@ -555,8 +601,8 @@ def twin_ordinal_gate(base_sha, head_sha):
     was NOT measured; a crashing or refusing collision tool fails it (nothing is declared green by a mute
     instrument)."""
     env = {**os.environ, 'PYTHONUTF8': '1'}
-    c = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/twin_open_claims.py', '--repo', REPO,
-                        '--json'], cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
+    c = subprocess.run(with_tools([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/twin_open_claims.py',
+                                   '--repo', REPO, '--json']), cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
                        env=env)
     try:
         claims = json.loads(c.stdout).get('claims') or []
@@ -576,9 +622,10 @@ def twin_ordinal_gate(base_sha, head_sha):
         claims_path = os.path.join(tmp, 'claims.json')
         with open(claims_path, 'w', encoding='utf-8') as f:
             json.dump({'claims': claims + own}, f, ensure_ascii=False)
-        g = subprocess.run([sys.executable, '-X', 'utf8', 'scripts/notebook_tools/check_twin_index_collisions.py',
-                            '--base', base_sha, '--head', head_sha, '--in-tree', '--gate', '--json',
-                            '--open-claims', claims_path, '--head-pr', '0'], cwd=RELAY, capture_output=True, text=True,
+        g = subprocess.run(with_tools([sys.executable, '-X', 'utf8',
+                                       'scripts/notebook_tools/check_twin_index_collisions.py',
+                                       '--base', base_sha, '--head', head_sha, '--in-tree', '--gate', '--json',
+                                       '--open-claims', claims_path, '--head-pr', '0']), cwd=RELAY, capture_output=True, text=True,
                            encoding='utf-8', errors='replace', env=env)
     try:
         data = json.loads(g.stdout)
@@ -610,9 +657,9 @@ def ci_guards(only=()):
     # --base-sha as CI passes it: without it fast_lane drops every `--base {base_sha}` pair (the guard then
     # exits on a missing argument, or runs on its default) and skips the delta guards
     base = git('merge-base', 'origin/main', 'HEAD').stdout.strip()
-    runs = [subprocess.run([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
-                            '--base-ref', 'origin/main', '--base-sha', base, '--head-sha', 'HEAD', '--repo', REPO,
-                            *(['--only', name] if name else [])],
+    runs = [subprocess.run(with_tools([sys.executable, '-X', 'utf8', 'scripts/ci/fast_lane.py', '--dry-run',
+                                       '--base-ref', 'origin/main', '--base-sha', base, '--head-sha', 'HEAD',
+                                       '--repo', REPO, *(['--only', name] if name else [])]),
                            cwd=RELAY, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            env={**os.environ, 'PYTHONUTF8': '1'}) for name in only or ('',)]
     codes, failed = [], []
