@@ -283,7 +283,13 @@ def main(argv=None):
         grains = json.load(fh)['grains']
     todo = a.grain or [g for g, e in grains.items() if e.get('state') in landing.LANDABLE | {'HELD'}
                        and str(e.get('issue')) in landing.SERIES_ISSUES]
-    todo = [g for g in todo if a.again or not load_review(state, g, (grains.get(g) or {}).get('head'))]
+    # A finished grain enters the ledger only at the next `vibe_landing.py status`: say so instead of
+    # counting it as "to review" and writing nothing.
+    unknown = [g for g in todo if g not in grains]
+    for g in unknown:
+        print(f'{g}: NOT REVIEWED - not in the landing ledger, run `vibe_landing.py status` first', flush=True)
+    todo = [g for g in todo if g in grains
+            and (a.again or not load_review(state, g, grains[g].get('head')))]
 
     def git(*args):
         p = subprocess.run(['git', '-C', runtime, *args], capture_output=True)
@@ -291,10 +297,10 @@ def main(argv=None):
     moves = rb.Moves(lambda *c: org.git(runtime, *c)[:2], landing.TARGET_REF)
     rev = Reviewer(git, endpoint(a.port), landing.TARGET_REF)
     print(f'{len(todo)} grain(s) to review', flush=True)
-    failed = 0
+    failed = len(unknown)
     with cf.ThreadPoolExecutor(a.parallel) as pool:
         futs = {pool.submit(review_grain, rev, state, g, grains[g], lambda p: moves.resolve(p)[0], a.again): g
-                for g in todo if g in grains}
+                for g in todo}
         for f in cf.as_completed(futs):
             try:
                 print(f.result(), flush=True)
