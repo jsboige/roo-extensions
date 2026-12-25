@@ -16,6 +16,10 @@
          wrapper. Layer 1 proves an RSM starts; it cannot see the failure measured on
          web1 on 04/12, where the handshake answered for ~3 h and no tool call did.
          Reports N/A when layer 1 did not pass: the prerequisite already names it.
+         #5141: the tick turns RED at the first failure; the WARN waits for TWO
+         consecutive failures and then names the CHILD process (its pid and the
+         vintage it serves), read from the wrapper's own stderr — the child is the
+         process that sticks, the wrapper keeps serving tools/list from its cache.
       2. sparfenyuk mcp-proxy: HTTP GET http://127.0.0.1:9091/status        [host-of-bus only]
       3. TBXark proxy port: TCP connect to 127.0.0.1:9090                   [host-of-bus only]
       4. E2E chain: POST initialize on $MCP_PROXY_BASE_URL/roo-state-manager/mcp
@@ -46,6 +50,10 @@
       - every publish leaves a write verdict in the tick log and keeps the helper's
         stderr in outputs/mcp-watchdog/note-stderr.log (#5198 volet (b))
       - never logs N/A layers again after the first-run note
+      - #5141: the deep probe's failure streak rides the state file (probes that
+        failed in a row). The WARN on a stuck child is published at the SECOND
+        consecutive failure and names the child process; the first failure is
+        recorded in the tick log and stays silent (a transient is not an alarm).
 
 .PARAMETER StateFile
     Path of the persistent state JSON used by -Scheduled.
@@ -186,6 +194,48 @@ function Test-LocalWrapper {
 # server shut down before the asynchronous tool call completes (measured 08/12 on
 # po-2026: exit in 1.1 s, id=3 never answered). Without the bound below the tick would
 # simply hang until the task's ExecutionTimeLimit kills it.
+# ---------- #5141: naming the CHILD process ----------
+# The wrapper spawns the RSM server as a child (mcp-wrapper.cjs). The child is the
+# process that gets stuck: the wrapper keeps answering tools/list from its persisted
+# cache while the child spins in JS. On web1 (04/12) that child held 2.7 GB and
+# answered nothing for ~3 h, and every layer stayed GREEN.
+#
+# The wrapper prints the child's pid and the path it serves on stderr; the probe
+# reads them THERE. No process enumeration on this side (the same rule as the kill
+# path: no pid is ever looked up or guessed) and no extra process is spawned.
+function Read-WrapperStderr {
+    param($Task)
+    if ($null -eq $Task) { return '' }
+    try { $null = $Task.Wait(3000) } catch { }
+    try { return [string]$Task.Result } catch { return '' }
+}
+
+function Get-WrapperChildInfo {
+    # One sentence naming the child process, or saying plainly that this build of the
+    # wrapper does not expose it (an older wrapper prints neither the pid nor the path).
+    param([string]$StderrText, [int]$WrapperPid)
+
+    $childPid = ''
+    $vintage = ''
+    if ($StderrText) {
+        # LAST match: the wrapper prints one line per spawn, and a hot-swap respawns
+        # the child — the last line names the child currently in service.
+        $ms = [regex]::Matches($StderrText, 'child server pid=(\d+)')
+        if ($ms.Count -gt 0) { $childPid = $ms[$ms.Count - 1].Groups[1].Value }
+        $m2 = [regex]::Match($StderrText, 'Serving vintage:\s*([^\s(]+)')
+        if ($m2.Success) { $vintage = $m2.Groups[1].Value }
+    }
+
+    if ($childPid) {
+        $txt = "child process pid=$childPid"
+        if ($vintage) { $txt += " (vintage $vintage)" }
+        return "$txt, spawned by wrapper pid=$WrapperPid"
+    }
+    $txt = 'child process pid not exposed by this build of the wrapper'
+    if ($vintage) { $txt += " (vintage $vintage)" }
+    return "$txt (wrapper pid=$WrapperPid)"
+}
+
 function Test-LocalWrapperToolCall {
     param(
         [int]$TimeoutSec = 60,
@@ -243,6 +293,11 @@ function Test-LocalWrapperToolCall {
     $graceMs = if ($null -ne $answered) { 3000 } else { 2000 }
     Stop-WrapperTree -Process $proc -GraceMs $graceMs
 
+    # #5141: the child's identity, read from the wrapper's OWN stderr (it ends with
+    # the process). It is what the WARN names: the wrapper keeps serving tools/list
+    # from its cache, the child is the one that stopped answering.
+    $childInfo = Get-WrapperChildInfo -StderrText (Read-WrapperStderr -Task $errTask) -WrapperPid $proc.Id
+
     if ($null -ne $answered) {
         if ($answered.PSObject.Properties['result']) {
             $isErr = [bool]($answered.result.PSObject.Properties['isError'] -and $answered.result.isError)
@@ -260,11 +315,11 @@ function Test-LocalWrapperToolCall {
         return @{ Ok = $false; Detail = "tools/call $ToolName refused: $($errMsg.code) $($errMsg.message)"; Hint = 'JSON-RPC error instead of a tool result — check the served build and .env' }
     }
     if ($timedOut) {
-        return @{ Ok = $false; Detail = "no tools/call response within $TimeoutSec s — the wrapper tree was killed"; Hint = 'the server accepts the handshake but stops answering tool calls (#5154) — read the RSM logs; no repair here' }
+        return @{ Ok = $false; Detail = "no tools/call response within $TimeoutSec s — the wrapper tree was killed; $childInfo"; Hint = 'the server accepts the handshake but stops answering tool calls (#5154) — read the RSM logs; no repair here' }
     }
     $exitText = 'exited before answering'
     try { $exitText = "exited before answering (exit=$($proc.ExitCode))" } catch { }
-    return @{ Ok = $false; Detail = "server $exitText tools/call"; Hint = 'the server died between handshake and tool call — read its stderr in $env:TEMP\roo-state-manager-logs' }
+    return @{ Ok = $false; Detail = "server $exitText tools/call; $childInfo"; Hint = 'the server died between handshake and tool call — read its stderr in $env:TEMP\roo-state-manager-logs' }
 }
 
 # Ends a wrapper THIS SCRIPT started, with its process tree on Windows.
@@ -583,6 +638,28 @@ foreach ($layer in $layerPlan) {
     }
 }
 
+# ---------- #5141: the deep probe's failure streak ----------
+# The tick turns RED at the FIRST failed tools/call (#5154: a frozen RSM must not
+# look green — that detection is the acceptance criterion of #5141). What waits for
+# TWO consecutive failures is the ALERT: one failed call can be a transient (the 60 s
+# bound, a PG hiccup, a busy disk), and a WARN on it is a false alarm.
+#
+# The streak lives in the state file (one tick = one probe): it counts the probes
+# that failed in a row; a GREEN 1b resets it to zero.
+$script:layer1bStreak = 0
+if ($Scheduled) {
+    $prevForStreak = Read-HealthState
+    $prevStreak = 0
+    if ($null -ne $prevForStreak -and $prevForStreak.PSObject.Properties['layer1bStreak']) {
+        $prevStreak = [int]$prevForStreak.layer1bStreak
+    }
+    $row1b = $results | Where-Object { $_.Layer -like '1b.*' } | Select-Object -First 1
+    if ($null -ne $row1b -and $row1b.Status -eq 'FAIL') {
+        $script:layer1bStreak = $prevStreak + 1
+        $row1b.Detail = "$($row1b.Detail) [deep probe: $($script:layer1bStreak) consecutive failure(s)]"
+    }
+}
+
 $applicableCount = $results | Where-Object { $_.Status -ne 'N/A' } | Measure-Object | Select-Object -ExpandProperty Count
 
 # ---------- #4897 (c): the watchdog's sk-agent real-call window joins the report ----------
@@ -694,12 +771,29 @@ if ($Scheduled) {
         lastNoteTs   = $prevNoteTs
         lastNoteId   = $prevNoteId
         prevStatus   = $prevStatus
+        # #5141: the deep probe's failure streak (probes that failed in a row).
+        layer1bStreak = $script:layer1bStreak
     }
     Write-HealthState -State $tickState
 
     $publishReason = $null
     $noteLevel = 'INFO'
     $noteText = $null
+
+    # #5141: the ALERT on a stuck child waits for TWO consecutive failures. The tick
+    # itself is RED from the first one (#5154: a frozen RSM must not look green); what
+    # is deferred is the WARN, because one failed tools/call can be a transient (the
+    # 60 s bound, a PG hiccup). The confirmed WARN names the child process — the
+    # detail of the layer 1b carries it.
+    $l1bLabel = '1b. Local wrapper tool call'
+    $l1bFailed = ($failures -contains $l1bLabel)
+    $l1bFirst = ($l1bFailed -and $script:layer1bStreak -lt 2)
+    $otherFailures = @($failures | Where-Object { $_ -ne $l1bLabel })
+    $failDetails = ($failures | ForEach-Object { $d = ($results | Where-Object Layer -eq $_).Detail; "$_ = $d" }) -join '; '
+    # A first, isolated failure of the deep probe is not published on its own: the
+    # note would be a false alarm. Another failing layer still publishes (its cause
+    # is worth a WARN).
+    $suppressNote = ($l1bFirst -and $otherFailures.Count -eq 0)
 
     if ($status -eq 'NA') {
         # Exigence 2: report the non-applicable probe ONCE, then stay silent.
@@ -714,15 +808,33 @@ if ($Scheduled) {
     } elseif ($status -ne $prevStatus) {
         $publishReason = "transition $prevStatus -> $status"
         if ($status -eq 'RED') {
-            $noteLevel = 'WARN'
-            $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : passage $prevStatus -> RED. Couches en échec : $($failures -join ', '). Détails : $(($failures | ForEach-Object { $d = ($results | Where-Object Layer -eq $_).Detail; "$_ = $d" }) -join '; '). Repair interdit par design — arbitrage lane requise."
+            if ($suppressNote) {
+                # 1er echec consecutif de la sonde profonde : le tick est RED, la note
+                # attend. Le WARN partira au 2e passage, en nommant l'enfant.
+                $publishReason = "transition $prevStatus -> RED (1er echec consecutif de la sonde profonde, pas de WARN avant le 2e)"
+                Write-TickLog 'WARN' "1er echec consecutif de la couche 1b — tick RED, aucune note publiee (le WARN vient au 2e echec) : $failDetails"
+            } else {
+                $noteLevel = 'WARN'
+                $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : passage $prevStatus -> RED. Couches en échec : $($failures -join ', '). Détails : $failDetails. Repair interdit par design — arbitrage lane requise."
+            }
         } else {
             $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : retour au GREEN (était $prevStatus)."
         }
     } elseif ($status -eq 'RED') {
         $publishReason = 'ongoing red'
         $noteLevel = 'WARN'
-        $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : toujours RED. Couches en échec : $($failures -join ', ')."
+        # #5141: le WARN confirme nomme l'enfant (le detail de la couche 1b porte son
+        # pid) et le nombre d'echecs consecutifs.
+        $streakTxt = if ($l1bFailed -and $script:layer1bStreak -ge 2) {
+            " Sonde profonde : $($script:layer1bStreak) echecs consecutifs — l'enfant est nomme ci-dessus."
+        } elseif ((-not $l1bFailed) -and $prevStreak -gt 0) {
+            # La 1b n echoue plus alors qu une autre couche garde le tick rouge (elle
+            # est verte, ou N/A parce que la couche 1 est tombee) : le tick reste RED,
+            # la note dit que la serie de la sonde profonde est remise a zero — sans
+            # cette ligne, l information n est lisible que par ABSENCE de la couche 1b.
+            " Sonde profonde : plus en echec sur ce passage — serie d echecs remise a zero (etait $prevStreak)."
+        } else { '' }
+        $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : toujours RED. Couches en échec : $($failures -join ', '). Détails : $failDetails.$streakTxt"
     } elseif (($nowEpoch - $prevNoteTs) -ge ($HeartbeatMinutes * 60)) {
         $publishReason = 'heartbeat'
         # #4897 (c): only GREEN reaches a heartbeat -- every RED tick is already
