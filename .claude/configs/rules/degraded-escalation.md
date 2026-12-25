@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.10.1 (plafond #5039) · **Issue :** #4517 · **MAJ :** 2026-12-25
+**Version :** 1.11.0 (#5235, #5134, #4517) · **MAJ :** 2026-12-25
 **Règle globale**, déployée par `Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ## Les cinq règles
@@ -9,13 +9,15 @@
 2. **L'échéance est dérivée** : un `[DEGRADED]` sur le dashboard `workspace` suffit, le mécanisme calcule `posté + 2 cycles`.
 3. **Les autres agents sont instruits** : toute lane qui exécute l'organe voit l'échéance dépassée et **alerte le user**.
 4. **Aucun workaround ne se consacre** : une sortie produite pendant la panne se rapporte **dégradée, avec la panne**.
-5. **Seul `[REPAIRED]` ferme**, depuis la **même lane** ; un `[DONE]` ne ferme jamais. **Nommer l'escalade** si la lane en a plusieurs : `[REPAIRED]` **sans portée** ferme **toutes** les précédentes ; pour n'en fermer qu'une, ligne dédiée `scope: <messageId | #NNNN | HH:MMZ>` (ou `portée:`), **jamais la prose**. `HH:MMZ` = **heure de POSE** (ligne `postee`), jamais l'incident ; `messageId` est le plus sûr. Portée vide -> `WARN portee sans cible` (#4990).
+5. **Seul `[REPAIRED]` ferme**, depuis la **même lane** ; un `[DONE]` ne ferme jamais. **Nommer l'escalade** si la lane en a plusieurs : `[REPAIRED]` **sans portée** ferme **toutes** les précédentes ; pour n'en fermer qu'une, ligne dédiée `scope: <messageId | #NNNN | HH:MMZ>` (ou `portée:`), **jamais la prose**. `HH:MMZ` = **heure de POSE**, jamais l'incident ; `messageId` est le plus sûr. Portée vide -> `WARN portee sans cible` (#4990).
 
 `[DEGRADED]` ≠ `[BLOCKED]` : bloqué = j'attends quelqu'un ; dégradé = **mon** environnement est cassé et je ne produis plus de résultat normal.
 
 ## L'organe
 
-`scripts/diagnostic/check-degraded-escalations.py`, **à chaque cycle** ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1.
+`scripts/diagnostic/check-degraded-escalations.py`, **chaque lane, à chaque cycle**, **depuis la racine d'un checkout roo-extensions** (chemin relatif : **fichier introuvable = mauvais répertoire**) ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1.
+
+Lancement : **arrière-plan**, ≥ **3 600 000 ms**, sortie **fichier**, **sans tube**.
 
 | Exit | Sens | Action |
 |---|---|---|
@@ -25,8 +27,8 @@
 | `1` | instrument incomplet / sonnerie non partie | réparer, ne pas conclure |
 | `4` | verrou mono-observateur d'une autre passe (#5019) | relire la trace ; **rien n'a été mesuré** |
 
-Exit `1` = panne du **lecteur** (bearer, `store-absent`), distincte du compteur de service (#4729) ; remède `ORGAN_ENV_FILE` = chemin du fichier portant le bearer.
+Exit `1` = panne du **lecteur** (bearer, `store-absent`), distincte du compteur de service ; remède `ORGAN_ENV_FILE`.
 
-Défauts `2 cycles × 12 h` (deux passes par jour, la cadence des exécuteurs), surchargeables `--cycles` / `--cycle-hours` ; chaque lane l'exécute dans son cycle ; un `2` n'est pas un log. **Plafond** : l'organe ne voit que les escalades **postées** ; `check-mcp-seats.py` (#4518) mesure la présence réelle des MCP.
+Défauts `2 cycles × 12 h`, surchargeables `--cycles` / `--cycle-hours` ; un `2` n'est pas un log. **Plafond** : l'organe ne voit que les escalades **postées** ; `check-mcp-seats.py` (#4518) mesure les MCP réels.
 
 **Détail :** [`degraded-escalation.md`](../../../docs/harness/reference/degraded-escalation.md).
