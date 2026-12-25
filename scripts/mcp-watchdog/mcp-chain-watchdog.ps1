@@ -30,6 +30,12 @@
          restart TBXark SEUL, même cooldown et même fichier d'état que 3b
          (boot race 11/10 : deux projets compose, TBXark saute la route pour
          de bon). sk-agent muet → alerte, pas de restart.
+      3e. À chaque run (#5757) : la liste d'outils servie par TBXark pour
+         roo-state-manager et sk-agent est comparée à celle du backend derrière
+         (noms et paramètres). TBXark la lit à son démarrage et garde sa copie :
+         deux runs de suite en écart → restart TBXark SEUL (même cooldown que
+         3b/3d), la ligne de log nomme l'écart. Un écart qu'un restart n'a pas
+         fait disparaître est signalé, pas relancé.
       4. Si encore KO après réparation → ALERT (event log).
       5. Télémétrie flotte (#3394) : réparations/alertes ET un heartbeat
          périodique sont postés sur le MACHINE dashboard de l'hôte via la
@@ -57,6 +63,14 @@
     TBXark is restarted for a missing sk-agent route only while this answers.
     Empty string disables the sk-agent check. Default: http://127.0.0.1:8100/mcp
 
+.PARAMETER RelayBaseUrl
+    TBXark base URL for the tool-list comparison (step 3e). Empty string
+    disables it. Default: http://127.0.0.1:9090
+
+.PARAMETER RelayConfigFile
+    TBXark config.json naming the backend behind each route (step 3e). Default:
+    empty, the file is read from the running container myia-mcp-proxy.
+
 .EXAMPLE
     .\mcp-chain-watchdog.ps1
     .\mcp-chain-watchdog.ps1 -Mode dry-run
@@ -71,7 +85,9 @@ param(
     # 127.0.0.1 like $lanUrl, not localhost: the sk-agent compose binds
     # 127.0.0.1:8100 only, and localhost may try ::1 first.
     [string]$SkAgentRouteUrl = 'http://127.0.0.1:9090/sk-agent/mcp',
-    [string]$SkAgentBackendUrl = 'http://127.0.0.1:8100/mcp'
+    [string]$SkAgentBackendUrl = 'http://127.0.0.1:8100/mcp',
+    [string]$RelayBaseUrl = 'http://127.0.0.1:9090',
+    [string]$RelayConfigFile = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -1285,6 +1301,298 @@ function Invoke-SkAgentRouteCheck {
     return 'still-missing'
 }
 
+# ---------- tool lists: relay vs backend (3e, #5757) ----------
+# TBXark reads each backend's tool list once, at its own start, and serves that
+# copy until it restarts. A backend replaced since then is served with its old
+# names and parameters: on 25/12 roosync_dashboard had 25 parameters through the
+# relay and 27 on the host, and after the sk-agent container was replaced the
+# relay served 9 tools instead of 14. No probe above sees that: the old tools
+# still answer. A dead session behind a matching list is 3d's real call.
+$ToolListRoutes = @('roo-state-manager', 'sk-agent')
+$ToolListTimeoutSec = 10
+# Two runs in a row (2 min apart) before a restart, which drops every session.
+$ToolListMismatchThreshold = 2
+$ToolListVerifyCapSec = 60
+$ToolListVerifyIntervalSec = 5
+
+function Get-RelayBackends {
+    # The relay's own config says which backend stands behind each route and
+    # with what headers. Read from the running container unless a file is given.
+    # The text holds tokens: nothing of it is ever logged but the URL.
+    param([string]$ConfigFile)
+    try {
+        if ($ConfigFile) { $text = Get-Content -Path $ConfigFile -Raw -Encoding utf8 -ErrorAction Stop }
+        else { $text = (& docker exec myia-mcp-proxy cat /config/config.json 2>$null) -join "`n" }
+        $config = $text | ConvertFrom-Json -ErrorAction Stop
+    } catch { return $null }
+    if (-not $config.mcpServers) { return $null }
+    $backends = @{}
+    foreach ($server in $config.mcpServers.PSObject.Properties) {
+        if (-not $server.Value.url) { continue }   # stdio child of the relay
+        $headers = @{}
+        if ($server.Value.headers) {
+            foreach ($h in $server.Value.headers.PSObject.Properties) { $headers[$h.Name] = "$($h.Value)" }
+        }
+        $filter = $server.Value.options.toolFilter
+        if (-not $filter) { $filter = $config.mcpProxy.options.toolFilter }
+        $backends[$server.Name] = @{
+            # The container reaches the Windows host under a name of its own;
+            # from here the same service is on the loopback.
+            Url     = "$($server.Value.url)" -replace '//host\.docker\.internal(?=[:/])', '//127.0.0.1'
+            Headers = $headers
+            Filter  = $filter
+        }
+    }
+    return $backends
+}
+
+function Get-McpToolList {
+    # initialize -> notifications/initialized -> tools/list, every page.
+    # Returns @{ Ok; Tools; Detail }.
+    param([Parameter(Mandatory)][string]$Url, [hashtable]$Headers = @{}, [int]$TimeoutSec = 10)
+    $sent = @{ 'Content-Type' = 'application/json'; 'Accept' = 'application/json, text/event-stream' }
+    foreach ($k in $Headers.Keys) { $sent[$k] = $Headers[$k] }
+    $initBody = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"mcp-watchdog-toollist","version":"1"}}}'
+    try {
+        $init = Invoke-WebRequest -Uri $Url -Method Post -Headers $sent -Body $initBody `
+                                  -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+        foreach ($k in @($init.Headers.Keys)) { if ("$k" -ieq 'mcp-session-id') { $sent['mcp-session-id'] = "$($init.Headers[$k])"; break } }
+        $null = Invoke-WebRequest -Uri $Url -Method Post -Headers $sent -Body '{"jsonrpc":"2.0","method":"notifications/initialized"}' `
+                                  -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction SilentlyContinue
+        $tools = @()
+        $cursor = $null
+        for ($page = 1; $page -le 10; $page++) {
+            $request = @{ jsonrpc = '2.0'; id = $page + 1; method = 'tools/list'; params = @{} }
+            if ($cursor) { $request.params.cursor = $cursor }
+            $resp = Invoke-WebRequest -Uri $Url -Method Post -Headers $sent -Body ($request | ConvertTo-Json -Compress) `
+                                      -UseBasicParsing -TimeoutSec $TimeoutSec -ErrorAction Stop
+            # Decoded as UTF-8 here: PS 5.1 reads a reply without charset as
+            # Latin-1, and the two sides may not declare the same one.
+            $text = if ($resp.RawContentStream) { [System.Text.Encoding]::UTF8.GetString($resp.RawContentStream.ToArray()) } else { "$($resp.Content)" }
+            $payloads = if ($text -match '(?m)^data:') {
+                @($text -split "\r?\n" | Where-Object { $_ -match '^data:' } | ForEach-Object { $_ -replace '^data:\s*', '' })
+            } else { @($text) }
+            $result = $null
+            foreach ($payload in $payloads) {
+                try { $message = $payload | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+                if ($message -and $message.PSObject.Properties['result']) { $result = $message.result }
+            }
+            if (-not $result -or -not $result.PSObject.Properties['tools']) {
+                return @{ Ok = $false; Tools = @(); Detail = 'tools/list returned no tool list' }
+            }
+            $tools += @($result.tools)
+            $cursor = $result.nextCursor
+            if (-not $cursor) { return @{ Ok = $true; Tools = $tools; Detail = '' } }
+        }
+        return @{ Ok = $false; Tools = @(); Detail = 'tools/list did not end after 10 pages' }
+    } catch {
+        return @{ Ok = $false; Tools = @(); Detail = "$($_.Exception.Message)" }
+    }
+}
+
+function ConvertTo-SchemaText {
+    # One JSON Schema node as canonical text: keys sorted, annotations dropped,
+    # so two texts differ only when the parameter itself does. -NameMap marks a
+    # map whose keys are names (a parameter called 'description' is kept).
+    param($Node, [switch]$NameMap)
+    if ($Node -is [System.Management.Automation.PSCustomObject]) {
+        $parts = foreach ($name in @($Node.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object -CaseSensitive)) {
+            if (-not $NameMap -and $name -cin @('description', 'title', 'examples', '$schema', '$comment')) { continue }
+            $value = $Node.$name
+            if (-not $NameMap -and $name -cin @('required', 'enum') -and $value -is [array]) { $value = @($value | Sort-Object -CaseSensitive) }
+            $isMap = (-not $NameMap) -and ($name -cin @('properties', 'patternProperties', '$defs', 'definitions'))
+            "${name}:$(ConvertTo-SchemaText -Node $value -NameMap:$isMap)"
+        }
+        return '{' + (@($parts) -join ',') + '}'
+    }
+    if ($Node -is [array]) { return '[' + (@(foreach ($item in $Node) { ConvertTo-SchemaText -Node $item }) -join ',') + ']' }
+    return (ConvertTo-Json -InputObject $Node -Compress)
+}
+
+function Get-ToolListDifference {
+    # Names what differs between the backend's tools and the relay's copy.
+    # Empty string = same tools, same parameters. Only inputSchema.properties
+    # and .required are compared: the relay re-serialises the rest.
+    param([object[]]$BackendTools, [object[]]$RelayTools)
+    $backend = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+    foreach ($t in $BackendTools) { $backend[$t.name] = $t }
+    $relayed = New-Object System.Collections.Hashtable ([System.StringComparer]::Ordinal)
+    foreach ($t in $RelayTools) { $relayed[$t.name] = $t }
+    $out = @()
+    $missing = @($backend.Keys | Where-Object { -not $relayed.ContainsKey($_) } | Sort-Object)
+    $extra = @($relayed.Keys | Where-Object { -not $backend.ContainsKey($_) } | Sort-Object)
+    if ($missing) { $out += "tools missing on relay: $($missing -join ', ')" }
+    if ($extra) { $out += "tools only on relay: $($extra -join ', ')" }
+    foreach ($tool in @($backend.Keys | Where-Object { $relayed.ContainsKey($_) } | Sort-Object)) {
+        $b = $backend[$tool].inputSchema
+        $r = $relayed[$tool].inputSchema
+        $bNames = @($b.properties.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ } | Sort-Object)
+        $rNames = @($r.properties.PSObject.Properties | ForEach-Object { $_.Name } | Where-Object { $_ } | Sort-Object)
+        $parts = @()
+        $gone = @($bNames | Where-Object { $rNames -cnotcontains $_ })
+        $stale = @($rNames | Where-Object { $bNames -cnotcontains $_ })
+        $changed = @($bNames | Where-Object {
+            $rNames -ccontains $_ -and (ConvertTo-SchemaText -Node $b.properties.$_) -cne (ConvertTo-SchemaText -Node $r.properties.$_)
+        })
+        if ($gone) { $parts += "parameters missing on relay: $($gone -join ', ')" }
+        if ($stale) { $parts += "parameters only on relay: $($stale -join ', ')" }
+        if ($changed) { $parts += "parameters changed: $($changed -join ', ')" }
+        $bRequired = @($b.required | Where-Object { $_ } | Sort-Object) -join ','
+        $rRequired = @($r.required | Where-Object { $_ } | Sort-Object) -join ','
+        if ($bRequired -cne $rRequired) { $parts += "required [$rRequired] on relay, [$bRequired] on backend" }
+        if ($parts) { $out += "$tool ($($parts -join '; '))" }
+    }
+    return ($out -join ' | ')
+}
+
+function Compare-RouteToolList {
+    # Returns @{ Ok; Difference; Detail; Count }. Ok = $false means one side
+    # could not be read: no verdict, and no restart on it.
+    param([string]$Route, [hashtable]$Backend)
+    $fail = { param($Why) @{ Ok = $false; Difference = ''; Detail = $Why; Count = 0 } }
+    $onBackend = Get-McpToolList -Url $Backend.Url -Headers $Backend.Headers -TimeoutSec $ToolListTimeoutSec
+    if (-not $onBackend.Ok) { return (& $fail "backend $($Backend.Url): $($onBackend.Detail)") }
+    # A backend still starting may list nothing: not a list to restart towards.
+    if (@($onBackend.Tools).Count -eq 0) { return (& $fail "backend $($Backend.Url) lists no tool") }
+    $onRelay = Get-McpToolList -Url "$RelayBaseUrl/$Route/mcp" -Headers @{ Authorization = "Bearer $bearer" } -TimeoutSec $ToolListTimeoutSec
+    if (-not $onRelay.Ok) { return (& $fail "relay route /$Route/mcp: $($onRelay.Detail)") }
+    $visible = @($onBackend.Tools)
+    if ($Backend.Filter -and $Backend.Filter.list) {
+        if ("$($Backend.Filter.mode)" -ieq 'block') { $visible = @($visible | Where-Object { @($Backend.Filter.list) -cnotcontains $_.name }) }
+        elseif ("$($Backend.Filter.mode)" -ieq 'allow') { $visible = @($visible | Where-Object { @($Backend.Filter.list) -ccontains $_.name }) }
+    }
+    $difference = Get-ToolListDifference -BackendTools $visible -RelayTools @($onRelay.Tools)
+    return @{ Ok = $true; Difference = $difference; Detail = "relay $(@($onRelay.Tools).Count) tools, backend $($visible.Count)"; Count = $visible.Count }
+}
+
+function Invoke-ToolListGuard {
+    # Returns one 'route=verdict' per route: match, differs, persistent,
+    # cooldown, deferred, dry-run, recovered, still-differs, unverified,
+    # unreadable, skipped, not-relayed. Reads $lastRouteRepairAt,
+    # $routeRepairStateFile, $RouteRepairCooldownMin, $RouteRepairWorstCaseSec
+    # (3b) and $toolListStateFile.
+    if (-not $RelayBaseUrl) { return @() }
+    # TBXark restarted earlier in this run: it is re-reading its backends now.
+    if (@($script:repairs | Where-Object { "$_" -like 'tbxark-restart*' }).Count -gt 0) { return @('skipped(relay restarted in this run)') }
+    $backends = Get-RelayBackends -ConfigFile $RelayConfigFile
+    if ($null -eq $backends) {
+        Write-Log 'WARN' 'tool-list guard: relay config not readable (docker exec myia-mcp-proxy, or -RelayConfigFile) — nothing compared.'
+        return @('unreadable')
+    }
+
+    $state = @{}
+    foreach ($route in $ToolListRoutes) { $state[$route] = @{ mismatches = 0; restartedFor = ''; alerted = $false } }
+    if (Test-Path $toolListStateFile) {
+        try {
+            $saved = Get-Content $toolListStateFile -Raw | ConvertFrom-Json
+            foreach ($route in $ToolListRoutes) {
+                $s = $saved.$route
+                if ($s) { $state[$route] = @{ mismatches = [int]$s.mismatches; restartedFor = "$($s.restartedFor)"; alerted = [bool]$s.alerted } }
+            }
+        } catch { }
+    }
+
+    $verdicts = [ordered]@{}
+    $toRestart = [ordered]@{}   # route -> difference
+    foreach ($route in $ToolListRoutes) {
+        if (-not $backends.ContainsKey($route)) { $verdicts[$route] = 'not-relayed'; continue }
+        # Worst case: two sides x (initialize + notification + one page).
+        if ((Get-RunSecondsLeft) -lt (6 * $ToolListTimeoutSec)) { $verdicts[$route] = 'skipped'; continue }
+        $compared = Compare-RouteToolList -Route $route -Backend $backends[$route]
+        if (-not $compared.Ok) {
+            # Counter left as it is: nothing was compared.
+            Write-Log 'WARN' "tool-list guard: $route not compared — $($compared.Detail)"
+            $verdicts[$route] = 'unreadable'
+            continue
+        }
+        if (-not $compared.Difference) {
+            $state[$route] = @{ mismatches = 0; restartedFor = ''; alerted = $false }
+            $verdicts[$route] = "match($($compared.Count))"
+            continue
+        }
+        $state[$route].mismatches += 1
+        $shown = $compared.Difference
+        if ($shown.Length -gt 800) { $shown = $shown.Substring(0, 800) + ' ...' }
+        Write-Log 'WARN' "tool-list guard: $route differs on run $($state[$route].mismatches) ($($compared.Detail)) — $shown"
+        if ($state[$route].restartedFor -ceq $compared.Difference) {
+            # A restart already failed to remove this exact difference: another
+            # one would only drop the sessions again.
+            if (-not $state[$route].alerted) {
+                $script:alerts += "tool-list-differs-after-restart: $route"
+                $state[$route].alerted = $true
+            }
+            $verdicts[$route] = 'persistent'
+        } elseif ($state[$route].mismatches -lt $ToolListMismatchThreshold) {
+            $verdicts[$route] = 'differs'
+        } else {
+            $toRestart[$route] = $compared.Difference
+        }
+    }
+
+    $saveState = { $state | ConvertTo-Json -Depth 3 | Set-Content -Path $toolListStateFile -Encoding utf8 }
+
+    if ($toRestart.Count -gt 0) {
+        $names = @($toRestart.Keys) -join ', '
+        $verdict = $null
+        $minutesSinceRouteRepair = ((Get-Date) - $lastRouteRepairAt).TotalMinutes
+        if ($minutesSinceRouteRepair -lt $RouteRepairCooldownMin) {
+            Write-Log 'WARN' "tool-list guard: $names differ, but TBXark was restarted $([math]::Round($minutesSinceRouteRepair,0)) min ago (< $RouteRepairCooldownMin) — waiting, not restarting"
+            $verdict = 'cooldown'
+        } elseif ((Get-RunSecondsLeft) -lt $RouteRepairWorstCaseSec) {
+            Write-Log 'WARN' "tool-list guard: $names differ, not enough run time left for a restart — deferring to the next tick."
+            $verdict = 'deferred'
+        } elseif ($Mode -eq 'dry-run') {
+            Write-Log 'INFO' "DRY-RUN: would docker restart myia-mcp-proxy (TBXark only, tool list differs: $names)"
+            $verdict = 'dry-run'
+        }
+        if ($verdict) {
+            foreach ($route in @($toRestart.Keys)) { $verdicts[$route] = $verdict }
+        } else {
+            Write-Log 'WARN' "tool-list guard: restarting TBXark alone, its tool list is stale for: $names"
+            & docker restart myia-mcp-proxy 2>&1 | Out-Null
+            $script:repairs += "tbxark-restart(tool-list-differs: $names)"
+            # Both written before the wait: a run cut there keeps the cooldown.
+            @{ lastRouteRepairAt = (Get-Date).ToString('o') } | ConvertTo-Json | Set-Content -Path $routeRepairStateFile -Encoding utf8
+            foreach ($route in @($toRestart.Keys)) {
+                $state[$route].mismatches = 0
+                $state[$route].restartedFor = $toRestart[$route]
+            }
+            & $saveState
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $pending = @($toRestart.Keys)
+            $last = @{}
+            while ($pending) {
+                if ((Get-RunSecondsLeft) -lt (6 * $ToolListTimeoutSec)) { break }
+                Start-Sleep -Seconds $ToolListVerifyIntervalSec
+                foreach ($route in $pending) {
+                    $last[$route] = Compare-RouteToolList -Route $route -Backend $backends[$route]
+                    if ($last[$route].Ok -and -not $last[$route].Difference) {
+                        Write-Log 'OK' "tool-list guard: $route lists match again after the restart ($($last[$route].Count) tools)"
+                        $state[$route] = @{ mismatches = 0; restartedFor = ''; alerted = $false }
+                        $verdicts[$route] = 'recovered'
+                        $pending = @($pending | Where-Object { $_ -ne $route })
+                    }
+                }
+                if ($sw.Elapsed.TotalSeconds -ge $ToolListVerifyCapSec) { break }
+            }
+            foreach ($route in $pending) {
+                if ($last[$route] -and $last[$route].Ok) {
+                    Write-Log 'ERROR' "tool-list guard: $route STILL differs after the restart — $($last[$route].Difference)"
+                    $script:alerts += "tool-list-differs-after-restart: $route"
+                    $state[$route].restartedFor = $last[$route].Difference
+                    $state[$route].alerted = $true
+                    $verdicts[$route] = 'still-differs'
+                } else {
+                    $script:deferredVerifications += "tool-list-restart-unverified: $route could not be compared before the run ended"
+                    $verdicts[$route] = 'unverified'
+                }
+            }
+        }
+    }
+    & $saveState
+    return @($ToolListRoutes | Where-Object { $verdicts.Contains($_) } | ForEach-Object { "$_=$($verdicts[$_])" })
+}
+
 # ---------- main ----------
 Write-Log 'INFO' "Watchdog start (mode=$Mode, e2e=$e2eUrl)"
 
@@ -1332,6 +1640,7 @@ $skAgentRealCallStateFile = Join-Path $LogDir 'skagent-realcall-state.json'
 # there would be erased before each read and could never reach the threshold of
 # 3, and a healthy tick would reset it (exactly what the decision forbids).
 $skAgentWindowStateFile = Join-Path $LogDir 'skagent-window-state.json'
+$toolListStateFile = Join-Path $LogDir 'toollist-guard-state.json'
 $skAgentRealCallFailures = 0
 $skAgentRealCallLastOkLogAt = [datetime]::MinValue
 if (Test-Path $skAgentRealCallStateFile) {
@@ -1581,6 +1890,14 @@ try {
     Write-Log 'INFO' "sk-agent window: $skAgentCheckVerdict -> $skAgentWindowVerdict ($skAgentInWindow failure(s) inside ${SkAgentWindowMinutes} min)"
 } catch {
     Write-Log 'WARN' "sk-agent window update failed: $($_.Exception.Message)"
+}
+
+# 3e (#5757): after 3b/3d, so a relay restarted above is not restarted twice.
+try {
+    $toolListVerdicts = @(Invoke-ToolListGuard)
+    if ($toolListVerdicts) { Write-Log 'INFO' "tool-list guard: $($toolListVerdicts -join ' ')" }
+} catch {
+    Write-Log 'WARN' "tool-list guard failed: $($_.Exception.Message)"
 }
 
 # ---------- summary + event log ----------
