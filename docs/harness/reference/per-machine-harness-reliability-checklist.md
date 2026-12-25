@@ -102,7 +102,7 @@ Ces items viennent de #1069 (leçon #1068 : un composant du harnais peut casser 
 | # | Item | Instrument | Seuil / Attendu |
 |---|------|------------|-----------------|
 | 1 | **RAM** | `Get-CimInstance Win32_OperatingSystem` | usage **< 80 %** |
-| 2 | **Tâches planifiées** | `Get-ScheduledTask` filtré `Claude*`/`Vibe*` | listener `Claude-DashboardListener` **présent** ; tout lanceur headless recensé nommément (état, action, trigger) |
+| 2 | **Tâches planifiées** | `Get-ScheduledTask` filtré `Claude*`/`Vibe*` | listener `Claude-DashboardListener` **présent** ; tout lanceur headless recensé nommément (état, action, trigger) ; **0 résiduelle `*WorkerCron*`** — « cron » = `CronCreate` session-only, jamais une schtask de cadence (#4081) |
 | 3 | **Liveness du listener** | fraîcheur du heartbeat `listener-heartbeats/<machine>.heartbeat` | **< 10 min** (cadence nominale ~5 min). *Ne pas juger sur le bloc status du dashboard* |
 | 4 | **Cron de session** | `CronList` | **exactement 1** job de lane, à sa cadence (`/executor` en `41 6,16` pour les exécuteurs — table de cadence de `.claude/skills/executor/SKILL.md` ; `/coordinate` pour ai-01, à la cadence de la ligne canonique de `.claude/commands/coordinate.md` § « Wakeup Cycle Cadence ») |
 | 5 | **`gh`** | `gh auth status` + `gh api user --jq .login` | identité attendue pour la machine, **API répond** (un 401 sur SSH est attendu sur web2) |
