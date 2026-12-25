@@ -228,6 +228,8 @@ $files = Get-WinCliFiles -Path "scripts/" -Filter "*.ps1" -Recurse
 
 ## Workflow 1: Executor (workflow-executor.ps1)
 
+> **Script archived (#5763).** `workflow-executor.ps1` never parsed in any committed version and had no caller; it now lives in `scripts/_archive/parse-errors-5763-2026-12-25/`. The steps below describe the intended cycle, not a script you can run.
+
 **Machines:** myia-po-2023, myia-po-2024, myia-po-2025, myia-po-2026, myia-web1
 **Interval:** 6 hours
 **Entry Point:** `Start-ExecutorWorkflow`

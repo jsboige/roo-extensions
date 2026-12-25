@@ -802,7 +802,7 @@ tests/
 ├── e2e/                        # Tests end-to-end
 │   └── run-e2e-tests.ps1
 ├── encoding/                   # Tests encodage
-│   └── multi-language-encoding-tests/
+│   └── Test-EncodingManagerIntegration.ps1
 ├── mcp/                        # Tests MCP
 │   ├── quickfiles-bug-demo.js
 │   ├── test-jupyter-*.js       # 10+ tests Jupyter

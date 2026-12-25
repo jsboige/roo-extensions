@@ -59,49 +59,30 @@ param(
 )
 
 begin {
-    # Table de correspondance exhaustive pour les caractères mal encodés.
-    # Gère à la fois le simple (ex: Ã©) et le double encodage (ex: ÃƒÂ©).
-    $replacements = @{
-        # --- Caractères français (minuscules) ---
-        "Ã©" = "é"; "ÃƒÂ©" = "é"
-        "Ã¨" = "è"; "ÃƒÂ¨" = "è"
-        "Ãª" = "ê"; "ÃƒÂª" = "ê"
-        "Ã " = "à"; "ÃƒÂ " = "à"
-        "Ã§" = "ç"; "ÃƒÂ§" = "ç"
-        "Ã®" = "î"; "ÃƒÂ®" = "î"
-        "Ã¯" = "ï"; "ÃƒÂ¯" = "ï"
-        "Ã´" = "ô"; "ÃƒÂ´" = "ô"
-        "Ã¹" = "ù"; "ÃƒÂ¹" = "ù"
-        "Ã»" = "û"; "ÃƒÂ»" = "û"
-        "Ã¢" = "â"; "ÃƒÂ¢" = "â"
-        "Ã«" = "ë"; "ÃƒÂ«" = "ë"
-        "Ã¤" = "ä"; "ÃƒÂ¤" = "ä"
-        "Ã¶" = "ö"; "ÃƒÂ¶" = "ö"
-        "Ã¼" = "ü"; "ÃƒÂ¼" = "ü"
-        "Ã±" = "ñ"; "ÃƒÂ±" = "ñ"
-        # --- Caractères français (majuscules) ---
-        "Ã‰" = "É"; "ÃƒÂ‰" = "É"
-        "Ãˆ" = "È"; "ÃƒÂˆ" = "È"
-        "ÃŠ" = "Ê"; "ÃƒÂŠ" = "Ê"
-        "Ã€" = "À"; "ÃƒÂ€" = "À"
-        "Ã‡" = "Ç"; "ÃƒÂ‡" = "Ç"
-        "ÃŽ" = "Î"; "ÃƒÂŽ" = "Î"
-        "Ã" = "Ï"; "Ãƒ" = "Ï"
-        "Ã"" = "Ô"; "Ãƒ"" = "Ô"
-        "Ã™" = "Ù"; "ÃƒÂ™" = "Ù"
-        "Ã›" = "Û"; "ÃƒÂ›" = "Û"
-        "Ã‚" = "Â"; "ÃƒÂ‚" = "Â"
-        # --- Emojis ---
-        "Ã°Å¸â€™Â»" = "💻"; "ÃƒÂ°Ã…Â¸Ã¢â‚¬â„¢Ã‚Â»" = "💻"  # Ordinateur
-        "Ã°Å¸ÂªÂ²" = "🪲";   "ÃƒÂ°Ã…Â¸Ã‚ÂªÃ‚Â²" = "🪲"   # Bug
-        "Ã°Å¸Ââ€"Ã¯Â¸Â" = "🏗️"; "ÃƒÂ°Ã…Â¸Ã‚ÂÃ¢â‚¬â€ÃƒÂ¯Ã‚Â¸Ã‚Â" = "🏗️" # Architecture
-        "Ã¢Ââ€œ" = "❓";     "ÃƒÂ¢Ã‚ÂÃ¢â‚¬Å"" = "❓"     # Question
-        "Ã°Å¸ÂªÆ'" = "🪃";   "ÃƒÂ°Ã…Â¸Ã‚ÂªÃ†â€™" = "🪃"   # Orchestrator
-        "Ã°Å¸â€˜Â¨Ã¢â‚¬ÂÃ°Å¸â€™Â¼" = "👨‍💼"; "ÃƒÂ°Ã…Â¸Ã¢â‚¬ËœÃ‚Â¨ÃƒÂ¢Ã¢â€šÂ¬Ã‚ÂÃƒÂ°Ã…Â¸Ã¢â‚¬â„¢Ã‚Â¼" = "👨‍💼" # Manager
-        # --- Ponctuation et symboles ---
-        "â€™" = "'" # Apostrophe
-        "â‚¬" = "€" # Euro
+    # La table est calculée, pas écrite : une séquence mojibake littérale contient
+    # des guillemets typographiques (cp1252 0x84, 0x93, 0x94) que PowerShell lit
+    # comme des délimiteurs de chaîne. Pour chaque caractère attendu, on produit
+    # ses formes simple (UTF-8 relu en cp1252) et double.
+    $targets = @(
+        'é', 'è', 'ê', 'à', 'ç', 'î', 'ï', 'ô', 'ù', 'û', 'â', 'ë', 'ä', 'ö', 'ü', 'ñ',
+        'É', 'È', 'Ê', 'À', 'Ç', 'Î', 'Ï', 'Ô', 'Ù', 'Û', 'Â',
+        '💻', '🪲', '🏗️', '❓', '🪃', '👨‍💼', '€'
+    )
+    $cp1252 = [System.Text.Encoding]::GetEncoding(1252)
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+    # Ordinal : des séquences peuvent ne différer que par la casse (Š et š).
+    $replacements = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    $pairs = @($targets | ForEach-Object { , @($_, $_) })
+    # L'apostrophe typographique (U+2019) revient en apostrophe ASCII.
+    $pairs += , @([string][char]0x2019, "'")
+    foreach ($pair in $pairs) {
+        $once = $cp1252.GetString($utf8.GetBytes($pair[0]))
+        $twice = $cp1252.GetString($utf8.GetBytes($once))
+        $replacements[$once] = $pair[1]
+        $replacements[$twice] = $pair[1]
     }
+    # Les séquences les plus longues d'abord.
+    $orderedKeys = @($replacements.Keys | Sort-Object -Property Length -Descending)
 
     function Write-ColorOutput($Message, $Color) {
         Write-Host $Message -ForegroundColor $Color
@@ -121,8 +102,9 @@ process {
             Write-ColorOutput "--- Traitement de $($file.FullName) ---" "Cyan"
 
             $backupPath = "$($file.FullName).bak"
-            if (Test-Path $backupPath -and !$Force) {
+            if ((Test-Path $backupPath) -and !$Force) {
                 Write-ColorOutput "Sauvegarde existante trouvée. Utilisez -Force pour écraser." "Yellow"
+                continue
             } else {
                 if ($WhatIf) {
                     Write-ColorOutput "[WhatIf] Sauvegarde serait créée: $backupPath" "Magenta"
@@ -132,15 +114,22 @@ process {
                 }
             }
 
-            $originalContent = Get-Content -Path $file.FullName -Raw -Encoding Default
+            # UTF-8 strict : lu en ANSI (défaut de PowerShell 5.1), tout caractère
+            # absent de la table serait réécrit en mojibake.
+            try {
+                $originalContent = [System.IO.File]::ReadAllText($file.FullName, [System.Text.UTF8Encoding]::new($false, $true))
+            } catch {
+                Write-ColorOutput "Fichier non UTF-8, laissé tel quel." "Yellow"
+                continue
+            }
             $correctedContent = $originalContent
 
-            foreach ($key in $replacements.Keys) {
+            foreach ($key in $orderedKeys) {
                 $correctedContent = $correctedContent.Replace($key, $replacements[$key])
             }
             
             # Une deuxième passe peut corriger des encodages multiples
-            foreach ($key in $replacements.Keys) {
+            foreach ($key in $orderedKeys) {
                 $correctedContent = $correctedContent.Replace($key, $replacements[$key])
             }
 

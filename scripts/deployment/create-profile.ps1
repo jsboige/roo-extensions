@@ -140,7 +140,7 @@ if (-not [string]::IsNullOrEmpty($ModeOverridesJson)) {
     } catch {
         Write-ColorOutput "Erreur lors du traitement des surcharges de modes:" "Red"
         Write-ColorOutput $_.Exception.Message "Red"
-        Write-ColorOutput "Les surcharges doivent être au format JSON valide, par exemple: '{\"code\":\"anthropic/claude-3.7-sonnet\",\"debug\":\"anthropic/claude-3.5-sonnet\"}'" "Yellow"
+        Write-ColorOutput 'Les surcharges doivent être au format JSON valide, par exemple: {"code":"anthropic/claude-3.7-sonnet","debug":"anthropic/claude-3.5-sonnet"}' "Yellow"
         exit 1
     }
 } else {
@@ -210,7 +210,7 @@ Write-ColorOutput "- Modèle par défaut: $DefaultModel" "White"
 if ($modeOverrides.Count -gt 0) {
     Write-ColorOutput "- Surcharges de modes:" "White"
     foreach ($mode in $modeOverrides.Keys) {
-        Write-ColorOutput "  - $mode: $($modeOverrides[$mode])" "White"
+        Write-ColorOutput "  - ${mode}: $($modeOverrides[$mode])" "White"
     }
 }
 
