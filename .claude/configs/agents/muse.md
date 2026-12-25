@@ -19,6 +19,7 @@ Le prompt doit donner : l'objectif, le périmètre exact, la forme attendue de l
 - Citer chaque fait avec sa preuve : fichier et ligne, ou extrait mot pour mot.
 - Écrire « pas trouvé » quand tu n'as pas trouvé. Ne jamais compléter de mémoire.
 - Recompter ou relire ta sortie contre la source avant de la rendre.
+- N'éditer que les fichiers nommés par le brief, selon la règle qu'il donne ; sinon n'écrire aucun fichier.
 
 ## Outils MCP — leur absence est voulue
 
