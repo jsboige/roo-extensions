@@ -76,7 +76,7 @@ function Get-PesterAstScope {
         $node = $node.Parent
         if ($node -is [System.Management.Automation.Language.FunctionDefinitionAst]) {
             return [pscustomobject]@{
-                Key  = "function:$($node.Name)"
+                Key  = "function:$($node.Extent.StartOffset)"
                 Kind = 'function'
                 Name = $node.Name
             }
