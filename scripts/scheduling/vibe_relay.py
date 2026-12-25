@@ -634,9 +634,20 @@ def review_line(rows):
     if not done:
         return []
     n = {k: sum(d[k] for d in done) for k in ('read', 'corrected', 'refused', 'unread')}
-    return ['- Seconde lecture avant ouverture, par un modèle qui n\'a pas écrit ces textes (Mistral 5 Flash), '
+    return ['- Seconde lecture avant ouverture (Mistral 5 Flash, conversation distincte de celle qui a écrit), '
             f'chaque lecture face au code et aux sorties : {n["read"]} relue(s), {n["corrected"]} corrigée(s), '
             f'{n["refused"]} écartée(s)' + (f', {n["unread"]} non relue(s)' if n['unread'] else '') + '.']
+
+
+def perimeter_line(treated, changed):
+    """The PR body's file count. CoursIA's perimeter guard reads "N fichiers" against the whole diff, and a
+    series also carries the twin attestations its grains wrote (#34714: 5 announced, 9 changed)."""
+    extra = [p for p in changed if p not in treated]
+    if not extra:
+        return f'{len(changed)} fichier(s), chacun traité en entier une seule fois.'
+    what = ('attestation(s) de parité jumelle'
+            if all(p.startswith('scripts/notebook_tools/twin_pairs.d/') for p in extra) else 'autre(s)')
+    return f'{len(changed)} fichier(s) : {len(treated)} traités en entier une seule fois et {len(extra)} {what}.'
 
 
 CAMPAIGN_NAMES = {'table': 'md-table sweep', 'prose': 'prose-counts', 'density': 'density', 'other': 'campaign'}
@@ -771,7 +782,7 @@ def series_open(a):
         '## Ce que fait cette PR',
         '',
         f'Fournée par sous-série : un seul relais de {len(sides)} grains {agent_name} de la sous-série `{label}` — '
-        f'{len(paths)} fichier(s), chacun traité en entier une seule fois. {form} Édition **markdown seule** : '
+        f'{perimeter_line(paths, list(per_file))} {form} Édition **markdown seule** : '
         'cellules de code, sorties, `execution_count`, identifiants et métadonnées sont identiques à `origin/main` '
         '(contrôle structurel au relais). Aucune ré-exécution.',
         '',
