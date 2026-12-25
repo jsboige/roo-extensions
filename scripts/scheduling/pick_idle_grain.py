@@ -29,6 +29,13 @@ Le picker tire dans 3 urnes ponderees :
     Si les K sont tous pris, le tirage s'elargit au pool entier, dans l'ordre
     du tirage ; si rien n'est libre : verdict `ALL_CLAIMED` (exit 0) avec la
     liste des ecarts et leurs raisons - ni IDLE_REAL ni ERROR.
+  - `--weights` peut mettre a zero une ou plusieurs urnes. Quand il ne reste
+    QUE des urnes a poids nul, plus rien n'est tirable : verdict
+    `NO_DRAWABLE_URN` (exit 0) avec la liste `zero_weight_urns`. Ce verdict
+    distingue « pool sature de claims » (`ALL_CLAIMED`) de « pool non
+    tirable » — lire `ALL_CLAIMED` ici ferait croire a un grain pris par
+    une autre lane. Les poids par defaut (7/2/1) ne peuvent pas produire ce
+    cas : le tirage ne s'arrete que sur les poids nuls demandes.
   - Saut des claims etrangers sur les candidats parcourus uniquement (appels
     API bornes) : logique REUTILISEE depuis `scripts/github/check_issue_claim.py`
     (ADR 017 : claim actif d'une autre machine, peremption 24 h).
@@ -432,12 +439,34 @@ def draw_candidates(buckets: dict, weights: dict, rng: random.Random, k, pool: d
         if not names:
             break
         total = sum(weights.get(n, 0) for n in names)
+        if total <= 0:
+            # Toutes les urnes restantes ont un poids nul (`--weights` peut en
+            # mettre a zero) : plus rien n'est tirable. On s'arrete ici — le
+            # caller transforme l'arret en verdict lisible. Sans cette garde :
+            # ZeroDivisionError, exit 1, traceback (constat web1, 25/12).
+            break
         chosen = rng.choices(names, weights=[weights.get(n, 0) / total for n in names], k=1)[0]
         idx = rng.randrange(len(pool[chosen]))
         order.append((chosen, pool[chosen].pop(idx)))
         if not pool[chosen]:
             del pool[chosen]
     return order
+
+
+def undrawable_urns(pool: dict, weights: dict) -> list:
+    """Urnes encore dans le pool qu'aucun poids ne permet de tirer.
+
+    Vrai seulement si TOUTES les urnes restantes ont un poids nul : le tirage
+    s'est alors arrete sur une garde, pas par manque de candidats. Le verdict
+    `NO_DRAWABLE_URN` distingue ce cas de `ALL_CLAIMED` (pool sature de
+    claims) — sans quoi une lane lirait « tout est pris » a tort.
+    """
+    remaining = [n for n, items in pool.items() if items]
+    if not remaining:
+        return []
+    if sum(weights.get(n, 0) for n in remaining) > 0:
+        return []
+    return sorted(remaining)
 
 
 def own_served_no_followup(comments: list, own_lane: str) -> bool:
@@ -726,10 +755,14 @@ def main() -> int:
     except GhCommandError as e:
         return emit_error([e], args.json)
 
+    # Le tirage a pu s'arreter sur la garde « poids nul » : le pool n'est ni
+    # vide ni sature de claims — il n'etait plus tirable (verdict distinct).
+    stuck_urns = undrawable_urns(draw_pool, weights)
+
     if args.json:
         if pick is None:
             output = {
-                "verdict": "ALL_CLAIMED",
+                "verdict": "NO_DRAWABLE_URN" if stuck_urns else "ALL_CLAIMED",
                 **trace,
                 "backlog_total": total_backlog,
                 "grain": grain_count,
@@ -739,6 +772,8 @@ def main() -> int:
                 "candidates": checked,
                 "pick": None,
             }
+            if stuck_urns:
+                output["zero_weight_urns"] = stuck_urns
         else:
             urn, item = pick
             output = {
@@ -767,9 +802,17 @@ def main() -> int:
             status = _verdict_label(c["skipped"], c["reason"])
             print(f"  {i}. {c['urn']} {c['repo']}#{c['number']}: {c['title'][:80]} — {status}")
         if pick is None:
-            print(f"[ALL-CLAIMED] Tous les candidats du pool sont pris "
-                  f"({len(checked)} ecartes) — claims actifs ou etiquettes de lane.")
-            print("Le pool n'est PAS vide : reessayer plus tard, ou demander arbitrage coordinateur.")
+            if stuck_urns:
+                print(f"[NO-DRAWABLE-URN] Plus aucune urne tirable : les urnes "
+                      f"{', '.join(stuck_urns)} ont un poids nul (--weights). "
+                      f"({len(checked)} candidat(s) ecarte(s) avant l'arret.)")
+                print("Le pool n'est PAS vide : ses candidats restants ne sont pas "
+                      "tirables avec ces poids. Relancer sans --weights, ou avec un "
+                      "poids > 0 sur les urnes visees.")
+            else:
+                print(f"[ALL-CLAIMED] Tous les candidats du pool sont pris "
+                      f"({len(checked)} ecartes) — claims actifs ou etiquettes de lane.")
+                print("Le pool n'est PAS vide : reessayer plus tard, ou demander arbitrage coordinateur.")
         else:
             urn, item = pick
             print(f"[PICK] Urne={urn}, {item.get('repo', '?')}#{item['number']}: {item['title']}")
