@@ -111,6 +111,7 @@ DEFAULTS = {
     'repo': 'jsboige/CoursIA',
     'gh_login': 'jsboige',
     'epoch': '2026-12-07T00:00:00Z',
+    'claim_retry_s': 60.0,   # pause before the one retry of an unmeasured claim check
 }
 PAYLOAD_PREFIX = 'vibe-feeder-payload-'
 RUN_GRACE_H = 2.0        # driver timeout 6000 s plus start-up: a run older than this is over
@@ -1004,6 +1005,19 @@ class Landing:
         return True, ''
 
     def claim_check(self, issue, paths=None):
+        """One claim measurement, retried once when nothing was measured.
+
+        An unmeasured verdict stops the whole tick. On 24-25/12 two ticks stopped on
+        IMPLICIT_UNMEASURED from a check that measured when run again.
+        """
+        verdict, reason = self._claim_once(issue, paths)
+        if verdict == 'instrument':
+            self.say(f'GATE RETRY #{issue}: {reason[:160]}')
+            time.sleep(self.cfg['claim_retry_s'])
+            verdict, reason = self._claim_once(issue, paths)
+        return verdict, reason
+
+    def _claim_once(self, issue, paths):
         with self._file_lock(os.path.join(self.cfg['relay_state'], 'guard'), wait_s=2 * CHECK_TIMEOUT_S):
             ok, why = self.refresh_guard()
             if not ok:
