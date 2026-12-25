@@ -1,12 +1,12 @@
 # Always-Sonnet Sub-Agent (Global)
 
-**Version :** 2.6.0 (user 20/12) · **Scope :** toutes les sessions, tous les sièges. Règle globale, déployée par `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`.
+**Version :** 2.7.0 (agent `muse`) · **Scope :** toutes les sessions, tous les sièges. Règle globale, déployée par `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`.
 
 ## Règle absolue
 
-**Tout appel à l'outil Agent fixe son modèle** : `model` explicite — `Agent(prompt: "...", model: "sonnet")` —, ou l'un des agents globaux `sol`, `terra`, `luna` appelé **sans** `model` (qui écraserait sa définition).
+**Tout appel à l'outil Agent fixe son modèle** : `model` explicite — `Agent(prompt: "...", model: "sonnet")` —, ou l'un des agents globaux `sol`, `terra`, `luna`, `muse` appelé **sans** `model` (qui écraserait sa définition).
 
-Défaut : le tier sous le parent (Opus/Fable -> `sonnet`, Sonnet/Haiku -> `haiku`) ; `haiku` pour le volume (le profil du hub fait foi) ; `sol`/`terra`/`luna` sans condition ; `opus`/`fable` seulement sous l'exception. Sans `model`, le sub-agent hérite du parent.
+Défaut : le tier sous le parent (Opus/Fable -> `sonnet`, Sonnet/Haiku -> `haiku`) ; `haiku` pour le volume (le profil du hub fait foi) ; `sol`/`terra`/`luna` sans condition ; `muse` (local) : lire, extraire ; `opus`/`fable` seulement sous l'exception. Sans `model`, le sub-agent hérite du parent.
 
 ## Exception (documentée)
 

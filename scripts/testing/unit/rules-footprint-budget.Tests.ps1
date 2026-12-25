@@ -218,8 +218,8 @@ Describe "Listing footprint budget (#5628)" {
 
     # Pester traite un nom de test contenant `<` puis `>` comme un gabarit de données :
     # ne pas y mêler `<=` et `->`.
-    It "le balayage n'est pas muet : il lit les 46 descriptions du listing du depot" {
-        $listingScan.Count | Should -Be 46
+    It "le balayage n'est pas muet : il lit les 47 descriptions du listing du depot" {
+        $listingScan.Count | Should -Be 47
     }
 
     It "listing skills/agents <= 8100 octets normalises #5628 (plafond pose, abaisse de 10256)" {
