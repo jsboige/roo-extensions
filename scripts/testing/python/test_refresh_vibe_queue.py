@@ -2173,25 +2173,32 @@ class TestUncoveredOutputs(unittest.TestCase):
     def test_only_the_last_of_a_run_of_code_cells(self):
         self.assertEqual(self.uncovered(code("a"), code("b"), markdown("## S")), ["b"])
 
-    def test_stock_keeps_only_notebooks_with_something_to_read(self):
+    def test_stock_keeps_floor_notebooks_and_outputs_to_read(self):
         with tempfile.TemporaryDirectory() as wt:
             os.makedirs(os.path.join(wt, "scripts", "notebook_tools"))
             io.open(os.path.join(wt, "scripts", "notebook_tools", "pedagogy_density.py"), "w").close()
             os.makedirs(os.path.join(wt, "MyIA.AI.Notebooks", "Probas"))
             for name, cells in (("gap", [code("x1"), markdown("## S"), code("x2")]),
-                                ("read", [code("y1"), markdown("lecture")])):
+                                ("read", [code("y1"), markdown("lecture")]),
+                                ("done", [code("z1"), markdown("lecture")])):
                 with io.open(os.path.join(wt, "MyIA.AI.Notebooks", "Probas", name + ".ipynb"),
                              "w", encoding="utf-8") as fh:
                     json.dump({"cells": cells}, fh)
             entry = lambda n, d: {"path": "MyIA.AI.Notebooks/Probas/%s.ipynb" % n,
                                   "density": d, "code_cells": 2}
-            # le carnet a lire est AU-DESSUS du seuil : la densite ne filtre pas
-            report = {"below_threshold": [entry("read", 900)], "ok": [entry("gap", 2400)]}
+            # « read » est sous le plancher sans sortie a lire, « gap » au-dessus
+            # avec deux sorties a lire, « done » au-dessus et complet
+            report = {"below_threshold": [entry("read", 900)],
+                      "ok": [entry("gap", 2400), entry("done", 2400)]}
             with mock.patch.object(rvq, "sh", return_value=json.dumps(report)), \
                  redirect_stdout(io.StringIO()) as out:
                 found = rvq.scan_pedagogy_density(wt)
-        self.assertEqual(list(found), ["MyIA.AI.Notebooks/Probas/gap.ipynb"])
-        self.assertIn("2 carnets juges, 1 avec", out.getvalue())
+        self.assertEqual(sorted(found), ["MyIA.AI.Notebooks/Probas/gap.ipynb",
+                                         "MyIA.AI.Notebooks/Probas/read.ipynb"])
+        self.assertIn("3 carnets juges, 1 sous le plancher, 2 retenus", out.getvalue())
+        read = found.pop("MyIA.AI.Notebooks/Probas/read.ipynb")
+        self.assertTrue(read[0].startswith(rvq.FLOOR_MARK))
+        self.assertFalse(found["MyIA.AI.Notebooks/Probas/gap.ipynb"][0].startswith(rvq.FLOOR_MARK))
         self.assertEqual(rvq.uncovered_lines(found), "* gap.ipynb : x1, x2")
         payload = rvq.CONTRACTS[13410]["payload"].format(
             gid="g1", base="b", targets="- MyIA.AI.Notebooks/Probas/gap.ipynb",
@@ -2200,6 +2207,67 @@ class TestUncoveredOutputs(unittest.TestCase):
         # la liste des cellules n'est pas lue comme une cible
         self.assertEqual(rvq.payload_paths({"payload": payload}),
                          {"MyIA.AI.Notebooks/Probas/gap.ipynb"})
+
+
+class TestFloorGrains(unittest.TestCase):
+    """#13410 (25/12) : la file visait les sorties sans lecture de carnets deja
+    au-dessus du plancher et ignorait les carnets sous le plancher dont chaque
+    sortie a une lecture courte."""
+
+    @staticmethod
+    def finding(ids="", floor=True):
+        return [(rvq.FLOOR_MARK if floor else "")
+                + "density=800/1200 cellules=9 sans-lecture=" + ids]
+
+    def test_pinned_floor_notebook_stays_for_an_in_place_rewrite(self):
+        free = {"pinned.ipynb": self.finding(), "other.ipynb": self.finding("a", floor=False)}
+        self.assertEqual(list(rvq.subtract_underivable(
+            free, {"cell_inserts": True}, {"pinned.ipynb", "other.ipynb"})), ["pinned.ipynb"])
+
+    def test_each_floor_notebook_gets_its_own_gesture(self):
+        lines = rvq.floor_lines({"d/add.ipynb": self.finding("a,b"),
+                                 "d/pinned.ipynb": self.finding("c"),
+                                 "d/read.ipynb": self.finding()}, {"d/pinned.ipynb"}).split("\n")
+        self.assertEqual(lines[0], "* add.ipynb : reecriture, et une lecture a ajouter apres : a, b")
+        self.assertIn("pinned.ipynb : reecriture seule, AUCUNE cellule ajoutee", lines[1])
+        self.assertNotIn(" c", lines[1].split("ajoutee")[1])
+        self.assertEqual(lines[2], "* read.ipynb : reecriture seule, aucune cellule ajoutee")
+
+    def test_floor_grains_lead_the_queue_probas_first(self):
+        base = "MyIA.AI.Notebooks/"
+        stock = {base + "Probas/Causalite/gap.ipynb": self.finding("x1", floor=False),
+                 base + "ML/RL/low.ipynb": self.finding(),
+                 base + "Probas/Fondations/low-a.ipynb": self.finding(),
+                 base + "Probas/Fondations/low-b.ipynb": self.finding()}
+        contract = dict(rvq.CONTRACTS[13410], scan=lambda _: stock, cell_inserts=False)
+        with tempfile.TemporaryDirectory() as payload_dir, \
+                tempfile.TemporaryDirectory() as queue_dir:
+            queue = os.path.join(queue_dir, "feeder-queue.json")
+            with io.open(queue, "w", encoding="utf-8") as fh:
+                fh.write('{"grains": []}')
+            with mock.patch.object(sys, "argv", ["refresh-vibe-queue", "--queue", queue,
+                                                 "--issue", "13410",
+                                                 "--wt-root", os.path.join(queue_dir, "wt")]), \
+                 mock.patch.object(rvq, "CONTRACTS", {13410: contract}), \
+                 mock.patch.object(rvq.tempfile, "gettempdir", return_value=payload_dir), \
+                 mock.patch.object(rvq, "fresh_base", return_value="base"), \
+                 mock.patch.object(rvq, "ensure_scan_wt", return_value=queue_dir), \
+                 mock.patch.object(rvq, "open_prs", return_value=({}, set())), \
+                 mock.patch.object(rvq, "issue_claims", return_value=set()), \
+                 mock.patch.object(rvq, "merged_branches", return_value=set()), \
+                 redirect_stdout(io.StringIO()):
+                rvq.main()
+            with io.open(queue, encoding="utf-8") as fh:
+                grains = json.load(fh)["grains"]
+        targets = [sorted(rvq.payload_paths(g)) for g in grains]
+        self.assertEqual(targets, [[base + "Probas/Fondations/low-a.ipynb"],
+                                   [base + "Probas/Fondations/low-b.ipynb"],
+                                   [base + "ML/RL/low.ipynb"],
+                                   [base + "Probas/Causalite/gap.ipynb"]])
+        self.assertEqual([bool(g.get("plancher")) for g in grains], [True, True, True, False])
+        self.assertIn("reecrire les lectures", grains[0]["payload"])
+        self.assertIn("* gap.ipynb : x1", grains[3]["payload"])
+        self.assertNotIn("reecrire les lectures", grains[3]["payload"])
 
 
 if __name__ == "__main__":

@@ -285,9 +285,10 @@ Une lecture ouvre par un titre `### Lecture ...` (le garde de positionnement ne
 voit que les titres), puis 1 a 3 phrases en francais : ce que la sortie SIGNIFIE et
 ce qu'elle ne permet pas de conclure. Lire le code de la cellule d'abord. Elle ne
 recopie pas la sortie.
-Lire aussi le markdown qui SUIT la cellule : s'il commente deja cette sortie
-(memes chiffres ou meme constat, meme sous un titre de section), ne rien ajouter
-et le dire dans le rapport : un doublon est pire qu'un manque.
+Lire aussi le markdown qui PRECEDE et qui SUIT la cellule : s'il dit deja ce que
+la lecture dirait (memes chiffres ou meme constat, meme sous un titre de
+section), ne rien ajouter et le dire dans le rapport : un doublon est pire qu'un
+manque.
 Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
 prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
 tirage non seede. Ne JAMAIS fabriquer un chiffre.
@@ -310,6 +311,57 @@ hors sandbox) : Python io.open.
 
 CHECKPOINT-COMMIT obligatoire, puis rapport : lectures ajoutees (id d'ancrage),
 numstat, sortie des controles, cellules listees laissees sans lecture et pourquoi."""
+
+
+PAYLOAD_DENSITY_FLOOR = """[WAKE-VIBE] {gid} (densite #13410, carnet sous le plancher : reecrire les lectures)
+baseSha: {base}
+targetPath:
+{targets}
+worktree: {worktree}
+branch: {branch}
+
+Carnet sous le plancher de densite. Le seuil 1200 (`pedagogy_density.py`) est un
+diagnostic, PAS une cible. Geste par carnet :
+{cells}
+
+Mission : pour chaque cellule markdown qui lit une sortie (le plus souvent titree
+`### Lecture`), lire le code ET la sortie de la cellule au-dessus, puis reecrire
+la lecture si elle paraphrase la sortie ou reste generale. Une bonne lecture dit,
+en 3 a 6 phrases : ce que le resultat signifie pour le probleme pose, par quel
+mecanisme du code il arrive, et ce qu'il ne permet PAS de conclure. Garder chaque
+fait juste deja present. Une lecture deja solide reste telle quelle (le dire dans
+le rapport), comme celle d'une cellule d'initialisation (imports, chargement).
+Une lecture a ajouter (ids listes ci-dessus seulement) est une cellule `### Lecture
+...` placee immediatement apres sa cellule de code, `id` unique, `metadata` vide ;
+si le markdown qui precede ou suit commente deja la sortie, reecrire celui-la.
+
+Verite avant volume : chaque affirmation se verifie dans le code ou la sortie
+affichee. Une phrase fausse ou inventee est pire qu'une lecture courte. Aucun
+remplissage, aucune phrase qui vaudrait pour n'importe quel carnet.
+Chiffres (#13410, regle C.5) : seulement ceux qui ne changeront pas a la
+prochaine re-execution ET servent le propos ; jamais version, chemin, temps,
+tirage non seede. Une simulation non seedee se lit par sa tendance.
+Exercices : ne rien ecrire qui donne une solution (detect_solution_leaks a 0).
+
+GARDE-FOUX :
+- Aucune cellule supprimee ni deplacee ; les `id` existants restent identiques ;
+  aucune cellule ajoutee hors des ids listes.
+- Cellules de code et sorties strictement inchangees ; AUCUNE re-execution.
+- Seul le `source` des cellules de lecture change (forme liste, meme indentation
+  JSON que le fichier). Verifier avec `git diff` qu'aucune autre ligne ne bouge
+  (`metadata` comprise) ; sinon remplacer le texte en place.
+- UTF-8 avec accents, sans repli ASCII.
+- Auto-controle : `python scripts/notebook_tools/check_split_reading_cells.py
+  <fichier>` (0 finding), et `scan_quant_classify.py --notebook <fichier>` avant et
+  apres : MACHINE-DEP, ENV-DEP, STOCHASTIQUE jamais en hausse.
+
+INTERDIT : push, PR, gh, catalogue, Lean/lake, backtest, GPU, tout fichier hors
+targetPath, toute ecriture dans D:/dev/CoursIA. Pas d'outil fs/read_file (refuse
+hors sandbox) : Python io.open.
+
+CHECKPOINT-COMMIT obligatoire, puis rapport : pour chaque lecture reecrite, son
+id, ce qu'elle disait, ce que la reecriture ajoute ; les lectures ajoutees ; les
+lectures laissees et pourquoi ; sortie des controles."""
 
 
 PAYLOAD_TELLC = """[WAKE-VIBE] {gid} (citations #17712, fournee dimensionnee sur re-scan frais)
@@ -602,15 +654,21 @@ def uncovered_outputs(nb):
     return found
 
 
+#: Prefixe de finding d'un carnet sous le plancher de densite (#13410).
+FLOOR_MARK = "sous-plancher "
+
+
 def scan_pedagogy_density(wt):
-    """{path: [unite]} ou l'unite du contrat #13410 est le NOTEBOOK portant au
-    moins une sortie sans lecture. La densite n'est qu'un diagnostic (corps de
-    #13410) : la population est tout ce que pedagogy_density.py juge
-    (below_threshold + ok, exemptions deja soustraites). Filtrer sur le seuil
-    excluait toute la serie Probas (25/12 : aucun carnet sous 1200, environ 80
-    sorties sans lecture), et un carnet sous le seuil sans sortie a lire faisait
-    reecrire des lectures existantes, chiffres perdus. Les ids des sorties a
-    lire suivent « sans-lecture= » et partent dans le message du worker.
+    """{path: [unite]} ou l'unite du contrat #13410 est le NOTEBOOK : sous le
+    plancher de densite (finding prefixe FLOOR_MARK, meme sans sortie a lire),
+    ou portant au moins une sortie sans lecture. La population jugee est tout ce
+    que pedagogy_density.py juge (below_threshold + ok, exemptions deja
+    soustraites). Le corps de l'Epic demande les carnets sous le plancher d'une
+    sous-serie, lectures faibles reecrites (« une sortie a une lecture ») : ne
+    viser que les sorties sans lecture laissait hors file, le 25/12, les carnets
+    sous 1200 dont chaque sortie a deja une lecture courte (Actuariat C#). Les ids
+    des sorties a lire suivent « sans-lecture= » et partent dans le message du
+    worker.
     Sans normalisation, la deconfliction ne soustrait RIEN et le groupement
     met toute la file dans la famille "dev" — mesure 18/09 sur le dry-run
     (333 libres, 0 soustrait).
@@ -619,18 +677,21 @@ def scan_pedagogy_density(wt):
     if not os.path.isfile(script):
         raise SystemExit("detecteur absent: %s" % script)
     data = json.loads(sh([sys.executable, script, "--json"], cwd=wt))
-    judged = (data.get("below_threshold") or []) + (data.get("ok") or [])
+    below = data.get("below_threshold") or []
+    judged = below + (data.get("ok") or [])
+    low = {_repo_relative(v["path"], wt) for v in below}
     found = {}
     for v in judged:
         path = _repo_relative(v["path"], wt)
         with open(os.path.join(wt, path), encoding="utf-8-sig") as fh:
             ids = uncovered_outputs(json.load(fh))
-        if ids:
-            found[path] = ["density=%s/%s cellules=%s sans-lecture=%s"
-                           % (v.get("density"), v.get("threshold"),
+        if ids or path in low:
+            found[path] = ["%sdensity=%s/%s cellules=%s sans-lecture=%s"
+                           % (FLOOR_MARK if path in low else "",
+                              v.get("density"), v.get("threshold"),
                               v.get("code_cells"), ",".join(ids))]
-    print("#13410: %d carnets juges, %d avec au moins une sortie sans lecture"
-          % (len(judged), len(found)))
+    print("#13410: %d carnets juges, %d sous le plancher, %d retenus"
+          % (len(judged), len(low), len(found)))
     return found
 
 
@@ -642,6 +703,25 @@ def uncovered_lines(chunk):
                        findings[0].split("sans-lecture=", 1)[1].replace(",", ", "))
         for path, findings in sorted(chunk.items())
         if findings and "sans-lecture=" in findings[0])
+
+
+def floor_lines(chunk, pinned):
+    """Le geste par carnet sous le plancher : reecrire, et ajouter seulement aux
+    sorties sans lecture d'un carnet non epingle (un insert decale les indices
+    d'une spec rust_conformance)."""
+    lines = []
+    for path, findings in sorted(chunk.items()):
+        name = path.rsplit("/", 1)[-1]
+        ids = findings[0].split("sans-lecture=", 1)[1]
+        if path in pinned:
+            lines.append("* %s : reecriture seule, AUCUNE cellule ajoutee "
+                         "(carnet epingle par une spec)" % name)
+        elif ids:
+            lines.append("* %s : reecriture, et une lecture a ajouter apres : %s"
+                         % (name, ids.replace(",", ", ")))
+        else:
+            lines.append("* %s : reecriture seule, aucune cellule ajoutee" % name)
+    return "\n".join(lines)
 
 
 def tellc_family(path):
@@ -807,6 +887,10 @@ CONTRACTS = {
             "branch_prefix": "wt/mistral-hint-"},
     13410: {"scan": scan_pedagogy_density, "payload": PAYLOAD_DENSITY,
             "family_fn": density_directory, "floor": 1, "max_files": 2,
+            # Carnets sous le plancher : mission de reecriture, un carnet par
+            # grain, en tete de file. `first` : dispatch ai-01 c0420 (Probas
+            # d'abord, puis ML/RL).
+            "floor_payload": PAYLOAD_DENSITY_FLOOR, "first": "Probas",
             # ROUVERT cote source le 2026-10-07 (frozen_campaigns.py :
             # "#13410 est ROUVERT par decision user (07/10)" ; l'umbrella
             # #11601 reste seul gele). Le drapeau `frozen` porte ici du 25/09
@@ -1557,11 +1641,14 @@ def subtract_underivable(free, contract, pinned):
     - carnet de `pinned`, seulement pour un contrat `cell_inserts` : la spec
       rust_conformance epingle des indices de cellule, un insert les decale et
       rougit main apres fusion. Les contrats d'edition en place (tables,
-      hierarchie, citations) ne changent pas le nombre de cellules.
+      hierarchie, citations) ne changent pas le nombre de cellules. Un carnet
+      sous le plancher (FLOOR_MARK) reste : sa mission reecrit sans inserer.
     """
     inserts = contract.get("cell_inserts")
     return {p: f for p, f in free.items()
-            if not p.endswith("_en.ipynb") and not (inserts and p in pinned)}
+            if not p.endswith("_en.ipynb")
+            and not (inserts and p in pinned
+                     and not str(f[0]).startswith(FLOOR_MARK))}
 
 
 def main():
@@ -1723,66 +1810,79 @@ def main():
               % (issue, len(found), len(free)))
         if not free:
             continue
-        planned = plan(free, contract.get("group", 1),
-                       floor=contract.get("floor"),
-                       max_files=contract.get("max_files"),
-                       group_fn=contract.get("family_fn"),
-                       famine=args.famine)
-        for name, ch in sorted(planned, key=lambda x: x[0]):
-            n_planned += 1
-            i = len(grains) + 1
-            slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:38]
-            prefix = contract.get("branch_prefix", "wt/mistral-")
-            # Un nom deja porte par une PR ouverte ou livree rend le grain
-            # INDISPATCHABLE : Prepare-Worktree rattache la branche existante
-            # seulement si elle n'a RIEN d'avance, sinon le tick le SKIP a chaque
-            # passage (mesure 25/09 : `g2-residu-petits-domaines` portait la
-            # branche d'une PR du 15/09, deja mergee -> grain neuf jamais parti).
-            # Le generateur connait deja les noms pris : il decale la generation
-            # au lieu d'emettre un nom brule.
-            gid, branch, wt = available_grain_name(
-                i, slug, prefix, args.wt_root, reserved_ids,
-                delivered | queue_branches | reserved_branches, reserved_worktrees)
-            reserved_ids.add(gid)
-            delivered.add(branch)
-            targets = "\n".join("- %s" % p for p, _ in sorted(ch.items()))
-            # Discriminant de generation (#3755) : wtHead part VIDE. Un grain
-            # neuf n'a jamais de worktree ici -- available_grain_name refuse
-            # tout chemin existant (os.path.lexists) -- donc aucune tete a
-            # capturer. Le feeder le renseigne quand il recale le grain sur
-            # une nouvelle base (Update-StaleGrainBase et balayage stale :
-            # wtHead = origin/main) ; tant qu'il est vide, le garde d'eviction
-            # de vibe-feeder.ps1 (`-and $g.wtHead`) ne s'arme pas.
-            # Ceci ne vaut que pour les grains NOUVEAUX : un grain reporte
-            # (keepable) garde son objet tel quel, wtHead rempli compris.
-            # FAMINE_BIN est un grain plan par plan(), pas un nom libre : le
-            # marqueur "famine" porte la provenance jusqu'au relais (note dans
-            # le payload, drapeau lisible dans la file).
-            is_famine = (name == FAMINE_BIN)
-            grains.append({
-                "id": gid, "issue": issue, "baseSha": base, "wtHead": "",
-                "worktree": wt, "branch": branch,
-                "payload": contract["payload"].format(
-                    gid=gid, base=base, targets=targets, worktree=wt, branch=branch,
-                    cells=uncovered_lines(ch) if "{cells}" in contract["payload"] else "")
-                + (FAMINE_PAYLOAD_NOTE if is_famine else ""),
-                **({"famine": True} if is_famine else {}),
-            })
-            n, k = n_findings(ch), len(ch)
-            ok = (n >= contract.get("floor", FLOOR)
-                  and k <= contract.get("max_files", MAX_FILES))
-            print("  %-42s findings=%-3d fichiers=%-3d %s"
-                  % (gid, n, k, "FAMINE" if is_famine else
-                     ("OK" if ok else "HORS CONTRAT")))
-        total += sum(n_findings(ch) for _, ch in planned)
+        low = {p: f for p, f in free.items()
+               if contract.get("floor_payload") and str(f[0]).startswith(FLOOR_MARK)}
+        batches = [(low, contract.get("floor_payload"), 1),
+                   ({p: f for p, f in free.items() if p not in low},
+                    contract.get("payload"), contract.get("max_files"))]
+        first = contract.get("first", "")
+        for subset, payload, max_files in batches:
+            if not subset:
+                continue
+            planned = plan(subset, contract.get("group", 1),
+                           floor=contract.get("floor"),
+                           max_files=max_files,
+                           group_fn=contract.get("family_fn"),
+                           famine=args.famine)
+            for name, ch in sorted(planned,
+                                   key=lambda x: (not x[0].startswith(first), x[0])):
+                n_planned += 1
+                i = len(grains) + 1
+                slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:38]
+                prefix = contract.get("branch_prefix", "wt/mistral-")
+                # Un nom deja porte par une PR ouverte ou livree rend le grain
+                # INDISPATCHABLE : Prepare-Worktree rattache la branche existante
+                # seulement si elle n'a RIEN d'avance, sinon le tick le SKIP a chaque
+                # passage (mesure 25/09 : `g2-residu-petits-domaines` portait la
+                # branche d'une PR du 15/09, deja mergee -> grain neuf jamais parti).
+                # Le generateur connait deja les noms pris : il decale la generation
+                # au lieu d'emettre un nom brule.
+                gid, branch, wt = available_grain_name(
+                    i, slug, prefix, args.wt_root, reserved_ids,
+                    delivered | queue_branches | reserved_branches, reserved_worktrees)
+                reserved_ids.add(gid)
+                delivered.add(branch)
+                targets = "\n".join("- %s" % p for p, _ in sorted(ch.items()))
+                # Discriminant de generation (#3755) : wtHead part VIDE. Un grain
+                # neuf n'a jamais de worktree ici -- available_grain_name refuse
+                # tout chemin existant (os.path.lexists) -- donc aucune tete a
+                # capturer. Le feeder le renseigne quand il recale le grain sur
+                # une nouvelle base (Update-StaleGrainBase et balayage stale :
+                # wtHead = origin/main) ; tant qu'il est vide, le garde d'eviction
+                # de vibe-feeder.ps1 (`-and $g.wtHead`) ne s'arme pas.
+                # Ceci ne vaut que pour les grains NOUVEAUX : un grain reporte
+                # (keepable) garde son objet tel quel, wtHead rempli compris.
+                # FAMINE_BIN est un grain plan par plan(), pas un nom libre : le
+                # marqueur "famine" porte la provenance jusqu'au relais (note dans
+                # le payload, drapeau lisible dans la file).
+                is_famine = (name == FAMINE_BIN)
+                grains.append({
+                    "id": gid, "issue": issue, "baseSha": base, "wtHead": "",
+                    "worktree": wt, "branch": branch,
+                    "payload": payload.format(
+                        gid=gid, base=base, targets=targets, worktree=wt, branch=branch,
+                        cells=(floor_lines(ch, pinned) if subset is low
+                               else uncovered_lines(ch) if "{cells}" in payload else ""))
+                    + (FAMINE_PAYLOAD_NOTE if is_famine else ""),
+                    **({"plancher": True} if subset is low else {}),
+                    **({"famine": True} if is_famine else {}),
+                })
+                n, k = n_findings(ch), len(ch)
+                ok = (n >= contract.get("floor", FLOOR)
+                      and k <= (max_files or MAX_FILES))
+                print("  %-42s findings=%-3d fichiers=%-3d %s"
+                      % (gid, n, k, "FAMINE" if is_famine else
+                         ("OK" if ok else "HORS CONTRAT")))
+            total += sum(n_findings(ch) for _, ch in planned)
     if n_planned == 0:
         print("aucun finding libre — file inchangee")
         return
+    grains.sort(key=lambda g: not g.get("plancher"))  # tri stable
 
     out = {
         "_comment": ("File de travail des grains Mistral Vibe (po-2025). Reconstruite par "
                      "scripts/scheduling/refresh-vibe-queue.py sur re-scan frais de %s : %d unites "
-                     "libres mesurees (findings, ou notebooks a sorties sans lecture pour #13410), %d tenues par "
+                     "libres mesurees (findings ; pour #13410, carnets sous le plancher ou a sorties sans lecture), %d tenues par "
                      "des PR ouvertes et %d claims sans PR (%s), planifiees en %d grain(s) dont la "
                      "taille est propre a chaque contrat. Les grains en vol non livres sont "
                      "conserves tels quels."
