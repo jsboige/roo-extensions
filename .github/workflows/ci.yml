@@ -759,6 +759,11 @@ jobs:
       - name: Run worker-iteration-log suite
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-iteration-log.Tests.ps1 -CI
+      # #5803: runs the real spawn-claude.ps1 under powershell.exe 5.1 and pwsh against a
+      # stub claude.cmd. Windows only, so ubuntu's unit-pester skips it.
+      - name: Run spawn-claude launch suite (#5803)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/spawn-claude.launch.Tests.ps1 -CI
       # #4097: the pre-delete guard (check_scheduled_task_safe_to_delete) decides whether a
       # scheduled task gets DELETED. Its lib cases are pure (synthetic objects, no real task
       # touched); the E2E block registers two throwaway user-level tasks and removes them in
