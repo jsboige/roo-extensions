@@ -104,7 +104,7 @@ Le Planificateur donne la priorite **7** a une tache qui n'en demande pas d'autr
 | Couche | Type de timeout | Configurable ? | Valeur courante | Source |
 |--------|-----------------|----------------|-----------------|--------|
 | **TBXark HTTP serveur (:9090)** | `http.Server{ReadTimeout, WriteTimeout, IdleTimeout, ReadHeaderTimeout}` | **NON** (upstream n'expose rien) | `0` (aucun) | [`http.go`](https://github.com/tbxark/mcp-proxy/blob/master/http.go) (lu sur `master` le 2026-08-11) : `&http.Server{Addr, Handler}` sans aucun champ timeout |
-| **TBXark client HTTP -> upstream** | `mcpServers.*.timeout` (time.Duration) | OUI | RSM `780000000000` (13 min), sk-agent `900000000000` (15 min) — **nombre JSON en nanosecondes** (#1357) | `config.go` `StreamableMCPClientConfig.Timeout` ; `client.go` `transport.WithHTTPTimeout(v.Timeout)` (streamable HTTP only, **pas stdio**) |
+| **TBXark client HTTP -> upstream** | `mcpServers.*.timeout` (duree) | OUI | RSM `"780s"` (13 min), sk-agent `"900s"` (15 min) — **chaine de duree** (base v1.8.0 epinglee, #5799) | `config.go` `StreamableMCPClientConfig.Timeout` ; `client.go` `transport.WithHTTPTimeout(v.Timeout)` (streamable HTTP only, **pas stdio**) |
 | **sparfenyuk HTTP serveur (:9091)** | uvicorn `timeout_keep_alive`, etc. | **NON** expose en JSON (uvicorn defaults) | `timeout_keep_alive=5s` (uvicorn default) | [`mcp_server.py`](https://github.com/sparfenyuk/mcp-proxy/blob/main/src/mcp_proxy/mcp_server.py) : `uvicorn.Config(starlette_app, host, port, log_level)` |
 | **sparfenyuk client HTTP -> upstream** | `mcpServers.*.timeout` (number) | OUI mais semantique non documentee | n/a (stdio-only dans notre config) | [`config_loader.py`](https://github.com/sparfenyuk/mcp-proxy/blob/main/src/mcp_proxy/config_loader.py) ne charge PAS le champ `timeout` — il l'ignore |
 | **IIS / ARR (po-2023, frontend)** | `connectionTimeout`, `activityTimeout` | OUI (IIS Manager + `web.config`) | **≥ 15 min** requis (echelle #1357) ; `timeout="00:30:00"` pose le 24/09 sur `skagents` et `mcp-tools` (IISManagement, relu par `appcmd`) | [`docker/README.md` ligne 153](../../../docker/README.md) |
@@ -118,8 +118,8 @@ Chaque couche coupe **avant** celle qui l'enveloppe, pour que l'erreur remonte d
 | Couche | Valeur |
 |---|---|
 | Budgets d'outils RSM (`tool-timeouts.ts`) | ≤ 12 min (`roosync_dashboard` 720 s) |
-| Hop TBXark → `roo-state-manager` | 13 min (`780000000000`) |
-| Hop TBXark → `sk-agent` | 15 min (`900000000000`) |
+| Hop TBXark → `roo-state-manager` | 13 min (`"780s"`) |
+| Hop TBXark → `sk-agent` | 15 min (`"900s"`) |
 | IIS/ARR (po-2023) | ≥ 15 min (30 min sur `skagents`/`mcp-tools` depuis le 24/09) |
 | Client Claude Code | 15 min |
 | Client Zoo (RSM, `install-mcps.ps1`) | 900 s |
@@ -127,9 +127,9 @@ Chaque couche coupe **avant** celle qui l'enveloppe, pour que l'erreur remonte d
 
 **Ecart sur le rang client NanoClaw (relu le 2026-12-01) :** la decision du 24/09 fixait ce client a 900 000 ms ([c.5820083752](https://github.com/jsboige/roo-extensions/issues/1357#issuecomment-5820083752)). La valeur livree est 600 000 ms pour `roo-state-manager`, soit **sous** le budget interne de `roosync_dashboard` (720 s) : un appel encore en cours a 10 min y est coupe par le client, sans le message de la garde interne. Depuis #4527 l'appelant n'attend plus la passe de condensation (`CONDENSE_DETACHED=1` par defaut), donc l'ecart ne mord que sur un chemin qui l'attend. A trancher sur #1357 : relever a 900 000 ms, ou acter 10 min.
 
-**Piege mesure le 2026-09-24 (ai-01) : la valeur est un nombre JSON de nanosecondes, jamais une chaine.** L'image TBXark deployee (2026-02-28) decode `timeout` comme un `time.Duration` Go. `"13m"` y fait crash-looper le proxy au chargement (`json: cannot unmarshal string into Go struct field MCPClientConfigV2.mcpServers.timeout of type time.Duration`). Le `"5m"` que ce template portait depuis #3083 etait donc une panne latente, invisible tant que personne ne copiait le template.
+**Piege, mesure le 2026-09-24 puis le 2026-12-25 (ai-01) : la forme de la valeur depend de la version de base, et les deux formes sont exclusives.** L'image TBXark deployee en 2026-02-28 (base v0.43.2) decodait `timeout` comme un `time.Duration` Go : `"13m"` y faisait crash-looper le proxy au chargement (`json: cannot unmarshal string into Go struct field MCPClientConfigV2.mcpServers.timeout of type time.Duration`) — le `"5m"` que ce template portait depuis #3083 etait une panne latente. La base v1.8.0 (publiee le 2026-12-10, celle du tag `:latest`, desormais la base **epinglee** du relais) fait l'inverse : `900000000000` est refuse (`duration must be a string like "30s", got 900000000000`). Depuis #5799 la valeur ecrite est donc une **chaine** (`"780s"`, `"900s"`), et le passage de la config live a cette forme est indissociable du rebuild de l'image.
 
-**Comportement mesure** (instance de test separee, meme image, hop sk-agent a 20 s) :
+**Comportement mesure** (2026-09-24, instance de test separee, image base v0.43.2, hop sk-agent a 20 s) :
 - valeur numerique acceptee, route `Connected` ;
 - un appel lent est coupe a **20,04 s** ; le client recoit une erreur JSON-RPC `-32603 transport error: unexpected nil response`, et le proxy logue `SSE stream error: context deadline exceeded` ;
 - la route **survit** a la coupure : l'appel suivant repond en 12 ms. Une session inactive depuis plus de 5× la valeur de timeout repond aussi. Aucun flux d'ecoute n'est coupe periodiquement.

@@ -25,7 +25,7 @@
       "headers": {
         "Authorization": "Bearer REPLACE_WITH_SK_AGENT_API_KEY"
       },
-      "timeout": 900000000000
+      "timeout": "900s"
     },
     "roo-state-manager": {
       "url": "http://host.docker.internal:9091/roo-state-manager/mcp",
@@ -33,7 +33,7 @@
       "headers": {
         "Authorization": "Bearer REPLACE_WITH_HOST_PROXY_TOKEN"
       },
-      "timeout": 780000000000
+      "timeout": "780s"
     }
   }
 }
