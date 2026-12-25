@@ -163,7 +163,7 @@ roosync_dashboard(action: "append", type: "workspace", tags: ["REPLY", "claude-i
 `ScheduleWakeup` est clampe a `[60, 3600]s` → ne PEUT PAS porter un cycle multi-heures ; le cron vit dans la **session interactive** (arbitrage 2026-08-18), la schtask `Claude-Executor-Cron` est **interdite**.
 
 ```
-# Executors roo-extensions — 06:41 et 16:41, heure de Paris (mandat user 2026-12-24) :
+# Executors roo-extensions — 06:41 et 16:41 (mandat user 2026-12-24) :
 CronCreate(cron: "41 6,16 * * *", prompt: "/executor", recurring: true)
 
 # ai-01 coordinateur : ligne canonique dans .claude/commands/coordinate.md § « Wakeup Cycle Cadence »
@@ -171,7 +171,7 @@ CronCreate(cron: "41 6,16 * * *", prompt: "/executor", recurring: true)
 ```
 
 - **L'asymetrie coordinateur / executeurs est l'etat voulu** — ne pas realigner. Historique : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md), [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md).
-- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster par timer adaptatif** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles = un jour et demi avant AUTO-STOP.
+- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster par timer adaptatif** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles, 1,5 jour avant AUTO-STOP.
 - **Override urgent : `[WAKE-CLAUDE]`** route `machine:workspace` (debut de ligne, dashboard append). **NE PAS** ajouter un `ScheduleWakeup` par-dessus.
 
 ### Inactivity Cap (#2185)
