@@ -50,9 +50,14 @@ docker compose up -d
 # Logs
 docker compose logs -f
 
-# Rebuild (apres MAJ code sk-agent ou requirements)
+# Rebuild du relais (apres MAJ de son Dockerfile ou de ses dependances)
 docker compose build --no-cache
 docker compose up -d --force-recreate
+
+# Apres tout remplacement du conteneur sk-agent (:8100) : redemarrer AUSSI le relais.
+# Il garde sa session MCP avec l'ancien conteneur et rend l'ancienne liste d'outils ;
+# chaque appel echoue en « Missing session ID » (mesure du 25/12/2026, #4085, #5757).
+docker restart myia-mcp-proxy
 
 # Restart (apres modification de config.json seulement)
 docker compose restart mcp-proxy
