@@ -606,34 +606,64 @@ Limites assumées, à lire avant de compter sur la forme :
 
 ---
 
-### Ce que l'organe DIT sans changer ce qu'il ferme (#5756, #5178, #5016 (c) — 25/12/2026)
+### Ce que l'organe DIT sans changer ce qu'il ferme (#5756, #5178, #5016 (c) — 25/12/2026, revu le 26/12)
 
 Deux avertissements de plus ; **aucun code de sortie ne bouge**, rien n'est rouvert.
 
 | Ligne | Ce qu'elle nomme | Ce que fait la lane |
 |---|---|---|
-| `WARN portee ecrite hors de sa ligne : NON LUE, fermeture de lane — [REPAIRED] <lane> <poste> : « <occurrence> »` (#5756) | un `scope:` / `portée:` écrit **derrière le jeton** (`[REPAIRED] scope: …`) ou dans une phrase. Il n'est **pas lu** : le `[REPAIRED]` redevient une déclaration de lane et ferme **toute** la lane — cas mesuré `myia-po-2025:CoursIA`, 24/12 18:02:05Z : deux escalades fermées pour une voulue | au prochain `[REPAIRED]`, écrire la portée sur **sa ligne** ; une escalade fermée par erreur se repose |
-| `WARN fermeture sans mesure : [REPAIRED] <lane> <poste> a ferme N escalade(s) …` (#5178) | un `[REPAIRED]` qui a fermé sans citer de valeur relevée **après** le geste | écrire une ligne `mesure a <heure UTC> : <valeur>` |
+| `WARN portee ecrite hors de sa ligne : NON LUE, fermeture de lane — [REPAIRED] <lane> <poste> : « <occurrence> »` (#5756) | un `scope:` / `portée:` écrit **derrière le jeton** (`[REPAIRED] scope: …`). Il n'est **pas lu** : le `[REPAIRED]` redevient une déclaration de lane et ferme **toute** la lane — cas mesuré `myia-po-2025:CoursIA`, 24/12 18:02:05Z : deux escalades fermées pour une voulue | au prochain `[REPAIRED]`, écrire la portée sur **sa ligne** ; une escalade fermée par erreur se repose |
+| `WARN fermeture sans mesure : [REPAIRED] <lane> <poste> a ferme N escalade(s) …` (#5178) | un `[REPAIRED]` qui a fermé sans citer de valeur relevée **après** le geste | écrire une ligne `mesure a <heure UTC> : <valeur>` — exemple : `mesure a 18:05Z : 42/42 sondes OK` |
 
-Une ligne `constats — portee-hors-ligne=N (dont K sur la ligne du jeton)
-fermetures-sans-mesure=M` précède la ligne de verdict (qui reste le dernier mot
-du rapport) ; en `--json`, les mêmes chiffres sont `inline_scope_repairs`,
-`inline_scope_on_token_line` et `closures_without_measurement`.
+**Ce qui porte une ligne, ce qui ne porte qu'un compte** (review ai-01 du
+25/12 — la passe complète gagnait 865 + 162 lignes par cycle, sur des messages
+que personne ne peut plus corriger) :
+
+- **Une portée lue fait tomber l'avertissement.** Si le même `[REPAIRED]`
+  porte **en outre** une ligne de portée **lue** (`scope: …` seule, indentation
+  ≤ 3 espaces), il **ne ferme pas toute la lane** : l'avertir « ferme toute la
+  lane » serait **faux**, et la lane qui le croit repose une escalade qui n'a
+  pas été fermée. Ces cas sont **comptés à part** (`portee-lue`), sans ligne.
+- **Une seule forme garde sa ligne** : l'écriture **sur la ligne du jeton**
+  (`[REPAIRED] scope: …`), parce qu'une escalade fermée par erreur se repose.
+  Les deux autres formes sont **comptées** : la portée **seule sur sa ligne
+  mais décorée** (indentation de 4 espaces et plus, puce de liste, chevron de
+  citation, code en ligne, emphase autour du mot — la lecture les refuse
+  aussi) et l'occurrence **dans une phrase** (souvent une citation).
+  Prix du motif, dit : `hors scope: …` dans une phrase est compté comme une
+  occurrence.
+- **La forme de la mesure est datée.** Les fermetures sans mesure ne sont
+  signalées par une ligne que si le `[REPAIRED]` a été posté **depuis
+  l'annonce de la forme** (23/12 01:32Z) : elle n'existait pas quand une
+  fermeture antérieure a été écrite, et l'avertir ne mesure aucune adoption.
+  Le **compteur garde le total**.
+- **La mesure se lit dans ses deux écritures d'heure** : `mesure a 18:05Z : …`
+  (l'heure seule — la forme que la *portée* apprend à la lane) comme
+  `mesure a 2026-12-25T18:05:00Z : …` (l'instant ISO complet) ; `mesure`,
+  `mesuré`, `mesurée`, `a`, `à`. Une lane qui obéit mot pour mot à
+  l'avertissement n'est plus avertie au passage suivant.
+
+Une ligne `constats — portee-hors-ligne=N (occurrences : K sur la ligne du
+jeton, D seule(s) sur sa ligne decoree(s), B dans le corps) portee-lue=I
+fermetures-sans-mesure=M (dont G depuis 2026-12-23)` précède la ligne de
+verdict (qui reste le dernier mot du rapport) ; en `--json`, les mêmes chiffres
+sont `inline_scope_repairs`, `inline_scope_on_token_line`,
+`inline_scope_decorated_line`, `inline_scope_in_body`,
+`inline_scope_with_marker_line`, `closures_without_measurement` et
+`closures_without_measurement_since` (avec `measure_form_announced`).
 Ce sont des **mesures**, pas des verdicts : elles décideront des suites
-#5756 (b) et #5178 (b). Le premier compte les `[REPAIRED]` qui portent une
-portée hors de sa ligne ; son « dont » isole la forme mesurée le 24/12 — la
-portée écrite **derrière le jeton** (`[REPAIRED] scope: …`), celle qu'une lane
-écrit en croyant bien faire. Une occurrence ailleurs dans le corps est souvent
-une **citation** (une lane qui explique ce qu'une autre portée faisait) : la
-ligne le dit (`ecrite ailleurs dans le corps`). Une prose qui parle de
-« portée » **sans valeur** n'est pas comptée.
+#5756 (b) et #5178 (b). `portee-hors-ligne` et `portee-lue` comptent des
+`[REPAIRED]` ; les trois formes du « occurrences » comptent des écritures ; le
+« dont G » ne compte que les fermetures postées depuis l'annonce de la forme.
+Une prose qui parle de « portée » **sans valeur** n'est pas comptée.
 
-Le WARN `portee sans cible` (#4990) nomme désormais **le** cas qui s'applique
-(#5016 (c)) — `Cas : portee vide` (la valeur ne nomme aucune cible),
-`Cas : cible mal formee` (une heure hors bornes, un `HH:MM` sans son `Z`,
-l'instant ISO complet, un `#N` d'un seul chiffre) ou `Cas : cible hors fenetre`
-(une cible bien formée, que rien de lu ne porte : elle a pu sortir de la fenêtre
-de lecture).
+Le WARN `portee sans cible` (#4990) nomme **le** cas qui s'applique
+(#5016 (c)) — **un seul** par valeur : `Cas : portee vide` (la valeur est vide),
+`Cas : texte libre sans cible` (du texte libre : 46 des 66 formes du tableau de
+#5016 du 05/12, chiffres de l'issue non remesurés), `Cas : cible mal formee` (une heure hors bornes, un
+`HH:MM` sans son `Z`, l'instant ISO complet, un `#N` d'un seul chiffre) ou
+`Cas : cible hors fenetre` (une cible bien formée, que rien de lu ne porte :
+elle a pu sortir de la fenêtre de lecture).
 
 ### `--lane machine:workspace` (#5232)
 
@@ -646,8 +676,17 @@ retard : <lane> (n), …` ; en `--json`, la clé
 propre y compris — la lane filtrée lit encore les échéances des autres. Un nom
 que rien de lu ne porte rend **`1`** (`lane inconnue` sur stderr), jamais un `0` :
 un `0` sur une lane jamais lue serait un faux « lane propre ». Sans l'option,
-rien ne change — pas de clé `lanes`. Un dashboard illisible rend toujours `1`,
+rien ne change **pour `--lane`** — pas de clé `lanes`, pas de ligne `flotte —` ;
+la ligne `constats — …`, elle, sort sur **toute** passe (elle porte les
+constats de la passe, pas le filtre). Un dashboard illisible rend toujours `1`,
 avec ou sans `--lane`.
+
+Avec `--ring`, un passage **filtré** ne poste **jamais** le résumé « rangé à
+part » (le lot n'a aucune panne réparable) : ce résumé ne nomme aucune lane et
+son empreinte est une constante par tranche — un passage filtré le posterait
+avec le compte de la seule lane filtrée, puis éteindrait le résumé de la
+**flotte** pour la tranche. Le résumé appartient à la passe de flotte (sans
+`--lane`) ; stderr le dit et l'échéance reste due.
 
 ---
 
