@@ -35,6 +35,14 @@ codebase_search(query: "test", workspace: "D:/path/to/workspace")
 # Si la réponse contient "collection_not_found", le workspace n'est pas indexé
 ```
 
+**Worktree ou sous-module sans collection propre** (#5825) : un chemin `workspace` qui est un
+worktree lié, ou un sous-module, est servi par la collection de son ancêtre git — le worktree
+principal du même dépôt, ou le superprojet qui le liste — restreinte au sous-arbre demandé. La
+réponse le dit : `collection_resolved_by: "git-ancestor"` et un bloc `workspace_redirect`
+(ancêtre servi, relation, préfixe). Les `file_path` restent relatifs au `workspace` demandé ; le
+corpus est celui de l'ancêtre (les fichiers propres à la branche du worktree n'y sont pas). Un
+simple sous-répertoire d'un dépôt n'est **pas** un ancêtre : passer la racine du dépôt.
+
 ### 3. Variables d'environnement configurées
 
 Dans `.env` du projet `roo-state-manager` :
