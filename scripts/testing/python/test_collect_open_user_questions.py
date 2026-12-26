@@ -5498,5 +5498,155 @@ class SeatGestures(unittest.TestCase):
         self.assertEqual(self.data(path)["seat_gestures"], [])
 
 
+class Volet8QidAlias(unittest.TestCase):
+    """#5810 — la tête d'identifiant admet un ALIAS.
+
+    Mesuré sur le `global` (myia-po-2023:vllm, entrée du 22/12) :
+    `**Q19 / Z16 — répondue le 21/12**` — la réponse datée collée à
+    l'identifiant n'était plus « en tête » (l'alias sortait de la tête) :
+    la question était lue OUVERTE alors que son entrée la dit répondue
+    (2 lues pour 1 annoncée). Avec ` + `, la ligne était prise pour un
+    récapitulatif de plusieurs questions et la question SORTAIT DE LA VUE
+    sans rien dire.
+
+    Un alias est un jeton qui n'est PAS un Qid (`Z16`) : un titre à DEUX
+    Qid (`**Q82 + Q84 + … = une fenêtre UAC**`) reste un récapitulatif et
+    ne pose aucune question (famille hors périmètre, cf. l'issue).
+
+    Une ligne du tableau de l'issue par test. La garde de la note d'écart
+    est vérifiée sur la ligne SANS date : l'écart y est réel (2 lues pour
+    1 annoncée) — la note doit toujours s'allumer.
+    """
+
+    NOW_5810 = "2026-12-23T06:00:00Z"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def dashboard(self, name, text):
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def data(self, *paths):
+        argv = []
+        for path in paths:
+            argv += ["--dashboard-file", str(path)]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(argv + ["--now", self.NOW_5810, "--json"])
+        self.assertEqual(code, 0)
+        return json.loads(out.getvalue())
+
+    def entry(self, second_line=None, declaration=None, body=None):
+        """L'entrée de la lane mesurée : Q18 ouverte + la seconde ligne."""
+        if declaration is None:
+            declaration = ("[ASK-USER] myia-po-2023:vllm — 22/12 : une question "
+                           "ouverte, une répondue.")
+        if body is None:
+            body = ("- **Q18 (ouverte depuis le 07/12, 16 j)** — La carte de "
+                    "l'embedder occupe 13 428 Mio, au-dessus du seuil.\n"
+                    "- " + second_line + " : le coordinateur rapporte la réponse "
+                    "« Ok pour a) » sur le Doc du mainteneur.\n")
+        path = self.dashboard("global.md", (
+            "### [2026-12-22T19:51:50.000Z] myia-po-2023|vllm\n"
+            "[tags: ASK-USER]\n\n" + declaration + "\n\n" + body))
+        return self.data(path)["lanes"][0]
+
+    @staticmethod
+    def states(lane):
+        return [(question["qid"], question["state"])
+                for question in lane["questions"]]
+
+    # --- une ligne du tableau de l'issue par test --------------------------
+
+    def test_the_measured_line_is_read_closed_and_keeps_its_alias(self):
+        # Ligne RÉELLE du 22/12 (`po2023-vllm-ask-20261222t1955z`) : l'écart
+        # « 2 lues pour 1 annoncées » venait de l'organe, pas de l'entrée.
+        lane = self.entry("**Q19 / Z16 — répondue le 21/12**")
+        self.assertEqual(self.states(lane), [("Q18", "open"), ("Q19", "closed")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["question_count_closed"], 1)
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        # L'alias est conservé : la question porte le PREMIER identifiant,
+        # l'alias reste lisible dans son texte.
+        [question] = [q for q in lane["questions"] if q["qid"] == "Q19"]
+        self.assertIn("Z16", question["question_text"])
+        self.assertIn("Z16", question["excerpt"])
+
+    def test_the_qid_alone_is_unchanged(self):
+        # Ligne 2 du tableau : rien à changer, la réponse datée en tête ferme
+        # déjà la question.
+        lane = self.entry("**Q19 — répondue le 21/12**")
+        self.assertEqual(self.states(lane), [("Q18", "open"), ("Q19", "closed")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_the_parenthesised_alias_is_unchanged(self):
+        # Ligne 3 du tableau : `Q19 (Z16)` — l'alias en parenthèse.
+        lane = self.entry("**Q19 (Z16) — répondue le 21/12**")
+        self.assertEqual(self.states(lane), [("Q18", "open"), ("Q19", "closed")])
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_the_plus_alias_stays_in_the_view(self):
+        # Ligne 4 du tableau : AVANT le correctif, Q19 était ABSENTE de la
+        # vue (prise pour un récapitulatif) — la question sortait sans rien
+        # dire. Elle y reste, close.
+        lane = self.entry("**Q19 + Z16 — répondue le 21/12**")
+        self.assertEqual(self.states(lane), [("Q18", "open"), ("Q19", "closed")])
+        self.assertEqual(lane["question_count_open"], 1)
+        self.assertEqual(lane["question_count_closed"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+        [question] = [q for q in lane["questions"] if q["qid"] == "Q19"]
+        self.assertIn("Z16", question["question_text"])
+
+    def test_an_alias_without_a_date_closes_nothing(self):
+        # Ligne 5 du tableau : l'alias seul ne ferme pas — sans date, la
+        # question reste ouverte, et l'écart est RÉEL : la note d'écart doit
+        # toujours s'allumer (garde inchangée).
+        lane = self.entry("**Q19 / Z16 — répondue**")
+        self.assertEqual(self.states(lane), [("Q18", "open"), ("Q19", "open")])
+        self.assertEqual(lane["question_count_open"], 2)
+        self.assertEqual(lane["announced_open"], 1)
+        self.assertEqual(lane["declaration_notes"],
+                         ["2 question(s) lue(s) pour 1 annoncée(s) — écart à examiner"])
+
+    # --- les gardes voisines ----------------------------------------------
+
+    def test_a_title_with_two_qids_stays_a_recapitulation(self):
+        # Famille hors périmètre (volet 4) : un titre qui nomme DEUX Qids
+        # reste un récapitulatif et ne pose aucune question.
+        lane = self.entry("**Q82 + Q84 + … = une seule fenêtre UAC**")
+        self.assertEqual(self.states(lane), [("Q18", "open")])
+        self.assertEqual(lane["question_count_open"], 1)
+
+    def test_the_alias_in_a_titled_declaration_is_read_closed(self):
+        # Chemin de la DÉCLARATION : le titre en gras porte l'alias.
+        lane = self.entry(
+            declaration=("[ASK-USER] myia-po-2023:vllm — **Q19 / Z16 — "
+                         "répondue le 21/12** : le coordinateur rapporte la "
+                         "réponse « Ok pour a) »."),
+            body="")
+        self.assertEqual(self.states(lane), [("Q19", "closed")])
+        self.assertEqual(lane["question_count_closed"], 1)
+        self.assertEqual(lane["declaration_notes"], [])
+
+    def test_the_head_admits_an_alias_but_not_a_second_qid(self):
+        # La tête : l'alias entre, un second Qid n'entre pas (le titre à
+        # deux Qids reste un récapitulatif).
+        self.assertTrue(couq.CLOSED_HINT_RE.search("/ Z16 — répondue le 21/12"))
+        self.assertTrue(couq.CLOSED_HINT_RE.search(
+            "Q19 / Z16 — répondue le 21/12"))
+        self.assertTrue(couq.CLOSED_HINT_RE.search(
+            "Q19 + Z16 — répondue le 21/12"))
+        self.assertFalse(couq.CLOSED_HINT_RE.search(
+            "Q19 / Q84 — répondue le 21/12"))
+        self.assertFalse(couq.CLOSED_HINT_RE.search(
+            "Q19 / C-42 — répondue le 21/12"))
+        # Le récapitulatif garde son refus.
+        self.assertTrue(couq.RECAP_NEXT_QID_RE.match("+ Q84 + …"))
+
+
 if __name__ == "__main__":
     unittest.main()
