@@ -122,6 +122,7 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 - **La liste des configurations vivantes couvre les formes nommées ci-dessus**, pas toute configuration vivante possible : un fichier lu par un service sous un autre nom est traité comme une trace.
 - **Une valeur citée qui contient ` #`, suivie d'un commentaire, n'est pas lue** : `CLE="<valeur> #<fin>" # note` sort `[CLEAN]` (constat 3 de po-2023, rx#5183) ; sans le commentaire, la valeur est trouvée. Retirer le commentaire de la ligne du trousseau (phase 2).
 - **Un dépôt nu est reconnu par sa disposition ou par git** : un dépôt nu qui n'a ni `HEAD`, ni `objects/`, ni `refs/` à sa racine, et que git refuse de lire (propriétaire douteux, `safe.directory`), serait lu « hors dépôt ».
+- **En amont des traces**, le hook `user-words-journal.js` reprend les listes de l'organe — parité de `SECRET_LIKE_NAME`, `DEFAULT_SECRET_NAMES`, `URL_SECRET_PARAMS` et `MIN_SECRET_LEN` assertée par sa suite — et masque les formes de secret avant d'écrire le journal des paroles du user et avant de le réinjecter ([#5846](user-words-journal.md#secrets-are-masked-5846)). L'organe reste la voie d'une valeur **connue** : trousseau, `-Apply`.
 
 ## Mesure
 

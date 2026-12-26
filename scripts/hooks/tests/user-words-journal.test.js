@@ -730,5 +730,186 @@ check("#5829 le plafond compte les transcripts a rattraper : 3 par demarrage", t
 cuStart(cuK0, cuKo, { USER_WORDS_CATCHUP_MAX_FILES: "3" });
 check("#5829 ... et les 2 autres au demarrage suivant", texts(cuKo.J).length === 5, "got " + texts(cuKo.J).length);
 
+// --- #5846 : une valeur a la forme d'un secret n'entre ni au journal ni au rappel ----
+// Mesure ai-01 23/12 : une cle tapee par le user a ete journalisee en clair, puis
+// reinjectee a chaque demarrage pendant 7 j. Le hook garde les paroles, pas les
+// secrets. Les listes sont celles de scripts/security/redact-local-traces.py
+// (parite assertee ci-dessous), les formes sont les siennes plus la cle de
+// licence ; seule la VALEUR est remplacee, par <secret masqué>.
+const MASK = "<secret masqué>";
+const FAKE = [
+  "sk-ant-FAKE000000000000000000000000fake00",
+  "https://hooks.example.com/T000/B000/FAKE00000000",
+  "FAKEpass123",
+  "FAKESIGNATURE123",
+  "ABCDE-FAKE1-KLMNO-PQRST-UVWXY",
+  "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7FAKE",
+  "0123abcd4567ef89deadbeef00112233",
+];
+const SYN =
+  "Recap pour ce soir : la cle est ANTHROPIC_API_KEY=" + FAKE[0] + ", le webhook est " +
+  "export NOTIFICATION_WEBHOOK_URL=\"" + FAKE[1] + "\" # prod, le store est " +
+  "postgres://roo:" + FAKE[2] + "@localhost:5432/store?sslmode=require, le lien https://api.example.com/v1?sig=" + FAKE[3] + "&x=1, " +
+  "la licence " + FAKE[4] + ", le commit 1291d4bbd32d9bec31ad692807a807dce93f9491 (PR #5841, issue #5846), " +
+  "le worktree wt-worker-myia-ai-01-20261226-234429, la session 8cc9de8a-1234-4abc-9def-0123456789ab, " +
+  "le fichier D:\\roo-extensions\\scripts\\hooks\\user-words-journal.js, et la cle PEM :\n" +
+  "-----BEGIN PRIVATE KEY-----\n" + FAKE[5] + "\n-----END PRIVATE KEY-----\n" +
+  "Le recu colle (cas mesure le 23/12) :\n" +
+  "Order: 12345678\nLicense Keys:\n  Pro Edition – AcmeSoft\n  " + FAKE[6] + "\nTotal: $99\n" +
+  "Est-ce que tu peux faire la passation, peut-etre avant le rendez-vous d'aujourd'hui ?";
+const WANT =
+  "Recap pour ce soir : la cle est ANTHROPIC_API_KEY=" + MASK + ", le webhook est " +
+  "export NOTIFICATION_WEBHOOK_URL=\"" + MASK + "\" # prod, le store est " +
+  "postgres://roo:" + MASK + "@localhost:5432/store?sslmode=require, le lien https://api.example.com/v1?sig=" + MASK + "&x=1, " +
+  "la licence " + MASK + ", le commit 1291d4bbd32d9bec31ad692807a807dce93f9491 (PR #5841, issue #5846), " +
+  "le worktree wt-worker-myia-ai-01-20261226-234429, la session 8cc9de8a-1234-4abc-9def-0123456789ab, " +
+  "le fichier D:\\roo-extensions\\scripts\\hooks\\user-words-journal.js, et la cle PEM :\n" +
+  MASK + "\n" +
+  "Le recu colle (cas mesure le 23/12) :\n" +
+  "Order: 12345678\nLicense Keys:\n  Pro Edition – AcmeSoft\n  " + MASK + "\nTotal: $99\n" +
+  "Est-ce que tu peux faire la passation, peut-etre avant le rendez-vous d'aujourd'hui ?";
+
+// (1) Le VRAI hook, sur un message de synthese qui porte une fausse cle de chaque forme.
+const d11 = fs.mkdtempSync(path.join(os.tmpdir(), "uwj11-"));
+const t11 = path.join(d11, "s.jsonl");
+const J11 = path.join(d11, "memory", "j.jsonl");
+const S11 = path.join(d11, "memory", "j.state.json");
+const D11 = path.join(d11, "memory", "j.done.json");
+const ENV11 = { USER_WORDS_JOURNAL: J11, USER_WORDS_STATE: S11, USER_WORDS_DONE: D11 };
+fs.writeFileSync(t11, L({ type: "user", uuid: "sec1", timestamp: now, origin: { kind: "human" }, message: { content: SYN } }));
+r = run("Stop", { transcript_path: t11 }, ENV11);
+const j11 = texts(J11);
+check("#5846 Stop exits 0 on a message that carries secrets", r.code === 0 && r.out === "", "exit=" + r.code);
+check("#5846 the journal carries the marker where each key was, and not one other character changed", j11.length === 1 && j11[0] === WANT, JSON.stringify(j11[0]));
+check("#5846 no fake value survives in the journal file", FAKE.every((v) => !fs.readFileSync(J11, "utf8").includes(v)), FAKE.filter((v) => fs.readFileSync(J11, "utf8").includes(v)).length + " survivor(s)");
+const start11 = () => run("SessionStart", { source: "startup", transcript_path: t11 }, ENV11);
+const ctxOf = (rr) => {
+  try {
+    return JSON.parse(rr.out).hookSpecificOutput.additionalContext;
+  } catch (e) {
+    return "";
+  }
+};
+r = start11();
+let ctx11 = ctxOf(r);
+check("#5846 SessionStart exits 0", r.code === 0, "exit=" + r.code);
+check("#5846 the re-injected context carries the marker, the rest verbatim", ctx11.includes(WANT), JSON.stringify(ctx11));
+check("#5846 no fake value reaches the context", FAKE.every((v) => !ctx11.includes(v)) && (ctx11.replace(/masked as <secret masqué>, /, "").match(/<secret masqué>/g) || []).length === 7, (ctx11.match(/<secret masqué>/g) || []).length + " marker(s)");
+
+// (2) Une entree deja ecrite en clair (journal d'avant) : masquee au rappel, journal non reecrit.
+const OLD = "ancienne entree : GITHUB_TOKEN=ghp_FAKE000000000000000000000000fake00 et le reste du texte.";
+fs.appendFileSync(J11, JSON.stringify({ ts: now, session_id: "s0", key: "old1", text: OLD }) + "\n");
+const before11 = fs.readFileSync(J11);
+r = start11();
+ctx11 = ctxOf(r);
+check(
+  "#5846 an entry written before, in cleartext, is masked at recall",
+  r.code === 0 && ctx11.includes("GITHUB_TOKEN=" + MASK + " et le reste du texte.") && !ctx11.includes("ghp_FAKE"),
+  JSON.stringify(ctx11)
+);
+check("#5846 ... and the journal file is not rewritten", Buffer.compare(before11, fs.readFileSync(J11)) === 0);
+spawnSync(process.execPath, [HOOK, "--mark-done", "old1", "--journal", J11, "--date", "2026-12-26", "--session", "s0", "--proof", "PR jsboige/roo-extensions#5846"], { encoding: "utf8" });
+ctx11 = ctxOf(start11());
+const done11 = ctx11.split("\n").find((l) => l.startsWith("- déjà fait le"));
+check("#5846 a marked entry is masked too, on its one line", !!done11 && done11.includes("GITHUB_TOKEN=" + MASK + " et le reste du texte."), JSON.stringify(done11));
+
+// (3) Temoins par forme, et contre-epreuves : un SHA, un numero d'issue, un chemin,
+// un identifiant de session, une date, un modele ne sont pas des secrets.
+let hook = {};
+try {
+  hook = require(HOOK);
+} catch (e) {
+  hook = {};
+}
+const mask = typeof hook.maskSecrets === "function" ? hook.maskSecrets : (t) => t;
+const CASES = [
+  ["assignment NAME=VALUE", "API_KEY=abcdefgh123456", "API_KEY=" + MASK],
+  ["assignment quoted, export, note kept", "export GITHUB_TOKEN='ghp_abcdefghijklmnopqrstuvwxyz01' # prod", "export GITHUB_TOKEN='" + MASK + "' # prod"],
+  ["assignment: trailing punctuation kept", "(voir ANTHROPIC_API_KEY=sk-ant-abcdefghijklmnopqrstuvwxyz01). Suite.", "(voir ANTHROPIC_API_KEY=" + MASK + "). Suite."],
+  ["assignment: another URL parameter is not swallowed", "?token=abcdefghijklmnop&x=1", "?token=" + MASK + "&x=1"],
+  ["assignment with spaces around = (pasted YAML, code)", "api_key = \"sk-ant-abcdefghijklmnopqrstuvwxyz01\"", "api_key = \"" + MASK + "\""],
+  ["a comparison is not an assignment", "if (password == \"CorrectHorse2019\") return;", "if (password == \"CorrectHorse2019\") return;"],
+  ["label on the line: Password: …", "Password: CorrectHorse2019", "Password: " + MASK],
+  ["label with JSON quotes and comma", "\"api_key\": \"abcdefgh123456\",", "\"api_key\": \"" + MASK + "\","],
+  ["label, then the words after it (Authorization: Bearer …)", "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.FAKEsignatureFAKE", "Authorization: Bearer " + MASK],
+  ["label left empty, value on the next lines (the licence receipt of 23/12)", "License Keys:\n  Pro Edition – AcmeSoft\n  0123abcd4567ef89deadbeef00112233\nTotal: $99", "License Keys:\n  Pro Edition – AcmeSoft\n  " + MASK + "\nTotal: $99"],
+  ["label block: a path, an e-mail, a UUID, a commit SHA are not taken", "Secret:\n  /etc/ssl/certs/ca.pem\n  jean.dupont@example.org\n  8cc9de8a-1234-4abc-9def-0123456789ab\n  1291d4bbd32d9bec31ad692807a807dce93f9491", "Secret:\n  /etc/ssl/certs/ca.pem\n  jean.dupont@example.org\n  8cc9de8a-1234-4abc-9def-0123456789ab\n  1291d4bbd32d9bec31ad692807a807dce93f9491"],
+  ["label block closes at a blank line", "Secret:\n  abcdefgh1234\n\n  abcdefgh1234 est hors bloc", "Secret:\n  " + MASK + "\n\n  abcdefgh1234 est hors bloc"],
+  ["label block: a word without a digit is not a key", "Token:\n  AcmeSoft ProEdition", "Token:\n  AcmeSoft ProEdition"],
+  ["standard name NOTIFICATION_WEBHOOK_URL", "NOTIFICATION_WEBHOOK_URL=https://hooks.example.com/services/FAKE0000", "NOTIFICATION_WEBHOOK_URL=" + MASK],
+  ["dsn password", "postgres://roo:s3cretP4ss@db:5432/store", "postgres://roo:" + MASK + "@db:5432/store"],
+  ["https password", "https://alice:FAKEpass99@example.com/x", "https://alice:" + MASK + "@example.com/x"],
+  ["url parameter sig=", "https://api.example.com/v1?sig=ZmFrRXNpZ25hdHVyZQ&x=1", "https://api.example.com/v1?sig=" + MASK + "&x=1"],
+  ["license key 5x5", "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY", MASK],
+  ["license key with three groups", "ABCD-EFGH-IJKL", MASK],
+  ["license key 4x4, digits and letters, lowercase", "a1b2-c3d4-e5f6-g7h8", MASK],
+  ["license key: a chain of lowercase words is not a key", "porte-manteau-rouge-vert", "porte-manteau-rouge-vert"],
+  ["license key: a digits-only identifier is not a key", "20261226-234429-000001", "20261226-234429-000001"],
+  ["license key after a non-secret name", "LICENSE=ABCDE-FGHIJ-KLMNO-PQRST-UVWXY", "LICENSE=" + MASK],
+  ["pem block", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----", MASK],
+  ["pem block without its END (truncated entry)", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA", MASK],
+  // ... et ce qui ne change pas d'un caractere
+  ["short value under MIN_SECRET_LEN (organ's rule)", "PORT=3000 KEY=abc USER=me", "PORT=3000 KEY=abc USER=me"],
+  ["label without KEY/TOKEN/SECRET/...", "Order: 12345678\nDate: December 23, 2026\nSubtotal: $99", "Order: 12345678\nDate: December 23, 2026\nSubtotal: $99"],
+  ["a time-stamped log line is not a label", "12:34:56 INFO worker started", "12:34:56 INFO worker started"],
+  // Les 9 faux positifs du rejeu du 26/12 (3 100 entrees de ce siege) : la
+  // liste de l'organe lue sur une phrase francaise prend `passe`, `passer`,
+  // `passation`, `authentifie` pour des secrets.
+  ["prose: « ce qui se passe: » n'est pas un libelle", "Q125 — Ecoute a l'aveugle. Ce qui se passe: Mathilde a ecoute les trois voix et juge la voix B parfaite.", "Q125 — Ecoute a l'aveugle. Ce qui se passe: Mathilde a ecoute les trois voix et juge la voix B parfaite."],
+  ["prose: une phrase avant https: n'est pas un libelle", "Bonjour, j'ai laisse passe https://example.org/redescentes mais pour 2 ou 3 d'entre elles", "Bonjour, j'ai laisse passe https://example.org/redescentes mais pour 2 ou 3 d'entre elles"],
+  ["prose: « authentifie » dans une phrase", "tu veux bien que je t'authentifie sur https://example.com/login ? Je dois m'absenter", "tu veux bien que je t'authentifie sur https://example.com/login ? Je dois m'absenter"],
+  ["prose: un sujet numerote n'est pas un libelle", "2. Passer du local au global: comment des proprietes locales produisent une structure globale", "2. Passer du local au global: comment des proprietes locales produisent une structure globale"],
+  ["bloc: un identifiant a tirets seul apres un sujet n'est pas une cle", "reprise apres passation:\nhandover-myia-ai-01-roo-extensions", "reprise apres passation:\nhandover-myia-ai-01-roo-extensions"],
+  ["name without KEY/TOKEN/SECRET/...", "EDITOR=notepad-plus-plus et PATH=/usr/local/bin:/usr/bin", "EDITOR=notepad-plus-plus et PATH=/usr/local/bin:/usr/bin"],
+  ["commit SHA, short SHA", "commit 1291d4bbd32d9bec31ad692807a807dce93f9491, lu sur 86720a7c", "commit 1291d4bbd32d9bec31ad692807a807dce93f9491, lu sur 86720a7c"],
+  ["issue and PR numbers", "#5846 ferme par PR #5841", "#5846 ferme par PR #5841"],
+  ["windows path and worktree name", "D:\\roo-extensions\\.claude\\worktrees\\wt-worker-myia-ai-01-20261226-234429", "D:\\roo-extensions\\.claude\\worktrees\\wt-worker-myia-ai-01-20261226-234429"],
+  ["posix path", "/home/myia/.claude/projects/d--roo-extensions/memory/user-words-journal.jsonl", "/home/myia/.claude/projects/d--roo-extensions/memory/user-words-journal.jsonl"],
+  ["session identifier (UUID)", "session 8cc9de8a-1234-4abc-9def-0123456789ab", "session 8cc9de8a-1234-4abc-9def-0123456789ab"],
+  ["date, time, model, version", "2026-12-26 a 23:44:29Z, claude-haiku-4-5-20251001, Claude Code 2.1.301", "2026-12-26 a 23:44:29Z, claude-haiku-4-5-20251001, Claude Code 2.1.301"],
+  ["trailers", "Co-Authored-By: Claude Code <noreply@anthropic.com>\nLane: myia-ai-01:roo-extensions", "Co-Authored-By: Claude Code <noreply@anthropic.com>\nLane: myia-ai-01:roo-extensions"],
+  ["url without password", "https://github.com/jsboige/roo-extensions/pull/5841 et http://example.com:8080/@user", "https://github.com/jsboige/roo-extensions/pull/5841 et http://example.com:8080/@user"],
+  ["long value under a name that says nothing", "https://example.com/?id=abcdefghijkl", "https://example.com/?id=abcdefghijkl"],
+  ["short token parameter (organ's rule)", "https://x.example/?token=abc123", "https://x.example/?token=abc123"],
+  ["hyphenated French words", "est-ce que tu peux, peut-etre, le rendez-vous d'aujourd'hui", "est-ce que tu peux, peut-etre, le rendez-vous d'aujourd'hui"],
+  ["the marker itself", "ANTHROPIC_API_KEY=" + MASK + " et ?sig=" + MASK, "ANTHROPIC_API_KEY=" + MASK + " et ?sig=" + MASK],
+];
+for (const [label, input, expected] of CASES) {
+  const got = mask(input);
+  check("#5846 mask: " + label, got === expected, JSON.stringify(got));
+}
+check("#5846 mask is idempotent", mask(WANT) === WANT && mask(mask(SYN)) === WANT, JSON.stringify(mask(WANT)));
+
+// (4) Parite avec l'organe : une seule liste, la sienne.
+const ORGAN = path.join(__dirname, "..", "..", "security", "redact-local-traces.py");
+let py = "";
+try {
+  py = fs.readFileSync(ORGAN, "utf8");
+} catch (e) {
+  /* the parity checks below say it */
+}
+const pySet = (name) => {
+  const m = py.match(new RegExp("^" + name + "\\s*=\\s*frozenset\\(\\{([^}]*)\\}\\)", "m"));
+  return m ? Array.from(m[1].matchAll(/"([^"]+)"/g), (x) => x[1]).sort() : null;
+};
+const pyAlt = py.match(/^SECRET_LIKE_NAME\s*=\s*re\.compile\(\s*r"\(([^"]+)\)"/m);
+const pyMin = py.match(/^MIN_SECRET_LEN\s*=\s*(\d+)/m);
+check(
+  "#5846 parity: the evocative names are the organ's, in its order",
+  !!pyAlt && !!hook.SECRET_LIKE_NAME && pyAlt[1] === hook.SECRET_LIKE_NAME.source && hook.SECRET_LIKE_NAME.flags === "i",
+  "organ=" + (pyAlt ? pyAlt[1] : "absent") + " hook=" + (hook.SECRET_LIKE_NAME ? hook.SECRET_LIKE_NAME.source + "/" + hook.SECRET_LIKE_NAME.flags : "absent")
+);
+check(
+  "#5846 parity: the standard names are the organ's",
+  JSON.stringify(pySet("DEFAULT_SECRET_NAMES")) === JSON.stringify(hook.DEFAULT_SECRET_NAMES ? Array.from(hook.DEFAULT_SECRET_NAMES).sort() : null),
+  "organ=" + JSON.stringify(pySet("DEFAULT_SECRET_NAMES")) + " hook=" + JSON.stringify(hook.DEFAULT_SECRET_NAMES ? Array.from(hook.DEFAULT_SECRET_NAMES) : null)
+);
+check(
+  "#5846 parity: the secret parameters of a URL are the organ's",
+  JSON.stringify(pySet("URL_SECRET_PARAMS")) === JSON.stringify(hook.URL_SECRET_PARAMS ? Array.from(hook.URL_SECRET_PARAMS).sort() : null),
+  "organ=" + JSON.stringify(pySet("URL_SECRET_PARAMS")) + " hook=" + JSON.stringify(hook.URL_SECRET_PARAMS ? Array.from(hook.URL_SECRET_PARAMS) : null)
+);
+check("#5846 parity: the minimum length is the organ's", !!pyMin && hook.MIN_SECRET_LEN === Number(pyMin[1]), "organ=" + (pyMin ? pyMin[1] : "absent") + " hook=" + hook.MIN_SECRET_LEN);
+
 console.log(failures ? "\n" + failures + " FAIL" : "\nall green");
 process.exit(failures ? 1 : 0);
