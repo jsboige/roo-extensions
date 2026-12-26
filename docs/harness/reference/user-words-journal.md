@@ -1,7 +1,7 @@
 # user-words-journal — what the user said survives the session
 
 **Script:** [`scripts/hooks/user-words-journal.js`](../../../scripts/hooks/user-words-journal.js)
-**Tests:** [`scripts/hooks/tests/user-words-journal.test.js`](../../../scripts/hooks/tests/user-words-journal.test.js) (53 assertions, run in CI, static job)
+**Tests:** [`scripts/hooks/tests/user-words-journal.test.js`](../../../scripts/hooks/tests/user-words-journal.test.js) (75 assertions, run in CI, static job)
 **Origin:** user, 20/10/2026.
 - « si tu n'as pris aucune note de tout ce que je t'ai dit entre hier et aujourd'hui, c'est comme si je pissais dans un violon car tu auras tout oublié demain »
 - « un resserrage de harnais pour lutter non pas seulement contre l'entropie, mais aussi sur l'amnésie systémique »
@@ -19,7 +19,7 @@ Measured on ai-01, 18-20/10, one coordinator session: 13 compactions, 16 human m
 | Event | Role |
 |---|---|
 | `Stop`, `PreCompact` (and `SessionEnd` if wired) | **capture**: incremental scan of the transcript from a stored byte offset; every entry marked `origin.kind == "human"` is appended verbatim to the journal |
-| `SessionStart` (`startup`, `resume`, `clear`, `compact`) | **recall**: last 7 days of the journal, chronological, injected as `additionalContext` (budget 8000 characters, newest kept, overflow named) |
+| `SessionStart` (`startup`, `resume`, `clear`, `compact`) | **catch-up**, then **recall**: the transcripts of the project folder that lagged behind are caught up first (#5829), then the last 7 days of the journal are injected as `additionalContext` (budget 8000 characters, newest kept, overflow named) |
 
 Two transcript shapes carry human words. Both were measured on 20/10, Claude Code 2.1.301:
 - `type:"user"` with `origin.kind:"human"` is a typed prompt;
@@ -38,6 +38,23 @@ A typed slash command is kept as `/cmd args` only when it has arguments.
 - `user-words-journal.jsonl`: one line per message, `{ts, session_id, key, text}`;
 - `user-words-journal.state.json`: byte offset per transcript, plus the last 2000 seen keys used for dedup;
 - `user-words-journal.done.json`: marks of one-off instructions already executed, `{<key>: {date, session, proof}}` (#5516, optional — absent means no mark).
+
+## Catch-up at session start (#5829)
+
+**The defect it closes.** The capture is bound to the transcript of the running session (`capture()` reads `payload.transcript_path` from `state.offsets[tp]`), and the capture events wired in `settings.template.json` are `Stop` and `PreCompact` — `SessionEnd` is not wired anywhere. A session that ends **during** a turn (window closed, process killed) fires none of them: its offset stays behind, or the state never heard of its transcript, and the user's last words stay in the transcript instead of the journal. Measured on web1 (26/12, metadata only, no message read): on 30 days, **3 of the 4 messages with words** were journalised, the 4th (08/12 00:01:55Z, 325 098 o never captured, 167 entries) was still absent 18 days later, and only a manual `--backfill` would have taken it back.
+
+**The mechanism.** Every `SessionStart` catches up before the recall:
+
+- the candidates are the **transcripts of the same project folder** (the directory of `payload.transcript_path`) **modified within the recall window** (7 days) — whether the state knows them or not;
+- **newest first**, under **one byte budget shared by the whole start** (`USER_WORDS_CATCHUP_MAX_BYTES`, 8 MiB; the last pass may overrun by one over-long line, `USER_WORDS_MAX_LINE_BYTES`). A transcript whose offset is already at its size is skipped without being read and without taking the lock, and discarded **before** the cap of `USER_WORDS_CATCHUP_MAX_FILES` (200 lagging transcripts per start): transcripts already read never push an older lag out of the window;
+- a lag that does not fit the budget is **resumed at the next start** — the state keeps the offset, nothing is lost;
+- **a start is never blocked**: an error, an unusable state or an exhausted budget leaves the recall exactly as it is; the hook still exits 0 and writes only the recall on stdout.
+
+**One writer at a time.** The state is a read-modify-write, so the seen key only decides between two captures that *follow* each other. The catch-up makes two processes read the *same* transcript (a `Stop` on a sister session, and a start that catches it up), and measured over 40 such races **26 wrote the message into the journal twice**. Each capture pass therefore runs under an exclusive lock next to the state file (`<state>.lock`, `USER_WORDS_LOCK_WAIT_MS`, 1 s max): a hook that cannot take it skips that pass — the bytes stay in the transcript and the next event or the next start resumes them. At session start that wait is paid **once**: the catch-up stops at the first lock not taken, whatever the number of transcripts still lagging (the lock is one for the whole state, so every later attempt would wait for the same holder). A holder that died leaves the file behind; it expires after 30 s. A session restarted inside those 30 s pays the one wait and gives up: the words of a session interrupted mid-capture enter the journal at the first start after the lock has expired, not at this one. A filesystem that refuses the lock gets the unlocked behaviour of before. Kill-switch: `USER_WORDS_STATE_LOCK=0`.
+
+**Measured on po-2024 (26/12, metadata only):** 55 transcripts in the project folder, 8 within the window, 291 MB; the readdir+stat scan costs **2 ms**, and the bytes to catch up were 13.9 MB — more than one budget, so they are resumed over the following starts, newest first.
+
+**What it does not do.** `SessionEnd` is not wired (option (a) of #5829): the catch-up makes it unnecessary, and a session that ends cleanly is caught by its own `Stop` anyway.
 
 ## One-off instructions already executed (#5516)
 
