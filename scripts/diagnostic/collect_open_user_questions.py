@@ -225,6 +225,11 @@ PINNED_KEY = "global"
 # `Q-NAME` ne le coupe à `Q-po`.
 QID_PAT = r"(?:Q[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*|Q(?:-[A-Za-z][A-Za-z0-9_-]*)+|C-\d+)"
 QID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(" + QID_PAT + r")(?![A-Za-z0-9_])")
+# #5810 : après le `+` qui suit un Qid en tête, un SECOND Qid fait un
+# récapitulatif de plusieurs questions (`Q82 + Q84 + … = une seule fenêtre
+# UAC`, qui n'en pose aucune) ; un jeton qui n'est pas un Qid est l'alias de
+# LA question (`Q19 + Z16 — répondue le 21/12`), voir parse_question_line.
+RECAP_NEXT_QID_RE = re.compile(r"\+\s*" + QID_PAT + r"(?![A-Za-z0-9_])")
 # Numérotation de liste tolérée devant chaque forme de titre (#5104 volet 3,
 # mesuré le 08/12 : `### 1. Q-2026-12-07-2 — …`, `1. **Q-P2026-1 (56 j)** —
 # …`, `1. **#23276** — …` — trois lanes, 21 questions, rendues « non
@@ -644,8 +649,24 @@ ANSWERED_MARK = r"\br[ée]pondue\b\s*«\s*[^»\s][^»]*»"
 # corpus porte « reste à préparer » en queue, que `\breste\b` rouvrirait.
 # Épinglé par `test_a_dated_answer_at_the_head_has_no_tail_guard`.
 ANSWERED_DATED_MARK = r"\br[ée]pondu(?:e|es)?\s+le\s+\d{1,2}/\d{1,2}\b"
+# #5810 : la tête d'identifiant des MARQUES admet un ALIAS. Mesuré sur le
+# `global` (myia-po-2023:vllm, 22/12) : `**Q19 / Z16 — répondue le 21/12**`.
+# La réponse datée collée à l'identifiant n'était plus « en tête » : la
+# question était lue OUVERTE alors que son entrée la dit répondue (2 lues
+# pour 1 annoncée). Avec ` + `, la ligne était prise pour un récapitulatif
+# de plusieurs questions et la question sortait de la vue sans rien dire.
+# L'alias est un jeton qui n'est PAS un Qid (`Z16`) : un titre à DEUX Qid
+# (`Q82 + Q84 + … = une seule fenêtre UAC`) reste un récapitulatif et ne
+# pose aucune question (la famille reste hors périmètre, cf. l'issue).
+# Deux positions : derrière l'identifiant (`Q19 / Z16 — …`, la déclaration)
+# ou SEUL en tête (`/ Z16 — …`, la ligne d'où QID_HEAD_RE a déjà retiré
+# l'identifiant). Sans alias, la tête est celle d'avant, à l'identique.
+ALIAS_TOKEN = r"(?![Q][A-Za-z0-9_-]*\d)(?![Q]-)(?![C]-\d)[A-Za-z0-9][A-Za-z0-9_-]*"
+ALIAS_LEAD = r"\s*[+/]\s*" + ALIAS_TOKEN
+QID_MARK_HEAD = (r"^(?:Q[\w-]+)?(?:" + ALIAS_LEAD + r")?"
+                 r"\s*(?:\([^)]*\))?\s*[—:-]?\s*")
 CLOSED_HINT_RE = re.compile(
-    r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    QID_MARK_HEAD
     + COPULA_BEFORE_MARK +
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b|"
     + ANSWERED_DATED_MARK + r"|"
@@ -678,7 +699,7 @@ CLOSED_HINT_RE = re.compile(
 # La marque portée par la PARENthèse d'âge passe par la même garde : voir
 # `PAREN_ANSWERED_RE` et _finish_question (#5224, 7ᵉ ligne de #5247).
 ANSWERED_HEAD_RE = re.compile(
-    r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    QID_MARK_HEAD
     + COPULA_BEFORE_MARK + ANSWERED_MARK, re.I)
 ANSWERED_TAIL_DEMAND_RE = re.compile(
     r"\?|\brest(?:e|es|ent|ait)\b|\bouvert(?:e|es)?\b|\bpos[ée]e?s?\b|"
@@ -759,7 +780,8 @@ FIELD_TAIL_RE = re.compile(
 # question que l'entrée dit close était rendue OUVERTE. Les chemins qui
 # retirent la tête avant _finish_question (forme à puce, QID_HEAD_RE) ne
 # passent pas par ici et ne changent pas.
-QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+\s*\([^()]*\)")
+# #5810 : la tête admet aussi l'alias de l'identifiant (`Q19 / Z16 (…) — …`).
+QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+(?:" + ALIAS_LEAD + r")?\s*\([^()]*\)")
 # #5104 volet 7 : le jeton se lit aussi sous un titre ATX (`## [ASK-USER] <lane>
 # — <sujet>, <date>, ouverte depuis 0 j.`, po-2028:CoursIA-2 16/12). Mesuré le
 # 20/12 sur le `global` 30 j (3 448 déclarations) : 106 portent le jeton sous
@@ -1159,9 +1181,13 @@ def parse_question_line(line, now=None):
     if match:
         paren = match.group("paren")
         rest = match.group("rest") or ""
-        if rest.lstrip("* ").startswith(("+", ",")):
-            # Récapitulatif de plusieurs questions (`**Q82 + Q84 + … = une
-            # seule fenêtre UAC**`) : il n'en pose aucune.
+        bare = rest.lstrip("* ")
+        # Récapitulatif de plusieurs questions (`**Q82 + Q84 + … = une seule
+        # fenêtre UAC**`) : il n'en pose aucune. #5810 : un `+` suivi d'un
+        # jeton qui n'est PAS un Qid est l'ALIAS de la question (`**Q19 + Z16
+        # — répondue le 21/12**`) — elle reste une question. La virgule garde
+        # son refus, inchangé.
+        if bare.startswith(",") or (bare.startswith("+") and RECAP_NEXT_QID_RE.match(bare)):
             return None
         age = parse_age_days(paren) if paren else None
         if age is None:
