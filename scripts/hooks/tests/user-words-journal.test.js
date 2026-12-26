@@ -423,5 +423,245 @@ check(
   ctx10
 );
 
+// --- #5829 : rattrapage au demarrage ---------------------------------------
+// Mesure web1 26/12 : une session interrompue en plein tour (fenetre fermee,
+// processus tue) ne declenche ni Stop ni PreCompact. Son offset reste en
+// retard, ou l'etat n'a jamais entendu parler de son transcript, et la
+// derniere parole du user reste dans le transcript : 1 perdue sur 4 en 30 j.
+// Chaque demarrage rattrape maintenant les transcripts du meme dossier projet
+// modifies dans la fenetre de rappel, sous UN budget d'octets partage.
+const cuDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "uwj-cu-"));
+const cuPaths = (d) => ({ J: path.join(d, "memory", "j.jsonl"), S: path.join(d, "memory", "j.state.json") });
+const cuStart = (tp, o, env) =>
+  spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: "SessionStart", source: "startup", transcript_path: tp }),
+    encoding: "utf8",
+    env: { ...process.env, USER_WORDS_JOURNAL: o.J, USER_WORDS_STATE: o.S, ...(env || {}) },
+  });
+const cuEvent = (event, tp, o) =>
+  spawnSync(process.execPath, [HOOK], {
+    input: JSON.stringify({ hook_event_name: event, session_id: "s", transcript_path: tp }),
+    encoding: "utf8",
+    env: { ...process.env, USER_WORDS_JOURNAL: o.J, USER_WORDS_STATE: o.S },
+  });
+const cuCtx = (r) => {
+  try {
+    return JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
+  } catch (e) {
+    return "";
+  }
+};
+const cuOffsets = (o) => {
+  try {
+    return JSON.parse(fs.readFileSync(o.S, "utf8")).offsets;
+  } catch (e) {
+    return {};
+  }
+};
+// Une ligne non humaine de 207 o : sous le plafond de ligne du test de budget.
+const TINY = (i) => L({ type: "assistant", uuid: "t" + i, message: { content: "y".repeat(150) } });
+
+// (1) Temoin rouge sur le code d'avant #5829 : sess-a s'est terminee EN PLEIN
+// TOUR (derniere ligne coupee, jamais de Stop). Le demarrage de sess-b doit
+// reprendre sa parole, et la reinjecter a ce meme demarrage.
+const cuA = cuDir();
+const cuA1 = path.join(cuA, "sess-a.jsonl");
+const cuA2 = path.join(cuA, "sess-b.jsonl");
+fs.writeFileSync(cuA1, HUM("a1", "parole de la session interrompue") + '{"type":"user","uuid":"a2","origin":{"kind":"human"},"message":{"content":"coupee en plein');
+fs.writeFileSync(cuA2, "");
+const cuAo = cuPaths(cuA);
+const cuAr = cuStart(cuA2, cuAo);
+check(
+  "#5829 session interrompue en plein tour : sa parole entre au journal au demarrage suivant",
+  texts(cuAo.J).join("|") === "parole de la session interrompue",
+  texts(cuAo.J).join("|")
+);
+check("#5829 ... et ce demarrage la reinjecte", cuCtx(cuAr).indexOf("parole de la session interrompue") >= 0, cuCtx(cuAr).slice(0, 200));
+check("#5829 ... sans rien inventer pour la ligne coupee", cuAr.status === 0 && !/coupee en plein/.test(cuCtx(cuAr)), "exit=" + cuAr.status);
+cuStart(cuA2, cuAo);
+check("#5829 un deuxieme demarrage n'ajoute rien", texts(cuAo.J).length === 1, "got " + texts(cuAo.J).length);
+
+// (2) Un transcript que l'etat ne connait pas (aucun offset) est repris depuis
+// le debut ; un transcript deja a jour n'est pas relu.
+const cuB = cuDir();
+const cuB1 = path.join(cuB, "connue.jsonl");
+const cuB2 = path.join(cuB, "inconnue.jsonl");
+fs.writeFileSync(cuB1, HUM("b1", "deja journalisee"));
+fs.writeFileSync(cuB2, HUM("b2", "jamais vue par l'etat"));
+const cuBo = cuPaths(cuB);
+fs.mkdirSync(path.dirname(cuBo.S), { recursive: true });
+fs.writeFileSync(cuBo.S, JSON.stringify({ offsets: { [cuB1]: fs.statSync(cuB1).size }, seen: ["b1"] }));
+cuStart(cuB1, cuBo);
+check(
+  "#5829 un transcript inconnu de l'etat est repris depuis le debut, un transcript a jour n'est pas relu",
+  texts(cuBo.J).join("|") === "jamais vue par l'etat",
+  texts(cuBo.J).join("|")
+);
+check(
+  "#5829 l'etat connait maintenant les deux transcripts",
+  Object.keys(cuOffsets(cuBo)).sort().join() === [cuB1, cuB2].sort().join(),
+  JSON.stringify(cuOffsets(cuBo))
+);
+
+// (2b) Hors fenetre : jamais lu. Ce type de siege porte des dizaines de Go de
+// transcripts ; un transcript modifie il y a 10 j n'est pas touche.
+const cuB3 = path.join(cuB, "vieux.jsonl");
+const cuPast = new Date(Date.now() - 10 * 86400000);
+fs.writeFileSync(cuB3, HUM("b3", "parole hors fenetre"));
+fs.utimesSync(cuB3, cuPast, cuPast);
+cuStart(cuB1, cuBo);
+check("#5829 un transcript modifie hors de la fenetre de rappel n'est jamais lu", !texts(cuBo.J).some((t) => /hors fenetre/.test(t)), texts(cuBo.J).join("|"));
+
+// (3) Deux sessions : une soeur tourne encore. Chaque parole est ecrite UNE
+// fois, et le Stop de la soeur n'ecrit pas la sienne une seconde fois.
+const cuC = cuDir();
+const cuC1 = path.join(cuC, "soeur.jsonl");
+const cuC2 = path.join(cuC, "mienne.jsonl");
+fs.writeFileSync(cuC1, HUM("c1", "parole de la session soeur"));
+fs.writeFileSync(cuC2, HUM("c2", "parole de la session courante"));
+const cuCo = cuPaths(cuC);
+cuStart(cuC2, cuCo);
+check(
+  "#5829 deux sessions : les deux paroles sont au journal, une fois chacune",
+  texts(cuCo.J).slice().sort().join("|") === "parole de la session courante|parole de la session soeur",
+  texts(cuCo.J).join("|")
+);
+fs.appendFileSync(cuC1, HUM("c3", "parole suivante de la soeur"));
+cuEvent("Stop", cuC1, cuCo);
+check(
+  "#5829 puis le Stop de la soeur : rien deux fois, la suite une fois",
+  texts(cuCo.J).slice().sort().join("|") === "parole de la session courante|parole de la session soeur|parole suivante de la soeur",
+  texts(cuCo.J).join("|")
+);
+
+// (3b) Le meme transcript lu par DEUX hooks A LA FOIS (le Stop de la soeur et
+// le rattrapage d'un demarrage). L'etat est un lire-modifier-ecrire : la cle
+// vue decide entre deux captures qui se suivent, pas entre deux qui
+// s'entrelacent — toutes deux chargeraient l'etat avant que l'une l'ecrive,
+// et la parole serait au journal deux fois. Un verrou borne les serialise.
+const cuD = cuDir();
+const cuD1 = path.join(cuD, "soeur.jsonl");
+const cuD2 = path.join(cuD, "mienne.jsonl");
+const cuDo = cuPaths(cuD);
+fs.writeFileSync(cuD2, "");
+const cuBody = [];
+for (let i = 0; i < 2900; i++) cuBody.push(FILL(i));
+cuBody.push(HUM("d1", "parole disputee"));
+fs.writeFileSync(cuD1, cuBody.join(""));
+const RACE =
+  'const { spawn } = require("child_process");' +
+  'const hook = process.argv[1], t = process.argv[2], u = process.argv[3];' +
+  'const opt = { stdio: ["pipe", "ignore", "ignore"] };' +
+  'const a = spawn(process.execPath, [hook], opt);' +
+  'a.stdin.end(JSON.stringify({ hook_event_name: "Stop", session_id: "s", transcript_path: t }));' +
+  'const b = spawn(process.execPath, [hook], opt);' +
+  'b.stdin.end(JSON.stringify({ hook_event_name: "SessionStart", source: "startup", transcript_path: u }));' +
+  "let done = 0, code = 0;" +
+  "const fin = (c) => { code = code || c; if (++done === 2) process.exit(code); };" +
+  "a.on('exit', fin); b.on('exit', fin);";
+let cuDup = 0;
+let cuBad = 0;
+const RACES = 8;
+for (let i = 0; i < RACES; i++) {
+  for (const f of [cuDo.J, cuDo.S]) if (fs.existsSync(f)) fs.unlinkSync(f);
+  const rr = spawnSync(process.execPath, ["-e", RACE, HOOK, cuD1, cuD2], {
+    encoding: "utf8",
+    env: { ...process.env, USER_WORDS_JOURNAL: cuDo.J, USER_WORDS_STATE: cuDo.S },
+  });
+  const n = texts(cuDo.J).filter((t) => t === "parole disputee").length;
+  if (n !== 1) cuDup += 1;
+  if (rr.status !== 0) cuBad += 1;
+}
+check("#5829 deux hooks sur le meme transcript a la fois : la parole est ecrite une seule fois (" + RACES + " courses)", cuDup === 0, cuDup + " course(s) sans exactement une copie");
+check("#5829 ... et chaque hook sort en 0", cuBad === 0, cuBad + " course(s) en echec");
+
+// (4) Budget epuise : UN budget d'octets pour tout le demarrage, le plus
+// recent d'abord. Ce qui ne tient pas attend le demarrage suivant, et le
+// demarrage n'est jamais bloque : le rappel a lieu.
+const cuE = cuDir();
+const cuE1 = path.join(cuE, "ancien.jsonl");
+const cuE2 = path.join(cuE, "recent.jsonl");
+fs.writeFileSync(cuE1, HUM("e1", "parole du transcript ancien"));
+const cuRecent = [HUM("e2", "parole du transcript recent")];
+for (let i = 0; i < 30; i++) cuRecent.push(TINY(i));
+fs.writeFileSync(cuE2, cuRecent.join(""));
+const cuTwoDays = new Date(Date.now() - 2 * 86400000);
+fs.utimesSync(cuE1, cuTwoDays, cuTwoDays);
+const cuEo = cuPaths(cuE);
+const cuEr = cuStart(cuE2, cuEo, { USER_WORDS_CATCHUP_MAX_BYTES: "2048", USER_WORDS_MAX_LINE_BYTES: "256" });
+check(
+  "#5829 budget epuise : le demarrage sort en 0 et le rappel a lieu",
+  cuEr.status === 0 && cuCtx(cuEr).indexOf("parole du transcript recent") >= 0,
+  "exit=" + cuEr.status + " " + cuCtx(cuEr).slice(0, 200)
+);
+check("#5829 budget epuise : le plus recent passe en premier", texts(cuEo.J).join("|") === "parole du transcript recent", texts(cuEo.J).join("|"));
+check(
+  "#5829 budget epuise : l'ancien attend, le plus recent n'est lu que jusqu'au budget",
+  cuOffsets(cuEo)[cuE1] === undefined && cuOffsets(cuEo)[cuE2] > 0 && cuOffsets(cuEo)[cuE2] < fs.statSync(cuE2).size,
+  JSON.stringify(cuOffsets(cuEo)) + " size=" + fs.statSync(cuE2).size
+);
+cuStart(cuE2, cuEo);
+check(
+  "#5829 le retard est repris au demarrage suivant, sans doublon",
+  texts(cuEo.J).slice().sort().join("|") === "parole du transcript ancien|parole du transcript recent",
+  texts(cuEo.J).join("|")
+);
+check(
+  "#5829 ... jusqu'au bout des deux transcripts",
+  cuOffsets(cuEo)[cuE1] === fs.statSync(cuE1).size && cuOffsets(cuEo)[cuE2] === fs.statSync(cuE2).size,
+  JSON.stringify(cuOffsets(cuEo))
+);
+
+// (5) Jamais un demarrage bloque. Un etat illisible a perdu ses cles vues : un
+// rattrapage par-dessus copierait la fenetre une deuxieme fois — on n'y
+// touche pas, et le rappel reste ce qu'il est.
+const cuF = cuDir();
+const cuF1 = path.join(cuF, "s.jsonl");
+const cuFo = cuPaths(cuF);
+fs.writeFileSync(cuF1, HUM("f1", "parole qui attendra"));
+fs.mkdirSync(path.dirname(cuFo.S), { recursive: true });
+fs.writeFileSync(cuFo.S, "{ pas du json");
+fs.writeFileSync(cuFo.J, JSON.stringify({ ts: now, session_id: "s0", key: "old", text: "rappel deja present" }) + "\n");
+const cuFr = cuStart(cuF1, cuFo);
+check(
+  "#5829 un etat illisible : sortie 0, rien copie, le rappel reste",
+  cuFr.status === 0 && texts(cuFo.J).join("|") === "rappel deja present" && cuCtx(cuFr).indexOf("rappel deja present") >= 0,
+  "exit=" + cuFr.status + " " + texts(cuFo.J).join("|")
+);
+
+// (5b) Le verrou : un holder mort laisse le fichier, il expire ; un verrou
+// vivant retarde au plus USER_WORDS_LOCK_WAIT_MS, puis la passe est sautee —
+// et reprise ensuite.
+const cuG = cuDir();
+const cuG1 = path.join(cuG, "s.jsonl");
+const cuGo = cuPaths(cuG);
+const cuLock = cuGo.S + ".lock";
+fs.writeFileSync(cuG1, HUM("g1", "parole sous un verrou mort"));
+fs.mkdirSync(path.dirname(cuGo.S), { recursive: true });
+fs.writeFileSync(cuLock, "0");
+fs.utimesSync(cuLock, cuPast, cuPast);
+const cuGr = cuStart(cuG1, cuGo);
+check("#5829 un verrou laisse par un holder mort expire : le rattrapage passe", cuGr.status === 0 && texts(cuGo.J).join("|") === "parole sous un verrou mort", "exit=" + cuGr.status + " " + texts(cuGo.J).join("|"));
+check("#5829 ... et le verrou est reparti", !fs.existsSync(cuLock));
+fs.appendFileSync(cuG1, HUM("g2", "parole sous un verrou vivant"));
+fs.writeFileSync(cuLock, String(process.pid));
+const t0 = Date.now();
+const cuGr2 = cuStart(cuG1, cuGo, { USER_WORDS_LOCK_WAIT_MS: "150" });
+const waited = Date.now() - t0;
+check(
+  "#5829 un verrou vivant : la passe est sautee dans le delai, sortie 0, rappel present",
+  cuGr2.status === 0 && waited < 5000 && !texts(cuGo.J).some((t) => /verrou vivant/.test(t)) && cuCtx(cuGr2).indexOf("parole sous un verrou mort") >= 0,
+  "exit=" + cuGr2.status + " waited=" + waited + "ms " + texts(cuGo.J).join("|")
+);
+fs.unlinkSync(cuLock);
+cuStart(cuG1, cuGo);
+check("#5829 ... et la parole attendue est reprise au demarrage suivant", texts(cuGo.J).slice().sort().join("|") === "parole sous un verrou mort|parole sous un verrou vivant", texts(cuGo.J).join("|"));
+const cuH = cuDir();
+const cuH1 = path.join(cuH, "s.jsonl");
+const cuHo = cuPaths(cuH);
+fs.writeFileSync(cuH1, HUM("h1", "parole sans verrou"));
+cuStart(cuH1, cuHo, { USER_WORDS_STATE_LOCK: "0" });
+check("#5829 kill-switch USER_WORDS_STATE_LOCK=0 : la capture passe sans verrou", texts(cuHo.J).join("|") === "parole sans verrou", texts(cuHo.J).join("|"));
+
 console.log(failures ? "\n" + failures + " FAIL" : "\nall green");
 process.exit(failures ? 1 : 0);

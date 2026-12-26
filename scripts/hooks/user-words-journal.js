@@ -15,12 +15,20 @@
 //       `queued_command` attachment (message sent mid-turn). Cron prompts,
 //       task notifications, skill bodies (isMeta) and compaction summaries
 //       carry no human origin and are never captured.
-//   SessionStart (startup / resume / clear / compact) -> RECALL: re-inject the
-//       last RECALL_DAYS of the journal as additionalContext. Editor tags
-//       (<ide_...>) are stripped from the RE-INJECTED text only: the journal
-//       keeps the full text (#5516). An entry marked as a one-off instruction
-//       already executed is re-injected under « déjà fait le <date> », one
-//       line, instead of as an instruction to apply (#5516).
+//   SessionStart (startup / resume / clear / compact) -> CATCH-UP, then RECALL.
+//       Catch-up (#5829): a session that is interrupted never fires Stop, so
+//       its last words stayed in its transcript. Every start catches up on the
+//       transcripts of the same project folder modified within the recall
+//       window, known to the state or not, newest first, under ONE byte budget
+//       per start (CATCHUP_MAX_BYTES) — what does not fit is resumed at the
+//       next start. It never blocks one: an error or an exhausted budget
+//       leaves the recall as it is.
+//       RECALL re-injects the last RECALL_DAYS of the journal as
+//       additionalContext. Editor tags (<ide_...>) are stripped from the
+//       RE-INJECTED text only: the journal keeps the full text (#5516). An
+//       entry marked as a one-off instruction already executed is re-injected
+//       under « déjà fait le <date> », one line, instead of as an instruction
+//       to apply (#5516).
 //   --mark-done <key> --journal <file> --date YYYY-MM-DD --session <id>
 //       --proof <text> -> the ONLY way to mark an entry: explicit, by the lane
 //       that executed it, with date, session and proof (PR, message, command).
@@ -36,8 +44,16 @@
 //   - bounded: the delta is read in 1 MiB blocks up to CAPTURE_MAX_BYTES per
 //       pass (8 MiB), never in one Buffer the size of the delta. An unfinished
 //       tail is re-read by the next pass — a lagging offset costs progress, not
-//       memory. Override for tests/tuning: USER_WORDS_CAPTURE_MAX_BYTES,
-//       USER_WORDS_MAX_LINE_BYTES.
+//       memory. The catch-up at session start reads at most CATCHUP_MAX_BYTES
+//       (8 MiB) over every transcript of the window, plus at most one
+//       over-long line on its last pass. Override for tests/tuning:
+//       USER_WORDS_CAPTURE_MAX_BYTES, USER_WORDS_MAX_LINE_BYTES,
+//       USER_WORDS_CATCHUP_MAX_BYTES, USER_WORDS_CATCHUP_MAX_FILES.
+//   - one writer at a time: each capture pass runs under an exclusive lock
+//       next to the state file (<state>.lock), so a Stop and a catch-up that
+//       meet on the same transcript do not write the same message twice. A
+//       hook that cannot take it waits at most USER_WORDS_LOCK_WAIT_MS (1 s)
+//       and skips that pass; the bytes are resumed later.
 //
 // Journal: <dir of transcript_path>/memory/user-words-journal.jsonl — the
 // workspace's own memory directory, one JSON line per human message:
@@ -85,6 +101,12 @@ const MAX_ENTRIES_PER_PASS = 500;
 // Passes per hook event: 64 x 8 MiB bounds the time a Stop can spend on a very
 // long lag; whatever is left is caught up by the next event, like before.
 const HOOK_MAX_PASSES = 64;
+// #5829 — the catch-up budget, shared by every transcript of ONE session
+// start. A seat holds tens of GB of transcripts: only the recall window (7 j)
+// is read, newest first, and what does not fit is resumed at the next start.
+const CATCHUP_MAX_BYTES = parseInt(process.env.USER_WORDS_CATCHUP_MAX_BYTES || String(8 * 1024 * 1024), 10);
+// Files inspected per start (the window is already bounded by the budget).
+const CATCHUP_MAX_FILES = parseInt(process.env.USER_WORDS_CATCHUP_MAX_FILES || "200", 10);
 
 function readStdin() {
   try {
@@ -168,17 +190,17 @@ function loadState(file) {
 
 function capture(payload, p, maxBytes) {
   const tp = payload.transcript_path;
-  if (!tp || !p.journal) return { more: false, advanced: false };
+  if (!tp || !p.journal) return { more: false, advanced: false, written: 0, consumed: 0 };
   let size;
   try {
     size = fs.statSync(tp).size;
   } catch (e) {
-    return { more: false, advanced: false };
+    return { more: false, advanced: false, written: 0, consumed: 0 };
   }
   const state = loadState(p.state);
   let start = state.offsets[tp] || 0;
   if (start > size) start = 0; // transcript rewritten: rescan, the seen keys dedup
-  if (start === size) return { more: false, advanced: false };
+  if (start === size) return { more: false, advanced: false, written: 0, consumed: 0 };
 
   const budget = Math.max(1, maxBytes || CAPTURE_MAX_BYTES);
   // A pass never reads more than its budget of *landed* work, plus one
@@ -220,7 +242,7 @@ function capture(payload, p, maxBytes) {
   try {
     fd = fs.openSync(tp, "r");
   } catch (e) {
-    return { more: false, advanced: false };
+    return { more: false, advanced: false, written: 0, consumed: 0 };
   }
   try {
     while (pos < size && landed - start < budget && pos - start < windowLimit && out.length < MAX_ENTRIES_PER_PASS) {
@@ -289,7 +311,151 @@ function capture(payload, p, maxBytes) {
     fs.writeFileSync(p.state, JSON.stringify({ offsets: state.offsets, seen: keep }), "utf8");
   }
   // `more` means bytes remain after this pass: the caller may loop (backfill).
-  return { more: landed < size, advanced: landed > start };
+  // `written` and `consumed` feed the catch-up budget: entries appended to the
+  // journal, bytes read from the transcript.
+  return { more: landed < size, advanced: landed > start, written: out.length, consumed: pos - start };
+}
+
+// #5829 — the state file is a read-modify-write. Until now two sessions never
+// read the SAME transcript; the catch-up below makes a session start read its
+// sisters', so two captures can meet on one message. The seen key decides
+// between two captures that follow each other, not between two that
+// interleave: both load the state before either writes it, and the message
+// lands in the journal twice. An exclusive create serialises them, per pass.
+// Bounded and fail-open: a hook that cannot take the lock within LOCK_WAIT_MS
+// skips that pass — the bytes stay in the transcript, and the next event or
+// the next start resumes them. A holder that died leaves the file behind: it
+// expires. A filesystem that refuses the lock gets the unlocked behaviour of
+// before. Kill-switch: USER_WORDS_STATE_LOCK=0.
+const LOCK_WAIT_MS_PARSED = parseInt(process.env.USER_WORDS_LOCK_WAIT_MS, 10);
+const LOCK_WAIT_MS = Number.isNaN(LOCK_WAIT_MS_PARSED) ? 1000 : Math.max(0, LOCK_WAIT_MS_PARSED);
+const LOCK_STALE_MS = 30000;
+const LOCK_POLL_MS = 20;
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Runs fn() under the lock and returns its result; undefined = lock not taken.
+function withStateLock(p, fn) {
+  if (!p.state || process.env.USER_WORDS_STATE_LOCK === "0") return fn();
+  const lock = p.state + ".lock";
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let madeDir = false;
+  let fd;
+  for (;;) {
+    try {
+      fd = fs.openSync(lock, "wx");
+      break;
+    } catch (e) {
+      if (e.code === "ENOENT" && !madeDir) {
+        madeDir = true; // first capture of this workspace: the directory comes with it
+        try {
+          fs.mkdirSync(path.dirname(lock), { recursive: true });
+        } catch (e2) {
+          /* the capture reports the same failure its own way */
+        }
+        continue;
+      }
+      if (e.code !== "EEXIST") return fn();
+      if (Date.now() >= deadline) return undefined;
+      try {
+        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
+          fs.unlinkSync(lock);
+          continue;
+        }
+      } catch (e2) {
+        continue; // released in between: try again at once (the deadline still bounds this)
+      }
+      sleepSync(LOCK_POLL_MS);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch (e) {
+      /* nothing to do */
+    }
+    try {
+      fs.unlinkSync(lock);
+    } catch (e) {
+      /* nothing to do: it expires */
+    }
+  }
+}
+
+// One capture pass under the lock. A skipped pass reads as "nothing moved",
+// so every caller loop ends on it and the bytes wait for the next event.
+function lockedCapture(payload, p, maxBytes) {
+  return withStateLock(p, () => capture(payload, p, maxBytes)) || { more: false, advanced: false, written: 0, consumed: 0 };
+}
+
+// A state file that exists but cannot be parsed has lost its seen keys: a
+// catch-up on top of it would copy the whole window into the journal a second
+// time. It is left alone. An absent state is the normal first start.
+function stateUsable(file) {
+  if (!file || !fs.existsSync(file)) return true;
+  try {
+    const s = JSON.parse(fs.readFileSync(file, "utf8"));
+    return !!(s && typeof s === "object" && !Array.isArray(s));
+  } catch (e) {
+    return false;
+  }
+}
+
+// #5829 — the catch-up. A session that is interrupted (window closed, process
+// killed) never fires Stop or PreCompact: its offset stays behind, or the
+// state never heard of its transcript, and the user's last words stay in the
+// transcript instead of the journal (measured on web1, 26/12: 1 of 4 messages
+// with words, lost for 18 days). Every session start now catches up on the
+// transcripts of the same project folder modified within the recall window,
+// whether the state knows them or not.
+//
+// ONE byte budget is shared by the whole start, newest transcript first: a lag
+// that does not fit is resumed at the next start. Only the window is looked
+// at — this seat type holds tens of GB of transcripts. An error, an unusable
+// state or an exhausted budget leaves the recall exactly as it is.
+function catchUp(payload, p, opts) {
+  const o = opts || {};
+  const tp = payload.transcript_path;
+  if (!tp || !p.journal || !stateUsable(p.state)) return;
+  const budget0 = o.maxBytes !== undefined ? o.maxBytes : CATCHUP_MAX_BYTES;
+  if (!(budget0 > 0)) return; // also a NaN override: no catch-up
+  let budget = budget0;
+  const dir = path.dirname(tp);
+  const cutoff = Date.now() - (o.days !== undefined ? o.days : RECALL_DAYS) * 86400000;
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch (e) {
+    return;
+  }
+  const cands = [];
+  for (const name of names) {
+    if (!name.endsWith(".jsonl")) continue;
+    const full = path.join(dir, name);
+    try {
+      const st = fs.statSync(full);
+      if (st.isFile() && st.mtimeMs >= cutoff) cands.push({ full, size: st.size, mtime: st.mtimeMs });
+    } catch (e) {
+      /* vanished or unreadable: not a candidate */
+    }
+  }
+  cands.sort((a, b) => b.mtime - a.mtime);
+  if (cands.length > CATCHUP_MAX_FILES) cands.length = CATCHUP_MAX_FILES;
+  const known = loadState(p.state).offsets; // one read of the state for the whole scan
+  for (const c of cands) {
+    if ((known[c.full] || 0) === c.size) continue; // up to date: nothing to read, nothing to lock
+    if (budget <= 0) break; // the rest waits for the next start
+    const sub = { transcript_path: c.full, session_id: path.basename(c.full, ".jsonl") };
+    for (let pass = 0; pass < HOOK_MAX_PASSES; pass++) {
+      const r = lockedCapture(sub, p, Math.min(budget, CAPTURE_MAX_BYTES));
+      budget -= r.consumed;
+      if (!r.more || !r.advanced || budget <= 0) break;
+    }
+  }
 }
 
 // #5516 — editor tags (`<ide_opened_file>…</ide_opened_file>`, measured
@@ -500,7 +666,7 @@ function backfill(projectDir, days) {
     const payload = { transcript_path: tp, session_id: f.replace(/\.jsonl$/, "") };
     const p = paths({ transcript_path: tp });
     for (let pass = 0; pass < BACKFILL_MAX_PASSES; pass++) {
-      const r = capture(payload, p, BACKFILL_MAX_BYTES);
+      const r = lockedCapture(payload, p, BACKFILL_MAX_BYTES);
       if (!r.more || !r.advanced) break;
     }
     n += 1;
@@ -542,13 +708,22 @@ function main() {
     }
   }
   try {
-    if (ev === "SessionStart") recall(payload, p);
-    else if (ev === "Stop" || ev === "PreCompact" || ev === "SessionEnd") {
+    if (ev === "SessionStart") {
+      // #5829: catch up first, so this start's recall already carries what an
+      // interrupted session left in its transcript. It writes nothing to
+      // stdout, and nothing it does can reach the recall.
+      try {
+        catchUp(payload, p);
+      } catch (e) {
+        /* the recall stays what it is */
+      }
+      recall(payload, p);
+    } else if (ev === "Stop" || ev === "PreCompact" || ev === "SessionEnd") {
       // A pass is capped; loop while the offset moved and bytes remain, so the
       // lag is caught up at the event. SessionEnd is the last event of a
-      // transcript: what is left unread here would wait for a --backfill.
+      // transcript: what is left unread here is resumed by the next start.
       for (let pass = 0; pass < HOOK_MAX_PASSES; pass++) {
-        const r = capture(payload, p);
+        const r = lockedCapture(payload, p);
         if (!r.more || !r.advanced) break;
       }
     }
