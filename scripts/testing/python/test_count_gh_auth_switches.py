@@ -149,6 +149,31 @@ class ClassifierTest(unittest.TestCase):
         self.assertEqual(_occurrences("echo hi # it's fine\ngh auth switch --user x"),
                          [("switch", True, None)])
 
+    def test_escaped_quotes_and_literal_heredoc(self):
+        cases = (
+            (r'echo "\""; gh auth switch --user x', True),
+            (r'echo \"; gh auth switch --user x', True),
+            (r"echo \'; gh auth switch --user x", True),
+            (r'echo "x\"; gh auth switch --user x"', False),
+            ("cat <<'EOF'\nl'autre\nEOF\ngh auth switch --user x", True),
+        )
+        for command, expected in cases:
+            with self.subTest(command=command):
+                self.assertEqual(_occurrences(command), [("switch", expected, None)])
+
+    def test_single_quoted_backslash_and_powershell_control(self):
+        self.assertEqual(_occurrences("echo '\\'; gh auth switch --user x"),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences('Write-Host "hello"; gh auth switch --user x'),
+                         [("switch", True, None)])
+
+    def test_backslash_escapes_nothing_under_powershell(self):
+        command = 'Set-Location "C:\\dir\\"; gh auth switch --user x'
+        for tool, expected in (("PowerShell", True), ("Bash", False)):
+            with self.subTest(tool=tool):
+                found = organ.analyze_command(command, tool)
+                self.assertEqual([o["invocation"] for o in found], [expected])
+
     def test_quoted_witnesses_still_run(self):
         """The same separators outside quotes, inside `$(`, or in a quoted command
         list (`bash -c '...'`) still start a command."""

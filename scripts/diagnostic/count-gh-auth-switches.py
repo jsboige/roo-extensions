@@ -192,7 +192,7 @@ def heredoc_spans(command):
             continue
         for match in _HEREDOC_OPEN_RE.finditer(text):
             quoted = match.group(2) is not None
-            delim = match.group(2) or match.group(3)
+            delim = match.group(3) or match.group(4)
             shell = bool(_SHELL_CMD_RE.search(text[:match.start()]))
             openers.append((delim, "shell" if shell else ("literal" if quoted else "expand")))
         if openers and "\n" in line:
@@ -226,15 +226,22 @@ def _scan(text):
     `enclosing`: (quote, index) of the data string still open at the end of `text`."""
     points = []
     stack = [("list", None, None)]
+    bodies = {start: end for start, end, kind in heredoc_spans(text) if kind != "shell"}
     i, size = 0, len(text)
     while i < size:
+        if i in bodies:
+            end = bodies[i]
+            if text[end - 1:end] == "\n":
+                points.append((end - 1, "\n"))
+            i = end
+            continue
         kind, quote, qopen = stack[-1]
         char = text[i]
         if kind == "data":
             if char == quote:
                 stack.pop()
-            elif char == "\\" and quote == '"' and text[i + 1:i + 2] in ("`", "$"):
-                i += 1                            # \` and \$ are literal inside "..."
+            elif char == "\\" and quote == '"' and text[i + 1:i + 2] in ('`', '$', '"', '\\', '\n'):
+                i += 1                            # Bash double-quoted escapes
             elif char == "`" and quote == '"':
                 points.append((i, char))
             elif char == "$" and text.startswith("$(", i):
@@ -254,6 +261,8 @@ def _scan(text):
             points.append((end, "#>"))            # opaque: what follows `#>` starts fresh
             i = end + 2
             continue
+        elif char == "\\" and text[i + 1:i + 2] in ("'", '"', "\\"):
+            i += 1                                # escaped quote outside a data string
         elif char in "'\"":
             if kind == "operand" and char == quote:
                 stack.pop()
@@ -391,11 +400,14 @@ def _token_exposure(command, match, invocation):
     return _direct_exposure(command, match.end())
 
 
-def analyze_command(command):
+def analyze_command(command, tool="Bash"):
     """Every `gh auth <sub>` occurrence of one shell command -> list of dicts
     {sub, invocation, exposure}; exposure is set for executed token reads only."""
     if "auth" not in command.lower():
         return []
+    if (tool or "").lower() == "powershell":
+        # a backslash escapes nothing in PowerShell: `"C:\dir\"` is a complete string
+        command = re.sub(r"\\(?=['\"`$\\])", "/", command)
     spans = heredoc_spans(command)
     out = []
     for match in GH_AUTH_RE.finditer(command):
@@ -464,7 +476,7 @@ def scan_file(path, tools, since_dt=None, seen_ids=None):
                         stats["no_ts"] += 1
                     continue
                 stats["commands"] += 1
-                occurrences = analyze_command(command) if "gh" in command.lower() else []
+                occurrences = analyze_command(command, block.get("name")) if "gh" in command.lower() else []
                 uses_gh_as = "gh-as." in command and bool(GH_AS_RE.search(command))
                 if not occurrences and not uses_gh_as:
                     continue
@@ -661,6 +673,21 @@ def selftest():
         [("switch", False, None), ("login", False, None)]
     assert subs(r'echo "remplace \`gh auth switch\` par gh-as.sh" > note.md') == \
         [("switch", False, None)]
+    # Escaped quotes and literal heredoc bodies must not shift later quote state.
+    for command, expected in (
+        (r'echo "\""; gh auth switch --user x', True),
+        (r'echo \"; gh auth switch --user x', True),
+        (r"echo \'; gh auth switch --user x", True),
+        (r'echo "x\"; gh auth switch --user x"', False),
+        ("cat <<'EOF'\nl'autre\nEOF\ngh auth switch --user x", True),
+    ):
+        assert subs(command) == [("switch", expected, None)], (command, subs(command))
+    assert subs("echo '\\'; gh auth switch --user x") == [("switch", True, None)]
+    assert subs('Write-Host "hello"; gh auth switch --user x') == [("switch", True, None)]
+    # the same characters end a string under PowerShell, where a backslash escapes nothing
+    path_ps = 'Set-Location "C:\\dir\\"; gh auth switch --user x'
+    assert [o["invocation"] for o in analyze_command(path_ps, "PowerShell")] == [True]
+    assert [o["invocation"] for o in analyze_command(path_ps, "Bash")] == [False]
     # a comment's apostrophe or quote opens nothing: the next line still runs
     assert subs("# don't touch the seat\ngh auth switch --user x") == [("switch", True, None)]
     assert subs("echo hi # it's fine\ngh auth switch --user x") == [("switch", True, None)]
