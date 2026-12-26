@@ -434,35 +434,43 @@ function Get-RsmScriptsDir {
 function Invoke-RsmCliJson($scriptName, $cliArgs) {
     # Appelle un CLI .mjs du submodule, rend le JSON stdout parse ou $null
     # (fail-open, repli fichier garanti par le caller). Exit CLI : 0 ok ·
-    # 1 PG-UNREACHABLE · 2 usage — les deux replient pareil : le listener
-    # continue sur son chemin fichier d'origine.
+    # 1 panne (PG-UNREACHABLE, ecriture) · 2 verdict (usage ou refus) — un exit
+    # non nul SANS verdict replie sur le chemin fichier d'origine.
     #
-    # #5139 : une sortie non nulle ET un marqueur de REFUS sur stderr ne vaut
-    # PAS « repli fichier » : le repli est un SECOND ecrivain qui recree la
-    # cle machine que la CLI vient de refuser (machine-ai-01.md pour l'alias
-    # 'ai-01'). Ce cas rend une sentinelle @{ ok=$false; refused=$true;
-    # exitCode; message } : le caller journalise le refus et n'ecrit AUCUN
-    # fichier. Toute AUTRE sortie non nulle garde le repli d'aujourd'hui —
-    # une escalade ne doit jamais etre perdue sur une panne.
+    # #5139 : deux verdicts de la CLI sont des REFUS que le repli fichier ne
+    # doit PAS contourner — le repli est un SECOND ecrivain qui ferait ce que
+    # la CLI vient de refuser :
+    #   - cle machine refusee : stderr porte le marqueur "REFUS...(#5139)"
+    #     (machineKeyRefusalMessage, dashboard.ts) ; le repli recreerait
+    #     machine-ai-01.md pour l'alias 'ai-01' ;
+    #   - contenu refuse : stderr porte "ERREUR: contenu refuse : ..." (garde
+    #     de tag #3761, usageError de rsm-dashboard-append.mjs) ; le repli
+    #     ecrirait le fichier avec le contenu que la CLI vient de refuser.
+    # Ces cas rendent une sentinelle @{ ok=$false; refused=$true; exitCode;
+    # message } : le caller journalise le refus et n'ecrit AUCUN fichier.
+    # Toute AUTRE sortie non nulle garde le repli d'aujourd'hui — une escalade
+    # ne doit jamais etre perdue sur une panne.
     $dir = Get-RsmScriptsDir
     if ($dir -eq "") { return $null }
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($null -eq $node) { return $null }
-    $errFile = [System.IO.Path]::GetTempFileName()
+    $errFile = $null
     try {
+        $errFile = [System.IO.Path]::GetTempFileName()
         $out = & $node.Source (Join-Path $dir $scriptName) @cliArgs 2> $errFile
         $exit = $LASTEXITCODE
         if ($exit -ne 0) {
             # stderr capture : le message du refus y vit (la CLI l'ecrit sur
             # stderr avant de sortir en 2). PowerShell 5.1 le DECORE ("node.exe
-            # : <msg>" puis "Au caractere ..."), PowerShell 7 le laisse brut :
-            # la detection se fait sur le marqueur, la decoration est coupee.
+            # : <msg>" puis "Au caractere ..." — "At line:..." sous un Windows
+            # anglais), PowerShell 7 le laisse brut : la detection se fait sur
+            # le marqueur, la decoration est coupee.
             $raw = ""
             try { $raw = [System.IO.File]::ReadAllText($errFile) } catch { $raw = "" }
-            if ($raw -match 'REFUS[^\r\n]{0,8}\(#5139\)') {
+            if (($raw -match 'REFUS[^\r\n]{0,8}\(#5139\)') -or ($raw -match 'contenu\s+refus')) {
                 $keep = @()
                 foreach ($ln in ($raw -split "`r?`n")) {
-                    if ($ln -match '^\s*Au\s+caract' -or $ln -match '^\s*\+\s') { break }
+                    if ($ln -match '^\s*Au\s+caract' -or $ln -match '^\s*At\s+line' -or $ln -match '^\s*\+\s') { break }
                     $keep += $ln
                 }
                 $refusal = (($keep -join ' ') -replace '^\s*\S+\s+:\s+', '').Trim()
@@ -473,8 +481,13 @@ function Invoke-RsmCliJson($scriptName, $cliArgs) {
             return $null
         }
         try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
+    } catch {
+        # Fail-open (revue rx#5817, point 3) : un echec du harnais lui-meme
+        # (GetTempFileName, lancement de node) rend $null, pas une exception —
+        # le caller garde son repli fichier.
+        return $null
     } finally {
-        Remove-Item $errFile -Force -ErrorAction SilentlyContinue
+        if ($errFile) { Remove-Item $errFile -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -1416,6 +1429,32 @@ $HeartbeatMachineId = if ($env:ROOSYNC_MACHINE_ID) {
     $env:COMPUTERNAME.ToLowerInvariant()
 } else {
     "unknown-machine"
+}
+
+# ========== #5139 : UN SIEGE SOUS UN ALIAS NE TOURNE PAS ==========
+# $HeartbeatMachineId alimente le heartbeat partage ET la cible d'escalade
+# (machine-<id>.md). Un id court d'alias (ai-01, po-2024, web2) n'est pas une
+# cle canonique : la CLI refuse chaque poste sur machine-<alias> (#5139) et,
+# depuis rx#5817, le refus n'est plus contourne par le repli fichier — les
+# escalades du listener seraient perdues en journal WARN pendant des jours.
+# Le refus est donc pose au demarrage, une fois, visible : exit 78, que le
+# wrapper reconnait pour arreter sa chaine (comme le 75 du mutex) au lieu de
+# redemarrer en boucle.
+function Get-MachineAliasRefusal([string]$MachineId) {
+    # Miroir du verdict #5139 « alias » du sous-module (dashboard.ts :
+    # SHORT_MACHINE_ALIAS -> canonique = 'myia-<id>'). Rend l'id canonique a
+    # utiliser quand $MachineId est un alias court, sinon $null. Une graphie
+    # de casse (MYIA-PO-2023) est deja pliee en minuscules par l'appelant :
+    # jamais un alias.
+    $id = ([string]$MachineId).Trim().ToLowerInvariant()
+    if ($id -match '^(?:ai-[0-9]+|po-[0-9]{4}|web[0-9]+)$') { return "myia-$id" }
+    return $null
+}
+$aliasCanonical = Get-MachineAliasRefusal $HeartbeatMachineId
+if ($null -ne $aliasCanonical) {
+    Write-Log "ERROR" "Machine id '$HeartbeatMachineId' is a short alias of '$aliasCanonical' (#5139): refusing to start under an alias — escalations to machine-$HeartbeatMachineId would be refused by the CLI. Set ROOSYNC_MACHINE_ID=$aliasCanonical (or rename the host) and restart the listener. Exiting 78."
+    Release-SingleInstance $script:SingleInstance
+    exit 78
 }
 $LocalHeartbeatFile = Join-Path $LockDir "dashboard-listener.heartbeat"
 $SharedHeartbeatDir = Join-Path $SharedPath "listener-heartbeats"

@@ -12,7 +12,9 @@
 
     Contract under test (the pilot 21/10 relies on it): EVERY CLI failure mode
     (unresolved RSM root, missing CLIs, non-zero exit, broken JSON) leaves the
-    listener on its previous file-based behaviour.
+    listener on its previous file-based behaviour. Exception (#5139): a CLI
+    REFUSAL on stderr (machine key, or refused content) yields a sentinel and
+    NO file fallback — see rsm-cli-refusal-no-fallback.Tests.ps1.
 
     The site-2 tests also pin the TIMESTAMP NORMALIZATION (review c.556,
     measured): under pwsh 7 — the production runtime, Claude-DashboardListener.vbs
@@ -129,7 +131,7 @@ Describe 'Listener PG-path recabling (G-C step 2, #4203)' {
         }
     }
 
-    Context 'Invoke-RsmCliJson - fail-open contract (every failure yields $null)' {
+    Context 'Invoke-RsmCliJson - fail-open contract (every failure without a refusal yields $null)' {
         It 'non-zero exit (PG-UNREACHABLE or usage) returns $null' {
             Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.exit(2);'
             Invoke-RsmCliJson 'rsm-dashboard-intercom.mjs' @('--discover') | Should -BeNullOrEmpty
