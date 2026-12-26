@@ -53,7 +53,8 @@
 //       next to the state file (<state>.lock), so a Stop and a catch-up that
 //       meet on the same transcript do not write the same message twice. A
 //       hook that cannot take it waits at most USER_WORDS_LOCK_WAIT_MS (1 s)
-//       and skips that pass; the bytes are resumed later.
+//       and skips that pass; the bytes are resumed later. At session start the
+//       wait is paid once: the catch-up stops at the first lock not taken.
 //
 // Journal: <dir of transcript_path>/memory/user-words-journal.jsonl — the
 // workspace's own memory directory, one JSON line per human message:
@@ -105,7 +106,8 @@ const HOOK_MAX_PASSES = 64;
 // start. A seat holds tens of GB of transcripts: only the recall window (7 j)
 // is read, newest first, and what does not fit is resumed at the next start.
 const CATCHUP_MAX_BYTES = parseInt(process.env.USER_WORDS_CATCHUP_MAX_BYTES || String(8 * 1024 * 1024), 10);
-// Files inspected per start (the window is already bounded by the budget).
+// Lagging transcripts read per start. Transcripts already at their read
+// position are discarded BEFORE this cap, so they never push a lag out.
 const CATCHUP_MAX_FILES = parseInt(process.env.USER_WORDS_CATCHUP_MAX_FILES || "200", 10);
 
 function readStdin() {
@@ -388,8 +390,12 @@ function withStateLock(p, fn) {
 
 // One capture pass under the lock. A skipped pass reads as "nothing moved",
 // so every caller loop ends on it and the bytes wait for the next event.
+// `skipped` tells it apart from "nothing to do": a loop that walks several
+// transcripts ends on the FIRST skip instead of paying one wait per
+// transcript — the lock is one for the whole state, so every later attempt
+// would wait for the same holder.
 function lockedCapture(payload, p, maxBytes) {
-  return withStateLock(p, () => capture(payload, p, maxBytes)) || { more: false, advanced: false, written: 0, consumed: 0 };
+  return withStateLock(p, () => capture(payload, p, maxBytes)) || { more: false, advanced: false, written: 0, consumed: 0, skipped: true };
 }
 
 // A state file that exists but cannot be parsed has lost its seen keys: a
@@ -444,14 +450,22 @@ function catchUp(payload, p, opts) {
     }
   }
   cands.sort((a, b) => b.mtime - a.mtime);
-  if (cands.length > CATCHUP_MAX_FILES) cands.length = CATCHUP_MAX_FILES;
+  // Up to date FIRST, cap AFTER: the cap bounds what is READ, so it counts the
+  // transcripts that lag. Capping first let 200 recent transcripts already
+  // read push an older lag out of the window at every start.
   const known = loadState(p.state).offsets; // one read of the state for the whole scan
+  const lagging = [];
   for (const c of cands) {
     if ((known[c.full] || 0) === c.size) continue; // up to date: nothing to read, nothing to lock
+    lagging.push(c);
+    if (lagging.length >= CATCHUP_MAX_FILES) break; // the rest waits for the next start
+  }
+  for (const c of lagging) {
     if (budget <= 0) break; // the rest waits for the next start
     const sub = { transcript_path: c.full, session_id: path.basename(c.full, ".jsonl") };
     for (let pass = 0; pass < HOOK_MAX_PASSES; pass++) {
       const r = lockedCapture(sub, p, Math.min(budget, CAPTURE_MAX_BYTES));
+      if (r.skipped) return; // lock not taken: ONE wait per start, never one per transcript
       budget -= r.consumed;
       if (!r.more || !r.advanced || budget <= 0) break;
     }

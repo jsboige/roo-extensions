@@ -663,5 +663,72 @@ fs.writeFileSync(cuH1, HUM("h1", "parole sans verrou"));
 cuStart(cuH1, cuHo, { USER_WORDS_STATE_LOCK: "0" });
 check("#5829 kill-switch USER_WORDS_STATE_LOCK=0 : la capture passe sans verrou", texts(cuHo.J).join("|") === "parole sans verrou", texts(cuHo.J).join("|"));
 
+// (5c) Revue rx#5831 : « rien a faire » et « verrou non obtenu » se lisaient
+// pareil, et le balayage payait UNE attente par transcript en retard — une
+// reprise de session attendait d'autant plus qu'il y en avait. Le verrou est
+// un pour tout l'etat : au premier non obtenu, le demarrage rend la main.
+const cuI = cuDir();
+const cuI0 = path.join(cuI, "s.jsonl");
+const cuIo = cuPaths(cuI);
+fs.writeFileSync(cuI0, "");
+const CU_LAGS = 6;
+for (let i = 0; i < CU_LAGS; i++) fs.writeFileSync(path.join(cuI, "lag" + i + ".jsonl"), HUM("i" + i, "parole en retard " + i));
+fs.mkdirSync(path.dirname(cuIo.S), { recursive: true });
+fs.writeFileSync(cuIo.S + ".lock", String(process.pid)); // tenu pendant tout le demarrage
+const CU_WAIT = 400;
+const tI = Date.now();
+const cuIr = cuStart(cuI0, cuIo, { USER_WORDS_LOCK_WAIT_MS: String(CU_WAIT) });
+const waitedI = Date.now() - tI;
+check(
+  "#5829 un verrou tenu : " + CU_LAGS + " transcripts en retard, le demarrage n'attend qu'UNE fois",
+  cuIr.status === 0 && waitedI < CU_WAIT * 3 && texts(cuIo.J).length === 0,
+  "exit=" + cuIr.status + " waited=" + waitedI + "ms (une attente = " + CU_WAIT + "ms, une par transcript = " + CU_WAIT * CU_LAGS + "ms) " + texts(cuIo.J).join("|")
+);
+fs.unlinkSync(cuIo.S + ".lock");
+cuStart(cuI0, cuIo);
+check("#5829 ... et rien n'est perdu : le demarrage suivant rattrape les " + CU_LAGS, texts(cuIo.J).length === CU_LAGS, "got " + texts(cuIo.J).length);
+
+// (6) Revue rx#5831 : le plafond de fichiers s'appliquait AVANT d'ecarter les
+// transcripts a jour. Sur un siege qui en a plus de 200 de recents deja lus,
+// un transcript en retard plus ancien restait hors fenetre a chaque passage.
+const cuJ = cuDir();
+const cuJ0 = path.join(cuJ, "s.jsonl");
+const cuJo = cuPaths(cuJ);
+fs.writeFileSync(cuJ0, "");
+const CU_READ = 201;
+const cuRead = {};
+for (let i = 0; i < CU_READ; i++) {
+  const f = path.join(cuJ, "lu" + i + ".jsonl");
+  fs.writeFileSync(f, HUM("l" + i, "parole deja lue " + i));
+  cuRead[f] = fs.statSync(f).size;
+}
+const cuJLag = path.join(cuJ, "en-retard.jsonl");
+fs.writeFileSync(cuJLag, HUM("r1", "parole du transcript en retard"));
+fs.utimesSync(cuJLag, cuTwoDays, cuTwoDays); // plus ancien que tous les transcripts a jour, dans la fenetre
+fs.mkdirSync(path.dirname(cuJo.S), { recursive: true });
+fs.writeFileSync(cuJo.S, JSON.stringify({ offsets: cuRead, seen: [] }));
+cuStart(cuJ0, cuJo);
+check(
+  "#5829 " + CU_READ + " transcripts a jour n'ecartent pas du plafond un retard plus ancien",
+  texts(cuJo.J).join("|") === "parole du transcript en retard",
+  texts(cuJo.J).length + " entree(s) -- " + texts(cuJo.J).slice(0, 3).join("|")
+);
+
+// ... et le plafond compte toujours, sur les transcripts a rattraper.
+const cuK = cuDir();
+const cuK0 = path.join(cuK, "s.jsonl");
+const cuKo = cuPaths(cuK);
+fs.writeFileSync(cuK0, "");
+for (let i = 0; i < 5; i++) {
+  const f = path.join(cuK, "lag" + i + ".jsonl");
+  fs.writeFileSync(f, HUM("k" + i, "parole k" + i));
+  const at = new Date(Date.now() - i * 60000);
+  fs.utimesSync(f, at, at);
+}
+cuStart(cuK0, cuKo, { USER_WORDS_CATCHUP_MAX_FILES: "3" });
+check("#5829 le plafond compte les transcripts a rattraper : 3 par demarrage", texts(cuKo.J).length === 3, "got " + texts(cuKo.J).length);
+cuStart(cuK0, cuKo, { USER_WORDS_CATCHUP_MAX_FILES: "3" });
+check("#5829 ... et les 2 autres au demarrage suivant", texts(cuKo.J).length === 5, "got " + texts(cuKo.J).length);
+
 console.log(failures ? "\n" + failures + " FAIL" : "\nall green");
 process.exit(failures ? 1 : 0);
