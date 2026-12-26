@@ -3425,8 +3425,11 @@ Rangees a part -- defaut connu de l'hote (toujours ouvertes, rien n'est declare 
         entries, _ = cde.load_entries([path])
         notices = cde.orphan_scope_notices(entries)
         self.assertEqual(len(notices), 1, notices)
-        self.assertIn("Portee vide OU cible sortie de la fenetre de lecture",
-                      notices[0])
+        # #5016 (c) : la ligne nomme LE cas qui s'applique — ici une cible
+        # bien formee que rien de lu ne porte. L'assertion est EXACTE
+        # (review rx#5816) : un `assertIn` laissait passer un cas en trop.
+        self.assertEqual(notices[0].split("Cas : ", 1)[1].split(" ;", 1)[0],
+                         "cible hors fenetre")
         self.assertIn(
             "escalades lues de la lane : 2026-11-03T00:13:00Z (ouverte, "
             "scope: 00:13Z), 2026-11-02T23:25:00Z (ouverte, scope: 23:25Z)",
