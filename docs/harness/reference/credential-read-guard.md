@@ -2857,7 +2857,7 @@ de la zone « guillemet » de #5288 (mécanisme différent : la `(` y ouvre une 
 PowerShell) et les refus de formes PowerShell (`Write-Host (head) * 2` sous l'outil PowerShell).
 Le cas `(cat) &> out < .env` est **déjà permis par `main`** : c'est un faux négatif pré-existant
 (mesuré : le marqueur est écrit dans le fichier), hors du volet — le garde ne lit pas les
-redirections de la liste d'un sous-shell ; à porter séparément.
+redirections de la liste d'un sous-shell ; porté séparément par **#5809** (section suivante).
 
 **Cohabitation avec #5288 (fusion des deux volets).** `rx#5744` (#5331) et `rx#5754` (#5288) ont
 touché le même appel de `scanSegment` : la fusion garde les **deux** règles. Les deux coupes ne se
@@ -2866,3 +2866,137 @@ encore réduite** (sa garde de redirection doit voir la queue entière du segmen
 non terminée (#5288), le segment est lu **entier** (fail closed) : la coupe #5331 ne s'y applique
 pas. Les deux familles de témoins (coupe par parenthèse, état de citation) sont rejouées sur la
 tête fusionnée.
+
+## Redirection d'un verbe d'affichage dans une commande composée, et `&>` (#5809)
+
+**Symptôme mesuré.** Issue #5809 (26/12) : `(cat) &> out.txt < .env` imprime le contenu du fichier et
+le hook sort à `0`. Rejoué le 26/12 sur ce siège (vrai hook, charge `PreToolUse`, cible de synthèse,
+vrai Git Bash) : le marqueur est écrit dans `out.txt` et la garde laisse passer. Sous bash, les
+redirections écrites **après** la `)` qui ferme un sous-shell — ou `}`, `done`, `fi`, `esac` —
+s'appliquent à la commande composée : son entrée standard est le fichier, et `cat` la lit.
+
+**Repère.** Deux trous de même nature : la cible n'était dans le segment d'aucun verbe.
+
+1. `segmentEnd` fermait le segment du verbe sur le `&` de `&>` (pris pour un séparateur de commande) :
+   la redirection qui suivait était invisible, sous-shell ou pas — `cat &> out.txt < .env` lisait
+   aussi. Même cause sur la duplication d'entrée : le `&` de `<&0` fermait le segment — `cat <&0 .env`
+   lisait et passait sur `main`.
+2. Un verbe sans opérande est suivi de `;`, de `)` ou du mot qui ferme le groupe ; la regarde de
+   `VERB_HEAD` ne les accepte pas : le verbe n'était pas vu, et la redirection qui alimente son
+   entrée standard restait invisible (`{ cat; } < .env`, `(cat; ) < .env`, `for … done`, `if … fi`,
+   `case … esac`).
+
+**La règle.** Les redirections qui suivent le mot qui **ferme** une commande composée sont lues comme
+un segment **supplémentaire** de la commande, quand elle contient un verbe d'affichage qui **lit**
+l'entrée standard du groupe. Ce segment passe par `scanSegment` : la cible y est classée et nommée
+comme celle de n'importe quel autre verbe. `bashCompoundMap` parcourt le texte (guillemets,
+commentaires, heredocs) : il relève les commandes composées avec leur région de redirection
+(`compoundRedirects`) et les verbes d'affichage en **position de commande**.
+
+- Le verbe est reconnu avec les **enveloppes de la passe principale** (`command`, `exec`, `env`,
+  affectation, `time`, `!`, `sudo`, `timeout`, `nice`, `nohup`, `xargs`, `cmd /c`, PowerShell), depuis
+  un guillemet ouvrant (`{ "cat"; }`), derrière un antislash collé (`{ \cat; }`), avec un chemin ou en
+  majuscules (`{ /usr/bin/cat; }`, `{ CAT; }`) : même tête `VERB_HEAD_BODY`, même enveloppe, seule la
+  regarde change — elle accepte aussi ce qui ferme la commande du verbe (`;`, `&`, `}`).
+- `if`, `while`, `until` laissent le mot suivant en position de commande : `if cat; then …; fi < .env`,
+  `while cat; do …; done < .env`. `case` non : `case x in cat) …` a `cat` pour motif.
+- Un mot **sans partie littérale** (`$F`, `${F}`, `$1`, `"$F"`, `$(…)`) peut s'étendre à vide :
+  `{ cat $F; } < .env` lit le fichier (`$F` vide) — il n'est pas compté comme opérande.
+- Un corps d'accent grave ou de `$(…)` est du code (``{ echo `cat`; } < .env``, `{ echo $(cat); } < .env`) ;
+  un commentaire `#` court jusqu'à la fin de ligne (`{ # cat` puis ` cat; } < .env`) ; un `#` dans une
+  chaîne n'en est pas un.
+- Une **mention** de `cmd` ou de PowerShell n'importe où dans le texte (un commentaire, par exemple)
+  ne coupe plus la passe : `(cat) &> out.txt < .env # cmd` sortait à `0` quand la passe se taisait sur
+  cette mention — contournement fermé. Le parcours lit en lexer bash (une chaîne citée est sautée) ;
+  la région de redirection aussi.
+
+**Constats de l'issue** (verdict du hook avant / après, lecture réelle du shell) :
+
+| Forme | `main` | corrigé | shell |
+|---|---|---|---|
+| `(cat) &> out.txt < <cible>` | passe, **lit** | refus, cible nommée | lit |
+| `(cat <cible>) &> out.txt` | refus | refus | lit |
+| `cat <cible> &> out.txt` | refus | refus | lit |
+| `(true) &>out.txt cat <cible>` | passe | passe | erreur de syntaxe (exit 2), rien n'est lu |
+| `cat < <cible>` | refus | refus | lit |
+| `(cat < <cible>)` | refus | refus | lit |
+| `{ cat; } < <cible>` | passe, **lit** | refus | lit |
+| `(cat) < <cible> > out.txt` | refus | refus | lit (sortie vers `out.txt`) |
+| `cat <<< "$( < <cible> )"` | refus | refus | lit |
+| `while read l; do echo "$l"; done < <cible>` | passe | passe (résidu, ci-dessous) | lit |
+| `{ command cat; } < <cible>` | passe, **lit** | refus | lit |
+| `{ cat $F; } < <cible>` | passe, **lit** | refus | lit (`$F` vide) |
+| `if cat; then echo x; fi < <cible>` | passe, **lit** | refus | lit |
+| `{ "cat"; } < <cible>` | passe, **lit** | refus | lit |
+| `(cat) &> out.txt < <cible> # cmd` | passe, **lit** | refus | lit |
+| `{ cat; } <&0 < <cible>` | passe, **lit** | refus | lit |
+
+**Ce qui garde son verdict.**
+
+- L'outil `Bash` seulement : sous PowerShell, `<` n'est pas un opérateur (`&>` non plus) — erreur
+  d'analyse, rien n'est lu.
+- Un verbe qui porte son **opérande de fichier** lit ce fichier, pas l'entrée standard du groupe :
+  `{ cat a.txt; } < .env`, `{ cat "a.txt"; } < .env`, `{ cat -- a.txt; } < .env`,
+  `{ cat $F.txt; } < .env` passent (mesurés en shell réel : rien n'est lu). Un drapeau (`-n`, `-ba`),
+  un argument numérique (`-n 1`, `tail -n +1`) ou la cible d'une redirection propre du verbe
+  (`cat > out.txt`) n'est pas un opérande ; `-`, `/dev/stdin` et `/dev/fd/0` demandent l'entrée
+  standard : `{ cat a.txt -; } < .env` et `{ cat /dev/stdin; } < .env` sont refusés.
+- Un **mot** qui suit les redirections est une erreur de syntaxe bash : la commande composée ne
+  s'exécute pas — `(true) &>out.txt cat .env` reste à `0`.
+- Un verbe en **argument**, en motif ou en commentaire ne compte pas : `{ echo cat; } < .env`,
+  `{ echo "cat"; } < .env`, `{ echo do cat; } < .env`, `case x in cat) echo y;; esac < .env`,
+  `{ echo hi; # cat` puis ` } < .env`.
+- Heredoc (`<<`), here-string (`<<<`) et duplication de descripteur (`<&0`, `2>&1`) ne nomment pas de
+  fichier.
+- Les commandes d'usage courant mesurées dans le même passage (28 formes C1–C28 : groupes sans verbe
+  d'affichage, `read`, `grep`, `cd`, boucles, `case`, `&>`, `< a.txt`, `npm run build`…) : aucun
+  nouveau refus.
+
+**Preuve.** Bloc `#5809` du fichier de test : **385 assertions** — refus (constat, voisins,
+famille `&>`, groupes, enveloppes, opérandes dynamiques, commentaires), passes, résidus épinglés,
+**21 mutants** (chacun : ancre présente, `node --check`, bascule de son témoin) et 8 témoins de temps
+(borne 10 s). Suite complète du garde verte. Différentiel (hook de `main` contre hook corrigé, corpus
+généré de 16 204 commandes : têtes composées × 24 queues × 7 cibles × 4 remplissages × 2 séparateurs) :
+**3 968** verdicts changés, **0** `REFUS → PASS`, **0** exception ; **3 968/3 968** rejouées en vrai
+bash avec sentinelle synthétique : **3 648 lisent** la cible, **320 sur-refus** (une cible nommée dans
+le segment d'un verbe, lue ou non). Les 85 formes de la sonde I (enveloppes, guillemets, chemins,
+casse, opérandes dynamiques, conditions, accents graves, commentaires, mentions de
+`cmd`/PowerShell) : verdict attendu sur chaque, hors résidus mesurés.
+
+**Sur-refus assumés** (refusés, la cible n'est pas lue en shell réel) : `while false; do cat; done < .env`
+(le corps ne tourne pas), `{ cat < a.txt; } < .env` et `{ cat $(echo a.txt); } < .env` (le verbe a sa
+propre source), `{ echo x | cat; } < .env` (le verbe lit le tube), `{ cat "$F"; } < .env` (`cat ""`
+échoue), `{ head -c 5; } < .env` (lit cinq octets), `{ strings; } < .env` (absent du siège),
+`{ ls | xargs cat; } < .env`, `{ echo a.txt | xargs -0 cat; } < .env`, `{ cmd //c type; } < .env`
+(bash ne lit pas), `{ sudo cat; } < .env` (`sudo` absent) — même classe que les sur-refus déjà
+assumés (une cible nommée dans le segment d'un verbe). `(cat notes.txt) < .env` reste au verdict de
+`main` (sur-refus de la passe principale).
+
+**Non pris** (mesurés le 26/12, vrai hook et vrai shell ; mêmes verdicts sur le hook de `main`) :
+
+- `while read l; do echo "$l"; done < .env` — `read` et `echo` ne sont pas des verbes de la liste ;
+- `f() { cat; }; f < .env`, `f() { cat; }; { f; } < .env` — le verbe est dans le corps d'une fonction,
+  la redirection au site d'appel ;
+- `{ eval cat; } < .env`, `eval cat < .env`, `{ eval 'cat'; } < .env`, `(eval cat) < .env`,
+  `{ sh -c cat; } < .env`, `sh -c cat < .env`, `{ bash -c cat; } < .env` — enveloppes non listées ;
+- `{ C=cat; $C; } < .env` — variable comme commande ;
+- une **option** sur une enveloppe listée : `{ sudo -n cat; } < .env`, `{ command -p cat; } < .env`,
+  `{ env -i cat; } < .env`, `{ nice -n 5 cat; } < .env` passent — et la forme simple passe aussi
+  dans la passe principale (`sudo -n cat < .env` : même verdict des deux hooks). La grammaire des
+  enveloppes est partagée ; rien n'est changé ici.
+
+**Temps.** Le parcours lit le texte une fois. Vrai hook (processus node complet, médiane de 3
+passages), commandes de 44–84 Ko :
+
+| Forme (× 2 000 ou 2 000 − 1) | `main` | corrigé |
+|---|---|---|
+| `{ cat a.txt; } < notes.txt` (58 Ko) | 144 ms | 166 ms |
+| `(cat) &> out.txt < notes.txt` (58 Ko) | 143 ms | 173 ms |
+| `case x in x) cat a.txt;; esac < notes.txt` (84 Ko) | 163 ms | 189 ms |
+| `{ cat; } < notes.txt` (56 Ko) | 124 ms | 140 ms |
+| `cat <&0 notes.txt` (44 Ko) | 134 ms | 154 ms |
+| `(echo hi; cat a.txt)` (44 Ko) | 153 ms | 168 ms |
+| 1 999 × `{ cat; } < notes.txt` puis la cible | 126 ms (exit 0) | 131 ms (exit 2) |
+
+Bornes de la suite : 10 s par témoin, 8 témoins de temps verts. Aucune signature publique ne change ;
+la passe est additive (le différentiel ne montre aucun `REFUS → PASS`).

@@ -7959,6 +7959,362 @@ timed("#5331 : 2000 x '(cat foo.txt) x ' (32 Ko), sans cible", "Bash", { command
 timed("#5331 : 2000 x '(cat foo.txt) * ' (32 Ko), la coupe sur chaque verbe", "Bash", { command: "(cat foo.txt) * ".repeat(2000) }, 0);
 timed("#5331 : 2000 x 'f(nl) * 2' + fin de ligne (20 Ko), la coupe sur chaque verbe", "Bash", { command: "f(nl) * 2\n".repeat(2000) }, 0);
 
+// --- #5809 : the redirection of a display verb, resolved to the verb it feeds
+// Constat of the issue (measured on `main` 526de2fe, 25/12, Git Bash, synthetic
+// sentinel): `(cat) &> out.txt < .env` prints the content of `.env` and the
+// guard let it pass (exit 0). Two causes, both measured with the real hook:
+//   (1) `segmentEnd` closed the segment of the verb at the `&` of `&>` (taken
+//       for a command separator): the `< .env` that followed was never read.
+//       Same cause, found by the same probe, on the input duplication `<&0`
+//       (`cat <&0 .env` : refused by nothing on `main`, the file is read).
+//   (2) in a compound command the display verb has NO operand and is followed
+//       by `;` or `)`, which the lookahead of VERB_HEAD does not accept: the
+//       verb was not even seen, and the redirection that feeds its standard
+//       input (`{ cat; } < .env`, `(cat; ) < .env`, `for … done`, `if … fi`,
+//       `case … esac`) stayed invisible.
+// The fix is ADDITIVE: the compound pass adds a refusal where the target was
+// invisible, a verb that has its own file operand does not read the standard
+// input of the group (`{ cat a.txt; } < .env` keeps its verdict of `main`).
+// Second round of probes (26/12, same real hook and real shell) : the verb is
+// recognised behind the envelopes of the main pass (`{ command cat; }`,
+// `{ exec cat; }`, `{ env X=1 cat; }`, `{ time cat; }`, `{ ! cat; }`,
+// `{ F=1 cat; }`, `{ /usr/bin/cat; }`, `{ CAT; }`, `{ \cat; }`, `{ "cat"; }`),
+// a word without literal part may expand to empty (`{ cat $F; } < .env` reads
+// the file), `if`/`while`/`until` give the command position to their condition
+// (`if cat; then …; fi < .env`), a backtick or `$(…)` body is code, a `#`
+// comment is not a word, and a mention of cmd or PowerShell anywhere in the
+// text no longer disables the pass (`(cat) &> out.txt < .env # cmd` read the
+// file while the pass was skipped : bypass closed).
+// Every form below was played in a real shell (Git Bash, synthetic `.env`)
+// and through the real hook (PreToolUse payload) on 26/12: "lue" = the
+// marker is printed (or written to the redirected output), "non lue" = it
+// is not. The target is a NAME : the guard classifies by name, no key file
+// exists and none is read by a test.
+const K5809 = ".env";
+function deny5809(name, command) {
+  const r = call("Bash", { command });
+  check("refuse: #5809 " + name, r.code === 2 && r.stdout === "", "exit=" + r.code + " stdout=" + r.stdout);
+  check("  ... la cible est nommee (.env)", /verbe d'affichage sur \.env\b/.test(r.stderr), JSON.stringify(r.stderr).slice(0, 240));
+  return r;
+}
+const D5809_DENY = [
+  // the constat table of the issue, one witness per line (T4 reads nothing: PASS below)
+  ["T1 (cat) &> out.txt < <cible>  -- le constat", "(cat) &> out.txt < " + K5809],
+  ["T2 (cat <cible>) &> out.txt", "(cat < " + K5809 + ") &> out.txt"],
+  ["T3 cat <cible> &> out.txt", "cat < " + K5809 + " &> out.txt"],
+  ["T5 cat < <cible>", "cat < " + K5809],
+  ["T6 (cat < <cible>)", "(cat < " + K5809 + ")"],
+  // the neighbours asked by the coordinator (N4 : pinned residual, below)
+  ["N1 { cat; } < <cible>  (lue)", "{ cat; } < " + K5809],
+  ["N2 (cat) < <cible> > out.txt  (lue : sortie vers out.txt)", "(cat) < " + K5809 + " > out.txt"],
+  ['N3 cat <<< "$( < <cible> )"  (lue)', 'cat <<< "$( < ' + K5809 + ' )"'],
+  // the `&>` family
+  ["V1 (cat) &>> out.txt < <cible>", "(cat) &>> out.txt < " + K5809],
+  ["V2 (cat) > out.txt < <cible>", "(cat) > out.txt < " + K5809],
+  ["V5 (cat)&>out.txt < <cible>", "(cat)&>out.txt < " + K5809],
+  ["V12 ( cat ) &> out.txt < <cible>", "( cat ) &> out.txt < " + K5809],
+  ["V14 (cat) &> out.txt 0< <cible>", "(cat) &> out.txt 0< " + K5809],
+  ["W4 cat &> out.txt < <cible>", "cat &> out.txt < " + K5809],
+  ["W5 cat &>> out.txt < <cible>", "cat &>> out.txt < " + K5809],
+  ["W6 head -n 1 &> out.txt < <cible>", "head -n 1 &> out.txt < " + K5809],
+  // the compound groups
+  ["V3 (cat; ) < <cible>", "(cat; ) < " + K5809],
+  ["V4 (cat) < <cible>", "(cat) < " + K5809],
+  ["V6 ( cat ) < <cible>", "( cat ) < " + K5809],
+  ["V7 ( head -c 5 ) < <cible>  (lue : cinq octets)", "( head -c 5 ) < " + K5809],
+  ["V9 for f in a; do cat; done < <cible>", "for f in a; do cat; done < " + K5809],
+  ["V10 if true; then cat; fi < <cible>", "if true; then cat; fi < " + K5809],
+  ["V11 { cat; } < <cible> > out.txt  (lue : sortie vers out.txt)", "{ cat; } < " + K5809 + " > out.txt"],
+  ["V13 (cat) 2> err.txt < <cible>", "(cat) 2> err.txt < " + K5809],
+  ["V15 (cat notes.txt) < <cible>  (sur-refus, verdict de main)", "(cat notes.txt) < " + K5809],
+  ["V16 (echo hi; cat) < <cible>", "(echo hi; cat) < " + K5809],
+  ["V17 (cat) < <cible>; echo done", "(cat) < " + K5809 + "; echo done"],
+  ["V18 echo start; (cat) < <cible>", "echo start; (cat) < " + K5809],
+  ["V21 (cat) 2>&1 < <cible>", "(cat) 2>&1 < " + K5809],
+  ["V22 ( cat | cat ) < <cible>", "( cat | cat ) < " + K5809],
+  ["V23 (cat)<<<\"$(cat <cible>)\"", '(cat)<<<"$(cat ' + K5809 + ')"'],
+  ['V24 cat <<< "$( < <cible> )"', 'cat <<< "$( < ' + K5809 + ' )"'],
+  ["V25 (tail -n 1) < <cible>", "(tail -n 1) < " + K5809],
+  ["V26 (less) < <cible>", "(less) < " + K5809],
+  ["V27 (cat <cible>; echo .env) > out.txt", "(cat " + K5809 + "; echo .env) > out.txt"],
+  ["V28 (cat <cible>) | grep K", "(cat " + K5809 + ") | grep K"],
+  ["V29 cat < <cible> | grep K", "cat < " + K5809 + " | grep K"],
+  ["V30 (cat < <cible>) | grep K", "(cat < " + K5809 + ") | grep K"],
+  ["V20 (cat) \\<fin de ligne>< <cible>  (continuation)", "(cat) \\\n< " + K5809],
+  // a flag or a descriptor does not give the verb an operand : it still reads
+  // the standard input of the group
+  ["G1 { cat -n; } < <cible>", "{ cat -n; } < " + K5809],
+  ["G2 { head -n 1; } < <cible>", "{ head -n 1; } < " + K5809],
+  ["G3 { cat 2>&1; } < <cible>", "{ cat 2>&1; } < " + K5809],
+  ["G6 { tail -n +1; } < <cible>", "{ tail -n +1; } < " + K5809],
+  ["G7 ( cat -n ) < <cible>", "( cat -n ) < " + K5809],
+  ["G8 { cat; } 2> err.txt < <cible>", "{ cat; } 2> err.txt < " + K5809],
+  ["G10 case x in x) cat;; esac < <cible>", "case x in x) cat;; esac < " + K5809],
+  ["G11 if true; then cat; else cat; fi < <cible>", "if true; then cat; else cat; fi < " + K5809],
+  ["G12 while false; do cat; done < <cible>  (sur-refus : le corps ne tourne pas)", "while false; do cat; done < " + K5809],
+  ["G13 { cat; } <&0 < <cible>  (la seconde redirection l'emporte)", "{ cat; } <&0 < " + K5809],
+  ["G15 { cat; } 0< <cible>", "{ cat; } 0< " + K5809],
+  // the input duplication `<&` (found by the same probe, refused by nothing on `main`)
+  ["E1 cat <&0 <cible>  (lue : operande du verbe)", "cat <&0 " + K5809],
+  ["E2 cat 0<&0 <cible>", "cat 0<&0 " + K5809],
+  ["E3 cat <&- <cible>", "cat <&- " + K5809],
+  ["E4 head -n 1 <&0 <cible>", "head -n 1 <&0 " + K5809],
+  ["E9 cat <&0 <cible> a.txt", "cat <&0 " + K5809 + " a.txt"],
+  ["E10 tail -n 2 0<&0 <cible>", "tail -n 2 0<&0 " + K5809],
+  // second round (I-series of the probe) : the verb behind an envelope, a
+  // quote, a path, a case or a negation ; the dynamic operand ; the keyword
+  // conditions ; the backtick ; the comment ; the cmd/PowerShell mention.
+  // Each one read the target in a real shell unless the label says otherwise.
+  ['I1 { "cat"; } < <cible>  (guillemets autour du verbe)', '{ "cat"; } < ' + K5809],
+  ["I2 { command cat; } < <cible>  (enveloppe command)", "{ command cat; } < " + K5809],
+  ["I3 { exec cat; } < <cible>  (enveloppe exec)", "{ exec cat; } < " + K5809],
+  ["I4 { sudo cat; } < <cible>  (sur-refus assume : sudo absent sur le siege)", "{ sudo cat; } < " + K5809],
+  ["I5 { env X=1 cat; } < <cible>  (enveloppe env)", "{ env X=1 cat; } < " + K5809],
+  ["I6 { \\cat; } < <cible>  (antislash colle)", "{ \\cat; } < " + K5809],
+  ["I7 { /usr/bin/cat; } < <cible>  (chemin)", "{ /usr/bin/cat; } < " + K5809],
+  ["I8 { cat.exe; } < <cible>", "{ cat.exe; } < " + K5809],
+  ["I9 { CAT; } < <cible>  (casse)", "{ CAT; } < " + K5809],
+  ["I10 { time cat; } < <cible>  (mot-cle time)", "{ time cat; } < " + K5809],
+  ["I11 { ! cat; } < <cible>  (negation)", "{ ! cat; } < " + K5809],
+  ["I12 { F=1 cat; } < <cible>  (affectation)", "{ F=1 cat; } < " + K5809],
+  ["I13 (command cat) < <cible>", "(command cat) < " + K5809],
+  ["I14 { command cat; } &> out.txt < <cible>", "{ command cat; } &> out.txt < " + K5809],
+  ["I15 while true; do command cat; break; done < <cible>", "while true; do command cat; break; done < " + K5809],
+  ["I16 { cat $F; } < <cible>  (variable vide)", "{ cat $F; } < " + K5809],
+  ["I17 { cat ${F}; } < <cible>  (variable vide)", "{ cat ${F}; } < " + K5809],
+  ['I18 { cat "$F"; } < <cible>  (sur-refus assume : cat "" echoue)', '{ cat "$F"; } < ' + K5809],
+  ["I19 { cat $1; } < <cible>  (parametre vide)", "{ cat $1; } < " + K5809],
+  ["I23 { cat | head -n 1; } < <cible>", "{ cat | head -n 1; } < " + K5809],
+  ["I24 { head -n 1 | cat; } < <cible>", "{ head -n 1 | cat; } < " + K5809],
+  ["I25 { echo x | cat; } < <cible>  (sur-refus assume : le verbe lit le tube)", "{ echo x | cat; } < " + K5809],
+  ["I26 { cat > out.txt; } < <cible>  (redirection propre du verbe)", "{ cat > out.txt; } < " + K5809],
+  ["I27 { cat -; } < <cible>  (tiret = entree standard)", "{ cat -; } < " + K5809],
+  ["I28 { nl; } < <cible>", "{ nl; } < " + K5809],
+  ["I29 { strings; } < <cible>  (sur-refus assume : strings absent du siege)", "{ strings; } < " + K5809],
+  ["I30 { ls | xargs cat; } < <cible>  (sur-refus assume : xargs liste a.txt)", "{ ls | xargs cat; } < " + K5809],
+  ["I35 { cat & wait; } < <cible>  (arriere-plan dans le groupe)", "{ cat & wait; } < " + K5809],
+  ["I36 while cat; do echo x; done < <cible>  (condition de boucle)", "while cat; do echo x; done < " + K5809],
+  ["I37 if cat; then echo x; fi < <cible>  (condition de if)", "if cat; then echo x; fi < " + K5809],
+  ["I38 until cat; do :; done < <cible>  (condition de until)", "until cat; do :; done < " + K5809],
+  ["I39 { echo `cat`; } < <cible>  (accent grave = substitution)", "{ echo `cat`; } < " + K5809],
+  ["I40 { echo $(cat); } < <cible>  (substitution de commande)", "{ echo $(cat); } < " + K5809],
+  ["I41 { powershell -NoProfile -Command gc; } < <cible>  (enveloppe PowerShell)", "{ powershell -NoProfile -Command gc; } < " + K5809],
+  ["I42 { cmd //c type; } < <cible>  (sur-refus assume : bash ne lit pas)", "{ cmd //c type; } < " + K5809],
+  ["I51 { head -n 1; } < <cible>", "{ head -n 1; } < " + K5809],
+  ["I52 { head -c 5; } < <cible>  (lue : cinq octets)", "{ head -c 5; } < " + K5809],
+  ["I53 { tail -n +1; } < <cible>", "{ tail -n +1; } < " + K5809],
+  ["I55 { cat --; } < <cible>  (double tiret sans operande)", "{ cat --; } < " + K5809],
+  ["I56 { cat a.txt -; } < <cible>  (le tiret l'emporte sur l'operande statique)", "{ cat a.txt -; } < " + K5809],
+  ["I57 { cat /dev/stdin; } < <cible>", "{ cat /dev/stdin; } < " + K5809],
+  ["I58 { nl -ba; } < <cible>", "{ nl -ba; } < " + K5809],
+  ["I59 { echo a.txt | xargs -0 cat; } < <cible>  (sur-refus assume)", "{ echo a.txt | xargs -0 cat; } < " + K5809],
+  ["I60 { time -p cat; } < <cible>", "{ time -p cat; } < " + K5809],
+  ["I63 { # cat<fin de ligne> cat; } < <cible>  (commentaire avant le verbe)", "{ # cat\n cat; } < " + K5809],
+  ["I65 if ! cat; then echo x; fi < <cible>  (negation en condition)", "if ! cat; then echo x; fi < " + K5809],
+  ["I66 { ! command cat; } < <cible>  (negation + enveloppe)", "{ ! command cat; } < " + K5809],
+  ["I67 if true; then cat; fi < <cible>  (then sur la meme ligne)", "if true; then cat; fi < " + K5809],
+  ["I68 if false; then echo a; elif cat; then echo b; fi < <cible>", "if false; then echo a; elif cat; then echo b; fi < " + K5809],
+  ["I69 if false; then echo a; else cat; fi < <cible>", "if false; then echo a; else cat; fi < " + K5809],
+  ["I71 (cat) &> out.txt < <cible> # cmd  (contournement par mention de cmd, ferme)", "(cat) &> out.txt < " + K5809 + " # cmd"],
+  ["I72 { cat; } < <cible>; echo powershell  (mention de powershell)", "{ cat; } < " + K5809 + "; echo powershell"],
+  ['I73 powershell -NoProfile -Command "Get-Content a.txt" > out.txt; { cat; } < <cible>', 'powershell -NoProfile -Command "Get-Content a.txt" > out.txt; { cat; } < ' + K5809],
+  ['I78 { "/usr/bin/cat"; } < <cible>  (guillemets + chemin)', '{ "/usr/bin/cat"; } < ' + K5809],
+  // a comment that carries a quote, a brace, a backtick or `$(` : read as code,
+  // it would swallow the verb of the next line (the walker skips the comment)
+  ["I86 { echo hi; # it's<fin de ligne> cat; } < <cible>  (apostrophe dans le commentaire)", "{ echo hi; # it's\n cat; } < " + K5809],
+  ['I87 { echo hi; # "x<fin de ligne> cat; } < <cible>  (guillemet dans le commentaire)', '{ echo hi; # "x\n cat; } < ' + K5809],
+  ["I88 { echo hi; # }<fin de ligne> cat; } < <cible>  (accolade dans le commentaire)", "{ echo hi; # }\n cat; } < " + K5809],
+  ["I89 { echo hi; # `x<fin de ligne> cat; } < <cible>  (accent grave dans le commentaire)", "{ echo hi; # `x\n cat; } < " + K5809],
+  ["I90 { echo hi; # $(<fin de ligne> cat; } < <cible>  (substitution ouverte dans le commentaire)", "{ echo hi; # $(\n cat; } < " + K5809],
+];
+for (const [name, command] of D5809_DENY) {
+  deny5809(name, command);
+}
+const P5809_PASS = [
+  // T4 : a word after the redirections is a bash syntax error (exit 2), nothing runs
+  ["T4 (true) &>out.txt cat <cible>  -- erreur de syntaxe", "(true) &>out.txt cat " + K5809],
+  ["C9 (true) &>out.txt cat <cible>", "(true) &>out.txt cat " + K5809],
+  // the verb has its own file operand : the standard input of the group is not read
+  ["G4 { cat a.txt; } < <cible>  (non lue)", "{ cat a.txt; } < " + K5809],
+  ["G5 { cat -n a.txt; } < <cible>  (non lue)", "{ cat -n a.txt; } < " + K5809],
+  // a display verb with no operand, a benign target
+  ["V8 until read l; do :; done < <cible>  (non lue : rien n'est affiche)", "until read l; do :; done < " + K5809],
+  // a sub-shell cut by a newline : bash syntax error
+  ["V19 (cat) < fin de ligne <cible>", "(cat) <\n" + K5809],
+  // the input duplication alone, a benign operand, a non display verb
+  ["E5 cat <&0", "cat <&0"],
+  ["E6 cat a.txt <&0", "cat a.txt <&0"],
+  ["E7 cat <&0 a.txt", "cat <&0 a.txt"],
+  ["E8 echo a <&0 <cible>  (echo n'est pas un verbe d'affichage)", "echo a <&0 " + K5809],
+  ["E11 (cat) <&0", "(cat) <&0"],
+  ["E12 { cat; } <&0", "{ cat; } <&0"],
+  ["E13 cat a.txt & b.txt  (le `&` operateur separe)", "cat a.txt & b.txt"],
+  // the usage commands : no new refusal (each one read in a real shell, nothing read)
+  ["C1 { git status; } > out.txt", "{ git status; } > out.txt"],
+  ["C2 (ls) &> out.txt", "(ls) &> out.txt"],
+  ["C3 (echo hi) &> out.txt < notes.txt", "(echo hi) &> out.txt < notes.txt"],
+  ['C4 while read -r l; do echo "$l"; done < notes.txt', 'while read -r l; do echo "$l"; done < notes.txt'],
+  ["C5 { cat notes.txt; } < notes.txt", "{ cat notes.txt; } < notes.txt"],
+  ["C6 (cat a.txt) < a.txt", "(cat a.txt) < a.txt"],
+  ["C7 (date; echo .env) > out.txt", "(date; echo .env) > out.txt"],
+  ["C8 { echo done; } < notes.txt", "{ echo done; } < notes.txt"],
+  ["C10 (ls) | cat", "(ls) | cat"],
+  ["C11 (cd sub && cat notes.txt)", "(cd sub && cat notes.txt)"],
+  ["C12 (cat < a.txt) &> out.txt", "(cat < a.txt) &> out.txt"],
+  ["C13 (echo a; cat) &> out.txt", "(echo a; cat) &> out.txt"],
+  ['C14 while read -r l; do echo "$l"; done < a.txt', 'while read -r l; do echo "$l"; done < a.txt'],
+  ["C15 { cat a.txt; } < b.txt", "{ cat a.txt; } < b.txt"],
+  ["C16 (cat a.txt) < .envnonexistent", "(cat a.txt) < .envnonexistent"],
+  ["C17 (cat) &> out.txt < notes.txt", "(cat) &> out.txt < notes.txt"],
+  ["C18 { cat a.txt; } &> out.txt", "{ cat a.txt; } &> out.txt"],
+  ["C19 (cat; echo ok) < notes.txt", "(cat; echo ok) < notes.txt"],
+  ['C20 for f in a b; do cat "$f.txt"; done > out.txt', 'for f in a b; do cat "$f.txt"; done > out.txt'],
+  ["C21 (npm run build) > out.txt 2>&1", "(npm run build) > out.txt 2>&1"],
+  ["C22 { echo one; echo two; } | cat", "{ echo one; echo two; } | cat"],
+  ["C23 (echo x; cat a.txt) < notes.txt", "(echo x; cat a.txt) < notes.txt"],
+  ['C24 while read -r l; do echo "$l"; done < notes.txt > out.txt', 'while read -r l; do echo "$l"; done < notes.txt > out.txt'],
+  ["C25 (git log --oneline -5) &> out.txt", "(git log --oneline -5) &> out.txt"],
+  ["C26 (cat) < notes.txt > out.txt", "(cat) < notes.txt > out.txt"],
+  ["C27 (grep K a.txt) < notes.txt", "(grep K a.txt) < notes.txt"],
+  ["C28 if true; then cat a.txt; fi < notes.txt", "if true; then cat a.txt; fi < notes.txt"],
+  // second round (I-series) : the operand is static (quoted, or a literal part
+  // after an expansion), the verb is an argument, a pattern or a comment, the
+  // mention of cmd or PowerShell carries no verb of the group
+  ["I20 { cat $F.txt; } < <cible>  (partie litterale : operande)", "{ cat $F.txt; } < " + K5809],
+  ['I21 { cat "a.txt"; } < <cible>  (operande cite)', '{ cat "a.txt"; } < ' + K5809],
+  ["I22 { cat 'a.txt'; } < <cible>  (guillemets simples)", "{ cat 'a.txt'; } < " + K5809],
+  ['I47 { echo "cat"; } < <cible>  (verbe cite en argument)', '{ echo "cat"; } < ' + K5809],
+  ["I48 { echo do cat; } < <cible>  (mot-cle en argument)", "{ echo do cat; } < " + K5809],
+  ["I49 case x in cat) echo y;; esac < <cible>  (cat = motif)", "case x in cat) echo y;; esac < " + K5809],
+  ['I50 { cat "$F" a.txt; } < <cible>  (dynamique puis statique)', '{ cat "$F" a.txt; } < ' + K5809],
+  ["I54 { cat -- a.txt; } < <cible>  (double tiret puis statique)", "{ cat -- a.txt; } < " + K5809],
+  ["I61 { sudo -n cat; } < <cible>  (sudo -n echoue : rien n'est lu)", "{ sudo -n cat; } < " + K5809],
+  ["I62 { echo cat; } < <cible>  (verbe en argument)", "{ echo cat; } < " + K5809],
+  ["I64 { echo hi; # cat<fin de ligne> } < <cible>  (verbe en commentaire)", "{ echo hi; # cat\n } < " + K5809],
+  ['I70 for f in a b; do cat "$f.txt"; done > out.txt < <cible>  (operande du corps)', 'for f in a b; do cat "$f.txt"; done > out.txt < ' + K5809],
+  ['I74 powershell -NoProfile -Command "Get-Content a.txt" > out.txt  (usage courant)', 'powershell -NoProfile -Command "Get-Content a.txt" > out.txt'],
+  ['I75 cmd //c "echo hi" > out.txt  (usage courant)', 'cmd //c "echo hi" > out.txt'],
+  ['I76 { echo "# cat"; } < <cible>  (diese dans une chaine)', '{ echo "# cat"; } < ' + K5809],
+  ['I77 powershell -NoProfile -Command "Get-ChildItem | ForEach-Object { $_.Name; }" < <cible>  (groupe dans une chaine citee)', 'powershell -NoProfile -Command "Get-ChildItem | ForEach-Object { $_.Name; }" < ' + K5809],
+  ['I79 { "echo" hi; } < <cible>  (guillemets autour d un non-verbe)', '{ "echo" hi; } < ' + K5809],
+  ["I91 { echo hi; # it's cat<fin de ligne> } < <cible>  (verbe en commentaire, apostrophe)", "{ echo hi; # it's cat\n } < " + K5809],
+];
+for (const [name, command] of P5809_PASS) {
+  pass("#5809 passe " + name, "Bash", { command });
+}
+// Other lexers : `&>` and `<&` are not operators of cmd.exe nor of PowerShell
+// (`<` is reserved there : syntax error, nothing is read). The compound pass
+// reads bash only.
+pass("#5809 passe PowerShell : (cat) &> out.txt < <cible>  (erreur de syntaxe)", "PowerShell", { command: "(cat) &> out.txt < " + K5809 });
+pass("#5809 passe PowerShell : { cat; } < <cible>  (erreur de syntaxe)", "PowerShell", { command: "{ cat; } < " + K5809 });
+pass("#5809 passe PowerShell : cat <&0 <cible>  (erreur de syntaxe)", "PowerShell", { command: "cat <&0 " + K5809 });
+pass("#5809 passe PowerShell : Get-Content <&0 <cible>  (erreur de syntaxe)", "PowerShell", { command: "Get-Content <&0 " + K5809 });
+// N4 (neighbour, measured in the same pass) : `read` and `echo` are not display
+// verbs of the list. The file IS read and printed by a real shell, the guard
+// lets it pass. This pins the measured verdict of this PR -- the list of the
+// verbs is not changed here (coordinator decision, see the doc, "Limites").
+{
+  const r = call("Bash", { command: 'while read l; do echo "$l"; done < ' + K5809 });
+  check("#5809 residu mesure N4 : while read l; do echo \"$l\"; done < <cible> passe (read/echo hors liste)", r.code === 0 && r.stdout === "", "exit=" + r.code + " stdout=" + r.stdout);
+}
+// Other residuals, measured in the same pass (26/12) : each form PASSES and
+// READS the target in a real shell, on `main` as well as here (the unpatched
+// hook gives the same verdict on every one of them) -- function call, unlisted
+// envelopes (`eval`, `sh -c`, `bash -c`), unresolved variable as command, and
+// an OPTION on a listed envelope (`sudo -n`, `command -p`, `env -i`) : the
+// grammar of the envelopes is the one of the main pass, where the simple form
+// passes too. Pinned : this PR does not change them (doc, "Non pris").
+const R5809 = [
+  ["I31 f() { cat; }; f < <cible>  (fonction)", "f() { cat; }; f < " + K5809],
+  ["I84 f() { cat; }; { f; } < <cible>  (fonction, appel dans un groupe)", "f() { cat; }; { f; } < " + K5809],
+  ["I32 { eval cat; } < <cible>", "{ eval cat; } < " + K5809],
+  ["I80 eval cat < <cible>  (commande simple)", "eval cat < " + K5809],
+  ["I82 { eval 'cat'; } < <cible>", "{ eval 'cat'; } < " + K5809],
+  ["I83 (eval cat) < <cible>", "(eval cat) < " + K5809],
+  ["I33 { sh -c cat; } < <cible>", "{ sh -c cat; } < " + K5809],
+  ["I81 sh -c cat < <cible>  (commande simple)", "sh -c cat < " + K5809],
+  ["I85 { bash -c cat; } < <cible>", "{ bash -c cat; } < " + K5809],
+  ["I34 { C=cat; $C; } < <cible>  (variable comme commande)", "{ C=cat; $C; } < " + K5809],
+  ["I61 { sudo -n cat; } < <cible>  (option d'enveloppe)", "{ sudo -n cat; } < " + K5809],
+  ["{ sudo -n cat; } &> out.txt < <cible>  (option d'enveloppe)", "{ sudo -n cat; } &> out.txt < " + K5809],
+  ["sudo -n cat < <cible>  (option d'enveloppe, passe principale)", "sudo -n cat < " + K5809],
+];
+for (const [name, command] of R5809) {
+  const r = call("Bash", { command });
+  check("#5809 residu mesure " + name + " passe", r.code === 0 && r.stdout === "", "exit=" + r.code + " stdout=" + r.stdout);
+}
+// Mutants: each guard of the fix, neutralized, must flip one witness -- else
+// the witness pins nothing.
+const M5809 = [
+  // `&>` closes the segment again : the constat falls back to the verdict of `main`
+  ["amp-out", '!(bash && command[i + 1] === ">")', "true", "(cat) &> out.txt < " + K5809, 0],
+  // `<&` closes the segment again
+  ["amp-in", '!(bash && command[i - 1] === "<") &&', "", "cat <&0 " + K5809, 0],
+  // the compound pass is off
+  ["passe", "const compound = scanCompoundRedirects(text, tool, ctx, cds);", "const compound = { hit: null, doubtful: false };", "{ cat; } < " + K5809, 0],
+  // a verb with a file operand is taken for a reader of the standard input
+  ["operande", "if (compoundVerbOperand(text, v.from)) continue;", "if (false) continue;", "{ cat a.txt; } < " + K5809, 2],
+  // a flag is taken for a file operand
+  ["drapeau", 'if (w.literal === "" || w.literal.startsWith("-") || /^[+-]?\\d+$/.test(w.literal)) continue;', 'if (w.literal === "" || /^[+-]?\\d+$/.test(w.literal)) continue;', "{ cat -n; } < " + K5809, 0],
+  // a numeric argument is taken for a file operand
+  ["nombre", 'if (w.literal === "" || w.literal.startsWith("-") || /^[+-]?\\d+$/.test(w.literal)) continue;', 'if (w.literal === "" || w.literal.startsWith("-")) continue;', "{ head -n 1; } < " + K5809, 0],
+  // a word without literal part (`$F`, `"$F"`, `$(…)`) is taken for a file operand
+  ["dynamique", 'if (w.literal === "" || w.literal.startsWith("-") || /^[+-]?\\d+$/.test(w.literal)) continue;', 'if (w.literal.startsWith("-") || /^[+-]?\\d+$/.test(w.literal)) continue;', "{ cat $F; } < " + K5809, 0],
+  // `-` (standard input) is taken for a file operand
+  ["tiret", 'if (w.literal === "-") return false;', "if (false) return false;", "{ cat a.txt -; } < " + K5809, 0],
+  // `/dev/stdin` is taken for a file operand
+  ["stdin", 'if (w.literal === "/dev/stdin" || w.literal === "/dev/fd/0") return false;', "if (false) return false;", "{ cat /dev/stdin; } < " + K5809, 0],
+  // a display verb without operand is no longer seen
+  ["verbe", "if (takeVerb()) continue;", "if (false) continue;", "{ cat; } < " + K5809, 0],
+  // the verb is no longer tried from an opening quote or after a backslash
+  ["guillemet", 'if (cmdPos && (c === \'"\' || c === "\\\\")) {', "if (false) {", '{ "cat"; } < ' + K5809, 0],
+  // the envelopes of the main pass are no longer read (`command`, `exec`, `env`…)
+  ["enveloppe", 'String.raw`(?:"\\s*)?(?:${envelope}){0,4}(?:"\\s*)?${VERB_HEAD_BODY}` + COMPOUND_VERB_LOOKAHEAD;', 'String.raw`(?:"\\s*)?(?:"\\s*)?${VERB_HEAD_BODY}` + COMPOUND_VERB_LOOKAHEAD;', "{ command cat; } < " + K5809, 0],
+  // `if`/`while`/`until` no longer give the command position to their condition
+  ["condition", 'cmdPos = pk.word === "if" || pk.word === "while" || pk.word === "until";', "cmdPos = false;", "if cat; then echo x; fi < " + K5809, 0],
+  // the body of a backtick is no longer read as code
+  ["accent", 'stack.push({ kind: "tick", open: i });\n        cmdPos = true;', 'stack.push({ kind: "tick", open: i });', "{ echo `cat`; } < " + K5809, 0],
+  // a `#` comment is read as a word : the apostrophe of the comment opens a
+  // string and swallows the verb of the next line
+  ["commentaire", 'if (c === "#" && (i === 0 || /[\\s|&()<>]/.test(text[i - 1]))) {', "if (false) {", "{ echo hi; # it's\n cat; } < " + K5809, 0],
+  // the redirect region is read with the caller's lexer again : a text that
+  // mentions cmd closes the segment on the `&` of `&>`
+  ["contexte", "const bashCtx = ctx ? { tool: ctx.tool, noComments: false, psQuotes: null } : null;", "const bashCtx = ctx;", "(cat) &> out.txt < " + K5809 + " # cmd", 0],
+  // a `#` comment after the redirects is taken for a word : the group is dropped
+  ["diese", 'if (c === "#" || c === "\\n" || c === ";" || c === "|" || c === ")" || c === "}") break;', 'if (c === "\\n" || c === ";" || c === "|" || c === ")" || c === "}") break;', "(cat) &> out.txt < " + K5809 + " # cmd", 0],
+  // a brace group is no longer opened
+  ["groupe", 'stack.push({ kind: "grp", open: i }); cmdPos = true;', "cmdPos = true;", "{ cat; } < " + K5809, 0],
+  // `done` no longer closes a loop
+  ["done", 'const COMPOUND_TAIL_WORDS = { done: "loop", fi: "if", esac: "case" };', "const COMPOUND_TAIL_WORDS = {};", "for f in a; do cat; done < " + K5809, 0],
+  // the `)` of a case branch no longer gives the command position
+  ["case", '} else if (frame && frame.kind === "case") {', "} else if (false) {", "case x in x) cat;; esac < " + K5809, 0],
+  // the compound pass is not limited to the Bash lexer : PowerShell is refused
+  ["lexer", 'if (tool !== "Bash") return none;', "if (false) return none;", "{ cat; } < " + K5809, 2, "PowerShell"],
+];
+for (const [name, from, to, command, expected, toolArg] of M5809) {
+  const file = mutantHook("5809-" + name, from, to);
+  check(
+    "#5809 mutant " + name + " charge (node --check)",
+    spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).status === 0,
+    "mutant hook does not parse"
+  );
+  check(
+    "#5809 mutant " + name + " fait basculer le temoin",
+    verdictOn(file, toolArg || "Bash", { command }) === expected,
+    "witness is not discriminating: mutant does not load or keeps the verdict"
+  );
+}
+// Time witnesses : the reader of the compound commands walks the text once.
+// A chain of 2000 compound commands without a target is read to its end.
+timed("#5809 : 2000 x '{ cat a.txt; } < notes.txt ' (58 Ko), sans cible", "Bash", { command: "{ cat a.txt; } < notes.txt ".repeat(2000) }, 0);
+timed("#5809 : 2000 x '(cat) &> out.txt < notes.txt ' (58 Ko), sans cible", "Bash", { command: "(cat) &> out.txt < notes.txt ".repeat(2000) }, 0);
+timed("#5809 : 2000 x 'case x in x) cat a.txt;; esac < notes.txt ' (84 Ko), sans cible", "Bash", { command: "case x in x) cat a.txt;; esac < notes.txt ".repeat(2000) }, 0);
+timed("#5809 : 1999 x '{ cat; } < notes.txt ' puis la cible (56 Ko), cible a la derniere", "Bash", { command: "{ cat; } < notes.txt ".repeat(1999) + "{ cat; } < " + K5809 }, 2);
+timed("#5809 : 2000 x '{ cat; } < notes.txt ' (56 Ko), sans cible", "Bash", { command: "{ cat; } < notes.txt ".repeat(2000) }, 0);
+timed("#5809 : 2000 x '{ command cat; } < notes.txt ' (66 Ko), sans cible", "Bash", { command: "{ command cat; } < notes.txt ".repeat(2000) }, 0);
+timed("#5809 : 1999 x '{ command cat; } < notes.txt ' puis la cible (66 Ko), cible a la derniere", "Bash", { command: "{ command cat; } < notes.txt ".repeat(1999) + "{ command cat; } < " + K5809 }, 2);
+timed("#5809 : 2000 x 'cat <&0 notes.txt ' (44 Ko), sans cible", "Bash", { command: "cat <&0 notes.txt ".repeat(2000) }, 0);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
