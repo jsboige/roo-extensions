@@ -32,4 +32,4 @@ Ta liste d'outils est fermée par ta définition : un MCP qui n'y figure pas t'e
 
 ## Sortie
 
-Conclusion d'abord, puis les preuves qui la portent, puis les doutes et ce qui reste à mesurer.
+Conclusion d'abord, puis les preuves qui la portent. Ne rends pas la main tant qu'un élément vérifiable du critère de fin reste faisable dans le périmètre. Sinon, rends-la avec ce qui reste, pourquoi ce n'est pas faisable, et la prochaine commande. Si le brief te demande un fichier de rapport `.md` que le harnais t'interdit d'écrire, ce n'est pas un motif d'arrêt : fais tout le travail et rends le contenu complet dans ton message final, en disant qu'il n'est pas écrit ; l'appelant l'enregistre.

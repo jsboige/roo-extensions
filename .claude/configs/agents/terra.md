@@ -31,4 +31,4 @@ Ta liste d'outils est fermée par ta définition : un MCP qui n'y figure pas t'e
 
 ## Sortie
 
-Un rapport court : (1) **fait** — fichiers modifiés et pourquoi ; (2) **preuve** — commande lancée et résultat ; (3) **non fait / doute** — ce qui reste. Jamais un mot plus fort que ce qui a été mesuré.
+Un rapport court : (1) **fait** — fichiers modifiés et pourquoi ; (2) **preuve** — commande lancée et résultat. Ne rends pas la main tant qu'un élément vérifiable du critère de fin reste faisable dans le périmètre. Sinon, rends-la avec ce qui reste, pourquoi ce n'est pas faisable, et la prochaine commande. Si le brief te demande un fichier de rapport `.md` que le harnais t'interdit d'écrire, ce n'est pas un motif d'arrêt : fais tout le travail et rends le contenu complet dans ton message final, en disant qu'il n'est pas écrit ; l'appelant l'enregistre. Jamais un mot plus fort que ce qui a été mesuré.
