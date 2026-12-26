@@ -24,7 +24,10 @@ carries none of it to an output that can be pasted on a dashboard.
 
 An occurrence is an INVOCATION when `gh` sits at a command position (start of a segment,
 after `&&`, `;`, `|`, a newline, `$(`, `bash -c '`, `& "C:\\...\\gh.exe"` ...), else a
-MENTION (documentation written through a heredoc, a commit message, an echo).
+MENTION (documentation written through a heredoc, a commit message, an echo, a search
+pattern). A separator inside a quoted string starts nothing (`grep -E "a|gh auth switch"`
+is a mention); `$(` and a backtick still run inside `"..."`, and a string that an envelope
+evaluates as a command list (`bash -c 'a && gh auth switch'`) is read as one.
 
 Token reads (`gh auth token`) that execute get an exposure class:
     pinned  — captured for one process: `GH_TOKEN=$(gh auth token -u X) gh ...`,
@@ -91,21 +94,31 @@ ECHO_COMMANDS = ("echo", "printf", "write-host", "write-output", "write-debug",
 GH_AUTH_RE = re.compile(r"(?<![\w.\-])gh(?:\.exe|\.cmd)?[\"']?(?:\s+--?[\w-]+(?:\s+\S+)?)*"
                         r"\s+auth\s+([A-Za-z]+)")
 GH_AS_RE = re.compile(r"(?<![\w.\-])gh-as\.(?:sh|ps1)(?![\w.\-])")
-_SEG_SPLIT_RE = re.compile(r"&&|\|\||[;\n|(){}`]|\$\(")
 _LEAD_RE = re.compile(r"^[\s\"'`]+")
+# Envelopes whose operand is a command list: the string that follows them runs, with
+# the separators it carries (`bash -c 'a && gh auth switch'`). Any other quoted string
+# is data, and a separator inside it starts nothing (`grep -E "a|gh auth switch"`).
+_COMMAND_LIST_ENVELOPES = "|".join((
+    r"(?:ba|z|da|k)?sh(?:\.exe)?(?:\s+-{1,2}[\w-]+(?:\s+(?!-)[\w./\\-]+)?)*\s+-\w*c\w*",
+    r"(?:pwsh|powershell)(?:\.exe)?(?:\s+-{1,2}[\w-]+(?:\s+(?!-)[\w.]+)?)*"
+    r"\s+-(?:Command|EncodedCommand|c|e)",
+    r"ssh(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+\S+",                  # ssh [options] host
+    r"docker(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+exec"
+    r"(?:\s+-{1,2}\S+(?:\s+\S+)?)*\s+\S+",                        # docker exec [options] c
+    r"cmd(?:\.exe)?\s+/[ck]",
+    r"(?:invoke-expression|iex)",
+    r"(?:eval|call)",
+))
+_ENVELOPE_OPERAND_RE = re.compile(r"(?:%s)\s+$" % _COMMAND_LIST_ENVELOPES, re.IGNORECASE)
 _WRAPPER_RE = re.compile(
     r"""^(?:
-        (?:(?:sudo|doas|command|exec|nohup|time|then|do|else|elif|if|while|until|call)\s+
+        (?:(?:sudo|doas|command|exec|nohup|time|then|do|else|elif|if|while|until)\s+
            |timeout\s+\S+\s+
            |[&!]\s*)
       | env(?:\s+-{1,2}[\w-]+(?:\s+[\w./\\-]+)?)*\s+
-      | (?:ba|z|da|k)?sh(?:\.exe)?\s+-\w*c\w*\s+
-      | (?:pwsh|powershell)(?:\.exe)?\s+(?:-\w+\s+)*-(?:Command|EncodedCommand|c|e)\s+
-      | eval\s+
-      | ssh(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+\S+\s+
-      | docker(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+exec(?:\s+-{1,2}\S+(?:\s+\S+)?)*\s+\S+\s+
+      | (?:%(envelopes)s)\s+
       | xargs(?:\s+-{1,2}[\w-]+(?:\s+\S+)?)*\s+
-    )""",
+    )""" % {"envelopes": _COMMAND_LIST_ENVELOPES},
     re.IGNORECASE | re.VERBOSE)
 _ASSIGNMENTS_ONLY_RE = re.compile(
     r"^\s*(?:(?:export|local|declare\s+-\w+|readonly)\s+)?"
@@ -202,19 +215,100 @@ def _strip_wrappers(text):
         text = stripped[match.end():]
 
 
+def _scan(text):
+    """(points, enclosing). `points`: (index, token) of every separator that is active
+    where it stands, i.e. every point where a new command can start. Inside '...'
+    nothing is active; inside "..." only `$(` and a backtick (`"a $(gh auth token) b"`
+    runs, `"a|b"` does not); `$(` and `(` open a command list of their own, closed by
+    the matching `)`. A quoted string that an envelope evaluates as a command list
+    (`bash -c '...'`, `eval "..."`) is read as one, whatever its quotes. A comment (`#`
+    to end of line, `<# ... #>`) is skipped: an apostrophe in it opens nothing.
+    `enclosing`: (quote, index) of the data string still open at the end of `text`."""
+    points = []
+    stack = [("list", None, None)]
+    i, size = 0, len(text)
+    while i < size:
+        kind, quote, qopen = stack[-1]
+        char = text[i]
+        if kind == "data":
+            if char == quote:
+                stack.pop()
+            elif char == "\\" and quote == '"' and text[i + 1:i + 2] in ("`", "$"):
+                i += 1                            # \` and \$ are literal inside "..."
+            elif char == "`" and quote == '"':
+                points.append((i, char))
+            elif char == "$" and text.startswith("$(", i):
+                points.append((i, "$("))
+                stack.append(("list", None, None))
+                i += 1
+        elif char == "#" and (i == 0 or text[i - 1] in " \t\n;|&()"):
+            newline = text.find("\n", i)
+            if newline < 0:
+                break
+            i = newline
+            continue                              # the newline itself stays a separator
+        elif text.startswith("<#", i):
+            end = text.find("#>", i + 2)
+            if end < 0:
+                break
+            points.append((end, "#>"))            # opaque: what follows `#>` starts fresh
+            i = end + 2
+            continue
+        elif char in "'\"":
+            if kind == "operand" and char == quote:
+                stack.pop()
+            elif _ENVELOPE_OPERAND_RE.search(text[:i]):
+                stack.append(("operand", char, i))
+            else:
+                stack.append(("data", char, i))
+        elif char == "$" and text.startswith("$(", i):
+            points.append((i, "$("))
+            stack.append(("list", None, None))
+            i += 1
+        elif char == "(":
+            points.append((i, char))
+            stack.append(("list", None, None))
+        elif char == ")":
+            points.append((i, char))
+            if len(stack) > 1 and stack[-1][0] == "list":
+                stack.pop()
+        elif text.startswith("&&", i) or text.startswith("||", i):
+            points.append((i, text[i:i + 2]))
+            i += 1
+        elif char in ";|\n{}`":
+            points.append((i, char))
+        i += 1
+    kind, quote, qopen = stack[-1]
+    return points, ((quote, qopen) if kind == "data" else None)
+
+
+def _split_points(text):
+    return _scan(text)[0]
+
+
 def _segment(command, start):
     """Raw text of the segment that holds position `start` (from its separator to it)."""
-    return _SEG_SPLIT_RE.split(command[:start])[-1]
+    points = _split_points(command[:start])
+    if not points:
+        return command[:start]
+    return command[points[-1][0] + len(points[-1][1]):start]
 
 
 def _is_invocation(command, start):
     """True when the `gh` at `start` sits at a command position."""
-    seg = _strip_wrappers(_segment(command, start))
+    points, enclosing = _scan(command[:start])
+    seg = _strip_wrappers(
+        command[points[-1][0] + len(points[-1][1]):start] if points else command[:start])
     if not seg:
         return True
     if _ASSIGNMENTS_ONLY_RE.match(seg) or _PS_ASSIGN_RE.match(seg):
         return True
-    return seg.endswith(("/", "\\"))
+    if not seg.endswith(("/", "\\")):
+        return False
+    # `/usr/bin/gh`, `& "C:\...\`gh.exe"`: the occurrence is the tail of the command
+    # word's path -- unless the slash is inside an argument string
+    # (`grep -E "src/gh auth switch"`), i.e. the string does not open a command.
+    return enclosing is None or not _strip_wrappers(command[:enclosing[1]])
 
 
 def _substitution_open(command, start):
@@ -246,20 +340,20 @@ def _direct_exposure(command, end):
     on disk or in the transcript. A pipe to /dev/null or $null is piped like a redirect.
     """
     rest = command[end:]
-    cut = _SEG_SPLIT_RE.search(rest)
-    if cut and cut.group(0) == "|":
-        stage = rest[cut.end():]
+    points = _split_points(rest)
+    if points and points[0][1] == "|":
+        stage = rest[points[0][0] + 1:]
         while True:
-            piece = _SEG_SPLIT_RE.split(stage, 1)[0]
+            cuts = _split_points(stage)
+            piece = stage[:cuts[0][0]] if cuts else stage
             if _first_word(_strip_wrappers(piece)) in ECHO_COMMANDS:
                 return "echo"
-            following = _SEG_SPLIT_RE.search(stage)
-            if following and following.group(0) == "|":
-                stage = stage[following.end():]
+            if cuts and cuts[0][1] == "|":
+                stage = stage[cuts[0][0] + 1:]
                 continue
             break
         return "piped"
-    tail = rest[:cut.start()] if cut else rest
+    tail = rest[:points[0][0]] if points else rest
     redirect = _STDOUT_REDIRECT_RE.search(tail)
     if redirect:
         target = tail[redirect.end():].strip().strip("\"'").lower()
@@ -551,6 +645,43 @@ def selftest():
     assert subs("docker exec -e TOK=1 --user root c gh auth login") == \
         [("login", True, None)]
     assert subs("printf 'a\\n' | xargs gh auth switch --user a") == [("switch", True, None)]
+    assert subs('cmd /c "gh auth switch --user a"') == [("switch", True, None)]
+    assert subs('iex "gh auth login --with-token"') == [("login", True, None)]
+    # an option with a value before the flag does not hide the command list
+    assert subs('powershell -NoProfile -ExecutionPolicy Bypass -Command "a; gh auth switch"') \
+        == [("switch", True, None)]
+    assert subs("bash -o pipefail -c 'a; gh auth login'") == [("login", True, None)]
+
+    # a separator inside a quoted string starts nothing (#5837): a search pattern, an
+    # escaped backtick and a message are mentions
+    assert subs('git -C $R grep -n -I -E "gh-worker-guard|gh auth token|guard-credential" '
+                'origin/main -- f 2>&1 | sed s/x/y/ | cut -c1-80') == [("token", False, None)]
+    assert subs('grep -n -E "gh-as|gh auth switch" f') == [("switch", False, None)]
+    assert subs('grep -n -E "(gh auth switch|gh auth login)" f') == \
+        [("switch", False, None), ("login", False, None)]
+    assert subs(r'echo "remplace \`gh auth switch\` par gh-as.sh" > note.md') == \
+        [("switch", False, None)]
+    # a comment's apostrophe or quote opens nothing: the next line still runs
+    assert subs("# don't touch the seat\ngh auth switch --user x") == [("switch", True, None)]
+    assert subs("echo hi # it's fine\ngh auth switch --user x") == [("switch", True, None)]
+    assert subs('<# don\'t "x\n#> gh auth login') == [("login", True, None)]
+    # witnesses: the same separators outside quotes, inside `$(`, or in a quoted
+    # command list (`bash -c '...'`, `cmd /c "..."`) still start a command
+    assert subs("gh auth switch --user x") == [("switch", True, None)]
+    assert subs('bash -c "cd x; gh auth switch"') == [("switch", True, None)]
+    assert subs('echo "a $(gh auth token) b"') == [("token", True, "echo")]
+    assert subs('grep -n -E "gh auth switch" f && gh auth switch --user a') == \
+        [("switch", False, None), ("switch", True, None)]
+    assert subs("bash -c 'grep -E \"a|gh auth switch\" f; gh auth login'") == \
+        [("switch", False, None), ("login", True, None)]
+    assert subs('gh auth token --user "a;b" | grep x') == [("token", True, "piped")]
+    assert subs('gh auth token | grep "x|y" | Out-File t') == [("token", True, "echo")]
+    # the path heuristic (`…/gh`) reads a slash inside a quoted argument as a mention
+    assert subs('/usr/bin/gh auth switch --user a') == [("switch", True, None)]
+    assert subs('grep -E "src/gh auth switch" f') == [("switch", False, None)]
+    literal_path = ('powershell -NoProfile -Command "Get-Content -LiteralPath '
+                    '\'C:\\x\\gh auth switch\'"')
+    assert subs(literal_path) == [("switch", False, None)]
 
     # -- transcript walk ----------------------------------------------------
     def node(uuid, ts, tool, tid, name, command):
@@ -648,12 +779,13 @@ def selftest():
         assert json.loads(payload)["report"]["incomplete"] is True, payload
 
     print("selftest OK: guarded switch, wrappers and sub-shells count as invocations;")
-    print("             heredocs, echoes and messages are mentions; token reads split")
+    print("             heredocs, echoes, messages and quoted search patterns are mentions")
+    print("             (a separator inside quotes starts nothing); token reads split")
     print("             into pinned / piped / argv / echo / heredoc / bare (| tee is")
-    print("             echo); eval, ssh, docker exec and xargs count as envelopes;")
-    print("             resume copies count once; the window and --project filter hold;")
-    print("             an unreadable file or line gives the incomplete verdict (exit 3);")
-    print("             no command text reaches the output.")
+    print("             echo); eval, ssh, docker exec, cmd /c, iex and xargs count as")
+    print("             envelopes; resume copies count once; the window and --project")
+    print("             filter hold; an unreadable file or line gives the incomplete")
+    print("             verdict (exit 3); no command text reaches the output.")
     return EXIT_CLEAN
 
 

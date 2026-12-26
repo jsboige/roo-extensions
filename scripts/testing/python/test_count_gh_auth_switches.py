@@ -104,6 +104,63 @@ class ClassifierTest(unittest.TestCase):
                          [("login", True, None)])
         self.assertEqual(_occurrences("printf 'x\\n' | xargs gh auth switch --user a"),
                          [("switch", True, None)])
+        self.assertEqual(_occurrences('cmd /c "gh auth switch --user a"'),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences('iex "gh auth login --with-token"'),
+                         [("login", True, None)])
+        # an option with a value before the flag does not hide the command list
+        self.assertEqual(
+            _occurrences('powershell -NoProfile -ExecutionPolicy Bypass '
+                         '-Command "a; gh auth switch"'),
+            [("switch", True, None)])
+        self.assertEqual(_occurrences("bash -o pipefail -c 'a; gh auth login'"),
+                         [("login", True, None)])
+        literal_path = ('powershell -NoProfile -Command "Get-Content -LiteralPath '
+                        '\'C:\\x\\gh auth switch\'"')
+        self.assertEqual(_occurrences(literal_path), [("switch", False, None)])
+        # the path heuristic (`.../gh`) reads a slash inside a quoted argument as a mention
+        self.assertEqual(_occurrences("/usr/bin/gh auth switch --user a"),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences('grep -E "src/gh auth switch" f'),
+                         [("switch", False, None)])
+
+    def test_a_separator_inside_quotes_starts_nothing(self):
+        """#5837: a quoted search pattern or message is a mention, whatever separator
+        (`|`, `(`, `)`, an escaped backtick) it carries."""
+        self.assertEqual(_occurrences(
+            'git -C $R grep -n -I -E "gh-worker-guard|gh auth token|guard-credential" '
+            'origin/main -- f 2>&1 | sed s/x/y/ | cut -c1-80'), [("token", False, None)])
+        self.assertEqual(_occurrences('grep -n -E "gh-as|gh auth switch" f'),
+                         [("switch", False, None)])
+        self.assertEqual(_occurrences('grep -n -E "(gh auth switch|gh auth login)" f'),
+                         [("switch", False, None), ("login", False, None)])
+        self.assertEqual(
+            _occurrences(r'echo "remplace \`gh auth switch\` par gh-as.sh" > note.md'),
+            [("switch", False, None)])
+        self.assertEqual(
+            _occurrences('grep -n -E "gh auth switch" f && gh auth switch --user a'),
+            [("switch", False, None), ("switch", True, None)])
+        self.assertEqual(
+            _occurrences("bash -c 'grep -E \"a|gh auth switch\" f; gh auth login'"),
+            [("switch", False, None), ("login", True, None)])
+        # an apostrophe or a quote in a comment opens nothing: the next line still runs
+        self.assertEqual(_occurrences("# don't touch the seat\ngh auth switch --user x"),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences("echo hi # it's fine\ngh auth switch --user x"),
+                         [("switch", True, None)])
+
+    def test_quoted_witnesses_still_run(self):
+        """The same separators outside quotes, inside `$(`, or in a quoted command
+        list (`bash -c '...'`) still start a command."""
+        self.assertEqual(_occurrences("gh auth switch --user x"), [("switch", True, None)])
+        self.assertEqual(_occurrences('bash -c "cd x; gh auth switch"'),
+                         [("switch", True, None)])
+        self.assertEqual(_occurrences('echo "a $(gh auth token) b"'),
+                         [("token", True, "echo")])
+        self.assertEqual(_occurrences('gh auth token --user "a;b" | grep x'),
+                         [("token", True, "piped")])
+        self.assertEqual(_occurrences('gh auth token | grep "x|y" | Out-File t'),
+                         [("token", True, "echo")])
 
 
 class TokenExposureTest(unittest.TestCase):
