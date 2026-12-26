@@ -671,8 +671,13 @@ const VERB_ENVELOPE_NO_PS =
 // 12/12 sur ce siege : exit 0 pour `cat<.env`, `cat< .env`, `cat</tmp/x/.env`).
 // Effet assume : sous PowerShell, `<` est un operateur reserve (erreur de
 // syntaxe, rien n'est lu) -- la garde refuse la forme quand meme (rx#5346).
-const VERB_HEAD =
-  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?(?=[\s"'\`(<|)]|\\\s|$)`;
+const VERB_HEAD_BODY =
+  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?`;
+const VERB_HEAD = String.raw`${VERB_HEAD_BODY}(?=[\s"'\`(<|)]|\\\s|$)`;
+// #5809 : dans une commande composee, le verbe peut n'avoir aucun operande
+// (`{ cat; } < .env` -- le `;` suit le verbe, la regarde de `VERB_HEAD` ne
+// l'accepte pas) : la passe composee construit sa propre expression sur
+// `VERB_HEAD_BODY` (COMPOUND_VERB_AT_RE, plus bas), avec une regarde etendue.
 // Un commentaire de bloc PowerShell FERME (`<# ... #>`) peut tenir la position
 // de commande avant le verbe : `<# note #> Get-Content .env` et
 // `echo hi; <# c #> Get-Content .env` lisent le fichier (mesure 14/12, 5.1 et 7)
@@ -1731,7 +1736,7 @@ function blockClosers(text) {
 // de la commande interne -- et la cible est lue (`type\;.env`). Ailleurs il
 // ferme toujours. `quote0` : le guillemet qui ouvrait l'argument du verbe, deja
 // consomme par la regle de la zone (null sinon).
-function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync) {
+function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync, bash) {
   let quote = quote0 || null;
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
@@ -1838,7 +1843,26 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync) {
     // .env` et `cat >&1 .env` lisaient de meme, et passaient aussi. Dans les
     // trois shells un `>` suivi de `&` est une redirection ; ne ferme que sur
     // le `&` OPERATEUR (appel, arriere-plan) : celui que ne precede pas `>`.
-    if (c === "&" && command[i - 1] !== ">") return i;
+    // #5809 : sous le lexer Bash, un `&` suivi d'un `>` est aussi une
+    // REDIRECTION (`&>`, `&>>` : sortie et erreur dans le fichier). Ferme sur
+    // lui, le segment s'arretait avant elle : `cat &> out.txt < .env` lisait
+    // le fichier et la garde sortait a 0 (mesure 26/12, vrai hook, cible
+    // synthetique). `&&` garde son `&` OPERATEUR (le second), donc le segment
+    // se ferme toujours sur lui. Hors du lexer Bash (`cmd.exe`, PowerShell),
+    // `&>` n'est pas un operateur : le `&` y reste un separateur.
+    // #5809 (suite, mesure 26/12 en shell reel) : sous bash, le `&` d'une
+    // duplication d'ENTREE (`<&0`) est du meme operateur -- `cat <&0 .env`
+    // lit le fichier (operande du verbe), et `{ cat; } <&0 < .env` aussi (la
+    // redirection d'entree qui suit la remplace). Sous cmd.exe et PowerShell
+    // `<&` n'est pas un operateur : le `&` y reste un separateur.
+    if (
+      c === "&" &&
+      command[i - 1] !== ">" &&
+      !(bash && command[i - 1] === "<") &&
+      !(bash && command[i + 1] === ">")
+    ) {
+      return i;
+    }
   }
   return stop;
 }
@@ -2681,6 +2705,9 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
   // est incluse : le segment d'un verbe seul dans sa chaine commence au
   // guillemet fermant de celle-ci.
   const psQuoted = ctx && ctx.psQuotes && inPsZones(ctx.psQuotes, from);
+  // #5809 : le lexer est celui de bash -- ni la zone cmd.exe, ni l'argument
+  // cite d'une enveloppe PowerShell, ni un texte qui MENTIONNE cmd.
+  const bash = Boolean(ctx && ctx.tool === "Bash" && !cmd && !psQuoted && !ctx.noComments);
   const end = segmentEnd(
     text,
     from,
@@ -2688,7 +2715,8 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
     cmd,
     quote0,
     psQuoted,
-    resync
+    resync,
+    bash
   );
   const raw = text.slice(from, end);
   // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
@@ -6863,6 +6891,511 @@ function parenOperandLimit(text, mm, from, bound, ctx, otherShell, lastRedirect)
   return bound;
 }
 
+// --- #5809 : les redirections d'une commande composee alimentent ses verbes ---
+//
+// Constat (issue #5809, mesure du 26/12 sur ce siege, vrai hook, charge
+// PreToolUse, cible de synthese) : `(cat) &> out.txt < .env` LIT le fichier et
+// la garde sort a 0. Le `cat` est la commande d'un sous-shell ; sous bash, les
+// redirections ecrites apres la `)` qui le ferme s'appliquent au sous-shell :
+// son entree standard est celle du fichier, et `cat` la lit.
+//
+// La cause tient en deux trous de meme nature -- la cible n'etait pas dans le
+// segment du verbe :
+//   - `segmentEnd` fermait le segment sur le `&` de `&>` (lu comme un
+//     separateur de commande) : tout ce qui suivait etait invisible, dans un
+//     sous-shell comme dans une commande simple (`cat &> out.txt < .env`
+//     lisait aussi) -- corrige dans `segmentEnd` ;
+//   - le segment d'un verbe se ferme au `;` qui le suit, a la `)` de son
+//     sous-shell, au `done` de sa boucle, au `fi` de son `if`, a la `}` de son
+//     groupe : `{ cat; } < .env`, `(cat; ) < .env`, `for f in a; do cat; done
+//     < .env` et `if true; then cat; fi < .env` lisaient le fichier et
+//     passaient -- corrige ici.
+//
+// Regle : les redirections qui suivent le mot qui FERME une commande composee
+// (`)`, `}`, `done`, `fi`, `esac`) sont lues comme un segment SUPPLEMENTAIRE
+// de la commande, quand elle contient un verbe d'affichage qui LIT l'entree
+// standard du groupe. Ce segment passe par `scanSegment` : la cible y est
+// classee et nommee comme celle de n'importe quel autre verbe.
+//   `bashCompoundMap` parcourt le texte (guillemets, commentaires, heredocs) et
+//   releve les commandes composees avec leur region de redirection
+//   (`compoundRedirects`) et les verbes d'affichage en POSITION DE COMMANDE.
+//   Le verbe est reconnu avec les ENVELOPPES de la passe principale (`sudo`,
+//   `command`, `exec`, `env`, affectation, `xargs`, `timeout`, `nice`, `nohup`,
+//   `cmd /c`, le mot-cle `time`), depuis un guillemet ouvrant (`{ "cat"; }`) et
+//   derriere une negation (`{ ! cat; }`) : meme grammaire que `VERB_RE`, meme
+//   tete `VERB_HEAD_BODY`. Seule la regarde change -- elle accepte aussi ce qui
+//   FERME la commande du verbe (`;`, `&`, `}`), parce qu'ici le verbe peut
+//   n'avoir AUCUN operande (`{ command cat; } < .env`, `{ "cat"; } < .env`).
+//   `if`, `while` et `until` laissent le mot suivant en position de commande :
+//   `if cat; then …; fi < .env` et `while cat; do …; done < .env` sont lus
+//   (`case` non : `case x in cat) …` a `cat` pour motif).
+//   Le verbe alimente le groupe s'il n'a pas d'OPERANDE DE FICHIER
+//   (`compoundVerbOperand`) : un mot qui n'est ni un drapeau (`-n`), ni un
+//   argument numerique (`-n 1`, `tail -n +1`), ni la cible d'une redirection
+//   propre du verbe (`cat > out.txt`). Un mot SANS PARTIE LITTERALE (`$F`,
+//   `${F}`, `$1`, `"$F"`, `$(…)`) n'en est pas un : il peut s'etendre a vide
+//   (mesure 26/12 : `{ cat $F; } < .env` lit le fichier, `$F` vide -- il
+//   passait, corrige par cette regle).
+//
+// Ce qui garde son verdict :
+//   - l'outil Bash seulement : sous PowerShell `<` n'est pas un operateur
+//     (erreur d'analyse, rien n'est lu -- mesure 26/12, 5.1 et 7.6.11 : « Le
+//     terme '&>' n'est pas reconnu ») ; une chaine citee est sautee par le
+//     parcours, un corps PowerShell cite n'y est pas lu ;
+//   - un verbe qui porte son operande de fichier lit CE fichier, pas l'entree
+//     standard du groupe : `{ cat a.txt; } < .env` et `{ cat "a.txt"; } < .env`
+//     passent (mesure 26/12 en shell reel : rien n'est lu) -- comme
+//     `(cat notes.txt) < .env`, sur-refus de la passe principale, y reste
+//     refuse ;
+//   - un MOT qui suit les redirections est une erreur de syntaxe bash : la
+//     commande composee ne s'execute pas, rien n'est lu -- elle est ignoree
+//     (`(true) &>out.txt cat .env` reste a 0) ;
+//   - une commande composee sans verbe d'affichage, ou sans redirection qui
+//     nomme une cible : rien ne change ;
+//   - un heredoc (`<<`), une here-string (`<<<`) et une duplication de
+//     descripteur (`<&0`, `2>&1`) ne nomment pas de fichier.
+//
+// Effet assume : un groupe dont le corps ne s'execute pas ou ne lit pas est
+// refuse quand meme -- `while false; do cat; done < .env` (le corps ne tourne
+// pas), `( cat a.txt ) &> out.txt < .env` (operande dans un sous-shell),
+// `{ echo x | cat; } < .env` (le verbe lit le tube, pas le groupe),
+// `{ cat < a.txt; } < .env` et `{ cat $(echo a.txt); } < .env` (le verbe a sa
+// propre source) : meme classe que les sur-refus deja assumes (une cible
+// nommee dans le segment d'un verbe, lue ou non). Mesure du differentiel 26/12 :
+// 3 968 nouveaux refus sur 16 204 commandes, 0 REFUS->PASS, 3 648 lus en shell
+// reel, 320 sur-refus.
+//
+// NON PRIS (residus mesures le 26/12 sur ce siege, vrai hook et shell reel) :
+//   - `while read l; do echo "$l"; done < .env` lit le fichier ligne a ligne et
+//     passe -- `read` et `echo` ne sont pas des verbes d'affichage de la liste ;
+//   - `f() { cat; }; f < .env` (le verbe est dans le corps d'une fonction, la
+//     redirection au site d'appel) ;
+//   - `{ eval cat; } < .env`, `{ sh -c cat; } < .env` et `{ C=cat; $C; } < .env`
+//     -- enveloppes non listees et variable non resolue, memes residus que la
+//     passe principale (`eval cat < .env` et `sh -c cat < .env` y passent
+//     aussi : mesure 26/12).
+// Voir la doc, section « Redirection d'un verbe d'affichage dans une commande
+// composee, et `&>` (#5809) ».
+const COMPOUND_HEAD_WORDS = new Set(["while", "until", "for", "select", "if", "case"]);
+const COMPOUND_TAIL_WORDS = { done: "loop", fi: "if", esac: "case" };
+const BASH_WORD_STOP_RE = /[\s|;&()<>{}'"`\\]/;
+const REDIRECT_WORD_STOP_RE = /[\s|;&()<>]/;
+// Un mot-cle ou un mot ordinaire en position de commande : ce qui peut ouvrir
+// un mot (`$F`, un guillemet, un antislash, `!`) n'en est pas un.
+const COMPOUND_PEEK_STOP_RE = /[\s|;&()<>'"`\\$!{}]/;
+
+// #5809 : le verbe d'affichage d'une commande composee, lu depuis une position
+// de commande avec les enveloppes de la passe principale et depuis un guillemet
+// ouvrant. COLLANTE (`y`) : essayee a une position de commande du parcours,
+// jamais sur le texte entier.
+const COMPOUND_VERB_LOOKAHEAD = String.raw`(?=[\s"'\`(<|);&}]|\\\s|$)`;
+const compoundVerbSource = (envelope) =>
+  String.raw`(?:"\s*)?(?:${envelope}){0,4}(?:"\s*)?${VERB_HEAD_BODY}` + COMPOUND_VERB_LOOKAHEAD;
+const COMPOUND_VERB_AT_RE = new RegExp(compoundVerbSource(VERB_ENVELOPE), "iy");
+const COMPOUND_VERB_AT_NO_PS_RE = new RegExp(compoundVerbSource(VERB_ENVELOPE_NO_PS), "iy");
+
+// #5809 : un mot de bash lu depuis `i` (guillemets, parametres, substitutions et
+// echappements compris). Rend { end, literal } : `literal` = les caracteres du
+// mot qui NE dependent pas d'une expansion (`$F`, `${F}`, `$(…)`, accent
+// grave). Vide, le mot peut s'etendre a VIDE : `{ cat $F; } < .env` lit le
+// fichier quand `$F` est vide -- `cat` n'a alors plus d'operande.
+function bashWord(text, i) {
+  const n = text.length;
+  let j = i;
+  let literal = "";
+  while (j < n) {
+    const ch = text[j];
+    if (/[\s|;&()<>]/.test(ch)) break;
+    if (ch === "'" || ch === '"') {
+      const e = bashSkipQuoted(text, j);
+      const inner = text.slice(j + 1, Math.max(j + 1, e - 1));
+      literal +=
+        ch === "'"
+          ? inner
+          : inner.replace(/\$\([^)]*\)|\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@#?*!$-]|`[^`]*`/g, "");
+      j = e;
+      continue;
+    }
+    if (ch === "`") { j = bashSkipQuoted(text, j); continue; }
+    if (ch === "\\") { if (j + 1 < n) literal += text[j + 1]; j += 2; continue; }
+    if (ch === "$" && text[j + 1] === "(") {
+      // Substitution de commande : jusqu'a la `)` de meme profondeur.
+      let d = 0;
+      j += 1;
+      while (j < n) {
+        if (text[j] === "(") d += 1;
+        else if (text[j] === ")") { d -= 1; if (d === 0) { j += 1; break; } }
+        else if (text[j] === "'" || text[j] === '"' || text[j] === "`") { j = bashSkipQuoted(text, j); continue; }
+        j += 1;
+      }
+      continue;
+    }
+    if (ch === "$" && text[j + 1] === "{") {
+      const e = text.indexOf("}", j + 2);
+      j = e === -1 ? n : e + 1;
+      continue;
+    }
+    if (ch === "$") {
+      j += 1;
+      if (/[A-Za-z_0-9@#?*!$-]/.test(text[j] || "")) j += 1;
+      while (j < n && /[A-Za-z0-9_]/.test(text[j])) j += 1;
+      continue;
+    }
+    literal += ch;
+    j += 1;
+  }
+  return { end: j, literal };
+}
+
+// #5809 : le verbe a-t-il un OPERANDE DE FICHIER ? Lit les mots qui suivent la
+// tete du verbe, dans sa commande, et rend true seulement si un operande de
+// fichier est present SANS qu'un autre operande demande l'entree standard :
+//   - un drapeau (`-n`, `-c`, `--`), un nombre (`-n 1`, `tail -n +1`) et la
+//     cible d'une redirection PROPRE du verbe (`cat > out.txt`) n'en sont pas ;
+//   - `-`, `/dev/stdin` et `/dev/fd/0` lisent l'entree standard : false
+//     (`{ cat a.txt -; } < .env` lit le fichier) ;
+//   - un mot sans partie litterale (`$F`, `"$F"`, `$(…)`) peut s'etendre a
+//     vide : il n'est pas compte (`{ cat $F; } < .env` lit le fichier ; `{ cat
+//     "$F" a.txt; } < .env` a un operande statique et passe).
+function compoundVerbOperand(text, from) {
+  const n = text.length;
+  let i = from;
+  let fileOperand = false;
+  while (i < n) {
+    const ch = text[i];
+    if (ch === " " || ch === "\t" || ch === "\r") { i += 1; continue; }
+    if (ch === "\n" || ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "}") break;
+    if (ch === "#") break; // commentaire jusqu'a la fin de ligne
+    if (ch === "<" || ch === ">") { i = skipRedirectWord(text, i); continue; }
+    const w = bashWord(text, i);
+    i = w.end === i ? i + 1 : w.end;
+    // Sans partie litterale, un drapeau ou un nombre : pas un operande de
+    // fichier. `-` demande l'entree standard.
+    if (w.literal === "-") return false;
+    if (w.literal === "" || w.literal.startsWith("-") || /^[+-]?\d+$/.test(w.literal)) continue;
+    if (w.literal === "/dev/stdin" || w.literal === "/dev/fd/0") return false;
+    fileOperand = true;
+  }
+  return fileOperand;
+}
+
+// Les redirections qui suivent le mot qui ferme une commande composee.
+// Rend { from, to, ok, any } : `any` = au moins une redirection lue ; `ok` =
+// false si un MOT suit les redirections (erreur de syntaxe bash : la commande
+// composee ne s'execute pas).
+function compoundRedirects(text, from) {
+  const n = text.length;
+  let i = from;
+  let any = false;
+  const blanks = (j) => {
+    while (j < n && (text[j] === " " || text[j] === "\t" || text[j] === "\r")) j += 1;
+    return j;
+  };
+  const wordEnd = (j) => {
+    while (j < n && !REDIRECT_WORD_STOP_RE.test(text[j])) j += 1;
+    return j;
+  };
+  while (i < n) {
+    i = blanks(i);
+    if (i >= n) break;
+    const c = text[i];
+    // Un commentaire (`#` en tete d'un mot) ferme la commande, il n'est pas
+    // un mot : `(cat) &> out.txt < .env # cmd` s'execute.
+    if (c === "#" || c === "\n" || c === ";" || c === "|" || c === ")" || c === "}") break;
+    let j = i;
+    if (c === "&") {
+      // `&>` / `&>>` : redirection de bash. `&&` et `&` sont des separateurs.
+      if (text[j + 1] !== ">") break;
+      j += 2;
+      if (text[j] === ">") j += 1;
+    } else {
+      // Un descripteur (`0<`, `2>`) puis l'operateur.
+      while (j < n && text[j] >= "0" && text[j] <= "9") j += 1;
+      if (text[j] !== "<" && text[j] !== ">") {
+        // Un MOT : bash refuse la commande (erreur de syntaxe) -- rien ne
+        // s'execute, la commande composee est ignoree.
+        return { from, to: i, ok: false, any };
+      }
+      const op = text[j];
+      j += 1;
+      if (op === "<" && text[j] === "<") {
+        // Heredoc (`<<`, `<<-`) ou here-string (`<<<`) : le delimiteur ou la
+        // chaine n'est pas un fichier.
+        j += 1;
+        if (text[j] === "<") j += 1;
+        else if (text[j] === "-") j += 1;
+      } else if (text[j] === "&") {
+        j += 1; // `>&` / `<&` : un descripteur ou un fichier
+      } else if (op === ">") {
+        if (text[j] === ">") j += 1; // `>>`
+        if (text[j] === "|") j += 1; // `>|` / `>>|`
+      }
+    }
+    j = blanks(j);
+    j = wordEnd(j);
+    i = j;
+    any = true;
+  }
+  return { from, to: i, ok: true, any };
+}
+
+// La cible d'une redirection : l'operateur et le mot qui le suit. Le mot
+// d'une redirection n'est PAS un operande du verbe : `cat < f` lit l'entree
+// standard, pas `f`.
+function skipRedirectWord(text, i) {
+  const n = text.length;
+  let j = i;
+  if (text[j] === "<" && text[j + 1] === "<") {
+    j += 2;
+    if (text[j] === "<" || text[j] === "-") j += 1;
+  } else if (text[j] === ">" && text[j + 1] === ">") {
+    j += 2;
+    if (text[j] === "|") j += 1;
+  } else if ((text[j] === ">" || text[j] === "<") && text[j + 1] === "&") {
+    j += 2; // `>&` / `<&` : un descripteur, pas un fichier
+  } else {
+    j += 1;
+  }
+  while (j < n && (text[j] === " " || text[j] === "\t")) j += 1;
+  if (text[j] === "\"" || text[j] === "'") return bashSkipQuoted(text, j);
+  while (j < n && !REDIRECT_WORD_STOP_RE.test(text[j])) j += 1;
+  return j;
+}
+
+// Les commandes composees d'un texte bash : pour chacune, l'etendue de ses
+// redirections (celles qui suivent le mot qui la ferme), et les verbes
+// d'affichage qu'elles contiennent.
+// Rend { groups, verbs } : `groups` = les commandes composees (sous-shell
+// `( … )`, groupe `{ …; }`, boucle `… done`, `if … fi`, `case … esac`) avec
+// leurs redirections ; `verbs` = les verbes d'affichage rencontres en position
+// de commande, avec `start` (leur position) et `from` (la fin de la tete du
+// verbe, ou commence son operande).
+function bashCompoundMap(text) {
+  const n = text.length;
+  const groups = [];
+  const verbs = [];
+  const stack = [];
+  const st = { ix: null };
+  const verbRe = PS_TERMINAL_RE.test(text) ? COMPOUND_VERB_AT_RE : COMPOUND_VERB_AT_NO_PS_RE;
+  let skip = null; // corps de heredoc a sauter
+  let cmdPos = true; // le mot suivant est en position de commande
+  let i = 0;
+  const closeGroup = (frame, close, regionStart) => {
+    const red = compoundRedirects(text, regionStart);
+    if (!red.any || !red.ok) return;
+    groups.push({ open: frame.open, close, from: red.from, to: red.to });
+  };
+  const peek = (from) => {
+    let j = from;
+    while (j < n && !COMPOUND_PEEK_STOP_RE.test(text[j])) j += 1;
+    return { word: text.slice(from, j).toLowerCase(), end: j };
+  };
+  // Le verbe en position de commande courante. Le guillemet qui le FERME
+  // (`{ "cat"; }`, `command "cat"`) est consomme avec lui, et quand le verbe
+  // ouvre une chaine qui CONTINUE (`powershell -Command "Get-Content a.txt"`),
+  // la lecture reprend apres le guillemet fermant : une lecture de chaine
+  // depuis ce guillemet avalerait la fin de la commande composee.
+  const takeVerb = () => {
+    const start = i;
+    verbRe.lastIndex = i;
+    const m = verbRe.exec(text);
+    if (!m) return false;
+    const odd = (m[0].split('"').length - 1) % 2 === 1;
+    const end = verbRe.lastIndex;
+    // `from` (ou commence l'operande) saute le guillemet fermant avec la tete.
+    const from = odd && text[end] === '"' ? end + 1 : end;
+    i = from;
+    if (odd && text[end] !== '"') i = bashSkipQuoted(text, start + m[0].lastIndexOf('"'));
+    verbs.push({ start, from });
+    cmdPos = false;
+    return true;
+  };
+  while (i < n) {
+    if (skip && i >= skip.start) {
+      i = skip.end;
+      skip = null;
+      continue;
+    }
+    const c = text[i];
+    if (cmdPos && (c === '"' || c === "\\")) {
+      // Verbe entre guillemets (`{ "cat"; }`) ou colle a un antislash
+      // (`{ \cat; }`) : essaye avant la lecture de chaine.
+      if (takeVerb()) continue;
+    }
+    if (c === "\\") { i += 2; continue; }
+    if (c === "`") {
+      // Accent grave : une substitution, comme `$( … )` -- son corps est du
+      // code (`{ echo `cat`; } < .env` lit le fichier).
+      const top = stack.length ? stack[stack.length - 1] : null;
+      if (top && top.kind === "tick") {
+        stack.pop();
+        cmdPos = false;
+      } else {
+        stack.push({ kind: "tick", open: i });
+        cmdPos = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      i = bashSkipQuoted(text, i);
+      cmdPos = false;
+      continue;
+    }
+    if (c === "$" && text[i + 1] === "'") {
+      i = bashSkipQuoted(text, i + 1);
+      cmdPos = false;
+      continue;
+    }
+    if (c === "#" && (i === 0 || /[\s|&()<>]/.test(text[i - 1]))) {
+      const nl = text.indexOf("\n", i);
+      i = nl === -1 ? n : nl;
+      continue;
+    }
+    if (c === " " || c === "\t" || c === "\r") { i += 1; continue; }
+    if (c === "\n" || c === ";") { cmdPos = true; i += 1; continue; }
+    if (c === "|") { cmdPos = true; i += text[i + 1] === "|" ? 2 : 1; continue; }
+    if (c === "&") {
+      // `&>` : redirection (l'operateur et sa cible). `&&` et `&` :
+      // separateurs de commande. `>&` / `<&` : l'operateur et sa cible sont
+      // consommes par skipRedirectWord, qui ne laisse rien derriere.
+      if (text[i + 1] === ">") { i = skipRedirectWord(text, i + 1); continue; }
+      cmdPos = true;
+      i += text[i + 1] === "&" ? 2 : 1;
+      continue;
+    }
+    if (c === "(") {
+      if (opensGroup(text, i)) {
+        const prev = i > 0 ? text[i - 1] : "";
+        // `$( … )`, `<( … )` et `>( … )` : une substitution, pas un
+        // sous-shell -- elle ne porte pas de redirection propre.
+        stack.push({ kind: prev === "$" || prev === "<" || prev === ">" ? "subst" : "sub", open: i });
+        cmdPos = true;
+        i += 1;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === ")") {
+      const frame = stack.length ? stack[stack.length - 1] : null;
+      if (frame && (frame.kind === "sub" || frame.kind === "subst")) {
+        stack.pop();
+        if (frame.kind === "sub") closeGroup(frame, i, i + 1);
+        cmdPos = false;
+      } else if (frame && frame.kind === "case") {
+        // Branche d'un `case` (`x) cat;;`) : le mot qui suit la `)` est en
+        // position de commande.
+        cmdPos = true;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "{") {
+      if (opensGroup(text, i)) { stack.push({ kind: "grp", open: i }); cmdPos = true; i += 1; continue; }
+      i += 1;
+      continue;
+    }
+    if (c === "}") {
+      const frame = stack.length ? stack[stack.length - 1] : null;
+      if (frame && frame.kind === "grp" && closesGroup(text, i)) {
+        stack.pop();
+        closeGroup(frame, i, i + 1);
+        cmdPos = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (c === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
+      const span = heredocSpan(text, st, i);
+      if (span) skip = span;
+      i += 2;
+      continue;
+    }
+    if (c === "<" || c === ">") { i = skipRedirectWord(text, i); continue; }
+    if (cmdPos) {
+      if (c === "!") { i += 1; continue; } // negation de bash : `! cat` lit
+      const pk = peek(i);
+      if (pk.end > i) {
+        if (COMPOUND_HEAD_WORDS.has(pk.word)) {
+          stack.push({ kind: pk.word === "if" ? "if" : pk.word === "case" ? "case" : "loop", open: i });
+          i = pk.end;
+          cmdPos = pk.word === "if" || pk.word === "while" || pk.word === "until";
+          continue;
+        }
+        if (COMPOUND_TAIL_WORDS[pk.word]) {
+          const kind = COMPOUND_TAIL_WORDS[pk.word];
+          for (let k = stack.length - 1; k >= 0; k -= 1) {
+            if (stack[k].kind !== kind) continue;
+            const frame = stack.splice(k, 1)[0];
+            closeGroup(frame, pk.end - 1, pk.end);
+            break;
+          }
+          i = pk.end;
+          cmdPos = false;
+          continue;
+        }
+        if (pk.word === "do" || pk.word === "then" || pk.word === "else" || pk.word === "elif") {
+          i = pk.end;
+          cmdPos = true;
+          continue;
+        }
+      }
+      if (takeVerb()) continue;
+      cmdPos = false;
+    }
+    // Un MOT (hors position de commande).
+    const start = i;
+    while (i < n && !BASH_WORD_STOP_RE.test(text[i])) i += 1;
+    if (i === start) i += 1;
+  }
+  return { groups, verbs };
+}
+
+// Les redirections d'une commande composee alimentent les verbes d'affichage
+// qu'elle contient (outil Bash). La passe est ADDITIVE : elle n'enleve aucun
+// verdict de la passe principale, elle n'en ajoute que la ou la cible nommee
+// etait invisible.
+function scanCompoundRedirects(text, tool, ctx, cds) {
+  const none = { hit: null, doubtful: false };
+  if (tool !== "Bash") return none;
+  // Ni la zone cmd.exe ni une enveloppe PowerShell ne coupent la passe : leur
+  // mention est n'importe ou dans le texte (un commentaire), et la coupe etait
+  // un contournement -- `(cat) &> out.txt < .env # cmd` sortait a 0 (mesure
+  // 26/12). Le parcours a son lexer bash : une chaine citee est sautee, un
+  // corps PowerShell cite n'y est pas lu. Le segment de redirection se lit
+  // avec le MÊME lexer (bash), quoi que le texte mentionne : sous celui de
+  // cmd.exe, le `&` de `&>` fermait le segment avant sa cible.
+  const bashCtx = ctx ? { tool: ctx.tool, noComments: false, psQuotes: null } : null;
+  const map = bashCompoundMap(text);
+  if (!map.groups.length || !map.verbs.length) return none;
+  let doubtful = false;
+  for (const g of map.groups) {
+    // Le groupe contient-il un verbe d'affichage SANS operande de fichier ?
+    // C'est lui qui lit l'entree standard du groupe -- donc la cible de la
+    // redirection. Un verbe qui a son operande (`{ cat a.txt; } < .env`) lit
+    // ce fichier-la, l'entree standard du groupe n'est pas lue.
+    let feeds = false;
+    for (const v of map.verbs) {
+      if (v.start < g.open || v.start >= g.close) continue;
+      if (compoundVerbOperand(text, v.from)) continue;
+      feeds = true;
+      break;
+    }
+    if (!feeds) continue;
+    // Les redirections du groupe nomment-elles une cible ? Le dossier courant
+    // est lu au moment de la redirection ET au moment du groupe : un `cd`
+    // dans un groupe `{ …; }` change le dossier de la redirection.
+    const cwds = [cwdBefore(cds, g.from), cwdBefore(cds, g.open)];
+    for (const cwd of cwds) {
+      const res = scanSegment(text, g.from, cwd, bashCtx, -1, g.to, false, undefined, undefined);
+      if (res.hit) return { hit: res.hit, doubtful: false };
+      if (res.doubtful) doubtful = true;
+    }
+  }
+  return { hit: null, doubtful };
+}
+
 // Le texte nomme-t-il une cible avec un verbe d'affichage ?
 // Rend { hit, doubtful } : hit = cible (REFUS), doubtful = doute de parse.
 function scanCommandText(text, tool, depth) {
@@ -6981,6 +7514,11 @@ function scanCommandText(text, tool, depth) {
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;
   }
+  // #5809 : les redirections d'une commande composee (`( … )`, `{ …; }`,
+  // `… done`, `… fi`) alimentent les verbes d'affichage qu'elle contient.
+  const compound = scanCompoundRedirects(text, tool, ctx, cds);
+  if (compound.hit) return { hit: compound.hit, doubtful: false };
+  if (compound.doubtful) doubtful = true;
   // #5291 : verbe d'affichage coupe par une continuation de ligne.
   const joined = scanJoinedVerbs(text, cds, ctx);
   if (joined.hit) return { hit: joined.hit, doubtful: false };
