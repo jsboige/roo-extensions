@@ -20,6 +20,17 @@
         escalade ne doit jamais être perdue sur une panne) ;
       - sortie 0 : le JSON est parsé même si stderr porte un WARN.
 
+    Suites de la revue rx#5817 (#5139, volet listener-suites) :
+      - un contenu REFUSÉ par la CLI (exit 2, "ERREUR: contenu refusé : ...")
+        est un refus lui aussi — le repli écrirait le contenu refusé ;
+      - la décoration 5.1 anglaise ("At line:...") est coupée comme la
+        française ("Au caractère ...") ;
+      - un siège dont l'identité ($HeartbeatMachineId) est un alias court
+        refuse de démarrer (exit 78 ; le wrapper arrête sa chaîne) ;
+      - l'appelant du classifieur (Write-MachineDashboardAlert) est joué
+        POUR DE VRAI avec la sentinelle, pas seulement vérifié par ordre
+        dans le texte.
+
     Harness : extraction AST des fonctions (les scripts ont un mutex et une
     boucle principale : ils ne sont pas dot-sourçables) + faux CLI node
     exécuté pour de vrai (node + chemin + args + code de sortie), exactement
@@ -80,6 +91,13 @@ Describe 'RSM CLI refusal is not bypassed by the file fallback (#5139)' {
         $script:UsageJs = 'process.stderr.write("usage: rsm-dashboard-append.mjs --machine <id> --content <text>\n"); process.exit(2);'
         $script:FailJs = 'process.stderr.write("ERREUR: ecriture GDrive impossible\n"); process.exit(1);'
         $script:OkWarnJs = 'process.stderr.write("WARN: chemin PG lent pris\n"); process.stdout.write(JSON.stringify({ok:true,key:"machine-ai-01",messageId:"ai-01:listener:ic-fake",pgSynced:true}));'
+        # #5139 suites : la CLI refuse aussi un CONTENU (garde de tag #3761,
+        # usageError de rsm-dashboard-append.mjs) : "ERREUR: contenu refusé : ..."
+        # sur stderr puis la ligne Usage, exit 2.
+        $script:ContentRefusalJs = 'process.stderr.write("ERREUR: contenu refus' + [char]0x00E9 + ' : tag [ERROR] interdit sur la surface machine\n"); process.stderr.write("Usage: node scripts/rsm-dashboard-append.mjs --machine <id> (--content-file <f> | --content <text>)\n"); process.exit(2);'
+        # Même refus, précédé de la décoration PowerShell 5.1 ANGLAISE (Windows
+        # anglais : "At line:... char:...", "+ CategoryInfo ...").
+        $script:RefusalEnglishDecorJs = 'process.stderr.write(String.fromCharCode(0x26D4) + " REFUS' + [char]0x00C9 + ' (#5139): machine ''ai-01'' est un alias de ''myia-ai-01'' -- l''ecriture aurait cree la cle ''machine-ai-01''.\nAt line:1 char:1\n+ node scripts/rsm-dashboard-append.mjs --machine ai-01\n+ CategoryInfo          : NotSpecified\n"); process.exit(2);'
 
         # Harnais execute par powershell.exe 5.1 : les fonctions du listener y
         # sont extraites du VRAI fichier, le journal tombe dans un fichier (les
@@ -154,6 +172,21 @@ Write-Output ("posted=[" + $id + "]")
             $id | Should -Be 'ai-01:listener:ic-fake'
             Test-Path $script:ListenerDash | Should -BeFalse
         }
+        It 'a refused CONTENT (exit 2, contenu refuse) writes NO file and logs the refusal (#5139 suite)' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:ContentRefusalJs
+            $id = Write-MachineDashboardMessage $script:ListenerDash 'ai-01' '[ERROR] escalation que la CLI refuse'
+            Test-Path $script:ListenerDash | Should -BeFalse -Because 'the file fallback would write the content the CLI just refused'
+            $id | Should -BeNullOrEmpty -Because 'nothing was posted'
+            ($script:LogLines -join "`n") | Should -Match 'contenu refus' -Because 'the content refusal must stay in the log'
+        }
+        It 'the English PS 5.1 decoration (At line:...) is cut from the logged refusal (#5139 suite)' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:RefusalEnglishDecorJs
+            $null = Write-MachineDashboardMessage $script:ListenerDash 'ai-01' '[WARN][LISTENER][#3761] escalation'
+            $log = ($script:LogLines -join "`n")
+            $log | Should -Match '#5139'
+            $log | Should -Not -Match 'At line|CategoryInfo' -Because 'the English decoration is noise, it is cut like the French one'
+            Test-Path $script:ListenerDash | Should -BeFalse
+        }
     }
 
     Context 'check-all-listeners.ps1 - Add-MachineDashboardMessage' {
@@ -180,6 +213,14 @@ Write-Output ("posted=[" + $id + "]")
             $post.via | Should -Be 'file'
             Test-Path (Join-Path $script:TmpShared 'dashboards/machine-ai-01.md') | Should -BeTrue
         }
+        It 'a refused CONTENT writes NO file and reports the refusal (#5139 suite)' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:ContentRefusalJs
+            $post = Add-MachineDashboardMessage 'ai-01' '[ERROR] contenu que la CLI refuse'
+            $post.posted | Should -BeFalse
+            $post.via | Should -Be 'none'
+            $post.refused | Should -BeTrue
+            Test-Path (Join-Path $script:TmpShared 'dashboards/machine-ai-01.md') | Should -BeFalse -Because 'the fallback would write the refused content'
+        }
     }
 
     Context 'classify-machine-usability.ps1 - Invoke-RsmCliJson' {
@@ -204,6 +245,91 @@ Write-Output ("posted=[" + $id + "]")
             $iRefused | Should -BeGreaterThan 0
             $iFallback | Should -BeGreaterThan 0
             $iRefused | Should -BeLessThan $iFallback -Because 'the refusal branch must come before the file fallback'
+        }
+        It 'a refused CONTENT is a sentinel (refused, message kept), not $null (#5139 suite)' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:ContentRefusalJs
+            $cli = Invoke-RsmCliJson 'rsm-dashboard-append.mjs' @('--machine', 'myia-po-2024', '--content', '[ERROR] refuse')
+            $cli | Should -Not -BeNullOrEmpty
+            $cli.refused | Should -BeTrue
+            $cli.ok | Should -BeFalse
+            $cli.message | Should -Match 'contenu refus'
+            $cli.exitCode | Should -Be 2
+        }
+        It 'the English decoration (At line:...) is cut from the sentinel message (#5139 suite)' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:RefusalEnglishDecorJs
+            $cli = Invoke-RsmCliJson 'rsm-dashboard-append.mjs' @('--machine', 'ai-01', '--content', 'incident')
+            $cli.refused | Should -BeTrue
+            $cli.message | Should -Match '#5139'
+            $cli.message | Should -Not -Match 'At line|CategoryInfo'
+        }
+    }
+
+    Context 'listener startup - a seat under a short alias refuses to run (#5139 suite)' {
+        BeforeAll {
+            foreach ($t in (Get-FunctionTexts $script:ListenerPath @('Get-MachineAliasRefusal'))) {
+                Invoke-Expression $t
+            }
+            $script:ListenerText = [System.IO.File]::ReadAllText($script:ListenerPath)
+            $script:WrapperText = [System.IO.File]::ReadAllText((Join-Path $repoRoot 'scripts/dashboard-scheduler/dashboard-listener-wrapper.ps1'))
+        }
+        It 'short aliases map to the canonical myia-* id' {
+            Get-MachineAliasRefusal 'ai-01' | Should -Be 'myia-ai-01'
+            Get-MachineAliasRefusal 'po-2024' | Should -Be 'myia-po-2024'
+            Get-MachineAliasRefusal 'web2' | Should -Be 'myia-web2'
+        }
+        It 'canonical, mixed-case canonical, unknown and empty ids are NOT aliases' {
+            Get-MachineAliasRefusal 'myia-po-2024' | Should -BeNullOrEmpty
+            Get-MachineAliasRefusal 'MYIA-PO-2023' | Should -BeNullOrEmpty
+            Get-MachineAliasRefusal 'unknown-machine' | Should -BeNullOrEmpty
+            Get-MachineAliasRefusal '' | Should -BeNullOrEmpty
+        }
+        It 'the refusal runs at startup before any heartbeat or escalation path and exits 78' {
+            $iAlias = $script:ListenerText.IndexOf('Get-MachineAliasRefusal $HeartbeatMachineId')
+            $iHeartbeat = $script:ListenerText.IndexOf('$LocalHeartbeatFile = Join-Path $LockDir')
+            $iAlias | Should -BeGreaterThan 0
+            $iHeartbeat | Should -BeGreaterThan 0
+            $iAlias | Should -BeLessThan $iHeartbeat -Because 'an aliased seat must stop before it writes a heartbeat or targets machine-<alias>'
+            $script:ListenerText | Should -Match 'exit 78'
+        }
+        It 'the wrapper stops its chain on exit 78 instead of restarting in a loop' {
+            $script:WrapperText | Should -Match '\$exitCode -eq 78'
+            $script:WrapperText | Should -Match 'exit 78'
+        }
+    }
+
+    Context 'classifier caller - Write-MachineDashboardAlert is PLAYED with the sentinel (#5139 suite)' {
+        BeforeAll {
+            foreach ($t in (Get-FunctionTexts $script:ClassifierPath @('Get-RsmScriptsDir', 'Invoke-RsmCliJson', 'Get-ClassifierStatePath', 'Read-ClassifierIncidentState', 'Save-ClassifierIncidentState', 'Write-MachineDashboardAlert'))) {
+                Invoke-Expression $t
+            }
+            $script:TmpState = Join-Path $script:TmpRsm 'state'
+            $script:TmpSharedC = Join-Path $script:TmpRsm 'shared-cls'
+        }
+        BeforeEach {
+            $script:SavedShared = $env:ROOSYNC_SHARED_PATH
+            $script:SavedState = $env:CLASSIFIER_STATE_DIR
+            $env:ROOSYNC_SHARED_PATH = $script:TmpSharedC
+            $env:CLASSIFIER_STATE_DIR = $script:TmpState
+            Remove-Item $script:TmpState -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $script:TmpSharedC -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        AfterEach {
+            $env:ROOSYNC_SHARED_PATH = $script:SavedShared
+            $env:CLASSIFIER_STATE_DIR = $script:SavedState
+        }
+        It 'a refusal writes NO machine file, records NO incident, and reports the refusal' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:RefusalJs
+            $out = (Write-MachineDashboardAlert -TargetMachine 'ai-01' -Content '[WARN][FLEET-ALERT] incident' -MessageId 'inc-1') -join "`n"
+            $out | Should -Match 'refused the post to machine-ai-01'
+            (Get-ChildItem $script:TmpSharedC -Recurse -File -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty -Because 'the file fallback would recreate the refused key'
+            Test-Path (Join-Path $script:TmpState 'classifier-incidents.json') | Should -BeFalse -Because 'a refused post must not be recorded as announced'
+        }
+        It 'control: an outage (exit 1, no verdict) still falls back to the file and records the incident' {
+            Set-FakeCli 'rsm-dashboard-append.mjs' $script:FailJs
+            $out = (Write-MachineDashboardAlert -TargetMachine 'ai-01' -Content '[WARN][FLEET-ALERT] incident' -MessageId 'inc-1') -join "`n"
+            $out | Should -Match 'file fallback'
+            Test-Path (Join-Path $script:TmpSharedC 'dashboards/machine-ai-01.md') | Should -BeTrue
+            Test-Path (Join-Path $script:TmpState 'classifier-incidents.json') | Should -BeTrue
         }
     }
 
