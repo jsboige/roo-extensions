@@ -813,6 +813,11 @@ ctx11 = ctxOf(start11());
 const done11 = ctx11.split("\n").find((l) => l.startsWith("- déjà fait le"));
 check("#5846 a marked entry is masked too, on its one line", !!done11 && done11.includes("GITHUB_TOKEN=" + MASK + " et le reste du texte."), JSON.stringify(done11));
 
+fs.appendFileSync(J11, JSON.stringify({ ts: now, session_id: "s0", key: "old2", text: "relance le service" }) + "\n");
+spawnSync(process.execPath, [HOOK, "--mark-done", "old2", "--journal", J11, "--date", "2026-12-26", "--session", "s0", "--proof", "curl -H 'X-Api-Key: a1b2c3d4e5f6a7b8c9d0e1f2'; API_TOKEN=a1b2c3d4e5f6a7b8c9d0e1f2 ok"], { encoding: "utf8" });
+const marks11 = fs.readFileSync(D11, "utf8");
+check("#5846 the proof of a mark is masked before it is written", marks11.includes("API_TOKEN=" + MASK + " ok") && !marks11.includes("a1b2c3"), marks11);
+
 // (3) Temoins par forme, et contre-epreuves : un SHA, un numero d'issue, un chemin,
 // un identifiant de session, une date, un modele ne sont pas des secrets.
 let hook = {};

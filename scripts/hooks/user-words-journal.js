@@ -729,10 +729,9 @@ function maskLabels(text, hit) {
 }
 
 // onMatch, when given, receives every replacement as {form, name, value}.
-// A pass runs only when its trigger is in the text (a marker holds none of
-// their characters, so a pass skipped at first would find nothing later).
-// Profiled 26/12 on prose: a global pass costs 4 to 10 ms per MiB of human
-// text, so five of them on every entry were the whole cost of the mask.
+// A pass whose trigger is one character (`=`, `:`, `://`, two hyphens) runs only
+// when it is in the text; `prefix` and `phrase` have none and always run.
+// Measured 27/12 on the 3 100 entries of a seat (883 000 characters): 43 ms.
 function maskSecrets(text, onMatch) {
   let t = String(text || "");
   if (t.length < MIN_SECRET_LEN) return t;
@@ -982,7 +981,7 @@ function markDone(flags) {
   if (marks[key]) {
     return fail('key "' + key + '" is already marked (' + DONE_PREFIX + marks[key].date + ", session " + marks[key].session + ") — nothing changed");
   }
-  marks[key] = { date, session, proof };
+  marks[key] = { date, session: maskSecrets(session), proof: maskSecrets(proof) };
   fs.mkdirSync(path.dirname(done), { recursive: true });
   const tmp = done + ".tmp";
   fs.writeFileSync(tmp, JSON.stringify(marks, null, 2) + "\n", "utf8");
