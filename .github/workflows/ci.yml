@@ -542,7 +542,7 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-bash-composite.test.js
 
-      # #4934: the guard-agent-isolation suite (66 assertions: every Agent call
+      # #4934: the guard-agent-isolation suite (75 assertions: every Agent call
       # with isolation worktree/remote under a lowercase drive is REWRITTEN --
       # isolation dropped, the refusal's remedy appended to the brief, model kept
       # (#5089 G1d) -- never denied by default; the denial and its message remain
@@ -552,7 +552,9 @@ jobs:
       # is stripped under ANY Windows drive case (same rewrite, #5497 note),
       # worktree under D:\ untouched, AGENT_ISOLATION_GUARD=0 bypass; #5133 c:
       # worktree from a synchronized drive (DriveFS) is REFUSED with the drive
-      # named, pinned agents rewritten, remote still stripped) is pure node
+      # named, pinned agents rewritten, remote still stripped; follow-up of
+      # #5839: a bare declared letter counts as its drive root, and the folder
+      # probe has an automated witness through an injected `exists`) is pure node
       # spawnSync of the REAL hook, zero npm deps.
       - name: Run guard-agent-isolation hook suite (#4934)
         shell: bash

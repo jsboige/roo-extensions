@@ -76,7 +76,10 @@
 // Declarations (env) :
 //   - AGENT_ISOLATION_SYNC_DRIVES : lecteurs synchronises en plus de ceux
 //     reconnus par leur dossier `Mon Drive` / `My Drive` a la racine (lettres ou
-//     racines separees par des virgules, ex. "G:,H:") -- sieges et tests.
+//     racines separees par des virgules, ex. "G:,H:" ou "G,H" ; une lettre nue
+//     vaut sa racine) -- sieges et tests.
+//     Portee (#5133, suite de rx#5839) : ces deux noms de dossier suivent la
+//     langue de l'interface ; un siege d'une autre langue declare son lecteur ici.
 //
 // Agents epingles (#5089 G1c) : `sol`, `terra`, `luna` et `muse` fixent leur modele dans
 // leur definition ; un `model` passe a l'appel l'ecrase. Un parent servi par
@@ -145,15 +148,20 @@ function syncedPinnedNote(root) {
 // client y refuse la creation d'un worktree isole avant de le creer (D4, #4875).
 // Reconnu par le dossier `Mon Drive` / `My Drive` a la racine du lecteur, ou
 // declare dans AGENT_ISOLATION_SYNC_DRIVES (lettres separees par des virgules).
-function isSyncedDrive(cwd) {
+// `exists` est un parametre (suite de rx#5839) : la sonde par dossier decide sur
+// un siege qui n'a rien declare, et le runner de CI n'a pas de lecteur `G:\` --
+// le test lui passe un faux dossier `Mon Drive`, pose dans un dossier temporaire.
+function isSyncedDrive(cwd, exists = fs.existsSync) {
   const letter = cwd.slice(0, 2).toUpperCase();
   const declared = String(process.env.AGENT_ISOLATION_SYNC_DRIVES || "")
     .split(",")
-    .map((s) => s.trim().toUpperCase().slice(0, 2));
+    .map((s) => s.trim().toUpperCase().slice(0, 2))
+    // Une lettre nue (`G` dans "G,H") vaut sa racine : elle etait ignoree sans message.
+    .map((s) => (s.length === 1 ? s + ":" : s));
   if (declared.includes(letter)) return true;
   const root = letter + "\\";
   try {
-    return fs.existsSync(root + "Mon Drive") || fs.existsSync(root + "My Drive");
+    return exists(root + "Mon Drive") || exists(root + "My Drive");
   } catch (e) {
     return false;
   }
@@ -233,63 +241,71 @@ function emitRewrite(input, rewritten, who) {
   );
 }
 
-let d = "";
-process.stdin.on("data", (c) => (d += c));
-process.stdin.on("end", () => {
-  try {
-    const payload = JSON.parse(d) || {};
-    if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") process.exit(0);
-    const input = payload.tool_input || {};
-    const isolation = input.isolation;
-    const cwd = String(payload.cwd || process.cwd());
-    const guardOn = process.env.AGENT_ISOLATION_GUARD !== "0";
-    const rewriteOn = process.env.AGENT_ISOLATION_REWRITE !== "0";
-    const onDrive = DRIVE_ROOT.test(cwd);
-    const lower = LOWER_DRIVE.test(cwd);
-    const root = cwd.slice(0, 3);
-    const isRemote = isolation === "remote";
-    const isWorktree = isolation === "worktree";
-    // #5497 : `remote` est retire sous tout lecteur Windows, quelle que soit la casse.
-    const remoteStrip = guardOn && onDrive && isRemote;
-    // #5133 (c) : `worktree` demande depuis un lecteur synchronise (DriveFS).
-    const synced = guardOn && onDrive && isWorktree && isSyncedDrive(cwd);
-    // #4934 (inchange) : lecteur en minuscule sous garde (hors lecteur synchronise,
-    // traite par sa propre branche).
-    const lowerRefused = guardOn && lower && GUARDED_ISOLATION.includes(isolation) && !synced;
-    const who = input.subagent_type ? "l'agent `" + input.subagent_type + "`" : "l'appel d'agent";
-    if (process.env.AGENT_PIN_STRIP !== "0" && PINNED_AGENTS.includes(input.subagent_type)) {
-      let note = null;
-      if (remoteStrip) note = lower ? NO_WRITE_NOTE : REMOTE_PINNED_NOTE;
-      else if (synced) note = syncedPinnedNote(root);
-      else if (lowerRefused) note = NO_WRITE_NOTE;
-      const rewritten = agentRewrite(input, Boolean(note), true, note);
-      if (rewritten) emitRewrite(input, rewritten, who);
-      else process.exit(0);
-      return;
-    }
-    if (remoteStrip) {
-      if (rewriteOn) {
-        emitRewrite(input, agentRewrite(input, true, false, lower ? WORKTREE_NOTE : REMOTE_NOTE), who);
+// Le hook ne lit stdin QUE lorsqu'il est le point d'entree (`node <chemin du
+// hook>`, le mode de la garde -- inchange) ; sa suite le `require` pour eprouver
+// `isSyncedDrive` avec un `exists` injecte (suite de rx#5839). Meme couture que
+// guard-credential-read.js.
+module.exports = { isSyncedDrive };
+
+if (require.main === module) {
+  let d = "";
+  process.stdin.on("data", (c) => (d += c));
+  process.stdin.on("end", () => {
+    try {
+      const payload = JSON.parse(d) || {};
+      if (payload.tool_name !== "Agent" && payload.tool_name !== "Task") process.exit(0);
+      const input = payload.tool_input || {};
+      const isolation = input.isolation;
+      const cwd = String(payload.cwd || process.cwd());
+      const guardOn = process.env.AGENT_ISOLATION_GUARD !== "0";
+      const rewriteOn = process.env.AGENT_ISOLATION_REWRITE !== "0";
+      const onDrive = DRIVE_ROOT.test(cwd);
+      const lower = LOWER_DRIVE.test(cwd);
+      const root = cwd.slice(0, 3);
+      const isRemote = isolation === "remote";
+      const isWorktree = isolation === "worktree";
+      // #5497 : `remote` est retire sous tout lecteur Windows, quelle que soit la casse.
+      const remoteStrip = guardOn && onDrive && isRemote;
+      // #5133 (c) : `worktree` demande depuis un lecteur synchronise (DriveFS).
+      const synced = guardOn && onDrive && isWorktree && isSyncedDrive(cwd);
+      // #4934 (inchange) : lecteur en minuscule sous garde (hors lecteur synchronise,
+      // traite par sa propre branche).
+      const lowerRefused = guardOn && lower && GUARDED_ISOLATION.includes(isolation) && !synced;
+      const who = input.subagent_type ? "l'agent `" + input.subagent_type + "`" : "l'appel d'agent";
+      if (process.env.AGENT_PIN_STRIP !== "0" && PINNED_AGENTS.includes(input.subagent_type)) {
+        let note = null;
+        if (remoteStrip) note = lower ? NO_WRITE_NOTE : REMOTE_PINNED_NOTE;
+        else if (synced) note = syncedPinnedNote(root);
+        else if (lowerRefused) note = NO_WRITE_NOTE;
+        const rewritten = agentRewrite(input, Boolean(note), true, note);
+        if (rewritten) emitRewrite(input, rewritten, who);
+        else process.exit(0);
         return;
       }
-      process.stderr.write(lower ? blockReason(cwd, isolation) : blockReasonRemote());
-      process.exit(2);
+      if (remoteStrip) {
+        if (rewriteOn) {
+          emitRewrite(input, agentRewrite(input, true, false, lower ? WORKTREE_NOTE : REMOTE_NOTE), who);
+          return;
+        }
+        process.stderr.write(lower ? blockReason(cwd, isolation) : blockReasonRemote());
+        process.exit(2);
+      }
+      if (synced) {
+        process.stderr.write(blockReasonSynced(cwd));
+        process.exit(2);
+      }
+      if (lowerRefused && rewriteOn) {
+        emitRewrite(input, agentRewrite(input, true, false, WORKTREE_NOTE), who);
+        return;
+      }
+      if (lowerRefused) {
+        process.stderr.write(blockReason(cwd, isolation));
+        process.exit(2);
+      }
+      process.exit(0);
+    } catch (e) {
+      // FAIL-OPEN : payload illisible = laisser passer.
+      process.exit(0);
     }
-    if (synced) {
-      process.stderr.write(blockReasonSynced(cwd));
-      process.exit(2);
-    }
-    if (lowerRefused && rewriteOn) {
-      emitRewrite(input, agentRewrite(input, true, false, WORKTREE_NOTE), who);
-      return;
-    }
-    if (lowerRefused) {
-      process.stderr.write(blockReason(cwd, isolation));
-      process.exit(2);
-    }
-    process.exit(0);
-  } catch (e) {
-    // FAIL-OPEN : payload illisible = laisser passer.
-    process.exit(0);
-  }
-});
+  });
+}

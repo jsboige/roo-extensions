@@ -1,8 +1,8 @@
 # Garde PreToolUse — isolation des sous-agents : lecteur en minuscule (#4934), `remote` retiré (#5497), lecteur synchronisé (#5133 c)
 
-**Hook :** `scripts/hooks/guard-agent-isolation.js` · **Tests :** `scripts/hooks/tests/guard-agent-isolation.test.js` (CI, job statique, 66 assertions)
+**Hook :** `scripts/hooks/guard-agent-isolation.js` · **Tests :** `scripts/hooks/tests/guard-agent-isolation.test.js` (CI, job statique, 75 assertions)
 **Rollback :** `AGENT_ISOLATION_GUARD=0` (la garde ne fait plus rien) · `AGENT_ISOLATION_REWRITE=0` (rend le refus, #5089 G1d) · `AGENT_PIN_STRIP=0` (retrait de `model` des agents épinglés, #5089 G1c)
-**Déclaration :** `AGENT_ISOLATION_SYNC_DRIVES` (lettres ou racines de lecteurs synchronisés en plus de ceux reconnus par leur dossier `Mon Drive` / `My Drive`, séparées par des virgules, ex. `G:,H:`) — sièges et tests, #5133 c
+**Déclaration :** `AGENT_ISOLATION_SYNC_DRIVES` (lettres ou racines de lecteurs synchronisés en plus de ceux reconnus par leur dossier `Mon Drive` / `My Drive`, séparées par des virgules, ex. `G:,H:` ou `G,H` — une lettre nue vaut sa racine) — sièges et tests, #5133 c
 
 ## Ce que la garde neutralise
 
@@ -109,8 +109,14 @@ DriveFS (D4, #4875 : `.git/logs/HEAD` n'y est pas un fichier simple ; 11 échecs
 mesure de #5133 sur `G:\Mon Drive\Maintenance`).
 
 - **Détection** : lecteur dont la racine porte un dossier `Mon Drive` ou `My Drive` (Google Drive for
-  Desktop / DriveFS) ; `AGENT_ISOLATION_SYNC_DRIVES=G:,H:` en déclare d'autres (sièges, tests, CI).
-  Le test ne teste que le dossier via la variable : la sonde réelle sur po-2027 (26/12) a mesuré
+  Desktop / DriveFS) ; `AGENT_ISOLATION_SYNC_DRIVES=G:,H:` en déclare d'autres (sièges, tests, CI), une
+  lettre nue (`G,H`) valant sa racine.
+  **Portée** : les dossiers reconnus sont `Mon Drive` et `My Drive` — le nom suit la langue de
+  l'interface ; un siège d'une autre langue déclare son lecteur dans la variable, sans quoi la garde ne
+  le reconnaît pas (pas de refus, pas de note, l'échec D4 a lieu comme avant).
+  Témoin automatisé (suite de rx#5839) : `isSyncedDrive(cwd, exists)` est exporté et la suite lui passe
+  un `exists` qui répond pour un faux dossier `Mon Drive` posé dans un dossier temporaire — c'est la
+  branche qui décide sur un siège sans déclaration. La sonde réelle sur po-2027 (26/12) a mesuré
   `G:\Mon Drive\Maintenance` refusé sans variable et `D:\` intact.
 - **Agent non épinglé** : exit 2, stdout vide ; le message nomme le lecteur (`G:\`), la cause (D4,
   DriveFS) et les remèdes (relancer le même appel **sans** `isolation`, vérifié sur DriveFS en #4875 ;
