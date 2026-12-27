@@ -5648,5 +5648,222 @@ class Volet8QidAlias(unittest.TestCase):
         self.assertTrue(couq.RECAP_NEXT_QID_RE.match("+ Q84 + …"))
 
 
+class LaneAliases(unittest.TestCase):
+    """#5836 — alias de lanes renommées (décision ai-01 du 26/12, option (b)).
+
+    Mesure fondatrice : `myia-po-2026|Embeddings` (journal du 22/12, 5
+    questions ouvertes) restait une lane vivante à côté de `myia-po-2026|vllm`
+    (live du 26/12, close) après le renommage du workspace. La table
+    versionnée `lane-aliases.json` porte `machine`, `from`, `to`, `since` :
+    les deux clés fusionnent sous `to`, la plus récente gagne, la sortie le
+    nomme (`renommée depuis …`), et une entrée postée sous l'ancienne clé
+    APRÈS `since` est signalée — une session tourne encore sous l'ancien nom.
+    """
+
+    SINCE = "2026-12-22T19:45:21Z"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def entry(self, ts, lane, body, tags=("ask-user",)):
+        return {"ts": couq.parse_ts(ts), "lane": lane, "body": body,
+                "id": None, "tags": {t.lower() for t in tags}}
+
+    def table(self, rows, name="aliases.json"):
+        path = self.root / name
+        path.write_text(json.dumps({"version": 1, "aliases": rows},
+                                   ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def aliases(self, rows):
+        aliases, errors = couq.load_lane_aliases(str(self.table(rows)))
+        self.assertEqual(errors, [])
+        return aliases
+
+    def po2026_aliases(self):
+        return self.aliases([{"machine": "myia-po-2026", "from": "Embeddings",
+                              "to": "vllm", "since": self.SINCE}])
+
+    def board(self, entries):
+        return [{"path": "global", "type": "global", "entries": entries}]
+
+    def test_a_renamed_key_merges_under_the_new_name(self):
+        boards = self.board([
+            self.entry("2026-12-22T18:01:45.973Z", "myia-po-2026|Embeddings",
+                       "- **Q-P2026-3** (1 j) — ancienne question ouverte"),
+            self.entry("2026-12-26T09:30:08.800Z", "myia-po-2026|vllm",
+                       "[ASK-USER][CLOS] myia-po-2026|vllm — 0 question ouverte"),
+        ])
+        data = couq.collect(boards, couq.parse_ts("2026-12-27T10:00:00Z"),
+                            aliases=self.po2026_aliases())
+        self.assertEqual([l["lane"] for l in data["lanes"]],
+                         ["myia-po-2026|vllm"])
+        lane = data["lanes"][0]
+        self.assertEqual(lane["status"], "closed")
+        self.assertEqual(lane["entry_ts"], "2026-12-26T09:30:08.800000+00:00")
+        self.assertEqual(lane["renamed_from"], ["Embeddings"])
+        self.assertEqual(data["lane_aliases"]["applied"], [{
+            "machine": "myia-po-2026", "from": "Embeddings", "to": "vllm",
+            "since": "2026-12-22T19:45:21+00:00", "entries": 1}])
+        self.assertEqual(data["lane_aliases"]["late_entries"], [])
+        self.assertEqual(data["warnings"], [])
+        text = couq.render_markdown(data)
+        self.assertIn("renommée depuis Embeddings", text)
+        self.assertIn("myia-po-2026|Embeddings → myia-po-2026|vllm "
+                      "(1 entrée(s) repliée(s))", text)
+        self.assertNotIn("ancienne clé", text)
+
+    def test_the_most_recent_entry_wins_across_the_two_keys(self):
+        boards = self.board([
+            self.entry("2026-12-22T18:01:45.973Z", "myia-po-2026|Embeddings",
+                       "- **Q-P2026-3** (1 j) — ancienne question"),
+            self.entry("2026-12-23T08:00:00.000Z", "myia-po-2026|vllm",
+                       "- **Q-NEW** (1 j) — question du nouveau nom"),
+        ])
+        data = couq.collect(boards, couq.parse_ts("2026-12-23T10:00:00Z"),
+                            aliases=self.po2026_aliases())
+        self.assertEqual([l["lane"] for l in data["lanes"]],
+                         ["myia-po-2026|vllm"])
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]],
+                         ["Q-NEW"])
+        self.assertEqual(data["lanes"][0]["renamed_from"], ["Embeddings"])
+
+    def test_a_key_not_in_the_table_is_unchanged(self):
+        boards = self.board([
+            self.entry("2026-12-22T18:01:45.973Z", "myia-po-2026|Embeddings",
+                       "- **Q1** (1 j) — question"),
+            self.entry("2026-12-22T18:05:00.000Z", "myia-po-2026|CoursIA",
+                       "- **Q2** (1 j) — question"),
+            self.entry("2026-12-22T18:06:00.000Z", "myia-po-2025|vllm",
+                       "- **Q3** (1 j) — question"),
+        ])
+        data = couq.collect(boards, couq.parse_ts("2026-12-23T00:00:00Z"),
+                            aliases=self.po2026_aliases())
+        by_lane = {l["lane"]: l for l in data["lanes"]}
+        self.assertEqual(sorted(by_lane), ["myia-po-2025|vllm",
+                                           "myia-po-2026|CoursIA",
+                                           "myia-po-2026|vllm"])
+        # Hors table (ou autre siège) : la clé reste telle quelle, sans nom
+        # de renommage.
+        self.assertNotIn("renamed_from", by_lane["myia-po-2026|CoursIA"])
+        self.assertNotIn("renamed_from", by_lane["myia-po-2025|vllm"])
+        self.assertEqual(by_lane["myia-po-2025|vllm"]["questions"][0]["qid"],
+                         "Q3")
+        # La clé de la table est bien repliée sous `to`.
+        self.assertEqual(by_lane["myia-po-2026|vllm"]["questions"][0]["qid"],
+                         "Q1")
+        self.assertEqual(by_lane["myia-po-2026|vllm"]["renamed_from"],
+                         ["Embeddings"])
+        self.assertEqual(data["lane_aliases"]["applied"][0]["entries"], 1)
+        self.assertEqual(len(data["lane_aliases"]["applied"]), 1)
+
+    def test_an_entry_after_since_under_the_old_key_is_reported(self):
+        boards = self.board([
+            self.entry("2026-12-23T10:00:00.000Z", "myia-po-2026|Embeddings",
+                       "- **Q-OLD** (1 j) — repostée sous l'ancienne clé"),
+            self.entry("2026-12-26T09:30:08.800Z", "myia-po-2026|vllm",
+                       "[ASK-USER][CLOS] myia-po-2026|vllm — 0 question ouverte"),
+        ])
+        data = couq.collect(boards, couq.parse_ts("2026-12-27T10:00:00Z"),
+                            aliases=self.po2026_aliases())
+        # Repliée (la plus récente des deux gagne), mais pas en silence.
+        self.assertEqual([l["lane"] for l in data["lanes"]],
+                         ["myia-po-2026|vllm"])
+        self.assertEqual(data["lane_aliases"]["late_entries"], [{
+            "lane": "myia-po-2026|Embeddings",
+            "ts": "2026-12-23T10:00:00+00:00",
+            "since": "2026-12-22T19:45:21+00:00",
+            "merged_into": "myia-po-2026|vllm"}])
+        self.assertEqual(data["lane_aliases"]["applied"][0]["entries"], 1)
+        self.assertEqual(len(data["warnings"]), 1)
+        self.assertIn("myia-po-2026|Embeddings", data["warnings"][0])
+        self.assertIn("une session tourne encore sous l'ancien nom",
+                      data["warnings"][0])
+        text = couq.render_markdown(data)
+        self.assertIn("⚠ 1 entrée(s) postée(s) sous une ancienne clé", text)
+        self.assertIn("renommée vers `myia-po-2026|vllm`", text)
+
+    def test_a_late_entry_under_the_old_key_still_wins_when_most_recent(self):
+        boards = self.board([
+            self.entry("2026-12-23T08:00:00.000Z", "myia-po-2026|vllm",
+                       "- **Q-NEW** (1 j) — question du nouveau nom"),
+            self.entry("2026-12-23T10:00:00.000Z", "myia-po-2026|Embeddings",
+                       "- **Q-OLD** (1 j) — repostée sous l'ancienne clé"),
+        ])
+        data = couq.collect(boards, couq.parse_ts("2026-12-23T12:00:00Z"),
+                            aliases=self.po2026_aliases())
+        self.assertEqual([l["lane"] for l in data["lanes"]],
+                         ["myia-po-2026|vllm"])
+        self.assertEqual([q["qid"] for q in data["lanes"][0]["questions"]],
+                         ["Q-OLD"])
+        self.assertEqual(len(data["lane_aliases"]["late_entries"]), 1)
+
+    def test_the_shipped_table_is_valid_and_holds_the_first_row(self):
+        aliases, errors = couq.load_lane_aliases()
+        self.assertEqual(errors, [])
+        row = next((a for a in aliases if a["machine"] == "myia-po-2026"
+                    and a["from"].casefold() == "embeddings"
+                    and a["to"].casefold() == "vllm"), None)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["since"], couq.parse_ts(self.SINCE))
+
+    def test_the_loader_reports_a_bad_row_and_serves_the_others(self):
+        path = self.table([
+            {"machine": "MYIA-PO-2026", "from": "a", "to": "b",
+             "since": "2026-12-22T19:45:21Z"},
+            {"machine": "myia-po-2026", "from": "x", "to": "y"},
+            {"machine": "myia-po-2026", "from": "x", "to": "x",
+             "since": "2026-12-22T19:45:21Z"},
+            {"machine": "myia|po", "from": "x", "to": "y",
+             "since": "2026-12-22T19:45:21Z"},
+            {"machine": "myia-po-2026", "from": "x", "to": "y",
+             "since": "n/a"},
+        ])
+        aliases, errors = couq.load_lane_aliases(str(path))
+        self.assertEqual(len(aliases), 1)
+        self.assertEqual(aliases[0]["machine"], "myia-po-2026")
+        self.assertEqual(len(errors), 4)
+        self.assertEqual(couq.load_lane_aliases(""), ([], []))
+        missing, errors = couq.load_lane_aliases(str(self.root / "absent.json"))
+        self.assertEqual(missing, [])
+        self.assertEqual(len(errors), 1)
+        self.assertIn("introuvable", errors[0])
+
+    def test_main_reads_the_aliases_file_flag(self):
+        path = self.root / "global.md"
+        path.write_text("""### [2026-12-22T18:01:45.973Z] myia-po-2026|Embeddings
+[tags: ASK-USER]
+
+- **Q-P2026-3** (1 j) — ancienne question
+
+### [2026-12-26T09:30:08.800Z] myia-po-2026|vllm
+[tags: ASK-USER]
+
+[ASK-USER][CLOS] myia-po-2026|vllm — 0 question ouverte
+""", encoding="utf-8")
+        aliases_path = self.table([{"machine": "myia-po-2026",
+                                    "from": "Embeddings", "to": "vllm",
+                                    "since": self.SINCE}])
+        base = ["--dashboard-file", str(path), "--now", "2026-12-27T10:00:00Z",
+                "--json"]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(base + ["--aliases-file", str(aliases_path)])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual([l["lane"] for l in data["lanes"]],
+                         ["myia-po-2026|vllm"])
+        self.assertEqual(data["lane_aliases"]["applied"][0]["entries"], 1)
+        # Valeur vide = aucune table : l'ancienne clé reste une lane à part.
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = couq.main(base + ["--aliases-file", ""])
+        self.assertEqual(code, 0)
+        data = json.loads(out.getvalue())
+        self.assertEqual([l["lane"] for l in data["lanes"]],
+                         ["myia-po-2026|Embeddings", "myia-po-2026|vllm"])
+        self.assertNotIn("lane_aliases", data)
+
+
 if __name__ == "__main__":
     unittest.main()
