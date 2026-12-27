@@ -66,9 +66,10 @@ Semantique du deploiement (`Deploy-GlobalConfig.ps1 -Target settings`) :
   claudish#874). La doc honore un `false` depuis `~/.claude/settings.json`, meme
   si une source geree dit `true` ; elle l'ignore depuis un `.claude/settings.json`
   de projet. Effet a mesurer par claudish sur les sessions redemarrees.
-- **`CLAUDE_CODE_SUBAGENT_MODEL` = `sonnet` (05/11)** : decision user du 05/11
-  de ne plus utiliser Swift comme sous-agent, preco claudish (tenancier des
-  modeles) = `sonnet`.
+- **`CLAUDE_CODE_SUBAGENT_MODEL` = `haiku` (28/12)** : essai « sous-agents Haiku
+  seulement », consigne user du 27/12 23:17Z (`rules/always-sonnet-subagent.md`).
+  Remplace `sonnet`, decision user du 05/11 ; revenir a `sonnet` si le user clot
+  l'essai. Ne sert que de filet : l'appel, puis la definition de l'agent, priment.
 - **Surete** : backup horodate avant ecriture, UTF-8 sans BOM, re-parse
   systematique apres ecriture (un settings.json casse casse toutes les sessions
   de la machine). Les deux interpreteurs (5.1 et 7) valides.

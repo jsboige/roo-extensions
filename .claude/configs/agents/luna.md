@@ -1,6 +1,6 @@
 ---
 name: luna
-description: Généraliste OpenAI GPT-6 Luna servi par claudish (classe Haiku) — tâches simples et mécaniques sur brief complet (inventaire, extraction, reformatage, petite édition sans jugement). Appeler SANS `model`. Quota OpenAI épuisé → `general-purpose`, `model` sur `haiku`.
+description: SUSPENDU pendant l'essai Haiku seul (user, 27/12/2026) — ne pas appeler ; prendre `general-purpose` avec `model` sur `haiku`. Généraliste OpenAI GPT-6 Luna (classe Haiku).
 model: cx@gpt-6-luna
 tools: Read, Grep, Glob, Edit, Bash
 ---

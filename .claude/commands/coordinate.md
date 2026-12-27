@@ -29,7 +29,7 @@ plafonnée (#5627). Procédures longues et gabarits :
 1. **STOP & REPAIR** : roo-state-manager présent en session (`.claude/rules/tool-availability.md`).
    Absent → réparer avant toute autre action.
 2. **`CronList`** : § « Post-Continuation Cron Verification ».
-3. **Audit de config** (#614) par un sous-agent (`model: "sonnet"`) : MCP requis présents, aucun MCP
+3. **Audit de config** (#614) par un sous-agent (`model: "haiku"`) : MCP requis présents, aucun MCP
    retiré. Écart CRITICAL ou WARNING → le traiter avant de continuer.
 4. **Canaux** : inbox `roosync_messages(action: "inbox", status: "unread")` — ne jamais la sauter, ni
    déclarer une machine silencieuse sans l'avoir lue ; dashboards `workspace` et `global`
