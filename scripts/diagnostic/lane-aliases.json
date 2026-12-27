@@ -1,0 +1,13 @@
+{
+  "_comment": "#5836 — alias de lanes renommées, lus par collect_open_user_questions.py (décision ai-01 du 26/12, option (b)). Une ligne marie une machine (siège) et un workspace renommé (from -> to) : les entrées de l'ancienne clé sont repliées sous le nouveau nom, la plus récente des deux gagne, et la sortie le nomme (« renommée depuis … »). `since` = borne haute mesurée du renommage (première entrée postée sous le nouveau nom, ISO-8601 UTC) : une entrée postée sous l'ancienne clé APRÈS `since` est signalée, pas repliée en silence — une session tourne encore sous l'ancien nom. Lire par nom de clé seulement ; aucune valeur secrète ici.",
+  "version": 1,
+  "aliases": [
+    {
+      "machine": "myia-po-2026",
+      "from": "Embeddings",
+      "to": "vllm",
+      "since": "2026-12-22T19:45:21Z",
+      "note": "bornes mesurées le 27/12 sur le journal du global : dernière entrée myia-po-2026|Embeddings 2026-12-22T18:01:45.973Z, première entrée myia-po-2026|vllm 2026-12-22T19:45:21.904Z"
+    }
+  ]
+}
