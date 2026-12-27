@@ -31,7 +31,9 @@
     together with the rules that keep the refusal closed where it protects something: a lockfile
     that removes or changes an installed package under the server tree or a workspace tree, or
     adds anywhere but the root tree. A REMOVE or REPLACE confined to the root tree is tolerated
-    (#4886 fix grain, ai-01 2026-12-03): nothing resolves there.
+    (#4886 fix grain, ai-01 2026-12-03): nothing resolves there. The tolerance covers a root
+    PACKAGE that stays a package: a root entry the record holds as a package and the lockfile
+    turns into a link is refused (#5850), as the reverse already was.
 
     This file guards these in CODE (token level: a comment quoting the wording must not make a raw
     -Match green), and exercises the REAL functions extracted from the script against throwaway
@@ -835,6 +837,36 @@ function Write-Result {
             Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/@scope/added-too' -With ''))
             $verdict = Get-ReconcileVerdict
             $verdict[0] | Should -BeTrue -Because 'a non-link root REMOVE still touches no host'
+            $script:reason | Should -Be ''
+        }
+
+        It 'Refuses a ROOT entry recorded as a PACKAGE that the lockfile turns into a LINK, as the reverse is refused (#5850)' {
+            # #4886 (i), decision (a): the root tolerance covers a root package that stays a
+            # package. A change of nature in either direction is refused: rule 1 reads the link
+            # field from the install record AND from the lockfile.
+            Add-ReconciledRoot
+            # PACKAGE -> LINK, real shape: the lockfile swaps the root package for a workspace link.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/added' -With '"node_modules/added":{"resolved":"packages/vibesync-core","link":true}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeFalse -Because 'a root package the lockfile turns into a link changes nature'
+            $script:reason | Should -Be 'npm would REPLACE node_modules/added: the installed entry and the lockfile entry differ, and the lockfile turns this root entry into a link.'
+            # PACKAGE -> LINK, link field only: same version, resolved and integrity, plus link:true.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/added' -With '"node_modules/added":{"version":"3.0.0","resolved":"https://registry.example/added","integrity":"sha256-aa","link":true}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict[0] | Should -BeFalse -Because 'the link field of the lockfile entry alone refuses a root package'
+            $script:reason | Should -Be 'npm would REPLACE node_modules/added: the installed entry and the lockfile entry differ, and the lockfile turns this root entry into a link.'
+            # The reverse direction stays refused: LINK -> PACKAGE.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/@vibesync/core' -With '"node_modules/@vibesync/core":{"version":"0.1.0","resolved":"https://registry.example/core","integrity":"sha256-cc"}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict[0] | Should -BeFalse -Because 'a root link the lockfile turns into a package changes nature'
+            $script:reason | Should -Be 'npm would REPLACE node_modules/@vibesync/core: the installed entry and the lockfile entry differ.'
+            # Witness: a root PACKAGE whose lockfile entry stays a package with another version is
+            # still tolerated -- the refusal above is about the change of nature, not the version.
+            Write-FixtureJson $script:lock (New-ReconcileLock @(Get-LockEntries -Key 'node_modules/added' -With '"node_modules/added":{"version":"3.1.0","resolved":"https://registry.example/added","integrity":"sha256-aa"}'))
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeTrue -Because 'a root package replaced by another root package touches no host'
             $script:reason | Should -Be ''
         }
 

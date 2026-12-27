@@ -895,6 +895,10 @@ function Test-WorkspaceInstallReconcileSafe {
         #    ai-01 2026-12-03). The server tree and every workspace tree keep the refusal,
         #    and so does a root entry recorded as a LINK (identity field 4 = 1): the
         #    workspace links are how the workspace resolves, not root-only packages.
+        #    The same holds for a root entry recorded as a PACKAGE that the lockfile turns
+        #    into a link (#5850): the tolerance covers a root package that stays a package,
+        #    and a change of nature in either direction is refused -- the link field is read
+        #    from both the install record and the lockfile.
         foreach ($key in $recorded.Keys) {
             $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal) -and ($recorded[$key].Split('|')[3] -ne '1')
             if (-not $lockKeys.Contains($key)) {
@@ -903,7 +907,13 @@ function Test-WorkspaceInstallReconcileSafe {
             }
             $wanted = Get-PackageIdentity $lockPackages[$key]
             if ($null -eq $wanted -or $wanted -cne $recorded[$key]) {
-                if ($atRoot) { continue }
+                if ($atRoot) {
+                    # #5850: a root entry the record holds as a package and the lockfile
+                    # turns into a link changes nature, refused as the reverse case is -- a
+                    # directory the record vouches for would become a link npm resolves through.
+                    if (($null -eq $wanted) -or ($wanted.Split('|')[3] -ne '1')) { continue }
+                    return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ, and the lockfile turns this root entry into a link.")
+                }
                 return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ.")
             }
         }
