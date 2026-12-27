@@ -2174,6 +2174,17 @@ class TestUncoveredOutputs(unittest.TestCase):
                                 "  alpha PC par defaut : 0.05 | seuil : 0.1\n"),
             markdown("## S")), [])
 
+    def test_decor_does_not_hide_the_next_section(self):
+        """#5770, releve du 25/12 : un filet en tete de cellule valait lecture."""
+        for opening in ("---", "***", "* * *", "<!-- note -->", "<!--\nnote\n-->",
+                        "![f](f.png)", "<img src=f.png>", '<a id="s2"></a>'):
+            self.assertEqual(self.uncovered(code("a"), markdown(opening + "\n\n## Section")),
+                             ["a"], opening)
+            self.assertEqual(self.uncovered(code("a"), markdown(opening)), ["a"], opening)
+            self.assertEqual(self.uncovered(code("a"), markdown(opening + "\n\n**Lecture** : ...")),
+                             [], opening)
+        self.assertEqual(self.uncovered(code("a"), markdown("***Lecture*** : ...")), [])
+
     def test_a_figure_needs_a_reading_even_without_text(self):
         self.assertEqual(self.uncovered(
             code("fig", output_type="display_data", data={"image/png": "xx"})), ["fig"])

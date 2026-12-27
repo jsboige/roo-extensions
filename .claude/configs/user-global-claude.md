@@ -81,7 +81,7 @@ Quand **le user** ouvre un échange : lui donner de quoi réagir **tôt** — te
 **roo-state-manager** = MCP critique (`~/.claude.json`, `mcpServers.roo-state-manager`).
 
 - **Dashboard (canal PRINCIPAL)** : `global`, `machine`, `workspace` ; début `read` `workspace` + `global`, `section:"all"` (JAMAIS `status` seul) ; fin `append` tag `DONE`. Tags : `INFO|TASK|DONE|WARN|ERROR|ASK|REPLY|ACK|PROPOSAL|BLOCKED|CLAIMED`.
-- **RooSync inter-machines** : `roosync_messages(action:"inbox"|"send")` ; choix du canal = échelle user Q20 (6 niveaux).
+- **RooSync inter-machines** : `roosync_messages(inbox|send)`, destinataire `machine:workspace` par défaut ; canal : Q20.
 - **conversation_browser** : `list` d'abord -> `view`/`tree`/`summarize` ; `smart_truncation:true`, `summarize_type:"trace"` (pas `synthesis`).
 - **Recherche** : `roosync_search(action:"semantic"|"text")` ; `codebase_search(query, workspace)` — TOUJOURS `workspace`, requêtes en anglais.
 - **Stale MCP host** (`-32603` avec source ET `build/` frais) : restart de session = dernier recours, à DEMANDER à l'utilisateur, jamais suggéré d'office.

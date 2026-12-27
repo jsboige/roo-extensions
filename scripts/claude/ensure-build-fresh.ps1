@@ -644,6 +644,72 @@ function Get-LockfileInertKeys {
     return ,$inert
 }
 
+# What a live host loads from the ROOT node_modules tree, read from the lockfile (#5851,
+# reliquat (ii) of #4886). Rule 1 of Test-WorkspaceInstallReconcileSafe tolerates a REMOVE or
+# REPLACE in the root tree on the premise that nothing resolves there; on po-2024 a served
+# host loads `openai` there (37 packages of its closure, measured 2026-12-27), and `openai`
+# has no copy in the server tree. The walk starts at the workspace LINKS of the root tree --
+# the lockfile entry npm makes for each workspace folder it names -- stands for the folder
+# it names, and follows the RUNTIME dependencies only (dependencies, optionalDependencies,
+# peerDependencies: a live host never loads a workspace's devDependencies). Node's lookup: a
+# package's own node_modules first, then up to the root's. A dependency name the lockfile
+# declares but resolves nowhere still names the root entry a host would load
+# (`node_modules/<name>`), so a lockfile that drops an installed package a host reaches
+# keeps the refusal too. Every name comes from the lockfile: none is written here.
+function Get-LockfileHostLoadedKeys {
+    param([System.Collections.IDictionary]$Packages)
+    $reached = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    if ($null -eq $Packages) { return ,$reached }
+    $keys = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($name in $Packages.Keys) { [void]$keys.Add([string]$name) }
+    function Resolve-HostDependency {
+        param([string]$From, [string]$Dependency)
+        $location = $From
+        while ($true) {
+            if ($location -eq '') { $candidate = 'node_modules/' + $Dependency } else { $candidate = $location + '/node_modules/' + $Dependency }
+            if ($keys.Contains($candidate)) {
+                $target = $Packages[$candidate]
+                if ($target -is [System.Collections.IDictionary] -and $target['link'] -eq $true) { return [string]$target['resolved'] }
+                return $candidate
+            }
+            if ($location -eq '') { return $null }
+            $slash = $location.LastIndexOf('/')
+            if ($slash -lt 0) { $location = '' } else { $location = $location.Substring(0, $slash) }
+        }
+    }
+    $walk = [System.Collections.Generic.List[string]]::new()
+    foreach ($name in $keys) {
+        if (-not $name.StartsWith('node_modules/', [System.StringComparison]::Ordinal)) { continue }
+        $entry = $Packages[$name]
+        if (-not ($entry -is [System.Collections.IDictionary])) { continue }
+        if ($entry['link'] -ne $true) { continue }
+        # Only a ROOT link: a link deeper in the tree is a package's content.
+        if ($name.IndexOf('node_modules/', 13, [System.StringComparison]::Ordinal) -ge 0) { continue }
+        $target = [string]$entry['resolved']
+        if ([string]::IsNullOrEmpty($target)) { continue }
+        if ($reached.Add($target)) { $walk.Add($target) }
+    }
+    for ($i = 0; $i -lt $walk.Count; $i++) {
+        $entry = $Packages[$walk[$i]]
+        if (-not ($entry -is [System.Collections.IDictionary])) { continue }
+        if ($entry['link'] -eq $true) { continue }
+        $declared = [System.Collections.Generic.Dictionary[string,bool]]::new([System.StringComparer]::Ordinal)
+        if ($entry['peerDependencies'] -is [System.Collections.IDictionary]) {
+            foreach ($dep in $entry['peerDependencies'].Keys) { $declared[[string]$dep] = $true }
+        }
+        foreach ($field in @('dependencies', 'optionalDependencies')) {
+            if (-not ($entry[$field] -is [System.Collections.IDictionary])) { continue }
+            foreach ($dep in $entry[$field].Keys) { $declared[[string]$dep] = $true }
+        }
+        foreach ($dep in $declared.Keys) {
+            $to = Resolve-HostDependency -From $walk[$i] -Dependency $dep
+            if ($null -eq $to) { $to = 'node_modules/' + $dep }
+            if ($reached.Add($to)) { $walk.Add($to) }
+        }
+    }
+    return ,$reached
+}
+
 # Is the installed tree current with the workspace lockfile? Content question, not an
 # mtime one (#4886 review: a checkout that rewrites an identical package-lock.json
 # must not re-run `npm ci`).
@@ -745,7 +811,11 @@ function Test-WorkspaceInstallCurrent {
 #      host. The workspace LINKS npm makes there are the exception and keep the refusal:
 #      a root entry the stamp records as a link (identity field 4 = 1) is how the
 #      workspace resolves @vibesync/core and the server, so dropping or repointing one is
-#      not a root-only change (ai-01 review 6193191747, rx#5096). This is what opens a seat whose root tree merely fell behind: po-2026,
+#      not a root-only change (ai-01 review 6193191747, rx#5096). So does every root entry
+#      a live host loads at the root (#5851): measured on po-2024 on 2026-12-27, the served
+#      host loads `openai` there (37 packages of its closure, no copy in the server tree),
+#      so the root tolerance covers only root packages no live host loads; the closure is
+#      read from the lockfile (Get-LockfileHostLoadedKeys). This is what opens a seat whose root tree merely fell behind: po-2026,
 #      2026-12-03, 101 root-tree divergences reconciled to 0 with the server tree
 #      identical before and after (sha256 per file) and the lockfile unchanged;
 #   2. everything the lockfile adds lands in the ROOT node_modules tree. An addition
@@ -894,27 +964,35 @@ function Test-WorkspaceInstallReconcileSafe {
         #    the root (rule 2), so npm reconciling that tree touches no host (#4886,
         #    ai-01 2026-12-03). The server tree and every workspace tree keep the refusal,
         #    and so does a root entry recorded as a LINK (identity field 4 = 1): the
-        #    workspace links are how the workspace resolves, not root-only packages.
-        #    The same holds for a root entry recorded as a PACKAGE that the lockfile turns
-        #    into a link (#5850): the tolerance covers a root package that stays a package,
-        #    and a change of nature in either direction is refused -- the link field is read
-        #    from both the install record and the lockfile.
+        #    workspace links are how the workspace resolves, not root-only packages. A root
+        #    entry a live host loads at the root keeps the refusal too (#5851): the runtime
+        #    closure of those workspace links, read from the lockfile. And so does a root
+        #    entry recorded as a PACKAGE that the lockfile turns into a link (#5850): the
+        #    tolerance covers a root package that stays a package, and a change of nature
+        #    in either direction is refused -- the link field is read from both the
+        #    install record and the lockfile.
+        $hostLoaded = Get-LockfileHostLoadedKeys -Packages $lockPackages
         foreach ($key in $recorded.Keys) {
             $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal) -and ($recorded[$key].Split('|')[3] -ne '1')
+            $tolerated = $atRoot -and (-not $hostLoaded.Contains($key))
             if (-not $lockKeys.Contains($key)) {
-                if ($atRoot) { continue }
-                return (Deny-Reconcile "npm would REMOVE ${key}: it is installed here and absent from the lockfile.")
+                if ($tolerated) { continue }
+                $why = "npm would REMOVE ${key}: it is installed here and absent from the lockfile."
+                if ($atRoot) { $why += ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile).' }
+                return (Deny-Reconcile $why)
             }
             $wanted = Get-PackageIdentity $lockPackages[$key]
             if ($null -eq $wanted -or $wanted -cne $recorded[$key]) {
-                if ($atRoot) {
-                    # #5850: a root entry the record holds as a package and the lockfile
-                    # turns into a link changes nature, refused as the reverse case is -- a
-                    # directory the record vouches for would become a link npm resolves through.
-                    if (($null -eq $wanted) -or ($wanted.Split('|')[3] -ne '1')) { continue }
+                # #5850: a root entry the record holds as a package and the lockfile
+                # turns into a link changes nature, refused as the reverse case is -- a
+                # directory the record vouches for would become a link npm resolves through.
+                if ($atRoot -and ($null -ne $wanted) -and ($wanted.Split('|')[3] -eq '1')) {
                     return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ, and the lockfile turns this root entry into a link.")
                 }
-                return (Deny-Reconcile "npm would REPLACE ${key}: the installed entry and the lockfile entry differ.")
+                if ($tolerated) { continue }
+                $why = "npm would REPLACE ${key}: the installed entry and the lockfile entry differ."
+                if ($atRoot) { $why += ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile).' }
+                return (Deny-Reconcile $why)
             }
         }
         # 2. The lockfile may only add to the ROOT tree. A key that names no node_modules
