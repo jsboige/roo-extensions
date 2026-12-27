@@ -18,10 +18,14 @@
 -- it never collides with the e2e-* keys of the other suites, and the whole
 -- container is destroyed after the run (no cleanup needed here).
 -- Timestamps are fixed instants, not relative to now: the window assertions
--- use the same hard-coded bounds as the test file.
+-- use the same hard-coded bounds as the test file. The two newest rows use
+-- roo and zoo so the harness allow-list and unfiltered 200-row tests both
+-- exercise a mixed population without changing the total or date window.
 
 INSERT INTO conversations (task_id, machine_id, harness, workspace, title, first_ts, last_ts, msg_count)
-SELECT 'pg-e2e-new-' || g, 'e2e-pg', 'claude', 'e2e', 'pg-e2e fixture new ' || g,
+SELECT 'pg-e2e-new-' || g, 'e2e-pg',
+       CASE WHEN g = 5199 THEN 'roo' WHEN g = 5200 THEN 'zoo' ELSE 'claude' END,
+       'e2e', 'pg-e2e fixture new ' || g,
        timestamptz '2026-08-01 00:00:00+00' + make_interval(mins => g::int),
        timestamptz '2026-08-01 00:00:00+00' + make_interval(mins => g::int), 0
 FROM generate_series(1, 5200) g;

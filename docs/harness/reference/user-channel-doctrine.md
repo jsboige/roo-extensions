@@ -1,6 +1,6 @@
 # Canaux de communication — l'échelle des six niveaux
 
-**Version :** 1.0.0 · **Question d'origine :** Q20 (registre user, lane `myia-po-2023:roo-extensions`) · **MAJ :** 2026-11-04
+**Version :** 1.1.0 · **Question d'origine :** Q20 (registre user, lane `myia-po-2023:roo-extensions`) · **MAJ :** 2026-12-27
 **Source canonique :** ce fichier. La doctrine est un arbitrage **user** ; le corps des règles du harnais
 (`~/.claude/CLAUDE.md`, skills `/executor` et `/coordinate`) n'en porte qu'une ligne de renvoi ici.
 
@@ -46,6 +46,11 @@ support d'une décision qu'on voudra retrouver.
 
 Persiste et **finira par être lu**, mais pas avant que le destinataire ne touche un outil RSM. Ce délai
 est une propriété du canal, pas une négligence : ne pas le lire comme « le message est ignoré ».
+
+**Adressage inter-machines (arbitrage user, #5411, 26/12/2026)** : un message RooSync s'adresse par
+défaut à `machine:workspace` ; on n'adresse une **machine entière** que lorsque **tous** ses workspaces
+peuvent être concernés. Les dashboards `machine` et `global` restent utiles, à utiliser avec parsimonie
+(niveau 3).
 
 ### Niveau 3 — Dashboards
 
@@ -99,3 +104,5 @@ l'inverse), puis rapporter une panne qui n'existait pas.
   et dans les skills `/executor` et `/coordinate` — porté par ai-01 après le merge de ce document.
 - **Chaque workspace amincit ses propres règles** (campagne 04/11) : ce fichier ne recopie aucune règle
   locale, il ne fait que fixer l'échelle.
+- **Adressage inter-machines** (#5411) : niveau 2 de ce fichier, `intercom-v3-mentions.md` (mentions[])
+  et la ligne RooSync de `.claude/configs/user-global-claude.md` (MCP Tools).

@@ -56,10 +56,10 @@ Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`
 
 ## User Arbitration — Questions au registre, pas au fil
 
-**Le registre, pas le fil** : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une **entrée fixe** `ASK-USER` par lane, son bloc épinglé (`update`, `section:"pinned"`), jamais dans les mémoires. **Première ligne du bloc = le jeton** `[ASK-USER] <machine>:<workspace> — <date> — N question(s) ouverte(s)`, crochets compris : sans lui le bloc n'est pas lu comme un registre, l'organe en nomme la lane (`pinned.without_token`).
+Registre : aucune question a l'arbitrage user n'est posee en cours de session — le user arbitre **par pull, pas par push**. Questions **exclusivement sur le dashboard `global`** — une **entrée fixe** par lane, son bloc épinglé (`update`, `section:"pinned"`), ligne 1 `[ASK-USER] <machine>:<workspace>` (sinon non lu), jamais dans les mémoires.
 
 1. Question -> **immédiatement** au registre, jamais dans le fil ; l'entrée est la **restitution en bloc** des ouvertes, le rapport final y renvoie. Réécrite **sur changement** ; **zéro question ouverte = bloc vidé** (`content:""`) ; tableau plein -> un message `ASK-USER`. Une ligne `**Q-<nom>**` par question : **attendu du user**, **comment verifier qu'elle est morte**, **conséquence sans réponse**, **date**.
-2. Répondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues ») ; sans réponse elle **survit aux reprises de cron** — relire le `global` au **cycle suivant**, sans se re-poster dans le fil. Posée **hors du global** (dashboard machine/workspace, fenêtre interactive) -> **consolidée au global** (`ASK-USER`) au **premier cycle suivant** ; présentée à l'owner -> renvoyer aussi vers la vue `global`.
+2. Répondue -> **close sur le global** (date, par quoi), **sort des ouvertes** (« repondues ») ; sans réponse elle **survit aux reprises de cron** — relire le `global` au **cycle suivant**, sans se re-poster dans le fil. Posée **hors du global** (autre dashboard, fenêtre interactive) -> **consolidée au global** au **premier cycle suivant** ; présentée à l'owner -> renvoyer aussi vers la vue `global`.
 3. Plan demandant validation : **scratchpad** (`$TEMP`) ; on rend le **chemin** du scratchpad, jamais le plan recopié dans le fil.
 
 **Câblage : le tag signale, le registre porte l'état** entre deux sessions — une seule liste. **Format (user 25/09)** : phrases simples, sans jargon non expliqué — (1) ce qui se passe ; (2) ce qui est demandé (oui/non, a/b/c) ; (3) ce qui arrive sans réponse ; (4) ce que la lane recommande ; (5) l'échéance s'il y en a une. Des chiffres seulement s'ils aident à décider ; **jamais un mot plus fort que ce qui a été mesuré.** Organe lecture seule : `scripts/diagnostic/collect_open_user_questions.py`.
@@ -81,7 +81,7 @@ Quand **le user** ouvre un échange : lui donner de quoi réagir **tôt** — te
 **roo-state-manager** = MCP critique (`~/.claude.json`, `mcpServers.roo-state-manager`).
 
 - **Dashboard (canal PRINCIPAL)** : `global`, `machine`, `workspace` ; début `read` `workspace` + `global`, `section:"all"` (JAMAIS `status` seul) ; fin `append` tag `DONE`. Tags : `INFO|TASK|DONE|WARN|ERROR|ASK|REPLY|ACK|PROPOSAL|BLOCKED|CLAIMED`.
-- **RooSync inter-machines** : `roosync_messages(action:"inbox"|"send")` ; choix du canal = échelle user Q20 (6 niveaux).
+- **RooSync inter-machines** : `roosync_messages(inbox|send)`, destinataire `machine:workspace` par défaut ; canal : Q20.
 - **conversation_browser** : `list` d'abord -> `view`/`tree`/`summarize` ; `smart_truncation:true`, `summarize_type:"trace"` (pas `synthesis`).
 - **Recherche** : `roosync_search(action:"semantic"|"text")` ; `codebase_search(query, workspace)` — TOUJOURS `workspace`, requêtes en anglais.
 - **Stale MCP host** (`-32603` avec source ET `build/` frais) : restart de session = dernier recours, à DEMANDER à l'utilisateur, jamais suggéré d'office.

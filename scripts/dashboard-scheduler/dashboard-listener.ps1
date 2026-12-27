@@ -431,7 +431,7 @@ function Get-RsmScriptsDir {
     return ""
 }
 
-function Invoke-RsmCliJson($scriptName, $cliArgs) {
+function Invoke-RsmCliJson($scriptName, $cliArgs, [switch]$Dictionary) {
     # Appelle un CLI .mjs du submodule, rend le JSON stdout parse ou $null
     # (fail-open, repli fichier garanti par le caller). Exit CLI : 0 ok ·
     # 1 panne (PG-UNREACHABLE, ecriture) · 2 verdict (usage ou refus) — un exit
@@ -450,6 +450,15 @@ function Invoke-RsmCliJson($scriptName, $cliArgs) {
     # message } : le caller journalise le refus et n'ecrit AUCUN fichier.
     # Toute AUTRE sortie non nulle garde le repli d'aujourd'hui — une escalade
     # ne doit jamais etre perdue sur une panne.
+    #
+    # #5871 (-Dictionary) : la reponse est lue en IDictionary au lieu de
+    # PSCustomObject — pour les reponses CLEES PAR UN NOM DE WORKSPACE. Le
+    # journal porte des cles qui ne different que par la casse (coursia-2 /
+    # CoursIA-2, #5140) : ConvertFrom-Json refuse alors la reponse ENTIERE sur
+    # les deux moteurs (DuplicateKeysInJsonString en 5.1,
+    # KeysWithDifferentCasingInJsonString en 7) et rendait $null ; le dictionnaire
+    # garde les deux cles. Sans le switch, le contrat objet ne change pas : les
+    # sites 1, 2 et 4 lisent des champs au nom fixe, jamais en collision.
     $dir = Get-RsmScriptsDir
     if ($dir -eq "") { return $null }
     $node = Get-Command node -ErrorAction SilentlyContinue
@@ -480,7 +489,11 @@ function Invoke-RsmCliJson($scriptName, $cliArgs) {
             Write-Log "DEBUG" "RSM CLI $scriptName exit $exit (repli fichier)."
             return $null
         }
-        try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
+        $json = $out -join "`n"
+        if ($Dictionary) {
+            try { return (ConvertFrom-JsonToDictionary -Json $json) } catch { return $null }
+        }
+        try { return ($json | ConvertFrom-Json) } catch { return $null }
     } catch {
         # Fail-open (revue rx#5817, point 3) : un echec du harnais lui-meme
         # (GetTempFileName, lancement de node) rend $null, pas une exception —
@@ -502,14 +515,16 @@ function Update-PollMaxCreatedCache($workspaces) {
     # Un flip de source entre deux ticks declenche au pire un re-traitement
     # idempotent (filtrage lastAck rejoue sans effet de bord) — jamais une perte.
     if ($null -eq $workspaces -or @($workspaces).Count -eq 0) { $script:PollMaxCreatedCache = @{}; return }
-    $pg = Invoke-RsmCliJson "rsm-dashboard-intercom.mjs" @('--max-created', (@($workspaces) -join ','))
-    if ($null -ne $pg -and $pg.mode -eq 'max-created') {
-        $map = @{}
-        foreach ($p in $pg.maxCreatedAt.PSObject.Properties) { $map[$p.Name] = $p.Value }
-        $script:PollMaxCreatedCache = $map
-    } else {
-        $script:PollMaxCreatedCache = $null
+    # #5871 : la reponse est lue en DICTIONNAIRE et gardee telle quelle — son
+    # comparateur distingue « coursia-2 » de « CoursIA-2 » ; un @{} ne le fait
+    # pas et fusionnerait les deux entrees. Valeur $null dans la carte = aucun
+    # message vivant ; carte $null = aucun tick PG reussi (repli mtime).
+    $pg = Invoke-RsmCliJson "rsm-dashboard-intercom.mjs" @('--max-created', (@($workspaces) -join ',')) -Dictionary
+    $map = $null
+    if ($null -ne $pg -and $pg -is [System.Collections.IDictionary] -and [string]$pg['mode'] -eq 'max-created') {
+        if ($pg['maxCreatedAt'] -is [System.Collections.IDictionary]) { $map = $pg['maxCreatedAt'] }
     }
+    $script:PollMaxCreatedCache = $map
 }
 
 function Write-MachineDashboardMessage($dashboardFile, $machineId, $content) {

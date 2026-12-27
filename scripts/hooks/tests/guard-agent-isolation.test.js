@@ -27,6 +27,12 @@
 // (DriveFS, #4875) est refuse d'avance pour un agent non epingle (message :
 // lecteur + remede) ; un agent epingle recoit la reecriture. Detection : dossier
 // `Mon Drive` / `My Drive` a la racine, ou AGENT_ISOLATION_SYNC_DRIVES (tests, CI).
+//
+// Suite de rx#5839 (revue ai-01 du 26/12) : une lettre nue dans
+// AGENT_ISOLATION_SYNC_DRIVES vaut sa racine (`G,H`) ; `isSyncedDrive` est
+// exporte et recoit un `exists` injecte -- un faux dossier `Mon Drive` dans un
+// dossier temporaire donne son temoin automatise a la sonde par dossier, qui
+// decide sur un siege sans declaration (le runner Linux n'a pas de lecteur `G:\`).
 
 const { spawnSync } = require("child_process");
 const path = require("path");
@@ -333,6 +339,51 @@ check("temoin : worktree sous D:\\ avec G: declare synchronise : passe intact (m
 
 const s7 = call(agent("G:\\Mon Drive\\Maintenance", { isolation: "worktree" }), { AGENT_ISOLATION_SYNC_DRIVES: "G:", AGENT_ISOLATION_REWRITE: "0" });
 check("AGENT_ISOLATION_REWRITE=0 : worktree sous G:\\ refuse aussi (exit 2)", s7.code === 2 && s7.stdout === "", "exit=" + s7.code + " stdout=" + s7.stdout);
+
+// --- Suite de rx#5839 : lettre nue dans la variable, temoin automatise de la sonde par dossier ---
+
+const s8 = call(agent("H:\\Mon Drive\\Maintenance", { subagent_type: "general-purpose", isolation: "worktree" }), { AGENT_ISOLATION_SYNC_DRIVES: "G,H" });
+check(
+  "lettre nue (`H` dans `G,H`) : le lecteur declare est refuse (exit 2, stdout vide), lecteur nomme",
+  s8.code === 2 && s8.stdout === "" && /#5133 c/.test(s8.stderr) && /`H:\\`/.test(s8.stderr),
+  "exit=" + s8.code + " stderr=" + s8.stderr
+);
+
+const s9 = call(agent("D:\\roo-extensions", { subagent_type: "general-purpose", isolation: "worktree" }), { AGENT_ISOLATION_SYNC_DRIVES: "G,H" });
+check("lettre nue : temoin D:\\ reste intact quand `G,H` sont declares", s9.code === 0 && s9.stdout === "", "exit=" + s9.code + " stdout=" + s9.stdout);
+
+const os = require("os");
+const fs = require("fs");
+const { isSyncedDrive } = require(HOOK);
+check("isSyncedDrive est exporte par le hook (couture de test, require.main le garde)", typeof isSyncedDrive === "function");
+
+const savedSyncDrives = process.env.AGENT_ISOLATION_SYNC_DRIVES;
+delete process.env.AGENT_ISOLATION_SYNC_DRIVES;
+// Faux lecteur : seule la lettre `G:` est redirigee vers le dossier temporaire.
+const fakeDrive = fs.mkdtempSync(path.join(os.tmpdir(), "guard-sync-"));
+fs.mkdirSync(path.join(fakeDrive, "Mon Drive"));
+const fakeExists = (p) => p.startsWith("G:") && fs.existsSync(path.join(fakeDrive, p.slice(3)));
+check(
+  "sonde par dossier, `exists` injecte (faux `Mon Drive` temporaire, sans variable) : G:\\Mon Drive\\Maintenance -> synchronise",
+  isSyncedDrive("G:\\Mon Drive\\Maintenance", fakeExists) === true
+);
+check("  ... meme sonde : D:\\roo-extensions (aucun faux dossier sur D:) -> non synchronise", isSyncedDrive("D:\\roo-extensions", fakeExists) === false);
+check("  ... meme sonde : H:\\x (aucun dossier) -> non synchronise", isSyncedDrive("H:\\x", fakeExists) === false);
+check("  ... dossier `My Drive` (interface anglaise) reconnu aussi", isSyncedDrive("J:\\x", (p) => p === "J:\\My Drive") === true);
+check(
+  "  ... sans `exists` : la sonde par defaut reste fs.existsSync (valeur du siege)",
+  isSyncedDrive("G:\\Mon Drive\\Maintenance") === (fs.existsSync("G:\\Mon Drive") || fs.existsSync("G:\\My Drive"))
+);
+process.env.AGENT_ISOLATION_SYNC_DRIVES = "G,H";
+check(
+  "  ... lettre nue declaree : la sonde n'est pas appelee (declaration d'abord)",
+  isSyncedDrive("H:\\x", () => {
+    throw new Error("sonde appelee");
+  }) === true
+);
+if (savedSyncDrives === undefined) delete process.env.AGENT_ISOLATION_SYNC_DRIVES;
+else process.env.AGENT_ISOLATION_SYNC_DRIVES = savedSyncDrives;
+fs.rmSync(fakeDrive, { recursive: true, force: true });
 
 // --- Payloads malformes : FAIL-OPEN ---
 

@@ -31,7 +31,9 @@
     together with the rules that keep the refusal closed where it protects something: a lockfile
     that removes or changes an installed package under the server tree or a workspace tree, or
     adds anywhere but the root tree. A REMOVE or REPLACE confined to the root tree is tolerated
-    (#4886 fix grain, ai-01 2026-12-03): nothing resolves there.
+    (#4886 fix grain, ai-01 2026-12-03) -- except for an entry of the closure a live host loads
+    at the root, read from the lockfile (#5851, decision (a): the served host loads `openai`
+    there on po-2024, measured 2026-12-27).
 
     This file guards these in CODE (token level: a comment quoting the wording must not make a raw
     -Match green), and exercises the REAL functions extracted from the script against throwaway
@@ -82,6 +84,8 @@ Describe 'ensure-build-fresh workspace install + core build (#4886, PR #4893 rev
         . ([scriptblock]::Create((Get-ScriptFunctionText 'Test-WorkspaceInstallReconcileSafe')))
         # Both guards ask the lockfile what npm leaves out on this platform (#4918, npm 11.11).
         . ([scriptblock]::Create((Get-ScriptFunctionText 'Get-LockfileInertKeys')))
+        # And the reconcile guard asks it what a live host loads at the root (#5851).
+        . ([scriptblock]::Create((Get-ScriptFunctionText 'Get-LockfileHostLoadedKeys')))
         # The platform comes from node through Get-NpmPlatform. A stub stands in for it, so the
         # verdicts do not depend on the engine running this suite (Linux pwsh in CI); the real
         # function is exercised on its own, in a child scope, by the context that tests it.
@@ -708,6 +712,48 @@ function Write-Result {
                 Scoped     = '"server/node_modules/@scope/scoped":{"version":"2.0.0"}'
                 Inert      = '"server/node_modules/@scope/inert":{"version":"9.9.9","optional":true,"ideallyInert":true}'
             }
+            # --- The #5851 fixture: the closure a live host loads at the root ---
+            # The two workspace folders declare their runtime dependencies and the lockfile
+            # resolves `openai` at the root for both, the server copy absent (measured on
+            # po-2024 on 2026-12-27). The core also declares a second runtime dependency
+            # (acme-lib) and a devDependency (vitest): the fixture carries no name written in
+            # the guard, and a live host never loads the devDependency.
+            function New-HostClosureLock([string[]]$Entries) {
+                return '{"name":"ws","lockfileVersion":3,"packages":{' +
+                    '"":{"name":"ws","version":"0.0.0"},' +
+                    '"packages/vibesync-core":{"name":"@vibesync/core","version":"0.1.0","dependencies":{"openai":"^4.104.0","acme-lib":"^1.0.0"},"devDependencies":{"vitest":"^3.2.4"}},' +
+                    '"server":{"name":"server","version":"0.0.0","dependencies":{"openai":"^4.104.0"}},' +
+                    ($Entries -join ',') + '}}'
+            }
+            $script:hostEntries = @{
+                LinkCore   = '"node_modules/@vibesync/core":{"resolved":"packages/vibesync-core","link":true}'
+                LinkServer = '"node_modules/ws-server":{"resolved":"server","link":true}'
+                Openai     = '"node_modules/openai":{"version":"4.104.0","resolved":"https://registry.example/openai","integrity":"sha256-oa","dependencies":{"node-fetch":"^2.7.0"}}'
+                NodeFetch  = '"node_modules/node-fetch":{"version":"2.7.0","resolved":"https://registry.example/node-fetch","integrity":"sha256-nf"}'
+                Acme       = '"node_modules/acme-lib":{"version":"1.0.0","resolved":"https://registry.example/acme-lib","integrity":"sha256-ac"}'
+                Vitest     = '"node_modules/vitest":{"version":"3.2.4"}'
+                Added      = '"node_modules/added":{"version":"3.0.0","resolved":"https://registry.example/added","integrity":"sha256-aa"}'
+            }
+            # The reconciled root tree of that fixture: the root stamp records every root
+            # entry above (the two links as npm writes them), the packages are on disk.
+            function Add-HostClosureRoot {
+                Write-FixtureJson (Join-Path $script:root 'node_modules/.package-lock.json') ('{"name":"ws","lockfileVersion":3,"packages":{"":{"name":"ws"},' +
+                    '"node_modules/@vibesync/core":{"resolved":"packages/vibesync-core","link":true},' +
+                    '"node_modules/ws-server":{"resolved":"server","link":true},' +
+                    '"node_modules/openai":{"version":"4.104.0","resolved":"https://registry.example/openai","integrity":"sha256-oa"},' +
+                    '"node_modules/node-fetch":{"version":"2.7.0","resolved":"https://registry.example/node-fetch","integrity":"sha256-nf"},' +
+                    '"node_modules/acme-lib":{"version":"1.0.0","resolved":"https://registry.example/acme-lib","integrity":"sha256-ac"},' +
+                    '"node_modules/vitest":{"version":"3.2.4"},' +
+                    '"node_modules/added":{"version":"3.0.0","resolved":"https://registry.example/added","integrity":"sha256-aa"}}}')
+                Add-FixturePackage $script:root 'node_modules/openai' '4.104.0'
+                Add-FixturePackage $script:root 'node_modules/node-fetch' '2.7.0'
+                Add-FixturePackage $script:root 'node_modules/acme-lib' '1.0.0'
+                Add-FixturePackage $script:root 'node_modules/vitest' '3.2.4'
+                Add-FixturePackage $script:root 'node_modules/added' '3.0.0'
+                Add-FixturePackage $script:root 'packages/vibesync-core' '0.1.0'
+                New-FixtureLink (Join-Path $script:root 'node_modules/@vibesync/core') (Join-Path $script:root 'packages/vibesync-core')
+                New-FixtureLink (Join-Path $script:root 'node_modules/ws-server') $script:server
+            }
             $script:fixtureBase = Join-Path ([System.IO.Path]::GetTempPath()) ('ebf-reconcile-' + [guid]::NewGuid().ToString('N'))
             # Every link ever made under the base, across the fixtures: each one is deleted itself.
             $script:allLinks = @()
@@ -836,6 +882,62 @@ function Write-Result {
             $verdict = Get-ReconcileVerdict
             $verdict[0] | Should -BeTrue -Because 'a non-link root REMOVE still touches no host'
             $script:reason | Should -Be ''
+        }
+
+        It 'Keeps the refusal for a ROOT entry in the closure a live host loads at the root, read from the lockfile (#5851)' {
+            # #5851 (reliquat (ii) of #4886), decision (a). Measured on po-2024 on 2026-12-27:
+            # the served host loads `openai` at the root -- 37 packages of its closure, no
+            # copy in the server tree -- so rule 1's premise (nothing resolves at the root)
+            # fails there. The closure is READ FROM THE LOCKFILE: the runtime dependencies of
+            # the workspace links' targets, node's lookup, devDependencies never followed.
+            # No name of this fixture is written in the guard: the fixture's second runtime
+            # dependency (acme-lib) is refused as well.
+            $base = @($script:hostEntries.Values + @($script:entries.Kept, $script:entries.Scoped, $script:entries.Inert))
+            Write-FixtureJson $script:lock (New-HostClosureLock -Entries $base)
+            Add-HostClosureRoot
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeTrue -Because 'the reconciled shape itself is accepted'
+            $script:reason | Should -Be ''
+            $note = ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile).'
+            $differ = 'the installed entry and the lockfile entry differ.'
+            $cases = @(
+                @{ Name = 'the package both workspaces load at the root (openai, server copy absent as on the seat)'
+                   Key = ''; With = $script:hostEntries.Openai.Replace('"4.104.0"', '"4.105.0"')
+                   Reason = 'npm would REPLACE node_modules/openai: ' + $differ + $note }
+                @{ Name = 'a transitive dependency of that closure'
+                   Key = ''; With = $script:hostEntries.NodeFetch.Replace('"2.7.0"', '"2.7.1"')
+                   Reason = 'npm would REPLACE node_modules/node-fetch: ' + $differ + $note }
+                @{ Name = 'the second runtime dependency the core declares'
+                   Key = ''; With = $script:hostEntries.Acme.Replace('"1.0.0"', '"1.0.1"')
+                   Reason = 'npm would REPLACE node_modules/acme-lib: ' + $differ + $note }
+                @{ Name = 'the closure entry dropped while the workspaces still declare it'
+                   Key = 'node_modules/openai'; With = ''
+                   Reason = 'npm would REMOVE node_modules/openai: it is installed here and absent from the lockfile.' + $note }
+            )
+            foreach ($case in $cases) {
+                $entries = @($base)
+                if ($case.Key -ne '') { $entries = @($entries | Where-Object { $_ -notlike ('"' + $case.Key + '":*') }) }
+                if (-not [string]::IsNullOrEmpty($case.With)) { $entries += $case.With }
+                Write-FixtureJson $script:lock (New-HostClosureLock -Entries $entries)
+                $verdict = Get-ReconcileVerdict
+                $verdict.Count | Should -Be 1 -Because $case.Name
+                $verdict[0] | Should -BeFalse -Because $case.Name
+                $script:reason | Should -Be $case.Reason -Because $case.Name
+            }
+            # Controls on the same fixture: the root tolerance still holds where no live host
+            # loads the entry -- a root package outside every closure, and the devDependency.
+            $controls = @(
+                @{ Name = 'a root package no host reaches'; Key = 'node_modules/added'; With = $script:hostEntries.Added.Replace('"3.0.0"', '"3.1.0"') }
+                @{ Name = 'the workspace devDependency a live host never loads'; Key = 'node_modules/vitest'; With = $script:hostEntries.Vitest.Replace('"3.2.4"', '"3.2.5"') }
+            )
+            foreach ($control in $controls) {
+                $entries = @($base | Where-Object { $_ -notlike ('"' + $control.Key + '":*') }) + @($control.With)
+                Write-FixtureJson $script:lock (New-HostClosureLock -Entries $entries)
+                $verdict = Get-ReconcileVerdict
+                $verdict[0] | Should -BeTrue -Because $control.Name
+                $script:reason | Should -Be ''
+            }
         }
 
         It 'Opens on the case measured on this seat on 2026-12-03: several root divergences, server tree identical' {
