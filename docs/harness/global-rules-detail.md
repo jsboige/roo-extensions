@@ -204,6 +204,7 @@ Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelé
 
     roosync_dashboard(action:"update", type:"global", section:"pinned", author:{machineId, workspace}, content:"[ASK-USER] …")
 
+- **La première ligne du bloc commence par le jeton** `[ASK-USER] <machine>:<workspace> — <date> — N question(s) ouverte(s)`, crochets compris (le cas échéant sous un titre ATX, `## [ASK-USER] …`) : c'est à lui que l'organe lit la déclaration. `## ASK-USER — …` sans crochets, ou un titre en gras sans jeton, n'est pas un registre — le bloc est compté, pas lu, et sa lane est nommée (`pinned.without_token` en JSON, sur la ligne de synthèse du markdown ; #5863 : « 3 sans jeton » ne disait pas à une lane si elle était l'un des trois — mesuré le 27/12, trois blocs réels dont deux sous `#` sans crochets).
 - Le bloc est **remplacé en entier** à chaque écriture : reprendre toutes les questions ouvertes. On l'écrit quand l'ensemble change (question nouvelle ou close, fait nouveau, recommandation changée), jamais pour le « rafraîchir ».
 - **Une ligne par question**, qui commence par son identifiant en gras : `**Q-<nom>** (<date>) …`. L'organe ne compte que ces lignes : quatre questions écrites avec un simple `#NNN` ont été lues comme une seule (mesuré le 23/12). La date de naissance remplace l'âge : elle ne se met pas à jour.
 - **Plus aucune question ouverte** : `content:""`, le bloc disparaît.
