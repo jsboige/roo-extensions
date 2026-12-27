@@ -1,6 +1,6 @@
 ---
 name: terra
-description: Généraliste OpenAI GPT-6.1 Terra servi par claudish (classe Sonnet) — implémentation, enquête, correctif multi-fichiers sur brief complet. Appeler SANS `model`. Quota OpenAI épuisé → `general-purpose`, `model` sur `sonnet`.
+description: SUSPENDU pendant l'essai Haiku seul (user, 27/12/2026) — ne pas appeler ; prendre `general-purpose` avec `model` sur `haiku`. Généraliste OpenAI GPT-6.1 Terra (classe Sonnet).
 model: cx@gpt-6.1-terra
 tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell
 ---

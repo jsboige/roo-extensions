@@ -21,6 +21,8 @@ Deleguer les taches verboses a des subagents. La conversation principale orchest
 
 ### Agents OpenAI nommés — `sol`, `terra`, `luna` (#5089)
 
+**Suspendus depuis le 28/12/2026** : essai « sous-agents Haiku seulement » (consigne user du 27/12, règle `always-sonnet-subagent` v2.8). Ne pas les appeler tant que le user n'a pas tranché ; ce qui suit décrit leur usage hors essai.
+
 L'outil Agent n'accepte que les alias de rôle (`sonnet`, `haiku`, `opus`, `fable`). La **définition** d'un agent nommé accepte en revanche un id servi par claudish : c'est la voie des crédits d'abonnement OpenAI pour les sous-agents.
 
 | Agent | Modèle épinglé | Classe | Pour | Outils |
@@ -31,7 +33,7 @@ L'outil Agent n'accepte que les alias de rôle (`sonnet`, `haiku`, `opus`, `fabl
 
 - **Appeler sans `model`** : le paramètre écrase la définition (règle `always-sonnet-subagent` v2.2). La garde `guard-agent-isolation` le retire quand un parent l'ajoute quand même, ce que fait un parent servi par OpenAI ([détail](agent-isolation-guard.md#agents-épinglés--en-plus-model-retiré-et-note-sèche-5089-g1c)).
 - **Brief complet en prompt** (objectif, périmètre, critère de fin) ; l'agent rend `NOT_READY` sinon. Les gestes publics (commit, PR, dashboard) restent à l'appelant.
-- **Quota OpenAI épuisé** : relancer la tâche sur `general-purpose` avec `model: "sonnet"` (ou `"haiku"` pour luna).
+- **Quota OpenAI épuisé** : relancer la tâche sur `general-purpose` avec `model: "haiku"`.
 - **Coût de harnais** : un sous-agent Claude Code porte ~26 500 tokens d'entrée par appel, même sur une tâche triviale (CLAUDE.md, règles, outils). Pour une tâche autonome sans le dépôt (résumé, recherche, revue), sk-agent `call_agent` est plus léger.
 
 Mesuré le 03/12 sur ai-01 (Claude Code 2.1.283), sessions headless jetables : les trois ids sont routés (champ `model` des réponses : `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna`), la boucle d'outils fonctionne (Read, Bash, Glob), et un `model: "sonnet"` passé dans l'appel a bien fait tourner l'agent en Sonnet.
