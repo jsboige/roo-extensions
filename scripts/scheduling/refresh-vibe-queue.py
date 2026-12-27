@@ -563,6 +563,11 @@ def _repo_relative(path, wt):
 _ENV_OUTPUT = re.compile(r"\s*(\.NET \d|Python \d|rustc \d|Lean \(version)")
 _TIMING = re.compile(r"\d\s*(ms|s|min)\b")
 _EXERCISE_CODE = re.compile(r"(?im)^\s*(#|//|--)\s*(exercice|exercise)|\bTODO\b")
+_COMMENT = re.compile(r"(?s)<!--.*?-->")
+#: Ligne qui ouvre une cellule sans rien lire : filet horizontal, image, ancre.
+_DECOR = re.compile(r"\s*(?:([-*_])(?:[ \t]*\1){2,}|!\[[^\]]*\]\([^)]*\)"
+                    r"|<img\b[^>]*>|<a\b[^>]*>\s*</a>)\s*$")
+_LETTER = re.compile(r"[^\W\d_]")
 _PROGRESS = re.compile(r"\d+%\|")
 _IMPORTS = re.compile(r"(?m)^\s*(import|from|using|open|#r)\s")
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -581,17 +586,25 @@ def _numbers(text):
             if "," in n or "." in n or len(n) >= 3}
 
 
+def _prose_lines(cell):
+    """Les lignes d'une cellule markdown, commentaires HTML et decor (filet,
+    image, ancre) otes : en tete de cellule, ils masquaient le titre qui suit."""
+    body = _COMMENT.sub("", "".join(cell.get("source") or ""))
+    return [line.strip() for line in body.splitlines()
+            if line.strip() and not _DECOR.match(line)]
+
+
 def _reads(markdown, output):
     """La cellule markdown qui suit lit-elle deja la sortie ? Les carnets ouvrent
     souvent leur lecture par un titre de section (« ## 4. Confronter les
     coefficients ») : un tel titre vaut lecture si le texte reprend deux nombres
-    de la sortie ou la designe au debut."""
-    head = _first_line(markdown)
-    if "xercice" in head:
+    de la sortie ou la designe au debut. Une cellule sans une lettre ne lit rien."""
+    lines = _prose_lines(markdown)
+    body = "\n".join(lines)
+    if not _LETTER.search(body) or "xercice" in lines[0]:
         return False
-    if not re.match(r"#{1,2} ", head):
+    if not re.match(r"#{1,2} ", lines[0]):
         return True
-    body = "".join(markdown.get("source") or "")
     return len(_numbers(body) & _numbers(output)) >= 2 or bool(_REFERS.search(body[:400]))
 
 
