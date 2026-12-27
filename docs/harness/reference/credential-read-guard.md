@@ -3000,3 +3000,100 @@ passages), commandes de 44–84 Ko :
 
 Bornes de la suite : 10 s par témoin, 8 témoins de temps verts. Aucune signature publique ne change ;
 la passe est additive (le différentiel ne montre aucun `REFUS → PASS`).
+
+## Guillemet double dans le corps d'un here-document, et cible citée d'une commande composée (#5331, volet `heredoc-dquote`)
+
+**Symptôme mesuré.** Commentaire ai-01 du 25/12 (10:50Z) : sur 534 formes générées, **35** lisaient le
+fichier et étaient acceptées (exit 0) sur `main` ; toutes ont deux traits : la substitution est
+`"$(…)"`, et le corps du here-document porte un nombre **impair** de `"`. Le délimiteur n'y fait
+rien (`<<A`, `<<-A`, `<<'A'`, `<<"A"`, `<<\A`). Forme la plus courte, rejouée le 27/12 au vrai hook
+(charge PreToolUse) et en vrai Git Bash (cible synthétique à sentinelle) : `cat "$(echo <<A` +
+fin de ligne + `"x` + fin de ligne + `A` + fin de ligne + `)" .env` — le marqueur est imprimé, le
+garde répondait exit 0. **Cause** : le corps d'un here-document est **littéral** pour bash, le `"`
+qu'il porte ne ferme rien. Le lecteur à pile (`stripComments`) lisait juste ; le lecteur **à plat**
+du segment du verbe (`segmentEnd`) fermait la chaîne sur le `"x` du corps, puis coupait le segment
+sur la fin de ligne qui suivait : la cible était sortie du segment. La seconde forme est la
+**remarque de la revue de rx#5838** : `{ cat; } < "a b/.env"` imprimait le marqueur et passait —
+le mot de la redirection était coupé à son premier blanc (`compoundRedirects`, `wordEnd`), le reste
+devenait un mot perdu et la commande composée était abandonnée comme erreur de syntaxe.
+
+**Correctif.** (1) Les étendues des chaînes doubles **lues depuis l'origine** — les contextes
+enregistrés par `stripComments`, clé = indice du guillemet ouvrant — sont remises au lecteur du
+segment (`scanSegment` → `segmentEnd`) pour l'outil `Bash` **seulement**, dans **toutes** les zones
+(texte qui mentionne cmd, argument `cmd.exe`, argument PowerShell cité). Une chaîne double s'arrête
+à l'étendue enregistrée, quel que soit le guillemet rencontré dans le corps. Hors de l'outil
+`Bash`, le lecteur à plat reste seul ; une chaîne non terminée (coupe #5288) ou un indice sans
+contexte garde la lecture à plat. Au-delà de 256 opérateurs de here-document, `stripComments`
+s'abstient et le texte est lu en entier : `main` laisse encore passer `256 × benin puis la cible`
+(mesuré en boîte blanche le 27/12, 257 here-docs), le corrigé refuse ; à 255 (256 opérateurs avec la
+cible) les deux refusent. (2) `wordEnd` de `compoundRedirects` suit un guillemet jusqu'à sa
+fermeture (`bashSkipQuoted`) : `"a b/.env"` et `'a b/.env'` sont **un** mot ; un blanc échappé aussi
+(`a\ b/.env`). `skipRedirectWord` est inchangé. Aucune signature publique ne change : `segmentEnd`
+et `scanSegment` reçoivent un paramètre de plus, optionnel.
+
+**Mesures.** Famille de 660 formes (5 délimiteurs × 11 corps × 2 commandes internes × 6 positions de
+l'opérande ; cible `.env`), chacune rejouée en vrai Git Bash avec sentinelle — **660 lues** :
+
+| Témoin (660 formes, toutes lues) | `main` | corrigé |
+|---|---|---|
+| lisent, acceptées (exit 0) | 160 | 0 |
+| lisent, refusées (exit 2) | 500 | 660 |
+| `passe → REFUS` | — | 160 |
+| `REFUS → passe` | — | **0** |
+
+Sonde de 56 formes écrites à la main (A1–A24 : here-document, délimiteurs, zones ; B1–B19 : cible
+citée d'une commande composée ; C1–C13 : zones `cmd`/PowerShell, noms à blanc, accents graves) :
+
+| Issue (56 formes) | `main` | corrigé |
+|---|---|---|
+| 30 lues : passe → refus | passe | REFUS |
+| 15 lues : refusées des deux côtés | REFUS | REFUS |
+| 8 non lues : passent des deux côtés | passe | passe |
+| 1 non lue : passe → refus (sur-refus A24) | passe | REFUS |
+| 2 non lues : refusées des deux côtés (C8, C9) | REFUS | REFUS |
+
+**Différentiel et fuzz** (hook de `main` contre hook corrigé, graines 5331, 7, 42 ; 2 000 gabarits +
+500 soupes par graine, boucles de zones) : **8 458** textes distincts, accord **7 716** (refus
+1 057, passe 6 659) ; bascules **`REFUS → passe` : 0** (0 lue en vrai bash) ; bascules
+`passe → REFUS` : 742, dont **622 lisent** la cible en vrai bash et **120 sur-refus** ; 0 timeout.
+Les 120 sur-refus : cible à nom à blanc absent (78 — `" .env"`, `"x .env"` : bash cherche un fichier
+de ce nom, absent), boucle `while false` jamais exécutée (24), cible relative après `cd` (12),
+erreur de syntaxe bash dans un here-document imbriqué (6).
+
+**Ce qui garde son verdict de `main`** (refusés avant et après — épine dorsale du bloc `KEEP`) :
+cible **avant** la substitution (`cat .env "$(…)"`) ; commande séparée après (`echo "$(…)"; cat
+.env`) ; corps **sans** guillemet ou à nombre **pair** de guillemets, corps `\"x` ou `'x` ;
+les autres porteurs — `<(…)`, `${x:-$(…)}`, substitution sans guillemets, accent grave,
+`cmd //c "type $(…) .env"`, `powershell -Command "Get-Content $(…) .env"` ; `(cat) < "a b/.env"`,
+`cat < "a b/.env"` (commande simple) et `(cat) < "a b/.env" &> out.txt`, déjà refusés. Passent :
+cible bénigne (`a.txt`), `echo "$(…)"`, `{ echo hi; } < "a b/.env"` (`echo` ne lit pas l'entrée),
+`{ cat a.txt; } < "a b/.env"` (opérande propre), `{ cat; } < "a b/.env" extra` (erreur de syntaxe
+bash), `{ cat; } < "a b/notes.txt" > "out 1.txt"`, `cmd //c "type $(…) a.txt"`.
+
+**Preuve.** Bloc `#5331` (volet `heredoc-dquote`) du fichier de test : **136 assertions** — 50 refus
+(H1–H15 here-document, Z1–Z7 zones, R1–R11 cible citée, 15 verdicts de `main` épinglés, 2 sur-refus
+mesurés), **11 passes**, **5 mutants** (chacun : ancre présente, `node --check`, bascule de son
+témoin — `etendues`, `fermeture`, `zone-cmd`, `cible-citee`, `blanc-echappe`) et 5 témoins de temps
+(deux assertions chacun : verdict et borne 10 s). Suite complète du garde : **3 996 assertions**,
+ALL GREEN.
+
+**Sur-refus assumés.** `cat "$(echo <<A` … `) .env"` (A24) : la cible est **dans** la chaîne —
+bash cherche un fichier nommé «  .env » (blanc en tête, absent) ; cohérent avec `cat " .env"`,
+déjà refusé par `main`. Les 120 sur-refus du différentiel (ci-dessus) sont de même famille : le
+nom que bash chercherait est celui que le garde classe.
+
+**Temps.** Vrai hook (processus node complet, médiane de 3 passages), commandes de 44–66 Ko :
+
+| Forme (× 2 000 ou 2 000 − 1) | `main` | corrigé |
+|---|---|---|
+| 2 000 × `cat "$(…)" a.txt` (60 Ko) | 235 ms | 270 ms |
+| 2 000 × `{ cat a.txt; } < "a b/notes.txt"` (66 Ko) | 193 ms | 196 ms |
+| 2 000 × `{ cat; } < notes.txt` (56 Ko) | 150 ms | 184 ms |
+| 2 000 × `cat <&0 notes.txt` (44 Ko) | 162 ms | 172 ms |
+| 1 999 × `cat "$(…)" a.txt` puis la cible (60 Ko, 2 000 here-docs : lecteur au-delà de 256, s'abstient) | 219 ms (exit 2) | 224 ms (exit 2) |
+| 1 999 × `{ cat a.txt; } < "a b/notes.txt"` puis `{ cat; } < "a b/.env"` (66 Ko) | 166 ms (exit 0) | 158 ms (exit 2) |
+| 200 × `cat "$(…)" a.txt` puis la cible (6 Ko) | 133 ms (exit 0) | 109 ms (exit 2) |
+
+En boîte blanche (`scanCommand`, même processus) : 60 Ko bénin 129 ms corrigé contre 133 ms `main` —
+une seule passe sur les contextes, coût linéaire. Bornes de la suite : 10 s par témoin, 5 témoins
+de temps verts.

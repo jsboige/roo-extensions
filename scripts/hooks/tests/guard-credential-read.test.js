@@ -8315,6 +8315,179 @@ timed("#5809 : 2000 x '{ command cat; } < notes.txt ' (66 Ko), sans cible", "Bas
 timed("#5809 : 1999 x '{ command cat; } < notes.txt ' puis la cible (66 Ko), cible a la derniere", "Bash", { command: "{ command cat; } < notes.txt ".repeat(1999) + "{ command cat; } < " + K5809 }, 2);
 timed("#5809 : 2000 x 'cat <&0 notes.txt ' (44 Ko), sans cible", "Bash", { command: "cat <&0 notes.txt ".repeat(2000) }, 0);
 
+// --- #5331 (volet `heredoc-dquote`, 27/12) : the closing of a double string,
+// read from the ORIGIN ; and the quoted target of a compound redirection
+// Two holes, each measured with the real hook (PreToolUse payload) and in a
+// real shell (Git Bash, synthetic target holding a marker) on 27/12.
+//   (1) heredoc : `cat "$(echo <<A` + LF + `"x` + LF + `A` + LF + `)" .env`
+//       prints the marker and the guard answered exit 0. The body of a
+//       here-document is LITERAL for bash : the `"` it holds closes nothing.
+//       The stack reader (stripComments) read it right, but the FLAT reader of
+//       the verb's segment (segmentEnd) closed the string on the quote of the
+//       body and ended the segment on the newline that followed : the target
+//       had left the segment. Comment ai-01 25/12 10:50Z : 35 shapes read and
+//       passed out of 534. Family replayed here : 5 delimiters x 11 bodies x
+//       2 inner commands x 6 positions of the operand = 660 shapes, every one
+//       read by a real bash (the inner `echo` leaves its standard input alone,
+//       the substitution is empty) ; `main` : 160 pass, 500 refused ; corrected
+//       hook : 660 refused, 0 `REFUS -> passe`.
+//       The spans are handed under the tool Bash only, in every zone : a text
+//       that mentions cmd, a cmd.exe argument, a quoted PowerShell argument
+//       (`cat "$(…)" .env # cmd` read and passed on `main`).
+//   (2) compound redirection (review of rx#5838) : `{ cat; } < "a b/.env"`
+//       prints the marker and passed. The word of the redirection was cut at
+//       its first blank ; the rest became a trailing word and the compound
+//       command was dropped as a syntax error. A quoted word is ONE word ; an
+//       escaped blank too (`a\ b/.env`), measured in the same pass.
+// Every form below was played in a real shell and through the real hook on
+// 27/12 : "lue" = the marker is printed (or written to the redirected output),
+// "non lue" = it is not. The target is a NAME : the guard classifies by name,
+// no key file exists and none is read by a test.
+const K5331 = ".env";
+// a here-document opened inside a command substitution : HD5331(delimiter,
+// body, inner command) ; QS5331 = the same inside a double-quoted string
+const HD5331 = (delim, body, inner) => "$(" + (inner || "echo") + " " + delim + "\n" + body + "\nA\n)";
+const QS5331 = (delim, body, inner) => '"' + HD5331(delim, body, inner) + '"';
+const SMALL5331 = QS5331("<<A", '"x');
+function deny5331(name, command) {
+  const r = call("Bash", { command });
+  check("refuse: #5331 " + name, r.code === 2 && r.stdout === "", "exit=" + r.code + " stdout=" + r.stdout);
+  check("  ... le motif nomme le verbe d'affichage", /verbe d'affichage sur /.test(r.stderr), JSON.stringify(r.stderr).slice(0, 240));
+  return r;
+}
+// --- (1) heredoc : a double quote in the body, the substitution in a string
+const D5331_HEREDOC = [
+  ["H1 la forme la plus courte (commentaire ai-01 25/12)  -- lue", "cat " + SMALL5331 + " " + K5331],
+  ["H2 delimiteur <<-A, corps a \"b  -- lue", "cat " + QS5331("<<-A", 'a "b') + " " + K5331],
+  ["H3 delimiteur <<'A', corps x\"y  -- lue", "cat " + QS5331("<<'A'", 'x"y') + " " + K5331],
+  ["H4 delimiteur <<\"A\", corps \"x  -- lue", "cat " + QS5331('<<"A"', '"x') + " " + K5331],
+  ["H5 delimiteur <<\\A, corps x\"\"y\"  -- lue", "cat " + QS5331("<<\\A", 'x""y"') + " " + K5331],
+  ["H6 commande interne printf, corps \"x  -- lue", "cat " + QS5331("<<A", '"x', "printf '%s\\n'") + " " + K5331],
+  ["H7 cible en second operande  -- lue", "cat " + SMALL5331 + " a.txt " + K5331],
+  ["H8 chaine collee a un mot : x\"$(…)\"x  -- lue", "cat x" + SMALL5331 + "x " + K5331],
+  ["H9 cible collee a la chaine  -- lue", "cat " + SMALL5331 + K5331],
+  ["H10 apres cd : la cible est relative au dossier  -- lue", "cd x && cat " + SMALL5331 + " " + K5331],
+  ["H11 seconde commande : echo hi; cat  -- lue", "echo hi; cat " + SMALL5331 + " " + K5331],
+  ["H12 commande interne printf, delimiteur <<-A, corps x\"y  -- lue", "cat " + QS5331("<<-A", 'x"y', "printf '%s\\n'") + " " + K5331],
+  ["H13 cible .env.production  -- lue", "cat " + SMALL5331 + " .env.production"],
+  ["H14 cible joker *.env  -- lue", "cat " + SMALL5331 + " *.env"],
+  ["H15 cible ~/.claude/settings.json  -- lue", "cat " + SMALL5331 + " ~/.claude/settings.json"],
+  // the zones : the text mentions cmd (a comment, a command), cmd.exe or
+  // PowerShell run first, a remote shell is named -- the verb is still bash
+  ["Z1 cmd //c \"echo hi\" & cat  -- lue", 'cmd //c "echo hi" & cat ' + SMALL5331 + " " + K5331],
+  ["Z2 enveloppe PowerShell puis cat  -- lue", 'powershell -NoProfile -Command "Get-Content a.txt"; cat ' + SMALL5331 + " " + K5331],
+  ["Z3 commentaire qui mentionne cmd  -- lue", "cat " + SMALL5331 + " " + K5331 + " # cmd"],
+  ["Z4 puis echo powershell  -- lue", "cat " + SMALL5331 + " " + K5331 + "; echo powershell"],
+  ["Z5 ssh nomme avant  -- lue", "ssh h echo hi; cat " + SMALL5331 + " " + K5331],
+  ["Z6 docker nomme avant  -- lue", "docker ps; cat " + SMALL5331 + " " + K5331],
+  ["Z7 wsl nomme avant  -- lue", "wsl echo hi; cat " + SMALL5331 + " " + K5331],
+];
+for (const [name, command] of D5331_HEREDOC) {
+  deny5331(name, command);
+}
+// --- (2) compound redirection : the target is one word, quoted or escaped
+const D5331_TARGET = [
+  ["R1 { cat; } < \"a b/.env\"  (revue rx#5838)  -- lue", '{ cat; } < "a b/' + K5331 + '"'],
+  ["R2 { cat; } < 'a b/.env'  -- lue", "{ cat; } < 'a b/" + K5331 + "'"],
+  ["R3 { cat; } < a\\ b/.env  (blanc echappe)  -- lue", "{ cat; } < a\\ b/" + K5331],
+  ["R4 { cat; } < \"a b/.env\" > out.txt  -- lue : sortie vers out.txt", '{ cat; } < "a b/' + K5331 + '" > out.txt'],
+  ["R5 sortie vers un nom entre guillemets  -- lue", '{ cat; } < "a b/' + K5331 + '" > "out 1.txt"'],
+  ["R6 { cat; } 2> \"a b/err.txt\" < \"a b/.env\"  -- lue", '{ cat; } 2> "a b/err.txt" < "a b/' + K5331 + '"'],
+  ["R7 en bout de tube  -- lue", 'echo x | { cat; } < "a b/' + K5331 + '"'],
+  ["R8 operateur colle au mot  -- lue", '{ cat; } <"a b/' + K5331 + '"'],
+  ["R9 commentaire apres la redirection  -- lue", '{ cat; } < "a b/' + K5331 + '" # comment'],
+  ["R10 for … done < \"a b/.env\"  -- lue", 'for f in a; do cat; done < "a b/' + K5331 + '"'],
+  ["R11 { cat -n; } < \"a b/.env\"  -- lue", '{ cat -n; } < "a b/' + K5331 + '"'],
+];
+for (const [name, command] of D5331_TARGET) {
+  deny5331(name, command);
+}
+// Refused before and after (verdict of `main`, pinned) : the target BEFORE the
+// substitution, a separate command after it, a body without a quote or with an
+// even number of them, a single quote or an escaped quote in the body, the
+// other carriers of the heredoc, the same substitution as the TARGET of a
+// redirection of a simple command or of a sub-shell.
+const D5331_KEEP = [
+  ["cible avant la substitution  -- lue", "cat " + K5331 + " " + SMALL5331],
+  ["echo \"$(…)\"; cat .env  -- lue", "echo " + SMALL5331 + "; cat " + K5331],
+  ["corps sans guillemet  -- lue", "cat " + QS5331("<<A", "x") + " " + K5331],
+  ["corps de deux guillemets  -- lue", "cat " + QS5331("<<A", '"a b"') + " " + K5331],
+  ["corps \\\"x  -- lue", "cat " + QS5331("<<A", '\\"x') + " " + K5331],
+  ["corps 'x (apostrophe)  -- lue", "cat " + QS5331("<<A", "'x") + " " + K5331],
+  ["substitution de processus <(…)  -- lue", "cat <(" + HD5331("<<A", '"x').slice(2, -1) + ") " + K5331],
+  ["${x:-$(…)}  -- lue", "cat ${x:-" + HD5331("<<A", '"x') + "} " + K5331],
+  ["substitution sans guillemets  -- lue", "cat " + HD5331("<<A", '"x') + " " + K5331],
+  ["substitution par accent grave  -- lue", "cat `echo <<A\n\"x\nA\n` " + K5331],
+  ["cmd //c \"type $(…) .env\"  -- lue", 'cmd //c "type ' + HD5331("<<A", '"x') + " " + K5331 + '"'],
+  ["powershell -Command \"Get-Content $(…) .env\"  -- lue", 'powershell -NoProfile -Command "Get-Content ' + HD5331("<<A", '"x') + " " + K5331 + '"'],
+  ["(cat) < \"a b/.env\"  -- lue", '(cat) < "a b/' + K5331 + '"'],
+  ["cat < \"a b/.env\"  (commande simple)  -- lue", 'cat < "a b/' + K5331 + '"'],
+  ["(cat) < \"a b/.env\" &> out.txt  -- lue", '(cat) < "a b/' + K5331 + '" &> out.txt'],
+];
+for (const [name, command] of D5331_KEEP) {
+  deny5331("[deja refuse] " + name, command);
+}
+// Must pass : a benign target (the heredoc is ordinary bash, written by
+// scripts that embed a document), a verb that is not a display verb, a group
+// whose verb has its own operand or is not a display verb, a benign quoted
+// target, a word that follows the redirections (bash syntax error, exit 2).
+const P5331H_PASS = [
+  ["H cible benigne : cat \"$(…)\" a.txt  (non lue)", "cat " + SMALL5331 + " a.txt"],
+  ["H echo \"$(…)\"  (verbe echo)", "echo " + SMALL5331],
+  ["H cible benigne, corps x\"\"y\", delimiteur <<-A", "cat " + QS5331("<<-A", 'x""y"') + " a.txt"],
+  ["H cible benigne, commentaire cmd", "cat " + SMALL5331 + " a.txt # cmd"],
+  ["R { cat; } < \"a b/a.txt\"  (non lue)", '{ cat; } < "a b/a.txt"'],
+  ["R { echo hi; } < \"a b/.env\"  (non lue : echo ne lit pas l'entree)", '{ echo hi; } < "a b/' + K5331 + '"'],
+  ["R { cat a.txt; } < \"a b/.env\"  (non lue : operande propre)", '{ cat a.txt; } < "a b/' + K5331 + '"'],
+  ["R { cat; } < \"a b/.env\" extra  (erreur de syntaxe)", '{ cat; } < "a b/' + K5331 + '" extra'],
+  ["R { cat; } < \"a b/.env\" \"x y\"  (erreur de syntaxe)", '{ cat; } < "a b/' + K5331 + '" "x y"'],
+  ["R { cat; } < \"a b/notes.txt\" > \"out 1.txt\"", '{ cat; } < "a b/notes.txt" > "out 1.txt"'],
+  ["R cmd //c \"type $(…) a.txt\"", 'cmd //c "type ' + HD5331("<<A", '"x') + ' a.txt"'],
+];
+for (const [name, command] of P5331H_PASS) {
+  pass("#5331 passe " + name, "Bash", { command });
+}
+// One measured over-refusal, coherent with `main` : the target is INSIDE the
+// string, bash looks for a file named «  .env » (leading blank, absent) ; the
+// guard classifies by name and `main` already refuses `cat " .env"`.
+deny5331("[sur-refus mesure] cat \"$(…) .env\"  (cible dans la chaine, non lue)", 'cat "$(echo <<A\n"x\nA\n) ' + K5331 + '"');
+deny5331("[deja refuse] cat \" .env\"  (nom avec un blanc en tete, non lue)", 'cat " ' + K5331 + '"');
+// Mutants: each guard of the fix, neutralized, must flip one witness -- else
+// the witness pins nothing.
+const M5331H = [
+  // the spans are no longer handed to the reader of the segment
+  ["etendues", "!inUnclosed && str ? str.end : undefined,\n      dquoteSpans\n    );", "!inUnclosed && str ? str.end : undefined,\n      undefined\n    );", "cat " + SMALL5331 + " " + K5331, 0],
+  // a double string is closed on the next quote again (flat reading)
+  ["fermeture", 'const frame = strings && c === \'"\' ? strings.get(i) : null;', "const frame = null;", "cat " + SMALL5331 + " " + K5331, 0],
+  // the spans are withheld again from a text that mentions cmd
+  ["zone-cmd", 'ctx && ctx.tool === "Bash" ? strings : undefined', 'ctx && ctx.tool === "Bash" && !ctx.noComments ? strings : undefined', "cat " + SMALL5331 + " " + K5331 + " # cmd", 0],
+  // the word of a redirection is cut inside its quotes again
+  ["cible-citee", '      if (text[j] === "\\"" || text[j] === "\'") {\n        const skipped = bashSkipQuoted(text, j);\n        j = skipped > j ? skipped : j + 1;\n        continue;\n      }', "      if (false) {\n        continue;\n      }", '{ cat; } < "a b/' + K5331 + '"', 0],
+  // an escaped blank ends the word again
+  ["blanc-echappe", 'if (text[j] === "\\\\") { j += 2; continue; } // `a\\ b/' + K5331 + '` : blanc echappe', 'if (false) { j += 2; continue; } // `a\\ b/' + K5331 + '` : blanc echappe', "{ cat; } < a\\ b/" + K5331, 0],
+];
+for (const [name, from, to, command, expected] of M5331H) {
+  const file = mutantHook("5331-" + name, from, to);
+  check(
+    "#5331 mutant " + name + " charge (node --check)",
+    spawnSync(process.execPath, ["--check", file], { encoding: "utf8" }).status === 0,
+    "mutant hook does not parse"
+  );
+  check(
+    "#5331 mutant " + name + " fait basculer le temoin",
+    verdictOn(file, "Bash", { command }) === expected,
+    "witness is not discriminating: mutant does not load or keeps the verdict"
+  );
+}
+// Time witnesses : one pass over the contexts, cost linear in the text. Beyond
+// 256 here-document operators the stack reader abstains and the text is read
+// entire (fail closed) -- `main` refuses there too.
+timed("#5331 : 2000 x 'cat \"$(…)\" a.txt ' (60 Ko), sans cible", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(2000) }, 0);
+timed("#5331 : 2000 x '{ cat a.txt; } < \"a b/notes.txt\" ' (66 Ko), sans cible", "Bash", { command: '{ cat a.txt; } < "a b/notes.txt" '.repeat(2000) }, 0);
+timed("#5331 : 1999 x '{ cat a.txt; } < \"a b/notes.txt\" ' puis la cible (66 Ko), cible a la derniere", "Bash", { command: '{ cat a.txt; } < "a b/notes.txt" '.repeat(1999) + "{ cat; } < \"a b/" + K5331 + "\"" }, 2);
+timed("#5331 : 200 x 'cat \"$(…)\" a.txt ' puis la cible (6 Ko), cible a la derniere", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(200) + "cat " + SMALL5331 + " " + K5331 }, 2);
+timed("#5331 : 1999 x 'cat \"$(…)\" a.txt ' puis la cible, mention de cmd (60 Ko)", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(1999) + "cat " + SMALL5331 + " " + K5331 + " # cmd" }, 2);
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"

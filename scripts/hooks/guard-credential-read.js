@@ -1736,7 +1736,11 @@ function blockClosers(text) {
 // de la commande interne -- et la cible est lue (`type\;.env`). Ailleurs il
 // ferme toujours. `quote0` : le guillemet qui ouvrait l'argument du verbe, deja
 // consomme par la regle de la zone (null sinon).
-function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync, bash) {
+// `strings` (#5331, outil Bash seulement) : pour chaque guillemet double qui
+// OUvre une chaine, le contexte enregistre depuis l'origine par le lecteur a
+// pile (`stripComments`, cle = indice de l'ouvrante). Une chaine double est alors
+// lue sur l'etendue enregistree et non jusqu'au guillemet suivant.
+function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync, bash, strings) {
   let quote = quote0 || null;
   let inOpener = quote !== null; // dans le guillemet qui ouvrait l'argument de cmd
   let parens = 0; // parentheses ouvertes hors guillemets depuis le verbe
@@ -1813,6 +1817,22 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync, bash) {
       continue;
     }
     if (c === "'" || c === '"') {
+      // #5331 : fin de chaine double LUE DEPUIS L'ORIGINE. La lecture a plat
+      // s'arretait au premier guillemet venu ; dans le corps d'un heredoc ouvert
+      // dans un `"$(…)"`, bash lit ce guillemet litteralement -- il ne ferme
+      // rien. `cat "$(echo <<A` + fin de ligne + `"x` + fin de ligne + `A` +
+      // fin de ligne + `)" .env` : le lecteur a plat fermait la chaine sur le
+      // `"x` et coupait le segment sur la fin de ligne qui suivait ; la cible
+      // sortait du segment (mesure 27/12, 160 formes, bash reel : le fichier
+      // est lu). Le lecteur a pile saute le corps (cf. stripComments) : son
+      // etendue est la bonne. Sans contexte enregistre a cet indice, ou chaine
+      // non terminee (coupe #5288 de l'appelant), lecture a plat inchangee.
+      // `strings` n'est remis que sous l'outil Bash (cf. scanSegment).
+      const frame = strings && c === '"' ? strings.get(i) : null;
+      if (frame && frame.closed) {
+        i = frame.end;
+        continue;
+      }
       quote = c;
       continue;
     }
@@ -2698,7 +2718,7 @@ function classifyTokens(tokens, cwd, anchors) {
   return null;
 }
 
-function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync) {
+function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync, strings) {
   // #5439 : le debut du segment (`from`) suit toujours le verbe matche, y
   // compris quand le motif part du guillemet ouvrant (branche 2 de
   // VERB_PATTERN) : il est dans la zone PowerShell si le verbe y est. La borne
@@ -2708,6 +2728,11 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
   // #5809 : le lexer est celui de bash -- ni la zone cmd.exe, ni l'argument
   // cite d'une enveloppe PowerShell, ni un texte qui MENTIONNE cmd.
   const bash = Boolean(ctx && ctx.tool === "Bash" && !cmd && !psQuoted && !ctx.noComments);
+  // #5331 : les etendues de chaines doubles lues depuis l'origine sont celles
+  // du lecteur bash. Sous l'outil Bash, le texte EST une commande bash : un
+  // guillemet ferme la chaine que le lecteur a ouverte, et un guillemet dans le
+  // corps d'un here-document (litteral) n'en ferme aucune -- dans la zone
+  // cmd.exe comme hors d'elle. Hors de cet outil, le lecteur a plat reste seul.
   const end = segmentEnd(
     text,
     from,
@@ -2716,7 +2741,8 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
     quote0,
     psQuoted,
     resync,
-    bash
+    bash,
+    ctx && ctx.tool === "Bash" ? strings : undefined
   );
   const raw = text.slice(from, end);
   // La redirection tous flux (`*>`) n'est reconnue que sous l'outil
@@ -7092,7 +7118,18 @@ function compoundRedirects(text, from) {
     return j;
   };
   const wordEnd = (j) => {
-    while (j < n && !REDIRECT_WORD_STOP_RE.test(text[j])) j += 1;
+    // #5331 (revue rx#5838) : un guillemet dans le mot de redirection est suivi
+    // jusqu'a sa fermeture -- la cible de `< "a b/.env"` est UN mot (`a b/.env`),
+    // pas `"a` puis un mot perdu qui faisait echouer la commande composee.
+    while (j < n && !REDIRECT_WORD_STOP_RE.test(text[j])) {
+      if (text[j] === "\"" || text[j] === "'") {
+        const skipped = bashSkipQuoted(text, j);
+        j = skipped > j ? skipped : j + 1;
+        continue;
+      }
+      if (text[j] === "\\") { j += 2; continue; } // `a\ b/.env` : blanc echappe
+      j += 1;
+    }
     return j;
   };
   while (i < n) {
@@ -7436,6 +7473,13 @@ function scanCommandText(text, tool, depth) {
   // coupe n'a lieu -> le segment est lu en entier (fail closed).
   const hd = tool === "Bash" ? { ix: null, lastEnd: -1, ops: 0, uncertain: false } : null;
   stripComments(text, tool, frames, hd);
+  // #5331 : etendue de chaque chaine double LUE DEPUIS L'ORIGINE (cle = indice du
+  // guillemet ouvrant), remise au lexer bash du segment (cf. segmentEnd) : une
+  // seule passe sur les contextes, cout lineaire.
+  const dquoteSpans = new Map();
+  for (let k = 0; k < frames.length; k += 1) {
+    if (frames[k].kind === "dquote" && frames[k].closed) dquoteSpans.set(frames[k].start, frames[k]);
+  }
   // La premiere chaine NON TERMINEE du texte : sous bash, une chaine non
   // terminee rend le shell muet (« unexpected EOF ») -- le segment qui la
   // contient ne lit rien. Sous PowerShell la regle ne s'applique PAS : le
@@ -7509,7 +7553,8 @@ function scanCommandText(text, tool, depth) {
       segmentBound,
       false,
       undefined,
-      !inUnclosed && str ? str.end : undefined
+      !inUnclosed && str ? str.end : undefined,
+      dquoteSpans
     );
     if (res.hit) return { hit: res.hit, doubtful: false };
     if (res.doubtful) doubtful = true;
