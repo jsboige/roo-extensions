@@ -130,8 +130,11 @@ déclaration la plus récente des TROIS lectures l'emporte (`source` :
 `pinned`). Seuls les blocs du `global` entrent dans la vue : l'extension aux
 tableaux machine/workspace n'est pas établie (#5148). Un bloc ne porte aucun
 tag — sa déclaration se lit au même jeton `[ASK-USER]` qu'une entrée de
-l'intercom ; un bloc sans ce jeton n'est pas un registre (handover, lane
-arrêtée) et n'entre pas dans la vue. Aucun format de bloc n'est imposé : les
+l'intercom, en tête de sa première ligne (le cas échéant sous un titre ATX) ;
+un bloc sans ce jeton n'est pas un registre (handover, lane arrêtée) et
+n'entre pas dans la vue — sa lane est nommée : `pinned.without_token` en
+JSON, sur la ligne de synthèse du markdown (#5863 ; `## ASK-USER — …` sans
+crochets n'est pas le jeton). Aucun format de bloc n'est imposé : les
 questions se lisent par les formes déjà reconnues.
 
 Une vue épinglée non servie (PG muet, hôte sans moitié PG, hôte antérieur à
@@ -2977,14 +2980,17 @@ def collect(boards, now, journal=None, aliases=None):
         if pinned.get("served"):
             # Comptes séparés : un bloc sans jeton ASK-USER n'est pas un
             # registre (handover, lane arrêtée) — l'écart dit à une lane qui
-            # épinglé un registre sans son jeton pourquoi sa vue n'y est pas.
-            declared = sum(1 for e in pinned_entries
-                           if question_kind(e) is not None)
+            # épinglé un registre sans son jeton pourquoi sa vue n'y est
+            # pas. Un compte ne le lui dit pas : sa lane est nommée (#5863 —
+            # « 3 sans jeton » ne dit pas à une lane si elle est l'un des trois).
+            without = [e["lane"] for e in pinned_entries
+                       if question_kind(e) is None]
             data["pinned"] = {
                 "served": True, "reason": None,
                 "count": len(pinned_entries) + len(pinned["unread"]),
-                "declarations": declared,
+                "declarations": len(pinned_entries) - len(without),
                 "lanes": sum(1 for l in lanes if l["source"] == "pinned"),
+                "without_token": without,
                 "unread": list(pinned["unread"])}
             for item in pinned["unread"]:
                 data["warnings"].append(f"bloc épinglé illisible, non lu : {item}")
@@ -3071,10 +3077,13 @@ def render_markdown(data):
         # leur compte et leur motif, sur la ligne (le markdown ne rend pas
         # `warnings`).
         unread = pinned.get("unread") or []
+        without = pinned.get("without_token") or []
         read = pinned["count"] - len(unread)
-        gap = read - pinned["declarations"]
-        gap_text = (f" ; {gap} sans jeton ASK-USER (pas un registre, non lu "
-                    "comme tel)" if gap else "")
+        # #5863 : le compte seul ne dit pas à une lane qu'elle est du lot —
+        # la ligne nomme les lanes lues sans leur jeton.
+        gap_text = (f" ; {len(without)} sans jeton ASK-USER (pas un registre, "
+                    "non lu comme tel) : " + " ; ".join(without)
+                    if without else "")
         if unread:
             gap_text += (f" ; {len(unread)} illisible(s), non lu(s) : "
                          + " ; ".join(unread))

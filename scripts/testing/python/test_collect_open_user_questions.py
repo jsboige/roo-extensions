@@ -3770,6 +3770,59 @@ class PinnedBlocks(unittest.TestCase):
         self.assertIn("1 sans jeton ASK-USER", line)
         self.assertIn("1 illisible(s), non lu(s) : b:ws : horodatage absent", line)
 
+    # --- #5863 — le bloc sans jeton nomme sa lane ---------------------------
+
+    def test_a_block_without_the_token_names_its_lane(self):
+        """#5863 : « 3 sans jeton ASK-USER » ne dit pas à une lane si elle est
+        l'un des trois — la lane lue sans son jeton est nommée, sur la ligne
+        de synthèse du markdown et en JSON (`pinned.without_token`)."""
+        report = self.served([self.block(
+            "a", "ws", "Handover en attente du user — la lane ne repart pas",
+            "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["pinned"]["without_token"], ["a|ws"])
+        self.assertEqual(data["pinned"]["declarations"], 0)
+        self.assertEqual(data["lanes"], [])
+        line = self.pinned_summary(data)
+        self.assertIn("1 sans jeton ASK-USER", line)
+        self.assertIn("non lu comme tel) : a|ws", line)
+
+    def test_a_block_with_the_token_is_not_named(self):
+        """Un bloc qui porte le jeton est une déclaration : sa lane n'entre
+        pas dans `without_token`, et la ligne ne dit aucun écart."""
+        report = self.served([self.block("a", "ws", self.REGISTRY,
+                                         "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["pinned"]["without_token"], [])
+        self.assertEqual(data["pinned"]["declarations"], 1)
+        self.assertNotIn("sans jeton ASK-USER", couq.render_markdown(data))
+
+    def test_only_the_lanes_without_the_token_are_named(self):
+        """La forme réelle du 27/12 (po-2024, 15:25Z) : un bloc qui porte le
+        jeton, deux qui ne le portent pas — `## ASK-USER — …` sans crochets
+        (le jeton est entre crochets) et un titre en gras sans jeton. Seules
+        les lanes des deux derniers sont nommées, dans l'ordre du tableau
+        servi ; la première reste une déclaration."""
+        report = self.served([
+            self.block("po", "ws", self.REGISTRY.replace("a|ws", "po|ws"),
+                       "2026-12-12T18:00:00.000Z"),
+            self.block("p28", "CoursIA",
+                       "## ASK-USER — p28:CoursIA\n\n- **Q1** (2 j) — sans crochets",
+                       "2026-12-12T18:00:00.000Z"),
+            self.block("ai", "webui",
+                       "**ai:webui — 1 question ouverte (27/12)**\n\n- **Q1** (0 j) — gras",
+                       "2026-12-12T18:00:00.000Z")])
+        data = self.view([self.board(pinned=report)])
+        self.assertEqual(data["pinned"]["without_token"],
+                         ["p28|CoursIA", "ai|webui"])
+        self.assertEqual(data["pinned"]["declarations"], 1)
+        self.assertEqual([l["lane"] for l in data["lanes"]], ["po|ws"])
+        line = self.pinned_summary(data)
+        self.assertIn("3 lu(s)", line)
+        self.assertIn("2 sans jeton ASK-USER (pas un registre, non lu comme "
+                      "tel) : p28|CoursIA ; ai|webui", line)
+        self.assertNotIn("po|ws", line)
+
     # --- la trace du bloc dans le journal -----------------------------------
 
     def trace(self, ts, lane, body, identifier=None, tags=("PINNED",)):

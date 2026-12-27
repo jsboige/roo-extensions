@@ -4,7 +4,7 @@
 
 ## 1. Zéro question bloquante — registre persistant
 
-Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre (entrée `ASK-USER` de la lane sur le `global`) et n'en sort **que sur réponse user**. Format : section « User Arbitration » du global. **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
+Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre (entrée `ASK-USER` de la lane sur le `global`) et n'en sort **que sur réponse user**. Format : section « User Arbitration » du global. **Première ligne du bloc épinglé = le jeton** `[ASK-USER] <machine>:<workspace> — <date> — N question(s) ouverte(s)`, crochets compris : sans lui le bloc n'est pas lu comme un registre, l'organe en nomme la lane (`pinned.without_token`). **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
 
 ## 2. Notebooks — `jupyter-papermill` MCP maison uniquement
 
