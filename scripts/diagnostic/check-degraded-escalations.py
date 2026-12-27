@@ -1366,6 +1366,11 @@ def lane_filter_identity(text):
     que `lane_identity` (`machine|feuille`, insensible a la casse) : la
     comparaison d'une lane demandee avec les lanes lues passe par UNE seule
     reduction.
+
+    Un nom d'espace ecrit comme un chemin se demande par son DERNIER DOSSIER
+    (decision ai-01 27/12, #5232) : `machine:33348-review-20261222` designe
+    `machine|D:/Dev/CoursIA-2/.tmp/33348-review-20261222` — meme reduction
+    `lane_workspace_leaf` ; le chemin entier reste accepte.
     """
     raw = (text or "").strip()
     if not raw:
@@ -1577,6 +1582,81 @@ def workspace_form_slugged(lane):
     if "|" not in lane:
         return False
     return "--" in lane_workspace_leaf(lane.split("|", 1)[1])
+
+
+# #5232 : un nom d'espace conforme tient sur un segment. Trois signatures de
+# chemin, et rien d'autre — la forme slugifiee (`d--dev-…`, #4857) n'en est
+# pas une : elle est declaree par `workspace_form_slugged()`, jamais devinee
+# ici.
+PATH_SEPARATOR_RE = re.compile(r"[/\\]")
+DRIVE_LETTER_RE = re.compile(r"^[A-Za-z]:")
+
+
+def lane_workspace_is_path(lane):
+    """Vrai si le nom d'espace d'une lane est un CHEMIN (#5232).
+
+    `myia-po-2026|D:/Dev/CoursIA-2/.tmp/33348-review-20261222` : le poste de
+    travail n'a pas resolu son espace de travail et a signe du repertoire
+    courant de son worktree. Un nom d'espace (`roo-extensions`, `CoursIA-2`,
+    `d--dev-CoursIA`) ne porte ni separateur de chemin ni lettre de lecteur.
+    """
+    if "|" not in lane:
+        return False
+    workspace = lane.split("|", 1)[1].strip()
+    if not workspace:
+        return False
+    return bool(PATH_SEPARATOR_RE.search(workspace)
+                or DRIVE_LETTER_RE.match(workspace))
+
+
+def nonconforming_lane_identities(entries):
+    """Identites (`machine|feuille`) des lanes NON CONFORMES (#5232).
+
+    Une lane est non conforme quand son nom d'espace est un chemin
+    (`lane_workspace_is_path`) et qu'AUCUNE de ses entrees ne porte un nom
+    d'espace simple. La regle se lit par IDENTITE, comme le compte des lanes
+    (#4857) : `machine|d:/dev/roo-extensions` et `machine|roo-extensions` sont
+    une seule lane — celle qui poste sous les deux formes reste une lane
+    conforme, atteignable par son nom. La forme du MESSAGE ne fait pas la
+    conformite de la lane.
+    """
+    path = set()
+    plain = set()
+    for entry in entries:
+        identity = lane_identity(entry["lane"])
+        if lane_workspace_is_path(entry["lane"]):
+            path.add(identity)
+        else:
+            plain.add(identity)
+    return path - plain
+
+
+def escalation_message_ids(entries):
+    """`{(lane, poste) : id du message}` des declarations `[DEGRADED]` lues
+    (#5232) — la cle est celle du dedoublonnage #4643, la valeur celle de la
+    ligne `[msg: id]` (None quand la lecture ne la porte pas).
+    """
+    ids = {}
+    for _index, entry in degraded_declarations(
+            sorted(entries, key=lambda e: e["ts"])):
+        ids[(entry["lane"],
+             entry["ts"].isoformat().replace("+00:00", "Z"))] = entry.get("id")
+    return ids
+
+
+def nonconforming_item_note(item, message_ids=None):
+    """Ligne d'identite d'une escalade de lane non conforme (#5232) : l'id du
+    message, l'espace tel qu'il a ete lu, l'alias de selection (`--lane
+    machine:<dernier dossier>`)."""
+    machine, _sep, workspace = item["lane"].partition("|")
+    identifier = (message_ids or {}).get((item["lane"], item["posted"]))
+    # Sans ligne `[msg: id]`, la portee #4746 nomme l'escalade par son heure
+    # de POSE — la seule forme d'heure qu'elle lise.
+    target = (f"[msg: {identifier}]" if identifier
+              else f"[msg: aucun] portee : scope: {scope_form(item['posted'])}")
+    return (f"{target} espace lu : {workspace.strip()} ; "
+            f"selection : --lane {machine.strip().lower()}:"
+            f"{lane_workspace_leaf(workspace)}")
 
 
 def lane_workspace_keys(lane, keys):
@@ -4272,10 +4352,57 @@ def verdict(escalations):
     return 0, "aucune escalade [DEGRADED]"
 
 
+def escalation_lines(item, lane_label=None, note=None):
+    """Les lignes de liste d'une escalade : sa marque selon son statut, puis
+    son extrait.
+
+    `lane_label` remplace la lane brute sur la premiere ligne et `note` s'y
+    insere juste apres (#5232) : une escalade de lane non conforme se liste
+    sous l'IDENTITE de sa lane, son chemin va sur la ligne `note`.
+    """
+    mark = {"overdue": "SONNERIE", "waiting": "ouverte", "repaired": "close "}[item["status"]]
+    suffix = ""
+    if item["status"] == "overdue" and item.get("known_defect"):
+        # #4730 : du, mais hors de portee de toute lane.
+        mark = "A-PART"
+        suffix = f" [defaut connu de l'hote {item['known_defect']}]"
+    elif item["status"] == "overdue" and item.get("reader_defect"):
+        # #4729 : due, mais panne d'instrument, pas de service.
+        mark = "A-PART"
+        suffix = f" [{READER_DEFECT_LABEL}]"
+    lines = [f"{mark:<8} {(lane_label or item['lane']):<38} postee "
+             f"{item['posted']} echeance {item['deadline']}"]
+    if note:
+        lines.append(f"         {note}")
+    lines.append(f"         {item['excerpt'][:120]}{suffix}")
+    # #4857 : une fermeture vue sous une forme NON rapprochable se
+    # DECLARE — jamais de silence sur pourquoi l'escalade reste ouverte.
+    if item["status"] != "repaired" and item.get("unreconciled_repairs"):
+        forms = ", ".join(item["unreconciled_repairs"])
+        lines.append(f"         [lane non rapprochee] [REPAIRED] vu(s) sous {forms} — "
+                     f"forme slugifiee, non rapprochable ; re-poster avec workspace "
+                     f"explicite")
+    # #5002 : ouverte, et sa derniere copie lisible a une date de sortie.
+    if item["status"] != "repaired" and item.get("window_exit"):
+        lines.append(f"         [fenetre de lecture] derniere copie : archive "
+                     f"{item['archive']} ; sortie a {item['window_exit']} — "
+                     f"sans [REPAIRED] ni re-post, plus lue ni sonnee ensuite (#5002)")
+    return lines
+
+
 def report(escalations, code, reason, as_json, stream=None,
            read_telemetry=None, scope_notices=None, window_notices=None,
            census=None, inline_repairs=None, unmeasured=None,
-           lane_summary=None, inline_with_marker=None):
+           lane_summary=None, inline_with_marker=None,
+           apart_lanes=None, apart_summary=None, message_ids=None):
+    # #5232 : `apart_lanes` = identites des lanes NON CONFORMES (nom d'espace
+    # = chemin), `apart_summary` leur compte par statut (avec `lane_summary`
+    # seulement), `message_ids` l'id du message de chaque declaration. Leurs
+    # escalades restent dans `escalations` — donc dans le total — et se
+    # listent a part.
+    apart_lanes = set(apart_lanes or ())
+    apart_summary = apart_summary or {}
+    message_ids = message_ids or {}
     # stream resolu a l'APPEL, pas au def : un defaut `stream=sys.stdout` est
     # evalue au chargement du module — un test (ou un appelant) qui redirige
     # sys.stdout ecrirait quand meme dans le vrai stdout (#4729, trouve en
@@ -4351,6 +4478,10 @@ def report(escalations, code, reason, as_json, stream=None,
         # chaque lane, meme quand la sortie ne montre qu'une lane.
         if lane_summary is not None:
             payload["lanes"] = lane_summary
+        if apart_summary:
+            # #5232 : les lanes non conformes — comptees dans `totals`, hors
+            # `lanes`, donc hors nombre des lanes en retard.
+            payload["nonconforming_lanes"] = apart_summary
         if census is not None:
             # #5002 : le census du journal - servi, ou pourquoi il ne l'est pas.
             payload["census"] = census
@@ -4385,31 +4516,28 @@ def report(escalations, code, reason, as_json, stream=None,
             print(f"[census] NON servi — {census.get('reason') or census.get('instrument_error')}"
                   f" ; une escalade archivee hors de la fenetre reste invisible")
     for item in escalations:
-        mark = {"overdue": "SONNERIE", "waiting": "ouverte", "repaired": "close "}[item["status"]]
-        suffix = ""
-        if item["status"] == "overdue" and item.get("known_defect"):
-            # #4730 : du, mais hors de portee de toute lane.
-            mark = "A-PART"
-            suffix = f" [defaut connu de l'hote {item['known_defect']}]"
-        elif item["status"] == "overdue" and item.get("reader_defect"):
-            # #4729 : due, mais panne d'instrument, pas de service.
-            mark = "A-PART"
-            suffix = f" [{READER_DEFECT_LABEL}]"
-        print(f"{mark:<8} {item['lane']:<38} postee {item['posted']} "
-              f"echeance {item['deadline']}")
-        print(f"         {item['excerpt'][:120]}{suffix}")
-        # #4857 : une fermeture vue sous une forme NON rapprochable se
-        # DECLARE — jamais de silence sur pourquoi l'escalade reste ouverte.
-        if item["status"] != "repaired" and item.get("unreconciled_repairs"):
-            forms = ", ".join(item["unreconciled_repairs"])
-            print(f"         [lane non rapprochee] [REPAIRED] vu(s) sous {forms} — "
-                  f"forme slugifiee, non rapprochable ; re-poster avec workspace "
-                  f"explicite")
-        # #5002 : ouverte, et sa derniere copie lisible a une date de sortie.
-        if item["status"] != "repaired" and item.get("window_exit"):
-            print(f"         [fenetre de lecture] derniere copie : archive "
-                  f"{item['archive']} ; sortie a {item['window_exit']} — "
-                  f"sans [REPAIRED] ni re-post, plus lue ni sonnee ensuite (#5002)")
+        # #5232 : une lane non conforme se liste APRES, dans sa section.
+        if lane_identity(item["lane"]) in apart_lanes:
+            continue
+        for line in escalation_lines(item):
+            print(line)
+    # #5232 (decision ai-01 27/12) : les lanes au nom d'espace = chemin ont
+    # une section a part — leur compte, l'id du message, le dernier dossier du
+    # chemin. Elles ne comptent pas parmi les lanes en retard ; leurs
+    # escalades restent dans le total — rien ne se ferme en silence.
+    apart_items = [item for item in escalations
+                   if lane_identity(item["lane"]) in apart_lanes]
+    if apart_items:
+        print(f"[lane non conforme] "
+              f"{len({lane_identity(item['lane']) for item in apart_items})} "
+              f"lane(s) au nom d'espace = chemin, {len(apart_items)} "
+              f"escalade(s) — comptee(s) dans le total, hors nombre des lanes "
+              f"en retard")
+        for item in apart_items:
+            for line in escalation_lines(
+                    item, lane_identity(item["lane"]),
+                    nonconforming_item_note(item, message_ids)):
+                print(line)
     # #4746 : la lane voit ce qu'un [REPAIRED] SANS portee vient de fermer
     # (N >= 2 seulement — une fermeture unique est le cas nominal).
     for notice in repair_notices(escalations):
@@ -4435,12 +4563,30 @@ def report(escalations, code, reason, as_json, stream=None,
         ranked = sorted(((row["overdue"], lane) for lane, row
                          in lane_summary.items() if row["overdue"]),
                         reverse=True)
-        total = sum(row["overdue"] for row in lane_summary.values())
+        # #5232 : le TOTAL garde les escalades des lanes non conformes —
+        # jamais retirees ; elles ne comptent pas parmi les lanes en retard
+        # et se nomment dans leur clause.
+        apart_ranked = sorted(((row["overdue"], lane) for lane, row
+                               in apart_summary.items() if row["overdue"]),
+                              reverse=True)
+        total = (sum(row["overdue"] for row in lane_summary.values())
+                 + sum(count for count, _lane in apart_ranked))
         detail = ", ".join(f"{lane} ({count})" for count, lane in ranked[:10])
         if len(ranked) > 10:
             detail += f" (+{len(ranked) - 10} autre(s) lane(s))"
+        clause = ""
+        if apart_ranked:
+            apart_detail = ", ".join(f"{lane} ({count})"
+                                     for count, lane in apart_ranked[:10])
+            if len(apart_ranked) > 10:
+                apart_detail += (f" (+{len(apart_ranked) - 10} "
+                                 f"autre(s) lane(s))")
+            clause = (f" ; dont {sum(count for count, _lane in apart_ranked)} "
+                      f"sur {len(apart_ranked)} lane(s) non conforme(s) "
+                      f"(nom d'espace = chemin) : {apart_detail}")
         print(f"flotte — {total} echeance(s) depassee(s) sur "
-              f"{len(lane_summary)} lane(s) lue(s) ; en retard : "
+              f"{len(lane_summary) + len(apart_summary)} lane(s) lue(s)"
+              f"{clause} ; en retard : "
               f"{detail or 'aucune'}", flush=True)
     # #5756 / #5178 : les constats de la passe sur LEUR ligne, avant le
     # verdict — le verdict reste le dernier mot du rapport (et garde sa
@@ -5941,7 +6087,9 @@ def main(argv=None):
     parser.add_argument("--json", action="store_true", help="sortie machine")
     parser.add_argument("--lane", default=None, metavar="machine:workspace",
                         help="ne montre que cette lane et ne derive le code de "
-                             "sortie que d'elle (#5232) ; --json porte alors un "
+                             "sortie que d'elle (#5232) ; un nom d'espace ecrit "
+                             "comme un chemin se demande par son dernier "
+                             "dossier ; --json porte alors un "
                              "resume par lane de la flotte ; un nom de lane "
                              "inconnu rend une erreur d'instrument (sortie 1), "
                              "jamais un 0 ; avec --ring, ne poste jamais le "
@@ -6143,6 +6291,13 @@ def main(argv=None):
     escalations = collect_escalations(entries, now, cycles=args.cycles,
                                       cycle_hours=args.cycle_hours,
                                       archive_window_hours=args.archive_window_hours)
+    # #5232 (decision ai-01 27/12) : une lane au nom d'espace = chemin n'est
+    # pas une lane qu'on compte parmi les lanes en retard. Ses escalades
+    # restent dans le total : rangees a part, jamais retirees. Se lit sur
+    # TOUTE la lecture, AVANT le filtre `--lane` — un filtre ne doit ni
+    # creer ni dissimuler une lane non conforme.
+    apart_lanes = nonconforming_lane_identities(entries)
+    message_ids = escalation_message_ids(entries)
     # #5232 : `--lane machine:workspace` — la sortie et le code de sortie ne
     # derivent que de cette lane. Le resume par lane porte la FLOTTE : la lane
     # qui se filtre lit encore les echeances des autres. Un nom que RIEN dans
@@ -6150,9 +6305,14 @@ def main(argv=None):
     # « lane propre » sur une lane jamais lue.
     shown_entries = entries
     fleet_summary = None
+    apart_summary = None
     lane_target = lane_filter_identity(args.lane) if args.lane else None
     if lane_target is not None:
-        fleet_summary = lane_summary(entries, escalations)
+        full_summary = lane_summary(entries, escalations)
+        fleet_summary = {lane: row for lane, row in full_summary.items()
+                         if lane not in apart_lanes}
+        apart_summary = {lane: row for lane, row in full_summary.items()
+                         if lane in apart_lanes}
         if lane_target not in {lane_identity(entry["lane"]) for entry in entries}:
             print(f"ERROR: lane inconnue — aucune entree lue ne porte "
                   f"`{args.lane}` (machine:workspace) ; erreur d'instrument, "
@@ -6195,7 +6355,10 @@ def main(argv=None):
            inline_repairs=inline_scope_repairs(shown_entries),
            inline_with_marker=inline_scope_with_marker(shown_entries),
            unmeasured=unmeasured_closures(shown_entries, escalations),
-           lane_summary=fleet_summary)
+           lane_summary=fleet_summary,
+           apart_lanes=apart_lanes,
+           apart_summary=apart_summary or None,
+           message_ids=message_ids)
 
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "

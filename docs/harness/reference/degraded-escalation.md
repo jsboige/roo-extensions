@@ -711,6 +711,37 @@ avec le compte de la seule lane filtrée, puis éteindrait le résumé de la
 **flotte** pour la tranche. Le résumé appartient à la passe de flotte (sans
 `--lane`) ; stderr le dit et l'échéance reste due.
 
+### Lane au nom d'espace = chemin (#5232)
+
+Un poste de travail qui n'a pas résolu son espace de travail signe du répertoire
+courant de son worktree : `myia-po-2026|D:/Dev/CoursIA-2/.tmp/33348-review-20261222`.
+Ce n'est pas une lane qu'on compte parmi les lanes en retard (décision ai-01 du
+27/12). **La règle se lit par identité** (`machine|feuille`, comme le compte des
+lanes) : une lane est **non conforme** quand son nom d'espace porte un `/`, un `\`
+ou une lettre de lecteur **et** qu'aucune de ses entrées ne porte un nom d'espace
+simple. La lane qui poste sous les deux formes (`d:/dev/roo-extensions` et
+`roo-extensions`) reste une lane conforme ; la forme slugifiée (`d--dev-…`) n'est
+pas un chemin.
+
+- **En mode texte**, ses escalades se listent **après** les autres, sous l'en-tête
+  `[lane non conforme] N lane(s) au nom d'espace = chemin, P escalade(s)`, avec
+  l'identité de la lane (`machine|dernier dossier`), l'id du message (`[msg: …]`,
+  ou l'heure de pose à utiliser comme portée quand la lecture ne le porte pas),
+  l'espace tel qu'il a été lu et l'alias de sélection.
+- **Le total ne bouge pas** : code de sortie et ligne finale comptent ses
+  escalades — rien ne se ferme en silence. Avec `--lane`, la ligne `flotte —`
+  garde le même total ; ces lanes sont nommées dans la clause
+  `dont N sur M lane(s) non conforme(s) (nom d'espace = chemin) : …` et sont
+  **absentes** de `en retard :`. La clause n'apparaît que lorsqu'une de ces lanes
+  a une échéance dépassée.
+- **`--lane machine:<dernier dossier>`** les sélectionne
+  (`myia-po-2026:33348-review-20261222`), comme le chemin entier ; un dossier
+  intermédiaire n'est pas un alias.
+- **En `--json` avec `--lane`**, elles sont hors de `lanes`, dans
+  `nonconforming_lanes`. Sans `--lane`, la sortie machine ne change pas.
+- **La fermeture ne change pas** (règle 5) : seul un `[REPAIRED]` de la **même
+  identité** ferme.
+
 ---
 
 ## Lecture du store sous charge (#4729)
