@@ -8,6 +8,16 @@ description: Clôt la tâche courante de la lane avant un handover — écrit la
 rien. Contenu proposé par `myia-po-2027:claudish` (mesures et doc : claudish#1439), déployée au
 niveau user comme `/reprise` (`Deploy-GlobalConfig.ps1 -Target commands`).
 
+## Rendez-vous de machine — `[HANDOVER-RDV]`
+
+Quand toutes les lanes d'un siège passent la main ensemble, **la lane qui porte la demande du
+mainteneur** convient d'un créneau avec lui et le pose **une fois** sur le dashboard `machine` :
+`[HANDOVER-RDV] <machine> <HH:MMZ>` (heure UTC), avec la liste des lanes qui ont un cron,
+cross-posté vers le dashboard `workspace` de chacune. **À l'heure dite**, chaque lane de cette
+liste exécute `/handover` (les étapes ci-dessous) et poste son `[HANDOVER]`. **Le mainteneur**
+ouvre alors une session neuve par lane et y tape `/reprise` : la nouvelle session réarme le cron
+(il appartient à la session) et la lane repart de sa passation (point 3).
+
 ## Étapes
 
 1. **Ledger turn-local** : chaque obligation est `done`, `blocked` (avec sa condition de reprise
