@@ -22,7 +22,8 @@
     jamais le script. Elle n'est PAS octet-pour-octet : le Drive est monte par chaque
     siege, et le mot de passe d'un seul siege (UNIFIED_STORE_PG_URL, role par siege
     depuis #5072 c) y est remplace par un marqueur qui nomme la lane proprietaire
-    (myia-ai-01:postgres, #5845).
+    (myia-ai-01:postgres, #5845). Si une forme de ce mot de passe resiste au masquage, la
+    copie partagee n'est pas ecrite et une ligne rouge le dit.
 
 .NOTES
     A executer sur une machine SAINE (dont le .env est valide), manuellement ou en cron.
@@ -136,11 +137,31 @@ if (-not $NoOffsite) {
             $masked     = [regex]::Matches($sourceText, $seatOnlyPattern).Count
             $sharedText = [regex]::Replace($sourceText, $seatOnlyPattern, '${k}' + $sharedMarker + '@')
 
-            # Written beside the blob, then moved over it: never a half-written file
-            # under the blob's name, and never the live value there.
-            [System.IO.File]::WriteAllText($offsiteTmp, $sharedText, $latin1)
-            Move-Item -LiteralPath $offsiteTmp -Destination $offsiteBlob -Force
-            Write-Host "[backup-mcp-env] OK offsite GDrive  -> $offsiteBlob (mot de passe de siege masque : $masked ligne(s))" -ForegroundColor Green
+            # Fail closed: the pattern knows one form, the file may hold another. A line of
+            # the key that still looks like it carries a credential (a raw / or ? in the
+            # password, a libpq "password=", another case or prefix), or a masked password
+            # still present elsewhere in the file, keeps the WHOLE copy off the Drive.
+            # 16 characters: a seat password is far longer, a sample one is not a leak.
+            $unmasked = @([regex]::Matches($sharedText, '(?im)^[^\r\n=]*UNIFIED_STORE_PG_URL[^\r\n=]*=[^\r\n]*') |
+                Where-Object {
+                    $rest = $_.Value.Replace("$sharedMarker@", '')
+                    ($rest -match 'password') -or (($rest -split '\?')[0] -match '@')
+                }).Count
+            foreach ($m in [regex]::Matches($sourceText, $seatOnlyPattern)) {
+                $prefixLength = $m.Groups['k'].Length
+                $seatPassword = $m.Value.Substring($prefixLength, $m.Value.Length - $prefixLength - 1)
+                if ($seatPassword.Length -ge 16 -and $sharedText.Contains($seatPassword)) { $unmasked++ }
+            }
+
+            if ($unmasked -gt 0) {
+                Write-Host "[backup-mcp-env] REFUS offsite : $unmasked trace(s) d'un mot de passe de siege non masquee(s) (UNIFIED_STORE_PG_URL). Copie partagee NON ecrite, blob existant inchange ; les copies locales sont faites (#5845)." -ForegroundColor Red
+            } else {
+                # Written beside the blob, then moved over it: never a half-written file
+                # under the blob's name, and never the live value there.
+                [System.IO.File]::WriteAllText($offsiteTmp, $sharedText, $latin1)
+                Move-Item -LiteralPath $offsiteTmp -Destination $offsiteBlob -Force
+                Write-Host "[backup-mcp-env] OK offsite GDrive  -> $offsiteBlob (mot de passe de siege masque : $masked ligne(s))" -ForegroundColor Green
+            }
         } else {
             Write-Host "[backup-mcp-env] SKIP offsite : ROOSYNC_SHARED_PATH indisponible/inaccessible (backup local suffit)." -ForegroundColor DarkGray
         }

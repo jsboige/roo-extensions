@@ -15,6 +15,7 @@
       - the two local copies stay byte for byte;
       - the blob is written to a temporary file beside it and then moved over it, so the
         Drive never holds the live value under the blob's name, nor a half-written file.
+      - a form of the password the mask does not know keeps the whole copy off the Drive.
 
     This suite executes the REAL body of backup-mcp-env.ps1 (from its error preference
     down) against a synthetic .env -- the pattern of mcp-env-size-readers (#5254,
@@ -254,6 +255,23 @@ Describe 'RSM .env shared copy masks the seat-only password (#5845)' {
             $fx   = New-BackupFixture -Name 'no-password' -EnvText $text
             Invoke-BackupBody $fx | Should -Be 0 -Because $script:bodyException
             (Get-BytesB64 $fx.Blob) | Should -Be (Get-BytesB64 $fx.EnvPath)
+        }
+
+        It 'Keeps the shared copy off the Drive when a form of the password is not masked: <Name>' -TestCases @(
+            @{ Name = 'raw slash in the password';       Line = 'UNIFIED_STORE_PG_URL=postgresql://seat:SYNTH-SEAT/w1th-slash@db.example:5432/store' }
+            @{ Name = 'raw @ then slash';                Line = 'UNIFIED_STORE_PG_URL=postgresql://seat:SYNTH@SEAT/w1th-slash@db.example:5432/store' }
+            @{ Name = 'libpq key-value form';            Line = 'UNIFIED_STORE_PG_URL=host=db.example user=seat password=SYNTH-SEAT-libpq' }
+            @{ Name = 'password in the URL parameters';  Line = 'UNIFIED_STORE_PG_URL=postgresql://db.example/store?user=seat&password=SYNTH-SEAT-param' }
+            @{ Name = 'lower-case key';                  Line = 'unified_store_pg_url=postgresql://seat:SYNTH-SEAT-lower@db.example/store' }
+            @{ Name = 'set prefix';                      Line = 'set UNIFIED_STORE_PG_URL=postgresql://seat:SYNTH-SEAT-prefix@db.example/store' }
+            @{ Name = 'same password under another key'; Line = "UNIFIED_STORE_PG_URL=postgresql://seat:SYNTH-SEAT-reused-value@db.example/store`nPGPASSWORD=SYNTH-SEAT-reused-value" }
+        ) {
+            param($Name, $Line)
+            $fx = New-BackupFixture -Name ('refused-' + ($Name -replace '[^a-z]', '-')) -EnvText ("A=1`n" + $Line + "`nB=2`n") -ExistingBlobText "OLD=blob`n"
+            Invoke-BackupBody $fx | Should -Be 0 -Because $script:bodyException
+            [System.IO.File]::ReadAllText($fx.Blob) | Should -BeExactly "OLD=blob`n"
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $fx.Blob) -File -Force).Count | Should -Be 1
+            (Get-BytesB64 $fx.Primary) | Should -Be (Get-BytesB64 $fx.EnvPath)
         }
 
         It '-NoOffsite writes nothing under the shared path (control)' {
