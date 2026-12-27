@@ -822,6 +822,19 @@ try {
   hook = {};
 }
 const mask = typeof hook.maskSecrets === "function" ? hook.maskSecrets : (t) => t;
+const OPAQUE = "a1b2c3d4e5f6a7b8c9d0e1f2";
+const BARE = {
+  sk: "sk-" + "ant-api03-Ab3dEf6hIj9kLm2nOp5qRs8t",
+  ghp: "ghp" + "_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8",
+  jwt: "eyJ" + "hbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlMTIz",
+  pat: "github" + "_pat_11ABCDEFG0abcdefghijkl_mnopqrstuvwxyz",
+  aws: "AKIA" + "IOSFODNN7EXAMPLE",
+  slack: "xoxb" + "-123456789012-abcdefABCDEF",
+  google: "AIza" + "SyA1234567890abcdefghijklmnopqrstuvw",
+  hf: "hf" + "_AbCdEfGhIjKlMnOpQrStUvWxYz123456",
+  zai: "0123456789abcdef0123456789abcdef" + ".AbCdEfGhIjKlMnOp",
+  tg: "1234567890" + ":AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw",
+};
 const CASES = [
   ["assignment NAME=VALUE", "API_KEY=abcdefgh123456", "API_KEY=" + MASK],
   ["assignment quoted, export, note kept", "export GITHUB_TOKEN='ghp_abcdefghijklmnopqrstuvwxyz01' # prod", "export GITHUB_TOKEN='" + MASK + "' # prod"],
@@ -841,14 +854,38 @@ const CASES = [
   ["https password", "https://alice:FAKEpass99@example.com/x", "https://alice:" + MASK + "@example.com/x"],
   ["url parameter sig=", "https://api.example.com/v1?sig=ZmFrRXNpZ25hdHVyZQ&x=1", "https://api.example.com/v1?sig=" + MASK + "&x=1"],
   ["license key 5x5", "ABCDE-FGHIJ-KLMNO-PQRST-UVWXY", MASK],
-  ["license key with three groups", "ABCD-EFGH-IJKL", MASK],
+  ["license key with three groups, a digit", "ABCD-1EFG-IJKL", MASK],
+  ["three groups of capitals without a digit are words", "TODO-DONE-WAIT", "TODO-DONE-WAIT"],
+  ["words and years are not a key", "myia-2023-2024-abcd", "myia-2023-2024-abcd"],
   ["license key 4x4, digits and letters, lowercase", "a1b2-c3d4-e5f6-g7h8", MASK],
   ["license key: a chain of lowercase words is not a key", "porte-manteau-rouge-vert", "porte-manteau-rouge-vert"],
   ["license key: a digits-only identifier is not a key", "20261226-234429-000001", "20261226-234429-000001"],
   ["license key after a non-secret name", "LICENSE=ABCDE-FGHIJ-KLMNO-PQRST-UVWXY", "LICENSE=" + MASK],
   ["pem block", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----", MASK],
   ["pem block without its END (truncated entry)", "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA", MASK],
+  // Revue de la PR : ce qu'un user francais ecrit vraiment, sans nom de variable.
+  // Prefixes en deux morceaux : la garde anti-secret de la CI lit ce fichier.
+  ["prefix: a bare key, whatever is around it", "utilise " + BARE.ghp + ", merci", "utilise " + MASK + ", merci"],
+  ["prefix: sk-", "voici la clé: " + BARE.sk + " merci", "voici la clé: " + MASK + " merci"],
+  ["prefix: a JWT", "Bearer " + BARE.jwt, "Bearer " + MASK],
+  ["prefix: github_pat_, AKIA, xoxb-, AIza, hf_, z.ai, Telegram", [BARE.pat, BARE.aws, BARE.slack, BARE.google, BARE.hf, BARE.zai, BARE.tg].join(" | "), Array(7).fill(MASK).join(" | ")],
+  ["prefix: sk-agent-… is a name", "sk-agent-conversation-playbook-20261226", "sk-agent-conversation-playbook-20261226"],
+  ["phrase: le mot de passe est …", "le mot de passe est Hunter2024! et le login bob", "le mot de passe est " + MASK + "! et le login bob"],
+  ["phrase: words between the name and the value", "le mot de passe de la base : Hunter2024", "le mot de passe de la base : " + MASK],
+  ["phrase: a symbol instead of a digit", "password is P@ssword", "password is " + MASK],
+  ["a password may hold # or start with /", "mot de passe : Soleil#2024\nle mdp est /Soleil2024", "mot de passe : " + MASK + "\nle mdp est " + MASK],
+  ["label: a standard name holds a URL", "NOTIFICATION_WEBHOOK_URL: https://hooks.example.com/services/FAKE0000", "NOTIFICATION_WEBHOOK_URL: " + MASK],
+  ["phrase: ce token …, cette clé …", "ce token " + OPAQUE + ", la clé `" + OPAQUE + "`", "ce token " + MASK + ", la clé `" + MASK + "`"],
+  ["phrase: mdp=, CLE_API=", "mdp=Hunter2024 CLE_API=" + OPAQUE, "mdp=" + MASK + " CLE_API=" + MASK],
+  ["phrase: JSON on one line", "{\"user\":\"bob\",\"password\":\"Hunter2024\"}", "{\"user\":\"bob\",\"password\":\"" + MASK + "\"}"],
+  ["label: the space French typography puts before the colon stays", "mdp : Hunter2024\nmot de passe\u00a0: Hunter2024", "mdp : " + MASK + "\nmot de passe\u00a0: " + MASK],
+  ["label: a French label left empty, the key below", "Clé API :\n" + OPAQUE, "Clé API :\n" + MASK],
   // ... et ce qui ne change pas d'un caractere
+  ["prose: `passe` with a short complement", "Voici ce qui se passe : problème réseau\nOn fait la passe : lundi\nPassation : terminée hier", "Voici ce qui se passe : problème réseau\nOn fait la passe : lundi\nPassation : terminée hier"],
+  ["prose: author, keyboard, authentication hold a fragment and name no secret", "author: jsboige-coordination, --author=jsboige@example.com, keyboard=azertyuiop, authentication = obligatoire", "author: jsboige-coordination, --author=jsboige@example.com, keyboard=azertyuiop, authentication = obligatoire"],
+  ["a count of tokens is not a token", "max_tokens=100000000 et tokens = 250000000 par jour", "max_tokens=100000000 et tokens = 250000000 par jour"],
+  ["a key's label followed by a name", "key: roo-extensions\nToken : claude-haiku-4-5-20251001\nclé : #5846", "key: roo-extensions\nToken : claude-haiku-4-5-20251001\nclé : #5846"],
+  ["prose: about a password, a key, a token", "le mot de passe est obligatoire, la clé USER_WORDS_JOURNAL_2026 est lue, la clé docs/harness/adr/015.md, le token ws#2023, le secret est dans le coffre 2024", "le mot de passe est obligatoire, la clé USER_WORDS_JOURNAL_2026 est lue, la clé docs/harness/adr/015.md, le token ws#2023, le secret est dans le coffre 2024"],
   ["short value under MIN_SECRET_LEN (organ's rule)", "PORT=3000 KEY=abc USER=me", "PORT=3000 KEY=abc USER=me"],
   ["label without KEY/TOKEN/SECRET/...", "Order: 12345678\nDate: December 23, 2026\nSubtotal: $99", "Order: 12345678\nDate: December 23, 2026\nSubtotal: $99"],
   ["a time-stamped log line is not a label", "12:34:56 INFO worker started", "12:34:56 INFO worker started"],
@@ -877,6 +914,23 @@ const CASES = [
 for (const [label, input, expected] of CASES) {
   const got = mask(input);
   check("#5846 mask: " + label, got === expected, JSON.stringify(got));
+}
+for (const [label, , expected] of CASES) {
+  if (mask(expected) !== expected) check("#5846 mask is idempotent: " + label, false, JSON.stringify(mask(expected)));
+}
+// Un passage du Stop hook : 200 Ko sans espace coutaient 7 a 10 s avant que les
+// repetitions soient bornees (1 a 20 ms depuis). Le seuil laisse 50 fois la mesure.
+for (const [label, adversarial] of [
+  ["a chain of hyphens then =", "aaaa-".repeat(40000) + " ="],
+  ["a chain of dots then ://", "aaaa.".repeat(40000) + " ://"],
+  ["base64url", "Ab3-_x9Z".repeat(25000) + "="],
+  ["dots inside a value", "KEY=" + ".".repeat(200000) + "x"],
+  ["the words of a secret, repeated", "mot de passe key ".repeat(12000)],
+]) {
+  const t0 = process.hrtime.bigint();
+  mask(adversarial);
+  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  check("#5846 mask: 200 KB, " + label + ", in linear time", ms < 1000, ms.toFixed(0) + " ms");
 }
 check("#5846 mask is idempotent", mask(WANT) === WANT && mask(mask(SYN)) === WANT, JSON.stringify(mask(WANT)));
 

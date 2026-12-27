@@ -521,11 +521,19 @@ function oneLine(text) {
 //               URL, an e-mail, a commit SHA are never taken there.
 //   dsn         schema://user:password@host
 //   url-param   ?param=VALUE, param evoking a secret (sig= included)
-// plus the two the issue names or the organ lists as its own gap:
+// plus the shapes the issue names, the organ lists as its own gap, or a user
+// types without a variable name (review of #5848):
 //   license     XXXXX-XXXXX-XXXXX-… : groups of 4-6 alphanumerics, same
 //               length, a letter and (a digit or no lowercase) — a UUID, a
 //               date, a worktree name, a chain of lowercase words never match
 //   pem         -----BEGIN … PRIVATE KEY----- … -----END … -----
+//   prefix      a key that says what it is wherever it stands: sk-…, ghp_…,
+//               github_pat_…, AKIA…, xoxb-…, AIza…, hf_…, a JWT, …
+//   phrase      « le mot de passe est … », « mdp : … », « ce token … »: the
+//               words, in French and in English, then a value with a digit or
+//               a symbol (a password), or 16 opaque characters (a key)
+// `passe`, `passer`, `author`, `keyboard` hold a fragment of the organ's list
+// and name no secret: INNOCENT_RE takes them out of a name before it is read.
 // Only the VALUE is replaced, by SECRET_MASK: the rest of the message does not
 // change by a character. A value shorter than MIN_SECRET_LEN stays, as with
 // the organ (a shorter one has too many chances to be a common word).
@@ -537,19 +545,22 @@ const URL_SECRET_PARAMS = new Set([
 ]);
 const MIN_SECRET_LEN = 8;
 
-const PEM_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
-const DSN_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s\/@:]*:([^\s\/@]+)@/gi;
+const PEM_RE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|$)/g;
+// Every repetition that can restart inside its own run is bounded: unbounded, a
+// 200 KB string without a space cost 7 to 10 s, in a Stop hook.
+const DSN_RE = /\b[a-z][a-z0-9+.-]{0,20}:\/\/[^\s\/@:]{0,256}:([^\s\/@]{1,512})@/gi;
 // `NAME = VALUE` too (pasted YAML, code); `==` and `=>` are not assignments.
 const ASSIGN_RE = new RegExp(
-  "(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_.-]*)\\s*=(?![=>])\\s*(\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`|[^\\s&]+)", "g");
-const URL_PARAM_RE = /([?&])([A-Za-z0-9_.\[\]-]+)=([^\s&#]+)/g;
+  "(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_.-]{0,80})\\s{0,20}=(?![=>])\\s{0,20}(\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`|[^\\s&]+)", "g");
+const URL_PARAM_RE = /([?&])([A-Za-z0-9_.\[\]-]{1,80})=([^\s&#]+)/g;
 // Not inside a longer hyphenated chain: the tail of a UUID or of a worktree
 // name is 3 groups of 4 and would read as a key.
 const LICENSE_RE = /(?<![A-Za-z0-9]-)\b[A-Za-z0-9]{4,6}(?:-[A-Za-z0-9]{4,6}){2,}\b/g;
 const RUN_LEAD_RE = /^[[({"'`«]+/;
-const RUN_TAIL_RE = /[.,;:!?)\]}>'"»…]+$/;
-// A label line: indentation, a label without colon, `:`, the rest of the line.
-const LABEL_LINE_RE = /^([ \t]*)([^\n:]{1,60}?)[ \t]*:([^\n]*)$/;
+const RUN_TAIL_CHARS = ".,;:!?)]}>'\"`»…";
+// A label line: a label without colon (its indentation and the space French
+// typography puts before the colon included), `:`, the rest of the line.
+const LABEL_LINE_RE = /^([^\n:]{1,90}):([^\n]*)$/;
 // A label is a field name, not a sentence: letters, digits, quotes, brackets.
 const LABEL_TEXT_RE = /^[\p{L}\p{N} "_\[\]()=-]+$/u;
 // `Label: value`, with at most a scheme word (`Bearer`): more is a sentence.
@@ -559,20 +570,57 @@ const LABEL_BLOCK_MAX_LINES = 20;
 // or fiche name has them), a letter and a digit (a word has none).
 const BLOCK_TOKEN_RE = /^[A-Za-z0-9+/=.]+$/;
 const SHA_RE = /^[0-9a-f]{40}$/i;
+// Whole words that hold a fragment of SECRET_LIKE_NAME and name no secret.
+// `passe` stays one when it ends « mot de passe ».
+const INNOCENT_RE = new RegExp(
+  "(?<!\\p{L})(?:(?<!mots?[ _-]de[ _-])pass(?:e|es|er|ez|ent|ait|é|ée|és|ées|ed|ing|ant|age|ages|ation|ations|erelle|erelles|if|ion|ions|port)" +
+  "|author(?:s|ed|ing|ship)?|auteurs?|authentic|authentique|authenticat(?:e|ed|es|ing|ion|or)|authentif(?:ier|ie|ié|iée|iés|ication)" +
+  "|key(?:board|boards|word|words|note|notes|frame|frames|stroke|strokes)|monkeys?|hockey|certain(?:s|e|es|ly)?|certes|credits?|secretar(?:y|iat))(?!\\p{L})",
+  "giu");
+const FR_SECRET_LABEL_RE = /(?<!\p{L})(?:mots? de passe|mdp|jetons?|cl[ée]s?(?: (?:api|secr[eè]tes?|priv[ée]es?|de licence))?)$/iu;
+const PASSWORD_NAME_RE = /pass|pwd|mdp|secret|cred/i;
+const PASSWORD_WORDS = "mots? de passe|mdp|password|passwd|passphrase|pwd";
+const KEY_WORDS = "cl[ée]s?(?:[ _-](?:api|d['’]api|secr[eè]te|priv[ée]e|de licence))?|jetons?|tokens?|(?:api |secret |licen[cs]e )?keys?|secrets?|bearer";
+// The words, up to four others (« le mot de passe de la base : … »), what
+// introduces the value, the value.
+const PHRASE_RE = new RegExp(
+  "(?<![\\p{L}\\p{N}])(?:(" + PASSWORD_WORDS + ")|" + KEY_WORDS + ")[\"'`»]?" +
+  "(?:(?:[^\\S\\n]{1,3}[\\p{L}\\p{N}'’._-]{1,24}){0,4}?[^\\S\\n]{0,3}(:|=(?![=>])|(?<=[^\\S\\n])(?:est|is|sera|c['’]est)(?=[^\\S\\n]))[^\\S\\n]{0,3}:?[^\\S\\n]{0,3}" +
+  "|[^\\S\\n]{1,3})([^\\s]{8,512})", "giu");
+const PHRASE_KEY_MIN_LEN = 16;
+// Keys that carry their own signature. Not started inside a longer run: a
+// worktree or branch name may hold the same letters.
+const PREFIX_RE = new RegExp(
+  "(?<![A-Za-z0-9_-])(?:" + [
+    "sk-[A-Za-z0-9_-]{20,}", "gh[pousr]_[A-Za-z0-9]{20,}", "github_pat_[A-Za-z0-9_]{20,}", "glpat-[A-Za-z0-9_-]{16,}",
+    "(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])", "xox[abeoprs]-[A-Za-z0-9-]{10,}", "AIza[A-Za-z0-9_-]{30,}",
+    "hf_[A-Za-z0-9]{20,}", "npm_[A-Za-z0-9]{30,}", "GOCSPX-[A-Za-z0-9_-]{20,}",
+    "eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}(?:\\.[A-Za-z0-9_-]+)?", // JWT
+    "[0-9a-f]{32}\\.[A-Za-z0-9]{16}(?![A-Za-z0-9])", // z.ai
+    "[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}", // Telegram bot
+  ].join("|") + ")", "g");
 
 function secretLikeName(name) {
   const n = String(name || "");
-  return SECRET_LIKE_NAME.test(n) || DEFAULT_SECRET_NAMES.has(n);
+  return SECRET_LIKE_NAME.test(n.replace(INNOCENT_RE, " ")) || DEFAULT_SECRET_NAMES.has(n.toUpperCase());
+}
+
+// `max_tokens=100000000`, `tokens = 250000000`: a count, not a token.
+function tokenCount(name, value) {
+  return /tokens/i.test(name) && /^[0-9][0-9_.,]*[kKmMgG]?$/.test(value);
 }
 
 // The organ's fragments read a variable NAME; on prose they hit `passe`,
-// `passer`, `passation`, `authentifie`. Only the last word of a label is read.
-function secretLikeLabel(label) {
+// `passer`, `passation`, `authentifie`. Only the last word of a label is read,
+// or its French name. Returns "password", "key", "standard" or null.
+function secretLabelKind(label) {
   const s = String(label || "").trim();
-  if (!LABEL_TEXT_RE.test(s)) return false;
-  if (DEFAULT_SECRET_NAMES.has(s)) return true;
+  if (!LABEL_TEXT_RE.test(s)) return null;
   const words = s.split(/\s+/);
-  return SECRET_LIKE_NAME.test(words[words.length - 1].replace(/^"+|"+$/g, ""));
+  const last = words[words.length - 1].replace(/^"+|"+$/g, "");
+  if (DEFAULT_SECRET_NAMES.has(last.toUpperCase())) return "standard";
+  if (!FR_SECRET_LABEL_RE.test(s) && !secretLikeName(last)) return null;
+  return PASSWORD_NAME_RE.test(last) ? "password" : "key";
 }
 
 function quotedPair(value) {
@@ -584,9 +632,33 @@ function quotedPair(value) {
 // that closes it. Both edges stay in the text; only the value is masked.
 function splitRun(run) {
   const lead = (run.match(RUN_LEAD_RE) || [""])[0];
-  const body = run.slice(lead.length);
-  const tm = body.match(RUN_TAIL_RE);
-  return tm ? [lead, body.slice(0, body.length - tm[0].length), tm[0]] : [lead, body, ""];
+  let end = run.length;
+  while (end > lead.length && RUN_TAIL_CHARS.includes(run[end - 1])) end -= 1;
+  return [lead, run.slice(lead.length, end), run.slice(end)];
+}
+
+// What is written after a secret's name and is no secret: a path, a URL, an
+// e-mail, a commit SHA, an issue number, a date. A password may hold `#` or
+// start with `/`: there only `ws#2023` is a number, only `/a/b` a path.
+function plainReference(core, password) {
+  return (
+    (password ? /^(?:[a-z]{2,6})?#[0-9]+$|^[\\/~][\w.-]*[\\/]/ : /#[0-9]+$|^[\\/~]/).test(core) ||
+    /^[A-Za-z]:[\\/]/.test(core) || core.includes("://") || SHA_RE.test(core) ||
+    /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(core) || /^[0-9]{4}-[0-9]{2}-[0-9]{2}/.test(core) ||
+    /^[a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+$/.test(core)
+  );
+}
+
+// The value written on the line of a label. A password may be any word, as long
+// as it is alone; a key holds a letter and a digit, and is no hyphenated name
+// (`myia-po-2023`, `claude-haiku-4-5`).
+function labelSecret(core, kind, alone) {
+  if (core.length < MIN_SECRET_LEN) return false;
+  if (kind === "standard") return true; // NOTIFICATION_WEBHOOK_URL: https://…
+  if (plainReference(core, kind === "password")) return false;
+  if (kind === "password") return alone || /[0-9]/.test(core);
+  if (!(/[A-Za-z]/.test(core) && /[0-9]/.test(core))) return false;
+  return !/^[a-z]+(?:[-_.:](?:[a-z]+|[0-9]+))+$/i.test(core);
 }
 
 // A key after a secret-like label: long enough, of a key's characters, a
@@ -594,8 +666,7 @@ function splitRun(run) {
 function blockSecret(token) {
   const [lead, core, tail] = splitRun(token);
   if (core.length < MIN_SECRET_LEN || !BLOCK_TOKEN_RE.test(core)) return null;
-  if (/^[\\/]/.test(core) || /^[A-Za-z]:[\\/]/.test(core)) return null; // path
-  if (SHA_RE.test(core)) return null;
+  if (plainReference(core)) return null;
   if (!(/[A-Za-z]/.test(core) && /[0-9]/.test(core))) return null;
   return [lead, tail, core];
 }
@@ -616,8 +687,9 @@ function maskLabels(text, hit) {
     const m = lines[i].match(LABEL_LINE_RE);
     if (m) {
       block = 0; // a labelled line closes the block above, whoever owns it
-      if (!secretLikeLabel(m[2])) continue;
-      const tokens = m[3].trim().split(/\s+/).filter(Boolean);
+      const kind = secretLabelKind(m[1]);
+      if (!kind) continue;
+      const tokens = m[2].trim().split(/\s+/).filter(Boolean);
       if (!tokens.length) {
         block = LABEL_BLOCK_MAX_LINES;
         continue;
@@ -627,13 +699,13 @@ function maskLabels(text, hit) {
       // read like a block (`Authorization: Bearer eyJ…`).
       const [lead, core, tail] = splitRun(tokens[0]);
       let first = tokens[0];
-      if (core.length >= MIN_SECRET_LEN) {
-        hit("label", m[2].trim(), core);
+      if (labelSecret(core, kind, tokens.length === 1)) {
+        hit("label", m[1].trim(), core);
         first = lead + SECRET_MASK + tail;
       }
-      const ws = m[3].match(/^\s*/)[0];
-      const rest = m[3].slice(ws.length + tokens[0].length);
-      lines[i] = m[1] + m[2] + ":" + ws + first + maskBlockTokens(rest, hit);
+      const ws = m[2].match(/^\s*/)[0];
+      const rest = m[2].slice(ws.length + tokens[0].length);
+      lines[i] = m[1] + ":" + ws + first + maskBlockTokens(rest, hit);
       continue;
     }
     if (block <= 0) continue;
@@ -683,7 +755,7 @@ function maskSecrets(text, onMatch) {
   }
   if (hasEq) {
     t = t.replace(ASSIGN_RE, (m, name, value) => {
-      if (!secretLikeName(name)) return m;
+      if (!secretLikeName(name) || tokenCount(name, value)) return m;
       const head = m.slice(0, m.length - value.length);
       if (quotedPair(value)) {
         const inner = value.slice(1, -1);
@@ -707,13 +779,32 @@ function maskSecrets(text, onMatch) {
   if (param) {
     t = t.replace(URL_PARAM_RE, (m, sep, name, value) => {
       const key = name.toLowerCase().replace(/[\[\]]/g, "");
-      if (!URL_SECRET_PARAMS.has(key) && !SECRET_LIKE_NAME.test(key)) return m;
+      if ((!URL_SECRET_PARAMS.has(key) && !secretLikeName(key)) || tokenCount(key, value)) return m;
       const [lead, core, tail] = splitRun(value);
       if (core.length < MIN_SECRET_LEN) return m;
       hit("url-param", name, core);
       return sep + name + "=" + lead + SECRET_MASK + tail;
     });
   }
+  t = t.replace(PREFIX_RE, (m) => {
+    // `sk-agent-…` is a name: a key holds one long run of letters and digits.
+    if (m.startsWith("sk-") && !m.split(/[-_]/).some((g) => g.length >= 12 && /[0-9]/.test(g) && /[A-Za-z]/.test(g))) return m;
+    hit("prefix", m.slice(0, 3), m);
+    return SECRET_MASK;
+  });
+  t = t.replace(PHRASE_RE, (m, password, link, run) => {
+    const [lead, core, tail] = splitRun(run);
+    if (core.length < MIN_SECRET_LEN || plainReference(core, !!password)) return m;
+    if (password && link) {
+      if (!/[0-9@#$%&*+!?^~]/.test(core)) return m;
+    } else if (core.length < (password ? MIN_SECRET_LEN : PHRASE_KEY_MIN_LEN) || !BLOCK_TOKEN_RE.test(core)) {
+      return m;
+    } else if (!(/[A-Za-z]/.test(core) && /[0-9]/.test(core))) {
+      return m;
+    }
+    hit("phrase", "", core);
+    return m.slice(0, m.length - run.length) + lead + SECRET_MASK + tail;
+  });
   if (license) {
     t = t.replace(LICENSE_RE, (m) => {
       const groups = m.split("-");
@@ -722,6 +813,9 @@ function maskSecrets(text, onMatch) {
       if (!groups.every((g) => g.length === groups[0].length)) return m;
       if (!/[A-Za-z]/.test(m)) return m;
       if (/[a-z]/.test(m) && !/[0-9]/.test(m)) return m;
+      // `TODO-DONE-WAIT`; `myia-2023-2024-abcd`: words and years, no group mixes.
+      if (groups.length === 3 && groups[0].length === 4 && !/[0-9]/.test(m)) return m;
+      if (!/[A-Z]/.test(m) && !groups.some((g) => /[a-z]/.test(g) && /[0-9]/.test(g))) return m;
       hit("license", "", m);
       return SECRET_MASK;
     });
@@ -777,7 +871,7 @@ function recall(payload, p) {
   const activeLine = (e) => "- " + stamp(e.ts) + maskSecrets(e.text);
   const doneLine = (e) =>
     "- " + DONE_PREFIX + e.mark.date + " — " + stamp(e.ts) + oneLine(maskSecrets(e.text)) +
-    " (session " + oneLine(e.mark.session) + " ; preuve : " + oneLine(e.mark.proof) + ")";
+    " (session " + oneLine(maskSecrets(e.mark.session)) + " ; preuve : " + oneLine(maskSecrets(e.mark.proof)) + ")";
   // Newest first until the budget is spent, then print oldest -> newest.
   const picked = [];
   let used = 0;
