@@ -1,6 +1,6 @@
 # Mentions Structurees et Cross-Post — Reference Detaillee
 
-**Version:** 3.2.0
+**Version:** 3.3.0
 **Issue :** #1363
 **Source :** `.claude/rules/intercom-protocol.md` (version slim)
 
@@ -20,6 +20,25 @@ roosync_dashboard(
   ]
 )
 ```
+
+**Adressage (arbitrage user #5411, 26/12/2026) :** par défaut, une mention inter-machines vise le
+couple `machine:workspace` ; ne viser la machine entière que lorsque **tous** ses workspaces peuvent
+être concernés. Les dashboards `machine` et `global` (cross-post ci-dessous) restent utiles, à utiliser
+avec parsimonie.
+
+### Notification RooSync d'une mention (#5411)
+
+La priorité vient du tag du message source, lu dans `tags` et en tête de sa première ligne :
+
+| Tag source | Notification |
+|---|---|
+| `ERROR`, `BLOCKED`, `ASK`, `WAKE-*` | `HIGH` |
+| `TASK`, `PROPOSAL`, `WARN`, `REPLY` | `MEDIUM` |
+| `ACK`, `INFO`, `DONE`, `IDLE` | aucune — le message reste lisible sur son tableau |
+| aucun de ces tags | `HIGH` (comportement antérieur) |
+
+Une lane qui mentionne sa **propre machine** n'envoie rien, sauf si elle nomme un autre workspace
+(`@machine:workspace`, ou `userId` d'un autre workspace).
 
 ### mentions[] par messageId (reference croisee)
 
