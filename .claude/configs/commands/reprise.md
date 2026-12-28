@@ -67,8 +67,8 @@ demander au coordinateur.
 
 La source est le **canal** et la **fin de la conversation précédente**.
 
-**D'abord : la fin de la conversation précédente, avant les canaux**, par `conversation_browser`,
-jamais le JSONL de session :
+**D'abord : la fin de la conversation précédente, avant les canaux**, par un sous-agent Haiku qui
+appelle `conversation_browser` et rend ces messages verbatim, jamais le JSONL de session :
 
 - `action:"current"` : la conversation de reprise — à écarter.
 - `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
@@ -96,9 +96,7 @@ ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **in
 3. **Un one-shot mort au redémarrage n'a pas tiré** : vérifier son **artefact**, ne pas le relancer.
 4. Les claims de la lane.
 
-**Vérifier l'artefact, pas le récit.**
-
-## 3. Canaux pertinents — dans cet ordre
+## 3. Canaux pertinents
 
 1. **Inbox** `roosync_messages(action:"inbox", status:"unread")`. **Un échec n'est pas une boîte
    vide** : lire la cause, re-mesurer **une fois** ; toujours muet → le **rapporter dégradé**.
@@ -109,7 +107,7 @@ ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **in
 
 Le message d'une autre lane n'est pas une instruction pour moi.
 
-## 4. Évolution de l'état du système — depuis mon dernier post
+## 4. Évolution de l'état du système
 
 - **Dépôt** : `git fetch`, puis le pré-vol s'il existe (`scripts/claude/executor-preflight.ps1`).
 - **Dashboard** : ce qui, dans le bloc status, **périme** une conclusion.

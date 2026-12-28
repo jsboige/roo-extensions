@@ -107,6 +107,17 @@ Mandat user du 16/12, relayé par `po-2023:Maintenance` (#5475). La reprise a li
 neuve ; un résumé (compaction, passation) ou un `[DONE]` ne couvre pas la fin réelle. Le JSONL de session
 ne se lit jamais directement (#1785).
 
+**Délégation à un sous-agent Haiku** (coupe 2 de rx#5039, `myia-po-2025:claudish`, 28/12). Mesure du
+hub : `conversation_browser` reçu par 41 dossiers de travail, appelé par 1 seul ; son schéma (5 194
+caractères) reste dans chaque requête de la session dès que le siège le charge. Le siège ne l'appelle
+donc plus : il confie le brief ci-dessous à un sous-agent Haiku, qui fait la lecture et rend les
+derniers messages. Le brief porte tous les pièges (filtre machine, `task_id`, `messageRange`,
+`max_output_length`) ; le siège n'en perd aucun. Pour tenir sous le plafond de 9 000 caractères (#5632),
+trois passages ont été retirés — « **Vérifier l'artefact, pas le récit.** » et les suffixes des titres
+§3 (« — dans cet ordre ») et §4 (« — depuis mon dernier post ») : aucun n'était sous contrat, aucune
+règle opérante n'est perdue. Le contrat de `reprise-command-contract.Tests.ps1` gagne la clause 13 et
+son mutant 46.
+
 | Précision | Mesure |
 |---|---|
 | Sans filtre de machine, `list` est tronquée et la lane en sort dès qu'une autre machine est plus active | `pg_tier.truncated:true`, 17/12 |
