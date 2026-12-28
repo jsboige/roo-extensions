@@ -1098,7 +1098,16 @@ jobs:
         shell: powershell
         run: |
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-          Install-Module Pester -Force -Scope CurrentUser -MinimumVersion 6.0.0
+          try {
+            Install-Module Pester -Force -Scope CurrentUser -MinimumVersion 6.0.0 -ErrorAction Stop
+          }
+          catch {
+            Write-Host "::warning::Pester 6 install failed ($_) - the version already present is used"
+          }
+          $p = Get-Module -ListAvailable Pester | Sort-Object Version -Descending | Select-Object -First 1
+          if (-not $p) { Write-Error "no Pester available for Windows PowerShell"; exit 1 }
+          Write-Host "Pester available for Windows PowerShell: $($p.Version) ($($p.Path))"
+          if ($p.Version.Major -lt 5) { Write-Error "Pester 5+ is required under 5.1"; exit 1 }
       - name: Run dashboard-listener Pester suites (pwsh 7)
         shell: pwsh
         run: ./scripts/testing/run-listener-pester-suites.ps1
