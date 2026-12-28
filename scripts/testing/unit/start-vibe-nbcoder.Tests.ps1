@@ -7,19 +7,26 @@ BeforeAll {
     $script:tick = (Resolve-Path "$PSScriptRoot/../../scheduling/start-vibe-nbcoder.ps1").Path
     $script:shell = (Get-Process -Id $PID).Path
 
-    function New-Checkout([string]$Usage = 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.', [int]$SchedulerExit = 0) {
+    # the task launches the tick with powershell.exe (5.1): on Windows the stand-in tick runs there
+    $script:winps = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { (Get-Command powershell.exe).Source } else { $script:shell }
+
+    function New-Checkout([string]$Usage = 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.', [int]$SchedulerExit = 0,
+        [switch]$UsageStderr, [switch]$SchedulerStderr) {
         $root = Join-Path ([System.IO.Path]::GetTempPath()) ("nbcoder-tick-" + [guid]::NewGuid().ToString('N'))
         $harness = "$root/mcps/internal/servers/sk-agent/harness/nb_coder"
         $null = New-Item -ItemType Directory -Force $harness, "$root/scripts/scheduling", "$root/state", "$root/coursia"
-        Set-Content "$harness/nb_coder_scheduler.py" "import sys`nprint('SCHED', ' '.join(sys.argv[1:]))`nsys.exit($SchedulerExit)"
-        Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" "print('$Usage')"
+        $sched = @('import sys') + @(if ($SchedulerStderr) { "sys.stderr.write('scheduler warning\n')" }) +
+            @("print('SCHED', ' '.join(sys.argv[1:]))", "sys.exit($SchedulerExit)")
+        Set-Content "$harness/nb_coder_scheduler.py" $sched
+        $driver = @('import sys') + @(if ($UsageStderr) { "sys.stderr.write('usage driver warning\n')" }) + @("print('$Usage')")
+        Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" $driver
         Set-Content "$root/state/queue.jsonl" '{"issue":1,"notebook":"a-Rust.ipynb"}'
         git init -q "$root/coursia"
         return $root
     }
 
-    function Invoke-Tick([string]$Root, [string[]]$More = @()) {
-        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
+    function Invoke-Tick([string]$Root, [string[]]$More = @(), [string]$Shell = $script:shell) {
+        $out = & $Shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
             -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun @More 2>&1 | Out-String
         return @{ rc = $LASTEXITCODE; out = $out }
     }
@@ -128,6 +135,36 @@ Describe 'start-vibe-nbcoder' {
     It 'returns the code of the scheduler' {
         $script:root = New-Checkout -SchedulerExit 3
         (Invoke-Tick $script:root).rc | Should -Be 3
+    }
+
+    # 28/12, 04:51Z: under Stop, PS 5.1 turns the first stderr line of a redirected native command
+    # into a terminating error; the tick died at its /usage call, exit 1 and no line in the log.
+    It 'goes on to the pass when the usage driver and the scheduler write on stderr' {
+        $script:root = New-Checkout -UsageStderr -SchedulerStderr
+        $r = Invoke-Tick $script:root -Shell $script:winps
+        $r.rc | Should -Be 0
+        $r.out | Should -Match 'plan 54 %'
+        $r.out | Should -Match 'scheduler exit 0'
+        $r.out | Should -Match 'SCHED .*--claim --claim-late'
+        $r.out | Should -Match 'scheduler warning'
+        (Get-ChildItem "$($script:root)/state/tick-*.log").Count | Should -Be 1
+    }
+
+    It 'names what the usage driver said when the plan cannot be read, its error first' {
+        $script:root = New-Checkout -Usage 'no answer' -UsageStderr
+        $r = Invoke-Tick $script:root -Shell $script:winps
+        $r.out | Should -Match 'HELD \(plan usage not readable: usage driver warning no answer'
+    }
+
+    It 'leaves one line in the log and exit 1 when the tick itself fails' {
+        # a directory where the tick writes the reasons that hold its launches: the write fails
+        $script:root = New-Checkout -Usage 'no answer'
+        $null = New-Item -ItemType Directory "$($script:root)/state/HOLD"
+        $r = Invoke-Tick $script:root -Shell $script:winps
+        $r.rc | Should -Be 1
+        $r.out | Should -Match 'TICK FAILED at line \d+: \S'
+        $r.out | Should -Not -Match 'SCHED'
+        (Get-Content "$($script:root)/state/tick-*.log" -Tail 1) | Should -Match 'TICK FAILED at line \d+: '
     }
 
     It 'moves a clean CoursIA clone to origin/main before the pass, and keeps its branch' {

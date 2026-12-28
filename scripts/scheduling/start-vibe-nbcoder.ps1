@@ -18,8 +18,8 @@
     (not a git clone, local changes, fetch or switch failed). The reason carries what git said.
     Grains in flight always go on, and the scheduler still collects their results.
 
-    Exit codes: 0 = tick done; 1 = a precondition of the seat is broken (see the log);
-    otherwise the scheduler's own code.
+    Exit codes: 0 = tick done; 1 = the tick stopped early, on a precondition of the seat or on an
+    uncaught error (both leave a line in the log); otherwise the scheduler's own code.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.ps1 -DryRun
@@ -56,6 +56,30 @@ function Write-Tick([string]$Text) {
     $line = "$([DateTime]::UtcNow.ToString('HH:mm:ssZ')) $Text"
     Write-Output $line
     [System.IO.File]::AppendAllText($log, "$line`n", [System.Text.UTF8Encoding]::new($false))
+}
+
+# Runs a native command for the tick and returns its two streams apart. Under Stop (PS 5.1) the
+# first line a native command writes on stderr is a terminating error as soon as it is redirected:
+# the 04:51Z tick of 28/12 died at its /usage call, exit 1 and no line in the log. Continue for
+# the call only, as Update-Clone does for git.
+function Invoke-Native([string]$Exe, [string[]]$Arguments) {
+    $ErrorActionPreference = 'Continue'
+    $records = @(& $Exe @Arguments 2>&1)
+    $code = $LASTEXITCODE
+    $err = @($records | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } |
+        ForEach-Object { "$($_.Exception.Message)" })                 # PS 7 hands stderr over as text
+    [pscustomobject]@{
+        Out  = (@($records | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) | Out-String)
+        Err  = ($err -join "`n")
+        Code = $code
+    }
+}
+
+# any other terminating error of the tick leaves one line in the log: the task runs under
+# wscript, which shows nothing (28/12: LastTaskResult 1, no line, nothing to read)
+trap {
+    if ($log) { Write-Tick "TICK FAILED at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)" }
+    exit 1
 }
 
 function Test-Bridge {
@@ -115,11 +139,17 @@ if (Test-Path "$CoursIA/.git") {
     elseif ($DryRun) { Write-Tick 'DRY-RUN: the CoursIA clone would be moved to origin/main' }
 } else { $hold += 'the CoursIA clone is not a git clone' }
 # /usage is answered by the client itself: no model call
-$usage = & $python -X utf8 "$repo/scripts/scheduling/vibe-acp-driver.py" --cwd $CoursIA --prompt '/usage' --timeout 90 2>&1 | Out-String
-if ($usage -match 'plan:\s*(\d+)\s*%') {
+$usage = Invoke-Native $python @('-X', 'utf8', "$repo/scripts/scheduling/vibe-acp-driver.py", '--cwd', $CoursIA,
+    '--prompt', '/usage', '--timeout', '90')
+if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
     $pct = [int]$Matches[1]
     if ($pct -ge $MaxPlanPct) { $hold += "plan used at $pct % >= $MaxPlanPct" }
-} else { $pct = '?'; $hold += 'plan usage not readable' }
+} else {
+    # what the driver said instead of the plan, its error first
+    $pct = '?'
+    $said = (@($usage.Err, $usage.Out) -join "`n") -split "`n"
+    $hold += "plan usage not readable: $(Get-Cause $said)"
+}
 
 # 3. one reconciliation pass
 $env:NBCODER_LANE = $Lane
@@ -128,8 +158,10 @@ $seatAgent = "$repo/mcps/internal/servers/sk-agent"     # the venv and the confi
 $env:NBCODER_SK_PY = "$seatAgent/venv/Scripts/python.exe"
 $env:NBCODER_SK_CONFIG = "$seatAgent/sk_agent_config.json"
 $env:PYTHONUTF8 = '1'
-# a Rust kernel answers in 40 s and more on a loaded seat; the papermill server gives up at 30 by default
-$env:PAPERMILL_MCP_KERNEL_START_TIMEOUT = '180'
+# a Rust kernel took 7 s and 20 s to answer on po-2025 (28/12), and 41 s measured alone while six
+# grains were in flight; six that start together did not answer in 180 s, and five grains died there
+# with their notebook written. The papermill server gives up at 30 by default.
+$env:PAPERMILL_MCP_KERNEL_START_TIMEOUT = '600'
 $schedArgs = @('-X', 'utf8', $harness, '--queue', $queue, '--state-dir', $StateDir, '--repo', $CoursIA,
     '--lane', $Lane, '--claim', '--claim-late', '--max-stage', '5', '--agent', $Agent, '--verifier-agent', $VerifierAgent,
     '--gate-mode', 'off', '--max-active', $MaxActive, '--max-launch', $MaxLaunch, '--fresh-worktree',
@@ -143,7 +175,7 @@ if ($hold) {
 }
 if ($DryRun) { $schedArgs += '--dry-run' }
 Write-Tick "plan $pct %, disk $freeGB GB, launches: $(if ($hold) { 'HELD (' + ($hold -join '; ') + ')' } else { "up to $MaxLaunch, $MaxActive in flight" })"
-$out = & $python @schedArgs 2>&1 | Out-String
-$rc = $LASTEXITCODE
-Write-Tick "scheduler exit $rc`n$($out.Trim())"
+$pass = Invoke-Native $python $schedArgs
+$rc = $pass.Code
+Write-Tick "scheduler exit $rc`n$($pass.Out.Trim())$(if ($pass.Err) { "`n[scheduler stderr]`n$($pass.Err)" })"
 exit $rc

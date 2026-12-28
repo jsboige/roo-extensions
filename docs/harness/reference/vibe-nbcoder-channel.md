@@ -1,6 +1,6 @@
 # Mistral Vibe comme producteur de carnets (nb_coder)
 
-**Version :** 1.0.0 · **MAJ :** 2026-12-22 · **Issue :** #5541 · **Siège :** myia-po-2025
+**Version :** 1.0.1 · **MAJ :** 2026-12-28 · **Issue :** #5541 · **Siège :** myia-po-2025
 
 Le forfait Mistral Vibe ne s'utilise que par le client officiel. Cette page décrit comment ce client sert de
 producteur au harnais nb_coder, qui rend un carnet **exécuté, contrôlé et vérifié par un autre modèle** avant
@@ -30,6 +30,17 @@ Rien de nouveau n'est lancé si le fichier `STOP` existe, si le disque est sous 
 le forfait est utilisé à `-MaxPlanPct` % ou plus, ou si le clone ne peut pas être avancé (pas un clone git,
 modifications locales, `fetch` ou `checkout` en échec ; le motif reprend ce que git a dit). Un forfait **illisible**
 retient aussi les lancements. `-DryRun` lit l'état du clone sans le déplacer.
+
+Le passage garde `Continue` le temps de chacune de ses commandes natives (driver `/usage`, ordonnanceur) : sous
+`Stop`, PowerShell 5.1 fait de la première ligne qu'une commande native redirigée écrit sur stderr une erreur
+terminale (28/12 : passage de 04:51Z mort sur `/usage`, code 1, rien dans le journal). Les deux flux sont rendus
+séparés : le stderr de l'ordonnanceur suit sa sortie sous `[scheduler stderr]`, celui du driver sert de motif quand
+le forfait est illisible. Toute autre erreur laisse une ligne `TICK FAILED at line N: ...` dans le journal. Codes
+de sortie : 0 passage fait ; 1 passage arrêté tôt, sur une précondition du siège ou une erreur non rattrapée (les
+deux laissent une ligne) ; sinon le code de l'ordonnanceur.
+
+Le passage demande 600 s au serveur papermill pour qu'un noyau démarre (`PAPERMILL_MCP_KERNEL_START_TIMEOUT`) : la
+métadonnée `kernel_start_timeout` du `kernel.json` du noyau, quand elle est posée, l'emporte sur cette variable.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.ps1 -DryRun
@@ -72,3 +83,10 @@ powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.p
 - Le harnais de `main` s'arrête sur `twin-parity-changed` quand il ajoute le lien vers le jumeau Rust. La branche de
   production de vllm (`ai01-vllm/nbcoder-prod-20261217`) porte le filtre de rescellement (ms#2236, non fusionnée) :
   `-McpRoot` désigne l'arbre à utiliser.
+
+## Mesures du 28/12/2026
+
+- Six grains lancés au même passage démarrent six noyaux Rust ensemble : cinq n'ont pas répondu en 180 s et sont
+  morts là (« Kernel didn't respond in 180 seconds »), carnet écrit. Sur le même siège, un noyau Rust a mis 7 s et
+  20 s à répondre, et 41 s mesuré seul pendant que six grains étaient en vol. D'où les 600 s ci-dessus, et deux
+  lancements au plus par passage.
