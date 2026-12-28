@@ -241,13 +241,30 @@ print('INITIALIZE_FAILED: null')
         Test-Path "$($script:root)/scripts/scheduling/asked" | Should -BeTrue
     }
 
-    # a plan read long ago, or a plan near the cap, is not a plan to build on
-    It 'refuses a plan read long ago' {
+    # 28/12, 08:45Z: the tick froze every launch because the client could not answer, with the
+    # counter at 71 % for a cap of 97 %. A reading is a LOWER BOUND: it stays usable as long as
+    # the headroom it leaves covers what the plan may have grown since. A long-read plan FAR
+    # below the cap keeps the production alive; the same plan close to the cap still holds it.
+    It 'keeps the production alive on a long-read plan far below the cap' {
         $script:root = New-Checkout
         (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
         $cached = Get-Content "$($script:root)/state/plan.json" -Raw | ConvertFrom-Json
         $cached.epoch = $cached.epoch - (2 * 3600)
         Set-Content "$($script:root)/state/plan.json" ($cached | ConvertTo-Json -Compress)
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import sys
+print('INITIALIZE_FAILED: null')
+'@
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'plan 54 % \(read \d+ min ago, stale: the launches continue\)'
+        $r.out | Should -Not -Match '--stop-file'
+    }
+
+    It 'refuses a long-read plan close to the cap' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - (2 * 3600)
+        Set-Content "$($script:root)/state/plan.json" ('{"pct":95,"epoch":' + $epoch + '}')
         Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
 import sys
 print('INITIALIZE_FAILED: null')

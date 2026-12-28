@@ -49,6 +49,9 @@ param(
     [int]$UsageRetryPauseS = 15,
     [int]$UsageFallbackMin = 60,
     [int]$UsageProbeMargin = 10, # a plan within this margin of the cap is read again at once
+    [int]$UsageTrustMin = 360,   # how long a reading stays usable as a lower bound (6 h)
+    [int]$UsageStaleMargin = 5,  # how far below the cap a stale reading must stay for the launches to go on
+    [double]$UsagePointsPerHour = 2, # how fast the plan may grow: bounds the headroom a stale reading leaves
     [int]$LaunchGapS = 60,
     [string]$AcpDriver,     # ACP client asked for /usage; default: the copy beside this script
     [switch]$DryRun
@@ -155,17 +158,46 @@ if (Test-Path "$CoursIA/.git") {
 } else { $hold += 'the CoursIA clone is not a git clone' }
 # The plan the client read last, with the time it read it. A probe that cannot answer must not
 # hold the whole production: three ticks in a row held every launch on an unreadable plan
-# (28/12, 07:36Z, 07:51Z, 08:36Z). The reading is used only while it is fresh
-# (-UsageFallbackMin) and only below a margin of the cap, because the true plan is never lower
-# than the one we read.
+# (28/12, 07:36Z, 07:51Z, 08:36Z), and the 08:45Z tick froze the launches with the counter at
+# 71 % for a cap of 97 %. A reading is a LOWER BOUND -- the plan only grows -- so it stays usable
+# for -UsageTrustMin, as long as the headroom it leaves covers the growth since (Get-PlanHeadroom).
 function Get-CachedPlan {
+    param([int]$MaxAgeMin = 0)
+    if ($MaxAgeMin -le 0) { $MaxAgeMin = $UsageFallbackMin }
     $f = "$StateDir/plan.json"
     if (-not (Test-Path $f)) { return $null }
     try { $c = Get-Content $f -Raw | ConvertFrom-Json } catch { return $null }
     if (-not $c -or -not $c.pct) { return $null }
     $age = [int]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$c.epoch)
-    if ($age -lt 0 -or $age -gt ($UsageFallbackMin * 60)) { return $null }
+    if ($age -lt 0 -or $age -gt ($MaxAgeMin * 60)) { return $null }
     return @{ pct = [int]$c.pct; ageMin = [int]($age / 60) }
+}
+# How far below the cap a reading may sit for the launches to go on without a fresh number. A
+# reading is a LOWER BOUND (the plan only grows), so the margin has to cover what the plan may
+# have grown since: the time that passed, at a generous 2 points per hour.
+function Get-PlanHeadroom([int]$AgeMin) {
+    $byAge = [int][Math]::Ceiling(($AgeMin / 60.0) * $UsagePointsPerHour)
+    return [Math]::Max($UsageStaleMargin, $byAge)
+}
+# The plan read OUT of the tick's way: the client takes minutes to answer under load, and a tick
+# that waits delays every launch (28/12: the 09:36Z passage ran 17 min). The helper writes
+# plan.json for the NEXT tick; it decides nothing.
+function Start-UsageProbe {
+    $probeLog = "$StateDir/usage-probe.log"
+    if (Test-Path $probeLog) {
+        $last = (Get-Item $probeLog).LastWriteTimeUtc
+        if (([DateTime]::UtcNow - $last).TotalMinutes -lt 10) {
+            Write-Tick 'a usage probe is already running, none started'
+            return
+        }
+    }
+    $probeScript = "$PSScriptRoot/vibe-usage-probe.ps1"
+    if (-not (Test-Path $probeScript)) { Write-Tick "no usage probe helper at $probeScript"; return }
+    $probeArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $probeScript),
+        '-Python', ('"{0}"' -f $python), '-AcpDriver', ('"{0}"' -f $AcpDriver),
+        '-CoursIA', ('"{0}"' -f $CoursIA), '-StateDir', ('"{0}"' -f $StateDir))
+    Start-Process -FilePath 'powershell.exe' -ArgumentList $probeArgs -WindowStyle Hidden
+    Write-Tick 'a usage probe runs in the background for the next tick'
 }
 function Save-CachedPlan([int]$Value) {
     $payload = '{"pct":' + $Value + ',"epoch":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}'
@@ -180,12 +212,24 @@ function Save-CachedPlan([int]$Value) {
 # refusing a second instance), and every passage that waits delays every launch. The plan is
 # read when its last reading has aged out (-UsageFallbackMin) or when it comes close to the cap
 # (-UsageProbeMargin); between those reads the last one stands.
+# A reading that aged out but stays far below the cap (-UsageStaleMargin, and far enough for the
+# growth it leaves) still lets the launches go on: it is a lower bound, and the refresh runs in the
+# background for the next tick. Close to the cap, the client is asked again, blocking.
 $pct = '?'
 $usage = $null
-$cached = Get-CachedPlan
-if ($cached -and $cached.pct -lt ($MaxPlanPct - $UsageProbeMargin)) {
-    $pct = $cached.pct
-    Write-Tick "plan $pct % (read $($cached.ageMin) min ago, the client was not asked)"
+$cachedFresh = Get-CachedPlan -MaxAgeMin $UsageFallbackMin
+$cachedAny = Get-CachedPlan -MaxAgeMin $UsageTrustMin
+if ($cachedFresh -and $cachedFresh.pct -lt ($MaxPlanPct - $UsageProbeMargin)) {
+    $pct = $cachedFresh.pct
+    Write-Tick "plan $pct % (read $($cachedFresh.ageMin) min ago, the client was not asked)"
+} elseif ($cachedAny -and $cachedAny.pct -lt ($MaxPlanPct - $UsageProbeMargin) -and
+          $cachedAny.pct -lt ($MaxPlanPct - (Get-PlanHeadroom $cachedAny.ageMin))) {
+    # The reading aged out, but it is a LOWER BOUND and it sits far below the cap: the launches
+    # go on, and the refresh runs in the background for the next tick (28/12: the 08:45Z tick
+    # froze every launch on an unreadable plan, with the counter at 71 % for a cap of 97 %).
+    $pct = $cachedAny.pct
+    Write-Tick "plan $pct % (read $($cachedAny.ageMin) min ago, stale: the launches continue)"
+    if (-not $DryRun) { Start-UsageProbe }
 } else {
     for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
         $usage = Invoke-Native $python @('-X', 'utf8', $AcpDriver, '--cwd', $CoursIA,
@@ -205,10 +249,11 @@ if ($cached -and $cached.pct -lt ($MaxPlanPct - $UsageProbeMargin)) {
         } else {
             # the plan we read last, while it is fresh: the production does not stop because the
             # client could not answer (28/12: three ticks held every launch on an unreadable plan)
-            $cached = Get-CachedPlan
-            if ($cached -and $cached.pct -lt ($MaxPlanPct - 5)) {
+            $cached = Get-CachedPlan -MaxAgeMin $UsageTrustMin
+            if ($cached -and $cached.pct -lt ($MaxPlanPct - (Get-PlanHeadroom $cached.ageMin))) {
                 $pct = $cached.pct
                 Write-Tick "plan $pct % (read $($cached.ageMin) min ago, the client stayed silent)"
+                if (-not $DryRun) { Start-UsageProbe }
             } else { $hold += "plan usage not readable: $why" }
         }
     }
