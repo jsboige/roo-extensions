@@ -1,10 +1,10 @@
 # Harnais — règles du 15/09 (settings.json serré)
 
-**Version :** 1.6.0 (#5039 passe 2) · **Issue :** #3657 · Drapeaux, mesures et incidents : `docs/harness/global-rules-detail.md` § « Harnais serré ».
+**Version :** 1.6.1 (#5039 doublons du registre) · **Issue :** #3657 · Drapeaux, mesures et incidents : `docs/harness/global-rules-detail.md` § « Harnais serré ».
 
 ## 1. Zéro question bloquante — registre persistant
 
-Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre (entrée `ASK-USER` de la lane sur le `global`) et n'en sort **que sur réponse user**. Format : section « User Arbitration » du global. **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
+Toute question **non bloquante** n'arrête jamais l'exécution : elle va au registre (entrée `ASK-USER` de la lane sur le `global`) ; cycle de vie et format : global § « User Arbitration ». **Ne pas contourner** les outils deny (`AskUserQuestion`, plan-mode) : une décision qui exige l'user va au registre, une décision tranchable se tranche et se consigne.
 
 ## 2. Notebooks — `jupyter-papermill` MCP maison uniquement
 
