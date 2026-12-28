@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, sonnerie à 2 cycles
 
-**Version :** 1.2.0 · **Issue :** #4517 · #4746 · #5444 · **MAJ :** 2026-12-16
+**Version :** 1.3.0 · **Issue :** #4517 · #4746 · #5444 · #5235 · #5134 · **MAJ :** 2026-12-25
 **Source canonique :** ce fichier. Déployé flotte (tous workspaces) par
 `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`.
 
@@ -75,6 +75,29 @@ python scripts/diagnostic/check-degraded-escalations.py --dashboard-file <copie.
 python scripts/diagnostic/check-degraded-escalations.py --env-file <chemin>   # autre fichier CLE=valeur (vide = aucun)
 python scripts/diagnostic/check-degraded-escalations.py --selftest
 ```
+
+### Comment lancer l'organe (#5235, #5134)
+
+**Depuis la racine d'un checkout roo-extensions.** Les commandes ci-dessus sont
+**relatives** : lancées depuis un autre répertoire, l'organe n'est pas trouvé.
+Ce n'est ni un `0` ni un `2` de silence — c'est **fichier introuvable =
+mauvais répertoire**, et la lane doit le dire au lieu de conclure.
+
+**En arrière-plan, sortie dans un fichier, sans tube.** Une passe saine dure
+plusieurs minutes — jusqu'à son **plafond mural de 3600 s** — et une borne
+extérieure plus courte la tue : le résultat est **indistinguable d'une panne**
+(#5134, mesures du 05/12 : une passe de **305 s** mesurée, trois sièges ont
+rapporté « lent / instable / 180 s sans verdict » ; en premier plan, `| tail -40`
+a atteint la borne de l'outil **sans rien rendre** — le tube bufferise jusqu'à
+la fin). La forme :
+
+- **en arrière-plan** — jamais au premier plan d'un tour ;
+- **délai ≥ 3 600 000 ms** — jamais une borne plus courte que le plafond de
+  l'organe ;
+- **sortie dans un fichier nommé** (`> <fichier>`), relue **depuis ce fichier**
+  ensuite ;
+- **sans tube** (`| head`, `| tail`) : le tube bufferise, l'écran reste muet
+  pendant toute la passe et la troncature masque la ligne de verdict.
 
 | Exit | Sens | Ce que fait l'automate |
 |---|---|---|

@@ -88,3 +88,97 @@ Describe 'check-disk-free.ps1 (#3900)' {
         }
     }
 }
+
+# #5566: an alias created by `subst` shows up in Win32_LogicalDisk as a fixed
+# drive carrying the figures of the volume it points to. Measured, it counts
+# that volume twice.
+Describe 'check-disk-free.ps1 - subst aliases (#5566)' {
+
+    BeforeAll {
+        # One real alias, on a letter no drive and no alias uses, pointing at a
+        # directory of a fixed volume. It lives in the logon session only and is
+        # removed in AfterAll.
+        $script:AliasLetter = $null
+        $script:AliasSkip = 'no free drive letter for the alias'
+        $script:AliasDir = $null
+        $script:TargetLetter = $null
+
+        $taken = @(Get-CimInstance Win32_LogicalDisk | ForEach-Object { $_.DeviceID })
+        $taken += @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { "$($_.Name):" })
+        $taken += @(& subst.exe 2>$null | ForEach-Object { if ("$_" -match '^\s*([A-Za-z]):\\:') { $Matches[1].ToUpper() + ':' } })
+        $free = @('W:', 'Y:', 'Z:') | Where-Object { $taken -notcontains $_ } | Select-Object -First 1
+        if (-not $free) { return }
+
+        # The aliased volume: a fixed drive that is neither C: nor G:.
+        $hostDisk = Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3 AND DeviceID LIKE '%:'" |
+            Where-Object { $_.DeviceID -ne 'C:' -and $_.DeviceID -ne 'G:' } | Select-Object -First 1
+        if (-not $hostDisk) { $script:AliasSkip = 'no fixed volume to alias besides C: and G:'; return }
+        $script:TargetLetter = $hostDisk.DeviceID
+
+        # A rooted path: "D:subst-alias-x" (no backslash) is drive-relative and
+        # the alias then points at whatever that drive holds as current folder.
+        $script:AliasDir = Join-Path ($hostDisk.DeviceID + '\') ('subst-alias-' + [guid]::NewGuid().ToString('N'))
+        try { New-Item -ItemType Directory -Path $script:AliasDir -ErrorAction Stop | Out-Null }
+        catch { $script:AliasSkip = "cannot create the alias target: $($_.Exception.Message)"; return }
+
+        $created = (& subst.exe $free $script:AliasDir 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            $script:AliasSkip = "subst refused the alias: $($created.Trim())"
+            return
+        }
+
+        # The alias must be visible as a fixed disk; otherwise this seat cannot
+        # reproduce the double count and the test says so instead of passing.
+        $seen = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$free'"
+        if (-not $seen -or $seen.DriveType -ne 3) {
+            & subst.exe $free /D | Out-Null
+            $script:AliasSkip = 'the alias is not enumerated as a fixed disk on this seat'
+            return
+        }
+        $script:AliasLetter = $free
+    }
+
+    AfterAll {
+        if ($script:AliasLetter) { & subst.exe "$($script:AliasLetter)" /D | Out-Null }
+        if ($script:AliasDir -and (Test-Path -LiteralPath $script:AliasDir)) {
+            Remove-Item -LiteralPath $script:AliasDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # A letter given as an alias is dropped even when it is the one drive asked
+    # for: the exclusion holds on both paths, not only on the default list.
+    It 'a letter given as a subst alias is neither measured nor counted (explicit list)' {
+        $r = Invoke-Target @('-Drive', 'L:', '-SubstAlias', 'L:', '-WarnPercent', '0', '-BlockPercent', '0')
+        $r.Output | Should -Not -Match '(?m)^\[(OK|WARN|BLOCK)\] L:'
+        $r.Output | Should -Match '\[check-disk-free\] alias subst ignored \(same figures as its target\): L:'
+        $r.Output | Should -Not -Match '(?m)^\[(OK|WARN|BLOCK)\] [A-Z]:'
+        $r.Exit | Should -Be 1   # nothing left to measure: never silent
+        $r.Output | Should -Match 'No fixed drive found to measure'
+    }
+
+    It 'a real alias letter is dropped from the default list, its volume measured once' {
+        $alias = $script:AliasLetter
+        if (-not $alias) { Set-ItResult -Skipped -Because $script:AliasSkip; return }
+
+        # Positive control, in the test host: the alias IS enumerated as a fixed
+        # drive, with the figures of its target. Without the fix it is measured.
+        # (Not $target: Invoke-Target reads that name for the script path.)
+        $listed = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$alias'"
+        $listed | Should -Not -BeNullOrEmpty
+        $targetDisk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($script:TargetLetter)'"
+        [double]$listed.Size | Should -Be ([double]$targetDisk.Size)
+
+        # Every alias letter of the seat is excluded, not only the one created
+        # here: the count is compared with the fixed drives minus those.
+        $aliasLetters = @(& subst.exe 2>$null | ForEach-Object { if ("$_" -match '^\s*([A-Za-z]):\\:') { $Matches[1].ToUpper() + ':' } })
+        $fixed = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3 AND DeviceID LIKE '%:'")
+        $expected = @($fixed | Where-Object { $_.DeviceID -ne 'G:' -and $aliasLetters -notcontains $_.DeviceID }).Count
+
+        $r = Invoke-Target @('-WarnPercent', '0', '-BlockPercent', '0')
+        $r.Output | Should -Not -Match ("(?m)^\[(OK|WARN|BLOCK)\] {0}" -f [regex]::Escape($alias))
+        $r.Output | Should -Match ("\[check-disk-free\] alias subst ignored \(same figures as its target\): {0} => " -f [regex]::Escape($alias))
+        $measured = @([regex]::Matches($r.Output, '(?m)^\[(OK|WARN|BLOCK)\] ([A-Z]):'))
+        $measured.Count | Should -Be $expected
+        $r.Exit | Should -BeIn (0, 2, 3)
+    }
+}

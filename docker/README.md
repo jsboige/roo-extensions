@@ -21,7 +21,7 @@ myia-mcp-proxy container (port 9090) --- token auth ---
 
 ## Image custom
 
-L'image `myia-mcp-proxy:latest` etend `ghcr.io/tbxark/mcp-proxy:latest` avec :
+L'image `myia-mcp-proxy:latest` etend `ghcr.io/tbxark/mcp-proxy:v1.8.0` (epingle par digest dans le `Dockerfile`) avec :
 - Dependances Python sk-agent (semantic-kernel, openai, mcp, etc.)
 - Code source sk-agent (`/opt/sk-agent/`)
 
@@ -51,6 +51,11 @@ docker compose up -d
 docker compose logs -f
 
 # Rebuild du relais (apres MAJ de son Dockerfile ou de ses dependances)
+# ATTENTION : la base est epinglee (v1.8.0) et la config live porte les delais en
+# chaines. Si `config.json` est encore en nombres, le relais NE DEMARRE PAS sur la
+# base epinglee ; et si `config.json` est deja en chaines, l'ancienne base le refuse.
+# Les deux gestes sont indissociables : convertir la config PUIS reconstruire, dans
+# le meme changement (#5799).
 docker compose build --no-cache
 docker compose up -d --force-recreate
 
@@ -74,6 +79,12 @@ Le fichier `mcp-proxy/config.json` contient la configuration du proxy. Il est gi
 
 - `mcp-proxy/config.template.json` : template sans secrets (commitable)
 - `mcp-proxy/config.json` : config reelle avec token (gitignore)
+
+**Delais (`timeout`) : une chaine, pas un nombre.** La base `v1.8.0` epinglee refuse un delai ecrit
+en nombre (`duration must be a string like "30s"`) ; l'ancienne base `v0.43.2` refusait l'inverse
+(`cannot unmarshal string into ... of type time.Duration`). Les deux formes sont exclusives : un
+`timeout` en nombre casse le demarrage sur `v1.x`, un `timeout` en chaine casse le demarrage sur
+`v0.43.2` (mesure 25/12, #5799). Ecrire `"timeout": "900s"` (et non `900000000000`).
 
 ### Ajouter un nouveau MCP
 

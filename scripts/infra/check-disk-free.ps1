@@ -11,6 +11,10 @@
     which has its own tracking (#3893), not local disk health. DriveFS also masks
     as DriveType 3 (fixed), so the exclusion is by letter, not by type.
 
+    Letters aliased by `subst` are excluded as well (#5566): an alias repeats the
+    figures of the volume it points to, so measuring it counts that volume twice.
+    The excluded letters are named in the output.
+
     Exit codes (consumed by scripts/claude/executor-preflight.ps1):
       0 - every measured drive is at or above the warn threshold (nominal)
       2 - at least one drive below -WarnPercent (warn: clean own artifacts)
@@ -20,7 +24,12 @@
 .PARAMETER Drive
     Drive letters to measure, e.g. 'C:' or @('C:','D:'). A single comma-separated
     string ('C:,D:') is also accepted (arrays cannot cross -File). Default: every
-    DriveType 3 logical disk with a letter, minus G:.
+    DriveType 3 logical disk with a letter, minus G: and minus the subst aliases.
+
+.PARAMETER SubstAlias
+    Letters that `subst` maps to a path, e.g. 'L:' or 'L:,M:'. They are neither
+    measured nor counted (#5566), and the output names them. Default: the list
+    printed by `subst`. Passed explicitly, it replaces that list (tests).
 
 .PARAMETER WarnPercent
     Percentage of free space under which a drive is in WARN state. Default 15.
@@ -35,7 +44,8 @@
 param(
     [string[]]$Drive,
     [double]$WarnPercent = 15,
-    [double]$BlockPercent = 5
+    [double]$BlockPercent = 5,
+    [string[]]$SubstAlias
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,11 +54,45 @@ $ErrorActionPreference = 'Stop'
 # normalize it to an array here (#3900 review).
 $Drive = @($Drive | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 
+# The subst aliases of this session (#5566): an alias letter repeats the figures
+# of the volume it points to, so measuring it counts that volume twice.
+$aliasMap = @{}
+if ($null -ne $SubstAlias) {
+    foreach ($alias in $SubstAlias) {
+        foreach ($one in ($alias -split ',')) {
+            $letter = $one.Trim().ToUpper()
+            if ($letter -match '^[A-Z]:$') { $aliasMap[$letter] = '' }
+        }
+    }
+} else {
+    foreach ($line in (& subst.exe 2>$null)) {
+        if ("$line" -match '^\s*([A-Za-z]):\\:\s*=>\s*(.+?)\s*$') {
+            $aliasMap[$Matches[1].ToUpper() + ':'] = $Matches[2]
+        }
+    }
+}
+
 if (-not $Drive -or $Drive.Count -eq 0) {
     $Drive = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3 AND DeviceID LIKE '%:'" |
         Where-Object { $_.DeviceID -ne 'G:' } |
         ForEach-Object { $_.DeviceID })
 }
+
+# Drop the alias letters -- neither measured nor counted (#5566).
+$kept = @()
+foreach ($letter in $Drive) {
+    if ($aliasMap.ContainsKey($letter.ToUpper())) {
+        $target = $aliasMap[$letter.ToUpper()]
+        if ($target) {
+            Write-Output ("[check-disk-free] alias subst ignored (same figures as its target): {0} => {1}" -f $letter, $target)
+        } else {
+            Write-Output ("[check-disk-free] alias subst ignored (same figures as its target): {0}" -f $letter)
+        }
+        continue
+    }
+    $kept += $letter
+}
+$Drive = $kept
 
 if ($Drive.Count -eq 0) {
     Write-Warning '[check-disk-free] No fixed drive found to measure.'

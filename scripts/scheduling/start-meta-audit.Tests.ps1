@@ -23,8 +23,16 @@
 # engine the scheduled Claude-MetaAudit vbs launcher invokes: `powershell.exe -File
 # start-meta-audit.ps1`), on a throw-away repo layout under $TestDrive, with a fake `claude`
 # .cmd pinned through the #5492 CLAUDE_META_AUDIT_CLAUDE_BIN seam. $env:USERPROFILE, APPDATA,
-# CLAUDE_META_AUDIT_LOG_DIR are redirected to the case directory and ROOSYNC_SHARED_PATH is
-# cleared, so the run touches no real session data, no shared store, no network, no schtask.
+# CLAUDE_META_AUDIT_LOG_DIR are redirected to the case directory, so the run touches no real
+# session data, no shared store, no network, no schtask.
+#
+# #5734 (decision ai-01 2026-12-25): the `messages\outbox` report step is gone (no seat has
+# that folder and nothing reads it). A verdict that is not SUCCESS now makes the LAUNCHER post
+# ONE [WARN] on the workspace dashboard through rsm-dashboard-append.mjs. The launcher resolves
+# that CLI under the case's own repo root, which holds none unless a case installs the FAKE
+# `rsm-dashboard-append.mjs` (-FakeCli): it records its argv and the content file under
+# CLAUDE_META_AUDIT_LOG_DIR and exits CLAUDE_META_AUDIT_BENCH_CLI_EXIT. The real CLI, the shared
+# store and a real dashboard are never reached.
 # The fake child writes the session JSONL at the same UUID path the production script expects
 # ($env:USERPROFILE\.claude\projects\<encoded cwd>\<session-id>.jsonl), or — when the case
 # says so — under another name, so that only the marker heuristic can find the session.
@@ -153,8 +161,22 @@ switch ($Mode) {
 }
 '@
 
+    # Fake rsm-dashboard-append.mjs (#5734): records the call, never touches a dashboard.
+    $script:FakeCliMjs = @'
+import { appendFileSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const argv = process.argv.slice(2);
+const at = argv.indexOf('--content-file');
+const content = at >= 0 ? readFileSync(argv[at + 1], 'utf8') : null;
+const logDir = process.env.CLAUDE_META_AUDIT_LOG_DIR;
+appendFileSync(join(logDir, 'fake-cli-call.jsonl'), JSON.stringify({ argv, content }) + '\n');
+const code = Number(process.env.CLAUDE_META_AUDIT_BENCH_CLI_EXIT || 0);
+if (code !== 0) console.error(`ERREUR: fake CLI forced exit ${code}`);
+process.exit(code);
+'@
+
     function script:New-MetaAuditBench {
-        param([Parameter(Mandatory)][string]$TestDrivePath, [Parameter(Mandatory)][string]$Case)
+        param([Parameter(Mandatory)][string]$TestDrivePath, [Parameter(Mandatory)][string]$Case, [switch]$FakeCli)
         $CaseDir = Join-Path $TestDrivePath "case-$Case"
         $SchedDir = Join-Path $CaseDir 'scripts\scheduling'
         $CommonDir = Join-Path $CaseDir 'scripts\common'
@@ -171,6 +193,13 @@ switch ($Mode) {
         $RsmDir = Join-Path $CaseDir 'mcps\internal\servers\roo-state-manager'
         New-Item -ItemType Directory -Path $RsmDir -Force | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $RsmDir '.env'), "ROOSYNC_MACHINE_ID=bench-metaaudit`n", [System.Text.UTF8Encoding]::new($false))
+        if ($FakeCli) {
+            # #5734: installed exactly where the launcher resolves rsm-dashboard-append.mjs
+            # (<case repo root>\mcps\internal\servers\roo-state-manager\scripts).
+            $RsmScriptsDir = Join-Path $RsmDir 'scripts'
+            New-Item -ItemType Directory -Path $RsmScriptsDir -Force | Out-Null
+            [System.IO.File]::WriteAllText((Join-Path $RsmScriptsDir 'rsm-dashboard-append.mjs'), $script:FakeCliMjs, [System.Text.UTF8Encoding]::new($false))
+        }
         $FakeCmdPath = Join-Path $FakeDir 'fake-claude.cmd'
         $FakePs1Path = Join-Path $FakeDir 'fake-claude.ps1'
         [System.IO.File]::WriteAllText($FakeCmdPath, "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0fake-claude.ps1`" %*`r`n", [System.Text.UTF8Encoding]::new($false))
@@ -183,15 +212,25 @@ switch ($Mode) {
             AppData      = $AppData
             FakeCmd      = $FakeCmdPath
             FallbackFile = Join-Path $CaseDir '.claude\local\META-INTERCOM-bench-metaaudit.md'
+            CliCalls     = Join-Path $LogDir 'fake-cli-call.jsonl'
         }
+    }
+
+    function script:Get-FakeCliCalls {
+        # One recorded call of the fake dashboard CLI per line of the JSON-lines file.
+        param([Parameter(Mandatory)][string]$Path)
+        if (-not (Test-Path -LiteralPath $Path)) { return @() }
+        $Lines = @(Get-Content -LiteralPath $Path | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        return @($Lines | ForEach-Object { $_ | ConvertFrom-Json })
     }
 
     function script:Invoke-MetaAuditBench {
         # -OverrideBin replaces the pinned fake claude (a non-launchable or failing seam);
-        # -SharedPath points ROOSYNC_SHARED_PATH at a case-local outbox (report witness).
-        param([Parameter(Mandatory)]$Bench, [Parameter(Mandatory)][string]$Mode, [string]$OverrideBin, [string]$SharedPath)
+        # -SharedPath points ROOSYNC_SHARED_PATH at a case-local folder (the #5734 witness that
+        # no report is written there any more); -CliExit is the exit code of the fake dashboard CLI.
+        param([Parameter(Mandatory)]$Bench, [Parameter(Mandatory)][string]$Mode, [string]$OverrideBin, [string]$SharedPath, [int]$CliExit = 0)
         $Saved = @{}
-        foreach ($Name in @('USERPROFILE', 'APPDATA', 'CLAUDE_META_AUDIT_CLAUDE_BIN', 'CLAUDE_META_AUDIT_LOG_DIR', 'ROOSYNC_SHARED_PATH')) {
+        foreach ($Name in @('USERPROFILE', 'APPDATA', 'CLAUDE_META_AUDIT_CLAUDE_BIN', 'CLAUDE_META_AUDIT_LOG_DIR', 'ROOSYNC_SHARED_PATH', 'CLAUDE_META_AUDIT_BENCH_CLI_EXIT')) {
             $Saved[$Name] = [Environment]::GetEnvironmentVariable($Name, 'Process')
         }
         $OutFile = Join-Path $Bench.CaseDir "launcher-stdout-$Mode.txt"
@@ -203,6 +242,7 @@ switch ($Mode) {
             [Environment]::SetEnvironmentVariable('CLAUDE_META_AUDIT_CLAUDE_BIN', $PinnedBin, 'Process')
             [Environment]::SetEnvironmentVariable('CLAUDE_META_AUDIT_LOG_DIR', $Bench.LogDir, 'Process')
             [Environment]::SetEnvironmentVariable('ROOSYNC_SHARED_PATH', $SharedPath, 'Process')
+            [Environment]::SetEnvironmentVariable('CLAUDE_META_AUDIT_BENCH_CLI_EXIT', "$CliExit", 'Process')
             $ArgLine = "-NoProfile -ExecutionPolicy Bypass -File `"$($Bench.Script)`" -Model $Mode"
             $Launcher = Start-Process -FilePath 'powershell.exe' -ArgumentList $ArgLine -WorkingDirectory $Bench.CaseDir -NoNewWindow -PassThru -Wait -RedirectStandardOutput $OutFile -RedirectStandardError $ErrFile
             $Rc = $Launcher.ExitCode
@@ -306,96 +346,89 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $r.Log | Should -Not -Match 'Claude process started'
     }
 
-    It 'le rapport RooSync sortant porte le verdict: non confirme -> priorite HIGH + ligne Verdict' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-unconfirmed'
-        $Shared = Join-Path $Bench.CaseDir 'shared'
-        New-Item -ItemType Directory -Path (Join-Path $Shared 'messages\outbox') -Force | Out-Null
-        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'dashboard-read-only' -SharedPath $Shared
+    # ---- #5734 (decision ai-01 2026-12-25) : un verdict non SUCCESS poste UN [WARN] ----
+    It '#5734 CHILD-FAILED : le lanceur poste UN [WARN] (machine, dashboard workspace, id stable, verdict, code enfant, chemin du log), exit 1 inchange' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'warn-child-failed' -FakeCli
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'child-exit5-append'
+        $r.ExitCode | Should -Be 1
+        $r.LogPath | Should -Not -BeNullOrEmpty
+        $Calls = @(Get-FakeCliCalls -Path $Bench.CliCalls)
+        $Calls.Count | Should -Be 1
+        # argv as the CLI parses it: flag, value, flag, value... (the script path comes first).
+        $Opt = @{}
+        $Argv = @($Calls[0].argv)
+        for ($i = 0; $i -lt $Argv.Count; $i++) {
+            if ($Argv[$i].StartsWith('--') -and ($i + 1) -lt $Argv.Count) { $Opt[$Argv[$i]] = $Argv[$i + 1]; $i++ }
+        }
+        $Opt['--machine'] | Should -Be 'bench-metaaudit'
+        $Opt['--dashboard'] | Should -Be 'workspace:case-warn-child-failed'
+        $Opt['--author-workspace'] | Should -Be 'case-warn-child-failed'
+        $Opt['--message-id'] | Should -Match '^metaaudit-bench-metaaudit-\d{8}-\d{6}$'
+        $Calls[0].content | Should -Match '^\[WARN\] bench-metaaudit:case-warn-child-failed -- meta-audit: verdict CHILD-FAILED -- child exit code: 5 -- log: '
+        $Calls[0].content | Should -BeLike "*$($r.LogPath)*"
+        $Calls[0].content | Should -Match '\(#5734\)'
+        $r.Log | Should -Match 'Post #5734: \[WARN\] poste sur le dashboard workspace:case-warn-child-failed \(messageId metaaudit-bench-metaaudit-\d{8}-\d{6}\)'
+        $r.Log | Should -Not -Match 'NON envoye'
+        $r.Log | Should -Match 'Verdict: CHILD-FAILED .*\(exit code enfant: 5\)'
+        $r.Log | Should -Match '=== META-AUDIT FAILED \(child exit 5\) ==='
+    }
+
+    It '#5734 REPORT-UNCONFIRMED : meme [WARN] poste par le lanceur (enfant 0 sans rapport), exit 3 inchange' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'warn-unconfirmed' -FakeCli
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'dashboard-read-only'
         $r.ExitCode | Should -Be 3
-        $ReportFile = Get-ChildItem -LiteralPath (Join-Path $Shared 'messages\outbox') -Filter 'msg-*-meta-audit.json' | Select-Object -First 1
-        $ReportFile | Should -Not -BeNullOrEmpty
-        $Report = Get-Content -LiteralPath $ReportFile.FullName -Raw | ConvertFrom-Json
-        $Report.priority | Should -Be 'HIGH'
-        $r.Log | Should -Match 'Envoi rapport RooSync'
-        $r.Log | Should -Match 'Rapport RooSync envoye: .*priorite HIGH'
-        $r.Log | Should -Not -Match 'RAPPORT-ROOSYNC-NON-ENVOYE'
-        $Report.body | Should -Match '\*\*Verdict:\*\* REPORT-UNCONFIRMED - === META-AUDIT REPORT-UNCONFIRMED === \(exit code enfant: 0\)'
-    }
-
-    It 'le rapport RooSync sortant porte le verdict: SUCCESS -> priorite LOW (inchangee)' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-success'
-        $Shared = Join-Path $Bench.CaseDir 'shared'
-        New-Item -ItemType Directory -Path (Join-Path $Shared 'messages\outbox') -Force | Out-Null
-        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
-        $r.ExitCode | Should -Be 0
-        $ReportFile = Get-ChildItem -LiteralPath (Join-Path $Shared 'messages\outbox') -Filter 'msg-*-meta-audit.json' | Select-Object -First 1
-        $ReportFile | Should -Not -BeNullOrEmpty
-        $Report = Get-Content -LiteralPath $ReportFile.FullName -Raw | ConvertFrom-Json
-        $Report.priority | Should -Be 'LOW'
-        $r.Log | Should -Match 'Rapport RooSync envoye: .*priorite LOW'
-        $r.Log | Should -Not -Match 'RAPPORT-ROOSYNC-NON-ENVOYE'
-        $Report.body | Should -Match '\*\*Verdict:\*\* SUCCESS - === META-AUDIT SUCCESS ==='
-    }
-
-    # #5734 : un saut du rapport RooSync dit ce que le verdict a etabli, rien de plus — la ligne
-    # ne nomme un canal que si le verdict le confirme, et passe en ERROR sinon.
-    It 'outbox absente (#5734), append dashboard confirme : WARN + canal effectif + marqueur, sans annonce Envoi, exit 0 inchange, aucun fichier ecrit' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent'
-        $Shared = Join-Path $Bench.CaseDir 'shared'
-        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
-        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
-        $r.ExitCode | Should -Be 0
-        $r.Log | Should -Not -Match 'Envoi rapport RooSync'
-        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: outbox introuvable \('
-        $r.Log | Should -Match 'canal effectif: post dashboard workspace \(append confirme\)'
-        $r.Log | Should -Not -Match 'Rapport RooSync envoye:'
-        $r.Log | Should -Match 'Verdict: SUCCESS .*\(exit code enfant: 0\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
-        $r.Log | Should -Match '=== META-AUDIT SUCCESS ==='
-        @(Get-ChildItem -LiteralPath $Shared -Recurse -Filter 'msg-*-meta-audit.json').Count | Should -Be 0
-    }
-
-    It 'outbox absente (#5734), SUCCESS par [FALLBACK] : WARN + canal de repli machine-local, exit 0 inchange' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent-fallback'
-        $Shared = Join-Path $Bench.CaseDir 'shared'
-        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
-        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'fresh-fallback' -SharedPath $Shared
-        $r.ExitCode | Should -Be 0
-        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: outbox introuvable \(.*canal de repli: fichier machine-local META-INTERCOM'
-        $r.Log | Should -Not -Match 'canal effectif'
-        $r.Log | Should -Match 'Verdict: SUCCESS .*\[FALLBACK\] frais de ce run .*\(exit code enfant: 0\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
-    }
-
-    It 'outbox absente (#5734), REPORT-UNCONFIRMED : ERROR "aucun canal confirme", pas de canal effectif annonce, exit 3 inchange' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent-unconfirmed'
-        $Shared = Join-Path $Bench.CaseDir 'shared'
-        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
-        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'rsm-call-only' -SharedPath $Shared
-        $r.ExitCode | Should -Be 3
-        $r.Log | Should -Match '\[ERROR\] Rapport RooSync NON envoye: outbox introuvable \(.*aucun canal confirme \(verdict REPORT-UNCONFIRMED\)'
-        $r.Log | Should -Not -Match 'canal effectif'
-        $r.Log | Should -Not -Match '\[WARN\] Rapport RooSync NON envoye'
-        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED .*\(exit code enfant: 0\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
+        $Calls = @(Get-FakeCliCalls -Path $Bench.CliCalls)
+        $Calls.Count | Should -Be 1
+        (@($Calls[0].argv) -join ' ') | Should -Match '--machine bench-metaaudit --dashboard workspace:case-warn-unconfirmed --message-id metaaudit-bench-metaaudit-\d{8}-\d{6} --author-workspace case-warn-unconfirmed --content-file'
+        $Calls[0].content | Should -Match '^\[WARN\] bench-metaaudit:case-warn-unconfirmed -- meta-audit: verdict REPORT-UNCONFIRMED -- child exit code: 0 -- log: '
+        $r.Log | Should -Match '\[INFO\] Post #5734: \[WARN\] poste sur le dashboard workspace:case-warn-unconfirmed'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
         $r.Log | Should -Match '=== META-AUDIT REPORT-UNCONFIRMED ==='
     }
 
-    It 'outbox absente (#5734), CHILD-FAILED : ERROR "aucun canal confirme", exit 1 inchange' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-absent-child-failed'
-        $Shared = Join-Path $Bench.CaseDir 'shared'
-        New-Item -ItemType Directory -Path $Shared -Force | Out-Null
-        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'child-exit5-append' -SharedPath $Shared
-        $r.ExitCode | Should -Be 1
-        $r.Log | Should -Match '\[ERROR\] Rapport RooSync NON envoye: .*aucun canal confirme \(verdict CHILD-FAILED\)'
-        $r.Log | Should -Not -Match 'canal effectif'
-        $r.Log | Should -Match 'Verdict: CHILD-FAILED .*\(exit code enfant: 5\) \[RAPPORT-ROOSYNC-NON-ENVOYE\]'
+    It '#5734 SUCCESS : rien n est poste, le rapport du tir est deja au dashboard (CLI present, jamais appele)' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'warn-success-silent' -FakeCli
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok'
+        $r.ExitCode | Should -Be 0
+        Test-Path -LiteralPath $Bench.CliCalls | Should -Be $false
+        $r.Log | Should -Not -Match 'Post #5734'
+        $r.Log | Should -Match 'Verdict: SUCCESS'
+        $r.Log | Should -Match '=== META-AUDIT SUCCESS ==='
     }
 
-    It 'racine partagee absente (#5734) : le motif nomme la racine, pas l outbox' {
-        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'shared-root-absent'
-        $Shared = Join-Path $Bench.CaseDir 'shared-never-created'
+    It '#5734 post refuse par le CLI (exit 1) : ligne ERROR avec le code et la cause, verdict et code de sortie inchanges' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'warn-post-failed' -FakeCli
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'child-exit5-append' -CliExit 1
+        $r.ExitCode | Should -Be 1
+        @(Get-FakeCliCalls -Path $Bench.CliCalls).Count | Should -Be 1
+        $r.Log | Should -Match '\[ERROR\] Post #5734 NON envoye: CLI exit 1 - ERREUR: fake CLI forced exit 1'
+        $r.Log | Should -Not -Match 'Post #5734: \[WARN\] poste'
+        $r.Log | Should -Match 'Verdict: CHILD-FAILED .*\(exit code enfant: 5\)'
+        $r.Log | Should -Match '=== META-AUDIT FAILED \(child exit 5\) ==='
+    }
+
+    It '#5734 CLI introuvable : ligne ERROR qui nomme le chemin, verdict et code de sortie inchanges' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'warn-cli-absent'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'dashboard-read-only'
+        $r.ExitCode | Should -Be 3
+        $r.Log | Should -Match '\[ERROR\] Post #5734 NON envoye: CLI introuvable \('
+        $r.Log | Should -Match 'rsm-dashboard-append\.mjs'
+        $r.Log | Should -Not -Match 'Post #5734: \[WARN\] poste'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED .*\(exit code enfant: 0\)'
+        $r.Log | Should -Match '=== META-AUDIT REPORT-UNCONFIRMED ==='
+    }
+
+    It '#5734 temoin : une outbox existante sous ROOSYNC_SHARED_PATH ne recoit plus aucun rapport ; ni log RooSync, ni marqueur de #5739' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'outbox-gone' -FakeCli
+        $Shared = Join-Path $Bench.CaseDir 'shared'
+        New-Item -ItemType Directory -Path (Join-Path $Shared 'messages\outbox') -Force | Out-Null
         $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok' -SharedPath $Shared
         $r.ExitCode | Should -Be 0
-        $r.Log | Should -Match '\[WARN\] Rapport RooSync NON envoye: racine partagee absente \('
-        $r.Log | Should -Not -Match 'outbox introuvable'
+        @(Get-ChildItem -LiteralPath $Shared -Recurse -File).Count | Should -Be 0
+        $r.Log | Should -Not -Match 'Rapport RooSync'
+        $r.Log | Should -Not -Match 'RAPPORT-ROOSYNC-NON-ENVOYE'
+        $r.Log | Should -Not -Match 'Post #5734'
+        Test-Path -LiteralPath $Bench.CliCalls | Should -Be $false
     }
 
     It 'enfant 0 avec un appel MCP qui n est pas un append (roosync_search) -> REPORT-UNCONFIRMED, exit 3' {
