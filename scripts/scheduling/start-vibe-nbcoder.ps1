@@ -47,6 +47,7 @@ param(
     [int]$Port = 8391,
     [int]$UsageAttempts = 2,
     [int]$UsageRetryPauseS = 15,
+    [int]$UsageFallbackMin = 60,
     [int]$LaunchGapS = 60,
     [string]$AcpDriver,     # ACP client asked for /usage; default: the copy beside this script
     [switch]$DryRun
@@ -151,6 +152,25 @@ if (Test-Path "$CoursIA/.git") {
     if ($stale) { $hold += $stale }
     elseif ($DryRun) { Write-Tick 'DRY-RUN: the CoursIA clone would be moved to origin/main' }
 } else { $hold += 'the CoursIA clone is not a git clone' }
+# The plan the client read last, with the time it read it. A probe that cannot answer must not
+# hold the whole production: three ticks in a row held every launch on an unreadable plan
+# (28/12, 07:36Z, 07:51Z, 08:36Z). The reading is used only while it is fresh
+# (-UsageFallbackMin) and only below a margin of the cap, because the true plan is never lower
+# than the one we read.
+function Get-CachedPlan {
+    $f = "$StateDir/plan.json"
+    if (-not (Test-Path $f)) { return $null }
+    try { $c = Get-Content $f -Raw | ConvertFrom-Json } catch { return $null }
+    if (-not $c -or -not $c.pct) { return $null }
+    $age = [int]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$c.epoch)
+    if ($age -lt 0 -or $age -gt ($UsageFallbackMin * 60)) { return $null }
+    return @{ pct = [int]$c.pct; ageMin = [int]($age / 60) }
+}
+function Save-CachedPlan([int]$Value) {
+    $payload = '{"pct":' + $Value + ',"epoch":' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + '}'
+    [System.IO.File]::WriteAllText("$StateDir/plan.json", $payload, [System.Text.UTF8Encoding]::new($false))
+}
+
 # /usage is answered by the client itself: no model call. Asked again while it stays unreadable
 # (a start that answers in 19 s by hand did not answer in the driver's 120 s under load).
 $pct = '?'
@@ -160,6 +180,7 @@ for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
         '--prompt', '/usage', '--timeout', '90')
     if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
         $pct = [int]$Matches[1]
+        Save-CachedPlan $pct
         if ($pct -ge $MaxPlanPct) { $hold += "plan used at $pct % >= $MaxPlanPct" }
         break
     }
@@ -169,7 +190,15 @@ for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
     if ($attempt -lt $UsageAttempts) {
         Write-Tick "usage attempt $attempt/$UsageAttempts unreadable: $why"
         Start-Sleep -Seconds $UsageRetryPauseS
-    } else { $hold += "plan usage not readable: $why" }
+    } else {
+        # the plan we read last, while it is fresh: the production does not stop because the
+        # client could not answer (28/12: three ticks held every launch on an unreadable plan)
+        $cached = Get-CachedPlan
+        if ($cached -and $cached.pct -lt ($MaxPlanPct - 5)) {
+            $pct = $cached.pct
+            Write-Tick "plan $pct % (read $($cached.ageMin) min ago, the client stayed silent)"
+        } else { $hold += "plan usage not readable: $why" }
+    }
 }
 
 # 3. one reconciliation pass

@@ -205,6 +205,38 @@ Describe 'start-vibe-nbcoder' {
         $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
     }
 
+    # 28/12, 07:36Z, 07:51Z, 08:36Z: three ticks in a row held every launch because the client
+    # could not answer, then answered by hand. The plan read last, while it is fresh, keeps the
+    # production alive: it is never lower than the true plan, and it is refused near the cap.
+    It 'keeps the plan it read last while the client stays silent' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        # the client goes silent: the plan of the last reading stands
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import sys
+print('INITIALIZE_FAILED: null')
+'@
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'plan 54 % \(read 0 min ago, the client stayed silent\)'
+        $r.out | Should -Not -Match '--stop-file'
+    }
+
+    # a plan read long ago, or a plan near the cap, is not a plan to build on
+    It 'refuses a plan read long ago' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        $cached = Get-Content "$($script:root)/state/plan.json" -Raw | ConvertFrom-Json
+        $cached.epoch = $cached.epoch - (2 * 3600)
+        Set-Content "$($script:root)/state/plan.json" ($cached | ConvertTo-Json -Compress)
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import sys
+print('INITIALIZE_FAILED: null')
+'@
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'HELD \(plan usage not readable: INITIALIZE_FAILED: null\)'
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+    }
+
     # 28/12, 07:28Z: five grains left in one tick, their checkouts together starved the reseal of
     # every grain that finished meanwhile, and three approved builds were lost at 900 s.
     It 'lets one tick launch at most one grain, unless the gap is cancelled' {
