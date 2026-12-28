@@ -10,16 +10,30 @@ BeforeAll {
     # the task launches the tick with powershell.exe (5.1): on Windows the stand-in tick runs there
     $script:winps = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { (Get-Command powershell.exe).Source } else { $script:shell }
 
+    # a client that stays silent on its first /usage call: answers the plan on the following one
+    $script:silentOnce = @'
+import os, sys
+marker = sys.argv[0] + '.asked'
+if os.path.exists(marker):
+    print('answer: Vibe plan: 54% used, resets on 1 Jan 2027.')
+else:
+    open(marker, 'w').close()
+    print('INITIALIZE_FAILED: null')
+'@
+
+    # -Driver replaces the stand-in client driver (the test of a plan read twice needs one that counts)
     function New-Checkout([string]$Usage = 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.', [int]$SchedulerExit = 0,
-        [switch]$UsageStderr, [switch]$SchedulerStderr) {
+        [switch]$UsageStderr, [switch]$SchedulerStderr, [string]$Driver) {
         $root = Join-Path ([System.IO.Path]::GetTempPath()) ("nbcoder-tick-" + [guid]::NewGuid().ToString('N'))
         $harness = "$root/mcps/internal/servers/sk-agent/harness/nb_coder"
         $null = New-Item -ItemType Directory -Force $harness, "$root/scripts/scheduling", "$root/state", "$root/coursia"
         $sched = @('import sys') + @(if ($SchedulerStderr) { "sys.stderr.write('scheduler warning\n')" }) +
             @("print('SCHED', ' '.join(sys.argv[1:]))", "sys.exit($SchedulerExit)")
         Set-Content "$harness/nb_coder_scheduler.py" $sched
-        $driver = @('import sys') + @(if ($UsageStderr) { "sys.stderr.write('usage driver warning\n')" }) + @("print('$Usage')")
-        Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" $driver
+        # not $driver: PowerShell variable names ignore case, and -Driver is a [string] parameter
+        $driverLines = @('import sys') + @(if ($UsageStderr) { "sys.stderr.write('usage driver warning\n')" }) + @("print('$Usage')")
+        if ($Driver) { Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" $Driver }
+        else { Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" $driverLines }
         Set-Content "$root/state/queue.jsonl" '{"issue":1,"notebook":"a-Rust.ipynb"}'
         git init -q "$root/coursia"
         return $root
@@ -109,7 +123,7 @@ Describe 'start-vibe-nbcoder' {
     It 'holds new launches but still runs the pass when <Case>' -ForEach @(
         @{ Case = 'the STOP file exists'; Usage = 'plan: 10% used'; Stop = $true; More = @(); Why = 'STOP file' }
         @{ Case = 'the plan is nearly spent'; Usage = 'plan: 97% used'; Stop = $false; More = @(); Why = 'plan used at 97 %' }
-        @{ Case = 'the plan cannot be read'; Usage = 'no answer'; Stop = $false; More = @(); Why = 'plan usage not readable' }
+        @{ Case = 'the plan cannot be read'; Usage = 'no answer'; Stop = $false; More = @('-UsageRetryPauseS', '0'); Why = 'plan usage not readable' }
         @{ Case = 'the disk is short'; Usage = 'plan: 10% used'; Stop = $false; More = @('-MinFreeGB', '99999999'); Why = 'GB free <' }
     ) {
         $script:root = New-Checkout -Usage $Usage
@@ -152,15 +166,42 @@ Describe 'start-vibe-nbcoder' {
 
     It 'names what the usage driver said when the plan cannot be read, its error first' {
         $script:root = New-Checkout -Usage 'no answer' -UsageStderr
-        $r = Invoke-Tick $script:root -Shell $script:winps
+        $r = Invoke-Tick $script:root -Shell $script:winps -More @('-UsageRetryPauseS', '0')
         $r.out | Should -Match 'HELD \(plan usage not readable: usage driver warning no answer'
+    }
+
+    # 28/12, 07:36Z and 07:51Z: under load the client did not answer /usage in the driver's 120 s
+    # twice in a row, and by hand it answered in 19 s. Both ticks held their launches.
+    It 'asks for the plan again when the client stays silent once' {
+        $script:root = New-Checkout -Driver $script:silentOnce
+        $r = Invoke-Tick $script:root -More @('-UsageRetryPauseS', '0')
+        $r.rc | Should -Be 0
+        $r.out | Should -Match 'usage attempt 1/2 unreadable: INITIALIZE_FAILED: null'
+        $r.out | Should -Match 'plan 54 %'
+        $r.out | Should -Not -Match '--stop-file'
+    }
+
+    It 'holds the launches when the plan is still unreadable on the last attempt' {
+        $script:root = New-Checkout -Driver $script:silentOnce
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Not -Match 'usage attempt'
+        $r.out | Should -Match 'HELD \(plan usage not readable: INITIALIZE_FAILED: null\)'
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+    }
+
+    # 28/12, 07:28Z: five grains left in one tick, their checkouts together starved the reseal of
+    # every grain that finished meanwhile, and three approved builds were lost at 900 s.
+    It 'lets one tick launch at most one grain, unless the gap is cancelled' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match '--once .*--launch-gap-s 60'
+        (Invoke-Tick $script:root -More @('-LaunchGapS', '0')).out | Should -Not -Match '--launch-gap-s'
     }
 
     It 'leaves one line in the log and exit 1 when the tick itself fails' {
         # a directory where the tick writes the reasons that hold its launches: the write fails
         $script:root = New-Checkout -Usage 'no answer'
         $null = New-Item -ItemType Directory "$($script:root)/state/HOLD"
-        $r = Invoke-Tick $script:root -Shell $script:winps
+        $r = Invoke-Tick $script:root -Shell $script:winps -More @('-UsageRetryPauseS', '0')
         $r.rc | Should -Be 1
         $r.out | Should -Match 'TICK FAILED at line \d+: \S'
         $r.out | Should -Not -Match 'SCHED'

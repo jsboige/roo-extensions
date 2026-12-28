@@ -18,6 +18,11 @@
     (not a git clone, local changes, fetch or switch failed). The reason carries what git said.
     Grains in flight always go on, and the scheduler still collects their results.
 
+    The plan is read up to -UsageAttempts times (pause -UsageRetryPauseS between tries): a client
+    that stays silent once under load must not hold a whole tick. -LaunchGapS hands the scheduler
+    --launch-gap-s so one tick launches at most one grain: a burst of checkouts starves the reseal
+    of every grain that finishes meanwhile.
+
     Exit codes: 0 = tick done; 1 = the tick stopped early, on a precondition of the seat or on an
     uncaught error (both leave a line in the log); otherwise the scheduler's own code.
 
@@ -40,6 +45,9 @@ param(
     [int]$MinFreeGB = 300,
     [int]$MaxPlanPct = 97,
     [int]$Port = 8391,
+    [int]$UsageAttempts = 2,
+    [int]$UsageRetryPauseS = 15,
+    [int]$LaunchGapS = 60,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -138,17 +146,25 @@ if (Test-Path "$CoursIA/.git") {
     if ($stale) { $hold += $stale }
     elseif ($DryRun) { Write-Tick 'DRY-RUN: the CoursIA clone would be moved to origin/main' }
 } else { $hold += 'the CoursIA clone is not a git clone' }
-# /usage is answered by the client itself: no model call
-$usage = Invoke-Native $python @('-X', 'utf8', "$repo/scripts/scheduling/vibe-acp-driver.py", '--cwd', $CoursIA,
-    '--prompt', '/usage', '--timeout', '90')
-if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
-    $pct = [int]$Matches[1]
-    if ($pct -ge $MaxPlanPct) { $hold += "plan used at $pct % >= $MaxPlanPct" }
-} else {
+# /usage is answered by the client itself: no model call. Asked again while it stays unreadable
+# (a start that answers in 19 s by hand did not answer in the driver's 120 s under load).
+$pct = '?'
+$usage = $null
+for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
+    $usage = Invoke-Native $python @('-X', 'utf8', "$repo/scripts/scheduling/vibe-acp-driver.py", '--cwd', $CoursIA,
+        '--prompt', '/usage', '--timeout', '90')
+    if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
+        $pct = [int]$Matches[1]
+        if ($pct -ge $MaxPlanPct) { $hold += "plan used at $pct % >= $MaxPlanPct" }
+        break
+    }
     # what the driver said instead of the plan, its error first
-    $pct = '?'
     $said = (@($usage.Err, $usage.Out) -join "`n") -split "`n"
-    $hold += "plan usage not readable: $(Get-Cause $said)"
+    $why = Get-Cause $said
+    if ($attempt -lt $UsageAttempts) {
+        Write-Tick "usage attempt $attempt/$UsageAttempts unreadable: $why"
+        Start-Sleep -Seconds $UsageRetryPauseS
+    } else { $hold += "plan usage not readable: $why" }
 }
 
 # 3. one reconciliation pass
@@ -167,6 +183,7 @@ $schedArgs = @('-X', 'utf8', $harness, '--queue', $queue, '--state-dir', $StateD
     '--gate-mode', 'off', '--max-active', $MaxActive, '--max-launch', $MaxLaunch, '--fresh-worktree',
     '--worktree-root', $WorktreeRoot, '--detach-drivers', '--once',
     '--intention', 'production Mistral Vibe par nb_coder (roo-extensions #5541)')
+if ($LaunchGapS -gt 0) { $schedArgs += @('--launch-gap-s', $LaunchGapS) }
 if ($hold) {
     # an existing STOP freezes launches; the scheduler reads another file when only this tick holds
     $holdFile = "$StateDir/HOLD"
