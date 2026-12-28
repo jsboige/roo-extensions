@@ -34,9 +34,10 @@ même sans nouveau message. Le cooldown retarde l'admission sans jeter cette rel
 
 Lancer un job n'est pas le terminer. Seul un job `Completed` qui porte le code de sortie du spawn
 libère le créneau : exit 0 acquitte la tête de file ; skip, échec et timeout la laissent non
-acquittée. Un job en échec ou sans marqueur de sortie **garde l'exclusion** et journalise une
-erreur de fin inconnue. À l'arrêt (`-Once`, sortie de boucle), le listener attend le worker en
-cours, sauf si sa fin est inconnue : il sort alors sans acquitter.
+acquittée. Un job en échec, sans marqueur de sortie ou dont l'arrêt de l'arbre n'est pas confirmé
+(code 125) **garde l'exclusion**, journalise une erreur et tente une alerte sur le dashboard machine.
+À l'arrêt (`-Once`, sortie de boucle), le listener attend le worker en cours, sauf si sa fin est
+inconnue : il sort alors sans acquitter.
 
 **Non validé** : l'arrêt forcé et le redémarrage alors qu'un processus enfant natif survit. Le
 verrou de spawn est fondé sur l'âge, ce n'est pas une preuve de vie de l'enfant.
@@ -79,12 +80,16 @@ lane est écartée jusqu'au boot suivant et le journal le dit.
   une fenêtre restaurée qui n'écrit que des métadonnées ne compte pas ;
 - un message du dashboard de cette lane, posté depuis le boot, avec `[REPRISE]` en tête de ligne.
 
-Le listener **ne tue pas** un cycle déjà lancé quand la lane cède : il se termine ou atteint son
-délai maximal. La consigne donnée au cycle lui demande de s'arrêter sans rien modifier s'il voit
-un `[REPRISE]` de sa lane.
+Chaque minute, le listener vérifie aussi la lane d'un cycle déjà lancé. Si elle reprend, il la
+marque comme ayant cédé et demande l'arrêt de ce seul cycle ; le worker vérifie son signal d'arrêt
+toutes les deux secondes. Si l'arrêt n'est pas confirmé, le listener conserve l'exclusion et le
+worker marque son verrou `UNCONFIRMED`, qui n'expire pas automatiquement. Si l'écriture du marqueur
+échoue, le journal le signale mais le verrou ordinaire peut expirer : l'exclusion après redémarrage
+n'est alors pas garantie. Un descendant détaché ne conservant pas les flux peut aussi échapper à la
+vérification ; avant toute relance, vérifier les processus concernés.
 
 **Fichier d'arrêt** : `<LockDir>/boot-cycle.stop` (défaut : `.claude/locks/`). Tant qu'il existe,
-rien n'est lancé, et le cycle en cours est tué dans les 2 s (exit 130).
+rien n'est lancé ; le worker détecte l'arrêt au prochain contrôle (toutes les 2 s) et tente de terminer l'arbre de processus. Une fin non confirmée conserve l'exclusion (exit 125).
 
 **Pas de cron** : le cycle est lancé avec `--disallowedTools CronCreate,CronDelete,ScheduleWakeup`.
 
@@ -92,7 +97,7 @@ rien n'est lancé, et le cycle en cours est tué dans les 2 s (exit 130).
 le dashboard machine, état dans `<LockDir>/boot-cycle-state.json` (remis à zéro à chaque boot).
 
 **Limites** : l'heure de boot est `LastBootUpTime`, qu'un arrêt avec démarrage rapide ne remet pas à
-zéro ; `pwsh` est requis ; la tâche élevée ne charge ce code qu'à son prochain démarrage.
+zéro ; le listener utilise `pwsh` s'il est disponible et sinon Windows PowerShell 5.1 ; la tâche élevée ne charge ce code qu'à son prochain démarrage.
 
 **Mesure** : la première ligne `Cycle 1 started at boot+<N>min` de chaque lane dans le journal donne
 le délai entre le boot et son premier cycle.

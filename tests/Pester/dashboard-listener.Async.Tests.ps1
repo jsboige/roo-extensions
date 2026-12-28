@@ -7,6 +7,7 @@ BeforeAll {
         Invoke-Expression $node.Extent.Text
     }
     function Write-Log { param($Level, $Message) }
+    function Write-MachineDashboardMessage { param($File, $Machine, $Content) $script:Notices += $Content; 'notice-id' }
     function Set-LastAck { param($Workspace, $Timestamp) $script:Ack = $Timestamp }
     function Remove-VibeAttempt { param($Timestamp) }
     function Invoke-ProcessWorkspace { param($Workspace) }
@@ -15,6 +16,7 @@ BeforeAll {
 Describe 'Nonblocking wake completion (production functions)' {
     BeforeEach {
         $script:Ack = $null
+        $script:Notices = @()
         $script:ActiveWake = $null
         $pending = @{}
         $Once = $false
@@ -58,6 +60,26 @@ Describe 'Nonblocking wake completion (production functions)' {
         }
     }
 
+    It 'captures the exit marker when the child <Case>' -ForEach @(
+        @{ Case = 'writes stderr'; Body = '[Console]::Error.WriteLine("child stderr"); exit 3'; Expected = 3 }
+        @{ Case = 'throws'; Body = 'throw "child failure"'; Expected = 1 }
+    ) {
+        $worker = Join-Path $TestDrive "worker-$Case.ps1"
+        [System.IO.File]::WriteAllText($worker, $Body)
+        $job = Start-WakeWorker (Get-Process -Id $PID).Path $worker @()
+        try {
+            $job | Wait-Job -Timeout 30 | Out-Null
+            $job.State | Should -Be 'Completed'
+            $result = @(Receive-Job $job -ErrorAction SilentlyContinue)
+            $markers = @($result | Where-Object { $null -ne $_.PSObject.Properties['WakeWorkerExitCode'] })
+            $markers.Count | Should -Be 1
+            $markers[0].WakeWorkerExitCode | Should -Be $Expected
+        } finally {
+            if ($job.State -eq 'Running') { Stop-Job $job }
+            Remove-Job $job -Force
+        }
+    }
+
     It 'does not acknowledge a completed wrapper without an exit marker' {
         $job = Start-Job { 'no child result' }
         $job | Wait-Job -Timeout 20 | Out-Null
@@ -66,11 +88,29 @@ Describe 'Nonblocking wake completion (production functions)' {
             Receive-WakeCompletion
             $script:Ack | Should -BeNullOrEmpty
             $script:ActiveWake.CompletionUnknown | Should -BeTrue
+            $script:Notices.Count | Should -Be 1
+            $script:Notices[0] | Should -Match 'one.*Completed'
+            Receive-WakeCompletion
+            $script:Notices.Count | Should -Be 1
             $script:ActiveWake.Job.Id | Should -Be $job.Id
             Mock Invoke-ProcessWorkspace { throw 'unknown child must retain exclusion' }
             $pending['two'] = [DateTime]::UtcNow
             Invoke-PendingWakeWorkspaces @('two')
             Should -Invoke Invoke-ProcessWorkspace -Times 0
+        } finally { Remove-Job $job; $script:ActiveWake = $null }
+    }
+
+    It 'retains exclusion when termination of the child tree is unconfirmed' {
+        $job = Start-Job { [pscustomobject]@{ WakeWorkerExitCode = 125 } }
+        $job | Wait-Job -Timeout 20 | Out-Null
+        $script:ActiveWake = @{ Job=$job; Workspace='one'; Timestamp='head'; IsVibe=$false; Remaining=0; ExitCode=$null }
+        try {
+            Receive-WakeCompletion
+            $script:ActiveWake.CompletionUnknown | Should -BeTrue
+            $script:Ack | Should -BeNullOrEmpty
+            $script:Notices.Count | Should -Be 1
+            Receive-WakeCompletion
+            $script:Notices.Count | Should -Be 1
         } finally { Remove-Job $job; $script:ActiveWake = $null }
     }
 

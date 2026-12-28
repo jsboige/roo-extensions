@@ -1290,7 +1290,9 @@ function Start-WakeWorker {
             [pscustomobject]@{ WakeWorkerExitCode = -2 }
             return
         }
-        & $hostCommand.Source -File $ScriptPath @ScriptArguments
+        # Native stderr is not a terminating job error on Windows PowerShell 5.1.
+        $ErrorActionPreference = 'Continue'
+        & $hostCommand.Source -File $ScriptPath @ScriptArguments 2>&1 | ForEach-Object { "$_" }
         if ($null -ne $LASTEXITCODE) {
             [pscustomobject]@{ WakeWorkerExitCode = $LASTEXITCODE }
         }
@@ -1317,10 +1319,17 @@ function Receive-WakeCompletion {
     if (-not $terminal) { return }
     # A dead wrapper does not prove its native child exited. Keep exclusion
     # fail-closed when completion evidence is missing; never launch a replacement.
-    if ($null -eq $active.ExitCode -or $job.State -ne 'Completed') {
+    if ($null -eq $active.ExitCode -or $active.ExitCode -eq 125 -or $job.State -ne 'Completed') {
         if (-not $active.ContainsKey('CompletionUnknown')) {
             $active.CompletionUnknown = $true
             Write-Log "ERROR" "[$($active.Workspace)] Worker completion unknown (job=$($job.State)); exclusion retained, no ACK or replacement."
+            try {
+                $notice = "[WARN][LISTENER] Fin du worker inconnue pour $($active.Workspace) (job=$($job.State)) ; exclusion maintenue, aucun réveil ne sera lancé."
+                $posted = Write-MachineDashboardMessage $MachineDashboardFile $HeartbeatMachineId $notice
+                if ($null -eq $posted) { Write-Log "WARN" "[$($active.Workspace)] Machine dashboard notice not posted." }
+            } catch {
+                Write-Log "WARN" "[$($active.Workspace)] Machine dashboard notice failed: $_"
+            }
         }
         return
     }

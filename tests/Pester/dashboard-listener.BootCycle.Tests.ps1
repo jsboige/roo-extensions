@@ -146,6 +146,21 @@ Describe 'Boot cycle tick' {
         $script:Notices[0] | Should -Match 'alpha : premier cycle'
     }
 
+    It 'signals only the active boot worker and yields its lane when a session returns' {
+        Invoke-BootCycleTick $script:Boot.AddMinutes(31)
+        $stop = $script:ActiveWake.LaneStopFile
+        $script:Started[0] | Should -Contain $stop
+        New-Turn $projects 'D:\Dev\alpha' ([DateTime]::UtcNow.AddMinutes(-5))
+        Invoke-BootCycleTick $script:Boot.AddMinutes(32)
+        $stop | Should -Exist
+        (Join-Path $lockDir 'boot-cycle.stop') | Should -Not -Exist
+        $script:ActiveWake.YieldRequested | Should -BeTrue
+        (Get-BootCycleLaneState 'alpha').yielded | Should -Match 'session abcdef12'
+        $script:ActiveWake = $null
+        Invoke-BootCycleTick $script:Boot.AddMinutes(33)
+        $script:Started[1] | Should -Contain 'beta'
+    }
+
     It 'leaves a lane held by a live session, also after a listener restart' {
         New-Turn $projects 'D:\Dev\alpha' ([DateTime]::UtcNow.AddMinutes(-5))
         Invoke-BootCycleTick $script:Boot.AddMinutes(31)
@@ -201,7 +216,7 @@ Describe 'Listener completion of a boot cycle' {
     }
 }
 
-Describe 'spawn-claude.ps1 against a fake claude' -Skip:(-not $IsWindows) {
+Describe 'spawn-claude.ps1 against a fake claude' -Skip:($env:OS -ne 'Windows_NT') {
     BeforeAll {
         # Isolated copy: the script derives its repo root (locks, .env pre-flight) from its own path.
         $script:Tree = Join-Path $TestDrive 'tree'
@@ -248,6 +263,15 @@ Describe 'spawn-claude.ps1 against a fake claude' -Skip:(-not $IsWindows) {
         (Get-Content (Join-Path $script:Tree 'bin/stdin.txt') -Raw) | Should -Match 'WAKE-CLAUDE'
     }
 
+    It 'kills the session when its lane stop file appears' {
+        $stop = Join-Path $script:Tree 'lane.stop'
+        New-Item -ItemType File -Path $stop -Force | Out-Null
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-Spawn 'ping -n 60 127.0.0.1 > nul' @('-BootCycle', '-LaneStopFile', $stop)
+        $r.Code | Should -Be 130 -Because $r.Out
+        $clock.Elapsed.TotalSeconds | Should -BeLessThan 40
+    }
+
     It 'kills the session when the stop file appears' {
         $stop = Join-Path $script:Tree 'boot-cycle.stop'
         New-Item -ItemType File -Path $stop -Force | Out-Null
@@ -256,9 +280,98 @@ Describe 'spawn-claude.ps1 against a fake claude' -Skip:(-not $IsWindows) {
         $r.Code | Should -Be 130 -Because $r.Out
         $clock.Elapsed.TotalSeconds | Should -BeLessThan 40
     }
+
+    It 'stops a running worker when the lane stop file appears' {
+        $ready = Join-Path $script:Tree 'bin/dynamic-ready'
+        $stop = Join-Path $script:Tree 'dynamic.stop'
+        $childScript = Join-Path $script:Tree 'bin/dynamic-child.ps1'
+        [System.IO.File]::WriteAllText($childScript, '[System.IO.File]::WriteAllText((Join-Path $PSScriptRoot "dynamic-ready"), "$PID"); Start-Sleep -Seconds 60')
+        $signal = Start-Job -ArgumentList $ready, $stop -ScriptBlock {
+            param($Ready, $Stop)
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while (-not (Test-Path -LiteralPath $Ready)) {
+                if ($clock.Elapsed.TotalSeconds -gt 20) { throw 'Worker did not start' }
+                Start-Sleep -Milliseconds 100
+            }
+            [System.IO.File]::WriteAllText($Stop, 'yield')
+        }
+        try {
+            $r = Invoke-Spawn 'powershell.exe -NoProfile -File "%~dp0dynamic-child.ps1"' @('-BootCycle', '-LaneStopFile', $stop, '-TimeoutMinutes', '1')
+            $signal | Wait-Job -Timeout 25 | Out-Null
+            $signal.State | Should -Be 'Completed'
+            $r.Code | Should -Be 130 -Because $r.Out
+            $childId = [int](Get-Content -LiteralPath $ready -Raw)
+            Get-Process -Id $childId -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        } finally {
+            Remove-Job $signal -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It 'retains a non-expiring lock when tree termination cannot be confirmed' {
+        # Inject failure only in the isolated script copy; never replace the system taskkill.
+        $spawn = Join-Path $script:Tree 'scripts/dashboard-scheduler/spawn-claude.ps1'
+        $original = [System.IO.File]::ReadAllText($spawn)
+        $injected = $original.Replace('$proc.Kill($true)', "throw 'injected kill failure'").Replace(
+            '& taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null', '$global:LASTEXITCODE = 1')
+        $injected | Should -Not -Be $original
+        $stop = Join-Path $script:Tree 'failure.stop'
+        $locks = Join-Path $script:Tree 'failure-locks'
+        New-Item -ItemType File -Path $stop -Force | Out-Null
+        try {
+            [System.IO.File]::WriteAllText($spawn, $injected, [System.Text.UTF8Encoding]::new($true))
+            $r = Invoke-Spawn 'ping -n 5 127.0.0.1 > nul' @('-BootCycle', '-LaneStopFile', $stop, '-LockDir', $locks)
+            $r.Code | Should -Be 125 -Because $r.Out
+            $lock = Join-Path $locks 'spawn-alpha.lock'
+            Get-Content $lock -Raw | Should -Match '^UNCONFIRMED\|'
+            (Get-Item $lock).LastWriteTime = (Get-Date).AddDays(-1)
+            $again = Invoke-Spawn 'exit /b 0' @('-LockDir', $locks, '-TimeoutMinutes', '1')
+            $again.Code | Should -Be 10 -Because $again.Out
+            Get-Content $lock -Raw | Should -Match '^UNCONFIRMED\|'
+        } finally {
+            [System.IO.File]::WriteAllText($spawn, $original)
+        }
+    }
+
+    It 'retains the lock if checking the output streams throws' {
+        $spawn = Join-Path $script:Tree 'scripts/dashboard-scheduler/spawn-claude.ps1'
+        $original = [System.IO.File]::ReadAllText($spawn)
+        $needle = '[System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 10000)'
+        $injected = $original.Replace($needle, '$(throw "injected stream failure")')
+        $injected | Should -Not -Be $original
+        $stop = Join-Path $script:Tree 'stream-failure.stop'
+        $locks = Join-Path $script:Tree 'stream-failure-locks'
+        New-Item -ItemType File -Path $stop -Force | Out-Null
+        try {
+            [System.IO.File]::WriteAllText($spawn, $injected, [System.Text.UTF8Encoding]::new($true))
+            $r = Invoke-Spawn 'ping -n 5 127.0.0.1 > nul' @('-BootCycle', '-LaneStopFile', $stop, '-LockDir', $locks)
+            $r.Code | Should -Be 125 -Because $r.Out
+            Get-Content (Join-Path $locks 'spawn-alpha.lock') -Raw | Should -Match '^UNCONFIRMED\|'
+        } finally {
+            [System.IO.File]::WriteAllText($spawn, $original)
+        }
+    }
+
+    It 'releases the lock when the worker already exited and its streams are closed' {
+        $spawn = Join-Path $script:Tree 'scripts/dashboard-scheduler/spawn-claude.ps1'
+        $original = [System.IO.File]::ReadAllText($spawn)
+        # Force the stop/exit race in the isolated copy: the worker exits during this wait.
+        $injected = $original.Replace('if ($proc.HasExited) {', 'if ($true) {')
+        $injected | Should -Not -Be $original
+        $stop = Join-Path $script:Tree 'natural-exit.stop'
+        $locks = Join-Path $script:Tree 'natural-exit-locks'
+        New-Item -ItemType File -Path $stop -Force | Out-Null
+        try {
+            [System.IO.File]::WriteAllText($spawn, $injected, [System.Text.UTF8Encoding]::new($true))
+            $r = Invoke-Spawn 'ping -n 5 127.0.0.1 > nul' @('-BootCycle', '-LaneStopFile', $stop, '-LockDir', $locks)
+            $r.Code | Should -Be 130 -Because $r.Out
+            Join-Path $locks 'spawn-alpha.lock' | Should -Not -Exist
+        } finally {
+            [System.IO.File]::WriteAllText($spawn, $original)
+        }
+    }
 }
 
-Describe 'Listener wiring (real script, dry run)' -Skip:(-not $IsWindows) {
+Describe 'Listener wiring (real script, dry run)' -Skip:($env:OS -ne 'Windows_NT') {
     It 'evaluates the boot cycle on a -Once -DryRun pass' {
         $tree = Join-Path $TestDrive 'live'
         foreach ($d in 'shared/dashboards', 'locks', 'home', 'lane') { New-Item -ItemType Directory -Path (Join-Path $tree $d) -Force | Out-Null }

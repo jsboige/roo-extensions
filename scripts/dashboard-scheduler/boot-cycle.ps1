@@ -236,7 +236,22 @@ function Send-BootCycleNotice([string]$StartedWorkspace, [int]$MinutesAfterBoot)
 # Called from the main loop. Starts at most one cycle, only when the worker slot is free.
 function Invoke-BootCycleTick([datetime]$NowUtc) {
     $bc = $script:BootCycle
-    if ($null -eq $bc -or $null -ne $script:ActiveWake) { return }
+    if ($null -eq $bc) { return }
+    if ($null -ne $script:ActiveWake) {
+        $active = $script:ActiveWake
+        if ($active.Kind -eq 'boot' -and -not $active.YieldRequested) {
+            $signal = Get-LaneLiveSignal $active.Workspace
+            if ($signal) {
+                # This signal is unique to this worker; do not stop any other lane.
+                [System.IO.File]::WriteAllText($active.LaneStopFile, 'yield')
+                $active.YieldRequested = $true
+                (Get-BootCycleLaneState $active.Workspace).yielded = $signal
+                Write-Log "INFO" "[boot-cycle] [$($active.Workspace)] Lane yielded; stopping active cycle: $signal."
+                Save-BootCycleState
+            }
+        }
+        return
+    }
     if (Test-Path -LiteralPath $bc.StopFile) {
         if (-not $bc.StopLogged) {
             $bc.StopLogged = $true
@@ -275,10 +290,11 @@ function Invoke-BootCycleTick([datetime]$NowUtc) {
     } | ConvertTo-Json -Depth 4
     [System.IO.File]::WriteAllText($payloadFile, $payload, [System.Text.UTF8Encoding]::new($false))
 
+    $laneStopFile = "$payloadFile.stop"
     $spawnArgs = @(
         "-Workspace", $ws, "-McpConfig", $bc.McpConfig, "-WorkspacePath", $wsPath,
         "-MessagePayloadFile", $payloadFile, "-TimeoutMinutes", [string]$lane.TimeoutMinutes,
-        "-BootCycle", "-StopFile", $bc.StopFile
+        "-BootCycle", "-StopFile", $bc.StopFile, "-LaneStopFile", $laneStopFile
     )
     if ($lane.Model) { $spawnArgs += @("-Model", $lane.Model) }
 
@@ -287,6 +303,7 @@ function Invoke-BootCycleTick([datetime]$NowUtc) {
     $job = Start-WakeWorker $psHost $bc.SpawnScript $spawnArgs
     $script:ActiveWake = @{
         Kind = 'boot'; Job = $job; Workspace = $ws; Timestamp = $null
+        LaneStopFile = $laneStopFile; YieldRequested = $false
         IsVibe = $false; Remaining = 0; ExitCode = $null
     }
     Write-Log "INFO" "[boot-cycle] [$ws] Cycle $($st.runs) started at boot+${minutes}min."

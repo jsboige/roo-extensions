@@ -91,7 +91,10 @@ param(
     [switch]$BootCycle,
 
     # Kill the session as soon as this file exists (boot-cycle stop switch).
-    [string]$StopFile = ""
+    [string]$StopFile = "",
+
+    # Per-worker stop signal when this boot cycle's lane resumes.
+    [string]$LaneStopFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -177,7 +180,18 @@ function ConvertFrom-JsonToDictionary {
 # ========== LOCK ==========
 
 if (Test-Path $lockFile) {
-    $lockAge = (Get-Date) - (Get-Item $lockFile).LastWriteTime
+    # Unknown termination must not become stale merely because time has passed.
+    try {
+        $lockContent = Get-Content -LiteralPath $lockFile -Raw -ErrorAction Stop
+        $lockAge = (Get-Date) - (Get-Item -LiteralPath $lockFile -ErrorAction Stop).LastWriteTime
+    } catch {
+        Write-Log "WARN" "Could not inspect spawn lock; refusing this attempt: $_"
+        exit 10
+    }
+    if ($lockContent -match '^UNCONFIRMED\|') {
+        Write-Log "ERROR" "Worker termination is unconfirmed; refusing spawn until the lock is investigated: $lockFile"
+        exit 10
+    }
     if ($lockAge.TotalMinutes -lt ($TimeoutMinutes + 2)) {
         Write-Log "WARN" "Another spawn is in progress (lock age=$([Math]::Round($lockAge.TotalMinutes, 1))min). Aborting."
         exit 10
@@ -186,6 +200,7 @@ if (Test-Path $lockFile) {
     Remove-Item $lockFile -Force
 }
 
+$retainLock = $false
 try {
     "$PID|$(Get-Date -Format o)" | Set-Content -Path $lockFile -Encoding UTF8
 
@@ -446,25 +461,57 @@ Commence.
     $stderrTask = $proc.StandardError.ReadToEndAsync()
 
     $stopped = $false
-    if ([string]::IsNullOrEmpty($StopFile)) {
+    if ([string]::IsNullOrEmpty($StopFile) -and [string]::IsNullOrEmpty($LaneStopFile)) {
         $timedOut = -not $proc.WaitForExit($TimeoutMinutes * 60 * 1000)
     } else {
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $timedOut = $false
         while (-not $proc.WaitForExit(2000)) {
-            if (Test-Path -LiteralPath $StopFile) { $stopped = $true; break }
+            if ((-not [string]::IsNullOrEmpty($StopFile) -and (Test-Path -LiteralPath $StopFile)) -or
+                (-not [string]::IsNullOrEmpty($LaneStopFile) -and (Test-Path -LiteralPath $LaneStopFile))) { $stopped = $true; break }
             if ($clock.Elapsed.TotalMinutes -ge $TimeoutMinutes) { $timedOut = $true; break }
         }
     }
 
-    if ($stopped) {
-        Write-Log "WARN" "Stop file present ($StopFile). Killing process tree of $($proc.Id)."
-        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
-        $exitCode = 130
-    } elseif ($timedOut) {
-        Write-Log "ERROR" "Spawn timed out after ${TimeoutMinutes}min. Killing process $($proc.Id)."
-        try { $proc.Kill() } catch { }
-        $exitCode = 124  # conventional timeout code
+    if ($stopped -or $timedOut) {
+        $exitCode = if ($stopped) { 130 } else { 124 }
+        Write-Log "WARN" "Stopping worker process tree $($proc.Id) (stop=$stopped, timeout=$timedOut)."
+        # Default to retaining exclusion if any part of termination or stream draining throws.
+        $retainLock = $true
+        $killSucceeded = $false
+        try {
+            if ($proc.HasExited) {
+                $killSucceeded = $true
+            } else {
+                try {
+                    $proc.Kill($true)
+                    $killSucceeded = $true
+                } catch {
+                    # Windows PowerShell 5.1 lacks Kill(entireProcessTree).
+                    $oldPreference = $ErrorActionPreference
+                    try {
+                        $ErrorActionPreference = 'Continue'
+                        & taskkill.exe /PID $proc.Id /T /F 2>&1 | Out-Null
+                        $killSucceeded = ($LASTEXITCODE -eq 0)
+                    } finally {
+                        $ErrorActionPreference = $oldPreference
+                    }
+                    # It may have exited between the stop signal and taskkill.
+                    if (-not $killSucceeded -and $proc.HasExited) { $killSucceeded = $true }
+                }
+            }
+            # A parent exit alone is insufficient: descendants may still hold the pipes.
+            if ($killSucceeded -and $proc.WaitForExit(10000) -and
+                [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), 10000)) {
+                $retainLock = $false
+            }
+        } catch {
+            Write-Log "WARN" "Could not confirm worker termination: $_"
+        }
+        if ($retainLock) {
+            Write-Log "ERROR" "Worker termination unconfirmed; retaining exclusion for $Workspace."
+            exit 125
+        }
     } else {
         $exitCode = $proc.ExitCode
     }
@@ -552,7 +599,14 @@ Commence.
 
     exit $exitCode
 } finally {
-    if (Test-Path $lockFile) {
+    if ($retainLock) {
+        # Never expire this lock automatically: an unconfirmed descendant may survive.
+        try {
+            "UNCONFIRMED|$PID|$(Get-Date -Format o)" | Set-Content -LiteralPath $lockFile -Encoding UTF8
+        } catch {
+            Write-Log "ERROR" "Could not mark retained lock ${lockFile}: $_"
+        }
+    } elseif (Test-Path $lockFile) {
         Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
     }
     # #2004 Phase 2 cleanup: temp files written by listener + this script
