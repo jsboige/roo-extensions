@@ -5,6 +5,10 @@ least one modified version of the function it covers. The figure next to each
 function is the share of its modified versions that these tests detect.
 A failure means the behaviour changed: if that is what you wanted, update or
 delete the test. Generator: jsboige/jsboige-mcp-servers, servers/sk-agent/harness/unit_tests.
+
+Extended on 2026-12-28 for #5747: the blocks of locate, summarize_codebase,
+target_view and to_datetime were completed against the code of commit 4dba07b6,
+and every figure of this file was measured again on that commit.
 """
 
 import datetime
@@ -38,7 +42,7 @@ def _module_as_loaded():
     vars(mod).update(before)
 
 
-# locate: 9 of 12 modified versions detected
+# locate: 11 of 12 modified versions detected
 @pytest.fixture
 def root(tmp_path):
     return tmp_path / "root"
@@ -52,6 +56,17 @@ def test_locate_path_below_root_with_one_part(root):
 def test_locate_subagent_transcript_with_five_parts(root):
     path = root / "a" / "b" / "c" / "d" / "subagents" / "xyz.jsonl"
     assert mod.locate(path, root) == ("subagent", "d")
+
+
+def test_locate_subagent_transcript_with_exactly_three_parts(root):
+    path = root / "agent-1" / "subagents" / "xyz.jsonl"
+    assert mod.locate(path, root) == ("subagent", "agent-1")
+
+
+def test_locate_path_outside_the_root_is_read_from_the_path_itself(tmp_path):
+    root = tmp_path / "root"
+    path = tmp_path / "a" / "b" / "subagents" / "xyz.jsonl"
+    assert mod.locate(path, root) == ("subagent", "b")
 
 
 # not_served: 12 of 12 modified versions detected
@@ -114,7 +129,7 @@ def test_served_zero_requires_zero_count():
     assert mod.served_zero(record) is False
 
 
-# summarize_codebase: 39 of 40 modified versions detected
+# summarize_codebase: 40 of 40 modified versions detected
 def test_summarize_codebase_keeps_metadata_and_capped_message(tmp_path):
     obj = {
         "status": "ok",
@@ -217,7 +232,18 @@ def test_summarize_codebase_handles_variants_and_non_dict_results():
     ]
 
 
-# target_view: 37 of 40 modified versions detected
+def test_summarize_codebase_keeps_the_index_a_result_declares():
+    obj = {"results": [{"file_path": "p", "index": "supplement"}]}
+
+    result = mod.summarize_codebase(obj)
+
+    assert result["items"] == [
+        {"path": "p", "score": None, "relevance": None, "index": "supplement", "lines": None}
+    ]
+    assert result["n"] == 1
+
+
+# target_view: 40 of 40 modified versions detected
 def test_target_view_non_dict_input_returns_empty_view_and_match():
     view, match = mod.target_view("mcp__roo-state-manager__codebase_search", None)
 
@@ -282,6 +308,24 @@ def test_target_view_powershell_keeps_an_empty_command():
     assert match == {"file": None, "glob_tail": None, "task": None, "command": ""}
 
 
+def test_target_view_file_tools_name_the_file_and_match_on_it():
+    view, match = mod.target_view(
+        "mcp__roo-state-manager__Read", {"file_path": "src/a.py", "command": "ignored"}
+    )
+
+    assert view == {"tool": "Read", "target": "file=src/a.py"}
+    assert match == {"file": "src/a.py", "glob_tail": None, "task": None, "command": None}
+
+
+def test_target_view_file_tools_read_the_notebook_path_when_there_is_no_file():
+    view, match = mod.target_view(
+        "mcp__roo-state-manager__NotebookEdit", {"notebook_path": "nb/c.ipynb", "file_path": ""}
+    )
+
+    assert view == {"tool": "NotebookEdit", "target": "file=nb/c.ipynb"}
+    assert match["file"] == "nb/c.ipynb"
+
+
 # text_of: 9 of 9 modified versions detected
 def test_text_of_empty_string():
     assert mod.text_of("") == ""
@@ -315,7 +359,7 @@ def test_text_of_non_string_non_list_returns_empty(content, expected):
     assert mod.text_of(content) == expected
 
 
-# to_datetime: 8 of 9 modified versions detected
+# to_datetime: 9 of 9 modified versions detected
 @pytest.fixture
 def utc():
     return datetime.timezone.utc
@@ -330,3 +374,8 @@ def test_to_datetime_handles_z_suffix_and_whitespace():
 def test_to_datetime_handles_offset_without_colon(utc):
     moment = datetime.datetime(2024, 2, 1, 3, 4, 5)
     assert mod.to_datetime("2024-02-01T03:04:05+0130") == (moment - datetime.timedelta(hours=1, minutes=30)).replace(tzinfo=utc)
+
+
+def test_to_datetime_reads_a_day_alone_followed_by_z(utc):
+    assert mod.to_datetime("2024-02-01Z") == datetime.datetime(2024, 2, 1, tzinfo=utc)
+    assert mod.to_datetime("2024-02-01z") == datetime.datetime(2024, 2, 1, tzinfo=utc)
