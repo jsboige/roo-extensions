@@ -7,27 +7,52 @@ BeforeAll {
     $script:tick = (Resolve-Path "$PSScriptRoot/../../scheduling/start-vibe-nbcoder.ps1").Path
     $script:shell = (Get-Process -Id $PID).Path
 
-    function New-Checkout([string]$Usage = 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.', [int]$SchedulerExit = 0) {
+    # the task launches the tick with powershell.exe (5.1): on Windows the stand-in tick runs there
+    $script:winps = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { (Get-Command powershell.exe).Source } else { $script:shell }
+
+    # a client that stays silent on its first /usage call: answers the plan on the following one
+    $script:silentOnce = @'
+import os, sys
+marker = sys.argv[0] + '.asked'
+if os.path.exists(marker):
+    print('answer: Vibe plan: 54% used, resets on 1 Jan 2027.')
+else:
+    open(marker, 'w').close()
+    print('INITIALIZE_FAILED: null')
+'@
+
+    # -Driver replaces the stand-in client driver (the test of a plan read twice needs one that counts)
+    function New-Checkout([string]$Usage = 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.', [int]$SchedulerExit = 0,
+        [switch]$UsageStderr, [switch]$SchedulerStderr, [string]$Driver) {
         $root = Join-Path ([System.IO.Path]::GetTempPath()) ("nbcoder-tick-" + [guid]::NewGuid().ToString('N'))
         $harness = "$root/mcps/internal/servers/sk-agent/harness/nb_coder"
         $null = New-Item -ItemType Directory -Force $harness, "$root/scripts/scheduling", "$root/state", "$root/coursia"
-        Set-Content "$harness/nb_coder_scheduler.py" "import sys`nprint('SCHED', ' '.join(sys.argv[1:]))`nsys.exit($SchedulerExit)"
-        Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" "print('$Usage')"
+        $sched = @('import sys') + @(if ($SchedulerStderr) { "sys.stderr.write('scheduler warning\n')" }) +
+            @("print('SCHED', ' '.join(sys.argv[1:]))", "sys.exit($SchedulerExit)")
+        Set-Content "$harness/nb_coder_scheduler.py" $sched
+        # not $driver: PowerShell variable names ignore case, and -Driver is a [string] parameter
+        $driverLines = @('import sys') + @(if ($UsageStderr) { "sys.stderr.write('usage driver warning\n')" }) + @("print('$Usage')")
+        if ($Driver) { Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" $Driver }
+        else { Set-Content "$root/scripts/scheduling/vibe-acp-driver.py" $driverLines }
         Set-Content "$root/state/queue.jsonl" '{"issue":1,"notebook":"a-Rust.ipynb"}'
         git init -q "$root/coursia"
         return $root
     }
 
-    function Invoke-Tick([string]$Root, [string[]]$More = @()) {
-        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
-            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun @More 2>&1 | Out-String
+    # -AcpDriver: the tick's default is the driver beside the script (the real one, once it runs
+    # from the checkout); the stand-in stands in its own throw-away checkout
+    function Invoke-Tick([string]$Root, [string[]]$More = @(), [string]$Shell = $script:shell) {
+        $out = & $Shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
+            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun `
+            -AcpDriver "$Root/scripts/scheduling/vibe-acp-driver.py" @More 2>&1 | Out-String
         return @{ rc = $LASTEXITCODE; out = $out }
     }
 
     # a real tick: a stand-in answers /health, so no bridge is started
     function Invoke-RealTick([string]$Root) {
         $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
-            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port $script:port 2>&1 | Out-String
+            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port $script:port `
+            -AcpDriver "$Root/scripts/scheduling/vibe-acp-driver.py" 2>&1 | Out-String
         return @{ rc = $LASTEXITCODE; out = $out }
     }
 
@@ -102,13 +127,14 @@ Describe 'start-vibe-nbcoder' {
     It 'holds new launches but still runs the pass when <Case>' -ForEach @(
         @{ Case = 'the STOP file exists'; Usage = 'plan: 10% used'; Stop = $true; More = @(); Why = 'STOP file' }
         @{ Case = 'the plan is nearly spent'; Usage = 'plan: 97% used'; Stop = $false; More = @(); Why = 'plan used at 97 %' }
-        @{ Case = 'the plan cannot be read'; Usage = 'no answer'; Stop = $false; More = @(); Why = 'plan usage not readable' }
+        @{ Case = 'the plan cannot be read'; Usage = 'no answer'; Stop = $false; More = @('-UsageRetryPauseS', '0'); Why = 'plan usage not readable' }
         @{ Case = 'the disk is short'; Usage = 'plan: 10% used'; Stop = $false; More = @('-MinFreeGB', '99999999'); Why = 'GB free <' }
     ) {
         $script:root = New-Checkout -Usage $Usage
         if ($Stop) { Set-Content "$($script:root)/state/STOP" 'x' }
         $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $script:root `
             -StateDir "$($script:root)/state" -CoursIA "$($script:root)/coursia" -WorktreeRoot "$($script:root)/wt" -Port 1 -DryRun `
+            -AcpDriver "$($script:root)/scripts/scheduling/vibe-acp-driver.py" `
             @(if ($More) { $More } else { @('-MinFreeGB', '0') }) 2>&1 | Out-String
         $LASTEXITCODE | Should -Be 0
         $out | Should -Match ([regex]::Escape($Why))
@@ -125,9 +151,129 @@ Describe 'start-vibe-nbcoder' {
         $r.out | Should -Not -Match 'SCHED'
     }
 
+    # the driver named on the command line is a path the tick must find before it asks anything
+    It 'is blocked, and runs nothing, without its client driver' {
+        $script:root = New-Checkout
+        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $script:root `
+            -StateDir "$($script:root)/state" -CoursIA "$($script:root)/coursia" -WorktreeRoot "$($script:root)/wt" -MinFreeGB 0 -Port 1 -DryRun `
+            -AcpDriver "$($script:root)/gone/vibe-acp-driver.py" 2>&1 | Out-String
+        $LASTEXITCODE | Should -Be 1
+        $out | Should -Match 'BLOCKED: missing .*vibe-acp-driver.py'
+        $out | Should -Not -Match 'SCHED'
+    }
+
     It 'returns the code of the scheduler' {
         $script:root = New-Checkout -SchedulerExit 3
         (Invoke-Tick $script:root).rc | Should -Be 3
+    }
+
+    # 28/12, 04:51Z: under Stop, PS 5.1 turns the first stderr line of a redirected native command
+    # into a terminating error; the tick died at its /usage call, exit 1 and no line in the log.
+    It 'goes on to the pass when the usage driver and the scheduler write on stderr' {
+        $script:root = New-Checkout -UsageStderr -SchedulerStderr
+        $r = Invoke-Tick $script:root -Shell $script:winps
+        $r.rc | Should -Be 0
+        $r.out | Should -Match 'plan 54 %'
+        $r.out | Should -Match 'scheduler exit 0'
+        $r.out | Should -Match 'SCHED .*--claim --claim-late'
+        $r.out | Should -Match 'scheduler warning'
+        (Get-ChildItem "$($script:root)/state/tick-*.log").Count | Should -Be 1
+    }
+
+    It 'names what the usage driver said when the plan cannot be read, its error first' {
+        $script:root = New-Checkout -Usage 'no answer' -UsageStderr
+        $r = Invoke-Tick $script:root -Shell $script:winps -More @('-UsageRetryPauseS', '0')
+        $r.out | Should -Match 'HELD \(plan usage not readable: usage driver warning no answer'
+    }
+
+    # 28/12, 07:36Z and 07:51Z: under load the client did not answer /usage in the driver's 120 s
+    # twice in a row, and by hand it answered in 19 s. Both ticks held their launches.
+    It 'asks for the plan again when the client stays silent once' {
+        $script:root = New-Checkout -Driver $script:silentOnce
+        $r = Invoke-Tick $script:root -More @('-UsageRetryPauseS', '0')
+        $r.rc | Should -Be 0
+        $r.out | Should -Match 'usage attempt 1/2 unreadable: INITIALIZE_FAILED: null'
+        $r.out | Should -Match 'plan 54 %'
+        $r.out | Should -Not -Match '--stop-file'
+    }
+
+    It 'holds the launches when the plan is still unreadable on the last attempt' {
+        $script:root = New-Checkout -Driver $script:silentOnce
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Not -Match 'usage attempt'
+        $r.out | Should -Match 'HELD \(plan usage not readable: INITIALIZE_FAILED: null\)'
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+    }
+
+    # 28/12, 07:36Z, 07:51Z, 08:36Z: three ticks in a row held every launch because the client
+    # could not answer, then answered by hand. The plan read last, while it is fresh, keeps the
+    # production alive: it is never lower than the true plan, and it is refused near the cap.
+    # 09:36Z: the passage that waits for the client ran 17 min and the 09:51Z passage was
+    # REFUSED (the task refuses a second instance), so a fresh reading is not asked again.
+    It 'does not ask the client again while its last reading is fresh' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import os, sys
+open(os.path.join(os.path.dirname(sys.argv[0]), 'asked'), 'w').close()
+print('INITIALIZE_FAILED: null')
+'@
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'plan 54 % \(read 0 min ago, the client was not asked\)'
+        $r.out | Should -Not -Match '--stop-file'
+        Test-Path "$($script:root)/scripts/scheduling/asked" | Should -BeFalse
+    }
+
+    # a reading close to the cap is asked again at once: the gate has to stay sharp there
+    It 'asks the client again when the reading comes close to the cap' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import os, sys
+open(os.path.join(os.path.dirname(sys.argv[0]), 'asked'), 'w').close()
+print('INITIALIZE_FAILED: null')
+'@
+        $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60
+        Set-Content "$($script:root)/state/plan.json" ('{"pct":90,"epoch":' + $epoch + '}')
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'plan 90 % \(read \d+ min ago, the client stayed silent\)'
+        $r.out | Should -Not -Match '--stop-file'
+        Test-Path "$($script:root)/scripts/scheduling/asked" | Should -BeTrue
+    }
+
+    # a plan read long ago, or a plan near the cap, is not a plan to build on
+    It 'refuses a plan read long ago' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        $cached = Get-Content "$($script:root)/state/plan.json" -Raw | ConvertFrom-Json
+        $cached.epoch = $cached.epoch - (2 * 3600)
+        Set-Content "$($script:root)/state/plan.json" ($cached | ConvertTo-Json -Compress)
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import sys
+print('INITIALIZE_FAILED: null')
+'@
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'HELD \(plan usage not readable: INITIALIZE_FAILED: null\)'
+        $r.out | Should -Match 'SCHED .*--stop-file \S*HOLD'
+    }
+
+    # 28/12, 07:28Z: five grains left in one tick, their checkouts together starved the reseal of
+    # every grain that finished meanwhile, and three approved builds were lost at 900 s.
+    It 'lets one tick launch at most one grain, unless the gap is cancelled' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match '--once .*--launch-gap-s 60'
+        (Invoke-Tick $script:root -More @('-LaunchGapS', '0')).out | Should -Not -Match '--launch-gap-s'
+    }
+
+    It 'leaves one line in the log and exit 1 when the tick itself fails' {
+        # a directory where the tick writes the reasons that hold its launches: the write fails
+        $script:root = New-Checkout -Usage 'no answer'
+        $null = New-Item -ItemType Directory "$($script:root)/state/HOLD"
+        $r = Invoke-Tick $script:root -Shell $script:winps -More @('-UsageRetryPauseS', '0')
+        $r.rc | Should -Be 1
+        $r.out | Should -Match 'TICK FAILED at line \d+: \S'
+        $r.out | Should -Not -Match 'SCHED'
+        (Get-Content "$($script:root)/state/tick-*.log" -Tail 1) | Should -Match 'TICK FAILED at line \d+: '
     }
 
     It 'moves a clean CoursIA clone to origin/main before the pass, and keeps its branch' {

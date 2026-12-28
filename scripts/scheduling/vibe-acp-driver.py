@@ -483,12 +483,14 @@ def main() -> int:
             "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
         },
     })
-    # 120 s, not 30 (incident 2026-10-19): 9 dispatches of the day died at
-    # exactly the 30 s mark with INITIALIZE_FAILED: null -- the agent never
-    # answered initialize (uv-shim cold start under machine load; baseline
-    # 17-18/10: 0 failures on 9 runs). session/new below already budgets 90 s
-    # for the same class of slow agent start.
-    init, _ = recv_response(1, 120)
+    # 300 s, not 120 (measured 2026-12-28, po-2025): the tick's /usage probe answered initialize
+    # in 19 s by hand, then met INITIALIZE_FAILED: null at 07:36Z, 07:51Z and 08:45Z while a
+    # dozen build processes held the host -- the agent did not answer inside 120 s, and the tick
+    # held every launch on a plan it could not read. 120 s, not 30 (incident 2026-10-19): 9
+    # dispatches of the day died at exactly the 30 s mark with INITIALIZE_FAILED: null -- the
+    # agent never answered initialize (uv-shim cold start under machine load; baseline 17-18/10:
+    # 0 failures on 9 runs).
+    init, _ = recv_response(1, 300)
     if not init or "result" not in init:
         tail = " | ".join(list(stderr_tail)[-6:])[-400:]
         print(f"INITIALIZE_FAILED: {json.dumps(init)[:400]}"
@@ -518,7 +520,11 @@ def main() -> int:
     #    share one signature here, which is exactly why the failure path below now
     #    prints the notifications and the server's stderr. The raise buys headroom
     #    over the 22.4 s measured; it does not claim a diagnosis it never had.
-    sess, notifications = recv_response(2, 90)
+    # 300 s, not 90 (measured 2026-12-28, po-2025 08:42:36Z): under the load of a dozen build
+    # processes the session answered initialize and did not finish session/new inside 90 s --
+    # `npx @playwright/mcp`, one of the session's config.toml servers, was still starting 2 min
+    # 16 s in, and the tick held every launch on an unreadable plan.
+    sess, notifications = recv_response(2, 300)
     if not sess or "result" not in sess:
         detail = "no reply within budget" if sess is None else json.dumps(sess)[:400]
         print(f"SESSION_NEW_FAILED: {detail}", file=sys.stderr)
