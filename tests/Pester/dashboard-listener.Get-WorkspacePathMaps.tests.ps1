@@ -2,10 +2,10 @@
 # Run: Invoke-Pester -Path ./tests/Pester/dashboard-listener.Get-WorkspacePathMaps.tests.ps1
 #
 # #5907: the helper lived at the top of the file, i.e. in Pester 5+'s DISCOVERY
-# scope — every It then failed with "Invoke-GetWorkspacePathMapsTest is not
+# scope -- every It then failed with "Invoke-GetWorkspacePathMapsTest is not
 # recognized" (9/9). It is defined in BeforeAll now (run scope, visible from the
 # Its). The assertions also used the Pester 4 syntax "Should Be", which Pester 6
-# no longer parses — they use "Should -Be" now.
+# no longer parses -- they use "Should -Be" now.
 
 Describe 'Get-WorkspacePathMaps' {
 

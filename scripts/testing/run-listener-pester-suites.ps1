@@ -1,4 +1,4 @@
-# Point d'entrée des suites Pester du dashboard-listener (#5907).
+﻿# Point d'entrée des suites Pester du dashboard-listener (#5907).
 #
 # Ces sept suites vivaient dans tests/Pester et AUCUN job CI ne les exécutait.
 # Trois d'entre elles étaient ROUGES sur main — 21 échecs sous pwsh, 31 sous
