@@ -68,7 +68,7 @@ demander au coordinateur.
 La source est le **canal** et la **fin de la conversation précédente**.
 
 **D'abord : la fin de la conversation précédente, avant les canaux**, par un sous-agent Haiku qui
-appelle `conversation_browser` (le siège ne charge pas le schéma), jamais le JSONL de session :
+appelle `conversation_browser` et rend ces messages verbatim, jamais le JSONL de session :
 
 - `action:"current"` : la conversation de reprise — à écarter.
 - `action:"list"`, avec `machineId`, `workspace` et `workspacePathMatch:"normalized"`, trié par
