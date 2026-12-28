@@ -126,8 +126,8 @@ except ImportError:
 
 DEFAULT_SHARED = Path("G:/Mon Drive/Synchronisation/RooSync/.shared-state")
 DEFAULT_CYCLES = 2
-# #5444 : le cycle suit celui des EXECUTEURS de la flotte (`41 6,16` :
-# deux passes par jour, 10 h puis 14 h d'ecart, 12 h en moyenne), en un seul
+# #5444 : le cycle suit celui des EXECUTEURS de la flotte (deux passes
+# par jour, 10 h puis 14 h d'ecart, 12 h en moyenne), en un seul
 # defaut pour toutes les lanes — argument et prix dans la reference (Defauts).
 DEFAULT_CYCLE_HOURS = 12.0
 # #4643 : fenetre de lecture des archives de condensation (heures). 48 h
@@ -6049,8 +6049,8 @@ def main(argv=None):
                         help=f"nombre de cycles avant la sonnerie (defaut {DEFAULT_CYCLES})")
     parser.add_argument("--cycle-hours", type=float, default=DEFAULT_CYCLE_HOURS,
                         help=f"duree d'un cycle en heures (defaut {DEFAULT_CYCLE_HOURS:g}, "
-                             "cadence des executeurs de la flotte "
-                             "`41 6,16`)")
+                             "cadence des executeurs de la flotte : "
+                             "deux passes par jour)")
     parser.add_argument("--archive-window-hours", type=float,
                         default=DEFAULT_ARCHIVE_WINDOW_HOURS, metavar="HOURS",
                         help=f"fenetre de lecture des archives de condensation "

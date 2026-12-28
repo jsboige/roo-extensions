@@ -5,7 +5,7 @@
 .DESCRIPTION
     Wrapper de la cadence 4h des exécuteurs (#3141), SUPERSEDE par l'arbitrage user
     du 2026-08-18 (revert #3141) : la cadence est portée par un CronCreate
-    ("41 6,16 * * *", "/executor" ; mandat user du 2026-12-24) DANS la session VS Code interactive — la session que
+    (expression du poste : .claude/skills/executor/SKILL.md ; mandat user du 2026-12-24) DANS la session VS Code interactive — la session que
     l'utilisateur rouvre quand il débarque sur la machine. Une tâche Windows planifiée
     (`Register-ScheduledTask`) spawn des sessions headless invisibles : c'est
     l'interdiction, pas le remède. Une schtask executor-cron résiduelle se RETIRE
@@ -30,7 +30,7 @@
 
 .NOTES
     Issue : #3141 (arbitrage user 2026-08-18 : cron interactif primaire, cette schtask INTERDITE)
-    Cadence : deux passes par jour depuis le 2026-12-24 — portee par CronCreate("41 6,16 * * *", "/executor") dans la session
+    Cadence : deux passes par jour depuis le 2026-12-24 — portee par CronCreate ("/executor") dans la session
     interactive (elle meurt au restart VS Code : c'est l'etat ACCEPTE par l'utilisateur,
     jamais un motif de reinstalle schtask).
     Ce script reste comme reliquat de l'ere #3141 : ne PAS (re)installer via

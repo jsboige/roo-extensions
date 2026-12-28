@@ -3726,19 +3726,27 @@ class DefaultCadence(unittest.TestCase):
                              "--env-file", "", "--no-progress"])
 
     def test_default_is_the_executor_cadence(self):
-        # La source unique de la cadence des executeurs est la ligne
-        # CronCreate de /executor (garde : coordinator-cadence-single-source).
+        # La source unique de la cadence des executeurs est la table de
+        # /executor : une expression par poste, « po-2023 41 10,20 | … »
+        # (garde de la ligne du coordinateur : coordinator-cadence-single-source).
         skill = (SCRIPT.parents[2] / ".claude" / "skills" / "executor"
                  / "SKILL.md").read_text(encoding="utf-8")
-        hours = set(re.findall(
-            r'CronCreate\(cron: "41 ([\d,]+) \* \* \*", prompt: "/executor"',
-            skill))
-        self.assertEqual(len(hours), 1, "une seule cadence /executor dans SKILL.md")
+        grid = {seat: (minute, hours.split(",")) for seat, minute, hours
+                in re.findall(r"(po-\d{4}|web\d) (\d{1,2}) (\d{1,2}(?:,\d{1,2})*)(?= \||\n)",
+                              skill)}
+        self.assertEqual(
+            sorted(grid), ["po-2023", "po-2024", "po-2025", "po-2026",
+                           "po-2027", "po-2028", "web1", "web2"],
+            "une expression par poste dans la table de SKILL.md")
+        # Etalee : jamais deux postes a la meme minute de la journee.
+        starts = [(hour, minute) for minute, hours in grid.values() for hour in hours]
+        self.assertEqual(len(starts), len(set(starts)), "deux postes au meme depart")
         # Un cycle = 24 h divisees par le nombre de passes du jour. Les ecarts
         # sont inegaux (10 h puis 14 h), leur somme sur DEUX cycles est toujours
         # la meme : c'est elle que l'echeance promet.
-        passes = hours.pop().split(",")
-        self.assertEqual(24 / len(passes), cde.DEFAULT_CYCLE_HOURS)
+        for seat, (_minute, hours) in grid.items():
+            with self.subTest(seat=seat):
+                self.assertEqual(24 / len(hours), cde.DEFAULT_CYCLE_HOURS)
         self.assertEqual(cde.DEFAULT_CYCLE_HOURS, 12.0)
 
     def test_help_shows_the_default(self):
@@ -3753,7 +3761,7 @@ class DefaultCadence(unittest.TestCase):
         # porte sur le texte a blancs normalises.
         help_text = " ".join(out.getvalue().split())
         self.assertIn("--cycle-hours CYCLE_HOURS duree d'un cycle en heures "
-                      "(defaut 12, cadence des executeurs de la flotte `41 6,16`)",
+                      "(defaut 12, cadence des executeurs de la flotte : deux passes par jour)",
                       help_text)
 
     def test_replay_rings_at_two_new_cycles_not_at_ten_hours(self):
