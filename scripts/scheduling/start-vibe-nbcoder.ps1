@@ -48,6 +48,7 @@ param(
     [int]$UsageAttempts = 2,
     [int]$UsageRetryPauseS = 15,
     [int]$LaunchGapS = 60,
+    [string]$AcpDriver,     # ACP client asked for /usage; default: the copy beside this script
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -56,6 +57,10 @@ if (-not $StateDir) { $StateDir = "$repo/outputs/vibe/nbcoder" }
 $bridgeDir = "$repo/outputs/vibe/bridge"
 if (-not $McpRoot) { $McpRoot = "$repo/mcps/internal" }
 $harness = "$McpRoot/servers/sk-agent/harness/nb_coder/nb_coder_scheduler.py"
+# the client driver ships beside this script, like vibe_chat_bridge.py: a tick started from an
+# interim worktree asks THAT tree's driver, not the clone's (28/12: the 08:36Z tick, run from
+# the worktree, asked the clone's driver whose 90 s session/new budget failed under load)
+if (-not $AcpDriver) { $AcpDriver = "$PSScriptRoot/vibe-acp-driver.py" }
 $queue = "$StateDir/queue.jsonl"
 $null = New-Item -ItemType Directory -Force $StateDir, $bridgeDir, $WorktreeRoot
 $log = "$StateDir/tick-$([DateTime]::UtcNow.ToString('yyyyMMdd')).log"
@@ -116,8 +121,8 @@ function Update-Clone {
 }
 
 $python = (Get-Command python -ErrorAction SilentlyContinue).Source
-foreach ($p in @($python, $harness, $queue, $CoursIA)) {
-    if (-not $p -or -not (Test-Path $p)) { Write-Tick "BLOCKED: missing $p (python, harness, queue or CoursIA clone)"; exit 1 }
+foreach ($p in @($python, $harness, $queue, $AcpDriver, $CoursIA)) {
+    if (-not $p -or -not (Test-Path $p)) { Write-Tick "BLOCKED: missing $p (python, harness, queue, driver or CoursIA clone)"; exit 1 }
 }
 
 # 1. the bridge: one process, restarted when it does not answer
@@ -151,7 +156,7 @@ if (Test-Path "$CoursIA/.git") {
 $pct = '?'
 $usage = $null
 for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
-    $usage = Invoke-Native $python @('-X', 'utf8', "$repo/scripts/scheduling/vibe-acp-driver.py", '--cwd', $CoursIA,
+    $usage = Invoke-Native $python @('-X', 'utf8', $AcpDriver, '--cwd', $CoursIA,
         '--prompt', '/usage', '--timeout', '90')
     if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
         $pct = [int]$Matches[1]

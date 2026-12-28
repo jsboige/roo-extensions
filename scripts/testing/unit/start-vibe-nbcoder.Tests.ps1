@@ -39,16 +39,20 @@ else:
         return $root
     }
 
+    # -AcpDriver: the tick's default is the driver beside the script (the real one, once it runs
+    # from the checkout); the stand-in stands in its own throw-away checkout
     function Invoke-Tick([string]$Root, [string[]]$More = @(), [string]$Shell = $script:shell) {
         $out = & $Shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
-            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun @More 2>&1 | Out-String
+            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port 1 -DryRun `
+            -AcpDriver "$Root/scripts/scheduling/vibe-acp-driver.py" @More 2>&1 | Out-String
         return @{ rc = $LASTEXITCODE; out = $out }
     }
 
     # a real tick: a stand-in answers /health, so no bridge is started
     function Invoke-RealTick([string]$Root) {
         $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $Root `
-            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port $script:port 2>&1 | Out-String
+            -StateDir "$Root/state" -CoursIA "$Root/coursia" -WorktreeRoot "$Root/wt" -MinFreeGB 0 -Port $script:port `
+            -AcpDriver "$Root/scripts/scheduling/vibe-acp-driver.py" 2>&1 | Out-String
         return @{ rc = $LASTEXITCODE; out = $out }
     }
 
@@ -130,6 +134,7 @@ Describe 'start-vibe-nbcoder' {
         if ($Stop) { Set-Content "$($script:root)/state/STOP" 'x' }
         $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $script:root `
             -StateDir "$($script:root)/state" -CoursIA "$($script:root)/coursia" -WorktreeRoot "$($script:root)/wt" -Port 1 -DryRun `
+            -AcpDriver "$($script:root)/scripts/scheduling/vibe-acp-driver.py" `
             @(if ($More) { $More } else { @('-MinFreeGB', '0') }) 2>&1 | Out-String
         $LASTEXITCODE | Should -Be 0
         $out | Should -Match ([regex]::Escape($Why))
@@ -144,6 +149,17 @@ Describe 'start-vibe-nbcoder' {
         $r.rc | Should -Be 1
         $r.out | Should -Match 'BLOCKED: missing .*queue.jsonl'
         $r.out | Should -Not -Match 'SCHED'
+    }
+
+    # the driver named on the command line is a path the tick must find before it asks anything
+    It 'is blocked, and runs nothing, without its client driver' {
+        $root = New-Checkout
+        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $root `
+            -StateDir "$root/state" -CoursIA "$root/coursia" -WorktreeRoot "$root/wt" -MinFreeGB 0 -Port 1 -DryRun `
+            -AcpDriver "$root/gone/vibe-acp-driver.py" 2>&1 | Out-String
+        $LASTEXITCODE | Should -Be 1
+        $out | Should -Match 'BLOCKED: missing .*vibe-acp-driver.py'
+        $out | Should -Not -Match 'SCHED'
     }
 
     It 'returns the code of the scheduler' {
