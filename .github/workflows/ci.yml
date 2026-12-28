@@ -524,6 +524,22 @@ jobs:
           python3 -m pytest roo-config/scripts/test_sync_zoo_provider_profiles.py -q
           python3 -m pytest scripts/testing/generated -q
 
+      # #5891: the 39 unittest cases of scripts/tests/test_check_clean_cycle_exit.py
+      # -- the suite of the END-OF-CYCLE ORGAN (check_clean_cycle_exit.py) -- ran in
+      # NO CI job: the file moved four times in three months (#3794, #4713, #4722,
+      # #5073) with local runs as its only net. The generated suite above does not
+      # call collect_state, parse_porcelain_z, render_human or main, so THIS suite is
+      # the only cover of the verdicts (BEHIND, AHEAD, DIVERGED, DIRTY_TRACKED,
+      # UNTRACKED, SUBMODULE_DRIFT) that decide whether a cycle may close.
+      # Discovery form: scripts/tests/ has no __init__.py, so
+      # `unittest discover -s scripts/tests -t .` raises
+      # ImportError: Start directory is not importable; the form below (start
+      # directory = root, no -t) is the one the two discover lines above use.
+      # Pure stdlib: one throwaway git repository per test, no network, no gh.
+      - name: Run clean-cycle-exit unittest suite (#5891)
+        shell: bash
+        run: python3 -m unittest discover -s scripts/tests
+
       # #3724 (suite #4179): the echo-loop-counter disjoncteur shipped with a
       # green suite (20 assertions, 6 cases) that no CI job executed -- the
       # classic dead-guard hole this file keeps closing. The suite is pure
