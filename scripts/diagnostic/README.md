@@ -172,12 +172,13 @@ Audit **lecture seule** des désactivations MCP fantômes de `~/.claude.json` (#
 
 - **STALE-GHOST** — clé `projects[chemin]` dont le chemin n'existe plus ET qui porte des `disabledMcpServers` (exit 2).
 - **ACTIVE** — clé de chemin existant portant des désactivations (état légitime, informatif — c'est le contrôle gratuit d'ouverture de session, volet 1 de #4195).
+- **CASE-MISMATCH** (#5445) — une liste de désactivation existe sous **une** casse de la lettre de lecteur et pas sous l'autre (`c:/dev/roo-extensions` sans `C:/dev/roo-extensions`) : la liste est lue par l'orthographe exacte de la clé, et un tir planifié voit la majuscule — il n'est pas protégé (exit 3 ; un STALE-GHOST reste prioritaire à 2). Remède : poser la même liste sous les deux casses.
 
 ```powershell
 # Audit de ~/.claude.json
 python scripts/diagnostic/audit-stale-mcp-disables.py
 
-# Sortie machine-readable / fixture synthétique — exit 0 propre / 2 findings / 1 erreur
+# Sortie machine-readable / fixture synthétique — exit 0 propre / 2 stale-ghost / 3 case-mismatch / 1 erreur
 python scripts/diagnostic/audit-stale-mcp-disables.py --json
 python scripts/diagnostic/audit-stale-mcp-disables.py --selftest
 ```
