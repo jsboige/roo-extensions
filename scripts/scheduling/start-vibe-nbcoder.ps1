@@ -48,6 +48,7 @@ param(
     [int]$UsageAttempts = 2,
     [int]$UsageRetryPauseS = 15,
     [int]$UsageFallbackMin = 60,
+    [int]$UsageProbeMargin = 10, # a plan within this margin of the cap is read again at once
     [int]$LaunchGapS = 60,
     [string]$AcpDriver,     # ACP client asked for /usage; default: the copy beside this script
     [switch]$DryRun
@@ -173,31 +174,43 @@ function Save-CachedPlan([int]$Value) {
 
 # /usage is answered by the client itself: no model call. Asked again while it stays unreadable
 # (a start that answers in 19 s by hand did not answer in the driver's 120 s under load).
+#
+# The gate does not have to be read on EVERY passage: under load the client takes minutes to
+# answer (28/12: the 09:36Z passage ran 17 min and the 09:51Z passage was REFUSED, the task
+# refusing a second instance), and every passage that waits delays every launch. The plan is
+# read when its last reading has aged out (-UsageFallbackMin) or when it comes close to the cap
+# (-UsageProbeMargin); between those reads the last one stands.
 $pct = '?'
 $usage = $null
-for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
-    $usage = Invoke-Native $python @('-X', 'utf8', $AcpDriver, '--cwd', $CoursIA,
-        '--prompt', '/usage', '--timeout', '90')
-    if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
-        $pct = [int]$Matches[1]
-        Save-CachedPlan $pct
-        if ($pct -ge $MaxPlanPct) { $hold += "plan used at $pct % >= $MaxPlanPct" }
-        break
-    }
-    # what the driver said instead of the plan, its error first
-    $said = (@($usage.Err, $usage.Out) -join "`n") -split "`n"
-    $why = Get-Cause $said
-    if ($attempt -lt $UsageAttempts) {
-        Write-Tick "usage attempt $attempt/$UsageAttempts unreadable: $why"
-        Start-Sleep -Seconds $UsageRetryPauseS
-    } else {
-        # the plan we read last, while it is fresh: the production does not stop because the
-        # client could not answer (28/12: three ticks held every launch on an unreadable plan)
-        $cached = Get-CachedPlan
-        if ($cached -and $cached.pct -lt ($MaxPlanPct - 5)) {
-            $pct = $cached.pct
-            Write-Tick "plan $pct % (read $($cached.ageMin) min ago, the client stayed silent)"
-        } else { $hold += "plan usage not readable: $why" }
+$cached = Get-CachedPlan
+if ($cached -and $cached.pct -lt ($MaxPlanPct - $UsageProbeMargin)) {
+    $pct = $cached.pct
+    Write-Tick "plan $pct % (read $($cached.ageMin) min ago, the client was not asked)"
+} else {
+    for ($attempt = 1; $attempt -le [Math]::Max(1, $UsageAttempts); $attempt++) {
+        $usage = Invoke-Native $python @('-X', 'utf8', $AcpDriver, '--cwd', $CoursIA,
+            '--prompt', '/usage', '--timeout', '90')
+        if ($usage.Out -match 'plan:\s*(\d+)\s*%') {
+            $pct = [int]$Matches[1]
+            Save-CachedPlan $pct
+            if ($pct -ge $MaxPlanPct) { $hold += "plan used at $pct % >= $MaxPlanPct" }
+            break
+        }
+        # what the driver said instead of the plan, its error first
+        $said = (@($usage.Err, $usage.Out) -join "`n") -split "`n"
+        $why = Get-Cause $said
+        if ($attempt -lt $UsageAttempts) {
+            Write-Tick "usage attempt $attempt/$UsageAttempts unreadable: $why"
+            Start-Sleep -Seconds $UsageRetryPauseS
+        } else {
+            # the plan we read last, while it is fresh: the production does not stop because the
+            # client could not answer (28/12: three ticks held every launch on an unreadable plan)
+            $cached = Get-CachedPlan
+            if ($cached -and $cached.pct -lt ($MaxPlanPct - 5)) {
+                $pct = $cached.pct
+                Write-Tick "plan $pct % (read $($cached.ageMin) min ago, the client stayed silent)"
+            } else { $hold += "plan usage not readable: $why" }
+        }
     }
 }
 

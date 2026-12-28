@@ -208,17 +208,37 @@ Describe 'start-vibe-nbcoder' {
     # 28/12, 07:36Z, 07:51Z, 08:36Z: three ticks in a row held every launch because the client
     # could not answer, then answered by hand. The plan read last, while it is fresh, keeps the
     # production alive: it is never lower than the true plan, and it is refused near the cap.
-    It 'keeps the plan it read last while the client stays silent' {
+    # 09:36Z: the passage that waits for the client ran 17 min and the 09:51Z passage was
+    # REFUSED (the task refuses a second instance), so a fresh reading is not asked again.
+    It 'does not ask the client again while its last reading is fresh' {
         $script:root = New-Checkout
         (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
-        # the client goes silent: the plan of the last reading stands
         Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
-import sys
+import os, sys
+open(os.path.join(os.path.dirname(sys.argv[0]), 'asked'), 'w').close()
 print('INITIALIZE_FAILED: null')
 '@
         $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
-        $r.out | Should -Match 'plan 54 % \(read 0 min ago, the client stayed silent\)'
+        $r.out | Should -Match 'plan 54 % \(read 0 min ago, the client was not asked\)'
         $r.out | Should -Not -Match '--stop-file'
+        Test-Path "$($script:root)/scripts/scheduling/asked" | Should -BeFalse
+    }
+
+    # a reading close to the cap is asked again at once: the gate has to stay sharp there
+    It 'asks the client again when the reading comes close to the cap' {
+        $script:root = New-Checkout
+        (Invoke-Tick $script:root).out | Should -Match 'plan 54 %'
+        Set-Content "$($script:root)/scripts/scheduling/vibe-acp-driver.py" @'
+import os, sys
+open(os.path.join(os.path.dirname(sys.argv[0]), 'asked'), 'w').close()
+print('INITIALIZE_FAILED: null')
+'@
+        $epoch = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 60
+        Set-Content "$($script:root)/state/plan.json" ('{"pct":90,"epoch":' + $epoch + '}')
+        $r = Invoke-Tick $script:root -More @('-UsageAttempts', '1')
+        $r.out | Should -Match 'plan 90 % \(read \d+ min ago, the client stayed silent\)'
+        $r.out | Should -Not -Match '--stop-file'
+        Test-Path "$($script:root)/scripts/scheduling/asked" | Should -BeTrue
     }
 
     # a plan read long ago, or a plan near the cap, is not a plan to build on
