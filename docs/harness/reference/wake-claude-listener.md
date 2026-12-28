@@ -77,7 +77,8 @@ lane est écartée jusqu'au boot suivant et le journal le dit.
 
 - un tour interactif pris **depuis le boot** dans ce workspace (transcription
   `~/.claude/projects/*/*.jsonl`, ligne `user`/`assistant` dont l'`entrypoint` n'est pas `sdk-*`) —
-  une fenêtre restaurée qui n'écrit que des métadonnées ne compte pas ;
+  une fenêtre restaurée qui n'écrit que des métadonnées ne compte pas ; une transcription dont le
+  `cwd` n'apparaît pas dans les 40 premières lignes est signalée une fois au journal et ignorée ;
 - un message du dashboard de cette lane, posté depuis le boot, avec `[REPRISE]` en tête de ligne.
 
 Chaque minute, le listener vérifie aussi la lane d'un cycle déjà lancé. Si elle reprend, il la

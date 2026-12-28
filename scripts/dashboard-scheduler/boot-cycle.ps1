@@ -21,6 +21,7 @@
 #>
 
 $script:BootCycle = $null
+$script:NoCwdWarned = @{}
 
 function Get-BootTimeUtc {
     (Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
@@ -112,7 +113,14 @@ function Get-LaneTranscriptSignal([string]$Workspace, [datetime]$BootUtc, [strin
         foreach ($line in Get-Content -LiteralPath $file.FullName -TotalCount 40 -Encoding UTF8 -ErrorAction SilentlyContinue) {
             if ($line -match '"cwd":"((?:[^"\\]|\\.)*)"') { $launchCwd = $Matches[1] -replace '\\\\', '\'; break }
         }
-        if (-not $launchCwd -or (($launchCwd.TrimEnd('\', '/') -split '[\\/]')[-1]) -ne $Workspace) { continue }
+        if (-not $launchCwd) {
+            if (-not $script:NoCwdWarned.ContainsKey($file.FullName)) {
+                $script:NoCwdWarned[$file.FullName] = $true
+                Write-Log "WARN" "[boot-cycle] Transcript $($file.Name) has no cwd in its first 40 lines; skipped."
+            }
+            continue
+        }
+        if ((($launchCwd.TrimEnd('\', '/') -split '[\\/]')[-1]) -ne $Workspace) { continue }
         foreach ($line in Get-Content -LiteralPath $file.FullName -Tail 60 -Encoding UTF8 -ErrorAction SilentlyContinue) {
             if ($line -notmatch '"type":"(user|assistant)"') { continue }
             $entry = if ($line -match '"entrypoint":"([^"]+)"') { $Matches[1] } else { 'unknown' }

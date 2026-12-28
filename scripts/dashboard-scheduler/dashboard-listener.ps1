@@ -1194,7 +1194,18 @@ function Invoke-ProcessWorkspace($ws) {
 
     # Cooldown check
     if (-not (Test-CooldownOk $ws)) {
-        if (-not $Once) { $pending[$ws] = [DateTime]::UtcNow }
+        if (-not $Once) {
+            # Queue the lane once, when the cooldown is over, instead of on every debounce tick.
+            $delayMinutes = $CooldownMinutes
+            try {
+                $lastSpawn = Get-LastSpawn $ws
+                if (-not [string]::IsNullOrEmpty($lastSpawn)) {
+                    $remaining = $CooldownMinutes - ((Get-Date).ToUniversalTime() - [DateTime]::Parse($lastSpawn).ToUniversalTime()).TotalMinutes
+                    if ($remaining -gt 0) { $delayMinutes = $remaining }
+                }
+            } catch { }
+            $pending[$ws] = [DateTime]::UtcNow.AddMinutes($delayMinutes)
+        }
         return
     }
 

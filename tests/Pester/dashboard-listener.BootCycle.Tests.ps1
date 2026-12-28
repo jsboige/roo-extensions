@@ -86,6 +86,16 @@ Describe 'Live session signals' {
         Get-LaneTranscriptSignal 'alpha' $boot $root | Should -BeNullOrEmpty
     }
 
+    It 'warns once about a transcript without cwd in its first 40 lines' {
+        $dir = Join-Path $root ([guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $at = [DateTime]::UtcNow.AddMinutes(-5).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
+        [System.IO.File]::WriteAllText((Join-Path $dir 'abcdef12-0000.jsonl'), '{"type":"user","entrypoint":"claude-vscode","timestamp":"' + $at + '"}' + "`n")
+        Get-LaneTranscriptSignal 'alpha' $boot $root | Should -BeNullOrEmpty
+        Get-LaneTranscriptSignal 'alpha' $boot $root | Should -BeNullOrEmpty
+        @($script:Log | Where-Object { $_ -match 'no cwd' }).Count | Should -Be 1
+    }
+
     It 'sees a [REPRISE] header posted by this lane since boot, and only that' {
         $mk = { param($Content, $Machine = 'me', $Minutes = -5)
             [pscustomobject]@{ content = $Content; timestamp = [DateTime]::UtcNow.AddMinutes($Minutes).ToString('o')
