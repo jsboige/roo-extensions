@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "dryRun": true,
+  "graceMinutes": 30,
+  "maxHours": 24,
+  "lanes": [
+    { "workspace": "roo-extensions", "cadenceHours": 5, "prompt": "Lance un cycle de la lane : invoque le skill executor." },
+    { "workspace": "CoursIA", "cadenceHours": 5, "prompt": "Lance un cycle de la lane : invoque le skill executor." },
+    { "workspace": "claudish", "cadenceHours": 5, "prompt": "Lance un cycle de la lane : invoque le skill executor.", "model": "sonnet", "timeoutMinutes": 45 }
+  ]
+}
