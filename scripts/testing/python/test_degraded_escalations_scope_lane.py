@@ -148,10 +148,8 @@ class ScopeLaneContract(unittest.TestCase):
             "[DEGRADED] Search-04 Rust #32245 : le noyau rust ne répond pas\n\n"
             + repair + "\n"))
 
-    def test_inline_scope_is_warned_and_still_closes_the_whole_lane(self):
-        # Le cas REEL du 24/12 18:02:05Z : la portee est derriere le jeton.
-        # Elle n'est pas lue (`scoped: false`) — le comportement ne change
-        # pas — mais l'organe le DIT (#5756 (a)).
+    def test_inline_scope_closes_only_named_escalation(self):
+        # Meme cas reel : #5756 fermait les deux ; #5874 lit la portee.
         path = self.two_escalations(
             "inline.md",
             "### [2026-11-03T01:45:00.000Z] a|ws\n\n" + REAL_INLINE_BODY)
@@ -159,30 +157,15 @@ class ScopeLaneContract(unittest.TestCase):
         repaired = [entry for entry in entries if cde.is_repaired(entry)]
         self.assertEqual(len(repaired), 1)
         refs, times, scoped = cde.repair_scope(repaired[0])
-        # La lecture ne change pas : la portee n'est pas lue.
-        self.assertFalse(scoped)
-        self.assertEqual(refs, set())
+        self.assertTrue(scoped)
+        self.assertEqual(refs, {"#32245"})
         self.assertEqual(times, set())
-        # Le comportement ne change pas non plus : la lane entierement fermee.
         self.assertEqual(self.statuses(path), {
-            "2026-11-02T23:25:00Z": "repaired",
+            "2026-11-02T23:25:00Z": "overdue",
             "2026-11-03T00:13:00Z": "repaired"})
-        notices = cde.inline_scope_notices(entries)
-        self.assertEqual(len(notices), 1, notices)
-        self.assertIn("portee ecrite hors de sa ligne", notices[0])
-        self.assertIn("NON LUE", notices[0])
-        self.assertIn("scope: Search-04 Rust #32245", notices[0])
-        self.assertIn("ferme toute la lane", notices[0])
-        # La forme COMPTE : ecrite sur la ligne du jeton — c'est la forme
-        # mesuree du 24/12 (la lane a voulu ecrire sa portee derriere le
-        # jeton).
-        self.assertIn("sur la ligne du jeton", notices[0])
-        # La forme est etiquette dans la structure, pas dans le texte.
-        repairs = cde.inline_scope_repairs(entries)
-        self.assertEqual(len(repairs), 1, repairs)
-        self.assertEqual(repairs[0][2], [
-            ("scope: Search-04 Rust #32245 — nouveau démarrage du noyau rust "
-             "réussi", "token")])
+        self.assertEqual(cde.inline_scope_notices(entries), [])
+        self.assertEqual(cde.inline_scope_repairs(entries), [])
+        self.assertEqual(len(cde.inline_scope_with_marker(entries)), 1)
 
     def test_a_scope_cited_elsewhere_in_the_body_is_counted_not_lined(self):
         # Une lane qui EXPLIQUE ce qu'une portee faisait cite la portee dans
@@ -287,9 +270,9 @@ class ScopeLaneContract(unittest.TestCase):
             "inline-count.md",
             "### [2026-11-03T01:45:00.000Z] a|ws\n\n" + REAL_INLINE_BODY)
         code, out, _ = self.run_main_capture(path)
-        self.assertEqual(code, 0)
-        self.assertIn("portee-hors-ligne=1", out)
-        self.assertIn("1 sur la ligne du jeton", out)
+        self.assertEqual(code, 2)
+        self.assertIn("portee-hors-ligne=0", out)
+        self.assertIn("portee-lue=1", out)
 
     def test_prose_without_a_value_is_not_a_scope(self):
         # Une prose qui parle de portee sans VALEUR n'est pas une portee

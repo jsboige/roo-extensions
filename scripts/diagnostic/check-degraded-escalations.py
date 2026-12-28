@@ -372,12 +372,10 @@ NEAR_HEADER_RE = re.compile(r"^\s{0,3}#{1,6}\s*\[\d{4}-\d{2}-\d{2}T[^\]\n]*\]\s*
 # Frontiere de mot obligatoire : `[DEGRADED-FIXED]` n'est pas `[DEGRADED]`.
 DEGRADED_RE = re.compile(r"\[DEGRADED\](?![A-Za-z0-9_-])")
 REPAIRED_RE = re.compile(r"\[REPAIRED\](?![A-Za-z0-9_-])")
-# #4746 : portee OPTIONNELLE d'un `[REPAIRED]`. Elle ne se lit QUE sur une
-# ligne de marqueur dediee du corps du `[REPAIRED]` — `scope: <valeur>` ou
-# `portée: <valeur>` (review ai-01 15/11 : les `[REPAIRED]` reels citent
-# presque toujours une heure ou une issue en PROSE ; les y lire re-scopait
-# retroactivement des reparations deja fermees sous le contrat de lane —
-# 27 escalades reversed repaired -> overdue sur le store live). Trois formes
+# #4746 / #5874 : portee OPTIONNELLE d'un `[REPAIRED]`. La ligne dediee
+# `scope: <valeur>` ou `portée: <valeur>` prime ; a defaut, une portee a
+# cible reconnue immediatement apres le jeton est lue. La prose reste exclue :
+# la lire re-scopait retroactivement des reparations de lane. Trois formes
 # de valeur NOMMENT une escalade : une reference d'issue presente dans le
 # corps de l'escalade (`#4741`), son heure de POSE `HH:MMZ`, ou son messageId
 # (par correspondance avec l'id d'une escalade — voir `repair_names`). Sans
@@ -406,13 +404,10 @@ SCOPED_ID_MIN_CHARS = 8
 # le WARN listait la pose en ISO complet : la forme meme que la lane
 # recopiait. Le motif sert au WARN pour le DIRE.
 SCOPE_WITH_SECONDS_RE = re.compile(r"(?<![0-9:])[0-2][0-9]:[0-5][0-9]:[0-5][0-9]")
-# #5756 : une portee ecrite HORS de sa ligne de marqueur — derriere le jeton
-# (`[REPAIRED] scope: …`) ou dans une phrase — n'est pas lue par
-# `scope_marker_text` : la reparation redevient une declaration de lane et
-# ferme TOUTES les escalades ouvertes de la lane, sans rien dire (cas mesure
-# po-2025:CoursIA 24/12 18:02:05Z : deux escalades fermees, une seule
-# voulue). L'organe le DIT ; la lecture ne change pas. Une valeur est exigee :
-# une prose qui dit « portee » sans valeur n'est pas une portee.
+# #5756 : detecte les marqueurs hors ligne pour les statistiques et WARN.
+# Depuis #5874, une portee immediate avec cible reconnue est lue ; les autres
+# restent non lues, notamment les citations dans une phrase. Une valeur est
+# exigee : une prose qui dit « portee » sans valeur n'est pas une portee.
 SCOPE_INLINE_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:scope|port(?:ée|ee))\s*:\s*(?P<value>\S[^\n]*?)\s*$",
     re.IGNORECASE)
@@ -759,26 +754,45 @@ def strip_fenced_code_blocks(body):
 
 
 def scope_marker_text(body):
-    """Concatenation des valeurs des lignes `scope:` / `portée:` du corps —
-    la SEULE source de portee d'un `[REPAIRED]` (#4746, review ai-01 15/11).
-    Les blocs de code fenced sont retires avant le scan (#4779, review ai-01
-    16/11) : une ligne `scope:` collee DANS un exemple de code n'est pas une
-    declaration de portee — seul l'extérieur des blocs fait foi.
+    """Valeur des lignes dediees, sinon portee immediate reconnue (#5874).
+
+    Les lignes dediees restent prioritaires. La prose et les blocs fenced ne
+    peuvent pas scoper ; une portee immediate sans cible reconnue est ignoree.
     """
-    return "\n".join(match.group("value")
-                     for match in SCOPE_MARKER_RE.finditer(
-                         strip_fenced_code_blocks(body)))
+    clean = strip_fenced_code_blocks(body)
+    dedicated = "\n".join(match.group("value")
+                          for match in SCOPE_MARKER_RE.finditer(clean))
+    if dedicated:
+        return dedicated
+    immediate = re.compile(
+        r"\[REPAIRED\](?![A-Za-z0-9_-])[ \t.,;:!?*_—–-]*"
+        r"(?:scope|port(?:ée|ee))[ \t*_]*:[ \t*_]*(?P<value>[^\n]+)",
+        re.IGNORECASE)
+    for match in immediate.finditer(clean):
+        value = match.group("value").strip()
+        # A free-text word containing digits or an ISO timestamp is not an
+        # identifier. Accept an identifier only as the entire value; dedicated
+        # scope lines retain their existing, more permissive behavior.
+        identifier = value.strip("*_` \t")
+        id_form = (re.fullmatch(r"[A-Za-z0-9_:.-]{8,}", identifier)
+                   and re.search(r"[A-Za-z]", identifier)
+                   and re.search(r"[0-9]", identifier)
+                   and re.search(r"[-_]", identifier)
+                   and not any(pattern.search(identifier)
+                               for pattern in SCOPE_BAD_TARGET_RES)
+                   and not SCOPE_WITH_SECONDS_RE.search(identifier))
+        if ISSUE_REF_RE.search(value) or SCOPE_TIME_RE.search(value) or id_form:
+            return value
+    return ""
 
 
 def repair_scope(repair):
     """(refs, heures, scoped) — ce que ce `[REPAIRED]` NOMME (#4746).
 
-    Uniquement depuis la valeur des lignes de marqueur `scope:` / `portée:`
-    du corps du `[REPAIRED]` : les references d'issue et heures de POSE
-    `HH:MMZ` qui y sont ecrites. `scoped` faux = pas de marqueur :
-    declaration de LANE, comportement d'origine (ferme tout ce qui precede).
-    La prose du corps ne peut PAS scoper — c'est la correction de la review
-    ai-01 du 15/11 (27 escalades reversed sur le store live).
+    Les lignes de marqueur dediees sont prioritaires ; sinon une portee
+    reconnue immediatement apres le jeton est lue (#5874). `scoped` faux =
+    declaration de LANE (ferme tout ce qui precede). La prose du corps ne
+    peut PAS scoper.
     """
     marker_text = scope_marker_text(repair["body"])
     if not marker_text:
@@ -802,7 +816,8 @@ def repair_names(repair, refs, times, escalation):
     identifier = escalation.get("id")
     if (isinstance(identifier, str)
             and len(identifier) >= SCOPED_ID_MIN_CHARS
-            and identifier in marker_text):
+            and re.search(r"(?<![A-Za-z0-9_-])" + re.escape(identifier)
+                          + r"(?![A-Za-z0-9_-])", marker_text)):
         return True
     if refs.intersection(ISSUE_REF_RE.findall(escalation["body"])):
         return True
@@ -1118,12 +1133,10 @@ def scope_inline_occurrences(body):
     """(#5756) Occurrences du marqueur `scope:` / `portée:` ecrites HORS de
     leur ligne — une par occurrence : (le mot et sa valeur, la FORME).
 
-    Le marqueur ne se lit que sur une ligne dediee (`SCOPE_MARKER_RE`,
-    indentation <= 3 espaces). Partout ailleurs il n'est pas lu : la portee
-    qu'il porte est IGNOREE, et le `[REPAIRED]` redevient une declaration de
-    lane — il ferme toutes les escalades ouvertes de sa lane. Seul le marqueur
-    SUIVI D'UNE VALEUR est compte : une prose qui dit « portee » sans valeur
-    n'est pas une portee (decision 25/12, troisieme tiret).
+    Depuis #5874, une portee immediate avec cible reconnue peut etre lue ;
+    cette fonction classe toujours les occurrences hors ligne. L'appelant
+    distingue les portees lues des autres avec `repair_scope`. Seul le marqueur
+    SUIVI D'UNE VALEUR est compte.
 
     La FORME est distinguee (review rx#5816, 25/12) :
 
@@ -1161,10 +1174,9 @@ def inline_scope_entries(entries):
     """(#5756) [(lane, ts, occurrences, scoped)] des `[REPAIRED]` dont le
     corps porte une ecriture de portee hors de sa ligne de marqueur.
 
-    `scoped` dit si le meme corps porte EN OUTRE une ligne de portee LUE
-    (`repair_scope`) : ce cas ne ferme PAS toute la lane (review rx#5816,
-    25/12) — il est compte a part, sans avertissement « ferme toute la
-    lane ».
+    `scoped` dit si le corps porte une portee LUE (`repair_scope`), sur
+    ligne dediee ou immediatement apres le jeton (#5874) : ce cas ne ferme
+    pas toute la lane et est compte a part, sans avertissement contraire.
 
     Un `[REPAIRED]` crossPoste n'est compte qu'une fois (#4643).
     """
@@ -1192,11 +1204,9 @@ def inline_scope_repairs(entries):
 
     Ces cas seuls ferment TOUTE la lane (la portee ecrite hors ligne est
     ignoree) : ce sont eux qui portent la ligne d'avertissement. Un
-    `[REPAIRED]` qui porte EN OUTRE une ligne de portee lue est compte a part
+    `[REPAIRED]` qui porte une portee lue est compte a part
     (`inline_scope_with_marker`) — l'avertir « ferme toute la lane » serait
-    faux (review rx#5816, 25/12). Le comportement ne change pas — ce qui ferme
-    aujourd'hui ferme encore ; le NOMBRE est la mesure qui decidera (b) : une
-    passe le rend.
+    faux. Depuis #5874, cela inclut certaines portees immediates.
     """
     return [(lane, ts, occurrences)
             for lane, ts, occurrences, scoped in inline_scope_entries(entries)
