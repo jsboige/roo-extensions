@@ -40,7 +40,8 @@
       "Artifact",
       "ArtifactComments",
       "ArtifactData",
-      "Workflow"
+      "Workflow",
+      "ReportFindings"
     ],
     "mode": "auto-approve"
   },
