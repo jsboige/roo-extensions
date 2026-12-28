@@ -23,9 +23,9 @@ BeforeAll {
     }
 }
 
-AfterEach { if ($script:root) { Remove-Item -Recurse -Force $script:root } }
-
 Describe 'vibe-usage-probe' {
+    AfterEach { if ($script:root) { Remove-Item -Recurse -Force $script:root } }
+
     It 'writes the plan it reads' {
         $script:root = New-State 'answer: Vibe plan: 54% used, resets on 1 Jan 2027.'
         $r = Invoke-Probe $script:root

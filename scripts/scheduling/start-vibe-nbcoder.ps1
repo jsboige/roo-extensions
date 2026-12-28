@@ -212,6 +212,9 @@ function Save-CachedPlan([int]$Value) {
 # refusing a second instance), and every passage that waits delays every launch. The plan is
 # read when its last reading has aged out (-UsageFallbackMin) or when it comes close to the cap
 # (-UsageProbeMargin); between those reads the last one stands.
+# A reading that aged out but stays far below the cap (-UsageStaleMargin, and far enough for the
+# growth it leaves) still lets the launches go on: it is a lower bound, and the refresh runs in the
+# background for the next tick. Close to the cap, the client is asked again, blocking.
 $pct = '?'
 $usage = $null
 $cachedFresh = Get-CachedPlan -MaxAgeMin $UsageFallbackMin
@@ -219,7 +222,8 @@ $cachedAny = Get-CachedPlan -MaxAgeMin $UsageTrustMin
 if ($cachedFresh -and $cachedFresh.pct -lt ($MaxPlanPct - $UsageProbeMargin)) {
     $pct = $cachedFresh.pct
     Write-Tick "plan $pct % (read $($cachedFresh.ageMin) min ago, the client was not asked)"
-} elseif ($cachedAny -and $cachedAny.pct -lt ($MaxPlanPct - (Get-PlanHeadroom $cachedAny.ageMin))) {
+} elseif ($cachedAny -and $cachedAny.pct -lt ($MaxPlanPct - $UsageProbeMargin) -and
+          $cachedAny.pct -lt ($MaxPlanPct - (Get-PlanHeadroom $cachedAny.ageMin))) {
     # The reading aged out, but it is a LOWER BOUND and it sits far below the cap: the launches
     # go on, and the refresh runs in the background for the next tick (28/12: the 08:45Z tick
     # froze every launch on an unreadable plan, with the counter at 71 % for a cap of 97 %).
