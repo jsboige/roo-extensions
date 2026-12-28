@@ -40,7 +40,7 @@ Recouper avec le total open (`gh api 'repos/{owner}/{repo}/pulls?state=open&per_
 | Condition | Critère |
 |-----------|---------|
 | (a) Âge | ≥ 6 h, mesuré sur `created_at` (**JAMAIS** `updated_at`) |
-| (b) Non couverte | 0 review ET 0 commentaire d'issue d'un non-auteur — **en excluant** les bots (`login` suffixe `[bot]`) et l'auteur de la PR, **SAUF** si le corps porte un marqueur de lane (`[adjoint`, `[NanoClaw`, `[Hermes`, `[OVERRIDE]`) = couverture à part entière (C-bis) |
+| (b) Non couverte | 0 avis et 0 commentaire d'un non-auteur non-bot ; un avis de l'auteur n'est ni une revue ni une couverture — **en excluant** les bots (`login` suffixe `[bot]`) et l'auteur de la PR, **SAUF** si le corps porte un marqueur de lane (`[adjoint`, `[NanoClaw`, `[Hermes`, `[OVERRIDE]`) = couverture à part entière (C-bis) |
 | (c) Hors gels | Pas de HOLD post-tag (#666), pas de dependabot (#1461 et sœurs) — gel ≠ famine |
 
 **Gardes inchangées :**
