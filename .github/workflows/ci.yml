@@ -1081,6 +1081,31 @@ jobs:
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/rsm-cli-refusal-no-fallback.Tests.ps1 -CI
 
+      # #5907: the seven dashboard-listener Pester suites lived in tests/Pester
+      # and NO job executed them. Three of them were RED on main — 21 failures
+      # under pwsh, 31 under Windows PowerShell 5.1 (measured 28/12 on
+      # po-2028) — and nothing saw it. They are Windows-only ($env:TEMP,
+      # Windows paths, the listener itself), so they run HERE, and they run
+      # under BOTH engines: the fleet launches the listener with
+      # powershell.exe 5.1, and ten of the thirteen failures of
+      # dashboard-listener.tests.ps1 lived under 5.1 alone (the
+      # -Encoding UTF8NoBOM parameter does not exist there). The 5.1 step
+      # installs Pester in the Windows PowerShell module path — the pwsh
+      # "Install Pester" step above writes to a DIFFERENT directory
+      # (Documents\PowerShell\Modules vs Documents\WindowsPowerShell\Modules),
+      # so 5.1 would otherwise fall back to the image's Pester 3.4.0.
+      - name: Install Pester for the 5.1 module path (#5907)
+        shell: powershell
+        run: |
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          Install-Module Pester -Force -Scope CurrentUser -MinimumVersion 6.0.0
+      - name: Run dashboard-listener Pester suites (pwsh 7)
+        shell: pwsh
+        run: ./scripts/testing/run-listener-pester-suites.ps1
+      - name: Run dashboard-listener Pester suites (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./scripts/testing/run-listener-pester-suites.ps1
+
       # #5661: NUnit results of the Pester steps above, for the pester-census job.
       - name: Upload Pester results
         if: always()

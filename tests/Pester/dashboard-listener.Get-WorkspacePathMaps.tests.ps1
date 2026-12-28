@@ -1,29 +1,42 @@
-# Pester 3.4.0 tests for Get-WorkspacePathMaps (#2048 Subtask C)
-# Run: Invoke-Pester -Script .\tests\Pester\dashboard-listener.Get-WorkspacePathMaps.tests.ps1
-
-function Invoke-GetWorkspacePathMapsTest {
-    param(
-        [string]$FnBody,
-        [string]$FilePath = '',
-        [string]$EnvJson = ''
-    )
-    $envExpr = if ($EnvJson) { "'" + $EnvJson.Replace("'", "''") + "'" } else { '$null' }
-    $fpExpr = "'" + $FilePath.Replace("'", "''") + "'"
-
-    $code = "function Write-Log([string]`$level, [string]`$msg) { }`n" +
-            "`$WorkspacePathsFile = $fpExpr`n" +
-            "`$script:_wsPathFileMap = `$null`n" +
-            "`$script:_wsPathEnvMap = `$null`n" +
-            "`$env:DASHBOARD_WATCHER_WORKSPACE_PATHS = $envExpr`n" +
-            "$FnBody`n" +
-            "Get-WorkspacePathMaps"
-
-    & ([ScriptBlock]::Create($code))
-}
+# Pester 5+ tests for Get-WorkspacePathMaps (#2048 Subtask C)
+# Run: Invoke-Pester -Path ./tests/Pester/dashboard-listener.Get-WorkspacePathMaps.tests.ps1
+#
+# #5907: the helper lived at the top of the file, i.e. in Pester 5+'s DISCOVERY
+# scope — every It then failed with "Invoke-GetWorkspacePathMapsTest is not
+# recognized" (9/9). It is defined in BeforeAll now (run scope, visible from the
+# Its). The assertions also used the Pester 4 syntax "Should Be", which Pester 6
+# no longer parses — they use "Should -Be" now.
 
 Describe 'Get-WorkspacePathMaps' {
 
     BeforeAll {
+        function Invoke-GetWorkspacePathMapsTest {
+            param(
+                [string]$FnBody,
+                [string]$FilePath = '',
+                [string]$EnvJson = ''
+            )
+            $envExpr = if ($EnvJson) { "'" + $EnvJson.Replace("'", "''") + "'" } else { '$null' }
+            $fpExpr = "'" + $FilePath.Replace("'", "''") + "'"
+
+            $code = "function Write-Log([string]`$level, [string]`$msg) { }`n" +
+                    "`$WorkspacePathsFile = $fpExpr`n" +
+                    "`$script:_wsPathFileMap = `$null`n" +
+                    "`$script:_wsPathEnvMap = `$null`n" +
+                    "`$env:DASHBOARD_WATCHER_WORKSPACE_PATHS = $envExpr`n" +
+                    "$FnBody`n" +
+                    "Get-WorkspacePathMaps"
+
+            # The generated code writes the env var in the PROCESS scope: restore
+            # it afterwards so a suite sharing this process sees no leftover map.
+            $saved = $env:DASHBOARD_WATCHER_WORKSPACE_PATHS
+            try {
+                & ([ScriptBlock]::Create($code))
+            } finally {
+                $env:DASHBOARD_WATCHER_WORKSPACE_PATHS = $saved
+            }
+        }
+
         $scriptDir = Split-Path $PSCommandPath -Parent
         $script:repoRoot = Split-Path (Split-Path $scriptDir -Parent) -Parent
         $script:listenerPath = Join-Path $script:repoRoot 'scripts\dashboard-scheduler\dashboard-listener.ps1'
@@ -62,13 +75,13 @@ Describe 'Get-WorkspacePathMaps' {
 
         It 'Returns file map with correct entries' {
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $script:jsonFile
-            $result.file['roo-extensions'] | Should Be 'D:/roo-extensions'
-            $result.file['CoursIA'] | Should Be 'D:/CoursIA'
+            $result.file['roo-extensions'] | Should -Be 'D:/roo-extensions'
+            $result.file['CoursIA'] | Should -Be 'D:/CoursIA'
         }
 
         It 'Returns empty env map when env var not set' {
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $script:jsonFile
-            $result.env.Count | Should Be 0
+            $result.env.Count | Should -Be 0
         }
     }
 
@@ -76,7 +89,7 @@ Describe 'Get-WorkspacePathMaps' {
         It 'Returns empty file map without error' {
             $missingFile = Join-Path $script:testTemp 'nonexistent.json'
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $missingFile
-            $result.file.Count | Should Be 0
+            $result.file.Count | Should -Be 0
         }
     }
 
@@ -88,7 +101,7 @@ Describe 'Get-WorkspacePathMaps' {
 
         It 'Returns empty file map (catches parse error)' {
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $script:badFile
-            $result.file.Count | Should Be 0
+            $result.file.Count | Should -Be 0
         }
     }
 
@@ -100,7 +113,7 @@ Describe 'Get-WorkspacePathMaps' {
 
         It 'Returns file map with zero entries' {
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $script:emptyFile
-            $result.file.Count | Should Be 0
+            $result.file.Count | Should -Be 0
         }
     }
 
@@ -108,7 +121,7 @@ Describe 'Get-WorkspacePathMaps' {
         It 'Returns env map with correct entries' {
             $missingFile = Join-Path $script:testTemp 'nonexistent.json'
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $missingFile -EnvJson '{"test-ws": "C:/test-workspace"}'
-            $result.env['test-ws'] | Should Be 'C:/test-workspace'
+            $result.env['test-ws'] | Should -Be 'C:/test-workspace'
         }
     }
 
@@ -116,7 +129,7 @@ Describe 'Get-WorkspacePathMaps' {
         It 'Returns empty env map (catches parse error)' {
             $missingFile = Join-Path $script:testTemp 'nonexistent.json'
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $missingFile -EnvJson 'not-valid-json'
-            $result.env.Count | Should Be 0
+            $result.env.Count | Should -Be 0
         }
     }
 
@@ -128,8 +141,8 @@ Describe 'Get-WorkspacePathMaps' {
 
         It 'Returns both maps with their respective entries' {
             $result = Invoke-GetWorkspacePathMapsTest -FnBody $script:fnBody -FilePath $script:dualFile -EnvJson '{"ws-env": "D:/env-path"}'
-            $result.file['ws-file'] | Should Be 'D:/file-path'
-            $result.env['ws-env'] | Should Be 'D:/env-path'
+            $result.file['ws-file'] | Should -Be 'D:/file-path'
+            $result.env['ws-env'] | Should -Be 'D:/env-path'
         }
     }
 
@@ -151,8 +164,8 @@ Describe 'Get-WorkspacePathMaps' {
 
             $result = & ([ScriptBlock]::Create($code))
 
-            $result[0].file['cached-ws'] | Should Be 'D:/cached'
-            $result[1].file['cached-ws'] | Should Be 'D:/cached'
+            $result[0].file['cached-ws'] | Should -Be 'D:/cached'
+            $result[1].file['cached-ws'] | Should -Be 'D:/cached'
         }
     }
 }

@@ -30,15 +30,18 @@ BeforeAll {
     # We must pass only the body statements (without the function wrapper).
     # Also: parameters defined in the function signature (not param() block) must be
     # re-added as param() at the top of the extracted body.
-    $needed = @('Resolve-WorkspacePath', 'Get-WorkspacePathMaps', 'Get-ClaudeJsonProjectsMap', 'Write-Log')
+    $needed = @('Resolve-WorkspacePath', 'Get-WorkspacePathMaps', 'Get-ClaudeJsonProjectsMap', 'Write-Log', 'ConvertFrom-JsonToDictionary')
     foreach ($fd in $funcDefs) {
         if ($fd.Name -in $needed) {
             # Body text includes outer { } — strip them
             $bodyText = $fd.Body.Extent.Text
             $inner = $bodyText.Substring(1, $bodyText.Length - 2)
 
-            # Reconstruct param() block from function signature parameters
-            if ($fd.Parameters -and $fd.Parameters.Count -gt 0) {
+            # Reconstruct param() block from function signature parameters.
+            # A body that ALREADY carries its own param() block (ConvertFrom-
+            # JsonToDictionary) must keep it: two param() blocks in one
+            # scriptblock is a parse error.
+            if (-not $inner.TrimStart().StartsWith('param') -and $fd.Parameters -and $fd.Parameters.Count -gt 0) {
                 $paramNames = $fd.Parameters | ForEach-Object { '$' + $_.Name.VariablePath.UserPath }
                 $paramBlock = 'param(' + ($paramNames -join ', ') + ')'
                 $inner = $paramBlock + "`n" + $inner
@@ -50,6 +53,22 @@ BeforeAll {
             $inner = $inner -replace '\$McpConfig\b', '$$global:McpConfig'
             $inner = $inner -replace '\$RepoRoot\b', '$$global:RepoRoot'
             Set-Item -Path "function:\$($fd.Name)" -Value ([ScriptBlock]::Create($inner))
+        }
+    }
+
+    # #5907: "Set-Content -Encoding UTF8NoBOM" does not exist under Windows
+    # PowerShell 5.1 (the encoding names are per-engine), which failed 10 of
+    # the 13 tests of this suite under the engine the fleet actually runs. The
+    # helper writes the same bytes on both engines.
+    function Write-Utf8NoBomFile {
+        param(
+            [Parameter(Mandatory = $true)][string]$Path,
+            [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
+            [AllowEmptyString()]
+            [string]$Content
+        )
+        process {
+            [System.IO.File]::WriteAllText($Path, $Content, [System.Text.UTF8Encoding]::new($false))
         }
     }
 
@@ -91,7 +110,7 @@ AfterAll {
         It 'Returns mapped path when entry exists and path is valid directory' {
             $targetDir = Join-Path $TestDrive 'my-ws'
             New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
-            @{ 'my-ws' = $targetDir } | ConvertTo-Json | Set-Content $WorkspacePathsFile -Encoding UTF8NoBOM
+            @{ 'my-ws' = $targetDir } | ConvertTo-Json | Write-Utf8NoBomFile -Path $WorkspacePathsFile
 
             $result = Resolve-WorkspacePath 'my-ws'
             $result | Should -BeExactly $targetDir
@@ -99,7 +118,7 @@ AfterAll {
 
         It 'Falls through when mapped path does not exist as directory' {
             @{ 'my-ws' = 'C:\nonexistent\path\12345' } | ConvertTo-Json |
-                Set-Content $WorkspacePathsFile -Encoding UTF8NoBOM
+                Write-Utf8NoBomFile -Path $WorkspacePathsFile
 
             $result = Resolve-WorkspacePath 'my-ws'
             $result | Should -BeNullOrEmpty
@@ -109,7 +128,7 @@ AfterAll {
             $targetDir = Join-Path $TestDrive 'my-app.v2'
             New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
             @{ 'my-app.v2' = $targetDir } | ConvertTo-Json |
-                Set-Content $WorkspacePathsFile -Encoding UTF8NoBOM
+                Write-Utf8NoBomFile -Path $WorkspacePathsFile
 
             $result = Resolve-WorkspacePath 'my-app.v2'
             $result | Should -BeExactly $targetDir
@@ -152,46 +171,51 @@ AfterAll {
         }
     }
 
-    Context 'Level 4: Claude.json projects' {
-        It 'Returns path from .claude.json projects registry' {
+    # #5907: levels 4 and 5 were CHANGED ON PURPOSE (#3641 §2, fail-closed):
+    # ~/.claude.json enumerates INTERACTIVE sessions, and auto-detect guesses
+    # '<root>\<name>' with no provenance — either could hand the headless spawn
+    # a live session tree. The listener now REFUSES both (returns null). These
+    # assertions pin that contract: re-enabling either level makes them fail.
+    Context 'Level 4: Claude.json projects — REFUSED (#3641 §2, fail-closed)' {
+        It 'Refuses to resolve from the .claude.json projects registry' {
             $wsDir = Join-Path $TestDrive 'my-claude-project'
             New-Item -ItemType Directory -Path $wsDir -Force | Out-Null
 
             $claudeJson = @{ projects = @{ $wsDir = @{} } } | ConvertTo-Json -Depth 5
-            Set-Content $McpConfig $claudeJson -Encoding UTF8NoBOM
+            Write-Utf8NoBomFile -Path $McpConfig -Content $claudeJson
 
             $result = Resolve-WorkspacePath 'my-claude-project'
-            $result | Should -BeExactly $wsDir
+            $result | Should -BeNullOrEmpty
         }
 
-        It 'Falls through when project path does not exist on disk' {
+        It 'Refuses even when the project path does not exist on disk' {
             $claudeJson = @{ projects = @{ 'C:\nonexistent\deleted-project' = @{} } } |
                 ConvertTo-Json -Depth 5
-            Set-Content $McpConfig $claudeJson -Encoding UTF8NoBOM
+            Write-Utf8NoBomFile -Path $McpConfig -Content $claudeJson
 
             $result = Resolve-WorkspacePath 'deleted-project'
             $result | Should -BeNullOrEmpty
         }
 
-        It 'Match is case-insensitive on basename' {
+        It 'The refusal covers a case-insensitive basename match' {
             $wsDir = Join-Path $TestDrive 'MyProject'
             New-Item -ItemType Directory -Path $wsDir -Force | Out-Null
 
             $claudeJson = @{ projects = @{ $wsDir = @{} } } | ConvertTo-Json -Depth 5
-            Set-Content $McpConfig $claudeJson -Encoding UTF8NoBOM
+            Write-Utf8NoBomFile -Path $McpConfig -Content $claudeJson
 
             $result = Resolve-WorkspacePath 'myproject'
-            $result | Should -BeExactly $wsDir
+            $result | Should -BeNullOrEmpty
         }
     }
 
-    Context 'Level 5: Auto-detect' {
-        It 'Finds workspace under parent of RepoRoot' {
+    Context 'Level 5: Auto-detect — DISABLED (#3641 §2)' {
+        It 'Does not resolve a directory that only matches by name' {
             $wsDir = Join-Path (Split-Path $RepoRoot -Parent) 'auto-ws'
             New-Item -ItemType Directory -Path $wsDir -Force | Out-Null
 
             $result = Resolve-WorkspacePath 'auto-ws'
-            $result | Should -BeExactly $wsDir
+            $result | Should -BeNullOrEmpty
         }
     }
 
@@ -207,7 +231,7 @@ AfterAll {
             $targetDir = Join-Path $TestDrive 'cached-ws'
             New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
             @{ 'cached-ws' = $targetDir } | ConvertTo-Json |
-                Set-Content $WorkspacePathsFile -Encoding UTF8NoBOM
+                Write-Utf8NoBomFile -Path $WorkspacePathsFile
 
             $result1 = Resolve-WorkspacePath 'cached-ws'
             $result1 | Should -BeExactly $targetDir
@@ -246,7 +270,7 @@ AfterAll {
             New-Item -ItemType Directory -Path $envDir -Force | Out-Null
 
             @{ 'ws-priority' = $fileDir } | ConvertTo-Json |
-                Set-Content $WorkspacePathsFile -Encoding UTF8NoBOM
+                Write-Utf8NoBomFile -Path $WorkspacePathsFile
             $env:DASHBOARD_WATCHER_WORKSPACE_PATHS = ConvertTo-Json @{ 'ws-priority' = $envDir }
 
             $result = Resolve-WorkspacePath 'ws-priority'
@@ -259,7 +283,7 @@ AfterAll {
             $otherDir = Join-Path $TestDrive 'other-location'
             New-Item -ItemType Directory -Path $otherDir -Force | Out-Null
             @{ 'repo' = $otherDir } | ConvertTo-Json |
-                Set-Content $WorkspacePathsFile -Encoding UTF8NoBOM
+                Write-Utf8NoBomFile -Path $WorkspacePathsFile
 
             $result = Resolve-WorkspacePath 'repo'
             $result | Should -BeExactly $otherDir
@@ -276,7 +300,7 @@ AfterAll {
 
     Context 'Error handling' {
         It 'Handles malformed JSON in workspace-paths.json gracefully' {
-            Set-Content $WorkspacePathsFile '{invalid json!!!' -Encoding UTF8NoBOM
+            Write-Utf8NoBomFile -Path $WorkspacePathsFile -Content '{invalid json!!!'
 
             { Resolve-WorkspacePath 'any-ws' } | Should -Not -Throw
         }
@@ -294,14 +318,14 @@ AfterAll {
         }
 
         It 'Handles claude.json without projects section' {
-            Set-Content $McpConfig '{"apiProvider":"anthropic"}' -Encoding UTF8NoBOM
+            Write-Utf8NoBomFile -Path $McpConfig -Content '{"apiProvider":"anthropic"}'
 
             $result = Resolve-WorkspacePath 'any-ws'
             $result | Should -BeNullOrEmpty
         }
 
         It 'Handles empty workspace-paths.json' {
-            Set-Content $WorkspacePathsFile '{}' -Encoding UTF8NoBOM
+            Write-Utf8NoBomFile -Path $WorkspacePathsFile -Content '{}'
 
             $result = Resolve-WorkspacePath 'any-ws'
             $result | Should -BeNullOrEmpty

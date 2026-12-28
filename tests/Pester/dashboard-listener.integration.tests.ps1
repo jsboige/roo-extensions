@@ -57,6 +57,31 @@ exit 0
         $listenerScript = (Resolve-Path $listenerScript).Path
     }
 
+    # #5907: the listener takes a single-instance kernel mutex named
+    # "RooSync-DashboardListener<suffix>". The suite ran without a suffix, so a
+    # LIVE listener on the seat made every child exit 75 ("Another
+    # dashboard-listener instance is already active") and all nine tests failed
+    # on po-2028 while reading nothing of the code under test. The listener
+    # exposes -InstanceSuffix precisely for this isolation (#3277 fix 1); the
+    # suite now uses a per-run suffix, so the tests exercise the listener
+    # whether or not the seat runs a production listener.
+    # #5907: Pester 6 gives the file-level BeforeAll its own script scope, so a
+    # "$script:" prefixed variable set here is NOT the one the Its read. These
+    # stay unqualified, like $testRoot / $mockSpawn above.
+    $instanceSuffix = "-it-" + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+
+    # The listener child runs under the SAME engine as the test: the fleet runs
+    # the listener with powershell.exe 5.1, so the 5.1 pass must exercise 5.1.
+    $engineExe = if ($PSVersionTable.PSEdition -eq 'Core') {
+        Join-Path $PSHOME 'pwsh.exe'
+    } else {
+        Join-Path $PSHOME 'powershell.exe'
+    }
+    $engineArgs = @('-NoProfile')
+    if ($PSVersionTable.PSEdition -ne 'Core') {
+        $engineArgs += @('-ExecutionPolicy', 'Bypass')
+    }
+
     # Helper: create a dashboard file with an actionable message
     function New-TestDashboard {
         param([string]$Workspace, [string]$Tag = "WAKE-CLAUDE", [string]$Timestamp)
@@ -102,6 +127,7 @@ Please act on this.
             "-LockDir", $lockDir,
             "-SpawnScript", $mockSpawn,
             "-WorkspacePathsFile", $PathsFile,
+            "-InstanceSuffix", $instanceSuffix,
             "-DebounceSeconds", "0",
             "-CooldownMinutes", "0",
             "-Once"
@@ -113,7 +139,7 @@ Please act on this.
             $args += @("-McpConfig", $McpConfigPath)
         }
 
-        $output = & pwsh -NoProfile -File $listenerScript @args 2>&1
+        $output = & $engineExe @engineArgs -File $listenerScript @args 2>&1
         $outputText = $output -join "`n"
 
         $captured = $null
@@ -173,7 +199,12 @@ Describe "Dashboard Listener - Integration: workspace path resolution" {
 
     Context "Level 3: Self-match (workspace name == repo leaf)" {
         It "Resolves to RepoRoot when workspace name matches repo directory leaf" {
-            $ws = "roo-extensions"
+            # The listener derives its $RepoRoot from ITS OWN script path, so the
+            # leaf depends on the checkout: a clone is "roo-extensions", a
+            # worktree is "wt-<name>". The test follows the script instead of
+            # assuming a directory name (#5907: it failed in every worktree).
+            $listenerRepoRoot = Split-Path (Split-Path (Split-Path $listenerScript -Parent) -Parent) -Parent
+            $ws = Split-Path $listenerRepoRoot -Leaf
             $pathsFile = Join-Path $testRoot "workspace-paths-empty.json"
             [System.IO.File]::WriteAllText($pathsFile, "{}", [System.Text.UTF8Encoding]::new($false))
 
@@ -182,7 +213,7 @@ Describe "Dashboard Listener - Integration: workspace path resolution" {
             $result = Invoke-ListenerOnce -WorkspaceList $ws -PathsFile $pathsFile
 
             # Must match the actual repo leaf name in the resolved path, not just "resolved to"
-            $result.Output | Should -Match "resolved to.*roo-extensions"
+            $result.Output | Should -Match "resolved to.*$([regex]::Escape($ws))"
         }
     }
 
@@ -367,12 +398,13 @@ Describe "Dashboard Listener - Integration: cooldown" {
             "-LockDir", $lockDir,
             "-SpawnScript", $mockSpawn,
             "-WorkspacePathsFile", $pathsFile,
+            "-InstanceSuffix", $instanceSuffix,
             "-DebounceSeconds", "0",
             "-CooldownMinutes", "5",
             "-Once",
             "-DryRun"
         )
-        $output = & pwsh -NoProfile -File $listenerScript @args 2>&1
+        $output = & $engineExe @engineArgs -File $listenerScript @args 2>&1
         $outputText = $output -join "`n"
 
         $outputText | Should -Match "Cooldown active"
