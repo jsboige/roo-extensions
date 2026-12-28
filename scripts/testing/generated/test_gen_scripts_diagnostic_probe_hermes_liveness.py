@@ -5,6 +5,10 @@ least one modified version of the function it covers. The figure next to each
 function is the share of its modified versions that these tests detect.
 A failure means the behaviour changed: if that is what you wanted, update or
 delete the test. Generator: jsboige/jsboige-mcp-servers, servers/sk-agent/harness/unit_tests.
+
+Extended on 2026-12-28 for #5747: the block of _parse_epoch was completed against
+the code of commit 4dba07b6, and every figure of this file was measured again on
+that commit.
 """
 
 import importlib.util
@@ -126,7 +130,7 @@ def test_job_label_prefers_name_title_slug_and_trims(job, expected):
     assert mod._job_label(job) == expected
 
 
-# _parse_epoch: 12 of 13 modified versions detected
+# _parse_epoch: 13 of 13 modified versions detected
 @pytest.mark.parametrize(
     "value,expected",
     [
@@ -159,3 +163,7 @@ def test_parse_epoch_float_millisecond_threshold():
 def test_parse_epoch_milliseconds_text():
     assert mod._parse_epoch("1700000000000") == 1700000000.0
     assert mod._parse_epoch("1700000000000.5") == 1700000000.0005
+
+
+def test_parse_epoch_day_alone_followed_by_z():
+    assert mod._parse_epoch("2023-01-01Z") == 1672531200.0

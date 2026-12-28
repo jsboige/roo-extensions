@@ -14,6 +14,7 @@
          .env manquant et differe par machine -> inutilisable en bootstrap.
          Action requise : re-propagation manuelle (message autodestructeur + PJ) ou
          copie manuelle depuis le blob GDrive offsite si le chemin est connu.
+         Dans ce blob, le mot de passe de UNIFIED_STORE_PG_URL est masque : valeur a demander a la lane myia-ai-01:postgres (#5845).
 
     Copie octet-pour-octet (Copy-Item) : secrets/cles jamais reserialises.
     Idempotent : si le .env cible existe deja et est non-vide, no-op sauf -Force.
@@ -83,6 +84,7 @@ if (-not $source) {
     Write-Host "[restore-mcp-env] Le .env ne peut PAS etre restaure automatiquement (bootstrap impossible)." -ForegroundColor Red
     Write-Host "[restore-mcp-env] Action requise: re-propagation manuelle des secrets (message autodestructeur + PJ)" -ForegroundColor Red
     Write-Host "[restore-mcp-env]   ou copie manuelle depuis le blob GDrive offsite (chemin ROOSYNC_SHARED_PATH connu)." -ForegroundColor Red
+    Write-Host "[restore-mcp-env]   Dans ce blob, le mot de passe de UNIFIED_STORE_PG_URL est masque : demander la valeur a myia-ai-01:postgres (#5845)." -ForegroundColor Red
     exit 1
 }
 

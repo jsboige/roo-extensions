@@ -967,31 +967,40 @@ function Get-RsmScriptsDir {
 }
 
 function Invoke-RsmCliJson($scriptName, $cliArgs) {
-    # #5139 : une sortie non nulle ET un marqueur de REFUS sur stderr ne vaut
-    # PAS « repli fichier » : le repli est un SECOND écrivain qui recrée la
-    # clé machine que la CLI vient de refuser (machine-ai-01.md pour l'alias
-    # 'ai-01'). Ce cas rend une sentinelle @{ ok=$false; refused=$true;
-    # exitCode; message } : le caller journalise le refus et n'écrit AUCUN
-    # fichier. Toute AUTRE sortie non nulle garde le repli d'aujourd'hui.
+    # #5139 : deux verdicts de la CLI sont des REFUS que le repli fichier ne
+    # doit PAS contourner — le repli est un SECOND écrivain qui ferait ce que
+    # la CLI vient de refuser :
+    #   - clé machine refusée : stderr porte le marqueur "REFUS...(#5139)"
+    #     (machineKeyRefusalMessage, dashboard.ts) ; le repli recréerait
+    #     machine-ai-01.md pour l'alias 'ai-01' ;
+    #   - contenu refusé : stderr porte "ERREUR: contenu refusé : ..." (garde
+    #     de tag #3761, usageError de rsm-dashboard-append.mjs) ; le repli
+    #     écrirait le fichier avec le contenu que la CLI vient de refuser.
+    # Ces cas rendent une sentinelle @{ ok=$false; refused=$true; exitCode;
+    # message } : le caller journalise le refus et n'écrit AUCUN fichier.
+    # Toute AUTRE sortie non nulle garde le repli d'aujourd'hui ; un échec du
+    # harnais lui-même (GetTempFileName, node) rend $null (fail-open).
     $dir = Get-RsmScriptsDir
     if ($dir -eq "") { return $null }
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($null -eq $node) { return $null }
-    $errFile = [System.IO.Path]::GetTempFileName()
+    $errFile = $null
     try {
+        $errFile = [System.IO.Path]::GetTempFileName()
         $out = & $node.Source (Join-Path $dir $scriptName) @cliArgs 2> $errFile
         $exit = $LASTEXITCODE
         if ($exit -ne 0) {
             # stderr capturé : le message du refus y vit (la CLI l'écrit sur
             # stderr avant de sortir en 2). PowerShell 5.1 le DÉCORE ("node.exe
-            # : <msg>" puis "Au caractère ..."), PowerShell 7 le laisse brut :
-            # la détection se fait sur le marqueur, la décoration est coupée.
+            # : <msg>" puis "Au caractère ..." — "At line:..." sous un Windows
+            # anglais), PowerShell 7 le laisse brut : la détection se fait sur
+            # le marqueur, la décoration est coupée.
             $raw = ""
             try { $raw = [System.IO.File]::ReadAllText($errFile) } catch { $raw = "" }
-            if ($raw -match 'REFUS[^\r\n]{0,8}\(#5139\)') {
+            if (($raw -match 'REFUS[^\r\n]{0,8}\(#5139\)') -or ($raw -match 'contenu\s+refus')) {
                 $keep = @()
                 foreach ($ln in ($raw -split "`r?`n")) {
-                    if ($ln -match '^\s*Au\s+caract' -or $ln -match '^\s*\+\s') { break }
+                    if ($ln -match '^\s*Au\s+caract' -or $ln -match '^\s*At\s+line' -or $ln -match '^\s*\+\s') { break }
                     $keep += $ln
                 }
                 $refusal = (($keep -join ' ') -replace '^\s*\S+\s+:\s+', '').Trim()
@@ -1002,8 +1011,13 @@ function Invoke-RsmCliJson($scriptName, $cliArgs) {
             return $null
         }
         try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
+    } catch {
+        # Fail-open (revue rx#5817, point 3) : un échec du harnais lui-même
+        # (GetTempFileName, lancement de node) rend $null, pas une exception —
+        # le caller garde son repli fichier.
+        return $null
     } finally {
-        Remove-Item $errFile -Force -ErrorAction SilentlyContinue
+        if ($errFile) { Remove-Item $errFile -Force -ErrorAction SilentlyContinue }
     }
 }
 

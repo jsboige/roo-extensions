@@ -152,7 +152,7 @@ Describe 'grain-supervisor routing and delivery contract' {
     It 'keeps merge and native model decisions outside the supervisor' {
         $script:agentText | Should -Match 'Jamais de merge'
         $script:agentText | Should -Match 'coordinateur decide du merge'
-        $script:docText | Should -Match 'model: "sonnet"'
+        $script:docText | Should -Match 'model: "haiku"'
         $script:docText | Should -Match 'Opus/Fable natif exige necessite, cout approuve et justification ecrite'
     }
 

@@ -1,6 +1,6 @@
 ---
 name: terra
-description: Généraliste OpenAI GPT-6.1 Terra servi par claudish (classe Sonnet) — implémentation, enquête, correctif multi-fichiers sur brief complet. Appeler SANS `model`. Quota OpenAI épuisé → `general-purpose`, `model` sur `sonnet`.
+description: SUSPENDU pendant l'essai Haiku seul (user, 27/12/2026) — ne pas appeler ; prendre `general-purpose` avec `model` sur `haiku`. Généraliste OpenAI GPT-6.1 Terra (classe Sonnet).
 model: cx@gpt-6.1-terra
 tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell
 ---
@@ -31,4 +31,4 @@ Ta liste d'outils est fermée par ta définition : un MCP qui n'y figure pas t'e
 
 ## Sortie
 
-Un rapport court : (1) **fait** — fichiers modifiés et pourquoi ; (2) **preuve** — commande lancée et résultat ; (3) **non fait / doute** — ce qui reste. Jamais un mot plus fort que ce qui a été mesuré.
+Un rapport court : (1) **fait** — fichiers modifiés et pourquoi ; (2) **preuve** — commande lancée et résultat ; (3) **doute** — ce qui n'a pas été vérifié. Ne rends pas la main tant qu'un élément vérifiable du critère de fin reste faisable dans le périmètre. Sinon, rends-la avec ce qui reste, pourquoi ce n'est pas faisable, et la prochaine commande. Si le brief te demande un fichier de rapport `.md` que le harnais t'interdit d'écrire, ce n'est pas un motif d'arrêt : fais tout le travail et rends le contenu complet dans ton message final, en disant qu'il n'est pas écrit ; l'appelant l'enregistre. Jamais un mot plus fort que ce qui a été mesuré.

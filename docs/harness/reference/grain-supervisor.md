@@ -25,7 +25,7 @@ Exécuter le déploiement depuis le checkout principal après fusion, jamais dep
 ```text
 Agent(
   subagent_type: "grain-supervisor",
-  model: "sonnet",
+  model: "haiku",
   run_in_background: true,
   prompt: "<grain complet + identité machine:workspace + coordinateur>"
 )
@@ -46,7 +46,7 @@ La lane continue un autre grain. Elle reprend le superviseur sur sa notification
 
 Cette table route une intention, elle ne prouve pas la disponibilité. Avant chaque famille d'appels, le superviseur exécute `list_agents` ; il contrôle ensuite `model_used`, `effective_config` ou `effective_conversation`. Un id absent, un mauvais paramètre (`agent_id` au lieu de `agent`) ou un fallback vers `analyst` est un blocage, pas une mesure du modèle demandé. Voir le [guide sk-agent](sk-agent-usage-guide.md) pour transports et limites.
 
-La règle globale `always-sonnet-subagent` s'applique : l'appel `Agent` du parent passe un `model` explicite (par défaut le tier sous le parent : `sonnet` sous Opus/Fable, `haiku` sous Sonnet/Haiku ; `haiku` pour les sous-agents de volume). Opus/Fable natif exige necessite, cout approuve et justification ecrite. Le superviseur ne contourne jamais cette politique via un héritage de modèle.
+La règle globale `always-sonnet-subagent` s'applique : l'appel `Agent` du parent passe `model: "haiku"` (essai « Haiku seul », user 27/12/2026) ; un autre modèle demande l'accord du user. Opus/Fable natif exige necessite, cout approuve et justification ecrite. Le superviseur ne contourne jamais cette politique via un héritage de modèle.
 
 ## Comment la lane supervise le superviseur
 

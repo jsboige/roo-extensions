@@ -1,15 +1,15 @@
-# Always-Sonnet Sub-Agent (Global)
+# Modèle des sous-agents (Global)
 
-**Version :** 2.7.0 (agent `muse`) · **Scope :** toutes les sessions, tous les sièges. Règle globale, déployée par `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`.
+**Version :** 2.8.0 (essai « Haiku seul », user 27/12/2026) · **Scope :** toutes les sessions, tous les sièges. Règle globale, déployée par `.claude/configs/scripts/Deploy-GlobalConfig.ps1 -Target rules`.
 
 ## Règle absolue
 
-**Tout appel à l'outil Agent fixe son modèle** : `model` explicite — `Agent(prompt: "...", model: "sonnet")` —, ou l'un des agents globaux `sol`, `terra`, `luna`, `muse` appelé **sans** `model` (qui écraserait sa définition).
+**Tout appel à l'outil Agent passe `model: "haiku"`** — `Agent(prompt: "...", model: "haiku")` —, quel que soit le parent, et même si la définition de l'agent épingle un autre modèle. Seul autre choix : l'agent local `muse` (lire, extraire), appelé **sans** `model` (qui écraserait sa définition).
 
-Défaut : le tier sous le parent (Opus/Fable -> `sonnet`, Sonnet/Haiku -> `haiku`) ; `haiku` pour le volume (le profil du hub fait foi) ; `sol`/`terra`/`luna` sans condition ; `muse` (local) : lire, extraire ; `opus`/`fable` seulement sous l'exception. Sans `model`, le sub-agent hérite du parent.
+Sans `model`, le sub-agent prend le modèle de sa définition ou celui du parent : c'est la fuite que cette règle ferme.
 
-## Exception (documentée)
+## Pendant l'essai
 
-`model: "opus"` / `"fable"` UNIQUEMENT si : (1) raisonnement native Anthropic explicitement requis (rare), ET (2) coût approuvé par l'utilisateur ou le coordinateur, ET (3) justification écrite dans le message qui spawn. Sans les 3 -> le défaut.
+`sonnet`, `opus`, `fable`, `sol`, `terra`, `luna` : **aucun appel**, même après un échec. Haiku n'y arrive pas -> la session fait la tâche elle-même. Un autre modèle demande l'accord du user.
 
-**Pourquoi :** [`global-rules-detail.md`](../../../docs/harness/global-rules-detail.md#always-sonnet-sub-agent--le-vecteur-dhéritage).
+**Pourquoi, et la règle d'avant l'essai :** [`global-rules-detail.md`](../../../docs/harness/global-rules-detail.md#always-sonnet-sub-agent--le-vecteur-dhéritage).

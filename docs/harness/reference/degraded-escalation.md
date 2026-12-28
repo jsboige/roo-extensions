@@ -130,7 +130,7 @@ optionnelle ; `--no-lock` / `ORGAN_LOCK=0` désactivent ; le rejeu
 sous verrou tenu rendait `4` au lieu de `0`).
 
 Défauts : **2 cycles × 12 h** = 24 h, la cadence des **exécuteurs** de la flotte
-(`41 6,16`, deux passes par jour, mandat user du 24/12). Les deux écarts, 10 h et
+(deux passes par jour, mandat user du 24/12 ; heures par poste : skill `executor`). Les deux écarts, 10 h et
 14 h, font toujours 24 h à eux deux : la deuxième passe tombe donc au plus tard à
 l'échéance.
 
@@ -626,6 +626,121 @@ Limites assumées, à lire avant de compter sur la forme :
   sonnerie se fait en plusieurs messages par tranche, chacun sous le seuil.
 - Quand les avis de sortie sont trop nombreux pour la moitié du message, seuls
   les premiers de la liste voyagent, le reste est compté.
+
+---
+
+### Ce que l'organe DIT sans changer ce qu'il ferme (#5756, #5178, #5016 (c) — 25/12/2026, revu le 26/12)
+
+Deux avertissements de plus ; **aucun code de sortie ne bouge**, rien n'est rouvert.
+
+| Ligne | Ce qu'elle nomme | Ce que fait la lane |
+|---|---|---|
+| `WARN portee ecrite hors de sa ligne : NON LUE, fermeture de lane — [REPAIRED] <lane> <poste> : « <occurrence> »` (#5756) | un `scope:` / `portée:` écrit **derrière le jeton** (`[REPAIRED] scope: …`). Il n'est **pas lu** : le `[REPAIRED]` redevient une déclaration de lane et ferme **toute** la lane — cas mesuré `myia-po-2025:CoursIA`, 24/12 18:02:05Z : deux escalades fermées pour une voulue | au prochain `[REPAIRED]`, écrire la portée sur **sa ligne** ; une escalade fermée par erreur se repose |
+| `WARN fermeture sans mesure : [REPAIRED] <lane> <poste> a ferme N escalade(s) …` (#5178) | un `[REPAIRED]` qui a fermé sans citer de valeur relevée **après** le geste | écrire une ligne `mesure a <heure UTC> : <valeur>` — exemple : `mesure a 18:05Z : 42/42 sondes OK` |
+
+**Ce qui porte une ligne, ce qui ne porte qu'un compte** (review ai-01 du
+25/12 — la passe complète gagnait 865 + 162 lignes par cycle, sur des messages
+que personne ne peut plus corriger) :
+
+- **Une portée lue fait tomber l'avertissement.** Si le même `[REPAIRED]`
+  porte **en outre** une ligne de portée **lue** (`scope: …` seule, indentation
+  ≤ 3 espaces), il **ne ferme pas toute la lane** : l'avertir « ferme toute la
+  lane » serait **faux**, et la lane qui le croit repose une escalade qui n'a
+  pas été fermée. Ces cas sont **comptés à part** (`portee-lue`), sans ligne.
+- **Une seule forme garde sa ligne** : l'écriture **sur la ligne du jeton**
+  (`[REPAIRED] scope: …`), parce qu'une escalade fermée par erreur se repose.
+  Les deux autres formes sont **comptées** : la portée **seule sur sa ligne
+  mais décorée** (indentation de 4 espaces et plus, puce de liste, chevron de
+  citation, code en ligne, emphase autour du mot — la lecture les refuse
+  aussi) et l'occurrence **dans une phrase** (souvent une citation).
+  Prix du motif, dit : `hors scope: …` dans une phrase est compté comme une
+  occurrence.
+- **La forme de la mesure est datée.** Les fermetures sans mesure ne sont
+  signalées par une ligne que si le `[REPAIRED]` a été posté **depuis
+  l'annonce de la forme** (23/12 01:32Z) : elle n'existait pas quand une
+  fermeture antérieure a été écrite, et l'avertir ne mesure aucune adoption.
+  Le **compteur garde le total**.
+- **La mesure se lit dans ses deux écritures d'heure** : `mesure a 18:05Z : …`
+  (l'heure seule — la forme que la *portée* apprend à la lane) comme
+  `mesure a 2026-12-25T18:05:00Z : …` (l'instant ISO complet) ; `mesure`,
+  `mesuré`, `mesurée`, `a`, `à`. Une lane qui obéit mot pour mot à
+  l'avertissement n'est plus avertie au passage suivant.
+
+Une ligne `constats — portee-hors-ligne=N (occurrences : K sur la ligne du
+jeton, D seule(s) sur sa ligne decoree(s), B dans le corps) portee-lue=I
+fermetures-sans-mesure=M (dont G depuis 2026-12-23)` précède la ligne de
+verdict (qui reste le dernier mot du rapport) ; en `--json`, les mêmes chiffres
+sont `inline_scope_repairs`, `inline_scope_on_token_line`,
+`inline_scope_decorated_line`, `inline_scope_in_body`,
+`inline_scope_with_marker_line`, `closures_without_measurement` et
+`closures_without_measurement_since` (avec `measure_form_announced`).
+Ce sont des **mesures**, pas des verdicts : elles décideront des suites
+#5756 (b) et #5178 (b). `portee-hors-ligne` et `portee-lue` comptent des
+`[REPAIRED]` ; les trois formes du « occurrences » comptent des écritures ; le
+« dont G » ne compte que les fermetures postées depuis l'annonce de la forme.
+Une prose qui parle de « portée » **sans valeur** n'est pas comptée.
+
+Le WARN `portee sans cible` (#4990) nomme **le** cas qui s'applique
+(#5016 (c)) — **un seul** par valeur : `Cas : portee vide` (la valeur est vide),
+`Cas : texte libre sans cible` (du texte libre : 46 des 66 formes du tableau de
+#5016 du 05/12, chiffres de l'issue non remesurés), `Cas : cible mal formee` (une heure hors bornes, un
+`HH:MM` sans son `Z`, l'instant ISO complet, un `#N` d'un seul chiffre) ou
+`Cas : cible hors fenetre` (une cible bien formée, que rien de lu ne porte :
+elle a pu sortir de la fenêtre de lecture).
+
+### `--lane machine:workspace` (#5232)
+
+La sortie ne montre que cette lane et le code de sortie n'en dérive qu'elle :
+une lane propre rend `0` pendant que la flotte rend `2`. La lane filtrée voit
+quand même les échéances des autres — **une ligne**, pas la flotte entière : en
+mode texte, `flotte — N échéance(s) dépassée(s) sur M lane(s) lue(s) ; en
+retard : <lane> (n), …` ; en `--json`, la clé
+`lanes` porte alors le compte par statut de **toutes** les lanes lues, la lane
+propre y compris — la lane filtrée lit encore les échéances des autres. Un nom
+que rien de lu ne porte rend **`1`** (`lane inconnue` sur stderr), jamais un `0` :
+un `0` sur une lane jamais lue serait un faux « lane propre ». Sans l'option,
+rien ne change **pour `--lane`** — pas de clé `lanes`, pas de ligne `flotte —` ;
+la ligne `constats — …`, elle, sort sur **toute** passe (elle porte les
+constats de la passe, pas le filtre). Un dashboard illisible rend toujours `1`,
+avec ou sans `--lane`.
+
+Avec `--ring`, un passage **filtré** ne poste **jamais** le résumé « rangé à
+part » (le lot n'a aucune panne réparable) : ce résumé ne nomme aucune lane et
+son empreinte est une constante par tranche — un passage filtré le posterait
+avec le compte de la seule lane filtrée, puis éteindrait le résumé de la
+**flotte** pour la tranche. Le résumé appartient à la passe de flotte (sans
+`--lane`) ; stderr le dit et l'échéance reste due.
+
+### Lane au nom d'espace = chemin (#5232)
+
+Un poste de travail qui n'a pas résolu son espace de travail signe du répertoire
+courant de son worktree : `myia-po-2026|D:/Dev/CoursIA-2/.tmp/33348-review-20261222`.
+Ce n'est pas une lane qu'on compte parmi les lanes en retard (décision ai-01 du
+27/12). **La règle se lit par identité** (`machine|feuille`, comme le compte des
+lanes) : une lane est **non conforme** quand son nom d'espace porte un `/`, un `\`
+ou une lettre de lecteur **et** qu'aucune de ses entrées ne porte un nom d'espace
+simple. La lane qui poste sous les deux formes (`d:/dev/roo-extensions` et
+`roo-extensions`) reste une lane conforme ; la forme slugifiée (`d--dev-…`) n'est
+pas un chemin.
+
+- **En mode texte**, ses escalades se listent **après** les autres, sous l'en-tête
+  `[lane non conforme] N lane(s) au nom d'espace = chemin, P escalade(s)`, avec
+  l'identité de la lane (`machine|dernier dossier`), l'id du message (`[msg: …]`,
+  ou l'heure de pose à utiliser comme portée quand la lecture ne le porte pas),
+  l'espace tel qu'il a été lu et l'alias de sélection.
+- **Le total ne bouge pas** : code de sortie et ligne finale comptent ses
+  escalades — rien ne se ferme en silence. Avec `--lane`, la ligne `flotte —`
+  garde le même total ; ces lanes sont nommées dans la clause
+  `dont N sur M lane(s) non conforme(s) (nom d'espace = chemin) : …` et sont
+  **absentes** de `en retard :`. La clause n'apparaît que lorsqu'une de ces lanes
+  a une échéance dépassée.
+- **`--lane machine:<dernier dossier>`** les sélectionne
+  (`myia-po-2026:33348-review-20261222`), comme le chemin entier ; un dossier
+  intermédiaire n'est pas un alias.
+- **En `--json` avec `--lane`**, elles sont hors de `lanes`, dans
+  `nonconforming_lanes`. Sans `--lane`, la sortie machine ne change pas.
+- **La fermeture ne change pas** (règle 5) : seul un `[REPAIRED]` de la **même
+  identité** ferme.
 
 ---
 

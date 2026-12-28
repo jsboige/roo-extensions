@@ -204,6 +204,7 @@ Demande user du 09/10 (relayée po-2024:CoursIA) : les registres étant morcelé
 
     roosync_dashboard(action:"update", type:"global", section:"pinned", author:{machineId, workspace}, content:"[ASK-USER] …")
 
+- **La première ligne du bloc commence par le jeton** `[ASK-USER] <machine>:<workspace> — <date> — N question(s) ouverte(s)`, crochets compris (le cas échéant sous un titre ATX, `## [ASK-USER] …`) : c'est à lui que l'organe lit la déclaration. `## ASK-USER — …` sans crochets, ou un titre en gras sans jeton, n'est pas un registre — le bloc est compté, pas lu, et sa lane est nommée (`pinned.without_token` en JSON, sur la ligne de synthèse du markdown ; #5863 : « 3 sans jeton » ne disait pas à une lane si elle était l'un des trois — mesuré le 27/12, trois blocs réels dont deux sous `#` sans crochets).
 - Le bloc est **remplacé en entier** à chaque écriture : reprendre toutes les questions ouvertes. On l'écrit quand l'ensemble change (question nouvelle ou close, fait nouveau, recommandation changée), jamais pour le « rafraîchir ».
 - **Une ligne par question**, qui commence par son identifiant en gras : `**Q-<nom>** (<date>) …`. L'organe ne compte que ces lignes : quatre questions écrites avec un simple `#NNN` ont été lues comme une seule (mesuré le 23/12). La date de naissance remplace l'âge : elle ne se met pas à jour.
 - **Plus aucune question ouverte** : `content:""`, le bloc disparaît.
@@ -840,12 +841,14 @@ La règle (UTF-8 sans BOM, dates UTC, pièges PS 5.1, build WSL borné) vit dans
 
 ## Always-Sonnet Sub-Agent — le vecteur d'héritage
 
-La règle (tout appel `Agent` fixe `model` ; par défaut le tier sous le parent ; exception opus/fable à trois conditions) vit dans `rules/always-sonnet-subagent.md`. Récit retiré à la passe 2 :
+La règle (tout appel `Agent` passe `model: "haiku"`, ou `muse` sans `model`) vit dans `rules/always-sonnet-subagent.md`, nom de fichier gardé pour ne pas laisser l'ancien déployé à côté du nouveau. Récit :
 
 - Incident 2026-08-10 : 8 sub-agents `claude-opus-5` en 12 s sur `myia-po-2024`, tous routés vers native **par héritage du modèle parent** ; le proxy ne les bloque pas, la règle ferme le vecteur côté client.
 - Q-37 a (consigne user du 29/10) : le volume va au rôle haiku ; le motif de l'exception, l'héritage, ne change pas.
 - Consigne user du 20/12 (~00:05Z, session `myia-po-2025:claudish`, rapportée verbatim par cette lane) : « Globalement, les lanes sous Sonnet devraient utiliser des sous-agents sous Haiku, c'est le sens des choses ». Le défaut « `sonnet` » est **remplacé** par « le tier sous le parent » (Opus/Fable -> `sonnet`, Sonnet ou Haiku -> `haiku`). Mesure qui l'a motivée (registre du hub, 19/12 18:00-24:00Z) : aucun sous-agent haiku sous un parent Sonnet. Le rôle haiku n'est pas servi par le même fournisseur partout (swift local, Luna, MiniMax selon le siège) : la bascule déplace la charge vers ces fournisseurs, suivie côté hub.
 - Sans `model`, le sub-agent hérite du parent : un parent opus le fait fuiter en native Anthropic.
+- **Essai « Haiku seul »** — consigne user du 27/12/2026 23:17Z, session `myia-po-2025:claudish`, message relu dans la conversation stockée : « Il faut surtout demander à tout le monde de n'utiliser que des sous-agents Haiku, et on verra ce que ça donne avec Minimax ». Elle remplace la consigne du 20/12 et la voie `sol`/`terra`/`luna` « sans condition ». Mesure par claudish vers le 28/12 23:30Z (volumes, échecs, murs), puis le user décide.
+- **Règle d'avant l'essai** (v2.7.0, commit `8a33a25cdc`) : le tier sous le parent (Opus/Fable -> `sonnet`, Sonnet/Haiku -> `haiku`), `haiku` pour le volume, `sol`/`terra`/`luna`/`muse` appelés sans `model` ; `opus`/`fable` à trois conditions (raisonnement natif requis, coût approuvé, justification écrite). Retour : annuler la PR de l'essai, puis redéployer `rules`, `agents` et `settings`.
 
 ---
 

@@ -5,6 +5,10 @@ least one modified version of the function it covers. The figure next to each
 function is the share of its modified versions that these tests detect.
 A failure means the behaviour changed: if that is what you wanted, update or
 delete the test. Generator: jsboige/jsboige-mcp-servers, servers/sk-agent/harness/unit_tests.
+
+Extended on 2026-12-28 for #5747: the blocks of gesture_family and seat_of were
+completed against the code of commit 4dba07b6, and every figure of this file was
+measured again on that commit.
 """
 
 import datetime
@@ -38,7 +42,7 @@ def _module_as_loaded():
     vars(mod).update(before)
 
 
-# gesture_family: 6 of 7 modified versions detected
+# gesture_family: 7 of 7 modified versions detected
 def test_gesture_family_negation_does_not_carry_to_a_later_keyword():
     assert mod.gesture_family("pas de redémarrage il y a une heure, mais un jeton github") == (
         "github", "identifiants GitHub / git",
@@ -53,6 +57,20 @@ def test_gesture_family_second_keyword_counts_when_the_first_is_negated():
 
 def test_gesture_family_a_negated_keyword_alone_gives_nothing():
     assert mod.gesture_family("pas d'UAC, le redémarrage est requis") is None
+
+
+@pytest.mark.parametrize(
+    ("spaces", "expected"),
+    [
+        (8, None),
+        (9, ("uac", "UAC / clic",
+             "un seul clic UAC sur le siège (les demandes du siège batchées ensemble)")),
+    ],
+)
+def test_gesture_family_a_negation_counts_up_to_twelve_characters_back(spaces, expected):
+    # The keyword starts 4 + spaces characters in. The twelve characters read before it
+    # still hold "sans" when spaces is 8, and lose it when spaces is 9.
+    assert mod.gesture_family("sans" + " " * spaces + "UAC") == expected
 
 
 # is_pinned_trace: 10 of 10 modified versions detected
@@ -138,7 +156,7 @@ def test_pinned_degraded_note_reason_empty_dict_returns_fallback():
     assert mod.pinned_degraded_note({"reason": {}, "served": False}) == expected
 
 
-# seat_of: 6 of 9 modified versions detected
+# seat_of: 8 of 9 modified versions detected
 def test_seat_of_with_int_like_lane():
     assert mod.seat_of(123) == "123"
 
@@ -147,6 +165,14 @@ def test_seat_of_lstrip_strips_all_leading_tildes():
     assert mod.seat_of("~~Machine A") == "machine a"
     assert mod.seat_of("~~Machine A:lane-1") == "machine a"
     assert mod.seat_of("~~Machine A|lane-1") == "machine a"
+
+
+def test_seat_of_strips_a_leading_tilde_and_no_other_character():
+    assert mod.seat_of("XMachine A") == "xmachine a"
+
+
+def test_seat_of_the_separator_tried_first_cuts_even_when_the_other_comes_earlier():
+    assert mod.seat_of("machine:a|b") == "machine:a"
 
 
 # type_from_name: 13 of 13 modified versions detected

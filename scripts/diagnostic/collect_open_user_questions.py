@@ -130,8 +130,11 @@ déclaration la plus récente des TROIS lectures l'emporte (`source` :
 `pinned`). Seuls les blocs du `global` entrent dans la vue : l'extension aux
 tableaux machine/workspace n'est pas établie (#5148). Un bloc ne porte aucun
 tag — sa déclaration se lit au même jeton `[ASK-USER]` qu'une entrée de
-l'intercom ; un bloc sans ce jeton n'est pas un registre (handover, lane
-arrêtée) et n'entre pas dans la vue. Aucun format de bloc n'est imposé : les
+l'intercom, en tête de sa première ligne (le cas échéant sous un titre ATX) ;
+un bloc sans ce jeton n'est pas un registre (handover, lane arrêtée) et
+n'entre pas dans la vue — sa lane est nommée : `pinned.without_token` en
+JSON, sur la ligne de synthèse du markdown (#5863 ; `## ASK-USER — …` sans
+crochets n'est pas le jeton). Aucun format de bloc n'est imposé : les
 questions se lisent par les formes déjà reconnues.
 
 Une vue épinglée non servie (PG muet, hôte sans moitié PG, hôte antérieur à
@@ -225,6 +228,11 @@ PINNED_KEY = "global"
 # `Q-NAME` ne le coupe à `Q-po`.
 QID_PAT = r"(?:Q[A-Za-z0-9_-]*\d[A-Za-z0-9_-]*|Q(?:-[A-Za-z][A-Za-z0-9_-]*)+|C-\d+)"
 QID_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])(" + QID_PAT + r")(?![A-Za-z0-9_])")
+# #5810 : après le `+` qui suit un Qid en tête, un SECOND Qid fait un
+# récapitulatif de plusieurs questions (`Q82 + Q84 + … = une seule fenêtre
+# UAC`, qui n'en pose aucune) ; un jeton qui n'est pas un Qid est l'alias de
+# LA question (`Q19 + Z16 — répondue le 21/12`), voir parse_question_line.
+RECAP_NEXT_QID_RE = re.compile(r"\+\s*" + QID_PAT + r"(?![A-Za-z0-9_])")
 # Numérotation de liste tolérée devant chaque forme de titre (#5104 volet 3,
 # mesuré le 08/12 : `### 1. Q-2026-12-07-2 — …`, `1. **Q-P2026-1 (56 j)** —
 # …`, `1. **#23276** — …` — trois lanes, 21 questions, rendues « non
@@ -644,8 +652,24 @@ ANSWERED_MARK = r"\br[ée]pondue\b\s*«\s*[^»\s][^»]*»"
 # corpus porte « reste à préparer » en queue, que `\breste\b` rouvrirait.
 # Épinglé par `test_a_dated_answer_at_the_head_has_no_tail_guard`.
 ANSWERED_DATED_MARK = r"\br[ée]pondu(?:e|es)?\s+le\s+\d{1,2}/\d{1,2}\b"
+# #5810 : la tête d'identifiant des MARQUES admet un ALIAS. Mesuré sur le
+# `global` (myia-po-2023:vllm, 22/12) : `**Q19 / Z16 — répondue le 21/12**`.
+# La réponse datée collée à l'identifiant n'était plus « en tête » : la
+# question était lue OUVERTE alors que son entrée la dit répondue (2 lues
+# pour 1 annoncée). Avec ` + `, la ligne était prise pour un récapitulatif
+# de plusieurs questions et la question sortait de la vue sans rien dire.
+# L'alias est un jeton qui n'est PAS un Qid (`Z16`) : un titre à DEUX Qid
+# (`Q82 + Q84 + … = une seule fenêtre UAC`) reste un récapitulatif et ne
+# pose aucune question (la famille reste hors périmètre, cf. l'issue).
+# Deux positions : derrière l'identifiant (`Q19 / Z16 — …`, la déclaration)
+# ou SEUL en tête (`/ Z16 — …`, la ligne d'où QID_HEAD_RE a déjà retiré
+# l'identifiant). Sans alias, la tête est celle d'avant, à l'identique.
+ALIAS_TOKEN = r"(?![Q][A-Za-z0-9_-]*\d)(?![Q]-)(?![C]-\d)[A-Za-z0-9][A-Za-z0-9_-]*"
+ALIAS_LEAD = r"\s*[+/]\s*" + ALIAS_TOKEN
+QID_MARK_HEAD = (r"^(?:Q[\w-]+)?(?:" + ALIAS_LEAD + r")?"
+                 r"\s*(?:\([^)]*\))?\s*[—:-]?\s*")
 CLOSED_HINT_RE = re.compile(
-    r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    QID_MARK_HEAD
     + COPULA_BEFORE_MARK +
     r"(?:\bclose?[sd]?\b|\bclos\b|\bferm[ée]e?s?\b|\bretir[ée]e?s?\b|"
     + ANSWERED_DATED_MARK + r"|"
@@ -678,7 +702,7 @@ CLOSED_HINT_RE = re.compile(
 # La marque portée par la PARENthèse d'âge passe par la même garde : voir
 # `PAREN_ANSWERED_RE` et _finish_question (#5224, 7ᵉ ligne de #5247).
 ANSWERED_HEAD_RE = re.compile(
-    r"^(?:Q[\w-]+\s*(?:\([^)]*\))?\s*[—:-]?\s*)?"
+    QID_MARK_HEAD
     + COPULA_BEFORE_MARK + ANSWERED_MARK, re.I)
 ANSWERED_TAIL_DEMAND_RE = re.compile(
     r"\?|\brest(?:e|es|ent|ait)\b|\bouvert(?:e|es)?\b|\bpos[ée]e?s?\b|"
@@ -759,7 +783,8 @@ FIELD_TAIL_RE = re.compile(
 # question que l'entrée dit close était rendue OUVERTE. Les chemins qui
 # retirent la tête avant _finish_question (forme à puce, QID_HEAD_RE) ne
 # passent pas par ici et ne changent pas.
-QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+\s*\([^()]*\)")
+# #5810 : la tête admet aussi l'alias de l'identifiant (`Q19 / Z16 (…) — …`).
+QID_PAREN_LEAD_RE = re.compile(r"\s*Q[\w-]+(?:" + ALIAS_LEAD + r")?\s*\([^()]*\)")
 # #5104 volet 7 : le jeton se lit aussi sous un titre ATX (`## [ASK-USER] <lane>
 # — <sujet>, <date>, ouverte depuis 0 j.`, po-2028:CoursIA-2 16/12). Mesuré le
 # 20/12 sur le `global` 30 j (3 448 déclarations) : 106 portent le jeton sous
@@ -1159,9 +1184,13 @@ def parse_question_line(line, now=None):
     if match:
         paren = match.group("paren")
         rest = match.group("rest") or ""
-        if rest.lstrip("* ").startswith(("+", ",")):
-            # Récapitulatif de plusieurs questions (`**Q82 + Q84 + … = une
-            # seule fenêtre UAC**`) : il n'en pose aucune.
+        bare = rest.lstrip("* ")
+        # Récapitulatif de plusieurs questions (`**Q82 + Q84 + … = une seule
+        # fenêtre UAC**`) : il n'en pose aucune. #5810 : un `+` suivi d'un
+        # jeton qui n'est PAS un Qid est l'ALIAS de la question (`**Q19 + Z16
+        # — répondue le 21/12**`) — elle reste une question. La virgule garde
+        # son refus, inchangé.
+        if bare.startswith(",") or (bare.startswith("+") and RECAP_NEXT_QID_RE.match(bare)):
             return None
         age = parse_age_days(paren) if paren else None
         if age is None:
@@ -2260,6 +2289,126 @@ def seat_of(lane):
     return name.strip().lower()
 
 
+# ---------------------------------------------------------------------------
+# Alias de lanes renommées (#5836 — décision ai-01 du 26/12, option (b))
+#
+# Une lane renommée (`myia-po-2026|Embeddings` → `myia-po-2026|vllm` le 22/12)
+# laissait sa dernière entrée sous l'ancienne clé : la vue comptait deux
+# lanes, dont une morte (questions ouvertes d'un workspace qui n'existe plus).
+# La table versionnée `lane-aliases.json`, à côté de l'organe, porte les
+# renommages : `machine`, `from`, `to`, `since`. Les deux clés fusionnent
+# sous `to`, la plus récente gagne, et la sortie le nomme (`renommée depuis
+# Embeddings`). Une entrée postée sous l'ancienne clé APRÈS `since` est
+# signalée : elle dit qu'une session tourne encore sous l'ancien nom — elle
+# n'est pas repliée en silence.
+# ---------------------------------------------------------------------------
+
+DEFAULT_ALIASES_FILE = Path(__file__).with_name("lane-aliases.json")
+ALIAS_FIELDS = ("machine", "from", "to", "since")
+
+
+def split_lane(lane):
+    """(siège, séparateur, workspace) d'une lane — ('myia-po-2026', '|',
+    'Embeddings') ; ('myia-po-2026', '', '') sans séparateur. Le siège est
+    normalisé comme seat_of (casse et `~` ignorés)."""
+    name = str(lane or "").strip().lstrip("~")
+    for sep in ("|", ":"):
+        if sep in name:
+            seat, workspace = name.split(sep, 1)
+            return seat.strip().lstrip("~").lower(), sep, workspace.strip()
+    return name.strip().lower(), "", ""
+
+
+def load_lane_aliases(path=None):
+    """Table d'alias de lanes renommées -> (aliases, errors).
+
+    `path` : None = le fichier par défaut `lane-aliases.json` à côté de
+    l'organe (absent = pas de table, pas une erreur) ; "" = aucune table ;
+    un chemin = ce fichier, dont l'absence est une erreur (un chemin demandé
+    ne se tait pas). Chaque ligne valide est normalisée : `machine` en
+    minuscules (comme seat_of), `since` en datetime UTC. Une ligne écartée
+    laisse les autres servies et se rapporte dans `errors`."""
+    if path == "":
+        return [], []
+    explicit = path is not None
+    file_path = Path(path) if explicit else DEFAULT_ALIASES_FILE
+    if not file_path.exists():
+        if explicit:
+            return [], [f"table introuvable : {file_path}"]
+        return [], []
+    try:
+        with open(file_path, encoding="utf-8-sig") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError) as exc:
+        return [], [f"table illisible ({file_path} : {type(exc).__name__}: {exc})"]
+    rows = raw.get("aliases") if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        return [], [f"table sans liste « aliases » ({file_path})"]
+    aliases, errors = [], []
+    for index, row in enumerate(rows):
+        where = f"ligne {index + 1}"
+        if not isinstance(row, dict):
+            errors.append(f"{where} : pas un objet")
+            continue
+        missing = [f for f in ALIAS_FIELDS if not str(row.get(f) or "").strip()]
+        if missing:
+            errors.append(f"{where} : champ(s) manquant(s) : {', '.join(missing)}")
+            continue
+        machine = str(row["machine"]).strip().lstrip("~").lower()
+        ws_from = str(row["from"]).strip()
+        ws_to = str(row["to"]).strip()
+        if not machine or any(sep in machine for sep in ("|", ":")):
+            errors.append(f"{where} : « machine » invalide ({row['machine']!r})")
+            continue
+        if not ws_from or not ws_to or ws_from.casefold() == ws_to.casefold():
+            errors.append(f"{where} : « from »/« to » invalides "
+                          f"({ws_from!r} → {ws_to!r})")
+            continue
+        try:
+            since = parse_ts(str(row["since"]))
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            errors.append(f"{where} : « since » illisible ({row['since']!r})")
+            continue
+        aliases.append({"machine": machine, "from": ws_from, "to": ws_to,
+                        "since": since})
+    return aliases, errors
+
+
+def alias_for_lane(lane, aliases):
+    """L'alias qui vise cette lane (machine = siège, from = workspace), ou
+    None. Workspace comparé sans casse ; aucune table -> None."""
+    if not aliases:
+        return None
+    seat, sep, workspace = split_lane(lane)
+    if not sep or not workspace:
+        return None
+    for alias in aliases:
+        if (alias["machine"] == seat
+                and alias["from"].casefold() == workspace.casefold()):
+            return alias
+    return None
+
+
+def renamed_from_for_lane(lane, aliases):
+    """Les anciens noms de workspace dont cette lane est la cible (`to`),
+    triés — vide si aucun alias ne la vise."""
+    if not aliases:
+        return []
+    seat, sep, workspace = split_lane(lane)
+    if not sep or not workspace:
+        return []
+    return sorted(alias["from"] for alias in aliases
+                  if alias["machine"] == seat
+                  and alias["to"].casefold() == workspace.casefold())
+
+
+def renamed_lane_key(lane, alias):
+    """La clé sous laquelle une entrée de l'ancienne clé est repliée :
+    <machine><séparateur><to> (le séparateur de l'entrée est gardé)."""
+    _seat, sep, _workspace = split_lane(lane)
+    return f"{alias['machine']}{sep}{alias['to']}"
+
+
 NEGATION_BEFORE_RE = re.compile(
     r"(?:sans|ni|pas d['’]|pas de|aucune?)\s*$", re.I)
 
@@ -2550,11 +2699,16 @@ def load_dashboards_from_store(url, bearer, timeout=10.0, intercom_limit=500):
     return boards, errors
 
 
-def collect(boards, now, journal=None):
+def collect(boards, now, journal=None, aliases=None):
     """La matière de la sortie. boards = sortie de load_dashboards().
 
     `journal` = sortie de read_global_journal() (#5104, volet 2), None = vue
     vivante seule (rejeu miroir / --dashboard-file, lecture inchangée).
+
+    `aliases` = sortie de load_lane_aliases() (#5836), None = pas de table :
+    une entrée d'une ancienne clé renommée est repliée sous le nouveau nom
+    (la plus récente des deux gagne), et une entrée postée sous l'ancienne
+    clé après `since` est signalée.
 
     Les blocs épinglés du `global` (#5148) viennent du tableau lui-même
     (`board["pinned"]`, posé par load_dashboards_from_store) : absent = non
@@ -2637,11 +2791,28 @@ def collect(boards, now, journal=None):
     views = {}
     kinds = {}
     superseded = 0
+    alias_counts = {}
+    late_alias_entries = []
     for entry in merged_global:
         kind = question_kind(entry)
         if kind is None:
             continue
         lane = entry["lane"]
+        alias = alias_for_lane(lane, aliases)
+        if alias is not None:
+            # #5836 : l'ancienne clé d'un workspace renommé se replie sous le
+            # nouveau nom — la plus récente des deux gagne, comme pour une
+            # même lane. Une entrée postée après `since` dit qu'une session
+            # tourne encore sous l'ancien nom : repliée, mais signalée.
+            alias_key = (alias["machine"], alias["from"].casefold(),
+                         alias["to"])
+            alias_counts[alias_key] = alias_counts.get(alias_key, 0) + 1
+            if entry["ts"] > alias["since"]:
+                late_alias_entries.append({
+                    "lane": lane, "ts": entry["ts"].isoformat(),
+                    "since": alias["since"].isoformat(),
+                    "merged_into": renamed_lane_key(lane, alias)})
+            lane = renamed_lane_key(lane, alias)
         if lane in views:
             if entry["ts"] >= views[lane]["ts"]:
                 if not entry.get("journal") and not views[lane].get("journal"):
@@ -2653,6 +2824,11 @@ def collect(boards, now, journal=None):
             kinds[lane] = kind
     lanes = []
     warnings = []
+    for late in late_alias_entries:
+        warnings.append(
+            f"{late['lane']} : entrée du {late['ts']} postée sous l'ancienne "
+            f"clé (renommée vers {late['merged_into']} depuis le "
+            f"{late['since']}) — une session tourne encore sous l'ancien nom")
     for lane in sorted(views):
         entry = views[lane]
         parts = list(entry["parts"]) if entry.get("parts") else None
@@ -2666,6 +2842,9 @@ def collect(boards, now, journal=None):
             "parts_orphan": bool(entry.get("parts_orphan")),
             "excerpt": excerpt_of(entry),
         }
+        renamed_from = renamed_from_for_lane(lane, aliases)
+        if renamed_from:
+            common["renamed_from"] = renamed_from
         if kinds[lane] == "closure":
             # Une entrée de clôture dit « 0 question ouverte » — la compter
             # « format non parsé » était le défaut #5104.
@@ -2744,7 +2923,13 @@ def collect(boards, now, journal=None):
             identifier = message_key(entry)
             if identifier in global_ids or identifier in seen_ids:
                 continue
-            view = views.get(entry["lane"])
+            view_key = entry["lane"]
+            entry_alias = alias_for_lane(entry["lane"], aliases)
+            if entry_alias is not None:
+                # #5836 : une question hors global postée sous l'ancienne clé
+                # se compare à la vue du nouveau nom.
+                view_key = renamed_lane_key(entry["lane"], entry_alias)
+            view = views.get(view_key)
             if view is not None and view["ts"] >= entry["ts"]:
                 continue  # consolidée au global depuis
             seen_ids.add(identifier)
@@ -2764,6 +2949,20 @@ def collect(boards, now, journal=None):
             "declaration_note_lanes": [l["lane"] for l in lanes
                                        if l.get("declaration_notes")],
             "warnings": warnings}
+    if aliases:
+        # #5836 : le rapport des alias — les lignes qui ont replié au moins
+        # une entrée (applied) et celles postées après `since` (late_entries).
+        applied = []
+        for alias in aliases:
+            count = alias_counts.get(
+                (alias["machine"], alias["from"].casefold(), alias["to"]), 0)
+            if count:
+                applied.append({"machine": alias["machine"],
+                                "from": alias["from"], "to": alias["to"],
+                                "since": alias["since"].isoformat(),
+                                "entries": count})
+        data["lane_aliases"] = {"applied": applied,
+                                "late_entries": late_alias_entries}
     if journal_report is not None:
         data["journal"] = journal_report
         journal_lanes = sum(1 for l in lanes if l["source"] == "journal")
@@ -2781,14 +2980,17 @@ def collect(boards, now, journal=None):
         if pinned.get("served"):
             # Comptes séparés : un bloc sans jeton ASK-USER n'est pas un
             # registre (handover, lane arrêtée) — l'écart dit à une lane qui
-            # épinglé un registre sans son jeton pourquoi sa vue n'y est pas.
-            declared = sum(1 for e in pinned_entries
-                           if question_kind(e) is not None)
+            # épinglé un registre sans son jeton pourquoi sa vue n'y est
+            # pas. Un compte ne le lui dit pas : sa lane est nommée (#5863 —
+            # « 3 sans jeton » ne dit pas à une lane si elle est l'un des trois).
+            without = [e["lane"] for e in pinned_entries
+                       if question_kind(e) is None]
             data["pinned"] = {
                 "served": True, "reason": None,
                 "count": len(pinned_entries) + len(pinned["unread"]),
-                "declarations": declared,
+                "declarations": len(pinned_entries) - len(without),
                 "lanes": sum(1 for l in lanes if l["source"] == "pinned"),
+                "without_token": without,
                 "unread": list(pinned["unread"])}
             for item in pinned["unread"]:
                 data["warnings"].append(f"bloc épinglé illisible, non lu : {item}")
@@ -2875,10 +3077,13 @@ def render_markdown(data):
         # leur compte et leur motif, sur la ligne (le markdown ne rend pas
         # `warnings`).
         unread = pinned.get("unread") or []
+        without = pinned.get("without_token") or []
         read = pinned["count"] - len(unread)
-        gap = read - pinned["declarations"]
-        gap_text = (f" ; {gap} sans jeton ASK-USER (pas un registre, non lu "
-                    "comme tel)" if gap else "")
+        # #5863 : le compte seul ne dit pas à une lane qu'elle est du lot —
+        # la ligne nomme les lanes lues sans leur jeton.
+        gap_text = (f" ; {len(without)} sans jeton ASK-USER (pas un registre, "
+                    "non lu comme tel) : " + " ; ".join(without)
+                    if without else "")
         if unread:
             gap_text += (f" ; {len(unread)} illisible(s), non lu(s) : "
                          + " ; ".join(unread))
@@ -2886,6 +3091,28 @@ def render_markdown(data):
                      f"{pinned['declarations']} déclaration(s) ASK-USER, "
                      f"{pinned['lanes']} retenu(s) comme état de la lane"
                      f"{gap_text}._")
+        lines.append("")
+    aliases_report = data.get("lane_aliases") or {}
+    applied_aliases = aliases_report.get("applied") or []
+    if applied_aliases:
+        # #5836 : la fusion ne se tait pas — dite en une ligne, avant les
+        # lanes (qui portent aussi « renommée depuis … »).
+        lines.append("_Alias de lanes (#5836) : " + " ; ".join(
+            f"{a['machine']}|{a['from']} → {a['machine']}|{a['to']} "
+            f"({a['entries']} entrée(s) repliée(s))"
+            for a in applied_aliases) + "._")
+        lines.append("")
+    late_aliases = aliases_report.get("late_entries") or []
+    if late_aliases:
+        # Une entrée postée sous l'ancienne clé après le renommage : une
+        # session tourne encore sous l'ancien nom — repliée, mais signalée.
+        lines.append(f"**⚠ {len(late_aliases)} entrée(s) postée(s) sous une "
+                     "ancienne clé après le renommage — une session tourne "
+                     "encore sous l'ancien nom :**")
+        for item in late_aliases:
+            lines.append(f"- `{item['lane']}` — entrée du {item['ts']} "
+                         f"(renommée vers `{item['merged_into']}` depuis le "
+                         f"{item['since']})")
         lines.append("")
     if data.get("unparsed_lanes"):
         # Un défaut de lecture se voit, il ne se tait pas (#5104) : la lane
@@ -2936,8 +3163,12 @@ def render_markdown(data):
                 suffix = ""
             status = lane.get("status", "open")
             closed_suffix = ", clôture" if status == "closed" else ""
+            renamed = lane.get("renamed_from") or []
+            renamed_suffix = (f", renommée depuis {', '.join(renamed)}"
+                              if renamed else "")
             lines.append(f"### {lane['lane']} ({what} du {lane['entry_ts']}"
-                         f"{suffix}{closed_suffix}, {lane.get('source', 'live')})")
+                         f"{suffix}{closed_suffix}, {lane.get('source', 'live')}"
+                         f"{renamed_suffix})")
             if status == "closed":
                 prose = " en prose" if lane.get("closure") == "prose" else ""
                 lines.append(f"- (entrée de clôture{prose} — 0 question ouverte)")
@@ -3024,6 +3255,10 @@ def main(argv=None):
                              f"pour un horizon > {DEFAULT_JOURNAL_DAYS} j")
     parser.add_argument("--json", action="store_true", dest="as_json",
                         help="sortie JSON au lieu du bloc markdown")
+    parser.add_argument("--aliases-file", default=None, metavar="FILE",
+                        help="table d'alias de lanes renommées (#5836), JSON "
+                             "versionné (défaut : lane-aliases.json à côté de "
+                             "l'organe ; valeur vide = aucune table)")
     args = parser.parse_args(argv)
 
     now = parse_ts(args.now) if args.now else datetime.now(timezone.utc)
@@ -3033,6 +3268,14 @@ def main(argv=None):
     if args.journal_max_pages is not None and args.journal_max_pages < 1:
         print("--journal-max-pages : au moins 1", file=sys.stderr)
         return 2
+
+    # #5836 : table d'alias de lanes renommées. Une ligne illisible n'arrête
+    # pas la vue — toutes les entrées restent lues, l'alias ne fait que
+    # replier une clé — mais elle se voit (stderr + warnings, jamais en
+    # silence).
+    aliases, alias_errors = load_lane_aliases(args.aliases_file)
+    for err in alias_errors:
+        print(f"table d'alias : {err}", file=sys.stderr)
 
     degraded_source = None
     journal = None
@@ -3104,7 +3347,9 @@ def main(argv=None):
               "(un dashboard muet n'est pas un « zéro question »)", file=sys.stderr)
         return 2
 
-    data = collect(boards, now, journal=journal)
+    data = collect(boards, now, journal=journal, aliases=aliases)
+    for err in alias_errors:
+        data["warnings"].append(f"table d'alias : {err}")
     if degraded_source:
         data["degraded_source"] = degraded_source
     # Le label d'une vue moins complète va sur stderr QUEL QUE SOIT le format

@@ -234,7 +234,7 @@ se supprime pas sans preuve.
 Compte, dans les transcripts Claude Code (`~/.claude/projects/**/*.jsonl`), les occurrences de
 `gh auth <switch|login|logout|token>` et de `gh-as.sh` / `gh-as.ps1` dans les commandes shell
 (`Bash`, `PowerShell`) ; il **distingue l'invocation de la mention** (commentaire, heredoc littéral,
-chaîne citée) et classe l'exposition d'une lecture de jeton : `pinned`, `piped`, `argv`, `echo`,
+chaîne citée, motif de recherche) et classe l'exposition d'une lecture de jeton : `pinned`, `piped`, `argv`, `echo`,
 `heredoc`, `bare`. Un *finding* = une invocation `switch`/`login`/`logout`, ou une lecture de jeton
 en `echo`/`heredoc`/`bare` — `echo` couvre `| tee fichier` (et `Tee-Object` / `Out-File`), pas
 seulement `>` et `echo` ; un pipe vers `/dev/null` ou `$null` reste `piped`. L'organe n'imprime
@@ -242,8 +242,11 @@ seulement `>` et `echo` ; un pipe vers `/dev/null` ou `$null` reste `piped`. L'o
 projet, session tronquée, ligne du transcript.
 
 Enveloppes reconnues (une invocation en position de commande après `sudo`, `env`, `nohup`, `time`,
-`timeout`, `sh -c`, `pwsh -Command`, `eval`, `ssh hôte …`, `docker exec …`, `xargs`, `&`, `!`, un
-`if`/`then` de tête). **Limites** : une indirection par fichier (`bash x.sh` qui contient la
+`timeout`, `sh -c`, `pwsh -Command`, `eval`, `ssh hôte …`, `docker exec …`, `cmd /c`, `iex`, `xargs`,
+`&`, `!`, un `if`/`then` de tête). Un séparateur **dans une chaîne** ne commence rien (#5837) :
+`grep -E "(gh auth switch|gh auth login)"` est une mention ; `$(` et backtick restent actifs dans
+`"…"` (`"a $(gh auth token) b"`), et une chaîne-opérande d'enveloppe (`bash -c 'a && gh auth switch'`)
+est relue comme une liste de commandes. **Limites** : une indirection par fichier (`bash x.sh` qui contient la
 bascule), un one-liner d'interpréteur (`python -c "subprocess.run([...])"`) et une variable qui
 porte `gh auth` échappent au classifieur statique ; l'organe ne mesure que `gh auth …` — une
 exposition par `echo "$GH_TOKEN"`, `printenv` ou `env` est une autre classe, non comptée. La

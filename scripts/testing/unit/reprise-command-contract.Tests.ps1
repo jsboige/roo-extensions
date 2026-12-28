@@ -75,6 +75,10 @@
 #      after every compaction of the session that ran it. Provenance,
 #      measurements and mandates live in
 #      docs/harness/reference/reprise-command.md, which the command names.
+#  13. The read of the previous end is delegated to a Haiku sub-agent (rx#5039
+#      cut 2, claudish, 2026-12-28): the seat never loads the conversation_browser
+#      schema; it hands the brief of section 2 to the sub-agent, which makes
+#      the read. A mutant proves the clause goes red without it.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -342,6 +346,11 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             }
             if ($s5n -notmatch 'fin de la conversation pr.c.dente a .t. lue') {
                 $findings += 'previous end: the closing report must say whether the previous end was read (section 2)'
+            }
+            # Cut 2 of rx#5039 (claudish, 2026-12-28): the seat no longer loads
+            # the conversation_browser schema -- a Haiku sub-agent makes the read.
+            if ($s2n -notmatch 'par un sous-agent Haiku qui appelle `conversation_browser`') {
+                $findings += 'previous end: the read is delegated to a Haiku sub-agent, so the seat never loads conversation_browser'
             }
             if ($npf -notmatch 'Tenir un r.sum. .*fin r.elle\*{0,2} de la conversation\s+pr.c.dente') {
                 $findings += '"Ne pas faire": a summary (compaction, handover) or a [DONE] must not be held for the real end of the previous conversation'
@@ -769,6 +778,13 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
         $findings | Should -Match 'names the worktree status, the unpushed commits, the PR of the branch and the issue thread'
         $findings | Should -Not -Match 'the closing report'
+    }
+
+    It 'MUTANT 46: the previous-end read goes back to the seat itself' {
+        $mutant = Edit-RepriseText -Text $script:repoText -Find 'par un sous-agent Haiku qui' -Put 'par le siege lui-meme qui'
+        $findings = (Get-RepriseContractFindings -Text $mutant) -join "`n"
+        $findings | Should -Match 'delegated to a Haiku sub-agent'
+        $findings | Should -Not -Match 'previous end: section 2'
     }
 
     It 'MUTANT <N>: <Clause> leaves the command (review 6464161516)' -ForEach @(

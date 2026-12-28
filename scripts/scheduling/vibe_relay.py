@@ -530,6 +530,7 @@ def twin_pairs():
     return _TWINS
 
 
+#: The registry holds about 500 pairs (CoursIA, 25/12): a PR touching more than this moves the registry.
 MIGRATION_PAIRS = 25
 
 

@@ -97,6 +97,16 @@
 #     après chaque coupe. Premier amincissement des descriptions, 10256 -> 8047. Garde
 #     jointe : aucune description coupée par un commentaire YAML (` #` dans un scalaire
 #     non quoté) — trois l'étaient, le chargeur n'envoie au modèle que ce qui précède le `#`.
+#   2026-12-28, #5039 doublons du registre : plafond des 6 règles globales ABAISSÉ
+#     11670 -> 11463 octets normalisés. `harnais-tightening.md` §1 et `stagnation-relance.md`
+#     règles 3 et 6 répètent la règle du registre que `user-global-claude.md` § « User
+#     Arbitration » porte (sortie du registre, format en cinq champs, entrée en forme fermée) :
+#     les trois passages deviennent des renvois à cette section, aucune prescription retirée
+#     (l'interdiction de contourner les outils deny et « jamais dans le corps d'une issue »
+#     restent, portées nulle part ailleurs). Mesure : 11563 -> 11463 o (126 o retirés par les
+#     trois substitutions, 26 o ajoutés par les deux en-têtes de version) ;
+#     `user-arbitration-registry.Tests.ps1` épinglé « entrée `ASK-USER` de la lane sur le
+#     `global` », intact.
 #
 # Syntaxe Pester v5 — exécuté en CI par le job `unit-pester` (#3216) via
 # scripts/testing/run-pester-tests.ps1. Fonctionne sur pwsh Windows ET Linux.
@@ -126,14 +136,14 @@ Describe "Rules footprint budget (#2368)" {
         $bytes | Should -BeLessOrEqual 17700
     }
 
-    It "configs/rules 6 regles globales <= 11670 octets normalises #5039 passe 2, abaisse de 16745" {
+    It "configs/rules 6 regles globales <= 11463 octets normalises #5039 doublons du registre, abaisse de 11670" {
         # Les règles globales deployees dans ~/.claude/rules/ se chargent dans TOUS les
         # workspaces du siege : meme surface payee que le harnais global, meme garde.
         $rulesDir = Join-Path $projectRoot ".claude/configs/rules"
         $rules = Get-ChildItem -Path $rulesDir -Filter *.md -File
         $rules.Count | Should -Be 6
         $total = ($rules | ForEach-Object { Get-NormalizedByteCount -Path $_.FullName } | Measure-Object -Sum).Sum
-        $total | Should -BeLessOrEqual 11670
+        $total | Should -BeLessOrEqual 11463
     }
 
     It "rules dir <= 35800 octets normalises #5039 couche depot passe 3, abaisse de 36550" {

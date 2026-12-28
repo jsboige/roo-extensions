@@ -12,7 +12,9 @@
 
     Contract under test (the pilot 21/10 relies on it): EVERY CLI failure mode
     (unresolved RSM root, missing CLIs, non-zero exit, broken JSON) leaves the
-    listener on its previous file-based behaviour.
+    listener on its previous file-based behaviour. Exception (#5139): a CLI
+    REFUSAL on stderr (machine key, or refused content) yields a sentinel and
+    NO file fallback — see rsm-cli-refusal-no-fallback.Tests.ps1.
 
     The site-2 tests also pin the TIMESTAMP NORMALIZATION (review c.556,
     measured): under pwsh 7 — the production runtime, Claude-DashboardListener.vbs
@@ -46,8 +48,9 @@ Describe 'Listener PG-path recabling (G-C step 2, #4203)' {
         $defs = $ast.FindAll(
             { param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] },
             $true)
-        foreach ($name in @('Invoke-RsmCliJson', 'Get-RsmScriptsDir', 'Read-DashboardMessages',
-                            'Resolve-Workspaces', 'Write-MachineDashboardMessage')) {
+        foreach ($name in @('Invoke-RsmCliJson', 'ConvertFrom-JsonToDictionary', 'Get-RsmScriptsDir',
+                            'Read-DashboardMessages', 'Resolve-Workspaces', 'Write-MachineDashboardMessage',
+                            'Update-PollMaxCreatedCache', 'Get-DashboardFileLWT')) {
             $d = $defs | Where-Object Name -EQ $name | Select-Object -First 1
             if (-not $d) { throw "$name not found in $listenerPath" }
             Invoke-Expression $d.Extent.Text
@@ -129,7 +132,7 @@ Describe 'Listener PG-path recabling (G-C step 2, #4203)' {
         }
     }
 
-    Context 'Invoke-RsmCliJson - fail-open contract (every failure yields $null)' {
+    Context 'Invoke-RsmCliJson - fail-open contract (every failure without a refusal yields $null)' {
         It 'non-zero exit (PG-UNREACHABLE or usage) returns $null' {
             Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.exit(2);'
             Invoke-RsmCliJson 'rsm-dashboard-intercom.mjs' @('--discover') | Should -BeNullOrEmpty
@@ -155,6 +158,63 @@ Describe 'Listener PG-path recabling (G-C step 2, #4203)' {
             'seed header' | Set-Content (Join-Path $script:TmpShared 'dashboards/workspace-fromfile.md')
             $ws = Resolve-Workspaces
             @($ws) | Should -Be @('fromfile')
+        }
+    }
+
+    Context 'site 3 - grouped poll survives keys that differ only by case (#5871)' {
+        # The journal holds workspace keys that differ only by case (coursia-2 / CoursIA-2,
+        # epita / Epita, ... -- #5140). The --max-created answer then carries BOTH, and
+        # ConvertFrom-Json REJECTS it on both engines (DuplicateKeysInJsonString under 5.1,
+        # KeysWithDifferentCasingInJsonString under 7): the tick map stayed $null and the
+        # listener ran on the file mtime alone. The answer is read as a dictionary, which
+        # keeps the two keys apart; the cache keeps the dictionary's own comparer.
+        BeforeAll {
+            function ConvertTo-UtcIsoStamp($v) {
+                if ($v -is [datetime]) { return $v.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss') }
+                return [datetime]::Parse([string]$v, [System.Globalization.CultureInfo]::InvariantCulture,
+                    [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss')
+            }
+        }
+        BeforeEach {
+            $script:PollMaxCreatedCache = $null
+            $script:lastPollPathWarnAt = [DateTime]::MinValue
+        }
+        It 'loads the tick map from an answer that carries two casings of one key' {
+            Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.stdout.write(JSON.stringify({"mode":"max-created","maxCreatedAt":{"coursia-2":"2026-12-01T18:52:14.929Z","CoursIA-2":"2026-12-27T17:34:45.714Z","roo-extensions":null}}));'
+            Update-PollMaxCreatedCache @('coursia-2', 'CoursIA-2', 'roo-extensions')
+            $map = $script:PollMaxCreatedCache
+            $map | Should -Not -BeNullOrEmpty
+            $map.ContainsKey('coursia-2') | Should -BeTrue
+            $map.ContainsKey('CoursIA-2') | Should -BeTrue
+            ConvertTo-UtcIsoStamp $map['coursia-2'] | Should -Be '2026-12-01T18:52:14'
+            ConvertTo-UtcIsoStamp $map['CoursIA-2'] | Should -Be '2026-12-27T17:34:45'
+            $map.ContainsKey('roo-extensions') | Should -BeTrue
+            $map['roo-extensions'] | Should -BeNullOrEmpty
+        }
+        It 'answers the poll for each casing from the tick map, no dashboard file touched' {
+            Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.stdout.write(JSON.stringify({"mode":"max-created","maxCreatedAt":{"coursia-2":"2026-12-01T18:52:14.929Z","CoursIA-2":"2026-12-27T17:34:45.714Z"}}));'
+            Update-PollMaxCreatedCache @('coursia-2', 'CoursIA-2')
+            $dir = Join-Path $script:TmpShared 'dashboards'
+            ConvertTo-UtcIsoStamp (Get-DashboardFileLWT $dir 'coursia-2') | Should -Be '2026-12-01T18:52:14'
+            ConvertTo-UtcIsoStamp (Get-DashboardFileLWT $dir 'CoursIA-2') | Should -Be '2026-12-27T17:34:45'
+        }
+        It 'fail-open: a CLI failure leaves the map null, the file mtime answers' {
+            Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.exit(1);'
+            Update-PollMaxCreatedCache @('coursia-2', 'CoursIA-2')
+            $script:PollMaxCreatedCache | Should -BeNullOrEmpty
+        }
+        It 'Invoke-RsmCliJson without the switch keeps its object contract: the same answer yields null' {
+            Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.stdout.write(JSON.stringify({"mode":"max-created","maxCreatedAt":{"coursia-2":"2026-12-01T18:52:14.929Z","CoursIA-2":"2026-12-27T17:34:45.714Z"}}));'
+            Invoke-RsmCliJson 'rsm-dashboard-intercom.mjs' @('--max-created', 'coursia-2,CoursIA-2') | Should -BeNullOrEmpty
+        }
+        It 'Invoke-RsmCliJson -Dictionary returns the answer as an IDictionary holding both casings' {
+            Set-FakeCli 'rsm-dashboard-intercom.mjs' 'process.stdout.write(JSON.stringify({"mode":"max-created","maxCreatedAt":{"coursia-2":"2026-12-01T18:52:14.929Z","CoursIA-2":"2026-12-27T17:34:45.714Z"}}));'
+            $d = Invoke-RsmCliJson 'rsm-dashboard-intercom.mjs' @('--max-created', 'coursia-2,CoursIA-2') -Dictionary
+            ($d -is [System.Collections.IDictionary]) | Should -BeTrue
+            $d['mode'] | Should -Be 'max-created'
+            $m = $d['maxCreatedAt']
+            ($m -is [System.Collections.IDictionary]) | Should -BeTrue
+            @($m.Keys).Count | Should -Be 2
         }
     }
 

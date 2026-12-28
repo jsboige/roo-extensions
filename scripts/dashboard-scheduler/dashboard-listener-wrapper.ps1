@@ -16,6 +16,11 @@
     tripped — a bare listener invocation holds the mutex), the wrapper stops
     instead of restarting: another live listener is already serving.
 
+    If it exits with code 78 (#5139), its machine id is a short alias
+    (ai-01, po-2024, web2): the CLI refuses every escalation to
+    machine-<alias>, so the listener refuses to run. Configuration to fix,
+    not an outage — the wrapper stops instead of restarting in a loop.
+
     Log file: <repo-root>/outputs/scheduling/logs/listener-YYYYMMDD.log
 
 .PARAMETER LogDir
@@ -134,6 +139,14 @@ try {
         # listener exists outside this wrapper. Restarting would fight it.
         if ($exitCode -eq 75) {
             Write-WrapLog "=== Listener reports another instance active (exit 75) — stopping this chain. ==="
+            break
+        }
+
+        # 78 = the listener refused its own machine id (#5139: short alias —
+        # escalations to machine-<alias> are refused by the CLI). A restart
+        # would repeat the same refusal: stop the chain, the log says what to fix.
+        if ($exitCode -eq 78) {
+            Write-WrapLog "=== Listener refused its machine id (exit 78, #5139) — stopping this chain. ==="
             break
         }
 
