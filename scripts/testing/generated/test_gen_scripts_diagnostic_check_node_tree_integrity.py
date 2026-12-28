@@ -5,6 +5,10 @@ least one modified version of the function it covers. The figure next to each
 function is the share of its modified versions that these tests detect.
 A failure means the behaviour changed: if that is what you wanted, update or
 delete the test. Generator: jsboige/jsboige-mcp-servers, servers/sk-agent/harness/unit_tests.
+
+Extended on 2026-12-28 for #5747: the blocks of vtuple and in_scope were written,
+and the block of parse_range completed, against the code of commit 4dba07b6; every
+figure of this file was measured again on that commit.
 """
 
 import importlib.util
@@ -98,7 +102,7 @@ def test_locked_version_no_lockfile_anywhere_returns_none(
     assert origin == "absent"
 
 
-# parse_range: 20 of 20 modified versions detected
+# parse_range: 32 of 32 modified versions detected
 @pytest.mark.parametrize(
     ("spec", "expected"),
     [
@@ -139,6 +143,30 @@ def test_parse_range_caret(spec, expected):
 )
 def test_parse_range_tilde(spec, expected):
     assert mod.parse_range(spec) == expected
+
+
+@pytest.mark.parametrize(
+    ("spec", "expected"),
+    [
+        ("^0.0.0", ((0, 0, 0), (0, 0, 1), False)),
+        ("^0.0.3", ((0, 0, 3), (0, 0, 4), False)),
+        ("^0.2.3", ((0, 2, 3), (0, 3, 0), False)),
+        ("^0.10.20", ((0, 10, 20), (0, 11, 0), False)),
+        ("^10.0.0", ((10, 0, 0), (11, 0, 0), False)),
+    ],
+)
+def test_parse_range_caret_on_a_zero_major_is_bounded_by_minor_or_patch(
+    spec, expected
+):
+    assert mod.parse_range(spec) == expected
+
+
+def test_parse_range_caret_on_a_zero_major_decides_like_satisfies():
+    assert mod.satisfies("0.2.9", "^0.2.3") is True
+    assert mod.satisfies("0.3.0", "^0.2.3") is False
+    assert mod.satisfies("0.9.0", "^0.2.3") is False
+    assert mod.satisfies("0.0.3", "^0.0.3") is True
+    assert mod.satisfies("0.0.4", "^0.0.3") is False
 
 
 # read_version: 5 of 5 modified versions detected
@@ -195,3 +223,62 @@ def test_satisfies_tilde_and_exact_ranges():
     assert mod.satisfies("1.3.0", "~1.2.3") is False
     assert mod.satisfies("1.2.3", "1.2.3") is True
     assert mod.satisfies("1.2.4", "1.2.3") is False
+
+
+# vtuple: 4 of 4 modified versions detected
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("1.2.3", (1, 2, 3)),
+        ("  1.2.3  ", (1, 2, 3)),
+        ("1.2.3-beta.4", (1, 2, 3)),
+        ("1.2.3.4", (1, 2, 3)),
+        ("01.02.03", (1, 2, 3)),
+        ("999999999999.999999999999.999999999999",
+         (999999999999, 999999999999, 999999999999)),
+        ("", None),
+        (None, None),
+        ("not-a-version", None),
+        ("v1.2.3", None),
+        ("1.2", None),
+        (".1.2.3", None),
+        ("1.2.x", None),
+        ("-1.2.3", None),
+    ],
+)
+def test_vtuple_three_numbers_or_no_version(version, expected):
+    result = mod.vtuple(version)
+    assert result == expected
+    if expected is None:
+        assert result is None
+
+
+def test_vtuple_an_unreadable_version_leaves_satisfies_without_a_verdict():
+    assert mod.satisfies("not-a-version", "^1.2.3") is None
+    assert mod.satisfies("", "~1.2.3") is None
+    assert mod.satisfies("v1.2.3", "1.2.3") is None
+
+
+# in_scope: 8 of 8 modified versions detected
+@pytest.mark.parametrize(
+    "relative", [".", "mcps/internal", "mcps/internal/servers/sk-agent"]
+)
+def test_in_scope_the_root_and_the_trees_under_mcps_internal(root, relative):
+    assert mod.in_scope(str(root / relative), str(root)) is True
+
+
+@pytest.mark.parametrize(
+    "relative",
+    ["mcps", "mcps/external/win-cli", "scripts", "scripts/fixtures/mcps/internal"],
+)
+def test_in_scope_every_other_tree_is_a_foreign_repository(root, relative):
+    assert mod.in_scope(str(root / relative), str(root)) is False
+
+
+def test_in_scope_the_root_given_with_a_trailing_separator(root):
+    assert mod.in_scope(str(root) + mod.os.sep, str(root)) is True
+
+
+def test_in_scope_a_tree_outside_the_root_is_not_in_scope(root, tmp_path):
+    outside = tmp_path / "elsewhere" / "mcps" / "internal"
+    assert mod.in_scope(str(outside), str(root)) is False
