@@ -1,6 +1,6 @@
 # Mistral Vibe comme producteur de carnets (nb_coder)
 
-**Version :** 1.0.1 · **MAJ :** 2026-12-28 · **Issue :** #5541 · **Siège :** myia-po-2025
+**Version :** 1.0.2 · **MAJ :** 2026-12-28 · **Issue :** #5541 · **Siège :** myia-po-2025
 
 Le forfait Mistral Vibe ne s'utilise que par le client officiel. Cette page décrit comment ce client sert de
 producteur au harnais nb_coder, qui rend un carnet **exécuté, contrôlé et vérifié par un autre modèle** avant
@@ -20,7 +20,12 @@ d'ouvrir la PR. L'autre canal Vibe, les lectures de la campagne CoursIA#13410, e
 ## Un passage
 
 1. Le pont répond-il sur `/health` ? Sinon il est démarré.
-2. Le passage lit `/usage` (réponse du client, **aucun jeton consommé**) et l'espace disque.
+2. Le passage lit `/usage` (réponse du client, **aucun jeton consommé**) et l'espace disque. La lecture est redemandée
+   jusqu'à `-UsageAttempts` fois (2 par défaut), `-UsageRetryPauseS` secondes d'écart. Le driver client a 300 s pour
+   répondre à `initialize` et 300 s pour ouvrir la session (`vibe-acp-driver.py`) : sous la charge de plusieurs grains,
+   le démarrage des serveurs MCP de la session passait la minute. `-AcpDriver` nomme le driver à interroger ; par
+   défaut c'est celui qui est à côté du script, comme pour `vibe_chat_bridge.py`. Un driver absent est un passage
+   `BLOCKED`, jamais un forfait muet.
 3. Le clone CoursIA du producteur (`-CoursIA`) est avancé sur `origin/main`, détaché : l'ordonnanceur y exécute le
    script de claim et les gardes. Ses branches ne bougent pas.
 4. L'ordonnanceur ramasse les grains finis et en lance de nouveaux, détachés. Un passage peut mourir ou sauter :
@@ -29,7 +34,13 @@ d'ouvrir la PR. L'autre canal Vibe, les lectures de la campagne CoursIA#13410, e
 Rien de nouveau n'est lancé si le fichier `STOP` existe, si le disque est sous `-MinFreeGB`, si le pont est muet, si
 le forfait est utilisé à `-MaxPlanPct` % ou plus, ou si le clone ne peut pas être avancé (pas un clone git,
 modifications locales, `fetch` ou `checkout` en échec ; le motif reprend ce que git a dit). Un forfait **illisible**
-retient aussi les lancements. `-DryRun` lit l'état du clone sans le déplacer.
+retient aussi les lancements, sauf si le passage peut s'appuyer sur sa **dernière lecture** : le forfait lu est écrit
+dans `<StateDir>/plan.json` et sert de repli tant qu'il est frais (`-UsageFallbackMin`, 60 min) et à moins de
+`-MaxPlanPct - 5` points du plafond — le forfait réel n'est jamais plus bas que celui qui a été lu. Un forfait lu
+trop tôt, ou trop près du plafond, retient les lancements comme avant (28/12 : trois passages de suite ont retenu
+toute la production sur un client muet ; la production ne s'arrête plus pour une sonde muette).
+`-LaunchGapS` (60 s par défaut) espace les lancements : un passage lance **au plus un grain**, l'écart est transmis à
+l'ordonnanceur (`--launch-gap-s 60`). `-DryRun` lit l'état du clone sans le déplacer.
 
 Le passage garde `Continue` le temps de chacune de ses commandes natives (driver `/usage`, ordonnanceur) : sous
 `Stop`, PowerShell 5.1 fait de la première ligne qu'une commande native redirigée écrit sur stderr une erreur
@@ -50,7 +61,8 @@ powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.p
 
 | Fichier | Contenu |
 |---|---|
-| `nbcoder/queue.jsonl` | la file : une ligne par grain, `issue`, `notebook` (cible), `source_nb` |
+| `nbcoder/queue.jsonl` | la file : une ligne par grain, `issue`, `notebook` (cible), `source_nb` ; `retry` (génération) et `timeout` (budget du driver, en s) sont optionnels |
+| `nbcoder/plan.json` | le forfait lu au dernier passage (`pct`, `epoch`) : le repli quand le client se tait |
 | `nbcoder/state.json`, `scheduler.jsonl` | état des grains et journal des décisions |
 | `nbcoder/runs/issue-<N>-<clé>/` | trace complète d'un grain, avis du vérificateur compris |
 | `nbcoder/tick-<date>.log` | un passage par ligne |
@@ -61,7 +73,10 @@ powershell -ExecutionPolicy Bypass -File scripts/scheduling/start-vibe-nbcoder.p
 
 1. Un lot autorisé par la coordination CoursIA, une fiche par carnet (`nb_coder_blank_spec.py`), une issue par fiche.
 2. La paire de jumeaux doit être **saine sur `main`** (`check_twin_parity.py --pair <nom>` rend `OK`) : l'intégration
-   rescelle la paire, elle ne doit pas sceller une dérive déjà présente.
+   rescelle la paire, elle ne doit pas sceller une dérive déjà présente. Le scellement a son propre budget
+   (`RESEAL_TIMEOUT_S`, une heure) et **non celui des gardes** : un garde qui expire n'est pas mesuré, un scellement
+   qui expire retire la déclaration Rust et refuse une livraison que le vérificateur avait approuvée
+   (`pr-integration-red:rust-side`, 28/12 : cinq builds approuvés perdus).
 3. Les sorties non reproductibles (durées, versions, résidus d'arrondi) sont déclarées dans la table `## Tolerances`
    de la fiche. Toute autre cellule est comparée à égalité stricte.
 4. Une ligne dans `queue.jsonl`.
