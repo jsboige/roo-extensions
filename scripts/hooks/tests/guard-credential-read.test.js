@@ -3568,6 +3568,68 @@ pass("contre-epreuve : fileFed remis a zero au point-virgule", "PowerShell", {
   command: "gci * | Out-Null; gc x.txt",
 });
 
+// --- #5331 : une source de pipeline BORNE libere le verbe nourri (28/12) ------
+// ai-01 (Maintenance, 27/12 23:49Z et 23:54Z) : deux extraits du skill de tick
+// de la flotte sont refuses SANS lecture par la famille 4 -- le verbe
+// d'affichage est nourri par un pipeline dont un etage amont enumere des
+// fichiers. La cible n'est pourtant ni un fichier de cles ni atteignable comme
+// tel : `$_ .FullName` d'un glob `*.alert`, et `$_ .PSPath` d'une cle de
+// registre. Regle retenue : la SOURCE borne les noms qu'elle produit (un joker
+// qui n'atteint aucun nom canonique, ou le registre) ET l'operande est l'objet
+// du pipeline. La lecture est alors celle d'un nom que la garde autorise deja a
+// lire explicitement ; tout le reste reste refuse.
+const F5331_A =
+  'Get-ChildItem "$ad' + BS + '*.alert" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch \'^(sidecar-loopback|wsl-gpu-layer)' +
+  BS + '.\' } | ForEach-Object { (Get-Content $_.FullName -Tail 1) }';
+const F5331_B =
+  "Get-ChildItem 'HKCU:" + BS + "Software" + BS + "Microsoft" + BS + "Windows" + BS + "CurrentVersion" + BS +
+  "Lxss' -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-ItemProperty $_.PSPath; $p.DistributionUrl }";
+pass("PowerShell : glob borne + operande pipeline (forme 1 d'ai-01, 27/12)", "PowerShell", {
+  command: F5331_A,
+});
+pass("PowerShell : cle de registre + operande pipeline (forme 2 d'ai-01, 27/12)", "PowerShell", {
+  command: F5331_B,
+});
+pass("PowerShell : glob borne, sans filtre (variante courte)", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" | ForEach-Object { Get-Content $_.FullName }',
+});
+pass("PowerShell : glob borne, nom du fichier borne par le joker", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" | ForEach-Object { Get-Content $_.Name }',
+});
+pass("PowerShell : glob borne a travers un filtre transparent", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" | Sort-Object Name | ForEach-Object { Get-Content $_.FullName }',
+});
+deny("PowerShell : joker * (la source atteint .env)", "PowerShell", {
+  command: 'gci "$ad' + BS + '*" | ForEach-Object { Get-Content $_.FullName }',
+});
+deny("PowerShell : joker qui atteint .env.*", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.env*" | ForEach-Object { Get-Content $_.FullName }',
+});
+deny("PowerShell : joker qui atteint settings.json", "PowerShell", {
+  command: 'gci "$HOME' + BS + '.claude' + BS + '*.json" | ForEach-Object { Get-Content $_.FullName }',
+});
+deny("PowerShell : source = un dossier (les noms sont libres)", "PowerShell", {
+  command: "gci C:" + BS + "logs | ForEach-Object { Get-Content $_.FullName }",
+});
+deny("PowerShell : source = une variable (le nom n'est pas borne)", "PowerShell", {
+  command: "gci $ad | ForEach-Object { Get-Content $_.FullName }",
+});
+deny("PowerShell : -Recurse elargit l'enumeration", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" -Recurse | ForEach-Object { Get-Content $_.FullName }',
+});
+deny("PowerShell : operande litteral (la cible est nommee)", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" | ForEach-Object { Get-Content "$env:USERPROFILE' + BS + '.env" }',
+});
+deny("PowerShell : nom nu d'une cle de registre (resolu contre le dossier courant)", "PowerShell", {
+  command: "gci 'HKCU:" + BS + "Software" + BS + "Foo' | ForEach-Object { Get-Content $_.Name }",
+});
+deny("PowerShell : source remplacee par une source non bornee", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" | Where-Object { $_.Length -gt 0 } | gci C:' + BS + ' | ForEach-Object { Get-Content $_.FullName }',
+});
+deny("PowerShell : glob borne mais verbe sans operande", "PowerShell", {
+  command: 'gci "$ad' + BS + '*.alert" | Get-Content',
+});
+
 // --- #5538 : un refus rendu laissait l'index du motif .NET en avance ---------------
 // Boite blanche, EN PROCESSUS : le vrai hook rend un verdict par processus et ne
 // peut pas voir ce defaut. Sur le MEME module, `scanDotNetReads` rendait un refus

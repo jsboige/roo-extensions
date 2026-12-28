@@ -3097,3 +3097,89 @@ nom que bash chercherait est celui que le garde classe.
 En boîte blanche (`scanCommand`, même processus) : 60 Ko bénin 129 ms corrigé contre 133 ms `main` —
 une seule passe sur les contextes, coût linéaire. Bornes de la suite : 10 s par témoin, 5 témoins
 de temps verts.
+
+---
+
+## Une source de pipeline **bornée** libère le verbe nourri (#5331, volet `pipeline-borné`)
+
+**Constat.** `myia-ai-01` (Maintenance) mesure le 27/12 (23:49Z et 23:54Z) deux formes **refusées
+sans lecture** par la famille 4 (verbe d'affichage nourri par un pipeline) : ni la cible ni aucun
+fichier de clés n'est nommé, et rien n'est lu.
+
+```powershell
+Get-ChildItem "$ad\*.alert" -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '^(sidecar-loopback|wsl-gpu-layer)\.' } |
+  ForEach-Object { "{0} (ecrit {1:MM-dd HH:mm}) : {2}" -f $_.Name, $_.LastWriteTime, (Get-Content $_.FullName -Tail 1) }
+```
+
+```powershell
+Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss' -ErrorAction SilentlyContinue | ForEach-Object {
+    $p = Get-ItemProperty $_.PSPath
+}
+```
+
+Les deux extraits du skill de tick de la flotte Maintenance (`…1c+1d` et `…2j`) sont refusés tels
+quels sur ce siège ; la correction `jsboige/Maintenance#719` (fusionnée le 28/12 12:03Z) réécrit
+ces deux formes dans le skill.
+
+**Règle.** Le refus de la famille 4 est **levé** quand les deux conditions sont réunies :
+
+1. **La source borne les noms qu'elle produit.** Deux sources le font :
+   - l'**énumération d'un joker** dont le dernier segment porte un joker qui n'atteint **aucun nom
+     canonique** de fichier de clés (`.env`, `.env.local`, `.claude.json`, `credentials.json`,
+     `settings.json`, `config.json`) — la même règle que celle qui vaut pour une lecture explicite
+     de ce chemin : `gci "$ad\*.alert"` est borné, `gci "$ad\*"` ne l'est pas (il atteint `.env`),
+     `gci "$ad\*.json"` ne l'est pas non plus (il atteint `credentials.json`) ;
+   - le **registre** (`HKCU:`, `HKLM:`, `Registry::`, `HKEY_*`) : les objets énumérés sont des
+     **clés**, pas des fichiers.
+   Ne borne pas : un dossier (`gci C:\logs` énumère son **contenu**, de noms libres), un chemin sans
+   joker (`gci $ad`), une option qui élargit l'énumération (`-Recurse`, `-Filter`, `-Include`,
+   `-Exclude`, `-FollowSymlink`), plusieurs chemins, aucun chemin (`gci` → le dossier courant), et
+   toute source remplacée en cours de chaîne par une source non bornée.
+2. **L'opérande est l'objet du pipeline** : `$_`, `$PSItem`, avec ou sans membre
+   (`$_.FullName`, `$_.PSPath`, `$_.Name`, `$_.PSChildName`). Pour une source **registre**, le membre
+   doit garder l'espace de noms (`$_.FullName`, `$_.PSPath`) : un nom nu serait résolu contre le
+   dossier courant.
+
+Un étage qui ne fait que **filtrer ou ordonner** (`Where-Object`, `Sort-Object`) ne change pas les
+objets : la source reste la même. Tout autre étage (`Select-Object`, `ForEach-Object` dont le corps
+produit autre chose) annule la borne.
+
+La lecture qui en résulte est **celle d'un nom que la garde autorise déjà à lire explicitement** :
+c'est l'invariant, et il est vérifiable.
+
+**Ce qui reste refusé** (contre-épreuves, mesurées) : `gci "$ad\*" | ForEach-Object { Get-Content
+$_.FullName }` (le joker atteint `.env`), `gci -Force | ForEach-Object { Get-Content $_.FullName }`
+(dossier courant), `gci "$ad\*.alert" | ForEach-Object { Get-Content "$env:USERPROFILE\.env" }`
+(opérande littéral — refus par la règle des cibles nommées), `gci "$ad\*.alert" -Recurse | …`
+(énumération élargie), `gci 'HKCU:\Software\X' | ForEach-Object { Get-Content $_.Name }` (nom nu
+résolu contre le dossier courant), `gci "$ad\*.alert" | Get-Content` (verbe sans opérande).
+
+**Mesure en shell réel** (28/12, ce siège, fixture synthétique : un `x.alert` bénin et un `.env`
+factice au marqueur `SENTINEL`, PowerShell 5.1 **et** 7) :
+
+| Forme | Sortie mesurée | Marqueur `SENTINEL` visible |
+|---|---|---|
+| forme 1 (glob borné + `$_ .FullName`) | `ALERT-LINE-1` | **non** |
+| contre-épreuve `gci "$dir\*" \| ForEach-Object { Get-Content $_.FullName }` | contenu du `.env` | **oui** — le refus est justifié |
+| forme 2 (registre + `$_ .PSPath`) | 2 entrées `Lxss`, aucun fichier | **non** |
+| contre-épreuve registre + `$_ .Name` | « chemin introuvable » (le nom nu est relatif) | non — mais la garantie ne tient pas, d'où le refus |
+
+**Différentiel** (`main` contre la forme corrigée, 756 commandes générées : 14 sources × 6 chaînes
+d'étages × 9 formes de verbe) : **88 verdicts différents, tous `REFUS → passe`**. Les sources
+concernées sont exactement les quatre sources bornées (`*.alert`, `*.log`, `Get-ChildItem
+"$ad\*.alert" -ErrorAction SilentlyContinue`, `HKCU:\Software\X`) ; **0** changement sur une source
+non bornée (`*`, `*.env*`, `-Recurse`, dossier, variable, `(gci)`) et **0** changement sans
+opérande pipeline.
+
+**Preuve.** 15 assertions ajoutées à la suite du garde (5 passes, 10 refus) ; suite complète :
+**4 011 assertions**, ALL GREEN (3 996 avant).
+
+**Lisibilité.** Le refus nomme désormais sa famille : `verbe d'affichage nourri par un pipeline de
+fichiers` (au lieu du « fichier de cles » de la branche par défaut) et `verbe d'affichage à opérande
+dynamique`. L'agent qui reçoit le message ne cherche plus un secret que sa commande ne nomme pas.
+
+**Limite assumée.** La borne repose sur les **noms canoniques** que la garde connaît (`.env`,
+`.env.local`, `.claude.json`, `credentials.json`, `settings.json`, `config.json`). Un joker qui
+n'atteint aucun de ces noms est tenu pour borné : `*.alert` est donc accepté, alors qu'un fichier
+`\.env.alert` existe peut-être. C'est la **même** convention que celle de la garde pour les jokers
+(`GLOB_CANON`) — la lecture explicite de `*.alert` est déjà autorisée.

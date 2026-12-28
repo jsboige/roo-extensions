@@ -1237,8 +1237,11 @@ function pipeFeedMap(text, top) {
   const n = text.length;
   const fed = new Array(n);
   const fileFed = new Array(n);
+  const srcStage = new Array(n); // l'etage fournisseur qui borne l'enumeration courante
   let open = false; // un `|` top-level est ouvert ?
   let hasFileSource = false; // un etage amont de l'instruction est un fournisseur de fichiers ?
+  let safeSrc = null; // l'etage fournisseur dont l'enumeration est bornee (source)
+  let depth = 0; // profondeur de bloc `{}` : un `|` dans un bloc casse la chaine
   let stageStart = 0; // debut de l'etage courant (apres le dernier `|` ou la fin d'instruction)
   let lastSig = ""; // dernier caractere top-level significant (ni blanc ni hors-chaine)
   for (let i = 0; i < n; i++) {
@@ -1247,6 +1250,7 @@ function pipeFeedMap(text, top) {
       // ce caractere n'est pas significant.
       fed[i] = open;
       fileFed[i] = open && hasFileSource;
+      srcStage[i] = open ? safeSrc : null;
       continue;
     }
     const c = text[i];
@@ -1255,40 +1259,185 @@ function pipeFeedMap(text, top) {
       if (!CONTINUES_LINE_RE.test(lastSig)) {
         open = false;
         hasFileSource = false;
+        safeSrc = null;
         stageStart = i + 1;
       }
       fed[i] = open;
       fileFed[i] = open && hasFileSource;
+      srcStage[i] = open ? safeSrc : null;
       continue;
     }
     if (c === ";") {
       open = false;
       hasFileSource = false;
+      safeSrc = null;
       lastSig = c;
       stageStart = i + 1;
       fed[i] = open;
       fileFed[i] = false;
+      srcStage[i] = null;
       continue;
     }
     if (c === "|") {
-      if (FILE_SOURCE_STAGE_RE.test(text.slice(stageStart, i))) hasFileSource = true;
+      const stageText = text.slice(stageStart, i);
+      const inBlock = depth > 0;
+      if (FILE_SOURCE_STAGE_RE.test(stageText)) {
+        hasFileSource = true;
+        // l'etage qui enumere devient la source : c'est lui qui borne les noms
+        // produits ; dans un bloc, le fragment n'est pas lisible -> source nulle
+        safeSrc = inBlock ? null : stageText;
+      } else if (inBlock || !TRANSPARENT_STAGE_RE.test(stageText)) {
+        // un etage qui ne fait que filtrer ou ordonner garde la source ; tout
+        // autre etage peut produire n'importe quoi : la source n'est plus bornee
+        safeSrc = null;
+      }
       open = true;
       lastSig = c;
       stageStart = i + 1;
       fed[i] = true;
       fileFed[i] = hasFileSource;
+      srcStage[i] = safeSrc;
       continue;
+    }
+    if (c === "{") {
+      depth += 1;
+    } else if (c === "}") {
+      depth -= 1;
+      if (depth < 0) depth = 0;
     }
     if (PS_SPACE_RE.test(c)) {
       fed[i] = open;
       fileFed[i] = open && hasFileSource;
+      srcStage[i] = open ? safeSrc : null;
       continue;
     }
     lastSig = c;
     fed[i] = open;
     fileFed[i] = open && hasFileSource;
+    srcStage[i] = open ? safeSrc : null;
   }
-  return { fed, fileFed };
+  return { fed, fileFed, srcStage };
+}
+
+// --- #5331 : une source de pipeline BORNE ---------------------------------------
+//
+// La famille 4 refuse tout verbe d'affichage nourri par un pipeline dont un
+// etage amont enumere des fichiers : le verbe sans operande lit ce que l'etage
+// enumere. Le refus est mesure et sans lecture (ai-01, 27/12 : deux extraits du
+// skill de tick de la flotte Maintenance refuses sur ce siege, la cible etant
+// `$_.FullName` d'un glob `*.alert` ou `$_.PSPath` d'une cle de registre).
+//
+// Deux sources sont PROUVABLEMENT exemptes de fichier de cles :
+//
+//   - l'ENUMERATION d'un joker qui n'atteint aucun nom canonique de fichier de
+//     cles (`*.alert`) : les noms produits sont ceux du joker, et le garde
+//     autorise deja a lire explicitement un chemin que ce joker borne ;
+//   - le REGISTRE (`HKCU:\...`) : les objets enumeres sont des CLES, pas des
+//     fichiers ; le chemin lu doit garder l'espace de noms (`$_.FullName`,
+//     `$_.PSPath`) pour ne pas pouvoir nommer un fichier.
+//
+// L'operande doit etre l'objet du pipeline (`$_`, `$PSItem`, avec ou sans
+// membre) : la lecture porte alors sur ce que la source a produit, rien
+// d'autre. Tout le reste -- dossier, `*`, `-Recurse`, operande litteral,
+// source non bornee -- reste refuse comme avant.
+
+// Un chemin de registre : les objets enumeres sont des cles, pas des fichiers.
+const REGISTRY_PATH_RE =
+  /^(?:Microsoft\.PowerShell\.Core\\)?(?:Registry::|HK(?:CU|LM|CR|U|CC|PD|BC):|HKEY_[A-Z_]+)/i;
+// Un etage qui ne fait que FILTRER ou ORDONNER les objets qu'il recoit ne les
+// change pas : la source du pipeline reste la meme.
+const TRANSPARENT_STAGE_RE =
+  /^\s*(?:(?:\$[\w:{}.]+\s*=\s*))?(?:[(@]\s*)*(?:&\s*["']?)?(?:(?:[\w.-]+[\\/])?)(?:where-object|where|sort-object|sort)(?![A-Za-z0-9_-])/i;
+// Les options qui portent une valeur : leur valeur n'est pas un chemin.
+const STAGE_VALUE_OPTS = new Set([
+  "path", "literalpath", "filter", "include", "exclude", "depth", "maxdepth", "mindepth",
+  "tail", "head", "totalcount", "encoding", "delimiter", "first", "last", "skip",
+  "readcount", "credential", "erroraction", "warningaction", "informationaction",
+  "progressaction", "errorvariable", "warningvariable", "informationvariable",
+  "outvariable", "pipelinevariable", "buffer",
+]);
+// Les options qui ELARGISSENT l'enumeration : les noms produits ne sont plus
+// ceux du joker (`-Recurse` descend dans les sous-dossiers, `-Filter` et
+// `-Include` re-selectionnent, `-FollowSymlink` sort du dossier nomme).
+const STAGE_WIDENING_OPTS = new Set([
+  "recurse", "depth", "maxdepth", "mindepth", "filter", "include", "exclude",
+  "followsymlink", "attributes",
+]);
+// L'objet du pipeline : `$_` ou `$PSItem`, avec ou sans membre.
+const PIPELINE_ITEM_RE = /^\$(?:_|PSItem)(?:\.(FullName|PSPath|Name|PSChildName))?$/i;
+
+// Le chemin que l'etage fournisseur nomme, et la nature de sa source :
+// `{ path, registry }`, ou null quand la source n'est pas bornable (pas de
+// chemin, plusieurs chemins, une option qui elargit l'enumeration).
+function stageSourcePath(stageText) {
+  const m = FILE_SOURCE_STAGE_RE.exec(stageText);
+  if (!m) return null;
+  const toks = tokensOf(stageText.slice(m[0].length), false, true);
+  let path = null;
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t.charAt(0) === "-") {
+      const colon = t.indexOf(":");
+      const name = (colon === -1 ? t : t.slice(0, colon)).replace(/^-+/, "").toLowerCase();
+      if (STAGE_WIDENING_OPTS.has(name)) return null;
+      if (colon !== -1) {
+        // forme `-Path:valeur` : la valeur est collee a l'option
+        if (name === "path") {
+          const val = t.slice(colon + 1);
+          if (!val) return null;
+          if (path !== null) return null;
+          path = val;
+        }
+        continue;
+      }
+      if (STAGE_VALUE_OPTS.has(name)) i += 1;
+      continue;
+    }
+    if (path !== null) return null; // plusieurs chemins : la borne ne tient plus
+    path = t;
+  }
+  if (path === null) return null; // aucun chemin : l'etage enumere le dossier courant
+  return { path: path, registry: REGISTRY_PATH_RE.test(path) };
+}
+
+// La source borne-t-elle les noms qu'elle produit ?
+function sourceIsBounded(src, cwd, anchors) {
+  if (src.registry) return true;
+  // le nom produit est celui du dernier segment : il doit etre borne par un
+  // joker. Sans joker, l'etage enumere le CONTENU d'un dossier : les noms sont
+  // libres (`Get-ChildItem C:\dir`).
+  const base = splitPath(normalize(src.path)).base;
+  if (!hasWildcard(base)) return false;
+  // le joker ne doit atteindre aucun nom canonique de fichier de cles : c'est
+  // la meme regle que celle qui vaut pour une lecture explicite de ce chemin.
+  if (classifyTokens([src.path], cwd, anchors)) return false;
+  return true;
+}
+
+// Le verbe lit-il l'objet du pipeline, et la source est-elle bornee ?
+function pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors) {
+  if (!ctx || !ctx.srcStage) return false;
+  const srcText = ctx.srcStage[verbIndex];
+  if (!srcText) return false;
+  const src = stageSourcePath(srcText);
+  if (!src) return false;
+  // l'operande : l'objet du pipeline, et lui seul
+  let item = null;
+  for (const tok of tokens) {
+    const m = PIPELINE_ITEM_RE.exec(tok);
+    if (m) {
+      item = m[1] ? m[1].toLowerCase() : "";
+      break;
+    }
+  }
+  if (item === null) return false;
+  if (src.registry) {
+    // une cle de registre : le chemin lu doit garder l'espace de noms, sinon
+    // le nom nu serait resolu contre le dossier courant
+    return item === "fullname" || item === "pspath";
+  }
+  if (!sourceIsBounded(src, cwd, anchors)) return false;
+  return true;
 }
 
 // Retire le `*` d'une redirection tous flux (`*>`, `*>>`, `*>&1`), dans le
@@ -2872,10 +3021,15 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
   // cet etage enumere — tout le dossier. Les fichiers ne sont pas nommes dans
   // le texte : refus en dur, comme un operande dynamique.
   if (ctx && ctx.tool === "PowerShell" && ctx.fileFed && ctx.fileFed[verbIndex]) {
-    return {
-      hit: { kind: "dynamic-operand", name: "verbe alimente par un pipeline", typed: "" },
-      doubtful: false,
-    };
+    // #5331 : une source BORNEE (joker qui n'atteint aucun nom canonique, cle
+    // de registre) et un operande qui est l'objet du pipeline : la lecture est
+    // celle d'un nom que la garde autorise deja a lire explicitement.
+    if (!pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors)) {
+      return {
+        hit: { kind: "dynamic-operand", name: "verbe alimente par un pipeline", typed: "" },
+        doubtful: false,
+      };
+    }
   }
   return { hit: null, doubtful: tokens.some((tok) => isDoubtful(tok, anchors)) };
 }
@@ -5825,6 +5979,7 @@ function lexicalContext(text, tool) {
     unknownFrom: lex ? lex.unknownFrom : -1,
     fed,
     fileFed,
+    srcStage: feedMap ? feedMap.srcStage : null,
     noComments: cmdMention,
     // #5439 : zone des arguments cites d'une enveloppe PowerShell ouverte sous
     // un autre outil (Bash) — le lexer y est PowerShell (cf. psZones).
@@ -7792,6 +7947,11 @@ function publicName(hit) {
       return "docker compose config (environnement des services)";
     case "docker-exec-env":
       return "docker exec env (environnement d'un conteneur)";
+    // #5331 : la famille etait affichee par la branche par defaut (« fichier
+    // de cles ») : l'agent cherchait un secret que sa commande ne nomme pas.
+    case "dynamic-operand":
+      if (hit.name === "verbe alimente par un pipeline") return "nourri par un pipeline de fichiers";
+      return "a operande dynamique";
     default:
       return "fichier de cles";
   }
@@ -7805,7 +7965,12 @@ function publicName(hit) {
 // fichier qui porterait une valeur et pour les formes a variables non resolues.
 function blockMessage(hit) {
   const hook = __filename.replace(/\\/g, "/");
-  const what = hit.tool === "Read" ? "lecture de" : "verbe d'affichage sur";
+  const what =
+    hit.tool === "Read"
+      ? "lecture de"
+      : hit.kind === "dynamic-operand"
+      ? "verbe d'affichage"
+      : "verbe d'affichage sur";
   const lines = [];
   lines.push("guard-credential-read (#5047) : " + what + " " + publicName(hit) + " -- jamais l'afficher brut.");
   lines.push("Un affichage brut passe dans toutes les requetes suivantes et dans les captures du hub.");
