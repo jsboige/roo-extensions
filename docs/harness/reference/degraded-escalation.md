@@ -130,7 +130,7 @@ optionnelle ; `--no-lock` / `ORGAN_LOCK=0` désactivent ; le rejeu
 sous verrou tenu rendait `4` au lieu de `0`).
 
 Défauts : **2 cycles × 12 h** = 24 h, la cadence des **exécuteurs** de la flotte
-(`41 6,16`, deux passes par jour, mandat user du 24/12). Les deux écarts, 10 h et
+(deux passes par jour, mandat user du 24/12 ; heures par poste : skill `executor`). Les deux écarts, 10 h et
 14 h, font toujours 24 h à eux deux : la deuxième passe tombe donc au plus tard à
 l'échéance.
 

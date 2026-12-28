@@ -325,7 +325,7 @@ Détail complet (câblage canonique `jupyter-papermill`, intégration pré-vol, 
 
 Sonnerie de l'escalade **environnement dégradé** (#4517, mandat user 03/11 — incident po-2025/CoursIA : un MCP cru mort contourné deux jours durant, alors qu'il répondait en 1,18 s). La règle « réparer, jamais contourner » existait, mais rien ne bornait le temps qu'une lane peut passer en panne **en silence**.
 
-Les dashboards sont lus (`## Intercom`), les escalades `[DEGRADED]` repérées, et pour chacune l'échéance est **dérivée du post** (`posté + 2 cycles`, défaut 2 × 12 h = la cadence des exécuteurs `41 6,16`, décision #5444) :
+Les dashboards sont lus (`## Intercom`), les escalades `[DEGRADED]` repérées, et pour chacune l'échéance est **dérivée du post** (`posté + 2 cycles`, défaut 2 × 12 h = la cadence des exécuteurs, deux passes par jour, décision #5444) :
 
 - **Déclaration ≠ mention** (review #4519) : une escalade est déclarée par la ligne `[tags: … DEGRADED …]` ou le token en premier token du corps — jamais par une citation en pleine prose (review, `[DONE]` explicatif) : les posts réels du 03/11 qui citaient le tag produisaient des escalades fantômes.
 - **Fermeture** : seule une **déclaration** `[REPAIRED]` de la **même lane**, postérieure, ferme l'escalade. Un `[DONE]` ne ferme rien — c'est la « sortie dégradée consacrée » que le mandat interdit.

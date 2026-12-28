@@ -61,9 +61,9 @@ quelque soit le contexte. »
 ## §1 — Cadence
 
 **1.1 — La cadence attendue.** Elle vient de la directive user, de la mémoire du workspace ou du
-`CronList` d'avant le redémarrage. `41 6,16` n'est que le défaut des exécuteurs roo-extensions (mandat
-user du 24/12) ; une autre lane tient la cadence de sa propre directive. Pour ai-01, la ligne
-`CronCreate` de `.claude/commands/coordinate.md` fait foi. Ce fichier est propre au projet
+`CronList` d'avant le redémarrage. Les exécuteurs roo-extensions prennent la ligne de leur poste
+dans le skill `executor` (deux passes par jour, mandat user du 24/12) ; une autre lane tient la
+cadence de sa propre directive. Pour ai-01, la ligne `CronCreate` de `.claude/commands/coordinate.md` fait foi. Ce fichier est propre au projet
 roo-extensions et n'est pas déployé dans `~/.claude/commands/` : hors d'un checkout de ce dépôt, le
 renvoi ne résout pas et il n'y a rien à y lire. Il porte le cron du coordinateur, pas celui de la lane
 qui reprend. Ne recopier cette ligne nulle part.

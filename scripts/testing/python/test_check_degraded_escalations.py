@@ -3753,7 +3753,7 @@ class DefaultCadence(unittest.TestCase):
         # porte sur le texte a blancs normalises.
         help_text = " ".join(out.getvalue().split())
         self.assertIn("--cycle-hours CYCLE_HOURS duree d'un cycle en heures "
-                      "(defaut 12, cadence des executeurs de la flotte `41 6,16`)",
+                      "(defaut 12, cadence des executeurs de la flotte : deux passes par jour)",
                       help_text)
 
     def test_replay_rings_at_two_new_cycles_not_at_ten_hours(self):
