@@ -325,10 +325,13 @@ def test_prose_closure_body_closure_rejected_by_a_positive_open_question_in_body
     assert mod.prose_closure(lines, (), (), None) is False
 
 
-def test_prose_closure_declaration_line_closure_is_not_refused_by_a_body_question_mark():
+def test_prose_closure_declaration_line_closure_is_refused_by_a_body_question_mark():
+    # Inverse le 28/12 (#5898) : la garde du `?` vaut pour les DEUX closures.
+    # Elle etait bornee a la closure lue dans le corps ; la closure ecrite sur
+    # la ligne de declaration laissait passer un `?` pose plus bas.
     lines = [_ask(" : plus aucune question ouverte."),
              "Le coordinateur n'a aucune question ouverte. Faut-il renommer ?"]
-    assert mod.prose_closure(lines, (), (), None) is True
+    assert mod.prose_closure(lines, (), (), None) is False
 
 
 def test_prose_closure_rejected_by_positive_open_question_in_body():

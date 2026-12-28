@@ -1721,11 +1721,11 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     oui/non) — et, quand la clôture vient du corps, un champ de demande écrit
     n'importe où dans le corps sous sa forme à deux points.
 
-    Quand la clôture vient du corps, un `?` sur une ligne du corps qui n'est
-    pas la déclaration la refuse (revue ai-01 du 08/12) : une question posée
-    en prose (« Le coordinateur n'a aucune autre question ouverte. De mon
-    côté, faut-il renommer … ? ») se lisait close — sur `main` elle restait
-    « non parsée », donc visible. Le parseur ne sait pas lire la question en
+    Un `?` sur une ligne du corps qui n'est pas la déclaration refuse la
+    clôture (revue ai-01 du 08/12) : une question posée en prose (« Le
+    coordinateur n'a aucune autre question ouverte. De mon côté, faut-il
+    renommer … ? ») se lisait close — sur `main` elle restait « non
+    parsée », donc visible. Le parseur ne sait pas lire la question en
     prose ; il sait au moins refuser de fermer par-dessus. Le corps de la
     vraie clôture de po-2025:claudish ne porte aucun `?` (mesuré, revue du
     08/12). Reste non couvert, assumé : une question posée en prose SANS
@@ -1737,6 +1737,26 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
     tôt — sur `main` cette forme restait « non parsée », donc visible. Quand
     la clôture vient du corps, la ligne de déclaration reste exclue de cette
     garde : son `?` peut être le titre de la question qu'elle clôt.
+
+    La garde du corps vaut pour les DEUX closures (#5898, 28/12) : elle était
+    bornée à la closure lue dans le corps (`via_body`), et la closure portée
+    par la ligne de déclaration la laissait passer — un `?` posé plus bas
+    (« Faut-il renommer le module ? ») sous une ligne de déclaration qui
+    clôt n'effaçait rien. Mesuré sur le journal du `global` (store PG, lecture
+    seule, 30 j : 3 721 entrées) : 59 entrées sont lues « closes » par cette
+    clôture en prose — 57 sur leur ligne de déclaration, 2 lues dans le corps
+    — ; 4 d'entre elles portent un `?` dans le corps, et ces 4-là changent de
+    verdict. Elles ont toutes la même forme : le `?` appartient à une question
+    DÉJÀ POSÉE ET DÉJÀ RÉPONDUE, citée dans le corps de l'entrée de clôture
+    (ai-01:Argumentum 06/12 — « l'owner a demandé « Pourquoi on a besoin
+    d'une coupure … avant? » » ; web1 09/12 — « Approuver rx#5216 et ms#2124
+    : oui, et dans quel ordre ? » ; po-2024:claudish 18/12 — « … quel
+    créneau ? » ; web2 27/12 — « Tu peux faire une passation ? »). Elles
+    repassent « non parsées » : l'entrée reste VISIBLE — une entrée close qui
+    reste visible gêne, une question fermée à tort disparaît (direction
+    coûteuse). La vue du collecteur (journal de 7 j servi) ne change sur
+    aucune lane : ces quatre entrées sont lues closes par un autre chemin
+    (compte annoncé à 0, `[ASK-USER][CLOS]`).
     """
     if listed or read_questions:
         return False
@@ -1772,10 +1792,16 @@ def prose_closure(lines, listed, read_questions=(), announced=None):
             return False
         if via_body and BODY_DEMAND_RE.search(line):
             return False
-        if via_body and not ASK_USER_LINE_RE.match(line) and "?" in line:
-            # Une question posée en prose dans le corps contredit une clôture
-            # que le corps dit pour un tiers : la fermer la faisait disparaître
-            # (revue ai-01 du 08/12). L'entrée reste « non parsée », visible.
+        if not ASK_USER_LINE_RE.match(line) and "?" in line:
+            # Une question posée en prose dans le corps contredit une clôture :
+            # la fermer la faisait disparaître (revue ai-01 du 08/12). L'entrée
+            # reste « non parsée », visible. La garde vaut pour les DEUX
+            # closures (#5898, 28/12) : bornée à `via_body`, elle laissait
+            # passer la clôture écrite SUR la ligne de déclaration — un `?` posé
+            # plus bas (« Faut-il renommer le module ? ») sous une ligne qui
+            # clôt n'effaçait rien. La ligne de déclaration garde sa propre
+            # garde (ci-dessus), son `?` peut être le titre de la question
+            # qu'elle clôt.
             return False
     return True
 
