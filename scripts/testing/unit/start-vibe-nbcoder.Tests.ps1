@@ -153,10 +153,10 @@ Describe 'start-vibe-nbcoder' {
 
     # the driver named on the command line is a path the tick must find before it asks anything
     It 'is blocked, and runs nothing, without its client driver' {
-        $root = New-Checkout
-        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $root `
-            -StateDir "$root/state" -CoursIA "$root/coursia" -WorktreeRoot "$root/wt" -MinFreeGB 0 -Port 1 -DryRun `
-            -AcpDriver "$root/gone/vibe-acp-driver.py" 2>&1 | Out-String
+        $script:root = New-Checkout
+        $out = & $script:shell -NoProfile -ExecutionPolicy Bypass -File $script:tick -RepoRoot $script:root `
+            -StateDir "$($script:root)/state" -CoursIA "$($script:root)/coursia" -WorktreeRoot "$($script:root)/wt" -MinFreeGB 0 -Port 1 -DryRun `
+            -AcpDriver "$($script:root)/gone/vibe-acp-driver.py" 2>&1 | Out-String
         $LASTEXITCODE | Should -Be 1
         $out | Should -Match 'BLOCKED: missing .*vibe-acp-driver.py'
         $out | Should -Not -Match 'SCHED'
