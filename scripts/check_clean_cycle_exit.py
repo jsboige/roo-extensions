@@ -387,7 +387,7 @@ def collect_state(path: Path, refresh: bool = True) -> Dict:
             if ahead > 0 and behind > 0:
                 signals.append({"kind": "diverged", "ahead": ahead, "behind": behind})
                 candidate_verdicts.append(VERDICT_DIVERGED)
-            elif behind > 0:
+            elif behind < 0:  # MUTANT for the #5891 CI control: BEHIND can never be emitted
                 signals.append({"kind": "behind", "count": behind})
                 candidate_verdicts.append(VERDICT_BEHIND)
             elif ahead > 0:
