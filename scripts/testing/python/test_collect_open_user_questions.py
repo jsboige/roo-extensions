@@ -2552,6 +2552,27 @@ De mon cote, faut-il renommer le relais en relais-2 ?
         self.assertTrue(lane["unparsed_format"])
         self.assertEqual(data["unparsed_lanes"], ["a|ws"])
 
+    def test_declaration_prose_closure_is_refused_by_a_question_mark_in_the_body(self):
+        # #5898 (28/12) : la garde du `?` ne couvrait que la cloture lue dans
+        # le corps. Une cloture ecrite SUR la ligne de declaration, suivie
+        # d'une question posee plus bas, se lisait CLOSE — l'entree
+        # disparaissait des questions ouvertes. Une question fermee a tort
+        # disparait de la vue : la direction couteuse. La ligne de declaration
+        # garde sa propre garde (test ci-dessus) ; le corps garde la sienne.
+        path = self.dashboard("global.md", """### [2026-11-17T18:23:00.000Z] a|ws
+[tags: ASK-USER]
+
+[ASK-USER] a|ws - plus aucune question ouverte.
+
+Faut-il renommer le module ?
+""")
+        data = self.data(path)
+        lane = data["lanes"][0]
+        self.assertIsNone(lane["closure"])
+        self.assertEqual(lane["status"], "open")
+        self.assertTrue(lane["unparsed_format"])
+        self.assertEqual(data["unparsed_lanes"], ["a|ws"])
+
     def test_clos_sub_line_is_cited_closed_not_counted(self):
         # Mesure (web2:roo-extensions, 08/12) : `[ASK-USER][CLOS] Q25 — …,
         # close le 08/12` sur une sous-ligne. Lue par la regle du Qid unique,
