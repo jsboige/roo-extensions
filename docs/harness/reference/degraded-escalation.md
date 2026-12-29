@@ -151,8 +151,11 @@ code de sortie est celui de la mesure stockée.
 
 - **Seules les passes complètes sont retenues** : source store, sans `--lane`,
   `--now`, `--dashboard-file` ni `--no-lock`, sans erreur, non dégradée, et
-  sortie `0`, `2` ou `3` (jamais `1`). Une passe en erreur d'instrument, un
-  rejeu ou une mesure dégradée **n'écrivent rien** et ne lisent rien.
+  sortie `0`, `2` ou `3` (jamais `1`). Les options de mesure `--cycles`,
+  `--cycle-hours`, `--archive-window-hours`, `--archive-time-budget`,
+  `--archive-hard-ceiling`, `--second-retry-budget` et `--dashboard-dir`
+  doivent garder leur valeur par défaut pour lire ou écrire la mémoire.
+  Une passe en erreur d'instrument, un rejeu ou une mesure dégradée ne sont pas retenus.
 - **`--force`** refait une passe neuve (coordinateur, ou après une réparation) ;
   `--lane` et `--now` passent par le verrou et `main` comme avant.
 - **`--ring` n'est servi par la mémoire que si la passe stockée a déjà traité la

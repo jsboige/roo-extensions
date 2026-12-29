@@ -283,6 +283,27 @@ class CliServesFromMemory(_SeatCase):
             self.assertEqual(cde.run_cli([]), 0)
         main.assert_called_once()
 
+    def test_nondefault_measurement_options_neither_read_nor_write_memo(self):
+        options = {
+            "cycles": ("--cycles", "1"),
+            "cycle_hours": ("--cycle-hours", "1"),
+            "archive_window_hours": ("--archive-window-hours", "9999"),
+            "archive_time_budget": ("--archive-time-budget", "1"),
+            "archive_hard_ceiling": ("--archive-hard-ceiling", "1"),
+            "second_retry_budget": ("--second-retry-budget", "1"),
+            "dashboard_dir": ("--dashboard-dir", "other"),
+        }
+        self.store_memo()
+        for name, argv in options.items():
+            with self.subTest(option=name):
+                args = cde._peek_lock_args(list(argv))
+                self.assertFalse(cde.default_measurement_options(args))
+                self.assertFalse(cde.pass_memo_eligible(args, "store", False, [], None))
+                with mock.patch.object(cde, "main", return_value=0) as main:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        self.assertEqual(cde.run_cli(list(argv)), 0)
+                    main.assert_called_once_with(list(argv))
+
     def test_force_runs_a_new_pass(self):
         self.store_memo()
         main = self.patch_main()
@@ -433,6 +454,22 @@ class CompletePassWritesTheMemo(_SeatCase):
         self.assertIn("deja traitee", err)
         self.assertIn("RESULTAT EN MEMOIRE", out)
         self.assertLess(elapsed, 5.0)
+
+    def test_nondefault_options_do_not_replace_existing_memo(self):
+        self.store_memo()
+        original = cde.seat_pass_path().read_bytes()
+        options = [
+            ["--cycles", "1"], ["--cycle-hours", "1"],
+            ["--archive-window-hours", "9999"], ["--archive-time-budget", "1"],
+            ["--archive-hard-ceiling", "1"], ["--second-retry-budget", "1"],
+            ["--dashboard-dir", str(self.root)],
+        ]
+        for option in options:
+            with self.subTest(option=option):
+                before = len(self.store_calls)
+                self.run_cli(["--env-file", str(self.envfile)] + option)
+                self.assertEqual(len(self.store_calls), before + 1)
+                self.assertEqual(cde.seat_pass_path().read_bytes(), original)
 
     def test_replay_never_writes_the_memo(self):
         out, err = io.StringIO(), io.StringIO()

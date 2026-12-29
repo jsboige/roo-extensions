@@ -6165,10 +6165,26 @@ def serve_stored_pass(record, *, want_ring=False, as_json=False,
     return exit_code
 
 
+def default_measurement_options(args):
+    """Ne partager que les mesures effectuees avec les parametres standards."""
+    defaults = {
+        "cycles": DEFAULT_CYCLES,
+        "cycle_hours": DEFAULT_CYCLE_HOURS,
+        "archive_window_hours": DEFAULT_ARCHIVE_WINDOW_HOURS,
+        "archive_time_budget": DEFAULT_ARCHIVE_TIME_BUDGET_S,
+        "archive_hard_ceiling": DEFAULT_ARCHIVE_HARD_CEILING_S,
+        "second_retry_budget": STORE_SECOND_RETRY_BUDGET_S,
+        "dashboard_dir": None,
+    }
+    return all(getattr(args, name, default) == default
+               for name, default in defaults.items())
+
+
 def pass_memo_eligible(args, source, degraded_source, errors, lane_target):
     """La passe en cours est-elle une passe COMPLETE du siege, a retenir (#5232 seat-pass) ?"""
     return (source == "store" and not degraded_source and not errors
-            and lane_target is None and args.now is None and not args.no_lock)
+            and lane_target is None and args.now is None and not args.no_lock
+            and default_measurement_options(args))
 
 
 def _peek_lock_args(argv):
@@ -6183,6 +6199,13 @@ def _peek_lock_args(argv):
     parser.add_argument("--lane", default=None)
     parser.add_argument("--now", default=None)
     parser.add_argument("--author", default=None)
+    parser.add_argument("--cycles", type=float, default=DEFAULT_CYCLES)
+    parser.add_argument("--cycle-hours", type=float, default=DEFAULT_CYCLE_HOURS)
+    parser.add_argument("--archive-window-hours", type=float, default=DEFAULT_ARCHIVE_WINDOW_HOURS)
+    parser.add_argument("--archive-time-budget", type=float, default=DEFAULT_ARCHIVE_TIME_BUDGET_S)
+    parser.add_argument("--archive-hard-ceiling", type=float, default=DEFAULT_ARCHIVE_HARD_CEILING_S)
+    parser.add_argument("--second-retry-budget", type=float, default=STORE_SECOND_RETRY_BUDGET_S)
+    parser.add_argument("--dashboard-dir", default=None)
     parser.add_argument("--lock-lease", type=float, default=DEFAULT_LOCK_LEASE_S)
     parser.add_argument("--lock-wait", type=float, default=0.0)
     ns, _ = parser.parse_known_args(argv)
@@ -6211,6 +6234,7 @@ def run_cli(argv=None):
     # completes ; un `--author` explicite mais mal forme passe par `main`, qui
     # le refuse en 1 (erreur d'instrument, jamais un repli silencieux).
     if (not peek.force and peek.lane is None and peek.now is None
+            and default_measurement_options(peek)
             and (peek.author is None or parse_ring_author(peek.author))):
         record = read_seat_pass(seat_pass_path())
         if seat_pass_usable(record):
