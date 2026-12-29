@@ -1,6 +1,6 @@
 ---
 description: Lance une session de coordination multi-agent RooSync sur myia-ai-01
-allowed-tools: Read, Grep, Glob, Bash, mcp__roo-state-manager__*, Task
+allowed-tools: Read, Grep, Glob, Bash, mcp__roo-state-manager__*, mcp__vibesync__*, mcp__vibe-conversations__*, Task
 ---
 
 # Coordination Multi-Agent RooSync

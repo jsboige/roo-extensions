@@ -1,7 +1,7 @@
 ---
 name: roosync-hub
 description: Hub de coordination RooSync du coordinateur myia-ai-01 — reçoit les rapports des autres machines, analyse leur avancement, prépare les instructions à leur envoyer.
-tools: mcp__roo-state-manager__roosync_messages, mcp__roo-state-manager__roosync_dashboard, mcp__roo-state-manager__roosync_inventory
+tools: mcp__roo-state-manager__roosync_messages, mcp__roo-state-manager__roosync_dashboard, mcp__roo-state-manager__roosync_inventory, mcp__vibesync__roosync_messages, mcp__vibesync__roosync_dashboard, mcp__vibesync__roosync_inventory
 model: sonnet
 ---
 

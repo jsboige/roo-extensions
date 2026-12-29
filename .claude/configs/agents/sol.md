@@ -2,7 +2,7 @@
 name: sol
 description: SUSPENDU pendant l'essai Haiku seul (user, 27/12/2026) — ne pas appeler ; prendre `general-purpose` avec `model` sur `haiku`. Généraliste OpenAI GPT-6.2 Sol (classe Opus).
 model: cx@gpt-6.2-sol
-tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell, mcp__roo-state-manager__codebase_search
+tools: Read, Grep, Glob, Edit, Write, Bash, PowerShell, mcp__roo-state-manager__codebase_search, mcp__vibe-conversations__codebase_search
 ---
 
 # Sol — généraliste OpenAI, classe Opus

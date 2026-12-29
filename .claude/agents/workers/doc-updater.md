@@ -1,7 +1,7 @@
 ---
 name: doc-updater
 description: Met à jour la documentation après des changements — CLAUDE.md, README, docs/ et les fichiers de suivi, d'après les commits récents et les issues fermées.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__vibe-conversations__codebase_search
 model: sonnet
 ---
 

@@ -42,6 +42,8 @@ CWD = "D:\\Dev\\demo"
 HANDOVER_PATH = "C:/Users/u/.claude/projects/p/memory/handover-myia-po-2024.md"
 SENTINEL = "SENTINEL-MESSAGE-CONTENT-NEVER-PRINTED"
 DASHBOARD = "mcp__roo-state-manager__roosync_dashboard"
+# #5914 (#2190, step 4): the dashboard is called under the name of the split server too.
+DASHBOARD_SPLIT = "mcp__vibesync__roosync_dashboard"
 
 
 def _ts(offset):
@@ -283,6 +285,22 @@ class CauseTest(Fixture):
         self.assertEqual("fermeture-propre", session["cause"])
         self.assertTrue(session["closure"]["clean"])
         self.assertAlmostEqual(46.0, session["boot_gap_seconds"], places=2)
+
+    def test_done_append_under_the_split_server_name_is_a_clean_closure(self):
+        # #5914: after the split (#2190) the dashboard append arrives as
+        # mcp__vibesync__roosync_dashboard — the closure marker must still be read.
+        self.write_transcript([
+            _user(_ts(0)),
+            _assistant(_ts(10), "tool_use", [(DASHBOARD_SPLIT, {"action": "append", "tags": ["DONE"],
+                                                                  "content": "[DONE] cycle clos"})]),
+            _tool_result(_ts(11)),
+            _assistant(_ts(13), "end_turn", text="cycle clos"),
+        ])
+        self.set_boots([BASE_EPOCH + 13 + 46])
+        session = self.only(self.report())
+        self.assertEqual("fermeture-propre", session["cause"])
+        self.assertTrue(session["closure"]["clean"])
+        self.assertEqual("DONE-append", session["closure"]["marker"])
 
     def test_handover_append_marker(self):
         self.write_transcript([

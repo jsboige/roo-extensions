@@ -107,6 +107,19 @@ console.log("cas 2 — famille append (dashboard), seuil abaisse a 3");
 }
 
 // ---------------------------------------------------------------------------
+console.log("cas 2b — famille append sous le nom du serveur decoupe (#5914)");
+{
+  const s = session("t2b-append-vibesync");
+  const append = { action: "append", type: "workspace", content: "x" };
+  const runs = repeat(3, () => call(s, "mcp__vibesync__roosync_dashboard", append, {
+    ECHO_LOOP_BREAK_THRESHOLD: "3",
+  }));
+  check("refus au 3e (exit 2) sous mcp__vibesync__", runs[2].code === 2, "code=" + runs[2].code);
+  check("family=append journalisee sous mcp__vibesync__",
+    events(runs[0].log).some((e) => e.phase === "blocked" && e.family === "append"));
+}
+
+// ---------------------------------------------------------------------------
 console.log("cas 3 — famille generique, seuil abaisse a 3");
 {
   const s = session("t3-generic");

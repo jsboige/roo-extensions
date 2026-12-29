@@ -1,7 +1,7 @@
 ---
 name: codebase-researcher
 description: Recherche SDDD multi-pass via codebase_search (protocole 4 passes) — localiser code et documentation par concept. Investigations ouvertes nécessitant plusieurs requêtes.
-tools: Read, Grep, Glob, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_search
+tools: Read, Grep, Glob, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_search, mcp__vibe-conversations__codebase_search, mcp__vibe-conversations__roosync_search
 model: haiku
 ---
 

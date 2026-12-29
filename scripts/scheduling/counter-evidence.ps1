@@ -25,6 +25,8 @@ $WrongFile = Join-Path $testDir "$WrongSessionId.jsonl"
 (Get-Item $TrueFile).LastWriteTime = (Get-Date).AddSeconds(-60)  # 60s ago
 
 # Wrong/decoy session: 5 RSM hits, marker present, NEWER
+# #5914 (#2190, step 4): the same call arrives under the historical name or under the name of
+# the split server — the decoy carries both, and the substring counter accepts both.
 $wrong = @"
 user: META-ANALYSTE Claude Code is running
 assistant: mcp__roo-state-manager__roosync_dashboard
@@ -32,13 +34,16 @@ user: try again
 assistant: mcp__roo-state-manager__roosync_dashboard
 user: and again
 assistant: mcp__roo-state-manager__roosync_dashboard
-assistant: mcp__roo-state-manager__roosync_dashboard
-assistant: mcp__roo-state-manager__roosync_dashboard
+assistant: mcp__vibesync__roosync_dashboard
+assistant: mcp__vibesync__roosync_dashboard
 "@
 $wrong | Set-Content -Path $WrongFile -Encoding UTF8
 (Get-Item $WrongFile).LastWriteTime = (Get-Date).AddSeconds(-5)  # 5s ago, the trap
 
 $StartTime = (Get-Date).AddSeconds(-90)
+
+# The prefixes of the server and of its two split entry points (#5914).
+$RsmPatterns = @("mcp__roo-state-manager", "mcp__vibesync", "mcp__vibe-conversations")
 
 # --- HEURISTIC VERDICT (BEFORE fix) ---
 Write-Host "=== AVANT FIX (heuristique marqueur) ==="
@@ -51,7 +56,7 @@ $HeuristicJsonl = Get-ChildItem -Path $testDir -Filter "*.jsonl" -ErrorAction Si
     } |
     Sort-Object LastWriteTime -Descending |
     Select-Object -First 1
-$RsmLines = @(Select-String -Path $HeuristicJsonl.FullName -Pattern "mcp__roo-state-manager" -AllMatches -ErrorAction SilentlyContinue)
+$RsmLines = @(Select-String -Path $HeuristicJsonl.FullName -Pattern $RsmPatterns -AllMatches -ErrorAction SilentlyContinue)
 Write-Host "  Selected: $($HeuristicJsonl.Name)"
 Write-Host "  RSM hits: $($RsmLines.Count)"
 if ($RsmLines.Count -gt 0) {
@@ -68,7 +73,7 @@ Write-Host "=== APRES FIX (--session-id ciblé) ==="
 $ExpectedJsonl = Join-Path $testDir "$TrueSessionId.jsonl"
 $TargetedJsonl = if (Test-Path $ExpectedJsonl) { Get-Item $ExpectedJsonl } else { $null }
 if ($TargetedJsonl) {
-    $RsmLines2 = @(Select-String -Path $TargetedJsonl.FullName -Pattern "mcp__roo-state-manager" -AllMatches -ErrorAction SilentlyContinue)
+    $RsmLines2 = @(Select-String -Path $TargetedJsonl.FullName -Pattern $RsmPatterns -AllMatches -ErrorAction SilentlyContinue)
     Write-Host "  Selected: $($TargetedJsonl.Name) (UUID deterministe)"
     Write-Host "  RSM hits: $($RsmLines2.Count)"
     if ($RsmLines2.Count -gt 0) {

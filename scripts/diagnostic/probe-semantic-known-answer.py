@@ -1127,34 +1127,39 @@ def selftest() -> int:
     # Sans retrait du prefixe, le filtre markdown "|" rejette toute la prose ;
     # sans exclusion renderer, le footer ou la ligne [🛠️ …] → success gagne
     # (bloquant r3 : ces lignes n'existent pas dans l'index tel quel).
-    rendered = "\n".join([
-        "==== session claude-x--u1 ====",
-        "▶️ Task: claude-x--u1 (3 messages)",
-        "  [user]:",
-        "      | Le relais dashboards PG-only exige que chaque siege pose sa cle avant le jalon du 27 octobre.",
-        "  [assistant]:",
-        "      | Verification faite sur les 17 marqueurs PG ce matin, aucun repli observe sur la fenetre de 24 h.",
-        "  [\U0001F6E0️ mcp__roo-state-manager__roosync_dashboard] → success (09:44:11)",
-        "        {\"action\": \"append\"}",
-        "• Taille totale: 19845 chars, Limite: 30000, Surplus: 0 (3 task(s))",
-        "[NOTIF] 1 message(s) non lu(s)",
-        "[⏱ conversation_browser 1.2s]",
-    ])
     want_rendered = (
         "Verification faite sur les 17 marqueurs PG ce matin, aucun repli observe sur la fenetre de 24 h."
     )
-    got = pick_phrase(rendered)
-    if got != want_rendered:
-        failures.append(f"pick_phrase renderer: {got!r}")
-    # Anti-drift : quoi qu'il arrive, la phrase ne doit JAMAIS etre une ligne du
-    # renderer (assertion directe demandee par la review r3).
-    if "→" in got or got.startswith(("•", "[")):
-        failures.append(f"pick_phrase renderer: ligne du renderer retenue: {got!r}")
+    # #5914 (#2190, step 4): the renderer prints the tool_use name as it arrived — the
+    # historical name today, the name of the split server once the seat has switched. The
+    # header is recognised by its icon, not by the prefix: both are exercised here.
+    for dashboard_name in ("mcp__roo-state-manager__roosync_dashboard",
+                            "mcp__vibesync__roosync_dashboard"):
+        rendered = "\n".join([
+            "==== session claude-x--u1 ====",
+            "▶️ Task: claude-x--u1 (3 messages)",
+            "  [user]:",
+            "      | Le relais dashboards PG-only exige que chaque siege pose sa cle avant le jalon du 27 octobre.",
+            "  [assistant]:",
+            "      | Verification faite sur les 17 marqueurs PG ce matin, aucun repli observe sur la fenetre de 24 h.",
+            "  [\U0001F6E0️ %s] → success (09:44:11)" % dashboard_name,
+            "        {\"action\": \"append\"}",
+            "• Taille totale: 19845 chars, Limite: 30000, Surplus: 0 (3 task(s))",
+            "[NOTIF] 1 message(s) non lu(s)",
+            "[⏱ conversation_browser 1.2s]",
+        ])
+        got = pick_phrase(rendered)
+        if got != want_rendered:
+            failures.append(f"pick_phrase renderer ({dashboard_name}): {got!r}")
+        # Anti-drift : quoi qu'il arrive, la phrase ne doit JAMAIS etre une ligne du
+        # renderer (assertion directe demandee par la review r3).
+        if "→" in got or got.startswith(("•", "[")):
+            failures.append(f"pick_phrase renderer ({dashboard_name}): ligne du renderer retenue: {got!r}")
 
-    # Meme texte, SANS le renderer : la prose prefixee seule doit passer (le
-    # retrait du prefixe ne depend pas de la presence des lignes exclues).
-    if pick_phrase("\n".join(rendered.splitlines()[2:6])) != want_rendered:
-        failures.append("pick_phrase: prose prefixee seule non extraite")
+        # Meme texte, SANS le renderer : la prose prefixee seule doit passer (le
+        # retrait du prefixe ne depend pas de la presence des lignes exclues).
+        if pick_phrase("\n".join(rendered.splitlines()[2:6])) != want_rendered:
+            failures.append("pick_phrase: prose prefixee seule non extraite (%s)" % dashboard_name)
 
     # pick_phrase : sorties d'outil GENERIQUES refusees (file 20261028i). Le FAIL
     # de production mesurait « Message ajouté au dashboard 'workspace-roo-extensions' »,
