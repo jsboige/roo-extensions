@@ -183,7 +183,8 @@ function blockReason() {
     "guard-bash-composite (#4243) : commande composee `cd` + `rm` sur un chemin —",
     "cette forme declenche en bypass une attente d'approbation SILENCIEUSE qui gele la lane.",
     "Reecrire : `git -C <chemin> ...` au lieu de `cd` ; suppression en commande ISOLEE",
-    "(jamais `rm` dans une commande composee) ; worktree -> `git worktree remove`.",
+    "(jamais `rm` dans une commande composee). Worktree : delier d'abord les jonctions sous lui et verifier",
+    "qu'il n'en reste aucune, puis `git worktree remove` — il suit une jonction et supprime sa cible.",
   ].join("\n");
 }
 

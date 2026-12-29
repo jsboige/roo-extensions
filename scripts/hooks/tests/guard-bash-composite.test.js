@@ -54,6 +54,15 @@ check(
   JSON.stringify(r1.stderr)
 );
 
+// #5964 : `git worktree remove` suit une jonction et supprime sa cible ; le
+// message ne doit jamais le prescrire sans le deliement qui le precede.
+check(
+  "  ... message : delier les jonctions AVANT git worktree remove",
+  /jonctions[\s\S]*verifier[\s\S]*git worktree remove/.test(r1.stderr) &&
+    !/worktree -> `git worktree remove`/.test(r1.stderr),
+  JSON.stringify(r1.stderr)
+);
+
 const r2 = call("Bash", { command: INCIDENT_2 });
 check("incident 17/10 (cd worktree + rm -f) refuse", r2.code === 2, "exit=" + r2.code);
 
