@@ -10,8 +10,15 @@ Usage :
 
 LECTURE SEULE PAR DEFAUT : sans --apply, aucun appel d'ecriture n'est emis et
 rien n'est ecrit hors du manifeste demande. --apply ne supprime QUE la classe
-DELIVERED, et seulement apres un bundle `git bundle verify` REUSSI et une
-relecture du tip distant, identique a celui qui a ete lu.
+DELIVERED, et seulement apres quatre gardes :
+
+  1. la liste `illisible` est VIDE ; sinon RIEN n'est supprime ;
+  2. UN SEUL bundle porte tout le lot (les objets sont partages), verifie par
+     `git bundle verify` ;
+  3. le SHA que le bundle contient pour la branche (`git bundle list-heads`)
+     est compare au tip qui a ete lu : un bundle valide d'un AUTRE depot est
+     refuse ;
+  4. le tip distant est relu, et doit etre identique a celui qui a ete lu.
 
 Classes (#5400), premier motif gagne :
     PROTECTED  la branche par defaut, ou un nom couvert par --keep
@@ -36,6 +43,7 @@ import os
 import re
 import subprocess
 import sys
+from urllib.parse import quote
 
 ISSUE = "#5947"
 CAMPAIGN = "#5400"
@@ -306,15 +314,21 @@ def read_upstream(parent):
     return tips
 
 
-def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None):
+def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None, repo=""):
     """Classe une branche. Retourne (classe, preuve, numero de PR ou None).
 
     Premier motif gagne : PROTECTED, OPEN, MIRROR, DELIVERED, MOVED, CLOSED,
     NO-PR. Une PR fusionnee dont la tete n'est plus le tip du moment est
     MOVED : elle n'est jamais supprimee.
+
+    `repo` nomme le depot dans la preuve : sur un fork, `pr#355` est
+    ambigu (la PR peut venir du depot amont).
     """
     keep_patterns = keep_patterns or []
     upstream_tips = upstream_tips or {}
+
+    def proof_pr(text):
+        return "%s (%s)" % (text, repo) if repo else text
 
     if branch.name == meta.default_branch:
         return CLASS_PROTECTED, "default branch", None
@@ -324,7 +338,7 @@ def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None):
 
     for pr in branch.prs:
         if pr.state == "OPEN":
-            return CLASS_OPEN, "pr#%s OPEN" % pr.number, pr.number
+            return CLASS_OPEN, proof_pr("pr#%s OPEN" % pr.number), pr.number
 
     if meta.is_fork and upstream_tips.get(branch.name) == branch.tip and branch.tip:
         return CLASS_MIRROR, "mirror of %s@%s" % (meta.parent, branch.name), None
@@ -332,22 +346,33 @@ def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None):
     merged = [pr for pr in branch.prs if pr.state == "MERGED" or pr.merged]
     for pr in merged:
         if pr.head_ref_oid and pr.head_ref_oid == branch.tip:
-            return CLASS_DELIVERED, "pr#%s merged head=%s" % (pr.number, pr.head_ref_oid), pr.number
+            return CLASS_DELIVERED, proof_pr(
+                "pr#%s merged head=%s" % (pr.number, pr.head_ref_oid)), pr.number
     if merged:
         pr = merged[0]
-        return CLASS_MOVED, "pr#%s merged head=%s tip=%s" % (pr.number, pr.head_ref_oid or "?", branch.tip), pr.number
+        return CLASS_MOVED, proof_pr(
+            "pr#%s merged head=%s tip=%s" % (pr.number, pr.head_ref_oid or "?", branch.tip)), pr.number
 
     for pr in branch.prs:
         if pr.state == "CLOSED" and not pr.merged:
-            return CLASS_CLOSED, "pr#%s closed without merge" % pr.number, pr.number
+            return CLASS_CLOSED, proof_pr("pr#%s closed without merge" % pr.number), pr.number
 
     return CLASS_NO_PR, "no pull request", None
+
+
+def ref_path(branch):
+    """Nom de branche encode pour l'URL de l'API.
+
+    `#` et `%` sont legal dans un nom de branche : non encodes, `#2` tronque
+    le nom dans l'appel DELETE et `%` est un escape incomplet.
+    """
+    return quote(branch, safe="/")
 
 
 def read_ref_tip(repo, branch):
     """Tip distant courant d'une branche (relecture avant suppression)."""
     owner, name = _split_repo(repo)
-    payload = run_gh(["repos/%s/%s/git/ref/heads/%s" % (owner, name, branch)])
+    payload = run_gh(["repos/%s/%s/git/ref/heads/%s" % (owner, name, ref_path(branch))])
     obj = payload.get("object") or {}
     return obj.get("sha") or ""
 
@@ -356,7 +381,7 @@ def delete_ref(repo, branch):
     """Supprime la branche distante. Retourne (ok, message)."""
     owner, name = _split_repo(repo)
     try:
-        run_gh(["-X", "DELETE", "repos/%s/%s/git/refs/heads/%s" % (owner, name, branch)])
+        run_gh(["-X", "DELETE", "repos/%s/%s/git/refs/heads/%s" % (owner, name, ref_path(branch))])
     except GhError as e:
         return False, str(e)
     return True, "deleted"
@@ -378,46 +403,101 @@ def run_git(args, local_repo=".", timeout=300):
     return result.returncode, result.stdout or "", result.stderr or ""
 
 
-def bundle_path(bundle_dir, branch):
-    """Nom de bundle stable et sans caractere interdit pour une branche."""
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", branch)
-    return os.path.join(bundle_dir, "%s.bundle" % safe)
+def bundle_path(bundle_dir, repo):
+    """Nom du bundle du lot : UN fichier par depot.
 
-
-def prepare_bundle(row, bundle_dir, local_repo, remote):
-    """Fabrique et VERIFIE le bundle de la branche. Retourne (ok, chemin, motif).
-
-    Aucun bundle qui ne passe pas `git bundle verify` n'est renvoye comme
-    bon : la suppression est refusee dans ce cas (test de l'issue).
+    Le nom ne depend que du depot : deux branches qui ne different que par `/`
+    ou `_` ne peuvent plus se retrouver dans le meme fichier.
     """
-    path = bundle_path(bundle_dir, row.name)
-    fetch_ref = "refs/triage/%s" % row.name
-    code, _out, err = run_git(
-        ["fetch", "--no-tags", remote, "+refs/heads/%s:%s" % (row.name, fetch_ref)], local_repo)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", repo.replace("/", "_"))
+    return os.path.join(bundle_dir, "triage-%s.bundle" % safe)
+
+
+def triage_ref(branch):
+    """Ref locale qui porte la branche dans le clone de sauvegarde."""
+    return "refs/triage/%s" % branch
+
+
+def parse_list_heads(text):
+    """`git bundle list-heads` -> {ref: sha}."""
+    heads = {}
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        sha, _, ref = line.partition(" ")
+        ref = ref.strip()
+        if ref:
+            heads[ref] = sha.strip()
+    return heads
+
+
+def prepare_batch_bundle(rows, repo, bundle_dir, local_repo, remote):
+    """Fabrique et VERIFIE UN SEUL bundle pour tout le lot.
+
+    Retourne (ok, chemin, {ref: sha}, motif). Le bundle porte toutes les
+    branches du lot : les objets sont partages (858 copies de l'historique
+    deviennent un), il n'y a plus de collision de nom de fichier, et
+    `list-heads` donne le SHA que le bundle porte pour chaque branche.
+    """
+    path = bundle_path(bundle_dir, repo)
+    refs = []
+    for row in rows:
+        ref = triage_ref(row.name)
+        code, _out, err = run_git(
+            ["fetch", "--no-tags", remote, "+refs/heads/%s:%s" % (row.name, ref)], local_repo)
+        if code != 0:
+            return False, path, {}, "fetch refuse: %s" % (
+                err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
+        refs.append(ref)
+    code, _out, err = run_git(["bundle", "create", path] + refs, local_repo)
     if code != 0:
-        return False, path, "fetch refuse: %s" % (err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
-    code, _out, err = run_git(["bundle", "create", path, fetch_ref], local_repo)
-    if code != 0:
-        return False, path, "bundle create refuse: %s" % (err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
+        return False, path, {}, "bundle create refuse: %s" % (
+            err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
     code, out, err = run_git(["bundle", "verify", path], local_repo)
     if code != 0:
-        return False, path, "bundle verify refuse: %s" % (err.strip().splitlines()[-1] if err.strip() else out.strip())
-    return True, path, "verified"
+        return False, path, {}, "bundle verify refuse: %s" % (
+            err.strip().splitlines()[-1] if err.strip() else out.strip())
+    code, out, err = run_git(["bundle", "list-heads", path], local_repo)
+    if code != 0:
+        return False, path, {}, "bundle list-heads refuse: %s" % (
+            err.strip().splitlines()[-1] if err.strip() else out.strip())
+    return True, path, parse_list_heads(out), "verified"
 
 
 def apply_deletions(rows, repo, bundle_dir, local_repo=".", remote="origin"):
-    """Supprime les branches DELIVERED, une par une, sous garde.
+    """Supprime les branches DELIVERED, sous quatre gardes.
 
-    Trois gardes, dans cet ordre : bundle verifie, tip distant identique a celui
-    qui a ete lu, puis suppression. Chaque refus est nomme.
+    1. la liste `illisible` est vide : c'est l'appelant qui la verifie, et il
+       ne lance rien si elle ne l'est pas ;
+    2. UN SEUL bundle porte tout le lot, verifie (`git bundle verify`) ;
+    3. le SHA que le bundle porte pour la branche (`git bundle list-heads`)
+       est compare au tip qui a ete lu : un bundle valide d'un autre depot
+       est refuse ;
+    4. le tip distant est relu, et doit etre identique a celui qui a ete lu.
+
+    Chaque refus est nomme.
     """
+    targets = [row for row in rows if row.klass == CLASS_DELIVERED]
     results = []
-    for row in rows:
-        if row.klass != CLASS_DELIVERED:
+    if not targets:
+        return results
+    ok, path, heads, reason = prepare_batch_bundle(targets, repo, bundle_dir, local_repo, remote)
+    if not ok:
+        return [{"branch": row.name, "deleted": False, "reason": reason} for row in targets]
+    for row in targets:
+        sha = heads.get(triage_ref(row.name))
+        if not sha:
+            results.append({
+                "branch": row.name, "deleted": False,
+                "reason": "absent du bundle %s" % path,
+            })
             continue
-        ok, path, reason = prepare_bundle(row, bundle_dir, local_repo, remote)
-        if not ok:
-            results.append({"branch": row.name, "deleted": False, "reason": reason})
+        if sha != row.tip:
+            results.append({
+                "branch": row.name, "deleted": False,
+                "reason": "SHA du bundle different du tip lu (%s != %s)" % (sha, row.tip),
+            })
             continue
         try:
             tip = read_ref_tip(repo, row.name)
@@ -432,8 +512,7 @@ def apply_deletions(rows, repo, bundle_dir, local_repo=".", remote="origin"):
             continue
         ok, message = delete_ref(repo, row.name)
         results.append({
-            "branch": row.name, "deleted": ok, "bundle": path,
-            "reason": message if ok else message,
+            "branch": row.name, "deleted": ok, "bundle": path, "reason": message,
         })
     return results
 
@@ -493,7 +572,8 @@ def main(argv=None):
 
     rows = []
     for branch in branches:
-        klass, proof, pull_request = classify_branch(branch, meta, args.keep, upstream_tips)
+        klass, proof, pull_request = classify_branch(
+            branch, meta, args.keep, upstream_tips, args.repo)
         rows.append(Row(branch.name, branch.tip, pull_request, klass, proof))
 
     counts = {name: 0 for name in ALL_CLASSES}
@@ -501,8 +581,19 @@ def main(argv=None):
         counts[row.klass] = counts.get(row.klass, 0) + 1
 
     applied = []
+    apply_refused = None
     if args.apply:
-        applied = apply_deletions(rows, args.repo, args.bundle_dir, args.local_repo, args.remote)
+        if unreadable:
+            # Garde 1 : une liste illisible non vide interdit TOUTE suppression.
+            # Une branche dont la lecture profonde a echoue peut cacher une PR
+            # ouverte : sa classe n'est pas fiable, elle ne doit pas etre
+            # supprimee.
+            apply_refused = ("liste illisible non vide (%d entrees) : aucune branche n'est supprimee"
+                             % len(unreadable))
+            applied = [{"branch": "(lot)", "deleted": False, "reason": apply_refused}]
+            print("[SUPPRESSION REFUSEE] %s" % apply_refused, file=sys.stderr)
+        else:
+            applied = apply_deletions(rows, args.repo, args.bundle_dir, args.local_repo, args.remote)
 
     if args.manifest:
         write_manifest(args.manifest, rows, unreadable)
@@ -519,6 +610,7 @@ def main(argv=None):
                  "class": r.klass, "proof": r.proof} for r in rows
             ],
             "unreadable": unreadable,
+            "applyRefused": apply_refused,
             "applied": applied,
         }, ensure_ascii=False, indent=2))
     else:
@@ -535,6 +627,8 @@ def main(argv=None):
         for name in unreadable:
             print("  ILLISIBLE %s" % name, file=sys.stderr)
 
+    if apply_refused:
+        return EXIT_APPLY_INCOMPLETE
     if unreadable:
         return EXIT_UNREADABLE
     if any(not entry["deleted"] for entry in applied):

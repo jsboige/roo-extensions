@@ -119,16 +119,23 @@ class FakeGh:
 
 
 class FakeGit:
-    """git -C ... : bundle verify peut etre fait echouer."""
+    """git -C ... : bundle verify et list-heads peuvent etre faits echouer."""
 
-    def __init__(self, verify_ok=True):
+    def __init__(self, verify_ok=True, heads=None, list_heads_ok=True):
         self.verify_ok = verify_ok
+        self.heads = heads or {}
+        self.list_heads_ok = list_heads_ok
         self.calls = []
 
     def __call__(self, args, local_repo=".", timeout=300):
         self.calls.append(list(args))
         if "verify" in args:
             return (0, "ok", "") if self.verify_ok else (1, "", "bundle corrupt")
+        if "list-heads" in args:
+            if not self.list_heads_ok:
+                return (1, "", "list-heads refuse")
+            text = "".join("%s %s\n" % (sha, ref) for ref, sha in self.heads.items())
+            return (0, text, "")
         return (0, "", "")
 
 
@@ -256,10 +263,13 @@ class ReadTest(unittest.TestCase):
 
 
 class ApplyTest(unittest.TestCase):
-    """--apply : garde du bundle, relecture du tip, suppression."""
+    """--apply : les quatre gardes de la revue du 29/12 (ai-01)."""
 
     def _rows(self):
         return [organ.Row("wt/done", "tip9", 51, organ.CLASS_DELIVERED, "pr#51 merged head=tip9")]
+
+    def _heads(self, sha="tip9", branch="wt/done"):
+        return {"refs/triage/%s" % branch: sha}
 
     def test_apply_deletes_nothing_when_the_bundle_does_not_verify(self):
         rows = self._rows()
@@ -273,7 +283,7 @@ class ApplyTest(unittest.TestCase):
 
     def test_apply_deletes_when_the_bundle_verifies_and_the_tip_matches(self):
         rows = self._rows()
-        git = FakeGit(verify_ok=True)
+        git = FakeGit(verify_ok=True, heads=self._heads())
         gh = FakeGh(ref_tips={"wt/done": "tip9"})
         with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
             results = organ.apply_deletions(rows, REPO, os.getcwd())
@@ -283,12 +293,74 @@ class ApplyTest(unittest.TestCase):
 
     def test_apply_refuses_when_the_tip_moved(self):
         rows = self._rows()
-        git = FakeGit(verify_ok=True)
+        git = FakeGit(verify_ok=True, heads=self._heads())
         gh = FakeGh(ref_tips={"wt/done": "other-tip"})
         with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
             results = organ.apply_deletions(rows, REPO, os.getcwd())
         self.assertEqual(gh.deleted, [])
         self.assertIn("tip deplace", results[0]["reason"])
+
+    def test_apply_refuses_when_the_bundle_holds_another_sha(self):
+        """Un bundle VALIDE d'un autre depot : le SHA ne vaut pas le tip lu."""
+        rows = self._rows()
+        git = FakeGit(verify_ok=True, heads=self._heads(sha="sha-d-autre-depot"))
+        gh = FakeGh(ref_tips={"wt/done": "tip9"})
+        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
+            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        self.assertEqual(gh.deleted, [])
+        self.assertFalse(results[0]["deleted"])
+        self.assertIn("SHA du bundle", results[0]["reason"])
+
+    def test_apply_refuses_when_the_branch_is_absent_from_the_bundle(self):
+        rows = self._rows()
+        git = FakeGit(verify_ok=True, heads={})
+        gh = FakeGh(ref_tips={"wt/done": "tip9"})
+        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
+            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        self.assertEqual(gh.deleted, [])
+        self.assertIn("absent du bundle", results[0]["reason"])
+
+    def test_one_bundle_serves_the_whole_batch(self):
+        """Un seul fichier pour tout le lot : `a/b` et `a_b` ne se marchent plus dessus."""
+        rows = [organ.Row("a/b", "tipA", 61, organ.CLASS_DELIVERED, "pr#61"),
+                organ.Row("a_b", "tipB", 62, organ.CLASS_DELIVERED, "pr#62")]
+        git = FakeGit(verify_ok=True, heads={"refs/triage/a/b": "tipA",
+                                             "refs/triage/a_b": "tipB"})
+        gh = FakeGh(ref_tips={"a/b": "tipA", "a_b": "tipB"})
+        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
+            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        creates = [call for call in git.calls if "create" in call]
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(len(results), 2)
+        self.assertTrue(all(entry["deleted"] for entry in results))
+        self.assertEqual(results[0]["bundle"], results[1]["bundle"])
+        self.assertEqual(len(gh.deleted), 2)
+
+    def test_an_unreadable_list_blocks_every_deletion(self):
+        """Garde 1 : une liste illisible non vide interdit TOUTE suppression."""
+        pages = [
+            _repo_payload([_node("main", "t1")], has_next=True, cursor="CUR1"),
+            _repo_payload([_node("wt/x", "t2")]),
+        ]
+        fake = FakeGh(pages=pages, fail_page=1)
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(organ, "run_gh", fake), redirect_stderr(err):
+                code = organ.main(["--repo", REPO, "--apply", "--bundle-dir", tmp])
+        self.assertEqual(code, organ.EXIT_APPLY_INCOMPLETE)
+        self.assertEqual(fake.deleted, [])
+        self.assertIn("SUPPRESSION REFUSEE", err.getvalue())
+
+    def test_a_hash_in_a_branch_name_is_escaped_in_the_url(self):
+        rows = [organ.Row("fix#2", "tipH", 63, organ.CLASS_DELIVERED, "pr#63")]
+        git = FakeGit(verify_ok=True, heads={"refs/triage/fix#2": "tipH"})
+        gh = FakeGh(ref_tips={"fix%232": "tipH"})
+        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
+            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        self.assertTrue(results[0]["deleted"])
+        self.assertEqual(len(gh.deleted), 1)
+        self.assertIn("fix%232", gh.deleted[0])
+        self.assertNotIn("fix#2", gh.deleted[0])
 
     def test_apply_needs_a_bundle_dir(self):
         err = io.StringIO()
