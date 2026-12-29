@@ -82,6 +82,17 @@ exit 0
         $engineArgs += @('-ExecutionPolicy', 'Bypass')
     }
 
+    # Helper: every test starts with no trace of the previous one (#5907).
+    # The listener stores the timestamp of the last message it read, to the second,
+    # and skips anything that is not newer. All the tests share one lock directory
+    # and most share one workspace name: when two of them ran within one second, the
+    # message of the second test was already acknowledged and was never read.
+    function Reset-ListenerState {
+        Get-ChildItem -Path $lockDir -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'watcher-*.lastack' -or $_.Name -like 'listener-*.lastrun' } |
+            Remove-Item -Force
+    }
+
     # Helper: create a dashboard file with an actionable message
     function New-TestDashboard {
         param([string]$Workspace, [string]$Tag = "WAKE-CLAUDE", [string]$Timestamp)
@@ -165,6 +176,8 @@ AfterAll {
 # ============================================================
 
 Describe "Dashboard Listener - Integration: workspace path resolution" {
+    BeforeEach { Reset-ListenerState }
+
     Context "Level 1: WorkspacePathsFile override" {
         It "Uses file map path when workspace-paths.json has an entry" {
             $ws = "test-ws"
@@ -314,6 +327,8 @@ Describe "Dashboard Listener - Integration: workspace path resolution" {
 }
 
 Describe "Dashboard Listener - Integration: tag detection" {
+    BeforeEach { Reset-ListenerState }
+
     It "Triggers on [WAKE-CLAUDE] tag" {
         $ws = "test-ws"
         $pathsFile = Join-Path $testRoot "workspace-paths-tag1.json"
@@ -375,6 +390,8 @@ More text after.
 }
 
 Describe "Dashboard Listener - Integration: cooldown" {
+    BeforeEach { Reset-ListenerState }
+
     It "Skips spawn when cooldown is active" {
         $ws = "test-ws"
         $pathsFile = Join-Path $testRoot "workspace-paths-cd.json"
