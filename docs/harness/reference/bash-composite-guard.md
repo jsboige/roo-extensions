@@ -24,7 +24,8 @@ et chemins absolus seuls n'ont pas bloqué ailleurs dans les mêmes sessions.
 ## Ce que fait la garde
 
 Le hook **convertit l'attente silencieuse en refus immédiat et actionnable** : exit 2 + message
-donnant la réécriture (`git -C <chemin>`, suppression en commande isolée, `git worktree remove`).
+donnant la réécriture (`git -C <chemin>`, suppression en commande isolée ; pour un worktree, délier
+d'abord ses jonctions, vérifier qu'il n'en reste aucune, puis `git worktree remove`, #5964).
 L'agent voit le refus dans le tour et corrige ; la lane ne gèle plus.
 
 **Détection (volontairement conservative — deny-wide)** : commande avec séparateur composite
