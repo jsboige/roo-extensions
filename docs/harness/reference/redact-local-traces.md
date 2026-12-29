@@ -2,7 +2,7 @@
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
 **Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 61 cas (59 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
-**Origine :** issues #5156 puis #5361 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer. Extension #5917 (29/12/2026) : même organe, trois capabilities — essai à blanc sur copie, sauvegarde vérifiée, formes échappées d'un JSON.
+**Origine :** issues #5156 puis #5361 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer. Extension #5917 (29/12/2026) : même organe, trois capacités — essai à blanc sur copie, sauvegarde vérifiée, formes échappées d'un JSON.
 
 ---
 
@@ -15,7 +15,7 @@ Il prend des fichiers ou des dossiers, remplace chaque occurrence d'une valeur s
 | défaut (dry-run) | nombre d'occurrences par fichier et par nom, empreinte de chaque fichier. **Aucune écriture** — sha256, taille et date de modification restent identiques (seule la date d'accès bouge, par la lecture). |
 | `--rehearse DIR` | **essai à blanc** : chaque fichier à caviarder est copié dans `DIR`, le masque est appliqué **sur la copie**, la copie est relue ; la cible n'est jamais écrite (sha256, taille et mtime identiques). Un fichier dont la copie ne se relit pas à zéro occurrence est refusé. |
 | `-Apply` | écriture sur place **atomique** (fichier temporaire dans le même dossier + `os.replace`), manifeste JSON, puis **relecture** de chaque fichier réécrit pour vérifier qu'aucune occurrence ne reste. |
-| `-Apply --backup-dir DIR` | comme `-Apply`, plus une **sauvegarde vérifiée** (sha256) de chaque fichier à caviarder dans `DIR`, écrite **avant la première écriture**. Si une relecture laisse une occurrence, le fichier est **retabli** depuis la sauvegarde (statut `rolled-back`, exit 3) : un geste à moitié fait ne reste pas en place quand on sait le défaire. |
+| `-Apply --backup-dir DIR` | comme `-Apply`, plus une **sauvegarde vérifiée** (sha256) de chaque fichier à caviarder dans `DIR`, écrite **avant la première écriture**. Si une relecture laisse une occurrence, le fichier est **rétabli** depuis la sauvegarde (statut `rolled-back`, exit 3) : un geste à moitié fait ne reste pas en place quand on sait le défaire. |
 
 Il ne supprime rien et ne chiffre rien — **aucun enregistrement, message ni fichier n'est retiré** : une ligne de transcript retirée brise la chaîne de la conversation (purge de transcripts = autre décision). Un passage ne retire pas pour autant la valeur d'une copie qu'il n'a pas vue : le manifeste dit ce qui a été traité et ce qui a été refusé.
 
@@ -40,7 +40,7 @@ python scripts/security/redact-local-traces.py --from-env NOM_DE_LA_VARIABLE <ci
 python scripts/security/redact-local-traces.py --secrets-file keys.env <cible>... --rehearse D:/tmp/repetition
 
 # 4. appliquer avec sauvegarde vérifiée : tout est sauvegardé et vérifié AVANT
-#    la première écriture ; une relecture qui laisse une occurrence retablit le fichier
+#    la première écriture ; une relecture qui laisse une occurrence rétablit le fichier
 python scripts/security/redact-local-traces.py --secrets-file keys.env <cible>... -Apply --backup-dir D:/tmp/sauvegarde
 ```
 
@@ -62,7 +62,7 @@ Règles appliquées aux valeurs retenues :
 - une valeur **non citée** qui porte `#` (`NOM=abc #def`, `NOM=abc#def`) est ambiguë — les chargeurs divergent sur ce qui est commentaire : elle est masquée sous **chacune** de ses formes (entière, coupée au premier ` #`, coupée au premier `#`), et une note le dit. Citer la valeur (`NOM="abc #def"`) lève l'ambiguïté ; `NOM="abc" # note` garde la seule valeur citée ;
 - une **URL** retenue (DSN, URL de webhook) lègue ses parties secrètes : le mot de passe de `schéma://utilisateur:motdepasse@hôte/...` et les paramètres dont le nom évoque un secret (`token`, `password`, `api_key`, …) sont masqués sous `NOM[password]` / `NOM[<paramètre>]`, en forme brute **et** URL-décodée — une trace peut porter le mot de passe seul (#5361). Une dérivée trop courte est une **note**, jamais une erreur de configuration ;
 - un même nom sous deux valeurs (ancienne et nouvelle clé) : les deux sont masquées ; plusieurs formes d'un même nom (formes de `#`, formes JSON) **s'additionnent** dans le compte du nom ;
-- **formes échappées d'un JSON** (#5917) : un transcript JSONL écrit une valeur qui porte un guillemet, une barre oblique inverse ou un accent sous sa forme échappée (`a\"b`, `é`) — la valeur nue ne la retrouvait pas et le fichier sortait `[CLEAN]`. Chaque valeur est aussi cherchée sous ses formes `json.dumps(ensure_ascii=False)` et `json.dumps(ensure_ascii=True)` ; le masque ne porte ni guillemet ni barre oblique inverse, le JSON reste valide ;
+- **formes échappées d'un JSON** (#5917) : un transcript JSONL écrit une valeur qui porte un guillemet, une barre oblique inverse ou un accent sous sa forme échappée (`a\"b`, `\u00e9`) — la valeur nue ne la retrouvait pas et le fichier sortait `[CLEAN]`. Chaque valeur est aussi cherchée sous ses formes `json.dumps(ensure_ascii=False)` et `json.dumps(ensure_ascii=True)` ; le masque ne porte ni guillemet ni barre oblique inverse, le JSON reste valide ;
 - valeurs triées de la plus longue à la plus courte : une valeur sous-chaîne d'une autre ne découpe pas le masque de la longue ;
 - une valeur qui figure dans un masque (par exemple `REDACTED`) : exit 1 — la remplacer ré-introduirait la valeur.
 
@@ -96,7 +96,7 @@ Un objet JSON : `tool`, `schema`, `mode`, `generated_at`, `mask_format`, `secret
 | `would-redact` | dry-run ou `--rehearse` : occurrences trouvées, rien écrit sur la cible |
 | `redacted` | `-Apply` : réécrit, relu, 0 occurrence restante |
 | `remaining` | `-Apply` : réécrit, au moins une occurrence restante (exit 3) |
-| `rolled-back` | `-Apply --backup-dir` : la relecture a laissé une occurrence → le fichier a été **retabli** depuis la sauvegarde (`rolled_back`, `restored_ok`, `backup`), exit 3 |
+| `rolled-back` | `-Apply --backup-dir` : la relecture a laissé une occurrence → le fichier a été **rétabli** depuis la sauvegarde (`rolled_back`, `restored_ok`, `backup`), exit 3 |
 | `refused` | non traité, `reason` |
 | `error` | erreur d'E/S, `reason` (exit 2) |
 
@@ -137,7 +137,7 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 - La sortie imprime une ligne par fichier : au-delà de quelques centaines, la rediriger.
 - **Une valeur sur plusieurs lignes n'est pas lue** (clé PEM citée sur plusieurs lignes) : ses lignes sont comptées « sans NOM=VALEUR lisible » et ignorées, et une trace qui porte cette clé sort **`[CLEAN]`**. Un `[CLEAN]` n'est donc pas une preuve pour une clé multi-ligne : la masquer par `--from-env` ou une autre voie (phase 2).
 - **Les formes encodées ne sont pas cherchées**, à deux exceptions près : la forme URL-décodée d'un secret **dérivé** d'une URL est masquée avec lui (#5361), et les **formes échappées d'un JSON** (guillemet, barre oblique inverse, accent) sont masquées avec la valeur (#5917). Une valeur encodée en base64 — ou en URL hors dérivation — dans une trace sort `[CLEAN]` (phase 2).
-- **Les formes JSON ne couvrent que les deux écritures de `json.dumps`** (avec ou sans `ensure_ascii`) : une trace qui échappe elle-même en majuscules (`é`) ou en paire de substituts (un emoji hors BMP) n'est pas vue. Le compte par surface le dira (`[CLEAN]` sur une trace qui en porte).
+- **Les formes JSON ne couvrent que les deux écritures de `json.dumps`** (avec ou sans `ensure_ascii`) : une trace qui échappe elle-même en majuscules (`\u00E9`) ou en paire de substituts (un emoji hors BMP) n'est pas vue. Le compte par surface le dira (`[CLEAN]` sur une trace qui en porte).
 - **Un dossier latéral est à usage unique** : `--rehearse` et `--backup-dir` refusent un dossier qui n'est pas vide (un passage, un dossier). La sauvegarde **porte les valeurs** : la détruire après vérification.
 - **La sauvegarde est faite avant la première écriture, pas fichier par fichier** : une sauvegarde entre deux écritures laisserait les fichiers suivants sans point de restauration.
 - **La liste des configurations vivantes couvre les formes nommées ci-dessus**, pas toute configuration vivante possible : un fichier lu par un service sous un autre nom est traité comme une trace.
