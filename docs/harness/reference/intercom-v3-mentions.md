@@ -1,6 +1,6 @@
 # Mentions Structurees et Cross-Post — Reference Detaillee
 
-**Version:** 3.3.0
+**Version:** 3.3.1
 **Issue :** #1363
 **Source :** `.claude/rules/intercom-protocol.md` (version slim)
 
@@ -32,10 +32,13 @@ La priorité vient du tag du message source, lu dans `tags` et en tête de sa pr
 
 | Tag source | Notification |
 |---|---|
-| `ERROR`, `BLOCKED`, `ASK`, `WAKE-*` | `HIGH` |
+| `ERROR`, `BLOCKED`, `ASK`, `DEGRADED`, `ESCALATE`, `FLEET-ALERT`, `WAKE-*` | `HIGH` |
 | `TASK`, `PROPOSAL`, `WARN`, `REPLY` | `MEDIUM` |
 | `ACK`, `INFO`, `DONE`, `IDLE` | aucune — le message reste lisible sur son tableau |
 | aucun de ces tags | `HIGH` (comportement antérieur) |
+
+Sur un titre qui porte plusieurs de ces tags, le plus urgent l'emporte : `[ESCALATE][INFO]` part en
+`HIGH`, `[DONE][WARN]` en `MEDIUM`.
 
 Une lane qui mentionne sa **propre machine** n'envoie rien, sauf si elle nomme un autre workspace
 (`@machine:workspace`, ou `userId` d'un autre workspace).
