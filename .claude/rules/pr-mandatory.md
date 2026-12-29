@@ -1,6 +1,6 @@
 # PR Obligatoire — Zero Push Direct sur Main
 
-**Version :** 3.8.0 (forme épinglée `gh-as`, #5533) · **Guards (pointer-bump, Roo, trivial auto-merge) :** [pr-workflow-guards.md](../../docs/harness/reference/pr-workflow-guards.md) · [pr-trivial-merge-policy.md](../../docs/harness/reference/pr-trivial-merge-policy.md)
+**Version :** 3.9.0 (`gh-as` #5533, cleanup #5942) · **Guards (pointer-bump, Roo, trivial auto-merge) :** [pr-workflow-guards.md](../../docs/harness/reference/pr-workflow-guards.md) · [pr-trivial-merge-policy.md](../../docs/harness/reference/pr-trivial-merge-policy.md)
 
 ---
 
@@ -19,7 +19,7 @@
    (`pr create`, `issue create|comment`) — dans `--body "..."` les backticks sont une substitution
    bash : corps écorché, exit 0, retry « propre » = **doublon**.
 5. **Review → merge (squash)**.
-6. **Cleanup** : `git worktree remove` + `git branch -D`.
+6. **Cleanup** : [worktree-lifecycle](worktree-lifecycle.md) + `git branch -D`.
 
 ## Garde-fous
 
