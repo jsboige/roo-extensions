@@ -61,16 +61,27 @@ def _collab(login):
     return {"login": login, "permissions": {"pull": True, "push": False, "admin": False}}
 
 
+def _pr(login, created_at="2026-12-02T10:00:00Z"):
+    """A pull request of the activity listing (inside the window by default)."""
+    return {"created_at": created_at, "user": {"login": login}}
+
+
+#: Older than the 7-day window that the frozen `--now` opens.
+OLD_PR = "2026-11-01T10:00:00Z"
+
+
 class FakeGh:
     """Answers the shapes of `gh` the organ calls, and records them all."""
 
     def __init__(self, identity="jsboige", accounts=None, holders=None,
                  core=None, graphql=None, identity_rc=0, unrunnable=False,
-                 seat_repos=None, seat_app_rc=0):
+                 seat_repos=None, seat_app_rc=0, pulls=None, pulls_error=False):
         self.identity = identity
         self.identity_rc = identity_rc
         self.accounts = dict(accounts or {})
         self.holders = dict(holders or {})
+        self.pulls = dict(pulls or {})
+        self.pulls_error = pulls_error
         self.seat_repos = [REPO_A, REPO_B] if seat_repos is None else list(seat_repos)
         self.seat_app_rc = seat_app_rc
         self.core = core if core is not None else CORE_HEADERS
@@ -109,6 +120,14 @@ class FakeGh:
             listing = self.holders.get(repo)
             if listing is None:
                 return self._raw(403, self.core, '{"message":"Must have push access"}')
+            chunk = listing[(page - 1) * organ.PER_PAGE: page * organ.PER_PAGE]
+            return self._raw(200, self.core, json.dumps(chunk))
+        if "/pulls?" in path:
+            if self.pulls_error:
+                return self._raw(500, self.core, '{"message":"Server Error"}')
+            repo = path.split("/pulls?")[0][len("repos/"):]
+            page = int(path.rsplit("page=", 1)[1])
+            listing = self.pulls.get(repo) or []
             chunk = listing[(page - 1) * organ.PER_PAGE: page * organ.PER_PAGE]
             return self._raw(200, self.core, json.dumps(chunk))
         raise AssertionError("unexpected path %r" % path)
@@ -216,22 +235,29 @@ class LocalSeatTest(_Case):
         self.assertIn("partagee", out)
         self.assertIn("1 lane (myia-po-2023)", out)
 
-    def test_absent_account_is_a_user_gesture(self):
+    def test_absent_account_without_channel_is_no_user_gesture(self):
+        # Decision of 23/12: no account is created anymore, so an absent
+        # account is NOT a pending gesture of the user. A seat with neither
+        # account nor App activity has no channel -- it simply does not write
+        # there (#4150, 29/12/2026).
         fake = FakeGh(
             identity="jsboige",
             accounts={},
             holders={REPO_A: [_write("jsboige")], REPO_B: [_write("jsboige")]},
+            seat_repos=[],
         )
         code, out, _ = self._run(fake)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(self._row(out, "myia-po-2023")[1:3], ["absent", "0/2"])
-        self.assertIn("1 geste-user (myia-po-2023)", out)
+        self.assertIn("1 hors-canal (myia-po-2023)", out)
+        self.assertIn("0 geste-user", out)
 
     def test_account_with_rights_on_one_repo_only_is_a_user_gesture(self):
         fake = FakeGh(
             identity="myia-po-2023",
             accounts={"myia-po-2023": True},
             holders={REPO_A: [_write("myia-po-2023")], REPO_B: [_write("jsboige")]},
+            seat_repos=[REPO_A],
         )
         code, out, _ = self._run(fake)
         self.assertEqual(code, 1)
@@ -243,6 +269,7 @@ class LocalSeatTest(_Case):
             identity="myia-po-2023",
             accounts={"myia-po-2023": True},
             holders={REPO_A: [_collab("myia-po-2023")], REPO_B: [_write("myia-po-2023")]},
+            seat_repos=[],
         )
         code, out, _ = self._run(fake)
         self.assertEqual(code, 1)
@@ -354,8 +381,130 @@ class LocalSeatTest(_Case):
         code, out, err = self._run(fake, "--seat", "myia-ai-01")
         self.assertEqual(code, 0)
         self.assertEqual(fake.seat_app_calls, [])
-        self.assertEqual(self._row(out, "myia-ai-01")[3], "non-mesure")
+        self.assertEqual(self._row(out, "myia-ai-01")[3], "actif:0/2")
         self.assertIn("is not among the measured seats", err)
+
+
+class AppChannelTest(_Case):
+    """The verdict follows the App, not the existence of an account (#4150).
+
+    Decision of 23/12/2026: no GitHub account is created anymore. A seat is
+    ready when a writing channel is MEASURED on every repository — the rights
+    of its account, the activity of its robot (App bot or account) inside the
+    window, or the installation of its App (local seat).
+    """
+
+    APP_BOT = "coursia-lane-po-2023[bot]"
+
+    def _fake(self, **overrides):
+        params = dict(
+            identity=self.APP_BOT,
+            accounts={},                       # the seat has no account at all
+            holders={REPO_A: [_write("jsboige")], REPO_B: [_write("jsboige")]},
+            seat_repos=[],
+            pulls={REPO_A: [_pr(self.APP_BOT)], REPO_B: [_pr(self.APP_BOT)]},
+        )
+        params.update(overrides)
+        return FakeGh(**params)
+
+    def test_an_absent_account_with_an_active_app_is_ready(self):
+        # THE acceptance of #4150: the account is absent (no account is
+        # created anymore) but the seat's App wrote on both repositories ->
+        # ready, never "geste du user".
+        fake = self._fake()
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0)
+        row = self._row(out, "myia-po-2023")
+        self.assertEqual(row[1], "absent")
+        self.assertEqual(row[-1], "pret")
+        self.assertIn("0 geste-user", out)
+
+    def test_an_app_that_opened_nothing_recently_is_not_ready(self):
+        fake = self._fake(pulls={
+            REPO_A: [_pr(self.APP_BOT, OLD_PR)],
+            REPO_B: [_pr(self.APP_BOT, OLD_PR)],
+        })
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "hors-canal")
+        self.assertIn("0 geste-user", out)
+
+    def test_an_app_active_on_one_repository_only_is_not_ready(self):
+        fake = self._fake(pulls={REPO_A: [_pr(self.APP_BOT)]})
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "hors-canal")
+
+    def test_an_existing_account_without_rights_still_asks_for_a_gesture(self):
+        # The gesture is not the account anymore, but the RIGHTS on the
+        # repository where no channel is measured.
+        fake = self._fake(accounts={"myia-po-2023": True}, pulls={})
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "geste-user")
+
+    def test_the_identity_of_the_seats_own_app_is_propre(self):
+        fake = self._fake(identity=self.APP_BOT)
+        _, out, _ = self._run(fake)
+        self.assertEqual(self._row(out, "myia-po-2023")[4], "propre")
+
+    def test_a_shared_identity_stays_a_lane_action(self):
+        fake = self._fake(identity="jsboige")
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2023")[4:], ["partagee", "lane"])
+
+    def test_an_unreadable_activity_listing_is_illisible(self):
+        fake = self._fake(pulls_error=True)
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("illisible", out)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "illisible")
+        self.assertIn("0 hors-canal", out)
+
+    def test_a_capped_activity_listing_is_illisible(self):
+        # The page cap reached while the window is still OPEN means the
+        # listing is incomplete: the measure fails (illisible) instead of
+        # returning a partial answer that looks like "no activity" and turns
+        # an unknown channel into a `hors-canal` seat (review ai-01, 29/12).
+        recent = [_pr(self.APP_BOT)
+                  for _ in range(organ.PER_PAGE * organ.MAX_ACTIVITY_PAGES)]
+        fake = self._fake(pulls={REPO_A: recent, REPO_B: recent})
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("illisible", out)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "illisible")
+        self.assertIn("0 hors-canal", out)
+
+    def test_no_activity_reads_nothing_and_passes_nothing(self):
+        # --no-activity measures nothing: the App column says `non-mesure`
+        # and NO seat gets a verdict that passes (review ai-01, 29/12).
+        fake = self._fake()
+        code, out, err = self._run(fake, "--no-activity")
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "illisible")
+        self.assertIn("0 hors-canal", out)
+        self.assertIn("0 pret", out)
+        self.assertIn("non-mesure", err)
+
+    def test_a_declared_identity_spares_the_user_call(self):
+        # Under an App token, GET /user answers 403 ("Resource not accessible
+        # by integration"): the identity is then declared, not read.
+        fake = self._fake()
+        code, out, _ = self._run(fake, "--identity", self.APP_BOT)
+        self.assertEqual(code, 0)
+        self.assertEqual(self._row(out, "myia-po-2023")[4], "propre")
+        self.assertFalse([call for call in fake.calls
+                           if call[:3] == ["api", "user", "--jq"]])
+
+    def test_the_app_table_covers_every_seat_of_the_fleet_manifest(self):
+        with open(organ.DEFAULT_MANIFEST, "r", encoding="utf-8-sig") as handle:
+            manifest = json.load(handle)
+        for machine in manifest.get("machines", {}):
+            self.assertIn(machine.lower(), organ.SEAT_APP_SLUGS,
+                          "no App declared for %s" % machine)
+            self.assertTrue(organ.SEAT_APP_SLUGS[machine.lower()].startswith(
+                "coursia-"))
 
 
 class UnmeasurableTest(_Case):
@@ -464,23 +613,38 @@ class FleetTest(_Case):
         self._write_manifest(["myia-po-2023", "myia-po-2024", "myia-web1"])
         fake = self._fake(identity="myia-po-2023")
         code, out, _ = self._run(fake, "--fleet", "--manifest", self.manifest)
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         rows = [line for line in out.splitlines() if line.startswith("myia-")]
         self.assertEqual([row.split()[0] for row in rows],
                          ["myia-po-2023", "myia-po-2024", "myia-web1"])
         self.assertEqual(self._row(out, "myia-web1")[4], "n/a")  # remote seat
-        self.assertEqual(self._row(out, "myia-web1")[3], "non-mesure")
+        self.assertEqual(self._row(out, "myia-web1")[3], "actif:0/2")
         self.assertEqual(len(fake.seat_app_calls), 1)  # local seat only
-        self.assertIn("3 sieges : 2 pret, 1 geste-user (myia-po-2024)", out)
+        self.assertIn("2 pret, 0 geste-user, 1 hors-canal (myia-po-2024)", out)
 
     def test_local_seat_identity_is_measured_once_in_fleet_mode(self):
         self._write_manifest(["myia-po-2023", "myia-po-2024"])
         fake = self._fake(identity="myia-po-2023")
         code, out, _ = self._run(fake, "--fleet", "--manifest", self.manifest)
-        self.assertEqual(code, 1)  # myia-po-2024 still needs its account
+        self.assertEqual(code, 0)  # myia-po-2024 has no channel, and no
+        #                            account is created anymore (23/12)
         self.assertEqual(self._row(out, "myia-po-2023")[1:],
                          ["existe", "2/2", "installe:2/2", "propre", "pret"])
+        self.assertEqual(self._row(out, "myia-po-2024")[3], "actif:0/2")
+
+    def test_no_activity_leaves_the_remote_column_unmeasured(self):
+        # --no-activity: the remote App column reads `non-mesure` (nothing was
+        # read) and the seat gets no verdict that passes (review ai-01,
+        # 29/12/2026).
+        self._write_manifest(["myia-po-2023", "myia-po-2024"])
+        fake = self._fake(identity="myia-po-2023")
+        code, out, _ = self._run(fake, "--fleet", "--manifest", self.manifest,
+                                 "--no-activity")
+        self.assertEqual(code, 1)
         self.assertEqual(self._row(out, "myia-po-2024")[3], "non-mesure")
+        self.assertEqual(self._row(out, "myia-po-2024")[-1], "illisible")
+        self.assertIn("0 pret", out)
+        self.assertIn("0 hors-canal", out)
 
     def test_host_name_names_the_local_seat_without_computername(self):
         # Linux/WSL/CI: no COMPUTERNAME, the host name's first label is the
@@ -532,9 +696,10 @@ class FleetTest(_Case):
         self._run(fake, "--fleet", "--manifest", self.manifest)
         collab_calls = [p for p in fake.paths() if "/collaborators?" in p]
         self.assertEqual(len(collab_calls), 2)
-        # 2 collaborator lists + 1 GET /users per seat = 5 account calls; the
-        # seat App is probed ONCE (local seat only), never GET /apps/{slug}.
-        self.assertEqual(len(fake.paths()), 2 + 3)
+        # 2 collaborator lists + 1 GET /users per seat + 1 PR listing per
+        # repo; the seat App is probed ONCE (local seat only), never
+        # GET /apps/{slug}.
+        self.assertEqual(len(fake.paths()), 2 + 3 + 2)
         self.assertEqual(len(fake.seat_app_calls), 1)
         self.assertFalse([p for p in fake.paths() if p.startswith("apps/")])
         self.assertFalse([p for p in fake.paths() if "/permission" in p])

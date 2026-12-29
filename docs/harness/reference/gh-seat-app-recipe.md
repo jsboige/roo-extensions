@@ -64,7 +64,11 @@ python <CoursIA>/scripts/ci/gh_seat_config.py run -- git push <remote> <branche>
 Depuis le 22/12 la colonne **APP** ne pose plus `GET /apps/{slug}` (voir Limites) : au siège
 **local** elle lance exactement la sonde ci-dessus sous le jeton de l'App du siège
 (`gh api installation/repositories?per_page=100 --jq .repositories[].full_name` via le wrapper) et
-compte les dépôts exigés présents (`installe:2/2`) ; les autres sièges portent `non-mesure`.
+compte les dépôts exigés présents (`installe:2/2`). Pour les **autres sièges** l'installation n'est
+pas lisible — il faudrait le jeton de leur App — : la colonne y rend l'**activité** du robot dans la
+fenêtre (`actif:2/2` : les PR qu'il a ouvertes sur les dépôts exigés), `sans-app` quand le siège
+n'a pas d'App déclarée (table `SEAT_APP_SLUGS` de l'organe), ou `illisible` quand la liste des PR
+n'a pas pu être lue.
 Le helper est cherché dans cet ordre : `--seat-config <chemin>`, env `GH_SEAT_CONFIG`, puis le
 voisin `<parent du dépôt>/CoursIA/scripts/ci/gh_seat_config.py`. **Depuis un worktree**
 (`<dépôt>/.claude/worktrees/<nom>`), ce voisin n'existe pas : la colonne APP rend `non-mesure` et
@@ -72,6 +76,24 @@ une note sur stderr le dit ; pour la mesurer, donner `--seat-config` ou `GH_SEAT
 ou jeton absent → `non-mesure` (un trou, pas un état) ; helper présent mais sonde en échec, ou
 sans réponse sous 60 s → `illisible` (le siège n'est alors pas `pret`). `--no-app` saute la sonde
 (`ignore`).
+
+### Le verdict suit l'App, pas le compte (29/12/2026)
+
+Décision du 23/12 : **plus aucun compte GitHub n'est créé**. Un siège sans compte n'est donc
+plus « geste du user ». L'organe mesure un **canal d'écriture** par dépôt — les droits du
+compte, l'activité de son robot (App ou compte) dans la fenêtre (`--activity-days`, 7 j par
+défaut), ou l'installation de son App (siège local) — et en tire :
+
+| verdict | sens | l'organe échoue ? |
+|---|---|---|
+| `pret` | un canal est mesuré sur chaque dépôt | non |
+| `geste-user` | le compte **existe** mais n'a pas les droits là où aucun canal ne couvre | **oui** |
+| `hors-canal` | pas de compte (plus aucun ne sera créé) et **aucun canal mesuré dans la fenêtre** | non |
+| `lane` | le siège local écrit sous une autre identité que la sienne | **oui** |
+| `illisible` | une colonne n'a pas pu être lue | **oui** |
+
+Sous un jeton d'App, `GET /user` répond 403 (« Resource not accessible by integration ») : l'identité
+se **déclare** (`--identity coursia-lane-po-2024[bot]`) au lieu d'être lue.
 
 ## Limites connues (mesurées le 22/12/2026)
 
