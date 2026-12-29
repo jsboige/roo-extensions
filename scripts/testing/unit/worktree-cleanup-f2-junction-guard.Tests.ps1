@@ -75,6 +75,27 @@ Describe "Cleanup F2 - jonctions retirees avant toute suppression" {
         $ruleSrc | Should -Match 'jamais de `git worktree remove` NU'
     }
 
+    It "Aucune règle auto-chargee ne prescrit le retrait nu (#5942)" {
+        # 29/12 : `worktree-lifecycle.md` interdisait le retrait nu, mais l'etape 6 de
+        # `pr-mandatory.md` (workflow PR) le prescrivait encore — deux regles auto-chargees se
+        # contredisaient, et l'agent qui lit la regle (pas le narratif) avait le geste qui
+        # detruit (3e occurrence jonction). Une regle qui nomme la commande doit porter le
+        # garde : le helper, ou le renvoi a la regle qui le nomme.
+        $offenders = @()
+        foreach ($dir in @('.claude/rules', '.roo/rules')) {
+            $dirPath = Join-Path $script:projectRoot $dir
+            if (-not (Test-Path $dirPath)) { continue }
+            foreach ($file in (Get-ChildItem -Path $dirPath -Filter *.md -File)) {
+                $text = Get-Content $file.FullName -Raw
+                if ($text -match 'git worktree remove' -and
+                    $text -notmatch 'Remove-ReparsePointsUnder|worktree-lifecycle') {
+                    $offenders += $file.Name
+                }
+            }
+        }
+        $offenders | Should -BeNullOrEmpty
+    }
+
     # Garde par OS, idiome du depot : sous Windows PowerShell 5.1 `$IsWindows` n'existe
     # pas, et `-not $IsWindows` sautait ce test partout, Windows compris (mesure 29/12).
     Context "Comportement du helper (Windows)" -Skip:($env:OS -ne 'Windows_NT') {

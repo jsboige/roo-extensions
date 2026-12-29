@@ -16,7 +16,7 @@
 3. **Travailler :** Commits atomiques, tests passent
 4. **Creer PR :** `gh pr create`
 5. **Review → Merge (squash)**
-6. **Cleanup :** `git worktree remove` + `git branch -D`
+6. **Cleanup :** délier les jonctions (`Remove-ReparsePointsUnder`, `scripts/common/path-guards.ps1`) puis `git worktree remove` + `git branch -D`
 
 ## Workflow PR — Roo
 

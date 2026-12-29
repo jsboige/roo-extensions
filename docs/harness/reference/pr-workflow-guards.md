@@ -3,7 +3,7 @@
 **Déporté de** `.claude/rules/pr-mandatory.md` v3.5.1 (lignes 27-35, 58-74, 76-87, 105-127)
 le 2026-09-13.
 **Issues :** #2123 (worktrees imbriqués) · #1799 (pointer-bump prématuré) · #1666 Phase A2
-(detached HEAD) · #2368 (économie d'identité, `--body-file`)
+(detached HEAD) · #2368 (économie d'identité, `--body-file`) · #5942 (retrait du worktree nu)
 
 La règle auto-chargée garde les impératifs. Ce document porte les incidents, les workflows pas à
 pas et les anti-patterns mesurés — on le lit quand on prépare le geste, pas à chaque conversation.
@@ -24,6 +24,20 @@ Un worktree doit toujours vivre dans le repo git **qui le gère**.
 dans un sous-répertoire d'un repo parent (ex. `mcps/internal`), le worktree sera imbriqué →
 utiliser un chemin **en dehors** du working tree, ou travailler directement dans le submodule sans
 worktree.
+
+## Le retrait du worktree n'est jamais nu (#5942, 3e occurrence jonction 2026-12-29)
+
+`git worktree remove` **suit** une jonction et supprime l'arbre de sa **cible**. Le lien de
+workspace `node_modules/<paquet>` → `<dossier du paquet>` pointe **hors de `node_modules/`** : le
+29/12, sur po-2024, il a emporté 154 fichiers suivis du serveur RSM du clone principal, son `.env`
+et `build/` (après le 05/10 sur po-203 et le 29/11 sur po-2023).
+
+L'étape 6 du workflow **prescrivait** ce retrait nu — une règle auto-chargée qui enseignait le
+geste qui détruit, en contradiction avec `worktree-lifecycle.md` qui l'interdisait. Elle renvoie
+désormais à cette règle, qui nomme le geste : délier **tous** les reparse points
+(`Remove-ReparsePointsUnder`, `scripts/common/path-guards.ps1`), refuser si un lien survit, puis
+retirer. Un filtre sur les cibles sous `node_modules/` ne couvre pas le lien de workspace ; les
+scripts F1/F2/F3 et le lanceur worker appliquent tous la garde.
 
 ## Pointer-bump prématuré (#1799, post cycle 22ter cascade CI)
 
