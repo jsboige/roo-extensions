@@ -53,7 +53,7 @@ Describe 'audit-parasite.ps1 -- suppression de worktree (#5945)' {
 
         It 'Retire les reparse points AVANT la suppression du worktree' {
             $guard = $script:auditText.IndexOf('Remove-ReparsePointsUnder -Path $fullPath')
-            $remove = $script:auditText.IndexOf('worktree remove ""$fullPath"" --force')
+            $remove = $script:auditText.IndexOf("'worktree', 'remove', `$fullPath")
             $guard | Should -BeGreaterThan 0
             $remove | Should -BeGreaterThan $guard
         }
@@ -63,8 +63,19 @@ Describe 'audit-parasite.ps1 -- suppression de worktree (#5945)' {
         }
 
         It 'Annonce un succes sur le code de sortie de git, pas sur son absence d exception' {
-            $script:auditText | Should -Match '(?s)\$removeExit = \$LASTEXITCODE'
-            $script:auditText | Should -Match '(?s)if \(\$removeExit -ne 0\) \{[^}]*\[FAILED WT\]'
+            $script:auditText | Should -Match '(?s)\$removeResult = Invoke-GitCapture'
+            $script:auditText | Should -Match '(?s)if \(\$removeResult\.ExitCode -ne 0\) \{[^}]*\[FAILED WT\]'
+        }
+
+        It 'Passe les arguments a git directement, sans une couche cmd qui expanse %VAR%' {
+            # git accepte % et & dans un nom de branche comme dans un chemin de
+            # worktree ; cmd expanse %VAR% dans ses arguments, donc la couche cmd
+            # renommait la cible et le retrait n'arrivait jamais (#5945).
+            # On cherche l'INVOCATION (`& cmd /c`), pas le mot : les commentaires
+            # du script citent la couche cmd pour dire pourquoi elle est bannie.
+            $script:auditText | Should -Not -Match '& cmd /c'
+            $script:auditText | Should -Match 'Invoke-GitCapture @\('
+            $script:auditText | Should -Match '& git @Arguments'
         }
     }
 
@@ -104,6 +115,21 @@ Describe 'audit-parasite.ps1 -- suppression de worktree (#5945)' {
             $out | Should -Match '\[FAILED WT\]'
             $out | Should -Not -Match '\[REMOVED WT\]'
             Test-Path -LiteralPath $orphan | Should -BeTrue -Because 'un worktree refuse par git doit rester en place'
+        }
+
+        It 'Retire un worktree dont le chemin porte un % (une couche cmd l expanse)' -Skip:($env:OS -ne 'Windows_NT') {
+            $repo = Join-Path $TestDrive 'repo-percent'
+            script:New-ThrowawayRepo -Root $repo | Out-Null
+
+            # git accepte % et & dans un chemin de worktree ; cmd expanse %VAR% dans
+            # ses arguments et renommeait la cible -- le worktree ne partait jamais.
+            $wt = Join-Path $repo '.claude/worktrees/wt-%PATH%'
+            & git -C $repo worktree add --detach $wt | Out-Null
+
+            $out = script:Invoke-AuditFix -Repo $repo
+
+            $out | Should -Match '\[REMOVED WT\]'
+            Test-Path -LiteralPath $wt | Should -BeFalse -Because 'le worktree au % doit etre retire, pas renomme'
         }
     }
 }

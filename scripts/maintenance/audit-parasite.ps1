@@ -51,6 +51,29 @@ if (-not $Path) {
     $Path = Split-Path (Split-Path $scriptDir -Parent) -Parent
 }
 
+function Invoke-GitCapture {
+    <#
+    .SYNOPSIS
+        Runs git, returning its exit code and its merged output.
+    .DESCRIPTION
+        Under EAP=Stop on Windows PowerShell 5.1, redirecting a native command's
+        stderr with 2>&1 raises a TERMINATING NativeCommandError before
+        $LASTEXITCODE can be read (#3731). Scoping EAP to Continue for the call
+        keeps the exit code and git's own message readable.
+
+        The arguments go to git DIRECTLY, never through a `cmd /c` layer: cmd
+        expands %VAR% inside its arguments, and git accepts % and & in branch
+        names and in worktree paths (measured), so the cmd layer silently
+        renamed the target and the removal never happened (#5945).
+    #>
+    param([Parameter(Mandatory = $true)][string[]]$Arguments)
+
+    $ErrorActionPreference = 'Continue'
+    $output = @(& git @Arguments 2>&1 | ForEach-Object { $_.ToString() })
+    $code = $LASTEXITCODE
+    return [pscustomobject]@{ ExitCode = $code; Output = ($output -join '; ') }
+}
+
 $Findings = [System.Collections.Generic.List[PSObject]]::new()
 
 function Add-Finding {
@@ -204,16 +227,15 @@ if ($Fix -and $total -gt 0) {
                     Write-Host "  [SKIPPED WT] $($f.Item): reparse point(s) not unlinked ($($links.Failed -join '; ')) -- nothing removed" Red
                 } else {
                     # Un refus de git ne declenche PAS d'exception (commande native) :
-                    # c'est $LASTEXITCODE qui fait foi, sinon le script annonce un
+                    # c'est le code de sortie qui fait foi, sinon le script annonce un
                     # succes sur un worktree que git a refuse de retirer (#5945).
-                    # La couche cmd fusionne stderr sans jamais forger d'ErrorRecord :
-                    # sous Windows PowerShell 5.1 un `2>&1` au niveau PS donne un
-                    # NativeCommandError TERMINANT sous l'EAP='Stop' du script, ce qui
-                    # masquerait le refus au lieu de le rapporter (classe #3731).
-                    $removeOut = @(& cmd /c "git -C ""$Path"" worktree remove ""$fullPath"" --force 2>&1")
-                    $removeExit = $LASTEXITCODE
-                    if ($removeExit -ne 0) {
-                        Write-Host "  [FAILED WT] $($f.Item): $($removeOut -join '; ')" Red
+                    # Les arguments vont a git directement (pas de couche cmd) : cmd
+                    # expanse %VAR% dans ses arguments et git accepte % et & dans un
+                    # nom de branche comme dans un chemin de worktree -- la couche cmd
+                    # renommait silencieusement la cible et le retrait n'arrivait jamais.
+                    $removeResult = Invoke-GitCapture @('-C', $Path, 'worktree', 'remove', $fullPath, '--force')
+                    if ($removeResult.ExitCode -ne 0) {
+                        Write-Host "  [FAILED WT] $($f.Item): $($removeResult.Output)" Red
                     } else {
                         Write-Host "  [REMOVED WT] $($f.Item)" DarkGray
                     }
@@ -221,10 +243,9 @@ if ($Fix -and $total -gt 0) {
             }
             'StaleBranch' {
                 # Meme defaut que le worktree (#5945) : un refus de git ne throw pas.
-                $branchOut = @(& cmd /c "git -C ""$Path"" branch -D ""$($f.Item)"" 2>&1")
-                $branchExit = $LASTEXITCODE
-                if ($branchExit -ne 0) {
-                    Write-Host "  [FAILED BRANCH] $($f.Item): $($branchOut -join '; ')" Red
+                $branchResult = Invoke-GitCapture @('-C', $Path, 'branch', '-D', $f.Item)
+                if ($branchResult.ExitCode -ne 0) {
+                    Write-Host "  [FAILED BRANCH] $($f.Item): $($branchResult.Output)" Red
                 } else {
                     Write-Host "  [DELETED BRANCH] $($f.Item)" DarkGray
                 }
