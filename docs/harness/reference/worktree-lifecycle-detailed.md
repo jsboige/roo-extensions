@@ -30,7 +30,7 @@ on se demande pourquoi la règle est écrite ainsi — pas à chaque conversatio
   (3e incident, po-2024 : 154 fichiers suivis du RSM du clone principal, `.env`, `build/`, 398
   paquets d'un arbre de dépendances vidés). Le geste à la main reste possible, mais il doit
   délier **TOUS** les points de jonction — le lien de workspace `node_modules/<paquet>` →
-  `<dossier du paquet>` pointe hors de `node_modules/` et échappait au filtre employed.
+  `<dossier du paquet>` pointe hors de `node_modules/` et échappait au filtre employé.
 
 ## Le coût qui motive la règle
 
@@ -221,7 +221,9 @@ parent ; MCP relu fonctionnel après reconstruction. Le pré-vol avait rendu `[E
 **Ce que la règle ne disait pas.** Jusqu'à la v1.5.0, la règle auto-chargée recommandait
 `git worktree remove` et demandait de « délier avant tout remove » **sans nommer la garde ni le
 script**. L'agent qui lit la règle — et non le narratif — avait donc exactement le geste qui
-détruit. La v1.5.0 nomme `scripts/claude/worktree-cleanup.ps1` et interdit le remove nu.
+détruit. La v1.5.0 nomme la garde — `Remove-ReparsePointsUnder`, dans
+`scripts/common/path-guards.ps1` — et interdit le remove nu ; c'est
+`scripts/worktrees/cleanup-worktree.ps1` (F2, le workflow PR) qui la reçoit.
 
 ## Balayage (ancrage b)
 
