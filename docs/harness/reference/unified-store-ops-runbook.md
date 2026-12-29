@@ -17,8 +17,15 @@
 | Module backfill | `src/services/unified-store/backfill.ts` | ✅ idempotent (upsert), injectable, dry-run SANS DB |
 | **CLI backfill** | `scripts/backfill-unified-store.mjs` | ✅ `--dry-run` / `--limit N` / `.env` auto-chargé |
 | Schéma | `migrations/001_init_unified_store.sql` | ✅ appliqué en prod (#2553) |
-| Compose DEV | `docker-compose.postgres.yml` (port 5433) | ✅ pour validation locale uniquement |
-| Postgres prod | ai-01, Docker, pg.myia.io TCP+SSL | ✅ déployé et vérifié (#2553, conversations peuplées) |
+| Compose DEV | `docker-compose.postgres.yml` (port 5433 du poste de dev) | ✅ pour validation locale uniquement — **pas** le 5433 d'ai-01 |
+| Postgres prod | ai-01, Docker (`postgres_production`, port 5433 d'ai-01), pg.myia.io:5432 TCP+SSL | ✅ déployé et vérifié (#2553, conversations peuplées) |
+
+> **Ne bloquer ni le port 5433 d'ai-01, ni la redirection 5432 de la box.** C'est le même magasin : la box
+> relaie `pg.myia.io:5432` vers le 5433 d'ai-01 (même identifiant de base sur les deux chemins, mesuré le
+> 29/12/2026). Tableaux, messagerie et index des conversations passent par là : une règle entrante ou un
+> retrait de redirection coupe toutes les autres machines. La restriction d'accès suit l'ordre décidé dans
+> #5072 (identifiant par siège d'abord, sans coupure) : rien d'autre ne se pose en parallèle. Toute demande
+> sur ces deux ports passe d'abord par `myia-ai-01:postgres` et `myia-ai-01:roo-extensions`.
 
 **Ce runbook ne déploie rien** — il séquence les opérations qui ferment les 4 AC de #2957.
 
