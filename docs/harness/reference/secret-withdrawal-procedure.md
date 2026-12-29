@@ -31,7 +31,7 @@ Règle d'or (consigne de lane du 11/09, toujours valable) : on publie
 | 9 | Miroirs DriveFS des autres sièges | caches locaux de G: | rien à faire — la réécriture du fichier G: se propage |
 | 10 | DM RooSync (`roosync_messages`) | store messages GDrive + PG | pas d'équivalent scrub — geste manuel + rotation |
 | 11 | Transcriptions indexées (Qdrant) | durable, requêtable via `roosync_search` | masquage **de forme** à l'indexation (#2783, `EmbeddingValidator.sanitizePayload`) — **une valeur nue, sans nom de variable, n'est PAS couverte** par cette couche : purge explicite requise, cf. §3.4 |
-| 12 | Traces locales (fichiers, journaux, transcripts de sessions fermées) | disque du siège | caviardage en place par `scripts/security/redact-local-traces.py` (#5156, décision user 06/12 : masquer, ni supprimer ni chiffrer) — cf. [redact-local-traces.md](redact-local-traces.md) |
+| 12 | Traces locales (fichiers, journaux, transcripts de sessions fermées) | disque du siège | caviardage en place par `scripts/security/redact-local-traces.py` (#5156, décision user 06/12 : masquer, ni supprimer ni chiffrer) — extension #5917 : essai à blanc sur copie (`--rehearse`), sauvegarde vérifiée avant la première écriture (`--backup-dir`, retablissement d'un fichier mal caviardé), formes échappées d'un JSON — cf. [redact-local-traces.md](redact-local-traces.md) |
 
 > **Note d'inventaire.** La ligne 6 et la ligne 11 désignent des **mêmes points Qdrant** vus
 > sous deux angles (tâche synthétique issue de la condensation vs transcription conversationnelle
@@ -243,6 +243,7 @@ détection, elle, reste celle des deux détecteurs ci-dessus).
 ---
 
 **Amendements:**
+- **1.2.3** (29/12/2026, #5917) — inventaire §1 ligne 12 (traces locales) : l'organe de caviardage couvre désormais l'**essai à blanc sur copie** (`--rehearse`), la **sauvegarde vérifiée** avant la première écriture (`--backup-dir`, avec retablissement d'un fichier dont la relecture laisse une occurrence) et les **formes échappées d'un JSON** (guillemet, barre oblique inverse, accent). Le périmètre reste **le masquage sur place** : aucun enregistrement, message ni fichier n'est retiré — une ligne de transcript retirée briserait la chaîne de la conversation (purge de transcripts = autre décision).
 - **1.2.2** (07/12/2026, #5156) — inventaire §1 ligne 12 (traces locales) et §6.3 ligne 6 :
   organe de caviardage local `scripts/security/redact-local-traces.py` (décision user du
   06/12 — masquer, ni supprimer ni chiffrer) ; aucun autre passage modifié.

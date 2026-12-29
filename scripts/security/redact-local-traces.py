@@ -10,14 +10,20 @@ script avec ses propres trous (po-2028 Q18, web2 Q24, ai-01:LivresAgites n° 3).
 Principe : la valeur a masquer n'est JAMAIS sur la ligne de commande ni dans la
 sortie. Elle vient d'un trousseau (`--secrets-file`, fichier `NOM=VALEUR`) ou de
 l'environnement du processus (`--from-env`, le nom seul est tape). Chaque
-occurrence devient un masque fixe `[REDACTED:<nom>]`.
+occurrence devient un masque fixe `[REDACTED:<nom>]` — y compris sous sa forme
+echappee JSON (`a\"b`, `\u00e9`) : une trace JSONL la porte la ou la valeur est
+`a"b` ou `é` (#5917).
 
 Contrat :
     - dry-run par defaut : occurrences par fichier + empreinte, aucune ecriture ;
+    - `--rehearse DIR` : chaque fichier a caviarder est copie dans DIR, le masque
+      y est APPLIQUE, la copie relue a zero ; les cibles sont intactes ;
     - `-Apply` : ecriture atomique sur place (tmp + os.replace), manifeste JSON
       (fichier, occurrences, empreinte avant/apres), relecture verifiant qu'aucune
-      occurrence ne reste ;
-    - ne supprime rien, ne chiffre rien ;
+      occurrence ne reste ; avec `--backup-dir`, sauvegarde de tout AVANT la
+      premiere ecriture, chacune verifiee par sha256, et retablissement d'un
+      fichier que la relecture laisse a moitie fait (`rolled-back`) ;
+    - ne supprime rien, ne chiffre rien, ne retire jamais un enregistrement ;
     - refuse en le disant : binaire, fichier suivi par git, interieur de `.git`,
       fichier de cles vivant (source, pas trace) ou sa sauvegarde de restauration,
       lien symbolique ou jonction, lien physique, fichier trop gros.
@@ -27,17 +33,22 @@ Usage :
     python scripts/security/redact-local-traces.py --secrets-file D:/dev/claudish/.env <cible>...
     python scripts/security/redact-local-traces.py --secrets-file keys.env --names API_KEY_A,TOKEN_B <cible>... -Apply
     python scripts/security/redact-local-traces.py --from-env CLAUDISH_PROXY_KEY <cible>... -Apply --manifest manifest.json
+    python scripts/security/redact-local-traces.py --secrets-file keys.env <cible>... --rehearse REH --manifest rehearse.json
+    python scripts/security/redact-local-traces.py --secrets-file keys.env <cible>... -Apply --backup-dir BAK
 
 Detail : docs/harness/reference/redact-local-traces.md
 
 Exit codes :
-    0 = OK — dry-run ou -Apply termine sans refus
+    0 = OK — dry-run, repetition ou -Apply termine sans refus
     1 = configuration — aucune valeur a masquer, trousseau illisible, nom demande
         absent, cible inexistante, valeur contenue dans un masque, manifeste dont
         le chemin ecraserait un fichier de cles ou viserait l'interieur d'un
-        `.git` ou un depot nu
+        `.git` ou un depot nu, `--rehearse` avec `-Apply`, dossier de repetition
+        ou de sauvegarde non vide, a cheval sur une cible ou dans un dossier de
+        travail git
     2 = erreur d'E/S sur au moins un fichier (les autres sont traites)
-    3 = -Apply : au moins une occurrence reste apres reecriture
+    3 = -Apply : au moins une occurrence reste apres reecriture, ou un fichier
+        a ete retabli depuis sa sauvegarde
     4 = instrument — exception inattendue, ou manifeste non ecrit
     5 = au moins une cible refusee
 """
@@ -355,6 +366,30 @@ def check_masks(ordered):
                 raise ConfigError(
                     f"la valeur de {name} figure dans le masque [{other}] — caviardage "
                     "impossible sans re-introduire la valeur")
+
+
+def json_escaped_forms(value):
+    """Formes echappees d'une valeur telles qu'un JSON les ecrit (`a\\"b`, `\\u00e9`) :
+    une trace JSONL les porte la ou la valeur est `a"b` ou `é` — le remplacement
+    brut ne les voyait pas et sortait `[CLEAN]` (#5917). Un masque ne porte ni
+    guillemet ni backslash : le JSON reste valide."""
+    forms = []
+    for ensure_ascii in (False, True):
+        escaped = json.dumps(value, ensure_ascii=ensure_ascii)[1:-1]
+        if escaped != value and escaped not in forms:
+            forms.append(escaped)
+    return forms
+
+
+def with_escaped_forms(ordered):
+    """Valeurs les plus longues d'abord, formes echappees comprises : une forme
+    plus longue que la valeur passe avant elle."""
+    extended = list(ordered)
+    for name, value in ordered:
+        for form in json_escaped_forms(value):
+            if not any(form == kept for _, kept in extended):
+                extended.append((name, form))
+    return ordered_secrets(extended)
 
 
 # --- Sortie : aucune valeur ne traverse ---------------------------------------------
@@ -697,16 +732,23 @@ def new_entry(path, kind):
         "occurrences": {},
         "occurrences_total": 0,
         "remaining": 0,
+        "rolled_back": False,
+        "restored_ok": None,
+        "backup": None,
+        "rehearsal": None,
     }
 
 
-def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths):
-    """Une cible -> entree de manifeste. Rien ne remonte : un refus est un statut
-    `refused`, une erreur d'E/S un statut `error`."""
+def plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths):
+    """Une cible -> (entree de manifeste, plan d'ecriture ou None). Le plan porte
+    de quoi ecrire sans relire ; il n'existe que pour un `would-redact` — en
+    -Apply comme en dry-run, ou la repetition l'applique a une copie. Rien ne
+    remonte : un refus est un statut `refused`, une erreur d'E/S un statut
+    `error`."""
     entry = new_entry(path, kind)
     if skip:
         entry["status"], entry["reason"] = "refused", skip
-        return entry
+        return entry, None
     try:
         if is_symlink_or_junction(path):
             raise Refused("lien symbolique ou jonction — ecrire ciblerait la cible")
@@ -736,10 +778,10 @@ def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_p
         raw = path.read_bytes()
     except Refused as exc:
         entry["status"], entry["reason"] = "refused", exc.reason
-        return entry
+        return entry, None
     except OSError as exc:
         entry["status"], entry["reason"] = "error", type(exc).__name__
-        return entry
+        return entry, None
 
     entry["bytes_before"] = len(raw)
     try:
@@ -748,39 +790,81 @@ def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_p
         # Pas d'empreinte : le contenu n'a pas pu etre lu, on ne sait pas s'il
         # est domine par une valeur.
         entry["status"], entry["reason"] = "refused", exc.reason
-        return entry
+        return entry, None
     entry["encoding"] = codec
 
     new_text = text
     for name, value in ordered:
         count = new_text.count(value)
         if count:
-            entry["occurrences"][name] = count
+            # plusieurs formes d'un meme nom (hash, JSON) s'additionnent
+            entry["occurrences"][name] = entry["occurrences"].get(name, 0) + count
             new_text = new_text.replace(value, mask_of(name))
     entry["occurrences_total"] = sum(entry["occurrences"].values())
     entry["sha256_before"], entry["fingerprint_shortened"] = fingerprint(raw, text, ordered)
 
-    if not apply or not entry["occurrences_total"]:
-        entry["status"] = "clean" if not entry["occurrences_total"] else "would-redact"
-        return entry
+    if not entry["occurrences_total"]:
+        entry["status"] = "clean"
+        return entry, None
+    entry["status"] = "would-redact"
+    sha_full = sha256_hex(raw)
+    plan = {"raw": raw, "new_text": new_text, "encode": encode, "ordered": ordered,
+            "mode": stat.S_IMODE(st.st_mode), "sha_full": sha_full,
+            "expected": (st.st_size, st.st_mtime_ns, sha_full)}
+    return entry, plan
 
+
+def commit_file(entry, plan, backup_dir=None):
+    """Ecrit le plan, relit. Une occurrence restante est `remaining` — et, avec
+    une sauvegarde verifiee, le fichier est retabli (`rolled-back`) : un geste a
+    moitie fait ne reste pas sur place quand on sait le defaire."""
+    path = Path(entry["path"])
     try:
-        write_bytes_atomically(path, encode(new_text), stat.S_IMODE(st.st_mode),
-                               expected=(st.st_size, st.st_mtime_ns, sha256_hex(raw)))
+        write_bytes_atomically(path, plan["encode"](plan["new_text"]), plan["mode"],
+                               expected=plan["expected"])
         after = path.read_bytes()
     except OSError as exc:
         entry["status"], entry["reason"] = "error", type(exc).__name__
-        return entry
+        return
     entry["bytes_after"] = len(after)
     try:
         after_text, _, _ = decode_text(after)
     except Refused:
         remaining = entry["occurrences_total"]
     else:
-        remaining = sum(after_text.count(value) for _, value in ordered)
-        entry["sha256_after"], _ = fingerprint(after, after_text, ordered)
+        remaining = sum(after_text.count(value) for _, value in plan["ordered"])
+        entry["sha256_after"], _ = fingerprint(after, after_text, plan["ordered"])
     entry["remaining"] = remaining
-    entry["status"] = "redacted" if remaining == 0 else "remaining"
+    if remaining == 0:
+        entry["status"] = "redacted"
+        return
+    if backup_dir is None or not entry["backup"]:
+        entry["status"] = "remaining"
+        return
+    entry["rolled_back"] = True
+    try:
+        restored = (backup_dir / entry["backup"]).read_bytes()
+        write_bytes_atomically(path, restored, plan["mode"], prefix=".rollback-tmp-")
+        entry["restored_ok"] = sha256_hex(path.read_bytes()) == plan["sha_full"]
+    except OSError as exc:
+        entry["restored_ok"] = False
+        entry["reason"] = (f"retablissement echoue ({type(exc).__name__}) — sauvegarde : "
+                           f"{entry['backup']}")
+    entry["status"] = "rolled-back"
+    if entry["restored_ok"]:
+        # Le fichier retrouve ses octets d'origine : l'empreinte et la taille
+        # apres decrivent le fichier retabli, pas la reecriture ecartee.
+        entry["remaining"] = entry["occurrences_total"]
+        entry["bytes_after"] = len(restored)
+        entry["sha256_after"] = (entry["sha256_before"] if entry["fingerprint_shortened"]
+                                 else plan["sha_full"])
+
+
+def process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths):
+    """Le chemin court d'un seul fichier (appel direct, tests) : plan puis ecriture."""
+    entry, plan = plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths)
+    if plan is not None and apply:
+        commit_file(entry, plan)
     return entry
 
 
@@ -811,10 +895,160 @@ def write_bytes_atomically(path, data, mode=None, prefix=".redact-tmp-", expecte
         os.chmod(path, mode)
 
 
-def redact_tree(targets, ordered, max_bytes, apply, keyring_paths):
+def normkey(path):
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def _overlap(a, b):
+    a, b = normkey(a), normkey(b)
+    return (a == b or a in {normkey(p) for p in Path(b).parents}
+            or b in {normkey(p) for p in Path(a).parents})
+
+
+def check_side_dir(raw_dir, targets, what):
+    """Un dossier lateral (repetition, sauvegarde) recoit des COPIES qui portent
+    les valeurs : il doit etre vide ou absent, hors de toute cible (une cible qui
+    le contient serait rescanner, ses copies caviardees par un passage suivant),
+    et hors de tout dossier de travail git — un `git add -A` y embarquerait les
+    valeurs."""
+    side = Path(os.path.abspath(os.path.expanduser(str(raw_dir))))
+    if side.exists():
+        if not side.is_dir():
+            raise ConfigError(f"{what} : {side} n'est pas un dossier")
+        if any(side.iterdir()):
+            raise ConfigError(f"{what} : {side} n'est pas vide — un passage, un dossier")
+        if is_symlink_or_junction(side):
+            raise ConfigError(f"{what} : {side} est un lien symbolique ou une jonction")
+    for target in targets:
+        if _overlap(side, target):
+            raise ConfigError(f"{what} : {side} chevauche une cible ({target})")
+    if inside_git_dir(side) or inside_bare_repo(side):
+        raise ConfigError(f"{what} : {side} est a l'interieur d'un depot git — interdit")
+    try:
+        top = git_toplevel(side)
+    except GitUnavailable:
+        raise ConfigError(f"{what} : git indisponible — impossible de verifier que {side} "
+                          "est hors dossier de travail")
+    if top is not None:
+        raise ConfigError(f"{what} : {side} est dans un dossier de travail git ({top}) — "
+                          "un `git add -A` y embarquerait les valeurs")
+    return side
+
+
+def target_bases(targets):
+    """Nom de dossier lateral par cible ; deux cibles homonymes se distinguent par
+    huit hex de leur chemin."""
+    bases, used = {}, set()
+    for target in targets:
+        base = target.name or "root"
+        if base.lower() in used:
+            base = f"{target.name}-{sha256_hex(os.fsencode(str(target)))[:8]}"
+        used.add(base.lower())
+        bases[normkey(target)] = base
+    return bases
+
+
+def root_of(path, targets):
+    key = normkey(path)
+    for target in targets:
+        root = normkey(target).rstrip(os.sep)
+        if key == root or key.startswith(root + os.sep):
+            return target
+    return Path(path)
+
+
+def mirror_path(side, path, targets, bases):
+    root = root_of(path, targets)
+    rel = Path(path).relative_to(root) if root.is_dir() else Path(path.name)
+    return side / bases[normkey(root)] / rel
+
+
+def backup_phase(entries, plans, backup_dir, targets):
+    """Toute sauvegarde AVANT la premiere ecriture, chacune verifiee par sha256 :
+    un fichier dont la sauvegarde ne se verifie pas est refuse, rien n'est ecrit."""
+    bases = target_bases(targets)
+    for entry in entries:
+        if entry["status"] != "would-redact":
+            continue
+        plan = plans[id(entry)]
+        backup = mirror_path(backup_dir, Path(entry["path"]), targets, bases)
+        try:
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            write_bytes_atomically(backup, plan["raw"], prefix=".backup-tmp-")
+            if sha256_hex(backup.read_bytes()) != plan["sha_full"]:
+                raise Refused("sauvegarde non verifiee (sha256 different) — rien ecrit")
+        except Refused as exc:
+            entry["status"], entry["reason"] = "refused", exc.reason
+        except OSError as exc:
+            entry["status"], entry["reason"] = "error", type(exc).__name__
+        else:
+            entry["backup"] = backup.relative_to(backup_dir).as_posix()
+
+
+def rehearse_tree(entries, plans, side, targets):
+    """La repetition : copie de chaque `would-redact`, masque applique SUR LA
+    COPIE, relecture. La cible n'est jamais ecrite ; une copie qui ne se relit
+    pas a zero marque la cible `refused` — l'operateur ne l'applique pas."""
+    bases = target_bases(targets)
+    for entry in entries:
+        if entry["status"] != "would-redact":
+            continue
+        plan = plans[id(entry)]
+        copy = mirror_path(side, Path(entry["path"]), targets, bases)
+        try:
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            write_bytes_atomically(copy, plan["raw"], prefix=".copy-tmp-")
+            if sha256_hex(copy.read_bytes()) != plan["sha_full"]:
+                raise Refused("copie de repetition non verifiee (sha256 different) — rien ecrit")
+            write_bytes_atomically(copy, plan["encode"](plan["new_text"]), prefix=".redact-tmp-")
+            after = copy.read_bytes()
+        except Refused as exc:
+            entry["status"], entry["reason"] = "refused", exc.reason
+            continue
+        except OSError as exc:
+            entry["status"], entry["reason"] = "error", type(exc).__name__
+            continue
+        try:
+            after_text, _, _ = decode_text(after)
+        except Refused:
+            remaining, reread_ok = entry["occurrences_total"], False
+        else:
+            remaining, reread_ok = sum(after_text.count(value) for _, value in plan["ordered"]), True
+        entry["rehearsal"] = {
+            "copy": copy.relative_to(side).as_posix(),
+            "occurrences_after": remaining,
+            "reread_ok": reread_ok,
+            "copy_sha256_after": sha256_hex(after),
+            "verified": remaining == 0 and reread_ok,
+        }
+        if not entry["rehearsal"]["verified"]:
+            entry["status"] = "refused"
+            entry["reason"] = (f"repetition echouee sur la copie — {remaining} occurrence(s) "
+                               f"restante(s), relecture {'OK' if reread_ok else 'echouee'}")
+
+
+def redact_tree(targets, ordered, max_bytes, apply, keyring_paths, backup_dir=None,
+                rehearse_dir=None):
+    """Deux phases : lire et decider tout, puis sauvegarder tout, puis ecrire tout.
+    Une sauvegarde entre deux ecritures laisserait les fichiers suivants sans
+    point de restauration."""
     tracker = Tracker()
-    return [process_file(path, kind, skip, ordered, tracker, max_bytes, apply, keyring_paths)
-            for path, kind, skip in iter_targets(targets)]
+    entries, plans = [], {}
+    for path, kind, skip in iter_targets(targets):
+        entry, plan = plan_file(path, kind, skip, ordered, tracker, max_bytes, keyring_paths)
+        entries.append(entry)
+        if plan is not None:
+            plans[id(entry)] = plan
+    if rehearse_dir is not None:
+        rehearse_tree(entries, plans, rehearse_dir, targets)
+    if apply:
+        if backup_dir is not None:
+            backup_phase(entries, plans, backup_dir, targets)
+        for entry in entries:
+            plan = plans.get(id(entry))
+            if plan is not None and entry["status"] == "would-redact":
+                commit_file(entry, plan, backup_dir)
+    return entries
 
 
 # --- Rapport et manifeste ------------------------------------------------------------
@@ -825,12 +1059,17 @@ def describe(entry):
     return f" ({detail})" if detail else ""
 
 
-def print_report(outlet, apply, secrets, notes, entries, targets):
+def print_report(outlet, mode, secrets, notes, entries, targets, side=None, side_label=None):
     names = sorted({name for name, _ in secrets})
-    outlet.out(f"{TOOL} — {'APPLY (ecriture sur place)' if apply else 'DRY-RUN (aucune ecriture)'}")
+    title = {"dry-run": "DRY-RUN (aucune ecriture)",
+             "rehearse": "REPETITION (caviardement sur copie, cibles intactes)",
+             "apply": "APPLY (ecriture sur place)"}[mode]
+    outlet.out(f"{TOOL} — {title}")
     outlet.out(f"Valeurs a masquer ({len(secrets)}) : {', '.join(names)}")
     for note in notes:
         outlet.out(f"Note : {note}")
+    if side is not None:
+        outlet.out(f"{side_label} : {side}")
     for entry in entries:
         path = entry["path"]
         if entry["status"] in ("refused", "error"):
@@ -838,12 +1077,23 @@ def print_report(outlet, apply, secrets, notes, entries, targets):
         elif entry["status"] == "clean":
             outlet.out(f"[CLEAN] {path} — 0 occurrence — sha256={entry['sha256_before']}")
         elif entry["status"] == "would-redact":
-            outlet.out(f"[DRY-RUN] {path} — {entry['occurrences_total']} occurrence(s)"
-                       f"{describe(entry)} — sha256={entry['sha256_before']}")
+            line = (f"[{'REHEARSED' if mode == 'rehearse' else 'DRY-RUN'}] {path} — "
+                    f"{entry['occurrences_total']} occurrence(s){describe(entry)}")
+            if entry["rehearsal"]:
+                line += (f" — copie : {entry['occurrences_total']} -> "
+                         f"{entry['rehearsal']['occurrences_after']} occurrence(s), "
+                         f"{'relue OK' if entry['rehearsal']['reread_ok'] else 'ILLISIBLE'} "
+                         f"— {entry['rehearsal']['copy']}")
+            outlet.out(line + f" — sha256={entry['sha256_before']}")
         elif entry["status"] == "redacted":
             outlet.out(f"[REDACTED] {path} — {entry['occurrences_total']} occurrence(s) "
                        f"remplacee(s){describe(entry)} — sha256 avant="
-                       f"{entry['sha256_before']} apres={entry['sha256_after']}")
+                       f"{entry['sha256_before']} apres={entry['sha256_after']}"
+                       + (f" — sauvegarde : {entry['backup']}" if entry["backup"] else ""))
+        elif entry["status"] == "rolled-back":
+            outlet.out(f"[ROLLED-BACK] {path} — reecriture laissee : {entry['remaining']} "
+                       f"occurrence(s) restante(s) — retabli depuis {entry['backup']} "
+                       f"({'octets identiques' if entry['restored_ok'] else 'RETABLISSEMENT NON VERIFIE'})")
         else:
             outlet.out(f"[REMAINING] {path} — {entry['occurrences_total']} occurrence(s) "
                        f"remplacee(s), {entry['remaining']} restante(s){describe(entry)} — "
@@ -851,27 +1101,33 @@ def print_report(outlet, apply, secrets, notes, entries, targets):
     totals = summarize(entries, len(targets))
     head = (f"Resume : {totals['targets']} cible(s), {totals['files_scanned']} fichier(s) vu(s), "
             f"{totals['dirs_refused']} dossier(s) refuse(s) — ")
-    if apply:
+    if mode == "apply":
         outlet.out(
-            head + f"{totals['files_redacted']} caviarde(s), {totals['files_clean']} "
+            head + f"{totals['files_redacted']} caviarde(s), {totals['files_rolled_back']} "
+            f"retabli(s), {totals['files_clean']} "
             f"propre(s), {totals['files_refused']} refuse(s), {totals['files_errors']} en "
             f"erreur, {totals['files_remaining']} avec occurrence restante ; "
             f"{totals['occurrences_replaced']} occurrence(s) remplacee(s), "
             f"{totals['occurrences_remaining']} restante(s).")
+        if side is not None:
+            outlet.out(f"Sauvegarde : {side} — elle PORTE les valeurs : la detruire apres "
+                       "verification.")
         outlet.out(
             f"Relecture post-ecriture : {totals['files_redacted'] + totals['files_remaining']} "
             f"fichier(s) relu(s), {totals['occurrences_remaining']} occurrence(s) restante(s).")
     else:
+        close = ("Aucune ecriture sur les cibles." if mode == "rehearse" else "Aucune ecriture.")
+        verb = "caviarde(s) sur copie" if mode == "rehearse" else "a caviarder"
         outlet.out(
-            head + f"{totals['files_would_redact']} a caviarder ({totals['occurrences_found']} "
+            head + f"{totals['files_would_redact']} {verb} ({totals['occurrences_found']} "
             f"occurrence(s)), {totals['files_clean']} propre(s), {totals['files_refused']} "
-            f"refuse(s), {totals['files_errors']} en erreur. Aucune ecriture.")
+            f"refuse(s), {totals['files_errors']} en erreur. {close}")
 
 
 def summarize(entries, target_count):
     """Totaux du manifeste. Chaque fichier porte exactement un statut : leur
-    somme egale `files_scanned` (en -Apply, `would-redact` vaut 0 ; en dry-run,
-    `redacted` et `remaining` valent 0)."""
+    somme egale `files_scanned` (en -Apply, `would-redact` vaut 0 ; en dry-run et
+    en repetition, `redacted`, `remaining` et `rolled-back` valent 0)."""
     files = [e for e in entries if e["kind"] == "file"]
 
     def count(status):
@@ -886,18 +1142,19 @@ def summarize(entries, target_count):
         "files_refused": count("refused"),
         "files_errors": count("error"),
         "files_remaining": count("remaining"),
+        "files_rolled_back": count("rolled-back"),
         "dirs_refused": sum(1 for e in entries if e["kind"] == "dir"),
         "occurrences_replaced": sum(e["occurrences_total"] for e in files
                                     if e["status"] in ("redacted", "remaining")),
         "occurrences_found": sum(e["occurrences_total"] for e in files
                                  if e["status"] == "would-redact"),
         "occurrences_remaining": sum(e["remaining"] for e in files
-                                     if e["status"] == "remaining"),
+                                     if e["status"] in ("remaining", "rolled-back")),
     }
 
 
 def exit_code(entries):
-    if any(e["status"] == "remaining" for e in entries):
+    if any(e["status"] in ("remaining", "rolled-back") for e in entries):
         return EXIT_REMAINING
     if any(e["status"] == "error" for e in entries):
         return EXIT_IO
@@ -906,8 +1163,8 @@ def exit_code(entries):
     return EXIT_OK
 
 
-def build_manifest(args, mode, secrets, notes, sources, targets, entries, code):
-    return {
+def build_manifest(args, mode, secrets, notes, sources, targets, entries, code, side=None):
+    manifest = {
         "tool": TOOL,
         "schema": SCHEMA,
         "mode": mode,
@@ -922,6 +1179,9 @@ def build_manifest(args, mode, secrets, notes, sources, targets, entries, code):
         "exit_code": code,
         "files": entries,
     }
+    if side is not None:
+        manifest["rehearse_dir" if mode == "rehearse" else "backup_dir"] = str(side)
+    return manifest
 
 
 def manifest_target(args, keyring_paths):
@@ -932,7 +1192,8 @@ def manifest_target(args, keyring_paths):
         path = Path(os.path.abspath(os.path.expanduser(args.manifest)))
     else:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        path = Path.cwd() / f"redact-manifest-{stamp}.json"
+        prefix = "redact-rehearsal-" if getattr(args, "rehearse", None) else "redact-manifest-"
+        path = Path.cwd() / f"{prefix}{stamp}.json"
     if path.is_dir():
         raise ConfigError(f"chemin du manifeste : {path} est un dossier")
     # Le manifeste est une seconde voie d'ecriture : un depot ne se reecrit pas
@@ -959,22 +1220,36 @@ def write_manifest(path, outlet, manifest):
 
 
 def run(args, outlet):
+    if args.rehearse and args.apply:
+        raise ConfigError("--rehearse et -Apply s'excluent : la repetition d'abord, -Apply ensuite")
+    if args.backup_dir and not args.apply:
+        raise ConfigError("--backup-dir n'est lu que par -Apply")
+    mode = "apply" if args.apply else ("rehearse" if args.rehearse else "dry-run")
     secrets, notes, sources = load_secrets(args)
-    ordered = ordered_secrets(secrets)
+    ordered = with_escaped_forms(ordered_secrets(secrets))
     check_masks(ordered)
     outlet.ordered = ordered
     targets, missing = resolve_targets(args.paths)
     if missing:
         raise ConfigError("cible inexistante : " + ", ".join(missing))
     keyring_paths = [Path(p).resolve() for p in args.secrets_file or []]
-    manifest_path = manifest_target(args, keyring_paths) if args.apply or args.manifest else None
+    side, side_label = None, None
+    if mode == "rehearse":
+        side, side_label = check_side_dir(args.rehearse, targets, "dossier de repetition"), \
+            "Dossier de repetition"
+    elif mode == "apply" and args.backup_dir:
+        side, side_label = check_side_dir(args.backup_dir, targets, "dossier de sauvegarde"), \
+            "Dossier de sauvegarde"
+    manifest_path = (manifest_target(args, keyring_paths)
+                     if args.apply or args.manifest or args.rehearse else None)
     max_bytes = int(args.max_size_mb * 1024 * 1024)
-    entries = redact_tree(targets, ordered, max_bytes, args.apply, keyring_paths)
-    print_report(outlet, args.apply, secrets, notes, entries, targets)
+    entries = redact_tree(targets, ordered, max_bytes, args.apply, keyring_paths,
+                          backup_dir=side if mode == "apply" else None,
+                          rehearse_dir=side if mode == "rehearse" else None)
+    print_report(outlet, mode, secrets, notes, entries, targets, side, side_label)
     code = exit_code(entries)
     if manifest_path is not None:
-        manifest = build_manifest(args, "apply" if args.apply else "dry-run", secrets, notes,
-                                  sources, targets, entries, code)
+        manifest = build_manifest(args, mode, secrets, notes, sources, targets, entries, code, side)
         try:
             path = write_manifest(manifest_path, outlet, manifest)
         except OSError as exc:
@@ -1009,6 +1284,16 @@ def build_parser():
                         help="chemin du manifeste JSON (en -Apply, defaut : "
                              "./redact-manifest-<UTC>.json ; en dry-run : aucun sauf "
                              "s'il est donne ici)")
+    parser.add_argument("--rehearse", metavar="DIR",
+                        help="copier chaque fichier a caviarder dans DIR (vide ou absent, hors "
+                             "des cibles et de tout depot), y APPLIQUER le masque, relire la "
+                             "copie ; cibles intactes, manifeste mode rehearse")
+    parser.add_argument("--backup-dir", metavar="DIR",
+                        help="-Apply : sauvegarde verifiee (sha256) de chaque fichier AVANT la "
+                             "premiere ecriture, dans DIR (vide ou absent, hors des cibles et "
+                             "de tout depot) ; une relecture qui laisse une occurrence retablit "
+                             "le fichier (`rolled-back`). DIR PORTE les valeurs : le detruire "
+                             "apres verification")
     parser.add_argument("--max-size-mb", type=float, default=DEFAULT_MAX_MB, metavar="N",
                         help="taille au-dela de laquelle un fichier est refuse (defaut : "
                              f"{DEFAULT_MAX_MB})")

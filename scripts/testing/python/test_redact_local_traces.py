@@ -11,7 +11,10 @@ fermeture de l'issue est teste lettre par lettre :
     sortie ni dans le manifeste ;
   - les refus disent pourquoi : binaire, fichier suivi par git, interieur de
     `.git`, fichier de cles vivant, lien (symbolique, jonction, physique),
-    trousseau source, fichier trop gros, git indisponible.
+    trousseau source, fichier trop gros, git indisponible ;
+  - les formes echappees d'un JSON sont masquees comme la valeur (#5917) ;
+  - `--rehearse` ne caviarde que des copies, `-Apply --backup-dir` sauvegarde
+    tout avant la premiere ecriture et retablit un fichier mal caviarde.
 
 Stdlib `unittest` seulement, sans reseau : `unittest discover -s
 scripts/testing/python` tourne en CI sur ubuntu.
@@ -20,8 +23,10 @@ Toutes les valeurs ci-dessous sont SYNTHETIQUES (repetition d'un alphabet, aucun
 forme de cle) : le fichier n'en contient aucune en litteral.
 """
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -165,7 +170,8 @@ class OrganTestCase(unittest.TestCase):
         totals = manifest["totals"]
         counter_of = {"redacted": "files_redacted", "would-redact": "files_would_redact",
                       "clean": "files_clean", "refused": "files_refused",
-                      "error": "files_errors", "remaining": "files_remaining"}
+                      "error": "files_errors", "remaining": "files_remaining",
+                      "rolled-back": "files_rolled_back"}
         self.assertEqual(manifest["mode"], mode)
         for entry in files:
             self.assertIn(entry["status"], counter_of)
@@ -184,10 +190,11 @@ class OrganTestCase(unittest.TestCase):
         if mode == "apply":
             self.assertEqual(totals["files_would_redact"], 0)
         else:
-            self.assertEqual(totals["files_redacted"] + totals["files_remaining"], 0)
+            self.assertEqual(totals["files_redacted"] + totals["files_remaining"]
+                             + totals["files_rolled_back"], 0)
         for entry in files:
+            on_disk = Path(entry["path"])
             if entry["status"] == "redacted":
-                on_disk = Path(entry["path"])
                 self.assertGreater(entry["occurrences_total"], 0)
                 self.assertEqual(entry["remaining"], 0)
                 self.assertIn(len(entry["sha256_after"]), (8, 64))
@@ -195,6 +202,17 @@ class OrganTestCase(unittest.TestCase):
                 self.assertTrue(actual.startswith(entry["sha256_after"]),
                                 f"sha256_after n'est pas celle du fichier : {entry['path']}")
                 self.assertEqual(on_disk.stat().st_size, entry["bytes_after"])
+            elif entry["status"] == "rolled-back":
+                # retabli depuis la sauvegarde : le fichier est celui d'avant
+                self.assertTrue(entry["rolled_back"])
+                self.assertTrue(entry["restored_ok"])
+                self.assertGreater(entry["remaining"], 0)
+                self.assertEqual(entry["remaining"], entry["occurrences_total"])
+                actual = hashlib.sha256(on_disk.read_bytes()).hexdigest()
+                self.assertTrue(actual.startswith(entry["sha256_after"]),
+                                f"sha256_after n'est pas celle du fichier retabli : {entry['path']}")
+                self.assertEqual(on_disk.stat().st_size, entry["bytes_after"])
+                self.assertEqual(on_disk.stat().st_size, entry["bytes_before"])
             else:
                 self.assertIsNone(entry["sha256_after"])
         self.assert_no_value(json.dumps(manifest))
@@ -724,6 +742,55 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(self.entry(manifest, target)["status"], "redacted")
         self.assert_no_value(text)
 
+    def test_json_escaped_forms_are_masked_and_the_jsonl_stays_valid(self):
+        """Une valeur qui porte un guillemet, une barre oblique inverse ou un
+        accent s'ecrit echappee dans un JSON (`a\\"b`, `\\u00e9`) : la valeur nue
+        ne la retrouvait pas et le fichier sortait [CLEAN] (#5917). Les formes
+        echappees sont masquees, chaque ligne reste du JSON valide."""
+        value = _synth("quoted") + 'a"b\\c' + "é"
+        lines = [
+            json.dumps({"text": f"cle {value} ici"}, ensure_ascii=True),
+            json.dumps({"text": f"encore {value} la"}, ensure_ascii=False),
+            "ligne brute : " + value,
+        ]
+        lines += [json.dumps({"type": "user", "content": FILLER.strip()}) for _ in range(3)]
+        target = self.write(self.corpus / "session.jsonl", "\n".join(lines) + "\n")
+        # les formes echappees calculees ici, sans l'organe : le test mesure le
+        # comportement, pas la presence d'un utilitaire
+        forms = [json.dumps(value, ensure_ascii=ascii_flag)[1:-1]
+                 for ascii_flag in (False, True)]
+        forms = [form for form in forms if form != value]
+        self.assertEqual(len(forms), 2)
+        self.assertIn(forms[1], lines[0])  # `\\u00e9` : forme ASCII
+        self.assertIn(forms[0], lines[1])  # `a\\"b` : forme litterale
+        self.assertNotIn(value, lines[0] + lines[1])  # la valeur nue ne suffit pas a les trouver
+
+        code, out, err = self.run_organ("--from-env", "DEMO_KEY_QUOTED", self.corpus,
+                                        "-Apply", "--manifest", self.manifest_path,
+                                        env_extra={"DEMO_KEY_QUOTED": value})
+
+        self.assertEqual(code, 0, err)
+        manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        entry = self.entry(manifest, target)
+        self.assertEqual(entry["status"], "redacted")
+        self.assertEqual(entry["occurrences"], {"DEMO_KEY_QUOTED": 3})
+        self.assertEqual(entry["remaining"], 0)
+        self.assert_coherent(manifest, "apply")
+        text = target.read_bytes().decode("utf-8")
+        lines_after = text.splitlines()
+        self.assertEqual(len(lines_after), 6)
+        # chaque ligne JSON est encore du JSON valide ; la ligne brute reste brute
+        json_lines = [line for i, line in enumerate(lines_after) if i != 2]
+        parsed = [json.loads(line) for line in json_lines]
+        self.assertEqual(len(parsed), 5)
+        self.assertEqual(parsed[0]["text"], "cle [REDACTED:DEMO_KEY_QUOTED] ici")
+        self.assertEqual(parsed[1]["text"], "encore [REDACTED:DEMO_KEY_QUOTED] la")
+        self.assertEqual(lines_after[2], "ligne brute : [REDACTED:DEMO_KEY_QUOTED]")
+        for needle in (value, *forms):
+            self.assertNotIn(needle, text)
+            self.assertNotIn(needle, out + err)
+        self.assertNotIn(value, self.manifest_path.read_text(encoding="utf-8"))
+
     def test_only_secret_like_names_are_masked_unless_names_are_given(self):
         plain = self.write(self.corpus / "service.log",
                            "PORT=3000\n" + FILLER * 2 + f"{ALPHA}\n{CHARLIE}\n")
@@ -1031,6 +1098,233 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
 
+    # -- repetition, sauvegarde verifiee, retablissement (#5917) ----------------------
+
+    def test_rehearse_masks_only_the_copies_and_leaves_the_targets_intact(self):
+        """L'essai a blanc avant toute ecriture : chaque fichier a caviarder est
+        copie dans un dossier lateral, le masque est applique SUR LA COPIE et la
+        copie relue ; la cible garde ses octets, sa taille et son mtime."""
+        self.make_corpus()
+        before = snapshot(self.corpus)
+        side = self.tmp / "repetition"
+        manifest_path = self.tmp / "rehearsal.json"
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                        "--rehearse", side, "--manifest", manifest_path)
+
+        self.assertEqual(code, 5, err)  # blob.bin reste refuse : pas un succes
+        self.assertEqual(snapshot(self.corpus), before)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "rehearse")
+        self.assertEqual(manifest["rehearse_dir"], str(side))
+        self.assertIn("REPETITION", out)
+        self.assertIn("Aucune ecriture sur les cibles.", out)
+        self.assertIn("[REHEARSED]", out)
+        for rel in ("a.log", "sub/b.txt"):
+            entry = self.entry(manifest, self.corpus / rel)
+            self.assertEqual(entry["status"], "would-redact", rel)
+            rehearsal = entry["rehearsal"]
+            self.assertEqual(rehearsal["copy"], f"corpus/{rel}")
+            self.assertTrue(rehearsal["verified"], rel)
+            self.assertTrue(rehearsal["reread_ok"])
+            self.assertEqual(rehearsal["occurrences_after"], 0)
+            copy_raw = (side / rehearsal["copy"]).read_bytes()
+            self.assertIn("[REDACTED:", copy_raw.decode("utf-8"))
+            self.assertFalse(contains(copy_raw, VALUES), rel)
+            self.assertEqual(hashlib.sha256(copy_raw).hexdigest(),
+                             rehearsal["copy_sha256_after"])
+        # ni un fichier propre ni un fichier refuse ne sont copies
+        clean = self.entry(manifest, self.corpus / "clean.txt")
+        self.assertEqual((clean["status"], clean["rehearsal"]), ("clean", None))
+        refused = self.entry(manifest, self.corpus / "blob.bin")
+        self.assertEqual((refused["status"], refused["rehearsal"]), ("refused", None))
+        copies = sorted(p.relative_to(side).as_posix()
+                        for p in side.rglob("*") if p.is_file())
+        self.assertEqual(copies, ["corpus/a.log", "corpus/sub/b.txt"])
+        self.assert_no_value(out + err)
+        self.assert_no_value(manifest_path.read_text(encoding="utf-8"))
+
+    def test_rehearse_writes_its_manifest_by_default(self):
+        self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        side = self.tmp / "repetition"
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                        "--rehearse", side)
+
+        self.assertEqual(code, 0, err)
+        produced = list(self.tmp.glob("redact-rehearsal-*.json"))
+        self.assertEqual(len(produced), 1)
+        manifest = json.loads(produced[0].read_text(encoding="utf-8"))
+        self.assertEqual(manifest["mode"], "rehearse")
+        self.assertEqual(manifest["rehearse_dir"], str(side))
+        self.assert_coherent(manifest, "rehearse")
+
+    def test_a_side_dir_is_refused_unless_empty_outside_targets_and_git(self):
+        """Le dossier lateral recoit des copies qui portent les valeurs : ni un
+        dossier plein, ni un fichier, ni l'interieur d'une cible (rescannee et
+        caviardee au passage suivant), ni un dossier de travail git (`git add -A`
+        embarquerait les valeurs). Rien n'est cree, rien n'est ecrit."""
+        target = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        full = self.tmp / "plein"
+        self.write(full / "pris.txt", "deja occupe\n")
+        repo = self.tmp / "depot"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        inside_repo = repo / "copies"
+        inside_repo.mkdir()
+        before = snapshot(self.tmp)
+        cases = [
+            (full, "n'est pas vide"),
+            (target, "n'est pas un dossier"),
+            (self.corpus / "interieur", "chevauche une cible"),
+            (inside_repo, "dossier de travail git"),
+        ]
+        for side, needle in cases:
+            for flag in ("--rehearse", "--backup-dir"):
+                extra = ("-Apply", "--manifest", self.manifest_path) if flag == "--backup-dir" else ()
+                with self.subTest(side=str(side), flag=flag):
+                    code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                                    flag, side, *extra)
+                    self.assertEqual(code, 1, err)
+                    self.assertIn(needle, err)
+                    self.assert_no_value(out + err)
+                    self.assertEqual(snapshot(self.tmp), before)
+                    self.assertFalse((self.tmp / "interieur").exists())
+                    self.assertFalse(self.manifest_path.exists())
+
+    def test_rehearse_and_backup_flags_refuse_impossible_combinations(self):
+        target = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        before = target.read_bytes()
+        side = self.tmp / "laterale"
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                        "--rehearse", side, "-Apply",
+                                        "--manifest", self.manifest_path)
+        self.assertEqual(code, 1)
+        self.assertIn("--rehearse et -Apply", err)
+        self.assertFalse(side.exists())
+        self.assertFalse(self.manifest_path.exists())
+        self.assertEqual(target.read_bytes(), before)
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, self.corpus,
+                                        "--backup-dir", side, "--manifest", self.manifest_path)
+        self.assertEqual(code, 1)
+        self.assertIn("--backup-dir n'est lu que par -Apply", err)
+        self.assertFalse(side.exists())
+        self.assertFalse(self.manifest_path.exists())
+        self.assertEqual(target.read_bytes(), before)
+
+    def test_apply_with_backup_dir_keeps_a_verified_copy_of_every_original(self):
+        """La sauvegarde : chaque fichier a caviarder est copie octet pour octet
+        dans le dossier lateral (verifiee par sha256) avant la premiere ecriture ;
+        le manifeste nomme chaque copie ; la sortie dit que la sauvegarde PORTE
+        les valeurs."""
+        self.write(self.corpus / "a.log", FILLER * 3 + f"cle={ALPHA}\njeton {BRAVO}\n")
+        self.write(self.corpus / "clean.txt", "rien a voir ici\n")
+        self.write(self.corpus / "sub" / "b.txt", FILLER * 3 + f"{BRAVO}\n")
+        original = {rel: (self.corpus / rel).read_bytes() for rel in ("a.log", "sub/b.txt")}
+        backup = self.tmp / "sauvegarde"
+
+        code, out, err, manifest = self.apply(self.corpus, more=["--backup-dir", str(backup)])
+
+        self.assertEqual(code, 0, err)
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(manifest["backup_dir"], str(backup))
+        self.assertIn(f"Sauvegarde : {backup}", out)
+        self.assertIn("PORTE les valeurs", out)
+        for rel, raw in original.items():
+            entry = self.entry(manifest, self.corpus / rel)
+            self.assertEqual((entry["status"], entry["rolled_back"]), ("redacted", False))
+            self.assertEqual(entry["backup"], f"corpus/{rel}")
+            self.assertEqual((backup / entry["backup"]).read_bytes(), raw)
+            self.assertFalse(contains((self.corpus / rel).read_bytes(), VALUES), rel)
+            self.assertIn(f"— sauvegarde : corpus/{rel}", out)
+        clean = self.entry(manifest, self.corpus / "clean.txt")
+        self.assertEqual((clean["status"], clean["backup"]), ("clean", None))
+        mirrored = sorted(p.relative_to(backup).as_posix()
+                          for p in backup.rglob("*") if p.is_file())
+        self.assertEqual(mirrored, ["corpus/a.log", "corpus/sub/b.txt"])
+        self.assert_no_value(out + err)
+        self.assert_no_value(self.manifest_path.read_text(encoding="utf-8"))
+
+    def test_every_backup_is_verified_before_the_first_write(self):
+        """Deux phases : quand la premiere ecriture commence, TOUTES les sauvegardes
+        sont deja sur disque — une sauvegarde entre deux ecritures laisserait les
+        fichiers suivants sans point de restauration."""
+        self.write(self.corpus / "a.log", FILLER * 2 + f"{ALPHA}\n")
+        self.write(self.corpus / "sub" / "b.txt", FILLER * 2 + f"{BRAVO}\n")
+        backup = self.tmp / "sauvegarde"
+        ordered = rlt.ordered_secrets([("DEMO_KEY_ALPHA", ALPHA), ("DEMO_TOKEN_BRAVO", BRAVO)])
+        seen = []
+        real_commit = rlt.commit_file
+
+        def commit_after_backups(entry, plan, backup_dir=None):
+            seen.append(sorted(p.relative_to(backup_dir).as_posix()
+                               for p in backup_dir.rglob("*") if p.is_file()))
+            return real_commit(entry, plan, backup_dir)
+
+        from unittest.mock import patch
+        with patch.object(rlt, "commit_file", side_effect=commit_after_backups):
+            entries = rlt.redact_tree([self.corpus], ordered, 100000, True, [],
+                                      backup_dir=backup)
+
+        self.assertEqual(seen, [["corpus/a.log", "corpus/sub/b.txt"]] * 2)
+        self.assertEqual([e["status"] for e in entries], ["redacted"] * 2)
+        self.assertEqual((backup / "corpus" / "a.log").read_bytes(),
+                         (FILLER * 2 + f"{ALPHA}\n").encode("utf-8"))
+
+    def test_a_reread_that_leaves_an_occurrence_restores_the_file(self):
+        """Une reecriture dont la relecture laisse une valeur n'est pas un etat
+        accepte : avec une sauvegarde verifiee, le fichier est retabli octet pour
+        octet, statut `rolled-back`, exit 3 — jamais un succes sur une promesse."""
+        target = self.write(self.corpus / "trace.log", FILLER * 2 + f"cle={ALPHA}\n")
+        original = target.read_bytes()
+        backup = self.tmp / "sauvegarde"
+        real_write = rlt.write_bytes_atomically
+
+        def write_then_reintroduce(path, data, mode=None, prefix=".redact-tmp-",
+                                   expected=None):
+            real_write(path, data, mode, prefix=prefix, expected=expected)
+            if prefix == ".redact-tmp-":  # un ecrivain concurrent remet la valeur
+                with open(path, "ab") as stream:
+                    stream.write(b"\n" + ALPHA.encode())
+
+        from unittest.mock import patch
+        with patch.object(rlt, "write_bytes_atomically", side_effect=write_then_reintroduce):
+            entries = rlt.redact_tree([self.corpus], [("DEMO_KEY_ALPHA", ALPHA)], 100000,
+                                      True, [], backup_dir=backup)
+
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["status"], "rolled-back")
+        self.assertTrue(entry["rolled_back"])
+        self.assertTrue(entry["restored_ok"])
+        self.assertEqual(entry["remaining"], entry["occurrences_total"])
+        self.assertGreater(entry["remaining"], 0)
+        self.assertEqual(entry["backup"], "corpus/trace.log")
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual((backup / entry["backup"]).read_bytes(), original)
+        self.assertEqual(entry["bytes_after"], len(original))
+        self.assertTrue(hashlib.sha256(original).hexdigest().startswith(entry["sha256_after"]))
+        self.assertEqual(rlt.exit_code(entries), rlt.EXIT_REMAINING)
+        totals = rlt.summarize(entries, 1)
+        self.assertEqual(totals["files_rolled_back"], 1)
+        self.assertEqual(totals["files_redacted"], 0)
+        self.assertEqual(totals["occurrences_replaced"], 0)
+        self.assertEqual(totals["occurrences_remaining"], entry["remaining"])
+
+        outlet = rlt.Outlet()
+        outlet.ordered = [("DEMO_KEY_ALPHA", ALPHA)]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rlt.print_report(outlet, "apply", [("DEMO_KEY_ALPHA", ALPHA)], [], entries,
+                             [self.corpus], backup, "Dossier de sauvegarde")
+        report = buf.getvalue()
+        self.assertIn("[ROLLED-BACK]", report)
+        self.assertIn("retabli depuis corpus/trace.log", report)
+        self.assertIn("1 retabli(s)", report)
+        self.assertNotIn(ALPHA, report)
+
     # -- fonctions -------------------------------------------------------------------
 
     def test_parse_env_file(self):
@@ -1089,6 +1383,25 @@ class OrganTestCase(unittest.TestCase):
         # BRAVO (34) est la plus longue ; ALPHA (28) en est un prefixe ; CHARLIE (28)
         ordered = rlt.ordered_secrets([("A", ALPHA), ("C", CHARLIE), ("B", BRAVO)])
         self.assertEqual([name for name, _ in ordered], ["B", "A", "C"])
+
+    def test_json_escaped_forms_and_their_order(self):
+        # sans caractere a echapper, aucune forme supplementaire
+        self.assertEqual(rlt.json_escaped_forms("valeur-simple"), [])
+        # un accent : la forme ASCII `é` (la forme litterale est la valeur)
+        self.assertEqual(rlt.json_escaped_forms("é"), ["\\u00e9"])
+        # guillemet seul : les deux passes d'echappement donnent la meme forme
+        self.assertEqual(rlt.json_escaped_forms('a"b'), ['a\\"b'])
+        # guillemet + accent : deux formes distinctes, la plus longue d'abord ensuite
+        value = 'a"bé'
+        self.assertEqual(rlt.json_escaped_forms(value), ['a\\"bé', 'a\\"b\\u00e9'])
+        extended = rlt.with_escaped_forms([("DEMO_KEY_X", value)])
+        self.assertEqual([kept for _, kept in extended],
+                         ['a\\"b\\u00e9', 'a\\"bé', value])
+        self.assertEqual({name for name, _ in extended}, {"DEMO_KEY_X"})
+        # une forme deja connue (ici la valeur de B) n'est pas dupliquee
+        dup = rlt.with_escaped_forms([("A", 'a"b'), ("B", 'a\\"b')])
+        self.assertEqual([(name, kept) for name, kept in dup if kept == 'a\\"b'], [("B", 'a\\"b')])
+        self.assertEqual(len(dup), 3)
 
 
 if __name__ == "__main__":
