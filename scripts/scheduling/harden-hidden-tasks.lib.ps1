@@ -549,3 +549,27 @@ function Get-SharedStateRootDrift {
     $result.Foreign = @($roots | Where-Object { $_ -ne $cur })
     return $result
 }
+
+# Motif des cibles de SCRIPT figees dans la ligne de commande d'un lanceur durci (constat
+# #5933). La FRONTIERE apres l'extension est indissociable de la liste : sans elle, la capture
+# paresseuse s'arretait au premier prefixe d'extension et un chemin de DONNEE se lisait comme
+# un script -- `...\console-windows.json` donnait `...\console-windows.js` (Test-Path faux =>
+# `stale-target` sur une tache ACTIVE saine, sortie 1 du -DryRun) ; `.pyc` se lisait `.py`.
+# La frontiere refuse un caractere alphanumerique ET un point suivi d'un alphanumerique
+# (`.js.map`, `.ps1.bak` nomment un AUTRE fichier, pas cette cible) ; un vrai `.js` suivi d'un
+# guillemet, d'un blanc, d'un point de phrase ou de la fin du texte correspond toujours.
+$script:LauncherScriptTargetPattern = '(?i)((?:[A-Za-z]:[/\\]|/[a-z]/)[^"''\r\n]*?\.(?:ps1|py|js|cjs|bat|cmd|exe)(?![A-Za-z0-9]|\.[A-Za-z0-9]))'
+
+function Get-LauncherScriptTarget {
+    # Cibles de script (chemins absolus termines par une extension de script) lues dans le
+    # texte d'un lanceur durci, dans l'ordre de rencontre, espaces d'extremite retires.
+    # L'existence n'est PAS jugee ici : l'appelant fait le Test-Path (un test Pester n'a pas
+    # de systeme de fichiers Windows sous la main).
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $out = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches($Text, $script:LauncherScriptTargetPattern)) {
+        [void]$out.Add($m.Groups[1].Value.Trim())
+    }
+    return $out.ToArray()
+}
