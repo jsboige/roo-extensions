@@ -122,15 +122,15 @@ class WorkflowTestCase(unittest.TestCase):
         """Cas 1 de la revue : forme absente de la liste des motifs, plantee trois fois."""
         self.write(self.traces / "a.jsonl", "valeur=%s\n" % ODD)
         self.write(self.traces / "sub" / "b.txt", "valeur=%s puis %s\n" % (ODD, ODD))
-        secret = self.secret_file(ODD)
-        code, doc = self.run_json("--secret-file", secret, "--surface", "traces",
+        secret_path = self.secret_file(ODD)
+        code, doc = self.run_json("--secret-file", secret_path, "--surface", "traces",
                                   "--claude-root", self.traces)
         self.assertEqual(code, 3, doc)
         self.assertEqual(doc["summary"]["occurrences"], 3)
         self.assertEqual(doc["summary"]["files_read"], 2)
         self.assertEqual(doc["summary"]["unmeasured"], [])
         self.assertEqual(doc["method"], "literal-value")
-        code, out, err = self.run_cli("--secret-file", secret, "--surface", "traces",
+        code, out, err = self.run_cli("--secret-file", secret_path, "--surface", "traces",
                                       "--claude-root", self.traces)
         self.assertEqual(code, 3, out + err)
         self.assertIn("occurrences : 3", out)
@@ -223,13 +223,13 @@ class WorkflowTestCase(unittest.TestCase):
         # la bonne racine : le miroir est lu, et une occurrence y est etrangere (code 4)
         shared = self.tmp / "shared"
         self.write(shared / "dashboards" / "w.md", "valeur=%s\n" % ODD)
-        secret = self.secret_file(ODD)
-        code, doc = self.run_json("--secret-file", secret, "--surface", "mirror",
+        secret_path = self.secret_file(ODD)
+        code, doc = self.run_json("--secret-file", secret_path, "--surface", "mirror",
                                   env_extra={SHARED_ENV: str(shared)})
         self.assertEqual(code, 4, doc)
         self.assertEqual(doc["summary"]["occurrences"], 1)
         # l'option prime sur la variable
-        code, doc = self.run_json("--secret-file", secret, "--surface", "mirror",
+        code, doc = self.run_json("--secret-file", secret_path, "--surface", "mirror",
                                   "--shared-path", str(shared),
                                   env_extra={SHARED_ENV: str(ghost)})
         self.assertEqual(code, 4, doc)
@@ -334,10 +334,10 @@ class WorkflowTestCase(unittest.TestCase):
         module = _load()
         fake = self.write(self.tmp / "fake_delegate.py", FAKE_DELEGATE)
         self.write(self.traces / "a.txt", "valeur=%s\n" % ODD)
-        secret = self.secret_file(ODD)
+        secret_path = self.secret_file(ODD)
 
         def run(mode):
-            argv = ["--secret-file", str(secret), "--surface", "traces",
+            argv = ["--secret-file", str(secret_path), "--surface", "traces",
                     "--claude-root", str(self.traces), "--apply",
                     "--manifest", str(self.tmp / "fake-manifest.json")]
             buffer = io.StringIO()
