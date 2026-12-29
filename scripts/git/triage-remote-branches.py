@@ -10,15 +10,20 @@ Usage :
 
 LECTURE SEULE PAR DEFAUT : sans --apply, aucun appel d'ecriture n'est emis et
 rien n'est ecrit hors du manifeste demande. --apply ne supprime QUE la classe
-DELIVERED, et seulement apres quatre gardes :
+DELIVERED, et seulement apres cinq gardes :
 
   1. la liste `illisible` est VIDE ; sinon RIEN n'est supprime ;
-  2. UN SEUL bundle porte tout le lot (les objets sont partages), verifie par
-     `git bundle verify` ;
-  3. le SHA que le bundle contient pour la branche (`git bundle list-heads`)
+  2. UN bundle par EXECUTION (son nom porte l'heure UTC) : un second passage
+     n'ecrase jamais la sauvegarde du premier, et un chemin deja pris est
+     refuse ;
+  3. UN SEUL bundle porte tout le lot (les objets sont partages), verifie par
+     `git bundle verify` ; les refs passent par l'entree standard
+     (`--stdin`) : une ligne de commande de 35 000 caracteres ne passe pas
+     sous Windows (limite 32 767) ;
+  4. le SHA que le bundle contient pour la branche (`git bundle list-heads`)
      est compare au tip qui a ete lu : un bundle valide d'un AUTRE depot est
      refuse ;
-  4. le tip distant est relu, et doit etre identique a celui qui a ete lu.
+  5. le tip distant est relu, et doit etre identique a celui qui a ete lu.
 
 Classes (#5400), premier motif gagne :
     PROTECTED  la branche par defaut, ou un nom couvert par --keep
@@ -43,6 +48,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from urllib.parse import quote
 
 ISSUE = "#5947"
@@ -80,7 +86,7 @@ query($owner:String!,$name:String!,$after:String){
       nodes{
         name
         target{... on Commit{oid}}
-        associatedPullRequests(first:%d){totalCount nodes{number state merged headRefOid headRefName}}
+        associatedPullRequests(first:%d){totalCount nodes{number state merged headRefOid headRefName repository{nameWithOwner}}}
       }
       pageInfo{hasNextPage endCursor}
     }
@@ -103,7 +109,7 @@ DEEP_PR_QUERY = """
 query($owner:String!,$name:String!,$branch:String!){
   repository(owner:$owner,name:$name){
     ref(qualifiedName:$branch){
-      associatedPullRequests(first:%d){totalCount nodes{number state merged headRefOid headRefName}}
+      associatedPullRequests(first:%d){totalCount nodes{number state merged headRefOid headRefName repository{nameWithOwner}}}
     }
   }
 }
@@ -117,14 +123,21 @@ class GhError(RuntimeError):
 
 
 class PullRequest:
-    """PR associee a une branche : etat, tete, numero."""
+    """PR associee a une branche : etat, tete, numero, depot qui la porte.
 
-    def __init__(self, number, state, merged, head_ref_oid, head_ref_name):
+    `repository` est le depot QUI PORTE la PR : sur un fork, une PR peut
+    venir du depot amont (`MadAppGang/claudish#355`, et non
+    `jsboige/claudish#355`). C'est ce nom qui doit figurer dans la preuve.
+    """
+
+    def __init__(self, number, state, merged, head_ref_oid, head_ref_name,
+                 repository=""):
         self.number = number
         self.state = state
         self.merged = bool(merged)
         self.head_ref_oid = head_ref_oid or ""
         self.head_ref_name = head_ref_name or ""
+        self.repository = repository or ""
 
 
 class Branch:
@@ -186,12 +199,14 @@ def run_gh(args, timeout=120):
 
 
 def _pr_from_node(node):
+    repository = (node.get("repository") or {}).get("nameWithOwner") or ""
     return PullRequest(
         node.get("number"),
         node.get("state") or "",
         node.get("merged"),
         node.get("headRefOid"),
         node.get("headRefName"),
+        repository,
     )
 
 
@@ -322,13 +337,15 @@ def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None, repo="
     MOVED : elle n'est jamais supprimee.
 
     `repo` nomme le depot dans la preuve : sur un fork, `pr#355` est
-    ambigu (la PR peut venir du depot amont).
+    ambigu (la PR peut venir du depot amont). Le depot porte par la PR
+    prime : c'est lui qui figure dans la preuve.
     """
     keep_patterns = keep_patterns or []
     upstream_tips = upstream_tips or {}
 
-    def proof_pr(text):
-        return "%s (%s)" % (text, repo) if repo else text
+    def proof_pr(text, pr=None):
+        owner = (getattr(pr, "repository", "") or "") or repo
+        return "%s (%s)" % (text, owner) if owner else text
 
     if branch.name == meta.default_branch:
         return CLASS_PROTECTED, "default branch", None
@@ -338,7 +355,7 @@ def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None, repo="
 
     for pr in branch.prs:
         if pr.state == "OPEN":
-            return CLASS_OPEN, proof_pr("pr#%s OPEN" % pr.number), pr.number
+            return CLASS_OPEN, proof_pr("pr#%s OPEN" % pr.number, pr), pr.number
 
     if meta.is_fork and upstream_tips.get(branch.name) == branch.tip and branch.tip:
         return CLASS_MIRROR, "mirror of %s@%s" % (meta.parent, branch.name), None
@@ -347,15 +364,15 @@ def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None, repo="
     for pr in merged:
         if pr.head_ref_oid and pr.head_ref_oid == branch.tip:
             return CLASS_DELIVERED, proof_pr(
-                "pr#%s merged head=%s" % (pr.number, pr.head_ref_oid)), pr.number
+                "pr#%s merged head=%s" % (pr.number, pr.head_ref_oid), pr), pr.number
     if merged:
         pr = merged[0]
         return CLASS_MOVED, proof_pr(
-            "pr#%s merged head=%s tip=%s" % (pr.number, pr.head_ref_oid or "?", branch.tip)), pr.number
+            "pr#%s merged head=%s tip=%s" % (pr.number, pr.head_ref_oid or "?", branch.tip), pr), pr.number
 
     for pr in branch.prs:
         if pr.state == "CLOSED" and not pr.merged:
-            return CLASS_CLOSED, proof_pr("pr#%s closed without merge" % pr.number), pr.number
+            return CLASS_CLOSED, proof_pr("pr#%s closed without merge" % pr.number, pr), pr.number
 
     return CLASS_NO_PR, "no pull request", None
 
@@ -387,30 +404,60 @@ def delete_ref(repo, branch):
     return True, "deleted"
 
 
-def run_git(args, local_repo=".", timeout=300):
-    """git -C <local_repo> ... -> (code, stdout, stderr)."""
+def run_git(args, local_repo=".", timeout=300, stdin_bytes=None):
+    """git -C <local_repo> ... -> (code, stdout, stderr).
+
+    `stdin_bytes` envoie des OCTETS sur l'entree standard : en mode texte,
+    Windows ajoute un `\\r` que git refuse dans une liste de refs. Les refs
+    passent donc par `--stdin`, jamais par la ligne de commande (35 000
+    caracteres pour claudish, limite Windows : 32 767).
+
+    Une panne d'OS (ligne de commande trop longue, executable absent) est
+    transformee en code 125 : un refus nomme, jamais une traceback.
+    """
     cmd = ["git"]
     if local_repo:
         cmd += ["-C", local_repo]
     cmd += list(args)
     try:
-        result = subprocess.run(
-            cmd, capture_output=True, check=False, timeout=timeout,
-            encoding="utf-8", errors="replace",
-        )
-    except subprocess.TimeoutExpired as e:
+        if stdin_bytes is None:
+            result = subprocess.run(
+                cmd, capture_output=True, check=False, timeout=timeout,
+                encoding="utf-8", errors="replace",
+            )
+        else:
+            result = subprocess.run(
+                cmd, input=stdin_bytes, capture_output=True, check=False,
+                timeout=timeout,
+            )
+    except subprocess.TimeoutExpired:
         return 124, "", "timeout apres %ss" % timeout
-    return result.returncode, result.stdout or "", result.stderr or ""
+    except OSError as e:
+        return 125, "", "OSError: %s" % e
+    out = result.stdout or ""
+    err = result.stderr or ""
+    if isinstance(out, bytes):
+        out = out.decode("utf-8", "replace")
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    return result.returncode, out, err
 
 
-def bundle_path(bundle_dir, repo):
-    """Nom du bundle du lot : UN fichier par depot.
+def utc_stamp():
+    """Horodatage UTC du passage : l'identite du fichier de bundle."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
-    Le nom ne depend que du depot : deux branches qui ne different que par `/`
-    ou `_` ne peuvent plus se retrouver dans le meme fichier.
+
+def bundle_path(bundle_dir, repo, stamp):
+    """Nom du bundle du lot : UN fichier par EXECUTION.
+
+    Le nom porte le depot et l'heure UTC du passage : une seconde execution
+    n'ecrase donc jamais la sauvegarde de la premiere, et deux branches qui
+    ne different que par `/` ou `_` ne peuvent pas se retrouver dans le meme
+    fichier.
     """
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", repo.replace("/", "_"))
-    return os.path.join(bundle_dir, "triage-%s.bundle" % safe)
+    return os.path.join(bundle_dir, "triage-%s-%s.bundle" % (safe, stamp))
 
 
 def triage_ref(branch):
@@ -432,49 +479,70 @@ def parse_list_heads(text):
     return heads
 
 
-def prepare_batch_bundle(rows, repo, bundle_dir, local_repo, remote):
+def _tail(text, code):
+    """Derniere ligne utile d'une sortie d'outil."""
+    lines = (text or "").strip().splitlines()
+    return lines[-1] if lines else "code %d" % code
+
+
+def prepare_batch_bundle(rows, repo, bundle_dir, local_repo, remote, stamp=None):
     """Fabrique et VERIFIE UN SEUL bundle pour tout le lot.
 
     Retourne (ok, chemin, {ref: sha}, motif). Le bundle porte toutes les
     branches du lot : les objets sont partages (858 copies de l'historique
     deviennent un), il n'y a plus de collision de nom de fichier, et
     `list-heads` donne le SHA que le bundle porte pour chaque branche.
+
+    Le fichier porte l'heure UTC du passage : un second passage n'ecrase
+    donc jamais la sauvegarde du premier, et un chemin deja pris est refuse.
+
+    Les refspecs du `fetch` et les refs du `bundle create` passent par
+    l'entree standard (`--stdin`, en octets) : la ligne de commande ne peut
+    pas depasser la limite Windows de 32 767 caracteres.
     """
-    path = bundle_path(bundle_dir, repo)
+    path = bundle_path(bundle_dir, repo, stamp or utc_stamp())
+    if os.path.exists(path):
+        return False, path, {}, "fichier de bundle deja existant: %s" % path
+    refspecs = []
     refs = []
     for row in rows:
         ref = triage_ref(row.name)
-        code, _out, err = run_git(
-            ["fetch", "--no-tags", remote, "+refs/heads/%s:%s" % (row.name, ref)], local_repo)
-        if code != 0:
-            return False, path, {}, "fetch refuse: %s" % (
-                err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
+        refspecs.append("+refs/heads/%s:%s" % (row.name, ref))
         refs.append(ref)
-    code, _out, err = run_git(["bundle", "create", path] + refs, local_repo)
+    code, _out, err = run_git(
+        ["fetch", "--no-tags", "--stdin", remote], local_repo,
+        stdin_bytes=("\n".join(refspecs) + "\n").encode("utf-8"))
     if code != 0:
-        return False, path, {}, "bundle create refuse: %s" % (
-            err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
+        return False, path, {}, "fetch refuse: %s" % _tail(err, code)
+    code, _out, err = run_git(
+        ["bundle", "create", path, "--stdin"], local_repo,
+        stdin_bytes=("\n".join(refs) + "\n").encode("utf-8"))
+    if code != 0:
+        return False, path, {}, "bundle create refuse: %s" % _tail(err, code)
     code, out, err = run_git(["bundle", "verify", path], local_repo)
     if code != 0:
-        return False, path, {}, "bundle verify refuse: %s" % (
-            err.strip().splitlines()[-1] if err.strip() else out.strip())
+        return False, path, {}, "bundle verify refuse: %s" % _tail(err, code)
     code, out, err = run_git(["bundle", "list-heads", path], local_repo)
     if code != 0:
-        return False, path, {}, "bundle list-heads refuse: %s" % (
-            err.strip().splitlines()[-1] if err.strip() else out.strip())
+        return False, path, {}, "bundle list-heads refuse: %s" % _tail(err, code)
     return True, path, parse_list_heads(out), "verified"
 
 
-def apply_deletions(rows, repo, bundle_dir, local_repo=".", remote="origin"):
-    """Supprime les branches DELIVERED, sous quatre gardes.
+def apply_deletions(rows, repo, bundle_dir, local_repo=".", remote="origin",
+                    stamp=None):
+    """Supprime les branches DELIVERED, sous cinq gardes.
 
     1. la liste `illisible` est vide : c'est l'appelant qui la verifie, et il
        ne lance rien si elle ne l'est pas ;
-    2. UN SEUL bundle porte tout le lot, verifie (`git bundle verify`) ;
-    3. le SHA que le bundle porte pour la branche (`git bundle list-heads`)
+    2. le fichier de bundle porte l'heure UTC du passage : un second passage
+       n'ecrase jamais la sauvegarde du premier, et un chemin deja pris est
+       refuse ;
+    3. UN SEUL bundle porte tout le lot, verifie (`git bundle verify`), les
+       refs passant par l'entree standard (`--stdin`) ;
+    4. le SHA que le bundle porte pour la branche (`git bundle list-heads`)
        est compare au tip qui a ete lu : un bundle valide d'un autre depot
        est refuse ;
-    4. le tip distant est relu, et doit etre identique a celui qui a ete lu.
+    5. le tip distant est relu, et doit etre identique a celui qui a ete lu.
 
     Chaque refus est nomme.
     """
@@ -482,7 +550,8 @@ def apply_deletions(rows, repo, bundle_dir, local_repo=".", remote="origin"):
     results = []
     if not targets:
         return results
-    ok, path, heads, reason = prepare_batch_bundle(targets, repo, bundle_dir, local_repo, remote)
+    ok, path, heads, reason = prepare_batch_bundle(
+        targets, repo, bundle_dir, local_repo, remote, stamp)
     if not ok:
         return [{"branch": row.name, "deleted": False, "reason": reason} for row in targets]
     for row in targets:

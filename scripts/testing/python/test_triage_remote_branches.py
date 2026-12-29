@@ -28,9 +28,12 @@ REPO = "jsboige/claudish"
 UPSTREAM = "jsboige/roo-extensions"
 
 
-def _pr(number, state, merged=False, head="aaa", name="wt/x"):
-    return {"number": number, "state": state, "merged": merged,
+def _pr(number, state, merged=False, head="aaa", name="wt/x", repository=None):
+    node = {"number": number, "state": state, "merged": merged,
             "headRefOid": head, "headRefName": name}
+    if repository:
+        node["repository"] = {"nameWithOwner": repository}
+    return node
 
 
 def _node(name, tip, prs=None, total=None):
@@ -119,16 +122,26 @@ class FakeGh:
 
 
 class FakeGit:
-    """git -C ... : bundle verify et list-heads peuvent etre faits echouer."""
+    """git -C ... : bundle verify et list-heads peuvent etre faits echouer.
+
+    `create` ecrit un fichier (pour que le test puisse relire ce qui reste
+    sur le disque) et note les octets recus sur l'entree standard.
+    """
 
     def __init__(self, verify_ok=True, heads=None, list_heads_ok=True):
         self.verify_ok = verify_ok
         self.heads = heads or {}
         self.list_heads_ok = list_heads_ok
         self.calls = []
+        self.stdin = []
 
-    def __call__(self, args, local_repo=".", timeout=300):
+    def __call__(self, args, local_repo=".", timeout=300, stdin_bytes=None):
         self.calls.append(list(args))
+        self.stdin.append(stdin_bytes)
+        if "create" in args:
+            path = args[args.index("create") + 1]
+            with open(path, "wb") as handle:
+                handle.write(b"fake-bundle")
         if "verify" in args:
             return (0, "ok", "") if self.verify_ok else (1, "", "bundle corrupt")
         if "list-heads" in args:
@@ -146,10 +159,11 @@ class ClassTest(unittest.TestCase):
         meta = kwargs.pop("meta", organ.RepoMeta(default_branch="main"))
         branch = organ.Branch(nodes["name"], nodes["target"]["oid"],
                               [organ.PullRequest(p["number"], p["state"], p["merged"],
-                                                 p["headRefOid"], p["headRefName"])
+                                                 p["headRefOid"], p["headRefName"],
+                                                 (p.get("repository") or {}).get("nameWithOwner", ""))
                                for p in nodes["associatedPullRequests"]["nodes"]])
         return organ.classify_branch(branch, meta, kwargs.pop("keep", []),
-                                     kwargs.pop("upstream", {}))
+                                     kwargs.pop("upstream", {}), kwargs.pop("repo", ""))
 
     def test_default_branch_is_protected(self):
         klass, proof, _ = self._classify(_node("main", "tip1"), meta=organ.RepoMeta(default_branch="main"))
@@ -214,6 +228,21 @@ class ClassTest(unittest.TestCase):
         self.assertEqual(klass, organ.CLASS_OPEN)
         self.assertEqual(number, 32)
 
+    def test_the_proof_names_the_repository_that_carries_the_pull_request(self):
+        """Sur un fork, la PR peut venir du depot amont : c'est LUI qui est nomme."""
+        node = _node("up29/first-event-watchdog", "tip10",
+                     [_pr(355, "CLOSED", merged=False, repository="MadAppGang/claudish")])
+        klass, proof, number = self._classify(node, repo=REPO)
+        self.assertEqual(klass, organ.CLASS_CLOSED)
+        self.assertEqual(number, 355)
+        self.assertIn("(MadAppGang/claudish)", proof)
+        self.assertNotIn(REPO, proof)
+
+    def test_the_proof_falls_back_on_the_repository_of_the_branch(self):
+        node = _node("wt/closed", "tip6", [_pr(23, "CLOSED", merged=False)])
+        _klass, proof, _number = self._classify(node, repo=REPO)
+        self.assertIn("(%s)" % REPO, proof)
+
 
 class ReadTest(unittest.TestCase):
     """Lecture : pages, pannes, manifeste."""
@@ -261,6 +290,21 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(unreadable, [])
         self.assertEqual(len(branches[0].prs), 11)
 
+    def test_the_query_asks_for_the_repository_of_each_pull_request(self):
+        """La preuve doit nommer le depot QUI PORTE la PR : la requete le
+        demande, et le noeud est lu."""
+        pages = [_repo_payload([
+            _node("up29/first-event-watchdog", "t1",
+                  [_pr(355, "CLOSED", merged=False, repository="MadAppGang/claudish")]),
+        ])]
+        fake = FakeGh(pages=pages)
+        with mock.patch.object(organ, "run_gh", fake):
+            meta, branches, unreadable = organ.read_branches(REPO)
+        self.assertEqual(unreadable, [])
+        queries = " ".join(item for call in fake.calls for item in call)
+        self.assertIn("repository{nameWithOwner}", queries)
+        self.assertEqual(branches[0].prs[0].repository, "MadAppGang/claudish")
+
 
 class ApplyTest(unittest.TestCase):
     """--apply : les quatre gardes de la revue du 29/12 (ai-01)."""
@@ -271,12 +315,18 @@ class ApplyTest(unittest.TestCase):
     def _heads(self, sha="tip9", branch="wt/done"):
         return {"refs/triage/%s" % branch: sha}
 
+    def _run_apply(self, rows, git, gh):
+        """Applique dans un dossier temporaire : rien n'est ecrit dans le depot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(organ, "run_git", git), \
+                    mock.patch.object(organ, "run_gh", gh):
+                return organ.apply_deletions(rows, REPO, tmp)
+
     def test_apply_deletes_nothing_when_the_bundle_does_not_verify(self):
         rows = self._rows()
         git = FakeGit(verify_ok=False)
         gh = FakeGh(ref_tips={"wt/done": "tip9"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         self.assertEqual(gh.deleted, [])
         self.assertFalse(results[0]["deleted"])
         self.assertIn("bundle verify", results[0]["reason"])
@@ -285,8 +335,7 @@ class ApplyTest(unittest.TestCase):
         rows = self._rows()
         git = FakeGit(verify_ok=True, heads=self._heads())
         gh = FakeGh(ref_tips={"wt/done": "tip9"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         self.assertTrue(results[0]["deleted"])
         self.assertEqual(len(gh.deleted), 1)
         self.assertIn("wt/done", gh.deleted[0])
@@ -295,8 +344,7 @@ class ApplyTest(unittest.TestCase):
         rows = self._rows()
         git = FakeGit(verify_ok=True, heads=self._heads())
         gh = FakeGh(ref_tips={"wt/done": "other-tip"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         self.assertEqual(gh.deleted, [])
         self.assertIn("tip deplace", results[0]["reason"])
 
@@ -305,8 +353,7 @@ class ApplyTest(unittest.TestCase):
         rows = self._rows()
         git = FakeGit(verify_ok=True, heads=self._heads(sha="sha-d-autre-depot"))
         gh = FakeGh(ref_tips={"wt/done": "tip9"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         self.assertEqual(gh.deleted, [])
         self.assertFalse(results[0]["deleted"])
         self.assertIn("SHA du bundle", results[0]["reason"])
@@ -315,8 +362,7 @@ class ApplyTest(unittest.TestCase):
         rows = self._rows()
         git = FakeGit(verify_ok=True, heads={})
         gh = FakeGh(ref_tips={"wt/done": "tip9"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         self.assertEqual(gh.deleted, [])
         self.assertIn("absent du bundle", results[0]["reason"])
 
@@ -327,8 +373,7 @@ class ApplyTest(unittest.TestCase):
         git = FakeGit(verify_ok=True, heads={"refs/triage/a/b": "tipA",
                                              "refs/triage/a_b": "tipB"})
         gh = FakeGh(ref_tips={"a/b": "tipA", "a_b": "tipB"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         creates = [call for call in git.calls if "create" in call]
         self.assertEqual(len(creates), 1)
         self.assertEqual(len(results), 2)
@@ -355,8 +400,7 @@ class ApplyTest(unittest.TestCase):
         rows = [organ.Row("fix#2", "tipH", 63, organ.CLASS_DELIVERED, "pr#63")]
         git = FakeGit(verify_ok=True, heads={"refs/triage/fix#2": "tipH"})
         gh = FakeGh(ref_tips={"fix%232": "tipH"})
-        with mock.patch.object(organ, "run_git", git), mock.patch.object(organ, "run_gh", gh):
-            results = organ.apply_deletions(rows, REPO, os.getcwd())
+        results = self._run_apply(rows, git, gh)
         self.assertTrue(results[0]["deleted"])
         self.assertEqual(len(gh.deleted), 1)
         self.assertIn("fix%232", gh.deleted[0])
@@ -368,6 +412,75 @@ class ApplyTest(unittest.TestCase):
             code = organ.main(["--repo", REPO, "--apply"])
         self.assertEqual(code, organ.EXIT_USAGE)
         self.assertIn("--bundle-dir", err.getvalue())
+
+    def test_two_runs_leave_two_readable_backups(self):
+        """Revue ai-01 du 29/12 : un second passage n'ecrase pas la sauvegarde
+        du premier. Les DEUX bundles restent lisibles."""
+        rows = self._rows()
+        stamps = iter(["RUN1", "RUN2"])
+        git = FakeGit(verify_ok=True, heads=self._heads())
+        gh = FakeGh(ref_tips={"wt/done": "tip9"})
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(organ, "utc_stamp", lambda: next(stamps)), \
+                    mock.patch.object(organ, "run_git", git), \
+                    mock.patch.object(organ, "run_gh", gh):
+                first = organ.apply_deletions(rows, REPO, tmp)
+                second = organ.apply_deletions(rows, REPO, tmp)
+            bundles = [entry["bundle"] for entry in first + second]
+            self.assertEqual(len(set(bundles)), 2)
+            for path in bundles:
+                self.assertTrue(os.path.exists(path), path)
+        self.assertTrue(first[0]["deleted"])
+        self.assertTrue(second[0]["deleted"])
+        self.assertEqual(len(gh.deleted), 2)
+
+    def test_an_existing_bundle_path_is_refused(self):
+        """Un chemin deja pris est refuse : rien n'est ecrase, rien n'est
+        supprime."""
+        rows = self._rows()
+        git = FakeGit(verify_ok=True, heads=self._heads())
+        gh = FakeGh(ref_tips={"wt/done": "tip9"})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = organ.bundle_path(tmp, REPO, "FIXED")
+            with open(path, "wb") as handle:
+                handle.write(b"ancienne sauvegarde")
+            with mock.patch.object(organ, "utc_stamp", lambda: "FIXED"), \
+                    mock.patch.object(organ, "run_git", git), \
+                    mock.patch.object(organ, "run_gh", gh):
+                results = organ.apply_deletions(rows, REPO, tmp)
+            with open(path, "rb") as handle:
+                kept = handle.read()
+        self.assertEqual(gh.deleted, [])
+        self.assertFalse(results[0]["deleted"])
+        self.assertIn("deja existant", results[0]["reason"])
+        self.assertEqual(kept, b"ancienne sauvegarde")
+
+    def test_a_batch_longer_than_the_windows_limit_goes_through_stdin(self):
+        """35 000 caracteres de refs ne passent pas sous Windows (32 767) : les
+        refs vont par l'entree standard, en octets."""
+        rows = [organ.Row("wt/%s" % ("n" * 120 + str(i)), "tip%d" % i, 100 + i,
+                          organ.CLASS_DELIVERED, "pr#%d" % (100 + i))
+                for i in range(300)]
+        naive = sum(len("refs/triage/%s" % row.name) for row in rows)
+        self.assertGreater(naive, 32767)
+        git = FakeGit(verify_ok=True, heads={})
+        gh = FakeGh()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(organ, "run_git", git), \
+                    mock.patch.object(organ, "run_gh", gh):
+                organ.apply_deletions(rows, REPO, tmp)
+        creates = [index for index, call in enumerate(git.calls) if "create" in call]
+        self.assertEqual(len(creates), 1)
+        argv = git.calls[creates[0]]
+        self.assertLess(sum(len(part) for part in argv), 32767)
+        self.assertIn("--stdin", argv)
+        payload = git.stdin[creates[0]]
+        self.assertIsInstance(payload, bytes)
+        self.assertNotIn(b"\r", payload)
+        self.assertEqual(len(payload.decode("utf-8").strip().splitlines()), 300)
+        fetches = [index for index, call in enumerate(git.calls) if "fetch" in call]
+        self.assertEqual(len(fetches), 1)
+        self.assertIn("--stdin", git.calls[fetches[0]])
 
 
 if __name__ == "__main__":
