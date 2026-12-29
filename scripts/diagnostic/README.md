@@ -106,6 +106,17 @@ python scripts/diagnostic/lost-work.py --obligations .tmp/obligations.json --tra
 
 Détail, calibration et angles morts des trois organes : [open-obligations.md](../../docs/harness/reference/open-obligations.md) (#5336).
 
+### `obligations-report.py`
+
+Organe 5 de #5336 — **le câblage, pas un organe** : il ne mesure rien de lui-même, il fait tourner `open-obligations.py`, `channel-trace.py` et `lost-work.py` dans l'ordre, écrit les deux rapports intermédiaires et affiche **la ligne d'une seule lane** (par défaut celle du siège : `<COMPUTERNAME>:<workspace>`, comparée sans casse). C'est ce que `/reprise` appelle avant de lire les canaux à la main. Un `perdues` sur la ligne = une cadence armée à la coupe que rien n'a réarmée depuis : à réarmer avant de clore. Exit `0` ligne mesurée · `2` rien mesuré pour cette lane : à dire tel quel, jamais « rien en vol ».
+
+```powershell
+# la ligne de ma lane : ce que la dernière coupe a laissé en vol
+python -I scripts/diagnostic/obligations-report.py
+```
+
+Détail, calibration et angles morts : [open-obligations.md](../../docs/harness/reference/open-obligations.md) (#5336).
+
 ### `config-view.py`
 
 Étape 4 de #3833 (cases 17-19 de #603) : producteur par siège d'un snapshot **masqué** de la config du siège — `~/.claude.json` (noms des `mcpServers` user-scope uniquement) + `~/.claude/settings.json` (clés env **whitelistées**, permissions, clés d'identité, drapeaux). **La whitelist EST le masque** : aucune valeur hors liste n'est copiée, et un pattern secret-deny (`KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|HEADER|AUTH`) court **après** la whitelist — un élargissement futur de la liste ne peut pas fuiter `ANTHROPIC_CUSTOM_HEADERS` ou `*_API_KEY` (tests : secrets plantés là où une erreur de liste les copierait). `--write` écrase atomiquement `<shared>/config-view/<machine>.json` (machine = `COMPUTERNAME` en minuscules — l'installeur vérifie ce nom contre le manifeste de flotte avant tout enregistrement : un hostname hors manifeste ne serait jamais lu par le lecteur fleet). Canal silencieux : aucun append dashboard.

@@ -1,7 +1,7 @@
 # Open-obligations — ce qu'une coupe laisse en vol (#5336, organes 2 à 4)
 
-**Instruments :** `scripts/diagnostic/open-obligations.py` (organe 2) · `scripts/diagnostic/channel-trace.py` (organe 3) · `scripts/diagnostic/lost-work.py` (organe 4)
-**Tests :** `scripts/testing/python/test_open_obligations.py` (25) · `test_channel_trace.py` (17) · `test_lost_work.py` (17) — 59 tests, fixtures synthétiques
+**Instruments :** `scripts/diagnostic/open-obligations.py` (organe 2) · `scripts/diagnostic/channel-trace.py` (organe 3) · `scripts/diagnostic/lost-work.py` (organe 4) · `scripts/diagnostic/obligations-report.py` (organe 5 — le câblage, pas un organe)
+**Tests :** `scripts/testing/python/test_open_obligations.py` (26) · `test_channel_trace.py` (18) · `test_lost_work.py` (18) · `test_obligations_report.py` (11) — 73 tests, fixtures synthétiques
 **MAJ :** 2026-12-29 · **Section README :** `scripts/diagnostic/README.md` § `open-obligations.py`
 **Calibration :** [claudish#1668](https://github.com/jsboige/claudish/issues/1668) (close 28/12 18:22:28Z) — règles du 13/12 et les six addenda du 19/12
 
@@ -132,7 +132,35 @@ projets illisible, rapport amont absent ou malformé).
 
 ## Organe 5 — le câblage `/reprise`
 
-`/reprise` (§2 de `.claude/configs/commands/reprise.md`) appelle les trois organes **avant** la lecture
-manuelle des canaux : la ligne de la lane dans la table de `lost-work` dit ce que la dernière coupe a
-laissé en vol et si un réarmement est attesté depuis. Un `lost` sur la lane est une cadence à
-réarmer avant de clore ; un `indet.` est une fin illisible, à dire telle quelle.
+**`obligations-report.py` n'est pas un organe** : il ne mesure rien de lui-même, il fait tourner les
+trois dans l'ordre et **compose** leurs rapports. Il écrit les deux rapports intermédiaires
+(`obligations.json`, `traces.json`) et affiche **la ligne d'une seule lane** — par défaut celle du
+siège qui l'exécute (`<COMPUTERNAME>:<workspace>`).
+
+```powershell
+# la ligne de ma lane : ce que la dernière coupe a laissé en vol
+python -I scripts/diagnostic/obligations-report.py
+python -I scripts/diagnostic/obligations-report.py --lane myia-po-2024:roo-extensions
+```
+
+| Option | Défaut | Rôle |
+|---|---|---|
+| `--lane` | la lane du siège | la ligne à afficher |
+| `--since-hours` | 720 (30 j) | fenêtre des organes |
+| `--work-dir` | `.tmp/obligations` | où sont écrits les deux rapports intermédiaires |
+| `--projects-dir` / `--sessions-dir` / `--boots-file` | ceux du siège | les entrées des organes 2 et 3 |
+| `--json PATH` | — | le rapport de l'organe 4 en JSON |
+
+La ligne affichée : `cuts` · `en vol` · `retrouvées` (dont `meme cadence`) · `perdues` ·
+`indeterminees` · `non tracees` · `delai median`. La machine de l'OS est en majuscules et celle des
+métadonnées en minuscules : la lane est comparée **sans casse**.
+
+**Exit `0`** = la ligne de la lane a été mesurée · **`1`** = erreur d'usage · **`2`** = rien mesuré
+pour cette lane, ou instrument en panne : **à dire tel quel**, jamais « rien en vol ».
+
+`/reprise` (§2 de `.claude/configs/commands/reprise.md`) appelle ce câblage **avant** la lecture
+manuelle des canaux : la ligne dit ce que la dernière coupe a laissé en vol et si un réarmement est
+attesté depuis. Un `perdues` sur la lane est une cadence à réarmer avant de clore ; un `indeterminees`
+est une fin illisible, à dire telle quelle. La commande `/reprise` reste sous son plafond de
+**9 000 caractères** (il est réinjecté à chaque compaction) : le détail de ce tableau est ici, pas
+dans la commande.
