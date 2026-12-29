@@ -57,6 +57,7 @@ function Assert-Equal {
 
 $repoRoot = (Get-Item $PSScriptRoot).Parent.Parent.Parent.FullName
 $srcPath = Join-Path $repoRoot 'scripts/scheduling/vibe-feeder.ps1'
+$ceilingPath = Join-Path $repoRoot 'scripts/scheduling/vibe-grain-ceiling.ps1'
 
 # ============================================================================
 # Test 1: the wiring. the eviction guard MUST sit before the post, before
@@ -241,6 +242,7 @@ try {
     $stage = Join-Path $root 'stage'
     New-Item -ItemType Directory -Path (Join-Path $stage 'scripts/scheduling') -Force | Out-Null
     Copy-Item $srcPath (Join-Path $stage 'scripts/scheduling/vibe-feeder.ps1') -Force
+    Copy-Item $ceilingPath (Join-Path $stage 'scripts/scheduling/vibe-grain-ceiling.ps1') -Force
     # Stub landing organ (#5541): every gate allows (gates: landing-gate harness).
     Set-Content -Path (Join-Path $stage 'scripts/scheduling/vibe_landing.py') -Value "import sys`nsys.exit(0)`n"
     # The feeder derives repoRoot from its own path -> $stage, so Test-RunInFlight

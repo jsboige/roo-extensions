@@ -48,6 +48,18 @@
     Retour arriere de la garde d'atterrissage (#5541) : ni passe `land`
     detachee, ni `gate --wip`, ni garde par grain. Sans ce switch, aucun
     dispatch ne part sans l'organe vibe_landing.py (fail closed).
+
+.PARAMETER MaxGrainTrees
+    Plafond de STOCK des arbres de grain (#5541) : nombre maximum d'arbres de
+    grain presents (worktree existant) dont la PR n'est pas fusionnee, crees a
+    partir de $MaxGrainTreesFrom. Au plafond, AUCUNE creation ; le tick ne
+    paie pas la garde d'atterrissage d'un grain qu'il ne peut pas creer.
+    Defaut 40. Valeur < 1 eteint le mecanisme.
+
+.PARAMETER MaxGrainTreesFrom
+    Date de reference du plafond de stock, ECRITE EN DUR (defaut 2026-12-29) :
+    « aujourd'hui 00:00Z » remettrait le compte a zero chaque nuit. Les
+    arbres anterieurs ne comptent pas (ils relevent du recyclage #5400).
 #>
 [CmdletBinding()]
 param(
@@ -68,12 +80,29 @@ param(
     # creation d'arbre de grain quand le volume qui le porte a moins de
     # $MinFreeGiB Gio libres. Libre illisible = garde aveugle = tick arrete.
     [double]$MinFreeGiB = 400,
+    # Plafond de STOCK des arbres de grain (#5541, GO ai-01 29/12) : question
+    # de stockage, pas de debit. Compte = arbres de grain presents (worktree
+    # existant) dont la PR n'est pas fusionnee, crees a partir de la date de
+    # reference. Date de reference ECRITE EN DUR : « aujourd'hui 00:00Z »
+    # remettrait le compte a zero chaque nuit (demande ai-01 29/12).
+    [int]$MaxGrainTrees = 40,
+    [string]$MaxGrainTreesFrom = '2026-12-29',
     [switch]$NoLandingGate
 )
 $ErrorActionPreference = 'Continue'   # Continue : git ecrit du progres sur stderr (fin de pipe), Stop le transformerait en throw
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRoot = (Split-Path (Split-Path $scriptDir -Parent) -Parent)
 if (-not $QueuePath) { $QueuePath = Join-Path $repoRoot 'outputs\vibe\feeder-queue.json' }
+# Plafond de stock : le census des arbres vit dans un aide separe, dot-source
+# ici pour que le test comportemental l'exerce sans executer le drainer.
+# HELPER ABSENT = plafond aveugle = AUCUN dispatch (fail closed, comme la
+# garde d'atterrissage sans son organe).
+$ceilingHelper = Join-Path $scriptDir 'vibe-grain-ceiling.ps1'
+if (-not (Test-Path -LiteralPath $ceilingHelper)) {
+    Write-Host ("plafond de stock : helper introuvable ({0}) — aucun dispatch" -f $ceilingHelper)
+    exit 1
+}
+. $ceilingHelper
 $runtimeDir = $RuntimeDir
 $logDir = Join-Path $repoRoot 'outputs\scheduling\logs'
 $logFile = Join-Path $logDir ("vibe-feeder-{0}.log" -f (Get-Date -Format yyyyMMdd))
@@ -81,6 +110,11 @@ $RsmServerDir = Join-Path $repoRoot 'mcps\internal\servers\roo-state-manager'
 $wrapperPath = Join-Path $RsmServerDir 'mcp-wrapper.cjs'
 # Verdict de la garde d'espace sur ce tick : $null (rien refuse), 'low', 'blind'.
 $script:DiskGuard = $null
+# Verdict du plafond de stock sur ce tick (#5541) : $null, 'at-cap', 'blind'.
+$script:TreeCeiling = $null
+# La liste des grains fusionnes n'est ecrite qu'une fois par tick.
+$script:CeilingListLogged = $false
+$grainLedgerPath = Join-Path $repoRoot 'outputs\vibe\landing-ledger.json'
 
 # ---------- logging ----------
 function Write-FeederLog {
@@ -375,6 +409,52 @@ function Test-DiskRoom {
     return 'ok'
 }
 
+# ---------- plafond de stock des arbres de grain (#5541) ----------
+# 'ok' | 'at-cap' | 'blind' | 'off'. Appele AVANT toute creation d'arbre, comme
+# Test-DiskRoom -- mais sur le NOMBRE d'arbres de grain, pas sur les Gio. Au
+# plafond : rien n'est cree ; un grain deja lance va a sa fin ; le feeder ne
+# retire rien. La liste des grains fusionnes (recyclables, avec preuve) est
+# ecrite au journal, la plus ancienne d'abord, une fois par tick. Le census est
+# REFAIT a chaque appel : un arbre cree plus tot dans le meme tick compte.
+function Test-GrainTreeCeiling {
+    param([string]$GrainId)
+    if ($MaxGrainTrees -lt 1) { return 'off' }
+    $from = $null
+    try {
+        $from = [datetime]::ParseExact($MaxGrainTreesFrom, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)
+    } catch {
+        $from = $null
+    }
+    if ($null -eq $from) {
+        Write-FeederLog -Level 'ERROR' -Text ("{0}: plafond de stock aveugle — date de reference illisible ({1}), attendu yyyy-MM-dd" -f $GrainId, $MaxGrainTreesFrom)
+        return 'blind'
+    }
+    $census = Get-GrainTreeCensus -LedgerPath $grainLedgerPath -From $from -Max $MaxGrainTrees
+    if ($census.State -eq 'blind') {
+        Write-FeederLog -Level 'ERROR' -Text ("{0}: plafond de stock aveugle — {1}" -f $GrainId, $census.Note)
+        return 'blind'
+    }
+    if ($census.State -eq 'at-cap') {
+        Write-FeederLog -Level 'WARN' -Text ("{0}: plafond de stock — {1}/{2} arbre(s) de grain present(s) dont la PR n'est pas fusionnee, crees depuis {3} ; aucune creation" -f $GrainId, $census.Count, $census.Max, $MaxGrainTreesFrom)
+        if (-not $script:CeilingListLogged) {
+            $script:CeilingListLogged = $true
+            # Ce qui REMPLIT le plafond : les etats, pas la liste des fusionnes
+            # (ceux-la ne comptent pas -- les retirer ne fait pas baisser le
+            # compte). Sans cette ligne, l'operateur ne sait pas ou agir.
+            $byState = @()
+            foreach ($k in @($census.ByState.Keys | Sort-Object)) { $byState += ("{0}={1}" -f $k, $census.ByState[$k]) }
+            if ($byState.Count -gt 0) {
+                Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} arbre(s) de grain compte(s) par etat — {1}{2}" -f $census.Count, ($byState -join ', '), $(if ($census.Undated -gt 0) { " (dont {0} a date illisible)" -f $census.Undated } else { '' }))
+            }
+            $oldest = @($census.Merged | ForEach-Object { "{0} ({1})" -f $_.Id, $_.Dispatched })
+            Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} grain(s) fusionne(s) encore present(s), recyclables avec preuve, les plus anciens d'abord : {1}" -f $oldest.Count, ($oldest -join ', '))
+        }
+        return 'at-cap'
+    }
+    Write-FeederLog -Level 'INFO' -Text ("{0}: plafond de stock — {1}/{2} arbre(s) de grain crees depuis {3}" -f $GrainId, $census.Count, $census.Max, $MaxGrainTreesFrom)
+    return 'ok'
+}
+
 # Retourne $true si l'arbre est utilisable par le worker (clairseme ou complet),
 # $false si le repli sur l'arbre complet a ete refuse par la garde d'espace.
 function Set-GrainSparse {
@@ -462,6 +542,12 @@ function Prepare-Worktree {
     # avant le clairsemage, aucun credit n'est donc pris pour l'economie.
     $room = Test-DiskRoom -Path $wt -GrainId $Grain.id
     if ($room -ne 'ok') { $script:DiskGuard = $room; return $false }
+    # Plafond de STOCK (#5541) : apres la garde d'espace, avant toute creation.
+    # Au plafond, AUCUN arbre n'est cree ; un grain deja lance va a sa fin. Le
+    # census est refait a chaque creation : un arbre cree plus tot dans ce tick
+    # compte deja.
+    $cap = Test-GrainTreeCeiling -GrainId $Grain.id
+    if ($cap -ne 'ok' -and $cap -ne 'off') { $script:TreeCeiling = $cap; return $false }
     $parent = Split-Path $wt -Parent
     if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     # La branche survit souvent au `worktree remove` (il ne la supprime pas, et -d
@@ -1006,6 +1092,22 @@ $staleRefused = @()
 $cooldownEnabled = ($CooldownAfterN -ge 1 -and $CooldownHours -ge 1)
 $cooldownState = $null
 if ($cooldownEnabled) { $cooldownState = Read-CooldownState }
+# Plafond de stock (#5541) : mesure AVANT la boucle de dispatch. Au plafond,
+# aucune creation -- et le tick ne paie pas la garde d'atterrissage d'un grain
+# qu'il ne peut pas creer. La liste des grains fusionnes est au journal (voir
+# Test-GrainTreeCeiling). Registre illisible = plafond aveugle = tick arrete.
+$capState = Test-GrainTreeCeiling -GrainId 'tick'
+if ($capState -eq 'blind') {
+    Write-FeederLog -Level 'ERROR' -Text "plafond de stock aveugle — tick arrete, aucune creation tant que le registre des grains n'est pas lisible"
+    exit 1
+}
+if ($capState -eq 'at-cap') {
+    # Au plafond, le tick ne s'arrete PAS : un grain dont l'arbre existe deja
+    # ne cree rien et peut faire BAISSER le stock (sa PR part, son arbre part
+    # au recyclage). Seuls les grains sans arbre sont ajournes -- et ils sont
+    # ajournes SANS payer leur garde d'atterrissage (voir la boucle).
+    Write-FeederLog -Level 'INFO' -Text ("NOOP: plafond de stock atteint (plafond {0}) — aucune CREATION ; les grains dont l'arbre existe restent jouables, les autres attendent" -f $MaxGrainTrees)
+}
 $queueReread = $false
 for ($pass = 1; $pass -le 3; $pass++) {
     if ($pass -eq 2) {
@@ -1089,6 +1191,15 @@ for ($pass = 1; $pass -le 3; $pass++) {
                 }
             }
         }
+        # Plafond de stock (#5541, review ai-01 du 29/12) : au plafond, un grain
+        # dont l'arbre N'EXISTE PAS ne peut pas etre cree -- il est ajourne ICI,
+        # avant la garde d'atterrissage, pour ne pas payer son gate. Un grain
+        # dont l'arbre EXISTE n'a rien a creer : il continue (c'est ainsi que le
+        # stock baisse quand sa PR part).
+        if ($capState -eq 'at-cap' -and $g.worktree -and -not (Test-Path -LiteralPath $g.worktree)) {
+            Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: plafond de stock atteint — l'arbre n'existe pas, creation ajournee (le grain reste en file)" -f $g.id)
+            continue
+        }
         # Garde d'atterrissage par grain, AVANT tout effet de bord : un grain
         # dont le worktree porte encore un checkpoint non livre ne doit ni
         # etre recale ni passer au balayage de la passe 3 (qui mettrait son
@@ -1160,6 +1271,18 @@ for ($pass = 1; $pass -le 3; $pass++) {
             if ($script:DiskGuard -eq 'blind') {
                 Write-FeederLog -Level 'ERROR' -Text ("{0}: garde d'espace aveugle — tick arrete, aucune creation tant que le libre n'est pas lisible" -f $g.id)
                 exit 1
+            }
+            if ($script:TreeCeiling -eq 'blind') {
+                Write-FeederLog -Level 'ERROR' -Text ("{0}: plafond de stock aveugle — tick arrete, aucune creation tant que le registre des grains n'est pas lisible" -f $g.id)
+                exit 1
+            }
+            if ($script:TreeCeiling -eq 'at-cap') {
+                # Plafond atteint en cours de tick (un arbre cree plus tot) : ce
+                # grain ne peut pas etre cree — il est AJOURNE, pas fatal : les
+                # grains suivants dont l'arbre existe doivent encore pouvoir
+                # partir (ils ne creent rien et font baisser le stock).
+                Write-FeederLog -Level 'INFO' -Text ("NOOP: plafond de stock atteint sur {0} — grain ajourne (le grain reste en file)" -f $g.id)
+                continue
             }
             Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: worktree non preparable (voir log)" -f $g.id)
             continue
