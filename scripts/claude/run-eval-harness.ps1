@@ -214,7 +214,7 @@ try {
             exit 3
         }
         $prompt = @"
-You are a headless posting agent. Post EXACTLY ONE message to the RooSync workspace dashboard using the MCP tool roosync_dashboard with: action "append", type "workspace", tags ["INFO","eval-harness"], and the content below verbatim (between the markers). Do not read any file. Do not modify the content. If the append fails, retry once; if it still fails, print POST_FAILED.
+You are a headless posting agent. Post EXACTLY ONE message to the RooSync workspace dashboard using the MCP tool roosync_dashboard with: action "append", type "workspace", workspace "$(Split-Path -Leaf $RepoRoot)", tags ["INFO","eval-harness"], and the content below verbatim (between the markers). Do not read any file. Do not modify the content. If the append fails, retry once; if it still fails, print POST_FAILED.
 ---BEGIN CONTENT---
 $body
 ---END CONTENT---

@@ -94,6 +94,11 @@ $LogDir = if (-not [string]::IsNullOrWhiteSpace($env:CLAUDE_COORDINATOR_LOG_DIR)
     Join-Path $RepoRoot "outputs\scheduling\logs"
 }
 $MachineName = $env:COMPUTERNAME.ToLower()
+# #5870: le workspace du dashboard, nommé EXPLICITEMENT — sans `workspace`,
+# l'écriture part sur le défaut du serveur MCP, qui peut être le dossier du
+# paquet serveur (`roo-state-manager`), clé qui n'est le dashboard d'aucun
+# workspace.
+$WorkspaceName = Split-Path -Leaf $RepoRoot
 
 # Verifier que c'est bien ai-01
 if ($MachineName -ne "myia-ai-01") {
@@ -449,7 +454,7 @@ ETAPES (cible: <10 min, pas de boucle compaction) :
      gh pr merge {n} --squash --delete-branch
    PRs >=100 LOC ou ambigues → laisser pour interactif.
 
-4. Bilan dashboard (OBLIGATOIRE): roosync_dashboard(action: "append", type: "workspace",
+4. Bilan dashboard (OBLIGATOIRE): roosync_dashboard(action: "append", type: "workspace", workspace: "$WorkspaceName",
      tags: ["DONE", "claude-scheduled"], content: "[$Today HH:MM] Coord scheduled - {N} messages, {M} PRs vues, {K} mergees, {actions/aucune}").
 
 CONTRAINTES:

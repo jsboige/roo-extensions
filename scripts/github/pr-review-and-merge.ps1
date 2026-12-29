@@ -649,7 +649,11 @@ if (!$DryRun) {
     # (#5313). L'echappement a la main couvrait `\`, `"`, CR et LF seulement : une
     # tabulation ou un autre caractere de controle dans un titre rendait l'argument
     # invalide et le rapport de fusion etait perdu (la fusion, elle, etait faite).
-    $reportArgsObj = [ordered]@{ action = 'append'; type = 'workspace'; tags = @('DONE', 'pr-merge'); content = $dashboardMessage }
+    # #5870: le workspace est nommé EXPLICITEMENT — sans lui, l'écriture part
+    # sur le défaut du serveur MCP, qui peut être le dossier du paquet serveur
+    # (`roo-state-manager`), clé qui n'est le dashboard d'aucun workspace.
+    $workspaceName = Split-Path -Leaf (Resolve-Path "$PSScriptRoot\..\..").Path
+    $reportArgsObj = [ordered]@{ action = 'append'; type = 'workspace'; workspace = $workspaceName; tags = @('DONE', 'pr-merge'); content = $dashboardMessage }
     $reportArgs = $reportArgsObj | ConvertTo-Json -Compress -Depth 3
     try {
         mcp-call-tool tool=roosync_dashboard arguments=$reportArgs
