@@ -1,9 +1,11 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.0.0
+**Version :** 1.1.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.1.0 :** 29/12/2026 — revue de la lane `myia-ai-01:roo-extensions` sur la PR #5909 :
+l'organe pouvait répondre « aucune occurrence » alors que la valeur était là.
 
 Complète — ne remplace pas — [`secret-withdrawal-procedure.md`](secret-withdrawal-procedure.md)
 (retrait d'un secret **publié sur un dashboard** ou dans un DM) et
@@ -39,28 +41,52 @@ un ensemble de surfaces, dont chacune a son geste et son propriétaire.
 
 | Etape | Ce qu'il fait | Qui decide |
 |---|---|---|
-| 1. Inventaire | compte les occurrences **par empreinte** sur les surfaces qu'il peut atteindre : traces locales (transcriptions, journaux), miroir partagé des dashboards, archives de transcriptions, index sémantique, messages | la lane |
+| 1. Inventaire | compte les occurrences sur les surfaces qu'il peut atteindre : traces locales (transcriptions, journaux), miroir partagé des dashboards, archives de transcriptions, index sémantique, messages — **et nomme tout ce qu'il n'a pas lu** | la lane |
 | 2. Plan | nomme, pour chaque surface, le geste qui convient et son propriétaire | l'ayant-cause |
 | 3. Caviardage | **délègue** l'écriture locale à `redact-local-traces.py` (écriture atomique, manifeste, refus des fichiers suivis et des sources de clés vivantes). Aucune réécriture ici | la lane, avec `--apply` |
-| 4. Vérification | recompte après geste ; doit tomber à zéro | la lane |
-| 5. Rapport | ce qui a été trouvé, fait, et ce qui reste | la lane |
+| 4. Vérification | recompte après geste avec la **même recherche** ; doit tomber à zéro | la lane |
+| 5. Rapport | ce qui a été trouvé, fait, non mesuré, et ce qui reste | la lane |
 
-**L'organe ne réécrit pas de trace lui-même** : la caviardage des traces locales est
+**L'organe ne réécrit pas de trace lui-même** : le caviardage des traces locales est
 l'affaire de `redact-local-traces.py`, qui sait refuser ce qui doit l'être. Dupliquer
 ce code serait une divergence de plus.
+
+### Comment une occurrence est reconnue
+
+| Mode | Recherche | Mesure (ai-01, 29/12/2026, 69 transcriptions, 73 Mo) |
+|---|---|---|
+| **valeur connue** (`--secret-file`) | la valeur elle-même : ses octets littéraux, plus sa forme échappée JSON (une transcription JSON la conserve ainsi). Recherche directe ; les formes génériques ne sont pas lancées — un candidat de forme ne compte que si son empreinte est celle de la valeur, c'est donc la valeur elle-même, déjà trouvée | 0,4 s |
+| **empreinte seule** (`--sha256`, `--md5`, ou un préfixe) | les formes génériques : hexadécimal 32–128, alphanumérique 40–120, JWT, `clé = valeur` ; un candidat est retenu si son empreinte correspond | 8,3 s (≈ 9 Mo/s) |
+
+- **Limite déclarée** : par empreinte seule, une valeur dont la forme n'est pas dans la
+  liste n'est **pas vue**. La sortie le dit (`LIMITE` en texte, `limits` en JSON) ; pour
+  chercher la valeur elle-même, passer `--secret-file`.
+- **Empreinte complète** : `--sha256` et `--md5` sont comparés en entier ; 8 hexadécimaux
+  sont un préfixe, et il faut le dire (`--sha256-prefix`, `--md5-prefix`).
+- **Gros fichiers** : lus par blocs de 8 Mio, avec un chevauchement de 64 Kio — aucune
+  taille n'est sautée (un fichier de 66 Mo est lu, l'occurrence à sa fin est trouvée).
+  Un candidat qui tombe sur une frontière de bloc est vu une fois.
+- **UTF-16 avec BOM** : les octets bas sont balayés, les octets hauts vérifiés nuls.
 
 ## 3. Contrat
 
 - **La valeur n'est jamais affichée** et **jamais sur une ligne de commande** : elle est
   identifiée par son empreinte (`sha256` ou `md5`, préfixe accepté), et le caviardage la
   reçoit par l'environnement du processus (`--from-env`), le nom seul passant à la ligne
-  de commande ;
+  de commande ; **la sortie de l'outil délégué est masquée avant d'être citée** ;
 - **relevé par défaut** : sans `--apply`, rien n'est écrit (code `3`) ;
 - **écriture seulement sur les surfaces que la machine possède** ; une surface étrangère
   est signalée, jamais modifiée ;
 - **aucune suppression** : le caviardage masque, il ne trie pas (décision user du
   06/12, cf. `redact-local-traces.md`) ;
-- le compte d'occurrences est **fusionné** : deux formes de candidat peuvent matcher la
+- **« aucune occurrence » n'est dit que de ce qui a été lu** : tout ce qui n'a pas été
+  mesuré — fichier illisible, racine absente, store non lu, contenu d'archive — est
+  nommé (`NON MESURE` en texte, `unmeasured` en JSON) et le code de sortie n'est jamais
+  `0` ;
+- **racine du miroir** : `--shared-path`, sinon `ROOSYNC_SHARED_PATH` ; aucun chemin par
+  défaut deviné, et une racine absente est non mesurée ;
+- **`--json`** : un seul document sur la sortie standard, y compris avec `--apply` ;
+- le compte d'occurrences par formes est **fusionné** : deux formes peuvent matcher la
   même valeur au même endroit (un jeton hexadécimal est aussi un mot alphanumérique) ;
   sans fusion, une occurrence est comptée deux ou trois fois.
 
@@ -68,34 +94,53 @@ ce code serait une divergence de plus.
 
 | Code | Sens |
 |---|---|
-| `0` | aucune occurrence trouvée |
+| `0` | aucune occurrence, et tout ce qui a été demandé a été lu |
 | `1` | usage : argument manquant ou illisible |
-| `3` | occurrences trouvées, rien n'a été écrit (relevé) |
+| `2` | rien trouvé dans ce qui a été lu, mais au moins un élément n'a pas été mesuré (nommé) |
+| `3` | occurrences trouvées sur une surface possédée, rien n'a été écrit (relevé) |
 | `4` | occurrences dans une surface qu'on ne possède pas : décision du propriétaire requise |
-| `5` | écriture faite, vérification en échec : la sauvegarde du caviardage doit être restituée |
+| `5` | `--apply` demandé : geste délégué en échec, ou vérification en échec — la sauvegarde du caviardage doit être restituée |
 | `6` | occurrences caviardées et vérifiées sur les traces locales |
+
+Quand plusieurs s'appliquent : `5` > `4` > `3` > `6` > `2` > `0`.
+
+**Un relevé par défaut (les cinq surfaces) ne rend donc jamais `0`** : `archives` et
+`index` ne sont pas mesurables depuis un script local. `0` exige des surfaces toutes
+mesurées — `--surface traces`, plus `--surface mirror` quand `ROOSYNC_SHARED_PATH` est
+posée.
 
 ## 4. Usage
 
 ```powershell
-# relevé seul, par empreinte (aucune écriture)
-python scripts/security/secret-trace-workflow.py --sha256-prefix 2bcd357f
+# relevé seul, par empreinte complète (aucune écriture)
+python scripts/security/secret-trace-workflow.py --sha256 <empreinte>
 
-# relevé avec la valeur (jamais en ligne de commande)
+# relevé avec la valeur (jamais en ligne de commande) : la valeur elle-même est cherchée
 python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt
 
-# caviardage des traces locales + vérification
-python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --apply
+# sortie JSON, un seul document ; surfaces mesurées seulement
+python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --surface mirror --json
+
+# caviardage des traces locales + vérification par la même recherche
+python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --apply --manifest <chemin>
 ```
 
-Surfaces sélectionnables : `--surface traces|mirror|archives|index|dm`.
+Surfaces sélectionnables : `--surface traces|mirror|archives|index|dm`. Autres options :
+`--shape`, `--claude-root`, `--shared-path`, `--archives-dir`, `--dm-dir`,
+`--block-size-mb`, `--manifest`.
 
-## 5. Ce que l'organe ne mesure pas, et pourquoi
+`--apply` passe au délégué la liste des fichiers porteurs. Le délégué garde ses propres
+refus (fichier suivi par git, source de clés vivante, lien, binaire, trop gros pour lui) :
+un fichier refusé reste porteur, la vérification le voit et le code est `5`.
+
+## 5. Ce qui n'est pas mesuré, et le geste
+
+Ces surfaces sont nommées `NON MESURE` à chaque relevé qui les demande.
 
 | Surface | Pourquoi | Geste |
 |---|---|---|
 | Store PostgreSQL, index Qdrant | un script local n'atteint pas ces surfaces ; ils passent par les outils MCP | `roosync_indexing` (purge ciblée) puis vérification par `roosync_search` (procédure §3.4) |
-| Archives 7z (hors site) | une archive d'un siège pèse des dizaines de Gio décompressés | réécriture ou retrait de l'archive fautive (procédure §3.3) — décision du propriétaire du stockage |
+| Archives 7z (locales et hors site) | une archive d'un siège pèse des dizaines de Gio décompressés | réécriture ou retrait de l'archive fautive (procédure §3.3) — décision du propriétaire du stockage |
 | Messages RooSync | store GDrive + PG, miroir d'écriture | `roosync_messages(action:"amend")` si le destinataire n'a pas lu, sinon édition manuelle (procédure §6.2) |
 
 Un secret **nu** (64 hex sans nom de variable) n'est pas masqué à l'indexation : la purge
@@ -106,8 +151,16 @@ depuis le 11/09.
 
 L'organe ne décide pas. Une trace nettoyée ne remplace pas une rotation : si la valeur a
 transité vers un provider externe ou vers un index avant les gardes, la considérer
-exposée — décision rotation-vs-risque-accepté à l'ayant-cause et au mainteneur
+exposé — décision rotation-vs-risque-accepté à l'ayant-cause et au mainteneur
 (procédure §3.5).
+
+## 7. Tests
+
+`scripts/testing/python/test_secret_trace_workflow.py` — stdlib `unittest`, corpus
+jetables, valeurs synthétiques ; le vrai script est lancé en sous-processus. Joué en CI
+par `python3 -m unittest discover -s scripts/testing/python` (job `scheduling-harness`).
+Chaque cas de la revue du 28/12 y est rejoué : valeur hors des formes plantée trois
+fois, gros fichier lu par blocs, racine du miroir absente, surfaces non mesurées.
 
 ---
 
