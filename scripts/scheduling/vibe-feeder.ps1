@@ -416,20 +416,27 @@ function Test-DiskRoom {
 # retire rien. La liste des grains fusionnes (recyclables, avec preuve) est
 # ecrite au journal, la plus ancienne d'abord, une fois par tick. Le census est
 # REFAIT a chaque appel : un arbre cree plus tot dans le meme tick compte.
-function Test-GrainTreeCeiling {
-    param([string]$GrainId)
-    if ($MaxGrainTrees -lt 1) { return 'off' }
-    $from = $null
+# Date de reference du plafond de stock (ecrite en dur dans la configuration du
+# feeder). Une seule definition : l'ouverture du tick et la garde du plafond
+# lisent la MEME date, sinon la premiere ligne et le verdict pourraient
+# diverger.
+function Get-CeilingReferenceDate {
     try {
-        $from = [datetime]::ParseExact($MaxGrainTreesFrom, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)
+        return [datetime]::ParseExact($MaxGrainTreesFrom, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)
     } catch {
-        $from = $null
+        return $null
     }
+}
+
+function Test-GrainTreeCeiling {
+    param([string]$GrainId, $Census)
+    if ($MaxGrainTrees -lt 1) { return 'off' }
+    $from = Get-CeilingReferenceDate
     if ($null -eq $from) {
         Write-FeederLog -Level 'ERROR' -Text ("{0}: plafond de stock aveugle — date de reference illisible ({1}), attendu yyyy-MM-dd" -f $GrainId, $MaxGrainTreesFrom)
         return 'blind'
     }
-    $census = Get-GrainTreeCensus -LedgerPath $grainLedgerPath -From $from -Max $MaxGrainTrees
+    $census = if ($null -ne $Census) { $Census } else { Get-GrainTreeCensus -LedgerPath $grainLedgerPath -From $from -Max $MaxGrainTrees }
     if ($census.State -eq 'blind') {
         Write-FeederLog -Level 'ERROR' -Text ("{0}: plafond de stock aveugle — {1}" -f $GrainId, $census.Note)
         return 'blind'
@@ -446,8 +453,8 @@ function Test-GrainTreeCeiling {
             if ($byState.Count -gt 0) {
                 Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} arbre(s) de grain compte(s) par etat — {1}{2}" -f $census.Count, ($byState -join ', '), $(if ($census.Undated -gt 0) { " (dont {0} a date illisible)" -f $census.Undated } else { '' }))
             }
-            $oldest = @($census.Merged | ForEach-Object { "{0} ({1})" -f $_.Id, $_.Dispatched })
-            Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} grain(s) fusionne(s) encore present(s), recyclables avec preuve, les plus anciens d'abord : {1}" -f $oldest.Count, ($oldest -join ', '))
+            $oldest = @($census.Merged | ForEach-Object { "{0} ({1}{2})" -f $_.Id, $_.Dispatched, $(if ($_.PSObject.Properties['State'] -and $_.State -eq 'HELD') { ' HELD, branche poussee + arbre propre' } else { '' }) })
+            Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} grain(s) recyclable(s) avec preuve encore present(s) (fusionnes ou HELD : branche poussee, arbre propre), les plus anciens d'abord : {1}" -f $oldest.Count, ($oldest -join ', '))
         }
         return 'at-cap'
     }
@@ -1019,7 +1026,27 @@ function Start-LandingPass {
 }
 
 # ---------- main ----------
-Write-FeederLog -Level 'INFO' -Text "Vibe-Feeder tick (DryRun=$DryRun)"
+# #5541 (gestes ai-01 du 29/12) : la PREMIERE ligne du tick porte le compte
+# N/40 — l'operateur voit le stock d'arbres de grain avant toute autre chose.
+# Le census est fait ICI, une fois par tick, et passe a la garde du plafond :
+# deux censes par tick (celui d'ouverture et celui de chaque creation) ne
+# mesurent pas le meme instant, et le compte affiche pourrait ne pas etre celui
+# applique.
+$ceilingOpenCensus = $null
+$ceilingRefDate = Get-CeilingReferenceDate
+if ($null -ne $ceilingRefDate) {
+    try {
+        $ceilingOpenCensus = Get-GrainTreeCensus -LedgerPath $grainLedgerPath -From $ceilingRefDate -Max $MaxGrainTrees
+    } catch {
+        $ceilingOpenCensus = $null
+    }
+}
+$ceilingCountText = if ($null -ne $ceilingOpenCensus -and $ceilingOpenCensus.State -ne 'blind') {
+    "{0}/{1}" -f $ceilingOpenCensus.Count, $ceilingOpenCensus.Max
+} else {
+    "?/{0}" -f $MaxGrainTrees
+}
+Write-FeederLog -Level 'INFO' -Text ("Vibe-Feeder tick (DryRun=$DryRun) — plafond de stock : {0} arbre(s) de grain" -f $ceilingCountText)
 
 # Passe land a CHAQUE tick, avant toute garde de dispatch : l'atterrissage des
 # runs passes ne depend pas de la place libre pour un run neuf.
@@ -1096,7 +1123,7 @@ if ($cooldownEnabled) { $cooldownState = Read-CooldownState }
 # aucune creation -- et le tick ne paie pas la garde d'atterrissage d'un grain
 # qu'il ne peut pas creer. La liste des grains fusionnes est au journal (voir
 # Test-GrainTreeCeiling). Registre illisible = plafond aveugle = tick arrete.
-$capState = Test-GrainTreeCeiling -GrainId 'tick'
+$capState = Test-GrainTreeCeiling -GrainId 'tick' -Census $ceilingOpenCensus
 if ($capState -eq 'blind') {
     Write-FeederLog -Level 'ERROR' -Text "plafond de stock aveugle — tick arrete, aucune creation tant que le registre des grains n'est pas lisible"
     exit 1
@@ -1112,11 +1139,21 @@ $queueReread = $false
 for ($pass = 1; $pass -le 3; $pass++) {
     if ($pass -eq 2) {
         if ($DryRun) { break }
-        if (-not (Invoke-QueueRefresh)) { break }
-        # La re-mesure a reecrit la file : les refus de la passe 1 parlent
-        # d'objets peut-etre disparus — seul compte ce que la DERNIERE passe
-        # mesure refuse.
-        $staleRefused = @()
+        if ($capState -eq 'at-cap') {
+            # #5541 (geste ai-01 du 29/12) : au plafond, la re-mesure de la file
+            # n'est PAS relancee — elle re-decoupe le corpus (~60 s) et n'abaisserait
+            # pas le compte d'arbres : au plafond, aucune creation. La passe 3
+            # (auto-guerison) reste possible : elle ne cree pas d'arbre non plus.
+            Write-FeederLog -Level 'INFO' -Text "re-mesure de la file SKIPPEE — plafond de stock atteint : la re-mesure ne cree aucun arbre et ne fait pas baisser le compte"
+            # La file n'a PAS ete reecrite : les refus de la passe 1 ne sont pas
+            # perimes, ils restent pour la passe 3.
+        } else {
+            if (-not (Invoke-QueueRefresh)) { break }
+            # La re-mesure a reecrit la file : les refus de la passe 1 parlent
+            # d'objets peut-etre disparus — seul compte ce que la DERNIERE passe
+            # mesure refuse.
+            $staleRefused = @()
+        }
     }
     if ($pass -eq 3) {
         if ($DryRun) { break }

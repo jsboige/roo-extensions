@@ -60,7 +60,7 @@ Assert-Equal 'la date de reference n est pas calculee' $false ($src -match 'Get-
 $iCap   = $src.IndexOf('Test-GrainTreeCeiling -GrainId $Grain.id')
 $iAdd   = $src.IndexOf('worktree add $wt')
 Assert-Equal 'le plafond precede la creation'      $true ($iCap -gt 0 -and $iAdd -gt 0 -and $iCap -lt $iAdd)
-Assert-Equal 'la liste des fusionnes est ecrite'   $true ($src -match 'grain\(s\) fusionne\(s\) encore present\(s\)')
+Assert-Equal 'la liste des recyclables est ecrite' $true ($src -match 'grain\(s\) recyclable\(s\) avec preuve encore present\(s\)')
 Assert-Equal 'helper absent = fail closed'         $true ($src -match 'helper introuvable')
 
 # ============================================================================
