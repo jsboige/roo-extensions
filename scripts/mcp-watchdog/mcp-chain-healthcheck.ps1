@@ -44,7 +44,7 @@
       - writes outputs/mcp-watchdog/healthcheck-state.json every tick (local heartbeat:
         its mtime proves the probe itself is alive — silence is distinguishable from health)
       - publishes a machine-dashboard note ONLY on: first run (listing applicable vs N/A
-        layers, once), state transition, hourly heartbeat, or ongoing failure
+        layers, once), state transition, daily recap (#5959), or ongoing failure
         (a 15-min messageId bucket, now enforced IN THIS SCRIPT, keeps red notes to
         <= 4/hour — see Publish-HealthNote, #5198)
       - every publish leaves a write verdict in the tick log and keeps the helper's
@@ -60,7 +60,13 @@
     Default: <repo>\outputs\mcp-watchdog\healthcheck-state.json
 
 .PARAMETER HeartbeatMinutes
-    Minimum interval between two GREEN heartbeat notes in -Scheduled mode. Default: 60.
+    Minimum interval between two GREEN notes in -Scheduled mode. Default: 1440
+    (a DAILY recap) — #5959: the hourly GREEN note was 37 of the 47 messages on
+    `machine-myia-web1` (measured 29/12 15:14Z), and the reading depth by
+    default showed nothing but heartbeats. Its reader was the coordinator
+    judging a listener's liveness — and the FILE heartbeat (5 min) already
+    proves that. The dashboard line now carries a daily recap; the STATE
+    TRANSITIONS stay published, and they are what a reader actually needs.
 
 .PARAMETER ToolCallTimeoutSec
     Bound of the real tool call (layer 1b, #5154). The layer reports FAIL when no
@@ -87,7 +93,11 @@ param(
     [switch]$SkipE2E,
     [switch]$Scheduled,
     [string]$StateFile = '',
-    [int]$HeartbeatMinutes = 60,
+    # #5959 — GREEN heartbeat: 60 min -> 1440 min (a daily recap). The reader
+    # of the hourly line was the coordinator's liveness judgement, which the
+    # 5-min FILE heartbeat already proves; the hourly line only filled the
+    # dashboard. The transitions (GREEN<->RED) are still published at once.
+    [int]$HeartbeatMinutes = 1440,
     # #5154: bound of the real tool call (layer 1b). See .PARAMETER above for the budget.
     [int]$ToolCallTimeoutSec = 60,
     # #4897 (c): the watchdog's sk-agent real-call window. Read-only — this script
@@ -514,7 +524,7 @@ function Publish-HealthNote {
         # with it; pwsh 7 answers either way).
         # Ok requires exit -eq 0: without it a successful publish and a failed helper read
         # the same ("exit=" empty), every publish is judged NOT posted and lastNoteTs /
-        # lastNoteId never advance — the hourly heartbeat then stays due on every tick.
+        # lastNoteId never advance — the periodic recap then stays due on every tick.
         try { $null = $proc.Handle } catch { }
         $timedOut = -not $proc.WaitForExit($TimeoutSec * 1000)
         if ($timedOut) { try { $proc.Kill() } catch { } }
@@ -806,7 +816,7 @@ if ($Scheduled) {
     } elseif (-not $prevFirstRun) {
         $publishReason = 'first-run'
         $naTxt = if ($naLayers.Count -gt 0) { " — N/A : $($naLayers -join ', ')" } else { '' }
-        $noteText = "[mcp-chain-healthcheck] installé sur $env:COMPUTERNAME (role: $(if ($IsHostOfBus) {'host-of-bus'} else {'consumer'})) — premier tick : $status$naTxt. Battement 1/h, notes sur transition et panne."
+        $noteText = "[mcp-chain-healthcheck] installé sur $env:COMPUTERNAME (role: $(if ($IsHostOfBus) {'host-of-bus'} else {'consumer'})) — premier tick : $status$naTxt. Récapitulatif quotidien, notes sur transition et panne."
     } elseif ($status -ne $prevStatus) {
         $publishReason = "transition $prevStatus -> $status"
         if ($status -eq 'RED') {
@@ -840,9 +850,14 @@ if ($Scheduled) {
     } elseif (($nowEpoch - $prevNoteTs) -ge ($HeartbeatMinutes * 60)) {
         $publishReason = 'heartbeat'
         # #4897 (c): only GREEN reaches a heartbeat -- every RED tick is already
-        # published by the 'ongoing red' branch above, so the hourly beat can
+        # published by the 'ongoing red' branch above, so the periodic beat can
         # never claim GREEN while the watchdog's window holds a failure.
-        $noteText = "[mcp-chain-healthcheck] battement $env:COMPUTERNAME : GREEN ($($results | Where-Object Status -eq 'OK' | Measure-Object | Select-Object -ExpandProperty Count) couches OK, $($naLayers.Count) N/A). Probe vivante, chaîne locale saine."
+        # #5959 — the periodic GREEN line is a DAILY recap (default 1440 min):
+        # the hourly one filled the dashboard and pushed the lane's own
+        # messages out of the reading depth. The reader named for that line
+        # was the coordinator's liveness judgement — which the 5-min FILE
+        # heartbeat already carries.
+        $noteText = "[mcp-chain-healthcheck] récapitulatif quotidien $env:COMPUTERNAME : GREEN ($($results | Where-Object Status -eq 'OK' | Measure-Object | Select-Object -ExpandProperty Count) couches OK, $($naLayers.Count) N/A). Probe vivante, chaîne locale saine."
     }
 
     if ($noteText) {
