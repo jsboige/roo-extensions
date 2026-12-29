@@ -115,7 +115,8 @@ spec.loader.exec_module(module)
 # Un test ne lit JAMAIS la config reelle du siege (#4901).
 module.read_hkcu_env_pointer = lambda: None
 module.ORGAN_ENV_FILE = sys.argv[2]
-module.ring_author = lambda cwd=None: {"machineId": "lane-test", "workspace": "ws"}
+# #5232 seat-pass : l'auteur de la sonnerie se donne en argument explicite
+# (`--author lane-test:ws`, ajoute par run_organ) — plus de deduction du cwd.
 
 
 def transport(arguments, url, bearer, timeout=10.0, client=None, **_kw):
@@ -166,7 +167,7 @@ class WitnessLine(unittest.TestCase):
                 str(self.root / "no-seat-default.env"), transport_result,
                 "--dashboard-file", str(self.dashboard(lanes)),
                 "--now", NOW, "--ring", "--ring-bearer", "bearer-test",
-                "--env-file", "", *extra]
+                "--author", "lane-test:ws", "--env-file", "", *extra]
         proc = subprocess.run(
             argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             cwd=str(self.root), env=env, timeout=120)

@@ -69,9 +69,11 @@ mémoire de l'agent qui l'avait posée.
 ## L'organe : `scripts/diagnostic/check-degraded-escalations.py`
 
 ```bash
-python scripts/diagnostic/check-degraded-escalations.py                # commande canonique : store PG, bearer lu automatiquement
+python scripts/diagnostic/check-degraded-escalations.py                # commande canonique : store PG, bearer lu automatiquement ; --author <machine:workspace> signe la passe et sa sonnerie
+python scripts/diagnostic/check-degraded-escalations.py --author myia-po-2028:roo-extensions   # lane qui fait la passe ET signe la sonnerie ; jamais déduite du répertoire courant (#5232)
 python scripts/diagnostic/check-degraded-escalations.py --json
 python scripts/diagnostic/check-degraded-escalations.py --ring         # sonnerie ASK-USER sur le global — tout siège équipé du bearer, une seule entrée par lot et par jour
+python scripts/diagnostic/check-degraded-escalations.py --force        # passe neuve malgré une passe du siège vieille de moins de 24 h (#5232 seat-pass)
 python scripts/diagnostic/check-degraded-escalations.py --dashboard-file <copie.md>   # rejeu forensic
 python scripts/diagnostic/check-degraded-escalations.py --env-file <chemin>   # autre fichier CLE=valeur (vide = aucun)
 python scripts/diagnostic/check-degraded-escalations.py --selftest
@@ -129,6 +131,41 @@ optionnelle ; `--no-lock` / `ORGAN_LOCK=0` désactivent ; le rejeu
 `--dashboard-file`, `--selftest` et `-h/--help` ne verrouillent pas (#5258 :
 `parse_args` vivant dans `main`, l'aide était derrière le verrou et un `--help`
 sous verrou tenu rendait `4` au lieu de `0`).
+
+**#5232 seat-pass — une passe complète par siège et par 24 h.** Le texte de la
+règle « chaque lane, à chaque cycle » ne change pas : l'appel reste, il devient
+bon marché. L'organe retient le résultat de la **dernière passe complète du
+siège** dans un fichier **à côté de son verrou**
+(`check-degraded-escalations.<siège>.last-pass.json`, même dossier, donc
+déplacé par `$ORGAN_LOCK_DIR` avec lui). Une passe demandée **moins de 24 h**
+après une passe complète rend ce résultat **sans lire le magasin et sans
+prendre le verrou** (deux lanes du même siège à moins d'une heure d'intervalle :
+la deuxième répond en moins de 5 s). Le rendu **dit toujours** l'heure de la
+mesure, la lane qui l'a faite et le code de sortie — en-tête et pied de sortie
+`[organ] RESULTAT EN MEMOIRE — mesure du <UTC> par <lane> (il y a …), sortie
+<N> — PAS une mesure du moment ; passe neuve : --force`, ligne stderr
+`resultat en memoire …`, et en `--json` un bloc `memo` (`served: "stored"`,
+`measured_at`, `measured_lane`, `seat`, `exit`, `age_s`, `ring`, `note`). Un
+résultat servi depuis la mémoire **n'est jamais une mesure du moment** : son
+code de sortie est celui de la mesure stockée.
+
+- **Seules les passes complètes sont retenues** : source store, sans `--lane`,
+  `--now`, `--dashboard-file` ni `--no-lock`, sans erreur, non dégradée, et
+  sortie `0`, `2` ou `3` (jamais `1`). Une passe en erreur d'instrument, un
+  rejeu ou une mesure dégradée **n'écrivent rien** et ne lisent rien.
+- **`--force`** refait une passe neuve (coordinateur, ou après une réparation) ;
+  `--lane` et `--now` passent par le verrou et `main` comme avant.
+- **`--ring` n'est servi par la mémoire que si la passe stockée a déjà traité la
+  sonnerie** (`posted`, `deduplicated`, `muted`, ou sortie différente de `2`) ;
+  sinon la passe est **refaite** avec `--ring` — une sonnerie par jour, signée.
+  La mémoire consigne l'issue (`ring.outcome`).
+- **L'auteur de la sonnerie est explicite** : `--author machine:workspace` (ou
+  `--lane`) ; l'organe ne le déduit **plus** du répertoire courant. Un `--author`
+  mal formé sort **`1`** avant toute passe et toute sonnerie ; sans argument
+  explicite, l'auteur reste vide, stderr l'avertit, et le dashboard estampille
+  du défaut de son hôte (le dashboard global nomme la lane fautive).
+- Suites : `scripts/testing/python/test_degraded_escalations_seat_pass.py`
+  (dont deux processus du même siège — critère de fermeture).
 
 Défauts : **2 cycles × 12 h** = 24 h, la cadence des **exécuteurs** de la flotte
 (deux passes par jour, mandat user du 24/12 ; heures par poste : skill `executor`). Les deux écarts, 10 h et
@@ -597,11 +634,14 @@ La forme nouvelle :
   laissait trois lanes au débord (3 997 octets, 23 nommées).
 - **La liste détaillée reste hors de `global`** : la sortie de l'organe (une
   ligne par escalade, `A-PART` compris ; `--json` : une entrée par escalade).
-- **La sonnerie est signée de la lane qui sonne** : `publish_ring` passe
-  `author = {machineId, workspace}`, le workspace lu du checkout principal
-  (jamais d'un worktree). Nom de machine absent ou dossier hors de tout dépôt :
-  pas de champ, avertissement sur stderr, et le dashboard estampille du défaut
-  de son hôte.
+- **La sonnerie est signée par un argument explicite (#5232)** : `publish_ring`
+  passe `author = {machineId, workspace}` pris de `--author machine:workspace`
+  (ou de `--lane machine:workspace`). L'organe ne le déduit **plus** du
+  répertoire courant ni d'un checkout : un auteur choisi par le cwd signait de
+  la mauvaise lane dès qu'on lançait l'organe depuis un worktree ou un autre
+  dossier. Sans argument explicite : pas de champ, avertissement sur stderr
+  (nommant le remède `--author machine:workspace`), et le dashboard estampille
+  du défaut de son hôte. `--author` mal formé sort `1` avant toute passe.
 - **Un auteur refusé ne tait pas la sonnerie** (mesure web2 04/12) : le process
   RSM qui sert l'appel refuse un `author` d'une machine qu'il ne possède pas et
   qui n'est pas dans sa liste `ROOSYNC_TRUSTED_CALLER_IDS`

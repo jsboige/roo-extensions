@@ -732,28 +732,34 @@ class _GitSeat(unittest.TestCase):
 
 
 class RingAuthor(_GitSeat):
-    """`ring_author` : la machine, et le checkout principal -- un worktree
-    n'est pas un workspace (#4122)."""
+    """#5232 seat-pass — l'auteur de la sonnerie vient d'un ARGUMENT EXPLICITE
+    (`--author`, sinon `--lane`), jamais du repertoire courant."""
 
-    def test_machine_and_main_checkout(self):
-        main = self.repository()
-        self.assertEqual(cde.ring_author(cwd=str(main)),
-                         {"machineId": "myia-po-2028", "workspace": "ws-demo"})
+    def test_explicit_author_is_parsed(self):
+        self.assertEqual(cde.parse_ring_author("myia-po-2028:roo-extensions"),
+                         {"machineId": "myia-po-2028",
+                          "workspace": "roo-extensions"})
+        self.assertEqual(cde.parse_ring_author("MYIA-PO-2028 | CoursIA"),
+                         {"machineId": "myia-po-2028", "workspace": "CoursIA"})
+        self.assertEqual(cde.ring_author("a:ws"),
+                         {"machineId": "a", "workspace": "ws"})
+        # --author l'emporte sur --lane ; sans --author, la lane filtree signe.
+        self.assertEqual(cde.ring_author("a:ws", "b:ws2"),
+                         {"machineId": "a", "workspace": "ws"})
+        self.assertEqual(cde.ring_author(None, "b:ws2"),
+                         {"machineId": "b", "workspace": "ws2"})
+        for bad in ("", "   ", "no-colon", ":ws", "machine:", "|ws", "machine|"):
+            self.assertIsNone(cde.parse_ring_author(bad), repr(bad))
 
-    def test_a_worktree_is_not_a_workspace(self):
+    def test_no_explicit_argument_gives_no_author_even_inside_a_repository(self):
+        # Temoin de l'ancien defaut : le cwd est un depot git nomme ws-demo —
+        # l'organe ne le lit plus. Sans argument, pas d'auteur.
         main = self.repository()
-        self.git("worktree", "add", "-b", "wt/x", str(self.root / "wt-x"), cwd=main)
-        self.assertEqual(cde.ring_author(cwd=str(self.root / "wt-x")),
-                         {"machineId": "myia-po-2028", "workspace": "ws-demo"})
-
-    def test_no_repository_or_no_machine_name_gives_no_author(self):
-        plain = self.root / "plain"
-        plain.mkdir()
-        self.assertIsNone(cde.ring_author(cwd=str(plain)))
-        self.assertIsNone(cde.ring_author(cwd=str(self.root / "absent")))
-        main = self.repository()
-        with mock.patch.dict(os.environ, {"COMPUTERNAME": "", "HOSTNAME": ""}):
-            self.assertIsNone(cde.ring_author(cwd=str(main)))
+        previous = os.getcwd()
+        os.chdir(main)
+        self.addCleanup(os.chdir, previous)
+        self.assertIsNone(cde.ring_author())
+        self.assertIsNone(cde.ring_author(None, None))
 
 
 class MainSignsTheRing(_GitSeat):
@@ -770,7 +776,7 @@ class MainSignsTheRing(_GitSeat):
             self.addCleanup(patcher.stop)
         os.environ.pop(cde.ORGAN_ENV_POINTER, None)
 
-    def ring_main(self, cwd):
+    def ring_main(self, cwd, *extra):
         dashboard = Path(cwd) / "escalation.md"
         dashboard.write_text(
             "### [2026-11-03T00:00:00.000Z] a|ws\n\n[DEGRADED] mcp muet\n",
@@ -790,25 +796,34 @@ class MainSignsTheRing(_GitSeat):
                 contextlib.redirect_stderr(err):
             code = cde.main(["--dashboard-file", str(dashboard), "--now", NOW,
                              "--ring", "--ring-bearer", "test-bearer",
-                             "--env-file", ""])
+                             "--env-file", "", *extra])
         return code, calls, err.getvalue()
 
-    def test_the_ring_is_signed_with_the_lane_that_runs_the_organ(self):
-        code, calls, err = self.ring_main(self.repository())
+    def test_the_ring_is_signed_with_the_explicit_author(self):
+        # #5232 seat-pass : l'auteur se donne en argument ; le cwd est un depot
+        # git (ws-demo) et n'est PAS lu — c'est l'argument qui signe.
+        code, calls, err = self.ring_main(
+            self.repository(), "--author", "myia-po-2028:roo-extensions")
         self.assertEqual(code, 2, err)
         self.assertEqual(calls[0]["author"],
-                         {"machineId": "myia-po-2028", "workspace": "ws-demo"})
+                         {"machineId": "myia-po-2028",
+                          "workspace": "roo-extensions"})
         self.assertNotIn("auteur de la sonnerie non resolu", err)
 
-    def test_an_unresolved_author_is_announced_not_invented(self):
-        plain = self.root / "plain"
-        plain.mkdir()
-        code, calls, err = self.ring_main(plain)
+    def test_without_explicit_author_the_cwd_is_not_read(self):
+        # Meme cwd = depot git ws-demo : sans argument, aucun auteur n'est
+        # invente — pas de champ, WARNING qui nomme le remede.
+        code, calls, err = self.ring_main(self.repository())
         self.assertEqual(code, 2, err)
-        # Pas de champ : l'estampille par defaut de l'hote, comme avant -- et
-        # la lane le voit au lieu de croire a une signature juste.
         self.assertNotIn("author", calls[0])
         self.assertIn("auteur de la sonnerie non resolu", err)
+        self.assertIn("--author machine:workspace", err)
+
+    def test_an_invalid_explicit_author_refuses_the_pass(self):
+        code, calls, err = self.ring_main(self.repository(), "--author", "pas-une-lane")
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [])
+        self.assertIn("--author invalide", err)
 
 
 class OrganStdoutKeepsTheDetail(unittest.TestCase):

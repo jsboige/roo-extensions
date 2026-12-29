@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.11.0 (#5235, #5134, #4517) · **MAJ :** 2026-12-25
+**Version :** 1.12.0 (#5232, #5235, #5134, #4517) · **MAJ :** 2026-12-29
 **Règle globale**, déployée par `Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ## Les cinq règles
@@ -15,7 +15,7 @@
 
 ## L'organe
 
-`scripts/diagnostic/check-degraded-escalations.py`, **chaque lane, à chaque cycle**, **depuis la racine d'un checkout roo-extensions** (chemin relatif : **fichier introuvable = mauvais répertoire**) ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1.
+`scripts/diagnostic/check-degraded-escalations.py`, **chaque lane, à chaque cycle**, **depuis la racine d'un checkout roo-extensions** (chemin relatif : **fichier introuvable = mauvais répertoire**) ; `--author machine:workspace` = lane qui fait la passe et signe la sonnerie (jamais déduite du répertoire courant) ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1 ; `--force` = passe neuve (par défaut le résultat d'une passe du siège vieille de moins de 24 h est rendu depuis la mémoire, en le disant : heure, lane, code de sortie, « pas une mesure du moment » ; #5232).
 
 Lancement : **arrière-plan**, ≥ **3 600 000 ms**, sortie **fichier**, **sans tube**.
 
