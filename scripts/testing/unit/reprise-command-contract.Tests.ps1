@@ -79,6 +79,14 @@
 #      cut 2, claudish, 2026-12-28): the seat never loads the conversation_browser
 #      schema; it hands the brief of section 2 to the sub-agent, which makes
 #      the read. A mutant proves the clause goes red without it.
+#  14. A seat without a claudish checkout (#5924, 2026-12-29, decision (b) of
+#      myia-ai-01): web1 and web2 hold no claudish checkout, so the organ named
+#      in section 2 cannot run there. Next to that organ, the command points to
+#      section 0: exit 3, or no claudish checkout, the session running /reprise
+#      is the seat, nothing to escalate (section 0 already says the seat, its
+#      cron and its [REPRISE]; the reference page keeps the wording). Two parts,
+#      one mutant each: 'no claudish checkout' sends to section 0, and 'nothing
+#      to escalate'.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -370,6 +378,23 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             }
             if ($s5n -notmatch 'o. la derni.re t.che s..tait arr.t.e : le dernier geste sans suite, nomm.\.') {
                 $findings += 'previous end: the closing report must name where the last task had stopped (the last gesture without a follow-up)'
+            }
+
+            # Point 14: a seat without a claudish checkout (#5924). The organ
+            # named in section 2 needs a claudish checkout; web1 and web2 hold
+            # none, so next to that organ the command points to section 0. Each
+            # part is a finding of its own: half a pointer is not a seat
+            # established.
+            $seatParts = @(
+                @{ Part = 'pas de checkout `<claudish>` : .0'; Why = 'no claudish checkout sends the seat to section 0' }
+                @{ Part = 'rien . escalader'; Why = 'nothing to escalate' }
+            )
+            $iSeat = 0
+            foreach ($seatPart in $seatParts) {
+                $iSeat++
+                if ($s2n -notmatch $seatPart.Part) {
+                    $findings += "seat without claudish ($iSeat/2): $($seatPart.Why) -- a part of the sentence is missing"
+                }
             }
 
             return $findings
@@ -792,6 +817,16 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         @{ N = 43; Clause = 'the partial list'; Find = ', `pg_tier` incomplet'; Expected = 'a partial list \(pg_tier\) is not named' }
         @{ N = 44; Clause = 'telling the user'; Find = ' et dit au user'; Expected = 'the user is not told' }
         @{ N = 45; Clause = 'the ban on copying the ai-01 line'; Find = ', ne pas la recopier'; Expected = 'without the ban on copying it' }
+    ) {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find $Find -Put ''
+        $findings = @(Get-RepriseContractFindings -Text $mutant)
+        $findings.Count | Should -Be 1 -Because ($findings -join '; ')
+        $findings[0] | Should -Match $Expected
+    }
+
+    It 'MUTANT <N>: a part of the pointer for a seat without claudish leaves the command (#5924)' -ForEach @(
+        @{ N = 47; Clause = 'the claudish checkout'; Find = 'pas de checkout `<claudish>`'; Expected = 'seat without claudish \(1/2\)' }
+        @{ N = 48; Clause = 'nothing to escalate'; Find = 'rien . escalader'; Expected = 'seat without claudish \(2/2\)' }
     ) {
         $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find $Find -Put ''
         $findings = @(Get-RepriseContractFindings -Text $mutant)

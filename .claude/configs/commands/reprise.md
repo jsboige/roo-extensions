@@ -11,7 +11,7 @@ Mesures et mandats : `docs/harness/reference/reprise-command.md` (roo-extensions
 ## 0. Le siège
 
 **La session qui exécute `/reprise` est le siège** : elle reprend tous les mandats de la lane et arme
-sans attendre l'ancienne session, même derrière un verrou ou un cron ancien. Son premier post
+sans attendre l'ancienne session. Son premier post
 `workspace` est `[REPRISE] session=<id8>` (`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript),
 posté **une fois que `CronList` montre son cron armé** : ce post fait céder l'ancienne (1.2).
 Une session rendue (`/handover`) à qui le user tape `/reprise` redevient le siège ; un `/reprise`
@@ -89,7 +89,7 @@ ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **in
 **avec sa cause**, ne jamais conclure « rien d'entamé ».
 
 `python <claudish>/scripts/seat-takeover.py --workspace <dossier> --me <id de session>` nomme le siège
-(`SEAT`) et qui cède (`CEDE`) ; exit 3 : §0.
+(`SEAT`) et qui cède (`CEDE`) ; exit 3, ou pas de checkout `<claudish>` : §0, rien à escalader.
 
 1. Dashboard workspace `section:"all"` : le **dernier message de MA lane** (machine + workspace).
 2. `MEMORY.md` + la fiche de reprise : les `WAIT_FOR` / `RESUME_WHEN` posés.
