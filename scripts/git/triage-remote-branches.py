@@ -1,0 +1,546 @@
+#!/usr/bin/env python3
+"""
+triage-remote-branches.py - Classe les branches distantes d'un depot GitHub par leur PR (#5947).
+
+Usage :
+    python scripts/git/triage-remote-branches.py --repo OWNER/NAME
+    python scripts/git/triage-remote-branches.py --repo OWNER/NAME --manifest FILE
+    python scripts/git/triage-remote-branches.py --repo OWNER/NAME --keep 'release/*' --keep main
+    python scripts/git/triage-remote-branches.py --repo OWNER/NAME --apply --bundle-dir DIR
+
+LECTURE SEULE PAR DEFAUT : sans --apply, aucun appel d'ecriture n'est emis et
+rien n'est ecrit hors du manifeste demande. --apply ne supprime QUE la classe
+DELIVERED, et seulement apres un bundle `git bundle verify` REUSSI et une
+relecture du tip distant, identique a celui qui a ete lu.
+
+Classes (#5400), premier motif gagne :
+    PROTECTED  la branche par defaut, ou un nom couvert par --keep
+    OPEN       une PR ouverte sur cette branche
+    MIRROR     le depot est un fork et la meme branche existe amont au meme tip
+    DELIVERED  une PR fusionnee dont la TETE est exactement ce tip
+    MOVED      une PR fusionnee, mais le tip a bouge depuis : jamais supprime
+    CLOSED     une PR fermee sans fusion (lecture seule)
+    NO-PR      aucune PR (lecture seule)
+
+Ce qui n'a pas pu etre lu est NOMME, et le code de sortie n'est alors pas un
+succes (exit 2) : un instrument muet ne vaut pas un depot vide. Une
+suppression refusee est nommee aussi (exit 3).
+
+Lecture : GraphQL, pages de 100 branches ; `associatedPullRequests` donne l'etat
+et la tete en un appel. 5 000 branches coutent une quarantaine de requetes.
+"""
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+
+ISSUE = "#5947"
+CAMPAIGN = "#5400"
+
+CLASS_PROTECTED = "PROTECTED"
+CLASS_OPEN = "OPEN"
+CLASS_MIRROR = "MIRROR"
+CLASS_DELIVERED = "DELIVERED"
+CLASS_MOVED = "MOVED"
+CLASS_CLOSED = "CLOSED"
+CLASS_NO_PR = "NO-PR"
+
+ALL_CLASSES = [
+    CLASS_PROTECTED, CLASS_OPEN, CLASS_MIRROR, CLASS_DELIVERED,
+    CLASS_MOVED, CLASS_CLOSED, CLASS_NO_PR,
+]
+
+EXIT_OK = 0
+EXIT_USAGE = 1
+EXIT_UNREADABLE = 2
+EXIT_APPLY_INCOMPLETE = 3
+
+PAGE_SIZE = 100
+PR_PAGE = 10
+PR_PAGE_DEEP = 50
+
+BRANCH_QUERY = """
+query($owner:String!,$name:String!,$after:String){
+  repository(owner:$owner,name:$name){
+    defaultBranchRef{name}
+    isFork
+    parent{nameWithOwner}
+    refs(refPrefix:"refs/heads/",first:%d,after:$after){
+      nodes{
+        name
+        target{... on Commit{oid}}
+        associatedPullRequests(first:%d){totalCount nodes{number state merged headRefOid headRefName}}
+      }
+      pageInfo{hasNextPage endCursor}
+    }
+  }
+}
+""" % (PAGE_SIZE, PR_PAGE)
+
+UPSTREAM_QUERY = """
+query($owner:String!,$name:String!,$after:String){
+  repository(owner:$owner,name:$name){
+    refs(refPrefix:"refs/heads/",first:%d,after:$after){
+      nodes{name target{... on Commit{oid}}}
+      pageInfo{hasNextPage endCursor}
+    }
+  }
+}
+""" % PAGE_SIZE
+
+DEEP_PR_QUERY = """
+query($owner:String!,$name:String!,$branch:String!){
+  repository(owner:$owner,name:$name){
+    ref(qualifiedName:$branch){
+      associatedPullRequests(first:%d){totalCount nodes{number state merged headRefOid headRefName}}
+    }
+  }
+}
+""" % PR_PAGE_DEEP
+
+CURSOR_RE = re.compile(r"^[A-Za-z0-9+/=_-]{1,512}$")
+
+
+class GhError(RuntimeError):
+    """Panne d'instrument : sortie non-JSON, code != 0, timeout."""
+
+
+class PullRequest:
+    """PR associee a une branche : etat, tete, numero."""
+
+    def __init__(self, number, state, merged, head_ref_oid, head_ref_name):
+        self.number = number
+        self.state = state
+        self.merged = bool(merged)
+        self.head_ref_oid = head_ref_oid or ""
+        self.head_ref_name = head_ref_name or ""
+
+
+class Branch:
+    """Branche distante : nom, tip, PRs associees."""
+
+    def __init__(self, name, tip, prs=None):
+        self.name = name
+        self.tip = tip
+        self.prs = prs or []
+
+
+class RepoMeta:
+    """Ce que le depot dit de lui-meme : branche par defaut, fork, parent."""
+
+    def __init__(self, default_branch="", is_fork=False, parent=""):
+        self.default_branch = default_branch
+        self.is_fork = is_fork
+        self.parent = parent
+
+
+class Row:
+    """Une ligne du manifeste : nom, tip, PR, classe, preuve."""
+
+    def __init__(self, name, tip, pull_request, klass, proof):
+        self.name = name
+        self.tip = tip
+        self.pull_request = pull_request
+        self.klass = klass
+        self.proof = proof
+
+    def as_line(self):
+        return "\t".join([
+            self.name,
+            self.tip,
+            "" if self.pull_request is None else str(self.pull_request),
+            self.klass,
+            self.proof,
+        ])
+
+
+def run_gh(args, timeout=120):
+    """`gh api ...` -> JSON parse. Toute panne devient GhError."""
+    cmd = ["gh", "api"] + list(args)
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, check=False, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
+    except subprocess.TimeoutExpired as e:
+        raise GhError("timeout apres %ss sur %s" % (timeout, " ".join(cmd))) from e
+    if result.returncode != 0:
+        stderr = (result.stderr or "").strip().splitlines()
+        tail = stderr[-1] if stderr else ""
+        raise GhError("exit %d: %s" % (result.returncode, tail))
+    try:
+        return json.loads(result.stdout or "{}")
+    except json.JSONDecodeError as e:
+        raise GhError("reponse non-JSON: %s" % e) from e
+
+
+def _pr_from_node(node):
+    return PullRequest(
+        node.get("number"),
+        node.get("state") or "",
+        node.get("merged"),
+        node.get("headRefOid"),
+        node.get("headRefName"),
+    )
+
+
+def _graphql(query, variables):
+    """Une requete GraphQL. `variables` : dict de valeurs String."""
+    args = ["graphql", "-f", "query=" + query]
+    for key, value in variables.items():
+        if value is None:
+            continue
+        args += ["-f", "%s=%s" % (key, value)]
+    payload = run_gh(args)
+    if payload.get("errors"):
+        first = payload["errors"][0]
+        raise GhError("GraphQL: %s" % (first.get("message") or first))
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise GhError("GraphQL: reponse sans donnees")
+    return data
+
+
+def _split_repo(repo):
+    if "/" not in repo:
+        raise GhError("repo illisible: %s (attendu OWNER/NAME)" % repo)
+    owner, name = repo.split("/", 1)
+    if not owner or not name:
+        raise GhError("repo illisible: %s (attendu OWNER/NAME)" % repo)
+    return owner, name
+
+
+def read_branches(repo):
+    """Lit toutes les branches (pages de 100) et les PRs associees.
+
+    Retourne (RepoMeta, [Branch], [noms illisibles]).
+    """
+    owner, name = _split_repo(repo)
+    meta = RepoMeta()
+    branches = []
+    unreadable = []
+    cursor = None
+    first = True
+    while True:
+        variables = {"owner": owner, "name": name, "after": cursor}
+        try:
+            data = _graphql(BRANCH_QUERY, variables)
+        except GhError as e:
+            unreadable.append("page %s: %s" % ("1" if first else "cursor=%s" % cursor, e))
+            break
+        repository = (data.get("repository") or {})
+        if first:
+            default_ref = repository.get("defaultBranchRef") or {}
+            meta.default_branch = default_ref.get("name") or ""
+            meta.is_fork = bool(repository.get("isFork"))
+            parent = repository.get("parent") or {}
+            meta.parent = parent.get("nameWithOwner") or ""
+        refs = repository.get("refs") or {}
+        for node in refs.get("nodes") or []:
+            target = node.get("target") or {}
+            tip = target.get("oid") or ""
+            associated = node.get("associatedPullRequests") or {}
+            prs = [_pr_from_node(n) for n in associated.get("nodes") or []]
+            branch = Branch(node.get("name") or "", tip, prs)
+            if (associated.get("totalCount") or 0) > PR_PAGE:
+                _deep_prs(repo, branch, unreadable)
+            branches.append(branch)
+        page_info = refs.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            break
+        cursor = page_info.get("endCursor") or ""
+        first = False
+        if not cursor or not CURSOR_RE.match(cursor):
+            unreadable.append("curseur de page illisible: %r" % cursor)
+            break
+    return meta, branches, unreadable
+
+
+def _deep_prs(repo, branch, unreadable):
+    """Relit les PRs d'une branche qui en a plus que la page : si le compte
+    reste au-dela de la page profonde, la branche est nommee illisible."""
+    owner, name = _split_repo(repo)
+    try:
+        data = _graphql(DEEP_PR_QUERY, {
+            "owner": owner, "name": name,
+            "branch": "refs/heads/" + branch.name,
+        })
+    except GhError as e:
+        unreadable.append("PRs de %s: %s" % (branch.name, e))
+        return
+    repository = data.get("repository") or {}
+    ref = repository.get("ref") or {}
+    associated = ref.get("associatedPullRequests") or {}
+    if (associated.get("totalCount") or 0) > PR_PAGE_DEEP:
+        unreadable.append("PRs de %s: plus de %d PRs associees" % (branch.name, PR_PAGE_DEEP))
+        return
+    branch.prs = [_pr_from_node(n) for n in associated.get("nodes") or []]
+
+
+def read_upstream(parent):
+    """Tips des branches du depot amont (pour la classe MIRROR)."""
+    owner, name = _split_repo(parent)
+    tips = {}
+    cursor = None
+    first = True
+    while True:
+        try:
+            data = _graphql(UPSTREAM_QUERY, {"owner": owner, "name": name, "after": cursor})
+        except GhError as e:
+            raise GhError("amont %s: %s" % (parent, e)) from e
+        repository = data.get("repository") or {}
+        refs = repository.get("refs") or {}
+        for node in refs.get("nodes") or []:
+            target = node.get("target") or {}
+            tips[node.get("name") or ""] = target.get("oid") or ""
+        page_info = refs.get("pageInfo") or {}
+        if not page_info.get("hasNextPage"):
+            break
+        cursor = page_info.get("endCursor") or ""
+        first = False
+        if not cursor or not CURSOR_RE.match(cursor):
+            raise GhError("amont %s: curseur de page illisible" % parent)
+    return tips
+
+
+def classify_branch(branch, meta, keep_patterns=None, upstream_tips=None):
+    """Classe une branche. Retourne (classe, preuve, numero de PR ou None).
+
+    Premier motif gagne : PROTECTED, OPEN, MIRROR, DELIVERED, MOVED, CLOSED,
+    NO-PR. Une PR fusionnee dont la tete n'est plus le tip du moment est
+    MOVED : elle n'est jamais supprimee.
+    """
+    keep_patterns = keep_patterns or []
+    upstream_tips = upstream_tips or {}
+
+    if branch.name == meta.default_branch:
+        return CLASS_PROTECTED, "default branch", None
+    for pattern in keep_patterns:
+        if fnmatch.fnmatch(branch.name, pattern):
+            return CLASS_PROTECTED, "keep:%s" % pattern, None
+
+    for pr in branch.prs:
+        if pr.state == "OPEN":
+            return CLASS_OPEN, "pr#%s OPEN" % pr.number, pr.number
+
+    if meta.is_fork and upstream_tips.get(branch.name) == branch.tip and branch.tip:
+        return CLASS_MIRROR, "mirror of %s@%s" % (meta.parent, branch.name), None
+
+    merged = [pr for pr in branch.prs if pr.state == "MERGED" or pr.merged]
+    for pr in merged:
+        if pr.head_ref_oid and pr.head_ref_oid == branch.tip:
+            return CLASS_DELIVERED, "pr#%s merged head=%s" % (pr.number, pr.head_ref_oid), pr.number
+    if merged:
+        pr = merged[0]
+        return CLASS_MOVED, "pr#%s merged head=%s tip=%s" % (pr.number, pr.head_ref_oid or "?", branch.tip), pr.number
+
+    for pr in branch.prs:
+        if pr.state == "CLOSED" and not pr.merged:
+            return CLASS_CLOSED, "pr#%s closed without merge" % pr.number, pr.number
+
+    return CLASS_NO_PR, "no pull request", None
+
+
+def read_ref_tip(repo, branch):
+    """Tip distant courant d'une branche (relecture avant suppression)."""
+    owner, name = _split_repo(repo)
+    payload = run_gh(["repos/%s/%s/git/ref/heads/%s" % (owner, name, branch)])
+    obj = payload.get("object") or {}
+    return obj.get("sha") or ""
+
+
+def delete_ref(repo, branch):
+    """Supprime la branche distante. Retourne (ok, message)."""
+    owner, name = _split_repo(repo)
+    try:
+        run_gh(["-X", "DELETE", "repos/%s/%s/git/refs/heads/%s" % (owner, name, branch)])
+    except GhError as e:
+        return False, str(e)
+    return True, "deleted"
+
+
+def run_git(args, local_repo=".", timeout=300):
+    """git -C <local_repo> ... -> (code, stdout, stderr)."""
+    cmd = ["git"]
+    if local_repo:
+        cmd += ["-C", local_repo]
+    cmd += list(args)
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, check=False, timeout=timeout,
+            encoding="utf-8", errors="replace",
+        )
+    except subprocess.TimeoutExpired as e:
+        return 124, "", "timeout apres %ss" % timeout
+    return result.returncode, result.stdout or "", result.stderr or ""
+
+
+def bundle_path(bundle_dir, branch):
+    """Nom de bundle stable et sans caractere interdit pour une branche."""
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", branch)
+    return os.path.join(bundle_dir, "%s.bundle" % safe)
+
+
+def prepare_bundle(row, bundle_dir, local_repo, remote):
+    """Fabrique et VERIFIE le bundle de la branche. Retourne (ok, chemin, motif).
+
+    Aucun bundle qui ne passe pas `git bundle verify` n'est renvoye comme
+    bon : la suppression est refusee dans ce cas (test de l'issue).
+    """
+    path = bundle_path(bundle_dir, row.name)
+    fetch_ref = "refs/triage/%s" % row.name
+    code, _out, err = run_git(
+        ["fetch", "--no-tags", remote, "+refs/heads/%s:%s" % (row.name, fetch_ref)], local_repo)
+    if code != 0:
+        return False, path, "fetch refuse: %s" % (err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
+    code, _out, err = run_git(["bundle", "create", path, fetch_ref], local_repo)
+    if code != 0:
+        return False, path, "bundle create refuse: %s" % (err.strip().splitlines()[-1] if err.strip() else "code %d" % code)
+    code, out, err = run_git(["bundle", "verify", path], local_repo)
+    if code != 0:
+        return False, path, "bundle verify refuse: %s" % (err.strip().splitlines()[-1] if err.strip() else out.strip())
+    return True, path, "verified"
+
+
+def apply_deletions(rows, repo, bundle_dir, local_repo=".", remote="origin"):
+    """Supprime les branches DELIVERED, une par une, sous garde.
+
+    Trois gardes, dans cet ordre : bundle verifie, tip distant identique a celui
+    qui a ete lu, puis suppression. Chaque refus est nomme.
+    """
+    results = []
+    for row in rows:
+        if row.klass != CLASS_DELIVERED:
+            continue
+        ok, path, reason = prepare_bundle(row, bundle_dir, local_repo, remote)
+        if not ok:
+            results.append({"branch": row.name, "deleted": False, "reason": reason})
+            continue
+        try:
+            tip = read_ref_tip(repo, row.name)
+        except GhError as e:
+            results.append({"branch": row.name, "deleted": False, "reason": "tip illisible: %s" % e})
+            continue
+        if tip != row.tip:
+            results.append({
+                "branch": row.name, "deleted": False,
+                "reason": "tip deplace (%s lu, %s distant)" % (row.tip, tip),
+            })
+            continue
+        ok, message = delete_ref(repo, row.name)
+        results.append({
+            "branch": row.name, "deleted": ok, "bundle": path,
+            "reason": message if ok else message,
+        })
+    return results
+
+
+def write_manifest(path, rows, unreadable):
+    """Ecrit le manifeste : une ligne par branche (et les noms illisibles)."""
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("# name\ttip\tpull_request\tclass\tproof\n")
+        for row in rows:
+            handle.write(row.as_line() + "\n")
+        for name in unreadable:
+            handle.write("# illisible\t%s\n" % name)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Classe les branches distantes d'un depot par leur PR (%s)." % ISSUE)
+    parser.add_argument("--repo", required=True, help="OWNER/NAME")
+    parser.add_argument("--manifest", help="fichier ou ecrire une ligne par branche")
+    parser.add_argument("--keep", action="append", default=[], metavar="PATTERN",
+                        help="nom de branche protege (motif glob, repetable)")
+    parser.add_argument("--apply", action="store_true",
+                        help="supprimer la classe DELIVERED (lecture seule par defaut)")
+    parser.add_argument("--bundle-dir", help="dossier des bundles (requis avec --apply)")
+    parser.add_argument("--local-repo", default=".", help="clone local utilise pour les bundles")
+    parser.add_argument("--remote", default="origin", help="remote git du clone local")
+    parser.add_argument("--json", action="store_true", help="sortie JSON")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    try:
+        _split_repo(args.repo)
+    except GhError as e:
+        print("[USAGE] %s" % e, file=sys.stderr)
+        return EXIT_USAGE
+    if args.apply and not args.bundle_dir:
+        print("[USAGE] --apply exige --bundle-dir", file=sys.stderr)
+        return EXIT_USAGE
+    if args.apply and not os.path.isdir(args.bundle_dir):
+        print("[USAGE] --bundle-dir absent: %s" % args.bundle_dir, file=sys.stderr)
+        return EXIT_USAGE
+
+    try:
+        meta, branches, unreadable = read_branches(args.repo)
+    except GhError as e:
+        print("[ILLISIBLE] %s: %s" % (args.repo, e), file=sys.stderr)
+        return EXIT_UNREADABLE
+
+    upstream_tips = {}
+    if meta.is_fork and meta.parent:
+        try:
+            upstream_tips = read_upstream(meta.parent)
+        except GhError as e:
+            unreadable.append(str(e))
+
+    rows = []
+    for branch in branches:
+        klass, proof, pull_request = classify_branch(branch, meta, args.keep, upstream_tips)
+        rows.append(Row(branch.name, branch.tip, pull_request, klass, proof))
+
+    counts = {name: 0 for name in ALL_CLASSES}
+    for row in rows:
+        counts[row.klass] = counts.get(row.klass, 0) + 1
+
+    applied = []
+    if args.apply:
+        applied = apply_deletions(rows, args.repo, args.bundle_dir, args.local_repo, args.remote)
+
+    if args.manifest:
+        write_manifest(args.manifest, rows, unreadable)
+
+    if args.json:
+        print(json.dumps({
+            "repo": args.repo,
+            "default_branch": meta.default_branch,
+            "is_fork": meta.is_fork,
+            "parent": meta.parent,
+            "counts": counts,
+            "branches": [
+                {"name": r.name, "tip": r.tip, "pull_request": r.pull_request,
+                 "class": r.klass, "proof": r.proof} for r in rows
+            ],
+            "unreadable": unreadable,
+            "applied": applied,
+        }, ensure_ascii=False, indent=2))
+    else:
+        print("depot %s : %d branches, branche par defaut %s%s" % (
+            args.repo, len(rows), meta.default_branch or "?",
+            ", fork de %s" % meta.parent if meta.parent else ""))
+        for name in ALL_CLASSES:
+            print("  %-10s %d" % (name, counts.get(name, 0)))
+        if args.manifest:
+            print("manifeste : %s" % args.manifest)
+        for entry in applied:
+            print("  %-8s %s (%s)" % (
+                "SUPPRIME" if entry["deleted"] else "REFUSE", entry["branch"], entry["reason"]))
+        for name in unreadable:
+            print("  ILLISIBLE %s" % name, file=sys.stderr)
+
+    if unreadable:
+        return EXIT_UNREADABLE
+    if any(not entry["deleted"] for entry in applied):
+        return EXIT_APPLY_INCOMPLETE
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
