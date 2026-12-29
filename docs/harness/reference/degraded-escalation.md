@@ -58,7 +58,8 @@ mémoire de l'agent qui l'avait posée.
    **Nommer l'escalade quand la lane en a plusieurs** (#4746) : sans portée, un
    `[REPAIRED]` ferme **toutes** les escalades antérieures de la lane ; pour
    n'en fermer qu'une, ajouter une ligne dédiée `scope: <messageId | #NNNN |
-   HH:MMZ>` (ou `portée:`) — la prose ne compte jamais.
+   HH:MMZ>` (ou `portée:`) — la prose ne compte jamais. La même portée écrite
+   juste derrière le jeton est lue aussi (#5874, détail plus bas).
 
 `[DEGRADED]` ≠ `[BLOCKED]` : bloqué = j'attends quelqu'un d'autre ; dégradé =
 **mon** environnement est cassé et je ne produis plus de résultat normal.
@@ -239,6 +240,17 @@ l'escalade reste due au cycle suivant (fail-visible), jamais « tout fermer »
 par défaut — c'est exactement le défaut que #4746 ferme. La seconde passe
 d'archives applique la même règle : une fermeture scopée ne tient pas un
 poste pour clos.
+
+**#5874 — la portée écrite juste derrière le jeton est lue.** `[REPAIRED]
+scope: #32245` (ou `portée:`) ne ferme que ce qu'elle nomme, à trois
+conditions : (1) le marqueur suit **immédiatement** le jeton, avec au plus de
+la ponctuation ou du gras entre les deux ; (2) sa valeur a une forme reconnue
+— une référence d'issue, une heure de pose `HH:MMZ`, ou un `messageId` **seul**
+sur le reste de la ligne ; (3) aucune ligne dédiée n'existe dans le même
+corps, car elle reste prioritaire. Sinon rien ne change : le `[REPAIRED]`
+ferme la lane et l'organe avertit. **Toute la fin de la ligne est lue** :
+`[REPAIRED] scope: #32245 (cf. aussi #31574)` nomme les deux. La ligne dédiée
+reste la forme conseillée.
 
 **#4990 — une portée sans cible le dit.** Fail-visible voulait dire « due au
 cycle suivant » : la lane ne l'apprenait qu'à la sonnerie. Mesuré po-2028
@@ -635,7 +647,7 @@ Deux avertissements de plus ; **aucun code de sortie ne bouge**, rien n'est rouv
 
 | Ligne | Ce qu'elle nomme | Ce que fait la lane |
 |---|---|---|
-| `WARN portee ecrite hors de sa ligne : NON LUE, fermeture de lane — [REPAIRED] <lane> <poste> : « <occurrence> »` (#5756) | un `scope:` / `portée:` écrit **derrière le jeton** (`[REPAIRED] scope: …`). Il n'est **pas lu** : le `[REPAIRED]` redevient une déclaration de lane et ferme **toute** la lane — cas mesuré `myia-po-2025:CoursIA`, 24/12 18:02:05Z : deux escalades fermées pour une voulue | au prochain `[REPAIRED]`, écrire la portée sur **sa ligne** ; une escalade fermée par erreur se repose |
+| `WARN portee ecrite hors de sa ligne : NON LUE, fermeture de lane — [REPAIRED] <lane> <poste> : « <occurrence> »` (#5756) | un `scope:` / `portée:` écrit **derrière le jeton** (`[REPAIRED] scope: …`), avec une valeur que l'organe ne reconnaît pas (#5874 : reconnue, elle est lue). Il n'est **pas lu** : le `[REPAIRED]` redevient une déclaration de lane et ferme **toute** la lane — cas mesuré `myia-po-2025:CoursIA`, 24/12 18:02:05Z : deux escalades fermées pour une voulue | au prochain `[REPAIRED]`, écrire la portée sur **sa ligne** ; une escalade fermée par erreur se repose |
 | `WARN fermeture sans mesure : [REPAIRED] <lane> <poste> a ferme N escalade(s) …` (#5178) | un `[REPAIRED]` qui a fermé sans citer de valeur relevée **après** le geste | écrire une ligne `mesure a <heure UTC> : <valeur>` — exemple : `mesure a 18:05Z : 42/42 sondes OK` |
 
 **Ce qui porte une ligne, ce qui ne porte qu'un compte** (review ai-01 du
@@ -644,7 +656,7 @@ que personne ne peut plus corriger) :
 
 - **Une portée lue fait tomber l'avertissement.** Si le même `[REPAIRED]`
   porte **en outre** une ligne de portée **lue** (`scope: …` seule, indentation
-  ≤ 3 espaces), il **ne ferme pas toute la lane** : l'avertir « ferme toute la
+  ≤ 3 espaces), ou si la portée derrière le jeton est reconnue (#5874), il **ne ferme pas toute la lane** : l'avertir « ferme toute la
   lane » serait **faux**, et la lane qui le croit repose une escalade qui n'a
   pas été fermée. Ces cas sont **comptés à part** (`portee-lue`), sans ligne.
 - **Une seule forme garde sa ligne** : l'écriture **sur la ligne du jeton**
