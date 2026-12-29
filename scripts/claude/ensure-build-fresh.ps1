@@ -966,19 +966,35 @@ function Test-WorkspaceInstallReconcileSafe {
         #    and so does a root entry recorded as a LINK (identity field 4 = 1): the
         #    workspace links are how the workspace resolves, not root-only packages. A root
         #    entry a live host loads at the root keeps the refusal too (#5851): the runtime
-        #    closure of those workspace links, read from the lockfile. And so does a root
+        #    closure of those workspace links, read from the lockfile AND from the
+        #    installed state. And so does a root
         #    entry recorded as a PACKAGE that the lockfile turns into a link (#5850): the
         #    tolerance covers a root package that stays a package, and a change of nature
         #    in either direction is refused -- the link field is read from both the
         #    install record and the lockfile.
+        # The closure a live host loads at the root is the UNION of two closures
+        # (#5851, reliquat (ii) of #4886): the NEW lockfile's, and the INSTALLED
+        # state's. A dependency dropped from a workspace AND from the root leaves
+        # the lockfile's closure -- yet the live host has it loaded and may still
+        # read it. The installed state is read from the root install record
+        # (`node_modules/.package-lock.json`), which npm writes in the same key
+        # namespace and where the workspace entries keep their runtime
+        # dependencies: the same walk, over what is installed rather than over what
+        # is wanted. No root record: nothing is installed at the root, so there is
+        # nothing to keep.
         $hostLoaded = Get-LockfileHostLoadedKeys -Packages $lockPackages
+        if ($null -ne $rootPackages) {
+            foreach ($installedKey in (Get-LockfileHostLoadedKeys -Packages $rootPackages)) {
+                [void]$hostLoaded.Add($installedKey)
+            }
+        }
         foreach ($key in $recorded.Keys) {
             $atRoot = $key.StartsWith('node_modules/', [System.StringComparison]::Ordinal) -and ($recorded[$key].Split('|')[3] -ne '1')
             $tolerated = $atRoot -and (-not $hostLoaded.Contains($key))
             if (-not $lockKeys.Contains($key)) {
                 if ($tolerated) { continue }
                 $why = "npm would REMOVE ${key}: it is installed here and absent from the lockfile."
-                if ($atRoot) { $why += ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile).' }
+                if ($atRoot) { $why += ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile and the installed state).' }
                 return (Deny-Reconcile $why)
             }
             $wanted = Get-PackageIdentity $lockPackages[$key]
@@ -991,7 +1007,7 @@ function Test-WorkspaceInstallReconcileSafe {
                 }
                 if ($tolerated) { continue }
                 $why = "npm would REPLACE ${key}: the installed entry and the lockfile entry differ."
-                if ($atRoot) { $why += ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile).' }
+                if ($atRoot) { $why += ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile and the installed state).' }
                 return (Deny-Reconcile $why)
             }
         }

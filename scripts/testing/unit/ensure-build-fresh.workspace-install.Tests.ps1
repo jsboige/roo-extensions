@@ -756,6 +756,34 @@ function Write-Result {
                 New-FixtureLink (Join-Path $script:root 'node_modules/@vibesync/core') (Join-Path $script:root 'packages/vibesync-core')
                 New-FixtureLink (Join-Path $script:root 'node_modules/ws-server') $script:server
             }
+            # The reconciled root tree of that fixture, as npm writes it: the root record
+            # holds the workspace folders with their runtime dependencies, so the closure a
+            # live host loads can be read from the INSTALLED state alone (#5851, union of
+            # two closures). `node_modules/added` is a root package no workspace declares:
+            # no live host loads it.
+            function Add-HostClosureRootWithWorkspaces {
+                Write-FixtureJson (Join-Path $script:root 'node_modules/.package-lock.json') ('{"name":"ws","lockfileVersion":3,"packages":{"":{"name":"ws"},' +
+                    '"packages/vibesync-core":{"name":"@vibesync/core","version":"0.1.0","dependencies":{"openai":"^4.104.0"}},' +
+                    '"server":{"name":"server","version":"0.0.0","dependencies":{"openai":"^4.104.0"}},' +
+                    '"node_modules/@vibesync/core":{"resolved":"packages/vibesync-core","link":true},' +
+                    '"node_modules/ws-server":{"resolved":"server","link":true},' +
+                    '"node_modules/openai":{"version":"4.104.0","resolved":"https://registry.example/openai","integrity":"sha256-oa"},' +
+                    '"node_modules/added":{"version":"3.0.0","resolved":"https://registry.example/added","integrity":"sha256-aa"}}}')
+                Add-FixturePackage $script:root 'node_modules/openai' '4.104.0'
+                Add-FixturePackage $script:root 'node_modules/added' '3.0.0'
+                Add-FixturePackage $script:root 'packages/vibesync-core' '0.1.0'
+                New-FixtureLink (Join-Path $script:root 'node_modules/@vibesync/core') (Join-Path $script:root 'packages/vibesync-core')
+                New-FixtureLink (Join-Path $script:root 'node_modules/ws-server') $script:server
+            }
+            # The lockfile of a workspace that declares no runtime dependency any more:
+            # the two workspace folders and the links stay, their dependencies are gone.
+            function New-HostClosureLockWithoutRuntimeDeps([string[]]$Entries) {
+                return '{"name":"ws","lockfileVersion":3,"packages":{' +
+                    '"":{"name":"ws","version":"0.0.0"},' +
+                    '"packages/vibesync-core":{"name":"@vibesync/core","version":"0.1.0"},' +
+                    '"server":{"name":"server","version":"0.0.0"},' +
+                    ($Entries -join ',') + '}}'
+            }
             $script:fixtureBase = Join-Path ([System.IO.Path]::GetTempPath()) ('ebf-reconcile-' + [guid]::NewGuid().ToString('N'))
             # Every link ever made under the base, across the fixtures: each one is deleted itself.
             $script:allLinks = @()
@@ -931,7 +959,7 @@ function Write-Result {
             $verdict.Count | Should -Be 1
             $verdict[0] | Should -BeTrue -Because 'the reconciled shape itself is accepted'
             $script:reason | Should -Be ''
-            $note = ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile).'
+            $note = ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile and the installed state).'
             $differ = 'the installed entry and the lockfile entry differ.'
             $cases = @(
                 @{ Name = 'the package both workspaces load at the root (openai, server copy absent as on the seat)'
@@ -970,6 +998,35 @@ function Write-Result {
                 $verdict[0] | Should -BeTrue -Because $control.Name
                 $script:reason | Should -Be ''
             }
+        }
+
+        It 'Refuses a root entry the INSTALLED state holds in the closure of a live host, absent from the new lockfile (#5851, union of two closures)' {
+            # ai-01, 27/12 (comment 8128996913): the closure was read from the lockfile
+            # alone. A dependency dropped from a workspace AND from the root leaves that
+            # closure -- yet the live host has it loaded and may still read it. The closure
+            # is now the UNION of the lockfile's and the installed state's (the root
+            # install record, `node_modules/.package-lock.json`), read in the same key
+            # namespace. No name of this fixture is written in the guard.
+            $note = ' A live host loads it at the root (the runtime closure of the workspace links, read from the lockfile and the installed state).'
+            $serverEntries = @($script:entries.Kept, $script:entries.Scoped, $script:entries.Inert)
+            # The installed state: the root record holds the workspace folders with their
+            # runtime dependencies, as npm writes it.
+            Add-HostClosureRootWithWorkspaces
+            # The new lockfile: the workspaces declare no runtime dependency any more, and
+            # the root package is gone from it.
+            Write-FixtureJson $script:lock (New-HostClosureLockWithoutRuntimeDeps @(@($script:hostEntries.LinkCore, $script:hostEntries.LinkServer) + $serverEntries))
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeFalse -Because 'the installed state vouches for the package a live host loads at the root'
+            $expected = 'npm would REMOVE node_modules/openai: it is installed here and absent from the lockfile.' + $note
+            $script:reason | Should -Be $expected
+            # The witness: a root package no live host loads, dropped from the lockfile,
+            # stays tolerated.
+            Write-FixtureJson $script:lock (New-HostClosureLockWithoutRuntimeDeps @(@($script:hostEntries.LinkCore, $script:hostEntries.LinkServer, $script:hostEntries.Openai) + $serverEntries))
+            $verdict = Get-ReconcileVerdict
+            $verdict.Count | Should -Be 1
+            $verdict[0] | Should -BeTrue -Because 'a root package no live host loads stays tolerated'
+            $script:reason | Should -Be ''
         }
 
         It 'Opens on the case measured on this seat on 2026-12-03: several root divergences, server tree identical' {
