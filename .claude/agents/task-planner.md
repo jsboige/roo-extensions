@@ -1,7 +1,7 @@
 ---
 name: task-planner
 description: Planification et ventilation des tâches multi-agents — analyser l'avancement, répartir le travail entre les machines, proposer les prochaines actions. Tours de sync (réflexion, ventilation).
-tools: Read, Grep, Glob, Bash, mcp__roo-state-manager__roosync_search
+tools: Read, Grep, Glob, Bash, mcp__roo-state-manager__roosync_search, mcp__vibe-conversations__roosync_search
 model: sonnet
 ---
 

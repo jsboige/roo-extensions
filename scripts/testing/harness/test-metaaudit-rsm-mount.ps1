@@ -82,7 +82,20 @@ Assert-That "une valeur heritee plus grande est preservee (affectation depuis en
 
 # --- 3. Compteur post-run : tool_use reels, pas des sous-chaines -------------
 Assert-That "le post-run parse les blocs tool_use (compteur d'appels reels)" `
-    ($Text -match "\`$Block\.type -eq 'tool_use'" -and $Text -match "\`$Block\.name -like 'mcp__roo-state-manager__\*'")
+    ($Text -match "\`$Block\.type -eq 'tool_use'" -and $Text -match "\`$Block\.name -match \`$RsmNameRegex")
+# #5914 (#2190, step 4): the server is split into two entry points. The counter accepts the
+# historical name and the two split names from ONE list — the filter and the counter are
+# derived from it, never a second copy of the pattern.
+$PrefixList = @($Lines | Select-String -Pattern '^\s*\$RsmToolPrefixes\s*=\s*@\(')
+Assert-That "une seule liste des prefixes du serveur" ($PrefixList.Count -eq 1)
+$PrefixLine = if ($PrefixList.Count -eq 1) { $PrefixList[0].Line } else { '' }
+foreach ($Prefix in @('mcp__roo-state-manager__', 'mcp__vibesync__', 'mcp__vibe-conversations__')) {
+    Assert-That "le prefixe $Prefix est dans la liste" ($PrefixLine -match [regex]::Escape("'$Prefix'"))
+}
+Assert-That "le filtre de ligne est derive de la liste" ($Text -match '-notmatch \$RsmPrefixAlternation')
+Assert-That "le compteur est derive de la liste" ($Text -match '-match \$RsmNameRegex')
+Assert-That "le nom mcp__vibesync__roosync_dashboard compte comme roosync_dashboard" `
+    ($Text -match "'mcp__vibesync__roosync_dashboard'")
 # #5492 (revue, P2) : le balayage lit aussi les entrees `user` (un tool_result est le recu
 # d'un append). Le COMPTEUR d'appels reste borne aux messages assistant : son increment doit
 # tenir entre la branche `assistant` et la branche `user` qui la suit.

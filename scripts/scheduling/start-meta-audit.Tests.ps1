@@ -136,6 +136,22 @@ switch ($Mode) {
         Write-Output 'fake-claude: append attempted, no receipt, exit 0'
         exit 0
     }
+    'append-ok-split' {
+        # #5914: the child posts through the name of the split server (mcp__vibesync__).
+        Write-SessionJsonl 'mcp__vibesync__roosync_dashboard' @{ action = 'append'; type = 'workspace'; tags = @('META', 'claude-interactive'); content = 'rapport de ce tir' } 'ok'
+        Write-Output 'fake-claude: report posted under the split name'
+        exit 0
+    }
+    'append-refused-split' {
+        Write-SessionJsonl 'mcp__vibesync__roosync_dashboard' @{ action = 'append'; type = 'workspace'; content = 'rapport refuse par le serveur' } 'error'
+        Write-Output 'fake-claude: split-name append refused by the server, still exit 0'
+        exit 0
+    }
+    'rsm-call-only-split' {
+        Write-SessionJsonl 'mcp__vibe-conversations__roosync_search' @{ action = 'semantic'; query = 'bench' }
+        Write-Output 'fake-claude: searched under the split name, no report'
+        exit 0
+    }
     'rsm-call-only' {
         Write-SessionJsonl 'mcp__roo-state-manager__roosync_search' @{ action = 'semantic'; query = 'bench' }
         Write-Output 'fake-claude: searched, no report'
@@ -318,7 +334,7 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-no-result'
         $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-no-result'
         $r.ExitCode | Should -Be 3
-        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\*'
+        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\* / mcp__vibesync__\* / mcp__vibe-conversations__\*'
         $r.Log | Should -Match '0 append\(s\) roosync_dashboard confirme\(s\)'
         $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
         $r.Log | Should -Not -Match '=== META-AUDIT SUCCESS ==='
@@ -435,10 +451,40 @@ Describe 'start-meta-audit.ps1 — #5492 verdict (banc isole)' -Skip:(-not $scri
         $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'rsm-call-only'
         $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'rsm-call-only'
         $r.ExitCode | Should -Be 3
-        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\*'
+        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\* / mcp__vibesync__\* / mcp__vibe-conversations__\*'
         $r.Log | Should -Match '0 append\(s\) roosync_dashboard'
         $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
         $r.Log | Should -Match '=== META-AUDIT REPORT-UNCONFIRMED ==='
+        $r.Log | Should -Not -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It '#5914 append roosync_dashboard CONFIRME sous le nom du serveur decoupe (mcp__vibesync__) -> SUCCESS, exit 0' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-ok-split'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-ok-split'
+        $r.ExitCode | Should -Be 0
+        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\* / mcp__vibesync__\* / mcp__vibe-conversations__\*'
+        $r.Log | Should -Match '1 append\(s\) roosync_dashboard confirme\(s\) par leur tool_result'
+        $r.Log | Should -Match 'Verdict: SUCCESS'
+        $r.Log | Should -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It '#5914 append sous mcp__vibesync__ REFUSE par le serveur (tool_result is_error) -> REPORT-UNCONFIRMED, exit 3, jamais SUCCESS' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'append-refused-split'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'append-refused-split'
+        $r.ExitCode | Should -Be 3
+        $r.Log | Should -Match '0 append\(s\) roosync_dashboard confirme\(s\)'
+        $r.Log | Should -Match '1 refuse\(s\)'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
+        $r.Log | Should -Not -Match '=== META-AUDIT SUCCESS ==='
+    }
+
+    It '#5914 un appel roosync_search sous mcp__vibe-conversations__ compte comme appel RSM, sans rapport -> REPORT-UNCONFIRMED, exit 3' {
+        $Bench = New-MetaAuditBench -TestDrivePath $script:BenchBase -Case 'rsm-call-only-split'
+        $r = Invoke-MetaAuditBench -Bench $Bench -Mode 'rsm-call-only-split'
+        $r.ExitCode | Should -Be 3
+        $r.Log | Should -Match '1 appel\(s\) mcp__roo-state-manager__\* / mcp__vibesync__\* / mcp__vibe-conversations__\*'
+        $r.Log | Should -Match '0 append\(s\) roosync_dashboard'
+        $r.Log | Should -Match 'Verdict: REPORT-UNCONFIRMED'
         $r.Log | Should -Not -Match '=== META-AUDIT SUCCESS ==='
     }
 

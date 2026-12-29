@@ -1,7 +1,7 @@
 ---
 name: code-fixer
 description: Investigue et corrige un bug (issue GitHub ou description) — cause racine, correctif appliqué, validation par les tests.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_search
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_search, mcp__vibe-conversations__codebase_search, mcp__vibe-conversations__roosync_search
 model: sonnet
 ---
 

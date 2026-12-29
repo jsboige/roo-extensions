@@ -1,6 +1,6 @@
 ---
 description: Lance une session d'execution multi-agent RooSync (machines autres que myia-ai-01).
-allowed-tools: Read, Grep, Glob, Bash, Edit, Write, mcp__roo-state-manager__*, Task
+allowed-tools: Read, Grep, Glob, Bash, Edit, Write, mcp__roo-state-manager__*, mcp__vibesync__*, mcp__vibe-conversations__*, Task
 ---
 
 # Agent Exécutant RooSync - Mode Autonome

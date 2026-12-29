@@ -1,7 +1,7 @@
 ---
 name: sync-checker
 description: Vérification rapide git/MCP/schtasks — état du repo, disponibilité des MCPs critiques, statut des tâches planifiées. Diagnostics rapides.
-tools: Bash, Read, Grep, Glob, mcp__roo-state-manager__roosync_inventory
+tools: Bash, Read, Grep, Glob, mcp__roo-state-manager__roosync_inventory, mcp__vibesync__roosync_inventory
 model: haiku
 ---
 

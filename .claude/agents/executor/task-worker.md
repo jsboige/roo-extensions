@@ -1,7 +1,7 @@
 ---
 name: task-worker
 description: Worker technique autonome des machines exécutantes — analyse le code, investigue les bugs, propose des correctifs, exécute les tâches.
-tools: Read, Grep, Glob, Bash, Edit, Write, mcp__roo-state-manager__roosync_search, mcp__roo-state-manager__roosync_dashboard
+tools: Read, Grep, Glob, Bash, Edit, Write, mcp__roo-state-manager__roosync_search, mcp__roo-state-manager__roosync_dashboard, mcp__vibe-conversations__roosync_search, mcp__vibesync__roosync_dashboard
 model: sonnet
 ---
 

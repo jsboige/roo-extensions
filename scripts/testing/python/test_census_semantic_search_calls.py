@@ -36,6 +36,10 @@ AGENT = "agent-abcdef0123456789"
 CODEBASE = "mcp__roo-state-manager__codebase_search"
 ROOSYNC = "mcp__roo-state-manager__roosync_search"
 BROWSER = "mcp__roo-state-manager__conversation_browser"
+# #5914 (#2190, step 4): the same three tools under the name of the split server.
+CODEBASE_SPLIT = "mcp__vibe-conversations__codebase_search"
+ROOSYNC_SPLIT = "mcp__vibe-conversations__roosync_search"
+BROWSER_SPLIT = "mcp__vibe-conversations__conversation_browser"
 
 TODAY = datetime.datetime.now(datetime.timezone.utc).date()
 DAY = TODAY - datetime.timedelta(days=1)
@@ -818,6 +822,49 @@ class HelpersTestCase(unittest.TestCase):
         self.assertIsNone(census.seat_token(""))
         self.assertIsNone(census.seat_token(None))
         self.assertIsNone(census.seat_token("x" * 41))
+
+
+def rename_tools(value, replacements):
+    """Replace the tool names of a fixture, everywhere they appear (#5914)."""
+    if isinstance(value, str):
+        return replacements.get(value, value)
+    if isinstance(value, list):
+        return [rename_tools(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {key: rename_tools(item, replacements) for key, item in value.items()}
+    return value
+
+
+class SplitNamesTestCase(unittest.TestCase):
+    """#5914: the three search tools called under the name of the split server (#2190).
+
+    The census reads the short name of a tool, so the same session must give the same
+    census under the historical name and under the name the seats will use after the split.
+    """
+
+    REPLACEMENTS = {CODEBASE: CODEBASE_SPLIT, ROOSYNC: ROOSYNC_SPLIT, BROWSER: BROWSER_SPLIT}
+
+    def _root(self, replacements):
+        tmp = tempfile.TemporaryDirectory(prefix="census-split-")
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        project = root / PROJECT
+        write(project / (SESSION + ".jsonl"), rename_tools(session_lines(), replacements))
+        write(project / SESSION / "subagents" / (AGENT + ".jsonl"), rename_tools(agent_lines(), replacements))
+        return root
+
+    def test_the_census_of_the_split_names_equals_the_census_of_the_historical_name(self):
+        reference = self._root({})
+        split = self._root(self.REPLACEMENTS)
+        _, want, _ = census.run(reference, ["roo-extensions"], SINCE, TODAY, 12, seat="seat-test")
+        _, got, _ = census.run(split, ["roo-extensions"], SINCE, TODAY, 12, seat="seat-test")
+        self.assertGreater(want["calls_total"], 0)
+        self.assertEqual(got, want)
+
+    def test_the_short_name_is_the_same_under_both_names(self):
+        self.assertEqual(census.short_name(CODEBASE_SPLIT), census.short_name(CODEBASE))
+        self.assertEqual(census.short_name(ROOSYNC_SPLIT), census.short_name(ROOSYNC))
+        self.assertEqual(census.short_name(BROWSER_SPLIT), census.short_name(BROWSER))
 
 
 if __name__ == "__main__":

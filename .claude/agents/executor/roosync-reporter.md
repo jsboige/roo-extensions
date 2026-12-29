@@ -1,7 +1,7 @@
 ---
 name: roosync-reporter
 description: Reporter RooSync des machines exécutantes — rapports d'avancement au coordinateur (myia-ai-01), instructions reçues, blocages signalés.
-tools: mcp__roo-state-manager__roosync_messages, mcp__roo-state-manager__roosync_dashboard
+tools: mcp__roo-state-manager__roosync_messages, mcp__roo-state-manager__roosync_dashboard, mcp__vibesync__roosync_messages, mcp__vibesync__roosync_dashboard
 model: sonnet
 ---
 

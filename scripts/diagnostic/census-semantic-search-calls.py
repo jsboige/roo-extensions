@@ -145,7 +145,8 @@ EXIT_NOTHING_MEASURED = 2
 
 
 def short_name(name):
-    """``codebase_search`` for ``mcp__roo-state-manager__codebase_search``."""
+    """``codebase_search`` for ``mcp__roo-state-manager__codebase_search`` or
+    ``mcp__vibe-conversations__codebase_search`` (#5914: the split servers of #2190)."""
     return name.split("__")[-1] if isinstance(name, str) else ""
 
 

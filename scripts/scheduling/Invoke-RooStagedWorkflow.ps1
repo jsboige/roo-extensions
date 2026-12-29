@@ -89,13 +89,17 @@ function Format-Duration {
     return [math]::Round($Seconds, 2)
 }
 
-function Test-DashboardAvailable {
-    try {
-        $null = Get-Command mcp__roo-state-manager__roosync_dashboard -ErrorAction Stop
-        return $true
-    } catch {
-        return $false
+function Get-DashboardTool {
+    # #5914 (#2190, step 4): the dashboard tool answers to its historical name today and to
+    # the vibesync name once the seat is split. The first name the session exposes wins.
+    foreach ($ToolName in @('mcp__roo-state-manager__roosync_dashboard', 'mcp__vibesync__roosync_dashboard')) {
+        if (Get-Command $ToolName -ErrorAction SilentlyContinue) { return $ToolName }
     }
+    return $null
+}
+
+function Test-DashboardAvailable {
+    return [bool](Get-DashboardTool)
 }
 
 function Publish-StageToDashboard {
@@ -105,7 +109,8 @@ function Publish-StageToDashboard {
         [string]$Details = ""
     )
 
-    if (-not (Test-DashboardAvailable)) {
+    $DashboardTool = Get-DashboardTool
+    if (-not $DashboardTool) {
         Write-StageLog "Dashboard MCP not available, skipping dashboard update" "WARN"
         return
     }
@@ -120,7 +125,7 @@ function Publish-StageToDashboard {
 
         $content += "`nTimestamp: $(Get-Date -Format 'o')"
 
-        & mcp__roo-state-manager__roosync_dashboard `
+        & $DashboardTool `
             -Action "append" `
             -Type $DashboardType `
             -Tags $tags `
@@ -254,8 +259,9 @@ try {
         $reportContent += "`n**Error:** $($executionResult.Error.Exception.Message)`n"
     }
 
-    if (Test-DashboardAvailable) {
-        & mcp__roo-state-manager__roosync_dashboard `
+    $DashboardTool = Get-DashboardTool
+    if ($DashboardTool) {
+        & $DashboardTool `
             -Action "append" `
             -Type $DashboardType `
             -Tags @("DONE", "roo-interactive") `

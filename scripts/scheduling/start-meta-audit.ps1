@@ -821,18 +821,26 @@ try {
             # the child still exits 0 is a common form of the very defect pinned here. A
             # refused append or one with no result does not confirm the report.
             $RsmCallCount = 0
+            # #5914 (#2190, step 4): the server is split into two entry points. The same call
+            # arrives as mcp__roo-state-manager__<tool> today, as mcp__vibesync__<tool> or
+            # mcp__vibe-conversations__<tool> once a seat has switched. One list: the line
+            # filter and the counter are derived from it, never a second copy of the pattern.
+            $RsmToolPrefixes = @('mcp__roo-state-manager__', 'mcp__vibesync__', 'mcp__vibe-conversations__')
+            $RsmPrefixAlternation = (($RsmToolPrefixes | ForEach-Object { [regex]::Escape($_) }) -join '|')
+            $RsmNameRegex = '^(' + $RsmPrefixAlternation + ')'
+            $RsmDashboardNames = @('mcp__roo-state-manager__roosync_dashboard', 'mcp__vibesync__roosync_dashboard')
             $AppendToolUseIds = New-Object 'System.Collections.Generic.HashSet[string]'
             $AppendConfirmedIds = New-Object 'System.Collections.Generic.HashSet[string]'
             $AppendRefusedIds = New-Object 'System.Collections.Generic.HashSet[string]'
             foreach ($JsonlLine in [System.IO.File]::ReadLines($SessionJsonl.FullName)) {
-                if ($JsonlLine -notlike '*mcp__roo-state-manager__*' -and $JsonlLine -notlike '*tool_result*') { continue }
+                if ($JsonlLine -notmatch $RsmPrefixAlternation -and $JsonlLine -notlike '*tool_result*') { continue }
                 try { $Entry = $JsonlLine | ConvertFrom-Json } catch { continue }
                 if ($Entry.type -eq 'assistant') {
                     foreach ($Block in @($Entry.message.content)) {
-                        if ($Block.type -eq 'tool_use' -and $Block.name -like 'mcp__roo-state-manager__*') {
+                        if ($Block.type -eq 'tool_use' -and $Block.name -and ([string]$Block.name -match $RsmNameRegex)) {
                             $RsmCallCount++
                         }
-                        if ($Block.type -eq 'tool_use' -and $Block.name -eq 'mcp__roo-state-manager__roosync_dashboard' -and
+                        if ($Block.type -eq 'tool_use' -and ($RsmDashboardNames -contains [string]$Block.name) -and
                             $Block.input -and ($Block.input.PSObject.Properties.Name -contains 'action') -and
                             ($Block.input.action -eq 'append') -and -not [string]::IsNullOrEmpty([string]$Block.id)) {
                             [void]$AppendToolUseIds.Add([string]$Block.id)
@@ -855,7 +863,7 @@ try {
             }
             $ReportAppendRefusedCount = $AppendRefusedIds.Count
             if ($RsmCallCount -gt 0) {
-                Write-Log "Post-run #3142: OK — $RsmCallCount appel(s) mcp__roo-state-manager__* (tool_use verifies) dans $($SessionJsonl.Name) (selection $JsonlSelection); $ReportAppendCount append(s) roosync_dashboard confirme(s) par leur tool_result, $ReportAppendRefusedCount refuse(s)"
+                Write-Log "Post-run #3142: OK — $RsmCallCount appel(s) mcp__roo-state-manager__* / mcp__vibesync__* / mcp__vibe-conversations__* (tool_use verifies) dans $($SessionJsonl.Name) (selection $JsonlSelection); $ReportAppendCount append(s) roosync_dashboard confirme(s) par leur tool_result, $ReportAppendRefusedCount refuse(s)"
             } else {
                 if ($FallbackFresh) {
                     Write-Log "Post-run #3142: RSM ABSENT de la session, [FALLBACK] FRAIS ($(((Get-Item $FallbackFile).LastWriteTime).ToString('o'))) dans META-INTERCOM-$MachineName.md — rapport NON perdu (visible machine-local uniquement)" "WARN"

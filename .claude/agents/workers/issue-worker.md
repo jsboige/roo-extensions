@@ -1,7 +1,7 @@
 ---
 name: issue-worker
 description: Exécute une issue GitHub complète — lit l'issue, implémente, teste, poste le rapport en commentaire. Tâches bien spécifiées, critères de validation clairs.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__vibe-conversations__codebase_search
 model: sonnet
 ---
 

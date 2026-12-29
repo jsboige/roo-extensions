@@ -1,7 +1,7 @@
 ---
 name: grain-supervisor
 description: Supervise en arrière-plan un grain borné de bout en bout (worktree dédié, workflows sk-agent, vérification indépendante, PR, bilan de coût) pendant que la lane Claude Code continue un autre chantier.
-tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_dashboard, mcp__roo-state-manager__roosync_messages, mcp__sk-agent__list_agents, mcp__sk-agent__diagnostics, mcp__sk-agent__call_agent, mcp__sk-agent__run_conversation
+tools: Read, Grep, Glob, Edit, Write, Bash, mcp__roo-state-manager__codebase_search, mcp__roo-state-manager__roosync_dashboard, mcp__roo-state-manager__roosync_messages, mcp__vibe-conversations__codebase_search, mcp__vibesync__roosync_dashboard, mcp__vibesync__roosync_messages, mcp__sk-agent__list_agents, mcp__sk-agent__diagnostics, mcp__sk-agent__call_agent, mcp__sk-agent__run_conversation
 model: sonnet
 ---
 

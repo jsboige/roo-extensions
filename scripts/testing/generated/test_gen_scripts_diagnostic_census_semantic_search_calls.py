@@ -9,6 +9,10 @@ delete the test. Generator: jsboige/jsboige-mcp-servers, servers/sk-agent/harnes
 Extended on 2026-12-28 for #5747: the blocks of locate, summarize_codebase,
 target_view and to_datetime were completed against the code of commit 4dba07b6,
 and every figure of this file was measured again on that commit.
+
+Extended on 2026-12-29 for #5914: two target_view cases name the same tools under the
+name of the split server (mcp__vibe-conversations__), the shape the seats will use
+after the split of #2190.
 """
 
 import datetime
@@ -324,6 +328,27 @@ def test_target_view_file_tools_read_the_notebook_path_when_there_is_no_file():
 
     assert view == {"tool": "NotebookEdit", "target": "file=nb/c.ipynb"}
     assert match["file"] == "nb/c.ipynb"
+
+
+# #5914: the same tools under the name of the split server (#2190, step 4) — the short name
+# is read the same way, so the census counts them the same way.
+def test_target_view_reads_the_tool_under_the_split_server_name():
+    view, match = mod.target_view(
+        "mcp__vibe-conversations__codebase_search", {"query": "q", "limit": 3}
+    )
+
+    assert view == {"tool": "codebase_search", "target": "q"}
+    assert match == {"file": None, "glob_tail": None, "task": None, "command": None}
+
+
+def test_target_view_reads_the_conversation_browser_under_the_split_server_name():
+    view, match = mod.target_view(
+        "mcp__vibe-conversations__conversation_browser",
+        {"action": "view", "task_id": "def456#3"},
+    )
+
+    assert view == {"tool": "conversation_browser", "target": "action=view task=def456#3"}
+    assert match == {"file": None, "glob_tail": None, "task": "def456#3", "command": None}
 
 
 # text_of: 9 of 9 modified versions detected
