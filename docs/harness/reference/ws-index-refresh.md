@@ -1,7 +1,7 @@
 # Boucle de rafraîchissement de l'index `ws-*` (#4736 P4)
 
-**Version :** 2.1.0 · **Issues :** #4736 (P3 writer, P4 loop, P5 code) · #4819 (5b parité AST + canari incrémental) · **MAJ :** 2026-11-21
-**Source :** `ms#1782` (merge `6c43013d`), `ms#1800` (merge `06b0fbdf`, population code), `src/services/code-index/ws-refresh-loop.ts`, `src/index.ts` (`initializeWsRefreshLoop`).
+**Version :** 2.2.0 · **Issues :** #4736 (P3 writer, P4 loop, P5 code) · #4819 (5b parité AST + canari incrémental) · #5885 (GC des fichiers orphelins) · **MAJ :** 2026-12-29
+**Source :** `ms#1782` (merge `6c43013d`), `ms#1800` (merge `06b0fbdf`, population code), `ms#2528` (merge `d6dae27de`, GC des orphelins), `src/services/code-index/ws-refresh-loop.ts`, `src/services/code-index/orphan-gc.ts`, `src/index.ts` (`initializeWsRefreshLoop`).
 
 ---
 
@@ -53,6 +53,17 @@ La première passe code ci-dessus prouve le mécanisme (3 passes web1 17/11 : co
 2. **Passe de réparation** au même HEAD : résidu 9 fichiers non adoptés → **9/9 dans le cache géré** (972/981 → 981/981, chaque chemin vérifié), `truncated:false`, `status:success`, **0** lot `Body already read` ; markdown 665/665 et témoin `.ts` 52/52 intacts.
 3. **Commit canari** : un commit modifie un fichier `.ts` de la **population parent** (ajout d'un symbole, retrait d'un segment) → la passe déclenchée par le commit rend le **nouveau symbole** servi, les **segments périmés disparus**, `last_refresh_ms` ≤ `announced_delay_s`, `indexed_head` avancé au commit déclencheur.
 4. **Témoin de population** : `search-semantic.tool.ts` vit dans le sous-module → **hors population `ws-*` par conception** (chaîne `sup-*`). Le canari se joue sur un `.ts` de la population parent ; la couverture d'un fichier du sous-module relève de la chaîne `sup-*`.
+
+## GC des fichiers orphelins (`ms#2528` / #5885)
+
+Depuis `ms#2528` (merge `d6dae27de`), le writer planifie aussi la **purge des points de contenu des fichiers que personne n'indexe plus** — le corpus hérité de Zoo : points de contenu sans point de cache (1 052 fichiers morts sur CoursIA, 288 sur Epita, relève ai-01 du 27/12).
+
+- **Preuve d'absence = deux absences** : absent du disque ET de la branche par défaut du dépôt (`listDefaultBranchPaths` : la réf épinglée par `origin/HEAD` d'abord, sinon `origin/main`, `origin/master`, `origin/develop`, lue par `ls-tree -r -z` — noms accentués bruts, sans guillemets). Un fichier absent seulement de la branche extraite (bascule, worktree, sparse checkout) n'est **pas** orphelin. Comparaison insensible à la casse sur Windows/macOS. **Aucune adoption** : un orphelin n'entre jamais dans la collection servie.
+- **Interrupteur `WS_WRITER_ORPHAN_GC=1`, OFF par défaut.** Interrupteur éteint : une passe réelle ne lit rien et ne supprime rien ; seul le **dry run** calcule et rapporte le plan (une prévision est le but du dry run) — `orphan_gc_disabled` : n fichier(s) seraient purgés. La première passe réelle attend le `[REPAIRED]` de `myia-ai-01:qdrant` (dégradation du 27/12) — une écriture en masse sur une collection servie ne se décide pas seul. **Tant que l'interrupteur est allumé, chaque passe relit toute la collection (~440 pages de scroll sur CoursIA) : passe ponctuelle, l'éteindre après.**
+- **Plafonds** : `WS_WRITER_ORPHAN_GC_MAX` (défaut 2 000 fichiers/passe, le reste attend la passe suivante) ; `WS_WRITER_ORPHAN_GC_SHARE` (défaut 0,2 : au-delà d'un cinquième des fichiers de contenu, le plan rend `refused` — signature d'une racine illisible, pas de quelques fichiers supprimés) ; le scan des fichiers de contenu est plafonné à 500 pages de 1 000 points (500 000 points) — au-delà, `orphan_gc_scan_truncated` dit ce qui n'a pas été vu.
+- **Rapport** : `orphan_files_detected`, `orphan_files_purged` (0 en dry run), `orphan_purge_sample` (10 chemins), `orphan_gc_status` (`planned` / `refused` / `unavailable`).
+- **Ordre** : la purge est l'**étape 12**, APRÈS le flush du cache — une lecture qui échoue est un avertissement (`orphan_gc_purge_failed`), pas un échec de passe ; `orphan_files_purged` ne compte que les fichiers qui avaient des points stockés (`orphan_gc_no_points` sinon) ; `points_deleted` couvre la passe entière.
+- **Reste connu de #5885** : un fichier absent du disque mais **sous un gitlink** (`mcps/internal`, mode `160000`) est **conservé** (`orphan_gc_gitlink_kept`) — son absence ne répond que du dépôt du sous-module.
 
 ## Observabilité — `roosync_indexing(action:"ws_refresh_status")`
 
