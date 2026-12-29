@@ -58,15 +58,13 @@ quelque soit le contexte. »
   dispatch.
 - La clause « titulaire incertain » a été retirée : elle faisait supprimer leur cron à des lanes, ou les
   bloquait. Le contrat interdit son retour.
-- Deux précisions ont quitté le corps pour tenir sous le plafond (#5924), et tiennent toujours : le siège arme
-  sans attendre l'ancienne session, **même derrière un verrou ou un cron ancien** (le cas du cron est celui de
-  1.7) ; et le `[REPRISE]` fait céder l'ancienne session (1.2).
+- « même derrière un verrou ou un cron ancien » a quitté le corps pour tenir sous le plafond (#5924) ; le
+  cas du cron est celui de 1.7, et le `[REPRISE]` fait céder l'ancienne session (1.2).
 
 ## §1 — Cadence
 
 **1.1 — La cadence attendue.** Elle vient de la directive user, de la mémoire du workspace ou du
-`CronList` d'avant le redémarrage (cette page les porte depuis #5924 ; le corps ne les nomme plus). Les
-exécuteurs roo-extensions prennent la ligne de leur poste
+`CronList` d'avant le redémarrage. Les exécuteurs roo-extensions prennent la ligne de leur poste
 dans le skill `executor` (deux passes par jour, mandat user du 24/12) ; une autre lane tient la
 cadence de sa propre directive. Pour ai-01, la ligne `CronCreate` de `.claude/commands/coordinate.md` fait foi. Ce fichier est propre au projet
 roo-extensions et n'est pas déployé dans `~/.claude/commands/` : hors d'un checkout de ce dépôt, le
@@ -144,16 +142,10 @@ Mesuré sur web1 (VERIFIÉ par la lane meta-analyste, 29/12 00:25Z : `C:/dev/cla
 rapporté par `myia-web2:roo-extensions` (aucun checkout sous `C:\dev`) : l'organe ne tourne sur aucun des
 deux sièges, et le 28/12 le siège y a été établi à la main sur les deux. Une copie du script dans
 roo-extensions serait une seconde version à maintenir, pour deux sièges sur neuf ; la méthode manuelle est
-celle du §0 et elle a marché. Le corps porte donc une phrase, à côté de l'organe : sans `claudish`, le siège
-est la session où le user a tapé `/reprise`, `CronList` montre son cron, son `[REPRISE]` est le plus récent de
-cette machine et de ce workspace — rien de dégradé, rien à escalader. Le contrat gagne la clause 14 et ses
-mutants 47 à 50 : une partie de la phrase enlevée donne un constat nommé, et un seul.
-
-Pour tenir sous le plafond, cinq passages non sous contrat ont quitté le corps, aucun geste avec eux :
-« (roo-extensions) » après le chemin de cette page (le dépôt est nommé en tête) ; « même derrière un verrou
-ou un cron ancien » et « ce post fait céder l'ancienne (1.2) » (§0, repris ci-dessus et en 1.2) ; « (directive
-user, mémoire, `CronList` d'avant) » (§1.1) ; « (`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript) »
-(§0, la ligne `<id8>` ci-dessus). Le corps passe de 8 989 à 8 994 caractères.
+celle du §0 et elle a marché. Le corps porte donc, à côté de l'organe : « exit 3, ou pas de checkout
+`<claudish>` : §0, rien à escalader » — le §0 dit déjà le siège, son cron et son `[REPRISE]`. Le contrat
+gagne la clause 14 et deux mutants (47, 48) : chaque partie enlevée donne un constat nommé, et un seul.
+Le corps passe de 8 989 à 8 997 caractères.
 
 **Une fin illisible n'est pas une fin vide** (#5476). Des sessions restent hors du store (#5266). Un
 timeout ou un `pg_tier` incomplet se dit avec sa cause.

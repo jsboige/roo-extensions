@@ -6,13 +6,14 @@ description: Reprise après redémarrage — finaliser le cycle interrompu, bala
 
 `/reprise` **réarme** le cron de la lane, **termine** le cycle précédent, balaie les canaux et rend le
 **delta** d'état ; elle ne démarre **pas** un cycle neuf. Un argument est un indice, pas une consigne.
-Mesures et mandats : `docs/harness/reference/reprise-command.md`.
+Mesures et mandats : `docs/harness/reference/reprise-command.md` (roo-extensions).
 
 ## 0. Le siège
 
 **La session qui exécute `/reprise` est le siège** : elle reprend tous les mandats de la lane et arme
-sans attendre l'ancienne session. Son premier post `workspace` est `[REPRISE] session=<id8>`,
-posté **une fois que `CronList` montre son cron armé**.
+sans attendre l'ancienne session. Son premier post
+`workspace` est `[REPRISE] session=<id8>` (`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript),
+posté **une fois que `CronList` montre son cron armé** : ce post fait céder l'ancienne (1.2).
 Une session rendue (`/handover`) à qui le user tape `/reprise` redevient le siège ; un `/reprise`
 venu d'un pair, d'un WAKE ou d'un dispatch — celui-là n'arme pas et ne poste pas `[REPRISE]`. Un doute
 sur le rôle ou le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : le garder,
@@ -28,9 +29,10 @@ demander au coordinateur.
 | **Déjà armé** — le cron de cycle est là, seul | ne rien créer ; ligne de preuve (1.5) ; lire le créneau (1.6) |
 | **Session rendue ou worker** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
-1. `CronList`. Attendu : **un** job de cycle, **à la cadence que porte la lane**. Exécuteurs roo-extensions :
-   ligne du poste, skill `executor` ; ai-01 : ligne `CronCreate` de `.claude/commands/coordinate.md`, ne pas la recopier.
-   **Outil non visible** : `ToolSearch`, `select:CronList,CronCreate`.
+1. `CronList`. Attendu : **un** job de cycle, **à la cadence que porte la lane** (directive user,
+   mémoire, `CronList` d'avant). Exécuteurs roo-extensions : ligne du poste, skill `executor` ; ai-01 : ligne
+   `CronCreate` de `.claude/commands/coordinate.md`, ne pas la recopier. **Outil non visible** : `ToolSearch`,
+   `select:CronList,CronCreate`.
 2. **Doublon** (deux jobs, ou une schtask sur la même lane) → `CronDelete` **dans la session qui le
    porte** : le siège garde le sien. Une session cède devant le `[REPRISE]` d'une **autre** session de
    sa machine **et** de son workspace (`author.machineId`, `author.workspace`),
@@ -87,9 +89,7 @@ ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **in
 **avec sa cause**, ne jamais conclure « rien d'entamé ».
 
 `python <claudish>/scripts/seat-takeover.py --workspace <dossier> --me <id de session>` nomme le siège
-(`SEAT`) et qui cède (`CEDE`) ; exit 3 : §0. Sans `<claudish>`, le siège est la session où le user a tapé
-`/reprise` : `CronList` montre son cron, son `[REPRISE]` est le plus récent de cette machine et de ce
-workspace — rien de dégradé, rien à escalader.
+(`SEAT`) et qui cède (`CEDE`) ; exit 3, ou pas de checkout `<claudish>` : §0, rien à escalader.
 
 1. Dashboard workspace `section:"all"` : le **dernier message de MA lane** (machine + workspace).
 2. `MEMORY.md` + la fiche de reprise : les `WAIT_FOR` / `RESUME_WHEN` posés.
