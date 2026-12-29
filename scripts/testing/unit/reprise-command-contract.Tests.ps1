@@ -79,6 +79,13 @@
 #      cut 2, claudish, 2026-12-28): the seat never loads the conversation_browser
 #      schema; it hands the brief of section 2 to the sub-agent, which makes
 #      the read. A mutant proves the clause goes red without it.
+#  14. A seat without a claudish checkout (#5924, 2026-12-29, decision (b) of
+#      myia-ai-01): web1 and web2 hold no claudish checkout, so the organ named
+#      in section 2 cannot run there. Next to that organ, the command says what
+#      the seat does instead -- the session where the user typed /reprise,
+#      CronList shows its cron, its [REPRISE] is the most recent of this
+#      machine and workspace, and it is not a degraded environment (nothing to
+#      escalate). One mutant per part proves the sentence is seen.
 #   Mutant controls prove the scanner sees it when: each of the three cases
 #   loses its action, the creation becomes unconditional, the tool loading is
 #   dropped, the proof line loses a field, the proof stops being a re-read,
@@ -370,6 +377,25 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
             }
             if ($s5n -notmatch 'o. la derni.re t.che s..tait arr.t.e : le dernier geste sans suite, nomm.\.') {
                 $findings += 'previous end: the closing report must name where the last task had stopped (the last gesture without a follow-up)'
+            }
+
+            # Point 14: a seat without a claudish checkout (#5924). The organ
+            # named in section 2 needs a claudish checkout; web1 and web2 hold
+            # none, so the command must say what the seat does instead. Each
+            # part is a finding of its own: a sentence half present is a seat
+            # half established.
+            $seatParts = @(
+                @{ Part = 'Sans `<claudish>`, le si.ge est la session o. le user a tap. `/reprise`'; Why = 'the seat is the session where the user typed /reprise' }
+                @{ Part = '`CronList` montre son cron'; Why = 'CronList shows the cron of that session' }
+                @{ Part = 'son `\[REPRISE\]` est le plus r.cent de cette machine et de ce workspace'; Why = 'its [REPRISE] is the most recent of this machine and workspace' }
+                @{ Part = 'rien de d.grad., rien . escalader'; Why = 'not a degraded environment, nothing to escalate' }
+            )
+            $iSeat = 0
+            foreach ($seatPart in $seatParts) {
+                $iSeat++
+                if ($s2n -notmatch $seatPart.Part) {
+                    $findings += "seat without claudish ($iSeat/4): $($seatPart.Why) -- a part of the sentence is missing"
+                }
             }
 
             return $findings
@@ -792,6 +818,18 @@ Describe 'reprise command - the re-arm is executed, from the holder session only
         @{ N = 43; Clause = 'the partial list'; Find = ', `pg_tier` incomplet'; Expected = 'a partial list \(pg_tier\) is not named' }
         @{ N = 44; Clause = 'telling the user'; Find = ' et dit au user'; Expected = 'the user is not told' }
         @{ N = 45; Clause = 'the ban on copying the ai-01 line'; Find = ', ne pas la recopier'; Expected = 'without the ban on copying it' }
+    ) {
+        $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find $Find -Put ''
+        $findings = @(Get-RepriseContractFindings -Text $mutant)
+        $findings.Count | Should -Be 1 -Because ($findings -join '; ')
+        $findings[0] | Should -Match $Expected
+    }
+
+    It 'MUTANT <N>: a part of the sentence for a seat without claudish leaves the command (#5924)' -ForEach @(
+        @{ N = 47; Clause = 'the seat'; Find = 'Sans `<claudish>`, le si.ge est la session o. le user a tap.\s+`/reprise` : '; Expected = 'seat without claudish \(1/4\)' }
+        @{ N = 48; Clause = 'its cron'; Find = '`CronList` montre son cron, '; Expected = 'seat without claudish \(2/4\)' }
+        @{ N = 49; Clause = 'the most recent [REPRISE]'; Find = 'est le plus r.cent de cette machine et de ce\s+workspace'; Expected = 'seat without claudish \(3/4\)' }
+        @{ N = 50; Clause = 'nothing to escalate'; Find = 'rien de d.grad., rien . escalader'; Expected = 'seat without claudish \(4/4\)' }
     ) {
         $mutant = Edit-RepriseText -Text $script:repoText -UseRegex -Find $Find -Put ''
         $findings = @(Get-RepriseContractFindings -Text $mutant)
