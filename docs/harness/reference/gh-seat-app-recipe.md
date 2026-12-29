@@ -88,7 +88,7 @@ défaut), ou l'installation de son App (siège local) — et en tire :
 |---|---|---|
 | `pret` | un canal est mesuré sur chaque dépôt | non |
 | `geste-user` | le compte **existe** mais n'a pas les droits là où aucun canal ne couvre | **oui** |
-| `hors-canal` | pas de compte (plus aucun ne sera créé) et aucune activité : ce siège n'écrit pas là | non |
+| `hors-canal` | pas de compte (plus aucun ne sera créé) et **aucun canal mesuré dans la fenêtre** | non |
 | `lane` | le siège local écrit sous une autre identité que la sienne | **oui** |
 | `illisible` | une colonne n'a pas pu être lue | **oui** |
 

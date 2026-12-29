@@ -66,9 +66,9 @@ Verdict par siege :
                  aucun autre canal ne le couvre : les droits doivent etre
                  donnes. Un compte ABSENT ne produit plus ce verdict
   hors-canal  -- le compte est absent (plus aucun compte n'est cree depuis le
-                 23/12) et l'App du siege n'a montre aucune activite sur un
-                 depot : aucun geste du user n'est attendu, ce siege n'y
-                 ecrit pas. Ce verdict n'echoue pas l'organe
+                 23/12) et AUCUN CANAL n'a ete mesure dans la fenetre sur un
+                 depot : aucun geste du user n'est attendu de ce siege. Ce
+                 verdict n'echoue pas l'organe
   lane        -- (siege local) canal mesure partout, mais identite active
                  differente : c'est a la lane de se connecter sous son identite
   illisible   -- une colonne n'a pas pu etre lue (pas de reponse, ou
@@ -102,6 +102,12 @@ Limites (mesurees le 04/12/2026, `jsboige` comme identite) :
     `geste-user`. L'installation de l'App, elle, ne se mesure qu'au siege
     local ; pour les autres sieges, la liste des PR est le seul fait lisible
     depuis ici.
+  - une ACTIVITE non mesuree ne vaut pas une activite nulle : `--no-activity`
+    lit la colonne `non-mesure` et ne donne AUCUN siege un verdict qui passe
+    (exit 1) ; de meme, si le plafond de pages (`MAX_ACTIVITY_PAGES`) est
+    atteint alors que la fenetre est encore ouverte, la liste est INCOMPLETE :
+    la mesure echoue (`illisible`), elle ne rend pas un compte partiel qui
+    resemble a une absence d'activite.
   - l'identite active est celle du harnais qui lance l'organe (celle qu'un
     `gh` sans `GH_TOKEN` explicite utilise) ; sur un siege qui pose plusieurs
     identites elle depend donc de la session. Elle ne se mesure que sur le
@@ -138,6 +144,9 @@ SEAT_APP_TIMEOUT = 60  # seconds; a wrapper that hangs is an unreadable column, 
 APP_ACTIVITY_DAYS = 7
 #: Safety net: the activity listing pages down from the newest PR; a fleet
 #: repository has thousands of PRs, but the window closes after a few pages.
+#: Reaching the cap while the window is still open means the listing is
+#: INCOMPLETE: the measure fails (`illisible`), it is never a partial answer
+#: that would look like "no activity" (review ai-01, 29/12/2026).
 MAX_ACTIVITY_PAGES = 10
 
 #: The App of each seat, written out (fail-closed): a seat absent from this
@@ -400,7 +409,11 @@ def measure_pr_activity(repos, days, now):
                 break
             page += 1
             if page > MAX_ACTIVITY_PAGES:
-                break
+                # The cap is reached while the window is still open: the
+                # listing is incomplete, so the measurement FAILED. A partial
+                # answer would read as "no activity" and turn an unknown
+                # channel into a `hors-canal` seat (review ai-01, 29/12).
+                return None
         activity[repo.lower()] = authors
     return activity
 
@@ -716,14 +729,19 @@ def parse_now(value):
     return moment
 
 
-def remote_app_cell(activity, activity_readable, app_slug, repos):
+def remote_app_cell(activity, activity_readable, app_slug, repos,
+                    activity_measured=True):
     """The App column of a seat whose App cannot be probed from here.
 
     The installation of another seat's App is not readable (it needs that
     seat's token): what IS readable is its robot's activity — the PRs it
-    opened inside the window. ``illisible`` when the listing failed,
+    opened inside the window. ``non-mesure`` when the activity was not
+    measured at all (``--no-activity``: nothing was read, so nothing may be
+    concluded), ``illisible`` when the listing was attempted and failed,
     ``sans-app`` when the seat has no App in the table.
     """
+    if not activity_measured:
+        return APP_NOT_MEASURED
     if not activity_readable:
         return UNREADABLE
     if not app_slug:
@@ -831,11 +849,18 @@ def main(argv=None):
         else:
             local_app_cell, local_app_repos = measure_app_installation(helper, repos)
     if args.no_activity:
-        activity, activity_readable = {}, True
+        # Nothing was read: the App column is `non-mesure` and no seat gets a
+        # passing verdict -- an unknown channel is not an absent one
+        # (review ai-01, 29/12/2026).
+        activity, activity_readable, activity_measured = {}, False, False
+        print("note: the PR activity was not measured (--no-activity): the App "
+              "column reads non-mesure and no seat gets a passing verdict",
+              file=sys.stderr)
     else:
         activity = measure_pr_activity(
             repos, args.activity_days, parse_now(args.now)
         )
+        activity_measured = True
         activity_readable = activity is not None
         if not activity_readable:
             activity = {}
@@ -851,7 +876,8 @@ def main(argv=None):
             app_cell, app_repos = local_app_cell, local_app_repos
         else:
             app_cell = remote_app_cell(
-                activity, activity_readable, app_slug, repos
+                activity, activity_readable, app_slug, repos,
+                activity_measured=activity_measured,
             )
             app_repos = None
         row = measure_seat(
@@ -898,6 +924,7 @@ def main(argv=None):
         "localSeatMeasured": local_measured,
         "repos": repos,
         "activityDays": args.activity_days,
+        "activityMeasured": activity_measured,
         "seats": rows,
         "cells": cells,
         "verdict": VERDICT_PRET if ready else "action",

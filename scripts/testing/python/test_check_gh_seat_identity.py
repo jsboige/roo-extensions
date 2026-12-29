@@ -462,6 +462,31 @@ class AppChannelTest(_Case):
         self.assertEqual(self._row(out, "myia-po-2023")[-1], "illisible")
         self.assertIn("0 hors-canal", out)
 
+    def test_a_capped_activity_listing_is_illisible(self):
+        # The page cap reached while the window is still OPEN means the
+        # listing is incomplete: the measure fails (illisible) instead of
+        # returning a partial answer that looks like "no activity" and turns
+        # an unknown channel into a `hors-canal` seat (review ai-01, 29/12).
+        recent = [_pr(self.APP_BOT)
+                  for _ in range(organ.PER_PAGE * organ.MAX_ACTIVITY_PAGES)]
+        fake = self._fake(pulls={REPO_A: recent, REPO_B: recent})
+        code, out, _ = self._run(fake)
+        self.assertEqual(code, 1)
+        self.assertIn("illisible", out)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "illisible")
+        self.assertIn("0 hors-canal", out)
+
+    def test_no_activity_reads_nothing_and_passes_nothing(self):
+        # --no-activity measures nothing: the App column says `non-mesure`
+        # and NO seat gets a verdict that passes (review ai-01, 29/12).
+        fake = self._fake()
+        code, out, err = self._run(fake, "--no-activity")
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2023")[-1], "illisible")
+        self.assertIn("0 hors-canal", out)
+        self.assertIn("0 pret", out)
+        self.assertIn("non-mesure", err)
+
     def test_a_declared_identity_spares_the_user_call(self):
         # Under an App token, GET /user answers 403 ("Resource not accessible
         # by integration"): the identity is then declared, not read.
@@ -606,6 +631,20 @@ class FleetTest(_Case):
         self.assertEqual(self._row(out, "myia-po-2023")[1:],
                          ["existe", "2/2", "installe:2/2", "propre", "pret"])
         self.assertEqual(self._row(out, "myia-po-2024")[3], "actif:0/2")
+
+    def test_no_activity_leaves_the_remote_column_unmeasured(self):
+        # --no-activity: the remote App column reads `non-mesure` (nothing was
+        # read) and the seat gets no verdict that passes (review ai-01,
+        # 29/12/2026).
+        self._write_manifest(["myia-po-2023", "myia-po-2024"])
+        fake = self._fake(identity="myia-po-2023")
+        code, out, _ = self._run(fake, "--fleet", "--manifest", self.manifest,
+                                 "--no-activity")
+        self.assertEqual(code, 1)
+        self.assertEqual(self._row(out, "myia-po-2024")[3], "non-mesure")
+        self.assertEqual(self._row(out, "myia-po-2024")[-1], "illisible")
+        self.assertIn("0 pret", out)
+        self.assertIn("0 hors-canal", out)
 
     def test_host_name_names_the_local_seat_without_computername(self):
         # Linux/WSL/CI: no COMPUTERNAME, the host name's first label is the
