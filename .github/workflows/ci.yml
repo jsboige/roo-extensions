@@ -957,6 +957,15 @@ jobs:
       - name: Run dashboard-listener-definitive-skip suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/dashboard-listener-definitive-skip.Tests.ps1 -CI
+      # #5851: the reconcile guard of ensure-build-fresh.ps1 -- what a live host
+      # loads at the root, the union of the lockfile's closure and the installed
+      # state's. Its suite ran in NO CI job (measured 2026-12-29: the file name
+      # appears in no step of this workflow), so the two pinned regressions
+      # (#5850, #5851) shipped with CI green. Pure: the functions are extracted
+      # from the shipped source, the fixtures live in $TEMP, no npm, no network.
+      - name: Run ensure-build-fresh workspace-install suite (#5851)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/ensure-build-fresh.workspace-install.Tests.ps1 -CI
       # #2245 / #4343: the listener's background worker and the boot cycle. Both
       # start real PowerShell jobs; the boot suite also runs spawn-claude.ps1 and
       # the listener itself against a fake claude.cmd, which needs Windows.
