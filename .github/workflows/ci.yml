@@ -948,6 +948,14 @@ jobs:
       - name: Run worker-worktree-junction-guard suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-worktree-junction-guard.Tests.ps1 -CI
+      # #5942: the F2 junction guard of scripts/worktrees/cleanup-worktree.ps1. Its
+      # behavioural It drives a REAL NTFS junction (mklink /J) through
+      # Remove-ReparsePointsUnder and asserts the target tree survives; unit-pester's
+      # ubuntu runner skips it by OS. Without this step it was skipped in every job and
+      # the pester-census named it (run 52485574789). Same pattern as the suites above.
+      - name: Run worktree-cleanup-f2-junction-guard suite (#5942)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worktree-cleanup-f2-junction-guard.Tests.ps1 -CI
       # #5289 (rx#5405 round 2): the #2123/#5289 worktree guards of the worker. Its six
       # behavioural Its carry -Skip:($env:OS -ne 'Windows_NT'): two drive the Win32_Process
       # probe, four drive the REAL Remove-NestedSubmoduleWorktrees on a throwaway parent
@@ -966,9 +974,11 @@ jobs:
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/dashboard-listener-definitive-skip.Tests.ps1 -CI
       # #5851: the reconcile guard of ensure-build-fresh.ps1 -- what a live host
       # loads at the root, the union of the lockfile's closure and the installed
-      # state's. Its suite ran in NO CI job (measured 2026-12-29: the file name
-      # appears in no step of this workflow), so the two pinned regressions
-      # (#5850, #5851) shipped with CI green. Pure: the functions are extracted
+      # state's. This suite was NOT absent from CI: unit-pester executes the
+      # whole scripts/testing/unit directory (measured 2026-12-29: run
+      # 52438899005, job 162217209464, log line 1015, on ubuntu). What it lacked
+      # is a Windows host: the suite stubs Get-NpmPlatform, and the real
+      # function is only the real one here. Pure: the functions are extracted
       # from the shipped source, the fixtures live in $TEMP, no npm, no network.
       - name: Run ensure-build-fresh workspace-install suite (#5851)
         shell: pwsh

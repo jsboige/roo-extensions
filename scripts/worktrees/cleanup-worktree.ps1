@@ -49,6 +49,17 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Garde jonction (#2933 classe des incidents jonction, 29/12 po-2024) : `git worktree remove`
+# SUIT une jonction et supprime l'arbre CIBLE. Le helper délie chaque reparse point trouvé sous
+# la cible sans le suivre ; s'il en survit, on ne supprime rien (meme contrat que F1/F3).
+$pathGuards = Join-Path $PSScriptRoot "..\common\path-guards.ps1"
+if (Test-Path -LiteralPath $pathGuards) {
+    . $pathGuards
+} else {
+    Write-Error "Garde de chemins introuvable: $pathGuards - suppression refusee."
+    exit 1
+}
+
 # Detecter le repo racine
 # cmd-layer stderr discard (#3731 class, lot 2): a PS-level `2>$null`/`2>&1` still lets
 # PS 5.1 mint ErrorRecords from stderr; under the file-global EAP=Stop the first one
@@ -141,6 +152,18 @@ if ($isMerged) {
 # 3. Supprimer le worktree
 Write-Host "[3/4] Suppression worktree..." -ForegroundColor Yellow
 if ($targetPath -and (& cmd /c "git worktree list 2>nul" | Select-String $targetPath)) {
+    # Junction guard : `git worktree remove` suit une jonction et supprime l'arbre CIBLE
+    # (mesure 10/10, PS 5.1.26100 ; 3e occurrence le 29/12 sur po-2024 : 154 fichiers suivis du
+    # RSM du clone principal, `.env` et `build/`). On delie TOUS les reparse points sous la cible
+    # avant le remove ; s'il en survit, on ne supprime rien.
+    if (Test-Path -LiteralPath $targetPath) {
+        $links = Remove-ReparsePointsUnder -Path $targetPath
+        foreach ($l in $links.Unlinked) { Write-Host "  Lien de jonction delie: $l" }
+        if (-not $links.AllUnlinked) {
+            Write-Error "REFUS (garde jonction): impossible de delier $($links.Failed -join '; ') - rien n'est supprime."
+            exit 1
+        }
+    }
     # $targetPath is a caller-reachable filesystem path — quoted doubled inside the
     # cmd string (bare splicing breaks at the first space, measured under 5.1 in #3740).
     if ($Force) {
@@ -151,6 +174,13 @@ if ($targetPath -and (& cmd /c "git worktree list 2>nul" | Select-String $target
     Write-Host "  Worktree supprime."
 } elseif ($targetPath -and (Test-Path $targetPath)) {
     Write-Host "  Worktree pas dans git, suppression dossier..."
+    # Meme garde : un dossier residuel peut porter une jonction vivante (mesure 29/11).
+    $links = Remove-ReparsePointsUnder -Path $targetPath
+    foreach ($l in $links.Unlinked) { Write-Host "  Lien de jonction delie: $l" }
+    if (-not $links.AllUnlinked) {
+        Write-Error "REFUS (garde jonction): impossible de delier $($links.Failed -join '; ') - rien n'est supprime."
+        exit 1
+    }
     Remove-Item $targetPath -Recurse -Force
     Write-Host "  Dossier supprime."
 } else {
