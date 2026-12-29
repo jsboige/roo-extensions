@@ -790,9 +790,10 @@ def repair_scope(repair):
     """(refs, heures, scoped) — ce que ce `[REPAIRED]` NOMME (#4746).
 
     Les lignes de marqueur dediees sont prioritaires ; sinon une portee
-    reconnue immediatement apres le jeton est lue (#5874). `scoped` faux =
-    declaration de LANE (ferme tout ce qui precede). La prose du corps ne
-    peut PAS scoper.
+    reconnue immediatement apres le jeton est lue (#5874), avec toute la fin
+    de cette ligne : une issue citee derriere la premiere est nommee aussi.
+    `scoped` faux = declaration de LANE (ferme tout ce qui precede). Ailleurs
+    dans le corps, la prose ne peut PAS scoper.
     """
     marker_text = scope_marker_text(repair["body"])
     if not marker_text:
