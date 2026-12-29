@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""secret-trace-workflow.py - workflow complet de retrait d'un secret des traces.
+
+Origine : 28/12/2026, lane LivresAgites - le jeton MCP actif est apparu en clair dans la
+sortie d'une commande de session (listage des routes REST `/mcp`). Une mesure faite a
+la main a d'abord conclu « une transcription, deux occurrences » ; l'inventaire complet
+a montre **deux transcriptions, quatorze occurrences** - et les transcriptions sont
+archivees hors site par `scripts/backup/backup-claude-transcripts.ps1`. Une trace n'est
+donc pas un lieu : c'est un ensemble de copies, dont la plupart ne s'ecrivent pas de la
+meme facon.
+
+Ce que fait cet organe - il ne fait PAS ce que fait `redact-local-traces.py` :
+
+1. **inventaire** des copies du secret, sur les surfaces qu'il peut atteindre :
+   transcriptions et journaux locaux (outils maitres), miroir partage des dashboards
+   RooSync, archives de transcriptions, captures du proxy ;
+2. **plan** : pour chaque surface, le geste qui convient, celui qui la decohere et
+   qui la decide - les surfaces que la machine ne possede pas ne sont signalees que ;
+3. **caviardage delegue** : sur les traces locales, l'ecriture est confiee a
+   `scripts/security/redact-local-traces.py` (deja eprouve : ecriture atomique,
+   manifeste, refus des fichiers suivis et des sources de cles vivantes). Aucune
+   reimplementation du caviardage ici ;
+4. **verification** : apres geste, on recompte avec la MEME recherche ; le compte doit
+   tomber a zero ;
+5. **rapport** : ce qui a ete trouve, ce qui a ete fait, ce qui n'a pas ete mesure,
+   ce qui reste a la main du proprietaire, avec le geste exact a executer.
+
+Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
+
+* **valeur connue** (`--secret-file`) : la valeur elle-meme est cherchee - ses octets
+  litteraux, plus sa forme echappee JSON - par recherche directe, et **sans les formes
+  generiques** : un candidat de forme ne compte que si son empreinte est celle de la
+  valeur, c'est donc la valeur elle-meme, deja trouvee. Une valeur dont la forme
+  n'est pas dans la liste des motifs est donc trouvee, et la verification apres
+  `--apply` utilise cette meme recherche ;
+* **empreinte seule** (`--sha256`, `--md5`, ou leur prefixe) : les candidats sont les
+  formes generiques (hex, alnum, JWT, `clé = valeur`), retenus si leur empreinte
+  correspond. Une empreinte complete est comparee **en entier** ; 8 hex = un prefixe,
+  et il faut le dire (`--sha256-prefix`) ;
+* **gros fichiers** : lus par blocs avec chevauchement (aucune taille n'est sautee) ;
+* **UTF-16 avec BOM** : les octets bas sont balayes, les octets hauts verifies nuls ;
+* **tout ce qui n'a pas ete mesure est nomme** (fichier illisible, racine absente,
+  store non lu, contenu d'archive) et la sortie n'est jamais 0 dans ce cas : « aucune
+  occurrence » n'est dit que de ce qui a ete lu.
+
+Regles que l'organe s'impose :
+
+* la valeur du secret **n'est jamais affichee** et **n'est jamais mise sur une ligne de
+  commande** : elle est identifiee par son empreinte (sha256 ou md5), et le caviardage
+  recoit la valeur par l'environnement du processus (le nom seul passe) ; la sortie du
+  delegue est masquee avant d'etre citee ;
+* aucune ecriture hors `--apply` ; le caviardage local est delegue a l'organe qui
+  sait refuser ce qui doit l'etre (fichier suivi par git, source de cles vivante,
+  lien, fichier trop gros) ;
+* une surface qu'on ne possede pas est signalee, jamais modifiee : la decision
+  rotation-vs-risque-appuye appartient a l'ayant-cause et au mainteneur ;
+* racine du miroir : `--shared-path`, sinon `ROOSYNC_SHARED_PATH` (absent, ou racine
+  absente = non mesure, nomme) - jamais de chemin par defaut devine.
+
+Codes de sortie :
+
+| Code | Sens |
+|---|---|
+| `0` | aucune occurrence, et tout ce qui a ete demande a ete lu |
+| `1` | usage : argument manquant ou illisible |
+| `2` | rien trouve dans ce qui a ete lu, mais au moins un element n'a pas ete mesure (nomme) |
+| `3` | occurrences trouvees sur une surface possedee, rien n'a ete ecrit |
+| `4` | occurrences dans une surface qu'on ne possede pas : decision du proprietaire requise |
+| `5` | `--apply` demande, geste delegue en echec ou verification en echec : la sauvegarde du caviardage doit etre restituee |
+| `6` | occurrences caviardees et verifiees sur les traces locales |
+
+Precedence quand plusieurs s'appliquent : `5` > `4` > `3` > `6` > `2` > `0`.
+
+Usage :
+
+    # releve (aucune ecriture)
+    python scripts/security/secret-trace-workflow.py --sha256 <empreinte complete>
+
+    # releve avec la valeur (cherchee elle-meme), pour le caviardage
+    python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt
+
+    # caviardage des traces locales + verification
+    python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --apply
+
+Detail : docs/harness/reference/secret-trace-workflow.md
+Retrait d'un secret publie sur un dashboard : docs/harness/reference/secret-withdrawal-procedure.md
+Tests : scripts/testing/python/test_secret_trace_workflow.py (joues en CI)
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+VERSION = "1.1.0"
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent.parent
+DELEGATE = HERE / "redact-local-traces.py"
+ENV_NAME = "SCRUB_WORKFLOW_SECRET"
+SHARED_ENV = "ROOSYNC_SHARED_PATH"
+BLOCK_BYTES_DEFAULT = 8 * 1024 * 1024
+MIN_BLOCK_BYTES = 1024
+# Un candidat (forme + prefixe « cle = ») tient dans quelques centaines d'octets ; le
+# chevauchement est large pour qu'aucun ne soit coupe par une frontiere de bloc.
+OVERLAP_BYTES = 65536
+MASK = "[REDACTED]"
+
+# Formes de candidats : un jeton hexadecimal, une cle alphanumerique, un JWT,
+# une valeur qui suit un nom de variable ou un en-tete.
+SHAPES = {
+    "hex": r"(?<![0-9a-fA-F])[0-9a-f]{32,128}(?![0-9a-fA-F])",
+    "alnum": r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{40,120}(?![A-Za-z0-9_\-])",
+    "jwt": r"(?<![A-Za-z0-9_\-])eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}(?![A-Za-z0-9_\-])",
+    "kv": r"(?i)(?:bearer|token|api[_-]?key|apikey|secret)[\s:=]+([A-Za-z0-9_\-\.]{20,120})",
+}
+SHAPE_RX = {name: re.compile(pattern.encode("ascii")) for name, pattern in SHAPES.items()}
+
+# Surfaces : `owned` = la machine peut reecrire ; sinon on signale et on nomme le geste.
+SURFACES = {
+    "traces": {
+        "owned": True,
+        "desc": "traces locales des outils maitres (transcriptions Claude Code, journaux)",
+        "gesture": "caviardage delegue a redact-local-traces.py",
+    },
+    "mirror": {
+        "owned": False,
+        "desc": "miroir partage des dashboards RooSync (et son miroir PostgreSQL)",
+        "gesture": "roosync_dashboard(action:\"scrub\", type:<global|machine|workspace>) — "
+                   "puis relecture ; le store suit par dual-write",
+    },
+    "archives": {
+        "owned": False,
+        "desc": "archives de transcriptions (7z local et hors site)",
+        "gesture": "reecriture ou retrait des archives fautives (procedure §3.3) — "
+                   "decision du proprietaire du stockage",
+    },
+    "index": {
+        "owned": False,
+        "desc": "index semantique Qdrant et tachees synthetiques de condensation",
+        "gesture": "roosync_indexing (garbage_scan / cleanup cible) puis verification par "
+                   "roosync_search (procedure §3.4) — une valeur nue n'est pas masquee "
+                   "a l'indexation",
+    },
+    "dm": {
+        "owned": False,
+        "desc": "messages RooSync (emis, recus, pieces jointes)",
+        "gesture": "roosync_messages(action:\"amend\") si le destinataire n'a pas lu, "
+                   "sinon edition manuelle du fichier du store (procedure §6.2)",
+    },
+}
+
+
+# --------------------------------------------------------------------------- cible
+def literal_needles(value):
+    """Formes sous lesquelles la valeur connue peut se trouver dans un fichier :
+    les octets litteraux, et la forme echappee d'un document JSON."""
+    out = []
+    for text in (value,
+                 json.dumps(value, ensure_ascii=False)[1:-1],
+                 json.dumps(value, ensure_ascii=True)[1:-1]):
+        raw = text.encode("utf-8")
+        if raw and raw not in out:
+            out.append(raw)
+    return out
+
+
+def digests(raw):
+    return {"sha256": hashlib.sha256(raw).hexdigest(), "md5": hashlib.md5(raw).hexdigest()}
+
+
+def target_label(target):
+    return target.get("label") or ("%s:%s" % (target["algo"], target["match"][:12]))
+
+
+def matches(candidate, target):
+    """Une forme generique ne compte que si son empreinte correspond. `match` porte
+    l'empreinte COMPLETE quand elle a ete donnee, le prefixe seulement en mode
+    `--sha256-prefix` / `--md5-prefix`."""
+    return digests(candidate)[target["algo"]].startswith(target["match"])
+
+
+def scan_bytes(data, target, shapes):
+    """Occurrences dans un tampon d'octets, intervalles fusionnes.
+
+    - valeur connue : la valeur elle-meme est cherchee (octets litteraux et forme
+      echappee JSON) ; les formes generiques ne sont pas lancees - un candidat de
+      forme ne compte que si son empreinte est celle de la valeur, c'est donc la
+      valeur elle-meme, deja trouvee (mesure : formes ~9 Mo/s, recherche litterale
+      plusieurs centaines de Mo/s) ;
+    - empreinte seule : les formes generiques sont les seuls candidats, retenus si
+      leur empreinte correspond ;
+    - deux formes peuvent matcher le meme endroit (un jeton hexadecimal est aussi un
+      mot alphanumerique, et il peut suivre « Bearer ») : les intervalles qui se
+      chevauchent sont fusionnes, le plus long gagne - sinon une occurrence est
+      comptee deux ou trois fois."""
+    found = []
+    for needle in target.get("needles", ()):
+        start = data.find(needle)
+        while start != -1:
+            found.append((start, start + len(needle), needle))
+            start = data.find(needle, start + 1)
+    for shape in (shapes if not target.get("needles") else ()):
+        rx = SHAPE_RX[shape]
+        for m in rx.finditer(data):
+            if rx.groups:
+                value = m.group(1)
+                if not value:
+                    continue
+                start, end = m.start(1), m.end(1)
+            else:
+                value = m.group(0)
+                start, end = m.start(0), m.end(0)
+            if matches(value, target):
+                found.append((start, end, value))
+    found.sort(key=lambda item: (item[0], -item[1]))
+    merged = []
+    for start, end, value in found:
+        if merged and start < merged[-1][1]:
+            continue
+        merged.append((start, end, value))
+    return merged
+
+
+def scan_file(path, target, shapes, block_bytes):
+    """Compte les occurrences d'un fichier. Lu par blocs avec chevauchement : aucune
+    taille n'est sautee. Un candidat qui tombe sur une frontiere de bloc est vu dans
+    le bloc suivant (le chevauchement le contient) ; un candidat deja compte - entier
+    avant la frontiere - n'est pas recompte.
+
+    UTF-16 avec BOM : les octets bas sont balayes comme un flux de texte, et les
+    octets hauts de chaque candidat doivent etre nuls (texte ASCII en UTF-16)."""
+    block = max(MIN_BLOCK_BYTES, int(block_bytes))
+    block -= block % 2
+    with open(path, "rb") as fh:
+        head = fh.read(4)
+        fh.seek(0)
+        encoding = None
+        if head[:4] != b"\xff\xfe\x00\x00":          # UTF-32 LE : laisse brut
+            if head[:2] == b"\xff\xfe":
+                encoding = "le"
+            elif head[:2] == b"\xfe\xff":
+                encoding = "be"
+        if encoding:
+            fh.read(2)                               # le BOM
+        total = 0
+        boundary = 0                                 # octets de vue deja parcourus
+        carry_low = b""
+        carry_high = b""
+        while True:
+            chunk = fh.read(block)
+            if not chunk:
+                break
+            if encoding:
+                chunk = chunk[:len(chunk) - (len(chunk) % 2)]
+                if not chunk:
+                    break
+                if encoding == "le":
+                    low, high = chunk[0::2], chunk[1::2]
+                else:
+                    low, high = chunk[1::2], chunk[0::2]
+            else:
+                low, high = chunk, None
+            data = carry_low + low
+            high_data = (carry_high + high) if encoding else None
+            base = boundary - len(carry_low)
+            for start, end, _value in scan_bytes(data, target, shapes):
+                if base + end <= boundary:
+                    continue                         # deja vu dans le bloc precedent
+                if high_data is not None and any(high_data[start:end]):
+                    continue                         # octet haut non nul : pas du texte UTF-16
+                total += 1
+            boundary += len(low)
+            carry_low = data[-OVERLAP_BYTES:]
+            if encoding:
+                carry_high = high_data[-OVERLAP_BYTES:]
+        return total
+
+
+def iter_files(root, suffixes):
+    root = Path(root)
+    if not root.exists():
+        return
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and (not suffixes or path.suffix.lower() in suffixes):
+            yield path
+
+
+# --------------------------------------------------------------------------- surfaces
+def _new_result(name, owned, root):
+    return {"surface": name, "owned": owned, "root": str(root),
+            "hits": [], "scanned": 0, "unmeasured": []}
+
+
+def _unmeasured(result, item, reason):
+    result["unmeasured"].append({"item": str(item), "reason": reason})
+
+
+def _scan_tree(result, root, suffixes, target, shapes, block_bytes):
+    root = Path(root)
+    if not root.exists():
+        _unmeasured(result, root, "racine absente : rien n'a ete lu ici")
+        return
+    for path in iter_files(root, suffixes):
+        try:
+            count = scan_file(path, target, shapes, block_bytes)
+        except OSError as exc:
+            _unmeasured(result, path, "illisible : %s" % (exc.strerror or exc.__class__.__name__))
+            continue
+        result["scanned"] += 1
+        if count:
+            result["hits"].append({"path": str(path), "count": count})
+
+
+def surface_traces(args, target):
+    root = Path(args.claude_root).expanduser()
+    result = _new_result("traces", True, root)
+    _scan_tree(result, root, {".jsonl", ".md", ".json", ".txt", ".log"},
+               target, args.shapes, args.block_bytes)
+    return result
+
+
+def shared_root(args):
+    """Racine partagee : `--shared-path`, sinon `ROOSYNC_SHARED_PATH`. Aucun chemin
+    par defaut devine. Rend (chemin, None) ou (None, raison non mesuree)."""
+    if args.shared_path:
+        return Path(args.shared_path).expanduser(), None
+    env = os.environ.get(SHARED_ENV)
+    if not env:
+        return None, "%s absent et --shared-path non fourni : racine du miroir inconnue" % SHARED_ENV
+    return Path(env).expanduser(), None
+
+
+def surface_mirror(args, target):
+    shared, reason = shared_root(args)
+    result = _new_result("mirror", False, shared or "(non configure)")
+    if shared is None:
+        _unmeasured(result, SHARED_ENV, reason)
+        return result
+    root = shared / "dashboards"
+    result["root"] = str(root)
+    _scan_tree(result, root, {".md", ".json", ".jsonl", ".txt"},
+               target, args.shapes, args.block_bytes)
+    return result
+
+
+def surface_archives(args, target):
+    """Couverture seulement : le contenu d'une archive 7z n'est pas scanne ici (des
+    dizaines de Gio decompresses sur un siege). Chaque archive vue est nommee comme
+    non mesuree ; le contenu se scanne a la demande, membre par membre."""
+    root = Path(args.archives_dir).expanduser() if args.archives_dir else None
+    result = _new_result("archives", False, root or "(non configure)")
+    result["archives"] = []
+    if root is None:
+        _unmeasured(result, "--archives-dir", "non fourni : contenu des archives non mesure")
+        return result
+    if not root.exists():
+        _unmeasured(result, root, "dossier absent")
+        return result
+    for path in sorted(root.rglob("*.7z")):
+        result["archives"].append({"path": str(path), "size": path.stat().st_size})
+        _unmeasured(result, path, "contenu de l'archive non lu (couverture seule)")
+    result["scanned"] = len(result["archives"])
+    return result
+
+
+def surface_index(args, target):
+    """L'index semantique et le store ne sont pas lisibles depuis un script local :
+    ils passent par les outils MCP. L'organe le dit plutot que de le deviner."""
+    result = _new_result("index", False, "(store PG + Qdrant — via outils MCP)")
+    _unmeasured(result, "store PostgreSQL + index Qdrant",
+                "pas atteignable depuis un script local : roosync_indexing puis roosync_search")
+    return result
+
+
+def surface_dm(args, target):
+    root = Path(args.dm_dir).expanduser() if args.dm_dir else None
+    result = _new_result("dm", False, root or "(store RooSync — via outils MCP)")
+    if root is None:
+        _unmeasured(result, "messages RooSync",
+                    "pas atteignable depuis un script local (--dm-dir non fourni) : "
+                    "roosync_messages(action:\"amend\")")
+        return result
+    _scan_tree(result, root, {".json"}, target, args.shapes, args.block_bytes)
+    return result
+
+
+BUILDERS = {
+    "traces": surface_traces,
+    "mirror": surface_mirror,
+    "archives": surface_archives,
+    "index": surface_index,
+    "dm": surface_dm,
+}
+
+
+# --------------------------------------------------------------------------- delegation
+def delegate_redaction(paths, value, manifest_path):
+    """Le caviardage des traces locales est fait par redact-local-traces.py : cet
+    organe n'ecrit pas de trace. La valeur passe par l'environnement du processus
+    (le nom seul sur la ligne de commande)."""
+    if not Path(DELEGATE).exists():
+        raise SystemExit("organe de caviardage absent : %s" % DELEGATE)
+    env = dict(os.environ)
+    env[ENV_NAME] = value
+    cmd = [sys.executable, str(DELEGATE), "--from-env", ENV_NAME]
+    cmd.extend(paths)
+    cmd.extend(["-Apply", "--manifest", str(manifest_path)])
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+# --------------------------------------------------------------------------- rapport
+def scrub_text(text, target, shapes):
+    """Masque la valeur connue (et ses formes echappees) et toute forme dont l'empreinte
+    correspond, avant de citer la sortie d'un outil delegue."""
+    raw = text.encode("utf-8")
+    for needle in target.get("needles", ()):
+        raw = raw.replace(needle, MASK.encode("ascii"))
+    for start, end, _value in reversed(scan_bytes(raw, target, shapes)):
+        raw = raw[:start] + MASK.encode("ascii") + raw[end:]
+    return raw.decode("utf-8", "replace")
+
+
+def total_hits(results):
+    return sum(hit["count"] for res in results for hit in res["hits"])
+
+
+def unmeasured_items(results):
+    return [{"surface": res["surface"], "item": item["item"], "reason": item["reason"]}
+            for res in results for item in res["unmeasured"]]
+
+
+def print_inventory(results, target):
+    print("=== traces : %s ===" % target_label(target))
+    for res in results:
+        spec = SURFACES[res["surface"]]
+        flag = "possession" if res["owned"] else "SIGNALE"
+        print("-- %-9s [%s] %s (lus : %d fichier(s))" % (res["surface"], flag, res["root"],
+                                                         res["scanned"]))
+        for hit in res["hits"]:
+            print("   %-4d occurrence(s)  %s" % (hit["count"], hit["path"]))
+        for item in res["unmeasured"]:
+            print("   NON MESURE  %s - %s" % (item["item"], item["reason"]))
+    print("geste par surface :")
+    for name, spec in SURFACES.items():
+        print("   %-9s : %s" % (name, spec["gesture"]))
+
+
+def print_plan(results):
+    print("=== plan ===")
+    for res in results:
+        if not res["hits"] and not res["unmeasured"]:
+            continue
+        spec = SURFACES[res["surface"]]
+        print("-- %s : %s" % (res["surface"], spec["gesture"]))
+
+
+def print_summary(results, code):
+    files = sum(res["scanned"] for res in results)
+    unmeasured = unmeasured_items(results)
+    print("=== bilan ===")
+    print("lu : %d fichier(s) ; occurrences : %d ; elements non mesures : %d ; code de sortie : %d"
+          % (files, total_hits(results), len(unmeasured), code))
+    if code == 0:
+        print("aucune occurrence : tout ce qui a ete demande a ete lu")
+    elif code == 2:
+        print("aucune occurrence dans ce qui a ete lu ; %d element(s) non mesure(s) - "
+              "voir NON MESURE ci-dessus" % len(unmeasured))
+
+
+def exit_code(results, written, apply_failed):
+    if apply_failed:
+        return 5
+    if any(not res["owned"] and res["hits"] for res in results):
+        return 4
+    if any(res["hits"] for res in results) and not written:
+        return 3
+    if written:
+        return 6
+    if unmeasured_items(results):
+        return 2
+    return 0
+
+
+# --------------------------------------------------------------------------- CLI
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        sys.stderr.write("%s: erreur: %s\n" % (self.prog, message))
+        raise SystemExit(1)
+
+
+def build_target(args):
+    """Cible de recherche, ou (None, message d'usage)."""
+    if args.secret_file:
+        try:
+            value = Path(args.secret_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            return None, "fichier de secret illisible : %s" % exc
+        if not value:
+            return None, "fichier de secret vide"
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
+        return {"algo": "sha256", "match": digest, "label": "sha256:" + digest[:12],
+                "needles": literal_needles(value), "value": value}, None
+    if args.sha256 or args.md5:
+        algo, raw = ("sha256", args.sha256) if args.sha256 else ("md5", args.md5)
+        digest = raw.strip().lower()
+        want = 64 if algo == "sha256" else 32
+        if len(digest) != want or any(c not in "0123456789abcdef" for c in digest):
+            return None, "%s complet attendu : %d caracteres hexadecimaux (recu %d)" % (
+                algo, want, len(digest))
+        return {"algo": algo, "match": digest, "label": "%s:%s" % (algo, digest[:12]),
+                "needles": []}, None
+    if args.sha256_prefix or args.md5_prefix:
+        algo = "sha256" if args.sha256_prefix else "md5"
+        prefix = (args.sha256_prefix or args.md5_prefix).strip().lower()
+        want = 64 if algo == "sha256" else 32
+        if len(prefix) < 8 or len(prefix) > want or any(
+                c not in "0123456789abcdef" for c in prefix):
+            return None, "prefixe %s : 8 a %d caracteres hexadecimaux" % (algo, want)
+        return {"algo": algo, "match": prefix, "label": "%s:%s (prefixe)" % (algo, prefix[:12]),
+                "needles": []}, None
+    return None, "il faut --secret-file, ou --sha256/--md5 (complet) ou leur prefixe"
+
+
+def main(argv=None):
+    parser = _Parser(description="inventaire et retrait d'un secret des traces")
+    parser.add_argument("--secret-file", help="fichier contenant le secret (jamais en ligne de commande)")
+    parser.add_argument("--sha256", help="sha256 complet du secret (64 hex)")
+    parser.add_argument("--md5", help="md5 complet du secret (32 hex)")
+    parser.add_argument("--sha256-prefix", help="prefixe du sha256 (8 caracteres minimum)")
+    parser.add_argument("--md5-prefix", help="prefixe du md5 (8 caracteres minimum)")
+    parser.add_argument("--shape", action="append", choices=sorted(SHAPES))
+    parser.add_argument("--surface", action="append", choices=sorted(BUILDERS))
+    parser.add_argument("--claude-root", default=str(Path.home() / ".claude" / "projects"))
+    parser.add_argument("--shared-path", help="racine partagee RooSync (defaut : ROOSYNC_SHARED_PATH)")
+    parser.add_argument("--archives-dir")
+    parser.add_argument("--dm-dir")
+    parser.add_argument("--block-size-mb", type=float, default=BLOCK_BYTES_DEFAULT / (1024 * 1024),
+                        help="taille de lecture par blocs (les gros fichiers sont lus par blocs, "
+                             "jamais sautes)")
+    parser.add_argument("--manifest", help="manifeste du caviardage delegue (defaut : dossier temporaire)")
+    parser.add_argument("--apply", action="store_true", help="caviarder les traces locales")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    if args.block_size_mb <= 0:
+        sys.stderr.write("--block-size-mb doit etre positif\n")
+        return 1
+    args.block_bytes = max(MIN_BLOCK_BYTES, int(args.block_size_mb * 1024 * 1024))
+
+    target, usage = build_target(args)
+    if target is None:
+        sys.stderr.write(usage + "\n")
+        return 1
+
+    args.shapes = args.shape or ["hex", "alnum", "jwt", "kv"]
+    surfaces = args.surface or list(BUILDERS)
+
+    results = [BUILDERS[name](args, target) for name in surfaces]
+
+    # --- gesture local
+    written = False
+    apply_failed = False
+    apply_info = None
+    apply_lines = []
+    if args.apply:
+        traces = next((res for res in results if res["surface"] == "traces"), None)
+        value = target.get("value")
+        if traces is None:
+            apply_lines.append("-- caviardage non tente : surface traces non demandee")
+        elif not traces["hits"]:
+            apply_lines.append("-- caviardage : rien a caviarder dans les traces lues")
+        elif value is None:
+            apply_lines.append("-- caviardage impossible : la valeur n'est pas connue (empreinte seule)")
+        else:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            manifest = Path(args.manifest) if args.manifest else (
+                Path(os.environ.get("TEMP", ".")) / ("secret-trace-workflow-%s.json" % stamp))
+            code, out, err = delegate_redaction([hit["path"] for hit in traces["hits"]],
+                                                value, manifest)
+            apply_lines.append("-- caviardage delegue : code %d (manifeste : %s)" % (code, manifest))
+            quoted = []
+            for line in ((out or "") + (err or "")).splitlines()[-8:]:
+                masked = scrub_text(line, target, args.shapes)
+                quoted.append(masked)
+                apply_lines.append("   " + masked)
+            apply_info = {"requested": True, "delegated_exit": code, "manifest": str(manifest),
+                          "written": False, "verified": False, "remaining": [], "output": quoted}
+            if code == 0:
+                written = True
+                apply_info["written"] = True
+                after = surface_traces(args, target)
+                if after["hits"]:
+                    apply_failed = True
+                    apply_info["remaining"] = after["hits"]
+                    apply_lines.append("-- VERIFICATION : %d fichier(s) portent encore le secret"
+                                       % len(after["hits"]))
+                else:
+                    apply_info["verified"] = True
+                    apply_lines.append("-- verification : plus aucune occurrence dans les traces "
+                                       "locales (valeur et formes, meme recherche)")
+            else:
+                apply_failed = True
+
+    code = exit_code(results, written, apply_failed)
+    unmeasured = unmeasured_items(results)
+
+    # Empreinte seule : seules les formes generiques sont reconnues. Une valeur dont
+    # la forme n'est pas dans la liste n'est pas vue - c'est ecrit, jamais passe sous
+    # silence ; la valeur elle-meme ne se cherche qu'avec --secret-file.
+    if target["needles"]:
+        method, limits = "literal-value", []
+    else:
+        method = "digest-only"
+        limits = ["empreinte seule : seules les formes generiques sont reconnues ; une valeur "
+                  "de forme inconnue n'est pas vue - passer --secret-file pour la chercher "
+                  "elle-meme"]
+
+    if args.json:
+        report = {
+            "tool": "secret-trace-workflow",
+            "version": VERSION,
+            "target": target_label(target),
+            "surfaces": [{"surface": res["surface"], "owned": res["owned"], "root": res["root"],
+                          "scanned": res["scanned"],
+                          "occurrences": sum(hit["count"] for hit in res["hits"]),
+                          "hits": res["hits"], "unmeasured": res["unmeasured"]}
+                         for res in results],
+            "summary": {"files_read": sum(res["scanned"] for res in results),
+                        "occurrences": total_hits(results),
+                        "unmeasured": unmeasured},
+            "exit_code": code,
+            "method": method,
+        }
+        if limits:
+            report["limits"] = limits
+        if apply_info is not None:
+            report["apply"] = apply_info
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print_inventory(results, target)
+        for limit in limits:
+            print("-- LIMITE  %s" % limit)
+        print_plan(results)
+        for line in apply_lines:
+            print(line)
+        print_summary(results, code)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
