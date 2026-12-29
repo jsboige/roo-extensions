@@ -66,11 +66,13 @@ function Get-GrainTreeCensus {
     )
 
     $result = [pscustomobject]@{
-        State  = 'ok'
-        Count  = 0
-        Max    = $Max
-        Merged = @()
-        Note   = ''
+        State   = 'ok'
+        Count   = 0
+        Max     = $Max
+        Merged  = @()
+        ByState = @{}
+        Undated = 0
+        Note    = ''
     }
 
     if ($Max -lt 1) {
@@ -110,6 +112,8 @@ function Get-GrainTreeCensus {
     }
 
     $count = 0
+    $undated = 0
+    $byState = @{}
     $merged = New-Object System.Collections.ArrayList
     foreach ($prop in $led.grains.PSObject.Properties) {
         $e = $prop.Value
@@ -138,17 +142,36 @@ function Get-GrainTreeCensus {
 
         $created = [datetime]::MinValue
         try { $created = & $CreationProbe $wt } catch { $created = [datetime]::MinValue }
+        $disp = ConvertTo-GrainTime -Value $dispatched
         if ($created -and $created -gt [datetime]::MinValue) {
-            $disp = ConvertTo-GrainTime -Value $dispatched
             if ($disp -and $disp -gt $created) { $created = $disp }
         } else {
-            $created = ConvertTo-GrainTime -Value $dispatched
+            $created = $disp
         }
         if ($null -eq $created) { $created = [datetime]::MinValue }
-        if ($created -ge $From) { $count++ }
+        # Date illisible (ni date de creation, ni dispatch) : l'arbre EST present
+        # sur le disque, il compte au plafond. Le perdre de vue serait pire que
+        # le compter (review ai-01 du 29/12 : « un arbre dont la date est
+        # illisible doit compter »).
+        if ($created -le [datetime]::MinValue) {
+            $count++
+            $undated++
+            $key = $state
+            if (-not $byState.ContainsKey($key)) { $byState[$key] = 0 }
+            $byState[$key]++
+            continue
+        }
+        if ($created -ge $From) {
+            $count++
+            $key = $state
+            if (-not $byState.ContainsKey($key)) { $byState[$key] = 0 }
+            $byState[$key]++
+        }
     }
 
     $result.Count = $count
+    $result.Undated = $undated
+    $result.ByState = $byState
     # Les plus anciens d'abord : un grain sans date de dispatch passe en fin.
     $result.Merged = @($merged | Sort-Object -Property @{ Expression = { if ($_.Dispatched) { $_.Dispatched } else { '9999' } } }, Id)
     if ($count -ge $Max) {

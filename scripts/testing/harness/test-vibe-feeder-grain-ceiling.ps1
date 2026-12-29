@@ -13,7 +13,10 @@
       C. plafond atteint EN COURS de tick : le grain suivant n'est pas cree,
          le grain deja lance va a sa fin ;
       D. registre illisible : plafond AVEUGLE, le feeder s'arrete (exit 1) et
-         ne cree rien.
+         ne cree rien ;
+      E. au plafond, un grain dont l'arbre EXISTE part quand meme (il ne cree
+         rien et peut faire baisser le stock) ; un grain sans arbre est
+         ajourne SANS payer sa garde d'atterrissage et reste en file.
 
     Les scenarios A, B et D utilisent -NoLandingGate (la garde d'atterrissage
     a son propre harness) et -DryRun : l'arbre est prepare puis le payload affiche, sans
@@ -240,6 +243,28 @@ sys.exit(0)
     Assert-Equal 'C: le second arbre n est pas cree'   $false (Test-Path (Join-Path $root 'wt-g-C2'))
     Assert-Equal 'C: le plafond est signale sur g-C2'  $true ($log -match 'plafond de stock atteint sur g-C2')
     Assert-Equal 'C: le second grain reste en file'    $true ((Get-Content $queuePath -Raw -Encoding utf8 | ConvertFrom-Json).grains.id -contains 'g-C2')
+
+    # ---- scenario E : au plafond, un grain dont l'arbre EXISTE part quand meme ----
+    # Le plafond borne la CREATION, pas la sortie : un grain dont l'arbre est
+    # deja la ne cree rien et peut faire baisser le stock. Seul un grain sans
+    # arbre est ajourne — et il est ajourne SANS payer sa garde d'atterrissage.
+    $treeE1 = Join-Path $root 'wt-g-E1'
+    # Un VRAI worktree git (le feeder reconnait un arbre deja present via
+    # `git worktree list`, pas via un simple repertoire) : la branche du grain
+    # est celle que la file donne.
+    & git -C $rt worktree add $treeE1 -b 'wt/vibe-g-E1' $base0 2>&1 | Out-Null
+    New-Ledger -Grains @(
+        (New-GrainEntry 'g-E1' 'HELD' '2026-12-29T08:00:00Z' ($treeE1 -replace '\\', '/'))
+    )
+    New-Queue @(@{ id = 'g-E1'; issue = 300 }, @{ id = 'g-E2'; issue = 300 })
+    $rc = Invoke-StagedFeeder -Extra @('-MaxParallel', '2', '-MaxGrainTrees', '1')
+    $log = Get-RunLog
+    $qAfter = (Get-Content $queuePath -Raw -Encoding utf8 | ConvertFrom-Json).grains.id
+    Assert-Equal 'E: exits 0'                            0 $rc
+    Assert-Equal 'E: le grain dont l arbre existe part'  $true ($log -match 'DETACHE lance sur grain g-E1')
+    Assert-Equal 'E: le grain sans arbre est ajourne'     $true ($log -match 'SKIP g-E2: plafond de stock atteint')
+    Assert-Equal 'E: le grain sans arbre reste en file'  $true ($qAfter -contains 'g-E2')
+    Assert-Equal 'E: le grain parti a quitte la file'    $false ($qAfter -contains 'g-E1')
 }
 finally {
     $ErrorActionPreference = $savedEap

@@ -69,7 +69,7 @@ La chaîne compte cinq étapes.
 - **Arbre clairsemé.** `Set-GrainSparse` restreint le cône ; un repli sur l'arbre complet repasse par la garde d'espace (`Confirm-GrainTargets`).
 - **Jetons de log émis :**
   - `NOOP:` (workers vivants, run en vol, garde d'espace, aucun grain passable, plafond de stock atteint) ;
-  - `plafond de stock — N/40 arbre(s) de grain …` (census de chaque tick), `plafond de stock : N grain(s) fusionne(s) encore present(s) …` (au plafond, une fois par tick) ;
+  - `plafond de stock — N/40 arbre(s) de grain …` (census de chaque tick), `plafond de stock : N arbre(s) de grain compte(s) par etat — …` et `plafond de stock : N grain(s) fusionne(s) encore present(s) …` (au plafond, une fois par tick) ;
   - `SKIP <id>:` (cooldown actif, `baseSha` périmé, worktree non préparable) ;
   - `EVICT <id>:` et `COOLDOWN <id>:` ;
   - `worktree cree:`, `worktree deja present:`, `worktree rattache (branche existante):` ;
@@ -80,11 +80,12 @@ La chaîne compte cinq étapes.
 
 ### Plafond des arbres de grain (#5541)
 
-- **Ce qui compte.** Le helper `vibe-grain-ceiling.ps1` (dot-sourcé par le feeder) lit le registre des grains, `outputs\vibe\landing-ledger.json`, tenu par `vibe_landing.py`. Un grain compte si son worktree existe sur le disque, si son état n'est pas `MERGED`, et si sa date de création effective — la plus récente de la création du répertoire et de `dispatched` — est postérieure ou égale à `MaxGrainTreesFrom` (`Get-GrainTreeCensus`). Les arbres plus anciens que cette date relèvent de #5400, pas de ce plafond.
-- **Au plafond.** `Test-GrainTreeCeiling` passe avant tout `git worktree add`, juste après `Test-DiskRoom` : rien n'est créé, le grain reste dans la file, le tick sort en `NOOP`. Le census est refait à chaque appel : un arbre créé plus tôt dans le même tick compte. Un grain déjà lancé va à son terme. Le feeder ne retire jamais rien ; la garde d'espace (`MinFreeGiB`) est inchangée.
+- **Ce qui compte.** Le helper `vibe-grain-ceiling.ps1` (dot-sourcé par le feeder) lit le registre des grains, `outputs\vibe\landing-ledger.json`, tenu par `vibe_landing.py`. Un grain compte si son worktree existe sur le disque, si son état n'est pas `MERGED`, et si sa date de création effective — la plus récente de la création du répertoire et de `dispatched` — est postérieure ou égale à `MaxGrainTreesFrom` (`Get-GrainTreeCensus`). Les arbres plus anciens que cette date relèvent de #5400, pas de ce plafond. Un arbre **présent mais sans date lisible** compte quand même : le perdre de vue serait pire que le compter.
+- **Au plafond.** `Test-GrainTreeCeiling` passe avant tout `git worktree add`, juste après `Test-DiskRoom` : **aucun arbre n'est créé**. Le tick ne s'arrête pas pour autant : un grain dont l'arbre **existe déjà** n'a rien à créer et continue (c'est ainsi que le stock baisse quand sa PR part) ; un grain **sans** arbre est ajourné *avant* sa garde d'atterrissage, il reste en file. Le census est refait à chaque appel : un arbre créé plus tôt dans le même tick compte. Un grain déjà lancé va à son terme. Le feeder ne retire jamais rien ; la garde d'espace (`MinFreeGiB`) est inchangée.
+- **Ce qui remplit le plafond.** Au plafond, le journal donne le compte **par état** (`CHECKPOINT=14, HELD=11, NOOP=4`) : la liste des fusionnés ne compte pas au plafond, les retirer ne fait pas baisser le nombre. C'est cette ligne qui dit à l'opérateur où agir.
 - **Liste des fusionnés.** Un grain `MERGED` dont l'arbre existe ne compte pas ; au plafond, le journal le nomme, recyclable avec preuve, le plus ancien d'abord.
 - **Registre.** Absent : aucun grain enregistré, compte nul. Présent mais illisible : plafond « aveugle », `exit 1`, aucune création tant qu'il ne se relit pas. Helper introuvable : `exit 1` avant tout dispatch.
-- **Preuves.** `scripts/testing/unit/vibe-feeder-grain-ceiling.Tests.ps1` (census, plafond atteint / un sous le plafond, registre aveugle, câblage) et `scripts/testing/harness/test-vibe-feeder-grain-ceiling.ps1` (feeder réel en étage : au plafond rien n'est créé, un sous le plafond l'arbre part, plafond atteint en cours de tick).
+- **Preuves.** `scripts/testing/unit/vibe-feeder-grain-ceiling.Tests.ps1` (census, plafond atteint / un sous le plafond, registre aveugle, compte par état, date illisible, câblage) et `scripts/testing/harness/test-vibe-feeder-grain-ceiling.ps1` (feeder réel en étage : au plafond rien n'est créé, un sous le plafond l'arbre part, plafond atteint en cours de tick, et au plafond un grain dont l'arbre existe part tandis qu'un grain sans arbre reste en file).
 
 ## Le worker
 

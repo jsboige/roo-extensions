@@ -38,7 +38,7 @@ BeforeAll {
     New-Item -ItemType Directory -Path $script:Root -Force | Out-Null
 
     $script:Trees = @{}
-    foreach ($id in @('g-new-1', 'g-new-2', 'g-new-3', 'g-old-1', 'g-merged-1', 'g-merged-2', 'g-absent-1')) {
+    foreach ($id in @('g-new-1', 'g-new-2', 'g-new-3', 'g-old-1', 'g-merged-1', 'g-merged-2', 'g-absent-1', 'g-undated-1')) {
         $p = Join-Path $script:Root ("wt-" + $id)
         if ($id -ne 'g-absent-1') { New-Item -ItemType Directory -Path $p -Force | Out-Null }
         $script:Trees[$id] = $p
@@ -178,6 +178,35 @@ Describe 'Vibe feeder - plafond de stock des arbres de grain (#5541)' {
             @($census.Merged).Count | Should -Be 2
             $census.Merged[0].Id | Should -Be 'g-merged-1'
             $census.Merged[1].Id | Should -Be 'g-merged-2'
+        }
+    }
+
+    Context 'C6 : ce qui REMPLIT le plafond, et la date illisible' {
+
+        It 'rend le compte par etat (l operateur sait ou agir)' {
+            $ledger = New-LedgerFile -Name 'by-state.json' -Grains @(
+                (& $script:NewGrain 'g-new-1' 'HELD'       '2026-12-29T08:05:00Z')
+                (& $script:NewGrain 'g-new-2' 'CHECKPOINT' '2026-12-29T09:05:00Z')
+                (& $script:NewGrain 'g-new-3' 'PR_OPEN'    '2026-12-29T10:05:00Z')
+            )
+            $census = Get-GrainTreeCensus -LedgerPath $ledger -From $script:Ref -Max 40 -CreationProbe $script:Probe
+            $census.Count | Should -Be 3
+            $census.ByState['HELD'] | Should -Be 1
+            $census.ByState['CHECKPOINT'] | Should -Be 1
+            $census.ByState['PR_OPEN'] | Should -Be 1
+        }
+
+        It 'un arbre PRESENT dont la date est illisible compte au plafond' {
+            # g-undated-1 a un repertoire sur le disque mais aucune date de
+            # creation connue (la sonde rend MinValue) et aucun dispatch :
+            # l'arbre existe, il compte -- sinon le plafond perdrait de vue un
+            # arbre reel.
+            $ledger = New-LedgerFile -Name 'undated.json' -Grains @(
+                (& $script:NewGrain 'g-undated-1' 'HELD' '')
+            )
+            $census = Get-GrainTreeCensus -LedgerPath $ledger -From $script:Ref -Max 40 -CreationProbe $script:Probe
+            $census.Count | Should -Be 1
+            $census.Undated | Should -Be 1
         }
     }
 

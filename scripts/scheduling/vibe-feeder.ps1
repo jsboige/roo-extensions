@@ -438,6 +438,14 @@ function Test-GrainTreeCeiling {
         Write-FeederLog -Level 'WARN' -Text ("{0}: plafond de stock — {1}/{2} arbre(s) de grain present(s) dont la PR n'est pas fusionnee, crees depuis {3} ; aucune creation" -f $GrainId, $census.Count, $census.Max, $MaxGrainTreesFrom)
         if (-not $script:CeilingListLogged) {
             $script:CeilingListLogged = $true
+            # Ce qui REMPLIT le plafond : les etats, pas la liste des fusionnes
+            # (ceux-la ne comptent pas -- les retirer ne fait pas baisser le
+            # compte). Sans cette ligne, l'operateur ne sait pas ou agir.
+            $byState = @()
+            foreach ($k in @($census.ByState.Keys | Sort-Object)) { $byState += ("{0}={1}" -f $k, $census.ByState[$k]) }
+            if ($byState.Count -gt 0) {
+                Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} arbre(s) de grain compte(s) par etat — {1}{2}" -f $census.Count, ($byState -join ', '), $(if ($census.Undated -gt 0) { " (dont {0} a date illisible)" -f $census.Undated } else { '' }))
+            }
             $oldest = @($census.Merged | ForEach-Object { "{0} ({1})" -f $_.Id, $_.Dispatched })
             Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} grain(s) fusionne(s) encore present(s), recyclables avec preuve, les plus anciens d'abord : {1}" -f $oldest.Count, ($oldest -join ', '))
         }
@@ -1094,8 +1102,11 @@ if ($capState -eq 'blind') {
     exit 1
 }
 if ($capState -eq 'at-cap') {
-    Write-FeederLog -Level 'INFO' -Text ("NOOP: plafond de stock atteint (plafond {0}) — aucun grain ne part sur ce tick" -f $MaxGrainTrees)
-    exit 0
+    # Au plafond, le tick ne s'arrete PAS : un grain dont l'arbre existe deja
+    # ne cree rien et peut faire BAISSER le stock (sa PR part, son arbre part
+    # au recyclage). Seuls les grains sans arbre sont ajournes -- et ils sont
+    # ajournes SANS payer leur garde d'atterrissage (voir la boucle).
+    Write-FeederLog -Level 'INFO' -Text ("NOOP: plafond de stock atteint (plafond {0}) — aucune CREATION ; les grains dont l'arbre existe restent jouables, les autres attendent" -f $MaxGrainTrees)
 }
 $queueReread = $false
 for ($pass = 1; $pass -le 3; $pass++) {
@@ -1180,6 +1191,15 @@ for ($pass = 1; $pass -le 3; $pass++) {
                 }
             }
         }
+        # Plafond de stock (#5541, review ai-01 du 29/12) : au plafond, un grain
+        # dont l'arbre N'EXISTE PAS ne peut pas etre cree -- il est ajourne ICI,
+        # avant la garde d'atterrissage, pour ne pas payer son gate. Un grain
+        # dont l'arbre EXISTE n'a rien a creer : il continue (c'est ainsi que le
+        # stock baisse quand sa PR part).
+        if ($capState -eq 'at-cap' -and $g.worktree -and -not (Test-Path -LiteralPath $g.worktree)) {
+            Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: plafond de stock atteint — l'arbre n'existe pas, creation ajournee (le grain reste en file)" -f $g.id)
+            continue
+        }
         # Garde d'atterrissage par grain, AVANT tout effet de bord : un grain
         # dont le worktree porte encore un checkpoint non livre ne doit ni
         # etre recale ni passer au balayage de la passe 3 (qui mettrait son
@@ -1257,12 +1277,12 @@ for ($pass = 1; $pass -le 3; $pass++) {
                 exit 1
             }
             if ($script:TreeCeiling -eq 'at-cap') {
-                # Plafond atteint en cours de tick (un arbre cree plus tot) : les
-                # grains suivants ne peuvent pas plus etre crees — inutile de
-                # payer leur garde d'atterrissage. Les grains deja lances vont a
-                # leur fin.
-                Write-FeederLog -Level 'INFO' -Text ("NOOP: plafond de stock atteint sur {0} — aucun grain supplementaire sur ce tick" -f $g.id)
-                exit 0
+                # Plafond atteint en cours de tick (un arbre cree plus tot) : ce
+                # grain ne peut pas etre cree — il est AJOURNE, pas fatal : les
+                # grains suivants dont l'arbre existe doivent encore pouvoir
+                # partir (ils ne creent rien et font baisser le stock).
+                Write-FeederLog -Level 'INFO' -Text ("NOOP: plafond de stock atteint sur {0} — grain ajourne (le grain reste en file)" -f $g.id)
+                continue
             }
             Write-FeederLog -Level 'INFO' -Text ("SKIP {0}: worktree non preparable (voir log)" -f $g.id)
             continue
