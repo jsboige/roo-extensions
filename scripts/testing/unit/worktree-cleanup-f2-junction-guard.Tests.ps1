@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Garde jonction du cleanup unitaire F2 (`scripts/worktrees/cleanup-worktree.ps1`).
 
