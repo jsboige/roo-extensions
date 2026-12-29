@@ -29,6 +29,7 @@ Sorties par entree mappee :
     UNMEASURED              parcours du workspace en echec (chemin absent, acces
                             refuse) : besoin non mesure, exit 1 -- jamais lu comme
                             zero notebook ; les autres entrees restent mesurees
+                            ; la synthese affiche [INCOMPLETE], jamais [CLEAN]
     INERT                 outil non deny sur ce siege (le workspace decide)
     OK                      deny + repli configure + handshake + >=1 outil
     DENY-WITHOUT-FALLBACK   deny + aucune config du serveur  -> incident po-2027
@@ -50,7 +51,12 @@ Usage:
     python check-deny-fallback.py --timeout 60                 # handshake plus long
     python check-deny-fallback.py --selftest                   # fixture synthetique
 
-Exit codes: 0 = rien a signaler, 2 = >=1 finding, 1 = erreur d'instrument.
+--workspace attend un CHEMIN de dossier. Un nom sans separateur, resolu
+depuis le repertoire courant, designe un dossier qui n'existe pas : la sonde
+refuse l'argument avant toute mesure (#5920), exit 1, avec l'attendu nomme.
+
+Exit codes: 0 = rien a signaler, 2 = >=1 finding, 1 = erreur d'instrument
+(ou argument refuse : --workspace sans chemin).
 
 Le timeout par defaut (30 s) delibere sur le CONNECT_TIMEOUT de l'hote
 Claude Code : un serveur plus lent que le cutoff de l'hote est un repli
@@ -405,6 +411,23 @@ def notebook_count_bounded(workspace):
     return 0
 
 
+def workspace_arg_error(value):
+    """--workspace attend un CHEMIN de dossier, pas un nom de workspace.
+
+    Un nom sans separateur, resolu depuis le repertoire courant, designe un
+    dossier qui n'existe pas : la sonde rendait UNMEASURED (exit 1) et sa
+    synthese affichait quand meme [CLEAN] -- un lecteur prenait le siege pour
+    propre (#5920). Refus avant toute mesure, avec l'attendu nomme.
+    """
+    if os.path.isdir(value):
+        return None
+    if "/" in value or "\\" in value:
+        return None
+    return (f"--workspace {value!r} : attendu : un chemin (dossier du workspace), "
+            f"pas un nom -- le chemin est resolu depuis le repertoire courant "
+            f"(cwd : {os.getcwd()})")
+
+
 def run_check(workspace, timeout, settings_override=None, user_config_override=None, decisions=None):
     """Retourne (records, exit_code). Lecture seule hors handshake (spawn du repli).
 
@@ -569,7 +592,12 @@ def report(records, as_json):
                   "(bytesplice JSON, NotebookEdit). Provisionner le repli (decision "
                   "par workspace, #4340 point 4) ouvrir une entree registre.")
     else:
-        print("[CLEAN] aucun deny-sans-repli")
+        unmeasured = [r for r in records if r.get("status") == "unmeasured"]
+        if unmeasured:
+            print(f"[INCOMPLETE] {len(unmeasured)} besoin(s) non mesure(s) : le parcours a echec, "
+                  "le besoin reste inconnu -- ni un siege propre ni un finding (#5920)")
+        else:
+            print("[CLEAN] aucun deny-sans-repli")
 
 
 # --- Selftest : fixtures synthetiques, serveur MCP fake reel (handshake vrai) ---
@@ -839,6 +867,25 @@ def selftest():
     if absent.exists():
         failures.append("parcours en echec: la sonde a cree le chemin absent")
 
+    # M. --workspace attend un chemin : un nom sans separateur, qui ne designe
+    # aucun dossier, est refuse avant toute mesure (#5920).
+    name_error = workspace_arg_error("no-such-workspace-5920")
+    if name_error is None or "attendu : un chemin" not in name_error:
+        failures.append(f"M: un nom de workspace sans separateur doit etre refuse: {name_error!r}")
+    if workspace_arg_error(str(ws)) is not None:
+        failures.append("M: un dossier existant doit etre accepte")
+    if workspace_arg_error("sub/dir") is not None:
+        failures.append("M: un chemin relatif avec separateur doit etre accepte")
+
+    # N. un besoin non mesure ne se resume jamais par [CLEAN] : le lecteur ne
+    # doit pas voir un siege propre quand le parcours a echec (#5920).
+    unmeasured_records = [{"tool": "NotebookEdit", "mcp_server": "jupyter-papermill",
+                            "rule": "harnais-tightening.md", "workspace": str(ws),
+                            "status": "unmeasured", "detail": "parcours en echec"}]
+    text = report_text(unmeasured_records)
+    if "[CLEAN]" in text or "[INCOMPLETE]" not in text or "[FINDINGS]" in text:
+        failures.append(f"N: un besoin non mesure ne doit pas se resume par [CLEAN]: {text!r}")
+
     # Cleanup : fichiers nommes, pas de rmtree sauvage.
     for name in ("stA.json", "fake_mcp_server.py", "dead_server.py", "decisions_bad.json"):
         (tmp / name).unlink(missing_ok=True)
@@ -854,7 +901,8 @@ def selftest():
         for f in failures:
             print(f"  {f}")
         return EXIT_ERROR
-    print("[SELFTEST] PASS (25 scenarios: zero/exclusions/decision/one/walk-failure plus ok/flag-ignore/missing/spec/disable-seat/"
+    print("[SELFTEST] PASS (27 scenarios: zero/exclusions/decision/one/walk-failure/workspace-path/"
+          "unmeasured-summary plus ok/flag-ignore/missing/spec/disable-seat/"
           "disable-other-form/foreign-disable/local-other-form/inert/dead/other-deny/"
           "no-decision/decision/decision-deaf/decision-other-seat/decisions-unreadable/"
           "decision-entry-invalid/decisions-absent)")
@@ -874,6 +922,11 @@ def main():
 
     if args.selftest:
         return selftest()
+
+    arg_error = workspace_arg_error(args.workspace)
+    if arg_error:
+        print(f"[ERROR] {arg_error}")
+        return EXIT_ERROR
 
     try:
         records, exit_code = run_check(os.path.abspath(args.workspace), args.timeout)

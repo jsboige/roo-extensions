@@ -15,9 +15,14 @@ spelling / inert / deaf / other-deny; and, for #5365, the recorded-decision
 path: no decision keeps the original conduct, a decision recorded for the seat
 closes the ask (finding and exit unchanged), a decision of another seat or
 workspace is ignored, an unreadable decisions file applies no decision.
+For #5920 the wrapper also covers the two guards the probe gained: a bare
+workspace NAME is refused before any measure (the expected shape named), and
+an unmeasured need never reads as a CLEAN seat.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -56,6 +61,45 @@ class CheckDenyFallbackSelftest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         for flag in ("--workspace", "--timeout", "--json", "--selftest"):
             self.assertIn(flag, proc.stdout)
+
+
+class CheckDenyFallbackWorkspaceArgument(unittest.TestCase):
+
+    def test_cli_refuses_a_workspace_name_before_any_measure(self):
+        # #5920: --workspace takes a PATH. A bare name is resolved from the
+        # cwd, and on web1 it came back UNMEASURED behind a CLEAN summary
+        # line, so a reader took the seat for clean. The refusal comes before
+        # any measure: this run reads no settings of the machine it runs on.
+        proc = subprocess.run([sys.executable, _SCRIPT,
+                               "--workspace", "no-such-workspace-5920"],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("attendu : un chemin", proc.stdout)
+        self.assertNotIn("[CLEAN]", proc.stdout)
+        self.assertNotIn("[UNMEASURED]", proc.stdout)
+
+    def test_a_path_is_accepted_and_a_bare_name_is_not(self):
+        probe = _load_probe()
+        self.assertIsNone(probe.workspace_arg_error("sub/dir"))
+        self.assertIsNone(probe.workspace_arg_error("C:\\dev\\ws"))
+        with tempfile.TemporaryDirectory() as existing:
+            self.assertIsNone(probe.workspace_arg_error(existing))
+        refused = probe.workspace_arg_error("no-such-workspace-5920")
+        self.assertIsNotNone(refused)
+        self.assertIn("attendu : un chemin", refused)
+
+    def test_an_unmeasured_need_never_reads_clean(self):
+        probe = _load_probe()
+        records = [{"tool": "NotebookEdit", "mcp_server": "jupyter-papermill",
+                    "rule": "harnais-tightening.md", "workspace": "x",
+                    "status": "unmeasured", "detail": "parcours en echec"}]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            probe.report(records, False)
+        printed = out.getvalue()
+        self.assertNotIn("[CLEAN]", printed)
+        self.assertNotIn("[FINDINGS]", printed)
+        self.assertIn("[INCOMPLETE] 1 besoin(s) non mesure(s)", printed)
 
 
 class CheckDenyFallbackDecisions(unittest.TestCase):

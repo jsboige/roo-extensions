@@ -36,7 +36,10 @@ La carte des replis (`DENY_FALLBACK_MAP` dans le script) démarre à une entrée
 | `DENY-WITHOUT-FALLBACK` | deny + aucune config du serveur (l'incident po-2027) | 2 |
 | `FALLBACK-DISABLED-SEAT` | deny + config mais `disabledMcpServers` du siège — ne se chargera pas en session | 2 |
 | `FALLBACK-DEAF` | deny + config mais handshake muet/erreur/0 outil | 2 |
+| `UNMEASURED` | parcours du workspace en échec (chemin absent, accès refusé) — le besoin reste inconnu, jamais lu comme zéro notebook | 1 |
 | `UNRESOLVED` | settings illisible (instrument) | 1 |
+
+**`--workspace` attend un chemin** (#5920). Un nom de workspace y est résolu depuis le répertoire courant : le dossier désigné n'existe pas, la sonde rendait `UNMEASURED` (exit 1) **et sa synthèse affichait `[CLEAN]`** — un lecteur prenant la ligne de synthèse croyait le siège propre (mesuré par `myia-web1:roo-extensions`, 29/12/2026 00:10Z, depuis `C:\dev\roo-extensions` : `--workspace roo-extensions` → `FileNotFoundError` sur `C:\dev\roo-extensions\roo-extensions`). La sonde refuse désormais un nom sans séparateur, avant toute mesure, avec l'attendu nommé (« attendu : un chemin ») ; et la synthèse n'affiche plus `[CLEAN]` quand un besoin n'est pas mesuré : elle affiche `[INCOMPLETE]`, ni `[CLEAN]` ni `[FINDINGS]`.
 
 **Résolution du serveur** (ordre canonique) : `.mcp.json` du workspace → `projects[<ws>].mcpServers` (local) → `mcpServers` top-level (user) de `~/.claude.json`.
 
@@ -107,7 +110,7 @@ Install editable : `python -m pip install -e <roo-extensions>/mcps/internal/serv
 Vérification (la seule qui compte) :
 
 ```bash
-python <roo-extensions>/scripts/diagnostic/check-deny-fallback.py --workspace <ws>
+python <roo-extensions>/scripts/diagnostic/check-deny-fallback.py --workspace <chemin du dossier du workspace>
 # attendu : [OK] NotebookEdit deny -> jupyter-papermill: handshake OK — N outil(s)
 ```
 
@@ -115,8 +118,8 @@ python <roo-extensions>/scripts/diagnostic/check-deny-fallback.py --workspace <w
 
 | Suite | Ce qu'elle garde | Job CI |
 |---|---|---|
-| `--selftest` (dans le script) | 18 scénarios avec handshake réel contre un fake serveur MCP : ok / drapeau-ignoré / sans-config / deny-forme-spec / disabled-seat / disabled-seat-autre-graphie / entrée-étrangère-ignorée / scope-local-autre-graphie / inert / serveur-mort / autre-deny ; #5365 : sans-décision (conduite d'origine) / décision consignée / décision + finding muet / décision d'un autre siège ou workspace / fichier de décisions illisible / entrée invalide / fichier absent | via wrapper |
-| `scripts/testing/python/test_check_deny_fallback.py` | selftest passe + surface CLI + le fichier de décisions livré se charge et ne ferme que des outils de la carte | statique (`unittest discover`) |
+| `--selftest` (dans le script) | 27 scénarios avec handshake réel contre un fake serveur MCP : ok / drapeau-ignoré / sans-config / deny-forme-spec / disabled-seat / disabled-seat-autre-graphie / entrée-étrangère-ignorée / scope-local-autre-graphie / inert / serveur-mort / autre-deny ; #5365 : sans-décision (conduite d'origine) / décision consignée / décision + finding muet / décision d'un autre siège ou workspace / fichier de décisions illisible / entrée invalide / fichier absent ; #5920 : un nom de workspace sans séparateur est refusé / un besoin non mesuré ne se résume jamais par `[CLEAN]` | via wrapper |
+| `scripts/testing/python/test_check_deny_fallback.py` | selftest passe + surface CLI + le fichier de décisions livré se charge et ne ferme que des outils de la carte ; #5920 : le CLI refuse un nom de workspace (exit 1, « attendu : un chemin », ni `[CLEAN]` ni `[UNMEASURED]`) / un chemin est accepté / un besoin non mesuré affiche `[INCOMPLETE]` | statique (`unittest discover`) |
 | `scripts/testing/unit/executor-preflight-deny-fallback.Tests.ps1` | câblage pré-vol : invocation `--workspace`, contrat exit 2, WARN jamais bloquant, relay skill+command ; #5365 : WARN sans `[ASK]` sur `[DECIDED]`, exception portée par le skill et la commande, fichier de décisions nommé par la sonde | unit-pester |
 
 ---
