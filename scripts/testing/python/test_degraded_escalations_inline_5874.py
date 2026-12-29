@@ -47,6 +47,24 @@ class InlineScope(unittest.TestCase):
         repair = {"body": "[REPAIRED] scope: #32245\nscope: #31574"}
         self.assertEqual(cde.repair_scope(repair)[0], {"#31574"})
 
+    def test_blank_dedicated_scope_does_not_read_following_line(self):
+        for newline in ("\n", "\r\n"):
+            for blank in ("", "  \t"):
+                with self.subTest(newline=repr(newline), blank=repr(blank)):
+                    body = newline.join(("[REPAIRED]", f"scope:{blank}",
+                                         "mesure a 11:00Z : ok"))
+                    repair = {"body": body}
+                    self.assertFalse(cde.repair_scope(repair)[2])
+                    for hour in (11, 12):
+                        self.assertTrue(cde.repair_closes(
+                            repair, {"body": "[DEGRADED]", "ts": at(3, hour, 0)}))
+
+    def test_dedicated_scope_crlf_and_inline_fallback(self):
+        repair = {"body": "[REPAIRED] scope: #32245\r\nscope: #31574\r\n"}
+        self.assertEqual(cde.repair_scope(repair)[0], {"#31574"})
+        repair = {"body": "[REPAIRED] scope: #32245\nscope:\nmesure a 11:00Z : ok"}
+        self.assertEqual(cde.repair_scope(repair)[0], {"#32245"})
+
     def test_inline_requires_immediate_marker_and_recognized_value(self):
         for body in ("[REPAIRED] fixed, scope: #32245",
                      "[REPAIRED] scope: invalid",

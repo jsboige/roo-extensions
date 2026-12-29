@@ -382,7 +382,7 @@ REPAIRED_RE = re.compile(r"\[REPAIRED\](?![A-Za-z0-9_-])")
 # marqueur : declaration de LANE, comportement d'origine. Indentation max
 # 3 espaces : une ligne `scope:` dans un bloc indente n'est pas un marqueur.
 SCOPE_MARKER_RE = re.compile(
-    r"^\s{0,3}(?:scope|port(?:ée|ee))\s*:\s*(?P<value>[^\n]+?)\s*$",
+    r"^[ \t]{0,3}(?:scope|port(?:ée|ee))[ \t]*:[ \t]*(?P<value>\S[^\r\n]*?)[ \t]*\r?$",
     re.IGNORECASE | re.MULTILINE)
 # Bornes de chiffres sur la reference : `#47410` n'est pas `#4741` (meme
 # piege que `#109` / `#1091`). Le lookbehind du motif d'heure rejette les
@@ -1094,7 +1094,19 @@ def orphan_scope_notices(entries):
             continue
         refs, times, scoped = repair_scope(entry)
         # #4643 : un [REPAIRED] crossPoste n'est signale qu'une fois.
-        if not scoped or (entry["lane"], entry["ts"]) in seen:
+        if (entry["lane"], entry["ts"]) in seen:
+            continue
+        if not scoped:
+            blank = re.search(r"^[ \t]{0,3}(?:scope|port(?:ée|ee))[ \t]*:[ \t]*\r?$",
+                              strip_fenced_code_blocks(entry["body"]),
+                              re.IGNORECASE | re.MULTILINE)
+            if blank:
+                seen.add((entry["lane"], entry["ts"]))
+                posted = entry["ts"].isoformat().replace("+00:00", "Z")
+                notices.append(
+                    f"WARN portee sans cible : [REPAIRED] {entry['lane']} {posted} "
+                    "scope= — aucune portee lue, fermeture de lane. "
+                    "Cas : portee vide ; preciser une cible sur la meme ligne")
             continue
         seen.add((entry["lane"], entry["ts"]))
         identity = lane_identity(entry["lane"])

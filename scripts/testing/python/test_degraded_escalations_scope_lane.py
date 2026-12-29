@@ -581,6 +581,8 @@ class ScopeLaneContract(unittest.TestCase):
         notices = cde.orphan_scope_notices(entries)
         self.assertEqual(len(notices), 1, notices)
         self.assertEqual(self.case_of(notices[0]), "portee vide")
+        self.assertIn("fermeture de lane", notices[0])
+        self.assertNotIn("rien n'est ferme", notices[0])
 
     def test_free_text_is_not_an_empty_scope(self):
         # Review rx#5816 (25/12) : du texte libre n'est pas une portee vide.
