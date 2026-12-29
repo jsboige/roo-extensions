@@ -51,6 +51,8 @@ LATER = "dac49639-0000-4000-8000-000000000003"
 PROJECT = "d--Dev-demo"
 CWD = "D:\\Dev\\demo"
 DASHBOARD = "mcp__roo-state-manager__roosync_dashboard"
+# #5914 (#2190, step 4): the dashboard is called under the name of the split server too.
+DASHBOARD_SPLIT = "mcp__vibesync__roosync_dashboard"
 EXPRESSION = "43 */2 * * *"
 PROMPT_SENTINEL = "SENTINEL-PROMPT-NEVER-PRINTED"
 DEAD_JOB = "0b0aefdd"
@@ -104,24 +106,25 @@ def _dead_session(sid=DEAD, offset=0):
         _assistant(_ts(offset + 20), [("t2", "Bash", {"command": "dir"})], sid=sid)]
 
 
-def _closed_session(sid, offset):
+def _closed_session(sid, offset, tool=DASHBOARD):
     """A session opened at ``offset`` that ends cleanly a few seconds later."""
     return [
         _user(_ts(offset), "/reprise", sid),
-        _assistant(_ts(offset + 20), [("td", DASHBOARD, {"action": "append", "tags": ["DONE"],
-                                                           "content": "[DONE] cycle clos"})], sid=sid),
+        _assistant(_ts(offset + 20), [("td", tool, {"action": "append", "tags": ["DONE"],
+                                                    "content": "[DONE] cycle clos"})], sid=sid),
         _result(_ts(offset + 21), "td", "ok", sid),
         _assistant(_ts(offset + 23), [], stop="end_turn", sid=sid, text="cycle clos"),
     ]
 
 
-def _rearm_session(sid, offset, job, expression=EXPRESSION, prompt=PROMPT_SENTINEL):
+def _rearm_session(sid, offset, job, expression=EXPRESSION, prompt=PROMPT_SENTINEL,
+                   tool=DASHBOARD):
     """A later session that re-arms a cadence and closes cleanly: a closure of its own,
     so organ 2 does not list it as an obligation."""
     done = "d%d" % offset
     return ([_user(_ts(offset), "/reprise", sid)]
             + _arm(offset + 10, job, sid, expression=expression, prompt=prompt)
-            + [_assistant(_ts(offset + 20), [(done, DASHBOARD, {
+            + [_assistant(_ts(offset + 20), [(done, tool, {
                 "action": "append", "tags": ["DONE"], "content": "[DONE] cycle clos"})], sid=sid),
                _result(_ts(offset + 21), done, "ok", sid),
                _assistant(_ts(offset + 23), [], sid=sid, stop="end_turn", text="cycle clos")])
@@ -217,6 +220,15 @@ class RearmInTheNextSession(Fixture):
         self.assertEqual("orphan", line["verdict"])
         self.assertEqual(NEXT, line["next_session_id"])
         self.assertEqual(1, line["sessions_examined"])
+
+    def test_a_rearm_session_closed_under_the_split_server_name_stays_a_clean_closure(self):
+        # #5914: the closure marker is posted under mcp__vibesync__roosync_dashboard
+        # once the seat has switched; the rearm session must not become an obligation.
+        self.write_transcript(_dead_session(), DEAD)
+        self.write_transcript(_rearm_session(NEXT, 3600, NEXT_JOB, tool=DASHBOARD_SPLIT), NEXT)
+        report = self.trace()
+        self.assertEqual(1, report["counts"]["obligations"])
+        self.assertEqual(1, report["counts"]["carried"])
 
     def test_a_session_already_running_at_the_cut_is_not_the_next_one(self):
         # R1-c-chrono: the concurrent session starts before the cut and arms a cadence after it

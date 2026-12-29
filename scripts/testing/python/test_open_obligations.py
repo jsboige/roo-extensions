@@ -37,6 +37,8 @@ SID = "f58444d4-1835-404e-b3ee-5e18ef768736"
 PROJECT = "d--Dev-demo"
 CWD = "D:\\Dev\\demo"
 DASHBOARD = "mcp__roo-state-manager__roosync_dashboard"
+# #5914 (#2190, step 4): the dashboard is called under the name of the split server too.
+DASHBOARD_SPLIT = "mcp__vibesync__roosync_dashboard"
 EXPRESSION = "11 11,21 * * *"
 PROMPT_SENTINEL = "SENTINEL-PROMPT-NEVER-PRINTED"
 JOB = "a6598250"
@@ -108,9 +110,9 @@ def _cut_with_cron(sid=SID):
     ]
 
 
-def _done_append(ts, sid=SID):
-    return _assistant(ts, [("td", DASHBOARD, {"action": "append", "tags": ["DONE"],
-                                               "content": "[DONE] cycle clos"})], sid=sid)
+def _done_append(ts, sid=SID, tool=DASHBOARD):
+    return _assistant(ts, [("td", tool, {"action": "append", "tags": ["DONE"],
+                                          "content": "[DONE] cycle clos"})], sid=sid)
 
 
 class Fixture(unittest.TestCase):
@@ -304,6 +306,22 @@ class WhatIsNotAnObligation(Fixture):
         self.assertEqual(0, report["counts"]["obligations"])
         self.assertEqual(1, report["counts"]["clean_closures_with_cadence"])
         self.assertTrue(any("fermeture(s) propre(s)" in spot for spot in report["blind_spots"]))
+
+    def test_clean_closure_under_the_split_server_name_is_still_a_clean_closure(self):
+        # #5914: the closure marker is posted under mcp__vibesync__roosync_dashboard
+        # once the seat has switched; the organ must read it the same.
+        lines = [
+            _user(_ts(0), "/executor"),
+            _create("t1"),
+            _create_result("t1"),
+            _done_append(_ts(20), tool=DASHBOARD_SPLIT),
+            _result(_ts(21), "td", "ok"),
+            _assistant(_ts(23), [], stop="end_turn", text="cycle clos"),
+        ]
+        self.write_transcript(lines)
+        report = self.report()
+        self.assertEqual(0, report["counts"]["obligations"])
+        self.assertEqual(1, report["counts"]["clean_closures_with_cadence"])
 
     def test_sub_agent_transcript_is_not_a_session(self):
         self.write_transcript([_user(_ts(0), "hello")])

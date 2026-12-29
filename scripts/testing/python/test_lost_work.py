@@ -55,6 +55,8 @@ PROJECT = "d--Dev-demo"
 CWD = "D:\\Dev\\demo"
 OTHER_CWD = "D:\\Dev\\other"
 DASHBOARD = "mcp__roo-state-manager__roosync_dashboard"
+# #5914 (#2190, step 4): the dashboard is called under the name of the split server too.
+DASHBOARD_SPLIT = "mcp__vibesync__roosync_dashboard"
 EXPRESSION = "11 11,21 * * *"
 PROMPT_SENTINEL = "SENTINEL-PROMPT-NEVER-PRINTED"
 DEAD_JOB = "0e93a524"
@@ -115,12 +117,12 @@ def _dead(sid, offset, job, cwd=CWD):
                           cwd)])
 
 
-def _rearmer(sid, offset, job, cwd=CWD):
+def _rearmer(sid, offset, job, cwd=CWD, tool=DASHBOARD):
     """A session opened at ``offset`` that re-arms a cadence at ``offset + 11`` and closes
     cleanly: a closure of its own, so organ 2 does not list it as an obligation."""
     done = "d%d" % offset
     return ([_user(_ts(offset), "/reprise", sid, cwd)] + _arm(offset + 10, job, sid, cwd) + [
-        _assistant(_ts(offset + 20), [(done, DASHBOARD, {
+        _assistant(_ts(offset + 20), [(done, tool, {
             "action": "append", "tags": ["DONE"], "content": "[DONE] cycle clos"})], sid, cwd),
         _result(_ts(offset + 21), done, "ok", sid, cwd),
         _assistant(_ts(offset + 23), [], sid, cwd, stop="end_turn", text="cycle clos"),
@@ -209,6 +211,15 @@ class Chain(Fixture):
         self.assertEqual({"count": 1, "median": 3591.0, "max": 3591.0, "min": 3591.0},
                          report["totals"]["delay_to_recovery_seconds"])
         self.assertEqual({"D1-c": 2}, report["totals"]["by_detector"])
+        self.assertEqual(1, report["totals"]["recovered_same_prompt"])
+
+    def test_a_rearm_session_closed_under_the_split_server_name_still_recovers_the_lane(self):
+        # #5914: the closure marker is posted under mcp__vibesync__roosync_dashboard
+        # once the seat has switched; the recovery must still be counted.
+        self.write_transcript(_dead(DEAD, 0, DEAD_JOB), DEAD)
+        self.write_transcript(_rearmer(NEXT, 3600, NEXT_JOB, tool=DASHBOARD_SPLIT), NEXT)
+        report = self.chain()
+        self.assertEqual((1, 1, 1, 0, 0, 0), _counts(self.lane_of(report, LANE_DEMO)))
         self.assertEqual(1, report["totals"]["recovered_same_prompt"])
 
     def test_each_lane_carries_its_own_verdicts_and_detector(self):
