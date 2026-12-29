@@ -151,9 +151,10 @@ Quatre précisions que la mesure du 29/11 ne portait pas :
   `git clean -fdx` retire le lien seul (`Removing nm/`), cible intacte. Le vecteur est bien le
   retrait de **worktree**, pas la suppression de fichiers.
 
-**Ce qui était déjà sûr.** Les quatre scripts de cleanup (`scripts/claude/worktree-cleanup.ps1` et,
+**Ce qui était déjà sûr.** Les scripts de cleanup (`scripts/claude/worktree-cleanup.ps1` et,
 dans `scripts/maintenance/`, `cleanup-orphan-worktrees.ps1`, `cleanup-agent-orphan-worktrees.ps1`,
-`audit-worktrees-fleet.ps1`) délient par `Remove-ReparsePointsUnder` avant toute suppression, y
+`audit-worktrees-fleet.ps1`, `audit-parasite.ps1` — ce dernier depuis #5945) délient par
+`Remove-ReparsePointsUnder` avant toute suppression, y
 comme avant `git worktree remove`. Le trou était dans le geste **à la main**, que la règle
 documentait avec un relevé de premier niveau.
 

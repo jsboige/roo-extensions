@@ -948,6 +948,13 @@ jobs:
       - name: Run worker-worktree-junction-guard suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-worktree-junction-guard.Tests.ps1 -CI
+      # #5945: audit-parasite.ps1 -Fix must unlink the junctions of a worktree before
+      # `git worktree remove` (which descends into them and deletes the TARGET's tree)
+      # and must report a git refusal as a failure. Its two behavioural Its carry
+      # -Skip:($env:OS -ne 'Windows_NT'); this windows job is where they run.
+      - name: Run audit-parasite-worktree-guard suite (#5945)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/audit-parasite-worktree-guard.Tests.ps1 -CI
       # #5289 (rx#5405 round 2): the #2123/#5289 worktree guards of the worker. Its six
       # behavioural Its carry -Skip:($env:OS -ne 'Windows_NT'): two drive the Win32_Process
       # probe, four drive the REAL Remove-NestedSubmoduleWorktrees on a throwaway parent

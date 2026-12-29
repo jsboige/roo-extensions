@@ -41,6 +41,11 @@ $ErrorActionPreference = 'Stop'
 # Lot 7b (#4150) : la sonde PR-ouverte-par-branche passe par le module REST.
 . "$PSScriptRoot\..\common\gh-pull-requests.ps1"
 
+# #5945 : gardes de suppression partagees (Remove-ReparsePointsUnder). `git worktree
+# remove` descend dans une jonction et supprime l'ARBRE DE SA CIBLE ; un worktree dont
+# le node_modules est jonctionne vers le checkout principal parait propre a git.
+. "$PSScriptRoot\..\common\path-guards.ps1"
+
 if (-not $Path) {
     $scriptDir = Split-Path $MyInvocation.MyCommand.Path -Parent
     $Path = Split-Path (Split-Path $scriptDir -Parent) -Parent
@@ -119,7 +124,8 @@ if (Test-Path $worktreeDir) {
 # --- 6. Stale wt/* branches with no open PR ---
 Write-Host "`n=== Scanning stale branches (wt/*, >${StaleDays}d, no PR) ===" Cyan
 try {
-    $branches = git branch --list 'wt/*' --format='%(refname:short) %(creatordate:iso)' 2>$null
+    # Le depot audite est $Path : la liste et la suppression portent sur le meme depot.
+    $branches = git -C $Path branch --list 'wt/*' --format='%(refname:short) %(creatordate:iso)' 2>$null
     foreach ($line in $branches) {
         if (-not $line.Trim()) { continue }
         $parts = $line -split '\s+', 2
@@ -189,19 +195,38 @@ if ($Fix -and $total -gt 0) {
                 Write-Host "  [DELETED] $($f.Item)" DarkGray
             }
             'StaleWorktree' {
-                try {
-                    git worktree remove $fullPath --force 2>$null
-                    Write-Host "  [REMOVED WT] $($f.Item)" DarkGray
-                } catch {
-                    Write-Host "  [FAILED WT] $($f.Item): $_" Red
+                # #5945 : garde de jonction AVANT la suppression. `git worktree remove`
+                # suit une jonction et supprime l'arbre de sa cible (incidents #5942/#5943).
+                # Un lien qui survit = suppression refusee : rien n'est retire.
+                $links = Remove-ReparsePointsUnder -Path $fullPath
+                foreach ($l in $links.Unlinked) { Write-Host "  [UNLINKED] $l" DarkGray }
+                if (-not $links.AllUnlinked) {
+                    Write-Host "  [SKIPPED WT] $($f.Item): reparse point(s) not unlinked ($($links.Failed -join '; ')) -- nothing removed" Red
+                } else {
+                    # Un refus de git ne declenche PAS d'exception (commande native) :
+                    # c'est $LASTEXITCODE qui fait foi, sinon le script annonce un
+                    # succes sur un worktree que git a refuse de retirer (#5945).
+                    # La couche cmd fusionne stderr sans jamais forger d'ErrorRecord :
+                    # sous Windows PowerShell 5.1 un `2>&1` au niveau PS donne un
+                    # NativeCommandError TERMINANT sous l'EAP='Stop' du script, ce qui
+                    # masquerait le refus au lieu de le rapporter (classe #3731).
+                    $removeOut = @(& cmd /c "git -C ""$Path"" worktree remove ""$fullPath"" --force 2>&1")
+                    $removeExit = $LASTEXITCODE
+                    if ($removeExit -ne 0) {
+                        Write-Host "  [FAILED WT] $($f.Item): $($removeOut -join '; ')" Red
+                    } else {
+                        Write-Host "  [REMOVED WT] $($f.Item)" DarkGray
+                    }
                 }
             }
             'StaleBranch' {
-                try {
-                    git branch -D $f.Item 2>$null
+                # Meme defaut que le worktree (#5945) : un refus de git ne throw pas.
+                $branchOut = @(& cmd /c "git -C ""$Path"" branch -D ""$($f.Item)"" 2>&1")
+                $branchExit = $LASTEXITCODE
+                if ($branchExit -ne 0) {
+                    Write-Host "  [FAILED BRANCH] $($f.Item): $($branchOut -join '; ')" Red
+                } else {
                     Write-Host "  [DELETED BRANCH] $($f.Item)" DarkGray
-                } catch {
-                    Write-Host "  [FAILED BRANCH] $($f.Item): $_" Red
                 }
             }
         }
