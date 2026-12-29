@@ -637,6 +637,13 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/user-words-journal.test.js
 
+      # #5520 (V1 pilot): the compact-identifiers suite (fixed text on
+      # PreCompact, silence on every other event, firing log, fail-open) is pure
+      # node spawnSync of the REAL hook, zero npm deps.
+      - name: Run compact-identifiers hook suite (#5520)
+        shell: bash
+        run: node scripts/hooks/tests/compact-identifiers.test.js
+
       # #5616: the transcript-comparison helpers of the frozen-end probe
       # (scripts/pg/transcript-compare.mjs: row-count classification, file-state
       # cache key, in-flight vs stable gaps) are pure functions — zero dep,
