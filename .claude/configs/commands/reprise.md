@@ -91,6 +91,27 @@ ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **in
 `python <claudish>/scripts/seat-takeover.py --workspace <dossier> --me <id de session>` nomme le siège
 (`SEAT`) et qui cède (`CEDE`) ; exit 3, ou pas de checkout `<claudish>` : §0, rien à escalader.
 
+**Les organes des obligations d'abord (#5336).** Avant de lire les canaux à la main, laisse trois
+organes dire ce que la **dernière coupe** a laissé en vol : une cadence récurrente armée à la coupe, et
+pour chacune la preuve d'un réarmement. Depuis un checkout roo-extensions (chemin complet si la session
+n'y est pas) :
+
+```bash
+D=.tmp/reprise-obligations
+mkdir -p $D
+python -I scripts/diagnostic/open-obligations.py --json $D/obligations.json
+python -I scripts/diagnostic/channel-trace.py --obligations $D/obligations.json --json $D/traces.json
+python -I scripts/diagnostic/lost-work.py --obligations $D/obligations.json --traces $D/traces.json
+```
+
+La ligne de **ta** lane (`<machine>:<workspace>`) dans la table : `cuts`, `in flight`, `recovered` (dont
+`same prompt`), `lost`, `indet.`. Un **`lost`** sur ta lane = une cadence armée à la coupe que rien
+n'a réarmée depuis : à réarmer avant de clore (§1). Un **`indet.`** = une fin illisible : à dire telle
+quelle, pas à conclure. Exit `2` = rien mesuré : le dire, ne pas conclure « rien en vol ». La table ne
+porte que des ids, des horodatages et des expressions — jamais de contenu de message.
+
+Détail : [open-obligations.md](../../../docs/harness/reference/open-obligations.md).
+
 1. Dashboard workspace `section:"all"` : le **dernier message de MA lane** (machine + workspace).
 2. `MEMORY.md` + la fiche de reprise : les `WAIT_FOR` / `RESUME_WHEN` posés.
 3. **Un one-shot mort au redémarrage n'a pas tiré** : vérifier son **artefact**, ne pas le relancer.

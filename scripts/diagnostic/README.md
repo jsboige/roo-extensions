@@ -74,6 +74,38 @@ python scripts/diagnostic/session-ends.py --store-frozen frozen.json --store-lis
 
 Détail, calibration et angles morts : [session-ends.md](../../docs/harness/reference/session-ends.md) (#5336).
 
+### `open-obligations.py`
+
+Organe 2 de #5336 : ce qu'une **coupe** laisse en vol. Sur les transcripts du siège, il extrait les **cadences récurrentes armées et non supprimées** au moment où la session s'est arrêtée — une ligne par obligation, avec son **détecteur** (`D1-c`, le seul que la calibration a gardé au-dessus de 0,8), l'id du job, l'expression, l'empreinte du prompt (le prompt n'est jamais imprimé), l'instant d'armement, le témoin `CronList`, la cause de la fin et l'instant de la coupe. La population : les fins `redemarrage` et `inconnue` (coupes) ; les fins `indeterminee` sont **listées** avec leur raison, ni comptées comme coupe ni abandonnées ; une `fermeture-propre` n'est pas une obligation (comptée à part, hors population étalonnée). Un `CronDelete` non confirmé laisse l'obligation debout. Les one-shots, le detector `D1-o` et les règles R3/R4 sont **des idées documentées, pas construites** — l'organe le dit dans ses angles morts. Jamais de contenu de message, de prompt ni de chemin complet. Exit `0` mesuré · `2` rien mesuré.
+
+```powershell
+# les obligations en vol du siège, rapport JSON + table
+python scripts/diagnostic/open-obligations.py --json .tmp/obligations.json
+
+# fenêtre de 7 jours, et ne lire que deux transcripts
+python scripts/diagnostic/open-obligations.py --since-hours 168 --transcript a.jsonl --transcript b.jsonl
+```
+
+### `channel-trace.py`
+
+Organe 3 de #5336 : la **trace** de chaque obligation de l'organe 2 dans un canal durable après la coupe. Un seul canal est lisible par un script local en lecture seule — la **session suivante de la même lane** (règle R1-c-chrono : une session concurrente de la coupe n'est pas « la suivante ») — et le journal des tableaux, la boîte de réception, `MEMORY.md`, GitHub et git sont nommés en angles morts, jamais simulés. Verdict : `carried` (classe de calibration `recovered` — un réarmement est attesté après la coupe) ou `orphan` (classe `lost`), `indeterminate` quand la fin est illisible. La preuve dit **ce qui** atteste le réarmement : `same-prompt` (la même cadence), `same-expression` (même expression, prompt différent) ou `other-cadence` (une autre cadence de la même lane : c'est la lane qui a été réarmée, pas cette cadence) — les deux derniers sont comptés à part. Le délai de réarmement va de la coupe au réarmement.
+
+```powershell
+# la trace, rapport JSON + table
+python scripts/diagnostic/channel-trace.py --obligations .tmp/obligations.json --json .tmp/traces.json
+```
+
+### `lost-work.py`
+
+Organe 4 de #5336 : la **synthèse** que `/reprise` consomme. Vue sur les deux rapports amont — il ne mesure rien de lui-même et hérite de leurs angles morts. Par lane : `cuts` · `obligations` (en vol) · `recovered` · `lost` · `indeterminate` · `untraced` (une obligation sans trace : ni perdue ni récupérée) · `recovered_same_prompt` (dont le réarmement est celui de la **même cadence**) · le délai de récupération (min, médiane, max) · `by_detector`. Invariant : `obligations = recovered + lost + indeterminate + untraced`, ligne par ligne. Exit `0` mesuré · `2` rapport amont absent ou malformé.
+
+```powershell
+# la synthèse par lane, rapport JSON + table
+python scripts/diagnostic/lost-work.py --obligations .tmp/obligations.json --traces .tmp/traces.json
+```
+
+Détail, calibration et angles morts des trois organes : [open-obligations.md](../../docs/harness/reference/open-obligations.md) (#5336).
+
 ### `config-view.py`
 
 Étape 4 de #3833 (cases 17-19 de #603) : producteur par siège d'un snapshot **masqué** de la config du siège — `~/.claude.json` (noms des `mcpServers` user-scope uniquement) + `~/.claude/settings.json` (clés env **whitelistées**, permissions, clés d'identité, drapeaux). **La whitelist EST le masque** : aucune valeur hors liste n'est copiée, et un pattern secret-deny (`KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|HEADER|AUTH`) court **après** la whitelist — un élargissement futur de la liste ne peut pas fuiter `ANTHROPIC_CUSTOM_HEADERS` ou `*_API_KEY` (tests : secrets plantés là où une erreur de liste les copierait). `--write` écrase atomiquement `<shared>/config-view/<machine>.json` (machine = `COMPUTERNAME` en minuscules — l'installeur vérifie ce nom contre le manifeste de flotte avant tout enregistrement : un hostname hors manifeste ne serait jamais lu par le lecteur fleet). Canal silencieux : aucun append dashboard.
