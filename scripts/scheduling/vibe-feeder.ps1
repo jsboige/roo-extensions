@@ -453,8 +453,8 @@ function Test-GrainTreeCeiling {
             if ($byState.Count -gt 0) {
                 Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} arbre(s) de grain compte(s) par etat — {1}{2}" -f $census.Count, ($byState -join ', '), $(if ($census.Undated -gt 0) { " (dont {0} a date illisible)" -f $census.Undated } else { '' }))
             }
-            $oldest = @($census.Merged | ForEach-Object { "{0} ({1})" -f $_.Id, $_.Dispatched })
-            Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} grain(s) fusionne(s) encore present(s), recyclables avec preuve, les plus anciens d'abord : {1}" -f $oldest.Count, ($oldest -join ', '))
+            $oldest = @($census.Merged | ForEach-Object { "{0} ({1}{2})" -f $_.Id, $_.Dispatched, $(if ($_.PSObject.Properties['State'] -and $_.State -eq 'HELD') { ' HELD, branche poussee + arbre propre' } else { '' }) })
+            Write-FeederLog -Level 'INFO' -Text ("plafond de stock : {0} grain(s) recyclable(s) avec preuve encore present(s) (fusionnes ou HELD : branche poussee, arbre propre), les plus anciens d'abord : {1}" -f $oldest.Count, ($oldest -join ', '))
         }
         return 'at-cap'
     }

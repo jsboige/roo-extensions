@@ -229,13 +229,170 @@ Describe 'Vibe feeder - plafond de stock des arbres de grain (#5541)' {
         }
 
         It 'refuse la creation au plafond et rend la liste des grains fusionnes' {
-            ($script:feeder -match "plafond de stock : \{0\} grain\(s\) fusionne\(s\)") | Should -Be $true
+            ($script:feeder -match "plafond de stock : \{0\} grain\(s\) recyclable\(s\) avec preuve") | Should -Be $true
             ($script:feeder -match 'NOOP: plafond de stock atteint') | Should -Be $true
             ($script:feeder -match "\$script:TreeCeiling -eq 'at-cap'") | Should -Be $true
         }
 
         It 'le feeder refuse de tourner sans le helper du census (fail closed)' {
             ($script:feeder -match "helper introuvable") | Should -Be $true
+        }
+    }
+
+    Context 'C7 : regle HELD -- branche poussee + arbre propre = recycle comme un fusionne' {
+
+        BeforeAll {
+            # Un vrai depot git (origin nue + arbres) pour exercer la sonde par
+            # defaut : une branche poussee se lit sur origin, pas sur une fixture.
+            $script:GitRoot = Join-Path $script:Root 'held-git'
+            New-Item -ItemType Directory -Path $script:GitRoot -Force | Out-Null
+            $script:Origin = Join-Path $script:GitRoot 'origin.git'
+            $script:Base = Join-Path $script:GitRoot 'base'
+            $script:GitOk = $false
+            try {
+                git init --bare $script:Origin 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw 'bare init' }
+                git init $script:Base 2>$null | Out-Null
+                git -C $script:Base checkout -b main 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:Base 'README.md'), "base`n", [System.Text.UTF8Encoding]::new($false))
+                git -C $script:Base add README.md 2>$null | Out-Null
+                git -C $script:Base -c user.name=t -c user.email=t@t commit -m 'base' 2>$null | Out-Null
+                git -C $script:Base remote add origin $script:Origin 2>$null | Out-Null
+                git -C $script:Base push -u origin main 2>$null | Out-Null
+                $script:GitOk = ($LASTEXITCODE -eq 0)
+
+                # 1) poussee + propre
+                $script:WtClean = Join-Path $script:GitRoot 'wt-clean'
+                git -C $script:Base worktree add $script:WtClean -b wt/vibe-g-held-1 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:WtClean 'a.txt'), "travail`n", [System.Text.UTF8Encoding]::new($false))
+                git -C $script:WtClean add a.txt 2>$null | Out-Null
+                git -C $script:WtClean -c user.name=t -c user.email=t@t commit -m 'grain' 2>$null | Out-Null
+                git -C $script:WtClean push -u origin wt/vibe-g-held-1 2>$null | Out-Null
+
+                # 2) poussee puis sale
+                $script:WtDirty = Join-Path $script:GitRoot 'wt-dirty'
+                git -C $script:Base worktree add $script:WtDirty -b wt/vibe-g-held-2 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:WtDirty 'b.txt'), "travail`n", [System.Text.UTF8Encoding]::new($false))
+                git -C $script:WtDirty add b.txt 2>$null | Out-Null
+                git -C $script:WtDirty -c user.name=t -c user.email=t@t commit -m 'grain' 2>$null | Out-Null
+                git -C $script:WtDirty push -u origin wt/vibe-g-held-2 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:WtDirty 'b.txt'), "modifie non commite`n", [System.Text.UTF8Encoding]::new($false))
+
+                # 3) jamais poussee
+                $script:WtUnpushed = Join-Path $script:GitRoot 'wt-unpushed'
+                git -C $script:Base worktree add $script:WtUnpushed -b wt/vibe-g-held-3 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:WtUnpushed 'c.txt'), "travail`n", [System.Text.UTF8Encoding]::new($false))
+                git -C $script:WtUnpushed add c.txt 2>$null | Out-Null
+                git -C $script:WtUnpushed -c user.name=t -c user.email=t@t commit -m 'grain' 2>$null | Out-Null
+
+                # 4) poussee puis un commit local en plus (origin en retard)
+                $script:WtAhead = Join-Path $script:GitRoot 'wt-ahead'
+                git -C $script:Base worktree add $script:WtAhead -b wt/vibe-g-held-4 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:WtAhead 'd.txt'), "travail`n", [System.Text.UTF8Encoding]::new($false))
+                git -C $script:WtAhead add d.txt 2>$null | Out-Null
+                git -C $script:WtAhead -c user.name=t -c user.email=t@t commit -m 'grain' 2>$null | Out-Null
+                git -C $script:WtAhead push -u origin wt/vibe-g-held-4 2>$null | Out-Null
+                [System.IO.File]::WriteAllText((Join-Path $script:WtAhead 'e.txt'), "pas pousse`n", [System.Text.UTF8Encoding]::new($false))
+                git -C $script:WtAhead add e.txt 2>$null | Out-Null
+                git -C $script:WtAhead -c user.name=t -c user.email=t@t commit -m 'local' 2>$null | Out-Null
+            } catch {
+                $script:GitOk = $false
+            }
+        }
+
+        It 'la sonde par defaut : branche poussee a la tete du HEAD local, arbre propre -> recyclable' {
+            if (-not $script:GitOk) { Set-ItResult -Skipped -Because 'git indisponible pour la fixture'; return }
+            $p = Test-GrainHeldRecyclable -Worktree $script:WtClean -Branch 'wt/vibe-g-held-1'
+            $p.Recyclable | Should -Be $true
+            $p.RemoteSha | Should -Be $p.LocalSha
+            $p.Reason | Should -Match 'branche poussee'
+        }
+
+        It 'la sonde par defaut : arbre sale -> pas recyclable' {
+            if (-not $script:GitOk) { Set-ItResult -Skipped -Because 'git indisponible pour la fixture'; return }
+            $p = Test-GrainHeldRecyclable -Worktree $script:WtDirty -Branch 'wt/vibe-g-held-2'
+            $p.Recyclable | Should -Be $false
+            $p.Reason | Should -Match 'arbre sale'
+        }
+
+        It 'la sonde par defaut : branche jamais poussee -> pas recyclable' {
+            if (-not $script:GitOk) { Set-ItResult -Skipped -Because 'git indisponible pour la fixture'; return }
+            $p = Test-GrainHeldRecyclable -Worktree $script:WtUnpushed -Branch 'wt/vibe-g-held-3'
+            $p.Recyclable | Should -Be $false
+            $p.Reason | Should -Match 'non poussee'
+        }
+
+        It 'la sonde par defaut : origin en retard sur le HEAD local -> pas recyclable' {
+            if (-not $script:GitOk) { Set-ItResult -Skipped -Because 'git indisponible pour la fixture'; return }
+            $p = Test-GrainHeldRecyclable -Worktree $script:WtAhead -Branch 'wt/vibe-g-held-4'
+            $p.Recyclable | Should -Be $false
+            $p.Reason | Should -Match 'travail local non pousse'
+        }
+
+        It 'un HELD recycle ne compte pas et entre dans la liste recyclable avec sa preuve' {
+            $ledger = New-LedgerFile -Name 'held-recycled.json' -Grains @(
+                (& $script:NewGrain 'g-new-1' 'HELD' '2026-12-29T08:05:00Z')
+                (& $script:NewGrain 'g-new-2' 'HELD' '2026-12-29T09:05:00Z')
+            )
+            $probe = {
+                param($wt, $branch)
+                if ($wt -eq $script:Trees['g-new-1']) {
+                    return [pscustomobject]@{ Recyclable = $true; Reason = 'branche poussee abc = HEAD local, arbre propre' }
+                }
+                return [pscustomobject]@{ Recyclable = $false; Reason = 'branche non poussee' }
+            }
+            $census = Get-GrainTreeCensus -LedgerPath $ledger -From $script:Ref -Max 40 -CreationProbe $script:Probe -HeldProbe $probe
+            $census.Count | Should -Be 1
+            $census.Held | Should -Be 1
+            @($census.Merged).Count | Should -Be 1
+            $census.Merged[0].Id | Should -Be 'g-new-1'
+            $census.Merged[0].State | Should -Be 'HELD'
+            $census.Merged[0].Proof | Should -Match 'branche poussee'
+        }
+
+        It 'la sonde HELD n est jamais consultee pour un etat autre que HELD' {
+            $ledger = New-LedgerFile -Name 'held-other-state.json' -Grains @(
+                (& $script:NewGrain 'g-new-2' 'CHECKPOINT' '2026-12-29T09:05:00Z')
+            )
+            $probe = { param($wt, $branch) return [pscustomobject]@{ Recyclable = $true; Reason = 'branche poussee abc' } }
+            $census = Get-GrainTreeCensus -LedgerPath $ledger -From $script:Ref -Max 40 -CreationProbe $script:Probe -HeldProbe $probe
+            $census.Count | Should -Be 1
+            $census.Held | Should -Be 0
+        }
+
+        It 'le census par defaut recycle un HELD dont la branche est poussee et l arbre propre (vrai depot)' {
+            if (-not $script:GitOk) { Set-ItResult -Skipped -Because 'git indisponible pour la fixture'; return }
+            $grain = [ordered]@{
+                id         = 'g-held-1'
+                state      = 'HELD'
+                dispatched = '2026-12-29T08:05:00Z'
+                worktree   = $script:WtClean
+                branch     = 'wt/vibe-g-held-1'
+                base       = ('0' * 40)
+            }
+            $ledger = New-LedgerFile -Name 'held-real.json' -Grains @($grain)
+            $census = Get-GrainTreeCensus -LedgerPath $ledger -From $script:Ref -Max 40 -CreationProbe $script:Probe
+            $census.Count | Should -Be 0
+            $census.Held | Should -Be 1
+            @($census.Merged).Count | Should -Be 1
+            $census.Merged[0].Id | Should -Be 'g-held-1'
+            $census.Merged[0].State | Should -Be 'HELD'
+        }
+
+        It 'le census par defaut compte le HELD qui n est pas pousse (vrai depot)' {
+            if (-not $script:GitOk) { Set-ItResult -Skipped -Because 'git indisponible pour la fixture'; return }
+            $grain = [ordered]@{
+                id         = 'g-held-3'
+                state      = 'HELD'
+                dispatched = '2026-12-29T08:05:00Z'
+                worktree   = $script:WtUnpushed
+                branch     = 'wt/vibe-g-held-3'
+                base       = ('0' * 40)
+            }
+            $ledger = New-LedgerFile -Name 'held-real-unpushed.json' -Grains @($grain)
+            $census = Get-GrainTreeCensus -LedgerPath $ledger -From $script:Ref -Max 40 -CreationProbe $script:Probe
+            $census.Count | Should -Be 1
+            $census.Held | Should -Be 0
         }
     }
 }

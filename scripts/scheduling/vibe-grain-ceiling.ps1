@@ -24,6 +24,12 @@
     Le feeder NE RETIRE RIEN : la liste des grains fusionnes est rendue pour
     que l'operateur puisse les recycler, avec preuve (PR fusionnee).
 
+    Regle HELD (ai-01, 29/12) : un grain HELD dont la branche est poussee
+    (origin porte la branche au meme commit que le HEAD local) et dont l'arbre
+    est propre se recycle comme un fusionne -- il ne compte pas au plafond et
+    entre dans la liste recyclable avec sa preuve. Branche absente, branche en
+    retard sur le HEAD local, ou arbre sale : le grain reste compte.
+
 .PARAMETER LedgerPath
     Chemin du registre des grains (landing-ledger.json).
 
@@ -56,13 +62,71 @@ function ConvertTo-GrainTime {
     }
 }
 
+# Tetes de branches du depot distant, lues en UN appel (le census peut voir
+# plusieurs HELD de la meme campagne : un ls-remote par grain couterait une
+# requete reseau chacun). Echec (reseau, arbre non-git) = table vide : le
+# grain reste compte (fail closed, rien n'est recycle sans preuve lue).
+function Get-GrainRemoteHeads {
+    param([string]$Worktree)
+    $map = @{}
+    if (-not $Worktree -or -not (Test-Path -LiteralPath $Worktree)) { return $map }
+    $lines = @(git -C $Worktree ls-remote --heads origin 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $map }
+    foreach ($l in $lines) {
+        $t = "$l" -split "`t"
+        if ($t.Count -ge 2 -and "$($t[1])" -match '^refs/heads/(.+)$') {
+            $map[$Matches[1]] = "$($t[0])".Trim()
+        }
+    }
+    return $map
+}
+
+# Preuve de recyclage d'un grain HELD : branche poussee a la tete du HEAD
+# local, ET arbre propre. Le reste (arbre sale, branche absente ou en retard)
+# n'est PAS une preuve : le grain reste compte.
+function Test-GrainHeldRecyclable {
+    param(
+        [string]$Worktree,
+        [string]$Branch,
+        [hashtable]$RemoteHeads = $null
+    )
+    $proof = [pscustomobject]@{ Recyclable = $false; RemoteSha = ''; LocalSha = ''; Reason = '' }
+    if (-not $Branch) { $proof.Reason = 'branche inconnue'; return $proof }
+    if (-not $Worktree -or -not (Test-Path -LiteralPath $Worktree)) { $proof.Reason = 'arbre absent'; return $proof }
+    $dirty = @(git -C $Worktree status --porcelain 2>$null | Where-Object { $_ -and "$_".Trim() })
+    if ($LASTEXITCODE -ne 0) { $proof.Reason = 'git status en echec'; return $proof }
+    if ($dirty.Count -gt 0) { $proof.Reason = ("arbre sale ({0} entree(s))" -f $dirty.Count); return $proof }
+    $local = ("$(git -C $Worktree rev-parse HEAD 2>$null)").Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $local) { $proof.Reason = 'HEAD local illisible'; return $proof }
+    $proof.LocalSha = $local
+    $remote = ''
+    if ($null -ne $RemoteHeads) {
+        if ($RemoteHeads.ContainsKey($Branch)) { $remote = "$($RemoteHeads[$Branch])".Trim() }
+    } else {
+        $out = @(git -C $Worktree ls-remote --heads origin ("refs/heads/{0}" -f $Branch) 2>$null)
+        if ($out.Count -gt 0) { $remote = ("$($out[0])" -split "`t")[0].Trim() }
+    }
+    if (-not $remote) { $proof.Reason = ("branche {0} non poussee sur origin" -f $Branch); return $proof }
+    $proof.RemoteSha = $remote
+    if ($remote -ne $local) {
+        $rShort = $remote.Substring(0, [Math]::Min(12, $remote.Length))
+        $lShort = $local.Substring(0, [Math]::Min(12, $local.Length))
+        $proof.Reason = ("branche poussee a {0}, HEAD local {1} — travail local non pousse" -f $rShort, $lShort)
+        return $proof
+    }
+    $proof.Recyclable = $true
+    $proof.Reason = ("branche poussee {0} = HEAD local, arbre propre" -f $proof.RemoteSha.Substring(0, 12))
+    return $proof
+}
+
 function Get-GrainTreeCensus {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$LedgerPath,
         [datetime]$From = [datetime]::MinValue,
         [int]$Max = 40,
-        [scriptblock]$CreationProbe = $null
+        [scriptblock]$CreationProbe = $null,
+        [scriptblock]$HeldProbe = $null
     )
 
     $result = [pscustomobject]@{
@@ -70,6 +134,7 @@ function Get-GrainTreeCensus {
         Count   = 0
         Max     = $Max
         Merged  = @()
+        Held    = 0
         ByState = @{}
         Undated = 0
         Note    = ''
@@ -113,6 +178,8 @@ function Get-GrainTreeCensus {
 
     $count = 0
     $undated = 0
+    $heldRecycled = 0
+    $remoteHeads = $null
     $byState = @{}
     $merged = New-Object System.Collections.ArrayList
     foreach ($prop in $led.grains.PSObject.Properties) {
@@ -127,6 +194,8 @@ function Get-GrainTreeCensus {
         if ($e.PSObject.Properties['state']) { $state = "$($e.state)" }
         $dispatched = ''
         if ($e.PSObject.Properties['dispatched']) { $dispatched = "$($e.dispatched)" }
+        $branch = ''
+        if ($e.PSObject.Properties['branch']) { $branch = "$($e.branch)" }
 
         if ($state -eq 'MERGED') {
             # Arbre fusionne : il ne compte pas au plafond (la PR est partie),
@@ -136,6 +205,8 @@ function Get-GrainTreeCensus {
                 Id         = $prop.Name
                 Worktree   = $wt
                 Dispatched = $dispatched
+                State      = 'MERGED'
+                Proof      = 'PR fusionnee'
             })
             continue
         }
@@ -153,24 +224,47 @@ function Get-GrainTreeCensus {
         # sur le disque, il compte au plafond. Le perdre de vue serait pire que
         # le compter (review ai-01 du 29/12 : « un arbre dont la date est
         # illisible doit compter »).
-        if ($created -le [datetime]::MinValue) {
-            $count++
-            $undated++
-            $key = $state
-            if (-not $byState.ContainsKey($key)) { $byState[$key] = 0 }
-            $byState[$key]++
-            continue
+        $inWindow = ($created -le [datetime]::MinValue) -or ($created -ge $From)
+        if (-not $inWindow) { continue }
+
+        # Regle HELD (ai-01, 29/12) : branche poussee + arbre propre = recycle
+        # comme un fusionne, avec preuve. Le test n'est fait que sur les grains
+        # qui compteraient (fenetre ou date illisible) : un HELD hors fenetre
+        # n'entre dans aucun compte.
+        if ($state -eq 'HELD') {
+            $hp = $null
+            try {
+                if ($HeldProbe) {
+                    $hp = & $HeldProbe $wt $branch
+                } else {
+                    # Les tetes distantes sont lues une fois pour tout le census.
+                    if ($null -eq $remoteHeads) { $remoteHeads = Get-GrainRemoteHeads -Worktree $wt }
+                    $hp = Test-GrainHeldRecyclable -Worktree $wt -Branch $branch -RemoteHeads $remoteHeads
+                }
+            } catch { $hp = $null }
+            if ($hp -and $hp.Recyclable) {
+                $heldRecycled++
+                $null = $merged.Add([pscustomobject]@{
+                    Id         = $prop.Name
+                    Worktree   = $wt
+                    Dispatched = $dispatched
+                    State      = 'HELD'
+                    Proof      = "$($hp.Reason)"
+                })
+                continue
+            }
         }
-        if ($created -ge $From) {
-            $count++
-            $key = $state
-            if (-not $byState.ContainsKey($key)) { $byState[$key] = 0 }
-            $byState[$key]++
-        }
+
+        $count++
+        if ($created -le [datetime]::MinValue) { $undated++ }
+        $key = $state
+        if (-not $byState.ContainsKey($key)) { $byState[$key] = 0 }
+        $byState[$key]++
     }
 
     $result.Count = $count
     $result.Undated = $undated
+    $result.Held = $heldRecycled
     $result.ByState = $byState
     # Les plus anciens d'abord : un grain sans date de dispatch passe en fin.
     $result.Merged = @($merged | Sort-Object -Property @{ Expression = { if ($_.Dispatched) { $_.Dispatched } else { '9999' } } }, Id)
