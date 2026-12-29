@@ -72,7 +72,7 @@ def test_measure_seat_is_unreadable_when_a_repository_is(github):
     _, answers = github
     answers["users/alice"] = (200, {}, "")
 
-    result = mod.measure_seat("alice", [None, None], None)
+    result = mod.measure_seat("alice", {"a/repo": None, "b/repo": None}, None)
 
     assert result["droits"] == mod.UNREADABLE
     assert result["rightsCount"] == 0
@@ -81,7 +81,7 @@ def test_measure_seat_is_unreadable_when_a_repository_is(github):
 
 
 def test_measure_seat_of_an_unknown_account_without_repository(github):
-    result = mod.measure_seat("bob", [], None)
+    result = mod.measure_seat("bob", {}, None)
 
     assert result["droits"] == "0/0"
     assert result["rightsCount"] == 0
@@ -92,9 +92,9 @@ def test_measure_seat_of_an_unknown_account_without_repository(github):
 @pytest.mark.parametrize(
     ("seat", "holders", "droits"),
     [
-        ("alice", [{"bob"}, set()], "0/2"),
-        ("Alice", [{"alice"}, {"bob"}], "1/2"),
-        ("alice", [{"alice"}, {"alice", "bob"}], "2/2"),
+        ("alice", {"a/repo": {"bob"}, "b/repo": set()}, "0/2"),
+        ("Alice", {"a/repo": {"alice"}, "b/repo": {"bob"}}, "1/2"),
+        ("alice", {"a/repo": {"alice"}, "b/repo": {"alice", "bob"}}, "2/2"),
     ],
 )
 def test_measure_seat_counts_the_repositories_where_the_seat_can_write(github, seat, holders, droits):
@@ -152,7 +152,8 @@ def test_render_summary_counts_all_verdicts():
         {"verdict": "illisible", "seat": "e"},
     ]
     assert mod.render_summary(rows) == (
-        "5 sieges : 2 pret, 1 geste-user (c), 1 lane (d), 1 illisible (e)"
+        "5 sieges : 2 pret, 1 geste-user (c), 0 hors-canal, 1 lane (d), "
+        "1 illisible (e)"
     )
 
 
@@ -165,7 +166,7 @@ def test_render_summary_multiple_seats_joined_with_comma_space():
         {"verdict": "geste-user", "seat": "e"},
     ]
     assert mod.render_summary(rows) == (
-        "5 sieges : 0 pret, 3 geste-user (c, d, e), 1 lane (b), "
+        "5 sieges : 0 pret, 3 geste-user (c, d, e), 0 hors-canal, 1 lane (b), "
         "1 illisible (a)"
     )
 
@@ -180,6 +181,7 @@ def valid_row():
         "accountExists": True,
         "rightsCount": 1,
         "rightsTotal": 1,
+        "notReadyRepos": [],
         "seat": "A1",
     }
 
@@ -189,8 +191,16 @@ def test_seat_verdict_illisible_on_unreadable_app():
     assert mod.seat_verdict(row) == "illisible"
 
 
-def test_seat_verdict_geste_user_when_account_missing(valid_row):
+def test_seat_verdict_hors_canal_when_account_missing_and_no_channel(valid_row):
+    # Decision of 23/12/2026: no account is created anymore, so an absent
+    # account is no longer a pending gesture of the user (#4150).
     valid_row["accountExists"] = False
+    valid_row["notReadyRepos"] = ["a/repo"]
+    assert mod.seat_verdict(valid_row, "A1") == "hors-canal"
+
+
+def test_seat_verdict_geste_user_when_an_existing_account_lacks_rights(valid_row):
+    valid_row["notReadyRepos"] = ["a/repo"]
     assert mod.seat_verdict(valid_row, "A1") == "geste-user"
 
 
