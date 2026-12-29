@@ -941,6 +941,14 @@ jobs:
       - name: Run worker-worktree-junction-guard suite (#4754)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worker-worktree-junction-guard.Tests.ps1 -CI
+      # #5942: the F2 junction guard of scripts/worktrees/cleanup-worktree.ps1. Its
+      # behavioural It drives a REAL NTFS junction (mklink /J) through
+      # Remove-ReparsePointsUnder and asserts the target tree survives; unit-pester's
+      # ubuntu runner skips it by OS. Without this step it was skipped in every job and
+      # the pester-census named it (run 52485574789). Same pattern as the suites above.
+      - name: Run worktree-cleanup-f2-junction-guard suite (#5942)
+        shell: pwsh
+        run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/worktree-cleanup-f2-junction-guard.Tests.ps1 -CI
       # #5289 (rx#5405 round 2): the #2123/#5289 worktree guards of the worker. Its six
       # behavioural Its carry -Skip:($env:OS -ne 'Windows_NT'): two drive the Win32_Process
       # probe, four drive the REAL Remove-NestedSubmoduleWorktrees on a throwaway parent

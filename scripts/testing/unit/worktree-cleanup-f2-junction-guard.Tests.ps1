@@ -14,7 +14,9 @@
     cleanup du workflow PR) ne le fait pas : c'est le trou ferme ici.
 
     Syntaxe Pester v5. Les assertions statiques tournent partout ; le test comportemental
-    (vraies jonctions) ne tourne que sous Windows.
+    (vraies jonctions) ne tourne que sous Windows. En CI, le job `marshall-scripts-pester`
+    (windows-latest) execute ce fichier en plus de `unit-pester` (ubuntu), qui saute le
+    test comportemental : un test saute dans tous les jobs est nomme par `pester-census`.
 
 .EXAMPLE
     pwsh -NoProfile -Command "Invoke-Pester -Path ./scripts/testing/unit/worktree-cleanup-f2-junction-guard.Tests.ps1 -Output Detailed"
@@ -73,7 +75,9 @@ Describe "Cleanup F2 - jonctions retirees avant toute suppression" {
         $ruleSrc | Should -Match 'jamais de `git worktree remove` NU'
     }
 
-    Context "Comportement du helper (Windows)" -Skip:(-not $IsWindows) {
+    # Garde par OS, idiome du depot : sous Windows PowerShell 5.1 `$IsWindows` n'existe
+    # pas, et `-not $IsWindows` sautait ce test partout, Windows compris (mesure 29/12).
+    Context "Comportement du helper (Windows)" -Skip:($env:OS -ne 'Windows_NT') {
 
         It "Délie le lien sans suivre sa cible" {
             $guards = Join-Path $script:projectRoot "scripts/common/path-guards.ps1"
