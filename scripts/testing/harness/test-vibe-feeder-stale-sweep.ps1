@@ -76,6 +76,7 @@ function Assert-Equal {
 
 $repoRoot = (Get-Item $PSScriptRoot).Parent.Parent.Parent.FullName
 $srcPath = Join-Path $repoRoot 'scripts/scheduling/vibe-feeder.ps1'
+$ceilingPath = Join-Path $repoRoot 'scripts/scheduling/vibe-grain-ceiling.ps1'
 $src = Get-Content $srcPath -Raw
 
 # ============================================================================
@@ -126,6 +127,7 @@ try {
     $stage = Join-Path $root 'stage'
     New-Item -ItemType Directory -Path (Join-Path $stage 'scripts/scheduling') -Force | Out-Null
     Copy-Item $srcPath (Join-Path $stage 'scripts/scheduling/vibe-feeder.ps1') -Force
+    Copy-Item $ceilingPath (Join-Path $stage 'scripts/scheduling/vibe-grain-ceiling.ps1') -Force
     # Stub refresh organ: rc 0, queue untouched (the deadlock condition -- the
     # organ re-measures but does not unblock the stale refusals).
     Set-Content -Path (Join-Path $stage 'scripts/scheduling/refresh-vibe-queue.py') -Value "import sys`nsys.exit(0)`n"

@@ -390,6 +390,16 @@ jobs:
         shell: bash
         run: pwsh -File scripts/testing/harness/test-vibe-feeder-landing-gate.ps1
 
+      # #5541: the grain worktrees occupy the D: volume. The ceiling bounds
+      # the NUMBER of trees present (stock, not dispatch rate): at the ceiling
+      # no tree is created and the merged list is written, one below the tree
+      # is created, a blind ledger stops the tick. This harness executes the
+      # real feeder against a staged ledger and a scriptable organ. Offline:
+      # no gh, no network, no Mistral.
+      - name: Run vibe feeder grain ceiling harness
+        shell: bash
+        run: pwsh -File scripts/testing/harness/test-vibe-feeder-grain-ceiling.ps1
+
       - name: Run scheduled-task result filter harness
         shell: bash
         run: pwsh -File scripts/testing/harness/test-schtask-result-filter.ps1
