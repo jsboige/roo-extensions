@@ -474,7 +474,7 @@ Si aucune des 8 categories ne donne de matiere : rapporter "rien a signaler" sur
 Utilise le MCP roo-state-manager pour poster le rapport :
 
 ``````
-roosync_dashboard(action: "append", type: "workspace", tags: ["META", "claude-interactive"], content: "...rapport...")
+roosync_dashboard(action: "append", type: "workspace", workspace: "$WorkspaceName", tags: ["META", "claude-interactive"], content: "...rapport...")
 ``````
 
 Format du rapport :

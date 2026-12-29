@@ -99,6 +99,11 @@ $RepoRoot = Resolve-Path "$ScriptDir\..\.."
 # machine that could not act). [TASK] addressing stays machine-level (B14, #4131) —
 # only the GitHub claim markers change.
 $script:ClaimLane = "$($env:COMPUTERNAME.ToLower()):$(Split-Path -Leaf $RepoRoot)"
+# #5870: le workspace du worker, nommé EXPLICITEMENT dans les prompts du
+# dashboard. Sans `workspace`, l'écriture part sur le défaut du serveur MCP —
+# qui peut être le dossier du paquet serveur lui-même (`roo-state-manager`),
+# clé qui n'est le dashboard d'aucun workspace (7 messages perdus le 27/12).
+$script:WorkspaceName = Split-Path -Leaf $RepoRoot
 # #5206: the GitHub login of the Worker's OWN identity (see Enable-GhWorkerGuard).
 # A scheduled worker has no personal account: its identity is the machine.
 $script:GhWorkerIdentity = if (-not [string]::IsNullOrWhiteSpace($WorkerGhIdentity)) { $WorkerGhIdentity } else { ($script:ClaimLane -split ':')[0] }
@@ -1713,13 +1718,13 @@ function Build-GitHubPrompt {
     $PromptParts += "Execute the following GitHub issue autonomously. Do NOT ask for clarification - make reasonable decisions and proceed."
     $PromptParts += ""
     $PromptParts += "## RooSync Dashboard Protocol"
-    $PromptParts += "BEFORE starting work, read the workspace dashboard: roosync_dashboard(action: `"read`", type: `"workspace`", section: `"intercom`", intercomLimit: 10)"
+    $PromptParts += "BEFORE starting work, read the workspace dashboard: roosync_dashboard(action: `"read`", type: `"workspace`", workspace: `"$($script:WorkspaceName)`", section: `"intercom`", intercomLimit: 10)"
     $PromptParts += "Check for recent messages with tags: [DONE], [WAKE-CLAUDE], [PATROL], [FRICTION-FOUND], [ERROR], [ASK]."
     $PromptParts += "If [WAKE-CLAUDE] found: prioritize the indicated RooSync messages."
     $PromptParts += "If [FRICTION-FOUND] found: note the friction for context."
     $PromptParts += ""
     $PromptParts += "AFTER completing work, append a message to the dashboard workspace:"
-    $PromptParts += "roosync_dashboard(action: `"append`", type: `"workspace`", tags: [`"[DONE|PROGRESS|BLOCKED]`", `"claude-interactive`"], content: `"Your report...`")"
+    $PromptParts += "roosync_dashboard(action: `"append`", type: `"workspace`", workspace: `"$($script:WorkspaceName)`", tags: [`"[DONE|PROGRESS|BLOCKED]`", `"claude-interactive`"], content: `"Your report...`")"
     $PromptParts += "Include: task executed, result (success/fail), next recommended action."
     $PromptParts += ""
     $PromptParts += "## Issue #$IssueNumber : $Title"
@@ -1801,7 +1806,7 @@ function Get-FallbackTask {
         id = "fallback-maintenance"
         subject = "Maintenance quotidienne (fallback)"
         priority = "LOW"
-        prompt = "Exécute les tâches de maintenance :`n0. Lire dashboard workspace: roosync_dashboard(action=`"read`", type=`"workspace`", section=`"intercom`", intercomLimit: 10) - chercher messages Roo recents (tags: [DONE], [WAKE-CLAUDE], [FRICTION-FOUND])`n1. Vérifier build : cd mcps/internal/servers/roo-state-manager && npm run build`n2. Vérifier tests : npx vitest run`n3. Reporter résultats dans dashboard workspace: roosync_dashboard(action=`"append`", type=`"workspace`", tags=[`"DONE`",`"claude-interactive`"], content=`"...`")"
+        prompt = "Exécute les tâches de maintenance :`n0. Lire dashboard workspace: roosync_dashboard(action=`"read`", type=`"workspace`", workspace=`"$($script:WorkspaceName)`", section=`"intercom`", intercomLimit: 10) - chercher messages Roo recents (tags: [DONE], [WAKE-CLAUDE], [FRICTION-FOUND])`n1. Vérifier build : cd mcps/internal/servers/roo-state-manager && npm run build`n2. Vérifier tests : npx vitest run`n3. Reporter résultats dans dashboard workspace: roosync_dashboard(action=`"append`", type=`"workspace`", workspace=`"$($script:WorkspaceName)`", tags=[`"DONE`",`"claude-interactive`"], content=`"...`")"
         source = "fallback"
     }
 }
