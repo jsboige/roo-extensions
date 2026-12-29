@@ -1,9 +1,9 @@
 # Cycle de vie des worktrees — narratif déporté
 
 **Déporté de** `.claude/rules/worktree-lifecycle.md` v1.1.0 (claudish#445, 2026-10-12) ; suit la règle
-jusqu'à la **v1.3.0** (29/11).
+jusqu'à la **v1.5.0** (29/12).
 **Issues :** #2638 (branches accumulées) · #2123 (worktrees imbriqués) · incident jonction po-203 c.525 ·
-incident jonction imbriquée po-2023 (29/11).
+incident jonction imbriquée po-2023 (29/11) · 3e incident jonction po-2024 (29/12).
 
 La règle auto-chargée garde les impératifs (les 3 issues, la recette jonction, les garde-fous). Ce
 document porte le **pourquoi** : coût mesuré, mécanique git, incidents fondateurs. On le lit quand
@@ -25,6 +25,12 @@ on se demande pourquoi la règle est écrite ainsi — pas à chaque conversatio
   la main, et le recomptage couvre **tout** l'arbre. Le relevé « par niveau » de la v1.1.0, pris au
   premier niveau, a rendu 0 sur un worktree de sous-dépôt qui portait encore sa jonction **imbriquée**
   (incident po-2023 du 29/11 : 720 paquets de premier niveau du checkout principal supprimés).
+- **1.5.0** (29/12) — la règle **nomme** le script à garde et **interdit** le `git worktree remove`
+  nu : c'est la commande qui suit les jonctions, et la règle le recommandait jusqu'ici
+  (3e incident, po-2024 : 154 fichiers suivis du RSM du clone principal, `.env`, `build/`, 398
+  paquets d'un arbre de dépendances vidés). Le geste à la main reste possible, mais il doit
+  délier **TOUS** les points de jonction — le lien de workspace `node_modules/<paquet>` →
+  `<dossier du paquet>` pointe hors de `node_modules/` et échappait au filtre employé.
 
 ## Le coût qui motive la règle
 
@@ -154,9 +160,8 @@ Quatre précisions que la mesure du 29/11 ne portait pas :
 **Ce qui était déjà sûr.** Les scripts de cleanup (`scripts/claude/worktree-cleanup.ps1` et,
 dans `scripts/maintenance/`, `cleanup-orphan-worktrees.ps1`, `cleanup-agent-orphan-worktrees.ps1`,
 `audit-worktrees-fleet.ps1`, `audit-parasite.ps1` — ce dernier depuis #5945) délient par
-`Remove-ReparsePointsUnder` avant toute suppression, y
-comme avant `git worktree remove`. Le trou était dans le geste **à la main**, que la règle
-documentait avec un relevé de premier niveau.
+`Remove-ReparsePointsUnder` avant toute suppression, comme avant `git worktree remove`. Le trou
+était dans le geste **à la main**, que la règle documentait avec un relevé de premier niveau.
 
 **Mesures du recomptage** (29/11, arbre jetable, PS 7.6.10 et PS 5.1.26100, même rendu) :
 `Get-ChildItem -LiteralPath <worktree> -Recurse -Force -Attributes ReparsePoint` rend la jonction
@@ -171,6 +176,54 @@ un répertoire est une jonction que le helper n'a pas pu délier (`Failed` la no
 lien à délier à la main par `[IO.File]::Delete($chemin)` — le lien seul, la cible intacte (mesuré).
 Dans les deux cas on ne supprime pas avant d'avoir compris. Sous PS 5.1.26100 la mesure n'est pas
 concluante : créer un lien symbolique de fichier y exige l'élévation.
+
+## Troisième incident : la jonction de **workspace**, cible hors `node_modules/` (po-2024, 29/12/2026)
+
+Le 29/12 à **07:12:38Z**, sur le siège po-2024, le retrait du worktree de sous-dépôt
+`wt-ms-5896-reader-ts` a **supprimé l'arbre du serveur RSM du clone principal**. Même vecteur que
+le 29/11, avec un lien que le geste à la main ne couvrait pas.
+
+**Le lien oublié.** Le worktree portait, sous `node_modules/`, le lien de workspace que npm crée
+pour un paquet du workspace : `node_modules/roo-state-manager` → `<clone principal>/mcps/internal/
+servers/roo-state-manager`. Sa cible est **hors de `node_modules/`**. Le déliement manuel du 29/12
+ne retenait que les liens dont la cible est sous `mcps/internal/node_modules/*` — le lien de
+workspace n'y entrait pas, et `git worktree remove` l'a suivi. Le helper `Remove-ReparsePointsUnder`
+(`scripts/common/path-guards.ps1`) l'aurait délié : il délie **tout** reparse point trouvé sous la
+cible, sans distinction de cible et sans jamais descendre dedans.
+
+**Signature mesurée, identique au 29/11.** Le parcours suit l'**ordre du répertoire** de la cible et
+s'arrête à la première entrée qu'il ne peut pas supprimer : sur le clone principal, le préfixe
+alphabétique `.babelrc` → `migrations/014_roosync_dashboard_census_indexes.sql` a été supprimé,
+`node_modules` et ce qui suit (`outputs/`, `package.json`, `src/`, `tests/`, `scripts/`) a survécu.
+Le retrait a rendu `error: failed to delete '<worktree>': Invalid argument` et a **déenregistré**
+le worktree quand même — le worktree est donc « propre » pour `git worktree list` alors que la
+cible est amputée.
+
+**Dégâts mesurés sur le clone principal.** 154 fichiers suivis du serveur RSM (`docs/`,
+`migrations/`, `examples/`, `config/`, `bin/rsm.mjs`, `mcp-wrapper.cjs`, `jest.config.js`, les
+fichiers en `.`, …), plus le `.env` du serveur, `build-current` et le vintage
+`build-593b62e4fdccac37/` ; et 398 paquets de l'arbre racine `mcps/internal/node_modules` vidés
+(dossiers présents, contenus vides) — le même parcours, suivi dans l'autre jonction.
+
+**Horloge.** Le dossier `.roo-state-manager/` du serveur RSM porte une heure de naissance de
+**07:12:38Z** : il a été recréé par le parcours. La preuve de suppression du worktree a été écrite
+six secondes plus tard (07:12:44Z).
+
+**Réparation (tout vérifié).** `git restore --worktree` sur l'index (index = HEAD, `diff --cached`
+vide) ; `.env` restauré **octet pour octet** depuis le backup local hors-git
+(`scripts/mcp/restore-mcp-env.ps1 -VerifyVars`, 4 474 o, variables dures présentes) ; vintage
+republié — **empreinte de contenu identique** (`build-593b62e4fdccac37`), donc les hôtes RSM
+vivants servent les mêmes octets et leur chemin redevient valide ; arbre de dépendances réconcilié
+par `npm install` (arbre racine seul) ; `git status` propre dans le sous-module **et** dans le
+parent ; MCP relu fonctionnel après reconstruction. Le pré-vol avait rendu `[ENV-MISSING]` : le
+`.env` avait disparu avec le reste.
+
+**Ce que la règle ne disait pas.** Jusqu'à la v1.5.0, la règle auto-chargée recommandait
+`git worktree remove` et demandait de « délier avant tout remove » **sans nommer la garde ni le
+script**. L'agent qui lit la règle — et non le narratif — avait donc exactement le geste qui
+détruit. La v1.5.0 nomme la garde — `Remove-ReparsePointsUnder`, dans
+`scripts/common/path-guards.ps1` — et interdit le remove nu ; c'est
+`scripts/worktrees/cleanup-worktree.ps1` (F2, le workflow PR) qui la reçoit.
 
 ## Balayage (ancrage b)
 

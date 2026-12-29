@@ -6,7 +6,7 @@ The text is the whole treatment. It asks the summary for one section, `Open iden
 
 ## What it tries to fix
 
-On 27 December 2026, on seat `myia-po-2024`, 61.85 % of the identifier units used right after a cut were already carried by the summary, against 76.25 % on a control window: a difference of 6.78 points, CI95 [5.27 ; 7.62] ([protocol](https://github.com/jsboige/roo-extensions/issues/5520#issuecomment-8116878064), then [result](https://github.com/jsboige/roo-extensions/issues/5520#issuecomment-8118216651)). The identifiers still missing after a summary are re-read from the transcript, which costs a request each time. The trial asks whether one fixed request closes part of that gap.
+On 27 December 2026, on seat `myia-po-2024`, the summary of a cut carried 61.85 % of the identifier units used right after it, against 76.25 % in a control window — 14.40 points fewer. The share re-read afterwards (`p2`) was 17.46 % against 10.68 %, a difference of 6.78 points, CI95 [5.27 ; 7.62], over the pre-registered threshold of 5 points: that is what made V1 worth writing ([protocol](https://github.com/jsboige/roo-extensions/issues/5520#issuecomment-8116878064), then [result](https://github.com/jsboige/roo-extensions/issues/5520#issuecomment-8118216651)). The identifiers still missing after a summary are re-read from the transcript, which costs a request each time. The trial asks whether one fixed request closes part of that gap.
 
 ## The trial frame
 
