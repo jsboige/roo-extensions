@@ -31,9 +31,15 @@
 // La recherche est bornee en temps et ne suit JAMAIS un lien : un lien trouve
 // est signale, pas traverse.
 //
-// Limite connue : un retrait lance depuis un FICHIER de script
-// (`powershell -File x.ps1`) est invisible depuis la commande ; la garde ne
-// dit alors rien.
+// Limites connues :
+//   - un retrait lance depuis un FICHIER de script (`powershell -File x.ps1`)
+//     est invisible depuis la commande ; la garde ne dit alors rien.
+//   - une COMMANDE CONSTRUITE par une substitution (`$(...)` ou des accents
+//     graves) n'est pas lue du tout : ni refus, ni avertissement (mesure du
+//     30/12). Attention a la distinction : le cas 4 (ci-dessus) porte sur la
+//     CIBLE illisible -- variable, substitution DANS la cible -- et la garde
+//     y avertit ; ici c'est la commande entiere qui est produite par la
+//     substitution, la garde ne voit meme pas le `git`.
 //
 // Câblage (detail : docs/harness/reference/worktree-remove-guard.md) :
 //   settings harness -> hooks.PreToolUse -> matcher "Bash|PowerShell"

@@ -456,6 +456,19 @@ try {
     callRaw(JSON.stringify({ tool_name: "Bash", cwd: 42, tool_input: { command: "git worktree remove " + q(WT_JUNCTION) } })).code === 2
   );
 
+  // Revue du 30/12 (myia-ai-01) : une COMMANDE CONSTRUITE par une substitution
+  // (`$(...)` ou des accents graves) n'est pas lue du tout -- ni refus, ni
+  // avertissement. Ce n'est PAS le cas 5 : la cible y serait litterale, c'est
+  // la commande entiere qui est produite par la substitution, et la garde ne
+  // voit meme pas le `git`. La limite est ecrite dans le document de la garde
+  // (docs/harness/reference/worktree-remove-guard.md).
+  for (const [name, command] of [
+    ["commande construite par $(...)", "$(git worktree remove " + q(WT_JUNCTION) + ")"],
+    ["commande construite par accents graves", "`git worktree remove " + q(WT_JUNCTION) + "`"],
+  ]) {
+    passes(call("Bash", command), name);
+  }
+
   // =========================================================================
   // 6. Recherche bornee : pas aboutie -> REFUS PAR PRUDENCE
   // =========================================================================

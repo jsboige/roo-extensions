@@ -33,6 +33,23 @@ main**, dans la commande que l'agent tape.
 | La recherche n'aboutit pas dans le budget | **REFUS par prudence** | exit 2 : l'absence de lien n'est pas prouvée ; le message porte la commande qui compte à la main |
 | La cible n'est pas lisible depuis la commande (variable, substitution, jokers) | **PASS + avertissement** | exit 0 ; jamais un refus |
 
+**Un cinquième cas, hors tableau** : la **commande elle-même** construite par une substitution
+(`$(…)` ou des accents graves) n'est **pas lue** — la garde ne voit même pas le `git` : ni refus, ni
+avertissement, exit 0 silencieux. C'est autre chose que le quatrième cas : là, c'est la *cible* qui
+n'est pas littérale (variable, substitution **dans** la cible), et la garde avertit. Mesuré le
+30/12 sur ce siège :
+
+| Commande | Verdict mesuré |
+| --- | --- |
+| `git worktree remove $(cat /tmp/t.txt)` | exit 0 **avec avertissement** (cible non littérale) |
+| `git worktree remove "$HOME/wt"` | exit 0 **avec avertissement** (cible non littérale) |
+| `` `git worktree remove <cible littérale>` `` | exit 0 **silencieux** (commande construite) |
+| `$(git worktree remove <cible littérale>)` | exit 0 **silencieux** (commande construite) |
+| `git worktree remove <cible littérale>` | exit 2, refus (contrôle) |
+
+C'est acceptable — la garde vise le geste distrait, tapé en toutes lettres — mais cela se dit :
+une commande bâtie par une substitution échappe à la garde.
+
 **`--force` ne change rien** : il ne protège pas la cible liée.
 
 **La réécriture**, dans l'ordre de la règle : délier d'abord (`Remove-ReparsePointsUnder`, dans
@@ -55,6 +72,10 @@ main**, dans la commande que l'agent tape.
 - **Limite connue** : un retrait lancé depuis un **fichier** de script (`powershell -File x.ps1`)
   est invisible depuis la commande — la garde ne dit alors rien. Les scripts de cleanup du dépôt
   délient par le helper avant de retirer ; c'est le geste à la main que la garde couvre.
+- **Limite connue, mesurée le 30/12** : une **commande construite** par une substitution (`$(…)` ou
+  des accents graves) n'est pas lue : la garde ne voit pas le `git`, elle ne refuse ni n'avertit.
+  La garde ne couvre que le geste tapé en toutes lettres ; une commande bâtie reste hors de sa
+  portée (tableau de mesures ci-dessus).
 
 ## La recherche des liens
 
