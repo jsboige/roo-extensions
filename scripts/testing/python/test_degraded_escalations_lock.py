@@ -56,6 +56,10 @@ class SeatLockHelpers(unittest.TestCase):
     def path(self):
         return cde.seat_lock_path()
 
+    def test_invalid_utf8_lock_is_unreadable(self):
+        self.path().write_bytes(b"\xffinvalid")
+        self.assertIsNone(cde.read_seat_lock(self.path()))
+
     def test_acquire_then_release_clears_the_file(self):
         token, status = cde.acquire_seat_lock(
             self.path(), ring=True, lease_s=3600)
