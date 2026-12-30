@@ -41,6 +41,11 @@ ouvre alors une session neuve par lane et y tape `/reprise` : la nouvelle sessio
 7. **`[HANDOVER]`** sur le dashboard `workspace` : grain en cours, PR en attente, décisions
    ouvertes, cadence du cron ; y joindre les trois preuves du point 6 quand l'organe n'expose pas
    de libération. C'est la **dernière écriture** de la session.
-8. **Rendre la main** : une phrase au mainteneur ; on reprendra avec `/reprise`.
+8. **Renommer la session** `RENDUE - <lane> <AAAA-MM-JJ>` (`renameSession` de l'extension VS Code,
+   `ToolSearch` `select:mcp__claude-vscode__renameSession`, `isAskedFor:false`) : le mainteneur voit
+   dans l'onglet et l'historique que cette fenêtre n'est plus le siège. Un nom qu'il a choisi
+   lui-même reste ; outil absent : passer. S'il retape ici `/reprise`, la session redevient le
+   siège : lui rendre le nom de la lane.
+9. **Rendre la main** : une phrase au mainteneur ; on reprendra avec `/reprise`.
 
 Ne pas poser de question bloquante : une question va au registre des questions user.
