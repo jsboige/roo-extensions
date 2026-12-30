@@ -365,6 +365,53 @@ class TheOutput(Fixture):
         self.assertNotIn("Traceback", err)
         self.assertNotIn("refused by the fixture", err)
 
+    def test_the_row_announces_the_exit_returned_when_the_json_write_fails(self):
+        # review of 2026-12-30: the absent-lane row announced exit 3 BEFORE the --json
+        # write; the write failed and the script returned 1. The row is printed after the
+        # write and announces the exit returned.
+        self.write_transcript(_dead(OTHER, 0, OTHER_JOB, OTHER_CWD), OTHER)
+        events = []
+
+        class Recorder(io.StringIO):
+            def write(self, text):
+                if text.strip() and "row" not in events:
+                    events.append("row")
+                return io.StringIO.write(self, text)
+
+        real_open = open
+
+        def refusing_open(path, *rest, **keywords):
+            if os.path.basename(str(path)) == "report.json":
+                events.append("write")
+                raise PermissionError(13, "refused by the fixture")
+            return real_open(path, *rest, **keywords)
+
+        obligations_report.open = refusing_open  # this module's own calls only
+        self.addCleanup(delattr, obligations_report, "open")
+        out, err = Recorder(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = obligations_report.main([
+                "--lane", LANE_DEMO, "--projects-dir", self.projects,
+                "--sessions-dir", self.sessions, "--boots-file", self.boots_file,
+                "--work-dir", self.work_dir, "--json", os.path.join(self.tmp, "report.json")])
+        self.assertEqual(obligations_report.EXIT_USAGE, code)
+        self.assertEqual(["write", "row"], events)  # the announcement comes after the write
+        self.assertIn("lanes lues dans la fenetre (1) : %s" % LANE_OTHER, out.getvalue())
+        self.assertIn("(exit 1)", out.getvalue())     # the exit returned ...
+        self.assertNotIn("(exit 3)", out.getvalue())  # ... not the one the absent lane suggests
+        self.assertIn("le rapport --json n'a pas ete ecrit", err.getvalue())
+
+    def test_an_absent_lane_whose_json_report_is_written_still_exits_3(self):
+        # the other side of the same rule: the write succeeds, the exit is the absent lane's
+        self.write_transcript(_dead(OTHER, 0, OTHER_JOB, OTHER_CWD), OTHER)
+        target = os.path.join(self.tmp, "report.json")
+        code, out, err = self.main(["--lane", LANE_DEMO, "--json", target])
+        self.assertEqual(obligations_report.EXIT_LANE_ABSENT, code)
+        self.assertIn("(exit 3)", out)
+        self.assertEqual("", err)
+        with open(target, "r", encoding="utf-8") as handle:
+            self.assertEqual("lost-work", json.load(handle)["organ"])
+
     def test_the_default_lane_is_the_lane_of_the_seat(self):
         self.assertEqual("myia-po-2024:demo",
                          obligations_report.default_lane(cwd="D:\\Dev\\demo"))

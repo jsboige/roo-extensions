@@ -16,12 +16,18 @@ message content, no cron prompt and no full path — ids, timestamps, expression
 
 Exit codes (the two failures are told apart, review of 2026-12-30):
   0  the lane row was measured and printed
-  1  usage error (argparse), or the ``--json`` target cannot be written: said BEFORE
-     the organs run (they read for minutes), by the name of the folder only
+  1  usage error (argparse), or the ``--json`` report could not be written -- two causes,
+     both said on stderr: the folder does not exist (said BEFORE the organs run, they
+     read for minutes, by the name of the folder only) or the write failed AFTER the
+     measurement (the row is still printed)
   2  NOTHING WAS READ: an instrument failed (unreadable source, malformed report) -- say
      it, never conclude "nothing was in flight"
   3  the lane is ABSENT: the organs read their sources, and this lane has no end of
      session in the window -- said as it is (a wrong lane name is a frequent cause)
+
+The row announces the exit the script returns, and it is printed AFTER the ``--json``
+write: a row that says ``exit 3`` is followed by the exit 3, never by a 1 (review of
+2026-12-30: the row announced 3, then the write failed and the script returned 1).
 
 Usage:
   python -I scripts/diagnostic/obligations-report.py
@@ -139,8 +145,12 @@ def run(lane=None, since_hours=DEFAULT_SINCE_HOURS, work_dir=DEFAULT_WORK_DIR,
             "obligations_path": obligations_path, "traces_path": traces_path}
 
 
-def render(result):
-    """The lane row and what the organs could not measure. No content, ever."""
+def render(result, exit_code=EXIT_LANE_ABSENT):
+    """The lane row and what the organs could not measure. No content, ever.
+
+    ``exit_code`` is the exit the script will return: the row announces it, so it is
+    printed after the ``--json`` write (review of 2026-12-30).
+    """
     view = result["view"]
     lane = result["lane"]
     row = result["row"]
@@ -157,7 +167,7 @@ def render(result):
         # This is NOT "nothing was in flight" (that is exit 2, nothing read).
         read = [item.get("lane") for item in (view.get("lanes") or []) if item.get("lane")]
         lines.append("lane %s : absente de la fenetre -- les organes ont lu, aucune fin de "
-                     "session de cette lane n'y est (exit %d)" % (lane, EXIT_LANE_ABSENT))
+                     "session de cette lane n'y est (exit %d)" % (lane, exit_code))
         if read:
             lines.append("lanes lues dans la fenetre (%d) : %s" % (
                 len(read), ", ".join(read[:DEFAULT_TOP])))
@@ -239,22 +249,31 @@ def main(argv=None):
         # nothing was read: an instrument failed -- never "nothing was in flight"
         print("error: rien n'a ete lu (exit %d) : %s" % (EXIT_NOTHING_READ, exc), file=sys.stderr)
         return EXIT_NOTHING_READ
-    print(render(result))
+    # The exit is decided BEFORE the row is printed: the row announces it (review of
+    # 2026-12-30 -- it announced exit 3, then the --json write failed and the script
+    # returned 1). The write is attempted first, the row comes after.
+    # exit 3: the organs read their sources and this lane has no end of session in the
+    # window -- a second meaning, a second exit. It is NOT "nothing was read" (2).
+    exit_code = EXIT_LANE_ABSENT if result["row"] is None else EXIT_MEASURED
+    json_written = True
     if args.json:
         try:
             with open(args.json, "w", encoding="utf-8") as handle:
                 json.dump(result["view"], handle, indent=2, ensure_ascii=False)
                 handle.write("\n")
         except OSError:
-            # the row was printed; the report file was not written. Said, never a traceback.
-            print("error: le rapport --json n'a pas ete ecrit (exit %d) -- la ligne "
-                  "mesuree reste ci-dessus" % EXIT_USAGE, file=sys.stderr)
-            return EXIT_USAGE
-    if result["row"] is None:
-        # The organs read their sources and this lane has no end of session in the window:
-        # a second meaning, a second exit (3). It is NOT "nothing was read" (2).
-        return EXIT_LANE_ABSENT
-    return EXIT_MEASURED
+            # the report file was not written; the row is still printed below. Said, never
+            # a traceback. The exit is the usage error, whatever the lane is.
+            exit_code = EXIT_USAGE
+            json_written = False
+    print(render(result, exit_code))
+    if not json_written:
+        # printed after the row: the row says the exit the script returns (1), and it
+        # stays true.
+        print("error: le rapport --json n'a pas ete ecrit (exit %d) -- la ligne "
+              "mesuree reste ci-dessus" % EXIT_USAGE, file=sys.stderr)
+        return EXIT_USAGE
+    return exit_code
 
 
 if __name__ == "__main__":
