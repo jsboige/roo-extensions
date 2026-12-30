@@ -1,5 +1,6 @@
 ﻿# sync-claude-settings.ps1 — Harmonisation flotte ~/.claude/settings.json (reference po-2023)
 # Mandat user 21-22/08/2026 : diffuser la structure de reference du settings.json du hub.
+# 30/12 : modele custom -> gpt-6.2-sol (canon du selecteur, tenu par claudish : scripts/settings-picker.py).
 # 23/08 v2 : modele custom -> gpt-5.6-sol (onboarding OpenAI Pro, credits Codex).
 # 23/08 v2.2 : fenetre de compaction = SEULEMENT-SI-ABSENT (miroir garde #3215, WARN ai-01 15:05Z) —
 #              le settings.json de la machine FAIT FOI (.claude/rules/context-window.md v6).
@@ -62,9 +63,9 @@ $RefEnv = [ordered]@{
   'ANTHROPIC_DEFAULT_HAIKU_MODEL'                   = 'claude-haiku-5-5[1m]'
   'ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME'              = 'Haiku'
   'ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION'       = 'Rôle Haiku — modèle décidé par claudish (bascule budget selon les quotas)'
-  'ANTHROPIC_CUSTOM_MODEL_OPTION'                   = 'gpt-5.6-sol'
-  'ANTHROPIC_CUSTOM_MODEL_OPTION_NAME'              = 'Sol (GPT-5.6 via OpenAI Pro)'
-  'ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION'       = 'SOTA OpenAI GPT-5.6 Sol, souscription Pro (crédits Codex, OAuth chatgpt.com). Lane analyse lourde hors cascade failover. Modèles intermédiaires = providers chinois.'
+  'ANTHROPIC_CUSTOM_MODEL_OPTION'                   = 'gpt-6.2-sol'
+  'ANTHROPIC_CUSTOM_MODEL_OPTION_NAME'              = 'Sol (GPT-6.2)'
+  'ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION'       = 'SOTA OpenAI GPT-6.2 Sol, souscription Pro (crédits Codex, OAuth chatgpt.com). Lane analyse lourde hors cascade failover. Modèles intermédiaires = providers chinois.'
   'API_TIMEOUT_MS'                                  = '600000'
   'MCP_TOOL_TIMEOUT'                                = '900000'
   'CLAUDE_CODE_MAX_CONTEXT_TOKENS'                  = '1000000'
@@ -121,7 +122,7 @@ if (-not $settings.env) {
 # ai-01 modele selecteur=qwen3.8-max, route machine ANTHROPIC_BASE_URL). La table BaseUrl sert de
 # valeur de bootstrap ; sa garde TCP prouve seulement qu'un endpoint repond, pas que c'est le bon.
 # Les cles ANTHROPIC_CUSTOM_MODEL_OPTION* ne se surchargent pas non plus : la route du selecteur est
-# un choix machine ET, tant que #3276 n'est pas tranchee, ecrire la valeur par defaut (gpt-5.6-sol)
+# un choix machine ET, tant que #3276 n'est pas tranchee, ecrire la valeur par defaut (gpt-6.2-sol)
 # propagerait la route sous investigation (findings ai-01 27/08).
 # Le plancher PCT >= 90 reste garanti par deploy-claude-mcp-settings.ps1.
 # Les cles ANTHROPIC_DEFAULT_{OPUS,SONNET,HAIKU,FABLE}_MODEL* (+ *_NAME/_DESCRIPTION) ne se
