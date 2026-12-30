@@ -28,6 +28,14 @@ Three layers, each independent of the others:
      `-DryRun` sits in a function's parameter block or in a fixture: they take no
      switch from a command line, and the layer checks that the exception is not stale.
 
+     1b. STATIC too, the trap the repair opens: under Windows PowerShell 5.1 an
+     advanced script binds its parameters BEFORE its own scope exists, so a
+     parameter default that reads $PSScriptRoot sees an empty variable. Measured
+     30/12: three tests of purge-msal.Tests.ps1 went red on marshall-scripts-pester
+     (the script runs under powershell.exe 5.1) and were green on every PS 7 job.
+     No advanced script may read a script-scope variable in a default; the default
+     is resolved in the body (TestAdvancedScriptParamDefaults).
+
   2. RUNTIME — for each of those scripts, its REAL parameter block (plus its guard,
      when it has one) is copied to a throwaway file and run: `-WhatIf` and a misspelt
      `-DryRun` must not reach the body, `-DryRun` must. The copy is what makes the
@@ -173,8 +181,14 @@ def _param_block(lines):
         else:
             return None
     end = start
-    while end < len(lines) and not re.match(r"^\)\s*(;.*)?$", lines[end].strip()):
-        end += 1
+    if re.match(r"^param\s*\(.*\)\s*$", lines[start].strip(), re.S):
+        # a one-line parameter block: `param()` or `param([switch]$DryRun)`.
+        # Without this the scan for the closing line walks into the body and
+        # reads the parameters of the functions it meets there.
+        end = start
+    else:
+        while end < len(lines) and not re.match(r"^\)\s*(;.*)?$", lines[end].strip()):
+            end += 1
     if end >= len(lines):
         return None
     return attr, start, end
@@ -207,6 +221,71 @@ def _guard_lines(lines, end):
             return guard
         cursor += 1
     return None
+
+
+SCRIPT_SCOPE_IN_DEFAULT = re.compile(r"\$(PSScriptRoot|PSCommandPath|MyInvocation)\b", re.I)
+
+
+def _script_scope_defaults(lines, start, end):
+    """[(parameter name, line number)] whose DEFAULT reads a script-scope variable.
+
+    Under Windows PowerShell 5.1 an advanced script binds its parameters BEFORE
+    the script scope exists: $PSScriptRoot is empty and $MyInvocation.MyCommand.Path
+    is null while the defaults are evaluated (measured 30/12 -- see
+    TestAdvancedScriptParamDefaults). The block is split into parameters on the
+    commas that sit outside every bracket and every string; in each parameter the
+    default is what follows the `=` of the variable it declares.
+    """
+    code = []
+    for raw in lines[start:end + 1]:
+        quote = None
+        kept = []
+        for char in raw:
+            if quote:
+                kept.append(char)
+                if char == quote:
+                    quote = None
+                continue
+            if char in "'\"":
+                quote = char
+            elif char == "#":
+                break
+            kept.append(char)
+        code.append("".join(kept))
+    text = re.sub(r"(?s)<#.*?#>", "", "\n".join(code))
+    body_start = text.index("(") + 1
+    body_end = text.rindex(")")
+    chunks = []
+    depth = 0
+    quote = None
+    begin = body_start
+    index = body_start
+    while index < body_end:
+        char = text[index]
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            chunks.append((begin, text[begin:index]))
+            begin = index + 1
+        index += 1
+    chunks.append((begin, text[begin:body_end]))
+    found = []
+    for offset, chunk in chunks:
+        match = re.search(r"\$(\w+)\s*=", chunk)
+        if not match:
+            continue
+        if not SCRIPT_SCOPE_IN_DEFAULT.search(chunk[match.end():]):
+            continue
+        line_number = start + text[:offset + match.start()].count("\n") + 1
+        found.append((match.group(1), line_number))
+    return found
 
 
 def _scripts_with_script_level_dryrun():
@@ -319,6 +398,68 @@ class TestDryRunBindingStatic(unittest.TestCase):
                 problems.append("%s: declares %s under [CmdletBinding()]" % (
                     script["path"], ", ".join(clashes)))
         self.assertEqual(problems, [], "\n".join(problems))
+
+
+class TestAdvancedScriptParamDefaults(unittest.TestCase):
+    """Layer 1b — the trap that [CmdletBinding()] opens on Windows PowerShell 5.1.
+
+    An advanced script binds its parameters BEFORE its own scope exists, so a
+    parameter default that reads $PSScriptRoot is evaluated against an EMPTY
+    variable: `Join-Path $PSScriptRoot x` dies at binding (exit 1) and an
+    interpolated default turns silently into a relative path. PowerShell 7 binds
+    later and never shows it. Measured 30/12 on marshall-scripts-pester:
+    `[CmdletBinding()]` added to install-msal-purge-watch.ps1 by #5976 made three
+    tests of purge-msal.Tests.ps1 fail (the script runs under powershell.exe 5.1),
+    green on every PS 7 job.
+
+    The default is resolved in the body instead (the idiom of
+    scripts/testing/run-listener-pester-suites.ps1). Static: no shell needed.
+    """
+
+    def test_no_advanced_script_reads_a_script_scope_variable_in_a_default(self):
+        problems = []
+        advanced = 0
+        for relative in _tracked_scripts():
+            path = REPO_ROOT / relative
+            if not path.is_file():
+                continue
+            lines = _read(path).splitlines()
+            block = _param_block(lines)
+            if block is None:
+                continue
+            attr, start, end = block
+            attr_text = "\n".join(lines[attr:start]) if attr >= 0 else ""
+            if not CMDLETBINDING.search(attr_text):
+                continue
+            advanced += 1
+            for name, line_number in _script_scope_defaults(lines, start, end):
+                problems.append(
+                    "%s:%d: parameter $%s reads a script-scope variable in its default -- "
+                    "resolve it in the body instead" % (relative, line_number, name))
+        # An instrument that reads nothing proves nothing: the sweep must see the
+        # advanced scripts of this repository.
+        self.assertGreater(advanced, 0, "no advanced script found: the sweep read nothing")
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_the_detector_sees_the_three_shapes_and_ignores_the_body(self):
+        lines = """\
+[CmdletBinding()]
+param(
+    # $PSScriptRoot in a comment is not a default: $Comment = $PSScriptRoot
+    [Parameter(Mandatory = $false)]
+    [string]$Clean = '',
+    [string]$ByCommand = (Join-Path $PSScriptRoot 'x.ps1'),
+    [string]$Interpolated = "$PSScriptRoot/../..",
+    [string[]]$List = @('a', 'b'),
+    [string]$Last = 'z'
+)
+if (-not $Clean) { $Clean = Join-Path $PSScriptRoot 'x.ps1' }
+""".splitlines()
+        attr, start, end = _param_block(lines)
+        self.assertGreaterEqual(attr, 0)
+        found = _script_scope_defaults(lines, start, end)
+        self.assertEqual([name for name, _ in found], ["ByCommand", "Interpolated"])
+        self.assertEqual([number for _, number in found], [6, 7])
 
 
 class TestDryRunBindingRuntime(unittest.TestCase):

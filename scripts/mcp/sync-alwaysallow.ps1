@@ -38,7 +38,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$ReferencePath = "$PSScriptRoot\..\..\roo-config\mcp\reference-alwaysallow.json",
+    [string]$ReferencePath = '',
     # #3639: [switch], not [bool]. A [bool] parameter is unreachable from the
     # command line -- `-DryRun` is rejected as a missing argument, and `-DryRun 1`
     # arrives as a String that the binder refuses. The .EXAMPLE above documents
@@ -55,6 +55,17 @@ param(
 . ([System.IO.Path]::Combine($PSScriptRoot, '..', 'common', 'alwaysallow-sync.ps1'))
 
 $ErrorActionPreference = "Stop"
+
+# #5976: the default of -ReferencePath is resolved HERE, not in the parameter
+# block. A script that carries [CmdletBinding()] is an ADVANCED script: under
+# Windows PowerShell 5.1 its parameters are bound BEFORE the script scope exists,
+# so $PSScriptRoot is empty in a default value -- and an interpolated default
+# turns silently into a relative path ("\..\..\roo-config\...", measured 30/12,
+# exit 0): the reference file was then looked up under the current directory.
+# PowerShell 7 binds later and was never affected.
+if (-not $ReferencePath) {
+    $ReferencePath = [System.IO.Path]::Combine($PSScriptRoot, '..', '..', 'roo-config', 'mcp', 'reference-alwaysallow.json')
+}
 
 # #3639: cible = configuration MCP de l'extension ACTIVE.
 $ActiveExtension = Get-ActiveExtension

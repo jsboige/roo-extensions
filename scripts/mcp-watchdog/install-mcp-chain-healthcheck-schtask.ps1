@@ -45,13 +45,20 @@
 [CmdletBinding()]
 param(
     [string]$TaskName   = 'MCP-Chain-Healthcheck',
-    [string]$ScriptPath = (Join-Path $PSScriptRoot 'mcp-chain-healthcheck.ps1'),
+    [string]$ScriptPath = '',
     [int]$IntervalMinutes = 5,
     [int]$StartupDelayMinutes = 2,
     [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
+
+# #5976: the default of -ScriptPath is resolved HERE, not in the parameter block.
+# A script that carries [CmdletBinding()] is an ADVANCED script: under Windows
+# PowerShell 5.1 its parameters are bound BEFORE the script scope exists, so
+# $PSScriptRoot is empty in a default value (measured 30/12 : Join-Path refused
+# the empty string, exit 1). PowerShell 7 binds later and was never affected.
+if (-not $ScriptPath) { $ScriptPath = Join-Path $PSScriptRoot 'mcp-chain-healthcheck.ps1' }
 
 # Check admin
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
