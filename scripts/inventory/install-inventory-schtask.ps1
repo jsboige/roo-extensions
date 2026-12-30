@@ -4,7 +4,8 @@
 
 .DESCRIPTION
     Creates a Windows scheduled task that runs Bootstrap-AllInventories.ps1 once a day
-    (default 04:17, off-peak) to keep the per-machine inventory JSON fresh.
+    (default 04:17, off-peak) to keep the per-machine inventory JSON fresh, and the
+    seat's masked claude-settings snapshot with it (jsboige/claudish#1136).
 
     Why: without automation, inventories drift to 2-15 days stale (observed fleet-wide),
     so compare_config diffs compare a stale snapshot and produce misleading results.
