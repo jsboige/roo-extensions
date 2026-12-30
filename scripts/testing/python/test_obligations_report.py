@@ -185,11 +185,27 @@ class TheLaneRow(Fixture):
         self.assertIsNotNone(result["row"])
         row = result["row"]
         self.assertEqual(LANE_DEMO, row["lane"])
+        # the end is a cut: the boot of the fixture follows the last record of the dead session
+        self.assertEqual(1, row["ends"])
         self.assertEqual(1, row["cuts"])
+        self.assertEqual(0, row["ends_cause_unknown"])
+        self.assertEqual(0, row["ends_unreadable"])
         self.assertEqual(1, row["obligations"])
         self.assertEqual(1, row["recovered"])
         self.assertEqual(0, row["lost"])
         self.assertEqual(1, row["recovered_same_prompt"])
+
+    def test_an_end_whose_cause_is_not_measured_is_an_end_not_a_cut(self):
+        # review of 2026-12-30: an end of session without a follow-up is not always a cut.
+        # No boot at all: the cause of the dead session is not measured.
+        with open(self.boots_file, "w", encoding="utf-8") as handle:
+            handle.write("")
+        self.write_transcript(_dead(DEAD, 0, DEAD_JOB), DEAD)
+        self.write_transcript(_rearmer(NEXT, 3600, NEXT_JOB), NEXT)
+        result = self.run_report(lane=LANE_DEMO)
+        self.assertEqual((1, 0, 1, 0), _ends(result["row"]))
+        text = obligations_report.render(result)
+        self.assertIn("fins 1 (coupures 0, cause non mesuree 1, fin illisible 0)", text)
 
     def test_the_lane_is_compared_without_case(self):
         # the OS writes the machine in upper case, the session metadata in lower case
@@ -233,7 +249,7 @@ class TheOutput(Fixture):
         self.write_transcript(_rearmer(NEXT, 3600, NEXT_JOB), NEXT)
         text = obligations_report.render(self.run_report(lane=LANE_DEMO))
         self.assertIn(LANE_DEMO, text)
-        self.assertIn("cuts 1", text)
+        self.assertIn("fins 1 (coupures 1, cause non mesuree 0, fin illisible 0)", text)
         self.assertIn("perdues 0", text)
         self.assertIn("D1-c", text)
         self.assertIn("D1-o", text)  # an idea documented, not built
@@ -253,16 +269,49 @@ class TheOutput(Fixture):
         text = obligations_report.render(result)
         self.assertIn("rearmer avant de clore", text)
 
-    def test_a_lane_without_a_measure_is_said_so(self):
+    def test_an_absent_lane_exits_3_and_is_told_apart_from_nothing_read(self):
+        # review of 2026-12-30: exit 2 used to say two things. The other lane has an end in
+        # the window, the asked lane has none: the organs READ -- this is not "nothing read".
+        self.write_transcript(_dead(OTHER, 0, OTHER_JOB, OTHER_CWD), OTHER)
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = obligations_report.main([
                 "--lane", LANE_DEMO, "--projects-dir", self.projects,
                 "--sessions-dir", self.sessions, "--boots-file", self.boots_file,
                 "--work-dir", self.work_dir])
-        self.assertEqual(2, code)
-        self.assertIn("aucune coupe mesuree", out.getvalue())
+        self.assertEqual(3, code)
+        self.assertEqual(obligations_report.EXIT_LANE_ABSENT, code)
+        self.assertNotEqual(obligations_report.EXIT_NOTHING_READ, code)
+        self.assertIn("absente de la fenetre", out.getvalue())
+        self.assertIn("les organes ont lu", out.getvalue())
+        # the lanes that were read are named: a wrong lane name is a frequent cause
+        self.assertIn("lanes lues dans la fenetre (1) : %s" % LANE_OTHER, out.getvalue())
         self.assertNotIn("rien en vol", out.getvalue())
+
+    def test_an_empty_window_is_said_so_with_the_exit_of_the_absent_lane(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = obligations_report.main([
+                "--lane", LANE_DEMO, "--projects-dir", self.projects,
+                "--sessions-dir", self.sessions, "--boots-file", self.boots_file,
+                "--work-dir", self.work_dir])
+        self.assertEqual(obligations_report.EXIT_LANE_ABSENT, code)
+        self.assertIn("aucune fin de session mesuree dans la fenetre, pour aucune lane",
+                      out.getvalue())
+
+    def test_nothing_read_exits_2_and_is_not_the_absent_lane(self):
+        # an instrument fails (the projects directory cannot be read): nothing was read.
+        # Never exit 3 here: "the lane is absent" would conclude where nothing was measured.
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = obligations_report.main([
+                "--lane", LANE_DEMO, "--projects-dir", os.path.join(self.tmp, "absent"),
+                "--sessions-dir", self.sessions, "--boots-file", self.boots_file,
+                "--work-dir", self.work_dir])
+        self.assertEqual(2, code)
+        self.assertEqual(obligations_report.EXIT_NOTHING_READ, code)
+        self.assertIn("rien n'a ete lu", err.getvalue())
+        self.assertNotIn("absente de la fenetre", out.getvalue())
 
     def test_the_exit_is_0_when_the_lane_was_measured(self):
         self.write_transcript(_dead(DEAD, 0, DEAD_JOB), DEAD)
@@ -271,9 +320,58 @@ class TheOutput(Fixture):
         self.assertEqual(0, code)
         self.assertIn("retrouvees 1", out)
 
+    def test_a_json_target_in_a_missing_folder_is_refused_before_the_organs_run(self):
+        # measured on 2026-12-30 during the replay of the founding case: the organs read
+        # the transcripts for two minutes, printed the row, then died on a traceback
+        # because the folder of --json did not exist. A usage error is said FIRST.
+        self.write_transcript(_dead(DEAD, 0, DEAD_JOB), DEAD)
+        self.write_transcript(_rearmer(NEXT, 3600, NEXT_JOB), NEXT)
+        target = os.path.join(self.tmp, "absent-folder", "report.json")
+        real_run = obligations_report.run
+        calls = []
+
+        def spy(**kwargs):
+            calls.append(kwargs)
+            return real_run(**kwargs)
+
+        obligations_report.run = spy
+        self.addCleanup(setattr, obligations_report, "run", real_run)
+        code, out, err = self.main(["--lane", LANE_DEMO, "--json", target])
+        self.assertEqual(obligations_report.EXIT_USAGE, code)
+        self.assertEqual([], calls)  # nothing was read: two minutes were not spent
+        self.assertEqual("", out)
+        self.assertIn("le dossier du rapport --json n'existe pas", err)
+        self.assertIn("absent-folder", err)  # the name of the folder is said ...
+        self.assertNotIn(self.tmp, err)      # ... never the full path
+
+    def test_a_json_report_that_cannot_be_written_is_said_not_a_traceback(self):
+        self.write_transcript(_dead(DEAD, 0, DEAD_JOB), DEAD)
+        self.write_transcript(_rearmer(NEXT, 3600, NEXT_JOB), NEXT)
+        real_open = open
+
+        def refusing_open(path, *rest, **keywords):
+            if os.path.basename(str(path)) == "report.json":
+                raise PermissionError(13, "refused by the fixture")
+            return real_open(path, *rest, **keywords)
+
+        obligations_report.open = refusing_open  # this module's own calls only
+        self.addCleanup(delattr, obligations_report, "open")
+        code, out, err = self.main([
+            "--lane", LANE_DEMO, "--json", os.path.join(self.tmp, "report.json")])
+        self.assertEqual(obligations_report.EXIT_USAGE, code)
+        # the row was measured and printed: it stays, the file is said not written
+        self.assertIn("retrouvees 1", out)
+        self.assertIn("le rapport --json n'a pas ete ecrit", err)
+        self.assertNotIn("Traceback", err)
+        self.assertNotIn("refused by the fixture", err)
+
     def test_the_default_lane_is_the_lane_of_the_seat(self):
         self.assertEqual("myia-po-2024:demo",
                          obligations_report.default_lane(cwd="D:\\Dev\\demo"))
+
+
+def _ends(row):
+    return tuple(row[key] for key in ("ends", "cuts", "ends_cause_unknown", "ends_unreadable"))
 
 
 if __name__ == "__main__":

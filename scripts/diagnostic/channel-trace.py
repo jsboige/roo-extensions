@@ -27,6 +27,12 @@ script: they are named in the blind spots rather than faked.
 The lost-for delay is the time from the cut to the rearm, the measure the calibration
 reports for a recovered cadence.
 
+What ``the cut`` names here: the MOMENT the session that carried the obligation ended
+(``cut_at``), the boundary a rearm is compared to. It is not a claim that the work was
+interrupted. Organ 1 reads the cause of that end: ``redemarrage`` alone is a measured
+cut; ``inconnue`` is an end whose cause was not measured. The trace reads the cause of
+the end (``indeterminate`` when it could not be read), never reads a verdict into it.
+
 Exit codes: 0 measured; 2 nothing measured (obligations file or projects directory
 unreadable).
 """
@@ -156,6 +162,11 @@ def trace_obligation(obligation, index, sessions_by_workspace):
     ``carried`` (calibration class ``recovered``) when a recurring cron was created
     after the cut in a session of the same lane that starts after the cut; ``orphan``
     (class ``lost``) otherwise; ``indeterminate`` when the end itself could not be read.
+
+    ``cut_at`` is the moment the end of the session that carried the obligation was
+    measured. It is the boundary the rearm is compared to, not a claim that the work
+    was cut: only the cause ``redemarrage`` is a measured cut, ``inconnue`` is an end
+    whose cause was not measured. The trace never reads a cause into the verdict.
     """
     cut = _epoch(obligation.get("cut_at"))
     workspace = obligation.get("workspace")

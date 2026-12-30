@@ -1,8 +1,8 @@
-# Open-obligations — ce qu'une coupe laisse en vol (#5336, organes 2 à 4)
+# Open-obligations — ce qu'une fin de session laisse en vol (#5336, organes 2 à 4)
 
 **Instruments :** `scripts/diagnostic/open-obligations.py` (organe 2) · `scripts/diagnostic/channel-trace.py` (organe 3) · `scripts/diagnostic/lost-work.py` (organe 4) · `scripts/diagnostic/obligations-report.py` (organe 5 — le câblage, pas un organe)
-**Tests :** `scripts/testing/python/test_open_obligations.py` (26) · `test_channel_trace.py` (18) · `test_lost_work.py` (18) · `test_obligations_report.py` (11) — 73 tests, fixtures synthétiques
-**MAJ :** 2026-12-29 · **Section README :** `scripts/diagnostic/README.md` § `open-obligations.py`
+**Tests :** `scripts/testing/python/test_open_obligations.py` (26) · `test_channel_trace.py` (18) · `test_lost_work.py` (21) · `test_obligations_report.py` (16) — 81 tests, fixtures synthétiques
+**MAJ :** 2026-12-30 · **Section README :** `scripts/diagnostic/README.md` § `open-obligations.py`
 **Calibration :** [claudish#1668](https://github.com/jsboige/claudish/issues/1668) (close 28/12 18:22:28Z) — règles du 13/12 et les six addenda du 19/12
 
 ## Pourquoi (le mandat)
@@ -17,9 +17,9 @@ organe ne juge le travail : il mesure ce qui est mesurable et nomme ce qu'il ne 
 
 | Organe | Instrument | Ce qu'il fait | Sortie |
 |---|---|---|---|
-| 2 | `open-obligations.py` | **extrait** les obligations en vol à la coupe : une cadence récurrente armée et non supprimée quand la session s'est arrêtée | rapport JSON : `obligations`, `sessions`, `blind_spots` |
+| 2 | `open-obligations.py` | **extrait** les obligations en vol à la fin de session : une cadence récurrente armée et non supprimée quand la session s'est arrêtée | rapport JSON : `obligations`, `sessions`, `blind_spots` |
 | 3 | `channel-trace.py` | **trace** chaque obligation dans un canal durable après la coupe : `carried` (classe `recovered`) ou `orphan` (classe `lost`), `indeterminate` quand la fin est illisible | rapport JSON : `traces`, `counts` |
-| 4 | `lost-work.py` | **additionne** les deux rapports : par lane, les coupes, les obligations en vol, les récupérées, les perdues, le délai de récupération | rapport JSON : `lanes`, `totals` |
+| 4 | `lost-work.py` | **additionne** les deux rapports : par lane, les fins de session, les coupures **mesurées**, les obligations en vol, les récupérées, les perdues, le délai de récupération | rapport JSON : `lanes`, `totals` |
 
 L'organe 4 ne mesure rien : il compte ce que les deux autres ont mesuré et **hérite de leurs angles
 morts**. Chaque ligne porte son `detector`.
@@ -43,8 +43,10 @@ angles morts.
 
 ## Organe 2 — les obligations en vol
 
-- **Population** : les sessions de l'organe 1 dont la cause est `redemarrage` ou `inconnue` (coupe),
-  et `indeterminee` (**listées**, avec leur raison, ni comptées comme coupe ni abandonnées). Une
+- **Population** : les sessions de l'organe 1 dont la cause est `redemarrage` (une **coupe mesurée** :
+  un redémarrage attesté dans la fenêtre de boot) ou `inconnue` (une **fin dont la cause n'est pas
+  mesurée** — ce n'est **pas** une coupe), et `indeterminee` (**listées**, avec leur raison, ni
+  comptées comme fin de session ni abandonnées). Une
   `fermeture-propre` **n'est pas** une obligation : si elle portait une cadence, elle est comptée à
   part (hors population étalonnée) et l'angle mort le dit.
 - **Détection** : les appels `CronCreate` / `CronDelete` / `CronList` du transcript de la session. Une
@@ -72,31 +74,62 @@ angles morts.
 
 ## Organe 4 — la synthèse par lane et par fenêtre
 
-Par lane (`<machine>:<workspace>`) : `cuts` · `obligations` (en vol) · `recovered` · `lost` ·
+Par lane (`<machine>:<workspace>`) : `ends` (fins de session) · `cuts` (coupures **mesurées** :
+redémarrage attesté) · `ends_cause_unknown` (fins dont la cause n'est pas mesurée) ·
+`ends_unreadable` (fins illisibles) · `obligations` (en vol) · `recovered` · `lost` ·
 `indeterminate` · `untraced` (une obligation sans trace : ni perdue ni récupérée) ·
 `recovered_same_prompt` (dont le réarmement est celui de **la même cadence**) ·
 `delay_to_recovery_seconds` (min, médiane, max, nombre) · `by_detector`.
 
-**Invariant de lecture** : `obligations = recovered + lost + indeterminate + untraced`, ligne par ligne.
+**Deux invariants de lecture** : `obligations = recovered + lost + indeterminate + untraced`, ligne par
+ligne · `ends = cuts + ends_cause_unknown + ends_unreadable`, ligne par ligne.
 
-## Mesure sur le siège `myia-po-2024` (2026-12-29, fenêtre 30 j)
+**Une coupure est un fait mesuré, pas une étiquette** : sur la fenêtre du 30/12, la lane
+`myia-po-2024:roo-extensions` compte **25 fins de session** dont **2 coupures mesurées** (les 23
+autres ont une cause non mesurée). Compter ces fins comme des coupures surestimerait d'un facteur
+12 le nombre de « travail perdu » — c'est pourquoi la sortie sépare les deux.
 
-- **Organe 2** : 139 sessions finies étudiées, **87 obligations `D1-c`** (`inconnue` 50 · `indeterminee`
-  9 · `redemarrage` 28) ; 17 one-shots armés (`D1-o`, non construit) ; 22 fermetures propres avec une
-  cadence armée (hors population) ; 4 `CronCreate` sans identifiant de job (coupure pendant l'appel).
+## Mesure sur le siège `myia-po-2024` (2026-12-30, fenêtre 30 j, mesure 12:21Z–12:23Z)
+
+- **Organe 2** : **136 fins de session** étudiées (**29 coupures mesurées** · **100 causes non
+  mesurées** · **7 fins illisibles**) ; **87 obligations `D1-c`** ; 17 one-shots armés (`D1-o`, non
+  construit) ; 22 fermetures propres avec une cadence armée (hors population) ; 4 `CronCreate` sans
+  identifiant de job (coupure pendant l'appel).
 - **Organe 3** : 87 obligations → **carried 68** (attestées `same-prompt` 57 · `same-expression` 10 ·
   `other-cadence` 1) · **orphan 10** · **indeterminate 9** ; délai de réarmement : max **487 100 s**
   (5 j 15 h), médiane **12 988 s** (3 h 36 min).
-- **Organe 4** : 32 lanes ; totaux 132 coupes, 87 obligations en vol, 68 récupérées, 10 perdues,
-  9 indéterminées, 0 sans trace ; **57 des 68 récupérées** le sont par le réarmement de la même
-  cadence.
+- **Organe 4** : 30 lanes ; totaux **136 fins de session** (29 coupures mesurées, 100 causes non
+  mesurées, 7 fins illisibles), 87 obligations en vol, 68 récupérées, 10 perdues, 9 indéterminées,
+  0 sans trace ; **57 des 68 récupérées** le sont par le réarmement de la même cadence.
+- **La ligne de la lane de ce siège** (`myia-po-2024:roo-extensions`) : **25 fins** dont **2 coupures
+  mesurées** · 11 en vol · 11 retrouvées (même cadence 11) · 0 perdue · délai médian **9 241 s**.
 - **Les 10 perdues** : toutes dans des lanes éphémères (`wt-*` ×7, `.tmp`, `g1596`) sauf
   `myia-po-2024:roo-state-manager` (session `195ec285`, coupée le 15/12, cadence `41 */4 * * *`) — la
-  seule cadence de production que la fenêtre laisse sans réarmement attesté.
-- **Cas fondateur** (`myia-po-2024:claudish`, session `f58444d4`, 11/12) : coupe `redemarrage` à
-  07:29:09Z sur la cadence `47 */5 * * *` (`0e93a524`) → `carried` / `recovered`, réarmée **451 401 s**
-  plus tard (16/12 12:52:29Z, session `f55a48f9`), preuve `same-expression` — et 9 sessions de la lane
-  examinées entre la coupe et le réarmement.
+  seule cadence de production que la fenêtre laisse sans réarmement attesté. Cette lane compte
+  **1 fin de session, 1 coupure mesurée, 1 obligation, 1 perdue** : la cadence de production en
+  question n'est pas « retrouvée » par une autre cadence de la lane.
+
+### Le rejeu du cas fondateur (`myia-po-2024:claudish`, session `f58444d4`, 11/12) — 30/12
+
+Rejeu sur le transcript réel (44,8 Mo), avec les organes 2 et 3 :
+
+- **La coupe est retrouvée** : cause `redemarrage`, `cut_at` **2026-12-11T07:29:09.106Z** — l'heure
+  que l'issue donne (07:29:09Z).
+- **L'obligation `D1-c` en vol** : cadence `47 */5 * * *` (`0e93a524`), armée le 09/12 18:52:14Z, **non
+  supprimée** avant la fin, présente dans le dernier `CronList` (11/12 07:03:07Z) → `carried` /
+  `recovered`, réarmée **451 401 s** plus tard (16/12 12:52:29Z, session `f55a48f9`), preuve
+  `same-expression`, 9 sessions de la lane examinées entre la coupe et le réarmement.
+- **Les one-shots** : `872373b7` (supprimé le 11/12 07:25:10Z, le one-shot cité par l'issue) est
+  **correctement absent** des obligations en vol ; `80a2c824` (`27 7 10 12 *`, armé le 10/12 05:15:08Z,
+  jamais supprimé) est **listé** — détecteur `D1-o`, sous le seuil, donc **ni compté ni évalué**.
+- **Ce que le rejeu ne retrouve pas, et pourquoi** : les trois autres faits de l'issue (un GO accusé
+  et non exécuté, un bloqueur mesuré de 06:59Z à 07:13Z, un build d'image lancé à 07:21Z) appartiennent
+  aux détecteurs **sous le seuil de la calibration** (`D2` à `D6`), qui **ne sont pas construits** : les
+  organes ne les cherchent pas et ne les inventent pas. Le troisième (le build) s'était **achevé** à
+  07:25:29Z, avant la coupe : ce n'est pas une obligation en vol, mais un fait qui n'a atteint aucun
+  canal durable — ce que `D1-c` ne mesure pas. **La case « retrouver ses quatre obligations » ne peut
+  pas être cochée telle quelle** : le périmètre réel du rejeu est la coupe, la cadence en vol et sa
+  trace, plus le one-shot listé sans être évalué.
 
 ## Usage
 
@@ -118,15 +151,16 @@ python -I scripts/diagnostic/lost-work.py --obligations .tmp/obligations.json --
 | `--json PATH\|-` | 2, 3, 4 | — | rapport complet (table exclue sur `-`) |
 | `--top` | 2, 3, 4 | 25 | lignes de la table (0 = tout) |
 
-Sortie : `--json PATH|-` (rapport complet) + table texte. Exit `0` mesuré · `2` rien mesuré (répertoire
-projets illisible, rapport amont absent ou malformé).
+Sortie : `--json PATH|-` (rapport complet) + table texte. Exit `0` mesuré · `1` erreur d'usage ·
+`2` rien mesuré (répertoire projets illisible, rapport amont absent ou malformé).
 
 ## Ce que les organes ne font jamais
 
 - Ne **jamais** imprimer de contenu de message, d'entrée/sortie d'outil, de prompt de cron ni de
   chemin complet — ids, horodatages, expressions, empreintes, noms de lane seulement.
 - Ne **jamais** juger le travail : un `lost` dit « aucun réarmement attesté », pas « travail perdu ».
-- Ne **jamais** conclure « rien en vol » sur une mesure muette : exit `2` = rien mesuré, à dire tel quel.
+- Ne **jamais** conclure « rien en vol » sur une mesure muette : exit `2` = rien lu, exit `3` = lane
+  absente — à dire tel quel.
 - Ne **jamais** lire un JSONL de session dans le contexte de l'agent : la lecture est dans le script
   (`python -I`), les tests ne voient que des fixtures synthétiques.
 
@@ -138,7 +172,7 @@ trois dans l'ordre et **compose** leurs rapports. Il écrit les deux rapports in
 siège qui l'exécute (`<COMPUTERNAME>:<workspace>`).
 
 ```powershell
-# la ligne de ma lane : ce que la dernière coupe a laissé en vol
+# la ligne de ma lane : ce que les dernières fins de session ont laissé en vol
 python -I scripts/diagnostic/obligations-report.py
 python -I scripts/diagnostic/obligations-report.py --lane myia-po-2024:roo-extensions
 ```
@@ -151,16 +185,24 @@ python -I scripts/diagnostic/obligations-report.py --lane myia-po-2024:roo-exten
 | `--projects-dir` / `--sessions-dir` / `--boots-file` | ceux du siège | les entrées des organes 2 et 3 |
 | `--json PATH` | — | le rapport de l'organe 4 en JSON |
 
-La ligne affichée : `cuts` · `en vol` · `retrouvées` (dont `meme cadence`) · `perdues` ·
-`indeterminees` · `non tracees` · `delai median`. La machine de l'OS est en majuscules et celle des
-métadonnées en minuscules : la lane est comparée **sans casse**.
+La ligne affichée : `fins` (coupures mesurées, cause non mesurée, fin illisible) · `en vol` ·
+`retrouvées` (dont `meme cadence`) · `perdues` · `indeterminees` · `non tracees` · `delai median`.
+La machine de l'OS est en majuscules et celle des métadonnées en minuscules : la lane est comparée
+**sans casse**.
 
-**Exit `0`** = la ligne de la lane a été mesurée · **`1`** = erreur d'usage · **`2`** = rien mesuré
-pour cette lane, ou instrument en panne : **à dire tel quel**, jamais « rien en vol ».
+**Exit `0`** = la ligne de la lane a été mesurée · **`1`** = erreur d'usage : le dossier du rapport
+`--json` n'existe pas (dit **avant** la lecture, par le nom du dossier seul — la mesure du 30/12 :
+sans cette garde, les organes lisaient deux minutes, imprimaient la ligne, puis mouraient sur une
+traceback) · **`2`** = **rien n'a été
+lu** (les trois organes n'ont rien produit : répertoire illisible, rapport amont absent ou
+malformé, instrument en panne) · **`3`** = la **lane est absente** de la fenêtre : les organes ont lu,
+aucune fin de session de cette lane n'y est. Les deux derniers sont **à dire tel quel**, jamais
+« rien en vol » — l'un dit que la mesure n'a pas abouti, l'autre que la lane n'a rien eu dans la
+fenêtre.
 
 `/reprise` (§2 de `.claude/configs/commands/reprise.md`) appelle ce câblage **avant** la lecture
-manuelle des canaux : la ligne dit ce que la dernière coupe a laissé en vol et si un réarmement est
-attesté depuis. Un `perdues` sur la lane est une cadence à réarmer avant de clore ; un `indeterminees`
+manuelle des canaux : la ligne dit ce que les fins de session de la fenêtre ont laissé en vol et si
+un réarmement est attesté depuis. Un `perdues` sur la lane est une cadence à réarmer avant de clore ; un `indeterminees`
 est une fin illisible, à dire telle quelle. La commande `/reprise` reste sous son plafond de
 **9 000 caractères** (il est réinjecté à chaque compaction) : le détail de ce tableau est ici, pas
 dans la commande.

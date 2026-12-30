@@ -9,10 +9,15 @@ The population and the cause of each end come from organ 1 (``session-ends.py``)
 census is run again, or reused through ``--session-ends``:
 
 * ``ouverte``          the process is alive: not an end, nothing is extracted;
-* ``redemarrage``      ``inconnue``: a cut. Obligations are extracted and counted;
+* ``redemarrage``      a CUT, measured: a boot of the seat follows the last record within
+                       the boot window. Obligations are extracted and counted;
+* ``inconnue``         the session is dead, the cause is NOT measured (no closure marker,
+                       work after the marker, a stop without ``end_turn``): an end of
+                       session without a known cause, never called a cut. Obligations are
+                       extracted and counted;
 * ``indeterminee``     the end cannot be read (twinned stored top, unreadable transcript ...).
                        Obligations are extracted and LISTED with the reason, neither counted
-                       as a cut nor dropped;
+                       as an end nor dropped;
 * ``fermeture-propre`` a clean closure. Outside the population the detector was calibrated
                        on: a recurring cron still armed there is counted in the blind spots,
                        not reported as an obligation.
@@ -474,8 +479,8 @@ def collect(args, now_epoch=None):
                            if line["cause"] == session_ends.CAUSE_INDETERMINEE]
     if listed_indeterminee:
         blind_spots.append(
-            "%d obligation(s) liste(s) sur une fin indeterminee : ni comptees comme coupe, "
-            "ni abandonnees" % len(listed_indeterminee))
+            "%d obligation(s) liste(s) sur une fin indeterminee : ni comptees comme fin de "
+            "session, ni abandonnees" % len(listed_indeterminee))
 
     return {
         "organ": ORGAN,
@@ -510,7 +515,8 @@ def collect(args, now_epoch=None):
 def render_table(report, top=DEFAULT_TOP):
     counts = report["counts"]
     lines = []
-    lines.append("%s - %s - measured %s - %d sessions studied (cut or indeterminate end)" % (
+    lines.append("%s - %s - measured %s - %d sessions studied (end of session: cut, cause not "
+                 "measured, or unreadable end)" % (
         report["organ"], report["machine"], report["measured_at"],
         counts["sessions_studied"]))
     lines.append("detectors: built %s | documented ideas, not built: %s" % (
