@@ -67,6 +67,14 @@ FAKE_DELEGATE = (
     "sys.exit(0)\n"
 )
 
+# Delegue qui ne fait que noter ses arguments (pour voir ce que le workflow lui transmet).
+ARGV_DELEGATE = (
+    "import json, os, sys\n"
+    "with open(os.environ['FAKE_DELEGATE_RECORD'], 'w') as handle:\n"
+    "    handle.write(json.dumps(sys.argv[1:]))\n"
+    "sys.exit(0)\n"
+)
+
 
 def _load():
     spec = importlib.util.spec_from_file_location("secret_trace_workflow", SCRIPT)
@@ -360,6 +368,130 @@ class WorkflowTestCase(unittest.TestCase):
         self.assertEqual(code, 5, out)
         self.assertNotIn(ODD, out)
         self.assertIn("VERIFICATION", out)
+
+    # -- empreinte seule + --apply, --max-size-mb, fichier a octet NUL (#5917) -------------
+
+    def test_apply_with_a_fingerprint_only_recovers_the_value_from_the_trace(self):
+        """Empreinte seule + `--apply` : la valeur est reprise du fichier lu (le candidat
+        dont l'empreinte correspond), passee au VRAI delegue par l'environnement, jamais
+        ecrite ; la verification par la meme recherche lit 0 ; code 6 ; la limite d'un
+        prefixe court est ecrite."""
+        self.write(self.traces / "a.jsonl", "Authorization: Bearer %s\n" % HEXISH)
+        digest = hashlib.sha256(HEXISH.encode("utf-8")).hexdigest()
+        manifest = self.tmp / "manifest.json"
+        code, doc = self.run_json("--sha256-prefix", digest[:16], "--surface", "traces",
+                                  "--claude-root", self.traces, "--apply", "--manifest", manifest)
+        self.assertEqual(code, 6, doc)
+        self.assertEqual(doc["method"], "digest-only")
+        self.assertEqual(doc["apply"]["value_source"], "recovered-from-traces")
+        self.assertTrue(doc["apply"]["written"])
+        self.assertTrue(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["not_rewritten"], [])
+        self.assertNotIn(HEXISH, json.dumps(doc))
+        self.assertNotIn(HEXISH.encode("utf-8"), (self.traces / "a.jsonl").read_bytes())
+        self.assertIn(b"[REDACTED:", (self.traces / "a.jsonl").read_bytes())
+        self.assertTrue(any("16 hex" in limit for limit in doc["limits"]), doc["limits"])
+
+    def test_recover_value_takes_the_one_candidate_and_refuses_two(self):
+        """Un seul candidat repond a l'empreinte : c'est la valeur. Deux candidats
+        distincts : empreinte ambigue, on refuse et on dit pourquoi - jamais un choix
+        au hasard."""
+        module = _load()
+        self.write(self.traces / "a.txt", "cle=%s\n" % HEXISH)
+        self.write(self.traces / "b.txt", "cle=%s\n" % ("cd34" * 16))
+        hits = [{"path": str(path)} for path in sorted(self.traces.iterdir())]
+        digest = hashlib.sha256(HEXISH.encode("utf-8")).hexdigest()
+        value, why = module.recover_value(hits, {"algo": "sha256", "match": digest[:16], "needles": []},
+                                          ["hex"], 1024 * 1024)
+        self.assertEqual((value, why), (HEXISH, None))
+        with mock.patch.object(module, "matches", lambda candidate, target: True):
+            value, why = module.recover_value(hits, {"algo": "sha256", "match": "", "needles": []},
+                                              ["hex"], 1024 * 1024)
+        self.assertIsNone(value)
+        self.assertIn("2 candidats distincts", why)
+        self.assertIn("empreinte ambigue", why)
+
+    def test_max_size_mb_is_passed_to_the_delegate(self):
+        """`--max-size-mb N` va au delegue (un transcript de 168 Mo depassait son defaut
+        de 64 Mo) ; sans l'option rien n'est transmis ; une valeur nulle ou negative
+        est une erreur d'usage, avant toute lecture."""
+        module = _load()
+        fake = self.write(self.tmp / "argv_delegate.py", ARGV_DELEGATE)
+        self.write(self.traces / "a.txt", "valeur=%s\n" % ODD)
+        secret_path = self.secret_file(ODD)
+
+        def argv_of(*extra):
+            record = self.tmp / "argv.json"
+            argv = ["--secret-file", str(secret_path), "--surface", "traces",
+                    "--claude-root", str(self.traces), "--apply", *extra,
+                    "--manifest", str(self.tmp / "argv-manifest.json")]
+            with mock.patch.object(module, "DELEGATE", fake), \
+                    mock.patch.dict(os.environ, {"FAKE_DELEGATE_RECORD": str(record)}):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    module.main(argv)
+            return json.loads(record.read_text(encoding="utf-8"))
+
+        argv = argv_of("--max-size-mb", "200")
+        self.assertEqual(argv[argv.index("--max-size-mb") + 1], "200")
+        self.assertNotIn("--max-size-mb", argv_of())
+        code, out, err = self.run_cli("--secret-file", secret_path, "--surface", "traces",
+                                      "--claude-root", self.traces, "--apply", "--max-size-mb", "0")
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("--max-size-mb doit etre un nombre positif", err)
+        code, out, err = self.run_cli("--secret-file", secret_path, "--surface", "traces",
+                                      "--claude-root", self.traces, "--apply", "--max-size-mb", "abc")
+        self.assertEqual(code, 1, out + err)
+
+    def test_a_file_with_a_nul_byte_is_counted_and_not_rewritten(self):
+        """Un fichier porteur d'un octet NUL : compte (il l'a toujours ete), marque dans
+        l'inventaire, exclu de la delegation - le delegue l'aurait refuse ; il reste nomme
+        dans le bilan et la verification le voit encore, code 5. Le fichier sain a cote
+        est caviarde."""
+        nul = self.write(self.traces / "a.txt", b"cle=" + HEXISH.encode("utf-8") + b"\n\x00binaire")
+        self.write(self.traces / "b.txt", "cle=%s\n" % HEXISH)
+        secret_path = self.secret_file(HEXISH)
+        code, out, err = self.run_cli("--secret-file", secret_path, "--surface", "traces",
+                                      "--claude-root", self.traces)
+        self.assertEqual(code, 3, out + err)
+        self.assertIn("%s  [octet NUL : le delegue ne reecrira pas]" % nul, out)
+        self.assertNotIn("[octet NUL", out.replace("%s  [octet NUL : le delegue ne reecrira pas]" % nul, ""))
+        code, doc = self.run_json("--secret-file", secret_path, "--surface", "traces",
+                                  "--claude-root", self.traces, "--apply",
+                                  "--manifest", self.tmp / "manifest.json")
+        self.assertEqual(code, 5, doc)
+        flags = {hit["path"]: hit.get("nul_byte", False) for hit in doc["surfaces"][0]["hits"]}
+        self.assertEqual(flags, {str(nul): True, str(self.traces / "b.txt"): False})
+        self.assertTrue(doc["apply"]["written"])
+        self.assertFalse(doc["apply"]["verified"])
+        self.assertEqual(doc["apply"]["not_rewritten"],
+                         [{"path": str(nul), "count": 1, "reason": "octet NUL"}])
+        self.assertEqual([hit["path"] for hit in doc["apply"]["remaining"]], [str(nul)])
+        self.assertIn(HEXISH.encode("utf-8"), nul.read_bytes())
+        self.assertNotIn(HEXISH.encode("utf-8"), (self.traces / "b.txt").read_bytes())
+
+    def test_apply_with_only_nul_files_delegates_nothing_and_says_so(self):
+        """Tous les porteurs ont un octet NUL : rien n'est delegue, le delegue n'est
+        meme pas lance, le JSON le dit (delegated_exit nul, not_rewritten, remaining),
+        le fichier est intact, code 5."""
+        nul = self.write(self.traces / "a.txt", b"cle=" + HEXISH.encode("utf-8") + b"\n\x00binaire")
+        before = nul.read_bytes()
+        code, out, err = self.run_cli("--secret-file", self.secret_file(HEXISH), "--surface", "traces",
+                                      "--claude-root", self.traces, "--apply", "--json",
+                                      "--manifest", self.tmp / "manifest.json")
+        self.assertEqual(code, 5, out + err)
+        doc = json.loads(out)
+        self.assertEqual(doc["apply"]["delegated_exit"], None)
+        self.assertFalse(doc["apply"]["written"])
+        self.assertEqual(doc["apply"]["value_source"], "given")
+        self.assertEqual(doc["apply"]["not_rewritten"],
+                         [{"path": str(nul), "count": 1, "reason": "octet NUL"}])
+        self.assertEqual([hit["path"] for hit in doc["apply"]["remaining"]], [str(nul)])
+        self.assertEqual(nul.read_bytes(), before)
+        self.assertFalse((self.tmp / "manifest.json").exists())
+        code, out, err = self.run_cli("--secret-file", self.secret_file(HEXISH), "--surface", "traces",
+                                      "--claude-root", self.traces, "--apply",
+                                      "--manifest", self.tmp / "manifest.json")
+        self.assertIn("-- caviardage non tente : tout fichier porteur a un octet NUL", out)
 
 
 if __name__ == "__main__":

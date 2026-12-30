@@ -36,8 +36,13 @@ Comment une occurrence est reconnue (depuis la revue du 28/12, PR #5909) :
 * **empreinte seule** (`--sha256`, `--md5`, ou leur prefixe) : les candidats sont les
   formes generiques (hex, alnum, JWT, `clé = valeur`), retenus si leur empreinte
   correspond. Une empreinte complete est comparee **en entier** ; 8 hex = un prefixe,
-  et il faut le dire (`--sha256-prefix`) ;
+  et il faut le dire (`--sha256-prefix`). Avec `--apply`, la valeur est reprise du
+  fichier lu (le candidat dont l'empreinte correspond) et part au delegue par
+  l'environnement ; deux candidats distincts de meme empreinte = refus, raison affichee ;
 * **gros fichiers** : lus par blocs avec chevauchement (aucune taille n'est sautee) ;
+  le delegue a sa propre borne (64 Mo) - `--max-size-mb` lui en transmet une autre ;
+* **fichier a octet NUL** : compte et marque, exclu de la delegation (le delegue le
+  refuserait) - « compte, non reecrit », et la verification le voit encore ;
 * **UTF-16 avec BOM** : les octets bas sont balayes, les octets hauts verifies nuls ;
 * **tout ce qui n'a pas ete mesure est nomme** (fichier illisible, racine absente,
   store non lu, contenu d'archive) et la sortie n'est jamais 0 dans ce cas : « aucune
@@ -96,7 +101,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -109,6 +114,7 @@ MIN_BLOCK_BYTES = 1024
 # chevauchement est large pour qu'aucun ne soit coupe par une frontiere de bloc.
 OVERLAP_BYTES = 65536
 MASK = "[REDACTED]"
+NUL_CHUNK_BYTES = 1024 * 1024
 
 # Formes de candidats : un jeton hexadecimal, une cle alphanumerique, un JWT,
 # une valeur qui suit un nom de variable ou un en-tete.
@@ -226,14 +232,17 @@ def scan_bytes(data, target, shapes):
     return merged
 
 
-def scan_file(path, target, shapes, block_bytes):
+def scan_file(path, target, shapes, block_bytes, values=None):
     """Compte les occurrences d'un fichier. Lu par blocs avec chevauchement : aucune
     taille n'est sautee. Un candidat qui tombe sur une frontiere de bloc est vu dans
     le bloc suivant (le chevauchement le contient) ; un candidat deja compte - entier
     avant la frontiere - n'est pas recompte.
 
     UTF-16 avec BOM : les octets bas sont balayes comme un flux de texte, et les
-    octets hauts de chaque candidat doivent etre nuls (texte ASCII en UTF-16)."""
+    octets hauts de chaque candidat doivent etre nuls (texte ASCII en UTF-16).
+
+    `values` (ensemble) recoit les octets de chaque candidat compte : de quoi reprendre
+    une valeur connue par son empreinte seule (recover_value)."""
     block = max(MIN_BLOCK_BYTES, int(block_bytes))
     block -= block % 2
     with open(path, "rb") as fh:
@@ -268,12 +277,14 @@ def scan_file(path, target, shapes, block_bytes):
             data = carry_low + low
             high_data = (carry_high + high) if encoding else None
             base = boundary - len(carry_low)
-            for start, end, _value in scan_bytes(data, target, shapes):
+            for start, end, value in scan_bytes(data, target, shapes):
                 if base + end <= boundary:
                     continue                         # deja vu dans le bloc precedent
                 if high_data is not None and any(high_data[start:end]):
                     continue                         # octet haut non nul : pas du texte UTF-16
                 total += 1
+                if values is not None:
+                    values.add(value)
             boundary += len(low)
             carry_low = data[-OVERLAP_BYTES:]
             if encoding:
@@ -316,11 +327,35 @@ def _scan_tree(result, root, suffixes, target, shapes, block_bytes):
             result["hits"].append({"path": str(path), "count": count})
 
 
+def holds_nul(path):
+    """Un octet NUL quelque part : le delegue refuse de reecrire ce fichier (binaire,
+    UTF-16 sans BOM). Lu par blocs - un NUL tient sur un octet, aucune frontiere a
+    chevaucher."""
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(NUL_CHUNK_BYTES)
+            if not chunk:
+                return False
+            if b"\x00" in chunk:
+                return True
+
+
 def surface_traces(args, target):
     root = Path(args.claude_root).expanduser()
     result = _new_result("traces", True, root)
     _scan_tree(result, root, {".jsonl", ".md", ".json", ".txt", ".log"},
                target, args.shapes, args.block_bytes)
+    # Seule la surface traces est reecrite par le delegue : un fichier porteur a octet
+    # NUL y est compte (il l'a deja ete) et marque - il ne sera pas reecrit. Un hit
+    # sans la cle est sain ; `None` = verifie impossible, nomme dans unmeasured.
+    for hit in result["hits"]:
+        try:
+            if holds_nul(hit["path"]):
+                hit["nul_byte"] = True
+        except OSError as exc:
+            hit["nul_byte"] = None
+            _unmeasured(result, hit["path"], "octet NUL non verifie : %s"
+                        % (exc.strerror or exc.__class__.__name__))
     return result
 
 
@@ -399,15 +434,36 @@ BUILDERS = {
 
 
 # --------------------------------------------------------------------------- delegation
-def delegate_redaction(paths, value, manifest_path):
+def recover_value(hits, target, shapes, block_bytes):
+    """Empreinte seule : la valeur est reprise du fichier deja lu. Chaque candidat
+    d'une forme dont l'empreinte correspond est rendu par scan_bytes (les formes ne
+    produisent que de l'ASCII, 20 caracteres ou plus) ; il faut qu'un SEUL candidat
+    distinct reponde - deux candidats de meme empreinte, c'est une empreinte ambigue
+    (un prefixe de 8 hex peut tomber juste par hasard), on refuse.
+    Rend (valeur, None) ou (None, raison) ; la valeur ne s'ecrit nulle part."""
+    values = set()
+    for hit in hits:
+        scan_file(hit["path"], target, shapes, block_bytes, values=values)
+    if not values:
+        return None, "aucun candidat retrouve dans les fichiers lus"
+    if len(values) > 1:
+        return None, ("%d candidats distincts repondent a cette empreinte : empreinte ambigue, "
+                      "donner un prefixe plus long ou --secret-file" % len(values))
+    return values.pop().decode("utf-8"), None
+
+
+def delegate_redaction(paths, value, manifest_path, max_size_mb=None):
     """Le caviardage des traces locales est fait par redact-local-traces.py : cet
     organe n'ecrit pas de trace. La valeur passe par l'environnement du processus
-    (le nom seul sur la ligne de commande)."""
+    (le nom seul sur la ligne de commande). `max_size_mb` : borne de taille transmise
+    au delegue ; sans elle, il garde la sienne (64 Mo par defaut)."""
     if not Path(DELEGATE).exists():
         raise SystemExit("organe de caviardage absent : %s" % DELEGATE)
     env = dict(os.environ)
     env[ENV_NAME] = value
     cmd = [sys.executable, str(DELEGATE), "--from-env", ENV_NAME]
+    if max_size_mb:
+        cmd.extend(["--max-size-mb", str(max_size_mb)])
     cmd.extend(paths)
     cmd.extend(["-Apply", "--manifest", str(manifest_path)])
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -443,7 +499,8 @@ def print_inventory(results, target):
         print("-- %-9s [%s] %s (lus : %d fichier(s))" % (res["surface"], flag, res["root"],
                                                          res["scanned"]))
         for hit in res["hits"]:
-            print("   %-4d occurrence(s)  %s" % (hit["count"], hit["path"]))
+            note = "  [octet NUL : le delegue ne reecrira pas]" if hit.get("nul_byte") else ""
+            print("   %-4d occurrence(s)  %s%s" % (hit["count"], hit["path"], note))
         for item in res["unmeasured"]:
             print("   NON MESURE  %s - %s" % (item["item"], item["reason"]))
     print("geste par surface :")
@@ -545,6 +602,9 @@ def main(argv=None):
                         help="taille de lecture par blocs (les gros fichiers sont lus par blocs, "
                              "jamais sautes)")
     parser.add_argument("--manifest", help="manifeste du caviardage delegue (defaut : dossier temporaire)")
+    parser.add_argument("--max-size-mb",
+                        help="taille maximale (Mo) des fichiers que le delegue reecrit, transmise "
+                             "telle quelle ; sans lui, le delegue garde la sienne (64 Mo)")
     parser.add_argument("--apply", action="store_true", help="caviarder les traces locales")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -552,6 +612,13 @@ def main(argv=None):
     if args.block_size_mb <= 0:
         sys.stderr.write("--block-size-mb doit etre positif\n")
         return 1
+    if args.max_size_mb is not None:
+        try:
+            if float(args.max_size_mb) <= 0:
+                raise ValueError
+        except ValueError:
+            sys.stderr.write("--max-size-mb doit etre un nombre positif\n")
+            return 1
     args.block_bytes = max(MIN_BLOCK_BYTES, int(args.block_size_mb * 1024 * 1024))
 
     target, usage = build_target(args)
@@ -572,41 +639,71 @@ def main(argv=None):
     if args.apply:
         traces = next((res for res in results if res["surface"] == "traces"), None)
         value = target.get("value")
+        value_source = "given" if value is not None else None
         if traces is None:
             apply_lines.append("-- caviardage non tente : surface traces non demandee")
         elif not traces["hits"]:
             apply_lines.append("-- caviardage : rien a caviarder dans les traces lues")
-        elif value is None:
-            apply_lines.append("-- caviardage impossible : la valeur n'est pas connue (empreinte seule)")
         else:
-            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            manifest = Path(args.manifest) if args.manifest else (
-                Path(os.environ.get("TEMP", ".")) / ("secret-trace-workflow-%s.json" % stamp))
-            code, out, err = delegate_redaction([hit["path"] for hit in traces["hits"]],
-                                                value, manifest)
-            apply_lines.append("-- caviardage delegue : code %d (manifeste : %s)" % (code, manifest))
-            quoted = []
-            for line in ((out or "") + (err or "")).splitlines()[-8:]:
-                masked = scrub_text(line, target, args.shapes)
-                quoted.append(masked)
-                apply_lines.append("   " + masked)
-            apply_info = {"requested": True, "delegated_exit": code, "manifest": str(manifest),
-                          "written": False, "verified": False, "remaining": [], "output": quoted}
-            if code == 0:
-                written = True
-                apply_info["written"] = True
-                after = surface_traces(args, target)
-                if after["hits"]:
-                    apply_failed = True
-                    apply_info["remaining"] = after["hits"]
-                    apply_lines.append("-- VERIFICATION : %d fichier(s) portent encore le secret"
-                                       % len(after["hits"]))
-                else:
-                    apply_info["verified"] = True
-                    apply_lines.append("-- verification : plus aucune occurrence dans les traces "
-                                       "locales (valeur et formes, meme recherche)")
-            else:
+            held = [hit for hit in traces["hits"] if hit.get("nul_byte")]
+            todo = [hit for hit in traces["hits"] if not hit.get("nul_byte")]
+            not_rewritten = [{"path": hit["path"], "count": hit["count"], "reason": "octet NUL"}
+                             for hit in held]
+            for hit in held:
+                apply_lines.append("-- compte, non reecrit (octet NUL : le delegue refuse) : %s - "
+                                   "%d occurrence(s)" % (hit["path"], hit["count"]))
+            if not todo:
+                apply_lines.append("-- caviardage non tente : tout fichier porteur a un octet NUL")
                 apply_failed = True
+                apply_info = {"requested": True, "delegated_exit": None, "manifest": None,
+                              "written": False, "verified": False, "remaining": traces["hits"],
+                              "output": [], "value_source": value_source, "not_rewritten": not_rewritten}
+            else:
+                if value is None:
+                    try:
+                        value, why = recover_value(traces["hits"], target, args.shapes, args.block_bytes)
+                    except OSError as exc:
+                        value, why = None, "fichier illisible : %s" % (exc.strerror or exc.__class__.__name__)
+                    if value is None:
+                        apply_lines.append("-- caviardage impossible : la valeur n'est pas connue "
+                                           "(empreinte seule) - %s" % why)
+                    else:
+                        value_source = "recovered-from-traces"
+                        apply_lines.append("-- empreinte seule : valeur reprise des traces lues "
+                                           "(jamais ecrite), passee au delegue par l'environnement")
+                if value is not None:
+                    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                    manifest = Path(args.manifest) if args.manifest else (
+                        Path(os.environ.get("TEMP", ".")) / ("secret-trace-workflow-%s.json" % stamp))
+                    code, out, err = delegate_redaction([hit["path"] for hit in todo], value, manifest,
+                                                        args.max_size_mb)
+                    apply_lines.append("-- caviardage delegue : code %d (manifeste : %s)" % (code, manifest))
+                    quoted = []
+                    for line in ((out or "") + (err or "")).splitlines()[-8:]:
+                        masked = scrub_text(line, target, args.shapes)
+                        quoted.append(masked)
+                        apply_lines.append("   " + masked)
+                    apply_info = {"requested": True, "delegated_exit": code, "manifest": str(manifest),
+                                  "written": False, "verified": False, "remaining": [], "output": quoted,
+                                  "value_source": value_source, "not_rewritten": not_rewritten}
+                    if code == 0:
+                        written = True
+                        apply_info["written"] = True
+                        after = surface_traces(args, target)
+                        if after["hits"]:
+                            apply_failed = True
+                            apply_info["remaining"] = after["hits"]
+                            still_nul = sum(1 for hit in after["hits"] if hit.get("nul_byte"))
+                            suffix = (" (%d a octet NUL, non reecrivables par le delegue)" % still_nul
+                                      if still_nul else "")
+                            apply_lines.append("-- VERIFICATION : %d fichier(s) portent encore le "
+                                               "secret%s" % (len(after["hits"]), suffix))
+                        else:
+                            apply_info["verified"] = True
+                            apply_lines.append("-- verification : plus aucune occurrence dans les traces "
+                                               "locales (valeur et formes, meme recherche)")
+                    else:
+                        apply_failed = True
 
     code = exit_code(results, written, apply_failed)
     unmeasured = unmeasured_items(results)
@@ -621,6 +718,10 @@ def main(argv=None):
         limits = ["empreinte seule : seules les formes generiques sont reconnues ; une valeur "
                   "de forme inconnue n'est pas vue - passer --secret-file pour la chercher "
                   "elle-meme"]
+        if apply_info is not None and apply_info.get("value_source") == "recovered-from-traces":
+            limits.append("valeur reprise des traces par son empreinte : un prefixe de 8 hex peut "
+                          "tomber sur un autre candidat de meme forme - preferer 16 hex ou plus, "
+                          "ou --secret-file")
 
     if args.json:
         report = {

@@ -1,9 +1,13 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.1.0
+**Version :** 1.2.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.2.0 :** 30/12/2026 — #5917, les trois trous mesurés sur la flotte : `--apply` par
+empreinte seule (un siège qui ne détient pas la valeur comptait sans pouvoir caviarder),
+`--max-size-mb` transmis au délégué (un transcript de 168 Mo était refusé), fichier à
+octet NUL compté et nommé « non réécrit » (NanoClaw, 3 fichiers).
 **1.1.0 :** 29/12/2026 — revue de la lane `myia-ai-01:roo-extensions` sur la PR #5909 :
 l'organe pouvait répondre « aucune occurrence » alors que la valeur était là.
 
@@ -74,6 +78,16 @@ ce code serait une divergence de plus.
   identifiée par son empreinte (`sha256` ou `md5`, préfixe accepté), et le caviardage la
   reçoit par l'environnement du processus (`--from-env`), le nom seul passant à la ligne
   de commande ; **la sortie de l'outil délégué est masquée avant d'être citée** ;
+- **`--apply` par empreinte seule** : un siège qui ne détient pas la valeur peut caviarder
+  ses propres traces. La valeur est reprise du fichier déjà lu — le candidat de forme dont
+  l'empreinte correspond — et part au délégué par l'environnement ; jamais écrite. Un seul
+  candidat distinct doit répondre : deux candidats de même empreinte (un préfixe de 8 hex
+  peut tomber juste par hasard) = empreinte ambiguë, geste refusé, raison affichée ;
+  préférer 16 hex ou plus (`value_source: recovered-from-traces` en JSON) ;
+- **fichier à octet NUL** : compté et marqué (`nul_byte` en JSON, `[octet NUL …]` en
+  texte) sur la surface `traces` ; il est **exclu** de la délégation — le délégué le
+  refuserait — et nommé « compté, non réécrit » (`not_rewritten` en JSON) ; la
+  vérification le voit encore, le code est `5` ;
 - **relevé par défaut** : sans `--apply`, rien n'est écrit (code `3`) ;
 - **écriture seulement sur les surfaces que la machine possède** ; une surface étrangère
   est signalée, jamais modifiée ;
@@ -123,15 +137,22 @@ python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt
 
 # caviardage des traces locales + vérification par la même recherche
 python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --apply --manifest <chemin>
+
+# caviardage par empreinte seule (un siège qui ne détient pas la valeur) ; préfixe de 16 hex ou plus
+python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surface traces --apply --manifest <chemin>
+
+# un transcript au-delà des 64 Mo du délégué : la borne lui est transmise telle quelle
+python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --apply --max-size-mb 200 --manifest <chemin>
 ```
 
 Surfaces sélectionnables : `--surface traces|mirror|archives|index|dm`. Autres options :
 `--shape`, `--claude-root`, `--shared-path`, `--archives-dir`, `--dm-dir`,
-`--block-size-mb`, `--manifest`.
+`--block-size-mb`, `--max-size-mb`, `--manifest`.
 
-`--apply` passe au délégué la liste des fichiers porteurs. Le délégué garde ses propres
-refus (fichier suivi par git, source de clés vivante, lien, binaire, trop gros pour lui) :
-un fichier refusé reste porteur, la vérification le voit et le code est `5`.
+`--apply` passe au délégué la liste des fichiers porteurs, sauf ceux à octet NUL. Le
+délégué garde ses propres refus (fichier suivi par git, source de clés vivante, lien,
+trop gros pour lui — d'où `--max-size-mb`) : un fichier refusé reste porteur, la
+vérification le voit et le code est `5`.
 
 ## 5. Ce qui n'est pas mesuré, et le geste
 
