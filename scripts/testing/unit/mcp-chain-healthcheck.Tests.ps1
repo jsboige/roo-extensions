@@ -591,6 +591,28 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
         } finally { Remove-Item Env:FAKE_REFRESH_LINE, Env:FAKE_REFRESH_EXIT -ErrorAction SilentlyContinue }
     }
 
+    It "a ws-refresh that stays undetermined is said once, then at the pace of the daily recap" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        try {
+            $env:FAKE_REFRESH_LINE = 'ws-refresh incomplete-config'
+            $env:FAKE_REFRESH_EXIT = '3'
+            $stateFile = Join-Path $TestDrive 'refresh-stays.json'
+            $first = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'refresh-stays-1' -StateFile $stateFile
+            $first.Seen.read | Should -Match 'ws-refresh incomplete-config' -Because 'the first tick says it'
+
+            $second = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'refresh-stays-2' -StateFile $stateFile
+            $second.State.status | Should -Be 'UNDETERMINED'
+            $second.ExitCode | Should -Be 3
+            $second.Seen | Should -BeNullOrEmpty -Because 'nothing changed since the previous tick: the state file carries it, not the dashboard'
+
+            # A day later, by its own clock: the last note is old, the recap is due.
+            $aged = Get-Content -LiteralPath $stateFile -Raw -Encoding utf8 | ConvertFrom-Json
+            $aged.lastNoteTs = 0
+            [System.IO.File]::WriteAllText($stateFile, ($aged | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
+            $third = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'refresh-stays-3' -StateFile $stateFile
+            $third.Seen.read | Should -Match 'mesure indeterminee' -Because 'the daily recap never reads GREEN over a missing measure'
+        } finally { Remove-Item Env:FAKE_REFRESH_LINE, Env:FAKE_REFRESH_EXIT -ErrorAction SilentlyContinue }
+    }
+
     It "Le serveur repond a l'appel d'outil : tick GREEN, exit 0, la couche 1b compte parmi les couches OK" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
         $engine = (& powershell.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' | Out-String).Trim()
         $engine | Should -Match '^5\.1' -Because "ce It ne prouve quelque chose que sous le moteur de la tache (moteur du fils : $engine)"

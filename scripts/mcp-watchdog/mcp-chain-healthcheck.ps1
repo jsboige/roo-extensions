@@ -24,7 +24,7 @@
       3. TBXark proxy port: TCP connect to 127.0.0.1:9090                   [host-of-bus only]
       4. E2E chain: POST initialize on $MCP_PROXY_BASE_URL/roo-state-manager/mcp
          (requires bot bearer in the NanoClaw .env; N/A when the env file is absent)
-      5. ws-refresh: independent read-only probe; disabled is N/A, a fault is RED,
+      6. ws-refresh: independent read-only probe; disabled is N/A, a fault is RED,
          and an undetermined result is never GREEN (#5524).
 
     Layers 2-3 apply only where the bus is hosted (presence of the 'MCP-Proxy-RSM'
@@ -884,7 +884,10 @@ if ($Scheduled) {
         } else {
             $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : retour au GREEN (était $prevStatus)."
         }
-    } elseif ($status -eq 'UNDETERMINED') {
+    } elseif ($status -eq 'UNDETERMINED' -and ($nowEpoch - $prevNoteTs) -ge ($HeartbeatMinutes * 60)) {
+        # Said once on the transition, then at the pace of the daily recap (#5959): a
+        # missing measure is not an outage, and at one tick every 5 min it would post up
+        # to 96 identical WARN a day (15-min bucket). The state file keeps every tick.
         $publishReason = 'ongoing undetermined'
         $noteLevel = 'WARN'
         $detail = ($results | Where-Object Status -eq 'UNDETERMINED' | ForEach-Object { "$($_.Layer) = $($_.Detail)" }) -join '; '

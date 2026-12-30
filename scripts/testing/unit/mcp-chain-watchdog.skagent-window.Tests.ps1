@@ -828,6 +828,14 @@ Describe 'mcp-chain-watchdog sk-agent failure window (#4897 a+c)' {
             # would be RED for a reason the window has nothing to do with.
             $stubbed = $stubbed -replace 'Test = \{ Test-LocalWrapperToolCall -TimeoutSec \$ToolCallTimeoutSec \}', 'Test = { @{ Ok = $true; Detail = ''stub: tool call ok'' } }'
             $stubbed = $stubbed -replace 'Test = \{ Test-E2E -Path \$BotEnvFile \}', 'Test = { @{ Ok = $true; Detail = ''stub: e2e ok'' } }'
+            # #5524: the ws-refresh layer runs node on a probe file that does not exist beside
+            # this copy, through [Process]::Start -- the very spawner this copy must not keep.
+            # Its call is stubbed like the others AND its body is replaced whole, or the guard
+            # below would (rightly) refuse the copy.
+            $stubbed = $stubbed -replace 'Test = \{ Test-WsRefresh \}', 'Test = { @{ Ok = $true; Detail = ''stub: ws-refresh ok'' } }'
+            $refreshMatch = [regex]::Match($stubbed, '(?ms)^function Test-WsRefresh \{.*?^\}')
+            if (-not $refreshMatch.Success) { throw 'Test-WsRefresh not found: its process spawner would stay in the copy' }
+            $stubbed = $stubbed.Remove($refreshMatch.Index, $refreshMatch.Length).Insert($refreshMatch.Index, "function Test-WsRefresh { throw 'stub: the ws-refresh probe is never run here' }")
             if ($stubbed -eq $script:hcContent) { throw 'healthcheck stubbing replaced nothing -- the probe layer table changed' }
             $publishMatch = [regex]::Match($stubbed, '(?ms)^function Publish-HealthNote \{.*?^\}')
             if (-not $publishMatch.Success) { throw 'Publish-HealthNote not found: the publication path would stay real' }
