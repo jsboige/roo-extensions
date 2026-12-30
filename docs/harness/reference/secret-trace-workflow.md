@@ -141,6 +141,9 @@ python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt
 # caviardage par empreinte seule (un siège qui ne détient pas la valeur) ; préfixe de 16 hex ou plus
 python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surface traces --apply --manifest <chemin>
 
+# une seule transcription : les autres du dossier (sessions ouvertes comprises) ne sont ni lues ni touchées
+python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surface traces --claude-root <fichier.jsonl> --apply --manifest <chemin>
+
 # un transcript au-delà des 64 Mo du délégué : la borne lui est transmise telle quelle
 python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --apply --max-size-mb 200 --manifest <chemin>
 ```

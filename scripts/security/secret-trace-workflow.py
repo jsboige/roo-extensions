@@ -293,8 +293,14 @@ def scan_file(path, target, shapes, block_bytes, values=None):
 
 
 def iter_files(root, suffixes):
+    """Les fichiers a lire sous une racine. Une racine qui EST un fichier est ce
+    fichier-la : `rglob` ne rend rien sur un fichier, et la passe repondait « aucune
+    occurrence » sans avoir rien lu (30/12/2026)."""
     root = Path(root)
     if not root.exists():
+        return
+    if root.is_file():
+        yield root
         return
     for path in sorted(root.rglob("*")):
         if path.is_file() and (not suffixes or path.suffix.lower() in suffixes):
@@ -595,7 +601,9 @@ def main(argv=None):
     parser.add_argument("--md5-prefix", help="prefixe du md5 (8 caracteres minimum)")
     parser.add_argument("--shape", action="append", choices=sorted(SHAPES))
     parser.add_argument("--surface", action="append", choices=sorted(BUILDERS))
-    parser.add_argument("--claude-root", default=str(Path.home() / ".claude" / "projects"))
+    parser.add_argument("--claude-root", default=str(Path.home() / ".claude" / "projects"),
+                        help="dossier des transcriptions, ou UNE transcription (defaut : "
+                             "~/.claude/projects)")
     parser.add_argument("--shared-path", help="racine partagee RooSync (defaut : ROOSYNC_SHARED_PATH)")
     parser.add_argument("--archives-dir")
     parser.add_argument("--dm-dir")
