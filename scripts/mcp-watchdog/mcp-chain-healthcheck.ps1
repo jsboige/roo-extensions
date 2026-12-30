@@ -24,13 +24,15 @@
       3. TBXark proxy port: TCP connect to 127.0.0.1:9090                   [host-of-bus only]
       4. E2E chain: POST initialize on $MCP_PROXY_BASE_URL/roo-state-manager/mcp
          (requires bot bearer in the NanoClaw .env; N/A when the env file is absent)
+      6. ws-refresh: independent read-only probe; disabled is N/A, a fault is RED,
+         and an undetermined result is never GREEN (#5524).
 
     Layers 2-3 apply only where the bus is hosted (presence of the 'MCP-Proxy-RSM'
     schtask is the host marker — the same prerequisite the host-side watchdog uses).
     On consumer machines they report N/A, not FAIL.
 
     Exit codes: 0 = all applicable layers green, 1 = at least one applicable layer
-    failed, 3 = no applicable layer on this machine (probe not applicable here).
+    failed, 3 = no applicable layer or an undetermined result (never healthy).
 
 .PARAMETER BotEnvFile
     Path to NanoClaw .env (for MCP_PROXY_BASE_URL + MCP_PROXY_BEARER).
@@ -605,6 +607,45 @@ function Write-HealthState {
     [System.IO.File]::WriteAllText($script:StateFile, (ConvertTo-Json $State -Depth 5), [System.Text.UTF8Encoding]::new($false))
 }
 
+# ---------- ws-refresh: independent read-only probe (#5524) ----------
+function Test-WsRefresh {
+    $probe = Join-Path $RsmServerDir 'scripts\probe-ws-refresh.mjs'
+    if (-not (Test-Path -LiteralPath $probe)) {
+        return @{ Undetermined = $true; Detail = 'ws-refresh probe missing'; Hint = '' }
+    }
+    try {
+        $node = (Get-Command node -ErrorAction Stop).Source
+        $start = [System.Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $node
+        $start.Arguments = '"' + $probe + '"'
+        $start.UseShellExecute = $false
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.CreateNoWindow = $true
+        $proc = [System.Diagnostics.Process]::Start($start)
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(30000)) {
+            $proc.Kill()
+            return @{ Undetermined = $true; Detail = 'ws-refresh probe timed out'; Hint = '' }
+        }
+        $code = $proc.ExitCode
+        $detail = ($stdout.GetAwaiter().GetResult().Trim() -replace '\r?\n', '; ')
+        if (-not $detail) {
+            # The probe always prints its verdict: a mute run measured nothing, even at exit 0.
+            return @{ Undetermined = $true; Detail = "ws-refresh probe said nothing (exit $code)"; Hint = '' }
+        }
+        if ($code -eq 0 -and $detail -eq 'ws-refresh disabled') {
+            return @{ NA = $true; Detail = $detail }
+        }
+        if ($code -eq 0) { return @{ Ok = $true; Detail = $detail } }
+        if ($code -eq 2) { return @{ Ok = $false; Detail = $detail; Hint = 'investigate ws-refresh' } }
+        return @{ Undetermined = $true; Detail = $detail; Hint = '' }
+    } catch {
+        return @{ Undetermined = $true; Detail = 'ws-refresh probe could not run'; Hint = '' }
+    }
+}
+
 # ---------- run probes ----------
 $layerPlan = @(
     @{ Id = '1';  Label = '1. Local wrapper';            Applicable = $true;        Test = { Test-LocalWrapper } }
@@ -612,6 +653,7 @@ $layerPlan = @(
     @{ Id = '2';  Label = '2. sparfenyuk';               Applicable = $IsHostOfBus; Test = { Test-Sparfenyuk } }
     @{ Id = '3';  Label = '3. TBXark proxy';             Applicable = $IsHostOfBus; Test = { Test-TbxarkPort } }
     @{ Id = '4';  Label = '4. E2E (cloud)';              Applicable = $true;        Test = { Test-E2E -Path $BotEnvFile } }
+    @{ Id = '6';  Label = '6. ws-refresh';                Applicable = $true;        Test = { Test-WsRefresh } }
 )
 if ($SkipE2E) { ($layerPlan | Where-Object Id -eq '4').Applicable = $false }
 
@@ -642,6 +684,8 @@ foreach ($layer in $layerPlan) {
     if ($r.NA) {
         $results += [pscustomobject]@{ Layer = $layer.Label; Status = 'N/A'; Detail = $r.Detail; Fix = '' }
         $naLayers += $layer.Label
+    } elseif ($r.Undetermined) {
+        $results += [pscustomobject]@{ Layer = $layer.Label; Status = 'UNDETERMINED'; Detail = $r.Detail; Fix = '' }
     } elseif ($r.Ok) {
         $results += [pscustomobject]@{ Layer = $layer.Label; Status = 'OK'; Detail = $r.Detail; Fix = '' }
     } else {
@@ -757,6 +801,8 @@ if ($applicableCount -eq 0) {
     $status = 'NA'
 } elseif ($failures.Count -gt 0) {
     $status = 'RED'
+} elseif (@($results | Where-Object Status -eq 'UNDETERMINED').Count -gt 0) {
+    $status = 'UNDETERMINED'
 } else {
     $status = 'GREEN'
 }
@@ -817,6 +863,11 @@ if ($Scheduled) {
         $publishReason = 'first-run'
         $naTxt = if ($naLayers.Count -gt 0) { " — N/A : $($naLayers -join ', ')" } else { '' }
         $noteText = "[mcp-chain-healthcheck] installé sur $env:COMPUTERNAME (role: $(if ($IsHostOfBus) {'host-of-bus'} else {'consumer'})) — premier tick : $status$naTxt. Récapitulatif quotidien, notes sur transition et panne."
+        if ($status -ne 'GREEN') {
+            $noteLevel = 'WARN'
+            $detail = ($results | Where-Object { $_.Status -in @('FAIL', 'UNDETERMINED') } | ForEach-Object { "$($_.Layer) = $($_.Detail)" }) -join '; '
+            $noteText += " Détails : $detail"
+        }
     } elseif ($status -ne $prevStatus) {
         $publishReason = "transition $prevStatus -> $status"
         if ($status -eq 'RED') {
@@ -829,9 +880,21 @@ if ($Scheduled) {
                 $noteLevel = 'WARN'
                 $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : passage $prevStatus -> RED. Couches en échec : $($failures -join ', '). Détails : $failDetails. Repair interdit par design — arbitrage lane requise."
             }
+        } elseif ($status -eq 'UNDETERMINED') {
+            $noteLevel = 'WARN'
+            $detail = ($results | Where-Object Status -eq 'UNDETERMINED' | ForEach-Object { "$($_.Layer) = $($_.Detail)" }) -join '; '
+            $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : mesure indeterminee : $detail"
         } else {
             $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : retour au GREEN (était $prevStatus)."
         }
+    } elseif ($status -eq 'UNDETERMINED' -and ($nowEpoch - $prevNoteTs) -ge ($HeartbeatMinutes * 60)) {
+        # Said once on the transition, then at the pace of the daily recap (#5959): a
+        # missing measure is not an outage, and at one tick every 5 min it would post up
+        # to 96 identical WARN a day (15-min bucket). The state file keeps every tick.
+        $publishReason = 'ongoing undetermined'
+        $noteLevel = 'WARN'
+        $detail = ($results | Where-Object Status -eq 'UNDETERMINED' | ForEach-Object { "$($_.Layer) = $($_.Detail)" }) -join '; '
+        $noteText = "[mcp-chain-healthcheck] $env:COMPUTERNAME : mesure indeterminee : $detail"
     } elseif ($status -eq 'RED') {
         $publishReason = 'ongoing red'
         $noteLevel = 'WARN'
@@ -888,7 +951,7 @@ if ($Scheduled) {
     Write-HealthState -State $tickState
 
     if     ($status -eq 'RED') { exit 1 }
-    elseif ($status -eq 'NA')  { exit 3 }
+    elseif ($status -eq 'NA' -or $status -eq 'UNDETERMINED') { exit 3 }
     else                       { exit 0 }
 }
 
@@ -901,6 +964,11 @@ $results | Format-Table -AutoSize -Wrap
 if ($applicableCount -eq 0) {
     Write-Host "No applicable layer on this machine (role: $(if ($IsHostOfBus) {'host-of-bus'} else {'consumer'})). Probe not applicable here." -ForegroundColor Yellow
     Write-Host ''
+    exit 3
+}
+
+if ($status -eq 'UNDETERMINED') {
+    Write-Host 'A layer is undetermined; health is not established.' -ForegroundColor Yellow
     exit 3
 }
 
