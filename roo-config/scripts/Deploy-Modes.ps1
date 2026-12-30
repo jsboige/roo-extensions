@@ -67,6 +67,7 @@
     Preview deployment without changes
 #>
 
+[CmdletBinding()]
 param(
     [ValidateSet("local", "global")]
     [string]$DeploymentType = "local",

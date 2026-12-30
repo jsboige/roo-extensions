@@ -37,6 +37,7 @@
 #
 # Part of issue #1767 Phase 2: Distributed review bots
 
+[CmdletBinding()]
 param(
     [string]$Repo = "jsboige/jsboige-mcp-servers",
     [string]$AuthorFilter = "",

@@ -12,6 +12,7 @@
 # Discipline UAC (regle flotte) : -DryRun d'abord, sortie postee ; la tache peut etre
 # creee par un utilisateur standard, mais si l'enregistrement est refuse, le message le
 # dit — ne pas relancer en eleve sans avoir poste le refus.
+[CmdletBinding()]
 param(
     [switch]$DryRun,
     [switch]$Install,

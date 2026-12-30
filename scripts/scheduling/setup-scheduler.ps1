@@ -93,6 +93,7 @@
     Or use -Workspaces parameter to set explicitly during installation.
 #>
 
+[CmdletBinding()]
 param(
     [ValidateSet('install', 'remove', 'list', 'test')]
     [string]$Action = 'list',

@@ -30,6 +30,7 @@
     .\migrate-schtasks-to-pwsh.ps1
 #>
 
+[CmdletBinding()]
 param(
     [switch]$DryRun,
     [string[]]$TaskNames = @('Claude-Coordinator', 'Claude-Worker', 'Claude-MetaAudit')

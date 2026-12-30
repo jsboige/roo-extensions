@@ -42,6 +42,7 @@
     .\install-mcp-chain-healthcheck-schtask.ps1
 #>
 
+[CmdletBinding()]
 param(
     [string]$TaskName   = 'MCP-Chain-Healthcheck',
     [string]$ScriptPath = (Join-Path $PSScriptRoot 'mcp-chain-healthcheck.ps1'),

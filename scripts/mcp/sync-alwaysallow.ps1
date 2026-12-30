@@ -36,6 +36,7 @@
       3 = verification post-ecriture en echec sur la configuration active
 #>
 
+[CmdletBinding()]
 param(
     [string]$ReferencePath = "$PSScriptRoot\..\..\roo-config\mcp\reference-alwaysallow.json",
     # #3639: [switch], not [bool]. A [bool] parameter is unreachable from the

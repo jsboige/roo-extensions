@@ -36,6 +36,7 @@
     Print what a rebuild would do and preview the alwaysAllow sync. Nothing is rebuilt.
 #>
 
+[CmdletBinding()]
 param(
     [switch]$SkipAlwaysAllow,
     [switch]$DryRun

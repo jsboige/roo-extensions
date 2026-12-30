@@ -584,9 +584,9 @@ Write-Host "Worktree créé: $WorktreeDir"
 ### 5.1. Activer le Scheduler
 
 ```powershell
-# Installer les tâches Task Scheduler
+# Installer les tâches Task Scheduler (un -TaskType par invocation)
 cd C:\dev\roo-extensions\scripts\scheduling
-.\setup-scheduler.ps1 -Action install -Tasks all -IntervalHours 3
+.\setup-scheduler.ps1 -Action install -TaskType worker -IntervalHours 3
 
 # Vérifier l'installation
 .\setup-scheduler.ps1 -Action list

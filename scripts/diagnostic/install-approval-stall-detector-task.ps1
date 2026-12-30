@@ -34,6 +34,7 @@
     Rollback: Unregister-ScheduledTask -TaskName Claude-ApprovalStallDetector -Confirm:$false,
     then delete the VBS printed by the installer.
 #>
+[CmdletBinding()]
 param(
     [string]$BotEnvFile = (Join-Path $env:USERPROFILE '.roo-state-manager\stall-detector.env'),
     [string]$TaskName = 'Claude-ApprovalStallDetector',

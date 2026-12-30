@@ -24,6 +24,7 @@
     powershell -ExecutionPolicy Bypass -File .\install-dashboard-listener-schtask.ps1
 #>
 
+[CmdletBinding()]
 param(
     [switch]$Uninstall,
     [switch]$DryRun

@@ -20,6 +20,7 @@
     .\generate-machine-claude-md.ps1 -DryRun
 #>
 
+[CmdletBinding()]
 param(
     [string]$OutputPath = "",
     [switch]$DryRun

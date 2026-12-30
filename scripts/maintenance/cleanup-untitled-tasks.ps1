@@ -19,6 +19,16 @@ param(
     [switch]$Verbose
 )
 
+# #5976: no [CmdletBinding()] in this script. It declares its own Verbose parameter, and the
+# binder refuses a common parameter name declared twice (MetadataError, exit 1, PS 5.1 and 7).
+# A simple script ignores an unknown switch: -WhatIf, or a misspelt -DryRun, ran it for real.
+# Every argument that binds to nothing is refused here instead.
+if ($args.Count -gt 0) {
+    $ErrorActionPreference = 'Continue'  # the message must reach stderr before the exit
+    Write-Error ('cleanup-untitled-tasks.ps1: unknown argument(s): ' + ($args -join ' ') + '. Parameters: ' + ((Get-Command $PSCommandPath).Parameters.Keys | Sort-Object) -join ', ')
+    exit 2
+}
+
 . "$PSScriptRoot\..\common\extension-paths.ps1"
 . "$PSScriptRoot\..\common\quarantine.ps1"
 

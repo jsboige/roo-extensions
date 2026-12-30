@@ -42,6 +42,7 @@
     The script maps these to Roo's provider settings format.
 #>
 
+[CmdletBinding()]
 param(
     [string]$ModelConfigsPath = "",
     [switch]$DryRun

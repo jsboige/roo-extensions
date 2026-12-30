@@ -38,6 +38,7 @@
     Simule le déploiement sans exécuter
 #>
 
+[CmdletBinding()]
 param(
     [string[]]$Machines = @('myia-po-2023', 'myia-po-2024', 'myia-po-2025', 'myia-po-2026', 'myia-web1'),
     [ValidateSet('worker', 'meta-audit', 'all')]

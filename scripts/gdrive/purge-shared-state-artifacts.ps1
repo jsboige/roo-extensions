@@ -30,6 +30,7 @@
     .\purge-shared-state-artifacts.ps1 -DryRun
     .\purge-shared-state-artifacts.ps1 -Execute
 #>
+[CmdletBinding()]
 param(
     [switch]$DryRun,
     [switch]$Execute,

@@ -13,6 +13,7 @@
 .EXAMPLE
     ./cleanup-orphan-branches.ps1 -DaysThreshold 30 -DryRun
 #>
+[CmdletBinding()]
 param(
     [int]$DaysThreshold = 30,
     [switch]$DryRun = $true,

@@ -59,6 +59,7 @@
     pwsh -ExecutionPolicy Bypass -File .\install-inventory-schtask.ps1
 #>
 
+[CmdletBinding()]
 param(
     [switch]$Uninstall,
 

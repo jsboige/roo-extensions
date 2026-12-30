@@ -53,6 +53,7 @@
     pwsh -ExecutionPolicy Bypass -File .\install-gdrivefs-watchdog-schtask.ps1
 #>
 
+[CmdletBinding()]
 param(
     [switch]$Uninstall,
     [switch]$DryRun,

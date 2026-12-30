@@ -55,6 +55,7 @@
     Rollback of a repair: the plan prints each field's value before the change;
     set them back with Set-ScheduledTask -Settings on the same task.
 #>
+[CmdletBinding()]
 param(
     [string]$TaskName = 'RooMeteredLinkWatch',
     [int]$RepetitionMinutes = 15,
