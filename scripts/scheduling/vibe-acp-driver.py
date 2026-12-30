@@ -272,15 +272,26 @@ def main() -> int:
     if args.dry_run:
         print(f"DRY-RUN exe={exe}")
         print(f"DRY-RUN cwd={session_cwd}")
+        print(f"DRY-RUN WORKSPACE_PATH={os.path.abspath(args.cwd)}")
         print(f"DRY-RUN timeout={args.timeout}s")
         print(f"DRY-RUN model={args.model or '(client default)'}")
         print(f"DRY-RUN prompt ({len(prompt_text)} chars): {prompt_text[:200]}")
         return 0
 
+    # #5870 — the Vibe client launches its roo-state-manager MCP server from
+    # ~/.vibe/config.toml with `cwd` = the server package folder. mcp-wrapper.cjs
+    # forwards `WORKSPACE_PATH: process.env.WORKSPACE_PATH || originalCwd`, so
+    # without this variable the default workspace is the server's own folder and
+    # an append that names no `workspace` lands on `workspace-roo-state-manager`
+    # (measured 27/12: seven grain reports there, author myia-po-2025). The
+    # worker takes its workspace from its environment — `--cwd`, the workspace
+    # root — never from the session cwd (a grain worktree) nor the model's memory.
+    child_env = dict(os.environ)
+    child_env["WORKSPACE_PATH"] = os.path.abspath(args.cwd)
+
     # The client resolves an unknown or renamed `active_model` to its default with
     # a mere notice, so the pin goes through the environment AND is checked against
     # what session/new declares, below.
-    child_env = dict(os.environ)
     if args.model:
         child_env["VIBE_ACTIVE_MODEL"] = args.model
 
