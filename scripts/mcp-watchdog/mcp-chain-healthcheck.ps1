@@ -631,7 +631,10 @@ function Test-WsRefresh {
         }
         $code = $proc.ExitCode
         $detail = ($stdout.GetAwaiter().GetResult().Trim() -replace '\r?\n', '; ')
-        if (-not $detail) { $detail = 'ws-refresh probe returned no detail' }
+        if (-not $detail) {
+            # The probe always prints its verdict: a mute run measured nothing, even at exit 0.
+            return @{ Undetermined = $true; Detail = "ws-refresh probe said nothing (exit $code)"; Hint = '' }
+        }
         if ($code -eq 0 -and $detail -eq 'ws-refresh disabled') {
             return @{ NA = $true; Detail = $detail }
         }

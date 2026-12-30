@@ -32,6 +32,13 @@ Describe 'ws-refresh healthcheck layer' {
         $r.Undetermined | Should -BeTrue
         $r.Detail | Should -Be 'ws-refresh incomplete-config'
     }
+    It 'does not read a mute probe as healthy, even at exit 0' {
+        Set-Content $script:probe "process.exitCode = 0;"
+        $r = Test-WsRefresh
+        $r.Ok | Should -BeNullOrEmpty
+        $r.Undetermined | Should -BeTrue
+        $r.Detail | Should -Match 'exit 0'
+    }
     It 'does not turn an unexpected exit green' {
         Set-Content $script:probe "console.log('unexpected'); process.exitCode = 9;"
         (Test-WsRefresh).Undetermined | Should -BeTrue
