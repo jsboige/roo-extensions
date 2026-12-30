@@ -848,6 +848,17 @@ RUBRIC_TITLE_RE = re.compile(
 # "Q8 b" » (po-2024:MyIA 19/12, qui annonce lui-même Q16 et Q8 répondues).
 ANSWERED_RUBRIC_RE = re.compile(
     r"r[ée]pondu(?:e|es)?s?\b(?!\s+(?:partiel|en\s+partie))", re.I)
+# Une rubrique « Répondues » écrite AUTREMENT qu'en titre (#5999) : le pluriel
+# en tête d'une ligne qui porte la suite de sa phrase, avec ou sans gras —
+# `Répondues le 28/12 (relais …) :`, `**Répondues** — closes sur le `global`.`,
+# `**Répondues le 28/12 — option (b) pour les trois** : réponse du user …`.
+# Mesuré le 30/12 : les quatre écarts de la vue vivante viennent de là, les
+# quatre lanes annoncent le bon compte et 16 questions closes comptaient
+# ouvertes. Trois conditions, toutes exigées : le PLURIEL (« Répondue par … »
+# est une phrase sur une question), aucune question nommée sur la ligne, et un
+# item de liste à la ligne suivante.
+ANSWERED_LEAD_RE = re.compile(
+    r"r[ée]pondues\b(?!\s+(?:partiel|en\s+partie))", re.I)
 LISTED_LINE_RE = re.compile(r"^(?:[-*+]\s+|\d{1,3}[.)]\s+|\|)")
 # Une LIGNE DE SONDE : mêmes préfixes et mêmes marques de tête que la seule
 # grammaire des sondes (RSM `user-question-death-probe.ts`, `parseDeathProbe`)
@@ -2050,6 +2061,17 @@ def is_answered_rubric(line):
     return ANSWERED_RUBRIC_RE.match(plain) is not None
 
 
+def opens_answered_list(line, following):
+    """La ligne ouvre la liste des RÉPONDUES sans être un titre (#5999) — voir
+    `ANSWERED_LEAD_RE`."""
+    if following is None or LISTED_LINE_RE.match(line):
+        return False
+    plain = re.sub(r"[*#`]", "", line).strip()
+    return (ANSWERED_LEAD_RE.match(plain) is not None
+            and QID_TOKEN_RE.search(plain) is None
+            and LISTED_LINE_RE.match(following) is not None)
+
+
 def answered_items(lines):
     """Indices (dans `lines`) des items de liste posés sous une rubrique de
     questions RÉPONDUES (#5104, volet 7).
@@ -2068,6 +2090,9 @@ def answered_items(lines):
             inside = False
         elif is_rubric_title(line):
             inside = is_answered_rubric(line)
+        elif opens_answered_list(
+                line, lines[index + 1] if index + 1 < len(lines) else None):
+            inside = True
         elif inside and LISTED_LINE_RE.match(line):
             indices.add(index)
         else:

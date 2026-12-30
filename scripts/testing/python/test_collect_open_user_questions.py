@@ -5228,6 +5228,42 @@ class Volet7TitledDeclarationsAndAnsweredQuestions(unittest.TestCase):
                 self.assertEqual([(q["qid"], q["age_days"]) for q in lane["questions"]],
                                  [("Q1", 2), ("Q2", 1)])
 
+    def test_an_answered_rubric_written_as_a_sentence_closes_its_items(self):
+        # #5999, 30/12 : les quatre écarts de la vue vivante — po-2025:
+        # Maintenance (8 lues pour 1), po-2028:CoursIA (6 pour 2), po-2026:
+        # CoursIA (3 pour 0), po-2025:…-Min2 (3 pour 1).
+        for rubric in ("**Répondues** — closes sur le `global`.",
+                       "Répondues le 17/11 (réponses du 17/11 21:49Z, relais "
+                       "`c0457-file`) :",
+                       "**Répondues le 17/11 — option (b) « laisser » pour les "
+                       "deux** : réponse du user, mot pour mot : « On laisse ». "
+                       "Conséquence commune : aucun chiffre n'est repris.",
+                       "**Répondues le 17/11 à 23:10Z** (« OK pour tes recos », "
+                       "relayé), faites le 18/11 :"):
+            with self.subTest(rubric=rubric):
+                lane = self.lane(
+                    "[ASK-USER] a|ws — 18/11 — **1 question ouverte**\n\n"
+                    "**Q1** (17/11) — un sujet à trancher ?\n\n"
+                    + rubric + "\n"
+                    "- **Q2** → (a) : liens corrigés, relus.\n"
+                    "- Q3 (posée le 12/11) — un article : laissé.")
+                self.assertEqual(self.states(lane), [
+                    ("Q1", "open"), ("Q2", "closed"), ("Q3", "closed")])
+                self.assertEqual(lane["declaration_notes"], [])
+
+    def test_a_sentence_about_answers_does_not_close_what_follows(self):
+        # Le pluriel, aucune question nommée, une liste juste dessous : sans
+        # l'une des trois conditions, l'item reste ouvert.
+        for lead in ("Répondue par la lane voisine, à confirmer :",
+                     "Répondues en partie, le reste est dessous :",
+                     "Répondues avec Q9 le 17/11, il reste :",
+                     "Non répondues à ce jour :",
+                     "Répondues hier, voir plus haut.\nLa suivante attend :"):
+            with self.subTest(lead=lead):
+                lane = self.lane("[ASK-USER] a|ws — 1 question ouverte\n\n"
+                                 + lead + "\n- **Q1** (2 j) — un sujet posé ?")
+                self.assertIn(("Q1", "open"), self.states(lane))
+
     def test_the_rubric_stops_at_the_next_rubric(self):
         lane = self.lane(
             "[ASK-USER] a|ws — 17/11 22:13Z — 2 questions ouvertes ; 1 répondue "
