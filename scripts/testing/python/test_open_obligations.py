@@ -386,7 +386,10 @@ class Population(Fixture):
         self.assertEqual([SID, older], [line["session_id"] for line in report["obligations"]])
         self.assertEqual({"redemarrage": 2}, report["counts"]["obligations_by_cause"])
 
-    def test_indeterminate_end_is_listed_with_its_reason_neither_counted_nor_dropped(self):
+    def test_an_indeterminate_end_is_counted_as_an_end_apart_never_as_a_cut(self):
+        # review of 2026-12-30: the end used to be called "neither counted as an end nor
+        # dropped". Organ 4 counts it in ``ends`` (apart, as ``ends_unreadable``); the
+        # obligation is listed with its reason and counted, never dropped.
         filler = [_result(_ts(30 + i), "x%d" % i, "x" * 120) for i in range(1, 80)]
         self.write_transcript(_cut_with_cron() + filler)
         report = self.report("--max-bytes", "2048", "--window-start-bytes", "1024")
@@ -396,8 +399,12 @@ class Population(Fixture):
         line = self.only(report)
         self.assertEqual("indeterminee", line["cause"])
         self.assertEqual("fenetre-de-lecture-insuffisante", line["reason"])
+        self.assertEqual(1, report["counts"]["obligations"])
         self.assertEqual({"indeterminee": 1}, report["counts"]["obligations_by_cause"])
-        self.assertTrue(any("fin indeterminee" in spot for spot in report["blind_spots"]))
+        spot = [item for item in report["blind_spots"] if "fin indeterminee" in item]
+        self.assertEqual(1, len(spot))
+        self.assertIn("comptee comme fin de session", spot[0])
+        self.assertNotIn("ni comptees comme fin de session", spot[0])
 
     def test_window_keeps_only_the_sessions_ended_inside_it(self):
         self.write_transcript(_cut_with_cron())

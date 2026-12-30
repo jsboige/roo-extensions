@@ -1,7 +1,7 @@
 # Open-obligations — ce qu'une fin de session laisse en vol (#5336, organes 2 à 4)
 
 **Instruments :** `scripts/diagnostic/open-obligations.py` (organe 2) · `scripts/diagnostic/channel-trace.py` (organe 3) · `scripts/diagnostic/lost-work.py` (organe 4) · `scripts/diagnostic/obligations-report.py` (organe 5 — le câblage, pas un organe)
-**Tests :** `scripts/testing/python/test_open_obligations.py` (26) · `test_channel_trace.py` (18) · `test_lost_work.py` (21) · `test_obligations_report.py` (16) — 81 tests, fixtures synthétiques
+**Tests :** `scripts/testing/python/test_open_obligations.py` (26) · `test_channel_trace.py` (18) · `test_lost_work.py` (21) · `test_obligations_report.py` (18) — 83 tests, fixtures synthétiques
 **MAJ :** 2026-12-30 · **Section README :** `scripts/diagnostic/README.md` § `open-obligations.py`
 **Calibration :** [claudish#1668](https://github.com/jsboige/claudish/issues/1668) (close 28/12 18:22:28Z) — règles du 13/12 et les six addenda du 19/12
 
@@ -44,9 +44,12 @@ angles morts.
 ## Organe 2 — les obligations en vol
 
 - **Population** : les sessions de l'organe 1 dont la cause est `redemarrage` (une **coupe mesurée** :
-  un redémarrage attesté dans la fenêtre de boot) ou `inconnue` (une **fin dont la cause n'est pas
-  mesurée** — ce n'est **pas** une coupe), et `indeterminee` (**listées**, avec leur raison, ni
-  comptées comme fin de session ni abandonnées). Une
+  un redémarrage attesté dans la fenêtre de boot), `inconnue` (une **fin dont la cause n'est pas
+  mesurée** — ce n'est **pas** une coupe) ou `indeterminee` (une **fin illisible**). Une fin
+  `indeterminee` **est une fin de session** : l'organe 4 la compte dans `ends` et, à part, dans
+  `ends_unreadable` — jamais dans `cuts`. Ses obligations sont **listées** avec leur raison et
+  comptées ; elles ne reçoivent de verdict d'aucun organe (`indeterminees` : ni retrouvées, ni
+  perdues) et ne sont jamais abandonnées. Une
   `fermeture-propre` **n'est pas** une obligation : si elle portait une cadence, elle est comptée à
   part (hors population étalonnée) et l'angle mort le dit.
 - **Détection** : les appels `CronCreate` / `CronDelete` / `CronList` du transcript de la session. Une
@@ -190,15 +193,22 @@ La ligne affichée : `fins` (coupures mesurées, cause non mesurée, fin illisib
 La machine de l'OS est en majuscules et celle des métadonnées en minuscules : la lane est comparée
 **sans casse**.
 
-**Exit `0`** = la ligne de la lane a été mesurée · **`1`** = erreur d'usage : le dossier du rapport
-`--json` n'existe pas (dit **avant** la lecture, par le nom du dossier seul — la mesure du 30/12 :
-sans cette garde, les organes lisaient deux minutes, imprimaient la ligne, puis mouraient sur une
-traceback) · **`2`** = **rien n'a été
+**Exit `0`** = la ligne de la lane a été mesurée · **`1`** = erreur d'usage, **deux causes** :
+(a) le dossier du rapport `--json` n'existe pas — dit **avant** la lecture, par le nom du dossier
+seul (la mesure du 30/12 : sans cette garde, les organes lisaient deux minutes, imprimaient la
+ligne, puis mouraient sur une traceback), rien n'a été lu ; (b) le rapport `--json` n'a pas pu être
+écrit **après** la mesure (fichier refusé, disque plein) — dit sur stderr, jamais par une
+traceback, et la ligne mesurée reste affichée · **`2`** = **rien n'a été
 lu** (les trois organes n'ont rien produit : répertoire illisible, rapport amont absent ou
 malformé, instrument en panne) · **`3`** = la **lane est absente** de la fenêtre : les organes ont lu,
 aucune fin de session de cette lane n'y est. Les deux derniers sont **à dire tel quel**, jamais
 « rien en vol » — l'un dit que la mesure n'a pas abouti, l'autre que la lane n'a rien eu dans la
 fenêtre.
+
+**La ligne annonce la sortie que le script rend** (revue du 30/12 : elle annonçait `3`, puis
+l'écriture du `--json` échouait et le script rendait `1`). L'écriture du `--json` est tentée
+**d'abord**, la ligne est imprimée **ensuite** : une lane absente dont le rapport n'a pas pu
+s'écrire sort à `1`, et sa ligne dit `exit 1`.
 
 `/reprise` (§2 de `.claude/configs/commands/reprise.md`) appelle ce câblage **avant** la lecture
 manuelle des canaux : la ligne dit ce que les fins de session de la fenêtre ont laissé en vol et si

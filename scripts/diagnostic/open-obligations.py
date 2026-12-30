@@ -16,8 +16,10 @@ census is run again, or reused through ``--session-ends``:
                        session without a known cause, never called a cut. Obligations are
                        extracted and counted;
 * ``indeterminee``     the end cannot be read (twinned stored top, unreadable transcript ...).
-                       Obligations are extracted and LISTED with the reason, neither counted
-                       as an end nor dropped;
+                       It is still an end of session -- organ 4 counts it in ``ends``, apart,
+                       as ``ends_unreadable``, never as a cut. Its obligations are extracted,
+                       LISTED with the reason and counted, never dropped, never given a
+                       verdict;
 * ``fermeture-propre`` a clean closure. Outside the population the detector was calibrated
                        on: a recurring cron still armed there is counted in the blind spots,
                        not reported as an obligation.
@@ -478,9 +480,12 @@ def collect(args, now_epoch=None):
     listed_indeterminee = [line for line in obligations
                            if line["cause"] == session_ends.CAUSE_INDETERMINEE]
     if listed_indeterminee:
+        # The end is counted (organ 4: ``ends``, apart, as ``ends_unreadable``), never as a
+        # cut; the obligation is counted and gets no verdict -- never abandoned.
         blind_spots.append(
-            "%d obligation(s) liste(s) sur une fin indeterminee : ni comptees comme fin de "
-            "session, ni abandonnees" % len(listed_indeterminee))
+            "%d obligation(s) liste(s) sur une fin indeterminee : la fin est comptee comme fin "
+            "de session (illisible, jamais comme coupe) ; l'obligation est comptee, sans verdict "
+            "-- ni retrouvee, ni perdue, ni abandonnee" % len(listed_indeterminee))
 
     return {
         "organ": ORGAN,
