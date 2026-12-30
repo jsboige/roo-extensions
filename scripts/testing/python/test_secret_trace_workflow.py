@@ -493,6 +493,25 @@ class WorkflowTestCase(unittest.TestCase):
                                       "--manifest", self.tmp / "manifest.json")
         self.assertIn("-- caviardage non tente : tout fichier porteur a un octet NUL", out)
 
+    def test_the_root_may_be_one_transcript_and_its_neighbours_stay_untouched(self):
+        """`--claude-root <fichier>` lit ce fichier-la : il rendait 0 occurrence sans rien
+        lire. Avec `--apply`, seul ce fichier est reecrit - une session ouverte rangee
+        dans le meme dossier n'est ni lue ni touchee."""
+        wanted = self.write(self.traces / "a.jsonl", "cle=%s\n" % HEXISH)
+        other = self.write(self.traces / "b.jsonl", "cle=%s\n" % HEXISH)
+        before = other.read_bytes()
+        target = ("--secret-file", self.secret_file(HEXISH), "--surface", "traces",
+                  "--claude-root", wanted)
+        code, doc = self.run_json(*target)
+        self.assertEqual(code, 3, doc)
+        self.assertEqual(doc["surfaces"][0]["scanned"], 1)
+        self.assertEqual(doc["surfaces"][0]["hits"], [{"path": str(wanted), "count": 1}])
+        code, doc = self.run_json(*target, "--apply", "--manifest", self.tmp / "manifest.json")
+        self.assertEqual(code, 6, doc)          # ecrit, puis verifie par la meme recherche
+        self.assertTrue(doc["apply"]["verified"])
+        self.assertNotIn(HEXISH.encode("utf-8"), wanted.read_bytes())
+        self.assertEqual(other.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()
