@@ -19,6 +19,7 @@ Une ligne de prompt/règle qui cause un mauvais comportement : **la supprimer d'
 - **Langue :** User = français ; code/commits/docs = anglais OK ; INTERCOM = français.
 - **Scope workspace :** rester dans SON workspace ; ignorer les dispatchs d'autres workspaces.
 - **Infra d'un autre workspace : se demande, ne s'applique pas** — seul le propriétaire modifie `.env`/`docker-compose`/conteneur partagé ; ailleurs on **demande** sur son dashboard, même quand le geste paraît évident. **Une panne n'est pas une modification** : réparation **sans GO**, propriétaire prévenu au même cycle. Geste à **conséquences notables** (destructif, irréversible, arrêt définitif d'un service, engage un humain, dépense) : escalade `global` + `machine` + `crossPost`, jamais en question bloquante. **Coupure courte** : sans GO, annoncée avant, gêne mitigée.
+- **Partage de connexion mobile** (`scripts/monitoring/test-link-billed.ps1`) : pas de gros téléchargement (modèle, clone, image, Drive).
 - **Sécurité :** jamais de suppression sans preuve de préservation ; pas de secrets dans les commits ; préférer le réversible.
 
 ## Git
@@ -41,10 +42,6 @@ Avant de **commenter**, **reviewer**, **merger**, **dispatcher** ou **commencer 
 - **Tests + build** : `npx vitest run` / `npx jest --ci`, jamais `npm test` (le mode watch bloque) ; build + tests après tout changement de code ; jamais commiter du code cassé.
 - **Large persisted outputs** : `<50 KB` -> `Read` complet ; `50-500 KB` -> `Read` avec `offset`/`limit` ; `>500 KB` -> `Bash` + `head`/`grep`/`jq` ; jamais `Read` sur un fichier persisté énorme.
 - **Scratch d'agent** : jetables **d'abord** dans `<repo>/.tmp/`, sinon le scratchpad de session du harnais, sinon `%TEMP%` hors `claude/` ; jamais sous `~/.claude/` ni `%TEMP%\claude\`. Les sorties du harnais se **lisent** normalement ; une archive de préservation n'est pas du scratch. Nettoyage : fichiers **nommés**, sans `rm -rf` ; **exception Q27** (suppression récursive d'**un** dossier nommé, commande isolée, preuve écrite **avant** — arbre propre, HEAD sur origin, aucun lien sortant ; orphelin : archive 7z du non-régénérable d'abord —, absence mesurée après) : [Scratch d'agent](../../docs/harness/global-rules-detail.md#scratch-dagent--emplacement-et-nettoyage) ; jamais pour `git worktree remove --force` ni contre la garde racine-de-disque. Nettoyer de temps en temps `.tmp/` + scratchpad + `%TEMP%` ; chaque dépôt ignore `.tmp/`, `scratchpad_*`, `C:Users*` ; **jamais supprimer le workspace ni un parent**.
-
-## Harnais serré
-
-Deny `AskUserQuestion`/plan-mode, `mode: auto-approve`, `outputStyle: Proactive`, harnais maigre : zéro question bloquante, notebooks via MCP `jupyter-papermill` uniquement.
 
 ## Harness Amplification Control
 
@@ -123,7 +120,7 @@ Pas de mémoire entre sessions : écrire les apprentissages dans des fichiers av
 **Scope STRICT** : sessions **interactives**, rôle actif coordinateur OU worker dans un workflow multi-machine — PAS les workers/meta-analystes planifiés, sessions informationnelles, ad-hoc/debug, workspace single-machine, post-handoff documenté. Heuristique : « un cluster produit-il du travail dont je dois m'occuper au tour suivant ? » -> re-armer si OUI **et** interactive **et** rôle coord/worker.
 
 - **Crons/wakeups : armés et vérifiés par l'agent PRINCIPAL, jamais délégués** — un sub-agent n'a pas les tools de scheduling ; un sub-agent à qui il manque un tool s'arrête après une ou deux tentatives et **rapporte**, il ne cherche pas de substituts.
-- **Cadence** : `ScheduleWakeup` est borné à `[60, 3600]s` ; une cadence > 1 h est portée par `CronCreate`, **sans** `ScheduleWakeup` par-dessus ; session interactive NON-cron : `ScheduleWakeup(delaySeconds: 3540)`. Jitter : minute off-`:00`. Auto-régulation par cap 3-IDLE + override `[WAKE-CLAUDE]`, pas par timer adaptatif.
+- **Cadence** : `ScheduleWakeup` est borné à `[60, 3600]s` ; une cadence > 1 h est portée par `CronCreate`, **sans** `ScheduleWakeup` par-dessus ; session interactive NON-cron : `ScheduleWakeup(delaySeconds: 3540)`. Jitter : minute off-`:00`. **Lane bloquée par une cause extérieure** : elle espace ses réveils (30 min -> 6 h), puis reprend son rythme. Urgence : `[WAKE-CLAUDE]`.
 - **Le cron d'une session interactive se ré-arme DANS la session** (`CronCreate`), jamais par une tâche planifiée qui relance `claude` sur la même lane ; un worker planifié garde sa tâche, sans cron de session par-dessus.
 
 ## Split-Brain — un cron double, un seul siège

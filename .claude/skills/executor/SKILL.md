@@ -171,7 +171,7 @@ CronCreate(cron: "<minute heures du poste> * * *", prompt: "/executor", recurrin
 ```
 
 - **L'asymetrie coordinateur / executeurs est l'etat voulu** — ne pas realigner. Historique : [`coordinator-cadence-history.md`](../../../docs/harness/reference/coordinator-cadence-history.md), [`executor-skill-detailed.md`](../../../docs/harness/reference/executor-skill-detailed.md).
-- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster par timer adaptatif** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles, 1,5 jour avant AUTO-STOP.
+- **Bar de production** : la cadence se merite par un travail substantiel, PAS par defaut. **NE PAS ajuster selon la charge percue** — auto-regulation via AUTO-STOP cap #2185 + `[WAKE-CLAUDE]`. **Cap 3-IDLE** → 3 cycles, 1,5 jour avant AUTO-STOP.
 - **Override urgent : `[WAKE-CLAUDE]`** route `machine:workspace` (debut de ligne, dashboard append). **NE PAS** ajouter un `ScheduleWakeup` par-dessus.
 
 ### Inactivity Cap (#2185)
