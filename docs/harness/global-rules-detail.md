@@ -74,7 +74,8 @@ Mandat user 2026-05-19 (incident R67/R68 sur ai-01) : « dans le cadre d'une tâ
 - **Coordinateur piloté par cron** : `CronCreate("<minute off-:00> */<N> * * *", "/coordinate")` (job session-only, auto-expire 7 j). **NE PAS re-armer un `ScheduleWakeup` par-dessus** — cela ré-introduirait un cycle plus court que la cadence décidée.
 - **Sessions interactives coord/worker NON pilotées par cron** : `ScheduleWakeup(delaySeconds: 3540, …)` à chaque fin de turn pour ne pas rompre le ping-pong. C'est le **plafond technique**, pas un mandat de cadence horaire.
 - **Jitter** : minute off-`:00` (ex. 3540 s = 59 min) pour éviter que tous les agents frappent l'API à la même seconde.
-- **Auto-régulation** via cap 3-IDLE (#2185, par exécutant) + override urgent `[WAKE-CLAUDE]` routé `machine:workspace` (début de ligne sur un append dashboard). **PAS** via timer adaptatif — ne pas faire varier l'intervalle « selon la charge perçue ».
+- **Auto-régulation** via cap 3-IDLE (#2185, par exécutant) + override urgent `[WAKE-CLAUDE]` routé `machine:workspace` (début de ligne sur un append dashboard). Ne pas faire varier l'intervalle « selon la charge perçue ».
+- **Lane bloquée par une cause extérieure** (quota, lien coupé, service d'un autre) — validé par le user le 29/12/2026 ([#5869](https://github.com/jsboige/roo-extensions/issues/5869)) : elle espace elle-même ses réveils, par exemple de 30 min à 6 h, et reprend son rythme dès que la cause est levée. La cause et l'heure du prochain réveil sont écrites sur son dashboard `workspace`. Une lane CoursIA **sans travail** n'est pas dans ce cas : elle prévient d'abord le secrétariat, qui remplit sa file.
 
 ### Scope STRICT — quand la règle s'applique
 
@@ -370,6 +371,12 @@ Un hôte MCP (process VS Code / session Claude Code longue durée) charge `build
 - po-2024 (c.14, confirmé firsthand : build stale 48 min après bump → rebuild → 12 422 tests verts ; puis signature `-32603 "no export named"` avec build fresh = couche hôte) · web1 (c.82 : mode hôte mémoire nommé « distinct failure mode ») · po-2026 (c.24 : signal initial du stale build). Promotion T5→T1 #2368 : la leçon survit au changement de machine — elle décrit le harnais (process hôte + build), pas une machine.
 
 ---
+
+## Partage de connexion mobile — pas de gros téléchargement
+
+Règle validée par le user le 29/12/2026. Sur le partage de connexion d'un téléphone, chaque gigaoctet se paie : une lane n'y lance aucun gros téléchargement (modèle, clone, image Docker, fichier Drive). Elle attend le retour d'une connexion fixe et prend une autre tâche.
+
+L'organe qui répond, depuis un checkout roo-extensions : `powershell -File scripts/monitoring/test-link-billed.ps1` — `UNBILLED` (exit 0), `BILLED` (exit 3), `UNKNOWN` (exit 4, à traiter comme facturé). Un `BILLED` se re-mesure avant le téléchargement suivant : le lien change sans prévenir. La surveillance du volume déjà consommé est un autre organe : [`metered-link-watch.md`](reference/metered-link-watch.md).
 
 ## Infra d'un autre workspace — demander, pas appliquer
 
@@ -764,7 +771,7 @@ La couche globale (`user-global-claude.md` + les 5 règles de `.claude/configs/r
 - **Consolider ≠ Archiver** — provenance retirée : « Session 101 : 8+ scripts perdus ».
 - **Signature de lane** — date retirée : « (17/11) ».
 - **Tool Discipline** — pointeur vers la « matrice de sélection » retiré (elle vit plus haut dans ce fichier : [File Writing — matrice de sélection](#file-writing--matrice-de-sélection)) ; provenances retirées : « #1340 » (large persisted outputs), « #4243 » (attente d'approbation silencieuse en bypass), « 11/10 » (scratch v3) ; le fichier de règle `rules/shell-composite-discipline.md` porte la même règle que le bullet « Bash composé ».
-- **Harnais serré** — passe 2 : `rules/harnais-tightening.md` §1 est réduit à un renvoi vers « User Arbitration », §3 tient en une ligne ; le développement des trois conséquences vit dans la règle déployée et plus haut : [Harnais serré (15/09, #3657)](#harnais-serré-1509-3657--compléments-relocalisés-2368-round-2).
+- **Harnais serré** — section retirée de la couche globale le 30/12 : elle répétait `rules/harnais-tightening.md`, chargé dans les mêmes sessions. Ce qu'elle seule portait : `mode: auto-approve` et `outputStyle: Proactive`. Passe 2 : `rules/harnais-tightening.md` §1 est réduit à un renvoi vers « User Arbitration », §3 tient en une ligne ; le développement des trois conséquences vit dans la règle déployée et plus haut : [Harnais serré (15/09, #3657)](#harnais-serré-1509-3657--compléments-relocalisés-2368-round-2).
 - **Harness Amplification Control** — provenances retirées : « 15/09, #3657 », « #3647 » ; développements dans [la section du même nom](#harness-amplification-control).
 - **User Arbitration** — provenance retirée : « directive 17/11, #4821 » (item 7, consolidation au global). Les éléments #4196 (vue mutualisée) et 09/10 sont plus haut : [Vue mutualisée fin de session](#vue-mutualisée-fin-de-session-4196-forme-a--arbitrage-user-1410).
 - **Réponses intermédiaires** — anti-patterns retirés : « tout garder pour le message final » ; « présenter une croyance initiale comme une conclusion vérifiée ». Détail retiré : la conclusion réitérée est « portée par la mémoire de reprise ».
