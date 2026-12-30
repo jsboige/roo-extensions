@@ -2,13 +2,15 @@
 .SYNOPSIS
     Automatise le bootstrap des inventaires RooSync sur toutes les machines
 .DESCRIPTION
-    Vérifie l'existence des inventaires et les génère/régénère si nécessaire
+    Vérifie l'existence des inventaires et les génère/régénère si nécessaire, puis
+    publie l'instantané masqué des réglages Claude Code du siège (jsboige/claudish#1136).
+    Sortie 1 si l'un des deux n'est pas à jour à la fin.
 .PARAMETER SharedStatePath
     Chemin vers le dossier .shared-state RooSync (défaut: depuis ROOSYNC_SHARED_PATH)
 .PARAMETER Force
-    Force la régénération même si l'inventaire existe
+    Force la régénération de l'inventaire et la publication des réglages
 .PARAMETER MaxAge
-    Âge maximum de l'inventaire en heures avant régénération (défaut: 24h)
+    Âge maximum en heures, de l'inventaire et de l'instantané des réglages (défaut: 24h)
 .EXAMPLE
     .\Bootstrap-AllInventories.ps1
 .EXAMPLE
@@ -60,6 +62,9 @@ $GetInventoryScript = Join-Path $PSScriptRoot "Get-MachineInventory.ps1"
 # depuis la racine du dépôt — ce script vit dans <repo>/scripts/inventory.
 $RepoRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $SaveInventoryScript = Join-Path $RepoRoot "mcps\internal\servers\roo-state-manager\scripts\rsm-inventory-save.mjs"
+
+# jsboige/claudish#1136 : même passage quotidien, sans modèle ni nouvelle tâche.
+$PublishSettingsScript = Join-Path $RepoRoot "mcps\internal\servers\roo-state-manager\scripts\rsm-claude-settings-publish.mjs"
 
 # Vérifier que Get-MachineInventory.ps1 existe
 if (-not (Test-Path $GetInventoryScript)) {
@@ -178,6 +183,36 @@ function Invoke-InventoryGeneration {
     }
 }
 
+function Publish-ClaudeSettings {
+    # Indépendant de l'inventaire : l'un à jour ne dit rien de l'autre. Le CLI
+    # masque, publie et relit ; il ne fait rien si l'instantané a moins de -MaxAge.
+    Write-Host "`n  Réglages Claude Code du siège..." -ForegroundColor Yellow
+    if (-not (Test-Path $PublishSettingsScript)) {
+        Write-Host "  ❌ CLI RSM introuvable: $PublishSettingsScript (sous-module en retard ?)" -ForegroundColor Red
+        return $false
+    }
+    $publishArgs = @('--max-age-hours', $MaxAge)
+    if ($Force) { $publishArgs += '--force' }
+    try {
+        # Le service mêle son journal aux deux sorties : on garde le verdict et les erreurs.
+        # PowerShell 5.1 lève sur une ligne de stderr redirigée quand la préférence est Stop.
+        $ErrorActionPreference = 'Continue'
+        $output = & node $PublishSettingsScript @publishArgs 2>&1
+        $publishExit = $LASTEXITCODE
+        $output | ForEach-Object { "$_" } | Where-Object { $_ -match '^(\{"ok":|ERROR: )' } |
+            ForEach-Object { Write-Host "    $_" -ForegroundColor Gray }
+        if ($publishExit -eq 0) {
+            Write-Host "  ✅ Réglages du siège à jour" -ForegroundColor Green
+            return $true
+        }
+        Write-Host "  ❌ Réglages non publiés (exit $publishExit)" -ForegroundColor Red
+    }
+    catch {
+        Write-Host "  ❌ Erreur publication des réglages: $($_.Exception.Message)" -ForegroundColor Red
+    }
+    return $false
+}
+
 # ========================================
 # TRAITEMENT PRINCIPAL
 # ========================================
@@ -247,13 +282,7 @@ if ($needsGeneration) {
         Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
     }
 
-    if ($success) {
-        Write-Host "`n✅ Bootstrap complété avec succès" -ForegroundColor Green
-        exit 0
-    } else {
-        Write-Host "`n❌ Bootstrap échoué" -ForegroundColor Red
-        exit 1
-    }
+    if (-not $success) { Write-Host "`n❌ Inventaire non publié" -ForegroundColor Red }
 }
 else {
     $inventoryPath = Join-Path $InventoriesDir "$MachineId.json"
@@ -262,6 +291,13 @@ else {
     Write-Host "  ✅ Inventaire valide existant" -ForegroundColor Green
     Write-Host "  Chemin: $inventoryPath" -ForegroundColor Gray
     Write-Host "  Âge: $([Math]::Round($fileAge.TotalHours, 1)) heures" -ForegroundColor Gray
-    Write-Host "`n✅ Aucune action nécessaire" -ForegroundColor Green
+    $success = $true
+}
+
+$settingsOk = Publish-ClaudeSettings
+if ($success -and $settingsOk) {
+    Write-Host "`n✅ Bootstrap complété avec succès" -ForegroundColor Green
     exit 0
 }
+Write-Host "`n❌ Bootstrap échoué" -ForegroundColor Red
+exit 1
