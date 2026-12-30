@@ -499,6 +499,9 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
 '@
         [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir 'scripts\rsm-dashboard-append.mjs'), $helperJs, [System.Text.UTF8Encoding]::new($false))
 
+        $refreshJs = "console.log(process.env.FAKE_REFRESH_LINE || 'ws-refresh disabled'); process.exitCode = Number(process.env.FAKE_REFRESH_EXIT || '0');"
+        [System.IO.File]::WriteAllText((Join-Path $script:fxServerDir 'scripts\probe-ws-refresh.mjs'), $refreshJs, [System.Text.UTF8Encoding]::new($false))
+
         function script:Invoke-HealthcheckTick {
             param([string]$Mode, [int]$ToolCallTimeoutSec, [string]$Name, [switch]$WithoutWrapper, [string]$StateFile)
             if ($WithoutWrapper) {
@@ -550,6 +553,42 @@ process.exit(Number(process.env.PROBE_HELPER_EXIT || '0'));
         foreach ($name in 'FAKE_RSM_MODE', 'FAKE_RSM_WITNESS', 'PROBE_WITNESS', 'PROBE_HELPER_EXIT') {
             [Environment]::SetEnvironmentVariable($name, $null, 'Process')
         }
+    }
+
+    It "manual mode prioritizes a failed layer over undetermined ws-refresh" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        try {
+            $env:FAKE_REFRESH_LINE = 'ws-refresh incomplete-config'
+            $env:FAKE_REFRESH_EXIT = '3'
+            Rename-Item -LiteralPath $script:fxWrapperPath -NewName 'mcp-wrapper.cjs.aside'
+            $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $script:fxScriptDir 'mcp-chain-healthcheck.ps1') -SkipE2E 2>&1 | Out-String
+            $LASTEXITCODE | Should -Be 1 -Because $out
+            $out | Should -Match 'layer\(s\) failed'
+        } finally {
+            Rename-Item -LiteralPath "$($script:fxWrapperPath).aside" -NewName 'mcp-wrapper.cjs'
+            Remove-Item Env:FAKE_REFRESH_LINE, Env:FAKE_REFRESH_EXIT -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "ws-refresh exit 2 makes the tick RED and carries the probe line" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        try {
+            $env:FAKE_REFRESH_LINE = 'ws-refresh no-lease'
+            $env:FAKE_REFRESH_EXIT = '2'
+            $tick = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'refresh-red' -StateFile (Join-Path $TestDrive 'refresh-red.json')
+            $tick.ExitCode | Should -Be 1
+            $tick.State.status | Should -Be 'RED'
+            $tick.Seen.read | Should -Match 'ws-refresh no-lease'
+        } finally { Remove-Item Env:FAKE_REFRESH_LINE, Env:FAKE_REFRESH_EXIT -ErrorAction SilentlyContinue }
+    }
+
+    It "ws-refresh exit 3 makes the tick undetermined rather than green" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
+        try {
+            $env:FAKE_REFRESH_LINE = 'ws-refresh incomplete-config'
+            $env:FAKE_REFRESH_EXIT = '3'
+            $tick = Invoke-HealthcheckTick -Mode 'answer' -ToolCallTimeoutSec 30 -Name 'refresh-unknown' -StateFile (Join-Path $TestDrive 'refresh-unknown.json')
+            $tick.ExitCode | Should -Be 3
+            $tick.State.status | Should -Be 'UNDETERMINED'
+            $tick.Seen.read | Should -Match 'ws-refresh incomplete-config'
+        } finally { Remove-Item Env:FAKE_REFRESH_LINE, Env:FAKE_REFRESH_EXIT -ErrorAction SilentlyContinue }
     }
 
     It "Le serveur repond a l'appel d'outil : tick GREEN, exit 0, la couche 1b compte parmi les couches OK" -Skip:(-not $nodeAtDiscovery -or $env:OS -ne 'Windows_NT' -or $hostOfBusAtDiscovery) {
