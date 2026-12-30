@@ -5732,7 +5732,7 @@ def _utc_iso(epoch):
 def read_seat_lock(path):
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     try:
         data = json.loads(raw)
@@ -6051,7 +6051,7 @@ def read_seat_pass(path):
     """Le resultat de passe stocke (dict) ou None — absent, illisible, altere."""
     try:
         raw = Path(path).read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     try:
         data = json.loads(raw)

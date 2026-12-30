@@ -135,6 +135,11 @@ class MemoLocationAndFile(_SeatCase):
         self.assertEqual([p.name for p in path.parent.iterdir()],
                          [path.name])
 
+    def test_invalid_utf8_pass_is_unreadable(self):
+        path = self.root / "invalid-pass.json"
+        path.write_bytes(b"\xffinvalid")
+        self.assertIsNone(cde.read_seat_pass(path))
+
     def test_usable_window_is_24_hours_and_same_seat(self):
         now = time.time()
         self.assertTrue(cde.seat_pass_usable(record(measured_epoch=now - 60),
