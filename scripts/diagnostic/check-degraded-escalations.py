@@ -79,6 +79,12 @@ Usage :
                                                                #  ORGAN_ENV_FILE (process, puis registre
                                                                #  HKCU\\Environment) / ~/.roo-state-manager/
                                                                #  stall-detector.env — #4901)
+    python check-degraded-escalations.py --author myia-po-2028:roo-extensions
+                                                               # lane qui a fait la passe ET signe la
+                                                               # sonnerie : ARGUMENT EXPLICITE, jamais
+                                                               # deduit du repertoire courant (#5232)
+    python check-degraded-escalations.py --force                # passe neuve, meme si une passe complete
+                                                               # du siege date de moins de 24 h (#5232)
     python check-degraded-escalations.py --cycles 2 --cycle-hours 12
     python check-degraded-escalations.py --json
     python check-degraded-escalations.py --ring                # poste ASK-USER sur le dashboard global :
@@ -91,6 +97,17 @@ Usage :
     python check-degraded-escalations.py --dashboard-file <copie.md>   # rejeu hors store
     python check-degraded-escalations.py --env-file <chemin>   # autre fichier CLE=valeur (vide = aucun)
     python check-degraded-escalations.py --selftest
+
+#5232 (volet seat-pass) — une passe complete par siege et par 24 h. L'organe
+retient le resultat de la derniere passe COMPLETE (magasin PG, aucun --lane, aucune
+erreur) dans un fichier a cote de son verrou de siege. Une passe demandee moins de
+24 h apres rend ce resultat SANS lire le magasin : en-tete, pied de sortie et ligne
+stderr disent l'heure de la mesure, la lane qui l'a faite et le code de sortie —
+un resultat en memoire ne passe jamais pour une mesure du moment. `--force` refait
+une passe neuve (coordinateur, ou apres une reparation). `--ring` n'est servi par
+la memoire que si la passe stockee a deja traite la sonnerie ; sinon la passe est
+refaite. Le rejeu, le filtre et une mesure degradee ne lisent ni n'ecrivent cette
+memoire.
 
 Plafond dit explicitement : l'organe ne voit que les escalades **postees**. Une
 lane qui n'escalade pas reste invisible — c'est pourquoi le mandat exige
@@ -4051,38 +4068,42 @@ def _stalls_module():
     return module
 
 
-def ring_author(cwd=None):
-    """La lane qui lance l'organe, comme auteur de sa sonnerie (#5041).
+def parse_ring_author(value):
+    """`machine:workspace` (ou `machine|workspace`) explicite -> auteur.
 
-    Sans auteur, l'append prend l'identite par defaut de l'HOTE RSM qui sert
-    l'appel : 355 des 363 sonneries d'un mois etaient estampillees
-    `myia-ai-01|roo-extensions`, y compris deux postees alors que cette lane
-    n'avait aucune session. Le recensement ne pouvait pas dire qui sonne.
-
-    Machine : `COMPUTERNAME` (ou `HOSTNAME`), en minuscules comme les lanes
-    des dashboards. Workspace : le nom du checkout principal du depot du cwd
-    -- un worktree n'est pas un workspace (#4122), la regle est celle du
-    detecteur de stalls, qui l'a apprise sur des cas reels.
-
-    Rend `None` quand l'un des deux manque (pas de nom de machine, cwd hors
-    de tout depot git, git inutilisable) : la sonnerie repart alors sous
-    l'estampille par defaut de l'hote et l'organe le DIT -- il n'invente pas
-    une identite.
+    Rend `{"machineId", "workspace"}` ou `None` si la valeur est vide ou n'a
+    pas la forme machine:workspace. Machine en minuscules (comme les lanes des
+    dashboards) ; workspace garde tel quel (un espace = chemin est normalise
+    par le serveur a l'ecriture, ms#2491).
     """
-    machine = (os.environ.get("COMPUTERNAME")
-               or os.environ.get("HOSTNAME") or "").strip().lower()
-    if not machine:
+    text = str(value or "").strip()
+    if not text:
         return None
-    # Toute panne de la resolution (depot illisible, HOME irresoluble sous
-    # environnement vide, module du detecteur illisible) laisse l'auteur
-    # absent : elle ne doit jamais empecher la sonnerie elle-meme.
-    try:
-        workspace = _stalls_module()._git_main_checkout_name(cwd or os.getcwd())
-    except Exception:  # noqa: BLE001 - voir ci-dessus
-        workspace = None
+    if "|" in text:
+        machine, workspace = text.split("|", 1)
+    elif ":" in text:
+        machine, workspace = text.split(":", 1)
+    else:
+        return None
+    machine = machine.strip().lower()
+    workspace = workspace.strip()
     if not machine or not workspace:
         return None
     return {"machineId": machine, "workspace": workspace}
+
+
+def ring_author(author=None, lane=None):
+    """La lane qui signe la sonnerie, prise dans un ARGUMENT EXPLICITE (#5232 seat-pass).
+
+    `--author machine:workspace` d'abord, sinon la valeur de `--lane
+    machine:workspace` (le passage filtre est la lane qui sonne) : la lane qui
+    a fait la passe signe sa propre sonnerie. JAMAIS deduite du repertoire
+    courant -- jusqu'au 29/12 ring_author() lisait `os.getcwd()` et une passe
+    de la lane Maintenance d'ai-01 a ete estampillee `myia-ai-01|roo-extensions`
+    (mesure du 28/12 00:17Z). Sans argument explicite, rend `None` : la
+    sonnerie part sous l'estampille par defaut de l'hote et l'organe le DIT.
+    """
+    return parse_ring_author(author) or parse_ring_author(lane)
 
 
 # #4672 : le fichier d'environnement deploye par le lanceur compagnon
@@ -5689,10 +5710,18 @@ def seat_lock_dir():
     return Path.home() / ".roo-state-manager" / "locks"
 
 
-def seat_lock_path(seat=None):
+def _seat_slug(seat=None):
     seat = seat or _seat_id()
-    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", seat).strip("_") or "seat"
-    return seat_lock_dir() / f"check-degraded-escalations.{safe}.lock"
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", seat).strip("_") or "seat"
+
+
+def seat_lock_path(seat=None):
+    return seat_lock_dir() / f"check-degraded-escalations.{_seat_slug(seat)}.lock"
+
+
+def seat_pass_path(seat=None):
+    """Le resultat de la derniere passe COMPLETE du siege, a cote de son verrou (#5232 seat-pass)."""
+    return seat_lock_dir() / f"check-degraded-escalations.{_seat_slug(seat)}.last-pass.json"
 
 
 def _utc_iso(epoch):
@@ -5986,6 +6015,190 @@ def _format_lock_holder(holder, age_s):
             f", {holder.get('interpreter')}")
 
 
+# ---------------------------------------------------------------------------
+# #5232 (volet seat-pass) — une seule passe COMPLETE par siege et par 24 h.
+#
+# Proposition myia-ai-01:claudish du 29/12 00:41Z : dix lanes d'un meme siege
+# refaisaient la meme lecture du magasin a chaque cycle, et la sonnerie
+# pouvait partir deux fois sous deux noms d'auteur. L'organe retient donc,
+# A COTE de son verrou de siege, le resultat de la derniere passe complete
+# (magasin PG, aucun filtre --lane, aucune erreur) :
+#   - une passe demandee moins de 24 h apres rend le resultat stocke, avec
+#     l'heure de sa mesure, la lane qui l'a faite et le code de sortie de CE
+#     resultat — sans lire le magasin et sans prendre le verrou ; en-tete,
+#     pied de sortie et ligne stderr le DISENT : un resultat en memoire ne
+#     doit jamais passer pour une mesure du moment ;
+#   - `--force` fait une passe neuve (coordinateur, ou apres une reparation) ;
+#   - une passe filtree (`--lane`), un rejeu (`--dashboard-file`, `--now`) ou
+#     une passe qui n'a pas lu le magasin (miroir, mesure degradee, erreurs)
+#     n'est pas une passe complete : elle ne lit ni n'ecrit cette memoire ;
+#   - la sonnerie (`--ring`) n'est servie par la memoire que si la passe
+#     stockee l'a deja traitee (resultat posted / deduplicated / muted, ou
+#     sortie differente de 2 : rien a sonner) ; sinon la passe est refaite,
+#     pour que la sonnerie du jour parte une fois, signee de la lane qui a
+#     fait la passe (`--author`, sinon `--lane` — jamais le repertoire courant) ;
+#   - `--no-lock` / ORGAN_LOCK=0 desactivent aussi la memoire : porte de
+#     sortie d'urgence de la passe, pas un second regime.
+# ---------------------------------------------------------------------------
+PASS_MEMO_SCHEMA = 1
+PASS_MEMO_TTL_S = 24 * 3600.0
+PASS_MEMO_EXITS = (0, 2, 3)
+PASS_MEMO_FUTURE_TOLERANCE_S = 300.0
+PASS_MEMO_RING_DONE = ("posted", "deduplicated", "muted")
+
+
+def read_seat_pass(path):
+    """Le resultat de passe stocke (dict) ou None — absent, illisible, altere."""
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_seat_pass(path, record):
+    """Ecrit le resultat de passe, atomiquement (fichier temporaire puis os.replace).
+
+    Rend True si ecrit ; un echec n'interrompt jamais la passe qui vient de finir —
+    la passe reste valide, les lanes du siege referont simplement une passe.
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + f".tmp.{os.getpid()}")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        os.replace(str(tmp), str(path))
+        return True
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return False
+
+
+def seat_pass_usable(record, now_epoch=None):
+    """Le resultat stocke est-il servable : meme siege, moins de 24 h, sortie 0/2/3."""
+    if not isinstance(record, dict) or record.get("schema") != PASS_MEMO_SCHEMA:
+        return False
+    if record.get("seat") != _seat_id():
+        return False
+    if record.get("exit") not in PASS_MEMO_EXITS:
+        return False
+    epoch = record.get("measured_epoch")
+    if isinstance(epoch, bool) or not isinstance(epoch, (int, float)):
+        return False
+    if (not isinstance(record.get("text"), str)
+            or not isinstance(record.get("json"), dict)):
+        return False
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    age = now_epoch - float(epoch)
+    return (-PASS_MEMO_FUTURE_TOLERANCE_S <= age < PASS_MEMO_TTL_S)
+
+
+def _human_age(seconds):
+    seconds = max(0.0, float(seconds))
+    if seconds < 90:
+        return f"il y a {seconds:.0f} s"
+    if seconds < 5400:
+        return f"il y a {seconds / 60:.0f} min"
+    return f"il y a {seconds / 3600:.1f} h"
+
+
+def seat_pass_ring_satisfied(record, want_ring):
+    """La passe stockee a-t-elle deja traite la sonnerie demandee ?
+
+    Sans `--ring`, oui. Avec `--ring` : oui si rien n'etait a sonner (sortie
+    autre que 2) ou si la passe stockee a sonne (posted / deduplicated /
+    muted) ; non si elle n'avait pas sonne (ou la sonnerie n'est pas partie) —
+    l'appelant refait alors une passe neuve, signee.
+    """
+    if not want_ring:
+        return True
+    if record.get("exit") != 2:
+        return True
+    ring = record.get("ring") if isinstance(record.get("ring"), dict) else {}
+    return ring.get("outcome") in PASS_MEMO_RING_DONE
+
+
+def serve_stored_pass(record, *, want_ring=False, as_json=False,
+                      now_epoch=None, out=None, err=None):
+    """Rend le resultat stocke, signale comme une mesure ANTERIEURE (#5232 seat-pass).
+
+    Rend le code de sortie du resultat stocke ; `None` si la sonnerie demandee
+    n'y est pas deja satisfaite (l'appelant refait alors une passe neuve).
+    L'heure de la mesure et la lane qui l'a faite figurent dans l'en-tete, dans
+    le pied de sortie et sur stderr (et dans `memo` en JSON) : jamais presentees
+    comme une lecture du moment.
+    """
+    if not seat_pass_ring_satisfied(record, want_ring):
+        return None
+    out = sys.stdout if out is None else out
+    err = sys.stderr if err is None else err
+    now_epoch = time.time() if now_epoch is None else now_epoch
+    exit_code = int(record.get("exit"))
+    age = now_epoch - float(record.get("measured_epoch"))
+    measured_at = record.get("measured_at")
+    lane = record.get("lane") or "(lane non declaree)"
+    ring = record.get("ring") if isinstance(record.get("ring"), dict) else {}
+    note = (f"mesure du {measured_at} par {lane} ({_human_age(age)}), sortie "
+            f"{exit_code} — PAS une mesure du moment ; passe neuve : --force")
+    if as_json:
+        payload = dict(record.get("json") or {})
+        payload["memo"] = {
+            "served": "stored",
+            "measured_at": measured_at,
+            "measured_lane": record.get("lane"),
+            "seat": record.get("seat"),
+            "exit": exit_code,
+            "age_s": round(age, 1),
+            "ring": ring,
+            "note": ("resultat en memoire — " + note),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2), file=out, flush=True)
+    else:
+        print(f"[organ] RESULTAT EN MEMOIRE — {note}", file=out)
+        text = record.get("text") or ""
+        print(text, end="" if text.endswith("\n") else "\n", file=out)
+        print(f"[organ] fin — RESULTAT EN MEMOIRE, mesure du {measured_at} par "
+              f"{lane}, sortie {exit_code} — pas une mesure du moment", file=out,
+              flush=True)
+    print(f"organ: resultat en memoire (mesure du {measured_at} par {lane}, "
+          f"sortie {exit_code}) — pas une mesure du moment ; --force pour une "
+          f"passe neuve", file=err)
+    if want_ring:
+        detail = ring.get("outcome") or "sortie differente de 2"
+        print(f"ring: la sonnerie de cette passe est deja traitee (passe en "
+              f"memoire : {detail}) — aucune nouvelle sonnerie", file=err)
+    return exit_code
+
+
+def default_measurement_options(args):
+    """Ne partager que les mesures effectuees avec les parametres standards."""
+    defaults = {
+        "cycles": DEFAULT_CYCLES,
+        "cycle_hours": DEFAULT_CYCLE_HOURS,
+        "archive_window_hours": DEFAULT_ARCHIVE_WINDOW_HOURS,
+        "archive_time_budget": DEFAULT_ARCHIVE_TIME_BUDGET_S,
+        "archive_hard_ceiling": DEFAULT_ARCHIVE_HARD_CEILING_S,
+        "second_retry_budget": STORE_SECOND_RETRY_BUDGET_S,
+        "dashboard_dir": None,
+    }
+    return all(getattr(args, name, default) == default
+               for name, default in defaults.items())
+
+
+def pass_memo_eligible(args, source, degraded_source, errors, lane_target):
+    """La passe en cours est-elle une passe COMPLETE du siege, a retenir (#5232 seat-pass) ?"""
+    return (source == "store" and not degraded_source and not errors
+            and lane_target is None and args.now is None and not args.no_lock
+            and default_measurement_options(args))
+
+
 def _peek_lock_args(argv):
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--dashboard-file", action="append", default=None)
@@ -5994,6 +6207,17 @@ def _peek_lock_args(argv):
     parser.add_argument("--ring", action="store_true")
     parser.add_argument("--no-lock", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--lane", default=None)
+    parser.add_argument("--now", default=None)
+    parser.add_argument("--author", default=None)
+    parser.add_argument("--cycles", type=float, default=DEFAULT_CYCLES)
+    parser.add_argument("--cycle-hours", type=float, default=DEFAULT_CYCLE_HOURS)
+    parser.add_argument("--archive-window-hours", type=float, default=DEFAULT_ARCHIVE_WINDOW_HOURS)
+    parser.add_argument("--archive-time-budget", type=float, default=DEFAULT_ARCHIVE_TIME_BUDGET_S)
+    parser.add_argument("--archive-hard-ceiling", type=float, default=DEFAULT_ARCHIVE_HARD_CEILING_S)
+    parser.add_argument("--second-retry-budget", type=float, default=STORE_SECOND_RETRY_BUDGET_S)
+    parser.add_argument("--dashboard-dir", default=None)
     parser.add_argument("--lock-lease", type=float, default=DEFAULT_LOCK_LEASE_S)
     parser.add_argument("--lock-wait", type=float, default=0.0)
     ns, _ = parser.parse_known_args(argv)
@@ -6016,6 +6240,20 @@ def run_cli(argv=None):
     if (peek.selftest or peek.dashboard_file or peek.no_lock
             or peek.help or not lock_enabled()):
         return main(argv)
+    # #5232 (seat-pass) : la memoire du siege se lit AVANT le verrou — un
+    # resultat stocke se rend sans rien mesurer, donc sans rien serialiser.
+    # `--force` refait une passe ; `--lane` et `--now` ne sont pas des passes
+    # completes ; un `--author` explicite mais mal forme passe par `main`, qui
+    # le refuse en 1 (erreur d'instrument, jamais un repli silencieux).
+    if (not peek.force and peek.lane is None and peek.now is None
+            and default_measurement_options(peek)
+            and (peek.author is None or parse_ring_author(peek.author))):
+        record = read_seat_pass(seat_pass_path())
+        if seat_pass_usable(record):
+            served = serve_stored_pass(record, want_ring=peek.ring,
+                                       as_json=peek.json)
+            if served is not None:
+                return served
     path = seat_lock_path()
     token, status = acquire_seat_lock(
         path, ring=peek.ring, lease_s=max(0.0, peek.lock_lease),
@@ -6119,6 +6357,18 @@ def main(argv=None):
                              "resume « a part » (il appartient a la passe de "
                              "flotte, sans --lane) ; sans l'option, rien ne "
                              "change")
+    parser.add_argument("--author", default=None, metavar="machine:workspace",
+                        help="lane qui a fait la passe ET qui signe la sonnerie "
+                             "--ring (#5232 seat-pass) ; prise d'un ARGUMENT "
+                             "EXPLICITE, jamais deduite du repertoire courant ; a "
+                             "defaut, la valeur de --lane. Ex. "
+                             "myia-po-2028:roo-extensions. Sans elle, la sonnerie "
+                             "part sous l'estampille par defaut de l'hote et "
+                             "l'organe le dit (WARNING)")
+    parser.add_argument("--force", action="store_true",
+                        help="refait une passe neuve meme si une passe complete du "
+                             "siege date de moins de 24 h (#5232 seat-pass) ; pour "
+                             "le coordinateur et apres une reparation")
     parser.add_argument("--ring", action="store_true",
                         help="poste la sonnerie ASK-USER sur le dashboard GLOBAL "
                              "(bearer : --ring-bearer, MCP_PROXY_BEARER, puis "
@@ -6187,6 +6437,14 @@ def main(argv=None):
     args.ring_write_timeout = usable_bound(args.ring_write_timeout,
                                            DEFAULT_RING_WRITE_TIMEOUT_S,
                                            "--ring-write-timeout")
+    # #5232 seat-pass : un `--author` explicite mais mal forme est une erreur
+    # d'instrument — refuse AVANT toute lecture, jamais un repli silencieux
+    # sur l'estampille de l'hote.
+    if args.author is not None and parse_ring_author(args.author) is None:
+        print("ERROR: --author invalide — attendu machine:workspace (ex. "
+              "myia-po-2028:roo-extensions) ; aucune passe, aucune sonnerie",
+              file=sys.stderr)
+        return 1
 
     if args.selftest:
         selftest()
@@ -6370,18 +6628,63 @@ def main(argv=None):
         # c'est elle qui distingue « store lent » de « store mort » quand
         # un exit 1 sous charge devra etre diagnostique apres coup.
         print(read_tel.render(), file=sys.stderr)
-    report(escalations, code, reason, args.json,
-           read_telemetry=read_tel if source == "store" else None,
-           scope_notices=orphan_scope_notices(shown_entries),
-           window_notices=window_notices,
-           census=census_report,
-           inline_repairs=inline_scope_repairs(shown_entries),
-           inline_with_marker=inline_scope_with_marker(shown_entries),
-           unmeasured=unmeasured_closures(shown_entries, escalations),
-           lane_summary=fleet_summary,
-           apart_lanes=apart_lanes,
-           apart_summary=apart_summary or None,
-           message_ids=message_ids)
+    report_kwargs = dict(
+        read_telemetry=read_tel if source == "store" else None,
+        scope_notices=orphan_scope_notices(shown_entries),
+        window_notices=window_notices,
+        census=census_report,
+        inline_repairs=inline_scope_repairs(shown_entries),
+        inline_with_marker=inline_scope_with_marker(shown_entries),
+        unmeasured=unmeasured_closures(shown_entries, escalations),
+        lane_summary=fleet_summary,
+        apart_lanes=apart_lanes,
+        apart_summary=apart_summary or None,
+        message_ids=message_ids)
+    report(escalations, code, reason, args.json, **report_kwargs)
+    # #5232 (seat-pass) : une passe COMPLETE du siege est retenue — rendu texte
+    # ET rendu machine — pour les lanes du siege qui la demanderont dans les
+    # 24 h. report() n'ecrit que sur son flux : le rendre dans un tampon ne
+    # touche ni le magasin ni la sortie reelle.
+    memo_eligible = pass_memo_eligible(args, source, degraded_source, errors,
+                                       lane_target)
+    memo_text = memo_json = None
+    if memo_eligible:
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            report(escalations, code, reason, False, **report_kwargs)
+        memo_text = buf.getvalue()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            report(escalations, code, reason, True, **report_kwargs)
+        memo_json = buf.getvalue()
+    memo_lane = None
+    if args.author is not None:
+        parsed_memo_author = parse_ring_author(args.author)
+        memo_lane = f"{parsed_memo_author['machineId']}:{parsed_memo_author['workspace']}"
+    ring_outcome = "not-requested" if not args.ring else (
+        "not-due" if code != 2 else None)
+
+    def store_complete_pass():
+        """Retient la passe complete a cote du verrou du siege (#5232 seat-pass)."""
+        if memo_text is None:
+            return
+        record = {
+            "schema": PASS_MEMO_SCHEMA,
+            "seat": _seat_id(),
+            "measured_at": _utc_iso(now.timestamp()),
+            "measured_epoch": now.timestamp(),
+            "lane": memo_lane,
+            "exit": code,
+            "reason": reason,
+            "ring": {"requested": bool(args.ring), "outcome": ring_outcome},
+            "text": memo_text,
+            "json": json.loads(memo_json),
+        }
+        if not write_seat_pass(seat_pass_path(), record):
+            print("WARNING: resultat de passe non retenu (#5232 seat-pass) — "
+                  "ecriture de la memoire du siege en echec ; la passe reste "
+                  "valide, les lanes du siege referont une passe",
+                  file=sys.stderr)
 
     if source == "mirror" and not paths:
         print("ERROR: aucun dashboard a lire — « rien a signaler » serait un mensonge "
@@ -6424,6 +6727,7 @@ def main(argv=None):
         repairable = [e for e in overdue
                       if not e.get("known_defect") and not e.get("reader_defect")]
         if lane_target is not None and not repairable:
+            ring_outcome = "skipped-lane"
             # (#5232, review rx#5816) : un passage FILTRE ne poste jamais le
             # resume « a part » : ce resume ne nomme aucune lane et son
             # empreinte est une constante par tranche — il eteindrait le
@@ -6433,23 +6737,32 @@ def main(argv=None):
                   "appartient a la passe de flotte (sans --lane) ; rien "
                   "n'est poste depuis un filtre de lane", file=sys.stderr)
         elif not args.ring_bearer:
+            ring_outcome = "no-bearer"
             print("ERROR: --ring demande sans bearer (--ring-bearer, MCP_PROXY_BEARER "
                   f"ou fichier --env-file / {ORGAN_ENV_POINTER}) — la sonnerie "
                   "N'EST PAS partie",
                   file=sys.stderr)
+            # La mesure elle-meme est complete (source store, sans erreur) :
+            # elle est retenue ; la sonnerie, non partie, ne l'est pas.
+            store_complete_pass()
             PROGRESS.summary(extra="sortie 1")
             return 1
         else:
             # #4896 (decision (b)) : les sonneries deja vues viennent des entrees
             # DEJA LUES (le dashboard global en fait partie) — aucune lecture
             # supplementaire ; la decision reste inter-sieges (aucun hote).
-            # #5041 : la sonnerie est signee de la lane qui la lance ; une
-            # identite non resolue reste visible au lieu d'une estampille d'hote.
-            author = ring_author()
+            # #5041 : la sonnerie est signee de la lane qui a fait la passe.
+            # #5232 seat-pass : cet auteur est pris d'un ARGUMENT EXPLICITE
+            # (--author, sinon --lane) — plus jamais deduit du repertoire
+            # courant ; sans argument, la sonnerie part sous l'estampille par
+            # defaut de l'hote et le WARNING le dit.
+            author = ring_author(args.author, args.lane)
             if author is None:
-                print("WARNING: auteur de la sonnerie non resolu (nom de machine "
-                      "absent ou dossier hors de tout depot git) — le dashboard "
-                      "l'estampillera du defaut de son hote (#5041)", file=sys.stderr)
+                print("WARNING: auteur de la sonnerie non resolu — aucun argument "
+                      "explicite (--author machine:workspace, ou --lane "
+                      "machine:workspace) ; l'organe ne deduit plus l'auteur du "
+                      "repertoire courant (#5232) — le dashboard l'estampillera du "
+                      "defaut de son hote (#5041)", file=sys.stderr)
             outcome = publish_ring(overdue, args.ring_url, args.ring_bearer,
                                    timeout=args.ring_write_timeout,
                                    now=now.timestamp(),
@@ -6460,6 +6773,7 @@ def main(argv=None):
                                        repairable_only=True),
                                    author=author)
             if outcome == "muted":
+                ring_outcome = "muted"
                 # Decision (b) : toutes les lanes du lot ont deja ete sonnees
                 # dans la tranche (ou le lot a retreci) — pas de nouvelle
                 # sonnerie, l'echeance reste due et le lendemain re-sonne.
@@ -6473,6 +6787,7 @@ def main(argv=None):
                       f"la tranche de 24 h (#4896) — aucune nouvelle sonnerie "
                       f"({len(overdue)} escalade(s))", file=sys.stderr)
             elif not outcome:
+                ring_outcome = "failed"
                 # La dette ne doit pas disparaitre derriere l'echec de sonnerie :
                 # le rapport (et le JSON) sont deja sortis AVANT la tentative, donc
                 # la mesure est dans la sortie ; la LIGNE porte en plus le compte.
@@ -6480,13 +6795,16 @@ def main(argv=None):
                       f"{args.ring_write_timeout:g} s) — {len(overdue)} echeance(s) "
                       f"depassee(s) reste(nt) due(s) ; relancer au cycle suivant",
                       file=sys.stderr)
+                store_complete_pass()
                 PROGRESS.summary(extra="sortie 1")
                 return 1
             elif outcome == "deduplicated":
+                ring_outcome = "deduplicated"
                 print(f"ring: sonnerie deja presente sur le dashboard global pour "
                       f"ce lot aujourd'hui ({len(overdue)} escalade(s)) — aucune "
                       f"nouvelle entree", file=sys.stderr)
             else:
+                ring_outcome = "posted"
                 print(f"ring: sonnerie ASK-USER postee sur le dashboard global "
                       f"({len(overdue)} escalade(s))", file=sys.stderr)
 
@@ -6498,6 +6816,9 @@ def main(argv=None):
         PROGRESS.summary(extra="mesure DEGRADEE")
         return 1
 
+    # #5232 seat-pass : la passe complete est retenue AVANT de rendre la main —
+    # son code de sortie est celui que les lanes du siege reliront sous 24 h.
+    store_complete_pass()
     PROGRESS.summary()
     return code
 

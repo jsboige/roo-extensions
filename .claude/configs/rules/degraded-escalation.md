@@ -1,6 +1,6 @@
 # Environnement dégradé — escalade immédiate, échéance à 2 cycles
 
-**Version :** 1.11.0 (#5235, #5134, #4517) · **MAJ :** 2026-12-25
+**Version :** 1.12.0 (#5232) · **MAJ :** 2026-12-29
 **Règle globale**, déployée par `Deploy-GlobalConfig.ps1 -Target rules`. Corps canonique ici.
 
 ## Les cinq règles
@@ -15,7 +15,7 @@
 
 ## L'organe
 
-`scripts/diagnostic/check-degraded-escalations.py`, **chaque lane, à chaque cycle**, **depuis la racine d'un checkout roo-extensions** (chemin relatif : **fichier introuvable = mauvais répertoire**) ; `--ring` = sonnerie `ASK-USER` sur le global ; `--env-file <fichier>` = remède exit 1.
+`scripts/diagnostic/check-degraded-escalations.py`, **chaque lane, à chaque cycle**, depuis la racine d'un checkout roo-extensions ; `--author machine:workspace` signe ; `--ring` = sonnerie `ASK-USER` sur le global ; résultat du siège < 24 h resservi, daté ; `--force` = passe neuve ; `--env-file <fichier>` = remède exit 1.
 
 Lancement : **arrière-plan**, ≥ **3 600 000 ms**, sortie **fichier**, **sans tube**.
 
@@ -29,6 +29,6 @@ Lancement : **arrière-plan**, ≥ **3 600 000 ms**, sortie **fichier**, **sans 
 
 Exit `1` = panne du **lecteur** (bearer, `store-absent`), distincte du compteur de service ; remède `ORGAN_ENV_FILE`.
 
-Défauts `2 cycles × 12 h`, surchargeables `--cycles` / `--cycle-hours` ; un `2` n'est pas un log. **Plafond** : l'organe ne voit que les escalades **postées** ; `check-mcp-seats.py` (#4518) mesure les MCP réels.
+Défaut `2 cycles × 12 h` ; un `2` n'est pas un log. **Plafond** : l'organe ne voit que les escalades **postées** ; `check-mcp-seats.py` (#4518) mesure les MCP réels.
 
 **Détail :** [`degraded-escalation.md`](../../../docs/harness/reference/degraded-escalation.md).
