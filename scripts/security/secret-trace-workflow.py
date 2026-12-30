@@ -101,7 +101,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -458,11 +458,13 @@ def recover_value(hits, target, shapes, block_bytes):
     return values.pop().decode("utf-8"), None
 
 
-def delegate_redaction(paths, value, manifest_path, max_size_mb=None):
+def delegate_redaction(paths, value, manifest_path, max_size_mb=None, backup_dir=None):
     """Le caviardage des traces locales est fait par redact-local-traces.py : cet
     organe n'ecrit pas de trace. La valeur passe par l'environnement du processus
     (le nom seul sur la ligne de commande). `max_size_mb` : borne de taille transmise
-    au delegue ; sans elle, il garde la sienne (64 Mo par defaut)."""
+    au delegue ; sans elle, il garde la sienne (64 Mo par defaut). `backup_dir` : le
+    delegue y copie et relit chaque fichier avant la premiere ecriture, et le retablit
+    si une occurrence reste."""
     if not Path(DELEGATE).exists():
         raise SystemExit("organe de caviardage absent : %s" % DELEGATE)
     env = dict(os.environ)
@@ -470,6 +472,8 @@ def delegate_redaction(paths, value, manifest_path, max_size_mb=None):
     cmd = [sys.executable, str(DELEGATE), "--from-env", ENV_NAME]
     if max_size_mb:
         cmd.extend(["--max-size-mb", str(max_size_mb)])
+    if backup_dir:
+        cmd.extend(["--backup-dir", str(backup_dir)])
     cmd.extend(paths)
     cmd.extend(["-Apply", "--manifest", str(manifest_path)])
     proc = subprocess.run(cmd, env=env, capture_output=True, text=True,
@@ -614,6 +618,10 @@ def main(argv=None):
     parser.add_argument("--max-size-mb",
                         help="taille maximale (Mo) des fichiers que le delegue reecrit, transmise "
                              "telle quelle ; sans lui, le delegue garde la sienne (64 Mo)")
+    parser.add_argument("--backup-dir",
+                        help="avec --apply : dossier vide ou absent, hors de tout depot, ou le "
+                             "delegue sauvegarde et relit chaque fichier avant d'ecrire. Il PORTE "
+                             "la valeur : le detruire apres verification")
     parser.add_argument("--apply", action="store_true", help="caviarder les traces locales")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -628,6 +636,9 @@ def main(argv=None):
         except ValueError:
             sys.stderr.write("--max-size-mb doit etre un nombre positif\n")
             return 1
+    if args.backup_dir and not args.apply:
+        sys.stderr.write("--backup-dir ne vaut qu'avec --apply\n")
+        return 1
     args.block_bytes = max(MIN_BLOCK_BYTES, int(args.block_size_mb * 1024 * 1024))
 
     target, usage = build_target(args)
@@ -685,8 +696,11 @@ def main(argv=None):
                     manifest = Path(args.manifest) if args.manifest else (
                         Path(os.environ.get("TEMP", ".")) / ("secret-trace-workflow-%s.json" % stamp))
                     code, out, err = delegate_redaction([hit["path"] for hit in todo], value, manifest,
-                                                        args.max_size_mb)
+                                                        args.max_size_mb, args.backup_dir)
                     apply_lines.append("-- caviardage delegue : code %d (manifeste : %s)" % (code, manifest))
+                    apply_lines.append("-- sauvegarde : %s" % (
+                        "%s - elle porte la valeur, a detruire apres verification" % args.backup_dir
+                        if args.backup_dir else "aucune (--backup-dir non donne)"))
                     quoted = []
                     for line in ((out or "") + (err or "")).splitlines()[-8:]:
                         masked = scrub_text(line, target, args.shapes)

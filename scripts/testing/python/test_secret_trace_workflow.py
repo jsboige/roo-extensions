@@ -442,6 +442,32 @@ class WorkflowTestCase(unittest.TestCase):
                                       "--claude-root", self.traces, "--apply", "--max-size-mb", "abc")
         self.assertEqual(code, 1, out + err)
 
+    def test_backup_dir_keeps_the_original_and_is_named_in_the_report(self):
+        """`--backup-dir DIR` va au VRAI delegue : l'original y est, octet pour octet,
+        et le fichier vise est masque. Sans `--apply` c'est une erreur d'usage : rien ne
+        serait sauvegarde. Sans l'option, le rapport dit qu'il n'y a pas de sauvegarde."""
+        original = ("Authorization: Bearer %s\n" % HEXISH).encode("utf-8")
+        target = self.write(self.traces / "a.jsonl", original)
+        digest = hashlib.sha256(HEXISH.encode("utf-8")).hexdigest()
+        base = ("--sha256-prefix", digest[:16], "--surface", "traces", "--claude-root", self.traces)
+        backup = self.tmp / "backup"
+        code, out, err = self.run_cli(*base, "--backup-dir", backup)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("--backup-dir ne vaut qu'avec --apply", err)
+        self.assertFalse(backup.exists())
+
+        code, out, err = self.run_cli(*base, "--apply", "--backup-dir", backup,
+                                      "--manifest", self.tmp / "m1.json")
+        self.assertEqual(code, 6, out + err)
+        self.assertNotIn(HEXISH.encode("utf-8"), target.read_bytes())
+        self.assertEqual([p.read_bytes() for p in backup.rglob("*") if p.is_file()], [original])
+        self.assertIn("a detruire apres verification", out)
+
+        self.write(self.traces / "a.jsonl", original)
+        code, out, err = self.run_cli(*base, "--apply", "--manifest", self.tmp / "m2.json")
+        self.assertEqual(code, 6, out + err)
+        self.assertIn("-- sauvegarde : aucune", out)
+
     def test_a_file_with_a_nul_byte_is_counted_and_not_rewritten(self):
         """Un fichier porteur d'un octet NUL : compte (il l'a toujours ete), marque dans
         l'inventaire, exclu de la delegation - le delegue l'aurait refuse ; il reste nomme

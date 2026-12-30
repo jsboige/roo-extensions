@@ -1,9 +1,11 @@
 # Workflow de retrait d'un secret des traces
 
-**Version :** 1.2.0
+**Version :** 1.3.0
 **Origine :** 28/12/2026 — lane `myia-ai-01:LivresAgités` ; le jeton MCP actif est
 apparu en clair dans la sortie d'une commande de session (listage des routes REST
 `/mcp`). Organe : `scripts/security/secret-trace-workflow.py`.
+**1.3.0 :** 30/12/2026 — #5917, objection de `myia-po-2023` : `--apply` ne transmettait
+aucune sauvegarde, alors que le délégué sait la faire et que l'issue l'exige ; d'où `--backup-dir`.
 **1.2.0 :** 30/12/2026 — #5917, les trois trous mesurés sur la flotte : `--apply` par
 empreinte seule (un siège qui ne détient pas la valeur comptait sans pouvoir caviarder),
 `--max-size-mb` transmis au délégué (un transcript de 168 Mo était refusé), fichier à
@@ -146,11 +148,18 @@ python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surf
 
 # un transcript au-delà des 64 Mo du délégué : la borne lui est transmise telle quelle
 python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --apply --max-size-mb 200 --manifest <chemin>
+
+# même geste, avec sauvegarde relue avant la première écriture (dossier vide, hors de tout dépôt)
+python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surface traces --claude-root <transcript> --apply --max-size-mb 700 --backup-dir D:/masquage-<date> --manifest <chemin>
 ```
+
+**La sauvegarde porte la valeur** : la détruire dès que le recomptage lit 0. Un fichier de
+N Mo est lu entier, plusieurs fois : garder environ 4 × N Mo de mémoire libre, et N Mo de
+disque pour la sauvegarde. Ne jamais lancer le geste sur la transcription d'une session ouverte.
 
 Surfaces sélectionnables : `--surface traces|mirror|archives|index|dm`. Autres options :
 `--shape`, `--claude-root`, `--shared-path`, `--archives-dir`, `--dm-dir`,
-`--block-size-mb`, `--max-size-mb`, `--manifest`.
+`--block-size-mb`, `--max-size-mb`, `--backup-dir`, `--manifest`.
 
 `--apply` passe au délégué la liste des fichiers porteurs, sauf ceux à octet NUL. Le
 délégué garde ses propres refus (fichier suivi par git, source de clés vivante, lien,
