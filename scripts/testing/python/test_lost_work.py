@@ -208,6 +208,8 @@ class Chain(Fixture):
         self.assertEqual(5336, report["issue"])
         self.assertEqual([LANE_DEMO, LANE_OTHER], [line["lane"] for line in report["lanes"]])
         self.assertEqual((2, 2, 1, 1, 0, 0), _counts(report["totals"]))
+        # both ends are cuts: the boot of the fixture follows each dead session
+        self.assertEqual((2, 2, 0, 0), _ends(report["totals"]))
         self.assertEqual({"count": 1, "median": 3591.0, "max": 3591.0, "min": 3591.0},
                          report["totals"]["delay_to_recovery_seconds"])
         self.assertEqual({"D1-c": 2}, report["totals"]["by_detector"])
@@ -253,8 +255,11 @@ class Chain(Fixture):
         self.write_transcript(_rearmer(NEXT_OF_THIRD, 20500, "6d7e8f90"), NEXT_OF_THIRD)
         report = self.chain()
         self.assertEqual(1, len(report["lanes"]))
-        self.assertEqual((3, 3, 3, 0, 0, 0), _counts(report["totals"]))
-        # cuts at +20, +10020 and +20020 ; rearms at +3611, +10111 and +20511
+        self.assertEqual((1, 3, 3, 0, 0, 0), _counts(report["totals"]))
+        # ends at +20, +10020 and +20020 ; rearms at +3611, +10111 and +20511. Only the first
+        # end is a cut: the one boot of the fixture follows it. The other two die with no boot
+        # within the window: their cause is not measured, they are ends, not cuts.
+        self.assertEqual((3, 1, 2, 0), _ends(report["totals"]))
         self.assertEqual({"count": 3, "median": 491.0, "max": 3591.0, "min": 91.0},
                          report["totals"]["delay_to_recovery_seconds"])
 
@@ -265,18 +270,21 @@ class Chain(Fixture):
         # organ 2 runs with organ 1's read cap: the end of the dead session is indeterminate
         report = self.chain(["--max-bytes", "2048", "--window-start-bytes", "1024"])
         self.assertEqual((0, 1, 0, 0, 1, 0), _counts(report["totals"]))
+        self.assertEqual((1, 0, 0, 1), _ends(report["totals"]))
         self.assertEqual(0, report["window"]["hours"] or 0)
 
-    def test_a_cut_without_a_cadence_is_counted_as_a_cut_only(self):
+    def test_an_end_without_a_cadence_is_an_end_not_always_a_cut(self):
         self.write_transcript(_dead(DEAD, 0, DEAD_JOB), DEAD)
         self.write_transcript(_rearmer(NEXT, 3600, NEXT_JOB), NEXT)
-        # a session of the demo lane that dies without arming anything
+        # a session of the demo lane that dies without arming anything, and with no boot after
+        # it: its cause is not measured. It is an end of session, not a cut.
         self.write_transcript(
             [_user(_ts(40000), "/worker", SECOND),
              _assistant(_ts(40020), [("t40", "Bash", {"command": "dir"})], SECOND)], SECOND)
         report = self.chain()
         demo = self.lane_of(report, LANE_DEMO)
-        self.assertEqual((2, 1, 1, 0, 0, 0), _counts(demo))
+        self.assertEqual((1, 1, 1, 0, 0, 0), _counts(demo))
+        self.assertEqual((2, 1, 1, 0), _ends(demo))
 
 
 class View(Fixture):
@@ -288,19 +296,54 @@ class View(Fixture):
 
     def test_hand_written_reports_are_summed_per_lane(self):
         report = self.view(self.obligations_path, self.traces_path)
-        self.assertEqual((3, 4, 2, 1, 0, 1), _counts(report["totals"]))
+        self.assertEqual((1, 4, 2, 1, 0, 1), _counts(report["totals"]))
         delay = report["totals"]["delay_to_recovery_seconds"]
         self.assertEqual({"count": 2, "median": 200.0, "max": 300.0, "min": 100.0}, delay)
         first, second = report["lanes"]
         self.assertEqual("m:a", first["lane"])
-        self.assertEqual((2, 3, 2, 1, 0, 0), _counts(first))
+        self.assertEqual((1, 3, 2, 1, 0, 0), _counts(first))
         self.assertEqual({"D1-c": 2, "D1-o": 1}, first["by_detector"])
         # of the two recovered, one is attested by the rearm of the SAME cadence
         self.assertEqual(1, first["recovered_same_prompt"])
         self.assertEqual(1, report["totals"]["recovered_same_prompt"])
         self.assertEqual("m:b", second["lane"])
-        self.assertEqual((1, 1, 0, 0, 0, 1), _counts(second))
+        self.assertEqual((0, 1, 0, 0, 0, 1), _counts(second))
         self.assertEqual({"D1-c": 1}, second["by_detector"])
+
+    def test_only_a_measured_restart_is_a_cut_the_other_ends_are_counted_apart(self):
+        # review of 2026-12-30: an end of session without a follow-up is not always a cut.
+        # m:a: one restart (a cut) + one end of unknown cause ; m:b: one end of unknown
+        # cause + one unreadable end ; the clean closure of m:b is none of the three.
+        report = self.view(self.obligations_path, self.traces_path)
+        first, second = report["lanes"]
+        self.assertEqual((2, 1, 1, 0), _ends(first))
+        self.assertEqual((2, 0, 1, 1), _ends(second))
+        self.assertEqual((4, 1, 2, 1), _ends(report["totals"]))
+        # the three populations add up to the ends, on every row
+        for line in report["lanes"] + [report["totals"]]:
+            self.assertEqual(line["ends"],
+                             line["cuts"] + line["ends_cause_unknown"] + line["ends_unreadable"],
+                             line.get("lane", "totals"))
+
+    def test_the_table_names_the_ends_of_session_and_the_cuts_apart(self):
+        report = self.view(self.obligations_path, self.traces_path)
+        table = lost_work.render_table(report, top=0)
+        self.assertIn("ends of session 4 (cuts measured 1, cause not measured 2, "
+                      "unreadable end 1)", table)
+
+    def test_a_cause_this_organ_does_not_know_is_an_end_of_unknown_cause(self):
+        # a cause organ 1 does not name must not break the invariant: every end falls in
+        # exactly one of the three populations (cuts measured, cause not measured, unreadable)
+        doc = _obligations_doc()
+        doc["sessions"].append(_session("m:a", "cause-a-venir"))
+        path = self.write_json("obligations-unknown.json", doc)
+        report = self.view(path, self.traces_path)
+        first = [line for line in report["lanes"] if line["lane"] == "m:a"][0]
+        self.assertEqual((3, 1, 2, 0), _ends(first))
+        for line in report["lanes"] + [report["totals"]]:
+            self.assertEqual(line["ends"],
+                             line["cuts"] + line["ends_cause_unknown"] + line["ends_unreadable"],
+                             line.get("lane", "totals"))
 
     def test_every_obligation_is_exactly_one_of_the_four_states(self):
         report = self.view(self.obligations_path, self.traces_path)
@@ -385,6 +428,10 @@ def _counts(line):
                                        "untraced"))
 
 
+def _ends(line):
+    return tuple(line[key] for key in ("ends", "cuts", "ends_cause_unknown", "ends_unreadable"))
+
+
 def _obligation(lane, detector="D1-c"):
     return {"detector": detector, "class": "cadence", "session_id": "s", "lane": lane,
             "workspace": lane.split(":")[1], "cause": "inconnue", "cut_at": "2026-12-18T00:00:00.000Z",
@@ -410,7 +457,7 @@ def _obligations_doc():
         "organ": "open-obligations", "issue": 5336, "schema": 1,
         "measured_at": "2026-12-19T10:00:00.000Z", "machine": "m", "window_hours": 720,
         "detectors": {"built": ["D1-c"], "documented_ideas": ["D1-o", "D3"]},
-        "sessions": [_session("m:a"), _session("m:a"), _session("m:b"),
+        "sessions": [_session("m:a", "redemarrage"), _session("m:a"), _session("m:b"),
                      _session("m:b", "fermeture-propre"), _session("m:b", "indeterminee")],
         "obligations": [_obligation("m:a"), _obligation("m:a", "D1-o"), _obligation("m:a"),
                         _obligation("m:b")],

@@ -76,7 +76,7 @@ Détail, calibration et angles morts : [session-ends.md](../../docs/harness/refe
 
 ### `open-obligations.py`
 
-Organe 2 de #5336 : ce qu'une **coupe** laisse en vol. Sur les transcripts du siège, il extrait les **cadences récurrentes armées et non supprimées** au moment où la session s'est arrêtée — une ligne par obligation, avec son **détecteur** (`D1-c`, le seul que la calibration a gardé au-dessus de 0,8), l'id du job, l'expression, l'empreinte du prompt (le prompt n'est jamais imprimé), l'instant d'armement, le témoin `CronList`, la cause de la fin et l'instant de la coupe. La population : les fins `redemarrage` et `inconnue` (coupes) ; les fins `indeterminee` sont **listées** avec leur raison, ni comptées comme coupe ni abandonnées ; une `fermeture-propre` n'est pas une obligation (comptée à part, hors population étalonnée). Un `CronDelete` non confirmé laisse l'obligation debout. Les one-shots, le detector `D1-o` et les règles R3/R4 sont **des idées documentées, pas construites** — l'organe le dit dans ses angles morts. Jamais de contenu de message, de prompt ni de chemin complet. Exit `0` mesuré · `2` rien mesuré.
+Organe 2 de #5336 : ce qu'une **fin de session** laisse en vol. Sur les transcripts du siège, il extrait les **cadences récurrentes armées et non supprimées** au moment où la session s'est arrêtée — une ligne par obligation, avec son **détecteur** (`D1-c`, le seul que la calibration a gardé au-dessus de 0,8), l'id du job, l'expression, l'empreinte du prompt (le prompt n'est jamais imprimé), l'instant d'armement, le témoin `CronList`, la cause de la fin et l'instant de la fin. La population : les fins `redemarrage` — une **coupe mesurée**, un redémarrage suit la fin — et les fins `inconnue` — fin sans cause mesurée, **pas** une coupe ; les fins `indeterminee` sont **listées** avec leur raison, ni comptées comme fin ni abandonnées ; une `fermeture-propre` n'est pas une obligation (comptée à part, hors population étalonnée). Un `CronDelete` non confirmé laisse l'obligation debout. Les one-shots, le detector `D1-o` et les règles R3/R4 sont **des idées documentées, pas construites** — l'organe le dit dans ses angles morts. Jamais de contenu de message, de prompt ni de chemin complet. Exit `0` mesuré · `2` rien mesuré.
 
 ```powershell
 # les obligations en vol du siège, rapport JSON + table
@@ -97,7 +97,7 @@ python scripts/diagnostic/channel-trace.py --obligations .tmp/obligations.json -
 
 ### `lost-work.py`
 
-Organe 4 de #5336 : la **synthèse** que `/reprise` consomme. Vue sur les deux rapports amont — il ne mesure rien de lui-même et hérite de leurs angles morts. Par lane : `cuts` · `obligations` (en vol) · `recovered` · `lost` · `indeterminate` · `untraced` (une obligation sans trace : ni perdue ni récupérée) · `recovered_same_prompt` (dont le réarmement est celui de la **même cadence**) · le délai de récupération (min, médiane, max) · `by_detector`. Invariant : `obligations = recovered + lost + indeterminate + untraced`, ligne par ligne. Exit `0` mesuré · `2` rapport amont absent ou malformé.
+Organe 4 de #5336 : la **synthèse** que `/reprise` consomme. Vue sur les deux rapports amont — il ne mesure rien de lui-même et hérite de leurs angles morts. Par lane : `ends` (les fins de session) · `cuts` (les **coupures mesurées** : un redémarrage suit la fin) · `ends_cause_unknown` (fin sans cause mesurée) · `ends_unreadable` (fin illisible) · `obligations` (en vol) · `recovered` · `lost` · `indeterminate` · `untraced` (une obligation sans trace : ni perdue ni récupérée) · `recovered_same_prompt` (dont le réarmement est celui de la **même cadence**) · le délai de récupération (min, médiane, max) · `by_detector`. Invariant : `obligations = recovered + lost + indeterminate + untraced`, ligne par ligne, et `ends = cuts + ends_cause_unknown + ends_unreadable`. Une fin de session sans suite n'est **pas** toujours une coupure : seul un redémarrage mesuré en est une. Exit `0` mesuré · `2` rapport amont absent ou malformé.
 
 ```powershell
 # la synthèse par lane, rapport JSON + table
@@ -108,10 +108,10 @@ Détail, calibration et angles morts des trois organes : [open-obligations.md](.
 
 ### `obligations-report.py`
 
-Organe 5 de #5336 — **le câblage, pas un organe** : il ne mesure rien de lui-même, il fait tourner `open-obligations.py`, `channel-trace.py` et `lost-work.py` dans l'ordre, écrit les deux rapports intermédiaires et affiche **la ligne d'une seule lane** (par défaut celle du siège : `<COMPUTERNAME>:<workspace>`, comparée sans casse). C'est ce que `/reprise` appelle avant de lire les canaux à la main. Un `perdues` sur la ligne = une cadence armée à la coupe que rien n'a réarmée depuis : à réarmer avant de clore. Exit `0` ligne mesurée · `2` rien mesuré pour cette lane : à dire tel quel, jamais « rien en vol ».
+Organe 5 de #5336 — **le câblage, pas un organe** : il ne mesure rien de lui-même, il fait tourner `open-obligations.py`, `channel-trace.py` et `lost-work.py` dans l'ordre, écrit les deux rapports intermédiaires et affiche **la ligne d'une seule lane** (par défaut celle du siège : `<COMPUTERNAME>:<workspace>`, comparée sans casse). C'est ce que `/reprise` appelle avant de lire les canaux à la main. Un `perdues` sur la ligne = une cadence armée dans une session terminée que rien n'a réarmée depuis : à réarmer avant de clore. La ligne nomme les **fins de session** et les **coupures mesurées** à part : une fin dont la cause n'est pas mesurée n'est pas une coupure. Exit `0` ligne mesurée · `1` erreur d'usage (le dossier du `--json` n'existe pas : dit **avant** la lecture) · `2` **rien n'a été lu** (un instrument a échoué : à dire tel quel, jamais « rien en vol ») · `3` **lane absente** (les organes ont lu, cette lane n'a aucune fin de session dans la fenêtre : le nom de lane est à vérifier). Les deux échecs sont distincts depuis la revue du 30/12 : `2` ne dit plus « lane absente ».
 
 ```powershell
-# la ligne de ma lane : ce que la dernière coupe a laissé en vol
+# la ligne de ma lane : ce que les fins de session ont laissé en vol
 python -I scripts/diagnostic/obligations-report.py
 ```
 

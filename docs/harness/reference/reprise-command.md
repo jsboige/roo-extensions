@@ -165,10 +165,13 @@ questions du registre, relues en §3.
 
 **Les organes des obligations (#5336)** : avant de lire les canaux à la main, le corps de la commande
 appelle `python -I scripts/diagnostic/obligations-report.py` — le câblage des organes 2 à 4 — et lit
-**la ligne de ma lane** : `cuts` · `en vol` · `retrouvées` (dont `meme cadence`) · `perdues` ·
-`indeterminees` · `non tracees` · `delai median`. Un `perdues` = une cadence armée à la coupe que rien
+**la ligne de ma lane** : `fins` (coupures mesurées, cause non mesurée, fin illisible) · `en vol` ·
+`retrouvées` (dont `meme cadence`) · `perdues` · `indeterminees` · `non tracees` · `delai median`.
+Une `coupure` est un redémarrage **mesuré** : une fin dont la cause n'est pas mesurée n'est pas une
+coupure. Un `perdues` = une cadence armée à la coupe que rien
 n'a réarmée depuis : à réarmer avant de clore (§1). Un `indeterminees` = une fin illisible : à dire
-telle quelle, pas à conclure. Exit `2` = rien mesuré : le dire, ne pas conclure « rien en vol ». La
+telle quelle, pas à conclure. Exit `2` = rien lu : le dire, ne pas conclure « rien en vol ». Exit
+`3` = la lane est absente de la fenêtre : le dire tel quel, ce n'est pas « rien en vol ». La
 ligne ne porte que des ids, des horodatages et des expressions — **jamais** de contenu de message. Le
 détail du tableau, des colonnes et de la calibration est dans
 [open-obligations.md](open-obligations.md). L'ajout de l'organe 5 (+1 236 caractères) a fait passer la

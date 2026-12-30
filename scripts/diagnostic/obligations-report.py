@@ -3,22 +3,25 @@
 
 The three organs of #5336 answer one question each, in this order:
 
-  2. open-obligations.py  what a cut session left in flight, by detector (extraction)
-  3. channel-trace.py     for each obligation, is a rearm attested after the cut
-  4. lost-work.py         the synthesis per lane: cuts, in flight, recovered, lost, delay
+  2. open-obligations.py  what an ended session left in flight, by detector (extraction)
+  3. channel-trace.py     for each obligation, is a rearm attested after the end
+  4. lost-work.py         the synthesis per lane: ends, in flight, recovered, lost, delay
 
 This script runs the three in that order and prints the row of ONE lane — by default the
 lane of the seat that runs it — so that a session resuming after a restart reads what the
-last cut left behind BEFORE it reads the channels by hand (the step 2 of /reprise).
+last end left behind BEFORE it reads the channels by hand (the step 2 of /reprise).
 
 It measures nothing of its own: every number comes from the three reports. It prints no
 message content, no cron prompt and no full path — ids, timestamps, expressions only.
 
-Exit codes:
+Exit codes (the two failures are told apart, review of 2026-12-30):
   0  the lane row was measured and printed
-  1  usage error (argparse)
-  2  nothing measured for that lane, or an instrument failed -- say it, never conclude
-     "nothing was in flight"
+  1  usage error (argparse), or the ``--json`` target cannot be written: said BEFORE
+     the organs run (they read for minutes), by the name of the folder only
+  2  NOTHING WAS READ: an instrument failed (unreadable source, malformed report) -- say
+     it, never conclude "nothing was in flight"
+  3  the lane is ABSENT: the organs read their sources, and this lane has no end of
+     session in the window -- said as it is (a wrong lane name is a frequent cause)
 
 Usage:
   python -I scripts/diagnostic/obligations-report.py
@@ -39,6 +42,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_SINCE_HOURS = 720.0   # 30 days, the window of the organs
 DEFAULT_TOP = 25
 DEFAULT_WORK_DIR = os.path.join(".tmp", "obligations")
+
+# The two failures are told apart: nothing was read (an instrument failed) is not the
+# lane being absent (the organs read, this lane has no end of session in the window).
+EXIT_MEASURED = 0
+EXIT_USAGE = 1
+EXIT_NOTHING_READ = 2
+EXIT_LANE_ABSENT = 3
 
 
 def _load(name, filename):
@@ -143,19 +153,31 @@ def render(result):
         ", ".join(view.get("detectors", {}).get("built", [])),
         ", ".join(view.get("detectors", {}).get("documented_ideas", []))))
     if row is None:
-        lines.append("lane %s : aucune coupe mesuree dans la fenetre" % lane)
+        # The organs read their sources: this lane has no end of session in the window.
+        # This is NOT "nothing was in flight" (that is exit 2, nothing read).
+        read = [item.get("lane") for item in (view.get("lanes") or []) if item.get("lane")]
+        lines.append("lane %s : absente de la fenetre -- les organes ont lu, aucune fin de "
+                     "session de cette lane n'y est (exit %d)" % (lane, EXIT_LANE_ABSENT))
+        if read:
+            lines.append("lanes lues dans la fenetre (%d) : %s" % (
+                len(read), ", ".join(read[:DEFAULT_TOP])))
+        else:
+            lines.append("aucune fin de session mesuree dans la fenetre, pour aucune lane")
     else:
         delay = row.get("delay_to_recovery_seconds", {})
-        lines.append("lane %s - cuts %d | en vol %d | retrouvees %d (meme cadence %d) | "
+        lines.append("lane %s - fins %d (coupures %d, cause non mesuree %d, fin illisible %d) | "
+                     "en vol %d | retrouvees %d (meme cadence %d) | "
                      "perdues %d | indeterminees %d | non tracees %d | delai median %s" % (
-                         lane, row.get("cuts", 0), row.get("obligations", 0),
+                         lane, row.get("ends", 0), row.get("cuts", 0),
+                         row.get("ends_cause_unknown", 0), row.get("ends_unreadable", 0),
+                         row.get("obligations", 0),
                          row.get("recovered", 0), row.get("recovered_same_prompt", 0),
                          row.get("lost", 0), row.get("indeterminate", 0),
                          row.get("untraced", 0),
                          "-" if delay.get("median") is None else "%d s" % delay["median"]))
         if row.get("lost"):
-            lines.append("  une cadence armee a la coupe n'a pas ete rearmee depuis : "
-                         "a rearmer avant de clore")
+            lines.append("  une cadence armee dans une session terminee n'a pas ete rearmee "
+                         "depuis : a rearmer avant de clore")
     spots = view.get("blind_spots") or []
     if spots:
         lines.append("angles morts :")
@@ -190,24 +212,49 @@ def build_parser():
     return parser
 
 
+def _json_target_ok(path):
+    """Say whether the ``--json`` report can be written, before the organs are run.
+
+    Measured on 2026-12-30: a ``--json`` given in a folder that does not exist made the
+    runner read the transcripts for two minutes, print the row, then die on a traceback.
+    The name of the folder is printed, never a full path.
+    """
+    folder = os.path.dirname(os.path.abspath(path))
+    if os.path.isdir(folder):
+        return True
+    print("error: le dossier du rapport --json n'existe pas (exit %d) : %s -- rien n'a "
+          "ete lu" % (EXIT_USAGE, os.path.basename(folder) or "."), file=sys.stderr)
+    return False
+
+
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.json and not _json_target_ok(args.json):
+        return EXIT_USAGE
     try:
         result = run(lane=args.lane, since_hours=args.since_hours, work_dir=args.work_dir,
                      projects_dir=args.projects_dir, sessions_dir=args.sessions_dir,
                      boots_file=args.boots_file)
     except (OSError, ValueError, RuntimeError) as exc:
-        print("error: %s" % exc, file=sys.stderr)
-        return 2
+        # nothing was read: an instrument failed -- never "nothing was in flight"
+        print("error: rien n'a ete lu (exit %d) : %s" % (EXIT_NOTHING_READ, exc), file=sys.stderr)
+        return EXIT_NOTHING_READ
     print(render(result))
     if args.json:
-        with open(args.json, "w", encoding="utf-8") as handle:
-            json.dump(result["view"], handle, indent=2, ensure_ascii=False)
-            handle.write("\n")
+        try:
+            with open(args.json, "w", encoding="utf-8") as handle:
+                json.dump(result["view"], handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+        except OSError:
+            # the row was printed; the report file was not written. Said, never a traceback.
+            print("error: le rapport --json n'a pas ete ecrit (exit %d) -- la ligne "
+                  "mesuree reste ci-dessus" % EXIT_USAGE, file=sys.stderr)
+            return EXIT_USAGE
     if result["row"] is None:
-        # Nothing measured for that lane: say it, never conclude "nothing was in flight".
-        return 2
-    return 0
+        # The organs read their sources and this lane has no end of session in the window:
+        # a second meaning, a second exit (3). It is NOT "nothing was read" (2).
+        return EXIT_LANE_ABSENT
+    return EXIT_MEASURED
 
 
 if __name__ == "__main__":
