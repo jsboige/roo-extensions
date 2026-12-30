@@ -1247,6 +1247,23 @@ class OrganTestCase(unittest.TestCase):
         self.assert_no_value(out + err)
         self.assert_no_value(self.manifest_path.read_text(encoding="utf-8"))
 
+    def test_output_is_utf8_whatever_the_console_code_page(self):
+        """Un siege a console cp1252 ecrivait le tiret cadratin en 0x97 dans un tube :
+        le lecteur qui decode en UTF-8 recevait U+FFFD et la suite devenait rouge
+        alors que la CI (UTF-8) restait verte. La sortie de l'organe est UTF-8 sur
+        tout siege, comme son manifeste."""
+        self.write(self.corpus / "a.log", FILLER * 3 + f"cle={ALPHA}\n")
+        backup = self.tmp / "sauvegarde"
+
+        code, out, err, _manifest = self.apply(self.corpus, more=["--backup-dir", str(backup)],
+                                               env={"PYTHONIOENCODING": "cp1252"})
+
+        self.assertEqual(code, 0, err)
+        self.assertIn("— APPLY (ecriture sur place)", out)
+        self.assertIn("— sauvegarde : corpus/a.log", out)
+        self.assertNotIn("�", out + err)
+        self.assert_no_value(out + err)
+
     def test_every_backup_is_verified_before_the_first_write(self):
         """Deux phases : quand la premiere ecriture commence, TOUTES les sauvegardes
         sont deja sur disque — une sauvegarde entre deux ecritures laisserait les

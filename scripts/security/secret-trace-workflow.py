@@ -410,7 +410,8 @@ def delegate_redaction(paths, value, manifest_path):
     cmd = [sys.executable, str(DELEGATE), "--from-env", ENV_NAME]
     cmd.extend(paths)
     cmd.extend(["-Apply", "--manifest", str(manifest_path)])
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    proc = subprocess.run(cmd, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace")
     return proc.returncode, proc.stdout, proc.stderr
 
 

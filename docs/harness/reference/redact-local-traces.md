@@ -110,6 +110,7 @@ Le manifeste est une seconde voie d'écriture : son chemin est vérifié **avant
 
 - Publié : les **noms** des secrets, les comptes par fichier, les chemins, les empreintes, les motifs de refus.
 - Jamais : une valeur. Tout ce que l'organe imprime — stdout, stderr, manifeste, et jusqu'à une trace d'exception — passe par un filet qui remplace une valeur qui s'y trouverait par son masque (un chemin de fichier peut lui-même porter une valeur).
+- **Encodage de sortie** : stdout et stderr sont écrits en UTF-8 sur tout siège (octets non représentables remplacés), comme le manifeste ; un lecteur — test, workflow, grep — décode en UTF-8 quel que soit le code page de sa console.
 - **Empreinte abrégée** : quand une valeur retenue fait plus du quart d'un fichier, le sha256 complet du fichier vaut presque celui de la valeur — qui l'a lu peut y confirmer un candidat. L'organe ne publie alors que ses 8 premiers hex et positionne `fingerprint_shortened` (sur `sha256_before`). Huit hex suffisent à reconnaître un fichier d'un manifeste à l'autre — même niveau que le `sha8` que la règle d'or de la [procédure de retrait](secret-withdrawal-procedure.md) admet de publier ; ce n'est **pas** une protection contre quelqu'un qui possède déjà le reste du contenu.
 
 ## Sorties et codes de sortie
