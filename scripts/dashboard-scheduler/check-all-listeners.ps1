@@ -15,6 +15,12 @@
        son client Google Drive n'envoie plus ses fichiers ». Un siège muet
        est annoncé une fois (un message par changement d'état), puis rappelé
        une fois par 24 h.
+       L'état de cette règle vit dans un fichier PAR DÉTECTEUR
+       (listener-heartbeats/.fleet-alert-state-<détecteur>.json), écrit après
+       un post RÉUSSI (CLI ou fichier) : sur certains sièges le fichier
+       machine-<détecteur>.md ne reçoit plus les alertes (mesure ai-01
+       30/12, web1) — la règle ne peut donc pas lire sa mémoire que là. Le
+       scan du fichier dashboard reste le repli quand l'état est absent.
     4. Warn (at most once per day, never waking an agent) about machines that
        stay UNVERIFIED across consecutive passes (#4503, decision 13/11)
 
@@ -616,18 +622,53 @@ if ($totalDead -gt 0 -and -not $NoAlert) {
             # qui laissait un siège nouveau dans l'ombre jusqu'à 6 h et
             # redisait la même panne trois fois par jour.
             # Étape 3 : les alertes vivent sur le dashboard machine du
-            # détecteur, le scan porte donc sur CE fichier.
+            # détecteur — mais ce fichier ne les reçoit pas partout (mesure
+            # ai-01 30/12, web1) : la mémoire de la règle est le fichier
+            # d'état du détecteur, ce fichier n'en est que le repli.
             $reminderHours = 24
             $reminderCutoff = $nowUtc.AddHours(-$reminderHours)
             $shouldAlert = $true
+
+            # Mémoire de la règle : l'heure à laquelle chaque siège a été
+            # nommé pour la dernière fois. Elle vit dans un fichier PAR
+            # DÉTECTEUR (listener-heartbeats/.fleet-alert-state-<détecteur>.json),
+            # comme l'avertissement UNVERIFIED (.unverified-warn-state-...) :
+            # un fichier par détecteur, pas de course entre sièges sur une
+            # écriture partagée.
+            # Pourquoi (mesure ai-01 30/12 21:16Z) : sur web1, le fichier
+            # machine-<détecteur>.md ne reçoit PLUS les alertes (dernier
+            # message du 28/12) alors que le détecteur en poste 10 fois le
+            # 30/12 — la règle des 24 h lisait CE fichier, elle ne pouvait donc
+            # pas savoir qu'elle avait déjà parlé. L'état porte la mémoire ;
+            # le scan du dashboard reste le REPLI (état absent : première passe
+            # après le déploiement, ou état perdu).
+            $alertStateDir = Join-Path $sharedPath "listener-heartbeats"
+            $alertStateFile = Join-Path $alertStateDir ".fleet-alert-state-$localMachineId.json"
+            $lastNamedUtc = @{}
+            if (Test-Path $alertStateFile) {
+                try {
+                    $parsedAlertState = Get-Content $alertStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($parsedAlertState.named) {
+                        foreach ($np in $parsedAlertState.named.PSObject.Properties) {
+                            try {
+                                $lastNamedUtc[$np.Name] = [DateTimeOffset]::Parse([string]$np.Value).UtcDateTime
+                            } catch { }
+                        }
+                    }
+                } catch {
+                    Write-Output "[FLEET-ALERT] State unreadable ($($_.Exception.Message)) - the dashboard file is read instead, and the state is rewritten after the next post."
+                }
+            }
 
             if (Test-Path $machineDashFile) {
                 $existingRaw = Get-Content $machineDashFile -Raw -Encoding UTF8
                 # Match prior FLEET-ALERT messages — require [FLEET-ALERT] as first content line
                 # (after [msg:] marker + blank line) to avoid false-positives on reports that quote alerts
                 $alertRe = '(?m)^### \[([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?Z)\][^\r\n]*\r?\n(?:\[msg:[^\r\n]*\r?\n)?\r?\n\[FLEET-ALERT\][^\r\n]*Machines affected:\s*([^\r\n.]+)'
-                # Pour chaque siège, l'heure du message le plus récent qui le nomme.
-                $lastNamedUtc = @{}
+                # Pour chaque siège, l'heure du message le plus récent qui le
+                # nomme — la plus récente des DEUX sources (état du détecteur,
+                # fichier dashboard) : le fichier peut porter une annonce plus
+                # récente que l'état (état effacé, écriture d'état échouée).
                 foreach ($am in [regex]::Matches($existingRaw, $alertRe)) {
                     try {
                         $postTime = [DateTimeOffset]::Parse($am.Groups[1].Value).UtcDateTime
@@ -637,16 +678,23 @@ if ($totalDead -gt 0 -and -not $NoAlert) {
                         }
                     } catch { }
                 }
-                $unnamed = @($deadMachines | Where-Object {
-                    (-not $lastNamedUtc.ContainsKey($_)) -or ($lastNamedUtc[$_] -lt $reminderCutoff)
-                })
-                if ($unnamed.Count -eq 0) {
-                    $shouldAlert = $false
-                    $namedAt = @($deadMachines | ForEach-Object { "$_ at $($lastNamedUtc[$_].ToString('yyyy-MM-ddTHH:mmZ'))" }) -join ', '
-                    Write-Output "[FLEET-ALERT] Cooldown: already posted about {$namedAt} (within ${reminderHours}h). Skipping."
-                } else {
-                    Write-Output "[FLEET-ALERT] Posting: not named in the last ${reminderHours}h -> {$($unnamed -join ', ')} (newly silent seat, or daily reminder)."
-                }
+            }
+
+            # La liste comparée est celle que le MESSAGE nomme (les 10 premiers
+            # sièges muets) : comparer la liste COMPLÈTE alors que le message
+            # n'en nomme que 10 condamnait la règle à poster sans arrêt dès que
+            # plus de 10 sièges sont muets (revue ai-01 30/12, point optionnel).
+            $namedIds = @($deadNamed | ForEach-Object { $_.machineId })
+            $unnamed = @($namedIds | Where-Object {
+                $k = $_.ToLowerInvariant()
+                (-not $lastNamedUtc.ContainsKey($k)) -or ($lastNamedUtc[$k] -lt $reminderCutoff)
+            })
+            if ($unnamed.Count -eq 0) {
+                $shouldAlert = $false
+                $namedAt = @($namedIds | ForEach-Object { "$_ at $($lastNamedUtc[$_.ToLowerInvariant()].ToString('yyyy-MM-ddTHH:mmZ'))" }) -join ', '
+                Write-Output "[FLEET-ALERT] Cooldown: already posted about {$namedAt} (within ${reminderHours}h). Skipping."
+            } else {
+                Write-Output "[FLEET-ALERT] Posting: not named in the last ${reminderHours}h -> {$($unnamed -join ', ')} (newly silent seat, or daily reminder)."
             }
 
             if ($shouldAlert) {
@@ -661,6 +709,25 @@ if ($totalDead -gt 0 -and -not $NoAlert) {
                     Write-Output "[FLEET-ALERT] Posted [WARN] to $($post.file) (file fallback)"
                 } else {
                     Write-Output "[FLEET-ALERT] Failed to write dashboard (best-effort, probe continues): $($post.error)"
+                }
+                # L'état n'est écrit qu'APRÈS un post RÉUSSI : un poste échoué
+                # n'a rien annoncé, le siège doit rester annoncable.
+                if ($post.posted) {
+                    $postedAt = (Get-Date).ToUniversalTime()
+                    foreach ($nm in $namedIds) { $lastNamedUtc[$nm.ToLowerInvariant()] = $postedAt }
+                    try {
+                        if (-not (Test-Path $alertStateDir)) {
+                            New-Item -ItemType Directory -Path $alertStateDir -Force | Out-Null
+                        }
+                        $stateOut = @{}
+                        foreach ($sk in $lastNamedUtc.Keys) {
+                            $stateOut[$sk] = ([DateTime]$lastNamedUtc[$sk]).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+                        }
+                        $alertStateJson = @{ named = $stateOut } | ConvertTo-Json -Depth 4
+                        [System.IO.File]::WriteAllText($alertStateFile, $alertStateJson, [System.Text.UTF8Encoding]::new($false))
+                    } catch {
+                        Write-Output "[FLEET-ALERT] Failed to persist state (best-effort): $($_.Exception.Message)"
+                    }
                 }
             }
         } catch {
