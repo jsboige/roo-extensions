@@ -112,7 +112,15 @@ const PS_ASSIGN =
 const VERB_KEYWORD = "(?:then|else|elif|do|time|if|while|until|return|throw)";
 
 // Une affectation d'environnement (`FOO=1`) precedant la commande.
-const VERB_ASSIGN = "\\w+=\\S*\\s+";
+// #5331 (T-040) : la valeur peut porter un blanc ECHAPPE -- `FOO=a\ b cat
+// .env` : la valeur est `a b`, un seul mot, et la commande est `cat` (mesure
+// du 30/12 sur ce siege, bash 5.3.15, sentinelle synthetique : affichee). La
+// suite `a\` puis `b` etait lue comme valeur `a\` suivie du mot `b`, et le
+// verbe n'etait pas en position de commande. Chaque unite de la valeur se lit
+// par son premier caractere -- un antislash et le caractere qui le suit, ou
+// un caractere autre qu'un antislash et qu'un blanc -- : une lecture unique
+// (regle de temps).
+const VERB_ASSIGN = "\\w+=(?:\\\\[\\s\\S]|[^\\\\\\s])*\\s+";
 
 // La chaine `cmd` : `--%` (arret de parsing de PowerShell), les interrupteurs
 // (`/d`, `/v:on`), le commutateur d'execution (`/c`, `/k`, `/r`), puis ce que
@@ -263,6 +271,11 @@ const CMD_OPERAND_LEFT = CMD_FIRST + "(?:" + CMD_QPART + "|" + CMD_ODD + "|" + C
 // ses `=`, aucun autre caractere separateur de shell.
 const CMD_REST =
   "[^\\s,;" + VERB_SEP_NOQUOTE + "]+(?![^\\s,;" + VERB_SEP_NOQUOTE + "])";
+// #5331 (decision ai-01 du 30/12) : le prefixe de chemin d'une ENVELOPPE
+// nommee (`/usr/bin/env`, `C:\Windows\System32\cmd.exe`). C'est la suite de
+// morceaux du verbe (VERB_HEAD_BODY) : sa classe ne contient pas la barre
+// oblique inverse, un texte n'a donc qu'un decoupage (regle de temps).
+const ENV_PATH = String.raw`(?:[\w.:+~-]*[\\/])*`;
 const CMD_OP = "(?:==|(?:EQU|NEQ|LSS|LEQ|GTR|GEQ)(?![\\w]))";
 // Le separateur qui suit `exist` ou `defined` : les memes caracteres que
 // CMD_SEP, plus le point-virgule (mesure cmdraw du 12/12 : `if not exist ;a
@@ -318,8 +331,20 @@ const CMD_PREFIX =
 // lui, cmd.exe ne reconnait pas un interrupteur (`cmd /c "/q if 1==1 type X"`
 // rend `'/q' is not recognized`, mesure du 12/12).
 const CMD_CHAIN =
-  "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/+(?:c|k|r)(?![\\w])" +
+  ENV_PATH + "cmd(?:\\.exe)?\\s+(?:--%\\s+)?" + CMD_SWITCH + "\\/+(?:c|k|r)(?![\\w])" +
   "(?:" + CMD_WS + CMD_QUOTED + "|" + CMD_QUOTED + "|" + CMD_SEP + CMD_SWITCH_AFTER + ")";
+// #5331 (C2-024) : `start` de cmd.exe est une enveloppe -- `cmd /c start
+// /wait /b cmd /c type .env` affiche le fichier (mesure du 30/12, PowerShell
+// 5.1 et 7, sentinelle synthetique). Le titre entre guillemets est
+// optionnel, les commutateurs sont `/x`, `/D` prend un chemin. Les
+// espacements sont CMD_WS (sans fin de ligne) et le chemin est CMD_REST, un
+// mot ancre (regle de temps).
+const CMD_START =
+  "start\\s+(?:\"[^\"\\r\\n]*\"" + CMD_WS + ")?" +
+  "(?:" +
+  "\\/+[dD]" + CMD_WS + CMD_REST + CMD_WS +
+  "|\\/+[a-zA-Z]+(?![\\w-])" + CMD_WS +
+  ")*";
 
 // A PowerShell envelope: `powershell`, `pwsh`, `-c`, `-command`, `--%`.
 //
@@ -580,11 +605,109 @@ const psImplicitSwitch = (p, value) =>
   "-(?![\\w\\s])" + PS_TOKEN + PS_SP_PLUS + ")*";
 const psImplicitEnvelope = (p, value) => PS_PROGRAM_IMPLICIT + PS_SP_PLUS + psImplicitSwitch(p, value);
 
+// #5331 (decision ai-01 du 30/12) : les enveloppes bash.
+//
+// La liste est ouverte : une enveloppe non listee est un residu mesure (voir la
+// doc). Les formes reprises ici sont celles que la revue a mesure comme
+// LECTURES du fichier dans un vrai shell (temoins du 30/12 sur ce siege, bash
+// 5.3.15, sentinelle synthetique) :
+//
+//   - une OPTION QUI PREND UN ARGUMENT : `env -u HOME cat .env`,
+//     `env -C . cat .env`, `env --unset=X cat .env`, `command -p cat .env`,
+//     `exec -a z cat .env`, `nice -n 10 cat .env`, `timeout -k 5 10 cat .env`,
+//     `timeout -s KILL 5 cat .env`, `xargs -n 1 cat .env` ;
+//   - `--` : `env -- cat .env`, `command -- cat .env` ;
+//   - une ENVELOPPE REPETEE : `nice -n 10 nice -n 10 cat .env` ;
+//   - une enveloppe par son CHEMIN COMPLET : `/usr/bin/env cat .env`,
+//     `/usr/bin/nohup cat .env`, `/usr/bin/timeout 5 cat .env`,
+//     `/usr/bin/xargs cat .env` ;
+//   - une enveloppe NON LISTEE : `stdbuf -o0 cat .env`, `coproc cat .env`.
+//
+// REGLE DE TEMPS. Chaque element de chaine se lit par son premier caractere
+// et ne peut ni commencer ni finir par un separateur de shell (cf. « REGLE DE
+// TEMPS » sur CMD_WS) : les espacements d'un element sont CMD_WS (sans fin de
+// ligne -- dans bash une fin de ligne separe deux commandes, une option n'a
+// alors pas de valeur) et la valeur d'une option est CMD_REST, un mot ancre.
+// Le prefixe de chemin d'une enveloppe est ENV_PATH (plus haut, avec les
+// morceaux de la chaine `cmd`).
+// Un antislash echappe ne vaut pas espace : `FOO=a\ b cat .env` (VERB_ASSIGN).
+// La valeur d'une option : collee (`-n5`, `--signal=KILL`) ou separee par des
+// espacements (`-n 5`).
+const OPT_VALUE = CMD_REST;
+const OPT_GAP = "(?:" + CMD_WS + ")?"; // un espacement entre l'option et sa valeur
+// `env` : `-u`/`-C`/`-a`/`-S` prennent une valeur, `-i`/`-0` n'en prennent
+// pas, `--unset`/`--chdir`/`--split-string`/`--argv0` la prennent collee ou
+// separee, les autres options longues n'en prennent pas. `--` ferme la liste
+// des options.
+const ENV_OPTS =
+  "(?:" +
+  "--(?:unset|chdir|split-string|argv0)=" + OPT_VALUE + CMD_WS +
+  "|--(?:unset|chdir|split-string|argv0)" + CMD_WS + OPT_VALUE + CMD_WS +
+  "|--(?:ignore-environment|null|block-signal|default-signal|ignore-signal" +
+  "|list-signal-handling|debug|help|version)(?![\\w=])" + CMD_WS +
+  "|-[uCSa](?![\\w-])" + OPT_GAP + OPT_VALUE + CMD_WS +
+  "|-[i0](?![\\w-])" + CMD_WS +
+  "|--(?![\\w-])" + CMD_WS +
+  ")*";
+// `command` : `-p` (PATH par defaut) et `--` ; `-v`/`-V` n'en prennent pas
+// (ils affichent le chemin d'un programme, ils ne l'executent pas).
+const COMMAND_OPTS =
+  "(?:(?:-[p](?![\\w-])|--(?![\\w-]))" + CMD_WS + ")*";
+// `exec` : `-c` (environnement vide), `-l` (shell de connexion), `-a` (nom du
+// programme, valeur) et `--`.
+const EXEC_OPTS =
+  "(?:-[cl](?![\\w-])" + CMD_WS +
+  "|--(?![\\w-])" + CMD_WS +
+  "|-a" + OPT_GAP + OPT_VALUE + CMD_WS + ")*";
+// `nice` : `-n` (ou `--adjustment=`) prend une valeur.
+const NICE_OPTS =
+  "(?:" +
+  "--adjustment=" + OPT_VALUE + CMD_WS +
+  "|-n" + OPT_GAP + OPT_VALUE + CMD_WS +
+  "|-[0-9]+(?![\\w.])" + CMD_WS +
+  ")*";
+// `timeout` : `-k` (delai) et `-s` (signal) prennent une valeur ; la duree
+// suit les options.
+const TIMEOUT_OPTS =
+  "(?:" +
+  "--(?:kill-after|signal)=" + OPT_VALUE + CMD_WS +
+  "|-[ks]" + OPT_GAP + OPT_VALUE + CMD_WS +
+  "|--(?:preserve-status|foreground|verbose)(?![\\w-])" + CMD_WS +
+  ")*";
+// `xargs` : `-n`, `-P`, `-L`, `-I`, `-s`, `-d`, `-a` et `-E` prennent une
+// valeur ; `-0`, `-r`, `-t`, `-p` et `-o` n'en prennent pas. Les options
+// longues prennent leur valeur collee (`--max-args=1`) : separee, la lecture
+// ne dit pas si le mot suivant est la valeur ou la commande (residu declare).
+const XARGS_OPTS =
+  "(?:" +
+  "--(?:max-args|max-lines|max-procs|max-chars|delimiter|replace|eof-str|arg-file)" +
+  "(?:" + "=" + OPT_VALUE + "|" + CMD_WS + OPT_VALUE + ")" + CMD_WS +
+  "|--[a-z][a-z-]*(?![\\w-])" + CMD_WS +
+  "|-[nPLIsdea]" + OPT_GAP + OPT_VALUE + CMD_WS +
+  "|-[0rtpoe](?![\\w-])" + CMD_WS +
+  ")*";
+// `stdbuf` : le mode est colle (`-o0`, `-oL`).
+const STDBUF_OPTS =
+  "(?:" +
+  "--(?:input|output|error)=" + OPT_VALUE + CMD_WS +
+  "|-[ioe]" + OPT_VALUE + CMD_WS +
+  ")*";
+
 // Une enveloppe bash qui prend la commande en dernier argument. La liste est
 // ouverte : une enveloppe non listee est un residu mesure (voir la doc).
 const BASH_ENVELOPE =
-  "(?:xargs\\s+(?:-\\S+\\s+)*|timeout\\s+(?:-\\S+\\s+)*\\d+(?:\\.\\d+)?[smhd]?\\s+" +
-  "|nice\\s+(?:-\\S+\\s+)*|nohup\\s+(?:-\\S+\\s+)*)";
+  "(?:" +
+  ENV_PATH + "sudo\\s+" +
+  "|command\\s+" + COMMAND_OPTS +
+  "|exec\\s+" + EXEC_OPTS +
+  "|" + ENV_PATH + "env\\s+" + ENV_OPTS +
+  "|" + ENV_PATH + "xargs\\s+" + XARGS_OPTS +
+  "|" + ENV_PATH + "timeout\\s+" + TIMEOUT_OPTS + "\\d+(?:\\.\\d+)?[smhd]?\\s+" +
+  "|" + ENV_PATH + "nice\\s+" + NICE_OPTS +
+  "|" + ENV_PATH + "nohup\\s+(?:-\\S+\\s+)*" +
+  "|" + ENV_PATH + "stdbuf\\s+" + STDBUF_OPTS +
+  "|coproc\\s+" +
+  ")";
 
 // Une enveloppe : un programme qui lance la commande. `env` est suivi de ses
 // affectations par la chaine elle-meme (pas de quantification imbriquee : une
@@ -592,10 +715,11 @@ const BASH_ENVELOPE =
 // Le parcours principal garde la grammaire `-` sous les deux outils (#5536) :
 // la grammaire `[-/]` ne sert qu'a la relecture du corps, elle seule la lit.
 const VERB_ENVELOPE =
-  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  "(?:" +
   VERB_ASSIGN +
   "|" + CMD_CHAIN +
   "|" + CMD_PREFIX +
+  "|" + CMD_START +
   "|" + PS_GRAMMARS.dash.envelope +
   "|" + BASH_ENVELOPE + ")";
 // Regle de temps (revue rx#5449, 21/12) : un texte sans aucun interrupteur
@@ -619,10 +743,11 @@ const PS_SLASH_TERMINAL_RE = new RegExp(psTerminal("[-/]"), "i");
 // interrupteur terminal : l'alternative ne peut pas y matcher, la retirer ne
 // change aucun verdict (meme groupe de capture, meme ordre).
 const VERB_ENVELOPE_NO_PS =
-  "(?:(?:sudo|command|exec)\\s+|env\\s+|" +
+  "(?:" +
   VERB_ASSIGN +
   "|" + CMD_CHAIN +
   "|" + CMD_PREFIX +
+  "|" + CMD_START +
   "|" + BASH_ENVELOPE + ")";
 
 // Verbe d'affichage en position de commande : debut, apres un separateur shell,
@@ -671,8 +796,17 @@ const VERB_ENVELOPE_NO_PS =
 // 12/12 sur ce siege : exit 0 pour `cat<.env`, `cat< .env`, `cat</tmp/x/.env`).
 // Effet assume : sous PowerShell, `<` est un operateur reserve (erreur de
 // syntaxe, rien n'est lu) -- la garde refuse la forme quand meme (rx#5346).
+// #5331 (decision ai-01 du 30/12, point 1) : la liste s'allonge des SEULS
+// programmes qui ne savent que TOUT montrer -- `tac`, `od`, `xxd`, `base64`,
+// `sort`, `shuf`, `dd` (operande `if=`), `Format-Hex`, `Import-Csv`. Un programme
+// qui ne montre que les NOMS des reglages (`grep`, `sed`, `awk`, `cut`, `tr`,
+// `findstr`) et un programme qui ne montre rien (`wc`, `Get-Item`, `cp`) restent
+// hors liste : les refuser pousserait vers un detour pour une lecture benigne.
+// `dd` ne lit que son operande `if=` : le jeton `if=<cible>` porte la variante
+// `<cible>` (cf. `variants`), donc `dd if=<cible>` est lu comme les autres
+// verbes d'affichage.
 const VERB_HEAD_BODY =
-  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl)(?:\.exe|\.com)?`;
+  String.raw`(?:${VERB_KEYWORD}\s+(?:-\S+\s+)*)?(?:[\w.:+~-]*[\\/])*(?:cat|type|gc|sls|strings|get-content|select-string|head|tail|less|more|nl|tac|od|xxd|base64|sort|shuf|dd|format-hex|import-csv)(?:\.exe|\.com)?`;
 const VERB_HEAD = String.raw`${VERB_HEAD_BODY}(?=[\s"'\`(<|)]|\\\s|$)`;
 // #5809 : dans une commande composee, le verbe peut n'avoir aucun operande
 // (`{ cat; } < .env` -- le `;` suit le verbe, la regarde de `VERB_HEAD` ne
@@ -2080,6 +2214,54 @@ function segmentEnd(command, from, limit, cmd, quote0, psBlock, resync, bash, st
 // chaine qui contient le verbe est la derniere rencontree en remontant.
 function enclosingString(open) {
   return open.length ? open[open.length - 1] : null;
+}
+
+// #5331 (decision ai-01 du 30/12, point 3) : le verbe DANS UNE CHAINE.
+//
+// Les 13 chaines `Write-Host '… type .env'` de la revue du 12/12 (section 2)
+// sont refusees alors que le shell ne lit rien : `Write-Host 'then type .env'`,
+// `Write-Host "if type .env"`, ... `Write-Host "a!type .env"`. La cause est
+// double : le mot-cle (`then`, `if`, ...) fait ouvrir une position de commande
+// DANS la chaine, et la cible `.env` qui suit est lue comme l'operande du
+// faux verbe (mesure 30/12 sur ce siege : `Write-Host 'then type foo.txt'`
+// passe, la meme chaine sur `.env` sort a 2).
+//
+// Regle : sous l'outil PowerShell, une chaine citee est UN argument -- rien
+// de son contenu ne s'execute. Un verbe qui y suit un MOT-CLE SEUL, ou des
+// caracteres sans separateur fermes par un `!`, n'est pas une commande : la
+// correspondance est sautee (le segment qui suit n'est pas lu comme un
+// operande). TROIS bornes, pour ne rouvrir aucune lecture :
+//   - la chaine commence par le verbe (`'cat .env'`, `"gc .env"`) : REFUSE,
+//     comme sur `main` -- une chaine dont le contenu commence par un verbe peut
+//     etre un corps de commande (`bash -c "cat X"`, `cmd /c $c`) ;
+//   - tout autre contenu devant le verbe (un `;`, une parenthese, une
+//     enveloppe `xargs `, un interrupteur `-c `) : REFUSE, comme sur `main` ;
+//   - l'outil Bash : REFUSE, comme sur `main` (famille #5288).
+// Le contenu reconnu inerte ne lit rien, MEME EXECUTE (`iex`, `bash -c`,
+// `cmd /c`) : `then`, `else`, `elif`, `time`, `until` ne sont ni des commandes
+// PowerShell ni des commandes cmd.exe ; `if`, `do`, `while` exigent une
+// parenthese en PowerShell ; `return` et `throw` echouent hors fonction ; sous
+// bash et cmd.exe `if`, `while`, `until`, `do`, `elif`, `else`, `then` sans
+// leur construction sont une erreur de syntaxe ; `a!type` n'est un programme
+// d'aucun shell. Temoins de vrai shell : la suite (section « #5331 : chaines
+// inertes sous l'outil PowerShell »).
+const INERT_LEAD_KEYWORD_RE = /^(?:then|else|elif|do|time|if|while|until|return|throw)\s+$/i;
+const INERT_LEAD_BANG_RE = /^[A-Za-z0-9 _.,:]+!$/;
+function inertStringLead(lead) {
+  return INERT_LEAD_KEYWORD_RE.test(lead) || INERT_LEAD_BANG_RE.test(lead);
+}
+
+// L'index du VERBE dans le texte d'une correspondance de `VERB_RE` : la tete
+// finit toujours par le verbe (.prefixe de chemin et mot-cle devant, suffixe
+// `.exe`/`.com` derriere). Le nom nu est la derniere suite de lettres du mot.
+// Rend -1 si la correspondance n'en a pas (ne doit pas arriver : le segment
+// est alors lu comme avant, fail closed).
+function verbOffsetInMatch(matched) {
+  let s = matched;
+  const ext = /\.(?:exe|com)$/i.exec(s);
+  if (ext) s = s.slice(0, ext.index);
+  const vm = /[A-Za-z][\w-]*$/.exec(s);
+  return vm ? vm.index : -1;
 }
 
 // Nombre IMPAIR d'antislashs juste avant l'index : dans bash, `type\;` garde
@@ -7681,6 +7863,43 @@ function scanCommandText(text, tool, depth) {
     }
     // La chaine qui contient le verbe (null s'il est au niveau code).
     const str = enclosingString(open);
+    // #5331 (decision ai-01 du 30/12, point 3) : les 13 chaines
+    // `Write-Host '… type .env'` sont un SUR-REFUS. Sous l'outil PowerShell,
+    // une chaine citee est UN argument : rien de son contenu ne s'execute.
+    // Deux formes de contenu, devant le verbe, sont reconnues inertes :
+    //   - un MOT-CLE SEUL de la grammaire (`then`, `if`, `do`, ...) : le verbe
+    //     est l'argument de la premiere commande de la chaine, pas une commande ;
+    //   - des caracteres sans separateur, fermes par un `!` (`a!`) : l'ecriture
+    //     est cassee, aucun shell ne la lit.
+    // Trois conditions, toutes exigees :
+    //   1. l'outil est PowerShell (les formes bash de la meme famille restent
+    //      refusees : elles relevent du lecteur de chaines de #5288) ;
+    //   2. le verbe est dans une chaine TERMINEE, et n'est pas le premier mot
+    //      de son contenu (`'cat .env'` reste refuse : une chaine dont le
+    //      contenu commence par un verbe PEUT etre un corps de commande) ;
+    //   3. tout ce qui precede le verbe dans la chaine est l'une des deux
+    //      formes inertes -- rien d'autre : un `;`, une parenthese, une
+    //      enveloppe (`xargs `) ou un interrupteur (`-c `) garde le refus.
+    // Le contenu de ces chaines ne lit rien, meme execute : `then`, `else`,
+    // `elif`, `time`, `until` ne sont pas des commandes PowerShell ; `if`,
+    // `do`, `while` exigent des parentheses ; `return` et `throw` echouent.
+    // Temoins de vrai shell : la suite (section « chaines inertes », #5331).
+    if (
+      tool === "PowerShell" &&
+      str &&
+      str.closed &&
+      str.kind !== "code" &&
+      str.end > str.start
+    ) {
+      const off = verbOffsetInMatch(mm[0]);
+      if (off >= 0) {
+        const at = mm.index + off;
+        if (at > str.start + 1 && at < str.end) {
+          const lead = text.slice(str.start + 1, at);
+          if (inertStringLead(lead)) continue;
+        }
+      }
+    }
     // Chaine NON TERMINEE contenant le verbe : rien ne s'execute -- le segment
     // est lu comme avant (fail closed), sans re-synchronisation ni coupe.
     const inUnclosed = !!(str && !str.closed);

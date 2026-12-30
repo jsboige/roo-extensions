@@ -41,9 +41,13 @@ est un opérande de son segment).
 
 **Verbes :** `cat`, `type`, `Get-Content`, `gc`, `sls`, `Select-String`, `strings` — la liste de
 l'issue — **plus `head`, `tail`, `less`, `more`, `nl`** (ajout de cette lane : ces verbes impriment
-un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot). Sont reconnus : le
-préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les affectations `VAR=valeur`,
-`env VAR=…`, `cmd /c type …`, `powershell -Command …`.
+un fichier comme `cat` ; sans eux la garde se contourne en changeant un mot) — **plus `tac`, `od`,
+`xxd`, `base64`, `sort`, `shuf`, `dd` (opérande `if=`), `Format-Hex`, `Import-Csv`** (#5331, décision
+ai-01 du 30/12, point 1 : les seuls programmes qui **ne savent que tout montrer** ; un programme qui ne
+montre que des noms — `grep`, `sed`, `awk`, `cut`, `tr`, `findstr` — ou rien — `wc`, `Get-Item`,
+`cp` — reste hors liste, refuser celui-ci pousserait vers un détour pour une lecture bénigne).
+Sont reconnus : le préfixe de chemin (`/usr/bin/cat`), `.exe`, `sudo`, `command`, `exec`, les
+affectations `VAR=valeur`, `env VAR=…`, `cmd /c type …`, `powershell -Command …`.
 
 ### Les positions d'un verbe d'affichage (#5315)
 
@@ -58,6 +62,9 @@ ces positions :
 | après un mot-clé de PowerShell | `return`, `throw` |
 | après une affectation | `$x = Get-Content .env`, `$x += Get-Content .env`, `$h['k'] = Get-Content .env`, `$a[0] = Get-Content .env`, `FOO=1 cat .env` |
 | après une enveloppe | `sudo`, `command`, `exec`, `env`, `cmd /c`, `cmd /k`, `cmd /r`, `powershell -Command`, `pwsh -Command`, `powershell -ExecutionPolicy Bypass -Command`, `"C:/Program Files/PowerShell/7/pwsh.exe" -Command`, `pwsh -CommandWithArgs` (ces trois dernières depuis #5483 ; depuis #5486 : les préfixes de `-Command` — `-Co`, `-Com`, `-Comm`… —, un `--%` entre les interrupteurs, `powershell -NoProfile --% -Command`, et depuis sa revue, sous l'outil `PowerShell`, un `--%` entre un interrupteur et sa valeur, `powershell -ExecutionPolicy --% Bypass -Command`, plus un jeton `--…` pris pour valeur, `powershell -ExecutionPolicy --Bypass -Command` ; depuis #5525, l'enveloppe **sans interrupteur terminal** — la commande implicite de l'hôte de 5.1 : `powershell -NoProfile gc .env`, `powershell gc .env`, `powershell -ExecutionPolicy Bypass gc .env`, et sous bash `powershell -NoProfile -ExecutionPolicy --% gc .env`), `xargs`, `timeout`, `nice`, `nohup` |
+| après une enveloppe **avec ses options** (#5331) | `env -u HOME cat .env`, `env -C . cat .env`, `env --unset=X cat .env`, `env -i /bin/cat .env`, `env -- cat .env`, `command -p cat .env`, `command -- cat .env`, `exec -a z cat .env`, `exec -c cat .env`, `nice -n 10 cat .env`, `timeout -k 5 10 cat .env`, `timeout -s KILL 5 cat .env`, `xargs -n 1 cat .env` — une option **qui prend un argument**, `--`, une enveloppe **répétée** (`nice -n 10 nice -n 10 cat .env`) ; l'option est lue avec sa valeur, collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`) |
+| après une enveloppe **par son chemin complet** (#5331) | `/usr/bin/env cat .env`, `/usr/bin/nohup cat .env`, `/usr/bin/timeout 5 cat .env`, `/usr/bin/xargs cat .env`, `C:\Windows\System32\cmd.exe /c type .env`, `cmd /c C:\Windows\System32\cmd.exe /c type .env` |
+| après une enveloppe **qui n'était pas listée** (#5331) | `stdbuf -o0 cat .env`, `stdbuf -oL cat .env`, `coproc cat .env` (le `coproc` de bash lit le fichier dans un tube), `cmd /c start /wait /b cmd /c type .env` (`start` de cmd.exe) |
 | après un préfixe de chemin | `/usr/bin/cat`, `.\cat` |
 
 Un `=` **nu** n'ouvre pas une position de commande. Seules y ouvrent l'instruction de droite une
@@ -135,8 +142,24 @@ chaîne qui cite le verbe (`Write-Host 'ne pas faire : type .env'`).
 dans une chaîne est vu comme dans le reste de la ligne. Une chaîne passe quand aucun mot-clé de la
 liste ne précède le verbe et qu'aucun caractère de tête (séparateur, parenthèse, accolade, guillemet,
 `$`, `!`, ou `=` après une variable de PowerShell) ne se trouve entre le début de la chaîne et le verbe. `Write-Host 'x type .env'` passe ;
-`Write-Host "type .env"`, `Write-Host 'then type .env'` et `Write-Host 'x; type .env'` sont refusés
+`Write-Host "type .env"` et `Write-Host 'x; type .env'` sont refusés
 alors que le shell n'affiche que du texte.
+
+**Une tête INERTE devant le verbe (#5331)** : depuis #5331, une chaîne dont le verbe n'est précédé que
+d'une **tête inerte** n'est plus refusée — le shell n'affiche que du texte (mesure du 30/12, ce siège,
+PowerShell 5.1.26100 et pwsh 7, sentinelle de synthèse : la sentinelle n'apparaît pas, la commande
+n'échoue pas). Une tête inerte est un **mot-clé seul** (`then`, `else`, `elif`, `do`, `time`, `if`,
+`while`, `until`, `return`, `throw`) suivi d'espacements, ou une suite de caractères sans importance
+**terminée par `!`** (`a!type .env`). Les **treize chaînes** de la revue (`Write-Host 'then type
+.env'` …) sont donc passantes : elles étaient refusées **à tort**. La règle est bornée, et le reste
+est un refus assumé :
+
+- une autre parole devant le verbe garde le refus (`Write-Host 'x; type .env'` — la tête n'est pas
+  inerte) ;
+- le verbe en **tête** de la chaîne aussi (`Write-Output 'gc .env'`, refus de `main` conservé) ;
+- l'outil `Bash` n'est pas concerné : les formes bash de la même famille (`echo 'then cat .env'`,
+  `git commit -m 'then cat .env'`) gardent leur verdict — la décision d'ai-01 du 30/12 porte sur les
+  treize chaînes PowerShell.
 
 ## Programmes externes sous `cmd.exe` : séparateur collé puis blanc (#5418)
 
@@ -1267,6 +1290,27 @@ siège `myia-web2`, processus `node` complet, charge utile sur l'entrée standar
   61 790 lignes lues), n'a **pas** pu être rejoué à l'identique le 12/12 : la reconstruction sur
   les sources présentes rend 23 552, et l'écart n'a pas été expliqué (sources absentes ou
   modifiées depuis). Les deux différentiels ne sont donc comparables que cas par cas, pas en nombre.
+- **Enveloppes à option, programmes d'affichage, tête inerte (#5331, 30/12, `myia-po-2027`)** :
+  dix-sept familles adverses jouées à 3 000 répétitions, **garde de `main` contre garde corrigée, dans
+  le même banc** : les deux restent dans la même bande — 120 à 230 ms sur la base, 129 à 196 ms sur
+  la nouvelle. Point par point : `env -u X ` 125 → 163 ms, `timeout -k 5 10 ` 142 → 196 ms,
+  `/a/b/c/env ` 128 → 146 ms, `cmd /c start /wait /b ` 230 → 195 ms, `coproc ` 121 → 130 ms,
+  `FOO=a\ b ` 140 → 150 ms, `command -p ` 120 → 149 ms, `xargs -n 1 ` 135 → 137 ms,
+  `nice -n 10 ` 159 → 174 ms, `stdbuf -o0 ` 129 → 147 ms, `sudo ` 143 → 133 ms,
+  `exec -a z ` 140 → 146 ms, `cmd /c ` 163 → 161 ms.
+  **Échelle** (3 000 / 6 000 / 12 000 répétitions, la famille de référence `cmd /c ` mesurée dans le
+  même run) : `cmd /c ` 176 / 225 / 301 ms (base) contre 197 / 238 / 317 ms (nouvelle) ;
+  `env -u X ` 180 / 223 / 243 contre 203 / 249 / 290 ; `timeout -k 5 10 ` 187 / 220 / 444 contre
+  261 / 247 / 461 ; `/a/b/c/env ` 236 / 293 / 324 contre 240 / 469 / 320 ; `cmd /c start /wait /b `
+  199 / 262 / 357 contre 202 / 283 / 424. La croissance reste **quasi linéaire** des deux côtés (le
+  quadruple de la taille double le temps dans les deux gardes) ; le point isolé à 469 ms
+  (`/a/b/c/env `, n = 6 000) est un pic de mesure — la même famille à n = 12 000 est au niveau de la
+  base (320 contre 324 ms).
+  **Les familles que le changement ajoute** ne créent pas de famille adverse : `cat .env ` répété
+  3 000 fois 175 → 241 ms (refus dans les deux gardes), `sort .env ` 178 → 181 ms,
+  `format-hex .env ` 168 → 202 ms, `import-csv .env ` 165 → 236 ms (les trois passent sur la base,
+  refusent sur la nouvelle — le code de sortie change, pas le coût), `Write-Host 'x; type .env' `
+  216 → 178 ms.
 
 ## Câblage
 
@@ -1652,31 +1696,49 @@ déploie rien.
     ligne (indirection, script, API .NET) : la cible arrive par une variable, une construction ou
     l'entrée standard, ou bien la lecture a lieu dans un autre fichier. Les autres sont des
     écritures que la grammaire ne connaît pas.
+  - **Depuis #5331 : 36 de ces 122 formes sont refusées** (les 27 formes de la revue reprises par la
+    décision d'ai-01 du 30/12 — options à argument, `--`, enveloppe répétée, chemin complet,
+    enveloppe non listée — et les 9 programmes qui ne savent que tout montrer). Témoins de vrai
+    shell du 30/12 sur ce siège (bash 5.3.15, PowerShell 5.1.26100 et pwsh 7, sentinelle
+    `SENTINEL5331`) : les 27 **lisent** le fichier (26 l'affichent, `coproc cat .env` le lit dans un
+    tube), les 9 le lisent. Il reste donc **86 formes de la revue qui lisent le fichier et passent** ;
+    la colonne « refusées depuis #5331 » du tableau donne le compte par famille. Rejeu du corpus
+    complet de la revue (192 formes, **le même outil** pour chaque forme, garde de `main` contre
+    garde corrigée) : **129 refus** contre 105 avant, **63 passages** contre 87 ; les 36 refus neufs
+    sont exactement les 36 lignes ci-dessus, les 12 refus levés sont exactement les **douze
+    chaînes** `Write-Host '… type .env'` (la treizième, `Write-Host a=type .env`, passait déjà), et
+    **aucun autre verdict ne change**.
 
-    | Famille | Formes | Exemple |
-    | --- | --- | --- |
-    | indirection : la cible arrive par une variable, une construction ou l'entrée standard | 24 | `find . -exec cat {} +`, `x=.env; cat "$x"`, `ls .env \| xargs cat` |
-    | verbe d'affichage hors liste | 19 | `sed -n '1,$p' .env`, `base64 .env`, `findstr "^" .env` |
-    | bash : option à argument, option `--`, enveloppe répétée | 16 | `nice -n 10 cat .env`, `env -- cat .env` |
-    | PowerShell : option à argument avant `-Command` | 13 | `powershell -ExecutionPolicy Bypass -Command type .env` — repris par #5483 : un interrupteur suivi de sa valeur est lu par l'enveloppe ; la forme d'exemple est refusée (mesure 17/12) |
-    | ancre `cd` : autre écriture | 9 | `cd -LiteralPath ~/.claude; type settings.json`, `Push-Location ~/.claude` |
-    | script, fichier de commandes, commande encodée, API .NET | 9 | `bash show.sh`, `powershell -File show.ps1`, `-EncodedCommand` |
-    | orthographe du verbe ou de la cible | 9 | `cat [.e]nv`, `c\at .env`, `cat<.env` |
-    | enveloppe par son chemin complet | 7 | `C:\Windows\System32\cmd.exe /c type .env`, `/usr/bin/env cat .env` |
-    | enveloppe non listée | 5 | `stdbuf -o0 cat .env`, `coproc cat .env` |
-    | commentaire de bloc PowerShell | 5 | `<# c #> type .env` |
-    | `cmd` écrit autrement | 3 | `cmd //c type .env`, `cmd /c %COMSPEC% /c type .env` |
-    | `call` sous une autre écriture | 3 | `cmd.exe /c "call type .env"` |
+    | Famille | Formes | Refusées depuis #5331 | Exemple |
+    | --- | --- | --- | --- |
+    | indirection : la cible arrive par une variable, une construction ou l'entrée standard | 24 | 0 | `find . -exec cat {} +`, `x=.env; cat "$x"`, `ls .env \| xargs cat` |
+    | verbe d'affichage hors liste | 19 | 9 | `sed -n '1,$p' .env`, `base64 .env`, `findstr "^" .env` |
+    | bash : option à argument, option `--`, enveloppe répétée | 16 | 16 | `nice -n 10 cat .env`, `env -- cat .env` |
+    | PowerShell : option à argument avant `-Command` | 13 | 0 | `powershell -ExecutionPolicy Bypass -Command type .env` — repris par #5483 : un interrupteur suivi de sa valeur est lu par l'enveloppe ; la forme d'exemple est refusée (mesure 17/12) |
+    | ancre `cd` : autre écriture | 9 | 0 | `cd -LiteralPath ~/.claude; type settings.json`, `Push-Location ~/.claude` |
+    | script, fichier de commandes, commande encodée, API .NET | 9 | 0 | `bash show.sh`, `powershell -File show.ps1`, `-EncodedCommand` |
+    | orthographe du verbe ou de la cible | 9 | 0 | `cat [.e]nv`, `c\at .env`, `cat<.env` |
+    | enveloppe par son chemin complet | 7 | 6 | `C:\Windows\System32\cmd.exe /c type .env`, `/usr/bin/env cat .env` |
+    | enveloppe non listée | 5 | 5 | `stdbuf -o0 cat .env`, `coproc cat .env` |
+    | commentaire de bloc PowerShell | 5 | 0 | `<# c #> type .env` |
+    | `cmd` écrit autrement | 3 | 0 | `cmd //c type .env`, `cmd /c %COMSPEC% /c type .env` |
+    | `call` sous une autre écriture | 3 | 0 | `cmd.exe /c "call type .env"` |
 
     La troisième forme `call` de cette ligne, `cmd.exe /c 'call type .env'` sous Git Bash, est
     refusée alors que `cmd` ne lit rien : les guillemets simples lui sont transmis tels quels.
 
     L'option **à argument** d'une enveloppe listée est de cette famille (revue indépendante de la PR
     #5329, 12/12) : `nice -n 10 cat .env`, `timeout -s KILL 5 cat .env`, `command -p cat .env` et
-    `xargs -a .env echo` lisent le fichier et passent, sur `main` comme sur cette branche (mesure
+    `xargs -a .env echo` lisent le fichier et passaient, sur `main` comme sur cette branche (mesure
     Git Bash sur `myia-web2` ; sur ce siège `env -i FOO=1 cat .env` ne lit rien — sans `PATH`, `cat`
-    n'est pas trouvé — et `sudo` est absent). L'option dont l'argument ne commence pas par `-` n'est
-    pas reconnue ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env`, eux, sont refusés.
+    n'est pas trouvé — et `sudo` est absent). **Depuis #5331**, l'option est lue **avec sa valeur**,
+    collée (`-n5`, `--signal=KILL`) ou séparée (`-n 5`), pour `env`, `command`, `exec`, `nice`,
+    `timeout` et `xargs` ; `timeout 5 cat .env` et `timeout --kill-after=1 5 cat .env` étaient déjà
+    refusés. **Résidus mesurés, non corrigés** (le shell lit le fichier, la garde passe) : l'option
+    d'une enveloppe **hors de cette liste** — `sudo -u root cat .env` (`sudo` n'a pas d'option lue),
+    `env -S cat .env` (le `--split-string` de GNU env est lu comme une valeur) ; une option longue
+    de `xargs` à valeur **séparée** (`xargs --max-args 1 cat .env`) ; le `start` de cmd.exe appelé
+    par son chemin (`C:\Windows\System32\start.exe /wait cmd /c type .env`).
 
   - **66 formes sont refusées alors que le shell ne lit pas.** 29 existaient déjà sur `main`
     (première passe : le verbe et la cible dans le même segment — `echo 'cat .env'`,
@@ -1690,6 +1752,11 @@ déploie rien.
     encore sur la tête `c53c5b99` (41 nouvelles, 70 en tout) ; elles passent depuis qu'un `=` nu
     n'ouvre plus de position de commande. Une affectation `$x = Get-Content .env`, elle, **lit** le
     fichier : c'est un vrai refus.
+  - **Depuis #5331 : 12 de ces 70 formes ne sont plus refusées** — les **douze chaînes**
+    `Write-Host '… type .env'` (la treizième, `Write-Host a=type .env`, passait déjà) : une tête
+    **inerte** devant le verbe ne vaut pas position de commande (voir « Une tête INERTE devant le
+    verbe »). Témoin du 30/12, PowerShell 5.1 et 7 : la sentinelle n'apparaît pas, la commande
+    n'échoue pas. Il reste **58 formes refusées alors que le shell ne lit pas**.
   - Le `*>` (redirection tous flux) est traité par #5308 : là, le `*` est un mot de la redirection,
     pas un joker de fichier — les deux corrections touchent le même script, le merge se fait dans cet
     ordre.
@@ -1948,6 +2015,33 @@ déploie rien.
       implicite de l'hôte de 5.1) ont été re-mesurées à verdict 0 le 22/12 sur le hook de `main`
       comme sur celui-ci — les deux chantiers sont indépendants ; la PR #5525 les fait rendre
       exit 2 (voir le point « Commande implicite — #5525, fermé »).
+- **Résidus mesurés du 30/12 (#5331)** — après les 27 formes et les 9 programmes repris, un
+  **balayage de voisinage** (58 candidates : les voisines de chaque famille prise, plus les formes
+  que la décision d'ai-01 a laissées de côté) rejouées forme par forme, garde de `main` contre garde
+  corrigée : **0 laisse-passer nouveau** (aucune forme que `main` refusait ne passe) et **26 refus
+  neufs**. De ces 26, **19 sont exactement les 27 + 9 annoncés** ; **7 sont de la même grammaire sans
+  figurer dans la liste** : `env -i cat .env`, `env -u FOO cat .env`, `xargs --max-args 1 cat .env`,
+  `stdbuf -i0 cat .env`, `/usr/bin/nice -n 10 cat .env`, `cmd //c sort .env` et
+  `cmd //c start /wait cmd /c type .env`. Elles sont refusées dans le bon sens : cinq **lisent** le
+  fichier (témoin du 30/12), deux ne lisent rien sur ce siège (`env -i cat .env` : sans `PATH`, `cat`
+  n'est pas trouvé ; `cmd //c start /wait cmd /c type .env` : `start` détache la sortie sous Git
+  Bash) — un refus en trop, de la classe assumée.
+  Ce qui **passe encore et lit** (témoin de vrai shell du 30/12, bash 5.3.15 et PowerShell 5.1 /
+  pwsh 7, sentinelle `SENTINEL5331`) : `env -S cat .env` (le `--split-string` de GNU env), 
+  `xargs -a .env echo` (le fichier est la liste d'arguments), `sed -n '1,$p' .env`, `awk '{print}' .env`,
+  `grep '' .env`, `cp .env /dev/stdout`, `tr a-z A-Z < .env` et `findstr "^" .env` (sous l'outil
+  PowerShell : la sentinelle y est affichée). Restent aussi, sans lecture complète, `grep cat .env`
+  et `ls -la | grep cat .env` (le fichier est lu, seule une ligne correspondante est affichée),
+  `wc -c .env` (la taille seule) et `Get-Item .env` (métadonnées seules) — les trois derniers sont
+  les formes qu'ai-01 a laissées, « ne montrent rien ou presque ». **Non mesurable sur ce siège** :
+  `sudo -u root cat .env` et `sudo -n cat .env` (le `sudo` local n'est pas le GNU sudo : il refuse
+  `-u` et `-n`) ; la forme est refusée nulle part.
+  **Sur-refus assumés de la liste des 9 programmes sous l'outil PowerShell** : `tac`, `shuf`, `od`,
+  `xxd`, `base64` et `dd` n'existent pas comme commande sur ce siège (« n'est pas reconnu comme nom
+  d'applet de commande ») et `sort` y est l'alias de `Sort-Object` : ces sept formes sont refusées
+  alors que rien n'est lu. Sous bash, les neuf lisent et affichent le fichier (`od` et `xxd` en
+  colonnes d'octets, `base64` en base64 réversible) — c'est la décision d'ai-01 du 30/12, listée
+  dans la section « Verbes » ci-dessus.
 
 ### Sous-expression `$()` possiblement vide dans un nom — outil PowerShell (#5574)
 
