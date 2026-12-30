@@ -61,6 +61,7 @@
     pwsh -ExecutionPolicy Bypass -File .\install-tool-usage-snapshot-schtask.ps1
 #>
 
+[CmdletBinding()]
 param(
     [switch]$Uninstall,
 

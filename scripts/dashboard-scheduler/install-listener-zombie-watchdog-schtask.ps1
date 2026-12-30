@@ -65,6 +65,7 @@
     #2431 (listener durability), #2928 (fleet detection gap).
 #>
 
+[CmdletBinding()]
 param(
     [switch]$Uninstall,
     [switch]$DryRun,

@@ -80,6 +80,7 @@
     .\dashboard-listener.ps1 -Workspaces 'roo-extensions' -DryRun
 #>
 
+[CmdletBinding()]
 param(
     [string]$AllowedTags = $(if ($env:DASHBOARD_WATCHER_TAGS) { $env:DASHBOARD_WATCHER_TAGS } else { 'WAKE-CLAUDE,WAKE-HERMES,WAKE-NANOCLAW,WAKE-VIBE' }),
     [int]$DebounceSeconds = 10,

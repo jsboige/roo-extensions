@@ -3,6 +3,7 @@
 # Objectif: Récupérer UNIQUEMENT les fichiers ajoutés (pas les suppressions)
 # SÉCURITÉ: Ne touche PAS aux fichiers existants dans main
 
+[CmdletBinding()]
 param(
     [switch]$DryRun = $false
 )

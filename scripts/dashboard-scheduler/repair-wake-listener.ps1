@@ -88,6 +88,7 @@
     wake-claude-routing.md (re-install requires INTERACTIVE-ONLY elevation).
 #>
 
+[CmdletBinding()]
 param(
     [switch]$DryRun,
     [switch]$Json,

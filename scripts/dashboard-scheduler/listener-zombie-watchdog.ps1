@@ -75,6 +75,7 @@
     #2928 (fleet detection gap).
 #>
 
+[CmdletBinding()]
 param(
     [int]$StaleSeconds = 900,
     [switch]$DryRun,

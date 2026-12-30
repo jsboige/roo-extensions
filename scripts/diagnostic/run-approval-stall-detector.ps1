@@ -27,6 +27,7 @@
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\diagnostic\run-approval-stall-detector.ps1 -DryRun
 #>
+[CmdletBinding()]
 param(
     [string]$BotEnvFile = 'D:\nanoclaw\.env',
     [double]$ActiveHours = 6,

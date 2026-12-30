@@ -38,6 +38,7 @@
     derniere -Action install REFUSE depuis #4081).
 #>
 
+[CmdletBinding()]
 param(
     [string]$RepoRoot = '',
     [switch]$DryRun

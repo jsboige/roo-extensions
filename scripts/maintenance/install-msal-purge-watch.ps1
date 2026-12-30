@@ -12,6 +12,7 @@
 # Discipline UAC (regle flotte) : -DryRun d'abord, sortie postee ; la tache peut etre
 # creee par un utilisateur standard, mais si l'enregistrement est refuse, le message le
 # dit — ne pas relancer en eleve sans avoir poste le refus.
+[CmdletBinding()]
 param(
     [switch]$DryRun,
     [switch]$Install,
@@ -21,10 +22,18 @@ param(
     # Surcharge pour les tests (et seulement eux) : le defaut vient de la table de
     # harden-hidden-tasks, que l'audit d'orphelins de ce depot reconnait.
     [string]$LauncherDir = '',
-    [string]$ScriptPath = (Join-Path $PSScriptRoot 'purge-msal.ps1')
+    [string]$ScriptPath = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+# #5976: the default of -ScriptPath is resolved HERE, not in the parameter block.
+# A script that carries [CmdletBinding()] is an ADVANCED script: under Windows
+# PowerShell 5.1 its parameters are bound BEFORE the script scope exists, so
+# $PSScriptRoot is empty in a default value (measured 30/12 : Join-Path
+# refused the empty string, exit 1 -- marshall-scripts-pester red). PowerShell 7
+# binds later and was never affected.
+if (-not $ScriptPath) { $ScriptPath = Join-Path $PSScriptRoot 'purge-msal.ps1' }
 
 if (@($DryRun, $Install, $Uninstall | Where-Object { $_ }).Count -ne 1) {
     Write-Host "usage: install-msal-purge-watch.ps1 -DryRun | -Install | -Uninstall"

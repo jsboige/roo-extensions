@@ -54,6 +54,7 @@
       3 = post-write verification failed on the ACTIVE configuration
 #>
 
+[CmdletBinding()]
 param(
     [string]$ReferenceFile = "",
     [switch]$DryRun,

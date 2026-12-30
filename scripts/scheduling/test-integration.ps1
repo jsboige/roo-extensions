@@ -15,6 +15,7 @@
     .\test-integration.ps1 -Test All
 #>
 
+[CmdletBinding()]
 param(
     [ValidateSet("WaitState", "Escalation", "SubAgent", "All")]
     [string]$Test = "All",

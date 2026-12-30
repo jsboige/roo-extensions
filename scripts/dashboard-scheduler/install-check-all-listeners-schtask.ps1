@@ -64,6 +64,7 @@
     #2576 (web1 listener recurring STALE), #2431 (durability fix).
 #>
 
+[CmdletBinding()]
 param(
     [switch]$Uninstall,
 

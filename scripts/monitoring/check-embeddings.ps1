@@ -46,6 +46,7 @@
     Issue #1499. API key read from mcps/internal/servers/roo-state-manager/.env.
 #>
 
+[CmdletBinding()]
 param(
     [string]$ApiBase = "https://embeddings.myia.io/v1",
     [int]$TimeoutSeconds = 90,

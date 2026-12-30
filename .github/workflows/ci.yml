@@ -1037,6 +1037,16 @@ jobs:
       - name: Run mcp-chain-healthcheck suite (#5209 review)
         shell: pwsh
         run: ./scripts/testing/run-pester-tests.ps1 -Path scripts/testing/unit/mcp-chain-healthcheck.Tests.ps1 -CI
+      # #5976: a script that declares -DryRun must refuse an unknown switch. The
+      # suite's static and binder layers run with the python unit tests of the
+      # scheduling-harness job (ubuntu); its third layer runs the REAL
+      # Deploy-GlobalConfig.ps1 and is Windows-only — the script builds its
+      # paths with backslashes, so on ubuntu a full run is an empty success
+      # (all SKIP, exit 0). Sandbox = a throwaway USERPROFILE; the script
+      # writes nothing outside it, no network.
+      - name: Run dry-run switch binding suite (#5976, deploy layer)
+        shell: pwsh
+        run: python -m unittest scripts.testing.python.test_dryrun_switch_binding -v
       # #5661: NUnit results of the Pester steps above, for the pester-census job.
       - name: Upload Pester results
         if: always()

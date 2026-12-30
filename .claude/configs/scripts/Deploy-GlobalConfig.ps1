@@ -17,6 +17,7 @@
     .\Deploy-GlobalConfig.ps1 -Target agents
     .\Deploy-GlobalConfig.ps1 -DryRun
 #>
+[CmdletBinding()]
 param(
     [ValidateSet("all", "agents", "skills", "commands", "rules", "claude-md", "settings")]
     [string]$Target = "all",

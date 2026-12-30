@@ -1,6 +1,7 @@
 # Nettoyage autonome de la documentation superflue
 # Consolidation et archivage intelligents selon SDDD
 
+[CmdletBinding()]
 param(
     [string]$ArchivePath = ".\archive\docs-$(Get-Date -Format 'yyyyMMdd')",
     [switch]$Force = $false,
