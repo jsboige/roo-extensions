@@ -419,7 +419,9 @@ def soften_console():
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            reconfigure(errors="replace")
+            # UTF-8 sur tout siege : les lecteurs (tests, workflow, greps) decodent
+            # en UTF-8 ; un tube cp1252 ecrivait le tiret cadratin en 0x97.
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 # --- Lecture d'un fichier -----------------------------------------------------------
