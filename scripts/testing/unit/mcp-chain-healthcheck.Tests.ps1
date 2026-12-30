@@ -140,12 +140,23 @@ Describe "Healthcheck - battement observable (exigence 1)" {
         $script:hc | Should -Match 'Write-HealthState -State \$tickState'
     }
 
-    It "Doit definir un intervalle de battement (HeartbeatMinutes, defaut 60)" {
-        $script:hc | Should -Match '\[int\]\$HeartbeatMinutes\s*=\s*60'
+    It "Doit definir un intervalle de battement (HeartbeatMinutes, defaut 1440 = recap quotidien, #5959)" {
+        $script:hc | Should -Match '\[int\]\$HeartbeatMinutes\s*=\s*1440'
     }
 
     It "Doit publier un battement GREEN periodique (branche heartbeat)" {
         $script:hc | Should -Match "publishReason = 'heartbeat'"
+    }
+
+    It "La note periodique est un recapitulatif quotidien (#5959)" {
+        # Le motif tolerate l'accent : le fichier du script est en UTF-8 BOM, le
+        # texte porte l'accent, la comparaison doit passer sur les deux lectures.
+        $script:hc | Should -Match 'r.capitulatif quotidien'
+    }
+
+    It "Les transitions d'etat restent publiees immediatement (#5959)" {
+        $script:hc | Should -Match "publishReason = `"transition "
+        $script:hc | Should -Match 'retour au GREEN'
     }
 }
 
