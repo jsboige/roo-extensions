@@ -31,7 +31,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = "$PSScriptRoot/../..",   # the checkout that holds the harness and outputs/
+    [string]$RepoRoot = '',   # the checkout that holds the harness and outputs/
     [string]$McpRoot,       # checkout of jsboige-mcp-servers whose nb_coder runs; default: the submodule
     [string]$StateDir,
     [string]$CoursIA = 'D:/dev/CoursIA-vibe-runtime',
@@ -57,6 +57,14 @@ param(
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
+# #5976: the default of -RepoRoot is resolved HERE, not in the parameter block.
+# A script that carries [CmdletBinding()] is an ADVANCED script: under Windows
+# PowerShell 5.1 its parameters are bound BEFORE the script scope exists, so
+# $PSScriptRoot is empty in a default value -- and an interpolated default turns
+# silently into a relative path ("/../..", measured 30/12): the tick then read the
+# harness and its outputs under the root of the current drive. PowerShell 7 binds
+# later and was never affected.
+if (-not $RepoRoot) { $RepoRoot = "$PSScriptRoot/../.." }
 $repo = (Resolve-Path $RepoRoot).Path -replace '\\', '/'
 if (-not $StateDir) { $StateDir = "$repo/outputs/vibe/nbcoder" }
 $bridgeDir = "$repo/outputs/vibe/bridge"
