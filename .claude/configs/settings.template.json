@@ -83,6 +83,15 @@
             "command": "node \"<<repo>>/scripts/hooks/guard-credential-read.js\""
           }
         ]
+      },
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<<repo>>/scripts/hooks/guard-worktree-remove.js\""
+          }
+        ]
       }
     ],
     "Stop": [

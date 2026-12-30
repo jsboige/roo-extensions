@@ -495,8 +495,10 @@ if ($LASTEXITCODE -eq 0) { $gitCommonDir = $out }
             Ensure-FleetHooks -liveHash $live -canonHooks $script:canonHooks -repoRoot $root -actions ([ref]$actions)
 
             # L'entree cablee n'est PAS re-ajouee ; seule l'autre entree canon manque.
+            # Chaque garde PreToolUse du canon est nommee ici : une garde ajoutee au
+            # canon sans etre nommee fausse ce decompte (#5964 : guard-worktree-remove).
             @($actions | Where-Object { $_ -like 'HOOK-ADDED*' }).Count | Should -Be ($script:ExpectedAdds - 1)
-            @($actions | Where-Object { $_ -like '*guard-bash-composite*' -or $_ -like '*echo-loop-counter*' -or $_ -like '*guard-agent-isolation*' -or $_ -like '*guard-credential-read*' } | Where-Object { $_ -like 'HOOK-ADDED*' }).Count | Should -Be ($script:ExpectedPreToolUse - 1)
+            @($actions | Where-Object { $_ -like '*guard-bash-composite*' -or $_ -like '*echo-loop-counter*' -or $_ -like '*guard-agent-isolation*' -or $_ -like '*guard-credential-read*' -or $_ -like '*guard-worktree-remove*' } | Where-Object { $_ -like 'HOOK-ADDED*' }).Count | Should -Be ($script:ExpectedPreToolUse - 1)
             @($live['hooks']['PreToolUse']).Count | Should -Be $script:ExpectedPreToolUse
         }
     }
