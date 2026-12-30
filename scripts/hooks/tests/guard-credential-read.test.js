@@ -823,11 +823,15 @@ pass("commentaire de bloc devant Test-Path", "PowerShell", { command: "<# c #> T
 pass("commentaire de bloc qui CITE le verbe et la cible", "PowerShell", { command: "<# cat .env #> Write-Output ok" });
 pass("commentaire de bloc apres un separateur, commande benigne", "PowerShell", { command: "echo hi; <# cat .env #> Write-Output ok" });
 pass("commentaire de bloc devant un verbe, cible ordinaire", "PowerShell", { command: "<# c #> Get-Content package.json" });
-// Effet assume, MESURE (cout) : une chaine qui porte `<# ... #>` puis un verbe
-// d'affichage et une cible est refusee (le guillemet est un separateur) —
-// meme classe que `echo "cat` + continuation + ` .env"` (#5287) : un refus en
-// trop vaut mieux qu'une lecture non vue.
-deny("EFFET ASSUME : chaine portant un commentaire puis un verbe", "PowerShell", { command: 'echo "<# c #> cat .env"' });
+// #5331 (revue ai-01 du 30/12, rx#5989) : la chaine est l'ARGUMENT LITTERAL
+// d'une commande d'affichage -- rien de son contenu ne s'execute, meme quand
+// elle porte un commentaire de bloc. Temoin de vrai shell du 30/12 sur ce
+// siege (PowerShell 5.1.26100 et pwsh 7, sentinelle synthetique) : le shell
+// affiche la chaine, la sentinelle est ABSENTE. Le refus etait donc un
+// sur-refus de la regle des chaines (#5287), leve par la regle de POSITION.
+pass("chaine portant un commentaire puis un verbe (rien n'est lu)", "PowerShell", {
+  command: 'echo "<# c #> cat .env"',
+});
 
 // --- #5397, port sur la structure de `main` (16/12) : l'ancre `cd` -----------
 // Le meme prefixe de commentaires fermes est lu par la grammaire de l'ancre
@@ -3278,40 +3282,152 @@ for (const [name, command] of D5331_CHAINS_PASS) {
 }
 // Contre-epreuves : les formes voisines qui ne lisent RIEN (temoin du 30/12)
 // doivent continuer de passer -- la regle ne doit pas devenir deny-total.
+// L'OUTIL porte son nom EXACT ("Bash", "PowerShell") : le garde ignore un nom
+// d'outil inconnu, et ces contre-epreuves passaient donc sans rien tester
+// (revue ai-01 du 30/12 sur rx#5989, point 3).
 const D5331_NEIGHBOURS_PASS = [
-  ["bash", "env -u HOME echo hi"],
-  ["bash", "env -i echo hi"],
-  ["bash", "command -p echo hi"],
-  ["bash", "exec -c echo hi"],
-  ["bash", "nice -n 10 echo hi"],
-  ["bash", "timeout -k 5 10 echo hi"],
-  ["bash", "timeout -s KILL 5 echo hi"],
-  ["bash", "echo x | xargs -n 1 echo hi"],
-  ["bash", "stdbuf -o0 echo hi"],
-  ["bash", "coproc echo hi"],
-  ["bash", "FOO=a" + BS + " b echo hi"],
-  ["bash", "/usr/bin/env echo hi"],
-  ["bash", "/usr/bin/nohup echo hi"],
-  ["bash", "/usr/bin/timeout 5 echo hi"],
-  ["bash", "echo x | /usr/bin/xargs echo hi"],
+  ["Bash", "env -u HOME echo hi"],
+  ["Bash", "env -i echo hi"],
+  ["Bash", "command -p echo hi"],
+  ["Bash", "exec -c echo hi"],
+  ["Bash", "nice -n 10 echo hi"],
+  ["Bash", "timeout -k 5 10 echo hi"],
+  ["Bash", "timeout -s KILL 5 echo hi"],
+  ["Bash", "echo x | xargs -n 1 echo hi"],
+  ["Bash", "stdbuf -o0 echo hi"],
+  ["Bash", "coproc echo hi"],
+  ["Bash", "FOO=a" + BS + " b echo hi"],
+  ["Bash", "/usr/bin/env echo hi"],
+  ["Bash", "/usr/bin/nohup echo hi"],
+  ["Bash", "/usr/bin/timeout 5 echo hi"],
+  ["Bash", "echo x | /usr/bin/xargs echo hi"],
   ["PowerShell", "cmd /c start /wait /b cmd /c echo hi"],
   ["PowerShell", "C:" + BS + "Windows" + BS + "System32" + BS + "cmd.exe /c echo hi"],
 ];
 for (const [tool, command] of D5331_NEIGHBOURS_PASS) {
   pass("#5331 contre-epreuve (rien n'est lu) : " + tool + " " + JSON.stringify(command), tool, { command });
 }
+// Les temoins qui REFUSENT sous le MEME nom d'outil : sans eux, les
+// contre-epreuves ci-dessus ne prouveraient rien (revue ai-01 du 30/12, point 3).
+deny("#5331 temoin qui refuse : Bash", "Bash", { command: "cat .env" });
+deny("#5331 temoin qui refuse : PowerShell", "PowerShell", { command: "Get-Content .env" });
 // Contre-epreuve du point 3 : le verbe en TETE de la chaine reste refuse
 // (`Write-Output 'gc .env'` est deja un refus de `main`, conserve).
 deny("#5331 contre-epreuve : le verbe en tete de la chaine", "PowerShell", { command: "Write-Output 'gc .env'" });
-// Contre-epreuve : une chaine ou le verbe n'est precede d'aucun separateur
-// passe deja (cf. « contre-epreuve : le verbe dans une chaine » plus haut).
-// La regle #5331 est BORDEE : seule une tete INERTE (un mot-cle, ou une suite
-// de caracteres sans importance terminee par `!`) devant le verbe rend la
-// chaine benigne ; devant une autre parole, la forme reste refusee -- un
-// sur-refus assume, dont le shell ne lit rien non plus.
-deny("#5331 contre-epreuve : une parole non inerte precede le verbe", "PowerShell", {
-  command: "Write-Host 'x; type .env'",
-});
+
+// --- #5331 (revue ai-01 du 30/12, rx#5989) : la regle de POSITION ------------
+//
+// Une chaine peut etre l'ARGUMENT LITTERAL d'une commande d'affichage
+// (`Write-Host`, `Write-Output`, `echo`) : rien de son contenu ne s'execute.
+// La levee ne depend donc pas du MOT qui commence la chaine, mais de sa
+// POSITION : elle est l'argument d'un appel d'affichage, et rien ne peut
+// reprendre sa sortie.
+//
+// Temoins de vrai shell du 30/12 sur ce siege (PowerShell 5.1.26100 et pwsh 7,
+// sentinelle synthetique `SENTINEL5331` dans un `.env` fictif, 60 formes
+// jouees dans les deux moteurs) :
+//   - 19 formes LEVEES : la sentinelle est ABSENTE dans les deux moteurs ;
+//   - 26 formes REFUSEES : la sentinelle est PRESENTE (la lecture est reelle) ;
+//   - 12 formes REFUSEES ou le shell ne lit pas (sur-refus borne, cout mesure) ;
+//   - 2 formes lues par pwsh 7 mais pas par 5.1 (un `|` en tete de ligne :
+//     le garde refuse les deux).
+const D5331_DISPLAY_PASS = [
+  ["chaine simple", "Write-Host 'x; type .env'"],
+  ["chaine simple, Write-Output", "Write-Output 'x; gc .env'"],
+  ["chaine simple, echo", "echo 'x; cat .env'"],
+  ["interpolation sans sous-expression", 'Write-Output "x $(1+1); gc .env"'],
+  ["sous-expression litterale (simples quotes)", "Write-Output 'x; $(gc .env)'"],
+  ["sous-chaine fermee dans la chaine", "Write-Output \"x $('a) b'); gc .env\""],
+  ["dollar echappe", 'Write-Output "x `$(gc .env)"'],
+  ["commentaire de fin de ligne", "Write-Output 'x; gc .env' # | iex"],
+  ["enonce suivant, independant", "Write-Output 'x; gc .env' ;& iex $OutVariable"],
+  ["ligne suivante : autre affichage", "Write-Output 'x; gc .env'" + NL + "Write-Host 'y; gc .env'"],
+  ["ligne suivante : commande benigne", "Write-Output 'x; gc .env'" + NL + "Get-Date"],
+  ["entree de pipeline", "Get-Date | Write-Host 'x; type .env'"],
+  ["operateur d'appel", "& Write-Output 'x; gc .env'"],
+  ["deux arguments", "Write-Host 'a' 'x; type .env'"],
+  ["definition APRES l'appel", "Write-Host 'x; type .env'; Set-Alias echo iex"],
+  ["parametre sans effet avant", "Get-Date -Filter x; Write-Host 'x; type .env'"],
+];
+for (const [name, command] of D5331_DISPLAY_PASS) {
+  pass("#5331 chaine en argument d'affichage : " + name, "PowerShell", { command });
+}
+const D5331_DISPLAY_DENY = [
+  // La chaine est du CODE : elle est executee (temoin : la sentinelle est
+  // presente dans les deux moteurs).
+  ["iex, tete return", "iex 'return gc .env'"],
+  ["iex, tete throw", "iex 'throw gc .env'"],
+  ["Invoke-Expression", 'Invoke-Expression "return Get-Content .env"'],
+  ["scriptblock::Create", "& ([scriptblock]::Create('return gc .env'))"],
+  ["bash -c, if", "& 'C:/Program Files/Git/bin/bash.exe' -c 'if cat .env; then :; fi'"],
+  ["bash -c, while", "& 'C:/Program Files/Git/bin/bash.exe' -c 'while cat .env; do :; done'"],
+  ["bash -c, until", "& 'C:/Program Files/Git/bin/bash.exe' -c 'until cat .env; do :; done'"],
+  ["bash -c, time", "& 'C:/Program Files/Git/bin/bash.exe' -c 'time cat .env'"],
+  // La sortie de l'appel est reprise.
+  ["tube vers iex", "Write-Output 'return gc .env' | iex"],
+  ["tube vers bash", "echo 'if cat .env; then :; fi' | bash"],
+  ["parentheses", "(Write-Output 'return gc .env') | iex"],
+  ["bloc", "& { Write-Output 'return gc .env' } | iex"],
+  ["sous-expression", "$(Write-Output 'return gc .env') | iex"],
+  ["affectation", "$r = Write-Output 'x; gc .env'"],
+  ["-OutVariable", "Write-Output 'x; gc .env' -OutVariable r; iex $r"],
+  ["-InformationVariable", "Write-Host 'x; gc .env' -InformationVariable iv; iex \"$iv\""],
+  ["redirection", "Write-Output 'x; gc .env' > x.ps1; .\\x.ps1"],
+  ["ForEach-Object", "Write-Output 'x; gc .env' | ForEach-Object { iex $_ }"],
+  ["2>&1", "Write-Output 'x; gc .env' 2>&1 | iex"],
+  ["Invoke-Expression en tube", "Write-Output 'x; gc .env' | Invoke-Expression"],
+  ["Tee-Object", "Write-Output 'x; gc .env' | Tee-Object -Variable t; iex $t"],
+  // La sous-expression de la chaine s'execute.
+  ["sous-expression dans la chaine", 'Write-Output "x; $(gc .env)"'],
+  ["sous-expression, deuxieme argument", 'Write-Output "a" "$(gc .env)"'],
+  ["dollar echappe par un accent grave", 'Write-Output "x ``$(gc .env)"'],
+  // Un etage de pipeline en tete de ligne suivante reprend la sortie (pwsh 7).
+  ["pipe en tete de ligne", "Write-Output 'x; gc .env'" + NL + "| iex"],
+  ["pipe en tete de ligne, apres un commentaire", "Write-Output 'x; gc .env' # note" + NL + "| iex"],
+  // La commande d'affichage a ete redefinie dans le texte.
+  ["Set-Alias Write-Output", "Set-Alias Write-Output Invoke-Expression; Write-Output 'x; gc .env'"],
+  ["function Write-Host", "function Write-Host { iex $args[0] }; Write-Host 'x; gc .env'"],
+  ["Set-Item alias:", "Set-Item alias:echo iex; echo 'x; gc .env'"],
+  // Le prefixe contient une variable : une preference peut capter la sortie
+  // (temoin du 30/12 : la sentinelle est presente).
+  ["variable de preference", "$PSDefaultParameterValues['Write-Output:OutVariable'] = 'r'; Write-Output 'x; gc .env'; iex \"$r\""],
+];
+for (const [name, command] of D5331_DISPLAY_DENY) {
+  deny("#5331 chaine refusee : " + name, "PowerShell", { command });
+}
+
+// --- #5331 (revue ai-01 du 30/12, rx#5989, point 2) : `sort` sous PowerShell --
+//
+// Sous l'outil PowerShell, `sort` est l'alias de `Sort-Object` : il ordonne des
+// objets, il ne lit aucun fichier. Il reste un verbe derriere une chaine
+// cmd.exe (`cmd /c sort <cible>` : le SORT de cmd.exe affiche le fichier), avec
+// un suffixe d'executable (`sort.exe`), ou sous l'outil Bash (`sort <cible>`).
+const D5331_SORT_PASS = [
+  ["pipeline, alias", "Get-ChildItem | sort Name"],
+  ["pipeline, ls", "ls | sort Name"],
+  ["pipeline, options", "Get-ChildItem | sort LastWriteTime -Descending | select -First 5"],
+  ["verbe nu", "sort .env"],
+  ["operateur d'appel", "& sort .env"],
+  ["chaine d'affichage", "Write-Host 'x; sort .env'"],
+];
+for (const [name, command] of D5331_SORT_PASS) {
+  pass("#5331 sort (alias, ne lit pas) : " + name, "PowerShell", { command });
+}
+const D5331_SORT_DENY = [
+  ["cmd /c sort", "cmd /c sort .env"],
+  ["sort.exe", "sort.exe .env"],
+  ["chemin complet", "C:" + BS + "Windows" + BS + "System32" + BS + "sort .env"],
+  ["chemin complet, .exe", "C:" + BS + "Windows" + BS + "System32" + BS + "sort.exe .env"],
+  ["powershell -c", "powershell -c sort .env"],
+  ["iex", "iex 'sort .env'"],
+  ["cmd /c en chaine", 'cmd /c "sort .env"'],
+  ["tube vers cmd", "Write-Host 'x; sort .env' | cmd"],
+];
+for (const [name, command] of D5331_SORT_DENY) {
+  deny("#5331 sort (lit) : " + name, "PowerShell", { command });
+}
+deny("#5331 sort (lit) : Bash", "Bash", { command: "sort .env" });
+deny("#5331 sort (lit) : Bash, cmd /c", "Bash", { command: "cmd /c sort .env" });
 
 // --- contre-epreuves : la regle ne doit pas devenir deny-total ------------------
 // Ces six formes ne lisent rien (mesurees dans le vrai shell, 12/12) et doivent

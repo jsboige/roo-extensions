@@ -1548,8 +1548,28 @@ function sourceIsBounded(src, cwd, anchors) {
   return true;
 }
 
+// #5331 (revue ai-01 du 30/12, point 2) : les verbes ajoutes le 30/12 et la
+// regle « liste de fichiers en pipeline ».
+//
+//   - Les six PROGRAMMES EXTERNES (`tac`, `od`, `xxd`, `base64`, `shuf`, `dd`)
+//     n'entrent pas dans la regle : un programme externe ne recoit du pipeline
+//     que des chaines sur son entree standard -- des NOMS de fichiers, jamais
+//     leur contenu (`Get-ChildItem | tac` imprime les noms a l'envers).
+//   - `Import-Csv` prend ses chemins DU pipeline, par nom de propriete : sans
+//     operande (`Get-ChildItem *.csv | Import-Csv`, refuser etait un
+//     sur-refus). Il lit bien les fichiers enumeres, la regle s'applique donc a
+//     lui -- sans exiger l'operande `$_`, qui n'est pas sa forme d'usage. La
+//     source doit rester BORNEE : `Get-ChildItem | Import-Csv` (tout le dossier
+//     courant) AFFICHE le fichier (mesure du 30/12, ce siege, pwsh 7).
+//   - `Format-Hex` prend lui aussi ses chemins du pipeline et AFFICHE le
+//     contenu (`Get-ChildItem | Format-Hex`, mesure du 30/12, 5.1 et 7) : il
+//     reste dans la regle comme `Get-Content`, operande `$_` exigee.
+const PIPELINE_FED_IGNORED_RE = /^(?:tac|od|xxd|base64|shuf|dd)$/;
+
 // Le verbe lit-il l'objet du pipeline, et la source est-elle bornee ?
-function pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors) {
+// `operandOptional` : le verbe prend ses chemins du pipeline par nom de
+// propriete -- l'operande `$_` est admis mais non exigee (`Import-Csv`).
+function pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors, operandOptional) {
   if (!ctx || !ctx.srcStage) return false;
   const srcText = ctx.srcStage[verbIndex];
   if (!srcText) return false;
@@ -1564,8 +1584,9 @@ function pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors) {
       break;
     }
   }
-  if (item === null) return false;
+  if (item === null && !operandOptional) return false;
   if (src.registry) {
+    if (item === null) return true;
     // une cle de registre : le chemin lu doit garder l'espace de noms, sinon
     // le nom nu serait resolu contre le dossier courant
     return item === "fullname" || item === "pspath";
@@ -2226,29 +2247,316 @@ function enclosingString(open) {
 // faux verbe (mesure 30/12 sur ce siege : `Write-Host 'then type foo.txt'`
 // passe, la meme chaine sur `.env` sort a 2).
 //
-// Regle : sous l'outil PowerShell, une chaine citee est UN argument -- rien
-// de son contenu ne s'execute. Un verbe qui y suit un MOT-CLE SEUL, ou des
-// caracteres sans separateur fermes par un `!`, n'est pas une commande : la
-// correspondance est sautee (le segment qui suit n'est pas lu comme un
-// operande). TROIS bornes, pour ne rouvrir aucune lecture :
-//   - la chaine commence par le verbe (`'cat .env'`, `"gc .env"`) : REFUSE,
-//     comme sur `main` -- une chaine dont le contenu commence par un verbe peut
-//     etre un corps de commande (`bash -c "cat X"`, `cmd /c $c`) ;
-//   - tout autre contenu devant le verbe (un `;`, une parenthese, une
-//     enveloppe `xargs `, un interrupteur `-c `) : REFUSE, comme sur `main` ;
-//   - l'outil Bash : REFUSE, comme sur `main` (famille #5288).
-// Le contenu reconnu inerte ne lit rien, MEME EXECUTE (`iex`, `bash -c`,
-// `cmd /c`) : `then`, `else`, `elif`, `time`, `until` ne sont ni des commandes
-// PowerShell ni des commandes cmd.exe ; `if`, `do`, `while` exigent une
-// parenthese en PowerShell ; `return` et `throw` echouent hors fonction ; sous
-// bash et cmd.exe `if`, `while`, `until`, `do`, `elif`, `else`, `then` sans
-// leur construction sont une erreur de syntaxe ; `a!type` n'est un programme
-// d'aucun shell. Temoins de vrai shell : la suite (section « #5331 : chaines
-// inertes sous l'outil PowerShell »).
-const INERT_LEAD_KEYWORD_RE = /^(?:then|else|elif|do|time|if|while|until|return|throw)\s+$/i;
-const INERT_LEAD_BANG_RE = /^[A-Za-z0-9 _.,:]+!$/;
-function inertStringLead(lead) {
-  return INERT_LEAD_KEYWORD_RE.test(lead) || INERT_LEAD_BANG_RE.test(lead);
+// Regle : sous l'outil PowerShell, la chaine citee est UN ARGUMENT LITTERAL
+// d'une COMMANDE D'AFFICHAGE (`Write-Host`, `Write-Output`, `echo`) -- rien
+// de son contenu ne s'execute. La levee est donc decidee par la POSITION de
+// la chaine, jamais par le mot qui la commence.
+//
+// Revision ai-01 du 30/12 (rx#5989, point 1) : la regle precedente levait sur
+// le MOT DE TETE (`then`, `if`, `return`, ...). Ce mot n'est pas une
+// garantie : executees, les chaines `return gc <cible>` (par `iex` comme par
+// `[scriptblock]::Create`) et, sous bash, `if cat <cible>; then :; fi`,
+// `while`, `until`, `time` AFFICHENT le fichier (mesure du 30/12 sur ce
+// siege, PowerShell 5.1.26100 et pwsh 7, sentinelle synthetique). La regle
+// porte donc sur la position, et le mot de tete ne suffit plus.
+//
+// La chaine n'est lue que si TOUTES ces conditions sont reunies :
+//   1. l'outil est PowerShell (famille #5288 : sous bash, une chaine reste
+//      du code) ;
+//   2. le verbe est du TEXTE de la chaine : il n'est pas le PREMIER mot du
+//      contenu (une chaine dont le contenu commence par un verbe peut etre un
+//      corps de commande : `bash -c "cat X"`, `cmd /c $c` ; c'est une borne de
+//      PERIMETRE, `Write-Output 'cat .env'` reste refuse, comme sur `main`),
+//      et il n'est pas dans une SOUS-EXPRESSION `"x; $(gc X)"` : ce qui est
+//      entre `$(` et `)` s'execute et AFFICHE le fichier ;
+//   3. l'ENONCE qui porte la chaine est un appel de commande d'affichage :
+//      la commande, puis des mots simples et des chaines fermees -- ni
+//      interrupteur, ni redirection, ni variable (`-OutVariable` capterait la
+//      sortie) ;
+//   4. le PREFIXE du texte, avant cet enonce, ne contient ni groupe
+//      (`(`, `)`, `{`, `}`) ni variable (`$`) : un groupe peut capter la
+//      sortie (`$x = (Write-Output '…')`, `& { … } | iex`) ; ni mot de
+//      definition (`Set-Alias`, `function`, `alias:`) : la commande
+//      d'affichage pourrait alors etre une autre (`Set-Alias echo iex`) ;
+//   5. la QUEUE de l'enonce, apres la chaine, ne contient que des mots
+//      simples jusqu'a la fin de l'enonce (`;`, fin de ligne, fin du texte) :
+//      ni `|` (un etage suivant), ni `&`, ni `>` (une redirection), ni
+//      `OutVariable`. Une fin de ligne n'est une fin d'enonce que si le
+//      premier caractere utile de la suite n'est pas `|` (`'…' <LF> | iex`).
+//
+// Une chaine donnee a `iex`, `Invoke-Expression`, `[scriptblock]::Create`,
+// `bash -c`, `pwsh -c` est du CODE : elle reste lue comme avant.
+//
+// Les bornes sont des SUR-REFUS borneux, tous mesures par la suite de tests :
+// interrupteur, variable ou groupe dans l'enonce ou devant lui, chaine de
+// plus de 256 caracteres avant le verbe, interpolation `$( … )` devant le
+// verbe.
+const DISPLAY_WINDOW = 256;
+// La tete de l'enonce : la commande d'affichage, puis des mots simples et des
+// chaines fermees (remplacees par un caractere de service, qui vaut un mot).
+// Ni `(`/`{` (un groupe), ni `$` (une variable), ni `-` (un interrupteur),
+// ni `<`/`>` (une redirection), ni `,` (la virgule).
+const DISPLAY_CALL_RE =
+  /^\s*(?:write-host|write-output|echo)(?![\w.\-])(?:[^\S\r\n]*(?:[A-Za-z0-9_.:\\/]+|\x01+))*[^\S\r\n]*$/i;
+
+// Le debut de l'ENONCE qui porte la chaine ouvrant a `at` : apres le dernier
+// separateur d'enonce hors chaine (`;`, `|`, `&`, `(`, `{`, fin de ligne).
+// Les chaines fermees qui precedent sont sautees d'un bloc. Rend -1 si le
+// lecteur n'a pas su la delimiter (chaine non fermee) ou si la fenetre de
+// recherche est epuisee : dans les deux cas, l'appelant refuse (fail closed).
+// La fenetre est bornee (DISPLAY_WINDOW) et la recherche de cadre est
+// dichotomique : le cout par appel ne depend pas de la taille du texte.
+function statementStartBefore(text, at, frames) {
+  let i = at;
+  let k = frameIndexBefore(frames, i);
+  let budget = DISPLAY_WINDOW;
+  for (;;) {
+    if (i <= 0) return 0;
+    const f = k >= 0 ? frames[k] : null;
+    if (f && !f.closed) return -1;
+    const stop = f ? f.end + 1 : 0;
+    const from = Math.max(stop, i - budget);
+    for (let j = i - 1; j >= from; j -= 1) {
+      const ch = text[j];
+      if (
+        ch === ";" ||
+        ch === "|" ||
+        ch === "&" ||
+        ch === "(" ||
+        ch === "{" ||
+        ch === "\n" ||
+        ch === "\r"
+      ) {
+        return j + 1;
+      }
+    }
+    budget -= i - from;
+    if (budget <= 0) return -1;
+    if (!f) return 0;
+    i = f.start;
+    k -= 1;
+  }
+}
+
+// Le premier cadre dont le debut est >= `i` (dichotomique : les cadres sont
+// ranges par ordre d'ouverture).
+function frameIndexFrom(frames, i) {
+  let lo = 0;
+  let hi = frames.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (frames[mid].start < i) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Le dernier cadre dont le debut est < `i` (-1 s'il n'y en a pas).
+function frameIndexBefore(frames, i) {
+  return frameIndexFrom(frames, i) - 1;
+}
+
+// Un MOT de DEFINITION commence-t-il en `i` (au niveau code) ? `Set-Alias`,
+// `New-Alias` et leurs alias courts (`sal`, `nal`), `function`, `filter`, et
+// le lecteur `alias:` (`Set-Item alias:echo iex`). Un mot n'est un mot que
+// s'il n'est pas precede d'un caractere de mot (`Set-Alias` dans
+// `Get-Foo -Set-Alias` ne l'est pas).
+function prefixDefineWord(text, i) {
+  const w = /^[A-Za-z][\w\-]*/.exec(text.slice(i, i + 10));
+  if (!w) return false;
+  const name = w[0].toLowerCase();
+  if (/^(?:set-alias|new-alias|sal|nal|function|filter)$/.test(name)) return true;
+  return name === "alias" && text[i + w[0].length] === ":";
+}
+
+// Le PREFIXE du texte contient-il un groupe ou une variable, au niveau CODE ?
+// La carte est calculee UNE FOIS par texte (lineaire) ; les chaines sont
+// sautees d'un bloc (elles ne sont pas du code), les commentaires aussi, et
+// l'accent grave escape le caractere suivant. `bad[i]` vaut 1 si l'un des
+// caracteres `(){}$` a ete vu au niveau code AVANT la position `i`.
+function prefixGroupMap(text, frames) {
+  const n = text.length;
+  const bad = new Uint8Array(n);
+  let seen = 0;
+  let i = 0;
+  let k = 0;
+  while (i < n) {
+    while (k < frames.length && frames[k].start < i) k += 1;
+    if (k < frames.length && frames[k].start === i) {
+      const f = frames[k];
+      const end = f.closed ? f.end : n - 1;
+      for (; i <= end && i < n; i += 1) bad[i] = seen;
+      k += 1;
+      continue;
+    }
+    bad[i] = seen;
+    const c = text[i];
+    if (c === "(" || c === ")" || c === "{" || c === "}" || c === "$") {
+      seen = 1;
+      i += 1;
+      continue;
+    }
+    if (c === "`") {
+      // l'accent grave echappe le caractere suivant : il n'est pas du code
+      if (i + 1 < n) bad[i + 1] = seen;
+      i += 2;
+      continue;
+    }
+    if (c === "#" && (i === 0 || /[\s;|&(){}]/.test(text[i - 1]))) {
+      // un commentaire : jusqu'a la fin de la ligne
+      let e = i;
+      while (e < n && text[e] !== "\n" && text[e] !== "\r") {
+        bad[e] = seen;
+        e += 1;
+      }
+      i = e;
+      continue;
+    }
+    // #5331 (revue ai-01 du 30/12, point 1) : un MOT DE DEFINITION au niveau
+    // code dans le prefixe (`Set-Alias`, `New-Alias`, `function`, `filter`, un
+    // lecteur `alias:`) : la commande d'affichage du texte n'est plus
+    // necessairement celle qu'on croit (`Set-Alias echo iex; echo 'x; gc X'`
+    // AFFICHE le fichier -- a mesurer). Le prefixe devient douteux.
+    if (/[A-Za-z]/.test(c) && (i === 0 || !/[\w.\-:]/.test(text[i - 1]))) {
+      if (prefixDefineWord(text, i)) seen = 1;
+    }
+    i += 1;
+  }
+  return bad;
+}
+
+// La chaine est-elle INTERPOLABLE et le verbe est-il dans une SOUS-EXPRESSION
+// `$( … )` de la chaine (position `at`) ? Dans une chaine entre guillemets
+// doubles, `"x; $(gc <cible>)"` execute la sous-expression et AFFICHE le
+// fichier : le verbe n'y est pas un texte. Entre simples quotes rien ne
+// s'interpole. Le decompte saute les chaines imbriquees (fermees : une
+// chaine imbriquee non fermee vaut refus), n'est jamais negatif (un `)` libre
+// ne compense pas une ouverture ulterieure) et est borne par la fenetre
+// (au-dela : refus).
+function subExpressionBefore(text, str, frames, at) {
+  if (str.kind === "squote") return false;
+  if (at - str.start - 1 > DISPLAY_WINDOW) return true;
+  let depth = 0;
+  let j = str.start + 1;
+  for (let k = frameIndexFrom(frames, str.start + 1); k < frames.length; k += 1) {
+    const f = frames[k];
+    if (f.start >= at) break;
+    if (f.end >= at) return true;
+    depth = subExpressionDepth(text, j, f.start, depth);
+    if (!f.closed) return true;
+    j = f.end + 1;
+  }
+  return subExpressionDepth(text, j, at, depth) > 0;
+}
+
+function subExpressionDepth(text, from, to, depth) {
+  for (let i = from; i < to; i += 1) {
+    const c = text[i];
+    if (c === "`") {
+      i += 1;
+      continue;
+    }
+    if (c === "$" && text[i + 1] === "(") {
+      depth += 1;
+      i += 1;
+      continue;
+    }
+    if (c === ")" && depth > 0) depth -= 1;
+  }
+  return depth;
+}
+
+// Apres une fin de ligne en position `at` : 1 = la suite ne reprend pas la
+// sortie ; 0 = le premier caractere utile est `|` (un etage de pipeline en
+// tete de ligne) ; -1 = fenetre epuisee.
+function afterLineBreak(text, at, limit) {
+  for (let j = at; j < limit; j += 1) {
+    const c = text[j];
+    if (/[^\S\r\n]/.test(c) || c === "\r" || c === "\n") continue;
+    return c === "|" ? 0 : 1;
+  }
+  return limit >= text.length ? 1 : -1;
+}
+
+// L'enonce est-il UN appel de commande d'affichage, la chaine un argument
+// litteral, et rien ne peut-il reprendre sa sortie ? `at` est la position du
+// verbe dans le texte. Voir les conditions 2 a 5 du commentaire plus haut.
+function displayCallStatement(text, str, frames, bad, at) {
+  // condition 2 : le verbe n'est pas dans une sous-expression de la chaine
+  if (subExpressionBefore(text, str, frames, at)) return false;
+  const start = statementStartBefore(text, str.start, frames);
+  if (start < 0) return false;
+  // condition 4 : le prefixe ne contient ni groupe ni variable
+  if (bad[start]) return false;
+  // condition 3 : la tete
+  let head = "";
+  let p = start;
+  for (let k = frameIndexFrom(frames, start); k < frames.length; k += 1) {
+    const f = frames[k];
+    if (f.start >= str.start) break;
+    if (f.end >= str.start) return false; // une chaine ENVELOPPE la cible
+    if (!f.closed) return false;
+    head += text.slice(p, f.start) + "\x01";
+    p = f.end + 1;
+  }
+  head += text.slice(p, str.start);
+  if (!DISPLAY_CALL_RE.test(head)) return false;
+  // condition 5 : la queue
+  const limit = Math.min(text.length, str.end + 1 + DISPLAY_WINDOW);
+  for (let i = str.end + 1; i < limit; i += 1) {
+    const ch = text[i];
+    if (ch === ";") return true; // fin d'enonce
+    let line = -1;
+    if (ch === "\r" || ch === "\n") {
+      line = i; // fin de ligne
+    } else if (ch === "#" && i > str.end + 1 && /[^\S\r\n]/.test(text[i - 1])) {
+      // un commentaire commence un jeton : en mode argument, un `#` precede
+      // d'un blanc ouvre un commentaire jusqu'en fin de ligne -- rien ne s'y
+      // execute
+      line = i;
+      while (line < limit && text[line] !== "\r" && text[line] !== "\n") line += 1;
+    }
+    // Fin de ligne : fin d'enonce, SAUF si le premier caractere utile de la
+    // suite est `|` (un etage de pipeline en tete de ligne reprend la sortie,
+    // commentaire ou non).
+    if (line >= 0) return afterLineBreak(text, line, limit) === 1;
+    // un blanc separe deux mots ; tout autre caractere n'est pas un mot simple
+    if (/[^\S\r\n]/.test(ch)) continue;
+    const rest = text.slice(i, limit);
+    const wm = /^[A-Za-z0-9_.:\\/]+/.exec(rest);
+    if (!wm) return false;
+    i += wm[0].length - 1;
+  }
+  return limit >= text.length;
+}
+
+// --- #5331 (revue ai-01 du 30/12, rx#5989 point 2) : `sort` sous PowerShell -----
+//
+// Sous l'outil PowerShell, `sort` est l'alias de `Sort-Object` : il ordonne
+// des objets, il ne lit aucun fichier (`Get-ChildItem | sort Name` etait
+// refuse). Il n'y est un verbe que derriere une CHAINE cmd.exe
+// (`cmd /c sort <cible>` : le SORT de cmd.exe affiche le fichier) ou avec un
+// suffixe d'executable (`sort.exe`, `sort.com`). Sous l'outil Bash,
+// `sort <cible>` lit : il y reste un verbe entier.
+// Le test porte sur la partie de la correspondance qui PRECEDE le verbe : il
+// faut un mot NU (aucun chemin, aucune enveloppe) -- `cmd /c sort` et
+// `C:\Windows\System32\sort` restent donc des verbes.
+function psSortIsNotReader(matched) {
+  const off = verbOffsetInMatch(matched);
+  if (off < 0) return false;
+  if (matched.slice(off).toLowerCase() !== "sort") return false;
+  return /^[\s;|&({]*$/.test(matched.slice(0, off));
+}
+
+// Le nom nu du verbe d'une correspondance (sans prefixe de chemin ni
+// `.exe`/`.com`), en minuscules ; "" si la correspondance n'en a pas.
+function matchedVerbName(matched) {
+  const off = verbOffsetInMatch(matched);
+  if (off < 0) return "";
+  return matched
+    .slice(off)
+    .toLowerCase()
+    .replace(/\.(?:exe|com)$/, "");
 }
 
 // L'index du VERBE dans le texte d'une correspondance de `VERB_RE` : la tete
@@ -3203,14 +3511,24 @@ function scanSegment(text, from, cwd, ctx, verbIndex, bound, cmd, quote0, resync
   // cet etage enumere — tout le dossier. Les fichiers ne sont pas nommes dans
   // le texte : refus en dur, comme un operande dynamique.
   if (ctx && ctx.tool === "PowerShell" && ctx.fileFed && ctx.fileFed[verbIndex]) {
-    // #5331 : une source BORNEE (joker qui n'atteint aucun nom canonique, cle
-    // de registre) et un operande qui est l'objet du pipeline : la lecture est
-    // celle d'un nom que la garde autorise deja a lire explicitement.
-    if (!pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors)) {
-      return {
-        hit: { kind: "dynamic-operand", name: "verbe alimente par un pipeline", typed: "" },
-        doubtful: false,
-      };
+    // #5331 (revue ai-01 du 30/12, point 2) : les six programmes externes
+    // ajoutes le 30/12 ne lisent pas ce que le pipeline leur donne ; le nom du
+    // verbe est relu sur la tete de la correspondance (`verbIndex` -> `from`).
+    const fedVerb = matchedVerbName(text.slice(verbIndex, from));
+    if (!PIPELINE_FED_IGNORED_RE.test(fedVerb)) {
+      // #5331 : une source BORNEE (joker qui n'atteint aucun nom canonique, cle
+      // de registre) et un operande qui est l'objet du pipeline : la lecture est
+      // celle d'un nom que la garde autorise deja a lire explicitement.
+      // `Import-Csv` : operande `$_` non exigee (source bornee exigee tout de
+      // meme).
+      if (
+        !pipelineReadAllowed(ctx, verbIndex, tokens, cwd, anchors, fedVerb === "import-csv")
+      ) {
+        return {
+          hit: { kind: "dynamic-operand", name: "verbe alimente par un pipeline", typed: "" },
+          doubtful: false,
+        };
+      }
     }
   }
   return { hit: null, doubtful: tokens.some((tok) => isDoubtful(tok, anchors)) };
@@ -3342,6 +3660,10 @@ function scanBacktickVerbs(text, cds, tool) {
     }
     const cwdRaw = cwdBefore(cds, map[jstart]);
     const cwdRead = cwdBefore(cdsStripped, jstart);
+    // #5331 (revue ai-01 du 30/12, point 2) : sous l'outil PowerShell, `sort`
+    // sans chaine cmd.exe n'est pas un lecteur -- meme regle que la passe
+    // principale (`psSortIsNotReader`).
+    if (tool === "PowerShell" && psSortIsNotReader(stripped.slice(jstart, jend))) continue;
     // Verbe intact sous un dossier de travail inchange : la passe brute l'a
     // deja lu, avec le meme dossier.
     if (!disguised && cwdRead === cwdRaw) continue;
@@ -3384,6 +3706,10 @@ function scanJoinedVerbs(text, cds, ctx) {
         break;
       }
     }
+    // #5331 (revue ai-01 du 30/12, point 2) : sous l'outil PowerShell, `sort`
+    // sans chaine cmd.exe n'est pas un lecteur -- meme regle que la passe
+    // principale (`psSortIsNotReader`).
+    if (ctx && ctx.tool === "PowerShell" && psSortIsNotReader(joined.slice(jstart, jend))) continue;
     // Un verbe intact dans le texte brut est deja vu par la passe principale
     // (verbe colle a un antislash de continuation ou a un backtick compris :
     // les deux sont dans la regarde de VERB_RE).
@@ -7852,6 +8178,9 @@ function scanCommandText(text, tool, depth) {
   }
   const open = [];
   let fp = 0;
+  // #5331 : la carte « groupe ou variable dans le prefixe » (prefixGroupMap),
+  // calculee UNE fois par texte, a la premiere chaine candidate.
+  let prefixBad = null;
   for (let i = 0; i < matches.length; i++) {
     const mm = matches[i];
     const from = mm.index + mm[0].length;
@@ -7863,43 +8192,55 @@ function scanCommandText(text, tool, depth) {
     }
     // La chaine qui contient le verbe (null s'il est au niveau code).
     const str = enclosingString(open);
-    // #5331 (decision ai-01 du 30/12, point 3) : les 13 chaines
-    // `Write-Host '… type .env'` sont un SUR-REFUS. Sous l'outil PowerShell,
-    // une chaine citee est UN argument : rien de son contenu ne s'execute.
-    // Deux formes de contenu, devant le verbe, sont reconnues inertes :
-    //   - un MOT-CLE SEUL de la grammaire (`then`, `if`, `do`, ...) : le verbe
-    //     est l'argument de la premiere commande de la chaine, pas une commande ;
-    //   - des caracteres sans separateur, fermes par un `!` (`a!`) : l'ecriture
-    //     est cassee, aucun shell ne la lit.
-    // Trois conditions, toutes exigees :
+    // #5331 (decision ai-01 du 30/12, point 3 ; revue du 30/12, point 1) : les
+    // chaines `Write-Host '… type .env'` sont un SUR-REFUS. Sous l'outil
+    // PowerShell, une chaine citee peut etre UN ARGUMENT LITTERAL d'une
+    // commande d'affichage : rien de son contenu ne s'execute. La levee est
+    // decidee par la POSITION de la chaine, jamais par son mot de tete :
     //   1. l'outil est PowerShell (les formes bash de la meme famille restent
     //      refusees : elles relevent du lecteur de chaines de #5288) ;
     //   2. le verbe est dans une chaine TERMINEE, et n'est pas le premier mot
     //      de son contenu (`'cat .env'` reste refuse : une chaine dont le
     //      contenu commence par un verbe PEUT etre un corps de commande) ;
-    //   3. tout ce qui precede le verbe dans la chaine est l'une des deux
-    //      formes inertes -- rien d'autre : un `;`, une parenthese, une
-    //      enveloppe (`xargs `) ou un interrupteur (`-c `) garde le refus.
-    // Le contenu de ces chaines ne lit rien, meme execute : `then`, `else`,
-    // `elif`, `time`, `until` ne sont pas des commandes PowerShell ; `if`,
-    // `do`, `while` exigent des parentheses ; `return` et `throw` echouent.
+    //   3. l'enonce est un appel de commande d'affichage (`Write-Host`,
+    //      `Write-Output`, `echo`), sans groupe ni variable devant lui, et
+    //      rien ne reprend sa sortie derriere. Le mot de tete ne suffit pas :
+    //      executees, `return gc X` et `if cat X; then :; fi` AFFICHENT le
+    //      fichier (mesure du 30/12, PowerShell 5.1 et 7). `iex`,
+    //      `Invoke-Expression`, `[scriptblock]::Create`, `bash -c`, `pwsh -c`
+    //      et les tubes `| iex` / `| bash` restent donc refuses, comme sur
+    //      `main`. Raison d'etre et bornes : `displayCallStatement`.
     // Temoins de vrai shell : la suite (section « chaines inertes », #5331).
     if (
       tool === "PowerShell" &&
       str &&
       str.closed &&
       str.kind !== "code" &&
-      str.end > str.start
+      str.end > str.start &&
+      // la chaine est au niveau du CODE : elle n'est pas dans une autre
+      // chaine. Une chaine imbriquee n'existe que dans une sous-expression
+      // `"$( '…' )"` (sur-refus borne) ou derriere un lecteur desynchronise
+      // (`"a\" … "`, here-string) : le groupe reel y serait invisible.
+      open.length === 1
     ) {
       const off = verbOffsetInMatch(mm[0]);
       if (off >= 0) {
         const at = mm.index + off;
         if (at > str.start + 1 && at < str.end) {
-          const lead = text.slice(str.start + 1, at);
-          if (inertStringLead(lead)) continue;
+          // la carte du prefixe est calculee une fois par texte, a la premiere
+          // chaine candidate
+          if (!prefixBad) prefixBad = prefixGroupMap(text, frames);
+          if (displayCallStatement(text, str, frames, prefixBad, at)) continue;
         }
       }
     }
+    // #5331 (revue ai-01 du 30/12, point 2) : sous l'outil PowerShell, `sort`
+    // est l'alias de `Sort-Object` -- il ordonne des objets, il ne lit pas.
+    // `Get-ChildItem | sort Name` etait refuse. Le verbe reste refuse derriere
+    // une chaine cmd.exe (`cmd /c sort X`), avec un suffixe d'executable
+    // (`sort.exe X`), dans une chaine et sous l'outil Bash (`sort X`).
+    // Raison d'etre : `psSortIsNotReader`.
+    if (tool === "PowerShell" && !str && psSortIsNotReader(mm[0])) continue;
     // Chaine NON TERMINEE contenant le verbe : rien ne s'execute -- le segment
     // est lu comme avant (fail closed), sans re-synchronisation ni coupe.
     const inUnclosed = !!(str && !str.closed);
