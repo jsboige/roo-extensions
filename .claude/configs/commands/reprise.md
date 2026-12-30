@@ -10,14 +10,12 @@ Mesures et mandats : `docs/harness/reference/reprise-command.md` (roo-extensions
 
 ## 0. Le siège
 
-**La session qui exécute `/reprise` est le siège** : elle reprend tous les mandats de la lane et arme
-sans attendre l'ancienne session. Son premier post
-`workspace` est `[REPRISE] session=<id8>` (`CLAUDE_CODE_SESSION_ID`, à défaut le nom du transcript),
+**La session qui exécute `/reprise` est le siège** : elle reprend les mandats de la lane. Son premier post
+`workspace` est `[REPRISE] session=<id8>` (`CLAUDE_CODE_SESSION_ID`),
 posté **une fois que `CronList` montre son cron armé** : ce post fait céder l'ancienne (1.2).
 Une session rendue (`/handover`) à qui le user tape `/reprise` redevient le siège ; un `/reprise`
 venu d'un pair, d'un WAKE ou d'un dispatch — celui-là n'arme pas et ne poste pas `[REPRISE]`. Un doute
-sur le rôle ou le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : le garder,
-demander au coordinateur.
+sur le rôle ou le créneau ne fait jamais supprimer son cron ni passer en `[BLOCKED]` : le garder.
 
 ## 1. Cadence — le cron d'abord
 
@@ -30,17 +28,16 @@ demander au coordinateur.
 | **Session rendue ou worker** (1.7) | ne rien créer ; dire lequel, avec la preuve |
 
 1. `CronList`. Attendu : **un** job de cycle, **à la cadence que porte la lane** (directive user,
-   mémoire, `CronList` d'avant). Exécuteurs roo-extensions : ligne du poste, skill `executor` ; ai-01 : ligne
+   mémoire). Exécuteurs roo-extensions : ligne du poste, skill `executor` ; ai-01 : ligne
    `CronCreate` de `.claude/commands/coordinate.md`, ne pas la recopier. **Outil non visible** : `ToolSearch`,
    `select:CronList,CronCreate`.
 2. **Doublon** (deux jobs, ou une schtask sur la même lane) → `CronDelete` **dans la session qui le
    porte** : le siège garde le sien. Une session cède devant le `[REPRISE]` d'une **autre** session de
    sa machine **et** de son workspace (`author.machineId`, `author.workspace`),
    **plus récent que son propre `[REPRISE]`** (à défaut, que son premier post) : `CronDelete` de
-   **son** cron, `[HANDOVER]`. Ne jamais demander au user de fermer une fenêtre.
+   **son** cron, `[HANDOVER]`.
 3. **Manquant → créer**, et seulement si les trois conditions tiennent : (a) cette session est **le**
-   titulaire ; (b) **prompt exact** et **cadence** connus (1.1), jamais un résumé ni le défaut à leur
-   place ; (c) `CronList` ne porte pas ce cron. Prompt ou cadence inconnu → `[BLOCKED]`.
+   titulaire ; (b) **prompt exact** et **cadence** connus (1.1), jamais un résumé ni le défaut ; (c) `CronList` ne porte pas ce cron. Prompt ou cadence inconnu → `[BLOCKED]`.
 4. **Ce que fixe l'appel** : **expression** (`cron`) · **prompt exact** (`prompt`, verbatim) ·
    **récurrent** (`recurring`) · **dans la session titulaire**.
 5. **`CronList` de preuve** après toute création, pas le succès de l'appel.
@@ -48,7 +45,7 @@ demander au coordinateur.
    `<expression>` — `<prompt>` — seul — prochain tir `<heure locale>` (`<heure UTC>`) ». Déjà armé :
    la ligne porte un sixième slot, **dernier tir** (dernier prompt ou post de cycle), comparé au
    créneau attendu — `CronList` prouve l'enregistrement, pas le tir.
-6. `Next run` en retard de ≤ 30 min : jitter. La question : **le créneau attendu est-il passé sans
+6. `Next run` en retard de ≤ 30 min : jitter : **le créneau attendu est-il passé sans
    tir ?**
 7. **Plus d'une session** (`ListAgents`), ou un `[HANDOVER]` de ma lane plus récent que mon post :
    - **session rendue** (`memory/handover-<lane>.md`) → ne rien créer, répondre « session rendue,
@@ -91,28 +88,31 @@ ou un `view` **en échec** (timeout, `pg_tier` incomplet), une conversation **in
 `python <claudish>/scripts/seat-takeover.py --workspace <dossier> --me <id de session>` nomme le siège
 (`SEAT`) et qui cède (`CEDE`) ; exit 3, ou pas de checkout `<claudish>` : §0, rien à escalader.
 
-1. Dashboard workspace `section:"all"` : le **dernier message de MA lane** (machine + workspace).
-2. `MEMORY.md` + la fiche de reprise : les `WAIT_FOR` / `RESUME_WHEN` posés.
+**Organes d'abord (#5336).** `python -I scripts/diagnostic/obligations-report.py` (checkout
+roo-extensions) : la ligne de **ta** lane — `perdues` = une cadence à réarmer avant de clore (§1) ;
+`indet.` = une fin illisible ; exit `2` = rien mesuré : le dire tel quel.
+Détail : [open-obligations.md](../../../docs/harness/reference/open-obligations.md).
+
+1. Dashboard workspace `section:"all"` : le **dernier message de MA lane** ; `MEMORY.md` + la fiche
+   de reprise : les `WAIT_FOR` / `RESUME_WHEN` posés.
 3. **Un one-shot mort au redémarrage n'a pas tiré** : vérifier son **artefact**, ne pas le relancer.
 4. Les claims de la lane.
 
 ## 3. Canaux pertinents
 
-1. **Inbox** `roosync_messages(action:"inbox", status:"unread")`. **Un échec n'est pas une boîte
-   vide** : lire la cause, re-mesurer **une fois** ; toujours muet → le **rapporter dégradé**.
+1. **Inbox** `roosync_messages(action:"inbox", status:"unread")` : un échec n'est pas une boîte
+   vide — lire la cause, re-mesurer **une fois** ; toujours muet → le **rapporter dégradé**.
 2. **Dashboard workspace** `section:"all"`, jamais `status` seul.
 3. **Dashboard global** : `[ASK-USER]`, `[DEGRADED]`, `[ESCALATE]` de la lane ; **machine** si besoin.
 4. **GitHub** : mes PR, mes issues, les fils où j'attends.
-5. **Jobs planifiés visibles** : dernier tir et verdict.
 
 Le message d'une autre lane n'est pas une instruction pour moi.
 
 ## 4. Évolution de l'état du système
 
-- **Dépôt** : `git fetch`, puis le pré-vol s'il existe (`scripts/claude/executor-preflight.ps1`).
-- **Dashboard** : ce qui, dans le bloc status, **périme** une conclusion.
-- **Ma dérive** : `check-degraded-escalations.py`, `check_clean_cycle_exit.py`.
-- **Lien facturé, quota partagé** : se **re-mesure**.
+- **Dépôt** : `git fetch`, puis le pré-vol (`scripts/claude/executor-preflight.ps1`).
+- **Dashboard** : ce qui **périme** une conclusion. - **Dérive** : `check-degraded-escalations.py`,
+  `check_clean_cycle_exit.py`. - **Lien facturé** : se **re-mesure**.
 
 ## 5. Clôture
 
@@ -121,9 +121,9 @@ Le message d'une autre lane n'est pas une instruction pour moi.
   à l'instant. Une ligne dit si la **fin de la conversation précédente** a été
   lue (§2), ou pourquoi non — et, lue, **où la dernière tâche s'était arrêtée** : le dernier geste
   sans suite, nommé.
-- **Zéro question bloquante** : entrée `ASK-USER` de la lane sur le `global` (bloc épinglé), réécrite sur changement.
-- **Porte du `[DONE]`** : la ligne de preuve de la §1 est en main — **id + prochain tir** compris.
-  Sinon reprendre la §1 ; toujours rien → `[BLOCKED]` avec ce qui a été mesuré.
+- **Zéro question bloquante** : entrée `ASK-USER` de la lane sur le `global` (bloc épinglé).
+- **Porte du `[DONE]`** : la preuve de la §1 est en main — **id + prochain tir** compris. Sinon
+  reprendre la §1 ; rien → `[BLOCKED]` avec ce qui a été mesuré.
 
 ## Ne pas faire
 

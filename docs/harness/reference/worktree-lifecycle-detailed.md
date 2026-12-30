@@ -225,6 +225,12 @@ détruit. La v1.5.0 nomme la garde — `Remove-ReparsePointsUnder`, dans
 `scripts/common/path-guards.ps1` — et interdit le remove nu ; c'est
 `scripts/worktrees/cleanup-worktree.ps1` (F2, le workflow PR) qui la reçoit.
 
+**La garde qui l'applique (#5964, 29/12).** La règle v1.5.0 est écrite ; le geste, non. Depuis, un
+hook PreToolUse (`guard-worktree-remove`) refuse le `git worktree remove` sous lequel vit un lien —
+jonction ou lien symbolique, dans `node_modules` ou ailleurs —, nomme les premiers et donne la
+réécriture (délier, recompter, retirer). Le cas où la cible n'est pas lisible depuis la commande
+passe avec un avertissement, jamais avec un refus : [`worktree-remove-guard.md`](worktree-remove-guard.md).
+
 ## Balayage (ancrage b)
 
 Le tick Maintenance signale à l'agent **propriétaire** les worktrees sans session vivante depuis
@@ -235,6 +241,7 @@ La décision reste chez celui qui a ouvert le worktree.
 
 **Règle canonique :** [`.claude/rules/worktree-lifecycle.md`](../../../.claude/rules/worktree-lifecycle.md)
 **Voir aussi :** [`worktree-cleanup.md`](worktree-cleanup.md) (scripts de cleanup) ·
+[`worktree-remove-guard.md`](worktree-remove-guard.md) (la garde PreToolUse, #5964) ·
 [`pr-workflow-guards.md`](pr-workflow-guards.md) (#2123 worktrees imbriqués, detached HEAD).
 
 ---

@@ -639,6 +639,21 @@ jobs:
         shell: bash
         run: node scripts/hooks/tests/guard-credential-read.test.js
 
+      # #5964: same dead-guard hole -- the guard-worktree-remove suite (a
+      # junction inside node_modules whose target is outside the worktree
+      # denies and is named, a clean worktree passes with --force or without,
+      # the link `npm install` makes for a workspace denies, both Bash and
+      # PowerShell deny, a non-literal target passes with a warning and never
+      # a block, a search that cannot finish refuses and carries the command
+      # that checks by hand, a link is never followed -- a junction to an
+      # ancestor names one link --, fail-open on malformed payloads, env
+      # rollback) runs on a throw-away repository: real git worktrees and a
+      # real `npm install`, zero npm deps. The file symlink skips, counted,
+      # where the OS refuses to create one.
+      - name: Run guard-worktree-remove hook suite (#5964)
+        shell: bash
+        run: node scripts/hooks/tests/guard-worktree-remove.test.js
+
       # User mandate 20/10 (systemic amnesia): the user-words-journal suite
       # (capture of typed AND mid-turn human messages, noise forms rejected,
       # offset resume, recall window and budget, backfill, fail-open) is pure

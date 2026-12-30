@@ -60,6 +60,11 @@ quelque soit le contexte. »
   bloquait. Le contrat interdit son retour.
 - « même derrière un verrou ou un cron ancien » a quitté le corps pour tenir sous le plafond (#5924) ; le
   cas du cron est celui de 1.7, et le `[REPRISE]` fait céder l'ancienne session (1.2).
+- Un doute sur le rôle ou le créneau ne fait **jamais** supprimer le cron ni passer en `[BLOCKED]` : le
+  garder, et **demander au coordinateur** (le §1 tranche le doublon). Le siège garde son cron **sans
+  attendre** l'ancienne session : c'est le `[REPRISE]` qui la fait céder.
+- « Ne jamais demander au user de fermer une fenêtre » : la cession se fait par le `[REPRISE]` de
+  l'autre session, jamais à la main (1.2).
 
 ## §1 — Cadence
 
@@ -158,6 +163,18 @@ d'une autre lane du même siège n'est pas le mien. Il dit ce qui était fini et
 obligations en cours comprennent aussi les PR ouvertes de la lane, ses escalades `[DEGRADED]` et ses
 questions du registre, relues en §3.
 
+**Les organes des obligations (#5336)** : avant de lire les canaux à la main, le corps de la commande
+appelle `python -I scripts/diagnostic/obligations-report.py` — le câblage des organes 2 à 4 — et lit
+**la ligne de ma lane** : `cuts` · `en vol` · `retrouvées` (dont `meme cadence`) · `perdues` ·
+`indeterminees` · `non tracees` · `delai median`. Un `perdues` = une cadence armée à la coupe que rien
+n'a réarmée depuis : à réarmer avant de clore (§1). Un `indeterminees` = une fin illisible : à dire
+telle quelle, pas à conclure. Exit `2` = rien mesuré : le dire, ne pas conclure « rien en vol ». La
+ligne ne porte que des ids, des horodatages et des expressions — **jamais** de contenu de message. Le
+détail du tableau, des colonnes et de la calibration est dans
+[open-obligations.md](open-obligations.md). L'ajout de l'organe 5 (+1 236 caractères) a fait passer la
+commande **au-dessus** du plafond : le corps a été ramené à **8 973** caractères (plafond 9 000), les
+provenances et les phrases non contractuelles ayant quitté le corps pour cette page.
+
 ## §3 — Canaux
 
 - **Inbox muette** : `pg-unavailable` et `breaker-open` sont des **fail-closed**. Le breaker se referme ;
@@ -165,7 +182,7 @@ questions du registre, relues en §3.
   `breaker CLOSED` et `inbox served from PG`. Un canal toujours muet se rapporte dégradé, avec le nombre
   de tentatives et la cause ; jamais « rien à lire ».
 - **GitHub** : `gh api …/comments?since=<mon dernier post>` borne la lecture.
-- **Jobs planifiés** : dispatchers et listeners.
+- **Jobs planifiés** : dispatchers et listeners — dernier tir et verdict.
 
 ## §4 — État du système
 
