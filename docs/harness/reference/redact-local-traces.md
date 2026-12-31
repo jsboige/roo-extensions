@@ -1,8 +1,8 @@
-# Organe de caviardage des traces locales — `redact-local-traces.py` (#5156, #5917)
+# Organe de caviardage des traces locales — `redact-local-traces.py` (#5156, #5917, #6011)
 
 **Script :** [`scripts/security/redact-local-traces.py`](../../../scripts/security/redact-local-traces.py)
-**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 61 cas (59 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
-**Origine :** issues #5156 puis #5361 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer. Extension #5917 (29/12/2026) : même organe, trois capacités — essai à blanc sur copie, sauvegarde vérifiée, formes échappées d'un JSON.
+**Tests :** [`scripts/testing/python/test_redact_local_traces.py`](../../../scripts/testing/python/test_redact_local_traces.py) — 78 cas (76 exécutés, 2 ignorés selon la plateforme), stdlib `unittest`, exécutés en CI (job `scheduling-harness`, étape « Run python unit tests »)
+**Origine :** issues #5156 puis #5361 ; décision user du 06/12/2026 (arbitrage en bloc, décision transversale n° 1) : pas de rotation sans fuite avérée sur une surface publique ; le ménage des traces locales se fait par **caviardage** — remplacer la valeur par un masque, ni supprimer ni chiffrer. Extension #5917 (29/12/2026) : même organe, trois capacités — essai à blanc sur copie, sauvegarde vérifiée, formes échappées d'un JSON. Extension #6011 (31/12/2026) : le **chemin en flux** (un transcript de plusieurs gigaoctets n'est jamais tenu en mémoire) et un manifeste qui dit ce qui est établi quand le geste ne va pas au bout.
 
 ---
 
@@ -16,6 +16,8 @@ Il prend des fichiers ou des dossiers, remplace chaque occurrence d'une valeur s
 | `--rehearse DIR` | **essai à blanc** : chaque fichier à caviarder est copié dans `DIR`, le masque est appliqué **sur la copie**, la copie est relue ; la cible n'est jamais écrite (sha256, taille et mtime identiques). Un fichier dont la copie ne se relit pas à zéro occurrence est refusé. |
 | `-Apply` | écriture sur place **atomique** (fichier temporaire dans le même dossier + `os.replace`), manifeste JSON, puis **relecture** de chaque fichier réécrit pour vérifier qu'aucune occurrence ne reste. |
 | `-Apply --backup-dir DIR` | comme `-Apply`, plus une **sauvegarde vérifiée** (sha256) de chaque fichier à caviarder dans `DIR`, écrite **avant la première écriture**. Si une relecture laisse une occurrence, le fichier est **rétabli** depuis la sauvegarde (statut `rolled-back`, exit 3) : un geste à moitié fait ne reste pas en place quand on sait le défaire. |
+
+Au-delà de `--stream-above-mb` (64 Mo par défaut), un fichier passe par le **chemin en flux** (#6011) : il est lu, écrit et relu **par blocs de 1 Mio**, son contenu n'est jamais tenu en mémoire — dans les quatre modes, pour la sauvegarde comme pour l'essai à blanc. En dessous, le **chemin court** tient le fichier en mémoire. Les deux chemins appliquent les mêmes règles (valeurs, formes échappées, refus, statuts). Sur le chemin en flux, la relecture ne réutilise pas l'expression qui a écrit les masques : chaque valeur est cherchée seule — le producteur n'est pas son propre vérificateur. Une ligne plus longue qu'un bloc est traitée, jamais refusée. Mesuré le 31/12/2026 sur une trace synthétique de 128 Mio (une ligne de 64 Mio sans fin de ligne, six valeurs) : **2 s et 31 Mio de pic** par le chemin en flux (29 Mio sous Linux), contre 22 à 33 s et 663 Mio par le chemin court — il n'est pas plus lent. Un test pose la borne : sur ce fichier, le pic du processus dépasse celui d'un témoin de quelques octets de moins du quart du fichier (32 Mio) — le plancher de l'interpréteur, lui, dépend du siège.
 
 Il ne supprime rien et ne chiffre rien — **aucun enregistrement, message ni fichier n'est retiré** : une ligne de transcript retirée brise la chaîne de la conversation (purge de transcripts = autre décision). Un passage ne retire pas pour autant la valeur d'une copie qu'il n'a pas vue : le manifeste dit ce qui a été traité et ce qui a été refusé.
 
@@ -42,11 +44,17 @@ python scripts/security/redact-local-traces.py --secrets-file keys.env <cible>..
 # 4. appliquer avec sauvegarde vérifiée : tout est sauvegardé et vérifié AVANT
 #    la première écriture ; une relecture qui laisse une occurrence rétablit le fichier
 python scripts/security/redact-local-traces.py --secrets-file keys.env <cible>... -Apply --backup-dir D:/tmp/sauvegarde
+
+# 5. un transcript de plusieurs gigaoctets : borne relevée à dessein, sauvegarde vérifiée ;
+#    le fichier passe par le chemin en flux (mémoire : celle d'un bloc)
+python scripts/security/redact-local-traces.py --from-env NOM_DE_LA_VARIABLE <transcript>.jsonl -Apply --max-size-mb 4200 --backup-dir D:/tmp/sauvegarde
 ```
 
 Un dossier cible est parcouru en récursif. Sans `--manifest`, le manifeste d'un `-Apply` s'écrit dans le dossier courant (`redact-manifest-<UTC>.json`) ; en `--rehearse` il s'écrit sous `redact-rehearsal-<UTC>.json` ; en dry-run aucun ne s'écrit sauf `--manifest` explicite.
 
 `--rehearse` et `-Apply` s'excluent (exit 1) ; `--backup-dir` n'est lu qu'avec `-Apply` (exit 1).
+
+Deux bornes de taille : `--max-size-mb` (défaut 64) **refuse** un fichier plus gros ; `--stream-above-mb` (défaut 64) décide du chemin de lecture — en dessous le chemin court, au-dessus le chemin en flux. Un gros transcript se traite en relevant la première : `--max-size-mb 4200` le lit par blocs, la seconde restant à 64. `--stream-above-mb 0` désactive le chemin en flux. Le chemin en flux demande sur le disque la taille du fichier en deux exemplaires : la sauvegarde, et le temporaire de réécriture (dans le dossier du fichier).
 
 ## D'où viennent les valeurs
 
@@ -80,7 +88,7 @@ Un refus est compté, motivé et entraîne un code de sortie non nul ; le reste 
 | fichier trousseau source | il porte les valeurs à masquer |
 | lien symbolique, jonction (dossier ou fichier) | écrire ciblerait la cible ; couvert par un test qui pose une vraie jonction (Windows) et un vrai lien (POSIX) |
 | lien physique | l'autre nom garderait la valeur |
-| fichier au-delà de la borne (`--max-size-mb`, défaut 64) | garder l'organe en mémoire bornée |
+| fichier au-delà de la borne (`--max-size-mb`, défaut 64) | une cible plus grosse que prévu n'est pas lue par surprise ; un gros transcript se traite en relevant la borne à dessein — il passe alors par le chemin en flux |
 | git indisponible | le suivi versionnel n'étant pas vérifiable, rien n'est jugé non suivi |
 | dossier latéral (`--rehearse`, `--backup-dir`) non vide, qui est un fichier, qui chevauche une cible ou qui est dans un dépôt git | il reçoit des copies qui portent les valeurs : une cible qui le contient serait rescannée, un `git add -A` y embarquerait les valeurs. **Rien n'est écrit, exit 1.** |
 
@@ -97,10 +105,19 @@ Un objet JSON : `tool`, `schema`, `mode`, `generated_at`, `mask_format`, `secret
 | `redacted` | `-Apply` : réécrit, relu, 0 occurrence restante |
 | `remaining` | `-Apply` : réécrit, au moins une occurrence restante (exit 3) |
 | `rolled-back` | `-Apply --backup-dir` : la relecture a laissé une occurrence → le fichier a été **rétabli** depuis la sauvegarde (`rolled_back`, `restored_ok`, `backup`), exit 3 |
+| `written-unverified` | `-Apply` : réécrit, mais la relecture n'a pas pu être faite (exit 6) — `written: true`, `verified: false` ; les occurrences restantes ne sont **pas mesurées** (`remaining` porte alors le total trouvé) |
 | `refused` | non traité, `reason` |
 | `error` | erreur d'E/S, `reason` (exit 2) |
+| `interrupted` | une exception inattendue a coupé le geste (exit 4) avant la fin de ce fichier : en `-Apply`, `written: null` — écrit ou non, **non établi** ; en dry-run ou `--rehearse`, rien n'était à écrire |
 
-Il se lit seul : `files_scanned` égale la somme des sept compteurs de statut ; pour chaque `redacted`, `sha256_after` est l'empreinte du fichier sur disque et `bytes_after` sa taille ; `occurrences_replaced` est la somme des occurrences des entrées réécrites.
+Il se lit seul : `files_scanned` égale la somme des neuf compteurs de statut ; pour chaque `redacted`, `sha256_after` est l'empreinte du fichier sur disque et `bytes_after` sa taille ; `occurrences_replaced` est la somme des occurrences des entrées réécrites.
+
+Depuis #6011, chaque entrée porte deux faits séparés de son statut : `written` (le fichier a-t-il été réécrit) et `verified` (a-t-il été relu à zéro occurrence). **Un appelant lit ces deux champs, pas le code de sortie seul** : un organe qui n'avait lu que le code répondait « rien écrit » sur un fichier réécrit. Trois totaux vont avec :
+
+- `files_written_unverified` et `occurrences_unmeasured` — les fichiers réécrits sans relecture possible, et la part de `occurrences_remaining` qui n'a **pas été mesurée** : elle est comptée dans `occurrences_remaining` (rien n'est déclaré disparu) et nommée à part (rien n'est déclaré resté) ;
+- `files_interrupted` — les fichiers d'un geste coupé ; leur compte est dans `occurrences_remaining` et dans `occurrences_unmeasured`.
+
+En tête de manifeste, `interrupted` (nom de l'exception) marque un geste qui ne va pas au bout ; un fichier des cibles qui n'a alors pas d'entrée **n'a pas été examiné**.
 
 Entrées spécifiques aux deux modes latéraux : `backup` (chemin de la sauvegarde, relatif à `backup_dir`), `rehearsal` (`copy`, `occurrences_after`, `reread_ok`, `copy_sha256_after`, `verified`). En tête de manifeste : `rehearse_dir` (mode `rehearse`) ou `backup_dir` (mode `apply`).
 
@@ -121,10 +138,11 @@ Le manifeste est une seconde voie d'écriture : son chemin est vérifié **avant
 | 1 | configuration : aucune valeur à masquer, trousseau illisible, nom demandé absent, cible inexistante, valeur dans un masque, manifeste mal ciblé, `--rehearse` avec `-Apply`, `--backup-dir` sans `-Apply`, dossier latéral refusé. **Rien n'est écrit.** |
 | 2 | erreur d'E/S sur au moins un fichier (les autres sont traités) |
 | 3 | `-Apply` : au moins une occurrence reste après réécriture — le geste n'est pas fini (fichiers `remaining` ou `rolled-back`) |
-| 4 | instrument : exception inattendue, ou manifeste non écrit — le geste est fait mais sa preuve manque |
+| 4 | instrument : exception inattendue — le geste s'est arrêté, et le manifeste (s'il s'écrit) dit ce qui est établi : entrées `interrupted`, clé `interrupted` ; ou manifeste non écrit — le geste est fait mais sa preuve manque |
 | 5 | au moins une cible refusée |
+| 6 | `-Apply` : au moins un fichier a été réécrit sans que la relecture puisse être faite (`written-unverified`) — le masque est posé, la preuve manque : le relire avant de le déclarer caviardé |
 
-Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurrente détectée avant remplacement entraîne une erreur d'E/S (2) ; une écriture entre ce contrôle et le remplacement reste possible.
+Un code `6` l'emporte sur les autres statuts ; un `3` l'emporte sur un `2`, qui l'emporte sur un `5` ; un `4` vient seul (le geste s'est arrêté). Une modification concurrente détectée avant remplacement entraîne une erreur d'E/S (2) ; une écriture entre ce contrôle et le remplacement reste possible.
 
 ## Limites connues (à ne pas découvrir sur un incident)
 
@@ -141,6 +159,10 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 - **Les formes JSON ne couvrent que les deux écritures de `json.dumps`** (avec ou sans `ensure_ascii`) : une trace qui échappe elle-même en majuscules (`\u00E9`) ou en paire de substituts (un emoji hors BMP) n'est pas vue. Le compte par surface le dira (`[CLEAN]` sur une trace qui en porte).
 - **Un dossier latéral est à usage unique** : `--rehearse` et `--backup-dir` refusent un dossier qui n'est pas vide (un passage, un dossier). La sauvegarde **porte les valeurs** : la détruire après vérification.
 - **La sauvegarde est faite avant la première écriture, pas fichier par fichier** : une sauvegarde entre deux écritures laisserait les fichiers suivants sans point de restauration.
+- **Un fichier réécrit que la relecture ne peut pas lire ne sort ni `redacted` ni `remaining`** : il sort `written-unverified` (exit 6) — le masque est posé, la preuve manque, les occurrences restantes ne sont pas mesurées. Ce n'est ni un succès ni un échec à restaurer : le recompter avec la même recherche avant de le déclarer caviardé. [`secret-trace-workflow.py`](secret-trace-workflow.md) le fait après son geste, quel que soit le code de sortie de cet organe.
+- **Un geste interrompu (exit 4) ne dit jamais « rien écrit »** : les fichiers que le geste n'a pas terminés sortent `interrupted`, avec `written: null` — écrit ou non, non établi. Ceux qui n'ont pas d'entrée n'ont pas été examiné. Relire le manifeste, puis recompter : c'est ce que fait [`secret-trace-workflow.py`](secret-trace-workflow.md) avec sa propre recherche.
+- **Le remplacement est atomique ; il ne détecte pas une session vivante.** L'écriture passe par un fichier temporaire posé à côté, puis `os.replace` : tout ou rien. Un fichier qu'un autre processus tient ouvert d'une manière qui refuse le remplacement (un descripteur ouvert sous Windows) n'est pas touché, il est nommé (`[ERROR] <chemin> — PermissionError`) et le reste du geste est fait. Une session qui écrit sa trace sans tenir le fichier ouvert n'est, elle, **pas vue** : l'organe ne sait pas qu'une session est en cours. La règle reste de ne pas lancer le geste sur la transcription d'une session ouverte.
+- **Deux valeurs qui se chevauchent en partie** (aucune ne contient l'autre) : le chemin court masque la plus longue, le chemin en flux celle qui commence le plus tôt — seul le **nom** rapporté dans le compte diffère ; l'une ou l'autre passe entière sous un seul masque, aucune occurrence des deux ne reste (mesuré le 31/12/2026 sur le chemin en flux).
 - **La liste des configurations vivantes couvre les formes nommées ci-dessus**, pas toute configuration vivante possible : un fichier lu par un service sous un autre nom est traité comme une trace.
 - **Une valeur citée qui contient ` #`, suivie d'un commentaire, n'est pas lue** : `CLE="<valeur> #<fin>" # note` sort `[CLEAN]` (constat 3 de po-2023, rx#5183) ; sans le commentaire, la valeur est trouvée. Retirer le commentaire de la ligne du trousseau (phase 2).
 - **Un dépôt nu est reconnu par sa disposition ou par git** : un dépôt nu qui n'a ni `HEAD`, ni `objects/`, ni `refs/` à sa racine, et que git refuse de lire (propriétaire douteux, `safe.directory`), serait lu « hors dépôt ».
@@ -157,6 +179,8 @@ Un code 3 l'emporte sur un 2, qui l'emporte sur un 5. Une modification concurren
 14/12/2026, volet #5361 (DSN/URL de webhook, prédicat fichier-de-clés resserré) : **52 cas, 50 exécutés, 2 ignorés** sous Windows. Les six cas discriminants (deux attendus inversés, DSN, dérivation `--from-env`, JSON de session, `is_live_key_file`) échouent sur la tête `dc5385b6` — **4 échecs, 2 erreurs** — et passent après la correction seule.
 
 29/12/2026, extension #5917 (formes échappées d'un JSON, essai à blanc sur copie, sauvegarde vérifiée) : **61 cas, 59 exécutés, 2 ignorés** sous Windows 11 (Python 3.14). Les **9 cas nouveaux** échouent sur la tête précédente `b38eccbffa` — 4 échecs de sous-cas, 5 erreurs (ni `--rehearse` ni `--backup-dir` n'existaient) ; l'échec discriminant du cas « formes échappées » est `{'DEMO_KEY_QUOTED': 1} != {'DEMO_KEY_QUOTED': 3}` : l'ancienne tête ne masquait que la valeur nue et laissait les deux formes échappées en clair. Les 12 cas antérieurs qui passent par `assert_coherent` y échouent eux aussi, mais par un **artefact de schéma** (le manifeste de la tête précédente n'a pas la clé `files_rolled_back`) — pas une régression de comportement. Un défaut trouvé par ces cas : le compte par nom **écrasait** la valeur au lieu de l'additionner (formes de `#`, formes JSON) — corrigé.
+
+31/12/2026, extension #6011 (chemin en flux, manifeste d'un geste qui ne va pas au bout) : **78 cas, 76 exécutés, 2 ignorés** sous Windows 11 (Python 3.13.16) ; **OK sous WSL Ubuntu (Python 3.12.3), 1 ignoré**. Les **16 cas nouveaux** échouent sur la tête précédente `7292de16` (attributs `STREAM_…` absents, signature de `process_file` sans `stream_bytes`, option `--stream-above-mb` inconnue, aucune ligne `caviardage interrompu`). Les 16 cas antérieurs qui passent par `assert_coherent` y échouent eux aussi, par le même artefact de schéma (le total `files_written_unverified` manque à la tête précédente ; la cause est un `KeyError` pour les 16). Le défaut d'origine, rejoué **pour de vrai** par le vrai délégué avec une relecture forcée en `MemoryError` : la tête précédente répondait **code 4, sans manifeste** (`[ERROR] instrument — MemoryError`), sur un fichier réécrit qui ne portait plus la valeur ; la correction répond code 6, `written-unverified`, `written: true`, manifeste écrit. Le cas de mémoire bornée échoue sur la tête précédente à une assertion antérieure (champ du manifeste) ; la borne elle-même est mesurée à part, sur le même fichier : **663 Mio de pic** par l'organe d'avant, **31 Mio** par le chemin en flux (29 Mio sous Linux). Sous Linux ce pic est rendu par un lanceur intermédiaire : un fils lancé par `subprocess` hérite comme plancher le pic du processus qui l'a lancé (mesuré : 11 Mio rendus à 411 Mio après un parent à 400 Mio). Cinq défauts trouvés en relisant le code, avant la livraison : (1) sur une exception inattendue, le manifeste était écrit **vide** — un appelant y lisait « rien écrit » sur des fichiers peut-être réécrits ; (2) un `chmod` qui échouait **après** le remplacement donnait le statut `error` (`written: false`) sur un fichier réécrit ; (3) l'organe appelant ([`secret-trace-workflow.py`](secret-trace-workflow.md)) ne lisait que le code de sortie ; (4) sur le chemin court, une relecture en erreur d'E/S d'un fichier réécrit donnait `error` (`written: false`), et une exception au comptage donnait `interrupted` — les deux donnent `written-unverified` ; (5) l'organe appelant déclarait vérifiés des fichiers délégués que sa propre passe n'avait pas pu relire — ils sortent maintenant `not_reread` (exit 5).
 
 Trois défauts trouvés avant la livraison #5156, à l'essai ou en relecture : un compte de cibles qui affichait une liste ; un `--manifest` qui pouvait viser un fichier de clés ; une sauvegarde `.env.bak-*` refusée comme fichier vivant — ce dernier point est **inversé par #5361** (une sauvegarde de trousseau est désormais refusée, cf. « Ce qui est refusé »).
 

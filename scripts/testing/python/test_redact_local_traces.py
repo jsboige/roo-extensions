@@ -14,7 +14,11 @@ fermeture de l'issue est teste lettre par lettre :
     trousseau source, fichier trop gros, git indisponible ;
   - les formes echappees d'un JSON sont masquees comme la valeur (#5917) ;
   - `--rehearse` ne caviarde que des copies, `-Apply --backup-dir` sauvegarde
-    tout avant la premiere ecriture et retablit un fichier mal caviarde.
+    tout avant la premiere ecriture et retablit un fichier mal caviarde ;
+  - au-dela de `--stream-above-mb`, le chemin EN FLUX rend ce que rend le chemin
+    court, la memoire bornee a un bloc, une ligne sans fin de ligne comprise ;
+  - une relecture impossible apres l'ecriture se dit « ecrit, non verifie » (code 6)
+    et un geste interrompu laisse un manifeste qui dit ce qui est etabli (#6011).
 
 Stdlib `unittest` seulement, sans reseau : `unittest discover -s
 scripts/testing/python` tourne en CI sur ubuntu.
@@ -108,6 +112,32 @@ def git(cwd, *args):
     return proc.stdout
 
 
+def peak_of_windows_process(handle):
+    """Pic de memoire d'un processus Windows (octets), depuis un descripteur encore
+    ouvert : la plus grande des pointes de jeu de residence et de charge de commit.
+    Les compteurs se lisent apres la fin du processus — le descripteur le tient."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Counters(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                    ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                    ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                    ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                    ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t)]
+
+    query = ctypes.WinDLL("psapi").GetProcessMemoryInfo
+    query.argtypes = [wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD]
+    query.restype = wintypes.BOOL
+    info = Counters()
+    info.cb = ctypes.sizeof(Counters)
+    if not query(handle, ctypes.byref(info), info.cb):
+        raise OSError(ctypes.GetLastError(), "GetProcessMemoryInfo")
+    return max(info.PeakWorkingSetSize, info.PeakPagefileUsage)
+
+
 class OrganTestCase(unittest.TestCase):
 
     def setUp(self):
@@ -171,7 +201,9 @@ class OrganTestCase(unittest.TestCase):
         counter_of = {"redacted": "files_redacted", "would-redact": "files_would_redact",
                       "clean": "files_clean", "refused": "files_refused",
                       "error": "files_errors", "remaining": "files_remaining",
-                      "rolled-back": "files_rolled_back"}
+                      "rolled-back": "files_rolled_back",
+                      "written-unverified": "files_written_unverified",
+                      "interrupted": "files_interrupted"}
         self.assertEqual(manifest["mode"], mode)
         for entry in files:
             self.assertIn(entry["status"], counter_of)
@@ -186,12 +218,37 @@ class OrganTestCase(unittest.TestCase):
         self.assertEqual(totals["occurrences_remaining"], sum(e["remaining"] for e in files))
         self.assertEqual(totals["occurrences_replaced"],
                          sum(e["occurrences_total"] for e in files
-                             if e["status"] in ("redacted", "remaining")))
+                             if e["status"] in ("redacted", "remaining", "written-unverified")))
         if mode == "apply":
             self.assertEqual(totals["files_would_redact"], 0)
         else:
             self.assertEqual(totals["files_redacted"] + totals["files_remaining"]
-                             + totals["files_rolled_back"], 0)
+                             + totals["files_rolled_back"]
+                             + totals["files_written_unverified"], 0)
+        # `written` dit ce qui a ete reecrit ; seul un fichier ecrit ET relu est `verified`.
+        for entry in files:
+            if entry["status"] == "interrupted":
+                # geste interrompu : en -Apply, ecrit ou non, le manifeste ne le
+                # dit pas — il ne dit pas « rien ecrit ».
+                if mode == "apply":
+                    self.assertIsNone(entry["written"])
+                    self.assertEqual(entry["remaining"], entry["occurrences_total"])
+                    self.assertIn("non etabli", entry["reason"])
+                else:
+                    self.assertEqual(entry["written"], False)
+                self.assertFalse(entry["verified"])
+                continue
+            self.assertEqual(entry["written"],
+                             entry["status"] in ("redacted", "remaining", "rolled-back",
+                                                 "written-unverified"))
+            self.assertEqual(entry["verified"],
+                             entry["status"] in ("redacted", "remaining", "rolled-back"))
+            if entry["status"] == "written-unverified":
+                # rien n'est declare disparu sur un fichier qu'on n'a pas pu relire
+                self.assertEqual(entry["remaining"], entry["occurrences_total"])
+        self.assertEqual(totals["occurrences_unmeasured"],
+                         sum(e["remaining"] for e in files
+                             if e["status"] in ("written-unverified", "interrupted")))
         for entry in files:
             on_disk = Path(entry["path"])
             if entry["status"] == "redacted":
@@ -1341,6 +1398,762 @@ class OrganTestCase(unittest.TestCase):
         self.assertIn("retabli depuis corpus/trace.log", report)
         self.assertIn("1 retabli(s)", report)
         self.assertNotIn(ALPHA, report)
+
+    # -- le chemin par flux (#6011) ------------------------------------------------------
+
+
+class StreamPathTests(unittest.TestCase):
+    """Au-dela de `--stream-above-mb`, un fichier est lu, ecrit et relu PAR BLOCS :
+    son contenu n'est jamais tenu en memoire (#6011 — une trace de 633 Mo mourait
+    en MemoryError a la relecture, APRES avoir ete reecrite). Le chemin par flux
+    doit rendre ce que rend le chemin court — memes statuts, memes comptes, memes
+    octets — et une relecture impossible se dit « ecrit, non verifie », jamais
+    « rien ecrit ».
+
+    Les helpers sont empruntes au harnais `OrganTestCase`, ses tests ne sont pas
+    herites : `OrganTestCase` PORTE les tests du chemin court, un heritage les
+    ferait tourner deux fois."""
+
+    # -- helpers du harnais --------------------------------------------------------
+    setUp = OrganTestCase.setUp
+    write = OrganTestCase.write
+    run_organ = OrganTestCase.run_organ
+    apply = OrganTestCase.apply
+    entry = OrganTestCase.entry
+    assert_no_value = OrganTestCase.assert_no_value
+    assert_coherent = OrganTestCase.assert_coherent
+
+    BY_STREAM = ("--stream-above-mb", "0.000001")  # un octet : tout fichier passe par le flux
+    MASK = b"[REDACTED:DEMO_KEY_ALPHA]"
+    MASKED_LOG = (FILLER * 2 + "cle=[REDACTED:DEMO_KEY_ALPHA]\n").encode("utf-8")
+    ORDERED = [("DEMO_KEY_ALPHA", ALPHA)]
+
+    # -- helpers -------------------------------------------------------------------
+
+    def apply_stream(self, *targets, **kwargs):
+        kwargs["more"] = self.BY_STREAM + tuple(kwargs.get("more", ()))
+        return self.apply(*targets, **kwargs)
+
+    def build_standard_corpus(self, root, with_blob=True):
+        self.write(root / "a.log",
+                   FILLER * 3 + f"cle={ALPHA}\njeton {BRAVO} puis {ALPHA}\npwd={CHARLIE}\n")
+        self.write(root / "clean.txt", "rien a voir ici\n")
+        self.write(root / "sub" / "b.txt", FILLER * 3 + f"{BRAVO}\n")
+        if with_blob:
+            self.write(root / "blob.bin", b"PK\x03\x04\x00" + ALPHA.encode() + b"\x00\x00")
+
+    def run_both(self, build, dry=False):
+        """Le meme corpus deux fois, cote a cote : le chemin court sur `court/`,
+        le chemin par flux sur `flux/`. Rend (court, flux), chacun etant
+        (code, manifeste, {relatif: octets sur disque})."""
+        results = []
+        for name, extra in (("court", ()), ("flux", self.BY_STREAM)):
+            root = self.tmp / name
+            build(root)
+            argv = ["--secrets-file", self.keyring, *extra, root, "--manifest",
+                    self.tmp / f"{name}.json"]
+            if not dry:
+                argv.append("-Apply")
+            code, out, err = self.run_organ(*argv)
+            self.assertEqual(err, "", name)
+            self.assert_no_value(out)
+            manifest = json.loads((self.tmp / f"{name}.json").read_text(encoding="utf-8"))
+            on_disk = {p.relative_to(root).as_posix(): p.read_bytes()
+                       for p in sorted(root.rglob("*")) if p.is_file()}
+            results.append((code, manifest, on_disk))
+        return results
+
+    @staticmethod
+    def entries_of(manifest, root):
+        """Entrees du manifeste indexees par chemin relatif, sans le chemin."""
+        return {os.path.relpath(e["path"], root).replace("\\", "/"):
+                {k: v for k, v in e.items() if k != "path"} for e in manifest["files"]}
+
+    # -- le chemin par flux rend ce que rend le chemin court ---------------------------
+
+    def test_stream_apply_gives_the_short_path_result(self):
+        short, stream = self.run_both(self.build_standard_corpus)
+
+        self.assertEqual(stream[0], short[0])
+        self.assertEqual(self.entries_of(stream[1], self.tmp / "flux"),
+                         self.entries_of(short[1], self.tmp / "court"))
+        self.assertEqual(stream[2], short[2])
+        self.assert_coherent(stream[1], "apply")
+        self.assertEqual(self.entry(stream[1], self.tmp / "flux" / "blob.bin")["status"],
+                         "refused")
+
+    def test_stream_dry_run_writes_nothing_and_counts_like_the_short_path(self):
+        short, stream = self.run_both(self.build_standard_corpus, dry=True)
+
+        self.assertEqual((stream[0], short[0]), (5, 5))
+        self.assertEqual(self.entries_of(stream[1], self.tmp / "flux"),
+                         self.entries_of(short[1], self.tmp / "court"))
+        self.assert_coherent(stream[1], "dry-run")
+        # le dossier lateral ne contient que le manifeste demande : rien d'autre
+        self.assertEqual(sorted(p.name for p in (self.tmp / "flux").iterdir()),
+                         ["a.log", "blob.bin", "clean.txt", "sub"])
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
+                         ["corpus", "court", "court.json", "flux", "flux.json", "keys.env"])
+
+    def test_stream_rewrites_each_encoding_in_its_own_bytes(self):
+        body = FILLER * 3 + "valeur=" + ALPHA
+        fixtures = {
+            "utf8.txt": (body + "\n").encode("utf-8"),
+            "utf8bom.txt": b"\xef\xbb\xbf" + (body + "\n").encode("utf-8"),
+            "utf16le.txt": b"\xff\xfe" + (body + "\r\n").encode("utf-16-le"),
+            "utf16be.txt": b"\xfe\xff" + (body + "\n").encode("utf-16-be"),
+            "cp1252.txt": ("accentué\r\n" + body + "\r\n").encode("cp1252"),
+            # 0x81 n'a pas de valeur en cp1252 : seul latin-1 relit ces octets
+            "latin1.txt": b"caf\xe9 \x81 octet brut\r\n" + (body + "\r\n").encode("latin-1"),
+            "utf16nobom.txt": ("valeur=" + ALPHA + "\n").encode("utf-16-le"),
+            "controle.txt": b"\x01\x02\x03" * 40 + (body + "\n").encode("utf-8"),
+            "bominvalide.txt": b"\xef\xbb\xbf\xff\xfe" + (body + "\n").encode("utf-8"),
+        }
+
+        def build(root):
+            for name, data in fixtures.items():
+                self.write(root / name, data)
+
+        short, stream = self.run_both(build)
+
+        self.assertEqual(stream[0], 5, "bominvalide.txt reste refuse : pas un succes")
+        self.assert_coherent(stream[1], "apply")
+        self.assertEqual(self.entries_of(stream[1], self.tmp / "flux"),
+                         self.entries_of(short[1], self.tmp / "court"))
+        self.assertEqual(stream[2], short[2])
+        stream_entries = self.entries_of(stream[1], self.tmp / "flux")
+        for name, codec in (("utf8.txt", "utf-8"), ("utf8bom.txt", "utf-8"),
+                            ("utf16le.txt", "utf-16-le"), ("utf16be.txt", "utf-16-be"),
+                            ("cp1252.txt", "cp1252"), ("latin1.txt", "latin-1")):
+            self.assertEqual((stream_entries[name]["encoding"], stream_entries[name]["status"]),
+                             (codec, "redacted"), name)
+            self.assertFalse(contains(stream[2][name], VALUES), name)
+        for name, reason in (("utf16nobom.txt", "binaire (octet NUL)"),
+                             ("controle.txt", "binaire (caracteres de controle)"),
+                             ("bominvalide.txt", "texte illisible (BOM utf-8, octets invalides)")):
+            self.assertEqual((stream_entries[name]["status"], stream_entries[name]["reason"]),
+                             ("refused", reason), name)
+            self.assertEqual(stream[2][name], fixtures[name], name)  # refuse = intact
+
+    CHUNK_SIZES = (1, 2, 3, 4, 5, 7, 13, 27, 28, 29, 33, 34, 35, 55, 56, 57, 64, 100, 4096)
+
+    def _assert_stream_matches_the_short_path_for_every_chunk_size(self, label, data):
+        """Un meme fichier, passe par le flux avec des blocs de toutes tailles : il
+        rend exactement ce que rend le chemin court (statut, comptes, empreintes,
+        octets). Un bloc de 1 octet coupe le BOM, les caracteres multi-octets et
+        les valeurs eux-memes."""
+        from unittest.mock import patch
+        ordered = rlt.with_escaped_forms(rlt.ordered_secrets([
+            ("DEMO_KEY_ALPHA", ALPHA), ("DEMO_TOKEN_BRAVO", BRAVO),
+            ("DEMO_PASSWORD_CHARLIE", CHARLIE)]))
+        tracker = rlt.Tracker()
+        reference = self.write(self.tmp / f"reference-{label}.log", data)
+        reference_entry = rlt.process_file(reference, "file", None, ordered, tracker,
+                                           1000000, True, [])
+        self.assertEqual(reference_entry["status"], "redacted", label)
+        self.assertEqual(reference_entry["occurrences_total"], 6, label)
+        expected = reference.read_bytes()
+        self.assertFalse(contains(expected, VALUES), label)
+        for chunk in self.CHUNK_SIZES:
+            with self.subTest(encoding=label, chunk=chunk):
+                target = self.write(self.tmp / f"{label}-{chunk}.log", data)
+                with patch.object(rlt, "STREAM_CHUNK_BYTES", chunk):
+                    entry = rlt.process_file(target, "file", None, ordered, tracker,
+                                             1000000, True, [], stream_bytes=1)
+                self.assertEqual(entry["status"], "redacted")
+                self.assertEqual(entry["occurrences"], reference_entry["occurrences"])
+                self.assertEqual(entry["remaining"], 0)
+                self.assertEqual(entry["sha256_before"], reference_entry["sha256_before"])
+                self.assertEqual(entry["sha256_after"], reference_entry["sha256_after"])
+                self.assertEqual(entry["bytes_after"], reference_entry["bytes_after"])
+                self.assertEqual(target.read_bytes(), expected)
+
+    def test_a_value_straddling_two_blocks_is_masked_and_counted_once(self):
+        """Le defaut a eviter : une valeur coupee par la frontiere de deux blocs,
+        ratee ou comptee deux fois. Elle est masquee une fois, comptee une fois,
+        quelle que soit la taille des blocs, quel que soit l'encodage."""
+        tail = f"{ALPHA}{BRAVO}{ALPHA[-1]}{CHARLIE[:5]}{BRAVO}{CHARLIE[5:]}{ALPHA}{ALPHA}"
+        unicode_text = FILLER + "é\u202f🙂" + tail + "🙂" + FILLER * 2 + f"{BRAVO}\n"
+        latin_text = FILLER + "accentué " + tail + " à côté" + FILLER * 2 + f"{BRAVO}\n"
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "utf8", unicode_text.encode("utf-8"))
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "utf8bom", b"\xef\xbb\xbf" + unicode_text.encode("utf-8"))
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "utf16le", b"\xff\xfe" + unicode_text.encode("utf-16-le"))
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "utf16be", b"\xfe\xff" + unicode_text.encode("utf-16-be"))
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "cp1252", latin_text.encode("cp1252"))
+        # 0x81 n'a de valeur ni en utf-8 ni en cp1252 : seul latin-1 relit ces octets
+        self._assert_stream_matches_the_short_path_for_every_chunk_size(
+            "latin1", b"caf\xe9 \x81 brut\r\n" + latin_text.encode("latin-1"))
+
+    def test_a_trace_of_several_megabytes_is_masked_across_real_block_boundaries(self):
+        """Sans toucher a la taille des blocs : une trace de 2 Mio, des valeurs
+        plantees autour des frontieres REELLES (1 Mio, 2 Mio, fin de fichier).
+        Le vrai organe, en sous-processus."""
+        chunk = rlt.STREAM_CHUNK_BYTES
+        self.assertEqual(chunk, 1 << 20)
+        size = 2 * chunk + 200
+        placements = [0, chunk - 200, chunk - 34, chunk + 1, chunk + 3000,
+                      2 * chunk - 1, size - len(ALPHA)]
+        data = bytearray(b"x" * size)
+        for position in placements:
+            data[position:position + len(ALPHA)] = ALPHA.encode("utf-8")
+        # attendu : chaque masque (25 octets) remplace une valeur (28) — les
+        # positions suivantes sont decaleees d'autant
+        expected, cursor = bytearray(), 0
+        for position in sorted(placements):
+            expected += b"x" * (position - cursor) + self.MASK
+            cursor = position + len(ALPHA)
+        expected += b"x" * (size - cursor)
+        target = self.write(self.corpus / "big.jsonl", bytes(data))
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, "--stream-above-mb", "1",
+                                        target)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("1 a caviarder (7 occurrence(s))", out)
+        self.assertIn("DEMO_KEY_ALPHA=7", out)
+        self.assert_no_value(out)
+        self.assertEqual(target.read_bytes(), bytes(data))  # dry-run : rien ecrit
+
+        code, out, err, manifest = self.apply(target, more=("--stream-above-mb", "1"))
+
+        self.assertEqual((code, err), (0, ""))
+        self.assert_coherent(manifest, "apply")
+        entry = self.entry(manifest, target)
+        self.assertEqual((entry["status"], entry["occurrences_total"], entry["remaining"]),
+                         ("redacted", 7, 0))
+        self.assertEqual(target.read_bytes(), bytes(expected))
+        self.assertEqual(hashlib.sha256(bytes(expected)).hexdigest(), entry["sha256_after"])
+        self.assertEqual(entry["bytes_after"], len(expected))
+        self.assert_no_value(out)
+        self.assertEqual(sorted(p.name for p in self.corpus.iterdir()), ["big.jsonl"])
+
+    # -- memoire bornee, quel que soit le fichier ---------------------------------------
+
+    MIB = 1 << 20
+
+    # Sous POSIX, l'organe est lance par un lanceur intermediaire, qui rend le
+    # `ru_maxrss` de SON fils. Mesure sous Linux (31/12/2026) : un fils lance par
+    # `subprocess` (vfork) herite comme plancher le PIC du processus qui l'a
+    # lance — 11 Mio rendus a 411 Mio apres un parent a 400 Mio — et ce test
+    # construit le fichier en memoire. Le plancher devient le pic du lanceur
+    # lui-meme (une dizaine de Mio).
+    POSIX_LAUNCHER = (
+        "import os, resource, subprocess, sys\n"
+        "code = subprocess.run(sys.argv[2:]).returncode\n"
+        "with os.fdopen(int(sys.argv[1]), 'w') as pipe:\n"
+        "    pipe.write(str(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))\n"
+        "sys.exit(code)\n")
+
+    def run_measured(self, *args):
+        """`run_organ`, et le PIC de memoire du processus en plus (octets) : sous
+        Windows, les compteurs du processus, lus apres sa fin ; sous POSIX, le
+        `ru_maxrss` de l'organe, rendu par le lanceur (`wait4` ici porterait le
+        plancher herite ; `RUSAGE_CHILDREN` du test, tous les fils deja attendus).
+        Rend (code, sortie, erreur, pic)."""
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            argv = [sys.executable, str(SCRIPT), *map(str, args)]
+            env, cwd = {**os.environ, **GIT_ENV}, str(self.tmp)
+            if os.name == "nt":
+                proc = subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=err)
+                handle = int(proc._handle)          # reste ouvert tant que l'objet vit
+                code = proc.wait()
+                peak = peak_of_windows_process(handle)
+            else:
+                read_end, write_end = os.pipe()     # le lanceur y ecrit le pic de son fils
+                proc = subprocess.Popen(
+                    [sys.executable, "-c", self.POSIX_LAUNCHER, str(write_end), *argv],
+                    cwd=cwd, env=env, stdout=out, stderr=err, pass_fds=(write_end,))
+                os.close(write_end)
+                with os.fdopen(read_end) as pipe:
+                    peak = int(pipe.read()) * (1 if sys.platform == "darwin" else 1024)
+                code = proc.wait()
+            out.seek(0)
+            err.seek(0)
+            return (code, out.read().decode("utf-8", "replace"),
+                    err.read().decode("utf-8", "replace"), peak)
+
+    def test_memory_stays_bounded_whatever_the_size_of_the_trace(self):
+        """Le point du chemin en flux (#6011, attendus 1 et 4 du dispatch) : une trace
+        plus grosse que la memoire qu'elle a le droit d'occuper est caviardee — une
+        ligne de 64 Mio sans fin de ligne comprise — et le PIC de memoire du
+        processus depasse celui d'un temoin de quelques octets de moins du QUART
+        du fichier (32 Mio), borne posee par ce test. Le
+        chemin court, sur ce meme fichier, tient le fichier entier plusieurs fois
+        (mesures du 31/12/2026 : 663 Mio sous Windows par l'organe d'avant, 662 Mio
+        sous Linux). Seuil par defaut : 128 Mio
+        passent par le flux sans qu'on le demande."""
+        mib, size = self.MIB, 128 * self.MIB
+        head = size // 2 + 3                        # une seule ligne, sans fin de ligne
+        long_line = "la trace du jour, 12:00, rien a signaler"
+        buf = bytearray((long_line * (head // len(long_line) + 1))[:head].encode("ascii"))
+        tail = size - head - 1
+        buf += b"\n" + bytearray((FILLER * (tail // len(FILLER) + 1))[:tail].encode("ascii"))
+        needle = ALPHA.encode("ascii")
+        # a cheval sur une frontiere de bloc (1re, 4e), au milieu d'un bloc (2e, 5e),
+        # en fin de ligne geante (3e), dans le dernier bloc (6e) ; les trois
+        # premieres sont dans la ligne geante
+        hits = (mib - 7, 30 * mib + 11, head - 40, 65 * mib - 9, 100 * mib + 17, size - 600)
+        for offset in hits:
+            buf[offset:offset + len(needle)] = needle
+        self.assertNotIn(b"\n", buf[:head])
+        target = self.tmp / "big.jsonl"
+        with open(target, "wb") as handle:
+            handle.write(buf)
+        del buf
+
+        # Le plancher de l'interpreteur depend du siege (21 a 72 Mio mesures le
+        # 31/12/2026) : le pic se compare a celui du meme organe sur un temoin de
+        # quelques octets, pas a une valeur absolue.
+        witness = self.tmp / "witness.jsonl"
+        witness.write_bytes(b"rien\n")
+        code, _, err, floor = self.run_measured("--secrets-file", self.keyring, witness)
+        self.assertEqual((code, err), (0, ""))
+        witness.unlink()
+
+        code, out, err, peak = self.run_measured(
+            "--secrets-file", self.keyring, "--max-size-mb", "200", target,
+            "-Apply", "--manifest", self.manifest_path)
+
+        self.assertEqual((code, err), (0, ""))
+        manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "apply")
+        entry = self.entry(manifest, target)
+        self.assertEqual((entry["status"], entry["occurrences"], entry["written"],
+                          entry["verified"], entry["remaining"]),
+                         ("redacted", {"DEMO_KEY_ALPHA": len(hits)}, True, True, 0))
+        on_disk = target.read_bytes()
+        self.assertNotIn(needle, on_disk)
+        self.assertEqual(on_disk.count(self.MASK), len(hits))
+        # chaque masque (25 octets) remplace une valeur (28) ; trois valeurs
+        # (les trois premieres) precedaient la fin de ligne, la ligne geante est
+        # sinon intacte
+        shrink = len(needle) - len(self.MASK)
+        self.assertEqual(on_disk.index(b"\n"), head - 3 * shrink)
+        self.assertEqual(len(on_disk), size - len(hits) * shrink)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()),
+                         ["big.jsonl", "corpus", "keys.env", "manifest.json"])
+        self.assert_no_value(out)
+        self.assertLess(peak - floor, size // 4,
+                        "pic de memoire du processus : %.1f Mio, temoin : %.1f Mio"
+                        % (peak / mib, floor / mib))
+
+    def test_stream_rehearse_masks_only_the_copies(self):
+        root = self.tmp / "flux"
+        self.build_standard_corpus(root)
+        before = snapshot(root)
+        side = self.tmp / "repetition"
+
+        code, out, err = self.run_organ("--secrets-file", self.keyring, *self.BY_STREAM, root,
+                                        "--rehearse", side, "--manifest",
+                                        self.tmp / "rehearsal.json")
+
+        self.assertEqual((code, err), (5, ""))  # blob.bin reste refuse : pas un succes
+        self.assertEqual(snapshot(root), before)
+        manifest = json.loads((self.tmp / "rehearsal.json").read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "rehearse")
+        self.assertIn("Aucune ecriture sur les cibles.", out)
+        for rel in ("a.log", "sub/b.txt"):
+            rehearsal = self.entry(manifest, root / rel)["rehearsal"]
+            self.assertEqual(rehearsal["copy"], f"flux/{rel}", rel)
+            self.assertEqual(rehearsal["occurrences_after"], 0, rel)
+            self.assertTrue(rehearsal["verified"], rel)
+            self.assertFalse(contains((side / rehearsal["copy"]).read_bytes(), VALUES), rel)
+        # seuls les fichiers a caviarder sont copies, et aucun temporaire ne reste
+        self.assertEqual(sorted(p.relative_to(side / "flux").as_posix()
+                                for p in (side / "flux").rglob("*")),
+                         ["a.log", "sub", "sub/b.txt"])
+
+    def test_stream_apply_with_backup_dir_keeps_a_verified_copy_of_every_original(self):
+        root = self.tmp / "flux"
+        self.build_standard_corpus(root, with_blob=False)
+        original = {rel: (root / rel).read_bytes() for rel in ("a.log", "sub/b.txt")}
+        backup = self.tmp / "sauvegarde"
+
+        code, out, err, manifest = self.apply_stream(root, more=["--backup-dir", str(backup)])
+
+        self.assertEqual((code, err), (0, ""))
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(manifest["backup_dir"], str(backup))
+        self.assertIn(f"Sauvegarde : {backup}", out)
+        self.assertIn("PORTE les valeurs", out)
+        for rel, raw in original.items():
+            entry = self.entry(manifest, root / rel)
+            self.assertEqual((entry["status"], entry["rolled_back"], entry["written"],
+                              entry["verified"]), ("redacted", False, True, True), rel)
+            self.assertEqual(entry["backup"], f"flux/{rel}")
+            self.assertEqual((backup / entry["backup"]).read_bytes(), raw)
+            self.assertFalse(contains((root / rel).read_bytes(), VALUES), rel)
+            self.assertIn(f"— sauvegarde : flux/{rel}", out)
+        self.assertEqual(self.entry(manifest, root / "clean.txt")["backup"], None)
+        self.assertEqual(sorted(p.name for p in backup.rglob("*") if p.is_file()),
+                         ["a.log", "b.txt"])  # aucun temporaire ne reste
+
+    def test_stream_a_reread_that_leaves_an_occurrence_restores_the_file(self):
+        """Par le flux aussi : une reecriture dont la relecture laisse une valeur
+        n'est pas acceptee — le fichier est retabli octet pour octet depuis la
+        sauvegarde, lu par blocs."""
+        from unittest.mock import patch
+        target = self.write(self.corpus / "trace.log", FILLER * 2 + f"cle={ALPHA}\n")
+        original = target.read_bytes()
+        backup = self.tmp / "sauvegarde"
+        real_write = rlt._write_stream
+
+        def write_then_reintroduce(path, plan, tmp_path):
+            result = real_write(path, plan, tmp_path)
+            if "redact-tmp-" in tmp_path.name:  # un ecrivain concurrent remet la valeur
+                with open(tmp_path, "ab") as stream:
+                    stream.write(b"\n" + ALPHA.encode())
+            return result
+
+        with patch.object(rlt, "_write_stream", side_effect=write_then_reintroduce):
+            entries = rlt.redact_tree([self.corpus], self.ORDERED, 1000000, True, [],
+                                      backup_dir=backup, stream_bytes=1)
+
+        self.assertEqual(len(entries), 1)
+        entry = entries[0]
+        self.assertEqual(entry["status"], "rolled-back")
+        self.assertTrue(entry["restored_ok"])
+        self.assertEqual(entry["remaining"], entry["occurrences_total"])
+        self.assertEqual(entry["backup"], "corpus/trace.log")
+        self.assertEqual(target.read_bytes(), original)
+        self.assertEqual((backup / entry["backup"]).read_bytes(), original)
+        self.assertEqual(entry["bytes_after"], len(original))
+        self.assertTrue(hashlib.sha256(original).hexdigest().startswith(entry["sha256_after"]))
+        self.assertEqual(rlt.exit_code(entries), rlt.EXIT_REMAINING)
+        self.assertEqual(sorted(p.name for p in self.corpus.iterdir()), ["trace.log"])
+
+        # sans sauvegarde : rien a retablir — la relecture a mesure ce qui reste,
+        # le statut le dit (c'est la mesure qui compte, pas l'expression qui a ecrit)
+        target = self.write(self.corpus / "sans-sauvegarde.log", FILLER * 2 + f"cle={ALPHA}\n")
+        with patch.object(rlt, "_write_stream", side_effect=write_then_reintroduce):
+            entry = rlt.process_file(target, "file", None, self.ORDERED, rlt.Tracker(),
+                                     1000000, True, [], stream_bytes=1)
+        self.assertEqual((entry["status"], entry["remaining"]), ("remaining", 1))
+        self.assertEqual((entry["written"], entry["verified"]), (True, True))
+        self.assertEqual(target.read_bytes(), self.MASKED_LOG + b"\n" + ALPHA.encode())
+        self.assertEqual(entry["bytes_after"], len(self.MASKED_LOG) + 29)
+        self.assertEqual(entry["sha256_after"], hashlib.sha256(target.read_bytes()).hexdigest())
+        self.assertEqual(rlt.exit_code([entry]), rlt.EXIT_REMAINING)
+
+    def test_stream_a_concurrent_append_is_not_lost(self):
+        """Le garde du chemin court, par le flux : un ajout concurrent sur la
+        cible entre le plan et le remplacement n'est jamais ecrase."""
+        from unittest.mock import patch
+        target = self.write(self.corpus / "trace.log", FILLER * 2 + ALPHA)
+        original_fsync = os.fsync
+
+        def append_after_fsync(fd):
+            original_fsync(fd)
+            with target.open("a") as stream:
+                stream.write(" concurrent append")
+
+        with patch.object(rlt.os, "fsync", side_effect=append_after_fsync):
+            entry = rlt.process_file(target, "file", None, self.ORDERED, rlt.Tracker(),
+                                     1000000, True, [], stream_bytes=1)
+        self.assertIn(entry["status"], ("refused", "error"))
+        self.assertEqual(entry["written"], False)
+        self.assertEqual(target.read_bytes(),
+                         (FILLER * 2 + ALPHA + " concurrent append").encode("utf-8"))
+        self.assertEqual(sorted(p.name for p in self.corpus.iterdir()), ["trace.log"])
+
+    def test_stream_a_file_held_open_is_left_intact_named_and_the_rest_is_processed(self):
+        """Attendu 3 du dispatch (#6011) : le remplacement passe par un fichier
+        temporaire pose a cote, puis `os.replace` — tout ou rien. Un fichier
+        qu'un autre processus tient d'une maniere qui refuse le remplacement
+        (descripteur ouvert sous Windows ; illisible ailleurs) n'est donc PAS
+        touche, il est nomme, et le reste du geste est fait. Le garde du chemin
+        court (cf. `test_io_error_is_reported_and_the_rest_is_processed`), par
+        le flux."""
+        good = self.write(self.corpus / "good.log", FILLER * 2 + ALPHA)
+        bad = self.write(self.corpus / "bad.log", FILLER * 2 + ALPHA)
+        bad_before = bad.read_bytes()
+        holder = None
+        if os.name == "nt":
+            holder = open(bad, "rb")  # un descripteur ouvert bloque le remplacement
+        else:
+            os.chmod(bad, 0)
+        try:
+            code, out, err, manifest = self.apply_stream(self.corpus)
+        finally:
+            if holder is not None:
+                holder.close()
+            else:
+                os.chmod(bad, 0o644)
+
+        self.assertEqual(code, 2)
+        self.assert_coherent(manifest, "apply")
+        bad_entry = self.entry(manifest, bad)
+        self.assertEqual((bad_entry["status"], bad_entry["reason"], bad_entry["written"]),
+                         ("error", "PermissionError", False))
+        self.assertIn("[ERROR] %s — PermissionError" % bad_entry["path"], out)
+        self.assertEqual(bad.read_bytes(), bad_before)
+        self.assertEqual(self.entry(manifest, good)["status"], "redacted")
+        self.assertFalse(contains(good.read_bytes(), VALUES))
+        self.assertEqual(sorted(p.name for p in self.corpus.rglob("*redact-tmp*")), [])
+        self.assert_no_value(out + err)
+
+    # -- une relecture impossible se dit « ecrit, non verifie » ---------------------------
+
+    def test_a_reread_that_cannot_be_done_is_reported_written_not_verified(self):
+        """Le defaut de #6011 : le fichier est reecrit, la relecture echoue. L'organe
+        repondait en erreur — « rien ecrit » — sur un fichier caviarde. Il dit
+        « ecrit, non verifie » : statut `written-unverified`, exit 6, aucune
+        occurrence declaree disparue."""
+        from unittest.mock import patch
+        flux = self.write(self.corpus / "flux.log", FILLER * 2 + f"cle={ALPHA}\n")
+        with patch.object(rlt, "_verify_stream", side_effect=MemoryError):
+            entry = rlt.process_file(flux, "file", None, self.ORDERED, rlt.Tracker(),
+                                     1000000, True, [], stream_bytes=1)
+        self.assertEqual(entry["status"], "written-unverified")
+        self.assertEqual(flux.read_bytes(), self.MASKED_LOG)
+
+        # le chemin court, sur le meme defaut : le plan a lu, la relecture ne peut plus
+        court = self.write(self.corpus / "court.log", FILLER * 2 + f"cle={ALPHA}\n")
+        real_decode, calls = rlt.decode_text, []
+
+        def decode_then_fail(raw):
+            calls.append(1)
+            if len(calls) > 1:
+                raise MemoryError
+            return real_decode(raw)
+
+        with patch.object(rlt, "decode_text", side_effect=decode_then_fail):
+            short_entry = rlt.process_file(court, "file", None, self.ORDERED, rlt.Tracker(),
+                                           1000000, True, [])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(short_entry["status"], "written-unverified")
+        self.assertEqual(court.read_bytes(), self.MASKED_LOG)
+
+        # chemin court : la relecture elle-meme echoue en erreur d'E/S (un autre
+        # processus tient le fichier) — un `error` dirait « rien ecrit »
+        locked = self.write(self.corpus / "verrouille.log", FILLER * 2 + f"cle={ALPHA}\n")
+        real_read, reads = rlt.Path.read_bytes, []
+
+        def read_then_refuse(a_path):
+            reads.append(1)
+            if len(reads) > 1:
+                raise PermissionError(13, "occupe")
+            return real_read(a_path)
+
+        with patch.object(rlt.Path, "read_bytes", read_then_refuse):
+            locked_entry = rlt.process_file(locked, "file", None, self.ORDERED, rlt.Tracker(),
+                                            1000000, True, [])
+        self.assertEqual(len(reads), 2)
+        self.assertEqual(locked_entry["status"], "written-unverified")
+        self.assertEqual(locked.read_bytes(), self.MASKED_LOG)
+
+        # chemin court : la relecture a lu et decode, le compte ou l'empreinte echoue
+        counted = self.write(self.corpus / "compte.log", FILLER * 2 + f"cle={ALPHA}\n")
+        real_fp, fps = rlt.fingerprint, []
+
+        def fp_then_fail(*args):
+            fps.append(1)
+            if len(fps) > 1:
+                raise MemoryError
+            return real_fp(*args)
+
+        with patch.object(rlt, "fingerprint", side_effect=fp_then_fail):
+            counted_entry = rlt.process_file(counted, "file", None, self.ORDERED, rlt.Tracker(),
+                                             1000000, True, [])
+        self.assertEqual(len(fps), 2)
+        self.assertEqual((counted_entry["status"], counted_entry["written"],
+                          counted_entry["verified"]), ("written-unverified", True, False))
+        self.assertEqual(counted.read_bytes(), self.MASKED_LOG)
+
+        for name, item, cause in (("flux", entry, "MemoryError"),
+                                  ("chemin court", short_entry, "MemoryError"),
+                                  ("chemin court, relecture en erreur d'E/S", locked_entry,
+                                   "PermissionError"),
+                                  ("chemin court, compte impossible", counted_entry, "MemoryError")):
+            self.assertEqual(item["written"], True, name)
+            self.assertEqual(item["verified"], False, name)
+            self.assertIn(cause, item["reason"], name)
+            # rien n'est declare disparu : le total trouve est porte, non mesure
+            self.assertEqual(item["remaining"], item["occurrences_total"], name)
+            self.assertIsNone(item["sha256_after"], name)
+            self.assertEqual(rlt.exit_code([item]), rlt.EXIT_UNVERIFIED, name)
+        totals = rlt.summarize([entry], 1)
+        self.assertEqual(totals["files_written_unverified"], 1)
+        self.assertEqual(totals["files_redacted"], 0)
+        self.assertEqual(totals["occurrences_replaced"], 1)
+        self.assertEqual(totals["occurrences_remaining"], 1)
+
+        outlet = rlt.Outlet()
+        outlet.ordered = self.ORDERED
+        buffer = io.StringIO()
+        with contextlib.redirect_stdout(buffer):
+            rlt.print_report(outlet, "apply", self.ORDERED, [], [entry], [self.corpus])
+        report = buffer.getvalue()
+        self.assertIn("[WRITTEN-UNVERIFIED]", report)
+        self.assertIn("occurrences restantes : NON MESUREES", report)
+        # le resume ne compte comme restantes que celles qui ont ete mesurees
+        self.assertIn("1 ecrit(s) non verifie(s) ; 1 occurrence(s) remplacee(s), "
+                      "0 restante(s).", report)
+        self.assertIn("0 fichier(s) relu(s), 0 occurrence(s) restante(s).", report)
+        self.assertIn("1 occurrence(s) restante(s) NE SONT PAS MESUREES", report)
+        self.assert_no_value(report)
+
+    def test_the_manifest_is_still_written_when_a_reread_fails(self):
+        """Le manifeste est la preuve du geste : il ne se perd pas parce que la
+        relecture a echoue — sinon l'appelant croit que rien n'a ete ecrit."""
+        from unittest.mock import patch
+        self.write(self.corpus / "trace.log", FILLER * 2 + f"cle={ALPHA}\n")
+        self.write(self.corpus / "clean.txt", "rien a voir ici\n")
+        argv = ["--secrets-file", str(self.keyring), str(self.corpus), "-Apply", "--manifest",
+                str(self.manifest_path), *self.BY_STREAM]
+        buffer = io.StringIO()
+        with patch.object(rlt, "_verify_stream", side_effect=MemoryError), \
+                contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+            code = rlt.main(argv)
+        report = buffer.getvalue()
+        self.assertEqual(code, rlt.EXIT_UNVERIFIED, report)
+        self.assert_no_value(report)
+        manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual(manifest["exit_code"], rlt.EXIT_UNVERIFIED)
+        self.assertEqual(manifest["totals"]["files_written_unverified"], 1)
+        self.assertEqual(self.entry(manifest, self.corpus / "clean.txt")["status"], "clean")
+        # attendu 2 du dispatch : le manifeste garde l'empreinte d'AVANT
+        self.assertEqual(self.entry(manifest, self.corpus / "trace.log")["sha256_before"],
+                         hashlib.sha256((FILLER * 2 + f"cle={ALPHA}\n").encode("utf-8")).hexdigest())
+        self.assertEqual((self.corpus / "trace.log").read_bytes(), self.MASKED_LOG)
+
+    def test_a_mode_that_cannot_be_put_back_does_not_hide_the_write(self):
+        """Le fichier est remplace, puis le mode d'origine ne peut pas etre
+        remis : l'ecriture a eu lieu, elle se dit (`written`, le motif a cote du
+        statut que mesure la relecture) — un `error` laisserait croire que rien
+        n'a ete ecrit (#6011)."""
+        from unittest.mock import patch
+        for label, stream_bytes in (("chemin court", 0), ("flux", 1)):
+            with self.subTest(label):
+                target = self.write(self.corpus / f"mode-{stream_bytes}.log",
+                                    FILLER * 2 + f"cle={ALPHA}\n")
+                with patch.object(rlt.os, "chmod", side_effect=PermissionError(13, "refus")):
+                    entry = rlt.process_file(target, "file", None, self.ORDERED, rlt.Tracker(),
+                                             1000000, True, [], stream_bytes)
+                self.assertEqual((entry["status"], entry["written"], entry["verified"]),
+                                 ("redacted", True, True))
+                self.assertEqual(entry["remaining"], 0)
+                self.assertIn("mode d'origine non remis (PermissionError)", entry["reason"])
+                self.assertEqual(target.read_bytes(), self.MASKED_LOG)
+                self.assertEqual(entry["bytes_after"], len(self.MASKED_LOG))
+                self.assertTrue(hashlib.sha256(target.read_bytes()).hexdigest()
+                                .startswith(entry["sha256_after"]))
+                self.assertEqual(rlt.exit_code([entry]), rlt.EXIT_OK)
+                self.assert_coherent({"files": [entry], "totals": rlt.summarize([entry], 1),
+                                      "mode": "apply"}, "apply")
+
+    def test_an_interrupted_gesture_keeps_what_is_established_in_the_manifest(self):
+        """Exception inattendue dans l'arbre : le manifeste est ecrit quand meme
+        et dit ce qui est etabli — le fichier reecrit avant la panne l'est ; ceux
+        dont le geste n'a pas termine portent `interrupted` et `written` null
+        (ecrit ou non : non etabli), jamais « rien ecrit » ; code 4. Avant, le
+        manifeste ne listait aucun fichier : « rien ecrit » sur l'un d'entre eux."""
+        from unittest.mock import patch
+        first = self.write(self.corpus / "a.log", FILLER * 2 + f"cle={ALPHA}\n")
+        second = self.write(self.corpus / "b.log", FILLER * 2 + f"cle={ALPHA}\n")
+        third = self.write(self.corpus / "sub" / "c.log", FILLER * 2 + f"cle={BRAVO}\n")
+        clean = self.write(self.corpus / "clean.txt", "rien a voir ici\n")
+        commit, planned = rlt.commit_file, rlt.plan_file
+        done, seen = [], []
+
+        def crash_on_the_second(entry, plan, backup_dir=None):
+            done.append(entry["path"])
+            if len(done) == 2:
+                raise RuntimeError("panne de l'instrument")
+            return commit(entry, plan, backup_dir)
+
+        def crash_on_the_third(*args, **kwargs):
+            result = planned(*args, **kwargs)
+            seen.append(1)
+            if len(seen) == 3:
+                raise RuntimeError("panne de l'instrument")
+            return result
+
+        def run(*more, crash):
+            buffer = io.StringIO()
+            with patch.object(rlt, "commit_file" if crash is crash_on_the_second else "plan_file",
+                              side_effect=crash), \
+                    contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+                code = rlt.main(["--secrets-file", str(self.keyring), str(self.corpus),
+                                 "--manifest", str(self.manifest_path), *more])
+            return code, buffer.getvalue()
+
+        code, report = run("-Apply", crash=crash_on_the_second)
+        self.assertEqual(code, rlt.EXIT_INSTRUMENT, report)
+        self.assertIn("[ERROR] caviardage interrompu (RuntimeError)", report)
+        self.assert_no_value(report)
+        manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "apply")
+        self.assertEqual((manifest["interrupted"], manifest["exit_code"]),
+                         ("RuntimeError", rlt.EXIT_INSTRUMENT))
+        self.assertEqual({e["path"]: e["status"] for e in manifest["files"]},
+                         {str(first): "redacted", str(second): "interrupted",
+                          str(clean): "clean", str(third): "interrupted"})
+        self.assertEqual({e["path"]: e["written"] for e in manifest["files"]},
+                         {str(first): True, str(second): None, str(clean): False,
+                          str(third): None})
+        for path in (second, third):
+            entry = self.entry(manifest, path)
+            self.assertFalse(entry["verified"])
+            self.assertEqual(entry["remaining"], entry["occurrences_total"])
+            self.assertIn("geste interrompu (RuntimeError) — ecrit ou non : non etabli",
+                          entry["reason"])
+        self.assertEqual(first.read_bytes(), self.MASKED_LOG)
+        self.assertIn(ALPHA, second.read_text(encoding="utf-8"))       # intact
+        self.assertIn(BRAVO, third.read_text(encoding="utf-8"))        # intact
+        totals = manifest["totals"]
+        self.assertEqual((totals["files_redacted"], totals["files_interrupted"]), (1, 2))
+        self.assertEqual((totals["occurrences_replaced"], totals["occurrences_remaining"],
+                          totals["occurrences_unmeasured"]), (1, 2, 2))
+
+        # en dry-run rien n'est ecrit : l'interruption se dit sans « non etabli »
+        self.write(first, FILLER * 2 + f"cle={ALPHA}\n")
+        code, report = run(crash=crash_on_the_third)
+        self.assertEqual(code, rlt.EXIT_INSTRUMENT, report)
+        manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
+        self.assert_coherent(manifest, "dry-run")
+        self.assertEqual({e["path"]: (e["status"], e["written"]) for e in manifest["files"]},
+                         {str(first): ("interrupted", False), str(second): ("interrupted", False)})
+        for entry in manifest["files"]:
+            self.assertIn("geste interrompu (RuntimeError)", entry["reason"])
+            self.assertNotIn("non etabli", entry["reason"])
+        self.assertEqual(first.read_bytes(), (FILLER * 2 + f"cle={ALPHA}\n").encode("utf-8"))
+
+    # -- le seuil -----------------------------------------------------------------------
+
+    def test_a_small_file_keeps_the_short_path_unless_the_threshold_says_otherwise(self):
+        """Par defaut (64 Mio) un fichier ordinaire garde le chemin court ; le plan
+        par flux ne porte aucun contenu, seulement de quoi le relire."""
+        target = self.write(self.corpus / "trace.log", FILLER * 2 + f"cle={ALPHA}\n")
+        tracker = rlt.Tracker()
+        _, plan = rlt.plan_file(target, "file", None, self.ORDERED, tracker, 1000000, [])
+        self.assertIn("raw", plan)
+        self.assertNotIn("stream", plan)
+        for stream_bytes in (rlt.STREAM_DEFAULT_MB * 1024 * 1024, target.stat().st_size):
+            _, plan = rlt.plan_file(target, "file", None, self.ORDERED, tracker, 1000000, [],
+                                    stream_bytes)
+            self.assertNotIn("stream", plan)
+        _, plan = rlt.plan_file(target, "file", None, self.ORDERED, tracker, 1000000, [],
+                                stream_bytes=1)
+        self.assertTrue(plan["stream"])
+        self.assertEqual(sorted(plan), ["bom", "bom_len", "codec", "expected", "mode",
+                                        "ordered", "sha_full", "stream"])
+        self.assertEqual((plan["codec"], plan["bom_len"], plan["bom"]), ("utf-8", 0, b""))
+        self.assertEqual(rlt.build_parser().parse_args(["x"]).stream_above_mb,
+                         rlt.STREAM_DEFAULT_MB)
+        self.assertEqual(rlt.STREAM_DEFAULT_MB, rlt.DEFAULT_MAX_MB)
+        # le plan par flux n'ecrit rien sans -Apply
+        entry, plan = rlt.plan_file(target, "file", None, self.ORDERED, tracker, 1000000, [],
+                                    stream_bytes=1)
+        self.assertEqual(entry["status"], "would-redact")
+        self.assertEqual(entry["written"], False)
+        self.assertIn(ALPHA, target.read_text(encoding="utf-8"))
+
 
     # -- fonctions -------------------------------------------------------------------
 
