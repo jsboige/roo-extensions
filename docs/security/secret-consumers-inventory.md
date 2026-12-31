@@ -54,8 +54,8 @@
 |---|---|---|---|---|---|
 | po-2024 | `<repo>/mcps/internal/servers/sk-agent/sk_agent_config.json` (LOCAL, pas le template) | `models[*].api_key` (×2) | fichier config JSON live | swap des 2 champs | hôte MCP sk-agent |
 | ai-01 (propriétaire — lane Open-WebUI) | `<open-webui>/{ece,epf,epf-genai,epita,esg,myia,pauwels}.env` (×7 tenants) | `OPEN_TERMINAL_API_KEY` | `.env` tenants non trackés (le repo public ne tracke que `*.env.example` — vérifié) | swap dans les 7 | **les 7 conteneurs OWUI tenants** |
-| ai-01 (lane roo-extensions) | `<repo>/…/sk-agent/sk_agent_config.json` | `OPEN_TERMINAL_API_KEY` | config JSON live | swap | hôtes sk-agent + conteneur public |
-| ai-01 | `<open-webui>/backups/**/*.env*` (×15) · `sk_agent_config.json.bak*` (×4) | idem | **sauvegardes inertes** | purge post-coupure | aucun |
+| ai-01 (lane roo-extensions) | `<repo>/…/sk-agent/.env` (depuis le 31/12, #5673 ; la config ne porte plus que le nom) | `OPEN_TERMINAL_API_KEY` | `.env` du siège, non tracké | swap | hôtes sk-agent + conteneur public (**recréé**, pas seulement redémarré) |
+| ai-01 | `<open-webui>/backups/**/*.env*` (×15) · `~/.sk-agent-config-backups/` (hors dépôt ; 0 `.bak*` dans le dépôt depuis le 31/12, #5673) | idem | **sauvegardes inertes** | purge post-coupure | aucun |
 | web2 | `<repo>/…/sk-agent/sk_agent_config.json` (live, non tracké) | `OPEN_TERMINAL_API_KEY` | config JSON live | swap du champ | redémarrage de l'hôte MCP sk-agent |
 
 **Négatifs vérifiés:** po-2023, po-2025, po-2027, web1, **po-2028** — **0 consommateur** (po-2028 : les 2 occurrences `OPEN_TERMINAL_API_KEY` du `sk_agent_config.json` sont le placeholder template `YOUR_OPEN_TERMINAL_API_KEY_HERE`, pas une clé live). po-2026 : hors service, non relevé. web2 : **positif** (ligne ci-dessus) ; ses 2 sauvegardes `sk_agent_config.json.bak-*` sont comptées dans la ligne « sauvegardes inertes » du Secret A, mais leur contenu Secret B n'a **pas** été mesuré dans cette passe.
