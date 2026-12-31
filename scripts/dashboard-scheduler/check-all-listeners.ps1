@@ -651,7 +651,15 @@ if ($totalDead -gt 0 -and -not $NoAlert) {
                     if ($parsedAlertState.named) {
                         foreach ($np in $parsedAlertState.named.PSObject.Properties) {
                             try {
-                                $lastNamedUtc[$np.Name] = [DateTimeOffset]::Parse([string]$np.Value).UtcDateTime
+                                # pwsh 7 (le moteur de la tâche planifiée) : ConvertFrom-Json rend déjà
+                                # un DateTime. Le repasser en texte puis le relire dans la langue du
+                                # poste (fr-FR) échoue après le 12 du mois, et inverse jour et mois avant.
+                                $namedValue = $np.Value
+                                if ($namedValue -is [DateTime]) {
+                                    $lastNamedUtc[$np.Name] = $namedValue.ToUniversalTime()
+                                } else {
+                                    $lastNamedUtc[$np.Name] = [DateTimeOffset]::Parse([string]$namedValue, [cultureinfo]::InvariantCulture).UtcDateTime
+                                }
                             } catch { }
                         }
                     }

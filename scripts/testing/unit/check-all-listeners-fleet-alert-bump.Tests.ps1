@@ -63,7 +63,9 @@ Describe 'FLEET-ALERT write path (#4131 G-C étape 3, option a)' {
 
         # Pester v5 : les helpers doivent vivre dans BeforeAll pour être visibles des It.
         # Runs the real script in a subprocess with a controlled env; returns stdout.
-        function Invoke-FleetCheck($tmpShared, $fakeRsmRoot, $machines, $cliLog) {
+        # $pwshCulture : run under pwsh 7 (the engine of the scheduled task) in that
+        # culture, instead of Windows PowerShell 5.1 in the culture of the seat.
+        function Invoke-FleetCheck($tmpShared, $fakeRsmRoot, $machines, $cliLog, $pwshCulture) {
             $prevShared = $env:ROOSYNC_SHARED_PATH
             $prevRsmRoot = $env:RSM_SERVER_ROOT
             $prevMachineId = $env:ROOSYNC_MACHINE_ID
@@ -79,7 +81,12 @@ Describe 'FLEET-ALERT write path (#4131 G-C étape 3, option a)' {
             # (et le verdict dependrait de ce que la flotte publie a l'instant).
             $env:FLEET_SHARED_ROOTS = $tmpShared
             try {
-                $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:FleetPath -Machines $machines -NoRepair 2>$null
+                if ($pwshCulture) {
+                    $cmd = "[cultureinfo]::CurrentCulture = '$pwshCulture'; & '$($script:FleetPath)' -Machines '$machines' -NoRepair"
+                    $out = & pwsh -NoProfile -ExecutionPolicy Bypass -Command $cmd 2>$null
+                } else {
+                    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:FleetPath -Machines $machines -NoRepair 2>$null
+                }
                 return ($out -join "`n")
             } finally {
                 $env:ROOSYNC_SHARED_PATH = $prevShared
@@ -660,6 +667,24 @@ Describe 'FLEET-ALERT write path (#4131 G-C étape 3, option a)' {
 
             $dash | Should -Not -Exist -Because 'the second pass must not post again'
             $out | Should -Match 'Cooldown' -Because 'the state file alone must carry the memory'
+        }
+
+        # The scheduled task runs under pwsh 7, whose ConvertFrom-Json returns the
+        # hours of the state as DateTime. Converted back to text and parsed in the
+        # culture of a French seat, they were lost after the 12th of the month and
+        # had day and month swapped before: the seat was announced on every pass.
+        It 'reads its state file under pwsh 7 on a French seat (the engine of the scheduled task)' -Skip:($env:OS -ne 'Windows_NT' -or -not (Get-Command pwsh -ErrorAction SilentlyContinue)) {
+            $tmpShared = Join-Path $script:Tmp 'state-pwsh-5995'
+            $null = New-HeartbeatAt $tmpShared 'machine-s9' 3
+            $fake = New-FakeRsmRoot 'rsm-5995-state-pwsh' 'ok'
+            $cliLog = Join-Path $script:Tmp 'state-pwsh-5995-cli.log'
+
+            $null = Invoke-FleetCheck $tmpShared $fake 'machine-s9' $cliLog 'fr-FR'   # pass 1: the seat is announced
+            $out = Invoke-FleetCheck $tmpShared $fake 'machine-s9' $cliLog 'fr-FR'    # pass 2: nothing changed
+
+            $posts = @([System.IO.File]::ReadAllLines($cliLog) | Where-Object { $_ -match 'FLEET-ALERT' })
+            $posts.Count | Should -Be 1 -Because 'the second pass must find the hour written by the first'
+            $out | Should -Match 'Cooldown'
         }
 
         It 'does not remember a post that failed (the next pass announces the seat again)' -Skip:($env:OS -ne 'Windows_NT') {
