@@ -71,6 +71,8 @@ def parse_frontmatter(text):
     lines = text.splitlines()
     for index in range(1, len(lines)):
         if lines[index].strip() == "---":
+            # the body is not frontmatter: a "tools:" line down there grants nothing
+            lines = lines[:index]
             break
     else:
         return {}
@@ -186,12 +188,6 @@ def dead_grants(items):
     return sorted(set(dead))
 
 
-def missing_new_names(old_tools, new_names):
-    """The tools granted under the old prefix that no new grant covers."""
-    covered = {tool for _prefix, tool in new_names}
-    return sorted({tool for tool in old_tools if tool not in covered})
-
-
 def grant_coverage(items):
     """What a grant list grants, split by prefix.
 
@@ -262,15 +258,20 @@ def wildcard_gaps(items):
     return gaps
 
 
+def matches_everything(matcher):
+    """An absent, an empty or a ``*`` matcher: the harness fires the hook on every tool."""
+    return (matcher or "").strip() in ("", "*")
+
+
 def matcher_fires_on(matcher, tool_name):
     """Does the hook ``matcher`` fire on the tool named ``tool_name``?
 
     A matcher is a regex the harness applies to the full tool name. The tool name is
     matched literally here: what matters is whether the regex selects it.
     """
-    text = (matcher or "").strip()
-    if not text:
+    if matches_everything(matcher):
         return True
+    text = matcher.strip()
     try:
         return re.search(text, tool_name) is not None
     except re.error:
@@ -284,12 +285,12 @@ def matcher_silent_tools(matcher):
     tool is served as ``mcp__vibesync__<tool>`` or ``mcp__vibe-conversations__<tool>``. The
     matcher is silent for a tool when it selects the old name and not the new one --
     whatever its shape: a literal name, a wildcard, an alternation, a character group.
-    An empty matcher fires on everything and is silent on nothing. ``error`` is the
-    message of an invalid regex, and the tools are then unknown.
+    An empty matcher and ``*`` fire on everything and are silent on nothing. ``error`` is
+    the message of an invalid regex, and the tools are then unknown.
     """
-    text = (matcher or "").strip()
-    if not text:
+    if matches_everything(matcher):
         return [], None
+    text = matcher.strip()
     silent = []
     for tool in sorted(KNOWN_TOOLS):
         try:

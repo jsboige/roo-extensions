@@ -103,14 +103,20 @@ class RuleTest(unittest.TestCase):
         items = rp.split_grant(rp.parse_frontmatter(AGENT_OLD_ONLY)["tools"])
         self.assertEqual(items, ["Read", "mcp__roo-state-manager__roosync_dashboard"])
 
+    def test_the_body_of_the_file_is_not_frontmatter(self):
+        # A "tools:" line of the body neither replaces the grant list nor adds one.
+        body = AGENT_OLD_ONLY + "\ntools: mcp__roo-state-manager__roosync_dashboard, mcp__vibesync__*\n"
+        self.assertEqual(rp.parse_frontmatter(body), rp.parse_frontmatter(AGENT_OLD_ONLY))
+        self.assertNotIn("allowed-tools", rp.parse_frontmatter(
+            "---\nname: worker\n---\nallowed-tools: mcp__roo-state-manager__*\n"))
+
     def test_a_tool_granted_under_the_old_prefix_only_is_reported(self):
-        old, new = rp.tool_grants(["mcp__roo-state-manager__roosync_dashboard"])
-        self.assertEqual(rp.missing_new_names(old, new), ["roosync_dashboard"])
+        self.assertEqual(rp.uncovered_old_tools(["mcp__roo-state-manager__roosync_dashboard"]),
+                         ["roosync_dashboard"])
 
     def test_a_tool_granted_under_both_prefixes_is_covered(self):
-        old, new = rp.tool_grants(["mcp__roo-state-manager__roosync_dashboard",
-                                   "mcp__vibesync__roosync_dashboard"])
-        self.assertEqual(rp.missing_new_names(old, new), [])
+        self.assertEqual(rp.uncovered_old_tools(["mcp__roo-state-manager__roosync_dashboard",
+                                                 "mcp__vibesync__roosync_dashboard"]), [])
 
     def test_a_matcher_naming_the_old_tool_goes_silent(self):
         silent, error = rp.matcher_silent_tools("mcp__roo-state-manager__roosync_dashboard")
@@ -126,6 +132,9 @@ class RuleTest(unittest.TestCase):
         self.assertEqual(rp.matcher_silent_tools("")[0], [])
         self.assertEqual(rp.matcher_silent_tools(None)[0], [])
         self.assertTrue(rp.matcher_fires_on("", "mcp__vibesync__roosync_dashboard"))
+        # "*" is the harness's own spelling of "every tool", and not a valid regex
+        self.assertEqual(rp.matcher_silent_tools("*"), ([], None))
+        self.assertTrue(rp.matcher_fires_on("*", "mcp__vibesync__roosync_dashboard"))
 
     def test_an_old_prefix_wildcard_matcher_goes_silent_on_every_tool(self):
         silent, error = rp.matcher_silent_tools("mcp__roo-state-manager__.*")
@@ -328,6 +337,16 @@ class SettingsTest(unittest.TestCase):
             self.assertFalse(result["ready"])
             self.assertTrue(any(".claude/settings.local.json" in line for line in result["findings"]),
                             result["findings"])
+
+    def test_a_settings_file_is_read_with_a_byte_order_mark_and_refused_when_not_an_object(self):
+        with tempfile.TemporaryDirectory() as home:
+            path = os.path.join(home, "settings.json")
+            with open(path, "wb") as handle:
+                handle.write(b'\xef\xbb\xbf{"permissions": {"allow": []}}')
+            self.assertEqual(seat.read_settings(path), ("ok", {"permissions": {"allow": []}}))
+            with open(path, "wb") as handle:
+                handle.write(b"[]")
+            self.assertEqual(seat.read_settings(path), ("unreadable", None))
 
     def test_a_clean_project_settings_leaves_the_seat_ready(self):
         with tempfile.TemporaryDirectory() as root:

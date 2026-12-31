@@ -165,14 +165,19 @@ def seat_settings_paths(settings_path):
 
 
 def read_settings(path):
-    """``(status, content)`` of a settings file: ``absent``, ``unreadable`` or ``ok``."""
+    """``(status, content)`` of a settings file: ``absent``, ``unreadable`` or ``ok``.
+
+    A file whose JSON is not an object holds no permission and no hook that can be read:
+    it is ``unreadable``. A byte order mark, which Windows PowerShell 5.1 writes, is not.
+    """
     if not os.path.isfile(path):
         return "absent", None
     try:
         with open(path, "rb") as handle:
-            return "ok", json.loads(handle.read().decode("utf-8", "replace"))
+            content = json.loads(handle.read().decode("utf-8-sig", "replace"))
     except (OSError, ValueError):
         return "unreadable", None
+    return ("ok", content) if isinstance(content, dict) else ("unreadable", None)
 
 
 def _kind(relpath):
@@ -320,16 +325,13 @@ def main(argv=None):
     parser.add_argument("--repo", default=REPO_ROOT, help="the roo-extensions checkout")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
     args = parser.parse_args(argv)
-    settings = {}
-    if os.path.isfile(args.settings):
-        try:
-            with open(args.settings, "rb") as handle:
-                settings = json.loads(handle.read().decode("utf-8", "replace"))
-        except (OSError, ValueError) as error:
-            print("cannot read %s: %s" % (args.settings, error), file=sys.stderr)
-            return EXIT_NOT_READY
-    else:
+    status, settings = read_settings(args.settings)
+    if status == "unreadable":
+        print("cannot read %s: not a JSON object" % args.settings, file=sys.stderr)
+        return EXIT_NOT_READY
+    if status == "absent":
         print("settings.json absent: %s (seat part skipped)" % args.settings, file=sys.stderr)
+        settings = {}
     result = report(args.repo, args.settings, settings)
     print(json.dumps(result, ensure_ascii=False, indent=2) if args.json else render(result))
     return EXIT_READY if result["ready"] else EXIT_NOT_READY

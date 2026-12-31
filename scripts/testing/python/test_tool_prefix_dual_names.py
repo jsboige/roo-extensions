@@ -189,16 +189,12 @@ class RepositoryTest(unittest.TestCase):
         # what it lists, so each item is checked on its own.
         breaches = []
         for relpath, key, items in rp.iter_grant_lists(REPO_ROOT):
-            old, new = rp.tool_grants(items)
-            for tool in rp.missing_new_names(old, new):
+            for tool in rp.uncovered_old_tools(items):
                 breaches.append("%s (%s): %s%s is granted, %s%s is not"
                                 % (relpath, key, OLD_PREFIX, tool, NEW_PREFIX_OF[tool], tool))
-            wildcards = rp.wildcard_prefixes(" ".join(items))
-            if OLD_PREFIX in wildcards:
-                for prefix in sorted(NEW_PREFIXES):
-                    if prefix not in wildcards:
-                        breaches.append("%s (%s): grants %s* and not %s*"
-                                        % (relpath, key, OLD_PREFIX, prefix))
+            for prefix, granted, total in rp.wildcard_gaps(items):
+                breaches.append("%s (%s): grants %s* and only %d of the %d tools of %s*"
+                                % (relpath, key, OLD_PREFIX, granted, total, prefix))
         self.assertEqual(breaches, [], "\n" + "\n".join(breaches) + "\n")
 
 
