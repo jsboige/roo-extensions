@@ -146,6 +146,8 @@ voient que le processus local).
 - Après toute modification de config MCP : relire
   (`roosync_mcp_management(action: "manage", subAction: "read")`), puis
   `roosync_compare_config(granularity: "mcp")`.
+- Clés dans les textes publics : `python scripts/security/scan-public-texts.py` ; trouvaille →
+  [`public-text-scan.md`](../../docs/harness/reference/public-text-scan.md).
 - Remontées des méta-analystes (dashboard, issues `needs-approval`) : signaux prioritaires.
 - `git diff HEAD~1 -- roo-config/model-configs.json` non vide (#2412) → `[TASK-CONFIG-APPLY]` à chaque
   exécutant, convergence relue 2 h après : détail.
