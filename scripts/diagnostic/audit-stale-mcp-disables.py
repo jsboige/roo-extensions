@@ -44,10 +44,6 @@ EXIT_ERROR = 1
 EXIT_FINDINGS = 2
 EXIT_CASE_MISMATCH = 3
 
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(errors="replace")  # console cp1252 vs chemins UTF-8 (#4059)
-
-
 def drive_case_twin(key: str) -> str | None:
     """La meme chemin avec la casse de la lettre de lecteur inversee, ou None.
 
@@ -238,4 +234,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # #5993: a cp1252 console/pipe cannot encode non-ASCII in ensure_ascii=False
+    # JSON (e.g. U+21D2); force UTF-8 here, at CLI entry only, so importing
+    # this module leaves the caller's streams untouched.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

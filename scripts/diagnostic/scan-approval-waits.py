@@ -583,4 +583,10 @@ def main():
 
 
 if __name__ == "__main__":
+    # #5993: a cp1252 console/pipe cannot encode non-ASCII in ensure_ascii=False
+    # JSON (e.g. U+21D2); force UTF-8 here, at CLI entry only, so importing
+    # this module leaves the caller's streams untouched.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     main()
