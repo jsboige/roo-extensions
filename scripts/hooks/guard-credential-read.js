@@ -3308,6 +3308,669 @@ function scanDotNetReads(text, cds, ctx) {
   return { hit: null, doubtful };
 }
 
+// --- #5912 : l'environnement utilisateur (registre) et l'environnement du processus --
+//
+// Mesure du 28/12 sur `main` (roo-extensions#5912) : les huit formes de
+// l'issue passaient. La garde refuse les fichiers de cles depuis #5047, pas
+// l'environnement -- qui vit aussi dans le registre (HKCU:\Environment pour
+// l'utilisateur, HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment
+// pour la machine) et, pour le processus, derriere le lecteur Env: et les
+// programmes env/printenv.
+//
+// Mesure du 31/12 sur ce siege (PowerShell 5.1.26100 et pwsh 7, cle synthetique
+// HKCU:\Software\rx5912-probe-5912, valeur sentinelle, cle supprimee apres ;
+// les deux moteurs rendent le meme verdict) :
+//   - Get-ItemProperty <cle> et Get-ItemProperty -Path <cle> impriment TOUTES
+//     les valeurs ; Get-ChildItem <cle>, lui, ne rend rien (la cle n'a pas de
+//     sous-cle) ;
+//   - Get-Item <cle> imprime aussi les VALEURS ; gi Env:, gci Env:, dir Env:,
+//     ls Env:, Get-Item Env: impriment tout l'environnement du processus ;
+//     Get-Item Env:<NOM> et Get-ChildItem Env:<NOM> impriment UNE valeur ;
+//   - Get-ItemProperty Env: ne rend rien (mesure, 0 caractere) : laisse passer ;
+//   - (Get-ItemProperty <cle>).PSObject.Properties.Name et
+//     (Get-ItemProperty <cle>).PSObject.Properties | Select-Object
+//     -ExpandProperty Name ne donnent que les NOMS ;
+//     Get-ChildItem Env: -Name aussi ;
+//   - Get-ItemProperty <cle> -Name <NOM> et Get-ItemPropertyValue <cle> -Name
+//     <NOM> donnent une seule valeur ;
+//   - [Environment]::GetEnvironmentVariables(...) rend tout ;
+//     [Environment]::GetEnvironmentVariable('<NOM>') une seule valeur ;
+//   - reg query <cle> sans /v rend tout ; /v <NOM> une valeur ; /ve la valeur
+//     par defaut ; /s ou /f rendent des valeurs ;
+//   - env et printenv sans nom (Bash) rendent tout l'environnement ; printenv
+//     <NOM> une valeur ; env <commande> n'est pas un vidage.
+//
+// Regle : un affichage de TOUTES les valeurs est refuse ; une lecture nommee
+// dont le nom ne ressemble pas a un secret passe (l'organe de #4901 lit
+// ORGAN_ENV_FILE) ; les formes qui ne donnent que les NOMS passent. Un nom qui
+// ressemble a un secret (mot KEY, TOKEN, SECRET, PASSWORD, ...) est refuse
+// meme en lecture nommee : $env:<NOM>, -Name <NOM>, printenv <NOM>, /v <NOM>.
+// Un operateur dynamique (`gci HKCU:\ | % { Get-ItemProperty $_.PSPath }`) est
+// refuse quand une source du texte peut atteindre une cle d'environnement --
+// pas quand elle enumere une autre branche (`HKLM:\Software\...\Uninstall`,
+// ordinaire, laissee passer : le jeton doit etre la cle ou un ANCETRE).
+// Sous l'outil Bash, `reg query HKCU\\Environment` non cite perd son antislash
+// avant reg.exe (bash l'echappe) : la forme reelle est citee.
+
+const ENV_REGISTRY_KEYS = [
+  "hkey_current_user\\environment",
+  "hkey_local_machine\\system\\currentcontrolset\\control\\session manager\\environment",
+];
+const ENV_REGISTRY_MENTION_RE = /registry::|hk(?:cu|lm)(?::|\\|$)|hkey_(?:current_user|local_machine)/i;
+
+// Un nom de variable qui "ressemble a un secret" : un mot entier KEY/TOKEN/
+// SECRET/... ou un mot qui se termine par l'un d'eux (APIKEY, MYTOKEN).
+// ORGAN_ENV_FILE, USERPROFILE, PATH, APPDATA, COMSPEC restent benins.
+function envLooksSecretName(raw) {
+  const name = String(raw == null ? "" : raw).replace(/^['"$%]+|['"$%]+$/g, "");
+  if (!name) return false;
+  const words = name.split(/[^A-Za-z0-9]+/).filter(Boolean).map((p) => p.toUpperCase());
+  const exact = {
+    KEY: 1, KEYS: 1, TOKEN: 1, TOKENS: 1, SECRET: 1, SECRETS: 1, PASSWORD: 1, PASSWORDS: 1,
+    PASSWD: 1, CREDENTIAL: 1, CREDENTIALS: 1, AUTH: 1, COOKIE: 1, COOKIES: 1, SIGNATURE: 1,
+  };
+  const suffix = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS", "AUTH", "COOKIE", "SIGNATURE"];
+  for (const w of words) {
+    if (exact[w]) return true;
+    for (const s of suffix) if (w.length > s.length && w.slice(-s.length) === s) return true;
+  }
+  return false;
+}
+
+function envRegistryNorm(raw) {
+  let s = String(raw == null ? "" : raw).trim();
+  if (!s) return "";
+  s = s.replace(/^['"]+|['"]+$/g, "");
+  s = s.replace(/^(?:microsoft\.powershell\.core\\)?registry::/i, "");
+  s = s.replace(/^hkcu(?::|\\)/i, "hkey_current_user\\").replace(/^hklm(?::|\\)/i, "hkey_local_machine\\");
+  s = s.replace(/\//g, "\\").replace(/\\+/g, "\\");
+  s = s.replace(/^\\+/, "").replace(/\\+$/, "");
+  return s.toLowerCase();
+}
+
+// Le jeton nomme-t-il une cle d'environnement du registre ? Un joker est
+// resolu contre les deux cles : `HKCU:\*` les atteint, `HKLM:\Software\*` non.
+function envRegistryTarget(raw) {
+  const s = String(raw == null ? "" : raw);
+  if (!ENV_REGISTRY_MENTION_RE.test(s)) return false;
+  const norm = envRegistryNorm(s);
+  if (!norm) return false;
+  if (norm.indexOf("*") === -1 && norm.indexOf("?") === -1) {
+    return ENV_REGISTRY_KEYS.indexOf(norm) !== -1;
+  }
+  let re = "";
+  for (const ch of norm) {
+    if (ch === "*") re += ".*";
+    else if (ch === "?") re += ".";
+    else re += /[.+^${}()|[\]\\]/.test(ch) ? "\\" + ch : ch;
+  }
+  const rx = new RegExp("^" + re + "$");
+  return ENV_REGISTRY_KEYS.some((k) => rx.test(k));
+}
+
+// Le jeton est-il la cle elle-meme ou un ANCETRE d'une cle d'environnement
+// (`HKCU:`, `HKCU:\`, `HKLM:\SYSTEM\...\Session Manager`), sans joker ?
+// Sert a `reg query <ancetre> /s` et a la source d'une enumeration dynamique.
+function envRegistryAncestor(raw) {
+  const s = String(raw == null ? "" : raw);
+  if (!ENV_REGISTRY_MENTION_RE.test(s)) return false;
+  const norm = envRegistryNorm(s);
+  if (!norm || norm.indexOf("*") !== -1 || norm.indexOf("?") !== -1) return false;
+  return ENV_REGISTRY_KEYS.some((k) => k === norm || k.indexOf(norm + "\\") === 0);
+}
+
+// Retire les guillemets PowerShell d'un mot (antislash litteral hors
+// guillemets : c'est le lexer PowerShell, pas le bash ou `\` echappe).
+function envPsUnquote(raw) {
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const c = raw[i];
+    if (c === "'") {
+      let j = i + 1;
+      while (j < raw.length) {
+        if (raw[j] === "'") {
+          if (raw[j + 1] === "'") { out += "'"; j += 2; continue; }
+          break;
+        }
+        out += raw[j];
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < raw.length && raw[j] !== '"') {
+        if (raw[j] === "`" && j + 1 < raw.length) { out += raw[j + 1]; j += 2; continue; }
+        out += raw[j];
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    out += c;
+  }
+  return out;
+}
+
+// Mots d'un fragment PowerShell : un chemin entre guillemets reste UN mot
+// (espaces inclus), separateurs ecartes, antislash litteral.
+const ENV_PS_WORD_RE = /(?:'[^']*'|"[^"]*"|[^\s,;|&()])+/g;
+function envPsWords(fragment) {
+  const out = [];
+  ENV_PS_WORD_RE.lastIndex = 0;
+  let m;
+  while ((m = ENV_PS_WORD_RE.exec(fragment)) !== null) out.push(envPsUnquote(m[0]));
+  return out;
+}
+
+// Mots PowerShell avec position et position de commande (pour `reg query`).
+function psWordItems(text) {
+  const out = [];
+  const n = text.length;
+  let i = 0;
+  let cmdPos = true;
+  const blank = (c) => c === " " || c === "\t" || c === "\r" || c === "\n";
+  const sep = (c) => "|;&(){}".indexOf(c) !== -1;
+  while (i < n) {
+    let sawSep = false;
+    while (i < n && (blank(text[i]) || sep(text[i]))) {
+      if (text[i] === "\n" || sep(text[i])) sawSep = true;
+      i += 1;
+    }
+    if (i >= n) break;
+    if (sawSep) cmdPos = true;
+    const start = i;
+    let raw = "";
+    while (i < n) {
+      const c = text[i];
+      if (c === "'") {
+        let j = i + 1;
+        while (j < n) {
+          if (text[j] === "'") {
+            if (text[j + 1] === "'") { j += 2; continue; }
+            break;
+          }
+          j += 1;
+        }
+        raw += text.slice(i, Math.min(j + 1, n));
+        i = j + 1;
+        continue;
+      }
+      if (c === '"') {
+        let j = i + 1;
+        while (j < n && text[j] !== '"') {
+          if (text[j] === "`") j += 1;
+          j += 1;
+        }
+        raw += text.slice(i, Math.min(j + 1, n));
+        i = j + 1;
+        continue;
+      }
+      if (blank(c) || sep(c)) break;
+      raw += c;
+      i += 1;
+    }
+    out.push({ start: start, end: i, value: envPsUnquote(raw), cmdPos: cmdPos });
+    cmdPos = false;
+  }
+  return out;
+}
+
+// Region d'appel d'un verbe PowerShell : de la fin du verbe jusqu'a la fin de
+// l'instruction (`;` `|` `&` saut de ligne) ou jusqu'a la parenthese qui ferme
+// un groupe ouvert AVANT le verbe. Guillemets et continuations (accent grave
+// + fin de ligne) sautes.
+function psCallRegion(text, from) {
+  let depth = 0;
+  let i = from;
+  const n = text.length;
+  while (i < n) {
+    const c = text[i];
+    if (c === "'") {
+      let j = i + 1;
+      while (j < n) {
+        if (text[j] === "'") {
+          if (text[j + 1] === "'") { j += 2; continue; }
+          break;
+        }
+        j += 1;
+      }
+      i = j + 1;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1;
+      while (j < n && text[j] !== '"') {
+        if (text[j] === "`") j += 1;
+        j += 1;
+      }
+      i = j + 1;
+      continue;
+    }
+    if (c === "`") {
+      if (text[i + 1] === "\r" && text[i + 2] === "\n") { i += 3; continue; }
+      if (text[i + 1] === "\n") { i += 2; continue; }
+      i += 2;
+      continue;
+    }
+    if (c === "(" || c === "{" || c === "[") { depth += 1; i += 1; continue; }
+    if (c === ")" || c === "}" || c === "]") {
+      if (depth === 0) break;
+      depth -= 1;
+      i += 1;
+      continue;
+    }
+    if (depth === 0 && (c === ";" || c === "|" || c === "&" || c === "\n" || c === "\r")) break;
+    i += 1;
+  }
+  return { end: i, text: text.slice(from, i) };
+}
+
+// `Env:`, `Env:\`, `Env:NAME`, `Env:*` -> "" (tout le lecteur), le nom, le
+// joker ; null si le mot n'est pas un chemin du lecteur Env:.
+function envDriveRest(word) {
+  const m = /^env:(.*)$/i.exec(String(word == null ? "" : word));
+  if (m === null) return null;
+  return m[1].replace(/^\\+/, "").replace(/\\+$/, "");
+}
+
+function envHit(kind) {
+  return { kind: kind, name: "", typed: "" };
+}
+
+const PS_ENV_CMDLET_RE = /\b(Get-ItemPropertyValue|Get-ItemProperty|Get-ChildItem|Get-Item|Get-Content|gci|gp|gi|gc|cat|type|dir|ls)\b/gi;
+const PS_ENV_CMDLET_KIND = {
+  "get-itempropertyvalue": "value",
+  "get-itemproperty": "props",
+  gp: "props",
+  "get-item": "item",
+  gi: "item",
+  "get-childitem": "child",
+  gci: "child",
+  dir: "child",
+  ls: "child",
+  // Mesure du 31/12 : `gc Env:<NOM>` (Get-Content, ses alias gc/cat/type) imprime
+  // la VALEUR de la variable ; `gc Env:` echoue (chemin invalide) ; `gc Env:RX*`
+  // imprime les valeurs qui correspondent ; `gc HKCU:\<cle>` echoue
+  // (IContentCmdletProvider non implemente par le fournisseur Registre).
+  "get-content": "content",
+  gc: "content",
+  cat: "content",
+  type: "content",
+};
+// Projection qui ne garde que les NOMS : `.PSObject.Properties.Name` ou
+// `.PSObject.Properties | Select-Object -ExpandProperty Name`. Collee (drapeau
+// `y`, `lastIndex = reg.end`) : testee sans copier la fin du texte — `slice`
+// sur la fin faisait payer O(texte) par verbe sur un texte a verbes nombreux.
+const PS_ENV_NAMES_ONLY_RE =
+  /\s*\)?\s*\.\s*PSObject\s*\.\s*Properties\s*(?:\.\s*Name\b|\|[^;|\n]*(?:ExpandProperty|Expand-Property|-Expand)\s+Name\b)/iy;
+// `$env:NAME` : une AFFECTATION (`$env:X = …`) n'est pas une lecture.
+const PS_ENV_VAR_RE = /\$env:([A-Za-z_][A-Za-z0-9_]*)/gi;
+const PS_ENV_ASSIGN_RE = /\s*[+\-*/]?=(?!=)/y;
+const PS_ENV_STATIC_RE =
+  /\[\s*(?:System\.)?Environment\s*\]\s*::\s*(GetEnvironmentVariables|GetEnvironmentVariable)(?![A-Za-z0-9_])\s*\(/gi;
+
+// Une source du texte peut-elle atteindre une cle d'environnement du registre ?
+function envRegistryReachable(text) {
+  for (const w of envPsWords(text)) {
+    if (envRegistryTarget(w) || envRegistryAncestor(w)) return true;
+  }
+  return false;
+}
+
+// Resume des mots d'un appel : ce que les branches du verbe lisent. Calcule
+// une fois ; passe le budget de lecture des regions, les verbes restants
+// partagent le meme resume (region = du verbe courant a la fin du texte).
+function envCallFacts(words) {
+  const f = {
+    regTarget: false,
+    dynamic: false,
+    nameSwitch: false,
+    hasNameOpt: false,
+    namesOk: true,
+    envNames: [],
+    secretEnv: false,
+  };
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (envRegistryTarget(w)) f.regTarget = true;
+    const er = envDriveRest(w);
+    if (er !== null) f.envNames.push(er);
+    if (/^\$/.test(w)) f.dynamic = true;
+    if (/^-(?:n|na|nam|name)$/i.test(w)) f.nameSwitch = true;
+    const om = /^-([A-Za-z][A-Za-z0-9]*)(?::(.*))?$/.exec(w);
+    if (!om) continue;
+    const pn = om[1].toLowerCase();
+    if (!(pn === "name" || (pn.length < 4 && "name".indexOf(pn) === 0))) continue;
+    f.hasNameOpt = true;
+    const vals = [];
+    if (om[2] !== undefined && om[2] !== "") vals.push(om[2]);
+    let j = i + 1;
+    while (j < words.length && !/^-[A-Za-z]/.test(words[j])) { vals.push(words[j]); j += 1; }
+    i = j - 1;
+    if (!vals.length) f.namesOk = false;
+    for (const v of vals) {
+      if (/[*?[]/.test(v) || /^\$/.test(v) || v.indexOf("$(") !== -1) { f.namesOk = false; continue; }
+      if (envLooksSecretName(v)) f.namesOk = false;
+    }
+  }
+  const envDump = f.envNames.some((r) => r === "" || /[*?[]/.test(r));
+  // Nom dynamique (`Env:$n`, `Env:` + sous-expression) : on ne sait pas ce
+  // qui est lu -- fail closed la ou le verbe rend des valeurs.
+  f.envDump = envDump;
+  f.envWildcard = f.envNames.some((r) => /[*?[]/.test(r));
+  f.envDyn = f.envNames.some((r) => r.indexOf("$") !== -1 || r.indexOf("`") !== -1 || r.indexOf("(") !== -1);
+  f.secretEnv = f.envNames.some((n) => n !== "" && !/[*?[]/.test(n) && envLooksSecretName(n));
+  return f;
+}
+
+// Sous l'outil PowerShell seulement : `$env:NOM`, `[Environment]::Get…`, et les
+// verbes d'objet (Get-ItemProperty, Get-Item, Get-ChildItem, gci, gp, gi, dir,
+// ls) lus avec le lexer PowerShell (antislash litteral).
+function scanPsEnvText(text) {
+  let m;
+  // 1. [Environment]::GetEnvironmentVariables(...) rend tout ;
+  //    [Environment]::GetEnvironmentVariable('<NOM>') une seule valeur.
+  PS_ENV_STATIC_RE.lastIndex = 0;
+  while ((m = PS_ENV_STATIC_RE.exec(text)) !== null) {
+    const method = m[1].toLowerCase();
+    const open = m.index + m[0].length - 1;
+    let depth = 0;
+    let inS = false;
+    let inD = false;
+    let i = open;
+    for (; i < text.length; i += 1) {
+      const c = text[i];
+      if (inS) {
+        if (c === "'") {
+          if (text[i + 1] === "'") i += 1;
+          else inS = false;
+        }
+        continue;
+      }
+      if (inD) {
+        if (c === "`") { i += 1; continue; }
+        if (c === '"') inD = false;
+        continue;
+      }
+      if (c === "'") { inS = true; continue; }
+      if (c === '"') { inD = true; continue; }
+      if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    if (method === "getenvironmentvariables") return { hit: envHit("env-process"), doubtful: false };
+    const inner = text.slice(open + 1, i);
+    let arg = inner;
+    let q = "";
+    for (let k = 0; k < inner.length; k += 1) {
+      const c = inner[k];
+      if (q) {
+        if (c === q) q = "";
+        continue;
+      }
+      if (c === "'" || c === '"') { q = c; continue; }
+      if (c === ",") { arg = inner.slice(0, k); break; }
+    }
+    arg = arg.trim();
+    const lit = /^'([^']*)'$/.exec(arg) || /^"([^"]*)"$/.exec(arg);
+    if (lit === null) return { hit: envHit("env-process"), doubtful: false };
+    if (envLooksSecretName(lit[1])) return { hit: envHit("env-named"), doubtful: false };
+  }
+  // 2. `$env:NOM` sur un nom qui ressemble a un secret (lecture, pas affectation).
+  PS_ENV_VAR_RE.lastIndex = 0;
+  while ((m = PS_ENV_VAR_RE.exec(text)) !== null) {
+    if (!envLooksSecretName(m[1])) continue;
+    PS_ENV_ASSIGN_RE.lastIndex = m.index + m[0].length;
+    if (PS_ENV_ASSIGN_RE.test(text)) continue;
+    return { hit: envHit("env-named"), doubtful: false };
+  }
+  // 3. Verbes d'objet sur le registre ou sur le lecteur Env:.
+  // Budget de lecture des regions d'appel : une region est lue une fois, mais
+  // un texte pathologique (des milliers de verbes dans une instruction sans
+  // separateur : chaque region court jusqu'a la fin) couterait O(verbes x
+  // texte). Mesure 31/12 (vrai hook) : la charge #5486 (2000 `Get-Content
+  // x.txt` cites, 92 Ko) passait de 1,0 s a 9,7 s, S5591T02 (10 000 `gc`
+  // colles) de 0,7 s a 52 s. Passe le budget, les verbes restants partagent
+  // un seul resume de mots (du verbe courant a la fin du texte) — un
+  // sur-ensemble, donc fail-closed : la cible n'est jamais perdue, et la
+  // projection « noms seuls » (qui depend de la fin de l'appel) est refusee.
+  PS_ENV_CMDLET_RE.lastIndex = 0;
+  let budget = 4 * text.length + 65536;
+  let sharedFacts = null;
+  let reachable = null;
+  const registryReachable = () => {
+    if (reachable === null) reachable = envRegistryReachable(text);
+    return reachable;
+  };
+  while ((m = PS_ENV_CMDLET_RE.exec(text)) !== null) {
+    const kind = PS_ENV_CMDLET_KIND[m[1].toLowerCase()];
+    if (!kind) continue;
+    const from = m.index + m[0].length;
+    let namesOnly = false;
+    let f;
+    if (sharedFacts !== null) {
+      f = sharedFacts;
+    } else {
+      const reg = psCallRegion(text, from);
+      budget -= reg.end - from;
+      PS_ENV_NAMES_ONLY_RE.lastIndex = reg.end;
+      namesOnly = PS_ENV_NAMES_ONLY_RE.test(text);
+      f = envCallFacts(envPsWords(reg.text));
+      if (budget < 0) sharedFacts = envCallFacts(envPsWords(text.slice(from)));
+    }
+    if (f.secretEnv) return { hit: envHit("env-named"), doubtful: false };
+    if (kind === "content") {
+      // Get-Content / gc / cat / type : `Env:<NOM>` ou `Env:joker` impriment la
+      // VALEUR ; `Env:` nu et une cle de registre echouent (mesure) : passent.
+      if (f.envDyn || f.envWildcard) return { hit: envHit("env-process"), doubtful: false };
+      continue;
+    }
+    if (kind === "child") {
+      // Get-ChildItem <cle> ne rend rien (pas de sous-cle) ; sur Env: il rend
+      // tout, sauf avec le commutateur -Name (les noms seuls).
+      if ((f.envDump || f.envDyn) && !f.nameSwitch && !namesOnly) return { hit: envHit("env-process"), doubtful: false };
+      continue;
+    }
+    if (kind === "item") {
+      // Get-Item <cle> rend les VALEURS ; Get-Item/Get-ChildItem Env:<NOM> une valeur.
+      if (f.regTarget) {
+        if (!namesOnly) return { hit: envHit("env-registry"), doubtful: false };
+        continue;
+      }
+      if (f.envNames.length) {
+        if ((f.envDump || f.envDyn) && !namesOnly) return { hit: envHit("env-process"), doubtful: false };
+        continue;
+      }
+      if (f.dynamic && !namesOnly && registryReachable()) return { hit: envHit("env-registry"), doubtful: false };
+      continue;
+    }
+    // Get-ItemProperty / Get-ItemPropertyValue : sur la cle, tout est rendu sauf
+    // projection de noms seuls ou -Name <NOM> sur (mesure : Get-ItemProperty
+    // Env: ne rend rien).
+    if (f.regTarget) {
+      if (!namesOnly && !(f.hasNameOpt && f.namesOk)) return { hit: envHit("env-registry"), doubtful: false };
+      continue;
+    }
+    if (f.dynamic && !namesOnly && registryReachable()) return { hit: envHit("env-registry"), doubtful: false };
+  }
+  return { hit: null, doubtful: false };
+}
+
+// Arguments de `reg query` (apres le verbe). Rend un hit ou null.
+function regQueryHit(args) {
+  if (args.length === 0) return null;
+  const key = args[0];
+  if (!key || key.charAt(0) === "/" || key.charAt(0) === "-") return null;
+  const exact = envRegistryTarget(key);
+  const ancestor = !exact && envRegistryAncestor(key);
+  if (!exact && !ancestor) return null;
+  if (ancestor && !exact) {
+    // /s parcourt les sous-cles (la cle d'environnement en est une) ; /f cherche.
+    for (let i = 1; i < args.length; i += 1) {
+      const al = String(args[i]).toLowerCase();
+      if (al === "/s" || al === "-s" || al === "/f" || al === "-f") return envHit("env-registry");
+    }
+    return null;
+  }
+  let named = null;
+  let defaultVal = false;
+  for (let i = 1; i < args.length; i += 1) {
+    const al = String(args[i]).toLowerCase();
+    if (al === "/s" || al === "-s" || al === "/f" || al === "-f") return envHit("env-registry");
+    if (al === "/ve" || al === "-ve") { defaultVal = true; continue; }
+    if (al === "/v" || al === "-v") {
+      named = i + 1 < args.length ? String(args[i + 1]) : "";
+      i += 1;
+    }
+  }
+  if (defaultVal) return null;
+  if (named === null || named === "") return envHit("env-registry");
+  if (/[*?[]/.test(named)) return envHit("env-registry");
+  if (envLooksSecretName(named)) return envHit("env-named");
+  return null;
+}
+
+// `reg query <cle> ...` : Bash via bashWords/dockerStages, PowerShell via
+// psWordItems (chemin Windows a antislash litteral).
+function scanRegQuery(text, tool) {
+  let doubtful = false;
+  if (tool === "Bash") {
+    if (!/\breg(?:\.exe)?\b/i.test(text)) return { hit: null, doubtful: false };
+    const words = bashWords(text, null);
+    const stages = dockerStages(text, words);
+    for (let s = 0; s < stages.length; s += 1) {
+      const items = stages[s].words;
+      for (let t = 0; t < items.length; t += 1) {
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(items[t].w.value)) continue;
+        if (dockerBaseName(items[t].w.value) !== "reg") continue;
+        const pos = bashCommandWord(words, items[t].idx);
+        if (pos === "doubt") { doubtful = true; continue; }
+        if (!pos) continue;
+        if (t + 1 >= items.length || String(items[t + 1].w.value).toLowerCase() !== "query") continue;
+        const args = [];
+        for (let k = t + 2; k < items.length; k += 1) args.push(items[k].w.value);
+        const hit = regQueryHit(args);
+        if (hit) return { hit: hit, doubtful: false };
+      }
+    }
+    return { hit: null, doubtful: doubtful };
+  }
+  if (!/\breg(?:\.exe)?\b/i.test(text)) return { hit: null, doubtful: false };
+  const items = psWordItems(text);
+  for (let t = 0; t < items.length; t += 1) {
+    if (dockerBaseName(items[t].value) !== "reg") continue;
+    if (!items[t].cmdPos) continue;
+    if (t + 1 >= items.length || items[t + 1].value.toLowerCase() !== "query") continue;
+    const args = [];
+    for (let k = t + 2; k < items.length && !items[k].cmdPos; k += 1) args.push(items[k].value);
+    const hit = regQueryHit(args);
+    if (hit) return { hit: hit, doubtful: false };
+  }
+  return { hit: null, doubtful: doubtful };
+}
+
+// `env` / `printenv` nus (Bash) : un vidage de l'environnement du processus.
+function hostEnvStageScan(text, tool) {
+  if (!/(?:^|[^A-Za-z0-9_])(?:env|printenv)(?:[^A-Za-z0-9_]|$)/i.test(text)) {
+    return { hit: null, doubtful: false };
+  }
+  let doubtful = false;
+  const words = bashWords(text, null);
+  const stages = dockerStages(text, words);
+  for (let s = 0; s < stages.length; s += 1) {
+    const items = stages[s].words;
+    for (let t = 0; t < items.length; t += 1) {
+      // `E=/usr/bin/env` est une AFFECTATION (corpus T-029), pas le programme.
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(items[t].w.value)) continue;
+      const base = dockerBaseName(items[t].w.value);
+      if (base !== "env" && base !== "printenv") continue;
+      const pos = bashCommandWord(words, items[t].idx);
+      if (pos === "doubt") { doubtful = true; continue; }
+      if (!pos) continue;
+      if (base === "env") {
+        let j = t + 1;
+        let helpOnly = false;
+        while (j < items.length) {
+          const v = items[j].w.value;
+          if (v === "--") { j += 1; break; }
+          if (v === "--help" || v === "--version") { helpOnly = true; j += 1; continue; }
+          if (v.charAt(0) === "-" && v.length > 1) {
+            if (/^(?:-[uCS]|--(?:unset|chdir|split-string))$/.test(v)) j += 1;
+            j += 1;
+            continue;
+          }
+          if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(v)) { j += 1; continue; }
+          break;
+        }
+        if (helpOnly) continue;
+        if (j < items.length) continue; // une commande suit : env ne vide rien
+        if (dockerCutFollows(text, words, stages, s)) continue; // noms seuls
+        return { hit: envHit("env-process"), doubtful: false };
+      }
+      const names = [];
+      let helpOnly = false;
+      for (let j = t + 1; j < items.length; j += 1) {
+        const v = items[j].w.value;
+        if (v === "--") continue;
+        if (v === "--help" || v === "--version") { helpOnly = true; continue; }
+        if (v.charAt(0) === "-" && v.length > 1) continue;
+        names.push(v);
+      }
+      if (helpOnly) continue;
+      if (!names.length) {
+        if (dockerCutFollows(text, words, stages, s)) continue;
+        return { hit: envHit("env-process"), doubtful: false };
+      }
+      for (const n of names) {
+        if (n.indexOf("$") !== -1 || n.indexOf("`") !== -1) return { hit: envHit("env-process"), doubtful: false };
+        if (envLooksSecretName(n)) return { hit: envHit("env-named"), doubtful: false };
+      }
+    }
+  }
+  return { hit: null, doubtful: doubtful };
+}
+
+function scanHostEnvProgram(text, tool, d) {
+  let doubtful = false;
+  const own = hostEnvStageScan(text, tool);
+  if (own.hit) return { hit: own.hit, doubtful: false };
+  if (own.doubtful) doubtful = true;
+  // Sous l'outil Bash, commande en substitution dans un mot (`"$(env)"`) :
+  // relue comme la famille docker (scanContainerEnv, #5511).
+  if (tool === "Bash" && (d || 0) < PS_REREAD_MAX_DEPTH) {
+    const nested = [];
+    bashWords(text, nested);
+    for (let k = 0; k < nested.length; k += 1) {
+      if (!nested[k] || !/(?:env|printenv)/i.test(nested[k])) continue;
+      const inner = scanHostEnvProgram(nested[k], "Bash", (d || 0) + 1);
+      if (inner.hit) return { hit: inner.hit, doubtful: false };
+      if (inner.doubtful) doubtful = true;
+    }
+  }
+  return { hit: null, doubtful: doubtful };
+}
+
+// #5912 : orchestrateur, appele par scanCommandText apres scanDotNetReads.
+function scanEnvDump(text, tool, d) {
+  let doubtful = false;
+  if (tool === "PowerShell") {
+    const ps = scanPsEnvText(text);
+    if (ps.hit) return { hit: ps.hit, doubtful: false };
+    if (ps.doubtful) doubtful = true;
+  }
+  const rq = scanRegQuery(text, tool);
+  if (rq.hit) return { hit: rq.hit, doubtful: false };
+  if (rq.doubtful) doubtful = true;
+  const he = scanHostEnvProgram(text, tool, d);
+  if (he.hit) return { hit: he.hit, doubtful: false };
+  if (he.doubtful) doubtful = true;
+  return { hit: null, doubtful: doubtful };
+}
+
 // Classement des jetons d'une commande en cible : chemin nomme (variantes
 // incluses), operande relatif au dossier d'un `cd`, forme eclatee
 // `gc (Join-Path $HOME .claude settings.json)`, joker. Partage par le segment
@@ -8324,6 +8987,13 @@ function scanCommandText(text, tool, depth) {
   const dotnet = scanDotNetReads(text, cds, ctx);
   if (dotnet.hit) return { hit: dotnet.hit, doubtful: false };
   if (dotnet.doubtful) doubtful = true;
+  // #5912 : l'environnement utilisateur (registre) et l'environnement du
+  // processus -- `Get-ItemProperty HKCU:\Environment`, `gci Env:`, `reg query`,
+  // `env` / `printenv` nus. Les noms seuls passent, une lecture nommee sans
+  // nom de secret passe, une valeur de nom ressemblant a un secret est refusee.
+  const envdump = scanEnvDump(text, tool, d);
+  if (envdump.hit) return { hit: envdump.hit, doubtful: false };
+  if (envdump.doubtful) doubtful = true;
   // #5511 : famille docker/podman -- `inspect` sans format ou qui atteint
   // `Env`, `compose config` complet, `exec <c> env|printenv`. Relue telle
   // quelle dans chaque corps re-scannne (enveloppe PowerShell, `bash -c`,
@@ -8512,6 +9182,13 @@ function publicName(hit) {
     case "dynamic-operand":
       if (hit.name === "verbe alimente par un pipeline") return "nourri par un pipeline de fichiers";
       return "a operande dynamique";
+    // #5912 : l'environnement -- famille nommee, jamais la valeur ni le nom tape.
+    case "env-registry":
+      return "l'environnement utilisateur du registre (HKCU:\\Environment)";
+    case "env-process":
+      return "l'environnement du processus (Env:, env, printenv)";
+    case "env-named":
+      return "variable d'environnement au nom ressemblant a un secret";
     default:
       return "fichier de cles";
   }
@@ -8530,6 +9207,8 @@ function blockMessage(hit) {
       ? "lecture de"
       : hit.kind === "dynamic-operand"
       ? "verbe d'affichage"
+      : hit.kind === "env-named"
+      ? "lecture de"
       : "verbe d'affichage sur";
   const lines = [];
   lines.push("guard-credential-read (#5047) : " + what + " " + publicName(hit) + " -- jamais l'afficher brut.");
@@ -8545,6 +9224,25 @@ function blockMessage(hit) {
       lines.push("  docker compose config --services    # ou --images, --volumes, --quiet : des noms, ou rien");
     } else {
       lines.push("  docker exec <conteneur> sh -c '[ -n \"${VAR+x}\" ] && echo definie || echo absente'   # une presence, sans valeur");
+    }
+    return lines.join("\n") + "\n";
+  }
+  // #5912 : formes permises de l'environnement -- les noms seuls, ou une
+  // variable au nom sans secret ; jamais une valeur, jamais le nom tape.
+  if (hit.kind === "env-registry" || hit.kind === "env-process" || hit.kind === "env-named") {
+    lines.push("A la place :");
+    if (hit.kind === "env-process") {
+      lines.push("  Get-ChildItem Env: -Name                 # PowerShell : les NOMS seuls, aucune valeur");
+      lines.push("  env | cut -s -d= -f1                     # bash : les NOMS seuls");
+      lines.push("  printenv <NOM>   /   $env:<NOM>          # une seule variable, nom sans secret");
+    } else {
+      lines.push("  (Get-ItemProperty HKCU:\\Environment).PSObject.Properties.Name   # les NOMS seuls, aucune valeur");
+      lines.push("  Get-ItemProperty HKCU:\\Environment -Name <NOM>           # une seule variable, nom sans secret");
+      lines.push("  idem sur HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment pour la machine");
+      if (hit.kind === "env-named") {
+        lines.push("Un nom qui ressemble a un secret (KEY, TOKEN, SECRET, PASSWORD, ...) ne se lit pas ainsi :");
+        lines.push("  sa presence se teste sans valeur :   Test-Path Env:<NOM>");
+      }
     }
     return lines.join("\n") + "\n";
   }

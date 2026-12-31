@@ -3439,3 +3439,122 @@ d'ai-01, `sort .env` compté sous Bash, où il lit). **Aucun** changement d'outi
 verdict.
 
 **Suite.** 4 139 assertions, ALL GREEN.
+
+## L'environnement utilisateur (registre) et l'environnement du processus (#5912)
+
+Mesure du 28/12 (issue #5912) : les huit formes de l'issue passaient — `Get-ItemProperty
+HKCU:\Environment`, `Get-ItemProperty -Path 'HKCU:\Environment'`, `gci HKCU:\ | % { Get-ItemProperty
+$_.PSPath }`, `reg query HKCU\Environment`, `[Environment]::GetEnvironmentVariables('User')`,
+`Get-ChildItem Env:`, et sous Bash `env`, `printenv`. La garde refusait les fichiers de clés depuis
+#5047, pas l'environnement : il vit aussi dans le registre (`HKCU:\Environment` pour l'utilisateur,
+`HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` pour la machine) et, pour le
+processus, derrière le lecteur `Env:` et les programmes `env`/`printenv`.
+
+### Ce que chaque forme rend vraiment (mesure, PowerShell 5.1.26100 et pwsh 7)
+
+Mesuré le 31/12 sur ce siège, clé synthétique `HKCU:\Software\rx5912-probe-5912` avec une valeur
+sentinelle (clé supprimée après) et `$env:RX5912_TESTVAR` en processus ; les deux moteurs rendent le
+même verdict.
+
+| Forme | Ce qui sort | Verdict |
+|---|---|---|
+| `Get-ItemProperty <clé>` / `-Path <clé>` / `gp <clé>` | **toutes les valeurs** | **refus** (`env-registry`) |
+| `Get-Item <clé>` / `gi <clé>` | **toutes les valeurs** (le fournisseur expose les valeurs comme propriétés de l'objet clé) | **refus** (`env-registry`) |
+| `Get-ChildItem <clé>` / `gci <clé>` | rien (la clé n'a pas de sous-clé) | passe |
+| `Get-ItemProperty <clé> -Name <NOM>`, `Get-ItemPropertyValue <clé> -Name <NOM>` | une valeur | passe si le nom est sans secret ; `env-named` sinon |
+| `(Get-ItemProperty <clé>).PSObject.Properties.Name` | les **noms** seuls | passe |
+| `(Get-ItemProperty <clé>).PSObject.Properties \| Select-Object -ExpandProperty Name` | les **noms** seuls | passe |
+| `Get-ChildItem Env:` / `gci Env:` / `dir Env:` / `ls Env:` / `Get-Item Env:` | **tout** l'environnement du processus | **refus** (`env-process`) |
+| `Get-ChildItem Env: -Name` / `gci Env: -Name` | les **noms** seuls | passe |
+| `Get-Item Env:<NOM>` / `Get-ChildItem Env:<NOM>` | **une valeur** | passe si nom sans secret ; `env-named` sinon |
+| `Get-ItemProperty Env:` / `Get-ItemProperty Env: -Name X` | rien (0 caractère mesuré) | passe |
+| `[Environment]::GetEnvironmentVariables(...)` | **tout** | **refus** (`env-process`) |
+| `[Environment]::GetEnvironmentVariable('<NOM>')` | une valeur | passe si nom sans secret ; `env-named` sinon |
+| `$env:<NOM>` | une valeur | passe si nom sans secret ; `env-named` sinon ; une **affectation** `$env:X = …` passe |
+| `gc Env:<NOM>` / `Get-Content Env:<NOM>` / `type` / `cat` | **la valeur** de la variable (mesuré : sentinelle rendue) | passe si nom sans secret ; `env-named` sinon |
+| `gc Env:*` / `gc Env:RX*` | les valeurs des variables qui correspondent | **refus** (`env-process`) |
+| `gc Env:` / `gc <clé de registre>` | erreur (« chemin invalide » / `IContentCmdletProvider` non implémenté) | passe |
+| `reg query <clé>` | **toutes les valeurs** | **refus** (`env-registry`) |
+| `reg query <clé> /v <NOM>` | une valeur | passe si nom sans secret ; `env-named` sinon |
+| `reg query <clé> /ve` | la valeur par défaut | passe |
+| `reg query <clé> /s` ou `/f` | des valeurs | **refus** (`env-registry`) |
+| `reg query HKCU:\ /s` (ancêtre) | les valeurs des sous-clés, dont `Environment` | **refus** ; sans `/s` ni `/f` : passe |
+| `env` / `printenv` nus | **tout** l'environnement du processus | **refus** (`env-process`) |
+| `env \| cut -s -d= -f1`, `printenv \| cut -s -d= -f1` | les **noms** seuls | passe |
+| `printenv <NOM>` | une valeur | passe si nom sans secret ; `env-named` sinon |
+| `env <commande>` (`env -u HOME echo hi`, `env -i echo hi`, `/usr/bin/env echo hi`, `env FOO=1 printenv ORGAN_ENV_FILE`) | une commande, pas un vidage | passe |
+
+Sous Bash, `reg query HKCU\Environment` **non cité** n'est pas une lecture : bash consomme
+l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme réelle est citée,
+`reg query 'HKCU\Environment'` — refusée. Le corpus de test garde la forme non citée comme passe.
+
+### La règle
+
+- **Un affichage de toutes les valeurs** est refusé ; **une lecture nommée** dont le nom ne ressemble
+  pas à un secret passe (l'organe de #4901 lit `ORGAN_ENV_FILE`) ; **une forme qui ne donne que les
+  noms** passe.
+- **Nom de secret** : un mot entier `KEY`, `KEYS`, `TOKEN`, `TOKENS`, `SECRET`, `SECRETS`,
+  `PASSWORD`, `PASSWORDS`, `PASSWD`, `CREDENTIAL`, `CREDENTIALS`, `AUTH`, `COOKIE`, `COOKIES`,
+  `SIGNATURE`, ou un mot qui se termine par l'un d'eux (`APIKEY`, `MYTOKEN`). `ORGAN_ENV_FILE`,
+  `USERPROFILE`, `PATH`, `APPDATA`, `COMSPEC` restent bénins. Un tel nom est refusé **même en
+  lecture nommée** (`$env:<NOM>`, `-Name <NOM>`, `printenv <NOM>`, `/v <NOM>`, `gc Env:<NOM>`) ;
+  le motif de refus donne la forme de présence (`Test-Path Env:<NOM>`).
+- **Opérateur dynamique sur le registre** (`gci HKCU:\ | % { Get-ItemProperty $_.PSPath }`) : refusé
+  quand un jeton du texte est la clé d'environnement ou un **ancêtre** sans joker (`HKCU:`,
+  `HKCU:\`, `HKLM:\SYSTEM\…\Session Manager`). Une énumération d'une autre branche
+  (`Get-ChildItem HKLM:\Software\…\Uninstall | ForEach-Object { Get-ItemProperty $_.PSPath }`,
+  ordinaire) reste un passe.
+- **Nom dynamique sur `Env:`** (`gc Env:$n`, `Get-Item Env:$n`) : refusé (`env-process`) — on ne
+  sait pas ce qui est lu.
+- Le **motif de refus** nomme la famille (`l'environnement utilisateur du registre
+  (HKCU:\Environment)`, `l'environnement du processus (Env:, env, printenv)`, `variable
+  d'environnement au nom ressemblant a un secret`) et donne les formes sures : les noms seuls
+  (`(Get-ItemProperty HKCU:\Environment).PSObject.Properties.Name`, `Get-ChildItem Env: -Name`,
+  `env | cut -s -d= -f1`), une variable au nom sans secret (`-Name <NOM>`, `printenv <NOM>`,
+  `$env:<NOM>`). Il ne recopie ni la valeur ni le nom tapé.
+
+### Où vit le code
+
+`scanEnvDump(text, tool, d)` dans `scripts/hooks/guard-credential-read.js`, appelé par
+`scanCommandText` après `scanDotNetReads` : `scanPsEnvText` (outil PowerShell seulement :
+`$env:`, `[Environment]::Get…`, verbes d'objet — lexer PowerShell, antislash littéral),
+`scanRegQuery` (Bash via `bashWords`/`dockerStages`, PowerShell via `psWordItems`),
+`scanHostEnvProgram` (`env`/`printenv` nus, Bash, avec relecture des substitutions comme
+`scanContainerEnv`). Trois familles de hits : `env-registry`, `env-process`, `env-named`.
+
+### Limites déclarées
+
+- **`cmd /c reg query …`** : non couvert (le `reg` y est argument de `cmd`, pas en position de
+  commande) ; forme peu usuelle depuis PowerShell ou Bash.
+- **Variables lues par un autre outil** (`wmic`, `python -c "import os; print(os.environ)"`,
+  `[IO.File]::ReadAllText($env:X)`) : hors périmètre de ce volet — la garde ne voit que le
+  vocabulaire mesuré ici.
+- **Sous l'outil Bash**, `$GITHUB_TOKEN` / `${GITHUB_TOKEN}` ne sont pas lus (non mesuré comme
+  affichage) ; seul le side Bash de l'issue (`env`, `printenv`, `reg query`) est couvert.
+- Le refus de `Get-ItemPropertyValue <clé>` **sans** `-Name` (qui échoue en vrai, paramètre
+  obligatoire) est un fail-closed assumé.
+
+### Mesures de validation (31/12)
+
+- **Corpus étendu** `rx5912-extended.js` (processus réels, 101 formes attendues D/P) : **101/101
+  conformes** — les six formes PowerShell et les huit formes Bash de l'issue refusées, les formes
+  sûres et le voisinage (`env -u HOME echo hi`, `env -i echo hi`, `/usr/bin/env echo hi`, `go env`)
+  passent ; `cat .env` reste refusé (famille `.env`).
+- **Différentiel sur le corpus de la revue #5331** (192 formes, `5331-replay.js` sur la garde de
+  `wt/5331-guard` `3170fed9` contre la garde corrigée) : **0 changement de verdict**, 0 changement
+  d'outil. Un premier passage refusait `E=/usr/bin/env; $E cat .env` (T-029) : l'affectation était
+  prise pour le programme — corrigé (un mot `NOM=…` n'est jamais le programme).
+- **Temps de réponse** (vrai hook, mesure du 31/12) : la première version rendait le scan des verbes
+  quadratique — les charges déjà chronométrées de la suite l'ont montré : `#5486` 2000 `Get-Content
+  x.txt` cités (92 Ko) 9 662 ms (base 1 041), `#5536` 106 Ko 7 208 ms (base 690), S5591T02 10 000 `gc`
+  collés 51 932 ms (base 728, timeout à 30 s). Cause : chaque région d'appel courait jusqu'à la fin
+  du texte et chaque verbe relisait tous les mots. Corrigé par un **budget de lecture** (4 × la
+  taille du texte + 64 Ko de régions) au-delà duquel les verbes restants partagent un seul résumé
+  de mots (du verbe courant à la fin du texte — un sur-ensemble, fail-closed ; la projection « noms
+  seuls » y est refusée), par un test collant (`y`) pour `.PSObject…Name` et pour l'affectation
+  `$env:X =`, et par le calcul unique de `envRegistryReachable`. Après correctif : 601 ms, 387 ms,
+  427 ms — verdicts inchangés (0), 101/101 et différentiel 192 formes à 0.
+
+
+
+**Suite.** 4 243 assertions, ALL GREEN (4 139 avant ce volet, + 104 assertions #5912).

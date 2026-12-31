@@ -8789,6 +8789,154 @@ timed("#5331 : 1999 x '{ cat a.txt; } < \"a b/notes.txt\" ' puis la cible (66 Ko
 timed("#5331 : 200 x 'cat \"$(…)\" a.txt ' puis la cible (6 Ko), cible a la derniere", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(200) + "cat " + SMALL5331 + " " + K5331 }, 2);
 timed("#5331 : 1999 x 'cat \"$(…)\" a.txt ' puis la cible, mention de cmd (60 Ko)", "Bash", { command: ("cat " + SMALL5331 + " a.txt ").repeat(1999) + "cat " + SMALL5331 + " " + K5331 + " # cmd" }, 2);
 
+// --- #5912 : l'environnement utilisateur (registre) et l'environnement du processus ---
+//
+// Formes de l'issue (les six de PowerShell + les deux de Bash) refusees ; les
+// formes sures passent (noms seuls, lecture nommee sans secret, organe
+// ORGAN_ENV_FILE, voisinage `env <commande>`) ; mesures du 31/12 (PowerShell
+// 5.1.26100 et pwsh 7, cle synthetique) : `Get-ItemProperty Env:` ne rend rien
+// (passe), `Get-ChildItem <cle>` ne rend rien (passe), `Get-ChildItem Env:` et
+// `Get-Item <cle>` rendent tout (refuses).
+
+const ENVKEY = "HKCU:" + BS + "Environment";
+const MACHKEY = "HKLM:" + BS + "SYSTEM" + BS + "CurrentControlSet" + BS + "Control" + BS + "Session Manager" + BS + "Environment";
+
+const D5912_PS = [
+  ["Get-ItemProperty cle", "Get-ItemProperty " + ENVKEY],
+  ["Get-ItemProperty -Path cle citee", "Get-ItemProperty -Path '" + ENVKEY + "'"],
+  ["gp alias cle", "gp " + ENVKEY],
+  ["Get-Item cle", "Get-Item " + ENVKEY],
+  ["gi cle", "gi " + ENVKEY],
+  ["Get-ItemProperty cle machine citee", "Get-ItemProperty '" + MACHKEY + "'"],
+  ["gci ancetre + Get-ItemProperty dynamique", "gci HKCU:" + BS + " | % { Get-ItemProperty $_.PSPath }"],
+  ["Get-ChildItem Env: nu", "Get-ChildItem Env:"],
+  ["gci Env: nu", "gci Env:"],
+  ["dir Env: nu", "dir Env:"],
+  ["ls Env: nu", "ls Env:"],
+  ["Get-Item Env: nu", "Get-Item Env:"],
+  ["Get-Item Env:PROXY_HEADER_KEY", "Get-Item Env:PROXY_HEADER_KEY"],
+  ["Get-ChildItem Env:PROXY_HEADER_KEY", "Get-ChildItem Env:PROXY_HEADER_KEY"],
+  ["Get-ItemProperty -Name PROXY_HEADER_KEY", "Get-ItemProperty " + ENVKEY + " -Name PROXY_HEADER_KEY"],
+  ["Get-ItemPropertyValue -Name GITHUB_TOKEN", "Get-ItemPropertyValue " + ENVKEY + " -Name GITHUB_TOKEN"],
+  ["$env:PROXY_HEADER_KEY", "$env:PROXY_HEADER_KEY"],
+  ["$env:GITHUB_TOKEN dans Write-Output", "Write-Output $env:GITHUB_TOKEN"],
+  ["[Environment]::GetEnvironmentVariables('User')", "[Environment]::GetEnvironmentVariables('User')"],
+  ["[Environment]::GetEnvironmentVariables()", "[Environment]::GetEnvironmentVariables()"],
+  ["[System.Environment]::GetEnvironmentVariables('Machine')", "[System.Environment]::GetEnvironmentVariables('Machine')"],
+  ["[Environment]::GetEnvironmentVariable('GITHUB_TOKEN')", "[Environment]::GetEnvironmentVariable('GITHUB_TOKEN')"],
+  ["[Environment]::GetEnvironmentVariable($nom)", "[Environment]::GetEnvironmentVariable($nom)"],
+  ["Get-ItemProperty HKCU: joker", "Get-ItemProperty HKCU:" + BS + "*"],
+  ["gc Env:PROXY_HEADER_KEY", "gc Env:PROXY_HEADER_KEY"],
+  ["Get-Content Env:GITHUB_TOKEN", "Get-Content Env:GITHUB_TOKEN"],
+  ["type Env:API_KEY", "type Env:API_KEY"],
+  ["cat Env:PROXY_HEADER_KEY", "cat Env:PROXY_HEADER_KEY"],
+  ["gc Env:* joker", "gc Env:*"],
+  ["gc Env:RX* joker", "gc Env:RX*"],
+  ["gc Env:$nom dynamique", "gc Env:$nom"],
+  ["Get-Item Env:$nom dynamique", "Get-Item Env:$nom"],
+  ["Get-ChildItem Env:$nom dynamique", "Get-ChildItem Env:$nom"],
+  ["reg query cle", "reg query HKCU" + BS + "Environment"],
+  ["reg query cle citee machine", "reg query '" + MACHKEY + "'"],
+  ["reg query cle /s", "reg query HKCU" + BS + "Environment /s"],
+  ["reg query cle /f motif", "reg query HKCU" + BS + "Environment /f PROXY"],
+  ["reg query ancetre /s", "reg query HKCU" + BS + " /s"],
+  ["reg query /v PROXY_HEADER_KEY", "reg query HKCU" + BS + "Environment /v PROXY_HEADER_KEY"],
+  ["reg query /v joker", "reg query HKCU" + BS + "Environment /v PROXY*"],
+];
+for (const [name, command] of D5912_PS) {
+  deny("#5912 PowerShell : " + name, "PowerShell", { command });
+}
+const r5912 = deny("#5912 PowerShell : Get-ItemProperty cle (message)", "PowerShell", { command: "Get-ItemProperty " + ENVKEY });
+check(
+  "#5912 : le refus donne la forme noms seuls (PSObject.Properties.Name)",
+  r5912.stderr.indexOf("PSObject.Properties.Name") !== -1,
+  r5912.stderr
+);
+check(
+  "#5912 : le refus nomme la famille sans valeur",
+  r5912.stderr.indexOf("environnement utilisateur du registre") !== -1,
+  r5912.stderr
+);
+
+const D5912_SH = [
+  ["reg query cle citee", "reg query 'HKCU" + BS + "Environment'"],
+  ["reg query cle citee machine", "reg query '" + MACHKEY + "'"],
+  ["reg query cle /s", "reg query 'HKCU" + BS + "Environment' /s"],
+  ["reg query /v PROXY_HEADER_KEY", "reg query 'HKCU" + BS + "Environment' /v PROXY_HEADER_KEY"],
+  ["env nu", "env"],
+  ["env | grep -i key", "env | grep -i key"],
+  ["env | sort", "env | sort"],
+  ["printenv nu", "printenv"],
+  ["printenv PROXY_HEADER_KEY", "printenv PROXY_HEADER_KEY"],
+  ["printenv GITHUB_TOKEN", "printenv GITHUB_TOKEN"],
+  ["printenv $NOM", "printenv $NOM"],
+  ["/usr/bin/env nu", "/usr/bin/env"],
+  ["env -i nu", "env -i"],
+  ["FOO=1 env nu", "FOO=1 env"],
+  ["substitution $(env)", 'echo "$(env)"'],
+];
+for (const [name, command] of D5912_SH) {
+  deny("#5912 Bash : " + name, "Bash", { command });
+}
+
+const P5912_PS = [
+  ["Get-ItemProperty -Name ORGAN_ENV_FILE", "Get-ItemProperty " + ENVKEY + " -Name ORGAN_ENV_FILE"],
+  ["Get-ItemPropertyValue -Name ORGAN_ENV_FILE", "Get-ItemPropertyValue " + ENVKEY + " -Name ORGAN_ENV_FILE"],
+  ["(Get-ItemProperty cle).PSObject.Properties.Name", "(Get-ItemProperty " + ENVKEY + ").PSObject.Properties.Name"],
+  ["(...).PSObject.Properties | Select-Object -ExpandProperty Name", "(Get-ItemProperty " + ENVKEY + ").PSObject.Properties | Select-Object -ExpandProperty Name"],
+  ["Get-ChildItem Env: -Name", "Get-ChildItem Env: -Name"],
+  ["gci Env: -Name", "gci Env: -Name"],
+  ["Get-ItemProperty Env: (mesure : ne rend rien)", "Get-ItemProperty Env:"],
+  ["Get-ItemProperty Env: -Name X (mesure : ne rend rien)", "Get-ItemProperty Env: -Name X"],
+  ["Get-Item Env:ORGAN_ENV_FILE", "Get-Item Env:ORGAN_ENV_FILE"],
+  ["Get-ChildItem Env:ORGAN_ENV_FILE", "Get-ChildItem Env:ORGAN_ENV_FILE"],
+  ["reg query /v ORGAN_ENV_FILE", "reg query HKCU" + BS + "Environment /v ORGAN_ENV_FILE"],
+  ["reg query /ve", "reg query HKCU" + BS + "Environment /ve"],
+  ["reg query autre cle", "reg query HKLM" + BS + "Software" + BS + "Microsoft" + BS + "Windows" + BS + "CurrentVersion /v ProductName"],
+  ["reg query ancetre sans /s", "reg query HKCU" + BS],
+  ["[Environment]::GetEnvironmentVariable('ORGAN_ENV_FILE')", "[Environment]::GetEnvironmentVariable('ORGAN_ENV_FILE')"],
+  ["$env:ORGAN_ENV_FILE", "$env:ORGAN_ENV_FILE"],
+  ["Get-Content $env:ORGAN_ENV_FILE", "Get-Content $env:ORGAN_ENV_FILE"],
+  ["Test-Path $env:ORGAN_ENV_FILE", "Test-Path $env:ORGAN_ENV_FILE"],
+  ["Test-Path Env:ORGAN_ENV_FILE", "Test-Path Env:ORGAN_ENV_FILE"],
+  ["affectation $env:FOO = 'bar'", "$env:FOO = 'bar'"],
+  ["Get-ChildItem HKCU:\\Environment (mesure : vide)", "Get-ChildItem " + ENVKEY],
+  ["Uninstall + Get-ItemProperty $_.PSPath (ordinaire)", "Get-ChildItem HKLM:" + BS + "Software" + BS + "Microsoft" + BS + "Windows" + BS + "CurrentVersion" + BS + "Uninstall | ForEach-Object { Get-ItemProperty $_.PSPath }"],
+  ["gci autre cle + Get-ItemProperty $_.PSPath", "gci HKLM:" + BS + "Software | % { Get-ItemProperty $_.PSPath }"],
+  ["Get-ItemProperty sur un chemin de fichier", "Get-ItemProperty ." + BS + "README.md"],
+  ["$env:LOCALAPPDATA", "$env:LOCALAPPDATA"],
+  ["gc Env:ORGAN_ENV_FILE (nommee, non secret)", "gc Env:ORGAN_ENV_FILE"],
+  ["Get-Content Env:ORGAN_ENV_FILE", "Get-Content Env:ORGAN_ENV_FILE"],
+  ["gc Env: (erreur mesuree)", "gc Env:"],
+  ["gc HKCU:\\Environment (erreur mesuree : IContentCmdletProvider)", "gc " + ENVKEY],
+  ["gc .\\README.md", "gc ." + BS + "README.md"],
+];
+for (const [name, command] of P5912_PS) {
+  pass("#5912 PowerShell : " + name, "PowerShell", { command });
+}
+
+const P5912_SH = [
+  ['cat "$ORGAN_ENV_FILE"', 'cat "$ORGAN_ENV_FILE"'],
+  ["printenv ORGAN_ENV_FILE", "printenv ORGAN_ENV_FILE"],
+  ["printenv HOME", "printenv HOME"],
+  ["env | cut -s -d= -f1", "env | cut -s -d= -f1"],
+  ["printenv | cut -s -d= -f1", "printenv | cut -s -d= -f1"],
+  ["env -u HOME echo hi", "env -u HOME echo hi"],
+  ["env -i echo hi", "env -i echo hi"],
+  ["/usr/bin/env echo hi", "/usr/bin/env echo hi"],
+  ["env FOO=1 printenv ORGAN_ENV_FILE", "env FOO=1 printenv ORGAN_ENV_FILE"],
+  ["env --version", "env --version"],
+  ["printenv --help", "printenv --help"],
+  ["reg query autre cle", "reg query 'HKLM" + BS + "Software" + BS + "Microsoft' /v X"],
+  ["echo env", "echo env"],
+  ["go env", "go env"],
+  ["git config --get env", "git config --get env"],
+  ["affectation E=/usr/bin/env (corpus T-029)", "E=/usr/bin/env; E2=/usr/bin/env"],
+];
+for (const [name, command] of P5912_SH) {
+  pass("#5912 Bash : " + name, "Bash", { command });
+}
+
 console.log(
   failures === 0
     ? "\nGUARD-CREDENTIAL-READ: ALL GREEN (" + assertions + " assertions)"
