@@ -4634,7 +4634,9 @@ function psRegionSource(text, w, list, tainted, sources) {
 // (un puits, un transporteur, un interprete ou un shell, `-PassThru`, un
 // autre `Invoke-*`) : l'expression imbriquee qui afficherait la valeur reste
 // refusee ; (3) la commande n'est pas definie dans le texte (une fonction, un
-// alias) ; (4) CHAQUE valeur suivie de l'appel est un argument de `-Headers`
+// alias), et le texte ne nomme rien de ce qui rend la REQUETE a partir de la
+// reponse (`psOutputRevealsRequest`) ; (4) CHAQUE valeur suivie de l'appel est
+// un argument de `-Headers`
 // -- dans l'URL (`-Uri "…?t=$tok"`) ou le corps, elle reste suivie : la
 // reponse rend l'URL demandee.
 const PS_OUTPUT_REQUEST_CMDS = new Set(["invoke-webrequest", "invoke-restmethod", "iwr", "irm"]);
@@ -4658,6 +4660,30 @@ function psDefinesCommand(text, name) {
     "(?:^|[\\s;|({}])(?:(?:function|filter|workflow|configuration)\\s+" + name +
     "(?![A-Za-z0-9_-])|(?:set-alias|new-alias|sal|nal)\\s+(?:-name\\s+)?" + name +
     "(?![A-Za-z0-9_-]))", "i").test(text);
+}
+
+// La reponse de PowerShell 7 PORTE la requete, en-tetes compris (mesure sous
+// 7.6.11, jeton synthetique, 31/12) : `$r` seul et `$r | Format-List *` ne les
+// rendent pas, mais `$r.BaseResponse`, sa `.RequestMessage`, le `TargetObject`
+// d'une erreur, un serialiseur profond de `$r` et `$DebugPreference` les
+// ecrivent. Et `Set-Item function:iwr` / `New-Item alias:iwr` redefinissent la
+// commande. Le texte qui nomme l'un d'eux garde le suivi de valeur.
+const PS_OUTPUT_REVEALS_RE =
+  /\b(?:baseresponse|requestmessage|targetobject|debugpreference)\b|(?:^|\s)-de(?:b(?:ug?)?)?\b|\b(?:function|alias):/i;
+const PS_OUTPUT_SERIALIZER_RE = /\b(?:convertto-(?:json|xml|clixml)|export-clixml|format-custom|fc)\b/i;
+function psOutputRevealsRequest(text, w, list, state) {
+  if (PS_OUTPUT_REVEALS_RE.test(text)) return true;
+  for (const o of list) {
+    if (o.key !== w.key || o.isWrite || o.inSingle) continue;
+    if (text[o.end] === "." || text[o.end] === "[") continue;   // un membre : `$r.Content`
+    state.out += 1;
+    if (state.out > PS_OUTPUT_MAX_JUDGE) return true;           // fail-closed au-dela
+    const end = psValueRegionEnd(text, o.end);
+    if (end < 0) return true;
+    const from = Math.max(text.lastIndexOf(";", o.at), text.lastIndexOf("\n", o.at)) + 1;
+    if (PS_OUTPUT_SERIALIZER_RE.test(text.slice(from, end))) return true;
+  }
+  return false;
 }
 
 // Le parametre qui precede une position dans un appel -- le dernier `-Nom` lu
@@ -4711,6 +4737,7 @@ function psOutputIsHeadersOnly(text, w, list, tainted, sources, state) {
     if (psOutputRiskWord(wm[0])) return false;
   }
   if (psDefinesCommand(text, nm[0])) return false;
+  if (psOutputRevealsRequest(text, w, list, state)) return false;
   let seen = false;
   for (const s of sources) {
     if (s.at < i) continue;

@@ -3729,6 +3729,14 @@ ne doit pas être redéfinie dans le texte (une fonction, un alias), et **chaque
 une expression imbriquée (`"$(Write-Output $tok)"`), ou après un transporteur (`| Select-Object`) reste
 suivi : la réponse rend l'URL demandée.
 
+**La réponse porte quand même la requête sous PowerShell 7** (mesuré par ai-01 sous 7.6.11 le 31/12,
+jeton synthétique, serveur local ; 5.1 : aucune de ces formes) : `$r` seul et `$r | Format-List *` ne
+rendent pas l'en-tête, mais `$r.BaseResponse`, son `.RequestMessage`, le `TargetObject` d'une erreur,
+`$r | ConvertTo-Json -Depth 4`, `$r | Format-Custom` et `$DebugPreference = 'Continue'` l'affichent. Un
+texte qui nomme l'un d'eux garde le suivi de valeur, comme un texte qui redéfinit la commande par
+`function:` ou `alias:` (`psOutputRevealsRequest`). Un membre sérialisé (`$r.Content | …`) passe.
+`-Debug` est refusé par prudence : la mesure en non interactif n'a rien affiché.
+
 **Mesures (31/12, cette branche).** Différentiel sur le corpus réel (17 830 textes, deux groupes :
 7 622 fidèles / 10 208 élidés) : **0 refus nouveau**, **1 refus levé** (une commande `Bash` qui embarque
 un PowerShell — forme 2). Sondes canoniques (14 batteries, 793 formes) : trois verdicts changent par
@@ -3737,4 +3745,4 @@ rapport à la garde d'avant le correctif, tous de la forme 3 (`.Length` : refus 
 `rx5912-extended.js` (processus réels) : **101/101**. Batterie des formes (82 cas, attendus
 explicites) : **0 écart** sur cette branche ; 26 sur la garde de `main` `2d57753d` (les faux refus).
 
-**Suite.** 4 573 assertions, ALL GREEN (4 543 sur `main` `2d57753d`, + 30).
+**Suite.** 4 583 assertions, ALL GREEN (4 543 sur `main` `2d57753d`, + 40).
