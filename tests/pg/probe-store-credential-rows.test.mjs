@@ -21,7 +21,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   MIN_VALUE_LENGTH, ROW_FORM, VALUE_COLUMNS, boxVerdict, classifyRows, liveHashOf,
-  liveValueSpellings, logSafety, measureWholeValue, readabilitySql, valueCountSql,
+  isLoopbackUrl, liveValueSpellings, logSafety, measureWholeValue, readabilitySql, valueCountSql,
 } from '../../scripts/pg/probe-store-credential-rows.mjs';
 
 const PROBE = fileURLToPath(new URL('../../scripts/pg/probe-store-credential-rows.mjs', import.meta.url));
@@ -154,6 +154,9 @@ test('liveValueSpellings: decoded first, then the URL spellings when they differ
   // The strict RFC 3986 spelling joins when encodeURIComponent leaves a character alone.
   const strict = liveValueSpellings(`postgres://alice:${LONG_SECRET}!x@db.example.internal/store`);
   assert.deepEqual(strict, [`${LONG_SECRET}!x`, `${LONG_SECRET}%21x`]);
+  // The JSON spelling joins when JSON escapes a character: tool_calls is JSON.
+  const quoted = liveValueSpellings(`postgres://alice:${LONG_SECRET}%22x@db.example.internal/store`);
+  assert.deepEqual(quoted, [`${LONG_SECRET}"x`, `${LONG_SECRET}%22x`, `${LONG_SECRET}\\"x`]);
   // Under the floor the count would mean nothing: unmeasured, not a number.
   assert.equal(liveValueSpellings(`postgres://alice:${'x'.repeat(MIN_VALUE_LENGTH - 1)}@h/db`), null);
   assert.equal(liveValueSpellings(`postgres://alice:${'x'.repeat(MIN_VALUE_LENGTH)}@h/db`).length, 1);
@@ -176,11 +179,11 @@ test('logSafety: the bound parameter must be unable to reach the server log', ()
   assert.equal(logSafety({ log_statement: 'none', log_min_duration_statement: '0', log_parameter_max_length: '-1', log_parameter_max_length_on_error: '0' }).safe, false);
   // log_parameter_max_length = 0 closes the normal door…
   assert.equal(logSafety({ log_statement: 'all', log_min_duration_statement: '-1', log_min_error_statement: 'error', log_parameter_max_length: '0', log_parameter_max_length_on_error: '0' }).safe, true);
-  // …but not the error door, which PG 18 governs separately.
+  // …but not the error door, which has its own setting.
   const errorLeak = logSafety({ log_statement: 'none', log_min_duration_statement: '-1', log_min_error_statement: 'error', log_parameter_max_length: '0', log_parameter_max_length_on_error: '-1' });
   assert.equal(errorLeak.safe, false);
   assert.match(errorLeak.reasons.join(' '), /log_parameter_max_length_on_error/);
-  // A server without the PG 18 GUC falls back to log_parameter_max_length.
+  // A server that does not list that setting falls back to log_parameter_max_length.
   const older = { log_statement: 'none', log_min_duration_statement: '-1', log_min_error_statement: 'error' };
   assert.equal(logSafety({ ...older, log_parameter_max_length: '0' }).safe, true);
   assert.equal(logSafety({ ...older, log_parameter_max_length: '-1' }).safe, false);
@@ -189,6 +192,14 @@ test('logSafety: the bound parameter must be unable to reach the server log', ()
   // Unknown settings are unknown, and unknown is not safe.
   assert.equal(logSafety({}).safe, false);
   assert.equal(logSafety({ log_statement: 'none', log_min_duration_statement: '-1', log_min_error_statement: 'error', log_parameter_max_length: '-1', log_parameter_max_length_on_error: '0', log_statement_bogus: 'x' }).safe, true);
+  // The sampled logs and auto_explain are doors too (PG 13+, and when loaded).
+  const base = { log_statement: 'none', log_min_duration_statement: '-1', log_min_error_statement: 'error', log_parameter_max_length: '-1', log_parameter_max_length_on_error: '0' };
+  assert.equal(logSafety({ ...base, log_min_duration_sample: '-1', log_transaction_sample_rate: '0' }).safe, true);
+  assert.equal(logSafety({ ...base, log_min_duration_sample: '100' }).safe, false);
+  assert.equal(logSafety({ ...base, log_transaction_sample_rate: '0.01' }).safe, false);
+  assert.equal(logSafety({ ...base, 'auto_explain.log_min_duration': '-1', 'auto_explain.log_parameter_max_length': '-1' }).safe, true);
+  assert.equal(logSafety({ ...base, 'auto_explain.log_min_duration': '5000', 'auto_explain.log_parameter_max_length': '-1' }).safe, false);
+  assert.equal(logSafety({ ...base, 'auto_explain.log_min_duration': '5000', 'auto_explain.log_parameter_max_length': '0' }).safe, true);
   // `ddl` and `mod` do not log a SELECT.
   assert.equal(logSafety({ log_statement: 'mod', log_min_duration_statement: '-1', log_min_error_statement: 'error', log_parameter_max_length: '-1', log_parameter_max_length_on_error: '0' }).safe, true);
 });
@@ -226,6 +237,7 @@ function recordingPool(answer) {
     async query(sql, params) {
       calls.push({ sql: String(sql), params });
       if (/\bpg_settings\b/.test(String(sql))) return { rows: answer.settings ?? SETTINGS_SAFE };
+      if (/\bpg_stat_ssl\b/.test(String(sql))) return { rows: 'ssl' in answer ? answer.ssl : [{ ssl: true }] };
       if (/\blength\(/.test(String(sql))) {
         if (answer.refuse) throw Object.assign(new Error('refused'), { code: answer.refuse });
         return { rows: [{ n: 1 }] };
@@ -251,6 +263,26 @@ test('measureWholeValue: refuses to bind the value when the server could log it'
   assert.equal(pool.calls.length, 1);
   assert.equal(pool.calls[0].params, undefined);
   assert.equal(JSON.stringify(pool.calls).includes(LONG_SECRET), false);
+});
+
+test('measureWholeValue: a remote link without TLS never receives the value; loopback needs no proof', async () => {
+  for (const ssl of [[{ ssl: false }], [], [{ ssl: null }]]) {
+    const pool = recordingPool({ ssl });
+    const out = await measureWholeValue(pool, LIVE_LONG);
+    assert.equal(out.measured, false);
+    assert.equal(out.safe, false);
+    assert.match(out.reasons.join(' '), /sans TLS/);
+    assert.equal(pool.calls.some((c) => Array.isArray(c.params)), false);
+    assert.equal(JSON.stringify(pool.calls).includes(LONG_SECRET), false);
+  }
+  const local = recordingPool({ ssl: [{ ssl: false }] });
+  assert.equal((await measureWholeValue(local, `postgres://alice:${LONG_SECRET}@127.0.0.1:5433/store`)).measured, true);
+  assert.equal(local.calls.some((c) => /pg_stat_ssl/.test(c.sql)), false);
+});
+
+test('isLoopbackUrl: loopback hosts only, and never when ?host= overrides the authority', () => {
+  for (const h of ['127.0.0.1:5433', 'localhost', '[::1]:5432']) assert.equal(isLoopbackUrl(`postgres://a:b@${h}/store`), true, h);
+  for (const u of [LIVE_LONG, 'postgres://a:b@127.0.0.1.example.com/store', 'postgres://a:b@localhost/store?host=db.example.internal', 'not a url', undefined]) assert.equal(isLoopbackUrl(u), false, String(u));
 });
 
 test('measureWholeValue: the value travels as a bound parameter, never in the SQL text', async () => {
@@ -315,6 +347,7 @@ exports.Pool = class {
       const settings = load(process.env.PROBE_SETTINGS) ?? {};
       return Promise.resolve({ rows: Object.entries(settings).map(([name, setting]) => ({ name, setting })) });
     }
+    if (/\\bpg_stat_ssl\\b/.test(text)) return Promise.resolve({ rows: [{ ssl: process.env.PROBE_SSL !== 'off' }] });
     const table = (/\\bFROM\\s+([a-z_]+)/i.exec(text) || [])[1];
     const all = load(process.env.PROBE_ROWS);
     const rowsOf = Array.isArray(all) ? all : ((all ?? {})[table] ?? []);
@@ -362,6 +395,7 @@ function runProbe(urlLine, rows, opts = {}) {
       env.PROBE_UNREADABLE = unreadable;
     }
     delete env.UNIFIED_STORE_PG_URL;
+    env.PROBE_SSL = opts.ssl ?? 'on';
     const run = spawnSync(process.execPath, [PROBE], { env, encoding: 'utf8' });
     return { status: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}` };
   } finally {
@@ -452,6 +486,14 @@ test('CLI: a server that could log the bound parameter is refused — no count a
   assert.match(run.out, /log_statement/);
   // The four columns are still named, each as unmeasured.
   for (const key of VALUE_COLUMNS.map((c) => c.key)) assert.match(run.out, new RegExp(`${key.replace('.', '\\.')}\\s+: NON mesuré`));
+  assert.equal(run.out.includes(LONG_SECRET), false);
+});
+
+test('CLI: a remote store without TLS is refused — exit 2, no count', () => {
+  const rows = { messages: [messageRow('live', `UNIFIED_STORE_PG_URL=${LIVE_LONG}`, { tool_calls: '{}' })] };
+  const run = runProbe(LIVE_LONG, rows, { ssl: 'off' });
+  assert.equal(run.status, 2);
+  assert.match(run.out, /messages\.content\s+: NON mesuré — liaison distante sans TLS/);
   assert.equal(run.out.includes(LONG_SECRET), false);
 });
 

@@ -37,9 +37,11 @@
  * `messages.content`, `messages.tool_calls`, `roosync_messages.body`,
  * `roosync_dashboard_messages.content`. The value travels as a BOUND PARAMETER
  * (`position($1::text in …)`), never inside the SQL text, and is never
- * printed, hashed or returned. Before binding it, the probe proves that the
- * server cannot write a bind parameter to its log; a column that cannot be
- * read, or that times out, is « unmeasured » — never 0.
+ * printed, hashed or returned. Before binding it, the probe proves two things:
+ * the server cannot write a bind parameter to its log, and the value does not
+ * cross a network in clear (loopback, or a TLS session). SCRAM never sends the
+ * password; a bound parameter does. A column that cannot be read, or that
+ * times out, is « unmeasured » — never 0.
  *
  * Usage (from a roo-extensions checkout):
  *   node scripts/pg/probe-store-credential-rows.mjs [--json out.json]
@@ -49,8 +51,8 @@
  * four whole-value counts could be read.
  * Exit 2 when the probe cannot measure (no URL, no driver, query refused, a
  * live URL without readable `user:password@`, a value too short to be a
- * credential, a server that could log the bound parameter, or any of the four
- * columns unreadable) — "unmeasured", never "0 rows", never TENU. Importing
+ * credential, a server that could log the bound parameter, a remote link
+ * without TLS, or any of the four columns unreadable) — "unmeasured", never "0 rows", never TENU. Importing
  * the module runs nothing: the pure exports are what
  * tests/pg/probe-store-credential-rows.test.mjs pins.
  */
@@ -175,8 +177,8 @@ const encodeStrictly = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => `
 
 /**
  * The whole password value of the live URL, in every spelling a row may carry
- * it: decoded first, then the spelling written in the URL and the strict
- * URL-encoded form when they differ. null when there is no readable password,
+ * it: decoded first, then the spelling written in the URL, the strict
+ * URL-encoded form and the JSON-escaped form when they differ. null when there is no readable password,
  * or when it is too short to be a credential — unmeasured, not 0.
  */
 export function liveValueSpellings(url) {
@@ -191,11 +193,14 @@ export function liveValueSpellings(url) {
   try { decoded = decodeURIComponent(written); } catch { decoded = written; }
   if (decoded.length < MIN_VALUE_LENGTH) return null;
   const spellings = [decoded];
-  for (const s of [written, encodeStrictly(decoded)]) if (!spellings.includes(s)) spellings.push(s);
+  for (const s of [written, encodeStrictly(decoded), JSON.stringify(decoded).slice(1, -1)]) if (!spellings.includes(s)) spellings.push(s);
   return spellings;
 }
 
-const LOG_SETTINGS = ['log_statement', 'log_min_duration_statement', 'log_min_error_statement', 'log_parameter_max_length', 'log_parameter_max_length_on_error'];
+const LOG_SETTINGS = [
+  'log_statement', 'log_min_duration_statement', 'log_min_error_statement', 'log_parameter_max_length', 'log_parameter_max_length_on_error',
+  'log_min_duration_sample', 'log_transaction_sample_rate', 'auto_explain.log_min_duration', 'auto_explain.log_parameter_max_length',
+];
 const LOG_SETTINGS_SQL = `SELECT name, setting FROM pg_settings WHERE name IN (${LOG_SETTINGS.map((n) => `'${n}'`).join(', ')})`;
 
 /** Read the server's logging GUCs; null for the ones the server does not have. */
@@ -212,13 +217,14 @@ const numberOf = (v) => {
 };
 
 /**
- * Can the server write a BIND PARAMETER to its log? Two doors: the normal
- * statement logs (`log_statement`, `log_min_duration_statement`, trimmed by
- * `log_parameter_max_length`) and the error logs (`log_min_error_statement`,
- * where PG 18 added `log_parameter_max_length_on_error`; before it the same
- * `log_parameter_max_length` governs both). The probe refuses to bind the
- * value unless BOTH are closed. A setting it cannot read is unknown, and
- * unknown is not safe.
+ * Can the server write a BIND PARAMETER to its log? Three doors: the normal
+ * statement logs (`log_statement`, `log_min_duration_statement` and the two
+ * sampled forms, trimmed by `log_parameter_max_length`), the error logs
+ * (`log_min_error_statement`, trimmed by `log_parameter_max_length_on_error`,
+ * both parameter settings since PG 13) and `auto_explain` when it is loaded.
+ * The probe refuses to bind the value unless ALL are closed. A base setting it
+ * cannot read is unknown, and unknown is not safe; a sampling or `auto_explain`
+ * setting the server does not list does not exist on it.
  */
 export function logSafety(settings) {
   const reasons = [];
@@ -233,6 +239,15 @@ export function logSafety(settings) {
   if ((statement === 'all' || (duration !== null && duration >= 0)) && maxLen !== 0) {
     reasons.push('log_statement / log_min_duration_statement peut journaliser une instruction et log_parameter_max_length ≠ 0');
   }
+  const sample = numberOf(settings?.log_min_duration_sample);
+  const txRate = numberOf(settings?.log_transaction_sample_rate);
+  if (((sample !== null && sample >= 0) || (txRate !== null && txRate > 0)) && maxLen !== 0) {
+    reasons.push('log_min_duration_sample / log_transaction_sample_rate peut journaliser une instruction et log_parameter_max_length ≠ 0');
+  }
+  const explain = numberOf(settings?.['auto_explain.log_min_duration']);
+  if (explain !== null && explain >= 0 && numberOf(settings?.['auto_explain.log_parameter_max_length']) !== 0) {
+    reasons.push('auto_explain peut journaliser une instruction avec ses paramètres');
+  }
   if (!SEVERITIES.includes(errorSeverity)) reasons.push('log_min_error_statement illisible sur ce serveur');
   const errorsLogged = SEVERITIES.indexOf(errorSeverity) <= SEVERITIES.indexOf('error');
   if (errorsLogged) {
@@ -245,6 +260,32 @@ export function logSafety(settings) {
     }
   }
   return { safe: reasons.length === 0, reasons };
+}
+
+/** Loopback host in the URL: the value never leaves the machine. */
+export function isLoopbackUrl(url) {
+  try {
+    const u = new URL(url);
+    // pg honours `?host=` over the authority: such a URL is not judged local.
+    return !u.searchParams.has('host') && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(u.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Does the bound value stay off a clear network link? True on loopback, else
+ * only when the SERVER says this very session is TLS. Anything else — a
+ * refusal, an empty answer — is unknown, and unknown is not safe.
+ */
+export async function linkIsPrivate(pool, url) {
+  if (isLoopbackUrl(url)) return true;
+  try {
+    const res = await pool.query('SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()');
+    return res.rows[0]?.ssl === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The count of one column: rows carrying the value, first and last date. */
@@ -274,7 +315,8 @@ const reasonOf = (err) => {
 /**
  * The four counts. A column that cannot be read, or that times out, is
  * unmeasured — never 0 — and the phase is unmeasured as a whole when the
- * value is missing, too short, or could be logged by the server.
+ * value is missing, too short, could be logged by the server, or would cross a
+ * network in clear.
  */
 export async function measureWholeValue(pool, url) {
   const out = { spellings: 0, settings: null, safe: false, reasons: [], columns: [], measured: false };
@@ -293,6 +335,11 @@ export async function measureWholeValue(pool, url) {
   out.safe = safety.safe;
   out.reasons = safety.reasons;
   if (!safety.safe) return out;
+  if (!(await linkIsPrivate(pool, url))) {
+    out.safe = false;
+    out.reasons = ['liaison distante sans TLS : la valeur liée passerait en clair sur le réseau'];
+    return out;
+  }
   out.spellings = spellings.length;
   for (const col of VALUE_COLUMNS) {
     try {
