@@ -88,13 +88,14 @@ def iter_grant_lists(repo_root):
     """``(relpath, key, items)`` of every tool grant of the agents and the commands.
 
     The agents are ``.claude/agents/**/*.md`` and ``.claude/configs/agents/*.md`` (the
-    ``tools:`` key), the commands are ``.claude/commands/*.md`` (the ``allowed-tools:``
-    key).
+    ``tools:`` key), the commands are ``.claude/commands/*.md`` and
+    ``.claude/configs/commands/*.md`` (the ``allowed-tools:`` key).
     """
     patterns = (
         (os.path.join(".claude", "agents"), "tools"),
         (os.path.join(".claude", "configs", "agents"), "tools"),
         (os.path.join(".claude", "commands"), "allowed-tools"),
+        (os.path.join(".claude", "configs", "commands"), "allowed-tools"),
     )
     for folder, key in patterns:
         base = os.path.join(str(repo_root), folder)

@@ -90,6 +90,20 @@ def settings_findings(settings):
     return found
 
 
+def _kind(relpath):
+    """``agent`` or ``command`` for a grant-list path, or ``None``.
+
+    ``.claude/configs/agents`` and ``.claude/configs/commands`` hold the templates that are
+    deployed to ``.claude/agents`` and ``.claude/commands``: they are the same kind of file.
+    """
+    path = relpath.replace(".claude/configs/", ".claude/")
+    if path.startswith(".claude/commands/"):
+        return "command"
+    if path.startswith(".claude/agents/"):
+        return "agent"
+    return None
+
+
 def survivors(repo_root, settings):
     """One agent, one command and one hook a switched seat still uses a RooSync tool with.
 
@@ -104,9 +118,10 @@ def survivors(repo_root, settings):
             continue
         keeps = "%s*" % new[0] if new else "%s%s" % named[0]
         line = "%s (%s) keeps %s" % (relpath, key, keeps)
-        if relpath.startswith(".claude/commands/") and command is None:
+        kind = _kind(relpath)
+        if kind == "command" and command is None:
             command = line
-        elif relpath.startswith(".claude/agents/") and agent is None:
+        elif kind == "agent" and agent is None:
             agent = line
     names = [prefix + tool for prefix, tools in rp.NEW_PREFIXES.items() for tool in tools]
     candidates = []

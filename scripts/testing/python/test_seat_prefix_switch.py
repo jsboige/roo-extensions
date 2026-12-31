@@ -154,6 +154,22 @@ class RepositoryTest(unittest.TestCase):
                 "and not mcp__vibesync__*",
             ])
 
+    def test_a_command_of_the_configs_folder_is_read(self):
+        # .claude/configs/commands holds the templates deployed to .claude/commands: a grant
+        # list there is as real as one in .claude/commands.
+        with tempfile.TemporaryDirectory() as root:
+            write_repo(root, AGENT_BOTH, COMMAND_BOTH)
+            folder = os.path.join(root, ".claude", "configs", "commands")
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "deployed.md"), "w", encoding="utf-8") as handle:
+                handle.write(COMMAND_OLD_WILDCARD)
+            found = seat.repo_findings(root)
+            self.assertTrue(any(".claude/configs/commands/deployed.md" in line for line in found),
+                            found)
+            agent, command, _hook = seat.survivors(root, {})
+            self.assertEqual(command, ".claude/commands/coordinate.md (allowed-tools) keeps "
+                                      "mcp__vibe-conversations__*")
+
 
 class SettingsTest(unittest.TestCase):
     def test_a_clean_seat_settings_has_no_finding(self):
