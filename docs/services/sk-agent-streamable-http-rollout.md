@@ -151,7 +151,7 @@ OWUI tenant ──(agent ID)──> sk-agent agent (e.g. owui-analyst | vision-a
 | Consumer | Connection | Auth |
 |---|---|---|
 | OWUI tenant (Tool Server) | `https://skagents.myia.io/mcp` (streamable-http) | Bearer key = `SK_AGENT_API_KEY` (from `myia.env`, ai-01) |
-| MCP proxy upstream | url-relay `http://host.docker.internal:8100/mcp` **since 2026-09-22 (Step 0.5-C)**; the frozen stdio copy (findings E/F) stays reachable as `/sk-agent-legacy/mcp` for the grace period | Bearer `SK_AGENT_API_KEY` in gitignored proxy config (same file as `authTokens`) |
+| MCP proxy upstream | url-relay `http://host.docker.internal:8100/mcp` **since 2026-09-22 (Step 0.5-C)**; the frozen stdio copy (findings E/F), kept as `/sk-agent-legacy/mcp` for the grace period, was **removed on 2026-12-31** (0 requests since 28/12) | Bearer `SK_AGENT_API_KEY` in gitignored proxy config (same file as `authTokens`) |
 | LAN consumers | `http://<lan-ip:ai-01>:9090/sk-agent/mcp` | Bearer `authTokens` (proxy config) |
 
 Post-registration smoke (per consumer, ~1 min):
@@ -361,6 +361,25 @@ package version. **The tool count is the discriminator.**
 **Rollback.** Restore the backup of `docker/mcp-proxy/config.json`, then
 `docker restart myia-mcp-proxy` (seconds).
 
+#### Execution record — seat keys and legacy route (ai-01, 2026-12-31, #5673)
+
+- **Keys.** The 19 clear-text keys (6 values) of `sk_agent_config.json` moved to the
+  `.env` beside it with `migrate_secrets_to_dotenv.py`; the config only names its
+  variables now.
+- **`docker restart sk-agent` does not re-read the `.env`.** The file is not mounted: the
+  compose `env_file` puts its values into the container when the container is **created**.
+  After any change to the `.env`: `docker compose -f docker-compose.sk-agent.yml up -d
+  --force-recreate --no-build`, wait for `healthy`, then `docker restart myia-mcp-proxy`
+  (finding L). A plain restart is enough only when the config alone changed.
+- **An exported variable wins over the `.env`.** ai-01 has a Windows user variable
+  `QDRANT_API_KEY` with another value, so the qdrant entry names
+  `SK_AGENT_QDRANT_API_KEY` instead. Look for exported names before migrating a seat.
+- **Legacy route.** `sk-agent-legacy` was removed in the same gesture: 0 requests out of
+  about 589,000 in the proxy log from 28/12 12:19Z to 31/12 09:50Z. It now answers 404.
+- **Check.** One real `call_agent` per key group, before and after, through the proxy and
+  through a fresh local server: same answers. The embeddings and qdrant keys were
+  refused (401) before the migration too; they are followed separately.
+
 ---
 
 ## 5. Rollback (no downtime, per layer)
@@ -370,8 +389,8 @@ package version. **The tool count is the discriminator.**
 | OWUI tenant | Disable the Tool Server connection (admin UI) — chat keeps working via direct models; sk-agent tools disappear only | 0 (feature-level) |
 | ARR edge (myia-po-2023, finding H) | One-line repoint in the site's `web.config` (`D:\Production\<site>\web.config`, rewrite `url=`) — e.g. `skagents.myia.io` from `:8100` to a previous backend; IIS picks it up live, no restart, other sites unaffected | 0 |
 | sk-agent container | Keep previous image tagged `sk-agent:<yyyymmdd>` before each redeploy; `docker tag` back + `up -d --force-recreate` (~seconds) | seconds, in-flight calls only |
-| Config | `sk_agent_config.json` previous copy retained (`.bak-<date>`); restore + `--force-recreate` | seconds |
-| MCP proxy | Container recreate; under Step 0.5-C, revert the url-relay entry (legacy stdio entry if kept) | seconds |
+| Config | `sk_agent_config.json` previous copy kept **outside the repo** (`~/.sk-agent-config-backups/`); restore + `--force-recreate` | seconds |
+| MCP proxy | Container recreate; under Step 0.5-C, restore the previous `config.json` + restart (no legacy stdio entry since 2026-12-31) | seconds |
 | Consumers | Nothing to roll back — they reference agent IDs, which are unchanged by any of the above | 0 |
 
 Rule: never roll back by editing a live container (`docker exec`); always
