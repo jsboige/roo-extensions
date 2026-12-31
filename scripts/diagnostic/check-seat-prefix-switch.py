@@ -65,13 +65,13 @@ def repo_findings(repo_root):
     return found
 
 
-def settings_findings(settings):
-    """Findings over the permissions and the hook matchers of one seat's settings.json."""
+def settings_findings(settings, label="settings.json"):
+    """Findings over the permissions and the hook matchers of one settings file."""
     found = []
     permissions = settings.get("permissions") or {}
     for section in ("allow", "deny", "ask"):
         items = permissions.get(section) or []
-        for line in grant_findings("settings.json", "permissions." + section, items):
+        for line in grant_findings(label, "permissions." + section, items):
             found.append(line)
     hooks = settings.get("hooks") or {}
     for event in sorted(hooks):
@@ -81,13 +81,36 @@ def settings_findings(settings):
             for tool in tools:
                 covered, detail = rp.matcher_covers_tool(matcher, tool)
                 if not covered:
-                    found.append("settings.json (hooks.%s): %s does not fire on %s%s"
-                                 % (event, detail, rp.NEW_PREFIX_OF[tool], tool))
+                    found.append("%s (hooks.%s): %s does not fire on %s%s"
+                                 % (label, event, detail, rp.NEW_PREFIX_OF[tool], tool))
             if loose:
                 covered, detail = rp.matcher_covers_prefix(matcher)
                 if not covered:
-                    found.append("settings.json (hooks.%s): %s" % (event, detail))
+                    found.append("%s (hooks.%s): %s" % (label, event, detail))
     return found
+
+
+def project_settings_paths(repo_root):
+    """The settings files of the repository that override the machine-level ones.
+
+    Claude Code reads ``.claude/settings.json`` (project level) and
+    ``.claude/settings.local.json`` (project level, local) on top of the machine's
+    ``~/.claude/settings.json``. A permission or a hook matcher written there wins over
+    the machine's: it is read even though it is not part of the seat's own file.
+    """
+    return [os.path.join(str(repo_root), ".claude", name)
+            for name in ("settings.json", "settings.local.json")]
+
+
+def read_settings(path):
+    """The parsed settings of a file, or ``None`` when it is absent or unreadable."""
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "rb") as handle:
+            return json.loads(handle.read().decode("utf-8", "replace"))
+    except (OSError, ValueError):
+        return None
 
 
 def _kind(relpath):
@@ -104,7 +127,7 @@ def _kind(relpath):
     return None
 
 
-def survivors(repo_root, settings):
+def survivors(repo_root, settings_list):
     """One agent, one command and one hook a switched seat still uses a RooSync tool with.
 
     A candidate is kept when its list grants, or its matcher fires on, a RooSync tool under
@@ -125,36 +148,48 @@ def survivors(repo_root, settings):
             agent = line
     names = [prefix + tool for prefix, tools in rp.NEW_PREFIXES.items() for tool in tools]
     candidates = []
-    for event in sorted(settings.get("hooks") or {}):
-        for entry in (settings.get("hooks") or {}).get(event) or []:
-            matcher = entry.get("matcher")
-            if not (matcher or "").strip():
-                hits = names
-            else:
-                hits = [name for name in names
-                        if rp.matcher_covers_tool(matcher, name.split("__")[-1])[0]]
-            if not hits:
-                continue
-            scripts = " ".join(item.get("command", "") for item in entry.get("hooks") or [])
-            script = os.path.basename(scripts.replace("\\", "/").replace('"', " ").split()[-1])
-            named_old = rp.OLD_PREFIX in (matcher or "")
-            # a hook that names RooSync tools outranks a catch-all; a PreToolUse one outranks the rest
-            rank = (0 if named_old else 1, 0 if event == "PreToolUse" else 1)
-            candidates.append((rank, "hooks.%s matcher=%r fires on %d RooSync tool(s), e.g. %s (%s)"
-                               % (event, matcher, len(hits), hits[0], script)))
+    for label, settings in settings_list:
+        for event in sorted(settings.get("hooks") or {}):
+            for entry in (settings.get("hooks") or {}).get(event) or []:
+                matcher = entry.get("matcher")
+                if not (matcher or "").strip():
+                    hits = names
+                else:
+                    hits = [name for name in names
+                            if rp.matcher_covers_tool(matcher, name.split("__")[-1])[0]]
+                if not hits:
+                    continue
+                scripts = " ".join(item.get("command", "") for item in entry.get("hooks") or [])
+                script = os.path.basename(scripts.replace("\\", "/").replace('"', " ").split()[-1])
+                named_old = rp.OLD_PREFIX in (matcher or "")
+                # a hook that names RooSync tools outranks a catch-all; a PreToolUse one outranks the rest
+                rank = (0 if named_old else 1, 0 if event == "PreToolUse" else 1)
+                candidates.append((rank, "%s hooks.%s matcher=%r fires on %d RooSync tool(s), e.g. %s (%s)"
+                                   % (label, event, matcher, len(hits), hits[0], script)))
     hook = min(candidates)[1] if candidates else None
     return agent, command, hook
 
 
 def report(repo_root, settings_path, settings):
+    """The readiness of a seat: the repository grants, the seat settings and the project ones."""
     repo = repo_findings(repo_root)
     seat = settings_findings(settings)
-    agent, command, hook = survivors(repo_root, settings)
+    project = []
+    project_settings = []
+    for path in project_settings_paths(repo_root):
+        content = read_settings(path)
+        if content is None:
+            continue
+        label = os.path.relpath(path, str(repo_root)).replace("\\", "/")
+        project_settings.append((label, content))
+        project.extend(settings_findings(content, label))
+    agent, command, hook = survivors(repo_root,
+                                     [(os.path.basename(settings_path), settings)] + project_settings)
     return {
         "repo_root": repo_root,
         "settings_path": settings_path,
-        "ready": not repo and not seat,
-        "findings": repo + seat,
+        "ready": not repo and not seat and not project,
+        "findings": repo + seat + project,
         "survivors": {"agent": agent, "command": command, "hook": hook},
     }
 

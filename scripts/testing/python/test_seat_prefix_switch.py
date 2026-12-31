@@ -201,7 +201,8 @@ class SettingsTest(unittest.TestCase):
         settings = {"hooks": {"PreToolUse": [
             {"matcher": None, "hooks": [{"command": 'node "D:/roo-extensions/scripts/hooks/echo-loop-counter.js"'}]},
             {"matcher": "Bash", "hooks": [{"command": "node guard.js"}]}]}}
-        _agent, _command, hook = seat.survivors(os.path.join(tempfile.gettempdir(), "no-repo-5914"), settings)
+        _agent, _command, hook = seat.survivors(os.path.join(tempfile.gettempdir(), "no-repo-5914"),
+                                                [("settings.json", settings)])
         self.assertIn("hooks.PreToolUse", hook)
         self.assertIn("echo-loop-counter.js", hook)
 
@@ -211,6 +212,27 @@ class SettingsTest(unittest.TestCase):
         result = seat.report(os.path.join(tempfile.gettempdir(), "no-repo-5914"), "settings.json", settings)
         self.assertFalse(result["ready"])
         self.assertIn("NOT READY", seat.render(result))
+
+    def test_the_project_settings_of_the_checkout_are_read(self):
+        # Claude Code reads .claude/settings.json and .claude/settings.local.json of the
+        # project on top of the machine's: a grant or a matcher written there wins over
+        # the seat's own file, so the checker has to read them too.
+        with tempfile.TemporaryDirectory() as root:
+            write_repo(root, AGENT_BOTH, COMMAND_BOTH)
+            folder = os.path.join(root, ".claude")
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "settings.local.json"), "w", encoding="utf-8") as handle:
+                json.dump({"permissions": {"allow": ["mcp__roo-state-manager__roosync_dashboard"]}}, handle)
+            result = seat.report(root, "settings.json", {"permissions": {"allow": []}})
+            self.assertFalse(result["ready"])
+            self.assertTrue(any(".claude/settings.local.json" in line for line in result["findings"]),
+                            result["findings"])
+
+    def test_a_clean_project_settings_leaves_the_seat_ready(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_repo(root, AGENT_BOTH, COMMAND_BOTH)
+            result = seat.report(root, "settings.json", {"permissions": {"allow": []}})
+            self.assertTrue(result["ready"], result["findings"])
 
 
 if __name__ == "__main__":
