@@ -18,12 +18,14 @@ from pathlib import Path
 # Deliberately empty: additions require a separately reviewed change.
 ALLOWED_TASKS = frozenset()
 MAX_PACKAGE_BYTES = 131072
+# Every repetition is bounded or anchored on a literal: with an open prefix, 2,000 characters of
+# "key-key-" took 8 s, and a report may hold 65,536.
 SECRET_SHAPE = re.compile(
-    r"(?i)(?:\b[a-z0-9_-]*(?:key|token|password|secret|credential)"
-    r"[a-z0-9_-]*[\"']?\s*[:=]\s*[\"']?\S+|"
+    r"(?i)(?:(?:key|token|password|secret|credential)"
+    r"[a-z0-9_-]{0,64}[\"']?\s*[:=]\s*[\"']?\S|"
     r"\b(?:bearer|basic)(?:\s+|\s*:\s*)\S+|"
     r"\b(?:sk|ghp|gho|ghu|ghs|ghr|github_pat)[-_][A-Za-z0-9_-]{12,}|"
-    r"\b(?:AKIA|ASIA|ABIA)[A-Z0-9]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|"
+    r"\b(?:AKIA|ASIA|ABIA)[A-Z0-9]{16}\b|\beyJ[A-Za-z0-9_-]{10,2048}\.[A-Za-z0-9_-]{10,8192}\.[A-Za-z0-9_-]{10}|"
     r"-----BEGIN (?:[A-Z ]* )?PRIVATE KEY-----)"
 )
 
@@ -110,8 +112,12 @@ def main(argv=None):
         package = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                              parse_constant=lambda _: reject("invalid JSON constant"))
         validate(package)
+    except InvalidPackage as refusal:
+        # Every reason is a constant of this file: it names the rule, never the contents.
+        print(f"REFUSED: {refusal}", file=sys.stderr)
+        return 1
     except (OSError, UnicodeError, ValueError, RecursionError):
-        print("REFUSED: invalid or unreadable package", file=sys.stderr)
+        print("REFUSED: unreadable file or malformed JSON", file=sys.stderr)
         return 1
     print("VALID: package structure and digest only; no gesture executed")
     return 0

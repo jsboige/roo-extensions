@@ -21,8 +21,9 @@ batch fingerprint checks before any elevated execution.
 
 The validator rejects certain recognizable credential shapes, not every possible
 secret or encoding. Package authors must still exclude all secrets; this check is
-not a general secret scanner. The command-line interface reports only a generic
-refusal and never prints package contents.
+not a general secret scanner. It also refuses harmless wording that looks like a
+credential, such as `Registry key: HKLM`: reword the report. The command-line
+interface names the refused rule, from a fixed list, and never prints package contents.
 
 ```text
 python scripts/security/validate-admin-package.py <package.json>
