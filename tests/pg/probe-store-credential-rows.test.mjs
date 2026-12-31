@@ -15,7 +15,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -236,13 +236,17 @@ function recordingPool(answer) {
     calls,
     async query(sql, params) {
       calls.push({ sql: String(sql), params });
-      if (/\bpg_settings\b/.test(String(sql))) return { rows: answer.settings ?? SETTINGS_SAFE };
+      if (/\bpg_settings\b/.test(String(sql))) {
+        if (answer.settingsError) throw Object.assign(new Error('refused'), { code: answer.settingsError });
+        return { rows: answer.settings ?? SETTINGS_SAFE };
+      }
       if (/\bpg_stat_ssl\b/.test(String(sql))) return { rows: 'ssl' in answer ? answer.ssl : [{ ssl: true }] };
       if (/\blength\(/.test(String(sql))) {
         if (answer.refuse) throw Object.assign(new Error('refused'), { code: answer.refuse });
         return { rows: [{ n: 1 }] };
       }
-      return { rows: [{ n: 0, first_ts: null, last_ts: null }] };
+      if (answer.countError) throw Object.assign(new Error('refused'), { code: answer.countError });
+      return { rows: answer.countRows ?? [{ n: 0, first_ts: null, last_ts: null }] };
     },
   };
 }
@@ -278,6 +282,28 @@ test('measureWholeValue: a remote link without TLS never receives the value; loo
   const local = recordingPool({ ssl: [{ ssl: false }] });
   assert.equal((await measureWholeValue(local, `postgres://alice:${LONG_SECRET}@127.0.0.1:5433/store`)).measured, true);
   assert.equal(local.calls.some((c) => /pg_stat_ssl/.test(c.sql)), false);
+});
+
+test('measureWholeValue: a readable column whose count fails is unmeasured, never 0', async () => {
+  // The scan reads the whole column: a timeout meets the count, not the readability check.
+  for (const [answer, reason] of [[{ countError: '57014' }, /délai dépassé/], [{ countRows: [] }, /lecture impossible/], [{ countRows: [{}] }, /lecture impossible/]]) {
+    const out = await measureWholeValue(recordingPool(answer), LIVE_LONG);
+    assert.equal(out.measured, false);
+    assert.equal(out.columns.length, 4);
+    for (const c of out.columns) {
+      assert.equal(c.measured, false);
+      assert.equal('rows' in c, false);
+      assert.match(c.reason, reason);
+    }
+  }
+});
+
+test('measureWholeValue: log settings that cannot be read bind nothing', async () => {
+  const pool = recordingPool({ settingsError: '42501' });
+  const out = await measureWholeValue(pool, LIVE_LONG);
+  assert.equal(out.measured, false);
+  assert.match(out.reasons.join(' '), /journal serveur illisible/);
+  assert.equal(pool.calls.length, 1);
 });
 
 test('isLoopbackUrl: loopback hosts only, and never when ?host= overrides the authority', () => {
@@ -366,6 +392,7 @@ exports.Pool = class {
       const ts = hits.map((r) => String(r[tsCol])).sort();
       return Promise.resolve({ rows: [{ n: hits.length, first_ts: ts[0] ?? null, last_ts: ts[ts.length - 1] ?? null }] });
     }
+    if (process.env.PROBE_DOWN) return refused(process.env.PROBE_DOWN);
     const m = /\\b(ILIKE|LIKE)\\s+'%([^%']+)%'/.exec(text);
     const contentOf = (r) => (typeof r.content === 'string' ? r.content : '');
     const anyCase = m && /^ilike$/i.test(m[1]);
@@ -396,8 +423,10 @@ function runProbe(urlLine, rows, opts = {}) {
     }
     delete env.UNIFIED_STORE_PG_URL;
     env.PROBE_SSL = opts.ssl ?? 'on';
-    const run = spawnSync(process.execPath, [PROBE], { env, encoding: 'utf8' });
-    return { status: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}` };
+    if (opts.down) env.PROBE_DOWN = opts.down;
+    const json = join(dir, 'out.json');
+    const run = spawnSync(process.execPath, [PROBE, ...(opts.json ? ['--json', json] : [])], { env, encoding: 'utf8' });
+    return { status: run.status, out: `${run.stdout ?? ''}${run.stderr ?? ''}`, json: opts.json ? readFileSync(json, 'utf8') : null };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -487,6 +516,24 @@ test('CLI: a server that could log the bound parameter is refused — no count a
   // The four columns are still named, each as unmeasured.
   for (const key of VALUE_COLUMNS.map((c) => c.key)) assert.match(run.out, new RegExp(`${key.replace('.', '\\.')}\\s+: NON mesuré`));
   assert.equal(run.out.includes(LONG_SECRET), false);
+});
+
+test('CLI: a store that does not answer exits 2 — no count, no verdict', () => {
+  const run = runProbe(LIVE_LONG, { messages: [] }, { down: '57014' });
+  assert.equal(run.status, 2);
+  assert.match(run.out, /non mesuré, exit 2 \(57014\)/);
+  assert.equal(/ligne\(s\)|TENU/.test(run.out), false);
+});
+
+test('CLI: --json carries the four counts and never the value, in any spelling', () => {
+  const live = 'postgres://alice:Synth-P%40ss-0001@db.example.internal:5432/store';
+  const rows = { messages: [messageRow('live', `UNIFIED_STORE_PG_URL=${live}`, { tool_calls: '{"p":"Synth-P@ss-0001"}' })] };
+  const run = runProbe(live, rows, { json: true });
+  assert.equal(run.status, 0);
+  assert.deepEqual(JSON.parse(run.json).whole_value.columns.map((c) => [c.column, c.rows]), [
+    ['messages.content', 1], ['messages.tool_calls', 1], ['roosync_messages.body', 0], ['roosync_dashboard_messages.content', 0],
+  ]);
+  for (const s of ['Synth-P%40ss-0001', 'Synth-P@ss-0001', liveHashOf(live)]) assert.equal(run.json.includes(s), false);
 });
 
 test('CLI: a remote store without TLS is refused — exit 2, no count', () => {

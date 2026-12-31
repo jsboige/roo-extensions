@@ -52,8 +52,9 @@
  * Exit 2 when the probe cannot measure (no URL, no driver, query refused, a
  * live URL without readable `user:password@`, a value too short to be a
  * credential, a server that could log the bound parameter, a remote link
- * without TLS, or any of the four columns unreadable) — "unmeasured", never "0 rows", never TENU. Importing
- * the module runs nothing: the pure exports are what
+ * without TLS, log settings it cannot read, or any of the four columns
+ * unreadable) — "unmeasured", never "0 rows", never TENU. Importing the module
+ * runs nothing: the pure exports are what
  * tests/pg/probe-store-credential-rows.test.mjs pins.
  */
 import { readFile } from 'node:fs/promises';
@@ -349,8 +350,10 @@ export async function measureWholeValue(pool, url) {
       continue;
     }
     try {
-      const row = (await pool.query(valueCountSql(col, spellings), spellings)).rows[0] ?? {};
-      out.columns.push({ column: col.key, measured: true, rows: Number(row.n ?? 0), first_ts: row.first_ts ?? null, last_ts: row.last_ts ?? null });
+      const row = (await pool.query(valueCountSql(col, spellings), spellings)).rows[0];
+      const rows = Number(row?.n ?? NaN);
+      if (!Number.isInteger(rows)) throw new Error('no count in the answer');
+      out.columns.push({ column: col.key, measured: true, rows, first_ts: row.first_ts ?? null, last_ts: row.last_ts ?? null });
     } catch (err) {
       out.columns.push({ column: col.key, measured: false, reason: `lecture impossible : ${reasonOf(err)}` });
     }
