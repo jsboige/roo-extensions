@@ -73,6 +73,12 @@ ce code serait une divergence de plus.
   taille n'est sautée (un fichier de 66 Mo est lu, l'occurrence à sa fin est trouvée).
   Un candidat qui tombe sur une frontière de bloc est vu une fois.
 - **UTF-16 avec BOM** : les octets bas sont balayés, les octets hauts vérifiés nuls.
+- **Instantanés de `file-history`** (`~/.claude/file-history/<session>/<empreinte>@vN`, sans
+  extension) : la copie qu'un outil maître garde d'un fichier avant de le réécrire. Lus quel
+  que soit leur suffixe ; sans `--claude-root`, le dossier entier est lu avec les
+  transcriptions, alors qu'il est hors de `~/.claude/projects` — six copies d'un fichier
+  d'environnement y étaient sautées en silence (#5917). Tout autre fichier sans suffixe de
+  la liste reste non lu, et n'est pas nommé : limite connue.
 
 ## 3. Contrat
 
@@ -145,6 +151,9 @@ python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surf
 
 # une seule transcription : les autres du dossier (sessions ouvertes comprises) ne sont ni lues ni touchées
 python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surface traces --claude-root <fichier.jsonl> --apply --manifest <chemin>
+
+# les seuls instantanés de file-history (racine donnée : rien d'autre n'est lu)
+python scripts/security/secret-trace-workflow.py --sha256-prefix <16 hex> --surface traces --claude-root ~/.claude/file-history --json
 
 # un transcript au-delà des 64 Mo du délégué : la borne lui est transmise telle quelle
 python scripts/security/secret-trace-workflow.py --secret-file C:/.../secret.txt --surface traces --apply --max-size-mb 200 --manifest <chemin>
