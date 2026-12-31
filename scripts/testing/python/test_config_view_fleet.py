@@ -47,29 +47,37 @@ FRESH_ISO = "2026-11-15T20:59:00+00:00"
 
 def _snapshot(generated_at, env=None, permissions=None, machine="some-machine",
               model="sonnet", output_style="Proactive", effort_level="high",
-              flags=None):
-    """Build a snapshot payload shaped like config-view.py --write."""
+              flags=None, hooks=None):
+    """Build a snapshot payload shaped like config-view.py --write.
+
+    ``hooks`` is the section published by config-view.py since #6033 (event /
+    matcher / script names). Left out, the snapshot carries NO hook section —
+    the shape of a producer older than #6033.
+    """
+    config = {
+        "mcpServers": ["roo-state-manager", "sk-agent"],
+        "env": env if env is not None else {
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "230000",
+            "ENABLE_TOOL_SEARCH": "true",
+            "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000",
+        },
+        "permissions": permissions if permissions is not None else {
+            "mode": "auto-approve",
+            "deny": ["AskUserQuestion", "NotebookEdit"],
+        },
+        "model": model,
+        "outputStyle": output_style,
+        "effortLevel": effort_level,
+        "flags": flags if flags is not None else {"disableBundledSkills": True},
+    }
+    if hooks is not None:
+        config["hooks"] = hooks
     return {
         "machine": machine,
         "generatedAt": generated_at,
-        "schemaVersion": "1.0.0",
-        "config": {
-            "mcpServers": ["roo-state-manager", "sk-agent"],
-            "env": env if env is not None else {
-                "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5[1m]",
-                "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "230000",
-                "ENABLE_TOOL_SEARCH": "true",
-                "ANTHROPIC_BASE_URL": "http://127.0.0.1:3000",
-            },
-            "permissions": permissions if permissions is not None else {
-                "mode": "auto-approve",
-                "deny": ["AskUserQuestion", "NotebookEdit"],
-            },
-            "model": model,
-            "outputStyle": output_style,
-            "effortLevel": effort_level,
-            "flags": flags if flags is not None else {"disableBundledSkills": True},
-        },
+        "schemaVersion": "1.1.0",
+        "config": config,
     }
 
 
@@ -696,6 +704,282 @@ class FleetConfigViewTest(unittest.TestCase):
         self.assertEqual(payload["summary"]["splitKeys"], [])
         self.assertEqual(payload["splits"], {})
         self.assertEqual(payload["machines"][0]["driftKeys"], [])
+
+
+class HooksCoverageTest(unittest.TestCase):
+    """#6033 : the wired hooks are covered like ``permissions.deny``.
+
+    The reader judges them by INCLUSION of the template's hook list (the
+    deployment ADDS the canonical hooks and never removes a local one), never
+    by consensus: two seats may legitimately hold different hook sets. A seat
+    whose snapshot carries no hook section (a producer older than #6033) is
+    reported NOT MEASURED — nothing is claimed missing, and it is no free pass.
+    """
+
+    CANON = [
+        {"event": "PreToolUse", "matcher": "Bash",
+         "scripts": ["guard-bash-composite.js"]},
+        {"event": "SessionStart", "matcher": "",
+         "scripts": ["user-words-journal.js"]},
+    ]
+    TEMPLATE_HOOKS = {
+        "PreToolUse": [
+            {"matcher": "Bash",
+             "hooks": [{"type": "command",
+                        "command": 'node "C:/repo/scripts/hooks/guard-bash-composite.js"'}]},
+        ],
+        "SessionStart": [
+            {"hooks": [{"type": "command",
+                        "command": 'node "C:/repo/scripts/hooks/user-words-journal.js"'}]},
+        ],
+    }
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        self.state_dir = os.path.join(self.root, "config-view")
+        os.makedirs(self.state_dir)
+        self.manifest = os.path.join(self.root, "fleet-manifest.json")
+        with open(self.manifest, "w", encoding="utf-8") as handle:
+            json.dump({"machines": {"myia-web1": {}, "myia-web2": {},
+                                    "myia-po-2028": {}}}, handle)
+        self.template = os.path.join(self.root, "settings.template.json")
+        self._write_template_with_hooks(self.TEMPLATE_HOOKS)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    # -- helpers ----------------------------------------------------------
+
+    def _write_template_with_hooks(self, hooks=None):
+        """The canonical ENSURE-list, with the canonical hook list (#6033)."""
+        payload = {"permissions": {"mode": "auto-approve",
+                                   "deny": ["AskUserQuestion", "NotebookEdit"]}}
+        if hooks is not None:
+            payload["hooks"] = hooks
+        with open(self.template, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+
+    def _write_state(self, machine, payload):
+        with open(os.path.join(self.state_dir, f"{machine}.json"), "w",
+                  encoding="utf-8") as handle:
+            json.dump(payload, handle)
+
+    def _run(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = config_view_fleet.main([
+                "--shared-path", self.root,
+                "--manifest", self.manifest,
+                "--template", self.template,
+                "--now", NOW_ISO,
+                *extra,
+            ])
+        return code, out.getvalue(), err.getvalue()
+
+    def _three_seats(self, web1=None, web2=None, po2028=None):
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, hooks=web1))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, hooks=web2))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, hooks=po2028))
+
+    # -- the canon ---------------------------------------------------------
+
+    def test_canon_is_read_through_the_producer_reader(self):
+        """The template's hooks go through the SAME reader as the producer
+        (config-view.py `_collect_hooks`): names only, never the raw command."""
+        canon = config_view_fleet.load_hooks_canon(self.template)
+        self.assertEqual(canon, frozenset({
+            "PreToolUse|guard-bash-composite.js",
+            "SessionStart|user-words-journal.js",
+        }))
+
+    def test_unreadable_template_leaves_the_hooks_unjudged(self):
+        missing = os.path.join(self.root, "absent-template.json")
+        self.assertIsNone(config_view_fleet.load_hooks_canon(missing))
+        self._three_seats(web1=self.CANON, web2=self.CANON, po2028=self.CANON)
+        code, out, err = self._run("--template", missing, "--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["summary"]["hooksJudgedBy"], "template-unreadable")
+        # nothing measured -> null, never an empty dict that would read as
+        # "every seat is covered"
+        self.assertIsNone(payload["summary"]["hooksMissingCanon"])
+        self.assertIsNone(payload["summary"]["hooksNotMeasured"])
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        for name in ("myia-web1", "myia-web2", "myia-po-2028"):
+            self.assertNotIn("hooks", per_machine[name]["driftKeys"])
+
+    def test_template_without_hooks_is_not_a_canon(self):
+        self._write_template_with_hooks(hooks=None)
+        self.assertIsNone(config_view_fleet.load_hooks_canon(self.template))
+
+    # -- drift -------------------------------------------------------------
+
+    def test_missing_canonical_hook_is_drift(self):
+        """A guard merged but not deployed on a seat is named, hook by hook."""
+        partial = [self.CANON[0]]  # the SessionStart hook is missing
+        self._three_seats(web1=self.CANON, web2=partial, po2028=self.CANON)
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("hook canon manquant", out)
+        self.assertIn("SessionStart user-words-journal.js", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["hooksJudgedBy"], "canon-inclusion")
+        blamed = {m["machine"] for m in payload["machines"] if m["driftKeys"]}
+        self.assertEqual(blamed, {"myia-web2"})
+        self.assertEqual(payload["summary"]["hooksMissingCanon"],
+                         {"SessionStart|user-words-journal.js": ["myia-web2"]})
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-web2"]["hooksMissingCanon"],
+                         ["SessionStart|user-words-journal.js"])
+        self.assertEqual(per_machine["myia-web1"]["hooksMissingCanon"], [])
+
+    def test_extra_local_hook_is_not_drift(self):
+        """Inclusion, not equality: a seat holding the canon plus its own hook
+        is clean — the deployment never removes a local hook."""
+        extra = self.CANON + [{"event": "Stop", "matcher": "",
+                               "scripts": ["seat-local.js"]}]
+        self._three_seats(web1=extra, web2=self.CANON, po2028=self.CANON)
+        code, out, err = self._run()
+        self.assertEqual(code, 0)
+        self.assertIn("0 machine(s) en derive", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+        self.assertEqual(payload["summary"]["hooksMissingCanon"], {})
+
+    def test_hooks_are_never_consensus_judged(self):
+        """Two seats holding different hook sets, both complete: no split, no
+        drift — the hook list has no fleet-wide value to compare."""
+        other = self.CANON + [{"event": "Stop", "matcher": "",
+                               "scripts": ["seat-local.js"]}]
+        self._three_seats(web1=self.CANON, web2=other, po2028=self.CANON)
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["splitKeys"], [])
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+
+    def test_snapshot_without_hooks_is_not_measured(self):
+        """A producer older than #6033 published no hook section: the hooks
+        were never read — nothing is claimed missing, and the seat still
+        drifts, under its OWN key so a missing hook is never confused with an
+        unread one."""
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, hooks=self.CANON))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, hooks=self.CANON))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO))  # no hooks
+        code, out, err = self._run()
+        self.assertEqual(code, 1)
+        self.assertIn("NON MESURE", out)
+        self.assertIn("myia-po-2028", out)
+        code, out_json, err = self._run("--json")
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["hooksNotMeasured"], ["myia-po-2028"])
+        per_machine = {m["machine"]: m for m in payload["machines"]}
+        self.assertEqual(per_machine["myia-po-2028"]["driftKeys"],
+                         ["hooks-non-mesure"])
+        self.assertNotIn("hooksMissingCanon", per_machine["myia-po-2028"])
+        # nothing is claimed missing on that seat
+        self.assertEqual(payload["summary"]["hooksMissingCanon"], {})
+
+    def test_malformed_hook_section_is_read_as_empty(self):
+        """A hook section that is not a list: the seat holds no known hook, so
+        every canonical hook is missing on it — never a silent pass."""
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, hooks=self.CANON))
+        self._write_state("myia-web2", _snapshot(FRESH_ISO, hooks="nope"))
+        self._write_state("myia-po-2028", _snapshot(FRESH_ISO, hooks=self.CANON))
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 1)
+        payload = json.loads(out_json)
+        blamed = {m["machine"] for m in payload["machines"] if m["driftKeys"]}
+        self.assertEqual(blamed, {"myia-web2"})
+        self.assertEqual(sorted(payload["summary"]["hooksMissingCanon"]),
+                         ["PreToolUse|guard-bash-composite.js",
+                          "SessionStart|user-words-journal.js"])
+
+    def test_hook_entries_ignore_a_broken_entry(self):
+        """A malformed entry (no scripts) is skipped, not fatal."""
+        entries = config_view_fleet._hook_entries({"hooks": [
+            {"event": "PreToolUse", "matcher": "Bash", "scripts": ["a.js"]},
+            {"event": "Stop"},
+            {"event": "Stop", "matcher": "", "scripts": "nope"},
+            "not a dict",
+        ]})
+        self.assertEqual(entries, frozenset({"PreToolUse|a.js"}))
+
+    def test_the_matcher_is_not_judged(self):
+        """The deployer decides coverage per event and per command and ignores
+        the matcher (Ensure-FleetHooks): a seat already running the command
+        under another matcher is NOT given a second copy. Judging the matcher
+        here would demand a drift the deployment can never repair."""
+        under_another_matcher = [
+            {"event": "PreToolUse", "matcher": "Read",
+             "scripts": ["guard-bash-composite.js"]},
+            {"event": "SessionStart", "matcher": "",
+             "scripts": ["user-words-journal.js"]},
+        ]
+        self._three_seats(web1=under_another_matcher, web2=self.CANON,
+                          po2028=self.CANON)
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+        self.assertEqual(payload["summary"]["hooksMissingCanon"], {})
+
+    def test_a_script_on_another_event_is_not_covered(self):
+        """The deployer's coverage is EVENT-scoped: the same command wired on
+        Stop does not cover SessionStart (user-words-journal runs one script on
+        three events)."""
+        wrong_event = [
+            {"event": "PreToolUse", "matcher": "Bash",
+             "scripts": ["guard-bash-composite.js"]},
+            {"event": "Stop", "matcher": "",
+             "scripts": ["user-words-journal.js"]},
+        ]
+        self._three_seats(web1=wrong_event, web2=self.CANON, po2028=self.CANON)
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 1)
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["hooksMissingCanon"],
+                         {"SessionStart|user-words-journal.js": ["myia-web1"]})
+
+    def test_basename_case_is_not_a_drift(self):
+        """The deployer folds case: a seat wiring the script in upper case is
+        covered, never a drift the deployment would not repair."""
+        upper = [{"event": "PreToolUse", "matcher": "Bash",
+                  "scripts": ["GUARD-BASH-COMPOSITE.JS"]},
+                 {"event": "SessionStart", "matcher": "",
+                  "scripts": ["User-Words-Journal.js"]}]
+        self._three_seats(web1=upper, web2=self.CANON, po2028=self.CANON)
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 0)
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftingMachines"], 0)
+
+    def test_a_template_with_a_bom_still_gives_the_canon(self):
+        """PowerShell 5.1 writes UTF-8 with a BOM: the canon must still be
+        read (utf-8-sig), never reported as unreadable."""
+        with open(self.template, "wb") as handle:
+            handle.write(b"\xef\xbb\xbf" + json.dumps(
+                {"hooks": self.TEMPLATE_HOOKS}).encode("utf-8"))
+        self.assertEqual(config_view_fleet.load_hooks_canon(self.template),
+                         frozenset({
+                             "PreToolUse|guard-bash-composite.js",
+                             "SessionStart|user-words-journal.js",
+                         }))
+
+    def test_no_quorum_does_not_claim_inclusion(self):
+        """One fresh witness: nothing is judged, and the label says so — the
+        null hooksMissingCanon beside it must not read as inclusion."""
+        self._write_state("myia-web1", _snapshot(FRESH_ISO, hooks=self.CANON))
+        code, out_json, err = self._run("--json")
+        self.assertEqual(code, 1)  # the two absent seats drive exit 1
+        payload = json.loads(out_json)
+        self.assertEqual(payload["summary"]["driftQuorum"], False)
+        self.assertEqual(payload["summary"]["hooksJudgedBy"], "no-quorum")
+        self.assertIsNone(payload["summary"]["hooksMissingCanon"])
+        self.assertIsNone(payload["summary"]["hooksNotMeasured"])
 
 
 if __name__ == "__main__":

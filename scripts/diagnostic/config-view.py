@@ -25,12 +25,19 @@ What is published (all non-secret by construction):
 * ``flags``           — disableBundledSkills / disableClaudeAiConnectors /
   disableRemoteControl / disableWorkflows / syncClaudeAiSkills /
   syncClaudeAiPlugins booleans
+* ``hooks``           — the WIRED hooks of the seat, as (event, matcher, script
+  basenames) — #6033 condition 6. NEVER the raw command: it carries local
+  paths, and a seat may wire anything. A file NAME is not a value. Basenames
+  are lower-cased (the deployer folds case); a matcher outside the tool-name
+  pattern alphabet, or an event that is not an identifier, is not copied.
+  The key is ABSENT when ``settings.json`` could not be read: hooks not
+  measured, never "no hook wired".
 
-Not published: ``hooks`` (local paths, machine-specific noise), ``modelSettings``
-(v2 candidate), anything under project entries of ``~/.claude.json``, every
-secret-bearing value. Absence of an allow-listed key is published as absence
-(presence/absence IS drift signal: a seat missing ``ENABLE_TOOL_SEARCH`` has
-drifted exactly like one with a wrong value).
+Not published: the raw hook commands (local paths, machine-specific noise),
+``modelSettings`` (v2 candidate), anything under project entries of
+``~/.claude.json``, every secret-bearing value. Absence of an allow-listed key
+is published as absence (presence/absence IS drift signal: a seat missing
+``ENABLE_TOOL_SEARCH`` has drifted exactly like one with a wrong value).
 
 ``--dry-run`` (default) prints the payload, writes nothing; ``--write``
 overwrites the one state file atomically (tmp + os.replace, same pattern as
@@ -49,7 +56,8 @@ import sys
 import tempfile
 
 DEFAULT_SUBDIR = "config-view"
-SCHEMA_VERSION = "1.0.0"
+# 1.1.0 (#6033): the ``hooks`` section joins the payload.
+SCHEMA_VERSION = "1.1.0"
 
 # --- the whitelist ---------------------------------------------------------
 # Values are copied verbatim ONLY for these env keys (harmonization-canon
@@ -90,6 +98,90 @@ FLAG_KEYS = (
 
 # Top-level settings scalar identity keys published verbatim.
 IDENTITY_KEYS = ("model", "outputStyle", "effortLevel")
+
+# A hook command names the scripts it runs; only their FILE NAMES are
+# published (#6033 condition 6). A token ending in one of these extensions is a
+# script; its basename is its last path segment. Case-insensitive, and the
+# basename is lower-cased: the deployer compares hook commands lower-cased
+# (Ensure-FleetHooks, Get-CommandSignature), so a wired ``GUARD-X.JS`` is the
+# same hook as ``guard-x.js`` — the reader must not report it missing.
+SCRIPT_TOKEN_PATTERN = re.compile(
+    r"[^\s\"']+\.(?:js|mjs|cjs|py|ps1|sh|cmd|bat)", re.IGNORECASE
+)
+
+# A hook EVENT is a plain identifier (PreToolUse, SessionStart...). Anything
+# else is not a hook event a settings file carries; it is dropped rather than
+# copied — an arbitrary key could carry a local path.
+EVENT_NAME_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9]*")
+
+# A MATCHER is a tool-name pattern (Bash, Write|Edit, Agent|Task, mcp__.*). It
+# is display-only (never judged); one that leaves that alphabet (a path, a
+# sentence) is published as the fixed placeholder — the value never leaves.
+MATCHER_PATTERN = re.compile(r"[A-Za-z0-9_|.*^$: -]+")
+MATCHER_OTHER = "<other>"
+
+
+def _script_basenames(command):
+    """The basenames of the scripts a hook command runs. Never the command.
+
+    A hook command carries the local path of its script — and, in principle,
+    whatever a seat wired. Only the file names leave the seat, lower-cased
+    (the deployer's own comparison folds case).
+    """
+    names = set()
+    for token in SCRIPT_TOKEN_PATTERN.findall(command):
+        names.add(token.replace("\\", "/").split("/")[-1].lower())
+    return sorted(names)
+
+
+def _as_list(value):
+    """The deployer wraps both hook levels in ``@(...)``: a lone object is
+    one entry, not a malformed section. Anything else non-list is empty."""
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, list):
+        return value
+    return []
+
+
+def _collect_hooks(settings):
+    """The wired hooks of a seat: (event, matcher, script basenames).
+
+    The template's ``__hooks_semantics__`` note is not a hook list and is
+    skipped. A hook whose command names no script (a prompt, an http call) is
+    published with an empty script list — the absence is the signal.
+    """
+    hooks = settings.get("hooks")
+    if not isinstance(hooks, dict):
+        return []
+    entries = []
+    for event, matchers in sorted(hooks.items()):
+        if (not isinstance(event, str) or event.startswith("__")
+                or not EVENT_NAME_PATTERN.fullmatch(event)):
+            continue
+        for item in _as_list(matchers):
+            if not isinstance(item, dict):
+                continue
+            matcher = item.get("matcher")
+            if not isinstance(matcher, str) or matcher == "*":
+                # "*", "" and an omitted matcher all mean "every tool" (the
+                # deployer's own reading): one spelling is published.
+                matcher = ""
+            elif not MATCHER_PATTERN.fullmatch(matcher):
+                matcher = MATCHER_OTHER
+            scripts = set()
+            for hook in _as_list(item.get("hooks")):
+                if not isinstance(hook, dict):
+                    continue
+                command = hook.get("command")
+                if isinstance(command, str):
+                    scripts.update(_script_basenames(command))
+            entries.append({
+                "event": event,
+                "matcher": matcher,
+                "scripts": sorted(scripts),
+            })
+    return entries
 
 
 def _env_key_allowed(key):
@@ -153,6 +245,10 @@ def collect_config(claude_json_path, settings_path):
             value = settings.get(key)
             if isinstance(value, bool):
                 config["flags"][key] = value
+        # Published only when settings.json was READ: an unreadable file
+        # leaves the key absent, and the reader reports the hooks NOT
+        # MEASURED instead of claiming every canonical hook missing.
+        config["hooks"] = _collect_hooks(settings)
     return config
 
 
@@ -192,7 +288,8 @@ def build_parser():
         description=(
             "Publish a masked per-machine config snapshot (mcp server names, "
             "allow-listed settings env keys, permissions, identity keys, "
-            "feature flags) to $ROOSYNC_SHARED_PATH/%s/<machine>.json. "
+            "feature flags, wired hooks as event / matcher / script names) "
+            "to $ROOSYNC_SHARED_PATH/%s/<machine>.json. "
             "The whitelist is the mask: no secret-bearing value is ever "
             "copied, and a secret-deny pattern runs after the whitelist." % DEFAULT_SUBDIR
         ),

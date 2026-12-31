@@ -70,12 +70,30 @@ def _session_payload(generated_at):
     }
 
 
+def _canonical_hooks():
+    """The hook list a seat holds once the template's hooks are deployed.
+
+    Built by the PRODUCER's own reader (config-view.py `_collect_hooks`), so
+    the fixture never drifts from the template (#6033).
+    """
+    spec = importlib.util.spec_from_file_location(
+        "config_view",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "..", "..", "diagnostic", "config-view.py"),
+    )
+    config_view = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(config_view)
+    with open(_TEMPLATE, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    return config_view._collect_hooks(payload)
+
+
 def _config_payload(generated_at, machine, model="sonnet", effort_level="high"):
     """Machine snapshot shaped like config-view.py --write."""
     return {
         "machine": machine,
         "generatedAt": generated_at,
-        "schemaVersion": "1.0.0",
+        "schemaVersion": "1.1.0",
         "config": {
             "mcpServers": ["roo-state-manager"],
             "env": {
@@ -91,6 +109,7 @@ def _config_payload(generated_at, machine, model="sonnet", effort_level="high"):
             "outputStyle": "Proactive",
             "effortLevel": effort_level,
             "flags": {"disableBundledSkills": True},
+            "hooks": _canonical_hooks(),
         },
     }
 
@@ -157,6 +176,25 @@ class FleetViewCheckTest(unittest.TestCase):
             self.assertNotIn("error", entry)
 
     # -- attention: the three exit-1 causes stay distinct ------------------
+
+    def test_seat_published_before_the_hooks_section_is_named(self):
+        """A seat whose snapshot carries NO hook section (a producer older
+        than #6033) is not certified green: it is named, under its own key, so
+        a missing hook is never confused with an unread one."""
+        self._all_fresh()
+        payload = _config_payload(FRESH_ISO, "myia-po-2028")
+        payload["config"].pop("hooks")
+        payload["schemaVersion"] = "1.0.0"
+        self._write("config-view", "myia-po-2028", payload)
+        code, out, _ = self._run()
+        self.assertEqual(code, 0)  # a verdict was recorded: the reader's exit is inside it
+        self.assertIn("fleet-view-check: attention", out)
+        self.assertEqual(self._record()["verdict"], "attention")
+        config = self._record()["readers"]["config"]
+        self.assertEqual(config["exit"], 1)
+        self.assertEqual([d["machine"] for d in config["drifting"]],
+                         ["myia-po-2028"])
+        self.assertEqual(config["drifting"][0]["driftKeys"], ["hooks-non-mesure"])
 
     def test_late_session_seat_is_attention_not_a_task_failure(self):
         self._all_fresh()
