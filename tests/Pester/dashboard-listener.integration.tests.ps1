@@ -25,6 +25,20 @@ BeforeAll {
     New-Item -ItemType Directory -Path $lockDir -Force | Out-Null
     New-Item -ItemType Directory -Path $wsDir -Force | Out-Null
 
+    # These fixtures live in files, not in the live PostgreSQL journal. A failing
+    # node stub makes the listener use its documented file fallback, even when
+    # the RSM submodule and its live database are available on the test host.
+    $originalPath = $env:PATH
+    $nodeStubDir = Join-Path $testRoot 'node-stub'
+    New-Item -ItemType Directory -Path $nodeStubDir -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $nodeStubDir 'node.cmd'), "@exit /b 1`r`n", [System.Text.UTF8Encoding]::new($false))
+    $env:PATH = "$nodeStubDir;$originalPath"
+    $selectedNode = Get-Command node -ErrorAction SilentlyContinue
+    if ($null -eq $selectedNode -or $selectedNode.Source -ne (Join-Path $nodeStubDir 'node.cmd')) {
+        $env:PATH = $originalPath
+        throw 'Node stub was not selected'
+    }
+
     # Create real workspace directories for path resolution
     $testWorkspaceDir = Join-Path $wsDir "test-ws"
     New-Item -ItemType Directory -Path $testWorkspaceDir -Force | Out-Null
@@ -166,6 +180,7 @@ Please act on this.
 }
 
 AfterAll {
+    $env:PATH = $originalPath
     if (Test-Path $testRoot) {
         Remove-Item $testRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
