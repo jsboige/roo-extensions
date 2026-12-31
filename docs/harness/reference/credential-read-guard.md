@@ -3466,3 +3466,244 @@ forme `sed 's/=.*//' <cible> | sort` passe.
 99 montrent une valeur, **toutes** par une partie que la règle ne touche pas (`&& sed 1p <cible>`)
 et que `main` laisse passer. **Limite, comme sur `main`** : une substitution qui affiche, écrite après
 une première qui contient un tube, passe — `head <(cat x | tac) <(sed 's/)//' <cible>)`.
+
+## L'environnement utilisateur (registre) et l'environnement du processus (#5912)
+
+Mesure du 28/12 (issue #5912) : les huit formes de l'issue passaient — `Get-ItemProperty
+HKCU:\Environment`, `Get-ItemProperty -Path 'HKCU:\Environment'`, `gci HKCU:\ | % { Get-ItemProperty
+$_.PSPath }`, `reg query HKCU\Environment`, `[Environment]::GetEnvironmentVariables('User')`,
+`Get-ChildItem Env:`, et sous Bash `env`, `printenv`. La garde refusait les fichiers de clés depuis
+#5047, pas l'environnement : il vit aussi dans le registre (`HKCU:\Environment` pour l'utilisateur,
+`HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment` pour la machine) et, pour le
+processus, derrière le lecteur `Env:` et les programmes `env`/`printenv`.
+
+### Ce que chaque forme rend vraiment (mesure, PowerShell 5.1.26100 et pwsh 7)
+
+Mesuré le 31/12 sur ce siège, clé synthétique `HKCU:\Software\rx5912-probe-5912` avec une valeur
+sentinelle (clé supprimée après) et `$env:RX5912_TESTVAR` en processus ; les deux moteurs rendent le
+même verdict.
+
+| Forme | Ce qui sort | Verdict |
+|---|---|---|
+| `Get-ItemProperty <clé>` / `-Path <clé>` / `gp <clé>` | **toutes les valeurs** | **refus** (`env-registry`) |
+| `Get-Item <clé>` / `gi <clé>` | **toutes les valeurs** (le fournisseur expose les valeurs comme propriétés de l'objet clé) | **refus** (`env-registry`) |
+| `Get-ChildItem <clé>` / `gci <clé>` | rien (la clé n'a pas de sous-clé) | passe |
+| `Get-ItemProperty <clé> -Name <NOM>`, `Get-ItemPropertyValue <clé> -Name <NOM>` | une valeur | passe si le nom est sans secret ; `env-named` sinon |
+| `(Get-ItemProperty <clé>).PSObject.Properties.Name` | les **noms** seuls | passe |
+| `(Get-ItemProperty <clé>).PSObject.Properties \| Select-Object -ExpandProperty Name` | les **noms** seuls | passe |
+| `Get-ChildItem Env:` / `gci Env:` / `dir Env:` / `ls Env:` / `Get-Item Env:` | **tout** l'environnement du processus | **refus** (`env-process`) |
+| `Get-ChildItem Env: -Name` / `gci Env: -Name` | les **noms** seuls | passe |
+| `Get-Item Env:<NOM>` / `Get-ChildItem Env:<NOM>` | **une valeur** | passe si nom sans secret ; `env-named` sinon |
+| `Get-ItemProperty Env:` / `Get-ItemProperty Env: -Name X` | rien (0 caractère mesuré) | passe |
+| `[Environment]::GetEnvironmentVariables(...)` | **tout** | **refus** (`env-process`) |
+| `[Environment]::GetEnvironmentVariable('<NOM>')` | une valeur | passe si nom sans secret ; `env-named` sinon |
+| `$env:<NOM>` | une valeur | passe si nom sans secret ; `env-named` sinon ; une **affectation** `$env:X = …` passe |
+| `gc Env:<NOM>` / `Get-Content Env:<NOM>` / `type` / `cat` | **la valeur** de la variable (mesuré : sentinelle rendue) | passe si nom sans secret ; `env-named` sinon |
+| `gc Env:*` / `gc Env:RX*` | les valeurs des variables qui correspondent | **refus** (`env-process`) |
+| `gc Env:` / `gc <clé de registre>` | erreur (« chemin invalide » / `IContentCmdletProvider` non implémenté) | passe |
+| `reg query <clé>` | **toutes les valeurs** | **refus** (`env-registry`) |
+| `reg query <clé> /v <NOM>` | une valeur | passe si nom sans secret ; `env-named` sinon |
+| `reg query <clé> /ve` | la valeur par défaut | passe |
+| `reg query <clé> /s` ou `/f` | des valeurs | **refus** (`env-registry`) |
+| `reg query HKCU:\ /s` (ancêtre) | les valeurs des sous-clés, dont `Environment` | **refus** ; sans `/s` ni `/f` : passe |
+| `env` / `printenv` nus | **tout** l'environnement du processus | **refus** (`env-process`) |
+| `env \| cut -s -d= -f1`, `printenv \| cut -s -d= -f1` | les **noms** seuls | passe |
+| `printenv <NOM>` | une valeur | passe si nom sans secret ; `env-named` sinon |
+| `env <commande>` (`env -u HOME echo hi`, `env -i echo hi`, `/usr/bin/env echo hi`, `env FOO=1 printenv ORGAN_ENV_FILE`) | une commande, pas un vidage | passe |
+
+Sous Bash, `reg query HKCU\Environment` **non cité** n'est pas une lecture : bash consomme
+l'antislash avant `reg.exe` (qui reçoit `HKCUEnvironment` et échoue). La forme réelle est citée,
+`reg query 'HKCU\Environment'` — refusée. Le corpus de test garde la forme non citée comme passe.
+
+### La règle
+
+- **Un affichage de toutes les valeurs** est refusé ; **une lecture nommée** dont le nom ne ressemble
+  pas à un secret passe (l'organe de #4901 lit `ORGAN_ENV_FILE`) ; **une forme qui ne donne que les
+  noms** passe.
+- **Nom de secret** : un mot entier `KEY`, `KEYS`, `TOKEN`, `TOKENS`, `SECRET`, `SECRETS`,
+  `PASSWORD`, `PASSWORDS`, `PASSWD`, `CREDENTIAL`, `CREDENTIALS`, `AUTH`, `COOKIE`, `COOKIES`,
+  `SIGNATURE`, ou un mot qui se termine par l'un d'eux (`APIKEY`, `MYTOKEN`). `ORGAN_ENV_FILE`,
+  `USERPROFILE`, `PATH`, `APPDATA`, `COMSPEC` restent bénins. Un tel nom est refusé **même en
+  lecture nommée** (`$env:<NOM>`, `-Name <NOM>`, `printenv <NOM>`, `/v <NOM>`, `gc Env:<NOM>`) ;
+  le motif de refus donne la forme de présence (`Test-Path Env:<NOM>`).
+- **Opérateur dynamique sur le registre** (`gci HKCU:\ | % { Get-ItemProperty $_.PSPath }`) : refusé
+  quand un jeton du texte est la clé d'environnement ou un **ancêtre** sans joker (`HKCU:`,
+  `HKCU:\`, `HKLM:\SYSTEM\…\Session Manager`). Une énumération d'une autre branche
+  (`Get-ChildItem HKLM:\Software\…\Uninstall | ForEach-Object { Get-ItemProperty $_.PSPath }`,
+  ordinaire) reste un passe.
+- **Nom dynamique sur `Env:`** (`gc Env:$n`, `Get-Item Env:$n`) : refusé (`env-process`) — on ne
+  sait pas ce qui est lu.
+- Le **motif de refus** nomme la famille (`l'environnement utilisateur du registre
+  (HKCU:\Environment)`, `l'environnement du processus (Env:, env, printenv)`, `variable
+  d'environnement au nom ressemblant a un secret`) et donne les formes sures : les noms seuls
+  (`(Get-ItemProperty HKCU:\Environment).PSObject.Properties.Name`, `Get-ChildItem Env: -Name`,
+  `env | cut -s -d= -f1`), une variable au nom sans secret (`-Name <NOM>`, `printenv <NOM>`,
+  `$env:<NOM>`). Il ne recopie ni la valeur ni le nom tapé.
+
+### Où vit le code
+
+`scanEnvDump(text, tool, d)` dans `scripts/hooks/guard-credential-read.js`, appelé par
+`scanCommandText` après `scanDotNetReads` : `scanPsEnvText` (outil PowerShell seulement :
+`$env:`, `[Environment]::Get…`, verbes d'objet — lexer PowerShell, antislash littéral),
+`scanRegQuery` (Bash via `bashWords`/`dockerStages`, PowerShell via `psWordItems`),
+`scanHostEnvProgram` (`env`/`printenv` nus, Bash, avec relecture des substitutions comme
+`scanContainerEnv`). Trois familles de hits : `env-registry`, `env-process`, `env-named`.
+
+### Limites déclarées
+
+- **`cmd /c reg query …`** : non couvert (le `reg` y est argument de `cmd`, pas en position de
+  commande) ; forme peu usuelle depuis PowerShell ou Bash.
+- **Variables lues par un autre outil** (`wmic`, `python -c "import os; print(os.environ)"`,
+  `[IO.File]::ReadAllText($env:X)`) : hors périmètre de ce volet — la garde ne voit que le
+  vocabulaire mesuré ici.
+- **Sous l'outil Bash**, `$GITHUB_TOKEN` / `${GITHUB_TOKEN}` ne sont pas lus (non mesuré comme
+  affichage) ; seul le side Bash de l'issue (`env`, `printenv`, `reg query`) est couvert.
+- Le refus de `Get-ItemPropertyValue <clé>` **sans** `-Name` (qui échoue en vrai, paramètre
+  obligatoire) est un fail-closed assumé.
+
+### Mesures de validation (31/12)
+
+- **Corpus étendu** `rx5912-extended.js` (processus réels, 101 formes attendues D/P) : **101/101
+  conformes** — les six formes PowerShell et les huit formes Bash de l'issue refusées, les formes
+  sûres et le voisinage (`env -u HOME echo hi`, `env -i echo hi`, `/usr/bin/env echo hi`, `go env`)
+  passent ; `cat .env` reste refusé (famille `.env`).
+- **Différentiel sur le corpus de la revue #5331** (192 formes, `5331-replay.js` sur la garde de
+  `wt/5331-guard` `3170fed9` contre la garde corrigée) : **0 changement de verdict**, 0 changement
+  d'outil. Un premier passage refusait `E=/usr/bin/env; $E cat .env` (T-029) : l'affectation était
+  prise pour le programme — corrigé (un mot `NOM=…` n'est jamais le programme).
+- **Temps de réponse** (vrai hook, mesure du 31/12) : la première version rendait le scan des verbes
+  quadratique — les charges déjà chronométrées de la suite l'ont montré : `#5486` 2000 `Get-Content
+  x.txt` cités (92 Ko) 9 662 ms (base 1 041), `#5536` 106 Ko 7 208 ms (base 690), S5591T02 10 000 `gc`
+  collés 51 932 ms (base 728, timeout à 30 s). Cause : chaque région d'appel courait jusqu'à la fin
+  du texte et chaque verbe relisait tous les mots. Corrigé par un **budget de lecture** (4 × la
+  taille du texte + 64 Ko de régions) au-delà duquel les verbes restants partagent un seul résumé
+  de mots (du verbe courant à la fin du texte — un sur-ensemble, fail-closed ; la projection « noms
+  seuls » y est refusée), par un test collant (`y`) pour `.PSObject…Name` et pour l'affectation
+  `$env:X =`, et par le calcul unique de `envRegistryReachable`. Après correctif : 601 ms, 387 ms,
+  427 ms — verdicts inchangés (0), 101/101 et différentiel 192 formes à 0.
+- **Après la revue (31/12)** : les 13 fichiers de formes canoniques (1 043 formes) rendent le même
+  verdict avant et après la fusion de `main` ; `rx5912-extended` toujours 101/101 ; les formes de
+  suivi sont figées (57 formes bash de variable, 53 de vidage) à 0 écart.
+- **Coût de la relecture d'interpréteur** : la relecture qui matérialise la valeur ne porte plus
+  que sur la commande qui contient l'usage (elle relisait le texte entier à chaque usage : 29,5 s
+  sur 8 000 lignes, 1,22 s après ; verdicts inchangés).
+- **Fusion de `main` (`f0704dc1`)** : les conflits ne portent que sur les grammaires d'options
+  d'enveloppe (#5989, relu par ai-01) et sur la doc — la version de `main` est gardée pour les
+  options ; le suivi de valeur de #5912 est conservé tel quel.
+- **Une borne manquante, trouvée par la suite (31/12)** : le contrôle qui décide si une commande
+  suit une substitution (`env X=$(date) cmd`) sautait les fins de ligne — un `env` nu suivi d'une
+  autre ligne (`env\nls`, et le corps `env` d'un here-doc lu par un shell) passait. Corrigé : une
+  fin de ligne termine la commande (`envCommandFollowsSubstitution`). Formes `env\nls` et
+  `env X=$(date)\nls` ajoutées à la suite, 27 formes here-doc canoniques à 0 écart, 13 fichiers
+  de sondes inchangés (verdicts). Effet sur le corpus : 4 refus de plus sur les textes élidés,
+  aucun sur les fidèles.
+
+
+
+### La doctrine : « lire n'est pas afficher » (revue ai-01 du 31/12, rx#6013)
+
+Les cinq points de la revue, et la forme qu'ils prennent :
+
+1. **Le corps d'un here-document n'est pas du shell** quand le lecteur n'est pas un shell
+   (`python -`, `node -`, `git commit -F -`, un fichier écrit par `cat > f`). Le corps est alors
+   **masqué** avant la lecture (`maskNonShellHeredocs`) : les expansions (`$NOM`, `${NOM}`) restent
+   lisibles quand le délimiteur n'est pas cité, le reste du corps est neutralisé. Un corps lu par un
+   shell (`bash <<EOF`, `cat <<EOF | bash`) reste scanné comme du shell, et une fin de ligne termine
+   la commande : un `env` nu sur la ligne suivante est un vidage.
+2. **Une ligne continuation est UNE commande** : `env VAR=1 \` suivi d'une fin de ligne est recollé
+   avant la lecture (`joinContinuations`).
+3. **Une projection qui ne garde que les noms passe** : `env | grep X | cut -d= -f1`,
+   `env | sed 's/=.*//'`, `env | grep -c X`, `env | grep -o '^X_'`, `env | awk '{print $1}'`. Une
+   valeur, elle, est refusée (`env | grep X`, `env | cut -c1-40`, `printenv | grep -o '^TOKEN=.*'`).
+4. **Lire n'est pas afficher** : une condition (`if (-not $env:GH_TOKEN)`), un cast
+   (`[bool]$env:X_KEY`), une affectation (`$x = $env:X_KEY`), un en-tête HTTP
+   (`curl -H "Authorization: Bearer $env:X_KEY"`) et une table de hachage passent ; seule une valeur
+   **affichée** est refusée (expression seule, argument d'un puits d'affichage, tête de pipeline,
+   substitution de chaîne, format).
+5. **Les formes de noms, et de valeur nommée sans secret, passent** :
+   `(Get-ChildItem Env:).Name`, `| Select-Object -ExpandProperty Name`,
+   `[Environment]::GetEnvironmentVariables('User').Keys`, `(Get-Item HKCU:\Environment).Property`,
+   `.GetValueKind('Path')`, `.GetValue('Path')`.
+
+### Le suivi d'une valeur dans une variable
+
+Une valeur lue par un nom peut être rangée dans une variable puis affichée plus loin. La garde suit
+la valeur du point où elle est lue jusqu'au point où elle sort.
+
+**Bash** (`bashStoredSweep`). Une source est une lecture nommée (`printenv GH_TOKEN`) ou un vidage
+(`env`). Elle est transportée par une affectation (`K=…`), une affectation `+=`, une copie
+(`H="$K"`), une substitution imbriquée (`H=$(echo "$K")`) ; elle **sort** quand elle atteint un puits
+d'affichage (`echo`, `printf`, `cat`, `tee`) ou une commande qui l'affiche. Elle **ne sort pas**
+quand elle part vers un autre programme (`curl -H`, `gh api -H`, `docker login -p`) : c'est une
+lecture, pas un affichage.
+
+Ce qui ne transporte pas la valeur : `${#K}` (longueur), `${K:+x}` (présence), une affectation qui la
+remplace (`K=other`), un `unset K`, un usage antérieur à la source, un corps cité en guillemets
+simples lu par un programme qui n'est pas un shell.
+
+Une valeur rangée dans un heredoc est jugée par le **lecteur** du corps : `cat <<EOF … $K … EOF`
+l'affiche, `curl -K - <<EOF … EOF` la lit.
+
+**PowerShell** (`psTaintedDisplay`). Une source est `$env:NOM`, `Get-Content Env:NOM`,
+`[Environment]::GetEnvironmentVariable('NOM')`, `(Get-Item <clé>).GetValue('NOM')`. Elle est
+transportée par une affectation (`$k = $env:GH_TOKEN`) ; une réaffectation propre au niveau d'une
+instruction la dérobe. Un emploi est un affichage s'il est dans un puits d'affichage, en tête de
+pipeline, dans un format ou une substitution de chaîne ; un test (`-eq`, `-match`, `-contains`), un
+cast, une longueur (`.Length`), une méthode de comparaison (`.Contains`, `.Equals`, `.StartsWith`)
+ou un argument d'un autre programme ne le sont pas.
+
+`$Matches` est suivi aussi : un `-match` dépose la valeur dans `$Matches`, elle y est donc
+affichée si `$Matches` est affichée.
+
+### Les limites déclarées du suivi de valeur
+
+**Refus en trop, assumés** (le shell n'affiche pas la valeur, la garde refuse quand même) :
+
+- `printenv X | wc -c`, `echo "$K" | wc -c` : le nombre de caractères de la valeur ;
+- `H=$(echo "$(printenv X)")` : la substitution imbriquée ;
+- `if ! echo "$(printenv X)" | grep -q x` : le test ;
+- `xargs -I{} curl … <<< "$K"` : le here-string ;
+- `K=$(env)` et `K=$(env); echo "$K" > /dev/null` : un vidage rangé, sans affichage —
+  l'environnement complet contient des secrets ;
+- `K=$(env); echo ${#K}` : la longueur d'un vidage ;
+- `echo "$(printenv GH_TOKEN)" | tee /dev/null` : le `tee` ;
+- `${K:0:4}`, `${K#abc}`, `${K^}` : une transformation de la valeur.
+
+**Formes non modulées** :
+
+- `export` comme instruction distincte : une affectation `export K=…` est vue comme une
+  affectation ; un `export` seul n'est pas suivi ;
+- les tableaux (`${A[0]}`), `local`, `readonly`, `declare -x` ;
+- `xargs`, `sudo`, `nice`, `timeout` comme enveloppe qui recoit la valeur : la valeur n'est pas
+  transportée.
+
+**Budgets, tous fail-closed** : 256 usages jugés dans un texte bash, 8 relectures d'interpréteur,
+64 jugements d'affichage PowerShell, 4 096 occurrences de variable, 3 niveaux de relecture de corps
+— au-delà, la garde refuse.
+
+### Le corpus réel, et l'élision du dépôt
+
+Le corpus du #5912 (`.tmp/corpus5912.json`, 17 830 textes distincts, lus dans le store) n'est pas
+fiable tel quel : le store **élide** les commandes longues (il coupe au milieu et supprime les fins
+de ligne). Sur 17 830 textes, **7 622 sont fidèles** et 10 208 sont élidés — un texte élidé n'est
+plus une commande, et la garde le lit autrement (`env --ch…> f` devient « un `env` sans commande »,
+donc un vidage).
+
+Le différentiel se fait donc sur les deux groupes, et les comptes se lisent contre la base
+choisie :
+
+| Base | Textes | Nouveaux refus | Refus levés | Refus |
+|---|---|---|---|---|
+| tête de branche `7077b4df` | 7 622 fidèles | **0** | 50 | 112 → 62 |
+| tête de branche `7077b4df` | 10 208 élidés | 30 | 45 | 219 → 204 |
+| `main` `f0704dc1` | 7 622 fidèles | 24 | 0 | 38 → 62 |
+| `main` `f0704dc1` | 10 208 élidés | 127 | 0 | 77 → 204 |
+
+Les 24 refus nouveaux sur les textes fidèles viennent tous de la famille `env` (`env-process` 21,
+`env-named` 3) : `main` n'a pas encore la famille, la garde les prend. Les 127 refus des textes
+élidés sont des **artefacts d'élision** : une commande coupée se lit comme un vidage. Les 30 refus
+neufs contre la tête de branche sont tous des textes élidés (la forme dépliée passe : `env -C <dir>
+<cmd>`, `env --chdir=<dir> <cmd>`, `env -u NAME <cmd>`).
+
+**Suite.** 4 543 assertions, ALL GREEN (4 139 avant ce volet, + 404 assertions #5912 et #5331
+fusionné).
