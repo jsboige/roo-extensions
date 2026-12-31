@@ -28,7 +28,7 @@
       "timeout": "900s"
     },
     "roo-state-manager": {
-      "url": "http://host.docker.internal:9091/roo-state-manager/mcp",
+      "url": "http://host.docker.internal:9091/servers/roo-state-manager/mcp",
       "transportType": "streamable-http",
       "headers": {
         "Authorization": "Bearer REPLACE_WITH_HOST_PROXY_TOKEN"

@@ -1,8 +1,8 @@
 # MCP Proxy Architecture - mcp-tools.myia.io
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Decision:** 2026-04-13
-**Statut:** Migration en cours (Windows bloque sur UAC, container en attente rebuild)
+**Statut:** En service (relu le 31/12/2026)
 
 ---
 
@@ -12,16 +12,16 @@ Le sous-domaine `mcp-tools.myia.io` expose **3 MCPs** avec un bearer token commu
 
 ```
 Windows (ai-01, native)
-  Proxy #1 : sparfenyuk Python + bearer auth [PR jsboige/mcp-proxy#187]
+  Proxy #1 : sparfenyuk Python + bearer auth [PR sparfenyuk/mcp-proxy#187, mergee]
     roo-state-manager stdio -> 127.0.0.1:9091/servers/roo-state-manager/mcp + bearer
     (port LAN-accessible pour le container)
 
 Container Linux (nanoclaw)
-  Proxy #2 : TBXark Go + stdio race fix [PR jsboige/mcp-go#796]
+  Proxy #2 : TBXark Go + stdio race fix [PR mark3labs/mcp-go#796, mergee]
     - searxng              (stdio local container)
-    - sk_agent             (stdio local container)
+    - sk-agent             (HTTP upstream -> host.docker.internal:8100/mcp)
     - roo-state-manager    (HTTP upstream -> Windows ai-01:9091 + bearer)
-  -> mcp-tools.myia.io/servers/{name}/mcp + bearer commun
+  -> mcp-tools.myia.io/{name}/mcp + bearer commun (sans /servers/)
 ```
 
 ## Pourquoi 2 etages
@@ -40,9 +40,9 @@ Container Linux (nanoclaw)
 ## Bug concurrence Go (PR #796)
 
 - Affecte `client/transport/stdio.go` dans mcp-go : Write concurrent sur stdin = entrelacements
-- TBXark container l'utilise pour searxng/sk_agent (stdio backends) -> patch requis
-- TBXark container N'L'UTILISE PAS pour roo-state-manager (HTTP upstream) -> safe sur ce backend
-- Tant que PR #796 pas mergee upstream, TBXark container doit etre buildee depuis fork **`jsboige/mcp-go`** branche **`fix/stdio-concurrent-writes`**
+- TBXark container l'utilise pour searxng (stdio backend) -> correctif requis
+- TBXark container ne l'utilise pas pour sk-agent ni roo-state-manager (HTTP upstream) -> non concernes
+- PR #796 mergee le 14/04/2026 : l'image upstream epinglee porte le correctif, plus de construction depuis le fork
 
 ## Bearer token partage
 
@@ -50,21 +50,23 @@ Container Linux (nanoclaw)
 - **Rotation = synchro obligatoire** : Windows env `MCP_PROXY_AUTH_TOKEN` + container env TBXark + clients (Roo, Claude Code, nanoclaw Bot)
 - **Partage via RooSync** (GDrive), **jamais git**
 
-## Path clients (BREAKING)
+## Chemins : `/servers/` sur l'hote seulement
 
-| Avant | Apres |
-|-------|-------|
-| `https://mcp-tools.myia.io/roo-state-manager/mcp` | `https://mcp-tools.myia.io/servers/roo-state-manager/mcp` |
-| `http://127.0.0.1:9091/roo-state-manager/mcp` (TBXark Windows, un MCP) | `http://127.0.0.1:9091/servers/roo-state-manager/mcp` (sparfenyuk Windows, idem) |
+Mesure du 31/12/2026 sur ai-01 (POST `initialize`, codes HTTP seuls) :
 
-Clients concernes : nanoclaw Bot, eventuels scripts Roo/Claude pointant sur l'ancien path.
+| Etage | Chemin servi | L'autre forme |
+|-------|--------------|---------------|
+| Hote, sparfenyuk `:9091` | `http://127.0.0.1:9091/servers/roo-state-manager/mcp` (200) | `/roo-state-manager/mcp` : **404** |
+| Container, TBXark `:9090`, donc `https://mcp-tools.myia.io` | `/roo-state-manager/mcp` (401 sans jeton) | `/servers/roo-state-manager/mcp` : **404** |
+
+Le saut du container vers l'hote porte donc `/servers/`, et les clients ne le portent pas. `docker/mcp-proxy/config.template.json` avait garde l'ancienne forme de l'hote alors que la config en service avait la bonne : un deploiement depuis le modele aurait coupe roo-state-manager pour tous les clients distants. Garde : test 4b de `scripts/testing/harness/test-mcp-proxy-template-timeout.ps1`.
 
 ## Scheduled Task Windows
 
-- **Nom** : `MCP-Proxy-RSM` (reutilise — overwrite TBXark)
-- **Actuel** : TBXark `D:\Tools\mcp-proxy-rsm\` (en place tant que UAC pas accordee)
-- **Cible** : sparfenyuk via `D:\Tools\mcp-proxy-sparfenyuk\` (`run-proxy.cmd` + `named-servers.json` + `install-schtask.ps1`)
-- **Trigger** : at-logon, restart 5x, ExecutionTimeLimit zero, Interactive logon
+- **Nom** : `MCP-Proxy-RSM` (repris de TBXark)
+- **En service** : sparfenyuk via `D:\Tools\mcp-proxy-sparfenyuk\` (`run-proxy.cmd` + `named-servers.json` + `install-schtask.ps1`)
+- **Ancien** : TBXark `D:\Tools\mcp-proxy-rsm\`, n'est plus lance
+- **Trigger** : at-logon, restart 5x, ExecutionTimeLimit zero
 - **Installation** : `powershell -ExecutionPolicy Bypass -File D:\Tools\mcp-proxy-sparfenyuk\install-schtask.ps1` (admin requis)
 
 ### Priorite disque de la tache (22/12/2026, #5634)
@@ -72,25 +74,19 @@ Clients concernes : nanoclaw Bot, eventuels scripts Roo/Claude pointant sur l'an
 Le Planificateur donne la priorite **7** a une tache qui n'en demande pas d'autre : le proxy et tous ses enfants lisent alors le disque en **basse priorite**, et `start /normal` ne la releve pas. Mesure sur ai-01 disque charge : `mcp-proxy` demarre en 2 a 11 s en priorite normale, jamais en moins de 45 s en basse (5 essais sur 5). Le port 9091 restait donc ferme plusieurs minutes apres un demarrage.
 
 - **Correctif** : `-Priority 4` dans les installeurs de services ; test `scripts/testing/unit/service-schtask-priority.Tests.ps1`. Une tache deja installee garde sa priorite jusqu'a sa reinstallation (fenetre elevee).
-- **Contournement en service sur ai-01** : `run-proxy.cmd` se relance par `normal-io.exe` (source `normal-io.cs`, meme dossier, hors depot). Ce programme remet les priorites disque, memoire et processeur a la normale, puis lance la commande recue. **A retirer** quand `MCP-Proxy-RSM` est relue a la priorite 4.
+- **Contournement en service sur ai-01** : `run-proxy.cmd` se relance par `normal-io.exe` (source `normal-io.cs`, meme dossier, hors depot). Ce programme remet les priorites disque, memoire et processeur a la normale, puis lance la commande recue. **A retirer** quand `MCP-Proxy-RSM` est relue a la priorite 4 : c'est le cas le 31/12/2026, le retrait se fait a la prochaine relance prevue du proxy.
 - **Relire la priorite** : `(Get-ScheduledTask -TaskName 'MCP-Proxy-RSM').Settings.Priority`.
 
-## Statut migration (2026-04-13)
+## Etat de la migration (relu le 31/12/2026)
 
-- [x] PR sparfenyuk #187 ouverte (Bearer auth, 6 tests)
-- [x] PR mcp-go #796 ouverte (stdio race fix + regression test)
-- [x] Sparfenyuk installe sur Windows ai-01 (`uv tool install` -> `C:\Users\MYIA\.local\bin\mcp-proxy.exe`)
-- [x] Validation ad-hoc port 9094 : 200 OK avec bearer, 401 sans bearer, /status bypass, 34 outils visibles
-- [x] Memoire `project_mcp_proxy_architecture.md` (ai-01 only)
-- [ ] **Schtask Windows** (BLOQUE UAC) : utilisateur doit relancer `install-schtask.ps1` en admin
-- [ ] Validation 3 MCPs via proxy Windows (roo-state-manager seul, les 2 autres sont dans le container)
-- [ ] Coordination nanoclaw : rebuild container TBXark depuis fork mcp-go
-- [ ] Mise a jour clients (paths, bearer)
+- **Terminee.** Les deux etages sont en service ; les deux PR upstream sont mergees (mcp-go#796 le 14/04/2026, sparfenyuk/mcp-proxy#187 le 04/11/2026).
+- **Etage container** : image upstream epinglee `ghcr.io/tbxark/mcp-proxy:v1.8.0`, dont le mcp-go porte le correctif stdin. Aucun fork n'entre plus dans sa construction.
+- **Etage Windows** : `mcp-proxy` est installe par `uv tool` depuis le fork `jsboige/mcp-proxy`, branche **`feat/bearer-auth`**. Cette branche est mergee upstream mais **reste la source d'installation de l'outil en service** : ne pas la supprimer tant que l'outil n'est pas reinstalle depuis une version upstream. La source se lit dans `uv-receipt.toml`, dossier de l'outil sous `uv/tools/mcp-proxy`.
 
 ## References
 
-- PR sparfenyuk : https://github.com/sparfenyuk/mcp-proxy/pull/187
-- PR mcp-go : https://github.com/mark3labs/mcp-go/pull/796
+- PR sparfenyuk (mergee) : https://github.com/sparfenyuk/mcp-proxy/pull/187
+- PR mcp-go (mergee) : https://github.com/mark3labs/mcp-go/pull/796
 - Memoire complete : `C:\Users\MYIA\.claude\projects\d--roo-extensions\memory\project_mcp_proxy_architecture.md` (ai-01)
 
 ---

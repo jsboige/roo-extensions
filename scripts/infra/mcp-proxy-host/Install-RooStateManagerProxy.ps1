@@ -17,6 +17,10 @@
     After install: the task runs on user logon, the proxy listens on 127.0.0.1:9091 and
     exposes /roo-state-manager/mcp. Docker mcp-proxy container reaches it via host.docker.internal:9091.
 
+    Not for myia-ai-01: its MCP-Proxy-RSM task runs the sparfenyuk proxy, which serves
+    /servers/roo-state-manager/mcp. This script would replace that task and change the path
+    (docs/harness/reference/mcp-proxy-architecture.md).
+
 .PARAMETER InstallPath
     Install directory (default: D:\Tools\mcp-proxy-rsm).
 

@@ -1,8 +1,10 @@
 # MCP-Proxy Host (Streamable HTTP exposition)
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Issue:** #1354
 **Status:** Deployed on myia-ai-01 (manual install per machine as needed)
+
+> **ai-01 ne tourne plus sur le binaire TBXark que cette page installe.** Sa tache `MCP-Proxy-RSM` lance le proxy sparfenyuk (`D:\Tools\mcp-proxy-sparfenyuk\`) : voir [mcp-proxy-architecture.md](mcp-proxy-architecture.md). `Install-RooStateManagerProxy.ps1` y remplacerait cette tache : ne pas le lancer sur ai-01. **Le chemin servi sur `:9091` depend du proxy** : `/servers/roo-state-manager/mcp` avec sparfenyuk, `/roo-state-manager/mcp` avec TBXark ; l'autre forme rend 404.
 
 ---
 
@@ -93,12 +95,14 @@ Apres install de la tache host, ajouter l'entree suivante dans `docker/mcp-proxy
 ```json
 "roo-state-manager": {
   "transportType": "streamable-http",
-  "url": "http://host.docker.internal:9091/roo-state-manager/mcp",
+  "url": "http://host.docker.internal:9091/servers/roo-state-manager/mcp",
   "headers": {
     "Authorization": "Bearer <TOKEN_B_DU_SERVICE_HOST>"
   }
 }
 ```
+
+Forme de l'hote sparfenyuk (ai-01). Avec le binaire TBXark installe par ce script, retirer `/servers`.
 
 **Important** : Le champ `transportType: "streamable-http"` est obligatoire. Sans lui, le proxy Docker reste bloque en "Connecting" car il tente une connexion stdio au lieu d'un upstream HTTP.
 
@@ -117,7 +121,8 @@ L'endpoint unifie devient :
 
 ```bash
 TOKEN="<token_host_service>"
-curl -X POST http://127.0.0.1:9091/roo-state-manager/mcp \
+# hote TBXark : meme commande sans /servers
+curl -X POST http://127.0.0.1:9091/servers/roo-state-manager/mcp \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -H "Accept: application/json, text/event-stream" \
